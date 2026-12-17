@@ -121,6 +121,9 @@ var recallStopwords = func() map[string]bool {
 // minus stopwords. It is empty for a slash command, typed or already
 // expanded into its <skill> block, and for a message without content words.
 func recallQuery(prompt, worktree string) string {
+	if idx := strings.Index(prompt, "\n\n<attached_files"); idx >= 0 {
+		prompt = prompt[:idx]
+	}
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" || strings.HasPrefix(prompt, "/") || strings.HasPrefix(prompt, "<skill ") {
 		return ""

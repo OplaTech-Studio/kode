@@ -1,0 +1,664 @@
+package ui
+
+import (
+	"cmp"
+	"fmt"
+	"io"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+const (
+	maxFileMenuMatches = 200
+	AttachedFilesOpen  = "<attached_files"
+	AttachedFilesClose = "</attached_files>"
+)
+
+// SingleLineTermSafe escapes newlines, carriage returns, tabs, control bytes,
+// and bidi overrides so untrusted filenames or summaries always fit on one
+// terminal line without forging rows or escape sequences.
+func SingleLineTermSafe(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\n':
+			b.WriteString(`\x0a`)
+		case '\r':
+			b.WriteString(`\x0d`)
+		case '\t':
+			b.WriteString(`\x09`)
+		default:
+			writeSafeRune(&b, r)
+		}
+	}
+	return b.String()
+}
+
+// AttachmentRead prints a compact "  ⎿  Read path (detail)" transcript line
+// under a submitted user message, sanitized through SingleLineTermSafe.
+func (r *Renderer) AttachmentRead(displayPath, detail string) {
+	markBlock(r.rows.w, false)
+	safePath := SingleLineTermSafe(displayPath)
+	safeDetail := SingleLineTermSafe(detail)
+	text := "Read " + safePath
+	if safeDetail != "" {
+		text += " (" + safeDetail + ")"
+	}
+	text = ellipsize(text, max(4, r.cols()-1-toolResultCols))
+	_, _ = io.WriteString(r.out, r.styles.Dim(toolResultIndent)+r.styles.Dim(text)+"\n")
+}
+
+// AttachmentRefused prints a compact "  ⎿  Refused @path: reason" notice line
+// when an @-mention is blocked by pathguard, permissions, or file type checks.
+func (r *Renderer) AttachmentRefused(displayPath, reason string) {
+	markBlock(r.rows.w, false)
+	safePath := SingleLineTermSafe(strings.TrimPrefix(displayPath, "@"))
+	safeReason := SingleLineTermSafe(reason)
+	text := "Refused @" + safePath
+	if safeReason != "" {
+		text += ": " + safeReason
+	}
+	text = ellipsize(text, max(4, r.cols()-1-toolResultCols))
+	_, _ = io.WriteString(r.out, r.styles.Dim(toolResultIndent)+r.styles.Warn(text)+"\n")
+}
+
+// StripAttachedFiles removes the trailing <attached_files ...>...</attached_files>
+// block appended to a stored user message so TypedText shows only what the user typed.
+func StripAttachedFiles(content string) string {
+	idx := strings.Index(content, "\n\n"+AttachedFilesOpen)
+	if idx >= 0 && strings.HasSuffix(strings.TrimSpace(content[idx:]), AttachedFilesClose) {
+		return content[:idx]
+	}
+	if strings.HasPrefix(content, AttachedFilesOpen) && strings.HasSuffix(strings.TrimSpace(content), AttachedFilesClose) {
+		return ""
+	}
+	return content
+}
+
+// RefreshMenu redraws the active editor session when a background file-list
+// scan finishes while an @-mention menu is open.
+func (e *Editor) RefreshMenu() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.active
+	if st == nil || st.done || st.menuDismissed {
+		return
+	}
+	if _, ok := st.activeFileMention(); ok {
+		st.redrawLocked(true)
+	}
+}
+
+type fileMentionSpan struct {
+	start int // cluster index of "@"
+	end   int // cluster index after the active @token
+	query string
+}
+
+func isMentionBoundaryCluster(cl string) bool {
+	return cl == " " || cl == "\t" || cl == "\n" || cl == "(" || cl == "["
+}
+
+func isBlankOrNewlineCluster(cl string) bool {
+	return cl == " " || cl == "\t" || cl == "\n"
+}
+
+func (s *editSession) activeFileMention() (fileMentionSpan, bool) {
+	if s.transient || s.bash || s.menuDismissed || s.editor.files == nil || s.cursor <= 0 {
+		return fileMentionSpan{}, false
+	}
+	if len(s.activeMenuItems()) > 0 {
+		return fileMentionSpan{}, false
+	}
+
+	lineStart := 0
+	for i := s.cursor - 1; i >= 0; i-- {
+		if s.clusters[i] == "\n" {
+			lineStart = i + 1
+			break
+		}
+	}
+
+	for i := lineStart; i < s.cursor; i++ {
+		if s.clusters[i] != "@" || (i > 0 && !isMentionBoundaryCluster(s.clusters[i-1])) {
+			continue
+		}
+
+		// Quoted mention @"...
+		if i+1 < s.cursor && s.clusters[i+1] == `"` {
+			j := i + 2
+			closed := false
+			for j < s.cursor {
+				if s.clusters[j] == `\` && j+1 < s.cursor {
+					j += 2
+					continue
+				}
+				if s.clusters[j] == `"` {
+					closed = true
+					break
+				}
+				j++
+			}
+			if closed {
+				i = j
+				continue
+			}
+			raw := strings.Join(s.clusters[i+2:s.cursor], "")
+			if strings.Contains(raw, "#") {
+				return fileMentionSpan{}, false
+			}
+			end := s.cursor
+			if end < len(s.clusters) && s.clusters[end] == `"` {
+				end++
+			}
+			return fileMentionSpan{
+				start: i,
+				end:   end,
+				query: UnescapeQuotedMention(raw),
+			}, true
+		}
+
+		// Unquoted mention @...
+		j := i + 1
+		for j < s.cursor && !isBlankOrNewlineCluster(s.clusters[j]) {
+			j++
+		}
+		if j < s.cursor {
+			i = j
+			continue
+		}
+		raw := strings.Join(s.clusters[i+1:s.cursor], "")
+		if strings.HasPrefix(raw, "@") || strings.Contains(raw, "#") {
+			return fileMentionSpan{}, false
+		}
+		end := s.cursor
+		for end < len(s.clusters) && !isBlankOrNewlineCluster(s.clusters[end]) {
+			end++
+		}
+		return fileMentionSpan{
+			start: i,
+			end:   end,
+			query: raw,
+		}, true
+	}
+	return fileMentionSpan{}, false
+}
+
+func (s *editSession) activeFileMenuItems() ([]string, fileMentionSpan) {
+	span, ok := s.activeFileMention()
+	if !ok {
+		return nil, fileMentionSpan{}
+	}
+	return MatchFileItems(s.editor.files(), span.query), span
+}
+
+func (s *editSession) acceptFileMentionLocked(span fileMentionSpan, item string) {
+	isDir := strings.HasSuffix(item, "/")
+	inserted := FormatMentionToken(item, isDir)
+
+	before := strings.Join(s.clusters[:span.start], "")
+	after := strings.Join(s.clusters[span.end:], "")
+
+	if !isDir {
+		if strings.HasPrefix(after, " ") {
+			// Reuse the existing space after the token and place cursor past it.
+			combined := before + inserted + after
+			s.setText(combined, len(splitGraphemes(before+inserted+" ")))
+			s.resetMenu()
+			return
+		}
+		inserted += " "
+	}
+
+	combined := before + inserted + after
+	s.setText(combined, len(splitGraphemes(before+inserted)))
+	s.resetMenu()
+}
+
+// FormatMentionToken formats a workspace path for insertion after "@".
+// Directories keep the menu open (quoted directories leave the closing quote
+// open while drilling in); paths with spaces, quotes, backslashes, "#", or
+// control/bidi characters are quoted and escaped.
+func FormatMentionToken(item string, keepOpenDir bool) string {
+	needsQuote := false
+	for _, r := range item {
+		if unicode.IsSpace(r) || r == '"' || r == '\\' || r == '#' || unsafeRune(r) {
+			needsQuote = true
+			break
+		}
+	}
+	if !needsQuote {
+		return "@" + item
+	}
+	escaped := EscapeQuotedMention(item)
+	if keepOpenDir {
+		return `@"` + escaped
+	}
+	return `@"` + escaped + `"`
+}
+
+// EscapeQuotedMention escapes special and control/bidi characters for @"...".
+func EscapeQuotedMention(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r == '"':
+			b.WriteString(`\"`)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case unsafeRune(r):
+			if r <= 0xff {
+				_, _ = fmt.Fprintf(&b, `\x%02x`, r)
+			} else if r <= 0xffff {
+				_, _ = fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				_, _ = fmt.Fprintf(&b, `\U%08x`, r)
+			}
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// UnescapeQuotedMention decodes escapes inside @"..." back to the path string.
+func UnescapeQuotedMention(s string) string {
+	if !strings.ContainsRune(s, '\\') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch s[i] {
+		case '\\', '"':
+			b.WriteByte(s[i])
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'x':
+			if i+2 < len(s) {
+				if v, err := strconv.ParseUint(s[i+1:i+3], 16, 8); err == nil {
+					b.WriteRune(rune(v))
+					i += 2
+					continue
+				}
+			}
+			b.WriteString(`\x`)
+		case 'u':
+			if i+4 < len(s) {
+				if v, err := strconv.ParseUint(s[i+1:i+5], 16, 16); err == nil {
+					b.WriteRune(rune(v))
+					i += 4
+					continue
+				}
+			}
+			b.WriteString(`\u`)
+		case 'U':
+			if i+8 < len(s) {
+				if v, err := strconv.ParseUint(s[i+1:i+9], 16, 32); err == nil && v <= unicode.MaxRune {
+					b.WriteRune(rune(v))
+					i += 8
+					continue
+				}
+			}
+			b.WriteString(`\U`)
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func (s *editSession) fileMenuLinesLocked(cols int) []string {
+	matches, _ := s.activeFileMenuItems()
+	if len(matches) == 0 {
+		return nil
+	}
+	if s.menuIndex >= len(matches) {
+		s.menuIndex = 0
+	}
+	visible := min(len(matches), maxMenuVisible)
+	if s.menuIndex < s.menuTop {
+		s.menuTop = s.menuIndex
+	}
+	if s.menuIndex >= s.menuTop+visible {
+		s.menuTop = s.menuIndex - visible + 1
+	}
+	s.menuTop = min(max(0, s.menuTop), len(matches)-visible)
+
+	maxLabelW := max(1, cols-1-2)
+	lines := make([]string, 0, visible+1)
+	for i := s.menuTop; i < s.menuTop+visible; i++ {
+		label := ellipsize(SingleLineTermSafe(matches[i]), maxLabelW)
+		if i == s.menuIndex {
+			lines = append(lines, s.editor.styles.Accent("› "+label))
+		} else {
+			lines = append(lines, "  "+label)
+		}
+	}
+	if len(matches) > visible {
+		hint := fitHint(cols-3, "↑/↓ to scroll",
+			fmt.Sprintf("%d/%d", s.menuIndex+1, len(matches)),
+			"↑/↓ to scroll", "tab/enter to complete", "esc to close")
+		lines = append(lines, s.editor.styles.Dim("  "+hint))
+	}
+	return lines
+}
+
+type scoredFileItem struct {
+	path  string
+	score int
+	depth int
+}
+
+// MatchFileItems filters and ranks workspace file/directory entries against
+// query using path-aware fuzzy matching (e.g. "int/ui/ed" -> "internal/ui/editor.go").
+func MatchFileItems(all []string, query string) []string {
+	if len(all) == 0 {
+		return nil
+	}
+	q := strings.TrimPrefix(query, "./")
+	qLower := strings.ToLower(q)
+
+	// Empty query ("@"): shallowest entries first, then alphabetical.
+	if qLower == "" {
+		scored := make([]scoredFileItem, len(all))
+		for i, item := range all {
+			clean := strings.TrimSuffix(item, "/")
+			scored[i] = scoredFileItem{
+				path:  item,
+				depth: strings.Count(clean, "/"),
+			}
+		}
+		slices.SortFunc(scored, func(a, b scoredFileItem) int {
+			if c := cmp.Compare(a.depth, b.depth); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.path, b.path)
+		})
+		n := min(len(scored), maxFileMenuMatches)
+		out := make([]string, n)
+		for i := range n {
+			out[i] = scored[i].path
+		}
+		return out
+	}
+
+	// Directory drill-in ("@internal/"): descendants of that directory first,
+	// immediate children before deeper descendants.
+	if strings.HasSuffix(qLower, "/") {
+		var children []scoredFileItem
+		for _, item := range all {
+			lower := strings.ToLower(item)
+			if len(lower) <= len(qLower) || !strings.HasPrefix(lower, qLower) {
+				continue
+			}
+			rel := strings.TrimSuffix(item[len(qLower):], "/")
+			children = append(children, scoredFileItem{
+				path:  item,
+				depth: strings.Count(rel, "/"),
+			})
+		}
+		if len(children) > 0 {
+			slices.SortFunc(children, func(a, b scoredFileItem) int {
+				if c := cmp.Compare(a.depth, b.depth); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.path, b.path)
+			})
+			n := min(len(children), maxFileMenuMatches)
+			out := make([]string, n)
+			for i := range n {
+				out[i] = children[i].path
+			}
+			return out
+		}
+	}
+
+	qRunes := []rune(strings.TrimSuffix(qLower, "/"))
+	qSegs := strings.Split(strings.TrimSuffix(qLower, "/"), "/")
+	hasSlash := len(qSegs) > 1
+
+	var matches []scoredFileItem
+	for _, item := range all {
+		clean := strings.TrimSuffix(item, "/")
+		lower := strings.ToLower(clean)
+		if !isRuneSubsequence(qRunes, lower) {
+			continue
+		}
+		score, ok := scoreFuzzyPath(clean, lower, strings.HasSuffix(item, "/"), qLower, qRunes, qSegs, hasSlash)
+		if !ok {
+			continue
+		}
+		matches = append(matches, scoredFileItem{
+			path:  item,
+			score: score,
+			depth: strings.Count(clean, "/"),
+		})
+	}
+
+	slices.SortFunc(matches, func(a, b scoredFileItem) int {
+		if c := cmp.Compare(b.score, a.score); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(len(a.path), len(b.path)); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.depth, b.depth); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.path, b.path)
+	})
+
+	n := min(len(matches), maxFileMenuMatches)
+	out := make([]string, n)
+	for i := range n {
+		out[i] = matches[i].path
+	}
+	return out
+}
+
+func isRuneSubsequence(needle []rune, haystack string) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	ni := 0
+	for _, r := range haystack {
+		if r == needle[ni] {
+			ni++
+			if ni == len(needle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func scoreFuzzyPath(
+	clean string,
+	lower string,
+	isDir bool,
+	qLower string,
+	qRunes []rune,
+	qSegs []string,
+	hasSlash bool,
+) (int, bool) {
+	score := 0
+	baseLower := path.Base(lower)
+
+	if hasSlash {
+		cSegs := strings.Split(lower, "/")
+		segScore, ok := matchQuerySegments(qSegs, cSegs)
+		if !ok {
+			return 0, false
+		}
+		score += segScore
+	}
+
+	switch {
+	case lower == qLower:
+		score += 3000
+	case baseLower == qLower:
+		score += 2400
+	case strings.HasPrefix(lower, qLower):
+		score += 1800
+	case strings.HasPrefix(baseLower, qLower):
+		score += 1500
+	case strings.Contains(baseLower, qLower):
+		score += 900
+	case strings.Contains(lower, qLower):
+		score += 600
+	}
+
+	score += boundarySubsequenceScore(clean, lower, qRunes)
+	if !isDir && strings.HasSuffix(baseLower, "_test.go") {
+		score -= 25
+	}
+	score -= min(len(clean), 200)
+	return score, true
+}
+
+func matchQuerySegments(qSegs, cSegs []string) (int, bool) {
+	ci := 0
+	score := 0
+	prevMatched := -1
+	for qi, qs := range qSegs {
+		if qs == "" {
+			continue
+		}
+		qsr := []rune(qs)
+		found := -1
+		best := -1
+		for k := ci; k < len(cSegs); k++ {
+			cs := cSegs[k]
+			if !isRuneSubsequence(qsr, cs) {
+				continue
+			}
+			s := 50
+			switch {
+			case cs == qs:
+				s = 300
+			case strings.HasPrefix(cs, qs):
+				s = 220
+			case strings.Contains(cs, qs):
+				s = 130
+			}
+			if qi == len(qSegs)-1 && k == len(cSegs)-1 {
+				s += 150 // final query segment matches the basename/leaf
+			}
+			if prevMatched >= 0 && k == prevMatched+1 {
+				s += 60 // contiguous path segments
+			}
+			if s > best {
+				best = s
+				found = k
+			}
+		}
+		if found < 0 {
+			return 0, false
+		}
+		score += best
+		prevMatched = found
+		ci = found + 1
+	}
+	return score, true
+}
+
+func boundarySubsequenceScore(clean, lower string, qRunes []rune) int {
+	origRunes := []rune(clean)
+	lowRunes := []rune(lower)
+	if len(qRunes) == 0 || len(lowRunes) == 0 {
+		return 0
+	}
+	baseStart := 0
+	for i := len(lowRunes) - 1; i >= 0; i-- {
+		if lowRunes[i] == '/' {
+			baseStart = i + 1
+			break
+		}
+	}
+
+	qi := 0
+	prevIdx := -2
+	score := 0
+	for i := 0; i < len(lowRunes) && qi < len(qRunes); i++ {
+		if lowRunes[i] != qRunes[qi] {
+			continue
+		}
+		// Prefer a boundary occurrence ahead if current is mid-word and not consecutive.
+		if i != prevIdx+1 && !isWordBoundary(origRunes, i) {
+			for look := i + 1; look < len(lowRunes); look++ {
+				if lowRunes[look] == qRunes[qi] && isWordBoundary(origRunes, look) &&
+					hasRemainingSubsequence(qRunes[qi+1:], lowRunes[look+1:]) {
+					i = look
+					break
+				}
+			}
+		}
+		if i == prevIdx+1 {
+			score += 35
+		}
+		if i == 0 || (i > 0 && origRunes[i-1] == '/') {
+			score += 45
+		} else if isWordBoundary(origRunes, i) {
+			score += 25
+		}
+		if i >= baseStart {
+			score += 15
+		}
+		prevIdx = i
+		qi++
+	}
+	return score
+}
+
+func hasRemainingSubsequence(needle, haystack []rune) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	ni := 0
+	for _, r := range haystack {
+		if r == needle[ni] {
+			ni++
+			if ni == len(needle) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isWordBoundary(runes []rune, idx int) bool {
+	if idx <= 0 {
+		return true
+	}
+	prev := runes[idx-1]
+	switch prev {
+	case '/', '_', '-', '.', ' ':
+		return true
+	}
+	return idx < len(runes) && unicode.IsLower(prev) && unicode.IsUpper(runes[idx])
+}

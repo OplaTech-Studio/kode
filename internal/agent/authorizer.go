@@ -131,6 +131,7 @@ type sessionPolicy struct {
 	denyRules    [][]string
 	allowDomains []string
 	denyDomains  []string
+	denyPaths    []string
 }
 
 // ruleSources holds the rule lists by where they are kept.
@@ -155,7 +156,7 @@ func (r *ruleSources) of(src config.RuleSource) *config.PermissionsConfig {
 
 // compileLocked rebuilds the compiled rules from the sources; s.mu is held.
 func (s *sessionPolicy) compileLocked() {
-	var allow, ask, deny []string
+	var allow, ask, deny, denyPaths []string
 	var allowDom, denyDom []string
 	for _, src := range ruleSourceOrder {
 		p := s.sources.of(src)
@@ -172,9 +173,15 @@ func (s *sessionPolicy) compileLocked() {
 				denyDom = append(denyDom, norm)
 			}
 		}
+		for _, dp := range p.DenyPaths {
+			if trimmed := strings.TrimSpace(dp); trimmed != "" {
+				denyPaths = append(denyPaths, trimmed)
+			}
+		}
 	}
 	s.allowRules, s.askRules, s.denyRules = compilePrefixRules(allow), compilePrefixRules(ask), compilePrefixRules(deny)
 	s.allowDomains, s.denyDomains = allowDom, denyDom
+	s.denyPaths = denyPaths
 }
 
 // trimTail drops tail from the end of all when all ends with it.
@@ -218,11 +225,13 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 				DenyCommands:  trimTail(opts.Config.DenyCommands, opts.RepoRules.DenyCommands),
 				AllowDomains:  slices.Clone(opts.Config.AllowDomains),
 				DenyDomains:   slices.Clone(opts.Config.DenyDomains),
+				DenyPaths:     trimTail(opts.Config.DenyPaths, opts.RepoRules.DenyPaths),
 			},
 			project: project,
 			repo: config.PermissionsConfig{
 				AskCommands:  slices.Clone(opts.RepoRules.AskCommands),
 				DenyCommands: slices.Clone(opts.RepoRules.DenyCommands),
+				DenyPaths:    slices.Clone(opts.RepoRules.DenyPaths),
 			},
 			session: config.PermissionsConfig{AllowCommands: slices.Clone(opts.SessionAllow)},
 		},
@@ -329,6 +338,57 @@ func (a *Authorizer) WithWorktreeRoot(root string) *Authorizer {
 	c := *a
 	c.worktreeRoot = absOrEmpty(root)
 	return &c
+}
+
+// CheckRead evaluates whether reading targetPath is blocked by the session's
+// deny_paths or read-command deny rules (including a sub-agent's extraDeny).
+func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
+	if a == nil {
+		return DecisionAllow, ""
+	}
+	a.session.mu.RLock()
+	denyPaths := a.session.denyPaths
+	denyRules := a.session.denyRules
+	a.session.mu.RUnlock()
+	if len(a.extraDeny) > 0 {
+		denyRules = slices.Concat(denyRules, a.extraDeny)
+	}
+
+	rel := a.normalizeReadTarget(targetPath)
+	if rel == "" {
+		return DecisionAllow, ""
+	}
+	for _, pat := range denyPaths {
+		if matchesReadPathRule(rel, pat) {
+			return DecisionDeny, fmt.Sprintf("reading %q is blocked by deny_paths rule %q", rel, pat)
+		}
+	}
+	if reason := matchReadDenyCommandRules(rel, denyRules); reason != "" {
+		return DecisionDeny, reason
+	}
+	return DecisionAllow, ""
+}
+
+func (a *Authorizer) normalizeReadTarget(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	if filepath.IsAbs(p) && a.worktreeRoot != "" {
+		if rel, err := filepath.Rel(a.worktreeRoot, filepath.Clean(p)); err == nil &&
+			rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			p = rel
+		}
+	}
+	slash := filepath.ToSlash(p)
+	for strings.HasPrefix(slash, "./") {
+		slash = strings.TrimPrefix(slash, "./")
+	}
+	slash = strings.TrimSuffix(slash, "/")
+	if slash == "" {
+		return "."
+	}
+	return slash
 }
 
 // CheckEdit evaluates whether edit_file / write_file may proceed under the

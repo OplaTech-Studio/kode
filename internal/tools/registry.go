@@ -230,6 +230,7 @@ type Registry struct {
 	mu        sync.RWMutex
 	tools     map[string]Tool
 	truncator *Truncator
+	fsState   *sharedFSState
 	closers   []func() error
 }
 
@@ -258,6 +259,7 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 		truncOpts.TmpDir = opts.Workspace.TmpDir
 	}
 	reg := NewRegistry(NewTruncator(truncOpts))
+	reg.fsState = st
 	reg.closers = append(reg.closers, st.Close)
 
 	coreTools := []Tool{

@@ -1060,6 +1060,7 @@ func firstLine(s string) string {
 // block, so it shows as "/name" instead of the skill body, and bash-mode
 // blocks show as their "! command" lines.
 func TypedText(content string) string {
+	content = StripAttachedFiles(content)
 	if runs, rest := SplitBashContext(content); len(runs) > 0 {
 		cmds := make([]string, 0, len(runs)+1)
 		for _, run := range runs {

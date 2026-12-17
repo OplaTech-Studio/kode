@@ -225,6 +225,7 @@ type projectPermissionsFile struct {
 	DenyCommands  []string `yaml:"deny_commands"`
 	AllowDomains  []string `yaml:"allow_domains"`
 	DenyDomains   []string `yaml:"deny_domains"`
+	DenyPaths     []string `yaml:"deny_paths,omitempty"`
 }
 
 // LoadProjectPermissions reads the rule lists of a project permissions.yaml.
@@ -273,6 +274,7 @@ func decodeProjectPermissions(raw []byte, path string) (PermissionsConfig, error
 		DenyCommands:  f.DenyCommands,
 		AllowDomains:  f.AllowDomains,
 		DenyDomains:   f.DenyDomains,
+		DenyPaths:     f.DenyPaths,
 	}, nil
 }
 

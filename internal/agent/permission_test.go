@@ -223,3 +223,69 @@ func TestFrozenPolicyIgnoresMidSessionDiskTamperingAndPersistsUserPrefix(t *test
 		t.Errorf("child extra deny must narrow parent allow rule, got %v", p.Decision)
 	}
 }
+
+func TestAuthorizerCheckReadDenyRules(t *testing.T) {
+	t.Parallel()
+
+	auth, _, _ := newTestAuthorizer(t, config.PermissionsConfig{
+		DefaultMode: "default",
+		DenyPaths: []string{
+			"config/prod.yaml",
+			"secrets/",
+			"private/**",
+			"*.key",
+		},
+		DenyCommands: []string{
+			"rm -rf /",
+			"read_file vault.txt",
+			"Read(credentials/**)",
+			"cat internal/token.txt",
+		},
+	})
+
+	cases := []struct {
+		name string
+		path string
+		want agent.Decision
+	}{
+		{"allowed source file", "internal/ui/editor.go", agent.DecisionAllow},
+		{"exact deny_paths match", "config/prod.yaml", agent.DecisionDeny},
+		{"leading dot-slash on deny_paths match", "./config/prod.yaml", agent.DecisionDeny},
+		{"directory prefix in deny_paths", "secrets/api.txt", agent.DecisionDeny},
+		{"directory itself in deny_paths", "secrets", agent.DecisionDeny},
+		{"doublestar in deny_paths", "private/a/b/c.txt", agent.DecisionDeny},
+		{"basename glob in deny_paths", "tls/server.key", agent.DecisionDeny},
+		{"read_file rule in deny_commands", "vault.txt", agent.DecisionDeny},
+		{"Read(...) pattern in deny_commands", "credentials/db/pass.json", agent.DecisionDeny},
+		{"cat rule in deny_commands", "internal/token.txt", agent.DecisionDeny},
+		{"unrelated rm deny_commands does not block reads", "cmd/kode/main.go", agent.DecisionAllow},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, reason := auth.CheckRead(tc.path)
+			if got != tc.want {
+				t.Fatalf("CheckRead(%q) = (%v, %q), want %v", tc.path, got, reason, tc.want)
+			}
+			if tc.want == agent.DecisionDeny && reason == "" {
+				t.Fatalf("CheckRead(%q) denied without reason", tc.path)
+			}
+		})
+	}
+
+	child := auth.NarrowChild(false, []string{"read_file child_only.txt"})
+	if got, _ := child.CheckRead("child_only.txt"); got != agent.DecisionDeny {
+		t.Fatalf("child CheckRead(child_only.txt) = %v, want Deny", got)
+	}
+	if got, _ := auth.CheckRead("child_only.txt"); got != agent.DecisionAllow {
+		t.Fatalf("parent CheckRead(child_only.txt) = %v, want Allow", got)
+	}
+
+	if err := auth.EditRule(config.SourceSession, "", config.RuleDeny, "read_file added_later.txt"); err != nil {
+		t.Fatalf("EditRule: %v", err)
+	}
+	if got, _ := auth.CheckRead("added_later.txt"); got != agent.DecisionDeny {
+		t.Fatalf("CheckRead(added_later.txt) after EditRule = %v, want Deny", got)
+	}
+}

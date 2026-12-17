@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -224,4 +225,138 @@ func persistable(tokens []string) bool {
 	name := foldName(tokens[0])
 	_, wrapper := wrappers[name]
 	return !wrapper && !interpreters[name]
+}
+
+var readDenyCommands = map[string]bool{
+	"read_file": true,
+	"read":      true,
+	"cat":       true,
+	"head":      true,
+	"tail":      true,
+	"less":      true,
+	"more":      true,
+}
+
+func matchReadDenyCommandRules(rel string, rules [][]string) string {
+	for _, rule := range rules {
+		if len(rule) == 0 {
+			continue
+		}
+		if len(rule) == 1 {
+			if fn, arg, ok := cutParenRule(rule[0]); ok &&
+				(strings.EqualFold(fn, "read") || strings.EqualFold(fn, "read_file")) {
+				if arg == "" || matchesReadPathRule(rel, arg) {
+					return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, rule[0])
+				}
+				continue
+			}
+		}
+		cmd := normCmd(rule[0])
+		if !readDenyCommands[cmd] {
+			continue
+		}
+		ops := shapeOf(rule[1:]).pos
+		if len(ops) == 0 && (cmd == "read_file" || cmd == "read") {
+			return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, strings.Join(rule, " "))
+		}
+		for _, op := range ops {
+			if matchesReadPathRule(rel, op) {
+				return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, strings.Join(rule, " "))
+			}
+		}
+	}
+	return ""
+}
+
+func cutParenRule(tok string) (fn, arg string, ok bool) {
+	open := strings.IndexByte(tok, '(')
+	if open <= 0 || !strings.HasSuffix(tok, ")") {
+		return "", "", false
+	}
+	return tok[:open], strings.Trim(strings.TrimSpace(tok[open+1:len(tok)-1]), `"'`), true
+}
+
+func matchesReadPathRule(rel, rawPat string) bool {
+	pat := filepath.ToSlash(strings.Trim(strings.TrimSpace(rawPat), `"'`))
+	for strings.HasPrefix(pat, "./") {
+		pat = strings.TrimPrefix(pat, "./")
+	}
+	dirPrefix := strings.HasSuffix(pat, "/")
+	pat = strings.TrimRight(pat, "/")
+	if pat == "" {
+		return false
+	}
+
+	relCmp := foldName(path.Clean(rel))
+	patCmp := foldName(pat)
+
+	if strings.HasSuffix(patCmp, "/**") {
+		base := strings.TrimSuffix(patCmp, "/**")
+		if relCmp == base || strings.HasPrefix(relCmp, base+"/") {
+			return true
+		}
+	}
+	if dirPrefix {
+		if relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/") {
+			return true
+		}
+	}
+	if !strings.Contains(patCmp, "/") {
+		if strings.ContainsAny(patCmp, "*?[") {
+			if ok, err := path.Match(patCmp, path.Base(relCmp)); err == nil && ok {
+				return true
+			}
+			ok, err := path.Match(patCmp, relCmp)
+			return err == nil && ok
+		}
+		return relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/")
+	}
+	if relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/") {
+		return true
+	}
+	return matchRuleSegments(splitRuleSegments(patCmp), splitRuleSegments(relCmp))
+}
+
+func splitRuleSegments(p string) []string {
+	if p == "" || p == "." {
+		return nil
+	}
+	parts := strings.Split(p, "/")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part != "" && part != "." {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+func matchRuleSegments(pat, cand []string) bool {
+	memo := make([]int8, (len(pat)+1)*(len(cand)+1))
+	var dp func(i, j int) bool
+	dp = func(i, j int) bool {
+		idx := i*(len(cand)+1) + j
+		if memo[idx] != 0 {
+			return memo[idx] > 0
+		}
+		var ok bool
+		switch {
+		case i == len(pat):
+			ok = j == len(cand)
+		case pat[i] == "**":
+			for k := j; k <= len(cand) && !ok; k++ {
+				ok = dp(i+1, k)
+			}
+		case j < len(cand):
+			m, err := path.Match(pat[i], cand[j])
+			ok = err == nil && m && dp(i+1, j+1)
+		}
+		if ok {
+			memo[idx] = 1
+		} else {
+			memo[idx] = -1
+		}
+		return ok
+	}
+	return dp(0, 0)
 }

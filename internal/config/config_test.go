@@ -292,8 +292,8 @@ func TestLoadProjectConfigOnlyTightensPermissions(t *testing.T) {
 	dir := t.TempDir()
 	globalPath := filepath.Join(dir, "global.yaml")
 	projectPath := filepath.Join(dir, ".kode.yaml")
-	globalYAML := "models:\n  main:\n    pricing:\n      input_per_1m: 2\npermissions:\n  allow_commands: [\"git status\"]\n  deny_commands: [\"mkfs\"]\n  ask_commands: [\"git push\"]\nskills:\n  dirs: [\"/global/skills\"]\n"
-	projectYAML := "models:\n  main:\n    model: o1-pro\npermissions:\n  deny_commands: []\n  ask_commands: [\"make deploy\"]\nskills:\n  dirs: [\".kode/extra-skills\"]\n"
+	globalYAML := "models:\n  main:\n    pricing:\n      input_per_1m: 2\npermissions:\n  allow_commands: [\"git status\"]\n  deny_commands: [\"mkfs\"]\n  deny_paths: [\"global-secret/**\"]\n  ask_commands: [\"git push\"]\nskills:\n  dirs: [\"/global/skills\"]\n"
+	projectYAML := "models:\n  main:\n    model: o1-pro\npermissions:\n  deny_commands: []\n  deny_paths: [\"repo-secret.txt\"]\n  ask_commands: [\"make deploy\"]\nskills:\n  dirs: [\".kode/extra-skills\"]\n"
 	if err := os.WriteFile(globalPath, []byte(globalYAML), 0o600); err != nil {
 		t.Fatalf("write global: %v", err)
 	}
@@ -307,6 +307,9 @@ func TestLoadProjectConfigOnlyTightensPermissions(t *testing.T) {
 	}
 	if got := cfg.Permissions.DenyCommands; len(got) != 1 || got[0] != "mkfs" {
 		t.Errorf("DenyCommands = %v, want [mkfs] (project may not drop global deny rules)", got)
+	}
+	if got := cfg.Permissions.DenyPaths; len(got) != 2 || got[0] != "global-secret/**" || got[1] != "repo-secret.txt" {
+		t.Errorf("DenyPaths = %v, want [global-secret/** repo-secret.txt]", got)
 	}
 	if got := cfg.Permissions.AskCommands; len(got) != 2 || got[0] != "git push" || got[1] != "make deploy" {
 		t.Errorf("AskCommands = %v, want [git push make deploy]", got)

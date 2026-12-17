@@ -264,7 +264,7 @@ type RemoteConfig struct {
 	APIKey        Secret   `yaml:"-"`
 }
 
-// PermissionsConfig defines shell rules, web domain rules, and default approval mode.
+// PermissionsConfig defines shell rules, web domain rules, denied file paths, and default approval mode.
 type PermissionsConfig struct {
 	DefaultMode   string   `yaml:"default_mode"`
 	AllowCommands []string `yaml:"allow_commands"`
@@ -272,6 +272,7 @@ type PermissionsConfig struct {
 	DenyCommands  []string `yaml:"deny_commands"`
 	AllowDomains  []string `yaml:"allow_domains"`
 	DenyDomains   []string `yaml:"deny_domains"`
+	DenyPaths     []string `yaml:"deny_paths,omitempty"`
 }
 
 // HooksConfig configures kode's single native YAML post-edit hook pipeline.
@@ -548,6 +549,7 @@ type projectConfig struct {
 	Permissions struct {
 		AskCommands  []string `yaml:"ask_commands"`
 		DenyCommands []string `yaml:"deny_commands"`
+		DenyPaths    []string `yaml:"deny_paths"`
 	} `yaml:"permissions"`
 	Hooks  HooksConfig  `yaml:"hooks"`
 	Skills SkillsConfig `yaml:"skills"`
@@ -618,8 +620,10 @@ func overlayProjectFile(path string, dst *Config) error {
 	}
 	dst.Permissions.AskCommands = append(dst.Permissions.AskCommands, proj.Permissions.AskCommands...)
 	dst.Permissions.DenyCommands = append(dst.Permissions.DenyCommands, proj.Permissions.DenyCommands...)
+	dst.Permissions.DenyPaths = append(dst.Permissions.DenyPaths, proj.Permissions.DenyPaths...)
 	dst.RepoPermissions.AskCommands = append(dst.RepoPermissions.AskCommands, proj.Permissions.AskCommands...)
 	dst.RepoPermissions.DenyCommands = append(dst.RepoPermissions.DenyCommands, proj.Permissions.DenyCommands...)
+	dst.RepoPermissions.DenyPaths = append(dst.RepoPermissions.DenyPaths, proj.Permissions.DenyPaths...)
 	dst.ProjectHooks.PostEdit = append(dst.ProjectHooks.PostEdit, proj.Hooks.PostEdit...)
 	dst.ProjectSkills.Dirs = append(dst.ProjectSkills.Dirs, proj.Skills.Dirs...)
 	return nil

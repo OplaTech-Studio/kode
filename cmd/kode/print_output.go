@@ -671,6 +671,7 @@ func runStructuredOneShotPrint(
 	ctx context.Context,
 	instance *app,
 	approver tools.Approver,
+	status *ui.Renderer,
 	activity *ui.Activity,
 	stdout io.Writer,
 	format string,
@@ -725,12 +726,9 @@ func runStructuredOneShotPrint(
 		}
 		activity.Info(notice)
 	}
-	resolvedPrompt, initNotice, err := expandLeadingSlash(instance.Skills, instance.Workspace.WorktreeRoot, prompt)
+	resolvedPrompt, err := expandOneShotPrompt(ctx, instance, status, activity, prompt)
 	if err != nil {
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
-	}
-	if initNotice != "" {
-		activity.Info(initNotice)
 	}
 
 	hooks := activityHooks(activity, "")

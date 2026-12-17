@@ -85,6 +85,8 @@ type app struct {
 	ReadTracker    *tools.ReadTracker
 	Todos          *tools.TodoStore
 	Tools          *tools.Registry
+	// Files is the lazy workspace path cache backing the "@" mention menu.
+	Files *codeindex.FileList
 	// Index is the code index of the main worktree, for /doctor.
 	Index        *codeindex.Indexer
 	LSP          *lsp.Manager
@@ -534,6 +536,9 @@ func (n *onceNotices) show(act *ui.Activity, text string) {
 
 func (a *app) Close() error {
 	var errs []error
+	if a.Files != nil {
+		errs = append(errs, a.Files.Close())
+	}
 	if a.Tools != nil {
 		errs = append(errs, a.Tools.Close())
 	}
@@ -615,12 +620,12 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 		}
 		activity := ui.NewActivity(status, false, nil)
 		if jsonMode {
-			return runStructuredOneShotPrint(ctx, instance, approver, activity, stdout, outputFormat, opts.ResumeSession, opts.PrintPrompt, startedAt, nowFn)
+			return runStructuredOneShotPrint(ctx, instance, approver, status, activity, stdout, outputFormat, opts.ResumeSession, opts.PrintPrompt, startedAt, nowFn)
 		}
 		if err := instance.attachTools(ctx, approver, activity); err != nil {
 			return err
 		}
-		return runOneShotPrint(ctx, instance, approver, renderer, activity, opts.ResumeSession, opts.PrintPrompt)
+		return runOneShotPrint(ctx, instance, approver, renderer, status, activity, opts.ResumeSession, opts.PrintPrompt)
 	}
 
 	return runInteractiveREPL(ctx, instance, renderer, styles, stdin, stdout, opts)
@@ -758,7 +763,7 @@ func firstLineSummary(content string, maxRunes int) string {
 // errTurnIncomplete makes -p exit non-zero when the turn has no normal answer.
 var errTurnIncomplete = errors.New("turn ended without a final answer")
 
-func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver, renderer *ui.Renderer, activity *ui.Activity, resumeSelector, prompt string) error {
+func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver, renderer, status *ui.Renderer, activity *ui.Activity, resumeSelector, prompt string) error {
 	sess, loop, err := instance.newAgentLoop(approver, activityHooks(activity, "[sub-agent] "))
 	if err != nil {
 		return err
@@ -800,12 +805,9 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return flushStream()
 	}
-	resolvedPrompt, initNotice, err := expandLeadingSlash(instance.Skills, instance.Workspace.WorktreeRoot, prompt)
+	resolvedPrompt, err := expandOneShotPrompt(ctx, instance, status, activity, prompt)
 	if err != nil {
 		return err
-	}
-	if initNotice != "" {
-		activity.Info(initNotice)
 	}
 	outcome, err := loop.RunTurn(ctx, resolvedPrompt, hooks)
 	activity.Finish()
@@ -907,10 +909,21 @@ func runInteractiveREPL(
 	}
 	renderer.AttachPet(instance.Pet)
 	var slashRouter *slash.Router
+	var editor *ui.Editor
+	instance.Files = codeindex.NewFileList(codeindex.FileListOptions{
+		Workspace:     instance.Workspace,
+		WorkspaceRoot: instance.WorkspaceRoot,
+		OnUpdate: func() {
+			if editor != nil {
+				editor.RefreshMenu()
+			}
+		},
+	})
 	history := newPromptHistory(instance.Workspace.ProjectStateDir)
-	editor := ui.NewEditor(ui.EditorOptions{
+	editor = ui.NewEditor(ui.EditorOptions{
 		History:   history.Load(),
 		OnHistory: history.Append,
+		Files:     instance.Files.Entries,
 		PasteImage: func(ctx context.Context) (llm.Image, error) {
 			return readClipboardImage(ctx, instance.Workspace.TmpDir)
 		},
@@ -1179,6 +1192,9 @@ func runInteractiveREPL(
 	// and the next block always sit one blank line below it. The banner
 	// (and a restored transcript) end the same way.
 	renderer.BlankLine()
+	if tty.IsTerminal() {
+		instance.Files.WarmAsync()
+	}
 	pending := strings.TrimSpace(opts.InitialPrompt)
 	for {
 		select {
@@ -1226,6 +1242,7 @@ func runInteractiveREPL(
 		// sits right under its line, like a slash command's result.
 		if bash {
 			runBashMode(ctx, instance, session, activeSess, renderer, activity, line, opts.InterruptCh)
+			instance.Files.Invalidate()
 			renderer.BlankLine()
 			continue
 		}
@@ -1235,11 +1252,19 @@ func runInteractiveREPL(
 		slashRes, slashErr := slashRouter.Dispatch(slashCtx, trimmed)
 		stopSlash()
 		if !slashRes.Handled {
-			// One blank line under the sent line; piped input shows none.
-			if tty.IsTerminal() {
+			expandedPrompt := line
+			var notices []tools.MentionNotice
+			if instance.Tools != nil {
+				exp := instance.Tools.ExpandMentions(ctx, line)
+				expandedPrompt, notices = exp.Prompt, exp.Notices
+				renderMentionNotices(renderer, notices)
+			}
+			// One blank line under the sent line (or its attachment rows); piped input shows none unless attachments printed.
+			if tty.IsTerminal() || len(notices) > 0 {
 				renderer.BlankLine()
 			}
-			turn(line, images)
+			turn(expandedPrompt, images)
+			instance.Files.Invalidate()
 			continue
 		}
 		if slashRes.Quit {
@@ -1258,9 +1283,20 @@ func runInteractiveREPL(
 		if out != "" {
 			renderer.CommandResult(out)
 		}
+		agentPrompt := slashRes.AgentPrompt
+		if agentPrompt != "" && instance.Tools != nil {
+			if _, skillArgs, ok := slash.ParseSlash(trimmed); ok && strings.ContainsRune(skillArgs, '@') {
+				exp := instance.Tools.ExpandMentions(ctx, skillArgs)
+				renderMentionNotices(renderer, exp.Notices)
+				if idx := strings.Index(exp.Prompt, "\n\n<attached_files"); idx >= 0 {
+					agentPrompt += exp.Prompt[idx:]
+				}
+			}
+		}
 		renderer.BlankLine()
-		if slashRes.AgentPrompt != "" {
-			turn(slashRes.AgentPrompt, images)
+		if agentPrompt != "" {
+			turn(agentPrompt, images)
+			instance.Files.Invalidate()
 		}
 	}
 }
@@ -1450,7 +1486,19 @@ func executeInteractiveChatTurn(
 					activity.Info("")
 				}
 				activity.UserMessage(m.Shown)
-				texts = append(texts, m.Text)
+				text := m.Text
+				if instance.Tools != nil {
+					exp := instance.Tools.ExpandMentions(turnCtx, text)
+					text = exp.Prompt
+					for _, n := range exp.Notices {
+						if n.Refused {
+							activity.Info("Refused @" + n.Path + ": " + n.Detail)
+						} else {
+							activity.Info("Read " + n.Path + " (" + n.Detail + ")")
+						}
+					}
+				}
+				texts = append(texts, text)
 			}
 			return texts
 		}
@@ -1750,28 +1798,74 @@ func (c *replSessionController) ClearHistory() {
 	}
 }
 
+func renderMentionNotices(r *ui.Renderer, notices []tools.MentionNotice) {
+	if r == nil {
+		return
+	}
+	for _, n := range notices {
+		if n.Refused {
+			r.AttachmentRefused(n.Path, n.Detail)
+		} else {
+			r.AttachmentRead(n.Path, n.Detail)
+		}
+	}
+}
+
+func expandOneShotPrompt(
+	ctx context.Context,
+	instance *app,
+	status *ui.Renderer,
+	activity *ui.Activity,
+	prompt string,
+) (string, error) {
+	resolvedPrompt, initNotice, slashMatched, err := expandLeadingSlash(instance.Skills, instance.Workspace.WorktreeRoot, prompt)
+	if err != nil {
+		return "", err
+	}
+	if initNotice != "" && activity != nil {
+		activity.Info(initNotice)
+	}
+	if instance.Tools == nil {
+		return resolvedPrompt, nil
+	}
+	if slashMatched {
+		if _, slashArgs, ok := slash.ParseSlash(prompt); ok && strings.ContainsRune(slashArgs, '@') {
+			exp := instance.Tools.ExpandMentions(ctx, slashArgs)
+			renderMentionNotices(status, exp.Notices)
+			if idx := strings.Index(exp.Prompt, "\n\n<attached_files"); idx >= 0 {
+				resolvedPrompt += exp.Prompt[idx:]
+			}
+		}
+		return resolvedPrompt, nil
+	}
+	exp := instance.Tools.ExpandMentions(ctx, resolvedPrompt)
+	renderMentionNotices(status, exp.Notices)
+	return exp.Prompt, nil
+}
+
 // expandLeadingSlash turns a -p prompt that starts with /init or a skill
 // command into the turn it stands for; notice is the line /init shows first.
-// Any other prompt is returned unchanged.
-func expandLeadingSlash(cat *slash.Catalog, worktreeRoot, prompt string) (expanded, notice string, err error) {
+// Any other prompt is returned unchanged with matched == false.
+func expandLeadingSlash(cat *slash.Catalog, worktreeRoot, prompt string) (expanded, notice string, matched bool, err error) {
 	name, args, ok := slash.ParseSlash(prompt)
 	if !ok || name == "" {
-		return prompt, "", nil
+		return prompt, "", false, nil
 	}
 	if name == "init" {
-		return slash.InitPrompt(worktreeRoot, args)
+		exp, initNote, initErr := slash.InitPrompt(worktreeRoot, args)
+		return exp, initNote, true, initErr
 	}
 	if cat == nil {
-		return prompt, "", nil
+		return prompt, "", false, nil
 	}
-	expanded, matched, err := cat.InvokeSlash(name, args)
+	expanded, matched, err = cat.InvokeSlash(name, args)
 	if !matched {
-		return prompt, "", nil
+		return prompt, "", false, nil
 	}
 	if err != nil {
-		return "", "", err
+		return "", "", true, err
 	}
-	return expanded, "", nil
+	return expanded, "", true, nil
 }
 
 type appSessionResumer struct {

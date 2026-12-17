@@ -136,6 +136,7 @@ kode -p "summarize internal/agent" # answer once and exit
 | Key | Does |
 | --- | --- |
 | `/` | commands and skills |
+| `@` | mention workspace files and directories (`@file.go#L10-20`) |
 | `!` | bash mode: run a shell command yourself |
 | `?` | list the shortcuts (on an empty input) |
 | `shift+tab` | cycle mode: default, accept edits, auto, plan |
@@ -162,6 +163,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - Live task checklist (`todo_write`) persisted with the session: pinned above the input box during a turn in fullscreen (`ctrl+t` to toggle), printed on change in classic.
 - Streaming markdown: headings, lists, tables, fenced code with highlighting, diffs.
 - Inline images in kitty-protocol terminals and iTerm2, and OSC 8 hyperlinks where the terminal supports them.
+- `@` file and directory mentions with fuzzy autocomplete, optional `#L10-20` line ranges, and automatic read-before-edit tracking.
 
 ### Safety: sandbox and permissions
 

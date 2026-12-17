@@ -119,6 +119,7 @@ type HelpKey struct{ Keys, Does string }
 // empty input.
 var HelpKeys = []HelpKey{
 	{Keys: "/", Does: "commands and skills"},
+	{Keys: "@", Does: "mention files and directories (@file.go#L10-20 for line ranges)"},
 	{Keys: "!", Does: "bash mode (run a shell command)"},
 	{Keys: "tab", Does: "complete the highlighted command"},
 	{Keys: "enter", Does: "send, or run the highlighted command"},
@@ -244,11 +245,14 @@ type Terminal interface {
 
 // EditorOptions configures an inline line Editor.
 type EditorOptions struct {
-	In         io.Reader
-	Out        io.Writer
-	Styles     Styles
-	Terminal   Terminal
-	Commands   func() []SlashItem
+	In       io.Reader
+	Out      io.Writer
+	Styles   Styles
+	Terminal Terminal
+	Commands func() []SlashItem
+	// Files returns workspace-relative file and directory paths (directories
+	// suffixed with "/") for the inline "@" mention completion menu.
+	Files      func() []string
 	OnShiftTab func() string
 	// Status returns the hint drawn at the left under the input line and the
 	// tone that colors the prompt; an empty text draws no line.
@@ -289,6 +293,7 @@ type Editor struct {
 	styles      Styles
 	tty         Terminal
 	commands    func() []SlashItem
+	files       func() []string
 	onShiftTab  func() string
 	status      func() (string, Tone)
 	footer      func() (string, Tone, string)
@@ -624,6 +629,7 @@ func NewEditor(opts EditorOptions) *Editor {
 		styles:      opts.Styles,
 		tty:         tty,
 		commands:    opts.Commands,
+		files:       opts.Files,
 		onShiftTab:  opts.OnShiftTab,
 		status:      opts.Status,
 		footer:      opts.Footer,
@@ -1960,6 +1966,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 			s.clusters = append(s.clusters[:s.cursor], s.clusters[s.cursor+1:]...)
 			s.byteLen -= len(removed)
 			s.recombineAroundCursor()
+			s.resetMenu()
 			s.redrawLocked(true)
 		}
 		return false, "", nil
@@ -1980,6 +1987,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 			s.clusters = append(s.clusters[:s.cursor], s.clusters[s.cursor+1:]...)
 			s.byteLen -= len(removed)
 			s.recombineAroundCursor()
+			s.resetMenu()
 			s.redrawLocked(true)
 		}
 		return false, "", nil
@@ -2034,6 +2042,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 	case keyCtrlU:
 		if s.cursor > 0 {
 			s.setText(strings.Join(s.clusters[s.cursor:], ""), 0)
+			s.resetMenu()
 			s.redrawLocked(true)
 		}
 		return false, "", nil
@@ -2041,12 +2050,14 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 	case keyCtrlK:
 		if s.cursor < len(s.clusters) {
 			s.setText(strings.Join(s.clusters[:s.cursor], ""), s.cursor)
+			s.resetMenu()
 			s.redrawLocked(true)
 		}
 		return false, "", nil
 
 	case keyCtrlW:
 		s.deletePrevWord()
+		s.resetMenu()
 		s.redrawLocked(true)
 		return false, "", nil
 
@@ -2078,12 +2089,21 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 		return false, "", nil
 
 	case keyUp:
-		matches := s.activeMenuItems()
-		if len(matches) > 0 {
+		if matches := s.activeMenuItems(); len(matches) > 0 {
 			if s.menuIndex > 0 {
 				s.menuIndex--
 			} else {
 				s.menuIndex = len(matches) - 1
+			}
+			s.menuMoved = true
+			s.redrawLocked(true)
+			return false, "", nil
+		}
+		if fileMatches, _ := s.activeFileMenuItems(); len(fileMatches) > 0 {
+			if s.menuIndex > 0 {
+				s.menuIndex--
+			} else {
+				s.menuIndex = len(fileMatches) - 1
 			}
 			s.menuMoved = true
 			s.redrawLocked(true)
@@ -2094,9 +2114,14 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 		return false, "", nil
 
 	case keyDown:
-		matches := s.activeMenuItems()
-		if len(matches) > 0 {
+		if matches := s.activeMenuItems(); len(matches) > 0 {
 			s.menuIndex = (s.menuIndex + 1) % len(matches)
+			s.menuMoved = true
+			s.redrawLocked(true)
+			return false, "", nil
+		}
+		if fileMatches, _ := s.activeFileMenuItems(); len(fileMatches) > 0 {
+			s.menuIndex = (s.menuIndex + 1) % len(fileMatches)
 			s.menuMoved = true
 			s.redrawLocked(true)
 			return false, "", nil
@@ -2106,13 +2131,18 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 		return false, "", nil
 
 	case keyTab:
-		matches := s.activeMenuItems()
-		if len(matches) > 0 {
+		if matches := s.activeMenuItems(); len(matches) > 0 {
 			idx := min(max(0, s.menuIndex), len(matches)-1)
 			// The trailing space closes the menu and leaves the cursor ready
 			// for arguments, whose hint is then drawn dim after it.
 			s.setText("/"+matches[idx].Name+" ", -1)
 			s.resetMenu()
+			s.redrawLocked(true)
+			return false, "", nil
+		}
+		if fileMatches, span := s.activeFileMenuItems(); len(fileMatches) > 0 {
+			idx := min(max(0, s.menuIndex), len(fileMatches)-1)
+			s.acceptFileMentionLocked(span, fileMatches[idx])
 			s.redrawLocked(true)
 		}
 		return false, "", nil
@@ -2158,6 +2188,12 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 		// An empty main prompt ignores Enter instead of leaving a bare "> "
 		// row in the scrollback; transient prompts still accept an empty answer.
 		if !s.transient && len(s.pastes) == 0 && strings.TrimSpace(strings.Join(s.clusters, "")) == "" {
+			return false, "", nil
+		}
+		if fileMatches, span := s.activeFileMenuItems(); len(fileMatches) > 0 {
+			idx := min(max(0, s.menuIndex), len(fileMatches)-1)
+			s.acceptFileMentionLocked(span, fileMatches[idx])
+			s.redrawLocked(true)
 			return false, "", nil
 		}
 		// With the menu open, Enter runs the highlighted command unless the
@@ -3133,7 +3169,11 @@ func (s *editSession) redrawLocked(showMenu bool) {
 
 	menuShown := false
 	if showMenu {
-		if lines := s.menuLinesLocked(cols); len(lines) > 0 {
+		lines := s.menuLinesLocked(cols)
+		if len(lines) == 0 {
+			lines = s.fileMenuLinesLocked(cols)
+		}
+		if len(lines) > 0 {
 			menuShown = true
 			for _, ln := range lines {
 				frame.WriteString("\r\n" + ln)

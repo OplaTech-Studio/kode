@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -94,6 +95,11 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	}
 
 	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	if ac.Authorizer != nil {
+		if dec, reason := ac.Authorizer.CheckRead(rawPath); dec == agent.DecisionDeny {
+			return CallOutput{Content: "read_file: " + reason, IsError: true}, nil
+		}
+	}
 
 	target, err := t.resolveReadRoot(ctx, ac, rawPath)
 	if err != nil {
@@ -101,6 +107,11 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	}
 	if target.denied != nil {
 		return *target.denied, nil
+	}
+	if ac.Authorizer != nil && target.root == t.state.wsRoot {
+		if dec, reason := ac.Authorizer.CheckRead(target.relInRoot); dec == agent.DecisionDeny {
+			return CallOutput{Content: "read_file: " + reason, IsError: true}, nil
+		}
 	}
 
 	// The per-path mutex is held by a write through its post-edit hook, and a
