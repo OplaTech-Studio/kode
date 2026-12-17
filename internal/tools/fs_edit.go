@@ -435,8 +435,16 @@ func (s *sharedFSState) writeLocked(
 		}
 	}
 
+	var undoCheckpoint func()
+	if s.checkpoints != nil {
+		undoCheckpoint = s.checkpoints.recordPreWrite(relPath, diskBytes, existingPerm, exists)
+	}
+
 	if !exists {
 		if mkErr := mkdirAllViaRoot(s.wsRoot, filepath.Dir(relPath)); mkErr != nil {
+			if undoCheckpoint != nil {
+				undoCheckpoint()
+			}
 			return lockedWriteResult{failed: &CallOutput{
 				Content: fmt.Sprintf("%s %s: create parent directory: %v", op, relPath, mkErr),
 				IsError: true,
@@ -445,10 +453,17 @@ func (s *sharedFSState) writeLocked(
 	}
 
 	if wErr := atomicWriteViaRoot(s.wsRoot, relPath, []byte(contentA), desiredPerm); wErr != nil {
+		if undoCheckpoint != nil {
+			undoCheckpoint()
+		}
 		return lockedWriteResult{failed: &CallOutput{
 			Content: fmt.Sprintf("%s %s: %v", op, relPath, wErr),
 			IsError: true,
 		}}, nil
+	}
+
+	if s.checkpoints != nil {
+		s.checkpoints.recordPostWrite(relPath, []byte(contentA))
 	}
 
 	hookOutcome, hookErr := s.hooks.RunPostEdit(ctx, relPath)
@@ -459,6 +474,9 @@ func (s *sharedFSState) writeLocked(
 	bytesB, _, existsAfter, afterErr := readWorkspaceFileForWrite(s.wsRoot, relPath)
 	if afterErr != nil || !existsAfter {
 		bytesB = []byte(contentA)
+	}
+	if s.checkpoints != nil {
+		s.checkpoints.recordPostWrite(relPath, bytesB)
 	}
 	if ac.ReadTracker != nil {
 		ac.ReadTracker.Record(trackerKey, sha256Bytes(bytesB))
@@ -481,9 +499,9 @@ func staleReadMessage(op, relPath string, tracker *ReadTracker, key string) stri
 	return fmt.Sprintf("%s %s: file changed since last read, re-read it", op, relPath)
 }
 
-func formatLineDelta(before, after string) string {
+func countLineDelta(before, after string) (added, removed int) {
 	if before == after {
-		return ""
+		return 0, 0
 	}
 	oldLines := splitLines(before)
 	newLines := splitLines(after)
@@ -498,7 +516,7 @@ func formatLineDelta(before, after string) string {
 	}
 	oldMid := oldLines[prefix : len(oldLines)-suffix]
 	newMid := newLines[prefix : len(newLines)-suffix]
-	removed, added := len(oldMid), len(newMid)
+	removed, added = len(oldMid), len(newMid)
 	if removed <= maxDiffLines && added <= maxDiffLines {
 		// A post-edit formatter can touch lines far from the edit; only the
 		// lines outside a longest common subsequence changed.
@@ -506,6 +524,11 @@ func formatLineDelta(before, after string) string {
 		removed -= common
 		added -= common
 	}
+	return added, removed
+}
+
+func formatLineDelta(before, after string) string {
+	added, removed := countLineDelta(before, after)
 	switch {
 	case added > 0 && removed > 0:
 		return fmt.Sprintf("+%d -%d", added, removed)
@@ -684,9 +707,12 @@ func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.File
 	}
 
 	tmpRel := fmt.Sprintf("%s.kode-tmp-%d-%d", relPath, os.Getpid(), atomicTmpSeq.Add(1))
-	f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm)
 	if err != nil {
 		return err
+	}
+	if perm != 0 {
+		_ = f.Chmod(perm)
 	}
 
 	_, writeErr := f.Write(data)
@@ -700,6 +726,10 @@ func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.File
 		return closeErr
 	}
 
+	if linfo, lerr := root.Lstat(relPath); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		_ = root.Remove(tmpRel)
+		return errors.New("refusing to overwrite symbolic link")
+	}
 	if err := root.Rename(tmpRel, relPath); err != nil {
 		_ = root.Remove(tmpRel)
 		return err

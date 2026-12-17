@@ -120,7 +120,7 @@ func (t *ReadTracker) Seen(key string) bool {
 	return ok
 }
 
-// Matches reports whether key has been read by this agent and matches diskSum.
+// Matching reports whether key has been read by this agent and matches diskSum.
 func (t *ReadTracker) Matches(key string, diskSum [32]byte) bool {
 	if t == nil {
 		return false
@@ -132,6 +132,56 @@ func (t *ReadTracker) Matches(key string, diskSum [32]byte) bool {
 		return false
 	}
 	return subtle.ConstantTimeCompare(recorded[:], diskSum[:]) == 1
+}
+
+// Forget removes key so the next edit requires reading the file again.
+func (t *ReadTracker) Forget(key string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	delete(t.hashes, key)
+	t.mu.Unlock()
+}
+
+// Reset clears all recorded file hashes.
+func (t *ReadTracker) Reset() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	clear(t.hashes)
+	t.mu.Unlock()
+}
+
+// Snapshot returns a copy of all recorded file hashes.
+func (t *ReadTracker) Snapshot() map[string][32]byte {
+	if t == nil {
+		return nil
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if len(t.hashes) == 0 {
+		return nil
+	}
+	out := make(map[string][32]byte, len(t.hashes))
+	for k, v := range t.hashes {
+		out[k] = v
+	}
+	return out
+}
+
+// Restore replaces all recorded file hashes with snap.
+func (t *ReadTracker) Restore(snap map[string][32]byte) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	clear(t.hashes)
+	for k, v := range snap {
+		t.hashes[k] = v
+	}
+	t.mu.Unlock()
 }
 
 // AgentContext carries per-agent identity, narrowed permissions, and isolated read-hashes.
@@ -178,6 +228,7 @@ type CoreOptions struct {
 	Authorizer         *agent.Authorizer
 	ReadTracker        *ReadTracker
 	Todos              *TodoStore
+	Checkpoints        *CheckpointStore
 	Approver           Approver
 	SandboxStatus      sandbox.Status
 	SelfExecutable     string
@@ -215,6 +266,7 @@ type sharedFSState struct {
 	defaultAuth    *agent.Authorizer
 	defaultTracker *ReadTracker
 	todos          *TodoStore
+	checkpoints    *CheckpointStore
 	approver       Approver
 	sandboxStatus  sandbox.Status
 	selfExe        string
@@ -281,6 +333,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		defaultAuth:         opts.Authorizer,
 		defaultTracker:      tracker,
 		todos:               todos,
+		checkpoints:         opts.Checkpoints,
 		approver:            opts.Approver,
 		sandboxStatus:       opts.SandboxStatus,
 		selfExe:             opts.SelfExecutable,

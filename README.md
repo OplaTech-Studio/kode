@@ -146,13 +146,14 @@ kode -p "summarize internal/agent" # answer once and exit
 | `ctrl+t` | toggle or show the todo list |
 | `ctrl+v` | paste an image from the clipboard |
 | `esc` | close the command menu, or leave bash mode |
+| `esc esc` | rewind code and/or conversation (`/rewind`) |
 | `ctrl+c` | clear the input, or stop the running turn |
 | `wheel`, `pgup` / `pgdn` | scroll the conversation (fullscreen) |
 | `ctrl+home` / `ctrl+end` | jump to the top or the bottom (fullscreen) |
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/lsp`, `/tui`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/rewind`, `/lsp`, `/tui`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 
@@ -198,6 +199,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 ### Memory
 
 - Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it.
+- Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring.
 - `AGENTS.md` at the root is part of the prefix; nested `AGENTS.md` files are attached when the agent works in that directory, without touching the prefix. `/memory` shows, adds to or clears the notes pinned in `MEMORY.md`.
 - `/init` surveys the repository to create or improve `AGENTS.md` (and `CLAUDE.md` pointing to `@AGENTS.md` when absent) through normal diff review and approval.
 - A local temporal memory graph in SQLite keeps the facts the agent records; a fact is superseded or invalidated, not silently overwritten.

@@ -1026,3 +1026,25 @@ func TestTUICommandShowsAndSwitchesTheRenderer(t *testing.T) {
 		t.Errorf("/tui without a terminal = %q", res.Output)
 	}
 }
+
+func TestSlashRouterRewindCommand(t *testing.T) {
+	t.Parallel()
+
+	var gotArgs string
+	sr := slash.NewRouter(slash.Options{
+		Models:  newTestLLMRouter(t, true),
+		Session: &fakeSession{},
+		Rewind: func(_ context.Context, args string) (string, error) {
+			gotArgs = args
+			return "rewound turn " + args, nil
+		},
+	})
+	help, err := sr.Dispatch(context.Background(), "/help")
+	if err != nil || !strings.Contains(help.Output, "/rewind") || !strings.Contains(help.Output, "esc esc") {
+		t.Fatalf("/help missing /rewind or esc esc:\n%s", help.Output)
+	}
+	res, err := sr.Dispatch(context.Background(), "/rewind 2")
+	if err != nil || !res.Handled || gotArgs != "2" || res.Output != "rewound turn 2" {
+		t.Fatalf("/rewind 2 = (%+v, %v), gotArgs=%q", res, err, gotArgs)
+	}
+}

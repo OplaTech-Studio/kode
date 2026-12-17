@@ -85,6 +85,7 @@ type app struct {
 	Authorizer     *agent.Authorizer
 	ReadTracker    *tools.ReadTracker
 	Todos          *tools.TodoStore
+	Checkpoints    *tools.CheckpointStore
 	Tools          *tools.Registry
 	toolsRef       atomic.Pointer[tools.Registry]
 	// Files is the lazy workspace path cache backing the "@" mention menu.
@@ -239,6 +240,12 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	if a.Todos == nil {
 		a.Todos = tools.NewTodoStore(nil)
 	}
+	if a.Checkpoints == nil {
+		a.Checkpoints = tools.NewCheckpointStore(tools.CheckpointOptions{
+			Dir:       filepath.Join(a.Workspace.ProjectStateDir, "checkpoints"),
+			OnWarning: a.warnOnce,
+		})
+	}
 	if activity != nil {
 		a.Todos.SetOnMainChange(activity.SetTodos)
 	} else {
@@ -289,6 +296,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		Authorizer:          a.Authorizer,
 		ReadTracker:         a.ReadTracker,
 		Todos:               a.Todos,
+		Checkpoints:         a.Checkpoints,
 		Approver:            approver,
 		SandboxStatus:       a.SandboxStatus,
 		SelfExecutable:      a.SelfExecutable,
@@ -839,7 +847,9 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 	if err != nil {
 		return err
 	}
+	endTurn := activeSess.beginTurn(instance, sess)
 	outcome, err := loop.RunTurn(ctx, resolvedPrompt, hooks)
+	endTurn()
 	activity.Finish()
 	activeSess.saveBestEffort(ctx, instance, sess)
 	if err != nil {
@@ -1135,6 +1145,9 @@ func runInteractiveREPL(
 		session: session, active: activeSess, now: nowFn,
 		runTerminal: runOnTerminal, openFile: instance.openWithSystem,
 	}
+	rewind := &rewindUI{
+		app: instance, prompter: prompter, session: session, active: activeSess,
+	}
 	if tui != nil {
 		tui.history, tui.label = session.History, instance.toolCallLabel
 	}
@@ -1152,7 +1165,7 @@ func runInteractiveREPL(
 	sbStatus := instance.SandboxStatus
 	slashRouter = slash.NewRouter(slash.Options{
 		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, todos: instance.Todos, activity: activity, warn: instance.warnOnce},
+		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, todos: instance.Todos, reads: instance.ReadTracker, activity: activity, warn: instance.warnOnce},
 		Compactor:     sessionCompactorAdapter{app: instance, session: session, router: instance.LLMRouter, active: activeSess},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
@@ -1210,6 +1223,7 @@ func runInteractiveREPL(
 		},
 		GraphView: prompter,
 		Artifacts: artifacts.command,
+		Rewind:    rewind.command,
 	})
 
 	var lastEmptyCtrlC time.Time
@@ -1252,6 +1266,21 @@ func runInteractiveREPL(
 			if readErr != nil {
 				if errors.Is(readErr, io.EOF) || errors.Is(readErr, context.Canceled) {
 					return nil
+				}
+				if errors.Is(readErr, ui.ErrRewindRequested) {
+					lastEmptyCtrlC = time.Time{}
+					rewindCtx, stopRewind := withInterruptCancel(ctx, opts.InterruptCh)
+					rewindOut, rErr := rewind.command(rewindCtx, "")
+					stopRewind()
+					if rErr != nil {
+						renderer.Error(rErr.Error())
+						continue
+					}
+					if rewindOut != "" && rewindOut != "cancelled" {
+						renderer.Info(rewindOut)
+						renderer.BlankLine()
+					}
+					continue
 				}
 				if errors.Is(readErr, ui.ErrInputInterrupted) {
 					now := nowFn()
@@ -1539,7 +1568,9 @@ func executeInteractiveChatTurn(
 			return texts
 		}
 	}
+	endTurn := activeSess.beginTurn(instance, session)
 	outcome, err := loop.RunTurnWithImages(turnCtx, prompt, images, hooks)
+	endTurn()
 	activity.Finish()
 	_ = flushStream()
 	activeSess.saveBestEffort(ctx, instance, session)
@@ -1672,6 +1703,8 @@ type activeSession struct {
 	routerBase     memory.SessionUsage
 	router         *llm.Router
 	lastCheckpoint string
+	turnCount      int
+	turnSnaps      map[int]turnStateSnapshot
 }
 
 func newActiveSession() *activeSession {
@@ -1699,6 +1732,8 @@ func (s *activeSession) reset() {
 	s.usageBase = memory.SessionUsage{}
 	s.routerBase = routerUsage(s.router)
 	s.lastCheckpoint = ""
+	s.turnCount = 0
+	s.turnSnaps = nil
 }
 
 // currentID is the session's id, saved or not.
@@ -1718,6 +1753,11 @@ func (s *activeSession) savedID() (string, bool) {
 // resumed adopts a stored session, so later saves update it in place and its
 // usage keeps counting from what was stored.
 func (s *activeSession) resumed(a *app, stored memory.StoredSession) {
+	histTurns := len(extractHistoryTurns(stored.History))
+	diskMax := 0
+	if a != nil && a.Checkpoints != nil {
+		diskMax = a.Checkpoints.MaxTurn(stored.Summary.ID)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.router = a.LLMRouter
@@ -1726,6 +1766,8 @@ func (s *activeSession) resumed(a *app, stored memory.StoredSession) {
 	s.usageBase = stored.Summary.Usage
 	s.routerBase = routerUsage(s.router)
 	s.lastCheckpoint = memory.CheckpointSummary(stored.History)
+	s.turnCount = max(histTurns, diskMax)
+	s.turnSnaps = nil
 }
 
 // saveBestEffort persists the session after a turn or /compact and records a
@@ -1812,6 +1854,7 @@ type replSessionController struct {
 	agents    *agent.CustomAgentsCatalog
 	subagents *agent.SubagentExecutor
 	todos     *tools.TodoStore
+	reads     *tools.ReadTracker
 	activity  *ui.Activity
 	warn      func(string)
 }
@@ -1835,6 +1878,9 @@ func (c *replSessionController) ClearHistory() {
 	}
 	if c.todos != nil {
 		c.todos.Clear()
+	}
+	if c.reads != nil {
+		c.reads.Reset()
 	}
 	if c.activity != nil {
 		c.activity.RestoreTodos(nil)

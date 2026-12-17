@@ -47,8 +47,9 @@ const (
 	// Pastes longer than this are shown as "[Pasted text #N +M lines]" and
 	// expanded on submit, as in Claude Code: redrawing a large paste on every key
 	// press is slow and a paste taller than the screen cannot be redrawn in place.
-	collapsePasteBytes = 2048
-	collapsePasteLines = 8
+	collapsePasteBytes    = 2048
+	collapsePasteLines    = 8
+	doubleEscRewindWindow = time.Second
 )
 
 // ErrInputInterrupted reports Ctrl+C: on an empty line in ReadLine, or at any
@@ -56,6 +57,9 @@ const (
 // means "no, and stop": the caller should cancel the whole turn. Esc or n only
 // rejects the one action and lets the turn go on.
 var ErrInputInterrupted = errors.New("input interrupted")
+
+// ErrRewindRequested reports Esc pressed twice on an empty main input box.
+var ErrRewindRequested = errors.New("rewind requested")
 
 // SlashItem describes a slash command entry displayed in the inline "/" suggestion menu.
 type SlashItem struct {
@@ -129,6 +133,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "ctrl+r", Does: "search earlier prompts in this project"},
 	{Keys: "ctrl+v", Does: "paste an image from the clipboard"},
 	{Keys: "esc", Does: "close the command menu, or leave bash mode"},
+	{Keys: "esc esc", Does: "rewind code and/or conversation (/rewind)"},
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
 	{Keys: "ctrl+o", Does: "sub-agent details: every tool call and the answer of the last sub-agents"},
 	{Keys: "ctrl+t", Does: "todo list: show the session's tasks"},
@@ -281,6 +286,8 @@ type EditorOptions struct {
 	// Screen, when set, is the output the editor's Out writes through; it
 	// lets SetFullscreen switch to the fullscreen renderer.
 	Screen *Screen
+	// Now overrides time.Now for double-Esc window checks in tests.
+	Now func() time.Time
 }
 
 // Editor implements a minimalist raw-mode inline terminal editor supporting
@@ -300,6 +307,7 @@ type Editor struct {
 	placeholder func() string
 	pet         *Pet
 	resizeCh    <-chan struct{}
+	now         func() time.Time
 
 	src *ctxReader
 
@@ -620,6 +628,10 @@ func NewEditor(opts EditorOptions) *Editor {
 	if tty == nil {
 		tty = NewOSTerminal(in, out)
 	}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	src := &ctxReader{src: in}
 	e := &Editor{
 		in:          in,
@@ -638,6 +650,7 @@ func NewEditor(opts EditorOptions) *Editor {
 		history:     seedHistory(opts.History),
 		pet:         opts.Pet,
 		resizeCh:    opts.ResizeCh,
+		now:         nowFn,
 		pasteImage:  opts.PasteImage,
 		attachPath:  opts.AttachPath,
 		screen:      opts.Screen,
@@ -1891,6 +1904,7 @@ type editSession struct {
 	menuMoved         bool // the highlight was moved with ↑/↓ since the last edit
 	menuDismissed     bool
 	showKeys          bool // the "?" shortcut list is open
+	lastEmptyEsc      time.Time
 	search            *historySearch
 	done              bool // submitted or abandoned: draw no status line
 	renderedCursorRow int
@@ -1904,14 +1918,19 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 	if s.editor.pet != nil {
 		s.editor.pet.keyPressed()
 	}
+	if ev.kind != keyEscape {
+		s.lastEmptyEsc = time.Time{}
+	}
 	s.notice = ""
 	if s.search != nil || (ev.kind == keyCtrlR && !s.transient) {
+		s.lastEmptyEsc = time.Time{}
 		if done := s.handleSearchKey(ev); done {
 			return false, "", nil
 		}
 	}
 	if s.showKeys {
 		s.showKeys = false
+		s.lastEmptyEsc = time.Time{}
 		if ev.kind == keyEscape || (ev.kind == keyText && ev.text == "?") {
 			s.redrawLocked(true)
 			return false, "", nil
@@ -2172,9 +2191,34 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 	case keyEscape:
 		if s.bash {
 			s.bash = false
+			s.lastEmptyEsc = time.Time{}
 			s.redrawLocked(true)
 			return false, "", nil
 		}
+		hasMenu := len(s.activeMenuItems()) > 0
+		if !hasMenu {
+			fileMatches, _ := s.activeFileMenuItems()
+			hasMenu = len(fileMatches) > 0
+		}
+		if hasMenu && !s.menuDismissed {
+			s.menuDismissed = true
+			s.lastEmptyEsc = time.Time{}
+			s.redrawLocked(false)
+			return false, "", nil
+		}
+		if !s.transient && !s.background && len(s.clusters) == 0 && len(s.pastes) == 0 && len(s.images) == 0 {
+			now := s.editor.now()
+			if !s.lastEmptyEsc.IsZero() && now.Sub(s.lastEmptyEsc) <= doubleEscRewindWindow {
+				s.lastEmptyEsc = time.Time{}
+				s.abandonLocked()
+				return true, "", ErrRewindRequested
+			}
+			s.lastEmptyEsc = now
+			s.notice = "press esc again to rewind (or type /rewind)"
+			s.redrawLocked(true)
+			return false, "", nil
+		}
+		s.lastEmptyEsc = time.Time{}
 		if !s.menuDismissed {
 			s.menuDismissed = true
 			s.redrawLocked(false)

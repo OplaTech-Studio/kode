@@ -381,6 +381,29 @@ func (s *Session) ClearHistory() {
 	}
 }
 
+// TruncateHistory rewinds conversation history back to its first keep messages,
+// leaving the Frozen Session Prefix Snapshot untouched.
+func (s *Session) TruncateHistory(keep int) {
+	if keep < 0 {
+		keep = 0
+	}
+	s.mu.Lock()
+	if keep < len(s.history) {
+		cloned := make([]llm.Message, keep)
+		for i := range keep {
+			cloned[i] = cloneMessage(s.history[i])
+		}
+		s.history = cloned
+	}
+	if len(s.history) == 0 {
+		s.recalled = false
+	}
+	s.mu.Unlock()
+
+	s.budget.Reset()
+	s.rules.reset()
+}
+
 // Compact triggers an immediate Structured Checkpoint compaction (for /compact).
 func (s *Session) Compact(ctx context.Context, provider CompactionModelProvider) (string, error) {
 	hist := s.History()

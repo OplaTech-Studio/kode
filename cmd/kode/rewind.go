@@ -1,0 +1,593 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+type turnStateSnapshot struct {
+	reads map[string][32]byte
+	todos []ui.TodoItem
+}
+
+type historyTurn struct {
+	historyIdx int
+	prompt     string
+}
+
+type rewindTurnEntry struct {
+	turn            int
+	prompt          string
+	changedFiles    int
+	hasConversation bool
+	historyKeep     int
+}
+
+func (e rewindTurnEntry) summary() ui.RewindTurnSummary {
+	return ui.RewindTurnSummary{
+		Turn:         e.turn,
+		Prompt:       e.prompt,
+		ChangedFiles: e.changedFiles,
+	}
+}
+
+type rewindUI struct {
+	app      *app
+	prompter *ui.Prompter
+	session  *agent.Session
+	active   *activeSession
+}
+
+func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) {
+	turns := u.turns()
+	if len(turns) == 0 {
+		return "no turns to rewind in this session", nil
+	}
+	arg := strings.TrimSpace(rawArgs)
+	if u.prompter == nil || !u.prompter.CanAnswer() {
+		if arg != "" {
+			return "", errors.New("/rewind requires an interactive terminal")
+		}
+		return formatPlainRewindTurns(turns), nil
+	}
+
+	var chosenTurn int
+	if arg != "" {
+		n, convErr := strconv.Atoi(arg)
+		if convErr != nil || n < 1 {
+			return "", fmt.Errorf("invalid turn %q (usage: /rewind [turn])", ui.TermSafe(arg))
+		}
+		chosenTurn = n
+	} else {
+		summaries := make([]ui.RewindTurnSummary, len(turns))
+		for i, t := range turns {
+			summaries[i] = t.summary()
+		}
+		picked, ok, err := u.prompter.PickRewindTurn(ctx, summaries)
+		if cancelledRewind(err) || !ok {
+			return "cancelled", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		chosenTurn = picked
+	}
+
+	idx := slices.IndexFunc(turns, func(t rewindTurnEntry) bool { return t.turn == chosenTurn })
+	if idx < 0 {
+		return "", fmt.Errorf("turn %d not found in this session", chosenTurn)
+	}
+	selected := turns[idx]
+
+	turnsRemoved := 0
+	for _, t := range turns {
+		if t.turn >= selected.turn && t.hasConversation {
+			turnsRemoved++
+		}
+	}
+
+	sessID := u.active.currentID()
+	var plan tools.RestorePlan
+	if u.app != nil && u.app.Tools != nil {
+		var err error
+		plan, err = u.app.Tools.PlanRestore(sessID, selected.turn)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	mode, err := u.prompter.PickRewindMode(ctx, selected.summary(), turnsRemoved, len(plan.Files))
+	if cancelledRewind(err) || mode == ui.RewindCancel {
+		return "cancelled", nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	if mode == ui.RewindConversationOnly && !selected.hasConversation {
+		return fmt.Sprintf("turn %d was already compacted; only its file checkpoint remains", selected.turn), nil
+	}
+	if mode == ui.RewindCodeOnly {
+		if len(plan.Files) == 0 {
+			return fmt.Sprintf("no file changes captured from turn %d onward (changes made by bash or ! are not captured)", selected.turn), nil
+		}
+		if plan.RestorableCount() == 0 {
+			return formatUnrestorableReport(selected.turn, plan.Files), nil
+		}
+	}
+
+	fileSummaries := make([]ui.RewindFileSummary, len(plan.Files))
+	for i, f := range plan.Files {
+		fileSummaries[i] = ui.RewindFileSummary{
+			Path:       f.RelPath,
+			Action:     string(f.Action),
+			Added:      f.Added,
+			Removed:    f.Removed,
+			ModeChange: f.ModeChange,
+			Restorable: f.Restorable,
+			Reason:     f.Reason,
+		}
+	}
+
+	confirmed, err := u.prompter.ConfirmRewind(ctx, ui.RewindConfirmPrompt{
+		Turn:         selected.turn,
+		Prompt:       selected.prompt,
+		Mode:         mode,
+		TurnsRemoved: turnsRemoved,
+		Files:        fileSummaries,
+	})
+	if cancelledRewind(err) || !confirmed {
+		return "cancelled", nil
+	}
+	if err != nil {
+		return "", err
+	}
+
+	return u.applyRewind(ctx, selected, mode, plan)
+}
+
+func (u *rewindUI) applyRewind(
+	ctx context.Context,
+	selected rewindTurnEntry,
+	mode ui.RewindMode,
+	plan tools.RestorePlan,
+) (string, error) {
+	var outcome tools.RestoreOutcome
+	includeCode := mode == ui.RewindBoth || mode == ui.RewindCodeOnly
+	includeConv := mode == ui.RewindBoth || mode == ui.RewindConversationOnly
+
+	if includeCode && u.app != nil && u.app.Tools != nil {
+		var err error
+		outcome, err = u.app.Tools.ExecuteRestore(ctx, plan, includeConv)
+		if err != nil {
+			return "", err
+		}
+		if u.app.Files != nil {
+			u.app.Files.Invalidate()
+		}
+	}
+
+	convRewound := false
+	if includeConv {
+		convRewound = u.rewindConversation(ctx, selected, !includeCode, outcome.Skipped)
+	}
+
+	return formatRewindResult(selected.turn, outcome, convRewound), nil
+}
+
+func (u *rewindUI) rewindConversation(
+	ctx context.Context,
+	selected rewindTurnEntry,
+	discardCheckpoints bool,
+	skippedFiles []tools.RestoreFilePlan,
+) bool {
+	if u.session == nil || u.active == nil {
+		return false
+	}
+	sessID := u.active.currentID()
+	if discardCheckpoints && u.app != nil && u.app.Checkpoints != nil {
+		_ = u.app.Checkpoints.DiscardTurnsFrom(sessID, selected.turn)
+	}
+	if !selected.hasConversation {
+		return false
+	}
+
+	prevHist := u.session.History()
+	keep := min(max(0, selected.historyKeep), len(prevHist))
+	u.session.TruncateHistory(keep)
+
+	snap, hasSnap := u.active.snapshotForTurn(selected.turn)
+	if u.app != nil && u.app.Todos != nil {
+		var nextTodos []ui.TodoItem
+		if hasSnap {
+			nextTodos = snap.todos
+		} else {
+			nextTodos = reconstructTodosAt(prevHist, keep, u.app.Todos.MainItems())
+		}
+		if len(nextTodos) == 0 {
+			u.app.Todos.Clear()
+			if u.app.activity != nil {
+				u.app.activity.RestoreTodos(nil)
+			}
+		} else {
+			_ = u.app.Todos.SetMainItems(nextTodos)
+			if u.app.activity != nil {
+				u.app.activity.RestoreTodos(nextTodos)
+			}
+		}
+	}
+
+	if u.app != nil && u.app.ReadTracker != nil {
+		if hasSnap {
+			u.app.ReadTracker.Restore(snap.reads)
+			if u.app.Tools != nil {
+				for _, sk := range skippedFiles {
+					u.app.Tools.ForgetRead(sk.RelPath)
+				}
+			}
+		} else {
+			u.app.ReadTracker.Reset()
+		}
+	}
+
+	u.active.rewindToBeforeTurn(selected.turn)
+	u.active.saveAfterRewind(ctx, u.app, u.session)
+	return true
+}
+
+func (u *rewindUI) turns() []rewindTurnEntry {
+	if u.session == nil || u.active == nil {
+		return nil
+	}
+	hist := u.session.History()
+	histTurns := extractHistoryTurns(hist)
+	sessID := u.active.currentID()
+
+	var counts map[int]int
+	maxFileTurn := 0
+	if u.app != nil && u.app.Checkpoints != nil {
+		counts = u.app.Checkpoints.TurnCounts(sessID)
+		for t := range counts {
+			maxFileTurn = max(maxFileTurn, t)
+		}
+	}
+
+	total := max(len(histTurns), u.active.currentTurnCount(), maxFileTurn)
+	if total == 0 {
+		return nil
+	}
+
+	firstHistTurn := total - len(histTurns) + 1
+	var entries []rewindTurnEntry
+	for t := 1; t < firstHistTurn; t++ {
+		if counts[t] > 0 {
+			entries = append(entries, rewindTurnEntry{
+				turn:            t,
+				prompt:          "(compacted turn)",
+				changedFiles:    counts[t],
+				hasConversation: false,
+			})
+		}
+	}
+	for i, ht := range histTurns {
+		turnNum := firstHistTurn + i
+		entries = append(entries, rewindTurnEntry{
+			turn:            turnNum,
+			prompt:          ht.prompt,
+			changedFiles:    counts[turnNum],
+			hasConversation: true,
+			historyKeep:     ht.historyIdx,
+		})
+	}
+
+	// Newest turn first so the cursor starts on the most recent turn.
+	slices.SortFunc(entries, func(a, b rewindTurnEntry) int {
+		return cmp.Compare(b.turn, a.turn)
+	})
+	return entries
+}
+
+const sessionCompactionPrefix = "[Session Compaction Checkpoint]"
+
+func extractHistoryTurns(hist []llm.Message) []historyTurn {
+	var out []historyTurn
+	for i, m := range hist {
+		if m.Role != llm.RoleUser {
+			continue
+		}
+		if i == 0 && strings.HasPrefix(m.Content, sessionCompactionPrefix) {
+			continue
+		}
+		// Mid-turn TakeUserMessages injections immediately follow a RoleTool message.
+		if i > 0 && hist[i-1].Role == llm.RoleTool {
+			continue
+		}
+		// Trailing unsent AddUserContext (such as "!" bash mode before the next prompt) has no reply yet.
+		if i+1 >= len(hist) {
+			continue
+		}
+		out = append(out, historyTurn{
+			historyIdx: i,
+			prompt:     cleanTurnPromptPreview(m.Content),
+		})
+	}
+	return out
+}
+
+func cleanTurnPromptPreview(content string) string {
+	text := strings.TrimSuffix(content, agent.AgedImagesNote)
+	text = stripXMLContextTag(text, "artifact_comments")
+	text = stripXMLContextTag(text, "artifact_decision")
+	typed := strings.TrimSpace(ui.TypedText(text))
+	return strings.Join(strings.Fields(typed), " ")
+}
+
+func stripXMLContextTag(s, tag string) string {
+	openTag := "<" + tag + ">"
+	closeTag := "</" + tag + ">"
+	for {
+		start := strings.Index(s, openTag)
+		if start < 0 {
+			return s
+		}
+		end := strings.Index(s[start:], closeTag)
+		if end < 0 {
+			return s
+		}
+		s = strings.TrimSpace(s[:start] + "\n" + s[start+end+len(closeTag):])
+	}
+}
+
+// reconstructTodosAt recovers the main agent's todo list as of hist[:keep] when
+// rewinding a resumed session that has no in-memory pre-turn snapshot.
+func reconstructTodosAt(hist []llm.Message, keep int, current []ui.TodoItem) []ui.TodoItem {
+	if keep <= 0 {
+		return nil
+	}
+	results := make(map[string]llm.Message)
+	for _, m := range hist {
+		if m.Role == llm.RoleTool && m.ToolCallID != "" {
+			results[m.ToolCallID] = m
+		}
+	}
+	parseCall := func(args string) ([]ui.TodoItem, bool) {
+		var raw struct {
+			Items []ui.TodoItem `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(args), &raw); err != nil || raw.Items == nil {
+			return nil, false
+		}
+		items, err := ui.ValidateTodoItems(raw.Items)
+		if err != nil {
+			return nil, false
+		}
+		return items, true
+	}
+
+	for i := keep - 1; i >= 0; i-- {
+		if hist[i].Role != llm.RoleAssistant {
+			continue
+		}
+		for j := len(hist[i].ToolCalls) - 1; j >= 0; j-- {
+			tc := hist[i].ToolCalls[j]
+			if tc.Name != "todo_write" {
+				continue
+			}
+			if res, ok := results[tc.ID]; ok && res.IsError {
+				continue
+			}
+			if items, ok := parseCall(tc.Arguments); ok {
+				return items
+			}
+		}
+	}
+
+	// No todo_write in hist[:keep]; if one ran in the truncated suffix hist[keep:], clear to nil.
+	for i := keep; i < len(hist); i++ {
+		for _, tc := range hist[i].ToolCalls {
+			if tc.Name == "todo_write" {
+				return nil
+			}
+		}
+	}
+	return current
+}
+
+func cancelledRewind(err error) bool {
+	return errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, context.Canceled)
+}
+
+func formatPlainRewindTurns(turns []rewindTurnEntry) string {
+	var b strings.Builder
+	b.WriteString("turns in this session (changes made by bash or ! are not captured):")
+	for _, t := range turns {
+		preview := t.prompt
+		if preview == "" {
+			preview = "(empty prompt)"
+		}
+		runes := []rune(ui.TermSafe(preview))
+		if len(runes) > 72 {
+			preview = string(runes[:71]) + "…"
+		} else {
+			preview = string(runes)
+		}
+		fmt.Fprintf(&b, "\n  #%d  (%d %s)  %s", t.turn, t.changedFiles, plural(t.changedFiles, "file", "files"), preview)
+	}
+	return b.String()
+}
+
+func formatUnrestorableReport(turn int, files []tools.RestoreFilePlan) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "cannot restore files from turn %d onward:", turn)
+	for _, f := range files {
+		reason := f.Reason
+		if reason == "" {
+			reason = "modified outside kode's file tools"
+		}
+		fmt.Fprintf(&b, "\n  [warn] %s: not restorable (%s)", oneLine(f.RelPath), oneLine(reason))
+	}
+	return b.String()
+}
+
+func formatRewindResult(turn int, outcome tools.RestoreOutcome, convRewound bool) string {
+	var parts []string
+	if n := len(outcome.Restored); n > 0 {
+		parts = append(parts, fmt.Sprintf("restored %d %s", n, plural(n, "file", "files")))
+	}
+	if n := len(outcome.Deleted); n > 0 {
+		parts = append(parts, fmt.Sprintf("deleted %d %s", n, plural(n, "file", "files")))
+	}
+	if convRewound {
+		parts = append(parts, "rewound conversation")
+	}
+	if n := len(outcome.Skipped); n > 0 {
+		parts = append(parts, fmt.Sprintf("skipped %d not restorable", n))
+	}
+	summary := fmt.Sprintf("✓ rewound to before turn %d", turn)
+	if len(parts) > 0 {
+		summary += " (" + strings.Join(parts, ", ") + ")"
+	}
+	var b strings.Builder
+	b.WriteString(summary)
+	for _, sk := range outcome.Skipped {
+		reason := sk.Reason
+		if reason == "" {
+			reason = "modified outside kode's file tools"
+		}
+		fmt.Fprintf(&b, "\n  [warn] %s: not restorable (%s)", oneLine(sk.RelPath), oneLine(reason))
+	}
+	return b.String()
+}
+
+func (s *activeSession) currentTurnCount() int {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.turnCount
+}
+
+func (s *activeSession) snapshotForTurn(turn int) (turnStateSnapshot, bool) {
+	if s == nil {
+		return turnStateSnapshot{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.turnSnaps == nil {
+		return turnStateSnapshot{}, false
+	}
+	snap, ok := s.turnSnaps[turn]
+	return snap, ok
+}
+
+func (s *activeSession) rewindToBeforeTurn(turn int) {
+	if s == nil || turn < 1 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if turn-1 < s.turnCount {
+		s.turnCount = turn - 1
+	}
+	for t := range s.turnSnaps {
+		if t >= turn {
+			delete(s.turnSnaps, t)
+		}
+	}
+}
+
+// beginTurn allocates the 1-based turn number, snapshots ReadTracker and Todos,
+// and activates file checkpointing on a.Tools until the returned closure runs.
+func (s *activeSession) beginTurn(a *app, sess *agent.Session) func() {
+	if s == nil || a == nil || sess == nil {
+		return func() {}
+	}
+	preHist := sess.History()
+	preHistLen := len(preHist)
+	histTurns := len(extractHistoryTurns(preHist))
+
+	var reads map[string][32]byte
+	if a.ReadTracker != nil {
+		reads = a.ReadTracker.Snapshot()
+	}
+	var todos []ui.TodoItem
+	if a.Todos != nil {
+		todos = a.Todos.MainItems()
+	}
+
+	s.mu.Lock()
+	sessID := s.id
+	diskMax := 0
+	if a.Checkpoints != nil {
+		diskMax = a.Checkpoints.MaxTurn(sessID)
+	}
+	s.turnCount = max(s.turnCount, histTurns, diskMax)
+	nextTurn := s.turnCount + 1
+	s.turnCount = nextTurn
+	if s.turnSnaps == nil {
+		s.turnSnaps = make(map[int]turnStateSnapshot)
+	}
+	s.turnSnaps[nextTurn] = turnStateSnapshot{reads: reads, todos: todos}
+	s.mu.Unlock()
+
+	if a.Tools != nil {
+		a.Tools.BeginTurn(sessID, nextTurn)
+	}
+	return func() {
+		if a.Tools != nil {
+			a.Tools.EndTurn()
+		}
+		if len(sess.History()) == preHistLen && (a.Checkpoints == nil || a.Checkpoints.TurnFileCount(sessID, nextTurn) == 0) {
+			s.mu.Lock()
+			if s.turnCount == nextTurn {
+				s.turnCount = nextTurn - 1
+			}
+			delete(s.turnSnaps, nextTurn)
+			s.mu.Unlock()
+		}
+	}
+}
+
+// saveAfterRewind persists the truncated session history (or deletes the stored
+// row when rewound all the way before turn 1).
+func (s *activeSession) saveAfterRewind(parentCtx context.Context, a *app, sess *agent.Session) {
+	if s == nil || a == nil || sess == nil || a.Sessions == nil {
+		return
+	}
+	hist := sess.History()
+	if len(hist) > 0 {
+		s.saveBestEffort(parentCtx, a, sess)
+		return
+	}
+	s.mu.Lock()
+	id, rev := s.id, s.revision
+	s.lastCheckpoint = ""
+	s.mu.Unlock()
+	if rev <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 5*time.Second)
+	defer cancel()
+	if err := a.Sessions.Delete(ctx, a.Workspace.CWD, id, rev); err != nil {
+		a.warnOnce("session rewind not saved: " + err.Error())
+		return
+	}
+	s.mu.Lock()
+	if s.id == id {
+		s.revision = 0
+	}
+	s.mu.Unlock()
+}

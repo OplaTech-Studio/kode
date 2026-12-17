@@ -233,6 +233,58 @@ func (s *SessionStore) Save(ctx context.Context, in SaveSessionInput) (SaveResul
 	}, nil
 }
 
+// Delete removes a stored session and its messages when revision still matches
+// (used when /rewind truncates a previously saved session back before turn 1).
+func (s *SessionStore) Delete(ctx context.Context, cwd, id string, revision int64) error {
+	id = strings.TrimSpace(id)
+	cleanedCWD := cleanCWD(cwd)
+	if id == "" || cleanedCWD == "" || revision <= 0 || s == nil || s.dbProv == nil {
+		return nil
+	}
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return err
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete session tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var storedCWD string
+	var storedRev int64
+	err = tx.QueryRowContext(ctx, `SELECT cwd, revision FROM sessions WHERE id = ?;`, id).Scan(&storedCWD, &storedRev)
+	if errors.Is(err, sql.ErrNoRows) {
+		s.forget(id)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load session %s for delete: %w", id, err)
+	}
+	if storedCWD != cleanedCWD || storedRev != revision {
+		// Another process owns or advanced this session; leave its rows intact.
+		s.forget(id)
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_messages WHERE session_id = ?;`, id); err != nil {
+		return fmt.Errorf("delete session_messages %s: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?;`, id); err != nil {
+		return fmt.Errorf("delete sessions %s: %w", id, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete session tx: %w", err)
+	}
+	s.forget(id)
+	return nil
+}
+
+func (s *SessionStore) forget(id string) {
+	s.mu.Lock()
+	delete(s.saved, id)
+	s.mu.Unlock()
+}
+
 var errSessionAdvanced = errors.New("session was saved by another process")
 
 type sessionRow struct {

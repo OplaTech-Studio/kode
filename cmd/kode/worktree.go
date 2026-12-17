@@ -126,6 +126,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			return fail(err)
 		}
 
+		// Checkpoints stays nil so isolated worktree edits do not pollute the main session's rewind manifest.
 		wtReg, err := tools.NewCoreRegistry(tools.CoreOptions{
 			Config:              a.Config,
 			Workspace:           wtWS,

@@ -182,6 +182,9 @@ type Options struct {
 	// Artifacts runs /artifacts with its argument (an artifact name or "");
 	// nil when artifacts are not set up.
 	Artifacts func(ctx context.Context, name string) (string, error)
+	// Rewind runs /rewind with an optional turn selector ("", "1", ...);
+	// nil when rewind is not set up.
+	Rewind func(ctx context.Context, args string) (string, error)
 }
 
 // artifactAlias is the second name of /artifacts.
@@ -192,6 +195,13 @@ func (r *Router) handleArtifacts(ctx context.Context, args string) (string, erro
 		return "", errors.New("artifacts are not available in this session")
 	}
 	return r.opts.Artifacts(ctx, strings.TrimSpace(args))
+}
+
+func (r *Router) handleRewind(ctx context.Context, args string) (string, error) {
+	if r.opts.Rewind == nil {
+		return "", errors.New("/rewind is not available in this session")
+	}
+	return r.opts.Rewind(ctx, strings.TrimSpace(args))
 }
 
 // MemoryGraphViewer shows the memory graph: the interactive view in the
@@ -327,6 +337,11 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[id|kill <id>]",
 		Description: "list, inspect or kill background shell processes",
 	}, r.handleBashes)
+	r.register(CommandSpec{
+		Name:        "rewind",
+		ArgHint:     "[turn]",
+		Description: "undo file edits or rewind conversation (also esc esc)",
+	}, r.handleRewind)
 	r.register(CommandSpec{
 		Name:        "lsp",
 		ArgHint:     "[restart]",
