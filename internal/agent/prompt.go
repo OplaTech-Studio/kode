@@ -40,7 +40,8 @@ Rules:
 - When requirements or design choices have meaningful open questions, use ask_user with concise options rather than guessing.
 - Keep responses technical and direct. Use plain prose or simple Markdown (headings, lists, code blocks, tables); no emojis.
 - To show the user an image file from the workspace, write ![short description](relative/path.png); the terminal may display it. Refer to files as relative/path.go:line so they can be opened.
-- Put plans and reports for the user in artifacts (artifact_write), not workspace files. In plan mode, write the plan with artifact_write kind=plan and call plan_submit instead of editing files.`
+- Put plans and reports for the user in artifacts (artifact_write), not workspace files. In plan mode, write the plan with artifact_write kind=plan and call plan_submit instead of editing files.
+- On multi-step tasks, use todo_write to maintain a checklist (keep at most one item in_progress and mark items completed as you finish them); skip it for trivial one-step requests.`
 )
 
 // SkillSummary is the compact one-line auto-invocable skill entry pinned in the session prefix.

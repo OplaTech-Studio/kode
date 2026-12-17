@@ -71,6 +71,11 @@ type Activity struct {
 	// at the prompt prints without taking mu. A run is not changed once in it.
 	histMu   sync.Mutex
 	finished []*subRun
+
+	// todos holds the main agent's current checklist; pendingTodoText queues
+	// a changed classic checklist to print right under the active tool entry.
+	todos           []TodoItem
+	pendingTodoText string
 }
 
 // maxFinishedSubagents is how many ended sub-agents ctrl+o can still show.
@@ -203,6 +208,9 @@ func (a *Activity) Start(c ToolCall) {
 func (a *Activity) beginLocked() {
 	if a.phase == phaseIdle {
 		a.turnStart, a.step, a.toolsDone = a.now(), 1, 0
+		if s, ok := a.r.statusOut().(*Screen); ok {
+			s.SetTurnRunning(true)
+		}
 	}
 }
 
@@ -307,6 +315,10 @@ func (a *Activity) Done(c ToolCall, result string, isError bool) {
 	}
 	for _, line := range ready {
 		_, _ = io.WriteString(a.r.out, line)
+	}
+	if len(ready) > 0 && a.pendingTodoText != "" {
+		_, _ = io.WriteString(a.r.out, a.pendingTodoText)
+		a.pendingTodoText = ""
 	}
 	a.afterChangeLocked()
 }
@@ -432,8 +444,72 @@ func (a *Activity) Finish() {
 	}
 	clear(a.steps)
 	clear(a.running)
+	if a.pendingTodoText != "" {
+		_, _ = io.WriteString(a.r.out, a.pendingTodoText)
+		a.pendingTodoText = ""
+	}
 	a.detail = ""
 	a.setPhaseLocked(phaseIdle)
+	if s, ok := a.r.statusOut().(*Screen); ok {
+		s.SetTurnRunning(false)
+	}
+}
+
+// SetTodos updates the main agent's checklist. In fullscreen it updates the
+// pinned block above the input box; in classic it prints the checklist whenever
+// it changes.
+func (a *Activity) SetTodos(items []TodoItem) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	changed := !slices.Equal(a.todos, items)
+	a.todos = slices.Clone(items)
+	if s, ok := a.r.statusOut().(*Screen); ok {
+		s.SetTodos(a.todos)
+		if s.Active() {
+			a.pendingTodoText = ""
+			return
+		}
+	}
+	if !changed {
+		return
+	}
+	text := FormatTodoList(a.todos, a.r.styles, a.r.cols()-1)
+	if len(a.running) > 0 || len(a.steps) > 0 {
+		a.pendingTodoText = text
+		return
+	}
+	a.clearLocked()
+	markBlock(a.r.statusOut(), true)
+	_, _ = io.WriteString(a.r.out, text)
+	a.drawLocked()
+}
+
+// RestoreTodos replaces the checklist state on /resume or /clear without
+// emitting a classic change block.
+func (a *Activity) RestoreTodos(items []TodoItem) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.todos = slices.Clone(items)
+	a.pendingTodoText = ""
+	if s, ok := a.r.statusOut().(*Screen); ok {
+		s.SetTodos(a.todos)
+	}
+}
+
+func (a *Activity) todosText() string {
+	a.mu.Lock()
+	items := slices.Clone(a.todos)
+	a.mu.Unlock()
+	if len(items) == 0 {
+		return a.r.styles.Dim("  no todos in this session") + "\n"
+	}
+	return FormatTodoList(items, a.r.styles, a.r.cols()-1)
 }
 
 // hold takes the output lock and clears the status zone; the returned func

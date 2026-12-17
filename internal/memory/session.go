@@ -15,6 +15,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -55,6 +56,7 @@ type StoredSession struct {
 	WorktreeRoot string
 	Prefix       agent.PrefixSnapshot
 	History      []llm.Message
+	Todos        []ui.TodoItem
 }
 
 // SaveSessionInput bundles active session state for atomic persistence in state.db.
@@ -68,6 +70,7 @@ type SaveSessionInput struct {
 	WorktreeRoot string
 	Prefix       agent.PrefixSnapshot
 	History      []llm.Message
+	Todos        []ui.TodoItem
 	Usage        SessionUsage
 }
 
@@ -168,6 +171,18 @@ func (s *SessionStore) Save(ctx context.Context, in SaveSessionInput) (SaveResul
 	if err != nil {
 		return SaveResult{}, fmt.Errorf("marshal session prefix: %w", err)
 	}
+	validatedTodos, err := ui.ValidateTodoItems(in.Todos)
+	if err != nil {
+		return SaveResult{}, fmt.Errorf("validate session todos: %w", err)
+	}
+	todosJSON := "[]"
+	if len(validatedTodos) > 0 {
+		todosBytes, tErr := json.Marshal(validatedTodos)
+		if tErr != nil {
+			return SaveResult{}, fmt.Errorf("marshal session todos: %w", tErr)
+		}
+		todosJSON = string(todosBytes)
+	}
 	encodedMsgs := make([]string, len(in.History))
 	hashes := make([][sha256.Size]byte, len(in.History))
 	for i, m := range in.History {
@@ -189,6 +204,7 @@ func (s *SessionStore) Save(ctx context.Context, in SaveSessionInput) (SaveResul
 		worktree: filepath.Clean(strings.TrimSpace(in.WorktreeRoot)),
 		title:    deriveSessionTitle(in.History),
 		prefix:   string(prefixBytes),
+		todos:    todosJSON,
 		in:       in,
 		msgs:     encodedMsgs,
 		nowText:  s.nowFn().UTC().Format(time.RFC3339Nano),
@@ -220,9 +236,9 @@ func (s *SessionStore) Save(ctx context.Context, in SaveSessionInput) (SaveResul
 var errSessionAdvanced = errors.New("session was saved by another process")
 
 type sessionRow struct {
-	cwd, worktree, title, prefix, nowText string
-	in                                    SaveSessionInput
-	msgs                                  []string
+	cwd, worktree, title, prefix, todos, nowText string
+	in                                           SaveSessionInput
+	msgs                                         []string
 	// keep leading messages are already stored unchanged and stored rows
 	// exist in all, when known is true (the stored revision is the one this
 	// process last wrote or loaded).
@@ -247,10 +263,10 @@ func saveSessionTx(ctx context.Context, db *sql.DB, id string, row sessionRow) (
 		storedRev = 0
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO sessions (
-				id, cwd, worktree_root, title, prefix_json, tool_specs_sha256,
+				id, cwd, worktree_root, title, prefix_json, tool_specs_sha256, todos_json,
 				message_count, input_tokens, cached_tokens, output_tokens, revision, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?);`,
-			id, row.cwd, row.worktree, row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?);`,
+			id, row.cwd, row.worktree, row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, row.todos,
 			len(row.in.History), row.in.Usage.InputTokens, row.in.Usage.CachedInputTokens, row.in.Usage.OutputTokens,
 			row.nowText, row.nowText,
 		); err != nil {
@@ -265,11 +281,11 @@ func saveSessionTx(ctx context.Context, db *sql.DB, id string, row sessionRow) (
 	default:
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sessions SET
-				title = ?, prefix_json = ?, tool_specs_sha256 = ?, message_count = ?,
+				title = ?, prefix_json = ?, tool_specs_sha256 = ?, todos_json = ?, message_count = ?,
 				input_tokens = ?, cached_tokens = ?, output_tokens = ?,
 				revision = revision + 1, updated_at = ?
 			WHERE id = ?;`,
-			row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, len(row.in.History),
+			row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, row.todos, len(row.in.History),
 			row.in.Usage.InputTokens, row.in.Usage.CachedInputTokens, row.in.Usage.OutputTokens,
 			row.nowText, id,
 		); err != nil {
@@ -486,9 +502,9 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 func loadStoredSession(ctx context.Context, db *sql.DB, cwd, id string) (StoredSession, [][sha256.Size]byte, error) {
 	var out StoredSession
 	var hashes [][sha256.Size]byte
-	var prefixRaw, toolsHash, createdRaw, updatedRaw string
+	var prefixRaw, toolsHash, todosRaw, createdRaw, updatedRaw string
 	err := db.QueryRowContext(ctx, `
-		SELECT id, cwd, worktree_root, title, prefix_json, tool_specs_sha256, revision,
+		SELECT id, cwd, worktree_root, title, prefix_json, tool_specs_sha256, todos_json, revision,
 		       message_count, input_tokens, cached_tokens, output_tokens, created_at, updated_at
 		FROM sessions
 		WHERE id = ? AND cwd = ?;`,
@@ -500,6 +516,7 @@ func loadStoredSession(ctx context.Context, db *sql.DB, cwd, id string) (StoredS
 		&out.Summary.Title,
 		&prefixRaw,
 		&toolsHash,
+		&todosRaw,
 		&out.Revision,
 		&out.Summary.MessageCount,
 		&out.Summary.Usage.InputTokens,
@@ -516,6 +533,17 @@ func loadStoredSession(ctx context.Context, db *sql.DB, cwd, id string) (StoredS
 	}
 	if err := json.Unmarshal([]byte(prefixRaw), &out.Prefix); err != nil {
 		return StoredSession{}, nil, fmt.Errorf("decode session prefix %s: %w", id, err)
+	}
+	if trimmedTodos := strings.TrimSpace(todosRaw); trimmedTodos != "" && trimmedTodos != "[]" {
+		var rawTodos []ui.TodoItem
+		if err := json.Unmarshal([]byte(trimmedTodos), &rawTodos); err != nil {
+			return StoredSession{}, nil, fmt.Errorf("decode session todos %s: %w", id, err)
+		}
+		validatedTodos, err := ui.ValidateTodoItems(rawTodos)
+		if err != nil {
+			return StoredSession{}, nil, fmt.Errorf("invalid session todos %s: %w", id, err)
+		}
+		out.Todos = validatedTodos
 	}
 	if out.Prefix.ToolSpecsSHA256 == "" {
 		out.Prefix.ToolSpecsSHA256 = toolsHash

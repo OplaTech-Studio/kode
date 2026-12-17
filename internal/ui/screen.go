@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -129,6 +130,13 @@ type Screen struct {
 	overlay    []string
 	overlayOn  bool
 	overlayBuf bytes.Buffer
+
+	// todos holds the main agent's checklist, pinned above the input box
+	// while a turn runs (unless hidden with ctrl+t) or when toggled idle.
+	todos        []TodoItem
+	turnRunning  bool
+	todoHideTurn bool
+	todoShowIdle bool
 }
 
 // pillRect is where the pill was drawn: row and columns [c0, c1), 0-based.
@@ -265,11 +273,101 @@ func (s *Screen) setOnDockPress(fn func(row, col int)) {
 // screen position x, y; ok is false outside the input box.
 func (s *Screen) dockPointLocked(x, y int) (row, col int, ok bool) {
 	g := s.layoutLocked()
-	top := g.v + g.l
+	top := g.v + g.l + g.t
 	if g.d == 0 || y-1 < top || y-1 >= s.rows {
 		return 0, 0, false
 	}
 	return s.dockRows - g.d + y - 1 - top, x - 1, true
+}
+
+// SetTodos updates the main agent's checklist for the pinned fullscreen view.
+func (s *Screen) SetTodos(items []TodoItem) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.todos = slices.Clone(items)
+	if len(s.todos) == 0 {
+		s.todoShowIdle = false
+	}
+	if s.on {
+		s.scheduleLocked()
+	}
+}
+
+// Todos returns a copy of the checklist currently held by the screen.
+func (s *Screen) Todos() []TodoItem {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.todos)
+}
+
+// SetTurnRunning marks whether a turn is in progress so the checklist pins
+// above the input box while running and unpins when finished.
+func (s *Screen) SetTurnRunning(running bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.turnRunning == running {
+		return
+	}
+	s.turnRunning = running
+	if running {
+		s.todoShowIdle = false
+	}
+	if s.on {
+		s.scheduleLocked()
+	}
+}
+
+// ToggleTodos toggles the pinned checklist visibility (ctrl+t).
+func (s *Screen) ToggleTodos() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if !s.on {
+		s.mu.Unlock()
+		return
+	}
+	if len(s.todos) == 0 {
+		s.mu.Unlock()
+		s.showToast("no todos in this session")
+		return
+	}
+	if s.turnRunning {
+		s.todoHideTurn = !s.todoHideTurn
+	} else {
+		s.todoShowIdle = !s.todoShowIdle
+		if s.todoShowIdle {
+			s.todoHideTurn = false
+		}
+	}
+	s.scheduleLocked()
+	s.mu.Unlock()
+}
+
+func (s *Screen) todosVisibleLocked() bool {
+	if len(s.todos) == 0 {
+		return false
+	}
+	if s.turnRunning {
+		return !s.todoHideTurn
+	}
+	return s.todoShowIdle
+}
+
+func (s *Screen) pinnedTodoRowsLocked(avail int) []string {
+	if !s.todosVisibleLocked() || avail < 2 {
+		return nil
+	}
+	return PinnedTodoRows(s.todos, s.styles, s.cols, min(maxPinnedTodoRows, avail))
 }
 
 // enter switches to the alternate screen with mouse reporting and starts an
@@ -628,8 +726,8 @@ func (s *Screen) repaint() {
 
 // layout is the frame geometry: the vt holds total lines, the last live of
 // them form the live region, of which the last l rows fit on screen above
-// the d dock rows, under v viewport rows; c lines are conversation.
-type layout struct{ total, live, l, d, v, c int }
+// the t pinned todo rows and d dock rows, under v viewport rows; c lines are conversation.
+type layout struct{ total, live, l, t, d, v, c int }
 
 func (s *Screen) layoutLocked() layout {
 	t := s.vt
@@ -643,7 +741,12 @@ func (s *Screen) layoutLocked() layout {
 	}
 	d := min(s.dockRows, s.rows)
 	l := min(live, s.rows-d)
-	return layout{total: total, live: live, l: l, d: d, v: s.rows - d - l, c: c}
+	rem := s.rows - d - l
+	todoRows := 0
+	if (s.dockRows > 0 || live == 0) && rem >= 5 {
+		todoRows = len(s.pinnedTodoRowsLocked(rem - 3))
+	}
+	return layout{total: total, live: live, l: l, t: todoRows, d: d, v: rem - todoRows, c: c}
 }
 
 // viewTopLocked is the first conversation line shown; reaching the bottom
@@ -819,14 +922,19 @@ func (s *Screen) renderLocked() {
 	top := s.viewTopLocked(g)
 	liveTop := g.total - g.l
 	dockFirst := s.dockRows - g.d
-	dockTop := g.v + g.l // first screen row of the dock
+	todoTop := g.v + g.l
+	dockTop := todoTop + g.t // first screen row of the dock
+	var todoLines []string
+	if g.t > 0 {
+		todoLines = s.pinnedTodoRowsLocked(g.t)
+	}
 	// liveRow is the first screen row of the live region. Under the input box
 	// it follows the conversation's last line, as Claude Code draws work in
 	// progress, and sinks to just above the box once the conversation fills
 	// the view; min keeps that move continuous. Without the box (a dialog or
 	// question has the input) it takes the box's place at the bottom.
 	liveRow := g.v
-	if g.d > 0 {
+	if g.d > 0 || g.t > 0 {
 		liveRow = min(g.c-top, g.v)
 	}
 
@@ -836,7 +944,7 @@ func (s *Screen) renderLocked() {
 	pillRow := -1
 	if !s.follow {
 		pillRow = g.v - 1
-		if g.d > 0 {
+		if g.t == 0 && g.d > 0 {
 			pillRow = dockTop + max(0, s.dockBoxTop-dockFirst) - 1
 		}
 	}
@@ -853,8 +961,12 @@ func (s *Screen) renderLocked() {
 			s.pill = pillRect{shown: true, row: i, c0: c0, c1: c1}
 			drawn = s.cols - 1
 		case i >= dockTop:
-			if r := dockFirst + i - dockTop; r < len(d.lines) && (pillRow < 0 || r >= s.dockBoxTop) {
+			if r := dockFirst + i - dockTop; r < len(d.lines) && ((pillRow < 0 && g.t == 0) || r >= s.dockBoxTop) {
 				drawn = d.renderRow(&row, r, s.cols)
+			}
+		case i >= todoTop && i < dockTop:
+			if r := i - todoTop; r < len(todoLines) {
+				row.WriteString(todoLines[r])
 			}
 		case i == s.rows-1 && s.toast != "":
 			row.WriteString("  " + s.styles.Dim(s.toast))

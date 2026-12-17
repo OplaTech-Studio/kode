@@ -431,3 +431,22 @@ func TestPrefixNamesTheEnvironmentOnceAndOnlyThere(t *testing.T) {
 		t.Errorf("working directory outside home:\n%s", o)
 	}
 }
+
+func TestDefaultSystemPromptIncludesDeterministicTodoWriteGuidance(t *testing.T) {
+	t.Parallel()
+
+	snap1, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{})
+	if err != nil {
+		t.Fatalf("CapturePrefixSnapshot 1: %v", err)
+	}
+	snap2, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{})
+	if err != nil {
+		t.Fatalf("CapturePrefixSnapshot 2: %v", err)
+	}
+	if !strings.Contains(snap1.SystemMessage.Content, "todo_write") {
+		t.Fatalf("DefaultSystemPrompt missing todo_write guidance:\n%s", snap1.SystemMessage.Content)
+	}
+	if snap1.SystemSHA256 != snap2.SystemSHA256 || snap1.SystemMessage.Content != snap2.SystemMessage.Content {
+		t.Fatalf("DefaultSystemPrompt prefix is not deterministic")
+	}
+}

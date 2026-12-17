@@ -83,6 +83,7 @@ type app struct {
 	SandboxStatus  sandbox.Status
 	Authorizer     *agent.Authorizer
 	ReadTracker    *tools.ReadTracker
+	Todos          *tools.TodoStore
 	Tools          *tools.Registry
 	// Index is the code index of the main worktree, for /doctor.
 	Index        *codeindex.Indexer
@@ -202,6 +203,7 @@ func newApp(opts cliOptions) (*app, error) {
 		SandboxStatus:  sbStatus,
 		Authorizer:     authorizer,
 		ReadTracker:    tools.NewReadTracker(),
+		Todos:          tools.NewTodoStore(nil),
 		SubdirRules:    subdirRules,
 		PinnedMemory:   pinnedMem,
 		Sessions:       sessionStore,
@@ -228,6 +230,14 @@ func allStateMigrations() []sqlite.Migration {
 // activity receives code-index progress and notices; it may be nil.
 func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity *ui.Activity) error {
 	a.activity = activity
+	if a.Todos == nil {
+		a.Todos = tools.NewTodoStore(nil)
+	}
+	if activity != nil {
+		a.Todos.SetOnMainChange(activity.SetTodos)
+	} else {
+		a.Todos.SetOnMainChange(nil)
+	}
 	var subdirFn func(context.Context, string) string
 	if a.SubdirRules != nil {
 		subdirFn = a.SubdirRules.LoadOnce
@@ -259,6 +269,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		WorkspaceRoot:       a.WorkspaceRoot,
 		Authorizer:          a.Authorizer,
 		ReadTracker:         a.ReadTracker,
+		Todos:               a.Todos,
 		Approver:            approver,
 		SandboxStatus:       a.SandboxStatus,
 		SelfExecutable:      a.SelfExecutable,
@@ -1095,7 +1106,7 @@ func runInteractiveREPL(
 	sbStatus := instance.SandboxStatus
 	slashRouter = slash.NewRouter(slash.Options{
 		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, warn: instance.warnOnce},
+		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, todos: instance.Todos, activity: activity, warn: instance.warnOnce},
 		Compactor:     sessionCompactorAdapter{app: instance, session: session, router: instance.LLMRouter, active: activeSess},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
@@ -1662,6 +1673,7 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 		WorktreeRoot: a.Workspace.WorktreeRoot,
 		Prefix:       sess.Prefix(),
 		History:      hist,
+		Todos:        a.Todos.MainItems(),
 		Usage: memory.SessionUsage{
 			InputTokens:       s.usageBase.InputTokens + now.InputTokens - s.routerBase.InputTokens,
 			CachedInputTokens: s.usageBase.CachedInputTokens + now.CachedInputTokens - s.routerBase.CachedInputTokens,
@@ -1709,10 +1721,12 @@ func (s *activeSession) recordCheckpoint(ctx context.Context, a *app, hist []llm
 }
 
 type replSessionController struct {
-	session *agent.Session
-	active  *activeSession
-	skills  *slash.Catalog
-	warn    func(string)
+	session  *agent.Session
+	active   *activeSession
+	skills   *slash.Catalog
+	todos    *tools.TodoStore
+	activity *ui.Activity
+	warn     func(string)
 }
 
 func (c *replSessionController) ClearHistory() {
@@ -1723,6 +1737,12 @@ func (c *replSessionController) ClearHistory() {
 	}
 	if c.session != nil {
 		c.session.ClearHistory()
+	}
+	if c.todos != nil {
+		c.todos.Clear()
+	}
+	if c.activity != nil {
+		c.activity.RestoreTodos(nil)
 	}
 	if c.active != nil {
 		c.active.reset()
@@ -1778,6 +1798,12 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 		return "", err
 	}
 	r.session.Restore(res.ActivePrefix, res.Session.History)
+	if r.app.Todos != nil {
+		_ = r.app.Todos.SetMainItems(res.Session.Todos)
+	}
+	if r.app.activity != nil {
+		r.app.activity.RestoreTodos(res.Session.Todos)
+	}
 	if r.active != nil {
 		r.active.resumed(r.app, res.Session)
 	}
@@ -1787,6 +1813,10 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 		r.transcript.CommandResult(res.Notice)
 		r.transcript.BlankLine()
 		r.transcript.Transcript(res.Session.History, r.app.toolCallLabel)
+		if len(res.Session.Todos) > 0 {
+			r.transcript.BlankLine()
+			r.transcript.TodoList(res.Session.Todos)
+		}
 		return "", nil
 	}
 	return res.Notice, nil

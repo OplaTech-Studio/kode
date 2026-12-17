@@ -130,6 +130,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "esc", Does: "close the command menu, or leave bash mode"},
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
 	{Keys: "ctrl+o", Does: "sub-agent details: every tool call and the answer of the last sub-agents"},
+	{Keys: "ctrl+t", Does: "todo list: show the session's tasks"},
 	{Keys: "/artifacts", Does: "plans and documents: c comment, a approve, ctrl+g open in $EDITOR (keys in /help)"},
 	{Keys: "ctrl+c", Does: "clear the input, or stop the running turn"},
 	{Keys: "ctrl+l", Does: "clear the screen"},
@@ -140,6 +141,7 @@ var HelpKeys = []HelpKey{
 var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+l", Does: "redraw the screen"},
 	{Keys: "ctrl+o", Does: "sub-agent details: expand running sub-agents, or show the last ones"},
+	{Keys: "ctrl+t", Does: "todo list: toggle the pinned task list"},
 	{Keys: "ctrl+x", Does: "send the oldest queued message into the running turn (or click send now)"},
 	{Keys: "wheel · pgup/pgdn", Does: "scroll the conversation"},
 	{Keys: "ctrl+home / ctrl+end", Does: "jump to the top or the bottom"},
@@ -1310,6 +1312,7 @@ const (
 	keyCtrlEnd
 	keyCtrlHome
 	keyCtrlO // sub-agent details
+	keyCtrlT // toggle or show todo list
 	keyCtrlX // send a queued message into the running turn
 	keyCtrlG // open in the user's editor (artifact list)
 	keyShiftUp
@@ -1389,6 +1392,7 @@ var controlKeys = map[byte]keyKind{
 	0x0f: keyCtrlO, // Ctrl+O
 	0x10: keyUp,    // Ctrl+P
 	0x12: keyCtrlR, // Ctrl+R
+	0x14: keyCtrlT, // Ctrl+T
 	0x15: keyCtrlU, // Ctrl+U
 	0x16: keyCtrlV, // Ctrl+V
 	0x17: keyCtrlW, // Ctrl+W
@@ -2048,6 +2052,10 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 
 	case keyCtrlO:
 		s.showSubagentDetailsLocked()
+		return false, "", nil
+
+	case keyCtrlT:
+		s.toggleTodosLocked()
 		return false, "", nil
 
 	case keyCtrlX:
@@ -2746,6 +2754,30 @@ func (s *editSession) showSubagentDetailsLocked() {
 	s.moveToTopLocked(&frame, s.cols())
 	frame.WriteString("\r\x1b[J")
 	frame.WriteString(strings.ReplaceAll(a.detailsText()+"\n", "\n", "\r\n"))
+	s.emitLocked(frame.Bytes(), frame.Len(), 0, 0)
+	s.renderedCursorRow, s.frameRows = 0, 0
+	s.redrawLocked(true)
+}
+
+// toggleTodosLocked answers ctrl+t: in fullscreen it toggles the pinned
+// checklist above the input box; at a classic prompt it prints the checklist
+// above the box and redraws it.
+func (s *editSession) toggleTodosLocked() {
+	if s.transient {
+		return
+	}
+	if s.editor.screen.Active() {
+		go s.editor.screen.ToggleTodos()
+		return
+	}
+	a := s.editor.activity
+	if a == nil || s.background {
+		return
+	}
+	var frame bytes.Buffer
+	s.moveToTopLocked(&frame, s.cols())
+	frame.WriteString("\r\x1b[J")
+	frame.WriteString(strings.ReplaceAll(a.todosText()+"\n", "\n", "\r\n"))
 	s.emitLocked(frame.Bytes(), frame.Len(), 0, 0)
 	s.renderedCursorRow, s.frameRows = 0, 0
 	s.redrawLocked(true)

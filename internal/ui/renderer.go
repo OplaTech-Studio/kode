@@ -789,6 +789,8 @@ func toolDisplayName(raw string) string {
 		return "ReadArtifact"
 	case "plan_submit":
 		return "SubmitPlan"
+	case "todo_write":
+		return "TodoWrite"
 	}
 	return raw
 }

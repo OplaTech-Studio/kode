@@ -173,6 +173,7 @@ type CoreOptions struct {
 	WorkspaceRoot  *os.Root
 	Authorizer     *agent.Authorizer
 	ReadTracker    *ReadTracker
+	Todos          *TodoStore
 	Approver       Approver
 	SandboxStatus  sandbox.Status
 	SelfExecutable string
@@ -206,6 +207,7 @@ type sharedFSState struct {
 
 	defaultAuth    *agent.Authorizer
 	defaultTracker *ReadTracker
+	todos          *TodoStore
 	approver       Approver
 	sandboxStatus  sandbox.Status
 	selfExe        string
@@ -228,6 +230,10 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 	if tracker == nil {
 		tracker = NewReadTracker()
 	}
+	todos := opts.Todos
+	if todos == nil {
+		todos = NewTodoStore(nil)
+	}
 	guards, err := newPathGuards(opts.Workspace)
 	if err != nil {
 		return nil, err
@@ -246,6 +252,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		guards:              guards,
 		defaultAuth:         opts.Authorizer,
 		defaultTracker:      tracker,
+		todos:               todos,
 		approver:            opts.Approver,
 		sandboxStatus:       opts.SandboxStatus,
 		selfExe:             opts.SelfExecutable,

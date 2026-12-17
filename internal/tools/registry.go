@@ -268,6 +268,7 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 		newGrepTool(st),
 		newShellTool(st),
 		newAskUserTool(st),
+		newTodoWriteTool(st),
 	}
 	for _, tl := range coreTools {
 		if regErr := reg.Register(tl); regErr != nil {

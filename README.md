@@ -142,6 +142,7 @@ kode -p "summarize internal/agent" # answer once and exit
 | `enter` / `shift+enter` | send / new line (`\` then `enter` works in any terminal, tmux included) |
 | `up` / `down` | move in the command menu, or browse input history |
 | `ctrl+r` | search earlier prompts in this project |
+| `ctrl+t` | toggle or show the todo list |
 | `ctrl+v` | paste an image from the clipboard |
 | `esc` | close the command menu, or leave bash mode |
 | `ctrl+c` | clear the input, or stop the running turn |
@@ -158,6 +159,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 
 - Fullscreen renderer by default: alternate screen, input pinned at the bottom, wheel and PgUp scrolling, a "Jump to bottom" or "N new messages" pill while you read back, drag to select and copy.
 - Classic inline renderer that uses your terminal's own scrollback: `/tui classic`, or `KODE_NO_FLICKER=0` for one run.
+- Live task checklist (`todo_write`) persisted with the session: pinned above the input box during a turn in fullscreen (`ctrl+t` to toggle), printed on change in classic.
 - Streaming markdown: headings, lists, tables, fenced code with highlighting, diffs.
 - Inline images in kitty-protocol terminals and iTerm2, and OSC 8 hyperlinks where the terminal supports them.
 

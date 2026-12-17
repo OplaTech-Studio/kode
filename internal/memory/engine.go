@@ -348,6 +348,12 @@ ALTER TABLE sessions ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions DROP COLUMN system_sha256;
 `
 
+// migrationV7SessionTodosSQL adds todos_json to sessions so /resume restores
+// the main agent's checklist.
+const migrationV7SessionTodosSQL = `
+ALTER TABLE sessions ADD COLUMN todos_json TEXT NOT NULL DEFAULT '[]';
+`
+
 // Migrations returns the immutable SQLite schema migrations owned by package memory
 // (starting at Version 3 after codeindex's Versions 1 and 2).
 func Migrations() []sqlite.Migration {
@@ -361,6 +367,11 @@ func Migrations() []sqlite.Migration {
 			Version: 4,
 			Name:    "memory_fts_tokenizer_outbox_binding_session_revision",
 			SQL:     migrationV4MemorySQL,
+		},
+		{
+			Version: 7,
+			Name:    "memory_session_todos",
+			SQL:     migrationV7SessionTodosSQL,
 		},
 	}
 }
