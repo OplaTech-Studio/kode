@@ -133,11 +133,14 @@ func toolEventFrom(ctx context.Context) (ToolEvent, bool) {
 
 // ToolEvent identifies one tool call for the progress hooks. Index is the
 // call's position among the step's tool calls and Count their total, so a UI
-// can print parallel results in call order.
+// can print parallel results in call order. CallID and Arguments carry the
+// model's tool_call id and raw JSON arguments for structured output consumers.
 type ToolEvent struct {
 	AgentName string
 	ToolName  string
 	Summary   string
+	CallID    string
+	Arguments string
 	Step      int
 	Index     int
 	Count     int
@@ -772,7 +775,10 @@ func (l *Loop) executeToolBatch(
 	for i, tc := range calls {
 		r, sum := l.executor.Risk(tc.Name, json.RawMessage(tc.Arguments))
 		risks[i] = r
-		events[i] = ToolEvent{AgentName: l.agentName, ToolName: tc.Name, Summary: sum, Step: step, Index: i, Count: n}
+		events[i] = ToolEvent{
+			AgentName: l.agentName, ToolName: tc.Name, Summary: sum, CallID: tc.ID, Arguments: tc.Arguments,
+			Step: step, Index: i, Count: n,
+		}
 		switch {
 		case !llm.ValidToolArguments(tc.Arguments):
 			answer(i, InvalidToolArguments(tc.Name, errTruncatedArguments))

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -26,15 +27,18 @@ func main() {
 	// First, before anything reads the environment, starts a goroutine or
 	// touches the terminal: this may re-execute kode.
 	secretEnv := scrubSecretEnv()
+	os.Exit(runCLI(os.Args[1:], secretEnv, os.Stdin, os.Stdout, os.Stderr))
+}
 
-	opts, err := parseFlags(os.Args[1:])
+func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, stdout, stderr io.Writer) int {
+	opts, err := parseFlags(args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			printUsage(os.Stdout)
-			os.Exit(0)
+			printUsage(stdout)
+			return 0
 		}
-		fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
-		os.Exit(2)
+		_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(err.Error())))
+		return 2
 	}
 	opts.SecretEnv = secretEnv
 
@@ -42,14 +46,14 @@ func main() {
 		ctx, stop := signal.NotifyContext(context.Background(), append([]os.Signal{os.Interrupt}, endSignals...)...)
 		defer stop()
 
-		if err := runApp(ctx, opts, os.Stdin, os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
+		if err := runApp(ctx, opts, stdin, stdout, stderr); err != nil {
+			_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(err.Error())))
 			if hint := modelErrorHint(err); hint != "" {
-				fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(hint))
+				_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(hint)))
 			}
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	ctx, stopTerm := signal.NotifyContext(context.Background(), endSignals...)
@@ -60,10 +64,11 @@ func main() {
 	defer signal.Stop(sigIntCh)
 	opts.InterruptCh = sigIntCh
 
-	if err := runApp(ctx, opts, os.Stdin, os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
-		os.Exit(1)
+	if err := runApp(ctx, opts, stdin, stdout, stderr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(err.Error())))
+		return 1
 	}
+	return 0
 }
 
 // endSignals end kode the way Ctrl+D does: the session is saved and the
@@ -77,6 +82,7 @@ func printUsage(w io.Writer) {
 		"run `kode init` (or `/setup` inside a session) to reconfigure. kode -p <prompt>\n"+
 		"answers once and exits.\n\nFlags:\n"+
 		"  -p, --print <prompt>          Answer one prompt without a session and exit\n"+
+		"      --output-format <format>  Format -p output as text (default), json or stream-json\n"+
 		"      --resume [id|latest]      Resume a saved session for the current directory\n"+
 		"      --model <name>            Override the main model for this session\n"+
 		"      --cwd <dir>               Override the working directory\n"+
@@ -87,7 +93,11 @@ func printUsage(w io.Writer) {
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
 		"denied and reported on stderr. Use --allow or --permission-mode to permit it.\n"+
 		"A -p prompt starting with ! goes to the model as text; bash mode (! on an\n"+
-		"empty input) is for interactive sessions only.\n")
+		"empty input) is for interactive sessions only.\n"+
+		"\nExit codes:\n"+
+		"  0  Completed normally\n"+
+		"  1  Runtime, model or incomplete -p turn error\n"+
+		"  2  Invalid command-line flags\n")
 }
 
 // allowList collects repeated --allow values, normalizing inner whitespace.
@@ -121,6 +131,7 @@ func parseFlags(args []string) (cliOptions, error) {
 
 	fs.StringVar(&opts.PrintPrompt, "p", "", "execute a one-shot non-interactive prompt and exit")
 	fs.StringVar(&opts.PrintPrompt, "print", "", "execute a one-shot non-interactive prompt and exit")
+	fs.StringVar(&opts.OutputFormat, "output-format", "", "output format for -p: text, json or stream-json")
 	fs.StringVar(&opts.ResumeSession, "resume", "", "resume a saved session for cwd")
 	fs.StringVar(&opts.ModelOverride, "model", "", "override main model name for this session")
 	fs.StringVar(&opts.CWD, "cwd", "", "override working directory")
@@ -146,6 +157,13 @@ func parseFlags(args []string) (cliOptions, error) {
 		} else {
 			opts.InitialPrompt = rest
 		}
+	}
+	format, err := normalizeOutputFormat(opts.OutputFormat)
+	if err != nil {
+		return cliOptions{}, err
+	}
+	if opts.OutputFormat != "" && format != outputFormatText && strings.TrimSpace(opts.PrintPrompt) == "" {
+		return cliOptions{}, errors.New("--output-format json and stream-json require -p/--print")
 	}
 	return opts, nil
 }

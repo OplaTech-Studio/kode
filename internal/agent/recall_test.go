@@ -146,7 +146,8 @@ func TestAutoRecallAddsMemorySearchRightAfterTheFirstUserMessage(t *testing.T) {
 	if args.Query != "payments-api refund endpoint payments service" || f.queries[0] != args.Query {
 		t.Fatalf("query = %q (executed %q), want the worktree name and the message's content words", args.Query, f.queries)
 	}
-	if len(started) != 1 || len(done) != 1 || started[0].ToolName != "memory_search" {
+	if len(started) != 1 || len(done) != 1 || started[0].ToolName != "memory_search" ||
+		started[0].CallID != call[0].ID || started[0].Arguments != call[0].Arguments {
 		t.Fatalf("recall must show as one tool line: started %+v, done %+v", started, done)
 	}
 	if hist := f.sess.History(); len(hist) != 4 || hist[1].ToolCalls[0].ID != "auto_recall_1" {

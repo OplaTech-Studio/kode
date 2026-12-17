@@ -45,6 +45,7 @@ type cliOptions struct {
 	HomeDir       string
 	ModelOverride string
 	PrintPrompt   string
+	OutputFormat  string // --output-format: text (default), json or stream-json
 	// InitialPrompt, given as a plain argument, is sent as the first message
 	// of the interactive session.
 	InitialPrompt  string
@@ -554,9 +555,28 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 		return err
 	}
 
-	instance, err := newApp(opts)
+	outputFormat, err := normalizeOutputFormat(opts.OutputFormat)
 	if err != nil {
 		return err
+	}
+	hasPrintPrompt := strings.TrimSpace(opts.PrintPrompt) != ""
+	jsonMode := outputFormat != outputFormatText
+	if jsonMode && !hasPrintPrompt {
+		return errors.New("--output-format json and stream-json require -p/--print")
+	}
+
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	startedAt := nowFn()
+
+	instance, err := newApp(opts)
+	if err != nil {
+		if hasPrintPrompt && jsonMode {
+			writeStartupErrorJSON(stdout, startedAt, nowFn, err)
+		}
+		return wrapScrubbedError(nil, err)
 	}
 	defer func() { _ = instance.Close() }()
 
@@ -574,15 +594,18 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 		return runInitCommand(ctx, instance, renderer, styles, stdin, stdout, opts)
 	}
 
-	if strings.TrimSpace(opts.PrintPrompt) != "" {
+	if hasPrintPrompt {
 		approver := &headlessApprover{w: stderr}
 		// Tool activity goes to stderr as plain done lines, so stdout carries
-		// only the answer.
-		status := ui.NewRenderer(stderr, ui.NewStyles(instance.Config.NoColor || !isTerminalWriter(stderr)))
+		// only the answer. Structured JSON modes never emit ANSI on stderr either.
+		status := ui.NewRenderer(stderr, ui.NewStyles(jsonMode || instance.Config.NoColor || !isTerminalWriter(stderr)))
 		for _, n := range instance.Config.Notices {
 			status.Warn(n)
 		}
 		activity := ui.NewActivity(status, false, nil)
+		if jsonMode {
+			return runStructuredOneShotPrint(ctx, instance, approver, activity, stdout, outputFormat, opts.ResumeSession, opts.PrintPrompt, startedAt, nowFn)
+		}
 		if err := instance.attachTools(ctx, approver, activity); err != nil {
 			return err
 		}

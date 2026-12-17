@@ -70,7 +70,7 @@ func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt s
 	}
 	call := llm.ToolCall{ID: fmt.Sprintf("auto_recall_%d", at), Name: recallToolName, Arguments: string(args)}
 	_, summary := l.executor.Risk(recallToolName, args)
-	ev := ToolEvent{AgentName: l.agentName, ToolName: recallToolName, Summary: summary, Count: 1}
+	ev := ToolEvent{AgentName: l.agentName, ToolName: recallToolName, Summary: summary, CallID: call.ID, Arguments: call.Arguments, Count: 1}
 
 	rec := &MemoryRecall{}
 	// Hooks run after: a recall that finds nothing leaves no trace on screen.

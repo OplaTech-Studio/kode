@@ -210,6 +210,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - Markdown skills: a `SKILL.md` in `~/.kode/skills/`, `.kode/skills/` or a configured directory becomes `/<name>`.
 - Post-edit hooks in YAML (for example `gofmt -w {file}` on `*.go`), run inside the sandbox.
 - `kode -p` for scripts: approvals cannot be answered there, so anything that needs one is denied and reported on stderr unless `--allow` or `--permission-mode` permits it.
+- Structured `-p` output with `--output-format text|json|stream-json`: `json` writes one result object (session ID, token usage, cost, turn count, duration) and `stream-json` writes NDJSON `system/init`, `assistant`, `tool_use`, `tool_result` and `result` events on stdout with notices on stderr; exits `0` on success, `1` on runtime or incomplete-turn errors and `2` on invalid flags.
 
 ## Architecture
 

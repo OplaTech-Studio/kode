@@ -887,3 +887,59 @@ func TestClearHistoryRefreshesPrebuiltPrefix(t *testing.T) {
 		t.Errorf("prefix after /clear = %q, want the refreshed MEMORY.md", got)
 	}
 }
+
+func TestToolEventsCarryTheCallIDAndArgumentsForStructuredOutput(t *testing.T) {
+	t.Parallel()
+
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"read_file": {
+			spec: llm.ToolSpec{Name: "read_file", Parameters: json.RawMessage(`{"type":"object"}`)},
+			risk: agent.ToolRiskReadOnly,
+			fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: "ok"}, nil
+			},
+		},
+		"bash": {
+			spec: llm.ToolSpec{Name: "bash", Parameters: json.RawMessage(`{"type":"object"}`)},
+			risk: agent.ToolRiskExecShell,
+			fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: "ran"}, nil
+			},
+		},
+	}}
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		{resp: llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "call_read", Name: "read_file", Arguments: `{"path":"a.txt"}`},
+			{ID: "call_bash", Name: "bash", Arguments: `{"command":"go test"}`},
+			{ID: "call_cut", Name: "bash", Arguments: `{"command":"go te`},
+		}}}},
+		{resp: llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}},
+	}}
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Main", Tools: exec.Specs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 0), Executor: exec, DisableAutoRecall: true})
+
+	var mu sync.Mutex
+	started := map[string]agent.ToolEvent{}
+	done := map[string]agent.ToolEvent{}
+	if _, err := loop.RunTurn(context.Background(), "go", agent.TurnHooks{
+		OnToolStart: func(ev agent.ToolEvent) { mu.Lock(); started[ev.CallID] = ev; mu.Unlock() },
+		OnToolDone:  func(ev agent.ToolEvent, _ agent.ToolResult) { mu.Lock(); done[ev.CallID] = ev; mu.Unlock() },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ id, name, args string }{
+		{"call_read", "read_file", `{"path":"a.txt"}`},
+		{"call_bash", "bash", `{"command":"go test"}`},
+		{"call_cut", "bash", `{"command":"go te`},
+	} {
+		for kind, events := range map[string]map[string]agent.ToolEvent{"start": started, "done": done} {
+			ev, ok := events[tc.id]
+			if !ok || ev.ToolName != tc.name || ev.Arguments != tc.args {
+				t.Errorf("%s event for %s = %+v (found %v), want tool %s with arguments %s", kind, tc.id, ev, ok, tc.name, tc.args)
+			}
+		}
+	}
+}

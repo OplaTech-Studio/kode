@@ -90,6 +90,27 @@ func TestParseFlags(t *testing.T) {
 			t.Fatalf("expected kode init -p to be rejected")
 		}
 	})
+
+	t.Run("parses and validates --output-format", func(t *testing.T) {
+		t.Parallel()
+		for _, format := range []string{"text", "json", "stream-json"} {
+			opts, err := parseFlags([]string{"--output-format", format, "-p", "check"})
+			if err != nil || opts.OutputFormat != format || opts.PrintPrompt != "check" {
+				t.Fatalf("parseFlags(--output-format %s) = (%+v, %v)", format, opts, err)
+			}
+		}
+		for _, bad := range [][]string{
+			{"--output-format", "yaml", "-p", "check"},
+			{"--output-format", "json"},
+			{"--output-format", "stream-json", "interactive prompt"},
+			{"--output-format", "json", "-p", "   "},
+			{"init", "--output-format", "json"},
+		} {
+			if _, err := parseFlags(bad); err == nil {
+				t.Errorf("parseFlags(%q) accepted, want error", bad)
+			}
+		}
+	})
 }
 
 func TestPrintUsageListsPermissionFlags(t *testing.T) {
@@ -97,7 +118,16 @@ func TestPrintUsageListsPermissionFlags(t *testing.T) {
 
 	var out strings.Builder
 	printUsage(&out)
-	for _, want := range []string{"--resume", "--permission-mode", "--allow", "never saved", "sent as\nits first message"} {
+	for _, want := range []string{
+		"--output-format",
+		"stream-json",
+		"--resume",
+		"--permission-mode",
+		"--allow",
+		"never saved",
+		"sent as\nits first message",
+		"Exit codes:",
+	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("usage missing %q:\n%s", want, out.String())
 		}
