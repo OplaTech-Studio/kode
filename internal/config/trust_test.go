@@ -256,3 +256,71 @@ func TestLanguageServerTrustLivesNextToHooksTrust(t *testing.T) {
 		t.Fatalf("record with unknown keys = (%v, %v), want an error", ok, err)
 	}
 }
+
+func TestProjectAgentsTrustLifecycleAndDigestOrderInvariance(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	ws := config.WorkspacePaths{ProjectStateDir: filepath.Join(dir, "state")}
+	path := config.ProjectAgentsTrustPath(ws)
+	if path != filepath.Join(dir, "state", "agents-trust.yaml") {
+		t.Fatalf("ProjectAgentsTrustPath = %q", path)
+	}
+	if config.ProjectAgentsTrustPath(config.WorkspacePaths{}) != "" {
+		t.Fatalf("empty WorkspacePaths must return empty trust path")
+	}
+
+	d1 := config.ProjectAgentsDigest([]config.ProjectAgentDigestEntry{
+		{File: "b.md", SHA256: "2222"},
+		{File: "a.md", SHA256: "1111"},
+	})
+	d2 := config.ProjectAgentsDigest([]config.ProjectAgentDigestEntry{
+		{File: "a.md", SHA256: "1111"},
+		{File: "b.md", SHA256: "2222"},
+	})
+	if d1 == "" || d1 != d2 {
+		t.Fatalf("ProjectAgentsDigest order mismatch: %q vs %q", d1, d2)
+	}
+
+	trusted, modified, err := config.ProjectAgentsTrustState(path, d1)
+	if err != nil || trusted || modified {
+		t.Fatalf("initial ProjectAgentsTrustState = (%v, %v, %v), want (false, false, nil)", trusted, modified, err)
+	}
+
+	if err := config.SaveProjectAgentsTrust(path, d1); err != nil {
+		t.Fatalf("SaveProjectAgentsTrust: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("agents-trust.yaml mode = %v (%v), want 0600", info, err)
+	}
+
+	trusted, modified, err = config.ProjectAgentsTrustState(path, d1)
+	if err != nil || !trusted || modified {
+		t.Fatalf("approved ProjectAgentsTrustState = (%v, %v, %v), want (true, false, nil)", trusted, modified, err)
+	}
+
+	dChanged := config.ProjectAgentsDigest([]config.ProjectAgentDigestEntry{
+		{File: "a.md", SHA256: "9999"},
+		{File: "b.md", SHA256: "2222"},
+	})
+	trusted, modified, err = config.ProjectAgentsTrustState(path, dChanged)
+	if err != nil || trusted || !modified {
+		t.Fatalf("mutated ProjectAgentsTrustState = (%v, %v, %v), want (false, true, nil)", trusted, modified, err)
+	}
+
+	if err := config.RevokeProjectAgentsTrust(path); err != nil {
+		t.Fatalf("RevokeProjectAgentsTrust: %v", err)
+	}
+	trusted, modified, err = config.ProjectAgentsTrustState(path, d1)
+	if err != nil || trusted || modified {
+		t.Fatalf("revoked ProjectAgentsTrustState = (%v, %v, %v), want (false, false, nil)", trusted, modified, err)
+	}
+
+	if err := os.WriteFile(path, []byte("trusted: true\nagents_sha256: abc\nunknown: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := config.IsProjectAgentsTrusted(path, "abc"); err == nil || ok {
+		t.Fatalf("unknown YAML field must fail closed, got (%v, %v)", ok, err)
+	}
+}

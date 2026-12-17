@@ -152,7 +152,7 @@ kode -p "summarize internal/agent" # answer once and exit
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/bashes`, `/resume`, `/lsp`, `/tui`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/lsp`, `/tui`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 
@@ -212,6 +212,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 ### Extensibility
 
 - Markdown skills: a `SKILL.md` in `~/.kode/skills/`, `.kode/skills/` or a configured directory becomes `/<name>`.
+- Custom sub-agents: Markdown definitions in `~/.kode/agents/*.md` and trusted `.kode/agents/*.md` expose narrowed `task` sub-agents (tool allowlist, model role or configured choice, `read_only`, `max_steps`), managed and edited via `/agents`.
 - Web fetching (`web_fetch`): reads documentation and API pages over HTTPS, converts HTML to Markdown, refuses private-network redirects and DNS rebinding, tags content as untrusted, and asks per domain (listed in `/permissions`).
 - Opt-in web search (`web_search`): queries SearXNG, Brave Search, or Tavily when `web.search` is set in `~/.kode/config.yaml`, under the same per-domain permissions.
 - Background processes (`bash` with `run_in_background`, `bash_output`, `bash_kill`): run up to 8 long-lived commands in their own process group inside the OS sandbox under the same permission rules, inspect or stop them from `/bashes`, and reap the whole group on exit.

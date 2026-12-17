@@ -86,6 +86,19 @@ func (r *Router) Compact() (Client, config.ModelSpec, error) {
 	return r.resolveLocked(spec, true)
 }
 
+// Choice resolves a model name listed in models.choices to its configured
+// provider client and ModelSpec without mutating the active main or fast role.
+func (r *Router) Choice(modelName string) (Client, config.ModelSpec, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	choice, ok := r.models.FindChoice(modelName)
+	if !ok {
+		return nil, config.ModelSpec{}, fmt.Errorf("model %q is not listed in models.choices", modelName)
+	}
+	choice.Vision = false
+	return r.resolveLocked(choice, true)
+}
+
 // Embedding returns the optional embedding client and model spec.
 // When no embedding model is configured, configured is false and err is nil.
 func (r *Router) Embedding() (client Client, spec config.ModelSpec, configured bool, err error) {

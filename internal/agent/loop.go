@@ -70,6 +70,12 @@ type LoopModelRouter interface {
 	RecordUsage(spec config.ModelSpec, usage llm.TokenUsage)
 }
 
+// ChoiceModelRouter is optionally implemented by LoopModelRouter to resolve a
+// model name listed in the user's models.choices without mutating Main or Fast.
+type ChoiceModelRouter interface {
+	Choice(modelName string) (llm.Client, config.ModelSpec, error)
+}
+
 // TurnHooks provides optional UI observation callbacks during a ReAct turn.
 type TurnHooks struct {
 	OnStepStart    func(step int)
@@ -272,7 +278,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 
 func prefixOptionsSet(o PrefixOptions) bool {
 	return o.BaseSystemPrompt != "" || o.HomeKodeDir != "" || o.WorktreeRoot != "" ||
-		o.ProjectStateDir != "" || len(o.Tools) > 0 || len(o.Skills) > 0 || o.SkillsLoader != nil
+		o.ProjectStateDir != "" || len(o.Tools) > 0 || o.ToolsLoader != nil || len(o.Skills) > 0 || o.SkillsLoader != nil
 }
 
 // Prefix returns a copy of the active Frozen Session Prefix Snapshot.
@@ -403,6 +409,7 @@ func (s *Session) setHistory(next []llm.Message) {
 type LoopOptions struct {
 	AgentName    string
 	UseFastModel bool
+	ModelChoice  string
 	MaxSteps     int
 	Session      *Session
 	Router       LoopModelRouter
@@ -421,6 +428,7 @@ type LoopOptions struct {
 type Loop struct {
 	agentName    string
 	useFastModel bool
+	modelChoice  string
 	maxSteps     int
 	session      *Session
 	router       LoopModelRouter
@@ -443,6 +451,7 @@ func NewLoop(opts LoopOptions) *Loop {
 	return &Loop{
 		agentName:    name,
 		useFastModel: opts.UseFastModel,
+		modelChoice:  strings.TrimSpace(opts.ModelChoice),
 		maxSteps:     maxSteps,
 		session:      opts.Session,
 		router:       opts.Router,
@@ -708,6 +717,13 @@ func historyForModel(history []llm.Message, vision bool) []llm.Message {
 }
 
 func (l *Loop) resolveModel() (llm.Client, config.ModelSpec, error) {
+	if l.modelChoice != "" {
+		cr, ok := l.router.(ChoiceModelRouter)
+		if !ok {
+			return nil, config.ModelSpec{}, fmt.Errorf("model router does not support choice model %q", l.modelChoice)
+		}
+		return cr.Choice(l.modelChoice)
+	}
 	if l.useFastModel {
 		return l.router.Fast()
 	}

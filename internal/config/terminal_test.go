@@ -82,4 +82,16 @@ func TestTerminalEditorPrefersVisualThenEditor(t *testing.T) {
 			t.Errorf("%s: terminalEditor = %q, want %q", tc.name, joined, tc.want)
 		}
 	}
+
+	if got := configuredEditor(func(string) (string, bool) { return "", false }); len(got) != 0 {
+		t.Errorf("configuredEditor when unset = %v, want nil", got)
+	}
+	if got := configuredEditor(func(k string) (string, bool) {
+		if k == "EDITOR" {
+			return "hx --clean", true
+		}
+		return "", false
+	}); len(got) != 2 || got[0] != "hx" || got[1] != "--clean" {
+		t.Errorf("configuredEditor = %v, want [hx --clean]", got)
+	}
 }

@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -60,18 +62,20 @@ const skillToolName = "skill"
 
 // SubagentOptions configures the built-in explore_codebase and task sub-agent tools.
 type SubagentOptions struct {
-	Router           LoopModelRouter
-	ParentAuthorizer *Authorizer
-	HomeKodeDir      string
-	UserHomeDir      string
-	WorktreeRoot     string
-	ProjectStateDir  string
-	SkillsLoader     func() []SkillSummary
-	ExploreMaxSteps  int
-	TaskMaxSteps     int
-	ScopeBinder      func(ctx context.Context, scope SubagentScope) context.Context
-	WorktreeFactory  WorktreeFactory
-	Hooks            TurnHooks
+	Router             LoopModelRouter
+	ParentAuthorizer   *Authorizer
+	HomeKodeDir        string
+	UserHomeDir        string
+	WorktreeRoot       string
+	ProjectStateDir    string
+	SkillsLoader       func() []SkillSummary
+	CustomAgents       []CustomAgent
+	CustomAgentsLoader func() []CustomAgent
+	ExploreMaxSteps    int
+	TaskMaxSteps       int
+	ScopeBinder        func(ctx context.Context, scope SubagentScope) context.Context
+	WorktreeFactory    WorktreeFactory
+	Hooks              TurnHooks
 }
 
 type exploreArgs struct {
@@ -80,25 +84,33 @@ type exploreArgs struct {
 }
 
 type taskArgs struct {
+	Agent       string `json:"agent,omitempty"`
 	Description string `json:"description"`
 	Prompt      string `json:"prompt"`
 	Worktree    bool   `json:"worktree,omitempty"`
 }
 
 // SubagentExecutor wraps a base ToolExecutor, adding explore_codebase (read-only,
-// fast_model) and task (write-capable, isolated ReadTracker & narrowed Authorizer).
+// fast_model) and task (write-capable or custom sub-agent, isolated ReadTracker &
+// narrowed Authorizer).
 type SubagentExecutor struct {
 	base    ToolExecutor
 	opts    SubagentOptions
 	expSeq  atomic.Uint64
 	taskSeq atomic.Uint64
 
+	agentsMu     sync.RWMutex
+	frozenAgents []CustomAgent
+	agentsByName map[string]CustomAgent
+
 	snapMu      sync.Mutex
 	exploreSnap *PrefixSnapshot
 	taskSnap    *PrefixSnapshot
+	customSnaps map[string]PrefixSnapshot
 }
 
-// NewExecutorWithSubagents decorates base with explore_codebase and task tools.
+// NewExecutorWithSubagents decorates base with explore_codebase and task tools,
+// capturing the active custom agents once for frozen session prefix invariance.
 func NewExecutorWithSubagents(base ToolExecutor, opts SubagentOptions) *SubagentExecutor {
 	if opts.ExploreMaxSteps <= 0 {
 		opts.ExploreMaxSteps = defaultExploreMaxSteps
@@ -106,10 +118,98 @@ func NewExecutorWithSubagents(base ToolExecutor, opts SubagentOptions) *Subagent
 	if opts.TaskMaxSteps <= 0 {
 		opts.TaskMaxSteps = defaultTaskMaxSteps
 	}
-	return &SubagentExecutor{
+	s := &SubagentExecutor{
 		base: base,
 		opts: opts,
 	}
+	s.ReloadCustomAgents()
+	return s
+}
+
+// ReloadCustomAgents refreshes the frozen custom-agent list and clears cached
+// sub-agent prefix snapshots. Call only when starting a fresh session (/clear),
+// never mid-session.
+func (s *SubagentExecutor) ReloadCustomAgents() {
+	var raw []CustomAgent
+	if s.opts.CustomAgentsLoader != nil {
+		raw = s.opts.CustomAgentsLoader()
+	} else {
+		raw = s.opts.CustomAgents
+	}
+	normalized, byName := normalizeFrozenAgents(raw)
+
+	s.agentsMu.Lock()
+	s.frozenAgents = normalized
+	s.agentsByName = byName
+	s.agentsMu.Unlock()
+
+	s.snapMu.Lock()
+	s.exploreSnap = nil
+	s.taskSnap = nil
+	s.customSnaps = nil
+	s.snapMu.Unlock()
+}
+
+func normalizeFrozenAgents(in []CustomAgent) ([]CustomAgent, map[string]CustomAgent) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	byName := make(map[string]CustomAgent, len(in))
+	out := make([]CustomAgent, 0, len(in))
+	for _, item := range in {
+		if item.Trust == AgentTrustUntrusted || item.Trust == AgentTrustModified || item.ShadowedBy != "" {
+			continue
+		}
+		if ValidateAgentName(item.Name) != nil {
+			continue
+		}
+		desc := sanitizeAgentSingleLine(item.Description, MaxCustomAgentDescRunes)
+		if desc == "" || strings.TrimSpace(item.Body) == "" {
+			continue
+		}
+		if _, exists := byName[item.Name]; exists {
+			continue
+		}
+		cp := cloneCustomAgent(item)
+		cp.Description = desc
+		if cp.MaxSteps > MaxCustomAgentSteps {
+			cp.MaxSteps = MaxCustomAgentSteps
+		}
+		if cp.Trust == "" {
+			cp.Trust = AgentTrustTrusted
+		}
+		byName[cp.Name] = cp
+		out = append(out, cp)
+	}
+	slices.SortFunc(out, func(a, b CustomAgent) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	if len(out) > MaxCustomAgents {
+		for _, dropped := range out[MaxCustomAgents:] {
+			delete(byName, dropped.Name)
+		}
+		out = out[:MaxCustomAgents]
+	}
+	return out, byName
+}
+
+func (s *SubagentExecutor) snapshotCustomAgents() []CustomAgent {
+	s.agentsMu.RLock()
+	defer s.agentsMu.RUnlock()
+	return cloneCustomAgents(s.frozenAgents)
+}
+
+func (s *SubagentExecutor) lookupCustomAgent(name string) (CustomAgent, bool) {
+	s.agentsMu.RLock()
+	defer s.agentsMu.RUnlock()
+	if s.agentsByName == nil {
+		return CustomAgent{}, false
+	}
+	a, ok := s.agentsByName[name]
+	if !ok {
+		return CustomAgent{}, false
+	}
+	return cloneCustomAgent(a), true
 }
 
 func exploreToolSpec() llm.ToolSpec {
@@ -134,11 +234,13 @@ func exploreToolSpec() llm.ToolSpec {
 	}
 }
 
-func taskToolSpec() llm.ToolSpec {
-	return llm.ToolSpec{
-		Name:        "task",
-		Description: "Delegate a self-contained coding or verification sub-task to an isolated sub-agent with its own read-hash table and narrowed permissions.",
-		Parameters: json.RawMessage(`{
+func taskToolSpec(agents []CustomAgent) llm.ToolSpec {
+	const baseDesc = "Delegate a self-contained coding or verification sub-task to an isolated sub-agent with its own read-hash table and narrowed permissions."
+	if len(agents) == 0 {
+		return llm.ToolSpec{
+			Name:        "task",
+			Description: baseDesc,
+			Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
     "description": {
@@ -156,6 +258,47 @@ func taskToolSpec() llm.ToolSpec {
   },
   "required": ["description", "prompt"]
 }`),
+		}
+	}
+
+	names := make([]string, len(agents))
+	var desc strings.Builder
+	desc.WriteString(baseDesc)
+	desc.WriteString("\nAvailable custom agents (omit agent for the default general task sub-agent):")
+	for i, a := range agents {
+		names[i] = a.Name
+		desc.WriteString("\n- ")
+		desc.WriteString(a.Name)
+		desc.WriteString(": ")
+		desc.WriteString(ui.TermSafe(a.Description))
+	}
+	enumJSON, _ := json.Marshal(names)
+	return llm.ToolSpec{
+		Name:        "task",
+		Description: desc.String(),
+		Parameters: json.RawMessage(fmt.Sprintf(`{
+  "type": "object",
+  "properties": {
+    "agent": {
+      "type": "string",
+      "enum": %s,
+      "description": "Optional custom sub-agent name; omit to run the default general task sub-agent."
+    },
+    "description": {
+      "type": "string",
+      "description": "Short 3-6 word label shown in UI prompts and status lines."
+    },
+    "prompt": {
+      "type": "string",
+      "description": "Complete task instructions, target files, and verification criteria."
+    },
+    "worktree": {
+      "type": "boolean",
+      "description": "When true, execute inside an isolated git worktree so parallel tasks do not collide logically."
+    }
+  },
+  "required": ["description", "prompt"]
+}`, string(enumJSON))),
 	}
 }
 
@@ -164,7 +307,7 @@ func (s *SubagentExecutor) Specs() []llm.ToolSpec {
 	baseSpecs := s.base.Specs()
 	out := make([]llm.ToolSpec, 0, len(baseSpecs)+2)
 	out = append(out, baseSpecs...)
-	out = append(out, exploreToolSpec(), taskToolSpec())
+	out = append(out, exploreToolSpec(), taskToolSpec(s.snapshotCustomAgents()))
 	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
@@ -183,6 +326,9 @@ func (s *SubagentExecutor) Risk(name string, args json.RawMessage) (ToolRisk, st
 		var a taskArgs
 		_ = json.Unmarshal(args, &a)
 		desc := truncateStringBytes(strings.TrimSpace(a.Description), 72)
+		if ag := strings.TrimSpace(a.Agent); ag != "" {
+			return ToolRiskSubagent, fmt.Sprintf("task(%s): %s", ui.TermSafe(truncateStringBytes(ag, 32)), desc)
+		}
 		return ToolRiskSubagent, "task: " + desc
 	default:
 		return s.base.Risk(name, args)
@@ -294,10 +440,41 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		desc = "subtask"
 	}
 
-	agentName := fmt.Sprintf("task-%d", s.taskSeq.Add(1))
+	customKey := strings.TrimSpace(args.Agent)
+	var customDef *CustomAgent
+	if customKey != "" {
+		def, ok := s.lookupCustomAgent(customKey)
+		if !ok {
+			return ToolResult{
+				Content: fmt.Sprintf("task: unknown or unavailable custom agent %q", ui.TermSafe(customKey)),
+				IsError: true,
+			}, nil
+		}
+		customDef = &def
+	}
+
+	parentPlanOrRO := s.opts.ParentAuthorizer != nil && s.opts.ParentAuthorizer.Mode() == ModePlan
+	effectiveReadOnly := parentPlanOrRO || (customDef != nil && customDef.ReadOnly)
+	if effectiveReadOnly && args.Worktree {
+		label := "read-only task"
+		if customDef != nil {
+			label = fmt.Sprintf("read-only custom agent %q", customDef.Name)
+		}
+		return ToolResult{
+			Content: fmt.Sprintf("task: %s cannot run with worktree=true", label),
+			IsError: true,
+		}, nil
+	}
+
+	seq := s.taskSeq.Add(1)
+	agentName := fmt.Sprintf("task-%d", seq)
+	if customDef != nil {
+		agentName = fmt.Sprintf("%s-%d", customDef.Name, seq)
+	}
+
 	var childAuth *Authorizer
 	if s.opts.ParentAuthorizer != nil {
-		childAuth = s.opts.ParentAuthorizer.NarrowChild(false, nil)
+		childAuth = s.opts.ParentAuthorizer.NarrowChild(effectiveReadOnly, nil)
 	}
 
 	targetBase := s.base
@@ -336,16 +513,46 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		worktreeNote, workDir = "[worktree: "+wtPath+"]\n", wtPath
 	}
 
-	// Allow explore_codebase inside task, while disallowing nested recursive task spawning.
-	taskExec := &taskScopedExecutor{
-		base:    targetBase,
-		parent:  s,
-		workDir: workDir,
-	}
+	var childExec ToolExecutor
+	var snap PrefixSnapshot
+	useFast := false
+	modelChoice := ""
+	maxSteps := s.opts.TaskMaxSteps
 
-	snap, err := s.getOrCaptureTaskSnapshot(taskExec, args.Worktree, workDir, skillsLoader)
-	if err != nil {
-		return ToolResult{}, err
+	if customDef != nil {
+		cExec := newCustomAgentExecutor(targetBase, *customDef, effectiveReadOnly, childAuth)
+		childExec = cExec
+		childSkills := skillsLoader
+		if !cExec.allowsToolSpec(skillToolName) {
+			childSkills = nil
+		}
+		snap, err = s.getOrCaptureCustomSnapshot(*customDef, cExec, effectiveReadOnly, args.Worktree, workDir, childSkills)
+		if err != nil {
+			return ToolResult{}, err
+		}
+		if customDef.MaxSteps > 0 {
+			maxSteps = min(customDef.MaxSteps, MaxCustomAgentSteps)
+		}
+		switch strings.ToLower(strings.TrimSpace(customDef.Model)) {
+		case "", "main":
+			useFast = false
+		case "fast":
+			useFast = true
+		default:
+			modelChoice = customDef.Model
+		}
+	} else {
+		// Allow explore_codebase inside default task, while disallowing nested recursive task spawning.
+		taskExec := &taskScopedExecutor{
+			base:    targetBase,
+			parent:  s,
+			workDir: workDir,
+		}
+		childExec = taskExec
+		snap, err = s.getOrCaptureTaskSnapshot(taskExec, args.Worktree, workDir, skillsLoader)
+		if err != nil {
+			return ToolResult{}, err
+		}
 	}
 
 	sess, err := NewSession(SessionOptions{
@@ -357,13 +564,14 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 
 	loop := NewLoop(LoopOptions{
 		AgentName:    agentName,
-		UseFastModel: false,
-		MaxSteps:     s.opts.TaskMaxSteps,
+		UseFastModel: useFast,
+		ModelChoice:  modelChoice,
+		MaxSteps:     maxSteps,
 		Session:      sess,
 		// Sub-agents get their context from the parent's request.
 		DisableAutoRecall: true,
 		Router:            s.opts.Router,
-		Executor:          taskExec,
+		Executor:          childExec,
 		ScopeContext: func(parentCtx context.Context) context.Context {
 			if s.opts.ScopeBinder == nil {
 				return parentCtx
@@ -371,7 +579,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 			return s.opts.ScopeBinder(parentCtx, SubagentScope{
 				Name:       agentName,
 				IsSubagent: true,
-				ReadOnly:   false,
+				ReadOnly:   effectiveReadOnly,
 				Authorizer: childAuth,
 			})
 		},
@@ -495,6 +703,140 @@ func (s *SubagentExecutor) getOrCaptureTaskSnapshot(taskExec ToolExecutor, isola
 	}
 	s.taskSnap = &snap
 	return snap, nil
+}
+
+func (s *SubagentExecutor) getOrCaptureCustomSnapshot(
+	def CustomAgent,
+	customExec ToolExecutor,
+	effectiveReadOnly bool,
+	isolatedWorktree bool,
+	workDir string,
+	skillsLoader func() []SkillSummary,
+) (PrefixSnapshot, error) {
+	opts := PrefixOptions{
+		BaseSystemPrompt: ComposeCustomAgentSystemPrompt(def, effectiveReadOnly),
+		HomeKodeDir:      s.opts.HomeKodeDir,
+		UserHomeDir:      s.opts.UserHomeDir,
+		WorktreeRoot:     s.opts.WorktreeRoot,
+		WorkingDir:       workDir,
+		ProjectStateDir:  s.opts.ProjectStateDir,
+		Tools:            customExec.Specs(),
+		SkillsLoader:     skillsLoader,
+	}
+	if isolatedWorktree {
+		return CapturePrefixSnapshot(opts)
+	}
+	cacheKey := def.Name + "|ro=" + strconv.FormatBool(effectiveReadOnly)
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+	if s.customSnaps != nil {
+		if snap, ok := s.customSnaps[cacheKey]; ok {
+			return snap, nil
+		}
+	}
+	snap, err := CapturePrefixSnapshot(opts)
+	if err != nil {
+		return PrefixSnapshot{}, err
+	}
+	if s.customSnaps == nil {
+		s.customSnaps = make(map[string]PrefixSnapshot)
+	}
+	s.customSnaps[cacheKey] = snap
+	return snap, nil
+}
+
+// customAgentExecutor strictly narrows both Specs() and Execute() for a custom
+// sub-agent: it can only expose tools already registered in base, never enables
+// task/explore_codebase/ask_user/plan_submit, intersects with def.Tools when
+// specified, and under read_only (or parent ModePlan) forbids write, shell, and
+// network tools.
+type customAgentExecutor struct {
+	base      ToolExecutor
+	def       CustomAgent
+	readOnly  bool
+	childAuth *Authorizer
+	baseSet   map[string]bool
+	allowSet  map[string]bool
+}
+
+func newCustomAgentExecutor(base ToolExecutor, def CustomAgent, effectiveReadOnly bool, childAuth *Authorizer) *customAgentExecutor {
+	baseSpecs := base.Specs()
+	baseSet := make(map[string]bool, len(baseSpecs))
+	for _, sp := range baseSpecs {
+		baseSet[sp.Name] = true
+	}
+	var allowSet map[string]bool
+	if def.HasTools {
+		allowSet = make(map[string]bool, len(def.Tools))
+		for _, tName := range def.Tools {
+			allowSet[tName] = true
+		}
+	}
+	return &customAgentExecutor{
+		base:      base,
+		def:       def,
+		readOnly:  effectiveReadOnly,
+		childAuth: childAuth,
+		baseSet:   baseSet,
+		allowSet:  allowSet,
+	}
+}
+
+func (c *customAgentExecutor) allowsToolSpec(name string) bool {
+	if !c.baseSet[name] || isForbiddenCustomSubagentTool(name) {
+		return false
+	}
+	if c.def.HasTools && !c.allowSet[name] {
+		return false
+	}
+	if c.readOnly {
+		if isKnownNonReadOnlyTool(name) {
+			return false
+		}
+		risk, _ := c.base.Risk(name, nil)
+		if risk != ToolRiskReadOnly {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *customAgentExecutor) Specs() []llm.ToolSpec {
+	baseSpecs := c.base.Specs()
+	out := make([]llm.ToolSpec, 0, len(baseSpecs))
+	for _, sp := range baseSpecs {
+		if c.allowsToolSpec(sp.Name) {
+			out = append(out, sp)
+		}
+	}
+	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+func (c *customAgentExecutor) Risk(name string, args json.RawMessage) (ToolRisk, string) {
+	return c.base.Risk(name, args)
+}
+
+func (c *customAgentExecutor) Execute(ctx context.Context, name string, args json.RawMessage) (ToolResult, error) {
+	if !c.baseSet[name] || isForbiddenCustomSubagentTool(name) || (c.def.HasTools && !c.allowSet[name]) {
+		return ToolResult{
+			Content: fmt.Sprintf("tool %q is not permitted for custom sub-agent %q", ui.TermSafe(name), c.def.Name),
+			IsError: true,
+		}, nil
+	}
+	liveReadOnly := c.readOnly || (c.childAuth != nil && c.childAuth.Mode() == ModePlan)
+	if liveReadOnly {
+		risk, _ := c.base.Risk(name, args)
+		if isKnownNonReadOnlyTool(name) || risk != ToolRiskReadOnly {
+			return ToolResult{
+				Content: fmt.Sprintf("tool %q is forbidden in read-only custom sub-agent %q", ui.TermSafe(name), c.def.Name),
+				IsError: true,
+			}, nil
+		}
+	}
+	return c.base.Execute(ctx, name, args)
 }
 
 // readOnlyExecutor strictly filters Specs() and Execute() to ToolRiskReadOnly tools,

@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -146,6 +147,9 @@ type Options struct {
 	LSP           LSPController
 	Background    BackgroundController
 	Skills        *Catalog
+	Agents        *agent.CustomAgentsCatalog
+	ApproveAgents func(ctx context.Context, req ui.ProjectAgentsPrompt) (bool, error)
+	EditAgentFile func(ctx context.Context, path string) (opened bool, notice string, err error)
 	SandboxStatus *sandbox.Status
 	// SecretEnv is what startup did with the secrets exported in kode's
 	// environment; nil leaves the line out.
@@ -233,7 +237,7 @@ const exitAlias = "exit"
 var builtinNames = sync.OnceValue(func() map[string]bool {
 	r := &Router{}
 	r.registerBuiltins()
-	names := map[string]bool{exitAlias: true, permissionAlias: true, artifactAlias: true}
+	names := map[string]bool{exitAlias: true, permissionAlias: true, artifactAlias: true, agentAlias: true}
 	for name := range r.commands {
 		names[name] = true
 	}
@@ -308,6 +312,11 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[name]",
 		Description: "read, comment on and approve plans (also /artifact)",
 	}, r.handleArtifacts)
+	r.register(CommandSpec{
+		Name:        "agents",
+		ArgHint:     "[show <name>|create <name>|edit <name>|trust|untrust]",
+		Description: "list, preview, create or trust sub-agents (also /agent)",
+	}, r.handleAgents)
 	r.register(CommandSpec{
 		Name:        "resume",
 		ArgHint:     "[id|#|latest]",
@@ -412,6 +421,9 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 	}
 	if name == artifactAlias {
 		name = "artifacts"
+	}
+	if name == agentAlias {
+		name = "agents"
 	}
 
 	entry, ok := r.commands[name]
@@ -655,6 +667,9 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 	}
 	for _, notice := range r.opts.Skills.Notices() {
 		lines = append(lines, "  [warn] skills: "+ui.TermSafe(notice))
+	}
+	for _, notice := range r.opts.Agents.Notices() {
+		lines = append(lines, "  [warn] agents: "+ui.TermSafe(notice))
 	}
 
 	return strings.Join(lines, "\n"), nil

@@ -64,6 +64,7 @@ type PrefixOptions struct {
 	WorkingDir      string
 	ProjectStateDir string
 	Tools           []llm.ToolSpec
+	ToolsLoader     func() []llm.ToolSpec `json:"-"`
 	Skills          []SkillSummary
 	SkillsLoader    func() []SkillSummary `json:"-"`
 }
@@ -85,7 +86,11 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 		base = DefaultSystemPrompt
 	}
 
-	sortedTools := cloneAndSortTools(opts.Tools)
+	tools := opts.Tools
+	if opts.ToolsLoader != nil {
+		tools = opts.ToolsLoader()
+	}
+	sortedTools := cloneAndSortTools(tools)
 	toolsHash, err := ToolSpecsHash(sortedTools)
 	if err != nil {
 		return PrefixSnapshot{}, err

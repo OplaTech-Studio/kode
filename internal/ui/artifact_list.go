@@ -326,6 +326,29 @@ func (e *Editor) runArtifactList(ctx context.Context, l *artifactList) (int, Art
 	}
 }
 
+// HandOverTerminal lends the terminal to an external attached program (such as
+// $VISUAL or $EDITOR), pausing fullscreen and raw mode cleanly around run and
+// discarding any typeahead before returning control to kode.
+func (p *Prompter) HandOverTerminal(ctx context.Context, run func() error) error {
+	if !p.CanAnswer() {
+		return errors.New("interactive terminal is unavailable")
+	}
+	release := p.begin()
+	defer release()
+	return p.editor.runExternal(ctx, run)
+}
+
+func (e *Editor) runExternal(ctx context.Context, run func() error) error {
+	e.lockInput()
+	defer e.unlockInput()
+	restore, err := e.enterDialogLocked(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { restore() }()
+	return e.handOverTerminal(&restore, run)
+}
+
 // handOverTerminal lends the terminal to a program the user runs (an
 // editor): raw mode is undone, fullscreen leaves the alternate screen and
 // its mouse reporting, run runs, and then both come back, with keys typed

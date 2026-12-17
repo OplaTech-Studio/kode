@@ -134,6 +134,120 @@ func SaveLanguageServersTrust(path string) error {
 	return writeTrustFile(path, languageServerTrustRecord{Trusted: true})
 }
 
+// ProjectAgentDigestEntry identifies one repository agent definition file and
+// its content SHA-256 hex digest for canonical project-agent trust hashing.
+type ProjectAgentDigestEntry struct {
+	File   string `json:"file"`
+	SHA256 string `json:"sha256"`
+}
+
+type projectAgentsTrustRecord struct {
+	Trusted      bool   `yaml:"trusted"`
+	AgentsSHA256 string `yaml:"agents_sha256"`
+}
+
+// ProjectAgentsDigest computes a canonical SHA-256 hex digest over sorted
+// repository .kode/agents/*.md entries so adding, removing, or modifying any
+// project agent definition invalidates prior trust.
+func ProjectAgentsDigest(entries []ProjectAgentDigestEntry) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	sorted := slices.Clone(entries)
+	slices.SortFunc(sorted, func(a, b ProjectAgentDigestEntry) int {
+		if c := strings.Compare(a.File, b.File); c != 0 {
+			return c
+		}
+		return strings.Compare(a.SHA256, b.SHA256)
+	})
+	encoded, err := json.Marshal(sorted)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+// ProjectAgentsTrustPath returns the project-state path where approval for
+// <repo>/.kode/agents/*.md is persisted, or "" without a project state dir.
+func ProjectAgentsTrustPath(ws WorkspacePaths) string {
+	if dir := strings.TrimSpace(ws.ProjectStateDir); dir != "" {
+		return filepath.Join(dir, "agents-trust.yaml")
+	}
+	if tf := strings.TrimSpace(ws.TrustFilePath); tf != "" {
+		return filepath.Join(filepath.Dir(tf), "agents-trust.yaml")
+	}
+	return ""
+}
+
+// ProjectAgentsTrustState checks whether path records user approval matching
+// the exact SHA-256 digest of project agent files. modified is true when a
+// prior trust record exists for a different digest.
+func ProjectAgentsTrustState(path, digest string) (trusted bool, modified bool, err error) {
+	if strings.TrimSpace(digest) == "" {
+		return true, false, nil
+	}
+	if strings.TrimSpace(path) == "" {
+		return false, false, nil
+	}
+	raw, err := readConfigFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("read project agents trust file %s: %w", path, err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false, false, nil
+	}
+	var rec projectAgentsTrustRecord
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&rec); err != nil {
+		return false, false, fmt.Errorf("decode project agents trust file %s: %w", path, err)
+	}
+	if !rec.Trusted {
+		return false, false, nil
+	}
+	if subtle.ConstantTimeCompare([]byte(rec.AgentsSHA256), []byte(digest)) == 1 {
+		return true, false, nil
+	}
+	return false, rec.AgentsSHA256 != "", nil
+}
+
+// IsProjectAgentsTrusted reports whether path records user approval matching
+// the exact SHA-256 digest of project agent definitions.
+func IsProjectAgentsTrusted(path, digest string) (bool, error) {
+	trusted, _, err := ProjectAgentsTrustState(path, digest)
+	return trusted, err
+}
+
+// SaveProjectAgentsTrust atomically writes path (0600) recording user approval
+// for the exact SHA-256 digest of project agent definitions.
+func SaveProjectAgentsTrust(path, digest string) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("project agents trust path is empty")
+	}
+	if strings.TrimSpace(digest) == "" {
+		return errors.New("project agents digest is empty")
+	}
+	return writeTrustFile(path, projectAgentsTrustRecord{
+		Trusted:      true,
+		AgentsSHA256: digest,
+	})
+}
+
+// RevokeProjectAgentsTrust removes any saved project-agent trust decision at path.
+func RevokeProjectAgentsTrust(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove project agents trust file: %w", err)
+	}
+	return nil
+}
+
 func writeTrustFile(path string, rec any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("create trust dir: %w", err)

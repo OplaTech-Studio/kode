@@ -93,6 +93,8 @@ type app struct {
 	Index        *codeindex.Indexer
 	LSP          *lsp.Manager
 	Skills       *slash.Catalog
+	Agents       *agent.CustomAgentsCatalog
+	Subagents    *agent.SubagentExecutor
 	SubdirRules  *memory.SubdirTracker
 	PinnedMemory *memory.PinnedStore
 	Sessions     *memory.SessionStore
@@ -254,6 +256,19 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	if err != nil {
 		return err
 	}
+	var modelsSnap func() config.ModelsConfig
+	if a.LLMRouter != nil {
+		modelsSnap = a.LLMRouter.ModelsSnapshot
+	}
+	agentsCat, err := agent.LoadCustomAgents(agent.CustomAgentsOptions{
+		Workspace:      a.Workspace,
+		WorkspaceRoot:  a.WorkspaceRoot,
+		Models:         a.Config.Models,
+		ModelsSnapshot: modelsSnap,
+	})
+	if err != nil {
+		return err
+	}
 	// The REPL prompter can trust a project for language servers; headless runs
 	// pass nil, so servers that can run repository code are skipped with a hint.
 	lspApprover, _ := approver.(lsp.Approver)
@@ -318,8 +333,12 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	a.Index = idx
 	a.LSP = lspMgr
 	a.Skills = skillsCat
+	a.Agents = agentsCat
 	if n := len(skillsCat.Notices()); n > 0 {
 		a.warnOnce(fmt.Sprintf("skills: %d skipped or left out; run /doctor for details", n))
+	}
+	for _, notice := range agentsCat.Notices() {
+		a.warnOnce("agents: " + notice)
 	}
 	return nil
 }
@@ -640,18 +659,24 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	if a.Skills != nil {
 		skillsLoader = a.Skills.AutoSummaries
 	}
+	var agentsLoader func() []agent.CustomAgent
+	if a.Agents != nil {
+		agentsLoader = a.Agents.Active
+	}
 	fullExec := agent.NewExecutorWithSubagents(tools.AsAgentExecutor(a.Tools), agent.SubagentOptions{
-		Router:           a.LLMRouter,
-		ParentAuthorizer: a.Authorizer,
-		HomeKodeDir:      a.Workspace.HomeDir,
-		UserHomeDir:      a.Workspace.UserHomeDir,
-		WorktreeRoot:     a.Workspace.WorktreeRoot,
-		ProjectStateDir:  a.Workspace.ProjectStateDir,
-		SkillsLoader:     skillsLoader,
-		ScopeBinder:      tools.BindSubagentScope,
-		WorktreeFactory:  a.newGitWorktreeFactory(approver),
-		Hooks:            subHooks,
+		Router:             a.LLMRouter,
+		ParentAuthorizer:   a.Authorizer,
+		HomeKodeDir:        a.Workspace.HomeDir,
+		UserHomeDir:        a.Workspace.UserHomeDir,
+		WorktreeRoot:       a.Workspace.WorktreeRoot,
+		ProjectStateDir:    a.Workspace.ProjectStateDir,
+		SkillsLoader:       skillsLoader,
+		CustomAgentsLoader: agentsLoader,
+		ScopeBinder:        tools.BindSubagentScope,
+		WorktreeFactory:    a.newGitWorktreeFactory(approver),
+		Hooks:              subHooks,
 	})
+	a.Subagents = fullExec
 
 	sess, err := agent.NewSession(agent.SessionOptions{
 		Prefix: agent.PrefixOptions{
@@ -661,6 +686,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 			WorktreeRoot:     a.Workspace.WorktreeRoot,
 			ProjectStateDir:  a.Workspace.ProjectStateDir,
 			Tools:            fullExec.Specs(),
+			ToolsLoader:      fullExec.Specs,
 			SkillsLoader:     skillsLoader,
 		},
 	})
@@ -1126,7 +1152,7 @@ func runInteractiveREPL(
 	sbStatus := instance.SandboxStatus
 	slashRouter = slash.NewRouter(slash.Options{
 		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, todos: instance.Todos, activity: activity, warn: instance.warnOnce},
+		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, todos: instance.Todos, activity: activity, warn: instance.warnOnce},
 		Compactor:     sessionCompactorAdapter{app: instance, session: session, router: instance.LLMRouter, active: activeSess},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
@@ -1142,6 +1168,9 @@ func runInteractiveREPL(
 		LSP:           instance.LSP,
 		Background:    appBackgroundAdapter{app: instance},
 		Skills:        instance.Skills,
+		Agents:        instance.Agents,
+		ApproveAgents: prompter.ApproveProjectAgents,
+		EditAgentFile: newAgentEditorRunner(instance, prompter, runOnTerminal, nil),
 		SandboxStatus: &sbStatus,
 		SecretEnv:     opts.SecretEnv,
 		CheckSQLite: func(checkCtx context.Context) error {
@@ -1777,12 +1806,14 @@ func (s *activeSession) recordCheckpoint(ctx context.Context, a *app, hist []llm
 }
 
 type replSessionController struct {
-	session  *agent.Session
-	active   *activeSession
-	skills   *slash.Catalog
-	todos    *tools.TodoStore
-	activity *ui.Activity
-	warn     func(string)
+	session   *agent.Session
+	active    *activeSession
+	skills    *slash.Catalog
+	agents    *agent.CustomAgentsCatalog
+	subagents *agent.SubagentExecutor
+	todos     *tools.TodoStore
+	activity  *ui.Activity
+	warn      func(string)
 }
 
 func (c *replSessionController) ClearHistory() {
@@ -1790,6 +1821,14 @@ func (c *replSessionController) ClearHistory() {
 		if err := c.skills.Reload(); err != nil && c.warn != nil {
 			c.warn("skills reload failed, keeping the previous list: " + err.Error())
 		}
+	}
+	if c.agents != nil {
+		if err := c.agents.Reload(); err != nil && c.warn != nil {
+			c.warn("agents reload failed, keeping the previous list: " + err.Error())
+		}
+	}
+	if c.subagents != nil {
+		c.subagents.ReloadCustomAgents()
 	}
 	if c.session != nil {
 		c.session.ClearHistory()

@@ -75,6 +75,23 @@ func terminalImages(lookup func(string) (string, bool)) string {
 	return "none"
 }
 
+// ConfiguredEditor returns the user's explicitly configured editor command
+// ($VISUAL, else $EDITOR), split into words, or nil when neither is set.
+func ConfiguredEditor() []string {
+	return configuredEditor(os.LookupEnv)
+}
+
+func configuredEditor(lookup func(string) (string, bool)) []string {
+	for _, k := range []string{"VISUAL", "EDITOR"} {
+		if v, ok := lookup(k); ok {
+			if f := strings.Fields(v); len(f) > 0 {
+				return f
+			}
+		}
+	}
+	return nil
+}
+
 // TerminalEditor is the user's editor command, split into words: $VISUAL,
 // else $EDITOR, else vi. It is run directly, never through a shell.
 func TerminalEditor() []string {
@@ -82,12 +99,8 @@ func TerminalEditor() []string {
 }
 
 func terminalEditor(lookup func(string) (string, bool)) []string {
-	for _, k := range []string{"VISUAL", "EDITOR"} {
-		if v, ok := lookup(k); ok {
-			if f := strings.Fields(v); len(f) > 0 {
-				return f
-			}
-		}
+	if ed := configuredEditor(lookup); len(ed) > 0 {
+		return ed
 	}
 	return []string{"vi"}
 }

@@ -112,6 +112,13 @@ type ProjectHooksPrompt struct {
 	Hooks        []string
 }
 
+// ProjectAgentsPrompt describes untrusted .kode/agents/*.md sub-agent definitions requiring trust.
+type ProjectAgentsPrompt struct {
+	WorktreeRoot string
+	Agents       []string
+	Modified     bool
+}
+
 // LanguageServerPrompt describes the first start of a language server that can
 // run code from the repository, asking whether this project is trusted for them.
 type LanguageServerPrompt struct {
@@ -476,6 +483,20 @@ func (p *Prompter) ApproveProjectHooks(ctx context.Context, req ProjectHooksProm
 		body:     indented(func(w int) []string { return textRows(w, req.Hooks...) }),
 		notes:    []string{"The project's .kode.yaml runs these post-edit hooks after each edit, inside the OS sandbox."},
 		question: "Trust and run these project hooks?",
+	})
+}
+
+// ApproveProjectAgents shows every custom sub-agent from .kode/agents/*.md and asks for trust.
+func (p *Prompter) ApproveProjectAgents(ctx context.Context, req ProjectAgentsPrompt) (bool, error) {
+	notes := []string{"These sub-agent definitions live in .kode/agents inside the repository; they still run under narrowed session permissions and never widen allow rules."}
+	if req.Modified {
+		notes = append([]string{"One or more .kode/agents/*.md files changed since prior approval."}, notes...)
+	}
+	return p.trust(ctx, &approvalDialog{
+		title:    "Project sub-agents · " + req.WorktreeRoot,
+		body:     indented(func(w int) []string { return textRows(w, req.Agents...) }),
+		notes:    notes,
+		question: "Trust these project sub-agents?",
 	})
 }
 
