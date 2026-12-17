@@ -510,11 +510,20 @@ func (r *readOnlyExecutor) Specs() []llm.ToolSpec {
 	out := make([]llm.ToolSpec, 0, len(all))
 	for _, sp := range all {
 		risk, _ := r.base.Risk(sp.Name, nil)
-		if risk == ToolRiskReadOnly && sp.Name != skillToolName && sp.Name != "ask_user" {
+		if risk == ToolRiskReadOnly && !readOnlyExcludedTool(sp.Name) {
 			out = append(out, sp)
 		}
 	}
 	return out
+}
+
+func readOnlyExcludedTool(name string) bool {
+	switch name {
+	case "explore_codebase", "task", skillToolName, "ask_user", "web_fetch", "web_search":
+		return true
+	default:
+		return false
+	}
 }
 
 func (r *readOnlyExecutor) Risk(name string, args json.RawMessage) (ToolRisk, string) {
@@ -522,7 +531,7 @@ func (r *readOnlyExecutor) Risk(name string, args json.RawMessage) (ToolRisk, st
 }
 
 func (r *readOnlyExecutor) Execute(ctx context.Context, name string, args json.RawMessage) (ToolResult, error) {
-	if name == "explore_codebase" || name == "task" || name == skillToolName || name == "ask_user" {
+	if readOnlyExcludedTool(name) {
 		return ToolResult{
 			Content: fmt.Sprintf("tool %q is forbidden in read-only explore_codebase sub-agent", name),
 			IsError: true,

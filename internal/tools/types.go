@@ -15,6 +15,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
@@ -179,6 +180,7 @@ type CoreOptions struct {
 	SelfExecutable string
 	RipgrepPath    string
 	Runner         CommandRunner
+	WebClient      *httpclient.WebClient
 	Truncator      TruncatorOptions
 	SubdirRules    func(ctx context.Context, relDir string) string
 	// PostEditDiagnostics receives the post-hook content of a written file after
@@ -213,6 +215,7 @@ type sharedFSState struct {
 	selfExe        string
 	rgPath         string
 	runner         CommandRunner
+	webClient      *httpclient.WebClient
 
 	subdirRules         func(ctx context.Context, relDir string) string
 	postEditDiagnostics func(ctx context.Context, relPath string, formattedContent string) (string, int, error)
@@ -243,6 +246,12 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 	if runner == nil {
 		runner = defaultCommandRunner(opts.SelfExecutable, opts.SandboxStatus)
 	}
+	webClient := opts.WebClient
+	if webClient == nil {
+		webClient = httpclient.NewWebClient(httpclient.WebOptions{
+			AllowPrivate: opts.Config.Web.AllowPrivate,
+		})
+	}
 
 	st := &sharedFSState{
 		cfg:                 opts.Config,
@@ -258,6 +267,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		selfExe:             opts.SelfExecutable,
 		rgPath:              opts.RipgrepPath,
 		runner:              runner,
+		webClient:           webClient,
 		subdirRules:         opts.SubdirRules,
 		postEditDiagnostics: opts.PostEditDiagnostics,
 		externalRoots:       make(map[string]*os.Root),

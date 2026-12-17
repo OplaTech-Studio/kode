@@ -1004,6 +1004,7 @@ func runInteractiveREPL(
 		Activity:     activity,
 		OnShellGrant: grants.grantShell,
 		OnEditGrant:  grants.grantEdits,
+		OnWebGrant:   grants.grantWeb,
 	})
 
 	// tuiCtl stays a nil interface without a terminal.
@@ -2041,6 +2042,20 @@ func (a authorizerSlashAdapter) EditRule(src config.RuleSource, from, to config.
 	return a.auth.EditRule(src, from, to, prefix)
 }
 
+func (a authorizerSlashAdapter) Domains() []config.DomainRule {
+	if a.auth == nil {
+		return nil
+	}
+	return a.auth.Domains()
+}
+
+func (a authorizerSlashAdapter) EditDomain(src config.RuleSource, from, to config.RuleList, domain string) error {
+	if a.auth == nil {
+		return errors.New("permission controller is not initialized")
+	}
+	return a.auth.EditDomain(src, from, to, domain)
+}
+
 // screenCopier is /cwd copy's clipboard writer: the screen's OSC 52 plus
 // the system clipboard, nil without a terminal.
 func screenCopier(screen *ui.Screen) func(string) error {
@@ -2166,6 +2181,12 @@ func (g approvalGrants) grantEdits(ctx context.Context, _ ui.EditPrompt) {
 	}
 }
 
+func (g approvalGrants) grantWeb(ctx context.Context, req ui.WebPrompt) {
+	if auth := g.authorizer(ctx); auth != nil {
+		_ = auth.PersistWebDomain(req.Domain)
+	}
+}
+
 // headlessApprover answers approval prompts in -p mode, where no person can:
 // every answer is a denial plus one line on stderr naming what was denied and
 // how to permit it next time. CanAnswer is true because that denial is a real,
@@ -2221,6 +2242,15 @@ func (h *headlessApprover) ApproveRemoteRepo(_ context.Context, req ui.RemoteRep
 func (h *headlessApprover) AskUser(_ context.Context, _ ui.AskPrompt) (ui.AskResult, error) {
 	h.notice("skipped interactive ask_user prompt (no one can answer in -p mode)")
 	return ui.AskResult{Cancelled: true, Headless: true}, nil
+}
+
+func (h *headlessApprover) ApproveWeb(_ context.Context, req ui.WebPrompt) (ui.ApprovalResult, error) {
+	tool := req.Tool
+	if tool == "" {
+		tool = "web_fetch"
+	}
+	h.notice("denied %s to %s (no one can approve in -p mode; allow %q in /permissions or permissions.allow_domains)", tool, oneLine(req.Domain), oneLine(req.Domain))
+	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
 }
 
 func (h *headlessApprover) notice(format string, args ...any) {

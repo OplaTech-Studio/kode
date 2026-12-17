@@ -174,3 +174,63 @@ func TestSetModeSwitchesTheSharedSession(t *testing.T) {
 		t.Fatal("an unknown mode must be refused")
 	}
 }
+
+func TestWebDomainPermissionsAskInAutoModeAndPersistAcrossSessions(t *testing.T) {
+	t.Parallel()
+	auth, globalPath, permFile := ruleAuthorizer(t)
+
+	// Even in auto mode, network access is critical and asks for ungranted domains.
+	if err := auth.SetMode(agent.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	if dec, _ := auth.EvaluateDomain("docs.example.com"); dec != agent.DecisionAsk {
+		t.Fatalf("auto mode without grant = %s, want ask", dec)
+	}
+
+	// Read-only sub-agents cannot reach the network or persist domain grants.
+	ro := auth.NarrowChild(true, nil)
+	if dec, _ := ro.EvaluateDomain("docs.example.com"); dec != agent.DecisionDeny {
+		t.Fatalf("read-only sub-agent = %s, want deny", dec)
+	}
+	if err := ro.PersistWebDomain("docs.example.com"); err == nil {
+		t.Fatal("read-only sub-agent persisted a domain grant")
+	}
+
+	// Persisting a domain allows it immediately across the session (including trailing FQDN dot).
+	if err := auth.PersistWebDomain("Docs.Example.com."); err != nil {
+		t.Fatalf("PersistWebDomain: %v", err)
+	}
+	if dec, _ := auth.EvaluateDomain("docs.example.com."); dec != agent.DecisionAllow {
+		t.Fatalf("after PersistWebDomain = %s, want allow", dec)
+	}
+
+	// Deny always wins over allow.
+	if err := auth.EditDomain(config.SourceGlobal, "", config.RuleDeny, "docs.example.com"); err != nil {
+		t.Fatalf("EditDomain global deny: %v", err)
+	}
+	if dec, _ := auth.EvaluateDomain("docs.example.com"); dec != agent.DecisionDeny {
+		t.Fatalf("deny must override allow, got %s", dec)
+	}
+
+	// Removing the global deny restores the project allow; reloading from disk keeps both files valid.
+	if err := auth.EditDomain(config.SourceGlobal, config.RuleDeny, "", "docs.example.com"); err != nil {
+		t.Fatalf("EditDomain remove global deny: %v", err)
+	}
+	if dec, _ := auth.EvaluateDomain("docs.example.com"); dec != agent.DecisionAllow {
+		t.Fatalf("after removing global deny = %s, want allow", dec)
+	}
+	if _, err := config.Load(config.WithGlobalConfigPath(globalPath)); err != nil {
+		t.Fatalf("config.yaml invalid after domain edits: %v", err)
+	}
+	reloaded, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config:              config.PermissionsConfig{DefaultMode: "default"},
+		PermissionsFilePath: permFile,
+		SandboxAvailable:    true,
+	})
+	if err != nil {
+		t.Fatalf("reload Authorizer: %v", err)
+	}
+	if dec, _ := reloaded.EvaluateDomain("docs.example.com"); dec != agent.DecisionAllow {
+		t.Fatalf("reloaded Authorizer = %s, want allow", dec)
+	}
+}

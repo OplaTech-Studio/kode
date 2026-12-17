@@ -30,6 +30,13 @@ type PermissionController interface {
 	EditRule(src config.RuleSource, from, to config.RuleList, prefix string) error
 }
 
+// WebDomainController reads and changes allowed or denied web domains in
+// /permissions (optional extension of PermissionController).
+type WebDomainController interface {
+	Domains() []config.DomainRule
+	EditDomain(src config.RuleSource, from, to config.RuleList, domain string) error
+}
+
 // RemoteTrust is this checkout's kode server trust (remote.yaml).
 type RemoteTrust struct {
 	Key, Server   string
@@ -91,6 +98,22 @@ func ruleLabel(rule config.PermissionRule) string {
 	return fmt.Sprintf("%-5s  %s", rule.List, ui.TermSafe(rule.Prefix))
 }
 
+func domainLabel(rule config.DomainRule) string {
+	return fmt.Sprintf("%-5s  %s", rule.List, ui.TermSafe(rule.Domain))
+}
+
+func pickerDomainLabel(rule config.DomainRule) string {
+	return fmt.Sprintf("web %-5s  %s", rule.List, ui.TermSafe(rule.Domain))
+}
+
+func (r *Router) webDomains() ([]config.DomainRule, WebDomainController) {
+	dc, ok := r.opts.Permissions.(WebDomainController)
+	if !ok || dc == nil {
+		return nil, nil
+	}
+	return dc.Domains(), dc
+}
+
 // remoteTrust is the checkout's remote trust; ok is false when none is recorded.
 func (r *Router) remoteTrust() (RemoteTrust, bool, error) {
 	if r.opts.RemoteTrust == nil {
@@ -143,6 +166,20 @@ func (r *Router) permissionsText() string {
 			_, _ = fmt.Fprintf(&b, "\n  %-*s  %s", width, ruleLabel(rule), ruleSourceNote(rule.Source))
 		}
 	}
+	if domains, dc := r.webDomains(); dc != nil {
+		if len(domains) == 0 {
+			b.WriteString("\nweb domains: none")
+		} else {
+			b.WriteString("\nweb domains:")
+			width := 0
+			for _, d := range domains {
+				width = max(width, len([]rune(domainLabel(d))))
+			}
+			for _, d := range domains {
+				_, _ = fmt.Fprintf(&b, "\n  %-*s  %s", width, domainLabel(d), ruleSourceNote(d.Source))
+			}
+		}
+	}
 	if t, ok, err := r.remoteTrust(); err != nil {
 		b.WriteString("\nremote memory: unreadable (" + ui.TermSafe(err.Error()) + ")")
 	} else if ok {
@@ -157,6 +194,7 @@ func (r *Router) permissionsText() string {
 func (r *Router) pickPermissions(ctx context.Context) (string, error) {
 	perms := r.opts.Permissions
 	rules := perms.Rules()
+	domains, domainCtl := r.webDomains()
 	items := []ui.PickItem{{Label: "Mode", Note: perms.Mode() + " · enter to switch, or shift+tab"}}
 	for _, rule := range rules {
 		item := ui.PickItem{Label: ruleLabel(rule), Note: ruleSourceNote(rule.Source)}
@@ -164,6 +202,13 @@ func (r *Router) pickPermissions(ctx context.Context) (string, error) {
 			item.Keys = ruleKeys
 		}
 		items = append(items, item)
+	}
+	for _, d := range domains {
+		items = append(items, ui.PickItem{
+			Label: pickerDomainLabel(d),
+			Note:  ruleSourceNote(d.Source),
+			Keys:  ruleKeys,
+		})
 	}
 	trust, hasTrust, err := r.remoteTrust()
 	if err != nil {
@@ -189,6 +234,8 @@ func (r *Router) pickPermissions(ctx context.Context) (string, error) {
 		return r.addRule(ctx)
 	case hasTrust && idx == len(items)-2:
 		return r.revokeRemoteTrust(ctx, trust)
+	case idx > len(rules) && idx <= len(rules)+len(domains):
+		return r.editPickedDomain(ctx, domainCtl, domains[idx-1-len(rules)], key)
 	}
 	rule := rules[idx-1]
 	if rule.Source == config.SourceRepo {
@@ -311,4 +358,43 @@ func (r *Router) revokeRemoteTrust(ctx context.Context, t RemoteTrust) (string, 
 		return "", err
 	}
 	return "revoked remote memory trust for " + ui.TermSafe(t.Key) + "; the next memory call asks again (auto mode trusts it again)", nil
+}
+
+func (r *Router) editPickedDomain(ctx context.Context, dc WebDomainController, d config.DomainRule, key rune) (string, error) {
+	if dc == nil {
+		return "", errors.New("web domain permissions are not initialized")
+	}
+	otherList := config.RuleDeny
+	if d.List == config.RuleDeny {
+		otherList = config.RuleAllow
+	}
+	if key == 0 {
+		actions := []ui.PickItem{
+			{Label: "Remove"},
+			{Label: "Move to " + string(otherList)},
+		}
+		ai, ok, err := r.pick(ctx, "Web domain "+domainLabel(d), actions)
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		if ai == 1 {
+			key = 'm'
+		} else {
+			key = 'd'
+		}
+	}
+	if key == 'm' {
+		if err := dc.EditDomain(d.Source, d.List, otherList, d.Domain); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("moved web domain %s from %s to %s (%s)", ui.TermSafe(d.Domain), d.List, otherList, ruleSourceNote(d.Source)), nil
+	}
+	yes, err := r.confirm(ctx, fmt.Sprintf("Remove the %s web domain %q (%s)?", d.List, ui.TermSafe(d.Domain), ruleSourceNote(d.Source)))
+	if err != nil || !yes {
+		return pickCancelled, err
+	}
+	if err := dc.EditDomain(d.Source, d.List, "", d.Domain); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("removed %s web domain %s (%s)", d.List, ui.TermSafe(d.Domain), ruleSourceNote(d.Source)), nil
 }

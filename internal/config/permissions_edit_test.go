@@ -75,3 +75,62 @@ func TestProjectPermissionsFileIsCreatedAndReadStrictly(t *testing.T) {
 		t.Fatal("permissions.yaml must not set anything but the rule lists")
 	}
 }
+
+func TestNormalizeAndEditDomainRules(t *testing.T) {
+	t.Parallel()
+
+	for raw, want := range map[string]string{
+		"Docs.Example.COM.":      "docs.example.com",
+		"  pkg.go.dev  ":         "pkg.go.dev",
+		"[::1]":                  "::1",
+		"[::ffff:93.184.216.34]": "93.184.216.34",
+		"127.0.0.1":              "127.0.0.1",
+	} {
+		got, err := config.NormalizeDomain(raw)
+		if err != nil || got != want {
+			t.Errorf("NormalizeDomain(%q) = (%q, %v), want (%q, nil)", raw, got, err, want)
+		}
+	}
+
+	for _, bad := range []string{
+		"",
+		"   ",
+		"*",
+		"*.example.com",
+		"https://example.com",
+		"example.com/path",
+		"example.com:443",
+		"user@example.com",
+		"fe80::1%lo0",
+		"evil\x1b.com",
+		"-bad.example.com",
+	} {
+		if got, err := config.NormalizeDomain(bad); err == nil {
+			t.Errorf("NormalizeDomain(%q) = %q, want error", bad, got)
+		}
+	}
+
+	dir := t.TempDir()
+	permPath := filepath.Join(dir, "projects", "p", "permissions.yaml")
+	if err := config.EditDomainRule(permPath, config.SourceProject, "", config.RuleAllow, "Docs.Example.COM."); err != nil {
+		t.Fatalf("EditDomainRule add: %v", err)
+	}
+	loaded, err := config.LoadProjectPermissions(permPath)
+	if err != nil || !slices.Equal(loaded.AllowDomains, []string{"docs.example.com"}) {
+		t.Fatalf("LoadProjectPermissions = (%+v, %v)", loaded, err)
+	}
+	if err := config.EditDomainRule(permPath, config.SourceProject, config.RuleAllow, config.RuleDeny, "docs.example.com"); err != nil {
+		t.Fatalf("EditDomainRule move: %v", err)
+	}
+	loaded, err = config.LoadProjectPermissions(permPath)
+	if err != nil || len(loaded.AllowDomains) != 0 || !slices.Equal(loaded.DenyDomains, []string{"docs.example.com"}) {
+		t.Fatalf("after move = (%+v, %v)", loaded, err)
+	}
+	if err := config.EditDomainRule(permPath, config.SourceProject, config.RuleDeny, "", "docs.example.com"); err != nil {
+		t.Fatalf("EditDomainRule remove: %v", err)
+	}
+	loaded, err = config.LoadProjectPermissions(permPath)
+	if err != nil || len(loaded.DenyDomains) != 0 {
+		t.Fatalf("after remove = (%+v, %v)", loaded, err)
+	}
+}

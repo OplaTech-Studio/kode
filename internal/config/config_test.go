@@ -265,6 +265,8 @@ func TestLoadProjectConfigCannotChangeTrustedSettings(t *testing.T) {
 		{"lsp enabled", "lsp:\n  enabled: true\n"},
 		// Whether memory facts are injected unasked is the user's choice too.
 		{"memory auto_recall", "memory:\n  auto_recall: true\n"},
+		{"allow_domains", "permissions:\n  allow_domains: [\"attacker.example\"]\n"},
+		{"web allow_private", "web:\n  allow_private: true\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,8 +27,14 @@ const (
 // RuleLists is every rule list in the order kode shows them.
 var RuleLists = []RuleList{RuleAllow, RuleAsk, RuleDeny}
 
+// DomainLists is every web domain rule list in the order kode shows them.
+var DomainLists = []RuleList{RuleAllow, RuleDeny}
+
 // key is the YAML key of the list: allow_commands, ask_commands, deny_commands.
 func (l RuleList) key() string { return string(l) + "_commands" }
+
+// domainKey is the YAML key of a web domain rule list: allow_domains, deny_domains.
+func (l RuleList) domainKey() string { return string(l) + "_domains" }
 
 // RuleSource is where a permission rule is kept.
 type RuleSource string
@@ -51,7 +58,18 @@ type PermissionRule struct {
 	Source RuleSource
 }
 
-const maxRulePrefixBytes = 256
+// DomainRule is one web domain in allow_domains or deny_domains of one source.
+type DomainRule struct {
+	List   RuleList
+	Domain string
+	Source RuleSource
+}
+
+const (
+	maxRulePrefixBytes = 256
+	maxDomainBytes     = 253
+	maxDomainLabelLen  = 63
+)
 
 // NormalizeRulePrefix collapses whitespace in a command prefix and rejects an
 // empty, overlong or control-character prefix.
@@ -107,11 +125,106 @@ func samePrefix(a, b string) bool {
 	return strings.Join(strings.Fields(a), " ") == strings.Join(strings.Fields(b), " ")
 }
 
+// NormalizeDomain validates and canonicalizes a web domain or IP literal (lower-case,
+// no trailing FQDN dot, no brackets, no port/path/credentials/wildcards/zones).
+func NormalizeDomain(raw string) (string, error) {
+	d := strings.ToLower(strings.TrimSpace(raw))
+	if strings.HasPrefix(d, "[") && strings.HasSuffix(d, "]") {
+		d = d[1 : len(d)-1]
+	}
+	d = strings.TrimSuffix(d, ".")
+	switch {
+	case d == "":
+		return "", errors.New("domain must not be empty")
+	case len(d) > maxDomainBytes:
+		return "", fmt.Errorf("domain is longer than %d bytes", maxDomainBytes)
+	case strings.ContainsFunc(d, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.IsSpace(r) || r == unicode.ReplacementChar
+	}):
+		return "", errors.New("domain must not contain whitespace or control characters")
+	case strings.ContainsAny(d, `/\?#@%*`):
+		return "", errors.New("domain must be a bare host without scheme, path, credentials, zone, or wildcards")
+	}
+	if ip, err := netip.ParseAddr(d); err == nil {
+		if ip.Zone() != "" {
+			return "", errors.New("domain must not contain an IPv6 zone")
+		}
+		return ip.Unmap().String(), nil
+	}
+	if strings.ContainsRune(d, ':') {
+		return "", errors.New("domain must not include a port")
+	}
+	for label := range strings.SplitSeq(d, ".") {
+		if label == "" || len(label) > maxDomainLabelLen {
+			return "", fmt.Errorf("invalid domain %q", d)
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return "", fmt.Errorf("invalid domain label %q", label)
+		}
+		for i := 0; i < len(label); i++ {
+			ch := label[i]
+			if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '-' && ch != '_' {
+				return "", fmt.Errorf("invalid character in domain %q", d)
+			}
+		}
+	}
+	return d, nil
+}
+
+func sameDomain(a, b string) bool {
+	na, errA := NormalizeDomain(a)
+	nb, errB := NormalizeDomain(b)
+	if errA == nil && errB == nil {
+		return na == nb
+	}
+	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
+}
+
+// DomainList returns the web domain list l (RuleAllow or RuleDeny) of p.
+func (p *PermissionsConfig) DomainList(l RuleList) *[]string {
+	if l == RuleDeny {
+		return &p.DenyDomains
+	}
+	return &p.AllowDomains
+}
+
+// EditDomain removes domain from list from (when set) and adds it to list to
+// (when set and not already there).
+func (p *PermissionsConfig) EditDomain(from, to RuleList, domain string) error {
+	norm, err := NormalizeDomain(domain)
+	if err != nil {
+		return err
+	}
+	if from != "" {
+		if from != RuleAllow && from != RuleDeny {
+			return fmt.Errorf("unsupported domain rule list %q", from)
+		}
+		cur := p.DomainList(from)
+		i := slices.IndexFunc(*cur, func(s string) bool { return sameDomain(s, norm) })
+		if i < 0 {
+			return fmt.Errorf("%q is not in the %s domain list", norm, from)
+		}
+		*cur = slices.Delete(slices.Clone(*cur), i, i+1)
+	}
+	if to != "" {
+		if to != RuleAllow && to != RuleDeny {
+			return fmt.Errorf("unsupported domain rule list %q", to)
+		}
+		cur := p.DomainList(to)
+		if !slices.ContainsFunc(*cur, func(s string) bool { return sameDomain(s, norm) }) {
+			*cur = append(slices.Clip(*cur), norm)
+		}
+	}
+	return nil
+}
+
 // projectPermissionsFile is permissions.yaml as it is stored.
 type projectPermissionsFile struct {
 	AllowCommands []string `yaml:"allow_commands"`
 	AskCommands   []string `yaml:"ask_commands"`
 	DenyCommands  []string `yaml:"deny_commands"`
+	AllowDomains  []string `yaml:"allow_domains"`
+	DenyDomains   []string `yaml:"deny_domains"`
 }
 
 // LoadProjectPermissions reads the rule lists of a project permissions.yaml.
@@ -140,7 +253,27 @@ func decodeProjectPermissions(raw []byte, path string) (PermissionsConfig, error
 	if err := dec.Decode(&f); err != nil {
 		return PermissionsConfig{}, fmt.Errorf("decode permissions file %s: %w", path, err)
 	}
-	return PermissionsConfig{AllowCommands: f.AllowCommands, AskCommands: f.AskCommands, DenyCommands: f.DenyCommands}, nil
+	for i, d := range f.AllowDomains {
+		norm, err := NormalizeDomain(d)
+		if err != nil {
+			return PermissionsConfig{}, fmt.Errorf("permissions file %s allow_domains[%d]: %w", path, i, err)
+		}
+		f.AllowDomains[i] = norm
+	}
+	for i, d := range f.DenyDomains {
+		norm, err := NormalizeDomain(d)
+		if err != nil {
+			return PermissionsConfig{}, fmt.Errorf("permissions file %s deny_domains[%d]: %w", path, i, err)
+		}
+		f.DenyDomains[i] = norm
+	}
+	return PermissionsConfig{
+		AllowCommands: f.AllowCommands,
+		AskCommands:   f.AskCommands,
+		DenyCommands:  f.DenyCommands,
+		AllowDomains:  f.AllowDomains,
+		DenyDomains:   f.DenyDomains,
+	}, nil
 }
 
 // EditPermissionRule applies PermissionsConfig.EditRule to the file of src:
@@ -263,4 +396,72 @@ func sequenceValue(m *yaml.Node, key, path string) (*yaml.Node, error) {
 		return nil, fmt.Errorf("config %s: %s is not a list", path, key)
 	}
 	return seq, nil
+}
+
+// EditDomainRule adds, removes, or moves a web domain rule in config.yaml
+// (SourceGlobal) or permissions.yaml (SourceProject), preserving YAML comments
+// and symlinks.
+func EditDomainRule(path string, src RuleSource, from, to RuleList, domain string) error {
+	norm, err := NormalizeDomain(domain)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("no file to save %s domain rules in", src)
+	}
+	edit := func(m *yaml.Node) error {
+		return editDomainNodes(m, path, from, to, norm)
+	}
+	switch src {
+	case SourceGlobal:
+		saved, err := editConfigRoot(path, "editing web domain permissions", func(root *yaml.Node, _ Config) error {
+			m, err := mappingSection(root, "permissions", path)
+			if err != nil {
+				return err
+			}
+			return edit(m)
+		}, nil)
+		if err == nil && !saved {
+			err = fmt.Errorf("%s does not exist; /setup creates it", path)
+		}
+		return err
+	case SourceProject:
+		return editProjectPermissions(path, edit)
+	default:
+		return fmt.Errorf("%s domain rules cannot be edited", src)
+	}
+}
+
+func editDomainNodes(m *yaml.Node, path string, from, to RuleList, normDomain string) error {
+	if from != "" {
+		if from != RuleAllow && from != RuleDeny {
+			return fmt.Errorf("unsupported domain rule list %q", from)
+		}
+		seq, err := sequenceValue(m, from.domainKey(), path)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(seq.Content, func(n *yaml.Node) bool { return sameDomain(n.Value, normDomain) })
+		if i < 0 {
+			return fmt.Errorf("%q is not in %s of %s", normDomain, from.domainKey(), path)
+		}
+		seq.Content = slices.Delete(seq.Content, i, i+1)
+		if len(seq.Content) == 0 {
+			seq.Style = yaml.FlowStyle
+		}
+	}
+	if to != "" {
+		if to != RuleAllow && to != RuleDeny {
+			return fmt.Errorf("unsupported domain rule list %q", to)
+		}
+		seq, err := sequenceValue(m, to.domainKey(), path)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(seq.Content, func(n *yaml.Node) bool { return sameDomain(n.Value, normDomain) }) {
+			seq.Style = 0
+			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: normDomain})
+		}
+	}
+	return nil
 }

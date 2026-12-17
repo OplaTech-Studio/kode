@@ -27,6 +27,10 @@ func (a authPerms) RuleFile(src config.RuleSource) string { return a.auth.RuleFi
 func (a authPerms) EditRule(src config.RuleSource, from, to config.RuleList, prefix string) error {
 	return a.auth.EditRule(src, from, to, prefix)
 }
+func (a authPerms) Domains() []config.DomainRule { return a.auth.Domains() }
+func (a authPerms) EditDomain(src config.RuleSource, from, to config.RuleList, domain string) error {
+	return a.auth.EditDomain(src, from, to, domain)
+}
 
 type fakeTrust struct {
 	t       slash.RemoteTrust
@@ -197,6 +201,28 @@ func TestPermissionsPickerEditsRules(t *testing.T) {
 		res, err := f.router(p).Dispatch(ctx, "/permissions")
 		if err != nil || !f.trust.revoked || !strings.Contains(res.Output, "revoked remote memory trust") {
 			t.Fatalf("= (%+v, %v), revoked %v", res, err, f.trust.revoked)
+		}
+	})
+
+	t.Run("lists and removes persisted web domains", func(t *testing.T) {
+		t.Parallel()
+		f := newPermsFixture(t)
+		if err := f.auth.PersistWebDomain("docs.example.com"); err != nil {
+			t.Fatalf("PersistWebDomain: %v", err)
+		}
+		textRes, err := f.router(nil).Dispatch(ctx, "/permissions")
+		if err != nil || !strings.Contains(textRes.Output, "web domains:") || !strings.Contains(textRes.Output, "allow  docs.example.com  this project · permissions.yaml") {
+			t.Fatalf("text /permissions = (%+v, %v)", textRes, err)
+		}
+
+		// Row 0 is Mode, rows 1..4 are the 4 command rules, row 5 is the web domain.
+		p := &scriptDialogs{picks: []pickAnswer{{5, 'd'}}, confirms: []bool{true}}
+		res, err := f.router(p).Dispatch(ctx, "/permissions")
+		if err != nil || !strings.Contains(res.Output, "removed allow web domain docs.example.com") {
+			t.Fatalf("remove web domain = (%+v, %v)", res, err)
+		}
+		if dec, _ := f.auth.EvaluateDomain("docs.example.com"); dec != agent.DecisionAsk {
+			t.Fatalf("after removal, domain decision = %s, want ask", dec)
 		}
 	})
 }

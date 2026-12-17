@@ -791,6 +791,8 @@ func toolDisplayName(raw string) string {
 		return "SubmitPlan"
 	case "todo_write":
 		return "TodoWrite"
+	case "web_fetch":
+		return "WebFetch"
 	}
 	return raw
 }

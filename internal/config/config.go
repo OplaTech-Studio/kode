@@ -95,6 +95,7 @@ type Config struct {
 	Agent           AgentConfig       `yaml:"agent"`
 	LSP             LSPConfig         `yaml:"lsp"`
 	Memory          MemoryConfig      `yaml:"memory"`
+	Web             WebConfig         `yaml:"web"`
 	UI              UIConfig          `yaml:"ui"`
 	NoColor         bool              `yaml:"-"`
 	// Notices are one-line messages about settings Load ignored (for example a
@@ -118,6 +119,14 @@ type MemoryConfig struct {
 	// AutoRecall (default true) searches memory with the first message of a
 	// session and adds the matching facts after it, as a memory_search call.
 	AutoRecall bool `yaml:"auto_recall"`
+}
+
+// WebConfig configures outbound web fetching. It comes only from the global
+// config: a project .kode.yaml cannot set it.
+type WebConfig struct {
+	// AllowPrivate (default false) permits web_fetch to reach loopback and
+	// private-network addresses (still requiring https for non-loopback hosts).
+	AllowPrivate bool `yaml:"allow_private"`
 }
 
 // ProviderConfig configures an OpenAI-compatible HTTP endpoint.
@@ -215,12 +224,14 @@ type RemoteConfig struct {
 	APIKey        Secret   `yaml:"-"`
 }
 
-// PermissionsConfig defines shell rules and default approval mode.
+// PermissionsConfig defines shell rules, web domain rules, and default approval mode.
 type PermissionsConfig struct {
 	DefaultMode   string   `yaml:"default_mode"`
 	AllowCommands []string `yaml:"allow_commands"`
 	AskCommands   []string `yaml:"ask_commands"`
 	DenyCommands  []string `yaml:"deny_commands"`
+	AllowDomains  []string `yaml:"allow_domains"`
+	DenyDomains   []string `yaml:"deny_domains"`
 }
 
 // HooksConfig configures kode's single native YAML post-edit hook pipeline.
@@ -747,6 +758,16 @@ func (c Config) Validate() error {
 
 	if !slices.Contains(validPermissionModes, c.Permissions.DefaultMode) {
 		errs = append(errs, fmt.Errorf("permissions.default_mode %q must be one of %v", c.Permissions.DefaultMode, validPermissionModes))
+	}
+	for i, d := range c.Permissions.AllowDomains {
+		if _, err := NormalizeDomain(d); err != nil {
+			errs = append(errs, fmt.Errorf("permissions.allow_domains[%d]: %w", i, err))
+		}
+	}
+	for i, d := range c.Permissions.DenyDomains {
+		if _, err := NormalizeDomain(d); err != nil {
+			errs = append(errs, fmt.Errorf("permissions.deny_domains[%d]: %w", i, err))
+		}
 	}
 
 	errs = append(errs, validateHooks("hooks.post_edit", c.Hooks.PostEdit)...)

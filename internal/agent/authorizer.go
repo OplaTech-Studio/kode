@@ -126,9 +126,11 @@ type sessionPolicy struct {
 	sources ruleSources
 	// The compiled rules are replaced as a whole on every change, never
 	// written in place, so readers may keep a snapshot of the slices.
-	allowRules [][]string
-	askRules   [][]string
-	denyRules  [][]string
+	allowRules   [][]string
+	askRules     [][]string
+	denyRules    [][]string
+	allowDomains []string
+	denyDomains  []string
 }
 
 // ruleSources holds the rule lists by where they are kept.
@@ -154,13 +156,25 @@ func (r *ruleSources) of(src config.RuleSource) *config.PermissionsConfig {
 // compileLocked rebuilds the compiled rules from the sources; s.mu is held.
 func (s *sessionPolicy) compileLocked() {
 	var allow, ask, deny []string
+	var allowDom, denyDom []string
 	for _, src := range ruleSourceOrder {
 		p := s.sources.of(src)
 		allow = append(allow, p.AllowCommands...)
 		ask = append(ask, p.AskCommands...)
 		deny = append(deny, p.DenyCommands...)
+		for _, d := range p.AllowDomains {
+			if norm, err := config.NormalizeDomain(d); err == nil && !slices.Contains(allowDom, norm) {
+				allowDom = append(allowDom, norm)
+			}
+		}
+		for _, d := range p.DenyDomains {
+			if norm, err := config.NormalizeDomain(d); err == nil && !slices.Contains(denyDom, norm) {
+				denyDom = append(denyDom, norm)
+			}
+		}
 	}
 	s.allowRules, s.askRules, s.denyRules = compilePrefixRules(allow), compilePrefixRules(ask), compilePrefixRules(deny)
+	s.allowDomains, s.denyDomains = allowDom, denyDom
 }
 
 // trimTail drops tail from the end of all when all ends with it.
@@ -202,6 +216,8 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 				AllowCommands: trimTail(opts.Config.AllowCommands, opts.SessionAllow),
 				AskCommands:   trimTail(opts.Config.AskCommands, opts.RepoRules.AskCommands),
 				DenyCommands:  trimTail(opts.Config.DenyCommands, opts.RepoRules.DenyCommands),
+				AllowDomains:  slices.Clone(opts.Config.AllowDomains),
+				DenyDomains:   slices.Clone(opts.Config.DenyDomains),
 			},
 			project: project,
 			repo: config.PermissionsConfig{
@@ -497,6 +513,130 @@ func (a *Authorizer) EditRule(src config.RuleSource, from, to config.RuleList, p
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.sources.of(src).EditRule(from, to, p); err != nil && path == "" {
+		return err
+	}
+	s.compileLocked()
+	return nil
+}
+
+// CanPersistDomain reports whether this agent may record a "don't ask again"
+// web domain grant (read-only sub-agents cannot).
+func (a *Authorizer) CanPersistDomain() bool {
+	return !a.readOnly
+}
+
+// EvaluateDomain checks whether outbound network access to rawDomain is
+// allowed, asked for, or denied. Network is a critical capability: deny rules
+// always win, and auto mode still asks unless the domain is explicitly in
+// allow_domains.
+func (a *Authorizer) EvaluateDomain(rawDomain string) (Decision, string) {
+	if a.readOnly {
+		return DecisionDeny, "network access is disabled for read-only sub-agent"
+	}
+	domain, err := config.NormalizeDomain(rawDomain)
+	if err != nil {
+		return DecisionDeny, "invalid domain: " + err.Error()
+	}
+	a.session.mu.RLock()
+	allow := a.session.allowDomains
+	deny := a.session.denyDomains
+	a.session.mu.RUnlock()
+
+	if slices.Contains(deny, domain) {
+		return DecisionDeny, fmt.Sprintf("domain %q is blocked by deny_domains", domain)
+	}
+	if slices.Contains(allow, domain) {
+		return DecisionAllow, ""
+	}
+	return DecisionAsk, fmt.Sprintf("network access to %q requires approval", domain)
+}
+
+// PersistWebDomain records a user-approved "don't ask again for <domain> in
+// this project" grant in memory and saves it to permissions.yaml.
+func (a *Authorizer) PersistWebDomain(rawDomain string) error {
+	if a.readOnly {
+		return ErrSubagentCannotWidenPolicy
+	}
+	domain, err := config.NormalizeDomain(rawDomain)
+	if err != nil {
+		return err
+	}
+	s := a.session
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
+	s.mu.Lock()
+	already := slices.ContainsFunc(s.sources.project.AllowDomains, func(existing string) bool {
+		norm, nErr := config.NormalizeDomain(existing)
+		return nErr == nil && norm == domain
+	})
+	if !already {
+		s.sources.project.AllowDomains = append(slices.Clip(s.sources.project.AllowDomains), domain)
+		s.compileLocked()
+	}
+	s.mu.Unlock()
+
+	if already || strings.TrimSpace(s.permissionsFile) == "" {
+		return nil
+	}
+	return config.EditDomainRule(s.permissionsFile, config.SourceProject, "", config.RuleAllow, domain)
+}
+
+// Domains lists every web domain rule of the session with its source, in
+// allow, deny order.
+func (a *Authorizer) Domains() []config.DomainRule {
+	a.session.mu.RLock()
+	defer a.session.mu.RUnlock()
+	var out []config.DomainRule
+	for _, src := range ruleSourceOrder {
+		p := a.session.sources.of(src)
+		for _, list := range config.DomainLists {
+			for _, domain := range *p.DomainList(list) {
+				if norm, err := config.NormalizeDomain(domain); err == nil {
+					out = append(out, config.DomainRule{List: list, Domain: norm, Source: src})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// EditDomain adds domain to list to of src (from empty), removes it from list
+// from (to empty), or moves it between allow and deny, saving the change and
+// applying it to the live session at once.
+func (a *Authorizer) EditDomain(src config.RuleSource, from, to config.RuleList, rawDomain string) error {
+	if a.isSubagent {
+		return ErrSubagentCannotWidenPolicy
+	}
+	if (from == "" && to == "") || from == to {
+		return errors.New("nothing to change")
+	}
+	domain, err := config.NormalizeDomain(rawDomain)
+	if err != nil {
+		return err
+	}
+	s := a.session
+	path := a.RuleFile(src)
+	switch src {
+	case config.SourceGlobal:
+		if path == "" {
+			return errors.New("this session has no config.yaml to save domain rules in")
+		}
+	case config.SourceProject, config.SourceSession:
+	default:
+		return errors.New("rules from the repository's .kode.yaml are read-only")
+	}
+
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if path != "" {
+		if err := config.EditDomainRule(path, src, from, to, domain); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.sources.of(src).EditDomain(from, to, domain); err != nil && path == "" {
 		return err
 	}
 	s.compileLocked()

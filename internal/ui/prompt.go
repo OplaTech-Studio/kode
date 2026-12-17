@@ -13,6 +13,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 )
 
 const (
@@ -81,6 +82,21 @@ type ExternalReadPrompt struct {
 	Directory  string
 }
 
+// WebPrompt describes a pending outbound HTTP call (web_fetch or web_search)
+// requiring per-domain user review.
+type WebPrompt struct {
+	AgentName        string
+	IsSubagent       bool
+	Tool             string
+	Domain           string
+	URL              string
+	Reason           string
+	CanPersistDomain bool
+	// Recheck, when set, asks the permission policy again once the dialog's
+	// turn comes so parallel requests to the same domain ask at most once.
+	Recheck func() bool
+}
+
 // ReadScope is the user's answer to an external read prompt.
 type ReadScope uint8
 
@@ -135,11 +151,12 @@ type PrompterOptions struct {
 	// stops and its status lines wait while a prompt is open. The Editor's
 	// ctrl+o shows its sub-agent details.
 	Activity *Activity
-	// OnShellGrant and OnEditGrant, when set, put in place the grant an answer
-	// gave ("don't ask again", "allow all edits") before the next queued
+	// OnShellGrant, OnEditGrant and OnWebGrant, when set, put in place the grant
+	// an answer gave ("don't ask again", "allow all edits") before the next queued
 	// dialog is rechecked. The tool applies it too; twice changes nothing.
 	OnShellGrant func(ctx context.Context, req ShellPrompt)
 	OnEditGrant  func(ctx context.Context, req EditPrompt)
+	OnWebGrant   func(ctx context.Context, req WebPrompt)
 }
 
 // Prompter serializes permission dialogs across concurrent agents onto a single
@@ -153,6 +170,7 @@ type Prompter struct {
 	activity       *Activity
 	onShellGrant   func(ctx context.Context, req ShellPrompt)
 	onEditGrant    func(ctx context.Context, req EditPrompt)
+	onWebGrant     func(ctx context.Context, req WebPrompt)
 	queueMu        sync.Mutex
 }
 
@@ -183,6 +201,7 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 		activity:       opts.Activity,
 		onShellGrant:   opts.OnShellGrant,
 		onEditGrant:    opts.OnEditGrant,
+		onWebGrant:     opts.OnWebGrant,
 	}
 }
 
@@ -380,6 +399,60 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 		return ReadDirectory, nil
 	}
 	return ReadDenied, nil
+}
+
+// ApproveWeb shows the target domain and redacted URL of an outbound web call
+// and offers allow once, don't ask again for <domain> in this project, or deny.
+func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResult, error) {
+	if !p.CanAnswer() {
+		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
+	}
+	defer p.begin()()
+	if req.Recheck != nil && req.Recheck() {
+		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
+	}
+
+	what := "Web fetch"
+	if strings.TrimSpace(req.Tool) == "web_search" {
+		what = "Web search"
+	}
+	domain := strings.TrimSpace(req.Domain)
+	safeURL := httpclient.RedactURL(req.URL)
+
+	var rows []string
+	if domain != "" {
+		rows = append(rows, "domain: "+domain)
+	}
+	if strings.TrimSpace(safeURL) != "" {
+		rows = append(rows, "url:    "+safeURL)
+	}
+
+	options := []dialogOption{{label: "Yes, allow once", choice: ChoiceYes}}
+	if req.CanPersistDomain && domain != "" {
+		options = append(options, dialogOption{
+			label:  "Yes, and don't ask again for " + domain + " in this project",
+			choice: ChoicePersist,
+		})
+	}
+	question := "Do you want to allow this request?"
+	if domain != "" {
+		question = "Allow network access to " + domain + "?"
+	}
+	title := what
+	if domain != "" {
+		title += " · " + domain
+	}
+	res, err := p.decide(ctx, &approvalDialog{
+		title:    dialogTitle(req.AgentName, title),
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    askingBecause(req.Reason),
+		question: question,
+		options:  append(options, refuseOption),
+	})
+	if res.Choice == ChoicePersist && p.onWebGrant != nil {
+		p.onWebGrant(ctx, req)
+	}
+	return res, err
 }
 
 // trust shows a yes/no dialog and reports a yes. No one to answer, Esc, Ctrl+D

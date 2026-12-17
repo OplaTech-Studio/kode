@@ -269,6 +269,7 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 		newShellTool(st),
 		newAskUserTool(st),
 		newTodoWriteTool(st),
+		newWebFetchTool(st),
 	}
 	for _, tl := range coreTools {
 		if regErr := reg.Register(tl); regErr != nil {

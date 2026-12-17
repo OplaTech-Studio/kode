@@ -768,3 +768,46 @@ func TestExternalReadDialogScopes(t *testing.T) {
 		}
 	}
 }
+
+func TestApproveWebDialogAndToolDisplayName(t *testing.T) {
+	t.Parallel()
+
+	var granted string
+	tty := newFakeTTY(110, 24)
+	p, _, _, scr := newScriptedPrompterWith(tty, ui.PrompterOptions{
+		OnWebGrant: func(_ context.Context, req ui.WebPrompt) { granted = req.Domain },
+	}, step{question: "Allow network access to docs.example.com?", keys: "2"})
+
+	res, err := p.ApproveWeb(testContext(t), ui.WebPrompt{
+		AgentName:        "main",
+		Tool:             "web_fetch",
+		Domain:           "docs.example.com",
+		URL:              "https://user:secret_pw@docs.example.com/guide\x1b]52;c;YWJj\x07",
+		Reason:           "network access to \"docs.example.com\" requires approval",
+		CanPersistDomain: true,
+	})
+	if err != nil || !res.Approved || res.Choice != ui.ChoicePersist || granted != "docs.example.com" {
+		t.Fatalf("ApproveWeb = (%+v, %v), granted=%q", res, err, granted)
+	}
+	text := scr.String()
+	for _, want := range []string{
+		"Web fetch · docs.example.com",
+		"Yes, allow once",
+		"Yes, and don't ask again for docs.example.com in this project",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("web dialog missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "user") || strings.Contains(text, "secret_pw") || strings.Contains(text, "\x1b]52;") {
+		t.Errorf("web dialog leaked credentials or raw OSC 52:\n%q", text)
+	}
+
+	var statusBuf bytes.Buffer
+	r := ui.NewRenderer(&statusBuf, ui.NewStyles(true))
+	r.ToolStatus("main", "web_fetch: https://docs.example.com/guide", "200 text/html", false)
+	if !strings.Contains(statusBuf.String(), "⏺ WebFetch(https://docs.example.com/guide)") ||
+		!strings.Contains(statusBuf.String(), "⎿  200 text/html") {
+		t.Errorf("ToolStatus output:\n%s", statusBuf.String())
+	}
+}

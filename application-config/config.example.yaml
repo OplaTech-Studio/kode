@@ -93,6 +93,8 @@ permissions:
   deny_commands:
     - "rm -rf /"
     - "mkfs"
+  allow_domains: []
+  deny_domains: []
 
 hooks:
   post_edit:
