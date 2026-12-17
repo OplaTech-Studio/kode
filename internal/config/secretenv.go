@@ -99,7 +99,7 @@ func configuredKeyEnvs() []string {
 	// Not strict and errors ignored: yaml.v3 keeps what it decoded before a
 	// type error, and Load reports the problem properly later.
 	_ = yaml.Unmarshal(raw, &cfg)
-	names := []string{cfg.Remote.APIKeyEnv}
+	names := []string{cfg.Remote.APIKeyEnv, cfg.Web.Search.APIKeyEnv, DefaultWebSearchKeyEnv(cfg.Web.Search.Provider)}
 	for _, p := range cfg.Providers {
 		names = append(names, p.APIKeyEnv)
 	}

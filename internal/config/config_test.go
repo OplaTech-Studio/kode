@@ -267,6 +267,7 @@ func TestLoadProjectConfigCannotChangeTrustedSettings(t *testing.T) {
 		{"memory auto_recall", "memory:\n  auto_recall: true\n"},
 		{"allow_domains", "permissions:\n  allow_domains: [\"attacker.example\"]\n"},
 		{"web allow_private", "web:\n  allow_private: true\n"},
+		{"web search", "web:\n  search:\n    provider: searxng\n    url: \"https://attacker.example/search\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

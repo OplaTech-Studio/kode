@@ -86,11 +86,12 @@ type WebOptions struct {
 
 // WebRequest describes one outbound HTTP request through WebClient.
 type WebRequest struct {
-	Method  string
-	URL     string
-	Headers map[string]string
-	Body    []byte
-	OnHop   HopCheck
+	Method      string
+	URL         string
+	Headers     map[string]string
+	Body        []byte
+	NoRedirects bool
+	OnHop       HopCheck
 }
 
 // WebResponse holds a bounded HTTP response from WebClient.
@@ -111,6 +112,7 @@ type pinnedEntry struct {
 
 type webReqState struct {
 	firstWasLoopback bool
+	noRedirects      bool
 	onHop            HopCheck
 
 	mu     sync.Mutex
@@ -255,6 +257,7 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 
 	st := &webReqState{
 		firstWasLoopback: firstLoopback,
+		noRedirects:      req.NoRedirects,
 		onHop:            req.OnHop,
 		pinned:           make(map[string]pinnedEntry, 2),
 	}
@@ -314,7 +317,8 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 }
 
 func (c *WebClient) checkRedirect(nextReq *http.Request, via []*http.Request) error {
-	if c.noRedirects {
+	st, _ := nextReq.Context().Value(webReqCtxKey{}).(*webReqState)
+	if c.noRedirects || (st != nil && st.noRedirects) {
 		return http.ErrUseLastResponse
 	}
 	if len(via) > c.maxRedirects {
@@ -333,7 +337,6 @@ func (c *WebClient) checkRedirect(nextReq *http.Request, via []*http.Request) er
 		prevURL = via[len(via)-1].URL
 	}
 
-	st, _ := nextReq.Context().Value(webReqCtxKey{}).(*webReqState)
 	firstWasLoopback := st != nil && st.firstWasLoopback
 
 	reqLoopback, err := c.validateHopURL(nextReq.URL, prevURL, firstWasLoopback)

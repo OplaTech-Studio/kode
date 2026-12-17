@@ -121,12 +121,52 @@ type MemoryConfig struct {
 	AutoRecall bool `yaml:"auto_recall"`
 }
 
-// WebConfig configures outbound web fetching. It comes only from the global
-// config: a project .kode.yaml cannot set it.
+// WebConfig configures outbound web fetching and optional web search. It comes
+// only from the global config: a project .kode.yaml cannot set it.
 type WebConfig struct {
 	// AllowPrivate (default false) permits web_fetch to reach loopback and
 	// private-network addresses (still requiring https for non-loopback hosts).
-	AllowPrivate bool `yaml:"allow_private"`
+	AllowPrivate bool            `yaml:"allow_private"`
+	Search       WebSearchConfig `yaml:"search"`
+}
+
+// WebSearchConfig configures the opt-in web_search backend (searxng, brave, or tavily).
+type WebSearchConfig struct {
+	Provider  string `yaml:"provider"`
+	URL       string `yaml:"url"`
+	APIKeyEnv string `yaml:"api_key_env"`
+	APIKey    Secret `yaml:"-"`
+}
+
+// Enabled reports whether a web search provider is configured.
+func (w WebSearchConfig) Enabled() bool {
+	return strings.TrimSpace(w.Provider) != ""
+}
+
+// DefaultWebSearchKeyEnv returns the default environment variable name holding
+// the API key for provider, or "" when none applies.
+func DefaultWebSearchKeyEnv(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "brave":
+		return "BRAVE_SEARCH_API_KEY"
+	case "tavily":
+		return "TAVILY_API_KEY"
+	default:
+		return ""
+	}
+}
+
+// DefaultWebSearchURL returns the default API endpoint for provider, or ""
+// when the user must supply url (such as self-hosted searxng).
+func DefaultWebSearchURL(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "brave":
+		return "https://api.search.brave.com/res/v1/web/search"
+	case "tavily":
+		return "https://api.tavily.com/search"
+	default:
+		return ""
+	}
 }
 
 // ProviderConfig configures an OpenAI-compatible HTTP endpoint.
@@ -674,6 +714,20 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 	if val, ok := getEnv(cfg.Remote.APIKeyEnv); ok {
 		cfg.Remote.APIKey = NewSecret(val)
 	}
+	cfg.Web.Search.Provider = strings.ToLower(strings.TrimSpace(cfg.Web.Search.Provider))
+	if cfg.Web.Search.Provider != "" {
+		if strings.TrimSpace(cfg.Web.Search.URL) == "" {
+			cfg.Web.Search.URL = DefaultWebSearchURL(cfg.Web.Search.Provider)
+		}
+		if strings.TrimSpace(cfg.Web.Search.APIKeyEnv) == "" {
+			cfg.Web.Search.APIKeyEnv = DefaultWebSearchKeyEnv(cfg.Web.Search.Provider)
+		}
+	}
+	if keyEnv := strings.TrimSpace(cfg.Web.Search.APIKeyEnv); keyEnv != "" {
+		if val, ok := getEnv(keyEnv); ok {
+			cfg.Web.Search.APIKey = NewSecret(val)
+		}
+	}
 }
 
 func applyDurationDefaults(cfg *Config) {
@@ -696,10 +750,11 @@ func applyDurationDefaults(cfg *Config) {
 }
 
 var (
-	validCacheModes      = []string{"none", "ephemeral_blocks"}
-	validSendReasoning   = []string{"never", "always"}
-	validRemoteModes     = []string{"local", "sync"}
-	validPermissionModes = []string{"default", "acceptEdits", "auto", "plan"}
+	validCacheModes         = []string{"none", "ephemeral_blocks"}
+	validSendReasoning      = []string{"never", "always"}
+	validRemoteModes        = []string{"local", "sync"}
+	validPermissionModes    = []string{"default", "acceptEdits", "auto", "plan"}
+	validWebSearchProviders = []string{"searxng", "brave", "tavily"}
 )
 
 // Validate checks all configuration invariants at once.
@@ -755,6 +810,7 @@ func (c Config) Validate() error {
 	}
 
 	errs = append(errs, c.Remote.validate()...)
+	errs = append(errs, c.Web.Search.validate()...)
 
 	if !slices.Contains(validPermissionModes, c.Permissions.DefaultMode) {
 		errs = append(errs, fmt.Errorf("permissions.default_mode %q must be one of %v", c.Permissions.DefaultMode, validPermissionModes))
@@ -976,6 +1032,31 @@ func (r RemoteConfig) validate() []error {
 	// The server receives code chunks and memory facts along with the API key.
 	if err := CheckBaseURL(raw); err != nil {
 		return []error{fmt.Errorf("remote.url: %w", err)}
+	}
+	return nil
+}
+
+func (w WebSearchConfig) validate() []error {
+	prov := strings.ToLower(strings.TrimSpace(w.Provider))
+	rawURL := strings.TrimSpace(w.URL)
+	keyEnv := strings.TrimSpace(w.APIKeyEnv)
+	if prov == "" {
+		if rawURL != "" || keyEnv != "" {
+			return []error{errors.New("web.search.provider is required when web.search.url or web.search.api_key_env is set")}
+		}
+		return nil
+	}
+	if !slices.Contains(validWebSearchProviders, prov) {
+		return []error{fmt.Errorf("web.search.provider %q must be one of %v", w.Provider, validWebSearchProviders)}
+	}
+	if rawURL == "" {
+		return []error{fmt.Errorf("web.search.url is required when web.search.provider is %q", prov)}
+	}
+	if err := CheckBaseURL(rawURL); err != nil {
+		return []error{fmt.Errorf("web.search.url: %w", err)}
+	}
+	if u, err := url.Parse(rawURL); err == nil && u.User != nil {
+		return []error{errors.New("web.search.url must not contain credentials; use web.search.api_key_env")}
 	}
 	return nil
 }

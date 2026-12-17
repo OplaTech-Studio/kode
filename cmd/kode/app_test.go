@@ -1360,3 +1360,51 @@ func TestREPLResumeWithoutArgumentPicksASessionWithTheArrowKeys(t *testing.T) {
 		t.Fatalf("Enter did not restore and reprint the chosen session:\n%q", got)
 	}
 }
+
+func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
+
+	cfgPath := filepath.Join(homeDir, "config.yaml")
+	rawCfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withSearch := string(rawCfg) + "\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:18080\n"
+	if err := os.WriteFile(cfgPath, []byte(withSearch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	instance, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
+	if err != nil {
+		t.Fatalf("newApp with web.search: %v", err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+
+	var stderr bytes.Buffer
+	headless := &headlessApprover{w: &stderr}
+	if err := instance.attachTools(context.Background(), headless, nil); err != nil {
+		t.Fatalf("attachTools: %v", err)
+	}
+	if got := len(instance.Tools.Specs()); got != 19 {
+		t.Fatalf("len(Tools.Specs()) = %d, want 19 with web_search enabled", got)
+	}
+	if _, ok := instance.Tools.Get("web_search"); !ok {
+		t.Fatal("expected web_search tool registered when web.search is configured")
+	}
+
+	out, err := instance.Tools.Execute(context.Background(), "web_search", []byte(`{"query":"go netip"}`))
+	if err != nil || !out.IsError || !out.UserRejected {
+		t.Fatalf("headless ungranted web_search = (%+v, %v), want rejection", out, err)
+	}
+	if !strings.Contains(stderr.String(), "denied web_search to 127.0.0.1") {
+		t.Errorf("headless stderr notice missing:\n%s", stderr.String())
+	}
+}

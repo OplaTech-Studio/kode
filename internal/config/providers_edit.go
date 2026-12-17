@@ -93,6 +93,9 @@ func KeyEnvUser(cfg Config, env, except string) string {
 	if cfg.Remote.APIKeyEnv == env {
 		return "remote"
 	}
+	if cfg.Web.Search.APIKeyEnv != "" && cfg.Web.Search.APIKeyEnv == env {
+		return "web.search"
+	}
 	return ""
 }
 

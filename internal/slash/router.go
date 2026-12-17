@@ -578,6 +578,16 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.APIKeyEnv, p.CacheMode))
 		}
 	}
+	if ws := r.opts.Config.Web.Search; ws.Enabled() {
+		switch {
+		case ws.Provider != "searxng" && ws.APIKey.IsEmpty():
+			lines = append(lines, fmt.Sprintf("  [warn] web search %s: %s, api key %s is not set", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
+		case ws.APIKeyEnv != "" && !ws.APIKey.IsEmpty():
+			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s, api key from %s", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
+		default:
+			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s", ws.Provider, redactURL(ws.URL)))
+		}
+	}
 
 	if r.opts.CheckSQLite != nil {
 		shortDB := r.shortPath(r.opts.Workspace.StateDBPath)

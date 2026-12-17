@@ -271,6 +271,9 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 		newTodoWriteTool(st),
 		newWebFetchTool(st),
 	}
+	if opts.Config.Web.Search.Enabled() {
+		coreTools = append(coreTools, newWebSearchTool(st))
+	}
 	for _, tl := range coreTools {
 		if regErr := reg.Register(tl); regErr != nil {
 			_ = reg.Close()

@@ -128,3 +128,11 @@ memory:
   # Search memory with the first message of a session and add the matching
   # facts after it as a memory_search call (never in the system prompt).
   auto_recall: true
+
+# Optional web_search tool (off when provider is empty; web_fetch is always on
+# and asks per domain). Keep the search API key in ~/.kode/.env.
+# web:
+#   search:
+#     provider: "brave" # searxng | brave | tavily
+#     url: "" # required for searxng; brave and tavily have defaults
+#     api_key_env: "BRAVE_SEARCH_API_KEY"

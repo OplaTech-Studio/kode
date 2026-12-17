@@ -37,7 +37,8 @@ func payloadEntries(p config.SecretEnvPlan) []string {
 
 func TestPlanSecretEnvMovesWhatChildEnvHides(t *testing.T) {
 	isolateSecretEnv(t, "providers:\n  local:\n    base_url: http://127.0.0.1:1\n    api_key_env: MY_LLM\n"+
-		"remote:\n  api_key_env: TEAM_MEMORY\n  bogus_field: [this does not decode strictly]\n")
+		"remote:\n  api_key_env: TEAM_MEMORY\n  bogus_field: [this does not decode strictly]\n"+
+		"web:\n  search:\n    provider: brave\n    api_key_env: SEARCH_BACKEND_VAR\n")
 
 	secret := map[string]string{
 		"KODE_API_KEY":        "sk-main",
@@ -48,6 +49,7 @@ func TestPlanSecretEnvMovesWhatChildEnvHides(t *testing.T) {
 		"KODE_HOOK_SECRET":    "hs",
 		"MY_LLM":              "named-in-config",
 		"TEAM_MEMORY":         "named-in-config-remote",
+		"SEARCH_BACKEND_VAR":  "named-in-config-search",
 		"OPENAI_API_KEY":      "oa",
 		"ANTHROPIC_API_KEY":   "an",
 		"GH_TOKEN":            "gh",
@@ -94,8 +96,14 @@ func TestPlanSecretEnvMovesWhatChildEnvHides(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Providers["local"] = config.ProviderConfig{APIKeyEnv: "MY_LLM"}
 	cfg.Remote.APIKeyEnv = "TEAM_MEMORY"
+	cfg.Web.Search.Provider = "brave"
+	cfg.Web.Search.APIKeyEnv = "SEARCH_BACKEND_VAR"
 	if want := config.FilterChildEnv(cfg, os.Environ()); !slices.Equal(plan.Keep, want) {
 		t.Errorf("Keep differs from FilterChildEnv:\n got %q\nwant %q", plan.Keep, want)
+	}
+	cfg.Web.Search.APIKey = config.NewSecret("named-in-config-search")
+	if userEnv := strings.Join(config.UserShellEnv(cfg), "\n"); strings.Contains(userEnv, "named-in-config-search") || strings.Contains(userEnv, "SEARCH_BACKEND_VAR=") {
+		t.Errorf("UserShellEnv leaked search key:\n%s", userEnv)
 	}
 }
 

@@ -231,6 +231,12 @@ func partitionChildEnv(cfg Config, env []string) (kept, secret []string) {
 	if k := strings.TrimSpace(cfg.Remote.APIKeyEnv); k != "" {
 		blocked[k] = struct{}{}
 	}
+	if k := strings.TrimSpace(cfg.Web.Search.APIKeyEnv); k != "" {
+		blocked[k] = struct{}{}
+	}
+	if k := DefaultWebSearchKeyEnv(cfg.Web.Search.Provider); k != "" {
+		blocked[k] = struct{}{}
+	}
 
 	kept = make([]string, 0, len(env))
 	for _, entry := range env {
@@ -270,6 +276,15 @@ func filterOwnSecrets(cfg Config, env []string) []string {
 	blocked[strings.TrimSpace(cfg.Remote.APIKeyEnv)] = true
 	if !cfg.Remote.APIKey.IsEmpty() {
 		values[cfg.Remote.APIKey.Value()] = true
+	}
+	if k := strings.TrimSpace(cfg.Web.Search.APIKeyEnv); k != "" {
+		blocked[k] = true
+	}
+	if k := DefaultWebSearchKeyEnv(cfg.Web.Search.Provider); k != "" {
+		blocked[k] = true
+	}
+	if !cfg.Web.Search.APIKey.IsEmpty() {
+		values[cfg.Web.Search.APIKey.Value()] = true
 	}
 	for _, k := range cfg.DotEnvKeys {
 		blocked[k] = true

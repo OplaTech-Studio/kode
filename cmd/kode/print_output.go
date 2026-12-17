@@ -216,6 +216,8 @@ func newEventScrubber(cfg config.Config) *eventScrubber {
 	}
 	add(cfg.Remote.APIKey.Value())
 	collectURL(cfg.Remote.URL)
+	add(cfg.Web.Search.APIKey.Value())
+	collectURL(cfg.Web.Search.URL)
 
 	lits := make([]string, 0, len(seen))
 	for k := range seen {

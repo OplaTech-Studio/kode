@@ -216,6 +216,7 @@ type sharedFSState struct {
 	rgPath         string
 	runner         CommandRunner
 	webClient      *httpclient.WebClient
+	searchClient   *httpclient.WebClient
 
 	subdirRules         func(ctx context.Context, relDir string) string
 	postEditDiagnostics func(ctx context.Context, relPath string, formattedContent string) (string, int, error)
@@ -252,6 +253,14 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 			AllowPrivate: opts.Config.Web.AllowPrivate,
 		})
 	}
+	searchClient := opts.WebClient
+	if searchClient == nil {
+		searchClient = httpclient.NewWebClient(httpclient.WebOptions{
+			NoRedirects:   true,
+			AllowPrivate:  opts.Config.Web.AllowPrivate,
+			AllowLoopback: config.IsLoopbackURL(opts.Config.Web.Search.URL),
+		})
+	}
 
 	st := &sharedFSState{
 		cfg:                 opts.Config,
@@ -268,6 +277,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		rgPath:              opts.RipgrepPath,
 		runner:              runner,
 		webClient:           webClient,
+		searchClient:        searchClient,
 		subdirRules:         opts.SubdirRules,
 		postEditDiagnostics: opts.PostEditDiagnostics,
 		externalRoots:       make(map[string]*os.Root),
