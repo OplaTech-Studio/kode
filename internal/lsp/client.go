@@ -21,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 const (

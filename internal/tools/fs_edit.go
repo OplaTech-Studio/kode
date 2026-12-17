@@ -14,9 +14,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 var atomicTmpSeq atomic.Uint64
@@ -297,6 +297,9 @@ func (s *sharedFSState) promptEditApproval(
 		Path:       filepath.ToSlash(relPath),
 		OldContent: oldStr,
 		NewContent: newStr,
+		Recheck: func() bool {
+			return ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionAllow
+		},
 	})
 	if err != nil {
 		// Ctrl+C (ui.ErrInputInterrupted) cancels the turn; only 'n'/Esc is a rejection.
@@ -315,7 +318,7 @@ func (s *sharedFSState) promptEditApproval(
 			Feedback:     res.Feedback,
 		}, nil
 	}
-	if res.Choice == ui.ChoiceAutoEdit && ac.Authorizer != nil && !ac.IsSubagent {
+	if res.Choice == ui.ChoiceAutoEdit && ac.Authorizer != nil {
 		_ = ac.Authorizer.EnableAcceptEdits()
 	}
 	return nil, nil

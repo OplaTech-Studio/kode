@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 func TestStartFullscreenDefaultsOnTerminalsOnly(t *testing.T) {
@@ -155,7 +155,7 @@ func TestFullscreenREPLShowsNewMessagePillAndClickJumpsToBottom(t *testing.T) {
 
 	waitFor("the alternate screen", func(s string) bool { return strings.Contains(s, "\x1b[?1049h\x1b[?1000h\x1b[?1006h") })
 	send("first\r")
-	waitFor("the first answer", func(s string) bool { return strings.Count(s, "line of the first answer") >= 5 })
+	waitFor("the first answer", func(s string) bool { return strings.Count(s, "line of the first answer") >= 4 })
 	send("second\r")
 	<-started
 

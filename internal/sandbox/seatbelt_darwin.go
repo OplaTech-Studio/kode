@@ -6,7 +6,7 @@ import (
 	"errors"
 	"os"
 
-	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 const darwinSandboxExec = "/usr/bin/sandbox-exec"

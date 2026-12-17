@@ -10,12 +10,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/procgroup"
-	"github.com/SangTran-127/kode/internal/sandbox"
-	"github.com/SangTran-127/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 // meteredGateway simulates an OpenAI-compatible endpoint that computes deterministic

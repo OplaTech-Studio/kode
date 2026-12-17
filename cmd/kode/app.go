@@ -19,23 +19,23 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/term"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/crash"
-	"github.com/SangTran-127/kode/internal/httpclient"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/logging"
-	"github.com/SangTran-127/kode/internal/lsp"
-	"github.com/SangTran-127/kode/internal/memory"
-	"github.com/SangTran-127/kode/internal/memory/remotesync"
-	"github.com/SangTran-127/kode/internal/memory/sqlitegraph"
-	"github.com/SangTran-127/kode/internal/pathguard"
-	"github.com/SangTran-127/kode/internal/sandbox"
-	"github.com/SangTran-127/kode/internal/slash"
-	"github.com/SangTran-127/kode/internal/sqlite"
-	"github.com/SangTran-127/kode/internal/tools"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/logging"
+	"github.com/OplaTech-Studio/kode/internal/lsp"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
+	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // cliOptions holds parsed command-line execution parameters.
@@ -177,6 +177,9 @@ func newApp(opts cliOptions) (*app, error) {
 		HomeKodeDir:         ws.HomeDir,
 		PermissionsFilePath: ws.PermissionsFilePath,
 		SandboxAvailable:    sbStatus.Available,
+		GlobalConfigPath:    filepath.Join(ws.HomeDir, "config.yaml"),
+		RepoRules:           cfg.RepoPermissions,
+		SessionAllow:        opts.Allow,
 	})
 	if err != nil {
 		_ = logCloser.Close()
@@ -390,10 +393,8 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	var remote memory.RemoteSync
 	if a.Config.Remote.Mode == "sync" && graph != nil {
 		if a.RemoteSync == nil {
-			var confirmer remotesync.Confirmer
-			if ra, ok := approver.(remoteRepoApprover); ok && ra != nil {
-				confirmer = remoteConfirmerAdapter{approver: ra}
-			}
+			ra, _ := approver.(remoteRepoApprover)
+			confirmer := remoteConfirmerAdapter{approver: ra, auto: a.autoMode, notify: a.notice}
 			hc := httpclient.New(
 				httpclient.WithTransport(httpclient.DefaultTransport(a.Config.Remote.SyncTimeout.Std())),
 			)
@@ -431,7 +432,29 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 		Approver:      approver,
 		Remote:        remote,
 		OnSyncWarning: onSyncWarn,
+		OnAutoPin:     func(line string) { a.notice("pinned to MEMORY.md: " + line) },
 	}))
+}
+
+// autoMode reports whether the session is in auto mode now.
+func (a *app) autoMode() bool {
+	return a.Authorizer != nil && a.Authorizer.Mode() == agent.ModeAuto
+}
+
+// notice prints one dim line of untrusted text (made safe) in the
+// transcript, or on stderr with -p.
+func (a *app) notice(text string) {
+	if a.activity != nil {
+		a.activity.Info(oneLine(text))
+	}
+}
+
+// serverHost is the host of a server URL, without credentials.
+func serverHost(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return raw
 }
 
 // warnOnce logs a failure and shows it once per session (identical texts are
@@ -574,6 +597,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	loop := agent.NewLoop(agent.LoopOptions{
 		AgentName:          "main",
 		MaxTurnInputTokens: a.Config.Agent.MaxTurnInputTokens,
+		DisableAutoRecall:  !a.Config.Memory.AutoRecall,
 		Session:            sess,
 		Router:             a.LLMRouter,
 		Executor:           fullExec,
@@ -606,14 +630,49 @@ func activityHooks(activity *ui.Activity, budgetTag string) agent.TurnHooks {
 			if res.IsError && summary == "" {
 				summary = firstLineSummary(res.Content, 80)
 			}
-			activity.Done(call(ev), summary, res.IsError)
+			c := call(ev)
+			if res.UserRejected {
+				c.Declined = true
+				summary = "Declined"
+				if note := strings.TrimSpace(res.Feedback); note != "" {
+					summary += ": " + firstLineSummary(note, 120)
+				}
+			}
+			activity.Done(c, summary, res.IsError)
 		},
 		OnBudgetAction: func(act agent.BudgetAction) {
 			if act.Summary != "" {
 				activity.Info(budgetTag + act.Summary)
 			}
 		},
+		OnSubagent: func(ev agent.SubagentEvent) {
+			switch ev.Kind {
+			case agent.SubagentStarted:
+				activity.SubagentStart(call(ev.Parent), ev.Name)
+			case agent.SubagentProgress:
+				activity.SubagentTokens(ev.Name, ev.Tokens)
+			case agent.SubagentFinished:
+				if ev.Tokens > 0 {
+					activity.SubagentTokens(ev.Name, ev.Tokens)
+				}
+				activity.SubagentEnd(ev.Name, ev.Final, subagentFailure(ev))
+			}
+		},
 	}
+}
+
+// subagentFailure says why a sub-agent ended without an answer, or "" when
+// it answered.
+func subagentFailure(ev agent.SubagentEvent) string {
+	switch {
+	case ev.Err != nil && (errors.Is(ev.Err, context.Canceled) || errors.Is(ev.Err, ui.ErrInputInterrupted)):
+		return "Interrupted"
+	case ev.Err != nil:
+		return "Error: " + firstLineSummary(ev.Err.Error(), 120)
+	case ev.StoppedByUser:
+		return "Stopped: an action was declined"
+	}
+	return ""
 }
 
 func firstLineSummary(content string, maxRunes int) string {
@@ -861,11 +920,21 @@ func runInteractiveREPL(
 		}
 	})
 	activity.AttachPet(instance.Pet)
+	activity.SetHeight(func() int {
+		_, rows, err := tty.Size()
+		if err != nil {
+			return 0
+		}
+		return rows
+	})
+	grants := instance.approvalGrants()
 	prompter := ui.NewPrompter(ui.PrompterOptions{
-		Editor:   editor,
-		Out:      out,
-		Styles:   styles,
-		Activity: activity,
+		Editor:       editor,
+		Out:          out,
+		Styles:       styles,
+		Activity:     activity,
+		OnShellGrant: grants.grantShell,
+		OnEditGrant:  grants.grantEdits,
 	})
 
 	// tuiCtl stays a nil interface without a terminal.
@@ -968,6 +1037,9 @@ func runInteractiveREPL(
 		Workspace:     instance.Workspace,
 		Mascot:        mascot,
 		Permissions:   authorizerSlashAdapter{auth: instance.Authorizer},
+		RemoteTrust:   appRemoteTrust{app: instance},
+		GitStatus:     instance.gitStatus,
+		CopyText:      screenCopier(screen),
 		PinnedMemory:  instance.PinnedMemory,
 		Resumer:       resumer,
 		Picker:        prompter,
@@ -998,7 +1070,19 @@ func runInteractiveREPL(
 			}
 			return out, nil
 		},
-		TUI: tuiCtl,
+		CheckKey: func(checkCtx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
+			return checkProviderKey(checkCtx, opts.KeyCheckTransport, baseURL, key)
+		},
+		Reload:      func() (config.Config, error) { return instance.reloadProviders(opts) },
+		TUI:         tuiCtl,
+		MemoryGraph: instance.memoryGraphReader(),
+		MemoryKey: func(keyCtx context.Context) string {
+			if instance.RepoKeys == nil {
+				return ""
+			}
+			return instance.RepoKeys.KeyOrEmpty(keyCtx)
+		},
+		GraphView: prompter,
 	})
 
 	var lastEmptyCtrlC time.Time
@@ -1616,6 +1700,15 @@ func (a *app) toolCallLabel(name, args string) string {
 	return label
 }
 
+// memoryGraphReader is the memory graph for /memory, a nil interface (not a
+// typed nil) when there is none.
+func (a *app) memoryGraphReader() memory.GraphReader {
+	if a.MemoryGraph == nil {
+		return nil
+	}
+	return a.MemoryGraph
+}
+
 func (a *app) memoryDoctorStatus(ctx context.Context) (string, error) {
 	_, pinnedLines, err := a.PinnedMemory.Load()
 	if err != nil {
@@ -1651,15 +1744,44 @@ type remoteRepoApprover interface {
 	ApproveCodeUpload(ctx context.Context, req ui.CodeUploadPrompt) (bool, error)
 }
 
+// remoteConfirmerAdapter answers the memory syncer's trust questions. In
+// auto mode it trusts a new remote_repo_key and consents to the code upload
+// without asking, with a notice; a key that replaces another one trusted in
+// this checkout, or memory writes still queued for another key, are the
+// critical case (one project's memory could reach another) and are still
+// asked, or left untrusted when no one can answer (-p).
 type remoteConfirmerAdapter struct {
-	approver remoteRepoApprover
+	approver remoteRepoApprover // nil in -p
+	auto     func() bool
+	notify   func(string)
 }
 
-func (r remoteConfirmerAdapter) CanAnswer() bool {
+func (r remoteConfirmerAdapter) canAsk() bool {
 	return r.approver != nil && r.approver.CanAnswer()
 }
 
+func (r remoteConfirmerAdapter) isAuto() bool {
+	return r.auto != nil && r.auto()
+}
+
+func (r remoteConfirmerAdapter) notice(text string) {
+	if r.notify != nil {
+		r.notify(text)
+	}
+}
+
+func (r remoteConfirmerAdapter) CanAnswer() bool {
+	return r.canAsk() || r.isAuto()
+}
+
 func (r remoteConfirmerAdapter) ConfirmCodeUpload(ctx context.Context, req remotesync.CodeUploadRequest) (bool, error) {
+	if r.isAuto() {
+		r.notice("code index: uploading to " + serverHost(req.RemoteURL) + " (auto mode); secret files never sent")
+		return true, nil
+	}
+	if !r.canAsk() {
+		return false, nil
+	}
 	return r.approver.ApproveCodeUpload(ctx, ui.CodeUploadPrompt{
 		WorktreeRoot:  req.WorktreeRoot,
 		RemoteURL:     req.RemoteURL,
@@ -1679,6 +1801,16 @@ func (r remoteConfirmerAdapter) ConfirmRemoteRepo(ctx context.Context, req remot
 	if prompt.PreviousKey == "" && prompt.PendingForPreviousKey > 0 {
 		// Rows queued before keys were recorded: the old key is unknown.
 		prompt.PreviousKey = "another key"
+	}
+	critical := prompt.PreviousKey != "" && prompt.PreviousKey != req.RemoteRepoKey
+	if r.isAuto() && !critical {
+		r.notice("memory sync: trusted " + req.RemoteRepoKey + " (auto mode)")
+		return remotesync.ConfirmDecision{Trust: true}, nil
+	}
+	if !r.canAsk() {
+		r.notice("memory sync: not trusting " + req.RemoteRepoKey + ": this checkout synced with " +
+			prompt.PreviousKey + " before; confirm in an interactive session")
+		return remotesync.ConfirmDecision{}, nil
 	}
 	trust, err := r.approver.ApproveRemoteRepo(ctx, prompt)
 	if err != nil || !trust {
@@ -1731,6 +1863,81 @@ func (a authorizerSlashAdapter) CycleMode() string {
 		return modeView(agent.ModeDefault, false).label
 	}
 	return modeView(a.auth.CycleMode(), a.auth.SandboxAvailable()).label
+}
+
+// permissionModes are the modes in shift+tab order.
+var permissionModes = []agent.Mode{agent.ModeDefault, agent.ModeAcceptEdits, agent.ModeAuto, agent.ModePlan}
+
+func (a authorizerSlashAdapter) Modes() []string {
+	out := make([]string, len(permissionModes))
+	for i, m := range permissionModes {
+		out[i] = modeView(m, true).label
+	}
+	return out
+}
+
+func (a authorizerSlashAdapter) SetMode(name string) error {
+	for _, m := range permissionModes {
+		if modeView(m, true).label == name {
+			if a.auth == nil {
+				return errors.New("permission controller is not initialized")
+			}
+			return a.auth.SetMode(m)
+		}
+	}
+	return fmt.Errorf("unknown permission mode %q", name)
+}
+
+func (a authorizerSlashAdapter) Rules() []config.PermissionRule {
+	if a.auth == nil {
+		return nil
+	}
+	return a.auth.Rules()
+}
+
+func (a authorizerSlashAdapter) RuleFile(src config.RuleSource) string {
+	if a.auth == nil {
+		return ""
+	}
+	return a.auth.RuleFile(src)
+}
+
+func (a authorizerSlashAdapter) EditRule(src config.RuleSource, from, to config.RuleList, prefix string) error {
+	if a.auth == nil {
+		return errors.New("permission controller is not initialized")
+	}
+	return a.auth.EditRule(src, from, to, prefix)
+}
+
+// screenCopier is /cwd copy's clipboard writer: the screen's OSC 52 plus
+// the system clipboard, nil without a terminal.
+func screenCopier(screen *ui.Screen) func(string) error {
+	if screen == nil {
+		return nil
+	}
+	return screen.CopyText
+}
+
+// appRemoteTrust shows and revokes this checkout's remote.yaml for
+// /permissions, through the syncer when memory sync runs so its prompts and
+// the revocation do not interleave.
+type appRemoteTrust struct {
+	app *app
+}
+
+func (t appRemoteTrust) RemoteTrust() (slash.RemoteTrust, error) {
+	rt, err := remotesync.LoadRemoteTrust(t.app.Workspace.ProjectStateDir)
+	if err != nil {
+		return slash.RemoteTrust{}, err
+	}
+	return slash.RemoteTrust{Key: rt.RemoteRepoKey, Server: rt.ServerURL, Trusted: rt.Trusted, Code: rt.Code}, nil
+}
+
+func (t appRemoteTrust) RevokeRemoteTrust() error {
+	if t.app.RemoteSync != nil {
+		return t.app.RemoteSync.RevokeTrust()
+	}
+	return remotesync.RevokeRemoteTrust(t.app.Workspace.ProjectStateDir)
 }
 
 func promptForMode(_ agent.Mode) string {
@@ -1796,6 +2003,37 @@ func modeView(mode agent.Mode, sandbox bool) modeInfo {
 	}
 }
 
+// approvalGrants applies a grant ("don't ask again", "allow all edits")
+// given in any agent's dialog to the session before the next queued dialog
+// shows. That dialog's Recheck then finds the same request from a parallel
+// sub-agent allowed and runs it without a second question.
+type approvalGrants struct {
+	auth *agent.Authorizer
+}
+
+func (a *app) approvalGrants() approvalGrants {
+	return approvalGrants{auth: a.Authorizer}
+}
+
+// authorizer is the asking agent's view of the policy, carried by the tool's ctx.
+func (g approvalGrants) authorizer(ctx context.Context) *agent.Authorizer {
+	return tools.AgentFromContext(ctx, g.auth, nil).Authorizer
+}
+
+// grantShell and grantEdits record the answer the way the tools do; a
+// read-only sub-agent cannot widen the policy, and its error changes nothing.
+func (g approvalGrants) grantShell(ctx context.Context, req ui.ShellPrompt) {
+	if auth := g.authorizer(ctx); auth != nil {
+		_ = auth.PersistShellPrefixes(req.PersistPrefixes)
+	}
+}
+
+func (g approvalGrants) grantEdits(ctx context.Context, _ ui.EditPrompt) {
+	if auth := g.authorizer(ctx); auth != nil {
+		_ = auth.EnableAcceptEdits()
+	}
+}
+
 // headlessApprover answers approval prompts in -p mode, where no person can:
 // every answer is a denial plus one line on stderr naming what was denied and
 // how to permit it next time. CanAnswer is true because that denial is a real,
@@ -1816,8 +2054,9 @@ func (h *headlessApprover) ApproveEdit(_ context.Context, req ui.EditPrompt) (ui
 	}
 	hint := "rerun with --permission-mode acceptEdits"
 	if req.NoAutoEdit {
-		// A MEMORY.md pin asks in every mode; only an interactive session can approve it.
-		hint = "pin it from an interactive session"
+		// A MEMORY.md pin asks in every mode but auto; only an interactive
+		// session or auto mode can pin.
+		hint = "pin it from an interactive session or rerun with --permission-mode auto"
 	}
 	h.notice("denied %s %s (no one can approve in -p mode; %s)", op, oneLine(req.Path), hint)
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil

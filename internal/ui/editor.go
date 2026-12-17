@@ -25,8 +25,8 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 
-	"github.com/SangTran-127/kode/internal/crash"
-	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 const (
@@ -128,7 +128,8 @@ var HelpKeys = []HelpKey{
 	{Keys: "ctrl+r", Does: "search earlier prompts in this project"},
 	{Keys: "ctrl+v", Does: "paste an image from the clipboard"},
 	{Keys: "esc", Does: "close the command menu, or leave bash mode"},
-	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan"},
+	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
+	{Keys: "ctrl+o", Does: "sub-agent details: every tool call and the answer of the last sub-agents"},
 	{Keys: "ctrl+c", Does: "clear the input, or stop the running turn"},
 	{Keys: "ctrl+l", Does: "clear the screen"},
 }
@@ -137,6 +138,7 @@ var HelpKeys = []HelpKey{
 // row for a key HelpKeys already lists replaces that row.
 var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+l", Does: "redraw the screen"},
+	{Keys: "ctrl+o", Does: "sub-agent details: expand running sub-agents, or show the last ones"},
 	{Keys: "wheel · pgup/pgdn", Does: "scroll the conversation"},
 	{Keys: "ctrl+home / ctrl+end", Does: "jump to the top or the bottom"},
 	{Keys: "drag", Does: "select and copy text; double-click a word, triple-click a line"},
@@ -314,6 +316,9 @@ type Editor struct {
 	// which RestoreTerminal runs after a panic without taking the other locks.
 	termMu     sync.Mutex
 	rawRestore func()
+
+	// activity answers ctrl+o with sub-agent details; set by NewPrompter.
+	activity *Activity
 
 	// screen is the fullscreen renderer, nil without a terminal. While it is
 	// on and no prompt reads input, a pump goroutine reads the input: the
@@ -949,10 +954,6 @@ func (e *Editor) TakeBash() bool {
 // promptSGR matches one SGR (colour/style) escape sequence in a prompt.
 var promptSGR = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
-func (e *Editor) readTransientLine(ctx context.Context, prompt string) (string, error) {
-	return e.readLine(ctx, prompt, true)
-}
-
 func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (string, error) {
 	e.lockInput()
 	defer e.unlockInput()
@@ -1225,6 +1226,7 @@ const (
 	keyPageDown
 	keyCtrlEnd
 	keyCtrlHome
+	keyCtrlO // sub-agent details
 )
 
 type inputEvent struct {
@@ -1296,6 +1298,7 @@ var controlKeys = map[byte]keyKind{
 	0x0b: keyCtrlK, // Ctrl+K
 	0x0c: keyCtrlL, // Ctrl+L
 	0x0e: keyDown,  // Ctrl+N
+	0x0f: keyCtrlO, // Ctrl+O
 	0x10: keyUp,    // Ctrl+P
 	0x12: keyCtrlR, // Ctrl+R
 	0x15: keyCtrlU, // Ctrl+U
@@ -1946,6 +1949,10 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 	case keyCtrlW:
 		s.deletePrevWord()
 		s.redrawLocked(true)
+		return false, "", nil
+
+	case keyCtrlO:
+		s.showSubagentDetailsLocked()
 		return false, "", nil
 
 	case keyCtrlL:
@@ -2616,6 +2623,28 @@ func (s *editSession) abandonLocked() {
 	s.renderedCursorRow, s.frameRows = 0, 0
 }
 
+// showSubagentDetailsLocked answers ctrl+o. In fullscreen, or while a turn
+// runs, the Activity owns the output and does it on its own goroutine, since
+// it takes the output lock a waiting dialog may hold. At a classic prompt the
+// input box gives way to the details printed above it, then comes back.
+func (s *editSession) showSubagentDetailsLocked() {
+	a := s.editor.activity
+	if a == nil || s.transient {
+		return
+	}
+	if s.background || s.editor.screen.Active() {
+		go a.toggleDetails()
+		return
+	}
+	var frame bytes.Buffer
+	s.moveToTopLocked(&frame, s.cols())
+	frame.WriteString("\r\x1b[J")
+	frame.WriteString(strings.ReplaceAll(a.detailsText()+"\n", "\n", "\r\n"))
+	s.emitLocked(frame.Bytes(), frame.Len(), 0, 0)
+	s.renderedCursorRow, s.frameRows = 0, 0
+	s.redrawLocked(true)
+}
+
 // emitLocked writes a frame of the input: in classic mode where it is, in
 // fullscreen into the dock under the live region. A final frame (rows 0,
 // the box gone) is written as conversation there, without its first
@@ -3119,106 +3148,6 @@ func splitGraphemes(s string) []string {
 		out = append(out, g.Str())
 	}
 	return out
-}
-
-// readSingleKeyChoice prints prompt and waits for one of the allowed keys.
-// In fullscreen the view jumps to the bottom first, so what the question is
-// about is on screen. With discardTypeahead the question is painted, then
-// input that arrived before is dropped, so keys typed for something else
-// (or before the question showed) can never answer it. Esc picks
-// allowed[0x1b], else allowed['n']; Ctrl+C returns ErrInputInterrupted.
-func (e *Editor) readSingleKeyChoice(ctx context.Context, prompt string, allowed map[byte]Choice, discardTypeahead bool) (Choice, error) {
-	e.lockInput()
-	defer e.unlockInput()
-
-	if err := ctx.Err(); err != nil {
-		return ChoiceNo, err
-	}
-	e.src.ctx = ctx
-
-	// Raw mode first: it turns a half-typed canonical line into unread input
-	// the flush can see and count.
-	restore, err := e.tty.MakeRaw()
-	if err != nil {
-		return ChoiceNo, fmt.Errorf("enable raw terminal: %w", err)
-	}
-	defer restore()
-
-	e.screen.jumpToBottom()
-	e.hideDock()
-	// The question is the live region until it is answered.
-	rows := strings.Count(prompt, "\r\n") + 1
-	if prompt != "" {
-		writeLive(e.out, []byte(prompt), rows)
-	}
-	if discardTypeahead {
-		e.screen.paintNow()
-		if n := e.discardTypeaheadLocked(); n > 0 && prompt != "" {
-			keys := "keys"
-			if n == 1 {
-				keys = "key"
-			}
-			// The notice goes above the question, drawn again under it.
-			var b strings.Builder
-			if rows > 1 {
-				fmt.Fprintf(&b, "\x1b[%dA", rows-1)
-			}
-			b.WriteString("\r\x1b[J  " + e.styles.Dim(fmt.Sprintf("(ignored %d %s typed before this prompt)", n, keys)) + "\r\n" + prompt)
-			rows++
-			writeLive(e.out, []byte(b.String()), rows)
-		}
-	}
-	answered := func(echo string) { writeLive(e.out, []byte(echo), 0) }
-
-	for {
-		if err := ctx.Err(); err != nil {
-			return ChoiceNo, err
-		}
-		b, err := e.bufIn.ReadByte()
-		if err != nil {
-			answered("\r\n")
-			return ChoiceNo, err
-		}
-		switch b {
-		case 0x03: // Ctrl+C
-			answered("\r\n")
-			return ChoiceNo, ErrInputInterrupted
-		case 0x04: // Ctrl+D
-			answered("\r\n")
-			return ChoiceNo, io.EOF
-		case 0x1b: // Esc, or a sequence such as a mouse report
-			ev, err := e.readEscapeSequence()
-			if err != nil {
-				answered("\r\n")
-				return ChoiceNo, err
-			}
-			if ev.kind != keyEscape {
-				e.screenEvent(ev)
-				continue
-			}
-			if choice, ok := allowed[0x1b]; ok {
-				answered("\r\n")
-				return choice, nil
-			}
-			if choice, ok := allowed['n']; ok {
-				answered("n\r\n")
-				return choice, nil
-			}
-		default:
-			e.screen.clearSelection()
-			ch := b
-			if ch >= 'A' && ch <= 'Z' {
-				ch += 'a' - 'A'
-			}
-			if choice, ok := allowed[ch]; ok {
-				if ch >= 0x20 {
-					_, _ = e.out.Write([]byte{ch})
-				}
-				answered("\r\n")
-				return choice, nil
-			}
-		}
-	}
 }
 
 // dialogShownLocked runs once a dialog's first frame is drawn: the frame is

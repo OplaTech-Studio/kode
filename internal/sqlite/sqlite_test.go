@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 func TestLazyDBDefersFilesystemAccessAndAppliesWALAndMigrations(t *testing.T) {

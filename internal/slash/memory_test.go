@@ -1,0 +1,324 @@
+package slash_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// fakeGraphReader answers Stats and Snapshot from fixed values and records
+// the snapshot queries.
+type fakeGraphReader struct {
+	mu      sync.Mutex
+	stats   memory.GraphStats
+	graph   memory.Graph
+	err     error
+	queries []memory.GraphQuery
+}
+
+func (f *fakeGraphReader) Snapshot(_ context.Context, q memory.GraphQuery) (memory.Graph, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queries = append(f.queries, q)
+	return f.graph, f.err
+}
+
+func (f *fakeGraphReader) Stats(context.Context) (memory.GraphStats, error) { return f.stats, nil }
+
+func memoryTestGraph() memory.Graph {
+	ended := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	return memory.Graph{
+		Nodes: []memory.GraphNode{
+			{ID: "1", Name: "kode", Degree: 3, Origins: []memory.FactOrigin{memory.OriginLocal, memory.OriginServer}},
+			{ID: "2", Name: "alice", Degree: 2, Origins: []memory.FactOrigin{memory.OriginLocal}},
+			{ID: "3", Name: "Go", Degree: 1, Origins: []memory.FactOrigin{memory.OriginServer}},
+		},
+		Edges: []memory.GraphEdge{
+			{ID: "10", From: "2", To: "1", Relation: "works_on", Fact: "alice works_on kode", Origin: memory.OriginLocal, ValidFrom: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)},
+			{ID: "11", From: "1", To: "3", Relation: "written_in", Fact: "kode written_in Go", Origin: memory.OriginServer, ValidFrom: time.Date(2026, 4, 2, 12, 0, 0, 0, time.UTC), InvalidatedAt: &ended},
+		},
+		TimeRange: memory.TimeRange{From: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC), To: ended},
+	}
+}
+
+// scriptPicker answers picks in order and records what each one showed.
+type scriptPicker struct {
+	picks  []int // -1 cancels
+	titles []string
+	items  [][]ui.PickItem
+	line   string
+}
+
+func (s *scriptPicker) CanAnswer() bool { return true }
+
+func (s *scriptPicker) Pick(ctx context.Context, title string, items []ui.PickItem) (int, bool, error) {
+	idx, _, ok, err := s.PickKey(ctx, title, items)
+	return idx, ok, err
+}
+
+func (s *scriptPicker) PickKey(_ context.Context, title string, items []ui.PickItem) (int, rune, bool, error) {
+	s.titles, s.items = append(s.titles, title), append(s.items, items)
+	if len(s.picks) == 0 {
+		return 0, 0, false, nil
+	}
+	idx := s.picks[0]
+	s.picks = s.picks[1:]
+	return idx, 0, idx >= 0, nil
+}
+
+func (s *scriptPicker) Confirm(context.Context, string) (bool, error) { return true, nil }
+
+func (s *scriptPicker) AskLine(context.Context, string, string) (string, bool, error) {
+	return s.line, s.line != "", nil
+}
+
+func (s *scriptPicker) AskSecret(context.Context, string) (config.Secret, bool, error) {
+	return config.Secret{}, false, nil
+}
+
+// fakeGraphView records the query it was asked to show and runs it through
+// the source, as the real view does.
+type fakeGraphView struct {
+	interactive bool
+	q           ui.MemoryGraphQuery
+	got         ui.MemoryGraph
+	calls       int
+}
+
+func (f *fakeGraphView) ShowMemoryGraph(ctx context.Context, src ui.MemoryGraphSource, q ui.MemoryGraphQuery) (bool, error) {
+	f.calls++
+	f.q = q
+	g, err := src(ctx, q)
+	f.got = g
+	return f.interactive, err
+}
+
+func newMemoryRouter(t *testing.T, opts slash.Options) (*slash.Router, *memory.PinnedStore) {
+	t.Helper()
+	pinned := memory.NewPinnedStore(t.TempDir())
+	opts.PinnedMemory = pinned
+	opts.Workspace = config.WorkspacePaths{CWD: "/repo"}
+	return slash.NewRouter(opts), pinned
+}
+
+func TestMemoryHubRows(t *testing.T) {
+	t.Parallel()
+
+	stats := memory.GraphStats{ActiveFacts: 12, ServerFacts: 4, InvalidatedFacts: 3, OutboxPending: 2, LastPull: time.Now().Add(-5 * time.Minute)}
+	for _, tc := range []struct {
+		name, mode, sync string
+	}{
+		{"local only", "local", "local only"},
+		{"sync", "sync", "memory-zone · in sync 5m ago · 2 pending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			picker := &scriptPicker{picks: []int{-1}}
+			cfg := config.Config{}
+			cfg.Remote.Mode = tc.mode
+			sr, pinned := newMemoryRouter(t, slash.Options{Picker: picker, Config: cfg, MemoryGraph: &fakeGraphReader{stats: stats}})
+			for _, note := range []string{"- one", "- two"} {
+				if _, err := pinned.Append(note); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res, err := sr.Dispatch(context.Background(), "/memory")
+			if err != nil || res.Output != "cancelled" {
+				t.Fatalf("/memory = (%+v, %v)", res, err)
+			}
+			var got []string
+			for _, it := range picker.items[0] {
+				got = append(got, it.Label+" | "+it.Note)
+			}
+			want := []string{
+				"Pinned (MEMORY.md) | 2/150 lines",
+				"Facts | 12 current · 4 from server · 3 superseded",
+				"Graph | 3D overview · node explorer · timeline",
+				"Sync | " + tc.sync,
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("rows =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+		})
+	}
+}
+
+func TestMemoryWithoutPickerKeepsTheTextAndAddsASummary(t *testing.T) {
+	t.Parallel()
+
+	sr, pinned := newMemoryRouter(t, slash.Options{})
+	if _, err := pinned.Append("- use PostgreSQL 17"); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := sr.Dispatch(context.Background(), "/memory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "pinned memory: " + pinned.Path() + " (1/150 lines)\n  - use PostgreSQL 17\n" + memory.PinnedCacheNote
+	if plain.Output != want {
+		t.Fatalf("/memory without the graph =\n%q\nwant\n%q", plain.Output, want)
+	}
+
+	graph := &fakeGraphReader{stats: memory.GraphStats{ActiveFacts: 3, ServerFacts: 1, InvalidatedFacts: 2}}
+	sr2 := slash.NewRouter(slash.Options{PinnedMemory: pinned, Workspace: config.WorkspacePaths{CWD: "/repo"}, MemoryGraph: graph, Picker: &fakePicker{}})
+	res, err := sr2.Dispatch(context.Background(), "/memory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != want+"\nfacts: 3 current · 1 from server · 2 superseded · sync: local only" {
+		t.Errorf("/memory without a terminal = %q", res.Output)
+	}
+	if len(graph.queries) != 0 {
+		t.Errorf("the summary queried the graph: %+v", graph.queries)
+	}
+}
+
+func TestMemoryHubPinnedActionsUseTheExistingFlows(t *testing.T) {
+	t.Parallel()
+
+	picker := &scriptPicker{picks: []int{0, 1}, line: "prefer table tests"}
+	sr, pinned := newMemoryRouter(t, slash.Options{Picker: picker})
+	res, err := sr.Dispatch(context.Background(), "/memory")
+	if err != nil || !strings.HasPrefix(res.Output, "added to MEMORY.md (1/150 lines)") {
+		t.Fatalf("hub add = (%+v, %v)", res, err)
+	}
+	if content, _, _ := pinned.Load(); content != "- prefer table tests\n" && content != "- prefer table tests" {
+		t.Errorf("MEMORY.md = %q", content)
+	}
+	picker.picks = []int{0, 2}
+	if res, err := sr.Dispatch(context.Background(), "/memory"); err != nil || !strings.HasPrefix(res.Output, "MEMORY.md cleared") {
+		t.Fatalf("hub clear = (%+v, %v)", res, err)
+	}
+	picker.picks = []int{0, 0}
+	if res, _ := sr.Dispatch(context.Background(), "/memory"); !strings.Contains(res.Output, "(empty)") {
+		t.Errorf("hub show = %q", res.Output)
+	}
+}
+
+func TestMemoryGraphShortcutFocusesByName(t *testing.T) {
+	t.Parallel()
+
+	graph := &fakeGraphReader{graph: memoryTestGraph()}
+	view := &fakeGraphView{interactive: true}
+	sr, _ := newMemoryRouter(t, slash.Options{MemoryGraph: graph, GraphView: view})
+	res, err := sr.Dispatch(context.Background(), "/memory graph alice")
+	if err != nil || res.Output != "" {
+		t.Fatalf("/memory graph alice = (%+v, %v)", res, err)
+	}
+	if view.q.FocusName != "alice" || graph.queries[0].FocusName != "alice" {
+		t.Fatalf("view query %+v, graph query %+v", view.q, graph.queries[0])
+	}
+	g := view.got
+	if len(g.Nodes) != 3 || !g.Nodes[0].Local || !g.Nodes[0].Server || g.Nodes[2].Local ||
+		len(g.Facts) != 2 || !g.Facts[1].Server || g.Facts[1].InvalidatedAt == nil || g.Facts[0].Text != "alice works_on kode" {
+		t.Errorf("adapted graph = %+v", g)
+	}
+
+	view.interactive = false
+	if res, _ := sr.Dispatch(context.Background(), "/memory graph"); !strings.Contains(res.Output, "/tui fullscreen") || view.q.FocusName != "" {
+		t.Errorf("classic /memory graph = %q (query %+v)", res.Output, view.q)
+	}
+
+	graph.err = memory.ErrEntityNotFound
+	if _, err := sr.Dispatch(context.Background(), "/memory graph nobody"); err == nil || !strings.Contains(err.Error(), `no memory entity named "nobody"`) {
+		t.Errorf("unknown entity err = %v", err)
+	}
+}
+
+func TestMemoryGraphWithoutAViewerPrintsAPlainStillFrame(t *testing.T) {
+	t.Parallel()
+
+	sr, _ := newMemoryRouter(t, slash.Options{MemoryGraph: &fakeGraphReader{graph: memoryTestGraph()}})
+	res, err := sr.Dispatch(context.Background(), "/memory graph")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"kode", "● local  ◆ server  ■ both", "/tui fullscreen"} {
+		if !strings.Contains(res.Output, want) {
+			t.Errorf("still frame lacks %q:\n%s", want, res.Output)
+		}
+	}
+	if strings.ContainsRune(res.Output, 0x1b) {
+		t.Error("plain still frame has escapes")
+	}
+	sr2, _ := newMemoryRouter(t, slash.Options{})
+	if _, err := sr2.Dispatch(context.Background(), "/memory graph"); err == nil {
+		t.Error("/memory graph without the memory graph did not fail")
+	}
+}
+
+func TestMemoryFactsPickerOpensTheExplorerOnTheSubject(t *testing.T) {
+	t.Parallel()
+
+	graph := &fakeGraphReader{graph: memoryTestGraph()}
+	view := &fakeGraphView{interactive: true}
+	picker := &scriptPicker{picks: []int{1}}
+	sr, _ := newMemoryRouter(t, slash.Options{MemoryGraph: graph, GraphView: view, Picker: picker})
+	if _, err := sr.Dispatch(context.Background(), "/memory facts kode"); err != nil {
+		t.Fatal(err)
+	}
+	if q := graph.queries[0]; q.Search != "kode" || q.MaxNodes != memory.MaxGraphNodes {
+		t.Errorf("facts query = %+v", q)
+	}
+	items := picker.items[0]
+	if len(items) != 2 || items[0].Label != "kode written_in Go" || items[0].Note != "server" || items[0].Detail != "2026-04-02" ||
+		items[1].Label != "alice works_on kode" {
+		t.Fatalf("fact rows = %+v", items)
+	}
+	if view.q.FocusID != "2" {
+		t.Errorf("enter on alice works_on kode opened %+v, want the explorer on alice", view.q)
+	}
+
+	sr2, _ := newMemoryRouter(t, slash.Options{MemoryGraph: graph})
+	res, _ := sr2.Dispatch(context.Background(), "/memory facts alice")
+	if !strings.Contains(res.Output, "1 current fact") || !strings.Contains(res.Output, "alice works_on kode  [local]") || strings.Contains(res.Output, "written_in") {
+		t.Errorf("/memory facts alice without a picker = %q", res.Output)
+	}
+}
+
+func TestMemorySyncStatus(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Config{}
+	cfg.Remote.Mode = "sync"
+	cfg.Remote.URL = "https://user:secret@zone.example/api"
+	graph := &fakeGraphReader{stats: memory.GraphStats{OutboxPending: 3, DeadLetter: 1}}
+	sr, _ := newMemoryRouter(t, slash.Options{Config: cfg, MemoryGraph: graph, MemoryKey: func(context.Context) string { return "github.com/acme/kode" }})
+	res, err := sr.Dispatch(context.Background(), "/memory sync")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"last pull: never", "pending: 3 outbox rows", "dead letters: 1", "remote key: github.com/acme/kode", "/doctor"} {
+		if !strings.Contains(res.Output, want) {
+			t.Errorf("/memory sync lacks %q:\n%s", want, res.Output)
+		}
+	}
+	if strings.Contains(res.Output, "secret") {
+		t.Errorf("/memory sync shows the URL password:\n%s", res.Output)
+	}
+	local, _ := newMemoryRouter(t, slash.Options{MemoryGraph: graph})
+	if res, _ := local.Dispatch(context.Background(), "/memory sync"); !strings.Contains(res.Output, "local only") {
+		t.Errorf("local /memory sync = %q", res.Output)
+	}
+	if _, err := local.Dispatch(context.Background(), "/memory bogus"); err == nil || !strings.Contains(err.Error(), "graph [entity]") {
+		t.Errorf("unknown subcommand err = %v", err)
+	}
+}
+
+func TestHelpListsTheMemoryGraphKeys(t *testing.T) {
+	t.Parallel()
+
+	sr, _ := newMemoryRouter(t, slash.Options{})
+	res, err := sr.Dispatch(context.Background(), "/help")
+	if err != nil || !strings.Contains(res.Output, "memory graph keys (/memory graph):") || !strings.Contains(res.Output, "timeline: every fact") {
+		t.Errorf("/help = (%q, %v)", res.Output, err)
+	}
+}

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 // Sentinel errors returned by streaming LLM clients.

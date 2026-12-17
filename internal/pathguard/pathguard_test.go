@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 func evalTemp(t *testing.T) string {

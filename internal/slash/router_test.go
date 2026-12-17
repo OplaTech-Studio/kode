@@ -9,14 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/lsp"
-	"github.com/SangTran-127/kode/internal/memory"
-	"github.com/SangTran-127/kode/internal/sandbox"
-	"github.com/SangTran-127/kode/internal/slash"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/lsp"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 type fakeSession struct {
@@ -385,6 +385,13 @@ func (f *fakePermController) CycleMode() string {
 	f.idx = (f.idx + 1) % len(f.modes)
 	return f.modes[f.idx]
 }
+func (f *fakePermController) Modes() []string                   { return f.modes }
+func (f *fakePermController) SetMode(string) error              { return errors.New("not supported") }
+func (f *fakePermController) Rules() []config.PermissionRule    { return nil }
+func (f *fakePermController) RuleFile(config.RuleSource) string { return "" }
+func (f *fakePermController) EditRule(config.RuleSource, config.RuleList, config.RuleList, string) error {
+	return errors.New("not supported")
+}
 
 func TestDoctorSandboxReportAndPermissionsCommand(t *testing.T) {
 	t.Parallel()
@@ -636,6 +643,10 @@ func (f *fakePicker) Confirm(context.Context, string) (bool, error) { return fal
 
 func (f *fakePicker) AskLine(context.Context, string, string) (string, bool, error) {
 	return "", false, f.err
+}
+
+func (f *fakePicker) AskSecret(context.Context, string) (config.Secret, bool, error) {
+	return config.Secret{}, false, f.err
 }
 
 func TestSlashResumeWithoutArgumentOpensThePicker(t *testing.T) {

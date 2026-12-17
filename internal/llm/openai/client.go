@@ -21,10 +21,10 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/httpclient"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/logging"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/logging"
 )
 
 const (

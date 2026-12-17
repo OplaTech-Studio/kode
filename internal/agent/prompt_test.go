@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 func TestCapturePrefixSnapshotSortsToolsAndSkillsDeterministically(t *testing.T) {

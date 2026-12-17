@@ -1,0 +1,113 @@
+package memory
+
+import (
+	"context"
+	"strings"
+	"unicode"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+)
+
+const (
+	// recallLimit is how many facts an automatic recall shows at most.
+	recallLimit = 8
+	// recallMaxBytes keeps an automatic recall near 1.5k tokens.
+	recallMaxBytes = 6000
+	// recallDetailBytes clips each fact's detail; memory_search shows it whole.
+	recallDetailBytes = 300
+	recallHeader      = "Facts recalled automatically for this request; verify before relying on them."
+)
+
+// recall answers the memory_search the agent loop runs by itself on the
+// first message of a session. It reads the local graph only (server facts
+// already mirrored there included), never asks the user anything, keeps the
+// facts that share a word with the query, and scrubs credentials, because
+// the model did not ask for this text.
+func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.MemoryRecall) (tools.CallOutput, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return tools.CallOutput{Content: "memory_search: empty recall query", IsError: true}, nil
+	}
+	facts, err := t.opts.Engine.Search(ctx, query, maxToolSearchLimit)
+	if err != nil {
+		if ctx.Err() != nil {
+			return tools.CallOutput{}, ctx.Err()
+		}
+		return formatToolFailure("memory_search", err), nil
+	}
+	facts = relevantFacts(query, facts, recallLimit)
+	for i := range facts {
+		if len(facts[i].Detail) > recallDetailBytes {
+			facts[i].Detail = TruncateUTF8(facts[i].Detail, recallDetailBytes) + "..."
+		}
+	}
+	content := formatMemorySearchOutput(query, facts, "")
+	for len(facts) > 1 && len(content) > recallMaxBytes {
+		facts = facts[:len(facts)-1]
+		content = formatMemorySearchOutput(query, facts, "")
+	}
+	rec.Facts = len(facts)
+	return tools.CallOutput{
+		Content: ScrubSecrets(recallHeader + "\n" + content),
+		Summary: plural(len(facts), "fact"),
+	}, nil
+}
+
+// relevantFacts keeps, in search order, up to limit facts that share a term
+// with query. The graph search also returns facts two relations away from a
+// loosely matching entity; those are fine when the model asks, but not worth
+// injecting unasked.
+// ponytail: word overlap, not a score; use bm25 or embeddings here if the
+// cut-off lets too much through.
+func relevantFacts(query string, facts []FactRecord, limit int) []FactRecord {
+	terms := recallTerms(query)
+	var out []FactRecord
+	for _, f := range facts {
+		if len(out) == limit {
+			break
+		}
+		if sharesTerm(terms, recallTerms(f.Subject+" "+f.Relation+" "+f.Object+" "+f.Detail)) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// recallTerms splits s into lower-case words of at least 3 letters, also
+// across '_', '-', '.' and camelCase humps.
+func recallTerms(s string) []string {
+	var out []string
+	for field := range strings.FieldsFuncSeq(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if len(field) >= 3 {
+			out = append(out, strings.ToLower(field))
+		}
+		runes := []rune(field)
+		start := 0
+		for i := 1; i <= len(runes); i++ {
+			if i < len(runes) && (!unicode.IsLower(runes[i-1]) || !unicode.IsUpper(runes[i])) {
+				continue
+			}
+			if start > 0 || i < len(runes) { // a camelCase part, not the whole field
+				if i-start >= 3 {
+					out = append(out, strings.ToLower(string(runes[start:i])))
+				}
+			}
+			start = i
+		}
+	}
+	return out
+}
+
+// sharesTerm reports whether a term of a equals one of b, or one is a prefix
+// of the other and at least 4 letters long ("test" and "tests").
+func sharesTerm(a, b []string) bool {
+	for _, x := range a {
+		for _, y := range b {
+			if x == y || (min(len(x), len(y)) >= 4 && (strings.HasPrefix(x, y) || strings.HasPrefix(y, x))) {
+				return true
+			}
+		}
+	}
+	return false
+}

@@ -41,14 +41,16 @@ func unsafeVerdict(reason string) leafVerdict {
 // every call in the AST, splits compound commands and judges each simple
 // command against the ask and allow rules and the built-in allowlists.
 func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
-	a.mu.RLock()
-	e := &evaluation{mode: a.mode, deny: a.denyRules, ask: a.askRules, allow: a.allowRules}
-	readOnly, isSubagent := a.readOnly, a.isSubagent
-	a.mu.RUnlock()
-
-	if readOnly {
+	if a.readOnly {
 		return ShellPlan{Decision: DecisionDeny, Reason: "shell execution is disabled for read-only sub-agent"}
 	}
+	a.session.mu.RLock()
+	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules}
+	a.session.mu.RUnlock()
+	if len(a.extraDeny) > 0 {
+		e.deny = slices.Concat(e.deny, a.extraDeny)
+	}
+
 	trimmed := strings.TrimSpace(cmd)
 	if trimmed == "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: "shell command is empty"}
@@ -108,9 +110,9 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	// Auto mode lets the sandbox contain whatever the allowlists cannot
 	// prove safe: unknown programs, interpreters, pipes and redirections run
 	// with writes confined to the worktree and no network. What the sandbox
-	// does not stop (reads outside the worktree, processes left running, code
-	// the rules cannot see) still asks, and approving it once is not offered
-	// as a [p] prefix.
+	// does not stop (reads of secrets outside the worktree, processes left
+	// running, code the rules cannot see) still asks, and approving it once is
+	// not offered as a [p] prefix.
 	if !allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !needsReview {
 		why, network := e.review(prog, 0)
 		if why == "" {
@@ -136,7 +138,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		Decision:         DecisionAsk,
 		Reason:           reasons[0],
 		PersistPrefixes:  persist,
-		CanPersistPrefix: !anyUnsafe && !isSubagent && len(persist) > 0 && len(persist) <= maxPersistableSubcommands,
+		CanPersistPrefix: !anyUnsafe && len(persist) > 0 && len(persist) <= maxPersistableSubcommands,
 		NeedsNetwork:     needsNetwork,
 	}
 }
@@ -219,13 +221,14 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 // first reason and whether that use needs the network.
 func (e *evaluation) review(prog *syntax.File, depth int) (reason string, network bool) {
 	skip := map[*syntax.Word]bool{} // words that are not operands
+	uses := map[*syntax.Word]wordUse{}
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
 		}
 		switch n := node.(type) {
 		case *syntax.Stmt:
-			reason, network = e.reviewStmt(n, skip, depth)
+			reason, network = e.reviewStmt(n, skip, uses, depth)
 		case *syntax.CaseItem:
 			for _, w := range n.Patterns {
 				skip[w] = true
@@ -237,9 +240,12 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 			if n.Hdoc != nil {
 				skip[n.Hdoc] = true // data; substitutions inside are still walked
 			}
+			if writesTarget(n.Op) {
+				uses[n.Word] = useWrite
+			}
 		case *syntax.Word:
 			if !skip[n] {
-				reason = e.outsidePath(n)
+				reason = e.outsidePath(n, uses[n])
 			}
 		}
 		return reason == ""
@@ -247,7 +253,7 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 	return reason, network
 }
 
-func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, depth int) (string, bool) {
+func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, uses map[*syntax.Word]wordUse, depth int) (string, bool) {
 	if st.Background || st.Coprocess || st.Disown {
 		return "starts a background process", false
 	}
@@ -259,6 +265,7 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, dep
 		return "", false
 	}
 	skip[call.Args[0]] = true
+	markOperandUses(call, uses)
 	script, word, found, readable := shellString(st)
 	if !found {
 		return e.reviewCall(call, true)
@@ -334,16 +341,27 @@ func namesRuleCommand(views [][]string, rules [][]string) bool {
 }
 
 // outsidePath returns a reason when word w names a path outside the worktree
-// and the project tmp dir.
-func (e *evaluation) outsidePath(w *syntax.Word) string {
+// and the project tmp dir that auto mode may not let the sandbox touch
+// unasked: any write there, and reads except of system files that hold no
+// secrets.
+func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 	texts, ok := pathTexts(w)
 	if !ok {
 		return "expands to too many paths to check"
 	}
+	partial := !renderPath(&strings.Builder{}, w.Parts)
 	for _, text := range texts {
 		for _, p := range pathCandidates(text) {
-			if e.paths.outside(p) {
-				return "reads outside the workspace: " + p
+			if !e.paths.outside(p) || e.paths.systemReadOK(p, use, partial) {
+				continue
+			}
+			switch use {
+			case useWrite:
+				return "writes " + p + " outside the workspace"
+			case useChdir:
+				return "changes to " + p + " outside the workspace"
+			default:
+				return "reads " + p + " outside the workspace"
 			}
 		}
 	}

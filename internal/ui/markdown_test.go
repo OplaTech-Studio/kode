@@ -9,7 +9,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 var ansiRE = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
@@ -180,11 +180,11 @@ func TestToolStatusMarkersAndFriendlyAPIErrors(t *testing.T) {
 	ui.NewRenderer(&okBuf, ui.NewStyles(true)).ToolStatus("main", "edit_file main.go", "+2 -1", false)
 	ui.NewRenderer(&errBuf, ui.NewStyles(true)).ToolStatus("main", "edit_file main.go", "old_text not found", true)
 
-	if !strings.Contains(okBuf.String(), "✓ edit_file main.go (+2 -1)") {
-		t.Errorf("ok status = %q, want ✓ marker in NO_COLOR", okBuf.String())
+	if got, want := okBuf.String(), "⏺ Update(main.go)\n  ⎿  Updated main.go with 2 additions and 1 removal\n"; got != want {
+		t.Errorf("ok status = %q, want %q", got, want)
 	}
-	if !strings.Contains(errBuf.String(), "✗ edit_file main.go (old_text not found)") {
-		t.Errorf("err status = %q, want ✗ marker + error reason in NO_COLOR", errBuf.String())
+	if got, want := errBuf.String(), "⏺ Update(main.go)\n  ⎿  Error: old_text not found\n"; got != want {
+		t.Errorf("err status = %q, want %q: the failure must read as one in NO_COLOR", got, want)
 	}
 
 	var apiErrBuf bytes.Buffer

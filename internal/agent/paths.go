@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SangTran-127/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 // pathChecker answers where shell operands land, by file identity through

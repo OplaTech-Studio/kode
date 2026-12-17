@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func TestTermSafeAndStyles(t *testing.T) {
@@ -143,7 +143,7 @@ func TestTranscriptReprintsRestoredConversationCompactly(t *testing.T) {
 		}, label)
 		want := "> fix the bug\n  in parser.go\n\n" +
 			"⏺ Reading it.\n\n" +
-			"  ✓ read_file parser.go\n\n" +
+			"⏺ Read(parser.go)\n\n" +
 			`⏺ Fixed \x1b[31mit\u202e.` + "\n"
 		if got != want {
 			t.Fatalf("transcript:\n%q\nwant:\n%q", got, want)
@@ -178,7 +178,7 @@ func TestTranscriptReprintsRestoredConversationCompactly(t *testing.T) {
 		if strings.Count(got, "line\n") != 12 || !strings.Contains(got, "  … 18 more lines\n") {
 			t.Fatalf("long answer not cut to 12 lines:\n%s", got)
 		}
-		if !strings.HasSuffix(got, "  ✓ grep\n") {
+		if !strings.HasSuffix(got, "⏺ Search\n") {
 			t.Fatalf("tool call line missing:\n%s", got)
 		}
 	})

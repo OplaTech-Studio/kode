@@ -22,11 +22,11 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/memory"
-	"github.com/SangTran-127/kode/internal/memory/remotesync"
-	"github.com/SangTran-127/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 const testBearer = "tok-secret"

@@ -9,10 +9,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/tools"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -36,8 +36,11 @@ type RemoteSync interface {
 type ProviderOptions struct {
 	Engine Engine
 	Pinned *PinnedStore
-	// Approver asks before a fact is pinned to MEMORY.md.
+	// Approver asks before a fact is pinned to MEMORY.md, except in auto mode.
 	Approver tools.Approver
+	// OnAutoPin shows the line an auto-mode pin wrote to MEMORY.md without
+	// asking, so the user sees it and can undo it with /memory.
+	OnAutoPin func(line string)
 	// Remote is set only when remote.mode is "sync".
 	Remote        RemoteSync
 	OnSyncWarning func(string)
@@ -73,7 +76,7 @@ type memorySearchTool struct {
 func (t *memorySearchTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "memory_search",
-		Description: "Search active architectural facts and project decisions stored in the Temporal Knowledge Graph (local SQLite FTS5 + 1-2 hop entity relations, including mirrored server facts).",
+		Description: "Search kode's persistent memory: architectural facts, project decisions and user preferences saved in earlier sessions (local SQLite FTS5 + 1-2 hop entity relations, including mirrored server facts).",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -109,11 +112,18 @@ func (t *memorySearchTool) Execute(ctx context.Context, raw json.RawMessage) (to
 		return tools.CallOutput{}, err
 	}
 	if t.opts.Engine == nil {
+		if agent.MemoryRecallFromContext(ctx) != nil {
+			// Memory is off: an automatic recall finds nothing, quietly.
+			return tools.CallOutput{}, nil
+		}
 		return tools.CallOutput{Content: "memory_search: memory engine is not configured", IsError: true}, nil
 	}
 	args, argOut := decodeMemoryJSON[memorySearchArgs](raw, "memory_search")
 	if argOut != nil {
 		return *argOut, nil
+	}
+	if rec := agent.MemoryRecallFromContext(ctx); rec != nil {
+		return t.recall(ctx, args.Query, rec)
 	}
 
 	syncNote, err := remoteNote(ctx, t.opts)
@@ -159,7 +169,7 @@ type memoryUpsertTool struct {
 func (t *memoryUpsertTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "memory_upsert",
-		Description: "Record a durable architectural fact or user preference in the Temporal Knowledge Graph (optionally superseding an outdated local fact ID or pinning a concise rule to MEMORY.md for future sessions).",
+		Description: "Record a durable architectural fact or user preference in kode's memory, its only persistent memory across sessions: never write memory files to disk or look for ~/.claude memory dirs. Optionally supersede an outdated local fact ID or pin a concise rule to MEMORY.md for future sessions.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -327,16 +337,20 @@ func (t *memoryUpsertTool) executeInvalidate(ctx context.Context, factID, reason
 	return tools.CallOutput{Content: msg, Summary: summary}, nil
 }
 
-// pin appends line to MEMORY.md only after the user approves the exact line,
-// in every permission mode, because MEMORY.md becomes part of the system
-// prompt of every later session. When nobody can approve (headless -p), the
-// pin is refused; the fact itself stays recorded either way.
+// pin appends line to MEMORY.md. MEMORY.md becomes part of the system
+// prompt of every later session, so outside auto mode the user approves the
+// exact line first, even in acceptEdits; when nobody can approve (headless
+// -p), the pin is refused. In auto mode the line is written without asking
+// and shown through OnAutoPin, so the user can undo it with /memory. The line
+// is scrubbed and the 150-line cap holds in every mode; the fact itself stays
+// recorded either way.
 func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, line string) (note string, pinned bool, err error) {
 	if t.opts.Pinned == nil {
 		return "not pinned: MEMORY.md is not configured; the fact is still recorded", false, nil
 	}
+	auto := ac.Authorizer != nil && ac.Authorizer.Mode() == agent.ModeAuto
 	ap := t.opts.Approver
-	if ap == nil || !ap.CanAnswer() {
+	if !auto && (ap == nil || !ap.CanAnswer()) {
 		return "pin refused: pinning to MEMORY.md needs the user's approval and no one can approve here; the fact is still recorded", false, nil
 	}
 	existing, failNote := loadPinned(t.opts.Pinned)
@@ -346,6 +360,13 @@ func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, line 
 	if slices.Contains(strings.Split(existing, "\n"), line) {
 		// Same line already pinned: nothing to ask, nothing to write.
 		return "already pinned in MEMORY.md", true, nil
+	}
+	if auto {
+		note, pinned = appendPinned(t.opts.Pinned, line)
+		if pinned && t.opts.OnAutoPin != nil {
+			t.opts.OnAutoPin(line)
+		}
+		return note, pinned, nil
 	}
 	proposed := line
 	if existing != "" {
@@ -394,14 +415,15 @@ func appendPinned(store *PinnedStore, line string) (note string, pinned bool) {
 
 var pinnedFenceRe = regexp.MustCompile(`(?i)<\s*(/?)\s*pinned_memory\s*>`)
 
-// pinnedLineFor renders rec as one MEMORY.md line. MEMORY.md is wrapped in a
-// <pinned_memory> fence in the system prompt, so fence tags are neutralized.
+// pinnedLineFor renders rec as one MEMORY.md line with credentials redacted.
+// MEMORY.md is wrapped in a <pinned_memory> fence in the system prompt, so
+// fence tags are neutralized.
 func pinnedLineFor(rec FactRecord) string {
 	line := fmt.Sprintf("- %s %s %s", rec.Subject, rec.Relation, rec.Object)
 	if rec.Detail != "" {
 		line += ": " + rec.Detail
 	}
-	return pinnedFenceRe.ReplaceAllString(oneLineField(line), "&lt;${1}pinned_memory&gt;")
+	return pinnedFenceRe.ReplaceAllString(oneLineField(ScrubSecrets(line)), "&lt;${1}pinned_memory&gt;")
 }
 
 // remoteNote runs the local-only remote_repo_key confirmation and reports

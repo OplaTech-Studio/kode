@@ -14,12 +14,12 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/sandbox"
-	"github.com/SangTran-127/kode/internal/tools"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 type subagentFakeTTY struct{}
@@ -29,8 +29,8 @@ func (subagentFakeTTY) MakeRaw() (func(), error)          { return func() {}, ni
 func (subagentFakeTTY) Size() (cols, rows int, err error) { return 100, 30, nil }
 func (subagentFakeTTY) FlushInput() int                   { return 0 }
 
-// reactiveTerminal simulates a human pressing 'y' only after each approval prompt
-// question is rendered to Out, respecting Prompter's typeahead flush guard.
+// reactiveTerminal simulates a human pressing 'y' only after each approval dialog
+// is rendered to Out, respecting the Prompter's typeahead flush guard.
 type reactiveTerminal struct {
 	pr      *io.PipeReader
 	pw      *io.PipeWriter
@@ -52,7 +52,7 @@ func newReactiveTerminal(t *testing.T) *reactiveTerminal {
 func (r *reactiveTerminal) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	n, err := r.buf.Write(p)
-	count := strings.Count(r.buf.String(), "apply this edit?")
+	count := strings.Count(r.buf.String(), "Do you want to make this edit to")
 	toSend := count - r.replied
 	r.replied = count
 	r.mu.Unlock()
@@ -528,21 +528,17 @@ func TestTwoParallelTaskSubagentsEditSameFileWithoutLostEditsAndSerializePrompts
 		t.Fatalf("lost edit in concurrent sub-agent write! disk content:\n%s", finalGo)
 	}
 
-	// 2. Verify UI prompts displayed agent labels, hid [a]uto-edit, and never interleaved mid-prompt!
+	// 2. Verify the dialogs named their sub-agent and never interleaved.
 	rendered := term.String()
-	if !strings.Contains(rendered, "[agent: task-1]") || !strings.Contains(rendered, "[agent: task-2]") {
-		t.Errorf("expected both [agent: task-1] and [agent: task-2] prompt headers:\n%s", rendered)
+	if !strings.Contains(rendered, "task-1 · Edit file · shared.go") || !strings.Contains(rendered, "task-2 · Edit file · shared.go") {
+		t.Errorf("expected both task-1 and task-2 dialog titles:\n%s", rendered)
 	}
-	if strings.Contains(rendered, "[a]uto-edit") {
-		t.Errorf("sub-agent prompts must not offer [a]uto-edit:\n%s", rendered)
-	}
-	// Check prompt serialization: between every "[agent: task-" header and its "apply this edit?"
-	// question + answered "y\r\n", no OTHER "[agent: task-" header may appear!
-	segments := strings.Split(rendered, "[agent: task-")
+	// Between one dialog's title and the next one's, its question must show:
+	// a second dialog never draws over an open one.
+	segments := strings.Split(rendered, " · Edit file · shared.go")
 	for _, seg := range segments[1:] {
-		qIdx := strings.Index(seg, "apply this edit?")
-		if qIdx < 0 {
-			t.Fatalf("prompt block missing approval question (interleaved output!):\n%s", rendered)
+		if !strings.Contains(seg, "Do you want to make this edit to shared.go?") {
+			t.Fatalf("dialog missing its question (interleaved output!):\n%s", rendered)
 		}
 	}
 }
@@ -753,5 +749,217 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 	}
 	if strings.Contains(exploreSkillResult, "SKILL BODY") || !strings.Contains(exploreSkillResult, "forbidden") {
 		t.Fatalf("explore must not run the skill tool, got %q", exploreSkillResult)
+	}
+}
+
+// scriptedTerminal types each step's keys once its question is on screen,
+// the way a person answers a dialog they can see.
+type scriptedTerminal struct {
+	pr    *io.PipeReader
+	pw    *io.PipeWriter
+	mu    sync.Mutex
+	buf   strings.Builder
+	from  int
+	steps [][2]string
+}
+
+func newScriptedTerminal(t *testing.T, steps ...[2]string) *scriptedTerminal {
+	t.Helper()
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		_ = pw.Close()
+		_ = pr.Close()
+	})
+	return &scriptedTerminal{pr: pr, pw: pw, steps: steps}
+}
+
+func (s *scriptedTerminal) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.buf.Write(p)
+	for len(s.steps) > 0 {
+		i := strings.Index(s.buf.String()[s.from:], s.steps[0][0])
+		if i < 0 {
+			break
+		}
+		s.from += i + len(s.steps[0][0])
+		keys := s.steps[0][1]
+		go func() { _, _ = io.WriteString(s.pw, keys) }()
+		s.steps = s.steps[1:]
+	}
+	return len(p), nil
+}
+
+func TestDeclinedEditSendsTheUsersNoteToTheModel(t *testing.T) {
+	t.Parallel()
+
+	term := newScriptedTerminal(t,
+		[2]string{"Do you want to create notes.txt?", "3"},
+		[2]string{"Tell kode what to do differently", "put it in README.md instead\r"},
+	)
+	prompter := ui.NewPrompter(ui.PrompterOptions{In: term.pr, Out: term, Styles: ui.NewStyles(true), Terminal: subagentFakeTTY{}})
+	_, _, reg := setupRealWorkspaceTools(t, "default", nil, prompter)
+
+	var toolResult string
+	client := &dynamicTurnClient{handler: func(req llm.ChatRequest) llm.ChatResponse {
+		last := req.Messages[len(req.Messages)-1]
+		if last.Role == llm.RoleTool {
+			toolResult = last.Content
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "moving it"}}
+		}
+		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "w1", Name: "write_file", Arguments: `{"path":"notes.txt","content":"hello\n"}`},
+		}}}
+	}}
+	router := newFakeModelRouter(client, client, 128000)
+	exec := tools.AsAgentExecutor(reg)
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Coordinator", Tools: exec.Specs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router, Executor: exec}).RunTurn(t.Context(), "write notes", agent.TurnHooks{})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if !strings.Contains(toolResult, "not approved") || !strings.Contains(toolResult, "put it in README.md instead") {
+		t.Fatalf("the model's tool result = %q, want the refusal with the user's note", toolResult)
+	}
+	if out.StoppedByUser || out.FinalMessage.Content != "moving it" {
+		t.Fatalf("a refusal with a note lets the turn go on: %+v", out)
+	}
+}
+
+func TestSubagentEventsNameTheirCallAndReportTokensAndAnswer(t *testing.T) {
+	t.Parallel()
+
+	_, auth, reg := setupRealWorkspaceTools(t, "default", nil, nil)
+	client := &dynamicTurnClient{handler: func(req llm.ChatRequest) llm.ChatResponse {
+		first := ""
+		for _, m := range req.Messages {
+			if m.Role == llm.RoleUser {
+				first = m.Content
+				break
+			}
+		}
+		last := req.Messages[len(req.Messages)-1]
+		usage := llm.TokenUsage{InputTokens: 1000 * len(req.Messages), OutputTokens: 200}
+		switch {
+		case strings.Contains(first, "inspect"):
+			if last.Role == llm.RoleUser {
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{ID: "t1", Name: "task", Arguments: `{"description":"Inspect memory usage","prompt":"look"}`},
+				}}}
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "summary"}}
+		case last.Role == llm.RoleUser:
+			return llm.ChatResponse{Usage: usage, HasUsage: true, Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+				{ID: "g1", Name: "glob", Arguments: `{"pattern":"*.go"}`},
+			}}}
+		default:
+			return llm.ChatResponse{Usage: usage, HasUsage: true, Message: llm.Message{Role: llm.RoleAssistant, Content: "memory is fine"}}
+		}
+	}}
+
+	var mu sync.Mutex
+	var events []agent.SubagentEvent
+	var childTools []agent.ToolEvent
+	hooks := agent.TurnHooks{
+		OnSubagent: func(ev agent.SubagentEvent) { mu.Lock(); events = append(events, ev); mu.Unlock() },
+		OnToolStart: func(ev agent.ToolEvent) {
+			mu.Lock()
+			childTools = append(childTools, ev)
+			mu.Unlock()
+		},
+	}
+	router := newFakeModelRouter(client, client, 128000)
+	exec := agent.NewExecutorWithSubagents(tools.AsAgentExecutor(reg), agent.SubagentOptions{
+		Router: router, ParentAuthorizer: auth, ScopeBinder: tools.BindSubagentScope, Hooks: hooks,
+	})
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Coordinator", Tools: exec.Specs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router, Executor: exec}).RunTurn(t.Context(), "inspect", agent.TurnHooks{}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	var kinds []agent.SubagentEventKind
+	for _, ev := range events {
+		kinds = append(kinds, ev.Kind)
+		if ev.Name != "task-1" || ev.Parent.AgentName != "main" || ev.Parent.ToolName != "task" || ev.Parent.Summary != "task: Inspect memory usage" {
+			t.Errorf("event %+v does not name task-1 and the main agent's task call", ev)
+		}
+	}
+	want := []agent.SubagentEventKind{agent.SubagentStarted, agent.SubagentProgress, agent.SubagentProgress, agent.SubagentFinished}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("event kinds = %v, want %v", kinds, want)
+	}
+	if last := events[len(events)-1]; last.Final != "memory is fine" || last.Err != nil || last.Tokens%1000 != 200 || last.Tokens <= events[1].Tokens {
+		t.Errorf("finished event = %+v, want the answer and a growing token count", last)
+	}
+	if len(childTools) != 1 || childTools[0].AgentName != "task-1" || childTools[0].ToolName != "glob" {
+		t.Errorf("the sub-agent's tool events = %+v, want its glob call under task-1", childTools)
+	}
+}
+
+// recordingApprover refuses every request and keeps the shell and edit
+// prompts it was shown.
+type recordingApprover struct {
+	mu    sync.Mutex
+	shell []ui.ShellPrompt
+	edits []ui.EditPrompt
+}
+
+func (*recordingApprover) CanAnswer() bool { return true }
+func (r *recordingApprover) ApproveEdit(_ context.Context, req ui.EditPrompt) (ui.ApprovalResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.edits = append(r.edits, req)
+	return ui.ApprovalResult{}, nil
+}
+func (r *recordingApprover) ApproveShell(_ context.Context, req ui.ShellPrompt) (ui.ApprovalResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.shell = append(r.shell, req)
+	return ui.ApprovalResult{}, nil
+}
+func (*recordingApprover) ApproveExternalRead(context.Context, ui.ExternalReadPrompt) (ui.ReadScope, error) {
+	return ui.ReadDenied, nil
+}
+func (*recordingApprover) ApproveProjectHooks(context.Context, ui.ProjectHooksPrompt) (bool, error) {
+	return false, nil
+}
+
+func TestApprovalRechecksFollowTheLivePolicy(t *testing.T) {
+	t.Parallel()
+
+	rec := &recordingApprover{}
+	_, auth, reg := setupRealWorkspaceTools(t, "default", nil, rec)
+	if _, err := reg.Execute(t.Context(), "bash", json.RawMessage(`{"command":"ls /usr/bin"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Execute(t.Context(), "write_file", json.RawMessage(`{"path":"n.txt","content":"x\n"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if len(rec.shell) != 1 || len(rec.edits) != 1 || rec.shell[0].Recheck == nil || rec.edits[0].Recheck == nil {
+		t.Fatalf("prompts without a recheck: shell %+v edits %+v", rec.shell, rec.edits)
+	}
+	if !rec.shell[0].CanPersistPrefix || !slices.Equal(rec.shell[0].PersistPrefixes, []string{"ls"}) {
+		t.Errorf("don't ask again offer = %v %v, want the policy's preview [ls]", rec.shell[0].CanPersistPrefix, rec.shell[0].PersistPrefixes)
+	}
+	if rec.shell[0].Recheck() || rec.edits[0].Recheck() {
+		t.Fatal("nothing changed yet, so the rechecks must still ask")
+	}
+	// What the answers in a parallel agent's dialog do.
+	if err := auth.PersistShellPrefixes([]string{"ls"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.EnableAcceptEdits(); err != nil {
+		t.Fatal(err)
+	}
+	if !rec.shell[0].Recheck() || !rec.edits[0].Recheck() {
+		t.Error("after the grants the queued prompts must be allowed without asking")
 	}
 }

@@ -19,8 +19,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 const (

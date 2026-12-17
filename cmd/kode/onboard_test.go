@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func waitForLockedBuf(t *testing.T, buf *lockedTestBuf, substr string) {
@@ -462,5 +462,115 @@ func TestFirstRunSetupRunsInsideFullscreen(t *testing.T) {
 		if !strings.Contains(flat, strings.Join(strings.Fields(want), "")) {
 			t.Errorf("conversation after fullscreen misses %q:\n%s", want, transcript)
 		}
+	}
+}
+
+func TestSlashProviderAddsAProviderTheSessionUsesAtOnce(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	t.Setenv("KODE_BASE_URL", "")
+	t.Setenv("KODE_MAIN_MODEL", "")
+
+	var modelA atomic.Value
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		modelA.Store(body.Model)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"from-A\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srvA.Close)
+
+	var mu sync.Mutex
+	var seenB []string
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		if r.URL.Path == "/v1/models" {
+			if auth != "Bearer sk-b" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, `{"data": [{"id": "model-b", "context_length": 64000}]}`)
+			return
+		}
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		seenB = append(seenB, body.Model+" "+auth)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"from-B\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srvB.Close)
+
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestProviderConfig(t, homeDir, srvA.URL)
+
+	inR, inW := io.Pipe()
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		steps := []struct{ wait, send string }{
+			{"? for shortcuts", "/provider\r"},
+			{"+ Add provider…", "\x1b[B\r"},
+			{"Custom base URL…", strings.Repeat("\x1b[B", len(ui.ProviderPresets())) + "\r"},
+			{"base URL", srvB.URL + "/v1\r"},
+			{"provider name", "\r"},
+			{"API key for 127.0.0.1", "sk-bad\r"},
+			{"rejected this key", "sk-b\r"},
+			{"add a model from local now?", "n"},
+			{"added provider local", "hello one\r"},
+			{"from-A", "/model\r"},
+			{"+ Add model…", "\x1b[B\r"},
+			{"Add a model from which provider?", "\x1b[B\r"},
+			{"Add a model from provider local", "\r"},
+			{"Use model-b", "\r"},
+			{"model set to model-b", "hello two\r"},
+			{"from-B", "/quit\r"},
+		}
+		for _, s := range steps {
+			waitForLockedBuf(t, &outBuf, s.wait)
+			_, _ = io.WriteString(inW, s.send)
+		}
+	}()
+
+	err := runApp(context.Background(), cliOptions{
+		CWD:           repoDir,
+		HomeDir:       homeDir,
+		ModelOverride: "flag-model",
+		Terminal:      ui.Terminal(fakeAppTTY{}),
+	}, inR, &outBuf, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("runApp /provider: %v", err)
+	}
+	if got, _ := modelA.Load().(string); got != "flag-model" {
+		t.Errorf("model after /provider = %q, want --model flag-model kept", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenB) != 1 || seenB[0] != "model-b Bearer sk-b" {
+		t.Errorf("new provider saw %q", seenB)
+	}
+	if strings.Contains(outBuf.String(), "sk-b") || strings.Contains(outBuf.String(), "sk-bad") {
+		t.Error("the key was printed")
+	}
+	dotEnv, err := os.ReadFile(filepath.Join(homeDir, ".env"))
+	if err != nil || string(dotEnv) != "KODE_LOCAL_API_KEY=sk-b\n" {
+		t.Errorf(".env = %q, %v", dotEnv, err)
+	}
+	if fi, err := os.Stat(filepath.Join(homeDir, ".env")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf(".env mode = %v, %v", fi, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(homeDir, "config.yaml"))
+	if err != nil || !strings.Contains(string(raw), "local:") || !strings.Contains(string(raw), "provider: local") {
+		t.Errorf("config.yaml =\n%s", raw)
 	}
 }

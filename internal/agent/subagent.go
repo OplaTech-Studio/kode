@@ -11,7 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 const (
@@ -238,8 +238,10 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, ra
 		UseFastModel: true,
 		MaxSteps:     s.opts.ExploreMaxSteps,
 		Session:      sess,
-		Router:       s.opts.Router,
-		Executor:     roExec,
+		// Sub-agents get their context from the parent's request.
+		DisableAutoRecall: true,
+		Router:            s.opts.Router,
+		Executor:          roExec,
 		ScopeContext: func(parentCtx context.Context) context.Context {
 			if s.opts.ScopeBinder == nil {
 				return parentCtx
@@ -258,12 +260,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, ra
 		prompt += "\nFocus paths: " + strings.Join(args.Paths, ", ")
 	}
 
-	subHooks := TurnHooks{
-		OnToolStart:    s.opts.Hooks.OnToolStart,
-		OnToolDone:     s.opts.Hooks.OnToolDone,
-		OnBudgetAction: s.opts.Hooks.OnBudgetAction,
-	}
-	out, err := loop.RunTurn(ctx, prompt, subHooks)
+	out, err := s.runChild(ctx, loop, agentName, prompt)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -361,8 +358,10 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		UseFastModel: false,
 		MaxSteps:     s.opts.TaskMaxSteps,
 		Session:      sess,
-		Router:       s.opts.Router,
-		Executor:     taskExec,
+		// Sub-agents get their context from the parent's request.
+		DisableAutoRecall: true,
+		Router:            s.opts.Router,
+		Executor:          taskExec,
 		ScopeContext: func(parentCtx context.Context) context.Context {
 			if s.opts.ScopeBinder == nil {
 				return parentCtx
@@ -376,13 +375,8 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		},
 	})
 
-	subHooks := TurnHooks{
-		OnToolStart:    s.opts.Hooks.OnToolStart,
-		OnToolDone:     s.opts.Hooks.OnToolDone,
-		OnBudgetAction: s.opts.Hooks.OnBudgetAction,
-	}
 	fullPrompt := fmt.Sprintf("Task (%s):\n%s", desc, prompt)
-	out, err := loop.RunTurn(ctx, fullPrompt, subHooks)
+	out, err := s.runChild(ctx, loop, agentName, fullPrompt)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -404,6 +398,36 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		Content: worktreeNote + reply,
 		Summary: fmt.Sprintf("%s (%d steps)", agentName, out.Steps),
 	}, nil
+}
+
+// runChild runs a sub-agent's turn with the parent's progress hooks and
+// reports its start, token count and end through OnSubagent, naming the
+// tool call that started it.
+func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, name, prompt string) (TurnOutcome, error) {
+	report := s.opts.Hooks.OnSubagent
+	parent, _ := toolEventFrom(ctx)
+	hooks := TurnHooks{
+		OnToolStart:    s.opts.Hooks.OnToolStart,
+		OnToolDone:     s.opts.Hooks.OnToolDone,
+		OnBudgetAction: s.opts.Hooks.OnBudgetAction,
+	}
+	if report == nil {
+		return loop.RunTurn(ctx, prompt, hooks)
+	}
+	report(SubagentEvent{Kind: SubagentStarted, Name: name, Parent: parent})
+	hooks.OnUsage = func(u llm.TokenUsage) {
+		report(SubagentEvent{Kind: SubagentProgress, Name: name, Parent: parent, Tokens: u.InputTokens + u.OutputTokens})
+	}
+	out, err := loop.RunTurn(ctx, prompt, hooks)
+	ev := SubagentEvent{Kind: SubagentFinished, Name: name, Parent: parent, Err: err, StoppedByUser: out.StoppedByUser}
+	if out.HasUsage {
+		ev.Tokens = out.LastUsage.InputTokens + out.LastUsage.OutputTokens
+	}
+	if err == nil && !out.StoppedByUser {
+		ev.Final = strings.TrimSpace(out.FinalMessage.Content)
+	}
+	report(ev)
+	return out, err
 }
 
 func (s *SubagentExecutor) getOrCaptureExploreSnapshot(roExec ToolExecutor) (PrefixSnapshot, error) {

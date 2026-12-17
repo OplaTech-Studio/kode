@@ -30,7 +30,7 @@ linters:
             - "!$test"
           deny:
             # A prefix match, so feature packages added later are covered too.
-            - pkg: github.com/SangTran-127/kode/internal
+            - pkg: github.com/OplaTech-Studio/kode/internal
               desc: "foundation packages (config, logging, httpclient, procgroup, sqlite, pathguard, crash) must not import other kode packages"
         terminal_control:
           files:
@@ -110,4 +110,4 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/SangTran-127/kode
+        - github.com/OplaTech-Studio/kode

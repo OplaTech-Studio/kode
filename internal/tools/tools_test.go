@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/procgroup"
-	"github.com/SangTran-127/kode/internal/sandbox"
-	"github.com/SangTran-127/kode/internal/tools"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 type fakeApprover struct {
@@ -1003,5 +1003,46 @@ func TestProjectHooksTrustPromptInterruptedCancelsTurnWithoutTrusting(t *testing
 	}
 	if _, statErr := os.Stat(env.ws.TrustFilePath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("trust file exists after an interrupted prompt (stat err %v)", statErr)
+	}
+}
+
+func TestShellPromptSaysWhyAutoModeStillAsks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mode, wantPrefix string
+	}{
+		{"auto", "critical in auto mode: "},
+		{"default", ""},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, tc.mode)
+			var reasons []string
+			reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+				Config:        env.cfg,
+				Workspace:     env.ws,
+				WorkspaceRoot: env.wsRoot,
+				Authorizer:    env.authorizer,
+				ReadTracker:   env.tracker,
+				Approver: &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+					reasons = append(reasons, req.Reason)
+					return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
+				}},
+				SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+				Runner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					return procgroup.Result{}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reg.Close() })
+			if _, err := reg.Execute(context.Background(), "bash", mustJSON(t, map[string]any{"command": "cat /etc/master.passwd"})); err != nil {
+				t.Fatal(err)
+			}
+			if len(reasons) != 1 || !strings.HasPrefix(reasons[0], tc.wantPrefix) || (tc.wantPrefix == "") != !strings.Contains(reasons[0], "critical") {
+				t.Fatalf("reasons = %q, want prefix %q", reasons, tc.wantPrefix)
+			}
+		})
 	}
 }

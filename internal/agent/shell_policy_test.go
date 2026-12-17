@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 // fixture is a worktree with a git directory, a symlink to it, a symlink to
@@ -669,27 +669,27 @@ func runAutoReviewCases(t *testing.T, f fixture, cases []reasonCase) {
 
 // outsideCommands touch a path outside the worktree and the project tmp dir.
 var outsideCommands = []reasonCase{
-	{"cat ~/.zsh_history", "reads outside the workspace: ~/.zsh_history"},
-	{"head /Users/x/.codex/auth.json", "reads outside the workspace: /Users/x/.codex/auth.json"},
-	{"cat $HOME/.cargo/credentials.toml", "reads outside the workspace: ~/.cargo/credentials.toml"},
-	{"cat \"${HOME}/.npmrc\"", "reads outside the workspace: ~/.npmrc"},
-	{"cd .. && cat x", "reads outside the workspace: .."},
-	{"cat ../other-repo/.env", "reads outside the workspace: ../other-repo/.env"},
-	{"grep -r token ~", "reads outside the workspace: ~"},
-	{"ls ~/.*", "reads outside the workspace: ~/.*"},
-	{"cat < ~/.ssh/id_ed25519", "reads outside the workspace: ~/.ssh/id_ed25519"},
-	{"wc -l <<< \"$(cat ~/.ssh/id_ed25519)\"", "reads outside the workspace: ~/.ssh/id_ed25519"},
-	{"grep --file=/abs/path x", "reads outside the workspace: /abs/path"},
-	{"cc -I/usr/include x.c", "reads outside the workspace: /usr/include"},
-	{"dd if=/etc/passwd of=out", "reads outside the workspace: /etc/passwd"},
-	{"cat o/deep/secret", "reads outside the workspace: o/deep/secret"},
-	{"cat {~/.zsh_history,README.md}", "reads outside the workspace: ~/.zsh_history"},
-	{"cat ~/.ssh/$KEY", "reads outside the workspace: ~/.ssh"},
-	{"cat \"$PWD/../x\"", "reads outside the workspace: ~+/../x"},
-	{"K=~/.aws/credentials; cat $K", "reads outside the workspace: ~/.aws/credentials"},
-	{"for f in ~/.ssh/*; do cat $f; done", "reads outside the workspace: ~/.ssh/*"},
-	{"cat $(ls ~/.config)", "reads outside the workspace: ~/.config"},
-	{"sh -c 'cat ~/.zsh_history'", "reads outside the workspace: ~/.zsh_history"},
+	{"cat ~/.zsh_history", "reads ~/.zsh_history outside the workspace"},
+	{"head /Users/x/.codex/auth.json", "reads /Users/x/.codex/auth.json outside the workspace"},
+	{"cat $HOME/.cargo/credentials.toml", "reads ~/.cargo/credentials.toml outside the workspace"},
+	{"cat \"${HOME}/.npmrc\"", "reads ~/.npmrc outside the workspace"},
+	{"cd .. && cat x", "changes to .. outside the workspace"},
+	{"cat ../other-repo/.env", "reads ../other-repo/.env outside the workspace"},
+	{"grep -r token ~", "reads ~ outside the workspace"},
+	{"ls ~/.*", "reads ~/.* outside the workspace"},
+	{"cat < ~/.ssh/id_ed25519", "reads ~/.ssh/id_ed25519 outside the workspace"},
+	{"wc -l <<< \"$(cat ~/.ssh/id_ed25519)\"", "reads ~/.ssh/id_ed25519 outside the workspace"},
+	{"grep --file=/abs/path x", "reads /abs/path outside the workspace"},
+	{"cc -I/opt/vendor/include x.c", "reads /opt/vendor/include outside the workspace"},
+	{"dd if=/var/log/auth.log of=out", "reads /var/log/auth.log outside the workspace"},
+	{"cat o/deep/secret", "reads o/deep/secret outside the workspace"},
+	{"cat {~/.zsh_history,README.md}", "reads ~/.zsh_history outside the workspace"},
+	{"cat ~/.ssh/$KEY", "reads ~/.ssh outside the workspace"},
+	{"cat \"$PWD/../x\"", "reads ~+/../x outside the workspace"},
+	{"K=~/.aws/credentials; cat $K", "reads ~/.aws/credentials outside the workspace"},
+	{"for f in ~/.ssh/*; do cat $f; done", "reads ~/.ssh/* outside the workspace"},
+	{"cat $(ls ~/.config)", "reads ~/.config outside the workspace"},
+	{"sh -c 'cat ~/.zsh_history'", "reads ~/.zsh_history outside the workspace"},
 	{"cd && cat .zsh_history", "changes to a directory outside the workspace"},
 	{"cd - && cat x", "changes to a directory outside the workspace"},
 	{"printenv", "dumps the environment"},

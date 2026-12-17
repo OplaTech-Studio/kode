@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // newSpacingRepo makes a repository with a home whose provider is baseURL.
@@ -56,7 +56,7 @@ func TestREPLSeparatesEveryBlockWithOneBlankLine(t *testing.T) {
 	}
 	got := out.String()
 	for _, want := range []string{
-		"⏺ let me look\n\n  ✓ read_file",      // answer, blank, tool group
+		"⏺ let me look\n\n⏺ Read(",            // answer, blank, tool group
 		"note.txt",                            //
 		"\n\n⏺ it says hello\n",               // tool group, blank, answer
 		"\n\n  ✗ usage: /memory",              // the turn's blank line before the next command's error

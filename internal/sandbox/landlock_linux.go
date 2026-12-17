@@ -16,7 +16,7 @@ import (
 
 	"github.com/landlock-lsm/go-landlock/landlock"
 
-	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 // Detect probes Linux Landlock ABI availability on the running kernel.

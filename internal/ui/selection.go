@@ -3,13 +3,14 @@ package ui
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 const (
@@ -285,6 +286,24 @@ func (s *Screen) copy(text string) {
 		return
 	}
 	s.showToast("copy failed")
+}
+
+// CopyText puts text on the clipboard like a copied selection: the OSC 52
+// sequence for the terminal, then the system clipboard when kode can write
+// it. It fails only when neither worked.
+func (s *Screen) CopyText(text string) error {
+	s.mu.Lock()
+	_, err := s.out.Write(osc52(text))
+	native := s.copyText
+	s.mu.Unlock()
+	if native != nil {
+		if nerr := native(text); nerr == nil {
+			return nil
+		} else if err != nil {
+			return errors.Join(err, nerr)
+		}
+	}
+	return err
 }
 
 // osc52 is the sequence that asks the terminal to put text on the clipboard.

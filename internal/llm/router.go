@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 // UsageSummary aggregates session-wide token consumption, cache efficiency, and cost.

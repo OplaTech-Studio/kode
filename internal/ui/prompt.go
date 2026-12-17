@@ -2,15 +2,17 @@ package ui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 const (
@@ -19,16 +21,14 @@ const (
 	maxRenderedDiffLines = 160
 )
 
-// Choice identifies the single-key decision selected by the user at an approval prompt.
+// Choice identifies the answer the user picked in an approval dialog.
 type Choice uint8
 
 const (
 	ChoiceNo Choice = iota
 	ChoiceYes
-	ChoiceAutoEdit
-	ChoicePersist
-
-	choiceView Choice = 0xff // [v]iew: show everything, then ask again
+	ChoiceAutoEdit // yes, and allow every edit this session
+	ChoicePersist  // yes, and don't ask again for this command's scope
 )
 
 // ApprovalResult captures the user's approval decision and optional directional feedback.
@@ -42,23 +42,36 @@ type ApprovalResult struct {
 type EditPrompt struct {
 	AgentName  string
 	IsSubagent bool
-	// NoAutoEdit hides "[a]ccept edits this session": the write must be approved every time, as a
-	// MEMORY.md pin is (it becomes the system prompt of every later session).
+	// NoAutoEdit hides "Yes, allow all edits this session": the write must be approved every
+	// time, as a MEMORY.md pin is (it becomes the system prompt of every later session).
 	NoAutoEdit bool
 	Operation  string
 	Path       string
 	OldContent string
 	NewContent string
+	// Recheck, when set, asks the permission policy again once the dialog's
+	// turn comes (it may wait behind other agents' dialogs): true means an
+	// answer given meanwhile ("allow all edits") now allows the edit, so it is
+	// approved without asking.
+	Recheck func() bool
 }
 
 // ShellPrompt describes a pending shell command requiring user review.
 type ShellPrompt struct {
-	AgentName        string
-	IsSubagent       bool
-	Command          string
+	AgentName  string
+	IsSubagent bool
+	Command    string
+	// Reason is the policy's reason for asking, shown as "Asking because: …".
 	Reason           string
 	PersistPrefixes  []string
 	CanPersistPrefix bool
+	// GrantScope is what "Yes, and don't ask again for …" covers, worded by the
+	// permission policy; empty derives it from PersistPrefixes.
+	GrantScope string
+	// Recheck, when set, asks the permission policy again once the dialog's
+	// turn comes: true means an answer given meanwhile ("don't ask again" in a
+	// parallel agent's dialog) now allows the command, so it runs without asking.
+	Recheck func() bool
 }
 
 // ExternalReadPrompt describes a request to read a directory outside the active worktree.
@@ -119,19 +132,27 @@ type PrompterOptions struct {
 	Terminal       Terminal
 	NonInteractive bool
 	// Activity, when set, shares its output lock with the prompts: its spinner
-	// stops and its status lines wait while a prompt is open.
+	// stops and its status lines wait while a prompt is open. The Editor's
+	// ctrl+o shows its sub-agent details.
 	Activity *Activity
+	// OnShellGrant and OnEditGrant, when set, put in place the grant an answer
+	// gave ("don't ask again", "allow all edits") before the next queued
+	// dialog is rechecked. The tool applies it too; twice changes nothing.
+	OnShellGrant func(ctx context.Context, req ShellPrompt)
+	OnEditGrant  func(ctx context.Context, req EditPrompt)
 }
 
-// Prompter serializes permission prompts across concurrent agents onto a single
-// inline terminal stream, rendering TermSafe diffs/commands and reading 1-key
-// responses from the shared Editor input reader.
+// Prompter serializes permission dialogs across concurrent agents onto a single
+// terminal, one at a time, rendering TermSafe diffs and commands and reading
+// the answers from the shared Editor input reader.
 type Prompter struct {
 	editor         *Editor
 	out            io.Writer
 	styles         Styles
 	nonInteractive bool
 	activity       *Activity
+	onShellGrant   func(ctx context.Context, req ShellPrompt)
+	onEditGrant    func(ctx context.Context, req EditPrompt)
 	queueMu        sync.Mutex
 }
 
@@ -151,12 +172,17 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 	if out == nil {
 		out = ed.out
 	}
+	if opts.Activity != nil {
+		ed.activity = opts.Activity
+	}
 	return &Prompter{
 		editor:         ed,
 		out:            out,
 		styles:         styles,
 		nonInteractive: opts.NonInteractive,
 		activity:       opts.Activity,
+		onShellGrant:   opts.OnShellGrant,
+		onEditGrant:    opts.OnEditGrant,
 	}
 }
 
@@ -165,414 +191,305 @@ func (p *Prompter) CanAnswer() bool {
 	return p != nil && !p.nonInteractive && p.editor != nil && p.editor.tty.IsTerminal()
 }
 
-// ApproveEdit renders a unified diff and asks [y]es / [a]ccept edits this session / [n]o
-// (hiding [a] for sub-agents). A diff cut at maxRenderedDiffLines adds [v]iew,
-// which pages through the whole diff. Choosing [n] or Esc prompts for optional
-// 1-line feedback; Ctrl+C rejects and returns ErrInputInterrupted.
+// begin takes the dialog queue, so dialogs from parallel agents show one at
+// a time and never interleave with status lines. The returned func gives it back.
+func (p *Prompter) begin() (release func()) {
+	p.queueMu.Lock()
+	hold := p.activity.hold()
+	return func() {
+		hold()
+		p.queueMu.Unlock()
+	}
+}
+
+// decide shows d and turns the answer into an ApprovalResult; the refusal
+// carries what the user typed for the model, if anything.
+func (p *Prompter) decide(ctx context.Context, d *approvalDialog) (ApprovalResult, error) {
+	choice, feedback, err := p.editor.runDialog(ctx, d)
+	if err != nil {
+		return ApprovalResult{Approved: false, Choice: ChoiceNo}, err
+	}
+	if choice == ChoiceNo {
+		return ApprovalResult{Approved: false, Choice: ChoiceNo, Feedback: feedback}, nil
+	}
+	return ApprovalResult{Approved: true, Choice: choice}, nil
+}
+
+// refuseOption is the last answer of a dialog that asks on the model's
+// behalf: a refusal that can say what to do instead.
+var refuseOption = dialogOption{label: "No, and tell kode what to do differently", choice: ChoiceNo, feedback: true}
+
+func yesNoOptions() []dialogOption {
+	return []dialogOption{{label: "Yes", choice: ChoiceYes}, {label: "No", choice: ChoiceNo}}
+}
+
+// dialogTitle names what is asked, after the sub-agent asking for it.
+func dialogTitle(agentName, what string) string {
+	if name := strings.TrimSpace(agentName); name != "" && name != "main" {
+		return name + " · " + what
+	}
+	return what
+}
+
+// indented shifts body rows two columns right, as Claude Code sets off the
+// command or diff in a dialog.
+func indented(rows func(width int) []string) func(width int) []string {
+	return func(width int) []string {
+		out := rows(max(1, width-2))
+		for i, r := range out {
+			out[i] = "  " + r
+		}
+		return out
+	}
+}
+
+// askingBecause is the dim line that gives the policy's reason for asking.
+func askingBecause(reason string) []string {
+	if reason = strings.TrimSpace(reason); reason == "" {
+		return nil
+	}
+	return []string{"Asking because: " + reason}
+}
+
+// ApproveEdit shows the diff of an edit_file or write_file (or a MEMORY.md
+// pin) and asks Yes / Yes, allow all edits this session / No, and tell kode
+// what to do differently; the grant is session-wide, so a sub-agent's answer
+// covers every agent. The second answer is left out for a pin. When
+// req.Recheck says the policy allows the edit by the time the dialog's turn
+// comes, it is approved without asking. Ctrl+C rejects and returns
+// ErrInputInterrupted.
 func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalResult, error) {
 	if !p.CanAnswer() {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-
-	op := strings.TrimSpace(req.Operation)
-	if op == "" {
-		op = "edit_file"
+	defer p.begin()()
+	if req.Recheck != nil && req.Recheck() {
+		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
 	}
-	header := p.styles.Bold(fmt.Sprintf("  %s%s %s", formatAgentTag(req.AgentName), op, req.Path)) + "\n"
-	lines, hidden := diffLines(req.Path, req.OldContent, req.NewContent, maxRenderedDiffLines)
-	p.show(header + indentLines(renderDiff(lines, hidden, p.styles), "  ") + "\n")
 
-	allowed := map[byte]Choice{
-		'y': ChoiceYes,
-		'n': ChoiceNo,
-	}
-	options := []string{"[y]es"}
-	if !req.IsSubagent && !req.NoAutoEdit {
-		allowed['a'] = ChoiceAutoEdit
-		options = append(options, "[a]ccept edits this session")
-	}
-	if hidden > 0 {
-		allowed['v'] = choiceView
-		options = append(options, "[v]iew full diff")
-	}
-	options = append(options, "[n]o")
-
-	// The header above names the file; the question does not repeat it.
-	question := p.question(editQuestion(op) + " " + strings.Join(options, " / ") + ":")
-	return p.decide(ctx, question, allowed, func() error {
-		all, _ := diffLines(req.Path, req.OldContent, req.NewContent, -1)
-		if err := p.page(ctx, p.diffRows(all)); err != nil {
-			return err
-		}
-		p.show(header)
-		return nil
-	})
-}
-
-// editQuestion asks for an edit_file or write_file operation, or a MEMORY.md pin.
-func editQuestion(op string) string {
-	switch op {
+	base := path.Base(req.Path)
+	what, question := "Edit file", "Do you want to make this edit to "+base+"?"
+	switch strings.TrimSpace(req.Operation) {
 	case "write_file":
-		return "write this file?"
+		what, question = "Write file", "Do you want to overwrite "+base+"?"
+		if req.OldContent == "" {
+			what, question = "Create file", "Do you want to create "+base+"?"
+		}
 	case "pin to":
-		return "pin this line?"
+		what, question = "Pin to memory", "Do you want to pin this line?"
 	}
-	return "apply this edit?"
-}
-
-// show prints what an approval asks about. In fullscreen the view jumps to
-// the bottom first and the block counts as a new message, so the command or
-// diff is on screen with its question.
-func (p *Prompter) show(block string) {
-	p.editor.screen.jumpToBottom()
-	markBlock(p.out, false)
-	_, _ = io.WriteString(p.out, block)
-}
-
-// question lays out an approval question in bold, wrapped at word boundaries
-// within the terminal width with every row indented two columns; the key the
-// user presses is echoed after it.
-func (p *Prompter) question(text string) string {
-	rows := wrapWords(text, p.cols()-1-2)
-	for i, r := range rows {
-		rows[i] = "  " + p.styles.Bold(r)
+	options := []dialogOption{{label: "Yes", choice: ChoiceYes}}
+	if !req.NoAutoEdit {
+		options = append(options, dialogOption{label: "Yes, allow all edits this session", choice: ChoiceAutoEdit})
 	}
-	return strings.Join(rows, "\r\n") + " "
+	res, err := p.decide(ctx, &approvalDialog{
+		title: dialogTitle(req.AgentName, what+" · "+req.Path),
+		body: indented(func(w int) []string {
+			return diffRows(req.Path, req.OldContent, req.NewContent, w, p.styles)
+		}),
+		question: question,
+		options:  append(options, refuseOption),
+	})
+	if res.Choice == ChoiceAutoEdit && p.onEditGrant != nil {
+		p.onEditGrant(ctx, req)
+	}
+	return res, err
 }
 
-// ApproveShell shows the command in a frame and asks [y]es / [p]ersist / [n]o
-// (hiding [p] when the command uses substitution/redirection or originates
-// from a sub-agent). Every line is prefixed and newlines are marked; blank runs
-// and long commands collapse around their first and last lines, which always
-// stay next to the question, and [v]iew pages through the whole command.
+// ApproveShell shows the whole command, wrapped and lightly highlighted, with
+// the policy's reason, and asks Yes / Yes, and don't ask again for <scope> /
+// No, and tell kode what to do differently. The second answer is offered only
+// when the policy can remember the command; OnShellGrant applies it before
+// the queue moves on.
+// A command longer than ten rows shows "+N lines (v to view)", and v prints
+// all of it. When req.Recheck says the policy allows the command by the time
+// the dialog's turn comes, it is approved without asking.
 func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalResult, error) {
 	if !p.CanAnswer() {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
+	defer p.begin()()
+	if req.Recheck != nil && req.Recheck() {
+		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
+	}
 
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-
-	lines := strings.Split(req.Command, "\n")
-	cols := p.cols()
-	frame, hidden := commandFrame(lines, cols, p.styles)
-	var block strings.Builder
-	head := "  " + formatAgentTag(req.AgentName) + "bash"
-	if len(lines) > 1 {
-		head += " · " + countLines(len(lines))
+	options := []dialogOption{{label: "Yes", choice: ChoiceYes}}
+	if scope := p.shellGrantScope(req); scope != "" {
+		options = append(options, dialogOption{label: "Yes, and don't ask again for " + scope, choice: ChoicePersist})
 	}
-	block.WriteString(p.styles.Bold(head))
-	block.WriteByte('\n')
-	if reason := strings.TrimSpace(req.Reason); reason != "" {
-		block.WriteString("  " + p.styles.Dim("reason: "+reason))
-		block.WriteByte('\n')
-	}
-	block.WriteString(frame)
-	show := func() { p.show(block.String()) }
-	show()
-
-	allowed := map[byte]Choice{
-		'y': ChoiceYes,
-		'n': ChoiceNo,
-	}
-	options := []string{"[y]es"}
-	if req.CanPersistPrefix && !req.IsSubagent && len(req.PersistPrefixes) > 0 {
-		allowed['p'] = ChoicePersist
-		options = append(options, fmt.Sprintf("[p]ersist (%s)", strings.Join(req.PersistPrefixes, ", ")))
-	}
-	if hidden {
-		allowed['v'] = choiceView
-		options = append(options, "[v]iew")
-	}
-	options = append(options, "[n]o")
-
-	what := "run command?"
-	if len(lines) > 1 {
-		what = fmt.Sprintf("run this %d-line command?", len(lines))
-	}
-	question := p.question(what + " " + strings.Join(options, " / ") + ":")
-	return p.decide(ctx, question, allowed, func() error {
-		if err := p.page(ctx, fullCommandRows(lines, cols, p.styles)); err != nil {
-			return err
-		}
-		show()
-		return nil
+	res, err := p.decide(ctx, &approvalDialog{
+		title: dialogTitle(req.AgentName, "Bash command"),
+		body: indented(func(w int) []string {
+			return commandRows(req.Command, w, p.styles)
+		}),
+		maxBody:  maxCommandRows,
+		notes:    askingBecause(req.Reason),
+		question: "Do you want to proceed?",
+		options:  append(options, refuseOption),
 	})
+	if res.Choice == ChoicePersist && p.onShellGrant != nil {
+		p.onShellGrant(ctx, req)
+	}
+	return res, err
 }
 
-// decide asks question until the answer is not [v]iew, running view for each
-// [v]. A rejection asks for optional feedback.
-func (p *Prompter) decide(ctx context.Context, question string, allowed map[byte]Choice, view func() error) (ApprovalResult, error) {
-	for {
-		choice, err := p.editor.readSingleKeyChoice(ctx, question, allowed, true)
-		if err == nil && choice == choiceView {
-			err = view()
-			if err == nil {
-				continue
-			}
-		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
-			}
-			return ApprovalResult{Approved: false, Choice: ChoiceNo}, err
-		}
-		if choice != ChoiceNo {
-			return ApprovalResult{Approved: true, Choice: choice}, nil
-		}
-		feedback, fbErr := p.readOptionalFeedbackLocked(ctx)
-		if fbErr != nil {
-			return ApprovalResult{Approved: false, Choice: ChoiceNo}, fbErr
-		}
-		return ApprovalResult{Approved: false, Choice: ChoiceNo, Feedback: feedback}, nil
+// maxCommandRows is how many rows of a command an approval shows before
+// "+N lines (v to view)".
+const maxCommandRows = 10
+
+// shellGrantScope words what "don't ask again" covers for req, empty when
+// the answer cannot be offered.
+func (p *Prompter) shellGrantScope(req ShellPrompt) string {
+	if !req.CanPersistPrefix || len(req.PersistPrefixes) == 0 {
+		return ""
 	}
+	if scope := strings.TrimSpace(req.GrantScope); scope != "" {
+		return scope
+	}
+	quoted := make([]string, len(req.PersistPrefixes))
+	for i, pfx := range req.PersistPrefixes {
+		quoted[i] = "`" + pfx + "`"
+	}
+	return "commands starting with " + strings.Join(quoted, ", ") + " in this project"
 }
 
 // ApproveExternalRead asks whether a file outside the workspace may be read:
-// [f]ile reads just this file once, [d]irectory grants the directory read-only
-// for the session, [n]o refuses. The narrower [f] is listed first.
+// once, or with its directory readable for the session, or not at all.
 func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadPrompt) (ReadScope, error) {
 	if !p.CanAnswer() {
 		return ReadDenied, nil
 	}
+	defer p.begin()()
 
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-
-	var block strings.Builder
-	block.WriteString(p.styles.Bold(fmt.Sprintf("  %sread external path: %s", formatAgentTag(req.AgentName), req.TargetPath)))
-	block.WriteByte('\n')
-	block.WriteString("  " + p.styles.Dim("[d] grants read-only access to "+req.Directory+" for this session"))
-	block.WriteByte('\n')
-	p.show(block.String())
-
-	question := p.question("allow external read? [f]ile only / [d]irectory / [n]o:")
-	choice, err := p.editor.readSingleKeyChoice(ctx, question, map[byte]Choice{
-		'f': ChoiceYes,
-		'd': ChoicePersist,
-		'n': ChoiceNo,
-	}, true)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return ReadDenied, nil
-		}
+	choice, _, err := p.editor.runDialog(ctx, &approvalDialog{
+		title:    dialogTitle(req.AgentName, "Read outside the workspace"),
+		body:     indented(func(w int) []string { return textRows(w, req.TargetPath) }),
+		question: "Do you want to allow this read?",
+		options: []dialogOption{
+			{label: "Yes, this file once", choice: ChoiceYes},
+			{label: "Yes, and allow reading " + req.Directory + " for this session", choice: ChoicePersist},
+			{label: "No", choice: ChoiceNo},
+		},
+	})
+	switch {
+	case err != nil:
 		return ReadDenied, err
-	}
-	switch choice {
-	case ChoiceYes:
+	case choice == ChoiceYes:
 		return ReadFileOnly, nil
-	case ChoicePersist:
+	case choice == ChoicePersist:
 		return ReadDirectory, nil
 	}
 	return ReadDenied, nil
 }
 
-// ApproveProjectHooks displays all post-edit hooks from project .kode.yaml and asks for trust.
-func (p *Prompter) ApproveProjectHooks(ctx context.Context, req ProjectHooksPrompt) (bool, error) {
+// trust shows a yes/no dialog and reports a yes. No one to answer, Esc, Ctrl+D
+// or the end of the input mean no; Ctrl+C returns ErrInputInterrupted.
+func (p *Prompter) trust(ctx context.Context, d *approvalDialog) (bool, error) {
 	if !p.CanAnswer() {
 		return false, nil
 	}
-
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-
-	var block strings.Builder
-	block.WriteString(p.styles.Bold("  project .kode.yaml defines post-edit hooks in " + req.WorktreeRoot))
-	block.WriteByte('\n')
-	for _, h := range req.Hooks {
-		block.WriteString("    " + p.styles.Plain(h))
-		block.WriteByte('\n')
+	defer p.begin()()
+	if d.options == nil {
+		d.options = yesNoOptions()
 	}
-	p.show(block.String())
+	choice, _, err := p.editor.runDialog(ctx, d)
+	return err == nil && choice == ChoiceYes, err
+}
 
-	question := p.question("trust and run these project hooks (sandboxed)? [y]es / [n]o:")
-	choice, err := p.editor.readSingleKeyChoice(ctx, question, map[byte]Choice{
-		'y': ChoiceYes,
-		'n': ChoiceNo,
-	}, true)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-		return false, err
-	}
-	return choice == ChoiceYes, nil
+// ApproveProjectHooks shows every post-edit hook from the project's .kode.yaml and asks for trust.
+func (p *Prompter) ApproveProjectHooks(ctx context.Context, req ProjectHooksPrompt) (bool, error) {
+	return p.trust(ctx, &approvalDialog{
+		title:    "Project hooks · " + req.WorktreeRoot,
+		body:     indented(func(w int) []string { return textRows(w, req.Hooks...) }),
+		notes:    []string{"The project's .kode.yaml runs these post-edit hooks after each edit, inside the OS sandbox."},
+		question: "Trust and run these project hooks?",
+	})
 }
 
 // ApproveLanguageServers asks whether this project may start language servers
 // that can run code from the repository. It answers false when no one can answer.
 func (p *Prompter) ApproveLanguageServers(ctx context.Context, req LanguageServerPrompt) (bool, error) {
-	if !p.CanAnswer() {
-		return false, nil
-	}
-
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-
-	var block strings.Builder
-	block.WriteString(p.styles.Bold("  start language server " + TermSafe(req.Server) + " in " + TermSafe(req.WorktreeRoot)))
-	block.WriteByte('\n')
-	block.WriteString("    binary: " + p.styles.Plain(TermSafe(req.Binary)))
-	block.WriteByte('\n')
-	block.WriteString("    " + p.styles.Dim("it may run code from this repository outside the sandbox: build scripts, plugins, or build settings such as .cargo/config.toml and rust-toolchain.toml"))
-	block.WriteByte('\n')
-	p.show(block.String())
-
-	question := p.question("trust this project to run language servers? [y]es / [n]o:")
-	choice, err := p.editor.readSingleKeyChoice(ctx, question, map[byte]Choice{
-		'y': ChoiceYes,
-		'n': ChoiceNo,
-	}, true)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-		return false, err
-	}
-	return choice == ChoiceYes, nil
+	return p.trust(ctx, &approvalDialog{
+		title: "Start language server " + req.Server + " · " + req.WorktreeRoot,
+		body:  indented(func(w int) []string { return textRows(w, "binary: "+req.Binary) }),
+		notes: []string{"It may run code from this repository outside the sandbox: build scripts, plugins, " +
+			"or build settings such as .cargo/config.toml and rust-toolchain.toml."},
+		question: "Trust this project to run language servers?",
+	})
 }
 
 // ApproveRemoteRepo asks whether to associate WorktreeRoot with RemoteRepoKey on
 // kode server (persisted in remote.yaml once confirmed).
 func (p *Prompter) ApproveRemoteRepo(ctx context.Context, req RemoteRepoPrompt) (bool, error) {
-	if !p.CanAnswer() {
-		return false, nil
-	}
-
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-
 	serverLabel := req.RemoteURL
 	if u, err := url.Parse(serverLabel); err == nil && u.Host != "" {
 		serverLabel = u.Redacted()
 	}
-	var block strings.Builder
-	block.WriteString(p.styles.Bold("  remote memory sync for " + TermSafe(req.WorktreeRoot)))
-	block.WriteByte('\n')
-	block.WriteString("    server:          " + p.styles.Plain(TermSafe(serverLabel)))
-	block.WriteByte('\n')
-	block.WriteString("    remote_repo_key: " + p.styles.Plain(TermSafe(req.RemoteRepoKey)))
-	block.WriteByte('\n')
-	if strings.TrimSpace(req.PreviousKey) != "" {
-		block.WriteString("    " + p.styles.Warn("repository key changed from "+TermSafe(req.PreviousKey)))
-		block.WriteByte('\n')
-		if n := req.PendingForPreviousKey; n > 0 {
-			block.WriteString("    " + p.styles.Dim(fmt.Sprintf("%d queued memory %s belong to %s and will not be sent to the new key",
-				n, plural(n, "write", "writes"), TermSafe(req.PreviousKey))))
-			block.WriteByte('\n')
+	body := func(w int) []string {
+		rows := textRows(w, "server:          "+serverLabel, "remote_repo_key: "+req.RemoteRepoKey)
+		if prev := strings.TrimSpace(req.PreviousKey); prev != "" {
+			for _, r := range wrapWords(oneLine("repository key changed from "+prev), w) {
+				rows = append(rows, p.styles.Warn(r))
+			}
 		}
+		return rows
 	}
-	p.show(block.String())
-
-	question := p.question("trust and sync memory with this remote_repo_key? [y]es / [n]o:")
-	choice, err := p.editor.readSingleKeyChoice(ctx, question, map[byte]Choice{
-		'y': ChoiceYes,
-		'n': ChoiceNo,
-	}, true)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-		return false, err
+	var notes []string
+	if prev := strings.TrimSpace(req.PreviousKey); prev != "" {
+		// Auto mode trusts a first key without asking; a changed key is the
+		// case it still asks about.
+		notes = askingBecause("critical: this checkout synced memory with " + prev +
+			" before; trusting a new key could mix two projects' memory")
 	}
-	return choice == ChoiceYes, nil
+	if n := req.PendingForPreviousKey; n > 0 && strings.TrimSpace(req.PreviousKey) != "" {
+		notes = append(notes, fmt.Sprintf("%d queued memory %s belong to %s and will not be sent to the new key",
+			n, plural(n, "write", "writes"), req.PreviousKey))
+	}
+	return p.trust(ctx, &approvalDialog{
+		title:    "Remote memory sync · " + req.WorktreeRoot,
+		body:     indented(body),
+		notes:    notes,
+		question: "Trust and sync memory with this remote_repo_key?",
+	})
 }
 
 // ApproveCodeUpload asks whether the source code of WorktreeRoot may be uploaded
 // to the server for remote semantic_search. It answers false when no one can answer.
 func (p *Prompter) ApproveCodeUpload(ctx context.Context, req CodeUploadPrompt) (bool, error) {
-	if !p.CanAnswer() {
-		return false, nil
-	}
-
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-
 	host := req.RemoteURL
 	if u, err := url.Parse(host); err == nil && u.Host != "" {
 		host = u.Host
 	}
-	var block strings.Builder
-	block.WriteString(p.styles.Bold("  upload source code to " + TermSafe(host) + " for " + TermSafe(req.RemoteRepoKey)))
-	block.WriteByte('\n')
-	block.WriteString("    worktree: " + p.styles.Plain(TermSafe(req.WorktreeRoot)))
-	block.WriteByte('\n')
-	block.WriteString("    " + p.styles.Dim("code chunks of indexed files are sent so semantic_search can run on the server"))
-	block.WriteByte('\n')
-	block.WriteString("    " + p.styles.Dim("never sent: secret files (.env*, keys, credentials, keystores, tfstate, kubeconfig, ...) and git-ignored files; credentials inside code are redacted"))
-	block.WriteByte('\n')
-	p.show(block.String())
-
-	question := p.question("upload this repository's source code? [y]es / [n]o:")
-	choice, err := p.editor.readSingleKeyChoice(ctx, question, map[byte]Choice{
-		'y': ChoiceYes,
-		'n': ChoiceNo,
-	}, true)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-		return false, err
-	}
-	return choice == ChoiceYes, nil
+	return p.trust(ctx, &approvalDialog{
+		title: "Upload source code to " + host + " · " + req.RemoteRepoKey,
+		body:  indented(func(w int) []string { return textRows(w, "worktree: "+req.WorktreeRoot) }),
+		notes: []string{
+			"Code chunks of indexed files are sent so semantic_search can run on the server.",
+			"Never sent: secret files (.env*, keys, credentials, keystores, tfstate, kubeconfig, ...) and git-ignored files; credentials inside code are redacted.",
+		},
+		question: "Upload this repository's source code?",
+	})
 }
 
 // ApproveDropRemotePending asks whether to drop the memory writes still queued for
 // req.PreviousKey after the repository key changed. Keeping them leaves them bound to the old
 // key: they are never sent to the new key's project. Without a terminal to ask, they are kept.
 func (p *Prompter) ApproveDropRemotePending(ctx context.Context, req RemoteRepoPrompt) (bool, error) {
-	if !p.CanAnswer() || req.PendingForPreviousKey <= 0 {
+	if req.PendingForPreviousKey <= 0 {
 		return false, nil
 	}
-
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-
 	n := req.PendingForPreviousKey
-	question := p.question(fmt.Sprintf("[d]rop / [k]eep the %d queued %s for %s?",
-		n, plural(n, "write", "writes"), TermSafe(req.PreviousKey)))
-	choice, err := p.editor.readSingleKeyChoice(ctx, question, map[byte]Choice{
-		'd': ChoiceYes,
-		'k': ChoiceNo,
-	}, true)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-		return false, err
-	}
-	return choice == ChoiceYes, nil
+	return p.trust(ctx, &approvalDialog{
+		title:    "Queued memory writes",
+		question: fmt.Sprintf("Drop the %d queued %s for %s?", n, plural(n, "write", "writes"), req.PreviousKey),
+		options:  []dialogOption{{label: "Drop them", choice: ChoiceYes}, {label: "Keep them", choice: ChoiceNo}},
+	})
 }
 
-// Confirm asks question with [y]es / [n]o. Esc, Ctrl+D or no one to answer
+// Confirm asks question with Yes / No. Esc, Ctrl+D or no one to answer
 // mean no; Ctrl+C returns ErrInputInterrupted. The caller escapes question.
 func (p *Prompter) Confirm(ctx context.Context, question string) (bool, error) {
-	if !p.CanAnswer() {
-		return false, nil
-	}
-	p.queueMu.Lock()
-	defer p.queueMu.Unlock()
-	defer p.activity.hold()()
-
-	choice, err := p.editor.readSingleKeyChoice(ctx, p.question(question+" [y]es / [n]o:"), map[byte]Choice{
-		'y': ChoiceYes,
-		'n': ChoiceNo,
-	}, true)
-	if errors.Is(err, io.EOF) {
-		return false, nil
-	}
-	return err == nil && choice == ChoiceYes, err
+	return p.trust(ctx, &approvalDialog{question: question})
 }
 
 // AskLine reads one line for label, offering def for an empty answer. ok is
@@ -588,190 +505,25 @@ func (p *Prompter) AskLine(ctx context.Context, label, def string) (val string, 
 	return p.readWithDefault(ctx, label, def)
 }
 
-func (p *Prompter) readOptionalFeedbackLocked(ctx context.Context) (string, error) {
-	prompt := "  " + p.styles.Dim("feedback (optional, enter to skip): ")
-	line, err := p.editor.readTransientLine(ctx, prompt)
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return "", nil
-		}
-		return "", err
+// AskSecret reads an API key for label with the typed characters masked. ok
+// is false when the user cancelled with Esc or Ctrl+D or no one can answer;
+// Ctrl+C returns ErrInputInterrupted. The caller escapes label.
+func (p *Prompter) AskSecret(ctx context.Context, label string) (key config.Secret, ok bool, err error) {
+	if !p.CanAnswer() {
+		return config.Secret{}, false, nil
 	}
-	return strings.TrimSpace(line), nil
-}
-
-func (p *Prompter) cols() int {
-	cols, _, _ := p.editor.tty.Size()
-	if cols < 20 {
-		return defaultTermWidth
+	p.queueMu.Lock()
+	defer p.queueMu.Unlock()
+	defer p.activity.hold()()
+	val, cancelled, err := p.editor.ReadSecretLine(ctx, "  "+p.styles.Bold(label)+": ")
+	if err != nil || cancelled {
+		return config.Secret{}, false, err
 	}
-	return cols
-}
-
-// page prints rows a screen at a time; space or Enter shows the next screen,
-// q or Esc stops. Rows must already fit the terminal width.
-func (p *Prompter) page(ctx context.Context, rows []string) error {
-	_, height, _ := p.editor.tty.Size()
-	per := max(5, height-2)
-	for start := 0; start < len(rows); start += per {
-		end := min(len(rows), start+per)
-		_, _ = io.WriteString(p.out, strings.Join(rows[start:end], "\n")+"\n")
-		if end == len(rows) {
-			return nil
-		}
-		prompt := "  " + p.styles.Dim(fmt.Sprintf("-- rows %d-%d of %d · [space] more / [q] back --", start+1, end, len(rows))) + " "
-		choice, err := p.editor.readSingleKeyChoice(ctx, prompt, map[byte]Choice{
-			' ': ChoiceYes, '\r': ChoiceYes, '\n': ChoiceYes, 'q': ChoiceNo, 0x1b: ChoiceNo,
-		}, false)
-		if err != nil {
-			return err
-		}
-		if choice == ChoiceNo {
-			return nil
-		}
-	}
-	return nil
-}
-
-// diffRows wraps every diff line to the terminal width for the pager.
-func (p *Prompter) diffRows(lines []diffOp) []string {
-	width := p.cols() - 3
-	var rows []string
-	for _, l := range lines {
-		for _, seg := range wrapCells(TermSafe(l.text), width) {
-			rows = append(rows, "  "+styleDiffLine(diffOp{kind: l.kind, text: seg}, p.styles))
-		}
-	}
-	return rows
-}
-
-const (
-	frameMaxItems   = 20 // longer commands collapse to their first and last frameEdgeItems
-	frameEdgeItems  = 8
-	frameBlankRun   = 3 // this many blank lines in a row collapse to one marker
-	framePrefixCols = 4 // "  │ "
-)
-
-// frameItem is one row of a command frame: a line, or a marker standing for hidden lines.
-type frameItem struct {
-	text   string
-	hidden int
-	blank  bool
-}
-
-// commandFrame renders lines as framed rows that fit cols and reports whether
-// anything was collapsed or cut, which is when [v]iew is worth offering.
-func commandFrame(lines []string, cols int, styles Styles) (string, bool) {
-	var items []frameItem
-	for i := 0; i < len(lines); {
-		j := i
-		for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
-			j++
-		}
-		if j-i >= frameBlankRun {
-			items = append(items, frameItem{hidden: j - i, blank: true})
-			i = j
-			continue
-		}
-		items = append(items, frameItem{text: lines[i]})
-		i++
-	}
-	hidden := len(items) < len(lines)
-	if len(items) > frameMaxItems {
-		n := 0
-		for _, it := range items[frameEdgeItems : len(items)-frameEdgeItems] {
-			n += max(1, it.hidden)
-		}
-		items = slices.Concat(items[:frameEdgeItems], []frameItem{{hidden: n}}, items[len(items)-frameEdgeItems:])
-		hidden = true
-	}
-
-	width := cols - framePrefixCols - 2 // room for the newline mark and a spare column
-	bar := styles.Dim("│ ")
-	var b strings.Builder
-	for i, it := range items {
-		b.WriteString("  " + bar)
-		switch {
-		case it.blank:
-			b.WriteString(styles.Dim(fmt.Sprintf("… %d blank lines …", it.hidden)))
-		case it.hidden > 0:
-			b.WriteString(styles.Dim(fmt.Sprintf("… %d lines hidden …", it.hidden)))
-		default:
-			head, tail, cut := elideMiddle(TermSafe(expandTabs(it.text)), width)
-			b.WriteString(styles.Plain(head))
-			if cut > 0 {
-				b.WriteString(styles.Dim(fmt.Sprintf(" …%d chars… ", cut)))
-				b.WriteString(styles.Plain(tail))
-				hidden = true
-			}
-		}
-		if i < len(items)-1 && !it.blank && it.hidden == 0 {
-			b.WriteString(styles.Dim("⏎"))
-		}
-		b.WriteByte('\n')
-	}
-	return b.String(), hidden
-}
-
-// fullCommandRows renders every line of the command, wrapped to cols, for the pager.
-func fullCommandRows(lines []string, cols int, styles Styles) []string {
-	width := cols - framePrefixCols - 2
-	var rows []string
-	for i, line := range lines {
-		segs := wrapCells(TermSafe(expandTabs(line)), width)
-		for j, seg := range segs {
-			bar := "│ "
-			if j > 0 {
-				bar = "┆ "
-			}
-			row := "  " + styles.Dim(bar) + styles.Plain(seg)
-			if j == len(segs)-1 && i < len(lines)-1 {
-				row += styles.Dim("⏎")
-			}
-			rows = append(rows, row)
-		}
-	}
-	return rows
-}
-
-func countLines(n int) string {
-	if n == 1 {
-		return "1 line"
-	}
-	return fmt.Sprintf("%d lines", n)
+	return config.NewSecret(strings.TrimSpace(val)), true, nil
 }
 
 func expandTabs(s string) string {
 	return strings.ReplaceAll(s, "\t", strings.Repeat(" ", tabVisualSpaces))
-}
-
-// elideMiddle fits s into maxCols cells by cutting its middle, so both the
-// start and the end of a long line stay visible. It returns the kept head and
-// tail and how many cells were cut (0 when s fits).
-func elideMiddle(s string, maxCols int) (head, tail string, cut int) {
-	total := uniseg.StringWidth(s)
-	if total <= maxCols {
-		return s, "", 0
-	}
-	keep := max(2, maxCols-18) // the marker " …N chars… " takes up to 18 cells
-	head = truncateCells(s, keep/2)
-	tail = lastCells(s, keep-keep/2)
-	return head, tail, total - uniseg.StringWidth(head) - uniseg.StringWidth(tail)
-}
-
-// lastCells returns the longest suffix of s that fits in maxCols cells.
-func lastCells(s string, maxCols int) string {
-	clusters := splitGraphemes(s)
-	used, i := 0, len(clusters)
-	for i > 0 {
-		w := max(1, uniseg.StringWidth(clusters[i-1]))
-		if used+w > maxCols {
-			break
-		}
-		used += w
-		i--
-	}
-	return strings.Join(clusters[i:], "")
 }
 
 // wrapCells splits s into rows of at most width cells; an empty s is one empty row.
@@ -789,25 +541,6 @@ func wrapCells(s string, width int) []string {
 		used += w
 	}
 	return rows
-}
-
-func formatAgentTag(agentName string) string {
-	name := strings.TrimSpace(agentName)
-	if name == "" || name == "main" {
-		return ""
-	}
-	return "[agent: " + name + "] "
-}
-
-func indentLines(s, prefix string) string {
-	if s == "" {
-		return ""
-	}
-	lines := strings.Split(s, "\n")
-	for i, l := range lines {
-		lines[i] = prefix + l
-	}
-	return strings.Join(lines, "\n")
 }
 
 type diffOpKind uint8

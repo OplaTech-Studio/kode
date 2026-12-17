@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 func TestWorkspaceLinkResolverStaysInsideTheWorktree(t *testing.T) {

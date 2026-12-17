@@ -11,7 +11,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 // ToolCall identifies one tool call for Activity. Index is the call's position
@@ -22,6 +22,8 @@ type ToolCall struct {
 	Step  int
 	Index int
 	Count int
+	// Declined, passed to Done, marks a call whose approval the user declined.
+	Declined bool
 }
 
 const spinnerFrames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -30,16 +32,19 @@ const spinnerInterval = 100 * time.Millisecond
 
 // Activity is the single writer for progress output during a turn. While the
 // model works or tools run it keeps a transient status zone at the bottom: a
-// spinner line saying what is happening and for how long, with the pet beside
-// it on a wide enough terminal. It is hidden while the reply streams, since
-// the text itself shows progress. Each finished call becomes a done line,
-// printed in call order within its agent's step. The Prompter holds the same
-// lock for as long as an approval prompt is open, so no status line or spinner
+// block per running sub-agent with its latest tool calls, then a spinner line
+// saying what is happening and for how long, with the pet beside it on a wide
+// enough terminal. It is hidden while the reply streams, since the text itself
+// shows progress. Each finished call becomes a done entry, printed in call
+// order within its agent's step; a sub-agent's calls stay in its block and its
+// call prints as one entry with its totals. The Prompter holds the same lock
+// for as long as an approval prompt is open, so no status line or spinner
 // frame lands inside a prompt, and that wait does not count as tool time.
 type Activity struct {
 	r       *Renderer
 	animate bool
 	width   func() int
+	height  func() int
 	now     func() time.Time
 	pet     *Pet
 
@@ -54,6 +59,39 @@ type Activity struct {
 	shownRows int           // rows of the status zone on screen
 	stop      chan struct{} // non-nil while the ticker runs
 	frame     int
+
+	// Sub-agents running now, by agent name and by the call that started
+	// them, in start order in live; expanded shows all their calls (ctrl+o).
+	subs     map[string]*subRun
+	byParent map[callKey]*subRun
+	live     []*subRun
+	expanded bool
+
+	// histMu guards finished, the latest sub-agents that ended, which ctrl+o
+	// at the prompt prints without taking mu. A run is not changed once in it.
+	histMu   sync.Mutex
+	finished []*subRun
+}
+
+// maxFinishedSubagents is how many ended sub-agents ctrl+o can still show.
+const maxFinishedSubagents = 8
+
+// subRun is one sub-agent: the call that started it, its tool calls and totals.
+type subRun struct {
+	name    string
+	label   string // the parent call's label: "task: Inspect memory usage"
+	started time.Time
+	ended   time.Time
+	calls   []subCall
+	open    map[callKey]int // running calls, by position in calls
+	tokens  int
+	final   string
+	failure string
+}
+
+type subCall struct {
+	label  string
+	failed bool
 }
 
 // activityPhase is what the turn is doing, for the status zone.
@@ -91,13 +129,23 @@ type stepLines struct {
 // terminal width (nil means 80 columns).
 func NewActivity(r *Renderer, animate bool, width func() int) *Activity {
 	return &Activity{
-		r:       r,
-		animate: animate,
-		width:   width,
-		now:     time.Now,
-		running: map[callKey]runningCall{},
-		steps:   map[stepKey]*stepLines{},
+		r:        r,
+		animate:  animate,
+		width:    width,
+		now:      time.Now,
+		running:  map[callKey]runningCall{},
+		steps:    map[stepKey]*stepLines{},
+		subs:     map[string]*subRun{},
+		byParent: map[callKey]*subRun{},
 	}
+}
+
+// SetHeight tells the status zone the terminal height, so sub-agent blocks
+// never grow taller than the screen (nil means 24 rows).
+func (a *Activity) SetHeight(height func() int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.height = height
 }
 
 // AttachPet shows p beside the status line. A nil pet shows the line alone.
@@ -132,13 +180,20 @@ func (a *Activity) Streaming() {
 	a.setPhaseLocked(phaseStreaming)
 }
 
-// Start marks c as running.
+// Start marks c as running. A call of a running sub-agent joins its block.
 func (a *Activity) Start(c ToolCall) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.beginLocked()
 	key := callKey{stepKey{c.Agent, c.Step}, c.Index}
-	a.running[key] = runningCall{label: toolLabel(c.Agent, c.Label), started: a.now()}
+	if run := a.subs[c.Agent]; run != nil {
+		run.open[key] = len(run.calls)
+		run.calls = append(run.calls, subCall{label: c.Label})
+		a.clearLocked()
+		a.drawLocked()
+		return
+	}
+	a.running[key] = runningCall{label: toolHead(c.Agent, c.Label), started: a.now()}
 	a.setPhaseLocked(phaseTools)
 	a.clearLocked()
 	a.drawLocked()
@@ -184,22 +239,58 @@ func (a *Activity) Detail(text string) {
 	a.detail = text
 }
 
-// Done records c's result and prints every done line whose earlier calls in
-// the same step have finished too.
+// Done records c's result and prints every done entry whose earlier calls in
+// the same step have finished too. A sub-agent's call only updates its block;
+// the call that ran a sub-agent prints the sub-agent's totals.
 func (a *Activity) Done(c ToolCall, result string, isError bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	sk := stepKey{c.Agent, c.Step}
-	delete(a.running, callKey{sk, c.Index})
+	key := callKey{sk, c.Index}
+	if run := a.subs[c.Agent]; run != nil {
+		if i, ok := run.open[key]; ok {
+			delete(run.open, key)
+			run.calls[i] = subCall{label: c.Label, failed: isError || c.Declined}
+		}
+		if nested := a.byParent[key]; nested != nil {
+			// An explorer a task started: its call in the task's block is its entry.
+			a.endRunLocked(nested)
+		}
+		a.clearLocked()
+		a.drawLocked()
+		return
+	}
+	elapsed := time.Duration(-1)
+	if rc, ok := a.running[key]; ok {
+		elapsed = a.now().Sub(rc.started)
+	}
+	delete(a.running, key)
 	a.toolsDone++
 	a.detail = ""
+
+	var entry string
+	if run := a.byParent[key]; run != nil {
+		if run.failure == "" && isError {
+			run.failure = firstNonEmpty(flatten(result), "failed")
+		}
+		entry = a.endRunLocked(run)
+	} else {
+		outcome := toolOK
+		switch {
+		case c.Declined:
+			outcome = toolDeclined
+		case isError:
+			outcome = toolFailed
+		}
+		entry = a.r.toolEntry(c.Agent, c.Label, result, outcome, elapsed)
+	}
 
 	st := a.steps[sk]
 	if st == nil {
 		st = &stepLines{count: c.Count, done: map[int]string{}}
 		a.steps[sk] = st
 	}
-	st.done[c.Index] = a.r.toolStatusLine(c.Agent, c.Label, result, isError)
+	st.done[c.Index] = entry
 	var ready []string
 	for line, ok := st.done[st.next]; ok; line, ok = st.done[st.next] {
 		ready = append(ready, line)
@@ -218,6 +309,69 @@ func (a *Activity) Done(c ToolCall, result string, isError bool) {
 		_, _ = io.WriteString(a.r.out, line)
 	}
 	a.afterChangeLocked()
+}
+
+// SubagentStart opens a block for the sub-agent name, which parent runs.
+func (a *Activity) SubagentStart(parent ToolCall, name string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.subs[name] != nil {
+		return
+	}
+	run := &subRun{name: name, label: parent.Label, started: a.now(), open: map[callKey]int{}}
+	a.subs[name] = run
+	a.byParent[callKey{stepKey{parent.Agent, parent.Step}, parent.Index}] = run
+	a.live = append(a.live, run)
+	a.clearLocked()
+	a.drawLocked()
+}
+
+// SubagentTokens records the size of the sub-agent's latest request.
+func (a *Activity) SubagentTokens(name string, tokens int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if run := a.subs[name]; run != nil {
+		run.tokens = max(0, tokens)
+	}
+}
+
+// SubagentEnd records how the sub-agent ended: its answer, or failure saying
+// why it has none. Its block stays until the call that ran it is done.
+func (a *Activity) SubagentEnd(name, final, failure string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	run := a.subs[name]
+	if run == nil {
+		return
+	}
+	run.ended = a.now()
+	run.final = final
+	run.failure = failure
+}
+
+// endRunLocked removes run's block, keeps it for ctrl+o and returns its done entry.
+func (a *Activity) endRunLocked(run *subRun) string {
+	if run.ended.IsZero() {
+		run.ended = a.now()
+		if run.failure == "" {
+			run.failure = "Interrupted"
+		}
+	}
+	delete(a.subs, run.name)
+	for k, r := range a.byParent {
+		if r == run {
+			delete(a.byParent, k)
+		}
+	}
+	a.live = slices.DeleteFunc(a.live, func(r *subRun) bool { return r == run })
+	clear(run.open)
+	a.histMu.Lock()
+	a.finished = append(a.finished, run)
+	if n := len(a.finished) - maxFinishedSubagents; n > 0 {
+		a.finished = slices.Delete(a.finished, 0, n)
+	}
+	a.histMu.Unlock()
+	return a.subEntry(run, a.expanded)
 }
 
 // Info prints a dim notice between status lines, laid out like Renderer.Info.
@@ -255,6 +409,11 @@ func (a *Activity) Finish() {
 		for _, i := range idx {
 			_, _ = io.WriteString(a.r.out, done[i])
 		}
+	}
+	// A sub-agent whose call never finished (an error or Ctrl+C) still
+	// prints its entry.
+	for len(a.live) > 0 {
+		_, _ = io.WriteString(a.r.out, a.endRunLocked(a.live[0]))
 	}
 	clear(a.steps)
 	clear(a.running)
@@ -363,18 +522,38 @@ func (a *Activity) drawSeqLocked() ([]byte, int) {
 	if !a.animate || a.shownRows > 0 || (a.phase != phaseThinking && a.phase != phaseTools) {
 		return nil, 0
 	}
+	blocks, line, rows := a.zoneLocked()
+	if len(blocks) == 0 {
+		a.shownRows = rows
+		return []byte(hideCursor + line), rows
+	}
+	a.shownRows = len(blocks) + rows
+	return []byte(hideCursor + strings.Join(blocks, "\r\n") + "\r\n" + line), a.shownRows
+}
+
+// zoneLocked lays out the status zone: the sub-agent blocks' rows, then the
+// spinner line (with the pet beside it) and how many rows that line takes.
+func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
 	now := a.now()
 	text := "Thinking…"
-	if a.phase == phaseTools && len(a.running) > 0 {
+	// A call running a sub-agent has a block of its own above the line.
+	tools := len(a.running) - len(a.byParent)
+	if a.phase == phaseTools && tools <= 0 && len(a.live) > 0 {
+		text = fmt.Sprintf("waiting for %s…", countOf(len(a.live), "sub-agent", "sub-agents"))
+	}
+	if a.phase == phaseTools && tools > 0 {
 		var oldest time.Time
-		for _, rc := range a.running {
+		for k, rc := range a.running {
+			if a.byParent[k] != nil {
+				continue
+			}
 			text = rc.label
 			if oldest.IsZero() || rc.started.Before(oldest) {
 				oldest = rc.started
 			}
 		}
-		if n := len(a.running); n > 1 {
-			text = fmt.Sprintf("running %d tools…", n)
+		if tools > 1 {
+			text = fmt.Sprintf("running %d tools…", tools)
 		}
 		if a.detail != "" {
 			text = a.detail
@@ -413,14 +592,12 @@ func (a *Activity) drawSeqLocked() ([]byte, int) {
 	if w := uniseg.StringWidth(TermSafe(head)); w < lineW {
 		label = truncateCells(plain, w)
 	}
-	line := a.r.styles.Accent(label) + a.r.styles.Dim(plain[len(label):])
+	line = a.r.styles.Accent(label) + a.r.styles.Dim(plain[len(label):])
 	if len(petRows) == 0 {
-		a.shownRows = 1
-		return []byte(hideCursor + line), 1
+		return a.blockRowsLocked(cols, 1, now), line, 1
 	}
 	mid := len(petRows) / 2
 	var b strings.Builder
-	b.WriteString(hideCursor)
 	for i, pr := range petRows {
 		if i > 0 {
 			b.WriteString("\r\n")
@@ -435,8 +612,7 @@ func (a *Activity) drawSeqLocked() ([]byte, int) {
 		}
 		b.WriteString(left + strings.Repeat(" ", max(1, pad)) + pr)
 	}
-	a.shownRows = len(petRows)
-	return []byte(b.String()), len(petRows)
+	return a.blockRowsLocked(cols, len(petRows), now), b.String(), len(petRows)
 }
 
 // formatElapsed renders d as "4s" or "2m05s".

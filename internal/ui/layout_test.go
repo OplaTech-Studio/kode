@@ -10,7 +10,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 func TestWrapPlainWordsKeepsColumnsAndHangsContinuationRows(t *testing.T) {
@@ -144,7 +144,7 @@ func TestErrorIsABlockWithOneBlankLineAroundIt(t *testing.T) {
 	r.Error("second failure")
 	r.Info("next")
 	r.Interrupted()
-	want := "  ✓ read_file a.go\n" +
+	want := "⏺ Read(a.go)\n" +
 		"\n" +
 		"  ✗ open config: permission denied\n" +
 		"    while reading the project settings\n" +
@@ -272,12 +272,17 @@ func TestToolStatusLinesReadNameTargetSummary(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct{ label, summary, want string }{
-		{"read_file hello.go", "hello.go:1-7", "  ✓ read_file hello.go (lines 1-7)\n"},
-		{"read_file empty.go", "empty.go (0 lines)", "  ✓ read_file empty.go (0 lines)\n"},
-		{"read_file a.go:3-9", "a.go:3-9", "  ✓ read_file a.go:3-9\n"},
-		{"edit_file ./x.go", "x.go", "  ✓ edit_file ./x.go\n"},
-		{"bash: go test ./...", "pass, 0.4s", "  ✓ bash go test ./... (pass, 0.4s)\n"},
-		{"grep TODO", "3 matches", "  ✓ grep TODO (3 matches)\n"},
+		{"read_file hello.go", "hello.go:1-7", "⏺ Read(hello.go)\n  ⎿  Read 7 lines\n"},
+		{"read_file empty.go", "empty.go (0 lines)", "⏺ Read(empty.go)\n  ⎿  Read 0 lines\n"},
+		{"read_file a.go:3-9", "a.go:3-9", "⏺ Read(a.go:3-9)\n  ⎿  Read 7 lines\n"},
+		{"edit_file ./x.go", "x.go", "⏺ Update(./x.go)\n  ⎿  Updated ./x.go\n"},
+		{"edit_file a.go", "+3 -1; reformatted by gofmt", "⏺ Update(a.go)\n  ⎿  Updated a.go with 3 additions and 1 removal; reformatted by gofmt\n"},
+		{"edit_file a.go", "-2", "⏺ Update(a.go)\n  ⎿  Updated a.go with 2 removals\n"},
+		{"write_file new.go", "+12", "⏺ Write(new.go)\n  ⎿  Wrote 12 lines to new.go\n"},
+		{"bash: go test ./...", "pass, 0.4s", "⏺ Bash(go test ./...)\n  ⎿  pass\n"},
+		{"bash: false", "exit 1, 0.1s", "⏺ Bash(false)\n  ⎿  exit 1\n"},
+		{"grep TODO", "3 matches", "⏺ Search(TODO)\n  ⎿  3 matches\n"},
+		{"memory_search: retry", "2 results", "⏺ memory_search(retry)\n  ⎿  2 results\n"},
 	}
 	for _, tc := range tests {
 		var out bytes.Buffer

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 type headlessTTY struct{}
@@ -222,7 +222,8 @@ func TestConfirmAndAskLine(t *testing.T) {
 		want    bool
 		wantErr error
 	}{
-		{"y", true, nil}, {"Y", true, nil}, {"n", false, nil}, {"\x1b", false, nil}, {"\x04", false, nil},
+		{"y", true, nil}, {"Y", true, nil}, {"1", true, nil}, {"\r", true, nil}, {"\x1b[B\r", false, nil},
+		{"n", false, nil}, {"2", false, nil}, {"\x1b", false, nil}, {"\x04", false, nil},
 		{"\x03", false, ui.ErrInputInterrupted},
 	} {
 		p, out := newPicker(tc.input, newFakeTTY(80, 24))
@@ -230,7 +231,7 @@ func TestConfirmAndAskLine(t *testing.T) {
 		if got != tc.want || !errors.Is(err, tc.wantErr) {
 			t.Errorf("Confirm(%q) = (%v, %v), want (%v, %v)", tc.input, got, err, tc.want, tc.wantErr)
 		}
-		if !strings.Contains(stripANSI(out.String()), "remove gpt-5 from your models? [y]es / [n]o:") {
+		if plain := stripANSI(out.String()); !strings.Contains(plain, "remove gpt-5 from your models?") || !strings.Contains(plain, "2. No (esc)") {
 			t.Errorf("question not shown: %q", out.String())
 		}
 	}

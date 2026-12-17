@@ -9,7 +9,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 // bannerArt is where Banner drew the mascot: rows rows starting at column

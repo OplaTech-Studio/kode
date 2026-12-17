@@ -6,7 +6,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
 )
 
 func symbolByName(parsed codeindex.ParsedFile, name string) (codeindex.SymbolOutline, bool) {

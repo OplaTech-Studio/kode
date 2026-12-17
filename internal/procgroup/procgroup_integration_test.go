@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 func TestZshProcessGroupTerminationKillsGrandchild(t *testing.T) {

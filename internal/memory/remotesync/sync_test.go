@@ -21,13 +21,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/httpclient"
-	"github.com/SangTran-127/kode/internal/memory"
-	"github.com/SangTran-127/kode/internal/memory/remotesync"
-	"github.com/SangTran-127/kode/internal/memory/sqlitegraph"
-	"github.com/SangTran-127/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
+	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 // fakeKodeServer implements the exact memory-zone (kode_rest_v1) endpoints:

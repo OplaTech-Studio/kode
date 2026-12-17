@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 func seedSyntheticLargeRepo(tb testing.TB, repoDir string, fileCount int) []string {

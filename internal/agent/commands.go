@@ -129,6 +129,24 @@ var pathMutators = map[string]bool{
 	"install": true, "tar": true, "unzip": true, "rsync": true,
 }
 
+// writesOperands reports whether view may write to its path operands: the
+// acceptEdits filesystem commands, the path mutators, sed -i and a few more.
+// Auto mode treats every outside path such a command names as written, so it
+// asks even where reading would have been fine.
+func writesOperands(cmd string, view []string) bool {
+	switch cmd {
+	case "tee", "truncate", "chmod", "chown", "chgrp", "shred", "patch":
+		return true
+	case "sed":
+		return slices.ContainsFunc(view[1:], func(a string) bool {
+			return strings.HasPrefix(a, "--in-place") ||
+				(len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsRune(a, 'i'))
+		})
+	}
+	_, edit := editCmds[cmd]
+	return edit || pathMutators[cmd]
+}
+
 func mutatesPaths(cmd string, argv []string) bool {
 	if cmd == "git" {
 		return !isGitReadOnly(argv[1:])

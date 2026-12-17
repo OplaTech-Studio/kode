@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/httpclient"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/llm/openai"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/openai"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func buildProviderClients(cfg config.Config) (map[string]*httpclient.Client, map[string]llm.Client) {
@@ -63,6 +63,23 @@ func applySessionOverrides(cfg *config.Config, opts cliOptions) error {
 // in-process after onboarding or /setup, reconfiguring the live LLMRouter without
 // restarting the CLI or losing session usage totals.
 func (a *app) reloadConfig(opts cliOptions) error {
+	return a.reload(opts, nil)
+}
+
+// reloadProviders is reloadConfig after /provider changed a provider: every
+// provider client is rebuilt from the saved file, while the main and fast
+// models the session uses (a /model pick, --model) stay as they are.
+func (a *app) reloadProviders(opts cliOptions) (config.Config, error) {
+	live := a.LLMRouter.ModelsSnapshot()
+	if err := a.reload(opts, &live); err != nil {
+		return config.Config{}, err
+	}
+	return a.Config, nil
+}
+
+// reload is reloadConfig that, given live models, keeps their main and fast
+// roles while their providers still exist.
+func (a *app) reload(opts cliOptions, live *config.ModelsConfig) error {
 	cfg, err := config.Load(
 		config.WithGlobalConfigPath(filepath.Join(a.Workspace.HomeDir, "config.yaml")),
 		config.WithProjectConfigPath(filepath.Join(a.Workspace.WorktreeRoot, ".kode.yaml")),
@@ -75,8 +92,23 @@ func (a *app) reloadConfig(opts cliOptions) error {
 		return err
 	}
 
+	models := cfg.Models
+	if live != nil {
+		for _, role := range []struct {
+			spec config.ModelSpec
+			dst  *config.ModelSpec
+		}{{live.Main, &models.Main}, {live.Fast, &models.Fast}} {
+			name := role.spec.Provider
+			if name == "" {
+				name = config.DefaultProvider
+			}
+			if _, ok := cfg.Providers[name]; ok {
+				*role.dst = role.spec
+			}
+		}
+	}
 	httpClients, llmClients := buildProviderClients(cfg)
-	if err := a.LLMRouter.Reconfigure(llmClients, cfg.Models); err != nil {
+	if err := a.LLMRouter.Reconfigure(llmClients, models); err != nil {
 		return err
 	}
 	a.Config = cfg

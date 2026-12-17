@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 const kodeHomeBlockedMsg = "access to kode configuration directory (~/.kode) is blocked"

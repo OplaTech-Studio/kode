@@ -11,7 +11,7 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/SangTran-127/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 )
 
 func TestClientDoJSON(t *testing.T) {

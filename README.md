@@ -1,30 +1,81 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="assets/readme/hero-light.png">
-    <img src="assets/readme/hero-light.png" width="880" alt="kode: the axolotl pixel mascot, the kode wordmark, the headline '77% fewer prompt tokens. Nothing runs without your say-so.', the go install command, and a kode session that has just fixed a Go retry helper.">
-  </picture>
+  <img src="assets/readme/mascot.svg" width="320" alt="kode's axolotl pixel mascot: a pink axolotl with teal gills and a purple headband.">
 </p>
 
-<h3 align="center">77% fewer prompt tokens. Nothing runs without your say-so.</h3>
+<h3 align="center">About half the tokens per solved task. Nothing runs without your say-so.</h3>
 
 <p align="center">
   Edits and commands wait for your <code>y</code>, unless a mode or allow rule you set says otherwise.<br>
   Commands the model runs go through your rules and an OS sandbox. Works with any OpenAI-compatible model.
 </p>
 
-<p align="center"><sub>77% is raw prompt tokens against a naive agent with the same stable prompt, measured by <code>make bench</code>: that many fewer input tokens billed on a provider without prompt caching. With caching, uncached tokens come out about 10% higher, because one prune costs a cache miss. <a href="#performance">Details</a>.</sub></p>
+<p align="center"><sub>Against Codex CLI, OpenCode, Qwen Code and Claude Code on the same model, in a preliminary benchmark on real repositories. <a href="#benchmark-against-other-coding-agents">How it was measured</a>.</sub></p>
 
 <p align="center">
-  <a href="https://github.com/SangTran-127/kode/actions/workflows/ci.yml"><img src="https://github.com/SangTran-127/kode/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <a href="https://github.com/SangTran-127/kode/releases/latest"><img src="https://img.shields.io/github/v/release/SangTran-127/kode?sort=semver" alt="Latest release"></a>
-  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/SangTran-127/kode" alt="Go version from go.mod"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/SangTran-127/kode" alt="MIT license"></a>
+  <a href="https://github.com/OplaTech-Studio/kode/actions/workflows/ci.yml"><img src="https://github.com/OplaTech-Studio/kode/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/OplaTech-Studio/kode/releases/latest"><img src="https://img.shields.io/github/v/release/OplaTech-Studio/kode?sort=semver" alt="Latest release"></a>
+  <a href="go.mod"><img src="https://img.shields.io/github/go-mod/go-version/OplaTech-Studio/kode" alt="Go version from go.mod"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/OplaTech-Studio/kode" alt="MIT license"></a>
 </p>
+
+## At a glance
+
+Same model for every agent (DeepSeek V4 Flash through NanoGPT), six real tasks on gorilla/mux and more-itertools, graded by hidden tests:
+
+```text
+Prompt tokens per solved task (lower is better)
+
+kode                   ████████████                   245k
+Codex CLI              ████████████████████           402k
+Qwen Code              ███████████████████████        460k
+Claude Code (via CCS)  █████████████████████████████  589k
+OpenCode               ██████████████████████████████ 608k
+```
+
+| | kode | Codex CLI | OpenCode | Qwen Code | Claude Code (via CCS) |
+| --- | --- | --- | --- | --- | --- |
+| Tasks passed | **7/7** | 7/7 | 5/7 | 7/7 | 7/7 |
+| Cost per solved task | **$0.014** | $0.021 | $0.022 | $0.035 | $0.045 |
+| First request (system prompt and tools) | **2.8k tokens** | 8.2k | 7.5k | 15.6k | 12.3k |
+
+<sub>Preliminary: one run per task (two for go-bug), 2026-12-17. Long sessions are not measured yet, and recall across sessions is where kode is behind today; see the <a href="#benchmark-against-other-coding-agents">full benchmark</a>. Claude Code ran through CCS (Claude Code Switch) on DeepSeek, not on Claude models.</sub>
+
+## Better together: kode + Memory Zone
+
+kode remembers on its own. Pair it with [Memory Zone](https://github.com/OplaTech-Studio/memory-zone), a self-hosted memory server from the same team, and it remembers **everywhere**: every machine, every clone, every worktree, and every other agent you use.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/OplaTech-Studio/memory-zone/main/assets/screenshots/graph-3d.png" width="880" alt="Memory Zone's dashboard showing a project's temporal knowledge graph in 3D.">
+</p>
+
+| | kode on its own | kode + Memory Zone |
+| --- | --- | --- |
+| Where memory lives | This checkout, in a local SQLite graph | Your server, mirrored into every checkout |
+| A fresh clone or a second machine | Starts empty | Pulls the project's facts on first use |
+| Recall | First message of every session searches memory automatically | The same, over facts written from anywhere |
+| Facts that change | Superseded with a timestamp, never overwritten | A Graphiti temporal knowledge graph on Neo4j: every fact keeps its history and lineage |
+| Code search | Local full-text index, optional embeddings | Plus hybrid semantic and keyword search on the server; embeddings are computed once and reused by every checkout |
+| Other agents | kode only | Claude Code, Cursor, Codex CLI and any MCP client read and write the same memory |
+| Looking around | `/memory graph`: a 3D graph and timeline in the terminal | Plus a web dashboard: 2D and 3D graph, fact timeline, code search, a knowledge base of your documents |
+
+What it looks like in practice:
+
+- **Teach once, use everywhere.** Tell kode your project's conventions in one session. A new session on another machine, or Claude Code through MCP, starts with them.
+- **Offline first.** kode's local graph stays the source of truth. Writes queue in an outbox and sync in the background; when the server is down, kode keeps working and catches up later.
+- **Find code by meaning.** Ask for "shipping fee by zone and weight" and get `ShippingFee` back, even when no identifier contains those words.
+- **Yours to run.** One application container and one Neo4j instance, MIT licensed. Source code leaves your machine only after you agree, secret files are never sent, and the connection must be https.
+
+Turn it on with three lines in `~/.kode/config.yaml`, with the server's API key in `~/.kode/.env` as `KODE_REMOTE_API_KEY`:
+
+```yaml
+remote:
+  mode: sync
+  url: https://memory.example.com
+```
 
 ## Why kode
 
-- **Sends less.** 77% fewer prompt tokens than a naive agent in `make bench`, with an 86% steady-state cache hit rate over 10 turns. A frozen prompt prefix keeps the provider's cache hitting, old tool output is pruned in batches, and `/compact` summarizes when the window fills.
+- **Sends less.** About half the prompt tokens per solved task of Codex CLI, OpenCode, Qwen Code and Claude Code on the same model (245k against 402k to 608k), and the lowest cost per solved task ($0.014 against $0.021 to $0.045). Its first request is 2.8k tokens against 7.5k to 15.6k. A frozen prompt prefix keeps the provider's cache hitting, old tool output is pruned in batches, and `/compact` summarizes when the window fills.
 - **Runs only what you allow.** In the default mode every edit and command waits for your `y`; accept edits, auto and allow rules are switches you flip yourself, and deny rules always win. Commands the model runs go through your deny, ask and allow rules and then an OS sandbox (Seatbelt on macOS, Landlock on Linux): writes stay in the worktree, network stays off unless you approve it.
 - **Bring your own model.** Any OpenAI-compatible endpoint over HTTP and SSE: OpenAI, a gateway, or a model on `localhost`.
 - **Knows the repository.** A fast change scan, tree-sitter outlines, full-text and optional embedding search, and LSP diagnostics after every edit.
@@ -52,22 +103,33 @@
 
 ## Install
 
-**Release binaries** for macOS and Linux (arm64 and amd64) are on the [releases page](https://github.com/SangTran-127/kode/releases). Each archive holds the `kode` binary, and `checksums.txt` lists their SHA-256 sums.
+**With Go** (the toolchain named in [`go.mod`](go.mod) and a C compiler, because the tree-sitter grammars are C):
+
+```sh
+go install github.com/OplaTech-Studio/kode/cmd/kode@latest
+```
+
+A `CGO_ENABLED=0` build still works; code outlines then fall back to `go/ast` plus regular expressions.
+
+**Release binaries** for macOS and Linux (arm64 and amd64) are on the [releases page](https://github.com/OplaTech-Studio/kode/releases). Each archive holds the `kode` binary, and `checksums.txt` lists their SHA-256 sums. Linux binaries are static.
 
 ```sh
 # example: macOS on Apple silicon; replace <version> with a release tag such as v0.1.0
-curl -LO https://github.com/SangTran-127/kode/releases/download/<version>/kode_<version>_darwin_arm64.tar.gz
+curl -LO https://github.com/OplaTech-Studio/kode/releases/download/<version>/kode_<version>_darwin_arm64.tar.gz
 tar -xzf kode_<version>_darwin_arm64.tar.gz
 sudo install kode /usr/local/bin/kode
 ```
 
-**From source** with the Go toolchain named in [`go.mod`](go.mod) and a C compiler (tree-sitter grammars are C, so cgo must be on):
+**From a clone**, to follow `main` or hack on kode:
 
 ```sh
-go install github.com/SangTran-127/kode/cmd/kode@latest
+git clone https://github.com/OplaTech-Studio/kode
+cd kode
+make build                         # writes ./bin/kode, stamped with the git version
+ln -s "$PWD/bin/kode" ~/.local/bin/kode   # optional: every later `make build` is picked up at once
 ```
 
-A `CGO_ENABLED=0` build still works; code outlines then fall back to `go/ast` plus regular expressions.
+Then run `kode init` once to pick a provider and model (see [Quick start](#quick-start)).
 
 ## Quick start
 
@@ -201,7 +263,7 @@ Environment overrides:
 - **Remote sync is opt-in:** `remote.mode` defaults to `local`, which never contacts a server. Uploading source code for the remote code index asks separately.
 - **Untrusted text:** model output, tool output and repository text are escaped before they reach your terminal, so control sequences and bidi characters cannot rewrite the screen.
 
-**Reporting a vulnerability:** please use GitHub's [private vulnerability reporting](https://github.com/SangTran-127/kode/security/advisories/new) for this repository instead of a public issue.
+**Reporting a vulnerability:** please use GitHub's [private vulnerability reporting](https://github.com/OplaTech-Studio/kode/security/advisories/new) for this repository instead of a public issue.
 
 ## Performance
 
@@ -220,6 +282,83 @@ How to read the token numbers:
 - On a provider without prompt caching every prompt token is billed as input, so that is 77% fewer input tokens billed.
 - On a provider with prompt caching, cached tokens are billed at a discount and only uncached tokens at full price. There kode's uncached tokens are about 10% higher than the naive agent's: the prune rewrites history once, and that cache miss is the 10%. With pruning off the uncached totals are level. The saving comes from sending less, not from caching more.
 - Output tokens and model quality are not part of these benchmarks.
+
+## Benchmark against other coding agents
+
+**Preliminary: one run per task (two for go-bug), measured on 2026-12-17.** More rounds and a long multi-turn session are still to come, so treat the numbers as an early signal rather than a ranking.
+
+### Setup
+
+- **Same model and provider for every agent:** `deepseek/deepseek-v4-flash-0731` through one [NanoGPT](https://nano-gpt.com) key. Claude Code ran through [CCS (Claude Code Switch)](https://github.com/kaitranntt/ccs), which turns its Anthropic calls into OpenAI-compatible ones; its results show Claude Code's harness on DeepSeek, not Claude Code with Claude models.
+- **Token counts come from the provider**, not from the tools: every request went through a local recording proxy that logged the `usage` block of each response.
+- **Cost** uses DeepSeek's published V4 Flash peak prices: $0.30 per million uncached input tokens, $0.006 per million cached input tokens, $1.20 per million output tokens.
+- **Versions:** kode (this repository), Codex CLI 0.178.0, OpenCode 1.19.6, Qwen Code 0.25.1, Claude Code 2.1.351 via CCS 8.11.1. Each agent ran non-interactively with all permissions granted, in its own temporary home directory, with its default settings otherwise. kode ran in auto mode inside its OS sandbox; the others ran unsandboxed.
+- **Tasks** on two real repositories, [gorilla/mux](https://github.com/gorilla/mux) v1.8.1 and [more-itertools](https://github.com/more-itertools/more-itertools) v11.2.1, each squashed to one commit so the fix cannot be found in history. A hidden test or a checklist graded every run after the agent exited.
+
+| Task | What the agent had to do | Graded by |
+| --- | --- | --- |
+| go-bug | Find and fix query values that were not percent-decoded | Hidden test plus the existing suite |
+| go-refactor | Rename three internal functions without touching two similar names | Hidden test plus the existing suite |
+| go-explain | Explain how a feature works, without changing code | 6-point checklist, 5 needed |
+| py-bug | Fix an off-by-one in `split_at` with `maxsplit` | Hidden test plus the existing suite |
+| py-feature | Add `sliding_sum`, exported, with its stub and docs | Hidden test plus the existing suite |
+| py-explain | Explain how a feature works, without changing code | 6-point checklist, 5 needed |
+
+### Coding tasks
+
+| | kode | Codex CLI | OpenCode | Qwen Code | Claude Code (via CCS) |
+| --- | --- | --- | --- | --- | --- |
+| Tasks passed | **7/7** | 7/7 | 5/7 | 7/7 | 7/7 |
+| Prompt tokens per solved task | **245k** | 402k | 608k | 460k | 589k |
+| Cost per solved task | **$0.014** | $0.021 | $0.022 | $0.035 | $0.045 |
+| Uncached input tokens, total | **146k** | 213k | 193k | 600k | 359k |
+| Output tokens, total | 40k | 58k | 31k | 43k | 154k |
+| Prompt cache hit rate | 91.5% | 92.4% | 93.7% | 81.4% | 91.3% |
+| First request (system prompt and tools) | **2.8k** | 8.2k | 7.5k | 15.6k | 12.3k |
+
+Prompt tokens per task:
+
+| Task | kode | Codex CLI | OpenCode | Qwen Code | Claude Code (via CCS) |
+| --- | --- | --- | --- | --- | --- |
+| go-bug (2 runs) | 468k | 510k | 1,022k (0/2 passed) | 729k | 899k |
+| go-explain | **53k** | 594k | 78k | 264k | 301k |
+| go-refactor | 213k | **106k** | 409k | 472k | 367k |
+| py-bug | **60k** | 153k | 89k | 215k | 115k |
+| py-explain | 60k | 114k | **46k** | 160k | 157k |
+| py-feature | 396k | 826k | **373k** | 649k | 1,384k |
+
+What the numbers say:
+
+- kode's first request is the smallest by far, so on short tasks it is 3 to 11 times cheaper. Over the whole set it used the fewest prompt tokens and the least money per solved task.
+- kode did not win every task: Codex was cheaper on the refactor, and OpenCode was level on the feature task.
+- These tasks were short, so no agent reached its pruning or compaction threshold. Long sessions, where kode's compaction costs one cache miss, are not measured yet.
+- kode, Codex CLI, OpenCode and Claude Code kept their prompt prefix stable from turn to turn. Qwen Code rewrote earlier messages in most follow-up requests, which is why its cache hit rate is lower.
+
+### Memory across sessions
+
+Session 1 asked each agent to learn and remember five project rules (where files go, a licence header, an error type, a test naming pattern and a changelog prefix). A new session then had to finish a task that depends on them, once in the same checkout and once in a fresh clone of the repository on the same machine. The score is how many rules the second session applied.
+
+| | Session 1 | New session, same checkout | New session, fresh clone | Where the memory came from |
+| --- | --- | --- | --- | --- |
+| kode, local memory | 14k | 1/5 (177k) | 0/5 (70k) | Local memory graph; the model searched it once |
+| kode with a memory-zone server | 27k | **5/5** (151k) | 1/5 (750k) | The server synced 4 facts into the empty clone; the model applied one |
+| Codex CLI | 978k | 5/5 (625k) | 5/5 (550k) | Its own session history in the shared home directory |
+| Claude Code (via CCS) | 98k | 5/5 (600k) | 5/5 (914k) | The other checkout's auto memory in the shared home directory |
+| OpenCode | 26k | 5/5 (234k) | 0/5 (396k) | AGENTS.md, which was not committed |
+| Qwen Code | 127k | 5/5 (439k) | 0/5 (867k) | Memory stored per checkout path |
+
+What the numbers say:
+
+- Recall is kode's weak spot today. Its facts are stored and synced correctly, including into a fresh clone through the server, but the model has to choose to search memory, and in non-interactive mode it cannot pin rules into `MEMORY.md`.
+- kode's first session was the cheapest by a wide margin (14k to 27k tokens against 98k to 978k).
+- Codex CLI and Claude Code recovered the rules in the fresh clone because both clones shared one home directory. A second machine with its own home directory is the case a memory server is built for; that run is still to come.
+
+### Caveats
+
+- One run per cell, so single tasks can swing either way.
+- CCS asks DeepSeek for high reasoning effort, so most of Claude Code's output tokens are reasoning and its calls are slower. The other agents ran without reasoning, except for the summaries Codex CLI requests.
+- The provider's prompt cache is shared per API key, so later runs could reuse prefixes cached by earlier ones.
+- kode's sandbox blocked one test that needed to open a network port; the other agents had no sandbox.
 
 ## Platform support
 

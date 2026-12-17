@@ -6,7 +6,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 func TestGitExcludeRulesReadsInfoExcludeAndGlobalExcludesFile(t *testing.T) {

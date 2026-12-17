@@ -9,14 +9,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/lsp"
-	"github.com/SangTran-127/kode/internal/memory"
-	"github.com/SangTran-127/kode/internal/procgroup"
-	"github.com/SangTran-127/kode/internal/slash"
-	"github.com/SangTran-127/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/lsp"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 const (
@@ -406,4 +406,54 @@ func (a *app) bestEffortRemoveWorktree(ctx context.Context, wtDir, branch string
 	defer cancel()
 	_, _ = a.runGit(cctx, "worktree", "remove", "--force", wtDir)
 	_, _ = a.runGit(cctx, "branch", "-D", branch)
+}
+
+// cwdGitTimeout bounds the one git status /cwd runs.
+const cwdGitTimeout = 3 * time.Second
+
+// gitStatus reads the branch and the number of changed files of the
+// session's worktree for /cwd with one bounded `git status` (gitSafetyArgs
+// apply); ok is false outside a git repository, where nothing runs.
+func (a *app) gitStatus(ctx context.Context) (slash.GitStatus, bool, error) {
+	if _, err := os.Lstat(filepath.Join(a.Workspace.WorktreeRoot, ".git")); err != nil {
+		return slash.GitStatus{}, false, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
+	defer cancel()
+	out, err := a.runGit(ctx, "status", "--porcelain", "--branch")
+	if err != nil {
+		return slash.GitStatus{}, false, err
+	}
+	return parseGitStatus(out), true, nil
+}
+
+// parseGitStatus reads `git status --porcelain --branch`: the "## " header
+// names the branch, every other line is one changed file.
+func parseGitStatus(out string) slash.GitStatus {
+	var st slash.GitStatus
+	for line := range strings.SplitSeq(out, "\n") {
+		if head, ok := strings.CutPrefix(line, "## "); ok {
+			st.Branch = gitBranchFromHeader(head)
+			continue
+		}
+		if strings.TrimSpace(line) != "" {
+			st.Changed++
+		}
+	}
+	return st
+}
+
+func gitBranchFromHeader(head string) string {
+	if strings.HasPrefix(head, "HEAD (no branch)") {
+		return "detached HEAD"
+	}
+	head = strings.TrimPrefix(head, "No commits yet on ")
+	head = strings.TrimPrefix(head, "Initial commit on ")
+	if i := strings.Index(head, "..."); i >= 0 {
+		head = head[:i]
+	}
+	if i := strings.IndexByte(head, ' '); i >= 0 {
+		head = head[:i]
+	}
+	return head
 }

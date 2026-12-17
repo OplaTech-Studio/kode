@@ -10,11 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/llm/openai"
-	"github.com/SangTran-127/kode/internal/slash"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/openai"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // pickAnswer chooses row idx (with key, 0 for Enter); idx -1 cancels.
@@ -33,6 +33,9 @@ type scriptDialogs struct {
 	items     [][]ui.PickItem
 	questions []string
 	labels    []string
+	// secrets answer AskSecret in order; secretLabels records what it asked.
+	secrets      []string
+	secretLabels []string
 }
 
 func (d *scriptDialogs) CanAnswer() bool { return true }
@@ -73,6 +76,16 @@ func (d *scriptDialogs) AskLine(_ context.Context, label, def string) (string, b
 		v = def
 	}
 	return v, true, nil
+}
+
+func (d *scriptDialogs) AskSecret(_ context.Context, label string) (config.Secret, bool, error) {
+	d.secretLabels = append(d.secretLabels, label)
+	if len(d.secrets) == 0 {
+		return config.Secret{}, false, nil
+	}
+	v := d.secrets[0]
+	d.secrets = d.secrets[1:]
+	return config.NewSecret(v), true, nil
 }
 
 const userConfig = `# mine

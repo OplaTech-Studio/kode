@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/SangTran-127/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 )
 
 // maxAPIErrorMessageRunes caps the provider message shown to the user.

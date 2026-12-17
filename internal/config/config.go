@@ -80,19 +80,23 @@ func (d Duration) MarshalYAML() (any, error) {
 
 // Config is the root configuration for kode.
 type Config struct {
-	Providers     map[string]ProviderConfig `yaml:"providers"`
-	Models        ModelsConfig              `yaml:"models"`
-	Remote        RemoteConfig              `yaml:"remote"`
-	Permissions   PermissionsConfig         `yaml:"permissions"`
-	Hooks         HooksConfig               `yaml:"hooks"`
-	ProjectHooks  HooksConfig               `yaml:"-"`
-	Skills        SkillsConfig              `yaml:"skills"`
-	ProjectSkills SkillsConfig              `yaml:"-"`
-	Log           LogConfig                 `yaml:"log"`
-	Agent         AgentConfig               `yaml:"agent"`
-	LSP           LSPConfig                 `yaml:"lsp"`
-	UI            UIConfig                  `yaml:"ui"`
-	NoColor       bool                      `yaml:"-"`
+	Providers   map[string]ProviderConfig `yaml:"providers"`
+	Models      ModelsConfig              `yaml:"models"`
+	Remote      RemoteConfig              `yaml:"remote"`
+	Permissions PermissionsConfig         `yaml:"permissions"`
+	// RepoPermissions are the ask and deny rules the project .kode.yaml
+	// added to Permissions, kept apart so /permissions can show their source.
+	RepoPermissions PermissionsConfig `yaml:"-"`
+	Hooks           HooksConfig       `yaml:"hooks"`
+	ProjectHooks    HooksConfig       `yaml:"-"`
+	Skills          SkillsConfig      `yaml:"skills"`
+	ProjectSkills   SkillsConfig      `yaml:"-"`
+	Log             LogConfig         `yaml:"log"`
+	Agent           AgentConfig       `yaml:"agent"`
+	LSP             LSPConfig         `yaml:"lsp"`
+	Memory          MemoryConfig      `yaml:"memory"`
+	UI              UIConfig          `yaml:"ui"`
+	NoColor         bool              `yaml:"-"`
 	// Notices are one-line messages about settings Load ignored (for example a
 	// project model rename outside models.choices), for the caller to show.
 	Notices []string `yaml:"-"`
@@ -106,6 +110,14 @@ type Config struct {
 type LSPConfig struct {
 	// Enabled (default true) lets kode start language servers on demand.
 	Enabled bool `yaml:"enabled"`
+}
+
+// MemoryConfig controls how kode uses its memory graph. It comes only from the
+// global config: a project .kode.yaml cannot set it.
+type MemoryConfig struct {
+	// AutoRecall (default true) searches memory with the first message of a
+	// session and adds the matching facts after it, as a memory_search call.
+	AutoRecall bool `yaml:"auto_recall"`
 }
 
 // ProviderConfig configures an OpenAI-compatible HTTP endpoint.
@@ -122,6 +134,9 @@ type ProviderConfig struct {
 	// keeps every sent message byte-stable for the prompt cache.
 	SendReasoning string `yaml:"send_reasoning"`
 	APIKey        Secret `yaml:"-"`
+	// KeyFromEnv is set when APIKey came from the process environment rather
+	// than ~/.kode/.env, which /provider reports and cannot change.
+	KeyFromEnv bool `yaml:"-"`
 }
 
 // AgentConfig holds limits of the agent loop.
@@ -339,8 +354,9 @@ func DefaultConfig() Config {
 		Agent: AgentConfig{
 			MaxTurnInputTokens: defaultMaxTurnInputTokens,
 		},
-		LSP: LSPConfig{Enabled: true},
-		UI:  UIConfig{TUI: TUIFullscreen},
+		LSP:    LSPConfig{Enabled: true},
+		Memory: MemoryConfig{AutoRecall: true},
+		UI:     UIConfig{TUI: TUIFullscreen},
 	}
 }
 
@@ -387,7 +403,17 @@ func Load(opts ...Option) (Config, error) {
 		v, ok := dotEnv[key]
 		return v, ok
 	}
-	return finishLoad(cfg, getEnv)
+	cfg, err := finishLoad(cfg, getEnv)
+	if err != nil {
+		return Config{}, err
+	}
+	for name, p := range cfg.Providers {
+		if _, ok := o.lookupEnv(p.APIKeyEnv); ok && p.APIKeyEnv != "" {
+			p.KeyFromEnv = true
+			cfg.Providers[name] = p
+		}
+	}
+	return cfg, nil
 }
 
 // finishLoad applies the environment and defaults to a decoded config and
@@ -541,6 +567,8 @@ func overlayProjectFile(path string, dst *Config) error {
 	}
 	dst.Permissions.AskCommands = append(dst.Permissions.AskCommands, proj.Permissions.AskCommands...)
 	dst.Permissions.DenyCommands = append(dst.Permissions.DenyCommands, proj.Permissions.DenyCommands...)
+	dst.RepoPermissions.AskCommands = append(dst.RepoPermissions.AskCommands, proj.Permissions.AskCommands...)
+	dst.RepoPermissions.DenyCommands = append(dst.RepoPermissions.DenyCommands, proj.Permissions.DenyCommands...)
 	dst.ProjectHooks.PostEdit = append(dst.ProjectHooks.PostEdit, proj.Hooks.PostEdit...)
 	dst.ProjectSkills.Dirs = append(dst.ProjectSkills.Dirs, proj.Skills.Dirs...)
 	return nil

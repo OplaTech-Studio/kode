@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/procgroup"
-	"github.com/SangTran-127/kode/internal/sandbox"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -117,13 +117,25 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			}, nil
 		}
 
+		preview := ac.Authorizer.PersistPreview(plan)
+		sandboxed := t.state.sandboxStatus.Available
+		reason := plan.Reason
+		if ac.Authorizer.Mode() == agent.ModeAuto {
+			// Auto mode asks only for what the sandbox cannot contain or a rule
+			// asks for; the dialog says so.
+			reason = "critical in auto mode: " + reason
+		}
 		res, err := t.state.approver.ApproveShell(ctx, ui.ShellPrompt{
 			AgentName:        ac.Name,
 			IsSubagent:       ac.IsSubagent,
 			Command:          cmdStr,
-			Reason:           plan.Reason,
-			PersistPrefixes:  plan.PersistPrefixes,
-			CanPersistPrefix: plan.CanPersistPrefix,
+			Reason:           reason,
+			PersistPrefixes:  preview,
+			CanPersistPrefix: len(preview) > 0,
+			// Without the OS sandbox every command is asked for, whatever the policy says.
+			Recheck: func() bool {
+				return sandboxed && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
+			},
 		})
 		if err != nil {
 			return CallOutput{}, fmt.Errorf("bash: approval: %w", err)
@@ -141,7 +153,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 				Feedback:     res.Feedback,
 			}, nil
 		}
-		if res.Choice == ui.ChoicePersist && plan.CanPersistPrefix && !ac.IsSubagent && len(plan.PersistPrefixes) > 0 {
+		if res.Choice == ui.ChoicePersist && plan.CanPersistPrefix && len(plan.PersistPrefixes) > 0 {
 			_ = ac.Authorizer.PersistShellPrefixes(plan.PersistPrefixes)
 		}
 	}

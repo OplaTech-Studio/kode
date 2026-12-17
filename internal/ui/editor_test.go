@@ -15,8 +15,8 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 type fakeTTY struct {

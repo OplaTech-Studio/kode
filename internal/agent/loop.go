@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/crash"
-	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 const (
@@ -80,6 +80,46 @@ type TurnHooks struct {
 	OnToolStart    func(ev ToolEvent)
 	OnToolDone     func(ev ToolEvent, res ToolResult)
 	OnBudgetAction func(action BudgetAction)
+	// OnUsage reports the token usage of each model request of the turn.
+	OnUsage func(usage llm.TokenUsage)
+	// OnSubagent reports the life of each explore_codebase or task sub-agent:
+	// started, its token count after each request, finished. Parallel
+	// sub-agents call it concurrently.
+	OnSubagent func(ev SubagentEvent)
+}
+
+// SubagentEventKind is what a SubagentEvent reports.
+type SubagentEventKind uint8
+
+const (
+	SubagentStarted SubagentEventKind = iota
+	SubagentProgress
+	SubagentFinished
+)
+
+// SubagentEvent reports one step in the life of a sub-agent. Name is the
+// AgentName its own ToolEvents carry; Parent is the explore_codebase or task
+// call that runs it.
+type SubagentEvent struct {
+	Kind   SubagentEventKind
+	Name   string
+	Parent ToolEvent
+	// Tokens is the size of its latest request: input plus output tokens.
+	Tokens int
+	// Final is its answer once it finished normally.
+	Final string
+	// Err is why it ended without an answer; StoppedByUser marks a declined action.
+	Err           error
+	StoppedByUser bool
+}
+
+type toolEventKey struct{}
+
+// toolEventFrom returns the tool call a tool runs for, so a sub-agent can
+// name the call that started it.
+func toolEventFrom(ctx context.Context) (ToolEvent, bool) {
+	ev, ok := ctx.Value(toolEventKey{}).(ToolEvent)
+	return ev, ok
 }
 
 // ToolEvent identifies one tool call for the progress hooks. Index is the
@@ -129,6 +169,9 @@ type Session struct {
 	budget            *BudgetTracker
 	disableAutoBudget bool
 	rules             *DeliveredRules
+	// recalled is set once the automatic memory recall ran for the current
+	// conversation; /clear and /resume start a new one.
+	recalled bool
 }
 
 // DeliveredRules records the workspace directories whose AGENTS.md or
@@ -258,6 +301,7 @@ func (s *Session) Restore(prefix PrefixSnapshot, history []llm.Message) {
 	s.mu.Lock()
 	s.prefix = snapCopy
 	s.history = histCopy
+	s.recalled = false
 	s.mu.Unlock()
 	s.budget.Reset()
 	s.rules.reset()
@@ -303,6 +347,7 @@ func (s *Session) AddUserContext(text string) {
 func (s *Session) ClearHistory() {
 	s.mu.Lock()
 	s.history = nil
+	s.recalled = false
 	hasOpts := s.hasPrefixOpts
 	opts := s.prefixOpts
 	s.mu.Unlock()
@@ -354,6 +399,10 @@ type LoopOptions struct {
 	// steps; 0 means defaultMaxTurnInputTokens.
 	MaxTurnInputTokens int
 	ScopeContext       func(ctx context.Context) context.Context
+	// DisableAutoRecall turns off the memory_search the loop runs by itself
+	// on the first message of a session (memory.auto_recall: false, and
+	// sub-agents, which get their context from the parent).
+	DisableAutoRecall bool
 }
 
 // Loop drives the multi-step ReAct reasoning and tool-execution cycle.
@@ -366,6 +415,7 @@ type Loop struct {
 	executor     ToolExecutor
 	scopeCtx     func(ctx context.Context) context.Context
 	maxTurnInput int
+	autoRecall   bool
 }
 
 // NewLoop constructs a ReAct Loop.
@@ -387,6 +437,7 @@ func NewLoop(opts LoopOptions) *Loop {
 		executor:     opts.Executor,
 		scopeCtx:     opts.ScopeContext,
 		maxTurnInput: cmp.Or(max(0, opts.MaxTurnInputTokens), defaultMaxTurnInputTokens),
+		autoRecall:   !opts.DisableAutoRecall,
 	}
 }
 
@@ -455,6 +506,12 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		return finish(llm.Message{Role: llm.RoleAssistant, Content: interruptedNote}, interruptedNote, err)
 	}
 
+	recalled, err := l.recallMemory(execCtx, prefix, userPrompt, len(workHistory), hooks)
+	if err != nil {
+		return fail(err)
+	}
+	workHistory = append(workHistory, recalled...)
+
 	turnInput := 0
 	subagentsLeft := maxSubagentCallsPerTurn
 	// The final step always returns: hasTools is false once step reaches maxSteps.
@@ -504,6 +561,9 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			out.LastUsage = resp.Usage
 			out.HasUsage = true
 			turnInput += max(0, resp.Usage.InputTokens)
+			if hooks.OnUsage != nil {
+				hooks.OnUsage(resp.Usage)
+			}
 		}
 		overCap := turnInput >= l.maxTurnInput
 
@@ -776,7 +836,7 @@ func (l *Loop) runTool(ctx context.Context, tc llm.ToolCall, ev ToolEvent, hooks
 				err = nil
 			}
 		}()
-		res, err = l.executor.Execute(ctx, tc.Name, json.RawMessage(tc.Arguments))
+		res, err = l.executor.Execute(context.WithValue(ctx, toolEventKey{}, ev), tc.Name, json.RawMessage(tc.Arguments))
 	}()
 	if err != nil {
 		return res, err

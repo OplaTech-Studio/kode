@@ -15,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/crash"
-	"github.com/SangTran-127/kode/internal/httpclient"
-	"github.com/SangTran-127/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
 const (
@@ -653,6 +653,10 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 	if err != nil {
 		return false, err
 	}
+	if prevKey == key {
+		// Trust for this key was revoked: re-trusting it changes no key.
+		prevKey = ""
+	}
 	decision, err := s.confirmer.ConfirmRemoteRepo(ctx, ConfirmRequest{
 		WorktreeRoot:          s.ws.WorktreeRoot,
 		RemoteURL:             s.remote.URL,
@@ -680,6 +684,16 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 		return false, err
 	}
 	return true, nil
+}
+
+// RevokeTrust withdraws this checkout's trust in its remote_repo_key and the
+// code upload consent (see RevokeRemoteTrust); the next memory call asks, or
+// trusts under the permission mode's rules, again.
+func (s *Syncer) RevokeTrust() error {
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+	s.deniedRepoKey, s.deniedCodeKey = "", ""
+	return RevokeRemoteTrust(s.ws.ProjectStateDir)
 }
 
 // CodeRepoKey returns the server repo_key the workspace's code index is

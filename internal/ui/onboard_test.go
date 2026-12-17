@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func waitForOutput(t *testing.T, buf *lockedBuffer, substr string) {

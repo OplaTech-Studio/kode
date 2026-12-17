@@ -17,7 +17,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 func TestHelperProcess(t *testing.T) {

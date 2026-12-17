@@ -6,8 +6,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // interruptedExitCode is what a shell reports for a command stopped by Ctrl+C.

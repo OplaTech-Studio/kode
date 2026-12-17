@@ -116,6 +116,20 @@ func SaveMainModel(path string, spec ModelSpec) (saved bool, err error) {
 // path (old is the file as kode loads it) and writes the result atomically,
 // after checking it with the same steps Load runs.
 func editConfigFile(path, what string, edit func(models *yaml.Node, old Config) error) (bool, error) {
+	return editConfigRoot(path, what, func(root *yaml.Node, old Config) error {
+		models, err := mappingSection(root, "models", path)
+		if err != nil {
+			return err
+		}
+		return edit(models, old)
+	}, nil)
+}
+
+// editConfigRoot is editConfigFile over the whole top-level mapping. A
+// non-nil beforeWrite runs once the edited file has passed the Load checks
+// and before it replaces the old one; the undo it returns runs when that
+// write fails, so a change to another file (~/.kode/.env) is put back.
+func editConfigRoot(path, what string, edit func(root *yaml.Node, old Config) error, beforeWrite func() (undo func() error, err error)) (bool, error) {
 	target, perm, exists, err := resolveWriteTarget(path)
 	if err != nil || !exists {
 		return false, err
@@ -132,11 +146,7 @@ func editConfigFile(path, what string, edit func(models *yaml.Node, old Config) 
 	if err != nil {
 		return false, err
 	}
-	models, err := mappingSection(root, "models", path)
-	if err != nil {
-		return false, err
-	}
-	if err := edit(models, old); err != nil {
+	if err := edit(root, old); err != nil {
 		return false, err
 	}
 	data, err := encodeConfigDoc(doc, root, raw, path)
@@ -146,19 +156,26 @@ func editConfigFile(path, what string, edit func(models *yaml.Node, old Config) 
 	if _, err := loadConfigBytes(data, path); err != nil {
 		return false, fmt.Errorf("config %s after %s: %w", path, what, err)
 	}
+	undo := func() error { return nil }
+	if beforeWrite != nil {
+		if undo, err = beforeWrite(); err != nil {
+			return false, err
+		}
+	}
 	if err := atomicWriteFile(target, data, perm); err != nil {
-		return false, fmt.Errorf("write %s: %w", target, err)
+		err = fmt.Errorf("write %s: %w", target, err)
+		if undoErr := undo(); undoErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore .env: %w", undoErr))
+		}
+		return false, err
 	}
 	return true, nil
 }
 
 // choicesSeq returns the models.choices sequence, adding an empty one.
 func choicesSeq(models *yaml.Node, path string) (*yaml.Node, error) {
-	seq := mappingValue(models, "choices", yaml.SequenceNode)
-	if seq.Kind == yaml.ScalarNode && seq.Tag == "!!null" {
-		seq.Kind, seq.Tag, seq.Value, seq.Style = yaml.SequenceNode, "", "", 0
-	}
-	if seq.Kind != yaml.SequenceNode {
+	seq, err := sequenceValue(models, "choices", path)
+	if err != nil {
 		return nil, fmt.Errorf("config %s: models.choices is not a list", path)
 	}
 	return seq, nil

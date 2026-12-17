@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/memory"
-	"github.com/SangTran-127/kode/internal/memory/sqlitegraph"
-	"github.com/SangTran-127/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 var uuidV7Re = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)

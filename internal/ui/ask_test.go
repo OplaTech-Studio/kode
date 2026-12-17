@@ -12,7 +12,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func newAskPrompter(t *testing.T, input string, noColor bool, cols int) (*ui.Prompter, *bytes.Buffer) {

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/SangTran-127/kode/internal/sandbox"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func main() {

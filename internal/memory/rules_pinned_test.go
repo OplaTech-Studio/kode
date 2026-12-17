@@ -9,9 +9,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
 func setupMemoryWorkspace(t *testing.T) (config.WorkspacePaths, *os.Root) {

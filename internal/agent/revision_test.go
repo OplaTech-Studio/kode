@@ -3,7 +3,7 @@ package agent_test
 import (
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 func TestGitRevisionSuffixesAreSafeLiterals(t *testing.T) {

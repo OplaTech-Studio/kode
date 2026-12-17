@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 const migrationV1CodeIndexSQL = `

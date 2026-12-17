@@ -19,7 +19,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 var (
@@ -312,7 +312,7 @@ func checkLayerImports(fset *token.FileSet, file *ast.File, relPath string) []ar
 			continue
 		}
 		pos := fset.Position(imp.Pos())
-		if strings.HasPrefix(importPath, "github.com/SangTran-127/kode/cmd/") || importPath == "github.com/SangTran-127/kode/cmd" {
+		if strings.HasPrefix(importPath, "github.com/OplaTech-Studio/kode/cmd/") || importPath == "github.com/OplaTech-Studio/kode/cmd" {
 			violations = append(violations, archViolation{
 				Gate:   "no-internal-to-cmd-import",
 				Path:   slashPath,
@@ -320,7 +320,7 @@ func checkLayerImports(fset *token.FileSet, file *ast.File, relPath string) []ar
 				Detail: "internal package must never import " + importPath,
 			})
 		}
-		if foundationPackages[topPkg] && strings.HasPrefix(importPath, "github.com/SangTran-127/kode/internal/") {
+		if foundationPackages[topPkg] && strings.HasPrefix(importPath, "github.com/OplaTech-Studio/kode/internal/") {
 			violations = append(violations, archViolation{
 				Gate:   "foundation-purity",
 				Path:   slashPath,
@@ -679,7 +679,7 @@ func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.
 	t.Run("rejects foundation package importing higher-level internal package", func(t *testing.T) {
 		t.Parallel()
 		for _, rel := range []string{"internal/config/bad.go", "internal/crash/bad.go"} {
-			fset, f := parseFixture(t, rel, "package x\nimport _ \"github.com/SangTran-127/kode/internal/ui\"\n")
+			fset, f := parseFixture(t, rel, "package x\nimport _ \"github.com/OplaTech-Studio/kode/internal/ui\"\n")
 			got := checkLayerImports(fset, f, rel)
 			if len(got) != 1 || got[0].Gate != "foundation-purity" {
 				t.Fatalf("%s: expected foundation-purity violation, got %+v", rel, got)
@@ -689,7 +689,7 @@ func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.
 
 	t.Run("rejects internal package importing cmd/kode", func(t *testing.T) {
 		t.Parallel()
-		fset, f := parseFixture(t, "internal/slash/bad.go", "package slash\nimport _ \"github.com/SangTran-127/kode/cmd/kode\"\n")
+		fset, f := parseFixture(t, "internal/slash/bad.go", "package slash\nimport _ \"github.com/OplaTech-Studio/kode/cmd/kode\"\n")
 		got := checkLayerImports(fset, f, "internal/slash/bad.go")
 		if len(got) != 1 || got[0].Gate != "no-internal-to-cmd-import" {
 			t.Fatalf("expected no-internal-to-cmd-import violation, got %+v", got)

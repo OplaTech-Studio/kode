@@ -6,7 +6,7 @@ import (
 	"errors"
 	"runtime"
 
-	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 // Detect reports that no OS sandbox backend is implemented for this GOOS.

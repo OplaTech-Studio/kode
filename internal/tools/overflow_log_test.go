@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 // kode saves full tool output outside the sandbox. A command that could guess

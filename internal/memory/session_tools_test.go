@@ -13,15 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/memory"
-	"github.com/SangTran-127/kode/internal/memory/sqlitegraph"
-	"github.com/SangTran-127/kode/internal/sqlite"
-	"github.com/SangTran-127/kode/internal/tools"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func openMemoryTestDB(t *testing.T, dbPath string) *sqlite.LazyDB {
@@ -401,6 +401,7 @@ type memoryToolsFixture struct {
 	upsert   tools.Tool
 	search   tools.Tool
 	warnings []string
+	autoPins []string
 }
 
 func newMemoryToolsFixture(t *testing.T, approver tools.Approver, remote memory.RemoteSync) *memoryToolsFixture {
@@ -416,6 +417,7 @@ func newMemoryToolsFixture(t *testing.T, approver tools.Approver, remote memory.
 		Pinned:        f.pinned,
 		Approver:      approver,
 		OnSyncWarning: func(w string) { f.warnings = append(f.warnings, w) },
+		OnAutoPin:     func(line string) { f.autoPins = append(f.autoPins, line) },
 	}
 	if remote != nil {
 		opts.Remote = remote

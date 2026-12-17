@@ -54,7 +54,7 @@ func TestActivityPrintsDoneLinesInCallOrder(t *testing.T) {
 	var out bytes.Buffer
 	a := NewActivity(NewRenderer(&out, NewStyles(true)), false, nil)
 	call := func(agent string, step, idx, count int) ToolCall {
-		return ToolCall{Agent: agent, Label: agent + " call " + string(rune('0'+idx)), Step: step, Index: idx, Count: count}
+		return ToolCall{Agent: agent, Label: "read_file " + agent + "-" + string(rune('0'+idx)) + ".go", Step: step, Index: idx, Count: count}
 	}
 
 	a.Done(call("main", 1, 2, 3), "", false)
@@ -65,7 +65,7 @@ func TestActivityPrintsDoneLinesInCallOrder(t *testing.T) {
 	a.Done(call("main", 1, 0, 3), "", false)
 	a.Done(call("main", 1, 1, 3), "", false)
 
-	want := "  ✓ [task-1] task-1 call 0\n  ✓ main call 0\n  ✓ main call 1\n  ✓ main call 2\n"
+	want := "⏺ task-1 · Read(task-1-0.go)\n⏺ Read(main-0.go)\n⏺ Read(main-1.go)\n⏺ Read(main-2.go)\n"
 	if out.String() != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out.String(), want)
 	}
@@ -75,7 +75,7 @@ func TestActivityPrintsDoneLinesInCallOrder(t *testing.T) {
 	out.Reset()
 	a.Done(call("main", 2, 1, 2), "", false)
 	a.Finish()
-	if out.String() != "  ✓ main call 1\n" {
+	if out.String() != "⏺ Read(main-1.go)\n" {
 		t.Fatalf("Finish left buffered lines unprinted: %q", out.String())
 	}
 	if strings.Contains(out.String(), "\r") {
@@ -96,7 +96,7 @@ func TestActivitySpinnerLineIsTransient(t *testing.T) {
 
 	bash := ToolCall{Agent: "main", Label: "bash: go test ./...", Step: 1, Index: 0, Count: 2}
 	a.Start(bash)
-	if got := screenText(out.String()); !strings.Contains(got, "bash go test ./...") || strings.Contains(got, "(0s)") {
+	if got := screenText(out.String()); !strings.Contains(got, "Bash(go test ./...)") || strings.Contains(got, "(0s)") {
 		t.Fatalf("running line = %q, want the label without a zero timer", got)
 	}
 
@@ -111,7 +111,7 @@ func TestActivitySpinnerLineIsTransient(t *testing.T) {
 	a.Done(ToolCall{Agent: "task-1", Label: "read_file a.go", Step: 1, Index: 0, Count: 1}, "", false)
 	a.Finish()
 
-	want := "  note between lines\n  ✓ bash go test ./... (exit 0)\n  ✓ [task-1] read_file a.go\n"
+	want := "  note between lines\n⏺ Bash(go test ./...)\n  ⎿  exit 0 (3.0s)\n⏺ task-1 · Read(a.go)\n  ⎿  Done (0.0s)\n"
 	got := screenText(out.String())
 	if got != want {
 		t.Fatalf("scrollback = %q, want %q (no spinner remnants)", got, want)
@@ -133,7 +133,7 @@ func TestActivityHoldClearsSpinnerUntilReleased(t *testing.T) {
 		t.Fatalf("spinner still on screen while a prompt holds the output: %q", got)
 	}
 	release()
-	if got := screenText(out.String()); !strings.Contains(got, "bash sleep 5") {
+	if got := screenText(out.String()); !strings.Contains(got, "Bash(sleep 5") {
 		t.Fatalf("spinner not redrawn after the prompt: %q", got)
 	}
 	a.Finish()
@@ -150,8 +150,9 @@ func TestToolStatusStaysOnOneLine(t *testing.T) {
 	var out bytes.Buffer
 	NewRenderer(&out, NewStyles(true)).ToolStatus("main", "bash: echo hi\n  [task-1] write_file x (ok)", "line1\r\nline2", false)
 	got := out.String()
-	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "echo hi⏎") || !strings.Contains(got, "line1⏎line2") {
-		t.Fatalf("status line = %q, want one line with ⏎ for each break", got)
+	head, result, _ := strings.Cut(got, "\n")
+	if strings.Count(got, "\n") != 2 || !strings.Contains(head, "echo hi⏎") || !strings.Contains(result, "line1⏎line2") {
+		t.Fatalf("status = %q, want the call and its result on one row each, ⏎ for each break", got)
 	}
 }
 
@@ -250,7 +251,7 @@ func TestActivityStatusZoneShowsPetAndProgressThenLeavesNoTrace(t *testing.T) {
 	a.clearLocked()
 	a.drawLocked()
 	a.mu.Unlock()
-	if cap, _ := zone(); !strings.Contains(cap, "bash go test ./... (2s)") || !strings.Contains(cap, "16s") {
+	if cap, _ := zone(); !strings.Contains(cap, "Bash(go test ./...) (2s)") || !strings.Contains(cap, "16s") {
 		t.Fatalf("tool zone should time the tool without the approval wait and the turn with it:\n%s", screen())
 	}
 	if !strings.HasPrefix(pet.frameName(), "typing") {
@@ -266,7 +267,7 @@ func TestActivityStatusZoneShowsPetAndProgressThenLeavesNoTrace(t *testing.T) {
 	a.Streaming()
 	_, _ = out.Write([]byte("answer\n"))
 	a.Finish()
-	if got, want := screen(), "  ✓ bash go test ./... (exit 0)\nanswer\n"; got != want {
+	if got, want := screen(), "⏺ Bash(go test ./...)\n  ⎿  exit 0 (2.0s)\nanswer\n"; got != want {
 		t.Fatalf("scrollback = %q, want %q (no status zone remnants)", got, want)
 	}
 	if got := pet.frameName(); strings.HasPrefix(got, "thinking") || strings.HasPrefix(got, "typing") {
@@ -297,7 +298,7 @@ func TestActivityDetailReplacesRunningLabelUntilDone(t *testing.T) {
 
 	a.Done(call, "3 results", false)
 	a.Start(ToolCall{Agent: "main", Label: "read_file a.go", Step: 2, Index: 0, Count: 1})
-	if got := screenText(out.String()); strings.Contains(got, "indexing") || !strings.Contains(got, "read_file a.go") {
+	if got := screenText(out.String()); strings.Contains(got, "indexing") || !strings.Contains(got, "Read(a.go)") {
 		t.Fatalf("detail outlived its call: %q", got)
 	}
 	a.Finish()
@@ -341,5 +342,225 @@ func TestActivitySpinnerFrameIsOneWrite(t *testing.T) {
 			t.Fatalf("no spinner frame that clears and draws in one write among %d writes", n)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// scrollback is what stays on screen of out once its status zone is erased.
+func scrollback(out *lockedBuffer) string {
+	return strings.Join(replayTerminal(out.String()), "\n")
+}
+
+// subagentTurn starts a main-agent task call running sub-agent task-1 on an
+// Activity with a fake clock, as a turn with one sub-agent does.
+func subagentTurn(t *testing.T, out *lockedBuffer, width int) (*Activity, ToolCall, func(time.Duration)) {
+	t.Helper()
+	a := NewActivity(NewRenderer(out, NewStyles(true)), true, func() int { return width })
+	var nowMu sync.Mutex
+	now := time.Unix(1000, 0)
+	a.now = func() time.Time { nowMu.Lock(); defer nowMu.Unlock(); return now }
+	advance := func(d time.Duration) { nowMu.Lock(); now = now.Add(d); nowMu.Unlock() }
+	parent := ToolCall{Agent: "main", Label: "task: Inspect memory usage", Step: 1, Index: 0, Count: 1}
+	a.Start(parent)
+	a.SubagentStart(parent, "task-1")
+	return a, parent, advance
+}
+
+func subTool(a *Activity, step int, label, result string) {
+	c := ToolCall{Agent: "task-1", Label: label, Step: step, Index: 0, Count: 1}
+	a.Start(c)
+	a.Done(c, result, false)
+}
+
+// zone is the status zone as drawn now: the sub-agent blocks and the spinner line.
+func zone(a *Activity) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	blocks, line, _ := a.zoneLocked()
+	return strings.Join(append(blocks, line), "\n")
+}
+
+func TestSubagentBlockShowsLatestCallsThenCollapsesToDone(t *testing.T) {
+	t.Parallel()
+
+	var out lockedBuffer
+	a, parent, advance := subagentTurn(t, &out, 80)
+	subTool(a, 1, "bash: free -m", "pass, 0.0s")
+	subTool(a, 2, "read_file /proc/meminfo", "/proc/meminfo:1-50")
+	if got, want := zone(a), "⠋ Task(Inspect memory usage)\n"+
+		"  ⎿  Bash(free -m)\n"+
+		"     Read(/proc/meminfo)\n"+
+		"     2 tool uses · 0s\n"+
+		"⠋ waiting for 1 sub-agent…  0s"; got != want {
+		t.Fatalf("block:\n%s\nwant:\n%s", got, want)
+	}
+
+	for i, l := range []string{"bash: vm_stat", "grep Swap", "bash: ps -eo pid,rss | head -16"} {
+		subTool(a, 3+i, l, "")
+	}
+	a.SubagentTokens("task-1", 12_400)
+	advance(23 * time.Second)
+	if got, want := zone(a), "⠋ Task(Inspect memory usage)\n"+
+		"  ⎿  Bash(vm_stat)\n"+
+		"     Search(Swap)\n"+
+		"     Bash(ps -eo pid,rss | head -16)\n"+
+		"     +2 more tool uses · 12.4k tokens · 23s\n"+
+		"⠋ waiting for 1 sub-agent…  23s"; got != want {
+		t.Fatalf("block after five calls:\n%s\nwant:\n%s", got, want)
+	}
+	if strings.Contains(scrollback(&out), "⏺") {
+		t.Fatalf("a sub-agent's tool call was printed into the transcript:\n%s", scrollback(&out))
+	}
+
+	advance(41 * time.Second)
+	a.SubagentEnd("task-1", "Memory is fine.", "")
+	a.SubagentTokens("task-1", 31_200)
+	a.Done(parent, "task-1 (6 steps)", false)
+	a.Finish()
+	if got, want := scrollback(&out), "⏺ Task(Inspect memory usage)\n  ⎿  Done (5 tool uses · 31.2k tokens · 1m 4s)\n"; got != want {
+		t.Fatalf("transcript = %q, want %q", got, want)
+	}
+}
+
+func TestParallelSubagentsStackAndFailuresShow(t *testing.T) {
+	t.Parallel()
+
+	var out lockedBuffer
+	a, first, _ := subagentTurn(t, &out, 80)
+	first.Count = 2
+	second := ToolCall{Agent: "main", Label: "task: List big processes", Step: 1, Index: 1, Count: 2}
+	a.Start(second)
+	a.SubagentStart(second, "task-2")
+	if got := zone(a); strings.Count(got, "⠋ Task(") != 2 || !strings.Contains(got, "waiting for 2 sub-agents…") {
+		t.Fatalf("two sub-agents should stack:\n%s", got)
+	}
+
+	// The second ends first: its entry waits for the first call's, in call order.
+	a.SubagentEnd("task-2", "", "Stopped: an action was declined")
+	a.Done(second, "stopped by user", true)
+	if got := scrollback(&out); strings.Contains(got, "⏺") {
+		t.Fatalf("the second call's entry came before the first's: %q", got)
+	}
+	// The first never finishes: Ctrl+C ended the turn.
+	a.Finish()
+	want := "⏺ Task(Inspect memory usage)\n  ⎿  Interrupted (0 tool uses · 0s)\n" +
+		"⏺ Task(List big processes)\n  ⎿  Stopped: an action was declined (0 tool uses · 0s)\n"
+	if got := scrollback(&out); !strings.Contains(got, "⏺ Task(List big processes)\n  ⎿  Stopped: an action was declined (0 tool uses · 0s)\n") ||
+		!strings.Contains(got, "⏺ Task(Inspect memory usage)\n  ⎿  Interrupted (0 tool uses · 0s)\n") {
+		t.Fatalf("transcript = %q, want both entries as in %q", got, want)
+	}
+}
+
+func TestSubagentBlocksFitTheTerminalHeight(t *testing.T) {
+	t.Parallel()
+
+	var out lockedBuffer
+	a, _, _ := subagentTurn(t, &out, 80)
+	a.SetHeight(func() int { return 8 })
+	for i := 2; i <= 4; i++ {
+		c := ToolCall{Agent: "main", Label: "task: job", Step: 1, Index: i, Count: 5}
+		a.Start(c)
+		a.SubagentStart(c, "task-"+string(rune('0'+i)))
+	}
+	for i := range 6 {
+		subTool(a, i+1, "bash: step", "")
+	}
+	got := zone(a)
+	if rows := strings.Count(got, "\n") + 1; rows > 7 {
+		t.Fatalf("%d rows on an 8-row terminal:\n%s", rows, got)
+	}
+	if !strings.Contains(got, "more sub-agents running") {
+		t.Errorf("hidden sub-agents are not counted:\n%s", got)
+	}
+}
+
+func TestCtrlOExpandsRunningSubagentsAndPrintsTheLastOnes(t *testing.T) {
+	t.Parallel()
+
+	var out lockedBuffer
+	a, parent, _ := subagentTurn(t, &out, 80)
+	labels := []string{"bash: free -m", "read_file /proc/meminfo", "bash: vm_stat", "grep Swap", "bash: ps aux"}
+	for i, l := range labels {
+		subTool(a, i+1, l, "")
+	}
+	a.toggleDetails()
+	expanded := zone(a)
+	for _, want := range []string{"Bash(free -m)", "Read(/proc/meminfo)", "Bash(ps aux)", "5 tool uses"} {
+		if !strings.Contains(expanded, want) {
+			t.Errorf("expanded block misses %q:\n%s", want, expanded)
+		}
+	}
+	a.toggleDetails()
+	if strings.Contains(zone(a), "Bash(free -m)") {
+		t.Errorf("a second ctrl+o should collapse the block:\n%s", zone(a))
+	}
+
+	a.SubagentEnd("task-1", "Memory is fine.\nSwap is unused.", "")
+	a.Done(parent, "", false)
+	a.Finish()
+	out.mu.Lock()
+	out.buf.Reset()
+	out.mu.Unlock()
+
+	// With nothing running, ctrl+o prints every call and the answer.
+	a.toggleDetails()
+	got := scrollback(&out)
+	for _, want := range append([]string{"⏺ Task(Inspect memory usage)", "  ⎿  Bash(free -m)", "     Done (5 tool uses · 0s)", "     Memory is fine.", "     Swap is unused."}, "     Search(Swap)") {
+		if !strings.Contains(got, want) {
+			t.Errorf("details miss %q:\n%s", want, got)
+		}
+	}
+	if a.detailsText() == "" {
+		t.Error("the classic prompt's details are empty")
+	}
+}
+
+func TestCtrlOAtTheClassicPromptPrintsDetailsAboveTheBox(t *testing.T) {
+	t.Parallel()
+
+	var out lockedBuffer
+	a, parent, _ := subagentTurn(t, &out, 80)
+	subTool(a, 1, "bash: free -m", "")
+	a.SubagentEnd("task-1", "Memory is fine.", "")
+	a.Done(parent, "", false)
+	a.Finish()
+
+	var term lockedBuffer
+	ed := NewEditor(EditorOptions{In: strings.NewReader("\x0fhi\r"), Out: &term, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
+	NewPrompter(PrompterOptions{Editor: ed, Activity: a})
+	line, err := ed.ReadLine(t.Context(), "> ")
+	if err != nil || line != "hi" {
+		t.Fatalf("ReadLine = (%q, %v)", line, err)
+	}
+	screen := strings.Join(replayTerminal(term.String()), "\n")
+	details := strings.Index(screen, "  ⎿  Bash(free -m)")
+	if details < 0 || !strings.Contains(screen, "     Memory is fine.") || strings.Index(screen, "> hi") < details {
+		t.Fatalf("details should print above the input box:\n%s", screen)
+	}
+}
+
+func TestNestedExplorerClosesWithItsCallInTheTasksBlock(t *testing.T) {
+	t.Parallel()
+
+	var out lockedBuffer
+	a, parent, _ := subagentTurn(t, &out, 80)
+	explore := ToolCall{Agent: "task-1", Label: "explore_codebase: where is retry", Step: 1, Index: 0, Count: 1}
+	a.Start(explore)
+	a.SubagentStart(explore, "explore-1")
+	read := ToolCall{Agent: "explore-1", Label: "read_file retry.go", Step: 1, Index: 0, Count: 1}
+	a.Start(read)
+	a.Done(read, "", false)
+	if got := zone(a); !strings.Contains(got, "⠋ Explore(where is retry)") || !strings.Contains(got, "  ⎿  Read(retry.go)") {
+		t.Fatalf("the explorer should have its own block:\n%s", got)
+	}
+	a.SubagentEnd("explore-1", "in retry.go", "")
+	a.Done(explore, "1 steps", false)
+	if got := zone(a); strings.Contains(got, "⠋ Explore(") || !strings.Contains(got, "  ⎿  Explore(where is retry)") {
+		t.Fatalf("the explorer's block should close, its call staying in the task's block:\n%s", got)
+	}
+	a.SubagentEnd("task-1", "done", "")
+	a.Done(parent, "", false)
+	a.Finish()
+	if got := scrollback(&out); strings.Count(got, "⏺") != 1 || !strings.Contains(got, "Done (1 tool use") {
+		t.Fatalf("only the task prints an entry:\n%s", got)
 	}
 }

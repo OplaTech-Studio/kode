@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/procgroup"
-	"github.com/SangTran-127/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 )
 
 func TestIntegrationSandboxedSubagentCanCommitInItsWorktreeButNotTouchTheMainCheckout(t *testing.T) {

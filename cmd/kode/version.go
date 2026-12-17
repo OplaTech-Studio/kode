@@ -10,7 +10,7 @@ import (
 //	go build -ldflags "-X main.version=v0.1.0 -X main.commit=1a2b3c4 -X main.date=2026-12-17T00:00:00Z"
 //
 // Empty values fall back to the build info the Go toolchain embeds, so
-// `go install github.com/SangTran-127/kode/cmd/kode@v0.1.0` still reports v0.1.0.
+// `go install github.com/OplaTech-Studio/kode/cmd/kode@v0.1.0` still reports v0.1.0.
 var (
 	version string
 	commit  string

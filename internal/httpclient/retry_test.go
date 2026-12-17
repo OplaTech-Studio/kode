@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 )
 
 func TestRetrySucceedsAfterTransientFailures(t *testing.T) {

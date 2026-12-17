@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 func readOutlineTool(t *testing.T, idx *codeindex.Indexer) tools.Tool {

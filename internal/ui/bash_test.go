@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func newBashEditor(input string, history []ui.HistoryEntry, onHistory func(ui.HistoryEntry)) (*ui.Editor, *bytes.Buffer) {

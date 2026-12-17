@@ -11,14 +11,14 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 const maxPersistableSubcommands = 5
 
-// ErrSubagentCannotWidenPolicy is returned when a narrowed child Authorizer attempts
-// to persist allow rules or widen session permissions.
-var ErrSubagentCannotWidenPolicy = errors.New("sub-agent policy is read-only and cannot widen permissions")
+// ErrSubagentCannotWidenPolicy is returned when a read-only sub-agent's
+// Authorizer is asked to persist allow rules or widen the session mode.
+var ErrSubagentCannotWidenPolicy = errors.New("read-only sub-agent policy cannot widen permissions")
 
 // Mode represents the active Claude Code-style approval mode cycled via Shift+Tab.
 type Mode string
@@ -28,8 +28,10 @@ const (
 	ModeAcceptEdits Mode = "acceptEdits"
 	// ModeAuto approves edits and every command the OS sandbox can contain
 	// (writes only inside the worktree, no network). It still asks for network
-	// use, ask rules, risky options, privilege wrappers, paths outside the
-	// worktree and the project tmp dir, environment dumps, background
+	// use, ask rules, risky options, privilege wrappers, writes to paths
+	// outside the worktree and the project tmp dir, reads there except of
+	// system files that hold no secrets (see systemReadOK), changing to a
+	// directory outside the worktree, environment dumps, background
 	// processes, shell strings it cannot read, and, once any deny or ask rule
 	// is configured, interpreters, scripts and recipe runners whose code those
 	// rules cannot see. Without a sandbox it behaves like acceptEdits.
@@ -76,31 +78,103 @@ type AuthorizerOptions struct {
 	HomeKodeDir         string
 	PermissionsFilePath string
 	SandboxAvailable    bool
+	// GlobalConfigPath is ~/.kode/config.yaml, where /permissions saves rules
+	// for every project; empty leaves those rules read-only.
+	GlobalConfigPath string
+	// RepoRules are the ask and deny rules of the project .kode.yaml and
+	// SessionAllow the --allow prefixes. Config already holds both, appended
+	// after the user's own rules as config.Load and --allow add them; they
+	// are named here so each rule can be shown with its source.
+	RepoRules    config.PermissionsConfig
+	SessionAllow []string
 }
 
-// Authorizer enforces the frozen session permission policy (deny -> ask -> allow),
+// Authorizer enforces the session permission policy (deny -> ask -> allow),
 // shell AST splitting, safe-literal validation, and per-command flag allowlists.
+//
+// The mode and the allow, ask and deny rules (configured, saved, granted with
+// "don't ask again" or edited in /permissions) live in a sessionPolicy that
+// the main agent and every sub-agent derived from it share, so a mode switch
+// or a rule change made through any of them applies to all at once.
+// Everything else is per agent and immutable after construction: the
+// worktree root, read-only narrowing, and a child's extra deny rules.
 type Authorizer struct {
 	worktreeRoot     string
 	homeKodeDir      string
 	userHome         string // what "~" and $HOME expand to
 	projectTmp       string // ~/.kode/projects/<id>/tmp, the sandbox's TMPDIR
-	permissionsFile  string
 	sandboxAvailable bool
 	isSubagent       bool
 	readOnly         bool
+	extraDeny        [][]string // a sub-agent's own deny rules
+	session          *sessionPolicy
+}
 
-	mu         sync.RWMutex
-	mode       Mode
-	denyRules  [][]string
-	askRules   [][]string
+// sessionPolicy is the live permission state of one session.
+//
+// Lock order: saveMu before mu. mu is held only to read or update the fields
+// below and never while acquiring another lock or doing I/O; saveMu
+// serialises writes of permissions.yaml and config.yaml so that the last
+// snapshot written is the newest. Authorizer has no other locks.
+type sessionPolicy struct {
+	saveMu           sync.Mutex
+	permissionsFile  string
+	globalConfigPath string
+
+	mu      sync.RWMutex
+	mode    Mode
+	sources ruleSources
+	// The compiled rules are replaced as a whole on every change, never
+	// written in place, so readers may keep a snapshot of the slices.
 	allowRules [][]string
-	savedRaw   []string
+	askRules   [][]string
+	denyRules  [][]string
+}
+
+// ruleSources holds the rule lists by where they are kept.
+type ruleSources struct {
+	global, project, repo, session config.PermissionsConfig
+}
+
+var ruleSourceOrder = []config.RuleSource{config.SourceGlobal, config.SourceProject, config.SourceRepo, config.SourceSession}
+
+func (r *ruleSources) of(src config.RuleSource) *config.PermissionsConfig {
+	switch src {
+	case config.SourceGlobal:
+		return &r.global
+	case config.SourceProject:
+		return &r.project
+	case config.SourceRepo:
+		return &r.repo
+	default:
+		return &r.session
+	}
+}
+
+// compileLocked rebuilds the compiled rules from the sources; s.mu is held.
+func (s *sessionPolicy) compileLocked() {
+	var allow, ask, deny []string
+	for _, src := range ruleSourceOrder {
+		p := s.sources.of(src)
+		allow = append(allow, p.AllowCommands...)
+		ask = append(ask, p.AskCommands...)
+		deny = append(deny, p.DenyCommands...)
+	}
+	s.allowRules, s.askRules, s.denyRules = compilePrefixRules(allow), compilePrefixRules(ask), compilePrefixRules(deny)
+}
+
+// trimTail drops tail from the end of all when all ends with it.
+func trimTail(all, tail []string) []string {
+	n := len(all) - len(tail)
+	if n >= 0 && slices.Equal(all[n:], tail) {
+		return slices.Clip(all[:n])
+	}
+	return slices.Clip(all)
 }
 
 // NewAuthorizer loads repo-scoped permissions.yaml once and freezes the policy in memory.
 func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
-	savedAllow, err := loadSavedPermissions(opts.PermissionsFilePath)
+	project, err := config.LoadProjectPermissions(opts.PermissionsFilePath)
 	if err != nil {
 		return nil, err
 	}
@@ -114,27 +188,38 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 		return nil, fmt.Errorf("invalid permission mode %q", opts.Config.DefaultMode)
 	}
 
-	var allowCombined []string
-	allowCombined = append(allowCombined, opts.Config.AllowCommands...)
-	allowCombined = append(allowCombined, savedAllow...)
-
 	userHome, err := os.UserHomeDir()
 	if err != nil {
 		userHome = "/" // "~" then still lands outside the worktree
 	}
+
+	session := &sessionPolicy{
+		permissionsFile:  opts.PermissionsFilePath,
+		globalConfigPath: opts.GlobalConfigPath,
+		mode:             mode,
+		sources: ruleSources{
+			global: config.PermissionsConfig{
+				AllowCommands: trimTail(opts.Config.AllowCommands, opts.SessionAllow),
+				AskCommands:   trimTail(opts.Config.AskCommands, opts.RepoRules.AskCommands),
+				DenyCommands:  trimTail(opts.Config.DenyCommands, opts.RepoRules.DenyCommands),
+			},
+			project: project,
+			repo: config.PermissionsConfig{
+				AskCommands:  slices.Clone(opts.RepoRules.AskCommands),
+				DenyCommands: slices.Clone(opts.RepoRules.DenyCommands),
+			},
+			session: config.PermissionsConfig{AllowCommands: slices.Clone(opts.SessionAllow)},
+		},
+	}
+	session.compileLocked()
 
 	return &Authorizer{
 		worktreeRoot:     absOrEmpty(opts.WorktreeRoot),
 		homeKodeDir:      absOrEmpty(opts.HomeKodeDir),
 		userHome:         userHome,
 		projectTmp:       projectTmpDir(opts.PermissionsFilePath),
-		permissionsFile:  opts.PermissionsFilePath,
 		sandboxAvailable: opts.SandboxAvailable,
-		mode:             mode,
-		denyRules:        compilePrefixRules(opts.Config.DenyCommands),
-		askRules:         compilePrefixRules(opts.Config.AskCommands),
-		allowRules:       compilePrefixRules(allowCombined),
-		savedRaw:         slices.Clone(savedAllow),
+		session:          session,
 	}, nil
 }
 
@@ -157,152 +242,263 @@ func absOrEmpty(p string) string {
 	return p
 }
 
-// Mode returns the current session permission mode.
+// Mode returns the mode this agent runs under: the session's current mode,
+// or plan for a read-only sub-agent.
 func (a *Authorizer) Mode() Mode {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.mode
+	if a.readOnly {
+		return ModePlan
+	}
+	a.session.mu.RLock()
+	defer a.session.mu.RUnlock()
+	return a.session.mode
 }
 
 // CycleMode transitions default -> acceptEdits -> auto -> plan -> default (bound to Shift+Tab).
+// Only the main agent cycles; running sub-agents see the new mode at their
+// next permission check.
 func (a *Authorizer) CycleMode() Mode {
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.isSubagent {
-		return a.mode
+		return a.Mode()
 	}
-	switch a.mode {
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
+	switch a.session.mode {
 	case ModeDefault:
-		a.mode = ModeAcceptEdits
+		a.session.mode = ModeAcceptEdits
 	case ModeAcceptEdits:
-		a.mode = ModeAuto
+		a.session.mode = ModeAuto
 	case ModeAuto:
-		a.mode = ModePlan
+		a.session.mode = ModePlan
 	default:
-		a.mode = ModeDefault
+		a.session.mode = ModeDefault
 	}
-	return a.mode
+	return a.session.mode
 }
 
-// EnableAcceptEdits switches the active session mode to acceptEdits (when [a] is chosen).
+// EnableAcceptEdits switches the session from default to acceptEdits when the
+// person answers an edit prompt of any agent with "accept edits". A prompt
+// answered after the mode already changed (to auto or plan) leaves it alone.
 func (a *Authorizer) EnableAcceptEdits() error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.isSubagent || a.readOnly {
+	if a.readOnly {
 		return ErrSubagentCannotWidenPolicy
 	}
-	a.mode = ModeAcceptEdits
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
+	if a.session.mode == ModeDefault {
+		a.session.mode = ModeAcceptEdits
+	}
 	return nil
 }
 
-// NarrowChild derives an isolated sub-agent Authorizer that inherits all parent
-// restrictions, optionally adds extraDeny rules or forces readOnly mode, and can
-// never widen or persist permissions.
+// NarrowChild derives a sub-agent Authorizer. It follows the session's live
+// mode and allow rules, adds extraDeny rules of its own, and with readOnly
+// runs in plan mode and can neither edit, run shell commands nor grant
+// anything. Read-only narrowing is kept by children of a read-only child.
 func (a *Authorizer) NarrowChild(readOnly bool, extraDeny []string) *Authorizer {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
-	childDeny := slices.Clone(a.denyRules)
-	childDeny = append(childDeny, compilePrefixRules(extraDeny)...)
-
-	childMode := a.mode
-	if readOnly {
-		childMode = ModePlan
-	}
-
-	return &Authorizer{
-		worktreeRoot:     a.worktreeRoot,
-		homeKodeDir:      a.homeKodeDir,
-		userHome:         a.userHome,
-		projectTmp:       a.projectTmp,
-		sandboxAvailable: a.sandboxAvailable,
-		isSubagent:       true,
-		readOnly:         readOnly,
-		mode:             childMode,
-		denyRules:        childDeny,
-		askRules:         slices.Clone(a.askRules),
-		allowRules:       slices.Clone(a.allowRules),
-	}
+	c := *a
+	c.isSubagent = true
+	c.readOnly = a.readOnly || readOnly
+	c.extraDeny = append(slices.Clone(a.extraDeny), compilePrefixRules(extraDeny)...)
+	return &c
 }
 
 // WithWorktreeRoot returns a copy of a sub-agent Authorizer rooted at a task
 // worktree: path checks, auto-mode "outside the workspace" asks and relative
-// paths all refer to that worktree instead of the main checkout.
+// paths all refer to that worktree instead of the main checkout. The copy
+// still shares the session's mode and grants.
 func (a *Authorizer) WithWorktreeRoot(root string) *Authorizer {
 	if a == nil {
 		return nil
 	}
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return &Authorizer{
-		worktreeRoot:     absOrEmpty(root),
-		homeKodeDir:      a.homeKodeDir,
-		userHome:         a.userHome,
-		projectTmp:       a.projectTmp,
-		sandboxAvailable: a.sandboxAvailable,
-		isSubagent:       a.isSubagent,
-		readOnly:         a.readOnly,
-		mode:             a.mode,
-		denyRules:        slices.Clone(a.denyRules),
-		askRules:         slices.Clone(a.askRules),
-		allowRules:       slices.Clone(a.allowRules),
-	}
+	c := *a
+	c.worktreeRoot = absOrEmpty(root)
+	return &c
 }
 
-// CheckEdit evaluates whether edit_file / write_file may proceed under the current mode.
+// CheckEdit evaluates whether edit_file / write_file may proceed under the
+// current mode. It reads the live session state, so calling it again right
+// before showing a queued edit prompt tells whether that prompt is still
+// needed.
 func (a *Authorizer) CheckEdit(_ string) Decision {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-
-	if a.readOnly || a.mode == ModePlan {
+	switch a.Mode() {
+	case ModePlan:
 		return DecisionDeny
-	}
-	if a.mode == ModeAcceptEdits || a.mode == ModeAuto {
+	case ModeAcceptEdits, ModeAuto:
 		return DecisionAllow
+	default:
+		return DecisionAsk
 	}
-	return DecisionAsk
 }
 
 // SandboxAvailable reports whether shell commands run inside the OS sandbox,
 // which auto mode relies on to run commands without asking.
 func (a *Authorizer) SandboxAvailable() bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
 	return a.sandboxAvailable
 }
 
-// PersistShellPrefixes appends user-approved [p] command prefixes to the in-memory
-// frozen allowlist and saves them to permissions.yaml without re-reading disk.
+// Reevaluate checks a shell command that is waiting for approval against the
+// live session state. The prompt layer calls it right before showing a queued
+// prompt: when several agents asked for the same command and the person
+// answered one of them with "don't ask again" (or switched mode), the others
+// now come back DecisionAllow and need no prompt. It is EvaluateShell under a
+// name that states this contract.
+func (a *Authorizer) Reevaluate(cmd string) ShellPlan {
+	return a.EvaluateShell(cmd)
+}
+
+// PersistPreview returns the command prefixes PersistShellPrefixes would
+// save for plan, normalised and in order, for the "don't ask again for ..."
+// option of an approval prompt. It is empty when the plan offers no such
+// option.
+func (a *Authorizer) PersistPreview(plan ShellPlan) []string {
+	if !plan.CanPersistPrefix || a.readOnly {
+		return nil
+	}
+	var out []string
+	for _, raw := range plan.PersistPrefixes {
+		if p, ok := normalizePrefix(raw); ok && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// normalizePrefix collapses whitespace and rejects an empty prefix or one
+// that would allow any command (a wrapper or an interpreter).
+func normalizePrefix(raw string) (string, bool) {
+	trimmed := strings.Join(strings.Fields(raw), " ")
+	if trimmed == "" || !persistable(strings.Fields(trimmed)) {
+		return "", false
+	}
+	return trimmed, true
+}
+
+// PersistShellPrefixes adds user-approved "don't ask again" command prefixes
+// to the project's allow rules, which every agent of the session sees at its
+// next check, and saves them to permissions.yaml. Any agent but a read-only
+// sub-agent may record the person's answer.
 func (a *Authorizer) PersistShellPrefixes(prefixes []string) error {
 	if len(prefixes) == 0 {
 		return nil
 	}
-
-	a.mu.Lock()
-	if a.isSubagent || a.readOnly {
-		a.mu.Unlock()
+	if a.readOnly {
 		return ErrSubagentCannotWidenPolicy
 	}
-	added := false
-	for _, raw := range prefixes {
-		trimmed := strings.Join(strings.Fields(raw), " ")
-		if trimmed == "" || slices.Contains(a.savedRaw, trimmed) {
-			continue
-		}
-		tokens := strings.Fields(trimmed)
-		if !persistable(tokens) {
-			continue
-		}
-		a.savedRaw = append(a.savedRaw, trimmed)
-		a.allowRules = append(a.allowRules, tokens)
-		added = true
-	}
-	snapshot := slices.Clone(a.savedRaw)
-	permPath := a.permissionsFile
-	a.mu.Unlock()
+	s := a.session
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 
-	if !added || strings.TrimSpace(permPath) == "" {
+	s.mu.Lock()
+	var added []string
+	for _, raw := range prefixes {
+		p, ok := normalizePrefix(raw)
+		if !ok || slices.Contains(s.sources.project.AllowCommands, p) || slices.Contains(added, p) {
+			continue
+		}
+		added = append(added, p)
+	}
+	s.sources.project.AllowCommands = append(slices.Clip(s.sources.project.AllowCommands), added...)
+	if len(added) > 0 {
+		s.compileLocked()
+	}
+	s.mu.Unlock()
+
+	if len(added) == 0 || strings.TrimSpace(s.permissionsFile) == "" {
 		return nil
 	}
-	return savePermissionsFile(permPath, snapshot)
+	return config.EditPermissionRules(s.permissionsFile, config.SourceProject, "", config.RuleAllow, added)
+}
+
+// SetMode switches the session to mode (the /permissions picker). Only the
+// main agent changes the mode.
+func (a *Authorizer) SetMode(mode Mode) error {
+	switch mode {
+	case ModeDefault, ModeAcceptEdits, ModeAuto, ModePlan:
+	default:
+		return fmt.Errorf("invalid permission mode %q", mode)
+	}
+	if a.isSubagent {
+		return ErrSubagentCannotWidenPolicy
+	}
+	a.session.mu.Lock()
+	a.session.mode = mode
+	a.session.mu.Unlock()
+	return nil
+}
+
+// Rules lists every command-prefix rule of the session with its source:
+// config.yaml, the project's permissions.yaml, the repository's .kode.yaml
+// and this session only, each in allow, ask, deny order.
+func (a *Authorizer) Rules() []config.PermissionRule {
+	a.session.mu.RLock()
+	defer a.session.mu.RUnlock()
+	var out []config.PermissionRule
+	for _, src := range ruleSourceOrder {
+		p := a.session.sources.of(src)
+		for _, list := range config.RuleLists {
+			for _, prefix := range *p.List(list) {
+				out = append(out, config.PermissionRule{List: list, Prefix: prefix, Source: src})
+			}
+		}
+	}
+	return out
+}
+
+// RuleFile is the file rules of src are saved in, empty for rules that live
+// only in this session or cannot be edited.
+func (a *Authorizer) RuleFile(src config.RuleSource) string {
+	switch src {
+	case config.SourceGlobal:
+		return a.session.globalConfigPath
+	case config.SourceProject:
+		return a.session.permissionsFile
+	}
+	return ""
+}
+
+// EditRule adds prefix to list to of src (from empty), removes it from list
+// from (to empty) or moves it between lists, saves the change to the source's
+// file and applies it to every agent of the session at once. The
+// repository's .kode.yaml is read-only, and an allow rule that would allow
+// any command (a wrapper or an interpreter) is refused.
+func (a *Authorizer) EditRule(src config.RuleSource, from, to config.RuleList, prefix string) error {
+	if a.isSubagent {
+		return ErrSubagentCannotWidenPolicy
+	}
+	if from == "" && to == "" || from == to {
+		return errors.New("nothing to change")
+	}
+	p, err := config.NormalizeRulePrefix(prefix)
+	if err != nil {
+		return err
+	}
+	if to == config.RuleAllow && !persistable(strings.Fields(p)) {
+		return fmt.Errorf("an allow rule for %q would allow any command; add it to config.yaml by hand if you mean it", p)
+	}
+	s := a.session
+	path := a.RuleFile(src)
+	switch src {
+	case config.SourceGlobal:
+		if path == "" {
+			return errors.New("this session has no config.yaml to save rules in")
+		}
+	case config.SourceProject, config.SourceSession:
+	default:
+		return errors.New("rules from the repository's .kode.yaml are read-only; edit the file itself")
+	}
+
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if path != "" {
+		if err := config.EditPermissionRule(path, src, from, to, p); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.sources.of(src).EditRule(from, to, p); err != nil && path == "" {
+		return err
+	}
+	s.compileLocked()
+	return nil
 }

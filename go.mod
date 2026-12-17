@@ -1,4 +1,4 @@
-module github.com/SangTran-127/kode
+module github.com/OplaTech-Studio/kode
 
 go 1.27.1
 

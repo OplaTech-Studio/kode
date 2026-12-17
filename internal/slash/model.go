@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // addModelLabel is the last row of the /model picker.
@@ -82,9 +82,13 @@ func (r *Router) pickModel(ctx context.Context) (string, error) {
 	models := r.configuredModels(snap)
 	items := make([]ui.PickItem, 0, len(models)+1)
 	for _, m := range models {
+		note := modelNote(m, snap.Fast.Model != "" && strings.EqualFold(snap.Fast.Model, m.Model))
+		if len(r.opts.Config.Providers) > 1 {
+			note = joinNote(defaultProviderName(m.Provider), note)
+		}
 		items = append(items, ui.PickItem{
 			Label:   m.Model,
-			Note:    modelNote(m, snap.Fast.Model != "" && strings.EqualFold(snap.Fast.Model, m.Model)),
+			Note:    note,
 			Current: strings.EqualFold(m.Model, snap.Main.Model),
 			Keys:    modelKeys,
 		})
@@ -95,7 +99,7 @@ func (r *Router) pickModel(ctx context.Context) (string, error) {
 		return pickCancelled, err
 	}
 	if idx == len(models) {
-		return r.addModel(ctx, "", "")
+		return r.addModel(ctx, "", "", "")
 	}
 	switch m := models[idx]; key {
 	case 'd':
@@ -128,7 +132,7 @@ func (r *Router) typedModel(ctx context.Context, name, effort string) (string, e
 	if !yes {
 		return "model unchanged: " + ui.TermSafe(name) + " is not in your models (/model lists them)", nil
 	}
-	return r.addModel(ctx, name, effort)
+	return r.addModel(ctx, "", name, effort)
 }
 
 // selectUnlisted keeps the switch to an unknown model working where nobody
@@ -248,14 +252,21 @@ func (r *Router) setFastModel(snap config.ModelsConfig, m config.ModelSpec) (str
 	return "fast model set to " + safe + note, nil
 }
 
-// addModel adds a model of the main model's provider to models.choices, then
-// switches to it like a picked model. Without a name it lists what GET
-// /models offers, or asks for a name when the provider lists nothing. The
-// context window, prices and image support come from that list when it has
-// them; a missing context window is asked for, the rest stays off.
-func (r *Router) addModel(ctx context.Context, name, effort string) (string, error) {
+// addModel adds a model of provider to models.choices, then switches to it
+// like a picked model. Without a provider it is the main model's, or the user
+// picks one when there are several. Without a name it lists what GET /models
+// offers, or asks for a name when the provider lists nothing. The context
+// window, prices and image support come from that list when it has them; a
+// missing context window is asked for, the rest stays off.
+func (r *Router) addModel(ctx context.Context, provider, name, effort string) (string, error) {
 	snap := r.opts.Models.ModelsSnapshot()
-	provider := defaultProviderName(snap.Main.Provider)
+	if provider == "" {
+		var ok bool
+		var err error
+		if provider, ok, err = r.pickModelProvider(ctx, defaultProviderName(snap.Main.Provider)); err != nil || !ok {
+			return pickCancelled, err
+		}
+	}
 	infos, listErr := r.opts.Models.ListModels(ctx, provider)
 	if cancelledByUser(listErr) {
 		return pickCancelled, nil
@@ -338,6 +349,27 @@ func (r *Router) addModel(ctx context.Context, name, effort string) (string, err
 	// Making it the default saves to the same file; say where only once.
 	out = strings.TrimSuffix(out, note)
 	return strings.Join(append(lines, out), "\n"), err
+}
+
+// pickModelProvider asks which provider a new model comes from when there
+// is more than one, offering current first.
+func (r *Router) pickModelProvider(ctx context.Context, current string) (string, bool, error) {
+	names := r.providerNames()
+	if len(names) < 2 {
+		return current, true, nil
+	}
+	if i := slices.Index(names, current); i > 0 {
+		names = slices.Insert(slices.Delete(names, i, i+1), 0, current)
+	}
+	items := make([]ui.PickItem, len(names))
+	for i, n := range names {
+		items[i] = ui.PickItem{Label: n, Note: ui.TermSafe(providerHost(r.opts.Config.Providers[n].BaseURL)), Current: n == current}
+	}
+	idx, ok, err := r.pick(ctx, "Add a model from which provider?", items)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	return names[idx], true, nil
 }
 
 // askContextWindow asks for a context window until it reads one.

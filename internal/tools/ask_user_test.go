@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/tools"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 type fakeAskApprover struct {
@@ -228,7 +228,7 @@ func TestAskUserToolStatusLineHasOneSummary(t *testing.T) {
 	_, label := reg.Risk("ask_user", args)
 	var buf strings.Builder
 	ui.NewRenderer(&buf, ui.NewStyles(true)).ToolStatus("main", label, out.Summary, false)
-	if got := strings.TrimSpace(buf.String()); got != "✓ ask_user (2 answers)" {
-		t.Fatalf("status line = %q, want %q", got, "✓ ask_user (2 answers)")
+	if got, want := strings.TrimSpace(buf.String()), "⏺ ask_user\n  ⎿  2 answers"; got != want {
+		t.Fatalf("status = %q, want %q", got, want)
 	}
 }

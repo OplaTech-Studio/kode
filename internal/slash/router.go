@@ -18,13 +18,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/lsp"
-	"github.com/SangTran-127/kode/internal/memory"
-	"github.com/SangTran-127/kode/internal/sandbox"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/lsp"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // ModelController is the consumer-side interface required from llm.Router.
@@ -59,13 +59,6 @@ type MascotStore interface {
 	Reset() error
 }
 
-// PermissionController inspects or cycles the active session permission mode.
-// Both return the mode's name as the footer shows it ("accept edits").
-type PermissionController interface {
-	Mode() string
-	CycleMode() string
-}
-
 // PinnedMemoryStore manages ~/.kode/projects/<repo-id>/MEMORY.md (<= 150 lines).
 type PinnedMemoryStore interface {
 	Path() string
@@ -81,14 +74,16 @@ type SessionResumer interface {
 }
 
 // SessionPicker asks the user through the terminal: arrow-key lists for
-// /resume and /model, a yes/no question and a line of text (implemented by
-// *ui.Prompter). CanAnswer is false without a terminal.
+// /resume, /model and /provider, a yes/no question, a line of text and a
+// masked API key (implemented by *ui.Prompter). CanAnswer is false without a
+// terminal.
 type SessionPicker interface {
 	CanAnswer() bool
 	Pick(ctx context.Context, title string, items []ui.PickItem) (int, bool, error)
 	PickKey(ctx context.Context, title string, items []ui.PickItem) (idx int, key rune, ok bool, err error)
 	Confirm(ctx context.Context, question string) (bool, error)
 	AskLine(ctx context.Context, label, def string) (val string, ok bool, err error)
+	AskSecret(ctx context.Context, label string) (key config.Secret, ok bool, err error)
 }
 
 // LSPController inspects or restarts opportunistic workspace language servers (/lsp).
@@ -138,6 +133,9 @@ type Options struct {
 	LookPath     func(string) (string, error)
 	Mascot       MascotStore
 	Permissions  PermissionController
+	// RemoteTrust shows and revokes this checkout's remote memory trust in
+	// /permissions; nil leaves the row out.
+	RemoteTrust  RemoteTrustController
 	PinnedMemory PinnedMemoryStore
 	Resumer      SessionResumer
 	// Picker, when it can answer, turns a bare /resume into an arrow-key list.
@@ -149,8 +147,37 @@ type Options struct {
 	Skills        *Catalog
 	SandboxStatus *sandbox.Status
 	Setup         func(context.Context) (string, error)
+	// CheckKey asks a provider once, with GET {baseURL}/models, whether it
+	// accepts key; nil skips the check.
+	CheckKey func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck
+	// Reload re-reads ~/.kode/config.yaml and ~/.kode/.env after /provider
+	// saved a change and rebuilds the provider clients behind Models, keeping
+	// the session's model choices; nil leaves the change to the next start.
+	Reload func() (config.Config, error)
 	// TUI switches the renderer; nil when output is not a terminal.
 	TUI TUIController
+	// MemoryGraph reads the temporal memory graph for /memory; nil when it
+	// is off.
+	MemoryGraph memory.GraphReader
+	// MemoryKey returns the workspace's remote_repo_key ("" when unknown)
+	// from local git metadata only, for /memory sync.
+	MemoryKey func(context.Context) string
+	// GraphView shows the memory graph (*ui.Prompter); nil prints a plain
+	// still frame.
+	GraphView MemoryGraphViewer
+	// GitStatus reads the worktree's branch and changed files for /cwd; ok
+	// is false outside a git repository. Nil leaves the git line out.
+	GitStatus func(ctx context.Context) (st GitStatus, ok bool, err error)
+	// CopyText puts text on the clipboard for /cwd copy; nil without a
+	// terminal.
+	CopyText func(text string) error
+}
+
+// MemoryGraphViewer shows the memory graph: the interactive view in the
+// fullscreen renderer (interactive true once it is closed), one still frame
+// otherwise.
+type MemoryGraphViewer interface {
+	ShowMemoryGraph(ctx context.Context, src ui.MemoryGraphSource, q ui.MemoryGraphQuery) (interactive bool, err error)
 }
 
 type handlerFunc func(ctx context.Context, args string) (string, error)
@@ -184,7 +211,7 @@ const exitAlias = "exit"
 var builtinNames = sync.OnceValue(func() map[string]bool {
 	r := &Router{}
 	r.registerBuiltins()
-	names := map[string]bool{exitAlias: true}
+	names := map[string]bool{exitAlias: true, permissionAlias: true}
 	for name := range r.commands {
 		names[name] = true
 	}
@@ -232,8 +259,13 @@ func (r *Router) registerBuiltins() {
 	r.register(CommandSpec{
 		Name:        "permissions",
 		ArgHint:     "[cycle]",
-		Description: "show or cycle the permission mode",
+		Description: "mode, allow/ask/deny rules, remote trust (also /permission)",
 	}, r.handlePermissions)
+	r.register(CommandSpec{
+		Name:        "cwd",
+		ArgHint:     "[copy]",
+		Description: "show the working directory, git branch and project",
+	}, r.handleCwd)
 	r.register(CommandSpec{
 		Name:        "mascot",
 		ArgHint:     "[description|reset]",
@@ -241,8 +273,8 @@ func (r *Router) registerBuiltins() {
 	}, r.handleMascot)
 	r.register(CommandSpec{
 		Name:        "memory",
-		ArgHint:     "[add <note>|clear]",
-		Description: "show, add to or clear pinned memory",
+		ArgHint:     "[graph [entity]|facts [query]|sync|add <note>|clear]",
+		Description: "pinned notes, facts, the memory graph and sync",
 	}, r.handleMemory)
 	r.register(CommandSpec{
 		Name:        "resume",
@@ -260,8 +292,12 @@ func (r *Router) registerBuiltins() {
 		Description: "show or switch the renderer",
 	}, r.handleTUI)
 	r.register(CommandSpec{
+		Name:        "provider",
+		Description: "add, edit or remove model providers",
+	}, r.handleProvider)
+	r.register(CommandSpec{
 		Name:        "setup",
-		Description: "configure AI provider, model, and API key",
+		Description: "set up the default provider; /provider adds more",
 	}, r.handleSetup)
 	r.register(CommandSpec{
 		Name:        "quit",
@@ -330,6 +366,9 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 	if name == "quit" || name == exitAlias {
 		return Result{Handled: true, Quit: true}, nil
 	}
+	if name == permissionAlias {
+		name = "permissions"
+	}
 
 	entry, ok := r.commands[name]
 	if !ok {
@@ -365,7 +404,8 @@ func (r *Router) handleHelp(_ context.Context, _ string) (string, error) {
 	if r.opts.TUI != nil && r.opts.TUI.Renderer() == config.TUIFullscreen {
 		keys = slices.Concat(keys, ui.FullscreenHelpKeys)
 	}
-	return "commands:\n" + ui.FormatHelp(items, keys, r.resultWidth()), nil
+	return "commands:\n" + ui.FormatHelp(items, keys, r.resultWidth()) +
+		"\n\nmemory graph keys (/memory graph):\n" + ui.FormatMemoryGraphKeys(r.resultWidth()), nil
 }
 
 func (r *Router) handleTUI(ctx context.Context, args string) (string, error) {
@@ -585,31 +625,6 @@ func pluralWord(n int, singular, plural string) string {
 	return plural
 }
 
-func (r *Router) handlePermissions(_ context.Context, args string) (string, error) {
-	if r.opts.Permissions == nil {
-		return "permission controller is not initialized", nil
-	}
-	if strings.EqualFold(strings.TrimSpace(args), "cycle") {
-		next := r.opts.Permissions.CycleMode()
-		return "permission mode set to " + next, nil
-	}
-
-	mode := r.opts.Permissions.Mode()
-	sbLine := "not checked"
-	if r.opts.SandboxStatus != nil {
-		if r.opts.SandboxStatus.Available {
-			sbLine = fmt.Sprintf("%s (%s)", r.opts.SandboxStatus.Backend, r.opts.SandboxStatus.Detail)
-		} else {
-			sbLine = fmt.Sprintf("unavailable (%s)", r.opts.SandboxStatus.Detail)
-		}
-	}
-	return fmt.Sprintf(
-		"permissions:\n  mode     %s (shift+tab or /permissions cycle to switch)\n  sandbox  %s",
-		mode,
-		sbLine,
-	), nil
-}
-
 func defaultProviderName(p string) string {
 	if p == "" {
 		return "default"
@@ -707,54 +722,6 @@ func (r *Router) drawMascot(ctx context.Context, description string) (string, er
 		})
 	}
 	return "", fmt.Errorf("the model could not draw a valid mascot: %w", lastErr)
-}
-
-func (r *Router) handleMemory(_ context.Context, args string) (string, error) {
-	if r.opts.PinnedMemory == nil {
-		return "", errors.New("pinned memory store is not initialized")
-	}
-	trimmed := strings.TrimSpace(args)
-	switch {
-	case trimmed == "":
-		content, lines, err := r.opts.PinnedMemory.Load()
-		if err != nil {
-			return "", err
-		}
-		var b strings.Builder
-		_, _ = fmt.Fprintf(&b, "pinned memory: %s (%d/%d lines)\n", r.shortPath(r.opts.PinnedMemory.Path()), lines, memory.MaxPinnedLines)
-		if lines == 0 {
-			b.WriteString("  (empty)\n")
-		} else {
-			for ln := range strings.SplitSeq(strings.TrimRight(ui.TermSafe(content), "\n"), "\n") {
-				b.WriteString("  " + ln + "\n")
-			}
-		}
-		b.WriteString(memory.PinnedCacheNote)
-		return b.String(), nil
-
-	case strings.EqualFold(trimmed, "clear"):
-		if err := r.opts.PinnedMemory.Clear(); err != nil {
-			return "", err
-		}
-		return "MEMORY.md cleared; " + memory.PinnedCacheNote, nil
-
-	case strings.HasPrefix(strings.ToLower(trimmed), "add "):
-		note := strings.TrimSpace(trimmed[len("add "):])
-		if note == "" {
-			return "", errors.New("usage: /memory add <note>")
-		}
-		if !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "#") {
-			note = "- " + note
-		}
-		lines, err := r.opts.PinnedMemory.Append(note)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("added to MEMORY.md (%d/%d lines); %s", lines, memory.MaxPinnedLines, memory.PinnedCacheNote), nil
-
-	default:
-		return "", errors.New("usage: /memory, /memory add <note>, or /memory clear")
-	}
 }
 
 func (r *Router) handleResume(ctx context.Context, args string) (string, error) {

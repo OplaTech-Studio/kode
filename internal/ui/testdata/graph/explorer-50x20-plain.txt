@@ -1,0 +1,20 @@
+                                                  
+                                                  
+                  ●⡀bob        ■ go toolchain     
+                   ⢫⠑⢄        ⡜⠘⡄                 
+                    ⢇ ⠉⠢⣀    ⡰⠁ ⠸⡀                
+                    ⠈⢆ built_with⠱⡀               
+                 works_on  ⢈⠧⣀ prefers            
+                      ⠘⡄ reviews⡀  ⢣              
+             modernc sqlite     ⠈⠢⢄ ⢇             
+            ■⣀stores_in⢀⣵⣶⣅works_on⠑⢬⣦⣄           
+                   ⠉⠉⠉⠉⠙⢿◉⠟⠉⠉kode⠉⠉⠉⠝●⠟ alice     
+                       ⠠  ⢇      ⡀⠐               
+                 ran_ci_on⠈⢆  ⡀⠐                  
+                     ⢀measures_with               
+                     ⠄ maintained                 
+                    ⠐ ⢀ ⠂    ⠱⡀                   
+                   ⣈ ⠂        ⢣                   
+                  □ travis-ci  ■ rivo/uniseg      
+                                                  
+                                                  

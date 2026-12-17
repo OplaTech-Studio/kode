@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
 )
 
 // bodyLines returns n indented filler lines, so each member is long enough

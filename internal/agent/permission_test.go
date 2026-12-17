@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 func newTestAuthorizer(t *testing.T, permCfg config.PermissionsConfig) (*agent.Authorizer, string, string) {

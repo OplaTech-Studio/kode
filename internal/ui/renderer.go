@@ -11,11 +11,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // Renderer formats inline terminal messages, streaming assistant tokens, and turn footers.
@@ -651,45 +652,215 @@ func (r *Renderer) Interrupted() {
 	r.rows.writeBlank()
 }
 
-// ToolStatus prints a compact one-line status line with ✓/✗ marker so success and
-// failure stay distinguishable even under NO_COLOR.
+// ToolStatus prints a finished tool call the way Claude Code does: "⏺
+// Name(target)", then "  ⎿  result" under it. A failure reads "Error: …" in
+// red, so it stays distinguishable under NO_COLOR.
 func (r *Renderer) ToolStatus(agentName, riskLabel, resultSummary string, isError bool) {
-	_, _ = io.WriteString(r.out, r.toolStatusLine(agentName, riskLabel, resultSummary, isError))
-}
-
-// toolStatusLine formats a tool status line, newline included. Newlines inside
-// the label or result show as ⏎, so a command or path cannot spread over
-// several lines and imitate other status lines.
-func (r *Renderer) toolStatusLine(agentName, riskLabel, resultSummary string, isError bool) string {
-	body := toolLabel(agentName, riskLabel)
-	if sum := toolSummary(flatten(riskLabel), flatten(resultSummary)); sum != "" && !strings.Contains(body, sum) {
-		body += " (" + sum + ")"
-	}
-	// One row per tool, short of the last column: a wrapped status line
-	// reads as two calls.
-	if r.widthFn != nil {
-		if w := r.widthFn(); w > 8 {
-			body = ellipsize(body, w-5)
-		}
-	}
+	outcome := toolOK
 	if isError {
-		return "  " + r.styles.DiffDel("✗ "+body) + "\n"
+		outcome = toolFailed
 	}
-	return "  " + r.styles.DiffAdd("✓") + " " + r.styles.Dim(body) + "\n"
+	_, _ = io.WriteString(r.out, r.toolEntry(agentName, riskLabel, resultSummary, outcome, -1))
 }
 
-// toolLabel is a tool call's one-line label, prefixed with its sub-agent
-// name. Every tool reads "name target": a "bash: cmd" label loses its colon.
-func toolLabel(agentName, riskLabel string) string {
+// toolOutcome is how a tool call ended, for its result row.
+type toolOutcome uint8
+
+const (
+	toolOK toolOutcome = iota
+	toolFailed
+	toolDeclined // the user said no to its approval
+)
+
+// toolEntry formats a finished tool call, newline included: the call, and its
+// result under it when there is one. elapsed, when not negative, follows the
+// result. Line breaks inside the label or result show as ⏎ and every row is
+// cut to the terminal width, so a command or path cannot imitate other lines.
+func (r *Renderer) toolEntry(agentName, riskLabel, resultSummary string, outcome toolOutcome, elapsed time.Duration) string {
+	raw, target := splitToolLabel(riskLabel)
+	head := toolHead(agentName, riskLabel)
+	text := ""
+	switch outcome {
+	case toolOK:
+		text = toolResultText(raw, target, flatten(resultSummary))
+	case toolFailed:
+		text = "Error: " + firstNonEmpty(toolSummary(raw+" "+target, flatten(resultSummary)), "failed")
+	case toolDeclined:
+		text = firstNonEmpty(flatten(resultSummary), "Declined")
+	}
+	if elapsed >= 0 {
+		if text == "" {
+			text = "Done"
+		}
+		text += fmt.Sprintf(" (%.1fs)", elapsed.Seconds())
+	}
+	width := r.cols() - 1
+	mark := r.styles.DiffAdd("⏺")
+	if outcome != toolOK {
+		mark = r.styles.DiffDel("⏺")
+	}
+	var b strings.Builder
+	b.WriteString(mark + " " + r.styledHead(ellipsize(head, max(4, width-2))) + "\n")
+	if text != "" {
+		text = ellipsize(text, max(4, width-toolResultCols))
+		if outcome == toolOK {
+			text = r.styles.Dim(text)
+		} else {
+			text = r.styles.DiffDel(text)
+		}
+		b.WriteString(r.styles.Dim(toolResultIndent) + text + "\n")
+	}
+	return b.String()
+}
+
+// toolResultIndent starts a tool's result row; toolResultPad lines further
+// rows up under its text, toolResultCols columns in.
+const (
+	toolResultIndent = "  ⎿  "
+	toolResultPad    = "     "
+	toolResultCols   = 5
+)
+
+// styledHead bolds the tool name of "Name(target)".
+func (r *Renderer) styledHead(head string) string {
+	if name, rest, ok := strings.Cut(head, "("); ok && name != "" {
+		return r.styles.Bold(name) + r.styles.Plain("("+rest)
+	}
+	return r.styles.Plain(head)
+}
+
+func firstNonEmpty(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+// toolHead is a tool call as Claude Code shows it, "Bash(go test ./...)",
+// after its sub-agent's name when it is not the main agent's.
+func toolHead(agentName, riskLabel string) string {
 	prefix := ""
 	if name := flatten(agentName); name != "" && name != "main" {
-		prefix = "[" + name + "] "
+		prefix = name + " · "
 	}
-	label := flatten(riskLabel)
-	if name, target, ok := strings.Cut(label, ": "); ok && isToolName(name) {
-		label = name + " " + target
+	raw, target := splitToolLabel(riskLabel)
+	name := toolDisplayName(raw)
+	if target == "" {
+		return prefix + name
 	}
-	return prefix + label
+	return prefix + name + "(" + target + ")"
+}
+
+// splitToolLabel splits a risk label, "bash: go test" or "read_file a.go",
+// into the tool's name and its target. A label that does not start with a
+// tool name (bash mode's "! cmd") is all name.
+func splitToolLabel(label string) (name, target string) {
+	label = flatten(label)
+	for _, sep := range []string{": ", " "} {
+		if n, t, ok := strings.Cut(label, sep); ok && isToolName(n) {
+			return n, strings.TrimSpace(t)
+		}
+	}
+	return label, ""
+}
+
+// toolDisplayName is the name Claude Code gives a tool kode also has.
+func toolDisplayName(raw string) string {
+	switch raw {
+	case "bash":
+		return "Bash"
+	case "read_file":
+		return "Read"
+	case "edit_file":
+		return "Update"
+	case "write_file":
+		return "Write"
+	case "grep":
+		return "Search"
+	case "glob":
+		return "Glob"
+	case "explore_codebase":
+		return "Explore"
+	case "task":
+		return "Task"
+	}
+	return raw
+}
+
+// toolResultText words a tool's result summary like Claude Code: "Read 120
+// lines", "Updated a.go with 3 additions and 1 removal", "pass". A shell
+// command's own timing is dropped, since the row shows the call's time.
+func toolResultText(raw, target, sum string) string {
+	switch raw {
+	case "bash":
+		return shellTiming.ReplaceAllString(toolSummary(raw+" "+target, sum), "")
+	case "read_file":
+		// read_file reports "path:first-last", or "path (0 lines)".
+		if i := strings.LastIndexByte(sum, ':'); i >= 0 {
+			if from, to, ok := strings.Cut(sum[i+1:], "-"); ok {
+				a, errA := strconv.Atoi(from)
+				z, errZ := strconv.Atoi(to)
+				if errA == nil && errZ == nil && z >= a {
+					return "Read " + countOf(z-a+1, "line", "lines")
+				}
+			}
+		}
+		if strings.HasSuffix(sum, "(0 lines)") {
+			return "Read 0 lines"
+		}
+	case "edit_file", "write_file":
+		return editResultText(raw, target, toolSummary(raw+" "+target, sum))
+	}
+	return toolSummary(raw+" "+target, sum)
+}
+
+var shellTiming = regexp.MustCompile(`,? ?\d+(\.\d+)?s$`)
+
+// editResultText turns an edit's "+3 -1; reformatted by gofmt" into "Updated
+// a.go with 3 additions and 1 removal; reformatted by gofmt".
+func editResultText(raw, path, sum string) string {
+	parts := strings.Split(sum, "; ")
+	added, removed, counted := 0, 0, false
+	if f := strings.Fields(parts[0]); len(f) > 0 && len(f) <= 2 {
+		counted = true
+		for _, tok := range f {
+			n, err := strconv.Atoi(tok[min(1, len(tok)):])
+			switch {
+			case err != nil:
+				counted = false
+			case tok[0] == '+':
+				added = n
+			case tok[0] == '-':
+				removed = n
+			default:
+				counted = false
+			}
+		}
+	}
+	rest := parts
+	var head string
+	switch {
+	case counted && raw == "write_file" && removed == 0:
+		head, rest = "Wrote "+countOf(added, "line", "lines")+" to "+path, parts[1:]
+	case counted:
+		var changes []string
+		if added > 0 {
+			changes = append(changes, countOf(added, "addition", "additions"))
+		}
+		if removed > 0 {
+			changes = append(changes, countOf(removed, "removal", "removals"))
+		}
+		head, rest = "Updated "+path+" with "+strings.Join(changes, " and "), parts[1:]
+	case sum == "" || sum == path:
+		head, rest = "Updated "+path, nil
+	default:
+		head = "Updated " + path
+	}
+	return strings.Join(append([]string{head}, rest...), "; ")
+}
+
+func countOf(n int, one, many string) string {
+	return strconv.Itoa(n) + " " + plural(n, one, many)
 }
 
 func isToolName(s string) bool {
@@ -807,7 +978,11 @@ func (r *Renderer) Transcript(history []llm.Message, label func(name, args strin
 					reason = ellipsize(flatten(firstLine(res.Content)), 80)
 				}
 				begin(toolBlock)
-				b.WriteString(r.toolStatusLine("", text, reason, failed))
+				outcome := toolOK
+				if failed {
+					outcome = toolFailed
+				}
+				b.WriteString(r.toolEntry("", text, reason, outcome, -1))
 			}
 		}
 	}

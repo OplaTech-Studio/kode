@@ -14,7 +14,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/SangTran-127/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
 const (
@@ -653,31 +653,43 @@ func (g *Graph) PurgeServerFacts(ctx context.Context) error {
 	return tx.Commit()
 }
 
-// Stats returns counts of active facts, mirrored server facts, and pending outbox items.
+// Stats returns fact, entity and outbox counts plus the last mirror pull time,
+// read in one snapshot without touching the network.
 func (g *Graph) Stats(ctx context.Context) (memory.GraphStats, error) {
 	db, err := g.db(ctx)
 	if err != nil {
 		return memory.GraphStats{}, err
 	}
-	var st memory.GraphStats
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM mem_relations WHERE invalidated_at IS NULL;`,
-	).Scan(&st.ActiveFacts); err != nil {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return memory.GraphStats{}, fmt.Errorf("begin memory stats tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	sc, err := scanFacts(ctx, tx, memory.GraphQuery{IncludeInvalidated: true})
+	if err != nil {
 		return memory.GraphStats{}, err
 	}
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM mem_relations WHERE origin = ? AND invalidated_at IS NULL;`,
-		string(memory.OriginServer),
-	).Scan(&st.ServerFacts); err != nil {
-		return memory.GraphStats{}, err
+	st := memory.GraphStats{
+		TotalFacts:       sc.total,
+		ActiveFacts:      sc.active,
+		ServerFacts:      sc.activeServer,
+		LocalFacts:       sc.active - sc.activeServer,
+		InvalidatedFacts: sc.total - sc.active,
+		Entities:         len(sc.nodes),
 	}
-	if err := db.QueryRowContext(ctx, `
-		SELECT COALESCE(SUM(state = ?), 0), COALESCE(SUM(state = ?), 0) FROM mem_sync_outbox;`,
+	var lastPull sql.NullString
+	if err := tx.QueryRowContext(ctx, `
+		SELECT
+			(SELECT COALESCE(SUM(state = ?), 0) FROM mem_sync_outbox),
+			(SELECT COALESCE(SUM(state = ?), 0) FROM mem_sync_outbox),
+			(SELECT MAX(updated_at) FROM mem_sync_cursor);`,
 		outboxStatePending, outboxStateDead,
-	).Scan(&st.OutboxPending, &st.DeadLetter); err != nil {
-		return memory.GraphStats{}, err
+	).Scan(&st.OutboxPending, &st.DeadLetter, &lastPull); err != nil {
+		return memory.GraphStats{}, fmt.Errorf("read memory sync stats: %w", err)
 	}
-	return st, nil
+	st.LastPull = memory.ParseStoredTime(lastPull.String)
+	return st, tx.Commit()
 }
 
 func (g *Graph) db(ctx context.Context) (*sql.DB, error) {
@@ -1106,6 +1118,11 @@ var reservedFTSKeywords = map[string]bool{
 	"NEAR": true,
 }
 
+// maxQueryTokens bounds the FTS terms of one search; the automatic recall
+// sends a message's content words, whose later ones (often the constraints)
+// must still count.
+const maxQueryTokens = 32
+
 func extractMemoryTokens(raw string) []string {
 	var words []string
 	var cur strings.Builder
@@ -1143,7 +1160,7 @@ func extractMemoryTokens(raw string) []string {
 		for _, sub := range splitCamelAndSnake(w) {
 			add(sub)
 		}
-		if len(out) >= 16 {
+		if len(out) >= maxQueryTokens {
 			break
 		}
 	}

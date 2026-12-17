@@ -16,7 +16,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 const (

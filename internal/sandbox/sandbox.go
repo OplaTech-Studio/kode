@@ -12,8 +12,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 // HelperSubcommand is the hidden internal CLI subcommand used on Linux to apply

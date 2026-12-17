@@ -1,3 +1,9 @@
+# Endpoints kode sends requests to. /setup configures "default"; /provider adds
+# more (OpenRouter, NanoGPT, DeepSeek, a local server, any OpenAI-compatible
+# URL), edits a base URL, replaces or removes a key, and deletes a provider no
+# model uses. A provider /provider adds reads its key from its own variable in
+# ~/.kode/.env, KODE_<NAME>_API_KEY (name upper-cased, "-" as "_"), so two
+# providers never share a key. A model picks its provider with provider:.
 providers:
   default:
     base_url: "https://api.openai.com/v1"
@@ -8,6 +14,11 @@ providers:
     # never | always: replay reasoning_content to the provider. "always" is for
     # thinking models that need it back inside a tool loop (Kimi, some DeepSeek modes).
     send_reasoning: "never"
+  # What /provider writes for an added provider:
+  # openrouter:
+  #   base_url: "https://openrouter.ai/api/v1"
+  #   api_key_env: "KODE_OPENROUTER_API_KEY"
+  #   cache_mode: "none"
 
 models:
   main:
@@ -37,8 +48,9 @@ models:
   # Models /model offers in its picker. Each keeps its own context window and
   # pricing, so switching keeps compaction thresholds and /cost right.
   # You rarely edit this list by hand: /model -> "+ Add model…" lists what the
-  # provider serves (GET {base_url}/models) and saves the one you pick here,
-  # with the context window and prices the provider reports. In the picker,
+  # provider serves (GET {base_url}/models; with several providers it asks
+  # which one first) and saves the one you pick here, with its provider and
+  # the context window and prices the provider reports. In the picker,
   # d removes a model and f makes it models.fast; "Make default" rewrites
   # models.main and keeps the previous one listed here.
   # reasoning_effort (minimal | low | medium | high) is sent only when set;
@@ -109,3 +121,8 @@ ui:
   # (inline, the terminal's own scrollback). /tui switches and saves it;
   # KODE_NO_FLICKER=1/0 and KODE_DISABLE_ALTERNATE_SCREEN=1 override it.
   tui: "fullscreen"
+
+memory:
+  # Search memory with the first message of a session and add the matching
+  # facts after it as a memory_search call (never in the system prompt).
+  auto_recall: true

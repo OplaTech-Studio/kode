@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/llm"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func TestTranscriptRendersLikeTheLiveConversation(t *testing.T) {
@@ -43,10 +43,13 @@ func TestTranscriptRendersLikeTheLiveConversation(t *testing.T) {
 		"",
 		"  x := 1",
 		"",
-		"  ✗ edit_file a.go (old_text not found in file)",
-		"  ✗ bash go test (exit code 1)",
-		"  ✗ bash rm -rf x (command was not approved)",
-		"  ✓ read_file b.go",
+		"⏺ Update(a.go)",
+		"  ⎿  Error: old_text not found in file",
+		"⏺ Bash(go test)",
+		"  ⎿  Error: exit code 1",
+		"⏺ Bash(rm -rf x)",
+		"  ⎿  Error: command was not approved",
+		"⏺ Read(b.go)",
 		"",
 		"> thanks",
 		"",

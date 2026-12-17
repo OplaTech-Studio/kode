@@ -9,10 +9,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/codeindex"
-	"github.com/SangTran-127/kode/internal/memory"
-	"github.com/SangTran-127/kode/internal/memory/sqlitegraph"
-	"github.com/SangTran-127/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 func openLazy(t *testing.T, dbPath string, migrations []sqlite.Migration) *sqlite.LazyDB {

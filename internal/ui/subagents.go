@@ -1,0 +1,228 @@
+package ui
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"time"
+)
+
+const (
+	// subCompactCalls is how many of its latest tool calls a running
+	// sub-agent's block shows until ctrl+o expands it.
+	subCompactCalls = 3
+	// subFinalMaxLines caps the answer ctrl+o prints for each sub-agent.
+	subFinalMaxLines = 40
+	defaultTermRows  = 24
+)
+
+// blockRowsLocked lays out the running sub-agents' blocks above a spinner
+// zone of zoneRows rows: each block is its call, its latest tool calls and a
+// totals row. Blocks lose tool rows, then whole blocks go, until they fit
+// the terminal with a row to spare.
+func (a *Activity) blockRowsLocked(cols, zoneRows int, now time.Time) []string {
+	if len(a.live) == 0 {
+		return nil
+	}
+	rows := defaultTermRows
+	if a.height != nil {
+		if h := a.height(); h > 0 {
+			rows = h
+		}
+	}
+	avail := rows - zoneRows - 1
+	k := subCompactCalls
+	if a.expanded {
+		k = 0
+		for _, run := range a.live {
+			k = max(k, len(run.calls))
+		}
+	}
+	height := func(k int) int {
+		n := 0
+		for _, run := range a.live {
+			n += 2 + min(k, len(run.calls))
+		}
+		return n
+	}
+	for k > 0 && height(k) > avail {
+		k--
+	}
+	shown := a.live
+	if height(0) > avail {
+		shown = a.live[:max(0, min(len(a.live), (avail-1)/2))]
+	}
+	var out []string
+	for _, run := range shown {
+		out = append(out, a.blockLocked(run, k, cols, now)...)
+	}
+	if n := len(a.live) - len(shown); n > 0 {
+		out = append(out, a.r.styles.Dim(ellipsize(fmt.Sprintf("+%d more %s running", n, plural(n, "sub-agent", "sub-agents")), cols-1)))
+	}
+	return out
+}
+
+// blockLocked draws one running sub-agent: its call after the spinner, its
+// last k tool calls and a dim totals row.
+func (a *Activity) blockLocked(run *subRun, k, cols int, now time.Time) []string {
+	frames := []rune(spinnerFrames)
+	width := cols - 1
+	head := string(frames[a.frame%len(frames)]) + " " + ellipsize(toolHead("", run.label), max(4, width-2))
+	out := []string{a.r.styles.Accent(head)}
+	shown := run.calls[len(run.calls)-min(k, len(run.calls)):]
+	for i, c := range shown {
+		pfx := toolResultPad
+		if i == 0 {
+			pfx = toolResultIndent
+		}
+		text := ellipsize(toolHead("", c.label), max(4, width-toolResultCols))
+		if c.failed {
+			text = a.r.styles.DiffDel(text)
+		} else {
+			text = a.r.styles.Plain(text)
+		}
+		out = append(out, a.r.styles.Dim(pfx)+text)
+	}
+	hidden := 0
+	if len(shown) > 0 {
+		hidden = len(run.calls) - len(shown)
+	}
+	totals := subTotals(run, now, hidden)
+	pfx := toolResultPad
+	if len(shown) == 0 {
+		pfx = toolResultIndent
+	}
+	out = append(out, a.r.styles.Dim(pfx+ellipsize(totals, max(4, width-toolResultCols))))
+	return out
+}
+
+// subTotals is "8 tool uses · 31.2k tokens · 1m 4s", or "+5 more tool uses
+// · …" when hidden calls are not listed above it; the tokens are left out
+// while unknown. A running sub-agent is timed up to now.
+func subTotals(run *subRun, now time.Time, hidden int) string {
+	end := run.ended
+	if end.IsZero() {
+		end = now
+	}
+	uses := countOf(len(run.calls), "tool use", "tool uses")
+	if hidden > 0 {
+		uses = "+" + countOf(hidden, "more tool use", "more tool uses")
+	}
+	parts := []string{uses}
+	if run.tokens > 0 {
+		parts = append(parts, formatTokens(run.tokens)+" tokens")
+	}
+	parts = append(parts, formatDuration(end.Sub(run.started)))
+	return strings.Join(parts, " · ")
+}
+
+// formatTokens renders 850 as "850" and 31234 as "31.2k".
+func formatTokens(n int) string {
+	if n < 1000 {
+		return fmt.Sprint(n)
+	}
+	if n < 1_000_000 {
+		return fmt.Sprintf("%.1fk", float64(n)/1000)
+	}
+	return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+}
+
+// formatDuration renders a duration as Claude Code does: "23s", "1m 4s".
+func formatDuration(d time.Duration) string {
+	secs := max(0, int(d.Seconds()))
+	if secs < 60 {
+		return fmt.Sprintf("%ds", secs)
+	}
+	return fmt.Sprintf("%dm %ds", secs/60, secs%60)
+}
+
+// subEntry is the done entry of an ended sub-agent: its call and "Done
+// (totals)", or why it failed. Expanded, every tool call it made and its
+// answer come between them.
+func (a *Activity) subEntry(run *subRun, expanded bool) string {
+	width := a.r.cols() - 1
+	styles := a.r.styles
+	failed := run.failure != ""
+	mark := styles.DiffAdd("⏺")
+	if failed {
+		mark = styles.DiffDel("⏺")
+	}
+	var b strings.Builder
+	b.WriteString(mark + " " + a.r.styledHead(ellipsize(toolHead("", run.label), max(4, width-2))) + "\n")
+	rows := 0
+	row := func(text string) {
+		pfx := toolResultPad
+		if rows == 0 {
+			pfx = toolResultIndent
+		}
+		rows++
+		b.WriteString(styles.Dim(pfx) + text + "\n")
+	}
+	if expanded {
+		for _, c := range run.calls {
+			text := ellipsize(toolHead("", c.label), max(4, width-toolResultCols))
+			if c.failed {
+				row(styles.DiffDel(text))
+				continue
+			}
+			row(styles.Plain(text))
+		}
+	}
+	totals := subTotals(run, run.ended, 0)
+	if failed {
+		row(styles.DiffDel(ellipsize(flatten(run.failure)+" ("+totals+")", max(4, width-toolResultCols))))
+	} else {
+		row(styles.Dim(ellipsize("Done ("+totals+")", max(4, width-toolResultCols))))
+	}
+	if expanded && strings.TrimSpace(run.final) != "" {
+		lines := strings.Split(strings.TrimSpace(TermSafe(run.final)), "\n")
+		more := len(lines) - subFinalMaxLines
+		if more > 0 {
+			lines = lines[:subFinalMaxLines]
+		}
+		for _, ln := range lines {
+			for _, w := range wrapPlainLine(ln, max(8, width-toolResultCols), 0) {
+				row(styles.Plain(w))
+			}
+		}
+		if more > 0 {
+			row(styles.Dim(fmt.Sprintf("… %d more lines", more)))
+		}
+	}
+	return b.String()
+}
+
+// detailsText is what ctrl+o prints when no sub-agent runs: every call and
+// the answer of the sub-agents that ended last.
+func (a *Activity) detailsText() string {
+	a.histMu.Lock()
+	runs := append([]*subRun(nil), a.finished...)
+	a.histMu.Unlock()
+	if len(runs) == 0 {
+		return a.r.styles.Dim("  no sub-agent has run in this session yet") + "\n"
+	}
+	var b strings.Builder
+	for _, run := range runs {
+		b.WriteString(a.subEntry(run, true))
+	}
+	return b.String()
+}
+
+// toggleDetails answers ctrl+o where kode owns the output (fullscreen, or
+// during a turn): with sub-agents running it switches their blocks between
+// their latest tool calls and all of them; otherwise it prints the details of
+// the sub-agents that ended last. It takes the output lock, so callers that
+// hold the input run it on a goroutine of its own.
+func (a *Activity) toggleDetails() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.clearLocked()
+	if len(a.live) > 0 {
+		a.expanded = !a.expanded
+		a.drawLocked()
+		return
+	}
+	markBlock(a.r.statusOut(), false)
+	_, _ = io.WriteString(a.r.out, a.detailsText())
+	a.drawLocked()
+}

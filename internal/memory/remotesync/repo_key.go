@@ -25,7 +25,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 const (
@@ -536,6 +536,39 @@ func CheckRemoteTrust(trustPath, currentKey string) (trusted bool, previousKey, 
 		return true, rec.RemoteRepoKey, rec.ServerURL, nil
 	}
 	return false, rec.RemoteRepoKey, rec.ServerURL, nil
+}
+
+// RemoteTrust is this checkout's remote.yaml as /permissions shows it.
+type RemoteTrust struct {
+	Trusted       bool
+	RemoteRepoKey string
+	ServerURL     string
+	// Code is the consent to upload source code to ServerURL.
+	Code bool
+}
+
+// LoadRemoteTrust reads remote.yaml of the project state dir; a missing file
+// is the zero RemoteTrust.
+func LoadRemoteTrust(projectStateDir string) (RemoteTrust, error) {
+	rec, err := loadRemoteTrust(filepath.Join(projectStateDir, remoteTrustFileName))
+	if err != nil {
+		return RemoteTrust{}, err
+	}
+	return RemoteTrust{Trusted: rec.Trusted, RemoteRepoKey: rec.RemoteRepoKey, ServerURL: rec.ServerURL, Code: rec.Code}, nil
+}
+
+// RevokeRemoteTrust marks remote.yaml of the project state dir untrusted and
+// drops the code upload consent. The key stays recorded, so a later trust of
+// a different key is still seen as a changed key. A missing file is left
+// missing.
+func RevokeRemoteTrust(projectStateDir string) error {
+	trustPath := filepath.Join(projectStateDir, remoteTrustFileName)
+	rec, err := loadRemoteTrust(trustPath)
+	if err != nil || rec.RemoteRepoKey == "" {
+		return err
+	}
+	rec.Trusted, rec.Code = false, false
+	return writeRemoteTrust(trustPath, rec)
 }
 
 // loadRemoteTrust reads remote.yaml; a missing or empty file is the zero record.

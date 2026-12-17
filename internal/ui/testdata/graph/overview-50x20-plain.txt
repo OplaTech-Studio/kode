@@ -1,0 +1,20 @@
+                                  ■ rivo/uniseg   
+                                 ⢀⠎               
+                                ⢀⠎                
+                               ⢀⠎                 
+                              ⢀⠎                  
+                              ⡜                   
+              □ travis-ci    ⡜                    
+              ⠄ ⠂⠠ ⡀        ⡜                     
+              ⠐     ⠈ ⠂⢀ ⢀⣤⣜                      
+              ⢈         ⢀⣿◆⣿⠧⠠kode⢀               
+               ⠄    ⢀⠠⢐⠬⠊ ⠉⡇       ⠈⠈□            
+               ⠂⢀⠠⠐⠈⡠⠒⠁modernc sqlite             
+             □⠐go toolchain⢸                      
+              ⢸●⣿⠁alice    ⠘⡄                     
+               ⠉⠁⠉⠒⠤⡀       ⡇                     
+                    ⠈⠑⠢⢄⡀   ⢸                     
+                        ⠈⠒⠤⣀⠘⡄                    
+                            ⠉● bob                
+                                                  
+                                                  

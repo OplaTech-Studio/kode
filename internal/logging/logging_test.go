@@ -12,7 +12,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/SangTran-127/kode/internal/logging"
+	"github.com/OplaTech-Studio/kode/internal/logging"
 )
 
 func TestLazyFileLoggerCreatesOnFirstWriteAndEnrichesContext(t *testing.T) {

@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/agent"
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/ui"
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func TestRunVersionPrintsVersionWithoutTouchingDisk(t *testing.T) {
@@ -464,8 +464,8 @@ func TestREPLShiftTabCyclesPermissionModeAndToolsRegistered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runApp Shift+Tab: %v", err)
 	}
-	// One name for the mode everywhere: the footer, the placeholder, /permissions.
-	if !strings.Contains(out.String(), "mode     accept edits (shift+tab") || strings.Contains(out.String(), "acceptEdits") {
+	// One name for the mode everywhere: the footer, the placeholder, the /permissions picker.
+	if !strings.Contains(out.String(), "accept edits · enter to switch") || strings.Contains(out.String(), "acceptEdits") {
 		t.Errorf("expected Shift+Tab to cycle mode to accept edits, output:\n%s", out.String())
 	}
 	if !strings.Contains(out.String(), "accept edits: file edits run without asking") || !strings.Contains(out.String(), "accept edits · ") {
@@ -647,7 +647,7 @@ func TestRunREPLAndPrintExecuteMultiStepReActToolLoopAndCompact(t *testing.T) {
 
 	rendered := out.String()
 	for _, want := range []string{
-		"read_file note.txt",
+		"Read(note.txt)",
 		"Note verified: secret_project_token_42",
 		"conversation compacted:",
 		"Verified note.txt",
@@ -693,7 +693,7 @@ func TestPrintModeReportsToolActivityOnStderrOnly(t *testing.T) {
 		t.Errorf("stdout = %q, want only the answer", stdout.String())
 	}
 	errOut := stderr.String()
-	first, second := strings.Index(errOut, "read_file note.txt"), strings.Index(errOut, "read_file other.txt")
+	first, second := strings.Index(errOut, "Read(note.txt)"), strings.Index(errOut, "Read(other.txt)")
 	if first < 0 || second < first {
 		t.Errorf("stderr must list both reads in call order:\n%s", errOut)
 	}

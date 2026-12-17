@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/sandbox"
-	"github.com/SangTran-127/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 func TestIntegrationUserCommandInterruptKillsTheProcessGroup(t *testing.T) {

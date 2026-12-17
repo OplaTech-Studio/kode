@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/SangTran-127/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
 // FactOrigin distinguishes facts created locally by kode from read-only facts
@@ -123,12 +123,22 @@ type SyncCursor struct {
 	AfterSeq       int64
 }
 
-// GraphStats summarizes local temporal memory state for /doctor diagnostics.
+// GraphStats summarizes local temporal memory state for /doctor and the
+// /memory menu. "Active" means invalidated_at IS NULL.
 type GraphStats struct {
-	ActiveFacts   int
-	ServerFacts   int
+	ActiveFacts int
+	// ServerFacts and LocalFacts split ActiveFacts by origin.
+	ServerFacts int
+	LocalFacts  int
+	// TotalFacts counts every stored fact; InvalidatedFacts = Total - Active.
+	TotalFacts       int
+	InvalidatedFacts int
+	// Entities counts the entities that appear in at least one stored fact.
+	Entities      int
 	OutboxPending int
 	DeadLetter    int
+	// LastPull is when a pull last changed the server mirror (zero if never).
+	LastPull time.Time
 }
 
 // FactsSummary renders the fact counts for /doctor, e.g. "1 active fact (0 server)".

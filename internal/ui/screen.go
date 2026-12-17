@@ -15,7 +15,7 @@ import (
 	"github.com/rivo/uniseg"
 	"golang.org/x/sys/unix"
 
-	"github.com/SangTran-127/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 const (
@@ -117,6 +117,13 @@ type Screen struct {
 	banner   classicBanner
 	intro    *bannerIntro
 	introBuf []cell
+
+	// overlay, while overlayOn, is a view that takes the whole screen (the
+	// memory graph): its rows are drawn instead of the conversation, the
+	// live region and the input box, which come back when it is cleared.
+	overlay    []string
+	overlayOn  bool
+	overlayBuf bytes.Buffer
 }
 
 // pillRect is where the pill was drawn: row and columns [c0, c1), 0-based.
@@ -690,6 +697,44 @@ func appendPill(b *bytes.Buffer, label string, cols int, noColor bool) (c0, c1 i
 	return c0, c0 + w
 }
 
+// showOverlay draws rows over the whole screen now, each at most one column
+// narrower than the terminal, and keeps them until clearOverlay; it reports
+// false when fullscreen is off. The rows are copied, so the caller may reuse
+// its slice.
+func (s *Screen) showOverlay(rows []string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return false
+	}
+	s.overlay = append(s.overlay[:0], rows...)
+	s.overlayOn = true
+	s.renderNowLocked()
+	return true
+}
+
+// clearOverlay takes the overlay off and paints the conversation again.
+func (s *Screen) clearOverlay() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.overlayOn {
+		return
+	}
+	s.overlay, s.overlayOn = nil, false
+	s.prev = nil
+	if s.on {
+		s.renderNowLocked()
+	}
+}
+
+func (s *Screen) renderNowLocked() {
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.renderLocked()
+}
+
 // renderLocked paints the frame: only rows that changed since the last one,
 // inside a synchronized update, then the cursor where the input has it.
 func (s *Screen) renderLocked() {
@@ -702,6 +747,10 @@ func (s *Screen) renderLocked() {
 		for i := range s.prev {
 			s.prev[i] = "\x00" // never equal to a drawn row
 		}
+	}
+	if s.overlayOn {
+		s.renderOverlayLocked()
+		return
 	}
 	t, d := s.vt, s.dock
 	g := s.layoutLocked()
@@ -775,6 +824,31 @@ func (s *Screen) renderLocked() {
 	}
 	if show && crow >= 0 && crow < s.rows && crow != pillRow {
 		out.WriteString("\x1b[" + strconv.Itoa(crow+1) + ";" + strconv.Itoa(min(ccol, s.cols-1)+1) + "H" + showCursor)
+	}
+	out.WriteString(syncEnd)
+	_, _ = s.out.Write(out.Bytes())
+}
+
+// renderOverlayLocked paints the overlay's rows, blank below them, with the
+// cursor hidden.
+func (s *Screen) renderOverlayLocked() {
+	out := &s.overlayBuf
+	out.Reset()
+	out.WriteString(syncStart + hideCursor)
+	var num [20]byte
+	for i := 0; i < s.rows; i++ {
+		row := ""
+		if i < len(s.overlay) {
+			row = s.overlay[i]
+		}
+		if row != s.prev[i] {
+			s.prev[i] = row
+			out.WriteString("\x1b[")
+			out.Write(strconv.AppendInt(num[:0], int64(i+1), 10))
+			out.WriteString(";1H")
+			out.WriteString(row)
+			out.WriteString(sgrReset + "\x1b[K")
+		}
 	}
 	out.WriteString(syncEnd)
 	_, _ = s.out.Write(out.Bytes())

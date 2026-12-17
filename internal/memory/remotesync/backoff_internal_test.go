@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/config"
-	"github.com/SangTran-127/kode/internal/httpclient"
-	"github.com/SangTran-127/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
 func TestRetryBackoffDoublesAndCaps(t *testing.T) {

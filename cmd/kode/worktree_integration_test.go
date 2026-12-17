@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 // redirectUserCacheDir points HOME and os.UserCacheDir into a temp dir so

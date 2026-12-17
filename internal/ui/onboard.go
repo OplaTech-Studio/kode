@@ -11,7 +11,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
-	"github.com/SangTran-127/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 // OnboardingResult captures the provider, model, and API key gathered by the
@@ -104,6 +104,38 @@ var onboardingPresets = []onboardingPreset{
 		CacheMode:     "none",
 		APIKeyEnv:     "KODE_API_KEY",
 	},
+}
+
+// ProviderPreset is a known provider /provider offers to add.
+type ProviderPreset struct {
+	Label       string
+	Description string
+	// Name is the provider name it is saved under unless the user types another.
+	Name      string
+	BaseURL   string
+	CacheMode string
+}
+
+// ProviderPresets lists the providers /provider offers: the presets of setup
+// that have a base URL, with NanoGPT after OpenRouter. Setup keeps its list.
+func ProviderPresets() []ProviderPreset {
+	var out []ProviderPreset
+	for _, p := range onboardingPresets {
+		if p.BaseURL == "" {
+			continue
+		}
+		out = append(out, ProviderPreset{
+			Label: p.Label, Description: p.Description, Name: strings.ToLower(p.ShortName),
+			BaseURL: p.BaseURL, CacheMode: p.CacheMode,
+		})
+		if p.ShortName == "OpenRouter" {
+			out = append(out, ProviderPreset{
+				Label: "NanoGPT", Description: "api.nano-gpt.com/api/v1 · many open and closed models", Name: "nanogpt",
+				BaseURL: "https://api.nano-gpt.com/api/v1", CacheMode: "none",
+			})
+		}
+	}
+	return out
 }
 
 // ReadSecretLine reads a single line of sensitive input (such as an API key) in
@@ -362,7 +394,7 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 		home = "~/.kode"
 	}
 
-	_, _ = io.WriteString(p.out, "\n"+p.styles.Accent("kode setup")+" "+p.styles.Dim("— configure your AI provider (esc to cancel)")+"\n")
+	_, _ = io.WriteString(p.out, "\n"+p.styles.Accent("kode setup")+" "+p.styles.Dim("— configure your default AI provider; /provider adds more (esc to cancel)")+"\n")
 
 	choices := make([]AskOption, len(onboardingPresets))
 	for i, preset := range onboardingPresets {
@@ -464,7 +496,7 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 		// would hand that host a credential it never issued.
 		canKeep := !existingProv.APIKey.IsEmpty() &&
 			(existingProv.APIKeyEnv == "" || existingProv.APIKeyEnv == apiKeyEnv) &&
-			sameOrigin(existingProv.BaseURL, baseURL)
+			config.SameOrigin(existingProv.BaseURL, baseURL)
 		rejected := "" // a key the provider refused, kept if the user insists
 		for {
 			hint, short := fmt.Sprintf("(%s, saved to %s/.env)", apiKeyEnv, home), "("+apiKeyEnv+")"
@@ -566,14 +598,6 @@ func validateOnboardingURL(raw string) error {
 		return errors.New("base URL is required")
 	}
 	return config.CheckBaseURL(raw)
-}
-
-// sameOrigin reports whether a and b have the same scheme, host and port.
-func sameOrigin(a, b string) bool {
-	ua, errA := url.Parse(strings.TrimSpace(a))
-	ub, errB := url.Parse(strings.TrimSpace(b))
-	return errA == nil && errB == nil && ua.Host != "" &&
-		strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host)
 }
 
 func urlHost(raw string) string {

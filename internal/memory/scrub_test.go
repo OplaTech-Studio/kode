@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/SangTran-127/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
 func TestScrubSecretsRedactsCredentialShapes(t *testing.T) {

@@ -1,6 +1,6 @@
 # kode
 
-Minimalist Go CLI Coding Agent (Go 1.27.1+ as pinned in `go.mod`; `modernc.org/sqlite` alone needs 1.26, module `github.com/SangTran-127/kode`; Tree-sitter needs cgo, a `CGO_ENABLED=0` build falls back to go/ast plus regex outlines). Single binary, zero bloatware, Claude Code-style inline REPL and `/` commands, pure HTTP/SSE OpenAI-compatible LLM layer, strict Prompt Cache invariance, stat + SHA-256 change scan with Tree-sitter AST indexing, and dual-backend Temporal Graph memory.
+Minimalist Go CLI Coding Agent (Go 1.27.1+ as pinned in `go.mod`; `modernc.org/sqlite` alone needs 1.26, module `kode`; Tree-sitter needs cgo, a `CGO_ENABLED=0` build falls back to go/ast plus regex outlines). Single binary, zero bloatware, Claude Code-style inline REPL and `/` commands, pure HTTP/SSE OpenAI-compatible LLM layer, strict Prompt Cache invariance, stat + SHA-256 change scan with Tree-sitter AST indexing, and dual-backend Temporal Graph memory.
 
 ## Commands
 

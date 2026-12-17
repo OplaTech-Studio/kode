@@ -21,8 +21,8 @@ import (
 	"syscall"
 	"unicode"
 
-	"github.com/SangTran-127/kode/internal/crash"
-	"github.com/SangTran-127/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 const (
