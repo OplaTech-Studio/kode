@@ -130,6 +130,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "esc", Does: "close the command menu, or leave bash mode"},
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
 	{Keys: "ctrl+o", Does: "sub-agent details: every tool call and the answer of the last sub-agents"},
+	{Keys: "/artifacts", Does: "plans and documents: c comment, a approve, ctrl+g open in $EDITOR (keys in /help)"},
 	{Keys: "ctrl+c", Does: "clear the input, or stop the running turn"},
 	{Keys: "ctrl+l", Does: "clear the screen"},
 }
@@ -1310,6 +1311,9 @@ const (
 	keyCtrlHome
 	keyCtrlO // sub-agent details
 	keyCtrlX // send a queued message into the running turn
+	keyCtrlG // open in the user's editor (artifact list)
+	keyShiftUp
+	keyShiftDown
 )
 
 type inputEvent struct {
@@ -1378,6 +1382,7 @@ var controlKeys = map[byte]keyKind{
 	0x04: keyCtrlD, // Ctrl+D
 	0x05: keyEnd,   // Ctrl+E
 	0x06: keyRight, // Ctrl+F
+	0x07: keyCtrlG, // Ctrl+G
 	0x0b: keyCtrlK, // Ctrl+K
 	0x0c: keyCtrlL, // Ctrl+L
 	0x0e: keyDown,  // Ctrl+N
@@ -1531,6 +1536,10 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 		return inputEvent{kind: keyDelete}, nil
 	case "Z":
 		return inputEvent{kind: keyShiftTab}, nil
+	case "1;2A":
+		return inputEvent{kind: keyShiftUp}, nil
+	case "1;2B":
+		return inputEvent{kind: keyShiftDown}, nil
 	case "5~":
 		return inputEvent{kind: keyPageUp}, nil
 	case "6~":

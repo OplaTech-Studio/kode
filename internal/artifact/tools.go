@@ -1,0 +1,408 @@
+package artifact
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// Outcome is the user's answer to a submitted plan.
+type Outcome uint8
+
+const (
+	OutcomeApproved Outcome = iota + 1
+	OutcomeRejected
+	OutcomeChangesRequested
+)
+
+// Decision is what the user decided about a plan: for an approval, the mode
+// the session continues in; for a rejection, the reason.
+type Decision struct {
+	Outcome Outcome
+	Mode    agent.Mode
+	Reason  string
+}
+
+// PlanReviewer shows a submitted plan to the user and waits for a decision.
+type PlanReviewer interface {
+	// CanAnswer is false when no one can decide (kode -p).
+	CanAnswer() bool
+	ReviewPlan(ctx context.Context, m Meta) (Decision, error)
+}
+
+// ProviderOptions configures artifact_write, artifact_read and plan_submit.
+type ProviderOptions struct {
+	Store *Store
+	// Reviewer decides submitted plans; nil behaves like kode -p.
+	Reviewer PlanReviewer
+	// WorkspaceRoot confines the files artifact_write imports as media.
+	WorkspaceRoot *os.Root
+	// Authorizer is the main agent's, whose mode an approval switches; the
+	// session's sub-agents follow it.
+	Authorizer *agent.Authorizer
+}
+
+// Provider supplies the artifact tools for tools.Registry.RegisterProvider.
+type Provider struct{ opts ProviderOptions }
+
+// NewProvider returns the artifact tools over opts.Store.
+func NewProvider(opts ProviderOptions) *Provider { return &Provider{opts: opts} }
+
+// Tools returns artifact_write, artifact_read and plan_submit.
+func (p *Provider) Tools(context.Context) ([]tools.Tool, error) {
+	if p.opts.Store == nil {
+		return nil, errors.New("artifact tools need a store")
+	}
+	return []tools.Tool{&writeTool{p.opts}, &readTool{p.opts}, &submitTool{p.opts}}, nil
+}
+
+// ModeLabel names a mode the way the footer does.
+func ModeLabel(m agent.Mode) string {
+	switch m {
+	case agent.ModeAcceptEdits:
+		return "accept edits"
+	case agent.ModeAuto:
+		return "auto"
+	case agent.ModePlan:
+		return "plan"
+	}
+	return "default (approve each edit)"
+}
+
+type writeArgs struct {
+	Name    string `json:"name"`
+	Content string `json:"content"`
+	Kind    string `json:"kind,omitempty"`
+	Path    string `json:"path,omitempty"`
+}
+
+type writeTool struct{ opts ProviderOptions }
+
+func (*writeTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "artifact_write",
+		Description: "Save a Markdown plan or document as an artifact the user reads, comments on and approves (/artifacts); the same name again adds a revision. kind=media imports a workspace image (path). Allowed in plan mode.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "name": {"type": "string", "description": "File-like name, e.g. auth-refactor-plan.md."},
+    "content": {"type": "string", "description": "Markdown text (not for media)."},
+    "kind": {"type": "string", "enum": ["doc", "plan", "media"], "description": "plan for a plan to submit with plan_submit; default doc."},
+    "path": {"type": "string", "description": "Workspace-relative file to import, only for kind=media."}
+  },
+  "required": ["name"]
+}`),
+	}
+}
+
+func (*writeTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a writeArgs
+	_ = json.Unmarshal(raw, &a)
+	return tools.RiskEditFile, "artifact_write: " + labelName(a.Name)
+}
+
+func (t *writeTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	var a writeArgs
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return failErr("invalid artifact_write arguments", err), nil
+	}
+	kind, err := ParseKind(a.Kind)
+	if err != nil {
+		return failErr("artifact_write", err), nil
+	}
+	var m Meta
+	if kind == KindMedia {
+		m, err = t.importMedia(a)
+	} else {
+		m, err = t.opts.Store.Write(kind, a.Name, a.Content)
+	}
+	if err != nil {
+		return failErr("artifact_write", err), nil
+	}
+	if kind == KindMedia {
+		return tools.CallOutput{
+			Content: fmt.Sprintf("saved media artifact %q (%d bytes); the user opens it with /artifacts", m.Name, m.Size),
+			Summary: fmt.Sprintf("media · %d KB · /artifacts to open", (m.Size+1023)/1024),
+		}, nil
+	}
+	next := "the user can open it with /artifacts and comment on it"
+	if m.Kind == KindPlan {
+		next = "call plan_submit with this name to ask the user to approve it"
+	}
+	return tools.CallOutput{
+		Content: fmt.Sprintf("saved %s artifact %q, revision %d, %d lines; %s", m.Kind, m.Name, m.Revision, m.Lines, next),
+		Summary: fmt.Sprintf("%s · revision %d · %d lines · /artifacts to open", m.Kind, m.Revision, m.Lines),
+	}, nil
+}
+
+func (t *writeTool) importMedia(a writeArgs) (Meta, error) {
+	if t.opts.WorkspaceRoot == nil {
+		return Meta{}, errors.New("no workspace to import media from")
+	}
+	rel := filepath.Clean(strings.TrimSpace(a.Path))
+	if rel == "." || filepath.IsAbs(rel) {
+		return Meta{}, errors.New("media needs a workspace-relative path")
+	}
+	f, err := t.opts.WorkspaceRoot.Open(rel)
+	if err != nil {
+		return Meta{}, fmt.Errorf("open %s: %w", rel, err)
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return Meta{}, err
+	}
+	if !st.Mode().IsRegular() {
+		return Meta{}, fmt.Errorf("%s is not a regular file", rel)
+	}
+	name := a.Name
+	if strings.TrimSpace(name) == "" {
+		name = filepath.Base(rel)
+	}
+	return t.opts.Store.ImportMedia(name, f)
+}
+
+type readArgs struct {
+	Name string `json:"name"`
+}
+
+type readTool struct{ opts ProviderOptions }
+
+func (*readTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "artifact_read",
+		Description: "Read an artifact's latest revision with numbered lines, its status and the user's open comments.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {"name": {"type": "string", "description": "Artifact name."}},
+  "required": ["name"]
+}`),
+	}
+}
+
+func (*readTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a readArgs
+	_ = json.Unmarshal(raw, &a)
+	return tools.RiskReadOnly, "artifact_read: " + labelName(a.Name)
+}
+
+func (t *readTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	var a readArgs
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return failErr("invalid artifact_read arguments", err), nil
+	}
+	m, err := t.opts.Store.Find(ctx, strings.TrimSpace(a.Name))
+	if err != nil {
+		return failErr("artifact_read", err), nil
+	}
+	if m.Kind == KindMedia {
+		return tools.CallOutput{Content: fmt.Sprintf("media artifact %q, %d bytes; it has no text", m.Name, m.Size), Summary: "media"}, nil
+	}
+	text, err := t.opts.Store.Content(m.ID)
+	if err != nil {
+		return failErr("artifact_read", err), nil
+	}
+	all, err := t.opts.Store.Comments(m.ID)
+	if err != nil {
+		return failErr("artifact_read", err), nil
+	}
+	var open []Comment
+	for _, c := range all {
+		if !c.Resolved && c.Author == AuthorUser {
+			open = append(open, c)
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s artifact %q, revision %d, status %s", m.Kind, m.Name, m.Revision, m.Status)
+	if m.Reason != "" {
+		fmt.Fprintf(&b, " (reason: %s)", m.Reason)
+	}
+	b.WriteString("\n")
+	for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+		fmt.Fprintf(&b, "%5d\t%s\n", i+1, line)
+	}
+	if len(open) > 0 {
+		b.WriteString(FormatComments(m, open))
+	} else {
+		b.WriteString("(no open comments)")
+	}
+	return tools.CallOutput{
+		Content: b.String(),
+		Summary: fmt.Sprintf("revision %d · %d lines · %s open", m.Revision, m.Lines, countComments(len(open))),
+	}, nil
+}
+
+type submitArgs struct {
+	Name string `json:"name"`
+}
+
+type submitTool struct{ opts ProviderOptions }
+
+func (*submitTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "plan_submit",
+		Description: "Ask the user to approve a plan artifact and wait: approved (with the mode to continue in), rejected (with a reason) or changes requested (with line comments).",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {"name": {"type": "string", "description": "Name of the plan artifact."}},
+  "required": ["name"]
+}`),
+	}
+}
+
+func (*submitTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a submitArgs
+	_ = json.Unmarshal(raw, &a)
+	return tools.RiskEditFile, "plan_submit: " + labelName(a.Name)
+}
+
+func (t *submitTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	var a submitArgs
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return failErr("invalid plan_submit arguments", err), nil
+	}
+	ac := tools.AgentFromContext(ctx, t.opts.Authorizer, nil)
+	if ac.IsSubagent {
+		return failure("plan_submit is for the main agent; return the plan in your answer instead"), nil
+	}
+	st := t.opts.Store
+	m, err := st.Find(ctx, strings.TrimSpace(a.Name))
+	if err != nil {
+		return failErr("plan_submit", err), nil
+	}
+	if m.Kind != KindPlan {
+		return failure(fmt.Sprintf("plan_submit: %q is a %s; write the plan with artifact_write kind=plan", m.Name, m.Kind)), nil
+	}
+	auth := ac.Authorizer
+	rv := t.opts.Reviewer
+	if rv == nil || !rv.CanAnswer() {
+		if auth == nil || auth.Mode() != agent.ModeAuto {
+			return failure("plan_submit: no one can approve in -p mode; the plan is saved as an artifact (run with --permission-mode auto to accept plans without asking)"), nil
+		}
+		if _, err := st.SetStatus(m.ID, StatusApproved, ""); err != nil {
+			return failErr("plan_submit", err), nil
+		}
+		return tools.CallOutput{
+			Content: fmt.Sprintf("plan %q (revision %d) was approved automatically: kode runs non-interactively with --permission-mode auto, so no one reviews plans. Continue in auto mode and implement it.", m.Name, m.Revision),
+			Summary: "approved automatically · auto mode",
+		}, nil
+	}
+	if m, err = st.SetStatus(m.ID, StatusSubmitted, ""); err != nil {
+		return failErr("plan_submit", err), nil
+	}
+	dec, err := rv.ReviewPlan(ctx, m)
+	if err != nil {
+		if ctx.Err() == nil && !isInterrupt(err) {
+			return failErr("plan_submit", err), nil
+		}
+		// Ctrl+C cancels the turn, like any other prompt; the plan stays submitted.
+		return tools.CallOutput{}, err
+	}
+	open, err := st.Open(m.ID)
+	if err != nil {
+		return failErr("plan_submit", err), nil
+	}
+	out, status := t.decide(m, dec, open, auth)
+	if out.IsError {
+		return out, nil
+	}
+	if _, err := st.SetStatus(m.ID, status, dec.Reason); err != nil {
+		return failErr("plan_submit", err), nil
+	}
+	ids := make([]string, len(open))
+	for i, c := range open {
+		ids[i] = c.ID
+	}
+	if err := st.MarkDelivered(m.ID, ids); err != nil {
+		return failErr("plan_submit", err), nil
+	}
+	return out, nil
+}
+
+// decide words the tool result for dec and switches the mode on approval.
+func (t *submitTool) decide(m Meta, dec Decision, open []Comment, auth *agent.Authorizer) (tools.CallOutput, Status) {
+	notes := ""
+	if len(open) > 0 {
+		notes = "\n" + FormatComments(m, open)
+	}
+	switch dec.Outcome {
+	case OutcomeApproved:
+		mode := dec.Mode
+		if mode == "" || mode == agent.ModePlan {
+			mode = agent.ModeDefault
+		}
+		if auth != nil {
+			if err := auth.SetMode(mode); err != nil {
+				return failErr("plan_submit: switch mode", err), ""
+			}
+		}
+		return tools.CallOutput{
+			Content: fmt.Sprintf("The user approved plan %q (revision %d). Permission mode is now %s. Implement the plan now.%s", m.Name, m.Revision, ModeLabel(mode), notes),
+			Summary: "approved · " + ModeLabel(mode),
+		}, StatusApproved
+	case OutcomeRejected:
+		reason := strings.TrimSpace(dec.Reason)
+		text := fmt.Sprintf("The user rejected plan %q (revision %d). Stay in plan mode and do not edit files.", m.Name, m.Revision)
+		sum := "rejected"
+		if reason != "" {
+			text += " Reason: " + reason
+			sum += ": " + reason
+		}
+		return tools.CallOutput{Content: text + notes, Summary: sum}, StatusRejected
+	case OutcomeChangesRequested:
+		text := fmt.Sprintf("The user requested changes to plan %q (revision %d). Revise it with artifact_write (same name, a new revision) and call plan_submit again; stay in plan mode.", m.Name, m.Revision)
+		if strings.TrimSpace(dec.Reason) != "" {
+			text += " Note: " + strings.TrimSpace(dec.Reason)
+		}
+		return tools.CallOutput{
+			Content: text + notes,
+			Summary: "changes requested · " + countComments(len(open)),
+		}, StatusChangesRequested
+	}
+	return failure("plan_submit: the review ended without a decision"), ""
+}
+
+// isInterrupt reports Ctrl+C in the review.
+func isInterrupt(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted)
+}
+
+func countComments(n int) string {
+	if n == 1 {
+		return "1 comment"
+	}
+	return fmt.Sprintf("%d comments", n)
+}
+
+// failErr reports err to the model as the tool's result.
+func failErr(prefix string, err error) tools.CallOutput {
+	return tools.CallOutput{Content: prefix + ": " + err.Error(), IsError: true}
+}
+
+func failure(msg string) tools.CallOutput {
+	return tools.CallOutput{Content: msg, IsError: true}
+}
+
+// labelName is a name cut for a one-line label.
+func labelName(name string) string {
+	name = strings.Join(strings.Fields(name), " ")
+	if len(name) > 64 {
+		return truncateUTF8(name, 64) + "..."
+	}
+	return name
+}

@@ -1,0 +1,240 @@
+package artifact
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// fakeReviewer answers plan_submit with a fixed decision and records the
+// plan it was shown; onReview runs first (to add comments as the user would).
+type fakeReviewer struct {
+	can      bool
+	dec      Decision
+	err      error
+	seen     []Meta
+	onReview func(m Meta)
+}
+
+func (f *fakeReviewer) CanAnswer() bool { return f.can }
+
+func (f *fakeReviewer) ReviewPlan(_ context.Context, m Meta) (Decision, error) {
+	f.seen = append(f.seen, m)
+	if f.onReview != nil {
+		f.onReview(m)
+	}
+	return f.dec, f.err
+}
+
+type toolRig struct {
+	store *Store
+	auth  *agent.Authorizer
+	tools map[string]tools.Tool
+	ctx   context.Context
+}
+
+func newToolRig(t *testing.T, mode string, rv PlanReviewer) *toolRig {
+	t.Helper()
+	dir := t.TempDir()
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config:           config.PermissionsConfig{DefaultMode: mode},
+		WorktreeRoot:     dir,
+		SandboxAvailable: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	st := newTestStore(t, "s1")
+	list, err := NewProvider(ProviderOptions{Store: st, Reviewer: rv, Authorizer: auth, WorkspaceRoot: root}).Tools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &toolRig{store: st, auth: auth, tools: map[string]tools.Tool{}}
+	for _, tl := range list {
+		r.tools[tl.Spec().Name] = tl
+	}
+	r.ctx = tools.WithAgentContext(context.Background(), tools.AgentContext{Name: "main", Authorizer: auth})
+	return r
+}
+
+func (r *toolRig) call(t *testing.T, name string, args map[string]any) tools.CallOutput {
+	t.Helper()
+	raw, _ := json.Marshal(args)
+	out, err := r.tools[name].Execute(r.ctx, raw)
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return out
+}
+
+const planText = "# Plan\n\n1. add cache\n2. add tests\n"
+
+func TestArtifactWriteAndReadThroughTools(t *testing.T) {
+	t.Parallel()
+	r := newToolRig(t, "plan", nil)
+	out := r.call(t, "artifact_write", map[string]any{"name": "cache-plan.md", "kind": "plan", "content": planText})
+	if out.IsError || out.Summary != "plan · revision 1 · 4 lines · /artifacts to open" || !strings.Contains(out.Content, "call plan_submit") {
+		t.Fatalf("write = %+v", out)
+	}
+	out = r.call(t, "artifact_write", map[string]any{"name": "cache-plan.md", "kind": "plan", "content": planText + "3. ship\n"})
+	if out.Summary != "plan · revision 2 · 5 lines · /artifacts to open" {
+		t.Fatalf("second write = %+v", out)
+	}
+	m, _ := r.store.Find(context.Background(), "cache-plan.md")
+	if _, err := r.store.Comment(m.ID, Comment{LineStart: 3, LineEnd: 4, Body: "split step 2"}); err != nil {
+		t.Fatal(err)
+	}
+	out = r.call(t, "artifact_read", map[string]any{"name": "cache-plan.md"})
+	for _, want := range []string{"revision 2, status draft", "    3\t1. add cache", "lines 3-4", "split step 2"} {
+		if !strings.Contains(out.Content, want) {
+			t.Errorf("read lacks %q:\n%s", want, out.Content)
+		}
+	}
+	if risk, label := r.tools["artifact_write"].Risk(json.RawMessage(`{"name":"x.md"}`)); risk != tools.RiskEditFile || label != "artifact_write: x.md" {
+		t.Errorf("Risk = %v, %q", risk, label)
+	}
+	if out := r.call(t, "artifact_read", map[string]any{"name": "nope.md"}); !out.IsError {
+		t.Errorf("reading a missing artifact did not fail: %+v", out)
+	}
+}
+
+func TestArtifactWriteImportsWorkspaceMediaOnly(t *testing.T) {
+	t.Parallel()
+	r := newToolRig(t, "default", nil)
+	root := r.tools["artifact_write"].(*writeTool).opts.WorkspaceRoot
+	if err := root.WriteFile("shot.png", []byte("\x89PNG..."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := r.call(t, "artifact_write", map[string]any{"name": "login.png", "kind": "media", "path": "shot.png"})
+	if out.IsError || !strings.HasPrefix(out.Summary, "media ·") {
+		t.Fatalf("import = %+v", out)
+	}
+	for _, p := range []string{"../outside.png", "/etc/hosts"} {
+		if out := r.call(t, "artifact_write", map[string]any{"name": "x.png", "kind": "media", "path": p}); !out.IsError {
+			t.Errorf("imported %s from outside the workspace: %+v", p, out)
+		}
+	}
+}
+
+func TestPlanSubmitOutcomes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		dec        Decision
+		wantMode   agent.Mode
+		wantStatus Status
+		want       []string
+	}{
+		{"approve in accept edits", Decision{Outcome: OutcomeApproved, Mode: agent.ModeAcceptEdits}, agent.ModeAcceptEdits, StatusApproved,
+			[]string{"approved plan", "now accept edits", "Implement the plan", "use a map"}},
+		{"approve in auto", Decision{Outcome: OutcomeApproved, Mode: agent.ModeAuto}, agent.ModeAuto, StatusApproved, []string{"now auto"}},
+		{"approve each edit", Decision{Outcome: OutcomeApproved, Mode: agent.ModeDefault}, agent.ModeDefault, StatusApproved, []string{"default (approve each edit)"}},
+		{"reject", Decision{Outcome: OutcomeRejected, Reason: "too big"}, agent.ModePlan, StatusRejected, []string{"rejected plan", "Reason: too big", "do not edit files"}},
+		{"request changes", Decision{Outcome: OutcomeChangesRequested}, agent.ModePlan, StatusChangesRequested,
+			[]string{"requested changes", "plan_submit again", `line 3: "1. add cache"`, "use a map"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rv := &fakeReviewer{can: true, dec: tc.dec}
+			r := newToolRig(t, "plan", rv)
+			// A sub-agent made by the main agent follows the session's mode.
+			child := r.auth.NarrowChild(false, nil)
+			rv.onReview = func(m Meta) {
+				if m.Status != StatusSubmitted {
+					t.Errorf("reviewer saw status %s, want submitted", m.Status)
+				}
+				if _, err := r.store.Comment(m.ID, Comment{LineStart: 3, LineEnd: 3, Body: "use a map"}); err != nil {
+					t.Error(err)
+				}
+			}
+			r.call(t, "artifact_write", map[string]any{"name": "p.md", "kind": "plan", "content": planText})
+			out := r.call(t, "plan_submit", map[string]any{"name": "p.md"})
+			if out.IsError {
+				t.Fatalf("plan_submit = %+v", out)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(out.Content, w) {
+					t.Errorf("result lacks %q:\n%s", w, out.Content)
+				}
+			}
+			if r.auth.Mode() != tc.wantMode || child.Mode() != tc.wantMode {
+				t.Errorf("mode = %s, sub-agent %s; want %s", r.auth.Mode(), child.Mode(), tc.wantMode)
+			}
+			m, _ := r.store.Find(context.Background(), "p.md")
+			if m.Status != tc.wantStatus {
+				t.Errorf("status = %s, want %s", m.Status, tc.wantStatus)
+			}
+			if open, _ := r.store.Open(m.ID); len(open) != 0 {
+				t.Errorf("comments returned with the decision are still undelivered: %+v", open)
+			}
+		})
+	}
+}
+
+func TestPlanSubmitRefusals(t *testing.T) {
+	t.Parallel()
+	t.Run("nobody can answer in -p", func(t *testing.T) {
+		t.Parallel()
+		r := newToolRig(t, "plan", nil)
+		r.call(t, "artifact_write", map[string]any{"name": "p.md", "kind": "plan", "content": planText})
+		out := r.call(t, "plan_submit", map[string]any{"name": "p.md"})
+		if !out.IsError || !strings.Contains(out.Content, "no one can approve in -p mode") || r.auth.Mode() != agent.ModePlan {
+			t.Fatalf("plan_submit = %+v, mode %s", out, r.auth.Mode())
+		}
+	})
+	t.Run("-p with --permission-mode auto approves itself", func(t *testing.T) {
+		t.Parallel()
+		r := newToolRig(t, "auto", &fakeReviewer{can: false})
+		r.call(t, "artifact_write", map[string]any{"name": "p.md", "kind": "plan", "content": planText})
+		out := r.call(t, "plan_submit", map[string]any{"name": "p.md"})
+		m, _ := r.store.Find(context.Background(), "p.md")
+		if out.IsError || !strings.Contains(out.Content, "approved automatically") || !strings.Contains(out.Content, "--permission-mode auto") ||
+			m.Status != StatusApproved || r.auth.Mode() != agent.ModeAuto {
+			t.Fatalf("plan_submit = %+v, status %s, mode %s", out, m.Status, r.auth.Mode())
+		}
+	})
+	t.Run("a document is not a plan", func(t *testing.T) {
+		t.Parallel()
+		rv := &fakeReviewer{can: true}
+		r := newToolRig(t, "plan", rv)
+		r.call(t, "artifact_write", map[string]any{"name": "notes.md", "content": "x"})
+		if out := r.call(t, "plan_submit", map[string]any{"name": "notes.md"}); !out.IsError || len(rv.seen) != 0 {
+			t.Fatalf("plan_submit on a doc = %+v", out)
+		}
+	})
+	t.Run("sub-agents cannot submit", func(t *testing.T) {
+		t.Parallel()
+		rv := &fakeReviewer{can: true}
+		r := newToolRig(t, "plan", rv)
+		r.call(t, "artifact_write", map[string]any{"name": "p.md", "kind": "plan", "content": planText})
+		ctx := tools.WithAgentContext(context.Background(), tools.AgentContext{Name: "helper", IsSubagent: true, Authorizer: r.auth.NarrowChild(false, nil)})
+		out, err := r.tools["plan_submit"].Execute(ctx, json.RawMessage(`{"name":"p.md"}`))
+		if err != nil || !out.IsError || len(rv.seen) != 0 {
+			t.Fatalf("sub-agent plan_submit = %+v, %v", out, err)
+		}
+	})
+	t.Run("ctrl+c in the review cancels the turn", func(t *testing.T) {
+		t.Parallel()
+		r := newToolRig(t, "plan", &fakeReviewer{can: true, err: ui.ErrInputInterrupted})
+		r.call(t, "artifact_write", map[string]any{"name": "p.md", "kind": "plan", "content": planText})
+		if _, err := r.tools["plan_submit"].Execute(r.ctx, json.RawMessage(`{"name":"p.md"}`)); err == nil {
+			t.Fatal("an interrupted review did not end the turn")
+		}
+		if r.auth.Mode() != agent.ModePlan {
+			t.Fatalf("mode changed to %s", r.auth.Mode())
+		}
+	})
+}

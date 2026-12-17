@@ -135,6 +135,41 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 	return Result{}, fmt.Errorf("wait %s: %w", spec.Path, err)
 }
 
+// RunAttached runs spec to completion with the given files as its standard
+// streams, for a program the user drives at the terminal (their editor). It
+// still runs in a new session, so it has no controlling terminal and reads
+// and writes the terminal only through these descriptors; the caller hands
+// the terminal over first. It returns the exit code.
+func RunAttached(ctx context.Context, spec Spec, stdin, stdout, stderr *os.File) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	cmd := exec.CommandContext(ctx, spec.Path, spec.Args...)
+	cmd.Dir = spec.Dir
+	cmd.Env = spec.Env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	setGroupCancel(cmd)
+	if err := startTracked(cmd); err != nil {
+		return 0, fmt.Errorf("start %s: %w", spec.Path, err)
+	}
+	err := cmd.Wait()
+	reapGroup(cmd.Process.Pid)
+	untrack(cmd.Process.Pid)
+	reapOrphans()
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
+		return 0, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return exitCodeFromError(err), ctxErr
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), nil
+	}
+	return 0, fmt.Errorf("wait %s: %w", spec.Path, err)
+}
+
 // Process represents a running subprocess with interactive stdio pipes (e.g. LSP server).
 type Process struct {
 	ctx     context.Context

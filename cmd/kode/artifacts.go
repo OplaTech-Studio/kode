@@ -1,0 +1,422 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/artifact"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// planReviewer answers plan_submit through the terminal: the full-screen
+// viewer in fullscreen, the printed plan and a dialog in classic.
+type planReviewer struct {
+	prompter *ui.Prompter
+	store    *artifact.Store
+}
+
+func (r planReviewer) CanAnswer() bool { return r.prompter.CanAnswer() }
+
+func (r planReviewer) ReviewPlan(ctx context.Context, m artifact.Meta) (artifact.Decision, error) {
+	dec, err := r.prompter.ViewArtifact(ctx, r.store.Source(m.ID), true)
+	if err != nil {
+		return artifact.Decision{}, err
+	}
+	switch dec.Action {
+	case ui.ArtifactApprove:
+		return artifact.Decision{Outcome: artifact.OutcomeApproved, Mode: agent.Mode(dec.Mode)}, nil
+	case ui.ArtifactReject:
+		return artifact.Decision{Outcome: artifact.OutcomeRejected, Reason: dec.Reason}, nil
+	case ui.ArtifactRequestChanges:
+		return artifact.Decision{Outcome: artifact.OutcomeChangesRequested}, nil
+	}
+	return artifact.Decision{}, ui.ErrInputInterrupted
+}
+
+// terminalRunner runs a program attached to the terminal (the user's
+// editor); tests replace it.
+type terminalRunner func(ctx context.Context, spec procgroup.Spec) (int, error)
+
+func runOnTerminal(ctx context.Context, spec procgroup.Spec) (int, error) {
+	return procgroup.RunAttached(ctx, spec, os.Stdin, os.Stdout, os.Stderr)
+}
+
+// artifactUI runs /artifacts and hands the user's comments and offline
+// decisions to the agent with the next message.
+type artifactUI struct {
+	app      *app
+	store    *artifact.Store
+	prompter *ui.Prompter
+	renderer *ui.Renderer
+	session  *agent.Session
+	active   *activeSession
+	now      func() time.Time
+	// runTerminal runs the editor; openFile opens media in the system viewer.
+	runTerminal terminalRunner
+	openFile    func(ctx context.Context, path string) error
+	// editor is the editor command; nil reads $VISUAL / $EDITOR.
+	editor []string
+}
+
+// command is /artifacts [name].
+func (u *artifactUI) command(ctx context.Context, name string) (string, error) {
+	if name != "" {
+		m, err := u.find(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		return u.open(ctx, m)
+	}
+	list, err := u.store.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(list) == 0 {
+		return "no artifacts yet: kode saves plans and reports here (in plan mode it writes its plan as one)", nil
+	}
+	if !u.prompter.CanAnswer() {
+		return u.plainList(list), nil
+	}
+	var notes []string
+	cursor := 0
+	for {
+		list, err = u.store.List(ctx)
+		if err != nil {
+			return "", err
+		}
+		rows := make([]ui.ArtifactRow, len(list))
+		for i, m := range list {
+			rows[i] = ui.ArtifactRow{Name: m.Name, Kind: string(m.Kind), Detail: u.detail(m)}
+		}
+		idx, act, ok, err := u.prompter.ArtifactList(ctx, ui.ArtifactListOptions{
+			Rows:    rows,
+			Cursor:  cursor,
+			Preview: func(i int) (string, error) { return u.preview(list[i]) },
+			Editor: func(ctx context.Context, i int) (string, error) {
+				note, err := u.edit(ctx, list[i])
+				if m, gerr := u.store.Get(list[i].ID); gerr == nil {
+					list[i], rows[i].Detail = m, u.detail(m)
+				}
+				return note, err
+			},
+		})
+		if err != nil {
+			if errors.Is(err, ui.ErrInputInterrupted) {
+				break
+			}
+			return "", err
+		}
+		if !ok {
+			break
+		}
+		cursor = idx
+		m := list[idx]
+		var note string
+		switch act {
+		case ui.ArtifactOpen:
+			note, err = u.open(ctx, m)
+		case ui.ArtifactListApprove:
+			mode, chosen, cerr := u.prompter.ChoosePlanMode(ctx, ui.TermSafe(m.Name))
+			if cerr != nil || !chosen {
+				err = cerr
+				break
+			}
+			note, err = u.apply(ctx, m, ui.ArtifactDecision{Action: ui.ArtifactApprove, Mode: mode})
+		case ui.ArtifactListReject:
+			reason, chosen, cerr := u.prompter.AskLine(ctx, "Why reject "+ui.TermSafe(m.Name)+"? (sent to kode)", "")
+			if cerr != nil || !chosen {
+				err = cerr
+				break
+			}
+			note, err = u.apply(ctx, m, ui.ArtifactDecision{Action: ui.ArtifactReject, Reason: reason})
+		}
+		if err != nil {
+			return "", err
+		}
+		if note != "" {
+			notes = append(notes, note)
+		}
+	}
+	return strings.Join(notes, "\n"), nil
+}
+
+// find matches name exactly, then as the only artifact whose name starts
+// with it (ignoring case).
+func (u *artifactUI) find(ctx context.Context, name string) (artifact.Meta, error) {
+	if m, err := u.store.Find(ctx, name); err == nil {
+		return m, nil
+	}
+	list, err := u.store.List(ctx)
+	if err != nil {
+		return artifact.Meta{}, err
+	}
+	var hits []artifact.Meta
+	for _, m := range list {
+		if strings.HasPrefix(strings.ToLower(m.Name), strings.ToLower(name)) {
+			hits = append(hits, m)
+		}
+	}
+	if len(hits) == 1 {
+		return hits[0], nil
+	}
+	if len(hits) > 1 {
+		return artifact.Meta{}, fmt.Errorf("%d artifacts start with %q; /artifacts lists them", len(hits), ui.TermSafe(name))
+	}
+	return artifact.Meta{}, fmt.Errorf("no artifact named %q (/artifacts lists them)", ui.TermSafe(name))
+}
+
+// open shows m: the viewer for a plan or document, the image or the system
+// viewer for media.
+func (u *artifactUI) open(ctx context.Context, m artifact.Meta) (string, error) {
+	if m.Kind == artifact.KindMedia {
+		return u.openMedia(ctx, m)
+	}
+	if !u.prompter.CanAnswer() {
+		text, err := u.store.Content(m.ID)
+		if err != nil {
+			return "", err
+		}
+		return ui.TermSafe(text), nil
+	}
+	dec, err := u.prompter.ViewArtifact(ctx, u.store.Source(m.ID), false)
+	if err != nil {
+		return "", err
+	}
+	return u.apply(ctx, m, dec)
+}
+
+// apply records a decision made in /artifacts, outside plan_submit: the
+// status, the mode for an approval, and a note the agent reads with the
+// next message.
+func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.ArtifactDecision) (string, error) {
+	var status artifact.Status
+	var note, shown string
+	name := ui.TermSafe(m.Name)
+	switch dec.Action {
+	case ui.ArtifactApprove:
+		mode := agent.Mode(dec.Mode)
+		if err := u.app.Authorizer.SetMode(mode); err != nil {
+			return "", err
+		}
+		status = artifact.StatusApproved
+		note = fmt.Sprintf("The user approved plan %q (revision %d) in /artifacts; permission mode is now %s. Implement the plan.", m.Name, m.Revision, artifact.ModeLabel(mode))
+		shown = fmt.Sprintf("✓ approved %s · mode %s", name, artifact.ModeLabel(mode))
+	case ui.ArtifactReject:
+		status = artifact.StatusRejected
+		note = fmt.Sprintf("The user rejected plan %q (revision %d) in /artifacts.", m.Name, m.Revision)
+		if r := strings.TrimSpace(dec.Reason); r != "" {
+			note += " Reason: " + r
+		}
+		shown = "✗ rejected " + name
+	case ui.ArtifactRequestChanges:
+		status = artifact.StatusChangesRequested
+		note = fmt.Sprintf("The user requested changes to plan %q (revision %d): revise it with artifact_write and call plan_submit again.", m.Name, m.Revision)
+		shown = "changes requested on " + name
+	default:
+		return "", nil
+	}
+	if _, err := u.store.SetStatus(m.ID, status, dec.Reason); err != nil {
+		return "", err
+	}
+	u.session.AddUserContext("<artifact_decision>\n" + note + "\n</artifact_decision>")
+	u.active.saveBestEffort(ctx, u.app, u.session)
+	return shown + " (kode reads it with your next message)", nil
+}
+
+// deliverComments puts every comment the agent has not seen into the next
+// user message.
+func (u *artifactUI) deliverComments(ctx context.Context) int {
+	pending, err := u.store.Undelivered(ctx)
+	if err != nil || len(pending) == 0 {
+		return 0
+	}
+	n := 0
+	for _, p := range pending {
+		n += len(p.Comments)
+	}
+	block, err := u.store.TakeContextBlock(ctx)
+	if err != nil {
+		u.app.warnOnce("artifact comments not sent: " + err.Error())
+		return 0
+	}
+	if block == "" {
+		return 0
+	}
+	u.session.AddUserContext(block)
+	return n
+}
+
+func (u *artifactUI) detail(m artifact.Meta) string {
+	parts := []string{string(m.Kind)}
+	if m.Kind == artifact.KindMedia {
+		parts = append(parts, fmt.Sprintf("%d KB", (m.Size+1023)/1024))
+	} else {
+		parts = append(parts, fmt.Sprintf("rev %d", m.Revision), fmt.Sprintf("%d lines", m.Lines))
+		if m.Kind == artifact.KindPlan {
+			parts = append(parts, strings.ReplaceAll(string(m.Status), "_", " "))
+		}
+		if open, err := u.store.Open(m.ID); err == nil && len(open) > 0 {
+			parts = append(parts, fmt.Sprintf("%d new %s", len(open), plural(len(open), "comment", "comments")))
+		}
+	}
+	return strings.Join(append(parts, ago(m.UpdatedAt, u.now())), " · ")
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// ago says how long ago t was, briefly.
+func ago(t, now time.Time) string {
+	switch d := now.Sub(t); {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d/time.Hour))
+	}
+	return t.Local().Format(time.DateOnly)
+}
+
+func (u *artifactUI) plainList(list []artifact.Meta) string {
+	var b strings.Builder
+	b.WriteString("artifacts:")
+	for _, m := range list {
+		fmt.Fprintf(&b, "\n  %s  %s", ui.TermSafe(m.Name), u.detail(m))
+	}
+	b.WriteString("\n/artifacts <name> prints one")
+	return b.String()
+}
+
+func (u *artifactUI) preview(m artifact.Meta) (string, error) {
+	if m.Kind == artifact.KindMedia {
+		return "", nil
+	}
+	return u.store.Content(m.ID)
+}
+
+// edit opens m in $VISUAL/$EDITOR (the list has handed the terminal over)
+// on a private copy; a changed copy becomes the next revision. Media opens
+// in the system viewer instead.
+func (u *artifactUI) edit(ctx context.Context, m artifact.Meta) (string, error) {
+	if m.Kind == artifact.KindMedia {
+		path, err := u.store.MediaPath(m.ID)
+		if err != nil {
+			return "", err
+		}
+		return "opened " + ui.TermSafe(m.Name) + " in the system viewer", u.openFile(ctx, path)
+	}
+	text, err := u.store.Content(m.ID)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(filepath.Join(u.store.Dir(), m.ID), "edit-*.md")
+	if err != nil {
+		return "", err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	_, werr := f.WriteString(text)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return "", werr
+	}
+	argv := u.editor
+	if len(argv) == 0 {
+		argv = config.TerminalEditor()
+	}
+	bin, err := exec.LookPath(argv[0])
+	if err != nil {
+		return "", fmt.Errorf("editor %q not found: set $VISUAL or $EDITOR", ui.TermSafe(argv[0]))
+	}
+	code, err := u.runTerminal(ctx, procgroup.Spec{
+		Path: bin,
+		Args: append(slices.Clone(argv[1:]), tmp),
+		Dir:  u.app.Workspace.WorktreeRoot,
+		Env:  config.ChildEnv(u.app.Config),
+	})
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return fmt.Sprintf("%s exited with status %d; nothing saved", filepath.Base(bin), code), nil
+	}
+	edited, err := os.ReadFile(tmp)
+	if err != nil {
+		return "", err
+	}
+	if string(edited) == text {
+		return "no changes", nil
+	}
+	next, err := u.store.Revise(m.ID, string(edited))
+	if err != nil {
+		return "", err
+	}
+	u.session.AddUserContext(fmt.Sprintf("<artifact_decision>\nThe user edited %s %q in their editor; it is now revision %d (artifact_read shows it).\n</artifact_decision>", m.Kind, m.Name, next.Revision))
+	return fmt.Sprintf("saved your edit as revision %d of %s", next.Revision, ui.TermSafe(m.Name)), nil
+}
+
+// openMedia draws an image inline in classic mode when the terminal shows
+// images; otherwise, after asking, it opens the file in the system viewer.
+func (u *artifactUI) openMedia(ctx context.Context, m artifact.Meta) (string, error) {
+	path, err := u.store.MediaPath(m.ID)
+	if err != nil {
+		return "", err
+	}
+	if !u.prompter.Fullscreen() && u.renderer.ImageFile(path, m.Name) {
+		return "", nil
+	}
+	if !u.prompter.CanAnswer() {
+		return "media file: " + ui.TermSafe(path), nil
+	}
+	yes, err := u.prompter.Confirm(ctx, "Open "+ui.TermSafe(m.Name)+" in the system viewer?")
+	if err != nil || !yes {
+		return "", err
+	}
+	if err := u.openFile(ctx, path); err != nil {
+		return "", err
+	}
+	return "opened " + ui.TermSafe(m.Name) + " in the system viewer", nil
+}
+
+// openWithSystem starts the platform's opener for path in the background:
+// open on macOS, xdg-open elsewhere. A viewer it starts outlives it.
+func (a *app) openWithSystem(ctx context.Context, path string) error {
+	name := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		name = "open"
+	}
+	bin, err := exec.LookPath(name)
+	if err != nil {
+		return fmt.Errorf("%s not found", name)
+	}
+	runCtx := context.WithoutCancel(ctx)
+	go func() {
+		defer crash.Recover()
+		res, err := procgroup.Run(runCtx, procgroup.Spec{Path: bin, Args: []string{path}, Env: config.MinimalChildEnv()})
+		if (err != nil || res.ExitCode != 0) && a.Logger != nil {
+			a.Logger.Warn("system viewer failed", zap.String("opener", name), zap.Int("exit", res.ExitCode), zap.Error(err))
+		}
+	}()
+	return nil
+}

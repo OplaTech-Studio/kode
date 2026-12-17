@@ -20,6 +20,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/artifact"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -90,8 +91,10 @@ type app struct {
 	PinnedMemory *memory.PinnedStore
 	Sessions     *memory.SessionStore
 	MemoryGraph  *sqlitegraph.Graph
-	RemoteSync   *remotesync.Syncer
-	RepoKeys     *remotesync.KeyResolver
+	// Artifacts keeps the plans and documents the agent writes for the user.
+	Artifacts  *artifact.Store
+	RemoteSync *remotesync.Syncer
+	RepoKeys   *remotesync.KeyResolver
 	// commandRunner is cliOptions.CommandRunner.
 	commandRunner tools.CommandRunner
 	// activity shows tool progress; set by attachTools, nil in tests.
@@ -202,6 +205,7 @@ func newApp(opts cliOptions) (*app, error) {
 		PinnedMemory:   pinnedMem,
 		Sessions:       sessionStore,
 		MemoryGraph:    memGraph,
+		Artifacts:      artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts")),
 		RepoKeys:       repoKeys,
 		Logger:         logger,
 		HTTPClients:    httpClients,
@@ -282,6 +286,12 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		return err
 	}
 	if err := a.attachMemoryTools(ctx, reg, approver); err != nil {
+		_ = idx.Close()
+		_ = lspMgr.Close()
+		_ = reg.Close()
+		return err
+	}
+	if err := a.attachArtifactTools(ctx, reg, approver); err != nil {
 		_ = idx.Close()
 		_ = lspMgr.Close()
 		_ = reg.Close()
@@ -436,6 +446,24 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 		Remote:        remote,
 		OnSyncWarning: onSyncWarn,
 		OnAutoPin:     func(line string) { a.notice("pinned to MEMORY.md: " + line) },
+	}))
+}
+
+// attachArtifactTools registers artifact_write, artifact_read and
+// plan_submit. Plans are reviewed at the terminal; with -p nobody can.
+func (a *app) attachArtifactTools(ctx context.Context, reg *tools.Registry, approver tools.Approver) error {
+	if a.Artifacts == nil {
+		a.Artifacts = artifact.NewStore(filepath.Join(a.Workspace.ProjectStateDir, "artifacts"))
+	}
+	var reviewer artifact.PlanReviewer
+	if p, ok := approver.(*ui.Prompter); ok {
+		reviewer = planReviewer{prompter: p, store: a.Artifacts}
+	}
+	return reg.RegisterProvider(ctx, artifact.NewProvider(artifact.ProviderOptions{
+		Store:         a.Artifacts,
+		Reviewer:      reviewer,
+		WorkspaceRoot: a.WorkspaceRoot,
+		Authorizer:    a.Authorizer,
 	}))
 }
 
@@ -702,6 +730,7 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 		return err
 	}
 	activeSess := newActiveSession()
+	instance.Artifacts.SetSession(activeSess.currentID)
 	resumer := &appSessionResumer{app: instance, session: sess, active: activeSess}
 	if strings.TrimSpace(resumeSelector) != "" {
 		notice, rErr := resumer.Resume(ctx, resumeSelector)
@@ -1016,7 +1045,13 @@ func runInteractiveREPL(
 		return err
 	}
 	activeSess := newActiveSession()
+	instance.Artifacts.SetSession(activeSess.currentID)
 	resumer := &appSessionResumer{app: instance, session: session, active: activeSess, transcript: renderer}
+	artifacts := &artifactUI{
+		app: instance, store: instance.Artifacts, prompter: prompter, renderer: renderer,
+		session: session, active: activeSess, now: nowFn,
+		runTerminal: runOnTerminal, openFile: instance.openWithSystem,
+	}
 	if tui != nil {
 		tui.history, tui.label = session.History, instance.toolCallLabel
 	}
@@ -1087,12 +1122,16 @@ func runInteractiveREPL(
 			return instance.RepoKeys.KeyOrEmpty(keyCtx)
 		},
 		GraphView: prompter,
+		Artifacts: artifacts.command,
 	})
 
 	var lastEmptyCtrlC time.Time
 	ctxWarn := &contextWarning{}
 	turn := func(prompt string, images []llm.Image) {
 		blocks.reset()
+		if n := artifacts.deliverComments(ctx); n > 0 {
+			activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
+		}
 		if executeInteractiveChatTurn(ctx, instance, session, activeSess, loop, renderer, activity, blocks, ctxWarn, prompt, images, editor.TakeSendNow, opts.InterruptCh) {
 			renderer.BlankLine()
 		}
@@ -1538,6 +1577,13 @@ func (s *activeSession) reset() {
 	s.usageBase = memory.SessionUsage{}
 	s.routerBase = routerUsage(s.router)
 	s.lastCheckpoint = ""
+}
+
+// currentID is the session's id, saved or not.
+func (s *activeSession) currentID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.id
 }
 
 // savedID is the session's id once it has been saved, which --resume takes.

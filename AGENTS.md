@@ -36,6 +36,7 @@ internal/
   memory/                       hierarchical AGENTS.md, sessions (/resume), MEMORY.md, sqlite graph + remote sync
     remotesync/                 memory outbox push and mirror pull against `kode server`
     sqlitegraph/                local SQLite temporal knowledge graph backend
+  artifact/                     /artifacts store (plans, docs, media, line comments, revisions) + artifact_write/read, plan_submit
   lsp/                          opportunistic stdio JSON-RPC client attached post-hook
   slash/                        built-in / commands (/doctor, /cost, /compact, /setup...) and standalone SKILL.md
 ```

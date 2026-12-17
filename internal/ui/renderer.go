@@ -783,6 +783,12 @@ func toolDisplayName(raw string) string {
 		return "Explore"
 	case "task":
 		return "Task"
+	case "artifact_write":
+		return "Artifact"
+	case "artifact_read":
+		return "ReadArtifact"
+	case "plan_submit":
+		return "SubmitPlan"
 	}
 	return raw
 }

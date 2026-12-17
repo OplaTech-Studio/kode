@@ -865,11 +865,14 @@ var nowFn = time.Now`},
 // runApp in -p mode through config load, tool wiring and one model turn
 // against a local SSE server, and a fresh process printing --version (process
 // start plus every package's init). Both run in an already-warm test process
-// with a warm file cache, so they are not cold-start numbers; the budgets
-// leave several times the measured median as headroom for -race and a loaded
-// machine.
+// with a warm file cache, so they are not cold-start numbers. The budget is
+// compared with the fastest of the runs: noise from a loaded machine (a shared
+// CI runner, -race) only ever adds time, while a real regression in startup
+// raises every run, the fastest included. All runs and the median are logged.
 func TestStartupLatencyAndLazyInitGate(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it measures wall-clock time, and competing with the other
+	// tests of the package (the integration suite above all) for CPU would
+	// time the scheduler instead of kode's startup.
 
 	base := t.TempDir()
 	homeDir := filepath.Join(base, "kode-home")
@@ -937,13 +940,13 @@ func TestStartupLatencyAndLazyInitGate(t *testing.T) {
 		}
 	}
 
-	printMedian, execMedian := median(printRuns), median(execRuns)
-	t.Logf("runApp -p: %v (median %v); exec --version: %v (median %v)", printRuns, printMedian, execRuns, execMedian)
-	if printMedian > printPathBudget {
-		t.Errorf("runApp -p median = %v, exceeds the %v budget", printMedian, printPathBudget)
+	printMin, execMin := slices.Min(printRuns), slices.Min(execRuns)
+	t.Logf("runApp -p: %v (median %v); exec --version: %v (median %v)", printRuns, median(printRuns), execRuns, median(execRuns))
+	if printMin > printPathBudget {
+		t.Errorf("runApp -p fastest of %d runs = %v, exceeds the %v budget", runs, printMin, printPathBudget)
 	}
-	if execMedian > execVersionBudget {
-		t.Errorf("exec --version median = %v, exceeds the %v budget", execMedian, execVersionBudget)
+	if execMin > execVersionBudget {
+		t.Errorf("exec --version fastest of %d runs = %v, exceeds the %v budget", runs, execMin, execVersionBudget)
 	}
 }
 

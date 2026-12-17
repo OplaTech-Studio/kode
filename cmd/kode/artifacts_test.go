@@ -1,0 +1,210 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/artifact"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// newArtifactRig is an app with its tools, a session and the /artifacts
+// glue, without a terminal.
+func newArtifactRig(t *testing.T) (*app, *artifactUI) {
+	t.Helper()
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1/v1")
+	inst, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	if err := inst.attachTools(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	sess, _, err := inst.newAgentLoop(nil, agent.TurnHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := newActiveSession()
+	inst.Artifacts.SetSession(active.currentID)
+	u := &artifactUI{
+		app: inst, store: inst.Artifacts, session: sess, active: active, now: time.Now,
+		prompter: ui.NewPrompter(ui.PrompterOptions{NonInteractive: true, Out: &bytes.Buffer{}, Styles: ui.NewStyles(true)}),
+	}
+	return inst, u
+}
+
+func lastUserMessage(s *agent.Session) string {
+	h := s.History()
+	if len(h) == 0 {
+		return ""
+	}
+	return h[len(h)-1].Content
+}
+
+func TestArtifactCommentsReachTheNextMessageOnce(t *testing.T) {
+	t.Parallel()
+	_, u := newArtifactRig(t)
+	m, err := u.store.Write(artifact.KindDoc, "report.md", "alpha\nbeta\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := u.store.Comment(m.ID, artifact.Comment{LineStart: 2, LineEnd: 2, Body: "cite the source"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := u.deliverComments(context.Background()); n != 1 {
+		t.Fatalf("delivered %d comments, want 1", n)
+	}
+	msg := lastUserMessage(u.session)
+	if !strings.Contains(msg, "<artifact_comments>") || !strings.Contains(msg, `line 2: "beta"`) || !strings.Contains(msg, "cite the source") {
+		t.Fatalf("context block = %q", msg)
+	}
+	if n := u.deliverComments(context.Background()); n != 0 {
+		t.Fatalf("comments delivered again: %d", n)
+	}
+	if strings.Count(lastUserMessage(u.session), "cite the source") != 1 {
+		t.Fatal("the block was added twice")
+	}
+}
+
+func TestArtifactsApproveOutsidePlanSubmitSwitchesModeAndTellsTheAgent(t *testing.T) {
+	t.Parallel()
+	inst, u := newArtifactRig(t)
+	if err := inst.Authorizer.SetMode(agent.ModePlan); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := u.store.Write(artifact.KindPlan, "plan.md", "1. do it\n")
+	shown, err := u.apply(context.Background(), m, ui.ArtifactDecision{Action: ui.ArtifactApprove, Mode: "auto"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inst.Authorizer.Mode() != agent.ModeAuto || !strings.Contains(shown, "approved plan.md · mode auto") {
+		t.Fatalf("mode %s, shown %q", inst.Authorizer.Mode(), shown)
+	}
+	if got, _ := u.store.Get(m.ID); got.Status != artifact.StatusApproved {
+		t.Fatalf("status = %s", got.Status)
+	}
+	if msg := lastUserMessage(u.session); !strings.Contains(msg, `approved plan "plan.md"`) || !strings.Contains(msg, "now auto") {
+		t.Fatalf("note = %q", msg)
+	}
+}
+
+func TestArtifactsCtrlGRunsTheEditorAndSavesARevision(t *testing.T) {
+	t.Parallel()
+	_, u := newArtifactRig(t)
+	m, _ := u.store.Write(artifact.KindDoc, "notes.md", "first\n")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.editor = []string{self, "--wait"}
+	var got procgroup.Spec
+	u.runTerminal = func(_ context.Context, spec procgroup.Spec) (int, error) {
+		got = spec
+		path := spec.Args[len(spec.Args)-1]
+		return 0, os.WriteFile(path, []byte("first\nadded by the user\n"), 0o600)
+	}
+	note, err := u.edit(context.Background(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(note, "revision 2") {
+		t.Fatalf("note = %q", note)
+	}
+	if text, _ := u.store.Content(m.ID); text != "first\nadded by the user\n" {
+		t.Fatalf("content = %q", text)
+	}
+	if got.Path != self || got.Args[0] != "--wait" || filepath.Dir(got.Args[len(got.Args)-1]) != filepath.Join(u.store.Dir(), m.ID) {
+		t.Fatalf("editor spec = %+v", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(u.store.Dir(), m.ID, "edit-*")); len(left) != 0 {
+		t.Fatalf("editing copy left behind: %v", left)
+	}
+	// An editor that fails or changes nothing saves nothing.
+	u.runTerminal = func(context.Context, procgroup.Spec) (int, error) { return 1, nil }
+	if note, _ := u.edit(context.Background(), m); !strings.Contains(note, "nothing saved") {
+		t.Fatalf("failed editor note = %q", note)
+	}
+}
+
+func TestAttachToolsReviewsPlansOnlyAtATerminal(t *testing.T) {
+	t.Parallel()
+	inst, _ := newArtifactRig(t)
+	if _, ok := inst.Tools.Get("plan_submit"); !ok {
+		t.Fatal("plan_submit is not registered")
+	}
+	p := ui.NewPrompter(ui.PrompterOptions{NonInteractive: true, Out: &bytes.Buffer{}, Styles: ui.NewStyles(true)})
+	var r artifact.PlanReviewer = planReviewer{prompter: p, store: inst.Artifacts}
+	if r.CanAnswer() {
+		t.Fatal("a prompter without a terminal claims it can review plans")
+	}
+}
+
+// planSubmitFrames is a model that writes a plan, submits it, then answers.
+func planSubmitFrames(turn, _ int) []string {
+	call := func(id, name string, args any) string {
+		raw, _ := json.Marshal(args)
+		frame, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": []any{
+			map[string]any{"index": 0, "id": id, "type": "function", "function": map[string]any{"name": name, "arguments": string(raw)}},
+		}}}}})
+		return "data: " + string(frame)
+	}
+	var first string
+	switch turn {
+	case 1:
+		first = call("c1", "artifact_write", map[string]string{"name": "p.md", "kind": "plan", "content": "# Plan\n1. edit\n"})
+	case 2:
+		first = call("c2", "plan_submit", map[string]string{"name": "p.md"})
+	default:
+		first = `data: {"choices":[{"delta":{"content":"done"}}]}`
+	}
+	return []string{first, `data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":1}}`, `data: [DONE]`}
+}
+
+func TestPrintModePlanSubmit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ mode, want string }{
+		{"plan", "no one can approve in -p mode"},
+		{"auto", "approved automatically · auto mode"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			srv := newFakeSSEServer(t, planSubmitFrames)
+			base := t.TempDir()
+			homeDir, repoDir := filepath.Join(base, "home"), filepath.Join(base, "repo")
+			if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeTestProviderConfig(t, homeDir, srv.URL)
+			var out, errOut bytes.Buffer
+			err := runApp(context.Background(), cliOptions{CWD: repoDir, HomeDir: homeDir, PrintPrompt: "plan it", PermissionMode: tc.mode},
+				strings.NewReader(""), &out, &errOut)
+			if err != nil {
+				t.Fatalf("runApp: %v\n%s", err, errOut.String())
+			}
+			if !strings.Contains(errOut.String(), tc.want) || !strings.Contains(errOut.String(), "Artifact(p.md)") {
+				t.Fatalf("stderr lacks %q:\n%s", tc.want, errOut.String())
+			}
+			if strings.TrimSpace(out.String()) != "done" {
+				t.Fatalf("stdout = %q", out.String())
+			}
+			if _, statErr := os.Stat(filepath.Join(homeDir, "projects")); statErr != nil {
+				t.Fatalf("artifact not stored under the test home: %v", statErr)
+			}
+		})
+	}
+}

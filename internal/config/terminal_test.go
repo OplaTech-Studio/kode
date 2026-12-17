@@ -54,3 +54,32 @@ func TestTerminalImagesPicksTheProtocol(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalEditorPrefersVisualThenEditor(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"nothing set", nil, "vi"},
+		{"editor", map[string]string{"EDITOR": "nano"}, "nano"},
+		{"visual wins, split into words", map[string]string{"VISUAL": "code -w", "EDITOR": "nano"}, "code|-w"},
+		{"blank visual falls back", map[string]string{"VISUAL": "  ", "EDITOR": "hx"}, "hx"},
+	}
+	for _, tc := range cases {
+		lookup := func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }
+		got := terminalEditor(lookup)
+		joined := ""
+		for i, w := range got {
+			if i > 0 {
+				joined += "|"
+			}
+			joined += w
+		}
+		if joined != tc.want {
+			t.Errorf("%s: terminalEditor = %q, want %q", tc.name, joined, tc.want)
+		}
+	}
+}

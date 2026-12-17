@@ -329,3 +329,31 @@ func (m *markdownStream) drawImage(im inlineImage) error {
 	}
 	return m.emitWrappedSpans([]styledSpan{{text: caption, style: spanDim, link: target}}, "", 0, "", 0)
 }
+
+// ImageFile draws the local image at abs inline, with name as a dim caption,
+// when the terminal shows images and fullscreen is off; it reports whether
+// it drew it. abs is a file kode itself keeps (an artifact), not a path
+// from the model.
+func (r *Renderer) ImageFile(abs, name string) bool {
+	if !r.links.imagesOn() {
+		return false
+	}
+	d := loadImage(abs, r.links.images)
+	if !d.ok {
+		return false
+	}
+	width := defaultTermWidth
+	if r.widthFn != nil {
+		if w := r.widthFn(); w > 0 {
+			width = w
+		}
+	}
+	cols, rows := imageCells(d.w, d.h, min(width-4, maxImageCols), maxImageRows)
+	seq := iterm2Image(d.data, cols, rows)
+	if r.links.images == ImageKitty {
+		seq = kittyImage(d.data, cols, rows)
+	}
+	_, _ = io.WriteString(r.out, "  "+seq+"\n  "+r.styles.Dim(oneLine(name))+"\n")
+	r.rows.add(rows - 1)
+	return true
+}

@@ -74,3 +74,20 @@ func terminalImages(lookup func(string) (string, bool)) string {
 	}
 	return "none"
 }
+
+// TerminalEditor is the user's editor command, split into words: $VISUAL,
+// else $EDITOR, else vi. It is run directly, never through a shell.
+func TerminalEditor() []string {
+	return terminalEditor(os.LookupEnv)
+}
+
+func terminalEditor(lookup func(string) (string, bool)) []string {
+	for _, k := range []string{"VISUAL", "EDITOR"} {
+		if v, ok := lookup(k); ok {
+			if f := strings.Fields(v); len(f) > 0 {
+				return f
+			}
+		}
+	}
+	return []string{"vi"}
+}

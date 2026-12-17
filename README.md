@@ -198,6 +198,12 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - A local temporal memory graph in SQLite keeps the facts the agent records; a fact is superseded or invalidated, not silently overwritten.
 - Optional sync with a self-hosted server (`remote.mode: sync`). Local state stays the source of truth, so kode keeps working offline.
 
+### Artifacts and plan approval
+
+- The agent saves plans and reports as artifacts under `~/.kode`, never sent anywhere. `/artifacts` lists them (plans offer open, approve and reject; media is grouped), `p` previews, `ctrl+g` opens one in `$VISUAL` or `$EDITOR` and saves your edit as a new revision.
+- The viewer renders the Markdown full screen with a line cursor: select lines with `shift+↑/↓` or a mouse drag, `c` to comment, `]`/`[` to jump between threads, `v` for revisions. Comments reach the agent with your next message.
+- In plan mode the agent writes its plan as an artifact and calls `plan_submit`, which opens the viewer: approve and continue with auto-accepted edits, auto mode or per-edit approval, reject with a reason, or send your comments as requested changes. The classic renderer prints the plan with line numbers and asks in a dialog.
+
 ### Extensibility
 
 - Markdown skills: a `SKILL.md` in `~/.kode/skills/`, `.kode/skills/` or a configured directory becomes `/<name>`.
@@ -250,7 +256,7 @@ Environment overrides:
 - **What does not ask:** your own `!` commands, which run unsandboxed because you typed them.
 - **API keys exported in your shell** are removed from kode's own environment at startup, so commands kode runs cannot read them back, even on a Mac with SIP disabled.
 - **What leaves the machine:** model requests (and embedding requests, if configured) to the provider you chose. Provider URLs must be `https`, except `http` on `localhost`.
-- **What stays local:** sessions, the code index, memory, logs and configuration, all under `~/.kode`.
+- **What stays local:** sessions, artifacts, the code index, memory, logs and configuration, all under `~/.kode`.
 - **Remote sync is opt-in:** `remote.mode` defaults to `local`, which never contacts a server. Uploading source code for the remote code index asks separately.
 - **Untrusted text:** model output, tool output and repository text are escaped before they reach your terminal, so control sequences and bidi characters cannot rewrite the screen.
 

@@ -39,7 +39,8 @@ Rules:
 - Prefer targeted read_file line ranges, glob, grep, and explore_codebase over dumping entire large files.
 - When requirements or design choices have meaningful open questions, use ask_user with concise options rather than guessing.
 - Keep responses technical and direct. Use plain prose or simple Markdown (headings, lists, code blocks, tables); no emojis.
-- To show the user an image file from the workspace, write ![short description](relative/path.png); the terminal may display it. Refer to files as relative/path.go:line so they can be opened.`
+- To show the user an image file from the workspace, write ![short description](relative/path.png); the terminal may display it. Refer to files as relative/path.go:line so they can be opened.
+- Put plans and reports for the user in artifacts (artifact_write), not workspace files. In plan mode, write the plan with artifact_write kind=plan and call plan_submit instead of editing files.`
 )
 
 // SkillSummary is the compact one-line auto-invocable skill entry pinned in the session prefix.

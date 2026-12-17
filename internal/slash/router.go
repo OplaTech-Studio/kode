@@ -174,6 +174,19 @@ type Options struct {
 	// CopyText puts text on the clipboard for /cwd copy; nil without a
 	// terminal.
 	CopyText func(text string) error
+	// Artifacts runs /artifacts with its argument (an artifact name or "");
+	// nil when artifacts are not set up.
+	Artifacts func(ctx context.Context, name string) (string, error)
+}
+
+// artifactAlias is the second name of /artifacts.
+const artifactAlias = "artifact"
+
+func (r *Router) handleArtifacts(ctx context.Context, args string) (string, error) {
+	if r.opts.Artifacts == nil {
+		return "", errors.New("artifacts are not available in this session")
+	}
+	return r.opts.Artifacts(ctx, strings.TrimSpace(args))
 }
 
 // MemoryGraphViewer shows the memory graph: the interactive view in the
@@ -214,7 +227,7 @@ const exitAlias = "exit"
 var builtinNames = sync.OnceValue(func() map[string]bool {
 	r := &Router{}
 	r.registerBuiltins()
-	names := map[string]bool{exitAlias: true, permissionAlias: true}
+	names := map[string]bool{exitAlias: true, permissionAlias: true, artifactAlias: true}
 	for name := range r.commands {
 		names[name] = true
 	}
@@ -279,6 +292,11 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[graph [entity]|facts [query]|sync|add <note>|clear]",
 		Description: "pinned notes, facts, the memory graph and sync",
 	}, r.handleMemory)
+	r.register(CommandSpec{
+		Name:        "artifacts",
+		ArgHint:     "[name]",
+		Description: "read, comment on and approve plans (also /artifact)",
+	}, r.handleArtifacts)
 	r.register(CommandSpec{
 		Name:        "resume",
 		ArgHint:     "[id|#|latest]",
@@ -372,6 +390,9 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 	if name == permissionAlias {
 		name = "permissions"
 	}
+	if name == artifactAlias {
+		name = "artifacts"
+	}
 
 	entry, ok := r.commands[name]
 	if !ok {
@@ -408,7 +429,8 @@ func (r *Router) handleHelp(_ context.Context, _ string) (string, error) {
 		keys = slices.Concat(keys, ui.FullscreenHelpKeys)
 	}
 	return "commands:\n" + ui.FormatHelp(items, keys, r.resultWidth()) +
-		"\n\nmemory graph keys (/memory graph):\n" + ui.FormatMemoryGraphKeys(r.resultWidth()), nil
+		"\n\nmemory graph keys (/memory graph):\n" + ui.FormatMemoryGraphKeys(r.resultWidth()) +
+		"\n\nartifact keys (/artifacts):\n" + ui.FormatArtifactKeys(r.resultWidth()), nil
 }
 
 func (r *Router) handleTUI(ctx context.Context, args string) (string, error) {

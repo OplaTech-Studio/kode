@@ -1,0 +1,1099 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
+)
+
+// ArtifactInfo describes the artifact a viewer shows.
+type ArtifactInfo struct {
+	Name   string
+	Kind   string // plan, doc or media
+	Status string // draft, submitted, approved, rejected, changes_requested
+	Reason string
+	// Revision is the latest revision.
+	Revision  int
+	UpdatedAt time.Time
+}
+
+// ArtifactComment is a comment on a line range of one revision.
+type ArtifactComment struct {
+	ID                  string
+	Revision            int
+	LineStart, LineEnd  int
+	Quote, Body, Author string
+	Resolved, Delivered bool
+}
+
+// ArtifactSource is the artifact a viewer reads and comments on.
+type ArtifactSource interface {
+	Info() (ArtifactInfo, error)
+	// Content returns the text of a revision (1 is the first).
+	Content(revision int) (string, error)
+	Comments() ([]ArtifactComment, error)
+	AddComment(c ArtifactComment) error
+	EditComment(id, body string) error
+	ResolveComment(id string, resolved bool) error
+	DeleteComment(id string) error
+}
+
+// ArtifactAction is how a viewer was left.
+type ArtifactAction uint8
+
+const (
+	ArtifactClosed ArtifactAction = iota
+	ArtifactApprove
+	ArtifactReject
+	ArtifactRequestChanges
+)
+
+// ArtifactDecision is what the user decided in a viewer. Mode, for an
+// approval, is acceptEdits, auto or default; Reason, for a rejection, is
+// what the user typed.
+type ArtifactDecision struct {
+	Action ArtifactAction
+	Mode   string
+	Reason string
+}
+
+// PlanModeChoices are the answers that approve a plan, as Claude Code words
+// them when it leaves plan mode, with the mode each one continues in.
+var PlanModeChoices = []struct{ Label, Mode string }{
+	{"Yes, auto-accept edits", "acceptEdits"},
+	{"Yes, and run in auto mode", "auto"},
+	{"Yes, approve each edit", "default"},
+}
+
+// ArtifactViewerKeys are the keys of the /artifacts list and viewer, for /help.
+var ArtifactViewerKeys = []HelpKey{
+	{Keys: "list: ←/→ · enter", Does: "pick a row's action (open, approve, reject) · do it"},
+	{Keys: "list: p · ctrl+g", Does: "preview · open in $VISUAL or $EDITOR (a saved edit is a new revision)"},
+	{Keys: "↑/↓ · j/k", Does: "move the line cursor"},
+	{Keys: "shift+↑/↓ · drag", Does: "select a range of lines"},
+	{Keys: "c", Does: "comment on the line or selection (enter saves, shift+enter new line)"},
+	{Keys: "] / [", Does: "next / previous commented line"},
+	{Keys: "enter", Does: "open the thread on the line: r resolve · e edit · d delete"},
+	{Keys: "pgup/pgdn · wheel · g/G", Does: "scroll · top / end"},
+	{Keys: "a · r · s", Does: "plans: approve · reject · request changes with the comments"},
+	{Keys: "v", Does: "switch revisions"},
+	{Keys: "q · esc", Does: "close"},
+}
+
+// FormatArtifactKeys lists the viewer's keys for /help.
+func FormatArtifactKeys(width int) string {
+	if width <= 0 {
+		width = 1 << 10
+	}
+	return FormatKeyList(ArtifactViewerKeys, width)
+}
+
+// artifactUnit is a run of source lines the cursor rests on as one, and the
+// rendered rows [row0, row1) they take. A blank source line is a unit the
+// cursor skips.
+type artifactUnit struct {
+	start, end int // 1-based source lines
+	row0, row1 int
+	blank      bool
+}
+
+// layoutArtifact renders text as Markdown at width columns, one source line
+// at a time so every row maps back to the lines it came from; a fenced code
+// block or a table renders whole. Code that renders one row per line keeps a
+// unit per line. Text is made terminal-safe here.
+func layoutArtifact(st Styles, text string, width int) (rows []string, rowUnit []int, units []artifactUnit) {
+	width = max(minMarkdownWidth, width)
+	render := func(src string) []string {
+		var b strings.Builder
+		md := newMarkdownStream(&b, st, func() int { return width + 3 }, nil, nil)
+		md.started = true
+		_ = md.Write(TermSafe(src))
+		_ = md.Flush()
+		out := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+		for i, r := range out {
+			out[i] = strings.TrimPrefix(r, "  ")
+		}
+		return out
+	}
+	add := func(start, end int, rs []string, blank bool) {
+		u := artifactUnit{start: start, end: end, row0: len(rows), blank: blank}
+		for _, r := range rs {
+			rows = append(rows, r)
+			rowUnit = append(rowUnit, len(units))
+		}
+		u.row1 = len(rows)
+		units = append(units, u)
+	}
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	for i := 0; i < len(lines); {
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case trimmed == "":
+			add(i+1, i+1, []string{""}, true)
+			i++
+		case isFence(trimmed):
+			j := i + 1
+			for j < len(lines) && !closesFence(strings.TrimSpace(lines[j]), trimmed) {
+				j++
+			}
+			end := min(j, len(lines)-1)
+			rs := render(strings.Join(lines[i:end+1], "\n"))
+			inner := j - i - 1
+			if inner > 0 && len(rs) == inner {
+				for k := range inner {
+					add(i+2+k, i+2+k, rs[k:k+1], false)
+				}
+			} else {
+				add(i+1, end+1, rs, false)
+			}
+			i = end + 1
+		case strings.HasPrefix(trimmed, "|") && i+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i+1]), "|"):
+			j := i
+			for j < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[j]), "|") {
+				j++
+			}
+			add(i+1, j, render(strings.Join(lines[i:j], "\n")), false)
+			i = j
+		default:
+			add(i+1, i+1, render(line), false)
+			i++
+		}
+	}
+	return rows, rowUnit, units
+}
+
+func isFence(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")
+}
+
+func closesFence(trimmed, open string) bool {
+	ch := open[:1]
+	n := len(open) - len(strings.TrimLeft(open, ch))
+	return strings.HasPrefix(trimmed, strings.Repeat(ch, n)) && strings.Trim(trimmed, ch) == ""
+}
+
+// artifactPanel is the input or list open at the bottom of the viewer.
+type artifactPanel uint8
+
+const (
+	panelNone artifactPanel = iota
+	panelComment
+	panelThread
+	panelApprove
+	panelReject
+	panelRevisions
+)
+
+const (
+	artifactGutter       = 10 // selection bar 2, marker 3, line number 4, space 1
+	artifactChromeRows   = 4  // title, rule, hints, action bar
+	artifactWheelRows    = 3
+	maxArtifactInputRows = 6
+)
+
+// artifactView is the full-screen artifact viewer: rendered Markdown with a
+// line cursor, range selection, comment markers in the gutter and, for
+// plans, the approve / reject / request changes actions.
+type artifactView struct {
+	st     Styles
+	src    ArtifactSource
+	review bool // plan_submit waits: closing needs a decision
+
+	info     ArtifactInfo
+	rev      int
+	text     string
+	comments []ArtifactComment
+
+	cols, rows int
+	body       []string
+	rowUnit    []int
+	units      []artifactUnit
+	laidW      int
+
+	cursor, anchor, top int
+	dragging            bool
+
+	panel   artifactPanel
+	input   []string // grapheme clusters of the open input
+	editID  string   // the comment an open input edits
+	pick    int      // highlighted row of a list panel
+	confirm bool     // d was pressed once in a thread
+	notice  string
+
+	decision ArtifactDecision
+}
+
+func newArtifactView(st Styles, src ArtifactSource, review bool) (*artifactView, error) {
+	v := &artifactView{st: st, src: src, review: review, anchor: -1}
+	info, err := src.Info()
+	if err != nil {
+		return nil, err
+	}
+	v.info = info
+	if err := v.load(info.Revision); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func (v *artifactView) isPlan() bool { return v.info.Kind == "plan" }
+
+// load shows revision rev and reloads the comments.
+func (v *artifactView) load(rev int) error {
+	text, err := v.src.Content(rev)
+	if err != nil {
+		return err
+	}
+	v.rev, v.text = rev, text
+	v.laidW = 0
+	v.cursor, v.anchor, v.top = 0, -1, 0
+	return v.reloadComments()
+}
+
+func (v *artifactView) reloadComments() error {
+	cs, err := v.src.Comments()
+	if err != nil {
+		return err
+	}
+	v.comments = cs
+	return nil
+}
+
+func (v *artifactView) resize(cols, rows int) {
+	v.cols, v.rows = max(20, cols), max(8, rows)
+	if w := v.cols - 1 - artifactGutter; w != v.laidW {
+		v.laidW = w
+		v.body, v.rowUnit, v.units = layoutArtifact(v.st, v.text, w)
+		v.cursor = v.nonBlank(min(v.cursor, len(v.units)-1), 1)
+		if v.anchor >= len(v.units) {
+			v.anchor = -1
+		}
+	}
+	v.keepVisible()
+}
+
+// nonBlank is the first unit from u in direction dir (then the other way)
+// that is not a blank line.
+func (v *artifactView) nonBlank(u, dir int) int {
+	for i := u; i >= 0 && i < len(v.units); i += dir {
+		if !v.units[i].blank {
+			return i
+		}
+	}
+	for i := u; i >= 0 && i < len(v.units); i -= dir {
+		if !v.units[i].blank {
+			return i
+		}
+	}
+	return max(0, min(u, len(v.units)-1))
+}
+
+func (v *artifactView) panelRows() []string { return v.renderPanel(v.cols - 1) }
+
+func (v *artifactView) bodyHeight() int {
+	return max(1, v.rows-artifactChromeRows-len(v.panelRows()))
+}
+
+func (v *artifactView) keepVisible() {
+	if len(v.units) == 0 {
+		return
+	}
+	u := v.units[v.cursor]
+	h := v.bodyHeight()
+	if u.row0 < v.top {
+		v.top = u.row0
+	}
+	if u.row1 > v.top+h {
+		v.top = max(u.row0, u.row1-h)
+	}
+	v.clampTop()
+}
+
+func (v *artifactView) clampTop() {
+	v.top = max(0, min(v.top, len(v.body)-v.bodyHeight()))
+}
+
+func (v *artifactView) scroll(n int) {
+	v.top += n
+	v.clampTop()
+}
+
+// move steps the cursor over n non-blank units; extend keeps (or starts)
+// the selection.
+func (v *artifactView) move(n int, extend bool) {
+	if len(v.units) == 0 {
+		return
+	}
+	switch {
+	case extend && v.anchor < 0:
+		v.anchor = v.cursor
+	case !extend:
+		v.anchor = -1
+	}
+	dir := 1
+	if n < 0 {
+		dir, n = -1, -n
+	}
+	c := v.cursor
+	for ; n > 0; n-- {
+		next := c + dir
+		for next >= 0 && next < len(v.units) && v.units[next].blank {
+			next += dir
+		}
+		if next < 0 || next >= len(v.units) {
+			break
+		}
+		c = next
+	}
+	v.cursor = c
+	v.keepVisible()
+}
+
+func (v *artifactView) jumpTo(u int) {
+	v.anchor = -1
+	v.cursor = v.nonBlank(u, 1)
+	v.keepVisible()
+}
+
+// selection is the range of units the next comment is about.
+func (v *artifactView) selection() (lo, hi int) {
+	lo, hi = v.cursor, v.cursor
+	if v.anchor >= 0 {
+		lo, hi = min(v.anchor, v.cursor), max(v.anchor, v.cursor)
+	}
+	return lo, hi
+}
+
+func (v *artifactView) selectedLines() (start, end int) {
+	if len(v.units) == 0 {
+		return 1, 1
+	}
+	lo, hi := v.selection()
+	return v.units[lo].start, v.units[hi].end
+}
+
+// shown is the comments on the revision in view.
+func (v *artifactView) shown() []ArtifactComment {
+	var out []ArtifactComment
+	for _, c := range v.comments {
+		if c.Revision == v.rev {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// thread is the comments whose lines overlap unit u.
+func (v *artifactView) thread(u int) []ArtifactComment {
+	if u < 0 || u >= len(v.units) {
+		return nil
+	}
+	s, e := v.units[u].start, v.units[u].end
+	var out []ArtifactComment
+	for _, c := range v.shown() {
+		if c.LineStart <= e && c.LineEnd >= s {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// marker counts the comments starting in unit u: open ones, and all.
+func (v *artifactView) marker(u int) (open, all int) {
+	s, e := v.units[u].start, v.units[u].end
+	for _, c := range v.shown() {
+		if c.LineStart >= s && c.LineStart <= e {
+			all++
+			if !c.Resolved {
+				open++
+			}
+		}
+	}
+	return open, all
+}
+
+// openCount is the unresolved comments the agent has not been given; s
+// sends them.
+func (v *artifactView) openCount() int {
+	n := 0
+	for _, c := range v.comments {
+		if !c.Resolved && !c.Delivered && c.Author != "agent" {
+			n++
+		}
+	}
+	return n
+}
+
+// jumpComment moves to the next (dir 1) or previous commented unit.
+func (v *artifactView) jumpComment(dir int) {
+	n := len(v.units)
+	for i := 1; i <= n; i++ {
+		u := ((v.cursor+dir*i)%n + n) % n
+		if _, all := v.marker(u); all > 0 {
+			v.jumpTo(u)
+			return
+		}
+	}
+	v.notice = "no comments on this revision"
+}
+
+func (v *artifactView) unitAtRow(y int) int {
+	r := v.top + y - 2 // title and rule come first
+	r = max(0, min(r, len(v.body)-1))
+	if r < 0 || r >= len(v.rowUnit) {
+		return v.cursor
+	}
+	return v.rowUnit[r]
+}
+
+// handle applies one key or mouse event and reports whether the view closes.
+func (v *artifactView) handle(ev inputEvent) (bool, error) {
+	if ev.kind == keyCtrlC && v.review {
+		return true, ErrInputInterrupted
+	}
+	if v.panel != panelNone {
+		return v.handlePanel(ev), nil
+	}
+	v.notice = ""
+	switch ev.kind {
+	case keyEscape, keyCtrlC, keyCtrlD:
+		return v.close(), nil
+	case keyMouse:
+		v.mouse(ev.mouse)
+	case keyUp:
+		v.move(-1, false)
+	case keyDown:
+		v.move(1, false)
+	case keyShiftUp:
+		v.move(-1, true)
+	case keyShiftDown:
+		v.move(1, true)
+	case keyPageUp:
+		v.move(-v.bodyHeight(), false)
+	case keyPageDown:
+		v.move(v.bodyHeight(), false)
+	case keyHome, keyCtrlHome:
+		v.jumpTo(0)
+	case keyEnd, keyCtrlEnd:
+		v.jumpTo(len(v.units) - 1)
+	case keyEnter:
+		v.openThread()
+	case keyText:
+		// Keys typed quickly arrive as one event: what follows the key that
+		// opened an input goes into it.
+		for i, r := range ev.text {
+			if done := v.typed(r); done {
+				return true, nil
+			}
+			if v.panel == panelComment || v.panel == panelReject {
+				if rest := ev.text[i+utf8.RuneLen(r):]; rest != "" {
+					v.addInput(rest)
+				}
+				return false, nil
+			}
+			if v.panel != panelNone {
+				return false, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func (v *artifactView) close() bool {
+	if v.review {
+		v.notice = "kode waits for your decision: a approve · r reject · s request changes"
+		return false
+	}
+	v.decision = ArtifactDecision{Action: ArtifactClosed}
+	return true
+}
+
+func (v *artifactView) typed(r rune) bool {
+	switch r {
+	case 'q':
+		return v.close()
+	case 'j':
+		v.move(1, false)
+	case 'k':
+		v.move(-1, false)
+	case 'J':
+		v.move(1, true)
+	case 'K':
+		v.move(-1, true)
+	case ' ':
+		v.move(v.bodyHeight(), false)
+	case 'g':
+		v.jumpTo(0)
+	case 'G':
+		v.jumpTo(len(v.units) - 1)
+	case ']':
+		v.jumpComment(1)
+	case '[':
+		v.jumpComment(-1)
+	case 'c':
+		v.panel, v.input, v.editID = panelComment, nil, ""
+	case 'v':
+		v.panel, v.pick = panelRevisions, 0
+	case 'a', 'r', 's':
+		if !v.isPlan() {
+			v.notice = "only plans are approved; c comments on this document"
+			return false
+		}
+		switch r {
+		case 'a':
+			v.panel, v.pick = panelApprove, 0
+		case 'r':
+			v.panel, v.input = panelReject, nil
+		case 's':
+			if v.openCount() == 0 {
+				v.notice = "no open comments to send: select lines and press c first"
+				return false
+			}
+			v.decision = ArtifactDecision{Action: ArtifactRequestChanges}
+			return true
+		}
+	}
+	return false
+}
+
+func (v *artifactView) mouse(m mouseEvent) {
+	switch {
+	case m.wheel != 0:
+		v.scroll(m.wheel * artifactWheelRows)
+	case m.press:
+		if m.y-1 < 2 || m.y-1 >= 2+v.bodyHeight() {
+			return
+		}
+		u := v.unitAtRow(m.y - 1)
+		if v.units[u].blank {
+			u = v.nonBlank(u, 1)
+		}
+		v.cursor, v.anchor, v.dragging = u, u, true
+	case m.drag && v.dragging:
+		y := m.y - 1
+		switch {
+		case y < 2:
+			v.scroll(-1)
+			y = 2
+		case y >= 2+v.bodyHeight():
+			v.scroll(1)
+			y = 1 + v.bodyHeight()
+		}
+		u := v.unitAtRow(y)
+		if !v.units[u].blank {
+			v.cursor = u
+		}
+	case m.release && v.dragging:
+		v.dragging = false
+		if v.anchor == v.cursor {
+			v.anchor = -1
+		}
+	}
+}
+
+func (v *artifactView) openThread() {
+	th := v.thread(v.cursor)
+	if len(th) == 0 {
+		v.notice = "no comments on this line: c adds one"
+		return
+	}
+	v.panel, v.pick, v.confirm = panelThread, 0, false
+}
+
+func (v *artifactView) handlePanel(ev inputEvent) bool {
+	switch v.panel {
+	case panelComment, panelReject:
+		return v.handleInput(ev)
+	case panelThread:
+		v.handleThread(ev)
+	case panelApprove:
+		return v.handleApprove(ev)
+	case panelRevisions:
+		v.handleRevisions(ev)
+	}
+	return false
+}
+
+func (v *artifactView) handleInput(ev inputEvent) bool {
+	switch ev.kind {
+	case keyEscape, keyCtrlC, keyCtrlD:
+		v.panel, v.input, v.editID = panelNone, nil, ""
+	case keyBackspace:
+		if n := len(v.input); n > 0 {
+			v.input = v.input[:n-1]
+		}
+	case keyCtrlU:
+		v.input = nil
+	case keyNewline:
+		v.addInput("\n")
+	case keyText, keyPaste:
+		v.addInput(ev.text)
+	case keyEnter:
+		text := strings.TrimSpace(strings.Join(v.input, ""))
+		if v.panel == panelReject {
+			v.decision = ArtifactDecision{Action: ArtifactReject, Reason: text}
+			return true
+		}
+		if text == "" {
+			v.notice = "the comment is empty"
+			return false
+		}
+		v.saveComment(text)
+	}
+	return false
+}
+
+// maxArtifactInputBytes bounds what the comment input takes.
+const maxArtifactInputBytes = 4 << 10
+
+func (v *artifactView) addInput(text string) {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	text = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !unsafeRune(r) && unicode.IsPrint(r) || r == ' ' {
+			if r == '\t' {
+				return ' '
+			}
+			return r
+		}
+		return -1
+	}, text)
+	if len(strings.Join(v.input, ""))+len(text) > maxArtifactInputBytes {
+		v.notice = "a comment holds at most 4 KiB"
+		return
+	}
+	v.input = append(v.input, splitGraphemes(text)...)
+}
+
+func (v *artifactView) saveComment(text string) {
+	var err error
+	if v.editID != "" {
+		err = v.src.EditComment(v.editID, text)
+	} else {
+		s, e := v.selectedLines()
+		err = v.src.AddComment(ArtifactComment{Revision: v.rev, LineStart: s, LineEnd: e, Body: text, Author: "user"})
+	}
+	if err != nil {
+		v.notice = "comment not saved: " + oneLine(err.Error())
+		return
+	}
+	if err := v.reloadComments(); err != nil {
+		v.notice = oneLine(err.Error())
+	}
+	v.notice = "comment saved"
+	v.panel, v.input, v.editID, v.anchor = panelNone, nil, "", -1
+}
+
+func (v *artifactView) handleThread(ev inputEvent) {
+	th := v.thread(v.cursor)
+	if len(th) == 0 {
+		v.panel = panelNone
+		return
+	}
+	v.pick = min(v.pick, len(th)-1)
+	c := th[v.pick]
+	confirm := false
+	var err error
+	switch ev.kind {
+	case keyEscape, keyCtrlC, keyCtrlD:
+		v.panel = panelNone
+	case keyUp:
+		v.pick = (v.pick + len(th) - 1) % len(th)
+	case keyDown, keyTab:
+		v.pick = (v.pick + 1) % len(th)
+	case keyText:
+		switch ev.text {
+		case "q":
+			v.panel = panelNone
+		case "r":
+			err = v.src.ResolveComment(c.ID, !c.Resolved)
+		case "e":
+			v.panel, v.editID, v.input = panelComment, c.ID, splitGraphemes(c.Body)
+		case "d":
+			if v.confirm {
+				err = v.src.DeleteComment(c.ID)
+				v.notice = "comment deleted"
+			} else {
+				confirm = true
+				v.notice = "press d again to delete this comment"
+			}
+		}
+	}
+	v.confirm = confirm
+	if err != nil {
+		v.notice = oneLine(err.Error())
+	}
+	if err := v.reloadComments(); err != nil {
+		v.notice = oneLine(err.Error())
+	}
+	if v.panel == panelThread && len(v.thread(v.cursor)) == 0 {
+		v.panel = panelNone
+	}
+}
+
+func (v *artifactView) handleApprove(ev inputEvent) bool {
+	n := len(PlanModeChoices)
+	pick := -1
+	switch ev.kind {
+	case keyEscape, keyCtrlC, keyCtrlD:
+		v.panel = panelNone
+	case keyUp:
+		v.pick = (v.pick + n - 1) % n
+	case keyDown, keyTab:
+		v.pick = (v.pick + 1) % n
+	case keyEnter:
+		pick = v.pick
+	case keyText:
+		if r := []rune(ev.text); len(r) == 1 && r[0] >= '1' && int(r[0]-'0') <= n {
+			pick = int(r[0] - '1')
+		}
+	}
+	if pick < 0 {
+		return false
+	}
+	v.decision = ArtifactDecision{Action: ArtifactApprove, Mode: PlanModeChoices[pick].Mode}
+	return true
+}
+
+func (v *artifactView) handleRevisions(ev inputEvent) {
+	n := v.info.Revision
+	switch ev.kind {
+	case keyEscape, keyCtrlC, keyCtrlD:
+		v.panel = panelNone
+	case keyUp:
+		v.pick = max(0, v.pick-1)
+	case keyDown:
+		v.pick = min(n-1, v.pick+1)
+	case keyEnter:
+		rev := n - v.pick
+		if err := v.load(rev); err != nil {
+			v.notice = oneLine(err.Error())
+			return
+		}
+		v.resize(v.cols, v.rows)
+		v.panel = panelNone
+		v.notice = fmt.Sprintf("showing revision %d of %d", rev, n)
+	}
+}
+
+// statusLabel words a status for the title.
+func statusLabel(s string) string {
+	if s == "changes_requested" {
+		return "changes requested"
+	}
+	return s
+}
+
+// render composes the screen: title, rule, the document with its gutter,
+// an open panel, the key hints and the action bar.
+func (v *artifactView) render() []string {
+	w := v.cols - 1
+	st := v.st
+	out := make([]string, 0, v.rows)
+
+	title := st.Bold("Artifact") + " · " + st.Bold(oneLine(v.info.Name)) + st.Dim(" · "+v.info.Kind)
+	revText := fmt.Sprintf("revision %d", v.rev)
+	if v.rev != v.info.Revision {
+		revText = fmt.Sprintf("revision %d of %d", v.rev, v.info.Revision)
+	}
+	title += st.Dim(" · " + revText + " · " + statusLabel(v.info.Status))
+	if v.review {
+		title += " · " + st.Warn("waiting for your decision")
+	}
+	if len(v.units) > 0 {
+		s, e := v.selectedLines()
+		pos := fmt.Sprintf("line %d", s)
+		if e > s {
+			pos = fmt.Sprintf("lines %d-%d", s, e)
+		}
+		pos += fmt.Sprintf(" of %d", v.units[len(v.units)-1].end)
+		gap := w - visibleWidth(title) - visibleWidth(pos) - 2
+		if gap > 0 {
+			title += strings.Repeat(" ", gap+1) + st.Dim(pos)
+		}
+	}
+	out = append(out, clipStyled(" "+title, w), st.Dim(strings.Repeat("─", w)))
+
+	panel := v.renderPanel(w)
+	h := max(1, v.rows-artifactChromeRows-len(panel))
+	lo, hi := v.selection()
+	for i := range h {
+		r := v.top + i
+		if r >= len(v.body) {
+			out = append(out, "")
+			continue
+		}
+		u := v.rowUnit[r]
+		unit := v.units[u]
+		first := r == unit.row0
+		bar := "  "
+		switch {
+		case u >= lo && u <= hi && (v.anchor >= 0 || u == v.cursor):
+			bar = st.Accent("▌ ")
+			if v.anchor < 0 {
+				bar = st.Accent("› ")
+			}
+		}
+		mark := "   "
+		if first {
+			if open, all := v.marker(u); open > 0 {
+				mark = st.Warn(countMark(open))
+			} else if all > 0 {
+				mark = st.Dim("[✓]")
+			}
+		}
+		num := "    "
+		if first && !unit.blank {
+			num = fmt.Sprintf("%4d", unit.start)
+			if unit.start > 9999 {
+				num = "····"
+			}
+			num = st.Dim(num)
+		}
+		out = append(out, clipStyled(bar+mark+num+" "+v.body[r], w))
+	}
+	out = append(out, panel...)
+
+	hint := v.notice
+	if hint == "" {
+		hint = "↑/↓ line · shift+↑/↓ or drag select · ]/[ comments · enter thread · pgup/pgdn · g/G"
+	}
+	out = append(out, st.Dim(" "+ellipsize(oneLine(hint), w-1)))
+	return append(out, " "+v.actionBar(w-1))
+}
+
+func countMark(n int) string {
+	if n > 9 {
+		return "[+]"
+	}
+	return "[" + strconv.Itoa(n) + "]"
+}
+
+func (v *artifactView) actionBar(w int) string {
+	st := v.st
+	key := func(k, label string) string { return st.Accent(k) + " " + label }
+	var parts []string
+	if v.isPlan() {
+		parts = append(parts, key("a", "approve"), key("r", "reject"),
+			key("s", fmt.Sprintf("request changes (%d %s)", v.openCount(), plural(v.openCount(), "comment", "comments"))))
+	}
+	parts = append(parts, key("c", "comment"), key("v", "revisions"))
+	if !v.review {
+		parts = append(parts, key("q", "close"))
+	}
+	return clipStyled(strings.Join(parts, st.Dim(" · ")), w)
+}
+
+func (v *artifactView) renderPanel(w int) []string {
+	st := v.st
+	rule := st.Dim(strings.Repeat("─", w))
+	switch v.panel {
+	case panelComment, panelReject:
+		head := "Reject this plan · why? (sent to kode)"
+		if v.panel == panelComment {
+			s, e := v.selectedLines()
+			head = fmt.Sprintf("Comment on line %d", s)
+			if e > s {
+				head = fmt.Sprintf("Comment on lines %d-%d", s, e)
+			}
+			if v.editID != "" {
+				head = "Edit comment"
+			}
+		}
+		rows := []string{rule, " " + st.Bold(head)}
+		text := strings.Join(v.input, "")
+		var wrapped []string
+		for _, ln := range strings.Split(text, "\n") {
+			wrapped = append(wrapped, wrapCells(TermSafe(ln), max(10, w-4))...)
+		}
+		wrapped = wrapped[max(0, len(wrapped)-maxArtifactInputRows):]
+		for i, ln := range wrapped {
+			if i == len(wrapped)-1 {
+				ln += st.Accent("▏")
+			}
+			rows = append(rows, "  "+st.Accent("│")+" "+ln)
+		}
+		return append(rows, st.Dim("  enter save · shift+enter new line · esc cancel"))
+	case panelThread:
+		th := v.thread(v.cursor)
+		rows := []string{rule, " " + st.Bold(fmt.Sprintf("Thread · %d %s", len(th), plural(len(th), "comment", "comments")))}
+		for i, c := range th {
+			ref := strconv.Itoa(c.LineStart)
+			if c.LineEnd > c.LineStart {
+				ref += "-" + strconv.Itoa(c.LineEnd)
+			}
+			state := "open"
+			switch {
+			case c.Resolved:
+				state = "resolved"
+			case c.Delivered:
+				state = "sent"
+			}
+			row := fmt.Sprintf("[%s] %s · %s · %s", ref, oneLine(c.Author), state, oneLine(c.Body))
+			if i == v.pick {
+				rows = append(rows, "  "+st.Accent("› "+ellipsize(row, w-4)))
+			} else {
+				rows = append(rows, "    "+ellipsize(row, w-4))
+			}
+		}
+		if v.pick < len(th) {
+			var body []string
+			for _, ln := range strings.Split(th[v.pick].Body, "\n") {
+				body = append(body, wrapCells(TermSafe(ln), max(10, w-6))...)
+			}
+			for _, ln := range body[:min(len(body), 5)] {
+				rows = append(rows, "      "+st.Dim(ln))
+			}
+		}
+		return append(rows, st.Dim("  ↑/↓ choose · r resolve · e edit · d delete · esc close"))
+	case panelApprove:
+		rows := []string{rule, " " + st.Bold("Approve this plan and continue with:")}
+		for i, c := range PlanModeChoices {
+			label := fmt.Sprintf("%d. %s", i+1, c.Label)
+			if i == v.pick {
+				rows = append(rows, "  "+st.Accent(dialogCursor(st)+label))
+			} else {
+				rows = append(rows, "    "+label)
+			}
+		}
+		return append(rows, st.Dim("  enter choose · esc back"))
+	case panelRevisions:
+		rows := []string{rule, " " + st.Bold("Revisions")}
+		n := v.info.Revision
+		first := max(0, min(v.pick-3, n-7))
+		for i := first; i < min(n, first+7); i++ {
+			rev := n - i
+			label := "revision " + strconv.Itoa(rev)
+			if rev == n {
+				label += " (latest)"
+			}
+			if rev == v.rev {
+				label += " · shown"
+			}
+			if i == v.pick {
+				rows = append(rows, "  "+st.Accent("› "+label))
+			} else {
+				rows = append(rows, "    "+label)
+			}
+		}
+		return append(rows, st.Dim("  enter show · esc back"))
+	}
+	return nil
+}
+
+// Fullscreen reports whether the fullscreen renderer is on.
+func (p *Prompter) Fullscreen() bool {
+	return p.CanAnswer() && p.editor.screen.Active()
+}
+
+// ViewArtifact shows an artifact for reading, commenting and, for a plan,
+// deciding. In fullscreen it opens the full-screen viewer; otherwise it
+// prints the rendered artifact with line numbers and asks through a dialog.
+// review means plan_submit waits for the answer: the viewer only closes with
+// a decision, and Ctrl+C returns ErrInputInterrupted.
+func (p *Prompter) ViewArtifact(ctx context.Context, src ArtifactSource, review bool) (ArtifactDecision, error) {
+	if !p.CanAnswer() {
+		return ArtifactDecision{}, errors.New("no terminal to show the artifact on")
+	}
+	p.queueMu.Lock()
+	defer p.queueMu.Unlock()
+	defer p.activity.hold()()
+	if p.editor.screen.Active() {
+		v, err := newArtifactView(p.styles, src, review)
+		if err != nil {
+			return ArtifactDecision{}, err
+		}
+		return p.editor.runArtifactView(ctx, v)
+	}
+	return p.classicArtifact(ctx, src, review)
+}
+
+// runArtifactView runs the viewer as the screen's overlay until it closes,
+// reading keys on a goroutine as the memory graph does so a resize repaints
+// at once.
+func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (ArtifactDecision, error) {
+	e.lockInput()
+	defer e.unlockInput()
+	restore, err := e.enterDialogLocked(ctx)
+	if err != nil {
+		return ArtifactDecision{}, err
+	}
+	defer restore()
+
+	viewCtx, cancel := context.WithCancel(ctx)
+	keys := make(chan inputEvent)
+	readErr := make(chan error, 1)
+	readerDone := make(chan struct{})
+	resized := make(chan struct{}, 1)
+	started := false
+	defer func() {
+		cancel()
+		if started {
+			<-readerDone
+		}
+		e.screen.setOnResize(e.redrawActive)
+		e.screen.clearOverlay()
+	}()
+	e.screen.setOnResize(func() {
+		select {
+		case resized <- struct{}{}:
+		default:
+		}
+	})
+	paint := func() {
+		v.resize(e.screen.size())
+		e.screen.showOverlay(v.render())
+	}
+	paint()
+	e.dialogShownLocked()
+	e.src.ctx = viewCtx
+	started = true
+	go func() {
+		defer close(readerDone)
+		defer crash.Recover()
+		for {
+			ev, err := e.readKey()
+			if err != nil {
+				readErr <- err
+				return
+			}
+			select {
+			case keys <- ev:
+			case <-viewCtx.Done():
+				return
+			}
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return ArtifactDecision{}, ctx.Err()
+		case err := <-readErr:
+			if errors.Is(err, io.EOF) || viewCtx.Err() != nil {
+				if v.review {
+					return ArtifactDecision{}, ErrInputInterrupted
+				}
+				return ArtifactDecision{}, nil
+			}
+			return ArtifactDecision{}, err
+		case ev := <-keys:
+			done, err := v.handle(ev)
+			if err != nil {
+				return ArtifactDecision{}, err
+			}
+			if done {
+				return v.decision, nil
+			}
+		case <-resized:
+		}
+		paint()
+	}
+}

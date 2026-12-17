@@ -474,6 +474,45 @@ func (s *Screen) suspend() {
 	s.renderLocked()
 }
 
+// pause leaves the alternate screen and puts back the terminal mode
+// fullscreen found, so another program can use the terminal; the returned
+// func enters fullscreen again and repaints every row. With fullscreen off
+// both do nothing.
+func (s *Screen) pause() (resume func()) {
+	if s == nil {
+		return func() {}
+	}
+	s.mu.Lock()
+	if !s.on {
+		s.mu.Unlock()
+		return func() {}
+	}
+	s.suspended = true
+	var back func()
+	if sv, ok := s.tty.(stateSaver); ok {
+		back, _ = sv.SaveState()
+	}
+	_, _ = io.WriteString(s.out, leaveAltScreen)
+	if f := s.restoreIO.Load(); f != nil {
+		(*f)()
+	}
+	s.mu.Unlock()
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.suspended = false
+		if !s.on {
+			return
+		}
+		if back != nil {
+			back()
+		}
+		_, _ = io.WriteString(s.out, enterAltScreen)
+		s.prev = nil
+		s.renderLocked()
+	}
+}
+
 // stopProcess stops kode's process group, as the terminal's Ctrl+Z would
 // have, and returns once it is continued. It sends SIGSTOP: a SIGTSTP kode
 // sends itself is taken by the Go runtime's handler and stops nothing.
