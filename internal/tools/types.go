@@ -82,6 +82,9 @@ type Approver interface {
 // CommandRunner executes a subprocess (optionally wrapped in an OS sandbox policy).
 type CommandRunner func(ctx context.Context, spec procgroup.Spec, sandboxPolicy *sandbox.Policy) (procgroup.Result, error)
 
+// BackgroundStarter launches a background subprocess (optionally wrapped in an OS sandbox policy).
+type BackgroundStarter func(ctx context.Context, spec procgroup.Spec, sandboxPolicy *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error)
+
 // ReadTracker stores per-agent file SHA-256 digests observed by read_file (and updated
 // atomically after approved writes/hooks) to enforce read-before-edit safety.
 type ReadTracker struct {
@@ -169,20 +172,22 @@ func AgentFromContext(ctx context.Context, defaultAuth *agent.Authorizer, defaul
 
 // CoreOptions configures the built-in Phase 3 coding tool suite.
 type CoreOptions struct {
-	Config         config.Config
-	Workspace      config.WorkspacePaths
-	WorkspaceRoot  *os.Root
-	Authorizer     *agent.Authorizer
-	ReadTracker    *ReadTracker
-	Todos          *TodoStore
-	Approver       Approver
-	SandboxStatus  sandbox.Status
-	SelfExecutable string
-	RipgrepPath    string
-	Runner         CommandRunner
-	WebClient      *httpclient.WebClient
-	Truncator      TruncatorOptions
-	SubdirRules    func(ctx context.Context, relDir string) string
+	Config             config.Config
+	Workspace          config.WorkspacePaths
+	WorkspaceRoot      *os.Root
+	Authorizer         *agent.Authorizer
+	ReadTracker        *ReadTracker
+	Todos              *TodoStore
+	Approver           Approver
+	SandboxStatus      sandbox.Status
+	SelfExecutable     string
+	RipgrepPath        string
+	Runner             CommandRunner
+	BackgroundStarter  BackgroundStarter
+	OnBackgroundChange func()
+	WebClient          *httpclient.WebClient
+	Truncator          TruncatorOptions
+	SubdirRules        func(ctx context.Context, relDir string) string
 	// PostEditDiagnostics receives the post-hook content of a written file after
 	// the write locks are released. It returns text for the model and the number
 	// of errors for the status line.
@@ -223,6 +228,7 @@ type sharedFSState struct {
 
 	pathLocks pathLockTable
 	hooks     *hookExecutor
+	bg        *backgroundManager
 
 	rootsMu       sync.Mutex
 	tmpRoot       *os.Root
@@ -246,6 +252,10 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 	runner := opts.Runner
 	if runner == nil {
 		runner = defaultCommandRunner(opts.SelfExecutable, opts.SandboxStatus)
+	}
+	bgStarter := opts.BackgroundStarter
+	if bgStarter == nil {
+		bgStarter = defaultBackgroundStarter(opts.SelfExecutable, opts.SandboxStatus, opts.Runner)
 	}
 	webClient := opts.WebClient
 	if webClient == nil {
@@ -283,14 +293,21 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		externalRoots:       make(map[string]*os.Root),
 	}
 	st.hooks = newHookExecutor(st)
+	st.bg = newBackgroundManager(bgStarter, opts.OnBackgroundChange)
 	return st, nil
 }
 
 func (s *sharedFSState) Close() error {
+	var firstErr error
+	if s.bg != nil {
+		if err := s.bg.Close(); err != nil {
+			firstErr = err
+		}
+	}
+
 	s.rootsMu.Lock()
 	defer s.rootsMu.Unlock()
 
-	var firstErr error
 	if s.tmpRoot != nil {
 		if err := s.tmpRoot.Close(); err != nil && firstErr == nil {
 			firstErr = err

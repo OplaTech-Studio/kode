@@ -152,7 +152,7 @@ kode -p "summarize internal/agent" # answer once and exit
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/resume`, `/lsp`, `/tui`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/bashes`, `/resume`, `/lsp`, `/tui`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 
@@ -214,6 +214,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - Markdown skills: a `SKILL.md` in `~/.kode/skills/`, `.kode/skills/` or a configured directory becomes `/<name>`.
 - Web fetching (`web_fetch`): reads documentation and API pages over HTTPS, converts HTML to Markdown, refuses private-network redirects and DNS rebinding, tags content as untrusted, and asks per domain (listed in `/permissions`).
 - Opt-in web search (`web_search`): queries SearXNG, Brave Search, or Tavily when `web.search` is set in `~/.kode/config.yaml`, under the same per-domain permissions.
+- Background processes (`bash` with `run_in_background`, `bash_output`, `bash_kill`): run up to 8 long-lived commands in their own process group inside the OS sandbox under the same permission rules, inspect or stop them from `/bashes`, and reap the whole group on exit.
 - Post-edit hooks in YAML (for example `gofmt -w {file}` on `*.go`), run inside the sandbox.
 - `kode -p` for scripts: approvals cannot be answered there, so anything that needs one is denied and reported on stderr unless `--allow` or `--permission-mode` permits it.
 - Structured `-p` output with `--output-format text|json|stream-json`: `json` writes one result object (session ID, token usage, cost, turn count, duration) and `stream-json` writes NDJSON `system/init`, `assistant`, `tool_use`, `tool_result` and `result` events on stdout with notices on stderr; exits `0` on success, `1` on runtime or incomplete-turn errors and `2` on invalid flags.

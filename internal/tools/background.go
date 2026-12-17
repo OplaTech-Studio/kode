@@ -1,0 +1,764 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const (
+	// MaxRunningBackground caps concurrent running background processes per session.
+	MaxRunningBackground = 8
+	// maxExitedBackground bounds how many finished background entries remain in memory.
+	maxExitedBackground = 16
+	// maxFilterPatternBytes caps the RE2 filter expression passed to bash_output.
+	maxFilterPatternBytes = 4096
+	// maxIncompleteFilterLineBytes bounds how much trailing newline-less output
+	// bash_output holds back while waiting for a complete line during filtering.
+	maxIncompleteFilterLineBytes = 64 << 10
+	// defaultSnapshotTailBytes bounds the output tail returned for /bashes views.
+	defaultSnapshotTailBytes = 8 << 10
+)
+
+var errBackgroundLimitReached = errors.New("maximum concurrent background processes reached")
+
+// BackgroundSnapshot summarizes a session background process for inspection and UI views.
+type BackgroundSnapshot struct {
+	ID         string
+	Command    string
+	Running    bool
+	ExitCode   int
+	Killed     bool
+	TimedOut   bool
+	StartedAt  time.Time
+	EndedAt    time.Time
+	Tail       string
+	TotalBytes int64
+	Dropped    int64
+}
+
+type backgroundEntry struct {
+	id        string
+	command   string
+	startedAt time.Time
+	proc      *procgroup.Background
+
+	metaMu  sync.Mutex
+	endedAt time.Time
+
+	readMu sync.Mutex
+	cursor int64
+}
+
+func (e *backgroundEntry) markEnded(now time.Time) {
+	e.metaMu.Lock()
+	if e.endedAt.IsZero() {
+		e.endedAt = now
+	}
+	e.metaMu.Unlock()
+}
+
+func (e *backgroundEntry) snapshot(tailBytes int) BackgroundSnapshot {
+	st := e.proc.State()
+	e.metaMu.Lock()
+	endedAt := e.endedAt
+	if !st.Running && endedAt.IsZero() {
+		endedAt = time.Now()
+		e.endedAt = endedAt
+	}
+	e.metaMu.Unlock()
+
+	var tailStr string
+	var omitted int64
+	if tailBytes > 0 {
+		rawTail, om := e.proc.Tail(tailBytes)
+		omitted = om
+		if om > 0 {
+			rawTail = trimLeadingUTF8Continuation(rawTail)
+		}
+		tailStr = ui.TermSafe(strings.ReplaceAll(string(rawTail), "\r\n", "\n"))
+	}
+
+	return BackgroundSnapshot{
+		ID:         e.id,
+		Command:    e.command,
+		Running:    st.Running,
+		ExitCode:   st.ExitCode,
+		Killed:     st.Killed,
+		TimedOut:   st.TimedOut,
+		StartedAt:  e.startedAt,
+		EndedAt:    endedAt,
+		Tail:       tailStr,
+		TotalBytes: e.proc.TotalBytes(),
+		Dropped:    omitted,
+	}
+}
+
+type backgroundManager struct {
+	starter BackgroundStarter
+
+	mu       sync.Mutex
+	seq      uint64
+	starting int
+	order    []string
+	entries  map[string]*backgroundEntry
+	closed   bool
+	onChange func()
+}
+
+func newBackgroundManager(starter BackgroundStarter, onChange func()) *backgroundManager {
+	return &backgroundManager{
+		starter:  starter,
+		entries:  make(map[string]*backgroundEntry),
+		onChange: onChange,
+	}
+}
+
+func defaultBackgroundStarter(selfExe string, status sandbox.Status, fallbackRunner CommandRunner) BackgroundStarter {
+	if fallbackRunner != nil {
+		return func(ctx context.Context, spec procgroup.Spec, policy *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+			return procgroup.NewSimulatedBackground(ctx, opts, func(runCtx context.Context) (procgroup.Result, error) {
+				return fallbackRunner(runCtx, spec, policy)
+			})
+		}
+	}
+	return func(ctx context.Context, spec procgroup.Spec, policy *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+		runSpec := spec
+		if policy != nil && status.Available {
+			wrapped, err := sandbox.Wrap(selfExe, spec, *policy)
+			if err != nil {
+				return nil, err
+			}
+			runSpec = wrapped
+		}
+		return procgroup.StartBackground(ctx, runSpec, opts)
+	}
+}
+
+func (m *backgroundManager) SetOnChange(fn func()) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.onChange = fn
+	m.mu.Unlock()
+}
+
+func (m *backgroundManager) notifyChange() {
+	m.mu.Lock()
+	fn := m.onChange
+	m.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+func (m *backgroundManager) runningCountLocked() int {
+	n := 0
+	for _, id := range m.order {
+		if e := m.entries[id]; e != nil && e.proc.State().Running {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *backgroundManager) AtCapacity() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runningCountLocked()+m.starting >= MaxRunningBackground
+}
+
+func (m *backgroundManager) RunningCount() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runningCountLocked()
+}
+
+func (m *backgroundManager) pruneExitedLocked() {
+	var exitedIDs []string
+	for _, id := range m.order {
+		if e := m.entries[id]; e != nil && !e.proc.State().Running {
+			exitedIDs = append(exitedIDs, id)
+		}
+	}
+	excess := len(exitedIDs) - maxExitedBackground
+	if excess <= 0 {
+		return
+	}
+	dropSet := make(map[string]bool, excess)
+	for _, id := range exitedIDs[:excess] {
+		dropSet[id] = true
+		delete(m.entries, id)
+	}
+	m.order = slices.DeleteFunc(m.order, func(id string) bool {
+		return dropSet[id]
+	})
+}
+
+func (m *backgroundManager) Start(
+	ctx context.Context,
+	cmdDisplay string,
+	spec procgroup.Spec,
+	policy *sandbox.Policy,
+	timeout time.Duration,
+) (string, error) {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return "", errors.New("session background process manager is closed")
+	}
+	if m.runningCountLocked()+m.starting >= MaxRunningBackground {
+		m.mu.Unlock()
+		return "", errBackgroundLimitReached
+	}
+	m.starting++
+	m.seq++
+	id := fmt.Sprintf("bg_%d", m.seq)
+	m.mu.Unlock()
+
+	entry := &backgroundEntry{
+		id:        id,
+		command:   cmdDisplay,
+		startedAt: time.Now(),
+	}
+	proc, err := m.starter(ctx, spec, policy, procgroup.BackgroundOptions{
+		Timeout: timeout,
+		OnExit: func() {
+			entry.markEnded(time.Now())
+			m.mu.Lock()
+			m.pruneExitedLocked()
+			m.mu.Unlock()
+			m.notifyChange()
+		},
+	})
+
+	m.mu.Lock()
+	m.starting--
+	if err != nil {
+		m.mu.Unlock()
+		return "", err
+	}
+	if m.closed {
+		m.mu.Unlock()
+		proc.Kill()
+		return "", errors.New("session background process manager closed during start")
+	}
+	entry.proc = proc
+	m.entries[id] = entry
+	m.order = append(m.order, id)
+	m.pruneExitedLocked()
+	m.mu.Unlock()
+
+	m.notifyChange()
+	return id, nil
+}
+
+func (m *backgroundManager) lookup(id string) (*backgroundEntry, bool) {
+	if m == nil {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.entries[strings.TrimSpace(id)]
+	return e, ok
+}
+
+func (m *backgroundManager) List() []BackgroundSnapshot {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	entries := make([]*backgroundEntry, 0, len(m.order))
+	for _, id := range m.order {
+		if e := m.entries[id]; e != nil {
+			entries = append(entries, e)
+		}
+	}
+	m.mu.Unlock()
+
+	out := make([]BackgroundSnapshot, len(entries))
+	for i, e := range entries {
+		out[i] = e.snapshot(defaultSnapshotTailBytes)
+	}
+	return out
+}
+
+func (m *backgroundManager) Get(id string) (BackgroundSnapshot, bool) {
+	e, ok := m.lookup(id)
+	if !ok {
+		return BackgroundSnapshot{}, false
+	}
+	return e.snapshot(defaultSnapshotTailBytes), true
+}
+
+func (m *backgroundManager) Kill(id string) (snap BackgroundSnapshot, wasRunning bool, ok bool) {
+	e, found := m.lookup(id)
+	if !found {
+		return BackgroundSnapshot{}, false, false
+	}
+	wasRunning = e.proc.State().Running
+	if wasRunning {
+		e.proc.Kill()
+		e.markEnded(time.Now())
+	}
+	return e.snapshot(defaultSnapshotTailBytes), wasRunning, true
+}
+
+func (m *backgroundManager) Close() error {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	m.closed = true
+	entries := make([]*backgroundEntry, 0, len(m.order))
+	for _, id := range m.order {
+		if e := m.entries[id]; e != nil {
+			entries = append(entries, e)
+		}
+	}
+	m.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, e := range entries {
+		if e.proc.State().Running {
+			wg.Go(func() {
+				e.proc.Kill()
+				e.markEnded(time.Now())
+			})
+		}
+	}
+	wg.Wait()
+	return nil
+}
+
+type incrementalRead struct {
+	state        procgroup.BackgroundState
+	text         string
+	droppedBytes int64
+	hadRawBytes  bool
+	matchedLines int
+}
+
+func (m *backgroundManager) ReadOutput(id string, filter *regexp.Regexp) (incrementalRead, bool) {
+	e, ok := m.lookup(id)
+	if !ok {
+		return incrementalRead{}, false
+	}
+
+	e.readMu.Lock()
+	st := e.proc.State()
+	data, nextCursor, dropped := e.proc.ReadSince(e.cursor)
+	if st.Running {
+		if after := e.proc.State(); !after.Running {
+			st = after
+			data, nextCursor, dropped = e.proc.ReadSince(e.cursor)
+		}
+	}
+
+	if st.Running && len(data) > 0 {
+		if filter != nil {
+			lastNL := bytes.LastIndexByte(data, '\n')
+			switch {
+			case lastNL < 0 && len(data) < maxIncompleteFilterLineBytes:
+				nextCursor -= int64(len(data))
+				data = nil
+			case lastNL >= 0 && len(data)-(lastNL+1) < maxIncompleteFilterLineBytes:
+				hold := len(data) - (lastNL + 1)
+				nextCursor -= int64(hold)
+				data = data[:lastNL+1]
+			}
+		} else if hold := trailingIncompleteUTF8(data); hold > 0 {
+			nextCursor -= int64(hold)
+			data = data[:len(data)-hold]
+		}
+	}
+	e.cursor = nextCursor
+	e.readMu.Unlock()
+
+	if dropped > 0 {
+		data = trimLeadingUTF8Continuation(data)
+	}
+	if len(data) == 0 {
+		return incrementalRead{
+			state:        st,
+			droppedBytes: dropped,
+		}, true
+	}
+
+	norm := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if filter == nil {
+		safe := ui.TermSafe(norm)
+		safe = neutralizeClosingTagCaseInsensitive(safe, "untrusted_process_output")
+		return incrementalRead{
+			state:        st,
+			text:         strings.TrimRight(safe, "\n"),
+			droppedBytes: dropped,
+			hadRawBytes:  true,
+		}, true
+	}
+
+	trimmed := strings.TrimSuffix(norm, "\n")
+	var kept []string
+	for line := range strings.SplitSeq(trimmed, "\n") {
+		if filter.MatchString(line) {
+			safeLine := neutralizeClosingTagCaseInsensitive(ui.TermSafe(line), "untrusted_process_output")
+			kept = append(kept, safeLine)
+		}
+	}
+	return incrementalRead{
+		state:        st,
+		text:         strings.Join(kept, "\n"),
+		droppedBytes: dropped,
+		hadRawBytes:  true,
+		matchedLines: len(kept),
+	}, true
+}
+
+func trimLeadingUTF8Continuation(b []byte) []byte {
+	i := 0
+	for i < len(b) && i < utf8.UTFMax-1 && (b[i]&0xC0) == 0x80 {
+		i++
+	}
+	return b[i:]
+}
+
+func trailingIncompleteUTF8(b []byte) int {
+	for back := 1; back < utf8.UTFMax && back <= len(b); back++ {
+		tail := b[len(b)-back:]
+		if utf8.FullRune(tail) {
+			return 0
+		}
+		if mightStartUTF8Sequence(tail) {
+			return back
+		}
+	}
+	return 0
+}
+
+func mightStartUTF8Sequence(b []byte) bool {
+	if len(b) == 0 || b[0] < 0xC2 || b[0] > 0xF4 {
+		return false
+	}
+	for i := 1; i < len(b); i++ {
+		if (b[i] & 0xC0) != 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func formatBackgroundStatus(st procgroup.BackgroundState) string {
+	switch {
+	case st.Running:
+		return "running"
+	case st.Killed:
+		return fmt.Sprintf("killed (exit code %d)", st.ExitCode)
+	case st.TimedOut:
+		return fmt.Sprintf("timed out (exit code %d)", st.ExitCode)
+	default:
+		return fmt.Sprintf("exited (exit code %d)", st.ExitCode)
+	}
+}
+
+func formatBackgroundShortStatus(st procgroup.BackgroundState) string {
+	switch {
+	case st.Running:
+		return "running"
+	case st.Killed:
+		return "killed"
+	case st.TimedOut:
+		return "timed out"
+	default:
+		return fmt.Sprintf("exited (%d)", st.ExitCode)
+	}
+}
+
+type bashOutputArgs struct {
+	ID     string `json:"id"`
+	Filter string `json:"filter,omitempty"`
+}
+
+type bashOutputTool struct {
+	state *sharedFSState
+}
+
+func newBashOutputTool(st *sharedFSState) Tool {
+	return &bashOutputTool{state: st}
+}
+
+func (*bashOutputTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "bash_output",
+		Description: "Read incremental stdout/stderr output from a session background process since the last bash_output call, optionally filtered by a Go regular expression, plus its current status.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Background process identifier returned by bash with run_in_background=true (for example 'bg_1')."
+    },
+    "filter": {
+      "type": "string",
+      "description": "Optional Go RE2 regular expression; only matching new output lines are returned while advancing the read cursor."
+    }
+  },
+  "required": ["id"]
+}`),
+	}
+}
+
+func (*bashOutputTool) Risk(raw json.RawMessage) (RiskLevel, string) {
+	var a bashOutputArgs
+	_ = json.Unmarshal(raw, &a)
+	id := oneLineTermSafe(a.ID, 40)
+	if id == "" {
+		return RiskReadOnly, "bash_output"
+	}
+	return RiskReadOnly, "bash_output: " + id
+}
+
+func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return CallOutput{}, err
+	}
+
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	if ac.IsSubagent && ac.Authorizer != nil && !ac.Authorizer.CanPersistDomain() {
+		return CallOutput{
+			Content: "tool \"bash_output\" is forbidden in read-only explore_codebase sub-agent",
+			Summary: "forbidden",
+			IsError: true,
+		}, nil
+	}
+
+	args, argErr := decodeStrictToolArgs[bashOutputArgs](raw, "bash_output")
+	if argErr != nil {
+		argErr.Summary = "invalid arguments"
+		return *argErr, nil
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return CallOutput{
+			Content: "bash_output: id is required",
+			Summary: "missing id",
+			IsError: true,
+		}, nil
+	}
+
+	var re *regexp.Regexp
+	if args.Filter != "" {
+		if len(args.Filter) > maxFilterPatternBytes {
+			return CallOutput{
+				Content: fmt.Sprintf("bash_output: filter pattern exceeds %d bytes", maxFilterPatternBytes),
+				Summary: "filter too long",
+				IsError: true,
+			}, nil
+		}
+		compiled, err := regexp.Compile(args.Filter)
+		if err != nil {
+			return CallOutput{
+				Content: "bash_output: invalid filter regexp: " + oneLineTermSafe(err.Error(), 200),
+				Summary: "invalid filter",
+				IsError: true,
+			}, nil
+		}
+		re = compiled
+	}
+
+	snap, ok := t.state.bg.ReadOutput(id, re)
+	if !ok {
+		return CallOutput{
+			Content: fmt.Sprintf("bash_output: unknown background process %q (expected a session process id such as bg_1)", oneLineTermSafe(id, 64)),
+			Summary: "unknown id",
+			IsError: true,
+		}, nil
+	}
+
+	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "process: %s\nstatus: %s\n", id, formatBackgroundStatus(snap.state))
+	if snap.droppedBytes > 0 {
+		_, _ = fmt.Fprintf(&b, "[output buffer overflow: dropped %d older unread bytes before this read]\n", snap.droppedBytes)
+	}
+
+	shortStatus := formatBackgroundShortStatus(snap.state)
+	summary := shortStatus
+	switch {
+	case !snap.hadRawBytes:
+		b.WriteString("(no new output)")
+		summary += ", no new output"
+	case re != nil && snap.matchedLines == 0:
+		b.WriteString("(no new lines matched filter)")
+		summary += ", 0 matches"
+	default:
+		_, _ = fmt.Fprintf(&b, "<untrusted_process_output id=%q>\n", id)
+		b.WriteString(snap.text)
+		b.WriteString("\n</untrusted_process_output>")
+		if re != nil {
+			summary += fmt.Sprintf(", %d matched", snap.matchedLines)
+		}
+	}
+
+	return CallOutput{
+		Content: b.String(),
+		Summary: summary,
+	}, nil
+}
+
+type bashKillArgs struct {
+	ID string `json:"id"`
+}
+
+type bashKillTool struct {
+	state *sharedFSState
+}
+
+func newBashKillTool(st *sharedFSState) Tool {
+	return &bashKillTool{state: st}
+}
+
+func (*bashKillTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "bash_kill",
+		Description: "Terminate a session background process and its entire process group, reaping any detached descendants, and report its final status.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Background process identifier returned by bash with run_in_background=true (for example 'bg_1')."
+    }
+  },
+  "required": ["id"]
+}`),
+	}
+}
+
+func (*bashKillTool) Risk(raw json.RawMessage) (RiskLevel, string) {
+	var a bashKillArgs
+	_ = json.Unmarshal(raw, &a)
+	id := oneLineTermSafe(a.ID, 40)
+	if id == "" {
+		return RiskExecShell, "bash_kill"
+	}
+	return RiskExecShell, "bash_kill: " + id
+}
+
+func (t *bashKillTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return CallOutput{}, err
+	}
+
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	if ac.IsSubagent && ac.Authorizer != nil && !ac.Authorizer.CanPersistDomain() {
+		return CallOutput{
+			Content: "tool \"bash_kill\" is forbidden in read-only explore_codebase sub-agent",
+			Summary: "forbidden",
+			IsError: true,
+		}, nil
+	}
+
+	args, argErr := decodeStrictToolArgs[bashKillArgs](raw, "bash_kill")
+	if argErr != nil {
+		argErr.Summary = "invalid arguments"
+		return *argErr, nil
+	}
+	id := strings.TrimSpace(args.ID)
+	if id == "" {
+		return CallOutput{
+			Content: "bash_kill: id is required",
+			Summary: "missing id",
+			IsError: true,
+		}, nil
+	}
+
+	info, wasRunning, ok := t.state.bg.Kill(id)
+	if !ok {
+		return CallOutput{
+			Content: fmt.Sprintf("bash_kill: unknown background process %q (expected a session process id such as bg_1)", oneLineTermSafe(id, 64)),
+			Summary: "unknown id",
+			IsError: true,
+		}, nil
+	}
+
+	st := procgroup.BackgroundState{
+		Running:  info.Running,
+		ExitCode: info.ExitCode,
+		Killed:   info.Killed,
+		TimedOut: info.TimedOut,
+	}
+	if !wasRunning {
+		return CallOutput{
+			Content: fmt.Sprintf("background process %s had already finished (%s)", info.ID, formatBackgroundStatus(st)),
+			Summary: "already " + formatBackgroundShortStatus(st),
+		}, nil
+	}
+	return CallOutput{
+		Content: fmt.Sprintf("killed background process %s (%s)", info.ID, formatBackgroundStatus(st)),
+		Summary: "killed",
+	}, nil
+}
+
+// SetOnBackgroundChange registers or replaces the callback invoked when a
+// session background process starts or exits.
+func (r *Registry) SetOnBackgroundChange(fn func()) {
+	if r == nil || r.fsState == nil || r.fsState.bg == nil {
+		return
+	}
+	r.fsState.bg.SetOnChange(fn)
+}
+
+// RunningBackgroundCount returns how many session background processes are currently running.
+func (r *Registry) RunningBackgroundCount() int {
+	if r == nil || r.fsState == nil || r.fsState.bg == nil {
+		return 0
+	}
+	return r.fsState.bg.RunningCount()
+}
+
+// ListBackground returns snapshots of running and retained exited background processes.
+func (r *Registry) ListBackground() []BackgroundSnapshot {
+	if r == nil || r.fsState == nil || r.fsState.bg == nil {
+		return nil
+	}
+	return r.fsState.bg.List()
+}
+
+// GetBackground returns a snapshot of one session background process by id.
+func (r *Registry) GetBackground(id string) (BackgroundSnapshot, bool) {
+	if r == nil || r.fsState == nil || r.fsState.bg == nil {
+		return BackgroundSnapshot{}, false
+	}
+	return r.fsState.bg.Get(id)
+}
+
+// KillBackground terminates the named session background process and returns its final snapshot.
+func (r *Registry) KillBackground(id string) (BackgroundSnapshot, error) {
+	if r == nil || r.fsState == nil || r.fsState.bg == nil {
+		return BackgroundSnapshot{}, errors.New("background process manager is not initialized")
+	}
+	snap, _, ok := r.fsState.bg.Kill(id)
+	if !ok {
+		return BackgroundSnapshot{}, fmt.Errorf("unknown background process %q", oneLineTermSafe(id, 64))
+	}
+	return snap, nil
+}

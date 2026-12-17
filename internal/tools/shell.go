@@ -17,13 +17,15 @@ import (
 )
 
 const (
-	defaultShellTimeout = 120 * time.Second
-	maxShellTimeout     = 10 * time.Minute
+	defaultShellTimeout  = 120 * time.Second
+	maxShellTimeout      = 10 * time.Minute
+	maxBackgroundTimeout = 24 * time.Hour
 )
 
 type shellArgs struct {
-	Command   string `json:"command"`
-	TimeoutMs int    `json:"timeout_ms,omitempty"`
+	Command         string `json:"command"`
+	TimeoutMs       int    `json:"timeout_ms,omitempty"`
+	RunInBackground bool   `json:"run_in_background,omitempty"`
 }
 
 type shellTool struct {
@@ -47,7 +49,11 @@ func (t *shellTool) Spec() llm.ToolSpec {
     },
     "timeout_ms": {
       "type": "integer",
-      "description": "Optional timeout in milliseconds (default: 120000, max: 600000)."
+      "description": "Optional timeout in milliseconds (foreground default: 120000, max: 600000; background runs until exit or bash_kill when omitted)."
+    },
+    "run_in_background": {
+      "type": "boolean",
+      "description": "When true, start the command asynchronously in its own sandboxed process group and return its process id (for example 'bg_1') immediately; inspect output with bash_output and terminate with bash_kill."
     }
   },
   "required": ["command"]
@@ -73,9 +79,12 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		return CallOutput{}, err
 	}
 
-	args, argErr := decodeToolArgs[shellArgs](raw, "bash")
+	args, argErr := decodeStrictToolArgs[shellArgs](raw, "bash")
 	if argErr != nil {
 		return *argErr, nil
+	}
+	if args.TimeoutMs < 0 {
+		return CallOutput{Content: "bash: timeout_ms must not be negative", Summary: "invalid timeout", IsError: true}, nil
 	}
 	cmdStr := strings.TrimSpace(args.Command)
 	if cmdStr == "" {
@@ -86,6 +95,13 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if ac.Authorizer == nil {
 		return CallOutput{Content: "bash: permission authorizer is not configured", IsError: true}, nil
 	}
+	if args.RunInBackground && ac.Authorizer.Mode() == agent.ModePlan {
+		return CallOutput{
+			Content: "background processes are blocked in plan/read-only mode",
+			Summary: "denied",
+			IsError: true,
+		}, nil
+	}
 
 	plan := ac.Authorizer.EvaluateShell(cmdStr)
 	if plan.Decision == agent.DecisionDeny {
@@ -94,6 +110,9 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			Summary: "denied",
 			IsError: true,
 		}, nil
+	}
+	if args.RunInBackground && t.state.bg.AtCapacity() {
+		return backgroundCapacityError(), nil
 	}
 
 	useDirectArgv := plan.Decision == agent.DecisionAllow && len(plan.DirectArgv) > 0
@@ -120,6 +139,9 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		preview := ac.Authorizer.PersistPreview(plan)
 		sandboxed := t.state.sandboxStatus.Available
 		reason := plan.Reason
+		if args.RunInBackground {
+			reason += " (background process)"
+		}
 		if ac.Authorizer.Mode() == agent.ModeAuto {
 			// Auto mode asks only for what the sandbox cannot contain or a rule
 			// asks for; the dialog says so.
@@ -158,13 +180,6 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		}
 	}
 
-	timeout := defaultShellTimeout
-	if args.TimeoutMs > 0 {
-		timeout = min(time.Duration(args.TimeoutMs)*time.Millisecond, maxShellTimeout)
-	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
 	childEnv := withChildTmpDir(config.ChildEnv(t.state.cfg), t.state.ws.SandboxTmpDir)
 	var spec procgroup.Spec
 	if useDirectArgv {
@@ -189,11 +204,59 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		policy = &p
 	}
 
+	if args.RunInBackground {
+		var bgTimeout time.Duration
+		if args.TimeoutMs > 0 {
+			bgTimeout = min(time.Duration(args.TimeoutMs)*time.Millisecond, maxBackgroundTimeout)
+		}
+		id, err := t.state.bg.Start(ctx, cmdStr, spec, policy, bgTimeout)
+		if errors.Is(err, errBackgroundLimitReached) {
+			return backgroundCapacityError(), nil
+		}
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return CallOutput{}, ctxErr
+			}
+			return CallOutput{
+				Content: "start background command failed: " + oneLineTermSafe(err.Error(), 240),
+				Summary: "exec error",
+				IsError: true,
+			}, nil
+		}
+		return CallOutput{
+			Content: fmt.Sprintf(
+				"started background process %s\ncommand: %s\nuse bash_output with id %q to read output and bash_kill to stop it",
+				id,
+				oneLineTermSafe(cmdStr, 200),
+				id,
+			),
+			Summary: "started " + id,
+		}, nil
+	}
+
+	timeout := defaultShellTimeout
+	if args.TimeoutMs > 0 {
+		timeout = min(time.Duration(args.TimeoutMs)*time.Millisecond, maxShellTimeout)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	out := executeShellSpec(runCtx, timeout, t.state.runner, spec, policy)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
 	return out, nil
+}
+
+func backgroundCapacityError() CallOutput {
+	return CallOutput{
+		Content: fmt.Sprintf(
+			"bash: cannot start background process: maximum %d background processes are already running; inspect them with bash_output or stop finished/unneeded ones with bash_kill",
+			MaxRunningBackground,
+		),
+		Summary: fmt.Sprintf("limit reached (%d running)", MaxRunningBackground),
+		IsError: true,
+	}
 }
 
 // UserCommand is what a command the user ran in bash mode printed, each

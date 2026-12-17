@@ -810,6 +810,19 @@ func (e *Editor) redrawActive() {
 	}
 }
 
+// RefreshFooter redraws the active editor prompt when footer metadata such as
+// the running background-process count changes while the input box is open.
+func (e *Editor) RefreshFooter() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if st := e.active; st != nil && !st.done {
+		st.redrawLocked(true)
+	}
+}
+
 // hideDock takes the input box off a fullscreen screen while a question or
 // dialog has the input; the pump draws it again afterwards.
 func (e *Editor) hideDock() {

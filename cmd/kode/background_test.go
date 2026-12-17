@@ -1,0 +1,134 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+)
+
+func TestREPLBashesSlashCommandFooterAndHelpIntegration(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	workDir := filepath.Join(base, "repo")
+	homeDir := filepath.Join(base, "home", ".kode")
+	for _, d := range []string{workDir, homeDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfgYAML := `providers:
+  default:
+    base_url: "http://127.0.0.1:9/v1"
+    api_key_env: "KODE_API_KEY"
+models:
+  main:
+    provider: "default"
+    model: "test-model"
+    context_window: 128000
+  fast:
+    provider: "default"
+    model: "test-model"
+    context_window: 128000
+permissions:
+  default_mode: "auto"
+ui:
+  tui: "classic"
+`
+	if err := os.WriteFile(filepath.Join(homeDir, "config.yaml"), []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, ".env"), []byte("KODE_API_KEY=sk-test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	releaseCh := make(chan struct{})
+	defer close(releaseCh)
+
+	inst, err := newApp(cliOptions{
+		CWD:            workDir,
+		HomeDir:        homeDir,
+		PermissionMode: "auto",
+		CommandRunner: func(ctx context.Context, _ procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			select {
+			case <-ctx.Done():
+				return procgroup.Result{Stdout: []byte("stopped\n"), ExitCode: -1}, ctx.Err()
+			case <-releaseCh:
+				return procgroup.Result{Stdout: []byte("server ready\n"), ExitCode: 0}, nil
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+	defer func() { _ = inst.Close() }()
+
+	if err := inst.attachTools(context.Background(), nil, nil); err != nil {
+		t.Fatalf("attachTools: %v", err)
+	}
+
+	// Start a background job directly through the wired tools registry.
+	args, _ := json.Marshal(map[string]any{
+		"command":           "go test ./...",
+		"run_in_background": true,
+	})
+	startOut, err := inst.Tools.Execute(context.Background(), "bash", args)
+	if err != nil || startOut.IsError {
+		t.Fatalf("start bg_1: out=%+v err=%v", startOut, err)
+	}
+	if got := inst.Tools.RunningBackgroundCount(); got != 1 {
+		t.Fatalf("RunningBackgroundCount = %d, want 1", got)
+	}
+	if detail := inst.footerDetail(); !strings.Contains(detail, "1 bg") {
+		t.Errorf("footerDetail() = %q, want '1 bg' indicator", detail)
+	}
+
+	// Tool call labels render as BashOutput(bg_1) and BashKill(bg_1).
+	if got := inst.toolCallLabel("bash_output", `{"id":"bg_1"}`); got != "bash_output: bg_1" {
+		t.Errorf("toolCallLabel(bash_output) = %q, want 'bash_output: bg_1'", got)
+	}
+	if got := inst.toolCallLabel("bash_kill", `{"id":"bg_1"}`); got != "bash_kill: bg_1" {
+		t.Errorf("toolCallLabel(bash_kill) = %q, want 'bash_kill: bg_1'", got)
+	}
+
+	// Verify /help and /bashes via runApp piped REPL commands on a fresh app instance.
+	var stdout, stderr bytes.Buffer
+	stdin := strings.NewReader("/help\n/bashes\n/quit\n")
+	err = runApp(context.Background(), cliOptions{
+		CWD:     workDir,
+		HomeDir: homeDir,
+	}, stdin, &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runApp piped slash commands: %v (stderr=%s)", err, stderr.String())
+	}
+	outText := stdout.String()
+	if !strings.Contains(outText, "/bashes") {
+		t.Errorf("/help output missing /bashes:\n%s", outText)
+	}
+	if !strings.Contains(outText, "no background processes") {
+		t.Errorf("/bashes output missing empty state:\n%s", outText)
+	}
+
+	// Kill bg_1 via appBackgroundAdapter and confirm footer indicator clears.
+	bgAdapter := appBackgroundAdapter{app: inst}
+	listed := bgAdapter.ListBackground()
+	if len(listed) != 1 || listed[0].ID != "bg_1" || !listed[0].Running {
+		t.Fatalf("unexpected ListBackground: %+v", listed)
+	}
+	killedInfo, err := bgAdapter.KillBackground("bg_1")
+	if err != nil || killedInfo.Running || !killedInfo.Killed {
+		t.Fatalf("KillBackground(bg_1): info=%+v err=%v", killedInfo, err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if strings.Contains(inst.footerDetail(), " bg") {
+		t.Errorf("footerDetail() after kill still shows bg count: %q", inst.footerDetail())
+	}
+}

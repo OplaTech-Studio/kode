@@ -67,7 +67,7 @@ func TestWebSearchAbsentWithoutConfigAndSortedWhenEnabled(t *testing.T) {
 	for i, sp := range specs {
 		names[i] = sp.Name
 	}
-	want := []string{"ask_user", "bash", "edit_file", "glob", "grep", "read_file", "todo_write", "web_fetch", "web_search", "write_file"}
+	want := []string{"ask_user", "bash", "bash_kill", "bash_output", "edit_file", "glob", "grep", "read_file", "todo_write", "web_fetch", "web_search", "write_file"}
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("Specs = %v, want %v", names, want)
 	}

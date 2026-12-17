@@ -144,6 +144,7 @@ type Options struct {
 	// nil or <= 0 does not wrap.
 	TermWidth     func() int
 	LSP           LSPController
+	Background    BackgroundController
 	Skills        *Catalog
 	SandboxStatus *sandbox.Status
 	// SecretEnv is what startup did with the secrets exported in kode's
@@ -312,6 +313,11 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[id|#|latest]",
 		Description: "pick a saved session to continue",
 	}, r.handleResume)
+	r.register(CommandSpec{
+		Name:        "bashes",
+		ArgHint:     "[id|kill <id>]",
+		Description: "list, inspect or kill background shell processes",
+	}, r.handleBashes)
 	r.register(CommandSpec{
 		Name:        "lsp",
 		ArgHint:     "[restart]",

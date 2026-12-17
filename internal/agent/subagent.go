@@ -519,7 +519,7 @@ func (r *readOnlyExecutor) Specs() []llm.ToolSpec {
 
 func readOnlyExcludedTool(name string) bool {
 	switch name {
-	case "explore_codebase", "task", skillToolName, "ask_user", "web_fetch", "web_search":
+	case "explore_codebase", "task", skillToolName, "ask_user", "web_fetch", "web_search", "bash_output", "bash_kill":
 		return true
 	default:
 		return false

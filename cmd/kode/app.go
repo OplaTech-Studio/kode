@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -85,6 +86,7 @@ type app struct {
 	ReadTracker    *tools.ReadTracker
 	Todos          *tools.TodoStore
 	Tools          *tools.Registry
+	toolsRef       atomic.Pointer[tools.Registry]
 	// Files is the lazy workspace path cache backing the "@" mention menu.
 	Files *codeindex.FileList
 	// Index is the code index of the main worktree, for /doctor.
@@ -312,6 +314,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		return err
 	}
 	a.Tools = reg
+	a.toolsRef.Store(reg)
 	a.Index = idx
 	a.LSP = lspMgr
 	a.Skills = skillsCat
@@ -539,6 +542,7 @@ func (a *app) Close() error {
 	if a.Files != nil {
 		errs = append(errs, a.Files.Close())
 	}
+	a.toolsRef.Store(nil)
 	if a.Tools != nil {
 		errs = append(errs, a.Tools.Close())
 	}
@@ -945,12 +949,7 @@ func runInteractiveREPL(
 		},
 		Footer: func() (string, ui.Tone, string) {
 			v := modeView(instance.Authorizer.Mode(), instance.Authorizer.SandboxAvailable())
-			main := instance.LLMRouter.ModelsSnapshot().Main
-			detail := main.Model
-			if main.ReasoningEffort != "" {
-				detail += " · " + main.ReasoningEffort
-			}
-			return v.label, v.tone, detail
+			return v.label, v.tone, instance.footerDetail()
 		},
 		Placeholder: func() string {
 			return modeView(instance.Authorizer.Mode(), instance.Authorizer.SandboxAvailable()).placeholder
@@ -1090,6 +1089,13 @@ func runInteractiveREPL(
 	if err := instance.attachTools(ctx, prompter, activity); err != nil {
 		return err
 	}
+	if instance.Tools != nil {
+		instance.Tools.SetOnBackgroundChange(func() {
+			if editor != nil {
+				editor.RefreshFooter()
+			}
+		})
+	}
 
 	session, loop, err := instance.newAgentLoop(prompter, activityHooks(activity, "[sub-agent] "))
 	if err != nil {
@@ -1134,6 +1140,7 @@ func runInteractiveREPL(
 		Picker:        prompter,
 		TermWidth:     termWidth,
 		LSP:           instance.LSP,
+		Background:    appBackgroundAdapter{app: instance},
 		Skills:        instance.Skills,
 		SandboxStatus: &sbStatus,
 		SecretEnv:     opts.SecretEnv,
@@ -1925,6 +1932,80 @@ func (a *app) toolCallLabel(name, args string) string {
 	}
 	_, label := a.Tools.Risk(name, json.RawMessage(args))
 	return label
+}
+
+func (a *app) footerDetail() string {
+	var detail string
+	if a.LLMRouter != nil {
+		main := a.LLMRouter.ModelsSnapshot().Main
+		detail = main.Model
+		if main.ReasoningEffort != "" {
+			detail += " · " + main.ReasoningEffort
+		}
+	}
+	if reg := a.toolsRef.Load(); reg != nil {
+		if n := reg.RunningBackgroundCount(); n > 0 {
+			if detail != "" {
+				detail += fmt.Sprintf(" · %d bg", n)
+			} else {
+				detail = fmt.Sprintf("%d bg", n)
+			}
+		}
+	}
+	return detail
+}
+
+type appBackgroundAdapter struct {
+	app *app
+}
+
+func toSlashBackgroundInfo(s tools.BackgroundSnapshot) slash.BackgroundProcessInfo {
+	return slash.BackgroundProcessInfo{
+		ID:        s.ID,
+		Command:   s.Command,
+		Running:   s.Running,
+		ExitCode:  s.ExitCode,
+		Killed:    s.Killed,
+		TimedOut:  s.TimedOut,
+		StartedAt: s.StartedAt,
+		EndedAt:   s.EndedAt,
+		Tail:      s.Tail,
+		Dropped:   s.Dropped,
+	}
+}
+
+func (b appBackgroundAdapter) ListBackground() []slash.BackgroundProcessInfo {
+	if b.app == nil || b.app.Tools == nil {
+		return nil
+	}
+	snaps := b.app.Tools.ListBackground()
+	out := make([]slash.BackgroundProcessInfo, len(snaps))
+	for i, s := range snaps {
+		out[i] = toSlashBackgroundInfo(s)
+	}
+	return out
+}
+
+func (b appBackgroundAdapter) GetBackground(id string) (slash.BackgroundProcessInfo, bool) {
+	if b.app == nil || b.app.Tools == nil {
+		return slash.BackgroundProcessInfo{}, false
+	}
+	s, ok := b.app.Tools.GetBackground(id)
+	if !ok {
+		return slash.BackgroundProcessInfo{}, false
+	}
+	return toSlashBackgroundInfo(s), true
+}
+
+func (b appBackgroundAdapter) KillBackground(id string) (slash.BackgroundProcessInfo, error) {
+	if b.app == nil || b.app.Tools == nil {
+		return slash.BackgroundProcessInfo{}, errors.New("background process manager is not initialized")
+	}
+	s, err := b.app.Tools.KillBackground(id)
+	if err != nil {
+		return slash.BackgroundProcessInfo{}, err
+	}
+	return toSlashBackgroundInfo(s), nil
 }
 
 // memoryGraphReader is the memory graph for /memory, a nil interface (not a

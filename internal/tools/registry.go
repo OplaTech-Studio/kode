@@ -269,6 +269,8 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 		newGlobTool(st),
 		newGrepTool(st),
 		newShellTool(st),
+		newBashOutputTool(st),
+		newBashKillTool(st),
 		newAskUserTool(st),
 		newTodoWriteTool(st),
 		newWebFetchTool(st),

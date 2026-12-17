@@ -769,6 +769,10 @@ func toolDisplayName(raw string) string {
 	switch raw {
 	case "bash":
 		return "Bash"
+	case "bash_output":
+		return "BashOutput"
+	case "bash_kill":
+		return "BashKill"
 	case "read_file":
 		return "Read"
 	case "edit_file":
