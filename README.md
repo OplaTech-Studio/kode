@@ -40,30 +40,27 @@ OpenCode               ███████████████████
 
 <sub>Preliminary: one run per task (two for go-bug), 2026-12-17. Long sessions are not measured yet, and recall across sessions is where kode is behind today; see the <a href="#benchmark-against-other-coding-agents">full benchmark</a>. Claude Code ran through CCS (Claude Code Switch) on DeepSeek, not on Claude models.</sub>
 
+## Why kode
+
+- **Sends less.** About half the prompt tokens per solved task of Codex CLI, OpenCode, Qwen Code and Claude Code on the same model (245k against 402k to 608k), and the lowest cost per solved task ($0.014 against $0.021 to $0.045). Its first request is 2.8k tokens against 7.5k to 15.6k. A frozen prompt prefix keeps the provider's cache hitting, old tool output is pruned in batches, and `/compact` summarizes when the window fills.
+- **Runs only what you allow.** In the default mode every edit and command waits for your `y`; accept edits, auto and allow rules are switches you flip yourself, and deny rules always win. Commands the model runs go through your deny, ask and allow rules and then an OS sandbox (Seatbelt on macOS, Landlock on Linux): writes stay in the worktree, network stays off unless you approve it.
+- **Bring your own model.** Any OpenAI-compatible endpoint over HTTP and SSE: OpenAI, a gateway, or a model on `localhost`.
+- **Knows the repository.** A fast change scan, tree-sitter outlines, full-text and optional embedding search, and LSP diagnostics after every edit.
+- **Remembers.** Sessions resume, `AGENTS.md` and `MEMORY.md` load into context, and a local temporal memory graph keeps facts across sessions.
+- **Installs as one file.** No Node or Python, no daemon; indexing and language servers start after the prompt appears.
+
 ## Better together: kode + Memory Zone
 
-kode remembers on its own. Pair it with [Memory Zone](https://github.com/OplaTech-Studio/memory-zone), a self-hosted memory server from the same team, and it remembers **everywhere**: every machine, every clone, every worktree, and every other agent you use.
+kode remembers on its own. Connect it to [Memory Zone](https://github.com/OplaTech-Studio/memory-zone), a self-hosted memory server from the same team, and it remembers **everywhere**: every machine, every clone, every worktree, and every other agent you use. `/memory graph` shows both sides in one picture, facts kode learned on this machine next to facts that came from the server:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/OplaTech-Studio/memory-zone/main/assets/screenshots/graph-3d.png" width="880" alt="Memory Zone's dashboard showing a project's temporal knowledge graph in 3D.">
+  <img src="assets/readme/memory-graph.png" width="880" alt="kode's /memory graph in the terminal: a 3D braille graph of a project's memory, with local facts, facts synced from Memory Zone and entities known to both marked differently, plus the legend, the node count and the selected entity's facts.">
 </p>
 
-| | kode on its own | kode + Memory Zone |
-| --- | --- | --- |
-| Where memory lives | This checkout, in a local SQLite graph | Your server, mirrored into every checkout |
-| A fresh clone or a second machine | Starts empty | Pulls the project's facts on first use |
-| Recall | First message of every session searches memory automatically | The same, over facts written from anywhere |
-| Facts that change | Superseded with a timestamp, never overwritten | A Graphiti temporal knowledge graph on Neo4j: every fact keeps its history and lineage |
-| Code search | Local full-text index, optional embeddings | Plus hybrid semantic and keyword search on the server; embeddings are computed once and reused by every checkout |
-| Other agents | kode only | Claude Code, Cursor, Codex CLI and any MCP client read and write the same memory |
-| Looking around | `/memory graph`: a 3D graph and timeline in the terminal | Plus a web dashboard: 2D and 3D graph, fact timeline, code search, a knowledge base of your documents |
-
-What it looks like in practice:
-
-- **Teach once, use everywhere.** Tell kode your project's conventions in one session. A new session on another machine, or Claude Code through MCP, starts with them.
-- **Offline first.** kode's local graph stays the source of truth. Writes queue in an outbox and sync in the background; when the server is down, kode keeps working and catches up later.
-- **Find code by meaning.** Ask for "shipping fee by zone and weight" and get `ShippingFee` back, even when no identifier contains those words.
-- **Yours to run.** One application container and one Neo4j instance, MIT licensed. Source code leaves your machine only after you agree, secret files are never sent, and the connection must be https.
+- **Teach once, use everywhere.** Conventions you teach kode in one session reach a new session on another machine, a fresh clone, or Claude Code, Cursor and Codex CLI through Memory Zone's MCP endpoint.
+- **Recall without asking.** The first message of every session searches memory automatically, local and synced facts alike.
+- **Offline first.** The local graph stays the source of truth; writes queue and sync in the background, so kode keeps working when the server is down.
+- **Find code by meaning.** With the remote code index on, `semantic_search` adds hybrid semantic and keyword ranking from the server.
 
 Turn it on with three lines in `~/.kode/config.yaml`, with the server's API key in `~/.kode/.env` as `KODE_REMOTE_API_KEY`:
 
@@ -73,14 +70,7 @@ remote:
   url: https://memory.example.com
 ```
 
-## Why kode
-
-- **Sends less.** About half the prompt tokens per solved task of Codex CLI, OpenCode, Qwen Code and Claude Code on the same model (245k against 402k to 608k), and the lowest cost per solved task ($0.014 against $0.021 to $0.045). Its first request is 2.8k tokens against 7.5k to 15.6k. A frozen prompt prefix keeps the provider's cache hitting, old tool output is pruned in batches, and `/compact` summarizes when the window fills.
-- **Runs only what you allow.** In the default mode every edit and command waits for your `y`; accept edits, auto and allow rules are switches you flip yourself, and deny rules always win. Commands the model runs go through your deny, ask and allow rules and then an OS sandbox (Seatbelt on macOS, Landlock on Linux): writes stay in the worktree, network stays off unless you approve it.
-- **Bring your own model.** Any OpenAI-compatible endpoint over HTTP and SSE: OpenAI, a gateway, or a model on `localhost`.
-- **Knows the repository.** A fast change scan, tree-sitter outlines, full-text and optional embedding search, and LSP diagnostics after every edit.
-- **Remembers.** Sessions resume, `AGENTS.md` and `MEMORY.md` load into context, and a local temporal memory graph keeps facts across sessions.
-- **Installs as one file.** No Node or Python, no daemon; indexing and language servers start after the prompt appears.
+How the server works, how to deploy it and its web dashboard are in the [Memory Zone repository](https://github.com/OplaTech-Studio/memory-zone).
 
 ## Demo
 
