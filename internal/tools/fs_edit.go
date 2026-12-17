@@ -600,6 +600,12 @@ func validateUniqueOldText(relPath, content, oldText string) *CallOutput {
 }
 
 func readWorkspaceFileForWrite(root *os.Root, relPath string) ([]byte, os.FileMode, bool, *CallOutput) {
+	if linfo, lerr := root.Lstat(relPath); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, 0, false, &CallOutput{
+			Content: fmt.Sprintf("%s: refusing to overwrite symbolic link", relPath),
+			IsError: true,
+		}
+	}
 	f, err := root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {

@@ -555,3 +555,146 @@ func TestApprovalInterruptCancelsTurn(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteAndEditRefuseRuleFileSymlinksWithoutPrompting(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		file  string
+		setup func(t *testing.T, worktree, kodeHome, outside string)
+	}{
+		{
+			name: "AGENTS.md symlink to outside file",
+			file: "AGENTS.md",
+			setup: func(t *testing.T, worktree, _, outside string) {
+				if err := os.Symlink(outside, filepath.Join(worktree, "AGENTS.md")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "CLAUDE.md symlink to outside file",
+			file: "CLAUDE.md",
+			setup: func(t *testing.T, worktree, _, outside string) {
+				if err := os.Symlink(outside, filepath.Join(worktree, "CLAUDE.md")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "CLAUDE.md dangling symlink outside workspace",
+			file: "CLAUDE.md",
+			setup: func(t *testing.T, worktree, _, outside string) {
+				if err := os.Symlink(outside+".missing", filepath.Join(worktree, "CLAUDE.md")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "AGENTS.md symlink into kode home",
+			file: "AGENTS.md",
+			setup: func(t *testing.T, worktree, kodeHome, _ string) {
+				if err := os.WriteFile(filepath.Join(kodeHome, ".env"), []byte("KODE_API_KEY=sk-secret\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(kodeHome, ".env"), filepath.Join(worktree, "AGENTS.md")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "CLAUDE.md symlink to in-workspace file",
+			file: "CLAUDE.md",
+			setup: func(t *testing.T, worktree, _, _ string) {
+				if err := os.WriteFile(filepath.Join(worktree, "inner.md"), []byte("keep\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("inner.md", filepath.Join(worktree, "CLAUDE.md")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "CLAUDE.md dangling symlink inside workspace",
+			file: "CLAUDE.md",
+			setup: func(t *testing.T, worktree, _, _ string) {
+				if err := os.Symlink("missing-inner.md", filepath.Join(worktree, "CLAUDE.md")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "default")
+			outside := filepath.Join(t.TempDir(), "victim.md")
+			if err := os.WriteFile(outside, []byte("victim\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, env.ws.WorktreeRoot, env.ws.HomeDir, outside)
+
+			var editPrompts atomic.Int32
+			approver := &fakeApprover{
+				interactive: true,
+				onEdit: func(ui.EditPrompt) (ui.ApprovalResult, error) {
+					editPrompts.Add(1)
+					return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+				},
+			}
+			reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+				Config:        env.cfg,
+				Workspace:     env.ws,
+				WorkspaceRoot: env.wsRoot,
+				Authorizer:    env.authorizer,
+				ReadTracker:   env.tracker,
+				Approver:      approver,
+				SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+				Runner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					return procgroup.Result{}, nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reg.Close() })
+
+			ctx := context.Background()
+			// Seed ReadTracker in case an in-workspace read succeeds before write/edit.
+			_, _ = reg.Execute(ctx, "read_file", mustJSON(t, map[string]any{"path": tc.file}))
+
+			wOut, err := reg.Execute(ctx, "write_file", mustJSON(t, map[string]any{
+				"path":    tc.file,
+				"content": "overwritten\n",
+			}))
+			if err != nil || !wOut.IsError {
+				t.Fatalf("write_file(%s) = (%+v, %v), want error", tc.file, wOut, err)
+			}
+			eOut, err := reg.Execute(ctx, "edit_file", mustJSON(t, map[string]any{
+				"path":     tc.file,
+				"old_text": "keep",
+				"new_text": "changed",
+			}))
+			if err != nil || !eOut.IsError {
+				t.Fatalf("edit_file(%s) = (%+v, %v), want error", tc.file, eOut, err)
+			}
+			if got := editPrompts.Load(); got != 0 {
+				t.Fatalf("ApproveEdit called %d times on symbolic link %s, want 0", got, tc.file)
+			}
+			if got, _ := os.ReadFile(outside); string(got) != "victim\n" {
+				t.Fatalf("outside victim modified: %q", got)
+			}
+			if _, statErr := os.Lstat(outside + ".missing"); statErr == nil {
+				t.Fatalf("dangling outside target created")
+			}
+			if inner, readErr := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "inner.md")); readErr == nil && string(inner) != "keep\n" {
+				t.Fatalf("in-workspace symlink target modified: %q", inner)
+			}
+			if _, statErr := os.Lstat(filepath.Join(env.ws.WorktreeRoot, "missing-inner.md")); statErr == nil {
+				t.Fatalf("dangling in-workspace symlink target created")
+			}
+		})
+	}
+}

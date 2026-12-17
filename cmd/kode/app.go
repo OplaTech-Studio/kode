@@ -766,9 +766,12 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return flushStream()
 	}
-	resolvedPrompt, err := expandLeadingSkillSlash(instance.Skills, prompt)
+	resolvedPrompt, initNotice, err := expandLeadingSlash(instance.Skills, instance.Workspace.WorktreeRoot, prompt)
 	if err != nil {
 		return err
+	}
+	if initNotice != "" {
+		activity.Info(initNotice)
 	}
 	outcome, err := loop.RunTurn(ctx, resolvedPrompt, hooks)
 	activity.Finish()
@@ -1703,22 +1706,28 @@ func (c *replSessionController) ClearHistory() {
 	}
 }
 
-func expandLeadingSkillSlash(cat *slash.Catalog, prompt string) (string, error) {
-	if cat == nil {
-		return prompt, nil
-	}
+// expandLeadingSlash turns a -p prompt that starts with /init or a skill
+// command into the turn it stands for; notice is the line /init shows first.
+// Any other prompt is returned unchanged.
+func expandLeadingSlash(cat *slash.Catalog, worktreeRoot, prompt string) (expanded, notice string, err error) {
 	name, args, ok := slash.ParseSlash(prompt)
 	if !ok || name == "" {
-		return prompt, nil
+		return prompt, "", nil
+	}
+	if name == "init" {
+		return slash.InitPrompt(worktreeRoot, args)
+	}
+	if cat == nil {
+		return prompt, "", nil
 	}
 	expanded, matched, err := cat.InvokeSlash(name, args)
 	if !matched {
-		return prompt, nil
+		return prompt, "", nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return expanded, nil
+	return expanded, "", nil
 }
 
 type appSessionResumer struct {

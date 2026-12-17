@@ -1,5 +1,5 @@
 // Package slash dispatches interactive "/" commands (/help, /clear, /model,
-// /cost, /doctor, /lsp, and standalone SKILL.md commands).
+// /cost, /doctor, /init, /lsp, and standalone SKILL.md commands).
 package slash
 
 import (
@@ -198,9 +198,14 @@ type MemoryGraphViewer interface {
 
 type handlerFunc func(ctx context.Context, args string) (string, error)
 
+// turnHandlerFunc is a command that answers with a prompt to run as an agent
+// turn (Result.AgentPrompt) instead of only printing output.
+type turnHandlerFunc func(ctx context.Context, args string) (Result, error)
+
 type commandEntry struct {
 	spec    CommandSpec
 	handler handlerFunc
+	turn    turnHandlerFunc
 }
 
 // Router parses and dispatches "/..." commands.
@@ -287,6 +292,11 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[description|reset]",
 		Description: "show, redraw or reset the banner mascot",
 	}, r.handleMascot)
+	r.registerTurn(CommandSpec{
+		Name:        "init",
+		ArgHint:     "[focus]",
+		Description: "write or improve AGENTS.md for this repository",
+	}, r.handleInit)
 	r.register(CommandSpec{
 		Name:        "memory",
 		ArgHint:     "[graph [entity]|facts [query]|sync|add <note>|clear]",
@@ -328,6 +338,10 @@ func (r *Router) registerBuiltins() {
 
 func (r *Router) register(spec CommandSpec, fn handlerFunc) {
 	r.commands[spec.Name] = commandEntry{spec: spec, handler: fn}
+}
+
+func (r *Router) registerTurn(spec CommandSpec, fn turnHandlerFunc) {
+	r.commands[spec.Name] = commandEntry{spec: spec, turn: fn}
 }
 
 // Commands returns all registered built-in commands and discovered SKILL.md commands
@@ -411,6 +425,9 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 		}, nil
 	}
 
+	if entry.turn != nil {
+		return entry.turn(ctx, args)
+	}
 	out, err := entry.handler(ctx, args)
 	if err != nil {
 		return Result{Handled: true}, err
