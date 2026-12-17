@@ -1,0 +1,484 @@
+// Package sandbox wraps child processes (shell commands and project post-edit
+// hooks) in OS-level filesystem and network confinement: Seatbelt on macOS and
+// Landlock (via a kode __sandbox intermediate helper) on Linux.
+package sandbox
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/procgroup"
+)
+
+// HelperSubcommand is the hidden internal CLI subcommand used on Linux to apply
+// irrevocable Landlock rules before exec'ing the target binary.
+const HelperSubcommand = "__sandbox"
+
+// Policy defines filesystem and network boundaries for a sandboxed child process.
+type Policy struct {
+	WorktreeRoot    string   `json:"worktree_root"`
+	ProjectTmpDir   string   `json:"project_tmp_dir"`
+	ExtraWritePaths []string `json:"extra_write_paths,omitempty"`
+	// GitWritePaths are git metadata directories outside the worktree that
+	// commits need (see config.WorkspacePaths.GitWritePaths). Only Seatbelt
+	// honors them, because its rule that keeps hooks, config and commondir
+	// read-only still applies inside them; Landlock cannot carve those out, so
+	// on Linux they stay read-only and commits fail, as in the main worktree.
+	GitWritePaths []string `json:"git_write_paths,omitempty"`
+	DenyReadPaths []string `json:"deny_read_paths,omitempty"`
+	// ReadOnlyPaths stay readable (never writable) even inside DenyReadPaths:
+	// kode's own logs in the project state dir, and Go's `go env -w` file.
+	ReadOnlyPaths []string `json:"read_only_paths,omitempty"`
+	AllowNetwork  bool     `json:"allow_network"`
+}
+
+// Status describes OS sandbox support on the current host.
+type Status struct {
+	Available bool
+	Backend   string
+	Detail    string
+	// Coverage states in one line what the backend really enforces on this
+	// host, gaps included, for /doctor. It may be set when Available is false
+	// to say what the kernel offers and why that is not enough.
+	Coverage string
+}
+
+// homeSecrets are credential stores, shell and REPL histories, and other
+// tools' state under the user's home that a sandboxed command never needs to
+// read. Paths that do not exist cost one inert rule. Each entry is matched as a
+// subpath, so a file name such as .netrc covers that file only.
+var homeSecrets = []string{
+	".kode", ".ssh", ".aws", ".gnupg", ".netrc", ".git-credentials",
+	".docker", ".kube", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc",
+	".gem/credentials", ".m2/settings.xml", ".cargo/credentials", ".cargo/credentials.toml",
+	".terraform.d", ".vault-token", ".pgpass", ".my.cnf", ".azure",
+	".config/gh", ".config/op", ".config/gcloud",
+	".codex", ".claude", ".gemini",
+	".zsh_history", ".bash_history", ".local/share/fish/fish_history", ".python_history",
+	".node_repl_history", ".psql_history", ".mysql_history", ".lesshst",
+	"Library/Application Support", "Library/Cookies", "Library/Keychains", "Library/Mail", "Library/Messages",
+}
+
+// homeReadOnly are paths inside homeSecrets that toolchains read: Go keeps
+// `go env -w` settings (GOPRIVATE, GOFLAGS, GOTOOLCHAIN) there.
+var homeReadOnly = []string{"Library/Application Support/go/env"}
+
+// DefaultPolicy constructs the baseline sandbox policy for ws: writes confined to
+// WorktreeRoot and ws.SandboxTmpDir, kode's logs (ws.TmpDir) read-only,
+// credential stores and histories under the home directory (homeSecrets)
+// unreadable and unwritable, and network disabled unless allowNetwork is true.
+func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
+	var deny []string
+	addUnique := func(p string) {
+		p = strings.TrimSpace(p)
+		if p != "" && !slices.Contains(deny, p) {
+			deny = append(deny, p)
+		}
+	}
+
+	addUnique(ws.HomeDir)
+	var readOnly []string
+	if strings.TrimSpace(ws.TmpDir) != "" {
+		readOnly = append(readOnly, ws.TmpDir)
+	}
+	if ws.UserHomeDir != "" {
+		for _, rel := range homeSecrets {
+			addUnique(filepath.Join(ws.UserHomeDir, filepath.FromSlash(rel)))
+		}
+		for _, rel := range homeReadOnly {
+			readOnly = append(readOnly, filepath.Join(ws.UserHomeDir, filepath.FromSlash(rel)))
+		}
+	}
+
+	return Policy{
+		WorktreeRoot:  ws.WorktreeRoot,
+		ProjectTmpDir: ws.SandboxTmpDir,
+		GitWritePaths: ws.GitWritePaths,
+		DenyReadPaths: deny,
+		ReadOnlyPaths: readOnly,
+		AllowNetwork:  allowNetwork,
+	}
+}
+
+// CanonicalPath resolves symlinks on p or on its deepest existing ancestor when
+// p (or trailing segments of p) has not been created on disk yet.
+func CanonicalPath(p string) (string, error) {
+	if strings.TrimSpace(p) == "" {
+		return "", errors.New("sandbox path is empty")
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("abs %s: %w", p, err)
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err == nil {
+		return resolved, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("eval symlinks %s: %w", abs, err)
+	}
+
+	var tail []string
+	cur := abs
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return filepath.Clean(abs), nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		resolvedParent, evalErr := filepath.EvalSymlinks(parent)
+		if evalErr == nil {
+			slices.Reverse(tail)
+			parts := append([]string{resolvedParent}, tail...)
+			return filepath.Join(parts...), nil
+		}
+		if !errors.Is(evalErr, fs.ErrNotExist) {
+			return "", fmt.Errorf("eval symlinks %s: %w", parent, evalErr)
+		}
+		cur = parent
+	}
+}
+
+// seatbeltBase is the fixed part of every profile. It denies by default and
+// then grants only what ordinary dev tools (sh/zsh, go, git, rg, coreutils)
+// were observed to need. Leaving an operation out is what blocks it: there is
+// no lsopen, appleevent-send or LaunchServices mach service, so `open x.app`,
+// osascript and launchctl cannot ask a system daemon to start code outside the
+// sandbox; setuid binaries cannot be exec'd; the pasteboard is unreachable.
+// Modelled on Chromium's and Codex's deny-default Seatbelt profiles.
+const seatbeltBase = `(version 1)
+(deny default)
+(allow process-exec process-fork)
+(allow signal (target same-sandbox))
+; deny-default does not cover process-info: without this pair a child could read
+; kode's own argv and environment (API keys) through kern.procargs2.
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+(allow sysctl-read
+  (sysctl-name-prefix "hw.")
+  (sysctl-name-prefix "machdep.cpu.")
+  (sysctl-name-prefix "sysctl.")
+  (sysctl-name "kern.argmax")
+  (sysctl-name "kern.boottime")
+  (sysctl-name "kern.hostname")
+  (sysctl-name "kern.maxfiles")
+  (sysctl-name "kern.maxfilesperproc")
+  (sysctl-name "kern.maxproc")
+  (sysctl-name "kern.ngroups")
+  (sysctl-name "kern.osproductversion")
+  (sysctl-name "kern.osrelease")
+  (sysctl-name "kern.ostype")
+  (sysctl-name "kern.osvariant_status")
+  (sysctl-name "kern.osversion")
+  (sysctl-name "kern.secure_kernel")
+  (sysctl-name "kern.usrstack64")
+  (sysctl-name "kern.version")
+  (sysctl-name "vm.loadavg"))
+; user/group lookups, logging, notify(3), and confstr(_CS_DARWIN_USER_TEMP_DIR)
+; which the /usr/bin/git xcrun shim needs.
+(allow mach-lookup
+  (global-name "com.apple.bsd.dirhelper")
+  (global-name "com.apple.logd")
+  (global-name "com.apple.system.logger")
+  (global-name "com.apple.system.notification_center")
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  (global-name "com.apple.system.opendirectoryd.membership"))
+(allow ipc-posix-sem)
+(allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
+(allow file-read*)
+(allow file-read* file-write-data file-ioctl
+  (literal "/dev/null")
+  (literal "/dev/zero")
+  (literal "/dev/tty")
+  (literal "/dev/dtracehelper")
+  (subpath "/dev/fd"))
+`
+
+// seatbeltGitMetadataDeny keeps the parts of any git directory that make git
+// run commands read-only, wherever they sit under a writable root: hooks,
+// config (core.fsmonitor, core.hooksPath, aliases), info, commondir (which
+// redirects to another config), the same files of submodules and linked
+// worktrees, and the .git entry itself (so it cannot be renamed away or planted
+// as a "gitdir:" file). A later unsandboxed git command, or a shell prompt that
+// runs git status, would otherwise execute code the sandboxed command chose.
+// Objects, refs, index and HEAD stay writable so git add/commit work.
+// ponytail: ".+" also matches modules/<name>/objects/info, so git gc inside a
+// submodule cannot update objects/info/packs; harmless, tighten if it bites.
+const seatbeltGitMetadataDeny = `(deny file-write* (regex #"/\.git(/((modules|worktrees)/.+/)?(hooks|info|config|config\.worktree|commondir)(/.*)?)?$"))
+`
+
+// seatbeltNetwork is appended only when the policy allows network. TLS
+// verification and DNS go through these daemons; the keychain
+// (com.apple.SecurityServer) is deliberately not reachable.
+const seatbeltNetwork = `(allow network*)
+(allow system-socket)
+(allow sysctl-read (sysctl-name-prefix "net.routetable."))
+(allow mach-lookup
+  (global-name "com.apple.SystemConfiguration.DNSConfiguration")
+  (global-name "com.apple.SystemConfiguration.configd")
+  (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.networkd")
+  (global-name "com.apple.trustd.agent"))
+`
+
+// BuildSeatbeltProfile renders a deny-by-default macOS Seatbelt SBPL profile
+// with canonical realpaths and escaped string literals. Rule order matters:
+// SBPL applies the last matching rule.
+func BuildSeatbeltProfile(policy Policy) (string, error) {
+	worktree, err := CanonicalPath(policy.WorktreeRoot)
+	if err != nil {
+		return "", fmt.Errorf("canonicalize worktree: %w", err)
+	}
+	extras, err := canonicalPaths(slices.Concat(policy.ExtraWritePaths, policy.GitWritePaths))
+	if err != nil {
+		return "", err
+	}
+	writable := append([]string{worktree}, extras...)
+	canonDenies, err := canonicalPaths(policy.DenyReadPaths)
+	if err != nil {
+		return "", err
+	}
+	readOnly, err := canonicalPaths(policy.ReadOnlyPaths)
+	if err != nil {
+		return "", err
+	}
+	var canonTmp string
+	if strings.TrimSpace(policy.ProjectTmpDir) != "" {
+		if canonTmp, err = CanonicalPath(policy.ProjectTmpDir); err != nil {
+			return "", err
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString(seatbeltBase)
+	if err := writeSBPLRule(&b, "allow file-write*", "subpath", writable); err != nil {
+		return "", err
+	}
+	b.WriteString(seatbeltGitMetadataDeny)
+	if err := writeSBPLRule(&b, "deny file-read* file-write*", "subpath", canonDenies); err != nil {
+		return "", err
+	}
+
+	// Some granted paths sit inside a denied directory: the project tmp dir and
+	// kode's logs under ~/.kode, and a task sub-agent's worktree under
+	// ~/.kode/projects/<repo-id>/worktrees. Grant those back, plus stat (not
+	// listing or reading) of their ancestors inside the denied directory.
+	var reWritable []string
+	for _, w := range writable {
+		if underAny(w, canonDenies) {
+			reWritable = append(reWritable, w)
+		}
+	}
+	var ancestors []string
+	for _, p := range slices.Concat(reWritable, readOnly, []string{canonTmp}) {
+		if p == "" {
+			continue
+		}
+		for _, a := range collectDeniedAncestors(p, canonDenies) {
+			if !slices.Contains(ancestors, a) {
+				ancestors = append(ancestors, a)
+			}
+		}
+	}
+	if err := writeSBPLRule(&b, "allow file-read-metadata", "literal", ancestors); err != nil {
+		return "", err
+	}
+	if err := writeSBPLRule(&b, "allow file-read*", "subpath", readOnly); err != nil {
+		return "", err
+	}
+	if len(reWritable) > 0 {
+		if err := writeSBPLRule(&b, "allow file-read* file-write*", "subpath", reWritable); err != nil {
+			return "", err
+		}
+		b.WriteString(seatbeltGitMetadataDeny)
+		var nested []string
+		for _, d := range canonDenies {
+			for _, w := range reWritable {
+				if d != w && underAny(d, []string{w}) {
+					nested = append(nested, d)
+				}
+			}
+		}
+		if err := writeSBPLRule(&b, "deny file-read* file-write*", "subpath", nested); err != nil {
+			return "", err
+		}
+	}
+	if canonTmp != "" {
+		if err := writeSBPLRule(&b, "allow file-read* file-write*", "subpath", []string{canonTmp}); err != nil {
+			return "", err
+		}
+	}
+
+	if policy.AllowNetwork {
+		b.WriteString(seatbeltNetwork)
+	}
+	return b.String(), nil
+}
+
+func canonicalPaths(paths []string) ([]string, error) {
+	var out []string
+	for _, p := range paths {
+		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		cp, err := CanonicalPath(p)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, cp) {
+			out = append(out, cp)
+		}
+	}
+	return out, nil
+}
+
+// underAny reports whether p is one of roots or below one of them.
+func underAny(p string, roots []string) bool {
+	for _, r := range roots {
+		if p == r || strings.HasPrefix(p, r+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// writeSBPLRule appends "(<action> (<filter> "p1") (<filter> "p2") ...)" and
+// writes nothing when paths is empty.
+func writeSBPLRule(b *strings.Builder, action, filter string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	b.WriteString("(" + action)
+	for _, p := range paths {
+		esc, err := escapeSBPLString(p)
+		if err != nil {
+			return err
+		}
+		b.WriteString(" (" + filter + " \"" + esc + "\")")
+	}
+	b.WriteString(")\n")
+	return nil
+}
+
+// seatbeltReaper runs the command inside the sandbox and, once it exits or
+// kode cancels it, sends SIGKILL to every process in the same sandbox
+// instance. The profile only lets a process signal its own sandbox instance,
+// so kill(-1) reaches exactly what this command started, including processes
+// that left the process group with setsid or daemon(3) and were reparented to
+// launchd, and never kode, the user's other programs, or a concurrent command
+// (each sandbox-exec is a separate instance). macOS follows POSIX and includes
+// the sender in kill(-1), so the reaper dies too: it first writes the
+// command's exit status to fd 3 (procgroup.Spec.StatusFD), which the command
+// itself does not inherit. The command runs as a background job so a TERM
+// from kode runs the trap at once instead of after the command exits; like
+// every background job of a non-interactive shell, it starts with SIGINT and
+// SIGQUIT ignored.
+const seatbeltReaper = `trap 'kill -9 -1 2>/dev/null; exit 143' HUP INT TERM
+"$@" 3>&- &
+wait $!
+echo $? >&3
+kill -9 -1`
+
+// WrapForSeatbelt rewrites spec to run under sandboxExecPath with a compiled SBPL
+// profile, behind seatbeltReaper, and sets TMPDIR to policy.ProjectTmpDir when
+// configured.
+func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy) (procgroup.Spec, error) {
+	profile, err := BuildSeatbeltProfile(policy)
+	if err != nil {
+		return procgroup.Spec{}, err
+	}
+	env, err := withSandboxTmpDir(spec.Env, policy.ProjectTmpDir)
+	if err != nil {
+		return procgroup.Spec{}, err
+	}
+
+	args := make([]string, 0, 7+len(spec.Args))
+	args = append(args, "-p", profile, "--", "/bin/sh", "-c", seatbeltReaper, "kode-sandbox", spec.Path)
+	args = append(args, spec.Args...)
+
+	return procgroup.Spec{
+		Path:     sandboxExecPath,
+		Args:     args,
+		Dir:      spec.Dir,
+		Env:      env,
+		StatusFD: true,
+	}, nil
+}
+
+func withSandboxTmpDir(env []string, projectTmpDir string) ([]string, error) {
+	if strings.TrimSpace(projectTmpDir) == "" {
+		return slices.Clone(env), nil
+	}
+	canonTmp, err := CanonicalPath(projectTmpDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(canonTmp, 0o700); err != nil {
+		return nil, fmt.Errorf("prepare sandbox tmp dir: %w", err)
+	}
+
+	out := make([]string, 0, len(env)+3)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "TMPDIR=") || strings.HasPrefix(kv, "TMPPREFIX=") || strings.HasPrefix(kv, "GOCACHE=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	// zsh ignores TMPDIR for here-documents and writes them under TMPPREFIX
+	// (default /tmp/zsh), which the sandbox does not allow.
+	// The user's shared Go build cache stays read-only: sandboxed code writing
+	// to it could poison builds the user later runs outside kode. Each project
+	// gets its own cache instead, so builds stay incremental; without one Go
+	// silently disables caching and recompiles everything on every run.
+	out = append(out,
+		"TMPDIR="+canonTmp,
+		"TMPPREFIX="+filepath.Join(canonTmp, "zsh"),
+		"GOCACHE="+filepath.Join(canonTmp, "go-build"),
+	)
+	return out, nil
+}
+
+func collectDeniedAncestors(target string, deniedRoots []string) []string {
+	var out []string
+	cur := filepath.Dir(target)
+	for cur != "/" && cur != "." {
+		underDenied := false
+		for _, root := range deniedRoots {
+			if cur == root || strings.HasPrefix(cur, root+string(filepath.Separator)) {
+				underDenied = true
+				break
+			}
+		}
+		if underDenied && !slices.Contains(out, cur) {
+			out = append(out, cur)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	slices.Reverse(out)
+	return out
+}
+
+func escapeSBPLString(s string) (string, error) {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("sandbox path contains control character U+%04X", r)
+		}
+		if r == '\\' || r == '"' {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String(), nil
+}

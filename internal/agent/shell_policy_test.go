@@ -1,0 +1,878 @@
+package agent_test
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/config"
+)
+
+// fixture is a worktree with a git directory, a symlink to it, a symlink to
+// kode's home, and a directory named "-" that points outside the worktree.
+type fixture struct {
+	auth     *agent.Authorizer
+	worktree string
+	kodeHome string
+	permFile string
+}
+
+func newFixture(t testing.TB, permCfg config.PermissionsConfig, sandboxAvailable bool) fixture {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	worktree := filepath.Join(base, "repo")
+	kodeHome := filepath.Join(base, ".kode")
+	outside := filepath.Join(base, "outside", "deep")
+	gitDir := filepath.Join(worktree, ".git")
+	for _, dir := range []string{worktree, kodeHome, outside, filepath.Join(gitDir, "hooks"), filepath.Join(worktree, "linkdir-target")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	for name, content := range map[string]string{"README.md": "hello\n", "a.txt": "a\n"} {
+		if err := os.WriteFile(filepath.Join(worktree, name), []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	for link, target := range map[string]string{
+		"g": gitDir,
+		"k": kodeHome,
+		"-": outside,
+		"o": filepath.Join(base, "outside"),
+	} {
+		if err := os.Symlink(target, filepath.Join(worktree, link)); err != nil {
+			t.Fatalf("symlink %s: %v", link, err)
+		}
+	}
+	permFile := filepath.Join(kodeHome, "projects", "-repo", "permissions.yaml")
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config:              permCfg,
+		WorktreeRoot:        worktree,
+		HomeKodeDir:         kodeHome,
+		PermissionsFilePath: permFile,
+		SandboxAvailable:    sandboxAvailable,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthorizer: %v", err)
+	}
+	return fixture{auth: auth, worktree: worktree, kodeHome: kodeHome, permFile: permFile}
+}
+
+type shellCase struct {
+	cmd  string
+	want agent.Decision
+	// noPersist requires an Ask decision to hide [p].
+	noPersist bool
+}
+
+func (f fixture) expand(cmd string) string {
+	return strings.NewReplacer("{wt}", f.worktree, "{kh}", f.kodeHome).Replace(cmd)
+}
+
+func runShellCases(t *testing.T, f fixture, cases []shellCase) {
+	t.Helper()
+	for _, tc := range cases {
+		cmd := f.expand(tc.cmd)
+		t.Run(cmd, func(t *testing.T) {
+			plan := f.auth.EvaluateShell(cmd)
+			if plan.Decision != tc.want {
+				t.Fatalf("Decision = %v, want %v (reason=%q)", plan.Decision, tc.want, plan.Reason)
+			}
+			if tc.noPersist && plan.CanPersistPrefix {
+				t.Errorf("[p] offered with prefixes %v, want hidden", plan.PersistPrefixes)
+			}
+			if plan.Decision != agent.DecisionAllow && plan.DirectArgv != nil {
+				t.Errorf("DirectArgv = %v for non-Allow decision", plan.DirectArgv)
+			}
+		})
+	}
+}
+
+func allow(cmds ...string) []shellCase {
+	out := make([]shellCase, 0, len(cmds))
+	for _, c := range cmds {
+		out = append(out, shellCase{cmd: c, want: agent.DecisionAllow})
+	}
+	return out
+}
+
+func ask(cmds ...string) []shellCase {
+	out := make([]shellCase, 0, len(cmds))
+	for _, c := range cmds {
+		out = append(out, shellCase{cmd: c, want: agent.DecisionAsk})
+	}
+	return out
+}
+
+func askNoPersist(cmds ...string) []shellCase {
+	out := make([]shellCase, 0, len(cmds))
+	for _, c := range cmds {
+		out = append(out, shellCase{cmd: c, want: agent.DecisionAsk, noPersist: true})
+	}
+	return out
+}
+
+func deny(cmds ...string) []shellCase {
+	out := make([]shellCase, 0, len(cmds))
+	for _, c := range cmds {
+		out = append(out, shellCase{cmd: c, want: agent.DecisionDeny})
+	}
+	return out
+}
+
+func TestShellReadOnlyBuiltinsInDefaultMode(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "default"}, true)
+
+	t.Run("safe read-only commands stay auto-approved", func(t *testing.T) {
+		runShellCases(t, f, allow(
+			"git status",
+			"git status -sb",
+			"git diff",
+			"git diff --stat HEAD",
+			"git diff --cached -- README.md",
+			"git diff --text",
+			"git log --oneline",
+			"git log -5 --stat",
+			"git log -n 3 --format=%h",
+			"git show HEAD",
+			"git --no-pager log --oneline",
+			"ls -la",
+			"ls",
+			"cat README.md",
+			"cat -n README.md",
+			"cat -- README.md",
+			"head -n 5 README.md",
+			"head -20 README.md",
+			"tail -n 2 README.md",
+			"wc -l README.md",
+			"pwd",
+			"cat README.md a.txt",
+		))
+	})
+
+	t.Run("git commands that read outside the repo or run programs ask", func(t *testing.T) {
+		runShellCases(t, f, ask(
+			"git diff --no-index /dev/null /etc/passwd",
+			"git diff --no-index README.md a.txt",
+			"git diff --no-ind README.md a.txt",
+			"git diff /dev/null /etc/passwd",
+			"git diff --ext-diff",
+			"git diff --ext",
+			"git diff --textconv",
+			"git log -p --ext-diff",
+			"git show --textconv HEAD",
+			"git log -Oorder.txt",
+			"git log -O order.txt",
+			"git diff -O order.txt",
+			"git diff --output=out.patch",
+			"git log --output=out.patch",
+			"git diff --out=out.patch",
+			"git -c core.pager=id log",
+			"git --no-pager -c diff.external=id diff",
+			"git -C /tmp status",
+			"git commit -m wip",
+			"git checkout README.md",
+			"git config core.pager",
+			"git stash",
+			"git log --show-signature",
+		))
+	})
+
+	t.Run("every operand is checked as a path", func(t *testing.T) {
+		runShellCases(t, f, ask(
+			"cat /etc/passwd",
+			"cat ../outside",
+			"cat -- -/../../etc/passwd",
+			"cat README.md -/../x",
+			"cat README.md -/x",
+			"cat README.md /etc/passwd",
+			"ls README.md -la /etc",
+			"head -n 1 o/deep",
+			"cat k/permissions.yaml",
+			"cat {kh}/config.yaml",
+			"ls {kh}",
+		))
+	})
+
+	t.Run("words that zsh expands are not safe literals", func(t *testing.T) {
+		runShellCases(t, f, askNoPersist(
+			"''=zsh",
+			"\"\"=ls",
+			"cat ''=zsh",
+			"cat \"\"=ls",
+			"cat =ls",
+			"ls ~",
+			"ls ~root",
+			"cat 'a$(id)'",
+			"cat 'a${HOME}'",
+			"cat 'a`id`'",
+		))
+	})
+
+	t.Run("unknown flags on read-only commands ask", func(t *testing.T) {
+		runShellCases(t, f, ask(
+			"cat --weird README.md",
+			"wc --files0-from=list",
+			"date -s 12:00",
+			"pwd extra",
+		))
+	})
+}
+
+func TestShellReadOnlyDirectArgv(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "default"}, true)
+
+	plan := f.auth.EvaluateShell("git status")
+	if plan.Decision != agent.DecisionAllow || !slices.Equal(plan.DirectArgv, []string{"git", "status"}) {
+		t.Fatalf("git status: got %+v, want Allow with DirectArgv [git status]", plan)
+	}
+	wrapped := f.auth.EvaluateShell("timeout 5 git status")
+	if wrapped.Decision != agent.DecisionAllow || wrapped.DirectArgv != nil {
+		t.Fatalf("timeout 5 git status: got %+v, want Allow run through the shell", wrapped)
+	}
+}
+
+func TestShellGitAllowRuleStillGuardsProgramExecution(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{
+		DefaultMode:   "default",
+		AllowCommands: []string{"git", "go test", "find"},
+	}, true)
+
+	t.Run("ordinary git use stays allowed", func(t *testing.T) {
+		runShellCases(t, f, allow(
+			"git status",
+			"git commit -m wip",
+			"git add README.md",
+			"git switch -c feature",
+			"git log -c",
+			"git config --get user.name",
+			"git config get user.name",
+			"git config --list",
+			"git diff --no-ext-diff",
+			"git rebase main",
+			"go test ./...",
+			"git status && go test ./...",
+		))
+	})
+
+	t.Run("git options that run programs or rewrite config ask without [p]", func(t *testing.T) {
+		runShellCases(t, f, askNoPersist(
+			"git difftool -x id",
+			"git difftool --extcmd=id",
+			"git difftool --extc=id",
+			"git mergetool",
+			"git rebase --exec id main",
+			"git rebase -x id main",
+			"git rebase -ix id main",
+			"git grep -O x",
+			"git grep -Ovim x",
+			"git grep --open-files-in-pager x",
+			"git grep --open x",
+			"git submodule foreach id",
+			"git submodule --quiet foreach id",
+			"git bisect run id",
+			"git filter-branch --tree-filter id",
+			"git config alias.x id",
+			"git config core.pager id",
+			"git config --global core.fsmonitor id",
+			"git config set core.hooksPath x",
+			"git config --unset core.pager",
+			"git config --file=other --get x",
+			"git archive --exec=id HEAD",
+			"git archive --remote=origin HEAD",
+			"git ls-remote --upload-pack=id origin",
+			"git ls-remote --upload-pac=id origin",
+			"git fetch --upload-pac=id",
+			"git clone --upload-pack=id src dst",
+			"git clone -u id src dst",
+			"git clone -c core.fsmonitor=id src dst",
+			"git clone --config core.fsmonitor=id src dst",
+			"git clone --template=tpl src dst",
+			"git log -c core.pager=id",
+			"git -c core.pager=id log",
+			"git -ccore.pager=id log",
+			"git --config-env=core.pager=X log",
+			"git --exec-path=/tmp status",
+			"git --git-dir=other status",
+			"git diff --no-index README.md a.txt",
+			"git diff --ext-diff",
+			"git log --textconv",
+			"git log --output=x",
+			"git push --receive-pack=id origin",
+		))
+	})
+
+	t.Run("go test exec flags ask without [p]", func(t *testing.T) {
+		runShellCases(t, f, askNoPersist(
+			"go test -exec /bin/sh ./...",
+			"go test -exec=/bin/sh ./...",
+			"go test --exec=x ./...",
+			"go test -toolexec=/bin/sh ./...",
+			"go test -vettool=x ./...",
+		))
+	})
+
+	t.Run("find with exec or write actions asks without [p]", func(t *testing.T) {
+		runShellCases(t, f, allow("find . -name README.md", "find . -type f"))
+		runShellCases(t, f, askNoPersist(
+			"find . -exec rm x ;",
+			"find . -execdir rm x +",
+			"find . -ok rm x",
+			"find . -okdir rm x",
+			"find . -delete",
+			"find . -fprint out",
+			"find . -fprint0 out",
+			"find . -fprintf out %p",
+			"find . -fls out",
+		))
+	})
+}
+
+func TestShellAcceptEditsFilesystemCommands(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
+
+	t.Run("edits inside the worktree stay allowed", func(t *testing.T) {
+		runShellCases(t, f, allow(
+			"mkdir build",
+			"mkdir -p a/b",
+			"touch new.txt",
+			"rm README.md",
+			"rm -rf build",
+			"rm -rf linkdir-target",
+			"rmdir linkdir-target",
+			"mv a.txt b.txt",
+			"cp README.md copy.md",
+			"cp -p README.md copy.md",
+			"cat README.md && mkdir build",
+		))
+	})
+
+	t.Run("git metadata, kode home and the worktree root ask", func(t *testing.T) {
+		runShellCases(t, f, ask(
+			"cp README.md .git/hooks/pre-commit",
+			"cp README.md ./.git/hooks/pre-commit",
+			"cp README.md g/hooks/pre-commit",
+			"cp README.md .GIT/hooks/pre-commit",
+			"cp README.md sub/../.git/config",
+			"mv a.txt .git/config",
+			"mv .git/config a.txt",
+			"rm -rf .git",
+			"rm -rf g/hooks",
+			"touch .git/hooks/post-checkout",
+			"mkdir .git/hooks/x",
+			"sed -i '' 's/a/b/' .git/config",
+			"cp README.md k/x",
+			"touch {kh}/x",
+			"rm -rf .",
+			"rm -rf ./",
+			"rm -rf sub/..",
+			"rm -rf {wt}",
+			"rm -rf {wt}/",
+			"rmdir .",
+			"rm -rf /",
+			"rm -rf ../outside",
+			"mkdir ../outside",
+			"touch o/x",
+		))
+	})
+
+	t.Run("cp and mv flags that follow links or change the target ask", func(t *testing.T) {
+		runShellCases(t, f, ask(
+			"cp -R a b",
+			"cp -r a b",
+			"cp -RL a b",
+			"cp -L a b",
+			"cp -H a b",
+			"cp -a a b",
+			"cp -t dir a",
+			"mv -t dir a",
+			"rm --no-preserve-root -rf x",
+		))
+	})
+
+	t.Run("an earlier command that can create or move paths makes later path checks ask", func(t *testing.T) {
+		runShellCases(t, f, ask(
+			"mv linkdir-target newdir && cat newdir/link",
+			"mkdir d && ls d",
+			"touch a && cat a",
+			"cp README.md x && cat x",
+		))
+	})
+}
+
+func TestShellAcceptEditsSedScripts(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
+
+	runShellCases(t, f, allow(
+		"sed -i '' 's/a/b/g' README.md",
+		"sed -i.bak 's/a/b/' README.md",
+		"sed -i '' -e 's/a/b/' -e 's/c/d/gI' README.md",
+		"sed -n 's/a/b/p' README.md",
+		"sed -i '' 's|a|b|2' README.md",
+		"sed -E -i '' 's/(a)/\\1/g' README.md",
+		"sed -i '' 's/a/b/; s/c/d/' README.md",
+	))
+	runShellCases(t, f, ask(
+		"sed -i.bak '1r /etc/passwd' README.md",
+		"sed -i.bak 'r /etc/passwd' README.md",
+		"sed -i.bak 'R /etc/passwd' README.md",
+		"sed -i.bak 'w out' README.md",
+		"sed -i.bak 'W out' README.md",
+		"sed -i.bak 's/a/b/w out' README.md",
+		"sed -i.bak 's/a/b/e' README.md",
+		"sed -i.bak 's/a/b/ge' README.md",
+		"sed -i.bak 'e id' README.md",
+		"sed -i.bak 's/a/b/;e id' README.md",
+		"sed -i.bak -e 's/a/b/' -e 'w x' README.md",
+		"sed -i.bak -e '1r /etc/passwd' README.md",
+		"sed -i.bak 1d README.md",
+		"sed -i.bak 's/a/b' README.md",
+		"sed -f script.sed README.md",
+		"sed --file=script.sed README.md",
+		"sed -i '' 's/a/b/' /etc/hosts",
+		"sed -i'/../../x' 's/a/b/' README.md",
+		"sed -i '' 's/a/b/' README.md -e 'w x'",
+	))
+
+	// BSD sed reads the word after a bare -i as the backup suffix, so the
+	// script becomes the file name and "README.md" becomes the script.
+	want := agent.DecisionAsk
+	if runtime.GOOS == "linux" {
+		want = agent.DecisionAllow
+	}
+	runShellCases(t, f, []shellCase{{cmd: "sed -i 's/a/b/g' README.md", want: want}})
+}
+
+func TestShellWrappersAreJudgedByInnerCommand(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "default"}, true)
+
+	runShellCases(t, f, allow(
+		"timeout 5 git status",
+		"timeout -s KILL 5 git status",
+		"nice -n 5 ls",
+		"command ls",
+		"noglob ls",
+		"time ls",
+		"git status && timeout 5 ls",
+	))
+	runShellCases(t, f, askNoPersist(
+		"timeout 1 sh -c id",
+		"nice sh -c id",
+		"command sh -c id",
+		"exec sh -c id",
+		"env sh -c id",
+		"env FOO=1 ls",
+		"env -i ls",
+		"nohup sh -c id",
+		"stdbuf -o0 sh -c id",
+		"caffeinate sh -c id",
+		"builtin eval id",
+		"noglob sh -c id",
+		"- sh -c id",
+		"time sh -c id",
+		"sudo ls",
+		"doas ls",
+		"xargs ls",
+		"git status && timeout 1 bash -c id",
+		"timeout",
+		"env",
+		"timeout --weird 5 ls",
+	))
+	if runtime.GOOS == "darwin" {
+		runShellCases(t, f, askNoPersist("BASH -c id", "SUDO ls"))
+	}
+
+	t.Run("[p] persists the inner command, never the wrapper", func(t *testing.T) {
+		plan := f.auth.EvaluateShell("timeout 5 cargo test")
+		if plan.Decision != agent.DecisionAsk || !plan.CanPersistPrefix {
+			t.Fatalf("got %+v, want Ask with [p]", plan)
+		}
+		if !slices.Equal(plan.PersistPrefixes, []string{"cargo test"}) {
+			t.Errorf("PersistPrefixes = %v, want [cargo test]", plan.PersistPrefixes)
+		}
+	})
+}
+
+func TestShellDenyRulesNormalizeCommandShape(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{
+		DefaultMode:   "acceptEdits",
+		AllowCommands: []string{"rm", "git", "echo"},
+		DenyCommands:  []string{"rm -rf /", "mkfs", "git push"},
+	}, true)
+
+	runShellCases(t, f, deny(
+		"rm -rf /",
+		"rm -fr /",
+		"rm -r -f /",
+		"rm -f -r /",
+		"rm -rfv /",
+		"rm -rf -- /",
+		"\\rm -rf /",
+		"r''m -rf /",
+		"/bin/rm -rf /",
+		"command rm -rf /",
+		"timeout 5 rm -rf /",
+		"nice -n 5 rm -rf /",
+		"sudo rm -rf /",
+		"sudo -u root rm -rf /",
+		"env rm -rf /",
+		"xargs rm -rf /",
+		"echo $(rm -fr /)",
+		"git push",
+		"git push origin main",
+		"mkfs /dev/disk9",
+		"ls && mkfs",
+		"timeout --weird 5 rm -rf /",
+	))
+	runShellCases(t, f, askNoPersist(
+		"rm -rf /tmp /",
+		"git -C . push",
+		"foo rm -rf /",
+	))
+
+	folded := agent.DecisionDeny
+	if runtime.GOOS != "darwin" {
+		folded = agent.DecisionAsk
+	}
+	runShellCases(t, f, []shellCase{
+		{cmd: "RM -rf /", want: folded},
+		{cmd: "MKFS /dev/disk9", want: folded},
+	})
+}
+
+func TestShellWithoutSandboxNeverAutoApproves(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{
+		DefaultMode:   "acceptEdits",
+		AllowCommands: []string{"go test"},
+		DenyCommands:  []string{"mkfs"},
+	}, false)
+
+	for _, cmd := range []string{"git status", "ls", "cat README.md", "go test ./...", "mkdir build", "git status && ls"} {
+		plan := f.auth.EvaluateShell(cmd)
+		if plan.Decision != agent.DecisionAsk {
+			t.Errorf("%q: Decision = %v, want Ask", cmd, plan.Decision)
+		}
+		if !strings.Contains(plan.Reason, "sandbox") {
+			t.Errorf("%q: Reason = %q, want it to mention the missing sandbox", cmd, plan.Reason)
+		}
+		if plan.DirectArgv != nil {
+			t.Errorf("%q: DirectArgv = %v, want nil", cmd, plan.DirectArgv)
+		}
+	}
+	if plan := f.auth.EvaluateShell("mkfs /dev/disk9"); plan.Decision != agent.DecisionDeny {
+		t.Errorf("deny rule without sandbox: got %v, want Deny", plan.Decision)
+	}
+}
+
+func TestShellAutoModeLetsTheSandboxRunWhatTheAllowlistsCannotProve(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", AskCommands: []string{"make deploy"}}, true)
+
+	t.Run("sandboxed commands run without asking", func(t *testing.T) {
+		noRules := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+		runShellCases(t, noRules, allow(
+			"go test ./...",
+			"make",
+			"python3 script.py",
+			"./run.sh",
+			"go build ./... 2>&1 | tail -5",
+			"npm test > out.txt",
+			"mkdir build && go test ./...",
+		))
+	})
+	t.Run("network, ask rules, risky options and wrappers still ask", func(t *testing.T) {
+		for _, cmd := range []string{
+			"curl https://example.com",
+			"git push origin main",
+			"make deploy",
+			"find . -delete",
+			"sudo make",
+			"go build -toolexec=./x ./...",
+		} {
+			if got := f.auth.EvaluateShell(cmd); got.Decision != agent.DecisionAsk {
+				t.Errorf("%q in auto mode = %v, want ask", cmd, got.Decision)
+			}
+		}
+	})
+	t.Run("deny rules still deny", func(t *testing.T) {
+		g := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf /"}}, true)
+		if got := g.auth.EvaluateShell("rm -rf /"); got.Decision != agent.DecisionDeny {
+			t.Errorf("deny rule in auto mode = %v, want deny", got.Decision)
+		}
+	})
+	t.Run("edits are approved", func(t *testing.T) {
+		if got := f.auth.CheckEdit("a.txt"); got != agent.DecisionAllow {
+			t.Errorf("CheckEdit in auto mode = %v, want allow", got)
+		}
+	})
+	t.Run("without a sandbox auto asks like acceptEdits", func(t *testing.T) {
+		g := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, false)
+		if got := g.auth.EvaluateShell("go test ./..."); got.Decision != agent.DecisionAsk {
+			t.Errorf("auto mode without a sandbox = %v, want ask", got.Decision)
+		}
+	})
+}
+
+func TestCycleModeVisitsAutoBetweenAcceptEditsAndPlan(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{}, true)
+	var got []agent.Mode
+	for range 4 {
+		got = append(got, f.auth.CycleMode())
+	}
+	want := []agent.Mode{agent.ModeAcceptEdits, agent.ModeAuto, agent.ModePlan, agent.ModeDefault}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CycleMode sequence = %v, want %v", got, want)
+	}
+}
+
+type reasonCase struct {
+	cmd    string
+	reason string // substring of the Ask reason
+}
+
+// runAutoReviewCases checks that each command asks in f's mode, gives a reason
+// containing the wanted text, and does not offer [p].
+func runAutoReviewCases(t *testing.T, f fixture, cases []reasonCase) {
+	t.Helper()
+	for _, tc := range cases {
+		cmd := f.expand(tc.cmd)
+		t.Run(cmd, func(t *testing.T) {
+			plan := f.auth.EvaluateShell(cmd)
+			if plan.Decision != agent.DecisionAsk {
+				t.Fatalf("Decision = %v, want Ask (reason=%q)", plan.Decision, plan.Reason)
+			}
+			if !strings.Contains(plan.Reason, tc.reason) {
+				t.Errorf("Reason = %q, want it to contain %q", plan.Reason, tc.reason)
+			}
+			if plan.CanPersistPrefix {
+				t.Errorf("[p] offered with prefixes %v, want hidden", plan.PersistPrefixes)
+			}
+		})
+	}
+}
+
+// outsideCommands touch a path outside the worktree and the project tmp dir.
+var outsideCommands = []reasonCase{
+	{"cat ~/.zsh_history", "reads outside the workspace: ~/.zsh_history"},
+	{"head /Users/x/.codex/auth.json", "reads outside the workspace: /Users/x/.codex/auth.json"},
+	{"cat $HOME/.cargo/credentials.toml", "reads outside the workspace: ~/.cargo/credentials.toml"},
+	{"cat \"${HOME}/.npmrc\"", "reads outside the workspace: ~/.npmrc"},
+	{"cd .. && cat x", "reads outside the workspace: .."},
+	{"cat ../other-repo/.env", "reads outside the workspace: ../other-repo/.env"},
+	{"grep -r token ~", "reads outside the workspace: ~"},
+	{"ls ~/.*", "reads outside the workspace: ~/.*"},
+	{"cat < ~/.ssh/id_ed25519", "reads outside the workspace: ~/.ssh/id_ed25519"},
+	{"wc -l <<< \"$(cat ~/.ssh/id_ed25519)\"", "reads outside the workspace: ~/.ssh/id_ed25519"},
+	{"grep --file=/abs/path x", "reads outside the workspace: /abs/path"},
+	{"cc -I/usr/include x.c", "reads outside the workspace: /usr/include"},
+	{"dd if=/etc/passwd of=out", "reads outside the workspace: /etc/passwd"},
+	{"cat o/deep/secret", "reads outside the workspace: o/deep/secret"},
+	{"cat {~/.zsh_history,README.md}", "reads outside the workspace: ~/.zsh_history"},
+	{"cat ~/.ssh/$KEY", "reads outside the workspace: ~/.ssh"},
+	{"cat \"$PWD/../x\"", "reads outside the workspace: ~+/../x"},
+	{"K=~/.aws/credentials; cat $K", "reads outside the workspace: ~/.aws/credentials"},
+	{"for f in ~/.ssh/*; do cat $f; done", "reads outside the workspace: ~/.ssh/*"},
+	{"cat $(ls ~/.config)", "reads outside the workspace: ~/.config"},
+	{"sh -c 'cat ~/.zsh_history'", "reads outside the workspace: ~/.zsh_history"},
+	{"cd && cat .zsh_history", "changes to a directory outside the workspace"},
+	{"cd - && cat x", "changes to a directory outside the workspace"},
+	{"printenv", "dumps the environment"},
+	{"printenv OPENAI_API_KEY", "dumps the environment"},
+	{"env", `"env"`},
+	{"env -0", `"env"`},
+	{"export -p | grep KEY", "dumps the environment"},
+}
+
+func TestShellAutoModeAsksForPathsOutsideTheWorkspace(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	logs := filepath.Join(f.kodeHome, "projects", "-repo", "tmp", "logs")
+	if err := os.MkdirAll(logs, 0o755); err != nil {
+		t.Fatalf("mkdir project tmp: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(logs, "out.log"), []byte("x\n"), 0o600); err != nil {
+		t.Fatalf("write log: %v", err)
+	}
+
+	t.Run("outside paths ask", func(t *testing.T) {
+		runAutoReviewCases(t, f, outsideCommands)
+	})
+	t.Run("worktree, project tmp and device paths run", func(t *testing.T) {
+		runShellCases(t, f, allow(
+			"cat {kh}/projects/-repo/tmp/logs/out.log | tail -1",
+			"go test ./... > /dev/null 2>&1",
+			"grep -rn 'a/b' . | head",
+			"cat > notes.go <<'EOF'\n// Package notes is a comment, not a path.\nEOF",
+			"sh -c 'go vet ./... && cat README.md | wc -l'",
+			"cat {wt}/README.md | wc -l",
+			"case $x in /*) echo abs;; esac",
+			"git log --format=%H/%s | head -1",
+		))
+	})
+	t.Run("default mode is unchanged", func(t *testing.T) {
+		d := newFixture(t, config.PermissionsConfig{}, true)
+		for _, tc := range outsideCommands {
+			plan := d.auth.EvaluateShell(tc.cmd)
+			if plan.Decision != agent.DecisionAsk {
+				t.Errorf("%q in default mode = %v, want Ask", tc.cmd, plan.Decision)
+			}
+			if strings.Contains(plan.Reason, "outside the workspace") || strings.Contains(plan.Reason, "dumps") {
+				t.Errorf("%q in default mode gives the auto-mode reason %q", tc.cmd, plan.Reason)
+			}
+		}
+		runShellCases(t, d, allow("cat README.md", "ls -la", "git status"))
+	})
+}
+
+func TestShellAutoModeAsksBeforeCodeTheRulesCannotSee(t *testing.T) {
+	t.Parallel()
+	rules := config.PermissionsConfig{DefaultMode: "auto", AskCommands: []string{"make deploy"}, DenyCommands: []string{"rm -rf /"}}
+	f := newFixture(t, rules, true)
+
+	t.Run("ask rules hold inside shell strings and compound commands", func(t *testing.T) {
+		runAutoReviewCases(t, f, []reasonCase{
+			{"sh -c 'make deploy'", "ask rule"},
+			{"bash -c 'go test ./... && make deploy'", "ask rule"},
+			{"zsh -c 'make deploy'", "ask rule"},
+			{"dash -c 'make deploy'", "ask rule"},
+			{"timeout 60 bash -c 'make deploy'", "ask rule"},
+			{"bash -c \"sh -c 'make deploy'\"", "ask rule"},
+			{"eval 'make deploy'", "ask rule"},
+			{"bash <<'EOF'\nmake deploy\nEOF", "ask rule"},
+			{"( make deploy )", "ask rule"},
+			{"echo $(make deploy)", "ask rule"},
+		})
+	})
+	t.Run("interpreters, scripts and recipe runners ask", func(t *testing.T) {
+		runAutoReviewCases(t, f, []reasonCase{
+			{"python3 -c 'import os'", "runs code"},
+			{"python3 script.py", "runs code"},
+			{"python3.12 script.py", "runs code"},
+			{"node -e 1", "runs code"},
+			{"perl -e 1", "runs code"},
+			{"ruby x.rb", "runs code"},
+			{"./run.sh", "runs code"},
+			{"bash script.sh", "runs code"},
+			{"source env.sh", "runs code"},
+			{"make", "runs code"},
+			{"gmake build", "runs code"},
+			{"$TOOL build", "cannot read"},
+		})
+	})
+	t.Run("shell strings kode cannot read ask", func(t *testing.T) {
+		runAutoReviewCases(t, f, []reasonCase{
+			{"echo 'make deploy' | sh", "shell string"},
+			{"sh -c \"$CMD\"", "shell string"},
+			{"sh -c 'sh -c \"sh -c \\\"sh -c ls\\\"\"'", "shell string"},
+		})
+	})
+	t.Run("checked shell strings and plain commands still run", func(t *testing.T) {
+		runShellCases(t, f, allow(
+			"sh -c 'go test ./...'",
+			"bash -c 'ls && cat README.md'",
+			"go test ./...",
+			"mkdir build && go test ./...",
+		))
+	})
+	t.Run("without rules interpreters run", func(t *testing.T) {
+		noRules := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+		runShellCases(t, noRules, allow("make", "python3 script.py", "./run.sh", "bash script.sh", "sh -c 'make deploy'"))
+	})
+}
+
+func TestShellDenyRulesHoldInsideShellStringsInEveryMode(t *testing.T) {
+	t.Parallel()
+	cmds := []string{
+		"sh -c 'rm -rf /'",
+		"bash -c 'echo hi; rm -rf /'",
+		"timeout 5 zsh -c 'rm -rf /'",
+		"dash -ec 'rm -rf /'",
+		"bash -o pipefail -c 'rm -rf /'",
+		"eval 'rm -rf /'",
+		"sh -c \"bash -c 'rm -rf /'\"",
+		"bash <<'EOF'\nrm -rf /\nEOF",
+		"zsh <<< 'rm -rf /'",
+		"echo $(sh -c 'rm -rf /')",
+	}
+	for _, mode := range []string{"default", "acceptEdits", "auto", "plan"} {
+		f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyCommands: []string{"rm -rf /"}}, true)
+		for _, cmd := range cmds {
+			if plan := f.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionDeny {
+				t.Errorf("%s: %q = %v (%q), want Deny", mode, cmd, plan.Decision, plan.Reason)
+			}
+		}
+		if plan := f.auth.EvaluateShell("sh -c \"$CMD\""); plan.Decision != agent.DecisionAsk {
+			t.Errorf("%s: unreadable shell string = %v, want Ask", mode, plan.Decision)
+		}
+	}
+}
+
+func TestShellAutoModeAsksBeforeBackgroundProcesses(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	runAutoReviewCases(t, f, []reasonCase{
+		{"go test ./... &", "starts a background process"},
+		{"( sleep 100 ) &", "starts a background process"},
+		{"nohup go test ./...", "starts a background process"},
+		{"setsid go test ./...", "starts a background process"},
+		{"sleep 100 & disown", "starts a background process"},
+		{"daemonize ./server", "starts a background process"},
+		{"screen -dmS s go test ./...", "starts a background process"},
+		{"tmux new -d 'go test ./...'", "starts a background process"},
+		{"sh -c 'sleep 100 &'", "starts a background process"},
+	})
+	d := newFixture(t, config.PermissionsConfig{}, true)
+	runShellCases(t, d, append(allow("nohup ls"), ask("go test ./... &", "setsid go test ./...")...))
+}
+
+func TestTaskAuthorizerRootedAtItsWorktreeTreatsItAsInside(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	kodeHome := filepath.Join(base, "home", ".kode")
+	main := filepath.Join(base, "repo")
+	wt := filepath.Join(kodeHome, "projects", "repo-1", "worktrees", "task-1")
+	for _, d := range []string{main, filepath.Join(wt, "pkg")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(wt, "pkg", "a.go"), []byte("package pkg\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config:              config.PermissionsConfig{DefaultMode: "auto"},
+		WorktreeRoot:        main,
+		HomeKodeDir:         kodeHome,
+		PermissionsFilePath: filepath.Join(kodeHome, "projects", "repo-1", "permissions.yaml"),
+		SandboxAvailable:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := parent.NarrowChild(false, nil).WithWorktreeRoot(wt)
+	for _, cmd := range []string{"cat pkg/a.go", "cat " + filepath.Join(wt, "pkg", "a.go"), "mkdir build", "go test ./..."} {
+		if got := child.EvaluateShell(cmd); got.Decision != agent.DecisionAllow {
+			t.Errorf("%q in the task's own worktree = %v (%s), want allow", cmd, got.Decision, got.Reason)
+		}
+	}
+	if got := child.EvaluateShell("cat " + filepath.Join(main, "x")); got.Decision != agent.DecisionAsk {
+		t.Errorf("reading the main checkout from a task worktree = %v, want ask", got.Decision)
+	}
+}

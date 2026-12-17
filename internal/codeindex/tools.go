@@ -1,0 +1,626 @@
+package codeindex
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"unicode/utf8"
+
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/pathguard"
+	"github.com/SangTran-127/kode/internal/tools"
+)
+
+const (
+	maxDirOutlineFiles    = 40
+	maxSnippetLines       = 28
+	maxSnippetBytesPerHit = 1600
+	maxSnippetLineBytes   = 200
+	// maxToolOutputBytes bounds one read_outline or semantic_search result,
+	// as read_file bounds its own.
+	maxToolOutputBytes = 64 * 1024
+)
+
+// Provider supplies the Phase 5 code-indexing tools (read_outline, semantic_search).
+type Provider struct {
+	indexer   *Indexer
+	onWarning func(string)
+}
+
+// NewProvider wraps idx as a tools.Provider ready for Registry.RegisterProvider.
+// onWarning, when non-nil, receives each semantic_search warning (an embeddings
+// failure, for example) so the user can be told as well as the model.
+func NewProvider(idx *Indexer, onWarning func(string)) *Provider {
+	return &Provider{indexer: idx, onWarning: onWarning}
+}
+
+// Tools returns the read_outline and semantic_search tools.
+func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
+	return []tools.Tool{
+		&readOutlineTool{idx: p.indexer},
+		&semanticSearchTool{idx: p.indexer, onWarning: p.onWarning},
+	}, nil
+}
+
+type readOutlineArgs struct {
+	Path string `json:"path"`
+}
+
+type readOutlineTool struct {
+	idx *Indexer
+}
+
+func (t *readOutlineTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "read_outline",
+		Description: "Extract a compact AST declaration outline (types, structs, interfaces, classes, functions, methods, and 1-based line ranges) for a workspace file or directory, saving >85% tokens before targeted read_file calls.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Relative file or directory path inside the workspace."
+    }
+  },
+  "required": ["path"]
+}`),
+	}
+}
+
+func (t *readOutlineTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a readOutlineArgs
+	_ = json.Unmarshal(raw, &a)
+	return tools.RiskReadOnly, "read_outline " + strings.TrimSpace(a.Path)
+}
+
+func (t *readOutlineTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	args, argOut := decodeToolJSON[readOutlineArgs](raw, "read_outline")
+	if argOut != nil {
+		return *argOut, nil
+	}
+
+	relOS, slashRel, denyOut := t.idx.resolveSafeWorkspaceRel(args.Path)
+	if denyOut != nil {
+		return *denyOut, nil
+	}
+
+	info, statOut := statInRoot(t.idx.wsRoot, relOS, args.Path)
+	if statOut != nil {
+		return *statOut, nil
+	}
+
+	if info.IsDir() {
+		return t.outlineDirectory(ctx, t.idx.resolveDirSymlink(relOS, slashRel))
+	}
+	if !info.Mode().IsRegular() {
+		return tools.CallOutput{
+			Content: fmt.Sprintf("read_outline %s: not a regular file", slashRel),
+			IsError: true,
+		}, nil
+	}
+	if info.Size() > defaultMaxIndexedFileBytes {
+		return tools.CallOutput{
+			Content: fmt.Sprintf("read_outline %s: file exceeds 1 MiB limit; use read_file with start_line/end_line", slashRel),
+			IsError: true,
+		}, nil
+	}
+
+	return t.outlineSingleFile(ctx, relOS, slashRel)
+}
+
+func (t *readOutlineTool) outlineSingleFile(ctx context.Context, relOS, slashRel string) (tools.CallOutput, error) {
+	data, readOut := openAndReadNonBlocking(t.idx.wsRoot, relOS, slashRel)
+	if readOut != nil {
+		return *readOut, nil
+	}
+
+	parsed, err := t.outline(ctx, slashRel, data)
+	if err != nil {
+		return tools.CallOutput{}, err
+	}
+
+	body := capOutput(FormatOutline(quotePath(slashRel), parsed))
+	if t.idx.subdirRules != nil {
+		relDir := filepath.ToSlash(filepath.Dir(relOS))
+		if relDir == "." {
+			relDir = ""
+		}
+		if relDir != "" {
+			if extra := strings.TrimSpace(t.idx.subdirRules(ctx, relDir)); extra != "" {
+				body += "\n\n<subdir_rules path=\"" + relDir + "\">\n" + extra + "\n</subdir_rules>"
+			}
+		}
+	}
+
+	return tools.CallOutput{
+		Content: body,
+		Summary: fmt.Sprintf("%d symbols, %d lines", len(parsed.Symbols), parsed.LineCount),
+	}, nil
+}
+
+// outline parses data, or reuses the indexed outline when the index has a
+// copy with the same SHA-256.
+func (t *readOutlineTool) outline(ctx context.Context, slashRel string, data []byte) (ParsedFile, error) {
+	if t.idx.hasSynced.Load() && t.idx.store != nil {
+		sum := sha256.Sum256(data)
+		cached, ok, err := t.idx.store.LookupCachedOutline(ctx, t.idx.ws.WorktreeRoot, slashRel, hex.EncodeToString(sum[:]))
+		if err == nil && ok {
+			return cached, nil
+		}
+	}
+	return ParseFile(ctx, slashRel, data)
+}
+
+// capOutput keeps a tool result under maxToolOutputBytes, cutting at a line end.
+func capOutput(body string) string {
+	if len(body) <= maxToolOutputBytes {
+		return body
+	}
+	cut := strings.LastIndexByte(body[:maxToolOutputBytes], '\n')
+	if cut < 0 {
+		cut = len(sliceSafeUTF8(body, maxToolOutputBytes))
+	}
+	return body[:cut] + "\n  ... (outline truncated at 64 KB; pass a narrower path or use read_file with start_line/end_line)"
+}
+
+func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string) (tools.CallOutput, error) {
+	guards, guardOut := t.idx.guardsOrOutput("read_outline")
+	if guardOut != nil {
+		return *guardOut, nil
+	}
+	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, t.idx.gitExcludeRules(), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
+	if err != nil {
+		return tools.CallOutput{}, err
+	}
+	candidates := make([]string, len(files))
+	for i, f := range files {
+		candidates[i] = f.rel
+	}
+
+	prefix := ""
+	if slashDir != "." && slashDir != "" {
+		prefix = slashDir + "/"
+	}
+
+	var matched []string
+	for _, c := range candidates {
+		if prefix == "" || strings.HasPrefix(c, prefix) {
+			matched = append(matched, c)
+		}
+	}
+	if len(matched) == 0 {
+		return tools.CallOutput{
+			Content: "no indexable source files in " + slashDir,
+			Summary: "0 files",
+		}, nil
+	}
+
+	shown := matched[:min(len(matched), maxDirOutlineFiles)]
+	var b strings.Builder
+	fileUnit := "files"
+	if len(matched) == 1 {
+		fileUnit = "file"
+	}
+	_, _ = fmt.Fprintf(&b, "directory outline: %s (%d %s)", quotePath(slashDir), len(matched), fileUnit)
+
+	totalSyms := 0
+	for _, rel := range shown {
+		if err := ctx.Err(); err != nil {
+			return tools.CallOutput{}, err
+		}
+		if isGuardedBlocked(guards, filepath.FromSlash(rel)) {
+			continue
+		}
+		raw, ok := readRegularViaRoot(t.idx.wsRoot, rel, defaultMaxIndexedFileBytes)
+		if !ok {
+			continue
+		}
+		parsed, pErr := t.outline(ctx, rel, raw)
+		if pErr != nil {
+			return tools.CallOutput{}, pErr
+		}
+		totalSyms += len(parsed.Symbols)
+
+		names := make([]string, 0, min(6, len(parsed.Symbols)))
+		for _, sym := range parsed.Symbols {
+			if !sym.TopLevel && len(names) >= 4 {
+				continue
+			}
+			names = append(names, sym.Name)
+			if len(names) >= 6 {
+				break
+			}
+		}
+		symSummary := ""
+		if len(names) > 0 {
+			symSummary = ": " + strings.Join(names, ", ")
+			if len(parsed.Symbols) > len(names) {
+				symSummary += fmt.Sprintf(" (+%d more)", len(parsed.Symbols)-len(names))
+			}
+		}
+		_, _ = fmt.Fprintf(&b, "\n  %s (%d lines, %d symbols%s)", quotePath(rel), parsed.LineCount, len(parsed.Symbols), symSummary)
+	}
+	if len(matched) > len(shown) {
+		_, _ = fmt.Fprintf(&b, "\n  ... (%d more files omitted; pass a narrower subdirectory)", len(matched)-len(shown))
+	}
+
+	shownUnit := "files"
+	if len(shown) == 1 {
+		shownUnit = "file"
+	}
+	symUnit := "symbols"
+	if totalSyms == 1 {
+		symUnit = "symbol"
+	}
+	return tools.CallOutput{
+		Content: capOutput(b.String()),
+		Summary: fmt.Sprintf("%d %s, %d %s", len(shown), shownUnit, totalSyms, symUnit),
+	}, nil
+}
+
+type semanticSearchArgs struct {
+	Query string `json:"query"`
+	Path  string `json:"path,omitempty"`
+	Limit int    `json:"limit,omitempty"`
+}
+
+type semanticSearchTool struct {
+	idx       *Indexer
+	onWarning func(string)
+}
+
+func (t *semanticSearchTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "semantic_search",
+		Description: "Search workspace AST symbols and code chunks using Hybrid Reciprocal Rank Fusion (AST Symbol + SQLite FTS5 BM25 + optional Vector embeddings).",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "query": {
+      "type": "string",
+      "description": "Natural language description, symbol name, or code keywords to find."
+    },
+    "path": {
+      "type": "string",
+      "description": "Optional relative subdirectory prefix inside the workspace to narrow search."
+    },
+    "limit": {
+      "type": "integer",
+      "description": "Maximum ranked chunks to return (default: 8, max: 20)."
+    }
+  },
+  "required": ["query"]
+}`),
+	}
+}
+
+func (t *semanticSearchTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a semanticSearchArgs
+	_ = json.Unmarshal(raw, &a)
+	q := strings.TrimSpace(a.Query)
+	if len(q) > 72 {
+		q = sliceSafeUTF8(q, 72) + "..."
+	}
+	return tools.RiskReadOnly, "semantic_search: " + q
+}
+
+func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	args, argOut := decodeToolJSON[semanticSearchArgs](raw, "semantic_search")
+	if argOut != nil {
+		return *argOut, nil
+	}
+	query := strings.TrimSpace(args.Query)
+	if query == "" {
+		return tools.CallOutput{Content: "semantic_search: query is required", IsError: true}, nil
+	}
+
+	pathPrefix := ""
+	if strings.TrimSpace(args.Path) != "" {
+		_, slashRel, denyOut := t.idx.resolveSafeWorkspaceRel(args.Path)
+		if denyOut != nil {
+			return *denyOut, nil
+		}
+		if slashRel != "." {
+			pathPrefix = slashRel
+		}
+	}
+
+	resp, err := t.idx.Search(ctx, SearchRequest{
+		Query:      query,
+		PathPrefix: pathPrefix,
+		Limit:      args.Limit,
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return tools.CallOutput{}, ctx.Err()
+		}
+		return searchFailureOutput(err), nil
+	}
+
+	if resp.Warning != "" && t.onWarning != nil {
+		t.onWarning(resp.Warning)
+	}
+	return tools.CallOutput{
+		Content: formatSearchResponse(query, resp, resp.TruncatedAt),
+		Summary: fmt.Sprintf("%d results", len(resp.Hits)),
+	}, nil
+}
+
+func (idx *Indexer) resolveSafeWorkspaceRel(rawPath string) (relOS string, slashRel string, denied *tools.CallOutput) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", "", &tools.CallOutput{Content: "path is required", IsError: true}
+	}
+
+	guards, guardOut := idx.guardsOrOutput("")
+	if guardOut != nil {
+		return "", "", guardOut
+	}
+
+	candidate := trimmed
+	if filepath.IsAbs(candidate) {
+		rel, ok := relInside(filepath.Clean(idx.ws.WorktreeRoot), filepath.Clean(candidate))
+		if !ok {
+			// The path may spell the worktree through an alias such as
+			// /var -> /private/var on macOS; compare the canonical forms.
+			rel, ok = idx.canonicalRel(candidate)
+		}
+		if !ok {
+			return "", "", &tools.CallOutput{
+				Content: fmt.Sprintf("path %s is outside workspace root", rawPath),
+				IsError: true,
+			}
+		}
+		candidate = rel
+	}
+
+	cleaned := filepath.Clean(candidate)
+	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", "", &tools.CallOutput{
+			Content: fmt.Sprintf("path %s escapes workspace root", rawPath),
+			IsError: true,
+		}
+	}
+
+	slash := filepath.ToSlash(cleaned)
+	if hasBlockedInternalSegment(slash) {
+		return "", "", &tools.CallOutput{
+			Content: "access to .git or sub-agent worktrees is blocked",
+			IsError: true,
+		}
+	}
+	if cleaned != "." && isGuardedBlocked(guards, cleaned) {
+		return "", "", &tools.CallOutput{
+			Content: "access to protected path (~/.kode, .git, or outside workspace) is blocked",
+			IsError: true,
+		}
+	}
+	return cleaned, slash, nil
+}
+
+// relInside returns target relative to base when target lies inside base.
+func relInside(base, target string) (string, bool) {
+	rel, err := filepath.Rel(base, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return rel, true
+}
+
+// canonicalRel resolves symlinks in abs and in the worktree root and returns
+// abs relative to the worktree when it lands inside. Callers still run the
+// path guards on the result.
+func (idx *Indexer) canonicalRel(abs string) (string, bool) {
+	canonAbs, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", false
+	}
+	canonWT, err := filepath.EvalSymlinks(idx.ws.WorktreeRoot)
+	if err != nil {
+		return "", false
+	}
+	return relInside(canonWT, canonAbs)
+}
+
+// resolveDirSymlink maps a directory reached through a symlink to its real
+// worktree path, since the file walk does not follow symlinks. The guards
+// already accepted relOS; a target in a blocked segment keeps the original
+// path, which then lists nothing.
+func (idx *Indexer) resolveDirSymlink(relOS, slashRel string) string {
+	rel, ok := idx.canonicalRel(filepath.Join(idx.ws.WorktreeRoot, relOS))
+	if !ok {
+		return slashRel
+	}
+	target := filepath.ToSlash(rel)
+	if hasBlockedInternalSegment(target) {
+		return slashRel
+	}
+	return target
+}
+
+func hasBlockedInternalSegment(slash string) bool {
+	for seg := range strings.SplitSeq(slash, "/") {
+		if strings.EqualFold(seg, ".git") {
+			return true
+		}
+	}
+	lower := strings.ToLower(slash)
+	return lower == subagentWorktreesRelDir || strings.HasPrefix(lower, subagentWorktreesRelDir+"/")
+}
+
+func statInRoot(root *os.Root, relOS, display string) (os.FileInfo, *tools.CallOutput) {
+	info, err := root.Stat(relOS)
+	if err != nil {
+		return nil, &tools.CallOutput{
+			Content: fmt.Sprintf("stat %s: %v", display, err),
+			IsError: true,
+		}
+	}
+	return info, nil
+}
+
+func openAndReadNonBlocking(root *os.Root, relOS, display string) ([]byte, *tools.CallOutput) {
+	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, &tools.CallOutput{
+			Content: fmt.Sprintf("open %s: %v", display, err),
+			IsError: true,
+		}
+	}
+	defer func() { _ = f.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(f, defaultMaxIndexedFileBytes+1))
+	if err != nil {
+		return nil, &tools.CallOutput{
+			Content: fmt.Sprintf("read %s: %v", display, err),
+			IsError: true,
+		}
+	}
+	if int64(len(data)) > defaultMaxIndexedFileBytes {
+		return nil, &tools.CallOutput{
+			Content: fmt.Sprintf("%s exceeds 1 MiB outline limit", display),
+			IsError: true,
+		}
+	}
+	sniff := data[:min(len(data), binaryCheckBytes)]
+	if bytes.IndexByte(sniff, 0) >= 0 {
+		return nil, &tools.CallOutput{
+			Content: fmt.Sprintf("%s appears to be a binary file", display),
+			IsError: true,
+		}
+	}
+	return data, nil
+}
+
+func formatSearchResponse(query string, resp SearchResponse, truncatedAt int) string {
+	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "semantic_search: %q (%d results across %d indexed files)",
+		query, len(resp.Hits), resp.IndexedFiles)
+	if truncatedAt > 0 {
+		_, _ = fmt.Fprintf(&b, "\n[note: the repository exceeds the %d-file index cap; later files are not indexed, use grep for them]", truncatedAt)
+	}
+	if resp.Warning != "" {
+		// A warning can carry a server's error body: keep it to one line.
+		_, _ = fmt.Fprintf(&b, "\n[note: %s]", oneLineField(resp.Warning, 1024))
+	}
+	if len(resp.Hits) == 0 {
+		b.WriteString("\n  (no matching symbols or chunks found)")
+		return b.String()
+	}
+
+	for i, hit := range resp.Hits {
+		symLabel := ""
+		if name := oneLineField(hit.SymbolName, maxRemoteSymbolBytes); name != "" {
+			if kind := oneLineField(hit.SymbolKind, maxRemoteSymbolBytes); kind != "" {
+				symLabel = fmt.Sprintf(" [%s %s]", kind, name)
+			} else {
+				symLabel = fmt.Sprintf(" [%s]", name)
+			}
+		}
+		channels := make([]string, 0, len(hit.Channels))
+		for _, c := range hit.Channels {
+			channels = append(channels, oneLineField(c, maxRemoteChannelBytes))
+		}
+		via := strings.Join(channels, "+")
+		if hit.Remote {
+			via = "kode server " + via
+		}
+		_, _ = fmt.Fprintf(&b, "\n\n%d. %s:%d-%d%s (rrf=%.4f via %s)\n",
+			i+1, quotePath(hit.RelPath), hit.StartLine, hit.EndLine, symLabel, hit.Score, via)
+		b.WriteString(formatHitSnippet(hit.Content, hit.StartLine))
+	}
+	return capOutput(b.String())
+}
+
+func formatHitSnippet(content string, startLine int) string {
+	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+	var b strings.Builder
+	written := 0
+	for idx, l := range lines {
+		if idx >= maxSnippetLines || b.Len() >= maxSnippetBytesPerHit {
+			break
+		}
+		if idx > 0 {
+			b.WriteByte('\n')
+		}
+		shown := sliceSafeUTF8(l, maxSnippetLineBytes)
+		if len(shown) < len(l) {
+			shown += "…"
+		}
+		_, _ = fmt.Fprintf(&b, "   %4d | %s", startLine+idx, shown)
+		written++
+	}
+	if rest := len(lines) - written; rest > 0 {
+		_, _ = fmt.Fprintf(&b, "\n   ... (%d more lines; use read_file for full block)", rest)
+	}
+	return b.String()
+}
+
+// quotePath shows a path as a Go-quoted string when it holds control, format
+// (bidi) or other non-printing characters, so a crafted file name cannot fake
+// lines in tool output.
+func quotePath(p string) string {
+	if unprintablePath(p) {
+		return strconv.Quote(p)
+	}
+	return p
+}
+
+func sliceSafeUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func (idx *Indexer) guardsOrOutput(prefix string) ([]*pathguard.Guard, *tools.CallOutput) {
+	guards, err := buildIndexGuards(idx.ws.WorktreeRoot, idx.ws.HomeDir, idx.ws.UserHomeDir)
+	if err != nil {
+		msg := err.Error()
+		if prefix != "" {
+			msg = prefix + ": " + msg
+		}
+		return nil, &tools.CallOutput{Content: msg, IsError: true}
+	}
+	return guards, nil
+}
+
+func decodeToolJSON[T any](raw json.RawMessage, toolName string) (T, *tools.CallOutput) {
+	var out T
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, &tools.CallOutput{
+			Content: fmt.Sprintf("invalid %s arguments: %v", toolName, err),
+			IsError: true,
+		}
+	}
+	return out, nil
+}
+
+func searchFailureOutput(err error) tools.CallOutput {
+	return tools.CallOutput{
+		Content: "semantic_search failed: " + err.Error(),
+		IsError: true,
+	}
+}

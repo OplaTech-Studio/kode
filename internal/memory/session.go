@@ -1,0 +1,595 @@
+package memory
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/llm"
+)
+
+const (
+	defaultListSessionsLimit = 20
+	maxListSessionsLimit     = 100
+	maxSessionTitleRunes     = 96
+)
+
+var (
+	// ErrSessionNotFound is returned when /resume or --resume finds no matching session for cwd.
+	ErrSessionNotFound = errors.New("no saved session found for current working directory")
+	// ErrAmbiguousSessionPrefix is returned when an ID prefix matches multiple sessions in cwd.
+	ErrAmbiguousSessionPrefix = errors.New("session id prefix matches multiple saved sessions")
+)
+
+// SessionUsage records cumulative token counts stored with a persisted session.
+type SessionUsage struct {
+	InputTokens       int
+	CachedInputTokens int
+	OutputTokens      int
+}
+
+// SessionSummary describes a persisted session row listed by /resume.
+type SessionSummary struct {
+	ID           string
+	CWD          string
+	Title        string
+	MessageCount int
+	Usage        SessionUsage
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// StoredSession holds the full persisted prefix snapshot and message history of a session.
+type StoredSession struct {
+	Summary      SessionSummary
+	Revision     int64
+	WorktreeRoot string
+	Prefix       agent.PrefixSnapshot
+	History      []llm.Message
+}
+
+// SaveSessionInput bundles active session state for atomic persistence in state.db.
+type SaveSessionInput struct {
+	ID string
+	// Revision is the stored revision this process last loaded or saved (0 for
+	// a session it has never saved). A different stored revision means another
+	// process saved the session meanwhile.
+	Revision     int64
+	CWD          string
+	WorktreeRoot string
+	Prefix       agent.PrefixSnapshot
+	History      []llm.Message
+	Usage        SessionUsage
+}
+
+// SaveResult identifies what Save wrote. When another process advanced the
+// session, Save keeps that version and writes this history as a new session:
+// ID differs from the input and Notice says so in one line.
+type SaveResult struct {
+	ID       string
+	Revision int64
+	Notice   string
+}
+
+// ResumeResult carries a loaded session, its effective PrefixSnapshot (reused or
+// rebuilt when ToolSpecs changed), and the single-line status notice to display.
+type ResumeResult struct {
+	Session       StoredSession
+	ActivePrefix  agent.PrefixSnapshot
+	PrefixRebuilt bool
+	Notice        string
+}
+
+// SessionStore persists and loads cwd-scoped conversation sessions in state.db.
+type SessionStore struct {
+	dbProv DBProvider
+	nowFn  func() time.Time
+
+	// saved remembers, per session this process saved or resumed, the stored
+	// revision and a hash of each stored message, so a save rewrites only the
+	// rows from the first changed message on: a plain turn appends its new
+	// messages, and only a history rewrite (prune, compaction, image aging)
+	// replaces older rows.
+	mu    sync.Mutex
+	saved map[string]savedMessages
+}
+
+type savedMessages struct {
+	revision int64
+	hashes   [][sha256.Size]byte
+}
+
+// NewSessionStore constructs a lazy SessionStore over dbProv.
+func NewSessionStore(dbProv DBProvider) *SessionStore {
+	return &SessionStore{
+		dbProv: dbProv,
+		nowFn:  time.Now,
+		saved:  make(map[string]savedMessages),
+	}
+}
+
+func (s *SessionStore) remember(id string, revision int64, hashes [][sha256.Size]byte) {
+	s.mu.Lock()
+	s.saved[id] = savedMessages{revision: revision, hashes: hashes}
+	s.mu.Unlock()
+}
+
+// unchangedPrefix returns how many leading messages of hashes are already
+// stored for id at revision, as far as this process knows; 0 when it does not.
+func (s *SessionStore) unchangedPrefix(id string, revision int64, hashes [][sha256.Size]byte) (same int, stored int, known bool) {
+	s.mu.Lock()
+	prev, ok := s.saved[id]
+	s.mu.Unlock()
+	if !ok || prev.revision != revision || revision == 0 {
+		return 0, 0, false
+	}
+	for same < len(prev.hashes) && same < len(hashes) && prev.hashes[same] == hashes[same] {
+		same++
+	}
+	return same, len(prev.hashes), true
+}
+
+// ShortSessionID returns an 8-character human-readable prefix of id.
+func ShortSessionID(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if len(trimmed) <= 8 {
+		return trimmed
+	}
+	return trimmed[:8]
+}
+
+// Save atomically persists a non-empty session's Frozen Prefix Snapshot, usage,
+// and message history. Empty histories are ignored so startup and empty exits
+// never touch state.db. Concurrent resumes of one session never overwrite each
+// other: a stale Revision forks this history into a new session.
+func (s *SessionStore) Save(ctx context.Context, in SaveSessionInput) (SaveResult, error) {
+	if len(in.History) == 0 {
+		return SaveResult{ID: strings.TrimSpace(in.ID), Revision: in.Revision}, nil
+	}
+	id := strings.TrimSpace(in.ID)
+	cwd := cleanCWD(in.CWD)
+	if id == "" || cwd == "" {
+		return SaveResult{}, errors.New("memory: session id and cwd are required")
+	}
+	if s == nil || s.dbProv == nil {
+		return SaveResult{}, errors.New("memory: session database provider is not configured")
+	}
+
+	prefixBytes, err := json.Marshal(in.Prefix)
+	if err != nil {
+		return SaveResult{}, fmt.Errorf("marshal session prefix: %w", err)
+	}
+	encodedMsgs := make([]string, len(in.History))
+	hashes := make([][sha256.Size]byte, len(in.History))
+	for i, m := range in.History {
+		raw, mErr := json.Marshal(m)
+		if mErr != nil {
+			return SaveResult{}, fmt.Errorf("marshal session message %d: %w", i, mErr)
+		}
+		encodedMsgs[i] = string(raw)
+		hashes[i] = sha256.Sum256(raw)
+	}
+
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return SaveResult{}, err
+	}
+
+	row := sessionRow{
+		cwd:      cwd,
+		worktree: filepath.Clean(strings.TrimSpace(in.WorktreeRoot)),
+		title:    deriveSessionTitle(in.History),
+		prefix:   string(prefixBytes),
+		in:       in,
+		msgs:     encodedMsgs,
+		nowText:  s.nowFn().UTC().Format(time.RFC3339Nano),
+	}
+	row.keep, row.stored, row.known = s.unchangedPrefix(id, in.Revision, hashes)
+	rev, err := saveSessionTx(ctx, db, id, row)
+	if !errors.Is(err, errSessionAdvanced) {
+		if err == nil {
+			s.remember(id, rev, hashes)
+		}
+		return SaveResult{ID: id, Revision: rev}, err
+	}
+	forkID := NewUUIDv7()
+	row.in.Revision = 0
+	row.keep, row.stored, row.known = 0, 0, false
+	rev, err = saveSessionTx(ctx, db, forkID, row)
+	if err != nil {
+		return SaveResult{}, err
+	}
+	s.remember(forkID, rev, hashes)
+	return SaveResult{
+		ID:       forkID,
+		Revision: rev,
+		Notice: fmt.Sprintf("session %s was saved by another kode process; this conversation was saved as new session %s",
+			ShortSessionID(id), ShortSessionID(forkID)),
+	}, nil
+}
+
+var errSessionAdvanced = errors.New("session was saved by another process")
+
+type sessionRow struct {
+	cwd, worktree, title, prefix, nowText string
+	in                                    SaveSessionInput
+	msgs                                  []string
+	// keep leading messages are already stored unchanged and stored rows
+	// exist in all, when known is true (the stored revision is the one this
+	// process last wrote or loaded).
+	keep, stored int
+	known        bool
+}
+
+// saveSessionTx writes the session at id if its stored revision still equals
+// row.in.Revision (or it does not exist yet) and returns the new revision.
+func saveSessionTx(ctx context.Context, db *sql.DB, id string, row sessionRow) (int64, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin save session tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var storedCWD string
+	var storedRev int64
+	err = tx.QueryRowContext(ctx, `SELECT cwd, revision FROM sessions WHERE id = ?;`, id).Scan(&storedCWD, &storedRev)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		storedRev = 0
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO sessions (
+				id, cwd, worktree_root, title, prefix_json, tool_specs_sha256,
+				message_count, input_tokens, cached_tokens, output_tokens, revision, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?);`,
+			id, row.cwd, row.worktree, row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256,
+			len(row.in.History), row.in.Usage.InputTokens, row.in.Usage.CachedInputTokens, row.in.Usage.OutputTokens,
+			row.nowText, row.nowText,
+		); err != nil {
+			return 0, fmt.Errorf("insert sessions %s: %w", id, err)
+		}
+	case err != nil:
+		return 0, fmt.Errorf("load sessions %s: %w", id, err)
+	case storedCWD != row.cwd:
+		return 0, fmt.Errorf("session %s belongs to a different working directory", id)
+	case storedRev != row.in.Revision:
+		return 0, errSessionAdvanced
+	default:
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE sessions SET
+				title = ?, prefix_json = ?, tool_specs_sha256 = ?, message_count = ?,
+				input_tokens = ?, cached_tokens = ?, output_tokens = ?,
+				revision = revision + 1, updated_at = ?
+			WHERE id = ?;`,
+			row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, len(row.in.History),
+			row.in.Usage.InputTokens, row.in.Usage.CachedInputTokens, row.in.Usage.OutputTokens,
+			row.nowText, id,
+		); err != nil {
+			return 0, fmt.Errorf("update sessions %s: %w", id, err)
+		}
+	}
+
+	// The revision check above proves no other process wrote since row.keep
+	// and row.stored were known, so only rows from the first changed message
+	// on are replaced. A new session, or one this process never saw, is
+	// written in full.
+	from := 0
+	if row.known && storedRev == row.in.Revision {
+		from = row.keep
+	}
+	if !row.known || row.stored > from {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM session_messages WHERE session_id = ? AND seq >= ?;`, id, from); err != nil {
+			return 0, fmt.Errorf("replace session_messages %s: %w", id, err)
+		}
+	}
+	for seq := from; seq < len(row.msgs); seq++ {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO session_messages (session_id, seq, message_json, created_at) VALUES (?, ?, ?, ?);`,
+			id, seq, row.msgs[seq], row.nowText,
+		); err != nil {
+			return 0, fmt.Errorf("insert session_messages %s[%d]: %w", id, seq, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit save session tx: %w", err)
+	}
+	return storedRev + 1, nil
+}
+
+// ListByCWD returns saved sessions scoped strictly to cwd, newest updated first.
+func (s *SessionStore) ListByCWD(ctx context.Context, cwd string, limit int) ([]SessionSummary, error) {
+	if s == nil || s.dbProv == nil {
+		return nil, nil
+	}
+	cleanedCWD := cleanCWD(cwd)
+	if cleanedCWD == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = defaultListSessionsLimit
+	}
+	limit = min(limit, maxListSessionsLimit)
+
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, cwd, title, message_count, input_tokens, cached_tokens, output_tokens, created_at, updated_at
+		FROM sessions
+		WHERE cwd = ?
+		ORDER BY updated_at DESC, id DESC
+		LIMIT ?;`,
+		cleanedCWD, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query sessions for cwd: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []SessionSummary
+	for rows.Next() {
+		var sum SessionSummary
+		var createdRaw, updatedRaw string
+		if err := rows.Scan(
+			&sum.ID,
+			&sum.CWD,
+			&sum.Title,
+			&sum.MessageCount,
+			&sum.Usage.InputTokens,
+			&sum.Usage.CachedInputTokens,
+			&sum.Usage.OutputTokens,
+			&createdRaw,
+			&updatedRaw,
+		); err != nil {
+			return nil, fmt.Errorf("scan sessions row: %w", err)
+		}
+		sum.CreatedAt = ParseStoredTime(createdRaw)
+		sum.UpdatedAt = ParseStoredTime(updatedRaw)
+		out = append(out, sum)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sessions: %w", err)
+	}
+	return out, nil
+}
+
+// Resume loads a cwd-scoped session by selector ("", "latest", 1-based list
+// index, exact UUID, or unique UUID prefix) and verifies ToolSpecsSHA256.
+// When ToolSpecs changed since the snapshot was captured, the prefix is rebuilt
+// and a single-line notice reports the rebuild.
+func (s *SessionStore) Resume(
+	ctx context.Context,
+	cwd string,
+	selector string,
+	currentPrefixOpts agent.PrefixOptions,
+) (ResumeResult, error) {
+	if s == nil || s.dbProv == nil {
+		return ResumeResult{}, ErrSessionNotFound
+	}
+	cleanedCWD := cleanCWD(cwd)
+	if cleanedCWD == "" {
+		return ResumeResult{}, ErrSessionNotFound
+	}
+
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+
+	targetID, err := s.resolveSessionID(ctx, db, cleanedCWD, selector)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+
+	stored, hashes, err := loadStoredSession(ctx, db, cleanedCWD, targetID)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+	s.remember(stored.Summary.ID, stored.Revision, hashes)
+
+	currentToolsHash, err := agent.ToolSpecsHash(currentPrefixOpts.Tools)
+	if err != nil {
+		return ResumeResult{}, err
+	}
+
+	short := ShortSessionID(stored.Summary.ID)
+	if stored.Prefix.ToolSpecsSHA256 != "" && stored.Prefix.ToolSpecsSHA256 == currentToolsHash {
+		return ResumeResult{
+			Session:       stored,
+			ActivePrefix:  stored.Prefix,
+			PrefixRebuilt: false,
+			Notice:        fmt.Sprintf("resumed session %s (%d messages)", short, len(stored.History)),
+		}, nil
+	}
+
+	rebuilt, err := agent.CapturePrefixSnapshot(currentPrefixOpts)
+	if err != nil {
+		return ResumeResult{}, fmt.Errorf("rebuild prefix snapshot on resume: %w", err)
+	}
+	return ResumeResult{
+		Session:       stored,
+		ActivePrefix:  rebuilt,
+		PrefixRebuilt: true,
+		Notice:        fmt.Sprintf("resumed session %s (%d messages; rebuilt system prefix because tool definitions changed)", short, len(stored.History)),
+	}, nil
+}
+
+func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, rawSelector string) (string, error) {
+	sel := strings.TrimSpace(rawSelector)
+	if sel == "" || strings.EqualFold(sel, "latest") {
+		list, err := s.ListByCWD(ctx, cwd, 1)
+		if err != nil {
+			return "", err
+		}
+		if len(list) == 0 {
+			return "", ErrSessionNotFound
+		}
+		return list[0].ID, nil
+	}
+
+	if len(sel) <= 3 {
+		if idx, convErr := strconv.Atoi(sel); convErr == nil && idx >= 1 {
+			list, err := s.ListByCWD(ctx, cwd, maxListSessionsLimit)
+			if err != nil {
+				return "", err
+			}
+			if idx <= len(list) {
+				return list[idx-1].ID, nil
+			}
+		}
+	}
+
+	escaped := EscapeLike(sel)
+	rows, err := db.QueryContext(ctx, `
+		SELECT id FROM sessions
+		WHERE cwd = ? AND (id = ? OR id LIKE ? ESCAPE '\')
+		ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, updated_at DESC
+		LIMIT 2;`,
+		cwd, sel, escaped+"%", sel,
+	)
+	if err != nil {
+		return "", fmt.Errorf("resolve session %q: %w", sel, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var matches []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", err
+		}
+		matches = append(matches, id)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	if len(matches) == 0 {
+		return "", ErrSessionNotFound
+	}
+	if matches[0] == sel || len(matches) == 1 {
+		return matches[0], nil
+	}
+	return "", fmt.Errorf("%w: %q", ErrAmbiguousSessionPrefix, sel)
+}
+
+// loadStoredSession also returns the hash of each stored message row.
+func loadStoredSession(ctx context.Context, db *sql.DB, cwd, id string) (StoredSession, [][sha256.Size]byte, error) {
+	var out StoredSession
+	var hashes [][sha256.Size]byte
+	var prefixRaw, toolsHash, createdRaw, updatedRaw string
+	err := db.QueryRowContext(ctx, `
+		SELECT id, cwd, worktree_root, title, prefix_json, tool_specs_sha256, revision,
+		       message_count, input_tokens, cached_tokens, output_tokens, created_at, updated_at
+		FROM sessions
+		WHERE id = ? AND cwd = ?;`,
+		id, cwd,
+	).Scan(
+		&out.Summary.ID,
+		&out.Summary.CWD,
+		&out.WorktreeRoot,
+		&out.Summary.Title,
+		&prefixRaw,
+		&toolsHash,
+		&out.Revision,
+		&out.Summary.MessageCount,
+		&out.Summary.Usage.InputTokens,
+		&out.Summary.Usage.CachedInputTokens,
+		&out.Summary.Usage.OutputTokens,
+		&createdRaw,
+		&updatedRaw,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return StoredSession{}, nil, ErrSessionNotFound
+	}
+	if err != nil {
+		return StoredSession{}, nil, fmt.Errorf("load session %s: %w", id, err)
+	}
+	if err := json.Unmarshal([]byte(prefixRaw), &out.Prefix); err != nil {
+		return StoredSession{}, nil, fmt.Errorf("decode session prefix %s: %w", id, err)
+	}
+	if out.Prefix.ToolSpecsSHA256 == "" {
+		out.Prefix.ToolSpecsSHA256 = toolsHash
+	}
+	out.Summary.CreatedAt = ParseStoredTime(createdRaw)
+	out.Summary.UpdatedAt = ParseStoredTime(updatedRaw)
+
+	rows, err := db.QueryContext(ctx,
+		`SELECT message_json FROM session_messages WHERE session_id = ? ORDER BY seq ASC;`,
+		id,
+	)
+	if err != nil {
+		return StoredSession{}, nil, fmt.Errorf("load session_messages %s: %w", id, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return StoredSession{}, nil, fmt.Errorf("scan session_messages %s: %w", id, err)
+		}
+		var msg llm.Message
+		if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+			return StoredSession{}, nil, fmt.Errorf("decode session_message %s: %w", id, err)
+		}
+		out.History = append(out.History, msg)
+		hashes = append(hashes, sha256.Sum256([]byte(raw)))
+	}
+	if err := rows.Err(); err != nil {
+		return StoredSession{}, nil, fmt.Errorf("iterate session_messages %s: %w", id, err)
+	}
+	return out, hashes, nil
+}
+
+func cleanCWD(cwd string) string {
+	trimmed := strings.TrimSpace(cwd)
+	if trimmed == "" {
+		return ""
+	}
+	return filepath.Clean(trimmed)
+}
+
+func deriveSessionTitle(history []llm.Message) string {
+	for _, m := range history {
+		if m.Role != llm.RoleUser {
+			continue
+		}
+		text := strings.TrimSpace(strings.TrimSuffix(m.Content, agent.AgedImagesNote))
+		if text == "" || strings.HasPrefix(text, checkpointHeader) {
+			continue
+		}
+		collapsed := strings.Join(strings.Fields(text), " ")
+		runes := []rune(collapsed)
+		if len(runes) > maxSessionTitleRunes {
+			return string(runes[:maxSessionTitleRunes]) + "..."
+		}
+		return collapsed
+	}
+	return "(compacted session)"
+}
+
+const checkpointHeader = "[Session Compaction Checkpoint]"
+
+// CheckpointSummary returns the compaction summary at the head of a compacted
+// history (the text inside its <checkpoint> fence), or "" when the history
+// does not start with a checkpoint.
+func CheckpointSummary(history []llm.Message) string {
+	if len(history) == 0 || history[0].Role != llm.RoleUser || !strings.HasPrefix(history[0].Content, checkpointHeader) {
+		return ""
+	}
+	_, body, ok := strings.Cut(history[0].Content, "<checkpoint>\n")
+	if !ok {
+		return ""
+	}
+	body, _, _ = strings.Cut(body, "\n</checkpoint>")
+	return strings.TrimSpace(body)
+}

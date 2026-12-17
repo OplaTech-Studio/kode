@@ -1,0 +1,286 @@
+// Package procgroup spawns child processes in a new session (Setsid: true), which
+// also makes each child the leader of its own process group, and guarantees
+// negative-PGID termination on context cancellation so grandchildren are never
+// left orphaned. A new session has no controlling terminal: children cannot write
+// escape sequences to /dev/tty behind kode's output filtering, and a password
+// prompt from sudo or ssh fails at once instead of stopping on SIGTTIN. It is the
+// only package permitted to call os/exec.Command*.
+package procgroup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const defaultWaitDelay = 200 * time.Millisecond
+
+// MaxOutputBytes caps how much of each output stream Run keeps in memory.
+// ponytail: keeps the head only; keep a tail as well if build errors at the end get cut off.
+const MaxOutputBytes = 10 << 20
+
+// Spec describes a subprocess invocation. Stdin of a one-shot Run is /dev/null.
+type Spec struct {
+	Path string
+	Args []string
+	Dir  string
+	Env  []string
+	// StatusFD gives a one-shot Run child a pipe as fd 3. A wrapper whose last
+	// act also kills itself (the macOS sandbox reaper sends SIGKILL to its whole
+	// sandbox, the sender included) writes the wrapped command's decimal exit
+	// status there first, and Run reports that status instead of the kill.
+	StatusFD bool
+}
+
+// Result holds captured output and exit status from a finished one-shot subprocess.
+type Result struct {
+	Stdout   []byte
+	Stderr   []byte
+	ExitCode int
+	// Truncated reports that stdout or stderr exceeded MaxOutputBytes.
+	Truncated bool
+}
+
+// cappedBuffer keeps the first MaxOutputBytes written to it and drops the rest
+// while still accepting writes, so the child never blocks on a full pipe.
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := MaxOutputBytes - c.buf.Len(); n > room {
+		c.truncated = true
+		p = p[:room]
+	}
+	c.buf.Write(p)
+	return n, nil
+}
+
+// Run executes spec to completion, capturing stdout, stderr, and exit status.
+// Non-zero exit codes from the child process are returned via Result.ExitCode
+// with a nil error (unless ctx was canceled or the process failed to launch).
+func Run(ctx context.Context, spec Spec) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+
+	cmd := exec.CommandContext(ctx, spec.Path, spec.Args...)
+	cmd.Dir = spec.Dir
+	cmd.Env = spec.Env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	var stdout, stderr cappedBuffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	result := func(code int) Result {
+		return Result{
+			Stdout:    stdout.buf.Bytes(),
+			Stderr:    stderr.buf.Bytes(),
+			ExitCode:  code,
+			Truncated: stdout.truncated || stderr.truncated,
+		}
+	}
+
+	setGroupCancel(cmd)
+
+	var statusR *os.File
+	if spec.StatusFD {
+		r, w, err := os.Pipe()
+		if err != nil {
+			return Result{}, fmt.Errorf("status pipe: %w", err)
+		}
+		defer func() { _ = r.Close() }()
+		statusR = r
+		cmd.ExtraFiles = []*os.File{w}
+	}
+	if err := startTracked(cmd); err != nil {
+		closeExtraFiles(cmd)
+		return Result{}, fmt.Errorf("start %s: %w", spec.Path, err)
+	}
+	closeExtraFiles(cmd)
+	err := cmd.Wait()
+	reapGroup(cmd.Process.Pid)
+	untrack(cmd.Process.Pid)
+	reapOrphans()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// The leader exited 0 but a background child kept stdout open past WaitDelay.
+		err = nil
+	}
+	if code, ok := readStatus(statusR); ok && ctx.Err() == nil {
+		return result(code), nil
+	}
+
+	if err == nil {
+		return result(0), nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return result(exitCodeFromError(err)), ctxErr
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return result(exitErr.ExitCode()), nil
+	}
+
+	return Result{}, fmt.Errorf("wait %s: %w", spec.Path, err)
+}
+
+// Process represents a running subprocess with interactive stdio pipes (e.g. LSP server).
+type Process struct {
+	ctx     context.Context
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	stdout  io.ReadCloser
+	stderr  io.ReadCloser
+	waitMu  sync.Once
+	code    int
+	waitErr error
+}
+
+// Start launches spec in its own process group with piped stdin, stdout, and stderr.
+func Start(ctx context.Context, spec Spec) (*Process, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	cmd := exec.CommandContext(ctx, spec.Path, spec.Args...)
+	cmd.Dir = spec.Dir
+	cmd.Env = spec.Env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, fmt.Errorf("stdin pipe: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, fmt.Errorf("stdout pipe: %w", err)
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		return nil, fmt.Errorf("stderr pipe: %w", err)
+	}
+
+	setGroupCancel(cmd)
+	if err := startTracked(cmd); err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		return nil, fmt.Errorf("start %s: %w", spec.Path, err)
+	}
+
+	return &Process{
+		ctx:    ctx,
+		cmd:    cmd,
+		stdin:  stdin,
+		stdout: stdout,
+		stderr: stderr,
+	}, nil
+}
+
+func (p *Process) Stdin() io.WriteCloser { return p.stdin }
+func (p *Process) Stdout() io.ReadCloser { return p.stdout }
+func (p *Process) Stderr() io.ReadCloser { return p.stderr }
+
+// Wait waits for the process to exit and ensures its process group is cleaned up.
+func (p *Process) Wait() (int, error) {
+	p.waitMu.Do(func() {
+		_ = p.stdin.Close()
+		err := p.cmd.Wait()
+		reapGroup(p.cmd.Process.Pid)
+		untrack(p.cmd.Process.Pid)
+		reapOrphans()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			err = nil
+		}
+
+		if err == nil {
+			p.code = 0
+			return
+		}
+		p.code = exitCodeFromError(err)
+		if ctxErr := p.ctx.Err(); ctxErr != nil {
+			p.waitErr = ctxErr
+			return
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			p.waitErr = nil
+			return
+		}
+		p.waitErr = err
+	})
+	return p.code, p.waitErr
+}
+
+// setGroupCancel makes context cancellation send SIGTERM to the whole group.
+// If the leader is still alive after WaitDelay, exec kills it, Wait returns, and
+// reapGroup then SIGKILLs whatever is left of the group.
+func setGroupCancel(cmd *exec.Cmd) {
+	cmd.WaitDelay = defaultWaitDelay
+	cmd.Cancel = func() error {
+		return killGroup(cmd.Process.Pid, syscall.SIGTERM)
+	}
+}
+
+// reapGroup kills whatever is still running in the group after its leader has
+// exited and been reaped, such as children started with `cmd &`.
+// ponytail: a pgid stays reserved while any member lives, so the only race is a
+// brand-new process taking the same id in the instant after the group empties.
+func reapGroup(pgid int) {
+	_ = killGroup(pgid, syscall.SIGKILL)
+}
+
+func killGroup(pgid int, sig syscall.Signal) error {
+	if pgid <= 0 {
+		return nil
+	}
+	err := syscall.Kill(-pgid, sig)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil
+	}
+	return err
+}
+
+func closeExtraFiles(cmd *exec.Cmd) {
+	for _, f := range cmd.ExtraFiles {
+		_ = f.Close()
+	}
+}
+
+// readStatus reads the exit status a StatusFD wrapper wrote. The writer is
+// dead by now, but a deadline keeps a stray holder of the pipe from blocking.
+func readStatus(r *os.File) (int, bool) {
+	if r == nil {
+		return 0, false
+	}
+	_ = r.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	buf := make([]byte, 16)
+	n, _ := io.ReadFull(r, buf)
+	code, err := strconv.Atoi(strings.TrimSpace(string(buf[:n])))
+	if err != nil || code < 0 || code > 255 {
+		return 0, false
+	}
+	return code, true
+}
+
+func exitCodeFromError(err error) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
+}

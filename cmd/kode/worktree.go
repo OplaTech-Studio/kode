@@ -1,0 +1,409 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/codeindex"
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/lsp"
+	"github.com/SangTran-127/kode/internal/memory"
+	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/SangTran-127/kode/internal/slash"
+	"github.com/SangTran-127/kode/internal/tools"
+)
+
+const (
+	// worktreeCleanupTimeout bounds git calls made after the task's context may
+	// already be cancelled (Ctrl+C), so cleanup still runs but cannot hang.
+	worktreeCleanupTimeout = 30 * time.Second
+	// worktreeSweepAge is how old a leftover worktree must be before the sweep
+	// considers it (Claude Code's cleanupPeriodDays default).
+	worktreeSweepAge = 30 * 24 * time.Hour
+)
+
+// gitSafetyArgs go before every git command kode runs outside the sandbox. A
+// repository's hooks and fsmonitor must not run, and git must not adopt a bare
+// repository it discovers from the working directory: a directory shaped like
+// one can set core.worktree and a filter.<name>.clean command, which git status
+// would run.
+var gitSafetyArgs = []string{
+	"-c", "safe.bareRepository=explicit",
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "core.fsmonitor=false",
+}
+
+// taskWorktree is a linked worktree of the main repository, with the admin
+// dir git keeps for it (<common>/worktrees/<name>) and the common git dir.
+type taskWorktree struct {
+	dir    string
+	gitDir string
+	common string
+}
+
+// newGitWorktreeFactory gives each task sub-agent its own git worktree, the
+// way Claude Code does: a new branch worktree-<name> checked out in
+// ~/.kode/projects/<repo-id>/worktrees/<name>, outside the repository,
+// branched from the default branch unless agent.worktree_base_ref is "head".
+// A clean worktree with no new commits is removed when the task ends; one
+// with work in it is kept and reported, and a sweep later removes leftovers
+// that are old and have nothing in them.
+func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFactory {
+	return func(ctx context.Context, agentName string, childAuth *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
+		wtBase, err := a.worktreesDir()
+		if err != nil {
+			return nil, "", nil, err
+		}
+		a.worktreeSweep.Do(func() { a.sweepWorktrees(ctx, wtBase) })
+
+		name := fmt.Sprintf("%s-%d", agentName, time.Now().UnixMilli())
+		wtDir := filepath.Join(wtBase, name)
+		branch := "worktree-" + name
+		baseRef := a.worktreeBaseRef(ctx)
+
+		if _, err := a.runGit(ctx, "worktree", "add", "-b", branch, wtDir, baseRef); err != nil {
+			a.bestEffortRemoveWorktree(ctx, wtDir, branch)
+			return nil, "", nil, err
+		}
+		fail := func(err error) (agent.ToolExecutor, string, func() error, error) {
+			a.bestEffortRemoveWorktree(ctx, wtDir, branch)
+			return nil, "", nil, err
+		}
+		wt, err := a.openTaskWorktree(ctx, wtDir)
+		if err != nil {
+			return fail(err)
+		}
+		startHead, err := a.runGitIn(ctx, wt, "rev-parse", "HEAD")
+		if err != nil {
+			return fail(err)
+		}
+
+		wtRoot, err := os.OpenRoot(wt.dir)
+		if err != nil {
+			return fail(fmt.Errorf("open worktree root: %w", err))
+		}
+
+		wtWS := a.Workspace
+		wtWS.WorktreeRoot = wt.dir
+		wtWS.CWD = wt.dir
+		wtWS.GitWritePaths = wt.gitWritePaths()
+
+		wtSubdir, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{
+			Workspace:     wtWS,
+			WorkspaceRoot: wtRoot,
+		})
+		if err != nil {
+			_ = wtRoot.Close()
+			return fail(err)
+		}
+
+		wtSkills, err := slash.LoadSkillsCatalog(slash.SkillsOptions{
+			Config:        a.Config,
+			Workspace:     wtWS,
+			WorkspaceRoot: wtRoot,
+		})
+		if err != nil {
+			_ = wtRoot.Close()
+			return fail(err)
+		}
+		// Parallel worktree tasks would each cold-start their own servers (and
+		// ask for trust again); their edits still run post-edit hooks, and the
+		// main agent can run lsp_query once the change lands in its checkout.
+		wtLSP, err := lsp.NewManager(lsp.ManagerOptions{
+			Config:         a.Config,
+			Workspace:      wtWS,
+			WorkspaceRoot:  wtRoot,
+			DisabledReason: "language servers do not run inside task worktrees",
+		})
+		if err != nil {
+			_ = wtRoot.Close()
+			return fail(err)
+		}
+
+		wtReg, err := tools.NewCoreRegistry(tools.CoreOptions{
+			Config:              a.Config,
+			Workspace:           wtWS,
+			WorkspaceRoot:       wtRoot,
+			Authorizer:          childAuth.WithWorktreeRoot(wtWS.WorktreeRoot),
+			ReadTracker:         tools.NewReadTracker(),
+			Approver:            approver,
+			SandboxStatus:       a.SandboxStatus,
+			SelfExecutable:      a.SelfExecutable,
+			SubdirRules:         wtSubdir.LoadOnce,
+			PostEditDiagnostics: wtLSP.PostEditDiagnostics,
+		})
+		if err != nil {
+			_ = wtLSP.Close()
+			_ = wtRoot.Close()
+			return fail(err)
+		}
+		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP)); err != nil {
+			_ = wtLSP.Close()
+			_ = wtReg.Close()
+			_ = wtRoot.Close()
+			return fail(err)
+		}
+		if err := wtReg.Register(wtSkills.NewTool()); err != nil {
+			_ = wtLSP.Close()
+			_ = wtReg.Close()
+			_ = wtRoot.Close()
+			return fail(err)
+		}
+		// Task worktrees keep their index local so experimental branch edits do not
+		// overwrite the shared remote code index on kode server.
+		wtIdx, err := a.attachCodeIndex(ctx, wtReg, wtWS, wtRoot, wtSubdir.LoadOnce, approver, false)
+		if err != nil {
+			_ = wtLSP.Close()
+			_ = wtReg.Close()
+			_ = wtRoot.Close()
+			return fail(err)
+		}
+		if err := a.attachMemoryTools(ctx, wtReg, approver); err != nil {
+			_ = wtIdx.Close()
+			_ = wtLSP.Close()
+			_ = wtReg.Close()
+			_ = wtRoot.Close()
+			return fail(err)
+		}
+
+		cleanup := func() error {
+			closeErr := errors.Join(wtLSP.Close(), wtIdx.Close(), wtReg.Close(), wtRoot.Close())
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
+			defer cancel()
+			kept := func(why error) error {
+				return errors.Join(closeErr, fmt.Errorf("worktree kept at %s on branch %s: %w", wt.dir, branch, why))
+			}
+			status, err := a.runGitIn(cctx, wt, "status", "--porcelain")
+			if err != nil {
+				return kept(err)
+			}
+			head, err := a.runGitIn(cctx, wt, "rev-parse", "HEAD")
+			if err != nil {
+				return kept(err)
+			}
+			if status != "" || head != startHead {
+				return kept(errors.New("it has uncommitted changes or new commits"))
+			}
+			if err := a.removeWorktree(cctx, wtDir, branch); err != nil {
+				return errors.Join(closeErr, err)
+			}
+			a.purgeWorktreeIndexIfInitialized(cctx, wt.dir)
+			return closeErr
+		}
+		return agent.WithSkills(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries), wt.dir, cleanup, nil
+	}
+}
+
+// worktreesDir returns ~/.kode/projects/<repo-id>/worktrees, created 0700.
+// Living outside the repository, the checkouts never show in git status, and
+// nothing a cloned tree or a sandboxed command writes can appear there.
+func (a *app) worktreesDir() (string, error) {
+	base := a.Workspace.WorktreesDir
+	if strings.TrimSpace(base) == "" {
+		return "", errors.New("task worktrees need a project state dir")
+	}
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		return "", fmt.Errorf("create worktrees dir: %w", err)
+	}
+	return base, nil
+}
+
+// worktreeBaseRef returns what a new worktree branches from: HEAD when
+// agent.worktree_base_ref is "head", otherwise the remote's default branch,
+// falling back to HEAD for a repository without one.
+func (a *app) worktreeBaseRef(ctx context.Context) string {
+	if a.Config.Agent.WorktreeBaseRef == "head" {
+		return "HEAD"
+	}
+	ref, err := a.runGit(ctx, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	if err != nil || ref == "" {
+		return "HEAD"
+	}
+	return ref
+}
+
+// commonGitDir returns the main repository's common git dir, symlinks resolved.
+func (a *app) commonGitDir(ctx context.Context) (string, error) {
+	common, err := a.runGit(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(common)
+}
+
+// openTaskWorktree accepts dir only when it is a linked worktree of the main
+// repository by git's own records: its .git file names an admin dir in this
+// repository's common git dir, and that admin dir points back at it. Every
+// git command later run for it names that admin dir explicitly.
+func (a *app) openTaskWorktree(ctx context.Context, dir string) (taskWorktree, error) {
+	common, err := a.commonGitDir(ctx)
+	if err != nil {
+		return taskWorktree{}, err
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return taskWorktree{}, err
+	}
+	gitDir, wtCommon, ok := config.LinkedWorktreeGitDir(resolved)
+	if !ok || wtCommon != common {
+		return taskWorktree{}, fmt.Errorf("%s is not a linked worktree of %s", dir, a.Workspace.WorktreeRoot)
+	}
+	return taskWorktree{dir: resolved, gitDir: gitDir, common: common}, nil
+}
+
+// gitWritePaths lists the shared git metadata a commit in the worktree writes
+// outside it: objects, refs, logs and the worktree's own admin dir. Paths are
+// only granted when the common dir is named .git, because the sandbox rule
+// that keeps hooks and config read-only matches on that name.
+func (wt taskWorktree) gitWritePaths() []string {
+	if filepath.Base(wt.common) != ".git" {
+		return nil
+	}
+	return []string{
+		filepath.Join(wt.common, "objects"),
+		filepath.Join(wt.common, "refs"),
+		filepath.Join(wt.common, "logs"),
+		wt.gitDir,
+	}
+}
+
+// listedWorktree is one entry of `git worktree list --porcelain`.
+type listedWorktree struct {
+	path   string
+	branch string
+}
+
+func parseWorktreeList(out string) []listedWorktree {
+	var list []listedWorktree
+	for line := range strings.SplitSeq(out, "\n") {
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			list = append(list, listedWorktree{path: p})
+		} else if b, ok := strings.CutPrefix(line, "branch "); ok && len(list) > 0 {
+			list[len(list)-1].branch = b
+		}
+	}
+	return list
+}
+
+// sweepWorktrees removes leftover task worktrees (for example from a crash)
+// older than worktreeSweepAge that hold no work: a clean status and no commit
+// that is not also on another branch or a remote. It only considers worktrees
+// the main repository's git lists, that sit directly in wtBase on their own
+// worktree-<name> branch, and that openTaskWorktree accepts; a directory
+// merely found on disk is never entered. Worktrees an older kode left in
+// <repo>/.kode/worktrees are not swept.
+func (a *app) sweepWorktrees(ctx context.Context, wtBase string) {
+	base, err := filepath.EvalSymlinks(wtBase)
+	if err != nil {
+		return
+	}
+	out, err := a.runGit(ctx, "worktree", "list", "--porcelain")
+	if err != nil {
+		return
+	}
+	for _, e := range parseWorktreeList(out) {
+		dir, err := filepath.EvalSymlinks(e.path)
+		if err != nil || filepath.Dir(dir) != base {
+			continue
+		}
+		branch := "worktree-" + filepath.Base(dir)
+		if e.branch != "refs/heads/"+branch {
+			continue
+		}
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || time.Since(info.ModTime()) < worktreeSweepAge {
+			continue
+		}
+		wt, err := a.openTaskWorktree(ctx, dir)
+		if err != nil {
+			continue
+		}
+		if status, err := a.runGitIn(ctx, wt, "status", "--porcelain"); err != nil || status != "" {
+			continue
+		}
+		unique, err := a.runGitIn(ctx, wt, "rev-list", "--count", "HEAD", "--not",
+			"--exclude="+branch, "--branches", "--remotes")
+		if err != nil || unique != "0" {
+			continue
+		}
+		if err := a.removeWorktree(ctx, e.path, branch); err == nil {
+			a.purgeWorktreeIndexIfInitialized(ctx, dir)
+		}
+	}
+}
+
+func (a *app) purgeWorktreeIndexIfInitialized(ctx context.Context, wtDir string) {
+	if a.StateDB == nil || strings.TrimSpace(a.Workspace.StateDBPath) == "" {
+		return
+	}
+	if _, err := os.Stat(a.Workspace.StateDBPath); err != nil {
+		return
+	}
+	_ = codeindex.NewStore(a.StateDB).PurgeWorktree(ctx, wtDir)
+}
+
+// removeWorktree removes the worktree and deletes its branch, both from the
+// main repository.
+func (a *app) removeWorktree(ctx context.Context, wtDir, branch string) error {
+	if _, err := a.runGit(ctx, "worktree", "remove", "--force", wtDir); err != nil {
+		return fmt.Errorf("remove worktree %s: %w", wtDir, err)
+	}
+	if _, err := a.runGit(ctx, "branch", "-D", branch); err != nil {
+		return fmt.Errorf("delete branch %s: %w", branch, err)
+	}
+	return nil
+}
+
+// runGit runs git in the main repository (see gitSafetyArgs) and returns
+// trimmed stdout.
+func (a *app) runGit(ctx context.Context, args ...string) (string, error) {
+	return a.execGit(ctx, a.Workspace.WorktreeRoot, args)
+}
+
+// runGitIn runs git for a task worktree with its admin dir and working tree
+// named explicitly, so nothing inside the worktree decides which repository
+// or config git uses.
+func (a *app) runGitIn(ctx context.Context, wt taskWorktree, args ...string) (string, error) {
+	return a.execGit(ctx, wt.dir, append([]string{"--git-dir=" + wt.gitDir, "--work-tree=" + wt.dir}, args...))
+}
+
+func (a *app) execGit(ctx context.Context, dir string, args []string) (string, error) {
+	res, err := procgroup.Run(ctx, procgroup.Spec{
+		Path: "git",
+		Args: append(append([]string{}, gitSafetyArgs...), args...),
+		Dir:  dir,
+		Env:  config.ChildEnv(a.Config),
+	})
+	if err != nil {
+		return "", err
+	}
+	if res.ExitCode != 0 {
+		msg := strings.TrimSpace(string(res.Stderr))
+		if msg == "" {
+			msg = strings.TrimSpace(string(res.Stdout))
+		}
+		sub := args[0]
+		for _, arg := range args {
+			if !strings.HasPrefix(arg, "-") {
+				sub = arg
+				break
+			}
+		}
+		return "", fmt.Errorf("git %s exited %d: %s", sub, res.ExitCode, msg)
+	}
+	return strings.TrimSpace(string(res.Stdout)), nil
+}
+
+// bestEffortRemoveWorktree runs on failure paths, often after ctx was cancelled.
+func (a *app) bestEffortRemoveWorktree(ctx context.Context, wtDir, branch string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
+	defer cancel()
+	_, _ = a.runGit(cctx, "worktree", "remove", "--force", wtDir)
+	_, _ = a.runGit(cctx, "branch", "-D", branch)
+}

@@ -1,0 +1,316 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/SangTran-127/kode/internal/sandbox"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+const (
+	defaultShellTimeout = 120 * time.Second
+	maxShellTimeout     = 10 * time.Minute
+)
+
+type shellArgs struct {
+	Command   string `json:"command"`
+	TimeoutMs int    `json:"timeout_ms,omitempty"`
+}
+
+type shellTool struct {
+	state *sharedFSState
+}
+
+func newShellTool(st *sharedFSState) Tool {
+	return &shellTool{state: st}
+}
+
+func (t *shellTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "bash",
+		Description: "Execute a shell command inside the workspace (AST-inspected, process-group managed, and OS-sandboxed).",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "command": {
+      "type": "string",
+      "description": "Shell command to execute in the workspace root."
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "description": "Optional timeout in milliseconds (default: 120000, max: 600000)."
+    }
+  },
+  "required": ["command"]
+}`),
+	}
+}
+
+func (t *shellTool) Risk(raw json.RawMessage) (RiskLevel, string) {
+	var a shellArgs
+	_ = json.Unmarshal(raw, &a)
+	cmd := strings.TrimSpace(a.Command)
+	if idx := strings.IndexByte(cmd, '\n'); idx >= 0 {
+		cmd = cmd[:idx] + " ..."
+	}
+	if len(cmd) > 80 {
+		cmd = cmd[:80] + "..."
+	}
+	return RiskExecShell, "bash: " + cmd
+}
+
+func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return CallOutput{}, err
+	}
+
+	args, argErr := decodeToolArgs[shellArgs](raw, "bash")
+	if argErr != nil {
+		return *argErr, nil
+	}
+	cmdStr := strings.TrimSpace(args.Command)
+	if cmdStr == "" {
+		return CallOutput{Content: "bash: command is required", IsError: true}, nil
+	}
+
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	if ac.Authorizer == nil {
+		return CallOutput{Content: "bash: permission authorizer is not configured", IsError: true}, nil
+	}
+
+	plan := ac.Authorizer.EvaluateShell(cmdStr)
+	if plan.Decision == agent.DecisionDeny {
+		return CallOutput{
+			Content: "command denied by policy: " + plan.Reason,
+			Summary: "denied",
+			IsError: true,
+		}, nil
+	}
+
+	useDirectArgv := plan.Decision == agent.DecisionAllow && len(plan.DirectArgv) > 0
+
+	// Never run outside the OS sandbox without a person saying yes, whatever the
+	// authorizer decided.
+	if !t.state.sandboxStatus.Available {
+		plan.Decision = agent.DecisionAsk
+		const note = "OS sandbox unavailable: the command would run unsandboxed"
+		if !strings.Contains(plan.Reason, "sandbox") {
+			plan.Reason = strings.TrimPrefix(plan.Reason+"; "+note, "; ")
+		}
+	}
+
+	if plan.Decision == agent.DecisionAsk {
+		if t.state.approver == nil || !t.state.approver.CanAnswer() {
+			return CallOutput{
+				Content: fmt.Sprintf("command requires interactive approval (%s)", plan.Reason),
+				Summary: "approval required",
+				IsError: true,
+			}, nil
+		}
+
+		res, err := t.state.approver.ApproveShell(ctx, ui.ShellPrompt{
+			AgentName:        ac.Name,
+			IsSubagent:       ac.IsSubagent,
+			Command:          cmdStr,
+			Reason:           plan.Reason,
+			PersistPrefixes:  plan.PersistPrefixes,
+			CanPersistPrefix: plan.CanPersistPrefix,
+		})
+		if err != nil {
+			return CallOutput{}, fmt.Errorf("bash: approval: %w", err)
+		}
+		if !res.Approved {
+			msg := "command was not approved"
+			if res.Feedback != "" {
+				msg += "; feedback: " + res.Feedback
+			}
+			return CallOutput{
+				Content:      msg,
+				Summary:      "rejected",
+				IsError:      true,
+				UserRejected: true,
+				Feedback:     res.Feedback,
+			}, nil
+		}
+		if res.Choice == ui.ChoicePersist && plan.CanPersistPrefix && !ac.IsSubagent && len(plan.PersistPrefixes) > 0 {
+			_ = ac.Authorizer.PersistShellPrefixes(plan.PersistPrefixes)
+		}
+	}
+
+	timeout := defaultShellTimeout
+	if args.TimeoutMs > 0 {
+		timeout = min(time.Duration(args.TimeoutMs)*time.Millisecond, maxShellTimeout)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	childEnv := withChildTmpDir(config.ChildEnv(t.state.cfg), t.state.ws.SandboxTmpDir)
+	var spec procgroup.Spec
+	if useDirectArgv {
+		spec = procgroup.Spec{
+			Path: plan.DirectArgv[0],
+			Args: plan.DirectArgv[1:],
+			Dir:  t.state.ws.WorktreeRoot,
+			Env:  childEnv,
+		}
+	} else {
+		spec = procgroup.Spec{
+			Path: "zsh",
+			Args: []string{"-c", cmdStr},
+			Dir:  t.state.ws.WorktreeRoot,
+			Env:  childEnv,
+		}
+	}
+
+	var policy *sandbox.Policy
+	if t.state.sandboxStatus.Available {
+		p := sandbox.DefaultPolicy(t.state.ws, plan.NeedsNetwork)
+		policy = &p
+	}
+
+	out := executeShellSpec(runCtx, timeout, t.state.runner, spec, policy)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return CallOutput{}, ctxErr
+	}
+	return out, nil
+}
+
+// UserCommand is what a command the user ran in bash mode printed, each
+// stream cut like bash tool output, and its exit code. Stderr ends with a
+// bracketed note when the command timed out or hit the output cap.
+type UserCommand struct {
+	Stdout   string
+	Stderr   string
+	ExitCode int
+}
+
+// RunUserCommand runs cmd as the user typed it in bash mode. Only the user's
+// keystrokes reach it, never the model, so it runs as their own shell would:
+// no permission rules, no prompt, no OS sandbox, and the environment kode was
+// started with minus kode's own API keys (config.UserShellEnv). It keeps the
+// bash tool's process handling: zsh in its own process group in the
+// session's worktree, stdin from /dev/null, the default timeout, the output
+// caps and truncation. When ctx ends first, the process group is killed and
+// ctx's error comes back with what it printed so far.
+func (r *Registry) RunUserCommand(ctx context.Context, cmd string) (UserCommand, error) {
+	t, _ := r.Get("bash")
+	sh, ok := t.(*shellTool)
+	if !ok {
+		return UserCommand{}, errors.New("bash mode needs the bash tool")
+	}
+	return sh.runUser(ctx, cmd, r.truncator)
+}
+
+func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator) (UserCommand, error) {
+	cmdStr = strings.TrimSpace(cmdStr)
+	if cmdStr == "" {
+		return UserCommand{}, errors.New("command is empty")
+	}
+	runCtx, cancel := context.WithTimeout(ctx, defaultShellTimeout)
+	defer cancel()
+	res, err := t.state.runner(runCtx, procgroup.Spec{
+		Path: "zsh",
+		Args: []string{"-c", cmdStr},
+		Dir:  t.state.ws.WorktreeRoot,
+		Env:  config.UserShellEnv(t.state.cfg),
+	}, nil)
+
+	var notes []string
+	switch {
+	case ctx.Err() != nil:
+		err = ctx.Err()
+	case err != nil && runCtx.Err() != nil:
+		notes, err = append(notes, fmt.Sprintf("command timed out after %s", defaultShellTimeout)), nil
+	case err != nil:
+		return UserCommand{}, fmt.Errorf("run command: %w", err)
+	}
+	if res.Truncated {
+		notes = append(notes, fmt.Sprintf("stream capped at %d MiB by procgroup", procgroup.MaxOutputBytes>>20))
+	}
+	stderr := strings.TrimRight(string(res.Stderr), "\n")
+	for _, n := range notes {
+		stderr = strings.TrimLeft(stderr+"\n["+n+"]", "\n")
+	}
+	return UserCommand{
+		Stdout:   trunc.Truncate("bash", strings.TrimRight(string(res.Stdout), "\n")),
+		Stderr:   trunc.Truncate("bash", stderr),
+		ExitCode: res.ExitCode,
+	}, err
+}
+
+func executeShellSpec(
+	runCtx context.Context,
+	timeout time.Duration,
+	runner CommandRunner,
+	spec procgroup.Spec,
+	policy *sandbox.Policy,
+) CallOutput {
+	started := time.Now()
+	res, runErr := runner(runCtx, spec, policy)
+	elapsed := time.Since(started)
+
+	if runErr != nil {
+		if runCtx.Err() != nil {
+			return CallOutput{
+				Content: combineProcessStreams(res, fmt.Sprintf("command timed out after %s", timeout)),
+				Summary: fmt.Sprintf("timeout, %.1fs", elapsed.Seconds()),
+				IsError: true,
+			}
+		}
+		return CallOutput{
+			Content: fmt.Sprintf("execute command failed: %v", runErr),
+			Summary: "exec error",
+			IsError: true,
+		}
+	}
+
+	statusNote := ""
+	if res.Truncated {
+		statusNote = fmt.Sprintf("stream capped at %d MiB by procgroup", procgroup.MaxOutputBytes>>20)
+	}
+	body := combineProcessStreams(res, statusNote)
+	if res.ExitCode != 0 {
+		return CallOutput{
+			Content: fmt.Sprintf("exit code %d\n%s", res.ExitCode, body),
+			Summary: fmt.Sprintf("exit %d, %.1fs", res.ExitCode, elapsed.Seconds()),
+			IsError: true,
+		}
+	}
+	if body == "" {
+		body = "(no output)"
+	}
+	return CallOutput{
+		Content: body,
+		Summary: fmt.Sprintf("pass, %.1fs", elapsed.Seconds()),
+	}
+}
+
+func combineProcessStreams(res procgroup.Result, note string) string {
+	stdout := strings.TrimRight(string(res.Stdout), "\n")
+	stderr := strings.TrimRight(string(res.Stderr), "\n")
+
+	var parts []string
+	if stdout != "" {
+		parts = append(parts, stdout)
+	}
+	if stderr != "" {
+		if stdout != "" {
+			parts = append(parts, "stderr:\n"+stderr)
+		} else {
+			parts = append(parts, stderr)
+		}
+	}
+	if note != "" {
+		parts = append(parts, "["+note+"]")
+	}
+	return strings.Join(parts, "\n")
+}

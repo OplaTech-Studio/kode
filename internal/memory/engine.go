@@ -1,0 +1,440 @@
+package memory
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/SangTran-127/kode/internal/sqlite"
+)
+
+// FactOrigin distinguishes facts created locally by kode from read-only facts
+// mirrored from kode server's Graphiti knowledge graph.
+type FactOrigin string
+
+const (
+	OriginLocal  FactOrigin = "local"
+	OriginServer FactOrigin = "server"
+)
+
+const (
+	// OutboxOpAddEpisode queues an episode for idempotent ingestion via POST /memory/add.
+	OutboxOpAddEpisode = "add_episode"
+	// OutboxOpInvalidateEdge queues POST /edges/{uuid}/invalidate for a server fact.
+	OutboxOpInvalidateEdge = "invalidate_edge"
+)
+
+var (
+	// ErrFactNotFound is returned when Invalidate or SupersedesID names an unknown fact ID.
+	ErrFactNotFound = errors.New("memory fact not found")
+	// ErrReadOnlyFact is returned when local code attempts to edit or invalidate a server-owned fact.
+	ErrReadOnlyFact = errors.New("server-extracted memory fact is read-only locally")
+	// ErrFactInactive is returned when SupersedesID names a fact that is already
+	// superseded or invalidated; the error text names what replaced it.
+	ErrFactInactive = errors.New("memory fact is no longer active")
+)
+
+// FactInput specifies a structured temporal relation to record in local SQLite.
+type FactInput struct {
+	Subject      string
+	Relation     string
+	Object       string
+	Detail       string
+	SupersedesID string
+}
+
+// FactRecord represents one temporal relation stored in the local memory graph.
+type FactRecord struct {
+	ID            string
+	Subject       string
+	Relation      string
+	Object        string
+	Detail        string
+	Origin        FactOrigin
+	ValidFrom     time.Time
+	InvalidatedAt *time.Time
+}
+
+// EpisodeInput holds a raw episode note recorded for a session.
+type EpisodeInput struct {
+	SessionID string
+	Content   string
+}
+
+// Engine is kode's local-first Temporal Memory contract.
+type Engine interface {
+	Search(ctx context.Context, query string, limit int) ([]FactRecord, error)
+	UpsertFact(ctx context.Context, in FactInput) (FactRecord, error)
+	// Invalidate retires a fact. A local fact changes at once; a server fact is
+	// only queued for the server (serverQueued) and its local mirror changes
+	// when the feed returns it.
+	Invalidate(ctx context.Context, factID string, reason string) (serverQueued bool, err error)
+	RecordEpisode(ctx context.Context, in EpisodeInput) error
+}
+
+// OutboxEntry is one pending FIFO operation in mem_sync_outbox, bound to the
+// remote_repo_key it was queued for.
+type OutboxEntry struct {
+	Seq           int64
+	JobID         string
+	Op            string
+	RemoteRepoKey string
+	Message       string
+	SessionID     string
+	EdgeUUID      string
+	Reason        string
+	CreatedAt     time.Time
+}
+
+// ServerFact describes one hydrated RELATES_TO edge from kode server (/facts/snapshot or /facts/feed).
+type ServerFact struct {
+	UUID      string
+	Source    string
+	Relation  string
+	Target    string
+	Fact      string
+	ValidAt   time.Time
+	InvalidAt *time.Time
+}
+
+// FeedChange represents one ordered change event from GET /projects/{id}/facts/feed.
+type FeedChange struct {
+	Seq  int64
+	Op   string // "upsert", "delete", or "reset"
+	UUID string
+	Fact *ServerFact
+}
+
+// SyncCursor tracks snapshot bootstrap and incremental feed position for a remote_repo_key.
+type SyncCursor struct {
+	RemoteRepoKey  string
+	ProjectID      string
+	ServerURL      string
+	SnapshotDone   bool
+	SnapshotCursor string
+	AfterSeq       int64
+}
+
+// GraphStats summarizes local temporal memory state for /doctor diagnostics.
+type GraphStats struct {
+	ActiveFacts   int
+	ServerFacts   int
+	OutboxPending int
+	DeadLetter    int
+}
+
+// FactsSummary renders the fact counts for /doctor, e.g. "1 active fact (0 server)".
+func (st GraphStats) FactsSummary() string {
+	return fmt.Sprintf("%s (%d server)", plural(st.ActiveFacts, "active fact"), st.ServerFacts)
+}
+
+// OutboxSummary renders the outbox counts for /doctor.
+func (st GraphStats) OutboxSummary() string {
+	return fmt.Sprintf("%d outbox pending, %s", st.OutboxPending, plural(st.DeadLetter, "dead-letter row"))
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// MirrorStore is the persistence contract used by remotesync to push outbox items
+// and apply snapshot/feed facts into the local SQLite mirror.
+type MirrorStore interface {
+	// PendingOutbox returns pending rows queued for remoteRepoKey in FIFO order.
+	// Rows that cannot be decoded are moved to dead-letter, never returned.
+	PendingOutbox(ctx context.Context, remoteRepoKey string, limit int) ([]OutboxEntry, error)
+	AckOutbox(ctx context.Context, seq int64) error
+	DeadLetterOutbox(ctx context.Context, seq int64, reason string) error
+	// ClaimUnkeyedOutbox binds pending rows queued without a key to remoteRepoKey.
+	ClaimUnkeyedOutbox(ctx context.Context, remoteRepoKey string) error
+	// CountOutboxForOtherKeys counts pending rows bound to a key other than remoteRepoKey.
+	CountOutboxForOtherKeys(ctx context.Context, remoteRepoKey string) (int, error)
+	// DropOutboxForOtherKeys deletes pending rows bound to a key other than remoteRepoKey.
+	DropOutboxForOtherKeys(ctx context.Context, remoteRepoKey string) error
+	LoadCursor(ctx context.Context, remoteRepoKey string) (SyncCursor, bool, error)
+	ApplySnapshotPage(ctx context.Context, cursor SyncCursor, facts []ServerFact) error
+	ApplyFeedBatch(ctx context.Context, cursor SyncCursor, changes []FeedChange) error
+	PurgeServerFacts(ctx context.Context) error
+	Stats(ctx context.Context) (GraphStats, error)
+}
+
+// DBProvider abstracts lazy *sql.DB acquisition (implemented by *sqlite.LazyDB).
+type DBProvider interface {
+	DB(ctx context.Context) (*sql.DB, error)
+}
+
+const migrationV3MemorySQL = `
+CREATE TABLE sessions (
+	id                TEXT PRIMARY KEY,
+	cwd               TEXT NOT NULL,
+	worktree_root     TEXT NOT NULL,
+	title             TEXT NOT NULL DEFAULT '',
+	prefix_json       TEXT NOT NULL,
+	tool_specs_sha256 TEXT NOT NULL,
+	system_sha256     TEXT NOT NULL,
+	message_count     INTEGER NOT NULL DEFAULT 0,
+	input_tokens      INTEGER NOT NULL DEFAULT 0,
+	cached_tokens     INTEGER NOT NULL DEFAULT 0,
+	output_tokens     INTEGER NOT NULL DEFAULT 0,
+	created_at        TEXT NOT NULL,
+	updated_at        TEXT NOT NULL
+);
+CREATE INDEX idx_sessions_cwd_updated
+	ON sessions(cwd, updated_at DESC);
+
+CREATE TABLE session_messages (
+	session_id   TEXT NOT NULL,
+	seq          INTEGER NOT NULL,
+	message_json TEXT NOT NULL,
+	created_at   TEXT NOT NULL,
+	PRIMARY KEY (session_id, seq),
+	FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE mem_entities (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	name       TEXT NOT NULL COLLATE NOCASE UNIQUE,
+	summary    TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE mem_relations (
+	rowid_pk            INTEGER PRIMARY KEY AUTOINCREMENT,
+	id                  TEXT NOT NULL UNIQUE,
+	subject_id          INTEGER NOT NULL REFERENCES mem_entities(id),
+	subject             TEXT NOT NULL,
+	relation            TEXT NOT NULL,
+	object_id           INTEGER NOT NULL REFERENCES mem_entities(id),
+	object              TEXT NOT NULL,
+	detail              TEXT NOT NULL DEFAULT '',
+	origin              TEXT NOT NULL DEFAULT 'local',
+	valid_from          TEXT NOT NULL,
+	invalidated_at      TEXT,
+	invalidation_reason TEXT NOT NULL DEFAULT '',
+	created_at          TEXT NOT NULL
+);
+CREATE INDEX idx_mem_relations_subject_active
+	ON mem_relations(subject_id) WHERE invalidated_at IS NULL;
+CREATE INDEX idx_mem_relations_object_active
+	ON mem_relations(object_id) WHERE invalidated_at IS NULL;
+CREATE INDEX idx_mem_relations_origin
+	ON mem_relations(origin);
+
+CREATE VIRTUAL TABLE mem_relations_fts USING fts5(
+	subject,
+	relation,
+	object,
+	detail,
+	tokenize = 'unicode61 tokenchars ''_.-'''
+);
+
+CREATE TRIGGER trg_mem_relations_ai AFTER INSERT ON mem_relations BEGIN
+	INSERT INTO mem_relations_fts(rowid, subject, relation, object, detail)
+	VALUES (new.rowid_pk, new.subject, new.relation, new.object, new.detail);
+END;
+
+CREATE TRIGGER trg_mem_relations_ad AFTER DELETE ON mem_relations BEGIN
+	DELETE FROM mem_relations_fts WHERE rowid = old.rowid_pk;
+END;
+
+CREATE TRIGGER trg_mem_relations_au AFTER UPDATE OF subject, relation, object, detail ON mem_relations BEGIN
+	DELETE FROM mem_relations_fts WHERE rowid = old.rowid_pk;
+	INSERT INTO mem_relations_fts(rowid, subject, relation, object, detail)
+	VALUES (new.rowid_pk, new.subject, new.relation, new.object, new.detail);
+END;
+
+CREATE TABLE mem_episodes (
+	id         TEXT PRIMARY KEY,
+	session_id TEXT NOT NULL DEFAULT '',
+	content    TEXT NOT NULL,
+	created_at TEXT NOT NULL
+);
+
+CREATE TABLE mem_sync_outbox (
+	seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+	job_id       TEXT NOT NULL UNIQUE,
+	op           TEXT NOT NULL,
+	payload_json TEXT NOT NULL,
+	created_at   TEXT NOT NULL
+);
+
+CREATE TABLE mem_sync_cursor (
+	remote_repo_key TEXT PRIMARY KEY,
+	project_id      TEXT NOT NULL,
+	snapshot_done   INTEGER NOT NULL DEFAULT 0,
+	snapshot_cursor TEXT NOT NULL DEFAULT '',
+	after_seq       INTEGER NOT NULL DEFAULT 0,
+	updated_at      TEXT NOT NULL
+);
+`
+
+// migrationV4MemorySQL must never change once released (its checksum is stored
+// in state.db). It:
+//   - rebuilds mem_relations_fts with the default unicode61 tokenizer, which
+//     splits on '_', '.' and '-', so "logger" finds "uses_logger";
+//   - binds each outbox row to the remote_repo_key it was queued for and adds a
+//     dead-letter state with the last error. Rows queued before this version
+//     keep an empty key; remotesync binds them on the first trust check to the
+//     key remote.yaml already trusted (or the key being confirmed), so a later
+//     key change still asks before anything is sent elsewhere;
+//   - records the server URL with the feed cursor. Cursors from before this
+//     version have an empty URL, so the first sync re-reads the snapshot once;
+//   - adds sessions.revision for concurrent-resume detection (existing rows
+//     start at 0, new rows at 1) and drops the never-read system_sha256 column
+//     (the hash stays inside prefix_json).
+const migrationV4MemorySQL = `
+DROP TRIGGER trg_mem_relations_ai;
+DROP TRIGGER trg_mem_relations_ad;
+DROP TRIGGER trg_mem_relations_au;
+DROP TABLE mem_relations_fts;
+
+CREATE VIRTUAL TABLE mem_relations_fts USING fts5(
+	subject,
+	relation,
+	object,
+	detail,
+	tokenize = 'unicode61'
+);
+
+INSERT INTO mem_relations_fts(rowid, subject, relation, object, detail)
+	SELECT rowid_pk, subject, relation, object, detail FROM mem_relations;
+
+CREATE TRIGGER trg_mem_relations_ai AFTER INSERT ON mem_relations BEGIN
+	INSERT INTO mem_relations_fts(rowid, subject, relation, object, detail)
+	VALUES (new.rowid_pk, new.subject, new.relation, new.object, new.detail);
+END;
+
+CREATE TRIGGER trg_mem_relations_ad AFTER DELETE ON mem_relations BEGIN
+	DELETE FROM mem_relations_fts WHERE rowid = old.rowid_pk;
+END;
+
+CREATE TRIGGER trg_mem_relations_au AFTER UPDATE OF subject, relation, object, detail ON mem_relations BEGIN
+	DELETE FROM mem_relations_fts WHERE rowid = old.rowid_pk;
+	INSERT INTO mem_relations_fts(rowid, subject, relation, object, detail)
+	VALUES (new.rowid_pk, new.subject, new.relation, new.object, new.detail);
+END;
+
+ALTER TABLE mem_sync_outbox ADD COLUMN remote_repo_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE mem_sync_outbox ADD COLUMN state TEXT NOT NULL DEFAULT 'pending';
+ALTER TABLE mem_sync_outbox ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_mem_sync_outbox_pending
+	ON mem_sync_outbox(remote_repo_key, seq) WHERE state = 'pending';
+
+ALTER TABLE mem_sync_cursor ADD COLUMN server_url TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE sessions ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sessions DROP COLUMN system_sha256;
+`
+
+// Migrations returns the immutable SQLite schema migrations owned by package memory
+// (starting at Version 3 after codeindex's Versions 1 and 2).
+func Migrations() []sqlite.Migration {
+	return []sqlite.Migration{
+		{
+			Version: 3,
+			Name:    "memory_sessions_temporal_graph_sync",
+			SQL:     migrationV3MemorySQL,
+		},
+		{
+			Version: 4,
+			Name:    "memory_fts_tokenizer_outbox_binding_session_revision",
+			SQL:     migrationV4MemorySQL,
+		},
+	}
+}
+
+// ParseStoredTime parses an RFC 3339 timestamp written by this package,
+// returning the zero time for anything else.
+func ParseStoredTime(raw string) time.Time {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, raw); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// EscapeLike escapes s for a SQL LIKE pattern used with ESCAPE '\'.
+func EscapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// TruncateUTF8 cuts s to at most maxBytes without splitting a rune.
+func TruncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+var (
+	uuidMu      sync.Mutex
+	uuidLastMS  uint64
+	uuidCounter uint16
+)
+
+// NewUUIDv7 generates an RFC 9562 Version 7 UUID ordered monotonically even across
+// calls within the same millisecond.
+func NewUUIDv7() string {
+	var raw [16]byte
+	_, _ = rand.Read(raw[8:])
+
+	nowMS := uint64(max(0, time.Now().UnixMilli()))
+
+	uuidMu.Lock()
+	switch {
+	case nowMS > uuidLastMS:
+		uuidLastMS = nowMS
+		uuidCounter = 0
+	default:
+		uuidCounter++
+		if uuidCounter > 0x0fff {
+			uuidLastMS++
+			uuidCounter = 0
+		}
+	}
+	ms := uuidLastMS
+	seq := uuidCounter
+	uuidMu.Unlock()
+
+	raw[0] = byte(ms >> 40)
+	raw[1] = byte(ms >> 32)
+	raw[2] = byte(ms >> 24)
+	raw[3] = byte(ms >> 16)
+	raw[4] = byte(ms >> 8)
+	raw[5] = byte(ms)
+
+	binary.BigEndian.PutUint16(raw[6:8], 0x7000|(seq&0x0fff))
+	raw[8] = (raw[8] & 0x3f) | 0x80
+
+	var dst [36]byte
+	hex.Encode(dst[0:8], raw[0:4])
+	dst[8] = '-'
+	hex.Encode(dst[9:13], raw[4:6])
+	dst[13] = '-'
+	hex.Encode(dst[14:18], raw[6:8])
+	dst[18] = '-'
+	hex.Encode(dst[19:23], raw[8:10])
+	dst[23] = '-'
+	hex.Encode(dst[24:36], raw[10:16])
+	return string(dst[:])
+}

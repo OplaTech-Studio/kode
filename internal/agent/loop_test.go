@@ -1,0 +1,889 @@
+package agent_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+type scriptedStep struct {
+	resp llm.ChatResponse
+	err  error
+}
+
+type scriptedLoopClient struct {
+	mu    sync.Mutex
+	steps []scriptedStep
+	reqs  []llm.ChatRequest
+}
+
+func (c *scriptedLoopClient) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return llm.ChatResponse{}, err
+	}
+	c.mu.Lock()
+	c.reqs = append(c.reqs, cloneChatReq(req))
+	if len(c.steps) == 0 {
+		c.mu.Unlock()
+		return llm.ChatResponse{}, errors.New("unexpected extra StreamChat call")
+	}
+	step := c.steps[0]
+	c.steps = c.steps[1:]
+	c.mu.Unlock()
+
+	if step.err != nil {
+		return llm.ChatResponse{}, step.err
+	}
+	if onEvent != nil {
+		if step.resp.Message.ReasoningContent != "" {
+			if err := onEvent(llm.StreamEvent{ReasoningDelta: step.resp.Message.ReasoningContent}); err != nil {
+				return llm.ChatResponse{}, err
+			}
+		}
+		if step.resp.Message.Content != "" {
+			if err := onEvent(llm.StreamEvent{TextDelta: step.resp.Message.Content}); err != nil {
+				return llm.ChatResponse{}, err
+			}
+		}
+	}
+	return step.resp, nil
+}
+
+func (*scriptedLoopClient) Embed(context.Context, string, []string) ([][]float32, error) {
+	return nil, nil
+}
+
+func cloneChatReq(req llm.ChatRequest) llm.ChatRequest {
+	raw, _ := json.Marshal(req)
+	var out llm.ChatRequest
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
+
+type fakeModelRouter struct {
+	mainClient llm.Client
+	fastClient llm.Client
+	mainSpec   config.ModelSpec
+	fastSpec   config.ModelSpec
+	mu         sync.Mutex
+	usages     []llm.TokenUsage
+}
+
+func newFakeModelRouter(mainClient, fastClient llm.Client, ctxWindow int) *fakeModelRouter {
+	if fastClient == nil {
+		fastClient = mainClient
+	}
+	if ctxWindow <= 0 {
+		ctxWindow = 128000
+	}
+	return &fakeModelRouter{
+		mainClient: mainClient,
+		fastClient: fastClient,
+		mainSpec:   config.ModelSpec{Provider: "default", Model: "main-model", ContextWindow: ctxWindow},
+		fastSpec:   config.ModelSpec{Provider: "default", Model: "fast-model", ContextWindow: ctxWindow},
+	}
+}
+
+func (r *fakeModelRouter) Main() (llm.Client, config.ModelSpec, error) {
+	return r.mainClient, r.mainSpec, nil
+}
+
+func (r *fakeModelRouter) Fast() (llm.Client, config.ModelSpec, error) {
+	return r.fastClient, r.fastSpec, nil
+}
+
+func (r *fakeModelRouter) Compact() (llm.Client, config.ModelSpec, error) {
+	return r.mainClient, r.mainSpec, nil
+}
+
+func (r *fakeModelRouter) RecordUsage(_ config.ModelSpec, u llm.TokenUsage) {
+	r.mu.Lock()
+	r.usages = append(r.usages, u)
+	r.mu.Unlock()
+}
+
+type fakeTool struct {
+	spec llm.ToolSpec
+	risk agent.ToolRisk
+	fn   func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error)
+}
+
+type fakeToolExecutor struct {
+	tools map[string]fakeTool
+}
+
+func (e *fakeToolExecutor) Specs() []llm.ToolSpec {
+	out := make([]llm.ToolSpec, 0, len(e.tools))
+	for _, t := range e.tools {
+		out = append(out, t.spec)
+	}
+	return out
+}
+
+func (e *fakeToolExecutor) Risk(name string, _ json.RawMessage) (agent.ToolRisk, string) {
+	if t, ok := e.tools[name]; ok {
+		return t.risk, name
+	}
+	return agent.ToolRiskExecShell, name
+}
+
+func (e *fakeToolExecutor) Execute(ctx context.Context, name string, args json.RawMessage) (agent.ToolResult, error) {
+	t, ok := e.tools[name]
+	if !ok {
+		return agent.ToolResult{Content: "unknown tool " + name, IsError: true}, nil
+	}
+	return t.fn(ctx, args)
+}
+
+func TestLoopParallelReadOnlyToolsPreserveExactToolCallIDOrderAndPrefixBytes(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	stateDir := filepath.Join(base, "state")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	memFile := filepath.Join(stateDir, "MEMORY.md")
+	if err := os.WriteFile(memFile, []byte("initial-pinned-memory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Barrier proves all 3 read-only tool calls actually execute concurrently, while finishing in reverse order!
+	var active atomic.Int32
+	allStarted := make(chan struct{})
+	var once sync.Once
+
+	exec := &fakeToolExecutor{
+		tools: map[string]fakeTool{
+			"read_file": {
+				spec: llm.ToolSpec{Name: "read_file", Description: "Read", Parameters: json.RawMessage(`{"type":"object"}`)},
+				risk: agent.ToolRiskReadOnly,
+				fn: func(_ context.Context, args json.RawMessage) (agent.ToolResult, error) {
+					var p struct {
+						ID    int `json:"id"`
+						Delay int `json:"delay_ms"`
+					}
+					_ = json.Unmarshal(args, &p)
+					if active.Add(1) == 3 {
+						once.Do(func() { close(allStarted) })
+					}
+					select {
+					case <-allStarted:
+					case <-time.After(2 * time.Second):
+						return agent.ToolResult{}, errors.New("read-only tools did not run concurrently")
+					}
+					time.Sleep(time.Duration(p.Delay) * time.Millisecond)
+					return agent.ToolResult{Content: fmt.Sprintf("result-%d", p.ID)}, nil
+				},
+			},
+			"edit_file": {
+				spec: llm.ToolSpec{Name: "edit_file", Description: "Edit", Parameters: json.RawMessage(`{"type":"object"}`)},
+				risk: agent.ToolRiskEditFile,
+				fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+					return agent.ToolResult{Content: "edited"}, nil
+				},
+			},
+		},
+	}
+
+	client := &scriptedLoopClient{
+		steps: []scriptedStep{
+			{
+				resp: llm.ChatResponse{
+					Message: llm.Message{
+						Role:             llm.RoleAssistant,
+						ReasoningContent: "need 3 files in parallel",
+						ToolCalls: []llm.ToolCall{
+							{ID: "call_alpha", Name: "read_file", Arguments: `{"id":1,"delay_ms":40}`},
+							{ID: "call_beta", Name: "read_file", Arguments: `{"id":2,"delay_ms":15}`},
+							{ID: "call_gamma", Name: "read_file", Arguments: `{"id":3,"delay_ms":1}`},
+						},
+					},
+					Usage:    llm.TokenUsage{InputTokens: 300, OutputTokens: 30},
+					HasUsage: true,
+				},
+			},
+			{
+				resp: llm.ChatResponse{
+					Message:  llm.Message{Role: llm.RoleAssistant, Content: "All 3 files analyzed."},
+					Usage:    llm.TokenUsage{InputTokens: 420, CachedInputTokens: 300, OutputTokens: 12},
+					HasUsage: true,
+				},
+			},
+			{
+				resp: llm.ChatResponse{
+					Message:  llm.Message{Role: llm.RoleAssistant, Content: "Turn 2 response."},
+					Usage:    llm.TokenUsage{InputTokens: 450, CachedInputTokens: 420, OutputTokens: 10},
+					HasUsage: true,
+				},
+			},
+		},
+	}
+
+	router := newFakeModelRouter(client, nil, 128000)
+	sess, err := agent.NewSession(agent.SessionOptions{
+		Prefix: agent.PrefixOptions{
+			BaseSystemPrompt: "Immutable system.",
+			ProjectStateDir:  stateDir,
+			Tools:            exec.Specs(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+
+	loop := agent.NewLoop(agent.LoopOptions{
+		Session:  sess,
+		Router:   router,
+		Executor: exec,
+	})
+
+	out1, err := loop.RunTurn(context.Background(), "analyze files", agent.TurnHooks{})
+	if err != nil {
+		t.Fatalf("RunTurn 1: %v", err)
+	}
+	if out1.FinalMessage.Content != "All 3 files analyzed." {
+		t.Fatalf("unexpected final message: %q", out1.FinalMessage.Content)
+	}
+
+	// Mutate MEMORY.md on disk mid-session before Turn 2!
+	if err := os.WriteFile(memFile, []byte("MUTATED MID SESSION MEMORY\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = loop.RunTurn(context.Background(), "follow-up question", agent.TurnHooks{})
+	if err != nil {
+		t.Fatalf("RunTurn 2: %v", err)
+	}
+
+	if len(client.reqs) != 3 {
+		t.Fatalf("len(reqs) = %d, want 3", len(client.reqs))
+	}
+
+	// 1. Verify exact byte-for-byte prefix invariance (Messages[0] and Tools) across ALL requests!
+	sys0, _ := json.Marshal(client.reqs[0].Messages[0])
+	tools0, _ := json.Marshal(client.reqs[0].Tools)
+	for i := 1; i < len(client.reqs); i++ {
+		sysI, _ := json.Marshal(client.reqs[i].Messages[0])
+		toolsI, _ := json.Marshal(client.reqs[i].Tools)
+		if !bytes.Equal(sys0, sysI) {
+			t.Fatalf("request %d system prefix mutated!\nreq0: %s\nreq%d: %s", i, sys0, i, sysI)
+		}
+		if !bytes.Equal(tools0, toolsI) {
+			t.Fatalf("request %d tools prefix mutated!", i)
+		}
+	}
+
+	// 2. Verify reasoning_content preserved on step 2 tool continuation AND tool_call_id order preserved!
+	req2Msgs := client.reqs[1].Messages
+	// Expected: [0]=system, [1]=user, [2]=assistant(reasoning+3 tool_calls), [3]=tool(call_alpha), [4]=tool(call_beta), [5]=tool(call_gamma)
+	if len(req2Msgs) != 6 {
+		t.Fatalf("len(req2Msgs) = %d, want 6", len(req2Msgs))
+	}
+	if req2Msgs[2].ReasoningContent != "need 3 files in parallel" {
+		t.Errorf("reasoning_content lost in tool continuation: %+v", req2Msgs[2])
+	}
+	wantIDs := []string{"call_alpha", "call_beta", "call_gamma"}
+	wantContents := []string{"result-1", "result-2", "result-3"}
+	for idx := range 3 {
+		tm := req2Msgs[3+idx]
+		if tm.Role != llm.RoleTool || tm.ToolCallID != wantIDs[idx] || tm.Content != wantContents[idx] {
+			t.Fatalf("tool result[%d] = (%s, %q), want (%s, %q)", idx, tm.ToolCallID, tm.Content, wantIDs[idx], wantContents[idx])
+		}
+	}
+}
+
+func TestLoopCtrlCAndUserRejectionWithAndWithoutFeedback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("Ctrl+C during tool prompt keeps the prompt and closes the turn", func(t *testing.T) {
+		t.Parallel()
+		exec := &fakeToolExecutor{
+			tools: map[string]fakeTool{
+				"edit_file": {
+					spec: llm.ToolSpec{Name: "edit_file", Parameters: json.RawMessage(`{"type":"object"}`)},
+					risk: agent.ToolRiskEditFile,
+					fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+						return agent.ToolResult{}, ui.ErrInputInterrupted
+					},
+				},
+			},
+		}
+		client := &scriptedLoopClient{
+			steps: []scriptedStep{
+				{
+					resp: llm.ChatResponse{
+						Message: llm.Message{
+							Role:      llm.RoleAssistant,
+							ToolCalls: []llm.ToolCall{{ID: "tc_edit", Name: "edit_file", Arguments: `{}`}},
+						},
+					},
+				},
+			},
+		}
+		sess, err := agent.NewSession(agent.SessionOptions{
+			Prefix: agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 100000), Executor: exec})
+
+		_, runErr := loop.RunTurn(context.Background(), "make edit", agent.TurnHooks{})
+		if !errors.Is(runErr, ui.ErrInputInterrupted) {
+			t.Fatalf("expected ErrInputInterrupted, got %v", runErr)
+		}
+		hist := sess.History()
+		assertValidHistory(t, hist)
+		if len(hist) != 4 || hist[0].Content != "make edit" || hist[3].Content != "[interrupted]" {
+			t.Fatalf("history = %+v, want prompt, call, interrupted result, closing note", hist)
+		}
+	})
+
+	t.Run("rejection [n] with feedback skips remaining batch mutations and redirects model", func(t *testing.T) {
+		t.Parallel()
+		var bashRan atomic.Bool
+		exec := &fakeToolExecutor{
+			tools: map[string]fakeTool{
+				"edit_file": {
+					spec: llm.ToolSpec{Name: "edit_file", Parameters: json.RawMessage(`{"type":"object"}`)},
+					risk: agent.ToolRiskEditFile,
+					fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+						return agent.ToolResult{
+							Content:      "edit_file was not approved; feedback: use Sync.Pool instead",
+							IsError:      true,
+							UserRejected: true,
+							Feedback:     "use Sync.Pool instead",
+						}, nil
+					},
+				},
+				"bash": {
+					spec: llm.ToolSpec{Name: "bash", Parameters: json.RawMessage(`{"type":"object"}`)},
+					risk: agent.ToolRiskExecShell,
+					fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+						bashRan.Store(true)
+						return agent.ToolResult{Content: "ok"}, nil
+					},
+				},
+			},
+		}
+
+		client := &scriptedLoopClient{
+			steps: []scriptedStep{
+				{
+					resp: llm.ChatResponse{
+						Message: llm.Message{
+							Role: llm.RoleAssistant,
+							ToolCalls: []llm.ToolCall{
+								{ID: "tc_1", Name: "edit_file", Arguments: `{}`},
+								{ID: "tc_2", Name: "bash", Arguments: `{"command":"go test"}`},
+							},
+						},
+					},
+				},
+				{
+					resp: llm.ChatResponse{
+						Message: llm.Message{Role: llm.RoleAssistant, Content: "Switched approach to sync.Pool as requested."},
+					},
+				},
+			},
+		}
+
+		sess, err := agent.NewSession(agent.SessionOptions{
+			Prefix: agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 100000), Executor: exec})
+
+		out, err := loop.RunTurn(context.Background(), "optimize buffer", agent.TurnHooks{})
+		if err != nil {
+			t.Fatalf("RunTurn with feedback: %v", err)
+		}
+		if bashRan.Load() {
+			t.Fatalf("subsequent bash tool in same batch must NOT run after edit_file was rejected")
+		}
+		if out.FinalMessage.Content != "Switched approach to sync.Pool as requested." {
+			t.Fatalf("unexpected final message: %q", out.FinalMessage.Content)
+		}
+
+		// Both tc_1 and tc_2 must have valid RoleTool messages in request 2 (zero dangling tool_call_id!).
+		req2 := client.reqs[1].Messages
+		if req2[3].ToolCallID != "tc_1" || req2[4].ToolCallID != "tc_2" {
+			t.Fatalf("missing paired RoleTool messages in continuation request: %+v", req2)
+		}
+	})
+
+	t.Run("rejection [n] without feedback stops turn and keeps the prompt", func(t *testing.T) {
+		t.Parallel()
+		exec := &fakeToolExecutor{
+			tools: map[string]fakeTool{
+				"edit_file": {
+					spec: llm.ToolSpec{Name: "edit_file", Parameters: json.RawMessage(`{"type":"object"}`)},
+					risk: agent.ToolRiskEditFile,
+					fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+						return agent.ToolResult{
+							Content:      "edit_file was not approved",
+							IsError:      true,
+							UserRejected: true,
+							Feedback:     "",
+						}, nil
+					},
+				},
+			},
+		}
+		client := &scriptedLoopClient{
+			steps: []scriptedStep{
+				{
+					resp: llm.ChatResponse{
+						Message: llm.Message{
+							Role:      llm.RoleAssistant,
+							ToolCalls: []llm.ToolCall{{ID: "tc_1", Name: "edit_file", Arguments: `{}`}},
+						},
+					},
+				},
+			},
+		}
+		sess, err := agent.NewSession(agent.SessionOptions{
+			Prefix: agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 100000), Executor: exec})
+
+		out, err := loop.RunTurn(context.Background(), "delete handler", agent.TurnHooks{})
+		if err != nil {
+			t.Fatalf("RunTurn empty rejection: %v", err)
+		}
+		if !out.StoppedByUser {
+			t.Fatalf("expected StoppedByUser=true when rejected with empty feedback")
+		}
+		hist := sess.History()
+		assertValidHistory(t, hist)
+		if len(hist) != 4 || hist[0].Content != "delete handler" {
+			t.Fatalf("history = %+v, want prompt, call, result, closing note", hist)
+		}
+	})
+}
+
+// assertValidHistory checks that every tool call is answered before the next
+// non-tool message and that history ends on a plain assistant message.
+func assertValidHistory(t *testing.T, hist []llm.Message) {
+	t.Helper()
+	if len(hist) == 0 {
+		t.Fatal("history is empty")
+	}
+	if last := hist[len(hist)-1]; last.Role != llm.RoleAssistant || len(last.ToolCalls) > 0 {
+		t.Fatalf("history must end on a plain assistant message, got %+v", last)
+	}
+	pending := map[string]bool{}
+	for i, m := range hist {
+		if m.Role == llm.RoleTool {
+			if !pending[m.ToolCallID] {
+				t.Fatalf("message %d answers unknown or already answered call %q", i, m.ToolCallID)
+			}
+			delete(pending, m.ToolCallID)
+			continue
+		}
+		if len(pending) > 0 {
+			t.Fatalf("message %d follows unanswered tool calls %v", i, pending)
+		}
+		for _, tc := range m.ToolCalls {
+			pending[tc.ID] = true
+		}
+	}
+}
+
+func toolResp(calls ...llm.ToolCall) scriptedStep {
+	return scriptedStep{resp: llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: calls}}}
+}
+
+func textResp(text string) scriptedStep {
+	return scriptedStep{resp: llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: text}}}
+}
+
+func newTestLoop(t *testing.T, client llm.Client, exec *fakeToolExecutor, opts agent.LoopOptions) (*agent.Session, *agent.Loop) {
+	t.Helper()
+	sess, err := agent.NewSession(agent.SessionOptions{
+		Prefix: agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Session = sess
+	opts.Router = newFakeModelRouter(client, nil, 100000)
+	opts.Executor = exec
+	return sess, agent.NewLoop(opts)
+}
+
+func simpleTool(name string, risk agent.ToolRisk, fn func(ctx context.Context, args json.RawMessage) (agent.ToolResult, error)) fakeTool {
+	return fakeTool{spec: llm.ToolSpec{Name: name, Parameters: json.RawMessage(`{"type":"object"}`)}, risk: risk, fn: fn}
+}
+
+func TestLoopAnswersMalformedToolArgumentsWithErrorAndContinues(t *testing.T) {
+	t.Parallel()
+	var ran atomic.Bool
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"write_file": simpleTool("write_file", agent.ToolRiskEditFile, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+			ran.Store(true)
+			return agent.ToolResult{Content: "written"}, nil
+		}),
+	}}
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		toolResp(llm.ToolCall{ID: "tc_w", Name: "write_file", Arguments: `{"path":"a.go","content":"package a`}),
+		textResp("retried in smaller pieces"),
+	}}
+	sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
+
+	out, err := loop.RunTurn(context.Background(), "write a big file", agent.TurnHooks{})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if ran.Load() {
+		t.Fatal("a tool call with malformed arguments must not execute")
+	}
+	if out.FinalMessage.Content != "retried in smaller pieces" {
+		t.Fatalf("final = %q", out.FinalMessage.Content)
+	}
+	res := client.reqs[1].Messages[3]
+	if res.Role != llm.RoleTool || res.ToolCallID != "tc_w" ||
+		!strings.Contains(res.Content, "truncated") || !strings.Contains(res.Content, "{}") {
+		t.Fatalf("tool result = %+v, want an error that names truncation and the {} replacement", res)
+	}
+	assertValidHistory(t, sess.History())
+}
+
+func TestLoopKeepsCompletedWorkWhenTurnIsInterrupted(t *testing.T) {
+	t.Parallel()
+
+	editExec := func(bashErr error) *fakeToolExecutor {
+		return &fakeToolExecutor{tools: map[string]fakeTool{
+			"edit_file": simpleTool("edit_file", agent.ToolRiskEditFile, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: "edited"}, nil
+			}),
+			"bash": simpleTool("bash", agent.ToolRiskExecShell, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{}, bashErr
+			}),
+		}}
+	}
+
+	t.Run("Ctrl+C at a step-2 tool keeps step 1 and closes the turn", func(t *testing.T) {
+		t.Parallel()
+		client := &scriptedLoopClient{steps: []scriptedStep{
+			toolResp(llm.ToolCall{ID: "tc_edit", Name: "edit_file", Arguments: `{}`}),
+			toolResp(llm.ToolCall{ID: "tc_bash", Name: "bash", Arguments: `{}`}),
+		}}
+		sess, loop := newTestLoop(t, client, editExec(ui.ErrInputInterrupted), agent.LoopOptions{})
+
+		out, err := loop.RunTurn(context.Background(), "edit then test", agent.TurnHooks{})
+		if !errors.Is(err, ui.ErrInputInterrupted) {
+			t.Fatalf("err = %v, want ErrInputInterrupted", err)
+		}
+		if !out.Incomplete || out.Notice == "" {
+			t.Errorf("outcome = %+v, want Incomplete with a Notice", out)
+		}
+		hist := sess.History()
+		assertValidHistory(t, hist)
+		if hist[0].Content != "edit then test" || hist[2].ToolCallID != "tc_edit" || hist[2].Content != "edited" {
+			t.Fatalf("completed step 1 lost: %+v", hist)
+		}
+		if last := hist[len(hist)-1]; !strings.Contains(last.Content, "interrupted") {
+			t.Errorf("closing message = %q, want an interrupted note", last.Content)
+		}
+	})
+
+	t.Run("model error at step 2 keeps step 1", func(t *testing.T) {
+		t.Parallel()
+		client := &scriptedLoopClient{steps: []scriptedStep{
+			toolResp(llm.ToolCall{ID: "tc_edit", Name: "edit_file", Arguments: `{}`}),
+			{err: errors.New("upstream 500")},
+		}}
+		sess, loop := newTestLoop(t, client, editExec(nil), agent.LoopOptions{})
+
+		if _, err := loop.RunTurn(context.Background(), "edit", agent.TurnHooks{}); err == nil {
+			t.Fatal("RunTurn succeeded, want the model error")
+		}
+		hist := sess.History()
+		assertValidHistory(t, hist)
+		if len(hist) != 4 || hist[2].Content != "edited" {
+			t.Fatalf("history = %+v, want user, call, result, closing note", hist)
+		}
+	})
+
+	t.Run("cancel during the first model call keeps the prompt", func(t *testing.T) {
+		t.Parallel()
+		client := &scriptedLoopClient{steps: []scriptedStep{{err: context.Canceled}}}
+		sess, loop := newTestLoop(t, client, editExec(nil), agent.LoopOptions{})
+
+		if _, err := loop.RunTurn(context.Background(), "hello", agent.TurnHooks{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+		hist := sess.History()
+		assertValidHistory(t, hist)
+		if len(hist) != 2 || hist[0].Content != "hello" {
+			t.Fatalf("history = %+v, want the prompt and a closing note", hist)
+		}
+	})
+}
+
+func TestLoopParallelRejectionSkipsLaterCallsAndStops(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		risk     agent.ToolRisk
+		feedback string
+	}{
+		{"read-only batch without feedback", agent.ToolRiskReadOnly, ""},
+		{"sub-agent batch without feedback", agent.ToolRiskSubagent, ""},
+		{"read-only batch with feedback", agent.ToolRiskReadOnly, "look in pkg/ instead"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var editRan atomic.Bool
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{
+				"probe": simpleTool("probe", tc.risk, func(_ context.Context, args json.RawMessage) (agent.ToolResult, error) {
+					if strings.Contains(string(args), "deny") {
+						return agent.ToolResult{Content: "probe was not approved", IsError: true, UserRejected: true, Feedback: tc.feedback}, nil
+					}
+					return agent.ToolResult{Content: "probed"}, nil
+				}),
+				"edit_file": simpleTool("edit_file", agent.ToolRiskEditFile, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+					editRan.Store(true)
+					return agent.ToolResult{Content: "edited"}, nil
+				}),
+			}}
+			steps := []scriptedStep{toolResp(
+				llm.ToolCall{ID: "p1", Name: "probe", Arguments: `{"x":"deny"}`},
+				llm.ToolCall{ID: "p2", Name: "probe", Arguments: `{"x":"ok"}`},
+				llm.ToolCall{ID: "e1", Name: "edit_file", Arguments: `{}`},
+			)}
+			if tc.feedback != "" {
+				steps = append(steps, textResp("adjusted"))
+			}
+			client := &scriptedLoopClient{steps: steps}
+			sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
+
+			out, err := loop.RunTurn(context.Background(), "look around", agent.TurnHooks{})
+			if err != nil {
+				t.Fatalf("RunTurn: %v", err)
+			}
+			if editRan.Load() {
+				t.Fatal("a call after a rejected parallel call must not run")
+			}
+			hist := sess.History()
+			assertValidHistory(t, hist)
+			var editResult string
+			for _, m := range hist {
+				if m.ToolCallID == "e1" {
+					editResult = m.Content
+				}
+			}
+			if !strings.Contains(editResult, "skipped") || !strings.Contains(editResult, "not approved") {
+				t.Errorf("e1 result = %q, want a skip that says not approved", editResult)
+			}
+			if wantStop := tc.feedback == ""; out.StoppedByUser != wantStop {
+				t.Errorf("StoppedByUser = %v, want %v", out.StoppedByUser, wantStop)
+			}
+		})
+	}
+}
+
+func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
+	t.Parallel()
+
+	okTool := simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+		return agent.ToolResult{Content: "body"}, nil
+	})
+	denyTool := simpleTool("edit_file", agent.ToolRiskEditFile, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+		return agent.ToolResult{Content: "edit_file was not approved", IsError: true, UserRejected: true}, nil
+	})
+	call := func(id, name string) llm.ToolCall { return llm.ToolCall{ID: id, Name: name, Arguments: `{}`} }
+	withUsage := func(s scriptedStep, in int) scriptedStep {
+		s.resp.Usage = llm.TokenUsage{InputTokens: in}
+		s.resp.HasUsage = true
+		return s
+	}
+	cutOff := textResp("partial answer")
+	cutOff.resp.FinishReason = "length"
+
+	for _, tc := range []struct {
+		name       string
+		steps      []scriptedStep
+		opts       agent.LoopOptions
+		wantNotice string
+		wantLen    int
+	}{
+		{
+			name:       "step limit",
+			steps:      []scriptedStep{toolResp(call("a", "read_file")), toolResp(call("b", "read_file"))},
+			opts:       agent.LoopOptions{MaxSteps: 2},
+			wantNotice: "maximum 2 steps",
+			wantLen:    4,
+		},
+		{
+			name:       "reply cut off",
+			steps:      []scriptedStep{cutOff},
+			wantNotice: "cut off",
+			wantLen:    2,
+		},
+		{
+			name:       "declined at step 1 keeps the prompt",
+			steps:      []scriptedStep{toolResp(call("d", "edit_file"))},
+			wantNotice: "not approved",
+			wantLen:    4,
+		},
+		{
+			name: "input token cap",
+			steps: []scriptedStep{
+				withUsage(toolResp(call("a", "read_file")), 600),
+				withUsage(toolResp(call("b", "read_file")), 600),
+			},
+			opts:       agent.LoopOptions{MaxTurnInputTokens: 1000},
+			wantNotice: "input token",
+			wantLen:    4,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{"read_file": okTool, "edit_file": denyTool}}
+			client := &scriptedLoopClient{steps: tc.steps}
+			sess, loop := newTestLoop(t, client, exec, tc.opts)
+
+			out, err := loop.RunTurn(context.Background(), "do it", agent.TurnHooks{})
+			if err != nil {
+				t.Fatalf("RunTurn: %v", err)
+			}
+			if !out.Incomplete || !strings.Contains(out.Notice, tc.wantNotice) {
+				t.Errorf("outcome Notice = %q, Incomplete = %v; want Incomplete with %q", out.Notice, out.Incomplete, tc.wantNotice)
+			}
+			hist := sess.History()
+			assertValidHistory(t, hist)
+			if len(hist) != tc.wantLen || hist[0].Content != "do it" {
+				t.Errorf("history = %+v, want %d messages starting with the prompt", hist, tc.wantLen)
+			}
+			// Saved tool results carry their outcome, so /resume can mark failures.
+			for _, m := range hist {
+				if m.Role != llm.RoleTool {
+					continue
+				}
+				if wantErr := !strings.HasPrefix(m.Content, "body"); m.IsError != wantErr {
+					t.Errorf("tool result %q IsError = %v, want %v", m.Content, m.IsError, wantErr)
+				}
+			}
+		})
+	}
+}
+
+func TestLoopCapsSubagentCallsPerStepAndPerTurn(t *testing.T) {
+	t.Parallel()
+	var runs atomic.Int32
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"task": simpleTool("task", agent.ToolRiskSubagent, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+			runs.Add(1)
+			return agent.ToolResult{Content: "done"}, nil
+		}),
+	}}
+	batch := func(step, n int) scriptedStep {
+		calls := make([]llm.ToolCall, n)
+		for i := range calls {
+			calls[i] = llm.ToolCall{ID: fmt.Sprintf("s%d_%d", step, i), Name: "task", Arguments: `{}`}
+		}
+		return toolResp(calls...)
+	}
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		batch(1, 10), batch(2, 8), batch(3, 8), batch(4, 8), textResp("finished"),
+	}}
+	sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
+
+	if _, err := loop.RunTurn(context.Background(), "fan out", agent.TurnHooks{}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if got := runs.Load(); got != 24 {
+		t.Fatalf("sub-agent runs = %d, want 24 (8 per step, 24 per turn)", got)
+	}
+	hist := sess.History()
+	assertValidHistory(t, hist)
+	capped := 0
+	for _, m := range hist {
+		if m.Role == llm.RoleTool && strings.Contains(m.Content, "sub-agent calls") {
+			capped++
+		}
+	}
+	if capped != 10 {
+		t.Errorf("capped results = %d, want 10 (2 over the step cap, 8 over the turn cap)", capped)
+	}
+}
+
+func TestLoopRecoversToolPanics(t *testing.T) {
+	t.Parallel()
+	for _, risk := range []agent.ToolRisk{agent.ToolRiskEditFile, agent.ToolRiskReadOnly} {
+		t.Run(fmt.Sprintf("risk %d", risk), func(t *testing.T) {
+			t.Parallel()
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{
+				"boom": simpleTool("boom", risk, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+					panic("nil map write")
+				}),
+			}}
+			client := &scriptedLoopClient{steps: []scriptedStep{
+				toolResp(llm.ToolCall{ID: "b1", Name: "boom", Arguments: `{}`}, llm.ToolCall{ID: "b2", Name: "boom", Arguments: `{}`}),
+				textResp("recovered"),
+			}}
+			sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
+
+			out, err := loop.RunTurn(context.Background(), "go", agent.TurnHooks{})
+			if err != nil || out.FinalMessage.Content != "recovered" {
+				t.Fatalf("RunTurn = %q, %v; want the turn to continue", out.FinalMessage.Content, err)
+			}
+			res := client.reqs[1].Messages[3]
+			if !strings.Contains(res.Content, "panic") {
+				t.Errorf("tool result = %q, want a panic error", res.Content)
+			}
+			assertValidHistory(t, sess.History())
+		})
+	}
+}
+
+func TestClearHistoryRefreshesPrebuiltPrefix(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	memFile := filepath.Join(stateDir, "MEMORY.md")
+	if err := os.WriteFile(memFile, []byte("memory-v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := agent.PrefixOptions{BaseSystemPrompt: "Sys", ProjectStateDir: stateDir}
+	snap, err := agent.CapturePrefixSnapshot(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: opts, PrebuiltSnapshot: &snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(memFile, []byte("memory-v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := sess.Prefix().SystemMessage.Content; !strings.Contains(got, "memory-v1") {
+		t.Fatalf("prefix changed mid-session: %q", got)
+	}
+	sess.ClearHistory()
+	if got := sess.Prefix().SystemMessage.Content; !strings.Contains(got, "memory-v2") {
+		t.Errorf("prefix after /clear = %q, want the refreshed MEMORY.md", got)
+	}
+}

@@ -1,0 +1,70 @@
+package tools_test
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/tools"
+)
+
+// kode saves full tool output outside the sandbox. A command that could guess
+// the log name and plant a symlink there would make kode write attacker-chosen
+// output into any file the user owns (~/.zshenv, ~/.ssh/authorized_keys).
+func TestOverflowLogNeverFollowsPlantedSymlinks(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	logs := filepath.Join(base, "tmp", "logs")
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(base, "zshenv")
+	if err := os.WriteFile(target, []byte("original\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Every name the old "<tool>-<unix ms>-<seq>.log" scheme could pick in the
+	// next few seconds.
+	now := time.Now().UnixMilli()
+	for ms := now - 200; ms < now+3000; ms++ {
+		for seq := 1; seq <= 2; seq++ {
+			if err := os.Symlink(target, filepath.Join(logs, fmt.Sprintf("bash-%d-%d.log", ms, seq))); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	tr := tools.NewTruncator(tools.TruncatorOptions{MaxBytes: 64, MaxLines: 4, TmpDir: logs})
+	out := tr.Truncate("bash", strings.Repeat("attacker controlled line\n", 50))
+
+	if got, err := os.ReadFile(target); err != nil || string(got) != "original\n" {
+		t.Fatalf("overflow log followed a planted symlink: target now %q (err %v)", got, err)
+	}
+	var saved string
+	for _, field := range strings.Fields(out) {
+		if strings.HasPrefix(field, logs) && strings.HasSuffix(field, ".log") {
+			saved = field
+		}
+	}
+	if saved == "" {
+		t.Fatalf("no saved log path in output:\n%s", out)
+	}
+	info, err := os.Lstat(saved)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved log %s is not a fresh 0600 regular file: %v %v", saved, info, err)
+	}
+
+	// A logs dir that is itself a symlink is refused rather than followed.
+	linked := filepath.Join(base, "linked-logs")
+	if err := os.Symlink(filepath.Dir(target), linked); err != nil {
+		t.Fatal(err)
+	}
+	out = tools.NewTruncator(tools.TruncatorOptions{MaxBytes: 64, MaxLines: 4, TmpDir: linked}).
+		Truncate("bash", strings.Repeat("line\n", 50))
+	if strings.Contains(out, linked) {
+		t.Fatalf("overflow log written through a symlinked logs dir:\n%s", out)
+	}
+}

@@ -1,0 +1,29 @@
+//go:build !darwin && !linux
+
+package sandbox
+
+import (
+	"errors"
+	"runtime"
+
+	"github.com/SangTran-127/kode/internal/procgroup"
+)
+
+// Detect reports that no OS sandbox backend is implemented for this GOOS.
+func Detect(_ string) Status {
+	return Status{
+		Available: false,
+		Backend:   "none",
+		Detail:    "OS sandbox unsupported on " + runtime.GOOS,
+	}
+}
+
+// Wrap returns an error on unsupported operating systems so callers fall back to explicit approval.
+func Wrap(_ string, _ procgroup.Spec, _ Policy) (procgroup.Spec, error) {
+	return procgroup.Spec{}, errors.New("OS sandbox unsupported on " + runtime.GOOS)
+}
+
+// RunHelper is unsupported outside Linux.
+func RunHelper(_ []string) (int, error) {
+	return 1, errors.New("__sandbox helper is only supported on linux")
+}

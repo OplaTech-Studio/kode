@@ -1,0 +1,238 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"gopkg.in/yaml.v3"
+)
+
+const maxModelNameBytes = 256
+
+// CheckModelName accepts a model name kode can save and send: not empty, at
+// most 256 bytes, without whitespace, control or format characters.
+func CheckModelName(name string) error {
+	if name == "" {
+		return errors.New("model name must not be empty")
+	}
+	if len(name) > maxModelNameBytes {
+		return fmt.Errorf("model name is longer than %d bytes", maxModelNameBytes)
+	}
+	if strings.ContainsFunc(name, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == unicode.ReplacementChar
+	}) {
+		return errors.New("model name must not contain spaces or control characters")
+	}
+	return nil
+}
+
+// SaveModelChoice adds spec to models.choices in the user's config.yaml at
+// path, or updates the entry for the same model (any case). Like SaveTUI it
+// keeps comments and a symlinked file, never creates the file (saved is false
+// then) and writes only a result that loads.
+func SaveModelChoice(path string, spec ModelSpec) (saved bool, err error) {
+	if err := CheckModelName(spec.Model); err != nil {
+		return false, err
+	}
+	return editConfigFile(path, "adding "+spec.Model+" to models.choices", func(models *yaml.Node, _ Config) error {
+		seq, err := choicesSeq(models, path)
+		if err != nil {
+			return err
+		}
+		if i := choiceIndex(seq, spec.Model); i >= 0 {
+			setModelFields(seq.Content[i], spec, true)
+			return nil
+		}
+		seq.Content = append(seq.Content, newModelNode(spec))
+		return nil
+	})
+}
+
+// RemoveModelChoice drops model (any case) from models.choices in the
+// config.yaml at path; a model that is not listed is an error.
+func RemoveModelChoice(path, model string) (saved bool, err error) {
+	return editConfigFile(path, "removing "+model+" from models.choices", func(models *yaml.Node, _ Config) error {
+		seq, err := choicesSeq(models, path)
+		if err != nil {
+			return err
+		}
+		i := choiceIndex(seq, model)
+		if i < 0 {
+			return fmt.Errorf("%s is not in models.choices", model)
+		}
+		seq.Content = slices.Delete(seq.Content, i, i+1)
+		return nil
+	})
+}
+
+// SaveFastModel points models.fast at spec. The fast role never takes images
+// and offers no levels, so vision and efforts are left out.
+func SaveFastModel(path string, spec ModelSpec) (saved bool, err error) {
+	if err := CheckModelName(spec.Model); err != nil {
+		return false, err
+	}
+	spec.Vision, spec.Efforts = false, nil
+	return editConfigFile(path, "setting models.fast", func(models *yaml.Node, _ Config) error {
+		fast, err := mappingSection(models, "fast", path)
+		if err != nil {
+			return err
+		}
+		setModelFields(fast, spec, false)
+		return nil
+	})
+}
+
+// SaveMainModel makes spec models.main. The model it replaces is added to
+// models.choices when it is not listed there, so /model still offers it.
+func SaveMainModel(path string, spec ModelSpec) (saved bool, err error) {
+	if err := CheckModelName(spec.Model); err != nil {
+		return false, err
+	}
+	return editConfigFile(path, "setting models.main", func(models *yaml.Node, old Config) error {
+		prev := old.Models.Main
+		if prev.Model != "" && !strings.EqualFold(prev.Model, spec.Model) {
+			if _, listed := old.Models.FindChoice(prev.Model); !listed {
+				seq, err := choicesSeq(models, path)
+				if err != nil {
+					return err
+				}
+				seq.Content = append(seq.Content, newModelNode(prev))
+			}
+		}
+		main, err := mappingSection(models, "main", path)
+		if err != nil {
+			return err
+		}
+		setModelFields(main, spec, true)
+		return nil
+	})
+}
+
+// editConfigFile applies edit to the models mapping of the config.yaml at
+// path (old is the file as kode loads it) and writes the result atomically,
+// after checking it with the same steps Load runs.
+func editConfigFile(path, what string, edit func(models *yaml.Node, old Config) error) (bool, error) {
+	target, perm, exists, err := resolveWriteTarget(path)
+	if err != nil || !exists {
+		return false, err
+	}
+	raw, err := readConfigFile(target)
+	if err != nil {
+		return false, fmt.Errorf("read config %s: %w", target, err)
+	}
+	old := DefaultConfig()
+	if err := overlayYAML(raw, &old, path); err != nil {
+		return false, err
+	}
+	doc, root, err := parseConfigDoc(raw, path)
+	if err != nil {
+		return false, err
+	}
+	models, err := mappingSection(root, "models", path)
+	if err != nil {
+		return false, err
+	}
+	if err := edit(models, old); err != nil {
+		return false, err
+	}
+	data, err := encodeConfigDoc(doc, root, raw, path)
+	if err != nil {
+		return false, err
+	}
+	if _, err := loadConfigBytes(data, path); err != nil {
+		return false, fmt.Errorf("config %s after %s: %w", path, what, err)
+	}
+	if err := atomicWriteFile(target, data, perm); err != nil {
+		return false, fmt.Errorf("write %s: %w", target, err)
+	}
+	return true, nil
+}
+
+// choicesSeq returns the models.choices sequence, adding an empty one.
+func choicesSeq(models *yaml.Node, path string) (*yaml.Node, error) {
+	seq := mappingValue(models, "choices", yaml.SequenceNode)
+	if seq.Kind == yaml.ScalarNode && seq.Tag == "!!null" {
+		seq.Kind, seq.Tag, seq.Value, seq.Style = yaml.SequenceNode, "", "", 0
+	}
+	if seq.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("config %s: models.choices is not a list", path)
+	}
+	return seq, nil
+}
+
+// choiceIndex is the index of the entry in seq whose model is model (any
+// case), or -1.
+func choiceIndex(seq *yaml.Node, model string) int {
+	return slices.IndexFunc(seq.Content, func(n *yaml.Node) bool {
+		if n.Kind != yaml.MappingNode {
+			return false
+		}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if n.Content[i].Value == "model" {
+				return strings.EqualFold(strings.TrimSpace(n.Content[i+1].Value), strings.TrimSpace(model))
+			}
+		}
+		return false
+	})
+}
+
+func newModelNode(spec ModelSpec) *yaml.Node {
+	n := &yaml.Node{Kind: yaml.MappingNode}
+	setModelFields(n, spec, true)
+	return n
+}
+
+// setModelFields writes spec into a models.<role> or choices entry mapping,
+// removing the fields spec leaves unset so nothing of the previous model stays.
+func setModelFields(n *yaml.Node, spec ModelSpec, vision bool) {
+	provider := spec.Provider
+	if provider == "" {
+		provider = "default"
+	}
+	setScalar(n, "provider", "!!str", provider)
+	setScalar(n, "model", "!!str", spec.Model)
+	setScalar(n, "context_window", "!!int", strconv.Itoa(spec.ContextWindow))
+	if p := spec.Pricing; p != (ModelPricing{}) {
+		pricing := &yaml.Node{Kind: yaml.MappingNode, Style: yaml.FlowStyle}
+		setScalar(pricing, "input_per_1m", "!!float", formatRate(p.InputPer1M))
+		if p.CachedPer1M > 0 {
+			setScalar(pricing, "cached_per_1m", "!!float", formatRate(p.CachedPer1M))
+		}
+		setScalar(pricing, "output_per_1m", "!!float", formatRate(p.OutputPer1M))
+		*mappingValue(n, "pricing", yaml.MappingNode) = *pricing
+	} else {
+		removeKey(n, "pricing")
+	}
+	if spec.ReasoningEffort != "" {
+		setScalar(n, "reasoning_effort", "!!str", spec.ReasoningEffort)
+	} else {
+		removeKey(n, "reasoning_effort")
+	}
+	if len(spec.Efforts) > 0 {
+		efforts := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+		for _, e := range spec.Efforts {
+			efforts.Content = append(efforts.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: e})
+		}
+		*mappingValue(n, "efforts", yaml.SequenceNode) = *efforts
+	} else {
+		removeKey(n, "efforts")
+	}
+	if vision && spec.Vision {
+		setScalar(n, "vision", "!!bool", "true")
+	} else {
+		removeKey(n, "vision")
+	}
+}
+
+// formatRate writes a rate as a YAML float that reads back unchanged.
+func formatRate(v float64) string {
+	s := strconv.FormatFloat(v, 'f', -1, 64)
+	if !strings.Contains(s, ".") {
+		s += ".0"
+	}
+	return s
+}

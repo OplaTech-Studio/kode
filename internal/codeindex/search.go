@@ -1,0 +1,997 @@
+package codeindex
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/crash"
+)
+
+const (
+	rrfConstant         = 60.0
+	symbolChannelWeight = 1.25
+	bm25ChannelWeight   = 1.00
+	vectorChannelWeight = 1.15
+	defaultSearchLimit  = 8
+	maxSearchLimit      = 20
+	embeddingBatchSize  = 32
+	maxEmbedInputBytes  = 8 << 10
+	syncBatchFiles      = 200
+	racyMtimeWindow     = 2 * time.Second
+)
+
+// Embedder abstracts optional vector embedding generation (1 method).
+type Embedder interface {
+	Embed(ctx context.Context, inputs []string) (model string, vectors [][]float32, configured bool, err error)
+}
+
+// SyncStats summarizes one incremental synchronization run.
+type SyncStats struct {
+	TotalFiles   int
+	ParsedFiles  int
+	DeletedFiles int
+	// EmbedWarning is the last error of background embedding, if any.
+	EmbedWarning string
+	// TruncatedAt is the file cap when the scan stopped there (files past it
+	// are not indexed); 0 when every file fit.
+	TruncatedAt int
+}
+
+// IndexStatus describes the index of one worktree, for /doctor.
+type IndexStatus struct {
+	Files             int
+	Chunks            int
+	EmbeddedChunks    int
+	PendingEmbeddings int
+	EmbeddingModel    string // "" when embeddings are not configured
+	LastSync          time.Time
+}
+
+// SearchRequest specifies a hybrid RRF codebase search query.
+type SearchRequest struct {
+	Query      string
+	PathPrefix string
+	Limit      int
+}
+
+// SearchHit represents one ranked AST chunk returned by Hybrid RRF Search.
+type SearchHit struct {
+	ChunkID    int64
+	RelPath    string
+	SymbolName string
+	SymbolKind string
+	StartLine  int
+	EndLine    int
+	Content    string
+	Score      float64
+	Channels   []string
+	// Remote marks a hit returned by kode server.
+	Remote bool
+}
+
+// SearchResponse holds ranked RRF search hits and sync diagnostics.
+type SearchResponse struct {
+	Hits         []SearchHit
+	IndexedFiles int
+	Warning      string
+	// TruncatedAt is SyncStats.TruncatedAt of the sync behind this search.
+	TruncatedAt int
+}
+
+// IndexerOptions configures a worktree-scoped Indexer.
+type IndexerOptions struct {
+	Workspace     config.WorkspacePaths
+	WorkspaceRoot *os.Root
+	Store         *Store
+	Embedder      Embedder
+	Remote        *RemoteSyncer
+	OnFileParsed  func(relPath string)
+	SubdirRules   func(ctx context.Context, relDir string) string
+	// OnProgress reports parsing progress during a sync: done of total
+	// changed files. It may be called often; keep it cheap.
+	OnProgress func(done, total int)
+	// OnEmbeddingStart is called once per Indexer, just before file content is
+	// first sent to the embeddings endpoint, so the user can be told.
+	OnEmbeddingStart func(model string)
+}
+
+// Indexer coordinates incremental file syncing, AST parsing, background vector
+// embedding, and Hybrid Reciprocal Rank Fusion (Symbol + FTS5 BM25 + Vector) search.
+type Indexer struct {
+	ws               config.WorkspacePaths
+	wsRoot           *os.Root
+	store            *Store
+	embedder         Embedder
+	remote           *RemoteSyncer
+	onFileParsed     func(relPath string)
+	subdirRules      func(ctx context.Context, relDir string) string
+	onProgress       func(done, total int)
+	onEmbeddingStart func(model string)
+	maxFiles         int
+
+	syncMu    sync.Mutex
+	hasSynced atomic.Bool
+
+	embedStart sync.Once
+	embedWG    sync.WaitGroup
+	embedMu    sync.Mutex // guards the fields below
+	embedStop  context.CancelFunc
+	embedKick  bool
+	embedBusy  bool
+	embedWarn  string
+	closed     bool
+}
+
+// NewIndexer constructs a worktree-scoped Indexer without performing eager disk or DB I/O.
+func NewIndexer(opts IndexerOptions) *Indexer {
+	if opts.Remote != nil {
+		opts.Remote.store = opts.Store
+		opts.Remote.worktreeRoot = opts.Workspace.WorktreeRoot
+	}
+	return &Indexer{
+		ws:               opts.Workspace,
+		wsRoot:           opts.WorkspaceRoot,
+		store:            opts.Store,
+		embedder:         opts.Embedder,
+		remote:           opts.Remote,
+		onFileParsed:     opts.OnFileParsed,
+		subdirRules:      opts.SubdirRules,
+		onProgress:       opts.OnProgress,
+		onEmbeddingStart: opts.OnEmbeddingStart,
+		maxFiles:         defaultMaxIndexedFiles,
+	}
+}
+
+// Close stops background embedding and the background upload to kode server
+// and waits for them to finish.
+func (idx *Indexer) Close() error {
+	idx.embedMu.Lock()
+	idx.closed = true
+	if idx.embedStop != nil {
+		idx.embedStop()
+	}
+	idx.embedMu.Unlock()
+	idx.embedWG.Wait()
+	if idx.remote != nil {
+		idx.remote.close()
+	}
+	return nil
+}
+
+// Sync scans WorkspaceRoot, re-reads only files whose size, mtime or inode
+// changed, re-parses only files whose content hash changed, and removes
+// deleted files for this worktree_root. Work is committed every
+// syncBatchFiles files, so a cancelled first index keeps what it finished.
+func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
+	if idx.wsRoot == nil || idx.store == nil {
+		return SyncStats{}, errors.New("codeindex: Indexer requires WorkspaceRoot and Store")
+	}
+
+	idx.syncMu.Lock()
+	defer idx.syncMu.Unlock()
+
+	idx.store.purgeMissingWorktrees(ctx)
+
+	guards, err := buildIndexGuards(idx.ws.WorktreeRoot, idx.ws.HomeDir, idx.ws.UserHomeDir)
+	if err != nil {
+		return SyncStats{}, err
+	}
+	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, idx.gitExcludeRules(), idx.maxFiles, defaultMaxIndexedFileBytes)
+	if err != nil {
+		return SyncStats{}, err
+	}
+	stored, err := idx.store.storedFiles(ctx, idx.ws.WorktreeRoot)
+	if err != nil {
+		return SyncStats{}, err
+	}
+
+	// A file modified within the timestamp granularity right after it was
+	// read could keep the same stat, so recent mtimes are stored as 0 and the
+	// file is read again on the next sync.
+	racyAfter := time.Now().Add(-racyMtimeWindow).UnixNano()
+	var toRead []string
+	present := make(map[string]bool, len(files))
+	for _, f := range files {
+		present[f.rel] = true
+		if prev, ok := stored[f.rel]; !ok || prev.stat != f.stat {
+			toRead = append(toRead, f.rel)
+		}
+	}
+	var deleted []string
+	for rel := range stored {
+		if !present[rel] {
+			deleted = append(deleted, rel)
+		}
+	}
+	slices.Sort(deleted)
+
+	model := idx.embeddingModel(ctx)
+	stats := SyncStats{TotalFiles: len(files), TruncatedAt: truncatedAt}
+	for start := 0; start < len(toRead); start += syncBatchFiles {
+		chunk := toRead[start:min(start+syncBatchFiles, len(toRead))]
+		read, err := readFilesParallel(ctx, idx.wsRoot, guards, chunk, defaultMaxIndexedFileBytes)
+		if err != nil {
+			return SyncStats{}, err
+		}
+		batch := SyncBatch{EmbeddingModel: model}
+		gotRead := make(map[string]bool, len(read))
+		for i, hf := range read {
+			if err := ctx.Err(); err != nil {
+				return SyncStats{}, err
+			}
+			gotRead[hf.file.RelPath] = true
+			if hf.file.ModTimeNs > racyAfter {
+				hf.file.ModTimeNs = 0
+			}
+			if prev, ok := stored[hf.file.RelPath]; ok && prev.sha == hf.file.SHA256 {
+				batch.Touched = append(batch.Touched, hf.file)
+				continue
+			}
+			parsed, pErr := ParseFile(ctx, hf.file.RelPath, hf.data)
+			if pErr != nil {
+				return SyncStats{}, pErr
+			}
+			if idx.onFileParsed != nil {
+				idx.onFileParsed(hf.file.RelPath)
+			}
+			if idx.onProgress != nil {
+				idx.onProgress(start+i+1, len(toRead))
+			}
+			batch.Upserts = append(batch.Upserts, IndexedFileRecord{File: hf.file, Parsed: parsed})
+		}
+		// A stored file that can no longer be read (now binary, blocked or gone)
+		// leaves the index.
+		for _, rel := range chunk {
+			if gotRead[rel] {
+				continue
+			}
+			stats.TotalFiles--
+			if _, wasStored := stored[rel]; wasStored {
+				deleted = append(deleted, rel)
+			}
+		}
+		if err := idx.store.ApplySyncBatch(ctx, idx.ws.WorktreeRoot, batch); err != nil {
+			return SyncStats{}, err
+		}
+		stats.ParsedFiles += len(batch.Upserts)
+	}
+
+	if err := idx.store.ApplySyncBatch(ctx, idx.ws.WorktreeRoot, SyncBatch{Deleted: deleted, Final: true}); err != nil {
+		return SyncStats{}, err
+	}
+	stats.DeletedFiles = len(deleted)
+	idx.hasSynced.Store(true)
+	if idx.remote != nil && (stats.ParsedFiles > 0 || len(deleted) > 0) {
+		idx.remote.localChanged()
+	}
+
+	idx.kickEmbeddings(ctx)
+	stats.EmbedWarning = idx.lastEmbedWarning()
+	return stats, nil
+}
+
+// embeddingModel returns the configured embedding model, or "" when embeddings
+// are off. Embed with no inputs does not call the endpoint.
+func (idx *Indexer) embeddingModel(ctx context.Context) string {
+	if idx.embedder == nil {
+		return ""
+	}
+	model, _, configured, err := idx.embedder.Embed(ctx, nil)
+	if !configured || err != nil {
+		return ""
+	}
+	return strings.TrimSpace(model)
+}
+
+func (idx *Indexer) lastEmbedWarning() string {
+	idx.embedMu.Lock()
+	defer idx.embedMu.Unlock()
+	return idx.embedWarn
+}
+
+// kickEmbeddings starts the background embedding goroutine, or asks the
+// running one for another pass. It is detached from ctx's cancellation and
+// stops on Close.
+func (idx *Indexer) kickEmbeddings(ctx context.Context) {
+	if idx.embedder == nil {
+		return
+	}
+	idx.embedMu.Lock()
+	defer idx.embedMu.Unlock()
+	if idx.closed {
+		return
+	}
+	idx.embedKick = true
+	if idx.embedBusy {
+		return
+	}
+	idx.embedBusy = true
+	bgCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	idx.embedStop = stop
+	idx.embedWG.Add(1)
+	go func() {
+		defer crash.Recover()
+		defer idx.embedWG.Done()
+		defer stop()
+		for {
+			idx.embedMu.Lock()
+			if !idx.embedKick || bgCtx.Err() != nil {
+				idx.embedBusy = false
+				idx.embedMu.Unlock()
+				return
+			}
+			idx.embedKick = false
+			idx.embedMu.Unlock()
+
+			warn := idx.embedPending(bgCtx)
+			idx.embedMu.Lock()
+			idx.embedWarn = warn
+			idx.embedMu.Unlock()
+		}
+	}()
+}
+
+// embedPending embeds every pending chunk of this worktree in batches. When a
+// batch fails its chunks are retried one by one; a chunk that still fails while
+// others succeed is marked failed for the model. When nothing succeeds (or the
+// first three retries fail) the endpoint is treated as down and the pass stops
+// without marking anything.
+// ponytail: a lone rejected chunk is retried on every sync; mark by HTTP status
+// if that wastes enough requests to matter.
+func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
+	model := idx.embeddingModel(ctx)
+	if model == "" {
+		return ""
+	}
+	for ctx.Err() == nil {
+		pending, err := idx.store.PendingEmbeddingChunks(ctx, idx.ws.WorktreeRoot, model, embeddingBatchSize)
+		if err != nil {
+			return "query pending embeddings: " + err.Error()
+		}
+		if len(pending) == 0 {
+			return ""
+		}
+		if idx.onEmbeddingStart != nil {
+			idx.embedStart.Do(func() { idx.onEmbeddingStart(model) })
+		}
+
+		items, embErr := idx.embedChunks(ctx, pending)
+		if embErr != nil {
+			var failed []int64
+			items = items[:0]
+			for _, p := range pending {
+				one, oneErr := idx.embedChunks(ctx, []PendingChunk{p})
+				if oneErr != nil {
+					failed = append(failed, p.ChunkID)
+					if len(items) == 0 && len(failed) >= 3 {
+						break // the endpoint looks down; do not try every chunk
+					}
+					continue
+				}
+				items = append(items, one...)
+			}
+			if len(items) == 0 {
+				return embeddingWarning(embErr)
+			}
+			if err := idx.store.MarkEmbeddingFailed(ctx, model, failed); err != nil {
+				return "save embeddings: " + err.Error()
+			}
+		}
+		if err := idx.store.SaveChunkEmbeddings(ctx, model, items); err != nil {
+			return "save embeddings: " + err.Error()
+		}
+	}
+	return ""
+}
+
+// embedChunks sends one request for pending and pairs the vectors with chunk ids.
+func (idx *Indexer) embedChunks(ctx context.Context, pending []PendingChunk) ([]ChunkEmbedding, error) {
+	inputs := make([]string, len(pending))
+	for i, p := range pending {
+		inputs[i] = embeddingInput(p)
+	}
+	_, vecs, _, err := idx.embedder.Embed(ctx, inputs)
+	if err != nil {
+		return nil, err
+	}
+	if len(vecs) != len(pending) {
+		return nil, fmt.Errorf("embedding count mismatch (%d != %d)", len(vecs), len(pending))
+	}
+	items := make([]ChunkEmbedding, len(pending))
+	for i, p := range pending {
+		items[i] = ChunkEmbedding{ChunkID: p.ChunkID, Vector: vecs[i]}
+	}
+	return items, nil
+}
+
+// embeddingInput is the text embedded for a chunk: its path and symbol, then
+// its content, cut to maxEmbedInputBytes so one long line (minified code)
+// cannot exceed the provider's input limit.
+func embeddingInput(p PendingChunk) string {
+	header := p.RelPath
+	if p.SymbolName != "" {
+		header += " " + p.SymbolName
+	}
+	in := header + "\n" + p.Content
+	if len(in) > maxEmbedInputBytes {
+		in = strings.ToValidUTF8(in[:maxEmbedInputBytes], "")
+	}
+	return in
+}
+
+func embeddingWarning(err error) string {
+	return "vector embedding unavailable (" + err.Error() + "); using symbol + BM25 search"
+}
+
+// Search performs an incremental Merkle sync and ranks AST chunks across Symbol,
+// SQLite FTS5 BM25, and optional Vector Cosine channels using Reciprocal Rank Fusion.
+func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchResponse, error) {
+	query := strings.TrimSpace(req.Query)
+	if query == "" {
+		return SearchResponse{}, errors.New("search query must not be empty")
+	}
+
+	syncStats, err := idx.Sync(ctx)
+	if err != nil {
+		return SearchResponse{}, err
+	}
+
+	limit := req.Limit
+	if limit <= 0 {
+		limit = defaultSearchLimit
+	}
+	limit = min(limit, maxSearchLimit)
+	candidateCap := max(32, limit*4)
+
+	pathPrefix := normalizePathPrefix(req.PathPrefix)
+
+	var remoteWarn string
+	if idx.remote != nil {
+		hits, remoteErr := idx.remote.search(ctx, query, pathPrefix, limit)
+		notice := idx.remote.takeNotice()
+		if remoteErr == nil {
+			return SearchResponse{
+				Hits:         hits,
+				IndexedFiles: syncStats.TotalFiles,
+				Warning:      notice,
+				TruncatedAt:  syncStats.TruncatedAt,
+			}, nil
+		}
+		if ctx.Err() != nil {
+			return SearchResponse{}, ctx.Err()
+		}
+		if errors.Is(remoteErr, errRemoteCatchingUp) {
+			remoteWarn = "remote code index is uploading in the background; using local index"
+		} else {
+			remoteWarn = "remote code search unavailable (" + remoteErr.Error() + "); using local index"
+		}
+		if notice != "" {
+			remoteWarn += "; " + notice
+		}
+	}
+
+	db, err := idx.store.dbProv.DB(ctx)
+	if err != nil {
+		return SearchResponse{}, err
+	}
+
+	tokens := extractSearchTokens(query)
+	symHits, err := querySymbolCandidates(ctx, db, idx.ws.WorktreeRoot, pathPrefix, tokens, candidateCap)
+	if err != nil {
+		return SearchResponse{}, err
+	}
+
+	ftsQuery := buildSafeFTS5Query(tokens)
+	var bm25Hits []SearchHit
+	if ftsQuery != "" {
+		bm25Hits, err = queryBM25Candidates(ctx, db, idx.ws.WorktreeRoot, pathPrefix, ftsQuery, candidateCap)
+		if err != nil {
+			return SearchResponse{}, err
+		}
+	}
+
+	vecHits, vecWarn := idx.queryVectorCandidatesBestEffort(ctx, db, pathPrefix, query, candidateCap)
+	if err := ctx.Err(); err != nil {
+		return SearchResponse{}, err
+	}
+
+	warning := remoteWarn
+	if warning == "" {
+		warning = vecWarn
+	}
+	if warning == "" {
+		warning = syncStats.EmbedWarning
+	}
+
+	fused := fuseRRF(limit,
+		rankedChannel{name: "symbol", weight: symbolChannelWeight, hits: symHits},
+		rankedChannel{name: "bm25", weight: bm25ChannelWeight, hits: bm25Hits},
+		rankedChannel{name: "vector", weight: vectorChannelWeight, hits: vecHits},
+	)
+
+	return SearchResponse{
+		Hits:         fused,
+		IndexedFiles: syncStats.TotalFiles,
+		Warning:      warning,
+		TruncatedAt:  syncStats.TruncatedAt,
+	}, nil
+}
+
+type rankedChannel struct {
+	name   string
+	weight float64
+	hits   []SearchHit
+}
+
+func fuseRRF(limit int, channels ...rankedChannel) []SearchHit {
+	byID := make(map[int64]*SearchHit)
+
+	for _, ch := range channels {
+		seenInChannel := make(map[int64]bool, len(ch.hits))
+		rank := 0
+		for _, h := range ch.hits {
+			if seenInChannel[h.ChunkID] {
+				continue
+			}
+			seenInChannel[h.ChunkID] = true
+			rank++
+			contrib := ch.weight / (rrfConstant + float64(rank))
+
+			existing, ok := byID[h.ChunkID]
+			if !ok {
+				cp := h
+				cp.Score = contrib
+				cp.Channels = []string{ch.name}
+				byID[h.ChunkID] = &cp
+			} else {
+				existing.Score += contrib
+				if !slices.Contains(existing.Channels, ch.name) {
+					existing.Channels = append(existing.Channels, ch.name)
+				}
+			}
+		}
+	}
+
+	merged := make([]SearchHit, 0, len(byID))
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		merged = append(merged, *byID[id])
+	}
+
+	slices.SortFunc(merged, func(a, b SearchHit) int {
+		if a.Score != b.Score {
+			return cmp.Compare(b.Score, a.Score) // descending score
+		}
+		if a.RelPath != b.RelPath {
+			return cmp.Compare(a.RelPath, b.RelPath)
+		}
+		return cmp.Compare(a.StartLine, b.StartLine)
+	})
+
+	if len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return merged
+}
+
+// querySymbolCandidates ranks chunks by the symbols they overlap: first by how
+// many distinct query tokens a symbol name contains, then exact names, then
+// shorter names.
+func querySymbolCandidates(
+	ctx context.Context,
+	db *sql.DB,
+	worktreeRoot, pathPrefix string,
+	tokens []string,
+	limit int,
+) ([]SearchHit, error) {
+	picked := pickSymbolTokens(tokens)
+	if len(picked) == 0 {
+		return nil, nil
+	}
+
+	matchExprs := make([]string, 0, len(picked))
+	exactMarks := make([]string, 0, len(picked))
+	args := make([]any, 0, 2*len(picked)+4)
+	for _, tok := range picked {
+		// Two-letter tokens match only whole names: as substrings they hit
+		// almost every symbol.
+		if utf8.RuneCountInString(tok) >= 3 {
+			matchExprs = append(matchExprs, `(name LIKE ? ESCAPE '\')`)
+			args = append(args, "%"+escapeLike(tok)+"%")
+		} else {
+			matchExprs = append(matchExprs, `(name = ? COLLATE NOCASE)`)
+			args = append(args, tok)
+		}
+	}
+	for _, tok := range picked {
+		exactMarks = append(exactMarks, "?")
+		args = append(args, strings.ToLower(tok))
+	}
+	args = append(args, worktreeRoot)
+	pathFilterSQL := ""
+	if pathPrefix != "" {
+		pathFilterSQL = ` AND (rel_path = ? OR rel_path LIKE ? ESCAPE '\')`
+		args = append(args, pathPrefix, escapeLike(pathPrefix)+"/%")
+	}
+	args = append(args, limit)
+
+	querySQL := fmt.Sprintf(`
+		SELECT c.id, c.rel_path, c.symbol_name, c.symbol_kind, c.start_line, c.end_line, c.content
+		FROM (
+			SELECT worktree_root, rel_path, name, start_line, end_line,
+			       %s AS matched,
+			       LOWER(name) IN (%s) AS exact
+			FROM ast_symbols
+			WHERE worktree_root = ?%s
+		) AS s
+		JOIN ast_chunks c
+		  ON c.worktree_root = s.worktree_root
+		 AND c.rel_path = s.rel_path
+		 AND c.start_line <= s.end_line
+		 AND c.end_line >= s.start_line
+		WHERE s.matched > 0
+		ORDER BY s.matched DESC, s.exact DESC, LENGTH(s.name) ASC, c.rel_path ASC, c.start_line ASC
+		LIMIT ?;`,
+		strings.Join(matchExprs, " + "),
+		strings.Join(exactMarks, ", "),
+		pathFilterSQL,
+	)
+
+	rows, err := db.QueryContext(ctx, querySQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query symbol candidates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var hits []SearchHit
+	for rows.Next() {
+		var h SearchHit
+		if err := rows.Scan(&h.ChunkID, &h.RelPath, &h.SymbolName, &h.SymbolKind, &h.StartLine, &h.EndLine, &h.Content); err != nil {
+			return nil, fmt.Errorf("scan symbol candidate: %w", err)
+		}
+		hits = append(hits, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate symbol candidates: %w", err)
+	}
+	return hits, nil
+}
+
+// maxSymbolTokens bounds the LIKE terms of one symbol query.
+const maxSymbolTokens = 8
+
+// pickSymbolTokens drops English stopwords and keeps the longest tokens, which
+// are the most specific ones. A query made only of stopwords keeps them all.
+func pickSymbolTokens(tokens []string) []string {
+	picked := slices.DeleteFunc(slices.Clone(tokens), func(tok string) bool {
+		return searchStopwords[strings.ToLower(tok)]
+	})
+	if len(picked) == 0 {
+		picked = slices.Clone(tokens)
+	}
+	slices.SortStableFunc(picked, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	return picked[:min(len(picked), maxSymbolTokens)]
+}
+
+// searchStopwords are English words that carry no meaning in a code query.
+var searchStopwords = func() map[string]bool {
+	m := make(map[string]bool)
+	for w := range strings.FieldsSeq(`a about after all also an and any are as at be been before but by
+		can could did do does doing done each every for from get gets had has have he her here his how
+		i if in into is it its just may me might must my no not of on only or our out over she should
+		so some such than that the their them then there these they this those through to too under
+		up us very was we were what when where whether which while who whom why will with would you your`) {
+		m[w] = true
+	}
+	return m
+}()
+
+func queryBM25Candidates(
+	ctx context.Context,
+	db *sql.DB,
+	worktreeRoot, pathPrefix, ftsQuery string,
+	limit int,
+) ([]SearchHit, error) {
+	args := []any{ftsQuery, worktreeRoot}
+	pathSQL := ""
+	if pathPrefix != "" {
+		pathSQL = ` AND (c.rel_path = ? OR c.rel_path LIKE ? ESCAPE '\')`
+		args = append(args, pathPrefix, escapeLike(pathPrefix)+"/%")
+	}
+	args = append(args, limit)
+
+	querySQL := fmt.Sprintf(`
+		SELECT c.id, c.rel_path, c.symbol_name, c.symbol_kind, c.start_line, c.end_line, c.content
+		FROM ast_chunks_fts
+		JOIN ast_chunks c ON c.id = ast_chunks_fts.rowid
+		WHERE ast_chunks_fts MATCH ? AND c.worktree_root = ?%s
+		ORDER BY bm25(ast_chunks_fts, 2.0, 3.0, 1.0) ASC, c.id ASC
+		LIMIT ?;`,
+		pathSQL,
+	)
+
+	rows, err := db.QueryContext(ctx, querySQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query FTS5 BM25 candidates: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var hits []SearchHit
+	for rows.Next() {
+		var h SearchHit
+		if err := rows.Scan(&h.ChunkID, &h.RelPath, &h.SymbolName, &h.SymbolKind, &h.StartLine, &h.EndLine, &h.Content); err != nil {
+			return nil, fmt.Errorf("scan BM25 candidate: %w", err)
+		}
+		hits = append(hits, h)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate BM25 candidates: %w", err)
+	}
+	return hits, nil
+}
+
+func (idx *Indexer) queryVectorCandidatesBestEffort(
+	ctx context.Context,
+	db *sql.DB,
+	pathPrefix, queryText string,
+	limit int,
+) ([]SearchHit, string) {
+	if idx.embedder == nil {
+		return nil, ""
+	}
+	model, vecs, configured, err := idx.embedder.Embed(ctx, []string{queryText})
+	if !configured {
+		return nil, ""
+	}
+	if err != nil {
+		return nil, embeddingWarning(err)
+	}
+	if len(vecs) != 1 || strings.TrimSpace(model) == "" {
+		return nil, ""
+	}
+
+	qBlob, qDim, ok := EncodeNormalizedFloat32(vecs[0])
+	if !ok {
+		return nil, ""
+	}
+	normQuery, ok := DecodeFloat32Vector(qBlob, qDim)
+	if !ok {
+		return nil, ""
+	}
+
+	hits, scanWarn := scanVectorChunks(ctx, db, idx.ws.WorktreeRoot, pathPrefix, model, qDim, normQuery, limit)
+	return hits, scanWarn
+}
+
+// scanVectorChunks scores every stored vector of model against normQuery,
+// reading only ids and vectors, then loads the rows of the best limit chunks.
+func scanVectorChunks(
+	ctx context.Context,
+	db *sql.DB,
+	worktreeRoot, pathPrefix, model string,
+	dim int,
+	normQuery []float32,
+	limit int,
+) ([]SearchHit, string) {
+	args := []any{worktreeRoot, model, dim}
+	pathSQL := ""
+	if pathPrefix != "" {
+		pathSQL = ` AND (rel_path = ? OR rel_path LIKE ? ESCAPE '\')`
+		args = append(args, pathPrefix, escapeLike(pathPrefix)+"/%")
+	}
+
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
+		SELECT id, embedding
+		FROM ast_chunks
+		WHERE worktree_root = ? AND embedding_model = ? AND embedding_dim = ? AND embedding IS NOT NULL%s;`,
+		pathSQL,
+	), args...)
+	if err != nil {
+		return nil, "vector scan failed: " + err.Error()
+	}
+	defer func() { _ = rows.Close() }()
+
+	var scored []SearchHit
+	var blob []byte
+	for rows.Next() {
+		var h SearchHit
+		if scanErr := rows.Scan(&h.ChunkID, &blob); scanErr != nil {
+			return nil, "vector row scan failed: " + scanErr.Error()
+		}
+		cos, valid := DotProductNormalized(normQuery, blob)
+		if !valid || cos <= 0 {
+			continue
+		}
+		h.Score = cos
+		scored = append(scored, h)
+	}
+	if iterErr := rows.Err(); iterErr != nil {
+		return nil, "vector iterate failed: " + iterErr.Error()
+	}
+	_ = rows.Close()
+
+	slices.SortFunc(scored, func(a, b SearchHit) int {
+		if a.Score != b.Score {
+			return cmp.Compare(b.Score, a.Score)
+		}
+		return cmp.Compare(a.ChunkID, b.ChunkID)
+	})
+	if len(scored) > limit {
+		scored = scored[:limit]
+	}
+	for i := range scored {
+		h := &scored[i]
+		if err := db.QueryRowContext(ctx,
+			`SELECT rel_path, symbol_name, symbol_kind, start_line, end_line, content FROM ast_chunks WHERE id = ?;`,
+			h.ChunkID,
+		).Scan(&h.RelPath, &h.SymbolName, &h.SymbolKind, &h.StartLine, &h.EndLine, &h.Content); err != nil {
+			return nil, "vector row load failed: " + err.Error()
+		}
+	}
+	return scored, ""
+}
+
+var ftsReservedUpper = map[string]bool{
+	"AND":  true,
+	"OR":   true,
+	"NOT":  true,
+	"NEAR": true,
+}
+
+func extractSearchTokens(raw string) []string {
+	var rawWords []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			w := cur.String()
+			cur.Reset()
+			rawWords = append(rawWords, w)
+		}
+	}
+
+	for _, r := range raw {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
+			cur.WriteRune(r)
+		} else {
+			flush()
+		}
+	}
+	flush()
+
+	seen := make(map[string]bool)
+	var out []string
+	add := func(tok string) {
+		tok = strings.Trim(tok, "_")
+		if len(tok) < 2 {
+			return
+		}
+		if ftsReservedUpper[strings.ToUpper(tok)] {
+			return
+		}
+		key := strings.ToLower(tok)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, tok)
+	}
+
+	for _, w := range rawWords {
+		add(w)
+		for _, sub := range splitIdentifierParts(w) {
+			add(sub)
+		}
+		if len(out) >= 16 {
+			break
+		}
+	}
+	return out
+}
+
+func splitIdentifierParts(ident string) []string {
+	var parts []string
+	for piece := range strings.SplitSeq(ident, "_") {
+		if piece == "" {
+			continue
+		}
+		runes := []rune(piece)
+		start := 0
+		for i := 1; i < len(runes); i++ {
+			prevLower := unicode.IsLower(runes[i-1]) || unicode.IsDigit(runes[i-1])
+			curUpper := unicode.IsUpper(runes[i])
+			if prevLower && curUpper {
+				parts = append(parts, string(runes[start:i]))
+				start = i
+			}
+		}
+		if start > 0 && start < len(runes) {
+			parts = append(parts, string(runes[start:]))
+		} else if strings.Contains(ident, "_") {
+			parts = append(parts, piece)
+		}
+	}
+	return parts
+}
+
+func buildSafeFTS5Query(tokens []string) string {
+	if len(tokens) == 0 {
+		return ""
+	}
+	terms := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		// Tokens hold only letters, digits and _, so a quoted term with a prefix * is FTS5-safe.
+		clean := strings.ReplaceAll(tok, `"`, "")
+		if clean == "" {
+			continue
+		}
+		terms = append(terms, `"`+clean+`"*`)
+	}
+	return strings.Join(terms, " OR ")
+}
+
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
+func normalizePathPrefix(raw string) string {
+	p := filepath.ToSlash(strings.TrimSpace(raw))
+	p = strings.TrimPrefix(p, "./")
+	p = strings.Trim(p, "/")
+	if p == "." {
+		return ""
+	}
+	return p
+}
+
+func readRegularViaRoot(root *os.Root, slashRel string, maxBytes int64) ([]byte, bool) {
+	relOS := filepath.FromSlash(slashRel)
+	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(data)) > maxBytes {
+		return nil, false
+	}
+	return data, true
+}
+
+// Status reports the index of this worktree.
+func (idx *Indexer) Status(ctx context.Context) (IndexStatus, error) {
+	if idx.store == nil {
+		return IndexStatus{EmbeddingModel: idx.embeddingModel(ctx)}, nil
+	}
+	return idx.store.status(ctx, idx.ws.WorktreeRoot, idx.embeddingModel(ctx))
+}
+
+// gitExcludeRules parses the ignore files git applies besides .gitignore
+// (.git/info/exclude and core.excludesFile).
+func (idx *Indexer) gitExcludeRules() []gitignoreRule {
+	var rules []gitignoreRule
+	for _, text := range config.GitExcludeRules(idx.ws) {
+		rules = append(rules, parseGitignore(text)...)
+	}
+	return rules
+}

@@ -1,0 +1,365 @@
+package agent
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// evaluation is one EvaluateShell call: a snapshot of the policy plus a path
+// checker.
+type evaluation struct {
+	mode  Mode
+	deny  [][]string
+	ask   [][]string
+	allow [][]string
+	paths *pathChecker
+}
+
+// leafVerdict is the decision for one simple command of a chain.
+type leafVerdict struct {
+	allow     bool
+	reason    string
+	persist   string // [p] candidate when asking
+	unsafe    bool   // hides [p] for the whole command
+	network   bool
+	direct    []string // argv to exec without a shell when allowed
+	mutates   bool     // may create, move or link paths
+	usedPaths bool     // approval relied on path checks
+	// review marks what auto mode still asks about even inside the sandbox:
+	// network use, ask rules, risky options and privilege wrappers.
+	review bool
+}
+
+func unsafeVerdict(reason string) leafVerdict {
+	return leafVerdict{reason: reason, unsafe: true}
+}
+
+// EvaluateShell parses cmd with mvdan.cc/sh/v3/syntax, enforces deny rules on
+// every call in the AST, splits compound commands and judges each simple
+// command against the ask and allow rules and the built-in allowlists.
+func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
+	a.mu.RLock()
+	e := &evaluation{mode: a.mode, deny: a.denyRules, ask: a.askRules, allow: a.allowRules}
+	readOnly, isSubagent := a.readOnly, a.isSubagent
+	a.mu.RUnlock()
+
+	if readOnly {
+		return ShellPlan{Decision: DecisionDeny, Reason: "shell execution is disabled for read-only sub-agent"}
+	}
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return ShellPlan{Decision: DecisionDeny, Reason: "shell command is empty"}
+	}
+	prog, err := parseShell(trimmed)
+	if err != nil {
+		return ShellPlan{Decision: DecisionAsk, Reason: "shell syntax requires manual review"}
+	}
+
+	deniedReason, nearDeny := scanDeny(prog, e.deny)
+	if deniedReason != "" {
+		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
+	}
+
+	var leaves []*syntax.Stmt
+	complexControl := false
+	for _, st := range prog.Stmts {
+		if !flattenStmt(st, &leaves) {
+			complexControl = true
+		}
+	}
+	if len(leaves) == 0 {
+		return ShellPlan{Decision: DecisionAsk, Reason: "empty statement list requires manual review"}
+	}
+
+	e.paths = newPathChecker(a.worktreeRoot, a.homeKodeDir, a.projectTmp, a.userHome)
+	allAllowed, anyUnsafe := !complexControl, complexControl
+	var reasons, persist []string
+	var direct []string
+	if complexControl {
+		reasons = append(reasons, "compound shell block requires approval")
+	}
+	needsNetwork, mutated, needsReview := false, false, false
+	for _, leaf := range leaves {
+		v := e.judgeStmt(leaf)
+		if v.allow && mutated && v.usedPaths {
+			v = unsafeVerdict("an earlier command can create or move paths, so later path checks cannot be trusted")
+		}
+		mutated = mutated || v.mutates
+		needsNetwork = needsNetwork || v.network
+		needsReview = needsReview || v.review || v.network
+		if v.allow {
+			direct = v.direct
+			continue
+		}
+		allAllowed = false
+		anyUnsafe = anyUnsafe || v.unsafe
+		reasons = append(reasons, v.reason)
+		if !v.unsafe {
+			addPersistCandidate(&persist, v.persist)
+		}
+	}
+
+	if nearDeny != "" {
+		return ShellPlan{Decision: DecisionAsk, Reason: nearDeny, NeedsNetwork: needsNetwork}
+	}
+	// Auto mode lets the sandbox contain whatever the allowlists cannot
+	// prove safe: unknown programs, interpreters, pipes and redirections run
+	// with writes confined to the worktree and no network. What the sandbox
+	// does not stop (reads outside the worktree, processes left running, code
+	// the rules cannot see) still asks, and approving it once is not offered
+	// as a [p] prefix.
+	if !allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !needsReview {
+		why, network := e.review(prog, 0)
+		if why == "" {
+			if len(leaves) != 1 || complexControl {
+				direct = nil
+			}
+			return ShellPlan{Decision: DecisionAllow, DirectArgv: direct}
+		}
+		reasons = append([]string{why}, reasons...)
+		anyUnsafe = true
+		needsNetwork = needsNetwork || network
+	}
+	if allAllowed {
+		if !a.sandboxAvailable {
+			return ShellPlan{Decision: DecisionAsk, Reason: "no OS sandbox available: every command needs approval"}
+		}
+		if len(leaves) != 1 {
+			direct = nil
+		}
+		return ShellPlan{Decision: DecisionAllow, DirectArgv: direct}
+	}
+	return ShellPlan{
+		Decision:         DecisionAsk,
+		Reason:           reasons[0],
+		PersistPrefixes:  persist,
+		CanPersistPrefix: !anyUnsafe && !isSubagent && len(persist) > 0 && len(persist) <= maxPersistableSubcommands,
+		NeedsNetwork:     needsNetwork,
+	}
+}
+
+func (e *evaluation) judgeStmt(st *syntax.Stmt) leafVerdict {
+	if st.Background || st.Negated || st.Coprocess || len(st.Redirs) > 0 {
+		return unsafeVerdict("redirection or background operator requires approval")
+	}
+	switch c := st.Cmd.(type) {
+	case *syntax.TimeClause:
+		if c.Stmt == nil || c.PosixFormat {
+			return unsafeVerdict("compound shell block requires approval")
+		}
+		v := e.judgeStmt(c.Stmt)
+		v.direct = nil
+		return v
+	case *syntax.CallExpr:
+		if len(c.Assigns) > 0 || len(c.Args) == 0 {
+			return unsafeVerdict("inline environment assignment requires approval")
+		}
+		argv, ok := extractSafeArgv(c.Args)
+		if !ok || len(argv) == 0 {
+			return unsafeVerdict("parameter/command substitution or non-safe literal requires approval")
+		}
+		return e.judge(argv)
+	default:
+		return unsafeVerdict("compound shell block requires approval")
+	}
+}
+
+// judge applies deny-free policy to one argv: wrappers, interpreters,
+// dangerous options, ask rules, network, allow rules, then the built-in
+// read-only and acceptEdits allowlists.
+func (e *evaluation) judge(argv []string) leafVerdict {
+	inner, wrapped, why := unwrapStrict(argv)
+	if why != "" {
+		v := unsafeVerdict(why)
+		v.review = true
+		return v
+	}
+	name := inner[0]
+	if strings.ContainsRune(name, '/') {
+		return unsafeVerdict(fmt.Sprintf("%q is not in allowlist", name))
+	}
+	cmd := foldName(name)
+	if interpreters[cmd] {
+		return unsafeVerdict(fmt.Sprintf("%q runs arbitrary code", name))
+	}
+	network := isNetworkCommand(cmd, inner)
+	if risk := dangerousUse(cmd, inner); risk != "" {
+		return leafVerdict{reason: risk, unsafe: true, network: network, review: true}
+	}
+	if exact, _ := matchRules(argv, e.ask); exact {
+		return leafVerdict{reason: fmt.Sprintf("%q matches ask rule", strings.Join(argv, " ")),
+			persist: suggestCommandPrefix(inner), network: network, review: true}
+	}
+	if network {
+		return leafVerdict{reason: fmt.Sprintf("%q requires network access", name), unsafe: true, network: true}
+	}
+	var direct []string
+	if !wrapped {
+		direct = argv
+	}
+	if matchesAllowRule(inner, e.allow) {
+		return leafVerdict{allow: true, direct: direct, mutates: mutatesPaths(cmd, inner)}
+	}
+	if n, ok := e.readOnlyOK(cmd, inner); ok {
+		return leafVerdict{allow: true, direct: direct, usedPaths: n > 0}
+	}
+	if e.mode == ModeAcceptEdits || e.mode == ModeAuto {
+		if n, ok := e.editOK(cmd, inner); ok {
+			return leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: pathMutators[cmd]}
+		}
+	}
+	return leafVerdict{reason: fmt.Sprintf("%q is not in allowlist", name), persist: suggestCommandPrefix(inner)}
+}
+
+// review walks the whole command for what auto mode asks about although the
+// sandbox would contain it, nested shell strings included. It returns the
+// first reason and whether that use needs the network.
+func (e *evaluation) review(prog *syntax.File, depth int) (reason string, network bool) {
+	skip := map[*syntax.Word]bool{} // words that are not operands
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		if reason != "" {
+			return false // Walk still visits siblings
+		}
+		switch n := node.(type) {
+		case *syntax.Stmt:
+			reason, network = e.reviewStmt(n, skip, depth)
+		case *syntax.CaseItem:
+			for _, w := range n.Patterns {
+				skip[w] = true
+			}
+		case *syntax.Redirect:
+			if n.Op == syntax.Hdoc || n.Op == syntax.DashHdoc {
+				skip[n.Word] = true // the delimiter
+			}
+			if n.Hdoc != nil {
+				skip[n.Hdoc] = true // data; substitutions inside are still walked
+			}
+		case *syntax.Word:
+			if !skip[n] {
+				reason = e.outsidePath(n)
+			}
+		}
+		return reason == ""
+	})
+	return reason, network
+}
+
+func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, depth int) (string, bool) {
+	if st.Background || st.Coprocess || st.Disown {
+		return "starts a background process", false
+	}
+	if decl, ok := st.Cmd.(*syntax.DeclClause); ok && listsVariables(decl) {
+		return "dumps the environment", false
+	}
+	call, ok := st.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return "", false
+	}
+	skip[call.Args[0]] = true
+	script, word, found, readable := shellString(st)
+	if !found {
+		return e.reviewCall(call, true)
+	}
+	if !readable {
+		return "runs a shell string kode cannot read", false
+	}
+	if depth >= maxShellDepth {
+		return "nests shell strings too deeply to check", false
+	}
+	sub, err := parseShell(script)
+	if err != nil {
+		return "runs a shell string kode cannot parse", false
+	}
+	if word != nil {
+		skip[word] = true
+	}
+	if why, network := e.review(sub, depth+1); why != "" {
+		return why, network
+	}
+	return e.reviewCall(call, false)
+}
+
+// reviewCall judges one call wherever it sits (in a pipe, subshell, loop or
+// substitution), so ask rules, network use and risky options are seen there
+// too. codeRunner is false for a shell whose string was already checked.
+func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
+	rules := len(e.deny) > 0 || len(e.ask) > 0
+	argv := bestEffortArgv(call.Args)
+	if len(argv) == 0 {
+		if rules {
+			return "runs a command whose name kode cannot read, so deny and ask rules cannot be checked", false
+		}
+		return "", false
+	}
+	v := e.judge(argv)
+	views := ruleViews(argv)
+	for i, view := range views {
+		cmd := normCmd(view[0])
+		switch {
+		case detaches(cmd, view):
+			return "starts a background process", v.network
+		case dumpsEnv(cmd, view, i == len(views)-1):
+			return "dumps the environment", v.network
+		case leavesForHome(cmd, view):
+			return "changes to a directory outside the workspace", v.network
+		}
+	}
+	if v.review || v.network {
+		return v.reason, v.network
+	}
+	truncated := len(argv) < len(call.Args)
+	if exact, near := matchRules(argv, e.ask); exact || near || (truncated && namesRuleCommand(views, e.ask)) {
+		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
+	}
+	if codeRunner && rules && slices.ContainsFunc(views, runsCode) {
+		return fmt.Sprintf("%q runs code that deny and ask rules cannot see into", argv[0]), false
+	}
+	return "", false
+}
+
+// namesRuleCommand reports whether a view runs the command of one of rules;
+// used when the rest of the call cannot be read.
+func namesRuleCommand(views [][]string, rules [][]string) bool {
+	for _, view := range views {
+		for _, rule := range rules {
+			if normCmd(view[0]) == normCmd(rule[0]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// outsidePath returns a reason when word w names a path outside the worktree
+// and the project tmp dir.
+func (e *evaluation) outsidePath(w *syntax.Word) string {
+	texts, ok := pathTexts(w)
+	if !ok {
+		return "expands to too many paths to check"
+	}
+	for _, text := range texts {
+		for _, p := range pathCandidates(text) {
+			if e.paths.outside(p) {
+				return "reads outside the workspace: " + p
+			}
+		}
+	}
+	return ""
+}
+
+// listsVariables reports whether an export, declare or typeset clause names
+// no variable ("export", "export -p"), which prints them all.
+func listsVariables(d *syntax.DeclClause) bool {
+	for _, a := range d.Args {
+		if a.Name != nil || a.Value == nil {
+			return false
+		}
+		if lit := bestEffortArgv([]*syntax.Word{a.Value}); len(lit) != 1 || !strings.HasPrefix(lit[0], "-") {
+			return false
+		}
+	}
+	return true
+}

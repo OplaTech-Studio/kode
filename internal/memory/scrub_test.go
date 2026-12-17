@@ -1,0 +1,51 @@
+package memory_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/SangTran-127/kode/internal/memory"
+)
+
+func TestScrubSecretsRedactsCredentialShapes(t *testing.T) {
+	t.Parallel()
+
+	// Every value below is fake and only shaped like a real credential.
+	cases := []struct {
+		name, in, secret, keep string
+	}{
+		{"env assignment", "KODE_API_KEY=fakevalue123", "fakevalue123", "KODE_API_KEY="},
+		{"lowercase quoted", `db_password = "hunter2-fake"`, "hunter2-fake", "db_password"},
+		{"token assignment", "GITHUB_TOKEN=abc.def-ghi", "abc.def-ghi", "GITHUB_TOKEN="},
+		{"openai key", "use sk-proj-FAKEfakeFAKEfake0123 here", "sk-proj-FAKEfakeFAKEfake0123", "use "},
+		{"github pat classic", "ghp_FAKE0123456789abcdefFAKE", "ghp_FAKE0123456789abcdefFAKE", ""},
+		{"github pat fine", "github_pat_FAKE0123456789_abcdefghijk", "github_pat_FAKE0123456789_abcdefghijk", ""},
+		{"aws key id", "id AKIAFAKEFAKEFAKE1234 end", "AKIAFAKEFAKEFAKE1234", " end"},
+		{"slack", "xoxb-1234-5678-FAKEfake", "xoxb-1234-5678-FAKEfake", ""},
+		{"jwt", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZXNpZ25hdHVyZQ", "eyJzdWIiOiJmYWtlIn0", ""},
+		{"bearer", "Authorization: Bearer FAKEfakeFAKEfake0123", "FAKEfakeFAKEfake0123", "Authorization:"},
+		{
+			"pem block",
+			"key:\n-----BEGIN OPENSSH PRIVATE KEY-----\nRkFLRUZBS0VGQUtF\nRkFLRQ==\n-----END OPENSSH PRIVATE KEY-----\ndone",
+			"RkFLRUZBS0VGQUtF", "done",
+		},
+		{"unterminated pem", "-----BEGIN RSA PRIVATE KEY-----\nRkFLRUZBS0U=", "RkFLRUZBS0U=", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := memory.ScrubSecrets(tc.in)
+			if strings.Contains(got, tc.secret) {
+				t.Fatalf("ScrubSecrets(%q) = %q still contains %q", tc.in, got, tc.secret)
+			}
+			if !strings.Contains(got, "[redacted]") || !strings.Contains(got, tc.keep) {
+				t.Fatalf("ScrubSecrets(%q) = %q, want [redacted] and %q kept", tc.in, got, tc.keep)
+			}
+		})
+	}
+
+	plain := "OrderService uses_db PostgreSQL 17: partitioned by tenant_id"
+	if got := memory.ScrubSecrets(plain); got != plain {
+		t.Fatalf("ScrubSecrets changed text without secrets: %q", got)
+	}
+}

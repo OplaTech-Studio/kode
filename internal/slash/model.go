@@ -1,0 +1,499 @@
+package slash
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+// addModelLabel is the last row of the /model picker.
+const addModelLabel = "+ Add model…"
+
+// modelKeys are the keys a configured model row answers to in the picker.
+var modelKeys = []ui.PickKey{{Key: 'd', Label: "remove"}, {Key: 'f', Label: "set fast"}}
+
+const (
+	defaultContextWindow = "128k"
+	minContextWindow     = 1_000
+	maxContextWindow     = 100_000_000
+)
+
+func (r *Router) handleModel(ctx context.Context, args string) (string, error) {
+	if r.opts.Models == nil {
+		return "", errors.New("model router is not initialized")
+	}
+	if fields := strings.Fields(args); len(fields) > 0 {
+		effort := ""
+		if len(fields) > 1 {
+			effort = strings.ToLower(fields[1])
+		}
+		return r.typedModel(ctx, fields[0], effort)
+	}
+	if !r.canAsk() {
+		return r.modelStatus(r.opts.Models.ModelsSnapshot()), nil
+	}
+	return r.pickModel(ctx)
+}
+
+func (r *Router) canAsk() bool {
+	return r.opts.Picker != nil && r.opts.Picker.CanAnswer()
+}
+
+// configuredModels lists what /model offers: the main model in use, the
+// configured models.main when the session switched away from it, then every
+// models.choices entry, each name once.
+func (r *Router) configuredModels(snap config.ModelsConfig) []config.ModelSpec {
+	out := []config.ModelSpec{snap.Main}
+	add := func(s config.ModelSpec) {
+		if strings.TrimSpace(s.Model) != "" {
+			if _, dup := findModel(out, s.Model); !dup {
+				out = append(out, s)
+			}
+		}
+	}
+	add(r.opts.Config.Models.Main)
+	for _, c := range snap.Choices {
+		add(c)
+	}
+	return out
+}
+
+func findModel(models []config.ModelSpec, name string) (config.ModelSpec, bool) {
+	i := slices.IndexFunc(models, func(m config.ModelSpec) bool { return strings.EqualFold(m.Model, strings.TrimSpace(name)) })
+	if i < 0 {
+		return config.ModelSpec{}, false
+	}
+	return models[i], true
+}
+
+// pickModel lists the configured models and a final "+ Add model…" row. On a
+// model row d removes it from models.choices and f makes it the fast model.
+func (r *Router) pickModel(ctx context.Context) (string, error) {
+	snap := r.opts.Models.ModelsSnapshot()
+	models := r.configuredModels(snap)
+	items := make([]ui.PickItem, 0, len(models)+1)
+	for _, m := range models {
+		items = append(items, ui.PickItem{
+			Label:   m.Model,
+			Note:    modelNote(m, snap.Fast.Model != "" && strings.EqualFold(snap.Fast.Model, m.Model)),
+			Current: strings.EqualFold(m.Model, snap.Main.Model),
+			Keys:    modelKeys,
+		})
+	}
+	items = append(items, ui.PickItem{Label: addModelLabel})
+	idx, key, ok, err := r.pickKey(ctx, "Select a model", items)
+	if err != nil || !ok {
+		return pickCancelled, err
+	}
+	if idx == len(models) {
+		return r.addModel(ctx, "", "")
+	}
+	switch m := models[idx]; key {
+	case 'd':
+		return r.removeModel(ctx, snap, m)
+	case 'f':
+		return r.setFastModel(snap, m)
+	default:
+		return r.useModel(ctx, m, "", true)
+	}
+}
+
+// typedModel handles /model <name> [level]. A configured model is switched to
+// for this session; any other name is offered for adding, since an unknown
+// model has no context window or price of its own.
+func (r *Router) typedModel(ctx context.Context, name, effort string) (string, error) {
+	snap := r.opts.Models.ModelsSnapshot()
+	if m, ok := findModel(r.configuredModels(snap), name); ok {
+		return r.useModel(ctx, m, effort, false)
+	}
+	if !r.canAsk() {
+		return r.selectUnlisted(snap.Main, name, effort)
+	}
+	if err := config.CheckModelName(name); err != nil {
+		return "", err
+	}
+	yes, err := r.confirm(ctx, "add "+ui.TermSafe(name)+" to your models?")
+	if err != nil {
+		return "", err
+	}
+	if !yes {
+		return "model unchanged: " + ui.TermSafe(name) + " is not in your models (/model lists them)", nil
+	}
+	return r.addModel(ctx, name, effort)
+}
+
+// selectUnlisted keeps the switch to an unknown model working where nobody
+// can be asked to add it, and says plainly what it costs.
+func (r *Router) selectUnlisted(old config.ModelSpec, name, effort string) (string, error) {
+	spec, listed, err := r.opts.Models.SelectMain(name, effort)
+	if err != nil {
+		return "", err
+	}
+	out := "model set to " + ui.TermSafe(modelLabel(spec))
+	if !listed {
+		out += fmt.Sprintf("\nwarning: %s is not in your models (models.choices in ~/.kode/config.yaml), so it borrows the %s context window of %s "+
+			"and has no price: /cost leaves it out. /model in an interactive session adds it.",
+			ui.TermSafe(spec.Model), ui.FormatTokens(spec.ContextWindow), ui.TermSafe(old.Model))
+	}
+	return out, nil
+}
+
+// useModel switches the main model to m. A typed effort is checked against
+// m's levels; otherwise, when ask is set, the user picks a level (if m has
+// any) and whether m is for this session only or becomes models.main.
+func (r *Router) useModel(ctx context.Context, m config.ModelSpec, effort string, ask bool) (string, error) {
+	safe := ui.TermSafe(m.Model)
+	switch {
+	case effort != "":
+		if !slices.Contains(m.Efforts, effort) {
+			if len(m.Efforts) == 0 {
+				return "", fmt.Errorf("%s has no reasoning levels to choose", safe)
+			}
+			return "", fmt.Errorf("%s reasoning level must be one of: %s", safe, strings.Join(m.Efforts, ", "))
+		}
+		m.ReasoningEffort = effort
+	case ask && len(m.Efforts) > 0:
+		levels := make([]ui.PickItem, len(m.Efforts))
+		for i, e := range m.Efforts {
+			levels[i] = ui.PickItem{Label: e, Current: e == m.ReasoningEffort}
+		}
+		li, ok, err := r.pick(ctx, "Reasoning level for "+m.Model, levels)
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		m.ReasoningEffort = m.Efforts[li]
+	}
+
+	makeDefault := false
+	if ask {
+		si, ok, err := r.pick(ctx, "Use "+modelLabel(m), []ui.PickItem{
+			{Label: "Use for this session"},
+			{Label: "Make default", Note: "saved as models.main"},
+		})
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		makeDefault = si == 1
+	}
+
+	note := ""
+	if makeDefault {
+		saved, n, err := r.saveConfig(func(path string) (bool, error) { return config.SaveMainModel(path, m) })
+		if err != nil {
+			return "", err
+		}
+		if err := r.opts.Models.SetMain(m); err != nil {
+			return "", err
+		}
+		if saved {
+			// The file keeps the replaced main in choices; so does the session.
+			if prev := r.opts.Config.Models.Main; prev.Model != "" && !strings.EqualFold(prev.Model, m.Model) {
+				if _, listed := r.opts.Models.ModelsSnapshot().FindChoice(prev.Model); !listed {
+					r.setChoices(append(slices.Clone(r.opts.Models.ModelsSnapshot().Choices), prev))
+				}
+			}
+			r.opts.Config.Models.Main = m
+		}
+		note = " as the default" + n
+	} else if err := r.opts.Models.SetMain(m); err != nil {
+		return "", err
+	}
+	return "model set to " + ui.TermSafe(modelLabel(m)) + note, nil
+}
+
+// removeModel drops m from models.choices after a yes. The model in use and
+// a models.main that is not also a choice cannot be removed.
+func (r *Router) removeModel(ctx context.Context, snap config.ModelsConfig, m config.ModelSpec) (string, error) {
+	safe := ui.TermSafe(m.Model)
+	if strings.EqualFold(m.Model, snap.Main.Model) {
+		return safe + " is the model in use; switch to another model before removing it", nil
+	}
+	if _, listed := snap.FindChoice(m.Model); !listed {
+		return safe + " is models.main in your config; make another model the default before removing it", nil
+	}
+	yes, err := r.confirm(ctx, "remove "+safe+" from your models?")
+	if err != nil || !yes {
+		return pickCancelled, err
+	}
+	_, note, err := r.saveConfig(func(path string) (bool, error) { return config.RemoveModelChoice(path, m.Model) })
+	if err != nil {
+		return "", err
+	}
+	r.setChoices(slices.DeleteFunc(slices.Clone(snap.Choices), func(c config.ModelSpec) bool { return strings.EqualFold(c.Model, m.Model) }))
+	return "removed " + safe + " from your models" + note, nil
+}
+
+// setFastModel makes m models.fast, the model sub-agents and /mascot use.
+func (r *Router) setFastModel(snap config.ModelsConfig, m config.ModelSpec) (string, error) {
+	safe := ui.TermSafe(m.Model)
+	if strings.EqualFold(snap.Fast.Model, m.Model) {
+		return safe + " is already the fast model", nil
+	}
+	m.Vision, m.Efforts = false, nil
+	_, note, err := r.saveConfig(func(path string) (bool, error) { return config.SaveFastModel(path, m) })
+	if err != nil {
+		return "", err
+	}
+	r.opts.Models.SetFast(m)
+	r.opts.Config.Models.Fast = m
+	return "fast model set to " + safe + note, nil
+}
+
+// addModel adds a model of the main model's provider to models.choices, then
+// switches to it like a picked model. Without a name it lists what GET
+// /models offers, or asks for a name when the provider lists nothing. The
+// context window, prices and image support come from that list when it has
+// them; a missing context window is asked for, the rest stays off.
+func (r *Router) addModel(ctx context.Context, name, effort string) (string, error) {
+	snap := r.opts.Models.ModelsSnapshot()
+	provider := defaultProviderName(snap.Main.Provider)
+	infos, listErr := r.opts.Models.ListModels(ctx, provider)
+	if cancelledByUser(listErr) {
+		return pickCancelled, nil
+	}
+	if listErr == nil && len(infos) == 0 {
+		listErr = errors.New("GET /models listed no models")
+	}
+	known := r.configuredModels(snap)
+
+	var info llm.ModelInfo
+	switch {
+	case name == "" && listErr == nil:
+		items := make([]ui.PickItem, len(infos))
+		for i, in := range infos {
+			note := infoNote(in)
+			if _, added := findModel(known, in.ID); added {
+				note = joinNote(note, "added")
+			}
+			items[i] = ui.PickItem{Label: in.ID, Note: note}
+		}
+		idx, ok, err := r.pick(ctx, fmt.Sprintf("Add a model from provider %s", provider), items)
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		info = infos[idx]
+		name = info.ID
+	case name == "":
+		typed, ok, err := r.askLine(ctx, "model name ("+ui.TermSafe(listErr.Error())+")", "")
+		if err != nil || !ok || typed == "" {
+			return pickCancelled, err
+		}
+		if err := config.CheckModelName(typed); err != nil {
+			return "", err
+		}
+		name = typed
+	case listErr == nil:
+		if i := slices.IndexFunc(infos, func(in llm.ModelInfo) bool { return strings.EqualFold(in.ID, name) }); i >= 0 {
+			info = infos[i]
+			name = info.ID
+		}
+	}
+	safe := ui.TermSafe(name)
+	if m, ok := findModel(known, name); ok {
+		out, err := r.useModel(ctx, m, effort, true)
+		return safe + " is already in your models\n" + out, err
+	}
+
+	spec := config.ModelSpec{
+		Provider:      provider,
+		Model:         name,
+		ContextWindow: info.ContextWindow,
+		Pricing:       info.Pricing,
+		Efforts:       info.Efforts,
+		Vision:        info.Vision,
+	}
+	if spec.ContextWindow == 0 {
+		cw, ok, err := r.askContextWindow(ctx, safe)
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		spec.ContextWindow = cw
+	}
+	_, note, err := r.saveConfig(func(path string) (bool, error) { return config.SaveModelChoice(path, spec) })
+	if err != nil {
+		return "", err
+	}
+	r.setChoices(append(slices.Clone(snap.Choices), spec))
+
+	lines := []string{"added " + safe + " (" + modelNote(spec, false) + ")" + note}
+	if !info.HasPricing {
+		lines = append(lines, "no price known, so /cost does not count it; add pricing to its models.choices entry to fix that")
+	}
+	if !info.VisionKnown {
+		lines = append(lines, "images stay off for it; set vision: true on its entry if it reads images")
+	}
+	out, err := r.useModel(ctx, spec, effort, true)
+	if out == pickCancelled {
+		out = "model unchanged"
+	}
+	// Making it the default saves to the same file; say where only once.
+	out = strings.TrimSuffix(out, note)
+	return strings.Join(append(lines, out), "\n"), err
+}
+
+// askContextWindow asks for a context window until it reads one.
+func (r *Router) askContextWindow(ctx context.Context, safeName string) (int, bool, error) {
+	label := "context window of " + safeName + " in tokens"
+	for {
+		v, ok, err := r.askLine(ctx, label, defaultContextWindow)
+		if err != nil || !ok {
+			return 0, false, err
+		}
+		if n, ok := parseTokenCount(v); ok {
+			return n, true, nil
+		}
+		label = "context window of " + safeName + " (a number such as 128000 or 128k)"
+	}
+}
+
+// parseTokenCount reads "128000", "128k", "1m" or "1,000,000" within the
+// context window bounds kode accepts.
+func parseTokenCount(s string) (int, bool) {
+	s = strings.ToLower(strings.NewReplacer(",", "", "_", "", " ", "").Replace(s))
+	mult := 1.0
+	switch {
+	case strings.HasSuffix(s, "k"):
+		s, mult = strings.TrimSuffix(s, "k"), 1_000
+	case strings.HasSuffix(s, "m"):
+		s, mult = strings.TrimSuffix(s, "m"), 1_000_000
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	n := math.Round(v * mult)
+	if n < minContextWindow || n > maxContextWindow {
+		return 0, false
+	}
+	return int(n), true
+}
+
+// saveConfig runs an edit of ~/.kode/config.yaml. note says where the change
+// went, or that it holds for this session only because the file is missing.
+func (r *Router) saveConfig(edit func(path string) (bool, error)) (saved bool, note string, err error) {
+	if r.opts.Workspace.HomeDir == "" {
+		return false, " (this session only)", nil
+	}
+	path := filepath.Join(r.opts.Workspace.HomeDir, "config.yaml")
+	if saved, err = edit(path); err != nil {
+		return false, "", err
+	}
+	if !saved {
+		return false, " (this session only: " + r.shortPath(path) + " does not exist; kode init creates it)", nil
+	}
+	return true, " (saved to " + r.shortPath(path) + ")", nil
+}
+
+// setChoices updates models.choices for the session and /doctor's snapshot.
+func (r *Router) setChoices(choices []config.ModelSpec) {
+	r.opts.Models.SetChoices(choices)
+	r.opts.Config.Models.Choices = choices
+}
+
+// confirm asks a yes/no question; Ctrl+C means no.
+func (r *Router) confirm(ctx context.Context, question string) (bool, error) {
+	yes, err := r.opts.Picker.Confirm(ctx, question)
+	if cancelledByUser(err) {
+		return false, nil
+	}
+	return yes, err
+}
+
+// askLine reads a line; ok is false when the user cancelled.
+func (r *Router) askLine(ctx context.Context, label, def string) (string, bool, error) {
+	v, ok, err := r.opts.Picker.AskLine(ctx, label, def)
+	if cancelledByUser(err) {
+		return "", false, nil
+	}
+	return strings.TrimSpace(v), ok && err == nil, err
+}
+
+// modelNote is a row's dim note: context window, price, reasoning level and
+// whether it is the fast model.
+func modelNote(m config.ModelSpec, fast bool) string {
+	note := ui.FormatTokens(m.ContextWindow) + " context"
+	if p := formatPrice(m.Pricing); p != "" {
+		note = joinNote(note, p)
+	}
+	if m.ReasoningEffort != "" {
+		note = joinNote(note, m.ReasoningEffort)
+	}
+	if fast {
+		note = joinNote(note, "fast")
+	}
+	return note
+}
+
+// infoNote describes a model GET /models listed, with what it told.
+func infoNote(in llm.ModelInfo) string {
+	note := ""
+	if in.ContextWindow > 0 {
+		note = ui.FormatTokens(in.ContextWindow) + " context"
+	}
+	if in.HasPricing {
+		note = joinNote(note, formatPrice(in.Pricing))
+	}
+	return note
+}
+
+func joinNote(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + " · " + b
+}
+
+// formatPrice is "$2/$8 per 1M" (input/output), or "" without prices.
+func formatPrice(p config.ModelPricing) string {
+	if p.InputPer1M <= 0 && p.OutputPer1M <= 0 {
+		return ""
+	}
+	rate := func(v float64) string { return "$" + strconv.FormatFloat(v, 'f', -1, 64) }
+	return rate(p.InputPer1M) + "/" + rate(p.OutputPer1M) + " per 1M"
+}
+
+// modelLabel is "model (effort)", or the model alone without a level.
+func modelLabel(spec config.ModelSpec) string {
+	if spec.ReasoningEffort == "" {
+		return spec.Model
+	}
+	return spec.Model + " (" + spec.ReasoningEffort + ")"
+}
+
+func (r *Router) modelStatus(snap config.ModelsConfig) string {
+	fastLabel := snap.Fast.Model
+	if strings.TrimSpace(fastLabel) == "" {
+		fastLabel = snap.Main.Model + " (same as main)"
+	}
+	compactLabel := snap.Compact.Model
+	if strings.TrimSpace(compactLabel) == "" {
+		compactLabel = snap.Main.Model + " (same as main)"
+	}
+	embedLabel := snap.Embedding.Model
+	if strings.TrimSpace(embedLabel) == "" {
+		embedLabel = "off"
+	}
+
+	out := fmt.Sprintf(
+		"models:\n  main       %s · %s context · provider %s\n  fast       %s\n  compact    %s\n  embedding  %s",
+		ui.TermSafe(modelLabel(snap.Main)),
+		ui.FormatTokens(snap.Main.ContextWindow),
+		ui.TermSafe(defaultProviderName(snap.Main.Provider)),
+		ui.TermSafe(fastLabel),
+		ui.TermSafe(compactLabel),
+		ui.TermSafe(embedLabel),
+	)
+	if len(snap.Choices) == 0 {
+		out += "\n/model in an interactive session adds models (+ Add model…)"
+	}
+	return out
+}

@@ -1,0 +1,380 @@
+package sandbox_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/SangTran-127/kode/internal/sandbox"
+)
+
+func TestDefaultPolicyProtectsSensitiveHomeDirectories(t *testing.T) {
+	t.Parallel()
+
+	ws := config.WorkspacePaths{
+		UserHomeDir:   "/Users/alice",
+		HomeDir:       "/Users/alice/.kode",
+		WorktreeRoot:  "/Users/alice/proj",
+		TmpDir:        "/Users/alice/.kode/projects/-Users-alice-proj/tmp/logs",
+		SandboxTmpDir: "/Users/alice/.kode/projects/-Users-alice-proj/tmp/sandbox",
+	}
+	pol := sandbox.DefaultPolicy(ws, false)
+	if pol.WorktreeRoot != ws.WorktreeRoot || pol.ProjectTmpDir != ws.SandboxTmpDir {
+		t.Fatalf("unexpected roots: %+v", pol)
+	}
+	// kode's logs are readable so the model can grep them, but a sandboxed
+	// command must not be able to plant files there.
+	if !slices.Contains(pol.ReadOnlyPaths, ws.TmpDir) || pol.ProjectTmpDir == ws.TmpDir {
+		t.Errorf("logs dir must be read-only and separate from the sandbox tmp dir: %+v", pol)
+	}
+	if pol.AllowNetwork {
+		t.Errorf("expected AllowNetwork=false by default")
+	}
+
+	for _, secretDir := range []string{
+		"/Users/alice/.kode",
+		"/Users/alice/.ssh",
+		"/Users/alice/.aws",
+		"/Users/alice/.gnupg",
+		"/Users/alice/.config/gh",
+		"/Users/alice/.netrc",
+		"/Users/alice/.git-credentials",
+		"/Users/alice/.docker",
+		"/Users/alice/.kube",
+		"/Users/alice/.npmrc",
+		"/Users/alice/.pypirc",
+		"/Users/alice/.config/gcloud",
+		"/Users/alice/.azure",
+		"/Users/alice/Library/Keychains",
+		"/Users/alice/.zsh_history",
+		"/Users/alice/.bash_history",
+		"/Users/alice/.local/share/fish/fish_history",
+		"/Users/alice/.python_history",
+		"/Users/alice/.node_repl_history",
+		"/Users/alice/.psql_history",
+		"/Users/alice/.mysql_history",
+		"/Users/alice/.lesshst",
+		"/Users/alice/.codex",
+		"/Users/alice/.claude",
+		"/Users/alice/.gemini",
+		"/Users/alice/.cargo/credentials",
+		"/Users/alice/.cargo/credentials.toml",
+		"/Users/alice/.yarnrc",
+		"/Users/alice/.yarnrc.yml",
+		"/Users/alice/.gem/credentials",
+		"/Users/alice/.m2/settings.xml",
+		"/Users/alice/.terraform.d",
+		"/Users/alice/.vault-token",
+		"/Users/alice/.pgpass",
+		"/Users/alice/.my.cnf",
+		"/Users/alice/.config/op",
+		"/Users/alice/Library/Application Support",
+		"/Users/alice/Library/Cookies",
+		"/Users/alice/Library/Mail",
+		"/Users/alice/Library/Messages",
+	} {
+		if !slices.Contains(pol.DenyReadPaths, secretDir) {
+			t.Errorf("DenyReadPaths missing %q in %v", secretDir, pol.DenyReadPaths)
+		}
+	}
+}
+
+func TestCanonicalPathResolvesSymlinkAncestorsForUncreatedChildren(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	linkDir := filepath.Join(base, "sym")
+	targetDir := filepath.Join(base, "real")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatalf("mkdir target: %v", err)
+	}
+	if err := os.Symlink(targetDir, linkDir); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	uncreated := filepath.Join(linkDir, ".kode", "projects", "r1", "tmp")
+	got, err := sandbox.CanonicalPath(uncreated)
+	if err != nil {
+		t.Fatalf("CanonicalPath: %v", err)
+	}
+	want := filepath.Join(realBase, "real", ".kode", "projects", "r1", "tmp")
+	if got != want {
+		t.Errorf("CanonicalPath = %q, want %q", got, want)
+	}
+}
+
+func TestSeatbeltProfileEscapesQuotesAndRejectsControlCharacters(t *testing.T) {
+	t.Parallel()
+
+	pol := sandbox.Policy{
+		WorktreeRoot:  `/Users/alice/repo") (allow default) (subpath "`,
+		ProjectTmpDir: `/Users/alice/.kode/projects/r1/tmp`,
+		DenyReadPaths: []string{`/Users/alice/.kode`},
+	}
+	profile, err := sandbox.BuildSeatbeltProfile(pol)
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile: %v", err)
+	}
+	if strings.Contains(profile, `repo") (allow default)`) {
+		t.Fatalf("unquoted SBPL injection succeeded:\n%s", profile)
+	}
+
+	badPol := sandbox.Policy{
+		WorktreeRoot: "/Users/alice/bad\x00path",
+	}
+	if _, err := sandbox.BuildSeatbeltProfile(badPol); err == nil {
+		t.Errorf("expected error for NUL control character in sandbox path")
+	}
+}
+
+func TestWrapSetsProjectTmpDirAsTMPDIR(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	pol := sandbox.Policy{
+		WorktreeRoot:  filepath.Join(base, "work"),
+		ProjectTmpDir: filepath.Join(base, ".kode", "projects", "r1", "tmp"),
+		DenyReadPaths: []string{filepath.Join(base, ".kode")},
+	}
+	spec := procgroup.Spec{
+		Path: "/bin/echo",
+		Args: []string{"ok"},
+		Env:  []string{"PATH=/usr/bin:/bin", "TMPDIR=/old/tmp"},
+	}
+
+	wrapped, err := sandbox.WrapForSeatbelt("/usr/bin/sandbox-exec", spec, pol)
+	if err != nil {
+		t.Fatalf("WrapForSeatbelt: %v", err)
+	}
+	if wrapped.Path != "/usr/bin/sandbox-exec" {
+		t.Errorf("wrapped.Path = %q", wrapped.Path)
+	}
+
+	foundTmp := false
+	for _, kv := range wrapped.Env {
+		if strings.HasPrefix(kv, "TMPDIR=") && !strings.HasSuffix(kv, "/old/tmp") {
+			foundTmp = true
+		}
+	}
+	if !foundTmp {
+		t.Errorf("expected TMPDIR rewritten to canonical ProjectTmpDir in %v", wrapped.Env)
+	}
+}
+
+func TestSeatbeltProfileDeniesEverythingNotExplicitlyAllowed(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	pol := sandbox.Policy{
+		WorktreeRoot:  filepath.Join(base, "work"),
+		ProjectTmpDir: filepath.Join(base, ".kode", "projects", "r1", "tmp"),
+		DenyReadPaths: []string{filepath.Join(base, ".kode"), filepath.Join(base, "missing", ".aws")},
+	}
+	profile, err := sandbox.BuildSeatbeltProfile(pol)
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile: %v", err)
+	}
+	if strings.Contains(profile, "(allow default)") || !strings.Contains(profile, "(deny default)") {
+		t.Fatalf("profile must be deny-by-default:\n%s", profile)
+	}
+	// LaunchServices, Apple Events and launchd job submission run code outside
+	// the sandbox, so none of them may be granted.
+	for _, forbidden := range []string{"(allow network", "lsopen", "appleevent-send", "launchservicesd", "(allow sysctl-read)\n", "(allow mach-lookup (global-name-prefix"} {
+		if strings.Contains(profile, forbidden) {
+			t.Errorf("profile without network must not contain %q:\n%s", forbidden, profile)
+		}
+	}
+	// Reading another process's argv and environment (kern.procargs2) is a
+	// process-info operation that deny-default does not cover on its own.
+	if !strings.Contains(profile, "(deny process-info*)\n(allow process-info* (target same-sandbox))") {
+		t.Errorf("profile must hide processes outside the sandbox:\n%s", profile)
+	}
+
+	pol.AllowNetwork = true
+	netProfile, err := sandbox.BuildSeatbeltProfile(pol)
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile(network): %v", err)
+	}
+	if !strings.Contains(netProfile, "(allow network*)") {
+		t.Errorf("AllowNetwork=true must allow network:\n%s", netProfile)
+	}
+}
+
+func TestSeatbeltProfileKeepsGitMetadataThatRunsCodeReadOnly(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	profile, err := sandbox.BuildSeatbeltProfile(sandbox.Policy{WorktreeRoot: filepath.Join(base, "work")})
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile: %v", err)
+	}
+	gitDeny := strings.Index(profile, "(deny file-write* (regex")
+	worktreeAllow := strings.Index(profile, "(allow file-write* (subpath")
+	if gitDeny < 0 || worktreeAllow < 0 || gitDeny < worktreeAllow {
+		t.Fatalf("git metadata deny must follow the worktree write allow (later rules win):\n%s", profile)
+	}
+	for _, name := range []string{"hooks", "config", "info", "commondir", "modules"} {
+		if !strings.Contains(profile[gitDeny:], name) {
+			t.Errorf("git metadata deny is missing %q:\n%s", name, profile)
+		}
+	}
+}
+
+func TestLandlockStatusReportsRealCoverage(t *testing.T) {
+	t.Parallel()
+
+	if st := sandbox.LandlockStatus(0); st.Available {
+		t.Errorf("ABI 0 must be unavailable: %+v", st)
+	}
+	// Below ABI 4 Landlock cannot block TCP, so a sandbox that claims to
+	// disable network would be lying; report it unavailable instead.
+	st3 := sandbox.LandlockStatus(3)
+	if st3.Available || !strings.Contains(st3.Coverage, "network NOT isolated") || !strings.Contains(st3.Detail, "ABI 3") {
+		t.Errorf("ABI 3 must be unavailable with network NOT isolated: %+v", st3)
+	}
+	st5 := sandbox.LandlockStatus(5)
+	if !st5.Available || !strings.Contains(st5.Coverage, "UDP NOT isolated") || !strings.Contains(st5.Coverage, "NOT scoped") {
+		t.Errorf("ABI 5 coverage must name the UDP and IPC gaps: %+v", st5)
+	}
+	st11 := sandbox.LandlockStatus(11)
+	if !st11.Available || strings.Contains(st11.Coverage, "UDP NOT") || strings.Contains(st11.Coverage, "NOT scoped") {
+		t.Errorf("ABI 11 coverage overstates gaps: %+v", st11)
+	}
+	for _, st := range []sandbox.Status{st5, st11} {
+		if !strings.Contains(st.Coverage, "Multipath TCP NOT isolated") {
+			t.Errorf("coverage must mention the Multipath TCP gap: %+v", st)
+		}
+	}
+}
+
+func TestLandlockWritablePathsSkipGitMetadataThatRunsCode(t *testing.T) {
+	t.Parallel()
+
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	wt := filepath.Join(base, "repo")
+	secret := filepath.Join(wt, "home-secrets")
+	mustMkdir := func(p string) {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", p, err)
+		}
+	}
+	mustWrite := func(p string) {
+		mustMkdir(filepath.Dir(p))
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+	gitDir := filepath.Join(wt, ".git")
+	for _, d := range []string{"hooks", "objects", "refs", "info", "modules/lib/hooks", "modules/lib/objects", "modules/ns/inner/hooks", "modules/ns/inner/refs", "worktrees/w1"} {
+		mustMkdir(filepath.Join(gitDir, d))
+	}
+	mustMkdir(filepath.Join(wt, "src"))
+	mustMkdir(secret)
+	for _, f := range []string{"HEAD", "index", "config", "commondir", "config.worktree", "modules/lib/HEAD", "modules/lib/config", "modules/ns/inner/HEAD", "modules/ns/inner/config", "worktrees/w1/HEAD", "worktrees/w1/index", "worktrees/w1/commondir"} {
+		mustWrite(filepath.Join(gitDir, f))
+	}
+	mustWrite(filepath.Join(wt, "go.mod"))
+	if err := os.Symlink(gitDir, filepath.Join(wt, "g")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	if err := os.Symlink("/etc", filepath.Join(wt, "etc-link")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	dirs, files := sandbox.LandlockWritablePaths(wt, []string{secret})
+	granted := strings.Join(append(append([]string{}, dirs...), files...), "\n") + "\n"
+
+	for _, want := range []string{
+		filepath.Join(wt, "src"), filepath.Join(wt, "go.mod"),
+		filepath.Join(gitDir, "objects"), filepath.Join(gitDir, "refs"), filepath.Join(gitDir, "HEAD"), filepath.Join(gitDir, "index"),
+		filepath.Join(gitDir, "modules", "lib", "objects"), filepath.Join(gitDir, "modules", "ns", "inner", "refs"),
+		filepath.Join(gitDir, "worktrees", "w1", "index"),
+	} {
+		if !strings.Contains(granted, want+"\n") {
+			t.Errorf("expected RW grant for %s, got:\n%s", want, granted)
+		}
+	}
+	for _, deny := range []string{
+		wt + "\n", gitDir + "\n", secret, filepath.Join(wt, "g") + "\n", filepath.Join(wt, "etc-link"), "\n/etc",
+		filepath.Join(gitDir, "hooks"), filepath.Join(gitDir, "config"), filepath.Join(gitDir, "info"), filepath.Join(gitDir, "commondir"),
+		filepath.Join(gitDir, "modules", "lib", "hooks"), filepath.Join(gitDir, "modules", "lib", "config"),
+		filepath.Join(gitDir, "modules", "ns", "inner", "hooks"), filepath.Join(gitDir, "modules", "ns", "inner", "config"),
+		filepath.Join(gitDir, "worktrees", "w1", "commondir"),
+	} {
+		if strings.Contains(granted, deny) {
+			t.Errorf("must not grant RW on %s, got:\n%s", deny, granted)
+		}
+	}
+}
+
+func TestSeatbeltProfileGrantsTaskWorktreeInsideKodeHomeButKeepsGitMetadataAndLogsReadOnly(t *testing.T) {
+	t.Parallel()
+
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	kodeHome := filepath.Join(base, ".kode")
+	state := filepath.Join(kodeHome, "projects", "r1")
+	wt := filepath.Join(state, "worktrees", "task-1")
+	logs := filepath.Join(state, "tmp", "logs")
+	profile, err := sandbox.BuildSeatbeltProfile(sandbox.DefaultPolicy(config.WorkspacePaths{
+		HomeDir:       kodeHome,
+		WorktreeRoot:  wt,
+		TmpDir:        logs,
+		SandboxTmpDir: filepath.Join(state, "tmp", "sandbox"),
+	}, false))
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile: %v", err)
+	}
+	deny := strings.Index(profile, `(deny file-read* file-write* (subpath "`+kodeHome+`"))`)
+	regrant := strings.LastIndex(profile, `(allow file-read* file-write* (subpath "`+wt+`"))`)
+	gitDeny := strings.LastIndex(profile, "(deny file-write* (regex")
+	if deny < 0 || regrant < deny || gitDeny < regrant {
+		t.Fatalf("worktree under kode home must be granted after the kode home deny, then git metadata denied again:\n%s", profile)
+	}
+	if !strings.Contains(profile, `(allow file-read* (subpath "`+logs+`"))`) {
+		t.Errorf("logs dir must be readable:\n%s", profile)
+	}
+	if strings.Contains(profile, `file-write* (subpath "`+logs+`")`) || strings.Contains(profile, `file-write* (subpath "`+filepath.Dir(logs)+`")`) {
+		t.Errorf("logs dir must not be writable:\n%s", profile)
+	}
+}
+
+// The seatbelt reaper ends every command with kill(-1, SIGKILL) from inside
+// the sandbox. That is only safe while the profile limits signals to the
+// command's own sandbox instance; a broader signal grant would make it kill
+// every process of the user.
+func TestSeatbeltProfileLimitsSignalsToTheSandboxThatTheReaperKills(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	pol := sandbox.Policy{WorktreeRoot: filepath.Join(base, "work"), AllowNetwork: true}
+	profile, err := sandbox.BuildSeatbeltProfile(pol)
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile: %v", err)
+	}
+	if !strings.Contains(profile, "(deny default)") || strings.Count(profile, "(allow signal") != 1 ||
+		!strings.Contains(profile, "(allow signal (target same-sandbox))") {
+		t.Fatalf("signals must be limited to the same sandbox:\n%s", profile)
+	}
+	wrapped, err := sandbox.WrapForSeatbelt("/usr/bin/sandbox-exec", procgroup.Spec{Path: "go", Args: []string{"build", "./..."}}, pol)
+	if err != nil {
+		t.Fatalf("WrapForSeatbelt: %v", err)
+	}
+	args := strings.Join(wrapped.Args, "\x00")
+	if !strings.Contains(args, "kill -9 -1") || !strings.HasSuffix(args, "\x00go\x00build\x00./...") {
+		t.Fatalf("command must run behind the reaper with its argv intact: %q", wrapped.Args)
+	}
+}

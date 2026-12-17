@@ -1,0 +1,395 @@
+package agent
+
+import (
+	"bytes"
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/pathguard"
+)
+
+const (
+	// MaxPinnedMemoryLines enforces the hard <= 150 line limit on MEMORY.md.
+	MaxPinnedMemoryLines = 150
+	// MaxPinnedMemoryBytes caps how much of MEMORY.md reaches the prefix.
+	MaxPinnedMemoryBytes = 64 * 1024
+
+	// pinnedMemoryCutNotice follows <pinned_memory> when MEMORY.md was cut; it
+	// depends only on the file, so the prefix stays deterministic.
+	pinnedMemoryCutNotice = "(MEMORY.md exceeds 150 lines or 64 KiB; only its beginning is pinned above. Ask the user to condense it with /memory.)"
+
+	// DefaultSystemPrompt is kode's baseline coding-agent system prompt (zero emojis).
+	DefaultSystemPrompt = `You are kode, a concise, accurate CLI coding agent.
+Rules:
+- Read files before editing them; edit_file requires exact unique old_text from the latest file state.
+- Prefer targeted read_file line ranges, glob, grep, and explore_codebase over dumping entire large files.
+- When requirements or design choices have meaningful open questions, use ask_user with concise options rather than guessing.
+- Keep responses technical and direct. Use plain prose or simple Markdown (headings, lists, code blocks, tables); no emojis.
+- To show the user an image file from the workspace, write ![short description](relative/path.png); the terminal may display it. Refer to files as relative/path.go:line so they can be opened.`
+)
+
+// SkillSummary is the compact one-line auto-invocable skill entry pinned in the session prefix.
+type SkillSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// PrefixOptions configures a one-time Frozen Session Prefix Snapshot capture.
+type PrefixOptions struct {
+	BaseSystemPrompt string
+	HomeKodeDir      string
+	// UserHomeDir locates the default ~/.kode, which stays protected when
+	// KODE_HOME moves the active kode home elsewhere.
+	UserHomeDir     string
+	WorktreeRoot    string
+	ProjectStateDir string
+	Tools           []llm.ToolSpec
+	Skills          []SkillSummary
+	SkillsLoader    func() []SkillSummary `json:"-"`
+}
+
+// PrefixSnapshot holds the immutable system message and sorted tool schemas captured
+// once at session start so every subsequent turn hits 100% provider Prompt Cache.
+type PrefixSnapshot struct {
+	SystemMessage   llm.Message    `json:"system_message"`
+	Tools           []llm.ToolSpec `json:"tools"`
+	ToolSpecsSHA256 string         `json:"tool_specs_sha256"`
+	SystemSHA256    string         `json:"system_sha256"`
+}
+
+// CapturePrefixSnapshot reads global/root rules and pinned MEMORY.md once, sorts tools
+// and auto-skills deterministically by name, and freezes the resulting prefix in memory.
+func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
+	base := strings.TrimSpace(opts.BaseSystemPrompt)
+	if base == "" {
+		base = DefaultSystemPrompt
+	}
+
+	sortedTools := cloneAndSortTools(opts.Tools)
+	toolsHash, err := ToolSpecsHash(sortedTools)
+	if err != nil {
+		return PrefixSnapshot{}, err
+	}
+
+	skills := opts.Skills
+	if opts.SkillsLoader != nil {
+		skills = opts.SkillsLoader()
+	}
+	sortedSkills := cloneAndSortSkills(skills)
+
+	var sections []string
+	sections = append(sections, base)
+
+	if opts.HomeKodeDir != "" {
+		globalRules, readErr := readOptionalRegularText(filepath.Join(opts.HomeKodeDir, "AGENTS.md"))
+		if readErr != nil {
+			return PrefixSnapshot{}, fmt.Errorf("read global AGENTS.md: %w", readErr)
+		}
+		if globalRules != "" {
+			sections = append(sections, "<global_rules>\n"+globalRules+"\n</global_rules>")
+		}
+	}
+
+	if opts.WorktreeRoot != "" {
+		rootRules, sourceName, readErr := readRootWorkspaceRules(opts)
+		if readErr != nil {
+			return PrefixSnapshot{}, readErr
+		}
+		if rootRules != "" {
+			sections = append(sections, fmt.Sprintf("<workspace_rules source=%q>\n%s\n</workspace_rules>", sourceName, rootRules))
+		}
+	}
+
+	if opts.ProjectStateDir != "" {
+		pinnedMem, readErr := readOptionalRegularText(filepath.Join(opts.ProjectStateDir, "MEMORY.md"))
+		if readErr != nil {
+			return PrefixSnapshot{}, fmt.Errorf("read MEMORY.md: %w", readErr)
+		}
+		if capped, cut := capPinnedMemory(pinnedMem); capped != "" {
+			block := "<pinned_memory>\n" + capped + "\n</pinned_memory>"
+			if cut {
+				block += "\n" + pinnedMemoryCutNotice
+			}
+			sections = append(sections, block)
+		}
+	}
+
+	if len(sortedSkills) > 0 {
+		var sb strings.Builder
+		sb.WriteString("<available_skills>\n")
+		for _, sk := range sortedSkills {
+			sb.WriteString("- ")
+			sb.WriteString(sk.Name)
+			if sk.Description != "" {
+				sb.WriteString(": ")
+				sb.WriteString(sk.Description)
+			}
+			sb.WriteByte('\n')
+		}
+		sb.WriteString("</available_skills>")
+		sections = append(sections, sb.String())
+	}
+
+	sysContent := strings.Join(sections, "\n\n")
+	sysSum := sha256.Sum256([]byte(sysContent))
+
+	return PrefixSnapshot{
+		SystemMessage: llm.Message{
+			Role:    llm.RoleSystem,
+			Content: sysContent,
+		},
+		Tools:           sortedTools,
+		ToolSpecsSHA256: toolsHash,
+		SystemSHA256:    hex.EncodeToString(sysSum[:]),
+	}, nil
+}
+
+// ToolSpecsHash computes a canonical SHA-256 hex digest over sorted tool schemas
+// (used to detect binary upgrades across /resume without breaking active-session cache).
+func ToolSpecsHash(specs []llm.ToolSpec) (string, error) {
+	sorted := cloneAndSortTools(specs)
+	encoded, err := json.Marshal(sorted)
+	if err != nil {
+		return "", fmt.Errorf("marshal tool specs: %w", err)
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// ToolsClone returns a deep copy of the frozen sorted ToolSpec list.
+func (p PrefixSnapshot) ToolsClone() []llm.ToolSpec {
+	return cloneToolSlice(p.Tools)
+}
+
+// MessagesWithHistory prepends the immutable frozen system message to a defensive
+// clone of history so downstream callers cannot mutate the frozen prefix.
+func (p PrefixSnapshot) MessagesWithHistory(history []llm.Message) []llm.Message {
+	hasSys := p.SystemMessage.Content != ""
+	capLen := len(history)
+	if hasSys {
+		capLen++
+	}
+	out := make([]llm.Message, 0, capLen)
+	if hasSys {
+		out = append(out, p.SystemMessage)
+	}
+	for _, m := range history {
+		out = append(out, cloneMessage(m))
+	}
+	return out
+}
+
+func cloneMessage(m llm.Message) llm.Message {
+	if len(m.ToolCalls) > 0 {
+		m.ToolCalls = slices.Clone(m.ToolCalls)
+	}
+	return m
+}
+
+func cloneAndSortTools(in []llm.ToolSpec) []llm.ToolSpec {
+	out := cloneToolSlice(in)
+	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+func cloneToolSlice(in []llm.ToolSpec) []llm.ToolSpec {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]llm.ToolSpec, len(in))
+	for i, t := range in {
+		cp := t
+		if len(t.Parameters) > 0 {
+			cp.Parameters = slices.Clone(t.Parameters)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func cloneAndSortSkills(in []SkillSummary) []SkillSummary {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SkillSummary, 0, len(in))
+	for _, sk := range in {
+		name := strings.TrimSpace(sk.Name)
+		if name == "" {
+			continue
+		}
+		out = append(out, SkillSummary{
+			Name:        name,
+			Description: strings.TrimSpace(sk.Description),
+		})
+	}
+	slices.SortFunc(out, func(a, b SkillSummary) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+// readRootWorkspaceRules reads the worktree root's AGENTS.md, falling back to
+// CLAUDE.md, through the same guarded reader as subdirectory rules.
+func readRootWorkspaceRules(opts PrefixOptions) (content string, source string, err error) {
+	root, err := os.OpenRoot(opts.WorktreeRoot)
+	if err != nil {
+		return "", "", fmt.Errorf("open workspace root: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	rules, err := NewWorkspaceRules(root, opts.WorktreeRoot, opts.HomeKodeDir, opts.UserHomeDir)
+	if err != nil {
+		return "", "", err
+	}
+	content, source = rules.Read("", MaxRootRulesBytes)
+	return content, source, nil
+}
+
+// readOptionalRegularText reads a file the user owns (~/.kode/AGENTS.md,
+// MEMORY.md); repository files go through WorkspaceRules instead.
+func readOptionalRegularText(path string) (string, error) {
+	raw, err := config.ReadRegularFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	norm := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	return strings.TrimSpace(norm), nil
+}
+
+// capPinnedMemory keeps at most MaxPinnedMemoryBytes and MaxPinnedMemoryLines
+// of MEMORY.md, cutting at a line break, and reports whether it cut anything.
+func capPinnedMemory(text string) (string, bool) {
+	cut := false
+	if len(text) > MaxPinnedMemoryBytes {
+		text, cut = text[:MaxPinnedMemoryBytes], true
+		if i := strings.LastIndexByte(text, '\n'); i >= 0 {
+			text = text[:i]
+		} else {
+			text = strings.ToValidUTF8(text, "")
+		}
+	}
+	if lines := strings.Split(text, "\n"); len(lines) > MaxPinnedMemoryLines {
+		text, cut = strings.Join(lines[:MaxPinnedMemoryLines], "\n"), true
+	}
+	return strings.TrimSpace(text), cut
+}
+
+const (
+	// MaxRootRulesBytes caps the worktree root's AGENTS.md or CLAUDE.md, the
+	// same limit config files have.
+	MaxRootRulesBytes = 1 << 20
+	// MaxSubdirRulesBytes caps a subdirectory's AGENTS.md or CLAUDE.md.
+	MaxSubdirRulesBytes = 64 * 1024
+
+	ruleSniffBytes = 8192
+)
+
+// WorkspaceRules reads AGENTS.md (falling back to CLAUDE.md) from directories
+// of a workspace the repository controls. A rule file is read through the
+// workspace *os.Root with a non-blocking open, only when it is a regular,
+// non-binary file within the size cap, and only when pathguard places it
+// inside the worktree, outside its git metadata and outside every kode home,
+// so a committed symlink cannot pull ~/.kode/.env or any file outside the
+// repository into the prompt.
+type WorkspaceRules struct {
+	root   *os.Root
+	guards []*pathguard.Guard // one per kode home; the first also answers worktree and git metadata
+}
+
+// NewWorkspaceRules builds a reader over root, the opened worktreeRoot. Paths
+// inside kodeHome and inside userHome/.kode (when that is another directory)
+// are refused.
+func NewWorkspaceRules(root *os.Root, worktreeRoot, kodeHome, userHome string) (*WorkspaceRules, error) {
+	if root == nil {
+		return nil, errors.New("workspace rules: *os.Root is required")
+	}
+	g, err := pathguard.New(worktreeRoot, kodeHome)
+	if err != nil {
+		return nil, fmt.Errorf("workspace rules: %w", err)
+	}
+	guards := []*pathguard.Guard{g}
+	if userHome != "" {
+		userKode := filepath.Join(userHome, ".kode")
+		if userKode != filepath.Clean(kodeHome) {
+			if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
+				ug, uErr := pathguard.New(worktreeRoot, userKode)
+				if uErr != nil {
+					return nil, fmt.Errorf("workspace rules: %w", uErr)
+				}
+				guards = append(guards, ug)
+			}
+		}
+	}
+	return &WorkspaceRules{root: root, guards: guards}, nil
+}
+
+// Read returns the rules of slashDir ("" for the worktree root) and the
+// slash-separated path of the file they came from, or "" when the directory
+// has no readable rule file.
+func (w *WorkspaceRules) Read(slashDir string, maxBytes int64) (content string, source string) {
+	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
+		slashRel := name
+		if slashDir != "" {
+			slashRel = slashDir + "/" + name
+		}
+		relOS := filepath.FromSlash(slashRel)
+		if w.blocked(relOS) {
+			continue
+		}
+		if text := readBoundedRuleText(w.root, relOS, maxBytes); text != "" {
+			return text, slashRel
+		}
+	}
+	return "", ""
+}
+
+func (w *WorkspaceRules) blocked(relOS string) bool {
+	for i, g := range w.guards {
+		loc, err := g.Locate(relOS)
+		if err != nil || loc.InKodeHome {
+			return true
+		}
+		if i == 0 && (loc.InGitMetadata || !loc.InWorktree) {
+			return true
+		}
+	}
+	return false
+}
+
+func readBoundedRuleText(root *os.Root, relOS string, maxBytes int64) string {
+	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxBytes {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(raw)) > maxBytes {
+		return ""
+	}
+	if bytes.IndexByte(raw[:min(len(raw), ruleSniffBytes)], 0) >= 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.ReplaceAll(string(raw), "\r\n", "\n"))
+}

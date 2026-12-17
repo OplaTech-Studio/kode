@@ -1,0 +1,142 @@
+package httpclient
+
+import (
+	"context"
+	"math/rand/v2"
+	"time"
+)
+
+// RetryOption configures Retry behavior.
+type RetryOption func(*retryConfig)
+
+type retryConfig struct {
+	maxAttempts int
+	baseDelay   time.Duration
+	maxDelay    time.Duration
+	retryIf     func(error) bool
+	sleep       func(context.Context, time.Duration) error
+	onRetry     func(attempt, maxAttempts int, delay time.Duration, err error)
+}
+
+// WithMaxAttempts sets total attempts including the initial try (default 3).
+func WithMaxAttempts(n int) RetryOption {
+	return func(c *retryConfig) {
+		if n > 0 {
+			c.maxAttempts = n
+		}
+	}
+}
+
+// WithBaseDelay sets the initial backoff ceiling before full jitter (default 150ms).
+func WithBaseDelay(d time.Duration) RetryOption {
+	return func(c *retryConfig) {
+		if d > 0 {
+			c.baseDelay = d
+		}
+	}
+}
+
+// WithMaxDelay caps the backoff ceiling (default 5s).
+func WithMaxDelay(d time.Duration) RetryOption {
+	return func(c *retryConfig) {
+		if d > 0 {
+			c.maxDelay = d
+		}
+	}
+}
+
+// WithRetryIf filters which errors are retryable (default IsRetryableError:
+// 429/502/503/504 and transport errors, never caller cancellation).
+func WithRetryIf(fn func(error) bool) RetryOption {
+	return func(c *retryConfig) {
+		if fn != nil {
+			c.retryIf = fn
+		}
+	}
+}
+
+// WithSleep overrides the backoff wait function (used for deterministic tests).
+func WithSleep(fn func(context.Context, time.Duration) error) RetryOption {
+	return func(c *retryConfig) {
+		if fn != nil {
+			c.sleep = fn
+		}
+	}
+}
+
+// WithOnRetry registers a callback fired right before each retry backoff sleep.
+// attempt is the 1-based number of the upcoming retry (2..maxAttempts).
+func WithOnRetry(fn func(attempt, maxAttempts int, delay time.Duration, err error)) RetryOption {
+	return func(c *retryConfig) {
+		c.onRetry = fn
+	}
+}
+
+// Retry executes fn with bounded exponential backoff and full jitter until it
+// succeeds, returns a non-retryable error, exhausts attempts, or ctx is canceled.
+func Retry(ctx context.Context, fn func(context.Context) error, opts ...RetryOption) error {
+	cfg := retryConfig{
+		maxAttempts: 3,
+		baseDelay:   150 * time.Millisecond,
+		maxDelay:    5 * time.Second,
+		retryIf:     IsRetryableError,
+		sleep:       sleepContext,
+	}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
+	var lastErr error
+	for attempt := 0; attempt < cfg.maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		lastErr = fn(ctx)
+		if lastErr == nil || !cfg.retryIf(lastErr) || attempt == cfg.maxAttempts-1 {
+			return lastErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		delay := jitteredBackoff(attempt, cfg.baseDelay, cfg.maxDelay)
+		if cfg.onRetry != nil {
+			cfg.onRetry(attempt+2, cfg.maxAttempts, delay, lastErr)
+		}
+		if err := cfg.sleep(ctx, delay); err != nil {
+			return err
+		}
+	}
+	return lastErr
+}
+
+func jitteredBackoff(attempt int, baseDelay, maxDelay time.Duration) time.Duration {
+	ceiling := baseDelay
+	for range attempt {
+		if ceiling >= maxDelay/2 {
+			ceiling = maxDelay
+			break
+		}
+		ceiling *= 2
+	}
+	if ceiling > maxDelay {
+		ceiling = maxDelay
+	}
+	if ceiling <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int64N(int64(ceiling) + 1))
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}

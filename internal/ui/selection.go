@@ -1,0 +1,328 @@
+package ui
+
+import (
+	"bytes"
+	"encoding/base64"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/rivo/uniseg"
+
+	"github.com/SangTran-127/kode/internal/crash"
+)
+
+const (
+	// maxCopyBytes bounds the text one selection copies.
+	maxCopyBytes = 1 << 20
+	// multiClickGap is how soon a press on the same cell counts as a double
+	// or triple click.
+	multiClickGap = 400 * time.Millisecond
+	// toastTime is how long "copied N characters" stays.
+	toastTime = 1500 * time.Millisecond
+)
+
+// selPoint is a cell of the conversation: line counts the lines dropped from
+// the top too, so a point stays on its text while output arrives.
+type selPoint struct{ line, col int }
+
+func (p selPoint) before(q selPoint) bool {
+	return p.line < q.line || p.line == q.line && p.col < q.col
+}
+
+// selection is the text the mouse selected in the conversation, from anchor
+// to head (both cells included); held while the button is down.
+type selection struct {
+	held, shown  bool
+	anchor, head selPoint
+}
+
+// ordered returns the selection's first and last cell.
+func (sel selection) ordered() (selPoint, selPoint) {
+	if sel.head.before(sel.anchor) {
+		return sel.head, sel.anchor
+	}
+	return sel.anchor, sel.head
+}
+
+// SetClipboard registers fn, which puts copied text on the system clipboard
+// as well as the OSC 52 sequence does; it runs off the input path and should
+// bound its own time.
+func (s *Screen) SetClipboard(fn func(text string) error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.copyText = fn
+}
+
+// pointAtLocked is the conversation cell under the 1-based screen position
+// x, y; ok is false outside the conversation rows.
+func (s *Screen) pointAtLocked(x, y int) (selPoint, bool) {
+	g := s.layoutLocked()
+	row := y - 1
+	top := s.viewTopLocked(g)
+	if row < 0 || row >= g.v || top+row >= g.c {
+		return selPoint{}, false
+	}
+	return selPoint{line: top + row + s.vt.dropped, col: min(max(0, x-1), s.cols-1)}, true
+}
+
+// press starts a selection at x, y: one click a cell, a double click the
+// word, a triple click the line. A press on the pill jumps to the bottom; a
+// press anywhere clears the last selection.
+func (s *Screen) press(x, y int) {
+	s.mu.Lock()
+	if !s.on {
+		s.mu.Unlock()
+		return
+	}
+	if s.pill.shown && y-1 == s.pill.row && x-1 >= s.pill.c0 && x-1 < s.pill.c1 {
+		s.sel = selection{}
+		s.mu.Unlock()
+		s.jumpToBottom()
+		return
+	}
+	defer s.mu.Unlock()
+	if s.sel.shown {
+		s.scheduleLocked()
+	}
+	s.sel = selection{}
+	p, ok := s.pointAtLocked(x, y)
+	if !ok {
+		s.clicks = 0
+		return
+	}
+	now := s.now()
+	if p == s.lastPressAt && now.Sub(s.lastPress) < multiClickGap {
+		s.clicks = s.clicks%3 + 1
+	} else {
+		s.clicks = 1
+	}
+	s.lastPress, s.lastPressAt = now, p
+	s.sel = selection{held: true, anchor: p, head: p}
+	switch s.clicks {
+	case 2:
+		s.sel.anchor.col, s.sel.head.col = s.wordAtLocked(p)
+		s.sel.shown = true
+	case 3:
+		s.sel.anchor, s.sel.head = s.lineAtLocked(p)
+		s.sel.shown = true
+	}
+	s.scheduleLocked()
+}
+
+// drag moves the selection's end to x, y. Dragging on the top row or below
+// the conversation scrolls a line, so the selection can grow past the view.
+func (s *Screen) drag(x, y int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on || !s.sel.held {
+		return
+	}
+	g := s.layoutLocked()
+	row := y - 1
+	switch {
+	case row <= 0:
+		s.scrollByLocked(-1)
+		row = 0
+	case row >= g.v:
+		s.scrollByLocked(1)
+		row = g.v - 1
+	}
+	g = s.layoutLocked()
+	top := s.viewTopLocked(g)
+	r := min(top+max(0, row), g.c-1)
+	if r < 0 {
+		return
+	}
+	s.sel.head = selPoint{line: r + s.vt.dropped, col: min(max(0, x-1), s.cols-1)}
+	s.sel.shown = s.sel.shown || s.sel.head != s.sel.anchor
+	s.scheduleLocked()
+}
+
+// release ends a drag and copies what it selected.
+func (s *Screen) release() {
+	s.mu.Lock()
+	if !s.on || !s.sel.held {
+		s.mu.Unlock()
+		return
+	}
+	s.sel.held = false
+	text := ""
+	if s.sel.shown {
+		text = s.selectedTextLocked()
+	}
+	s.mu.Unlock()
+	if text != "" {
+		go s.copy(text)
+	}
+}
+
+// clearSelection drops the selection, as a key press does.
+func (s *Screen) clearSelection() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.sel != (selection{}) {
+		s.sel = selection{}
+		if s.on {
+			s.scheduleLocked()
+		}
+	}
+}
+
+// wordAtLocked returns the columns of the run of non-blank cells around p.
+func (s *Screen) wordAtLocked(p selPoint) (int, int) {
+	cells := s.vt.appendCells(nil, p.line-s.vt.dropped)
+	blank := func(c int) bool { return c >= len(cells) || cells[c].w != 0 && strings.TrimSpace(cells[c].ch) == "" }
+	if blank(p.col) {
+		return p.col, p.col
+	}
+	from, to := p.col, p.col
+	for from > 0 && !blank(from-1) {
+		from--
+	}
+	for to+1 < len(cells) && !blank(to+1) {
+		to++
+	}
+	return from, to
+}
+
+// lineAtLocked returns the first and last cell of the logical line (the row
+// and the rows autowrap continued it on) that holds p.
+func (s *Screen) lineAtLocked(p selPoint) (selPoint, selPoint) {
+	t, d := s.vt, s.vt.dropped
+	first, last := p.line-d, p.line-d
+	for first > 0 && t.lines[first].cont {
+		first--
+	}
+	for last+1 < len(t.lines) && t.lines[last+1].cont {
+		last++
+	}
+	return selPoint{line: first + d}, selPoint{line: last + d, col: max(0, t.lineLen(last)-1)}
+}
+
+// selRangeLocked returns the columns [c0, c1) of row r that are selected.
+func (s *Screen) selRangeLocked(r int) (int, int) {
+	if !s.sel.shown {
+		return 0, 0
+	}
+	a, b := s.sel.ordered()
+	line := r + s.vt.dropped
+	if line < a.line || line > b.line {
+		return 0, 0
+	}
+	c0, c1 := 0, s.cols
+	if line == a.line {
+		c0 = a.col
+	}
+	if line == b.line {
+		c1 = b.col + 1
+	}
+	return c0, c1
+}
+
+// selectedTextLocked is the selection as plain text: wide graphemes once,
+// trailing blanks of each row dropped, rows autowrap continued joined
+// without a line break; at most maxCopyBytes.
+func (s *Screen) selectedTextLocked() string {
+	t := s.vt
+	a, b := s.sel.ordered()
+	var out strings.Builder
+	for line := max(a.line, t.dropped); line <= b.line && line-t.dropped < len(t.lines); line++ {
+		r := line - t.dropped
+		t.scratch = t.appendCells(t.scratch[:0], r)
+		cells := t.scratch
+		c0, c1 := 0, len(cells)
+		if line == a.line {
+			c0 = min(a.col, len(cells))
+		}
+		if line == b.line {
+			c1 = min(b.col+1, len(cells))
+		}
+		var row strings.Builder
+		for _, c := range cells[c0:c1] {
+			if c.w > 0 {
+				row.WriteString(c.ch)
+			}
+		}
+		text := row.String()
+		joined := line < b.line && r+1 < len(t.lines) && t.lines[r+1].cont
+		if !joined {
+			text = strings.TrimRight(text, " ")
+			if line < b.line {
+				text += "\n"
+			}
+		}
+		if out.Len()+len(text) > maxCopyBytes {
+			out.WriteString(cutRunes(text, maxCopyBytes-out.Len()))
+			break
+		}
+		out.WriteString(text)
+	}
+	return out.String()
+}
+
+// copy puts text on the clipboard: OSC 52 for the terminal, then the system
+// clipboard when kode can write it, and says how it went.
+func (s *Screen) copy(text string) {
+	defer crash.Recover()
+	s.mu.Lock()
+	ok := false
+	if s.on {
+		_, err := s.out.Write(osc52(text))
+		ok = err == nil
+	}
+	native := s.copyText
+	s.mu.Unlock()
+	if native != nil && native(text) == nil {
+		ok = true
+	}
+	if ok {
+		n := uniseg.GraphemeClusterCount(text)
+		s.showToast("copied " + strconv.Itoa(n) + " " + plural(n, "character", "characters"))
+		return
+	}
+	s.showToast("copy failed")
+}
+
+// osc52 is the sequence that asks the terminal to put text on the clipboard.
+func osc52(text string) []byte {
+	return []byte("\x1b]52;c;" + base64.StdEncoding.EncodeToString([]byte(text)) + "\x07")
+}
+
+// showToast shows text dim on the bottom row for toastTime.
+func (s *Screen) showToast(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return
+	}
+	s.toast = text
+	if s.toastTimer != nil {
+		s.toastTimer.Stop()
+	}
+	s.toastTimer = time.AfterFunc(toastTime, func() {
+		defer crash.Recover()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.toast, s.toastTimer = "", nil
+		if s.on {
+			s.scheduleLocked()
+		}
+	})
+	s.scheduleLocked()
+}
+
+// renderRowSelected appends row r like renderRow, cells [c0, c1) in reverse
+// video.
+func (t *vt) renderRowSelected(b *bytes.Buffer, r, cols, c0, c1 int) int {
+	t.scratch = t.appendCells(t.scratch[:0], r)
+	cells := t.scratch
+	for c := c0; c < min(c1, len(cells)); c++ {
+		cells[c].st.attrs ^= attrInverse
+	}
+	t.renderLine(b, cells, cols)
+	return min(len(cells), cols)
+}

@@ -1,0 +1,375 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/rivo/uniseg"
+)
+
+// inlineFrame draws a block of lines below the cursor and redraws it in place.
+// Each line is clipped to the terminal width and the rows it takes are counted
+// by display width, so the next redraw moves up over exactly what was drawn.
+type inlineFrame struct {
+	out  io.Writer
+	rows int // terminal rows the last draw occupied
+}
+
+func (f *inlineFrame) top(b *bytes.Buffer) {
+	if f.rows > 1 {
+		_, _ = fmt.Fprintf(b, "\x1b[%dA", f.rows-1)
+	}
+	b.WriteString("\r\x1b[J")
+}
+
+func (f *inlineFrame) draw(lines []string, cols int) {
+	var b bytes.Buffer
+	f.top(&b)
+	b.WriteString(hideCursor)
+	rows := 0
+	for i, ln := range lines {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		ln = clipStyled(ln, cols-1)
+		b.WriteString(ln)
+		rows += max(1, (visibleWidth(ln)+cols-1)/cols)
+	}
+	writeLive(f.out, b.Bytes(), rows)
+	f.rows = rows
+}
+
+func (f *inlineFrame) erase() {
+	if f.rows <= 0 {
+		return
+	}
+	var b bytes.Buffer
+	f.top(&b)
+	b.WriteString(showCursor)
+	writeLive(f.out, b.Bytes(), 0)
+	f.rows = 0
+}
+
+// visibleWidth is the display width of s without its SGR escapes.
+func visibleWidth(s string) int {
+	return uniseg.StringWidth(promptSGR.ReplaceAllString(s, ""))
+}
+
+// clipStyled cuts s to at most w display columns, ending in "…" when it was
+// cut. SGR escapes are kept and take no columns; a cut line ends with a reset.
+func clipStyled(s string, w int) string {
+	if visibleWidth(s) <= w {
+		return s
+	}
+	var b strings.Builder
+	used, styled := 0, false
+	for s != "" {
+		if s[0] == 0x1b {
+			if loc := promptSGR.FindStringIndex(s); loc != nil && loc[0] == 0 {
+				b.WriteString(s[:loc[1]])
+				s = s[loc[1]:]
+				styled = true
+				continue
+			}
+		}
+		cl, rest, _, _ := uniseg.FirstGraphemeClusterInString(s, -1)
+		cw := max(1, uniseg.StringWidth(cl))
+		if used+cw > w-1 {
+			break
+		}
+		b.WriteString(cl)
+		used += cw
+		s = rest
+	}
+	b.WriteString("…")
+	if styled {
+		b.WriteString(sgrReset)
+	}
+	return b.String()
+}
+
+// enterDialogLocked switches the terminal to raw mode for an inline dialog,
+// through rawMode so a panic still restores it; in fullscreen the view jumps
+// to the bottom and the input box gives way to it. The caller holds inputMu,
+// calls dialogShownLocked (or, for a line prompt, paints) after drawing the
+// first frame and calls the returned restore.
+func (e *Editor) enterDialogLocked(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.src.ctx = ctx
+	restore, err := e.rawMode()
+	if err != nil {
+		return nil, fmt.Errorf("enable raw terminal: %w", err)
+	}
+	e.screen.jumpToBottom()
+	e.hideDock()
+	return restore, nil
+}
+
+// PickItem is one row of an arrow-key picker: a dim detail column, then the
+// label. Both are shown on one line, cut to the terminal width.
+type PickItem struct {
+	Detail string
+	Label  string
+	// Note is drawn dim after the label (a model's context size, say).
+	Note string
+	// Current marks what is in use now: the cursor starts on it and it is
+	// shown as "(current)".
+	Current bool
+	// Keys are the extra keys this row answers to besides Enter (see PickKey).
+	Keys []PickKey
+}
+
+// PickKey is a single-letter action a picker row offers, such as d to remove
+// it. While the filter is empty, a key any row offers acts on the highlighted
+// row (when that row offers it) instead of starting the filter; once a filter
+// is typed every letter filters. The footer names the highlighted row's keys.
+type PickKey struct {
+	Key   rune
+	Label string // footer hint after the key: "remove" shows "d to remove"
+}
+
+// Pick shows title and items as an arrow-key list and returns the index the
+// user chose with Enter. ok is false when the user cancelled with Esc, when
+// there is nothing to pick, or when no one can answer (headless); Ctrl+C
+// cancels with ErrInputInterrupted.
+func (p *Prompter) Pick(ctx context.Context, title string, items []PickItem) (int, bool, error) {
+	idx, _, ok, err := p.PickKey(ctx, title, items)
+	return idx, ok, err
+}
+
+// PickKey is Pick that also reports which of the row's Keys chose it; key is
+// 0 when the row was chosen with Enter.
+func (p *Prompter) PickKey(ctx context.Context, title string, items []PickItem) (idx int, key rune, ok bool, err error) {
+	if len(items) == 0 || !p.CanAnswer() {
+		return 0, 0, false, nil
+	}
+	p.queueMu.Lock()
+	defer p.queueMu.Unlock()
+	defer p.activity.hold()()
+	return p.editor.runPicker(ctx, title, items)
+}
+
+func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) (int, rune, bool, error) {
+	e.lockInput()
+	defer e.unlockInput()
+
+	restore, err := e.enterDialogLocked(ctx)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	defer restore()
+	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
+
+	f := &inlineFrame{out: e.out}
+	reserved := reservedPickKeys(items)
+	var query []rune
+	view := filterPickItems(items, "")
+	cursor := max(0, slices.IndexFunc(items, func(it PickItem) bool { return it.Current }))
+	for shown := false; ; shown = true {
+		cols, rows, _ := e.tty.Size()
+		if cols < 20 {
+			cols = defaultTermWidth
+		}
+		f.draw(pickerLines(e.styles, title, items, view, string(query), cursor, cols, rows), cols)
+		if !shown {
+			e.dialogShownLocked()
+		}
+
+		if err := ctx.Err(); err != nil {
+			f.erase()
+			return 0, 0, false, err
+		}
+		ev, readErr := e.readInputEvent()
+		if readErr != nil {
+			f.erase()
+			if errors.Is(readErr, io.EOF) {
+				return 0, 0, false, nil
+			}
+			return 0, 0, false, readErr
+		}
+		refilter := false
+		switch ev.kind {
+		case keyUp:
+			if len(view) > 0 {
+				cursor = (cursor + len(view) - 1) % len(view)
+			}
+		case keyDown:
+			if len(view) > 0 {
+				cursor = (cursor + 1) % len(view)
+			}
+		case keyText:
+			if r, n := utf8.DecodeRuneInString(ev.text); len(query) == 0 && n == len(ev.text) && reserved[r] {
+				if len(view) > 0 && slices.ContainsFunc(items[view[cursor]].Keys, func(k PickKey) bool { return k.Key == r }) {
+					f.erase()
+					return view[cursor], r, true, nil
+				}
+				continue
+			}
+			// Typing filters the rows; keys typed quickly arrive as one event.
+			for _, r := range ev.text {
+				if unicode.IsPrint(r) {
+					query = append(query, r)
+					refilter = true
+				}
+			}
+		case keyBackspace:
+			if len(query) > 0 {
+				query = query[:len(query)-1]
+				refilter = true
+			}
+		case keyHome:
+			cursor = 0
+		case keyEnd:
+			cursor = max(0, len(view)-1)
+		case keyEnter:
+			if len(view) == 0 {
+				continue
+			}
+			f.erase()
+			return view[cursor], 0, true, nil
+		case keyEscape, keyCtrlD:
+			f.erase()
+			return 0, 0, false, nil
+		case keyCtrlC:
+			f.erase()
+			return 0, 0, false, ErrInputInterrupted
+		}
+		if refilter {
+			view = filterPickItems(items, string(query))
+			cursor = 0
+		}
+	}
+}
+
+// reservedPickKeys is the set of keys any row offers.
+func reservedPickKeys(items []PickItem) map[rune]bool {
+	keys := map[rune]bool{}
+	for _, it := range items {
+		for _, k := range it.Keys {
+			keys[k.Key] = true
+		}
+	}
+	return keys
+}
+
+// fitLabel cuts a row's label and the dim text after it to width: the
+// trailing text goes first, then the label is cut with "…".
+func fitLabel(label, tail string, width int) (string, string) {
+	if width <= 1 {
+		return "", ""
+	}
+	lw := uniseg.StringWidth(label)
+	if lw >= width {
+		return ellipsize(label, width), ""
+	}
+	if uniseg.StringWidth(tail) > width-lw {
+		if width-lw > 3 {
+			return label, ellipsize(tail, width-lw)
+		}
+		return label, ""
+	}
+	return label, tail
+}
+
+// detailCell keeps the caller's column padding (oneLine would collapse it)
+// while still putting the text on one safe row.
+func detailCell(s string) string {
+	return TermSafe(strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", " ").Replace(s))
+}
+
+// filterPickItems returns the indexes of items whose detail or label contains
+// query, ignoring case; an empty query keeps every item.
+func filterPickItems(items []PickItem, query string) []int {
+	q := strings.ToLower(strings.TrimSpace(query))
+	view := make([]int, 0, len(items))
+	for i, it := range items {
+		if q == "" || strings.Contains(strings.ToLower(it.Detail+" "+it.Label), q) {
+			view = append(view, i)
+		}
+	}
+	return view
+}
+
+// pickerLines renders the picker frame for the rows in view. When they do not
+// fit the terminal height, a window of rows around the cursor is shown.
+func pickerLines(styles Styles, title string, items []PickItem, view []int, query string, cursor, cols, termRows int) []string {
+	detailW, labelCol := 0, 0
+	for _, it := range items {
+		detailW = max(detailW, uniseg.StringWidth(detailCell(it.Detail)))
+		labelCol = max(labelCol, uniseg.StringWidth(oneLine(it.Label)))
+	}
+	head := "  " + styles.Bold(oneLine(title))
+	if query != "" {
+		head += styles.Dim("  filter: ") + oneLine(query)
+	}
+	lines := []string{
+		styles.Dim(strings.Repeat("─", max(10, cols-1))),
+		head,
+		"",
+	}
+	const chrome = 6 // rule, title, blank, blank, hint, and the row the cursor rests on
+	visible := len(view)
+	if termRows > 0 {
+		visible = max(1, min(visible, termRows-chrome))
+	}
+	if len(view) == 0 {
+		lines = append(lines, styles.Dim("    no matches"))
+		visible = 0
+	}
+	start := max(0, min(cursor-visible/2, len(view)-visible))
+	for vi := start; vi < start+visible; vi++ {
+		it := items[view[vi]]
+		detail := detailCell(it.Detail)
+		detail += strings.Repeat(" ", detailW-uniseg.StringWidth(detail))
+		gap := "  "
+		if detailW == 0 {
+			gap = ""
+		}
+		tail := ""
+		if it.Note != "" {
+			tail += "  " + oneLine(it.Note)
+		}
+		if it.Current {
+			tail += "  (current)"
+		}
+		label := oneLine(it.Label)
+		if tail != "" {
+			// Notes line up in one column after the longest label.
+			label += strings.Repeat(" ", labelCol-uniseg.StringWidth(label))
+		}
+		name, rest := fitLabel(label, tail, cols-1-4-detailW-len(gap))
+		if vi == cursor {
+			lines = append(lines, "  "+styles.Accent("› "+detail+gap+name+rest))
+		} else {
+			lines = append(lines, "    "+styles.Dim(detail)+gap+name+styles.Dim(rest))
+		}
+	}
+	parts := []string{"↑/↓ to navigate"}
+	if query == "" && len(view) > 0 {
+		// The highlighted row's keys come early, so a narrow footer keeps them.
+		for _, k := range items[view[cursor]].Keys {
+			parts = append(parts, string(k.Key)+" to "+k.Label)
+		}
+	}
+	parts = append(parts, "type to filter", "enter to select", "esc to cancel")
+	if visible < len(view) {
+		parts = append([]string{fmt.Sprintf("%d/%d", cursor+1, len(view))}, parts...)
+	}
+	lines = append(lines, "", styles.Dim("  "+fitHint(max(10, cols-3), "↑/↓ to navigate", parts...)))
+	return lines
+}
+
+// oneLine makes untrusted text safe for a single terminal row: line breaks and
+// tabs become spaces, runs of spaces collapse, and controls are escaped.
+func oneLine(s string) string {
+	return TermSafe(strings.Join(strings.Fields(s), " "))
+}

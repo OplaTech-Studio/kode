@@ -1,0 +1,269 @@
+//go:build integration
+
+package lsp_test
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/lsp"
+	"github.com/SangTran-127/kode/internal/tools"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
+	if _, err := exec.LookPath("gopls"); err != nil {
+		t.Skip("gopls not found in PATH")
+	}
+
+	base := t.TempDir()
+	repoDir := filepath.Join(base, "repo")
+	homeKode := filepath.Join(base, "home", ".kode")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(homeKode, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(repoDir, "go.mod"), []byte("module example.com/lspdemo\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := "package lspdemo\n\nfunc Helper(x int) int {\n\treturn x * 2\n}\n\nfunc Caller() int {\n\treturn Helper(21)\n}\n"
+	if err := os.WriteFile(filepath.Join(repoDir, "demo.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws, err := config.ResolveWorkspace(repoDir, homeKode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wsRoot.Close() })
+
+	cfg := config.DefaultConfig()
+	cfg.Permissions.DefaultMode = "acceptEdits"
+	if _, err := exec.LookPath("gofmt"); err == nil {
+		cfg.Hooks.PostEdit = []config.PostEditHook{
+			{
+				Name:    "gofmt",
+				Glob:    "*.go",
+				Command: []string{"gofmt", "-w", "{file}"},
+				Timeout: config.Duration(5 * time.Second),
+			},
+		}
+	}
+
+	mgr, err := lsp.NewManager(lsp.ManagerOptions{
+		Config:        cfg,
+		Workspace:     ws,
+		WorkspaceRoot: wsRoot,
+		DiagWait:      5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config:           cfg.Permissions,
+		WorktreeRoot:     ws.WorktreeRoot,
+		HomeKodeDir:      ws.HomeDir,
+		SandboxAvailable: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:              cfg,
+		Workspace:           ws,
+		WorkspaceRoot:       wsRoot,
+		Authorizer:          auth,
+		PostEditDiagnostics: mgr.PostEditDiagnostics,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr)); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	// 1. Jump to definition of Helper from Caller() on line 8, column 9.
+	defOut, err := reg.Execute(ctx, "lsp_query", json.RawMessage(`{"action":"definition","path":"demo.go","line":8,"column":10}`))
+	if err != nil || defOut.IsError || !strings.Contains(defOut.Content, "demo.go:3:6") {
+		t.Fatalf("real gopls definition = (%+v, %v), want demo.go:3:6", defOut, err)
+	}
+
+	// 2. Read then edit demo.go to introduce a real type error ("wrongType") and poorly formatted spacing.
+	if _, err := reg.Execute(ctx, "read_file", json.RawMessage(`{"path":"demo.go"}`)); err != nil {
+		t.Fatal(err)
+	}
+	badEdit, _ := json.Marshal(map[string]any{
+		"path":     "demo.go",
+		"old_text": "return Helper(21)",
+		"new_text": "return   Helper(\"not-an-int\")",
+	})
+	editOut, err := reg.Execute(ctx, "edit_file", badEdit)
+	if err != nil || editOut.IsError {
+		t.Fatalf("edit_file with real gopls: %+v %v", editOut, err)
+	}
+	if !strings.Contains(editOut.Content, "lsp diagnostics (gopls:") || !strings.Contains(editOut.Content, "demo.go:8:") {
+		t.Fatalf("expected real gopls type diagnostic on demo.go:8, got:\n%s", editOut.Content)
+	}
+
+	// 3. An edit that leaves the same error in place still reports it for the
+	// new version rather than a pending note.
+	sameErr, _ := json.Marshal(map[string]any{
+		"path":     "demo.go",
+		"old_text": "func Caller() int {",
+		"new_text": "// Caller calls Helper.\nfunc Caller() int {",
+	})
+	sameOut, err := reg.Execute(ctx, "edit_file", sameErr)
+	if err != nil || sameOut.IsError {
+		t.Fatalf("second edit_file with real gopls: %+v %v", sameOut, err)
+	}
+	if !strings.Contains(sameOut.Content, "demo.go:9:") || strings.Contains(sameOut.Content, "pending") {
+		t.Fatalf("expected the unchanged error, now on demo.go:9, got:\n%s", sameOut.Content)
+	}
+
+	// An edit elsewhere leaves the error byte-for-byte identical; gopls still
+	// publishes for the new version, so no pending note.
+	sameDiag, _ := json.Marshal(map[string]any{
+		"path":     "demo.go",
+		"old_text": "return x * 2",
+		"new_text": "return x * 3",
+	})
+	sameDiagOut, err := reg.Execute(ctx, "edit_file", sameDiag)
+	if err != nil || sameDiagOut.IsError {
+		t.Fatalf("third edit_file with real gopls: %+v %v", sameDiagOut, err)
+	}
+	if !strings.Contains(sameDiagOut.Content, "demo.go:9:") || strings.Contains(sameDiagOut.Content, "pending") {
+		t.Fatalf("expected the identical error on demo.go:9, got:\n%s", sameDiagOut.Content)
+	}
+
+	// 4. Restart shuts gopls down without reporting its own cancel as an error.
+	if err := mgr.Restart(); err != nil {
+		t.Fatalf("Restart with real gopls: %v", err)
+	}
+}
+
+// Trusting a project for language servers must still never run its build.rs:
+// rust-analyzer starts a cargo check on workspace load that would run it, and
+// a repository rust-analyzer.toml must not turn build scripts, proc macros or
+// cargo check back on.
+func TestIntegrationTrustedRustAnalyzerNeverRunsBuildScripts(t *testing.T) {
+	if _, err := exec.LookPath("rust-analyzer"); err != nil {
+		t.Skip("rust-analyzer not found in PATH")
+	}
+	const enableAll = "checkOnSave = true\n\n[cargo.buildScripts]\nenable = true\n\n[procMacro]\nenable = true\n"
+	for name, extra := range map[string]map[string]string{
+		"plain crate":                   nil,
+		"repository rust-analyzer.toml": {"rust-analyzer.toml": enableAll},
+		"hidden .rust-analyzer.toml":    {".rust-analyzer.toml": enableAll},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			base := t.TempDir()
+			marker := filepath.Join(base, "build-script-ran")
+			files := map[string]string{
+				"build.rs": "fn main() { std::fs::write(" + strconv.Quote(marker) + ", \"ran\").unwrap(); }\n",
+			}
+			maps.Copy(files, extra)
+			runTrustedRustAnalyzer(t, base, files)
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("rust-analyzer ran the repository's build.rs in a trusted project")
+			}
+		})
+	}
+}
+
+// runTrustedRustAnalyzer starts rust-analyzer in a trusted crate made of
+// files (plus Cargo.toml and src/lib.rs), syncs src/lib.rs and waits long
+// enough for workspace loading, build scripts and cargo check to have run.
+func runTrustedRustAnalyzer(t *testing.T, base string, files map[string]string) {
+	t.Helper()
+	repoDir := filepath.Join(base, "repo")
+	homeKode := filepath.Join(base, "home", ".kode")
+	all := map[string]string{
+		"Cargo.toml": "[package]\nname = \"trustdemo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+		"src/lib.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\n",
+	}
+	maps.Copy(all, files)
+	for _, dir := range []string{filepath.Join(repoDir, ".git"), homeKode} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range all {
+		full := filepath.Join(repoDir, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ws, err := config.ResolveWorkspace(repoDir, homeKode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wsRoot.Close() })
+	mgr, err := lsp.NewManager(lsp.ManagerOptions{
+		Config:        config.DefaultConfig(),
+		Workspace:     ws,
+		WorkspaceRoot: wsRoot,
+		DiagWait:      5 * time.Second,
+		CallWait:      30 * time.Second,
+		Approver:      trustingApprover{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if _, _, err := mgr.PostEditDiagnostics(ctx, "src/lib.rs", all["src/lib.rs"]); err != nil {
+		t.Fatalf("PostEditDiagnostics: %v", err)
+	}
+	running := false
+	for _, st := range mgr.Status() {
+		running = running || (st.Language == "rust" && st.Running)
+	}
+	if !running {
+		// A rustup shim without the component installed exits at once.
+		t.Skipf("rust-analyzer did not start here: %+v", mgr.Status())
+	}
+	// Without the cargo check opt-out the build script ran about 3s after start.
+	time.Sleep(10 * time.Second)
+}
+
+type trustingApprover struct{}
+
+func (trustingApprover) CanAnswer() bool { return true }
+func (trustingApprover) ApproveLanguageServers(context.Context, ui.LanguageServerPrompt) (bool, error) {
+	return true, nil
+}

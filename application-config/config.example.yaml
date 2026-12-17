@@ -1,0 +1,111 @@
+providers:
+  default:
+    base_url: "https://api.openai.com/v1"
+    api_key_env: "KODE_API_KEY"
+    cache_mode: "none" # none | ephemeral_blocks
+    timeout: "120s"
+    idle_timeout: "300s"
+    # never | always: replay reasoning_content to the provider. "always" is for
+    # thinking models that need it back inside a tool loop (Kimi, some DeepSeek modes).
+    send_reasoning: "never"
+
+models:
+  main:
+    provider: "default"
+    model: "gpt-4.1"
+    context_window: 128000
+    vision: true
+    pricing:
+      input_per_1m: 2.00
+      cached_per_1m: 0.50
+      output_per_1m: 8.00
+  fast:
+    provider: "default"
+    model: "gpt-4.1-mini"
+    context_window: 128000
+    pricing:
+      input_per_1m: 0.40
+      cached_per_1m: 0.10
+      output_per_1m: 1.60
+  compact:
+    provider: "default"
+    model: "" # empty falls back to models.main
+    context_window: 0
+  embedding:
+    provider: "default"
+    model: "" # optional; e.g. text-embedding-3-small
+  # Models /model offers in its picker. Each keeps its own context window and
+  # pricing, so switching keeps compaction thresholds and /cost right.
+  # You rarely edit this list by hand: /model -> "+ Add model…" lists what the
+  # provider serves (GET {base_url}/models) and saves the one you pick here,
+  # with the context window and prices the provider reports. In the picker,
+  # d removes a model and f makes it models.fast; "Make default" rewrites
+  # models.main and keeps the previous one listed here.
+  # reasoning_effort (minimal | low | medium | high) is sent only when set;
+  # efforts lists the levels /model offers for that model.
+  # vision: true lets prompts carry images (Ctrl+V or a pasted image path);
+  # only models.main and models.choices may set it.
+  choices:
+    - provider: "default"
+      model: "gpt-4.1"
+      context_window: 1047576
+      pricing: {input_per_1m: 2.00, cached_per_1m: 0.50, output_per_1m: 8.00}
+      vision: true
+    - provider: "default"
+      model: "gpt-5"
+      context_window: 400000
+      pricing: {input_per_1m: 1.25, cached_per_1m: 0.125, output_per_1m: 10.00}
+      reasoning_effort: "medium"
+      efforts: ["minimal", "low", "medium", "high"]
+      vision: true
+
+# Optional kode server for memory facts (Graphiti) and the code index.
+# local: never contacts a server. sync: local state stays the source of truth
+# and syncs with the server when it is reachable, so offline keeps working.
+remote:
+  mode: "local" # local | sync
+  url: "" # https://..., plain http only for localhost
+  api_key_env: "KODE_REMOTE_API_KEY"
+  sync_timeout: "3s" # memory sync and the code-index sync/diff before a search
+  search_timeout: "10s" # one /code/search (the server embeds the query first)
+
+permissions:
+  default_mode: "default" # default | acceptEdits | auto | plan
+  allow_commands:
+    - "git status"
+    - "git diff"
+    - "git log"
+    - "go version"
+  ask_commands:
+    - "git push"
+  deny_commands:
+    - "rm -rf /"
+    - "mkfs"
+
+hooks:
+  post_edit:
+    - name: "gofmt"
+      glob: "*.go"
+      command: ["gofmt", "-w", "{file}"]
+      timeout: "5s"
+
+skills:
+  dirs: []
+
+log:
+  level: "info"
+  max_size_bytes: 10485760
+
+agent:
+  # A turn stops once its steps have sent this many input tokens in total.
+  max_turn_input_tokens: 2000000
+  # Where a task sub-agent's git worktree branches from: default (origin's
+  # default branch, else HEAD) or head (the current local HEAD).
+  worktree_base_ref: "default"
+
+ui:
+  # Renderer of an interactive session on a terminal: fullscreen (alternate
+  # screen, mouse wheel scrolling, input pinned at the bottom) or classic
+  # (inline, the terminal's own scrollback). /tui switches and saves it;
+  # KODE_NO_FLICKER=1/0 and KODE_DISABLE_ALTERNATE_SCREEN=1 override it.
+  tui: "fullscreen"

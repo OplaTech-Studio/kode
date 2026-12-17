@@ -1,0 +1,892 @@
+// Package slash dispatches interactive "/" commands (/help, /clear, /model,
+// /cost, /doctor, /lsp, and standalone SKILL.md commands).
+package slash
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"math"
+	"net/url"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/codeindex"
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/lsp"
+	"github.com/SangTran-127/kode/internal/memory"
+	"github.com/SangTran-127/kode/internal/sandbox"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+// ModelController is the consumer-side interface required from llm.Router.
+type ModelController interface {
+	Main() (llm.Client, config.ModelSpec, error)
+	Fast() (llm.Client, config.ModelSpec, error)
+	RecordUsage(spec config.ModelSpec, usage llm.TokenUsage)
+	ModelsSnapshot() config.ModelsConfig
+	SelectMain(modelName, effort string) (config.ModelSpec, bool, error)
+	SetMain(spec config.ModelSpec) error
+	SetChoices(choices []config.ModelSpec)
+	SetFast(spec config.ModelSpec)
+	ListModels(ctx context.Context, provider string) ([]llm.ModelInfo, error)
+	Summary() llm.UsageSummary
+}
+
+// SessionController manages conversation history mutations from slash commands.
+type SessionController interface {
+	ClearHistory()
+}
+
+// Compactor triggers an immediate structured checkpoint compaction (for /compact).
+type Compactor interface {
+	Compact(ctx context.Context) (string, error)
+}
+
+// MascotStore keeps the banner mascot outside any repository, in ~/.kode.
+type MascotStore interface {
+	// Load returns the saved mascot, or the default when none is saved.
+	Load() string
+	Save(art string) error
+	Reset() error
+}
+
+// PermissionController inspects or cycles the active session permission mode.
+// Both return the mode's name as the footer shows it ("accept edits").
+type PermissionController interface {
+	Mode() string
+	CycleMode() string
+}
+
+// PinnedMemoryStore manages ~/.kode/projects/<repo-id>/MEMORY.md (<= 150 lines).
+type PinnedMemoryStore interface {
+	Path() string
+	Load() (content string, lineCount int, err error)
+	Append(entry string) (lineCount int, err error)
+	Clear() error
+}
+
+// SessionResumer lists and restores cwd-scoped conversation sessions (/resume).
+type SessionResumer interface {
+	List(ctx context.Context) ([]memory.SessionSummary, error)
+	Resume(ctx context.Context, selector string) (string, error)
+}
+
+// SessionPicker asks the user through the terminal: arrow-key lists for
+// /resume and /model, a yes/no question and a line of text (implemented by
+// *ui.Prompter). CanAnswer is false without a terminal.
+type SessionPicker interface {
+	CanAnswer() bool
+	Pick(ctx context.Context, title string, items []ui.PickItem) (int, bool, error)
+	PickKey(ctx context.Context, title string, items []ui.PickItem) (idx int, key rune, ok bool, err error)
+	Confirm(ctx context.Context, question string) (bool, error)
+	AskLine(ctx context.Context, label, def string) (val string, ok bool, err error)
+}
+
+// LSPController inspects or restarts opportunistic workspace language servers (/lsp).
+type LSPController interface {
+	Status() []lsp.ServerStatus
+	Restart() error
+}
+
+// TUIController reports and switches the terminal renderer for /tui:
+// "fullscreen" or "classic".
+type TUIController interface {
+	Renderer() string
+	// SetRenderer switches to name and returns the line to show.
+	SetRenderer(ctx context.Context, name string) (string, error)
+}
+
+// CommandSpec describes a registered slash command for /help and editor autocomplete.
+type CommandSpec struct {
+	Name        string
+	ArgHint     string
+	Description string
+	// Project marks a skill loaded from the repository.
+	Project bool
+}
+
+// Result reports whether an input line was handled as a slash command and any text to render
+// or expanded skill prompt to run as an agent turn.
+type Result struct {
+	Handled     bool
+	Quit        bool
+	Output      string
+	AgentPrompt string
+	// Skill names the skill whose expanded prompt AgentPrompt holds.
+	Skill string
+}
+
+// Options wires dependencies into the slash command Router.
+type Options struct {
+	Models       ModelController
+	Session      SessionController
+	Compactor    Compactor
+	Config       config.Config
+	Workspace    config.WorkspacePaths
+	CheckSQLite  func(context.Context) error
+	IndexStatus  func(context.Context) (codeindex.IndexStatus, error)
+	MemoryStatus func(context.Context) (string, error)
+	LookPath     func(string) (string, error)
+	Mascot       MascotStore
+	Permissions  PermissionController
+	PinnedMemory PinnedMemoryStore
+	Resumer      SessionResumer
+	// Picker, when it can answer, turns a bare /resume into an arrow-key list.
+	Picker SessionPicker
+	// TermWidth returns the terminal width command output is laid out for;
+	// nil or <= 0 does not wrap.
+	TermWidth     func() int
+	LSP           LSPController
+	Skills        *Catalog
+	SandboxStatus *sandbox.Status
+	Setup         func(context.Context) (string, error)
+	// TUI switches the renderer; nil when output is not a terminal.
+	TUI TUIController
+}
+
+type handlerFunc func(ctx context.Context, args string) (string, error)
+
+type commandEntry struct {
+	spec    CommandSpec
+	handler handlerFunc
+}
+
+// Router parses and dispatches "/..." commands.
+type Router struct {
+	opts     Options
+	commands map[string]commandEntry
+}
+
+// NewRouter constructs a Router with all built-in slash commands registered.
+func NewRouter(opts Options) *Router {
+	if opts.LookPath == nil {
+		opts.LookPath = exec.LookPath
+	}
+	r := &Router{opts: opts}
+	r.registerBuiltins()
+	return r
+}
+
+// exitAlias is the second name of /quit, handled directly by Dispatch.
+const exitAlias = "exit"
+
+// builtinNames holds every built-in command name, taken from registerBuiltins
+// itself so a new built-in can never be shadowed by a skill of the same name.
+var builtinNames = sync.OnceValue(func() map[string]bool {
+	r := &Router{}
+	r.registerBuiltins()
+	names := map[string]bool{exitAlias: true}
+	for name := range r.commands {
+		names[name] = true
+	}
+	return names
+})
+
+func isBuiltinCommand(name string) bool {
+	return builtinNames()[name]
+}
+
+// SetConfig updates the config snapshot shown by /doctor after a live /setup reload.
+func (r *Router) SetConfig(cfg config.Config) {
+	r.opts.Config = cfg
+}
+
+// registerBuiltins is the single list of built-in commands. Handlers are bound
+// but not called, so it also serves builtinNames on a zero Router.
+func (r *Router) registerBuiltins() {
+	r.commands = make(map[string]commandEntry)
+	r.register(CommandSpec{
+		Name:        "help",
+		Description: "show commands and keys",
+	}, r.handleHelp)
+	r.register(CommandSpec{
+		Name:        "clear",
+		Description: "start over with an empty conversation",
+	}, r.handleClear)
+	r.register(CommandSpec{
+		Name:        "compact",
+		Description: "summarize the conversation to free up context",
+	}, r.handleCompact)
+	r.register(CommandSpec{
+		Name:        "model",
+		ArgHint:     "[name [level]]",
+		Description: "pick, add or switch models",
+	}, r.handleModel)
+	r.register(CommandSpec{
+		Name:        "cost",
+		Description: "show tokens and cost for this session",
+	}, r.handleCost)
+	r.register(CommandSpec{
+		Name:        "doctor",
+		Description: "check the setup: provider, sandbox, tools",
+	}, r.handleDoctor)
+	r.register(CommandSpec{
+		Name:        "permissions",
+		ArgHint:     "[cycle]",
+		Description: "show or cycle the permission mode",
+	}, r.handlePermissions)
+	r.register(CommandSpec{
+		Name:        "mascot",
+		ArgHint:     "[description|reset]",
+		Description: "show, redraw or reset the banner mascot",
+	}, r.handleMascot)
+	r.register(CommandSpec{
+		Name:        "memory",
+		ArgHint:     "[add <note>|clear]",
+		Description: "show, add to or clear pinned memory",
+	}, r.handleMemory)
+	r.register(CommandSpec{
+		Name:        "resume",
+		ArgHint:     "[id|#|latest]",
+		Description: "pick a saved session to continue",
+	}, r.handleResume)
+	r.register(CommandSpec{
+		Name:        "lsp",
+		ArgHint:     "[restart]",
+		Description: "show language servers · restart them",
+	}, r.handleLSP)
+	r.register(CommandSpec{
+		Name:        "tui",
+		ArgHint:     "[fullscreen|classic]",
+		Description: "show or switch the renderer",
+	}, r.handleTUI)
+	r.register(CommandSpec{
+		Name:        "setup",
+		Description: "configure AI provider, model, and API key",
+	}, r.handleSetup)
+	r.register(CommandSpec{
+		Name:        "quit",
+		Description: "exit kode (also /exit)",
+	}, nil)
+}
+
+func (r *Router) register(spec CommandSpec, fn handlerFunc) {
+	r.commands[spec.Name] = commandEntry{spec: spec, handler: fn}
+}
+
+// Commands returns all registered built-in commands and discovered SKILL.md commands
+// sorted deterministically by name.
+func (r *Router) Commands() []CommandSpec {
+	var skillSpecs []CommandSpec
+	if r.opts.Skills != nil {
+		skillSpecs = r.opts.Skills.SlashSpecs()
+	}
+	out := make([]CommandSpec, 0, len(r.commands)+len(skillSpecs))
+	for _, entry := range r.commands {
+		out = append(out, entry.spec)
+	}
+	for _, sk := range skillSpecs {
+		if _, collision := r.commands[sk.Name]; collision {
+			continue
+		}
+		out = append(out, sk)
+	}
+	slices.SortFunc(out, func(a, b CommandSpec) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+// ParseSlash splits a "/name args" line. ok is false for lines that are not
+// slash commands, including "/usr/bin/foo fails, why?", which is a question
+// about a path. name is lower-cased and empty for a bare "/".
+func ParseSlash(line string) (name, args string, ok bool) {
+	trimmed := strings.TrimSpace(line)
+	withoutSlash, found := strings.CutPrefix(trimmed, "/")
+	if !found {
+		return "", "", false
+	}
+	name = withoutSlash
+	if sp := strings.IndexAny(withoutSlash, " \t\n"); sp >= 0 {
+		name = withoutSlash[:sp]
+		args = strings.TrimSpace(withoutSlash[sp+1:])
+	}
+	name = strings.ToLower(strings.TrimSpace(name))
+	if strings.Contains(name, "/") {
+		return "", "", false
+	}
+	return name, args, true
+}
+
+// Dispatch executes line if it starts with "/". Normal chat lines return Handled=false.
+func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
+	name, args, ok := ParseSlash(line)
+	if !ok {
+		return Result{Handled: false}, nil
+	}
+	if name == "" {
+		out, err := r.handleHelp(ctx, "")
+		return Result{Handled: true, Output: out}, err
+	}
+	if name == "quit" || name == exitAlias {
+		return Result{Handled: true, Quit: true}, nil
+	}
+
+	entry, ok := r.commands[name]
+	if !ok {
+		if r.opts.Skills != nil {
+			prompt, matched, err := r.opts.Skills.InvokeSlash(name, args)
+			if matched {
+				if err != nil {
+					return Result{Handled: true}, err
+				}
+				return Result{Handled: true, AgentPrompt: prompt, Skill: name}, nil
+			}
+		}
+		return Result{
+			Handled: true,
+			Output:  fmt.Sprintf("unknown command /%s (/help lists them)", name),
+		}, nil
+	}
+
+	out, err := entry.handler(ctx, args)
+	if err != nil {
+		return Result{Handled: true}, err
+	}
+	return Result{Handled: true, Output: out}, nil
+}
+
+func (r *Router) handleHelp(_ context.Context, _ string) (string, error) {
+	specs := r.Commands()
+	items := make([]ui.SlashItem, len(specs))
+	for i, s := range specs {
+		items[i] = ui.SlashItem{Name: s.Name, ArgHint: s.ArgHint, Description: s.Description, Project: s.Project}
+	}
+	keys := ui.HelpKeys
+	if r.opts.TUI != nil && r.opts.TUI.Renderer() == config.TUIFullscreen {
+		keys = slices.Concat(keys, ui.FullscreenHelpKeys)
+	}
+	return "commands:\n" + ui.FormatHelp(items, keys, r.resultWidth()), nil
+}
+
+func (r *Router) handleTUI(ctx context.Context, args string) (string, error) {
+	name := strings.ToLower(strings.TrimSpace(args))
+	if r.opts.TUI == nil {
+		if name == "" {
+			return "renderer: classic (fullscreen needs a terminal)", nil
+		}
+		return "", errors.New("the renderer can only be switched on a terminal")
+	}
+	switch name {
+	case "":
+		cur := r.opts.TUI.Renderer()
+		other := config.TUIClassic
+		if cur == config.TUIClassic {
+			other = config.TUIFullscreen
+		}
+		return "renderer: " + cur + "\n/tui " + other + " switches to " + other, nil
+	case config.TUIFullscreen, config.TUIClassic:
+		return r.opts.TUI.SetRenderer(ctx, name)
+	}
+	return "", errors.New("usage: /tui [fullscreen|classic]")
+}
+
+// resultWidth is the width output laid out in columns may use, so the
+// renderer prints it under "└" unchanged; 0 means unknown (no wrapping).
+func (r *Router) resultWidth() int {
+	if r.opts.TermWidth == nil {
+		return 0
+	}
+	return ui.CommandResultWidth(r.opts.TermWidth())
+}
+
+// shortPath shows p with the home directory as "~".
+func (r *Router) shortPath(p string) string {
+	return ui.TermSafe(ui.ShortenPath(p, r.opts.Workspace.UserHomeDir, 0))
+}
+
+func (r *Router) handleClear(_ context.Context, _ string) (string, error) {
+	if r.opts.Session != nil {
+		r.opts.Session.ClearHistory()
+	}
+	return "conversation history cleared", nil
+}
+
+func (r *Router) handleCompact(ctx context.Context, _ string) (string, error) {
+	if r.opts.Compactor == nil {
+		return "", errors.New("compaction controller is not initialized")
+	}
+	return r.opts.Compactor.Compact(ctx)
+}
+
+// pickCancelled is the result of a picker closed with esc or ctrl+c.
+const pickCancelled = "cancelled"
+
+// pick runs the picker; ok is false when it was closed without a choice.
+// Ctrl+C there cancels the picker, not the session, so it is no error.
+func (r *Router) pick(ctx context.Context, title string, items []ui.PickItem) (int, bool, error) {
+	idx, _, ok, err := r.pickKey(ctx, title, items)
+	return idx, ok, err
+}
+
+// pickKey is pick that also reports which of the row's keys chose it.
+func (r *Router) pickKey(ctx context.Context, title string, items []ui.PickItem) (int, rune, bool, error) {
+	idx, key, ok, err := r.opts.Picker.PickKey(ctx, title, items)
+	if cancelledByUser(err) {
+		return 0, 0, false, nil
+	}
+	return idx, key, ok && err == nil, err
+}
+
+// cancelledByUser reports an error that only means the user pressed Ctrl+C
+// in a dialog.
+func cancelledByUser(err error) bool {
+	return errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, context.Canceled)
+}
+
+func (r *Router) handleCost(_ context.Context, _ string) (string, error) {
+	if r.opts.Models == nil {
+		return "", errors.New("model router is not initialized")
+	}
+	sum := r.opts.Models.Summary()
+	cachePct := int(math.Round(sum.CacheHitRatio()))
+
+	// The same "(cached N · P%)" form as the footer under each answer.
+	var b strings.Builder
+	b.WriteString("session usage:")
+	row := func(label, value string) { _, _ = fmt.Fprintf(&b, "\n  %-17s%s", label, value) }
+	row("requests", ui.FormatInt(sum.Turns))
+	row("input tokens", fmt.Sprintf("%s (cached %s · %d%%)", ui.FormatInt(sum.InputTokens), ui.FormatInt(sum.CachedInputTokens), cachePct))
+	row("output tokens", ui.FormatInt(sum.OutputTokens))
+	if sum.EmbeddingTokens > 0 {
+		row("embedding tokens", ui.FormatInt(sum.EmbeddingTokens))
+	}
+	if sum.HasCostUSD {
+		row("cost", fmt.Sprintf("$%.4f (estimated)", sum.TotalCostUSD))
+	}
+	return b.String(), nil
+}
+
+func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
+	var lines []string
+	lines = append(lines, "kode diagnostics:")
+
+	if r.opts.Workspace.ProjectRoot != "" {
+		lines = append(lines, fmt.Sprintf("  [ok] workspace: %s (repo id %s)", r.shortPath(r.opts.Workspace.WorktreeRoot), r.opts.Workspace.RepoID))
+	}
+	if r.opts.Workspace.HomeDir != "" {
+		shortHome := r.shortPath(r.opts.Workspace.HomeDir)
+		info, err := os.Stat(r.opts.Workspace.HomeDir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			lines = append(lines, fmt.Sprintf("  [ok] home directory: %s (created with mode 0700 on first use)", shortHome))
+		case err != nil:
+			lines = append(lines, fmt.Sprintf("  [warn] home directory %s: %v", shortHome, err))
+		case info.Mode().Perm()&0o077 != 0:
+			lines = append(lines, fmt.Sprintf("  [warn] home permissions: %s has mode %04o, run chmod 700 on it", shortHome, info.Mode().Perm()))
+		default:
+			lines = append(lines, fmt.Sprintf("  [ok] home permissions: %s (%04o)", shortHome, info.Mode().Perm()))
+		}
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(r.opts.Config.Providers)) {
+		p := r.opts.Config.Providers[name]
+		if p.APIKey.IsEmpty() {
+			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set", name, redactURL(p.BaseURL), p.APIKeyEnv))
+		} else {
+			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.APIKeyEnv, p.CacheMode))
+		}
+	}
+
+	if r.opts.CheckSQLite != nil {
+		shortDB := r.shortPath(r.opts.Workspace.StateDBPath)
+		if err := r.opts.CheckSQLite(ctx); err != nil {
+			lines = append(lines, fmt.Sprintf("  [fail] sqlite: %s: %v", shortDB, err))
+		} else {
+			lines = append(lines, fmt.Sprintf("  [ok] sqlite: %s", shortDB))
+		}
+	}
+
+	if r.opts.IndexStatus != nil {
+		lines = append(lines, indexDoctorLine(ctx, r.opts.IndexStatus))
+	}
+	if r.opts.MemoryStatus != nil {
+		if line, err := r.opts.MemoryStatus(ctx); err != nil {
+			lines = append(lines, fmt.Sprintf("  [warn] memory: %v", err))
+		} else if line != "" {
+			lines = append(lines, "  [ok] memory: "+line)
+		}
+	}
+
+	if r.opts.SandboxStatus != nil {
+		sb := *r.opts.SandboxStatus
+		switch {
+		case sb.Available && sb.Coverage != "":
+			lines = append(lines, "  [ok] sandbox: "+sb.Coverage)
+		case sb.Available:
+			lines = append(lines, fmt.Sprintf("  [ok] sandbox: %s (%s)", sb.Backend, sb.Detail))
+		default:
+			line := fmt.Sprintf("  [warn] sandbox: unavailable (%s)", sb.Detail)
+			if sb.Coverage != "" {
+				// Partial kernel support is not used: running "sandboxed" without the
+				// network isolation the permission rules assume would be a false promise.
+				line += "; kernel offers only " + sb.Coverage
+			}
+			lines = append(lines, line+"; every shell command will ask and project hooks are skipped")
+		}
+	}
+
+	for _, bin := range []string{"zsh", "rg", "gofmt"} {
+		if path, err := r.opts.LookPath(bin); err == nil {
+			lines = append(lines, fmt.Sprintf("  [ok] tool %s: %s", bin, r.shortPath(path)))
+		} else {
+			lines = append(lines, fmt.Sprintf("  [info] tool %s: not found in PATH", bin))
+		}
+	}
+	if r.opts.LSP != nil {
+		for _, st := range r.opts.LSP.Status() {
+			if st.Installed {
+				lines = append(lines, fmt.Sprintf("  [ok] lsp %s: %s", st.Binary, r.shortPath(st.BinaryPath)))
+			} else {
+				lines = append(lines, fmt.Sprintf("  [info] lsp %s: not found in PATH", st.Binary))
+			}
+		}
+	}
+	for _, notice := range r.opts.Skills.Notices() {
+		lines = append(lines, "  [warn] skills: "+ui.TermSafe(notice))
+	}
+
+	return strings.Join(lines, "\n"), nil
+}
+
+// indexDoctorLine summarizes the code index of the current worktree.
+func indexDoctorLine(ctx context.Context, status func(context.Context) (codeindex.IndexStatus, error)) string {
+	st, err := status(ctx)
+	if err != nil {
+		return fmt.Sprintf("  [warn] index: %v", err)
+	}
+	emb := "embeddings off"
+	if st.EmbeddingModel != "" {
+		emb = fmt.Sprintf("embeddings %s (%d embedded, %d pending)", st.EmbeddingModel, st.EmbeddedChunks, st.PendingEmbeddings)
+	}
+	lastSync := "never synced (builds on the first semantic_search)"
+	if !st.LastSync.IsZero() {
+		lastSync = "last sync " + st.LastSync.Local().Format(time.DateTime)
+	}
+	return fmt.Sprintf("  [ok] index: %d %s, %d %s, %s, %s",
+		st.Files, pluralWord(st.Files, "file", "files"),
+		st.Chunks, pluralWord(st.Chunks, "chunk", "chunks"),
+		emb, lastSync)
+}
+
+func pluralWord(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
+}
+
+func (r *Router) handlePermissions(_ context.Context, args string) (string, error) {
+	if r.opts.Permissions == nil {
+		return "permission controller is not initialized", nil
+	}
+	if strings.EqualFold(strings.TrimSpace(args), "cycle") {
+		next := r.opts.Permissions.CycleMode()
+		return "permission mode set to " + next, nil
+	}
+
+	mode := r.opts.Permissions.Mode()
+	sbLine := "not checked"
+	if r.opts.SandboxStatus != nil {
+		if r.opts.SandboxStatus.Available {
+			sbLine = fmt.Sprintf("%s (%s)", r.opts.SandboxStatus.Backend, r.opts.SandboxStatus.Detail)
+		} else {
+			sbLine = fmt.Sprintf("unavailable (%s)", r.opts.SandboxStatus.Detail)
+		}
+	}
+	return fmt.Sprintf(
+		"permissions:\n  mode     %s (shift+tab or /permissions cycle to switch)\n  sandbox  %s",
+		mode,
+		sbLine,
+	), nil
+}
+
+func defaultProviderName(p string) string {
+	if p == "" {
+		return "default"
+	}
+	return p
+}
+
+// redactURL hides a password in a base_url such as https://user:pass@proxy/v1,
+// since /doctor output is easily shared on screen or pasted into an issue.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "(unparseable base_url)"
+	}
+	return u.Redacted()
+}
+
+const mascotSystemPrompt = `You draw small ASCII art mascots for a terminal coding assistant called kode.
+Reply with the art only: no prose, no code fences.
+At most 8 lines and at most 24 characters per line.
+Use printable ASCII characters only: no tabs, no color or escape codes.
+Keep it recognizable and friendly.`
+
+// mascotMaxOutputTokens caps one drawing. The art itself is under 100 tokens,
+// but a reasoning model spends the same budget on hidden reasoning first: with
+// 400 it can stop at finish_reason "length" before writing a single character.
+const mascotMaxOutputTokens = 4096
+
+func (r *Router) handleMascot(ctx context.Context, args string) (string, error) {
+	if r.opts.Mascot == nil {
+		return "", errors.New("mascot store is not initialized")
+	}
+	switch strings.ToLower(args) {
+	case "":
+		return "current mascot:\n" + r.opts.Mascot.Load() +
+			"\n(/mascot <description> draws a new one, /mascot reset restores the default)", nil
+	case "reset":
+		if err := r.opts.Mascot.Reset(); err != nil {
+			return "", err
+		}
+		return "mascot reset to the default:\n" + r.opts.Mascot.Load(), nil
+	}
+	art, err := r.drawMascot(ctx, args)
+	if err != nil {
+		return "", err
+	}
+	if err := r.opts.Mascot.Save(art); err != nil {
+		return "", err
+	}
+	return "mascot updated, shown from the next start:\n" + art, nil
+}
+
+// drawMascot asks the fast model for art. Model output is untrusted, so it must
+// pass ui.ValidateMascot (no escape or bidi characters, at most 8x24); when the
+// first drawing does not, the model gets one more try with the reason.
+func (r *Router) drawMascot(ctx context.Context, description string) (string, error) {
+	if r.opts.Models == nil {
+		return "", errors.New("model router is not initialized")
+	}
+	client, spec, err := r.opts.Models.Fast()
+	if err != nil {
+		return "", err
+	}
+	msgs := []llm.Message{
+		{Role: llm.RoleSystem, Content: mascotSystemPrompt},
+		{Role: llm.RoleUser, Content: "Draw: " + description},
+	}
+	var lastErr error
+	for range 2 {
+		resp, err := client.StreamChat(ctx, llm.ChatRequest{
+			Model:           spec.Model,
+			Messages:        msgs,
+			MaxTokens:       mascotMaxOutputTokens,
+			ReasoningEffort: spec.ReasoningEffort,
+		}, nil)
+		if err != nil {
+			return "", err
+		}
+		if resp.HasUsage {
+			r.opts.Models.RecordUsage(spec, resp.Usage)
+		}
+		// Asking again with the same budget would be cut off the same way.
+		if resp.FinishReason == "length" && strings.TrimSpace(resp.Message.Content) == "" {
+			return "", fmt.Errorf("%s used its whole %d-token budget before drawing anything; "+
+				"lower its reasoning_effort or pick a non-reasoning fast model", spec.Model, mascotMaxOutputTokens)
+		}
+		art, vErr := ui.ValidateMascot(resp.Message.Content)
+		if vErr == nil {
+			return art, nil
+		}
+		lastErr = vErr
+		msgs = append(msgs, resp.Message, llm.Message{
+			Role:    llm.RoleUser,
+			Content: "That does not fit: " + vErr.Error() + ". Draw it again within the limits.",
+		})
+	}
+	return "", fmt.Errorf("the model could not draw a valid mascot: %w", lastErr)
+}
+
+func (r *Router) handleMemory(_ context.Context, args string) (string, error) {
+	if r.opts.PinnedMemory == nil {
+		return "", errors.New("pinned memory store is not initialized")
+	}
+	trimmed := strings.TrimSpace(args)
+	switch {
+	case trimmed == "":
+		content, lines, err := r.opts.PinnedMemory.Load()
+		if err != nil {
+			return "", err
+		}
+		var b strings.Builder
+		_, _ = fmt.Fprintf(&b, "pinned memory: %s (%d/%d lines)\n", r.shortPath(r.opts.PinnedMemory.Path()), lines, memory.MaxPinnedLines)
+		if lines == 0 {
+			b.WriteString("  (empty)\n")
+		} else {
+			for ln := range strings.SplitSeq(strings.TrimRight(ui.TermSafe(content), "\n"), "\n") {
+				b.WriteString("  " + ln + "\n")
+			}
+		}
+		b.WriteString(memory.PinnedCacheNote)
+		return b.String(), nil
+
+	case strings.EqualFold(trimmed, "clear"):
+		if err := r.opts.PinnedMemory.Clear(); err != nil {
+			return "", err
+		}
+		return "MEMORY.md cleared; " + memory.PinnedCacheNote, nil
+
+	case strings.HasPrefix(strings.ToLower(trimmed), "add "):
+		note := strings.TrimSpace(trimmed[len("add "):])
+		if note == "" {
+			return "", errors.New("usage: /memory add <note>")
+		}
+		if !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "#") {
+			note = "- " + note
+		}
+		lines, err := r.opts.PinnedMemory.Append(note)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("added to MEMORY.md (%d/%d lines); %s", lines, memory.MaxPinnedLines, memory.PinnedCacheNote), nil
+
+	default:
+		return "", errors.New("usage: /memory, /memory add <note>, or /memory clear")
+	}
+}
+
+func (r *Router) handleResume(ctx context.Context, args string) (string, error) {
+	if r.opts.Resumer == nil {
+		return "", errors.New("session persistence is not initialized")
+	}
+	sel := strings.TrimSpace(args)
+	if sel != "" {
+		return r.opts.Resumer.Resume(ctx, sel)
+	}
+
+	list, err := r.opts.Resumer.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	cwdLabel := r.shortPath(r.opts.Workspace.CWD)
+	if len(list) == 0 {
+		return "no saved sessions for " + cwdLabel, nil
+	}
+	if p := r.opts.Picker; p != nil && p.CanAnswer() {
+		return r.pickSession(ctx, list)
+	}
+
+	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "saved sessions for %s:", cwdLabel)
+	for i, s := range list {
+		stamp := "unknown"
+		if !s.UpdatedAt.IsZero() {
+			stamp = s.UpdatedAt.Local().Format(time.DateTime)
+		}
+		_, _ = fmt.Fprintf(&b, "\n  %2d. %-8s  %s  (%d msgs)  %s",
+			i+1,
+			memory.ShortSessionID(s.ID),
+			stamp,
+			s.MessageCount,
+			ui.TermSafe(s.Title),
+		)
+	}
+	b.WriteString("\nuse /resume <id|#|latest> to restore a session")
+	return b.String(), nil
+}
+
+// pickSession lets the user choose one of list and restores it the way
+// "/resume <id>" does. Esc or ctrl+c leaves the session as it is.
+func (r *Router) pickSession(ctx context.Context, list []memory.SessionSummary) (string, error) {
+	now := time.Now()
+	items := make([]ui.PickItem, len(list))
+	for i, s := range list {
+		items[i] = ui.PickItem{
+			Detail: fmt.Sprintf("%-9s %3d %s", relativeTime(s.UpdatedAt, now), s.MessageCount, pluralWord(s.MessageCount, "msg", "msgs")),
+			Label:  ui.TypedText(s.Title),
+		}
+	}
+	idx, ok, err := r.pick(ctx, "Resume a session", items)
+	if err != nil || !ok {
+		return pickCancelled, err
+	}
+	return r.opts.Resumer.Resume(ctx, list[idx].ID)
+}
+
+// relativeTime says how long ago t was: "just now", "5m ago", "3h ago",
+// "yesterday", then the date.
+func relativeTime(t, now time.Time) string {
+	if t.IsZero() {
+		return "unknown"
+	}
+	switch d := now.Sub(t); {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d/time.Minute))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d/time.Hour))
+	case d < 48*time.Hour:
+		return "yesterday"
+	}
+	if t.Local().Year() == now.Local().Year() {
+		return t.Local().Format("Jan 02")
+	}
+	return t.Local().Format(time.DateOnly)
+}
+
+func (r *Router) handleLSP(_ context.Context, args string) (string, error) {
+	if r.opts.LSP == nil {
+		return "lsp manager is not initialized", nil
+	}
+	trimmed := strings.TrimSpace(args)
+	switch {
+	case trimmed == "":
+		statuses := r.opts.LSP.Status()
+		if len(statuses) == 0 {
+			return "no language servers configured", nil
+		}
+		var b strings.Builder
+		b.WriteString("language servers:")
+		down := false
+		for _, st := range statuses {
+			switch {
+			case st.Error != "":
+				down = true
+				_, _ = fmt.Fprintf(&b, "\n  [down]      %-11s %s · %s",
+					st.Language, st.Binary, ui.TermSafe(st.Error))
+			case st.Running:
+				_, _ = fmt.Fprintf(&b, "\n  [running]   %-11s %s · %d open %s",
+					st.Language, r.shortPath(st.BinaryPath), st.OpenDocuments, pluralWord(st.OpenDocuments, "file", "files"))
+			case st.Installed:
+				_, _ = fmt.Fprintf(&b, "\n  [installed] %-11s %s · starts on first use",
+					st.Language, r.shortPath(st.BinaryPath))
+			default:
+				_, _ = fmt.Fprintf(&b, "\n  [missing]   %-11s %s · not found in PATH",
+					st.Language, st.Binary)
+			}
+		}
+		if down {
+			b.WriteString("\n/lsp restart starts the servers that are down again")
+		}
+		return b.String(), nil
+
+	case strings.EqualFold(trimmed, "restart"):
+		if err := r.opts.LSP.Restart(); err != nil {
+			return "", err
+		}
+		return "language servers stopped; they start again on the next edit or query", nil
+
+	default:
+		return "", errors.New("usage: /lsp [restart]")
+	}
+}
+
+func (r *Router) handleSetup(ctx context.Context, _ string) (string, error) {
+	if r.opts.Setup == nil {
+		return "", errors.New("/setup is not available in this session")
+	}
+	return r.opts.Setup(ctx)
+}

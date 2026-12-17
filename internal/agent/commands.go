@@ -1,0 +1,245 @@
+package agent
+
+import (
+	"slices"
+	"strings"
+)
+
+// cmdSpec is one auto-approvable command: the options it may use and how its
+// operands are checked. Unknown options make the command ask.
+type cmdSpec struct {
+	opts       optSpec
+	noOperands bool
+	minOps     int
+	noRoot     bool // an operand may not be the worktree root itself
+}
+
+// readOnlyCmds run without asking in every mode when every operand is a
+// readable path inside the worktree.
+var readOnlyCmds = map[string]cmdSpec{
+	"ls": {opts: opts("@ABCFGHILOPRSTUWabcdefghiklmnopqrstuvwxy1%,",
+		"all", "almost-all", "color::", "human-readable", "classify", "directory", "recursive", "reverse", "size")},
+	"cat": {opts: opts("benstuvAETl",
+		"number", "number-nonblank", "show-all", "show-ends", "show-tabs", "squeeze-blank", "show-nonprinting")},
+	"head":   {opts: opts("n:c:qv#", "lines:", "bytes:", "quiet", "silent", "verbose")},
+	"tail":   {opts: opts("n:c:b:fFqrv#", "lines:", "bytes:", "follow::", "quiet", "silent", "verbose")},
+	"wc":     {opts: opts("clmwL", "bytes", "chars", "lines", "words", "max-line-length")},
+	"pwd":    {opts: opts("LP"), noOperands: true},
+	"whoami": {noOperands: true},
+	"uname": {opts: opts("amnoprsv", "all", "kernel-name", "nodename", "kernel-release", "kernel-version",
+		"machine", "processor", "hardware-platform", "operating-system"), noOperands: true},
+	"date": {opts: opts("uR", "utc", "universal", "rfc-email"), noOperands: true},
+}
+
+// editCmds run without asking in acceptEdits mode when every operand is a
+// writable path: inside the worktree, outside ~/.kode and outside .git. cp and
+// mv may not recurse, follow links or take a target directory flag.
+var editCmds = map[string]cmdSpec{
+	"mkdir": {opts: opts("pv", "parents", "verbose"), minOps: 1},
+	"touch": {opts: opts("acm"), minOps: 1},
+	"rm":    {opts: opts("rRfdv", "recursive", "force", "dir", "verbose"), minOps: 1, noRoot: true},
+	"rmdir": {opts: opts("pv", "parents", "verbose"), minOps: 1, noRoot: true},
+	"mv":    {opts: opts("finv", "force", "interactive", "no-clobber", "verbose"), minOps: 2},
+	"cp":    {opts: opts("finpvP", "force", "interactive", "no-clobber", "verbose"), minOps: 2},
+}
+
+// interpreters run code given as arguments or read from a file, so they always
+// ask and are never offered for [p].
+var interpreters = map[string]bool{
+	"eval": true, "sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "csh": true,
+	"tcsh": true, "fish": true, "su": true, "sandbox-exec": true, "ssh": true, "source": true, ".": true,
+	"watch": true, "setsid": true, "script": true, "chroot": true, "unbuffer": true, "osascript": true,
+}
+
+// codeRunners run code that deny and ask rules cannot read: interpreters
+// given inline code or a script, and recipe runners that execute commands from
+// repository files (gmake and bmake are make under other names). Auto mode asks
+// before them, and before shells, eval, source and ./script, once any deny or
+// ask rule is configured. Versioned names ("python3.12", "node18") match after
+// the version is trimmed. Test runners and package scripts (go test, npm test,
+// cargo build) also run repository code and are not listed: the sandbox, not
+// the rules, is what contains them.
+var codeRunners = map[string]bool{
+	"python": true, "node": true, "nodejs": true, "perl": true, "ruby": true, "php": true, "lua": true,
+	"luajit": true, "deno": true, "bun": true, "tclsh": true,
+	"make": true, "gmake": true, "bmake": true, "just": true, "rake": true,
+}
+
+// runsCode reports whether view runs code the rules cannot see: a code
+// runner, an interpreter from the interpreters list, or a program named by
+// path such as ./build.sh.
+func runsCode(view []string) bool {
+	name := view[0]
+	if strings.ContainsRune(name, '/') {
+		return true
+	}
+	cmd := foldName(name)
+	return interpreters[cmd] || codeRunners[strings.TrimRight(cmd, "0123456789.")]
+}
+
+// detaches reports whether view starts a process meant to outlive the
+// command: nohup, setsid, disown, daemonize, or screen and tmux with -d.
+// Interpreter code that calls setsid itself is not seen here; the codeRunners
+// rule covers it only when rules are configured.
+func detaches(cmd string, view []string) bool {
+	switch cmd {
+	case "nohup", "setsid", "disown", "daemonize":
+		return true
+	case "screen", "tmux":
+		return slices.ContainsFunc(view[1:], func(a string) bool {
+			return len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsAny(a[1:], "dD")
+		})
+	}
+	return false
+}
+
+// dumpsEnv reports whether view prints environment variables: printenv, env
+// with no command to run (last is set when no inner command follows), and
+// export, set, declare or typeset with no names.
+func dumpsEnv(cmd string, view []string, last bool) bool {
+	switch cmd {
+	case "printenv":
+		return true
+	case "env":
+		return last
+	case "export", "set", "declare", "typeset":
+		return len(view) == 1 || (len(view) == 2 && (view[1] == "-p" || view[1] == "-x"))
+	}
+	return false
+}
+
+// leavesForHome reports whether view is cd or pushd with no directory or "-":
+// a move to the home or previous directory that the path check cannot see.
+func leavesForHome(cmd string, view []string) bool {
+	if cmd != "cd" && cmd != "pushd" {
+		return false
+	}
+	for _, a := range view[1:] {
+		if a == "-" || !strings.HasPrefix(a, "-") {
+			return a == "-"
+		}
+	}
+	return true
+}
+
+// pathMutators can create, move or link paths, so the path checks of the
+// commands after them in the same chain no longer hold.
+var pathMutators = map[string]bool{
+	"mv": true, "cp": true, "ln": true, "link": true, "mkdir": true, "touch": true,
+	"install": true, "tar": true, "unzip": true, "rsync": true,
+}
+
+func mutatesPaths(cmd string, argv []string) bool {
+	if cmd == "git" {
+		return !isGitReadOnly(argv[1:])
+	}
+	return pathMutators[cmd]
+}
+
+func isNetworkCommand(cmd string, argv []string) bool {
+	switch cmd {
+	case "curl", "wget", "nc", "ncat", "socat", "scp", "rsync":
+		return true
+	case "go":
+		return len(argv) >= 2 && (argv[1] == "get" || (len(argv) >= 3 && argv[1] == "mod" && argv[2] == "download"))
+	case "npm", "pnpm", "yarn", "bun":
+		if len(argv) == 1 && cmd == "yarn" {
+			return true
+		}
+		return len(argv) >= 2 && slices.Contains([]string{"install", "i", "ci", "add", "update"}, argv[1])
+	case "pip", "pip3":
+		return len(argv) >= 2 && argv[1] == "install"
+	case "cargo":
+		return len(argv) >= 2 && slices.Contains([]string{"fetch", "install"}, argv[1])
+	case "git":
+		return len(argv) >= 2 && slices.Contains([]string{"clone", "fetch", "pull", "push", "ls-remote"}, argv[1])
+	default:
+		return false
+	}
+}
+
+// dangerousUse names options that run another program or write files, which
+// an allow rule for the command must not cover.
+func dangerousUse(cmd string, argv []string) string {
+	switch cmd {
+	case "git":
+		return gitRisk(argv[1:])
+	case "go":
+		return goRisk(argv[1:])
+	case "find":
+		for _, a := range argv[1:] {
+			switch a {
+			case "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls":
+				return "find " + a + " runs commands or writes files"
+			}
+		}
+	}
+	return ""
+}
+
+func goRisk(args []string) string {
+	if len(args) > 0 && args[0] == "env" && slices.ContainsFunc(args[1:], func(a string) bool {
+		return a == "-w" || a == "-u" || strings.HasPrefix(a, "-w=") || strings.HasPrefix(a, "-u=")
+	}) {
+		return "go env -w changes flags for later go commands"
+	}
+	for i, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		name, val, hasVal := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		switch name {
+		case "exec", "toolexec", "vettool":
+			return "go -" + name + " runs another program"
+		case "ldflags":
+			if !hasVal && i+1 < len(args) {
+				val = args[i+1]
+			}
+			if strings.Contains(val, "extld") || strings.Contains(val, "extar") {
+				return "go -ldflags with an external linker runs another program"
+			}
+		}
+	}
+	return ""
+}
+
+// readOnlyOK reports whether argv is a built-in read-only command whose
+// operands all stay readable, and how many words it path-checked.
+func (e *evaluation) readOnlyOK(cmd string, argv []string) (int, bool) {
+	if cmd == "git" {
+		return e.gitReadOnlyOK(argv[1:])
+	}
+	spec, ok := readOnlyCmds[cmd]
+	if !ok {
+		return 0, false
+	}
+	operands, paths, ok := spec.opts.parse(argv[1:])
+	if !ok || (spec.noOperands && len(operands) > 0) {
+		return 0, false
+	}
+	words := append(operands, paths...)
+	return len(words), e.paths.allReadable(words)
+}
+
+// editOK reports whether argv is an acceptEdits filesystem command whose
+// operands all stay writable, and how many words it path-checked.
+func (e *evaluation) editOK(cmd string, argv []string) (int, bool) {
+	if cmd == "sed" {
+		return e.sedOK(argv[1:])
+	}
+	spec, ok := editCmds[cmd]
+	if !ok {
+		return 0, false
+	}
+	operands, paths, ok := spec.opts.parse(argv[1:])
+	if !ok || len(operands) < spec.minOps {
+		return 0, false
+	}
+	words := append(operands, paths...)
+	for _, w := range words {
+		if !e.paths.writable(w) || (spec.noRoot && e.paths.isRoot(w)) {
+			return 0, false
+		}
+	}
+	return len(words), true
+}

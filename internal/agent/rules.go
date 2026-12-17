@@ -1,0 +1,227 @@
+package agent
+
+import (
+	"fmt"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+func compilePrefixRules(raw []string) [][]string {
+	var out [][]string
+	for _, r := range raw {
+		tokens := strings.Fields(r)
+		if len(tokens) > 0 {
+			out = append(out, tokens)
+		}
+	}
+	return out
+}
+
+// foldName is the command name used for policy lookups. macOS volumes are
+// case-insensitive by default, so "RM" runs /bin/rm there.
+func foldName(s string) string {
+	if runtime.GOOS == "darwin" {
+		return strings.ToLower(s)
+	}
+	return s
+}
+
+// normCmd is the command name deny and ask rules compare: basename, folded.
+func normCmd(s string) string {
+	if s == "" {
+		return ""
+	}
+	return foldName(filepath.Base(s))
+}
+
+// matchesAllowRule compares argv with allow rules token by token. Allow rules
+// stay literal: argv[0] must equal the rule's command exactly.
+func matchesAllowRule(argv []string, rules [][]string) bool {
+	for _, rule := range rules {
+		if len(argv) >= len(rule) && slices.Equal(argv[:len(rule)], rule) {
+			return true
+		}
+	}
+	return false
+}
+
+// argShape is a command line with flags reduced to a set, so that -rf, -fr and
+// -r -f compare equal.
+type argShape struct {
+	flags map[string]bool
+	pos   []string
+}
+
+func shapeOf(args []string) argShape {
+	s := argShape{flags: map[string]bool{}}
+	for i, a := range args {
+		switch {
+		case a == "--":
+			s.pos = append(s.pos, args[i+1:]...)
+			return s
+		case strings.HasPrefix(a, "--"):
+			name, _, _ := strings.Cut(a, "=")
+			s.flags[name] = true
+		case len(a) > 1 && a[0] == '-':
+			for _, c := range a[1:] {
+				s.flags["-"+string(c)] = true
+			}
+		default:
+			s.pos = append(s.pos, a)
+		}
+	}
+	return s
+}
+
+// matchShape compares argv with a deny or ask rule after normalising both.
+// exact needs the rule's operands to be argv's first operands; near accepts
+// them anywhere, in order ("rm -rf /tmp /" nearly matches "rm -rf /").
+func matchShape(argv, rule []string) (exact, near bool) {
+	if len(argv) == 0 || normCmd(argv[0]) != normCmd(rule[0]) {
+		return false, false
+	}
+	want, got := shapeOf(rule[1:]), shapeOf(argv[1:])
+	for f := range want.flags {
+		if !got.flags[f] {
+			return false, false
+		}
+	}
+	if len(got.pos) >= len(want.pos) && slices.Equal(got.pos[:len(want.pos)], want.pos) {
+		return true, true
+	}
+	rest := got.pos
+	for _, w := range want.pos {
+		i := slices.Index(rest, w)
+		if i < 0 {
+			return false, false
+		}
+		rest = rest[i+1:]
+	}
+	return false, true
+}
+
+// ruleViews returns argv followed by the command each wrapper runs, so that
+// "sudo timeout 5 rm -rf /" is also seen as "timeout 5 rm -rf /" and "rm -rf /".
+func ruleViews(argv []string) [][]string {
+	views := [][]string{argv}
+	for v := argv; ; {
+		inner, ok := unwrapLiberal(v)
+		if !ok {
+			return views
+		}
+		views = append(views, inner)
+		v = inner
+	}
+}
+
+// matchRules reports whether argv, or a command it wraps, exactly matches a
+// rule; near is set when a rule matches loosely or its command appears later in
+// argv, as in "foo rm -rf /".
+func matchRules(argv []string, rules [][]string) (exact, near bool) {
+	views := ruleViews(argv)
+	for _, rule := range rules {
+		for _, v := range views {
+			e, n := matchShape(v, rule)
+			if e {
+				return true, true
+			}
+			near = near || n
+		}
+		for j := 1; j < len(argv) && !near; j++ {
+			_, near = matchShape(argv[j:], rule)
+		}
+	}
+	return false, near
+}
+
+// maxShellDepth bounds how many shell strings nested in one another
+// ("sh -c 'bash -c ...'") are parsed and checked; deeper nesting asks.
+const maxShellDepth = 3
+
+// scanDeny checks every call in the AST, including those inside substitutions,
+// subshells, loops and shell strings (sh -c, eval, a here-document fed to a
+// shell), against the deny rules. near explains why the command must ask: a
+// call nearly matches a rule, or a shell string cannot be read, parsed, or is
+// nested deeper than maxShellDepth.
+func scanDeny(prog *syntax.File, rules [][]string) (reason, near string) {
+	if len(rules) == 0 {
+		return "", ""
+	}
+	return scanDenyDepth(prog, rules, 0)
+}
+
+func scanDenyDepth(prog *syntax.File, rules [][]string, depth int) (reason, near string) {
+	nearBy := func(why string) {
+		if near == "" {
+			near = why
+		}
+	}
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		if reason != "" {
+			return false // Walk still visits siblings
+		}
+		switch n := node.(type) {
+		case *syntax.Stmt:
+			script, _, found, readable := shellString(n)
+			if !found {
+				break
+			}
+			if !readable || depth >= maxShellDepth {
+				nearBy("runs a shell string kode cannot check against deny rules")
+				break
+			}
+			sub, err := parseShell(script)
+			if err != nil {
+				nearBy("runs a shell string kode cannot check against deny rules")
+				break
+			}
+			r, nr := scanDenyDepth(sub, rules, depth+1)
+			reason = r
+			nearBy(nr)
+		case *syntax.CallExpr:
+			argv := bestEffortArgv(n.Args)
+			if len(argv) == 0 {
+				break
+			}
+			exact, nr := matchRules(argv, rules)
+			if exact {
+				reason = fmt.Sprintf("command %q is blocked by deny_commands", strings.Join(argv, " "))
+			} else if nr {
+				nearBy("command nearly matches a deny rule")
+			}
+		}
+		return reason == ""
+	})
+	return reason, near
+}
+
+func suggestCommandPrefix(argv []string) string {
+	if len(argv) == 0 {
+		return ""
+	}
+	if len(argv) >= 2 && !strings.HasPrefix(argv[1], "-") {
+		switch argv[0] {
+		case "go", "git", "cargo", "npm", "pnpm", "yarn", "bun", "docker", "kubectl", "make":
+			return argv[0] + " " + argv[1]
+		}
+	}
+	return argv[0]
+}
+
+func addPersistCandidate(dst *[]string, candidate string) {
+	if candidate != "" && !slices.Contains(*dst, candidate) {
+		*dst = append(*dst, candidate)
+	}
+}
+
+// persistable rejects a [p] prefix that would allow any command: a wrapper or
+// an interpreter.
+func persistable(tokens []string) bool {
+	name := foldName(tokens[0])
+	_, wrapper := wrappers[name]
+	return !wrapper && !interpreters[name]
+}

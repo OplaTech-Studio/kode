@@ -1,0 +1,187 @@
+// Package llm defines provider-agnostic chat/embedding contracts, model routing,
+// and token/cost accounting for kode.
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/config"
+)
+
+// Sentinel errors returned by streaming LLM clients.
+var (
+	ErrStreamIdleTimeout        = errors.New("llm stream exceeded idle timeout without receiving data")
+	ErrInvalidStreamContentType = errors.New("llm stream response must have Content-Type text/event-stream")
+)
+
+// Role identifies the author of a conversation message.
+type Role string
+
+const (
+	RoleSystem    Role = "system"
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+	RoleTool      Role = "tool"
+)
+
+// CacheMode controls how explicit prompt-cache hints are serialized on the wire.
+type CacheMode string
+
+const (
+	CacheModeNone            CacheMode = "none"
+	CacheModeEphemeralBlocks CacheMode = "ephemeral_blocks"
+)
+
+// ToolSpec describes a callable tool in JSON Schema format.
+type ToolSpec struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+// ToolCall represents an assembled function invocation requested by the model.
+type ToolCall struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// Message is a single turn item in the conversation history.
+type Message struct {
+	Role             Role       `json:"role"`
+	Content          string     `json:"content"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	// IsError marks a failed, rejected or interrupted tool result. It is kept
+	// in saved sessions so /resume can show the outcome; providers never see it
+	// (requests are built from their own wire types).
+	IsError bool `json:"is_error,omitempty"`
+	// Images are pictures attached to a user message. The text keeps their
+	// "[Image #N]" placeholders, which is all /resume and summaries show.
+	Images []Image `json:"images,omitempty"`
+}
+
+// Limits for images attached to one user message.
+const (
+	MaxImageBytes       = 5 << 20
+	MaxImagesPerMessage = 4
+)
+
+// Image is a PNG, JPEG, GIF or WebP picture sent with a user message.
+type Image struct {
+	MediaType string `json:"media_type"`
+	Data      []byte `json:"data"`
+}
+
+// ImageMediaType returns the media type of data when its leading bytes are a
+// PNG, JPEG, GIF or WebP image, and "" for anything else.
+func ImageMediaType(data []byte) string {
+	switch mt := http.DetectContentType(data); mt {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return mt
+	}
+	return ""
+}
+
+// StreamEvent carries an incremental delta emitted while streaming an assistant turn.
+type StreamEvent struct {
+	TextDelta      string
+	ReasoningDelta string
+}
+
+// TokenUsage holds normalized token and optional gateway-reported cost metrics.
+type TokenUsage struct {
+	InputTokens       int
+	CachedInputTokens int
+	OutputTokens      int
+	ReportedCostUSD   float64
+	HasReportedCost   bool
+}
+
+// ChatRequest contains all inputs for a single chat completion call.
+type ChatRequest struct {
+	Model       string
+	Messages    []Message
+	Tools       []ToolSpec
+	Temperature *float64
+	MaxTokens   int
+	// ReasoningEffort is sent as reasoning_effort when non-empty.
+	ReasoningEffort string
+}
+
+// ChatResponse holds the complete validated assistant message and final usage metrics
+// once the stream terminates cleanly at "data: [DONE]".
+type ChatResponse struct {
+	Message      Message
+	FinishReason string
+	Usage        TokenUsage
+	HasUsage     bool
+}
+
+// Client abstracts an OpenAI-compatible chat and embeddings endpoint.
+type Client interface {
+	StreamChat(ctx context.Context, req ChatRequest, onEvent func(StreamEvent) error) (ChatResponse, error)
+	Embed(ctx context.Context, model string, inputs []string) ([][]float32, error)
+}
+
+// ModelInfo is one model a provider lists at GET /models, with the metadata
+// it gave; zero values mean the provider did not say.
+type ModelInfo struct {
+	ID            string
+	ContextWindow int
+	// Pricing is in USD per 1M tokens; HasPricing is false when unknown.
+	Pricing    config.ModelPricing
+	HasPricing bool
+	// Vision is meaningful only when VisionKnown.
+	Vision      bool
+	VisionKnown bool
+	// Efforts are the reasoning levels the provider says the model accepts.
+	Efforts []string
+}
+
+// ModelLister is a Client that can list the models its provider serves.
+type ModelLister interface {
+	ListModels(ctx context.Context) ([]ModelInfo, error)
+}
+
+// RetryNoticeFunc observes retryable upstream failures right before backoff sleep.
+type RetryNoticeFunc func(attempt, maxAttempts int, delay time.Duration, err error)
+
+type retryNoticeKey struct{}
+
+// WithRetryNotice attaches an optional retry observer to ctx for StreamChat UI feedback.
+func WithRetryNotice(ctx context.Context, fn RetryNoticeFunc) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, retryNoticeKey{}, fn)
+}
+
+// RetryNoticeFromContext extracts the retry observer from ctx, if any.
+func RetryNoticeFromContext(ctx context.Context) RetryNoticeFunc {
+	if ctx == nil {
+		return nil
+	}
+	fn, _ := ctx.Value(retryNoticeKey{}).(RetryNoticeFunc)
+	return fn
+}
+
+// UsageEmbedder is implemented by clients that report the token usage of an
+// embeddings call, so the router can count it in the session cost.
+type UsageEmbedder interface {
+	EmbedWithUsage(ctx context.Context, model string, inputs []string) ([][]float32, TokenUsage, error)
+}
+
+// ValidToolArguments reports whether raw tool-call arguments are a JSON object.
+// A reply cut at the output token limit leaves them unfinished, and providers
+// reject anything else when the call is sent back in history.
+func ValidToolArguments(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return strings.HasPrefix(trimmed, "{") && json.Valid([]byte(trimmed))
+}

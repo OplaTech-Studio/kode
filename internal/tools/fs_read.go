@@ -1,0 +1,446 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"unicode/utf8"
+
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+const (
+	defaultReadLineWindow = 200
+	maxReadLineWindow     = 500
+	maxReadOutputBytes    = 64 << 10 // per call, so one minified file cannot flood the context
+	maxReadLineBytes      = 2000
+	maxReadableFileBytes  = 10 << 20 // 10 MiB
+	binarySniffBytes      = 8192
+)
+
+type readFileArgs struct {
+	Path      string `json:"path"`
+	StartLine int    `json:"start_line,omitempty"`
+	EndLine   int    `json:"end_line,omitempty"`
+}
+
+type readFileTool struct {
+	state *sharedFSState
+}
+
+func newReadFileTool(st *sharedFSState) Tool {
+	return &readFileTool{state: st}
+}
+
+func (t *readFileTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "read_file",
+		Description: "Read numbered lines from a file inside the workspace (or an approved external file / tool tmp log). Output is capped at 64 KiB per call and 2000 bytes per line; continue with start_line.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "description": "Relative path within workspace or absolute file path."
+    },
+    "start_line": {
+      "type": "integer",
+      "description": "1-based starting line number (default: 1)."
+    },
+    "end_line": {
+      "type": "integer",
+      "description": "1-based inclusive ending line number (default: start_line + 199, max window 500 lines)."
+    }
+  },
+  "required": ["path"]
+}`),
+	}
+}
+
+func (t *readFileTool) Risk(raw json.RawMessage) (RiskLevel, string) {
+	var a readFileArgs
+	_ = json.Unmarshal(raw, &a)
+	label := strings.TrimSpace(a.Path)
+	if a.StartLine > 0 || a.EndLine > 0 {
+		start := max(1, a.StartLine)
+		end := a.EndLine
+		if end < start {
+			end = start + defaultReadLineWindow - 1
+		}
+		label = fmt.Sprintf("%s:%d-%d", label, start, end)
+	}
+	return RiskReadOnly, "read_file " + label
+}
+
+func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return CallOutput{}, err
+	}
+
+	args, argErr := decodeToolArgs[readFileArgs](raw, "read_file")
+	if argErr != nil {
+		return *argErr, nil
+	}
+	rawPath := strings.TrimSpace(args.Path)
+	if rawPath == "" {
+		return CallOutput{Content: "read_file: path is required", IsError: true}, nil
+	}
+
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+
+	target, err := t.resolveReadRoot(ctx, ac, rawPath)
+	if err != nil {
+		return CallOutput{}, err
+	}
+	if target.denied != nil {
+		return *target.denied, nil
+	}
+
+	data, readOut := readRegularFileViaRoot(target.root, target.relInRoot, rawPath)
+	if target.closeAfterRead {
+		_ = target.root.Close()
+	}
+	if readOut != nil {
+		return *readOut, nil
+	}
+
+	if target.trackerKey != "" && ac.ReadTracker != nil {
+		ac.ReadTracker.Record(target.trackerKey, sha256Bytes(data))
+	}
+
+	formatted, summary := formatNumberedSlice(rawPath, string(data), args.StartLine, args.EndLine)
+	if target.workspaceRelDir != "" && t.state.subdirRules != nil {
+		if extra := strings.TrimSpace(t.state.subdirRules(ctx, target.workspaceRelDir)); extra != "" {
+			formatted += "\n\n<subdir_rules path=\"" + target.workspaceRelDir + "\">\n" + extra + "\n</subdir_rules>"
+		}
+	}
+
+	return CallOutput{
+		Content: formatted,
+		Summary: summary,
+	}, nil
+}
+
+type resolvedReadTarget struct {
+	root            *os.Root
+	relInRoot       string
+	trackerKey      string
+	workspaceRelDir string
+	closeAfterRead  bool // a one-time root opened for a single approved file
+	denied          *CallOutput
+}
+
+func deniedTarget(out *CallOutput) resolvedReadTarget {
+	return resolvedReadTarget{denied: out}
+}
+
+func (t *readFileTool) resolveReadRoot(
+	ctx context.Context,
+	ac AgentContext,
+	rawPath string,
+) (resolvedReadTarget, error) {
+	localTarget, displayAbs, resolvedAbs, needsPrompt := t.resolveReadRootLocal(rawPath)
+	if !needsPrompt {
+		return localTarget, nil
+	}
+
+	st := t.state
+	extDir := filepath.Dir(resolvedAbs)
+	scope, promptErr := st.approver.ApproveExternalRead(ctx, ui.ExternalReadPrompt{
+		AgentName:  ac.Name,
+		TargetPath: displayAbs,
+		Directory:  extDir,
+	})
+	if promptErr != nil {
+		return resolvedReadTarget{}, fmt.Errorf("read_file %s: approval: %w", displayAbs, promptErr)
+	}
+	switch scope {
+	case ui.ReadFileOnly:
+		return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
+	case ui.ReadDirectory:
+		return st.openExternalReadTarget(extDir, filepath.Base(resolvedAbs), resolvedAbs), nil
+	}
+	return deniedTarget(&CallOutput{
+		Content:      "external file read was not approved",
+		IsError:      true,
+		UserRejected: true,
+	}), nil
+}
+
+// workspaceTarget opens rel through the workspace root after checking the
+// cleaned path, which is what *os.Root opens.
+func (s *sharedFSState) workspaceTarget(rel, display string) resolvedReadTarget {
+	loc, denied := s.checkReadable(rel)
+	if denied != nil {
+		return deniedTarget(denied)
+	}
+	if !loc.InWorktree {
+		return deniedTarget(&CallOutput{Content: fmt.Sprintf("read_file %s: path escapes the workspace", display), IsError: true})
+	}
+	relDir := filepath.ToSlash(filepath.Dir(rel))
+	if relDir == "." {
+		relDir = ""
+	}
+	return resolvedReadTarget{
+		root:            s.wsRoot,
+		relInRoot:       rel,
+		trackerKey:      s.trackerKeyForRel(rel),
+		workspaceRelDir: relDir,
+	}
+}
+
+func (t *readFileTool) resolveReadRootLocal(rawPath string) (target resolvedReadTarget, displayAbs, resolvedAbs string, needsPrompt bool) {
+	st := t.state
+
+	// 1. Relative path without leading "../": confined to the workspace root.
+	if !filepath.IsAbs(rawPath) {
+		cleaned := filepath.Clean(rawPath)
+		if cleaned != ".." && !strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+			return st.workspaceTarget(cleaned, rawPath), "", "", false
+		}
+		rawPath = filepath.Join(st.ws.WorktreeRoot, cleaned)
+	}
+
+	displayAbs = filepath.Clean(rawPath)
+	loc, denied := st.checkReadable(displayAbs)
+	if denied != nil {
+		return deniedTarget(denied), "", "", false
+	}
+
+	// 2. Overflow logs in ~/.kode/projects/<repo-id>/tmp/ are readable via their own root.
+	if loc.InKodeHome {
+		tmpRoot, openErr := st.getOrOpenTmpRoot()
+		if openErr != nil {
+			return deniedTarget(&CallOutput{Content: "open tmp root: " + openErr.Error(), IsError: true}), "", "", false
+		}
+		rel, relErr := filepath.Rel(canonicalOrClean(st.ws.TmpDir), loc.Abs)
+		if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return deniedTarget(&CallOutput{Content: "invalid tmp log path", IsError: true}), "", "", false
+		}
+		return resolvedReadTarget{root: tmpRoot, relInRoot: rel}, "", "", false
+	}
+
+	// 3. Absolute path inside the workspace goes through the workspace root.
+	if loc.InWorktree {
+		rel, ok := st.worktreeRel(displayAbs)
+		if !ok {
+			return deniedTarget(&CallOutput{Content: "invalid workspace path", IsError: true}), "", "", false
+		}
+		return st.workspaceTarget(rel, rawPath), "", "", false
+	}
+
+	// 4. External path: read the resolved file, never a symlink on the way.
+	resolvedAbs = loc.Abs
+	if cached := st.lookupExternalRoot(filepath.Dir(resolvedAbs)); cached != nil {
+		return resolvedReadTarget{
+			root:       cached,
+			relInRoot:  filepath.Base(resolvedAbs),
+			trackerKey: resolvedAbs,
+		}, "", "", false
+	}
+
+	if st.approver == nil || !st.approver.CanAnswer() {
+		return deniedTarget(&CallOutput{
+			Content: fmt.Sprintf("reading external file %s requires interactive approval", displayAbs),
+			IsError: true,
+		}), "", "", false
+	}
+	return resolvedReadTarget{}, displayAbs, resolvedAbs, true
+}
+
+// openOneTimeReadTarget opens extDir for a single read that is not remembered:
+// the caller closes the root right after reading fileName.
+func openOneTimeReadTarget(extDir, fileName string) resolvedReadTarget {
+	r, err := os.OpenRoot(extDir)
+	if err != nil {
+		return deniedTarget(&CallOutput{Content: "open external directory: " + err.Error(), IsError: true})
+	}
+	return resolvedReadTarget{root: r, relInRoot: fileName, closeAfterRead: true}
+}
+
+func (s *sharedFSState) openExternalReadTarget(extDir, fileName, canonAbs string) resolvedReadTarget {
+	extRoot, err := s.openAndCacheExternalRoot(extDir)
+	if err != nil {
+		return deniedTarget(&CallOutput{Content: "open external directory: " + err.Error(), IsError: true})
+	}
+	return resolvedReadTarget{
+		root:       extRoot,
+		relInRoot:  fileName,
+		trackerKey: canonAbs,
+	}
+}
+
+func (s *sharedFSState) getOrOpenTmpRoot() (*os.Root, error) {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
+	if s.tmpRoot != nil {
+		return s.tmpRoot, nil
+	}
+	if err := os.MkdirAll(s.ws.TmpDir, 0o700); err != nil {
+		return nil, err
+	}
+	r, err := os.OpenRoot(s.ws.TmpDir)
+	if err != nil {
+		return nil, err
+	}
+	s.tmpRoot = r
+	return r, nil
+}
+
+func (s *sharedFSState) lookupExternalRoot(canonDir string) *os.Root {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
+	return s.externalRoots[canonDir]
+}
+
+func (s *sharedFSState) openAndCacheExternalRoot(canonDir string) (*os.Root, error) {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
+	if existing, ok := s.externalRoots[canonDir]; ok {
+		return existing, nil
+	}
+	r, err := os.OpenRoot(canonDir)
+	if err != nil {
+		return nil, err
+	}
+	s.externalRoots[canonDir] = r
+	return r, nil
+}
+
+func readRegularFileViaRoot(root *os.Root, relPath, displayPath string) ([]byte, *CallOutput) {
+	f, err := root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, &CallOutput{
+			Content: fmt.Sprintf("read_file %s: %v", displayPath, err),
+			IsError: true,
+		}
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, &CallOutput{
+			Content: fmt.Sprintf("stat %s: %v", displayPath, err),
+			IsError: true,
+		}
+	}
+	if info.IsDir() {
+		return nil, &CallOutput{
+			Content: fmt.Sprintf("read_file %s: path is a directory (use glob to list files)", displayPath),
+			IsError: true,
+		}
+	}
+	if !info.Mode().IsRegular() {
+		return nil, &CallOutput{
+			Content: fmt.Sprintf("read_file %s: refusing to read non-regular file (%s)", displayPath, info.Mode().Type()),
+			IsError: true,
+		}
+	}
+	if info.Size() > maxReadableFileBytes {
+		return nil, &CallOutput{
+			Content: fmt.Sprintf("read_file %s: file size %d bytes exceeds %d MiB limit", displayPath, info.Size(), maxReadableFileBytes>>20),
+			IsError: true,
+		}
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, maxReadableFileBytes+1))
+	if err != nil {
+		return nil, &CallOutput{
+			Content: fmt.Sprintf("read_file %s: %v", displayPath, err),
+			IsError: true,
+		}
+	}
+	if int64(len(data)) > maxReadableFileBytes {
+		return nil, &CallOutput{
+			Content: fmt.Sprintf("read_file %s: file exceeds %d MiB limit", displayPath, maxReadableFileBytes>>20),
+			IsError: true,
+		}
+	}
+	sniff := data[:min(len(data), binarySniffBytes)]
+	if bytes.IndexByte(sniff, 0) >= 0 {
+		return nil, &CallOutput{
+			Content: fmt.Sprintf("read_file %s: binary file (%d bytes)", displayPath, len(data)),
+			IsError: true,
+		}
+	}
+	return data, nil
+}
+
+func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (string, string) {
+	if content == "" {
+		return fmt.Sprintf("file: %s (empty, 0 lines)", displayPath), fmt.Sprintf("%s (0 lines)", displayPath)
+	}
+
+	normalized := strings.ReplaceAll(content, "\r\n", "\n")
+	normalized = strings.TrimSuffix(normalized, "\n")
+	lines := strings.Split(normalized, "\n")
+	total := len(lines)
+
+	start := max(1, reqStart)
+	if start > total {
+		return fmt.Sprintf("file: %s (total %d lines; start_line %d is past EOF)", displayPath, total, start),
+			fmt.Sprintf("%s (past EOF)", displayPath)
+	}
+
+	end := reqEnd
+	if end <= 0 {
+		end = start + defaultReadLineWindow - 1
+	}
+	if end < start {
+		end = start
+	}
+	if end-start+1 > maxReadLineWindow {
+		end = start + maxReadLineWindow - 1
+	}
+	end = min(end, total)
+
+	var body strings.Builder
+	cutLines, budgetHit := false, false
+	last := start - 1
+	for lineNo := start; lineNo <= end; lineNo++ {
+		line := lines[lineNo-1]
+		if len(line) > maxReadLineBytes {
+			line = fmt.Sprintf("%s ... [line truncated: %d of %d bytes shown]", truncateUTF8(line, maxReadLineBytes), maxReadLineBytes, len(line))
+			cutLines = true
+		}
+		entry := fmt.Sprintf("%6d\t%s", lineNo, line)
+		if lineNo > start && body.Len()+1+len(entry) > maxReadOutputBytes {
+			budgetHit = true
+			break
+		}
+		if lineNo > start {
+			body.WriteByte('\n')
+		}
+		body.WriteString(entry)
+		last = lineNo
+	}
+
+	var b strings.Builder
+	_, _ = fmt.Fprintf(&b, "file: %s (lines %d-%d of %d)\n", displayPath, start, last, total)
+	b.WriteString(body.String())
+	switch {
+	case budgetHit:
+		_, _ = fmt.Fprintf(&b, "\n... [output reached the %d KiB read budget; %d more lines; pass start_line=%d to continue]", maxReadOutputBytes>>10, total-last, last+1)
+	case last < total:
+		_, _ = fmt.Fprintf(&b, "\n... [%d more lines; pass start_line=%d to continue]", total-last, last+1)
+	}
+	if cutLines {
+		_, _ = fmt.Fprintf(&b, "\n[lines longer than %d bytes were cut; use grep with a narrower pattern to see the rest of such a line]", maxReadLineBytes)
+	}
+	return b.String(), fmt.Sprintf("%s:%d-%d", displayPath, start, last)
+}
+
+// truncateUTF8 cuts s to at most n bytes without splitting a UTF-8 sequence.
+func truncateUTF8(s string, n int) string {
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}

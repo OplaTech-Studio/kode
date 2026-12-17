@@ -1,0 +1,898 @@
+package remotesync
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/crash"
+	"github.com/SangTran-127/kode/internal/httpclient"
+	"github.com/SangTran-127/kode/internal/memory"
+)
+
+const (
+	defaultSyncTimeout = 3 * time.Second
+	maxSyncBodyBytes   = 4 << 20
+	snapshotPageLimit  = 500
+	feedPageLimit      = 500
+	outboxBatchLimit   = 64
+	maxPagesPerSync    = 32
+	defaultRetryBase   = 2 * time.Second
+	maxRetryBackoff    = 5 * time.Minute
+)
+
+// errMissingAPIKey marks a configuration problem that retrying cannot fix.
+var errMissingAPIKey = errors.New("remotesync: missing API key")
+
+// ConfirmRequest describes a pending remote_repo_key association requiring user trust.
+type ConfirmRequest struct {
+	WorktreeRoot  string
+	RemoteURL     string
+	RemoteRepoKey string
+	PreviousKey   string
+	// PendingForPreviousKey counts queued memory writes bound to another key;
+	// they are never sent to RemoteRepoKey.
+	PendingForPreviousKey int
+}
+
+// ConfirmDecision is the user's answer to a ConfirmRequest.
+type ConfirmDecision struct {
+	Trust bool
+	// DropPrevious deletes the PendingForPreviousKey rows; otherwise they stay
+	// queued for their own key.
+	DropPrevious bool
+}
+
+// CodeUploadRequest describes the first upload of the workspace's source code
+// to kode server for RemoteRepoKey.
+type CodeUploadRequest struct {
+	WorktreeRoot  string
+	RemoteURL     string
+	RemoteRepoKey string
+}
+
+// ErrCodeUploadNotConsented is returned when source code upload has not been
+// consented for the workspace key and server (declined, or no one can answer).
+var ErrCodeUploadNotConsented = errors.New("source code upload to kode server is not confirmed for this workspace")
+
+// Confirmer asks the user whether to link the workspace to a remote_repo_key on
+// kode server, and separately whether its source code may be uploaded there.
+type Confirmer interface {
+	CanAnswer() bool
+	ConfirmRemoteRepo(ctx context.Context, req ConfirmRequest) (ConfirmDecision, error)
+	ConfirmCodeUpload(ctx context.Context, req CodeUploadRequest) (bool, error)
+}
+
+// Client speaks the kode_rest_v1 HTTP/JSON protocol exposed by memory-zone.
+type Client struct {
+	baseURL    string
+	apiKey     config.Secret
+	apiKeyEnv  string
+	httpClient *httpclient.Client
+}
+
+// ClientOptions configures a kode_rest_v1 HTTP client.
+type ClientOptions struct {
+	BaseURL    string
+	APIKey     config.Secret
+	APIKeyEnv  string
+	HTTPClient *httpclient.Client
+}
+
+// NewClient constructs a kode_rest_v1 REST client.
+func NewClient(opts ClientOptions) *Client {
+	hc := opts.HTTPClient
+	if hc == nil {
+		hc = httpclient.New()
+	}
+	return &Client{
+		baseURL:    strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
+		apiKey:     opts.APIKey,
+		apiKeyEnv:  opts.APIKeyEnv,
+		httpClient: hc,
+	}
+}
+
+// EnsureProject provisions or verifies projectID on kode server (POST /projects).
+func (c *Client) EnsureProject(ctx context.Context, projectID, name string) error {
+	reqBody := map[string]any{
+		"id":   projectID,
+		"name": name,
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/projects", reqBody, nil)
+}
+
+// AddEpisode queues an outbox episode with caller-supplied UUIDv7 job_id (POST /memory/add).
+func (c *Client) AddEpisode(ctx context.Context, projectID string, entry memory.OutboxEntry) error {
+	ts := entry.CreatedAt
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	reqBody := map[string]any{
+		"project_id": projectID,
+		"message":    entry.Message,
+		"role":       "assistant",
+		"timestamp":  ts.UTC().Format(time.RFC3339),
+		"job_id":     entry.JobID,
+	}
+	if entry.SessionID != "" {
+		reqBody["session_id"] = entry.SessionID
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/memory/add", reqBody, nil)
+}
+
+// InvalidateEdge requests temporal invalidation of a server edge UUID (POST /edges/{uuid}/invalidate).
+func (c *Client) InvalidateEdge(ctx context.Context, edgeUUID string) error {
+	escaped := url.PathEscape(strings.TrimSpace(edgeUUID))
+	if escaped == "" {
+		return errors.New("edge uuid is required")
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/edges/"+escaped+"/invalidate", nil, nil)
+}
+
+// SnapshotPage holds one page from GET /projects/{id}/facts/snapshot.
+type SnapshotPage struct {
+	FeedAfter  *int64
+	NextCursor string
+	Facts      []memory.ServerFact
+}
+
+// FetchSnapshotPage reads a page of current project facts from kode server.
+func (c *Client) FetchSnapshotPage(ctx context.Context, projectID, cursor string, limit int) (SnapshotPage, error) {
+	if limit <= 0 {
+		limit = snapshotPageLimit
+	}
+	q := url.Values{}
+	q.Set("limit", strconv.Itoa(limit))
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
+	route := "/projects/" + url.PathEscape(projectID) + "/facts/snapshot?" + q.Encode()
+
+	var wire struct {
+		FeedAfter  *int64        `json:"feed_after"`
+		NextCursor *string       `json:"next_cursor"`
+		Facts      []wireEdgeDTO `json:"facts"`
+	}
+	if err := c.DoJSON(ctx, http.MethodGet, route, nil, &wire); err != nil {
+		return SnapshotPage{}, err
+	}
+
+	next := ""
+	if wire.NextCursor != nil {
+		next = strings.TrimSpace(*wire.NextCursor)
+	}
+	facts := make([]memory.ServerFact, 0, len(wire.Facts))
+	for _, wf := range wire.Facts {
+		if converted, ok := wf.toServerFact(); ok {
+			facts = append(facts, converted)
+		}
+	}
+	return SnapshotPage{
+		FeedAfter:  wire.FeedAfter,
+		NextCursor: next,
+		Facts:      facts,
+	}, nil
+}
+
+// FeedPage holds one batch from GET /projects/{id}/facts/feed?after=<seq>.
+type FeedPage struct {
+	NextAfter int64
+	HasMore   bool
+	Changes   []memory.FeedChange
+}
+
+// FetchFeedPage reads ordered fact changes committed after afterSeq.
+func (c *Client) FetchFeedPage(ctx context.Context, projectID string, afterSeq int64, limit int) (FeedPage, error) {
+	if limit <= 0 {
+		limit = feedPageLimit
+	}
+	q := url.Values{}
+	q.Set("after", strconv.FormatInt(max(0, afterSeq), 10))
+	q.Set("limit", strconv.Itoa(limit))
+	route := "/projects/" + url.PathEscape(projectID) + "/facts/feed?" + q.Encode()
+
+	var wire struct {
+		NextAfter int64 `json:"next_after"`
+		HasMore   bool  `json:"has_more"`
+		Changes   []struct {
+			Seq  int64        `json:"seq"`
+			Op   string       `json:"op"`
+			UUID *string      `json:"uuid"`
+			Fact *wireEdgeDTO `json:"fact"`
+		} `json:"changes"`
+	}
+	if err := c.DoJSON(ctx, http.MethodGet, route, nil, &wire); err != nil {
+		return FeedPage{}, err
+	}
+
+	changes := make([]memory.FeedChange, 0, len(wire.Changes))
+	for _, ch := range wire.Changes {
+		fc := memory.FeedChange{
+			Seq: ch.Seq,
+			Op:  ch.Op,
+		}
+		if ch.UUID != nil {
+			fc.UUID = strings.TrimSpace(*ch.UUID)
+		}
+		if ch.Fact != nil {
+			if converted, ok := ch.Fact.toServerFact(); ok {
+				fc.Fact = &converted
+			}
+		}
+		changes = append(changes, fc)
+	}
+	return FeedPage{
+		NextAfter: wire.NextAfter,
+		HasMore:   wire.HasMore,
+		Changes:   changes,
+	}, nil
+}
+
+type wireEdgeDTO struct {
+	UUID      string  `json:"uuid"`
+	Name      string  `json:"name"`
+	Fact      string  `json:"fact"`
+	Source    string  `json:"source"`
+	Target    string  `json:"target"`
+	CreatedAt *string `json:"created_at"`
+	ValidAt   *string `json:"valid_at"`
+	InvalidAt *string `json:"invalid_at"`
+	ExpiredAt *string `json:"expired_at"`
+}
+
+func (w wireEdgeDTO) toServerFact() (memory.ServerFact, bool) {
+	if strings.TrimSpace(w.UUID) == "" || strings.TrimSpace(w.Source) == "" || strings.TrimSpace(w.Target) == "" {
+		return memory.ServerFact{}, false
+	}
+	validAt := parseWireTime(w.ValidAt)
+	if validAt.IsZero() {
+		validAt = parseWireTime(w.CreatedAt)
+	}
+	var invalidAt *time.Time
+	if t := parseWireTime(w.InvalidAt); !t.IsZero() {
+		invalidAt = &t
+	} else if t := parseWireTime(w.ExpiredAt); !t.IsZero() {
+		invalidAt = &t
+	}
+	return memory.ServerFact{
+		UUID:      strings.TrimSpace(w.UUID),
+		Source:    strings.TrimSpace(w.Source),
+		Relation:  strings.TrimSpace(w.Name),
+		Target:    strings.TrimSpace(w.Target),
+		Fact:      strings.TrimSpace(w.Fact),
+		ValidAt:   validAt,
+		InvalidAt: invalidAt,
+	}, true
+}
+
+func parseWireTime(raw *string) time.Time {
+	if raw == nil {
+		return time.Time{}
+	}
+	s := strings.TrimSpace(*raw)
+	if s == "" || strings.EqualFold(s, "Present") || strings.EqualFold(s, "None") {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+// DoJSON sends reqBody (when non-nil) as JSON to route and decodes a 2xx
+// answer into respOut. An empty API key is allowed only for a loopback URL;
+// responses over 4 MiB fail, and a non-2xx status is a *httpclient.StatusError
+// carrying the first 256 runes of the body.
+func (c *Client) DoJSON(ctx context.Context, method, route string, reqBody, respOut any) error {
+	if c.baseURL == "" {
+		return errors.New("remotesync: remote.url is empty")
+	}
+	if c.apiKey.IsEmpty() && !config.IsLoopbackURL(c.baseURL) {
+		envName := c.apiKeyEnv
+		if envName == "" {
+			envName = "KODE_REMOTE_API_KEY"
+		}
+		return fmt.Errorf("%w for %s (set %s)", errMissingAPIKey, c.baseURL, envName)
+	}
+
+	var bodyReader io.Reader
+	if reqBody != nil {
+		encoded, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("marshal request: %w", err)
+		}
+		bodyReader = bytes.NewReader(encoded)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+route, bodyReader)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	if !c.apiKey.IsEmpty() {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey.Value())
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSyncBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("read response: %w", err)
+	}
+	if len(data) > maxSyncBodyBytes {
+		return httpclient.ErrBodyTooLarge
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		snippet := string(data)
+		if runes := []rune(snippet); len(runes) > 256 {
+			snippet = string(runes[:256])
+		}
+		return &httpclient.StatusError{StatusCode: resp.StatusCode, Body: snippet}
+	}
+	if respOut != nil && len(data) > 0 {
+		if err := json.Unmarshal(data, respOut); err != nil {
+			return fmt.Errorf("decode response: %w", err)
+		}
+	}
+	return nil
+}
+
+// Options configures a workspace memory Syncer.
+type Options struct {
+	Workspace  config.WorkspacePaths
+	Remote     config.RemoteConfig
+	HTTPClient *httpclient.Client
+	Store      memory.MirrorStore
+	Confirmer  Confirmer
+	// Keys resolves the workspace remote_repo_key; nil builds one for the
+	// project root. Share it with the graph's outbox binding.
+	Keys *KeyResolver
+	// OnError receives every background sync failure (for the log). It runs
+	// on the background goroutine and must not touch the terminal.
+	OnError func(error)
+}
+
+// Syncer coordinates remote_repo_key trust confirmation, ordered outbox pushes,
+// and incremental snapshot/feed mirroring for a workspace when remote.mode is
+// "sync". Network work only ever runs on one background goroutine (Kick); the
+// memory tools call Confirm, which reads local files only.
+type Syncer struct {
+	ws        config.WorkspacePaths
+	remote    config.RemoteConfig
+	client    *Client
+	store     memory.MirrorStore
+	confirmer Confirmer
+	keys      *KeyResolver
+	onError   func(error)
+	retryBase time.Duration
+
+	// trustMu guards remote.yaml checks and the confirmation prompt. It is
+	// never held across a network call.
+	trustMu       sync.Mutex
+	deniedRepoKey string
+	deniedCodeKey string
+
+	// mu serializes network syncs.
+	mu                sync.Mutex
+	ensuredProjectKey string
+
+	bgCtx    context.Context
+	bgCancel context.CancelFunc
+	wg       sync.WaitGroup
+
+	runMu       sync.Mutex
+	running     bool
+	rerun       bool
+	closed      bool
+	failures    int
+	nextAttempt time.Time
+	lastErr     error
+}
+
+// New constructs a Syncer. When Remote.Mode != "sync", Sync is a no-op.
+func New(opts Options) *Syncer {
+	keys := opts.Keys
+	if keys == nil {
+		keys = NewWorkspaceKeyResolver(opts.Workspace)
+	}
+	return &Syncer{
+		ws:     opts.Workspace,
+		remote: opts.Remote,
+		client: NewClient(ClientOptions{
+			BaseURL:    opts.Remote.URL,
+			APIKey:     opts.Remote.APIKey,
+			APIKeyEnv:  opts.Remote.APIKeyEnv,
+			HTTPClient: opts.HTTPClient,
+		}),
+		store:     opts.Store,
+		confirmer: opts.Confirmer,
+		keys:      keys,
+		onError:   opts.OnError,
+		retryBase: defaultRetryBase,
+	}
+}
+
+// Start enables background syncs bound to ctx (Close or ctx end stops them)
+// and kicks the session-start sync. Before Start, Kick does nothing.
+func (s *Syncer) Start(ctx context.Context) {
+	if !s.Enabled() {
+		return
+	}
+	s.runMu.Lock()
+	if s.bgCtx == nil && !s.closed {
+		s.bgCtx, s.bgCancel = context.WithCancel(ctx)
+	}
+	s.runMu.Unlock()
+	s.Kick()
+}
+
+// Enabled reports whether remote synchronization is configured ("sync" mode).
+func (s *Syncer) Enabled() bool {
+	return s != nil && s.remote.Mode == "sync" && s.store != nil
+}
+
+// Client returns the underlying kode_rest_v1 client.
+func (s *Syncer) Client() *Client {
+	if s == nil {
+		return nil
+	}
+	return s.client
+}
+
+// Confirm makes sure the workspace's remote_repo_key is trusted, asking the
+// user once when it is not. It reads local files only and never waits for a
+// running sync. A fresh confirmation starts a background sync.
+func (s *Syncer) Confirm(ctx context.Context) error {
+	if !s.Enabled() {
+		return nil
+	}
+	key, err := s.keys.Key(ctx)
+	if err != nil {
+		return err
+	}
+	newlyTrusted, err := s.trust(ctx, key, true)
+	if err != nil {
+		return err
+	}
+	if newlyTrusted {
+		s.Kick()
+	}
+	return nil
+}
+
+// Kick starts a background sync unless one is running, in which case that run
+// repeats once when it ends. It never blocks.
+func (s *Syncer) Kick() {
+	if !s.Enabled() {
+		return
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if s.closed || s.bgCtx == nil {
+		return
+	}
+	if s.running {
+		s.rerun = true
+		return
+	}
+	s.running = true
+	s.wg.Add(1)
+	go s.run()
+}
+
+// LastError reports the last background sync failure, nil after a success.
+// Untrusted or unresolvable keys are not reported here: Confirm returns them.
+func (s *Syncer) LastError() error {
+	if s == nil {
+		return nil
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	return s.lastErr
+}
+
+// Close stops the background sync (cancelling any request in flight) and
+// waits for it to exit.
+func (s *Syncer) Close() error {
+	if s == nil {
+		return nil
+	}
+	s.runMu.Lock()
+	s.closed = true
+	cancel := s.bgCancel
+	s.runMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.wg.Wait()
+	return nil
+}
+
+func (s *Syncer) run() {
+	defer crash.Recover()
+	defer s.wg.Done()
+	for {
+		s.runMu.Lock()
+		s.rerun = false
+		wait := time.Until(s.nextAttempt)
+		s.runMu.Unlock()
+
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-timer.C:
+			case <-s.bgCtx.Done():
+				timer.Stop()
+			}
+		}
+		var err error
+		if s.bgCtx.Err() == nil {
+			err = s.Sync(s.bgCtx)
+		}
+
+		s.runMu.Lock()
+		retry := s.recordLocked(err)
+		again := (retry || s.rerun) && s.bgCtx.Err() == nil
+		if !again {
+			s.running = false
+		}
+		s.runMu.Unlock()
+
+		if err != nil && s.onError != nil && s.bgCtx.Err() == nil {
+			s.onError(err)
+		}
+		if !again {
+			return
+		}
+	}
+}
+
+// recordLocked updates the backoff state after a run and reports whether the
+// failure is worth retrying on its own.
+func (s *Syncer) recordLocked(err error) bool {
+	if err == nil {
+		s.failures, s.nextAttempt, s.lastErr = 0, time.Time{}, nil
+		return false
+	}
+	if s.bgCtx.Err() != nil || errors.Is(err, ErrRemoteRepoNotTrusted) || errors.Is(err, ErrNoRemoteRepoKey) {
+		return false
+	}
+	s.lastErr = err
+	s.failures++
+	s.nextAttempt = time.Now().Add(retryBackoff(s.retryBase, s.failures))
+	return isRetryable(err)
+}
+
+// retryBackoff doubles from base per consecutive failure, capped at maxRetryBackoff.
+func retryBackoff(base time.Duration, failures int) time.Duration {
+	d := base
+	for i := 1; i < failures && d < maxRetryBackoff; i++ {
+		d *= 2
+	}
+	return min(d, maxRetryBackoff)
+}
+
+// isRetryable: network errors, timeouts, 5xx, 408 and 429 may pass on their
+// own; other 4xx and configuration errors need a person.
+func isRetryable(err error) bool {
+	if errors.Is(err, errMissingAPIKey) {
+		return false
+	}
+	var se *httpclient.StatusError
+	if errors.As(err, &se) {
+		return !isPermanentStatus(se.StatusCode)
+	}
+	return true
+}
+
+func isPermanentStatus(code int) bool {
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
+}
+
+func statusCode(err error) int {
+	var se *httpclient.StatusError
+	if errors.As(err, &se) {
+		return se.StatusCode
+	}
+	return 0
+}
+
+// trust checks remote.yaml for key and, when ask is set and a person can
+// answer, asks for confirmation. It reports whether key became trusted now.
+func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) {
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+
+	trustPath := filepath.Join(s.ws.ProjectStateDir, remoteTrustFileName)
+	trusted, prevKey, savedURL, err := CheckRemoteTrust(trustPath, key)
+	if err != nil {
+		return false, err
+	}
+	projectID := ProjectIDForKey(key)
+	if trusted {
+		if savedURL != s.remote.URL {
+			// The mirror itself is purged by the cursor's server URL check.
+			if err := SaveRemoteTrust(trustPath, key, projectID, s.remote.URL); err != nil {
+				return false, err
+			}
+		}
+		return false, s.store.ClaimUnkeyedOutbox(ctx, key)
+	}
+
+	if s.deniedRepoKey == key || !ask || s.confirmer == nil || !s.confirmer.CanAnswer() {
+		return false, ErrRemoteRepoNotTrusted
+	}
+	if prevKey != "" && prevKey != key {
+		// Rows queued before keys were recorded belong to the key trusted then.
+		if err := s.store.ClaimUnkeyedOutbox(ctx, prevKey); err != nil {
+			return false, err
+		}
+	}
+	pending, err := s.store.CountOutboxForOtherKeys(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	decision, err := s.confirmer.ConfirmRemoteRepo(ctx, ConfirmRequest{
+		WorktreeRoot:          s.ws.WorktreeRoot,
+		RemoteURL:             s.remote.URL,
+		RemoteRepoKey:         key,
+		PreviousKey:           prevKey,
+		PendingForPreviousKey: pending,
+	})
+	if err != nil {
+		return false, err
+	}
+	if !decision.Trust {
+		s.deniedRepoKey = key
+		return false, ErrRemoteRepoNotTrusted
+	}
+	s.deniedRepoKey = ""
+	if decision.DropPrevious && pending > 0 {
+		if err := s.store.DropOutboxForOtherKeys(ctx, key); err != nil {
+			return false, err
+		}
+	}
+	if err := s.store.ClaimUnkeyedOutbox(ctx, key); err != nil {
+		return false, err
+	}
+	if err := SaveRemoteTrust(trustPath, key, projectID, s.remote.URL); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// CodeRepoKey returns the server repo_key the workspace's code index is
+// synced under. The workspace key must be trusted, as for memory, and source
+// code upload consented on its own (code: true in remote.yaml, for this key
+// and server). With ask set and someone to answer, each missing confirmation
+// is asked once; a declined upload is not asked again this session. Prompts
+// are serialized, so concurrent callers see one. It reads local files only.
+func (s *Syncer) CodeRepoKey(ctx context.Context, ask bool) (string, error) {
+	if !s.Enabled() {
+		return "", ErrRemoteRepoNotTrusted
+	}
+	key, err := s.keys.Key(ctx)
+	if err != nil {
+		return "", err
+	}
+	newlyTrusted, err := s.trust(ctx, key, ask)
+	if err != nil {
+		return "", err
+	}
+	if newlyTrusted {
+		s.Kick()
+	}
+	if err := s.codeConsent(ctx, key, ask); err != nil {
+		return "", err
+	}
+	return ProjectIDForKey(key), nil
+}
+
+func (s *Syncer) codeConsent(ctx context.Context, key string, ask bool) error {
+	s.trustMu.Lock()
+	defer s.trustMu.Unlock()
+
+	trustPath := filepath.Join(s.ws.ProjectStateDir, remoteTrustFileName)
+	rec, err := loadRemoteTrust(trustPath)
+	if err != nil {
+		return err
+	}
+	if !rec.Trusted || rec.RemoteRepoKey != key {
+		return ErrRemoteRepoNotTrusted
+	}
+	if rec.Code && rec.ServerURL == s.remote.URL {
+		return nil
+	}
+	if s.deniedCodeKey == key || !ask || s.confirmer == nil || !s.confirmer.CanAnswer() {
+		return ErrCodeUploadNotConsented
+	}
+	ok, err := s.confirmer.ConfirmCodeUpload(ctx, CodeUploadRequest{
+		WorktreeRoot:  s.ws.WorktreeRoot,
+		RemoteURL:     s.remote.URL,
+		RemoteRepoKey: key,
+	})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		s.deniedCodeKey = key
+		return ErrCodeUploadNotConsented
+	}
+	rec.Code, rec.ServerURL = true, s.remote.URL
+	return writeRemoteTrust(trustPath, rec)
+}
+
+// Sync runs one blocking sync without ever prompting: it pushes the outbox
+// rows queued for the current remote_repo_key in FIFO order and pulls new
+// server facts via snapshot/feed within SyncTimeout. The background goroutine
+// is its only caller outside tests.
+func (s *Syncer) Sync(ctx context.Context) error {
+	if !s.Enabled() {
+		return nil
+	}
+	key, err := s.keys.Key(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := s.trust(ctx, key, false); err != nil {
+		return err
+	}
+	projectID := ProjectIDForKey(key)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	timeout := s.remote.SyncTimeout.Std()
+	if timeout <= 0 {
+		timeout = defaultSyncTimeout
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	if s.ensuredProjectKey != key {
+		if err := s.client.EnsureProject(syncCtx, projectID, key); err != nil {
+			return fmt.Errorf("ensure remote project: %w", err)
+		}
+		s.ensuredProjectKey = key
+	}
+
+	if err := s.pushOutboxLocked(syncCtx, key, projectID); err != nil {
+		return err
+	}
+	return s.pullMirrorLocked(syncCtx, key, projectID)
+}
+
+// pushOutboxLocked sends the rows bound to key. A row the server rejects for
+// good (4xx other than 408/429) moves to dead-letter and the next row goes on;
+// anything else stops the push for a later retry.
+func (s *Syncer) pushOutboxLocked(ctx context.Context, key, projectID string) error {
+	for range maxPagesPerSync {
+		pending, err := s.store.PendingOutbox(ctx, key, outboxBatchLimit)
+		if err != nil {
+			return err
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+		for _, item := range pending {
+			pushErr := s.pushOne(ctx, projectID, item)
+			switch {
+			case pushErr == nil:
+				if err := s.store.AckOutbox(ctx, item.Seq); err != nil {
+					return err
+				}
+			case item.Op == memory.OutboxOpAddEpisode && statusCode(pushErr) == http.StatusNotFound:
+				// The project is gone on the server: provision it again next run.
+				s.ensuredProjectKey = ""
+				return fmt.Errorf("push outbox seq %d: %w", item.Seq, pushErr)
+			case isPermanentStatus(statusCode(pushErr)):
+				if err := s.store.DeadLetterOutbox(ctx, item.Seq, pushErr.Error()); err != nil {
+					return err
+				}
+			default:
+				return fmt.Errorf("push outbox seq %d: %w", item.Seq, pushErr)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) pushOne(ctx context.Context, projectID string, item memory.OutboxEntry) error {
+	switch item.Op {
+	case memory.OutboxOpInvalidateEdge:
+		return s.client.InvalidateEdge(ctx, item.EdgeUUID)
+	default:
+		return s.client.AddEpisode(ctx, projectID, item)
+	}
+}
+
+func (s *Syncer) pullMirrorLocked(ctx context.Context, repoKey, projectID string) error {
+	err := s.pullLocked(ctx, repoKey, projectID)
+	if statusCode(err) == http.StatusNotFound {
+		s.ensuredProjectKey = ""
+	}
+	return err
+}
+
+func (s *Syncer) pullLocked(ctx context.Context, repoKey, projectID string) error {
+	cursor, found, err := s.store.LoadCursor(ctx, repoKey)
+	if err != nil {
+		return err
+	}
+	if !found || cursor.ServerURL != s.remote.URL {
+		// The mirror holds another key's or another server's facts (or none):
+		// drop it and read this project's snapshot from the start.
+		if err := s.store.PurgeServerFacts(ctx); err != nil {
+			return err
+		}
+		cursor = memory.SyncCursor{
+			RemoteRepoKey: repoKey,
+			ProjectID:     projectID,
+			ServerURL:     s.remote.URL,
+		}
+	}
+
+	if !cursor.SnapshotDone {
+		for range maxPagesPerSync {
+			page, pErr := s.client.FetchSnapshotPage(ctx, projectID, cursor.SnapshotCursor, snapshotPageLimit)
+			if pErr != nil {
+				return fmt.Errorf("fetch facts snapshot: %w", pErr)
+			}
+			if cursor.SnapshotCursor == "" && page.FeedAfter != nil {
+				cursor.AfterSeq = *page.FeedAfter
+			}
+			cursor.SnapshotCursor = page.NextCursor
+			if page.NextCursor == "" {
+				cursor.SnapshotDone = true
+			}
+			if err := s.store.ApplySnapshotPage(ctx, cursor, page.Facts); err != nil {
+				return err
+			}
+			if cursor.SnapshotDone {
+				break
+			}
+		}
+		if !cursor.SnapshotDone {
+			return nil
+		}
+	}
+
+	for range maxPagesPerSync {
+		feed, fErr := s.client.FetchFeedPage(ctx, projectID, cursor.AfterSeq, feedPageLimit)
+		if fErr != nil {
+			return fmt.Errorf("fetch facts feed: %w", fErr)
+		}
+		if len(feed.Changes) == 0 && feed.NextAfter <= cursor.AfterSeq {
+			return nil
+		}
+		cursor.AfterSeq = max(cursor.AfterSeq, feed.NextAfter)
+		if err := s.store.ApplyFeedBatch(ctx, cursor, feed.Changes); err != nil {
+			return err
+		}
+		if !feed.HasMore {
+			return nil
+		}
+	}
+	return nil
+}

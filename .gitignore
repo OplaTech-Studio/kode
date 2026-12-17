@@ -1,0 +1,26 @@
+# Build output
+bin/
+dist/
+/kode
+*.test
+*.out
+*.prof
+coverage.*
+
+# Secrets and local machine state
+.env
+.env.*
+.DS_Store
+.idea/
+.vscode/
+.claude/
+
+# Local planning notes. README.md, AGENTS.md and CLAUDE.md are the only
+# published Markdown files.
+plans/
+docs/
+PLAN.md
+*.md
+!/README.md
+!/AGENTS.md
+!/CLAUDE.md

@@ -1,0 +1,781 @@
+package ui
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/rivo/uniseg"
+	"golang.org/x/sys/unix"
+
+	"github.com/SangTran-127/kode/internal/crash"
+)
+
+const (
+	// maxScreenLines bounds the conversation the fullscreen renderer keeps;
+	// older lines are dropped.
+	maxScreenLines = 10_000
+	// maxDockLines bounds the input box frame.
+	maxDockLines = 1000
+	// frameInterval coalesces redraws: at most one frame per interval.
+	frameInterval = 16 * time.Millisecond
+	// wheelLines is how far one notch of the mouse wheel scrolls.
+	wheelLines = 3
+
+	// Autowrap is off in the alternate screen: a row the terminal measures
+	// wider than kode did is cut instead of spilling into the row below.
+	// Mouse reports: clicks and the wheel (1000), motion while a button is
+	// held, for selecting (1002), in the SGR encoding (1006).
+	enterAltScreen = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?1002h\x1b[?7l\x1b[H\x1b[2J"
+	leaveAltScreen = "\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l"
+	syncStart      = "\x1b[?2026h"
+	syncEnd        = "\x1b[?2026l"
+	sgrPill        = "\x1b[0;30;48;2;94;219;184m"
+)
+
+// cbreaker is a Terminal that can stop line buffering and echo while keeping
+// Ctrl+C as a signal, so mouse reports arrive while no prompt reads input.
+type cbreaker interface {
+	MakeCbreak() (restore func(), err error)
+}
+
+// stateSaver is a Terminal that can record its current mode and put it back,
+// which is how a suspended fullscreen session finds its mode again.
+type stateSaver interface {
+	SaveState() (restore func(), err error)
+}
+
+// Screen is kode's terminal output. In inline (classic) mode it passes every
+// byte straight through. In fullscreen mode it switches to the alternate
+// screen and owns scrolling: kode's output stream feeds a vt, and a
+// compositor paints the visible part of it, the conversation above, the live
+// region (spinner, question, dialog) and the input box (the dock) pinned at
+// the bottom, with a "jump to bottom" pill while the view is scrolled up.
+type Screen struct {
+	out    io.Writer
+	tty    Terminal
+	styles Styles
+
+	mu sync.Mutex
+	on bool
+	// onFlag mirrors on for restore, which may run without the lock.
+	onFlag atomic.Bool
+	vt     *vt
+	live   int // rows at the bottom of the vt that belong to the live region
+	// dock holds the input box frame, drawn under the live region in
+	// dockRows rows, the box itself from row dockBoxTop (the pet is above).
+	dock       *vt
+	dockRows   int
+	dockBoxTop int
+	// follow keeps the view at the bottom; otherwise topAbs (counting
+	// dropped lines) is the first conversation line shown.
+	follow    bool
+	topAbs    int
+	newBlocks int
+	lastTool  bool
+	cols      int
+	rows      int
+	prev      []string // the rows the last frame drew
+	pill      pillRect
+	timer     *time.Timer
+	// restoreIO puts back the terminal mode fullscreen found; it is atomic
+	// so restore can run it without the lock.
+	restoreIO   atomic.Pointer[func()]
+	stopSignals func()
+	// onResize redraws the input box after a resize; it runs without the lock.
+	onResize func()
+	// stop suspends the process until it is continued (Ctrl+Z), which
+	// canStop allows only when a shell can continue it; tests replace both.
+	// Nothing is drawn while suspended.
+	stop      func()
+	canStop   func() bool
+	suspended bool
+
+	// sel is the mouse selection; clicks counts presses on one cell in a
+	// row, for double and triple clicks. toast is a short notice drawn on
+	// the bottom row until toastTimer clears it. copyText writes the system
+	// clipboard. now is the clock (tests replace it).
+	sel         selection
+	clicks      int
+	lastPress   time.Time
+	lastPressAt selPoint
+	toast       string
+	toastTimer  *time.Timer
+	copyText    func(text string) error
+	now         func() time.Time
+
+	// banner follows the welcome banner's mascot in classic mode (in
+	// fullscreen its vt rows are tagged); intro is its greeting while it
+	// plays, and introBuf a row being drawn with it.
+	banner   classicBanner
+	intro    *bannerIntro
+	introBuf []cell
+}
+
+// pillRect is where the pill was drawn: row and columns [c0, c1), 0-based.
+type pillRect struct {
+	shown       bool
+	row, c0, c1 int
+}
+
+// NewScreen writes to out, the terminal tty belongs to.
+func NewScreen(out io.Writer, tty Terminal, styles Styles) *Screen {
+	return &Screen{out: out, tty: tty, styles: styles, stop: stopProcess, canStop: jobControlled, now: time.Now}
+}
+
+// Active reports whether fullscreen mode is on.
+func (s *Screen) Active() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.on
+}
+
+func (s *Screen) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		s.passLocked(p)
+		return len(p), nil
+	}
+	s.feedLocked(p)
+	return len(p), nil
+}
+
+// writeLive writes a frame of the live region and records that it now takes
+// rows rows at the bottom (0 once it is gone or settled into the
+// conversation). A cursor-up in the frame stops at the top of the previous
+// frame, so a redraw can never erase conversation above it.
+func (s *Screen) writeLive(p []byte, rows int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		s.passLocked(p)
+		return
+	}
+	s.feedLocked(p)
+	s.live = rows
+	s.scheduleLocked()
+}
+
+// feedLocked writes p to the vt at the terminal's current size. Rows above
+// the reach of p's cursor movements are frozen first.
+func (s *Screen) feedLocked(p []byte) {
+	s.syncSizeLocked()
+	t := s.vt
+	t.upLimit = t.screenTop()
+	if s.live > 0 {
+		t.upLimit = max(0, len(t.lines)-s.live)
+	}
+	t.freeze(t.upLimit)
+	t.write(p)
+	s.scheduleLocked()
+}
+
+// writeDock replaces the input box frame with p, rows rows tall, the box
+// starting at row boxTop; rows 0 hides it. It reports false when fullscreen
+// is off and nothing was drawn.
+func (s *Screen) writeDock(p []byte, rows, boxTop int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return false
+	}
+	s.syncSizeLocked()
+	s.dock.reset()
+	if rows > 0 {
+		s.dock.write(p)
+	}
+	s.dockRows, s.dockBoxTop = max(0, rows), boxTop
+	s.scheduleLocked()
+	return true
+}
+
+// writeLive sends a live-region frame to w, telling a Screen its height.
+func writeLive(w io.Writer, p []byte, rows int) {
+	if s, ok := w.(*Screen); ok {
+		s.writeLive(p, rows)
+		return
+	}
+	_, _ = w.Write(p)
+}
+
+// writeDock sends an input box frame to the fullscreen Screen behind w and
+// reports whether there was one to take it.
+func writeDock(w io.Writer, p []byte, rows, boxTop int) bool {
+	s, ok := w.(*Screen)
+	return ok && s.writeDock(p, rows, boxTop)
+}
+
+// markBlock tells a fullscreen Screen behind w that a conversation block
+// starts, for the pill's "N new messages". Consecutive tool lines are one block.
+func markBlock(w io.Writer, tool bool) {
+	s, ok := w.(*Screen)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on || (tool && s.lastTool) {
+		return
+	}
+	s.lastTool = tool
+	if !s.follow {
+		s.newBlocks++
+		s.scheduleLocked()
+	}
+}
+
+// setOnResize registers fn to redraw the input box after a resize.
+func (s *Screen) setOnResize(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onResize = fn
+}
+
+// enter switches to the alternate screen with mouse reporting and starts an
+// empty conversation view.
+func (s *Screen) enter() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.on {
+		return nil
+	}
+	if cb, ok := s.tty.(cbreaker); ok {
+		restore, err := cb.MakeCbreak()
+		if err != nil {
+			return err
+		}
+		s.restoreIO.Store(&restore)
+	}
+	// The normal screen keeps the mascot as it is now; the conversation
+	// view starts without it.
+	s.stopIntroLocked()
+	s.banner = classicBanner{}
+	s.cols, s.rows = s.size()
+	s.vt = newVT(s.cols, s.rows, maxScreenLines)
+	s.vt.passthrough = func(seq []byte) { _, _ = s.out.Write(seq) }
+	s.dock = newVT(s.cols, s.rows, maxDockLines)
+	s.on, s.live, s.follow, s.newBlocks, s.lastTool, s.prev = true, 0, true, 0, false, nil
+	s.dockRows, s.dockBoxTop = 0, 0
+	s.onFlag.Store(true)
+	_, _ = io.WriteString(s.out, enterAltScreen)
+	s.watchSignalsLocked()
+	s.renderLocked()
+	return nil
+}
+
+// exit leaves the alternate screen and prints the conversation into the
+// normal screen, so it stays in the terminal's scrollback.
+func (s *Screen) exit() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.exitLocked()
+}
+
+func (s *Screen) exitLocked() {
+	if !s.on {
+		return
+	}
+	s.dropIntroLocked()
+	s.on = false
+	s.onFlag.Store(false)
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if s.stopSignals != nil {
+		s.stopSignals()
+		s.stopSignals = nil
+	}
+	if s.toastTimer != nil {
+		s.toastTimer.Stop()
+		s.toastTimer = nil
+	}
+	s.sel, s.toast = selection{}, ""
+	var b bytes.Buffer
+	b.WriteString(leaveAltScreen)
+	t := s.vt
+	if t.dropped > 0 {
+		b.WriteString("  " + s.styles.Dim("… "+FormatInt(t.dropped)+" earlier lines not shown (see /resume)") + "\r\n")
+	}
+	for r := 0; r <= t.row && r < len(t.lines); r++ {
+		t.renderRow(&b, r, t.lineLen(r))
+		if r < t.row {
+			b.WriteString("\r\n")
+		}
+	}
+	b.WriteByte('\r')
+	if t.col > 0 {
+		b.WriteString("\x1b[" + strconv.Itoa(t.col) + "C")
+	}
+	_, _ = s.out.Write(b.Bytes())
+	if f := s.restoreIO.Swap(nil); f != nil {
+		(*f)()
+	}
+	// The mascot may be among the rows just printed: classic follows it
+	// from there.
+	s.banner = classicBanner{}
+	for r := min(t.row, len(t.lines)-1); r >= 0; r-- {
+		if a := t.lines[r].art; a != 0 {
+			cols, rows := s.size()
+			below := t.row - r
+			s.banner = classicBanner{on: true, arts: int(a), row: below, col: t.col, bottom: below, peak: below, cols: cols, rows: rows, lineRows: 1}
+			break
+		}
+	}
+	s.vt, s.dock, s.dockRows = nil, nil, 0
+}
+
+// restore puts the terminal back after a panic: seq (an open prompt's mode
+// resets) is written, rawRestore (its raw mode) undone, then fullscreen is
+// left, which restores the terminal mode it found. When another goroutine
+// holds the lock, perhaps the one that panicked, it does the same without it.
+func (s *Screen) restore(seq string, rawRestore func()) {
+	locked := s.mu.TryLock()
+	if locked {
+		defer s.mu.Unlock()
+	}
+	if seq != "" {
+		_, _ = io.WriteString(s.out, seq)
+	}
+	if rawRestore != nil {
+		rawRestore()
+	}
+	if !locked {
+		if s.onFlag.Load() {
+			_, _ = io.WriteString(s.out, leaveAltScreen)
+		}
+		if f := s.restoreIO.Swap(nil); f != nil {
+			(*f)()
+		}
+		return
+	}
+	s.exitLocked()
+}
+
+// watchSignalsLocked handles terminal resizes and Ctrl+Z while fullscreen is
+// on. It is the only SIGWINCH watcher then: the input box is redrawn through
+// onResize after the vt took the new size.
+func (s *Screen) watchSignalsLocked() {
+	ch := make(chan os.Signal, 4)
+	signal.Notify(ch, syscall.SIGWINCH, syscall.SIGTSTP)
+	stop := make(chan struct{})
+	go func() {
+		defer crash.Recover()
+		for {
+			select {
+			case <-stop:
+				return
+			case sig := <-ch:
+				if sig == syscall.SIGTSTP {
+					s.suspend()
+					continue
+				}
+				s.resized()
+			}
+		}
+	}()
+	s.stopSignals = func() {
+		signal.Stop(ch)
+		close(stop)
+	}
+}
+
+// resized redraws everything at the new size, then the input box.
+func (s *Screen) resized() {
+	s.mu.Lock()
+	on, hook := s.on, s.onResize
+	if on {
+		s.prev = nil
+		s.renderLocked()
+	}
+	s.mu.Unlock()
+	if on && hook != nil {
+		hook()
+	}
+}
+
+// suspend handles Ctrl+Z: it leaves the alternate screen and puts the
+// terminal mode back, stops the process like a shell job, and when the job
+// is continued enters fullscreen again and repaints every row.
+func (s *Screen) suspend() {
+	if !s.canStop() {
+		return
+	}
+	s.mu.Lock()
+	if !s.on {
+		s.mu.Unlock()
+		return
+	}
+	s.suspended = true
+	var back func()
+	if sv, ok := s.tty.(stateSaver); ok {
+		back, _ = sv.SaveState()
+	}
+	_, _ = io.WriteString(s.out, leaveAltScreen)
+	if f := s.restoreIO.Load(); f != nil {
+		(*f)()
+	}
+	s.mu.Unlock()
+
+	s.stop()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.suspended = false
+	if !s.on {
+		return
+	}
+	if back != nil {
+		back()
+	}
+	_, _ = io.WriteString(s.out, enterAltScreen)
+	s.prev = nil
+	s.renderLocked()
+}
+
+// stopProcess stops kode's process group, as the terminal's Ctrl+Z would
+// have, and returns once it is continued. It sends SIGSTOP: a SIGTSTP kode
+// sends itself is taken by the Go runtime's handler and stops nothing.
+func stopProcess() {
+	cont := make(chan os.Signal, 1)
+	signal.Notify(cont, syscall.SIGCONT)
+	defer signal.Stop(cont)
+	if err := syscall.Kill(0, syscall.SIGSTOP); err != nil {
+		return
+	}
+	select {
+	case <-cont:
+	case <-time.After(time.Second):
+	}
+}
+
+// jobControlled reports whether a shell can continue kode once stopped: its
+// parent is in the same session, in another process group. Otherwise (kode
+// leads its own session, say) a stop would be for good, and Ctrl+Z does
+// nothing.
+func jobControlled() bool {
+	ppid := unix.Getppid()
+	ppg, err := unix.Getpgid(ppid)
+	if err != nil || ppg == unix.Getpgrp() {
+		return false
+	}
+	psid, err := unix.Getsid(ppid)
+	if err != nil {
+		return false
+	}
+	sid, err := unix.Getsid(0)
+	return err == nil && psid == sid
+}
+
+func (s *Screen) size() (int, int) {
+	cols, rows, _ := s.tty.Size()
+	if cols < 20 {
+		cols = defaultTermWidth
+	}
+	return cols, max(2, rows)
+}
+
+// syncSizeLocked gives the vt the terminal's current size before anything
+// is written or drawn, so text is laid out at the width its writer measured.
+// A new width reflows the conversation.
+func (s *Screen) syncSizeLocked() {
+	cols, rows := s.size()
+	if cols == s.cols && rows == s.rows {
+		return
+	}
+	t := s.vt
+	t.height = rows
+	if cols != s.cols {
+		// The selection's cells move in a reflow.
+		s.sel = selection{}
+		t.width = cols
+		mark := s.topAbs - t.dropped
+		top := t.reflow(len(t.lines)-min(s.live, len(t.lines)), mark)
+		if !s.follow {
+			s.topAbs = top + t.dropped
+		}
+		t.col = min(t.col, cols-1)
+	}
+	s.dock.width, s.dock.height = cols, rows
+	s.cols, s.rows = cols, rows
+	s.prev = nil
+}
+
+// scheduleLocked asks for a frame within frameInterval; changes until then
+// share it.
+func (s *Screen) scheduleLocked() {
+	if s.timer != nil {
+		return
+	}
+	s.timer = time.AfterFunc(frameInterval, func() {
+		defer crash.Recover()
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.timer = nil
+		if s.on {
+			s.renderLocked()
+		}
+	})
+}
+
+// paintNow draws the pending frame at once, so what was just written is on
+// the terminal before the caller goes on.
+func (s *Screen) paintNow() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return
+	}
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.renderLocked()
+}
+
+// repaint draws every row again on the next frame, as Ctrl+L does.
+func (s *Screen) repaint() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.prev = nil
+	if s.on {
+		s.scheduleLocked()
+	}
+}
+
+// layout is the frame geometry: the vt holds total lines, the last live of
+// them form the live region, of which the last l rows fit on screen above
+// the d dock rows, under v viewport rows; c lines are conversation.
+type layout struct{ total, live, l, d, v, c int }
+
+func (s *Screen) layoutLocked() layout {
+	t := s.vt
+	total := len(t.lines)
+	live := min(s.live, total)
+	c := total - live
+	if live == 0 && c > 0 && t.row == c-1 && t.col == 0 && t.lineLen(c-1) == 0 {
+		// The empty row the cursor waits on is where the next block goes,
+		// not a row of the conversation.
+		c--
+	}
+	d := min(s.dockRows, s.rows)
+	l := min(live, s.rows-d)
+	return layout{total: total, live: live, l: l, d: d, v: s.rows - d - l, c: c}
+}
+
+// viewTopLocked is the first conversation line shown; reaching the bottom
+// turns following back on.
+func (s *Screen) viewTopLocked(g layout) int {
+	maxTop := max(0, g.c-g.v)
+	if s.follow {
+		return maxTop
+	}
+	top := min(max(0, s.topAbs-s.vt.dropped), maxTop)
+	if top >= maxTop {
+		s.follow, s.newBlocks = true, 0
+	}
+	return top
+}
+
+// scrollBy moves the view n lines down (negative: up).
+func (s *Screen) scrollBy(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return
+	}
+	s.scrollByLocked(n)
+}
+
+func (s *Screen) scrollByLocked(n int) {
+	g := s.layoutLocked()
+	top := s.viewTopLocked(g)
+	next := min(max(0, top+n), max(0, g.c-g.v))
+	if next == top {
+		return
+	}
+	s.follow = false
+	s.topAbs = next + s.vt.dropped
+	s.viewTopLocked(g)
+	s.scheduleLocked()
+}
+
+// page scrolls half a screen up (dir < 0) or down.
+func (s *Screen) page(dir int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return
+	}
+	s.scrollByLocked(dir * max(1, s.rows/2))
+}
+
+// scrollToTop shows the first line kept.
+func (s *Screen) scrollToTop() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return
+	}
+	s.scrollByLocked(-len(s.vt.lines))
+}
+
+// jumpToBottom shows the end of the conversation and follows new output.
+func (s *Screen) jumpToBottom() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on || s.follow {
+		return
+	}
+	s.follow, s.newBlocks = true, 0
+	s.scheduleLocked()
+}
+
+// mouse handles a decoded mouse report: the wheel scrolls; the left button
+// selects text in the conversation, copied when it is released, and a press
+// on the pill jumps to the bottom; anything else is ignored.
+func (s *Screen) mouse(m mouseEvent) {
+	switch {
+	case m.wheel != 0:
+		s.scrollBy(m.wheel * wheelLines)
+	case m.press:
+		s.press(m.x, m.y)
+	case m.drag:
+		s.drag(m.x, m.y)
+	case m.release:
+		s.release()
+	}
+}
+
+// pillLabel is what the pill says.
+func pillLabel(newBlocks int) string {
+	switch {
+	case newBlocks == 1:
+		return "1 new message ↓"
+	case newBlocks > 1:
+		return strconv.Itoa(newBlocks) + " new messages ↓"
+	}
+	return "Jump to bottom ↓"
+}
+
+// appendPill draws the pill centred on a row of its own: on a cleared row
+// in color, as a rule across the row without colors, so it never reads as
+// conversation. It returns the label's columns.
+func appendPill(b *bytes.Buffer, label string, cols int, noColor bool) (c0, c1 int) {
+	label = " " + label + " "
+	w := uniseg.StringWidth(label)
+	c0 = max(0, (cols-1-w)/2)
+	if noColor {
+		b.WriteString(strings.Repeat("─", c0) + label + strings.Repeat("─", max(0, cols-1-c0-w)))
+		return c0, c0 + w
+	}
+	b.WriteString("\x1b[K\x1b[" + strconv.Itoa(c0+1) + "G" + sgrPill + label + sgrReset)
+	return c0, c0 + w
+}
+
+// renderLocked paints the frame: only rows that changed since the last one,
+// inside a synchronized update, then the cursor where the input has it.
+func (s *Screen) renderLocked() {
+	if s.suspended {
+		return
+	}
+	s.syncSizeLocked()
+	if s.prev == nil || len(s.prev) != s.rows {
+		s.prev = make([]string, s.rows)
+		for i := range s.prev {
+			s.prev[i] = "\x00" // never equal to a drawn row
+		}
+	}
+	t, d := s.vt, s.dock
+	g := s.layoutLocked()
+	top := s.viewTopLocked(g)
+	liveTop := g.total - g.l
+	dockFirst := s.dockRows - g.d
+	dockTop := g.v + g.l // first screen row of the dock
+
+	// The pill sits on the row right above the input box, where the pet's
+	// last row is; the pet's other rows stay blank meanwhile rather than show
+	// a pet cut in half. Without a box it sits above the live region.
+	pillRow := -1
+	if !s.follow {
+		pillRow = g.v - 1
+		if g.d > 0 {
+			pillRow = dockTop + max(0, s.dockBoxTop-dockFirst) - 1
+		}
+	}
+
+	var out, row bytes.Buffer
+	out.WriteString(syncStart + hideCursor)
+	s.pill = pillRect{}
+	for i := 0; i < s.rows; i++ {
+		row.Reset()
+		drawn := 0
+		switch {
+		case i == pillRow:
+			c0, c1 := appendPill(&row, pillLabel(s.newBlocks), s.cols, s.styles.NoColor())
+			s.pill = pillRect{shown: true, row: i, c0: c0, c1: c1}
+			drawn = s.cols - 1
+		case i >= dockTop:
+			if r := dockFirst + i - dockTop; r < len(d.lines) && (pillRow < 0 || r >= s.dockBoxTop) {
+				drawn = d.renderRow(&row, r, s.cols)
+			}
+		case i == s.rows-1 && s.toast != "":
+			row.WriteString("  " + s.styles.Dim(s.toast))
+		case i >= g.v:
+			drawn = t.renderRow(&row, liveTop+i-g.v, s.cols)
+		case top+i < g.c:
+			ok := false
+			if c0, c1 := s.selRangeLocked(top + i); c1 > c0 {
+				drawn, ok = t.renderRowSelected(&row, top+i, s.cols, c0, c1), true
+			} else if art := t.lines[top+i].art; art != 0 {
+				drawn, ok = s.introRowLocked(&row, top+i, int(art)-1)
+			}
+			if !ok {
+				drawn = t.renderRow(&row, top+i, s.cols)
+			}
+		}
+		if drawn < s.cols {
+			row.WriteString("\x1b[K")
+		}
+		if row.String() != s.prev[i] {
+			s.prev[i] = row.String()
+			out.WriteString("\x1b[" + strconv.Itoa(i+1) + ";1H")
+			out.Write(row.Bytes())
+		}
+	}
+
+	// The cursor shows where input goes: in the input box, else in a
+	// question or dialog of the live region. While neither has it (a reply
+	// streaming with no box) it stays hidden.
+	crow, ccol, show := -1, 0, false
+	switch {
+	case g.d > 0:
+		if r := d.row - dockFirst; r >= 0 && r < g.d {
+			crow, ccol, show = dockTop+r, d.col, !d.hidden
+		}
+	case g.l > 0 && t.row >= liveTop:
+		crow, ccol, show = g.v+t.row-liveTop, t.col, !t.hidden
+	}
+	if show && crow >= 0 && crow < s.rows && crow != pillRow {
+		out.WriteString("\x1b[" + strconv.Itoa(crow+1) + ";" + strconv.Itoa(min(ccol, s.cols-1)+1) + "H" + showCursor)
+	}
+	out.WriteString(syncEnd)
+	_, _ = s.out.Write(out.Bytes())
+}

@@ -1,0 +1,241 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/httpclient"
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/llm/openai"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+func buildProviderClients(cfg config.Config) (map[string]*httpclient.Client, map[string]llm.Client) {
+	httpClients := make(map[string]*httpclient.Client, len(cfg.Providers))
+	llmClients := make(map[string]llm.Client, len(cfg.Providers))
+	for name, prov := range cfg.Providers {
+		hc := httpclient.New(
+			httpclient.WithTransport(httpclient.DefaultTransport(prov.Timeout.Std())),
+		)
+		httpClients[name] = hc
+		llmClients[name] = openai.NewClient(openai.Options{
+			BaseURL:       prov.BaseURL,
+			APIKey:        prov.APIKey,
+			APIKeyEnv:     prov.APIKeyEnv,
+			SendReasoning: prov.SendReasoning == "always",
+			CacheMode:     llm.CacheMode(prov.CacheMode),
+			HTTPClient:    hc,
+			IdleTimeout:   prov.IdleTimeout.Std(),
+		})
+	}
+	return httpClients, llmClients
+}
+
+// applySessionOverrides applies the command-line flags that change the
+// loaded config for this session only: --model, --permission-mode, --allow.
+func applySessionOverrides(cfg *config.Config, opts cliOptions) error {
+	if model := strings.TrimSpace(opts.ModelOverride); model != "" {
+		if model != cfg.Models.Main.Model {
+			cfg.Models.Main.Model = model
+			cfg.Models.Main.Pricing = config.ModelPricing{}
+		}
+		if err := cfg.Validate(); err != nil {
+			return fmt.Errorf("validate model override: %w", err)
+		}
+	}
+	if opts.PermissionMode != "" {
+		cfg.Permissions.DefaultMode = opts.PermissionMode
+	}
+	cfg.Permissions.AllowCommands = append(slices.Clone(cfg.Permissions.AllowCommands), opts.Allow...)
+	return nil
+}
+
+// reloadConfig reloads ~/.kode/config.yaml, project .kode.yaml, and ~/.kode/.env
+// in-process after onboarding or /setup, reconfiguring the live LLMRouter without
+// restarting the CLI or losing session usage totals.
+func (a *app) reloadConfig(opts cliOptions) error {
+	cfg, err := config.Load(
+		config.WithGlobalConfigPath(filepath.Join(a.Workspace.HomeDir, "config.yaml")),
+		config.WithProjectConfigPath(filepath.Join(a.Workspace.WorktreeRoot, ".kode.yaml")),
+		config.WithDotEnvPath(filepath.Join(a.Workspace.HomeDir, ".env")),
+	)
+	if err != nil {
+		return err
+	}
+	if err := applySessionOverrides(&cfg, opts); err != nil {
+		return err
+	}
+
+	httpClients, llmClients := buildProviderClients(cfg)
+	if err := a.LLMRouter.Reconfigure(llmClients, cfg.Models); err != nil {
+		return err
+	}
+	a.Config = cfg
+	a.HTTPClients = httpClients
+	return nil
+}
+
+// runInteractiveOnboarding runs the inline setup wizard, atomically persists
+// ~/.kode/config.yaml and ~/.kode/.env, and hot-reloads the live router.
+// notes are one-line warnings to show the user after the summary.
+func (a *app) runInteractiveOnboarding(
+	ctx context.Context,
+	prompter *ui.Prompter,
+	opts cliOptions,
+) (summary string, notes []string, completed bool, err error) {
+	home := ui.TermSafe(ui.ShortenPath(a.Workspace.HomeDir, a.Workspace.UserHomeDir, 0))
+	res, err := prompter.RunOnboarding(ctx, a.Config, ui.OnboardingOptions{
+		HomeLabel: home,
+		CheckKey: func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
+			return checkProviderKey(ctx, opts.KeyCheckTransport, baseURL, key)
+		},
+	})
+	if errors.Is(err, ui.ErrInputInterrupted) {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, err
+	}
+	if res.Cancelled {
+		return "", nil, false, nil
+	}
+	notes, err = config.SaveOnboarding(a.Workspace.HomeDir, res.Input)
+	if err != nil {
+		return "", nil, false, err
+	}
+	if err := a.reloadConfig(opts); err != nil {
+		return "", nil, false, err
+	}
+	notes = append(notes, shadowedChoices(a.Config, res.Input, opts, home)...)
+
+	label := res.ProviderLabel
+	if label == "" {
+		label = "default"
+	}
+	files := home + "/config.yaml"
+	if !res.Input.APIKey.IsEmpty() {
+		files += " and " + home + "/.env"
+	}
+	return fmt.Sprintf("saved %s (%s · %s)", files, label, ui.TermSafe(res.Input.Model)), notes, true, nil
+}
+
+// shadowedChoices names what the reloaded session uses instead of what the
+// user just saved: environment variables, ~/.kode/.env and --model are read
+// after config.yaml.
+func shadowedChoices(cfg config.Config, in config.OnboardingInput, opts cliOptions, home string) []string {
+	var notes []string
+	if got := cfg.Providers["default"].BaseURL; !config.SameBaseURL(got, in.BaseURL) {
+		notes = append(notes, fmt.Sprintf("KODE_BASE_URL (environment or %s/.env) overrides the saved base URL; this session uses %s", home, got))
+	}
+	if got := cfg.Models.Main.Model; got != in.Model {
+		src := "KODE_MAIN_MODEL or the project .kode.yaml"
+		if strings.TrimSpace(opts.ModelOverride) != "" {
+			src = "--model"
+		}
+		notes = append(notes, fmt.Sprintf("%s overrides the saved model; this session uses %s", src, got))
+	}
+	if !in.APIKey.IsEmpty() && cfg.Providers["default"].APIKey.Value() != in.APIKey.Value() {
+		notes = append(notes, fmt.Sprintf("%s is set in the environment and overrides the key saved in %s/.env", in.APIKeyEnv, home))
+	}
+	return notes
+}
+
+const keyCheckTimeout = 5 * time.Second
+
+// checkProviderKey asks the provider once, with GET {baseURL}/models, whether
+// it accepts key. The key is sent only where config.Validate lets kode send
+// it (https, or http to this machine), and redirects are not followed.
+func checkProviderKey(ctx context.Context, rt http.RoundTripper, baseURL string, key config.Secret) ui.KeyCheck {
+	if err := config.CheckBaseURL(baseURL); err != nil {
+		return ui.KeyCheck{Detail: err.Error()}
+	}
+	ctx, cancel := context.WithTimeout(ctx, keyCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(baseURL), "/")+"/models", nil)
+	if err != nil {
+		return ui.KeyCheck{Detail: err.Error()}
+	}
+	req.Header.Set("Authorization", "Bearer "+key.Value())
+	req.Header.Set("Accept", "application/json")
+	if rt == nil {
+		rt = httpclient.DefaultTransport(keyCheckTimeout)
+	}
+	resp, err := httpclient.New(httpclient.WithTransport(rt)).Do(req)
+	if err != nil {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			err = urlErr.Err
+		}
+		return ui.KeyCheck{Detail: err.Error()}
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	switch code := resp.StatusCode; {
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+		return ui.KeyCheck{Rejected: true, Detail: fmt.Sprintf("HTTP %d", code)}
+	case code >= 200 && code < 300:
+		return ui.KeyCheck{}
+	default:
+		return ui.KeyCheck{Detail: fmt.Sprintf("GET /models answered HTTP %d", code)}
+	}
+}
+
+func runInitCommand(
+	ctx context.Context,
+	instance *app,
+	renderer *ui.Renderer,
+	styles ui.Styles,
+	stdin io.Reader,
+	stdout io.Writer,
+	opts cliOptions,
+) error {
+	tty := opts.Terminal
+	if tty == nil {
+		tty = ui.NewOSTerminal(stdin, stdout)
+	}
+	if !tty.IsTerminal() {
+		return errors.New("kode init requires an interactive terminal")
+	}
+
+	editor := ui.NewEditor(ui.EditorOptions{
+		In:       stdin,
+		Out:      stdout,
+		Styles:   styles,
+		Terminal: tty,
+	})
+	defer func() {
+		if p := recover(); p != nil {
+			editor.RestoreTerminal()
+			panic(p)
+		}
+	}()
+
+	prompter := ui.NewPrompter(ui.PrompterOptions{
+		Editor: editor,
+		Out:    stdout,
+		Styles: styles,
+	})
+	summary, notes, completed, err := instance.runInteractiveOnboarding(ctx, prompter, opts)
+	if err != nil {
+		return err
+	}
+	if !completed {
+		renderer.Info("setup cancelled (no files changed)")
+		return nil
+	}
+	renderer.Info("✓ " + summary)
+	for _, n := range notes {
+		renderer.Info(n)
+	}
+	return nil
+}

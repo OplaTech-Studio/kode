@@ -1,0 +1,254 @@
+// Package config resolves workspace paths/repo-ids without spawning git and loads
+// YAML, .env, and OS environment configuration. It is the only package permitted
+// to read environment variables.
+package config
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const maxRepoIDPrefixLen = 200
+
+// WorkspacePaths holds resolved canonical paths for the current repository,
+// active worktree, working directory, and out-of-repo ~/.kode state files.
+type WorkspacePaths struct {
+	UserHomeDir         string
+	HomeDir             string
+	LogFilePath         string
+	CWD                 string
+	WorktreeRoot        string
+	ProjectRoot         string
+	RepoID              string
+	ProjectStateDir     string
+	StateDBPath         string
+	PermissionsFilePath string
+	TrustFilePath       string
+	WriteLockPath       string
+	// TmpDir holds files only kode writes and the model may read back with
+	// read_file (full logs of truncated tool output). Sandboxed commands can
+	// read it but not write it, so they cannot plant symlinks there.
+	TmpDir string
+	// SandboxTmpDir is TMPDIR (and the Go build cache) for shell commands and
+	// hooks: the one part of the project state dir a sandboxed command may write.
+	SandboxTmpDir string
+	// WorktreesDir holds the git worktrees of task sub-agents, outside the
+	// repository so a cloned tree cannot plant one.
+	WorktreesDir string
+	// GitWritePaths are the parts of a linked worktree's git metadata that live
+	// outside WorktreeRoot (shared objects and refs, and its own gitdir), which a
+	// sandboxed command needs to write for git add and git commit.
+	GitWritePaths []string
+}
+
+// DefaultHomeDir returns KODE_HOME if set, otherwise ~/.kode.
+func DefaultHomeDir() (string, error) {
+	if custom, ok := os.LookupEnv("KODE_HOME"); ok && strings.TrimSpace(custom) != "" {
+		return filepath.Abs(custom)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolve user home dir: %w", err)
+	}
+	return filepath.Join(home, ".kode"), nil
+}
+
+// RepoID converts an absolute resolved project root path into a filesystem-safe
+// directory name in the style of Claude Code's -Users-name-... folders: every
+// byte that is not an ASCII letter or digit becomes '-'. That mapping is lossy
+// ("dự-án" and "dữ-án" both become "d------n"), and two projects sharing an id
+// would share memory and saved permissions, so a path containing anything but
+// letters, digits and '/' gets 12 hex characters of its SHA-256 appended. Paths
+// longer than 200 bytes are truncated and get the same suffix.
+func RepoID(projectRoot string) string {
+	var b strings.Builder
+	b.Grow(len(projectRoot))
+	lossy := false
+	for i := 0; i < len(projectRoot); i++ {
+		ch := projectRoot[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+			b.WriteByte(ch)
+			continue
+		}
+		b.WriteByte('-')
+		lossy = lossy || ch != '/'
+	}
+	sanitized := b.String()
+	if !lossy && len(sanitized) <= maxRepoIDPrefixLen {
+		return sanitized
+	}
+	sum := sha256.Sum256([]byte(projectRoot))
+	return sanitized[:min(len(sanitized), maxRepoIDPrefixLen)] + "-" + hex.EncodeToString(sum[:])[:12]
+}
+
+// ResolveWorkspace determines ProjectRoot, WorktreeRoot, and RepoID purely via
+// filesystem reads (never spawning git, preserving <30ms cold startup).
+func ResolveWorkspace(cwd, homeDir string) (WorkspacePaths, error) {
+	if strings.TrimSpace(cwd) == "" {
+		var err error
+		cwd, err = os.Getwd()
+		if err != nil {
+			return WorkspacePaths{}, fmt.Errorf("getwd: %w", err)
+		}
+	}
+	absCWD, err := filepath.Abs(cwd)
+	if err != nil {
+		return WorkspacePaths{}, fmt.Errorf("abs cwd: %w", err)
+	}
+	resolvedCWD, err := filepath.EvalSymlinks(absCWD)
+	if err != nil {
+		return WorkspacePaths{}, fmt.Errorf("eval symlinks cwd: %w", err)
+	}
+
+	if strings.TrimSpace(homeDir) == "" {
+		homeDir, err = DefaultHomeDir()
+		if err != nil {
+			return WorkspacePaths{}, err
+		}
+	} else {
+		homeDir, err = filepath.Abs(homeDir)
+		if err != nil {
+			return WorkspacePaths{}, fmt.Errorf("abs homeDir: %w", err)
+		}
+	}
+
+	projectRoot, worktreeRoot, err := detectGitRoots(resolvedCWD)
+	if err != nil {
+		return WorkspacePaths{}, err
+	}
+
+	userHome, _ := os.UserHomeDir()
+	if userHome != "" {
+		if resolvedUserHome, evalErr := filepath.EvalSymlinks(userHome); evalErr == nil {
+			userHome = resolvedUserHome
+		}
+	}
+
+	repoID := RepoID(projectRoot)
+	projectStateDir := filepath.Join(homeDir, "projects", repoID)
+
+	return WorkspacePaths{
+		UserHomeDir:         userHome,
+		HomeDir:             homeDir,
+		LogFilePath:         filepath.Join(homeDir, "logs", "kode.log"),
+		CWD:                 resolvedCWD,
+		WorktreeRoot:        worktreeRoot,
+		ProjectRoot:         projectRoot,
+		RepoID:              repoID,
+		ProjectStateDir:     projectStateDir,
+		StateDBPath:         filepath.Join(projectStateDir, "state.db"),
+		PermissionsFilePath: filepath.Join(projectStateDir, "permissions.yaml"),
+		TrustFilePath:       filepath.Join(projectStateDir, "trust.yaml"),
+		WriteLockPath:       filepath.Join(projectStateDir, "write.lock"),
+		TmpDir:              filepath.Join(projectStateDir, "tmp", "logs"),
+		SandboxTmpDir:       filepath.Join(projectStateDir, "tmp", "sandbox"),
+		WorktreesDir:        filepath.Join(projectStateDir, "worktrees"),
+	}, nil
+}
+
+func detectGitRoots(resolvedCWD string) (projectRoot, worktreeRoot string, err error) {
+	dir := resolvedCWD
+	for {
+		dotGit := filepath.Join(dir, ".git")
+		info, statErr := os.Stat(dotGit)
+		if statErr == nil {
+			if info.IsDir() {
+				return dir, dir, nil
+			}
+			return resolveGitFileProjectRoot(dir), dir, nil
+		}
+		if !errors.Is(statErr, fs.ErrNotExist) {
+			return "", "", fmt.Errorf("stat %s: %w", dotGit, statErr)
+		}
+
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			// Reached filesystem root without finding .git.
+			return resolvedCWD, resolvedCWD, nil
+		}
+		dir = parent
+	}
+}
+
+// resolveGitFileProjectRoot follows a .git file to the repository it belongs to.
+// The file is part of the working tree, so it is untrusted: an archive can ship
+// one whose commondir names a sibling repository to borrow its memory and saved
+// permissions. A linked worktree therefore joins another repository only when
+// git's own records agree (LinkedWorktreeGitDir). Anything else, including a
+// submodule (no commondir) or an unreadable file, makes the worktree its own
+// project.
+func resolveGitFileProjectRoot(worktreeDir string) string {
+	if _, common, ok := LinkedWorktreeGitDir(worktreeDir); ok {
+		return filepath.Dir(common)
+	}
+	return worktreeDir
+}
+
+// LinkedWorktreeGitDir returns the admin dir (<common>/worktrees/<name>) and
+// the common git dir of the linked worktree at worktreeDir, symlinks
+// resolved, only when git's own records agree: worktreeDir/.git is a regular
+// "gitdir:" file (not a symlink), its target sits in <common>/worktrees/ as
+// its commondir file says, and that dir's "gitdir" file points back at the
+// same .git file. It never runs git.
+func LinkedWorktreeGitDir(worktreeDir string) (gitDir, commonDir string, ok bool) {
+	dotGitFile := filepath.Join(worktreeDir, ".git")
+	if info, err := os.Lstat(dotGitFile); err != nil || !info.Mode().IsRegular() {
+		return "", "", false
+	}
+	line, _ := readFirstLine(dotGitFile)
+	spec, found := strings.CutPrefix(line, "gitdir:")
+	if !found {
+		return "", "", false
+	}
+	if gitDir, ok = resolvePath(worktreeDir, spec); !ok {
+		return "", "", false
+	}
+	commonSpec, ok := readFirstLine(filepath.Join(gitDir, "commondir"))
+	if !ok {
+		return "", "", false
+	}
+	commonDir, ok = resolvePath(gitDir, commonSpec)
+	if !ok || filepath.Dir(gitDir) != filepath.Join(commonDir, "worktrees") {
+		return "", "", false
+	}
+	backSpec, ok := readFirstLine(filepath.Join(gitDir, "gitdir"))
+	if !ok {
+		return "", "", false
+	}
+	back, ok := resolvePath(gitDir, backSpec)
+	self, err := filepath.EvalSymlinks(dotGitFile)
+	if !ok || err != nil || back != self {
+		return "", "", false
+	}
+	return gitDir, commonDir, true
+}
+
+// readFirstLine returns the trimmed first line of a small regular file.
+func readFirstLine(path string) (string, bool) {
+	raw, err := readConfigFile(path)
+	if err != nil {
+		return "", false
+	}
+	line, _, _ := strings.Cut(string(raw), "\n")
+	line = strings.TrimSpace(line)
+	return line, line != ""
+}
+
+// resolvePath resolves spec against dir and follows symlinks. The target must exist.
+func resolvePath(dir, spec string) (string, bool) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return "", false
+	}
+	if !filepath.IsAbs(spec) {
+		spec = filepath.Join(dir, spec)
+	}
+	resolved, err := filepath.EvalSymlinks(spec)
+	return resolved, err == nil
+}

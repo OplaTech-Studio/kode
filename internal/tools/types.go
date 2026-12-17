@@ -1,0 +1,342 @@
+// Package tools implements kode's core coding tools (read_file, edit_file,
+// write_file, glob, grep, bash), *os.Root filesystem confinement, 4-layer
+// multi-agent write safety, native post-edit YAML hooks, and smart output truncation.
+package tools
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/pathguard"
+	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/SangTran-127/kode/internal/sandbox"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+// RiskLevel classifies the side-effect profile of a tool invocation.
+type RiskLevel uint8
+
+const (
+	RiskReadOnly RiskLevel = iota
+	RiskEditFile
+	RiskExecShell
+)
+
+func (r RiskLevel) String() string {
+	switch r {
+	case RiskReadOnly:
+		return "read_only"
+	case RiskEditFile:
+		return "edit_file"
+	case RiskExecShell:
+		return "exec_shell"
+	default:
+		return "unknown"
+	}
+}
+
+// CallOutput holds the result returned to the model in tool_result along with
+// compact UI status metadata.
+type CallOutput struct {
+	Content      string
+	Summary      string
+	IsError      bool
+	UserRejected bool
+	Feedback     string
+}
+
+// Tool is the core contract implemented by every built-in and extension tool.
+type Tool interface {
+	Spec() llm.ToolSpec
+	Risk(args json.RawMessage) (RiskLevel, string)
+	Execute(ctx context.Context, args json.RawMessage) (CallOutput, error)
+}
+
+// Provider supplies a group of tools (used for modular registration and future MCP adapters).
+type Provider interface {
+	Tools(ctx context.Context) ([]Tool, error)
+}
+
+// Approver is the consumer-side UI prompt contract (<= 5 methods, implemented by *ui.Prompter).
+type Approver interface {
+	// CanAnswer reports whether Approve* calls get a real answer: a person at a
+	// terminal, or a headless policy that denies and reports what it denied.
+	// When it is false, tools refuse without calling Approve*.
+	CanAnswer() bool
+	ApproveEdit(ctx context.Context, req ui.EditPrompt) (ui.ApprovalResult, error)
+	ApproveShell(ctx context.Context, req ui.ShellPrompt) (ui.ApprovalResult, error)
+	ApproveExternalRead(ctx context.Context, req ui.ExternalReadPrompt) (ui.ReadScope, error)
+	ApproveProjectHooks(ctx context.Context, req ui.ProjectHooksPrompt) (bool, error)
+}
+
+// CommandRunner executes a subprocess (optionally wrapped in an OS sandbox policy).
+type CommandRunner func(ctx context.Context, spec procgroup.Spec, sandboxPolicy *sandbox.Policy) (procgroup.Result, error)
+
+// ReadTracker stores per-agent file SHA-256 digests observed by read_file (and updated
+// atomically after approved writes/hooks) to enforce read-before-edit safety.
+type ReadTracker struct {
+	mu     sync.RWMutex
+	hashes map[string][32]byte
+}
+
+// NewReadTracker allocates an empty per-agent ReadTracker.
+func NewReadTracker() *ReadTracker {
+	return &ReadTracker{
+		hashes: make(map[string][32]byte),
+	}
+}
+
+// Record saves the full-file SHA-256 digest observed for key.
+func (t *ReadTracker) Record(key string, sum [32]byte) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.hashes[key] = sum
+	t.mu.Unlock()
+}
+
+// Seen reports whether this agent has read key at all.
+func (t *ReadTracker) Seen(key string) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.RLock()
+	_, ok := t.hashes[key]
+	t.mu.RUnlock()
+	return ok
+}
+
+// Matches reports whether key has been read by this agent and matches diskSum.
+func (t *ReadTracker) Matches(key string, diskSum [32]byte) bool {
+	if t == nil {
+		return false
+	}
+	t.mu.RLock()
+	recorded, ok := t.hashes[key]
+	t.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare(recorded[:], diskSum[:]) == 1
+}
+
+// AgentContext carries per-agent identity, narrowed permissions, and isolated read-hashes.
+type AgentContext struct {
+	Name        string
+	IsSubagent  bool
+	Authorizer  *agent.Authorizer
+	ReadTracker *ReadTracker
+}
+
+type agentCtxKey struct{}
+
+// WithAgentContext attaches per-agent execution state to ctx.
+func WithAgentContext(ctx context.Context, ac AgentContext) context.Context {
+	return context.WithValue(ctx, agentCtxKey{}, ac)
+}
+
+// AgentFromContext extracts AgentContext from ctx, falling back to defaults when unset.
+func AgentFromContext(ctx context.Context, defaultAuth *agent.Authorizer, defaultTracker *ReadTracker) AgentContext {
+	if v, ok := ctx.Value(agentCtxKey{}).(AgentContext); ok {
+		if v.Name == "" {
+			v.Name = "main"
+		}
+		if v.Authorizer == nil {
+			v.Authorizer = defaultAuth
+		}
+		if v.ReadTracker == nil {
+			v.ReadTracker = defaultTracker
+		}
+		return v
+	}
+	return AgentContext{
+		Name:        "main",
+		Authorizer:  defaultAuth,
+		ReadTracker: defaultTracker,
+	}
+}
+
+// CoreOptions configures the built-in Phase 3 coding tool suite.
+type CoreOptions struct {
+	Config         config.Config
+	Workspace      config.WorkspacePaths
+	WorkspaceRoot  *os.Root
+	Authorizer     *agent.Authorizer
+	ReadTracker    *ReadTracker
+	Approver       Approver
+	SandboxStatus  sandbox.Status
+	SelfExecutable string
+	RipgrepPath    string
+	Runner         CommandRunner
+	Truncator      TruncatorOptions
+	SubdirRules    func(ctx context.Context, relDir string) string
+	// PostEditDiagnostics receives the post-hook content of a written file after
+	// the write locks are released. It returns text for the model and the number
+	// of errors for the status line.
+	PostEditDiagnostics func(ctx context.Context, relPath string, formattedContent string) (string, int, error)
+}
+
+type pathLockTable struct {
+	locks sync.Map // map[string]*sync.Mutex
+}
+
+func (p *pathLockTable) Lock(key string) func() {
+	actual, _ := p.locks.LoadOrStore(key, &sync.Mutex{})
+	mu := actual.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+type sharedFSState struct {
+	cfg           config.Config
+	ws            config.WorkspacePaths
+	wsRoot        *os.Root
+	canonWorktree string
+	guards        []*pathguard.Guard // one per kode home; the first also answers worktree and .git
+
+	defaultAuth    *agent.Authorizer
+	defaultTracker *ReadTracker
+	approver       Approver
+	sandboxStatus  sandbox.Status
+	selfExe        string
+	rgPath         string
+	runner         CommandRunner
+
+	subdirRules         func(ctx context.Context, relDir string) string
+	postEditDiagnostics func(ctx context.Context, relPath string, formattedContent string) (string, int, error)
+
+	pathLocks pathLockTable
+	hooks     *hookExecutor
+
+	rootsMu       sync.Mutex
+	tmpRoot       *os.Root
+	externalRoots map[string]*os.Root
+}
+
+func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
+	tracker := opts.ReadTracker
+	if tracker == nil {
+		tracker = NewReadTracker()
+	}
+	guards, err := newPathGuards(opts.Workspace)
+	if err != nil {
+		return nil, err
+	}
+
+	runner := opts.Runner
+	if runner == nil {
+		runner = defaultCommandRunner(opts.SelfExecutable, opts.SandboxStatus)
+	}
+
+	st := &sharedFSState{
+		cfg:                 opts.Config,
+		ws:                  opts.Workspace,
+		wsRoot:              opts.WorkspaceRoot,
+		canonWorktree:       canonicalOrClean(opts.Workspace.WorktreeRoot),
+		guards:              guards,
+		defaultAuth:         opts.Authorizer,
+		defaultTracker:      tracker,
+		approver:            opts.Approver,
+		sandboxStatus:       opts.SandboxStatus,
+		selfExe:             opts.SelfExecutable,
+		rgPath:              opts.RipgrepPath,
+		runner:              runner,
+		subdirRules:         opts.SubdirRules,
+		postEditDiagnostics: opts.PostEditDiagnostics,
+		externalRoots:       make(map[string]*os.Root),
+	}
+	st.hooks = newHookExecutor(st)
+	return st, nil
+}
+
+func (s *sharedFSState) Close() error {
+	s.rootsMu.Lock()
+	defer s.rootsMu.Unlock()
+
+	var firstErr error
+	if s.tmpRoot != nil {
+		if err := s.tmpRoot.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		s.tmpRoot = nil
+	}
+	for dir, r := range s.externalRoots {
+		if err := r.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		delete(s.externalRoots, dir)
+	}
+	return firstErr
+}
+
+func (s *sharedFSState) trackerKeyForRel(rel string) string {
+	return filepath.Join(s.canonWorktree, filepath.Clean(rel))
+}
+
+func canonicalOrClean(p string) string {
+	if strings.TrimSpace(p) == "" {
+		return ""
+	}
+	if c, err := sandbox.CanonicalPath(p); err == nil {
+		return c
+	}
+	abs, err := filepath.Abs(p)
+	if err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(p)
+}
+
+func isWithinPath(target, dir string) bool {
+	if target == "" || dir == "" {
+		return false
+	}
+	target = filepath.Clean(target)
+	dir = filepath.Clean(dir)
+	if target == dir {
+		return true
+	}
+	if dir == string(filepath.Separator) {
+		return strings.HasPrefix(target, dir)
+	}
+	return strings.HasPrefix(target, dir+string(filepath.Separator))
+}
+
+func defaultCommandRunner(selfExe string, status sandbox.Status) CommandRunner {
+	return func(ctx context.Context, spec procgroup.Spec, policy *sandbox.Policy) (procgroup.Result, error) {
+		runSpec := spec
+		if policy != nil && status.Available {
+			wrapped, err := sandbox.Wrap(selfExe, spec, *policy)
+			if err != nil {
+				return procgroup.Result{}, err
+			}
+			runSpec = wrapped
+		}
+		return procgroup.Run(ctx, runSpec)
+	}
+}
+
+func sha256Bytes(data []byte) [32]byte {
+	return sha256.Sum256(data)
+}
+
+func decodeToolArgs[T any](raw json.RawMessage, toolName string) (T, *CallOutput) {
+	var parsed T
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return parsed, &CallOutput{
+			Content: "invalid " + toolName + " arguments: " + err.Error(),
+			IsError: true,
+		}
+	}
+	return parsed, nil
+}

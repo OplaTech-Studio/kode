@@ -1,0 +1,170 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/SangTran-127/kode/internal/sandbox"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == sandbox.HelperSubcommand {
+		code, err := sandbox.RunHelper(os.Args[2:])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
+		}
+		os.Exit(code)
+	}
+
+	opts, err := parseFlags(os.Args[1:])
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printUsage(os.Stdout)
+			os.Exit(0)
+		}
+		fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
+		os.Exit(2)
+	}
+
+	if opts.PrintPrompt != "" || opts.ShowVersion {
+		ctx, stop := signal.NotifyContext(context.Background(), append([]os.Signal{os.Interrupt}, endSignals...)...)
+		defer stop()
+
+		if err := runApp(ctx, opts, os.Stdin, os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
+			if hint := modelErrorHint(err); hint != "" {
+				fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(hint))
+			}
+			os.Exit(1)
+		}
+		return
+	}
+
+	ctx, stopTerm := signal.NotifyContext(context.Background(), endSignals...)
+	defer stopTerm()
+
+	sigIntCh := make(chan os.Signal, 1)
+	signal.Notify(sigIntCh, os.Interrupt)
+	defer signal.Stop(sigIntCh)
+	opts.InterruptCh = sigIntCh
+
+	if err := runApp(ctx, opts, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
+		os.Exit(1)
+	}
+}
+
+// endSignals end kode the way Ctrl+D does: the session is saved and the
+// terminal put back. SIGHUP comes when the terminal itself goes away.
+var endSignals = []os.Signal{syscall.SIGTERM, syscall.SIGHUP}
+
+func printUsage(w io.Writer) {
+	_, _ = io.WriteString(w, "Usage: kode [init] [flags] [prompt]\n\n"+
+		"kode starts an interactive session; a prompt given as an argument is sent as\n"+
+		"its first message. First-time setup runs automatically if not configured yet;\n"+
+		"run `kode init` (or `/setup` inside a session) to reconfigure. kode -p <prompt>\n"+
+		"answers once and exits.\n\nFlags:\n"+
+		"  -p, --print <prompt>          Answer one prompt without a session and exit\n"+
+		"      --resume [id|latest]      Resume a saved session for the current directory\n"+
+		"      --model <name>            Override the main model for this session\n"+
+		"      --cwd <dir>               Override the working directory\n"+
+		"      --permission-mode <mode>  Start in default, acceptEdits, auto or plan mode\n"+
+		"      --allow <prefix>          Allow commands starting with prefix without asking,\n"+
+		"                                e.g. --allow \"go test\"; repeatable, never saved\n"+
+		"      --version                 Print the kode version and exit\n"+
+		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
+		"denied and reported on stderr. Use --allow or --permission-mode to permit it.\n"+
+		"A -p prompt starting with ! goes to the model as text; bash mode (! on an\n"+
+		"empty input) is for interactive sessions only.\n")
+}
+
+// allowList collects repeated --allow values, normalizing inner whitespace.
+type allowList []string
+
+func (l *allowList) String() string {
+	if l == nil {
+		return ""
+	}
+	return strings.Join(*l, ", ")
+}
+
+func (l *allowList) Set(v string) error {
+	prefix := strings.Join(strings.Fields(v), " ")
+	if prefix == "" {
+		return errors.New("--allow needs a command prefix")
+	}
+	*l = append(*l, prefix)
+	return nil
+}
+
+func parseFlags(args []string) (cliOptions, error) {
+	var opts cliOptions
+	if len(args) > 0 && args[0] == "init" {
+		opts.RunInit = true
+		args = args[1:]
+	}
+
+	fs := flag.NewFlagSet("kode", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	fs.StringVar(&opts.PrintPrompt, "p", "", "execute a one-shot non-interactive prompt and exit")
+	fs.StringVar(&opts.PrintPrompt, "print", "", "execute a one-shot non-interactive prompt and exit")
+	fs.StringVar(&opts.ResumeSession, "resume", "", "resume a saved session for cwd")
+	fs.StringVar(&opts.ModelOverride, "model", "", "override main model name for this session")
+	fs.StringVar(&opts.CWD, "cwd", "", "override working directory")
+	fs.BoolVar(&opts.ShowVersion, "version", false, "print kode version and exit")
+	fs.StringVar(&opts.PermissionMode, "permission-mode", "", "start in default, acceptEdits, auto or plan mode")
+	fs.Var((*allowList)(&opts.Allow), "allow", "allow commands starting with this prefix (repeatable)")
+	if err := fs.Parse(normalizeResumeFlagArgs(args)); err != nil {
+		return cliOptions{}, err
+	}
+	switch opts.PermissionMode {
+	case "", "default", "acceptEdits", "auto", "plan":
+	default:
+		return cliOptions{}, fmt.Errorf("--permission-mode %q: want default, acceptEdits, auto or plan", opts.PermissionMode)
+	}
+	if opts.RunInit && opts.PrintPrompt != "" {
+		return cliOptions{}, errors.New("kode init cannot be combined with -p/--print")
+	}
+	// A plain argument opens the session with it as the first message; after
+	// -p the words that follow belong to the one-shot prompt.
+	if rest := strings.Join(fs.Args(), " "); rest != "" {
+		if opts.PrintPrompt != "" {
+			opts.PrintPrompt += " " + rest
+		} else {
+			opts.InitialPrompt = rest
+		}
+	}
+	return opts, nil
+}
+
+func normalizeResumeFlagArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			out = append(out, args[i:]...)
+			break
+		}
+		if arg == "--resume" || arg == "-resume" {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				out = append(out, "--resume=latest")
+				continue
+			}
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
+func termSafe(s string) string {
+	return ui.TermSafe(s)
+}

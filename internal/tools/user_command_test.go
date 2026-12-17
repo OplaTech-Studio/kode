@@ -1,0 +1,124 @@
+package tools_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/SangTran-127/kode/internal/sandbox"
+	"github.com/SangTran-127/kode/internal/tools"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+func TestRunUserCommandRunsLikeTheUsersShell(t *testing.T) {
+	// Not parallel: it sets process environment variables.
+	t.Setenv("KODE_API_KEY", "sk-secret-123")
+	t.Setenv("KODE_REMOTE_API_KEY", "remote-secret")
+	t.Setenv("MY_PROVIDER_KEY", "provider-secret")
+	t.Setenv("FROM_KODE_DOTENV", "dotenv-secret")
+	t.Setenv("OPENAI_API_KEY", "sk-secret-123") // the same key under another name
+	t.Setenv("GH_TOKEN", "ghp-user")
+	t.Setenv("SSH_AUTH_SOCK", "/tmp/agent.sock")
+	t.Setenv("AWS_PROFILE", "dev")
+	t.Setenv("KODE_TEST_PLAIN", "visible")
+	env := setupTestSuiteEnv(t, "default")
+	cfg := env.cfg
+	cfg.Providers["other"] = config.ProviderConfig{APIKeyEnv: "MY_PROVIDER_KEY"}
+	cfg.DotEnvKeys = []string{"FROM_KODE_DOTENV"}
+
+	var specs []procgroup.Spec
+	var policies []*sandbox.Policy
+	prompts := 0
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+		Approver: &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+			prompts++
+			return ui.ApprovalResult{}, nil
+		}},
+		Runner: func(_ context.Context, spec procgroup.Spec, p *sandbox.Policy) (procgroup.Result, error) {
+			specs, policies = append(specs, spec), append(policies, p)
+			if strings.Contains(spec.Args[1], "false") {
+				return procgroup.Result{Stderr: []byte("boom\n"), ExitCode: 2}, nil
+			}
+			return procgroup.Result{Stdout: []byte("main.go\n")}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	ctx := context.Background()
+
+	// "rm -rf /" is a deny rule for the model; the user typed this one.
+	for _, cmd := range []string{"ls", "open .", "rm -rf / --help"} {
+		if _, err := reg.RunUserCommand(ctx, cmd); err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+	}
+	if prompts != 0 || len(specs) != 3 {
+		t.Fatalf("bash mode must run every typed command without asking: prompts=%d runs=%d", prompts, len(specs))
+	}
+	for i, p := range policies {
+		if p != nil {
+			t.Fatalf("command %q was wrapped in the OS sandbox: %+v", specs[i].Args[1], p)
+		}
+	}
+	spec := specs[0]
+	if spec.Path != "zsh" || !slices.Equal(spec.Args, []string{"-c", "ls"}) || spec.Dir != env.ws.WorktreeRoot {
+		t.Fatalf("spec = %+v, want zsh -c in the worktree %s", spec, env.ws.WorktreeRoot)
+	}
+	joined := "\n" + strings.Join(spec.Env, "\n") + "\n"
+	for _, secret := range []string{"KODE_API_KEY=", "KODE_REMOTE_API_KEY=", "MY_PROVIDER_KEY=", "FROM_KODE_DOTENV=", "OPENAI_API_KEY="} {
+		if strings.Contains(joined, "\n"+secret) {
+			t.Errorf("kode's own key %s reached the user's command", secret)
+		}
+	}
+	for _, kept := range []string{"GH_TOKEN=ghp-user", "SSH_AUTH_SOCK=/tmp/agent.sock", "AWS_PROFILE=dev", "KODE_TEST_PLAIN=visible", "PATH="} {
+		if !strings.Contains(joined, "\n"+kept) {
+			t.Errorf("the user's %s is missing from the command's environment", kept)
+		}
+	}
+
+	res, err := reg.RunUserCommand(ctx, "false")
+	if err != nil || res.ExitCode != 2 || res.Stderr != "boom" || res.Stdout != "" {
+		t.Fatalf("failing command = %+v, %v", res, err)
+	}
+}
+
+func TestRunUserCommandReturnsWhatItPrintedWhenInterrupted(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	started := make(chan struct{})
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		Runner: func(ctx context.Context, _ procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			close(started)
+			<-ctx.Done()
+			return procgroup.Result{Stdout: []byte("partial\n"), ExitCode: -1}, ctx.Err()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { <-started; cancel() }()
+	res, err := reg.RunUserCommand(ctx, "sleep 60")
+	if !errors.Is(err, context.Canceled) || res.Stdout != "partial" {
+		t.Fatalf("interrupted run = %+v, %v; want context.Canceled and the partial output", res, err)
+	}
+}

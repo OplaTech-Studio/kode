@@ -1,0 +1,97 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.goos }}/${{ matrix.goarch }})
+    strategy:
+      matrix:
+        include:
+          - { goos: darwin, goarch: arm64, runner: macos-latest, cc: clang }
+          # Built on the arm64 runner: Apple clang targets x86_64 with -arch.
+          - { goos: darwin, goarch: amd64, runner: macos-latest, cc: clang -arch x86_64 }
+          - { goos: linux, goarch: amd64, runner: ubuntu-latest, cc: gcc }
+          - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm, cc: gcc }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        shell: bash
+        env:
+          # Tree-sitter grammars are C, so every target builds with cgo.
+          CGO_ENABLED: "1"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CC: ${{ matrix.cc }}
+          # Go 1.27 itself targets macOS 13; keep the C objects at the same
+          # floor instead of the runner's SDK version.
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
+        run: |
+          set -euo pipefail
+          ldflags="-s -w -X main.version=${GITHUB_REF_NAME} -X main.commit=${GITHUB_SHA::7} -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          tags=""
+          if [ "$GOOS" = linux ]; then
+            # Fully static so the binary runs on any glibc or musl distribution;
+            # netgo/osusergo keep the resolver and user lookup out of libc.
+            tags="netgo,osusergo"
+            ldflags="$ldflags -linkmode external -extldflags -static"
+          fi
+          go build -trimpath -tags "$tags" -ldflags "$ldflags" -o kode ./cmd/kode
+
+      - name: Smoke test
+        # The arm64 macOS runner cannot execute the x86_64 binary.
+        if: matrix.goos != 'darwin' || matrix.goarch == 'arm64'
+        run: ./kode --version
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="kode_${GITHUB_REF_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}"
+          mkdir -p dist
+          # COPYFILE_DISABLE keeps macOS tar from adding ._ metadata entries.
+          COPYFILE_DISABLE=1 tar -czf "dist/${name}.tar.gz" kode LICENSE README.md
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kode-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.tar.gz > checksums.txt && cat checksums.txt
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/checksums.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes $prerelease

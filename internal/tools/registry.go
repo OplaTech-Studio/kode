@@ -1,0 +1,431 @@
+package tools
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/llm"
+)
+
+const (
+	defaultMaxInlineBytes = 32 * 1024
+	defaultMaxInlineLines = 300
+	keepHeadLines         = 40
+	keepTailLines         = 40
+	maxDiagnosticLines    = 40
+)
+
+var diagnosticLinePattern = regexp.MustCompile(`(?i)(^---\s*FAIL:|\bFAIL\b|\bpanic:|\bfatal:|\berror:|\bundefined:|\.go:\d+:\d+:|\.ts:\d+:\d+:|\.py:\d+:)`)
+
+// TruncatorOptions configures Smart Output Truncation thresholds.
+type TruncatorOptions struct {
+	MaxBytes int
+	MaxLines int
+	TmpDir   string
+}
+
+// Truncator condenses oversized tool outputs while preserving compiler/test failure
+// diagnostics and writing the full untruncated log into ~/.kode/projects/<repo-id>/tmp/logs/.
+type Truncator struct {
+	maxBytes int
+	maxLines int
+	tmpDir   string
+}
+
+// NewTruncator creates a Smart Output Truncator.
+func NewTruncator(opts TruncatorOptions) *Truncator {
+	maxB := opts.MaxBytes
+	if maxB <= 0 {
+		maxB = defaultMaxInlineBytes
+	}
+	maxL := opts.MaxLines
+	if maxL <= 0 {
+		maxL = defaultMaxInlineLines
+	}
+	return &Truncator{
+		maxBytes: maxB,
+		maxLines: maxL,
+		tmpDir:   opts.TmpDir,
+	}
+}
+
+// Truncate returns content unchanged when within inline limits; otherwise writes the
+// full content to tmpDir and returns head + salient error lines + tail + saved log path.
+func (t *Truncator) Truncate(toolName, content string) string {
+	if t == nil || content == "" {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	if len(content) <= t.maxBytes && len(lines) <= t.maxLines {
+		return content
+	}
+
+	savedPath := t.saveOverflowLog(toolName, content)
+
+	headCount := min(keepHeadLines, max(5, t.maxLines/3))
+	tailCount := min(keepTailLines, max(5, t.maxLines/3))
+	if headCount+tailCount >= len(lines) {
+		// Single huge line (e.g. minified bundle): slice on UTF-8 rune boundaries safely.
+		prefix := sliceUTF8Prefix(content, min(len(content), t.maxBytes/2))
+		suffix := ""
+		if len(content) > t.maxBytes {
+			start := len(content) - t.maxBytes/4
+			for start < len(content) && !utf8.RuneStart(content[start]) {
+				start++
+			}
+			suffix = content[start:]
+		}
+		return formatByteTruncation(prefix, suffix, len(content), savedPath)
+	}
+
+	head := lines[:headCount]
+	middle := lines[headCount : len(lines)-tailCount]
+	tail := lines[len(lines)-tailCount:]
+
+	salient := make([]string, 0, min(maxDiagnosticLines, len(middle)))
+	for idx, line := range middle {
+		if diagnosticLinePattern.MatchString(line) {
+			lineNo := headCount + idx + 1
+			salient = append(salient, fmt.Sprintf("  [line %d] %s", lineNo, truncateSingleLine(line, 240)))
+			if len(salient) >= maxDiagnosticLines {
+				break
+			}
+		}
+	}
+
+	var b strings.Builder
+	for _, l := range head {
+		b.WriteString(truncateSingleLine(l, 512))
+		b.WriteByte('\n')
+	}
+	_, _ = fmt.Fprintf(&b, "\n... [%d lines omitted] ...\n", len(middle))
+	if len(salient) > 0 {
+		b.WriteString("salient diagnostics from omitted region:\n")
+		for _, s := range salient {
+			b.WriteString(s)
+			b.WriteByte('\n')
+		}
+	}
+	b.WriteByte('\n')
+	for i, l := range tail {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(truncateSingleLine(l, 512))
+	}
+	b.WriteString(formatTruncationTrailer(len(middle), len(content), savedPath))
+	return b.String()
+}
+
+// saveOverflowLog writes content to a new file with an unguessable name in
+// tmpDir. kode runs outside the sandbox, so the write must never follow a
+// symlink: the file is created through an *os.Root with O_EXCL|O_NOFOLLOW,
+// and tmpDir and its parent must be real directories.
+func (t *Truncator) saveOverflowLog(toolName, content string) string {
+	if strings.TrimSpace(t.tmpDir) == "" {
+		return ""
+	}
+	if err := os.MkdirAll(t.tmpDir, 0o700); err != nil {
+		return ""
+	}
+	for _, dir := range []string{t.tmpDir, filepath.Dir(t.tmpDir)} {
+		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+			return ""
+		}
+	}
+	root, err := os.OpenRoot(t.tmpDir)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = root.Close() }()
+
+	filename := fmt.Sprintf("%s-%d-%s.log", sanitizeLabel(toolName), time.Now().UnixMilli(), rand.Text()[:16])
+	f, err := root.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return ""
+	}
+	_, writeErr := f.WriteString(content)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		_ = root.Remove(filename)
+		return ""
+	}
+	return filepath.Join(t.tmpDir, filename)
+}
+
+func sanitizeLabel(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		ch := name[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' {
+			b.WriteByte(ch)
+		}
+	}
+	if b.Len() == 0 {
+		return "tool"
+	}
+	return b.String()
+}
+
+func truncateSingleLine(line string, maxBytes int) string {
+	if len(line) <= maxBytes {
+		return line
+	}
+	return sliceUTF8Prefix(line, maxBytes) + "... [line truncated]"
+}
+
+func sliceUTF8Prefix(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+func formatByteTruncation(prefix, suffix string, totalBytes int, savedPath string) string {
+	var b strings.Builder
+	b.WriteString(prefix)
+	b.WriteString("\n... [bytes omitted] ...\n")
+	if suffix != "" {
+		b.WriteString(suffix)
+	}
+	b.WriteString(formatTruncationTrailer(0, totalBytes, savedPath))
+	return b.String()
+}
+
+func formatTruncationTrailer(omittedLines, totalBytes int, savedPath string) string {
+	if savedPath != "" {
+		return fmt.Sprintf(
+			"\n[output truncated: omitted %d lines (%d total bytes); full log saved to %s — use read_file with start_line/end_line to inspect]",
+			omittedLines,
+			totalBytes,
+			savedPath,
+		)
+	}
+	return fmt.Sprintf("\n[output truncated: omitted %d lines (%d total bytes)]", omittedLines, totalBytes)
+}
+
+// Registry maintains registered tools in deterministic alphabetical order (preserving
+// Prompt Cache invariance) and applies Smart Output Truncation on Execute.
+type Registry struct {
+	mu        sync.RWMutex
+	tools     map[string]Tool
+	truncator *Truncator
+	closers   []func() error
+}
+
+// NewRegistry constructs an empty tool Registry.
+func NewRegistry(truncator *Truncator) *Registry {
+	return &Registry{
+		tools:     make(map[string]Tool),
+		truncator: truncator,
+	}
+}
+
+// NewCoreRegistry constructs a Registry preloaded with kode's built-in
+// workspace tools: file reading, editing and writing, glob and grep search,
+// bash, and ask_user.
+func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
+	if opts.WorkspaceRoot == nil {
+		return nil, errors.New("tools: WorkspaceRoot (*os.Root) is required")
+	}
+	st, err := newSharedFSState(opts)
+	if err != nil {
+		return nil, err
+	}
+
+	truncOpts := opts.Truncator
+	if truncOpts.TmpDir == "" {
+		truncOpts.TmpDir = opts.Workspace.TmpDir
+	}
+	reg := NewRegistry(NewTruncator(truncOpts))
+	reg.closers = append(reg.closers, st.Close)
+
+	coreTools := []Tool{
+		newReadFileTool(st),
+		newEditFileTool(st),
+		newWriteFileTool(st),
+		newGlobTool(st),
+		newGrepTool(st),
+		newShellTool(st),
+		newAskUserTool(st),
+	}
+	for _, tl := range coreTools {
+		if regErr := reg.Register(tl); regErr != nil {
+			_ = reg.Close()
+			return nil, regErr
+		}
+	}
+	return reg, nil
+}
+
+// Register adds t to the registry, rejecting duplicate or empty names.
+func (r *Registry) Register(t Tool) error {
+	if t == nil {
+		return errors.New("tools: cannot register nil tool")
+	}
+	name := strings.TrimSpace(t.Spec().Name)
+	if name == "" {
+		return errors.New("tools: tool name must not be empty")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.tools[name]; exists {
+		return fmt.Errorf("tools: duplicate tool registration %q", name)
+	}
+	r.tools[name] = t
+	return nil
+}
+
+// RegisterProvider registers all tools returned by p.
+func (r *Registry) RegisterProvider(ctx context.Context, p Provider) error {
+	list, err := p.Tools(ctx)
+	if err != nil {
+		return err
+	}
+	for _, t := range list {
+		if err := r.Register(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Get looks up a registered tool by exact name.
+func (r *Registry) Get(name string) (Tool, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	t, ok := r.tools[name]
+	return t, ok
+}
+
+// Specs returns all registered tool specifications sorted strictly by Name.
+func (r *Registry) Specs() []llm.ToolSpec {
+	r.mu.RLock()
+	out := make([]llm.ToolSpec, 0, len(r.tools))
+	for _, t := range r.tools {
+		out = append(out, t.Spec())
+	}
+	r.mu.RUnlock()
+
+	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return out
+}
+
+// Execute invokes the named tool and applies Smart Output Truncation to its output.
+func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) (CallOutput, error) {
+	t, ok := r.Get(name)
+	if !ok {
+		return CallOutput{
+			Content: fmt.Sprintf("unknown tool %q", name),
+			IsError: true,
+		}, nil
+	}
+	out, err := t.Execute(ctx, args)
+	if err != nil {
+		return out, err
+	}
+	// read_file already bounds line ranges; avoid re-truncating read_file slices into tmp logs.
+	if name != "read_file" && r.truncator != nil {
+		out.Content = r.truncator.Truncate(name, out.Content)
+	}
+	return out, nil
+}
+
+// Risk returns the RiskLevel and compact UI summary for a registered tool call.
+func (r *Registry) Risk(name string, args json.RawMessage) (RiskLevel, string) {
+	t, ok := r.Get(name)
+	if !ok {
+		return RiskExecShell, name
+	}
+	return t.Risk(args)
+}
+
+// Close releases any auxiliary *os.Root handles opened during the session.
+func (r *Registry) Close() error {
+	r.mu.Lock()
+	closers := slices.Clone(r.closers)
+	r.closers = nil
+	r.mu.Unlock()
+
+	var firstErr error
+	for _, fn := range closers {
+		if err := fn(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+type agentExecutorAdapter struct {
+	reg *Registry
+}
+
+// AsAgentExecutor adapts a tools.Registry to agent.ToolExecutor without introducing
+// a package dependency from internal/agent back into internal/tools.
+func AsAgentExecutor(reg *Registry) agent.ToolExecutor {
+	return agentExecutorAdapter{reg: reg}
+}
+
+func (a agentExecutorAdapter) Specs() []llm.ToolSpec {
+	return a.reg.Specs()
+}
+
+func (a agentExecutorAdapter) Risk(name string, args json.RawMessage) (agent.ToolRisk, string) {
+	lvl, sum := a.reg.Risk(name, args)
+	switch lvl {
+	case RiskReadOnly:
+		return agent.ToolRiskReadOnly, sum
+	case RiskEditFile:
+		return agent.ToolRiskEditFile, sum
+	default:
+		return agent.ToolRiskExecShell, sum
+	}
+}
+
+func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args json.RawMessage) (agent.ToolResult, error) {
+	out, err := a.reg.Execute(ctx, name, args)
+	if err != nil {
+		return agent.ToolResult{}, err
+	}
+	return agent.ToolResult{
+		Content:      out.Content,
+		Summary:      out.Summary,
+		IsError:      out.IsError,
+		UserRejected: out.UserRejected,
+		Feedback:     out.Feedback,
+	}, nil
+}
+
+// BindSubagentScope attaches an isolated ReadTracker and narrowed Authorizer to ctx
+// for each spawned sub-agent (explore_codebase or task).
+func BindSubagentScope(ctx context.Context, scope agent.SubagentScope) context.Context {
+	return WithAgentContext(ctx, AgentContext{
+		Name:        scope.Name,
+		IsSubagent:  scope.IsSubagent,
+		Authorizer:  scope.Authorizer,
+		ReadTracker: NewReadTracker(),
+	})
+}

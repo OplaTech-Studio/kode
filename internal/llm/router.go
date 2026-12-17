@@ -1,0 +1,329 @@
+package llm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/SangTran-127/kode/internal/config"
+)
+
+// UsageSummary aggregates session-wide token consumption, cache efficiency, and cost.
+type UsageSummary struct {
+	Turns             int
+	LastPromptTokens  int
+	InputTokens       int
+	CachedInputTokens int
+	OutputTokens      int
+	EmbeddingTokens   int
+	TotalCostUSD      float64
+	HasCostUSD        bool
+}
+
+// CacheHitRatio returns the percentage (0..100) of input tokens served from prompt cache.
+func (s UsageSummary) CacheHitRatio() float64 {
+	if s.InputTokens <= 0 {
+		return 0
+	}
+	return (float64(s.CachedInputTokens) / float64(s.InputTokens)) * 100.0
+}
+
+// Router resolves role-specific models (main, fast, compact, embedding) to their
+// configured provider clients and tracks cumulative session usage.
+type Router struct {
+	clients map[string]Client
+
+	mu      sync.RWMutex
+	models  config.ModelsConfig
+	summary UsageSummary
+}
+
+// NewRouter constructs a Router from named provider clients and model bindings.
+func NewRouter(clients map[string]Client, models config.ModelsConfig) (*Router, error) {
+	if len(clients) == 0 {
+		return nil, errors.New("llm router requires at least one provider client")
+	}
+	r := &Router{
+		clients: maps.Clone(clients),
+		models:  models,
+	}
+	if _, _, err := r.Main(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// Main returns the primary coding/reasoning client and model specification.
+func (r *Router) Main() (Client, config.ModelSpec, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.resolveLocked(r.models.Main, true)
+}
+
+// Fast returns the fast/cheap sub-agent client and model spec, falling back to Main when unset.
+func (r *Router) Fast() (Client, config.ModelSpec, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	spec := r.models.Fast
+	if strings.TrimSpace(spec.Model) == "" {
+		spec = r.models.Main
+	}
+	return r.resolveLocked(spec, true)
+}
+
+// Compact returns the compaction client and model spec, defaulting to Main when unset.
+func (r *Router) Compact() (Client, config.ModelSpec, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	spec := r.models.Compact
+	if strings.TrimSpace(spec.Model) == "" {
+		spec = r.models.Main
+	}
+	return r.resolveLocked(spec, true)
+}
+
+// Embedding returns the optional embedding client and model spec.
+// When no embedding model is configured, configured is false and err is nil.
+func (r *Router) Embedding() (client Client, spec config.ModelSpec, configured bool, err error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	spec = r.models.Embedding
+	if strings.TrimSpace(spec.Model) == "" {
+		return nil, config.ModelSpec{}, false, nil
+	}
+	c, resolved, err := r.resolveLocked(spec, true)
+	if err != nil {
+		return nil, config.ModelSpec{}, false, err
+	}
+	return c, resolved, true, nil
+}
+
+// Reconfigure atomically swaps provider clients and role model bindings (for
+// first-run onboarding and /setup) while preserving cumulative session usage.
+func (r *Router) Reconfigure(clients map[string]Client, models config.ModelsConfig) error {
+	if len(clients) == 0 {
+		return errors.New("llm router requires at least one provider client")
+	}
+	nextClients := maps.Clone(clients)
+	if _, _, err := resolveFrom(nextClients, models.Main, true); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.clients = nextClients
+	r.models = models
+	return nil
+}
+
+// Embed embeds inputs with the embedding role and counts the tokens the provider
+// reports in the session usage. With no inputs it only reports the model.
+// When no embedding model is configured, configured is false and err is nil.
+func (r *Router) Embed(ctx context.Context, inputs []string) (model string, vectors [][]float32, configured bool, err error) {
+	client, spec, configured, err := r.Embedding()
+	if !configured || err != nil {
+		return "", nil, configured, err
+	}
+	if len(inputs) == 0 {
+		return spec.Model, nil, true, nil
+	}
+	ue, ok := client.(UsageEmbedder)
+	if !ok {
+		vectors, err = client.Embed(ctx, spec.Model, inputs)
+		return spec.Model, vectors, true, err
+	}
+	vectors, usage, err := ue.EmbedWithUsage(ctx, spec.Model, inputs)
+	r.recordEmbeddingUsage(spec, usage)
+	return spec.Model, vectors, true, err
+}
+
+// recordEmbeddingUsage adds embedding tokens and their cost. It leaves turns and
+// prompt tokens alone, which describe the chat context.
+func (r *Router) recordEmbeddingUsage(spec config.ModelSpec, usage TokenUsage) {
+	in := max(0, usage.InputTokens)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.summary.EmbeddingTokens += in
+	switch {
+	case usage.HasReportedCost:
+		r.summary.TotalCostUSD += usage.ReportedCostUSD
+		r.summary.HasCostUSD = true
+	case spec.Pricing.InputPer1M > 0:
+		r.summary.TotalCostUSD += float64(in) * spec.Pricing.InputPer1M / 1_000_000.0
+		r.summary.HasCostUSD = true
+	}
+}
+
+// SelectMain switches the main model at runtime (for /model). A name listed
+// in models.choices brings its own provider, context window, pricing and
+// reasoning levels, and effort (empty for the choice's default) must be one of
+// them. Any other name keeps the current provider and context window, clears
+// pricing so /cost never misreports, and reports listed=false.
+func (r *Router) SelectMain(modelName, effort string) (spec config.ModelSpec, listed bool, err error) {
+	name := strings.TrimSpace(modelName)
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if name == "" {
+		return config.ModelSpec{}, false, errors.New("model name must not be empty")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	next := r.models.Main
+	if choice, ok := r.models.FindChoice(name); ok {
+		next, listed = choice, true
+		if effort != "" {
+			if !slices.Contains(choice.Efforts, effort) {
+				if len(choice.Efforts) == 0 {
+					return config.ModelSpec{}, true, fmt.Errorf("%s has no reasoning levels to choose", choice.Model)
+				}
+				return config.ModelSpec{}, true, fmt.Errorf("%s reasoning level must be one of: %s", choice.Model, strings.Join(choice.Efforts, ", "))
+			}
+			next.ReasoningEffort = effort
+		}
+	} else {
+		if effort != "" && !slices.Contains(config.ReasoningEfforts, effort) {
+			return config.ModelSpec{}, false, fmt.Errorf("reasoning level must be one of: %s", strings.Join(config.ReasoningEfforts, ", "))
+		}
+		if name != next.Model {
+			next.Pricing = config.ModelPricing{}
+			next.Efforts = nil
+			// Unknown model: do not assume it can read images.
+			next.Vision = false
+		}
+		next.Model = name
+		next.ReasoningEffort = effort
+	}
+	if _, ok := r.clients[providerOrDefault(next.Provider)]; !ok {
+		return config.ModelSpec{}, listed, fmt.Errorf("provider %q for %s is not configured", providerOrDefault(next.Provider), next.Model)
+	}
+	r.models.Main = next
+	return next, listed, nil
+}
+
+// SetMain switches the main model to spec, a model the caller already knows
+// in full (a configured choice or models.main), so its own context window,
+// pricing and reasoning levels apply. effort must be one of spec.Efforts.
+func (r *Router) SetMain(spec config.ModelSpec) error {
+	if strings.TrimSpace(spec.Model) == "" {
+		return errors.New("model name must not be empty")
+	}
+	if e := spec.ReasoningEffort; e != "" && len(spec.Efforts) > 0 && !slices.Contains(spec.Efforts, e) {
+		return fmt.Errorf("%s reasoning level must be one of: %s", spec.Model, strings.Join(spec.Efforts, ", "))
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.clients[providerOrDefault(spec.Provider)]; !ok {
+		return fmt.Errorf("provider %q for %s is not configured", providerOrDefault(spec.Provider), spec.Model)
+	}
+	r.models.Main = spec
+	return nil
+}
+
+// SetChoices replaces models.choices for this session (after /model added or
+// removed one and saved the file).
+func (r *Router) SetChoices(choices []config.ModelSpec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.models.Choices = slices.Clone(choices)
+}
+
+// SetFast switches the fast model for this session.
+func (r *Router) SetFast(spec config.ModelSpec) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.models.Fast = spec
+}
+
+// ListModels asks provider for the models it serves. A provider whose client
+// cannot list models reports an error.
+func (r *Router) ListModels(ctx context.Context, provider string) ([]ModelInfo, error) {
+	r.mu.RLock()
+	c, ok := r.clients[providerOrDefault(provider)]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("provider %q is not registered", providerOrDefault(provider))
+	}
+	lister, ok := c.(ModelLister)
+	if !ok {
+		return nil, errors.New("this provider cannot list its models")
+	}
+	return lister.ListModels(ctx)
+}
+
+func providerOrDefault(p string) string {
+	if p == "" {
+		return "default"
+	}
+	return p
+}
+
+// ModelsSnapshot returns a copy of the currently active role model bindings.
+func (r *Router) ModelsSnapshot() config.ModelsConfig {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.models
+}
+
+// RecordUsage updates cumulative session token and cost counters.
+func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
+	in := max(0, usage.InputTokens)
+	cached := min(max(0, usage.CachedInputTokens), in)
+	out := max(0, usage.OutputTokens)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.summary.Turns++
+	if in > 0 {
+		r.summary.LastPromptTokens = in
+	}
+	r.summary.InputTokens += in
+	r.summary.CachedInputTokens += cached
+	r.summary.OutputTokens += out
+
+	if usage.HasReportedCost {
+		r.summary.TotalCostUSD += usage.ReportedCostUSD
+		r.summary.HasCostUSD = true
+		return
+	}
+
+	p := spec.Pricing
+	if p.InputPer1M > 0 || p.CachedPer1M > 0 || p.OutputPer1M > 0 {
+		uncached := in - cached
+		turnCost := (float64(uncached)*p.InputPer1M +
+			float64(cached)*p.CachedPer1M +
+			float64(out)*p.OutputPer1M) / 1_000_000.0
+		r.summary.TotalCostUSD += turnCost
+		r.summary.HasCostUSD = true
+	}
+}
+
+// Summary returns a snapshot of session token and cost totals.
+func (r *Router) Summary() UsageSummary {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.summary
+}
+
+func (r *Router) resolveLocked(spec config.ModelSpec, requireModel bool) (Client, config.ModelSpec, error) {
+	return resolveFrom(r.clients, spec, requireModel)
+}
+
+func resolveFrom(clients map[string]Client, spec config.ModelSpec, requireModel bool) (Client, config.ModelSpec, error) {
+	if requireModel && strings.TrimSpace(spec.Model) == "" {
+		return nil, config.ModelSpec{}, errors.New("model name is empty")
+	}
+	prov := spec.Provider
+	if prov == "" {
+		prov = "default"
+		spec.Provider = prov
+	}
+	c, ok := clients[prov]
+	if !ok {
+		return nil, config.ModelSpec{}, fmt.Errorf("provider %q is not registered", prov)
+	}
+	return c, spec, nil
+}

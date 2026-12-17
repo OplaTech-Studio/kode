@@ -1,0 +1,113 @@
+version: "2"
+linters:
+  enable:
+    - bodyclose
+    - depguard
+    - durationcheck
+    - errorlint
+    - fatcontext
+    - forbidigo
+    - makezero
+    - misspell
+    - nilerr
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+  settings:
+    depguard:
+      rules:
+        foundation_pure:
+          # "**/x/**/*.go" needs a subdirectory and never matched the package's
+          # own files, so each package is listed as "**/x/*.go".
+          files:
+            - "**/internal/config/*.go"
+            - "**/internal/logging/*.go"
+            - "**/internal/httpclient/*.go"
+            - "**/internal/procgroup/*.go"
+            - "**/internal/sqlite/*.go"
+            - "**/internal/pathguard/*.go"
+            - "**/internal/crash/*.go"
+            - "!$test"
+          deny:
+            # A prefix match, so feature packages added later are covered too.
+            - pkg: github.com/SangTran-127/kode/internal
+              desc: "foundation packages (config, logging, httpclient, procgroup, sqlite, pathguard, crash) must not import other kode packages"
+        terminal_control:
+          files:
+            - "$all"
+            - "!**/internal/ui/*.go"
+            - "!**/cmd/kode/*.go"
+          deny:
+            - pkg: golang.org/x/term
+              desc: "only internal/ui and cmd/kode may put the terminal in raw mode or query it"
+        raw_syscalls:
+          files:
+            - "$all"
+            - "!**/internal/ui/*.go"
+            - "!**/cmd/kode/*.go"
+            - "!**/internal/procgroup/*.go"
+          deny:
+            - pkg: golang.org/x/sys/unix
+              desc: "golang.org/x/sys/unix is limited to terminal handling (internal/ui, cmd/kode) and process reaping (internal/procgroup)"
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^fmt\.Print(f|ln)?$'
+          msg: "only cmd/kode and internal/ui may write to terminal output; use logging.FromContext(ctx) or ui renderers"
+        - pattern: '^(os\.(Stdout|Stderr|Stdin|NewFile)|(syscall|unix)\.(Stdin|Stdout|Stderr))$'
+          msg: "only cmd/kode and internal/ui may write to terminal output; use logging.FromContext(ctx) or ui renderers"
+        - pattern: '^print(ln)?$'
+          msg: "only cmd/kode and internal/ui may write to terminal output; use logging.FromContext(ctx) or ui renderers"
+        - pattern: '^log\.(Print|Printf|Println|Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln|Default|Writer|Output|SetOutput)$'
+          msg: "use internal/logging instead of stdlib log"
+        - pattern: '^slog\.(Debug|Info|Warn|Error|Log|LogAttrs|DebugContext|InfoContext|WarnContext|ErrorContext|Default|SetDefault)$'
+          msg: "use internal/logging instead of the log/slog default logger, which writes to stderr"
+        - pattern: '^os\.(Getenv|LookupEnv|Environ)$'
+          msg: "only internal/config may read environment variables"
+        - pattern: '^(syscall|unix)\.(Getenv|Environ)$'
+          msg: "only internal/config may read environment variables"
+        - pattern: '^http\.(Get|Post|PostForm|Head|DefaultClient)$'
+          msg: "use internal/httpclient with context instead of package-level http helpers"
+        - pattern: '^exec\.(Command|CommandContext|Cmd)$'
+          msg: "use internal/procgroup so child processes run with Setpgid and group termination"
+        - pattern: '^os\.StartProcess$'
+          msg: "use internal/procgroup so child processes run with Setpgid and group termination"
+        - pattern: '^(syscall|unix)\.(Exec|ForkExec|StartProcess)$'
+          msg: "use internal/procgroup so child processes run with Setpgid and group termination"
+        - pattern: '^context\.(Background|TODO)$'
+          msg: "propagate caller ctx instead of context.Background/TODO"
+  exclusions:
+    rules:
+      - path: _test\.go$
+        linters:
+          - forbidigo
+      - path: ^cmd/
+        linters:
+          - forbidigo
+      - path: ^internal/ui/
+        text: "only cmd/kode and internal/ui may write to terminal output"
+        linters:
+          - forbidigo
+      - path: ^internal/config/
+        text: "only internal/config may read environment variables"
+        linters:
+          - forbidigo
+      - path: ^internal/procgroup/
+        text: "use internal/procgroup"
+        linters:
+          - forbidigo
+      # The Landlock helper is the process that restricts itself and then
+      # replaces itself with the sandboxed command, passing kode's already
+      # filtered child environment through unchanged.
+      - path: ^internal/sandbox/landlock_linux\.go$
+        source: 'syscall\.Exec\(resolvedTarget, execArgv, os\.Environ\(\)\)'
+        linters:
+          - forbidigo
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/SangTran-127/kode

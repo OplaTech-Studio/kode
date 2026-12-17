@@ -1,0 +1,282 @@
+package ui_test
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rivo/uniseg"
+
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+func TestMarkdownBlocksGetExactlyOneBlankLineBetweenThem(t *testing.T) {
+	t.Parallel()
+
+	src := strings.Join([]string{
+		"",
+		"",
+		"Intro paragraph",
+		"continues here.",
+		"# Heading",
+		"Text right under it.",
+		"- one",
+		"- two",
+		"```go",
+		"x := 1",
+		"",
+		"```",
+		"| a | b |",
+		"| - | - |",
+		"| 1 | 2 |",
+		"> quoted",
+		"> still quoted",
+		"",
+		"",
+		"",
+		"Second paragraph.",
+		"## Another",
+		"## Heading pair",
+		"",
+		"",
+	}, "\n")
+	want := strings.Join([]string{
+		"⏺ Intro paragraph",
+		"  continues here.",
+		"",
+		"  Heading",
+		"",
+		"  Text right under it.",
+		"",
+		"  • one",
+		"  • two",
+		"",
+		"  x := 1",
+		"",
+		"",
+		"  ┌─────┬─────┐",
+		"  │ a   │ b   │",
+		"  ├─────┼─────┤",
+		"  │ 1   │ 2   │",
+		"  └─────┴─────┘",
+		"",
+		"  │ quoted",
+		"  │ still quoted",
+		"",
+		"  Second paragraph.",
+		"",
+		"  Another",
+		"",
+		"  Heading pair",
+		"",
+	}, "\n")
+
+	for _, chunk := range []int{0, 1, 3, 7} {
+		if got := renderMD(src, true, 58, chunk); got != want {
+			t.Errorf("chunk size %d:\n%s\nwant:\n%s", chunk, got, want)
+		}
+	}
+}
+
+func TestMarkdownCRLFStreamClosesCodeFences(t *testing.T) {
+	t.Parallel()
+
+	src := "Intro\r\n```go\r\nx := 1\r\n```\r\nafter the block\r\n"
+	for _, chunk := range []int{0, 1, 2, 5} {
+		out := renderMD(src, true, 60, chunk)
+		if strings.Contains(out, `\x0d`) {
+			t.Errorf("chunk %d: carriage return shown as an escape:\n%s", chunk, out)
+		}
+		if !strings.Contains(out, "\n  x := 1\n") {
+			t.Errorf("chunk %d: code line not clean:\n%s", chunk, out)
+		}
+		if !strings.Contains(out, "\n  after the block\n") {
+			t.Errorf("chunk %d: text after the closing fence stayed inside the block:\n%s", chunk, out)
+		}
+	}
+
+	// A lone carriage return is still escaped, also when it ends a chunk.
+	for _, chunk := range []int{0, 2} {
+		if out := renderMD("a\rb", true, 60, chunk); !strings.Contains(out, `a\x0db`) {
+			t.Errorf("chunk %d: lone CR = %q, want it escaped", chunk, out)
+		}
+	}
+	var raw bytes.Buffer
+	s := ui.NewRenderer(&raw, ui.NewStyles(true)).BeginStream()
+	_ = s.WriteText("line one\r")
+	_ = s.WriteText("\nline two\r")
+	_ = s.Finish()
+	if got := raw.String(); got != "line one\nline two\\x0d\n" {
+		t.Errorf("raw stream = %q", got)
+	}
+}
+
+func TestMarkdownEmphasisNeedsFlankingDelimiters(t *testing.T) {
+	t.Parallel()
+
+	literal := "Match **/*.go and src/*/x/*.go, then a * b * c and 2*3*4."
+	if out := renderMD(literal, true, 100, 0); !strings.Contains(out, literal) {
+		t.Errorf("globs or operators changed:\n%s", out)
+	}
+	if out := renderMD(literal, false, 100, 0); strings.Contains(out, "\x1b[3m") || strings.Contains(out, "\x1b[1m") {
+		t.Errorf("globs or operators were styled: %q", out)
+	}
+
+	styled := renderMD("An *italic* word, **bold** text and _under_ plus snake_case_name.", false, 100, 0)
+	for _, want := range []string{"\x1b[3mitalic\x1b[0m", "\x1b[1mbold\x1b[0m", "\x1b[3munder\x1b[0m", "snake_case_name"} {
+		if !strings.Contains(styled, want) {
+			t.Errorf("missing %q in %q", want, styled)
+		}
+	}
+}
+
+func TestMarkdownWideTableFallsBackToPlainRows(t *testing.T) {
+	t.Parallel()
+
+	src := "| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |\n"
+	out := renderMD(src, true, 30, 0)
+	if strings.Contains(out, "┌") {
+		t.Errorf("table drawn with borders at 30 columns:\n%s", out)
+	}
+	if !strings.Contains(out, "a | b | c | d | e | f") || !strings.Contains(out, "1 | 2 | 3 | 4 | 5 | 6") {
+		t.Errorf("rows not printed as plain text:\n%s", out)
+	}
+	assertMaxWidth(t, out, 30)
+}
+
+func TestMarkdownCodeBlockHasNoFrameOrLabel(t *testing.T) {
+	t.Parallel()
+
+	for _, noColor := range []bool{true, false} {
+		out := renderMD("Intro\n```"+strings.Repeat("x", 120)+"\ncode\n```\nafter\n", noColor, 40, 0)
+		if strings.ContainsAny(out, "╭╰│") || strings.Contains(out, "xxx") {
+			t.Errorf("noColor=%v: frame or language label drawn:\n%s", noColor, out)
+		}
+		if plain := stripANSI(out); plain != "⏺ Intro\n\n  code\n\n  after\n" {
+			t.Errorf("noColor=%v: got %q", noColor, plain)
+		}
+	}
+}
+
+func TestMarkdownCodeLinesWrapAtTheirIndentInsideLists(t *testing.T) {
+	t.Parallel()
+
+	// 30 columns: rows end at column 29, so 25 code cells fit after "  " and
+	// the item's 2-column content indent.
+	src := "- item\n  ```\n  " + strings.Repeat("a", 40) + "\n  ```\n"
+	want := strings.Join([]string{
+		"⏺ • item",
+		"",
+		"    " + strings.Repeat("a", 25),
+		"    " + strings.Repeat("a", 15),
+		"",
+	}, "\n")
+	for _, chunk := range []int{0, 1, 4} {
+		if got := renderMD(src, true, 30, chunk); got != want {
+			t.Errorf("chunk %d:\n%q\nwant:\n%q", chunk, got, want)
+		}
+	}
+}
+
+func TestMarkdownLongParagraphPrintsRowsWhileStreaming(t *testing.T) {
+	t.Parallel()
+
+	para := strings.Repeat("streaming words keep arriving ", 20)
+	var buf bytes.Buffer
+	r := ui.NewRenderer(&buf, ui.NewStyles(true))
+	r.SetInteractive(func() int { return 40 })
+	s := r.BeginStream()
+	for i := 0; i < len(para); i += 3 {
+		_ = s.WriteText(para[i:min(len(para), i+3)])
+	}
+	if rows := strings.Count(buf.String(), "\n"); rows < 10 {
+		t.Fatalf("only %d rows printed before the line ended:\n%s", rows, buf.String())
+	}
+	_ = s.Finish()
+	if whole := renderMD(para, true, 40, 0); buf.String() != whole {
+		t.Errorf("streamed rows differ from the whole render:\n%s\nwant:\n%s", buf.String(), whole)
+	}
+
+	// Markup across a row boundary, an unclosed glob, a long word and a list
+	// item all end up exactly as when rendered whole.
+	for _, src := range []string{
+		"Here **a bold phrase that spans the row boundary** then `some code here` and [a link](https://example.com/path) end.",
+		"Files matching **/*.go are scanned when the index refreshes after edits land.",
+		"Token " + strings.Repeat("Zm9vYmFy", 40) + " done.",
+		"- a list item that is long enough to wrap over several rows of output\n",
+		"> a quoted line that is long enough to wrap over several rows of output\n",
+	} {
+		for _, chunk := range []int{1, 4} {
+			if got, want := renderMD(src, true, 40, chunk), renderMD(src, true, 40, 0); got != want {
+				t.Errorf("chunk %d of %q:\n%s\nwant:\n%s", chunk, src, got, want)
+			}
+		}
+	}
+}
+
+func TestStreamOutputHookRunsBeforeFirstPrintedRow(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+	r := ui.NewRenderer(&buf, ui.NewStyles(true))
+	r.SetInteractive(func() int { return 80 })
+	calls, bufAtCall := 0, -1
+	r.OnStreamOutput(func() {
+		calls++
+		bufAtCall = buf.Len()
+	})
+	s := r.BeginStream()
+	_ = s.WriteText("Hello wor")
+	if calls != 0 {
+		t.Fatalf("hook ran before any row was printed")
+	}
+	_ = s.WriteText("ld\nmore\n")
+	_ = s.Finish()
+	if calls != 1 || bufAtCall != 0 {
+		t.Fatalf("hook calls = %d, buffer length at call = %d; want 1 call before any byte", calls, bufAtCall)
+	}
+}
+
+func TestMarkdownLongLinesRenderInLinearTime(t *testing.T) {
+	t.Parallel()
+
+	// Generous bounds: the old renderer took seconds on these inputs; this
+	// also holds under -race on a loaded machine.
+	const limit = 2 * time.Second
+	render := func(src string) time.Duration {
+		start := time.Now()
+		_ = renderMD(src, false, 80, 4)
+		return time.Since(start)
+	}
+	var mixed strings.Builder
+	for _, unit := range []string{" _a", "*a ", "[a", "``a", "~~a ", "\\*", "a**"} {
+		mixed.WriteString(strings.Repeat(unit, (15<<10)/len(unit)) + "\n")
+	}
+	cases := map[string]string{
+		"single word":         strings.Repeat("Zm9v", 32<<10),
+		"underscore line":     strings.Repeat(" _a", (128<<10)/3),
+		"markdown-size lines": mixed.String(),
+	}
+	for name, src := range cases {
+		if d := render(src); d > limit {
+			t.Errorf("%s: %v for %d KiB, want under %v", name, d, len(src)>>10, limit)
+		}
+	}
+
+	// Four times the input takes roughly four times as long, not sixteen.
+	small, large := strings.Repeat("Zm9v _a ", 4<<10), strings.Repeat("Zm9v _a ", 16<<10)
+	ts, tl := render(small), render(large)
+	if tl > 10*ts+50*time.Millisecond {
+		t.Errorf("render time grows faster than linear: %v for 32 KiB, %v for 128 KiB", ts, tl)
+	}
+}
+
+func assertMaxWidth(t *testing.T, out string, cols int) {
+	t.Helper()
+	for i, line := range strings.Split(strings.TrimRight(out, "\n"), "\n") {
+		if w := uniseg.StringWidth(stripANSI(line)); w > cols {
+			t.Errorf("line %d is %d columns wide, over %d: %q", i+1, w, cols, line)
+		}
+	}
+}

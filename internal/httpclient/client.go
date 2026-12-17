@@ -1,0 +1,190 @@
+// Package httpclient provides pooled outbound HTTP calls, bounded JSON body reads,
+// and memory-bounded Server-Sent Events (SSE) scanning.
+package httpclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"time"
+)
+
+const (
+	defaultMaxBodyBytes = 10 << 20 // 10 MiB
+	maxDrainBytes       = 4096
+)
+
+// ErrBodyTooLarge is returned when a non-streaming response exceeds 10 MiB.
+var ErrBodyTooLarge = errors.New("http response body exceeds limit")
+
+// StatusError reports a non-2xx HTTP status from an upstream endpoint.
+type StatusError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *StatusError) Error() string {
+	if e.Body == "" {
+		return fmt.Sprintf("upstream http status %d", e.StatusCode)
+	}
+	return fmt.Sprintf("upstream http status %d: %s", e.StatusCode, e.Body)
+}
+
+// IsRetryableStatus reports whether statusCode is a transient upstream status (429, 502, 503, 504).
+func IsRetryableStatus(statusCode int) bool {
+	switch statusCode {
+	case http.StatusTooManyRequests,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsRetryableError reports whether err represents a transient HTTP or transport failure
+// eligible for retry (excluding caller context cancellation).
+func IsRetryableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+
+	if err, ok := errors.AsType[*StatusError](err); ok {
+		return IsRetryableStatus(err.StatusCode)
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true // server closed the connection mid-response
+	}
+	// http.Client wraps every failure in *url.Error, which itself satisfies
+	// net.Error; look inside it so bad schemes and TLS failures are not retried.
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		err = urlErr.Err
+	}
+	_, ok := errors.AsType[net.Error](err)
+	return ok
+}
+
+// Option configures a Client.
+type Option func(*Client)
+
+// WithTransport overrides the underlying http.RoundTripper.
+func WithTransport(rt http.RoundTripper) Option {
+	return func(c *Client) {
+		if rt != nil {
+			c.httpClient.Transport = rt
+		}
+	}
+}
+
+// Client is a concurrency-safe pooled HTTP client constructed once in bootstrap.
+type Client struct {
+	httpClient *http.Client
+}
+
+// DefaultTransport returns a pooled http.Transport tuned for both JSON calls and SSE streaming.
+func DefaultTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	if responseHeaderTimeout <= 0 {
+		responseHeaderTimeout = 30 * time.Second
+	}
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+}
+
+// New constructs a pooled outbound Client.
+func New(opts ...Option) *Client {
+	c := &Client{
+		httpClient: &http.Client{
+			Transport: DefaultTransport(30 * time.Second),
+			// Never follow redirects: Go keeps Authorization on a same-host
+			// https->http hop and a 307 resends the request body. A 3xx comes
+			// back as a StatusError instead.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
+}
+
+// Do sends req without following redirects. Callers set credentials on each
+// request (never as client-wide defaults, which would follow the client to any
+// URL) and own closing resp.Body.
+func (c *Client) Do(req *http.Request) (*http.Response, error) {
+	return c.httpClient.Do(req)
+}
+
+// DoJSON sends an optional JSON body and decodes a 2xx JSON response into respOut.
+func (c *Client) DoJSON(ctx context.Context, method, url string, reqBody, respOut any) error {
+	var bodyReader io.Reader
+	if reqBody != nil {
+		encoded, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("marshal request: %w", err)
+		}
+		bodyReader = bytes.NewReader(encoded)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if respOut != nil {
+		req.Header.Set("Accept", "application/json")
+	}
+
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainBytes))
+		_ = resp.Body.Close()
+	}()
+
+	data, err := io.ReadAll(io.LimitReader(resp.Body, defaultMaxBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("read response: %w", err)
+	}
+	if int64(len(data)) > defaultMaxBodyBytes {
+		return ErrBodyTooLarge
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		snippet := string(data)
+		if runes := []rune(snippet); len(runes) > 256 {
+			snippet = string(runes[:256])
+		}
+		return &StatusError{StatusCode: resp.StatusCode, Body: snippet}
+	}
+	if respOut != nil && len(data) > 0 {
+		if err := json.Unmarshal(data, respOut); err != nil {
+			return fmt.Errorf("decode response: %w", err)
+		}
+	}
+	return nil
+}

@@ -1,0 +1,859 @@
+package agent
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/crash"
+	"github.com/SangTran-127/kode/internal/llm"
+)
+
+const (
+	defaultMaxLoopSteps      = 40
+	maxParallelReadOnlyCalls = 8
+	maxParallelSubagentCalls = 4
+	maxSubagentCallsPerStep  = 8
+	maxSubagentCallsPerTurn  = 24
+	// defaultMaxTurnInputTokens matches the config default for agent.max_turn_input_tokens.
+	defaultMaxTurnInputTokens = 2_000_000
+	penultimateStepNote       = "\n[system note: final tool step reached; give your final answer next without calling further tools]"
+	skippedAfterRejection     = "skipped because an earlier tool call in this batch was not approved"
+	interruptedToolResult     = "interrupted before this tool call finished"
+	interruptedNote           = "[interrupted]"
+	declinedNote              = "[stopped: a tool action was not approved]"
+	cutOffNote                = "[reply cut off: output token limit reached]"
+)
+
+var errTruncatedArguments = errors.New("arguments are not a valid JSON object, likely truncated because the reply hit " +
+	"the output token limit; the conversation history shows them as {}. Retry with smaller arguments, for example " +
+	"split a large write into several smaller edit_file or write_file calls")
+
+// ToolRisk classifies tool side-effect and concurrency behavior inside the ReAct loop.
+type ToolRisk uint8
+
+const (
+	ToolRiskReadOnly  ToolRisk = iota // read_file, glob, grep, explore_codebase (safe to parallelize)
+	ToolRiskEditFile                  // edit_file, write_file (sequential within a single agent)
+	ToolRiskExecShell                 // bash (sequential within a single agent)
+	ToolRiskSubagent                  // isolated task sub-agents (parallelizable across sibling tasks)
+)
+
+// ToolResult is the consumer-side execution result returned by a ToolExecutor.
+type ToolResult struct {
+	Content      string
+	Summary      string
+	IsError      bool
+	UserRejected bool
+	Feedback     string
+}
+
+// ToolExecutor is the consumer-side tool registry contract (3 methods).
+type ToolExecutor interface {
+	Specs() []llm.ToolSpec
+	Risk(name string, args json.RawMessage) (ToolRisk, string)
+	Execute(ctx context.Context, name string, args json.RawMessage) (ToolResult, error)
+}
+
+// LoopModelRouter resolves role-bound models and records token usage (4 methods).
+type LoopModelRouter interface {
+	Main() (llm.Client, config.ModelSpec, error)
+	Fast() (llm.Client, config.ModelSpec, error)
+	Compact() (llm.Client, config.ModelSpec, error)
+	RecordUsage(spec config.ModelSpec, usage llm.TokenUsage)
+}
+
+// TurnHooks provides optional UI observation callbacks during a ReAct turn.
+type TurnHooks struct {
+	OnStepStart    func(step int)
+	OnStreamDelta  func(ev llm.StreamEvent) error
+	OnStepComplete func(step int, hasToolCalls bool) error
+	// OnToolStart and OnToolDone may be called concurrently from parallel
+	// tool goroutines; implementations must be safe for concurrent use.
+	OnToolStart    func(ev ToolEvent)
+	OnToolDone     func(ev ToolEvent, res ToolResult)
+	OnBudgetAction func(action BudgetAction)
+}
+
+// ToolEvent identifies one tool call for the progress hooks. Index is the
+// call's position among the step's tool calls and Count their total, so a UI
+// can print parallel results in call order.
+type ToolEvent struct {
+	AgentName string
+	ToolName  string
+	Summary   string
+	Step      int
+	Index     int
+	Count     int
+}
+
+// TurnOutcome summarizes a completed user turn.
+type TurnOutcome struct {
+	FinalMessage  llm.Message
+	Steps         int
+	StoppedByUser bool
+	LastUsage     llm.TokenUsage
+	HasUsage      bool
+	ContextWindow int
+	// Notice is text the loop itself wrote and did not stream (step limit,
+	// a declined action, a reply cut off at the token limit), for the UI to show.
+	Notice string
+	// Incomplete reports that the turn ended without a normal final answer;
+	// -p mode exits non-zero.
+	Incomplete bool
+}
+
+// SessionOptions configures a stateful conversation Session with an immutable frozen prefix.
+type SessionOptions struct {
+	Prefix            PrefixOptions
+	PrebuiltSnapshot  *PrefixSnapshot
+	DisableAutoBudget bool
+	InitialHistory    []llm.Message
+}
+
+// Session holds the Frozen Session Prefix Snapshot, append-only conversation history,
+// and context token budget tracker across user turns.
+type Session struct {
+	mu                sync.Mutex
+	prefixOpts        PrefixOptions
+	hasPrefixOpts     bool
+	prefix            PrefixSnapshot
+	history           []llm.Message
+	budget            *BudgetTracker
+	disableAutoBudget bool
+	rules             *DeliveredRules
+}
+
+// DeliveredRules records the workspace directories whose AGENTS.md or
+// CLAUDE.md one agent has already been given inside a tool result. Each
+// Session owns one, so a sub-agent's reads never hide rules from its parent,
+// and the Session forgets it whenever history that may carry those rules is
+// pruned, compacted, cleared or replaced.
+type DeliveredRules struct {
+	mu   sync.Mutex
+	dirs map[string]bool
+}
+
+// NewDeliveredRules returns an empty record.
+func NewDeliveredRules() *DeliveredRules {
+	return &DeliveredRules{dirs: make(map[string]bool)}
+}
+
+// Claim marks dirs as delivered and returns those that were not yet. A nil
+// record claims every directory, so rules are never withheld by mistake.
+func (d *DeliveredRules) Claim(dirs []string) []string {
+	if d == nil {
+		return dirs
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var fresh []string
+	for _, dir := range dirs {
+		if !d.dirs[dir] {
+			d.dirs[dir] = true
+			fresh = append(fresh, dir)
+		}
+	}
+	return fresh
+}
+
+func (d *DeliveredRules) reset() {
+	d.mu.Lock()
+	clear(d.dirs)
+	d.mu.Unlock()
+}
+
+type deliveredRulesKey struct{}
+
+// WithDeliveredRules attaches an agent's record to the context its tools run in.
+func WithDeliveredRules(ctx context.Context, d *DeliveredRules) context.Context {
+	return context.WithValue(ctx, deliveredRulesKey{}, d)
+}
+
+// DeliveredRulesFromContext returns the running agent's record, or nil.
+func DeliveredRulesFromContext(ctx context.Context) *DeliveredRules {
+	d, _ := ctx.Value(deliveredRulesKey{}).(*DeliveredRules)
+	return d
+}
+
+// NewSession captures the Frozen Session Prefix Snapshot once and initializes history.
+// A PrebuiltSnapshot is used as is; when Prefix is also set, /clear captures a
+// fresh snapshot from it, so a resumed session still picks up MEMORY.md edits.
+func NewSession(opts SessionOptions) (*Session, error) {
+	var snap PrefixSnapshot
+	hasOpts := opts.PrebuiltSnapshot == nil || prefixOptionsSet(opts.Prefix)
+	if opts.PrebuiltSnapshot != nil {
+		snap = *opts.PrebuiltSnapshot
+	} else {
+		captured, err := CapturePrefixSnapshot(opts.Prefix)
+		if err != nil {
+			return nil, err
+		}
+		snap = captured
+	}
+
+	hist := make([]llm.Message, len(opts.InitialHistory))
+	for i, m := range opts.InitialHistory {
+		hist[i] = cloneMessage(m)
+	}
+
+	return &Session{
+		prefixOpts:        opts.Prefix,
+		hasPrefixOpts:     hasOpts,
+		prefix:            snap,
+		history:           hist,
+		budget:            NewBudgetTracker(),
+		disableAutoBudget: opts.DisableAutoBudget,
+		rules:             NewDeliveredRules(),
+	}, nil
+}
+
+func prefixOptionsSet(o PrefixOptions) bool {
+	return o.BaseSystemPrompt != "" || o.HomeKodeDir != "" || o.WorktreeRoot != "" ||
+		o.ProjectStateDir != "" || len(o.Tools) > 0 || len(o.Skills) > 0 || o.SkillsLoader != nil
+}
+
+// Prefix returns a copy of the active Frozen Session Prefix Snapshot.
+func (s *Session) Prefix() PrefixSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return PrefixSnapshot{
+		SystemMessage:   s.prefix.SystemMessage,
+		Tools:           s.prefix.ToolsClone(),
+		ToolSpecsSHA256: s.prefix.ToolSpecsSHA256,
+		SystemSHA256:    s.prefix.SystemSHA256,
+	}
+}
+
+// PrefixOptionsSnapshot returns a defensive copy of the session's PrefixOptions.
+func (s *Session) PrefixOptionsSnapshot() PrefixOptions {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := s.prefixOpts
+	cp.Tools = cloneToolSlice(s.prefixOpts.Tools)
+	cp.Skills = slices.Clone(s.prefixOpts.Skills)
+	return cp
+}
+
+// Restore replaces the active prefix snapshot and message history (used by /resume)
+// and resets the context budget anchor.
+func (s *Session) Restore(prefix PrefixSnapshot, history []llm.Message) {
+	snapCopy := PrefixSnapshot{
+		SystemMessage:   prefix.SystemMessage,
+		Tools:           prefix.ToolsClone(),
+		ToolSpecsSHA256: prefix.ToolSpecsSHA256,
+		SystemSHA256:    prefix.SystemSHA256,
+	}
+	histCopy := make([]llm.Message, len(history))
+	for i, m := range history {
+		histCopy[i] = cloneMessage(m)
+	}
+	s.mu.Lock()
+	s.prefix = snapCopy
+	s.history = histCopy
+	s.mu.Unlock()
+	s.budget.Reset()
+	s.rules.reset()
+}
+
+// History returns a defensive clone of non-system conversation history.
+func (s *Session) History() []llm.Message {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]llm.Message, len(s.history))
+	for i, m := range s.history {
+		out[i] = cloneMessage(m)
+	}
+	return out
+}
+
+// Messages returns [FrozenSystemMessage, History...].
+func (s *Session) Messages() []llm.Message {
+	s.mu.Lock()
+	snap := s.prefix
+	hist := slices.Clone(s.history)
+	s.mu.Unlock()
+	return snap.MessagesWithHistory(hist)
+}
+
+// AddUserContext records text the user produced between turns, such as a
+// bash-mode command and its output. Nothing is sent: the next turn's prompt
+// joins the same user message, after this text, so the model reads both
+// together. Calls before that turn add to the same message. The frozen
+// prefix is untouched.
+func (s *Session) AddUserContext(text string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.history); n > 0 && s.history[n-1].Role == llm.RoleUser {
+		s.history[n-1].Content += "\n" + text
+		return
+	}
+	s.history = append(s.history, llm.Message{Role: llm.RoleUser, Content: text})
+}
+
+// ClearHistory resets conversation history and refreshes the Frozen Prefix Snapshot
+// from disk (the only moment mid-process where MEMORY.md / AGENTS.md updates take effect).
+func (s *Session) ClearHistory() {
+	s.mu.Lock()
+	s.history = nil
+	hasOpts := s.hasPrefixOpts
+	opts := s.prefixOpts
+	s.mu.Unlock()
+
+	s.budget.Reset()
+	s.rules.reset()
+	if hasOpts {
+		if refreshed, err := CapturePrefixSnapshot(opts); err == nil {
+			s.mu.Lock()
+			s.prefix = refreshed
+			s.mu.Unlock()
+		}
+	}
+}
+
+// Compact triggers an immediate Structured Checkpoint compaction (for /compact).
+func (s *Session) Compact(ctx context.Context, provider CompactionModelProvider) (string, error) {
+	hist := s.History()
+	compacted, action, err := s.budget.ForceCompact(ctx, hist, provider)
+	if err != nil {
+		return "", err
+	}
+	if action.Kind == BudgetActionCompacted {
+		s.setHistory(compacted)
+		s.rules.reset()
+	}
+	return action.Summary, nil
+}
+
+func (s *Session) setHistory(next []llm.Message) {
+	cloned := make([]llm.Message, len(next))
+	for i, m := range next {
+		cloned[i] = cloneMessage(m)
+	}
+	s.mu.Lock()
+	s.history = cloned
+	s.mu.Unlock()
+}
+
+// LoopOptions configures a ReAct Loop over a Session.
+type LoopOptions struct {
+	AgentName    string
+	UseFastModel bool
+	MaxSteps     int
+	Session      *Session
+	Router       LoopModelRouter
+	Executor     ToolExecutor
+	// MaxTurnInputTokens caps the input tokens one turn may spend across its
+	// steps; 0 means defaultMaxTurnInputTokens.
+	MaxTurnInputTokens int
+	ScopeContext       func(ctx context.Context) context.Context
+}
+
+// Loop drives the multi-step ReAct reasoning and tool-execution cycle.
+type Loop struct {
+	agentName    string
+	useFastModel bool
+	maxSteps     int
+	session      *Session
+	router       LoopModelRouter
+	executor     ToolExecutor
+	scopeCtx     func(ctx context.Context) context.Context
+	maxTurnInput int
+}
+
+// NewLoop constructs a ReAct Loop.
+func NewLoop(opts LoopOptions) *Loop {
+	name := strings.TrimSpace(opts.AgentName)
+	if name == "" {
+		name = "main"
+	}
+	maxSteps := opts.MaxSteps
+	if maxSteps <= 0 {
+		maxSteps = defaultMaxLoopSteps
+	}
+	return &Loop{
+		agentName:    name,
+		useFastModel: opts.UseFastModel,
+		maxSteps:     maxSteps,
+		session:      opts.Session,
+		router:       opts.Router,
+		executor:     opts.Executor,
+		scopeCtx:     opts.ScopeContext,
+		maxTurnInput: cmp.Or(max(0, opts.MaxTurnInputTokens), defaultMaxTurnInputTokens),
+	}
+}
+
+// RunTurn executes one user request through 1..MaxSteps LLM + tool iterations.
+// If ctx is canceled (Ctrl+C) or an error occurs after the turn started, the
+// work already done is committed: the prompt, every finished tool call with its
+// result (calls cut short get an interrupted result), and a closing
+// "[interrupted]" assistant message, so history matches the files on disk and
+// never ends on unanswered tool calls. The error is still returned.
+func (l *Loop) RunTurn(ctx context.Context, userPrompt string, hooks TurnHooks) (TurnOutcome, error) {
+	return l.RunTurnWithImages(ctx, userPrompt, nil, hooks)
+}
+
+// RunTurnWithImages is RunTurn with images attached to the user message. When
+// the model does not accept images, or they break the per-message limits, it
+// fails before anything is sent or added to history.
+func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images []llm.Image, hooks TurnHooks) (TurnOutcome, error) {
+	if l.session == nil || l.router == nil {
+		return TurnOutcome{}, errors.New("agent loop requires Session and Router")
+	}
+	if err := ctx.Err(); err != nil {
+		return TurnOutcome{}, err
+	}
+	if len(images) > 0 {
+		if err := l.checkImages(images); err != nil {
+			return TurnOutcome{}, err
+		}
+	}
+
+	execCtx := WithDeliveredRules(ctx, l.session.rules)
+	if l.scopeCtx != nil {
+		execCtx = l.scopeCtx(execCtx)
+	}
+
+	prefix := l.session.Prefix()
+	workHistory := l.session.History()
+	if n := len(workHistory); n > 0 && workHistory[n-1].Role == llm.RoleUser {
+		// Context added between turns (AddUserContext) was never sent; the
+		// prompt follows it in the same message.
+		last := &workHistory[n-1]
+		last.Content += "\n\n" + userPrompt
+		last.Images = append(last.Images, images...)
+	} else {
+		workHistory = append(workHistory, llm.Message{
+			Role:    llm.RoleUser,
+			Content: userPrompt,
+			Images:  slices.Clone(images),
+		})
+	}
+	if dropped := ageOutImages(workHistory, imageKeepUserTurns); dropped > 0 {
+		l.session.budget.forgetTokens(dropped * imageTokenEstimate)
+	}
+
+	// workHistory only ever grows by whole steps (an assistant message with all
+	// of its tool results), so it is valid to commit at any return.
+	var out TurnOutcome
+	finish := func(msg llm.Message, notice string, err error) (TurnOutcome, error) {
+		workHistory = append(workHistory, msg)
+		l.session.setHistory(workHistory)
+		out.FinalMessage = msg
+		out.Notice = notice
+		out.Incomplete = notice != ""
+		return out, err
+	}
+	fail := func(err error) (TurnOutcome, error) {
+		return finish(llm.Message{Role: llm.RoleAssistant, Content: interruptedNote}, interruptedNote, err)
+	}
+
+	turnInput := 0
+	subagentsLeft := maxSubagentCallsPerTurn
+	// The final step always returns: hasTools is false once step reaches maxSteps.
+	for step := 1; ; step++ {
+		out.Steps = step
+		if err := execCtx.Err(); err != nil {
+			return fail(err)
+		}
+
+		client, spec, err := l.resolveModel()
+		if err != nil {
+			return fail(err)
+		}
+		out.ContextWindow = spec.ContextWindow
+
+		if !l.session.disableAutoBudget {
+			maintained, action, mErr := l.session.budget.MaybeMaintain(execCtx, prefix, workHistory, spec.ContextWindow, l.router)
+			if mErr != nil {
+				return fail(mErr)
+			}
+			workHistory = maintained
+			if action.Kind != BudgetActionNone {
+				// The rewritten history may have lost earlier <subdir_rules> blocks.
+				l.session.rules.reset()
+				if hooks.OnBudgetAction != nil {
+					hooks.OnBudgetAction(action)
+				}
+			}
+		}
+
+		if hooks.OnStepStart != nil {
+			hooks.OnStepStart(step)
+		}
+
+		resp, err := client.StreamChat(execCtx, llm.ChatRequest{
+			Model:           spec.Model,
+			Messages:        prefix.MessagesWithHistory(historyForModel(workHistory, spec.Vision)),
+			Tools:           prefix.ToolsClone(),
+			ReasoningEffort: spec.ReasoningEffort,
+		}, hooks.OnStreamDelta)
+		if err != nil {
+			return fail(err)
+		}
+
+		if resp.HasUsage {
+			l.router.RecordUsage(spec, resp.Usage)
+			out.LastUsage = resp.Usage
+			out.HasUsage = true
+			turnInput += max(0, resp.Usage.InputTokens)
+		}
+		overCap := turnInput >= l.maxTurnInput
+
+		hasTools := len(resp.Message.ToolCalls) > 0 && l.executor != nil && step < l.maxSteps && !overCap
+		if hooks.OnStepComplete != nil {
+			if cErr := hooks.OnStepComplete(step, hasTools); cErr != nil {
+				return fail(cErr)
+			}
+		}
+
+		if resp.HasUsage {
+			l.session.budget.RecordTurnUsage(len(workHistory)+1, resp.Usage, true)
+		}
+
+		if !hasTools {
+			finalMsg := resp.Message
+			notice := ""
+			switch {
+			case len(finalMsg.ToolCalls) > 0 && overCap:
+				notice = fmt.Sprintf("[stopped: this turn sent %d input tokens, over the cap of %d]", turnInput, l.maxTurnInput)
+			case len(finalMsg.ToolCalls) > 0:
+				notice = fmt.Sprintf("[reached maximum %d steps]", l.maxSteps)
+			case resp.FinishReason == "length":
+				notice = cutOffNote
+			}
+			if len(finalMsg.ToolCalls) > 0 && strings.TrimSpace(finalMsg.Content) == "" {
+				finalMsg.Content = notice
+			}
+			finalMsg.ToolCalls = nil
+			return finish(finalMsg, notice, nil)
+		}
+
+		assistantMsg := cloneMessage(resp.Message)
+		toolMsgs, action, batchErr := l.executeToolBatch(execCtx, step, assistantMsg.ToolCalls, &subagentsLeft, hooks)
+		if batchErr == nil && action == batchContinue && step == l.maxSteps-1 {
+			toolMsgs[len(toolMsgs)-1].Content += penultimateStepNote
+		}
+		workHistory = append(workHistory, assistantMsg)
+		workHistory = append(workHistory, toolMsgs...)
+		if batchErr != nil {
+			return fail(batchErr)
+		}
+		if action == batchStopWithoutFeedback {
+			out.StoppedByUser = true
+			return finish(llm.Message{Role: llm.RoleAssistant, Content: declinedNote}, declinedNote, nil)
+		}
+	}
+}
+
+// checkImages refuses images the model cannot take or that break the
+// per-message limits, so a turn never fails half-way on them.
+func (l *Loop) checkImages(images []llm.Image) error {
+	_, spec, err := l.resolveModel()
+	if err != nil {
+		return err
+	}
+	if !spec.Vision {
+		return fmt.Errorf("%s does not accept images; set vision: true on it in models.main or models.choices "+
+			"of ~/.kode/config.yaml if it does, or switch with /model", spec.Model)
+	}
+	if len(images) > llm.MaxImagesPerMessage {
+		return fmt.Errorf("%d images attached; a message takes at most %d", len(images), llm.MaxImagesPerMessage)
+	}
+	for i, img := range images {
+		if len(img.Data) > llm.MaxImageBytes {
+			return fmt.Errorf("image %d is larger than %d MiB", i+1, llm.MaxImageBytes>>20)
+		}
+		if mt := llm.ImageMediaType(img.Data); mt == "" || mt != img.MediaType {
+			return fmt.Errorf("image %d is not a PNG, JPEG, GIF or WebP image", i+1)
+		}
+	}
+	return nil
+}
+
+// imageKeepUserTurns is how many of the newest user messages keep their
+// images; older ones lose them when a new turn starts.
+const imageKeepUserTurns = 2
+
+// AgedImagesNote is appended to a user message whose images were dropped, so
+// the model knows its [Image #N] placeholders no longer come with a picture.
+const AgedImagesNote = "\n[images no longer attached]"
+
+// ageOutImages drops the images of every user message older than the newest
+// keep user messages, in place, and returns how many it dropped. It runs once
+// per turn, when the new user message is added, so a message's images leave
+// the prompt exactly once: the prompt cache from that message on is lost at
+// that one step instead of every image staying in every later request.
+// Stored sessions save the history without them too.
+func ageOutImages(history []llm.Message, keep int) int {
+	dropped, seen := 0, 0
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role != llm.RoleUser {
+			continue
+		}
+		if seen++; seen <= keep || len(history[i].Images) == 0 {
+			continue
+		}
+		dropped += len(history[i].Images)
+		history[i].Images = nil
+		history[i].Content += AgedImagesNote
+	}
+	return dropped
+}
+
+// historyForModel drops the images from history for a model without vision,
+// as after /model switches away from one; their placeholders stay in the
+// text. History is returned as is otherwise, so sent bytes never change.
+func historyForModel(history []llm.Message, vision bool) []llm.Message {
+	if vision || !slices.ContainsFunc(history, func(m llm.Message) bool { return len(m.Images) > 0 }) {
+		return history
+	}
+	out := slices.Clone(history)
+	for i := range out {
+		out[i].Images = nil
+	}
+	return out
+}
+
+func (l *Loop) resolveModel() (llm.Client, config.ModelSpec, error) {
+	if l.useFastModel {
+		return l.router.Fast()
+	}
+	return l.router.Main()
+}
+
+type batchContinuation uint8
+
+const (
+	batchContinue batchContinuation = iota
+	batchStopWithoutFeedback
+)
+
+// isSubagentCall reports whether a call starts a sub-agent: task, and
+// explore_codebase, which is read-only but still runs a model loop.
+func isSubagentCall(name string, risk ToolRisk) bool {
+	return risk == ToolRiskSubagent || name == "explore_codebase"
+}
+
+func toolMessage(id string, res ToolResult) llm.Message {
+	return llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: res.Content, IsError: res.IsError || res.UserRejected}
+}
+
+// executeToolBatch answers every call of one step, in call order. It always
+// returns one result per call, also with an error: calls that did not finish
+// get an interrupted result, so the caller can commit the step.
+func (l *Loop) executeToolBatch(
+	ctx context.Context,
+	step int,
+	calls []llm.ToolCall,
+	subagentsLeft *int,
+	hooks TurnHooks,
+) ([]llm.Message, batchContinuation, error) {
+	n := len(calls)
+	results := make([]llm.Message, n)
+	risks := make([]ToolRisk, n)
+	events := make([]ToolEvent, n)
+	answered := make([]bool, n) // answered without running: bad arguments or over a cap
+
+	answer := func(i int, res ToolResult) {
+		answered[i] = true
+		results[i] = toolMessage(calls[i].ID, res)
+		if hooks.OnToolStart != nil {
+			hooks.OnToolStart(events[i])
+		}
+		if hooks.OnToolDone != nil {
+			hooks.OnToolDone(events[i], res)
+		}
+	}
+	interrupted := func(err error) ([]llm.Message, batchContinuation, error) {
+		for k := range results {
+			if results[k].Role == "" {
+				results[k] = toolMessage(calls[k].ID, ToolResult{Content: interruptedToolResult, IsError: true})
+			}
+		}
+		return results, batchContinue, err
+	}
+	skipFrom := func(from int) {
+		for k := from; k < n; k++ {
+			results[k] = toolMessage(calls[k].ID, ToolResult{Content: skippedAfterRejection, IsError: true})
+		}
+	}
+
+	stepSubagents := 0
+	for i, tc := range calls {
+		r, sum := l.executor.Risk(tc.Name, json.RawMessage(tc.Arguments))
+		risks[i] = r
+		events[i] = ToolEvent{AgentName: l.agentName, ToolName: tc.Name, Summary: sum, Step: step, Index: i, Count: n}
+		switch {
+		case !llm.ValidToolArguments(tc.Arguments):
+			answer(i, InvalidToolArguments(tc.Name, errTruncatedArguments))
+		case isSubagentCall(tc.Name, r):
+			if stepSubagents >= maxSubagentCallsPerStep || *subagentsLeft <= 0 {
+				answer(i, ToolResult{
+					Content: fmt.Sprintf("%s was not run: sub-agent calls are capped at %d per step and %d per turn; "+
+						"do the remaining work directly or in fewer calls", tc.Name, maxSubagentCallsPerStep, maxSubagentCallsPerTurn),
+					IsError: true,
+				})
+				continue
+			}
+			stepSubagents++
+			*subagentsLeft--
+		}
+	}
+
+	i := 0
+	for i < n {
+		if answered[i] {
+			i++
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return interrupted(err)
+		}
+
+		risk := risks[i]
+		if risk == ToolRiskReadOnly || risk == ToolRiskSubagent {
+			j := i + 1
+			for j < n && risks[j] == risk && !answered[j] {
+				j++
+			}
+			limit := min(maxParallelReadOnlyCalls, max(2, runtime.GOMAXPROCS(0)*2))
+			if risk == ToolRiskSubagent {
+				limit = maxParallelSubagentCalls
+			}
+			rejected, stop, err := l.runParallelSlice(ctx, calls, events, results, i, j, limit, hooks)
+			if err != nil {
+				return interrupted(err)
+			}
+			if rejected {
+				skipFrom(j)
+				if stop {
+					return results, batchStopWithoutFeedback, nil
+				}
+				return results, batchContinue, nil
+			}
+			i = j
+			continue
+		}
+
+		// Sequential execution for direct file edits and shell commands.
+		res, err := l.runTool(ctx, calls[i], events[i], hooks)
+		if err != nil {
+			return interrupted(err)
+		}
+		results[i] = toolMessage(calls[i].ID, res)
+		if res.UserRejected {
+			skipFrom(i + 1)
+			if strings.TrimSpace(res.Feedback) == "" {
+				return results, batchStopWithoutFeedback, nil
+			}
+			return results, batchContinue, nil
+		}
+		i++
+	}
+
+	return results, batchContinue, nil
+}
+
+// runTool executes one call between its progress hooks. A panic in the tool
+// becomes an error result: one broken tool must not kill the process and leave
+// the terminal in raw mode.
+func (l *Loop) runTool(ctx context.Context, tc llm.ToolCall, ev ToolEvent, hooks TurnHooks) (res ToolResult, err error) {
+	if hooks.OnToolStart != nil {
+		hooks.OnToolStart(ev)
+	}
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				res = ToolResult{Content: fmt.Sprintf("%s failed with an internal panic: %v", tc.Name, p), IsError: true}
+				err = nil
+			}
+		}()
+		res, err = l.executor.Execute(ctx, tc.Name, json.RawMessage(tc.Arguments))
+	}()
+	if err != nil {
+		return res, err
+	}
+	if hooks.OnToolDone != nil {
+		hooks.OnToolDone(ev, res)
+	}
+	return res, nil
+}
+
+// runParallelSlice runs calls[start:end] concurrently. Once one is not
+// approved, calls that have not started yet are skipped; calls already running
+// finish normally. stop reports a rejection without feedback.
+func (l *Loop) runParallelSlice(
+	ctx context.Context,
+	calls []llm.ToolCall,
+	events []ToolEvent,
+	results []llm.Message,
+	start, end, concurrency int,
+	hooks TurnHooks,
+) (rejected, stop bool, err error) {
+	groupCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	sem := make(chan struct{}, max(1, concurrency))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+
+	for slot := start; slot < end; slot++ {
+		wg.Go(func() {
+			defer crash.Recover()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-groupCtx.Done():
+				return
+			}
+
+			tc := calls[slot]
+			mu.Lock()
+			skip := rejected
+			mu.Unlock()
+			if skip {
+				results[slot] = toolMessage(tc.ID, ToolResult{Content: skippedAfterRejection, IsError: true})
+				return
+			}
+
+			res, runErr := l.runTool(groupCtx, tc, events[slot], hooks)
+			mu.Lock()
+			defer mu.Unlock()
+			if runErr != nil {
+				if err == nil {
+					err = runErr
+					cancel()
+				}
+				return
+			}
+			// Each goroutine writes only its own slot, so results keep the
+			// original tool_call_id order.
+			results[slot] = toolMessage(tc.ID, res)
+			if res.UserRejected {
+				rejected = true
+				if strings.TrimSpace(res.Feedback) == "" {
+					stop = true
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+	return rejected, stop, err
+}
+
+// InvalidToolArguments formats a soft tool_result error when model JSON arguments fail validation.
+func InvalidToolArguments(toolName string, err error) ToolResult {
+	return ToolResult{
+		Content: fmt.Sprintf("invalid %s arguments: %v", toolName, err),
+		IsError: true,
+	}
+}

@@ -1,0 +1,241 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/llm"
+	"github.com/SangTran-127/kode/internal/memory"
+	"github.com/SangTran-127/kode/internal/memory/remotesync"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+func newMemoryTestApp(t *testing.T, extraConfig string) *app {
+	t.Helper()
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
+	if extraConfig != "" {
+		f, err := os.OpenFile(filepath.Join(homeDir, "config.yaml"), os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString(extraConfig)
+		_ = f.Close()
+	}
+	instance, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+	return instance
+}
+
+func attachTestActivity(instance *app) *bytes.Buffer {
+	var out bytes.Buffer
+	instance.activity = ui.NewActivity(ui.NewRenderer(&out, ui.NewStyles(true)), false, nil)
+	return &out
+}
+
+func sessionWithHistory(t *testing.T, instance *app, hist []llm.Message) *agent.Session {
+	t.Helper()
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{
+		BaseSystemPrompt: "sys",
+		HomeKodeDir:      instance.Workspace.HomeDir,
+		WorktreeRoot:     instance.Workspace.WorktreeRoot,
+		ProjectStateDir:  instance.Workspace.ProjectStateDir,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Restore(sess.Prefix(), hist)
+	return sess
+}
+
+func checkpointHistory(summary string) []llm.Message {
+	return []llm.Message{
+		{Role: llm.RoleUser, Content: "[Session Compaction Checkpoint]\nnote\n<checkpoint>\n" + summary + "\n</checkpoint>"},
+		{Role: llm.RoleAssistant, Content: "Checkpoint loaded."},
+		{Role: llm.RoleUser, Content: "next task"},
+	}
+}
+
+func countEpisodes(t *testing.T, instance *app) int {
+	t.Helper()
+	db, err := instance.StateDB.DB(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM mem_episodes;`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestEveryCompactionSummaryIsRecordedOnceAsAnEpisodeInLocalMode(t *testing.T) {
+	t.Parallel()
+	instance := newMemoryTestApp(t, "")
+	active := newActiveSession()
+	ctx := context.Background()
+
+	sess := sessionWithHistory(t, instance, checkpointHistory("Goal: first checkpoint"))
+	active.saveBestEffort(ctx, instance, sess)
+	active.saveBestEffort(ctx, instance, sess)
+	if n := countEpisodes(t, instance); n != 1 {
+		t.Fatalf("episodes after one compaction = %d, want 1", n)
+	}
+
+	sess.Restore(sess.Prefix(), checkpointHistory("Goal: second checkpoint"))
+	active.saveBestEffort(ctx, instance, sess)
+	if n := countEpisodes(t, instance); n != 2 {
+		t.Fatalf("episodes after a second compaction = %d, want 2", n)
+	}
+}
+
+// failingDB makes every session save fail.
+type failingDB struct{}
+
+func (failingDB) DB(context.Context) (*sql.DB, error) { return nil, errors.New("disk is full") }
+
+func TestSessionSaveFailureIsShownOnce(t *testing.T) {
+	t.Parallel()
+	instance := newMemoryTestApp(t, "")
+	out := attachTestActivity(instance)
+	instance.Sessions = memory.NewSessionStore(failingDB{})
+	active := newActiveSession()
+	sess := sessionWithHistory(t, instance, []llm.Message{{Role: llm.RoleUser, Content: "hello"}})
+
+	active.saveBestEffort(context.Background(), instance, sess)
+	active.saveBestEffort(context.Background(), instance, sess)
+	if got := strings.Count(out.String(), "session not saved: disk is full"); got != 1 {
+		t.Fatalf("save failure shown %d times, want once:\n%s", got, out.String())
+	}
+}
+
+func TestSessionUsageCountsOnlyThisSession(t *testing.T) {
+	t.Parallel()
+	instance := newMemoryTestApp(t, "")
+	_, spec, err := instance.LLMRouter.Main()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	active := newActiveSession()
+
+	instance.LLMRouter.RecordUsage(spec, llm.TokenUsage{InputTokens: 100, OutputTokens: 10})
+	first := sessionWithHistory(t, instance, []llm.Message{{Role: llm.RoleUser, Content: "first session"}})
+	active.saveBestEffort(ctx, instance, first)
+
+	active.reset() // /clear
+	instance.LLMRouter.RecordUsage(spec, llm.TokenUsage{InputTokens: 7, OutputTokens: 3})
+	second := sessionWithHistory(t, instance, []llm.Message{{Role: llm.RoleUser, Content: "second session"}})
+	active.saveBestEffort(ctx, instance, second)
+
+	list, err := instance.Sessions.ListByCWD(ctx, instance.Workspace.CWD, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]memory.SessionUsage{}
+	for _, s := range list {
+		got[s.Title] = s.Usage
+	}
+	if u := got["first session"]; u.InputTokens != 100 || u.OutputTokens != 10 {
+		t.Fatalf("first session usage = %+v, want 100/10", u)
+	}
+	if u := got["second session"]; u.InputTokens != 7 || u.OutputTokens != 3 {
+		t.Fatalf("second session usage = %+v, want only its own 7/3", u)
+	}
+}
+
+func TestDoctorMemoryLineShowsDeadLettersAndSingularCounts(t *testing.T) {
+	t.Parallel()
+	instance := newMemoryTestApp(t, "remote:\n  mode: sync\n  url: \"http://127.0.0.1:1\"\n")
+	ctx := context.Background()
+	if _, err := instance.MemoryGraph.UpsertFact(ctx, memory.FactInput{Subject: "Api", Relation: "uses", Object: "Redis"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := instance.MemoryGraph.PendingOutbox(ctx, "", 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("PendingOutbox = (%+v, %v)", rows, err)
+	}
+	if err := instance.MemoryGraph.DeadLetterOutbox(ctx, rows[0].Seq, "422 rejected"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := instance.memoryDoctorStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"1 active fact (0 server)", "0 outbox pending", "1 dead-letter row"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("/doctor memory line %q missing %q", line, want)
+		}
+	}
+}
+
+type fakeRemoteApprover struct {
+	trust, drop bool
+	prompts     []ui.RemoteRepoPrompt
+	codePrompts []ui.CodeUploadPrompt
+}
+
+func (f *fakeRemoteApprover) ApproveCodeUpload(_ context.Context, req ui.CodeUploadPrompt) (bool, error) {
+	f.codePrompts = append(f.codePrompts, req)
+	return f.trust, nil
+}
+
+func (f *fakeRemoteApprover) CanAnswer() bool { return true }
+
+func (f *fakeRemoteApprover) ApproveRemoteRepo(_ context.Context, req ui.RemoteRepoPrompt) (bool, error) {
+	f.prompts = append(f.prompts, req)
+	return f.trust, nil
+}
+
+func (f *fakeRemoteApprover) ApproveDropRemotePending(_ context.Context, req ui.RemoteRepoPrompt) (bool, error) {
+	f.prompts = append(f.prompts, req)
+	return f.drop, nil
+}
+
+func TestRemoteConfirmerAsksKeepOrDropForTheOldKeysRows(t *testing.T) {
+	t.Parallel()
+	ap := &fakeRemoteApprover{trust: true, drop: true}
+	got, err := remoteConfirmerAdapter{approver: ap}.ConfirmRemoteRepo(context.Background(), remotesync.ConfirmRequest{
+		RemoteRepoKey: "github.com/org/new", PreviousKey: "github.com/org/old", PendingForPreviousKey: 3,
+	})
+	if err != nil || !got.Trust || !got.DropPrevious {
+		t.Fatalf("decision = (%+v, %v), want trust and drop", got, err)
+	}
+	if len(ap.prompts) != 2 || ap.prompts[0].PendingForPreviousKey != 3 || ap.prompts[0].PreviousKey != "github.com/org/old" {
+		t.Fatalf("prompts = %+v, want the count shown and the drop question asked", ap.prompts)
+	}
+
+	ap = &fakeRemoteApprover{trust: true}
+	if got, _ := (remoteConfirmerAdapter{approver: ap}).ConfirmRemoteRepo(context.Background(), remotesync.ConfirmRequest{RemoteRepoKey: "k"}); !got.Trust || len(ap.prompts) != 1 {
+		t.Fatalf("with nothing pending only the trust question is asked: %+v %+v", got, ap.prompts)
+	}
+}
+
+func TestRemoteConfirmerAsksForCodeUploadSeparately(t *testing.T) {
+	t.Parallel()
+	ap := &fakeRemoteApprover{trust: true}
+	ok, err := remoteConfirmerAdapter{approver: ap}.ConfirmCodeUpload(context.Background(), remotesync.CodeUploadRequest{
+		WorktreeRoot: "/w", RemoteURL: "https://kode.example", RemoteRepoKey: "github.com/org/repo",
+	})
+	if err != nil || !ok {
+		t.Fatalf("ConfirmCodeUpload = %v, %v", ok, err)
+	}
+	if len(ap.prompts) != 0 || len(ap.codePrompts) != 1 || ap.codePrompts[0].RemoteRepoKey != "github.com/org/repo" {
+		t.Fatalf("want only the code upload question, got trust %+v code %+v", ap.prompts, ap.codePrompts)
+	}
+}

@@ -1,0 +1,270 @@
+{
+  "name": "kode-axolotl",
+  "palette": {
+    "P": "#FFA7BE",
+    "G": "#5EDBB8",
+    "D": "#8B6CDC",
+    "K": "#3EB291",
+    "Y": "#FFD166",
+    "C": "#FF7F7F",
+    "E": "#2D3142",
+    "L": "#FFF1F2",
+    "W": "#FFFFFF"
+  },
+  "welcome": {
+    "width_px": 36,
+    "height_px": 20,
+    "cols": 36,
+    "rows": 10,
+    "frames": {
+      "idle": [
+        "..GG......DDDDDDDDDDDD......GG......",
+        "..GG......DDDDDDDDDDDD......GG......",
+        "....GG..DDPPPPPPPPPPPPDD..GG........",
+        "....GG..DDPPPPPPPPPPPPDD..GG........",
+        "GGGGGGPPPPPPPPPPPPPPPPPPPPGGGGGG....",
+        "GGGGGGPPPPPPPPPPPPPPPPPPPPGGGGGG....",
+        "..GGPPPPEEPPPPPPPPPPPPEEPPPPGG......",
+        "..GGPPPPEEPPPPPPPPPPPPEEPPPPGG......",
+        "......CCPPPPPPPPPPPPPPCC............",
+        "......CCPPPPPPPPPPPPPPCC............",
+        "....PPPPPPPPPPEEPPPPPPPPPPPP........",
+        "....PPPPPPPPPPEEPPPPPPPPPPPP........",
+        "......PPPPPPPPPPPPPPPPPPPP..........",
+        "......PPPPPPPPPPPPPPPPPPPP..........",
+        "....PPPP..PPPPPPPPPPPP..PPPP........",
+        "....PPPP..PPPPPPPPPPPP..PPPP........",
+        "....................................",
+        "....................................",
+        "....................................",
+        "...................................."
+      ],
+      "blink": [
+        "..GG......DDDDDDDDDDDD......GG......",
+        "..GG......DDDDDDDDDDDD......GG......",
+        "....GG..DDPPPPPPPPPPPPDD..GG........",
+        "....GG..DDPPPPPPPPPPPPDD..GG........",
+        "GGGGGGPPPPPPPPPPPPPPPPPPPPGGGGGG....",
+        "GGGGGGPPPPPPPPPPPPPPPPPPPPGGGGGG....",
+        "..GGPPPPPPPPPPPPPPPPPPPPPPPPGG......",
+        "..GGPPPPEEPPPPPPPPPPPPEEPPPPGG......",
+        "......CCPPPPPPPPPPPPPPCC............",
+        "......CCPPPPPPPPPPPPPPCC............",
+        "....PPPPPPPPPPEEPPPPPPPPPPPP........",
+        "....PPPPPPPPPPEEPPPPPPPPPPPP........",
+        "......PPPPPPPPPPPPPPPPPPPP..........",
+        "......PPPPPPPPPPPPPPPPPPPP..........",
+        "....PPPP..PPPPPPPPPPPP..PPPP........",
+        "....PPPP..PPPPPPPPPPPP..PPPP........",
+        "....................................",
+        "....................................",
+        "....................................",
+        "...................................."
+      ],
+      "happy": [
+        "YYGG......DDDDDDDDDDDD......GG....YY",
+        "YYGG......DDDDDDDDDDDD......GG....YY",
+        "....GG..DDPPPPPPPPPPPPDD..GG........",
+        "....GG..DDPPPPPPPPPPPPDD..GG........",
+        "GGGGGGPPPPPPPPPPPPPPPPPPPPGGGGGG....",
+        "GGGGGGPPPPPPPPPPPPPPPPPPPPGGGGGG....",
+        "..GGPPPPPPPPPPPPPPPPPPPPPPPPGG......",
+        "..GGPPPPEEPPPPPPPPPPPPEEPPPPGG......",
+        "......CCPPPPPPPPPPPPPPCC............",
+        "......CCPPPPPPPPPPPPPPCC............",
+        "....PPPPPPPPPPEEPPPPPPPPPPPP........",
+        "....PPPPPPPPPPEEPPPPPPPPPPPP........",
+        "......PPPPPPPPPPPPPPPPPPPP..........",
+        "......PPPPPPPPPPPPPPPPPPPP..........",
+        "......PP..PPPPPPPPPPPP..PP..........",
+        "......PP..PPPPPPPPPPPP..PP..........",
+        "....................................",
+        "....................................",
+        "....................................",
+        "...................................."
+      ]
+    }
+  },
+  "state_map": {
+    "app_open": "welcome.idle (loaf big, show once then collapse to loaf_mini)",
+    "idle": "loaf_mini.idle, blink every ~4s",
+    "tool_running": "alternate typing_a/typing_b + wag_a/wag_b every 300ms",
+    "thinking": "wag_a/wag_b slow",
+    "done": "happy for 3s, then idle",
+    "error": "error for 3s, then idle",
+    "idle_timeout_5m": "sleeping",
+    "context_over_80pct": "sleeping is wrong; use error-colored gills + caption 'context full'"
+  },
+  "loaf_mini": {
+    "width_px": 18,
+    "height_px": 10,
+    "cols": 18,
+    "rows": 5,
+    "frames": {
+      "idle": [
+        ".G...DDDDDD...G...",
+        "..G.DPPPPPPD.G....",
+        "GGGPPPPPPPPPPGGG..",
+        ".GPPEPPPPPPEPPG...",
+        "...CPPPPPPPC......",
+        "..PPPPPEPPPPPP....",
+        "...PPPPPPPPPP.....",
+        "..PP.PPPPPP.PP....",
+        "..................",
+        ".................."
+      ],
+      "blink": [
+        ".G...DDDDDD...G...",
+        "..G.DPPPPPPD.G....",
+        "GGGPEPPPPPPEPGGG..",
+        ".GPPPEPPPPEPPPG...",
+        "...CEPPPPPPE......",
+        "..PPPPPEPPPPPP....",
+        "...PPPPPPPPPP.....",
+        "..PP.PPPPPP.PP....",
+        "..................",
+        ".................."
+      ],
+      "happy": [
+        "YG...DDDDDD...G..Y",
+        "..G.DPPPPPPD.G....",
+        "GGGPEPPPPPPEPGGG..",
+        ".GPPPEPPPPEPPPG...",
+        "...CEPPPPPPE......",
+        "..PPPPPEPPPPPP....",
+        "...PPPPPPPPPP.....",
+        "...P.PPPPPP.P.....",
+        "..................",
+        ".................."
+      ],
+      "error": [
+        ".C...DDDDDD...C...",
+        "..C.DPPPPPPD.C....",
+        "CCCPPPPPPPPPPCCC..",
+        ".CPPEPPPPPPEPPC...",
+        "...CPPPPPPPC......",
+        "..PPPPPEPPPPPP....",
+        "...PPPPPPPPPP.....",
+        "..PP.PPPPPP.PP....",
+        "..................",
+        ".................."
+      ],
+      "sleeping": [
+        ".G...DDDDDD...G.Y.",
+        "..G.DPPPPPPD.G...Y",
+        "GGGPPPPPPPPPPGGG..",
+        ".GPPEEPPPPEEPPG...",
+        "...CPPPPPPPC......",
+        "..PPPPPEPPPPPP....",
+        "...PPPPPPPPPP.....",
+        "..PP.PPPPPP.PP....",
+        "..................",
+        ".................."
+      ],
+      "typing_a": [
+        ".G...DDDDDD...G...",
+        "..G.DPPPPPPD.G....",
+        "GGGPPPPPPPPPPGGG..",
+        ".GPPEPPPPPPEPPG...",
+        "...CPPPPPPPC......",
+        "..PPPPPEPPPPPP....",
+        "...PPPPPPPPPP.....",
+        "..PP.PPPPP..PP....",
+        "..................",
+        ".................."
+      ],
+      "typing_b": [
+        ".G...DDDDDD...G...",
+        "..G.DPPPPPPD.G....",
+        "GGGPPPPPPPPPPGGG..",
+        ".GPPEPPPPPPEPPG...",
+        "...CPPPPPPPC......",
+        "..PPPPPEPPPPPP....",
+        "...PPPPPPPPPP.....",
+        "..PP..PPPPP.PP....",
+        "..................",
+        ".................."
+      ]
+    }
+  },
+  "micro": {
+    "width_px": 10,
+    "height_px": 6,
+    "cols": 10,
+    "rows": 3,
+    "frames": {
+      "idle": [
+        "G..DDDD..G",
+        ".GDPPPPDG.",
+        "GGPEPPEPGG",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        "..P.PP.P.."
+      ],
+      "blink": [
+        "G..DDDD..G",
+        ".GDPPPPDG.",
+        "GGPPPPPPGG",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        "..P.PP.P.."
+      ],
+      "happy": [
+        "Y..DDDD..Y",
+        ".GDPPPPDG.",
+        "GGPEPPEPGG",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        ".P..PP..P."
+      ],
+      "error": [
+        "C..DDDD..C",
+        ".CDPPPPDC.",
+        "CCPEPPEPCC",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        "..P.PP.P.."
+      ],
+      "sleeping": [
+        "G..DDDD..Y",
+        ".GDPPPPDG.",
+        "GGPPPPPPGG",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        "..P.PP.P.."
+      ],
+      "typing_a": [
+        "G..DDDD..G",
+        ".GDPPPPDG.",
+        "GGPEPPEPGG",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        "..P.PP.P.."
+      ],
+      "typing_b": [
+        "G..DDDD..G",
+        ".GDPPPPDG.",
+        "GGPEPPEPGG",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        ".P..PP..P."
+      ],
+      "thinking_a": [
+        "G..DDDD..G",
+        ".GDEPPEDG.",
+        "GGPPPPPPGG",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        "..P.PP.P.."
+      ],
+      "thinking_b": [
+        "G..DDDD..G",
+        ".GDPEPPEG.",
+        "GGPPPPPPGG",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        "..P.PP.P.."
+      ]
+    }
+  }
+}

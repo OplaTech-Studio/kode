@@ -1,0 +1,56 @@
+package config
+
+import "testing"
+
+func TestTerminalHyperlinksFollowsTheTerminal(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		env  map[string]string
+		want bool
+	}{
+		{"ghostty", map[string]string{"TERM_PROGRAM": "ghostty"}, true},
+		{"iterm2", map[string]string{"TERM_PROGRAM": "iTerm.app"}, true},
+		{"kitty by TERM", map[string]string{"TERM": "xterm-kitty"}, true},
+		{"new VTE", map[string]string{"VTE_VERSION": "7600"}, true},
+		{"apple terminal", map[string]string{"TERM_PROGRAM": "Apple_Terminal"}, false},
+		{"unknown", map[string]string{"TERM": "xterm-256color"}, false},
+		{"tmux inside ghostty", map[string]string{"TERM_PROGRAM": "ghostty", "TMUX": "/tmp/tmux-1/default,1,0"}, false},
+		{"forced on in tmux", map[string]string{"TMUX": "x", "KODE_HYPERLINKS": "1"}, true},
+		{"forced off", map[string]string{"TERM_PROGRAM": "ghostty", "KODE_HYPERLINKS": "0"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lookup := func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }
+			if got := terminalHyperlinks(lookup); got != tc.want {
+				t.Fatalf("terminalHyperlinks(%v) = %v, want %v", tc.env, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTerminalImagesPicksTheProtocol(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		env  map[string]string
+		want string
+	}{
+		{map[string]string{"TERM_PROGRAM": "ghostty"}, "kitty"},
+		{map[string]string{"TERM": "xterm-kitty"}, "kitty"},
+		{map[string]string{"TERM_PROGRAM": "WezTerm"}, "kitty"},
+		{map[string]string{"TERM_PROGRAM": "iTerm.app"}, "iterm2"},
+		{map[string]string{"TERM_PROGRAM": "Apple_Terminal"}, "none"},
+		{map[string]string{"TERM_PROGRAM": "ghostty", "TMUX": "x"}, "none"},
+		{map[string]string{"TMUX": "x", "KODE_IMAGES": "kitty"}, "kitty"},
+		{map[string]string{"TERM_PROGRAM": "iTerm.app", "KODE_IMAGES": "none"}, "none"},
+	}
+	for _, tc := range cases {
+		lookup := func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }
+		if got := terminalImages(lookup); got != tc.want {
+			t.Errorf("terminalImages(%v) = %q, want %q", tc.env, got, tc.want)
+		}
+	}
+}

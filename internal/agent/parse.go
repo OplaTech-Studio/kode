@@ -1,0 +1,353 @@
+package agent
+
+import (
+	"strings"
+
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// parseShell parses cmd as bash. zsh runs the command, so every word is later
+// held to the safe-literal rules below, which keep the two from disagreeing.
+func parseShell(cmd string) (*syntax.File, error) {
+	return syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+}
+
+// flattenStmt splits top-level &&, ||, ;, |, |& and newlines into leaf
+// statements. It reports false when an operator carries a redirection,
+// background or negation, which the leaves alone would not show.
+func flattenStmt(st *syntax.Stmt, out *[]*syntax.Stmt) bool {
+	if st == nil || st.Cmd == nil {
+		return false
+	}
+	if bin, ok := st.Cmd.(*syntax.BinaryCmd); ok {
+		if st.Background || st.Negated || len(st.Redirs) > 0 {
+			return false
+		}
+		leftOK := flattenStmt(bin.X, out)
+		rightOK := flattenStmt(bin.Y, out)
+		return leftOK && rightOK
+	}
+	*out = append(*out, st)
+	return true
+}
+
+// extractSafeArgv returns the words of a command only when each one means the
+// same to the parser and to zsh: single-quoted text, or unquoted and
+// double-quoted text made of [A-Za-z0-9_@%+=:,./-], plus git revision suffixes
+// ("HEAD~1", "main^2") in unquoted text. A word may not start with
+// "=" (zsh replaces "=cmd" with the path of cmd, also after an empty quoted
+// prefix such as ”=zsh), and no unquoted part may start with "=" or "~".
+// Quoted text may not hold "$(", "${", a backtick or a line break, so what the
+// user approves reads the same with or without the quotes.
+func extractSafeArgv(words []*syntax.Word) ([]string, bool) {
+	argv := make([]string, 0, len(words))
+	for _, w := range words {
+		if len(w.Parts) == 0 {
+			return nil, false
+		}
+		var sb strings.Builder
+		for _, part := range w.Parts {
+			switch p := part.(type) {
+			case *syntax.SglQuoted:
+				if p.Dollar || !isSafeQuotedText(p.Value) {
+					return nil, false
+				}
+				sb.WriteString(p.Value)
+			case *syntax.Lit:
+				base, ok := splitRevisionSuffix(p.Value)
+				if !ok || !isSafeLiteralASCII(base) || startsWithExpansion(p.Value) {
+					return nil, false
+				}
+				sb.WriteString(p.Value)
+			case *syntax.DblQuoted:
+				if p.Dollar {
+					return nil, false
+				}
+				for _, inner := range p.Parts {
+					lit, ok := inner.(*syntax.Lit)
+					if !ok || !isSafeLiteralASCII(lit.Value) {
+						return nil, false
+					}
+					sb.WriteString(lit.Value)
+				}
+			default:
+				return nil, false
+			}
+		}
+		token := sb.String()
+		if startsWithExpansion(token) {
+			return nil, false
+		}
+		argv = append(argv, token)
+	}
+	return argv, true
+}
+
+// splitRevisionSuffix separates git revision suffixes such as "~1", "^" or
+// "^2~3" from the end of an unquoted literal ("HEAD~1" gives "HEAD"). zsh only
+// expands "~" at the start of a word, and "~"/"^" inside a word are glob
+// operators solely under EXTENDED_GLOB, which matches file names but runs
+// nothing, so "HEAD~1" reads the same to zsh and to git. The suffix must
+// follow other text and hold only "~", "^" and digits; anything else fails.
+func splitRevisionSuffix(s string) (string, bool) {
+	i := strings.IndexAny(s, "~^")
+	if i < 0 {
+		return s, true
+	}
+	if i == 0 {
+		return "", false
+	}
+	for _, c := range s[i:] {
+		if c != '~' && c != '^' && (c < '0' || c > '9') {
+			return "", false
+		}
+	}
+	return s[:i], true
+}
+
+func startsWithExpansion(s string) bool {
+	return strings.HasPrefix(s, "=") || strings.HasPrefix(s, "~")
+}
+
+func isSafeQuotedText(s string) bool {
+	return !strings.Contains(s, "$(") && !strings.Contains(s, "${") && !strings.ContainsAny(s, "`\n\r")
+}
+
+func isSafeLiteralASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'A' && c <= 'Z') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') ||
+			c == '_' || c == '@' || c == '%' || c == '+' ||
+			c == '=' || c == ':' || c == ',' || c == '.' ||
+			c == '/' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// bestEffortArgv returns the leading words of a call that are plain text after
+// quote removal ("\rm" and r”m both give "rm"). It stops at the first word
+// that needs expansion. Deny rules match against it.
+func bestEffortArgv(words []*syntax.Word) []string {
+	var out []string
+	for _, w := range words {
+		var sb strings.Builder
+		for _, part := range w.Parts {
+			switch p := part.(type) {
+			case *syntax.Lit:
+				sb.WriteString(unescape(p.Value, ""))
+			case *syntax.SglQuoted:
+				sb.WriteString(p.Value)
+			case *syntax.DblQuoted:
+				for _, dp := range p.Parts {
+					lit, isLit := dp.(*syntax.Lit)
+					if !isLit {
+						return out
+					}
+					sb.WriteString(unescape(lit.Value, "$`\"\\\n"))
+				}
+			default:
+				return out
+			}
+		}
+		out = append(out, sb.String())
+	}
+	return out
+}
+
+// unescape removes the backslashes the shell would remove: before any byte when
+// only is empty (unquoted text), otherwise only before bytes in only.
+func unescape(s, only string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var sb strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && (only == "" || strings.IndexByte(only, s[i+1]) >= 0) {
+			i++
+		}
+		sb.WriteByte(s[i])
+	}
+	return sb.String()
+}
+
+// shells take a script string with -c, or read one from a here-document, a
+// here-string or standard input when given no script file.
+var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true}
+
+// shellString finds the script a statement runs from a string: a shell's -c
+// argument, eval's arguments, or a here-document or here-string fed to a shell
+// without a script file. found is false for every other statement, a shell
+// running a script file included. readable is false when the string holds an
+// expansion or arrives on standard input. word is the argument or
+// here-document holding the script, when there is one.
+func shellString(st *syntax.Stmt) (script string, word *syntax.Word, found, readable bool) {
+	call, ok := st.Cmd.(*syntax.CallExpr)
+	if !ok {
+		return "", nil, false, false
+	}
+	argv := bestEffortArgv(call.Args)
+	if len(argv) == 0 {
+		return "", nil, false, false
+	}
+	truncated := len(argv) < len(call.Args)
+	for _, view := range ruleViews(argv) {
+		name := normCmd(view[0])
+		if name == "eval" {
+			return strings.Join(view[1:], " "), nil, true, !truncated
+		}
+		if !shells[name] {
+			continue
+		}
+		i, hasC := shellOperand(view[1:])
+		switch {
+		case hasC && i >= 0:
+			at := len(argv) - len(view) + 1 + i
+			return argv[at], call.Args[at], true, true
+		case hasC:
+			return "", nil, true, false
+		case i >= 0 || truncated:
+			return "", nil, false, false
+		}
+		for _, r := range st.Redirs {
+			var w *syntax.Word
+			switch r.Op {
+			case syntax.Hdoc, syntax.DashHdoc:
+				w = r.Hdoc
+			case syntax.WordHdoc:
+				w = r.Word
+			default:
+				continue
+			}
+			if w == nil {
+				return "", nil, true, true
+			}
+			if text := bestEffortArgv([]*syntax.Word{w}); len(text) == 1 {
+				return text[0], w, true, true
+			}
+			return "", nil, true, false
+		}
+		return "", nil, true, false
+	}
+	return "", nil, false, false
+}
+
+// shellOperand returns the index of a shell's first operand (the script string
+// after -c, otherwise a script file), -1 when there is none, and whether -c was
+// given.
+func shellOperand(args []string) (int, bool) {
+	hasC := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "" || (a[0] != '-' && a[0] != '+'):
+			return i, hasC
+		case a == "--" || a == "-":
+			if i+1 < len(args) {
+				return i + 1, hasC
+			}
+			return -1, hasC
+		case strings.HasPrefix(a, "--"):
+			if a == "--rcfile" || a == "--init-file" {
+				i++
+			}
+		default:
+			hasC = hasC || (a[0] == '-' && strings.ContainsRune(a[1:], 'c'))
+			if strings.ContainsAny(a[1:], "oO") {
+				i++ // -o pipefail, -O extglob
+			}
+		}
+	}
+	return -1, hasC
+}
+
+// maxBraceWords caps how many brace expansions of one word are path-checked;
+// a word that expands to more counts as reaching outside.
+const maxBraceWords = 64
+
+// pathTexts renders w for the outside-path check, one text per brace
+// expansion. ok is false when w expands to more than maxBraceWords words.
+func pathTexts(w *syntax.Word) (texts []string, ok bool) {
+	split := *w
+	if !syntax.SplitBraces(&split) {
+		return []string{pathText(w.Parts)}, true
+	}
+	for bw, err := range expand.BracesSeq(nil, &split) {
+		if err != nil || len(texts) == maxBraceWords {
+			return texts, false
+		}
+		texts = append(texts, pathText(bw.Parts))
+	}
+	return texts, true
+}
+
+// pathText removes quotes and writes $HOME as "~" and $PWD as "~+", which
+// the path checker expands. Text after any other expansion is unknown, so it
+// is cut back to the last "/" before it: "~/.ssh/$f" is checked as "~/.ssh"
+// and "$f" not at all.
+func pathText(parts []syntax.WordPart) string {
+	var sb strings.Builder
+	if renderPath(&sb, parts) {
+		return sb.String()
+	}
+	s := sb.String()
+	i := strings.LastIndexByte(s, '/')
+	if i < 0 {
+		return ""
+	}
+	return s[:max(i, 1)]
+}
+
+func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			sb.WriteString(unescape(p.Value, ""))
+		case *syntax.SglQuoted:
+			sb.WriteString(p.Value)
+		case *syntax.DblQuoted:
+			if !renderPath(sb, p.Parts) {
+				return false
+			}
+		case *syntax.ParamExp:
+			switch {
+			case p.Param == nil:
+				return false
+			case p.Param.Value == "HOME":
+				sb.WriteString("~")
+			case p.Param.Value == "PWD":
+				sb.WriteString("~+")
+			default:
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// pathCandidates returns the parts of a word that may name a path: the word
+// itself, or for an option the value attached to it ("-I/usr/include",
+// "--file=/x"), plus the value of an assignment-like word ("if=/dev/disk0").
+func pathCandidates(text string) []string {
+	var out []string
+	switch {
+	case strings.HasPrefix(text, "--"):
+	case strings.HasPrefix(text, "-"):
+		if len(text) > 2 {
+			out = append(out, text[2:])
+		}
+	default:
+		out = append(out, text)
+	}
+	if _, v, ok := strings.Cut(text, "="); ok {
+		out = append(out, v)
+	}
+	return out
+}

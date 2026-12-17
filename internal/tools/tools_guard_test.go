@@ -1,0 +1,557 @@
+package tools_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/agent"
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/procgroup"
+	"github.com/SangTran-127/kode/internal/sandbox"
+	"github.com/SangTran-127/kode/internal/tools"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+// homeWorkspace builds a workspace rooted at a fake $HOME that contains
+// ~/.kode/.env and a .git directory, the layout where spelling checks fail.
+func homeWorkspace(t *testing.T, approver tools.Approver, runner tools.CommandRunner) (*tools.Registry, string) {
+	t.Helper()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kodeDir := filepath.Join(home, ".kode")
+	for _, dir := range []string{kodeDir, filepath.Join(home, ".git", "hooks")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(kodeDir, ".env"), []byte("KODE_API_KEY=sk-home-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := config.ResolveWorkspace(home, kodeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.UserHomeDir = home
+	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wsRoot.Close() })
+
+	cfg := config.Config{Permissions: config.PermissionsConfig{DefaultMode: "acceptEdits"}}
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config:              cfg.Permissions,
+		WorktreeRoot:        ws.WorktreeRoot,
+		HomeKodeDir:         ws.HomeDir,
+		PermissionsFilePath: ws.PermissionsFilePath,
+		SandboxAvailable:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner == nil {
+		runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{}, nil
+		}
+	}
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        cfg,
+		Workspace:     ws,
+		WorkspaceRoot: wsRoot,
+		Authorizer:    auth,
+		ReadTracker:   tools.NewReadTracker(),
+		Approver:      approver,
+		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+		Runner:        runner,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	return reg, home
+}
+
+func TestProtectedPathsBlockedByIdentity(t *testing.T) {
+	t.Parallel()
+
+	var prompts atomic.Int32
+	approver := &fakeApprover{
+		interactive: true,
+		onExtRead: func(ui.ExternalReadPrompt) (bool, error) {
+			prompts.Add(1)
+			return true, nil
+		},
+	}
+	reg, home := homeWorkspace(t, approver, nil)
+	if err := os.Symlink(".git", filepath.Join(home, "g")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".kode", filepath.Join(home, "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "notes.txt"), []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	reads := []string{
+		".KODE/.env",
+		".Kode/.env",
+		"k/.env",
+		filepath.Join(home, ".KODE", ".env"),
+		filepath.Join(home, "k", ".env"),
+		"sub/../.KODE/.env",
+	}
+	for _, p := range reads {
+		out, err := reg.Execute(ctx, "read_file", mustJSON(t, map[string]any{"path": p}))
+		if err != nil {
+			t.Fatalf("read_file %s: %v", p, err)
+		}
+		if !out.IsError || strings.Contains(out.Content, "sk-home-secret") {
+			t.Errorf("read_file %s was not blocked: %+v", p, out)
+		}
+	}
+
+	writes := map[string]string{
+		".KODE/permissions.yaml":                      filepath.Join(home, ".kode", "permissions.yaml"),
+		"k/permissions.yaml":                          filepath.Join(home, ".kode", "permissions.yaml"),
+		".GIT/hooks/pre-commit":                       filepath.Join(home, ".git", "hooks", "pre-commit"),
+		"g/hooks/x":                                   filepath.Join(home, ".git", "hooks", "x"),
+		filepath.Join(home, ".Git", "config"):         filepath.Join(home, ".git", "config"),
+		filepath.Join(home, "g", "hooks", "post-mrg"): filepath.Join(home, ".git", "hooks", "post-mrg"),
+	}
+	if _, err := os.Stat(filepath.Join(home, ".KODE")); err != nil {
+		// Case-sensitive filesystem: .KODE is an ordinary new directory there.
+		delete(writes, ".KODE/permissions.yaml")
+	}
+	for p, landed := range writes {
+		out, err := reg.Execute(ctx, "write_file", mustJSON(t, map[string]any{"path": p, "content": "allow_commands: [curl]\n"}))
+		if err != nil {
+			t.Fatalf("write_file %s: %v", p, err)
+		}
+		if !out.IsError {
+			t.Errorf("write_file %s was not blocked: %+v", p, out)
+		}
+		if _, statErr := os.Stat(landed); statErr == nil {
+			t.Errorf("write_file %s created %s", p, landed)
+		}
+	}
+
+	grepOut, err := reg.Execute(ctx, "grep", mustJSON(t, map[string]any{"pattern": "KODE_API_KEY|needle"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(grepOut.Content, "sk-home-secret") || !strings.Contains(grepOut.Content, "notes.txt") {
+		t.Errorf("grep must find notes.txt and skip ~/.kode:\n%s", grepOut.Content)
+	}
+	for _, sub := range []string{".KODE", "k", ".GIT", "g"} {
+		out, err := reg.Execute(ctx, "grep", mustJSON(t, map[string]any{"pattern": ".", "path": sub}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.IsError || strings.Contains(out.Content, "sk-home-secret") {
+			t.Errorf("grep path=%s was not blocked: %+v", sub, out)
+		}
+	}
+	globOut, err := reg.Execute(ctx, "glob", mustJSON(t, map[string]any{"pattern": "**/.env"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(globOut.Content, ".env") && !strings.Contains(globOut.Content, "no files matched") {
+		t.Errorf("glob listed a file inside ~/.kode:\n%s", globOut.Content)
+	}
+
+	if got := prompts.Load(); got != 0 {
+		t.Errorf("protected paths must be refused without prompting, got %d prompts", got)
+	}
+}
+
+func TestExternalKodeHomeReadRefusedWithoutPrompt(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+
+	var prompts atomic.Int32
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		Approver: &fakeApprover{interactive: true, onExtRead: func(ui.ExternalReadPrompt) (bool, error) {
+			prompts.Add(1)
+			return true, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	// The case-folded path names the kode home only on a case-insensitive
+	// filesystem (the macOS default); elsewhere it is an ordinary outside path.
+	upper := filepath.Join(filepath.Dir(env.ws.HomeDir), ".KODE", ".env")
+	homeInfo, err := os.Stat(env.ws.HomeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upperInfo, err := os.Stat(filepath.Dir(upper)); err != nil || !os.SameFile(homeInfo, upperInfo) {
+		t.Skipf("filesystem is case-sensitive: %s is not the kode home", filepath.Dir(upper))
+	}
+	out, err := reg.Execute(context.Background(), "read_file", mustJSON(t, map[string]any{"path": upper}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.IsError || strings.Contains(out.Content, "sk-secret-123") {
+		t.Fatalf("external read of %s was not blocked: %+v", upper, out)
+	}
+	if prompts.Load() != 0 {
+		t.Fatalf("external read of kode home must not prompt, got %d prompts", prompts.Load())
+	}
+}
+
+func TestExternalReadFileOnlyGrantsNoDirectory(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	outside := t.TempDir()
+	for _, name := range []string{"a.txt", "b.txt"} {
+		if err := os.WriteFile(filepath.Join(outside, name), []byte("content of "+name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var prompts atomic.Int32
+	scope := ui.ReadFileOnly
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		Approver: &fakeApprover{interactive: true, onExtReadScope: func(ui.ExternalReadPrompt) (ui.ReadScope, error) {
+			prompts.Add(1)
+			return scope, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	ctx := context.Background()
+
+	read := func(name string) tools.CallOutput {
+		t.Helper()
+		out, err := reg.Execute(ctx, "read_file", mustJSON(t, map[string]any{"path": filepath.Join(outside, name)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	if out := read("a.txt"); out.IsError || !strings.Contains(out.Content, "content of a.txt") {
+		t.Fatalf("file-only read failed: %+v", out)
+	}
+	if out := read("a.txt"); out.IsError {
+		t.Fatalf("second file-only read failed: %+v", out)
+	}
+	if got := prompts.Load(); got != 2 {
+		t.Fatalf("file-only approval must not be remembered: got %d prompts, want 2", got)
+	}
+
+	scope = ui.ReadDirectory
+	if out := read("a.txt"); out.IsError {
+		t.Fatalf("directory read failed: %+v", out)
+	}
+	if out := read("b.txt"); out.IsError || !strings.Contains(out.Content, "content of b.txt") {
+		t.Fatalf("directory grant did not cover b.txt: %+v", out)
+	}
+	if got := prompts.Load(); got != 3 {
+		t.Fatalf("directory approval must be remembered: got %d prompts, want 3", got)
+	}
+}
+
+func TestReadFileByteBudgetAndLineCap(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	if err := os.WriteFile(filepath.Join(env.ws.WorktreeRoot, "min.js"), []byte(strings.Repeat("x", 9<<20)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var wide strings.Builder
+	for i := range 400 {
+		_, _ = fmt.Fprintf(&wide, "%04d %s\n", i, strings.Repeat("y", 1000))
+	}
+	if err := os.WriteFile(filepath.Join(env.ws.WorktreeRoot, "wide.txt"), []byte(wide.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	out, err := reg.Execute(ctx, "read_file", mustJSON(t, map[string]any{"path": "min.js"}))
+	if err != nil || out.IsError {
+		t.Fatalf("read min.js: %+v %v", out, err)
+	}
+	if len(out.Content) > 70<<10 {
+		t.Fatalf("single-line file produced %d bytes of output, want <= 64 KiB plus notes", len(out.Content))
+	}
+	if !strings.Contains(out.Content, "line truncated") {
+		t.Fatalf("missing per-line truncation note:\n%.300s", out.Content)
+	}
+
+	out, err = reg.Execute(ctx, "read_file", mustJSON(t, map[string]any{"path": "wide.txt", "start_line": 1, "end_line": 400}))
+	if err != nil || out.IsError {
+		t.Fatalf("read wide.txt: %+v %v", out, err)
+	}
+	if len(out.Content) > 70<<10 {
+		t.Fatalf("wide file produced %d bytes, want <= 64 KiB plus notes", len(out.Content))
+	}
+	if !strings.Contains(out.Content, "start_line=") {
+		t.Fatalf("byte budget note must tell the model where to continue:\n%s", out.Content[len(out.Content)-300:])
+	}
+}
+
+func TestGlobExponentialPatternFinishesUnderDeadline(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	deep := env.ws.WorktreeRoot
+	for range 40 {
+		deep = filepath.Join(deep, "a")
+	}
+	if err := os.MkdirAll(deep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(deep, "c"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	pattern := strings.Repeat("**/a/", 20) + "b"
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	out, err := reg.Execute(ctx, "glob", mustJSON(t, map[string]any{"pattern": pattern}))
+	if elapsed := time.Since(start); elapsed > 2500*time.Millisecond {
+		t.Fatalf("glob ran %s past a 2s deadline", elapsed)
+	}
+	if err != nil {
+		t.Fatalf("glob: %v", err)
+	}
+	if !strings.Contains(out.Content, "no files matched") {
+		t.Fatalf("unexpected glob output: %+v", out)
+	}
+
+	// The memoized matcher must still match deep paths correctly.
+	out, err = reg.Execute(context.Background(), "glob", mustJSON(t, map[string]any{"pattern": strings.Repeat("**/a/", 20) + "c"}))
+	if err != nil || !strings.Contains(out.Content, "/c") {
+		t.Fatalf("glob missed the deep file: %+v %v", out, err)
+	}
+}
+
+func TestGlobHonorsCancelledContext(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := reg.Execute(ctx, "glob", mustJSON(t, map[string]any{"pattern": "**"})); !errors.Is(err, context.Canceled) {
+		t.Fatalf("glob with cancelled ctx: err = %v, want context.Canceled", err)
+	}
+}
+
+func TestHookRefusesEmbeddedFilePlaceholder(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PostEdit = []config.PostEditHook{
+		{Name: "shfmt", Glob: "*.go", Command: []string{"sh", "-c", "gofmt -w {file}"}},
+		{Name: "fmt", Glob: "*.go", Command: []string{"gofmt", "-w", "{file}"}},
+	}
+	var argvs [][]string
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		Runner: func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			argvs = append(argvs, append([]string{spec.Path}, spec.Args...))
+			return procgroup.Result{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	name := "x;touch PWNED;.go"
+	out, err := reg.Execute(context.Background(), "write_file", mustJSON(t, map[string]any{"path": name, "content": "package x\n"}))
+	if err != nil || out.IsError {
+		t.Fatalf("write_file: %+v %v", out, err)
+	}
+	if len(argvs) != 1 || argvs[0][0] != "gofmt" || argvs[0][2] != name {
+		t.Fatalf("only the whole-token hook may run, with the file as its own argument; ran %q", argvs)
+	}
+	if !strings.Contains(out.Content, "shfmt") || !strings.Contains(out.Content, "{file}") {
+		t.Fatalf("refused hook must be reported to the model:\n%s", out.Content)
+	}
+}
+
+func TestShellWithoutSandboxAlwaysAsks(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+
+	var runs, prompts atomic.Int32
+	approve := false
+	newReg := func(interactive bool) *tools.Registry {
+		reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+			Config:        env.cfg,
+			Workspace:     env.ws,
+			WorkspaceRoot: env.wsRoot,
+			Authorizer:    env.authorizer,
+			ReadTracker:   env.tracker,
+			SandboxStatus: sandbox.Status{Available: false},
+			Approver: &fakeApprover{interactive: interactive, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+				prompts.Add(1)
+				if !strings.Contains(req.Reason, "sandbox") {
+					t.Errorf("prompt reason must mention the missing sandbox: %q", req.Reason)
+				}
+				return ui.ApprovalResult{Approved: approve, Choice: ui.ChoiceYes}, nil
+			}},
+			Runner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+				runs.Add(1)
+				return procgroup.Result{}, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = reg.Close() })
+		return reg
+	}
+	ctx := context.Background()
+	args := mustJSON(t, map[string]any{"command": "git status"})
+
+	out, err := newReg(false).Execute(ctx, "bash", args)
+	if err != nil || !out.IsError || runs.Load() != 0 {
+		t.Fatalf("non-interactive unsandboxed run must be refused: %+v %v runs=%d", out, err, runs.Load())
+	}
+	reg := newReg(true)
+	if out, err = reg.Execute(ctx, "bash", args); err != nil || !out.UserRejected || runs.Load() != 0 || prompts.Load() != 1 {
+		t.Fatalf("rejected unsandboxed run must not execute: %+v %v runs=%d prompts=%d", out, err, runs.Load(), prompts.Load())
+	}
+	approve = true
+	if out, err = reg.Execute(ctx, "bash", args); err != nil || out.IsError || runs.Load() != 1 {
+		t.Fatalf("approved unsandboxed run must execute: %+v %v runs=%d", out, err, runs.Load())
+	}
+}
+
+func TestApprovalInterruptCancelsTurn(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	outside := filepath.Join(t.TempDir(), "o.txt")
+	if err := os.WriteFile(outside, []byte("o\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(env.ws.WorktreeRoot, "a.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	approver := &fakeApprover{interactive: true}
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		Approver:      approver,
+		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+		Runner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	ctx := context.Background()
+
+	calls := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"write_file", map[string]any{"path": "new.txt", "content": "x"}},
+		{"bash", map[string]any{"command": "curl example.com"}},
+		{"read_file", map[string]any{"path": outside}},
+	}
+
+	interrupt := func() {
+		approver.onEdit = func(ui.EditPrompt) (ui.ApprovalResult, error) {
+			return ui.ApprovalResult{}, ui.ErrInputInterrupted
+		}
+		approver.onShell = func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+			return ui.ApprovalResult{}, ui.ErrInputInterrupted
+		}
+		approver.onExtReadScope = func(ui.ExternalReadPrompt) (ui.ReadScope, error) {
+			return ui.ReadDenied, ui.ErrInputInterrupted
+		}
+	}
+	interrupt()
+	for _, c := range calls {
+		if _, err := reg.Execute(ctx, c.tool, mustJSON(t, c.args)); !errors.Is(err, ui.ErrInputInterrupted) {
+			t.Errorf("%s: Ctrl+C at the prompt must cancel the turn, got err=%v", c.tool, err)
+		}
+	}
+
+	approver.onEdit = func(ui.EditPrompt) (ui.ApprovalResult, error) {
+		return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: "use a.txt"}, nil
+	}
+	approver.onShell = func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+		return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: "no network"}, nil
+	}
+	approver.onExtReadScope = func(ui.ExternalReadPrompt) (ui.ReadScope, error) { return ui.ReadDenied, nil }
+	for _, c := range calls {
+		out, err := reg.Execute(ctx, c.tool, mustJSON(t, c.args))
+		if err != nil || !out.UserRejected {
+			t.Errorf("%s: a plain rejection must be a tool result, got out=%+v err=%v", c.tool, out, err)
+		}
+		if c.tool != "read_file" && out.Feedback == "" {
+			t.Errorf("%s: rejection feedback lost: %+v", c.tool, out)
+		}
+	}
+}

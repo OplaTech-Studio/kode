@@ -1,0 +1,466 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/SangTran-127/kode/internal/config"
+	"github.com/SangTran-127/kode/internal/ui"
+)
+
+func waitForLockedBuf(t *testing.T, buf *lockedTestBuf, substr string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(buf.String(), substr) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %q in output:\n%s", substr, buf.String())
+}
+
+func TestFirstRunAutoOnboardingPersistsAndChatsInSameSession(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	t.Setenv("KODE_BASE_URL", "")
+
+	var receivedModel atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		receivedModel.Store(body.Model)
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, f := range []string{
+			`data: {"choices":[{"delta":{"content":"hello from onboarded provider"}}]}`,
+			`data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}}`,
+			`data: [DONE]`,
+		} {
+			_, _ = io.WriteString(w, f+"\n\n")
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "fresh-kode-home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
+		// Choose option 5 (Custom OpenAI-compatible): 4x Down + Enter
+		_, _ = io.WriteString(inW, "\x1b[B\x1b[B\x1b[B\x1b[B\r")
+		waitForLockedBuf(t, &outBuf, "Base URL")
+		_, _ = io.WriteString(inW, srv.URL+"\r")
+		waitForLockedBuf(t, &outBuf, "Main model")
+		_, _ = io.WriteString(inW, "local-onboard-model\r")
+		// Wait for banner showing the freshly configured model, then chat immediately without restart!
+		waitForLockedBuf(t, &outBuf, "local-onboard-model")
+		waitForLockedBuf(t, &outBuf, "? for shortcuts")
+		_, _ = io.WriteString(inW, "say hi\r")
+		waitForLockedBuf(t, &outBuf, "hello from onboarded provider")
+		_, _ = io.WriteString(inW, "/quit\r")
+	}()
+
+	err := runApp(context.Background(), cliOptions{
+		CWD:      repoDir,
+		HomeDir:  homeDir,
+		Terminal: ui.Terminal(fakeAppTTY{}),
+	}, inR, &outBuf, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("runApp auto-onboarding E2E: %v", err)
+	}
+
+	if gotModel, _ := receivedModel.Load().(string); gotModel != "local-onboard-model" {
+		t.Fatalf("server saw model = %q, want local-onboard-model", gotModel)
+	}
+	cfgInfo, err := os.Stat(filepath.Join(homeDir, "config.yaml"))
+	if err != nil {
+		t.Fatalf("config.yaml missing after onboarding: %v", err)
+	}
+	if cfgInfo.Mode().Perm() != 0o600 {
+		t.Errorf("config.yaml mode = %o, want 0600", cfgInfo.Mode().Perm())
+	}
+}
+
+func TestInitCommandSavesSecretAndEscCancelsWithoutFiles(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	t.Setenv("KODE_BASE_URL", "")
+
+	t.Run("kode init saves config.yaml and masked .env key", func(t *testing.T) {
+		base := t.TempDir()
+		homeDir := filepath.Join(base, "kode-home")
+		repoDir := filepath.Join(base, "repo")
+		if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		inR, inW := io.Pipe()
+		var outBuf lockedTestBuf
+		go func() {
+			defer func() { _ = inW.Close() }()
+			waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
+			_, _ = io.WriteString(inW, "\r") // OpenAI
+			waitForLockedBuf(t, &outBuf, "Main model")
+			_, _ = io.WriteString(inW, "\r") // default gpt-4.1
+			waitForLockedBuf(t, &outBuf, "API key for api.openai.com")
+			_, _ = io.WriteString(inW, "sk-init-rejected\r")
+			waitForLockedBuf(t, &outBuf, "rejected this key (HTTP 401)")
+			_, _ = io.WriteString(inW, "sk-init-secret-777\r")
+		}()
+
+		keys := &fakeModelsEndpoint{accept: "sk-init-secret-777"}
+		err := runApp(context.Background(), cliOptions{
+			CWD:               repoDir,
+			HomeDir:           homeDir,
+			RunInit:           true,
+			Terminal:          ui.Terminal(fakeAppTTY{}),
+			KeyCheckTransport: keys,
+		}, inR, &outBuf, &bytes.Buffer{})
+		if err != nil {
+			t.Fatalf("runApp kode init: %v", err)
+		}
+
+		if strings.Contains(outBuf.String(), "sk-init-secret-777") || strings.Contains(outBuf.String(), "sk-init-rejected") {
+			t.Fatalf("kode init echoed raw API key to terminal")
+		}
+		if got := keys.calls(); len(got) != 2 || got[0] != "https://api.openai.com/v1/models" {
+			t.Fatalf("key checks = %q, want two GET https://api.openai.com/v1/models", got)
+		}
+		if !strings.Contains(outBuf.String(), "saved "+homeDir+"/config.yaml and "+homeDir+"/.env") {
+			t.Errorf("summary should name the real kode home:\n%s", outBuf.String())
+		}
+		cfgBytes, err := os.ReadFile(filepath.Join(homeDir, "config.yaml"))
+		if err != nil {
+			t.Fatalf("read config.yaml: %v", err)
+		}
+		if strings.Contains(string(cfgBytes), "sk-init-secret-777") {
+			t.Fatalf("config.yaml must never contain raw API key")
+		}
+		envBytes, err := os.ReadFile(filepath.Join(homeDir, ".env"))
+		if err != nil {
+			t.Fatalf("read .env: %v", err)
+		}
+		if !strings.Contains(string(envBytes), "KODE_API_KEY=sk-init-secret-777") {
+			t.Fatalf(".env missing saved API key:\n%s", string(envBytes))
+		}
+		envInfo, _ := os.Stat(filepath.Join(homeDir, ".env"))
+		if envInfo.Mode().Perm() != 0o600 {
+			t.Errorf(".env mode = %o, want 0600", envInfo.Mode().Perm())
+		}
+	})
+
+	t.Run("Esc cancels kode init without writing files", func(t *testing.T) {
+		base := t.TempDir()
+		homeDir := filepath.Join(base, "untouched-home")
+		repoDir := filepath.Join(base, "repo")
+		if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		inR, inW := io.Pipe()
+		var outBuf lockedTestBuf
+		go func() {
+			defer func() { _ = inW.Close() }()
+			waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
+			_, _ = io.WriteString(inW, "\x1b")
+		}()
+
+		err := runApp(context.Background(), cliOptions{
+			CWD:      repoDir,
+			HomeDir:  homeDir,
+			RunInit:  true,
+			Terminal: ui.Terminal(fakeAppTTY{}),
+		}, inR, &outBuf, &bytes.Buffer{})
+		if err != nil {
+			t.Fatalf("runApp kode init cancel: %v", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(homeDir, "config.yaml")); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("expected no config.yaml on Esc cancel, got err=%v", statErr)
+		}
+		if _, statErr := os.Stat(filepath.Join(homeDir, ".env")); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Errorf("expected no .env on Esc cancel, got err=%v", statErr)
+		}
+	})
+
+	t.Run("kode init fails fast without an interactive terminal", func(t *testing.T) {
+		base := t.TempDir()
+		repoDir := filepath.Join(base, "repo")
+		if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		err := runApp(context.Background(), cliOptions{
+			CWD:     repoDir,
+			HomeDir: filepath.Join(base, "home"),
+			RunInit: true,
+		}, strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "interactive terminal") {
+			t.Fatalf("expected interactive terminal error, got %v", err)
+		}
+	})
+}
+
+func TestSlashSetupLiveSwitchesProviderMidSession(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	t.Setenv("KODE_BASE_URL", "")
+	t.Setenv("KODE_MAIN_MODEL", "")
+
+	var hitsA, hitsB atomic.Int32
+	var modelB atomic.Value
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hitsA.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"from-A\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srvA.Close)
+
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		modelB.Store(body.Model)
+		hitsB.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"from-B-live\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srvB.Close)
+
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestProviderConfig(t, homeDir, srvA.URL)
+
+	inR, inW := io.Pipe()
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		waitForLockedBuf(t, &outBuf, "? for shortcuts")
+		_, _ = io.WriteString(inW, "/setup\r")
+		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
+		_, _ = io.WriteString(inW, "\x1b[B\x1b[B\x1b[B\x1b[B\r")
+		waitForLockedBuf(t, &outBuf, "Base URL")
+		_, _ = io.WriteString(inW, srvB.URL+"\r")
+		waitForLockedBuf(t, &outBuf, "Main model")
+		_, _ = io.WriteString(inW, "model-b\r")
+		waitForLockedBuf(t, &outBuf, "--model overrides the saved model; this session uses flag-model")
+		_, _ = io.WriteString(inW, "hello after setup\r")
+		waitForLockedBuf(t, &outBuf, "from-B-live")
+		_, _ = io.WriteString(inW, "/quit\r")
+	}()
+
+	// --model holds for the whole session, setup or not.
+	err := runApp(context.Background(), cliOptions{
+		CWD:           repoDir,
+		HomeDir:       homeDir,
+		ModelOverride: "flag-model",
+		Terminal:      ui.Terminal(fakeAppTTY{}),
+	}, inR, &outBuf, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("runApp /setup E2E: %v", err)
+	}
+	if got, _ := modelB.Load().(string); got != "flag-model" {
+		t.Errorf("model after /setup = %q, want the --model flag-model", got)
+	}
+	if hitsA.Load() != 0 {
+		t.Errorf("expected 0 hits on old provider srvA after /setup, got %d", hitsA.Load())
+	}
+	if hitsB.Load() != 1 {
+		t.Errorf("expected 1 hit on new provider srvB after /setup, got %d", hitsB.Load())
+	}
+}
+
+// fakeModelsEndpoint stands in for a provider's GET /models during setup's
+// key check: the accepted key gets 200, any other 401.
+type fakeModelsEndpoint struct {
+	accept string
+	mu     sync.Mutex
+	urls   []string
+}
+
+func (f *fakeModelsEndpoint) RoundTrip(r *http.Request) (*http.Response, error) {
+	f.mu.Lock()
+	f.urls = append(f.urls, r.URL.String())
+	f.mu.Unlock()
+	code := http.StatusUnauthorized
+	if r.Header.Get("Authorization") == "Bearer "+f.accept {
+		code = http.StatusOK
+	}
+	return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(`{"data":[]}`)), Header: http.Header{}, Request: r}, nil
+}
+
+func (f *fakeModelsEndpoint) calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.urls)
+}
+
+func TestCheckProviderKey(t *testing.T) {
+	t.Parallel()
+
+	var otherHits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { otherHits.Add(1) }))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Header.Get("Authorization") {
+		case "Bearer sk-good":
+			_, _ = io.WriteString(w, `{"data":[]}`)
+		case "Bearer sk-redirect":
+			http.Redirect(w, r, other.URL+"/steal", http.StatusFound)
+		case "Bearer sk-forbidden":
+			w.WriteHeader(http.StatusForbidden)
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		name, base, key string
+		want            ui.KeyCheck
+	}{
+		{"accepted", srv.URL + "/v1/", "sk-good", ui.KeyCheck{}},
+		{"401 rejects", srv.URL + "/v1", "sk-bad", ui.KeyCheck{Rejected: true, Detail: "HTTP 401"}},
+		{"403 rejects", srv.URL + "/v1", "sk-forbidden", ui.KeyCheck{Rejected: true, Detail: "HTTP 403"}},
+		{"404 only warns", srv.URL + "/nope", "sk-good", ui.KeyCheck{Detail: "GET /models answered HTTP 404"}},
+		{"redirect is not followed", srv.URL + "/v1", "sk-redirect", ui.KeyCheck{Detail: "GET /models answered HTTP 302"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := checkProviderKey(context.Background(), nil, tc.base, config.NewSecret(tc.key)); got != tc.want {
+				t.Errorf("checkProviderKey = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+	if otherHits.Load() != 0 {
+		t.Errorf("the key followed a redirect to another host")
+	}
+
+	t.Run("never sent over plain http to another host", func(t *testing.T) {
+		t.Parallel()
+		rec := &fakeModelsEndpoint{accept: "sk-good"}
+		got := checkProviderKey(context.Background(), rec, "http://evil.example/v1", config.NewSecret("sk-good"))
+		if got.Rejected || !strings.Contains(got.Detail, "must use https") || len(rec.calls()) != 0 {
+			t.Errorf("checkProviderKey = %+v, requests %q; want no request", got, rec.calls())
+		}
+	})
+
+	t.Run("network error only warns", func(t *testing.T) {
+		t.Parallel()
+		dead := httptest.NewServer(http.NotFoundHandler())
+		dead.Close()
+		got := checkProviderKey(context.Background(), nil, dead.URL+"/v1", config.NewSecret("sk-good"))
+		if got.Rejected || got.Detail == "" {
+			t.Errorf("checkProviderKey = %+v, want a warning", got)
+		}
+	})
+}
+
+func TestSetupWarnsWhenTheEnvironmentShadowsTheChoice(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	t.Setenv("KODE_BASE_URL", "http://127.0.0.1:7/v1")
+	t.Setenv("KODE_MAIN_MODEL", "env-model")
+
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inR, inW := io.Pipe()
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
+		_, _ = io.WriteString(inW, "6")
+		waitForLockedBuf(t, &outBuf, "type your answer")
+		_, _ = io.WriteString(inW, "http://127.0.0.1:9/v1\r")
+		waitForLockedBuf(t, &outBuf, "Main model")
+		_, _ = io.WriteString(inW, "picked-model\r")
+	}()
+	if err := runApp(context.Background(), cliOptions{
+		CWD: repoDir, HomeDir: homeDir, RunInit: true, Terminal: ui.Terminal(fakeAppTTY{}),
+	}, inR, &outBuf, &bytes.Buffer{}); err != nil {
+		t.Fatalf("runApp kode init: %v", err)
+	}
+	out := outBuf.String()
+	for _, want := range []string{
+		"KODE_BASE_URL (environment or " + homeDir + "/.env) overrides the saved base URL; this session uses http://127.0.0.1:7/v1",
+		"KODE_MAIN_MODEL or the project .kode.yaml overrides the saved model; this session uses env-model",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output misses %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestFirstRunSetupRunsInsideFullscreen(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	t.Setenv("KODE_BASE_URL", "")
+	t.Setenv("KODE_MAIN_MODEL", "")
+
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "fresh-home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inR, inW := io.Pipe()
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
+		_, _ = io.WriteString(inW, "4") // Ollama: no key, no network
+		waitForLockedBuf(t, &outBuf, "Main model")
+		_, _ = io.WriteString(inW, "\r")
+		waitForLockedBuf(t, &outBuf, "? for shortcuts")
+		_, _ = io.WriteString(inW, "\x04")
+	}()
+	if err := runApp(context.Background(), cliOptions{
+		CWD: repoDir, HomeDir: homeDir, Terminal: smallTTY{80, 30}, OutputTerminal: true,
+	}, inR, &outBuf, &bytes.Buffer{}); err != nil {
+		t.Fatalf("runApp first run: %v", err)
+	}
+	out := outBuf.String()
+	enter, setup := strings.Index(out, "\x1b[?1049h"), strings.Index(out, "kode setup")
+	if enter < 0 || setup < enter {
+		t.Fatalf("setup ran before fullscreen started (alt screen at %d, setup at %d)", enter, setup)
+	}
+	// Leaving fullscreen prints the conversation, wizard and result included.
+	// The 80-column transcript wraps the temp-dir path wherever its length
+	// lands, so the comparison ignores whitespace and line breaks.
+	transcript := out[strings.LastIndex(out, "\x1b[?1049l"):]
+	flat := strings.Join(strings.Fields(transcript), "")
+	for _, want := range []string{"kode setup", "Provider: Ollama (local)", "Main model", "✓ saved", "fresh-home/config.yaml (Ollama ·"} {
+		if !strings.Contains(flat, strings.Join(strings.Fields(want), "")) {
+			t.Errorf("conversation after fullscreen misses %q:\n%s", want, transcript)
+		}
+	}
+}
