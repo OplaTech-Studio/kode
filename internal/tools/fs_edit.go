@@ -107,7 +107,7 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	}
 
 	// Pre-validate read-before-edit hash and unique old_text before showing any prompt.
-	preBytes, _, exists, preErr := readWorkspaceFileForWrite(t.state.wsRoot, relPath)
+	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)
 	if preErr != nil {
 		return *preErr, nil
 	}
@@ -213,7 +213,7 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		}, nil
 	}
 
-	preBytes, _, exists, preErr := readWorkspaceFileForWrite(t.state.wsRoot, relPath)
+	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)
 	if preErr != nil {
 		return *preErr, nil
 	}
@@ -322,6 +322,14 @@ func (s *sharedFSState) promptEditApproval(
 		_ = ac.Authorizer.EnableAcceptEdits()
 	}
 	return nil, nil
+}
+
+// readUnderPathLock reads relPath for a pre-check while holding its per-path
+// mutex, so it never sees a post-edit hook's in-place rewrite half done.
+func (s *sharedFSState) readUnderPathLock(relPath, trackerKey string) ([]byte, os.FileMode, bool, *CallOutput) {
+	unlock := s.pathLocks.Lock(trackerKey)
+	defer unlock()
+	return readWorkspaceFileForWrite(s.wsRoot, relPath)
 }
 
 // commitLockedWrite runs the fixed pipeline: under both the in-process per-path

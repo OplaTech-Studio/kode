@@ -630,6 +630,98 @@ func TestSlowDiagnosticsDoNotBlockOtherWrites(t *testing.T) {
 	}
 }
 
+// A formatter hook rewrites the file in place (truncate, then write). Another
+// agent's read_file must wait for that rewrite instead of returning an empty
+// file and recording its hash, which later let edit_file match the stale hash
+// against another torn read and fail with "old_text not found".
+func TestReadFileWaitsForInPlaceHookRewrite(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	target := filepath.Join(env.ws.WorktreeRoot, "a.go")
+	if err := os.WriteFile(target, []byte("package a\n\nfunc A() int { return 1 }\nfunc B() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env.cfg.Hooks.PostEdit = []config.PostEditHook{{Name: "tornfmt", Glob: "*.go", Command: []string{"tornfmt", "{file}"}}}
+
+	truncated := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		Runner: func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			fp := filepath.Join(spec.Dir, spec.Args[0])
+			raw, rErr := os.ReadFile(fp)
+			if rErr != nil {
+				return procgroup.Result{}, rErr
+			}
+			if tErr := os.Truncate(fp, 0); tErr != nil {
+				return procgroup.Result{}, tErr
+			}
+			once.Do(func() { close(truncated) })
+			<-release
+			return procgroup.Result{}, os.WriteFile(fp, raw, 0o644)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCoreRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	ctx := context.Background()
+	if out, rErr := reg.Execute(ctx, "read_file", mustJSON(t, map[string]any{"path": "a.go"})); rErr != nil || out.IsError {
+		t.Fatalf("read_file: %+v %v", out, rErr)
+	}
+	writerDone := make(chan tools.CallOutput, 1)
+	go func() {
+		out, _ := reg.Execute(ctx, "edit_file", mustJSON(t, map[string]any{
+			"path": "a.go", "old_text": "func A() int { return 1 }", "new_text": "func A() int { return 2 }",
+		}))
+		writerDone <- out
+	}()
+	<-truncated
+
+	// The writer's hook holds a.go truncated until release is closed.
+	otherCtx := tools.WithAgentContext(ctx, tools.AgentContext{
+		Name:        "task-2",
+		IsSubagent:  true,
+		Authorizer:  env.authorizer.NarrowChild(false, nil),
+		ReadTracker: tools.NewReadTracker(),
+	})
+	readDone := make(chan tools.CallOutput, 1)
+	go func() {
+		out, _ := reg.Execute(otherCtx, "read_file", mustJSON(t, map[string]any{"path": "a.go"}))
+		readDone <- out
+	}()
+	var read tools.CallOutput
+	returnedEarly := false
+	select {
+	case read = <-readDone:
+		returnedEarly = true
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	if w := <-writerDone; w.IsError {
+		t.Fatalf("writer edit_file: %+v", w)
+	}
+	if !returnedEarly {
+		read = <-readDone
+	}
+	if returnedEarly || read.IsError || !strings.Contains(read.Content, "return 2") {
+		t.Fatalf("read_file did not wait for the in-place hook rewrite (returned early: %v): %+v", returnedEarly, read)
+	}
+
+	out, err := reg.Execute(otherCtx, "edit_file", mustJSON(t, map[string]any{
+		"path": "a.go", "old_text": "func B() int { return 1 }", "new_text": "func B() int { return 3 }",
+	}))
+	if err != nil || out.IsError {
+		t.Fatalf("edit after a read that raced the hook: %+v %v", out, err)
+	}
+}
+
 func TestProjectHooksTrustLifecycleAndSandboxEnforcement(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "acceptEdits")

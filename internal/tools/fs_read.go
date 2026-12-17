@@ -103,7 +103,15 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		return *target.denied, nil
 	}
 
+	// The per-path mutex is held by a write through its post-edit hook, and a
+	// formatter rewrites the file in place (truncate, then write): reading
+	// without it can see an empty or partial file and record its hash.
+	unlock := func() {}
+	if target.trackerKey != "" {
+		unlock = t.state.pathLocks.Lock(target.trackerKey)
+	}
 	data, readOut := readRegularFileViaRoot(target.root, target.relInRoot, rawPath)
+	unlock()
 	if target.closeAfterRead {
 		_ = target.root.Close()
 	}
