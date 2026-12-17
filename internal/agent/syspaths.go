@@ -133,7 +133,9 @@ func (c *pathChecker) systemReadOK(s string, use wordUse, partial bool) bool {
 	if i < 0 {
 		return c.pathReadOK(s, use, partial)
 	}
-	if matches, ok := plainGlob(s); ok && !kernelPath(filepath.Clean(s)) {
+	// A glob with no match today is judged by its directory: the files it
+	// names may exist by the time the shell expands it.
+	if matches, ok := plainGlob(s); ok && len(matches) > 0 && !kernelPath(filepath.Clean(s)) {
 		return !slices.ContainsFunc(matches, func(m string) bool { return !c.pathReadOK(m, use, partial) })
 	}
 	s = s[:max(strings.LastIndexByte(s[:i], '/'), 0)]

@@ -3,6 +3,7 @@ package agent_test
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -61,7 +62,7 @@ var systemReads = []string{
 	"ls /usr/include/*.h | head",
 	"dd if=/etc/passwd of=out",
 	"cat /etc/os-release /etc/hosts",
-	"cat /etc/*-release",
+	"cat /etc/host*", // matches /etc/hosts on macOS and Linux
 	"ls -la /etc",
 	"go env GOROOT && ls /usr/local/go/src | head",
 }
@@ -166,5 +167,27 @@ func TestShellDenyRulesWinOverSystemReads(t *testing.T) {
 	plan := auth.EvaluateShell(systemReads[0])
 	if plan.Decision != agent.DecisionDeny || !strings.Contains(plan.Reason, "deny_commands") {
 		t.Fatalf("Decision = %v (%q), want Deny by the free rule", plan.Decision, plan.Reason)
+	}
+}
+
+func TestShellAutoModeAsksForAGlobThatMatchesNothingYet(t *testing.T) {
+	t.Parallel()
+	auth, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory that does not exist on this machine, like ~/.ssh on a fresh
+	// CI runner: the glob matches nothing now, but the shell may still read
+	// whatever appears there, so it is judged by its directory.
+	missing := filepath.Join(home, ".kode-test-missing-"+strconv.Itoa(os.Getpid()))
+	for _, cmd := range []string{
+		"for f in " + missing + "/*; do cat $f; done",
+		"cat " + missing + "/*",
+		"for f in /etc/kode-test-missing-dir/*; do cat $f; done",
+	} {
+		if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk {
+			t.Errorf("%q = %v, want Ask", cmd, plan.Decision)
+		}
 	}
 }
