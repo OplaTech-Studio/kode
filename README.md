@@ -248,6 +248,7 @@ Environment overrides:
 - **What runs sandboxed:** every shell command the model runs and every project post-edit hook, in Seatbelt on macOS or Landlock on Linux. Writes are limited to the worktree and the project tmp dir; network is off unless you approve a command that needs it. If the OS offers no sandbox (for example a Linux kernel without Landlock; `/doctor` reports it), commands not covered by an allow rule still ask, and auto mode falls back to accept edits.
 - **What asks:** file edits (outside accept edits, auto and plan), commands not covered by an allow rule, anything matching an ask rule, and in auto mode anything the sandbox cannot contain. Deny rules always win.
 - **What does not ask:** your own `!` commands, which run unsandboxed because you typed them.
+- **API keys exported in your shell** are removed from kode's own environment at startup, so commands kode runs cannot read them back, even on a Mac with SIP disabled.
 - **What leaves the machine:** model requests (and embedding requests, if configured) to the provider you chose. Provider URLs must be `https`, except `http` on `localhost`.
 - **What stays local:** sessions, the code index, memory, logs and configuration, all under `~/.kode`.
 - **Remote sync is opt-in:** `remote.mode` defaults to `local`, which never contacts a server. Uploading source code for the remote code index asks separately.

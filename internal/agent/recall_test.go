@@ -24,6 +24,7 @@ type recallFixture struct {
 	exec    *fakeToolExecutor
 	sess    *agent.Session
 	loop    *agent.Loop
+	root    string
 }
 
 const recalledLine = "[local] 1. id=f1 payments -[requires_rule]-> decimal amounts"
@@ -76,7 +77,7 @@ func newRecallFixture(t *testing.T, facts int, disable bool) *recallFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.sess = sess
+	f.sess, f.root = sess, root
 	f.loop = agent.NewLoop(agent.LoopOptions{
 		Session:           sess,
 		Router:            newFakeModelRouter(f.client, f.client, 128000),
@@ -163,16 +164,19 @@ func TestAutoRecallLeavesThePrefixBytesUnchanged(t *testing.T) {
 	if len(a.Messages) != 4 || len(b.Messages) != 2 {
 		t.Fatalf("message counts = %d and %d, want 4 with recall and 2 without", len(a.Messages), len(b.Messages))
 	}
-	// The worktree dirs differ only by temp path, which the prefix does not carry.
+	// The worktree dirs differ only by temp path, which the environment
+	// section names; with it masked the prefixes must match.
 	sysA, _ := json.Marshal(a.Messages[0])
 	sysB, _ := json.Marshal(b.Messages[0])
+	maskedA := strings.ReplaceAll(string(sysA), with.root, "ROOT")
+	maskedB := strings.ReplaceAll(string(sysB), without.root, "ROOT")
 	toolsA, _ := json.Marshal(a.Tools)
 	toolsB, _ := json.Marshal(b.Tools)
-	if string(sysA) != string(sysB) || string(toolsA) != string(toolsB) {
-		t.Fatalf("frozen prefix differs with recall:\n%s\n%s", sysA, sysB)
+	if maskedA != maskedB || string(toolsA) != string(toolsB) {
+		t.Fatalf("frozen prefix differs with recall:\n%s\n%s", maskedA, maskedB)
 	}
-	if prefix := with.sess.Prefix(); prefix.SystemSHA256 != without.sess.Prefix().SystemSHA256 {
-		t.Fatal("system prefix hash changed by recall")
+	if got, err := json.Marshal(with.sess.Prefix().SystemMessage); err != nil || string(got) != string(sysA) {
+		t.Fatal("recall changed the system prefix sent to the model")
 	}
 }
 

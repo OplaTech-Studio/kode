@@ -72,7 +72,19 @@ var (
 // the startup gate can time a real process start.
 const execMainEnv = "KODE_ARCH_GATE_EXEC_MAIN"
 
+// testSubcommands lets a test run the test binary as a helper program:
+// "<test binary> <name>" runs the registered function and exits. Checked
+// before execMainEnv, so a helper started by kode (whose environment carries
+// execMainEnv on) is not kode again.
+var testSubcommands = map[string]func(){}
+
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 {
+		if run, ok := testSubcommands[os.Args[1]]; ok {
+			run()
+			os.Exit(0)
+		}
+	}
 	if os.Getenv(execMainEnv) == "1" {
 		main()
 		os.Exit(0)

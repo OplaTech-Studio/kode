@@ -591,6 +591,58 @@ func TestScreenDockSitsUnderLiveRegionAndHasTheCursor(t *testing.T) {
 	}
 }
 
+func TestScreenLiveRegionFollowsAShortConversation(t *testing.T) {
+	t.Parallel()
+
+	s, buf := newTestScreen(t, 30, 12, true)
+	writeLines(s, 1, 3)
+	s.writeDock([]byte("---\r\n> box\r\n---\x1b[1A\r\x1b[5C"), 3, 0)
+	s.writeLive([]byte("spinner\r\n  calls"), 2)
+	got := frame(s, buf)
+	want := []string{"line 01", "line 02", "line 03", "spinner", "  calls", "", "", "", "", "---", "> box", "---"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("frame = %q\nwant    %q", got, want)
+	}
+	if !strings.HasSuffix(buf.String(), "\x1b[11;6H"+showCursor+syncEnd) {
+		t.Errorf("cursor not in the box: %q", buf.String()[max(0, len(buf.String())-30):])
+	}
+
+	// Growing the region repaints only its own rows, never the conversation.
+	mark := len(buf.String())
+	s.writeLive([]byte("\x1b[1A\r\x1b[Jspinner\r\n  calls\r\n  more"), 3)
+	got = frame(s, buf)
+	if got[5] != "  more" || got[9] != "---" {
+		t.Errorf("grown region: %q", got)
+	}
+	if strings.Contains(buf.String()[mark:], "line 0") {
+		t.Errorf("growing the live region repainted conversation rows: %q", buf.String()[mark:])
+	}
+
+	// Once the conversation fills the view the region sits on the box, as
+	// before.
+	s.writeLive([]byte("\x1b[2A\r\x1b[J"), 0)
+	writeLines(s, 4, 20)
+	s.writeLive([]byte("spinner"), 1)
+	got = frame(s, buf)
+	want = []string{"line 13", "line 14", "line 15", "line 16", "line 17", "line 18", "line 19", "line 20", "spinner", "---", "> box", "---"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("long frame = %q\nwant         %q", got, want)
+	}
+}
+
+func TestScreenDialogWithoutInputBoxStaysAtTheBottom(t *testing.T) {
+	t.Parallel()
+
+	s, buf := newTestScreen(t, 30, 8, true)
+	writeLines(s, 1, 2)
+	s.writeLive([]byte("Allow?\r\n> 1. Yes"), 2)
+	got := frame(s, buf)
+	want := []string{"line 01", "line 02", "", "", "", "", "Allow?", "> 1. Yes"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("frame = %q\nwant    %q", got, want)
+	}
+}
+
 func TestScreenHidesCursorWithoutInputFocus(t *testing.T) {
 	t.Parallel()
 

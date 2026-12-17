@@ -64,6 +64,9 @@ type cliOptions struct {
 	// KeyCheckTransport carries setup's one API key check, for tests that
 	// must not reach the network; nil uses the real one.
 	KeyCheckTransport http.RoundTripper
+	// SecretEnv is what startup did with the secrets in kode's environment,
+	// for /doctor; nil leaves the line out.
+	SecretEnv *config.SecretEnvStatus
 }
 
 // app owns the hand-wired dependencies for a CLI invocation.
@@ -1047,6 +1050,7 @@ func runInteractiveREPL(
 		LSP:           instance.LSP,
 		Skills:        instance.Skills,
 		SandboxStatus: &sbStatus,
+		SecretEnv:     opts.SecretEnv,
 		CheckSQLite: func(checkCtx context.Context) error {
 			_, err := instance.StateDB.DB(checkCtx)
 			return err
@@ -1089,7 +1093,7 @@ func runInteractiveREPL(
 	ctxWarn := &contextWarning{}
 	turn := func(prompt string, images []llm.Image) {
 		blocks.reset()
-		if executeInteractiveChatTurn(ctx, instance, session, activeSess, loop, renderer, activity, blocks, ctxWarn, prompt, images, opts.InterruptCh) {
+		if executeInteractiveChatTurn(ctx, instance, session, activeSess, loop, renderer, activity, blocks, ctxWarn, prompt, images, editor.TakeSendNow, opts.InterruptCh) {
 			renderer.BlankLine()
 		}
 	}
@@ -1258,6 +1262,7 @@ const (
 	blockNone = iota
 	blockAnswer
 	blockTools
+	blockPrompt // a message the user sent into the running turn
 )
 
 // turnBlocks tracks what a turn printed last, so an answer and a group of
@@ -1295,6 +1300,9 @@ func executeInteractiveChatTurn(
 	ctxWarn *contextWarning,
 	prompt string,
 	images []llm.Image,
+	// sendNow takes the queued messages the user chose to send into this
+	// turn; nil sends none.
+	sendNow func() []ui.SentNow,
 	interruptCh <-chan os.Signal,
 ) (endBlank bool) {
 	turnCtx, stopTurn := withInterruptCancel(ctx, interruptCh)
@@ -1353,6 +1361,22 @@ func executeInteractiveChatTurn(
 	}
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return flushStream()
+	}
+	if sendNow != nil {
+		// Each message shows where it joins the conversation: after the
+		// step's tool lines, before the model's next reply.
+		hooks.TakeUserMessages = func() []string {
+			msgs := sendNow()
+			texts := make([]string, 0, len(msgs))
+			for _, m := range msgs {
+				if blocks.enter(blockPrompt) {
+					activity.Info("")
+				}
+				activity.UserMessage(m.Shown)
+				texts = append(texts, m.Text)
+			}
+			return texts
+		}
 	}
 	outcome, err := loop.RunTurnWithImages(turnCtx, prompt, images, hooks)
 	activity.Finish()

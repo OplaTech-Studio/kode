@@ -55,9 +55,11 @@ type stateSaver interface {
 // Screen is kode's terminal output. In inline (classic) mode it passes every
 // byte straight through. In fullscreen mode it switches to the alternate
 // screen and owns scrolling: kode's output stream feeds a vt, and a
-// compositor paints the visible part of it, the conversation above, the live
-// region (spinner, question, dialog) and the input box (the dock) pinned at
-// the bottom, with a "jump to bottom" pill while the view is scrolled up.
+// compositor paints the visible part of it: the conversation, the live
+// region (spinner, sub-agent blocks) right under its last line, and the input
+// box (the dock) pinned at the bottom, with a "jump to bottom" pill while the
+// view is scrolled up. A question or dialog, which hides the input box, is
+// drawn at the bottom in its place.
 type Screen struct {
 	out    io.Writer
 	tty    Terminal
@@ -91,6 +93,9 @@ type Screen struct {
 	stopSignals func()
 	// onResize redraws the input box after a resize; it runs without the lock.
 	onResize func()
+	// onDockPress takes a click in the input box, at its frame row and
+	// column; it runs without the lock.
+	onDockPress func(row, col int)
 	// stop suspends the process until it is continued (Ctrl+Z), which
 	// canStop allows only when a shell can continue it; tests replace both.
 	// Nothing is drawn while suspended.
@@ -247,6 +252,24 @@ func (s *Screen) setOnResize(fn func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onResize = fn
+}
+
+// setOnDockPress registers fn to take clicks in the input box.
+func (s *Screen) setOnDockPress(fn func(row, col int)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onDockPress = fn
+}
+
+// dockPointLocked is the input box frame row and column under the 1-based
+// screen position x, y; ok is false outside the input box.
+func (s *Screen) dockPointLocked(x, y int) (row, col int, ok bool) {
+	g := s.layoutLocked()
+	top := g.v + g.l
+	if g.d == 0 || y-1 < top || y-1 >= s.rows {
+		return 0, 0, false
+	}
+	return s.dockRows - g.d + y - 1 - top, x - 1, true
 }
 
 // enter switches to the alternate screen with mouse reporting and starts an
@@ -758,6 +781,15 @@ func (s *Screen) renderLocked() {
 	liveTop := g.total - g.l
 	dockFirst := s.dockRows - g.d
 	dockTop := g.v + g.l // first screen row of the dock
+	// liveRow is the first screen row of the live region. Under the input box
+	// it follows the conversation's last line, as Claude Code draws work in
+	// progress, and sinks to just above the box once the conversation fills
+	// the view; min keeps that move continuous. Without the box (a dialog or
+	// question has the input) it takes the box's place at the bottom.
+	liveRow := g.v
+	if g.d > 0 {
+		liveRow = min(g.c-top, g.v)
+	}
 
 	// The pill sits on the row right above the input box, where the pet's
 	// last row is; the pet's other rows stay blank meanwhile rather than show
@@ -787,9 +819,9 @@ func (s *Screen) renderLocked() {
 			}
 		case i == s.rows-1 && s.toast != "":
 			row.WriteString("  " + s.styles.Dim(s.toast))
-		case i >= g.v:
-			drawn = t.renderRow(&row, liveTop+i-g.v, s.cols)
-		case top+i < g.c:
+		case i >= liveRow && i < liveRow+g.l:
+			drawn = t.renderRow(&row, liveTop+i-liveRow, s.cols)
+		case i < g.v && top+i < g.c:
 			ok := false
 			if c0, c1 := s.selRangeLocked(top + i); c1 > c0 {
 				drawn, ok = t.renderRowSelected(&row, top+i, s.cols, c0, c1), true
@@ -820,7 +852,7 @@ func (s *Screen) renderLocked() {
 			crow, ccol, show = dockTop+r, d.col, !d.hidden
 		}
 	case g.l > 0 && t.row >= liveTop:
-		crow, ccol, show = g.v+t.row-liveTop, t.col, !t.hidden
+		crow, ccol, show = liveRow+t.row-liveTop, t.col, !t.hidden
 	}
 	if show && crow >= 0 && crow < s.rows && crow != pillRow {
 		out.WriteString("\x1b[" + strconv.Itoa(crow+1) + ";" + strconv.Itoa(min(ccol, s.cols-1)+1) + "H" + showCursor)

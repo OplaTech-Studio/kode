@@ -68,7 +68,8 @@ func (s *Screen) pointAtLocked(x, y int) (selPoint, bool) {
 }
 
 // press starts a selection at x, y: one click a cell, a double click the
-// word, a triple click the line. A press on the pill jumps to the bottom; a
+// word, a triple click the line. A press on the pill jumps to the bottom,
+// one in the input box goes to it (a queued message's send-now action); a
 // press anywhere clears the last selection.
 func (s *Screen) press(x, y int) {
 	s.mu.Lock()
@@ -82,11 +83,20 @@ func (s *Screen) press(x, y int) {
 		s.jumpToBottom()
 		return
 	}
-	defer s.mu.Unlock()
 	if s.sel.shown {
 		s.scheduleLocked()
 	}
 	s.sel = selection{}
+	if row, col, ok := s.dockPointLocked(x, y); ok {
+		s.clicks = 0
+		fn := s.onDockPress
+		s.mu.Unlock()
+		if fn != nil {
+			fn(row, col)
+		}
+		return
+	}
+	defer s.mu.Unlock()
 	p, ok := s.pointAtLocked(x, y)
 	if !ok {
 		s.clicks = 0

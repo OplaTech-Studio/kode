@@ -432,6 +432,50 @@ func TestDoctorSandboxReportAndPermissionsCommand(t *testing.T) {
 	}
 }
 
+func TestDoctorReportsSecretsInKodesEnvironment(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		status *config.SecretEnvStatus
+		want   string
+	}{
+		{"moved", &config.SecretEnvStatus{Removed: 3}, "[ok] secrets: removed from kode's environment (3 vars)"},
+		{"one moved", &config.SecretEnvStatus{Removed: 1}, "[ok] secrets: removed from kode's environment (1 var)"},
+		{"none exported", &config.SecretEnvStatus{}, "[ok] secrets: none in kode's environment"},
+		{
+			"re-exec failed", &config.SecretEnvStatus{Exposed: 2, Err: errors.New("re-exec /x: permission denied")},
+			"[warn] secrets: API keys exported in your shell are visible to commands kode runs on this machine; keep them in ~/.kode/.env (2 vars; re-exec /x: permission denied)",
+		},
+		{"restore failed", &config.SecretEnvStatus{Removed: 1, Err: errors.New("bad entry")}, "[warn] secrets: removed from kode's environment, but restoring them failed after 1 vars: bad entry"},
+		{"unsupported platform", nil, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sr := slash.NewRouter(slash.Options{
+				Models:    newTestLLMRouter(t, false),
+				Session:   &fakeSession{},
+				SecretEnv: tc.status,
+				LookPath:  func(string) (string, error) { return "", errors.New("not found") },
+			})
+			res, err := sr.Dispatch(context.Background(), "/doctor")
+			if err != nil {
+				t.Fatalf("/doctor: %v", err)
+			}
+			if tc.want == "" {
+				if strings.Contains(res.Output, "secrets:") {
+					t.Errorf("/doctor shows a secrets line without a status:\n%s", res.Output)
+				}
+				return
+			}
+			if !strings.Contains(res.Output, tc.want) {
+				t.Errorf("missing %q in:\n%s", tc.want, res.Output)
+			}
+		})
+	}
+}
+
 func TestDoctorShowsSandboxCoverage(t *testing.T) {
 	t.Parallel()
 

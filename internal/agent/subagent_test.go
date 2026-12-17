@@ -679,7 +679,7 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 	var mu sync.Mutex
 	var taskSystem string
 	var exploreTools []string
-	var exploreSkillResult string
+	var exploreSkillResult, exploreSystem string
 	client := &dynamicTurnClient{handler: func(req llm.ChatRequest) llm.ChatResponse {
 		sys := req.Messages[0].Content
 		last := req.Messages[len(req.Messages)-1]
@@ -694,6 +694,7 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 		switch {
 		case strings.Contains(sys, "read-only codebase explorer"):
 			if last.Role == llm.RoleUser {
+				exploreSystem = sys
 				for _, tl := range req.Tools {
 					exploreTools = append(exploreTools, tl.Name)
 				}
@@ -717,7 +718,8 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 	router := newFakeModelRouter(client, client, 128000)
 
 	fullExec := agent.NewExecutorWithSubagents(newExec(), agent.SubagentOptions{
-		Router: router,
+		Router:       router,
+		WorktreeRoot: t.TempDir(),
 		SkillsLoader: func() []agent.SkillSummary {
 			return []agent.SkillSummary{{Name: "main-only", Description: "from the main checkout"}}
 		},
@@ -743,6 +745,11 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 	defer mu.Unlock()
 	if !strings.Contains(taskSystem, "- wt-only: from the worktree") || strings.Contains(taskSystem, "main-only") {
 		t.Fatalf("worktree task prompt must list the worktree's skills only:\n%s", taskSystem)
+	}
+	for name, sys := range map[string]string{"task": taskSystem, "explore": exploreSystem} {
+		if !strings.Contains(sys, "Working directory: /wt\n") {
+			t.Errorf("%s sub-agent in a worktree must name it as its working directory:\n%s", name, sys)
+		}
 	}
 	if len(exploreTools) == 0 || slices.Contains(exploreTools, "skill") {
 		t.Fatalf("explore tools = %v, want read-only tools without skill", exploreTools)
@@ -896,7 +903,7 @@ func TestSubagentEventsNameTheirCallAndReportTokensAndAnswer(t *testing.T) {
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("event kinds = %v, want %v", kinds, want)
 	}
-	if last := events[len(events)-1]; last.Final != "memory is fine" || last.Err != nil || last.Tokens%1000 != 200 || last.Tokens <= events[1].Tokens {
+	if last := events[len(events)-1]; last.Final != "memory is fine" || last.Err != nil || last.Tokens != events[2].Tokens || last.Tokens <= events[1].Tokens {
 		t.Errorf("finished event = %+v, want the answer and a growing token count", last)
 	}
 	if len(childTools) != 1 || childTools[0].AgentName != "task-1" || childTools[0].ToolName != "glob" {
@@ -961,5 +968,63 @@ func TestApprovalRechecksFollowTheLivePolicy(t *testing.T) {
 	}
 	if !rec.shell[0].Recheck() || !rec.edits[0].Recheck() {
 		t.Error("after the grants the queued prompts must be allowed without asking")
+	}
+}
+
+func TestSubagentTokensSumEveryRequestOfTheSubagent(t *testing.T) {
+	t.Parallel()
+
+	_, auth, reg := setupRealWorkspaceTools(t, "default", nil, nil)
+	inputs := []int{10_000, 12_000, 15_000}
+	var childReqs atomic.Int32
+	client := &dynamicTurnClient{handler: func(req llm.ChatRequest) llm.ChatResponse {
+		isChild := slices.ContainsFunc(req.Messages, func(m llm.Message) bool {
+			return m.Role == llm.RoleUser && strings.HasPrefix(m.Content, "Task (")
+		})
+		if !isChild {
+			if req.Messages[len(req.Messages)-1].Role == llm.RoleUser {
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{ID: "t1", Name: "task", Arguments: `{"description":"Inspect","prompt":"inspect"}`},
+				}}}
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "summary"}}
+		}
+		n := int(childReqs.Add(1))
+		usage := llm.TokenUsage{InputTokens: inputs[n-1], CachedInputTokens: inputs[n-1] / 2, OutputTokens: 100}
+		if n < len(inputs) {
+			return llm.ChatResponse{Usage: usage, HasUsage: true, Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+				{ID: strings.Repeat("g", n), Name: "glob", Arguments: `{"pattern":"*.go"}`},
+			}}}
+		}
+		return llm.ChatResponse{Usage: usage, HasUsage: true, Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}
+	}}
+
+	var mu sync.Mutex
+	var tokens []int
+	hooks := agent.TurnHooks{OnSubagent: func(ev agent.SubagentEvent) {
+		mu.Lock()
+		defer mu.Unlock()
+		if ev.Kind != agent.SubagentStarted {
+			tokens = append(tokens, ev.Tokens)
+		}
+	}}
+	router := newFakeModelRouter(client, client, 128000)
+	exec := agent.NewExecutorWithSubagents(tools.AsAgentExecutor(reg), agent.SubagentOptions{
+		Router: router, ParentAuthorizer: auth, ScopeBinder: tools.BindSubagentScope, Hooks: hooks,
+	})
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Coordinator", Tools: exec.Specs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router, Executor: exec}).RunTurn(t.Context(), "inspect", agent.TurnHooks{}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// Cached input is part of each request's input, as the session usage summary counts it.
+	want := []int{10_100, 22_200, 37_300, 37_300}
+	if !slices.Equal(tokens, want) {
+		t.Fatalf("progress and finished tokens = %v, want the running total %v", tokens, want)
 	}
 }

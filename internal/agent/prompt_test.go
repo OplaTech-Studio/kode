@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -374,5 +375,59 @@ func TestDefaultSystemPromptAllowsSimpleMarkdown(t *testing.T) {
 	p := agent.DefaultSystemPrompt
 	if strings.Contains(p, "plain text") || !strings.Contains(p, "simple Markdown") || !strings.Contains(p, "no emojis") {
 		t.Errorf("DefaultSystemPrompt should allow simple Markdown and forbid emojis:\n%s", p)
+	}
+}
+
+func TestPrefixNamesTheEnvironmentOnceAndOnlyThere(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	repoA := filepath.Join(home, "src", "a")
+	repoB := filepath.Join(home, "src", "b")
+	for _, d := range []string{repoA, repoB} {
+		mustMkdir(t, d)
+	}
+	capture := func(root string) string {
+		t.Helper()
+		snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Base.", UserHomeDir: home, WorktreeRoot: root})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap.SystemMessage.Content
+	}
+
+	a := capture(repoA)
+	for _, want := range []string{
+		"<environment>\n",
+		"Working directory: " + repoA + " (~" + string(filepath.Separator) + filepath.Join("src", "a") + ")\n",
+		"Home directory: " + home + " (~)\n",
+		"Platform: " + runtime.GOOS + "/" + runtime.GOARCH + "\n",
+		"Shell: zsh\n",
+		"Tool paths are relative to the working directory; the workspace is confined to it",
+	} {
+		if !strings.Contains(a, want) {
+			t.Errorf("prefix lacks %q:\n%s", want, a)
+		}
+	}
+	start, end := strings.Index(a, "<environment>"), strings.Index(a, "</environment>")
+	if size := end + len("</environment>") - start; size-len(repoA)-len(home) > 300 {
+		t.Errorf("environment section is %d bytes besides its paths, want at most 300", size-len(repoA)-len(home))
+	}
+
+	// Captured again (a later turn, a resumed session) it is the same bytes.
+	if again := capture(repoA); again != a {
+		t.Errorf("prefix changed between captures:\n%s\n%s", a, again)
+	}
+	// Another working directory changes that section and nothing else.
+	b := capture(repoB)
+	tildeB := "~" + string(filepath.Separator) + filepath.Join("src", "b")
+	tildeA := "~" + string(filepath.Separator) + filepath.Join("src", "a")
+	if b == a || strings.NewReplacer(repoB, repoA, tildeB, tildeA).Replace(b) != a {
+		t.Errorf("a different working directory must change only the environment section:\n%s\n%s", a, b)
+	}
+	// Outside the home directory no ~ form is given.
+	outside := t.TempDir()
+	if o := capture(outside); !strings.Contains(o, "Working directory: "+outside+"\n") {
+		t.Errorf("working directory outside home:\n%s", o)
 	}
 }

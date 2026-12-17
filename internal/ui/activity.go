@@ -326,7 +326,7 @@ func (a *Activity) SubagentStart(parent ToolCall, name string) {
 	a.drawLocked()
 }
 
-// SubagentTokens records the size of the sub-agent's latest request.
+// SubagentTokens records the sub-agent's token total so far.
 func (a *Activity) SubagentTokens(name string, tokens int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -372,6 +372,21 @@ func (a *Activity) endRunLocked(run *subRun) string {
 	}
 	a.histMu.Unlock()
 	return a.subEntry(run, a.expanded)
+}
+
+// UserMessage prints a message the user sent during the turn at the point
+// it joined the conversation: as a sent prompt, shown as the input box
+// showed it, with a dim note saying when it was sent.
+func (a *Activity) UserMessage(shown string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.clearLocked()
+	markBlock(a.r.statusOut(), false)
+	var b strings.Builder
+	a.r.transcriptPrompt(&b, ">", shown, 0)
+	b.WriteString("  " + a.r.styles.Dim("sent during the turn") + "\n")
+	_, _ = io.WriteString(a.r.out, b.String())
+	a.drawLocked()
 }
 
 // Info prints a dim notice between status lines, laid out like Renderer.Info.

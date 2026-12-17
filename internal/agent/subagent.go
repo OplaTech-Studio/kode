@@ -193,7 +193,7 @@ func (s *SubagentExecutor) Risk(name string, args json.RawMessage) (ToolRisk, st
 func (s *SubagentExecutor) Execute(ctx context.Context, name string, args json.RawMessage) (ToolResult, error) {
 	switch name {
 	case "explore_codebase":
-		return s.runExplore(ctx, s.base, args)
+		return s.runExplore(ctx, s.base, "", args)
 	case "task":
 		return s.runTask(ctx, args)
 	default:
@@ -202,8 +202,9 @@ func (s *SubagentExecutor) Execute(ctx context.Context, name string, args json.R
 }
 
 // runExplore reads through base, which is the worktree's executor when the
-// caller is a task running in an isolated worktree.
-func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, raw json.RawMessage) (ToolResult, error) {
+// caller is a task running in an isolated worktree; workDir is then that
+// worktree, else "".
+func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, workDir string, raw json.RawMessage) (ToolResult, error) {
 	var args exploreArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return InvalidToolArguments("explore_codebase", err), nil
@@ -216,7 +217,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, ra
 	agentName := fmt.Sprintf("explore-%d", s.expSeq.Add(1))
 	roExec := &readOnlyExecutor{base: base}
 
-	snap, err := s.getOrCaptureExploreSnapshot(roExec)
+	snap, err := s.getOrCaptureExploreSnapshot(roExec, workDir)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -301,7 +302,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 
 	targetBase := s.base
 	skillsLoader := s.opts.SkillsLoader
-	worktreeNote := ""
+	worktreeNote, workDir := "", ""
 	if args.Worktree {
 		if s.opts.WorktreeFactory == nil {
 			return ToolResult{
@@ -332,16 +333,17 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		if se, ok := wtExec.(skillsExecutor); ok {
 			skillsLoader = se.loader
 		}
-		worktreeNote = "[worktree: " + wtPath + "]\n"
+		worktreeNote, workDir = "[worktree: "+wtPath+"]\n", wtPath
 	}
 
 	// Allow explore_codebase inside task, while disallowing nested recursive task spawning.
 	taskExec := &taskScopedExecutor{
-		base:   targetBase,
-		parent: s,
+		base:    targetBase,
+		parent:  s,
+		workDir: workDir,
 	}
 
-	snap, err := s.getOrCaptureTaskSnapshot(taskExec, args.Worktree, skillsLoader)
+	snap, err := s.getOrCaptureTaskSnapshot(taskExec, args.Worktree, workDir, skillsLoader)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -401,7 +403,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 }
 
 // runChild runs a sub-agent's turn with the parent's progress hooks and
-// reports its start, token count and end through OnSubagent, naming the
+// reports its start, running token total and end through OnSubagent, naming the
 // tool call that started it.
 func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, name, prompt string) (TurnOutcome, error) {
 	report := s.opts.Hooks.OnSubagent
@@ -415,14 +417,15 @@ func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, name, promp
 		return loop.RunTurn(ctx, prompt, hooks)
 	}
 	report(SubagentEvent{Kind: SubagentStarted, Name: name, Parent: parent})
+	// The loop calls OnUsage on its own goroutine before RunTurn returns, so
+	// total needs no lock.
+	total := 0
 	hooks.OnUsage = func(u llm.TokenUsage) {
-		report(SubagentEvent{Kind: SubagentProgress, Name: name, Parent: parent, Tokens: u.InputTokens + u.OutputTokens})
+		total += max(0, u.InputTokens) + max(0, u.OutputTokens)
+		report(SubagentEvent{Kind: SubagentProgress, Name: name, Parent: parent, Tokens: total})
 	}
 	out, err := loop.RunTurn(ctx, prompt, hooks)
-	ev := SubagentEvent{Kind: SubagentFinished, Name: name, Parent: parent, Err: err, StoppedByUser: out.StoppedByUser}
-	if out.HasUsage {
-		ev.Tokens = out.LastUsage.InputTokens + out.LastUsage.OutputTokens
-	}
+	ev := SubagentEvent{Kind: SubagentFinished, Name: name, Parent: parent, Err: err, StoppedByUser: out.StoppedByUser, Tokens: total}
 	if err == nil && !out.StoppedByUser {
 		ev.Final = strings.TrimSpace(out.FinalMessage.Content)
 	}
@@ -430,19 +433,27 @@ func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, name, promp
 	return out, err
 }
 
-func (s *SubagentExecutor) getOrCaptureExploreSnapshot(roExec ToolExecutor) (PrefixSnapshot, error) {
+// getOrCaptureExploreSnapshot shares one snapshot between explorers of the
+// main workspace; one in a task's worktree (workDir set) gets its own, which
+// names that worktree.
+func (s *SubagentExecutor) getOrCaptureExploreSnapshot(roExec ToolExecutor, workDir string) (PrefixSnapshot, error) {
+	opts := PrefixOptions{
+		BaseSystemPrompt: exploreSystemPrompt,
+		HomeKodeDir:      s.opts.HomeKodeDir,
+		UserHomeDir:      s.opts.UserHomeDir,
+		WorktreeRoot:     s.opts.WorktreeRoot,
+		WorkingDir:       workDir,
+		Tools:            roExec.Specs(),
+	}
+	if workDir != "" {
+		return CapturePrefixSnapshot(opts)
+	}
 	s.snapMu.Lock()
 	defer s.snapMu.Unlock()
 	if s.exploreSnap != nil {
 		return *s.exploreSnap, nil
 	}
-	snap, err := CapturePrefixSnapshot(PrefixOptions{
-		BaseSystemPrompt: exploreSystemPrompt,
-		HomeKodeDir:      s.opts.HomeKodeDir,
-		UserHomeDir:      s.opts.UserHomeDir,
-		WorktreeRoot:     s.opts.WorktreeRoot,
-		Tools:            roExec.Specs(),
-	})
+	snap, err := CapturePrefixSnapshot(opts)
 	if err != nil {
 		return PrefixSnapshot{}, err
 	}
@@ -450,13 +461,16 @@ func (s *SubagentExecutor) getOrCaptureExploreSnapshot(roExec ToolExecutor) (Pre
 	return snap, nil
 }
 
-func (s *SubagentExecutor) getOrCaptureTaskSnapshot(taskExec ToolExecutor, isolatedWorktree bool, skillsLoader func() []SkillSummary) (PrefixSnapshot, error) {
+// getOrCaptureTaskSnapshot shares one snapshot between tasks in the main
+// workspace; a task in its own worktree, workDir, gets its own.
+func (s *SubagentExecutor) getOrCaptureTaskSnapshot(taskExec ToolExecutor, isolatedWorktree bool, workDir string, skillsLoader func() []SkillSummary) (PrefixSnapshot, error) {
 	if isolatedWorktree {
 		return CapturePrefixSnapshot(PrefixOptions{
 			BaseSystemPrompt: taskSystemPrompt,
 			HomeKodeDir:      s.opts.HomeKodeDir,
 			UserHomeDir:      s.opts.UserHomeDir,
 			WorktreeRoot:     s.opts.WorktreeRoot,
+			WorkingDir:       workDir,
 			ProjectStateDir:  s.opts.ProjectStateDir,
 			Tools:            taskExec.Specs(),
 			SkillsLoader:     skillsLoader,
@@ -525,8 +539,9 @@ func (r *readOnlyExecutor) Execute(ctx context.Context, name string, args json.R
 }
 
 type taskScopedExecutor struct {
-	base   ToolExecutor
-	parent *SubagentExecutor
+	base    ToolExecutor
+	parent  *SubagentExecutor
+	workDir string // the task's own worktree, or ""
 }
 
 func (t *taskScopedExecutor) Specs() []llm.ToolSpec {
@@ -560,7 +575,7 @@ func (t *taskScopedExecutor) Execute(ctx context.Context, name string, args json
 		}, nil
 	}
 	if name == "explore_codebase" {
-		return t.parent.runExplore(ctx, t.base, args)
+		return t.parent.runExplore(ctx, t.base, t.workDir, args)
 	}
 	return t.base.Execute(ctx, name, args)
 }

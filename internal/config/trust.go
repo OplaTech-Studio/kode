@@ -212,6 +212,13 @@ func looksLikeSecretEnv(key, value string) bool {
 // and an allowlist that drops them breaks builds in ways that look like bugs
 // in the project. Secrets that hide behind an ordinary name are not caught.
 func FilterChildEnv(cfg Config, env []string) []string {
+	kept, _ := partitionChildEnv(cfg, env)
+	return kept
+}
+
+// partitionChildEnv splits env into what FilterChildEnv keeps and the
+// NAME=VALUE entries it removes as secrets; entries without "=" are in neither.
+func partitionChildEnv(cfg Config, env []string) (kept, secret []string) {
 	blocked := map[string]struct{}{
 		"KODE_API_KEY":        {},
 		"KODE_REMOTE_API_KEY": {},
@@ -225,18 +232,19 @@ func FilterChildEnv(cfg Config, env []string) []string {
 		blocked[k] = struct{}{}
 	}
 
-	out := make([]string, 0, len(env))
+	kept = make([]string, 0, len(env))
 	for _, entry := range env {
 		key, value, found := strings.Cut(entry, "=")
 		if !found {
 			continue
 		}
 		if _, isSecret := blocked[key]; isSecret || looksLikeSecretEnv(key, value) {
+			secret = append(secret, entry)
 			continue
 		}
-		out = append(out, entry)
+		kept = append(kept, entry)
 	}
-	return out
+	return kept, secret
 }
 
 // UserShellEnv is the environment kode was started with, for a command the

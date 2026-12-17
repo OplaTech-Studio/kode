@@ -23,6 +23,9 @@ func main() {
 		}
 		os.Exit(code)
 	}
+	// First, before anything reads the environment, starts a goroutine or
+	// touches the terminal: this may re-execute kode.
+	secretEnv := scrubSecretEnv()
 
 	opts, err := parseFlags(os.Args[1:])
 	if err != nil {
@@ -33,6 +36,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
 		os.Exit(2)
 	}
+	opts.SecretEnv = secretEnv
 
 	if opts.PrintPrompt != "" || opts.ShowVersion {
 		ctx, stop := signal.NotifyContext(context.Background(), append([]os.Signal{os.Interrupt}, endSignals...)...)

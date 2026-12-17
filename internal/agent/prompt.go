@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -53,8 +54,12 @@ type PrefixOptions struct {
 	HomeKodeDir      string
 	// UserHomeDir locates the default ~/.kode, which stays protected when
 	// KODE_HOME moves the active kode home elsewhere.
-	UserHomeDir     string
-	WorktreeRoot    string
+	UserHomeDir  string
+	WorktreeRoot string
+	// WorkingDir is where the agent's tools run, named in the <environment>
+	// section; empty means WorktreeRoot. A task in its own git worktree sets
+	// it to that worktree.
+	WorkingDir      string
 	ProjectStateDir string
 	Tools           []llm.ToolSpec
 	Skills          []SkillSummary
@@ -92,6 +97,9 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 
 	var sections []string
 	sections = append(sections, base)
+	if env := environmentSection(cmp.Or(opts.WorkingDir, opts.WorktreeRoot), opts.UserHomeDir); env != "" {
+		sections = append(sections, env)
+	}
 
 	if opts.HomeKodeDir != "" {
 		globalRules, readErr := readOptionalRegularText(filepath.Join(opts.HomeKodeDir, "AGENTS.md"))
@@ -155,6 +163,43 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 		ToolSpecsSHA256: toolsHash,
 		SystemSHA256:    hex.EncodeToString(sysSum[:]),
 	}, nil
+}
+
+// environmentSection tells the model where it runs, so it does not guess
+// paths. It holds only what is fixed for the session (no clock, no git state),
+// keeping the prefix byte-identical across turns. Commands run with zsh
+// whatever the user's login shell is, so that is the shell named.
+func environmentSection(workDir, home string) string {
+	if workDir == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("<environment>\nWorking directory: " + workDir)
+	if t := tildePath(workDir, home); t != "" {
+		b.WriteString(" (" + t + ")")
+	}
+	if home != "" {
+		b.WriteString("\nHome directory: " + home + " (~)")
+	}
+	b.WriteString("\nPlatform: " + runtime.GOOS + "/" + runtime.GOARCH + "\nShell: zsh\n")
+	b.WriteString("Tool paths are relative to the working directory; the workspace is confined to it (access outside may need approval).\n</environment>")
+	return b.String()
+}
+
+// tildePath is p written from ~ when it is home or under it, else "". It is
+// for display only; containment checks go through pathguard.
+func tildePath(p, home string) string {
+	if home == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(home, p)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return ""
+	}
+	if rel == "." {
+		return "~"
+	}
+	return "~" + string(filepath.Separator) + rel
 }
 
 // ToolSpecsHash computes a canonical SHA-256 hex digest over sorted tool schemas

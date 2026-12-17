@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rivo/uniseg"
 )
 
 // fullscreenRig is an Editor and Prompter on a fullscreen Screen whose input
@@ -350,4 +354,159 @@ func TestApprovalDialogIsPinnedAtTheBottomInFullscreen(t *testing.T) {
 	r.waitScreen(t, "the dialog gone", func(rows []string) bool {
 		return !strings.Contains(strings.Join(rows, "\n"), "Do you want to proceed?")
 	})
+}
+
+func TestSubagentBlockSitsUnderAShortConversationAboveTheBox(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 60, 20)
+	writeLines(r.scr, 1, 3)
+	r.waitScreen(t, "the box", shows("────"))
+	a := NewActivity(NewRenderer(r.scr, NewStyles(true)), true, func() int { return 60 })
+	parent := ToolCall{Agent: "main", Label: "task: Inspect memory usage", Step: 1, Index: 0, Count: 1}
+	a.Start(parent)
+	a.SubagentStart(parent, "task-1")
+	subTool(a, 1, "bash: free -m", "pass, 0.0s")
+	got := r.waitScreen(t, "the sub-agent block", shows("Bash(free -m)"))
+	block := slices.IndexFunc(got, func(row string) bool { return strings.Contains(row, "Task(Inspect memory usage)") })
+	if block < 0 || block > 4 || got[2] != "line 03" {
+		t.Fatalf("sub-agent block at row %d, want right under the conversation:\n%s", block, strings.Join(got, "\n"))
+	}
+	if n := len(got); !strings.HasPrefix(got[n-1], "───") || !strings.HasPrefix(got[n-2], ">") || strings.TrimSpace(got[n-4]) != "" {
+		t.Errorf("input box left the bottom:\n%s", strings.Join(got, "\n"))
+	}
+
+	// A dialog replaces the box at the bottom and is shown whole.
+	done := make(chan struct{})
+	go func() {
+		_, _ = r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+		close(done)
+	}()
+	got = r.waitScreen(t, "the question", shows("Do you want to proceed?"))
+	if strings.TrimSpace(got[len(got)-1]) == "" {
+		t.Errorf("dialog not at the bottom:\n%s", strings.Join(got, "\n"))
+	}
+	r.typeKeys(t, "n\r")
+	<-done
+	a.Done(parent, "task-1 (1 steps)", false)
+	a.Finish()
+}
+
+func TestLongErrorsAndNoticesWrapWithAHangingIndent(t *testing.T) {
+	t.Parallel()
+
+	const errMsg = `Post "https://very-long-gateway-name-for-wrapping-123456.apps.cloud.example.com/v1/chat/completions": dial tcp 10.0.0.1:443: i/o timeout`
+	const notice = "remote memory sync is paused because the server at https://memory.example.internal/api/v1 did not answer within thirty seconds; kode keeps working locally"
+	for _, cols := range []int{60, 120} {
+		t.Run(itoa(cols), func(t *testing.T) {
+			t.Parallel()
+			s, buf := newTestScreen(t, cols, 40, true)
+			r := NewRenderer(s, NewStyles(true))
+			r.SetInteractive(func() int { return cols })
+			r.ErrorWithHint(errMsg, "check the proxy \x1b]0;x\x07 settings in ~/.kode/config.yaml or ask the administrator of the gateway")
+			r.Warn(notice)
+			r.Info(notice)
+			got := frame(s, buf)
+			text := strings.Join(got, "\n")
+			for _, row := range got {
+				if w := uniseg.StringWidth(row); w > cols-1 {
+					t.Errorf("row is %d columns wide, over %d: %q", w, cols-1, row)
+				}
+			}
+			if strings.Contains(text, "\x1b]0;") || !strings.Contains(text, `\x1b]0;x\x07`) {
+				t.Errorf("hint not passed through TermSafe:\n%s", text)
+			}
+			joined := strings.Join(strings.Fields(text), " ")
+			for _, want := range []string{
+				"✗ cannot reach very-long-gateway-name-for-wrapping-123456.apps.cloud.example.com (i/o timeout); check base_url or the server",
+				notice + " " + notice,
+			} {
+				// A word wider than a row is split, so compare without spaces too.
+				if !strings.Contains(joined, want) && !strings.Contains(strings.ReplaceAll(joined, " ", ""), strings.ReplaceAll(want, " ", "")) {
+					t.Errorf("text lost in wrapping, want %q in:\n%s", want, text)
+				}
+			}
+			// Continuation rows hang under the text: the error's at column 4,
+			// past "  ✗ ", the notices' at column 2.
+			first := slices.IndexFunc(got, func(r string) bool { return strings.HasPrefix(r, "  ✗ ") })
+			if first < 0 || !strings.HasPrefix(got[first+1], "    ") || strings.HasPrefix(got[first+1], "     ") {
+				t.Errorf("error continuation not indented under its text:\n%s", text)
+			}
+			n := slices.IndexFunc(got, func(r string) bool { return strings.HasPrefix(r, "  remote memory") })
+			if n < 0 || !strings.HasPrefix(got[n+1], "  ") || strings.HasPrefix(got[n+1], "   ") {
+				t.Errorf("notice continuation not indented under its text:\n%s", text)
+			}
+		})
+	}
+}
+
+func TestQueuedMessageCanBeSentIntoTheRunningTurn(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 70, 16)
+	writeLines(r.scr, 1, 3)
+	r.waitScreen(t, "the box", shows("────"))
+	r.typeKeys(t, "fix the test too\r")
+	r.typeKeys(t, "/help\r")
+	r.typeKeys(t, "and the docs\r")
+	got := r.waitScreen(t, "three queued rows", shows("queued: and the docs"))
+	text := strings.Join(got, "\n")
+	if !strings.Contains(text, "queued: fix the test too · ctrl+x send now") || !strings.Contains(text, "queued: and the docs · ctrl+x send now") {
+		t.Fatalf("queued rows lack their send-now action:\n%s", text)
+	}
+	if row := got[slices.IndexFunc(got, func(s string) bool { return strings.Contains(s, "queued: /help") })]; strings.Contains(row, "send now") {
+		t.Errorf("a queued command cannot go into a turn, yet offers send now: %q", row)
+	}
+
+	// ctrl+x marks the oldest; a click on the last row's action marks it,
+	// skipping the command between them.
+	r.typeKeys(t, "\x18")
+	r.waitScreen(t, "the first marked", shows("queued: fix the test too · sending at the next step"))
+	got = frame(r.scr, r.buf)
+	y := slices.IndexFunc(got, func(s string) bool { return strings.Contains(s, "queued: and the docs · ctrl+x send now") })
+	if y < 0 {
+		t.Fatalf("last queued row not found:\n%s", strings.Join(got, "\n"))
+	}
+	x := uniseg.StringWidth(got[y][:strings.Index(got[y], "ctrl+x")]) + 3
+	r.typeKeys(t, "\x1b[<0;"+strconv.Itoa(x)+";"+strconv.Itoa(y+1)+"M\x1b[<0;"+strconv.Itoa(x)+";"+strconv.Itoa(y+1)+"m")
+	r.waitScreen(t, "the click to mark the last", shows("queued: and the docs · sending at the next step"))
+
+	// The turn takes both, oldest first; the command stays queued.
+	sent := r.ed.TakeSendNow()
+	if len(sent) != 2 || sent[0].Text != "fix the test too" || sent[1].Text != "and the docs" {
+		t.Fatalf("taken = %+v, want the two marked messages in order", sent)
+	}
+	got = r.waitScreen(t, "the taken rows gone", func(rows []string) bool { return !shows("fix the test too")(rows) })
+	if text := strings.Join(got, "\n"); !strings.Contains(text, "queued: /help") || strings.Contains(text, "and the docs") {
+		t.Errorf("after the take:\n%s", text)
+	}
+	if again := r.ed.TakeSendNow(); len(again) != 0 {
+		t.Errorf("taken twice: %+v", again)
+	}
+	// Up arrow recalls a message sent this way, like any sent message.
+	r.ed.mu.Lock()
+	n := len(r.ed.history)
+	last := ""
+	if n > 0 {
+		last = r.ed.history[n-1].text
+	}
+	r.ed.mu.Unlock()
+	if last != "and the docs" {
+		t.Errorf("history ends with %q, want the message sent into the turn", last)
+	}
+}
+
+func TestSentDuringTheTurnMessageShowsAsAPromptWithItsNote(t *testing.T) {
+	t.Parallel()
+
+	var out lockedBuffer
+	a, _, _ := subagentTurn(t, &out, 60)
+	a.UserMessage("also fix the test")
+	got := scrollback(&out)
+	if !strings.Contains(got, "> also fix the test") || !strings.Contains(got, "sent during the turn") {
+		t.Fatalf("transcript = %q", got)
+	}
+	if !strings.Contains(zone(a), "Task(Inspect memory usage)") {
+		t.Errorf("the status zone was not drawn again under the message:\n%s", zone(a))
+	}
 }

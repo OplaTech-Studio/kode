@@ -157,7 +157,9 @@ const seatbeltBase = `(version 1)
 (allow process-exec process-fork)
 (allow signal (target same-sandbox))
 ; deny-default does not cover process-info: without this pair a child could read
-; kode's own argv and environment (API keys) through kern.procargs2.
+; kode's own argv and environment through kern.procargs2. With SIP disabled
+; macOS answers that sysctl anyway, so kode also keeps API keys out of its
+; exec-time environment (cmd/kode scrubSecretEnv).
 (deny process-info*)
 (allow process-info* (target same-sandbox))
 (allow sysctl-read

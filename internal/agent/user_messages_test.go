@@ -1,0 +1,172 @@
+package agent_test
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+)
+
+// userMessageTurn runs one turn of a main agent whose model asks for one
+// tool call per step, calls times, then answers. take is
+// the turn's TakeUserMessages hook; the requests the model saw are returned.
+func userMessageTurn(t *testing.T, calls int, take func() []string) ([]llm.ChatRequest, *agent.Session) {
+	t.Helper()
+	var mu sync.Mutex
+	var reqs []llm.ChatRequest
+	client := &dynamicTurnClient{handler: func(req llm.ChatRequest) llm.ChatResponse {
+		mu.Lock()
+		reqs = append(reqs, req)
+		mu.Unlock()
+		done := 0
+		for _, m := range req.Messages {
+			if m.Role == llm.RoleTool {
+				done++
+			}
+		}
+		if done < calls {
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+				{ID: "c" + strings.Repeat("x", done), Name: "probe", Arguments: `{}`},
+			}}}
+		}
+		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}
+	}}
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{"probe": {
+		spec: llm.ToolSpec{Name: "probe", Parameters: json.RawMessage(`{"type":"object"}`)},
+		risk: agent.ToolRiskReadOnly,
+		fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+			return agent.ToolResult{Content: "probed"}, nil
+		},
+	}}}
+	router := newFakeModelRouter(client, client, 128000)
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Main", Tools: exec.Specs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router, Executor: exec, DisableAutoRecall: true})
+	if _, err := loop.RunTurn(t.Context(), "start", agent.TurnHooks{TakeUserMessages: take}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	return reqs, sess
+}
+
+func roles(msgs []llm.Message) []llm.Role {
+	out := make([]llm.Role, len(msgs))
+	for i, m := range msgs {
+		out[i] = m.Role
+	}
+	return out
+}
+
+func TestUserMessageSentDuringATurnJoinsItAfterTheToolResults(t *testing.T) {
+	t.Parallel()
+
+	pending := []string{"also fix the test", "  and the docs  "}
+	takes := 0
+	reqs, sess := userMessageTurn(t, 2, func() []string {
+		takes++
+		out := pending
+		pending = nil
+		return out
+	})
+	if len(reqs) != 3 || takes != 2 {
+		t.Fatalf("requests = %d, takes = %d; want 3 requests and a take after each of the 2 tool steps", len(reqs), takes)
+	}
+	if slices.ContainsFunc(reqs[0].Messages, func(m llm.Message) bool { return strings.Contains(m.Content, "fix the test") }) {
+		t.Fatal("the first request already carried the message sent during the turn")
+	}
+	// The second request: the step's call and its result, then the message.
+	want := []llm.Role{llm.RoleSystem, llm.RoleUser, llm.RoleAssistant, llm.RoleTool, llm.RoleUser}
+	if got := roles(reqs[1].Messages); !slices.Equal(got, want) {
+		t.Fatalf("second request roles = %v, want %v", got, want)
+	}
+	if got := reqs[1].Messages[4].Content; got != "also fix the test\n\nand the docs" {
+		t.Fatalf("delivered message = %q, want both, joined, in order", got)
+	}
+	// It is part of the session like any user message, so it is saved and
+	// comes back with /resume.
+	hist := sess.History()
+	if got := roles(hist); !slices.Equal(got, []llm.Role{llm.RoleUser, llm.RoleAssistant, llm.RoleTool, llm.RoleUser, llm.RoleAssistant, llm.RoleTool, llm.RoleAssistant}) {
+		t.Fatalf("history roles = %v", got)
+	}
+	if hist[3].Content != "also fix the test\n\nand the docs" {
+		t.Fatalf("history keeps %q, want the delivered message", hist[3].Content)
+	}
+}
+
+func TestUserMessageWaitsForTheNextTurnWhenTheTurnEndsFirst(t *testing.T) {
+	t.Parallel()
+
+	takes := 0
+	reqs, sess := userMessageTurn(t, 0, func() []string { takes++; return []string{"late"} })
+	if takes != 0 || len(reqs) != 1 {
+		t.Fatalf("takes = %d, requests = %d; a turn without tool calls must not take the message", takes, len(reqs))
+	}
+	if slices.ContainsFunc(sess.History(), func(m llm.Message) bool { return m.Content == "late" }) {
+		t.Fatal("a message the turn never reached was added to it")
+	}
+}
+
+func TestSubagentsNeverReceiveAMessageSentDuringTheTurn(t *testing.T) {
+	t.Parallel()
+
+	_, auth, reg := setupRealWorkspaceTools(t, "default", nil, nil)
+	var mu sync.Mutex
+	var childSaw, mainSaw bool
+	client := &dynamicTurnClient{handler: func(req llm.ChatRequest) llm.ChatResponse {
+		mu.Lock()
+		defer mu.Unlock()
+		child := slices.ContainsFunc(req.Messages, func(m llm.Message) bool {
+			return m.Role == llm.RoleUser && strings.HasPrefix(m.Content, "Task (")
+		})
+		has := slices.ContainsFunc(req.Messages, func(m llm.Message) bool { return strings.Contains(m.Content, "steer here") })
+		last := req.Messages[len(req.Messages)-1]
+		if child {
+			childSaw = childSaw || has
+			if last.Role == llm.RoleUser {
+				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{ID: "g1", Name: "glob", Arguments: `{"pattern":"*.go"}`},
+				}}}
+			}
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "child done"}}
+		}
+		mainSaw = mainSaw || has
+		if last.Role == llm.RoleUser && last.Content == "go" {
+			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+				{ID: "t1", Name: "task", Arguments: `{"description":"look","prompt":"look"}`},
+			}}}
+		}
+		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "main done"}}
+	}}
+	router := newFakeModelRouter(client, client, 128000)
+	exec := agent.NewExecutorWithSubagents(tools.AsAgentExecutor(reg), agent.SubagentOptions{
+		Router: router, ParentAuthorizer: auth, ScopeBinder: tools.BindSubagentScope,
+	})
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Main", Tools: exec.Specs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := false
+	take := func() []string {
+		if sent {
+			return nil
+		}
+		sent = true
+		return []string{"steer here"}
+	}
+	loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router, Executor: exec, DisableAutoRecall: true})
+	if _, err := loop.RunTurn(t.Context(), "go", agent.TurnHooks{TakeUserMessages: take}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if childSaw || !mainSaw {
+		t.Fatalf("child saw the message: %v, main saw it: %v; want only the main agent", childSaw, mainSaw)
+	}
+}

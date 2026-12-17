@@ -146,7 +146,10 @@ type Options struct {
 	LSP           LSPController
 	Skills        *Catalog
 	SandboxStatus *sandbox.Status
-	Setup         func(context.Context) (string, error)
+	// SecretEnv is what startup did with the secrets exported in kode's
+	// environment; nil leaves the line out.
+	SecretEnv *config.SecretEnvStatus
+	Setup     func(context.Context) (string, error)
 	// CheckKey asks a provider once, with GET {baseURL}/models, whether it
 	// accepts key; nil skips the check.
 	CheckKey func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck
@@ -575,6 +578,10 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 		}
 	}
 
+	if line := secretEnvDoctorLine(r.opts.SecretEnv); line != "" {
+		lines = append(lines, line)
+	}
+
 	for _, bin := range []string{"zsh", "rg", "gofmt"} {
 		if path, err := r.opts.LookPath(bin); err == nil {
 			lines = append(lines, fmt.Sprintf("  [ok] tool %s: %s", bin, r.shortPath(path)))
@@ -599,6 +606,23 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 }
 
 // indexDoctorLine summarizes the code index of the current worktree.
+func secretEnvDoctorLine(st *config.SecretEnvStatus) string {
+	switch {
+	case st == nil:
+		return ""
+	case st.Exposed > 0:
+		return fmt.Sprintf("  [warn] secrets: API keys exported in your shell are visible to commands kode runs on this machine; keep them in ~/.kode/.env (%d vars; %v)", st.Exposed, st.Err)
+	case st.Err != nil:
+		return fmt.Sprintf("  [warn] secrets: removed from kode's environment, but restoring them failed after %d vars: %v", st.Removed, st.Err)
+	case st.Removed == 1:
+		return "  [ok] secrets: removed from kode's environment (1 var)"
+	case st.Removed > 0:
+		return fmt.Sprintf("  [ok] secrets: removed from kode's environment (%d vars)", st.Removed)
+	default:
+		return "  [ok] secrets: none in kode's environment"
+	}
+}
+
 func indexDoctorLine(ctx context.Context, status func(context.Context) (codeindex.IndexStatus, error)) string {
 	st, err := status(ctx)
 	if err != nil {

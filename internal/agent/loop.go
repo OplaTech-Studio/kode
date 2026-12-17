@@ -83,9 +83,16 @@ type TurnHooks struct {
 	// OnUsage reports the token usage of each model request of the turn.
 	OnUsage func(usage llm.TokenUsage)
 	// OnSubagent reports the life of each explore_codebase or task sub-agent:
-	// started, its token count after each request, finished. Parallel
+	// started, its running token total after each request, finished. Parallel
 	// sub-agents call it concurrently.
 	OnSubagent func(ev SubagentEvent)
+	// TakeUserMessages returns the messages the user chose to send into the
+	// running turn, taking them from wherever they waited. The loop calls it
+	// only between steps, once every tool call of the step has its result
+	// and before the next model request, and adds each as a user message to
+	// the turn. A turn that ends first never calls it, so the messages wait
+	// for the next turn; sub-agents never call it.
+	TakeUserMessages func() []string
 }
 
 // SubagentEventKind is what a SubagentEvent reports.
@@ -104,7 +111,9 @@ type SubagentEvent struct {
 	Kind   SubagentEventKind
 	Name   string
 	Parent ToolEvent
-	// Tokens is the size of its latest request: input plus output tokens.
+	// Tokens is the total over all of its model requests so far: input
+	// (cached input included, as the session's usage summary counts it) plus
+	// output tokens.
 	Tokens int
 	// Final is its answer once it finished normally.
 	Final string
@@ -609,6 +618,19 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		if action == batchStopWithoutFeedback {
 			out.StoppedByUser = true
 			return finish(llm.Message{Role: llm.RoleAssistant, Content: declinedNote}, declinedNote, nil)
+		}
+		if hooks.TakeUserMessages != nil && execCtx.Err() == nil {
+			// Several go as one message, so no provider sees two user
+			// messages in a row.
+			var texts []string
+			for _, text := range hooks.TakeUserMessages() {
+				if text = strings.TrimSpace(text); text != "" {
+					texts = append(texts, text)
+				}
+			}
+			if len(texts) > 0 {
+				workHistory = append(workHistory, llm.Message{Role: llm.RoleUser, Content: strings.Join(texts, "\n\n")})
+			}
 		}
 	}
 }

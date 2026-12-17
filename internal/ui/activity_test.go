@@ -564,3 +564,24 @@ func TestNestedExplorerClosesWithItsCallInTheTasksBlock(t *testing.T) {
 		t.Fatalf("only the task prints an entry:\n%s", got)
 	}
 }
+
+func TestSubagentBlockAndDoneShowTheRunningTokenTotal(t *testing.T) {
+	t.Parallel()
+
+	var out lockedBuffer
+	a, parent, _ := subagentTurn(t, &out, 80)
+	// The agent reports the sub-agent's running total after each request.
+	for _, total := range []int{10_100, 22_200, 37_300} {
+		a.SubagentTokens("task-1", total)
+	}
+	if got := zone(a); !strings.Contains(got, "0 tool uses · 37.3k tokens · 0s") {
+		t.Fatalf("block does not show the running total:\n%s", got)
+	}
+	a.SubagentEnd("task-1", "done", "")
+	a.SubagentTokens("task-1", 37_300)
+	a.Done(parent, "task-1 (3 steps)", false)
+	a.Finish()
+	if got := scrollback(&out); !strings.Contains(got, "Done (0 tool uses · 37.3k tokens · 0s)") {
+		t.Fatalf("done entry does not show the running total: %q", got)
+	}
+}
