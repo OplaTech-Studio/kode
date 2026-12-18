@@ -335,3 +335,120 @@ func TestBrowserExcludedFromExploreAndReadOnlyCustomAgentAndPreHookDenyBlocksRew
 		}
 	}
 }
+
+// A PreToolUse "ask" on a browser tool goes through the registry's generic
+// confirmation (one question, never a second domain dialog), a headless
+// session refuses it, and project hooks run before the user's global hooks.
+func TestBrowserToolsHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		interactive bool
+		approve     bool
+		tool        string
+		args        map[string]any
+		wantRun     bool
+	}{
+		{name: "browser_open declined", interactive: true, tool: "browser_open", args: map[string]any{"url": "https://approved.example/"}},
+		{name: "browser_snapshot declined", interactive: true, tool: "browser_snapshot", args: map[string]any{}},
+		{name: "browser_open headless", tool: "browser_open", args: map[string]any{"url": "https://approved.example/"}},
+		{name: "browser_open confirmed", interactive: true, approve: true, tool: "browser_open", args: map[string]any{"url": "https://approved.example/"}, wantRun: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			appr := &testWebApprover{canAnswer: tc.interactive, confirm: func(string) bool { return tc.approve }}
+			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, appr)
+			reg, order := newHookAskRegistry(t, h, appr)
+
+			out, err := reg.Execute(context.Background(), tc.tool, mustRawJSON(t, tc.args))
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got := strings.Join(*order, ","); got != "project,global" {
+				t.Fatalf("hook order = %q, want project hooks first and the global hook last", got)
+			}
+			h.mu.Lock()
+			launched := len(h.launchedSpecs)
+			h.mu.Unlock()
+			appr.mu.Lock()
+			questions, webPrompts := slices.Clone(appr.questions), len(appr.prompts)
+			appr.mu.Unlock()
+			if webPrompts != 0 {
+				t.Fatalf("hook ask also opened %d domain dialogs, want only the generic confirmation", webPrompts)
+			}
+			switch {
+			case !tc.interactive:
+				if !out.IsError || !strings.Contains(out.Content, "requires interactive approval") || len(questions) != 0 || launched != 0 {
+					t.Fatalf("headless hook ask: out=%+v questions=%q launched=%d", out, questions, launched)
+				}
+			case !tc.wantRun:
+				if !out.UserRejected || len(questions) != 1 || !strings.Contains(questions[0], "check first") || launched != 0 {
+					t.Fatalf("declined hook ask: out=%+v questions=%q launched=%d", out, questions, launched)
+				}
+			default:
+				if out.IsError || len(questions) != 1 || launched != 1 {
+					t.Fatalf("confirmed hook ask: out=%+v questions=%q launched=%d", out, questions, launched)
+				}
+			}
+		})
+	}
+}
+
+// newHookAskRegistry registers h's browser tools in a registry whose global
+// PreToolUse hook answers "ask" and whose trusted project hook passes; order
+// records which hook ran when.
+func newHookAskRegistry(t *testing.T, h *browserHarness, appr *testWebApprover) (*tools.Registry, *[]string) {
+	t.Helper()
+	cfg := config.DefaultConfig()
+	cfg.Permissions.AllowDomains = []string{"approved.example"}
+	cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "global-ask", Matcher: ".*", Command: []string{"global-ask"}}}
+	cfg.ProjectHooks = config.HooksConfig{PreToolUse: []config.LifecycleHook{{Name: "project-pass", Matcher: ".*", Command: []string{"project-pass"}}}}
+	if err := config.SaveProjectHooksTrust(h.ws.TrustFilePath, cfg.ProjectHooks); err != nil {
+		t.Fatalf("SaveProjectHooksTrust: %v", err)
+	}
+	wsRoot, err := os.OpenRoot(h.ws.WorktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wsRoot.Close() })
+
+	var mu sync.Mutex
+	order := &[]string{}
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        cfg,
+		Workspace:     h.ws,
+		WorkspaceRoot: wsRoot,
+		Authorizer:    h.auth,
+		Approver:      appr,
+		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+		Runner: func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			switch spec.Path {
+			case "project-pass":
+				*order = append(*order, "project")
+				return procgroup.Result{}, nil
+			case "global-ask":
+				*order = append(*order, "global")
+				return procgroup.Result{Stdout: []byte(`{"decision":"ask","reason":"check first"}`)}, nil
+			}
+			return procgroup.Result{}, fmt.Errorf("unexpected command %q", spec.Path)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCoreRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	for _, name := range []string{"browser_open", "browser_snapshot"} {
+		tl, ok := h.reg.Get(name)
+		if !ok {
+			t.Fatalf("missing %s", name)
+		}
+		if err := reg.Register(tl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return reg, order
+}

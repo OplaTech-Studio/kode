@@ -1146,3 +1146,76 @@ func TestShellPromptSaysWhyAutoModeStillAsks(t *testing.T) {
 		})
 	}
 }
+
+// Only the debugger's adapter policy may let a sandboxed process trace others
+// or read machdep.virtual_address_size: the policies of ordinary shell
+// commands, background commands and project hooks never carry it.
+func TestShellAndHookSandboxPoliciesNeverGrantLocalDebug(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	env.cfg.ProjectHooks = config.HooksConfig{PreToolUse: []config.LifecycleHook{{Name: "guard", Matcher: "^bash$", Command: []string{"proj-guard"}}}}
+	if err := config.SaveProjectHooksTrust(env.ws.TrustFilePath, env.cfg.ProjectHooks); err != nil {
+		t.Fatalf("SaveProjectHooksTrust: %v", err)
+	}
+
+	var mu sync.Mutex
+	policies := map[string]*sandbox.Policy{}
+	record := func(kind string, p *sandbox.Policy) {
+		mu.Lock()
+		defer mu.Unlock()
+		policies[kind] = p
+	}
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		Approver: &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+			return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+		}},
+		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+		Runner: func(_ context.Context, spec procgroup.Spec, p *sandbox.Policy) (procgroup.Result, error) {
+			if spec.Path == "proj-guard" {
+				record("hook", p)
+			} else {
+				record("shell", p)
+			}
+			return procgroup.Result{}, nil
+		},
+		BackgroundStarter: func(_ context.Context, _ procgroup.Spec, p *sandbox.Policy, _ procgroup.BackgroundOptions) (*procgroup.Background, error) {
+			record("background", p)
+			return nil, errors.New("not started in this test")
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCoreRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
+	ctx := tools.WithAgentContext(context.Background(), tools.AgentContext{Name: "main", Authorizer: env.authorizer, ReadTracker: env.tracker})
+	for _, args := range []string{`{"command":"go test ./..."}`, `{"command":"go test ./...","run_in_background":true}`} {
+		if _, err := reg.Execute(ctx, "bash", json.RawMessage(args)); err != nil {
+			t.Fatalf("bash %s: %v", args, err)
+		}
+	}
+
+	for _, kind := range []string{"shell", "background", "hook"} {
+		p := policies[kind]
+		if p == nil {
+			t.Fatalf("%s ran without a sandbox policy (recorded: %v)", kind, policies)
+		}
+		if p.AllowLocalDebug || len(p.LocalUnixSockets) > 0 {
+			t.Fatalf("%s policy grants local debugging: %+v", kind, p)
+		}
+		profile, err := sandbox.BuildSeatbeltProfile(*p)
+		if err != nil {
+			t.Fatalf("BuildSeatbeltProfile(%s): %v", kind, err)
+		}
+		for _, rule := range []string{"machdep.virtual_address_size", "system-debug", "mach-priv-task-port"} {
+			if strings.Contains(profile, rule) {
+				t.Fatalf("%s profile contains %q:\n%s", kind, rule, profile)
+			}
+		}
+	}
+}

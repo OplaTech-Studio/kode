@@ -65,12 +65,6 @@ func hookForceAskFromContext(ctx context.Context) string {
 	return v
 }
 
-// HookForceAskFromContext returns the PreToolUse hook's non-empty ask reason
-// when a hook narrowed execution to require interactive user approval.
-func HookForceAskFromContext(ctx context.Context) string {
-	return hookForceAskFromContext(ctx)
-}
-
 type hookRunOutcome struct {
 	ranNames []string
 	notices  []string

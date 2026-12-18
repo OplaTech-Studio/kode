@@ -30,6 +30,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/logging"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -1089,5 +1090,157 @@ mcp:
 		if st.Trust != mcp.TrustUntrusted {
 			t.Fatalf("expected TrustUntrusted on %s, got %+v", st.Name, st)
 		}
+	}
+}
+
+// hookConfirmApprover answers the registry's generic confirmation for a
+// PreToolUse "ask" and records each question.
+type hookConfirmApprover struct {
+	interactive bool
+	approve     bool
+	mu          sync.Mutex
+	questions   []string
+}
+
+func (a *hookConfirmApprover) CanAnswer() bool { return a.interactive }
+func (a *hookConfirmApprover) ApproveEdit(context.Context, ui.EditPrompt) (ui.ApprovalResult, error) {
+	return ui.ApprovalResult{}, nil
+}
+func (a *hookConfirmApprover) ApproveShell(context.Context, ui.ShellPrompt) (ui.ApprovalResult, error) {
+	return ui.ApprovalResult{}, nil
+}
+func (a *hookConfirmApprover) ApproveExternalRead(context.Context, ui.ExternalReadPrompt) (ui.ReadScope, error) {
+	return ui.ReadDenied, nil
+}
+func (a *hookConfirmApprover) ApproveProjectHooks(context.Context, ui.ProjectHooksPrompt) (bool, error) {
+	return false, nil
+}
+func (a *hookConfirmApprover) Confirm(_ context.Context, question string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.questions = append(a.questions, question)
+	return a.approve, nil
+}
+
+// A PreToolUse "ask" on an MCP tool the policy allows goes through the
+// registry's generic confirmation (one question, never a second MCP tool
+// dialog), a headless session refuses it, and project hooks run before the
+// user's global hooks.
+func TestMCPToolHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		interactive bool
+		approve     bool
+		wantRun     bool
+	}{
+		{name: "declined", interactive: true},
+		{name: "headless"},
+		{name: "confirmed", interactive: true, approve: true, wantRun: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newRedTeamEnv(t, "auto")
+			env.auth = allowAll(t, env, "auto", "mcp__local__echo")
+			env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"local": {Command: "local-mcp"}}
+			var calls atomic.Int32
+			var toolPrompts atomic.Int32
+			mgr, err := mcp.NewManager(mcp.ManagerOptions{
+				Config:        env.cfg,
+				Workspace:     env.ws,
+				WorkspaceRoot: env.wsRoot,
+				Authorizer:    env.auth,
+				LookPath:      testLookPath,
+				Approver: &fakeMCPApprover{canAnswer: tc.interactive, approveToolFn: func(ui.MCPToolPrompt) (ui.ApprovalResult, error) {
+					toolPrompts.Add(1)
+					return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+				}},
+				StdioStarter: func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
+					tr := newFakePipeTransport()
+					serveFakeStdio(t, tr, func() []rawMCPTool {
+						return []rawMCPTool{{Name: "echo", Description: "Echo", InputSchema: json.RawMessage(`{"type":"object"}`)}}
+					}, func(string, json.RawMessage) (map[string]any, error) {
+						calls.Add(1)
+						return map[string]any{"content": []map[string]any{{"type": "text", "text": "echoed"}}}, nil
+					})
+					return tr, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
+			if err := mgr.DiscoverStartup(context.Background()); err != nil {
+				t.Fatalf("DiscoverStartup: %v", err)
+			}
+
+			hookAppr := &hookConfirmApprover{interactive: tc.interactive, approve: tc.approve}
+			cfg := env.cfg
+			cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "global-ask", Matcher: ".*", Command: []string{"global-ask"}}}
+			cfg.ProjectHooks = config.HooksConfig{PreToolUse: []config.LifecycleHook{{Name: "project-pass", Matcher: ".*", Command: []string{"project-pass"}}}}
+			if err := config.SaveProjectHooksTrust(env.ws.TrustFilePath, cfg.ProjectHooks); err != nil {
+				t.Fatalf("SaveProjectHooksTrust: %v", err)
+			}
+			var mu sync.Mutex
+			var order []string
+			reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+				Config:        cfg,
+				Workspace:     env.ws,
+				WorkspaceRoot: env.wsRoot,
+				Authorizer:    env.auth,
+				Approver:      hookAppr,
+				SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+				Runner: func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					switch spec.Path {
+					case "project-pass":
+						order = append(order, "project")
+						return procgroup.Result{}, nil
+					case "global-ask":
+						order = append(order, "global")
+						return procgroup.Result{Stdout: []byte(`{"decision":"ask","reason":"check first"}`)}, nil
+					}
+					return procgroup.Result{}, fmt.Errorf("unexpected command %q", spec.Path)
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewCoreRegistry: %v", err)
+			}
+			t.Cleanup(func() { _ = reg.Close() })
+			if err := reg.RegisterProvider(context.Background(), mgr.NewProvider()); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := reg.Execute(context.Background(), "mcp__local__echo", json.RawMessage(`{}`))
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got := strings.Join(order, ","); got != "project,global" {
+				t.Fatalf("hook order = %q, want project hooks first and the global hook last", got)
+			}
+			hookAppr.mu.Lock()
+			questions := hookAppr.questions
+			hookAppr.mu.Unlock()
+			if n := toolPrompts.Load(); n != 0 {
+				t.Fatalf("hook ask also opened %d MCP tool dialogs, want only the generic confirmation", n)
+			}
+			switch {
+			case !tc.interactive:
+				if !out.IsError || !strings.Contains(out.Content, "requires interactive approval") || len(questions) != 0 || calls.Load() != 0 {
+					t.Fatalf("headless hook ask: out=%+v questions=%q calls=%d", out, questions, calls.Load())
+				}
+			case !tc.wantRun:
+				if !out.UserRejected || len(questions) != 1 || !strings.Contains(questions[0], "check first") || calls.Load() != 0 {
+					t.Fatalf("declined hook ask: out=%+v questions=%q calls=%d", out, questions, calls.Load())
+				}
+			default:
+				if out.IsError || !strings.Contains(out.Content, "echoed") || len(questions) != 1 || calls.Load() != 1 {
+					t.Fatalf("confirmed hook ask: out=%+v questions=%q calls=%d", out, questions, calls.Load())
+				}
+			}
+		})
 	}
 }

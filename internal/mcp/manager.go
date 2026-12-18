@@ -940,13 +940,9 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		}, nil
 	}
 
+	// A PreToolUse "ask" was already confirmed by the registry before this
+	// call (or refused when no one can answer); only the policy decides here.
 	dec, reason := ac.Authorizer.EvaluateMCPTool(fullToolName)
-	if dec == agent.DecisionAllow {
-		if askReason := tools.HookForceAskFromContext(ctx); askReason != "" {
-			dec = agent.DecisionAsk
-			reason = "PreToolUse hook: " + askReason
-		}
-	}
 	switch dec {
 	case agent.DecisionDeny:
 		return tools.CallOutput{

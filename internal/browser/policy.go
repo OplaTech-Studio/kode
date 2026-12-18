@@ -164,12 +164,6 @@ func (m *Manager) authorizeDomain(
 		// until browser_close, instead of a prompt per subresource.
 		dec = agent.DecisionAllow
 	}
-	if dec == agent.DecisionAllow {
-		if askReason := tools.HookForceAskFromContext(ctx); askReason != "" && !isCrossOriginOrRedirect {
-			dec = agent.DecisionAsk
-			reason = "PreToolUse hook: " + askReason
-		}
-	}
 	switch dec {
 	case agent.DecisionAllow:
 		return nil

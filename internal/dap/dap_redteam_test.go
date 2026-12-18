@@ -21,6 +21,8 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/dap"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -843,6 +845,133 @@ func TestRedTeamHangingAdapterProcessIsKilledOnLaunchTimeout(t *testing.T) {
 			}
 			if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 				t.Fatalf("hanging adapter pid %d still alive after debug_start returned (kill(0) = %v)", pid, err)
+			}
+		})
+	}
+}
+
+// hookConfirmApprover answers the registry's generic confirmation for a
+// PreToolUse "ask" and records each question.
+type hookConfirmApprover struct {
+	interactive bool
+	approve     bool
+	mu          sync.Mutex
+	questions   []string
+}
+
+func (a *hookConfirmApprover) CanAnswer() bool { return a.interactive }
+func (a *hookConfirmApprover) ApproveEdit(context.Context, ui.EditPrompt) (ui.ApprovalResult, error) {
+	return ui.ApprovalResult{}, nil
+}
+func (a *hookConfirmApprover) ApproveShell(context.Context, ui.ShellPrompt) (ui.ApprovalResult, error) {
+	return ui.ApprovalResult{}, nil
+}
+func (a *hookConfirmApprover) ApproveExternalRead(context.Context, ui.ExternalReadPrompt) (ui.ReadScope, error) {
+	return ui.ReadDenied, nil
+}
+func (a *hookConfirmApprover) ApproveProjectHooks(context.Context, ui.ProjectHooksPrompt) (bool, error) {
+	return false, nil
+}
+func (a *hookConfirmApprover) Confirm(_ context.Context, question string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.questions = append(a.questions, question)
+	return a.approve, nil
+}
+
+// A PreToolUse "ask" on a debug tool goes through the registry's generic
+// confirmation (one question, never a second debugger dialog), a headless
+// session refuses it, and project hooks run before the user's global hooks.
+func TestDebugToolsHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		interactive bool
+		approve     bool
+		tool        string
+		args        string
+		wantRun     bool
+	}{
+		{name: "debug_start declined", interactive: true, tool: "debug_start", args: `{"program":"."}`},
+		{name: "debug_stack declined", interactive: true, tool: "debug_stack", args: `{}`},
+		{name: "debug_start headless", tool: "debug_start", args: `{"program":"."}`},
+		{name: "debug_start confirmed", interactive: true, approve: true, tool: "debug_start", args: `{"program":"."}`, wantRun: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newDAPEnv(t, agent.ModeAuto, true)
+			mgr := env.newManager(t, "")
+			hookAppr := &hookConfirmApprover{interactive: tc.interactive, approve: tc.approve}
+
+			cfg := config.DefaultConfig()
+			cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "global-ask", Matcher: ".*", Command: []string{"global-ask"}}}
+			cfg.ProjectHooks = config.HooksConfig{PreToolUse: []config.LifecycleHook{{Name: "project-pass", Matcher: ".*", Command: []string{"project-pass"}}}}
+			if err := config.SaveProjectHooksTrust(env.ws.TrustFilePath, cfg.ProjectHooks); err != nil {
+				t.Fatalf("SaveProjectHooksTrust: %v", err)
+			}
+			var mu sync.Mutex
+			var order []string
+			reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+				Config:        cfg,
+				Workspace:     env.ws,
+				WorkspaceRoot: env.wsRoot,
+				Authorizer:    env.auth,
+				Approver:      hookAppr,
+				SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+				Runner: func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+					mu.Lock()
+					defer mu.Unlock()
+					switch spec.Path {
+					case "project-pass":
+						order = append(order, "project")
+						return procgroup.Result{}, nil
+					case "global-ask":
+						order = append(order, "global")
+						return procgroup.Result{Stdout: []byte(`{"decision":"ask","reason":"check first"}`)}, nil
+					}
+					return procgroup.Result{}, fmt.Errorf("unexpected command %q", spec.Path)
+				},
+			})
+			if err != nil {
+				t.Fatalf("NewCoreRegistry: %v", err)
+			}
+			t.Cleanup(func() { _ = reg.Close() })
+			if err := reg.RegisterProvider(context.Background(), dap.NewProvider(mgr)); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := reg.Execute(context.Background(), tc.tool, json.RawMessage(tc.args))
+			if err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got := strings.Join(order, ","); got != "project,global" {
+				t.Fatalf("hook order = %q, want project hooks first and the global hook last", got)
+			}
+			hookAppr.mu.Lock()
+			questions := hookAppr.questions
+			hookAppr.mu.Unlock()
+			env.approver.mu.Lock()
+			startPrompts, evalPrompts := len(env.approver.startPrompts), len(env.approver.evalPrompts)
+			env.approver.mu.Unlock()
+			if startPrompts != 0 || evalPrompts != 0 {
+				t.Fatalf("hook ask also opened debugger dialogs (start=%d eval=%d), want only the generic confirmation", startPrompts, evalPrompts)
+			}
+			spawned := env.spawned.Load()
+			switch {
+			case !tc.interactive:
+				if !out.IsError || !strings.Contains(out.Content, "requires interactive approval") || len(questions) != 0 || spawned != 0 {
+					t.Fatalf("headless hook ask: out=%+v questions=%q spawned=%d", out, questions, spawned)
+				}
+			case !tc.wantRun:
+				if !out.UserRejected || len(questions) != 1 || !strings.Contains(questions[0], "check first") || spawned != 0 {
+					t.Fatalf("declined hook ask: out=%+v questions=%q spawned=%d", out, questions, spawned)
+				}
+			default:
+				if out.IsError || len(questions) != 1 || spawned != 1 {
+					t.Fatalf("confirmed hook ask: out=%+v questions=%q spawned=%d", out, questions, spawned)
+				}
 			}
 		})
 	}

@@ -1475,15 +1475,11 @@ func (m *Manager) authorizeDebugStart(
 	args []string,
 	shellPlan agent.ShellPlan,
 ) (*tools.CallOutput, error) {
-	forceAsk := strings.TrimSpace(tools.HookForceAskFromContext(ctx))
 	curMode := ac.Authorizer.Mode()
 
 	needsAsk := false
 	reason := ""
 	switch {
-	case forceAsk != "":
-		needsAsk = true
-		reason = forceAsk
 	case curMode == agent.ModeDefault || curMode == agent.ModeAcceptEdits:
 		needsAsk = true
 		reason = fmt.Sprintf("launching debug target in %s mode executes repository code", curMode)
@@ -1543,15 +1539,11 @@ func (m *Manager) authorizeEvalExpr(
 ) (*tools.CallOutput, error) {
 	ac := m.agentContext(ctx)
 	curMode := ac.Authorizer.Mode()
-	forceAsk := strings.TrimSpace(tools.HookForceAskFromContext(ctx))
 	pure := isPureInspectionExpr(expr)
 
 	needsAsk := false
 	reason := ""
 	switch {
-	case forceAsk != "":
-		needsAsk = true
-		reason = forceAsk
 	case curMode == agent.ModeDefault || curMode == agent.ModeAcceptEdits:
 		needsAsk = true
 		reason = fmt.Sprintf("debugger expression evaluation in %s mode can execute code or mutate target state", curMode)

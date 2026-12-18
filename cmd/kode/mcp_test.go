@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -115,5 +116,75 @@ func TestAppWiresMCPServersIntoToolsPrefixAndHeadlessApproval(t *testing.T) {
 	}
 	if st := instance.MCP.Status(); len(st) != 2 {
 		t.Fatalf("status = %+v, want the global and the project server", st)
+	}
+}
+
+// With every tool family wired (core, code index, memory, artifacts, browser,
+// LSP, debugger, skills and an MCP server), two sessions of the same project
+// capture byte-identical frozen prefixes with the tools sorted by name.
+func TestFrozenPrefixIsDeterministicWithAllToolFamilies(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
+	cfgPath := filepath.Join(homeDir, "config.yaml")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withMCP := fmt.Sprintf("%s\nmcp:\n  servers:\n    echo:\n      command: %q\n      args: [%q]\n", raw, self, mcpEchoServerSubcommand)
+	if err := os.WriteFile(cfgPath, []byte(withMCP), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	capture := func() ([]byte, []string) {
+		t.Helper()
+		instance, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
+		if err != nil {
+			t.Fatalf("newApp: %v", err)
+		}
+		defer func() { _ = instance.Close() }()
+		if err := instance.attachTools(context.Background(), &headlessApprover{w: io.Discard}, nil); err != nil {
+			t.Fatalf("attachTools: %v", err)
+		}
+		sess, _, err := instance.newAgentLoop(nil, agent.TurnHooks{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix := sess.Prefix()
+		encoded, err := json.Marshal(prefix)
+		if err != nil {
+			t.Fatalf("marshal prefix: %v", err)
+		}
+		names := make([]string, 0, len(prefix.Tools))
+		for _, s := range prefix.Tools {
+			names = append(names, s.Name)
+		}
+		return encoded, names
+	}
+
+	first, names := capture()
+	second, _ := capture()
+	if !bytes.Equal(first, second) {
+		t.Fatal("two sessions of the same project captured different frozen prefixes")
+	}
+	if !slices.IsSorted(names) {
+		t.Fatalf("prefix tools are not sorted by name: %v", names)
+	}
+	if len(names) != 37 {
+		t.Fatalf("prefix has %d tools, want 37 (34 registry tools, task, explore_codebase and 1 MCP): %v", len(names), names)
+	}
+	for _, want := range []string{"bash", "browser_open", "debug_start", "mcp__echo__echo", "skill"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("prefix is missing %s: %v", want, names)
+		}
 	}
 }

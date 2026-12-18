@@ -29,8 +29,19 @@ import (
 type testWebApprover struct {
 	canAnswer bool
 	decide    func(req ui.WebPrompt) ui.ApprovalResult
+	// confirm answers the registry's generic confirmation; nil declines.
+	confirm   func(question string) bool
 	mu        sync.Mutex
 	prompts   []ui.WebPrompt
+	questions []string
+}
+
+func (a *testWebApprover) Confirm(_ context.Context, question string) (bool, error) {
+	a.mu.Lock()
+	a.questions = append(a.questions, question)
+	fn := a.confirm
+	a.mu.Unlock()
+	return fn != nil && fn(question), nil
 }
 
 func (a *testWebApprover) CanAnswer() bool { return a.canAnswer }
