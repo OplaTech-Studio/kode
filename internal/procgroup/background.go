@@ -225,66 +225,6 @@ func StartBackground(ctx context.Context, spec Spec, opts BackgroundOptions) (*B
 	return b, nil
 }
 
-// NewSimulatedBackground constructs an in-memory Background backed by fn, used
-// when a caller injects a fake synchronous runner in unit tests that must not
-// spawn OS processes.
-func NewSimulatedBackground(ctx context.Context, opts BackgroundOptions, fn func(ctx context.Context) (Result, error)) (*Background, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	baseCtx := context.WithoutCancel(ctx)
-	var (
-		procCtx context.Context
-		cancel  context.CancelFunc
-	)
-	if opts.Timeout > 0 {
-		procCtx, cancel = context.WithTimeout(baseCtx, opts.Timeout)
-	} else {
-		procCtx, cancel = context.WithCancel(baseCtx)
-	}
-
-	b := &Background{
-		ctx:     procCtx,
-		cancel:  cancel,
-		out:     newRingBuffer(opts.MaxOutputBytes),
-		done:    make(chan struct{}),
-		running: true,
-	}
-	go func() {
-		defer func() {
-			b.cancel()
-			close(b.done)
-			if opts.OnExit != nil {
-				opts.OnExit()
-			}
-		}()
-		res, err := fn(procCtx)
-		if len(res.Stdout) > 0 {
-			_, _ = b.out.Write(res.Stdout)
-		}
-		if len(res.Stderr) > 0 {
-			_, _ = b.out.Write(res.Stderr)
-		}
-		ctxErr := procCtx.Err()
-		b.mu.Lock()
-		wasKilled := b.killed
-		b.running = false
-		switch {
-		case wasKilled:
-			b.exitCode = -1
-		case errors.Is(ctxErr, context.DeadlineExceeded):
-			b.timedOut = true
-			b.exitCode = -1
-		case err != nil:
-			b.exitCode = -1
-		default:
-			b.exitCode = res.ExitCode
-		}
-		b.mu.Unlock()
-	}()
-	return b, nil
-}
-
 func (b *Background) wait(statusR *os.File, onExit func()) {
 	defer func() {
 		if statusR != nil {

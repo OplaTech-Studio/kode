@@ -317,7 +317,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 	}
 	bgStarter := opts.BackgroundStarter
 	if bgStarter == nil {
-		bgStarter = defaultBackgroundStarter(opts.SelfExecutable, opts.SandboxStatus, opts.Runner)
+		bgStarter = defaultBackgroundStarter(opts.SelfExecutable, opts.SandboxStatus)
 	}
 	webClient := opts.WebClient
 	if webClient == nil {

@@ -64,6 +64,9 @@ type cliOptions struct {
 	// CommandRunner replaces the process runner of the session's tools and
 	// bash mode, for tests that must not start real processes; nil runs them.
 	CommandRunner tools.CommandRunner
+	// BackgroundStarter replaces how the bash tool starts background
+	// processes, for tests; nil starts them in the sandbox.
+	BackgroundStarter tools.BackgroundStarter
 	// KeyCheckTransport carries setup's one API key check, for tests that
 	// must not reach the network; nil uses the real one.
 	KeyCheckTransport http.RoundTripper
@@ -106,6 +109,8 @@ type app struct {
 	RepoKeys   *remotesync.KeyResolver
 	// commandRunner is cliOptions.CommandRunner.
 	commandRunner tools.CommandRunner
+	// backgroundStarter is cliOptions.BackgroundStarter.
+	backgroundStarter tools.BackgroundStarter
 	// activity shows tool progress; set by attachTools, nil in tests.
 	activity *ui.Activity
 	notices  onceNotices
@@ -203,26 +208,27 @@ func newApp(opts cliOptions) (*app, error) {
 	}
 
 	return &app{
-		Config:         cfg,
-		Workspace:      ws,
-		WorkspaceRoot:  wsRoot,
-		SelfExecutable: selfExe,
-		SandboxStatus:  sbStatus,
-		Authorizer:     authorizer,
-		ReadTracker:    tools.NewReadTracker(),
-		Todos:          tools.NewTodoStore(nil),
-		SubdirRules:    subdirRules,
-		PinnedMemory:   pinnedMem,
-		Sessions:       sessionStore,
-		MemoryGraph:    memGraph,
-		Artifacts:      artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts")),
-		RepoKeys:       repoKeys,
-		Logger:         logger,
-		HTTPClients:    httpClients,
-		LLMRouter:      llmRouter,
-		StateDB:        stateDB,
-		logCloser:      logCloser,
-		commandRunner:  opts.CommandRunner,
+		Config:            cfg,
+		Workspace:         ws,
+		WorkspaceRoot:     wsRoot,
+		SelfExecutable:    selfExe,
+		SandboxStatus:     sbStatus,
+		Authorizer:        authorizer,
+		ReadTracker:       tools.NewReadTracker(),
+		Todos:             tools.NewTodoStore(nil),
+		SubdirRules:       subdirRules,
+		PinnedMemory:      pinnedMem,
+		Sessions:          sessionStore,
+		MemoryGraph:       memGraph,
+		Artifacts:         artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts")),
+		RepoKeys:          repoKeys,
+		Logger:            logger,
+		HTTPClients:       httpClients,
+		LLMRouter:         llmRouter,
+		StateDB:           stateDB,
+		logCloser:         logCloser,
+		commandRunner:     opts.CommandRunner,
+		backgroundStarter: opts.BackgroundStarter,
 	}, nil
 }
 
@@ -306,6 +312,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		SandboxStatus:       a.SandboxStatus,
 		SelfExecutable:      a.SelfExecutable,
 		Runner:              a.commandRunner,
+		BackgroundStarter:   a.backgroundStarter,
 		SubdirRules:         subdirFn,
 		OnHookWarning:       a.notice,
 		PostEditDiagnostics: lspMgr.PostEditDiagnostics,

@@ -127,14 +127,7 @@ func newBackgroundManager(starter BackgroundStarter, onChange func()) *backgroun
 	}
 }
 
-func defaultBackgroundStarter(selfExe string, status sandbox.Status, fallbackRunner CommandRunner) BackgroundStarter {
-	if fallbackRunner != nil {
-		return func(ctx context.Context, spec procgroup.Spec, policy *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
-			return procgroup.NewSimulatedBackground(ctx, opts, func(runCtx context.Context) (procgroup.Result, error) {
-				return fallbackRunner(runCtx, spec, policy)
-			})
-		}
-	}
+func defaultBackgroundStarter(selfExe string, status sandbox.Status) BackgroundStarter {
 	return func(ctx context.Context, spec procgroup.Spec, policy *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
 		runSpec := spec
 		if policy != nil && status.Available {

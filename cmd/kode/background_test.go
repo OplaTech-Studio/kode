@@ -14,6 +14,19 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 )
 
+// backgroundWaitHelper is a test-binary subcommand that prints a line and
+// waits until it is killed, standing in for a dev server.
+const backgroundWaitHelper = "bg-wait-helper"
+
+func init() {
+	testSubcommands[backgroundWaitHelper] = func() {
+		_, _ = os.Stdout.WriteString("server ready\n")
+		for {
+			time.Sleep(time.Hour)
+		}
+	}
+}
+
 func TestREPLBashesSlashCommandFooterAndHelpIntegration(t *testing.T) {
 	t.Parallel()
 
@@ -51,20 +64,16 @@ ui:
 		t.Fatal(err)
 	}
 
-	releaseCh := make(chan struct{})
-	defer close(releaseCh)
-
 	inst, err := newApp(cliOptions{
 		CWD:            workDir,
 		HomeDir:        homeDir,
 		PermissionMode: "default",
-		CommandRunner: func(ctx context.Context, _ procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
-			select {
-			case <-ctx.Done():
-				return procgroup.Result{Stdout: []byte("stopped\n"), ExitCode: -1}, ctx.Err()
-			case <-releaseCh:
-				return procgroup.Result{Stdout: []byte("server ready\n"), ExitCode: 0}, nil
-			}
+		// The background process is this test binary running a helper
+		// that waits until it is killed.
+		BackgroundStarter: func(ctx context.Context, spec procgroup.Spec, _ *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+			return procgroup.StartBackground(ctx, procgroup.Spec{
+				Path: os.Args[0], Args: []string{backgroundWaitHelper}, Dir: spec.Dir, Env: spec.Env,
+			}, opts)
 		},
 	})
 	if err != nil {
