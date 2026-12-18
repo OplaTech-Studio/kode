@@ -261,31 +261,6 @@ func TestSubagentsGetIsolatedTodoListsAndNeverOverwriteParent(t *testing.T) {
 	if gotEvents != 1 {
 		t.Fatalf("OnMainChange fired %d times, want 1 (sub-agents must never pin to main UI)", gotEvents)
 	}
-	if sub1 := store.SubagentItems("task-1"); len(sub1) != 1 || sub1[0].ID != "s1" {
-		t.Fatalf("task-1 list not tracked separately: %+v", sub1)
-	}
-
-	// Spawning many sub-agents bounds retained sub-agent lists via FIFO eviction while preserving main.
-	for i := 10; i < 50; i++ {
-		name := "task-" + strconv.Itoa(i)
-		ctx := tools.WithAgentContext(context.Background(), tools.AgentContext{
-			Name:       name,
-			IsSubagent: true,
-			Authorizer: auth.NarrowChild(false, nil),
-		})
-		if out, err := reg.Execute(ctx, "todo_write", json.RawMessage(`{"items":[{"id":"x","content":"bounded","status":"pending"}]}`)); err != nil || out.IsError {
-			t.Fatalf("%s todo_write: (%+v, %v)", name, out, err)
-		}
-	}
-	if evicted := store.SubagentItems("task-1"); len(evicted) != 0 {
-		t.Fatalf("expected oldest sub-agent list evicted past cap, got %+v", evicted)
-	}
-	if newest := store.SubagentItems("task-49"); len(newest) != 1 {
-		t.Fatalf("expected newest sub-agent list kept, got %+v", newest)
-	}
-	if keptMain := store.MainItems(); len(keptMain) != 2 {
-		t.Fatalf("main list affected by sub-agent eviction: %+v", keptMain)
-	}
 }
 
 type scriptedSubagentClient struct {
@@ -361,8 +336,5 @@ func TestTaskSubagentEndToEndDoesNotOverwriteParentTodoList(t *testing.T) {
 	got := store.MainItems()
 	if len(got) != 1 || got[0].ID != "parent" || got[0].Content != "Parent goal" {
 		t.Fatalf("parent todo list overwritten after task sub-agent finished: %+v", got)
-	}
-	if child := store.SubagentItems("task-1"); len(child) != 1 || child[0].ID != "sub" {
-		t.Fatalf("expected task-1 sub-agent list recorded separately, got %+v", child)
 	}
 }

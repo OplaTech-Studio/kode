@@ -15,30 +15,22 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const (
-	// maxTodoRawBytes bounds raw JSON input to todo_write before decoding.
-	maxTodoRawBytes = 256 << 10
-	// maxSubagentTodoLists caps how many finished sub-agent checklists remain in memory.
-	maxSubagentTodoLists = 32
-)
+// maxTodoRawBytes bounds raw JSON input to todo_write before decoding.
+const maxTodoRawBytes = 256 << 10
 
-// TodoStore holds checklists keyed by agent scope so sub-agents maintain their
-// own lists without overwriting the main agent's pinned session list.
+// TodoStore holds the main agent's checklist, the one pinned in the UI and
+// saved with the session. A sub-agent's todo_write is validated and answered
+// but not kept: nothing reads it, and its own history already holds the list.
 type TodoStore struct {
 	mu           sync.Mutex
 	main         []ui.TodoItem
-	sub          map[string][]ui.TodoItem
-	subOrder     []string
 	onMainChange func([]ui.TodoItem)
 }
 
 // NewTodoStore allocates a TodoStore; onMainChange is called whenever the main
 // agent's checklist is replaced via todo_write.
 func NewTodoStore(onMainChange func([]ui.TodoItem)) *TodoStore {
-	return &TodoStore{
-		sub:          make(map[string][]ui.TodoItem),
-		onMainChange: onMainChange,
-	}
+	return &TodoStore{onMainChange: onMainChange}
 }
 
 // SetOnMainChange sets or replaces the observer notified when the main agent's
@@ -62,20 +54,6 @@ func (s *TodoStore) MainItems() []ui.TodoItem {
 	return slices.Clone(s.main)
 }
 
-// SubagentItems returns a defensive copy of a named sub-agent's checklist.
-func (s *TodoStore) SubagentItems(name string) []ui.TodoItem {
-	if s == nil {
-		return nil
-	}
-	key := strings.TrimSpace(name)
-	if key == "" {
-		key = "main"
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.sub[key])
-}
-
 // SetMainItems validates and restores the main agent's checklist (used by /resume)
 // without firing the live tool-change callback.
 func (s *TodoStore) SetMainItems(items []ui.TodoItem) error {
@@ -92,15 +70,13 @@ func (s *TodoStore) SetMainItems(items []ui.TodoItem) error {
 	return nil
 }
 
-// Clear resets both the main agent's and all sub-agents' checklists (used by /clear).
+// Clear resets the main agent's checklist (used by /clear).
 func (s *TodoStore) Clear() {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	s.main = nil
-	clear(s.sub)
-	s.subOrder = nil
 	s.mu.Unlock()
 }
 
@@ -108,39 +84,21 @@ func isMainTodoScope(ac AgentContext) bool {
 	return !ac.IsSubagent && (ac.Name == "" || ac.Name == "main")
 }
 
+// replaceForAgent stores items as the main agent's checklist and notifies the
+// UI; a sub-agent's list is not stored, so it can never replace the parent's.
 func (s *TodoStore) replaceForAgent(ac AgentContext, items []ui.TodoItem) {
-	if s == nil {
+	if s == nil || !isMainTodoScope(ac) {
 		return
 	}
 	cloned := slices.Clone(items)
-
-	if isMainTodoScope(ac) {
-		s.mu.Lock()
-		s.main = cloned
-		cb := s.onMainChange
-		notifyCopy := slices.Clone(cloned)
-		s.mu.Unlock()
-		if cb != nil {
-			cb(notifyCopy)
-		}
-		return
-	}
-
-	key := strings.TrimSpace(ac.Name)
-	if key == "" {
-		key = "main"
-	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, exists := s.sub[key]; !exists {
-		if len(s.subOrder) >= maxSubagentTodoLists {
-			evict := s.subOrder[0]
-			s.subOrder = slices.Delete(s.subOrder, 0, 1)
-			delete(s.sub, evict)
-		}
-		s.subOrder = append(s.subOrder, key)
+	s.main = cloned
+	cb := s.onMainChange
+	notifyCopy := slices.Clone(cloned)
+	s.mu.Unlock()
+	if cb != nil {
+		cb(notifyCopy)
 	}
-	s.sub[key] = cloned
 }
 
 type todoWriteTool struct {
