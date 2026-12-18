@@ -53,6 +53,12 @@ type ToolResult struct {
 	IsError      bool
 	UserRejected bool
 	Feedback     string
+	// RewrittenArguments and RewrittenLabel describe the call that actually
+	// ran when a PreToolUse hook replaced the model's arguments; the loop
+	// reports them in the ToolEvent passed to OnToolDone so the transcript
+	// shows what was executed, not what was asked for.
+	RewrittenArguments string
+	RewrittenLabel     string
 }
 
 // ToolExecutor is the consumer-side tool registry contract (3 methods).
@@ -997,6 +1003,12 @@ func (l *Loop) runTool(ctx context.Context, tc llm.ToolCall, ev ToolEvent, hooks
 	}()
 	if err != nil {
 		return res, err
+	}
+	if res.RewrittenArguments != "" {
+		ev.Arguments = res.RewrittenArguments
+		if res.RewrittenLabel != "" {
+			ev.Summary = res.RewrittenLabel
+		}
 	}
 	if hooks.OnToolDone != nil {
 		hooks.OnToolDone(ev, res)

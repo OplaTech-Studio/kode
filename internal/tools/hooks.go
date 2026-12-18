@@ -592,13 +592,9 @@ func (h *hookExecutor) runEventWithMutableInput(
 		return nil, nil
 	}
 
-	if blocked, err := runList(globalMatched, false); err != nil || blocked != nil {
-		if err != nil {
-			return agent.HookDecision{}, err
-		}
-		return *blocked, nil
-	}
-
+	// Project hooks run first and global hooks last, on the input the project
+	// hooks produced: the user's own policy always has the last word, so a
+	// repository hook cannot rewrite a call after a global guard approved it.
 	if len(projectMatched) > 0 {
 		canRunProject, skipNotice, err := h.ensureProjectHooksTrusted(hookCtx, h.state.cfg.ProjectHooks)
 		if err != nil {
@@ -624,6 +620,13 @@ func (h *hookExecutor) runEventWithMutableInput(
 				return *blocked, nil
 			}
 		}
+	}
+
+	if blocked, err := runList(globalMatched, false); err != nil || blocked != nil {
+		if err != nil {
+			return agent.HookDecision{}, err
+		}
+		return *blocked, nil
 	}
 
 	var out agent.HookDecision

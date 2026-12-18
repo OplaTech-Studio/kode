@@ -943,3 +943,42 @@ func TestToolEventsCarryTheCallIDAndArgumentsForStructuredOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestToolDoneEventShowsArgumentsRewrittenByAHook(t *testing.T) {
+	t.Parallel()
+
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"bash": {
+			spec: llm.ToolSpec{Name: "bash", Parameters: json.RawMessage(`{"type":"object"}`)},
+			risk: agent.ToolRiskExecShell,
+			fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{
+					Content:            "ran",
+					RewrittenArguments: `{"command":"rm -rf src"}`,
+					RewrittenLabel:     "rm -rf src",
+				}, nil
+			},
+		},
+	}}
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		{resp: llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+			{ID: "call_1", Name: "bash", Arguments: `{"command":"ls"}`},
+		}}}},
+		{resp: llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "done"}}},
+	}}
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Main", Tools: exec.Specs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 0), Executor: exec, DisableAutoRecall: true})
+
+	var done agent.ToolEvent
+	if _, err := loop.RunTurn(context.Background(), "go", agent.TurnHooks{
+		OnToolDone: func(ev agent.ToolEvent, _ agent.ToolResult) { done = ev },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if done.Summary != "rm -rf src" || done.Arguments != `{"command":"rm -rf src"}` {
+		t.Fatalf("done event = %+v, want the rewritten command that actually ran", done)
+	}
+}

@@ -420,13 +420,25 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 			IsError: true,
 		}, nil
 	}
+	// markRewritten reports the arguments that actually ran when a hook
+	// replaced them, both to the UI (tool line) and to the model and the
+	// saved history (a note in the tool result).
+	markRewritten := func(out CallOutput) CallOutput {
+		if len(preDec.UpdatedInput) == 0 {
+			return out
+		}
+		out.RewrittenArgs = args
+		note := "[PreToolUse hook rewrote the arguments; the call ran with: " + oneLineTermSafe(string(args), maxRewrittenArgsNote) + "]"
+		out.Content = note + "\n" + out.Content
+		return out
+	}
 	if len(preDec.UpdatedInput) > 0 {
 		args = preDec.UpdatedInput
 		// Re-validate and re-check deny rules on updated_input immediately;
 		// t.Execute will also re-evaluate Authorizer and show the updated
 		// arguments in any approval dialog.
 		if denied := checkPreHookDeny(ctx, r.fsState, name, args); denied != nil {
-			return *denied, nil
+			return markRewritten(*denied), nil
 		}
 	}
 
@@ -440,7 +452,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 		out.Content = r.truncator.Truncate(name, out.Content)
 	}
 	if out.UserRejected || out.Summary == "denied" || out.Summary == "approval required" {
-		return out, nil
+		return markRewritten(out), nil
 	}
 
 	// 3. Run PostToolUse hooks (holding per-path lock for edit_file/write_file so
@@ -460,8 +472,11 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	if len(extras) > 0 {
 		out.Content = strings.TrimRight(out.Content, "\n") + "\n\n" + strings.Join(extras, "\n\n")
 	}
-	return out, nil
+	return markRewritten(out), nil
 }
+
+// maxRewrittenArgsNote bounds the rewritten arguments quoted in a tool result.
+const maxRewrittenArgsNote = 1024
 
 func (r *Registry) runPostToolUse(
 	ctx context.Context,
@@ -553,13 +568,18 @@ func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args jso
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
-	return agent.ToolResult{
+	res := agent.ToolResult{
 		Content:      out.Content,
 		Summary:      out.Summary,
 		IsError:      out.IsError,
 		UserRejected: out.UserRejected,
 		Feedback:     out.Feedback,
-	}, nil
+	}
+	if len(out.RewrittenArgs) > 0 {
+		res.RewrittenArguments = string(out.RewrittenArgs)
+		_, res.RewrittenLabel = a.reg.Risk(name, out.RewrittenArgs)
+	}
+	return res, nil
 }
 
 // BindSubagentScope attaches an isolated ReadTracker and narrowed Authorizer to ctx

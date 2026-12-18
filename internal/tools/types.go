@@ -53,6 +53,9 @@ type CallOutput struct {
 	IsError      bool
 	UserRejected bool
 	Feedback     string
+	// RewrittenArgs holds the arguments the call actually ran with when a
+	// PreToolUse hook replaced the model's arguments; nil otherwise.
+	RewrittenArgs json.RawMessage
 }
 
 // Tool is the core contract implemented by every built-in and extension tool.
