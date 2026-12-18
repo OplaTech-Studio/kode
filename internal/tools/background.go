@@ -279,6 +279,7 @@ func (m *backgroundManager) lookup(id string) (*backgroundEntry, bool) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.pruneExitedLocked()
 	e, ok := m.entries[strings.TrimSpace(id)]
 	return e, ok
 }
@@ -288,6 +289,7 @@ func (m *backgroundManager) List() []BackgroundSnapshot {
 		return nil
 	}
 	m.mu.Lock()
+	m.pruneExitedLocked()
 	entries := make([]*backgroundEntry, 0, len(m.order))
 	for _, id := range m.order {
 		if e := m.entries[id]; e != nil {
