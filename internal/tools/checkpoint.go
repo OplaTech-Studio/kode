@@ -680,19 +680,18 @@ func checkpointSessionUsageIn(baseRoot *os.Root, id string) (checkpointSessionUs
 		return checkpointSessionUsage{}, false
 	}
 	u := checkpointSessionUsage{id: id, modified: linfo.ModTime()}
+	// An entry that cannot be read is skipped: it is not counted, and the
+	// walk goes on with the rest.
 	_ = fs.WalkDir(baseRoot.FS(), id, func(_ string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		info, iErr := d.Info()
-		if iErr != nil {
-			return nil
-		}
-		if info.ModTime().After(u.modified) {
-			u.modified = info.ModTime()
-		}
-		if info.Mode().IsRegular() {
-			u.bytes += info.Size()
+		if walkErr == nil {
+			if info, iErr := d.Info(); iErr == nil {
+				if info.ModTime().After(u.modified) {
+					u.modified = info.ModTime()
+				}
+				if info.Mode().IsRegular() {
+					u.bytes += info.Size()
+				}
+			}
 		}
 		return nil
 	})
