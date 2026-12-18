@@ -31,6 +31,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/logging"
 	"github.com/OplaTech-Studio/kode/internal/lsp"
+	"github.com/OplaTech-Studio/kode/internal/mcp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
@@ -100,6 +101,7 @@ type app struct {
 	Index        *codeindex.Indexer
 	LSP          *lsp.Manager
 	DAP          *dap.Manager
+	MCP          *mcp.Manager
 	Skills       *slash.Catalog
 	Agents       *agent.CustomAgentsCatalog
 	Subagents    *agent.SubagentExecutor
@@ -391,6 +393,14 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		_ = reg.Close()
 		return err
 	}
+	mcpMgr, err := a.attachMCP(ctx, reg, approver)
+	if err != nil {
+		_ = idx.Close()
+		_ = lspMgr.Close()
+		_ = reg.Close()
+		return err
+	}
+	a.MCP = mcpMgr
 	a.Tools = reg
 	a.toolsRef.Store(reg)
 	a.Index = idx
@@ -405,6 +415,53 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		a.warnOnce("agents: " + notice)
 	}
 	return nil
+}
+
+// mcpController is the /mcp controller, a nil interface when MCP is not set up.
+func (a *app) mcpController() slash.MCPController {
+	if a.MCP == nil {
+		return nil
+	}
+	return a.MCP
+}
+
+// attachMCP connects the trusted MCP servers and registers their tools, so
+// they are part of the session's frozen prefix. Project servers are asked
+// about (folder, then each server) only when a person can answer; with -p
+// they are skipped with a notice. Without any MCP server configured it does
+// no work.
+func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools.Approver) (*mcp.Manager, error) {
+	_, interactive := approver.(*ui.Prompter)
+	mgr, err := mcp.NewManager(mcp.ManagerOptions{
+		Config:           a.Config,
+		Workspace:        a.Workspace,
+		WorkspaceRoot:    a.WorkspaceRoot,
+		Authorizer:       a.Authorizer,
+		Approver:         approver,
+		Artifacts:        a.Artifacts,
+		SandboxStatus:    a.SandboxStatus,
+		SelfExecutable:   a.SelfExecutable,
+		GlobalConfigPath: filepath.Join(a.Workspace.HomeDir, "config.yaml"),
+		OnNotice:         a.warnOnce,
+		OnApprovalNeeded: reg.NotifyApprovalNeeded,
+		PromptOnStartup:  interactive,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := mgr.DiscoverStartup(ctx); err != nil {
+		_ = mgr.Close()
+		return nil, err
+	}
+	for _, n := range mgr.Notices() {
+		a.warnOnce("mcp: " + n)
+	}
+	reg.AddHookSecrets(mgr.Secrets()...)
+	if err := reg.RegisterProvider(ctx, mgr.NewProvider()); err != nil {
+		_ = mgr.Close()
+		return nil, err
+	}
+	return mgr, nil
 }
 
 func (a *app) lspHintCallback() func(string) {
@@ -658,6 +715,10 @@ func (a *app) Close() error {
 		errs = append(errs, a.Files.Close())
 	}
 	a.toolsRef.Store(nil)
+	// MCP servers stop first: their tools live in the registry.
+	if a.MCP != nil {
+		errs = append(errs, a.MCP.Close())
+	}
 	if a.Tools != nil {
 		errs = append(errs, a.Tools.Close())
 	}
@@ -1180,6 +1241,7 @@ func runInteractiveREPL(
 		OnShellGrant: grants.grantShell,
 		OnEditGrant:  grants.grantEdits,
 		OnWebGrant:   grants.grantWeb,
+		OnMCPGrant:   grants.grantMCP,
 	})
 
 	// tuiCtl stays a nil interface without a terminal.
@@ -1305,7 +1367,7 @@ func runInteractiveREPL(
 	sbStatus := instance.SandboxStatus
 	slashRouter = slash.NewRouter(slash.Options{
 		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, browser: instance.Browser, activity: activity, warn: instance.warnOnce},
+		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, mcp: instance.MCP, tools: instance.Tools, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, browser: instance.Browser, activity: activity, warn: instance.warnOnce},
 		Compactor:     sessionCompactorAdapter{app: instance, session: session, router: instance.LLMRouter, active: activeSess},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
@@ -1320,6 +1382,7 @@ func runInteractiveREPL(
 		TermWidth:     termWidth,
 		LSP:           instance.LSP,
 		Debug:         instance.DAP,
+		MCP:           instance.mcpController(),
 		Background:    appBackgroundAdapter{app: instance},
 		Skills:        instance.Skills,
 		Agents:        instance.Agents,
@@ -2007,6 +2070,8 @@ type replSessionController struct {
 	skills    *slash.Catalog
 	agents    *agent.CustomAgentsCatalog
 	subagents *agent.SubagentExecutor
+	mcp       *mcp.Manager
+	tools     *tools.Registry
 	todos     *tools.TodoStore
 	reads     *tools.ReadTracker
 	dap       *dap.Manager
@@ -2028,6 +2093,14 @@ func (c *replSessionController) ClearHistory() {
 	}
 	if c.subagents != nil {
 		c.subagents.ReloadCustomAgents()
+	}
+	// A new session takes the MCP tools connected now (servers trusted,
+	// enabled or reconnected during the last one); the old session never saw
+	// its prefix change.
+	if c.mcp != nil {
+		if err := c.mcp.RefreshFrozenTools(c.tools); err != nil && c.warn != nil {
+			c.warn("mcp tools refresh failed, keeping the previous list: " + err.Error())
+		}
 	}
 	if c.session != nil {
 		c.session.ClearHistory()
@@ -2616,6 +2689,12 @@ func (g approvalGrants) grantWeb(ctx context.Context, req ui.WebPrompt) {
 	}
 }
 
+func (g approvalGrants) grantMCP(ctx context.Context, req ui.MCPToolPrompt) {
+	if auth := g.authorizer(ctx); auth != nil && auth.CanPersistMCPTool() {
+		_ = auth.PersistMCPTool(req.Tool)
+	}
+}
+
 // headlessApprover answers approval prompts in -p mode, where no person can:
 // every answer is a denial plus one line on stderr naming what was denied and
 // how to permit it next time. CanAnswer is true because that denial is a real,
@@ -2707,6 +2786,11 @@ func (h *headlessApprover) ApproveDebugEval(_ context.Context, req ui.DebugEvalP
 		tool = "debug_eval"
 	}
 	h.notice("denied %s %q (no one can approve side-effecting debugger expressions in -p mode)", tool, oneLine(req.Expression))
+	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
+}
+
+func (h *headlessApprover) ApproveMCPTool(_ context.Context, req ui.MCPToolPrompt) (ui.ApprovalResult, error) {
+	h.notice("denied MCP tool %s (no one can approve in -p mode; add it to permissions.allow_mcp_tools or allow it once from an interactive session)", oneLine(req.Tool))
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
 }
 

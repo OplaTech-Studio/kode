@@ -77,8 +77,9 @@ type hookRunOutcome struct {
 }
 
 type hookExecutor struct {
-	state   *sharedFSState
-	secrets []string
+	state     *sharedFSState
+	secretsMu sync.RWMutex
+	secrets   []string
 
 	mu               sync.Mutex
 	sessionIDFn      func() string
@@ -158,6 +159,14 @@ func collectConfiguredSecretLiterals(cfg config.Config) []string {
 	}
 	add(cfg.Remote.APIKey)
 	add(cfg.Web.Search.APIKey)
+	for _, m := range []config.MCPConfig{cfg.MCP, cfg.ProjectMCP} {
+		for _, srv := range m.Servers {
+			add(srv.APIKey)
+			for _, sec := range srv.Env {
+				add(sec)
+			}
+		}
+	}
 
 	out := make([]string, 0, len(seen))
 	for v := range seen {
@@ -172,16 +181,55 @@ func collectConfiguredSecretLiterals(cfg config.Config) []string {
 	return out
 }
 
+func (h *hookExecutor) addSecrets(extra ...config.Secret) {
+	if h == nil || len(extra) == 0 {
+		return
+	}
+	h.secretsMu.Lock()
+	defer h.secretsMu.Unlock()
+	seen := make(map[string]bool, len(h.secrets)+len(extra))
+	for _, v := range h.secrets {
+		seen[v] = true
+	}
+	changed := false
+	for _, s := range extra {
+		if s.IsEmpty() {
+			continue
+		}
+		v := strings.TrimSpace(s.Value())
+		if len(v) >= 4 && !seen[v] {
+			seen[v] = true
+			h.secrets = append(h.secrets, v)
+			changed = true
+		}
+	}
+	if changed {
+		slices.SortFunc(h.secrets, func(a, b string) int {
+			if c := cmp.Compare(len(b), len(a)); c != 0 {
+				return c
+			}
+			return cmp.Compare(a, b)
+		})
+	}
+}
+
+func (h *hookExecutor) secretLiterals() []string {
+	if h == nil {
+		return nil
+	}
+	h.secretsMu.RLock()
+	defer h.secretsMu.RUnlock()
+	return h.secrets
+}
+
 var hookURLUserInfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/"'<>@]+)@`)
 
 func (h *hookExecutor) scrubSecrets(s string) string {
 	if s == "" {
 		return ""
 	}
-	if h != nil {
-		for _, secret := range h.secrets {
-			s = strings.ReplaceAll(s, secret, "[REDACTED]")
-		}
+	for _, secret := range h.secretLiterals() {
+		s = strings.ReplaceAll(s, secret, "[REDACTED]")
 	}
 	return hookURLUserInfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
 }
@@ -191,14 +239,12 @@ func (h *hookExecutor) scrubJSONRaw(raw json.RawMessage) json.RawMessage {
 		return nil
 	}
 	s := string(raw)
-	if h != nil {
-		for _, secret := range h.secrets {
-			s = strings.ReplaceAll(s, secret, "[REDACTED]")
-			if enc, err := json.Marshal(secret); err == nil && len(enc) > 2 {
-				inner := string(enc[1 : len(enc)-1])
-				if inner != secret {
-					s = strings.ReplaceAll(s, inner, "[REDACTED]")
-				}
+	for _, secret := range h.secretLiterals() {
+		s = strings.ReplaceAll(s, secret, "[REDACTED]")
+		if enc, err := json.Marshal(secret); err == nil && len(enc) > 2 {
+			inner := string(enc[1 : len(enc)-1])
+			if inner != secret {
+				s = strings.ReplaceAll(s, inner, "[REDACTED]")
 			}
 		}
 	}
@@ -1044,6 +1090,20 @@ func checkPreHookDeny(ctx context.Context, st *sharedFSState, toolName string, r
 		return nil
 	}
 	ac := AgentFromContext(ctx, st.defaultAuth, st.defaultTracker)
+
+	if strings.HasPrefix(strings.TrimSpace(toolName), "mcp__") {
+		if ac.Authorizer == nil {
+			return &CallOutput{Content: toolName + ": permission authorizer is not configured", Summary: "no authorizer", IsError: true}
+		}
+		if dec, reason := ac.Authorizer.EvaluateMCPTool(toolName); dec == agent.DecisionDeny {
+			return &CallOutput{
+				Content: "MCP tool denied by policy: " + oneLineTermSafe(reason, 200),
+				Summary: "denied",
+				IsError: true,
+			}
+		}
+		return nil
+	}
 
 	switch toolName {
 	case "bash":

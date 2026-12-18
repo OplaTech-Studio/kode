@@ -49,6 +49,7 @@ const (
 // ToolResult is the consumer-side execution result returned by a ToolExecutor.
 type ToolResult struct {
 	Content      string
+	Images       []llm.Image
 	Summary      string
 	IsError      bool
 	UserRejected bool
@@ -737,7 +738,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 
 		assistantMsg := cloneMessage(resp.Message)
-		toolMsgs, action, batchErr := l.executeToolBatch(execCtx, step, assistantMsg.ToolCalls, &subagentsLeft, hooks)
+		toolMsgs, toolImages, action, batchErr := l.executeToolBatch(execCtx, step, assistantMsg.ToolCalls, &subagentsLeft, hooks)
 		if batchErr == nil && action == batchContinue && step == l.maxSteps-1 {
 			toolMsgs[len(toolMsgs)-1].Content += penultimateStepNote
 		}
@@ -750,17 +751,33 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			out.StoppedByUser = true
 			return finish(llm.Message{Role: llm.RoleAssistant, Content: declinedNote}, declinedNote, nil)
 		}
+		var userTexts []string
 		if hooks.TakeUserMessages != nil && execCtx.Err() == nil {
 			// Several go as one message, so no provider sees two user
 			// messages in a row.
-			var texts []string
 			for _, text := range hooks.TakeUserMessages() {
 				if text = strings.TrimSpace(text); text != "" {
-					texts = append(texts, text)
+					userTexts = append(userTexts, text)
 				}
 			}
-			if len(texts) > 0 {
-				workHistory = append(workHistory, llm.Message{Role: llm.RoleUser, Content: strings.Join(texts, "\n\n")})
+		}
+		var attachImages []llm.Image
+		if spec.Vision && len(toolImages) > 0 && execCtx.Err() == nil {
+			attachImages = toolImages[:min(len(toolImages), llm.MaxImagesPerMessage)]
+			var markers []string
+			for idx := range attachImages {
+				markers = append(markers, fmt.Sprintf("[Image #%d]", idx+1))
+			}
+			userTexts = append([]string{strings.Join(markers, " ") + " [untrusted image returned by tool]"}, userTexts...)
+		}
+		if len(userTexts) > 0 || len(attachImages) > 0 {
+			workHistory = append(workHistory, llm.Message{
+				Role:    llm.RoleUser,
+				Content: strings.Join(userTexts, "\n\n"),
+				Images:  attachImages,
+			})
+			if len(attachImages) > 0 {
+				ageOutImages(workHistory, imageKeepUserTurns)
 			}
 		}
 	}
@@ -875,9 +892,10 @@ func (l *Loop) executeToolBatch(
 	calls []llm.ToolCall,
 	subagentsLeft *int,
 	hooks TurnHooks,
-) ([]llm.Message, batchContinuation, error) {
+) ([]llm.Message, []llm.Image, batchContinuation, error) {
 	n := len(calls)
 	results := make([]llm.Message, n)
+	var batchImages []llm.Image
 	risks := make([]ToolRisk, n)
 	events := make([]ToolEvent, n)
 	answered := make([]bool, n) // answered without running: bad arguments or over a cap
@@ -892,13 +910,13 @@ func (l *Loop) executeToolBatch(
 			hooks.OnToolDone(events[i], res)
 		}
 	}
-	interrupted := func(err error) ([]llm.Message, batchContinuation, error) {
+	interrupted := func(err error) ([]llm.Message, []llm.Image, batchContinuation, error) {
 		for k := range results {
 			if results[k].Role == "" {
 				results[k] = toolMessage(calls[k].ID, ToolResult{Content: interruptedToolResult, IsError: true})
 			}
 		}
-		return results, batchContinue, err
+		return results, nil, batchContinue, err
 	}
 	skipFrom := func(from int) {
 		for k := from; k < n; k++ {
@@ -958,9 +976,9 @@ func (l *Loop) executeToolBatch(
 			if rejected {
 				skipFrom(j)
 				if stop {
-					return results, batchStopWithoutFeedback, nil
+					return results, batchImages, batchStopWithoutFeedback, nil
 				}
-				return results, batchContinue, nil
+				return results, batchImages, batchContinue, nil
 			}
 			i = j
 			continue
@@ -972,17 +990,21 @@ func (l *Loop) executeToolBatch(
 			return interrupted(err)
 		}
 		results[i] = toolMessage(calls[i].ID, res)
+		if !res.IsError && !res.UserRejected && len(res.Images) > 0 && len(batchImages) < llm.MaxImagesPerMessage {
+			rem := llm.MaxImagesPerMessage - len(batchImages)
+			batchImages = append(batchImages, res.Images[:min(len(res.Images), rem)]...)
+		}
 		if res.UserRejected {
 			skipFrom(i + 1)
 			if strings.TrimSpace(res.Feedback) == "" {
-				return results, batchStopWithoutFeedback, nil
+				return results, batchImages, batchStopWithoutFeedback, nil
 			}
-			return results, batchContinue, nil
+			return results, batchImages, batchContinue, nil
 		}
 		i++
 	}
 
-	return results, batchContinue, nil
+	return results, batchImages, batchContinue, nil
 }
 
 // runTool executes one call between its progress hooks. A panic in the tool

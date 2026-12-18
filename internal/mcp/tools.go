@@ -1,0 +1,56 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+)
+
+// Provider adapts Manager's frozen session-start MCP tools to tools.Provider.
+type Provider struct {
+	mgr *Manager
+}
+
+// NewProvider returns a tools.Provider exposing the frozen session-start MCP tools.
+func (m *Manager) NewProvider() *Provider {
+	return &Provider{mgr: m}
+}
+
+// Tools returns the frozen session-start MCP tools sorted deterministically by Name.
+func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
+	if p == nil || p.mgr == nil {
+		return nil, nil
+	}
+	p.mgr.mu.Lock()
+	defer p.mgr.mu.Unlock()
+	return slices.Clone(p.mgr.frozenTools), nil
+}
+
+type mcpTool struct {
+	mgr    *Manager
+	server string
+	info   ToolInfo
+}
+
+func (t *mcpTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        t.info.ExposedName,
+		Description: t.info.Description,
+		Parameters:  t.info.Parameters,
+	}
+}
+
+func (t *mcpTool) Risk(args json.RawMessage) (tools.RiskLevel, string) {
+	preview := formatMCPArgsPreview(args, t.mgr.scrubSecrets)
+	if preview == "" || preview == "{}" {
+		return tools.RiskExecShell, t.info.ExposedName
+	}
+	return tools.RiskExecShell, t.info.ExposedName + ": " + singleLineTermSafe(preview, 72)
+}
+
+func (t *mcpTool) Execute(ctx context.Context, args json.RawMessage) (tools.CallOutput, error) {
+	return t.mgr.CallTool(ctx, t.server, t.info.RawName, args)
+}

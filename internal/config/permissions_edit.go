@@ -30,11 +30,17 @@ var RuleLists = []RuleList{RuleAllow, RuleAsk, RuleDeny}
 // DomainLists is every web domain rule list in the order kode shows them.
 var DomainLists = []RuleList{RuleAllow, RuleDeny}
 
+// MCPToolLists is every MCP tool rule list in the order kode shows them.
+var MCPToolLists = []RuleList{RuleAllow, RuleDeny}
+
 // key is the YAML key of the list: allow_commands, ask_commands, deny_commands.
 func (l RuleList) key() string { return string(l) + "_commands" }
 
 // domainKey is the YAML key of a web domain rule list: allow_domains, deny_domains.
 func (l RuleList) domainKey() string { return string(l) + "_domains" }
+
+// mcpToolKey is the YAML key of an MCP tool rule list: allow_mcp_tools, deny_mcp_tools.
+func (l RuleList) mcpToolKey() string { return string(l) + "_mcp_tools" }
 
 // RuleSource is where a permission rule is kept.
 type RuleSource string
@@ -62,6 +68,13 @@ type PermissionRule struct {
 type DomainRule struct {
 	List   RuleList
 	Domain string
+	Source RuleSource
+}
+
+// MCPToolRule is one mcp__<server>__<tool> entry in allow_mcp_tools or deny_mcp_tools of one source.
+type MCPToolRule struct {
+	List   RuleList
+	Tool   string
 	Source RuleSource
 }
 
@@ -225,6 +238,8 @@ type projectPermissionsFile struct {
 	DenyCommands  []string `yaml:"deny_commands"`
 	AllowDomains  []string `yaml:"allow_domains"`
 	DenyDomains   []string `yaml:"deny_domains"`
+	AllowMCPTools []string `yaml:"allow_mcp_tools,omitempty"`
+	DenyMCPTools  []string `yaml:"deny_mcp_tools,omitempty"`
 	DenyPaths     []string `yaml:"deny_paths,omitempty"`
 }
 
@@ -268,12 +283,28 @@ func decodeProjectPermissions(raw []byte, path string) (PermissionsConfig, error
 		}
 		f.DenyDomains[i] = norm
 	}
+	for i, t := range f.AllowMCPTools {
+		norm, err := NormalizeMCPToolName(t)
+		if err != nil {
+			return PermissionsConfig{}, fmt.Errorf("permissions file %s allow_mcp_tools[%d]: %w", path, i, err)
+		}
+		f.AllowMCPTools[i] = norm
+	}
+	for i, t := range f.DenyMCPTools {
+		norm, err := NormalizeMCPToolName(t)
+		if err != nil {
+			return PermissionsConfig{}, fmt.Errorf("permissions file %s deny_mcp_tools[%d]: %w", path, i, err)
+		}
+		f.DenyMCPTools[i] = norm
+	}
 	return PermissionsConfig{
 		AllowCommands: f.AllowCommands,
 		AskCommands:   f.AskCommands,
 		DenyCommands:  f.DenyCommands,
 		AllowDomains:  f.AllowDomains,
 		DenyDomains:   f.DenyDomains,
+		AllowMCPTools: f.AllowMCPTools,
+		DenyMCPTools:  f.DenyMCPTools,
 		DenyPaths:     f.DenyPaths,
 	}, nil
 }
@@ -463,6 +494,120 @@ func editDomainNodes(m *yaml.Node, path string, from, to RuleList, normDomain st
 		if !slices.ContainsFunc(seq.Content, func(n *yaml.Node) bool { return sameDomain(n.Value, normDomain) }) {
 			seq.Style = 0
 			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: normDomain})
+		}
+	}
+	return nil
+}
+
+func sameMCPTool(a, b string) bool {
+	na, errA := NormalizeMCPToolName(a)
+	nb, errB := NormalizeMCPToolName(b)
+	if errA == nil && errB == nil {
+		return na == nb
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
+}
+
+// MCPToolList returns the MCP tool list l (RuleAllow or RuleDeny) of p.
+func (p *PermissionsConfig) MCPToolList(l RuleList) *[]string {
+	if l == RuleDeny {
+		return &p.DenyMCPTools
+	}
+	return &p.AllowMCPTools
+}
+
+// EditMCPTool removes tool from list from (when set) and adds it to list to
+// (when set and not already there).
+func (p *PermissionsConfig) EditMCPTool(from, to RuleList, tool string) error {
+	norm, err := NormalizeMCPToolName(tool)
+	if err != nil {
+		return err
+	}
+	if from != "" {
+		if from != RuleAllow && from != RuleDeny {
+			return fmt.Errorf("unsupported MCP tool rule list %q", from)
+		}
+		cur := p.MCPToolList(from)
+		i := slices.IndexFunc(*cur, func(s string) bool { return sameMCPTool(s, norm) })
+		if i < 0 {
+			return fmt.Errorf("%q is not in the %s MCP tool list", norm, from)
+		}
+		*cur = slices.Delete(slices.Clone(*cur), i, i+1)
+	}
+	if to != "" {
+		if to != RuleAllow && to != RuleDeny {
+			return fmt.Errorf("unsupported MCP tool rule list %q", to)
+		}
+		cur := p.MCPToolList(to)
+		if !slices.ContainsFunc(*cur, func(s string) bool { return sameMCPTool(s, norm) }) {
+			*cur = append(slices.Clip(*cur), norm)
+		}
+	}
+	return nil
+}
+
+// EditMCPToolRule adds, removes, or moves an mcp__<server>__<tool> rule in
+// config.yaml (SourceGlobal) or permissions.yaml (SourceProject).
+func EditMCPToolRule(path string, src RuleSource, from, to RuleList, tool string) error {
+	norm, err := NormalizeMCPToolName(tool)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("no file to save %s MCP tool rules in", src)
+	}
+	edit := func(m *yaml.Node) error {
+		return editMCPToolNodes(m, path, from, to, norm)
+	}
+	switch src {
+	case SourceGlobal:
+		saved, err := editConfigRoot(path, "editing MCP tool permissions", func(root *yaml.Node, _ Config) error {
+			m, err := mappingSection(root, "permissions", path)
+			if err != nil {
+				return err
+			}
+			return edit(m)
+		}, nil)
+		if err == nil && !saved {
+			err = fmt.Errorf("%s does not exist; /setup creates it", path)
+		}
+		return err
+	case SourceProject:
+		return editProjectPermissions(path, edit)
+	default:
+		return fmt.Errorf("%s MCP tool rules cannot be edited", src)
+	}
+}
+
+func editMCPToolNodes(m *yaml.Node, path string, from, to RuleList, normTool string) error {
+	if from != "" {
+		if from != RuleAllow && from != RuleDeny {
+			return fmt.Errorf("unsupported MCP tool rule list %q", from)
+		}
+		seq, err := sequenceValue(m, from.mcpToolKey(), path)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(seq.Content, func(n *yaml.Node) bool { return sameMCPTool(n.Value, normTool) })
+		if i < 0 {
+			return fmt.Errorf("%q is not in %s of %s", normTool, from.mcpToolKey(), path)
+		}
+		seq.Content = slices.Delete(seq.Content, i, i+1)
+		if len(seq.Content) == 0 {
+			seq.Style = yaml.FlowStyle
+		}
+	}
+	if to != "" {
+		if to != RuleAllow && to != RuleDeny {
+			return fmt.Errorf("unsupported MCP tool rule list %q", to)
+		}
+		seq, err := sequenceValue(m, to.mcpToolKey(), path)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(seq.Content, func(n *yaml.Node) bool { return sameMCPTool(n.Value, normTool) }) {
+			seq.Style = 0
+			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: normTool})
 		}
 	}
 	return nil

@@ -373,6 +373,9 @@ func isForbiddenCustomSubagentTool(name string) bool {
 }
 
 func isKnownNonReadOnlyTool(name string) bool {
+	if strings.HasPrefix(strings.TrimSpace(name), "mcp__") {
+		return true
+	}
 	switch name {
 	case "bash", "bash_output", "bash_kill", "edit_file", "write_file", "web_fetch", "web_search", "todo_write", "artifact_write", "memory_upsert",
 		"debug_start", "debug_break", "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop",

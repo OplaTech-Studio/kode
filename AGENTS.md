@@ -40,10 +40,11 @@ internal/
   browser/                      headless Chrome/Chromium CDP tools over a loopback-only WebSocket with isolated 0700 profiles
   lsp/                          opportunistic stdio JSON-RPC client attached post-hook
   dap/                          Debug Adapter Protocol client (Delve over a 0700 unix socket), sandboxed adapter launch, debug_* tools
+  mcp/                          MCP client (stdio + Streamable HTTP JSON-RPC), server trust, tool-list digest pinning, mcp__<server>__<tool> tools
   slash/                        built-in / commands (/doctor, /cost, /compact, /setup...) and standalone SKILL.md
 ```
 
-`llm/openai`, `memory/remotesync` and `memory/sqlitegraph` are the only nested packages; a new one (for example `tools/mcp` when the MCP adapter lands) is added to the allowlist in `cmd/kode/arch_gate_test.go` first.
+`llm/openai`, `memory/remotesync` and `memory/sqlitegraph` are the only nested packages; a new one is added to the allowlist in `cmd/kode/arch_gate_test.go` first.
 
 ## Non-Negotiable Rules (enforced by `golangci-lint`)
 

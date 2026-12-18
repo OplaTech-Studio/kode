@@ -542,6 +542,18 @@ func partitionChildEnv(cfg Config, env []string) (kept, secret []string) {
 	if k := DefaultWebSearchKeyEnv(cfg.Web.Search.Provider); k != "" {
 		blocked[k] = struct{}{}
 	}
+	for _, m := range []MCPConfig{cfg.MCP, cfg.ProjectMCP} {
+		for _, srv := range m.Servers {
+			if k := strings.TrimSpace(srv.APIKeyEnv); k != "" {
+				blocked[k] = struct{}{}
+			}
+			for _, ek := range srv.EnvKeys {
+				if k := strings.TrimSpace(ek); k != "" {
+					blocked[k] = struct{}{}
+				}
+			}
+		}
+	}
 
 	kept = make([]string, 0, len(env))
 	for _, entry := range env {
@@ -590,6 +602,26 @@ func filterOwnSecrets(cfg Config, env []string) []string {
 	}
 	if !cfg.Web.Search.APIKey.IsEmpty() {
 		values[cfg.Web.Search.APIKey.Value()] = true
+	}
+	for _, m := range []MCPConfig{cfg.MCP, cfg.ProjectMCP} {
+		for _, srv := range m.Servers {
+			if k := strings.TrimSpace(srv.APIKeyEnv); k != "" {
+				blocked[k] = true
+			}
+			if !srv.APIKey.IsEmpty() {
+				values[srv.APIKey.Value()] = true
+			}
+			for _, ek := range srv.EnvKeys {
+				if k := strings.TrimSpace(ek); k != "" {
+					blocked[k] = true
+				}
+			}
+			for _, sec := range srv.Env {
+				if !sec.IsEmpty() {
+					values[sec.Value()] = true
+				}
+			}
+		}
 	}
 	for _, k := range cfg.DotEnvKeys {
 		blocked[k] = true

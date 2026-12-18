@@ -23,6 +23,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/lsp"
+	"github.com/OplaTech-Studio/kode/internal/mcp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -146,6 +147,7 @@ type Options struct {
 	TermWidth     func() int
 	LSP           LSPController
 	Debug         DebugController
+	MCP           MCPController
 	Background    BackgroundController
 	Skills        *Catalog
 	Agents        *agent.CustomAgentsCatalog
@@ -353,6 +355,11 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[status|stop]",
 		Description: "show debugger session, breakpoints and locals · stop it",
 	}, r.handleDebug)
+	r.register(CommandSpec{
+		Name:        "mcp",
+		ArgHint:     "[tools|reconnect|enable|disable|trust|untrust]",
+		Description: "show, trust, reconnect or toggle MCP servers",
+	}, r.handleMCP)
 	r.register(CommandSpec{
 		Name:        "tui",
 		ArgHint:     "[fullscreen|classic]",
@@ -691,6 +698,22 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 	}
 	for _, notice := range r.opts.Agents.Notices() {
 		lines = append(lines, "  [warn] agents: "+ui.TermSafe(notice))
+	}
+	if r.opts.MCP != nil {
+		for _, st := range r.opts.MCP.Status() {
+			switch {
+			case !st.Enabled:
+				lines = append(lines, fmt.Sprintf("  [info] mcp %s (%s): disabled", ui.TermSafe(st.Name), ui.TermSafe(string(st.Source))))
+			case st.Trust != mcp.TrustTrusted:
+				lines = append(lines, fmt.Sprintf("  [warn] mcp %s (%s): %s", ui.TermSafe(st.Name), ui.TermSafe(string(st.Source)), ui.TermSafe(string(st.Trust))))
+			case st.State == mcp.ConnConnected:
+				lines = append(lines, fmt.Sprintf("  [ok] mcp %s (%s): connected (%d %s)", ui.TermSafe(st.Name), ui.TermSafe(string(st.Source)), len(st.Tools), pluralWord(len(st.Tools), "tool", "tools")))
+			case st.Error != "":
+				lines = append(lines, fmt.Sprintf("  [warn] mcp %s (%s): %s", ui.TermSafe(st.Name), ui.TermSafe(string(st.Source)), ui.TermSafe(st.Error)))
+			default:
+				lines = append(lines, fmt.Sprintf("  [info] mcp %s (%s): %s", ui.TermSafe(st.Name), ui.TermSafe(string(st.Source)), ui.TermSafe(string(st.State))))
+			}
+		}
 	}
 
 	return strings.Join(lines, "\n"), nil

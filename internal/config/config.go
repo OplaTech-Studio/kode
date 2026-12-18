@@ -97,6 +97,8 @@ type Config struct {
 	LSP             LSPConfig         `yaml:"lsp"`
 	Memory          MemoryConfig      `yaml:"memory"`
 	Web             WebConfig         `yaml:"web"`
+	MCP             MCPConfig         `yaml:"mcp"`
+	ProjectMCP      MCPConfig         `yaml:"-"`
 	UI              UIConfig          `yaml:"ui"`
 	NoColor         bool              `yaml:"-"`
 	// Notices are one-line messages about settings Load ignored (for example a
@@ -104,7 +106,9 @@ type Config struct {
 	Notices []string `yaml:"-"`
 	// DotEnvKeys names the variables ~/.kode/.env defines: secrets kode
 	// loaded for itself, kept out of the user's bash-mode commands.
-	DotEnvKeys []string `yaml:"-"`
+	DotEnvKeys   []string          `yaml:"-"`
+	dotEnvValues map[string]Secret `yaml:"-"`
+	envLookup    EnvLookupFunc     `yaml:"-"`
 }
 
 // LSPConfig switches language servers on or off. It comes only from the global
@@ -265,7 +269,7 @@ type RemoteConfig struct {
 	APIKey        Secret   `yaml:"-"`
 }
 
-// PermissionsConfig defines shell rules, web domain rules, denied file paths, and default approval mode.
+// PermissionsConfig defines shell rules, web domain rules, MCP tool rules, denied file paths, and default approval mode.
 type PermissionsConfig struct {
 	DefaultMode   string   `yaml:"default_mode"`
 	AllowCommands []string `yaml:"allow_commands"`
@@ -273,6 +277,8 @@ type PermissionsConfig struct {
 	DenyCommands  []string `yaml:"deny_commands"`
 	AllowDomains  []string `yaml:"allow_domains"`
 	DenyDomains   []string `yaml:"deny_domains"`
+	AllowMCPTools []string `yaml:"allow_mcp_tools,omitempty"`
+	DenyMCPTools  []string `yaml:"deny_mcp_tools,omitempty"`
 	DenyPaths     []string `yaml:"deny_paths,omitempty"`
 }
 
@@ -658,6 +664,13 @@ func Load(opts ...Option) (Config, error) {
 		dotEnv = parsed
 	}
 	cfg.DotEnvKeys = slices.Sorted(maps.Keys(dotEnv))
+	if len(dotEnv) > 0 {
+		cfg.dotEnvValues = make(map[string]Secret, len(dotEnv))
+		for k, v := range dotEnv {
+			cfg.dotEnvValues[k] = NewSecret(v)
+		}
+	}
+	cfg.envLookup = o.lookupEnv
 
 	getEnv := func(key string) (string, bool) {
 		if key == "" {
@@ -764,9 +777,11 @@ type projectConfig struct {
 		AskCommands  []string `yaml:"ask_commands"`
 		DenyCommands []string `yaml:"deny_commands"`
 		DenyPaths    []string `yaml:"deny_paths"`
+		DenyMCPTools []string `yaml:"deny_mcp_tools"`
 	} `yaml:"permissions"`
 	Hooks  HooksConfig  `yaml:"hooks"`
 	Skills SkillsConfig `yaml:"skills"`
+	MCP    MCPConfig    `yaml:"mcp"`
 }
 
 type projectModel struct {
@@ -815,7 +830,7 @@ func overlayProjectFile(path string, dst *Config) error {
 	dec.KnownFields(true)
 	if err := dec.Decode(&proj); err != nil {
 		return fmt.Errorf("decode project config %s (a project .kode.yaml may only set models.<role>.model, "+
-			"permissions.ask_commands, permissions.deny_commands, permissions.deny_paths, hooks and skills.dirs; "+
+			"permissions.ask_commands, permissions.deny_commands, permissions.deny_paths, permissions.deny_mcp_tools, hooks, skills.dirs and mcp; "+
 			"put other settings in ~/.kode/config.yaml): %w", path, err)
 	}
 	for _, r := range []struct {
@@ -835,11 +850,25 @@ func overlayProjectFile(path string, dst *Config) error {
 	dst.Permissions.AskCommands = append(dst.Permissions.AskCommands, proj.Permissions.AskCommands...)
 	dst.Permissions.DenyCommands = append(dst.Permissions.DenyCommands, proj.Permissions.DenyCommands...)
 	dst.Permissions.DenyPaths = append(dst.Permissions.DenyPaths, proj.Permissions.DenyPaths...)
+	dst.Permissions.DenyMCPTools = append(dst.Permissions.DenyMCPTools, proj.Permissions.DenyMCPTools...)
 	dst.RepoPermissions.AskCommands = append(dst.RepoPermissions.AskCommands, proj.Permissions.AskCommands...)
 	dst.RepoPermissions.DenyCommands = append(dst.RepoPermissions.DenyCommands, proj.Permissions.DenyCommands...)
 	dst.RepoPermissions.DenyPaths = append(dst.RepoPermissions.DenyPaths, proj.Permissions.DenyPaths...)
+	dst.RepoPermissions.DenyMCPTools = append(dst.RepoPermissions.DenyMCPTools, proj.Permissions.DenyMCPTools...)
 	dst.ProjectHooks.AppendFrom(proj.Hooks)
 	dst.ProjectSkills.Dirs = append(dst.ProjectSkills.Dirs, proj.Skills.Dirs...)
+	if len(proj.MCP.Servers) > 0 {
+		if dst.ProjectMCP.Servers == nil {
+			dst.ProjectMCP.Servers = make(map[string]MCPServerConfig, len(proj.MCP.Servers))
+		}
+		for _, name := range slices.Sorted(maps.Keys(proj.MCP.Servers)) {
+			if _, shadowed := dst.MCP.Servers[name]; shadowed {
+				dst.Notices = append(dst.Notices, fmt.Sprintf("project .kode.yaml: ignored mcp.servers.%s; shadowed by ~/.kode/config.yaml", name))
+				continue
+			}
+			dst.ProjectMCP.Servers[name] = proj.MCP.Servers[name]
+		}
+	}
 	return nil
 }
 
@@ -946,6 +975,8 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 			cfg.Web.Search.APIKey = NewSecret(val)
 		}
 	}
+	resolveMCPConfigSecrets(&cfg.MCP, getEnv)
+	resolveMCPConfigSecrets(&cfg.ProjectMCP, getEnv)
 }
 
 func applyDurationDefaults(cfg *Config) {
@@ -1051,9 +1082,21 @@ func (c Config) Validate() error {
 			errs = append(errs, fmt.Errorf("permissions.deny_domains[%d]: %w", i, err))
 		}
 	}
+	for i, t := range c.Permissions.AllowMCPTools {
+		if _, err := NormalizeMCPToolName(t); err != nil {
+			errs = append(errs, fmt.Errorf("permissions.allow_mcp_tools[%d]: %w", i, err))
+		}
+	}
+	for i, t := range c.Permissions.DenyMCPTools {
+		if _, err := NormalizeMCPToolName(t); err != nil {
+			errs = append(errs, fmt.Errorf("permissions.deny_mcp_tools[%d]: %w", i, err))
+		}
+	}
 
 	errs = append(errs, validateHooksConfig("hooks", c.Hooks)...)
 	errs = append(errs, validateHooksConfig("project.hooks", c.ProjectHooks)...)
+	errs = append(errs, validateMCPConfig("mcp", c.MCP, false, nil)...)
+	errs = append(errs, validateMCPConfig("project.mcp", c.ProjectMCP, true, c.forbiddenProjectMCPEnvKeys())...)
 
 	if _, err := zapcore.ParseLevel(c.Log.Level); err != nil {
 		errs = append(errs, fmt.Errorf("log.level %q: %w", c.Log.Level, err))
