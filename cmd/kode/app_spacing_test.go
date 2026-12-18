@@ -127,3 +127,17 @@ func TestLanguageServerHintsDropTheHintPrefix(t *testing.T) {
 		t.Errorf("hint = %q, want a plain notice at column 2", got)
 	}
 }
+
+func TestSessionWarningsWrapInsteadOfBeingCut(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	a := &app{activity: ui.NewActivity(ui.NewRenderer(&out, ui.NewStyles(true)), false, nil)}
+	long := "agents: .kode/agents/reviewer.md: tools lists \"deploy\", which is not a kode tool; " +
+		"allowed tools are read_file, glob, grep, bash, edit_file, write_file, web_fetch and task (fix the frontmatter END)"
+	a.warnOnce(long)
+	got := strings.Join(strings.Fields(out.String()), " ")
+	if !strings.Contains(got, "(fix the frontmatter END)") || strings.Contains(got, "…") {
+		t.Errorf("warning was cut instead of wrapped:\n%s", out.String())
+	}
+}

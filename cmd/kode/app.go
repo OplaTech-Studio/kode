@@ -546,9 +546,14 @@ func (a *app) warnOnce(text string) {
 		a.Logger.Warn(text)
 	}
 	if a.activity != nil {
-		a.notices.show(a.activity, oneLine(text))
+		// Not cut to oneLine's 120 runes: the notice wraps, and a cut warning
+		// (an agent file's validation error, say) hides what to fix.
+		a.notices.show(a.activity, oneLineMax(text, maxWarningRunes))
 	}
 }
+
+// maxWarningRunes bounds one session warning.
+const maxWarningRunes = 2000
 
 // onceNotices prints each distinct notice once per session, so a warning that
 // every semantic_search repeats reaches the user only the first time.
@@ -2562,9 +2567,14 @@ func (h *headlessApprover) notice(format string, args ...any) {
 // oneLine makes untrusted text safe for a one-line notice: newlines are shown
 // as ⏎, controls are escaped, and long text is cut to 120 runes.
 func oneLine(s string) string {
+	return oneLineMax(s, 120)
+}
+
+// oneLineMax is oneLine with a limit of n runes.
+func oneLineMax(s string, n int) string {
 	safe := []rune(ui.TermSafe(strings.ReplaceAll(s, "\n", "⏎")))
-	if len(safe) > 120 {
-		return string(safe[:120]) + "…"
+	if len(safe) > n {
+		return string(safe[:n]) + "…"
 	}
 	return string(safe)
 }

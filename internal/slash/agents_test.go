@@ -301,6 +301,9 @@ func TestSlashAgentsCreateEditTrustAndPathSafety(t *testing.T) {
 		if !strings.Contains(trustOut.Output, "trusted 1 project sub-agent") || len(promptSeen.Agents) != 1 {
 			t.Fatalf("unexpected trust result: %q, prompt=%+v", trustOut.Output, promptSeen)
 		}
+		if len(promptSeen.Prompts) != 1 || strings.TrimSpace(promptSeen.Prompts[0]) == "" {
+			t.Fatalf("trust dialog must carry the agent's prompt body for preview, got %q", promptSeen.Prompts)
+		}
 		if len(cat.Active()) != 1 || cat.Active()[0].Name != "doc-writer" {
 			t.Fatalf("expected doc-writer active after /agents trust, got %+v", cat.Active())
 		}

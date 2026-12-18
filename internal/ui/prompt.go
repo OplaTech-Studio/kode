@@ -116,7 +116,10 @@ type ProjectHooksPrompt struct {
 type ProjectAgentsPrompt struct {
 	WorktreeRoot string
 	Agents       []string
-	Modified     bool
+	// Prompts holds each agent's prompt body, in the order of Agents; the
+	// dialog shows a bounded preview of it under the agent's line.
+	Prompts  []string
+	Modified bool
 }
 
 // LanguageServerPrompt describes the first start of a language server that can
@@ -493,11 +496,46 @@ func (p *Prompter) ApproveProjectAgents(ctx context.Context, req ProjectAgentsPr
 		notes = append([]string{"One or more .kode/agents/*.md files changed since prior approval."}, notes...)
 	}
 	return p.trust(ctx, &approvalDialog{
-		title:    "Project sub-agents · " + req.WorktreeRoot,
-		body:     indented(func(w int) []string { return textRows(w, req.Agents...) }),
+		title: "Project sub-agents · " + req.WorktreeRoot,
+		body: indented(func(w int) []string {
+			var rows []string
+			for i, a := range req.Agents {
+				rows = append(rows, textRows(w, a)...)
+				if i < len(req.Prompts) {
+					rows = append(rows, textRows(w, agentPromptPreview(req.Prompts[i])...)...)
+				}
+			}
+			return rows
+		}),
 		notes:    notes,
 		question: "Trust these project sub-agents?",
 	})
+}
+
+// Bounds of the prompt preview in the project sub-agents trust dialog.
+const (
+	agentPreviewLines = 8
+	agentPreviewRunes = 160
+)
+
+// agentPromptPreview returns the first lines of an agent's prompt body, each
+// cut to agentPreviewRunes, and a count of the lines left out.
+func agentPromptPreview(body string) []string {
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n")), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		return []string{"  │ (empty prompt)"}
+	}
+	var out []string
+	for _, l := range lines[:min(len(lines), agentPreviewLines)] {
+		if r := []rune(l); len(r) > agentPreviewRunes {
+			l = string(r[:agentPreviewRunes]) + "…"
+		}
+		out = append(out, "  │ "+l)
+	}
+	if more := len(lines) - agentPreviewLines; more > 0 {
+		out = append(out, fmt.Sprintf("  │ … +%d more lines", more))
+	}
+	return out
 }
 
 // ApproveLanguageServers asks whether this project may start language servers

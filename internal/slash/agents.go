@@ -528,7 +528,7 @@ func (r *Router) trustProjectAgents(ctx context.Context) (string, error) {
 		return "", errors.New("project sub-agents can only be trusted from an interactive terminal")
 	}
 
-	var summaries []string
+	var summaries, prompts []string
 	for _, a := range r.opts.Agents.All() {
 		if a.Source != agent.AgentSourceProject {
 			continue
@@ -540,6 +540,7 @@ func (r *Router) trustProjectAgents(ctx context.Context) (string, error) {
 			formatAgentToolsSummary(a),
 			ui.TermSafe(a.Description),
 		))
+		prompts = append(prompts, a.Body)
 	}
 	if len(summaries) == 0 {
 		summaries = []string{".kode/agents/*.md (digest " + digest[:min(12, len(digest))] + ")"}
@@ -548,6 +549,7 @@ func (r *Router) trustProjectAgents(ctx context.Context) (string, error) {
 	approved, err := r.opts.ApproveAgents(ctx, ui.ProjectAgentsPrompt{
 		WorktreeRoot: r.opts.Workspace.WorktreeRoot,
 		Agents:       summaries,
+		Prompts:      prompts,
 		Modified:     state == agent.AgentTrustModified,
 	})
 	if cancelledByUser(err) {
