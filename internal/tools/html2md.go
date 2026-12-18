@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"net/url"
@@ -28,12 +29,29 @@ type htmlListFrame struct {
 	index   int
 }
 
+const (
+	// maxHTMLNestDepth caps the rendered list indentation and blockquote
+	// prefix depth. Without it a page of nested <ul> or <blockquote> tags grows
+	// the output quadratically in the input size.
+	maxHTMLNestDepth = 16
+	// maxHTMLMarkdownBytes caps the converted document; the rest is dropped
+	// with a truncation note.
+	maxHTMLMarkdownBytes = 2 << 20
+	// htmlCtxCheckEvery is how many tokens are converted between checks of ctx.
+	htmlCtxCheckEvery = 4096
+)
+
+// htmlTruncationNote is appended when the converted document hits maxHTMLMarkdownBytes.
+const htmlTruncationNote = "[web_fetch: converted document truncated at 2 MiB]"
+
 // HTMLToMarkdown converts rawHTML into readable Markdown text using a single-pass
 // O(n) tokenizer without external HTML dependencies or backtracking regular expressions.
 // Script, style, noscript, svg, iframe, template, object, and comment blocks are
 // stripped; headings, links, lists, blockquotes, inline code, and preformatted
 // code blocks are preserved; HTML entities are decoded with html.UnescapeString.
-func HTMLToMarkdown(rawHTML, rawBaseURL string) string {
+// Nesting depth and output size are bounded, and ctx cancellation stops the
+// conversion with ctx's error.
+func HTMLToMarkdown(ctx context.Context, rawHTML, rawBaseURL string) (string, error) {
 	var baseURL *url.URL
 	if strings.TrimSpace(rawBaseURL) != "" {
 		if parsed, err := url.Parse(strings.TrimSpace(rawBaseURL)); err == nil && parsed.Scheme != "" && parsed.Host != "" {
@@ -187,7 +205,17 @@ func HTMLToMarkdown(rawHTML, rawBaseURL string) string {
 	}
 
 	pos := 0
-	for pos < len(rawHTML) {
+	truncated := false
+	for tokens := 0; pos < len(rawHTML); tokens++ {
+		if tokens%htmlCtxCheckEvery == 0 {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+		}
+		if out.Len()+linkBuf.Len()+preBuf.Len()+codeBuf.Len() > maxHTMLMarkdownBytes {
+			truncated = true
+			break
+		}
 		var tok htmlToken
 		tok, pos = nextHTMLToken(rawHTML, pos)
 
@@ -267,7 +295,7 @@ func HTMLToMarkdown(rawHTML, rawBaseURL string) string {
 					blockquote++
 				}
 				ensureBlankLine()
-				out.WriteString(strings.Repeat("> ", max(1, blockquote)))
+				out.WriteString(strings.Repeat("> ", min(max(1, blockquote), maxHTMLNestDepth)))
 			case "br":
 				if inCode > 0 {
 					codeBuf.WriteByte(' ')
@@ -329,7 +357,7 @@ func HTMLToMarkdown(rawHTML, rawBaseURL string) string {
 					flushLink()
 				}
 				ensureNewline()
-				indent := strings.Repeat("  ", max(0, len(lists)-1))
+				indent := strings.Repeat("  ", min(max(0, len(lists)-1), maxHTMLNestDepth))
 				if len(lists) > 0 && lists[len(lists)-1].ordered {
 					lists[len(lists)-1].index++
 					_, _ = fmt.Fprintf(&out, "%s%d. ", indent, lists[len(lists)-1].index)
@@ -422,7 +450,12 @@ func HTMLToMarkdown(rawHTML, rawBaseURL string) string {
 		flushPre()
 	}
 
-	return cleanMarkdownLines(out.String())
+	md := cleanMarkdownLines(out.String())
+	if truncated || len(md) > maxHTMLMarkdownBytes {
+		md = strings.ToValidUTF8(md[:min(len(md), maxHTMLMarkdownBytes)], "")
+		md += "\n\n" + htmlTruncationNote
+	}
+	return md, nil
 }
 
 func nextHTMLToken(src string, pos int) (htmlToken, int) {
