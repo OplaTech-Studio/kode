@@ -153,7 +153,7 @@ kode -p "summarize internal/agent" # answer once and exit
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/rewind`, `/lsp`, `/debug`, `/tui`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/tui`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 
@@ -222,7 +222,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - MCP servers (stdio and Streamable HTTP) from `mcp.servers` in `~/.kode/config.yaml`, or from a project `.mcp.json` / `.kode.yaml` after folder trust and a per-server trust prompt keyed to the exact definition: tools appear as `mcp__<server>__<tool>` with sanitized, size-capped descriptions and schemas frozen at session start; a changed tool list is blocked until re-trusted; every call asks per tool (with "don't ask again") unless granted in `permissions.allow_mcp_tools`, also in auto mode; project stdio servers run in the OS sandbox with only their `env_keys`; results are tagged untrusted. `/mcp` lists servers, status and tools, and trusts, reconnects, enables or disables them.
 - Background processes (`bash` with `run_in_background`, `bash_output`, `bash_kill`): run up to 8 long-lived commands in their own process group inside the OS sandbox under the same permission rules, inspect or stop them from `/bashes`, and reap the whole group on exit.
 - Post-edit hooks in YAML (for example `gofmt -w {file}` on `*.go`), run inside the sandbox.
-- Lifecycle hooks on `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `PreCompact` and `Notification`: JSON event payload on stdin, exit `2` to block, `PreToolUse` `updated_input` re-evaluated by permissions and shown on the tool line, project hooks gated by folder trust inside the OS sandbox, and project hooks run before your global hooks so your own hooks judge the final input.
+- Lifecycle hooks on `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `PreCompact` and `Notification`: JSON event payload on stdin, exit `2` to block, `PreToolUse` `updated_input` re-evaluated by permissions and shown on the tool line, project hooks gated by folder trust inside the OS sandbox, and project hooks run before your global hooks so your own hooks judge the final input. A `PreToolUse` `ask` always reaches you: tools without their own dialog (`mcp__*`, `browser_*`, `debug_*` included) show a confirmation naming the call, and `-p` refuses the call.
 - `kode -p` for scripts: approvals cannot be answered there, so anything that needs one is denied and reported on stderr unless `--allow` or `--permission-mode` permits it.
 - Structured `-p` output with `--output-format text|json|stream-json`: `json` writes one result object (session ID, token usage, cost, turn count, duration) and `stream-json` writes NDJSON `system/init`, `assistant`, `tool_use`, `tool_result` and `result` events on stdout with notices on stderr; exits `0` on success, `1` on runtime or incomplete-turn errors and `2` on invalid flags.
 
@@ -244,9 +244,10 @@ Start from [`application-config/config.example.yaml`](application-config/config.
 
 | File | Scope | What it may set |
 | --- | --- | --- |
-| `~/.kode/config.yaml` | you | everything: providers, models and pricing, permissions, hooks, skills, LSP, remote sync, UI, logging |
+| `~/.kode/config.yaml` | you | everything: providers, models and pricing, permissions, hooks, skills, LSP, MCP servers, remote sync, UI, logging |
 | `~/.kode/.env` | you | API keys such as `KODE_API_KEY`; a project's own `.env` is never read |
-| `.kode.yaml` in a project | the repository | only a model already listed in your `models.choices`, extra ask and deny rules, skill directories, and project hooks (after the folder-trust prompt) |
+| `.kode.yaml` in a project | the repository | only a model already listed in your `models.choices`, extra ask and deny rules, skill directories, project hooks (after the folder-trust prompt), and MCP servers (after the folder-trust prompt and a trust prompt per server) |
+| `.mcp.json` in a project | the repository | MCP servers, under the same two trust prompts; a server name already in `~/.kode/config.yaml` is ignored |
 
 A cloned repository therefore cannot change your provider, read your API key, widen your allow rules or turn on remote sync.
 
@@ -267,8 +268,8 @@ Environment overrides:
 
 ## Security model
 
-- **What runs sandboxed:** every shell command the model runs and every project hook, in Seatbelt on macOS or Landlock on Linux. Writes are limited to the worktree and the project tmp dir; network is off unless you approve a command that needs it. If the OS offers no sandbox (for example a Linux kernel without Landlock; `/doctor` reports it), commands not covered by an allow rule still ask, and auto mode falls back to accept edits.
-- **What asks:** file edits (outside accept edits, auto and plan), commands not covered by an allow rule, anything matching an ask rule, and in auto mode anything the sandbox cannot contain. Deny rules always win.
+- **What runs sandboxed:** every shell command the model runs, every project hook, the debug adapter (`dlv`) and project stdio MCP servers, in Seatbelt on macOS or Landlock on Linux. Writes are limited to the worktree and the project tmp dir; network is off unless you approve a command that needs it. If the OS offers no sandbox (for example a Linux kernel without Landlock; `/doctor` reports it), commands not covered by an allow rule still ask, and auto mode falls back to accept edits.
+- **What asks:** file edits (outside accept edits, auto and plan), commands not covered by an allow rule, anything matching an ask rule, web and browser domains not yet allowed, MCP tool calls not granted in `permissions.allow_mcp_tools` (auto mode included), debug launches outside auto mode, side-effecting debugger expressions, any call a `PreToolUse` hook asks about, and in auto mode anything the sandbox cannot contain. Deny rules always win.
 - **What does not ask:** your own `!` commands, which run unsandboxed because you typed them.
 - **API keys exported in your shell** are removed from kode's own environment at startup, so commands kode runs cannot read them back, even on a Mac with SIP disabled.
 - **What leaves the machine:** model requests (and embedding requests, if configured) to the provider you chose. Provider URLs must be `https`, except `http` on `localhost`.
