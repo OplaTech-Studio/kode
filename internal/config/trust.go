@@ -102,9 +102,37 @@ func HooksDigest(hooks HooksConfig) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// HookScriptDigest is the content SHA-256 of a file inside the worktree that a
+// project hook command names (for example ./scripts/check.sh).
+type HookScriptDigest struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// ProjectHooksTrustDigest extends HooksDigest with the content digests of the
+// hook scripts inside the worktree, so editing a script asks for trust again.
+// Without scripts it equals HooksDigest, so existing trust records stay valid.
+func ProjectHooksTrustDigest(hooks HooksConfig, scripts []HookScriptDigest) string {
+	base := HooksDigest(hooks)
+	if base == "" || len(scripts) == 0 {
+		return base
+	}
+	sorted := slices.Clone(scripts)
+	slices.SortFunc(sorted, func(a, b HookScriptDigest) int { return strings.Compare(a.Path, b.Path) })
+	encoded, err := json.Marshal(struct {
+		Hooks   string             `json:"hooks"`
+		Scripts []HookScriptDigest `json:"scripts"`
+	}{Hooks: base, Scripts: sorted})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
 // IsProjectHooksTrusted reports whether trustFilePath records user approval matching
-// the exact SHA-256 digest of hooks.
-func IsProjectHooksTrusted(trustFilePath string, hooks HooksConfig) (bool, error) {
+// the exact SHA-256 digest of hooks and the hook scripts they run.
+func IsProjectHooksTrusted(trustFilePath string, hooks HooksConfig, scripts ...HookScriptDigest) (bool, error) {
 	if hooks.IsEmpty() {
 		return true, nil
 	}
@@ -128,16 +156,16 @@ func IsProjectHooksTrusted(trustFilePath string, hooks HooksConfig) (bool, error
 	if !rec.Trusted {
 		return false, nil
 	}
-	want := HooksDigest(hooks)
+	want := ProjectHooksTrustDigest(hooks, scripts)
 	return subtle.ConstantTimeCompare([]byte(rec.HooksSHA256), []byte(want)) == 1, nil
 }
 
 // SaveProjectHooksTrust atomically writes trustFilePath (0600) recording approval
-// for the exact SHA-256 digest of hooks.
-func SaveProjectHooksTrust(trustFilePath string, hooks HooksConfig) error {
+// for the exact SHA-256 digest of hooks and the hook scripts they run.
+func SaveProjectHooksTrust(trustFilePath string, hooks HooksConfig, scripts ...HookScriptDigest) error {
 	return writeTrustFile(trustFilePath, trustRecord{
 		Trusted:     true,
-		HooksSHA256: HooksDigest(hooks),
+		HooksSHA256: ProjectHooksTrustDigest(hooks, scripts),
 	})
 }
 

@@ -137,6 +137,16 @@ func TestLifecycleHooksConfigParsingAndValidation(t *testing.T) {
 				yaml: "hooks:\n  Stop:\n    - command: []\n",
 				want: "command",
 			},
+			{
+				name: "lifecycle timeout above 10 minutes",
+				yaml: "hooks:\n  Stop:\n    - command: [\"x\"]\n      timeout: \"11m\"\n",
+				want: "timeout must be at most 10m0s",
+			},
+			{
+				name: "post_edit timeout above 10 minutes",
+				yaml: "hooks:\n  post_edit:\n    - name: fmt\n      glob: \"*.go\"\n      command: [\"gofmt\"]\n      timeout: \"1h\"\n",
+				want: "timeout must be at most 10m0s",
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

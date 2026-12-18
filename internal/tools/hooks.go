@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -259,7 +262,8 @@ func (h *hookExecutor) ensureProjectHooksTrusted(ctx context.Context, allProject
 	if allProjectHooks.IsEmpty() {
 		return true, "", nil
 	}
-	trusted, trustNotice := checkSavedHookTrust(h.state.ws.TrustFilePath, allProjectHooks)
+	scripts := h.state.projectHookScripts(allProjectHooks)
+	trusted, trustNotice := checkSavedHookTrust(h.state.ws.TrustFilePath, allProjectHooks, scripts)
 	if trustNotice != "" {
 		return false, trustNotice, nil
 	}
@@ -267,7 +271,7 @@ func (h *hookExecutor) ensureProjectHooksTrusted(ctx context.Context, allProject
 		return true, "", nil
 	}
 
-	digest := config.HooksDigest(allProjectHooks)
+	digest := config.ProjectHooksTrustDigest(allProjectHooks, scripts)
 
 	h.mu.Lock()
 	if h.declinedDigest == digest {
@@ -285,7 +289,7 @@ func (h *hookExecutor) ensureProjectHooksTrusted(ctx context.Context, allProject
 	}
 	h.mu.Unlock()
 
-	descriptions := describeAllProjectHooks(allProjectHooks)
+	descriptions := describeAllProjectHooks(allProjectHooks, scripts)
 	approved, promptErr := h.state.approver.ApproveProjectHooks(ctx, ui.ProjectHooksPrompt{
 		WorktreeRoot: h.state.ws.WorktreeRoot,
 		Hooks:        descriptions,
@@ -300,20 +304,21 @@ func (h *hookExecutor) ensureProjectHooksTrusted(ctx context.Context, allProject
 		return false, "project hooks skipped (folder trust declined)", nil
 	}
 
-	if saveNotice := persistHookTrust(h.state.ws.TrustFilePath, allProjectHooks); saveNotice != "" {
+	if saveNotice := persistHookTrust(h.state.ws.TrustFilePath, allProjectHooks, scripts); saveNotice != "" {
 		return false, saveNotice, nil
 	}
 	return true, "", nil
 }
 
-func describeAllProjectHooks(hooksCfg config.HooksConfig) []string {
+func describeAllProjectHooks(hooksCfg config.HooksConfig, scripts []config.HookScriptDigest) []string {
 	var descriptions []string
 	for _, item := range hooksCfg.PostEdit {
 		label := strings.TrimSpace(item.Name)
 		if label == "" && len(item.Command) > 0 {
 			label = item.Command[0]
 		}
-		descriptions = append(descriptions, fmt.Sprintf("post_edit · %s (%s): %s", label, item.Glob, strings.Join(item.Command, " ")))
+		descriptions = append(descriptions, fmt.Sprintf("post_edit · %s (%s, timeout %s): %s",
+			label, item.Glob, hookTimeout(item.Timeout, defaultHookTimeout), strings.Join(item.Command, " ")))
 	}
 	for _, ev := range config.AllHookEvents {
 		for _, item := range hooksCfg.ForEvent(ev) {
@@ -325,22 +330,104 @@ func describeAllProjectHooks(hooksCfg config.HooksConfig) []string {
 			if matcher == "" {
 				matcher = "*"
 			}
-			descriptions = append(descriptions, fmt.Sprintf("%s · %s (%s): %s", ev, label, matcher, strings.Join(item.Command, " ")))
+			descriptions = append(descriptions, fmt.Sprintf("%s · %s (%s, timeout %s): %s",
+				ev, label, matcher, hookTimeout(item.Timeout, defaultLifecycleTimeout), strings.Join(item.Command, " ")))
 		}
+	}
+	for _, sc := range scripts {
+		descriptions = append(descriptions, fmt.Sprintf("script %s (sha256 %s)", sc.Path, sc.SHA256[:min(12, len(sc.SHA256))]))
 	}
 	return descriptions
 }
 
-func checkSavedHookTrust(trustFilePath string, hooks config.HooksConfig) (bool, string) {
-	trusted, err := config.IsProjectHooksTrusted(trustFilePath, hooks)
+// hookTimeout is a hook's configured timeout, def when unset, never above
+// config.MaxHookTimeout.
+func hookTimeout(configured config.Duration, def time.Duration) time.Duration {
+	t := configured.Std()
+	if t <= 0 {
+		t = def
+	}
+	return min(t, config.MaxHookTimeout.Std())
+}
+
+// maxHookScriptHashBytes bounds how much of one hook script is hashed; a
+// larger file is identified by its size and the hash of its first bytes.
+const maxHookScriptHashBytes = 16 << 20
+
+// projectHookScripts returns the content digest of every file inside the
+// worktree that a project hook command names (the program, or a script
+// passed to an interpreter), so editing the script asks for trust again.
+func (s *sharedFSState) projectHookScripts(hooks config.HooksConfig) []config.HookScriptDigest {
+	var argvs [][]string
+	for _, item := range hooks.PostEdit {
+		argvs = append(argvs, item.Command)
+	}
+	for _, ev := range config.AllHookEvents {
+		for _, item := range hooks.ForEvent(ev) {
+			argvs = append(argvs, item.Command)
+		}
+	}
+	seenArg, seenPath := map[string]bool{}, map[string]bool{}
+	var out []config.HookScriptDigest
+	for _, argv := range argvs {
+		for _, arg := range argv {
+			if arg == "" || arg == config.HookFilePlaceholder || seenArg[arg] {
+				continue
+			}
+			seenArg[arg] = true
+			if d, ok := s.hookScriptDigest(arg); ok && !seenPath[d.Path] {
+				seenPath[d.Path] = true
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
+
+// hookScriptDigest hashes arg when it resolves (relative to the worktree,
+// where hooks run) to a regular file inside the worktree.
+func (s *sharedFSState) hookScriptDigest(arg string) (config.HookScriptDigest, bool) {
+	if len(s.guards) == 0 || s.wsRoot == nil {
+		return config.HookScriptDigest{}, false
+	}
+	loc, err := s.locate(arg)
+	if err != nil || !loc.InWorktree {
+		return config.HookScriptDigest{}, false
+	}
+	rel, ok := s.worktreeRel(loc.Abs)
+	if !ok {
+		return config.HookScriptDigest{}, false
+	}
+	f, err := s.wsRoot.Open(rel)
+	if err != nil {
+		return config.HookScriptDigest{}, false
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return config.HookScriptDigest{}, false
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, maxHookScriptHashBytes)); err != nil {
+		return config.HookScriptDigest{}, false
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	if info.Size() > maxHookScriptHashBytes {
+		sum = fmt.Sprintf("%s+%d", sum, info.Size())
+	}
+	return config.HookScriptDigest{Path: filepath.ToSlash(rel), SHA256: sum}, true
+}
+
+func checkSavedHookTrust(trustFilePath string, hooks config.HooksConfig, scripts []config.HookScriptDigest) (bool, string) {
+	trusted, err := config.IsProjectHooksTrusted(trustFilePath, hooks, scripts...)
 	if err != nil {
 		return false, fmt.Sprintf("project hooks skipped (trust check error: %v)", err)
 	}
 	return trusted, ""
 }
 
-func persistHookTrust(trustFilePath string, hooks config.HooksConfig) string {
-	if err := config.SaveProjectHooksTrust(trustFilePath, hooks); err != nil {
+func persistHookTrust(trustFilePath string, hooks config.HooksConfig, scripts []config.HookScriptDigest) string {
+	if err := config.SaveProjectHooksTrust(trustFilePath, hooks, scripts...); err != nil {
 		return fmt.Sprintf("project hooks skipped (failed to save trust.yaml: %v)", err)
 	}
 	return ""
@@ -686,10 +773,7 @@ func (h *hookExecutor) executeLifecycleHook(
 	canBlock bool,
 	forceSandbox bool,
 ) (agent.HookDecision, error) {
-	timeout := item.Timeout.Std()
-	if timeout <= 0 {
-		timeout = defaultLifecycleTimeout
-	}
+	timeout := hookTimeout(item.Timeout, defaultLifecycleTimeout)
 	runCtx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 
@@ -1171,10 +1255,7 @@ func (h *hookExecutor) executeSingleHook(
 	if expandErr != nil {
 		return "", fmt.Sprintf("hook %s refused: %v", label, expandErr), nil
 	}
-	timeout := item.Timeout.Std()
-	if timeout <= 0 {
-		timeout = defaultHookTimeout
-	}
+	timeout := hookTimeout(item.Timeout, defaultHookTimeout)
 
 	hookCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

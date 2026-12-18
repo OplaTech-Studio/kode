@@ -1103,9 +1103,7 @@ func validateHooks(prefix string, hooks []PostEditHook) []error {
 		if err := CheckHookCommand(h.Command); err != nil {
 			errs = append(errs, fmt.Errorf("%s[%d].command: %w", prefix, i, err))
 		}
-		if h.Timeout < 0 {
-			errs = append(errs, fmt.Errorf("%s[%d].timeout must be >= 0", prefix, i))
-		}
+		errs = append(errs, validateHookTimeout(prefix, i, h.Timeout)...)
 	}
 	return errs
 }
@@ -1121,11 +1119,23 @@ func validateLifecycleHooks(prefix string, hooks []LifecycleHook) []error {
 		if len(h.Command) == 0 || strings.TrimSpace(h.Command[0]) == "" {
 			errs = append(errs, fmt.Errorf("%s[%d].command must not be empty", prefix, i))
 		}
-		if h.Timeout < 0 {
-			errs = append(errs, fmt.Errorf("%s[%d].timeout must be >= 0", prefix, i))
-		}
+		errs = append(errs, validateHookTimeout(prefix, i, h.Timeout)...)
 	}
 	return errs
+}
+
+// MaxHookTimeout caps a hook's configured timeout: a hook holds a tool call
+// (or the turn) while it runs, so a repository cannot set one that hangs kode.
+const MaxHookTimeout = Duration(10 * time.Minute)
+
+func validateHookTimeout(prefix string, i int, timeout Duration) []error {
+	switch {
+	case timeout < 0:
+		return []error{fmt.Errorf("%s[%d].timeout must be >= 0", prefix, i)}
+	case timeout > MaxHookTimeout:
+		return []error{fmt.Errorf("%s[%d].timeout must be at most %s", prefix, i, time.Duration(MaxHookTimeout))}
+	}
+	return nil
 }
 
 // HookFilePlaceholder is replaced by the edited file's path in a hook command.
