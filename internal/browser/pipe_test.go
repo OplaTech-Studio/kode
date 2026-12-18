@@ -98,3 +98,29 @@ func TestCDPPipeFramingAndBounds(t *testing.T) {
 		}
 	})
 }
+
+// A handler may start while a tool call already waits for earlier ones (a CDP
+// event arriving mid-wait); wait returns only once every handler is done.
+func TestFetchCountAllowsAddDuringWait(t *testing.T) {
+	var f fetchCount
+	f.add()
+	returned := make(chan struct{})
+	go func() {
+		f.wait()
+		close(returned)
+	}()
+	time.Sleep(10 * time.Millisecond)
+	f.add() // a new handler starts while wait is blocked
+	f.done()
+	select {
+	case <-returned:
+		t.Fatal("wait returned with a handler still in flight")
+	case <-time.After(20 * time.Millisecond):
+	}
+	f.done()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait did not return after every handler finished")
+	}
+}

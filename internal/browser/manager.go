@@ -77,7 +77,42 @@ type activeBrowserOp struct {
 	errMu      sync.Mutex
 	blockedErr error
 
-	fetchWG sync.WaitGroup
+	fetches fetchCount
+}
+
+// fetchCount counts in-flight Fetch.requestPaused handlers. A CDP event can
+// start one while the tool call waits for the earlier ones, which
+// sync.WaitGroup forbids (Add from zero concurrent with Wait).
+type fetchCount struct {
+	mu   sync.Mutex
+	idle sync.Cond
+	n    int
+}
+
+func (f *fetchCount) add() {
+	f.mu.Lock()
+	f.n++
+	f.mu.Unlock()
+}
+
+func (f *fetchCount) done() {
+	f.mu.Lock()
+	if f.n--; f.n == 0 && f.idle.L != nil {
+		f.idle.Broadcast()
+	}
+	f.mu.Unlock()
+}
+
+// wait returns once no handler is in flight.
+func (f *fetchCount) wait() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.idle.L == nil {
+		f.idle.L = &f.mu
+	}
+	for f.n > 0 {
+		f.idle.Wait()
+	}
 }
 
 func (o *activeBrowserOp) recordBlocked(err error) {
@@ -562,12 +597,12 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 	case "Fetch.requestPaused":
 		op := m.getOp()
 		if op != nil {
-			op.fetchWG.Add(1)
+			op.fetches.add()
 		}
 		go func() {
 			defer crash.Recover()
 			if op != nil {
-				defer op.fetchWG.Done()
+				defer op.fetches.done()
 			}
 			select {
 			case m.fetchSem <- struct{}{}:
@@ -948,7 +983,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	m.activeOp = op
 	m.stateMu.Unlock()
 	defer func() {
-		op.fetchWG.Wait()
+		op.fetches.wait()
 		m.setOp(nil)
 	}()
 
@@ -963,7 +998,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	err = cdp.Call(navCtx, sid, "Page.navigate", map[string]any{
 		"url": parsedURL.String(),
 	}, &navResp)
-	op.fetchWG.Wait()
+	op.fetches.wait()
 
 	if blocked := op.takeBlocked(); blocked != nil {
 		if out, abortErr, ok := classifyBrowserPolicyError("browser_open", blocked, ctx); ok {
@@ -1175,7 +1210,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 	}
 	m.setOp(op)
 	defer func() {
-		op.fetchWG.Wait()
+		op.fetches.wait()
 		m.setOp(nil)
 	}()
 
@@ -1212,7 +1247,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 	case <-ctx.Done():
 		return tools.CallOutput{}, ctx.Err()
 	}
-	op.fetchWG.Wait()
+	op.fetches.wait()
 
 	if blocked := op.takeBlocked(); blocked != nil {
 		if out, abortErr, ok := classifyBrowserPolicyError("browser_click", blocked, ctx); ok {
@@ -1301,7 +1336,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 	}
 	m.setOp(op)
 	defer func() {
-		op.fetchWG.Wait()
+		op.fetches.wait()
 		m.setOp(nil)
 	}()
 
@@ -1365,7 +1400,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		case <-ctx.Done():
 			return tools.CallOutput{}, ctx.Err()
 		}
-		op.fetchWG.Wait()
+		op.fetches.wait()
 		if blocked := op.takeBlocked(); blocked != nil {
 			if out, abortErr, ok := classifyBrowserPolicyError("browser_type", blocked, ctx); ok {
 				return out, abortErr
