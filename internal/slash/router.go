@@ -750,10 +750,14 @@ func indexDoctorLine(ctx context.Context, status func(context.Context) (codeinde
 	if !st.LastSync.IsZero() {
 		lastSync = "last sync " + st.LastSync.Local().Format(time.DateTime)
 	}
-	return fmt.Sprintf("  [ok] index: %d %s, %d %s, %s, %s",
+	line := fmt.Sprintf("  [ok] index: %d %s, %d %s, %s, %s",
 		st.Files, pluralWord(st.Files, "file", "files"),
 		st.Chunks, pluralWord(st.Chunks, "chunk", "chunks"),
 		emb, lastSync)
+	if st.RemoteUpload != "" {
+		line += "\n  [warn] " + ui.TermSafe(st.RemoteUpload)
+	}
+	return line
 }
 
 func pluralWord(n int, singular, plural string) string {

@@ -563,6 +563,11 @@ func TestDoctorReportsCodeIndexStatus(t *testing.T) {
 			want:   []string{"[ok] index: 1600 files, 5400 chunks", "embeddings text-embed-3 (5000 embedded, 400 pending)", "last sync 2026-12-15 10:04:05"},
 		},
 		{
+			name:   "remote upload failing",
+			status: codeindex.IndexStatus{Files: 3, Chunks: 9, RemoteUpload: "remote code index upload failed 3 times in a row: kode server error (HTTP 503)"},
+			want:   []string{"[ok] index: 3 files", "\n  [warn] remote code index upload failed 3 times in a row: kode server error (HTTP 503)"},
+		},
+		{
 			name: "never built, embeddings off",
 			want: []string{"[ok] index: 0 files, 0 chunks", "embeddings off", "never synced"},
 		},

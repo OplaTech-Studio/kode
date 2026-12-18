@@ -61,6 +61,9 @@ type IndexStatus struct {
 	PendingEmbeddings int
 	EmbeddingModel    string // "" when embeddings are not configured
 	LastSync          time.Time
+	// RemoteUpload describes a failing background upload to kode server
+	// (see RemoteSyncer); "" while it works or is off.
+	RemoteUpload string
 }
 
 // SearchRequest specifies a hybrid RRF codebase search query.
@@ -476,10 +479,14 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 		if ctx.Err() != nil {
 			return SearchResponse{}, ctx.Err()
 		}
-		if errors.Is(remoteErr, errRemoteCatchingUp) {
-			remoteWarn = "remote code index is uploading in the background; using local index"
-		} else {
+		switch problem := idx.remote.uploadProblem(); {
+		case !errors.Is(remoteErr, errRemoteCatchingUp):
 			remoteWarn = "remote code search unavailable (" + remoteErr.Error() + "); using local index"
+		case problem != "":
+			// The upload keeps failing: say why instead of "uploading".
+			remoteWarn = problem + "; using local index"
+		default:
+			remoteWarn = "remote code index is uploading in the background; using local index"
 		}
 		if notice != "" {
 			remoteWarn += "; " + notice
@@ -980,10 +987,17 @@ func readRegularViaRoot(root *os.Root, slashRel string, maxBytes int64) ([]byte,
 
 // Status reports the index of this worktree.
 func (idx *Indexer) Status(ctx context.Context) (IndexStatus, error) {
-	if idx.store == nil {
-		return IndexStatus{EmbeddingModel: idx.embeddingModel(ctx)}, nil
+	st := IndexStatus{EmbeddingModel: idx.embeddingModel(ctx)}
+	if idx.store != nil {
+		var err error
+		if st, err = idx.store.status(ctx, idx.ws.WorktreeRoot, st.EmbeddingModel); err != nil {
+			return IndexStatus{}, err
+		}
 	}
-	return idx.store.status(ctx, idx.ws.WorktreeRoot, idx.embeddingModel(ctx))
+	if idx.remote != nil {
+		st.RemoteUpload = idx.remote.uploadProblem()
+	}
+	return st, nil
 }
 
 // gitExcludeRules parses the ignore files git applies besides .gitignore

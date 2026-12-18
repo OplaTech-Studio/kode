@@ -374,6 +374,11 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats) (string, 
 	_, _ = fmt.Fprintf(&b, "  pending: %s\n", pluralWord(st.OutboxPending, "1 outbox row", fmt.Sprintf("%d outbox rows", st.OutboxPending)))
 	_, _ = fmt.Fprintf(&b, "  dead letters: %d\n", st.DeadLetter)
 	_, _ = fmt.Fprintf(&b, "  remote key: %s\n", ui.TermSafe(key))
+	if r.opts.IndexStatus != nil {
+		if ist, err := r.opts.IndexStatus(ctx); err == nil && ist.RemoteUpload != "" {
+			_, _ = fmt.Fprintf(&b, "  code index: %s\n", ui.TermSafe(ist.RemoteUpload))
+		}
+	}
 	b.WriteString("/doctor checks the connection to the server")
 	return b.String(), nil
 }

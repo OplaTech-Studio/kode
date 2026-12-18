@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -29,10 +32,12 @@ const (
 	defaultRemoteSyncTimeout = 3 * time.Second
 	// /code/search embeds the query on the server before it searches.
 	defaultRemoteSearchTimeout = 10 * time.Second
-	// The background upload waits longer per request than a search does: the
-	// server embeds a batch before it answers.
-	remoteUploadRequestTimeout = 2 * time.Minute
 	maxRemoteFilesPerBatch     = 50
+	// maxRemoteChunksPerBatch bounds the embedding work of one /code/sync, so
+	// a batch of large files still answers well within
+	// RemoteUploadRequestTimeout. A file is never split: one with more chunks
+	// goes in a batch of its own.
+	maxRemoteChunksPerBatch = 300
 	// maxRemoteBatchBytes bounds each /code/sync and /code/diff body well
 	// under the server's 8 MiB limit; deletions and the diff manifest are
 	// batched by it too, since the server does not count them.
@@ -50,7 +55,15 @@ const (
 	maxRemoteQueryBytes      = 4096
 	remoteRetryBase          = 2 * time.Second
 	maxRemoteRetryBackoff    = 5 * time.Minute
+	// remoteFailuresToReport consecutive failed background passes replace the
+	// "uploading" note with the cause.
+	remoteFailuresToReport = 3
 )
+
+// RemoteUploadRequestTimeout bounds each background upload request: the
+// server embeds a batch before it answers, so the upload client's response
+// header timeout must be at least this long.
+const RemoteUploadRequestTimeout = 2 * time.Minute
 
 var (
 	errRemoteNoAPIKey       = errors.New("remote API key is unset")
@@ -82,6 +95,10 @@ type RemoteOptions struct {
 	// message, for the log. It runs on the background goroutine and must not
 	// touch the terminal.
 	OnError func(error)
+	// EnsureProject, when set, makes sure kode server has a project row for
+	// the repo_key before the background upload sends code, so the dashboard
+	// lists the checkout. It must be idempotent and keep an existing row.
+	EnsureProject func(ctx context.Context) error
 }
 
 // RemoteSyncer keeps this checkout's code index on kode server, keyed by
@@ -101,8 +118,11 @@ type RemoteSyncer struct {
 	repoKeyFn     RemoteKeyProvider
 	scrub         func(string) string
 	onError       func(error)
+	ensureProject func(context.Context) error
 	retryBase     time.Duration
 	batchBytes    int
+	batchChunks   int
+	uploadTimeout time.Duration
 
 	// store and worktreeRoot are bound by NewIndexer.
 	store        *Store
@@ -123,6 +143,10 @@ type RemoteSyncer struct {
 	cachedRoot  string
 	cachedGen   int64
 	diffedPairs map[string]bool
+	// needDiff is set when a background pass failed after it may have sent
+	// a request: the server can have committed a batch kode gave up on, so
+	// the next pass asks /code/diff what it holds before sending anything.
+	needDiff bool
 
 	runMu       sync.Mutex
 	bgCtx       context.Context
@@ -132,6 +156,7 @@ type RemoteSyncer struct {
 	rerun       bool
 	closed      bool
 	failures    int
+	lastErr     error
 	nextAttempt time.Time
 	lastLogged  string
 }
@@ -161,8 +186,11 @@ func NewRemoteSyncer(opts RemoteOptions) *RemoteSyncer {
 		repoKeyFn:     opts.RepoKey,
 		scrub:         opts.Scrub,
 		onError:       opts.OnError,
+		ensureProject: opts.EnsureProject,
 		retryBase:     remoteRetryBase,
 		batchBytes:    maxRemoteBatchBytes,
+		batchChunks:   maxRemoteChunksPerBatch,
+		uploadTimeout: RemoteUploadRequestTimeout,
 		cachedGen:     -1,
 		diffedPairs:   make(map[string]bool),
 	}
@@ -376,7 +404,7 @@ func (r *RemoteSyncer) syncForSearch(ctx context.Context, repoKey string) (strin
 		return "", errRemoteCatchingUp
 	}
 	upserts := make([]remoteFileWire, 0, len(changed))
-	size := 0
+	size, chunks := 0, 0
 	for _, rel := range changed {
 		f, ok, err := r.loadUpsert(ctx, rel)
 		if err != nil {
@@ -385,12 +413,13 @@ func (r *RemoteSyncer) syncForSearch(ctx context.Context, repoKey string) (strin
 		if ok {
 			upserts = append(upserts, f)
 			size += wireSize(f)
+			chunks += len(f.Chunks)
 		}
 	}
 	for _, rel := range deleted {
 		size += len(rel) + 8
 	}
-	if size > maxRemoteForegroundBytes {
+	if size > maxRemoteForegroundBytes || chunks > r.batchChunks {
 		return "", errRemoteCatchingUp
 	}
 	resp, err := p.sendBatch(ctx, upserts, deleted)
@@ -420,6 +449,11 @@ func (r *RemoteSyncer) catchUp(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errRemoteKeyUnavailable, err)
 	}
+	if r.ensureProject != nil {
+		if err := r.ensureProject(ctx); err != nil {
+			return fmt.Errorf("ensure remote project: %w", err)
+		}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -428,36 +462,46 @@ func (r *RemoteSyncer) catchUp(ctx context.Context) error {
 		return err
 	}
 	gen := r.localGen.Load()
-	p, err := r.newPass(ctx, repoKey, tree.id, remoteUploadRequestTimeout)
+	p, err := r.newPass(ctx, repoKey, tree.id, r.uploadTimeout)
 	if err != nil {
 		return err
 	}
-	synced, err := r.store.remoteSyncedHashes(ctx, r.worktreeRoot, r.baseURL, repoKey)
-	if err != nil {
-		return err
-	}
-	changed, deleted := diffHashes(p.local, synced)
-	resp, err := p.push(ctx, changed, deleted)
+	resp, err := r.pushPass(ctx, p, repoKey)
+	// Any failure may have come after the server committed a batch.
+	r.needDiff = err != nil
 	if err != nil {
 		return err
 	}
 	if !resp.InSync {
-		pair := p.root + " " + resp.ServerRootHash
-		if r.diffedPairs[pair] {
-			return fmt.Errorf("%w (client root %.12s, server root %.12s, %d files waiting for embeddings)",
-				errRemoteNotConverging, p.root, resp.ServerRootHash, resp.PendingEmbeddings)
-		}
-		r.diffedPairs[pair] = true
-		if resp, err = p.reconcile(ctx); err != nil {
-			return err
-		}
-		if !resp.InSync {
-			return fmt.Errorf("%w (client root %.12s, server root %.12s, %d files waiting for embeddings)",
-				errRemoteNotConverging, p.root, resp.ServerRootHash, resp.PendingEmbeddings)
-		}
+		return fmt.Errorf("%w (client root %.12s, server root %.12s, %d files waiting for embeddings)",
+			errRemoteNotConverging, p.root, resp.ServerRootHash, resp.PendingEmbeddings)
 	}
 	r.cachedKey, r.cachedRoot, r.cachedGen = repoKey, p.root, gen
 	return r.store.setRemoteInSync(ctx, r.worktreeRoot, r.baseURL, repoKey, true)
+}
+
+// pushPass sends the changes since the last confirmed sync, or, after a
+// failed pass, only what /code/diff reports missing. A root mismatch is
+// reconciled once per (client root, server root) pair. r.mu is held.
+func (r *RemoteSyncer) pushPass(ctx context.Context, p *remotePass, repoKey string) (remoteSyncResponse, error) {
+	if r.needDiff {
+		return p.reconcile(ctx)
+	}
+	synced, err := r.store.remoteSyncedHashes(ctx, r.worktreeRoot, r.baseURL, repoKey)
+	if err != nil {
+		return remoteSyncResponse{}, err
+	}
+	changed, deleted := diffHashes(p.local, synced)
+	resp, err := p.push(ctx, changed, deleted)
+	if err != nil || resp.InSync {
+		return resp, err
+	}
+	pair := p.root + " " + resp.ServerRootHash
+	if r.diffedPairs[pair] {
+		return resp, nil
+	}
+	r.diffedPairs[pair] = true
+	return p.reconcile(ctx)
 }
 
 // remotePass is one sync of a tree: the uploadable local files and their root.
@@ -495,13 +539,13 @@ func (r *RemoteSyncer) newPass(ctx context.Context, repoKey, treeID string, reqT
 }
 
 // push sends changed files, then deleted paths, in batches bounded by file
-// count and bytes, and returns the last answer.
+// count, chunk count and bytes, and returns the last answer.
 func (p *remotePass) push(ctx context.Context, changed, deleted []string) (remoteSyncResponse, error) {
 	limit := p.r.batchBytes
 	i, j := 0, 0
 	for {
 		batch := make([]remoteFileWire, 0, min(len(changed)-i, maxRemoteFilesPerBatch))
-		size := 0
+		size, chunks := 0, 0
 		for i < len(changed) && len(batch) < maxRemoteFilesPerBatch {
 			f, ok, err := p.r.loadUpsert(ctx, changed[i])
 			if err != nil {
@@ -509,11 +553,12 @@ func (p *remotePass) push(ctx context.Context, changed, deleted []string) (remot
 			}
 			if ok {
 				sz := wireSize(f)
-				if len(batch) > 0 && size+sz > limit {
+				if len(batch) > 0 && (size+sz > limit || chunks+len(f.Chunks) > p.r.batchChunks) {
 					break
 				}
 				batch = append(batch, f)
 				size += sz
+				chunks += len(f.Chunks)
 			}
 			i++
 		}
@@ -751,13 +796,14 @@ func (r *RemoteSyncer) run() {
 // failure is worth retrying on its own.
 func (r *RemoteSyncer) recordLocked(err error) bool {
 	if err == nil {
-		r.failures, r.nextAttempt, r.lastLogged = 0, time.Time{}, ""
+		r.failures, r.lastErr, r.nextAttempt, r.lastLogged = 0, nil, time.Time{}, ""
 		return false
 	}
 	if r.bgCtx.Err() != nil || errors.Is(err, errRemoteKeyUnavailable) {
 		return false
 	}
 	r.failures++
+	r.lastErr = err
 	backoff := r.retryBase
 	for i := 1; i < r.failures && backoff < maxRemoteRetryBackoff; i++ {
 		backoff *= 2
@@ -772,6 +818,56 @@ func (r *RemoteSyncer) recordLocked(err error) bool {
 		return se.StatusCode >= 500 || se.StatusCode == http.StatusRequestTimeout || se.StatusCode == http.StatusTooManyRequests
 	}
 	return true
+}
+
+// uploadProblem describes the background upload's failure once
+// remoteFailuresToReport passes in a row failed, "" otherwise. The detail is
+// one line, without the API key or request URLs.
+func (r *RemoteSyncer) uploadProblem() string {
+	r.runMu.Lock()
+	failures, err := r.failures, r.lastErr
+	r.runMu.Unlock()
+	if failures < remoteFailuresToReport || err == nil {
+		return ""
+	}
+	// net/http prefixes transport errors with the method and URL: keep the cause.
+	msg := err.Error()
+	if ue, ok := errors.AsType[*url.Error](err); ok {
+		msg = strings.Replace(msg, ue.Error(), ue.Err.Error(), 1)
+	}
+	if key := r.apiKey.Value(); key != "" {
+		msg = strings.ReplaceAll(msg, key, "[redacted]")
+	}
+	msg = oneLineField(r.scrub(msg), maxRemoteReasonBytes)
+	return fmt.Sprintf("remote code index upload failed %d times in a row: %s (%s)", failures, r.uploadCause(err), msg)
+}
+
+// uploadCause names the kind of failure a person acts on.
+func (r *RemoteSyncer) uploadCause(err error) string {
+	var se *httpclient.StatusError
+	var ne net.Error
+	var certErr *tls.CertificateVerificationError
+	var recErr tls.RecordHeaderError
+	switch {
+	case errors.As(err, &se) && (se.StatusCode == http.StatusUnauthorized || se.StatusCode == http.StatusForbidden):
+		if r.apiKeyEnv != "" {
+			return fmt.Sprintf("kode server refused the API key (HTTP %d); check %s", se.StatusCode, r.apiKeyEnv)
+		}
+		return fmt.Sprintf("kode server refused the API key (HTTP %d)", se.StatusCode)
+	case errors.As(err, &se) && se.StatusCode >= 500:
+		return fmt.Sprintf("kode server error (HTTP %d)", se.StatusCode)
+	case errors.As(err, &se):
+		return fmt.Sprintf("kode server answered HTTP %d", se.StatusCode)
+	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout():
+		return "timed out waiting for kode server"
+	case errors.As(err, &certErr) || errors.As(err, &recErr):
+		return "TLS error talking to kode server"
+	case errors.Is(err, errRemoteNotConverging):
+		return "the server's index does not match this checkout"
+	case errors.As(err, &ne):
+		return "cannot reach kode server"
+	}
+	return "upload error"
 }
 
 // close stops the background upload, cancelling any request in flight, and

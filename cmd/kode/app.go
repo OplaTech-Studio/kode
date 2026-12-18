@@ -497,11 +497,14 @@ func (a *app) attachCodeIndex(
 			Remote: a.Config.Remote,
 			// Its own client: the background upload waits on the server's
 			// embedding longer than sync_timeout and search_timeout, which
-			// bound each search.
+			// bound each search, and longer than the default transport's
+			// 30s response header timeout.
 			Client: remotesync.NewClient(remotesync.ClientOptions{
 				BaseURL:   a.Config.Remote.URL,
 				APIKey:    a.Config.Remote.APIKey,
 				APIKeyEnv: a.Config.Remote.APIKeyEnv,
+				HTTPClient: httpclient.New(httpclient.WithTransport(
+					httpclient.DefaultTransport(codeindex.RemoteUploadRequestTimeout))),
 			}),
 			// Trust and code-upload consent live in the memory syncer, which
 			// attachMemoryTools creates before any search can run.
@@ -510,6 +513,12 @@ func (a *app) attachCodeIndex(
 					return "", remotesync.ErrRemoteRepoNotTrusted
 				}
 				return a.RemoteSync.CodeRepoKey(ctx, ask)
+			},
+			EnsureProject: func(ctx context.Context) error {
+				if a.RemoteSync == nil {
+					return remotesync.ErrRemoteRepoNotTrusted
+				}
+				return a.RemoteSync.EnsureCodeProject(ctx)
 			},
 			Scrub: memory.ScrubSecrets,
 			OnError: func(err error) {

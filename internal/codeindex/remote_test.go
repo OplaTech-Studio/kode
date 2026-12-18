@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,6 +28,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
@@ -118,6 +123,13 @@ type strictCodeServer struct {
 	searchStatus int
 	searchDelay  time.Duration // how long /code/search takes, like a server embedding the query
 	evilHits     []map[string]any
+	// syncStatus, when set, answers every /code/sync with that status and a
+	// body echoing the Authorization header, as a careless proxy would.
+	syncStatus int
+	// hangAfterCommit is how many /code/sync requests the server commits and
+	// then answers only after the client gave up, like a server still
+	// embedding when kode's request timeout fires.
+	hangAfterCommit int
 }
 
 var treeIDRe = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -284,6 +296,13 @@ func (f *strictCodeServer) handle(w http.ResponseWriter, r *http.Request) {
 
 	switch r.URL.Path {
 	case "/code/sync":
+		f.mu.Lock()
+		status := f.syncStatus
+		f.mu.Unlock()
+		if status != 0 {
+			http.Error(w, `{"detail":"rejected `+r.Header.Get("Authorization")+`"}`, status)
+			return
+		}
 		var req fakeSyncReq
 		if !f.decode(w, r, &req) || !f.checkTree(w, "/code/sync", req.RepoKey, req.TreeID) {
 			return
@@ -333,7 +352,15 @@ func (f *strictCodeServer) handle(w http.ResponseWriter, r *http.Request) {
 			"rejected_paths":     rejected,
 			"pending_embeddings": 0,
 		}
+		hang := f.hangAfterCommit > 0
+		if hang {
+			f.hangAfterCommit--
+		}
 		f.mu.Unlock()
+		if hang {
+			<-r.Context().Done()
+			return
+		}
 		_ = json.NewEncoder(w).Encode(resp)
 
 	case "/code/diff":
@@ -459,6 +486,7 @@ type remoteFixtureOptions struct {
 	repoKey       string
 	keyErr        error
 	embedder      codeindex.Embedder
+	ensureProject func(context.Context) error
 }
 
 func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptions) *remoteFixture {
@@ -507,6 +535,7 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 			defer f.mu.Unlock()
 			f.logged = append(f.logged, err)
 		},
+		EnsureProject: o.ensureProject,
 	})
 	f.idx = codeindex.NewIndexer(codeindex.IndexerOptions{
 		Workspace:     ws,
@@ -1120,5 +1149,213 @@ func TestDiffManifestAndDeletionsAreBatched(t *testing.T) {
 	fake.mu.Unlock()
 	if len(remoteHits(fx.search(t, "Worker001"))) == 0 {
 		t.Fatal("want kode server hits after the batched reconcile")
+	}
+}
+
+func goFuncs(prefix string, n int) string {
+	var b strings.Builder
+	b.WriteString("package pkg\n")
+	for i := range n {
+		fmt.Fprintf(&b, "\nfunc %s%02d() int { return %d }\n", prefix, i, i)
+	}
+	return b.String()
+}
+
+func TestChunkCapSplitsUploadBatches(t *testing.T) {
+	t.Parallel()
+	fake, srv := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	files := map[string]string{"pkg/big.go": goFuncs("Big", 14)}
+	for i := range 6 {
+		files[fmt.Sprintf("pkg/f%d.go", i)] = goFuncs(fmt.Sprintf("F%d_", i), 4)
+	}
+	writeTree(t, repo, files)
+	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{})
+	const chunkCap = 10
+	codeindex.SetRemoteBatchChunks(fx.idx, chunkCap)
+	fx.settle(t)
+
+	seen := map[string]int{}
+	batches := 0
+	for _, req := range fake.syncsSince(0) {
+		if len(req.Upserts) == 0 {
+			continue
+		}
+		batches++
+		chunks := 0
+		for _, up := range req.Upserts {
+			seen[up.RelPath]++
+			chunks += len(up.Chunks)
+			if up.RelPath == "pkg/big.go" && (len(up.Chunks) <= chunkCap || len(req.Upserts) != 1) {
+				t.Errorf("big.go (%d chunks) shared a batch of %d files; a file over the cap goes alone", len(up.Chunks), len(req.Upserts))
+			}
+		}
+		if len(req.Upserts) > 1 && chunks > chunkCap {
+			t.Errorf("batch of %d files carries %d chunks, want at most %d", len(req.Upserts), chunks, chunkCap)
+		}
+	}
+	// 7 small files fit one batch by count and bytes: only the chunk cap splits them.
+	if batches < 3 || len(seen) != len(files) {
+		t.Fatalf("%d upload batches carrying %d of %d files; want the chunk cap to split them", batches, len(seen), len(files))
+	}
+	if hits := remoteHits(fx.search(t, "Big07")); len(hits) == 0 || hits[0].RelPath != "pkg/big.go" {
+		t.Fatalf("want a kode server hit after the split upload, got %+v", hits)
+	}
+}
+
+func TestTimedOutBatchTheServerCommittedIsNotResent(t *testing.T) {
+	t.Parallel()
+	fake, srv := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	writeWorkers(t, repo, 60)
+	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{})
+	// The first batch is committed, then answered only after kode gave up.
+	fake.set(func(f *strictCodeServer) { f.hangAfterCommit = 1 })
+	codeindex.SetRemoteUploadTimeout(fx.idx, 200*time.Millisecond)
+	fx.settle(t)
+
+	reqs := fake.syncsSince(0)
+	if len(reqs) < 2 || len(reqs[0].Upserts) == 0 {
+		t.Fatalf("sync requests = %d, want the hung batch and the rest", len(reqs))
+	}
+	committed := map[string]bool{}
+	for _, up := range reqs[0].Upserts {
+		committed[up.RelPath] = true
+	}
+	for _, req := range reqs[1:] {
+		for _, up := range req.Upserts {
+			if committed[up.RelPath] {
+				t.Errorf("%s was resent although the timed-out batch committed it", up.RelPath)
+			}
+		}
+	}
+	if _, diffs := fake.counts(); diffs == 0 {
+		t.Fatal("the retry after a timeout must ask /code/diff what the server holds")
+	}
+	if hits := remoteHits(fx.search(t, "Worker055")); len(hits) == 0 || hits[0].RelPath != "pkg/w055.go" {
+		t.Fatalf("want a kode server hit after the retry, got %+v", hits)
+	}
+	if st, err := fx.idx.Status(context.Background()); err != nil || st.RemoteUpload != "" {
+		t.Fatalf("status after recovery = %q, %v", st.RemoteUpload, err)
+	}
+}
+
+func TestUploadWarningNamesTheCauseAfterRepeatedFailuresAndResets(t *testing.T) {
+	t.Parallel()
+	fake, srv := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	writeWorkers(t, repo, 5)
+	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{})
+	ctx := context.Background()
+	fake.set(func(f *strictCodeServer) { f.syncStatus = http.StatusUnauthorized })
+
+	// Each search starts one pass; 401 is not retried on its own.
+	for i := 1; i <= 3; i++ {
+		resp := fx.search(t, "Worker003")
+		// The pass this search started may finish first, so only the first
+		// two searches are sure to see fewer than three failures.
+		if i < 3 && !strings.Contains(resp.Warning, "uploading in the background") {
+			t.Fatalf("search %d warning = %q, want the upload named while failures are few", i, resp.Warning)
+		}
+		fx.waitIdle(t)
+		st, err := fx.idx.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i < 3 && st.RemoteUpload != "" {
+			t.Fatalf("status after %d failures = %q, want none yet", i, st.RemoteUpload)
+		}
+	}
+	st, err := fx.idx.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(st.RemoteUpload, "failed 3 times in a row") || !strings.Contains(st.RemoteUpload, "refused the API key (HTTP 401)") {
+		t.Fatalf("status = %q, want the 401 cause after three failures", st.RemoteUpload)
+	}
+	resp := fx.search(t, "Worker003")
+	if !strings.Contains(resp.Warning, "refused the API key (HTTP 401)") || strings.Contains(resp.Warning, "uploading in the background") {
+		t.Fatalf("warning = %q, want the cause instead of the upload note", resp.Warning)
+	}
+	for _, text := range []string{st.RemoteUpload, resp.Warning} {
+		if strings.Contains(text, testBearer) || strings.Contains(text, srv.URL) {
+			t.Fatalf("failure text leaks the API key or URL: %q", text)
+		}
+	}
+	fx.waitIdle(t)
+
+	fake.set(func(f *strictCodeServer) { f.syncStatus = 0 })
+	fx.settle(t)
+	if st, err := fx.idx.Status(ctx); err != nil || st.RemoteUpload != "" {
+		t.Fatalf("status after a successful pass = %q, %v; want it reset", st.RemoteUpload, err)
+	}
+	resp = fx.search(t, "Worker003")
+	if len(remoteHits(resp)) == 0 || resp.Warning != "" {
+		t.Fatalf("after recovery: hits %+v, warning %q", resp.Hits, resp.Warning)
+	}
+}
+
+func TestUploadEnsuresTheProjectFirst(t *testing.T) {
+	t.Parallel()
+	fake, srv := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	writeWorkers(t, repo, 3)
+	var mu sync.Mutex
+	var syncsAtCall []int
+	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{
+		ensureProject: func(context.Context) error {
+			syncs, _ := fake.counts()
+			mu.Lock()
+			defer mu.Unlock()
+			syncsAtCall = append(syncsAtCall, syncs)
+			if len(syncsAtCall) == 1 {
+				return &httpclient.StatusError{StatusCode: http.StatusServiceUnavailable}
+			}
+			return nil
+		},
+	})
+	fx.settle(t)
+	mu.Lock()
+	calls := slices.Clone(syncsAtCall)
+	mu.Unlock()
+	if len(calls) < 2 || calls[0] != 0 || calls[1] != 0 {
+		t.Fatalf("ensure calls saw %v syncs, want two calls before any upload (the first failed)", calls)
+	}
+	if hits := remoteHits(fx.search(t, "Worker001")); len(hits) == 0 {
+		t.Fatal("want kode server hits once the project exists")
+	}
+}
+
+type timeoutErr struct{}
+
+func (timeoutErr) Error() string   { return "http2: timeout awaiting response headers" }
+func (timeoutErr) Timeout() bool   { return true }
+func (timeoutErr) Temporary() bool { return true }
+
+func TestUploadCauseNamesTheFailureKind(t *testing.T) {
+	t.Parallel()
+	post := func(err error) error {
+		return fmt.Errorf("/code/sync: %w", &url.Error{Op: "Post", URL: "https://zone.example/code/sync", Err: err})
+	}
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"header timeout", post(timeoutErr{}), "timed out waiting for kode server"},
+		{"request deadline", post(context.DeadlineExceeded), "timed out waiting for kode server"},
+		{"401", fmt.Errorf("/code/sync: %w", &httpclient.StatusError{StatusCode: 401}), "refused the API key (HTTP 401); check KODE_REMOTE_API_KEY"},
+		{"503", fmt.Errorf("/code/sync: %w", &httpclient.StatusError{StatusCode: 503}), "kode server error (HTTP 503)"},
+		{"422", fmt.Errorf("/code/sync: %w", &httpclient.StatusError{StatusCode: 422}), "kode server answered HTTP 422"},
+		{"tls", post(&tls.CertificateVerificationError{Err: errors.New("x509: certificate signed by unknown authority")}), "TLS error"},
+		{"refused", post(&net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}), "cannot reach kode server"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := codeindex.RemoteUploadCause(tc.err); !strings.Contains(got, tc.want) {
+				t.Errorf("cause = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

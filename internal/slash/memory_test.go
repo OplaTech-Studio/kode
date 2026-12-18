@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/slash"
@@ -291,12 +292,18 @@ func TestMemorySyncStatus(t *testing.T) {
 	cfg.Remote.Mode = "sync"
 	cfg.Remote.URL = "https://user:secret@zone.example/api"
 	graph := &fakeGraphReader{stats: memory.GraphStats{OutboxPending: 3, DeadLetter: 1}}
-	sr, _ := newMemoryRouter(t, slash.Options{Config: cfg, MemoryGraph: graph, MemoryKey: func(context.Context) string { return "github.com/acme/kode" }})
+	upload := "remote code index upload failed 3 times in a row: timed out waiting for kode server"
+	sr, _ := newMemoryRouter(t, slash.Options{
+		Config: cfg, MemoryGraph: graph, MemoryKey: func(context.Context) string { return "github.com/acme/kode" },
+		IndexStatus: func(context.Context) (codeindex.IndexStatus, error) {
+			return codeindex.IndexStatus{RemoteUpload: upload}, nil
+		},
+	})
 	res, err := sr.Dispatch(context.Background(), "/memory sync")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"last pull: never", "pending: 3 outbox rows", "dead letters: 1", "remote key: github.com/acme/kode", "/doctor"} {
+	for _, want := range []string{"last pull: never", "pending: 3 outbox rows", "dead letters: 1", "remote key: github.com/acme/kode", "code index: " + upload, "/doctor"} {
 		if !strings.Contains(res.Output, want) {
 			t.Errorf("/memory sync lacks %q:\n%s", want, res.Output)
 		}
