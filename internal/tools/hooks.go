@@ -64,6 +64,12 @@ func hookForceAskFromContext(ctx context.Context) string {
 	return v
 }
 
+// HookForceAskFromContext returns the PreToolUse hook's non-empty ask reason
+// when a hook narrowed execution to require interactive user approval.
+func HookForceAskFromContext(ctx context.Context) string {
+	return hookForceAskFromContext(ctx)
+}
+
 type hookRunOutcome struct {
 	ranNames []string
 	notices  []string
@@ -1230,6 +1236,94 @@ func checkPreHookDeny(ctx context.Context, st *sharedFSState, toolName string, r
 	case "plan_submit":
 		if ac.IsSubagent {
 			return &CallOutput{Content: "plan_submit is for the main agent; return the plan in your answer instead", IsError: true}
+		}
+
+	case "debug_start":
+		if denied := checkDebugModeDeny(ac, toolName); denied != nil {
+			return denied
+		}
+		type preDebugStartArgs struct {
+			Program string   `json:"program,omitempty"`
+			Test    string   `json:"test,omitempty"`
+			Args    []string `json:"args,omitempty"`
+		}
+		args, argErr := decodeStrictToolArgs[preDebugStartArgs](rawArgs, "debug_start")
+		if argErr != nil {
+			argErr.Summary = "invalid arguments"
+			return argErr
+		}
+		prog := strings.TrimSpace(args.Program)
+		testPkg := strings.TrimSpace(args.Test)
+		if (prog == "" && testPkg == "") || (prog != "" && testPkg != "") {
+			return &CallOutput{Content: "debug_start: specify either program or test, not both", Summary: "invalid arguments", IsError: true}
+		}
+		target := prog
+		mode := "debug"
+		if target == "" {
+			target = testPkg
+			mode = "test"
+		}
+		if strings.HasPrefix(target, "-") {
+			return &CallOutput{Content: "debug_start: leading '-' flags are not allowed in target path", Summary: "invalid target", IsError: true}
+		}
+		if _, pathErr := st.resolveSearchSubpath(target); pathErr != nil {
+			return pathErr
+		}
+		if dec, reason := ac.Authorizer.CheckRead(target); dec == agent.DecisionDeny {
+			return &CallOutput{Content: "debug_start: " + ui.TermSafe(reason), Summary: "denied", IsError: true}
+		}
+		if plan := ac.Authorizer.EvaluateShell("dlv " + mode + " " + target); plan.Decision == agent.DecisionDeny {
+			return &CallOutput{Content: "debug_start denied by policy: " + ui.TermSafe(plan.Reason), Summary: "denied", IsError: true}
+		}
+
+	case "debug_break":
+		if denied := checkDebugModeDeny(ac, toolName); denied != nil {
+			return denied
+		}
+		type preDebugBreakArgs struct {
+			File      string `json:"file"`
+			Line      int    `json:"line"`
+			Condition string `json:"condition,omitempty"`
+		}
+		args, argErr := decodeStrictToolArgs[preDebugBreakArgs](rawArgs, "debug_break")
+		if argErr != nil {
+			argErr.Summary = "invalid arguments"
+			return argErr
+		}
+		if args.Line < 1 {
+			return &CallOutput{Content: "debug_break: line must be >= 1", Summary: "invalid line", IsError: true}
+		}
+		if strings.TrimSpace(args.File) == "" || strings.HasPrefix(strings.TrimSpace(args.File), "-") {
+			return &CallOutput{Content: "debug_break: invalid file path", Summary: "invalid file", IsError: true}
+		}
+		if _, pathErr := st.resolveSearchSubpath(args.File); pathErr != nil {
+			return pathErr
+		}
+		if dec, reason := ac.Authorizer.CheckRead(args.File); dec == agent.DecisionDeny {
+			return &CallOutput{Content: "debug_break: " + ui.TermSafe(reason), Summary: "denied", IsError: true}
+		}
+
+	case "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop":
+		if denied := checkDebugModeDeny(ac, toolName); denied != nil {
+			return denied
+		}
+	}
+	return nil
+}
+
+func checkDebugModeDeny(ac AgentContext, toolName string) *CallOutput {
+	if ac.Authorizer == nil {
+		return &CallOutput{
+			Content: toolName + ": permission authorizer is not configured",
+			Summary: "denied",
+			IsError: true,
+		}
+	}
+	if ac.Authorizer.Mode() == agent.ModePlan {
+		return &CallOutput{
+			Content: toolName + " is blocked in plan/read-only mode",
+			Summary: "denied",
+			IsError: true,
 		}
 	}
 	return nil

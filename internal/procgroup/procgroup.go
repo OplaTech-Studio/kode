@@ -182,6 +182,7 @@ type Process struct {
 	stdin   io.WriteCloser
 	stdout  io.ReadCloser
 	stderr  io.ReadCloser
+	statusR *os.File
 	waitMu  sync.Once
 	code    int
 	waitErr error
@@ -215,19 +216,37 @@ func Start(ctx context.Context, spec Spec) (*Process, error) {
 	}
 
 	setGroupCancel(cmd)
+	var statusR *os.File
+	if spec.StatusFD {
+		r, w, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			_ = stdin.Close()
+			_ = stdout.Close()
+			_ = stderr.Close()
+			return nil, fmt.Errorf("status pipe: %w", pipeErr)
+		}
+		statusR = r
+		cmd.ExtraFiles = []*os.File{w}
+	}
 	if err := startTracked(cmd); err != nil {
+		closeExtraFiles(cmd)
+		if statusR != nil {
+			_ = statusR.Close()
+		}
 		_ = stdin.Close()
 		_ = stdout.Close()
 		_ = stderr.Close()
 		return nil, fmt.Errorf("start %s: %w", spec.Path, err)
 	}
+	closeExtraFiles(cmd)
 
 	return &Process{
-		ctx:    ctx,
-		cmd:    cmd,
-		stdin:  stdin,
-		stdout: stdout,
-		stderr: stderr,
+		ctx:     ctx,
+		cmd:     cmd,
+		stdin:   stdin,
+		stdout:  stdout,
+		stderr:  stderr,
+		statusR: statusR,
 	}, nil
 }
 
@@ -238,6 +257,11 @@ func (p *Process) Stderr() io.ReadCloser { return p.stderr }
 // Wait waits for the process to exit and ensures its process group is cleaned up.
 func (p *Process) Wait() (int, error) {
 	p.waitMu.Do(func() {
+		defer func() {
+			if p.statusR != nil {
+				_ = p.statusR.Close()
+			}
+		}()
 		_ = p.stdin.Close()
 		err := p.cmd.Wait()
 		reapGroup(p.cmd.Process.Pid)
@@ -245,6 +269,10 @@ func (p *Process) Wait() (int, error) {
 		reapOrphans()
 		if errors.Is(err, exec.ErrWaitDelay) {
 			err = nil
+		}
+		if code, ok := readStatus(p.statusR); ok && p.ctx.Err() == nil {
+			p.code = code
+			return
 		}
 
 		if err == nil {

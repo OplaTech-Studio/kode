@@ -153,7 +153,7 @@ kode -p "summarize internal/agent" # answer once and exit
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/rewind`, `/lsp`, `/tui`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/rewind`, `/lsp`, `/debug`, `/tui`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 
@@ -195,6 +195,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - Tree-sitter outlines and chunks for Go, Rust, Python, JavaScript, TypeScript and Bash.
 - Search with SQLite FTS5 (BM25) and optional embeddings, fused with reciprocal rank fusion.
 - Language servers after each edit: `gopls` starts automatically; `vtsls` or `typescript-language-server`, `pyright-langserver` and `rust-analyzer` start after you trust the project.
+- Debug Adapter Protocol (`debug_start`, `debug_break`, `debug_continue`, `debug_step`, `debug_stack`, `debug_eval`, `debug_stop`) with Delve (`dlv dap`) for Go: runs inside the OS sandbox after project and adapter trust, pins the stop location and top locals above the input box while paused, and inspects or stops sessions from `/debug`.
 
 ### Memory
 

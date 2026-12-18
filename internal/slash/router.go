@@ -145,6 +145,7 @@ type Options struct {
 	// nil or <= 0 does not wrap.
 	TermWidth     func() int
 	LSP           LSPController
+	Debug         DebugController
 	Background    BackgroundController
 	Skills        *Catalog
 	Agents        *agent.CustomAgentsCatalog
@@ -347,6 +348,11 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[restart]",
 		Description: "show language servers · restart them",
 	}, r.handleLSP)
+	r.register(CommandSpec{
+		Name:        "debug",
+		ArgHint:     "[status|stop]",
+		Description: "show debugger session, breakpoints and locals · stop it",
+	}, r.handleDebug)
 	r.register(CommandSpec{
 		Name:        "tui",
 		ArgHint:     "[fullscreen|classic]",

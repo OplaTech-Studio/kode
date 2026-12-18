@@ -12,6 +12,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/dap"
 	"github.com/OplaTech-Studio/kode/internal/lsp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
@@ -125,6 +126,18 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			_ = wtRoot.Close()
 			return fail(err)
 		}
+		wtDAP, err := dap.NewManager(dap.ManagerOptions{
+			Config:         a.Config,
+			Workspace:      wtWS,
+			WorkspaceRoot:  wtRoot,
+			Authorizer:     childAuth.WithWorktreeRoot(wtWS.WorktreeRoot),
+			DisabledReason: "debugger sessions do not run inside task worktrees",
+		})
+		if err != nil {
+			_ = wtLSP.Close()
+			_ = wtRoot.Close()
+			return fail(err)
+		}
 
 		// Checkpoints stays nil so isolated worktree edits do not pollute the main session's rewind manifest.
 		wtReg, err := tools.NewCoreRegistry(tools.CoreOptions{
@@ -142,17 +155,27 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			PostEditDiagnostics: wtLSP.PostEditDiagnostics,
 		})
 		if err != nil {
+			_ = wtDAP.Close()
 			_ = wtLSP.Close()
 			_ = wtRoot.Close()
 			return fail(err)
 		}
 		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP)); err != nil {
+			_ = wtDAP.Close()
+			_ = wtLSP.Close()
+			_ = wtReg.Close()
+			_ = wtRoot.Close()
+			return fail(err)
+		}
+		if err := wtReg.RegisterProvider(ctx, dap.NewProvider(wtDAP)); err != nil {
+			_ = wtDAP.Close()
 			_ = wtLSP.Close()
 			_ = wtReg.Close()
 			_ = wtRoot.Close()
 			return fail(err)
 		}
 		if err := wtReg.Register(wtSkills.NewTool()); err != nil {
+			_ = wtDAP.Close()
 			_ = wtLSP.Close()
 			_ = wtReg.Close()
 			_ = wtRoot.Close()
@@ -162,6 +185,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 		// overwrite the shared remote code index on kode server.
 		wtIdx, err := a.attachCodeIndex(ctx, wtReg, wtWS, wtRoot, wtSubdir.LoadOnce, approver, false)
 		if err != nil {
+			_ = wtDAP.Close()
 			_ = wtLSP.Close()
 			_ = wtReg.Close()
 			_ = wtRoot.Close()
@@ -169,6 +193,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 		}
 		if err := a.attachMemoryTools(ctx, wtReg, approver); err != nil {
 			_ = wtIdx.Close()
+			_ = wtDAP.Close()
 			_ = wtLSP.Close()
 			_ = wtReg.Close()
 			_ = wtRoot.Close()
@@ -176,7 +201,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 		}
 
 		cleanup := func() error {
-			closeErr := errors.Join(wtLSP.Close(), wtIdx.Close(), wtReg.Close(), wtRoot.Close())
+			closeErr := errors.Join(wtDAP.Close(), wtLSP.Close(), wtIdx.Close(), wtReg.Close(), wtRoot.Close())
 			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
 			defer cancel()
 			kept := func(why error) error {

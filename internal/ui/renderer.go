@@ -799,6 +799,20 @@ func toolDisplayName(raw string) string {
 		return "WebFetch"
 	case "web_search":
 		return "WebSearch"
+	case "debug_start":
+		return "DebugStart"
+	case "debug_break":
+		return "DebugBreak"
+	case "debug_continue":
+		return "DebugContinue"
+	case "debug_step":
+		return "DebugStep"
+	case "debug_stack":
+		return "DebugStack"
+	case "debug_eval":
+		return "DebugEval"
+	case "debug_stop":
+		return "DebugStop"
 	}
 	return raw
 }

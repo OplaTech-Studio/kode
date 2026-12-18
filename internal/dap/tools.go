@@ -1,0 +1,395 @@
+package dap
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// AllToolNames lists every built-in debugger tool in deterministic order.
+var AllToolNames = []string{
+	"debug_break",
+	"debug_continue",
+	"debug_eval",
+	"debug_stack",
+	"debug_start",
+	"debug_step",
+	"debug_stop",
+}
+
+// IsDebugTool reports whether name is one of kode's built-in debugger tools.
+func IsDebugTool(name string) bool {
+	switch name {
+	case "debug_start", "debug_break", "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop":
+		return true
+	default:
+		return false
+	}
+}
+
+// Provider exposes kode's DAP debugger tools as a tools.Provider.
+type Provider struct {
+	manager *Manager
+}
+
+// NewProvider wraps mgr as a tools.Provider for Registry.RegisterProvider.
+func NewProvider(mgr *Manager) *Provider {
+	return &Provider{manager: mgr}
+}
+
+// Tools returns all seven debug_* tools.
+func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
+	return []tools.Tool{
+		&debugStartTool{mgr: p.manager},
+		&debugBreakTool{mgr: p.manager},
+		&debugContinueTool{mgr: p.manager},
+		&debugStepTool{mgr: p.manager},
+		&debugStackTool{mgr: p.manager},
+		&debugEvalTool{mgr: p.manager},
+		&debugStopTool{mgr: p.manager},
+	}, nil
+}
+
+type debugStartArgs struct {
+	Program string   `json:"program,omitempty"`
+	Test    string   `json:"test,omitempty"`
+	Args    []string `json:"args,omitempty"`
+}
+
+type debugBreakArgs struct {
+	File      string `json:"file"`
+	Line      int    `json:"line"`
+	Condition string `json:"condition,omitempty"`
+}
+
+type debugContinueArgs struct{}
+
+type debugStepArgs struct {
+	Kind string `json:"kind"`
+}
+
+type debugStackArgs struct{}
+
+type debugEvalArgs struct {
+	Expr  string `json:"expr"`
+	Frame *int   `json:"frame,omitempty"`
+}
+
+type debugStopArgs struct{}
+
+func decodeStrictArgs[T any](raw json.RawMessage, toolName string) (T, *tools.CallOutput) {
+	var parsed T
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		trimmed = []byte("{}")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&parsed); err != nil {
+		return parsed, &tools.CallOutput{
+			Content: fmt.Sprintf("invalid %s arguments: %s", toolName, ui.TermSafe(err.Error())),
+			Summary: "invalid arguments",
+			IsError: true,
+		}
+	}
+	var trailing any
+	if dec.Decode(&trailing) == nil {
+		return parsed, &tools.CallOutput{
+			Content: fmt.Sprintf("invalid %s arguments: unexpected trailing JSON data", toolName),
+			Summary: "invalid arguments",
+			IsError: true,
+		}
+	}
+	return parsed, nil
+}
+
+func compactLabelTarget(s string, maxLen int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	s = ui.TermSafe(s)
+	if len(s) > maxLen {
+		return s[:maxLen] + "..."
+	}
+	return s
+}
+
+type debugStartTool struct{ mgr *Manager }
+
+func (t *debugStartTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "debug_start",
+		Description: "Launch a workspace program or test package under the Debug Adapter Protocol (Delve for Go) and run until the first breakpoint or exit.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "program": {
+      "type": "string",
+      "description": "Relative workspace package directory or source file to debug (mutually exclusive with test; use \".\" for workspace root)."
+    },
+    "test": {
+      "type": "string",
+      "description": "Relative workspace package directory whose tests to debug (mutually exclusive with program; pass \"-test.run\" in args to select tests)."
+    },
+    "args": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional arguments passed to the target program or test binary."
+    }
+  },
+  "additionalProperties": false
+}`),
+	}
+}
+
+func (t *debugStartTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a debugStartArgs
+	_ = json.Unmarshal(raw, &a)
+	target := strings.TrimSpace(a.Program)
+	if target == "" && strings.TrimSpace(a.Test) != "" {
+		target = "test " + strings.TrimSpace(a.Test)
+	}
+	if len(a.Args) > 0 {
+		target = strings.TrimSpace(target + " " + strings.Join(a.Args, " "))
+	}
+	target = compactLabelTarget(target, 72)
+	if target == "" {
+		return tools.RiskExecShell, "debug_start"
+	}
+	return tools.RiskExecShell, "debug_start: " + target
+}
+
+func (t *debugStartTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	args, bad := decodeStrictArgs[debugStartArgs](raw, "debug_start")
+	if bad != nil {
+		return *bad, nil
+	}
+	return t.mgr.Start(ctx, StartRequest(args))
+}
+
+type debugBreakTool struct{ mgr *Manager }
+
+func (t *debugBreakTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "debug_break",
+		Description: "Set or update a line breakpoint in a workspace file (works before debug_start by queueing, or live on an active debug session).",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "file": {
+      "type": "string",
+      "description": "Relative file path inside the workspace."
+    },
+    "line": {
+      "type": "integer",
+      "description": "1-based line number for the breakpoint."
+    },
+    "condition": {
+      "type": "string",
+      "description": "Optional boolean breakpoint condition expression."
+    }
+  },
+  "required": ["file", "line"],
+  "additionalProperties": false
+}`),
+	}
+}
+
+func (t *debugBreakTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a debugBreakArgs
+	_ = json.Unmarshal(raw, &a)
+	label := fmt.Sprintf("%s:%d", compactLabelTarget(a.File, 56), a.Line)
+	if cond := compactLabelTarget(a.Condition, 32); cond != "" {
+		label += " if " + cond
+	}
+	return tools.RiskExecShell, "debug_break: " + label
+}
+
+func (t *debugBreakTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	args, bad := decodeStrictArgs[debugBreakArgs](raw, "debug_break")
+	if bad != nil {
+		return *bad, nil
+	}
+	return t.mgr.Break(ctx, BreakRequest(args))
+}
+
+type debugContinueTool struct{ mgr *Manager }
+
+func (t *debugContinueTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "debug_continue",
+		Description: "Resume execution of a paused debug session until the next breakpoint or program exit.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}`),
+	}
+}
+
+func (t *debugContinueTool) Risk(_ json.RawMessage) (tools.RiskLevel, string) {
+	return tools.RiskExecShell, "debug_continue"
+}
+
+func (t *debugContinueTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	if _, bad := decodeStrictArgs[debugContinueArgs](raw, "debug_continue"); bad != nil {
+		return *bad, nil
+	}
+	return t.mgr.Continue(ctx)
+}
+
+type debugStepTool struct{ mgr *Manager }
+
+func (t *debugStepTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "debug_step",
+		Description: "Step execution of a paused debug session by one source line (over, in, or out).",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "kind": {
+      "type": "string",
+      "enum": ["over", "in", "out"],
+      "description": "Step mode: over (next line), in (enter call), or out (finish current function)."
+    }
+  },
+  "required": ["kind"],
+  "additionalProperties": false
+}`),
+	}
+}
+
+func (t *debugStepTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a debugStepArgs
+	_ = json.Unmarshal(raw, &a)
+	k := compactLabelTarget(a.Kind, 16)
+	if k == "" {
+		return tools.RiskExecShell, "debug_step"
+	}
+	return tools.RiskExecShell, "debug_step: " + k
+}
+
+func (t *debugStepTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	args, bad := decodeStrictArgs[debugStepArgs](raw, "debug_step")
+	if bad != nil {
+		return *bad, nil
+	}
+	return t.mgr.Step(ctx, args.Kind)
+}
+
+type debugStackTool struct{ mgr *Manager }
+
+func (t *debugStackTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "debug_stack",
+		Description: "Inspect the current stack trace and top-frame local variables of a paused debug session.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}`),
+	}
+}
+
+func (t *debugStackTool) Risk(_ json.RawMessage) (tools.RiskLevel, string) {
+	return tools.RiskExecShell, "debug_stack"
+}
+
+func (t *debugStackTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	if _, bad := decodeStrictArgs[debugStackArgs](raw, "debug_stack"); bad != nil {
+		return *bad, nil
+	}
+	return t.mgr.Stack(ctx)
+}
+
+type debugEvalTool struct{ mgr *Manager }
+
+func (t *debugEvalTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "debug_eval",
+		Description: "Evaluate an expression in a frame of a paused debug session (defaults to top frame 0).",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "expr": {
+      "type": "string",
+      "description": "Expression to evaluate in the paused target."
+    },
+    "frame": {
+      "type": "integer",
+      "description": "Optional 0-based stack frame index from debug_stack (default 0)."
+    }
+  },
+  "required": ["expr"],
+  "additionalProperties": false
+}`),
+	}
+}
+
+func (t *debugEvalTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a debugEvalArgs
+	_ = json.Unmarshal(raw, &a)
+	expr := compactLabelTarget(a.Expr, 64)
+	if expr == "" {
+		return tools.RiskExecShell, "debug_eval"
+	}
+	return tools.RiskExecShell, "debug_eval: " + expr
+}
+
+func (t *debugEvalTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	args, bad := decodeStrictArgs[debugEvalArgs](raw, "debug_eval")
+	if bad != nil {
+		return *bad, nil
+	}
+	return t.mgr.Eval(ctx, EvalRequest(args))
+}
+
+type debugStopTool struct{ mgr *Manager }
+
+func (t *debugStopTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "debug_stop",
+		Description: "Disconnect the active debug session and terminate the debug adapter and debuggee process group.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}`),
+	}
+}
+
+func (t *debugStopTool) Risk(_ json.RawMessage) (tools.RiskLevel, string) {
+	return tools.RiskExecShell, "debug_stop"
+}
+
+func (t *debugStopTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	if _, bad := decodeStrictArgs[debugStopArgs](raw, "debug_stop"); bad != nil {
+		return *bad, nil
+	}
+	return t.mgr.StopTool(ctx)
+}

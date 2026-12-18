@@ -378,3 +378,53 @@ func TestSeatbeltProfileLimitsSignalsToTheSandboxThatTheReaperKills(t *testing.T
 		t.Fatalf("command must run behind the reaper with its argv intact: %q", wrapped.Args)
 	}
 }
+
+// A debugger in the sandbox may trace only processes of the same sandbox and
+// talk only over loopback and kode's own socket directory; nothing of that is
+// granted to ordinary commands.
+func TestSeatbeltProfileLocalDebugStaysInsideTheSandbox(t *testing.T) {
+	t.Parallel()
+
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sockDir := filepath.Join(base, "kdap")
+	pol := sandbox.Policy{
+		WorktreeRoot:  filepath.Join(base, "work"),
+		ProjectTmpDir: filepath.Join(base, ".kode", "projects", "r1", "tmp"),
+	}
+	plain, err := sandbox.BuildSeatbeltProfile(pol)
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile: %v", err)
+	}
+	debugRules := []string{
+		"(allow system-debug)",
+		"(allow mach-priv-task-port (target same-sandbox))",
+		`(allow sysctl-read (sysctl-name "machdep.virtual_address_size"))`,
+		`(allow network-outbound (remote ip "localhost:*"))`,
+		"unix-socket",
+	}
+	for _, rule := range debugRules {
+		if strings.Contains(plain, rule) {
+			t.Errorf("profile without AllowLocalDebug must not contain %q", rule)
+		}
+	}
+
+	pol.AllowLocalDebug = true
+	pol.LocalUnixSockets = []string{sockDir}
+	debug, err := sandbox.BuildSeatbeltProfile(pol)
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile(debug): %v", err)
+	}
+	for _, rule := range append(debugRules, `(remote unix-socket (subpath "`+sockDir+`"))`) {
+		if !strings.Contains(debug, rule) {
+			t.Errorf("debug profile missing %q:\n%s", rule, debug)
+		}
+	}
+	for _, forbidden := range []string{"(allow network*)", "(allow mach-priv-task-port)\n", "(allow sysctl-read)\n", `(remote ip "*:*")`} {
+		if strings.Contains(debug, forbidden) {
+			t.Errorf("debug profile must not contain %q:\n%s", forbidden, debug)
+		}
+	}
+}
