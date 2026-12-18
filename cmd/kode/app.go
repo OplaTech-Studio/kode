@@ -616,11 +616,19 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	}))
 }
 
+// isHeadless reports whether nobody is at the terminal to approve plans
+// (-p / non-interactive). An explicit plan-mode start is not headless:
+// there the plan is the deliverable, so it keeps the full tool set.
+func (a *app) isHeadless(approver tools.Approver) bool {
+	if _, interactive := approver.(*ui.Prompter); interactive {
+		return false
+	}
+	return a.Authorizer == nil || a.Authorizer.Mode() != agent.ModePlan
+}
+
 // attachArtifactTools registers artifact_write, artifact_read and
-// plan_submit. Plans are reviewed at the terminal; with -p nobody can, so
-// headless sessions get artifact_read only and edit directly instead of
-// detouring into a plan nobody will approve. An explicit plan-mode start
-// keeps the full set: producing the plan is the task there.
+// plan_submit. Headless sessions get artifact_read only and edit directly
+// instead of detouring into a plan nobody will approve.
 func (a *app) attachArtifactTools(ctx context.Context, reg *tools.Registry, approver tools.Approver) error {
 	if a.Artifacts == nil {
 		a.Artifacts = artifact.NewStore(filepath.Join(a.Workspace.ProjectStateDir, "artifacts"))
@@ -629,7 +637,7 @@ func (a *app) attachArtifactTools(ctx context.Context, reg *tools.Registry, appr
 	if p, ok := approver.(*ui.Prompter); ok {
 		reviewer = planReviewer{prompter: p, store: a.Artifacts, notify: reg.NotifyApprovalNeeded}
 	}
-	headless := reviewer == nil && (a.Authorizer == nil || a.Authorizer.Mode() != agent.ModePlan)
+	headless := a.isHeadless(approver)
 	return reg.RegisterProvider(ctx, artifact.NewProvider(artifact.ProviderOptions{
 		Store:         a.Artifacts,
 		Reviewer:      reviewer,
@@ -875,8 +883,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	a.Subagents = fullExec
 
 	basePrompt := agent.DefaultSystemPrompt
-	if _, interactive := approver.(*ui.Prompter); !interactive &&
-		(a.Authorizer == nil || a.Authorizer.Mode() != agent.ModePlan) {
+	if a.isHeadless(approver) {
 		basePrompt = agent.HeadlessSystemPrompt
 	}
 	sess, err := agent.NewSession(agent.SessionOptions{
