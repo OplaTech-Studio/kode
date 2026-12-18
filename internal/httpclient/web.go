@@ -361,6 +361,14 @@ func (c *WebClient) loopbackPermitted() bool {
 	return c.allowLoopback || c.allowPrivate
 }
 
+// DialGuarded opens a TCP connection to addr (host:port) under the same
+// resolution and address checks as Fetch: every resolved address must be
+// permitted, and the socket goes to the checked IP, so a second DNS answer
+// (rebinding) cannot redirect it.
+func (c *WebClient) DialGuarded(ctx context.Context, addr string) (net.Conn, error) {
+	return c.guardedDialContext(ctx, "tcp", addr)
+}
+
 func (c *WebClient) guardedDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -607,4 +615,73 @@ func sanitizeWebError(err error) error {
 		return &cp
 	}
 	return err
+}
+
+// IsLoopbackHost reports whether rawHost is syntactically localhost,
+// *.localhost, or an unmapped loopback IP literal without a zone.
+func IsLoopbackHost(rawHost string) bool {
+	return isSyntacticLoopbackHost(rawHost)
+}
+
+// IsBlockedIP reports whether addr is loopback, private, link-local,
+// multicast, unspecified, CGNAT, metadata (169.254.169.254), IPv4-mapped IPv6,
+// or otherwise non-public under allowLoopback and allowPrivate.
+func IsBlockedIP(addr netip.Addr, allowLoopback, allowPrivate bool) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
+		return true
+	}
+	if addr.Is4In6() && !allowPrivate {
+		return true
+	}
+	isLoopback, isNonPublic := classifyAddr(addr)
+	if isLoopback {
+		return !allowLoopback && !allowPrivate
+	}
+	if isNonPublic {
+		return !allowPrivate
+	}
+	return false
+}
+
+// ValidateWebTargetURL validates rawURL under WebClient's scheme, credential,
+// loopback, DNS-resolution, and non-public IP guards without issuing an HTTP
+// request. When lookup is nil, net.DefaultResolver.LookupNetIP is used.
+func ValidateWebTargetURL(
+	ctx context.Context,
+	rawURL string,
+	allowLoopback bool,
+	allowPrivate bool,
+	lookup func(ctx context.Context, host string) ([]netip.Addr, error),
+) (*url.URL, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	u, err := parseStrictWebURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	wc := &WebClient{
+		allowLoopback: allowLoopback,
+		allowPrivate:  allowPrivate,
+		lookupAddr:    lookup,
+	}
+	if wc.lookupAddr == nil {
+		wc.lookupAddr = func(c context.Context, host string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(c, "ip", host)
+		}
+	}
+	firstLoopback := isSyntacticLoopbackHost(u.Hostname())
+	reqLoopback, err := wc.validateHopURL(u, nil, firstLoopback)
+	if err != nil {
+		return nil, err
+	}
+	st := &webReqState{
+		firstWasLoopback: firstLoopback,
+		pinned:           make(map[string]pinnedEntry, 1),
+	}
+	forbidLoopback := !firstLoopback && !allowPrivate
+	if _, err := wc.pinAndCheckHost(ctx, st, u.Hostname(), reqLoopback, forbidLoopback); err != nil {
+		return nil, err
+	}
+	return u, nil
 }

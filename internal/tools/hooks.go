@@ -17,6 +17,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -59,6 +60,12 @@ func withHookForceAsk(ctx context.Context, reason string) context.Context {
 func hookForceAskFromContext(ctx context.Context) string {
 	v, _ := ctx.Value(hookForceAskKey{}).(string)
 	return v
+}
+
+// HookForceAskFromContext returns the PreToolUse permissionDecision="ask"
+// reason attached to ctx, or "" when none applies.
+func HookForceAskFromContext(ctx context.Context) string {
+	return hookForceAskFromContext(ctx)
 }
 
 type hookRunOutcome struct {
@@ -1145,6 +1152,102 @@ func checkPreHookDeny(ctx context.Context, st *sharedFSState, toolName string, r
 	case "plan_submit":
 		if ac.IsSubagent {
 			return &CallOutput{Content: "plan_submit is for the main agent; return the plan in your answer instead", IsError: true}
+		}
+
+	case "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_screenshot", "browser_console", "browser_close":
+		return checkPreHookBrowserDeny(ac, st.cfg.Web.AllowPrivate, toolName, rawArgs)
+	}
+	return nil
+}
+
+func checkPreHookBrowserDeny(ac AgentContext, allowPrivate bool, toolName string, rawArgs json.RawMessage) *CallOutput {
+	if ac.Authorizer == nil {
+		return &CallOutput{Content: toolName + ": permission authorizer is not configured", Summary: "no authorizer", IsError: true}
+	}
+	if ac.Authorizer.Mode() == agent.ModePlan {
+		return &CallOutput{Content: toolName + " is blocked in plan/read-only mode", Summary: "denied", IsError: true}
+	}
+	switch toolName {
+	case "browser_open":
+		var openArgs struct {
+			URL string `json:"url"`
+		}
+		parsed, argErr := decodeStrictToolArgs[struct {
+			URL string `json:"url"`
+		}](rawArgs, "browser_open")
+		if argErr != nil {
+			argErr.Summary = "invalid arguments"
+			return argErr
+		}
+		openArgs = parsed
+		rawURL := strings.TrimSpace(openArgs.URL)
+		if rawURL == "" {
+			return &CallOutput{Content: "browser_open: url is required", Summary: "missing url", IsError: true}
+		}
+		if strings.Contains(rawURL, "://") {
+			rest := rawURL[strings.Index(rawURL, "://")+3:]
+			if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+				rest = rest[:end]
+			}
+			if strings.ContainsRune(rest, '@') {
+				return &CallOutput{Content: "browser_open: credentials in URL are not allowed", Summary: "credentials refused", IsError: true}
+			}
+		}
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			return &CallOutput{Content: "browser_open: invalid URL", Summary: "invalid url", IsError: true}
+		}
+		if u.User != nil {
+			return &CallOutput{Content: "browser_open: credentials in URL are not allowed", Summary: "credentials refused", IsError: true}
+		}
+		scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+		if scheme != "https" && scheme != "http" {
+			return &CallOutput{Content: "browser_open denied by policy: disallowed URL scheme", Summary: "denied", IsError: true}
+		}
+		host := u.Hostname()
+		if host == "" {
+			return &CallOutput{Content: "browser_open: URL must include a host", Summary: "invalid url", IsError: true}
+		}
+		if scheme == "http" && (!httpclient.IsLoopbackHost(host) || !allowPrivate) {
+			return &CallOutput{Content: "browser_open denied by policy: http is allowed only for loopback targets when allow_private is enabled", Summary: "denied", IsError: true}
+		}
+		domain, dErr := config.NormalizeDomain(host)
+		if dErr != nil {
+			return &CallOutput{Content: "browser_open denied by policy: " + oneLineTermSafe(dErr.Error(), 200), Summary: "denied", IsError: true}
+		}
+		if dec, reason := ac.Authorizer.EvaluateDomain(domain); dec == agent.DecisionDeny {
+			return &CallOutput{Content: "browser_open denied by policy: " + oneLineTermSafe(reason, 200), Summary: "denied", IsError: true}
+		}
+	case "browser_click":
+		parsed, argErr := decodeStrictToolArgs[struct {
+			Ref string `json:"ref"`
+		}](rawArgs, "browser_click")
+		if argErr != nil {
+			argErr.Summary = "invalid arguments"
+			return argErr
+		}
+		if strings.TrimSpace(parsed.Ref) == "" {
+			return &CallOutput{Content: "browser_click: ref is required", Summary: "missing ref", IsError: true}
+		}
+	case "browser_type":
+		parsed, argErr := decodeStrictToolArgs[struct {
+			Ref    string `json:"ref"`
+			Text   string `json:"text"`
+			Submit bool   `json:"submit,omitempty"`
+		}](rawArgs, "browser_type")
+		if argErr != nil {
+			argErr.Summary = "invalid arguments"
+			return argErr
+		}
+		if strings.TrimSpace(parsed.Ref) == "" {
+			return &CallOutput{Content: "browser_type: ref is required", Summary: "missing ref", IsError: true}
+		}
+	case "browser_snapshot", "browser_screenshot", "browser_console", "browser_close":
+		if len(bytes.TrimSpace(rawArgs)) > 0 {
+			if _, argErr := decodeStrictToolArgs[struct{}](rawArgs, toolName); argErr != nil {
+				argErr.Summary = "invalid arguments"
+				return argErr
+			}
 		}
 	}
 	return nil

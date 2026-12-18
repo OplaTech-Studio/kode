@@ -22,6 +22,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/artifact"
+	"github.com/OplaTech-Studio/kode/internal/browser"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -33,6 +34,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
@@ -102,6 +104,7 @@ type app struct {
 	MemoryGraph  *sqlitegraph.Graph
 	// Artifacts keeps the plans and documents the agent writes for the user.
 	Artifacts  *artifact.Store
+	Browser    *browser.Manager
 	RemoteSync *remotesync.Syncer
 	RepoKeys   *remotesync.KeyResolver
 	// commandRunner is cliOptions.CommandRunner.
@@ -337,6 +340,12 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		_ = reg.Close()
 		return err
 	}
+	if err := a.attachBrowserTools(ctx, reg, approver); err != nil {
+		_ = idx.Close()
+		_ = lspMgr.Close()
+		_ = reg.Close()
+		return err
+	}
 	a.Tools = reg
 	a.toolsRef.Store(reg)
 	a.Index = idx
@@ -513,6 +522,33 @@ func (a *app) attachArtifactTools(ctx context.Context, reg *tools.Registry, appr
 	}))
 }
 
+// attachBrowserTools registers the browser_* tools. Chrome starts lazily on
+// the first browser_open; screenshots go to the artifact store that
+// attachArtifactTools opened, and Close (or a crash) kills Chrome.
+func (a *app) attachBrowserTools(ctx context.Context, reg *tools.Registry, approver tools.Approver) error {
+	if a.Browser == nil {
+		var starter browser.Starter
+		if a.commandRunner != nil {
+			runner := a.commandRunner
+			starter = func(runCtx context.Context, spec procgroup.Spec, bgOpts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+				return procgroup.NewSimulatedBackground(runCtx, bgOpts, func(c context.Context) (procgroup.Result, error) {
+					return runner(c, spec, nil)
+				})
+			}
+		}
+		a.Browser = browser.NewManager(browser.ManagerOptions{
+			Config:         a.Config,
+			Workspace:      a.Workspace,
+			Artifacts:      a.Artifacts,
+			Authorizer:     a.Authorizer,
+			Approver:       approver,
+			NotifyApproval: reg.NotifyApprovalNeeded,
+			Starter:        starter,
+		})
+	}
+	return reg.RegisterProvider(ctx, browser.NewProvider(a.Browser))
+}
+
 // autoMode reports whether the session is in auto mode now.
 func (a *app) autoMode() bool {
 	return a.Authorizer != nil && a.Authorizer.Mode() == agent.ModeAuto
@@ -574,6 +610,9 @@ func (a *app) Close() error {
 	a.toolsRef.Store(nil)
 	if a.Tools != nil {
 		errs = append(errs, a.Tools.Close())
+	}
+	if a.Browser != nil {
+		errs = append(errs, a.Browser.Close())
 	}
 	if a.LSP != nil {
 		errs = append(errs, a.LSP.Close())
@@ -1039,8 +1078,14 @@ func runInteractiveREPL(
 
 	// A panic on any goroutine leaves the terminal as an open prompt or
 	// fullscreen set it (raw mode, key reporting, the alternate screen)
-	// unless it is put back before the process ends.
-	crash.SetHook(editor.RestoreTerminal)
+	// unless it is put back before the process ends. The headless browser
+	// leads its own session, so it would outlive kode unless killed here.
+	crash.SetHook(func() {
+		editor.RestoreTerminal()
+		if instance.Browser != nil {
+			_ = instance.Browser.Close()
+		}
+	})
 	defer crash.SetHook(nil)
 	defer crash.Recover()
 	// Runs last, after fullscreen printed the conversation into the normal
@@ -1200,7 +1245,7 @@ func runInteractiveREPL(
 	sbStatus := instance.SandboxStatus
 	slashRouter = slash.NewRouter(slash.Options{
 		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, todos: instance.Todos, reads: instance.ReadTracker, activity: activity, warn: instance.warnOnce},
+		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, todos: instance.Todos, reads: instance.ReadTracker, browser: instance.Browser, activity: activity, warn: instance.warnOnce},
 		Compactor:     sessionCompactorAdapter{app: instance, session: session, router: instance.LLMRouter, active: activeSess},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
@@ -1890,6 +1935,7 @@ type replSessionController struct {
 	subagents *agent.SubagentExecutor
 	todos     *tools.TodoStore
 	reads     *tools.ReadTracker
+	browser   *browser.Manager
 	activity  *ui.Activity
 	warn      func(string)
 }
@@ -1916,6 +1962,9 @@ func (c *replSessionController) ClearHistory() {
 	}
 	if c.reads != nil {
 		c.reads.Reset()
+	}
+	if c.browser != nil {
+		_ = c.browser.Close()
 	}
 	if c.activity != nil {
 		c.activity.RestoreTodos(nil)

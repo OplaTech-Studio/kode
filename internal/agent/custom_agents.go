@@ -374,7 +374,8 @@ func isForbiddenCustomSubagentTool(name string) bool {
 
 func isKnownNonReadOnlyTool(name string) bool {
 	switch name {
-	case "bash", "bash_output", "bash_kill", "edit_file", "write_file", "web_fetch", "web_search", "todo_write", "artifact_write", "memory_upsert":
+	case "bash", "bash_output", "bash_kill", "edit_file", "write_file", "web_fetch", "web_search", "todo_write", "artifact_write", "memory_upsert",
+		"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_screenshot", "browser_console", "browser_close":
 		return true
 	default:
 		return false
