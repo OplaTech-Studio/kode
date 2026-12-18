@@ -25,11 +25,13 @@ type turnStateSnapshot struct {
 type historyTurn struct {
 	historyIdx int
 	prompt     string
+	typed      string // the prompt as the user typed it, line breaks kept
 }
 
 type rewindTurnEntry struct {
 	turn            int
 	prompt          string
+	typed           string
 	changedFiles    int
 	hasConversation bool
 	historyKeep     int
@@ -48,6 +50,10 @@ type rewindUI struct {
 	prompter *ui.Prompter
 	session  *agent.Session
 	active   *activeSession
+	// onConversationRewound runs once the conversation was cut back to
+	// before a turn, with that turn's prompt: the REPL puts it back in the
+	// input box and, in fullscreen, prints the shortened conversation again.
+	onConversationRewound func(prompt string)
 }
 
 func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) {
@@ -244,6 +250,9 @@ func (u *rewindUI) rewindConversation(
 
 	u.active.rewindToBeforeTurn(selected.turn)
 	u.active.saveAfterRewind(ctx, u.app, u.session)
+	if u.onConversationRewound != nil {
+		u.onConversationRewound(selected.typed)
+	}
 	return true
 }
 
@@ -286,6 +295,7 @@ func (u *rewindUI) turns() []rewindTurnEntry {
 		entries = append(entries, rewindTurnEntry{
 			turn:            turnNum,
 			prompt:          ht.prompt,
+			typed:           ht.typed,
 			changedFiles:    counts[turnNum],
 			hasConversation: true,
 			historyKeep:     ht.historyIdx,
@@ -318,20 +328,23 @@ func extractHistoryTurns(hist []llm.Message) []historyTurn {
 		if i+1 >= len(hist) {
 			continue
 		}
+		typed := typedTurnPrompt(m.Content)
 		out = append(out, historyTurn{
 			historyIdx: i,
-			prompt:     cleanTurnPromptPreview(m.Content),
+			prompt:     strings.Join(strings.Fields(typed), " "),
+			typed:      typed,
 		})
 	}
 	return out
 }
 
-func cleanTurnPromptPreview(content string) string {
+// typedTurnPrompt is a turn's user message as the user typed it: without
+// attached files, artifact comments and the aged-images note.
+func typedTurnPrompt(content string) string {
 	text := strings.TrimSuffix(content, agent.AgedImagesNote)
 	text = stripXMLContextTag(text, "artifact_comments")
 	text = stripXMLContextTag(text, "artifact_decision")
-	typed := strings.TrimSpace(ui.TypedText(text))
-	return strings.Join(strings.Fields(typed), " ")
+	return strings.TrimSpace(ui.TypedText(text))
 }
 
 func stripXMLContextTag(s, tag string) string {

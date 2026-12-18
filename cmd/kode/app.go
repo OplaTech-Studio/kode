@@ -1187,6 +1187,13 @@ func runInteractiveREPL(
 	}
 	rewind := &rewindUI{
 		app: instance, prompter: prompter, session: session, active: activeSess,
+		onConversationRewound: func(prompt string) {
+			if screen.ClearConversation() {
+				renderer.Transcript(session.History(), instance.toolCallLabel)
+				renderer.BlankLine()
+			}
+			editor.SetDraft(prompt)
+		},
 	}
 	if tui != nil {
 		tui.history, tui.label = session.History, instance.toolCallLabel

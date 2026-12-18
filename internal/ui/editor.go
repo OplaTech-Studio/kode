@@ -802,6 +802,17 @@ func (e *Editor) pumpInput(ctx context.Context) {
 	}
 }
 
+// SetDraft puts text into the input box the next ReadLine opens with, as if
+// it had been typed (used to hand a rewound prompt back for editing).
+func (e *Editor) SetDraft(text string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.draftLocked().setEntry(text, false)
+}
+
 // draftLocked returns the input box kept between prompts, creating an empty one.
 func (e *Editor) draftLocked() *editSession {
 	if e.draft == nil {

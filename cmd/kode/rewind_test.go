@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -125,7 +126,10 @@ func TestRewindModesConversationPersistenceTodosAndPrefixInvariance(t *testing.T
 		t.Fatalf("expected turn 2 to grow history: t1=%d t2=%d", histAfterT1, histAfterT2)
 	}
 
-	rw := &rewindUI{app: inst, session: sess, active: active}
+	var rewoundPrompts []string
+	rw := &rewindUI{app: inst, session: sess, active: active, onConversationRewound: func(p string) {
+		rewoundPrompts = append(rewoundPrompts, p)
+	}}
 
 	// 1. "Code only" rewind to before Turn 2: restores main.go to v1 and deletes created_t2.txt,
 	// while keeping conversation history untouched (still histAfterT2 messages!).
@@ -195,6 +199,9 @@ func TestRewindModesConversationPersistenceTodosAndPrefixInvariance(t *testing.T
 	}
 	if got, _ := os.ReadFile(mainPath); string(got) != "package main\n// v0\n" {
 		t.Fatalf("after Both rewind to turn 1, main.go = %q", string(got))
+	}
+	if !slices.Equal(rewoundPrompts, []string{"second request", "first request"}) {
+		t.Fatalf("prompts handed back after conversation rewinds = %q, want the rewound turns' prompts", rewoundPrompts)
 	}
 	if len(sess.History()) != 0 || len(inst.Todos.MainItems()) != 0 {
 		t.Fatalf("expected empty history and todos after rewinding turn 1, got hist=%d todos=%+v", len(sess.History()), inst.Todos.MainItems())
@@ -394,6 +401,10 @@ func TestInteractiveREPLDoubleEscAndSlashRewindFlow(t *testing.T) {
 	// Confirm with "y".
 	send("y")
 	waitFor("rewind completion notice", func(s string) bool { return strings.Contains(s, "rewound to before turn 2") })
+	// The rewound prompt is back in the input box, ready to edit and send.
+	afterRewind := strings.LastIndex(out.String(), "rewound to before turn 2")
+	waitFor("rewound prompt in the input box", func(s string) bool { return strings.Contains(s[afterRewind:], "create second") })
+	send("\x03") // clear the box before the next command
 
 	if _, err := os.Lstat(filepath.Join(repoDir, "second.txt")); !os.IsNotExist(err) {
 		t.Fatalf("expected second.txt deleted by Esc-Esc rewind, err=%v", err)

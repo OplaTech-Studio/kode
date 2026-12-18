@@ -1075,3 +1075,25 @@ func TestParseMouseReports(t *testing.T) {
 		}
 	}
 }
+
+func TestClearConversationEmptiesTheFullscreenViewOnly(t *testing.T) {
+	t.Parallel()
+
+	s, _ := newTestScreen(t, 40, 10, true)
+	_, _ = io.WriteString(s, "removed turn\n")
+	if !s.ClearConversation() {
+		t.Fatal("ClearConversation reported fullscreen off")
+	}
+	_, _ = io.WriteString(s, "kept turn\n")
+	s.mu.Lock()
+	got := strings.Join(vtText(s.vt), "|")
+	s.mu.Unlock()
+	if strings.Contains(got, "removed turn") || !strings.Contains(got, "kept turn") {
+		t.Fatalf("conversation after clear = %q", got)
+	}
+
+	classic := NewScreen(&syncBuf{}, screenTTY{40, 10}, NewStyles(true))
+	if classic.ClearConversation() {
+		t.Fatal("ClearConversation cleared a classic terminal")
+	}
+}

@@ -171,6 +171,28 @@ func (s *Screen) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// ClearConversation empties the fullscreen conversation view, so a caller can
+// print a shortened conversation again (after /rewind). It reports false, and
+// does nothing, when fullscreen is off: a classic terminal keeps its
+// scrollback.
+func (s *Screen) ClearConversation() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.on {
+		return false
+	}
+	s.syncSizeLocked()
+	s.vt = newVT(s.cols, s.rows, maxScreenLines)
+	s.vt.passthrough = func(seq []byte) { _, _ = s.out.Write(seq) }
+	s.live, s.follow, s.topAbs, s.newBlocks, s.lastTool, s.prev = 0, true, 0, 0, false, nil
+	s.sel = selection{}
+	s.scheduleLocked()
+	return true
+}
+
 // writeLive writes a frame of the live region and records that it now takes
 // rows rows at the bottom (0 once it is gone or settled into the
 // conversation). A cursor-up in the frame stops at the top of the previous
