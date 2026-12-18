@@ -245,10 +245,12 @@ func authorizeWebTarget(
 		return &webPolicyDeniedError{reason: err.Error()}
 	}
 	dec, reason := ac.Authorizer.EvaluateDomain(domain)
+	forcedAsk := false
 	if dec == agent.DecisionAllow {
 		if askReason := hookForceAskFromContext(ctx); askReason != "" {
 			dec = agent.DecisionAsk
 			reason = "PreToolUse hook: " + askReason
+			forcedAsk = true
 		}
 	}
 	switch dec {
@@ -282,6 +284,9 @@ func authorizeWebTarget(
 		Reason:           reason,
 		CanPersistDomain: ac.Authorizer.CanPersistDomain(),
 		Recheck: func() bool {
+			if forcedAsk {
+				return false // a hook's "ask" holds even when the policy allows the domain
+			}
 			d, _ := ac.Authorizer.EvaluateDomain(domain)
 			return d == agent.DecisionAllow
 		},

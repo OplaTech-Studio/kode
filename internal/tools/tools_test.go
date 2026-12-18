@@ -30,6 +30,14 @@ type fakeApprover struct {
 	// onExtReadScope, when set, takes precedence over onExtRead.
 	onExtReadScope func(ui.ExternalReadPrompt) (ui.ReadScope, error)
 	onHooks        func(ui.ProjectHooksPrompt) (bool, error)
+	onConfirm      func(question string) (bool, error)
+}
+
+func (f *fakeApprover) Confirm(_ context.Context, question string) (bool, error) {
+	if f.onConfirm != nil {
+		return f.onConfirm(question)
+	}
+	return false, nil
 }
 
 func (f *fakeApprover) CanAnswer() bool { return f.interactive }

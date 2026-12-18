@@ -61,6 +61,10 @@ func (t *shellTool) Spec() llm.ToolSpec {
 	}
 }
 
+// backgroundReason is the approval reason for run_in_background, worded as
+// the shell policy words "cmd &".
+const backgroundReason = "starts a background process"
+
 func (t *shellTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	var a shellArgs
 	_ = json.Unmarshal(raw, &a)
@@ -116,10 +120,22 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	}
 
 	useDirectArgv := plan.Decision == agent.DecisionAllow && len(plan.DirectArgv) > 0
+	// forcedAsk marks an ask the policy alone would allow; the dialog must not
+	// approve it by re-checking the policy.
+	forcedAsk := false
 	if askReason := hookForceAskFromContext(ctx); askReason != "" && plan.Decision == agent.DecisionAllow {
 		plan.Decision = agent.DecisionAsk
 		plan.Reason = "PreToolUse hook: " + askReason
 		useDirectArgv = false
+		forcedAsk = true
+	}
+	// Auto mode asks before starting a background process, as it does for
+	// "cmd &": the sandbox cannot contain a process that outlives the turn.
+	if args.RunInBackground && ac.Authorizer.Mode() == agent.ModeAuto && plan.Decision == agent.DecisionAllow {
+		plan.Decision = agent.DecisionAsk
+		plan.Reason = backgroundReason
+		useDirectArgv = false
+		forcedAsk = true
 	}
 
 	// Never run outside the OS sandbox without a person saying yes, whatever the
@@ -144,8 +160,8 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		preview := ac.Authorizer.PersistPreview(plan)
 		sandboxed := t.state.sandboxStatus.Available
 		reason := plan.Reason
-		if args.RunInBackground {
-			reason += " (background process)"
+		if args.RunInBackground && !strings.Contains(reason, backgroundReason) {
+			reason += "; " + backgroundReason
 		}
 		if ac.Authorizer.Mode() == agent.ModeAuto {
 			// Auto mode asks only for what the sandbox cannot contain or a rule
@@ -162,7 +178,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			CanPersistPrefix: len(preview) > 0,
 			// Without the OS sandbox every command is asked for, whatever the policy says.
 			Recheck: func() bool {
-				return sandboxed && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
+				return sandboxed && !forcedAsk && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
 			},
 		})
 		if err != nil {

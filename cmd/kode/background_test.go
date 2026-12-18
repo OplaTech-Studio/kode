@@ -39,7 +39,8 @@ models:
     model: "test-model"
     context_window: 128000
 permissions:
-  default_mode: "auto"
+  default_mode: "default"
+  allow_commands: ["go test"]
 ui:
   tui: "classic"
 `
@@ -56,7 +57,7 @@ ui:
 	inst, err := newApp(cliOptions{
 		CWD:            workDir,
 		HomeDir:        homeDir,
-		PermissionMode: "auto",
+		PermissionMode: "default",
 		CommandRunner: func(ctx context.Context, _ procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
 			select {
 			case <-ctx.Done():

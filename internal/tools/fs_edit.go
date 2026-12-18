@@ -304,8 +304,9 @@ func (s *sharedFSState) promptEditApproval(
 		Path:       filepath.ToSlash(relPath),
 		OldContent: oldStr,
 		NewContent: newStr,
+		// A hook's "ask" holds even when the policy allows the edit.
 		Recheck: func() bool {
-			return ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionAllow
+			return hookForceAskFromContext(ctx) == "" && ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionAllow
 		},
 	})
 	if err != nil {

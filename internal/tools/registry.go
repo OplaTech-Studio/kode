@@ -442,6 +442,15 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 		}
 	}
 
+	if preDec.ForceAsk != "" && !handlesHookAsk(name) {
+		if refused, err := r.confirmHookAsk(ctx, name, args, preDec.ForceAsk); err != nil || refused != nil {
+			if err != nil {
+				return CallOutput{}, err
+			}
+			return markRewritten(*refused), nil
+		}
+	}
+
 	execCtx := withHookForceAsk(ctx, preDec.ForceAsk)
 	out, err := t.Execute(execCtx, args)
 	if err != nil {
@@ -477,6 +486,53 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 
 // maxRewrittenArgsNote bounds the rewritten arguments quoted in a tool result.
 const maxRewrittenArgsNote = 1024
+
+// handlesHookAsk reports whether a tool turns a PreToolUse "ask" into its own
+// approval dialog (with the diff, command or domain). Every other tool gets
+// the generic confirmation in confirmHookAsk.
+func handlesHookAsk(name string) bool {
+	switch name {
+	case "bash", "edit_file", "write_file", "web_fetch", "web_search":
+		return true
+	}
+	return false
+}
+
+// hookAskConfirmer is implemented by the interactive prompter (*ui.Prompter).
+type hookAskConfirmer interface {
+	Confirm(ctx context.Context, question string) (bool, error)
+}
+
+// confirmHookAsk asks the person to confirm a call a PreToolUse hook asked
+// about. A hook "ask" never becomes "allow": without someone to answer, the
+// call is refused. It returns nil when the call may run.
+func (r *Registry) confirmHookAsk(ctx context.Context, name string, args json.RawMessage, reason string) (*CallOutput, error) {
+	_, label := r.Risk(name, args)
+	safeReason := oneLineTermSafe(reason, 200)
+	confirmer, ok := r.fsState.approver.(hookAskConfirmer)
+	if !ok || r.fsState.approver == nil || !r.fsState.approver.CanAnswer() {
+		return &CallOutput{
+			Content: fmt.Sprintf("%s requires interactive approval (PreToolUse hook: %s)", name, safeReason),
+			Summary: "approval required",
+			IsError: true,
+		}, nil
+	}
+	r.fsState.hooks.NotifyApprovalNeeded(ctx, name+" requires approval: "+safeReason)
+	question := fmt.Sprintf("A PreToolUse hook asks before this call (%s). Run %s?", safeReason, oneLineTermSafe(label, 240))
+	approved, err := confirmer.Confirm(ctx, question)
+	if err != nil {
+		return nil, fmt.Errorf("%s: approval: %w", name, err)
+	}
+	if !approved {
+		return &CallOutput{
+			Content:      name + " was not approved",
+			Summary:      "rejected",
+			IsError:      true,
+			UserRejected: true,
+		}, nil
+	}
+	return nil, nil
+}
 
 func (r *Registry) runPostToolUse(
 	ctx context.Context,

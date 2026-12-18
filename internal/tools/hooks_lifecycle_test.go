@@ -840,3 +840,110 @@ func TestRedTeamGlobalPreToolUseHookJudgesProjectRewrittenInput(t *testing.T) {
 		t.Fatalf("tool result (history) must name the executed arguments:\n%s", res.Content)
 	}
 }
+
+// A PreToolUse "ask" never turns into "allow": tools without their own
+// dialog get a generic confirmation naming the call, a headless session
+// refuses, and tools with their own dialog do not let the policy re-check
+// approve it silently.
+func TestRedTeamPreToolUseAskNeverBecomesAllow(t *testing.T) {
+	t.Parallel()
+
+	newReg := func(t *testing.T, appr tools.Approver) (*testSuiteEnv, *tools.Registry, context.Context) {
+		t.Helper()
+		env := setupTestSuiteEnv(t, "auto")
+		env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "asker", Matcher: ".*", Command: []string{"ask-hook"}}}
+		if err := os.WriteFile(filepath.Join(env.ws.WorktreeRoot, "note.txt"), []byte("hello\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+			Config:        env.cfg,
+			Workspace:     env.ws,
+			WorkspaceRoot: env.wsRoot,
+			Authorizer:    env.authorizer,
+			ReadTracker:   env.tracker,
+			Approver:      appr,
+			SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+			Runner: func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+				if spec.Path == "ask-hook" {
+					return procgroup.Result{Stdout: []byte(`{"decision":"ask","reason":"check first"}`)}, nil
+				}
+				return procgroup.Result{Stdout: []byte("ran\n")}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewCoreRegistry: %v", err)
+		}
+		t.Cleanup(func() { _ = reg.Close() })
+		ctx := tools.WithAgentContext(context.Background(), tools.AgentContext{Name: "main", Authorizer: env.authorizer, ReadTracker: env.tracker})
+		return env, reg, ctx
+	}
+
+	generic := []struct {
+		tool, args, label string
+	}{
+		{"read_file", `{"path":"note.txt"}`, "note.txt"},
+		{"glob", `{"pattern":"*.txt"}`, "*.txt"},
+		{"bash_kill", `{"id":"bg_1"}`, "bg_1"},
+	}
+	for _, tc := range generic {
+		t.Run(tc.tool+" asks through the generic confirmation", func(t *testing.T) {
+			t.Parallel()
+			var questions []string
+			appr := &fakeApprover{interactive: true, onConfirm: func(q string) (bool, error) {
+				questions = append(questions, q)
+				return false, nil
+			}}
+			_, reg, ctx := newReg(t, appr)
+			out, err := reg.Execute(ctx, tc.tool, json.RawMessage(tc.args))
+			if err != nil || !out.UserRejected {
+				t.Fatalf("declined %s: out=%+v err=%v", tc.tool, out, err)
+			}
+			if len(questions) != 1 || !strings.Contains(questions[0], "check first") || !strings.Contains(questions[0], tc.label) {
+				t.Fatalf("confirmation questions = %q, want one naming the reason and %q", questions, tc.label)
+			}
+		})
+		t.Run(tc.tool+" is refused headless", func(t *testing.T) {
+			t.Parallel()
+			_, reg, ctx := newReg(t, &fakeApprover{interactive: false})
+			out, err := reg.Execute(ctx, tc.tool, json.RawMessage(tc.args))
+			if err != nil || !out.IsError || !strings.Contains(out.Content, "requires interactive approval") {
+				t.Fatalf("headless %s with hook ask: out=%+v err=%v", tc.tool, out, err)
+			}
+		})
+	}
+
+	t.Run("read_file runs after the person confirms", func(t *testing.T) {
+		t.Parallel()
+		_, reg, ctx := newReg(t, &fakeApprover{interactive: true, onConfirm: func(string) (bool, error) { return true, nil }})
+		out, err := reg.Execute(ctx, "read_file", json.RawMessage(`{"path":"note.txt"}`))
+		if err != nil || out.IsError || !strings.Contains(out.Content, "hello") {
+			t.Fatalf("confirmed read_file: out=%+v err=%v", out, err)
+		}
+	})
+
+	t.Run("dedicated dialogs are not approved by the policy re-check", func(t *testing.T) {
+		t.Parallel()
+		var shellRecheck, editRecheck []bool
+		appr := &fakeApprover{
+			interactive: true,
+			onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+				shellRecheck = append(shellRecheck, req.Recheck != nil && req.Recheck())
+				return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
+			},
+			onEdit: func(req ui.EditPrompt) (ui.ApprovalResult, error) {
+				editRecheck = append(editRecheck, req.Recheck != nil && req.Recheck())
+				return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
+			},
+		}
+		_, reg, ctx := newReg(t, appr)
+		if out, err := reg.Execute(ctx, "bash", json.RawMessage(`{"command":"go test ./..."}`)); err != nil || !out.UserRejected {
+			t.Fatalf("bash with hook ask: out=%+v err=%v", out, err)
+		}
+		if out, err := reg.Execute(ctx, "write_file", json.RawMessage(`{"path":"new.txt","content":"x"}`)); err != nil || !out.UserRejected {
+			t.Fatalf("write_file with hook ask: out=%+v err=%v", out, err)
+		}
+		if len(shellRecheck) != 1 || shellRecheck[0] || len(editRecheck) != 1 || editRecheck[0] {
+			t.Fatalf("Recheck would skip the hook-requested dialog: shell=%v edit=%v", shellRecheck, editRecheck)
+		}
+	})
+}

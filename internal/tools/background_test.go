@@ -150,7 +150,7 @@ func newBackgroundTestRegistry(t *testing.T, mode string, maxBuf int, started *a
 func TestBackgroundLifecycleIncrementalOutputRegexFilterAndNaturalExit(t *testing.T) {
 	t.Parallel()
 
-	_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, nil)
+	_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, &fakeApprover{interactive: true})
 
 	startOut, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
 		"command":           "go test ./...",
@@ -211,7 +211,7 @@ func TestBackgroundLifecycleIncrementalOutputRegexFilterAndNaturalExit(t *testin
 func TestBackgroundRedTeamKillAndCloseReapDetachedGrandchildAndRejectForeignPIDs(t *testing.T) {
 	t.Parallel()
 
-	env, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, nil)
+	env, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, &fakeApprover{interactive: true})
 
 	// 1. Arbitrary OS PIDs or unknown IDs must be rejected by bash_output and bash_kill.
 	selfPID := strconv.Itoa(os.Getpid())
@@ -295,7 +295,7 @@ func TestBackgroundRedTeamFloodBoundsMemoryAndSanitizesEscapesAndTagBreakout(t *
 	t.Parallel()
 
 	// Cap per-process ring buffer to 64 KiB while helper writes ~570 KiB plus hostile escapes.
-	_, reg, ctx := newBackgroundTestRegistry(t, "auto", 64<<10, nil, nil)
+	_, reg, ctx := newBackgroundTestRegistry(t, "auto", 64<<10, nil, &fakeApprover{interactive: true})
 
 	startOut, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
 		"command":           "echo helper-flood",
@@ -343,7 +343,7 @@ func TestBackgroundRedTeamConcurrencyLimitOfEightAndRecoveryAfterKill(t *testing
 	t.Parallel()
 
 	var started atomic.Int32
-	_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, nil)
+	_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, &fakeApprover{interactive: true})
 
 	var ids []string
 	for i := 1; i <= 8; i++ {
@@ -409,7 +409,7 @@ func TestBackgroundRedTeamPermissionsPlanModeReadOnlySubagentAndSecretEnvScrubbi
 	t.Run("denied command is refused before background process starts", func(t *testing.T) {
 		t.Parallel()
 		var started atomic.Int32
-		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, nil)
+		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, &fakeApprover{interactive: true})
 
 		out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
 			"command":           "rm -rf /",
@@ -460,7 +460,7 @@ func TestBackgroundRedTeamPermissionsPlanModeReadOnlySubagentAndSecretEnvScrubbi
 
 	t.Run("read-only explore_codebase sub-agent cannot see, read, or kill parent background jobs", func(t *testing.T) {
 		t.Parallel()
-		env, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, nil)
+		env, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, &fakeApprover{interactive: true})
 
 		// Parent starts bg_1.
 		startOut, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
@@ -539,7 +539,7 @@ func TestBackgroundRedTeamPermissionsPlanModeReadOnlySubagentAndSecretEnvScrubbi
 func TestBackgroundRedTeamSecretEnvScrubbing(t *testing.T) {
 	t.Setenv("KODE_API_KEY", "sk-secret-123")
 	var started atomic.Int32
-	_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, nil)
+	_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, &fakeApprover{interactive: true})
 
 	out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
 		"command":           "echo helper-env",
@@ -567,7 +567,7 @@ func TestBackgroundRedTeamSecretEnvScrubbing(t *testing.T) {
 func TestBackgroundExitedRetentionCapAndToolStatusLabels(t *testing.T) {
 	t.Parallel()
 
-	env := setupTestSuiteEnv(t, "auto")
+	env := setupTestSuiteEnv(t, "default")
 	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
 		Config:        env.cfg,
 		Workspace:     env.ws,
@@ -663,3 +663,53 @@ func (r *singleClientRouter) Compact() (llm.Client, config.ModelSpec, error) {
 }
 
 func (*singleClientRouter) RecordUsage(config.ModelSpec, llm.TokenUsage) {}
+
+// Auto mode asks before run_in_background starts a process, as it does for
+// "cmd &", even for a command the allowlist would run in the foreground; the
+// dialog names the reason accurately and a headless session refuses.
+func TestBackgroundAutoModeAsksBeforeStartingAProcess(t *testing.T) {
+	t.Parallel()
+
+	t.Run("interactive dialog names the background process", func(t *testing.T) {
+		t.Parallel()
+		var started atomic.Int32
+		var prompts []ui.ShellPrompt
+		appr := &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+			prompts = append(prompts, req)
+			return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
+		}}
+		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, appr)
+		out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
+			"command":           "go test ./...",
+			"run_in_background": true,
+		}))
+		if err != nil || !out.UserRejected {
+			t.Fatalf("declined background start: out=%+v err=%v", out, err)
+		}
+		if len(prompts) != 1 || !strings.Contains(prompts[0].Reason, "starts a background process") {
+			t.Fatalf("approval prompts = %+v, want one naming the background process", prompts)
+		}
+		if prompts[0].Recheck != nil && prompts[0].Recheck() {
+			t.Fatal("Recheck approves the background start without asking")
+		}
+		if started.Load() != 0 {
+			t.Fatalf("declined background command spawned %d processes", started.Load())
+		}
+	})
+
+	t.Run("headless session refuses", func(t *testing.T) {
+		t.Parallel()
+		var started atomic.Int32
+		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, nil)
+		out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
+			"command":           "go test ./...",
+			"run_in_background": true,
+		}))
+		if err != nil || !out.IsError || !strings.Contains(out.Content, "starts a background process") {
+			t.Fatalf("headless auto-mode background start: out=%+v err=%v", out, err)
+		}
+		if started.Load() != 0 {
+			t.Fatalf("unapproved background command spawned %d processes", started.Load())
+		}
+	})
+}
