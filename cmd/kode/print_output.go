@@ -718,13 +718,19 @@ func runStructuredOneShotPrint(
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
 	instance.Artifacts.SetSession(activeSess.currentID)
+	instance.Tools.SetSession(activeSess.currentID)
 	resumer := &appSessionResumer{app: instance, session: sess, active: activeSess}
+	startSource := "startup"
 	if strings.TrimSpace(resumeSelector) != "" {
 		notice, rErr := resumer.Resume(ctx, resumeSelector)
 		if rErr != nil {
 			return failWith(resultSubtypeForError(rErr), rErr.Error(), 0, rErr)
 		}
 		activity.Info(notice)
+		startSource = "resume"
+	}
+	if err := instance.fireSessionStart(ctx, sess, startSource); err != nil {
+		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
 	resolvedPrompt, err := expandOneShotPrompt(ctx, instance, status, activity, prompt)
 	if err != nil {

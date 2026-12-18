@@ -476,12 +476,12 @@ func (p *Prompter) trust(ctx context.Context, d *approvalDialog) (bool, error) {
 	return err == nil && choice == ChoiceYes, err
 }
 
-// ApproveProjectHooks shows every post-edit hook from the project's .kode.yaml and asks for trust.
+// ApproveProjectHooks shows every hook from the project's .kode.yaml and asks for trust.
 func (p *Prompter) ApproveProjectHooks(ctx context.Context, req ProjectHooksPrompt) (bool, error) {
 	return p.trust(ctx, &approvalDialog{
 		title:    "Project hooks · " + req.WorktreeRoot,
 		body:     indented(func(w int) []string { return textRows(w, req.Hooks...) }),
-		notes:    []string{"The project's .kode.yaml runs these post-edit hooks after each edit, inside the OS sandbox."},
+		notes:    []string{"The project's .kode.yaml runs these hooks inside the OS sandbox."},
 		question: "Trust and run these project hooks?",
 	})
 }

@@ -105,6 +105,9 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 			IsError: true,
 		}, nil
 	}
+	if decision == agent.DecisionAllow && hookForceAskFromContext(ctx) != "" {
+		decision = agent.DecisionAsk
+	}
 
 	// Pre-validate read-before-edit hash and unique old_text before showing any prompt.
 	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)
@@ -212,6 +215,9 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 			IsError: true,
 		}, nil
 	}
+	if decision == agent.DecisionAllow && hookForceAskFromContext(ctx) != "" {
+		decision = agent.DecisionAsk
+	}
 
 	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)
 	if preErr != nil {
@@ -290,6 +296,7 @@ func (s *sharedFSState) promptEditApproval(
 		}, nil
 	}
 
+	s.hooks.NotifyApprovalNeeded(ctx, op+" requires approval: "+filepath.ToSlash(relPath))
 	res, err := s.approver.ApproveEdit(ctx, ui.EditPrompt{
 		AgentName:  ac.Name,
 		IsSubagent: ac.IsSubagent,

@@ -76,6 +76,7 @@ type SubagentOptions struct {
 	ScopeBinder        func(ctx context.Context, scope SubagentScope) context.Context
 	WorktreeFactory    WorktreeFactory
 	Hooks              TurnHooks
+	LifecycleHooks     LifecycleHooks
 }
 
 type exploreArgs struct {
@@ -339,12 +340,63 @@ func (s *SubagentExecutor) Risk(name string, args json.RawMessage) (ToolRisk, st
 func (s *SubagentExecutor) Execute(ctx context.Context, name string, args json.RawMessage) (ToolResult, error) {
 	switch name {
 	case "explore_codebase":
-		return s.runExplore(ctx, s.base, "", args)
+		return s.executeSubagentTool(ctx, name, args, func(c context.Context, a json.RawMessage) (ToolResult, error) {
+			return s.runExplore(c, s.base, "", a)
+		})
 	case "task":
-		return s.runTask(ctx, args)
+		return s.executeSubagentTool(ctx, name, args, s.runTask)
 	default:
 		return s.base.Execute(ctx, name, args)
 	}
+}
+
+func (s *SubagentExecutor) executeSubagentTool(
+	ctx context.Context,
+	name string,
+	args json.RawMessage,
+	run func(context.Context, json.RawMessage) (ToolResult, error),
+) (ToolResult, error) {
+	if s.opts.LifecycleHooks == nil {
+		return run(ctx, args)
+	}
+	ev, _ := toolEventFrom(ctx)
+	agentName := ev.AgentName
+	if agentName == "" {
+		agentName = "main"
+	}
+	dec, err := s.opts.LifecycleHooks.PreToolUse(ctx, agentName, name, ev.CallID, args)
+	if err != nil {
+		return ToolResult{}, err
+	}
+	if dec.Blocked {
+		return ToolResult{
+			Content: dec.Reason,
+			Summary: "blocked by hook",
+			IsError: true,
+		}, nil
+	}
+	if len(dec.UpdatedInput) > 0 {
+		args = dec.UpdatedInput
+	}
+	res, err := run(ctx, args)
+	if err != nil || res.UserRejected {
+		return res, err
+	}
+	postCtx, postErr := s.opts.LifecycleHooks.PostToolUse(ctx, agentName, name, ev.CallID, args, res.Content, res.IsError)
+	if postErr != nil {
+		return ToolResult{}, postErr
+	}
+	var extras []string
+	if dec.Context != "" {
+		extras = append(extras, dec.Context)
+	}
+	if postCtx != "" {
+		extras = append(extras, postCtx)
+	}
+	if len(extras) > 0 {
+		res.Content = strings.TrimRight(res.Content, "\n") + "\n\n" + strings.Join(extras, "\n\n")
+	}
+	return res, nil
 }
 
 // runExplore reads through base, which is the worktree's executor when the
@@ -382,6 +434,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, wo
 
 	loop := NewLoop(LoopOptions{
 		AgentName:    agentName,
+		IsSubagent:   true,
 		UseFastModel: true,
 		MaxSteps:     s.opts.ExploreMaxSteps,
 		Session:      sess,
@@ -389,6 +442,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, wo
 		DisableAutoRecall: true,
 		Router:            s.opts.Router,
 		Executor:          roExec,
+		LifecycleHooks:    s.opts.LifecycleHooks,
 		ScopeContext: func(parentCtx context.Context) context.Context {
 			if s.opts.ScopeBinder == nil {
 				return parentCtx
@@ -564,6 +618,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 
 	loop := NewLoop(LoopOptions{
 		AgentName:    agentName,
+		IsSubagent:   true,
 		UseFastModel: useFast,
 		ModelChoice:  modelChoice,
 		MaxSteps:     maxSteps,
@@ -572,6 +627,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		DisableAutoRecall: true,
 		Router:            s.opts.Router,
 		Executor:          childExec,
+		LifecycleHooks:    s.opts.LifecycleHooks,
 		ScopeContext: func(parentCtx context.Context) context.Context {
 			if s.opts.ScopeBinder == nil {
 				return parentCtx
@@ -926,7 +982,9 @@ func (t *taskScopedExecutor) Execute(ctx context.Context, name string, args json
 		}, nil
 	}
 	if name == "explore_codebase" {
-		return t.parent.runExplore(ctx, t.base, t.workDir, args)
+		return t.parent.executeSubagentTool(ctx, name, args, func(c context.Context, a json.RawMessage) (ToolResult, error) {
+			return t.parent.runExplore(c, t.base, t.workDir, a)
+		})
 	}
 	return t.base.Execute(ctx, name, args)
 }

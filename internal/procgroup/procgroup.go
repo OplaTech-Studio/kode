@@ -28,12 +28,14 @@ const defaultWaitDelay = 200 * time.Millisecond
 // ponytail: keeps the head only; keep a tail as well if build errors at the end get cut off.
 const MaxOutputBytes = 10 << 20
 
-// Spec describes a subprocess invocation. Stdin of a one-shot Run is /dev/null.
+// Spec describes a subprocess invocation. Stdin of a one-shot Run is /dev/null
+// unless Spec.Stdin is non-nil.
 type Spec struct {
-	Path string
-	Args []string
-	Dir  string
-	Env  []string
+	Path  string
+	Args  []string
+	Dir   string
+	Env   []string
+	Stdin []byte
 	// StatusFD gives a one-shot Run child a pipe as fd 3. A wrapper whose last
 	// act also kills itself (the macOS sandbox reaper sends SIGKILL to its whole
 	// sandbox, the sender included) writes the wrapped command's decimal exit
@@ -79,6 +81,9 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if spec.Stdin != nil {
+		cmd.Stdin = bytes.NewReader(spec.Stdin)
+	}
 
 	var stdout, stderr cappedBuffer
 	cmd.Stdout = &stdout

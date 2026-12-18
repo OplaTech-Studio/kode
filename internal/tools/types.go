@@ -239,6 +239,8 @@ type CoreOptions struct {
 	WebClient          *httpclient.WebClient
 	Truncator          TruncatorOptions
 	SubdirRules        func(ctx context.Context, relDir string) string
+	SessionID          func() string
+	OnHookWarning      func(string)
 	// PostEditDiagnostics receives the post-hook content of a written file after
 	// the write locks are released. It returns text for the model and the number
 	// of errors for the status line.
@@ -345,7 +347,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		postEditDiagnostics: opts.PostEditDiagnostics,
 		externalRoots:       make(map[string]*os.Root),
 	}
-	st.hooks = newHookExecutor(st)
+	st.hooks = newHookExecutor(st, opts.SessionID, opts.OnHookWarning)
 	st.bg = newBackgroundManager(bgStarter, opts.OnBackgroundChange)
 	return st, nil
 }

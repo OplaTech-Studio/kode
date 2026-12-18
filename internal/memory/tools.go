@@ -41,6 +41,8 @@ type ProviderOptions struct {
 	// OnAutoPin shows the line an auto-mode pin wrote to MEMORY.md without
 	// asking, so the user sees it and can undo it with /memory.
 	OnAutoPin func(line string)
+	// OnApprovalNeeded fires Notification(approval_needed) before interactive pin approval.
+	OnApprovalNeeded func(ctx context.Context, message string)
 	// Remote is set only when remote.mode is "sync".
 	Remote        RemoteSync
 	OnSyncWarning func(string)
@@ -371,6 +373,9 @@ func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, line 
 	proposed := line
 	if existing != "" {
 		proposed = existing + "\n" + line
+	}
+	if t.opts.OnApprovalNeeded != nil {
+		t.opts.OnApprovalNeeded(ctx, "pin to "+pinnedFileName+" requires approval")
 	}
 	res, err := ap.ApproveEdit(ctx, ui.EditPrompt{
 		AgentName: ac.Name,

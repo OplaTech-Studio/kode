@@ -136,7 +136,9 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			Approver:            approver,
 			SandboxStatus:       a.SandboxStatus,
 			SelfExecutable:      a.SelfExecutable,
+			Runner:              a.commandRunner,
 			SubdirRules:         wtSubdir.LoadOnce,
+			OnHookWarning:       a.notice,
 			PostEditDiagnostics: wtLSP.PostEditDiagnostics,
 		})
 		if err != nil {

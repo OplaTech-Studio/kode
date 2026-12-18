@@ -116,6 +116,11 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	}
 
 	useDirectArgv := plan.Decision == agent.DecisionAllow && len(plan.DirectArgv) > 0
+	if askReason := hookForceAskFromContext(ctx); askReason != "" && plan.Decision == agent.DecisionAllow {
+		plan.Decision = agent.DecisionAsk
+		plan.Reason = "PreToolUse hook: " + askReason
+		useDirectArgv = false
+	}
 
 	// Never run outside the OS sandbox without a person saying yes, whatever the
 	// authorizer decided.
@@ -147,6 +152,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			// asks for; the dialog says so.
 			reason = "critical in auto mode: " + reason
 		}
+		t.state.hooks.NotifyApprovalNeeded(ctx, "bash requires approval: "+cmdStr)
 		res, err := t.state.approver.ApproveShell(ctx, ui.ShellPrompt{
 			AgentName:        ac.Name,
 			IsSubagent:       ac.IsSubagent,

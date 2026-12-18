@@ -130,11 +130,16 @@ type SubagentEvent struct {
 
 type toolEventKey struct{}
 
+// ToolEventFromContext returns the tool call currently executing in ctx, if any.
+func ToolEventFromContext(ctx context.Context) (ToolEvent, bool) {
+	ev, ok := ctx.Value(toolEventKey{}).(ToolEvent)
+	return ev, ok
+}
+
 // toolEventFrom returns the tool call a tool runs for, so a sub-agent can
 // name the call that started it.
 func toolEventFrom(ctx context.Context) (ToolEvent, bool) {
-	ev, ok := ctx.Value(toolEventKey{}).(ToolEvent)
-	return ev, ok
+	return ToolEventFromContext(ctx)
 }
 
 // ToolEvent identifies one tool call for the progress hooks. Index is the
@@ -174,6 +179,7 @@ type SessionOptions struct {
 	PrebuiltSnapshot  *PrefixSnapshot
 	DisableAutoBudget bool
 	InitialHistory    []llm.Message
+	LifecycleHooks    LifecycleHooks
 }
 
 // Session holds the Frozen Session Prefix Snapshot, append-only conversation history,
@@ -187,6 +193,7 @@ type Session struct {
 	budget            *BudgetTracker
 	disableAutoBudget bool
 	rules             *DeliveredRules
+	lifecycle         LifecycleHooks
 	// recalled is set once the automatic memory recall ran for the current
 	// conversation; /clear and /resume start a new one.
 	recalled bool
@@ -273,6 +280,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		budget:            NewBudgetTracker(),
 		disableAutoBudget: opts.DisableAutoBudget,
 		rules:             NewDeliveredRules(),
+		lifecycle:         opts.LifecycleHooks,
 	}, nil
 }
 
@@ -407,11 +415,35 @@ func (s *Session) TruncateHistory(keep int) {
 // Compact triggers an immediate Structured Checkpoint compaction (for /compact).
 func (s *Session) Compact(ctx context.Context, provider CompactionModelProvider) (string, error) {
 	hist := s.History()
+	var preCompactCtx string
+	if len(hist) > 0 && s.lifecycle != nil {
+		dec, err := s.lifecycle.PreCompact(ctx, "manual")
+		if err != nil {
+			return "", err
+		}
+		if dec.Blocked {
+			if dec.Reason != "" {
+				s.AddUserContext("[PreCompact hook blocked compaction]\n" + dec.Reason)
+			}
+			msg := strings.TrimSpace(dec.Summary)
+			if msg == "" {
+				msg = strings.TrimSpace(dec.Reason)
+			}
+			if msg == "" {
+				msg = "blocked by PreCompact hook"
+			}
+			return "", fmt.Errorf("PreCompact hook blocked compaction: %s", msg)
+		}
+		preCompactCtx = dec.Context
+	}
 	compacted, action, err := s.budget.ForceCompact(ctx, hist, provider)
 	if err != nil {
 		return "", err
 	}
 	if action.Kind == BudgetActionCompacted {
+		if preCompactCtx != "" && len(compacted) > 0 && compacted[0].Role == llm.RoleUser {
+			compacted[0].Content += "\n\n" + preCompactCtx
+		}
 		s.setHistory(compacted)
 		s.rules.reset()
 	}
@@ -431,6 +463,7 @@ func (s *Session) setHistory(next []llm.Message) {
 // LoopOptions configures a ReAct Loop over a Session.
 type LoopOptions struct {
 	AgentName    string
+	IsSubagent   bool
 	UseFastModel bool
 	ModelChoice  string
 	MaxSteps     int
@@ -445,11 +478,13 @@ type LoopOptions struct {
 	// on the first message of a session (memory.auto_recall: false, and
 	// sub-agents, which get their context from the parent).
 	DisableAutoRecall bool
+	LifecycleHooks    LifecycleHooks
 }
 
 // Loop drives the multi-step ReAct reasoning and tool-execution cycle.
 type Loop struct {
 	agentName    string
+	isSubagent   bool
 	useFastModel bool
 	modelChoice  string
 	maxSteps     int
@@ -459,6 +494,7 @@ type Loop struct {
 	scopeCtx     func(ctx context.Context) context.Context
 	maxTurnInput int
 	autoRecall   bool
+	lifecycle    LifecycleHooks
 }
 
 // NewLoop constructs a ReAct Loop.
@@ -473,6 +509,7 @@ func NewLoop(opts LoopOptions) *Loop {
 	}
 	return &Loop{
 		agentName:    name,
+		isSubagent:   opts.IsSubagent,
 		useFastModel: opts.UseFastModel,
 		modelChoice:  strings.TrimSpace(opts.ModelChoice),
 		maxSteps:     maxSteps,
@@ -482,6 +519,7 @@ func NewLoop(opts LoopOptions) *Loop {
 		scopeCtx:     opts.ScopeContext,
 		maxTurnInput: cmp.Or(max(0, opts.MaxTurnInputTokens), defaultMaxTurnInputTokens),
 		autoRecall:   !opts.DisableAutoRecall,
+		lifecycle:    opts.LifecycleHooks,
 	}
 }
 
@@ -516,18 +554,46 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		execCtx = l.scopeCtx(execCtx)
 	}
 
+	var promptHookCtx string
+	if !l.isSubagent && l.lifecycle != nil {
+		dec, hErr := l.lifecycle.UserPromptSubmit(execCtx, userPrompt)
+		if hErr != nil {
+			return TurnOutcome{}, hErr
+		}
+		if dec.Blocked {
+			notice := strings.TrimSpace(dec.Summary)
+			if notice == "" {
+				notice = strings.TrimSpace(dec.Reason)
+			}
+			if notice == "" {
+				notice = "[blocked by UserPromptSubmit hook]"
+			}
+			return TurnOutcome{
+				FinalMessage: llm.Message{Role: llm.RoleAssistant, Content: notice},
+				Notice:       notice,
+				Incomplete:   true,
+			}, nil
+		}
+		promptHookCtx = dec.Context
+	}
+
+	effectivePrompt := userPrompt
+	if promptHookCtx != "" {
+		effectivePrompt += "\n\n" + promptHookCtx
+	}
+
 	prefix := l.session.Prefix()
 	workHistory := l.session.History()
 	if n := len(workHistory); n > 0 && workHistory[n-1].Role == llm.RoleUser {
 		// Context added between turns (AddUserContext) was never sent; the
 		// prompt follows it in the same message.
 		last := &workHistory[n-1]
-		last.Content += "\n\n" + userPrompt
+		last.Content += "\n\n" + effectivePrompt
 		last.Images = append(last.Images, images...)
 	} else {
 		workHistory = append(workHistory, llm.Message{
 			Role:    llm.RoleUser,
-			Content: userPrompt,
+			Content: effectivePrompt,
 			Images:  slices.Clone(images),
 		})
 	}
@@ -544,6 +610,9 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		out.FinalMessage = msg
 		out.Notice = notice
 		out.Incomplete = notice != ""
+		if !l.isSubagent && l.lifecycle != nil && err == nil && execCtx.Err() == nil {
+			_ = l.lifecycle.Notify(execCtx, "turn_finished", turnFinishedNotificationMessage(notice, out.StoppedByUser))
+		}
 		return out, err
 	}
 	fail := func(err error) (TurnOutcome, error) {
@@ -558,6 +627,8 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 
 	turnInput := 0
 	subagentsLeft := maxSubagentCallsPerTurn
+	stopBlocks := 0
+	stopHookActive := false
 	// The final step always returns: hasTools is false once step reaches maxSteps.
 	for step := 1; ; step++ {
 		out.Steps = step
@@ -572,7 +643,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		out.ContextWindow = spec.ContextWindow
 
 		if !l.session.disableAutoBudget {
-			maintained, action, mErr := l.session.budget.MaybeMaintain(execCtx, prefix, workHistory, spec.ContextWindow, l.router)
+			maintained, action, mErr := l.session.budget.maybeMaintain(execCtx, prefix, workHistory, spec.ContextWindow, l.router, l.lifecycle)
 			if mErr != nil {
 				return fail(mErr)
 			}
@@ -637,6 +708,25 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 				finalMsg.Content = notice
 			}
 			finalMsg.ToolCalls = nil
+			if notice == "" && l.lifecycle != nil {
+				var stopDec HookDecision
+				var stopErr error
+				if l.isSubagent {
+					stopDec, stopErr = l.lifecycle.SubagentStop(execCtx, l.agentName, stopHookActive, finalMsg.Content)
+				} else {
+					stopDec, stopErr = l.lifecycle.Stop(execCtx, stopHookActive, finalMsg.Content)
+				}
+				if stopErr != nil {
+					return fail(stopErr)
+				}
+				if stopDec.Blocked && stopBlocks < maxStopHookBlocksPerTurn && step < l.maxSteps {
+					stopBlocks++
+					stopHookActive = true
+					feedback := "[hook blocked stop; address the feedback below before finishing]\n" + stopDec.Reason
+					workHistory = append(workHistory, finalMsg, llm.Message{Role: llm.RoleUser, Content: feedback})
+					continue
+				}
+			}
 			return finish(finalMsg, notice, nil)
 		}
 

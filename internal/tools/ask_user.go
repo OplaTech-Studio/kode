@@ -150,6 +150,7 @@ func (t *askUserTool) Execute(ctx context.Context, raw json.RawMessage) (CallOut
 		}, nil
 	}
 
+	t.st.hooks.NotifyApprovalNeeded(ctx, "ask_user requires user input")
 	res, err := asker.AskUser(ctx, prompt)
 	if err != nil {
 		if errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, context.Canceled) {

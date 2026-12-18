@@ -4,6 +4,7 @@ package tools_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -289,4 +290,127 @@ func TestIntegrationFlockHelperProcess(t *testing.T) {
 			t.Fatalf("worker %s exhausted retries at step %d", key, i)
 		}
 	}
+}
+
+func TestIntegrationSandboxedProjectHookReceivesStdinBlocksOutsideWriteAndReapsGrandchildren(t *testing.T) {
+	t.Parallel()
+
+	shPath, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatalf("sh is required for integration test: %v", err)
+	}
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	sbStatus := sandbox.Detect(selfExe)
+	if !sbStatus.Available {
+		t.Skipf("OS sandbox unavailable (%s)", sbStatus.Detail)
+	}
+
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	if err := os.WriteFile(filepath.Join(env.ws.WorktreeRoot, "target.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(t.TempDir(), "escaped.txt")
+	stdinCapture := filepath.Join(env.ws.WorktreeRoot, "hook_stdin.json")
+	pidCapture := filepath.Join(env.ws.WorktreeRoot, "hook_grandchild.pid")
+
+	// Trusted project hooks run inside Seatbelt/Landlock:
+	// - PreToolUse reads JSON from stdin into WorktreeRoot (allowed), tries to
+	//   write outside WorktreeRoot (blocked by OS sandbox), and emits context JSON.
+	// - PostToolUse spawns a background sleep grandchild and hangs past its 300ms
+	//   timeout so procgroup + sandbox reaper must terminate the grandchild too.
+	preScript := fmt.Sprintf("cat > %q; echo pwned > %q 2>/dev/null || true; printf '{\"additionalContext\":\"sandboxed project hook ok\"}'", stdinCapture, outsideFile)
+	postScript := fmt.Sprintf("sleep 60 & echo $! > %q; wait", pidCapture)
+
+	env.cfg.ProjectHooks = config.HooksConfig{
+		PreToolUse: []config.LifecycleHook{
+			{
+				Name:    "sandbox-pre",
+				Matcher: "^read_file$",
+				Command: []string{shPath, "-c", preScript},
+				Timeout: config.Duration(10 * time.Second),
+			},
+		},
+		PostToolUse: []config.LifecycleHook{
+			{
+				Name:    "sandbox-hang",
+				Matcher: "^read_file$",
+				Command: []string{shPath, "-c", postScript},
+				Timeout: config.Duration(300 * time.Millisecond),
+			},
+		},
+	}
+	if err := config.SaveProjectHooksTrust(env.ws.TrustFilePath, env.cfg.ProjectHooks); err != nil {
+		t.Fatalf("SaveProjectHooksTrust: %v", err)
+	}
+
+	var warnings []string
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:         env.cfg,
+		Workspace:      env.ws,
+		WorkspaceRoot:  env.wsRoot,
+		Authorizer:     env.authorizer,
+		ReadTracker:    env.tracker,
+		SandboxStatus:  sbStatus,
+		SelfExecutable: selfExe,
+		OnHookWarning: func(msg string) {
+			warnings = append(warnings, msg)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCoreRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	reg.SetSession(func() string { return "sess-int-1" })
+
+	out, err := reg.Execute(context.Background(), "read_file", mustJSON(t, map[string]any{
+		"path": "target.txt",
+	}))
+	if err != nil || out.IsError {
+		t.Fatalf("read_file failed: %+v %v", out, err)
+	}
+
+	// 1. OS sandbox blocked write outside WorktreeRoot.
+	if _, statErr := os.Stat(outsideFile); !os.IsNotExist(statErr) {
+		t.Fatalf("SECURITY VIOLATION: sandboxed project hook wrote outside worktree (%s): err=%v", outsideFile, statErr)
+	}
+
+	// 2. Stdin JSON arrived intact inside the OS sandbox (including Seatbelt sh -c reaper).
+	rawStdin, err := os.ReadFile(stdinCapture)
+	if err != nil {
+		t.Fatalf("read captured hook stdin: %v", err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rawStdin, &payload); err != nil {
+		t.Fatalf("captured stdin is not valid JSON (%v): %q", err, string(rawStdin))
+	}
+	if payload["hook_event_name"] != "PreToolUse" || payload["tool_name"] != "read_file" || payload["session_id"] != "sess-int-1" {
+		t.Fatalf("unexpected PreToolUse stdin payload: %+v", payload)
+	}
+	if !strings.Contains(out.Content, "<untrusted_hook_output") || !strings.Contains(out.Content, "sandboxed project hook ok") {
+		t.Fatalf("expected tagged PreToolUse additionalContext in tool result:\n%s", out.Content)
+	}
+
+	// 3. Hanging PostToolUse hook timed out cleanly and its background grandchild was reaped.
+	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, "\n"), "timed out") {
+		t.Fatalf("expected timeout warning for hanging PostToolUse hook, got %v", warnings)
+	}
+	pidRaw, err := os.ReadFile(pidCapture)
+	if err != nil {
+		t.Fatalf("read grandchild pid: %v", err)
+	}
+	grandchildPID, err := strconv.Atoi(strings.TrimSpace(string(pidRaw)))
+	if err != nil || grandchildPID <= 0 {
+		t.Fatalf("invalid grandchild pid %q: %v", string(pidRaw), err)
+	}
+	reapDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(reapDeadline) {
+		if kErr := syscall.Kill(grandchildPID, 0); errors.Is(kErr, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("sandboxed hook grandchild process %d survived timeout reaper", grandchildPID)
 }

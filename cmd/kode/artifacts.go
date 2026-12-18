@@ -27,11 +27,15 @@ import (
 type planReviewer struct {
 	prompter *ui.Prompter
 	store    *artifact.Store
+	notify   func(context.Context, string)
 }
 
 func (r planReviewer) CanAnswer() bool { return r.prompter.CanAnswer() }
 
 func (r planReviewer) ReviewPlan(ctx context.Context, m artifact.Meta) (artifact.Decision, error) {
+	if r.notify != nil {
+		r.notify(ctx, "plan_submit requires approval: "+m.Name)
+	}
 	dec, err := r.prompter.ViewArtifact(ctx, r.store.Source(m.ID), true)
 	if err != nil {
 		return artifact.Decision{}, err

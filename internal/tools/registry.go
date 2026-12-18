@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -343,7 +344,41 @@ func (r *Registry) Specs() []llm.ToolSpec {
 	return out
 }
 
-// Execute invokes the named tool and applies Smart Output Truncation to its output.
+// SetSession binds the active session ID lookup used in lifecycle hook stdin payloads.
+func (r *Registry) SetSession(fn func() string) {
+	if r == nil || r.fsState == nil || r.fsState.hooks == nil {
+		return
+	}
+	r.fsState.hooks.SetSession(fn)
+}
+
+// LifecycleHooks returns the agent.LifecycleHooks runner backed by this registry's hook executor.
+func (r *Registry) LifecycleHooks() agent.LifecycleHooks {
+	if r == nil || r.fsState == nil || r.fsState.hooks == nil {
+		return nil
+	}
+	return r.fsState.hooks
+}
+
+// RunSessionStart executes matching SessionStart hooks and returns any tagged
+// untrusted additionalContext to queue on the session (never mutating the frozen prefix).
+func (r *Registry) RunSessionStart(ctx context.Context, source string) (string, error) {
+	if r == nil || r.fsState == nil || r.fsState.hooks == nil {
+		return "", nil
+	}
+	return r.fsState.hooks.SessionStart(ctx, source)
+}
+
+// NotifyApprovalNeeded fires Notification (notification_type="approval_needed") hooks.
+func (r *Registry) NotifyApprovalNeeded(ctx context.Context, message string) {
+	if r == nil || r.fsState == nil || r.fsState.hooks == nil {
+		return
+	}
+	r.fsState.hooks.NotifyApprovalNeeded(ctx, message)
+}
+
+// Execute invokes the named tool with PreToolUse / PostToolUse lifecycle hooks,
+// strict pre-hook deny ordering, updated_input re-authorization, and Smart Output Truncation.
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) (CallOutput, error) {
 	t, ok := r.Get(name)
 	if !ok {
@@ -352,7 +387,51 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 			IsError: true,
 		}, nil
 	}
-	out, err := t.Execute(ctx, args)
+
+	if r.fsState == nil || r.fsState.hooks == nil || agent.MemoryRecallFromContext(ctx) != nil || inHookExecution(ctx) {
+		out, err := t.Execute(ctx, args)
+		if err != nil {
+			return out, err
+		}
+		if name != "read_file" && r.truncator != nil {
+			out.Content = r.truncator.Truncate(name, out.Content)
+		}
+		return out, nil
+	}
+
+	// 1. Evaluate non-interactive deny rules BEFORE PreToolUse: a hook can never
+	// widen permissions or override a deny rule.
+	if denied := checkPreHookDeny(ctx, r.fsState, name, args); denied != nil {
+		return *denied, nil
+	}
+
+	ac := AgentFromContext(ctx, r.fsState.defaultAuth, r.fsState.defaultTracker)
+	ev, _ := agent.ToolEventFromContext(ctx)
+
+	// 2. Run PreToolUse hooks (before any interactive approval dialog).
+	preDec, preErr := r.fsState.hooks.PreToolUse(ctx, ac.Name, name, ev.CallID, args)
+	if preErr != nil {
+		return CallOutput{}, preErr
+	}
+	if preDec.Blocked {
+		return CallOutput{
+			Content: preDec.Reason,
+			Summary: "blocked by hook",
+			IsError: true,
+		}, nil
+	}
+	if len(preDec.UpdatedInput) > 0 {
+		args = preDec.UpdatedInput
+		// Re-validate and re-check deny rules on updated_input immediately;
+		// t.Execute will also re-evaluate Authorizer and show the updated
+		// arguments in any approval dialog.
+		if denied := checkPreHookDeny(ctx, r.fsState, name, args); denied != nil {
+			return *denied, nil
+		}
+	}
+
+	execCtx := withHookForceAsk(ctx, preDec.ForceAsk)
+	out, err := t.Execute(execCtx, args)
 	if err != nil {
 		return out, err
 	}
@@ -360,7 +439,62 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	if name != "read_file" && r.truncator != nil {
 		out.Content = r.truncator.Truncate(name, out.Content)
 	}
+	if out.UserRejected || out.Summary == "denied" || out.Summary == "approval required" {
+		return out, nil
+	}
+
+	// 3. Run PostToolUse hooks (holding per-path lock for edit_file/write_file so
+	// read_file never observes a torn in-place formatter rewrite).
+	postCtx, postErr := r.runPostToolUse(ctx, ac, name, ev.CallID, args, out)
+	if postErr != nil {
+		return CallOutput{}, postErr
+	}
+
+	var extras []string
+	if preDec.Context != "" {
+		extras = append(extras, preDec.Context)
+	}
+	if postCtx != "" {
+		extras = append(extras, postCtx)
+	}
+	if len(extras) > 0 {
+		out.Content = strings.TrimRight(out.Content, "\n") + "\n\n" + strings.Join(extras, "\n\n")
+	}
 	return out, nil
+}
+
+func (r *Registry) runPostToolUse(
+	ctx context.Context,
+	ac AgentContext,
+	name, callID string,
+	args json.RawMessage,
+	out CallOutput,
+) (string, error) {
+	st := r.fsState
+	if (name == "edit_file" || name == "write_file") && !out.IsError && st.hooks.hasMatchingEventHooks(config.HookPostToolUse, name) {
+		var pathHolder struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(args, &pathHolder) == nil {
+			if relPath, trackerKey, pathErr := st.resolveWritableRelPath(pathHolder.Path); pathErr == nil {
+				unlock := st.pathLocks.Lock(trackerKey)
+				defer unlock()
+				extra, err := st.hooks.PostToolUse(ctx, ac.Name, name, callID, args, out.Content, out.IsError)
+				if err == nil && (ac.ReadTracker != nil || st.checkpoints != nil) {
+					if bytesAfter, _, existsAfter, rErr := readWorkspaceFileForWrite(st.wsRoot, relPath); rErr == nil && existsAfter {
+						if ac.ReadTracker != nil {
+							ac.ReadTracker.Record(trackerKey, sha256Bytes(bytesAfter))
+						}
+						if st.checkpoints != nil {
+							st.checkpoints.recordPostWrite(relPath, bytesAfter)
+						}
+					}
+				}
+				return extra, err
+			}
+		}
+	}
+	return st.hooks.PostToolUse(ctx, ac.Name, name, callID, args, out.Content, out.IsError)
 }
 
 // Risk returns the RiskLevel and compact UI summary for a registered tool call.

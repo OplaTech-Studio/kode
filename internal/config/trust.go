@@ -23,8 +23,8 @@ type trustRecord struct {
 	HooksSHA256 string `yaml:"hooks_sha256"`
 }
 
-// hookDigestEntry lists every field that changes what a hook executes. JSON
-// encodes each string with its own quotes and escapes, so no two different
+// hookDigestEntry lists every field that changes what a post-edit hook executes.
+// JSON encodes each string with its own quotes and escapes, so no two different
 // hook lists encode to the same bytes (unlike joining fields with a separator).
 type hookDigestEntry struct {
 	Name    string   `json:"name"`
@@ -33,18 +33,67 @@ type hookDigestEntry struct {
 	Timeout int64    `json:"timeout_ns"`
 }
 
+type lifecycleDigestEntry struct {
+	Name    string   `json:"name"`
+	Matcher string   `json:"matcher"`
+	Command []string `json:"command"`
+	Timeout int64    `json:"timeout_ns"`
+}
+
+type lifecycleEventDigest struct {
+	Event string                 `json:"event"`
+	Hooks []lifecycleDigestEntry `json:"hooks"`
+}
+
+type hooksConfigDigestDoc struct {
+	PostEdit []hookDigestEntry      `json:"post_edit,omitempty"`
+	Events   []lifecycleEventDigest `json:"events"`
+}
+
 // HooksDigest computes a SHA-256 hex digest over the canonical JSON encoding of
-// post-edit hooks so any edit to a project's .kode.yaml hooks section
-// invalidates prior approval.
-func HooksDigest(hooks []PostEditHook) string {
-	if len(hooks) == 0 {
+// all project hooks (post_edit and lifecycle events) so any edit to a project's
+// .kode.yaml hooks section invalidates prior approval. Projects that define
+// only post_edit keep the legacy array encoding (which begins with '[', whereas
+// hooksConfigDigestDoc begins with '{', so the two encodings never collide).
+func HooksDigest(hooks HooksConfig) string {
+	if hooks.IsEmpty() {
 		return ""
 	}
-	entries := make([]hookDigestEntry, len(hooks))
-	for i, item := range hooks {
+	entries := make([]hookDigestEntry, len(hooks.PostEdit))
+	for i, item := range hooks.PostEdit {
 		entries[i] = hookDigestEntry{Name: item.Name, Glob: item.Glob, Command: item.Command, Timeout: int64(item.Timeout)}
 	}
-	encoded, err := json.Marshal(entries)
+
+	var encoded []byte
+	var err error
+	if !hooks.HasLifecycleHooks() {
+		encoded, err = json.Marshal(entries)
+	} else {
+		doc := hooksConfigDigestDoc{
+			PostEdit: entries,
+			Events:   make([]lifecycleEventDigest, 0, len(AllHookEvents)),
+		}
+		for _, ev := range AllHookEvents {
+			list := hooks.ForEvent(ev)
+			if len(list) == 0 {
+				continue
+			}
+			evEntries := make([]lifecycleDigestEntry, len(list))
+			for i, item := range list {
+				evEntries[i] = lifecycleDigestEntry{
+					Name:    item.Name,
+					Matcher: item.Matcher,
+					Command: item.Command,
+					Timeout: int64(item.Timeout),
+				}
+			}
+			doc.Events = append(doc.Events, lifecycleEventDigest{
+				Event: string(ev),
+				Hooks: evEntries,
+			})
+		}
+		encoded, err = json.Marshal(doc)
+	}
 	if err != nil {
 		// Unreachable for strings and ints; an empty digest never matches a saved one.
 		return ""
@@ -55,8 +104,8 @@ func HooksDigest(hooks []PostEditHook) string {
 
 // IsProjectHooksTrusted reports whether trustFilePath records user approval matching
 // the exact SHA-256 digest of hooks.
-func IsProjectHooksTrusted(trustFilePath string, hooks []PostEditHook) (bool, error) {
-	if len(hooks) == 0 {
+func IsProjectHooksTrusted(trustFilePath string, hooks HooksConfig) (bool, error) {
+	if hooks.IsEmpty() {
 		return true, nil
 	}
 	raw, err := readConfigFile(trustFilePath)
@@ -85,7 +134,7 @@ func IsProjectHooksTrusted(trustFilePath string, hooks []PostEditHook) (bool, er
 
 // SaveProjectHooksTrust atomically writes trustFilePath (0600) recording approval
 // for the exact SHA-256 digest of hooks.
-func SaveProjectHooksTrust(trustFilePath string, hooks []PostEditHook) error {
+func SaveProjectHooksTrust(trustFilePath string, hooks HooksConfig) error {
 	return writeTrustFile(trustFilePath, trustRecord{
 		Trusted:     true,
 		HooksSHA256: HooksDigest(hooks),

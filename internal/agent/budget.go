@@ -162,6 +162,17 @@ func (b *BudgetTracker) MaybeMaintain(
 	contextWindow int,
 	provider CompactionModelProvider,
 ) ([]llm.Message, BudgetAction, error) {
+	return b.maybeMaintain(ctx, prefix, history, contextWindow, provider, nil)
+}
+
+func (b *BudgetTracker) maybeMaintain(
+	ctx context.Context,
+	prefix PrefixSnapshot,
+	history []llm.Message,
+	contextWindow int,
+	provider CompactionModelProvider,
+	hooks LifecycleHooks,
+) ([]llm.Message, BudgetAction, error) {
 	ratio := b.UsageRatio(prefix, history, contextWindow)
 	none := BudgetAction{Kind: BudgetActionNone, RatioBefore: ratio}
 	if len(history) == 0 {
@@ -189,9 +200,30 @@ func (b *BudgetTracker) MaybeMaintain(
 		return out, action, nil
 	}
 
-	if provider != nil && !compactDisarmed && worthCompacting(prefix, history, turnStart, contextWindow) {
+	var preCompactBlockedReason string
+	var preCompactContext string
+	allowCompact := provider != nil && !compactDisarmed && worthCompacting(prefix, history, turnStart, contextWindow)
+	if allowCompact && hooks != nil {
+		dec, hErr := hooks.PreCompact(ctx, "auto")
+		if hErr != nil {
+			return history, BudgetAction{}, hErr
+		}
+		preCompactContext = dec.Context
+		if dec.Blocked {
+			allowCompact = false
+			preCompactBlockedReason = dec.Reason
+			b.mu.Lock()
+			b.compactDisarmed = true
+			b.mu.Unlock()
+		}
+	}
+
+	if allowCompact {
 		compacted, _, err := compactConversation(ctx, history[:turnStart], history[turnStart:], provider)
 		if err == nil {
+			if preCompactContext != "" && len(compacted) > 0 && compacted[0].Role == llm.RoleUser {
+				compacted[0].Content += "\n\n" + preCompactContext
+			}
 			b.Reset()
 			pct := int(math.Round(ratio * 100))
 			return compacted, BudgetAction{
@@ -210,6 +242,16 @@ func (b *BudgetTracker) MaybeMaintain(
 	// Tool results after the last assistant message are the ones the model has
 	// not seen yet; everything before it may go.
 	out, action := b.prune(history, lastIndexOfRole(history, llm.RoleAssistant), ratio)
+	if preCompactBlockedReason != "" {
+		cloned := make([]llm.Message, len(out))
+		for i, m := range out {
+			cloned[i] = cloneMessage(m)
+		}
+		if idx := lastIndexOfRole(cloned, llm.RoleUser); idx >= 0 {
+			cloned[idx].Content += "\n\n[PreCompact hook blocked automatic compaction]\n" + preCompactBlockedReason
+		}
+		out = cloned
+	}
 	return out, action, nil
 }
 

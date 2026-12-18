@@ -47,10 +47,11 @@ func Wrap(selfExe string, spec procgroup.Spec, policy Policy) (procgroup.Spec, e
 	args = append(args, spec.Args...)
 
 	return procgroup.Spec{
-		Path: selfExe,
-		Args: args,
-		Dir:  spec.Dir,
-		Env:  env,
+		Path:  selfExe,
+		Args:  args,
+		Dir:   spec.Dir,
+		Env:   env,
+		Stdin: spec.Stdin,
 	}, nil
 }
 

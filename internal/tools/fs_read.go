@@ -172,6 +172,7 @@ func (t *readFileTool) resolveReadRoot(
 
 	st := t.state
 	extDir := filepath.Dir(resolvedAbs)
+	st.hooks.NotifyApprovalNeeded(ctx, "read_file outside workspace requires approval: "+displayAbs)
 	scope, promptErr := st.approver.ApproveExternalRead(ctx, ui.ExternalReadPrompt{
 		AgentName:  ac.Name,
 		TargetPath: displayAbs,

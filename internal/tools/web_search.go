@@ -150,7 +150,7 @@ func (t *webSearchTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		Body:        reqBody,
 		NoRedirects: true,
 		OnHop: func(hopCtx context.Context, target *url.URL, isRedirect bool) error {
-			return authorizeWebTarget(hopCtx, t.st.approver, ac, "web_search", target, isRedirect)
+			return authorizeWebTarget(hopCtx, t.st.approver, t.st.hooks, ac, "web_search", target, isRedirect)
 		},
 	})
 	if err != nil {

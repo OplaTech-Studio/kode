@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -275,9 +276,222 @@ type PermissionsConfig struct {
 	DenyPaths     []string `yaml:"deny_paths,omitempty"`
 }
 
-// HooksConfig configures kode's single native YAML post-edit hook pipeline.
+// HookEvent names one lifecycle hook event.
+type HookEvent string
+
+const (
+	HookSessionStart     HookEvent = "SessionStart"
+	HookUserPromptSubmit HookEvent = "UserPromptSubmit"
+	HookPreToolUse       HookEvent = "PreToolUse"
+	HookPostToolUse      HookEvent = "PostToolUse"
+	HookStop             HookEvent = "Stop"
+	HookSubagentStop     HookEvent = "SubagentStop"
+	HookPreCompact       HookEvent = "PreCompact"
+	HookNotification     HookEvent = "Notification"
+
+	// DefaultLifecycleHookTimeout bounds one lifecycle hook run when timeout is unset.
+	DefaultLifecycleHookTimeout = Duration(30 * time.Second)
+)
+
+// AllHookEvents lists the lifecycle hook events in canonical order.
+var AllHookEvents = []HookEvent{
+	HookSessionStart,
+	HookUserPromptSubmit,
+	HookPreToolUse,
+	HookPostToolUse,
+	HookStop,
+	HookSubagentStop,
+	HookPreCompact,
+	HookNotification,
+}
+
+// LifecycleHook runs on a lifecycle event when Matcher (empty or RE2 regexp) matches.
+type LifecycleHook struct {
+	Name    string   `yaml:"name,omitempty"`
+	Matcher string   `yaml:"matcher,omitempty"`
+	Command []string `yaml:"command"`
+	Timeout Duration `yaml:"timeout,omitempty"`
+}
+
+// HooksConfig configures kode's YAML post-edit and lifecycle hook pipelines.
 type HooksConfig struct {
-	PostEdit []PostEditHook `yaml:"post_edit"`
+	PostEdit         []PostEditHook  `yaml:"post_edit,omitempty"`
+	SessionStart     []LifecycleHook `yaml:"SessionStart,omitempty"`
+	UserPromptSubmit []LifecycleHook `yaml:"UserPromptSubmit,omitempty"`
+	PreToolUse       []LifecycleHook `yaml:"PreToolUse,omitempty"`
+	PostToolUse      []LifecycleHook `yaml:"PostToolUse,omitempty"`
+	Stop             []LifecycleHook `yaml:"Stop,omitempty"`
+	SubagentStop     []LifecycleHook `yaml:"SubagentStop,omitempty"`
+	PreCompact       []LifecycleHook `yaml:"PreCompact,omitempty"`
+	Notification     []LifecycleHook `yaml:"Notification,omitempty"`
+}
+
+// IsEmpty reports whether neither post_edit nor any lifecycle event defines a hook.
+func (h HooksConfig) IsEmpty() bool {
+	return len(h.PostEdit) == 0 && !h.HasLifecycleHooks()
+}
+
+// HasLifecycleHooks reports whether any of the 8 lifecycle events defines a hook.
+func (h HooksConfig) HasLifecycleHooks() bool {
+	for _, ev := range AllHookEvents {
+		if len(h.ForEvent(ev)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// ForEvent returns the configured lifecycle hooks for ev.
+func (h HooksConfig) ForEvent(ev HookEvent) []LifecycleHook {
+	switch ev {
+	case HookSessionStart:
+		return h.SessionStart
+	case HookUserPromptSubmit:
+		return h.UserPromptSubmit
+	case HookPreToolUse:
+		return h.PreToolUse
+	case HookPostToolUse:
+		return h.PostToolUse
+	case HookStop:
+		return h.Stop
+	case HookSubagentStop:
+		return h.SubagentStop
+	case HookPreCompact:
+		return h.PreCompact
+	case HookNotification:
+		return h.Notification
+	default:
+		return nil
+	}
+}
+
+func (h *HooksConfig) slotForEvent(ev HookEvent) *[]LifecycleHook {
+	switch ev {
+	case HookSessionStart:
+		return &h.SessionStart
+	case HookUserPromptSubmit:
+		return &h.UserPromptSubmit
+	case HookPreToolUse:
+		return &h.PreToolUse
+	case HookPostToolUse:
+		return &h.PostToolUse
+	case HookStop:
+		return &h.Stop
+	case HookSubagentStop:
+		return &h.SubagentStop
+	case HookPreCompact:
+		return &h.PreCompact
+	case HookNotification:
+		return &h.Notification
+	default:
+		return nil
+	}
+}
+
+// AppendFrom appends every hook list of other onto h.
+func (h *HooksConfig) AppendFrom(other HooksConfig) {
+	h.PostEdit = append(h.PostEdit, other.PostEdit...)
+	for _, ev := range AllHookEvents {
+		slot := h.slotForEvent(ev)
+		*slot = append(*slot, other.ForEvent(ev)...)
+	}
+}
+
+func canonicalHookEventKey(raw string) (HookEvent, bool) {
+	switch raw {
+	case "SessionStart", "session_start":
+		return HookSessionStart, true
+	case "UserPromptSubmit", "user_prompt_submit":
+		return HookUserPromptSubmit, true
+	case "PreToolUse", "pre_tool_use":
+		return HookPreToolUse, true
+	case "PostToolUse", "post_tool_use":
+		return HookPostToolUse, true
+	case "Stop", "stop":
+		return HookStop, true
+	case "SubagentStop", "subagent_stop":
+		return HookSubagentStop, true
+	case "PreCompact", "pre_compact":
+		return HookPreCompact, true
+	case "Notification", "notification":
+		return HookNotification, true
+	default:
+		return "", false
+	}
+}
+
+// UnmarshalYAML decodes hooks strictly (preserving KnownFields=true semantics on
+// every nested hook entry) while accepting both PascalCase (hooks.SessionStart)
+// and snake_case (hooks.session_start) event keys.
+func (h *HooksConfig) UnmarshalYAML(value *yaml.Node) error {
+	if value == nil || (value.Kind == yaml.ScalarNode && value.Tag == "!!null") {
+		*h = HooksConfig{}
+		return nil
+	}
+	if value.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: hooks must be a YAML mapping", value.Line)
+	}
+
+	var out HooksConfig
+	seenPostEdit := false
+	seenEvents := make(map[HookEvent]string, len(AllHookEvents))
+
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		keyNode := value.Content[i]
+		valNode := value.Content[i+1]
+		key := keyNode.Value
+
+		if key == "post_edit" {
+			if seenPostEdit {
+				return fmt.Errorf("line %d: duplicate hooks.post_edit key", keyNode.Line)
+			}
+			seenPostEdit = true
+			items, err := decodeStrictYAMLSlice[PostEditHook](valNode)
+			if err != nil {
+				return fmt.Errorf("hooks.post_edit: %w", err)
+			}
+			out.PostEdit = items
+			continue
+		}
+
+		ev, ok := canonicalHookEventKey(key)
+		if !ok {
+			return fmt.Errorf("line %d: field %s not found in type config.HooksConfig", keyNode.Line, key)
+		}
+		if prev, dup := seenEvents[ev]; dup {
+			return fmt.Errorf("line %d: hooks.%s duplicates hooks.%s", keyNode.Line, key, prev)
+		}
+		seenEvents[ev] = key
+
+		items, err := decodeStrictYAMLSlice[LifecycleHook](valNode)
+		if err != nil {
+			return fmt.Errorf("hooks.%s: %w", key, err)
+		}
+		*out.slotForEvent(ev) = items
+	}
+
+	*h = out
+	return nil
+}
+
+func decodeStrictYAMLSlice[T any](node *yaml.Node) ([]T, error) {
+	if node == nil || (node.Kind == yaml.ScalarNode && node.Tag == "!!null") {
+		return nil, nil
+	}
+	raw, err := yaml.Marshal(node)
+	if err != nil {
+		return nil, err
+	}
+	var items []T
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&items); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return items, nil
 }
 
 // PostEditHook runs after an approved file edit/write inside the per-path lock.
@@ -601,7 +815,7 @@ func overlayProjectFile(path string, dst *Config) error {
 	dec.KnownFields(true)
 	if err := dec.Decode(&proj); err != nil {
 		return fmt.Errorf("decode project config %s (a project .kode.yaml may only set models.<role>.model, "+
-			"permissions.ask_commands, permissions.deny_commands, hooks.post_edit and skills.dirs; "+
+			"permissions.ask_commands, permissions.deny_commands, permissions.deny_paths, hooks and skills.dirs; "+
 			"put other settings in ~/.kode/config.yaml): %w", path, err)
 	}
 	for _, r := range []struct {
@@ -624,7 +838,7 @@ func overlayProjectFile(path string, dst *Config) error {
 	dst.RepoPermissions.AskCommands = append(dst.RepoPermissions.AskCommands, proj.Permissions.AskCommands...)
 	dst.RepoPermissions.DenyCommands = append(dst.RepoPermissions.DenyCommands, proj.Permissions.DenyCommands...)
 	dst.RepoPermissions.DenyPaths = append(dst.RepoPermissions.DenyPaths, proj.Permissions.DenyPaths...)
-	dst.ProjectHooks.PostEdit = append(dst.ProjectHooks.PostEdit, proj.Hooks.PostEdit...)
+	dst.ProjectHooks.AppendFrom(proj.Hooks)
 	dst.ProjectSkills.Dirs = append(dst.ProjectSkills.Dirs, proj.Skills.Dirs...)
 	return nil
 }
@@ -741,14 +955,22 @@ func applyDurationDefaults(cfg *Config) {
 	if cfg.Remote.SearchTimeout == 0 {
 		cfg.Remote.SearchTimeout = Duration(10 * time.Second)
 	}
-	for i := range cfg.Hooks.PostEdit {
-		if cfg.Hooks.PostEdit[i].Timeout == 0 {
-			cfg.Hooks.PostEdit[i].Timeout = Duration(5 * time.Second)
+	applyHookDurationDefaults(&cfg.Hooks)
+	applyHookDurationDefaults(&cfg.ProjectHooks)
+}
+
+func applyHookDurationDefaults(h *HooksConfig) {
+	for i := range h.PostEdit {
+		if h.PostEdit[i].Timeout == 0 {
+			h.PostEdit[i].Timeout = Duration(5 * time.Second)
 		}
 	}
-	for i := range cfg.ProjectHooks.PostEdit {
-		if cfg.ProjectHooks.PostEdit[i].Timeout == 0 {
-			cfg.ProjectHooks.PostEdit[i].Timeout = Duration(5 * time.Second)
+	for _, ev := range AllHookEvents {
+		slot := h.slotForEvent(ev)
+		for i := range *slot {
+			if (*slot)[i].Timeout == 0 {
+				(*slot)[i].Timeout = DefaultLifecycleHookTimeout
+			}
 		}
 	}
 }
@@ -830,8 +1052,8 @@ func (c Config) Validate() error {
 		}
 	}
 
-	errs = append(errs, validateHooks("hooks.post_edit", c.Hooks.PostEdit)...)
-	errs = append(errs, validateHooks("project.hooks.post_edit", c.ProjectHooks.PostEdit)...)
+	errs = append(errs, validateHooksConfig("hooks", c.Hooks)...)
+	errs = append(errs, validateHooksConfig("project.hooks", c.ProjectHooks)...)
 
 	if _, err := zapcore.ParseLevel(c.Log.Level); err != nil {
 		errs = append(errs, fmt.Errorf("log.level %q: %w", c.Log.Level, err))
@@ -856,6 +1078,14 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
+func validateHooksConfig(prefix string, cfg HooksConfig) []error {
+	errs := validateHooks(prefix+".post_edit", cfg.PostEdit)
+	for _, ev := range AllHookEvents {
+		errs = append(errs, validateLifecycleHooks(fmt.Sprintf("%s.%s", prefix, ev), cfg.ForEvent(ev))...)
+	}
+	return errs
+}
+
 func validateHooks(prefix string, hooks []PostEditHook) []error {
 	var errs []error
 	for i, h := range hooks {
@@ -867,11 +1097,32 @@ func validateHooks(prefix string, hooks []PostEditHook) []error {
 		} else if _, err := filepath.Match(h.Glob, "sample.go"); err != nil {
 			errs = append(errs, fmt.Errorf("%s[%d].glob %q is invalid: %w", prefix, i, h.Glob, err))
 		}
-		if len(h.Command) == 0 {
+		if len(h.Command) == 0 || strings.TrimSpace(h.Command[0]) == "" {
 			errs = append(errs, fmt.Errorf("%s[%d].command must not be empty", prefix, i))
 		}
 		if err := CheckHookCommand(h.Command); err != nil {
 			errs = append(errs, fmt.Errorf("%s[%d].command: %w", prefix, i, err))
+		}
+		if h.Timeout < 0 {
+			errs = append(errs, fmt.Errorf("%s[%d].timeout must be >= 0", prefix, i))
+		}
+	}
+	return errs
+}
+
+func validateLifecycleHooks(prefix string, hooks []LifecycleHook) []error {
+	var errs []error
+	for i, h := range hooks {
+		if h.Matcher != "" {
+			if _, err := regexp.Compile(h.Matcher); err != nil {
+				errs = append(errs, fmt.Errorf("%s[%d].matcher %q is invalid: %w", prefix, i, h.Matcher, err))
+			}
+		}
+		if len(h.Command) == 0 || strings.TrimSpace(h.Command[0]) == "" {
+			errs = append(errs, fmt.Errorf("%s[%d].command must not be empty", prefix, i))
+		}
+		if h.Timeout < 0 {
+			errs = append(errs, fmt.Errorf("%s[%d].timeout must be >= 0", prefix, i))
 		}
 	}
 	return errs

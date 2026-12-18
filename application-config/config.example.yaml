@@ -102,6 +102,20 @@ hooks:
       glob: "*.go"
       command: ["gofmt", "-w", "{file}"]
       timeout: "5s"
+  # Lifecycle hooks receive a JSON event payload on stdin (default timeout 30s).
+  # Events (PascalCase or snake_case): SessionStart, UserPromptSubmit,
+  # PreToolUse, PostToolUse, Stop, SubagentStop, PreCompact, Notification.
+  # Exit 0 continues (optional stdout JSON: {"additionalContext": "..."}, and
+  # on PreToolUse {"decision": "block"|"ask", "reason": "..."} or
+  # {"updated_input": {...}} re-evaluated by permissions); exit 2 blocks with
+  # stderr feedback; any other non-zero exit logs a bounded warning.
+  # Project .kode.yaml hooks run inside the OS sandbox after folder trust.
+  # PreToolUse:
+  #   - matcher: "^(bash|edit_file|write_file)$"
+  #     command: ["/path/to/pre-tool-check"]
+  #     timeout: "30s"
+  # Notification:
+  #   - command: ["/path/to/notify-hook"]
 
 skills:
   dirs: []

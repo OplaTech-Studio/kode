@@ -113,7 +113,7 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 			"Accept":     webFetchAcceptHeader,
 		},
 		OnHop: func(hopCtx context.Context, target *url.URL, isRedirect bool) error {
-			return authorizeWebTarget(hopCtx, t.st.approver, ac, "web_fetch", target, isRedirect)
+			return authorizeWebTarget(hopCtx, t.st.approver, t.st.hooks, ac, "web_fetch", target, isRedirect)
 		},
 	})
 	if err != nil {
@@ -225,6 +225,7 @@ func (e *webApprovalRequiredError) Error() string { return e.reason }
 func authorizeWebTarget(
 	ctx context.Context,
 	approver Approver,
+	hooks *hookExecutor,
 	ac AgentContext,
 	toolName string,
 	target *url.URL,
@@ -238,6 +239,12 @@ func authorizeWebTarget(
 		return &webPolicyDeniedError{reason: err.Error()}
 	}
 	dec, reason := ac.Authorizer.EvaluateDomain(domain)
+	if dec == agent.DecisionAllow {
+		if askReason := hookForceAskFromContext(ctx); askReason != "" {
+			dec = agent.DecisionAsk
+			reason = "PreToolUse hook: " + askReason
+		}
+	}
 	switch dec {
 	case agent.DecisionAllow:
 		return nil
@@ -257,6 +264,9 @@ func authorizeWebTarget(
 		reason = "critical in auto mode: " + reason
 	}
 
+	if hooks != nil {
+		hooks.NotifyApprovalNeeded(ctx, toolName+" requires approval for domain: "+domain)
+	}
 	res, err := wa.ApproveWeb(ctx, ui.WebPrompt{
 		AgentName:        ac.Name,
 		IsSubagent:       ac.IsSubagent,

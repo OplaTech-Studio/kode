@@ -302,6 +302,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		SelfExecutable:      a.SelfExecutable,
 		Runner:              a.commandRunner,
 		SubdirRules:         subdirFn,
+		OnHookWarning:       a.notice,
 		PostEditDiagnostics: lspMgr.PostEditDiagnostics,
 	})
 	if err != nil {
@@ -484,12 +485,13 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	}
 
 	return reg.RegisterProvider(ctx, memory.NewProvider(memory.ProviderOptions{
-		Engine:        graph,
-		Pinned:        a.PinnedMemory,
-		Approver:      approver,
-		Remote:        remote,
-		OnSyncWarning: onSyncWarn,
-		OnAutoPin:     func(line string) { a.notice("pinned to MEMORY.md: " + line) },
+		Engine:           graph,
+		Pinned:           a.PinnedMemory,
+		Approver:         approver,
+		Remote:           remote,
+		OnSyncWarning:    onSyncWarn,
+		OnAutoPin:        func(line string) { a.notice("pinned to MEMORY.md: " + line) },
+		OnApprovalNeeded: reg.NotifyApprovalNeeded,
 	}))
 }
 
@@ -501,7 +503,7 @@ func (a *app) attachArtifactTools(ctx context.Context, reg *tools.Registry, appr
 	}
 	var reviewer artifact.PlanReviewer
 	if p, ok := approver.(*ui.Prompter); ok {
-		reviewer = planReviewer{prompter: p, store: a.Artifacts}
+		reviewer = planReviewer{prompter: p, store: a.Artifacts, notify: reg.NotifyApprovalNeeded}
 	}
 	return reg.RegisterProvider(ctx, artifact.NewProvider(artifact.ProviderOptions{
 		Store:         a.Artifacts,
@@ -662,6 +664,20 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 	return runInteractiveREPL(ctx, instance, renderer, styles, stdin, stdout, opts)
 }
 
+func (a *app) fireSessionStart(ctx context.Context, sess *agent.Session, source string) error {
+	if a == nil || a.Tools == nil {
+		return nil
+	}
+	extraCtx, err := a.Tools.RunSessionStart(ctx, source)
+	if err != nil {
+		return err
+	}
+	if extraCtx != "" && sess != nil {
+		sess.AddUserContext(extraCtx)
+	}
+	return nil
+}
+
 func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*agent.Session, *agent.Loop, error) {
 	var skillsLoader func() []agent.SkillSummary
 	if a.Skills != nil {
@@ -670,6 +686,10 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	var agentsLoader func() []agent.CustomAgent
 	if a.Agents != nil {
 		agentsLoader = a.Agents.Active
+	}
+	var lifecycle agent.LifecycleHooks
+	if a.Tools != nil {
+		lifecycle = a.Tools.LifecycleHooks()
 	}
 	fullExec := agent.NewExecutorWithSubagents(tools.AsAgentExecutor(a.Tools), agent.SubagentOptions{
 		Router:             a.LLMRouter,
@@ -683,6 +703,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		ScopeBinder:        tools.BindSubagentScope,
 		WorktreeFactory:    a.newGitWorktreeFactory(approver),
 		Hooks:              subHooks,
+		LifecycleHooks:     lifecycle,
 	})
 	a.Subagents = fullExec
 
@@ -697,6 +718,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 			ToolsLoader:      fullExec.Specs,
 			SkillsLoader:     skillsLoader,
 		},
+		LifecycleHooks: lifecycle,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -709,6 +731,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		Session:            sess,
 		Router:             a.LLMRouter,
 		Executor:           fullExec,
+		LifecycleHooks:     lifecycle,
 		ScopeContext: func(parentCtx context.Context) context.Context {
 			return tools.WithAgentContext(parentCtx, tools.AgentContext{
 				Name:        "main",
@@ -808,13 +831,19 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 	}
 	activeSess := newActiveSession()
 	instance.Artifacts.SetSession(activeSess.currentID)
+	instance.Tools.SetSession(activeSess.currentID)
 	resumer := &appSessionResumer{app: instance, session: sess, active: activeSess}
+	startSource := "startup"
 	if strings.TrimSpace(resumeSelector) != "" {
 		notice, rErr := resumer.Resume(ctx, resumeSelector)
 		if rErr != nil {
 			return rErr
 		}
 		activity.Info(notice)
+		startSource = "resume"
+	}
+	if err := instance.fireSessionStart(ctx, sess, startSource); err != nil {
+		return err
 	}
 
 	var activeStream *ui.StreamSession
@@ -1139,6 +1168,7 @@ func runInteractiveREPL(
 	}
 	activeSess := newActiveSession()
 	instance.Artifacts.SetSession(activeSess.currentID)
+	instance.Tools.SetSession(activeSess.currentID)
 	resumer := &appSessionResumer{app: instance, session: session, active: activeSess, transcript: renderer}
 	artifacts := &artifactUI{
 		app: instance, store: instance.Artifacts, prompter: prompter, renderer: renderer,
@@ -1156,10 +1186,15 @@ func runInteractiveREPL(
 			_, _ = io.WriteString(stdout, styles.Dim("Resume this session with: kode --resume "+ui.TermSafe(id))+"\n")
 		}
 	}
+	startSource := "startup"
 	if strings.TrimSpace(opts.ResumeSession) != "" {
 		if _, rErr := resumer.Resume(ctx, opts.ResumeSession); rErr != nil {
 			return rErr
 		}
+		startSource = "resume"
+	}
+	if err := instance.fireSessionStart(ctx, session, startSource); err != nil {
+		return err
 	}
 
 	sbStatus := instance.SandboxStatus
@@ -2490,7 +2525,7 @@ func (h *headlessApprover) ApproveExternalRead(_ context.Context, req ui.Externa
 }
 
 func (h *headlessApprover) ApproveProjectHooks(_ context.Context, req ui.ProjectHooksPrompt) (bool, error) {
-	h.notice("skipped untrusted project post-edit hooks in %s (no one can approve in -p mode)", oneLine(req.WorktreeRoot))
+	h.notice("skipped untrusted project hooks in %s (no one can approve in -p mode)", oneLine(req.WorktreeRoot))
 	return false, nil
 }
 

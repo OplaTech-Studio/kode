@@ -382,7 +382,7 @@ func writeSBPLRule(b *strings.Builder, action, filter string, paths []string) er
 // every background job of a non-interactive shell, it starts with SIGINT and
 // SIGQUIT ignored.
 const seatbeltReaper = `trap 'kill -9 -1 2>/dev/null; exit 143' HUP INT TERM
-"$@" 3>&- &
+"$@" <&0 3>&- &
 wait $!
 echo $? >&3
 kill -9 -1`
@@ -409,6 +409,7 @@ func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy)
 		Args:     args,
 		Dir:      spec.Dir,
 		Env:      env,
+		Stdin:    spec.Stdin,
 		StatusFD: true,
 	}, nil
 }

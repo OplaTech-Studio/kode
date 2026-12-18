@@ -178,7 +178,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
   | plan | no edits | ask |
 
 - `deny_commands`, `ask_commands` and `allow_commands` rules match command prefixes after the shell command is parsed. `--allow "go test"` adds a rule for one run.
-- Model-run shell commands and post-edit hooks run in Seatbelt (macOS) or Landlock (Linux): writes only inside the worktree and a project tmp dir, no network unless you approve it, and credential stores and shell histories under your home directory unreadable.
+- Model-run shell commands and project hooks run in Seatbelt (macOS) or Landlock (Linux): writes only inside the worktree and a project tmp dir, no network unless you approve it, and credential stores and shell histories under your home directory unreadable.
 - `!` bash mode is for you: the command runs unsandboxed as you, and its output joins your next message.
 
 ### Context and caching
@@ -219,6 +219,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - Opt-in web search (`web_search`): queries SearXNG, Brave Search, or Tavily when `web.search` is set in `~/.kode/config.yaml`, under the same per-domain permissions.
 - Background processes (`bash` with `run_in_background`, `bash_output`, `bash_kill`): run up to 8 long-lived commands in their own process group inside the OS sandbox under the same permission rules, inspect or stop them from `/bashes`, and reap the whole group on exit.
 - Post-edit hooks in YAML (for example `gofmt -w {file}` on `*.go`), run inside the sandbox.
+- Lifecycle hooks on `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `PreCompact` and `Notification`: JSON event payload on stdin, exit `2` to block, `PreToolUse` `updated_input` re-evaluated by permissions, and project hooks gated by folder trust inside the OS sandbox.
 - `kode -p` for scripts: approvals cannot be answered there, so anything that needs one is denied and reported on stderr unless `--allow` or `--permission-mode` permits it.
 - Structured `-p` output with `--output-format text|json|stream-json`: `json` writes one result object (session ID, token usage, cost, turn count, duration) and `stream-json` writes NDJSON `system/init`, `assistant`, `tool_use`, `tool_result` and `result` events on stdout with notices on stderr; exits `0` on success, `1` on runtime or incomplete-turn errors and `2` on invalid flags.
 
@@ -242,7 +243,7 @@ Start from [`application-config/config.example.yaml`](application-config/config.
 | --- | --- | --- |
 | `~/.kode/config.yaml` | you | everything: providers, models and pricing, permissions, hooks, skills, LSP, remote sync, UI, logging |
 | `~/.kode/.env` | you | API keys such as `KODE_API_KEY`; a project's own `.env` is never read |
-| `.kode.yaml` in a project | the repository | only a model already listed in your `models.choices`, extra ask and deny rules, skill directories, and post-edit hooks (after the folder-trust prompt) |
+| `.kode.yaml` in a project | the repository | only a model already listed in your `models.choices`, extra ask and deny rules, skill directories, and project hooks (after the folder-trust prompt) |
 
 A cloned repository therefore cannot change your provider, read your API key, widen your allow rules or turn on remote sync.
 
@@ -263,7 +264,7 @@ Environment overrides:
 
 ## Security model
 
-- **What runs sandboxed:** every shell command the model runs and every project post-edit hook, in Seatbelt on macOS or Landlock on Linux. Writes are limited to the worktree and the project tmp dir; network is off unless you approve a command that needs it. If the OS offers no sandbox (for example a Linux kernel without Landlock; `/doctor` reports it), commands not covered by an allow rule still ask, and auto mode falls back to accept edits.
+- **What runs sandboxed:** every shell command the model runs and every project hook, in Seatbelt on macOS or Landlock on Linux. Writes are limited to the worktree and the project tmp dir; network is off unless you approve a command that needs it. If the OS offers no sandbox (for example a Linux kernel without Landlock; `/doctor` reports it), commands not covered by an allow rule still ask, and auto mode falls back to accept edits.
 - **What asks:** file edits (outside accept edits, auto and plan), commands not covered by an allow rule, anything matching an ask rule, and in auto mode anything the sandbox cannot contain. Deny rules always win.
 - **What does not ask:** your own `!` commands, which run unsandboxed because you typed them.
 - **API keys exported in your shell** are removed from kode's own environment at startup, so commands kode runs cannot read them back, even on a Mac with SIP disabled.
