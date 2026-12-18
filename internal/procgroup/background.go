@@ -166,6 +166,7 @@ type Background struct {
 // detached from caller turn cancellation so it outlives the turn that started it,
 // while honoring optional opts.Timeout and full group/orphan reaping on exit or Kill.
 func StartBackground(ctx context.Context, spec Spec, opts BackgroundOptions) (*Background, error) {
+	defer closeFiles(spec.ExtraFiles)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -192,15 +193,10 @@ func StartBackground(ctx context.Context, spec Spec, opts BackgroundOptions) (*B
 	cmd.Stderr = out
 	setGroupCancel(cmd)
 
-	var statusR *os.File
-	if spec.StatusFD {
-		r, w, err := os.Pipe()
-		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("status pipe: %w", err)
-		}
-		statusR = r
-		cmd.ExtraFiles = []*os.File{w}
+	statusR, err := attachExtraFiles(cmd, spec)
+	if err != nil {
+		cancel()
+		return nil, err
 	}
 
 	if err := startTracked(cmd); err != nil {

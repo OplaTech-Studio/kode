@@ -41,6 +41,11 @@ type Spec struct {
 	// sandbox, the sender included) writes the wrapped command's decimal exit
 	// status there first, and Run reports that status instead of the kill.
 	StatusFD bool
+	// ExtraFiles become the child's descriptors from fd 3 on (exec.Cmd
+	// semantics). procgroup owns them: the parent's copies are closed once the
+	// child has started or the launch failed. They cannot be combined with
+	// StatusFD, which also claims fd 3.
+	ExtraFiles []*os.File
 }
 
 // Result holds captured output and exit status from a finished one-shot subprocess.
@@ -73,6 +78,7 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 // Non-zero exit codes from the child process are returned via Result.ExitCode
 // with a nil error (unless ctx was canceled or the process failed to launch).
 func Run(ctx context.Context, spec Spec) (Result, error) {
+	defer closeFiles(spec.ExtraFiles)
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -99,22 +105,19 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 
 	setGroupCancel(cmd)
 
-	var statusR *os.File
-	if spec.StatusFD {
-		r, w, err := os.Pipe()
-		if err != nil {
-			return Result{}, fmt.Errorf("status pipe: %w", err)
-		}
-		defer func() { _ = r.Close() }()
-		statusR = r
-		cmd.ExtraFiles = []*os.File{w}
+	statusR, err := attachExtraFiles(cmd, spec)
+	if err != nil {
+		return Result{}, err
+	}
+	if statusR != nil {
+		defer func() { _ = statusR.Close() }()
 	}
 	if err := startTracked(cmd); err != nil {
 		closeExtraFiles(cmd)
 		return Result{}, fmt.Errorf("start %s: %w", spec.Path, err)
 	}
 	closeExtraFiles(cmd)
-	err := cmd.Wait()
+	err = cmd.Wait()
 	reapGroup(cmd.Process.Pid)
 	untrack(cmd.Process.Pid)
 	reapOrphans()
@@ -146,6 +149,7 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 // and writes the terminal only through these descriptors; the caller hands
 // the terminal over first. It returns the exit code.
 func RunAttached(ctx context.Context, spec Spec, stdin, stdout, stderr *os.File) (int, error) {
+	defer closeFiles(spec.ExtraFiles)
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -154,6 +158,7 @@ func RunAttached(ctx context.Context, spec Spec, stdin, stdout, stderr *os.File)
 	cmd.Env = spec.Env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	cmd.ExtraFiles = spec.ExtraFiles
 	setGroupCancel(cmd)
 	if err := startTracked(cmd); err != nil {
 		return 0, fmt.Errorf("start %s: %w", spec.Path, err)
@@ -190,6 +195,7 @@ type Process struct {
 
 // Start launches spec in its own process group with piped stdin, stdout, and stderr.
 func Start(ctx context.Context, spec Spec) (*Process, error) {
+	defer closeFiles(spec.ExtraFiles)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -216,17 +222,12 @@ func Start(ctx context.Context, spec Spec) (*Process, error) {
 	}
 
 	setGroupCancel(cmd)
-	var statusR *os.File
-	if spec.StatusFD {
-		r, w, pipeErr := os.Pipe()
-		if pipeErr != nil {
-			_ = stdin.Close()
-			_ = stdout.Close()
-			_ = stderr.Close()
-			return nil, fmt.Errorf("status pipe: %w", pipeErr)
-		}
-		statusR = r
-		cmd.ExtraFiles = []*os.File{w}
+	statusR, err := attachExtraFiles(cmd, spec)
+	if err != nil {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		return nil, err
 	}
 	if err := startTracked(cmd); err != nil {
 		closeExtraFiles(cmd)
@@ -321,6 +322,30 @@ func killGroup(pgid int, sig syscall.Signal) error {
 		return nil
 	}
 	return err
+}
+
+// attachExtraFiles gives the child either the StatusFD pipe's write end or
+// spec.ExtraFiles from fd 3 on, and returns the status pipe's read end.
+func attachExtraFiles(cmd *exec.Cmd, spec Spec) (*os.File, error) {
+	if !spec.StatusFD {
+		cmd.ExtraFiles = spec.ExtraFiles
+		return nil, nil
+	}
+	if len(spec.ExtraFiles) > 0 {
+		return nil, errors.New("StatusFD and ExtraFiles both claim fd 3")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("status pipe: %w", err)
+	}
+	cmd.ExtraFiles = []*os.File{w}
+	return r, nil
+}
+
+func closeFiles(files []*os.File) {
+	for _, f := range files {
+		_ = f.Close()
+	}
 }
 
 func closeExtraFiles(cmd *exec.Cmd) {
