@@ -1413,7 +1413,12 @@ func runInteractiveREPL(
 		}
 		renderer.BlankLine()
 		if agentPrompt != "" {
+			release := func() {}
+			if name, _, _ := slash.ParseSlash(trimmed); name == "init" && instance.Tools != nil {
+				release = instance.Tools.AskBeforeReplacing(slash.InitRulesFile)
+			}
 			turn(agentPrompt, images)
+			release()
 			instance.Files.Invalidate()
 		}
 	}
@@ -1963,7 +1968,7 @@ func expandOneShotPrompt(
 	activity *ui.Activity,
 	prompt string,
 ) (string, error) {
-	resolvedPrompt, initNotice, slashMatched, err := expandLeadingSlash(instance.Skills, instance.Workspace.WorktreeRoot, prompt)
+	resolvedPrompt, initNotice, slashMatched, err := expandLeadingSlash(instance.Skills, instance.Tools, instance.Workspace.WorktreeRoot, prompt)
 	if err != nil {
 		return "", err
 	}
@@ -1990,14 +1995,20 @@ func expandOneShotPrompt(
 
 // expandLeadingSlash turns a -p prompt that starts with /init or a skill
 // command into the turn it stands for; notice is the line /init shows first.
+// For /init, guard (when set) asks before the turn replaces the root
+// AGENTS.md.
 // Any other prompt is returned unchanged with matched == false.
-func expandLeadingSlash(cat *slash.Catalog, worktreeRoot, prompt string) (expanded, notice string, matched bool, err error) {
+func expandLeadingSlash(cat *slash.Catalog, guard *tools.Registry, worktreeRoot, prompt string) (expanded, notice string, matched bool, err error) {
 	name, args, ok := slash.ParseSlash(prompt)
 	if !ok || name == "" {
 		return prompt, "", false, nil
 	}
 	if name == "init" {
 		exp, initNote, initErr := slash.InitPrompt(worktreeRoot, args)
+		if initErr == nil && guard != nil {
+			// The one -p turn is the /init turn, so the guard stays on.
+			_ = guard.AskBeforeReplacing(slash.InitRulesFile)
+		}
 		return exp, initNote, true, initErr
 	}
 	if cat == nil {

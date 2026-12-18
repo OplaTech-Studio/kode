@@ -17,6 +17,11 @@ const (
 	claudeFile = "CLAUDE.md"
 )
 
+// InitRulesFile is the root rule file an /init turn writes or merges into.
+// The caller makes replacing it ask for approval in every mode during that
+// turn (tools.Registry.AskBeforeReplacing).
+const InitRulesFile = agentsFile
+
 // ruleFileState is what /init found at a root rule file's path.
 type ruleFileState int
 

@@ -105,7 +105,7 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 			IsError: true,
 		}, nil
 	}
-	if decision == agent.DecisionAllow && hookForceAskFromContext(ctx) != "" {
+	if decision == agent.DecisionAllow && t.state.forcedEditAsk(ctx, relPath) {
 		decision = agent.DecisionAsk
 	}
 
@@ -215,7 +215,7 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 			IsError: true,
 		}, nil
 	}
-	if decision == agent.DecisionAllow && hookForceAskFromContext(ctx) != "" {
+	if decision == agent.DecisionAllow && t.state.forcedEditAsk(ctx, relPath) {
 		decision = agent.DecisionAsk
 	}
 
@@ -304,9 +304,9 @@ func (s *sharedFSState) promptEditApproval(
 		Path:       filepath.ToSlash(relPath),
 		OldContent: oldStr,
 		NewContent: newStr,
-		// A hook's "ask" holds even when the policy allows the edit.
+		// A forced ask holds even when the policy allows the edit.
 		Recheck: func() bool {
-			return hookForceAskFromContext(ctx) == "" && ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionAllow
+			return !s.forcedEditAsk(ctx, relPath) && ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionAllow
 		},
 	})
 	if err != nil {
@@ -677,6 +677,57 @@ func readWorkspaceFileForWrite(root *os.Root, relPath string) ([]byte, os.FileMo
 		}
 	}
 	return data, info.Mode().Perm(), true, nil
+}
+
+// forcedEditAsk reports whether an edit of relPath must ask whatever the
+// mode allows: a PreToolUse hook asked, or the file is one AskBeforeReplacing
+// protects.
+func (s *sharedFSState) forcedEditAsk(ctx context.Context, relPath string) bool {
+	if hookForceAskFromContext(ctx) != "" {
+		return true
+	}
+	s.askBeforeMu.Lock()
+	protected := s.askBefore
+	s.askBeforeMu.Unlock()
+	if len(protected) == 0 {
+		return false
+	}
+	info, err := s.wsRoot.Stat(relPath)
+	if err != nil {
+		return false // a new file replaces nothing
+	}
+	for _, p := range protected {
+		if os.SameFile(p, info) {
+			return true
+		}
+	}
+	return false
+}
+
+// AskBeforeReplacing makes edit_file and write_file ask before changing any of
+// the given existing workspace files, in every mode, until release is called.
+// /init uses it for the root AGENTS.md, which every later session reads as
+// instructions. Files are matched by identity, so another spelling or a hard
+// link of the same file asks too; a file that does not exist yet is skipped.
+func (r *Registry) AskBeforeReplacing(relPaths ...string) (release func()) {
+	if r == nil || r.fsState == nil || r.fsState.wsRoot == nil {
+		return func() {}
+	}
+	st := r.fsState
+	var infos []os.FileInfo
+	for _, p := range relPaths {
+		if info, err := st.wsRoot.Lstat(p); err == nil && info.Mode().IsRegular() {
+			infos = append(infos, info)
+		}
+	}
+	st.askBeforeMu.Lock()
+	st.askBefore = infos
+	st.askBeforeMu.Unlock()
+	return func() {
+		st.askBeforeMu.Lock()
+		st.askBefore = nil
+		st.askBeforeMu.Unlock()
+	}
 }
 
 func mkdirAllViaRoot(root *os.Root, relDir string) error {

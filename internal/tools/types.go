@@ -290,6 +290,11 @@ type sharedFSState struct {
 	rootsMu       sync.Mutex
 	tmpRoot       *os.Root
 	externalRoots map[string]*os.Root
+
+	// askBefore holds files whose replacement asks in every mode while set
+	// (the root AGENTS.md during /init), matched by file identity.
+	askBeforeMu sync.Mutex
+	askBefore   []os.FileInfo
 }
 
 func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {

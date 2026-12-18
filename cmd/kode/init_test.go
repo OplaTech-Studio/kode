@@ -756,3 +756,62 @@ func TestInitRespectsPlanModeAndEscapesControlSequencesInApprovalDiff(t *testing
 		}
 	})
 }
+
+// In accept-edits mode an /init turn still asks before it changes the
+// existing root AGENTS.md, which every later session reads as instructions;
+// the next ordinary turn edits it without asking again.
+func TestInitAsksBeforeReplacingRootAgentsFileEvenInAcceptEdits(t *testing.T) {
+	t.Parallel()
+
+	const initialAgents = "# Rules\n\n- Keep it small.\n"
+	var step atomic.Int32
+	srv := newFakeSSEServer(t, func(int, int) []string {
+		switch step.Add(1) {
+		case 1:
+			return []string{sseToolCallFrame("r1", "read_file", map[string]any{"path": "AGENTS.md"}), `data: [DONE]`}
+		case 2:
+			return []string{sseToolCallFrame("e1", "edit_file", map[string]any{
+				"path": "AGENTS.md", "old_text": "- Keep it small.\n", "new_text": "- Keep it small.\n- Run go test.\n",
+			}), `data: [DONE]`}
+		case 3:
+			return sseTextFrames("init done")
+		case 4:
+			return []string{sseToolCallFrame("r2", "read_file", map[string]any{"path": "AGENTS.md"}), `data: [DONE]`}
+		case 5:
+			return []string{sseToolCallFrame("e2", "edit_file", map[string]any{
+				"path": "AGENTS.md", "old_text": "- Run go test.\n", "new_text": "- Run go test ./...\n",
+			}), `data: [DONE]`}
+		default:
+			return sseTextFrames("second done")
+		}
+	})
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n")
+	agentsPath := filepath.Join(repoDir, "AGENTS.md")
+	if err := os.WriteFile(agentsPath, []byte(initialAgents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		_, _ = io.WriteString(inW, "/init\r")
+		waitForOutput(t, &outBuf, "Do you want to make this edit to AGENTS.md?")
+		_, _ = io.WriteString(inW, "1")
+		waitForOutput(t, &outBuf, "init done")
+		_, _ = io.WriteString(inW, "tighten the test rule\r")
+		waitForOutput(t, &outBuf, "second done")
+		_, _ = io.WriteString(inW, "/quit\r")
+	}()
+	if err := runApp(context.Background(), cliOptions{
+		CWD: repoDir, HomeDir: homeDir, PermissionMode: "acceptEdits", Terminal: ui.Terminal(fakeAppTTY{}),
+	}, inR, &outBuf, &bytes.Buffer{}); err != nil {
+		t.Fatalf("runApp: %v", err)
+	}
+	if got := strings.Count(outBuf.String(), "Do you want to make this edit to AGENTS.md?"); got != 1 {
+		t.Fatalf("edit dialogs for AGENTS.md = %d, want 1 (the /init turn only):\n%s", got, outBuf.String())
+	}
+	if got, _ := os.ReadFile(agentsPath); string(got) != "# Rules\n\n- Keep it small.\n- Run go test ./...\n" {
+		t.Fatalf("AGENTS.md = %q", got)
+	}
+}
