@@ -218,6 +218,10 @@ func newEventScrubber(cfg config.Config) *eventScrubber {
 	collectURL(cfg.Remote.URL)
 	add(cfg.Web.Search.APIKey.Value())
 	collectURL(cfg.Web.Search.URL)
+	// A model name can be a URL with credentials in it.
+	for _, m := range append([]config.ModelSpec{cfg.Models.Main, cfg.Models.Fast, cfg.Models.Compact, cfg.Models.Embedding}, cfg.Models.Choices...) {
+		collectURL(m.Model)
+	}
 
 	lits := make([]string, 0, len(seen))
 	for k := range seen {
@@ -272,6 +276,27 @@ func (s *eventScrubber) scrubNoANSI(text string) string {
 	text = urlQuerySecretRe.ReplaceAllString(text, "${1}"+redactedToken)
 	text = httpHeaderSecretRe.ReplaceAllString(text, "${1}${2}"+redactedToken)
 	return text
+}
+
+// CleanModelText scrubs text the model wrote (assistant deltas and the final
+// result) without changing ordinary prose: it strips terminal escapes and
+// redacts the secrets kode holds and well-known token shapes, but not
+// header, query or NAME=value look-alikes, so an example such as
+// curl -H "Authorization: Bearer $TOKEN" passes through as written.
+func (s *eventScrubber) CleanModelText(text string) string {
+	return s.scrubModelNoANSI(stripANSI(text))
+}
+
+func (s *eventScrubber) scrubModelNoANSI(text string) string {
+	if text == "" {
+		return ""
+	}
+	if s != nil {
+		for _, lit := range s.literals {
+			text = strings.ReplaceAll(text, lit, redactedToken)
+		}
+	}
+	return memory.ScrubSecretTokens(text)
 }
 
 func (s *eventScrubber) CleanBoundedToolResult(content string) string {
@@ -478,7 +503,7 @@ func (d *assistantDeltaStream) Push(delta string) string {
 	if cut <= 0 {
 		return ""
 	}
-	emit := d.scrubber.scrubNoANSI(d.pending[:cut])
+	emit := d.scrubber.scrubModelNoANSI(d.pending[:cut])
 	d.pending = d.pending[cut:]
 	return emit
 }
@@ -489,7 +514,7 @@ func (d *assistantDeltaStream) Flush() string {
 	if d.pending == "" {
 		return ""
 	}
-	emit := d.scrubber.scrubNoANSI(d.pending)
+	emit := d.scrubber.scrubModelNoANSI(d.pending)
 	d.pending = ""
 	return emit
 }
@@ -684,7 +709,14 @@ func runStructuredOneShotPrint(
 	enc := newJSONLineWriter(stdout)
 	activeSess := newActiveSession()
 
+	// writeFinal reports the turn's result. Model text keeps its wording
+	// (CleanModelText); an error string also gets the header, query and
+	// NAME=value heuristics, since it may echo an upstream request.
 	writeFinal := func(subtype, resultText string, steps int, isErr bool) error {
+		clean := scrubber.Clean(resultText)
+		if !isErr {
+			clean = scrubber.CleanModelText(resultText)
+		}
 		var sum llm.UsageSummary
 		if instance.LLMRouter != nil {
 			sum = instance.LLMRouter.Summary()
@@ -692,7 +724,7 @@ func runStructuredOneShotPrint(
 		return enc.Write(printResultEvent{
 			Type:      "result",
 			Subtype:   subtype,
-			Result:    scrubber.Clean(resultText),
+			Result:    clean,
 			SessionID: activeSess.currentID(),
 			Usage: printTokenUsage{
 				Input:  sum.InputTokens,

@@ -704,6 +704,18 @@ func TestStructuredPrintScrubsSecretsAcrossAllEventsAndErrors(t *testing.T) {
 	assertNoSecretLeaked(t, "stream-json stdout", streamOut.String())
 	assertNoSecretLeaked(t, "stream-json stderr", streamErr.String())
 	events, rawObjs := decodeNDJSONLines(t, streamOut.String())
+	// A secret split across two SSE deltas only shows up once the deltas are
+	// joined, which is what a consumer of the stream does.
+	var joined strings.Builder
+	for _, ev := range events {
+		if ev.Type == "assistant" {
+			joined.WriteString(ev.Delta)
+		}
+	}
+	if !strings.Contains(joined.String(), "leaked: ") {
+		t.Fatalf("assistant deltas missing the reply text: %q", joined.String())
+	}
+	assertNoSecretLeaked(t, "joined assistant deltas", joined.String())
 	for _, forbiddenKey := range []string{"base_url", "api_key", "api_key_env", "headers", "providers"} {
 		if _, exists := rawObjs[0][forbiddenKey]; exists {
 			t.Errorf("system/init must never include %q: %v", forbiddenKey, rawObjs[0])
@@ -978,5 +990,82 @@ func TestRunCLIReturnsDocumentedExitCodes(t *testing.T) {
 	evs, _ = decodeNDJSONLines(t, out.String())
 	if len(evs) != 1 || !evs[0].IsError {
 		t.Errorf("exit 1 JSON = %+v, want error result object on stdout", evs)
+	}
+}
+
+// Structured output never rewrites ordinary model text: shell examples with
+// $VAR placeholders and header-looking code pass through unchanged, and the
+// json result equals the text-mode output for the same reply. A key kode
+// actually holds is still redacted.
+func TestStructuredPrintKeepsOrdinaryModelTextAndRedactsRealKeys(t *testing.T) {
+	t.Parallel()
+
+	const realKey = "kode-held-provider-key-5566778899"
+	reply := `Run curl -H "Authorization: Bearer $TOKEN" https://api.example/v1 and in Go req.Header.Set("X-Api-Key: ", key); ` +
+		`export API_KEY=$TOKEN or paste YOUR_API_KEY into ?api_key=YOUR_API_KEY.`
+
+	run := func(t *testing.T, answer, format string) string {
+		t.Helper()
+		srv := newFakeSSEServer(t, func(int, int) []string {
+			// Split the reply across deltas to exercise the stream holdback.
+			mid := len(answer) / 2
+			first, _ := json.Marshal(answer[:mid])
+			second, _ := json.Marshal(answer[mid:])
+			return []string{
+				`data: {"choices":[{"delta":{"content":` + string(first) + `}}]}`,
+				`data: {"choices":[{"delta":{"content":` + string(second) + `}}]}`,
+				`data: [DONE]`,
+			}
+		})
+		base := t.TempDir()
+		homeDir := filepath.Join(base, "home")
+		repoDir := filepath.Join(base, "repo")
+		if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeTestProviderConfig(t, homeDir, srv.URL)
+		if err := os.WriteFile(filepath.Join(homeDir, ".env"), []byte("KODE_API_KEY="+realKey+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := runApp(context.Background(), cliOptions{
+			CWD: repoDir, HomeDir: homeDir, PrintPrompt: "explain", OutputFormat: format,
+		}, strings.NewReader(""), &out, &bytes.Buffer{}); err != nil {
+			t.Fatalf("runApp %s: %v", format, err)
+		}
+		switch format {
+		case "text":
+			return strings.TrimSpace(out.String())
+		case "json":
+			evs, _ := decodeNDJSONLines(t, out.String())
+			return evs[len(evs)-1].Result
+		default:
+			evs, _ := decodeNDJSONLines(t, out.String())
+			var b strings.Builder
+			for _, ev := range evs {
+				if ev.Type == "assistant" {
+					b.WriteString(ev.Delta)
+				}
+			}
+			return b.String()
+		}
+	}
+
+	textOut := run(t, reply, "text")
+	if textOut != reply {
+		t.Fatalf("text output = %q, want the reply unchanged", textOut)
+	}
+	for _, format := range []string{"json", "stream-json"} {
+		if got := run(t, reply, format); got != textOut {
+			t.Errorf("%s model text = %q, want the text-mode output %q", format, got, textOut)
+		}
+	}
+
+	leaky := "the key is " + realKey + " and sk-proj-1234567890abcdefghijklmnop"
+	for _, format := range []string{"json", "stream-json"} {
+		got := run(t, leaky, format)
+		if strings.Contains(got, realKey) || strings.Contains(got, "sk-proj-1234567890") || !strings.Contains(got, "[redacted]") {
+			t.Errorf("%s did not redact a real key: %q", format, got)
+		}
 	}
 }

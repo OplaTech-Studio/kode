@@ -20,6 +20,17 @@ var secretTokenRes = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*`),
 }
 
+// ScrubSecretTokens replaces only well-known credential shapes (sk- keys,
+// GitHub, AWS and Slack tokens, JWTs, bearer tokens, PEM private keys), not
+// NAME=value pairs: for prose such as model output, where API_KEY=$TOKEN is
+// an example, not a secret.
+func ScrubSecretTokens(s string) string {
+	for _, re := range secretTokenRes {
+		s = re.ReplaceAllString(s, redacted)
+	}
+	return s
+}
+
 // ScrubSecrets replaces credentials in text bound for kode server with
 // [redacted]: NAME=value pairs whose name looks like a key, token, secret or
 // password, OpenAI-style sk- keys, GitHub tokens, AWS access key IDs, Slack
