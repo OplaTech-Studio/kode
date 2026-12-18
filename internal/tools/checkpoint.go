@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 const (
@@ -569,6 +570,133 @@ func (s *CheckpointStore) DiscardTurnsFrom(sessionID string, fromTurn int) error
 		}
 	}
 	return nil
+}
+
+// DeleteSession removes every checkpoint of sessionID (used when the session
+// itself is deleted, so its snapshots cannot outlive it).
+func (s *CheckpointStore) DeleteSession(sessionID string) error {
+	if s == nil || s.dir == "" || !validCheckpointSessionID(sessionID) {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	baseRoot, err := openCheckpointBaseRoot(s.dir, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = baseRoot.Close() }()
+	return removeTurnDirInRoot(baseRoot, sessionID)
+}
+
+// Project-wide checkpoint retention, applied at session start on top of the
+// per-session byte cap.
+const (
+	checkpointKeepSessions          = 20
+	checkpointMaxSessionAge         = 30 * 24 * time.Hour
+	checkpointMaxProjectBytes int64 = 1 << 30
+)
+
+type checkpointSessionUsage struct {
+	id       string
+	modified time.Time
+	bytes    int64
+}
+
+// PruneSessions applies the project-wide retention to the checkpoint
+// directory: it keeps the 20 most recently touched sessions, drops any
+// untouched for 30 days, and then removes the oldest sessions until the
+// total is within 1 GiB. The session of the active turn is never removed.
+// It returns the IDs it removed.
+func (s *CheckpointStore) PruneSessions(now time.Time) ([]string, error) {
+	if s == nil || s.dir == "" {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	baseRoot, err := openCheckpointBaseRoot(s.dir, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = baseRoot.Close() }()
+
+	entries, err := fs.ReadDir(baseRoot.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	var sessions []checkpointSessionUsage
+	var total int64
+	for _, e := range entries {
+		id := e.Name()
+		if !validCheckpointSessionID(id) || id == s.activeSession {
+			continue
+		}
+		u, ok := checkpointSessionUsageIn(baseRoot, id)
+		if !ok {
+			continue
+		}
+		sessions = append(sessions, u)
+		total += u.bytes
+	}
+	// Newest first.
+	slices.SortFunc(sessions, func(a, b checkpointSessionUsage) int { return b.modified.Compare(a.modified) })
+
+	keep := checkpointKeepSessions
+	if s.activeSession != "" {
+		keep-- // the active session counts against the limit
+	}
+	var removed []string
+	remove := func(u checkpointSessionUsage) {
+		if removeTurnDirInRoot(baseRoot, u.id) == nil {
+			removed = append(removed, u.id)
+			total -= u.bytes
+		}
+	}
+	var kept []checkpointSessionUsage
+	for i, u := range sessions {
+		if i >= keep || now.Sub(u.modified) > checkpointMaxSessionAge {
+			remove(u)
+			continue
+		}
+		kept = append(kept, u)
+	}
+	for i := len(kept) - 1; i >= 0 && total > checkpointMaxProjectBytes; i-- {
+		remove(kept[i])
+	}
+	return removed, nil
+}
+
+// checkpointSessionUsageIn measures one session directory: the newest
+// modification time of the directory and its turn directories, and the bytes
+// of the regular files under it. Symlinks are neither followed nor counted.
+func checkpointSessionUsageIn(baseRoot *os.Root, id string) (checkpointSessionUsage, bool) {
+	linfo, err := baseRoot.Lstat(id)
+	if err != nil || !linfo.IsDir() {
+		return checkpointSessionUsage{}, false
+	}
+	u := checkpointSessionUsage{id: id, modified: linfo.ModTime()}
+	_ = fs.WalkDir(baseRoot.FS(), id, func(_ string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		info, iErr := d.Info()
+		if iErr != nil {
+			return nil
+		}
+		if info.ModTime().After(u.modified) {
+			u.modified = info.ModTime()
+		}
+		if info.Mode().IsRegular() {
+			u.bytes += info.Size()
+		}
+		return nil
+	})
+	return u, true
 }
 
 // clearRestoredPathsFrom removes restored slashRelPaths and their blobs from turns >= fromTurn.

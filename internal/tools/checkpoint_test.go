@@ -5,9 +5,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
@@ -661,4 +664,131 @@ func TestCheckpointPostEditFormatterHookStaysRestorable(t *testing.T) {
 	if string(got) != orig {
 		t.Fatalf("restored fmt.go = %q, want %q", string(got), orig)
 	}
+}
+
+func TestCheckpointProjectRetentionPrunesOldManyAndOversizedSessions(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// makeSession creates checkpoints/<id>/1/0.blob of the given logical size
+	// (sparse, so no real disk is used) touched at the given time.
+	makeSession := func(t *testing.T, base, id string, size int64, touched time.Time) {
+		t.Helper()
+		turnDir := filepath.Join(base, id, "1")
+		if err := os.MkdirAll(turnDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		blob := filepath.Join(turnDir, "0.blob")
+		f, err := os.OpenFile(blob, os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(size); err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		for _, p := range []string{blob, turnDir, filepath.Join(base, id)} {
+			if err := os.Chtimes(p, touched, touched); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	listSessions := func(t *testing.T, base string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, e := range entries {
+			ids = append(ids, e.Name())
+		}
+		slices.Sort(ids)
+		return ids
+	}
+
+	t.Run("keeps the 20 most recent sessions and drops stale ones", func(t *testing.T) {
+		t.Parallel()
+		base := filepath.Join(t.TempDir(), "checkpoints")
+		for i := range 25 {
+			makeSession(t, base, "s"+strconv.Itoa(100+i), 10, now.Add(-time.Duration(i)*time.Hour))
+		}
+		makeSession(t, base, "stale", 10, now.Add(-31*24*time.Hour))
+		cp := tools.NewCheckpointStore(tools.CheckpointOptions{Dir: base})
+		removed, err := cp.PruneSessions(now)
+		if err != nil {
+			t.Fatalf("PruneSessions: %v", err)
+		}
+		got := listSessions(t, base)
+		if len(got) != 20 || slices.Contains(got, "stale") || !slices.Contains(got, "s100") || slices.Contains(got, "s120") {
+			t.Fatalf("kept sessions = %v (removed %v), want s100..s119", got, removed)
+		}
+	})
+
+	t.Run("a session untouched for 30 days goes even when few exist", func(t *testing.T) {
+		t.Parallel()
+		base := filepath.Join(t.TempDir(), "checkpoints")
+		makeSession(t, base, "fresh", 10, now.Add(-time.Hour))
+		makeSession(t, base, "stale", 10, now.Add(-31*24*time.Hour))
+		cp := tools.NewCheckpointStore(tools.CheckpointOptions{Dir: base})
+		if _, err := cp.PruneSessions(now); err != nil {
+			t.Fatal(err)
+		}
+		if got := listSessions(t, base); !slices.Equal(got, []string{"fresh"}) {
+			t.Fatalf("kept sessions = %v, want [fresh]", got)
+		}
+	})
+
+	t.Run("project byte cap removes the oldest sessions first", func(t *testing.T) {
+		t.Parallel()
+		base := filepath.Join(t.TempDir(), "checkpoints")
+		makeSession(t, base, "oldest", 400<<20, now.Add(-3*time.Hour))
+		makeSession(t, base, "older", 400<<20, now.Add(-2*time.Hour))
+		makeSession(t, base, "newest", 400<<20, now.Add(-time.Hour))
+		cp := tools.NewCheckpointStore(tools.CheckpointOptions{Dir: base})
+		if _, err := cp.PruneSessions(now); err != nil {
+			t.Fatal(err)
+		}
+		if got := listSessions(t, base); !slices.Equal(got, []string{"newest", "older"}) {
+			t.Fatalf("kept sessions = %v, want [newest older] within 1 GiB", got)
+		}
+	})
+
+	t.Run("active session is never pruned and symlinks are not followed", func(t *testing.T) {
+		t.Parallel()
+		base := filepath.Join(t.TempDir(), "checkpoints")
+		makeSession(t, base, "active", 10, now.Add(-60*24*time.Hour))
+		outside := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(base, "linked")); err != nil {
+			t.Fatal(err)
+		}
+		cp := tools.NewCheckpointStore(tools.CheckpointOptions{Dir: base})
+		cp.BeginTurn("active", 2)
+		if _, err := cp.PruneSessions(now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(base, "active", "1", "0.blob")); err != nil {
+			t.Fatalf("active session pruned: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(outside, "keep.txt")); err != nil {
+			t.Fatalf("pruning followed a symlink out of the checkpoint dir: %v", err)
+		}
+	})
+
+	t.Run("deleting a session removes its checkpoints", func(t *testing.T) {
+		t.Parallel()
+		base := filepath.Join(t.TempDir(), "checkpoints")
+		makeSession(t, base, "gone", 10, now)
+		makeSession(t, base, "other", 10, now)
+		cp := tools.NewCheckpointStore(tools.CheckpointOptions{Dir: base})
+		if err := cp.DeleteSession("gone"); err != nil {
+			t.Fatalf("DeleteSession: %v", err)
+		}
+		if got := listSessions(t, base); !slices.Equal(got, []string{"other"}) {
+			t.Fatalf("sessions after delete = %v, want [other]", got)
+		}
+	})
 }

@@ -245,6 +245,11 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 			Dir:       filepath.Join(a.Workspace.ProjectStateDir, "checkpoints"),
 			OnWarning: a.warnOnce,
 		})
+		// ponytail: synchronous project-wide retention; one Lstat when no
+		// checkpoints exist, a walk of at most the kept sessions otherwise.
+		if _, err := a.Checkpoints.PruneSessions(time.Now()); err != nil {
+			a.warnOnce("checkpoint retention: " + err.Error())
+		}
 	}
 	if activity != nil {
 		a.Todos.SetOnMainChange(activity.SetTodos)

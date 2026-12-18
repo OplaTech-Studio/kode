@@ -585,6 +585,9 @@ func (s *activeSession) saveAfterRewind(parentCtx context.Context, a *app, sess 
 		a.warnOnce("session rewind not saved: " + err.Error())
 		return
 	}
+	if err := a.Checkpoints.DeleteSession(id); err != nil {
+		a.warnOnce("checkpoints of the deleted session not removed: " + err.Error())
+	}
 	s.mu.Lock()
 	if s.id == id {
 		s.revision = 0

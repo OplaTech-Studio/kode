@@ -202,6 +202,9 @@ func TestRewindModesConversationPersistenceTodosAndPrefixInvariance(t *testing.T
 	if _, err := inst.Sessions.Resume(context.Background(), inst.Workspace.CWD, "latest", sess.PrefixOptionsSnapshot()); !errors.Is(err, memory.ErrSessionNotFound) {
 		t.Fatalf("expected rewound-to-zero session removed from state.db, got err=%v", err)
 	}
+	if _, err := os.Lstat(filepath.Join(inst.Checkpoints.Dir(), active.currentID())); !os.IsNotExist(err) {
+		t.Fatalf("checkpoints of the deleted session remain: err=%v", err)
+	}
 }
 
 func TestRewindSameWorktreeSubagentCapturedWhileIsolatedWorktreeIgnored(t *testing.T) {

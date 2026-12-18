@@ -199,7 +199,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 ### Memory
 
 - Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it.
-- Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring.
+- Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring. Checkpoints are capped at 200 MiB per session and, per project, at the 20 most recent sessions, 30 days and 1 GiB.
 - `AGENTS.md` at the root is part of the prefix; nested `AGENTS.md` files are attached when the agent works in that directory, without touching the prefix. `/memory` shows, adds to or clears the notes pinned in `MEMORY.md`.
 - `/init` surveys the repository to create or improve `AGENTS.md` (and `CLAUDE.md` pointing to `@AGENTS.md` when absent) through normal diff review and approval.
 - A local temporal memory graph in SQLite keeps the facts the agent records; a fact is superseded or invalidated, not silently overwritten.
