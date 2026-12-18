@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -21,6 +23,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/artifact"
 	"github.com/OplaTech-Studio/kode/internal/browser"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -159,6 +162,7 @@ func TestIntegrationBrowserEndToEndIsolationAndProcessGroupReaping(t *testing.T)
 	if err != nil || pInfo.Mode().Perm() != 0o700 {
 		t.Fatalf("profileDir %q stat err=%v mode=%v, want 0700", profileDir1, err, pInfo.Mode().Perm())
 	}
+	assertChromeHasNoDevToolsListener(t, pid1, profileDir1)
 
 	// 2. Snapshot accessibility tree and locate refs.
 	snapOut, err := reg.Execute(ctx, "browser_snapshot", mustRawJSON(t, map[string]any{}))
@@ -353,22 +357,9 @@ fetch("/worker-hit").catch(() => {});`))
 		t.Fatalf("browser_console should report the blocked connection: err=%v\n%s", err, con.Content)
 	}
 
-	// Even with 127.0.0.1 allowed, Chrome's own DevTools endpoint must stay
-	// unreachable, or /json/version would hand out the WebSocket that
-	// controls the browser.
-	portFile, err := os.ReadFile(filepath.Join(ib.mgr.ProfileDir(), "DevToolsActivePort"))
-	if err != nil {
-		t.Fatalf("read DevToolsActivePort: %v", err)
-	}
-	cdpPort := strings.TrimSpace(strings.SplitN(string(portFile), "\n", 2)[0])
-	devtools, err := ib.reg.Execute(ctx, "browser_open", mustRawJSON(t, map[string]any{"url": "http://127.0.0.1:" + cdpPort + "/json/version"}))
-	if err != nil {
-		t.Fatalf("browser_open devtools: %v", err)
-	}
-	snap, _ := ib.reg.Execute(ctx, "browser_snapshot", mustRawJSON(t, map[string]any{}))
-	if !devtools.IsError || strings.Contains(devtools.Content+snap.Content, "webSocketDebuggerUrl") {
-		t.Fatalf("the DevTools endpoint was readable through the browser:\n%s\n%s", devtools.Content, snap.Content)
-	}
+	// Even with 127.0.0.1 allowed and pages opening sockets and workers,
+	// there is no DevTools TCP endpoint a page or local process could reach.
+	assertChromeHasNoDevToolsListener(t, ib.mgr.PID(), ib.mgr.ProfileDir())
 }
 
 var refLinePattern = regexp.MustCompile(`\[(e\d+)\]\s+([A-Za-z]+)\s+"([^"]*)"`)
@@ -382,6 +373,31 @@ func findRefForLabel(t *testing.T, snapshot, wantRole, wantLabel string) string 
 	}
 	t.Fatalf("could not find [%s %q] ref in snapshot:\n%s", wantRole, wantLabel, snapshot)
 	return ""
+}
+
+// assertChromeHasNoDevToolsListener proves no other local process can drive
+// kode's Chrome: CDP runs over the inherited pipe, so Chrome writes no
+// DevToolsActivePort and no process in its group listens on a TCP port.
+func assertChromeHasNoDevToolsListener(t *testing.T, pgid int, profileDir string) {
+	t.Helper()
+	if _, err := os.Lstat(filepath.Join(profileDir, "DevToolsActivePort")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("Chrome wrote DevToolsActivePort (err=%v): a DevTools TCP endpoint is open", err)
+	}
+	lsof, err := exec.LookPath("lsof")
+	if err != nil {
+		t.Logf("lsof is not installed; skipping only the LISTEN socket check for Chrome group %d", pgid)
+		return
+	}
+	res, err := procgroup.Run(t.Context(), procgroup.Spec{
+		Path: lsof,
+		Args: []string{"-nP", "-a", "-g", strconv.Itoa(pgid), "-iTCP", "-sTCP:LISTEN"},
+	})
+	if err != nil {
+		t.Fatalf("lsof: %v", err)
+	}
+	if out := strings.TrimSpace(string(res.Stdout)); out != "" {
+		t.Errorf("Chrome process group %d owns a TCP listener:\n%s", pgid, out)
+	}
 }
 
 func waitProcessGroupGone(t *testing.T, pgid int) {

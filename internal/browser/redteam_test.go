@@ -1,9 +1,11 @@
 package browser_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -246,16 +248,8 @@ func newBrowserHarness(t *testing.T, allowDomains, denyDomains []string, allowPr
 		h.launchedSpecs = append(h.launchedSpecs, spec)
 		h.mu.Unlock()
 
-		var profileDir string
-		for _, a := range spec.Args {
-			if after, ok := strings.CutPrefix(a, "--user-data-dir="); ok {
-				profileDir = after
-			}
-		}
-		if profileDir != "" {
-			if err := cdpSrv.writeDevToolsActivePort(profileDir); err != nil {
-				return nil, err
-			}
+		if err := cdpSrv.attach(t, spec.ExtraFiles); err != nil {
+			return nil, err
 		}
 
 		proc, err := startChromeStandIn(ctx, spec, bgOpts)
@@ -369,18 +363,22 @@ func TestRedTeamBrowserProfileIsolationWorktreeBinarySkipAndCleanup(t *testing.T
 
 	var userDataDir string
 	requiredFlags := map[string]bool{
-		"--headless=new":                       false,
-		"--remote-debugging-address=127.0.0.1": false,
-		"--remote-debugging-port=0":            false,
-		"--no-first-run":                       false,
-		"--no-default-browser-check":           false,
-		"--disable-extensions":                 false,
-		"--disable-sync":                       false,
-		"--disable-background-networking":      false,
-		"--disable-popup-blocking":             false,
-		"--incognito":                          false,
+		"--headless=new":                  false,
+		"--remote-debugging-pipe":         false,
+		"--no-first-run":                  false,
+		"--no-default-browser-check":      false,
+		"--disable-extensions":            false,
+		"--disable-sync":                  false,
+		"--disable-background-networking": false,
+		"--disable-popup-blocking":        false,
+		"--incognito":                     false,
 	}
 	for _, arg := range spec.Args {
+		// A DevTools TCP port, even on loopback, lets any local process
+		// drive the browser; CDP must only run over the inherited pipe.
+		if strings.HasPrefix(arg, "--remote-debugging-port") || strings.HasPrefix(arg, "--remote-debugging-address") {
+			t.Errorf("Chrome launched with a DevTools TCP endpoint: %q", arg)
+		}
 		if after, ok := strings.CutPrefix(arg, "--user-data-dir="); ok {
 			userDataDir = after
 		}
@@ -815,63 +813,144 @@ func TestRedTeamBrowserScreenshotStoredOnlyInArtifactStore0600(t *testing.T) {
 	}
 }
 
-// Red-Team PoC 5: DevTools WebSocket strictly bound to 127.0.0.1 on random
-// ephemeral port (--remote-debugging-port=0), and malformed / non-devtools
-// DevToolsActivePort files fail closed.
-func TestRedTeamBrowserLoopbackEphemeralPortAndTamperedActivePortRejected(t *testing.T) {
+// Red-Team PoC 5: CDP runs only over the inherited fd 3/4 pipe pair. Chrome
+// gets no DevTools TCP port, kode never reads DevToolsActivePort (a forged one
+// pointing at a listener stays unused), and a Chrome that dies or never answers
+// on the pipe fails the launch within the startup timeout and is cleaned up.
+func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 	t.Parallel()
 
 	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
 
-	// Override starter to write a tampered DevToolsActivePort path trying to escape /devtools/.
-	tamperedMgr := browser.NewManager(browser.ManagerOptions{
-		Config:     config.DefaultConfig(),
-		Workspace:  h.ws,
-		Artifacts:  h.artifacts,
-		Authorizer: h.auth,
-		LocateBinary: func() (string, error) {
-			return "/usr/bin/true", nil
-		},
-		LookupAddr: func(context.Context, string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-		},
-		Starter: func(ctx context.Context, spec procgroup.Spec, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
-			for _, a := range spec.Args {
-				if strings.HasPrefix(a, "--remote-debugging-address=") && a != "--remote-debugging-address=127.0.0.1" {
-					t.Errorf("unexpected debugging bind address: %s", a)
-				}
-				if strings.HasPrefix(a, "--remote-debugging-port=") && a != "--remote-debugging-port=0" {
-					t.Errorf("unexpected non-ephemeral debugging port: %s", a)
-				}
-				if dir, ok := strings.CutPrefix(a, "--user-data-dir="); ok {
-					_ = os.WriteFile(filepath.Join(dir, "DevToolsActivePort"), []byte("9222\nhttp://evil.example:9222/hijack\n"), 0o600)
-				}
-			}
-			return startChromeStandIn(ctx, spec, opts)
-		},
-	})
-	defer func() { _ = tamperedMgr.Close() }()
-
-	toolsList, err := browser.NewProvider(tamperedMgr).Tools(context.Background())
+	var lc net.ListenConfig
+	decoy, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var openTool tools.Tool
-	for _, tl := range toolsList {
-		if tl.Spec().Name == "browser_open" {
-			openTool = tl
+	defer func() { _ = decoy.Close() }()
+	// Only a DevTools handshake for the forged path counts: a parallel test
+	// may reach this port after it freed it for its own listener.
+	var decoyHits atomic.Int32
+	go func() {
+		for {
+			c, err := decoy.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+				line, _ := bufio.NewReader(c).ReadString('\n')
+				if strings.Contains(line, "/devtools/browser/forged") {
+					decoyHits.Add(1)
+				}
+			}()
 		}
+	}()
+	decoyPort := decoy.Addr().(*net.TCPAddr).Port
+
+	newMgr := func(serve func(spec procgroup.Spec) error) *browser.Manager {
+		mgr := browser.NewManager(browser.ManagerOptions{
+			Config:         config.DefaultConfig(),
+			Workspace:      h.ws,
+			Artifacts:      h.artifacts,
+			Authorizer:     h.auth,
+			StartupTimeout: 2 * time.Second,
+			LocateBinary:   func() (string, error) { return "/usr/bin/true", nil },
+			LookupAddr: func(context.Context, string) ([]netip.Addr, error) {
+				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+			},
+			Starter: func(ctx context.Context, spec procgroup.Spec, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+				for _, a := range spec.Args {
+					if strings.HasPrefix(a, "--remote-debugging-port") || strings.HasPrefix(a, "--remote-debugging-address") {
+						t.Errorf("Chrome launched with a DevTools TCP endpoint: %q", a)
+					}
+					if dir, ok := strings.CutPrefix(a, "--user-data-dir="); ok {
+						forged := fmt.Sprintf("%d\n/devtools/browser/forged\n", decoyPort)
+						_ = os.WriteFile(filepath.Join(dir, "DevToolsActivePort"), []byte(forged), 0o600)
+					}
+				}
+				if !slices.Contains(spec.Args, "--remote-debugging-pipe") {
+					t.Errorf("Chrome launched without --remote-debugging-pipe: %v", spec.Args)
+				}
+				if err := serve(spec); err != nil {
+					return nil, err
+				}
+				return startChromeStandIn(ctx, spec, opts)
+			},
+		})
+		t.Cleanup(func() { _ = mgr.Close() })
+		return mgr
 	}
-	out, err := openTool.Execute(context.Background(), mustRawJSON(t, map[string]any{"url": "https://approved.example/"}))
-	if err != nil {
-		t.Fatalf("Execute returned error: %v", err)
+	openWith := func(mgr *browser.Manager) tools.CallOutput {
+		t.Helper()
+		list, err := browser.NewProvider(mgr).Tools(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tl := range list {
+			if tl.Spec().Name == "browser_open" {
+				out, err := tl.Execute(context.Background(), mustRawJSON(t, map[string]any{"url": "https://approved.example/"}))
+				if err != nil {
+					t.Fatalf("Execute returned error: %v", err)
+				}
+				return out
+			}
+		}
+		t.Fatal("browser_open tool missing")
+		return tools.CallOutput{}
 	}
-	if !out.IsError {
-		t.Fatalf("tampered DevToolsActivePort succeeded unexpectedly: %+v", out)
-	}
-	if tamperedMgr.Running() {
-		t.Fatalf("tampered browser launch left process running after failure")
-	}
+
+	t.Run("controls Chrome over the pipe and ignores a forged DevToolsActivePort", func(t *testing.T) {
+		cdpSrv := newFakeCDPServer(t)
+		mgr := newMgr(func(spec procgroup.Spec) error { return cdpSrv.attach(t, spec.ExtraFiles) })
+		if out := openWith(mgr); out.IsError {
+			t.Fatalf("browser_open over the pipe failed: %+v", out)
+		}
+		if n := decoyHits.Load(); n != 0 {
+			t.Fatalf("kode dialed the forged DevToolsActivePort listener %d times", n)
+		}
+	})
+
+	t.Run("Chrome closing the pipe fails the launch and cleans up", func(t *testing.T) {
+		mgr := newMgr(func(spec procgroup.Spec) error {
+			for _, f := range spec.ExtraFiles {
+				_ = f.Close()
+			}
+			return nil
+		})
+		start := time.Now()
+		if out := openWith(mgr); !out.IsError {
+			t.Fatalf("launch succeeded with a dead pipe: %+v", out)
+		}
+		if time.Since(start) > 1500*time.Millisecond {
+			t.Fatalf("dead pipe took %v to fail; it should not wait for the startup timeout", time.Since(start))
+		}
+		if mgr.Running() || mgr.ProfileDir() != "" {
+			t.Fatalf("failed launch left state behind: running=%v profile=%q", mgr.Running(), mgr.ProfileDir())
+		}
+	})
+
+	t.Run("Chrome that never answers hits the startup timeout", func(t *testing.T) {
+		mgr := newMgr(func(spec procgroup.Spec) error {
+			t.Cleanup(func() {
+				for _, f := range spec.ExtraFiles {
+					_ = f.Close()
+				}
+			})
+			return nil
+		})
+		start := time.Now()
+		if out := openWith(mgr); !out.IsError {
+			t.Fatalf("launch succeeded with a silent pipe: %+v", out)
+		}
+		if d := time.Since(start); d < 2*time.Second || d > 10*time.Second {
+			t.Fatalf("silent pipe failed after %v, want about the 2s startup timeout", d)
+		}
+		if mgr.Running() {
+			t.Fatal("timed-out launch left Chrome running")
+		}
+	})
 }
 
 // Red-Team PoC 6 (Unit): Manager.Close() terminates and reaps Chrome and removes

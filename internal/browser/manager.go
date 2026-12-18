@@ -329,6 +329,23 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error)
 		return nil, "", fmt.Errorf("start browser egress proxy: %w", err)
 	}
 
+	// Chrome reads CDP from fd 3 (toChrome) and writes to fd 4 (fromChrome).
+	toChromeR, toChromeW, err := os.Pipe()
+	if err != nil {
+		proxy.Close()
+		_ = os.RemoveAll(profileDir)
+		return nil, "", fmt.Errorf("create devtools pipe: %w", err)
+	}
+	fromChromeR, fromChromeW, err := os.Pipe()
+	if err != nil {
+		_ = toChromeR.Close()
+		_ = toChromeW.Close()
+		proxy.Close()
+		_ = os.RemoveAll(profileDir)
+		return nil, "", fmt.Errorf("create devtools pipe: %w", err)
+	}
+	conn := newCDPPipe(toChromeW, fromChromeR, maxCDPMessageBytes)
+
 	args := chromeLaunchArgs(profileDir, proxy.Addr())
 	env := browserChildEnv(profileDir)
 	workDir := profileDir
@@ -337,15 +354,20 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error)
 	if starter == nil {
 		starter = procgroup.StartBackground
 	}
+	// The starter owns Chrome's ends of the pipes from here on.
 	proc, err := starter(ctx, procgroup.Spec{
-		Path: binPath,
-		Args: args,
-		Dir:  workDir,
-		Env:  env,
+		Path:       binPath,
+		Args:       args,
+		Dir:        workDir,
+		Env:        env,
+		ExtraFiles: []*os.File{toChromeR, fromChromeW},
 	}, procgroup.BackgroundOptions{
 		MaxOutputBytes: 256 << 10,
 	})
 	if err != nil {
+		_ = toChromeR.Close()
+		_ = fromChromeW.Close()
+		_ = conn.Close()
 		proxy.Close()
 		_ = os.RemoveAll(profileDir)
 		return nil, "", fmt.Errorf("launch headless chrome: %w", err)
@@ -361,29 +383,11 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error)
 	startCtx, cancel := context.WithTimeout(ctx, m.opts.StartupTimeout)
 	defer cancel()
 
-	wsURL, err := waitForDevToolsWSURL(startCtx, profileDir, proc)
-	if err != nil {
-		return abortLaunch(err)
-	}
-	if u, perr := url.Parse(wsURL); perr == nil {
-		if port, aerr := strconv.Atoi(u.Port()); aerr == nil {
-			proxy.reservePort(port)
-		}
-	}
-
-	ws, err := DialWS(startCtx, wsURL, WSDialOptions{
-		MaxMessageBytes:  DefaultMaxWSMessageBytes,
-		HandshakeTimeout: m.opts.StartupTimeout,
-	})
-	if err != nil {
-		return abortLaunch(err)
-	}
-
-	cdp := newCDPClient(ctx, ws, m.handleCDPEvent)
+	cdp := newCDPClient(ctx, conn, m.handleCDPEvent)
 	targetID, sessionID, err := m.initializeCDPSession(startCtx, cdp)
 	if err != nil {
 		_ = cdp.Close()
-		return abortLaunch(err)
+		return abortLaunch(chromeExitDetail(proc, err))
 	}
 
 	m.stateMu.Lock()
@@ -418,8 +422,7 @@ func chromeLaunchArgs(profileDir, proxyAddr string) []string {
 	return []string{
 		"--headless=new",
 		"--user-data-dir=" + profileDir,
-		"--remote-debugging-address=127.0.0.1",
-		"--remote-debugging-port=0",
+		"--remote-debugging-pipe",
 		"--proxy-server=http://" + proxyAddr,
 		"--proxy-bypass-list=<-loopback>",
 		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
@@ -449,32 +452,19 @@ func browserChildEnv(profileDir string) []string {
 	return out
 }
 
-func waitForDevToolsWSURL(ctx context.Context, profileDir string, proc *procgroup.Background) (string, error) {
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
-
-	for {
-		wsURL, err := parseDevToolsActivePort(profileDir)
-		if err == nil {
-			return wsURL, nil
-		}
-		if !errors.Is(err, os.ErrNotExist) && !strings.Contains(err.Error(), "incomplete") {
-			return "", fmt.Errorf("invalid DevToolsActivePort: %w", err)
-		}
-		if !proc.State().Running {
-			tail, _ := proc.Tail(512)
-			detail := oneLineSafe(string(tail), 200)
-			if detail != "" {
-				return "", fmt.Errorf("headless chrome exited before opening DevTools port: %s", detail)
-			}
-			return "", errors.New("headless chrome exited before opening DevTools port")
-		}
-		select {
-		case <-ctx.Done():
-			return "", fmt.Errorf("timed out waiting for headless chrome DevToolsActivePort: %w", ctx.Err())
-		case <-ticker.C:
-		}
+// chromeExitDetail adds Chrome's last output to a startup failure caused by
+// Chrome exiting (a closed pipe), so a bad binary or flag is diagnosable.
+func chromeExitDetail(proc *procgroup.Background, cause error) error {
+	select {
+	case <-proc.Done():
+	case <-time.After(250 * time.Millisecond):
+		return cause
 	}
+	tail, _ := proc.Tail(512)
+	if detail := oneLineSafe(string(tail), 200); detail != "" {
+		return fmt.Errorf("headless chrome exited during startup: %s: %w", detail, cause)
+	}
+	return fmt.Errorf("headless chrome exited during startup: %w", cause)
 }
 
 func (m *Manager) initializeCDPSession(ctx context.Context, cdp *cdpClient) (targetID, sessionID string, err error) {

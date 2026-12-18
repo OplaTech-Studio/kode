@@ -37,7 +37,7 @@ internal/
     remotesync/                 memory outbox push and mirror pull against `kode server`
     sqlitegraph/                local SQLite temporal knowledge graph backend
   artifact/                     /artifacts store (plans, docs, media, line comments, revisions) + artifact_write/read, plan_submit
-  browser/                      headless Chrome/Chromium CDP tools over a loopback-only WebSocket with isolated 0700 profiles
+  browser/                      headless Chrome/Chromium CDP tools over --remote-debugging-pipe (no DevTools TCP port) with isolated 0700 profiles
   lsp/                          opportunistic stdio JSON-RPC client attached post-hook
   dap/                          Debug Adapter Protocol client (Delve over a 0700 unix socket), sandboxed adapter launch, debug_* tools
   mcp/                          MCP client (stdio + Streamable HTTP JSON-RPC), server trust, tool-list digest pinning, mcp__<server>__<tool> tools

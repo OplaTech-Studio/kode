@@ -52,9 +52,9 @@ type cdpCallReply struct {
 }
 
 // cdpClient multiplexes Chrome DevTools Protocol JSON commands and asynchronous
-// events over a single loopback WSConn without blocking the reader loop.
+// events over Chrome's debugging pipe without blocking the reader loop.
 type cdpClient struct {
-	ws     *WSConn
+	conn   *cdpPipe
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -69,10 +69,10 @@ type cdpClient struct {
 	onEvent func(connCtx context.Context, ev cdpEvent)
 }
 
-func newCDPClient(baseCtx context.Context, ws *WSConn, onEvent func(connCtx context.Context, ev cdpEvent)) *cdpClient {
+func newCDPClient(baseCtx context.Context, conn *cdpPipe, onEvent func(connCtx context.Context, ev cdpEvent)) *cdpClient {
 	connCtx, cancel := context.WithCancel(context.WithoutCancel(baseCtx))
 	c := &cdpClient{
-		ws:      ws,
+		conn:    conn,
 		ctx:     connCtx,
 		cancel:  cancel,
 		done:    make(chan struct{}),
@@ -87,13 +87,10 @@ func (c *cdpClient) readLoop() {
 	defer close(c.done)
 	defer crash.Recover()
 	for {
-		op, payload, err := c.ws.ReadMessage(c.ctx)
+		payload, err := c.conn.ReadMessage()
 		if err != nil {
 			c.failAll(err)
 			return
-		}
-		if op != OpcodeText {
-			continue
 		}
 		var msg cdpWireMessage
 		if err := json.Unmarshal(payload, &msg); err != nil {
@@ -172,7 +169,7 @@ func (c *cdpClient) Call(ctx context.Context, sessionID, method string, params a
 		return fmt.Errorf("marshal %s: %w", method, err)
 	}
 
-	if err := c.ws.WriteText(ctx, rawReq); err != nil {
+	if err := c.conn.WriteMessage(ctx, rawReq); err != nil {
 		c.removePending(id)
 		return fmt.Errorf("send %s: %w", method, err)
 	}
@@ -208,7 +205,7 @@ func (c *cdpClient) Close() error {
 		return nil
 	}
 	c.cancel()
-	err := c.ws.Close()
+	err := c.conn.Close()
 	<-c.done
 	return err
 }

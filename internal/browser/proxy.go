@@ -39,11 +39,10 @@ type egressProxy struct {
 	cancel    context.CancelFunc
 	slots     chan struct{}
 
-	wg       sync.WaitGroup
-	mu       sync.Mutex
-	closed   bool
-	conns    map[net.Conn]struct{}
-	reserved map[int]bool
+	wg     sync.WaitGroup
+	mu     sync.Mutex
+	closed bool
+	conns  map[net.Conn]struct{}
 }
 
 // startEgressProxy listens on a random loopback port. The proxy outlives the
@@ -64,31 +63,17 @@ func startEgressProxy(ctx context.Context, dialer *httpclient.WebClient, allow f
 		cancel:    cancel,
 		slots:     make(chan struct{}, maxProxyConns),
 		conns:     make(map[net.Conn]struct{}),
-		reserved:  make(map[int]bool),
 	}
-	p.reservePort(ln.Addr().(*net.TCPAddr).Port)
 	p.wg.Add(1)
 	go p.serve()
 	return p, nil
 }
 
-// reservePort refuses tunnels to a loopback port kode itself listens on (this
-// proxy, Chrome's DevTools endpoint), so a page or the model cannot read the
-// DevTools WebSocket URL or loop through the proxy even with allow_private.
-func (p *egressProxy) reservePort(port int) {
-	p.mu.Lock()
-	p.reserved[port] = true
-	p.mu.Unlock()
-}
-
+// reservedLoopback refuses tunnels to the proxy's own loopback port, so a page
+// or the model cannot loop through the proxy even with allow_private.
 func (p *egressProxy) reservedLoopback(addr net.Addr) bool {
 	ta, ok := addr.(*net.TCPAddr)
-	if !ok || !ta.IP.IsLoopback() {
-		return false
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.reserved[ta.Port]
+	return ok && ta.IP.IsLoopback() && ta.Port == p.ln.Addr().(*net.TCPAddr).Port
 }
 
 // Addr returns the loopback host:port Chrome is pointed at.
@@ -180,6 +165,29 @@ func (p *egressProxy) serve() {
 	}
 }
 
+// toggleLimitReader caps the request header bytes; handle disarms it once the
+// headers are read so a CONNECT tunnel streams through the same reader.
+type toggleLimitReader struct {
+	r         io.Reader
+	remaining int64
+	armed     bool
+}
+
+func (l *toggleLimitReader) Read(p []byte) (int, error) {
+	if !l.armed {
+		return l.r.Read(p)
+	}
+	if l.remaining <= 0 {
+		return 0, errors.New("proxy request headers exceed the size limit")
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
+}
+
 func (p *egressProxy) handle(client net.Conn) {
 	_ = client.SetDeadline(time.Now().Add(proxyHeaderTimeout))
 	lr := &toggleLimitReader{r: client, remaining: maxProxyHeaderBytes, armed: true}
@@ -212,7 +220,7 @@ func (p *egressProxy) dial(host, addr string) (net.Conn, error) {
 	}
 	if p.reservedLoopback(conn.RemoteAddr()) {
 		_ = conn.Close()
-		err := errors.New("kode's own DevTools and proxy ports are not reachable from the browser")
+		err := errors.New("kode's own proxy port is not reachable from the browser")
 		p.blocked(host, err)
 		return nil, err
 	}

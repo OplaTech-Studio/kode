@@ -158,14 +158,22 @@ func TestRedTeamBrowserEgressProxyEnforcesSSRFRebindingAndDomainPolicy(t *testin
 		t.Fatalf("blocked egress must be visible in browser_console: err=%v\n%s", err, con.Content)
 	}
 
-	// The proxy dies with the browser: nothing keeps listening after close.
+	// The proxy dies with the browser: nothing relays through it after close.
+	// A parallel test may already listen on the freed port, so a connection
+	// alone proves nothing; an approved CONNECT this proxy would dial does.
 	if err := h.mgr.Close(); err != nil {
 		t.Fatal(err)
 	}
+	dialedBefore := len(h.dialedSnapshot())
 	d := net.Dialer{Timeout: time.Second}
 	if c, err := d.DialContext(context.Background(), "tcp", proxyAddr); err == nil {
+		_, _ = io.WriteString(c, connectReq("approved.example:443"))
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		_, _ = c.Read(make([]byte, 64))
 		_ = c.Close()
-		t.Fatal("egress proxy still accepts connections after Manager.Close")
+	}
+	if got := h.dialedSnapshot(); len(got) != dialedBefore {
+		t.Fatalf("egress proxy still relays after Manager.Close: dialed %v", got[dialedBefore:])
 	}
 }
 

@@ -2,24 +2,17 @@ package browser_test
 
 import (
 	"bufio"
-	"crypto/sha1"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 )
-
-const testWSGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 // minimal 1x1 transparent PNG for screenshot tests.
 var tinyPNG = []byte{
@@ -34,110 +27,6 @@ var tinyPNG = []byte{
 	0x42, 0x60, 0x82,
 }
 
-type rawServerFrame struct {
-	fin     bool
-	rsv     byte
-	opcode  byte
-	masked  bool
-	payload []byte
-}
-
-// acceptTestWS performs a server-side RFC 6455 handshake over conn.
-func acceptTestWS(conn net.Conn) (*bufio.Reader, error) {
-	br := bufio.NewReader(conn)
-	req, err := http.ReadRequest(br)
-	if err != nil {
-		return nil, err
-	}
-	key := req.Header.Get("Sec-WebSocket-Key")
-	if key == "" {
-		return nil, errors.New("missing Sec-WebSocket-Key")
-	}
-	sum := sha1.Sum([]byte(key + testWSGUID))
-	accept := base64.StdEncoding.EncodeToString(sum[:])
-	resp := "HTTP/1.1 101 Switching Protocols\r\n" +
-		"Upgrade: websocket\r\n" +
-		"Connection: Upgrade\r\n" +
-		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
-	if _, err := io.WriteString(conn, resp); err != nil {
-		return nil, err
-	}
-	return br, nil
-}
-
-func readClientFrame(br *bufio.Reader) (rawServerFrame, error) {
-	var hdr [2]byte
-	if _, err := io.ReadFull(br, hdr[:]); err != nil {
-		return rawServerFrame{}, err
-	}
-	f := rawServerFrame{
-		fin:    hdr[0]&0x80 != 0,
-		rsv:    hdr[0] & 0x70,
-		opcode: hdr[0] & 0x0f,
-		masked: hdr[1]&0x80 != 0,
-	}
-	length := uint64(hdr[1] & 0x7f)
-	switch length {
-	case 126:
-		var ext [2]byte
-		if _, err := io.ReadFull(br, ext[:]); err != nil {
-			return rawServerFrame{}, err
-		}
-		length = uint64(binary.BigEndian.Uint16(ext[:]))
-	case 127:
-		var ext [8]byte
-		if _, err := io.ReadFull(br, ext[:]); err != nil {
-			return rawServerFrame{}, err
-		}
-		length = binary.BigEndian.Uint64(ext[:])
-	}
-	var maskKey [4]byte
-	if f.masked {
-		if _, err := io.ReadFull(br, maskKey[:]); err != nil {
-			return rawServerFrame{}, err
-		}
-	}
-	payload := make([]byte, length)
-	if _, err := io.ReadFull(br, payload); err != nil {
-		return rawServerFrame{}, err
-	}
-	if f.masked {
-		for i := range payload {
-			payload[i] ^= maskKey[i%4]
-		}
-	}
-	f.payload = payload
-	return f, nil
-}
-
-func writeServerFrame(w io.Writer, fin bool, rsv, opcode byte, payload []byte) error {
-	var hdr []byte
-	b0 := (opcode & 0x0f) | (rsv & 0x70)
-	if fin {
-		b0 |= 0x80
-	}
-	n := len(payload)
-	switch {
-	case n <= 125:
-		hdr = []byte{b0, byte(n)}
-	case n <= 65535:
-		hdr = []byte{b0, 126, byte(n >> 8), byte(n)}
-	default:
-		hdr = make([]byte, 10)
-		hdr[0] = b0
-		hdr[1] = 127
-		binary.BigEndian.PutUint64(hdr[2:], uint64(n))
-	}
-	if _, err := w.Write(hdr); err != nil {
-		return err
-	}
-	if n > 0 {
-		_, err := w.Write(payload)
-		return err
-	}
-	return nil
-}
-
 type cdpCallRecord struct {
 	ID        int64
 	SessionID string
@@ -150,10 +39,9 @@ type fakeFetchStep struct {
 	ResourceType string
 }
 
+// fakeCDPServer answers CDP over the pipe pair the manager hands to its
+// starter, the way Chrome does with --remote-debugging-pipe.
 type fakeCDPServer struct {
-	ln   net.Listener
-	port int
-
 	mu               sync.Mutex
 	calls            []cdpCallRecord
 	downloadBehavior string
@@ -169,20 +57,12 @@ type fakeCDPServer struct {
 	screenshotBytes  []byte
 
 	writeMu sync.Mutex
-	activeW net.Conn
+	activeW io.Writer
 }
 
 func newFakeCDPServer(t *testing.T) *fakeCDPServer {
 	t.Helper()
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen 127.0.0.1:0: %v", err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
 	s := &fakeCDPServer{
-		ln:               ln,
-		port:             port,
 		currentURL:       "about:blank",
 		currentTitle:     "",
 		boxHrefByNode:    make(map[int64]string),
@@ -220,24 +100,21 @@ func newFakeCDPServer(t *testing.T) *fakeCDPServer {
 			},
 		},
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go s.serve()
 	return s
 }
 
-func (s *fakeCDPServer) writeDevToolsActivePort(profileDir string) error {
-	content := fmt.Sprintf("%d\n/devtools/browser/fake-browser-id\n", s.port)
-	return os.WriteFile(filepath.Join(profileDir, "DevToolsActivePort"), []byte(content), 0o600)
-}
-
-func (s *fakeCDPServer) serve() {
-	for {
-		conn, err := s.ln.Accept()
-		if err != nil {
-			return
-		}
-		go s.handleConn(conn)
+// attach serves the Chrome ends of a launch's pipes: files[0] is what Chrome
+// reads (fd 3), files[1] what it writes (fd 4).
+func (s *fakeCDPServer) attach(t *testing.T, files []*os.File) error {
+	if len(files) != 2 {
+		return fmt.Errorf("chrome launched with %d extra files, want the fd 3/4 pipe pair", len(files))
 	}
+	t.Cleanup(func() {
+		_ = files[0].Close()
+		_ = files[1].Close()
+	})
+	go s.handlePipe(files[0], files[1])
+	return nil
 }
 
 func (s *fakeCDPServer) sendJSON(v any) error {
@@ -250,7 +127,8 @@ func (s *fakeCDPServer) sendJSON(v any) error {
 	if s.activeW == nil {
 		return errors.New("no active connection")
 	}
-	return writeServerFrame(s.activeW, true, 0, 0x1, raw)
+	_, err = s.activeW.Write(append(raw, 0))
+	return err
 }
 
 func (s *fakeCDPServer) emitEvent(sessionID, method string, params map[string]any) {
@@ -264,14 +142,14 @@ func (s *fakeCDPServer) emitEvent(sessionID, method string, params map[string]an
 	_ = s.sendJSON(msg)
 }
 
-func (s *fakeCDPServer) handleConn(conn net.Conn) {
-	defer func() { _ = conn.Close() }()
-	br, err := acceptTestWS(conn)
-	if err != nil {
-		return
-	}
+func (s *fakeCDPServer) handlePipe(r, w *os.File) {
+	defer func() {
+		_ = r.Close()
+		_ = w.Close()
+	}()
+	br := bufio.NewReader(r)
 	s.writeMu.Lock()
-	s.activeW = conn
+	s.activeW = w
 	s.writeMu.Unlock()
 
 	pendingFetches := make(map[string]chan bool)
@@ -279,25 +157,9 @@ func (s *fakeCDPServer) handleConn(conn net.Conn) {
 	reqSeq := 0
 
 	for {
-		fr, err := readClientFrame(br)
+		raw, err := br.ReadBytes(0)
 		if err != nil {
 			return
-		}
-		if !fr.masked {
-			// RFC 6455 requires client frames to be masked.
-			_ = writeServerFrame(conn, true, 0, 0x8, nil)
-			return
-		}
-		switch fr.opcode {
-		case 0x8:
-			_ = writeServerFrame(conn, true, 0, 0x8, nil)
-			return
-		case 0x9:
-			_ = writeServerFrame(conn, true, 0, 0xA, fr.payload)
-			continue
-		case 0x1:
-		default:
-			continue
 		}
 
 		var msg struct {
@@ -306,7 +168,7 @@ func (s *fakeCDPServer) handleConn(conn net.Conn) {
 			Method    string         `json:"method"`
 			Params    map[string]any `json:"params"`
 		}
-		if err := json.Unmarshal(fr.payload, &msg); err != nil {
+		if err := json.Unmarshal(raw[:len(raw)-1], &msg); err != nil {
 			continue
 		}
 

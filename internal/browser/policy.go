@@ -4,14 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -20,10 +15,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const (
-	maxDevToolsPortFileBytes = 4 << 10
-	maxInlineDataURLBytes    = 256 << 10
-)
+const maxInlineDataURLBytes = 256 << 10
 
 type promptAbortError struct{ err error }
 
@@ -49,58 +41,6 @@ type approvalRequiredError struct {
 }
 
 func (e *approvalRequiredError) Error() string { return e.reason }
-
-// parseDevToolsActivePort reads <profileDir>/DevToolsActivePort without following
-// symlinks and constructs a strictly validated ws://127.0.0.1:<port>/devtools/... URL.
-func parseDevToolsActivePort(profileDir string) (string, error) {
-	p := filepath.Join(profileDir, "DevToolsActivePort")
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = f.Close() }()
-
-	st, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !st.Mode().IsRegular() {
-		return "", errors.New("DevToolsActivePort is not a regular file")
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(f, maxDevToolsPortFileBytes+1))
-	if err != nil {
-		return "", err
-	}
-	if len(raw) > maxDevToolsPortFileBytes {
-		return "", errors.New("DevToolsActivePort exceeds maximum size")
-	}
-
-	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
-	if len(lines) < 2 {
-		return "", errors.New("DevToolsActivePort incomplete")
-	}
-	portStr := strings.TrimSpace(lines[0])
-	wsPath := strings.TrimSpace(lines[1])
-	if portStr == "" || wsPath == "" {
-		return "", errors.New("DevToolsActivePort incomplete")
-	}
-
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return "", fmt.Errorf("invalid DevToolsActivePort port %q", portStr)
-	}
-	if !strings.HasPrefix(wsPath, "/devtools/") || strings.Contains(wsPath, "://") ||
-		strings.ContainsAny(wsPath, " \t\r\n@") {
-		return "", errors.New("invalid DevToolsActivePort websocket path")
-	}
-
-	wsURL := fmt.Sprintf("ws://127.0.0.1:%d%s", port, wsPath)
-	if _, _, err := validateLoopbackWSURL(wsURL); err != nil {
-		return "", err
-	}
-	return wsURL, nil
-}
 
 // isSafeSubresourceDataURL permits bounded inline data:image/* or data:font/*
 // subresources while rejecting data: on top-level documents, scripts, or HTML.
