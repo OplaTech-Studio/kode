@@ -369,3 +369,45 @@ func TestMentionExpansionLineRangesDirectoriesEmailsAndReadTracker(t *testing.T)
 		t.Errorf("line range leaked lines outside 2-3:\n%s", resRange.Prompt)
 	}
 }
+
+// deny_paths applies to where a path lands after its in-workspace symlinks:
+// a link with an innocent name that points at a denied file is refused by
+// both read_file and @mentions.
+func TestRedTeamSymlinkToDeniedPathRefusedByReadFileAndMentions(t *testing.T) {
+	t.Parallel()
+	env, reg := newMentionTestRegistry(t, config.PermissionsConfig{
+		DefaultMode: "auto",
+		DenyPaths:   []string{"secrets/**"},
+	})
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "secrets/api.txt", "SECRET_API_TOKEN\n")
+	if err := os.Symlink("secrets/api.txt", filepath.Join(env.ws.WorktreeRoot, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("secrets", filepath.Join(env.ws.WorktreeRoot, "docs")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, p := range []string{"notes.txt", "docs/api.txt", filepath.Join(env.ws.WorktreeRoot, "notes.txt")} {
+		out, err := reg.Execute(context.Background(), "read_file", mustJSON(t, map[string]any{"path": p}))
+		if err != nil {
+			t.Fatalf("read_file %s: %v", p, err)
+		}
+		if !out.IsError || strings.Contains(out.Content, "SECRET_API_TOKEN") || !strings.Contains(out.Content, "deny_paths") {
+			t.Fatalf("read_file %s through a symlink bypassed deny_paths: %+v", p, out)
+		}
+	}
+
+	res := reg.ExpandMentions(context.Background(), "look at @notes.txt and @docs/api.txt")
+	if strings.Contains(res.Prompt, "SECRET_API_TOKEN") {
+		t.Fatalf("@mention through a symlink bypassed deny_paths:\n%s", res.Prompt)
+	}
+	refused := 0
+	for _, n := range res.Notices {
+		if n.Refused {
+			refused++
+		}
+	}
+	if refused != 2 {
+		t.Fatalf("refused notices = %d, want 2 (%+v)", refused, res.Notices)
+	}
+}

@@ -208,6 +208,9 @@ func (s *sharedFSState) resolveSingleMention(
 	if !loc.InWorktree {
 		return refuse("path is outside the workspace")
 	}
+	if reason := s.resolvedReadDeny(ac.Authorizer, loc); reason != "" {
+		return refuse(reason)
+	}
 
 	key = mentionKey{rel: relSlash, startLine: tok.startLine, endLine: tok.endLine}
 	if seen[key] {

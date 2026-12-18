@@ -1187,12 +1187,26 @@ func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFi
 		return "modified outside kode's file tools", nil
 	}
 
+	// Open the parent chain without following symlinks right before the
+	// write, so a parent swapped for a symlink after the checks above is
+	// refused instead of redirecting the write.
+	create := fp.Action != RestoreActionDelete && !diskExists
+	parent, pErr := openRestoreParent(s.wsRoot, filepath.Dir(fp.cleanRel), create)
+	if pErr != nil {
+		if fp.Action == RestoreActionDelete && errors.Is(pErr, fs.ErrNotExist) {
+			return "", nil
+		}
+		return fmt.Sprintf("open parent directory: %v", pErr), nil
+	}
+	defer func() { _ = parent.Close() }()
+	base := filepath.Base(fp.cleanRel)
+
 	switch fp.Action {
 	case RestoreActionDelete:
 		if !diskExists {
 			return "", nil
 		}
-		linfo, lErr := s.wsRoot.Lstat(fp.cleanRel)
+		linfo, lErr := parent.Lstat(base)
 		if lErr != nil {
 			if errors.Is(lErr, fs.ErrNotExist) {
 				return "", nil
@@ -1202,22 +1216,17 @@ func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFi
 		if linfo.Mode()&os.ModeSymlink != 0 || !linfo.Mode().IsRegular() {
 			return "refusing to delete non-regular file or symbolic link", nil
 		}
-		if rErr := s.wsRoot.Remove(fp.cleanRel); rErr != nil {
+		if rErr := parent.Remove(base); rErr != nil {
 			return fmt.Sprintf("remove %s: %v", fp.RelPath, rErr), nil
 		}
 		return "", nil
 
 	case RestoreActionUpdate, RestoreActionCreate:
-		if !diskExists {
-			if mkErr := mkdirAllViaRoot(s.wsRoot, filepath.Dir(fp.cleanRel)); mkErr != nil {
-				return fmt.Sprintf("create parent directory: %v", mkErr), nil
-			}
-		}
 		perm := fp.preMode
 		if perm == 0 {
 			perm = 0o644
 		}
-		if wErr := atomicWriteViaRoot(s.wsRoot, fp.cleanRel, fp.preBytes, perm); wErr != nil {
+		if wErr := atomicWriteViaRoot(parent, base, fp.preBytes, perm); wErr != nil {
 			return fmt.Sprintf("restore %s: %v", fp.RelPath, wErr), nil
 		}
 		return "", nil
@@ -1225,6 +1234,57 @@ func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFi
 	default:
 		return "unsupported restore action", nil
 	}
+}
+
+// openRestoreParent opens relDir under root one component at a time without
+// following symlinks, creating missing components when create is set. Each
+// component must be a real directory, and the handle opened must be the
+// directory that was checked (same identity).
+func openRestoreParent(root *os.Root, relDir string, create bool) (*os.Root, error) {
+	cur, err := root.OpenRoot(".")
+	if err != nil {
+		return nil, err
+	}
+	cleaned := filepath.Clean(relDir)
+	if cleaned == "." || cleaned == "" {
+		return cur, nil
+	}
+	for seg := range strings.SplitSeq(cleaned, string(filepath.Separator)) {
+		if create {
+			if mkErr := cur.Mkdir(seg, 0o755); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+				_ = cur.Close()
+				return nil, mkErr
+			}
+		}
+		next, openErr := openDirNoFollow(cur, seg)
+		_ = cur.Close()
+		if openErr != nil {
+			return nil, openErr
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// openDirNoFollow opens the directory name inside parent, refusing a symlink
+// and a directory replaced between the check and the open.
+func openDirNoFollow(parent *os.Root, name string) (*os.Root, error) {
+	linfo, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 || !linfo.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory (symbolic links are not followed)", name)
+	}
+	sub, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	if rinfo, sErr := sub.Stat("."); sErr != nil || !os.SameFile(linfo, rinfo) {
+		_ = sub.Close()
+		return nil, fmt.Errorf("directory %s changed while it was opened", name)
+	}
+	return sub, nil
 }
 
 func normalizeCheckpointRelPath(raw string) string {

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
@@ -130,4 +131,21 @@ func (s *sharedFSState) worktreeRel(abs string) (string, bool) {
 		return "", false
 	}
 	return rel, true
+}
+
+// resolvedReadDeny applies deny_paths and read deny rules to where an
+// in-worktree path really lands after its symlinks, so a link "notes" to
+// ".env" is refused like ".env" itself. It returns the deny reason or "".
+func (s *sharedFSState) resolvedReadDeny(auth *agent.Authorizer, loc pathguard.Location) string {
+	if auth == nil || !loc.InWorktree {
+		return ""
+	}
+	rel, ok := s.worktreeRel(loc.Abs)
+	if !ok {
+		return ""
+	}
+	if dec, reason := auth.CheckRead(filepath.ToSlash(rel)); dec == agent.DecisionDeny {
+		return reason
+	}
+	return ""
 }

@@ -1122,10 +1122,8 @@ func checkPreHookDeny(ctx context.Context, st *sharedFSState, toolName string, r
 			if target.denied != nil {
 				return target.denied
 			}
-			if ac.Authorizer != nil && target.root == st.wsRoot {
-				if dec, reason := ac.Authorizer.CheckRead(target.relInRoot); dec == agent.DecisionDeny {
-					return &CallOutput{Content: "read_file: " + reason, IsError: true}
-				}
+			if out := st.workspaceReadDeny(ac, target); out != nil {
+				return out
 			}
 		}
 

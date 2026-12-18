@@ -14,6 +14,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -108,10 +109,8 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	if target.denied != nil {
 		return *target.denied, nil
 	}
-	if ac.Authorizer != nil && target.root == t.state.wsRoot {
-		if dec, reason := ac.Authorizer.CheckRead(target.relInRoot); dec == agent.DecisionDeny {
-			return CallOutput{Content: "read_file: " + reason, IsError: true}, nil
-		}
+	if out := t.state.workspaceReadDeny(ac, target); out != nil {
+		return *out, nil
 	}
 
 	// The per-path mutex is held by a write through its post-edit hook, and a
@@ -150,10 +149,26 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 type resolvedReadTarget struct {
 	root            *os.Root
 	relInRoot       string
+	resolved        pathguard.Location // where relInRoot lands in the workspace, symlinks followed
 	trackerKey      string
 	workspaceRelDir string
 	closeAfterRead  bool // a one-time root opened for a single approved file
 	denied          *CallOutput
+}
+
+// workspaceReadDeny applies deny rules to a workspace read target, both as
+// typed and as resolved through symlinks.
+func (s *sharedFSState) workspaceReadDeny(ac AgentContext, target resolvedReadTarget) *CallOutput {
+	if ac.Authorizer == nil || target.root != s.wsRoot {
+		return nil
+	}
+	if dec, reason := ac.Authorizer.CheckRead(target.relInRoot); dec == agent.DecisionDeny {
+		return &CallOutput{Content: "read_file: " + reason, IsError: true}
+	}
+	if reason := s.resolvedReadDeny(ac.Authorizer, target.resolved); reason != "" {
+		return &CallOutput{Content: "read_file: " + reason, IsError: true}
+	}
+	return nil
 }
 
 func deniedTarget(out *CallOutput) resolvedReadTarget {
@@ -211,6 +226,7 @@ func (s *sharedFSState) workspaceTarget(rel, display string) resolvedReadTarget 
 	return resolvedReadTarget{
 		root:            s.wsRoot,
 		relInRoot:       rel,
+		resolved:        loc,
 		trackerKey:      s.trackerKeyForRel(rel),
 		workspaceRelDir: relDir,
 	}
