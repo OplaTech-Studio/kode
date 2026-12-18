@@ -313,8 +313,15 @@ func TestIntegrationSandboxedProjectHookReceivesStdinBlocksOutsideWriteAndReapsG
 		t.Fatal(err)
 	}
 	outsideFile := filepath.Join(t.TempDir(), "escaped.txt")
-	stdinCapture := filepath.Join(env.ws.WorktreeRoot, "hook_stdin.json")
-	pidCapture := filepath.Join(env.ws.WorktreeRoot, "hook_grandchild.pid")
+	// The captures go in an existing worktree subdirectory: Landlock grants
+	// the worktree's entries, not its root, so a sandboxed command cannot
+	// create a new top-level entry there (that would also reach .git).
+	captureDir := filepath.Join(env.ws.WorktreeRoot, "hook-out")
+	if err := os.Mkdir(captureDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stdinCapture := filepath.Join(captureDir, "hook_stdin.json")
+	pidCapture := filepath.Join(captureDir, "hook_grandchild.pid")
 
 	// Trusted project hooks run inside Seatbelt/Landlock:
 	// - PreToolUse reads JSON from stdin into WorktreeRoot (allowed), tries to
