@@ -138,14 +138,16 @@ func FormatTodoList(items []TodoItem, styles Styles, width int) string {
 	return b.String()
 }
 
+// minPinnedTodoCols is the narrowest terminal that still shows the pinned
+// checklist; below it the block is hidden (ctrl+t still prints the list).
+const minPinnedTodoCols = 20
+
 // PinnedTodoRows lays out the compact fullscreen checklist pinned above the
-// input box, bounded to maxRows rows and cols-1 columns.
+// input box, bounded to maxRows rows and cols-1 columns. It returns nothing
+// on a terminal narrower than minPinnedTodoCols.
 func PinnedTodoRows(items []TodoItem, styles Styles, cols, maxRows int) []string {
-	if len(items) == 0 || maxRows < 2 {
+	if len(items) == 0 || maxRows < 2 || cols < minPinnedTodoCols {
 		return nil
-	}
-	if cols < 20 {
-		cols = defaultTermWidth
 	}
 	width := cols - 1
 	done := todoCompletedCount(items)

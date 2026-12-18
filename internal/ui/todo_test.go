@@ -404,3 +404,28 @@ func TestCtrlTHelpShortcutAndModifiedKeyDecoding(t *testing.T) {
 		}
 	}
 }
+
+func TestTodoListsNeverWidenPastANarrowTerminal(t *testing.T) {
+	t.Parallel()
+	items := []TodoItem{
+		{ID: "1", Content: "Audit every request handler in the service", Status: TodoCompleted},
+		{ID: "2", Content: "Patch the router", Status: TodoInProgress},
+	}
+	if rows := PinnedTodoRows(items, NewStyles(true), 16, 6); len(rows) != 0 {
+		t.Fatalf("pinned block on a 16-column terminal = %q, want it hidden", rows)
+	}
+	for _, row := range strings.Split(strings.TrimRight(FormatTodoList(items, NewStyles(true), 15), "\n"), "\n") {
+		if w := uniseg.StringWidth(row); w > 15 {
+			t.Errorf("ctrl+t row width %d > 15 on a 16-column terminal: %q", w, row)
+		}
+	}
+	if rows := PinnedTodoRows(items, NewStyles(true), 20, 6); len(rows) == 0 {
+		t.Fatal("pinned block hidden at the minimum width")
+	} else {
+		for _, row := range rows {
+			if w := uniseg.StringWidth(row); w > 19 {
+				t.Errorf("pinned row width %d > 19: %q", w, row)
+			}
+		}
+	}
+}
