@@ -459,8 +459,11 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 	}
 
 	what := "Web fetch"
-	if strings.TrimSpace(req.Tool) == "web_search" {
+	switch tool := strings.TrimSpace(req.Tool); {
+	case tool == "web_search":
 		what = "Web search"
+	case strings.HasPrefix(tool, "browser_"):
+		what = "Browser"
 	}
 	domain := strings.TrimSpace(req.Domain)
 	safeURL := httpclient.RedactURL(req.URL)

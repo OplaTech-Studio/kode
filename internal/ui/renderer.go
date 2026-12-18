@@ -813,6 +813,20 @@ func toolDisplayName(raw string) string {
 		return "DebugEval"
 	case "debug_stop":
 		return "DebugStop"
+	case "browser_open":
+		return "BrowserOpen"
+	case "browser_snapshot":
+		return "BrowserSnapshot"
+	case "browser_click":
+		return "BrowserClick"
+	case "browser_type":
+		return "BrowserType"
+	case "browser_screenshot":
+		return "BrowserScreenshot"
+	case "browser_console":
+		return "BrowserConsole"
+	case "browser_close":
+		return "BrowserClose"
 	}
 	return raw
 }

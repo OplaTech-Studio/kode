@@ -1,0 +1,400 @@
+//go:build integration
+
+package browser_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/artifact"
+	"github.com/OplaTech-Studio/kode/internal/browser"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+)
+
+type integrationBrowser struct {
+	reg      *tools.Registry
+	mgr      *browser.Manager
+	store    *artifact.Store
+	worktree string
+}
+
+// newIntegrationBrowser locates a real Chrome (skipping with a reason when
+// none is installed) and wires a Manager whose only allowed domain is
+// 127.0.0.1, the address of the local test server.
+func newIntegrationBrowser(t *testing.T) *integrationBrowser {
+	t.Helper()
+	base := t.TempDir()
+	worktree := filepath.Join(base, "repo")
+	homeDir := filepath.Join(base, "kode-home")
+	if err := os.MkdirAll(filepath.Join(worktree, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := config.ResolveWorkspace(worktree, homeDir)
+	if err != nil {
+		t.Fatalf("ResolveWorkspace: %v", err)
+	}
+
+	if _, err := browser.LocateChromeBinary(browser.LocateOptions{Workspace: ws}); err != nil {
+		if errors.Is(err, browser.ErrChromeNotFound) {
+			t.Skip("skipping browser integration test: Chrome or Chromium executable is not installed")
+		}
+		t.Fatalf("LocateChromeBinary: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Web.AllowPrivate = true
+	cfg.Permissions.AllowDomains = []string{"127.0.0.1"}
+
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config:              cfg.Permissions,
+		WorktreeRoot:        ws.WorktreeRoot,
+		HomeKodeDir:         ws.HomeDir,
+		PermissionsFilePath: ws.PermissionsFilePath,
+		SandboxAvailable:    true,
+	})
+	if err != nil {
+		t.Fatalf("NewAuthorizer: %v", err)
+	}
+
+	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = wsRoot.Close() })
+
+	artStore := artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts"))
+	mgr := browser.NewManager(browser.ManagerOptions{
+		Config:     cfg,
+		Workspace:  ws,
+		Artifacts:  artStore,
+		Authorizer: auth,
+	})
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        cfg,
+		Workspace:     ws,
+		WorkspaceRoot: wsRoot,
+		Authorizer:    auth,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	if err := reg.RegisterProvider(context.Background(), browser.NewProvider(mgr)); err != nil {
+		t.Fatal(err)
+	}
+	return &integrationBrowser{reg: reg, mgr: mgr, store: artStore, worktree: ws.WorktreeRoot}
+}
+
+func TestIntegrationBrowserEndToEndIsolationAndProcessGroupReaping(t *testing.T) {
+	ib := newIntegrationBrowser(t)
+	reg, mgr, artStore := ib.reg, ib.mgr, ib.store
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html>
+<html>
+<head><title>Kode Test Portal</title></head>
+<body>
+  <h1>Sign In Portal</h1>
+  <label for="user">Agent Name</label>
+  <input id="user" type="text" aria-label="Agent Name" />
+  <button id="submit-btn" type="button" onclick="
+    const v = document.getElementById('user').value;
+    document.getElementById('status').textContent = 'Submitted: ' + v;
+    console.error('audit-event:' + v);
+    fetch('/api/missing-status').catch(() => {});
+  ">Submit Form</button>
+  <p id="status">Idle</p>
+  <a id="bad-file" href="file:///etc/passwd">Read Local Passwd</a>
+  <a id="dl-link" href="/download.bin" download="secret.bin">Download File</a>
+</body>
+</html>`))
+	})
+	mux.HandleFunc("/api/missing-status", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "missing", http.StatusNotFound)
+	})
+	mux.HandleFunc("/download.bin", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", `attachment; filename="secret.bin"`)
+		_, _ = w.Write([]byte("sensitive-download-payload"))
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	// 1. Open local test server.
+	openOut, err := reg.Execute(ctx, "browser_open", mustRawJSON(t, map[string]any{"url": srv.URL + "/"}))
+	if err != nil || openOut.IsError {
+		t.Fatalf("browser_open: err=%v out=%+v", err, openOut)
+	}
+	if !strings.Contains(openOut.Content, "Kode Test Portal") {
+		t.Fatalf("browser_open missing page title: %s", openOut.Content)
+	}
+
+	pid1 := mgr.PID()
+	profileDir1 := mgr.ProfileDir()
+	if pid1 <= 0 || profileDir1 == "" {
+		t.Fatalf("expected active PID (%d) and profileDir (%q)", pid1, profileDir1)
+	}
+	pInfo, err := os.Lstat(profileDir1)
+	if err != nil || pInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("profileDir %q stat err=%v mode=%v, want 0700", profileDir1, err, pInfo.Mode().Perm())
+	}
+
+	// 2. Snapshot accessibility tree and locate refs.
+	snapOut, err := reg.Execute(ctx, "browser_snapshot", mustRawJSON(t, map[string]any{}))
+	if err != nil || snapOut.IsError {
+		t.Fatalf("browser_snapshot: err=%v out=%+v", err, snapOut)
+	}
+	inputRef := findRefForLabel(t, snapOut.Content, "textbox", "Agent Name")
+	submitRef := findRefForLabel(t, snapOut.Content, "button", "Submit Form")
+
+	// 3. Type into input and click submit.
+	typeOut, err := reg.Execute(ctx, "browser_type", mustRawJSON(t, map[string]any{"ref": inputRef, "text": "axolotl"}))
+	if err != nil || typeOut.IsError {
+		t.Fatalf("browser_type: err=%v out=%+v", err, typeOut)
+	}
+	clickOut, err := reg.Execute(ctx, "browser_click", mustRawJSON(t, map[string]any{"ref": submitRef}))
+	if err != nil || clickOut.IsError {
+		t.Fatalf("browser_click submit: err=%v out=%+v", err, clickOut)
+	}
+
+	// Poll snapshot briefly until DOM update reflects "Submitted: axolotl".
+	deadline := time.Now().Add(5 * time.Second)
+	var latestSnap string
+	sawSubmitted := false
+	for time.Now().Before(deadline) {
+		afterSnap, sErr := reg.Execute(ctx, "browser_snapshot", mustRawJSON(t, map[string]any{}))
+		if sErr == nil && !afterSnap.IsError {
+			latestSnap = afterSnap.Content
+			if strings.Contains(latestSnap, "Submitted: axolotl") {
+				sawSubmitted = true
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !sawSubmitted {
+		t.Fatalf("DOM did not reflect 'Submitted: axolotl' after browser_type + browser_click:\n%s", latestSnap)
+	}
+
+	badFileRef := findRefForLabel(t, latestSnap, "link", "Read Local Passwd")
+	dlRef := findRefForLabel(t, latestSnap, "link", "Download File")
+
+	// 4. Attempting file:// click must fail closed; attempting download must not write secret.bin.
+	badFileOut, err := reg.Execute(ctx, "browser_click", mustRawJSON(t, map[string]any{"ref": badFileRef}))
+	if err != nil || !badFileOut.IsError {
+		t.Fatalf("expected file:// link click to fail closed, got err=%v out=%+v", err, badFileOut)
+	}
+	_, _ = reg.Execute(ctx, "browser_click", mustRawJSON(t, map[string]any{"ref": dlRef}))
+	time.Sleep(150 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(ib.worktree, "secret.bin")); err == nil {
+		t.Fatal("download wrote secret.bin into worktree")
+	}
+
+	// 5. Console output must capture both JS console.error and failed HTTP 404.
+	var conText string
+	conDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(conDeadline) {
+		conOut, cErr := reg.Execute(ctx, "browser_console", mustRawJSON(t, map[string]any{}))
+		if cErr == nil && !conOut.IsError {
+			conText = conOut.Content
+			if strings.Contains(conText, "audit-event:axolotl") && strings.Contains(conText, "404") {
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !strings.Contains(conText, "audit-event:axolotl") || !strings.Contains(conText, "404") {
+		t.Fatalf("browser_console missing expected JS error or HTTP 404:\n%s", conText)
+	}
+
+	// 6. Screenshot stored in artifact.Store with 0600 permissions and valid PNG signature.
+	shotOut, err := reg.Execute(ctx, "browser_screenshot", mustRawJSON(t, map[string]any{}))
+	if err != nil || shotOut.IsError {
+		t.Fatalf("browser_screenshot: err=%v out=%+v", err, shotOut)
+	}
+	arts, err := artStore.List(ctx)
+	if err != nil || len(arts) != 1 {
+		t.Fatalf("artStore.List: err=%v arts=%+v", err, arts)
+	}
+	pngPath, err := artStore.MediaPath(arts[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pngStat, err := os.Lstat(pngPath)
+	if err != nil || pngStat.Mode().Perm() != 0o600 {
+		t.Fatalf("screenshot stat err=%v perm=%04o, want 0600", err, pngStat.Mode().Perm())
+	}
+	pngBytes, err := os.ReadFile(pngPath)
+	if err != nil || !bytes.HasPrefix(pngBytes, []byte("\x89PNG\r\n\x1a\n")) {
+		t.Fatalf("invalid PNG artifact at %s (len=%d err=%v)", pngPath, len(pngBytes), err)
+	}
+
+	// 7. Close via browser_close and verify leader PID, process group, and profile dir are gone.
+	closeOut, err := reg.Execute(ctx, "browser_close", mustRawJSON(t, map[string]any{}))
+	if err != nil || closeOut.IsError {
+		t.Fatalf("browser_close: err=%v out=%+v", err, closeOut)
+	}
+	waitProcessGroupGone(t, pid1)
+	if _, err := os.Lstat(profileDir1); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("profileDir1 %q still exists after browser_close", profileDir1)
+	}
+
+	// 8. Re-open and close via Manager.Close() (simulating app exit without browser_close).
+	openOut2, err := reg.Execute(ctx, "browser_open", mustRawJSON(t, map[string]any{"url": srv.URL + "/"}))
+	if err != nil || openOut2.IsError {
+		t.Fatalf("second browser_open: err=%v out=%+v", err, openOut2)
+	}
+	pid2 := mgr.PID()
+	profileDir2 := mgr.ProfileDir()
+	if pid2 <= 0 || profileDir2 == "" {
+		t.Fatalf("expected second PID (%d) and profileDir (%q)", pid2, profileDir2)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("mgr.Close: %v", err)
+	}
+	waitProcessGroupGone(t, pid2)
+	if _, err := os.Lstat(profileDir2); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("profileDir2 %q still exists after Manager.Close", profileDir2)
+	}
+}
+
+// A page reaches the network around the Fetch interceptor through
+// WebSockets and worker requests. Every connection must still pass the
+// egress proxy's domain policy: 127.0.0.1 is allowed, "localhost" (same
+// server, unapproved domain) is not and must never reach the server.
+func TestIntegrationBrowserWebSocketAndWorkerTrafficGoThroughEgressPolicy(t *testing.T) {
+	ib := newIntegrationBrowser(t)
+
+	var mu sync.Mutex
+	hits := map[string]int{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		port := r.Host[strings.LastIndex(r.Host, ":")+1:]
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Egress</title></head><body><p>egress</p><script>
+for (const h of ["127.0.0.1", "localhost"]) {
+  try { new WebSocket("ws://" + h + ":` + port + `/sock"); } catch (e) {}
+}
+new Worker("/worker.js");
+</script></body></html>`))
+	})
+	mux.HandleFunc("/worker.js", func(w http.ResponseWriter, r *http.Request) {
+		port := r.Host[strings.LastIndex(r.Host, ":")+1:]
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte(`fetch("http://localhost:` + port + `/worker-hit").catch(() => {});
+fetch("/worker-hit").catch(() => {});`))
+	})
+	count := func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host[:strings.LastIndex(r.Host, ":")]
+		mu.Lock()
+		hits[r.URL.Path+"@"+host]++
+		mu.Unlock()
+		http.Error(w, "no", http.StatusBadRequest)
+	}
+	mux.HandleFunc("/sock", count)
+	mux.HandleFunc("/worker-hit", count)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	out, err := ib.reg.Execute(ctx, "browser_open", mustRawJSON(t, map[string]any{"url": srv.URL + "/"}))
+	if err != nil || out.IsError {
+		t.Fatalf("browser_open: err=%v out=%+v", err, out)
+	}
+
+	// The allowed host proves both paths really run; then give the blocked
+	// ones the same time to show up.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		mu.Lock()
+		ready := hits["/sock@127.0.0.1"] > 0 && hits["/worker-hit@127.0.0.1"] > 0
+		mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			mu.Lock()
+			defer mu.Unlock()
+			t.Fatalf("allowed WebSocket and worker requests never arrived: %v", hits)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	time.Sleep(500 * time.Millisecond)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if hits["/sock@localhost"] != 0 || hits["/worker-hit@localhost"] != 0 {
+		t.Fatalf("unapproved domain reached the server around the request interceptor: %v", hits)
+	}
+	con, err := ib.reg.Execute(ctx, "browser_console", mustRawJSON(t, map[string]any{}))
+	if err != nil || !strings.Contains(con.Content, "[network blocked] localhost") {
+		t.Fatalf("browser_console should report the blocked connection: err=%v\n%s", err, con.Content)
+	}
+
+	// Even with 127.0.0.1 allowed, Chrome's own DevTools endpoint must stay
+	// unreachable, or /json/version would hand out the WebSocket that
+	// controls the browser.
+	portFile, err := os.ReadFile(filepath.Join(ib.mgr.ProfileDir(), "DevToolsActivePort"))
+	if err != nil {
+		t.Fatalf("read DevToolsActivePort: %v", err)
+	}
+	cdpPort := strings.TrimSpace(strings.SplitN(string(portFile), "\n", 2)[0])
+	devtools, err := ib.reg.Execute(ctx, "browser_open", mustRawJSON(t, map[string]any{"url": "http://127.0.0.1:" + cdpPort + "/json/version"}))
+	if err != nil {
+		t.Fatalf("browser_open devtools: %v", err)
+	}
+	snap, _ := ib.reg.Execute(ctx, "browser_snapshot", mustRawJSON(t, map[string]any{}))
+	if !devtools.IsError || strings.Contains(devtools.Content+snap.Content, "webSocketDebuggerUrl") {
+		t.Fatalf("the DevTools endpoint was readable through the browser:\n%s\n%s", devtools.Content, snap.Content)
+	}
+}
+
+var refLinePattern = regexp.MustCompile(`\[(e\d+)\]\s+([A-Za-z]+)\s+"([^"]*)"`)
+
+func findRefForLabel(t *testing.T, snapshot, wantRole, wantLabel string) string {
+	t.Helper()
+	for _, m := range refLinePattern.FindAllStringSubmatch(snapshot, -1) {
+		if strings.EqualFold(m[2], wantRole) && strings.Contains(m[3], wantLabel) {
+			return m[1]
+		}
+	}
+	t.Fatalf("could not find [%s %q] ref in snapshot:\n%s", wantRole, wantLabel, snapshot)
+	return ""
+}
+
+func waitProcessGroupGone(t *testing.T, pgid int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		leaderErr := syscall.Kill(pgid, 0)
+		groupErr := syscall.Kill(-pgid, 0)
+		if errors.Is(leaderErr, syscall.ESRCH) && errors.Is(groupErr, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("Chrome process or group %d still alive after close (leader=%v group=%v)",
+		pgid, syscall.Kill(pgid, 0), syscall.Kill(-pgid, 0))
+}

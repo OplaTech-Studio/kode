@@ -297,6 +297,15 @@ func (b *Background) TotalBytes() int64 {
 	return b.out.Total()
 }
 
+// PID returns the process ID (and process-group ID, since Setsid is true) of
+// the leader process, or 0 before the process has started.
+func (b *Background) PID() int {
+	if b == nil || b.cmd == nil || b.cmd.Process == nil {
+		return 0
+	}
+	return b.cmd.Process.Pid
+}
+
 // Kill terminates the background process group (SIGTERM -> WaitDelay grace -> SIGKILL + orphan reap)
 // and blocks until cleanup is complete.
 func (b *Background) Kill() BackgroundState {

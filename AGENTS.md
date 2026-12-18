@@ -37,6 +37,7 @@ internal/
     remotesync/                 memory outbox push and mirror pull against `kode server`
     sqlitegraph/                local SQLite temporal knowledge graph backend
   artifact/                     /artifacts store (plans, docs, media, line comments, revisions) + artifact_write/read, plan_submit
+  browser/                      headless Chrome/Chromium CDP tools over a loopback-only WebSocket with isolated 0700 profiles
   lsp/                          opportunistic stdio JSON-RPC client attached post-hook
   dap/                          Debug Adapter Protocol client (Delve over a 0700 unix socket), sandboxed adapter launch, debug_* tools
   slash/                        built-in / commands (/doctor, /cost, /compact, /setup...) and standalone SKILL.md

@@ -613,7 +613,8 @@ var minimalEnvKeys = []string{
 }
 
 // MinimalChildEnv returns only the variables a system helper that kode runs
-// for itself (clipboard readers) needs: PATH, HOME, user, locale and display.
+// for itself (clipboard readers, headless browser) needs: PATH, HOME, user,
+// locale and display.
 func MinimalChildEnv() []string {
 	var out []string
 	for _, kv := range os.Environ() {
@@ -621,6 +622,24 @@ func MinimalChildEnv() []string {
 		if slices.Contains(minimalEnvKeys, key) || strings.HasPrefix(key, "LC_") {
 			out = append(out, kv)
 		}
+	}
+	return out
+}
+
+// PathDirs returns the absolute directories listed in PATH, dropping empty and
+// relative entries so "." or "./bin" in PATH is never searched.
+func PathDirs() []string {
+	raw := os.Getenv("PATH")
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, dir := range filepath.SplitList(raw) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		out = append(out, filepath.Clean(dir))
 	}
 	return out
 }
