@@ -46,6 +46,9 @@ type fakeKodeServer struct {
 	addStatus atomic.Int32
 	// rejectContains makes POST /memory/add answer 422 for matching messages.
 	rejectContains string
+	// conflictOnExisting makes POST /projects answer 409 for a known id, as
+	// a stricter server would, instead of 200.
+	conflictOnExisting atomic.Bool
 
 	projects      map[string]string // id -> name
 	projectPosts  int
@@ -139,16 +142,24 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 			return
 		}
 		s.mu.Lock()
-		_, existed := s.projects[req.ID]
-		s.projects[req.ID] = req.Name
+		name, existed := s.projects[req.ID]
+		if !existed {
+			// Like memory-zone: an existing project keeps its name.
+			name = req.Name
+			s.projects[req.ID] = name
+		}
 		s.projectPosts++
 		s.mu.Unlock()
 
+		if existed && s.conflictOnExisting.Load() {
+			http.Error(w, `{"detail":"project already exists"}`, http.StatusConflict)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if !existed {
 			w.WriteHeader(http.StatusCreated)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": req.ID, "name": req.Name, "created_at": "2026-12-15T08:00:00Z"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": req.ID, "name": name, "created_at": "2026-12-15T08:00:00Z"})
 	})
 
 	mux.HandleFunc("POST /memory/add", func(w http.ResponseWriter, r *http.Request) {
@@ -1086,5 +1097,75 @@ func TestCodeUploadConsentIsSeparateAskedOnceAndRemembered(t *testing.T) {
 	// Another server needs its own consent.
 	if _, err := fx.newSyncer(t, "http://127.0.0.1:2", time.Second).CodeRepoKey(ctx, false); !errors.Is(err, remotesync.ErrCodeUploadNotConsented) {
 		t.Fatalf("new server CodeRepoKey err = %v, want not consented", err)
+	}
+}
+
+func TestEnsureCodeProjectProvisionsOnceAndKeepsAnExistingProject(t *testing.T) {
+	t.Parallel()
+	const key = "github.com/acme/coderepo"
+	projectID := remotesync.ProjectIDForKey(key)
+	fakeSrv, srv := newFakeKodeServer(t, "mz-fake-key")
+	fx := newSyncFixture(t, srv.URL, "https://github.com/acme/coderepo.git", 2*time.Second)
+	ctx := context.Background()
+	posts := func() int {
+		fakeSrv.mu.Lock()
+		defer fakeSrv.mu.Unlock()
+		return fakeSrv.projectPosts
+	}
+	project := func() (string, bool) {
+		fakeSrv.mu.Lock()
+		defer fakeSrv.mu.Unlock()
+		name, ok := fakeSrv.projects[projectID]
+		return name, ok
+	}
+
+	// Without code upload consent nothing is sent.
+	if err := remotesync.SaveRemoteTrust(filepath.Join(fx.ws.ProjectStateDir, "remote.yaml"), key, projectID, srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.syncer.EnsureCodeProject(ctx); !errors.Is(err, remotesync.ErrCodeUploadNotConsented) {
+		t.Fatalf("EnsureCodeProject without consent = %v, want not consented", err)
+	}
+	if posts() != 0 {
+		t.Fatal("EnsureCodeProject posted without consent")
+	}
+
+	fx.confirmer.mu.Lock()
+	fx.confirmer.codeApprove = true
+	fx.confirmer.mu.Unlock()
+	if got, err := fx.syncer.CodeRepoKey(ctx, true); err != nil || got != projectID {
+		t.Fatalf("CodeRepoKey = %q, %v", got, err)
+	}
+	for range 3 {
+		if err := fx.syncer.EnsureCodeProject(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if name, ok := project(); !ok || name != key || posts() != 1 {
+		t.Fatalf("project %s = %q (exists %v) after %d posts, want named %q after one post", projectID, name, ok, posts(), key)
+	}
+	// The memory sync shares the provisioning: no second POST.
+	if err := fx.syncer.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if posts() != 1 {
+		t.Fatalf("memory sync posted /projects again (%d posts)", posts())
+	}
+
+	// A project the user renamed keeps its name, and "already exists" (409)
+	// from a stricter server counts as provisioned.
+	fakeSrv.mu.Lock()
+	fakeSrv.projects[projectID] = "Renamed by the user"
+	fakeSrv.mu.Unlock()
+	fakeSrv.conflictOnExisting.Store(true)
+	s2 := fx.newSyncer(t, srv.URL, 2*time.Second)
+	if err := s2.EnsureCodeProject(ctx); err != nil {
+		t.Fatalf("EnsureCodeProject against an existing project (409) = %v", err)
+	}
+	if err := s2.EnsureCodeProject(ctx); err != nil || posts() != 2 {
+		t.Fatalf("second EnsureCodeProject = %v after %d posts, want no new post", err, posts())
+	}
+	if name, _ := project(); name != "Renamed by the user" {
+		t.Fatalf("existing project renamed to %q", name)
 	}
 }

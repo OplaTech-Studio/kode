@@ -788,24 +788,62 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	timeout := s.remote.SyncTimeout.Std()
-	if timeout <= 0 {
-		timeout = defaultSyncTimeout
-	}
-	syncCtx, cancel := context.WithTimeout(ctx, timeout)
+	syncCtx, cancel := context.WithTimeout(ctx, s.syncTimeout())
 	defer cancel()
 
-	if s.ensuredProjectKey != key {
-		if err := s.client.EnsureProject(syncCtx, projectID, key); err != nil {
-			return fmt.Errorf("ensure remote project: %w", err)
-		}
-		s.ensuredProjectKey = key
+	if err := s.ensureProjectLocked(syncCtx, key); err != nil {
+		return fmt.Errorf("ensure remote project: %w", err)
 	}
 
 	if err := s.pushOutboxLocked(syncCtx, key, projectID); err != nil {
 		return err
 	}
 	return s.pullMirrorLocked(syncCtx, key, projectID)
+}
+
+// ensureProjectLocked provisions the project row for key on kode server
+// (id ProjectIDForKey(key), named after key) once per key per session. The
+// server keeps an existing row and its name; 409 also means it exists. s.mu
+// is held.
+func (s *Syncer) ensureProjectLocked(ctx context.Context, key string) error {
+	if s.ensuredProjectKey == key {
+		return nil
+	}
+	if err := s.client.EnsureProject(ctx, ProjectIDForKey(key), key); err != nil && statusCode(err) != http.StatusConflict {
+		return err
+	}
+	s.ensuredProjectKey = key
+	return nil
+}
+
+// EnsureCodeProject provisions the project row the workspace's code index is
+// uploaded under (the repo_key CodeRepoKey returns), as Sync does for memory,
+// so kode server lists the checkout before any memory sync ran. It never
+// asks: the key must be trusted and code upload consented already. Network
+// work waits for a running memory sync and is bounded by sync_timeout.
+func (s *Syncer) EnsureCodeProject(ctx context.Context) error {
+	if !s.Enabled() {
+		return ErrRemoteRepoNotTrusted
+	}
+	key, err := s.keys.Key(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.codeConsent(ctx, key, false); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, s.syncTimeout())
+	defer cancel()
+	return s.ensureProjectLocked(ctx, key)
+}
+
+func (s *Syncer) syncTimeout() time.Duration {
+	if t := s.remote.SyncTimeout.Std(); t > 0 {
+		return t
+	}
+	return defaultSyncTimeout
 }
 
 // pushOutboxLocked sends the rows bound to key. A row the server rejects for
