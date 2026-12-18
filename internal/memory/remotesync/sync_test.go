@@ -617,7 +617,7 @@ func TestRemoteSyncOutboxTimeoutIdempotentReplayFeedPullAndOriginChangeTrust(t *
 	t.Parallel()
 
 	fakeSrv, srv := newFakeKodeServer(t, "mz-fake-key")
-	fx := newSyncFixture(t, srv.URL, "https://github.com/Acme/RepoOne.git", 120*time.Millisecond)
+	fx := newSyncFixture(t, srv.URL, "https://github.com/Acme/RepoOne.git", 2*time.Second)
 	graph, syncer, confirmer := fx.graph, fx.syncer, fx.confirmer
 	ctx := context.Background()
 
@@ -642,8 +642,8 @@ func TestRemoteSyncOutboxTimeoutIdempotentReplayFeedPullAndOriginChangeTrust(t *
 	}
 
 	fakeSrv.setHang(true)
-	if syncErr := syncer.Sync(ctx); syncErr == nil {
-		t.Fatalf("expected Sync timeout error while server hangs")
+	if syncErr := syncer.Sync(ctx); !errors.Is(syncErr, context.DeadlineExceeded) {
+		t.Fatalf("Sync while the server hangs = %v, want the sync_timeout deadline", syncErr)
 	}
 	if localHits, err := graph.Search(ctx, "BillingWorker", 10); err != nil || len(localHits) < 2 {
 		t.Fatalf("offline Search failed: hits=%+v err=%v", localHits, err)
@@ -936,7 +936,7 @@ func TestMemoryToolsNeverWaitOnAHungServer(t *testing.T) {
 	}
 
 	const parallel = 6
-	start := time.Now()
+	requestsBefore := fakeSrv.httpRequests.Load()
 	var wg sync.WaitGroup
 	errs := make(chan error, parallel+1)
 	for range parallel {
@@ -962,8 +962,12 @@ func TestMemoryToolsNeverWaitOnAHungServer(t *testing.T) {
 	for err := range errs {
 		t.Error(err)
 	}
-	if elapsed := time.Since(start); elapsed > syncTimeout/4 {
-		t.Fatalf("memory tools took %v with a hung server, want well under sync_timeout %v", elapsed, syncTimeout)
+	// The background sync can only end by failing at sync_timeout, which
+	// records LastError, and a retry would be a new request: the tools all
+	// returned while that first sync was still blocked, so none of them waited
+	// on it, however slow the machine.
+	if lastErr, got := fx.syncer.LastError(), fakeSrv.httpRequests.Load(); lastErr != nil || got != requestsBefore {
+		t.Fatalf("memory tools returned only after the hung sync ended (last error %v, requests %d -> %d), want them done while it hangs", lastErr, requestsBefore, got)
 	}
 
 	// Kicks while a sync is in flight neither run in parallel nor queue up:
