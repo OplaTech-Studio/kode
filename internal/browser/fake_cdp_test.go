@@ -117,6 +117,19 @@ func (s *fakeCDPServer) attach(t *testing.T, files []*os.File) error {
 	return nil
 }
 
+// countCalls reports how many times the client sent method.
+func (s *fakeCDPServer) countCalls(method string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, c := range s.calls {
+		if c.Method == method {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *fakeCDPServer) sendJSON(v any) error {
 	raw, err := json.Marshal(v)
 	if err != nil {

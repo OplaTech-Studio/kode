@@ -83,6 +83,7 @@ func (m *Manager) authorizeDomain(
 	target *url.URL,
 	isCrossOriginOrRedirect bool,
 	interactive bool,
+	hookAsk string,
 ) error {
 	if target == nil {
 		return &policyDeniedError{reason: "missing target URL"}
@@ -104,26 +105,42 @@ func (m *Manager) authorizeDomain(
 		// until browser_close, instead of a prompt per subresource.
 		dec = agent.DecisionAllow
 	}
-	switch dec {
-	case agent.DecisionAllow:
-		return nil
-	case agent.DecisionDeny:
+	// A non-empty hookAsk is a PreToolUse "ask" for this tool call. It shares
+	// this dialog (one answer covers both), even when the policy allows the
+	// domain; a Recheck never approves it and only the policy part persists.
+	policyAsks := dec == agent.DecisionAsk
+	switch {
+	case dec == agent.DecisionDeny:
 		return &policyDeniedError{reason: reason}
+	case dec == agent.DecisionAllow && hookAsk == "":
+		return nil
+	case dec == agent.DecisionAllow:
+		reason = ""
 	}
 
 	if !interactive {
-		return &approvalRequiredError{domain: domain, reason: reason}
+		return &approvalRequiredError{domain: domain, reason: tools.HookAskReason(hookAsk, reason)}
 	}
 	wa, ok := m.opts.Approver.(tools.WebApprover)
 	if !ok || wa == nil || !wa.CanAnswer() {
-		return &approvalRequiredError{domain: domain, reason: reason}
+		return &approvalRequiredError{domain: domain, reason: tools.HookAskReason(hookAsk, reason)}
 	}
 
-	if isCrossOriginOrRedirect {
-		reason = "cross-domain browser request (" + reason + ")"
+	if policyAsks {
+		if isCrossOriginOrRedirect {
+			reason = "cross-domain browser request (" + reason + ")"
+		}
+		if ac.Authorizer.Mode() == agent.ModeAuto {
+			reason = "critical in auto mode: " + reason
+		}
 	}
-	if ac.Authorizer.Mode() == agent.ModeAuto {
-		reason = "critical in auto mode: " + reason
+	reason = tools.HookAskReason(hookAsk, reason)
+	var recheck func() bool
+	if hookAsk == "" {
+		recheck = func() bool {
+			d, _ := ac.Authorizer.EvaluateDomain(domain)
+			return d == agent.DecisionAllow
+		}
 	}
 
 	if m.opts.NotifyApproval != nil {
@@ -136,11 +153,8 @@ func (m *Manager) authorizeDomain(
 		Domain:           domain,
 		URL:              httpclient.RedactURL(target.String()),
 		Reason:           reason,
-		CanPersistDomain: ac.Authorizer.CanPersistDomain(),
-		Recheck: func() bool {
-			d, _ := ac.Authorizer.EvaluateDomain(domain)
-			return d == agent.DecisionAllow
-		},
+		CanPersistDomain: policyAsks && ac.Authorizer.CanPersistDomain(),
+		Recheck:          recheck,
 	})
 	if err != nil {
 		return &promptAbortError{err: err}
@@ -148,7 +162,7 @@ func (m *Manager) authorizeDomain(
 	if !res.Approved {
 		return &userRejectedDomainError{domain: domain, feedback: res.Feedback}
 	}
-	if res.Choice == ui.ChoicePersist && ac.Authorizer.CanPersistDomain() {
+	if res.Choice == ui.ChoicePersist && policyAsks && ac.Authorizer.CanPersistDomain() {
 		_ = ac.Authorizer.PersistWebDomain(domain)
 	}
 	m.stateMu.Lock()

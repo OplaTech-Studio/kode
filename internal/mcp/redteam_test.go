@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1122,40 +1123,56 @@ func (a *hookConfirmApprover) Confirm(_ context.Context, question string) (bool,
 	return a.approve, nil
 }
 
-// A PreToolUse "ask" on an MCP tool the policy allows goes through the
-// registry's generic confirmation (one question, never a second MCP tool
-// dialog), a headless session refuses it, and project hooks run before the
-// user's global hooks.
-func TestMCPToolHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
+// A PreToolUse "ask" and the MCP tool policy share one dialog: it names both
+// reasons, one answer covers both, a Recheck never approves it, only the
+// policy part can be persisted (the hook asks again next call), declining
+// runs nothing, and a headless session refuses. Project hooks run first.
+func TestMCPToolHookAskSharesOneDialogWithToolPolicy(t *testing.T) {
 	t.Parallel()
 
+	const hookWhy = "PreToolUse hook: check first"
+	const policyWhy = `MCP tool "mcp__local__echo" requires approval`
 	cases := []struct {
 		name        string
+		hookAsks    bool
+		policyAsks  bool
 		interactive bool
 		approve     bool
-		wantRun     bool
 	}{
-		{name: "declined", interactive: true},
-		{name: "headless"},
-		{name: "confirmed", interactive: true, approve: true, wantRun: true},
+		{name: "both ask declined", hookAsks: true, policyAsks: true, interactive: true},
+		{name: "both ask approved and persisted", hookAsks: true, policyAsks: true, interactive: true, approve: true},
+		{name: "hook only declined", hookAsks: true, interactive: true},
+		{name: "hook only approved", hookAsks: true, interactive: true, approve: true},
+		{name: "policy only declined", policyAsks: true, interactive: true},
+		{name: "both ask headless", hookAsks: true, policyAsks: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			env := newRedTeamEnv(t, "auto")
-			env.auth = allowAll(t, env, "auto", "mcp__local__echo")
+			if !tc.policyAsks {
+				env.auth = allowAll(t, env, "auto", "mcp__local__echo")
+			} else {
+				env.auth = allowAll(t, env, "auto")
+			}
 			env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"local": {Command: "local-mcp"}}
 			var calls atomic.Int32
-			var toolPrompts atomic.Int32
+			var pmu sync.Mutex
+			var prompts []ui.MCPToolPrompt
 			mgr, err := mcp.NewManager(mcp.ManagerOptions{
 				Config:        env.cfg,
 				Workspace:     env.ws,
 				WorkspaceRoot: env.wsRoot,
 				Authorizer:    env.auth,
 				LookPath:      testLookPath,
-				Approver: &fakeMCPApprover{canAnswer: tc.interactive, approveToolFn: func(ui.MCPToolPrompt) (ui.ApprovalResult, error) {
-					toolPrompts.Add(1)
-					return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+				Approver: &fakeMCPApprover{canAnswer: tc.interactive, approveToolFn: func(req ui.MCPToolPrompt) (ui.ApprovalResult, error) {
+					pmu.Lock()
+					prompts = append(prompts, req)
+					pmu.Unlock()
+					if !tc.approve {
+						return ui.ApprovalResult{Choice: ui.ChoiceNo}, nil
+					}
+					return ui.ApprovalResult{Approved: true, Choice: ui.ChoicePersist}, nil
 				}},
 				StdioStarter: func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
 					tr := newFakePipeTransport()
@@ -1201,6 +1218,9 @@ func TestMCPToolHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
 						return procgroup.Result{}, nil
 					case "global-ask":
 						order = append(order, "global")
+						if !tc.hookAsks {
+							return procgroup.Result{}, nil
+						}
 						return procgroup.Result{Stdout: []byte(`{"decision":"ask","reason":"check first"}`)}, nil
 					}
 					return procgroup.Result{}, fmt.Errorf("unexpected command %q", spec.Path)
@@ -1222,24 +1242,56 @@ func TestMCPToolHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
 				t.Fatalf("hook order = %q, want project hooks first and the global hook last", got)
 			}
 			hookAppr.mu.Lock()
-			questions := hookAppr.questions
+			questions := slices.Clone(hookAppr.questions)
 			hookAppr.mu.Unlock()
-			if n := toolPrompts.Load(); n != 0 {
-				t.Fatalf("hook ask also opened %d MCP tool dialogs, want only the generic confirmation", n)
+			pmu.Lock()
+			got := slices.Clone(prompts)
+			pmu.Unlock()
+			if len(questions) != 0 {
+				t.Fatalf("hook ask also opened the generic confirmation: %q", questions)
 			}
-			switch {
-			case !tc.interactive:
-				if !out.IsError || !strings.Contains(out.Content, "requires interactive approval") || len(questions) != 0 || calls.Load() != 0 {
-					t.Fatalf("headless hook ask: out=%+v questions=%q calls=%d", out, questions, calls.Load())
+			if !tc.interactive {
+				if !out.IsError || !strings.Contains(out.Content, "requires interactive approval") || !strings.Contains(out.Content, "check first") || len(got) != 0 || calls.Load() != 0 {
+					t.Fatalf("headless: out=%+v prompts=%d calls=%d", out, len(got), calls.Load())
 				}
-			case !tc.wantRun:
-				if !out.UserRejected || len(questions) != 1 || !strings.Contains(questions[0], "check first") || calls.Load() != 0 {
-					t.Fatalf("declined hook ask: out=%+v questions=%q calls=%d", out, questions, calls.Load())
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("want exactly one MCP tool dialog, got %d", len(got))
+			}
+			p := got[0]
+			if strings.Contains(p.Reason, hookWhy) != tc.hookAsks || strings.Contains(p.Reason, policyWhy) != tc.policyAsks {
+				t.Fatalf("dialog reason %q does not name exactly the asking parts (hook=%v policy=%v)", p.Reason, tc.hookAsks, tc.policyAsks)
+			}
+			if tc.hookAsks && p.Recheck != nil {
+				t.Fatal("a dialog carrying a hook ask has a policy Recheck that could approve it unseen")
+			}
+			if p.CanPersistTool != (tc.policyAsks && env.auth.CanPersistMCPTool()) {
+				t.Fatalf("CanPersistTool = %v, want it only for the policy part", p.CanPersistTool)
+			}
+			if !tc.approve {
+				if !out.UserRejected || calls.Load() != 0 {
+					t.Fatalf("declined: out=%+v calls=%d", out, calls.Load())
 				}
-			default:
-				if out.IsError || !strings.Contains(out.Content, "echoed") || len(questions) != 1 || calls.Load() != 1 {
-					t.Fatalf("confirmed hook ask: out=%+v questions=%q calls=%d", out, questions, calls.Load())
-				}
+				return
+			}
+			if out.IsError || !strings.Contains(out.Content, "echoed") || calls.Load() != 1 {
+				t.Fatalf("approved: out=%+v calls=%d", out, calls.Load())
+			}
+			if !tc.policyAsks {
+				return
+			}
+			// The persisted grant covers the policy; the hook still asks.
+			if d, _ := env.auth.EvaluateMCPTool("mcp__local__echo"); d != agent.DecisionAllow {
+				t.Fatalf("policy grant was not persisted: %v", d)
+			}
+			if _, err := reg.Execute(context.Background(), "mcp__local__echo", json.RawMessage(`{}`)); err != nil {
+				t.Fatal(err)
+			}
+			pmu.Lock()
+			defer pmu.Unlock()
+			if len(prompts) != 2 || strings.Contains(prompts[1].Reason, policyWhy) || !strings.Contains(prompts[1].Reason, hookWhy) {
+				t.Fatalf("after persisting, the next call must ask for the hook only: %+v", prompts)
 			}
 		})
 	}

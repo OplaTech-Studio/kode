@@ -894,7 +894,7 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 			authErr = &userRejectedDomainError{domain: domain}
 		} else {
 			isCross := op.initialDomain == "" || !strings.EqualFold(domain, op.initialDomain)
-			authErr = m.authorizeDomain(op.ctx, op.ac, op.toolName, parsedURL, isCross, true)
+			authErr = m.authorizeDomain(op.ctx, op.ac, op.toolName, parsedURL, isCross, true, "")
 			if authErr != nil {
 				if op.rejectedDomains == nil {
 					op.rejectedDomains = make(map[string]bool)
@@ -913,7 +913,7 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 
 	// Background request outside an active tool invocation: allow only pre-approved domains.
 	bgAC := tools.AgentContext{Name: "main", Authorizer: m.opts.Authorizer}
-	if authErr := m.authorizeDomain(connCtx, bgAC, "browser", parsedURL, true, false); authErr != nil {
+	if authErr := m.authorizeDomain(connCtx, bgAC, "browser", parsedURL, true, false, ""); authErr != nil {
 		failReq(authErr)
 		return
 	}
@@ -942,7 +942,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		}, nil
 	}
 
-	if err := m.authorizeDomain(ctx, ac, "browser_open", parsedURL, false, true); err != nil {
+	if err := m.authorizeDomain(ctx, ac, "browser_open", parsedURL, false, true, tools.HookForceAskFromContext(ctx)); err != nil {
 		if out, abortErr, ok := classifyBrowserPolicyError("browser_open", err, ctx); ok {
 			return out, abortErr
 		}
@@ -1161,6 +1161,9 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 	}
 
 	objID, candidateHrefs := m.inspectElementTargets(callCtx, cdp, sid, backendID, target.axURL)
+	// A PreToolUse "ask" joins the first link target's domain dialog; once
+	// that dialog is answered the hook's ask is too.
+	hookAsk := tools.HookForceAskFromContext(ctx)
 	for _, targetHref := range candidateHrefs {
 		if targetHref == "" || strings.HasPrefix(targetHref, "#") {
 			continue
@@ -1189,7 +1192,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 		}
 		targetDom, _ := config.NormalizeDomain(parsedTarget.Hostname())
 		isCross := initialDom == "" || !strings.EqualFold(targetDom, initialDom)
-		if authErr := m.authorizeDomain(ctx, ac, "browser_click", parsedTarget, isCross, true); authErr != nil {
+		if authErr := m.authorizeDomain(ctx, ac, "browser_click", parsedTarget, isCross, true, hookAsk); authErr != nil {
 			if out, abortErr, handled := classifyBrowserPolicyError("browser_click", authErr, ctx); handled {
 				return out, abortErr
 			}
@@ -1198,6 +1201,20 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 				Summary: "denied",
 				IsError: true,
 			}, nil
+		}
+		hookAsk = ""
+	}
+	if hookAsk != "" {
+		confirmer, _ := m.opts.Approver.(tools.HookAskConfirmer)
+		var notify func(string)
+		if m.opts.NotifyApproval != nil {
+			notify = func(msg string) { m.opts.NotifyApproval(ctx, msg) }
+		}
+		if out, err := tools.ConfirmHookAsk(ctx, confirmer, notify, "browser_click", "browser_click "+ref, hookAsk); err != nil || out != nil {
+			if err != nil {
+				return tools.CallOutput{}, err
+			}
+			return *out, nil
 		}
 	}
 
@@ -1811,7 +1828,7 @@ func (m *Manager) verifyCommittedPage(
 	// Verify the active committed frame URL never escaped scheme/IP/domain policy.
 	parsed, err := m.validateTargetURL(ctx, pageURL)
 	if err == nil {
-		err = m.authorizeDomain(ctx, ac, toolName, parsed, false, false)
+		err = m.authorizeDomain(ctx, ac, toolName, parsed, false, false, "")
 	}
 	if err != nil {
 		_ = cdp.Call(ctx, sid, "Page.navigate", map[string]any{"url": "about:blank"}, nil)

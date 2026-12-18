@@ -501,7 +501,12 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 		}
 	}
 
-	execCtx := withHookForceAsk(ctx, preDec.ForceAsk)
+	// The tool's own dialog sees the hook's ask; a generic confirmation above
+	// already answered it for every other tool.
+	execCtx := ctx
+	if handlesHookAsk(name) {
+		execCtx = withHookForceAsk(ctx, preDec.ForceAsk)
+	}
 	out, err := t.Execute(execCtx, args)
 	if err != nil {
 		return out, err
@@ -538,50 +543,27 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 const maxRewrittenArgsNote = 1024
 
 // handlesHookAsk reports whether a tool turns a PreToolUse "ask" into its own
-// approval dialog (with the diff, command or domain). Every other tool gets
-// the generic confirmation in confirmHookAsk.
+// approval dialog (with the diff, command, domain, MCP call or debugger
+// action), naming the hook's reason next to the policy's so one answer covers
+// both. browser_click and debug_break fall back to ConfirmHookAsk when their
+// own dialog does not come up. Every other tool gets the generic confirmation
+// in confirmHookAsk.
 func handlesHookAsk(name string) bool {
 	switch name {
-	case "bash", "edit_file", "write_file", "web_fetch", "web_search":
+	case "bash", "edit_file", "write_file", "web_fetch", "web_search",
+		"browser_open", "browser_click", "debug_start", "debug_break", "debug_eval":
 		return true
 	}
-	return false
+	return strings.HasPrefix(name, "mcp__")
 }
 
-// hookAskConfirmer is implemented by the interactive prompter (*ui.Prompter).
-type hookAskConfirmer interface {
-	Confirm(ctx context.Context, question string) (bool, error)
-}
-
-// confirmHookAsk asks the person to confirm a call a PreToolUse hook asked
-// about. A hook "ask" never becomes "allow": without someone to answer, the
-// call is refused. It returns nil when the call may run.
+// confirmHookAsk runs the generic confirmation for a tool without its own
+// hook dialog. It returns nil when the call may run.
 func (r *Registry) confirmHookAsk(ctx context.Context, name string, args json.RawMessage, reason string) (*CallOutput, error) {
 	_, label := r.Risk(name, args)
-	safeReason := oneLineTermSafe(reason, 200)
-	confirmer, ok := r.fsState.approver.(hookAskConfirmer)
-	if !ok || r.fsState.approver == nil || !r.fsState.approver.CanAnswer() {
-		return &CallOutput{
-			Content: fmt.Sprintf("%s requires interactive approval (PreToolUse hook: %s)", name, safeReason),
-			Summary: "approval required",
-			IsError: true,
-		}, nil
-	}
-	r.fsState.hooks.NotifyApprovalNeeded(ctx, name+" requires approval: "+safeReason)
-	question := fmt.Sprintf("A PreToolUse hook asks before this call (%s). Run %s?", safeReason, oneLineTermSafe(label, 240))
-	approved, err := confirmer.Confirm(ctx, question)
-	if err != nil {
-		return nil, fmt.Errorf("%s: approval: %w", name, err)
-	}
-	if !approved {
-		return &CallOutput{
-			Content:      name + " was not approved",
-			Summary:      "rejected",
-			IsError:      true,
-			UserRejected: true,
-		}, nil
-	}
-	return nil, nil
+	confirmer, _ := r.fsState.approver.(HookAskConfirmer)
+	notify := func(msg string) { r.fsState.hooks.NotifyApprovalNeeded(ctx, msg) }
+	return ConfirmHookAsk(ctx, confirmer, notify, name, label, reason)
 }
 
 func (r *Registry) runPostToolUse(

@@ -940,9 +940,14 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		}, nil
 	}
 
-	// A PreToolUse "ask" was already confirmed by the registry before this
-	// call (or refused when no one can answer); only the policy decides here.
+	// A PreToolUse "ask" shares the policy's dialog: one answer covers both,
+	// a Recheck never approves it, and only the policy part can be persisted.
 	dec, reason := ac.Authorizer.EvaluateMCPTool(fullToolName)
+	hookAsk := tools.HookForceAskFromContext(ctx)
+	policyAsks := dec == agent.DecisionAsk
+	if dec == agent.DecisionAllow && hookAsk != "" {
+		dec, reason = agent.DecisionAsk, ""
+	}
 	switch dec {
 	case agent.DecisionDeny:
 		return tools.CallOutput{
@@ -954,14 +959,22 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		toolApp, ok := m.opts.Approver.(ToolApprover)
 		if !ok || toolApp == nil || !toolApp.CanAnswer() {
 			return tools.CallOutput{
-				Content: fmt.Sprintf("MCP tool %s requires interactive approval (%s)", fullToolName, m.scrubAndSafe(reason, 200)),
+				Content: fmt.Sprintf("MCP tool %s requires interactive approval (%s)", fullToolName, m.scrubAndSafe(tools.HookAskReason(hookAsk, reason), 200)),
 				Summary: "approval required",
 				IsError: true,
 			}, nil
 		}
 		askWhy := reason
-		if ac.Authorizer.Mode() == agent.ModeAuto {
+		if policyAsks && ac.Authorizer.Mode() == agent.ModeAuto {
 			askWhy = "critical in auto mode: " + reason
+		}
+		askWhy = tools.HookAskReason(hookAsk, askWhy)
+		var recheck func() bool
+		if hookAsk == "" {
+			recheck = func() bool {
+				d, _ := ac.Authorizer.EvaluateMCPTool(fullToolName)
+				return d == agent.DecisionAllow
+			}
 		}
 		if m.opts.OnApprovalNeeded != nil {
 			m.opts.OnApprovalNeeded(ctx, fullToolName+" requires approval")
@@ -974,11 +987,8 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 			RawTool:        rawToolName,
 			Arguments:      formatMCPArgsPreview(args, m.scrubSecrets),
 			Reason:         askWhy,
-			CanPersistTool: ac.Authorizer.CanPersistMCPTool(),
-			Recheck: func() bool {
-				d, _ := ac.Authorizer.EvaluateMCPTool(fullToolName)
-				return d == agent.DecisionAllow
-			},
+			CanPersistTool: policyAsks && ac.Authorizer.CanPersistMCPTool(),
+			Recheck:        recheck,
 		})
 		if promptErr != nil {
 			return tools.CallOutput{}, fmt.Errorf("%s: approval: %w", fullToolName, promptErr)
@@ -996,7 +1006,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 				Feedback:     res.Feedback,
 			}, nil
 		}
-		if res.Choice == ui.ChoicePersist && ac.Authorizer.CanPersistMCPTool() {
+		if res.Choice == ui.ChoicePersist && policyAsks && ac.Authorizer.CanPersistMCPTool() {
 			_ = ac.Authorizer.PersistMCPTool(fullToolName)
 		}
 	}

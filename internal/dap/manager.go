@@ -474,15 +474,21 @@ func (m *Manager) Break(ctx context.Context, req BreakRequest) (tools.CallOutput
 		return errorOutput(fmt.Sprintf("debug_break: line %d exceeds %s length (%d lines)", req.Line, slashRel, lineCount)), nil
 	}
 
+	loc := fmt.Sprintf("%s:%d", slashRel, req.Line)
+	var authOut *tools.CallOutput
+	var authErr error
 	if cond != "" {
-		loc := fmt.Sprintf("%s:%d", slashRel, req.Line)
-		authOut, authErr := m.authorizeEvalExpr(ctx, "debug_break", cond, nil, loc)
-		if authErr != nil {
-			return tools.CallOutput{}, authErr
-		}
-		if authOut != nil {
-			return *authOut, nil
-		}
+		authOut, authErr = m.authorizeEvalExpr(ctx, "debug_break", cond, nil, loc)
+	} else if hookAsk := tools.HookForceAskFromContext(ctx); hookAsk != "" {
+		// No condition, so no dialog of our own: the hook's ask gets the generic one.
+		confirmer, _ := m.approver.(tools.HookAskConfirmer)
+		authOut, authErr = tools.ConfirmHookAsk(ctx, confirmer, func(msg string) { m.notifyApproval(ctx, msg) }, "debug_break", "debug_break "+loc, hookAsk)
+	}
+	if authErr != nil {
+		return tools.CallOutput{}, authErr
+	}
+	if authOut != nil {
+		return *authOut, nil
 	}
 
 	m.opMu.Lock()
@@ -1490,9 +1496,12 @@ func (m *Manager) authorizeDebugStart(
 		needsAsk = true
 		reason = shellPlan.Reason
 	}
-	if !needsAsk {
+	// A PreToolUse "ask" shares this dialog, so one answer covers both.
+	hookAsk := tools.HookForceAskFromContext(ctx)
+	if !needsAsk && hookAsk == "" {
 		return nil, nil
 	}
+	reason = tools.HookAskReason(hookAsk, reason)
 
 	if m.approver == nil || !m.approver.CanAnswer() {
 		return &tools.CallOutput{
@@ -1554,9 +1563,12 @@ func (m *Manager) authorizeEvalExpr(
 		needsAsk = true
 		reason = "OS sandbox is unavailable on this host"
 	}
-	if !needsAsk {
+	// A PreToolUse "ask" shares this dialog, so one answer covers both.
+	hookAsk := tools.HookForceAskFromContext(ctx)
+	if !needsAsk && hookAsk == "" {
 		return nil, nil
 	}
+	reason = tools.HookAskReason(hookAsk, reason)
 
 	if m.approver == nil || !m.approver.CanAnswer() {
 		return &tools.CallOutput{

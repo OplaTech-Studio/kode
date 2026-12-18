@@ -245,31 +245,37 @@ func authorizeWebTarget(
 		return &webPolicyDeniedError{reason: err.Error()}
 	}
 	dec, reason := ac.Authorizer.EvaluateDomain(domain)
-	forcedAsk := false
-	if dec == agent.DecisionAllow {
-		if askReason := hookForceAskFromContext(ctx); askReason != "" {
-			dec = agent.DecisionAsk
-			reason = "PreToolUse hook: " + askReason
-			forcedAsk = true
-		}
-	}
-	switch dec {
-	case agent.DecisionAllow:
-		return nil
-	case agent.DecisionDeny:
+	hookAsk := hookForceAskFromContext(ctx)
+	policyAsks := dec == agent.DecisionAsk
+	switch {
+	case dec == agent.DecisionDeny:
 		return &webPolicyDeniedError{reason: reason}
+	case dec == agent.DecisionAllow && hookAsk == "":
+		return nil
+	case dec == agent.DecisionAllow:
+		reason = ""
 	}
 
 	wa, ok := approver.(WebApprover)
 	if !ok || wa == nil || !wa.CanAnswer() {
-		return &webApprovalRequiredError{domain: domain, reason: reason}
+		return &webApprovalRequiredError{domain: domain, reason: HookAskReason(hookAsk, reason)}
 	}
 
-	if isRedirect {
-		reason = "redirect to another domain (" + reason + ")"
+	if policyAsks {
+		if isRedirect {
+			reason = "redirect to another domain (" + reason + ")"
+		}
+		if ac.Authorizer.Mode() == agent.ModeAuto {
+			reason = "critical in auto mode: " + reason
+		}
 	}
-	if ac.Authorizer.Mode() == agent.ModeAuto {
-		reason = "critical in auto mode: " + reason
+	reason = HookAskReason(hookAsk, reason)
+	var recheck func() bool
+	if hookAsk == "" { // a hook's "ask" holds even when the policy allows the domain
+		recheck = func() bool {
+			d, _ := ac.Authorizer.EvaluateDomain(domain)
+			return d == agent.DecisionAllow
+		}
 	}
 
 	if hooks != nil {
@@ -282,14 +288,8 @@ func authorizeWebTarget(
 		Domain:           domain,
 		URL:              httpclient.RedactURL(target.String()),
 		Reason:           reason,
-		CanPersistDomain: ac.Authorizer.CanPersistDomain(),
-		Recheck: func() bool {
-			if forcedAsk {
-				return false // a hook's "ask" holds even when the policy allows the domain
-			}
-			d, _ := ac.Authorizer.EvaluateDomain(domain)
-			return d == agent.DecisionAllow
-		},
+		CanPersistDomain: policyAsks && ac.Authorizer.CanPersistDomain(),
+		Recheck:          recheck,
 	})
 	if err != nil {
 		return &webPromptAbortError{err: err}
@@ -297,7 +297,7 @@ func authorizeWebTarget(
 	if !res.Approved {
 		return &webUserRejectedError{domain: domain, feedback: res.Feedback}
 	}
-	if res.Choice == ui.ChoicePersist && ac.Authorizer.CanPersistDomain() {
+	if res.Choice == ui.ChoicePersist && policyAsks && ac.Authorizer.CanPersistDomain() {
 		_ = ac.Authorizer.PersistWebDomain(domain)
 	}
 	return nil

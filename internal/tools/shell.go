@@ -122,10 +122,13 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	useDirectArgv := plan.Decision == agent.DecisionAllow && len(plan.DirectArgv) > 0
 	// forcedAsk marks an ask the policy alone would allow; the dialog must not
 	// approve it by re-checking the policy.
+	// A PreToolUse "ask" shares the policy's dialog, which names both reasons.
 	forcedAsk := false
-	if askReason := hookForceAskFromContext(ctx); askReason != "" && plan.Decision == agent.DecisionAllow {
-		plan.Decision = agent.DecisionAsk
-		plan.Reason = "PreToolUse hook: " + askReason
+	if askReason := hookForceAskFromContext(ctx); askReason != "" && plan.Decision != agent.DecisionDeny {
+		if plan.Decision == agent.DecisionAllow {
+			plan.Decision, plan.Reason = agent.DecisionAsk, ""
+		}
+		plan.Reason = HookAskReason(askReason, plan.Reason)
 		useDirectArgv = false
 		forcedAsk = true
 	}

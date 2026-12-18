@@ -24,6 +24,8 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/logging"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -486,4 +488,95 @@ func TestHTMLToMarkdownBoundsDeepNestingOutputAndCancellation(t *testing.T) {
 			t.Fatal("cancelled conversion returned no error")
 		}
 	})
+}
+
+// A PreToolUse "ask" on web_fetch shares the domain dialog: both reasons in
+// one dialog, no policy Recheck, and "don't ask again" offered only when the
+// domain policy itself asked; declining fetches nothing.
+func TestWebFetchHookAskSharesOneDialogWithDomainPolicy(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		allowed    bool
+		wantPolicy bool
+	}{
+		{name: "both ask", wantPolicy: true},
+		{name: "hook only", allowed: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "auto")
+			if tc.allowed {
+				env.cfg.Permissions.AllowDomains = []string{"docs.example.com"}
+				auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+					Config:              env.cfg.Permissions,
+					WorktreeRoot:        env.ws.WorktreeRoot,
+					HomeKodeDir:         env.ws.HomeDir,
+					PermissionsFilePath: env.ws.PermissionsFilePath,
+					SandboxAvailable:    true,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				env.authorizer = auth
+			}
+			env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "asker", Matcher: ".*", Command: []string{"ask-hook"}}}
+			var reached atomic.Bool
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				reached.Store(true)
+				_, _ = io.WriteString(w, "body")
+			}))
+			t.Cleanup(srv.Close)
+			var prompts []ui.WebPrompt
+			approver := &fakeWebApprover{
+				fakeApprover: fakeApprover{interactive: true, onConfirm: func(string) (bool, error) {
+					t.Error("web_fetch must not get a second, generic confirmation")
+					return false, nil
+				}},
+				onWeb: func(req ui.WebPrompt) (ui.ApprovalResult, error) {
+					prompts = append(prompts, req)
+					return ui.ApprovalResult{Choice: ui.ChoiceNo}, nil
+				},
+			}
+			reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+				Config:        env.cfg,
+				Workspace:     env.ws,
+				WorkspaceRoot: env.wsRoot,
+				Authorizer:    env.authorizer,
+				ReadTracker:   env.tracker,
+				Approver:      approver,
+				WebClient:     newPublicWebClient(srv, map[string][]netip.Addr{"docs.example.com": {netip.MustParseAddr("93.184.216.34")}}, 5*time.Second, 0),
+				Runner: func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+					if spec.Path == "ask-hook" {
+						return procgroup.Result{Stdout: []byte(`{"decision":"ask","reason":"check first"}`)}, nil
+					}
+					return procgroup.Result{}, fmt.Errorf("unexpected command %q", spec.Path)
+				},
+				SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reg.Close() })
+
+			out, err := reg.Execute(context.Background(), "web_fetch", mustJSON(t, map[string]any{"url": "https://docs.example.com/"}))
+			if err != nil || !out.UserRejected || reached.Load() {
+				t.Fatalf("declined: out=%+v err=%v reached=%v", out, err, reached.Load())
+			}
+			if len(prompts) != 1 {
+				t.Fatalf("want one domain dialog, got %d", len(prompts))
+			}
+			p := prompts[0]
+			if !strings.Contains(p.Reason, "PreToolUse hook: check first") || strings.Contains(p.Reason, "requires approval") != tc.wantPolicy {
+				t.Fatalf("dialog reason %q does not name exactly the asking parts", p.Reason)
+			}
+			if p.Recheck != nil {
+				t.Fatal("a dialog carrying a hook ask has a policy Recheck")
+			}
+			if p.CanPersistDomain != (tc.wantPolicy && env.authorizer.CanPersistDomain()) {
+				t.Fatalf("CanPersistDomain = %v, want it only for the policy part", p.CanPersistDomain)
+			}
+		})
+	}
 }

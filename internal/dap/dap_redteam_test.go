@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,15 @@ type recordingApprover struct {
 	trustPrompts []ui.DebugTrustPrompt
 	startPrompts []ui.DebugStartPrompt
 	evalPrompts  []ui.DebugEvalPrompt
+	questions    []string
+}
+
+// Confirm answers the generic hook-ask confirmation with allowEval.
+func (a *recordingApprover) Confirm(_ context.Context, question string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.questions = append(a.questions, question)
+	return a.allowEval, nil
 }
 
 func (a *recordingApprover) CanAnswer() bool {
@@ -879,29 +889,54 @@ func (a *hookConfirmApprover) Confirm(_ context.Context, question string) (bool,
 	return a.approve, nil
 }
 
-// A PreToolUse "ask" on a debug tool goes through the registry's generic
-// confirmation (one question, never a second debugger dialog), a headless
-// session refuses it, and project hooks run before the user's global hooks.
-func TestDebugToolsHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
+// A PreToolUse "ask" and the debugger's own policy share one dialog on
+// debug_start, debug_eval and a conditional debug_break: it names both
+// reasons, one answer covers both, and declining runs nothing. A debug tool
+// without its own dialog (debug_stack, an unconditional debug_break) gets one
+// generic confirmation, and a headless session refuses. The one-time adapter
+// trust prompt is a separate decision about the binary and is not counted.
+func TestDebugToolsHookAskSharesOneDialogWithDebuggerPolicy(t *testing.T) {
 	t.Parallel()
 
+	const hookWhy = "PreToolUse hook: check first"
+	start := `{"program":"."}`
 	cases := []struct {
 		name        string
+		mode        agent.Mode
+		hookAsks    bool
 		interactive bool
 		approve     bool
 		tool        string
 		args        string
-		wantRun     bool
+		// dialog is "start", "eval" or "confirm"; policyWhy is the policy part
+		// the start/eval dialog must name ("" when only the hook asks).
+		dialog    string
+		policyWhy string
 	}{
-		{name: "debug_start declined", interactive: true, tool: "debug_start", args: `{"program":"."}`},
-		{name: "debug_stack declined", interactive: true, tool: "debug_stack", args: `{}`},
-		{name: "debug_start headless", tool: "debug_start", args: `{"program":"."}`},
-		{name: "debug_start confirmed", interactive: true, approve: true, tool: "debug_start", args: `{"program":"."}`, wantRun: true},
+		{name: "start both ask declined", mode: agent.ModeDefault, hookAsks: true, interactive: true, tool: "debug_start", args: start,
+			dialog: "start", policyWhy: "launching debug target in default mode"},
+		{name: "start both ask approved", mode: agent.ModeDefault, hookAsks: true, interactive: true, approve: true, tool: "debug_start", args: start,
+			dialog: "start", policyWhy: "launching debug target in default mode"},
+		{name: "start hook only declined", mode: agent.ModeAuto, hookAsks: true, interactive: true, tool: "debug_start", args: start, dialog: "start"},
+		{name: "start hook only approved", mode: agent.ModeAuto, hookAsks: true, interactive: true, approve: true, tool: "debug_start", args: start, dialog: "start"},
+		{name: "start policy only declined", mode: agent.ModeDefault, interactive: true, tool: "debug_start", args: start,
+			dialog: "start", policyWhy: "launching debug target in default mode"},
+		{name: "eval both ask headless", mode: agent.ModeAuto, hookAsks: true, tool: "debug_eval", args: `{"expr":"call pwn()"}`},
+		{name: "eval both ask declined", mode: agent.ModeAuto, hookAsks: true, interactive: true, tool: "debug_eval", args: `{"expr":"call pwn()"}`,
+			dialog: "eval", policyWhy: "expression may invoke a function call"},
+		{name: "eval hook only declined", mode: agent.ModeAuto, hookAsks: true, interactive: true, tool: "debug_eval", args: `{"expr":"x"}`, dialog: "eval"},
+		{name: "conditional break both ask declined", mode: agent.ModeAuto, hookAsks: true, interactive: true, tool: "debug_break",
+			args: `{"file":"main.go","line":4,"condition":"call pwn()"}`, dialog: "eval", policyWhy: "expression may invoke a function call"},
+		{name: "plain break hook declined", mode: agent.ModeAuto, hookAsks: true, interactive: true, tool: "debug_break", args: `{"file":"main.go","line":4}`, dialog: "confirm"},
+		{name: "stack hook declined", mode: agent.ModeAuto, hookAsks: true, interactive: true, tool: "debug_stack", args: `{}`, dialog: "confirm"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			env := newDAPEnv(t, agent.ModeAuto, true)
+			env := newDAPEnv(t, tc.mode, true)
+			env.approver.canAnswer = tc.interactive
+			env.approver.allowStart = tc.approve
+			env.approver.allowEval = tc.approve
 			mgr := env.newManager(t, "")
 			hookAppr := &hookConfirmApprover{interactive: tc.interactive, approve: tc.approve}
 
@@ -929,6 +964,9 @@ func TestDebugToolsHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
 						return procgroup.Result{}, nil
 					case "global-ask":
 						order = append(order, "global")
+						if !tc.hookAsks {
+							return procgroup.Result{}, nil
+						}
 						return procgroup.Result{Stdout: []byte(`{"decision":"ask","reason":"check first"}`)}, nil
 					}
 					return procgroup.Result{}, fmt.Errorf("unexpected command %q", spec.Path)
@@ -950,28 +988,66 @@ func TestDebugToolsHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
 				t.Fatalf("hook order = %q, want project hooks first and the global hook last", got)
 			}
 			hookAppr.mu.Lock()
-			questions := hookAppr.questions
+			regQuestions := len(hookAppr.questions)
 			hookAppr.mu.Unlock()
 			env.approver.mu.Lock()
-			startPrompts, evalPrompts := len(env.approver.startPrompts), len(env.approver.evalPrompts)
+			starts := slices.Clone(env.approver.startPrompts)
+			evals := slices.Clone(env.approver.evalPrompts)
+			mgrQuestions := slices.Clone(env.approver.questions)
 			env.approver.mu.Unlock()
-			if startPrompts != 0 || evalPrompts != 0 {
-				t.Fatalf("hook ask also opened debugger dialogs (start=%d eval=%d), want only the generic confirmation", startPrompts, evalPrompts)
+			ran := env.spawned.Load() > 0 || env.evalCalls.Load() > 0
+
+			if !tc.interactive {
+				if !out.IsError || !strings.Contains(out.Content, "requires interactive approval") || !strings.Contains(out.Content, "check first") ||
+					regQuestions+len(mgrQuestions)+len(starts)+len(evals) != 0 || ran {
+					t.Fatalf("headless: out=%+v dialogs=%d ran=%v", out, regQuestions+len(mgrQuestions)+len(starts)+len(evals), ran)
+				}
+				return
 			}
-			spawned := env.spawned.Load()
-			switch {
-			case !tc.interactive:
-				if !out.IsError || !strings.Contains(out.Content, "requires interactive approval") || len(questions) != 0 || spawned != 0 {
-					t.Fatalf("headless hook ask: out=%+v questions=%q spawned=%d", out, questions, spawned)
+			if total := regQuestions + len(mgrQuestions) + len(starts) + len(evals); total != 1 {
+				t.Fatalf("want exactly one dialog, got %d (generic=%d manager-confirm=%d start=%d eval=%d)",
+					total, regQuestions, len(mgrQuestions), len(starts), len(evals))
+			}
+			var reason string
+			switch tc.dialog {
+			case "start":
+				if len(starts) != 1 {
+					t.Fatalf("want the debug_start dialog, got start=%d", len(starts))
 				}
-			case !tc.wantRun:
-				if !out.UserRejected || len(questions) != 1 || !strings.Contains(questions[0], "check first") || spawned != 0 {
-					t.Fatalf("declined hook ask: out=%+v questions=%q spawned=%d", out, questions, spawned)
+				reason = starts[0].Reason
+			case "eval":
+				if len(evals) != 1 {
+					t.Fatalf("want the debugger expression dialog, got eval=%d", len(evals))
 				}
-			default:
-				if out.IsError || len(questions) != 1 || spawned != 1 {
-					t.Fatalf("confirmed hook ask: out=%+v questions=%q spawned=%d", out, questions, spawned)
+				reason = evals[0].Reason
+			case "confirm":
+				if regQuestions+len(mgrQuestions) != 1 {
+					t.Fatal("want the generic confirmation")
 				}
+				reason = strings.Join(append(mgrQuestions, hookAppr.questions...), "")
+			}
+			if strings.Contains(reason, "check first") != tc.hookAsks {
+				t.Fatalf("dialog %q: hook reason shown = %v, want %v", reason, !tc.hookAsks, tc.hookAsks)
+			}
+			if tc.dialog != "confirm" {
+				if tc.hookAsks && !strings.Contains(reason, hookWhy) {
+					t.Fatalf("dialog %q does not name the hook", reason)
+				}
+				if tc.policyWhy != "" && !strings.Contains(reason, tc.policyWhy) {
+					t.Fatalf("dialog %q is missing the policy reason %q", reason, tc.policyWhy)
+				}
+				if tc.policyWhy == "" && reason != hookWhy {
+					t.Fatalf("hook-only dialog %q names a policy reason", reason)
+				}
+			}
+			if tc.approve {
+				if out.IsError || env.spawned.Load() != 1 {
+					t.Fatalf("approved: out=%+v spawned=%d", out, env.spawned.Load())
+				}
+				return
+			}
+			if !out.UserRejected || ran {
+				t.Fatalf("declined: out=%+v ran=%v", out, ran)
 			}
 		})
 	}

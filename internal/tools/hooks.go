@@ -65,6 +65,65 @@ func hookForceAskFromContext(ctx context.Context) string {
 	return v
 }
 
+// HookForceAskFromContext returns the reason a PreToolUse hook asked about
+// this call. Only tools listed in handlesHookAsk receive it: they fold it into
+// their own approval dialog (HookAskReason), never let a policy Recheck
+// approve that dialog, never persist the hook's part of the answer, and fall
+// back to ConfirmHookAsk when their own dialog does not come up.
+func HookForceAskFromContext(ctx context.Context) string {
+	return hookForceAskFromContext(ctx)
+}
+
+// HookAskReason joins a hook's ask reason and the policy's own reason for one
+// dialog; either may be empty.
+func HookAskReason(hookReason, policyReason string) string {
+	if hookReason == "" {
+		return policyReason
+	}
+	if policyReason == "" {
+		return "PreToolUse hook: " + hookReason
+	}
+	return "PreToolUse hook: " + hookReason + "; " + policyReason
+}
+
+// HookAskConfirmer is implemented by the interactive prompter (*ui.Prompter).
+type HookAskConfirmer interface {
+	CanAnswer() bool
+	Confirm(ctx context.Context, question string) (bool, error)
+}
+
+// ConfirmHookAsk asks the person to confirm a call a PreToolUse hook asked
+// about. A hook "ask" never becomes "allow": without someone to answer (nil
+// confirmer included), the call is refused. notify, when set, runs just
+// before the question. It returns nil when the call may run.
+func ConfirmHookAsk(ctx context.Context, confirmer HookAskConfirmer, notify func(string), name, label, reason string) (*CallOutput, error) {
+	safeReason := oneLineTermSafe(reason, 200)
+	if confirmer == nil || !confirmer.CanAnswer() {
+		return &CallOutput{
+			Content: fmt.Sprintf("%s requires interactive approval (PreToolUse hook: %s)", name, safeReason),
+			Summary: "approval required",
+			IsError: true,
+		}, nil
+	}
+	if notify != nil {
+		notify(name + " requires approval: " + safeReason)
+	}
+	question := fmt.Sprintf("A PreToolUse hook asks before this call (%s). Run %s?", safeReason, oneLineTermSafe(label, 240))
+	approved, err := confirmer.Confirm(ctx, question)
+	if err != nil {
+		return nil, fmt.Errorf("%s: approval: %w", name, err)
+	}
+	if !approved {
+		return &CallOutput{
+			Content:      name + " was not approved",
+			Summary:      "rejected",
+			IsError:      true,
+			UserRejected: true,
+		}, nil
+	}
+	return nil, nil
+}
+
 type hookRunOutcome struct {
 	ranNames []string
 	notices  []string

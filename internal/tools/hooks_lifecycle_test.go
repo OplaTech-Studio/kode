@@ -848,9 +848,23 @@ func TestRedTeamGlobalPreToolUseHookJudgesProjectRewrittenInput(t *testing.T) {
 func TestRedTeamPreToolUseAskNeverBecomesAllow(t *testing.T) {
 	t.Parallel()
 
-	newReg := func(t *testing.T, appr tools.Approver) (*testSuiteEnv, *tools.Registry, context.Context) {
+	newReg := func(t *testing.T, appr tools.Approver, askCommands ...string) (*testSuiteEnv, *tools.Registry, context.Context) {
 		t.Helper()
 		env := setupTestSuiteEnv(t, "auto")
+		if len(askCommands) > 0 {
+			env.cfg.Permissions.AskCommands = askCommands
+			auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+				Config:              env.cfg.Permissions,
+				WorktreeRoot:        env.ws.WorktreeRoot,
+				HomeKodeDir:         env.ws.HomeDir,
+				PermissionsFilePath: env.ws.PermissionsFilePath,
+				SandboxAvailable:    true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.authorizer = auth
+		}
 		env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "asker", Matcher: ".*", Command: []string{"ask-hook"}}}
 		if err := os.WriteFile(filepath.Join(env.ws.WorktreeRoot, "note.txt"), []byte("hello\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -944,6 +958,34 @@ func TestRedTeamPreToolUseAskNeverBecomesAllow(t *testing.T) {
 		}
 		if len(shellRecheck) != 1 || shellRecheck[0] || len(editRecheck) != 1 || editRecheck[0] {
 			t.Fatalf("Recheck would skip the hook-requested dialog: shell=%v edit=%v", shellRecheck, editRecheck)
+		}
+	})
+	t.Run("bash names the hook and the ask rule in one dialog", func(t *testing.T) {
+		t.Parallel()
+		var prompts []ui.ShellPrompt
+		appr := &fakeApprover{
+			interactive: true,
+			onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+				prompts = append(prompts, req)
+				return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
+			},
+			onConfirm: func(string) (bool, error) {
+				t.Error("bash must not get a second, generic confirmation")
+				return false, nil
+			},
+		}
+		_, reg, ctx := newReg(t, appr, "make")
+		if out, err := reg.Execute(ctx, "bash", json.RawMessage(`{"command":"make deploy"}`)); err != nil || !out.UserRejected {
+			t.Fatalf("bash with hook ask and ask rule: out=%+v err=%v", out, err)
+		}
+		if len(prompts) != 1 {
+			t.Fatalf("want one shell dialog, got %d", len(prompts))
+		}
+		if r := prompts[0].Reason; !strings.Contains(r, "PreToolUse hook: check first") || !strings.Contains(r, "make") {
+			t.Fatalf("shell dialog reason %q must name the hook and the ask rule", r)
+		}
+		if prompts[0].Recheck != nil && prompts[0].Recheck() {
+			t.Fatal("Recheck would approve the hook's ask once the ask rule is granted")
 		}
 	})
 }

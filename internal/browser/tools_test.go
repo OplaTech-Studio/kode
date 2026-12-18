@@ -336,61 +336,128 @@ func TestBrowserExcludedFromExploreAndReadOnlyCustomAgentAndPreHookDenyBlocksRew
 	}
 }
 
-// A PreToolUse "ask" on a browser tool goes through the registry's generic
-// confirmation (one question, never a second domain dialog), a headless
-// session refuses it, and project hooks run before the user's global hooks.
-func TestBrowserToolsHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T) {
+// A PreToolUse "ask" and the domain policy share one dialog on browser_open
+// and browser_click: it names both reasons, one answer covers both, only the
+// policy part can be persisted, and declining launches or clicks nothing. A
+// browser tool without a dialog of its own gets the generic confirmation, and
+// a headless session refuses.
+func TestBrowserToolsHookAskSharesOneDialogWithDomainPolicy(t *testing.T) {
 	t.Parallel()
 
+	const hookWhy = "PreToolUse hook: check first"
+	const policyWhy = `network access to "unapproved.example" requires approval`
 	cases := []struct {
 		name        string
+		hookTools   string // tools the global hook asks about; "" asks about none
 		interactive bool
 		approve     bool
 		tool        string
 		args        map[string]any
-		wantRun     bool
+		// wantDialog is the one domain dialog's reason parts; nil means the
+		// generic confirmation (or no question at all when headless).
+		wantDialog []string
+		persist    bool
+		wantRun    bool
 	}{
-		{name: "browser_open declined", interactive: true, tool: "browser_open", args: map[string]any{"url": "https://approved.example/"}},
-		{name: "browser_snapshot declined", interactive: true, tool: "browser_snapshot", args: map[string]any{}},
-		{name: "browser_open headless", tool: "browser_open", args: map[string]any{"url": "https://approved.example/"}},
-		{name: "browser_open confirmed", interactive: true, approve: true, tool: "browser_open", args: map[string]any{"url": "https://approved.example/"}, wantRun: true},
+		{name: "open both ask declined", hookTools: "browser_open", interactive: true, tool: "browser_open",
+			args: map[string]any{"url": "https://unapproved.example/"}, wantDialog: []string{hookWhy, policyWhy}, persist: true},
+		{name: "open both ask approved", hookTools: "browser_open", interactive: true, approve: true, tool: "browser_open",
+			args: map[string]any{"url": "https://unapproved.example/"}, wantDialog: []string{hookWhy, policyWhy}, persist: true, wantRun: true},
+		{name: "open hook only declined", hookTools: "browser_open", interactive: true, tool: "browser_open",
+			args: map[string]any{"url": "https://approved.example/"}, wantDialog: []string{hookWhy}},
+		{name: "open hook only approved", hookTools: "browser_open", interactive: true, approve: true, tool: "browser_open",
+			args: map[string]any{"url": "https://approved.example/"}, wantDialog: []string{hookWhy}, wantRun: true},
+		{name: "open policy only declined", interactive: true, tool: "browser_open",
+			args: map[string]any{"url": "https://unapproved.example/"}, wantDialog: []string{policyWhy}, persist: true},
+		{name: "open both ask headless", hookTools: "browser_open", tool: "browser_open",
+			args: map[string]any{"url": "https://unapproved.example/"}},
+		{name: "click link both ask declined", hookTools: "browser_click", interactive: true, tool: "browser_click",
+			args: map[string]any{"ref": "e3"}, wantDialog: []string{hookWhy, policyWhy}, persist: true},
+		{name: "click button hook only declined", hookTools: "browser_click", interactive: true, tool: "browser_click",
+			args: map[string]any{"ref": "e2"}},
+		{name: "snapshot hook declined", hookTools: "browser_snapshot", interactive: true, tool: "browser_snapshot",
+			args: map[string]any{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			appr := &testWebApprover{canAnswer: tc.interactive, confirm: func(string) bool { return tc.approve }}
+			appr := &testWebApprover{
+				canAnswer: tc.interactive,
+				confirm:   func(string) bool { return tc.approve },
+				decide: func(ui.WebPrompt) ui.ApprovalResult {
+					if tc.approve {
+						return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}
+					}
+					return ui.ApprovalResult{Choice: ui.ChoiceNo}
+				},
+			}
 			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, appr)
-			reg, order := newHookAskRegistry(t, h, appr)
+			reg, order := newHookAskRegistry(t, h, appr, tc.hookTools)
+			ctx := context.Background()
 
-			out, err := reg.Execute(context.Background(), tc.tool, mustRawJSON(t, tc.args))
+			needsPage := tc.tool != "browser_open"
+			if needsPage {
+				h.cdp.boxHrefByNode[103] = "https://unapproved.example/next"
+				if out, err := reg.Execute(ctx, "browser_open", mustRawJSON(t, map[string]any{"url": "https://approved.example/"})); err != nil || out.IsError {
+					t.Fatalf("browser_open: err=%v out=%+v", err, out)
+				}
+				if out, err := h.reg.Execute(ctx, "browser_snapshot", mustRawJSON(t, map[string]any{})); err != nil || out.IsError {
+					t.Fatalf("browser_snapshot: err=%v out=%+v", err, out)
+				}
+				*order = nil
+			}
+			launchedBefore := len(h.launchedSpecs)
+			clicksBefore := h.cdp.countCalls("Input.dispatchMouseEvent")
+
+			out, err := reg.Execute(ctx, tc.tool, mustRawJSON(t, tc.args))
 			if err != nil {
 				t.Fatalf("Execute: %v", err)
 			}
-			if got := strings.Join(*order, ","); got != "project,global" {
-				t.Fatalf("hook order = %q, want project hooks first and the global hook last", got)
+			if got, want := strings.Join(*order, ","), "project,global"; got != want {
+				t.Fatalf("hook order = %q, want %q (project hooks first)", got, want)
 			}
 			h.mu.Lock()
-			launched := len(h.launchedSpecs)
+			launched := len(h.launchedSpecs) - launchedBefore
 			h.mu.Unlock()
+			ran := launched > 0 || h.cdp.countCalls("Input.dispatchMouseEvent") > clicksBefore || (tc.tool == "browser_snapshot" && !out.IsError)
 			appr.mu.Lock()
-			questions, webPrompts := slices.Clone(appr.questions), len(appr.prompts)
+			questions, prompts := slices.Clone(appr.questions), slices.Clone(appr.prompts)
 			appr.mu.Unlock()
-			if webPrompts != 0 {
-				t.Fatalf("hook ask also opened %d domain dialogs, want only the generic confirmation", webPrompts)
-			}
+
 			switch {
 			case !tc.interactive:
-				if !out.IsError || !strings.Contains(out.Content, "requires interactive approval") || len(questions) != 0 || launched != 0 {
-					t.Fatalf("headless hook ask: out=%+v questions=%q launched=%d", out, questions, launched)
+				if !out.IsError || !strings.Contains(out.Content, "requires interactive approval") || len(questions)+len(prompts) != 0 || ran {
+					t.Fatalf("headless: out=%+v questions=%q prompts=%d ran=%v", out, questions, len(prompts), ran)
 				}
-			case !tc.wantRun:
-				if !out.UserRejected || len(questions) != 1 || !strings.Contains(questions[0], "check first") || launched != 0 {
-					t.Fatalf("declined hook ask: out=%+v questions=%q launched=%d", out, questions, launched)
+				return
+			case tc.wantDialog != nil:
+				if len(prompts) != 1 || len(questions) != 0 {
+					t.Fatalf("want exactly one domain dialog, got prompts=%+v questions=%q", prompts, questions)
+				}
+				for _, part := range tc.wantDialog {
+					if !strings.Contains(prompts[0].Reason, part) {
+						t.Fatalf("dialog reason %q is missing %q", prompts[0].Reason, part)
+					}
+				}
+				if len(tc.wantDialog) == 1 && tc.wantDialog[0] == policyWhy && strings.Contains(prompts[0].Reason, "PreToolUse") {
+					t.Fatalf("policy-only dialog names a hook: %q", prompts[0].Reason)
+				}
+				if slices.Contains(tc.wantDialog, hookWhy) && prompts[0].Recheck != nil {
+					t.Fatal("a dialog carrying a hook ask has a policy Recheck that could approve it unseen")
+				}
+				if prompts[0].CanPersistDomain != tc.persist {
+					t.Fatalf("CanPersistDomain = %v, want %v (only the policy part persists)", prompts[0].CanPersistDomain, tc.persist)
 				}
 			default:
-				if out.IsError || len(questions) != 1 || launched != 1 {
-					t.Fatalf("confirmed hook ask: out=%+v questions=%q launched=%d", out, questions, launched)
+				if len(questions) != 1 || len(prompts) != 0 || !strings.Contains(questions[0], "check first") {
+					t.Fatalf("want exactly one generic confirmation, got questions=%q prompts=%d", questions, len(prompts))
 				}
+			}
+			if ran != tc.wantRun {
+				t.Fatalf("ran = %v, want %v (out=%+v)", ran, tc.wantRun, out)
+			}
+			if !tc.wantRun && !out.UserRejected {
+				t.Fatalf("declined call is not reported as rejected: %+v", out)
 			}
 		})
 	}
@@ -399,7 +466,7 @@ func TestBrowserToolsHookAskUsesGenericConfirmAndProjectHooksFirst(t *testing.T)
 // newHookAskRegistry registers h's browser tools in a registry whose global
 // PreToolUse hook answers "ask" and whose trusted project hook passes; order
 // records which hook ran when.
-func newHookAskRegistry(t *testing.T, h *browserHarness, appr *testWebApprover) (*tools.Registry, *[]string) {
+func newHookAskRegistry(t *testing.T, h *browserHarness, appr *testWebApprover, askTools string) (*tools.Registry, *[]string) {
 	t.Helper()
 	cfg := config.DefaultConfig()
 	cfg.Permissions.AllowDomains = []string{"approved.example"}
@@ -432,6 +499,15 @@ func newHookAskRegistry(t *testing.T, h *browserHarness, appr *testWebApprover) 
 				return procgroup.Result{}, nil
 			case "global-ask":
 				*order = append(*order, "global")
+				var in struct {
+					ToolName string `json:"tool_name"`
+				}
+				if err := json.Unmarshal(spec.Stdin, &in); err != nil {
+					return procgroup.Result{}, err
+				}
+				if askTools == "" || !slices.Contains(strings.Split(askTools, ","), in.ToolName) {
+					return procgroup.Result{}, nil
+				}
 				return procgroup.Result{Stdout: []byte(`{"decision":"ask","reason":"check first"}`)}, nil
 			}
 			return procgroup.Result{}, fmt.Errorf("unexpected command %q", spec.Path)
@@ -441,7 +517,7 @@ func newHookAskRegistry(t *testing.T, h *browserHarness, appr *testWebApprover) 
 		t.Fatalf("NewCoreRegistry: %v", err)
 	}
 	t.Cleanup(func() { _ = reg.Close() })
-	for _, name := range []string{"browser_open", "browser_snapshot"} {
+	for _, name := range []string{"browser_open", "browser_snapshot", "browser_click"} {
 		tl, ok := h.reg.Get(name)
 		if !ok {
 			t.Fatalf("missing %s", name)
