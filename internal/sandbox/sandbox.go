@@ -36,6 +36,14 @@ type Policy struct {
 	// kode's own logs in the project state dir, and Go's `go env -w` file.
 	ReadOnlyPaths []string `json:"read_only_paths,omitempty"`
 	AllowNetwork  bool     `json:"allow_network"`
+	// AllowLocalDebug permits a debug adapter inside the sandbox to trace child
+	// processes in the same sandbox instance (macOS system-debug, same-sandbox
+	// task ports, and loopback-only sockets for Apple's debugserver stub) while
+	// keeping external network off and workspace write confinement intact.
+	AllowLocalDebug bool `json:"allow_local_debug,omitempty"`
+	// LocalUnixSockets grants outbound AF_UNIX connection to specific local
+	// socket directories owned by kode (for example a 0700 DAP transport dir).
+	LocalUnixSockets []string `json:"local_unix_sockets,omitempty"`
 }
 
 // Status describes OS sandbox support on the current host.
@@ -229,6 +237,24 @@ const seatbeltNetwork = `(allow network*)
   (global-name "com.apple.trustd.agent"))
 `
 
+// seatbeltLocalDebug grants only what a sandboxed debugger (such as dlv +
+// Apple's debugserver) needs to trace children inside the same sandbox
+// instance, without opening external network interfaces or other processes.
+// debugserver reads machdep.virtual_address_size to strip pointer
+// authentication bits from thread registers; without it every PC it reports
+// still carries the PAC signature and no frame resolves to a function.
+const seatbeltLocalDebug = `(allow system-debug)
+(allow mach-priv-task-port (target same-sandbox))
+(allow mach-task-name (target same-sandbox))
+(allow sysctl-read (sysctl-name "machdep.virtual_address_size"))
+`
+
+const seatbeltLocalLoopback = `(allow system-socket)
+(allow network-bind (local ip "localhost:*"))
+(allow network-inbound (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+`
+
 // BuildSeatbeltProfile renders a deny-by-default macOS Seatbelt SBPL profile
 // with canonical realpaths and escaped string literals. Rule order matters:
 // SBPL applies the last matching rule.
@@ -317,6 +343,28 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 		}
 	}
 
+	if policy.AllowLocalDebug {
+		b.WriteString(seatbeltLocalDebug)
+		if !policy.AllowNetwork {
+			b.WriteString(seatbeltLocalLoopback)
+		}
+	}
+	if !policy.AllowNetwork && len(policy.LocalUnixSockets) > 0 {
+		canonSocks, sockErr := canonicalPaths(policy.LocalUnixSockets)
+		if sockErr != nil {
+			return "", sockErr
+		}
+		if !policy.AllowLocalDebug {
+			b.WriteString("(allow system-socket)\n")
+		}
+		for _, sp := range canonSocks {
+			esc, escErr := escapeSBPLString(sp)
+			if escErr != nil {
+				return "", escErr
+			}
+			b.WriteString("(allow network-outbound (remote unix-socket (subpath \"" + esc + "\")))\n")
+		}
+	}
 	if policy.AllowNetwork {
 		b.WriteString(seatbeltNetwork)
 	}

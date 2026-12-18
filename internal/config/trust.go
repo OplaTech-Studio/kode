@@ -183,6 +183,120 @@ func SaveLanguageServersTrust(path string) error {
 	return writeTrustFile(path, languageServerTrustRecord{Trusted: true})
 }
 
+// DebugAdapterTrust pins user approval for debugging a specific worktree with
+// an exact resolved adapter binary path and binary SHA-256 digest.
+type DebugAdapterTrust struct {
+	WorktreeRoot string `yaml:"worktree_root"`
+	BinaryPath   string `yaml:"binary_path"`
+	BinarySHA256 string `yaml:"binary_sha256"`
+}
+
+type debugTrustRecord struct {
+	Trusted  bool                `yaml:"trusted"`
+	Adapters []DebugAdapterTrust `yaml:"adapters"`
+}
+
+// DebugTrustPath returns the project-state path where user approval for
+// launching debug targets under a specific debug adapter binary is stored, or
+// "" without a project state dir.
+func DebugTrustPath(ws WorkspacePaths) string {
+	if dir := strings.TrimSpace(ws.ProjectStateDir); dir != "" {
+		return filepath.Join(dir, "debug-trust.yaml")
+	}
+	if tf := strings.TrimSpace(ws.TrustFilePath); tf != "" {
+		return filepath.Join(filepath.Dir(tf), "debug-trust.yaml")
+	}
+	return ""
+}
+
+// IsDebugAdapterTrusted reports whether path records user approval matching the
+// exact canonical worktreeRoot, resolved adapter binaryPath, and binarySHA256.
+// Any change to the worktree, binary path, or binary contents returns false.
+func IsDebugAdapterTrusted(path, worktreeRoot, binaryPath, binarySHA256 string) (bool, error) {
+	wt := strings.TrimSpace(worktreeRoot)
+	bin := strings.TrimSpace(binaryPath)
+	sum := strings.ToLower(strings.TrimSpace(binarySHA256))
+	if strings.TrimSpace(path) == "" || wt == "" || bin == "" || sum == "" {
+		return false, nil
+	}
+	raw, err := readConfigFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read debug trust file %s: %w", path, err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false, nil
+	}
+	var rec debugTrustRecord
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&rec); err != nil {
+		return false, fmt.Errorf("decode debug trust file %s: %w", path, err)
+	}
+	if !rec.Trusted {
+		return false, nil
+	}
+	cleanWT := filepath.Clean(wt)
+	cleanBin := filepath.Clean(bin)
+	for _, entry := range rec.Adapters {
+		if filepath.Clean(entry.WorktreeRoot) != cleanWT || filepath.Clean(entry.BinaryPath) != cleanBin {
+			continue
+		}
+		saved := strings.ToLower(strings.TrimSpace(entry.BinarySHA256))
+		if subtle.ConstantTimeCompare([]byte(saved), []byte(sum)) == 1 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// SaveDebugAdapterTrust atomically writes path (0600) recording user approval
+// for debugging worktreeRoot with the exact binaryPath and binarySHA256.
+func SaveDebugAdapterTrust(path, worktreeRoot, binaryPath, binarySHA256 string) error {
+	wt := strings.TrimSpace(worktreeRoot)
+	bin := strings.TrimSpace(binaryPath)
+	sum := strings.ToLower(strings.TrimSpace(binarySHA256))
+	if strings.TrimSpace(path) == "" {
+		return errors.New("debug trust path is empty")
+	}
+	if wt == "" || bin == "" || sum == "" {
+		return errors.New("debug trust worktree, binary path, and sha256 are required")
+	}
+	cleanWT := filepath.Clean(wt)
+	cleanBin := filepath.Clean(bin)
+
+	var rec debugTrustRecord
+	if raw, err := readConfigFile(path); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		var existing debugTrustRecord
+		dec := yaml.NewDecoder(bytes.NewReader(raw))
+		dec.KnownFields(true)
+		if dec.Decode(&existing) == nil && existing.Trusted {
+			rec = existing
+		}
+	}
+	rec.Trusted = true
+	updated := false
+	for i := range rec.Adapters {
+		if filepath.Clean(rec.Adapters[i].WorktreeRoot) == cleanWT && filepath.Clean(rec.Adapters[i].BinaryPath) == cleanBin {
+			rec.Adapters[i].WorktreeRoot = cleanWT
+			rec.Adapters[i].BinaryPath = cleanBin
+			rec.Adapters[i].BinarySHA256 = sum
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		rec.Adapters = append(rec.Adapters, DebugAdapterTrust{
+			WorktreeRoot: cleanWT,
+			BinaryPath:   cleanBin,
+			BinarySHA256: sum,
+		})
+	}
+	return writeTrustFile(path, rec)
+}
+
 // ProjectAgentDigestEntry identifies one repository agent definition file and
 // its content SHA-256 hex digest for canonical project-agent trust hashing.
 type ProjectAgentDigestEntry struct {

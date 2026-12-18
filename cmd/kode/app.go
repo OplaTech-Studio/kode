@@ -25,6 +25,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/dap"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/logging"
@@ -93,6 +94,7 @@ type app struct {
 	// Index is the code index of the main worktree, for /doctor.
 	Index        *codeindex.Indexer
 	LSP          *lsp.Manager
+	DAP          *dap.Manager
 	Skills       *slash.Catalog
 	Agents       *agent.CustomAgentsCatalog
 	Subagents    *agent.SubagentExecutor
@@ -314,25 +316,56 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		_ = reg.Close()
 		return err
 	}
+	dapApprover, _ := approver.(dap.Approver)
+	var onDebugPause func(ui.DebugPauseState)
+	if activity != nil {
+		onDebugPause = activity.SetDebugPause
+	}
+	dapMgr, err := dap.NewManager(dap.ManagerOptions{
+		Config:           a.Config,
+		Workspace:        a.Workspace,
+		WorkspaceRoot:    a.WorkspaceRoot,
+		Authorizer:       a.Authorizer,
+		Approver:         dapApprover,
+		SandboxStatus:    a.SandboxStatus,
+		SelfExecutable:   a.SelfExecutable,
+		OnPauseChange:    onDebugPause,
+		OnApprovalNeeded: reg.NotifyApprovalNeeded,
+	})
+	if err != nil {
+		_ = lspMgr.Close()
+		_ = reg.Close()
+		return err
+	}
+	if err := reg.RegisterProvider(ctx, dap.NewProvider(dapMgr)); err != nil {
+		_ = dapMgr.Close()
+		_ = lspMgr.Close()
+		_ = reg.Close()
+		return err
+	}
 	if err := reg.Register(skillsCat.NewTool()); err != nil {
+		_ = dapMgr.Close()
 		_ = lspMgr.Close()
 		_ = reg.Close()
 		return err
 	}
 	idx, err := a.attachCodeIndex(ctx, reg, a.Workspace, a.WorkspaceRoot, subdirFn, approver, true)
 	if err != nil {
+		_ = dapMgr.Close()
 		_ = lspMgr.Close()
 		_ = reg.Close()
 		return err
 	}
 	if err := a.attachMemoryTools(ctx, reg, approver); err != nil {
 		_ = idx.Close()
+		_ = dapMgr.Close()
 		_ = lspMgr.Close()
 		_ = reg.Close()
 		return err
 	}
 	if err := a.attachArtifactTools(ctx, reg, approver); err != nil {
 		_ = idx.Close()
+		_ = dapMgr.Close()
 		_ = lspMgr.Close()
 		_ = reg.Close()
 		return err
@@ -341,6 +374,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	a.toolsRef.Store(reg)
 	a.Index = idx
 	a.LSP = lspMgr
+	a.DAP = dapMgr
 	a.Skills = skillsCat
 	a.Agents = agentsCat
 	if n := len(skillsCat.Notices()); n > 0 {
@@ -577,6 +611,9 @@ func (a *app) Close() error {
 	}
 	if a.LSP != nil {
 		errs = append(errs, a.LSP.Close())
+	}
+	if a.DAP != nil {
+		errs = append(errs, a.DAP.Close())
 	}
 	// Stop background embedding and memory sync before the database they
 	// write to closes.
@@ -1200,7 +1237,7 @@ func runInteractiveREPL(
 	sbStatus := instance.SandboxStatus
 	slashRouter = slash.NewRouter(slash.Options{
 		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, todos: instance.Todos, reads: instance.ReadTracker, activity: activity, warn: instance.warnOnce},
+		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, activity: activity, warn: instance.warnOnce},
 		Compactor:     sessionCompactorAdapter{app: instance, session: session, router: instance.LLMRouter, active: activeSess},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
@@ -1214,6 +1251,7 @@ func runInteractiveREPL(
 		Picker:        prompter,
 		TermWidth:     termWidth,
 		LSP:           instance.LSP,
+		Debug:         instance.DAP,
 		Background:    appBackgroundAdapter{app: instance},
 		Skills:        instance.Skills,
 		Agents:        instance.Agents,
@@ -1890,6 +1928,7 @@ type replSessionController struct {
 	subagents *agent.SubagentExecutor
 	todos     *tools.TodoStore
 	reads     *tools.ReadTracker
+	dap       *dap.Manager
 	activity  *ui.Activity
 	warn      func(string)
 }
@@ -1917,8 +1956,12 @@ func (c *replSessionController) ClearHistory() {
 	if c.reads != nil {
 		c.reads.Reset()
 	}
+	if c.dap != nil {
+		c.dap.Reset()
+	}
 	if c.activity != nil {
 		c.activity.RestoreTodos(nil)
+		c.activity.SetDebugPause(ui.DebugPauseState{})
 	}
 	if c.active != nil {
 		c.active.reset()
@@ -2545,6 +2588,34 @@ func (h *headlessApprover) ApproveWeb(_ context.Context, req ui.WebPrompt) (ui.A
 		tool = "web_fetch"
 	}
 	h.notice("denied %s to %s (no one can approve in -p mode; allow %q in /permissions or permissions.allow_domains)", tool, oneLine(req.Domain), oneLine(req.Domain))
+	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
+}
+
+// attachTools finds the debugger approver by type assertion, so a missing
+// method would silently leave debug_start untrusted everywhere.
+var (
+	_ dap.Approver = (*ui.Prompter)(nil)
+	_ dap.Approver = (*headlessApprover)(nil)
+)
+
+func (h *headlessApprover) ApproveDebug(_ context.Context, req ui.DebugTrustPrompt) (bool, error) {
+	h.notice("skipped untrusted debugger %s (%s) in %s (no one can approve in -p mode; trust once in an interactive session)",
+		oneLine(req.Adapter), oneLine(req.Binary), oneLine(req.WorktreeRoot))
+	return false, nil
+}
+
+func (h *headlessApprover) ApproveDebugStart(_ context.Context, req ui.DebugStartPrompt) (ui.ApprovalResult, error) {
+	h.notice("denied debug_start %s %s (no one can approve in -p mode; rerun with --permission-mode auto after trusting the project)",
+		oneLine(req.Mode), oneLine(req.Target))
+	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
+}
+
+func (h *headlessApprover) ApproveDebugEval(_ context.Context, req ui.DebugEvalPrompt) (ui.ApprovalResult, error) {
+	tool := req.Tool
+	if tool == "" {
+		tool = "debug_eval"
+	}
+	h.notice("denied %s %q (no one can approve side-effecting debugger expressions in -p mode)", tool, oneLine(req.Expression))
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
 }
 

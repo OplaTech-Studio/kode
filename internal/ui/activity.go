@@ -76,6 +76,11 @@ type Activity struct {
 	// a changed classic checklist to print right under the active tool entry.
 	todos           []TodoItem
 	pendingTodoText string
+
+	// debugPause holds the active debugger pause state; pendingDebugText queues
+	// a classic pause summary to print right under the active tool entry.
+	debugPause       DebugPauseState
+	pendingDebugText string
 }
 
 // maxFinishedSubagents is how many ended sub-agents ctrl+o can still show.
@@ -320,6 +325,10 @@ func (a *Activity) Done(c ToolCall, result string, isError bool) {
 		_, _ = io.WriteString(a.r.out, a.pendingTodoText)
 		a.pendingTodoText = ""
 	}
+	if len(ready) > 0 && a.pendingDebugText != "" {
+		_, _ = io.WriteString(a.r.out, a.pendingDebugText)
+		a.pendingDebugText = ""
+	}
 	a.afterChangeLocked()
 }
 
@@ -448,6 +457,10 @@ func (a *Activity) Finish() {
 		_, _ = io.WriteString(a.r.out, a.pendingTodoText)
 		a.pendingTodoText = ""
 	}
+	if a.pendingDebugText != "" {
+		_, _ = io.WriteString(a.r.out, a.pendingDebugText)
+		a.pendingDebugText = ""
+	}
 	a.detail = ""
 	a.setPhaseLocked(phaseIdle)
 	if s, ok := a.r.statusOut().(*Screen); ok {
@@ -500,6 +513,42 @@ func (a *Activity) RestoreTodos(items []TodoItem) {
 	if s, ok := a.r.statusOut().(*Screen); ok {
 		s.SetTodos(a.todos)
 	}
+}
+
+// SetDebugPause updates the active debugger pause state. In fullscreen it pins
+// the stop location and top locals above the input box while paused (and clears
+// them when running or stopped); in classic it prints the pause block on stop.
+func (a *Activity) SetDebugPause(st DebugPauseState) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	changed := !equalDebugPauseState(a.debugPause, st)
+	a.debugPause = cloneDebugPauseState(st)
+	if s, ok := a.r.statusOut().(*Screen); ok {
+		s.SetDebugPause(a.debugPause)
+		if s.Active() {
+			a.pendingDebugText = ""
+			return
+		}
+	}
+	if !st.Paused {
+		a.pendingDebugText = ""
+		return
+	}
+	if !changed {
+		return
+	}
+	text := FormatDebugPause(a.debugPause, a.r.styles, a.r.cols()-1)
+	if len(a.running) > 0 || len(a.steps) > 0 {
+		a.pendingDebugText = text
+		return
+	}
+	a.clearLocked()
+	markBlock(a.r.statusOut(), true)
+	_, _ = io.WriteString(a.r.out, text)
+	a.drawLocked()
 }
 
 func (a *Activity) todosText() string {

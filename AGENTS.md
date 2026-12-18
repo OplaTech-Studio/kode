@@ -5,7 +5,7 @@ Minimalist Go CLI Coding Agent (Go 1.27.1+ as pinned in `go.mod`; `modernc.org/s
 ## Commands
 
 - `make check`: `fmt` + `lint` (host pass plus a `GOOS=linux` pass for `_linux.go` files; includes the `depguard` layer rules) + `test` (`-race`, includes the architecture gates in `cmd/kode/arch_gate_test.go`) + `vuln`. **Definition of done; run before claiming completion of any change.**
-- `make test-integration`: integration tests tagged `//go:build integration` (real `git`, `gofmt`, `zsh` process groups, the OS sandbox, cross-process `Flock`). `zsh`, `git` and `gofmt` are required; the `gopls` and `rust-analyzer` cases skip with a reason when the binary is not on `PATH`. CI runs `make check` and this target on macOS and Linux.
+- `make test-integration`: integration tests tagged `//go:build integration` (real `git`, `gofmt`, `zsh` process groups, the OS sandbox, cross-process `Flock`). `zsh`, `git` and `gofmt` are required; the `gopls`, `rust-analyzer` and `dlv` cases skip with a reason when the binary is not on `PATH`. CI runs `make check` and this target on macOS and Linux.
 - `make bench`: runs the large-repo change-scan benchmark (`BenchmarkIndexChangeScan`: unchanged, all files touched, one file edited) and the prompt-token benchmarks (`BenchmarkPromptCacheHitRatio`, `BenchmarkPromptCacheAndTokenSavings`).
 - `make build`: compiles `./bin/kode`, stamping `kode --version` with `git describe --tags --always --dirty`, the short commit and the UTC build time through `-ldflags -X main.version/commit/date` (`cmd/kode/version.go`; without them the module version from `go install` or `dev` is shown).
 
@@ -38,6 +38,7 @@ internal/
     sqlitegraph/                local SQLite temporal knowledge graph backend
   artifact/                     /artifacts store (plans, docs, media, line comments, revisions) + artifact_write/read, plan_submit
   lsp/                          opportunistic stdio JSON-RPC client attached post-hook
+  dap/                          Debug Adapter Protocol client (Delve over a 0700 unix socket), sandboxed adapter launch, debug_* tools
   slash/                        built-in / commands (/doctor, /cost, /compact, /setup...) and standalone SKILL.md
 ```
 

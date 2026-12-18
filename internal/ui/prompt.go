@@ -127,6 +127,42 @@ type LanguageServerPrompt struct {
 	WorktreeRoot string
 }
 
+// DebugTrustPrompt describes the first launch of a debug adapter in a project
+// (or after the adapter binary changed), asking whether this project and exact
+// resolved adapter binary are trusted to compile and execute repository code.
+type DebugTrustPrompt struct {
+	Adapter      string
+	Binary       string
+	BinarySHA256 string
+	Target       string
+	WorktreeRoot string
+}
+
+// DebugStartPrompt describes a debug_start request requiring execution approval.
+type DebugStartPrompt struct {
+	AgentName  string
+	IsSubagent bool
+	Mode       string
+	Target     string
+	Args       []string
+	Adapter    string
+	Binary     string
+	Reason     string
+}
+
+// DebugEvalPrompt describes a debug_eval (or conditional breakpoint) expression
+// requiring execution approval before it is sent to the debug adapter.
+type DebugEvalPrompt struct {
+	AgentName  string
+	IsSubagent bool
+	Tool       string
+	Expression string
+	Frame      int
+	HasFrame   bool
+	Location   string
+	Reason     string
+}
+
 // RemoteRepoPrompt describes a remote_repo_key association with kode server requiring user trust.
 type RemoteRepoPrompt struct {
 	WorktreeRoot  string
@@ -509,6 +545,91 @@ func (p *Prompter) ApproveLanguageServers(ctx context.Context, req LanguageServe
 		notes: []string{"It may run code from this repository outside the sandbox: build scripts, plugins, " +
 			"or build settings such as .cargo/config.toml and rust-toolchain.toml."},
 		question: "Trust this project to run language servers?",
+	})
+}
+
+// ApproveDebug asks whether this project and resolved debug adapter binary may
+// compile and run repository code under the debugger. It answers false when no
+// one can answer.
+func (p *Prompter) ApproveDebug(ctx context.Context, req DebugTrustPrompt) (bool, error) {
+	rows := []string{"binary:  " + req.Binary}
+	if sum := strings.TrimSpace(req.BinarySHA256); sum != "" {
+		rows = append(rows, "sha256:  "+sum)
+	}
+	if target := strings.TrimSpace(req.Target); target != "" {
+		rows = append(rows, "target:  "+target)
+	}
+	return p.trust(ctx, &approvalDialog{
+		title:    "Start debugger " + req.Adapter + " · " + req.WorktreeRoot,
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    []string{"Debugging compiles and executes code from this repository under the adapter binary shown above (inside the OS sandbox when available)."},
+		question: "Trust this project and adapter to debug repository code?",
+	})
+}
+
+// ApproveDebugStart shows the debug target, arguments, and resolved adapter
+// binary path and asks for execution approval.
+func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) (ApprovalResult, error) {
+	if !p.CanAnswer() {
+		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
+	}
+	defer p.begin()()
+
+	mode := strings.TrimSpace(req.Mode)
+	if mode == "" {
+		mode = "debug"
+	}
+	rows := []string{
+		"target:  " + mode + " " + strings.TrimSpace(req.Target),
+	}
+	if len(req.Args) > 0 {
+		rows = append(rows, "args:    "+strings.Join(req.Args, " "))
+	}
+	if bin := strings.TrimSpace(req.Binary); bin != "" {
+		rows = append(rows, "adapter: "+bin)
+	}
+	return p.decide(ctx, &approvalDialog{
+		title:    dialogTitle(req.AgentName, "Start debugger"),
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    askingBecause(req.Reason),
+		question: "Do you want to launch this debug target?",
+		options: []dialogOption{
+			{label: "Yes", choice: ChoiceYes},
+			refuseOption,
+		},
+	})
+}
+
+// ApproveDebugEval shows a debugger expression (from debug_eval or a
+// conditional breakpoint) and asks for explicit approval before evaluation.
+func (p *Prompter) ApproveDebugEval(ctx context.Context, req DebugEvalPrompt) (ApprovalResult, error) {
+	if !p.CanAnswer() {
+		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
+	}
+	defer p.begin()()
+
+	what := "Evaluate in debugger"
+	question := "Do you want to evaluate this expression in the debugged process?"
+	if strings.TrimSpace(req.Tool) == "debug_break" {
+		what = "Conditional breakpoint"
+		question = "Do you want to evaluate this breakpoint condition in the debugged process?"
+	}
+	rows := []string{"expr:  " + req.Expression}
+	if loc := strings.TrimSpace(req.Location); loc != "" {
+		rows = append(rows, "at:    "+loc)
+	}
+	if req.HasFrame {
+		rows = append(rows, fmt.Sprintf("frame: %d", req.Frame))
+	}
+	return p.decide(ctx, &approvalDialog{
+		title:    dialogTitle(req.AgentName, what),
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    askingBecause(req.Reason),
+		question: question,
+		options: []dialogOption{
+			{label: "Yes", choice: ChoiceYes},
+			refuseOption,
+		},
 	})
 }
 

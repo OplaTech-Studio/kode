@@ -137,6 +137,10 @@ type Screen struct {
 	turnRunning  bool
 	todoHideTurn bool
 	todoShowIdle bool
+
+	// debugPause holds the active debugger pause location and top locals,
+	// pinned above the input box while paused at a breakpoint or step.
+	debugPause DebugPauseState
 }
 
 // pillRect is where the pill was drawn: row and columns [c0, c1), 0-based.
@@ -368,6 +372,59 @@ func (s *Screen) pinnedTodoRowsLocked(avail int) []string {
 		return nil
 	}
 	return PinnedTodoRows(s.todos, s.styles, s.cols, min(maxPinnedTodoRows, avail))
+}
+
+// SetDebugPause updates the paused debugger block pinned above the input box.
+// Passing Paused=false clears the block immediately.
+func (s *Screen) SetDebugPause(st DebugPauseState) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if equalDebugPauseState(s.debugPause, st) {
+		return
+	}
+	s.debugPause = cloneDebugPauseState(st)
+	if s.on {
+		s.scheduleLocked()
+	}
+}
+
+// DebugPause returns a copy of the current paused debugger state held by the screen.
+func (s *Screen) DebugPause() DebugPauseState {
+	if s == nil {
+		return DebugPauseState{}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneDebugPauseState(s.debugPause)
+}
+
+func (s *Screen) pinnedDebugRowsLocked(avail int) []string {
+	if !s.debugPause.Paused || avail < 2 {
+		return nil
+	}
+	return PinnedDebugRows(s.debugPause, s.styles, s.cols, min(maxPinnedDebugRows, avail))
+}
+
+func (s *Screen) pinnedRowsLocked(avail int) []string {
+	if avail < 2 {
+		return nil
+	}
+	debugRows := s.pinnedDebugRowsLocked(avail)
+	rem := avail - len(debugRows)
+	var todoRows []string
+	if rem >= 2 {
+		todoRows = s.pinnedTodoRowsLocked(rem)
+	}
+	if len(debugRows) == 0 {
+		return todoRows
+	}
+	if len(todoRows) == 0 {
+		return debugRows
+	}
+	return slices.Concat(debugRows, todoRows)
 }
 
 // enter switches to the alternate screen with mouse reporting and starts an
@@ -744,7 +801,7 @@ func (s *Screen) layoutLocked() layout {
 	rem := s.rows - d - l
 	todoRows := 0
 	if (s.dockRows > 0 || live == 0) && rem >= 5 {
-		todoRows = len(s.pinnedTodoRowsLocked(rem - 3))
+		todoRows = len(s.pinnedRowsLocked(rem - 3))
 	}
 	return layout{total: total, live: live, l: l, t: todoRows, d: d, v: rem - todoRows, c: c}
 }
@@ -926,7 +983,7 @@ func (s *Screen) renderLocked() {
 	dockTop := todoTop + g.t // first screen row of the dock
 	var todoLines []string
 	if g.t > 0 {
-		todoLines = s.pinnedTodoRowsLocked(g.t)
+		todoLines = s.pinnedRowsLocked(g.t)
 	}
 	// liveRow is the first screen row of the live region. Under the input box
 	// it follows the conversation's last line, as Claude Code draws work in

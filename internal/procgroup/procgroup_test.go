@@ -334,3 +334,30 @@ func TestRunReportsTheStatusAWrapperWroteBeforeKillingItself(t *testing.T) {
 		t.Fatalf("StatusFD status = %d (err %v), want 7", res.ExitCode, err)
 	}
 }
+
+func TestStartReportsTheStatusAWrapperWroteBeforeKillingItself(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		statusFD bool
+		want     int
+	}{
+		{statusFD: false, want: -1},
+		{statusFD: true, want: 7},
+	} {
+		proc, err := procgroup.Start(context.Background(), procgroup.Spec{
+			Path:     os.Args[0],
+			Args:     []string{"-test.run=^TestHelperProcess$"},
+			Env:      append(os.Environ(), "KODE_TEST_HELPER_MODE=status_then_kill"),
+			StatusFD: tc.statusFD,
+		})
+		if err != nil {
+			t.Fatalf("Start(StatusFD=%v): %v", tc.statusFD, err)
+		}
+		go func() { _, _ = io.Copy(io.Discard, proc.Stdout()) }()
+		go func() { _, _ = io.Copy(io.Discard, proc.Stderr()) }()
+		if code, err := proc.Wait(); err != nil || code != tc.want {
+			t.Fatalf("Start(StatusFD=%v) Wait = %d, %v; want %d", tc.statusFD, code, err, tc.want)
+		}
+	}
+}
