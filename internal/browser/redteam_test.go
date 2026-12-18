@@ -405,6 +405,25 @@ func TestRedTeamBrowserProfileIsolationWorktreeBinarySkipAndCleanup(t *testing.T
 		t.Fatalf("user-data-dir permissions = %04o, want 0700", info.Mode().Perm())
 	}
 
+	// Chrome binds $TMPDIR/com.google.Chrome.XXXXXX/SingletonSocket; the path
+	// must fit sun_path (104 bytes on macOS, 108 on Linux) and the dir must be
+	// private to this launch.
+	var chromeTmp string
+	for _, kv := range spec.Env {
+		if after, ok := strings.CutPrefix(kv, "TMPDIR="); ok {
+			chromeTmp = after
+		}
+	}
+	if chromeTmp == "" || chromeTmp == os.TempDir() {
+		t.Fatalf("Chrome TMPDIR = %q, want a private dir of its own", chromeTmp)
+	}
+	if n := len(chromeTmp + "/com.google.Chrome.XXXXXX/SingletonSocket"); n >= 104 {
+		t.Fatalf("Chrome singleton socket path under TMPDIR %q is %d bytes, want < 104", chromeTmp, n)
+	}
+	if info, err := os.Lstat(chromeTmp); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("Chrome TMPDIR %q: info=%v err=%v, want a 0700 dir", chromeTmp, info, err)
+	}
+
 	joinedEnv := strings.Join(spec.Env, "\n")
 	for _, secret := range []string{"sk-secret-kode-99999", "sk-secret-openai-99999", "KODE_API_KEY=", "OPENAI_API_KEY="} {
 		if strings.Contains(joinedEnv, secret) {
@@ -419,6 +438,9 @@ func TestRedTeamBrowserProfileIsolationWorktreeBinarySkipAndCleanup(t *testing.T
 	}
 	if _, err := os.Lstat(userDataDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("temporary profile directory %q still exists after browser_close (err=%v)", userDataDir, err)
+	}
+	if _, err := os.Lstat(chromeTmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Chrome TMPDIR %q still exists after browser_close (err=%v)", chromeTmp, err)
 	}
 }
 

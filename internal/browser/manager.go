@@ -151,6 +151,7 @@ type Manager struct {
 	sessionID   string
 	targetID    string
 	profileDir  string
+	tmpDir      string
 	currentURL  string
 	refs        map[string]elementTarget
 	console     consoleRing
@@ -236,13 +237,14 @@ func (m *Manager) shutdownBrowser(polite bool) error {
 	cdp := m.cdp
 	proc := m.proc
 	proxy := m.proxy
-	profileDir := m.profileDir
+	profileDir, tmpDir := m.profileDir, m.tmpDir
 	m.cdp = nil
 	m.proc = nil
 	m.proxy = nil
 	m.sessionID = ""
 	m.targetID = ""
 	m.profileDir = ""
+	m.tmpDir = ""
 	m.currentURL = ""
 	m.refs = nil
 	m.activeOp = nil
@@ -270,8 +272,11 @@ func (m *Manager) shutdownBrowser(polite bool) error {
 		_ = proc.Kill()
 	}
 	proxy.Close()
-	if profileDir != "" {
-		if err := os.RemoveAll(profileDir); err != nil && closeErr == nil {
+	for _, dir := range []string{profileDir, tmpDir} {
+		if dir == "" {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil && closeErr == nil {
 			closeErr = err
 		}
 	}
@@ -350,6 +355,19 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error)
 		_ = os.RemoveAll(profileDir)
 		return nil, "", fmt.Errorf("chmod browser profile dir: %w", err)
 	}
+	tmpDir, err := os.MkdirTemp(chromeTempBase(), "kchrome-*")
+	if err != nil {
+		_ = os.RemoveAll(profileDir)
+		return nil, "", fmt.Errorf("create browser temp dir: %w", err)
+	}
+	removeDirs := func() {
+		_ = os.RemoveAll(profileDir)
+		_ = os.RemoveAll(tmpDir)
+	}
+	if err := os.Chmod(tmpDir, 0o700); err != nil {
+		removeDirs()
+		return nil, "", fmt.Errorf("chmod browser temp dir: %w", err)
+	}
 
 	allowPriv := m.opts.Config.Web.AllowPrivate
 	proxy, err := startEgressProxy(ctx, httpclient.NewWebClient(httpclient.WebOptions{
@@ -360,7 +378,7 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error)
 		DialContext:   m.opts.DialContext,
 	}), m.proxyAllow, m.proxyBlocked)
 	if err != nil {
-		_ = os.RemoveAll(profileDir)
+		removeDirs()
 		return nil, "", fmt.Errorf("start browser egress proxy: %w", err)
 	}
 
@@ -368,7 +386,7 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error)
 	toChromeR, toChromeW, err := os.Pipe()
 	if err != nil {
 		proxy.Close()
-		_ = os.RemoveAll(profileDir)
+		removeDirs()
 		return nil, "", fmt.Errorf("create devtools pipe: %w", err)
 	}
 	fromChromeR, fromChromeW, err := os.Pipe()
@@ -376,13 +394,13 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error)
 		_ = toChromeR.Close()
 		_ = toChromeW.Close()
 		proxy.Close()
-		_ = os.RemoveAll(profileDir)
+		removeDirs()
 		return nil, "", fmt.Errorf("create devtools pipe: %w", err)
 	}
 	conn := newCDPPipe(toChromeW, fromChromeR, maxCDPMessageBytes)
 
 	args := chromeLaunchArgs(profileDir, proxy.Addr())
-	env := browserChildEnv(profileDir)
+	env := browserChildEnv(tmpDir)
 	workDir := profileDir
 
 	starter := m.opts.Starter
@@ -404,14 +422,14 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error)
 		_ = fromChromeW.Close()
 		_ = conn.Close()
 		proxy.Close()
-		_ = os.RemoveAll(profileDir)
+		removeDirs()
 		return nil, "", fmt.Errorf("launch headless chrome: %w", err)
 	}
 
 	abortLaunch := func(cause error) (*cdpClient, string, error) {
 		_ = proc.Kill()
 		proxy.Close()
-		_ = os.RemoveAll(profileDir)
+		removeDirs()
 		return nil, "", cause
 	}
 
@@ -432,6 +450,7 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error)
 	m.targetID = targetID
 	m.sessionID = sessionID
 	m.profileDir = profileDir
+	m.tmpDir = tmpDir
 	m.currentURL = "about:blank"
 	m.refs = nil
 	m.stateMu.Unlock()
@@ -474,7 +493,20 @@ func chromeLaunchArgs(profileDir, proxyAddr string) []string {
 	}
 }
 
-func browserChildEnv(profileDir string) []string {
+// chromeTempBase is where Chrome's private TMPDIR is created. Chrome binds its
+// singleton socket at $TMPDIR/com.google.Chrome.XXXXXX/SingletonSocket and a
+// unix socket path must fit sun_path (104 bytes on macOS, 108 on Linux), which
+// a TMPDIR under a deep project state dir does not; neither does a deep system
+// temp dir, so that falls back to /tmp.
+func chromeTempBase() string {
+	base := os.TempDir()
+	if len(base+"/kchrome-0000000000/com.google.Chrome.XXXXXX/SingletonSocket") >= 104 {
+		return "/tmp"
+	}
+	return base
+}
+
+func browserChildEnv(tmpDir string) []string {
 	base := config.MinimalChildEnv()
 	out := make([]string, 0, len(base)+1)
 	for _, kv := range base {
@@ -483,7 +515,7 @@ func browserChildEnv(profileDir string) []string {
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "TMPDIR="+profileDir)
+	out = append(out, "TMPDIR="+tmpDir)
 	return out
 }
 
