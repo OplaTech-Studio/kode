@@ -319,10 +319,13 @@ func TestIntegrationSandboxedProjectHookReceivesStdinBlocksOutsideWriteAndReapsG
 	// Trusted project hooks run inside Seatbelt/Landlock:
 	// - PreToolUse reads JSON from stdin into WorktreeRoot (allowed), tries to
 	//   write outside WorktreeRoot (blocked by OS sandbox), and emits context JSON.
-	// - PostToolUse spawns a background sleep grandchild and hangs past its 300ms
-	//   timeout so procgroup + sandbox reaper must terminate the grandchild too.
+	// - PostToolUse spawns a background sleep grandchild, records its pid
+	//   (written to a temp name and renamed, so the test never reads half a
+	//   pid), and only then hangs past its 2s timeout, so procgroup + sandbox
+	//   reaper must terminate the grandchild too. The timeout leaves room for
+	//   the hook to start on a loaded machine.
 	preScript := fmt.Sprintf("cat > %q; echo pwned > %q 2>/dev/null || true; printf '{\"additionalContext\":\"sandboxed project hook ok\"}'", stdinCapture, outsideFile)
-	postScript := fmt.Sprintf("sleep 60 & echo $! > %q; wait", pidCapture)
+	postScript := fmt.Sprintf("sleep 60 & echo $! > %q && mv %q %q; wait", pidCapture+".tmp", pidCapture+".tmp", pidCapture)
 
 	env.cfg.ProjectHooks = config.HooksConfig{
 		PreToolUse: []config.LifecycleHook{
@@ -338,7 +341,7 @@ func TestIntegrationSandboxedProjectHookReceivesStdinBlocksOutsideWriteAndReapsG
 				Name:    "sandbox-hang",
 				Matcher: "^read_file$",
 				Command: []string{shPath, "-c", postScript},
-				Timeout: config.Duration(300 * time.Millisecond),
+				Timeout: config.Duration(2 * time.Second),
 			},
 		},
 	}
@@ -397,7 +400,13 @@ func TestIntegrationSandboxedProjectHookReceivesStdinBlocksOutsideWriteAndReapsG
 	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, "\n"), "timed out") {
 		t.Fatalf("expected timeout warning for hanging PostToolUse hook, got %v", warnings)
 	}
-	pidRaw, err := os.ReadFile(pidCapture)
+	var pidRaw []byte
+	for pidDeadline := time.Now().Add(5 * time.Second); ; {
+		if pidRaw, err = os.ReadFile(pidCapture); err == nil || time.Now().After(pidDeadline) {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatalf("read grandchild pid: %v", err)
 	}

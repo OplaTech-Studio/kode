@@ -74,8 +74,13 @@ func TestTodoWritePersistsAcrossResumeAndClearsOnClear(t *testing.T) {
 	}
 
 	third := run(cliOptions{ResumeSession: sessionID}, "/clear\r\x14\x04")
-	if !strings.Contains(third, "no todos in this session") {
+	cleared := strings.Index(third, "no todos in this session")
+	if cleared < 0 {
 		t.Fatalf("expected /clear to reset active todos before ctrl+t, got:\n%s", third)
+	}
+	// The third resume restores the list from the store before /clear runs.
+	if restored := strings.Index(third, "Todos (1/2)"); restored < 0 || restored > cleared {
+		t.Fatalf("third resume did not show the persisted list before /clear:\n%s", third)
 	}
 }
 
