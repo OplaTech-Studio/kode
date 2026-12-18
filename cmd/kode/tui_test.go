@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -279,5 +280,39 @@ func TestExitPrintsTheResumeCommand(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Resume this session") {
 		t.Errorf("-p printed the hint: %q", out.String())
+	}
+}
+
+// statusTTY is a classic terminal that records QuietStatusKey.
+type statusTTY struct {
+	smallTTY
+	active *atomic.Int32
+}
+
+func (s statusTTY) QuietStatusKey() (func(), error) {
+	s.active.Add(1)
+	return func() { s.active.Add(-1) }, nil
+}
+
+func TestClassicTurnQuietsTheTerminalStatusKey(t *testing.T) {
+	t.Parallel()
+
+	var active, seenDuringTurn atomic.Int32
+	srv := newFakeSSEServer(t, func(int, int) []string {
+		seenDuringTurn.Store(active.Load())
+		return []string{`data: {"choices":[{"delta":{"content":"ok"}}]}`, `data: [DONE]`}
+	})
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n")
+	var out bytes.Buffer
+	if err := runApp(context.Background(), cliOptions{
+		CWD: repoDir, HomeDir: homeDir, Terminal: statusTTY{smallTTY{72, 24}, &active}, OutputTerminal: true,
+	}, strings.NewReader("hello\r\x04"), &out, &bytes.Buffer{}); err != nil {
+		t.Fatalf("runApp: %v", err)
+	}
+	if seenDuringTurn.Load() != 1 {
+		t.Fatalf("status key quieted %d times while the turn ran, want 1", seenDuringTurn.Load())
+	}
+	if active.Load() != 0 {
+		t.Fatalf("status key not put back after the turn (%d still quiet)", active.Load())
 	}
 }

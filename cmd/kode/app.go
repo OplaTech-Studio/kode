@@ -1274,6 +1274,14 @@ func runInteractiveREPL(
 	var lastEmptyCtrlC time.Time
 	ctxWarn := &contextWarning{}
 	turn := func(prompt string, images []llm.Image) {
+		// In classic mode the terminal stays in its normal mode during a
+		// turn, where ctrl+t would make the macOS kernel print its status
+		// line into the transcript; the key waits for the prompt instead.
+		if q, ok := tty.(interface{ QuietStatusKey() (func(), error) }); ok {
+			if restore, err := q.QuietStatusKey(); err == nil {
+				defer restore()
+			}
+		}
 		blocks.reset()
 		if n := artifacts.deliverComments(ctx); n > 0 {
 			activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))

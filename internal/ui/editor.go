@@ -1003,6 +1003,36 @@ func (t *OSTerminal) MakeCbreak() (func(), error) {
 	return func() { _ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, old) }, nil
 }
 
+// QuietStatusKey stops the terminal's status character (ctrl+t on macOS) from
+// making the kernel print a "load: ..." line into the output while a turn runs
+// with the terminal in its normal mode (classic renderer). The returned func
+// puts the character back. It does nothing where there is no status
+// character (Linux).
+func (t *OSTerminal) QuietStatusKey() (func(), error) {
+	if !t.IsTerminal() {
+		return func() {}, nil
+	}
+	st, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
+	if err != nil {
+		return nil, err
+	}
+	putBack, changed := quietStatusChar(st)
+	if !changed {
+		return func() {}, nil
+	}
+	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, st); err != nil {
+		return nil, err
+	}
+	return func() {
+		// Put back only what was changed: a dialog may have changed the
+		// mode in between and restored it already.
+		if cur, gErr := unix.IoctlGetTermios(t.inFD, ioctlGetTermios); gErr == nil {
+			putBack(cur)
+			_ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, cur)
+		}
+	}, nil
+}
+
 // SaveState records the terminal's current mode and returns what puts it back.
 func (t *OSTerminal) SaveState() (func(), error) {
 	if !t.IsTerminal() {

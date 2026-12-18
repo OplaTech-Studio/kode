@@ -131,3 +131,36 @@ func TestMakeCbreakKeepsSignalsButNotQuit(t *testing.T) {
 		t.Error("restore did not put the mode back")
 	}
 }
+
+func TestQuietStatusKeyTurnsOffCtrlTStatusLineAndPutsItBack(t *testing.T) {
+	t.Parallel()
+
+	_, slave := openTestPTY(t)
+	sfd := int(slave.Fd())
+	before, err := unix.IoctlGetTermios(sfd, ioctlGetTermios)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Cc[unix.VSTATUS] == posixVDisable {
+		t.Fatal("test pty has no status character to turn off")
+	}
+	restore, err := NewOSTerminal(slave, slave).QuietStatusKey()
+	if err != nil {
+		t.Fatalf("QuietStatusKey: %v", err)
+	}
+	st, err := unix.IoctlGetTermios(sfd, ioctlGetTermios)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Cc[unix.VSTATUS] != posixVDisable || st.Lflag&unix.NOKERNINFO == 0 {
+		t.Errorf("VSTATUS %#x NOKERNINFO %v: want ctrl+t off and no kernel status line", st.Cc[unix.VSTATUS], st.Lflag&unix.NOKERNINFO != 0)
+	}
+	if st.Lflag&unix.ICANON != before.Lflag&unix.ICANON || st.Cc[unix.VINTR] != before.Cc[unix.VINTR] {
+		t.Error("QuietStatusKey changed more than the status character")
+	}
+	restore()
+	after, _ := unix.IoctlGetTermios(sfd, ioctlGetTermios)
+	if after.Lflag != before.Lflag || after.Cc != before.Cc {
+		t.Error("restore did not put the status character back")
+	}
+}

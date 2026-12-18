@@ -20,3 +20,8 @@ const (
 
 // posixVDisable turns a control character off (_POSIX_VDISABLE).
 const posixVDisable = 0
+
+// quietStatusChar does nothing: Linux terminals have no status character.
+func quietStatusChar(*unix.Termios) (putBack func(*unix.Termios), changed bool) {
+	return nil, false
+}
