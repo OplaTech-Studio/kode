@@ -34,7 +34,7 @@ var (
 	}
 
 	// allowedNestedInternalDirs are the only Go package directories below
-	// internal/<pkg>/. Add internal/tools/mcp here when the MCP adapter lands.
+	// internal/<pkg>/; a new nested package is added here first.
 	allowedNestedInternalDirs = map[string]bool{
 		"internal/llm/openai":         true,
 		"internal/memory/remotesync":  true,

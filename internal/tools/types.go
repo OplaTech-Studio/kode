@@ -46,9 +46,10 @@ func (r RiskLevel) String() string {
 }
 
 // CallOutput holds the result returned to the model in tool_result along with
-// compact UI status metadata.
+// compact UI status metadata and any validated images returned by MCP tools.
 type CallOutput struct {
 	Content      string
+	Images       []llm.Image
 	Summary      string
 	IsError      bool
 	UserRejected bool

@@ -38,10 +38,11 @@ internal/
     sqlitegraph/                local SQLite temporal knowledge graph backend
   artifact/                     /artifacts store (plans, docs, media, line comments, revisions) + artifact_write/read, plan_submit
   lsp/                          opportunistic stdio JSON-RPC client attached post-hook
+  mcp/                          MCP client (stdio + Streamable HTTP JSON-RPC), server trust, tool-list digest pinning, mcp__<server>__<tool> tools
   slash/                        built-in / commands (/doctor, /cost, /compact, /setup...) and standalone SKILL.md
 ```
 
-`llm/openai`, `memory/remotesync` and `memory/sqlitegraph` are the only nested packages; a new one (for example `tools/mcp` when the MCP adapter lands) is added to the allowlist in `cmd/kode/arch_gate_test.go` first.
+`llm/openai`, `memory/remotesync` and `memory/sqlitegraph` are the only nested packages; a new one is added to the allowlist in `cmd/kode/arch_gate_test.go` first.
 
 ## Non-Negotiable Rules (enforced by `golangci-lint`)
 

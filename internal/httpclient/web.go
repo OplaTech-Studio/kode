@@ -99,6 +99,7 @@ type WebResponse struct {
 	StatusCode  int
 	ContentType string
 	FinalURL    string
+	Header      http.Header
 	Body        []byte
 }
 
@@ -312,6 +313,7 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 		StatusCode:  resp.StatusCode,
 		ContentType: resp.Header.Get("Content-Type"),
 		FinalURL:    finalURL,
+		Header:      resp.Header.Clone(),
 		Body:        data,
 	}, nil
 }

@@ -37,6 +37,13 @@ type WebDomainController interface {
 	EditDomain(src config.RuleSource, from, to config.RuleList, domain string) error
 }
 
+// MCPToolPermissionController reads and changes allowed or denied MCP tools in
+// /permissions (optional extension of PermissionController).
+type MCPToolPermissionController interface {
+	MCPTools() []config.MCPToolRule
+	EditMCPTool(src config.RuleSource, from, to config.RuleList, tool string) error
+}
+
 // RemoteTrust is this checkout's kode server trust (remote.yaml).
 type RemoteTrust struct {
 	Key, Server   string
@@ -106,12 +113,28 @@ func pickerDomainLabel(rule config.DomainRule) string {
 	return fmt.Sprintf("web %-5s  %s", rule.List, ui.TermSafe(rule.Domain))
 }
 
+func mcpToolLabel(rule config.MCPToolRule) string {
+	return fmt.Sprintf("%-5s  %s", rule.List, ui.TermSafe(rule.Tool))
+}
+
+func pickerMCPToolLabel(rule config.MCPToolRule) string {
+	return fmt.Sprintf("mcp %-5s  %s", rule.List, ui.TermSafe(rule.Tool))
+}
+
 func (r *Router) webDomains() ([]config.DomainRule, WebDomainController) {
 	dc, ok := r.opts.Permissions.(WebDomainController)
 	if !ok || dc == nil {
 		return nil, nil
 	}
 	return dc.Domains(), dc
+}
+
+func (r *Router) mcpTools() ([]config.MCPToolRule, MCPToolPermissionController) {
+	mc, ok := r.opts.Permissions.(MCPToolPermissionController)
+	if !ok || mc == nil {
+		return nil, nil
+	}
+	return mc.MCPTools(), mc
 }
 
 // remoteTrust is the checkout's remote trust; ok is false when none is recorded.
@@ -180,6 +203,20 @@ func (r *Router) permissionsText() string {
 			}
 		}
 	}
+	if mcpRules, mc := r.mcpTools(); mc != nil {
+		if len(mcpRules) == 0 {
+			b.WriteString("\nmcp tools: none")
+		} else {
+			b.WriteString("\nmcp tools:")
+			width := 0
+			for _, t := range mcpRules {
+				width = max(width, len([]rune(mcpToolLabel(t))))
+			}
+			for _, t := range mcpRules {
+				_, _ = fmt.Fprintf(&b, "\n  %-*s  %s", width, mcpToolLabel(t), ruleSourceNote(t.Source))
+			}
+		}
+	}
 	if t, ok, err := r.remoteTrust(); err != nil {
 		b.WriteString("\nremote memory: unreadable (" + ui.TermSafe(err.Error()) + ")")
 	} else if ok {
@@ -195,6 +232,7 @@ func (r *Router) pickPermissions(ctx context.Context) (string, error) {
 	perms := r.opts.Permissions
 	rules := perms.Rules()
 	domains, domainCtl := r.webDomains()
+	mcpRules, mcpCtl := r.mcpTools()
 	items := []ui.PickItem{{Label: "Mode", Note: perms.Mode() + " · enter to switch, or shift+tab"}}
 	for _, rule := range rules {
 		item := ui.PickItem{Label: ruleLabel(rule), Note: ruleSourceNote(rule.Source)}
@@ -209,6 +247,16 @@ func (r *Router) pickPermissions(ctx context.Context) (string, error) {
 			Note:  ruleSourceNote(d.Source),
 			Keys:  ruleKeys,
 		})
+	}
+	for _, m := range mcpRules {
+		item := ui.PickItem{
+			Label: pickerMCPToolLabel(m),
+			Note:  ruleSourceNote(m.Source),
+		}
+		if m.Source != config.SourceRepo {
+			item.Keys = ruleKeys
+		}
+		items = append(items, item)
 	}
 	trust, hasTrust, err := r.remoteTrust()
 	if err != nil {
@@ -236,6 +284,8 @@ func (r *Router) pickPermissions(ctx context.Context) (string, error) {
 		return r.revokeRemoteTrust(ctx, trust)
 	case idx > len(rules) && idx <= len(rules)+len(domains):
 		return r.editPickedDomain(ctx, domainCtl, domains[idx-1-len(rules)], key)
+	case idx > len(rules)+len(domains) && idx <= len(rules)+len(domains)+len(mcpRules):
+		return r.editPickedMCPTool(ctx, mcpCtl, mcpRules[idx-1-len(rules)-len(domains)], key)
 	}
 	rule := rules[idx-1]
 	if rule.Source == config.SourceRepo {
@@ -397,4 +447,46 @@ func (r *Router) editPickedDomain(ctx context.Context, dc WebDomainController, d
 		return "", err
 	}
 	return fmt.Sprintf("removed %s web domain %s (%s)", d.List, ui.TermSafe(d.Domain), ruleSourceNote(d.Source)), nil
+}
+
+func (r *Router) editPickedMCPTool(ctx context.Context, mc MCPToolPermissionController, t config.MCPToolRule, key rune) (string, error) {
+	if mc == nil {
+		return "", errors.New("MCP tool permissions are not initialized")
+	}
+	if t.Source == config.SourceRepo {
+		return ui.TermSafe(t.Tool) + " comes from the repository's .kode.yaml; edit that file to change it", nil
+	}
+	otherList := config.RuleDeny
+	if t.List == config.RuleDeny {
+		otherList = config.RuleAllow
+	}
+	if key == 0 {
+		actions := []ui.PickItem{
+			{Label: "Remove"},
+			{Label: "Move to " + string(otherList)},
+		}
+		ai, ok, err := r.pick(ctx, "MCP tool "+mcpToolLabel(t), actions)
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		if ai == 1 {
+			key = 'm'
+		} else {
+			key = 'd'
+		}
+	}
+	if key == 'm' {
+		if err := mc.EditMCPTool(t.Source, t.List, otherList, t.Tool); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("moved MCP tool %s from %s to %s (%s)", ui.TermSafe(t.Tool), t.List, otherList, ruleSourceNote(t.Source)), nil
+	}
+	yes, err := r.confirm(ctx, fmt.Sprintf("Remove the %s MCP tool %q (%s)?", t.List, ui.TermSafe(t.Tool), ruleSourceNote(t.Source)))
+	if err != nil || !yes {
+		return pickCancelled, err
+	}
+	if err := mc.EditMCPTool(t.Source, t.List, "", t.Tool); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("removed %s MCP tool %s (%s)", t.List, ui.TermSafe(t.Tool), ruleSourceNote(t.Source)), nil
 }

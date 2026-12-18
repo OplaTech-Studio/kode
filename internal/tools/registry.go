@@ -321,6 +321,56 @@ func (r *Registry) RegisterProvider(ctx context.Context, p Provider) error {
 	return nil
 }
 
+// ReplaceToolsByPrefix atomically removes existing tools whose names start with
+// prefix and registers list (each of which must also start with prefix and must
+// not collide with any non-prefixed tool). Call only at session start or /clear
+// so the active session's frozen prefix is never mutated mid-session.
+func (r *Registry) ReplaceToolsByPrefix(prefix string, list []Tool) error {
+	if prefix == "" {
+		return errors.New("tools: prefix must not be empty")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	seen := make(map[string]bool, len(list))
+	for _, t := range list {
+		if t == nil {
+			return errors.New("tools: cannot register nil tool")
+		}
+		name := strings.TrimSpace(t.Spec().Name)
+		if !strings.HasPrefix(name, prefix) {
+			return fmt.Errorf("tools: %q does not start with required prefix %q", name, prefix)
+		}
+		if seen[name] {
+			return fmt.Errorf("tools: duplicate tool registration %q", name)
+		}
+		if _, exists := r.tools[name]; exists && !strings.HasPrefix(name, prefix) {
+			return fmt.Errorf("tools: %q collides with existing tool", name)
+		}
+		seen[name] = true
+	}
+
+	for name := range r.tools {
+		if strings.HasPrefix(name, prefix) {
+			delete(r.tools, name)
+		}
+	}
+	for _, t := range list {
+		name := strings.TrimSpace(t.Spec().Name)
+		r.tools[name] = t
+	}
+	return nil
+}
+
+// AddHookSecrets registers additional secret literals (for example from
+// .mcp.json) so hook payloads and warnings scrub them alongside config secrets.
+func (r *Registry) AddHookSecrets(secrets ...config.Secret) {
+	if r == nil || r.fsState == nil || r.fsState.hooks == nil {
+		return
+	}
+	r.fsState.hooks.addSecrets(secrets...)
+}
+
 // Get looks up a registered tool by exact name.
 func (r *Registry) Get(name string) (Tool, bool) {
 	r.mu.RLock()
@@ -555,6 +605,7 @@ func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args jso
 	}
 	return agent.ToolResult{
 		Content:      out.Content,
+		Images:       out.Images,
 		Summary:      out.Summary,
 		IsError:      out.IsError,
 		UserRejected: out.UserRejected,

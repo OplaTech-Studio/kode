@@ -127,6 +127,45 @@ type LanguageServerPrompt struct {
 	WorktreeRoot string
 }
 
+// MCPProjectPrompt asks whether a repository folder is trusted to declare
+// project MCP servers (.mcp.json or .kode.yaml).
+type MCPProjectPrompt struct {
+	WorktreeRoot string
+	Sources      []string
+}
+
+// MCPServerPrompt asks whether a specific MCP server may be trusted (or
+// re-trusted after its definition or tool list changed).
+type MCPServerPrompt struct {
+	Server             string
+	Source             string
+	WorktreeRoot       string
+	Transport          string
+	Command            string
+	URL                string
+	EnvKeys            []string
+	APIKeyEnv          string
+	Sandboxed          bool
+	DefinitionModified bool
+	ToolsModified      bool
+	Tools              []string
+}
+
+// MCPToolPrompt describes a pending mcp__<server>__<tool> invocation requiring user review.
+type MCPToolPrompt struct {
+	AgentName      string
+	IsSubagent     bool
+	Server         string
+	Tool           string
+	RawTool        string
+	Arguments      string
+	Reason         string
+	CanPersistTool bool
+	// Recheck, when set, asks the permission policy again once the dialog's
+	// turn comes so parallel calls to the same MCP tool ask at most once.
+	Recheck func() bool
+}
+
 // RemoteRepoPrompt describes a remote_repo_key association with kode server requiring user trust.
 type RemoteRepoPrompt struct {
 	WorktreeRoot  string
@@ -158,12 +197,13 @@ type PrompterOptions struct {
 	// stops and its status lines wait while a prompt is open. The Editor's
 	// ctrl+o shows its sub-agent details.
 	Activity *Activity
-	// OnShellGrant, OnEditGrant and OnWebGrant, when set, put in place the grant
-	// an answer gave ("don't ask again", "allow all edits") before the next queued
-	// dialog is rechecked. The tool applies it too; twice changes nothing.
+	// OnShellGrant, OnEditGrant, OnWebGrant and OnMCPGrant, when set, put in place
+	// the grant an answer gave ("don't ask again", "allow all edits") before the next
+	// queued dialog is rechecked. The tool applies it too; twice changes nothing.
 	OnShellGrant func(ctx context.Context, req ShellPrompt)
 	OnEditGrant  func(ctx context.Context, req EditPrompt)
 	OnWebGrant   func(ctx context.Context, req WebPrompt)
+	OnMCPGrant   func(ctx context.Context, req MCPToolPrompt)
 }
 
 // Prompter serializes permission dialogs across concurrent agents onto a single
@@ -178,6 +218,7 @@ type Prompter struct {
 	onShellGrant   func(ctx context.Context, req ShellPrompt)
 	onEditGrant    func(ctx context.Context, req EditPrompt)
 	onWebGrant     func(ctx context.Context, req WebPrompt)
+	onMCPGrant     func(ctx context.Context, req MCPToolPrompt)
 	queueMu        sync.Mutex
 }
 
@@ -209,6 +250,7 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 		onShellGrant:   opts.OnShellGrant,
 		onEditGrant:    opts.OnEditGrant,
 		onWebGrant:     opts.OnWebGrant,
+		onMCPGrant:     opts.OnMCPGrant,
 	}
 }
 
@@ -510,6 +552,130 @@ func (p *Prompter) ApproveLanguageServers(ctx context.Context, req LanguageServe
 			"or build settings such as .cargo/config.toml and rust-toolchain.toml."},
 		question: "Trust this project to run language servers?",
 	})
+}
+
+// ApproveMCPProject asks whether this repository folder may define project MCP servers.
+func (p *Prompter) ApproveMCPProject(ctx context.Context, req MCPProjectPrompt) (bool, error) {
+	rows := []string{"worktree: " + req.WorktreeRoot}
+	if len(req.Sources) > 0 {
+		rows = append(rows, "sources:  "+strings.Join(req.Sources, ", "))
+	}
+	return p.trust(ctx, &approvalDialog{
+		title:    "Project MCP configuration · " + TermSafe(req.WorktreeRoot),
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    []string{"Project MCP definitions come from repository files; each server will still ask individually before connecting."},
+		question: "Trust this project folder to configure MCP servers?",
+	})
+}
+
+// ApproveMCPServer asks whether to trust (or re-trust) a specific MCP server.
+func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (bool, error) {
+	var rows []string
+	if strings.TrimSpace(req.Source) != "" {
+		rows = append(rows, "source:    "+req.Source)
+	}
+	if strings.TrimSpace(req.Transport) != "" {
+		rows = append(rows, "transport: "+req.Transport)
+	}
+	if strings.TrimSpace(req.Command) != "" {
+		rows = append(rows, "command:   "+req.Command)
+	}
+	if strings.TrimSpace(req.URL) != "" {
+		rows = append(rows, "url:       "+httpclient.RedactURL(req.URL))
+	}
+	if len(req.EnvKeys) > 0 {
+		rows = append(rows, "env_keys:  "+strings.Join(req.EnvKeys, ", "))
+	}
+	if strings.TrimSpace(req.APIKeyEnv) != "" {
+		rows = append(rows, "api_key:   "+req.APIKeyEnv+" (Bearer header to exact origin only)")
+	}
+	for _, tl := range req.Tools {
+		rows = append(rows, "tool:      "+tl)
+	}
+
+	var notes []string
+	if req.ToolsModified {
+		notes = append(notes, "WARNING: This server's tool list, descriptions, or schemas changed since prior approval (possible tool poisoning).")
+	}
+	if req.DefinitionModified {
+		notes = append(notes, "This server's configuration changed since prior approval.")
+	}
+	if len(req.EnvKeys) > 0 || strings.TrimSpace(req.APIKeyEnv) != "" {
+		notes = append(notes, "This server requests access to the environment variables listed above.")
+	}
+	if req.Sandboxed {
+		notes = append(notes, "Project stdio MCP server runs inside the OS sandbox; every tool call still requires permission.")
+	} else {
+		notes = append(notes, "Every tool call exposed by this server still goes through kode's permission checks.")
+	}
+
+	title := "MCP server " + TermSafe(req.Server)
+	if strings.TrimSpace(req.WorktreeRoot) != "" {
+		title += " · " + TermSafe(req.WorktreeRoot)
+	}
+	question := "Trust MCP server " + TermSafe(req.Server) + "?"
+	if req.ToolsModified {
+		question = "Re-trust modified MCP server " + TermSafe(req.Server) + "?"
+	}
+	return p.trust(ctx, &approvalDialog{
+		title:    title,
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    notes,
+		question: question,
+	})
+}
+
+// ApproveMCPTool shows the MCP server, tool name, and arguments and offers allow
+// once, don't ask again for mcp__<server>__<tool> in this project, or refuse.
+func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (ApprovalResult, error) {
+	if !p.CanAnswer() {
+		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
+	}
+	defer p.begin()()
+	if req.Recheck != nil && req.Recheck() {
+		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
+	}
+
+	toolName := strings.TrimSpace(req.Tool)
+	var rows []string
+	if strings.TrimSpace(req.Server) != "" {
+		rows = append(rows, "server: "+req.Server)
+	}
+	if strings.TrimSpace(req.RawTool) != "" {
+		rows = append(rows, "tool:   "+req.RawTool+" ("+toolName+")")
+	} else if toolName != "" {
+		rows = append(rows, "tool:   "+toolName)
+	}
+	if args := strings.TrimSpace(req.Arguments); args != "" {
+		rows = append(rows, "args:   "+args)
+	}
+
+	options := []dialogOption{{label: "Yes, allow once", choice: ChoiceYes}}
+	if req.CanPersistTool && toolName != "" {
+		options = append(options, dialogOption{
+			label:  "Yes, and don't ask again for " + TermSafe(toolName) + " in this project",
+			choice: ChoicePersist,
+		})
+	}
+	title := "MCP tool"
+	if toolName != "" {
+		title += " · " + TermSafe(toolName)
+	}
+	question := "Allow this MCP tool call?"
+	if toolName != "" {
+		question = "Allow MCP tool " + TermSafe(toolName) + "?"
+	}
+	res, err := p.decide(ctx, &approvalDialog{
+		title:    dialogTitle(req.AgentName, title),
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    askingBecause(req.Reason),
+		question: question,
+		options:  append(options, refuseOption),
+	})
+	if res.Choice == ChoicePersist && p.onMCPGrant != nil {
+		p.onMCPGrant(ctx, req)
+	}
+	return res, err
 }
 
 // ApproveRemoteRepo asks whether to associate WorktreeRoot with RemoteRepoKey on

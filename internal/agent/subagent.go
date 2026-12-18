@@ -916,6 +916,9 @@ func (r *readOnlyExecutor) Specs() []llm.ToolSpec {
 }
 
 func readOnlyExcludedTool(name string) bool {
+	if strings.HasPrefix(strings.TrimSpace(name), "mcp__") {
+		return true
+	}
 	switch name {
 	case "explore_codebase", "task", skillToolName, "ask_user", "web_fetch", "web_search", "bash_output", "bash_kill":
 		return true

@@ -126,12 +126,14 @@ type sessionPolicy struct {
 	sources ruleSources
 	// The compiled rules are replaced as a whole on every change, never
 	// written in place, so readers may keep a snapshot of the slices.
-	allowRules   [][]string
-	askRules     [][]string
-	denyRules    [][]string
-	allowDomains []string
-	denyDomains  []string
-	denyPaths    []string
+	allowRules    [][]string
+	askRules      [][]string
+	denyRules     [][]string
+	allowDomains  []string
+	denyDomains   []string
+	allowMCPTools []string
+	denyMCPTools  []string
+	denyPaths     []string
 }
 
 // ruleSources holds the rule lists by where they are kept.
@@ -158,6 +160,7 @@ func (r *ruleSources) of(src config.RuleSource) *config.PermissionsConfig {
 func (s *sessionPolicy) compileLocked() {
 	var allow, ask, deny, denyPaths []string
 	var allowDom, denyDom []string
+	var allowMCP, denyMCP []string
 	for _, src := range ruleSourceOrder {
 		p := s.sources.of(src)
 		allow = append(allow, p.AllowCommands...)
@@ -173,6 +176,16 @@ func (s *sessionPolicy) compileLocked() {
 				denyDom = append(denyDom, norm)
 			}
 		}
+		for _, t := range p.AllowMCPTools {
+			if norm, err := config.NormalizeMCPToolName(t); err == nil && !slices.Contains(allowMCP, norm) {
+				allowMCP = append(allowMCP, norm)
+			}
+		}
+		for _, t := range p.DenyMCPTools {
+			if norm, err := config.NormalizeMCPToolName(t); err == nil && !slices.Contains(denyMCP, norm) {
+				denyMCP = append(denyMCP, norm)
+			}
+		}
 		for _, dp := range p.DenyPaths {
 			if trimmed := strings.TrimSpace(dp); trimmed != "" {
 				denyPaths = append(denyPaths, trimmed)
@@ -181,6 +194,7 @@ func (s *sessionPolicy) compileLocked() {
 	}
 	s.allowRules, s.askRules, s.denyRules = compilePrefixRules(allow), compilePrefixRules(ask), compilePrefixRules(deny)
 	s.allowDomains, s.denyDomains = allowDom, denyDom
+	s.allowMCPTools, s.denyMCPTools = allowMCP, denyMCP
 	s.denyPaths = denyPaths
 }
 
@@ -225,12 +239,15 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 				DenyCommands:  trimTail(opts.Config.DenyCommands, opts.RepoRules.DenyCommands),
 				AllowDomains:  slices.Clone(opts.Config.AllowDomains),
 				DenyDomains:   slices.Clone(opts.Config.DenyDomains),
+				AllowMCPTools: slices.Clone(opts.Config.AllowMCPTools),
+				DenyMCPTools:  trimTail(opts.Config.DenyMCPTools, opts.RepoRules.DenyMCPTools),
 				DenyPaths:     trimTail(opts.Config.DenyPaths, opts.RepoRules.DenyPaths),
 			},
 			project: project,
 			repo: config.PermissionsConfig{
 				AskCommands:  slices.Clone(opts.RepoRules.AskCommands),
 				DenyCommands: slices.Clone(opts.RepoRules.DenyCommands),
+				DenyMCPTools: slices.Clone(opts.RepoRules.DenyMCPTools),
 				DenyPaths:    slices.Clone(opts.RepoRules.DenyPaths),
 			},
 			session: config.PermissionsConfig{AllowCommands: slices.Clone(opts.SessionAllow)},
@@ -697,6 +714,140 @@ func (a *Authorizer) EditDomain(src config.RuleSource, from, to config.RuleList,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.sources.of(src).EditDomain(from, to, domain); err != nil && path == "" {
+		return err
+	}
+	s.compileLocked()
+	return nil
+}
+
+// CanPersistMCPTool reports whether this agent may record a "don't ask again"
+// MCP tool grant (read-only sub-agents and plan mode cannot).
+func (a *Authorizer) CanPersistMCPTool() bool {
+	return a != nil && !a.readOnly && a.Mode() != ModePlan
+}
+
+// EvaluateMCPTool checks whether invoking rawTool (mcp__<server>__<tool>) is
+// allowed, asked for, or denied. External MCP tools are critical capabilities:
+// deny rules and plan/read-only mode always deny, and default, acceptEdits, and
+// auto modes all ask unless the tool is explicitly in allow_mcp_tools.
+func (a *Authorizer) EvaluateMCPTool(rawTool string) (Decision, string) {
+	if a == nil {
+		return DecisionDeny, "permission authorizer is not configured"
+	}
+	tool, err := config.NormalizeMCPToolName(rawTool)
+	if err != nil {
+		return DecisionDeny, "invalid MCP tool: " + err.Error()
+	}
+	if a.readOnly {
+		return DecisionDeny, "MCP tools are disabled for read-only sub-agent"
+	}
+
+	a.session.mu.RLock()
+	mode := a.session.mode
+	allow := a.session.allowMCPTools
+	deny := a.session.denyMCPTools
+	a.session.mu.RUnlock()
+
+	if slices.Contains(deny, tool) {
+		return DecisionDeny, fmt.Sprintf("MCP tool %q is blocked by deny_mcp_tools", tool)
+	}
+	if mode == ModePlan {
+		return DecisionDeny, "MCP tools are disabled in plan mode"
+	}
+	if slices.Contains(allow, tool) {
+		return DecisionAllow, ""
+	}
+	return DecisionAsk, fmt.Sprintf("MCP tool %q requires approval", tool)
+}
+
+// PersistMCPTool records a user-approved "don't ask again for mcp__<server>__<tool>
+// in this project" grant in memory and saves it to permissions.yaml.
+func (a *Authorizer) PersistMCPTool(rawTool string) error {
+	if a == nil || a.readOnly {
+		return ErrSubagentCannotWidenPolicy
+	}
+	tool, err := config.NormalizeMCPToolName(rawTool)
+	if err != nil {
+		return err
+	}
+	s := a.session
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+
+	s.mu.Lock()
+	already := slices.ContainsFunc(s.sources.project.AllowMCPTools, func(existing string) bool {
+		norm, nErr := config.NormalizeMCPToolName(existing)
+		return nErr == nil && norm == tool
+	})
+	if !already {
+		s.sources.project.AllowMCPTools = append(slices.Clip(s.sources.project.AllowMCPTools), tool)
+		s.compileLocked()
+	}
+	s.mu.Unlock()
+
+	if already || strings.TrimSpace(s.permissionsFile) == "" {
+		return nil
+	}
+	return config.EditMCPToolRule(s.permissionsFile, config.SourceProject, "", config.RuleAllow, tool)
+}
+
+// MCPTools lists every MCP tool rule of the session with its source, in allow, deny order.
+func (a *Authorizer) MCPTools() []config.MCPToolRule {
+	if a == nil {
+		return nil
+	}
+	a.session.mu.RLock()
+	defer a.session.mu.RUnlock()
+	var out []config.MCPToolRule
+	for _, src := range ruleSourceOrder {
+		p := a.session.sources.of(src)
+		for _, list := range config.MCPToolLists {
+			for _, tool := range *p.MCPToolList(list) {
+				if norm, err := config.NormalizeMCPToolName(tool); err == nil {
+					out = append(out, config.MCPToolRule{List: list, Tool: norm, Source: src})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// EditMCPTool adds tool to list to of src (from empty), removes it from list
+// from (to empty), or moves it between allow and deny, saving the change and
+// applying it to the live session at once.
+func (a *Authorizer) EditMCPTool(src config.RuleSource, from, to config.RuleList, rawTool string) error {
+	if a == nil || a.isSubagent {
+		return ErrSubagentCannotWidenPolicy
+	}
+	if (from == "" && to == "") || from == to {
+		return errors.New("nothing to change")
+	}
+	tool, err := config.NormalizeMCPToolName(rawTool)
+	if err != nil {
+		return err
+	}
+	s := a.session
+	path := a.RuleFile(src)
+	switch src {
+	case config.SourceGlobal:
+		if path == "" {
+			return errors.New("this session has no config.yaml to save MCP tool rules in")
+		}
+	case config.SourceProject, config.SourceSession:
+	default:
+		return errors.New("rules from the repository's .kode.yaml are read-only")
+	}
+
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if path != "" {
+		if err := config.EditMCPToolRule(path, src, from, to, tool); err != nil {
+			return err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.sources.of(src).EditMCPTool(from, to, tool); err != nil && path == "" {
 		return err
 	}
 	s.compileLocked()
