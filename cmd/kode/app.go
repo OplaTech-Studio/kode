@@ -617,7 +617,10 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 }
 
 // attachArtifactTools registers artifact_write, artifact_read and
-// plan_submit. Plans are reviewed at the terminal; with -p nobody can.
+// plan_submit. Plans are reviewed at the terminal; with -p nobody can, so
+// headless sessions get artifact_read only and edit directly instead of
+// detouring into a plan nobody will approve. An explicit plan-mode start
+// keeps the full set: producing the plan is the task there.
 func (a *app) attachArtifactTools(ctx context.Context, reg *tools.Registry, approver tools.Approver) error {
 	if a.Artifacts == nil {
 		a.Artifacts = artifact.NewStore(filepath.Join(a.Workspace.ProjectStateDir, "artifacts"))
@@ -626,9 +629,11 @@ func (a *app) attachArtifactTools(ctx context.Context, reg *tools.Registry, appr
 	if p, ok := approver.(*ui.Prompter); ok {
 		reviewer = planReviewer{prompter: p, store: a.Artifacts, notify: reg.NotifyApprovalNeeded}
 	}
+	headless := reviewer == nil && (a.Authorizer == nil || a.Authorizer.Mode() != agent.ModePlan)
 	return reg.RegisterProvider(ctx, artifact.NewProvider(artifact.ProviderOptions{
 		Store:         a.Artifacts,
 		Reviewer:      reviewer,
+		Headless:      headless,
 		WorkspaceRoot: a.WorkspaceRoot,
 		Authorizer:    a.Authorizer,
 	}))
@@ -869,9 +874,14 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	})
 	a.Subagents = fullExec
 
+	basePrompt := agent.DefaultSystemPrompt
+	if _, interactive := approver.(*ui.Prompter); !interactive &&
+		(a.Authorizer == nil || a.Authorizer.Mode() != agent.ModePlan) {
+		basePrompt = agent.HeadlessSystemPrompt
+	}
 	sess, err := agent.NewSession(agent.SessionOptions{
 		Prefix: agent.PrefixOptions{
-			BaseSystemPrompt: agent.DefaultSystemPrompt,
+			BaseSystemPrompt: basePrompt,
 			HomeKodeDir:      a.Workspace.HomeDir,
 			UserHomeDir:      a.Workspace.UserHomeDir,
 			WorktreeRoot:     a.Workspace.WorktreeRoot,

@@ -44,6 +44,10 @@ type ProviderOptions struct {
 	Store *Store
 	// Reviewer decides submitted plans; nil behaves like kode -p.
 	Reviewer PlanReviewer
+	// Headless omits artifact_write and plan_submit from the tool list: with
+	// nobody to review a plan, offering them only detours a headless task
+	// into writing a plan instead of doing the work. artifact_read stays.
+	Headless bool
 	// WorkspaceRoot confines the files artifact_write imports as media.
 	WorkspaceRoot *os.Root
 	// Authorizer is the main agent's, whose mode an approval switches; the
@@ -57,10 +61,14 @@ type Provider struct{ opts ProviderOptions }
 // NewProvider returns the artifact tools over opts.Store.
 func NewProvider(opts ProviderOptions) *Provider { return &Provider{opts: opts} }
 
-// Tools returns artifact_write, artifact_read and plan_submit.
+// Tools returns artifact_write, artifact_read and plan_submit, or only
+// artifact_read when Headless is set.
 func (p *Provider) Tools(context.Context) ([]tools.Tool, error) {
 	if p.opts.Store == nil {
 		return nil, errors.New("artifact tools need a store")
+	}
+	if p.opts.Headless {
+		return []tools.Tool{&readTool{p.opts}}, nil
 	}
 	return []tools.Tool{&writeTool{p.opts}, &readTool{p.opts}, &submitTool{p.opts}}, nil
 }

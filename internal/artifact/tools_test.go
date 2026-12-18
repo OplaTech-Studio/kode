@@ -238,3 +238,29 @@ func TestPlanSubmitRefusals(t *testing.T) {
 		}
 	})
 }
+
+// TestHeadlessProviderOmitsPlanTools: with nobody to review a plan, the
+// provider offers artifact_read only, so a headless task cannot detour into
+// artifact_write/plan_submit instead of doing the work.
+func TestHeadlessProviderOmitsPlanTools(t *testing.T) {
+	t.Parallel()
+	st := newTestStore(t, "s1")
+	list, err := NewProvider(ProviderOptions{Store: st, Headless: true}).Tools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].Spec().Name != "artifact_read" {
+		names := make([]string, len(list))
+		for i, tl := range list {
+			names[i] = tl.Spec().Name
+		}
+		t.Fatalf("headless tools = %v, want [artifact_read]", names)
+	}
+	full, err := NewProvider(ProviderOptions{Store: st}).Tools(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full) != 3 {
+		t.Fatalf("interactive tools = %d, want 3", len(full))
+	}
+}

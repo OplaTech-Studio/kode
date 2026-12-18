@@ -144,8 +144,16 @@ func TestArtifactsCtrlGRunsTheEditorAndSavesARevision(t *testing.T) {
 func TestAttachToolsReviewsPlansOnlyAtATerminal(t *testing.T) {
 	t.Parallel()
 	inst, _ := newArtifactRig(t)
-	if _, ok := inst.Tools.Get("plan_submit"); !ok {
-		t.Fatal("plan_submit is not registered")
+	// The rig attaches without a terminal approver: headless sessions get
+	// artifact_read only, so no plan detour is offered.
+	if _, ok := inst.Tools.Get("plan_submit"); ok {
+		t.Fatal("plan_submit is registered headless")
+	}
+	if _, ok := inst.Tools.Get("artifact_write"); ok {
+		t.Fatal("artifact_write is registered headless")
+	}
+	if _, ok := inst.Tools.Get("artifact_read"); !ok {
+		t.Fatal("artifact_read is not registered")
 	}
 	p := ui.NewPrompter(ui.PrompterOptions{NonInteractive: true, Out: &bytes.Buffer{}, Styles: ui.NewStyles(true)})
 	var r artifact.PlanReviewer = planReviewer{prompter: p, store: inst.Artifacts}
@@ -178,8 +186,11 @@ func planSubmitFrames(turn, _ int) []string {
 func TestPrintModePlanSubmit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ mode, want string }{
+		// An explicit plan-mode start keeps the plan tools; nobody can
+		// approve, and the plan stays saved as an artifact.
 		{"plan", "no one can approve in -p mode"},
-		{"auto", "approved automatically · auto mode"},
+		// Other headless modes do not offer the plan tools at all.
+		{"auto", `unknown tool "plan_submit"`},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			t.Parallel()
@@ -196,8 +207,11 @@ func TestPrintModePlanSubmit(t *testing.T) {
 			if err != nil {
 				t.Fatalf("runApp: %v\n%s", err, errOut.String())
 			}
-			if !strings.Contains(errOut.String(), tc.want) || !strings.Contains(errOut.String(), "Artifact(p.md)") {
+			if !strings.Contains(errOut.String(), tc.want) {
 				t.Fatalf("stderr lacks %q:\n%s", tc.want, errOut.String())
+			}
+			if tc.mode == "plan" && !strings.Contains(errOut.String(), "Artifact(p.md)") {
+				t.Fatalf("stderr lacks Artifact(p.md):\n%s", errOut.String())
 			}
 			if strings.TrimSpace(out.String()) != "done" {
 				t.Fatalf("stdout = %q", out.String())

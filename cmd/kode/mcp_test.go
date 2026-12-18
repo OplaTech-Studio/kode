@@ -179,8 +179,8 @@ func TestFrozenPrefixIsDeterministicWithAllToolFamilies(t *testing.T) {
 	if !slices.IsSorted(names) {
 		t.Fatalf("prefix tools are not sorted by name: %v", names)
 	}
-	if len(names) != 37 {
-		t.Fatalf("prefix has %d tools, want 37 (34 registry tools, task, explore_codebase and 1 MCP): %v", len(names), names)
+	if len(names) != 35 {
+		t.Fatalf("prefix has %d tools, want 35 (32 registry tools, task, explore_codebase and 1 MCP; headless omits artifact_write and plan_submit): %v", len(names), names)
 	}
 	for _, want := range []string{"bash", "browser_open", "debug_start", "mcp__echo__echo", "skill"} {
 		if !slices.Contains(names, want) {
