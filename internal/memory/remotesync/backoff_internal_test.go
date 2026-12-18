@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -65,12 +67,8 @@ func TestBackgroundSyncRetriesTransientFailuresWithBackoff(t *testing.T) {
 	t.Parallel()
 
 	var attempts atomic.Int32
-	var times [8]atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		n := attempts.Add(1)
-		if int(n) <= len(times) {
-			times[n-1].Store(time.Now().UnixNano())
-		}
+		attempts.Add(1)
 		http.Error(w, "busy", http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(srv.Close)
@@ -91,23 +89,41 @@ func TestBackgroundSyncRetriesTransientFailuresWithBackoff(t *testing.T) {
 	if err := SaveRemoteTrust(filepath.Join(dir, remoteTrustFileName), "github.com/org/repo", ProjectIDForKey("github.com/org/repo"), srv.URL); err != nil {
 		t.Fatal(err)
 	}
-	s.retryBase = 40 * time.Millisecond
+	// A frozen clock makes each scheduled wait exactly the backoff, and the
+	// recorded sleeps return at once, so scheduler latency cannot skew them.
+	const base = 40 * time.Millisecond
+	frozen := time.Now()
+	var mu sync.Mutex
+	var waits []time.Duration
+	s.retryBase = base
+	s.now = func() time.Time { return frozen }
+	s.sleep = func(ctx context.Context, d time.Duration) {
+		mu.Lock()
+		waits = append(waits, d)
+		mu.Unlock()
+		if ctx.Err() == nil {
+			time.Sleep(time.Millisecond)
+		}
+	}
 	s.Start(t.Context())
 	t.Cleanup(func() { _ = s.Close() })
 
 	deadline := time.Now().Add(3 * time.Second)
-	for attempts.Load() < 3 && time.Now().Before(deadline) {
+	for attempts.Load() < 4 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if attempts.Load() < 3 {
+	if attempts.Load() < 4 {
 		t.Fatalf("background sync did not retry a 503 on its own (attempts=%d)", attempts.Load())
-	}
-	gap1 := time.Duration(times[1].Load() - times[0].Load())
-	gap2 := time.Duration(times[2].Load() - times[1].Load())
-	if gap1 < 35*time.Millisecond || gap2 < 2*gap1-20*time.Millisecond {
-		t.Fatalf("retry gaps %v, %v: want >= base and doubling", gap1, gap2)
 	}
 	if s.LastError() == nil {
 		t.Fatalf("LastError must report the failing sync")
+	}
+	_ = s.Close()
+	mu.Lock()
+	got := slices.Clone(waits)
+	mu.Unlock()
+	want := []time.Duration{base, 2 * base, 4 * base}
+	if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+		t.Fatalf("scheduled retry waits = %v, want %v first (doubling from base)", got, want)
 	}
 }

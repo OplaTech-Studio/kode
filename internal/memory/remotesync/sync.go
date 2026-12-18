@@ -386,6 +386,10 @@ type Syncer struct {
 	keys      *KeyResolver
 	onError   func(error)
 	retryBase time.Duration
+	// now and sleep schedule background retries; tests replace them to check
+	// the scheduled delays instead of wall-clock gaps.
+	now   func() time.Time
+	sleep func(ctx context.Context, d time.Duration)
 
 	// trustMu guards remote.yaml checks and the confirmation prompt. It is
 	// never held across a network call.
@@ -430,6 +434,18 @@ func New(opts Options) *Syncer {
 		keys:      keys,
 		onError:   opts.OnError,
 		retryBase: defaultRetryBase,
+		now:       time.Now,
+		sleep:     sleepCtx,
+	}
+}
+
+// sleepCtx waits for d or until ctx ends.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
 	}
 }
 
@@ -535,16 +551,11 @@ func (s *Syncer) run() {
 	for {
 		s.runMu.Lock()
 		s.rerun = false
-		wait := time.Until(s.nextAttempt)
+		wait := s.nextAttempt.Sub(s.now())
 		s.runMu.Unlock()
 
 		if wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-s.bgCtx.Done():
-				timer.Stop()
-			}
+			s.sleep(s.bgCtx, wait)
 		}
 		var err error
 		if s.bgCtx.Err() == nil {
@@ -580,7 +591,7 @@ func (s *Syncer) recordLocked(err error) bool {
 	}
 	s.lastErr = err
 	s.failures++
-	s.nextAttempt = time.Now().Add(retryBackoff(s.retryBase, s.failures))
+	s.nextAttempt = s.now().Add(retryBackoff(s.retryBase, s.failures))
 	return isRetryable(err)
 }
 
