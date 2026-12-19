@@ -74,7 +74,7 @@ func (*webFetchTool) Spec() llm.ToolSpec {
 func (*webFetchTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	var a webFetchArgs
 	_ = json.Unmarshal(raw, &a)
-	safeURL := oneLineTermSafe(httpclient.RedactURL(a.URL), maxWebRiskLabelRunes)
+	safeURL := ui.ClipOneLine(httpclient.RedactURL(a.URL), maxWebRiskLabelRunes)
 	if safeURL == "" {
 		return RiskReadOnly, "web_fetch"
 	}
@@ -124,7 +124,7 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 			log.Debug("web_fetch blocked", zap.String("url", safeInputURL), zap.String("summary", out.Summary))
 			return out, nil
 		}
-		safeErr := oneLineTermSafe(err.Error(), 240)
+		safeErr := ui.ClipOneLine(err.Error(), 240)
 		log.Warn("web_fetch failed", zap.String("url", safeInputURL), zap.String("error", safeErr))
 		return CallOutput{
 			Content: "web_fetch failed: " + safeErr,
@@ -133,12 +133,12 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}, nil
 	}
 
-	safeFinalURL := oneLineTermSafe(httpclient.RedactURL(resp.FinalURL), 512)
+	safeFinalURL := ui.ClipOneLine(httpclient.RedactURL(resp.FinalURL), 512)
 	mediaType := parseMediaTypeLower(resp.ContentType)
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		preview := neutralizeClosingTagCaseInsensitive(
-			oneLineTermSafe(string(resp.Body[:min(len(resp.Body), 512)]), maxWebErrorBodyPreview),
+			ui.ClipOneLine(string(resp.Body[:min(len(resp.Body), 512)]), maxWebErrorBodyPreview),
 			"untrusted_web_content")
 		msg := fmt.Sprintf("web_fetch: HTTP %d from %s", resp.StatusCode, safeFinalURL)
 		if preview != "" {
@@ -157,7 +157,7 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 			ctLabel = "binary/octet-stream"
 		}
 		return CallOutput{
-			Content: fmt.Sprintf("web_fetch: unsupported binary response (%s); web_fetch reads HTML, Markdown, JSON, and text documents", oneLineTermSafe(ctLabel, 80)),
+			Content: fmt.Sprintf("web_fetch: unsupported binary response (%s); web_fetch reads HTML, Markdown, JSON, and text documents", ui.ClipOneLine(ctLabel, 80)),
 			Summary: "binary response",
 			IsError: true,
 		}, nil
@@ -178,13 +178,13 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		safeBody = "(empty document)"
 	}
 
-	ctAttr := oneLineTermSafe(mediaType, 80)
+	ctAttr := ui.ClipOneLine(mediaType, 80)
 	if ctAttr == "" {
 		ctAttr = "text/plain"
 	}
 
 	var out strings.Builder
-	if focus := oneLineTermSafe(args.Prompt, 240); focus != "" {
+	if focus := ui.ClipOneLine(args.Prompt, 240); focus != "" {
 		out.WriteString("Requested focus: " + focus + "\n")
 	}
 	_, _ = fmt.Fprintf(&out, "<untrusted_web_content url=%q status=\"%d\" content_type=%q>\n", safeFinalURL, resp.StatusCode, ctAttr)
@@ -308,7 +308,7 @@ func classifyWebFetchError(toolName string, err error, callerCtx context.Context
 		return CallOutput{}, fmt.Errorf("%s: approval: %w", toolName, abort.err), true
 	}
 	if rej, ok := errors.AsType[*webUserRejectedError](err); ok {
-		msg := fmt.Sprintf("network access to %s was not approved", oneLineTermSafe(rej.domain, 120))
+		msg := fmt.Sprintf("network access to %s was not approved", ui.ClipOneLine(rej.domain, 120))
 		if strings.TrimSpace(rej.feedback) != "" {
 			msg += "; feedback: " + rej.feedback
 		}
@@ -322,14 +322,14 @@ func classifyWebFetchError(toolName string, err error, callerCtx context.Context
 	}
 	if den, ok := errors.AsType[*webPolicyDeniedError](err); ok {
 		return CallOutput{
-			Content: toolName + " denied by policy: " + oneLineTermSafe(den.reason, 200),
+			Content: toolName + " denied by policy: " + ui.ClipOneLine(den.reason, 200),
 			Summary: "denied",
 			IsError: true,
 		}, nil, true
 	}
 	if req, ok := errors.AsType[*webApprovalRequiredError](err); ok {
 		return CallOutput{
-			Content: fmt.Sprintf("network access to %s requires interactive approval (%s)", oneLineTermSafe(req.domain, 120), oneLineTermSafe(req.reason, 200)),
+			Content: fmt.Sprintf("network access to %s requires interactive approval (%s)", ui.ClipOneLine(req.domain, 120), ui.ClipOneLine(req.reason, 200)),
 			Summary: "approval required",
 			IsError: true,
 		}, nil, true
@@ -447,28 +447,4 @@ func neutralizeClosingTagCaseInsensitive(s, tagName string) string {
 		i = pos + 1
 	}
 	return b.String()
-}
-
-func oneLineTermSafe(s string, maxRunes int) string {
-	var collapsed strings.Builder
-	collapsed.Grow(len(s))
-	prevSpace := false
-	for _, r := range s {
-		if r == '\r' || r == '\n' || r == '\t' || r == ' ' {
-			if !prevSpace {
-				collapsed.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		prevSpace = false
-		collapsed.WriteRune(r)
-	}
-	safe := strings.TrimSpace(ui.TermSafe(collapsed.String()))
-	if maxRunes > 0 {
-		if runes := []rune(safe); len(runes) > maxRunes {
-			return string(runes[:maxRunes-1]) + "…"
-		}
-	}
-	return safe
 }

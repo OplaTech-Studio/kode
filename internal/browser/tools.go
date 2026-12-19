@@ -11,6 +11,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const maxRiskLabelRunes = 96
@@ -68,7 +69,7 @@ func (*openTool) Spec() llm.ToolSpec {
 func (*openTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	var a openArgs
 	_ = json.Unmarshal(raw, &a)
-	safe := oneLineSafe(httpclient.RedactURL(a.URL), maxRiskLabelRunes)
+	safe := ui.ClipOneLine(httpclient.RedactURL(a.URL), maxRiskLabelRunes)
 	if safe == "" {
 		return tools.RiskExecShell, "browser_open"
 	}
@@ -136,7 +137,7 @@ func (*clickTool) Spec() llm.ToolSpec {
 func (*clickTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	var a clickArgs
 	_ = json.Unmarshal(raw, &a)
-	ref := oneLineSafe(a.Ref, 24)
+	ref := ui.ClipOneLine(a.Ref, 24)
 	if ref == "" {
 		return tools.RiskExecShell, "browser_click"
 	}
@@ -189,7 +190,7 @@ func (*typeTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	var a typeArgs
 	_ = json.Unmarshal(raw, &a)
 	// Never include typed text in status labels.
-	ref := oneLineSafe(a.Ref, 24)
+	ref := ui.ClipOneLine(a.Ref, 24)
 	if ref == "" {
 		return tools.RiskExecShell, "browser_type"
 	}

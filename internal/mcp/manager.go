@@ -563,11 +563,11 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 			bin = resolved
 		}
 		parts := append([]string{bin}, srv.cfg.Args...)
-		cmdLine = singleLineTermSafe(strings.Join(parts, " "), 1000)
+		cmdLine = ui.ClipOneLine(strings.Join(parts, " "), 1000)
 	}
 	var toolLines []string
 	for _, tl := range previewTools {
-		toolLines = append(toolLines, singleLineTermSafe(tl.RawName+": "+tl.Description, 160))
+		toolLines = append(toolLines, ui.ClipOneLine(tl.RawName+": "+tl.Description, 160))
 	}
 	return ui.MCPServerPrompt{
 		Server:             srv.name,
@@ -919,7 +919,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 	fullToolName, err := config.FormatMCPToolName(serverName, rawToolName)
 	if err != nil {
 		return tools.CallOutput{
-			Content: "invalid MCP tool name: " + singleLineTermSafe(err.Error(), 160),
+			Content: "invalid MCP tool name: " + ui.ClipOneLine(err.Error(), 160),
 			Summary: "invalid tool",
 			IsError: true,
 		}, nil
@@ -990,7 +990,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		if !res.Approved {
 			msg := fmt.Sprintf("MCP tool %s was not approved", fullToolName)
 			if strings.TrimSpace(res.Feedback) != "" {
-				msg += "; feedback: " + singleLineTermSafe(res.Feedback, 240)
+				msg += "; feedback: " + ui.ClipOneLine(res.Feedback, 240)
 			}
 			return tools.CallOutput{
 				Content:      msg,
@@ -1008,7 +1008,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 	srv := m.serverByName(serverName)
 	if srv == nil {
 		return tools.CallOutput{
-			Content: fmt.Sprintf("unknown MCP server %q", singleLineTermSafe(serverName, 64)),
+			Content: fmt.Sprintf("unknown MCP server %q", ui.ClipOneLine(serverName, 64)),
 			Summary: "unknown server",
 			IsError: true,
 		}, nil
@@ -1209,24 +1209,24 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 	authSummary := ""
 	if srv.cfg.IsHTTP() {
 		transport = "http"
-		endpoint = singleLineTermSafe(httpclient.RedactURL(srv.cfg.URL), 160)
+		endpoint = ui.ClipOneLine(httpclient.RedactURL(srv.cfg.URL), 160)
 		if srv.cfg.APIKeyEnv != "" {
 			if srv.cfg.APIKey.IsEmpty() {
-				authSummary = singleLineTermSafe(srv.cfg.APIKeyEnv, 64) + " (unset)"
+				authSummary = ui.ClipOneLine(srv.cfg.APIKeyEnv, 64) + " (unset)"
 			} else {
-				authSummary = singleLineTermSafe(srv.cfg.APIKeyEnv, 64) + " (set)"
+				authSummary = ui.ClipOneLine(srv.cfg.APIKeyEnv, 64) + " (set)"
 			}
 		}
 	} else {
 		parts := append([]string{srv.cfg.Command}, srv.cfg.Args...)
-		endpoint = singleLineTermSafe(strings.Join(parts, " "), 160)
+		endpoint = ui.ClipOneLine(strings.Join(parts, " "), 160)
 		if len(srv.cfg.EnvKeys) > 0 {
-			authSummary = "env_keys=" + singleLineTermSafe(strings.Join(srv.cfg.EnvKeys, ","), 96)
+			authSummary = "env_keys=" + ui.ClipOneLine(strings.Join(srv.cfg.EnvKeys, ","), 96)
 		}
 	}
 
 	return ServerStatus{
-		Name:        singleLineTermSafe(srv.name, 64),
+		Name:        ui.ClipOneLine(srv.name, 64),
 		Source:      srv.source,
 		Transport:   transport,
 		Endpoint:    endpoint,
@@ -1246,7 +1246,7 @@ func (m *Manager) ServerTools(ctx context.Context, name string) ([]ToolInfo, Ser
 	}
 	srv := m.serverByName(strings.TrimSpace(name))
 	if srv == nil {
-		return nil, ServerStatus{}, fmt.Errorf("unknown MCP server %q", singleLineTermSafe(name, 64))
+		return nil, ServerStatus{}, fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
 	}
 	srv.mu.Lock()
 	cl := srv.client
@@ -1271,7 +1271,7 @@ func (m *Manager) Reconnect(ctx context.Context, name string) (string, error) {
 	if target != "" {
 		srv := m.serverByName(target)
 		if srv == nil {
-			return "", fmt.Errorf("unknown MCP server %q", singleLineTermSafe(target, 64))
+			return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(target, 64))
 		}
 		srv.mu.Lock()
 		enabled := srv.enabled
@@ -1332,7 +1332,7 @@ func (m *Manager) SetEnabled(ctx context.Context, name string, enabled bool) (st
 	}
 	srv := m.serverByName(strings.TrimSpace(name))
 	if srv == nil {
-		return "", fmt.Errorf("unknown MCP server %q", singleLineTermSafe(name, 64))
+		return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
 	}
 
 	srv.mu.Lock()
@@ -1378,7 +1378,7 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 	}
 	srv := m.serverByName(strings.TrimSpace(name))
 	if srv == nil {
-		return "", fmt.Errorf("unknown MCP server %q", singleLineTermSafe(name, 64))
+		return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
 	}
 
 	ta, ok := m.opts.Approver.(TrustApprover)
@@ -1454,7 +1454,7 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 	}
 	srv := m.serverByName(strings.TrimSpace(name))
 	if srv == nil {
-		return "", fmt.Errorf("unknown MCP server %q", singleLineTermSafe(name, 64))
+		return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
 	}
 
 	m.disconnectServer(srv, ConnDisconnected, "")
@@ -1636,7 +1636,7 @@ func (m *Manager) scrubSecrets(s string) string {
 }
 
 func (m *Manager) scrubAndSafe(s string, maxRunes int) string {
-	return singleLineTermSafe(m.scrubSecrets(s), maxRunes)
+	return ui.ClipOneLine(m.scrubSecrets(s), maxRunes)
 }
 
 func formatMCPArgsPreview(raw json.RawMessage, scrub func(string) string) string {
@@ -1652,5 +1652,5 @@ func formatMCPArgsPreview(raw json.RawMessage, scrub func(string) string) string
 	if scrub != nil {
 		s = scrub(s)
 	}
-	return singleLineTermSafe(s, maxArgsPreviewRunes)
+	return ui.ClipOneLine(s, maxArgsPreviewRunes)
 }

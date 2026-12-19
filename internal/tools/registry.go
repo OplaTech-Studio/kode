@@ -20,6 +20,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -478,7 +479,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 			return out
 		}
 		out.RewrittenArgs = args
-		note := "[PreToolUse hook rewrote the arguments; the call ran with: " + oneLineTermSafe(string(args), maxRewrittenArgsNote) + "]"
+		note := "[PreToolUse hook rewrote the arguments; the call ran with: " + ui.ClipOneLine(string(args), maxRewrittenArgsNote) + "]"
 		out.Content = note + "\n" + out.Content
 		return out
 	}

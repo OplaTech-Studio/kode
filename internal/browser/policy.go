@@ -235,9 +235,9 @@ func classifyBrowserPolicyError(toolName string, err error, callerCtx context.Co
 		return tools.CallOutput{}, fmt.Errorf("%s: approval: %w", toolName, abort.err), true
 	}
 	if rej, ok := errors.AsType[*userRejectedDomainError](err); ok {
-		msg := fmt.Sprintf("network access to %s was not approved", oneLineSafe(rej.domain, 120))
+		msg := fmt.Sprintf("network access to %s was not approved", ui.ClipOneLine(rej.domain, 120))
 		if strings.TrimSpace(rej.feedback) != "" {
-			msg += "; feedback: " + oneLineSafe(rej.feedback, 200)
+			msg += "; feedback: " + ui.ClipOneLine(rej.feedback, 200)
 		}
 		return tools.CallOutput{
 			Content:      msg,
@@ -249,14 +249,14 @@ func classifyBrowserPolicyError(toolName string, err error, callerCtx context.Co
 	}
 	if den, ok := errors.AsType[*policyDeniedError](err); ok {
 		return tools.CallOutput{
-			Content: toolName + " denied by policy: " + oneLineSafe(den.reason, 200),
+			Content: toolName + " denied by policy: " + ui.ClipOneLine(den.reason, 200),
 			Summary: "denied",
 			IsError: true,
 		}, nil, true
 	}
 	if req, ok := errors.AsType[*approvalRequiredError](err); ok {
 		return tools.CallOutput{
-			Content: fmt.Sprintf("network access to %s requires interactive approval (%s)", oneLineSafe(req.domain, 120), oneLineSafe(req.reason, 200)),
+			Content: fmt.Sprintf("network access to %s requires interactive approval (%s)", ui.ClipOneLine(req.domain, 120), ui.ClipOneLine(req.reason, 200)),
 			Summary: "approval required",
 			IsError: true,
 		}, nil, true
@@ -270,7 +270,7 @@ func classifyBrowserPolicyError(toolName string, err error, callerCtx context.Co
 	}
 	if errors.Is(err, httpclient.ErrDisallowedScheme) || errors.Is(err, httpclient.ErrDisallowedAddress) {
 		return tools.CallOutput{
-			Content: toolName + " blocked: " + oneLineSafe(err.Error(), 220),
+			Content: toolName + " blocked: " + ui.ClipOneLine(err.Error(), 220),
 			Summary: "blocked",
 			IsError: true,
 		}, nil, true

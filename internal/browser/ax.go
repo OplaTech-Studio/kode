@@ -121,7 +121,7 @@ func formatAXSnapshot(rawURL, rawTitle string, nodes []axNode) (formatted string
 			return
 		}
 
-		nodeName := oneLineSafe(node.Name.String(), maxAXTextRunes)
+		nodeName := ui.ClipOneLine(node.Name.String(), maxAXTextRunes)
 		if lowerRole == "statictext" && nodeName != "" && nodeName == parentName {
 			return
 		}
@@ -172,8 +172,8 @@ func formatAXSnapshot(rawURL, rawTitle string, nodes []axNode) (formatted string
 // <untrusted_browser_page>. Every part is TermSafe'd and none can close the
 // wrapper tag, so a hostile title is still data to the model.
 func untrustedPageBlock(rawURL, rawTitle, body string) string {
-	safeURL := neutralizeClosingTag(oneLineSafe(httpclient.RedactURL(rawURL), 512), tagUntrustedBrowserPage)
-	safeTitle := neutralizeClosingTag(oneLineSafe(rawTitle, 200), tagUntrustedBrowserPage)
+	safeURL := neutralizeClosingTag(ui.ClipOneLine(httpclient.RedactURL(rawURL), 512), tagUntrustedBrowserPage)
+	safeTitle := neutralizeClosingTag(ui.ClipOneLine(rawTitle, 200), tagUntrustedBrowserPage)
 
 	var out strings.Builder
 	_, _ = fmt.Fprintf(&out, "<%s url=%q title=%q>\n", tagUntrustedBrowserPage, safeURL, safeTitle)
@@ -269,14 +269,14 @@ func renderAXNodeLine(
 		b.WriteString("[" + ref + "] ")
 	}
 
-	b.WriteString(oneLineSafe(role, 40))
+	b.WriteString(ui.ClipOneLine(role, 40))
 
-	name := oneLineSafe(n.Name.String(), maxAXTextRunes)
+	name := ui.ClipOneLine(n.Name.String(), maxAXTextRunes)
 	if name != "" {
 		_, _ = fmt.Fprintf(&b, " %q", name)
 	}
 
-	val := oneLineSafe(n.Value.String(), maxAXTextRunes)
+	val := ui.ClipOneLine(n.Value.String(), maxAXTextRunes)
 	if val != "" && val != name {
 		_, _ = fmt.Fprintf(&b, " value=%q", val)
 	}
@@ -284,7 +284,7 @@ func renderAXNodeLine(
 	for _, prop := range n.Properties {
 		switch prop.Name {
 		case "checked", "selected", "expanded", "disabled", "required", "level":
-			pv := oneLineSafe(prop.Value.String(), 24)
+			pv := ui.ClipOneLine(prop.Value.String(), 24)
 			if pv != "" && pv != "false" {
 				b.WriteString(" " + prop.Name + "=" + pv)
 			}
@@ -300,7 +300,7 @@ type consoleRing struct {
 }
 
 func (r *consoleRing) add(line string) {
-	safe := oneLineSafe(line, maxConsoleRunes)
+	safe := ui.ClipOneLine(line, maxConsoleRunes)
 	if safe == "" {
 		return
 	}
@@ -381,28 +381,4 @@ func neutralizeClosingTag(s, tagName string) string {
 		i = pos + 1
 	}
 	return b.String()
-}
-
-func oneLineSafe(s string, maxRunes int) string {
-	var collapsed strings.Builder
-	collapsed.Grow(len(s))
-	prevSpace := false
-	for _, r := range s {
-		if r == '\r' || r == '\n' || r == '\t' || r == ' ' {
-			if !prevSpace {
-				collapsed.WriteByte(' ')
-				prevSpace = true
-			}
-			continue
-		}
-		prevSpace = false
-		collapsed.WriteRune(r)
-	}
-	safe := strings.TrimSpace(ui.TermSafe(collapsed.String()))
-	if maxRunes > 0 {
-		if runes := []rune(safe); len(runes) > maxRunes {
-			return string(runes[:maxRunes-1]) + "…"
-		}
-	}
-	return safe
 }

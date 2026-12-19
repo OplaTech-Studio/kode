@@ -46,6 +46,31 @@ func TestTermSafeAndStyles(t *testing.T) {
 	})
 }
 
+func TestClipOneLine(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, in string
+		max      int
+		want     string
+	}{
+		{"folds line breaks and tabs", "a\r\n\tb  c\n", 0, "a b c"},
+		{"trims the ends", "  title  ", 0, "title"},
+		{"escapes controls", "x\x1b[31my", 0, `x\x1b[31my`},
+		{"keeps other unicode spaces", "a\u00a0b", 0, "a\u00a0b"},
+		{"fits exactly", "tiếng", 5, "tiếng"},
+		{"cuts with ellipsis inside the budget", "tiếng việt", 5, "tiến…"},
+		{"no limit when max is zero", "abcdef", 0, "abcdef"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ui.ClipOneLine(tc.in, tc.max); got != tc.want {
+				t.Errorf("ClipOneLine(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestStreamRendererPreservesSplitMultiByteUTF8AndSanitizesControls(t *testing.T) {
 	t.Parallel()
 
