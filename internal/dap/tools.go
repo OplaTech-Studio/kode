@@ -23,16 +23,6 @@ var AllToolNames = []string{
 	"debug_stop",
 }
 
-// IsDebugTool reports whether name is one of kode's built-in debugger tools.
-func IsDebugTool(name string) bool {
-	switch name {
-	case "debug_start", "debug_break", "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop":
-		return true
-	default:
-		return false
-	}
-}
-
 // Provider exposes kode's DAP debugger tools as a tools.Provider.
 type Provider struct {
 	manager *Manager
