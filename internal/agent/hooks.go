@@ -6,6 +6,13 @@ import (
 	"strings"
 )
 
+// Ownership: this file holds only what the agent loop needs from lifecycle
+// hooks, the LifecycleHooks interface and its HookDecision result. Matching,
+// sandboxing and running hooks is internal/tools/hooks.go (hookExecutor).
+// The interface stays here because tools imports agent: moving it to tools
+// would make agent import tools, a cycle, and moving the executor here would
+// pull procgroup, sandbox and httpclient into the agent loop.
+
 const maxStopHookBlocksPerTurn = 3
 
 // HookDecision is the outcome of a blockable lifecycle hook event
