@@ -141,17 +141,6 @@ func normalizeRepoPath(p string) string {
 	return strings.Trim(cleaned, "/")
 }
 
-// ResolveRemoteRepoKey determines a machine-independent repository identifier
-// from .git/config remote "origin" (falling back to the root commit SHA-1)
-// using bounded file reads without spawning git.
-func ResolveRemoteRepoKey(ctx context.Context, projectRoot string) (string, error) {
-	gitDir, commonDir, ok := resolveGitDirs(projectRoot)
-	if !ok {
-		return "", ErrNoRemoteRepoKey
-	}
-	return resolveKeyFromDirs(ctx, gitDir, commonDir)
-}
-
 func resolveKeyFromDirs(ctx context.Context, gitDir, commonDir string) (string, error) {
 	if originURL := readOriginURL(filepath.Join(commonDir, "config")); originURL != "" {
 		if norm := NormalizeOriginURL(originURL); norm != "" {
