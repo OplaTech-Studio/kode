@@ -1,0 +1,305 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/browser"
+	"github.com/OplaTech-Studio/kode/internal/dap"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/mcp"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// activeSession is the persisted identity of the conversation in this
+// process: its session row, the revision last saved, and the token usage
+// that belongs to it rather than to the whole process.
+type activeSession struct {
+	mu       sync.Mutex
+	id       string
+	revision int64
+	// usageBase is the usage stored with a resumed session; routerBase is the
+	// router total when this session started (resume or /clear).
+	usageBase      memory.SessionUsage
+	routerBase     memory.SessionUsage
+	router         *llm.Router
+	lastCheckpoint string
+	turnCount      int
+	turnSnaps      map[int]turnStateSnapshot
+}
+
+func newActiveSession() *activeSession {
+	return &activeSession{id: memory.NewUUIDv7()}
+}
+
+func routerUsage(r *llm.Router) memory.SessionUsage {
+	if r == nil {
+		return memory.SessionUsage{}
+	}
+	sum := r.Summary()
+	return memory.SessionUsage{
+		InputTokens:       sum.InputTokens,
+		CachedInputTokens: sum.CachedInputTokens,
+		OutputTokens:      sum.OutputTokens,
+	}
+}
+
+// reset starts a new session after /clear.
+func (s *activeSession) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.id = memory.NewUUIDv7()
+	s.revision = 0
+	s.usageBase = memory.SessionUsage{}
+	s.routerBase = routerUsage(s.router)
+	s.lastCheckpoint = ""
+	s.turnCount = 0
+	s.turnSnaps = nil
+}
+
+// currentID is the session's id, saved or not.
+func (s *activeSession) currentID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.id
+}
+
+// savedID is the session's id once it has been saved, which --resume takes.
+func (s *activeSession) savedID() (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.id, s.revision > 0
+}
+
+// resumed adopts a stored session, so later saves update it in place and its
+// usage keeps counting from what was stored.
+func (s *activeSession) resumed(a *app, stored memory.StoredSession) {
+	histTurns := len(extractHistoryTurns(stored.History))
+	diskMax := 0
+	if a != nil && a.Checkpoints != nil {
+		diskMax = a.Checkpoints.MaxTurn(stored.Summary.ID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.router = a.LLMRouter
+	s.id = stored.Summary.ID
+	s.revision = stored.Revision
+	s.usageBase = stored.Summary.Usage
+	s.routerBase = routerUsage(s.router)
+	s.lastCheckpoint = memory.CheckpointSummary(stored.History)
+	s.turnCount = max(histTurns, diskMax)
+	s.turnSnaps = nil
+}
+
+// saveBestEffort persists the session after a turn or /compact and records a
+// new compaction summary as a memory episode. Failures never stop the REPL;
+// they are logged and shown once.
+func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *agent.Session) {
+	if s == nil || a == nil || sess == nil {
+		return
+	}
+	hist := sess.History()
+	if len(hist) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 5*time.Second)
+	defer cancel()
+	s.recordCheckpoint(ctx, a, hist)
+	if a.Sessions == nil {
+		return
+	}
+
+	s.mu.Lock()
+	if s.router == nil {
+		s.router = a.LLMRouter
+	}
+	now := routerUsage(s.router)
+	in := memory.SaveSessionInput{
+		ID:           s.id,
+		Revision:     s.revision,
+		CWD:          a.Workspace.CWD,
+		WorktreeRoot: a.Workspace.WorktreeRoot,
+		Prefix:       sess.Prefix(),
+		History:      hist,
+		Todos:        a.Todos.MainItems(),
+		Usage: memory.SessionUsage{
+			InputTokens:       s.usageBase.InputTokens + now.InputTokens - s.routerBase.InputTokens,
+			CachedInputTokens: s.usageBase.CachedInputTokens + now.CachedInputTokens - s.routerBase.CachedInputTokens,
+			OutputTokens:      s.usageBase.OutputTokens + now.OutputTokens - s.routerBase.OutputTokens,
+		},
+	}
+	s.mu.Unlock()
+
+	res, err := a.Sessions.Save(ctx, in)
+	if err != nil {
+		a.warnOnce("session not saved: " + err.Error())
+		return
+	}
+	s.mu.Lock()
+	s.id, s.revision = res.ID, res.Revision
+	s.mu.Unlock()
+	if res.Notice != "" {
+		a.warnOnce(res.Notice)
+	}
+}
+
+// recordCheckpoint stores each new compaction summary (automatic at 80% or
+// /compact) as a memory episode; in sync mode the graph also queues it,
+// scrubbed, for kode server.
+func (s *activeSession) recordCheckpoint(ctx context.Context, a *app, hist []llm.Message) {
+	summary := memory.CheckpointSummary(hist)
+	s.mu.Lock()
+	if summary == "" || summary == s.lastCheckpoint {
+		s.mu.Unlock()
+		return
+	}
+	s.lastCheckpoint = summary
+	id := s.id
+	s.mu.Unlock()
+	if a.MemoryGraph == nil {
+		return
+	}
+	if err := a.MemoryGraph.RecordEpisode(ctx, memory.EpisodeInput{SessionID: id, Content: summary}); err != nil {
+		a.warnOnce("compaction summary not saved to memory: " + err.Error())
+		return
+	}
+	if a.RemoteSync != nil {
+		a.RemoteSync.Kick()
+	}
+}
+
+type replSessionController struct {
+	session   *agent.Session
+	active    *activeSession
+	skills    *slash.Catalog
+	agents    *agent.CustomAgentsCatalog
+	subagents *agent.SubagentExecutor
+	mcp       *mcp.Manager
+	tools     *tools.Registry
+	todos     *tools.TodoStore
+	reads     *tools.ReadTracker
+	dap       *dap.Manager
+	browser   *browser.Manager
+	activity  *ui.Activity
+	warn      func(string)
+}
+
+func (c *replSessionController) ClearHistory() {
+	if c.skills != nil {
+		if err := c.skills.Reload(); err != nil && c.warn != nil {
+			c.warn("skills reload failed, keeping the previous list: " + err.Error())
+		}
+	}
+	if c.agents != nil {
+		if err := c.agents.Reload(); err != nil && c.warn != nil {
+			c.warn("agents reload failed, keeping the previous list: " + err.Error())
+		}
+	}
+	if c.subagents != nil {
+		c.subagents.ReloadCustomAgents()
+	}
+	// A new session takes the MCP tools connected now (servers trusted,
+	// enabled or reconnected during the last one); the old session never saw
+	// its prefix change.
+	if c.mcp != nil {
+		if err := c.mcp.RefreshFrozenTools(c.tools); err != nil && c.warn != nil {
+			c.warn("mcp tools refresh failed, keeping the previous list: " + err.Error())
+		}
+	}
+	if c.session != nil {
+		c.session.ClearHistory()
+	}
+	if c.todos != nil {
+		c.todos.Clear()
+	}
+	if c.reads != nil {
+		c.reads.Reset()
+	}
+	if c.dap != nil {
+		c.dap.Reset()
+	}
+	if c.browser != nil {
+		_ = c.browser.Close()
+	}
+	if c.activity != nil {
+		c.activity.RestoreTodos(nil)
+		c.activity.SetDebugPause(ui.DebugPauseState{})
+	}
+	if c.active != nil {
+		c.active.reset()
+	}
+}
+
+type appSessionResumer struct {
+	app     *app
+	session *agent.Session
+	active  *activeSession
+	// transcript reprints the restored conversation; nil with -p, whose
+	// stdout carries only the answer.
+	transcript *ui.Renderer
+}
+
+func (r *appSessionResumer) List(ctx context.Context) ([]memory.SessionSummary, error) {
+	if r.app == nil || r.app.Sessions == nil {
+		return nil, nil
+	}
+	return r.app.Sessions.ListByCWD(ctx, r.app.Workspace.CWD, 20)
+}
+
+func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string, error) {
+	if r.app == nil || r.app.Sessions == nil || r.session == nil {
+		return "", errors.New("session store is not initialized")
+	}
+	res, err := r.app.Sessions.Resume(ctx, r.app.Workspace.CWD, selector, r.session.PrefixOptionsSnapshot())
+	if err != nil {
+		return "", err
+	}
+	r.session.Restore(res.ActivePrefix, res.Session.History)
+	if r.app.Todos != nil {
+		_ = r.app.Todos.SetMainItems(res.Session.Todos)
+	}
+	if r.app.activity != nil {
+		r.app.activity.RestoreTodos(res.Session.Todos)
+	}
+	if r.active != nil {
+		r.active.resumed(r.app, res.Session)
+	}
+	if r.transcript != nil {
+		// The notice heads the reprinted conversation, as the result of the
+		// command, instead of trailing it.
+		r.transcript.CommandResult(res.Notice)
+		r.transcript.BlankLine()
+		r.transcript.Transcript(res.Session.History, r.app.toolCallLabel)
+		if len(res.Session.Todos) > 0 {
+			r.transcript.BlankLine()
+			r.transcript.TodoList(res.Session.Todos)
+		}
+		return "", nil
+	}
+	return res.Notice, nil
+}
+
+type sessionCompactorAdapter struct {
+	app     *app
+	session *agent.Session
+	router  *llm.Router
+	active  *activeSession
+}
+
+func (s sessionCompactorAdapter) Compact(ctx context.Context) (string, error) {
+	summary, err := s.session.Compact(ctx, s.router)
+	if err != nil {
+		return "", err
+	}
+	// Saving also records the new checkpoint as a memory episode.
+	if s.active != nil {
+		s.active.saveBestEffort(ctx, s.app, s.session)
+	}
+	return summary, nil
+}
