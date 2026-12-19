@@ -220,7 +220,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 		if err := ctx.Err(); err != nil {
 			return tools.CallOutput{}, err
 		}
-		if isGuardedBlocked(guards, filepath.FromSlash(rel)) {
+		if pathguard.CheckAll(guards, filepath.FromSlash(rel)) != nil {
 			continue
 		}
 		raw, ok := readRegularViaRoot(t.idx.wsRoot, rel, defaultMaxIndexedFileBytes)
@@ -404,7 +404,7 @@ func (idx *Indexer) resolveSafeWorkspaceRel(rawPath string) (relOS string, slash
 			IsError: true,
 		}
 	}
-	if cleaned != "." && isGuardedBlocked(guards, cleaned) {
+	if cleaned != "." && pathguard.CheckAll(guards, cleaned) != nil {
 		return "", "", &tools.CallOutput{
 			Content: "access to protected path (~/.kode, .git, or outside workspace) is blocked",
 			IsError: true,

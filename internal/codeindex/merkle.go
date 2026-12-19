@@ -134,19 +134,6 @@ func buildIndexGuards(worktreeRoot, homeKodeDir, userHomeDir string) ([]*pathgua
 	return guards, nil
 }
 
-func isGuardedBlocked(guards []*pathguard.Guard, relOS string) bool {
-	for i, g := range guards {
-		loc, err := g.Locate(relOS)
-		if err != nil || loc.InKodeHome {
-			return true
-		}
-		if i == 0 && (loc.InGitMetadata || !loc.InWorktree) {
-			return true
-		}
-	}
-	return false
-}
-
 // walkCandidates walks root and returns the files to index, sorted by path.
 // baseRules (git's exclude files) apply below every .gitignore. When more than
 // maxFiles files qualify, the walk stops and truncatedAt is maxFiles.
@@ -202,7 +189,7 @@ func walkCandidates(
 
 		relOS := filepath.FromSlash(slashPath)
 		isSymlink := d.Type()&fs.ModeSymlink != 0
-		if (isDir || isSymlink) && isGuardedBlocked(guards, relOS) {
+		if (isDir || isSymlink) && pathguard.CheckAll(guards, relOS) != nil {
 			if isDir {
 				return fs.SkipDir
 			}
@@ -269,7 +256,7 @@ func readAndHashFile(
 ) (sf ScannedFile, data []byte, ok bool) {
 	relOS := filepath.FromSlash(slashRel)
 	// Hardlink check against ~/.kode (via pathguard device+inode comparison).
-	if isGuardedBlocked(guards, relOS) {
+	if pathguard.CheckAll(guards, relOS) != nil {
 		return ScannedFile{}, nil, false
 	}
 

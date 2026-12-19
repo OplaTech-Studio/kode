@@ -322,14 +322,11 @@ func (m *Manager) loadConfinedProjectMCPJSON() (map[string]config.MCPServerConfi
 	if m.opts.WorkspaceRoot == nil {
 		return nil, errors.New("workspace root is not open")
 	}
-	for i, g := range m.guards {
-		loc, err := g.Locate(projectMCPJSONName)
-		if err != nil {
-			return nil, fmt.Errorf("locate %s: %w", projectMCPJSONName, err)
-		}
-		if loc.InKodeHome || loc.InGitMetadata || (i == 0 && !loc.InWorktree) {
-			return nil, fmt.Errorf("%s escapes workspace confinement", projectMCPJSONName)
-		}
+	switch err := pathguard.CheckAll(m.guards, projectMCPJSONName); {
+	case errors.Is(err, pathguard.ErrKodeHome), errors.Is(err, pathguard.ErrGitMetadata), errors.Is(err, pathguard.ErrOutsideWorktree):
+		return nil, fmt.Errorf("%s escapes workspace confinement", projectMCPJSONName)
+	case err != nil:
+		return nil, fmt.Errorf("locate %s: %w", projectMCPJSONName, err)
 	}
 
 	f, err := m.opts.WorkspaceRoot.OpenFile(projectMCPJSONName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -804,11 +801,8 @@ func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
 		return "", fmt.Errorf("global MCP server command %q must be an absolute path or binary name in PATH", rawCmd)
 	}
 	// Worktree-relative command for a trusted, sandboxed project server: verify confinement.
-	for i, g := range m.guards {
-		loc, err := g.Locate(rawCmd)
-		if err != nil || loc.InKodeHome || loc.InGitMetadata || (i == 0 && !loc.InWorktree) {
-			return "", fmt.Errorf("project MCP command %q escapes workspace confinement", rawCmd)
-		}
+	if pathguard.CheckAll(m.guards, rawCmd) != nil {
+		return "", fmt.Errorf("project MCP command %q escapes workspace confinement", rawCmd)
 	}
 	return filepath.Join(m.opts.Workspace.WorktreeRoot, filepath.Clean(rawCmd)), nil
 }

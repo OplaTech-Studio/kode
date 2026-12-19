@@ -11,6 +11,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 const (
@@ -272,7 +273,7 @@ func (f *FileList) scanOnce() ([]string, bool) {
 
 		relOS := filepath.FromSlash(slashPath)
 		isSymlink := d.Type()&fs.ModeSymlink != 0
-		if (isDir || isSymlink) && isGuardedBlocked(guards, relOS) {
+		if (isDir || isSymlink) && pathguard.CheckAll(guards, relOS) != nil {
 			if isDir {
 				return fs.SkipDir
 			}
