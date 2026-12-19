@@ -80,12 +80,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/codeindex:sliceSafeUTF8 ~ internal/textutil:TruncateUTF8",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/codeindex:splitCleanSegments ~ internal/tools:splitPathSegments",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -2584,13 +2578,6 @@
     {
       "rule": "utf8-backoff-loop",
       "key": "internal/codeindex:cleanOneLineSignature",
-      "value": 1,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "utf8-backoff-loop",
-      "key": "internal/codeindex:sliceSafeUTF8",
       "value": 1,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"

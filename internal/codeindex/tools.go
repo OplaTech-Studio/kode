@@ -13,10 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -170,7 +170,7 @@ func capOutput(body string) string {
 	}
 	cut := strings.LastIndexByte(body[:maxToolOutputBytes], '\n')
 	if cut < 0 {
-		cut = len(sliceSafeUTF8(body, maxToolOutputBytes))
+		cut = len(textutil.TruncateUTF8(body, maxToolOutputBytes))
 	}
 	return body[:cut] + "\n  ... (outline truncated at 64 KB; pass a narrower path or use read_file with start_line/end_line)"
 }
@@ -311,7 +311,7 @@ func (t *semanticSearchTool) Risk(raw json.RawMessage) (tools.RiskLevel, string)
 	_ = json.Unmarshal(raw, &a)
 	q := strings.TrimSpace(a.Query)
 	if len(q) > 72 {
-		q = sliceSafeUTF8(q, 72) + "..."
+		q = textutil.TruncateUTF8(q, 72) + "..."
 	}
 	return tools.RiskReadOnly, "semantic_search: " + q
 }
@@ -549,7 +549,7 @@ func formatHitSnippet(content string, startLine int) string {
 		if idx > 0 {
 			b.WriteByte('\n')
 		}
-		shown := sliceSafeUTF8(l, maxSnippetLineBytes)
+		shown := textutil.TruncateUTF8(l, maxSnippetLineBytes)
 		if len(shown) < len(l) {
 			shown += "…"
 		}
@@ -570,20 +570,6 @@ func quotePath(p string) string {
 		return strconv.Quote(p)
 	}
 	return p
-}
-
-func sliceSafeUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
 }
 
 func (idx *Indexer) guardsOrOutput(prefix string) ([]*pathguard.Guard, *tools.CallOutput) {
