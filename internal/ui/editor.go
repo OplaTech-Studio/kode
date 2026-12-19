@@ -104,18 +104,6 @@ func slashNameCols(items []SlashItem, label func(SlashItem) string, capCols int)
 	return max(1, min(w, capCols))
 }
 
-// FormatSlashHelp lays out items as "/name  description" rows for /help. The
-// columns are aligned by display width, a label wider than the name column is
-// cut with "…", and when width > 0 descriptions wrap to it, indented to the
-// description column.
-func FormatSlashHelp(items []SlashItem, width int) string {
-	rows := make([][2]string, len(items))
-	for i, it := range items {
-		rows[i] = [2]string{it.label(), it.Description}
-	}
-	return formatHelpColumns(rows, slashNameCols(items, SlashItem.label, maxSlashNameCols), width)
-}
-
 // HelpKey is one row of the key list under /help.
 type HelpKey struct{ Keys, Does string }
 
