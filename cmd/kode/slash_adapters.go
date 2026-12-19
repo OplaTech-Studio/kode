@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// memoryGraphReader is the memory graph for /memory, a nil interface (not a
+// typed nil) when there is none.
+func (a *app) memoryGraphReader() memory.GraphReader {
+	if a.MemoryGraph == nil {
+		return nil
+	}
+	return a.MemoryGraph
+}
+
+func (a *app) memoryDoctorStatus(ctx context.Context) (string, error) {
+	_, pinnedLines, err := a.PinnedMemory.Load()
+	if err != nil {
+		return "", err
+	}
+	var st memory.GraphStats
+	if a.MemoryGraph != nil {
+		st, err = a.MemoryGraph.Stats(ctx)
+		if err != nil {
+			return "", err
+		}
+	}
+	remoteDesc := "remote=local"
+	if a.Config.Remote.Mode == "sync" {
+		redacted := a.Config.Remote.URL
+		if u, pErr := url.Parse(redacted); pErr == nil {
+			redacted = u.Redacted()
+		}
+		remoteDesc = fmt.Sprintf("remote=sync (%s, %s)", redacted, st.OutboxSummary())
+	}
+	return fmt.Sprintf("MEMORY.md %d/%d lines, %s, %s",
+		pinnedLines, memory.MaxPinnedLines, st.FactsSummary(), remoteDesc), nil
+}
+
+type authorizerSlashAdapter struct {
+	auth *agent.Authorizer
+}
+
+// Mode and CycleMode name the mode the way the footer does ("accept edits").
+func (a authorizerSlashAdapter) Mode() string {
+	if a.auth == nil {
+		return modeView(agent.ModeDefault, false).label
+	}
+	return modeView(a.auth.Mode(), a.auth.SandboxAvailable()).label
+}
+
+func (a authorizerSlashAdapter) CycleMode() string {
+	if a.auth == nil {
+		return modeView(agent.ModeDefault, false).label
+	}
+	return modeView(a.auth.CycleMode(), a.auth.SandboxAvailable()).label
+}
+
+// permissionModes are the modes in shift+tab order.
+var permissionModes = []agent.Mode{agent.ModeDefault, agent.ModeAcceptEdits, agent.ModeAuto, agent.ModePlan}
+
+func (a authorizerSlashAdapter) Modes() []string {
+	out := make([]string, len(permissionModes))
+	for i, m := range permissionModes {
+		out[i] = modeView(m, true).label
+	}
+	return out
+}
+
+func (a authorizerSlashAdapter) SetMode(name string) error {
+	for _, m := range permissionModes {
+		if modeView(m, true).label == name {
+			if a.auth == nil {
+				return errors.New("permission controller is not initialized")
+			}
+			return a.auth.SetMode(m)
+		}
+	}
+	return fmt.Errorf("unknown permission mode %q", name)
+}
+
+func (a authorizerSlashAdapter) Rules() []config.PermissionRule {
+	if a.auth == nil {
+		return nil
+	}
+	return a.auth.Rules()
+}
+
+func (a authorizerSlashAdapter) RuleFile(src config.RuleSource) string {
+	if a.auth == nil {
+		return ""
+	}
+	return a.auth.RuleFile(src)
+}
+
+func (a authorizerSlashAdapter) EditRule(src config.RuleSource, from, to config.RuleList, prefix string) error {
+	if a.auth == nil {
+		return errors.New("permission controller is not initialized")
+	}
+	return a.auth.EditRule(src, from, to, prefix)
+}
+
+func (a authorizerSlashAdapter) Domains() []config.DomainRule {
+	if a.auth == nil {
+		return nil
+	}
+	return a.auth.Domains()
+}
+
+func (a authorizerSlashAdapter) EditDomain(src config.RuleSource, from, to config.RuleList, domain string) error {
+	if a.auth == nil {
+		return errors.New("permission controller is not initialized")
+	}
+	return a.auth.EditDomain(src, from, to, domain)
+}
+
+// screenCopier is /cwd copy's clipboard writer: the screen's OSC 52 plus
+// the system clipboard, nil without a terminal.
+func screenCopier(screen *ui.Screen) func(string) error {
+	if screen == nil {
+		return nil
+	}
+	return screen.CopyText
+}
+
+// appRemoteTrust shows and revokes this checkout's remote.yaml for
+// /permissions, through the syncer when memory sync runs so its prompts and
+// the revocation do not interleave.
+type appRemoteTrust struct {
+	app *app
+}
+
+func (t appRemoteTrust) RemoteTrust() (slash.RemoteTrust, error) {
+	rt, err := remotesync.LoadRemoteTrust(t.app.Workspace.ProjectStateDir)
+	if err != nil {
+		return slash.RemoteTrust{}, err
+	}
+	return slash.RemoteTrust{Key: rt.RemoteRepoKey, Server: rt.ServerURL, Trusted: rt.Trusted, Code: rt.Code}, nil
+}
+
+func (t appRemoteTrust) RevokeRemoteTrust() error {
+	if t.app.RemoteSync != nil {
+		return t.app.RemoteSync.RevokeTrust()
+	}
+	return remotesync.RevokeRemoteTrust(t.app.Workspace.ProjectStateDir)
+}
