@@ -17,9 +17,8 @@ import (
 )
 
 const (
-	diffContextLines     = 3
-	maxLCSMatrixLines    = 800
-	maxRenderedDiffLines = 160
+	diffContextLines  = 3
+	maxLCSMatrixLines = 800
 )
 
 // Choice identifies the answer the user picked in an approval dialog.
@@ -979,13 +978,6 @@ type diffOp struct {
 	text string
 }
 
-// UnifiedDiff renders a sanitized unified diff (with +/- ANSI styling when
-// enabled), cut after maxRenderedDiffLines body lines.
-func UnifiedDiff(relPath, oldContent, newContent string, styles Styles) string {
-	lines, hidden := diffLines(relPath, oldContent, newContent, maxRenderedDiffLines)
-	return renderDiff(lines, hidden, styles)
-}
-
 // diffLines returns the diff as unstyled lines (headers carry diffMeta) with
 // at most limit body lines, and how many body lines were left out. A negative
 // limit keeps every line.
@@ -1029,17 +1021,6 @@ func diffLines(relPath, oldContent, newContent string, limit int) ([]diffOp, int
 		}
 	}
 	return out, truncated
-}
-
-func renderDiff(lines []diffOp, hidden int, styles Styles) string {
-	out := make([]string, 0, len(lines)+1)
-	for _, l := range lines {
-		out = append(out, styleDiffLine(l, styles))
-	}
-	if hidden > 0 {
-		out = append(out, styles.Dim(fmt.Sprintf("... (%d more diff lines)", hidden)))
-	}
-	return strings.Join(out, "\n")
 }
 
 func styleDiffLine(l diffOp, styles Styles) string {

@@ -152,3 +152,31 @@ func TestHelpKeysMentionCtrlOForSubagentDetails(t *testing.T) {
 		}
 	}
 }
+
+func TestDiffLinesHeadersAndHunks(t *testing.T) {
+	t.Parallel()
+
+	oldText := "package demo\n\nfunc Add(a, b int) int {\n\treturn a - b\n}\n"
+	newText := "package demo\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
+
+	lines, hidden := diffLines("internal/demo/math.go", oldText, newText, -1)
+	if hidden != 0 {
+		t.Fatalf("hidden = %d with no limit, want 0", hidden)
+	}
+	var texts []string
+	for _, l := range lines {
+		texts = append(texts, l.text)
+	}
+	got := strings.Join(texts, "\n")
+	for _, want := range []string{
+		"--- a/internal/demo/math.go",
+		"+++ b/internal/demo/math.go",
+		"@@ -1,5 +1,5 @@",
+		"-\treturn a - b",
+		"+\treturn a + b",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("diff missing %q:\n%s", want, got)
+		}
+	}
+}
