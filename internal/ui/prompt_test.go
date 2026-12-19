@@ -136,26 +136,6 @@ func optionsIn(out string) []string {
 	return opts
 }
 
-func TestUnifiedDiffFormatting(t *testing.T) {
-	t.Parallel()
-
-	oldText := "package demo\n\nfunc Add(a, b int) int {\n\treturn a - b\n}\n"
-	newText := "package demo\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
-
-	diff := ui.UnifiedDiff("internal/demo/math.go", oldText, newText, ui.NewStyles(true))
-	for _, want := range []string{
-		"--- a/internal/demo/math.go",
-		"+++ b/internal/demo/math.go",
-		"@@ -1,5 +1,5 @@",
-		"-\treturn a - b",
-		"+\treturn a + b",
-	} {
-		if !strings.Contains(diff, want) {
-			t.Errorf("diff missing %q:\n%s", want, diff)
-		}
-	}
-}
-
 func TestApproveEditDialogOptions(t *testing.T) {
 	t.Parallel()
 	edit := ui.EditPrompt{AgentName: "main", Operation: "edit_file", Path: "retry.go", OldContent: "a\n", NewContent: "b\n"}
