@@ -322,7 +322,7 @@ func TestProjectAgentsTrustLifecycleAndDigestOrderInvariance(t *testing.T) {
 	if err := os.WriteFile(path, []byte("trusted: true\nagents_sha256: abc\nunknown: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := config.IsProjectAgentsTrusted(path, "abc"); err == nil || ok {
+	if ok, _, err := config.ProjectAgentsTrustState(path, "abc"); err == nil || ok {
 		t.Fatalf("unknown YAML field must fail closed, got (%v, %v)", ok, err)
 	}
 }
