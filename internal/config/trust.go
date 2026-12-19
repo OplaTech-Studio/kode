@@ -406,13 +406,6 @@ func ProjectAgentsTrustState(path, digest string) (trusted bool, modified bool, 
 	return false, rec.AgentsSHA256 != "", nil
 }
 
-// IsProjectAgentsTrusted reports whether path records user approval matching
-// the exact SHA-256 digest of project agent definitions.
-func IsProjectAgentsTrusted(path, digest string) (bool, error) {
-	trusted, _, err := ProjectAgentsTrustState(path, digest)
-	return trusted, err
-}
-
 // SaveProjectAgentsTrust atomically writes path (0600) recording user approval
 // for the exact SHA-256 digest of project agent definitions.
 func SaveProjectAgentsTrust(path, digest string) error {
