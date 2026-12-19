@@ -27,11 +27,12 @@ linters:
             - "**/internal/sqlite/*.go"
             - "**/internal/pathguard/*.go"
             - "**/internal/crash/*.go"
+            - "**/internal/textutil/*.go"
             - "!$test"
           deny:
             # A prefix match, so feature packages added later are covered too.
             - pkg: github.com/OplaTech-Studio/kode/internal
-              desc: "foundation packages (config, logging, httpclient, procgroup, sqlite, pathguard, crash) must not import other kode packages"
+              desc: "foundation packages (config, logging, httpclient, procgroup, sqlite, pathguard, crash, textutil) must not import other kode packages"
         terminal_control:
           files:
             - "$all"

@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -39,7 +40,7 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 	facts = relevantFacts(query, facts, recallLimit)
 	for i := range facts {
 		if len(facts[i].Detail) > recallDetailBytes {
-			facts[i].Detail = TruncateUTF8(facts[i].Detail, recallDetailBytes) + "..."
+			facts[i].Detail = textutil.TruncateUTF8(facts[i].Detail, recallDetailBytes) + "..."
 		}
 	}
 	content := formatMemorySearchOutput(query, facts, "")

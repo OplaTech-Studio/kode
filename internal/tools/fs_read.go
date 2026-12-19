@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -443,7 +443,7 @@ func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (str
 	for lineNo := start; lineNo <= end; lineNo++ {
 		line := lines[lineNo-1]
 		if len(line) > maxReadLineBytes {
-			line = fmt.Sprintf("%s ... [line truncated: %d of %d bytes shown]", truncateUTF8(line, maxReadLineBytes), maxReadLineBytes, len(line))
+			line = fmt.Sprintf("%s ... [line truncated: %d of %d bytes shown]", textutil.TruncateUTF8(line, maxReadLineBytes), maxReadLineBytes, len(line))
 			cutLines = true
 		}
 		entry := fmt.Sprintf("%6d\t%s", lineNo, line)
@@ -471,12 +471,4 @@ func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (str
 		_, _ = fmt.Fprintf(&b, "\n[lines longer than %d bytes were cut; use grep with a narrower pattern to see the rest of such a line]", maxReadLineBytes)
 	}
 	return b.String(), fmt.Sprintf("%s:%d-%d", displayPath, start, last)
-}
-
-// truncateUTF8 cuts s to at most n bytes without splitting a UTF-8 sequence.
-func truncateUTF8(s string, n int) string {
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }

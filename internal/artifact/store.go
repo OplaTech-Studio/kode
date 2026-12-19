@@ -28,6 +28,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // Kind is what an artifact holds.
@@ -413,7 +415,7 @@ func (s *Store) SetStatus(id string, status Status, reason string) (Meta, error)
 	if err != nil {
 		return Meta{}, err
 	}
-	m.Status, m.Reason, m.UpdatedAt = status, truncateUTF8(reason, MaxCommentBytes), s.now()
+	m.Status, m.Reason, m.UpdatedAt = status, textutil.TruncateUTF8(reason, MaxCommentBytes), s.now()
 	return m, s.writeMetaLocked(m)
 }
 
@@ -458,7 +460,7 @@ func (s *Store) Comment(id string, c Comment) (Comment, error) {
 	if c.Quote == "" {
 		c.Quote = strings.Join(lines[c.LineStart-1:c.LineEnd], "\n")
 	}
-	c.Quote = truncateUTF8(c.Quote, MaxQuoteBytes)
+	c.Quote = textutil.TruncateUTF8(c.Quote, MaxQuoteBytes)
 	all, err := s.Comments(id)
 	if err != nil {
 		return Comment{}, err
@@ -640,7 +642,7 @@ func FormatComments(m Meta, comments []Comment) string {
 			ref += fmt.Sprintf(" of revision %d", c.Revision)
 		}
 		quote := strings.Join(strings.Fields(c.Quote), " ")
-		fmt.Fprintf(&b, "\n- %s: %q\n  %s", ref, truncateUTF8(quote, 160), strings.ReplaceAll(c.Body, "\n", "\n  "))
+		fmt.Fprintf(&b, "\n- %s: %q\n  %s", ref, textutil.TruncateUTF8(quote, 160), strings.ReplaceAll(c.Body, "\n", "\n  "))
 	}
 	return b.String()
 }
@@ -811,15 +813,4 @@ func writeAtomic(path string, data []byte) error {
 		return fmt.Errorf("write %s: %w", filepath.Base(path), werr)
 	}
 	return nil
-}
-
-// truncateUTF8 cuts s to at most n bytes on a rune boundary.
-func truncateUTF8(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }

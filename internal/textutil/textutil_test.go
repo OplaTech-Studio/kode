@@ -1,0 +1,40 @@
+package textutil_test
+
+import (
+	"testing"
+	"unicode/utf8"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+)
+
+func TestTruncateUTF8(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{"fits", "abc", 3, "abc"},
+		{"ascii cut", "abcdef", 4, "abcd"},
+		{"backs off a two-byte rune", "aé", 2, "a"},
+		{"keeps a whole two-byte rune", "aéb", 3, "aé"},
+		{"backs off a three-byte rune", "ab漢", 4, "ab"},
+		{"backs off a four-byte rune", "a\U0001F600", 4, "a"},
+		{"zero", "abc", 0, ""},
+		{"negative", "abc", -1, ""},
+		{"empty", "", 5, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := textutil.TruncateUTF8(tc.in, tc.max)
+			if got != tc.want {
+				t.Errorf("TruncateUTF8(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("TruncateUTF8(%q, %d) = %q is not valid UTF-8", tc.in, tc.max, got)
+			}
+		})
+	}
+}

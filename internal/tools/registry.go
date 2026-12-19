@@ -20,6 +20,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -82,7 +83,7 @@ func (t *Truncator) Truncate(toolName, content string) string {
 	tailCount := min(keepTailLines, max(5, t.maxLines/3))
 	if headCount+tailCount >= len(lines) {
 		// Single huge line (e.g. minified bundle): slice on UTF-8 rune boundaries safely.
-		prefix := sliceUTF8Prefix(content, min(len(content), t.maxBytes/2))
+		prefix := textutil.TruncateUTF8(content, min(len(content), t.maxBytes/2))
 		suffix := ""
 		if len(content) > t.maxBytes {
 			start := len(content) - t.maxBytes/4
@@ -186,21 +187,7 @@ func truncateSingleLine(line string, maxBytes int) string {
 	if len(line) <= maxBytes {
 		return line
 	}
-	return sliceUTF8Prefix(line, maxBytes) + "... [line truncated]"
-}
-
-func sliceUTF8Prefix(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
+	return textutil.TruncateUTF8(line, maxBytes) + "... [line truncated]"
 }
 
 func formatByteTruncation(prefix, suffix string, totalBytes int, savedPath string) string {
