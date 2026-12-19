@@ -31,6 +31,7 @@ var (
 		"sqlite":     true,
 		"pathguard":  true,
 		"crash":      true,
+		"textutil":   true,
 	}
 
 	// allowedNestedInternalDirs are the only Go package directories below

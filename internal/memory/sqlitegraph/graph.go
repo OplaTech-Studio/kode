@@ -15,6 +15,7 @@ import (
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -184,7 +185,7 @@ func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (b
 	if id == "" {
 		return false, errors.New("fact id is required")
 	}
-	cleanReason := memory.TruncateUTF8(strings.TrimSpace(reason), maxDetailBytes)
+	cleanReason := textutil.TruncateUTF8(strings.TrimSpace(reason), maxDetailBytes)
 
 	db, err := g.db(ctx)
 	if err != nil {
@@ -475,7 +476,7 @@ func (g *Graph) DeadLetterOutbox(ctx context.Context, seq int64, reason string) 
 	}
 	if _, err := db.ExecContext(ctx,
 		`UPDATE mem_sync_outbox SET state = ?, last_error = ? WHERE seq = ?;`,
-		outboxStateDead, memory.TruncateUTF8(reason, maxOutboxErrorLen), seq,
+		outboxStateDead, textutil.TruncateUTF8(reason, maxOutboxErrorLen), seq,
 	); err != nil {
 		return fmt.Errorf("dead-letter mem_sync_outbox seq %d: %w", seq, err)
 	}
@@ -861,10 +862,10 @@ func upsertServerFactTx(ctx context.Context, tx *sql.Tx, sf memory.ServerFact, n
 	}
 
 	// Server facts are untrusted LLM output: every field is stored as one line.
-	src = memory.TruncateUTF8(singleLineClean(src), maxEntityBytes)
-	tgt = memory.TruncateUTF8(singleLineClean(tgt), maxEntityBytes)
-	rel = memory.TruncateUTF8(singleLineClean(rel), maxRelationBytes)
-	detail := memory.TruncateUTF8(singleLineClean(sf.Fact), maxDetailBytes)
+	src = textutil.TruncateUTF8(singleLineClean(src), maxEntityBytes)
+	tgt = textutil.TruncateUTF8(singleLineClean(tgt), maxEntityBytes)
+	rel = textutil.TruncateUTF8(singleLineClean(rel), maxRelationBytes)
+	detail := textutil.TruncateUTF8(singleLineClean(sf.Fact), maxDetailBytes)
 	if src == "" || tgt == "" {
 		return nil
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -1076,7 +1077,7 @@ func (h *hookExecutor) capAndScrubField(s string) string {
 	if len(scrubbed) <= maxHookStdinFieldBytes {
 		return scrubbed
 	}
-	return sliceUTF8Prefix(scrubbed, maxHookStdinFieldBytes) + "...[truncated]"
+	return textutil.TruncateUTF8(scrubbed, maxHookStdinFieldBytes) + "...[truncated]"
 }
 
 func (h *hookExecutor) capContextString(s string) string {
@@ -1085,7 +1086,7 @@ func (h *hookExecutor) capContextString(s string) string {
 		return scrubbed
 	}
 	limit := max(0, maxHookContextBytes-len(truncatedHookContextSuffix))
-	return sliceUTF8Prefix(scrubbed, limit) + truncatedHookContextSuffix
+	return textutil.TruncateUTF8(scrubbed, limit) + truncatedHookContextSuffix
 }
 
 func (h *hookExecutor) capReasonString(s string) string {
@@ -1093,7 +1094,7 @@ func (h *hookExecutor) capReasonString(s string) string {
 	if len(scrubbed) <= maxHookReasonBytes {
 		return scrubbed
 	}
-	return sliceUTF8Prefix(scrubbed, maxHookReasonBytes) + "..."
+	return textutil.TruncateUTF8(scrubbed, maxHookReasonBytes) + "..."
 }
 
 func (h *hookExecutor) extractBoundedReason(stderr, stdout []byte, fallback string) string {

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
@@ -390,21 +389,6 @@ func ParseStoredTime(raw string) time.Time {
 // EscapeLike escapes s for a SQL LIKE pattern used with ESCAPE '\'.
 func EscapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
-}
-
-// TruncateUTF8 cuts s to at most maxBytes without splitting a rune.
-func TruncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
 }
 
 var (

@@ -11,6 +11,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -103,7 +104,7 @@ func (t *memorySearchTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	if q == "" {
 		q = "(recent)"
 	} else if len(q) > 64 {
-		q = TruncateUTF8(q, 64) + "..."
+		q = textutil.TruncateUTF8(q, 64) + "..."
 	}
 	return tools.RiskReadOnly, "memory_search: " + q
 }
@@ -220,7 +221,7 @@ func (t *memoryUpsertTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	}
 	label := strings.TrimSpace(a.Subject + " " + a.Relation + " " + a.Object)
 	if len(label) > 64 {
-		label = TruncateUTF8(label, 64) + "..."
+		label = textutil.TruncateUTF8(label, 64) + "..."
 	}
 	return tools.RiskEditFile, "memory_upsert: " + label
 }

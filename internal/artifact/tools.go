@@ -11,6 +11,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -410,7 +411,7 @@ func failure(msg string) tools.CallOutput {
 func labelName(name string) string {
 	name = strings.Join(strings.Fields(name), " ")
 	if len(name) > 64 {
-		return truncateUTF8(name, 64) + "..."
+		return textutil.TruncateUTF8(name, 64) + "..."
 	}
 	return name
 }
