@@ -15,7 +15,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -86,11 +85,7 @@ func (t *Truncator) Truncate(toolName, content string) string {
 		prefix := textutil.TruncateUTF8(content, min(len(content), t.maxBytes/2))
 		suffix := ""
 		if len(content) > t.maxBytes {
-			start := len(content) - t.maxBytes/4
-			for start < len(content) && !utf8.RuneStart(content[start]) {
-				start++
-			}
-			suffix = content[start:]
+			suffix = textutil.TailUTF8(content, t.maxBytes/4)
 		}
 		return formatByteTruncation(prefix, suffix, len(content), savedPath)
 	}

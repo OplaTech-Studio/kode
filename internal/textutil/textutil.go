@@ -22,3 +22,21 @@ func TruncateUTF8(s string, maxBytes int) string {
 	}
 	return s[:cut]
 }
+
+// TailUTF8 keeps at most the last maxBytes bytes of s without splitting a
+// UTF-8 sequence, so the result may be a few bytes shorter than maxBytes. It
+// adds no ellipsis; callers that want one prepend it. A maxBytes of zero or
+// less gives "".
+func TailUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	start := len(s) - maxBytes
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
