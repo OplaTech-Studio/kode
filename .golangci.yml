@@ -13,6 +13,10 @@ linters:
     - noctx
     - rowserrcheck
     - sqlclosecheck
+    # Unused parameters and results that are constant or never read: see
+    # cmd/kode/testdata/agent_error_ledger.json. ineffassign and unused run in
+    # the default set.
+    - unparam
   settings:
     depguard:
       rules:
@@ -78,10 +82,42 @@ linters:
         - pattern: '^context\.(Background|TODO)$'
           msg: "propagate caller ctx instead of context.Background/TODO"
   exclusions:
+    # Reports exclusion rules that no longer match anything, so paid unparam
+    # debt below gets removed instead of lingering as a license to regrow.
+    warn-unused: true
     rules:
+      # Test helpers take fixed arguments by design; the unparam evidence is
+      # production code only.
       - path: _test\.go$
         linters:
           - forbidigo
+          - unparam
+      # unparam debt and exceptions, keyed by the function named in the
+      # report (not by file, so moving a function keeps its entry). Debt may
+      # only be removed. review_by: 2027-03-31 for every entry.
+      #
+      # Allowed: the error result is required by the approver interface.
+      - linters: [unparam]
+        text: '^\(\*headlessApprover\)\.(ApproveMCPTool|ApproveRemoteRepo|ApproveWeb|AskUser) - result 1 \(error\) is always nil$'
+      # Debt: existing when the quality gates were added.
+      - linters: [unparam]
+        text: '^\(\*app\)\.attachCodeIndex - approver is unused$'
+      - linters: [unparam]
+        text: '^headerBeforeBody - bodyField always receives "body"$'
+      - linters: [unparam]
+        text: '^loadConfigBytes - result 0 \(.*\) is never used$'
+      - linters: [unparam]
+        text: '^\(\*Router\)\.resolveLocked - requireModel always receives true$'
+      - linters: [unparam]
+        text: '^\(\*Client\)\.syncDocument - result 1 \(bool\) is never used$'
+      - linters: [unparam]
+        text: '^ensureRealDir - perm always receives 0o700 \(448\)$'
+      - linters: [unparam]
+        text: '^\(\*sharedFSState\)\.readUnderPathLock - result 1 \(os\.FileMode\) is never used$'
+      - linters: [unparam]
+        text: '^\(\*Editor\)\.readLineNonTTY - prompt is unused$'
+      - linters: [unparam]
+        text: '^\(\*vt\)\.csi\$1 - def always receives 1$'
       - path: ^cmd/
         linters:
           - forbidigo

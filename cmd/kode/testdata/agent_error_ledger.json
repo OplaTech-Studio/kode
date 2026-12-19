@@ -1,0 +1,71 @@
+{
+  "about": "Every class of mistake a coding agent has made in this repository, with real examples and the deterministic checks that now catch it. A check without an entry here is not added; an error found in review gets an entry with a new check, or an entry under unchecked saying why no machine can check it. TestQualityRulesTraceToLedger keeps the two in step.",
+  "entries": [
+    {
+      "id": "L1",
+      "class": "Helper logic copied into another package instead of reused",
+      "examples": [
+        "browser.oneLineSafe, mcp.singleLineTermSafe and tools.oneLineTermSafe were byte-identical (PR #6, merged as ui.ClipOneLine)",
+        "UTF-8-safe truncation repeated in memory, artifact and tools (PR #23, merged as internal/textutil)",
+        "the multi-guard confinement loop and guard construction repeated in agent, codeindex, lsp, dap, mcp and slash (PRs #3 and #4, merged)",
+        "the sub-agent worktrees path redeclared in memory and codeindex (PR #5, merged)",
+        "codeindex.sliceSafeUTF8 is byte-identical to textutil.TruncateUTF8 and was missed when PR #23 consolidated the copies; the clone gate found it",
+        "measured on main @ 9adc2d6: 43 function pairs at or above the clone threshold, among them four copies of neutralizeClosingTag and the writeLoop/send/failAllPending trio in lsp, dap and mcp; golangci-lint dupl runs per package and reported none of the cross-package copies even at 50 tokens"
+      ],
+      "checks": ["clone"]
+    },
+    {
+      "id": "L2",
+      "class": "Path containment decided by comparing spellings instead of going through internal/pathguard, against the AGENTS.md path rule",
+      "examples": [
+        "tools.isWithinPath, codeindex.relInside, remotesync.isPathWithin, agent.isPathWithinDir and slash.isInsideAnyDir (PR #24, merged)",
+        "20 functions on main @ 9adc2d6"
+      ],
+      "checks": ["path-containment-by-string"]
+    },
+    {
+      "id": "L3",
+      "class": "The loop that backs a byte offset up to a rune start, so a cut never splits a UTF-8 sequence, rewritten per package",
+      "examples": [
+        "10 functions across 7 packages on main @ 9adc2d6; PR #23 (merged) gave it a home in internal/textutil"
+      ],
+      "checks": ["utf8-backoff-loop"]
+    },
+    {
+      "id": "L4",
+      "class": "Files and functions grown past review size",
+      "examples": [
+        "cmd/kode/app.go reached 2,894 lines (split to 849 by PRs #10 to #17, merged)",
+        "runInteractiveREPL reached 505 lines"
+      ],
+      "checks": ["file-lines", "func-lines", "cyclomatic", "cognitive"]
+    },
+    {
+      "id": "L5",
+      "class": "Functions no command calls, kept green by tests or by nothing",
+      "examples": [
+        "dap.IsDebugTool (PR #9, merged)",
+        "config.IsProjectAgentsTrusted, remotesync.ResolveRemoteRepoKey, ui.FormatSlashHelp, ui.UnifiedDiff and renderDiff, rowCounter.count (PRs #18 to #22, merged)"
+      ],
+      "checks": ["deadcode"]
+    },
+    {
+      "id": "L6",
+      "class": "Parameters that are unused, and results that are constant or never read",
+      "examples": [
+        "found by measuring unparam on main, not by review: attachCodeIndex takes an approver it never uses, readLineNonTTY a prompt it never prints, and several results are never read"
+      ],
+      "checks": ["unparam"]
+    }
+  ],
+  "unchecked": [
+    {
+      "class": "Retry and backoff loops reimplemented",
+      "reason": "retry loops exist in 11 packages, but no review found one that was copied or wrong, so there is no evidence for a rule"
+    },
+    {
+      "class": "Ineffectual assignments and unused declarations",
+      "reason": "already enforced by ineffassign and unused in the default golangci-lint set, with 0 findings"
+    }
+  ]
+}
