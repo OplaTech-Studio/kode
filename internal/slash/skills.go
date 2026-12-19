@@ -828,20 +828,7 @@ func (c *Catalog) isAllowedUserSkillFile(absPath string) bool {
 }
 
 func isInsideAnyDir(allowedDirs []string, absResolved string) bool {
-	cleanTarget := filepath.Clean(absResolved)
-	for _, allowed := range allowedDirs {
-		if allowed == "" {
-			continue
-		}
-		if cleanTarget == allowed {
-			return true
-		}
-		prefix := allowed + string(filepath.Separator)
-		if strings.HasPrefix(cleanTarget, prefix) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(allowedDirs, func(dir string) bool { return pathguard.LexicallyWithin(dir, absResolved) })
 }
 
 func canonicalOrClean(p string) string {

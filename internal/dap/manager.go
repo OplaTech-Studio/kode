@@ -1907,8 +1907,7 @@ func (m *Manager) displayFrameLocation(fr StackFrame) string {
 		if eval, err := filepath.EvalSymlinks(clean); err == nil {
 			clean = eval
 		}
-		if rel, err := filepath.Rel(m.canonWorktree, clean); err == nil &&
-			rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if rel, ok := pathguard.LexicalRel(m.canonWorktree, clean); ok {
 			display = rel
 		}
 	}

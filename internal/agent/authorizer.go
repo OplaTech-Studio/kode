@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 const maxPersistableSubcommands = 5
@@ -392,8 +393,7 @@ func (a *Authorizer) normalizeReadTarget(raw string) string {
 		return ""
 	}
 	if filepath.IsAbs(p) && a.worktreeRoot != "" {
-		if rel, err := filepath.Rel(a.worktreeRoot, filepath.Clean(p)); err == nil &&
-			rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if rel, ok := pathguard.LexicalRel(a.worktreeRoot, filepath.Clean(p)); ok {
 			p = rel
 		}
 	}

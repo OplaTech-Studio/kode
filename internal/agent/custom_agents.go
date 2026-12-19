@@ -728,7 +728,7 @@ func (c *CustomAgentsCatalog) scanUserAgents(
 	for _, fname := range files {
 		absFile := filepath.Join(canonDir, fname)
 		resolved, evalErr := filepath.EvalSymlinks(absFile)
-		if evalErr != nil || !isPathWithinDir(canonDir, resolved) {
+		if evalErr != nil || resolved == canonDir || !pathguard.LexicallyWithin(canonDir, resolved) {
 			notef("user agent %s skipped: symlink resolves outside %s", absFile, canonDir)
 			continue
 		}
@@ -879,15 +879,6 @@ func isProjectAgentPathBlocked(guards []*pathguard.Guard, relOS string) (blocked
 	}
 	err := pathguard.CheckAll(guards, relOS)
 	return err != nil, errors.Is(err, pathguard.ErrKodeHome)
-}
-
-func isPathWithinDir(canonDir, absTarget string) bool {
-	cleanDir := filepath.Clean(canonDir)
-	cleanTarget := filepath.Clean(absTarget)
-	if cleanTarget == cleanDir {
-		return false
-	}
-	return strings.HasPrefix(cleanTarget, cleanDir+string(filepath.Separator))
 }
 
 func listAgentMarkdownFiles(root *os.Root, relDir string) ([]string, error) {

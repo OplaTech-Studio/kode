@@ -26,6 +26,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 const (
@@ -262,7 +263,7 @@ func resolveGitDirs(projectRoot string) (gitDir, commonDir string, ok bool) {
 		// No commondir: a gitdir inside the project, or a submodule whose
 		// gitdir lives in the superproject's modules dir and whose
 		// core.worktree points back at this project root.
-		if isPathWithin(resolvedRoot, gd) || isSubmoduleGitDirFor(gd, resolvedRoot) {
+		if pathguard.LexicallyWithin(resolvedRoot, gd) || isSubmoduleGitDirFor(gd, resolvedRoot) {
 			return gd, gd, true
 		}
 		return "", "", false
@@ -310,11 +311,6 @@ func resolveExistingPath(baseDir, spec string) (string, bool) {
 	}
 	resolved, err := filepath.EvalSymlinks(spec)
 	return resolved, err == nil
-}
-
-func isPathWithin(baseDir, target string) bool {
-	rel, err := filepath.Rel(baseDir, target)
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func readOriginURL(gitConfigPath string) string {
