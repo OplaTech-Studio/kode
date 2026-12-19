@@ -81,12 +81,6 @@ func (c *rowCounter) separate() {
 	}
 }
 
-func (c *rowCounter) count() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.rows
-}
-
 // NewRenderer creates a Renderer writing to out.
 func NewRenderer(out io.Writer, styles Styles) *Renderer {
 	rows := &rowCounter{w: out}
