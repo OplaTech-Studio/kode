@@ -469,17 +469,17 @@ func TestNormalizeOriginURLAndLooseRootCommitKey(t *testing.T) {
 	writeHeadRef(t, gitDir, childSHA)
 
 	ctx := context.Background()
-	key, err := remotesync.ResolveRemoteRepoKey(ctx, repoDir)
+	key, err := remotesync.NewKeyResolver(repoDir).Key(ctx)
 	if err != nil {
-		t.Fatalf("ResolveRemoteRepoKey fallback to root commit: %v", err)
+		t.Fatalf("Key fallback to root commit: %v", err)
 	}
 	if key != "commit:"+rootSHA {
-		t.Fatalf("ResolveRemoteRepoKey = %q, want %q", key, "commit:"+rootSHA)
+		t.Fatalf("Key = %q, want %q", key, "commit:"+rootSHA)
 	}
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := remotesync.ResolveRemoteRepoKey(cancelled, repoDir); !errors.Is(err, context.Canceled) {
+	if _, err := remotesync.NewKeyResolver(repoDir).Key(cancelled); !errors.Is(err, context.Canceled) {
 		t.Fatalf("root-commit walk ignored a cancelled ctx: err=%v", err)
 	}
 
@@ -488,7 +488,7 @@ func TestNormalizeOriginURLAndLooseRootCommitKey(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(forgedDir, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remotesync.ResolveRemoteRepoKey(ctx, forgedDir); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
+	if _, err := remotesync.NewKeyResolver(forgedDir).Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 		t.Fatalf("expected forged external .git file rejected, got err=%v", err)
 	}
 }
@@ -499,7 +499,7 @@ func TestRootCommitInflateIsCapped(t *testing.T) {
 	gitDir := filepath.Join(repoDir, ".git")
 	huge := writeLooseGitCommit(t, gitDir, "", strings.Repeat("x", 80<<10))
 	writeHeadRef(t, gitDir, huge)
-	if _, err := remotesync.ResolveRemoteRepoKey(context.Background(), repoDir); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
+	if _, err := remotesync.NewKeyResolver(repoDir).Key(context.Background()); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 		t.Fatalf("commit object inflating past 64 KiB must be refused, got err=%v", err)
 	}
 }
@@ -547,7 +547,7 @@ func TestSubmoduleRootResolvesThroughTheSuperprojectModulesDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if key, err := remotesync.ResolveRemoteRepoKey(ctx, subDir); err != nil || key != "github.com/org/sublib" {
+	if key, err := remotesync.NewKeyResolver(subDir).Key(ctx); err != nil || key != "github.com/org/sublib" {
 		t.Fatalf("submodule key = (%q, %v), want github.com/org/sublib", key, err)
 	}
 
@@ -559,7 +559,7 @@ func TestSubmoduleRootResolvesThroughTheSuperprojectModulesDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(forged, ".git"), []byte("gitdir: ../.git/modules/sub\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := remotesync.ResolveRemoteRepoKey(ctx, forged); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
+	if _, err := remotesync.NewKeyResolver(forged).Key(ctx); !errors.Is(err, remotesync.ErrNoRemoteRepoKey) {
 		t.Fatalf("forged submodule pointer must be rejected, got %v", err)
 	}
 }
