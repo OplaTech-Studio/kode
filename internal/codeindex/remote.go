@@ -26,6 +26,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -323,7 +324,7 @@ func (r *RemoteSyncer) search(ctx context.Context, query, pathPrefix string, lim
 	if err := r.do(searchCtx, "/code/search", remoteSearchRequest{
 		RepoKey:    repoKey,
 		TreeID:     treeID,
-		Query:      sliceSafeUTF8(query, maxRemoteQueryBytes),
+		Query:      textutil.TruncateUTF8(query, maxRemoteQueryBytes),
 		Limit:      limit,
 		PathPrefix: pathPrefix,
 	}, &wire); err != nil {
@@ -350,7 +351,7 @@ func (r *RemoteSyncer) search(ctx context.Context, query, pathPrefix string, lim
 			SymbolKind: oneLineField(h.SymbolKind, maxRemoteSymbolBytes),
 			StartLine:  h.StartLine,
 			EndLine:    h.EndLine,
-			Content:    sliceSafeUTF8(h.Content, maxRemoteChunkBytes),
+			Content:    textutil.TruncateUTF8(h.Content, maxRemoteChunkBytes),
 			Score:      h.Score,
 			Channels:   channels,
 			Remote:     true,
@@ -940,7 +941,7 @@ func oneLineField(s string, maxBytes int) string {
 		}
 		return r
 	}, s)
-	return sliceSafeUTF8(strings.Join(strings.Fields(s), " "), maxBytes)
+	return textutil.TruncateUTF8(strings.Join(strings.Fields(s), " "), maxBytes)
 }
 
 // secretColonRe catches name: value secrets (db_password: hunter2,
@@ -996,9 +997,9 @@ func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWi
 		if err := rows.Scan(&c.ChunkIndex, &c.SymbolName, &c.SymbolKind, &c.StartLine, &c.EndLine, &c.Content); err != nil {
 			return remoteFileWire{}, false, fmt.Errorf("scan ast_chunks %s: %w", rel, err)
 		}
-		c.SymbolName = sliceSafeUTF8(strings.ToValidUTF8(c.SymbolName, "�"), maxRemoteSymbolBytes)
-		c.SymbolKind = sliceSafeUTF8(strings.ToValidUTF8(c.SymbolKind, "�"), maxRemoteSymbolBytes)
-		c.Content = sliceSafeUTF8(r.scrubChunk(strings.ToValidUTF8(c.Content, "�")), maxRemoteChunkBytes)
+		c.SymbolName = textutil.TruncateUTF8(strings.ToValidUTF8(c.SymbolName, "�"), maxRemoteSymbolBytes)
+		c.SymbolKind = textutil.TruncateUTF8(strings.ToValidUTF8(c.SymbolKind, "�"), maxRemoteSymbolBytes)
+		c.Content = textutil.TruncateUTF8(r.scrubChunk(strings.ToValidUTF8(c.Content, "�")), maxRemoteChunkBytes)
 		sum := sha256.Sum256([]byte(c.Content))
 		c.ContentSHA256 = hex.EncodeToString(sum[:])
 		c.StartLine = max(c.StartLine, 1)
