@@ -563,7 +563,7 @@ func TestEditorSlashMenuMarksProjectSkillsInTheNameColumn(t *testing.T) {
 	}
 }
 
-func TestFormatSlashHelpAlignsByDisplayWidth(t *testing.T) {
+func TestFormatHelpAlignsByDisplayWidth(t *testing.T) {
 	t.Parallel()
 
 	items := []ui.SlashItem{
@@ -572,7 +572,7 @@ func TestFormatSlashHelpAlignsByDisplayWidth(t *testing.T) {
 		{Name: "an-extremely-long-skill-name-that-goes-on", Description: "capped"},
 		{Name: "doc", Description: strings.Repeat("words wrap here ", 10)},
 	}
-	got := ui.FormatSlashHelp(items, 60)
+	got, _, _ := strings.Cut(ui.FormatHelp(items, nil, 60), "\n\nkeys:")
 	lines := strings.Split(got, "\n")
 	descCol := -1
 	for _, ln := range lines {
