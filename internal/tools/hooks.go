@@ -27,6 +27,11 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
+// Ownership: this file runs hooks. hookExecutor matches, sandboxes, times and
+// parses both post_edit hooks and the lifecycle hooks. The lifecycle contract
+// it implements, agent.LifecycleHooks and agent.HookDecision, belongs to
+// internal/agent/hooks.go: change the contract there, the execution here.
+
 const (
 	defaultHookTimeout         = 15 * time.Second
 	defaultLifecycleTimeout    = 30 * time.Second
