@@ -801,16 +801,7 @@ func (c *Catalog) isWorkspacePathBlocked(relOS string) bool {
 	c.mu.RLock()
 	guards := c.guards
 	c.mu.RUnlock()
-	for i, g := range guards {
-		loc, err := g.Locate(relOS)
-		if err != nil || loc.InKodeHome {
-			return true
-		}
-		if i == 0 && (loc.InGitMetadata || !loc.InWorktree) {
-			return true
-		}
-	}
-	return false
+	return pathguard.CheckAll(guards, relOS) != nil
 }
 
 func (c *Catalog) isAllowedUserSkillRoot(canonDir string) bool {

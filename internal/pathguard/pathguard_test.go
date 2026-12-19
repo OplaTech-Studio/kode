@@ -222,3 +222,74 @@ func TestWorktreeInsideKodeHomeIsAWorktreeNotKodeHome(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckAll(t *testing.T) {
+	t.Parallel()
+
+	base := evalTemp(t)
+	wt := filepath.Join(base, "wt")
+	mkdir(t, filepath.Join(wt, ".git"))
+	mkdir(t, filepath.Join(base, "outside"))
+	kode := filepath.Join(base, "kode")
+	mkdir(t, kode)
+	// A second kode home inside the worktree, as when the repository is $HOME.
+	userKode := filepath.Join(wt, ".kode")
+	mkdir(t, userKode)
+	for link, target := range map[string]string{
+		"out": filepath.Join(base, "outside"),
+		"g":   ".git",
+		"k":   ".kode",
+	} {
+		if err := os.Symlink(target, filepath.Join(wt, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	primary, err := pathguard.New(wt, kode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := pathguard.New(wt, userKode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guards := []*pathguard.Guard{primary, second}
+
+	cases := []struct {
+		name, path string
+		want       error
+	}{
+		{"inside", "main.go", nil},
+		{"symlink escaping the worktree", "out/x", pathguard.ErrOutsideWorktree},
+		{"dot-dot escaping the worktree", "../outside/x", pathguard.ErrOutsideWorktree},
+		{"git metadata", ".git/config", pathguard.ErrGitMetadata},
+		{"symlink into git metadata", "g/config", pathguard.ErrGitMetadata},
+		{"second guard's kode home", "k/secret", pathguard.ErrKodeHome},
+		{"kode home wins over outside the worktree", "../kode/x", pathguard.ErrKodeHome},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := pathguard.CheckAll(guards, tc.path); !errors.Is(err, tc.want) {
+				t.Errorf("CheckAll(%q) = %v, want %v", tc.path, err, tc.want)
+			}
+		})
+	}
+
+	t.Run("only the first guard confines to the worktree", func(t *testing.T) {
+		// second does not guard base/kode, and as the first guard it reports
+		// the escape before primary would report kode home.
+		if err := pathguard.CheckAll([]*pathguard.Guard{second, primary}, "../kode/x"); !errors.Is(err, pathguard.ErrOutsideWorktree) {
+			t.Fatalf("got %v, want ErrOutsideWorktree", err)
+		}
+	})
+	t.Run("Locate error is returned as is", func(t *testing.T) {
+		err := pathguard.CheckAll(guards, "bad\x00path")
+		if err == nil || errors.Is(err, pathguard.ErrOutsideWorktree) || errors.Is(err, pathguard.ErrKodeHome) {
+			t.Fatalf("got %v, want the Locate error", err)
+		}
+	})
+	t.Run("no guards passes", func(t *testing.T) {
+		if err := pathguard.CheckAll(nil, "../outside/x"); err != nil {
+			t.Fatalf("got %v", err)
+		}
+	})
+}

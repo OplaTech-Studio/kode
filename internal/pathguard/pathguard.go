@@ -185,6 +185,29 @@ func (g *Guard) CheckRead(p string) error {
 	return nil
 }
 
+// CheckAll runs p through guards built for the same worktree, one per kode
+// home. Every guard blocks its kode home; only the first also confines p to
+// the worktree and out of its git metadata. Guards are checked in order and
+// the first failure is returned: the Locate error, ErrKodeHome,
+// ErrGitMetadata or ErrOutsideWorktree. An empty guards slice passes.
+func CheckAll(guards []*Guard, p string) error {
+	for i, g := range guards {
+		loc, err := g.Locate(p)
+		switch {
+		case err != nil:
+			return err
+		case loc.InKodeHome:
+			return ErrKodeHome
+		case i > 0:
+		case loc.InGitMetadata:
+			return ErrGitMetadata
+		case !loc.InWorktree:
+			return ErrOutsideWorktree
+		}
+	}
+	return nil
+}
+
 // resolve walks abs component by component, following symlinks the way the
 // kernel does, so ".." applies to the resolved parent. Components that do not
 // exist yet are appended as written.

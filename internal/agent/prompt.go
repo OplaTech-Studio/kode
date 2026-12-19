@@ -410,7 +410,7 @@ func (w *WorkspaceRules) Read(slashDir string, maxBytes int64) (content string, 
 			slashRel = slashDir + "/" + name
 		}
 		relOS := filepath.FromSlash(slashRel)
-		if w.blocked(relOS) {
+		if pathguard.CheckAll(w.guards, relOS) != nil {
 			continue
 		}
 		if text := readBoundedRuleText(w.root, relOS, maxBytes); text != "" {
@@ -418,19 +418,6 @@ func (w *WorkspaceRules) Read(slashDir string, maxBytes int64) (content string, 
 		}
 	}
 	return "", ""
-}
-
-func (w *WorkspaceRules) blocked(relOS string) bool {
-	for i, g := range w.guards {
-		loc, err := g.Locate(relOS)
-		if err != nil || loc.InKodeHome {
-			return true
-		}
-		if i == 0 && (loc.InGitMetadata || !loc.InWorktree) {
-			return true
-		}
-	}
-	return false
 }
 
 func readBoundedRuleText(root *os.Root, relOS string, maxBytes int64) string {

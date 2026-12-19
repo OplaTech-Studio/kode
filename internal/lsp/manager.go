@@ -866,14 +866,11 @@ func (m *Manager) resolveConfinedPath(rawPath string) (relOS string, slashRel st
 			return "", "", errors.New("access to .git metadata is blocked")
 		}
 	}
-	for i, g := range m.guards {
-		loc, lErr := g.Locate(cleaned)
-		if lErr != nil || loc.InKodeHome {
-			return "", "", errors.New("access to protected path (~/.kode or outside workspace) is blocked")
-		}
-		if i == 0 && (loc.InGitMetadata || !loc.InWorktree) {
-			return "", "", errors.New("path escapes workspace confinement")
-		}
+	switch gErr := pathguard.CheckAll(m.guards, cleaned); {
+	case errors.Is(gErr, pathguard.ErrGitMetadata), errors.Is(gErr, pathguard.ErrOutsideWorktree):
+		return "", "", errors.New("path escapes workspace confinement")
+	case gErr != nil:
+		return "", "", errors.New("access to protected path (~/.kode or outside workspace) is blocked")
 	}
 	return cleaned, slash, nil
 }

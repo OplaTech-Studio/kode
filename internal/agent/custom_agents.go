@@ -894,19 +894,8 @@ func isProjectAgentPathBlocked(guards []*pathguard.Guard, relOS string) (blocked
 	if len(guards) == 0 {
 		return true, false
 	}
-	for i, g := range guards {
-		loc, err := g.Locate(relOS)
-		if err != nil {
-			return true, false
-		}
-		if loc.InKodeHome {
-			return true, true
-		}
-		if i == 0 && (loc.InGitMetadata || !loc.InWorktree) {
-			return true, false
-		}
-	}
-	return false, false
+	err := pathguard.CheckAll(guards, relOS)
+	return err != nil, errors.Is(err, pathguard.ErrKodeHome)
 }
 
 func isPathWithinDir(canonDir, absTarget string) bool {
