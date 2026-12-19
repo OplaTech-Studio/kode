@@ -2570,28 +2570,7 @@
     },
     {
       "rule": "utf8-backoff-loop",
-      "key": "cmd/kode:sliceValidUTF8",
-      "value": 1,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "utf8-backoff-loop",
-      "key": "internal/codeindex:cleanOneLineSignature",
-      "value": 1,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "utf8-backoff-loop",
       "key": "internal/tools:Truncator.Truncate",
-      "value": 1,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "utf8-backoff-loop",
-      "key": "internal/ui:cutRunes",
       "value": 1,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"

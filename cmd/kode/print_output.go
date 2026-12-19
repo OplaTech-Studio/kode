@@ -13,12 +13,12 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -301,14 +301,14 @@ func (s *eventScrubber) scrubModelNoANSI(text string) string {
 
 func (s *eventScrubber) CleanBoundedToolResult(content string) string {
 	if len(content) > maxScrubInputBytes {
-		content = sliceValidUTF8(content, maxScrubInputBytes)
+		content = textutil.TruncateUTF8(content, maxScrubInputBytes)
 	}
 	cleaned := s.Clean(content)
 	if len(cleaned) <= maxStreamToolResultBytes {
 		return cleaned
 	}
 	limit := max(0, maxStreamToolResultBytes-len(truncatedToolOutputNote))
-	return sliceValidUTF8(cleaned, limit) + truncatedToolOutputNote
+	return textutil.TruncateUTF8(cleaned, limit) + truncatedToolOutputNote
 }
 
 func (s *eventScrubber) ParseAndCleanToolInput(raw string) any {
@@ -347,20 +347,6 @@ func (s *eventScrubber) cleanJSONValue(v any, depth int) any {
 	default:
 		return v
 	}
-}
-
-func sliceValidUTF8(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	if maxBytes <= 0 {
-		return ""
-	}
-	cut := maxBytes
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
 }
 
 type vtCleanState uint8
@@ -525,7 +511,7 @@ func safeDeltaCut(s string) int {
 		if len(s) <= maxDeltaHoldbackBytes {
 			return 0
 		}
-		return len(sliceValidUTF8(s, len(s)-maxDeltaHoldbackBytes))
+		return len(textutil.TruncateUTF8(s, len(s)-maxDeltaHoldbackBytes))
 	}
 	cut := lastWS + 1
 	// Keep multi-token auth headers ("Bearer <tok>", "Authorization: <tok>")

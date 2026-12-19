@@ -7,6 +7,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // vt is a small virtual terminal for the fullscreen renderer. It reads kode's
@@ -264,7 +266,7 @@ func (t *vt) flushText(endOfWrite bool) {
 			// A C1 control stored in a cell would act as one when drawn.
 			cl, w = "�", 1
 		case len(cl) > maxCellBytes:
-			cl = cutRunes(cl, maxCellBytes)
+			cl = textutil.TruncateUTF8(cl, maxCellBytes)
 		}
 		t.print(cl, w)
 	}
@@ -279,18 +281,6 @@ func hasC1(s string) bool {
 		}
 	}
 	return false
-}
-
-// cutRunes returns the longest prefix of s of at most n bytes that ends on a
-// rune boundary.
-func cutRunes(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }
 
 func (t *vt) control(b byte) {
@@ -644,7 +634,7 @@ func freezeCells(b []byte, cells []cell) []byte {
 		case c.w == 1 && len(c.ch) == 1 && c.ch[0] >= 0x20 && c.ch[0] < 0x7f:
 			b = append(b, c.ch[0])
 		default:
-			ch := cutRunes(c.ch, 255)
+			ch := textutil.TruncateUTF8(c.ch, 255)
 			b = append(b, fzWide, c.w, byte(len(ch)))
 			b = append(b, ch...)
 		}

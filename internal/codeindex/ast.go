@@ -10,7 +10,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -161,11 +162,7 @@ func cleanOneLineSignature(raw string) string {
 	if len(collapsed) <= maxSignatureBytes {
 		return collapsed
 	}
-	cut := maxSignatureBytes
-	for cut > 0 && !utf8.RuneStart(collapsed[cut]) {
-		cut--
-	}
-	return strings.TrimSpace(collapsed[:cut]) + "..."
+	return strings.TrimSpace(textutil.TruncateUTF8(collapsed, maxSignatureBytes)) + "..."
 }
 
 func extractMarkdownHeadings(lines []string) []SymbolOutline {
