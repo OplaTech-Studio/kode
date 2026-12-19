@@ -1,0 +1,8 @@
+# Functions that no command reaches on any platform (`make deadcode`).
+# A function reachable only from tests is dead too: tests must exercise live
+# code. Entries may only be removed; a new line needs review like any other
+# exception and belongs under "allow" with an architectural reason.
+#
+# kind  package                     function                review_by   reason
+debt    internal/config             WithEnvLookup           2027-03-31  existing debt when the quality gates were added
+debt    internal/httpclient         WithSleep               2027-03-31  existing debt when the quality gates were added
