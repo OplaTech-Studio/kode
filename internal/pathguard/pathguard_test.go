@@ -350,3 +350,61 @@ func TestNewGuards(t *testing.T) {
 		}
 	})
 }
+
+func TestLexicalRel(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name, dir, target string
+		wantRel           string
+		wantOK            bool
+	}{
+		{"same directory", "/a/b", "/a/b", ".", true},
+		{"child", "/a/b", "/a/b/c/d.go", filepath.Join("c", "d.go"), true},
+		{"cleaned before comparing", "/a/b/", "/a/b/./c/../d", "d", true},
+		{"parent", "/a/b", "/a", "", false},
+		{"sibling sharing a prefix", "/a/b", "/a/bc", "", false},
+		{"dot-dot escape", "/a/b", "/a/b/../c", "", false},
+		{"name starting with dots stays inside", "/a/b", "/a/b/..c", "..c", true},
+		{"filesystem root", "/", "/x", "x", true},
+		{"relative paths", "src", filepath.Join("src", "x"), "x", true},
+		{"absolute against relative", "/a", "a/b", "", false},
+		{"empty dir", "", "/a", "", false},
+		{"empty target", "/a", "", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rel, ok := pathguard.LexicalRel(tc.dir, tc.target)
+			if rel != tc.wantRel || ok != tc.wantOK {
+				t.Errorf("LexicalRel(%q, %q) = (%q, %v), want (%q, %v)", tc.dir, tc.target, rel, ok, tc.wantRel, tc.wantOK)
+			}
+			if got := pathguard.LexicallyWithin(tc.dir, tc.target); got != tc.wantOK {
+				t.Errorf("LexicallyWithin(%q, %q) = %v, want %v", tc.dir, tc.target, got, tc.wantOK)
+			}
+		})
+	}
+
+	// The comparison is by spelling only: a symlink inside the directory that
+	// points out of it still counts as inside. Callers must pass canonical
+	// paths, and trust decisions go through Guard, which follows the link.
+	t.Run("does not follow symlinks", func(t *testing.T) {
+		base := evalTemp(t)
+		wt := filepath.Join(base, "wt")
+		mkdir(t, wt)
+		mkdir(t, filepath.Join(base, "outside"))
+		if err := os.Symlink(filepath.Join(base, "outside"), filepath.Join(wt, "out")); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(wt, "out", "x")
+		if !pathguard.LexicallyWithin(wt, link) {
+			t.Fatalf("LexicallyWithin(%q, %q) = false, want true by spelling", wt, link)
+		}
+		g, err := pathguard.New(wt, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := g.CheckRead(link); !errors.Is(err, pathguard.ErrOutsideWorktree) {
+			t.Fatalf("Guard.CheckRead(%q) = %v, want ErrOutsideWorktree", link, err)
+		}
+	})
+}

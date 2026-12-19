@@ -235,6 +235,32 @@ func CheckAll(guards []*Guard, p string) error {
 	return nil
 }
 
+// LexicalRel returns target relative to dir when target is dir itself (".")
+// or lies below it, comparing the cleaned spelling of the two paths only.
+// It follows no symlink and does not touch the filesystem, so it is right
+// only for paths that are already canonical (EvalSymlinks, Locate) or for
+// display. Never base a trust decision on it: whether a path lands in the
+// worktree, in ~/.kode or in .git is answered by Guard (Locate, CheckAll).
+// Both paths must be absolute, or both relative; an empty path is never
+// within anything.
+func LexicalRel(dir, target string) (string, bool) {
+	if dir == "" || target == "" {
+		return "", false
+	}
+	rel, err := filepath.Rel(dir, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return rel, true
+}
+
+// LexicallyWithin reports whether target is dir or lies below it by spelling
+// alone. It has LexicalRel's limits: never use it for a trust decision.
+func LexicallyWithin(dir, target string) bool {
+	_, ok := LexicalRel(dir, target)
+	return ok
+}
+
 // resolve walks abs component by component, following symlinks the way the
 // kernel does, so ".." applies to the resolved parent. Components that do not
 // exist yet are appended as written.

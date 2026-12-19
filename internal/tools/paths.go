@@ -104,18 +104,10 @@ func hasGitComponent(rel string) bool {
 // opens. Callers run the guard on the result, since that is what gets opened.
 func (s *sharedFSState) worktreeRel(abs string) (string, bool) {
 	clean := filepath.Clean(abs)
-	base := filepath.Clean(s.ws.WorktreeRoot)
-	if !isWithinPath(clean, base) {
-		clean, base = canonicalOrClean(clean), s.canonWorktree
-		if !isWithinPath(clean, base) {
-			return "", false
-		}
+	if rel, ok := pathguard.LexicalRel(filepath.Clean(s.ws.WorktreeRoot), clean); ok {
+		return rel, true
 	}
-	rel, err := filepath.Rel(base, clean)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return rel, true
+	return pathguard.LexicalRel(s.canonWorktree, canonicalOrClean(clean))
 }
 
 // resolvedReadDeny applies deny_paths and read deny rules to where an

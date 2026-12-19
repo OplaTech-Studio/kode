@@ -207,8 +207,8 @@ func tildePath(p, home string) string {
 	if home == "" {
 		return ""
 	}
-	rel, err := filepath.Rel(home, p)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	rel, ok := pathguard.LexicalRel(home, p)
+	if !ok {
 		return ""
 	}
 	if rel == "." {

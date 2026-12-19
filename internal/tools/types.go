@@ -405,21 +405,6 @@ func canonicalOrClean(p string) string {
 	return filepath.Clean(p)
 }
 
-func isWithinPath(target, dir string) bool {
-	if target == "" || dir == "" {
-		return false
-	}
-	target = filepath.Clean(target)
-	dir = filepath.Clean(dir)
-	if target == dir {
-		return true
-	}
-	if dir == string(filepath.Separator) {
-		return strings.HasPrefix(target, dir)
-	}
-	return strings.HasPrefix(target, dir+string(filepath.Separator))
-}
-
 func defaultCommandRunner(selfExe string, status sandbox.Status) CommandRunner {
 	return func(ctx context.Context, spec procgroup.Spec, policy *sandbox.Policy) (procgroup.Result, error) {
 		runSpec := spec

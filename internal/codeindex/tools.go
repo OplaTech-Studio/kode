@@ -374,7 +374,7 @@ func (idx *Indexer) resolveSafeWorkspaceRel(rawPath string) (relOS string, slash
 
 	candidate := trimmed
 	if filepath.IsAbs(candidate) {
-		rel, ok := relInside(filepath.Clean(idx.ws.WorktreeRoot), filepath.Clean(candidate))
+		rel, ok := pathguard.LexicalRel(filepath.Clean(idx.ws.WorktreeRoot), filepath.Clean(candidate))
 		if !ok {
 			// The path may spell the worktree through an alias such as
 			// /var -> /private/var on macOS; compare the canonical forms.
@@ -413,15 +413,6 @@ func (idx *Indexer) resolveSafeWorkspaceRel(rawPath string) (relOS string, slash
 	return cleaned, slash, nil
 }
 
-// relInside returns target relative to base when target lies inside base.
-func relInside(base, target string) (string, bool) {
-	rel, err := filepath.Rel(base, target)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	return rel, true
-}
-
 // canonicalRel resolves symlinks in abs and in the worktree root and returns
 // abs relative to the worktree when it lands inside. Callers still run the
 // path guards on the result.
@@ -434,7 +425,7 @@ func (idx *Indexer) canonicalRel(abs string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return relInside(canonWT, canonAbs)
+	return pathguard.LexicalRel(canonWT, canonAbs)
 }
 
 // resolveDirSymlink maps a directory reached through a symlink to its real

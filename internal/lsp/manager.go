@@ -889,7 +889,7 @@ func (m *Manager) formatLocations(kind, slashRel string, line, col int, locs []L
 			if eval, err := filepath.EvalSymlinks(canon); err == nil {
 				canon = eval
 			}
-			if rel, relErr := filepath.Rel(m.canonWorktree, canon); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if rel, ok := pathguard.LexicalRel(m.canonWorktree, canon); ok {
 				displayPath = filepath.ToSlash(rel)
 			} else {
 				displayPath = filepath.ToSlash(fsPath)
