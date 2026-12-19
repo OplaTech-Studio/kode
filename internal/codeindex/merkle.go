@@ -23,6 +23,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 const (
@@ -30,7 +31,6 @@ const (
 	defaultMaxIndexedFiles     = 25_000
 	maxGitignoreBytes          = 256 * 1024
 	binaryCheckBytes           = 8192
-	subagentWorktreesRelDir    = ".kode/worktrees"
 )
 
 // ScannedFile holds the stat and content SHA-256 of one regular workspace file.
@@ -158,7 +158,7 @@ func walkCandidates(
 
 		isDir := d.IsDir()
 		name := d.Name()
-		if strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, subagentWorktreesRelDir) ||
+		if strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir) ||
 			unprintablePath(name) || (!isDir && isSecretFile(name)) {
 			if isDir {
 				return fs.SkipDir

@@ -14,9 +14,8 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
-
-const subagentWorktreesPrefix = ".kode/worktrees"
 
 var subdirFenceCloseRe = regexp.MustCompile(`(?i)<\s*/\s*subdir_rules\s*>`)
 
@@ -74,7 +73,7 @@ func unseenCandidateAncestors(rawRelDir string) []string {
 		return nil
 	}
 	lower := strings.ToLower(cleaned)
-	if lower == subagentWorktreesPrefix || strings.HasPrefix(lower, subagentWorktreesPrefix+"/") {
+	if lower == tools.WorktreesDir || strings.HasPrefix(lower, tools.WorktreesDir+"/") {
 		return nil
 	}
 
