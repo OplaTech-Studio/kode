@@ -390,3 +390,10 @@ func stripSGR(s string) string {
 		s = s[:i] + s[i+2+j+1:]
 	}
 }
+
+// count reads the rows written so far; only tests need it.
+func (c *rowCounter) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rows
+}
