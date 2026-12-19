@@ -44,6 +44,14 @@ Rules:
 - On multi-step tasks, use todo_write to maintain a checklist (keep at most one item in_progress and mark items completed as you finish them); skip it for trivial one-step requests.`
 )
 
+// HeadlessSystemPrompt is DefaultSystemPrompt for -p sessions outside plan
+// mode, where artifact_write and plan_submit are not offered: the artifact
+// rule would otherwise point at tools that do not exist in the session.
+var HeadlessSystemPrompt = strings.Replace(DefaultSystemPrompt,
+	"- Put plans and reports for the user in artifacts (artifact_write), not workspace files. In plan mode, write the plan with artifact_write kind=plan and call plan_submit instead of editing files.",
+	"- This session is headless: nobody can review a plan, so do the work directly and put the report in your final answer.",
+	1)
+
 // SkillSummary is the compact one-line auto-invocable skill entry pinned in the session prefix.
 type SkillSummary struct {
 	Name        string `json:"name"`

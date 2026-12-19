@@ -154,7 +154,12 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if plan.Decision == agent.DecisionAsk {
 		if t.state.approver == nil || !t.state.approver.CanAnswer() {
 			return CallOutput{
-				Content: fmt.Sprintf("command requires interactive approval (%s)", plan.Reason),
+				Content: fmt.Sprintf("command requires interactive approval (%s) and no one can approve in -p mode. "+
+					"Retry with a form that runs without approval: commands already run in the workspace root, "+
+					"so run verification directly (for example `go test ./...`); `cd <dir-inside-workspace> && ...`, "+
+					"pipes to head/tail and `2>&1` are allowed. Avoid redirection to files, background operators, "+
+					"command substitution, inline environment assignments and paths outside the workspace.",
+					plan.Reason),
 				Summary: "approval required",
 				IsError: true,
 			}, nil

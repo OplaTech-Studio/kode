@@ -876,3 +876,45 @@ func TestTaskAuthorizerRootedAtItsWorktreeTreatsItAsInside(t *testing.T) {
 		t.Errorf("reading the main checkout from a task worktree = %v, want ask", got.Decision)
 	}
 }
+
+// TestShellVerificationFormsRunWithoutApproval covers the compound forms
+// models naturally write for verification in headless runs: cd into the
+// workspace, descriptor duplication, /dev/null discards, pipes to tail and
+// toolchain probes. Each denied form used to burn a model turn in -p mode.
+func TestShellVerificationFormsRunWithoutApproval(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{
+		DefaultMode:   "acceptEdits",
+		AllowCommands: []string{"go test", "go vet"},
+	}, true)
+	runShellCases(t, f, allow(
+		"cd . && go test ./...",
+		"cd linkdir-target && go test ./...",
+		"cd {wt} && go vet ./...",
+		"go test ./... 2>&1 | tail -20",
+		"go test ./... > /dev/null 2>&1",
+		"go test ./... 2>/dev/null",
+		"which go",
+		"go version",
+		"go env GOCACHE",
+	))
+	runShellCases(t, f, ask(
+		"cd .. && go test ./...",
+		"cd .git && go test ./...",
+		"cd g && go test ./...",
+		"cd o && go test ./...",
+		"cd && go test ./...",
+		"cd - && go test ./...",
+		"cd ~ && go test ./...",
+		"go test ./... > out.txt",
+		"go test ./... 2> err.txt",
+		"go test ./... >& out.txt",
+		"cat README.md < a.txt",
+		"go env -w GOFLAGS=-mod=mod",
+	))
+	// A lone redirected command must not take the direct-exec path, which
+	// would silently drop the redirection.
+	if plan := f.auth.EvaluateShell("go test ./... > /dev/null"); plan.DirectArgv != nil {
+		t.Errorf("DirectArgv = %v for redirected command, want nil", plan.DirectArgv)
+	}
+}

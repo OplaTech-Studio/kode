@@ -450,3 +450,14 @@ func TestDefaultSystemPromptIncludesDeterministicTodoWriteGuidance(t *testing.T)
 		t.Fatalf("DefaultSystemPrompt prefix is not deterministic")
 	}
 }
+
+func TestHeadlessSystemPromptOmitsArtifactTools(t *testing.T) {
+	t.Parallel()
+	p := agent.HeadlessSystemPrompt
+	if strings.Contains(p, "artifact_write") || strings.Contains(p, "plan_submit") {
+		t.Fatalf("HeadlessSystemPrompt names tools headless sessions do not offer:\n%s", p)
+	}
+	if !strings.Contains(p, "headless") || !strings.Contains(p, "todo_write") {
+		t.Fatalf("HeadlessSystemPrompt lost the headless rule or other guidance:\n%s", p)
+	}
+}

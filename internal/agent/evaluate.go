@@ -143,8 +143,39 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	}
 }
 
+// safeRedirs reports whether every redirection only duplicates or closes a
+// standard descriptor, or discards output to /dev/null: the forms models
+// naturally append to verification commands ("go test ./... 2>&1 | tail").
+// Anything naming a real file still asks.
+func safeRedirs(st *syntax.Stmt) bool {
+	for _, r := range st.Redirs {
+		if r.Word == nil {
+			return false
+		}
+		word, ok := extractSafeArgv([]*syntax.Word{r.Word})
+		if !ok || len(word) != 1 {
+			return false
+		}
+		switch r.Op {
+		case syntax.DplOut, syntax.DplIn:
+			// 2>&1, >&2, 2>&- and friends; a word naming a file is the
+			// deprecated >&file form and still asks.
+			if word[0] != "0" && word[0] != "1" && word[0] != "2" && word[0] != "-" {
+				return false
+			}
+		case syntax.RdrOut, syntax.AppOut, syntax.RdrAll, syntax.AppAll, syntax.RdrIn:
+			if word[0] != "/dev/null" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func (e *evaluation) judgeStmt(st *syntax.Stmt) leafVerdict {
-	if st.Background || st.Negated || st.Coprocess || len(st.Redirs) > 0 {
+	if st.Background || st.Negated || st.Coprocess || !safeRedirs(st) {
 		return unsafeVerdict("redirection or background operator requires approval")
 	}
 	switch c := st.Cmd.(type) {
@@ -163,7 +194,11 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) leafVerdict {
 		if !ok || len(argv) == 0 {
 			return unsafeVerdict("parameter/command substitution or non-safe literal requires approval")
 		}
-		return e.judge(argv)
+		v := e.judge(argv)
+		if len(st.Redirs) > 0 {
+			v.direct = nil // direct exec would silently drop the redirection
+		}
+		return v
 	default:
 		return unsafeVerdict("compound shell block requires approval")
 	}
@@ -202,6 +237,20 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	if !wrapped {
 		direct = argv
 	}
+	// cd into the workspace is how models naturally prefix verification
+	// commands ("cd repo && go test ./..."); the target must stay writable
+	// territory (inside the worktree, outside .git and ~/.kode) so later
+	// leaves cannot escape through it. Bare cd, cd - and cd ~ still ask.
+	if cmd == "cd" && e.cdOK(inner) {
+		return leafVerdict{allow: true, usedPaths: true}
+	}
+	// Toolchain probes models run before verifying; they only print.
+	if cmd == "which" && len(inner) >= 2 {
+		return leafVerdict{allow: true, direct: direct}
+	}
+	if cmd == "go" && len(inner) >= 2 && (inner[1] == "version" || inner[1] == "env") {
+		return leafVerdict{allow: true, direct: direct}
+	}
 	if matchesAllowRule(inner, e.allow) {
 		return leafVerdict{allow: true, direct: direct, mutates: mutatesPaths(cmd, inner)}
 	}
@@ -214,6 +263,24 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 		}
 	}
 	return leafVerdict{reason: fmt.Sprintf("%q is not in allowlist", name), persist: suggestCommandPrefix(inner)}
+}
+
+// cdOK reports whether argv is cd with exactly one target inside the
+// workspace ("." included). Flags other than -L/-P, a missing target, "-"
+// and "~" forms do not qualify.
+func (e *evaluation) cdOK(argv []string) bool {
+	args := argv[1:]
+	for len(args) > 0 && (args[0] == "-L" || args[0] == "-P" || args[0] == "--") {
+		args = args[1:]
+	}
+	if len(args) != 1 {
+		return false
+	}
+	target := args[0]
+	if target == "-" || strings.HasPrefix(target, "~") {
+		return false
+	}
+	return e.paths.writable(target)
 }
 
 // review walks the whole command for what auto mode asks about although the
