@@ -49,6 +49,34 @@ func TermSafe(s string) string {
 	return b.String()
 }
 
+// ClipOneLine folds each run of spaces, tabs, CR and LF in s into one space,
+// applies TermSafe, trims the ends and, when maxRunes > 0, cuts the result to
+// maxRunes runes ending in "…". Unlike SingleLineTermSafe it drops line breaks
+// instead of escaping them, for summaries rather than exact values.
+func ClipOneLine(s string, maxRunes int) string {
+	var collapsed strings.Builder
+	collapsed.Grow(len(s))
+	prevSpace := false
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r == '\t' || r == ' ' {
+			if !prevSpace {
+				collapsed.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		prevSpace = false
+		collapsed.WriteRune(r)
+	}
+	safe := strings.TrimSpace(TermSafe(collapsed.String()))
+	if maxRunes > 0 {
+		if runes := []rune(safe); len(runes) > maxRunes {
+			return string(runes[:maxRunes-1]) + "…"
+		}
+	}
+	return safe
+}
+
 // unsafeRune reports runes that must not reach the terminal raw: C0 and C1
 // controls other than newline and tab, the bidi marks, embeddings, overrides
 // and isolates that reorder displayed text ("Trojan Source"), which could

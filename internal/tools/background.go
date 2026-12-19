@@ -525,7 +525,7 @@ func (*bashOutputTool) Spec() llm.ToolSpec {
 func (*bashOutputTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	var a bashOutputArgs
 	_ = json.Unmarshal(raw, &a)
-	id := oneLineTermSafe(a.ID, 40)
+	id := ui.ClipOneLine(a.ID, 40)
 	if id == "" {
 		return RiskReadOnly, "bash_output"
 	}
@@ -572,7 +572,7 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		compiled, err := regexp.Compile(args.Filter)
 		if err != nil {
 			return CallOutput{
-				Content: "bash_output: invalid filter regexp: " + oneLineTermSafe(err.Error(), 200),
+				Content: "bash_output: invalid filter regexp: " + ui.ClipOneLine(err.Error(), 200),
 				Summary: "invalid filter",
 				IsError: true,
 			}, nil
@@ -583,7 +583,7 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	snap, ok := t.state.bg.ReadOutput(id, re)
 	if !ok {
 		return CallOutput{
-			Content: fmt.Sprintf("bash_output: unknown background process %q (expected a session process id such as bg_1)", oneLineTermSafe(id, 64)),
+			Content: fmt.Sprintf("bash_output: unknown background process %q (expected a session process id such as bg_1)", ui.ClipOneLine(id, 64)),
 			Summary: "unknown id",
 			IsError: true,
 		}, nil
@@ -651,7 +651,7 @@ func (*bashKillTool) Spec() llm.ToolSpec {
 func (*bashKillTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	var a bashKillArgs
 	_ = json.Unmarshal(raw, &a)
-	id := oneLineTermSafe(a.ID, 40)
+	id := ui.ClipOneLine(a.ID, 40)
 	if id == "" {
 		return RiskExecShell, "bash_kill"
 	}
@@ -689,7 +689,7 @@ func (t *bashKillTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	info, wasRunning, ok := t.state.bg.Kill(id)
 	if !ok {
 		return CallOutput{
-			Content: fmt.Sprintf("bash_kill: unknown background process %q (expected a session process id such as bg_1)", oneLineTermSafe(id, 64)),
+			Content: fmt.Sprintf("bash_kill: unknown background process %q (expected a session process id such as bg_1)", ui.ClipOneLine(id, 64)),
 			Summary: "unknown id",
 			IsError: true,
 		}, nil
@@ -753,7 +753,7 @@ func (r *Registry) KillBackground(id string) (BackgroundSnapshot, error) {
 	}
 	snap, _, ok := r.fsState.bg.Kill(id)
 	if !ok {
-		return BackgroundSnapshot{}, fmt.Errorf("unknown background process %q", oneLineTermSafe(id, 64))
+		return BackgroundSnapshot{}, fmt.Errorf("unknown background process %q", ui.ClipOneLine(id, 64))
 	}
 	return snap, nil
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/logging"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -528,7 +529,7 @@ func chromeExitDetail(proc *procgroup.Background, cause error) error {
 		return cause
 	}
 	tail, _ := proc.Tail(512)
-	if detail := oneLineSafe(string(tail), 200); detail != "" {
+	if detail := ui.ClipOneLine(string(tail), 200); detail != "" {
 		return fmt.Errorf("headless chrome exited during startup: %s: %w", detail, cause)
 	}
 	return fmt.Errorf("headless chrome exited during startup: %w", cause)
@@ -968,7 +969,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 			return out, abortErr
 		}
 		return tools.CallOutput{
-			Content: "browser_open blocked: " + oneLineSafe(err.Error(), 220),
+			Content: "browser_open blocked: " + ui.ClipOneLine(err.Error(), 220),
 			Summary: "blocked",
 			IsError: true,
 		}, nil
@@ -979,7 +980,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 			return out, abortErr
 		}
 		return tools.CallOutput{
-			Content: "browser_open denied: " + oneLineSafe(err.Error(), 200),
+			Content: "browser_open denied: " + ui.ClipOneLine(err.Error(), 200),
 			Summary: "denied",
 			IsError: true,
 		}, nil
@@ -994,7 +995,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 
 	cdp, sid, err := m.ensureStarted(ctx)
 	if err != nil {
-		safeErr := oneLineSafe(err.Error(), 220)
+		safeErr := ui.ClipOneLine(err.Error(), 220)
 		return tools.CallOutput{
 			Content: "browser_open failed: " + safeErr,
 			Summary: "launch failed",
@@ -1037,7 +1038,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 			return out, abortErr
 		}
 		return tools.CallOutput{
-			Content: "browser_open blocked: " + oneLineSafe(blocked.Error(), 220),
+			Content: "browser_open blocked: " + ui.ClipOneLine(blocked.Error(), 220),
 			Summary: "blocked",
 			IsError: true,
 		}, nil
@@ -1047,14 +1048,14 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 			return tools.CallOutput{}, ctxErr
 		}
 		return tools.CallOutput{
-			Content: "browser_open failed: " + oneLineSafe(err.Error(), 220),
+			Content: "browser_open failed: " + ui.ClipOneLine(err.Error(), 220),
 			Summary: "navigate failed",
 			IsError: true,
 		}, nil
 	}
 	if strings.TrimSpace(navResp.ErrorText) != "" {
 		return tools.CallOutput{
-			Content: "browser_open failed: " + oneLineSafe(navResp.ErrorText, 220),
+			Content: "browser_open failed: " + ui.ClipOneLine(navResp.ErrorText, 220),
 			Summary: "navigate failed",
 			IsError: true,
 		}, nil
@@ -1077,7 +1078,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		finalURL = parsedURL.String()
 	}
 
-	safeTitle := oneLineSafe(title, 200)
+	safeTitle := ui.ClipOneLine(title, 200)
 	if safeTitle == "" {
 		safeTitle = "(untitled)"
 	}
@@ -1125,7 +1126,7 @@ func (m *Manager) Snapshot(ctx context.Context, ac tools.AgentContext) (tools.Ca
 			return tools.CallOutput{}, ctxErr
 		}
 		return tools.CallOutput{
-			Content: "browser_snapshot failed: " + oneLineSafe(err.Error(), 220),
+			Content: "browser_snapshot failed: " + ui.ClipOneLine(err.Error(), 220),
 			Summary: "snapshot failed",
 			IsError: true,
 		}, nil
@@ -1172,7 +1173,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 	target, found := m.lookupRef(ref)
 	if !found {
 		return tools.CallOutput{
-			Content: fmt.Sprintf("browser_click: unknown element ref %q; run browser_snapshot to refresh refs", oneLineSafe(ref, 32)),
+			Content: fmt.Sprintf("browser_click: unknown element ref %q; run browser_snapshot to refresh refs", ui.ClipOneLine(ref, 32)),
 			Summary: "unknown ref",
 			IsError: true,
 		}, nil
@@ -1217,7 +1218,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 				return out, abortErr
 			}
 			return tools.CallOutput{
-				Content: "browser_click blocked: " + oneLineSafe(vErr.Error(), 220),
+				Content: "browser_click blocked: " + ui.ClipOneLine(vErr.Error(), 220),
 				Summary: "blocked",
 				IsError: true,
 			}, nil
@@ -1229,7 +1230,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 				return out, abortErr
 			}
 			return tools.CallOutput{
-				Content: "browser_click denied: " + oneLineSafe(authErr.Error(), 200),
+				Content: "browser_click denied: " + ui.ClipOneLine(authErr.Error(), 200),
 				Summary: "denied",
 				IsError: true,
 			}, nil
@@ -1280,7 +1281,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 		}
 		msg := "element is not clickable"
 		if clickErr != nil {
-			msg = oneLineSafe(clickErr.Error(), 200)
+			msg = ui.ClipOneLine(clickErr.Error(), 200)
 		}
 		return tools.CallOutput{
 			Content: "browser_click failed: " + msg,
@@ -1303,7 +1304,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 			return out, abortErr
 		}
 		return tools.CallOutput{
-			Content: "browser_click blocked: " + oneLineSafe(blocked.Error(), 220),
+			Content: "browser_click blocked: " + ui.ClipOneLine(blocked.Error(), 220),
 			Summary: "blocked",
 			IsError: true,
 		}, nil
@@ -1349,7 +1350,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 	target, found := m.lookupRef(ref)
 	if !found {
 		return tools.CallOutput{
-			Content: fmt.Sprintf("browser_type: unknown element ref %q; run browser_snapshot to refresh refs", oneLineSafe(ref, 32)),
+			Content: fmt.Sprintf("browser_type: unknown element ref %q; run browser_snapshot to refresh refs", ui.ClipOneLine(ref, 32)),
 			Summary: "unknown ref",
 			IsError: true,
 		}, nil
@@ -1412,7 +1413,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 			return tools.CallOutput{}, ctxErr
 		}
 		return tools.CallOutput{
-			Content: "browser_type failed to focus element: " + oneLineSafe(focusErr.Error(), 200),
+			Content: "browser_type failed to focus element: " + ui.ClipOneLine(focusErr.Error(), 200),
 			Summary: "focus failed",
 			IsError: true,
 		}, nil
@@ -1423,7 +1424,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 			return tools.CallOutput{}, ctxErr
 		}
 		return tools.CallOutput{
-			Content: "browser_type failed: " + oneLineSafe(err.Error(), 200),
+			Content: "browser_type failed: " + ui.ClipOneLine(err.Error(), 200),
 			Summary: "type failed",
 			IsError: true,
 		}, nil
@@ -1455,7 +1456,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 				return out, abortErr
 			}
 			return tools.CallOutput{
-				Content: "browser_type submit blocked: " + oneLineSafe(blocked.Error(), 220),
+				Content: "browser_type submit blocked: " + ui.ClipOneLine(blocked.Error(), 220),
 				Summary: "blocked",
 				IsError: true,
 			}, nil
@@ -1521,7 +1522,7 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 			return tools.CallOutput{}, ctxErr
 		}
 		return tools.CallOutput{
-			Content: "browser_screenshot failed: " + oneLineSafe(err.Error(), 220),
+			Content: "browser_screenshot failed: " + ui.ClipOneLine(err.Error(), 220),
 			Summary: "screenshot failed",
 			IsError: true,
 		}, nil
@@ -1553,7 +1554,7 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 	meta, err := m.opts.Artifacts.ImportMedia("browser-screenshot.png", bytes.NewReader(pngBytes))
 	if err != nil {
 		return tools.CallOutput{
-			Content: "browser_screenshot: save media artifact: " + oneLineSafe(err.Error(), 200),
+			Content: "browser_screenshot: save media artifact: " + ui.ClipOneLine(err.Error(), 200),
 			Summary: "save failed",
 			IsError: true,
 		}, nil
@@ -1562,7 +1563,7 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 	mediaPath, err := m.opts.Artifacts.MediaPath(meta.ID)
 	if err != nil {
 		return tools.CallOutput{
-			Content: "browser_screenshot: resolve media artifact: " + oneLineSafe(err.Error(), 200),
+			Content: "browser_screenshot: resolve media artifact: " + ui.ClipOneLine(err.Error(), 200),
 			Summary: "save failed",
 			IsError: true,
 		}, nil
@@ -1572,8 +1573,8 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 
 	return tools.CallOutput{
 		Content: fmt.Sprintf("Saved browser screenshot as media artifact %q (id: %s, %d bytes); inspect via /artifacts.",
-			oneLineSafe(meta.Name, 80), oneLineSafe(meta.ID, 40), meta.Size),
-		Summary: fmt.Sprintf("artifact %s · %d KB", oneLineSafe(meta.ID, 24), (meta.Size+1023)/1024),
+			ui.ClipOneLine(meta.Name, 80), ui.ClipOneLine(meta.ID, 40), meta.Size),
+		Summary: fmt.Sprintf("artifact %s · %d KB", ui.ClipOneLine(meta.ID, 24), (meta.Size+1023)/1024),
 	}, nil
 }
 
@@ -1614,7 +1615,7 @@ func (m *Manager) CloseTool(ctx context.Context, ac tools.AgentContext) (tools.C
 	m.forgetApprovals()
 	if err := m.shutdownBrowser(true); err != nil {
 		return tools.CallOutput{
-			Content: "browser_close warning: " + oneLineSafe(err.Error(), 200),
+			Content: "browser_close warning: " + ui.ClipOneLine(err.Error(), 200),
 			Summary: "closed with warning",
 		}, nil
 	}
@@ -1869,7 +1870,7 @@ func (m *Manager) verifyCommittedPage(
 		m.refs = nil
 		m.stateMu.Unlock()
 		return "", "", &tools.CallOutput{
-			Content: toolName + " blocked: committed page URL is not permitted (" + oneLineSafe(err.Error(), 180) + ")",
+			Content: toolName + " blocked: committed page URL is not permitted (" + ui.ClipOneLine(err.Error(), 180) + ")",
 			Summary: "blocked",
 			IsError: true,
 		}

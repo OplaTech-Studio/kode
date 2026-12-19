@@ -7,6 +7,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // Provider adapts Manager's frozen session-start MCP tools to tools.Provider.
@@ -48,7 +49,7 @@ func (t *mcpTool) Risk(args json.RawMessage) (tools.RiskLevel, string) {
 	if preview == "" || preview == "{}" {
 		return tools.RiskExecShell, t.info.ExposedName
 	}
-	return tools.RiskExecShell, t.info.ExposedName + ": " + singleLineTermSafe(preview, 72)
+	return tools.RiskExecShell, t.info.ExposedName + ": " + ui.ClipOneLine(preview, 72)
 }
 
 func (t *mcpTool) Execute(ctx context.Context, args json.RawMessage) (tools.CallOutput, error) {

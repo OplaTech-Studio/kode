@@ -243,7 +243,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 				return CallOutput{}, ctxErr
 			}
 			return CallOutput{
-				Content: "start background command failed: " + oneLineTermSafe(err.Error(), 240),
+				Content: "start background command failed: " + ui.ClipOneLine(err.Error(), 240),
 				Summary: "exec error",
 				IsError: true,
 			}, nil
@@ -252,7 +252,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			Content: fmt.Sprintf(
 				"started background process %s\ncommand: %s\nuse bash_output with id %q to read output and bash_kill to stop it",
 				id,
-				oneLineTermSafe(cmdStr, 200),
+				ui.ClipOneLine(cmdStr, 200),
 				id,
 			),
 			Summary: "started " + id,

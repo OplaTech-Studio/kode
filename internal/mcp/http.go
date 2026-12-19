@@ -19,6 +19,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -366,7 +367,7 @@ func (c *httpClient) extractResponseFromSSE(body []byte, wantID int64) (rpcEnvel
 
 func (c *httpClient) cleanPreview(raw string) string {
 	clean := c.scrubText(raw)
-	clean = singleLineTermSafe(clean, maxHTTPErrorPreview)
+	clean = ui.ClipOneLine(clean, maxHTTPErrorPreview)
 	return clean
 }
 
