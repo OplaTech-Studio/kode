@@ -439,7 +439,8 @@ func (r *Router) prepareWritableAgentDir(name string, projectScope bool) (dirPat
 	if wt == "" {
 		return "", "", errors.New("workspace worktree root is not configured")
 	}
-	guards, err := r.projectAgentWriteGuards()
+	ws := r.opts.Workspace
+	guards, err := pathguard.NewGuards(ws.WorktreeRoot, ws.HomeDir, ws.UserHomeDir)
 	if err != nil {
 		return "", "", err
 	}
@@ -466,27 +467,6 @@ func (r *Router) prepareWritableAgentDir(name string, projectScope bool) (dirPat
 		}
 	}
 	return projAgents, target, nil
-}
-
-func (r *Router) projectAgentWriteGuards() ([]*pathguard.Guard, error) {
-	g, err := pathguard.New(r.opts.Workspace.WorktreeRoot, r.opts.Workspace.HomeDir)
-	if err != nil {
-		return nil, err
-	}
-	guards := []*pathguard.Guard{g}
-	if r.opts.Workspace.UserHomeDir != "" {
-		userKode := filepath.Join(r.opts.Workspace.UserHomeDir, ".kode")
-		if filepath.Clean(userKode) != filepath.Clean(r.opts.Workspace.HomeDir) {
-			if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
-				ug, uErr := pathguard.New(r.opts.Workspace.WorktreeRoot, userKode)
-				if uErr != nil {
-					return nil, uErr
-				}
-				guards = append(guards, ug)
-			}
-		}
-	}
-	return guards, nil
 }
 
 func ensureRealDir(path string, perm os.FileMode) error {

@@ -870,24 +870,7 @@ func buildAgentGuards(ws config.WorkspacePaths) ([]*pathguard.Guard, error) {
 	if strings.TrimSpace(ws.WorktreeRoot) == "" {
 		return nil, nil
 	}
-	g, err := pathguard.New(ws.WorktreeRoot, ws.HomeDir)
-	if err != nil {
-		return nil, err
-	}
-	guards := []*pathguard.Guard{g}
-	if ws.UserHomeDir != "" {
-		userKode := filepath.Join(ws.UserHomeDir, ".kode")
-		if filepath.Clean(userKode) != filepath.Clean(ws.HomeDir) {
-			if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
-				ug, uErr := pathguard.New(ws.WorktreeRoot, userKode)
-				if uErr != nil {
-					return nil, uErr
-				}
-				guards = append(guards, ug)
-			}
-		}
-	}
-	return guards, nil
+	return pathguard.NewGuards(ws.WorktreeRoot, ws.HomeDir, ws.UserHomeDir)
 }
 
 func isProjectAgentPathBlocked(guards []*pathguard.Guard, relOS string) (blocked bool, inKodeHome bool) {

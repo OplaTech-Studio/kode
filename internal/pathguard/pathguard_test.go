@@ -293,3 +293,60 @@ func TestCheckAll(t *testing.T) {
 		}
 	})
 }
+
+func TestNewGuards(t *testing.T) {
+	t.Parallel()
+
+	base := evalTemp(t)
+	wt := filepath.Join(base, "wt")
+	mkdir(t, wt)
+	custom := filepath.Join(base, "custom-kode")
+	mkdir(t, custom)
+	withKode := filepath.Join(base, "home-with-kode")
+	mkdir(t, filepath.Join(withKode, ".kode"))
+	withFile := filepath.Join(base, "home-with-file")
+	mkdir(t, withFile)
+	if err := os.WriteFile(filepath.Join(withFile, ".kode"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name, kodeHome, userHome string
+		want                     int
+	}{
+		{"no user home", custom, "", 1},
+		{"user ~/.kode is the kode home", filepath.Join(withKode, ".kode"), withKode, 1},
+		{"user ~/.kode is another directory", custom, withKode, 2},
+		{"user ~/.kode does not exist", custom, filepath.Join(base, "missing"), 1},
+		{"user ~/.kode is a file", custom, withFile, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			guards, err := pathguard.NewGuards(wt, tc.kodeHome, tc.userHome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(guards) != tc.want {
+				t.Fatalf("got %d guards, want %d", len(guards), tc.want)
+			}
+			if err := guards[0].CheckRead(filepath.Join(tc.kodeHome, "x")); !errors.Is(err, pathguard.ErrKodeHome) {
+				t.Errorf("kode home: got %v, want ErrKodeHome", err)
+			}
+		})
+	}
+
+	t.Run("second guard blocks the default kode home", func(t *testing.T) {
+		guards, err := pathguard.NewGuards(wt, custom, withKode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := guards[1].CheckRead(filepath.Join(withKode, ".kode", "config.yaml")); !errors.Is(err, pathguard.ErrKodeHome) {
+			t.Fatalf("got %v, want ErrKodeHome", err)
+		}
+	})
+	t.Run("missing worktree fails", func(t *testing.T) {
+		if _, err := pathguard.NewGuards(filepath.Join(base, "no-such-wt"), custom, withKode); err == nil {
+			t.Fatal("want an error for a missing worktree")
+		}
+	})
+}

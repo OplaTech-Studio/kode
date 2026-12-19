@@ -21,6 +21,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 const (
@@ -191,7 +192,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 
 	idx.store.purgeMissingWorktrees(ctx)
 
-	guards, err := buildIndexGuards(idx.ws.WorktreeRoot, idx.ws.HomeDir, idx.ws.UserHomeDir)
+	guards, err := pathguard.NewGuards(idx.ws.WorktreeRoot, idx.ws.HomeDir, idx.ws.UserHomeDir)
 	if err != nil {
 		return SyncStats{}, err
 	}

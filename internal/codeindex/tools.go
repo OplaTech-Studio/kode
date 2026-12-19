@@ -596,7 +596,7 @@ func sliceSafeUTF8(s string, maxBytes int) string {
 }
 
 func (idx *Indexer) guardsOrOutput(prefix string) ([]*pathguard.Guard, *tools.CallOutput) {
-	guards, err := buildIndexGuards(idx.ws.WorktreeRoot, idx.ws.HomeDir, idx.ws.UserHomeDir)
+	guards, err := pathguard.NewGuards(idx.ws.WorktreeRoot, idx.ws.HomeDir, idx.ws.UserHomeDir)
 	if err != nil {
 		msg := err.Error()
 		if prefix != "" {

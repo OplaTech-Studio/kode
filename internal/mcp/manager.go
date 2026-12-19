@@ -183,9 +183,9 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	}
 
 	if strings.TrimSpace(opts.Workspace.WorktreeRoot) != "" && strings.TrimSpace(opts.Workspace.HomeDir) != "" {
-		guards, err := buildMCPPathGuards(opts.Workspace)
+		guards, err := pathguard.NewGuards(opts.Workspace.WorktreeRoot, opts.Workspace.HomeDir, opts.Workspace.UserHomeDir)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("mcp: %w", err)
 		}
 		m.guards = guards
 	}
@@ -1653,25 +1653,4 @@ func formatMCPArgsPreview(raw json.RawMessage, scrub func(string) string) string
 		s = scrub(s)
 	}
 	return singleLineTermSafe(s, maxArgsPreviewRunes)
-}
-
-func buildMCPPathGuards(ws config.WorkspacePaths) ([]*pathguard.Guard, error) {
-	g, err := pathguard.New(ws.WorktreeRoot, ws.HomeDir)
-	if err != nil {
-		return nil, fmt.Errorf("mcp: %w", err)
-	}
-	guards := []*pathguard.Guard{g}
-	if ws.UserHomeDir != "" {
-		userKode := filepath.Join(ws.UserHomeDir, ".kode")
-		if filepath.Clean(userKode) != filepath.Clean(ws.HomeDir) {
-			if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
-				ug, uErr := pathguard.New(ws.WorktreeRoot, userKode)
-				if uErr != nil {
-					return nil, fmt.Errorf("mcp: %w", uErr)
-				}
-				guards = append(guards, ug)
-			}
-		}
-	}
-	return guards, nil
 }

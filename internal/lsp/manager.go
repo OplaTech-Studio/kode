@@ -246,9 +246,9 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if opts.WorkspaceRoot == nil {
 		return nil, errors.New("lsp: WorkspaceRoot (*os.Root) is required")
 	}
-	guards, err := buildLSPGuards(opts.Workspace)
+	guards, err := pathguard.NewGuards(opts.Workspace.WorktreeRoot, opts.Workspace.HomeDir, opts.Workspace.UserHomeDir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("lsp: %w", err)
 	}
 	lookFn := opts.LookPath
 	if lookFn == nil {
@@ -1017,27 +1017,6 @@ func candidateNames(lang string) []string {
 		}
 	}
 	return nil
-}
-
-func buildLSPGuards(ws config.WorkspacePaths) ([]*pathguard.Guard, error) {
-	g, err := pathguard.New(ws.WorktreeRoot, ws.HomeDir)
-	if err != nil {
-		return nil, fmt.Errorf("lsp: %w", err)
-	}
-	guards := []*pathguard.Guard{g}
-	if ws.UserHomeDir != "" {
-		userKode := filepath.Join(ws.UserHomeDir, ".kode")
-		if userKode != filepath.Clean(ws.HomeDir) {
-			if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
-				ug, uErr := pathguard.New(ws.WorktreeRoot, userKode)
-				if uErr != nil {
-					return nil, fmt.Errorf("lsp: %w", uErr)
-				}
-				guards = append(guards, ug)
-			}
-		}
-	}
-	return guards, nil
 }
 
 func readTextViaRoot(root *os.Root, relOS, display string) (string, error) {

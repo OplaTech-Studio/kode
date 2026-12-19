@@ -21,24 +21,9 @@ func newPathGuards(ws config.WorkspacePaths) ([]*pathguard.Guard, error) {
 			return nil, fmt.Errorf("tools: create kode home: %w", err)
 		}
 	}
-	g, err := pathguard.New(ws.WorktreeRoot, ws.HomeDir)
+	guards, err := pathguard.NewGuards(ws.WorktreeRoot, ws.HomeDir, ws.UserHomeDir)
 	if err != nil {
 		return nil, fmt.Errorf("tools: %w", err)
-	}
-	guards := []*pathguard.Guard{g}
-	if ws.UserHomeDir == "" {
-		return guards, nil
-	}
-	userKode := filepath.Join(ws.UserHomeDir, ".kode")
-	if userKode == filepath.Clean(ws.HomeDir) {
-		return guards, nil
-	}
-	if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
-		ug, err := pathguard.New(ws.WorktreeRoot, userKode)
-		if err != nil {
-			return nil, fmt.Errorf("tools: %w", err)
-		}
-		guards = append(guards, ug)
 	}
 	return guards, nil
 }

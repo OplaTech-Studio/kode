@@ -59,6 +59,33 @@ func New(worktreeRoot, kodeHome string) (*Guard, error) {
 	return g, nil
 }
 
+// NewGuards builds the guards for worktreeRoot, one per kode home: kodeHome
+// first, then userHome/.kode when userHome is set and that is another existing
+// directory (a custom kode home leaves the default ~/.kode just as private).
+// The first guard also answers worktree and git metadata questions.
+func NewGuards(worktreeRoot, kodeHome, userHome string) ([]*Guard, error) {
+	g, err := New(worktreeRoot, kodeHome)
+	if err != nil {
+		return nil, err
+	}
+	guards := []*Guard{g}
+	if userHome == "" {
+		return guards, nil
+	}
+	userKode := filepath.Join(userHome, ".kode")
+	if userKode == filepath.Clean(kodeHome) {
+		return guards, nil
+	}
+	if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
+		ug, err := New(worktreeRoot, userKode)
+		if err != nil {
+			return nil, err
+		}
+		guards = append(guards, ug)
+	}
+	return guards, nil
+}
+
 // Location is where a path resolves after following every symlink.
 type Location struct {
 	Abs           string
