@@ -460,7 +460,7 @@ func hasBlockedInternalSegment(slash string) bool {
 		}
 	}
 	lower := strings.ToLower(slash)
-	return lower == subagentWorktreesRelDir || strings.HasPrefix(lower, subagentWorktreesRelDir+"/")
+	return lower == tools.WorktreesDir || strings.HasPrefix(lower, tools.WorktreesDir+"/")
 }
 
 func statInRoot(root *os.Root, relOS, display string) (os.FileInfo, *tools.CallOutput) {

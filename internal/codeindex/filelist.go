@@ -12,6 +12,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 const (
@@ -264,7 +265,7 @@ func (f *FileList) scanOnce() ([]string, bool) {
 
 		isDir := d.IsDir()
 		name := d.Name()
-		if strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, subagentWorktreesRelDir) {
+		if strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir) {
 			if isDir {
 				return fs.SkipDir
 			}
