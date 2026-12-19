@@ -772,27 +772,16 @@ func buildSkillGuards(ws config.WorkspacePaths) ([]*pathguard.Guard, []string, e
 	if ws.WorktreeRoot == "" {
 		return nil, nil, nil
 	}
-	g, err := pathguard.New(ws.WorktreeRoot, ws.HomeDir)
+	guards, err := pathguard.NewGuards(ws.WorktreeRoot, ws.HomeDir, ws.UserHomeDir)
 	if err != nil {
 		return nil, nil, err
 	}
-	guards := []*pathguard.Guard{g}
 	var allowed []string
 	if ws.HomeDir != "" {
 		allowed = append(allowed, canonicalOrClean(filepath.Join(ws.HomeDir, "skills")))
 	}
 	if ws.UserHomeDir != "" {
-		userKode := filepath.Join(ws.UserHomeDir, ".kode")
-		allowed = append(allowed, canonicalOrClean(filepath.Join(userKode, "skills")))
-		if filepath.Clean(userKode) != filepath.Clean(ws.HomeDir) {
-			if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
-				ug, uErr := pathguard.New(ws.WorktreeRoot, userKode)
-				if uErr != nil {
-					return nil, nil, uErr
-				}
-				guards = append(guards, ug)
-			}
-		}
+		allowed = append(allowed, canonicalOrClean(filepath.Join(ws.UserHomeDir, ".kode", "skills")))
 	}
 	return guards, allowed, nil
 }

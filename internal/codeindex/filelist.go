@@ -213,7 +213,7 @@ func (f *FileList) startScanLocked() chan struct{} {
 }
 
 func (f *FileList) scanOnce() ([]string, bool) {
-	guards, err := buildIndexGuards(f.ws.WorktreeRoot, f.ws.HomeDir, f.ws.UserHomeDir)
+	guards, err := pathguard.NewGuards(f.ws.WorktreeRoot, f.ws.HomeDir, f.ws.UserHomeDir)
 	if err != nil {
 		return nil, false
 	}

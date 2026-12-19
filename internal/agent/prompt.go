@@ -372,22 +372,9 @@ func NewWorkspaceRules(root *os.Root, worktreeRoot, kodeHome, userHome string) (
 	if root == nil {
 		return nil, errors.New("workspace rules: *os.Root is required")
 	}
-	g, err := pathguard.New(worktreeRoot, kodeHome)
+	guards, err := pathguard.NewGuards(worktreeRoot, kodeHome, userHome)
 	if err != nil {
 		return nil, fmt.Errorf("workspace rules: %w", err)
-	}
-	guards := []*pathguard.Guard{g}
-	if userHome != "" {
-		userKode := filepath.Join(userHome, ".kode")
-		if userKode != filepath.Clean(kodeHome) {
-			if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
-				ug, uErr := pathguard.New(worktreeRoot, userKode)
-				if uErr != nil {
-					return nil, fmt.Errorf("workspace rules: %w", uErr)
-				}
-				guards = append(guards, ug)
-			}
-		}
 	}
 	return &WorkspaceRules{root: root, guards: guards}, nil
 }

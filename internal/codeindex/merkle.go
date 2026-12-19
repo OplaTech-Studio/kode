@@ -113,27 +113,6 @@ func unprintablePath(p string) bool {
 	return strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
-func buildIndexGuards(worktreeRoot, homeKodeDir, userHomeDir string) ([]*pathguard.Guard, error) {
-	g, err := pathguard.New(worktreeRoot, homeKodeDir)
-	if err != nil {
-		return nil, err
-	}
-	guards := []*pathguard.Guard{g}
-	if userHomeDir != "" {
-		userKode := filepath.Join(userHomeDir, ".kode")
-		if userKode != filepath.Clean(homeKodeDir) {
-			if info, statErr := os.Stat(userKode); statErr == nil && info.IsDir() {
-				ug, uErr := pathguard.New(worktreeRoot, userKode)
-				if uErr != nil {
-					return nil, uErr
-				}
-				guards = append(guards, ug)
-			}
-		}
-	}
-	return guards, nil
-}
-
 // walkCandidates walks root and returns the files to index, sorted by path.
 // baseRules (git's exclude files) apply below every .gitignore. When more than
 // maxFiles files qualify, the walk stops and truncatedAt is maxFiles.
