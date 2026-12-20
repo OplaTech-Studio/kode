@@ -21,7 +21,11 @@ jobs:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
+      # Depth 2 gives touched-coverage its base: on a pull request HEAD is the
+      # merge commit and HEAD^1 the base branch tip; on main, the previous tip.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
 
       - uses: actions/setup-go@v7
         with:
@@ -32,6 +36,11 @@ jobs:
       # architecture gates, govulncheck.
       - name: make check
         run: make check
+
+      # Warns, never fails: GitHub annotations and a job summary list changed
+      # code that no test executes.
+      - name: make touched-coverage
+        run: make touched-coverage COVER_BASE=HEAD^1
 
       # The integration tests need zsh and gofmt and skip the gopls and
       # rust-analyzer cases when those are absent; gopls is installed so its

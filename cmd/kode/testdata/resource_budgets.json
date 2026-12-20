@@ -1,0 +1,32 @@
+{
+  "prompt": [
+    {
+      "mode": "print",
+      "system_bytes": 1260,
+      "tool_schema_bytes": 17648,
+      "tools": 34,
+      "reason": "measured on main @ 1f8c3ef when the budget gate was added"
+    },
+    {
+      "mode": "interactive",
+      "system_bytes": 1336,
+      "tool_schema_bytes": 18742,
+      "tools": 36,
+      "reason": "measured on main @ 1f8c3ef when the budget gate was added"
+    }
+  ],
+  "binary": [
+    {
+      "platform": "darwin/arm64",
+      "stripped_bytes": 24580562,
+      "max_drift_percent": 2,
+      "reason": "measured on main @ 1f8c3ef (go1.27.5, -trimpath -ldflags '-s -w') when the budget gate was added"
+    },
+    {
+      "platform": "linux/amd64",
+      "stripped_bytes": 26210064,
+      "max_drift_percent": 2,
+      "reason": "measured on ubuntu-latest in CI run 50594342055 (go1.27.5, -trimpath -ldflags '-s -w') when the budget gate was added"
+    }
+  ]
+}
