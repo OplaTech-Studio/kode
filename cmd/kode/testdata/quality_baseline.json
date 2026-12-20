@@ -302,13 +302,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "cmd/kode:TestQualityGatesRejectViolations",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "cmd/kode:TestRewindModesConversationPersistenceTodosAndPrefixInvariance",
       "value": 38,
       "reason": "existing debt when the quality gates were added",
@@ -2101,13 +2094,6 @@
     },
     {
       "rule": "func-lines",
-      "key": "cmd/kode:TestQualityGatesRejectViolations",
-      "value": 153,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "cmd/kode:TestRewindModesConversationPersistenceTodosAndPrefixInvariance",
       "value": 184,
       "reason": "existing debt when the quality gates were added",
@@ -2565,13 +2551,6 @@
       "rule": "path-containment-by-string",
       "key": "internal/tools:sharedFSState.resolveWritableRelPath",
       "value": 2,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "utf8-backoff-loop",
-      "key": "internal/tools:Truncator.Truncate",
-      "value": 1,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     }

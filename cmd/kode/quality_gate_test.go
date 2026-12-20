@@ -188,7 +188,7 @@ func startsWithDotDot(e ast.Expr) bool {
 
 // checkQualityOwnership finds logic that has an owning package written
 // somewhere else: deciding whether a path escapes a directory by comparing
-// its spelling with "..", and the loop that backs a byte offset up to a rune
+// its spelling with "..", and the loop that moves a byte offset to a rune
 // start to cut a string without splitting a UTF-8 sequence.
 func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFinding {
 	if s.isTest() {
@@ -240,8 +240,9 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 	return out
 }
 
-// isRuneStartBackoff matches a loop condition "i > 0 && !utf8.RuneStart(...)"
-// in either operand order.
+// isRuneStartBackoff matches a loop condition that moves a byte offset until
+// it reaches a rune start, "i > 0 && !utf8.RuneStart(...)" to cut a head or
+// "i < len(s) && !utf8.RuneStart(...)" to cut a tail, in either operand order.
 func isRuneStartBackoff(cond ast.Expr, byName map[string]string) bool {
 	and, ok := cond.(*ast.BinaryExpr)
 	if !ok || and.Op != token.LAND {
@@ -743,6 +744,9 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 		{"utf8 back-off loop outside textutil", map[string]string{
 			"internal/p/t.go": "package p\n\nimport \"unicode/utf8\"\n\nfunc trunc(s string, n int) string {\n\tfor n > 0 && !utf8.RuneStart(s[n]) {\n\t\tn--\n\t}\n\treturn s[:n]\n}\n",
 		}, func(fs []qualityFinding) error { return has(fs, ruleUTF8BackoffLoop, "internal/p:trunc") }},
+		{"utf8 forward tail-cut loop outside textutil", map[string]string{
+			"internal/p/t.go": "package p\n\nimport \"unicode/utf8\"\n\nfunc tail(s string, n int) string {\n\tstart := len(s) - n\n\tfor start < len(s) && !utf8.RuneStart(s[start]) {\n\t\tstart++\n\t}\n\treturn s[start:]\n}\n",
+		}, func(fs []qualityFinding) error { return has(fs, ruleUTF8BackoffLoop, "internal/p:tail") }},
 		{"utf8 back-off loop inside textutil is its home", map[string]string{
 			"internal/textutil/t.go": "package textutil\n\nimport \"unicode/utf8\"\n\nfunc Trunc(s string, n int) string {\n\tfor n > 0 && !utf8.RuneStart(s[n]) {\n\t\tn--\n\t}\n\treturn s[:n]\n}\n",
 		}, func(fs []qualityFinding) error { return lacks(fs, ruleUTF8BackoffLoop) }},
@@ -758,37 +762,43 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 		})
 	}
 
-	t.Run("baseline: new and grown fail, shrunk and paid are stale, allowed pass", func(t *testing.T) {
-		findings := []qualityFinding{
-			{ruleFuncLines, "internal/p:new", 200, "p.go:1"},
-			{ruleFuncLines, "internal/p:grew", 300, "p.go:9"},
-			{ruleFuncLines, "internal/p:shrank", 160, "p.go:20"},
-			{ruleClone, "internal/a:x ~ internal/b:y", 0, "a.go:1 ~ b.go:1"},
-		}
-		base := qualityBaseline{
-			Debt: []qualityEntry{
-				{ruleFuncLines, "internal/p:grew", 250, "debt", "2027-01-01"},
-				{ruleFuncLines, "internal/p:shrank", 170, "debt", "2027-01-01"},
-				{ruleFuncLines, "internal/p:paid", 400, "debt", "2027-01-01"},
-			},
-			Allow: []qualityEntry{{ruleClone, "internal/a:x ~ internal/b:y", 0, "two protocols, one frame", "2027-01-01"}},
-		}
-		v := judgeQuality(findings, base)
-		if len(v.failures) != 2 || !strings.Contains(v.failures[0], "internal/p:new") || !strings.Contains(v.failures[1], "grew from 250 to 300") {
-			t.Fatalf("failures = %q", v.failures)
-		}
-		if len(v.stale) != 2 {
-			t.Fatalf("stale = %q", v.stale)
-		}
-		// The update lowers and drops entries; it never adds the new one or raises the grown one.
-		want := []qualityEntry{
+}
+
+// TestQualityBaselineJudge proves the baseline comparison: new and grown
+// violations fail, shrunk and paid entries are stale, allowed ones pass, and
+// the update lowers or drops entries without ever adding or raising one.
+func TestQualityBaselineJudge(t *testing.T) {
+	t.Parallel()
+
+	findings := []qualityFinding{
+		{ruleFuncLines, "internal/p:new", 200, "p.go:1"},
+		{ruleFuncLines, "internal/p:grew", 300, "p.go:9"},
+		{ruleFuncLines, "internal/p:shrank", 160, "p.go:20"},
+		{ruleClone, "internal/a:x ~ internal/b:y", 0, "a.go:1 ~ b.go:1"},
+	}
+	base := qualityBaseline{
+		Debt: []qualityEntry{
 			{ruleFuncLines, "internal/p:grew", 250, "debt", "2027-01-01"},
-			{ruleFuncLines, "internal/p:shrank", 160, "debt", "2027-01-01"},
-		}
-		if !slices.Equal(v.updated.Debt, want) {
-			t.Fatalf("updated debt = %+v, want %+v", v.updated.Debt, want)
-		}
-	})
+			{ruleFuncLines, "internal/p:shrank", 170, "debt", "2027-01-01"},
+			{ruleFuncLines, "internal/p:paid", 400, "debt", "2027-01-01"},
+		},
+		Allow: []qualityEntry{{ruleClone, "internal/a:x ~ internal/b:y", 0, "two protocols, one frame", "2027-01-01"}},
+	}
+	v := judgeQuality(findings, base)
+	if len(v.failures) != 2 || !strings.Contains(v.failures[0], "internal/p:new") || !strings.Contains(v.failures[1], "grew from 250 to 300") {
+		t.Fatalf("failures = %q", v.failures)
+	}
+	if len(v.stale) != 2 {
+		t.Fatalf("stale = %q", v.stale)
+	}
+	// The update lowers and drops entries; it never adds the new one or raises the grown one.
+	want := []qualityEntry{
+		{ruleFuncLines, "internal/p:grew", 250, "debt", "2027-01-01"},
+		{ruleFuncLines, "internal/p:shrank", 160, "debt", "2027-01-01"},
+	}
+	if !slices.Equal(v.updated.Debt, want) {
+		t.Fatalf("updated debt = %+v, want %+v", v.updated.Debt, want)
+	}
 }
 
 // TestQualityRulesTraceToLedger keeps checks and the error ledger in step:

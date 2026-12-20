@@ -38,3 +38,36 @@ func TestTruncateUTF8(t *testing.T) {
 		})
 	}
 }
+
+func TestTailUTF8(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   string
+		max  int
+		want string
+	}{
+		{"fits", "abc", 3, "abc"},
+		{"ascii cut", "abcdef", 4, "cdef"},
+		{"skips a split two-byte rune", "éa", 2, "a"},
+		{"keeps a whole two-byte rune", "béa", 3, "éa"},
+		{"skips a split three-byte rune", "漢ab", 4, "ab"},
+		{"skips a split four-byte rune", "\U0001F600a", 4, "a"},
+		{"only continuation bytes left", "a漢", 2, ""},
+		{"zero", "abc", 0, ""},
+		{"negative", "abc", -1, ""},
+		{"empty", "", 5, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := textutil.TailUTF8(tc.in, tc.max)
+			if got != tc.want {
+				t.Errorf("TailUTF8(%q, %d) = %q, want %q", tc.in, tc.max, got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("TailUTF8(%q, %d) = %q is not valid UTF-8", tc.in, tc.max, got)
+			}
+		})
+	}
+}
