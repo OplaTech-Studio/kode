@@ -11,6 +11,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -267,7 +268,7 @@ func (s *Screen) selectedTextLocked() string {
 			}
 		}
 		if out.Len()+len(text) > maxCopyBytes {
-			out.WriteString(cutRunes(text, maxCopyBytes-out.Len()))
+			out.WriteString(textutil.TruncateUTF8(text, maxCopyBytes-out.Len()))
 			break
 		}
 		out.WriteString(text)
