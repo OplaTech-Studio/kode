@@ -54,10 +54,13 @@ type cliOptions struct {
 	ResumeSession  string
 	PermissionMode string   // --permission-mode; overrides permissions.default_mode
 	Allow          []string // --allow prefixes; this session only, never persisted
-	ShowVersion    bool
-	RunInit        bool
-	InterruptCh    <-chan os.Signal
-	Terminal       ui.Terminal
+	// MaxSteps (--max-steps) caps the steps of one turn of the main agent;
+	// 0 keeps the default.
+	MaxSteps    int
+	ShowVersion bool
+	RunInit     bool
+	InterruptCh <-chan os.Signal
+	Terminal    ui.Terminal
 	// OutputTerminal treats stdout as a terminal, for tests that pass a fake
 	// Terminal and capture the output.
 	OutputTerminal bool
@@ -90,8 +93,10 @@ type app struct {
 	ReadTracker    *tools.ReadTracker
 	Todos          *tools.TodoStore
 	Checkpoints    *tools.CheckpointStore
-	Tools          *tools.Registry
-	toolsRef       atomic.Pointer[tools.Registry]
+	// maxSteps comes from --max-steps.
+	maxSteps int
+	Tools    *tools.Registry
+	toolsRef atomic.Pointer[tools.Registry]
 	// Files is the lazy workspace path cache backing the "@" mention menu.
 	Files *codeindex.FileList
 	// Index is the code index of the main worktree, for /doctor.
@@ -233,6 +238,7 @@ func newApp(opts cliOptions) (*app, error) {
 		logCloser:         logCloser,
 		commandRunner:     opts.CommandRunner,
 		backgroundStarter: opts.BackgroundStarter,
+		maxSteps:          opts.MaxSteps,
 	}, nil
 }
 
@@ -484,6 +490,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 
 	loop := agent.NewLoop(agent.LoopOptions{
 		AgentName:          "main",
+		MaxSteps:           a.maxSteps,
 		MaxTurnInputTokens: a.Config.Agent.MaxTurnInputTokens,
 		DisableAutoRecall:  !a.Config.Memory.AutoRecall,
 		Session:            sess,
