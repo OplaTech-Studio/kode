@@ -835,6 +835,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		ruleFileLines: true, ruleFuncLines: true, ruleCyclomatic: true, ruleCognitive: true,
 		ruleClone: true, rulePathByString: true, ruleUTF8BackoffLoop: true,
 		"deadcode": true, "unparam": true,
+		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
 	}
 	traced := map[string]bool{}
 	for _, e := range ledger.Entries {
@@ -860,16 +861,31 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 	}
 
 	root := repoRootDir(t)
-	wired := []struct{ file, want, check string }{
-		{"Makefile", "\ncheck: fmt lint deadcode test vuln\n", "deadcode"},
-		{".golangci.yml", "\n    - unparam\n", "unparam"},
-	}
-	for _, w := range wired {
-		b, err := os.ReadFile(filepath.Join(root, w.file))
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(b), w.want) {
+		return string(b)
+	}
+	var checkTargets []string
+	for line := range strings.SplitSeq(read("Makefile"), "\n") {
+		if deps, ok := strings.CutPrefix(line, "check:"); ok {
+			checkTargets = strings.Fields(deps)
+		}
+	}
+	for _, target := range []string{"deadcode", "binary-budget"} {
+		if !slices.Contains(checkTargets, target) {
+			t.Errorf("Makefile: check %q is in the ledger but make check no longer runs it (check: %v)", target, checkTargets)
+		}
+	}
+	wired := []struct{ file, want, check string }{
+		{".golangci.yml", "\n    - unparam\n", "unparam"},
+		{".github/workflows/ci.yml", "make touched-coverage", "touched-coverage"},
+		{"cmd/kode/budget_gate_test.go", "func TestPromptSurfaceBudget(", "prompt-budget"},
+	}
+	for _, w := range wired {
+		if !strings.Contains(read(w.file), w.want) {
 			t.Errorf("%s: check %q is in the ledger but no longer wired (want %q)", w.file, w.check, w.want)
 		}
 	}

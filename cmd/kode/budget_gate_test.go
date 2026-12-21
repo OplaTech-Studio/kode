@@ -1,0 +1,345 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// Resource budgets: every surface that grows with features is measured and
+// held to a recorded budget (testdata/resource_budgets.json). The prompt
+// surface, which every request pays for, may not grow at all without a
+// budget raise in the same change; the binary may drift by its tolerance.
+
+const resourceBudgetsPath = "testdata/resource_budgets.json"
+
+var updateResourceBudgets = flag.Bool("update-resource-budgets", false,
+	"lower prompt budgets to the measured values; never raises one")
+
+type promptBudget struct {
+	Mode            string `json:"mode"`
+	SystemBytes     int    `json:"system_bytes"`
+	ToolSchemaBytes int    `json:"tool_schema_bytes"`
+	Tools           int    `json:"tools"`
+	Reason          string `json:"reason"`
+}
+
+type binaryBudget struct {
+	Platform        string `json:"platform"`
+	StrippedBytes   int64  `json:"stripped_bytes"`
+	MaxDriftPercent int    `json:"max_drift_percent"`
+	Reason          string `json:"reason"`
+}
+
+type resourceBudgets struct {
+	Prompt []promptBudget `json:"prompt"`
+	Binary []binaryBudget `json:"binary"`
+}
+
+func readResourceBudgets(path string) (resourceBudgets, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return resourceBudgets{}, err
+	}
+	var b resourceBudgets
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&b); err != nil {
+		return resourceBudgets{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	for _, p := range b.Prompt {
+		if p.Mode == "" || p.Reason == "" {
+			return resourceBudgets{}, fmt.Errorf("%s: prompt budget needs a mode and a reason: %+v", path, p)
+		}
+	}
+	for _, p := range b.Binary {
+		if p.Platform == "" || p.Reason == "" || p.StrippedBytes <= 0 || p.MaxDriftPercent < 0 {
+			return resourceBudgets{}, fmt.Errorf("%s: binary budget needs a platform, a size, a drift and a reason: %+v", path, p)
+		}
+	}
+	return b, nil
+}
+
+// promptSurface is what kode itself puts in front of every request: the
+// system prompt and the tool schemas, with the values that depend on the
+// machine (temporary paths, platform) replaced by fixed placeholders.
+type promptSurface struct {
+	SystemBytes, ToolSchemaBytes, Tools int
+}
+
+// measurePromptSurface decodes a captured chat request. replace lists the
+// machine-specific strings to neutralize, longest first.
+func measurePromptSurface(body []byte, replace []string) (promptSurface, error) {
+	var req struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+		Tools []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return promptSurface{}, fmt.Errorf("decode request: %w", err)
+	}
+	var s promptSurface
+	for _, m := range req.Messages {
+		if m.Role != "system" {
+			continue
+		}
+		var text string
+		if err := json.Unmarshal(m.Content, &text); err != nil {
+			text = string(m.Content)
+		}
+		for _, r := range replace {
+			if r != "" {
+				text = strings.ReplaceAll(text, r, "<machine>")
+			}
+		}
+		s.SystemBytes += len(text)
+	}
+	tools, err := json.Marshal(req.Tools)
+	if err != nil {
+		return promptSurface{}, err
+	}
+	s.ToolSchemaBytes, s.Tools = len(tools), len(req.Tools)
+	return s, nil
+}
+
+// judgePromptBudget returns growth failures and stale (paid) budgets, and
+// the budget lowered to the measurement where it shrank.
+func judgePromptBudget(got promptSurface, b promptBudget) (failures, stale []string, lowered promptBudget) {
+	lowered = b
+	check := func(name string, got int, budget *int) {
+		switch {
+		case got > *budget:
+			failures = append(failures, fmt.Sprintf("%s %s grew from %d to %d: raise it in %s in this change, with the reason",
+				b.Mode, name, *budget, got, resourceBudgetsPath))
+		case got < *budget:
+			stale = append(stale, fmt.Sprintf("%s %s shrank from %d to %d: lower the budget", b.Mode, name, *budget, got))
+			*budget = got
+		}
+	}
+	check("system_bytes", got.SystemBytes, &lowered.SystemBytes)
+	check("tool_schema_bytes", got.ToolSchemaBytes, &lowered.ToolSchemaBytes)
+	check("tools", got.Tools, &lowered.Tools)
+	return failures, stale, lowered
+}
+
+// captureFirstRequest runs kode against a fake model server and returns the
+// body of the first chat request, plus the strings that differ by machine.
+// It sets HOME, so it must not run in parallel with other tests.
+func captureFirstRequest(t *testing.T, printMode bool) ([]byte, []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var first []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		if first == nil {
+			first = b
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, f := range []string{
+			`data: {"choices":[{"delta":{"content":"ok"}}]}`,
+			`data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":1}}`,
+			`data: [DONE]`,
+		} {
+			_, _ = io.WriteString(w, f+"\n\n")
+		}
+	}))
+	defer srv.Close()
+
+	base := t.TempDir()
+	home, kodeHome, repo := filepath.Join(base, "home"), filepath.Join(base, "kode-home"), filepath.Join(base, "repo")
+	for _, d := range []string{home, filepath.Join(repo, "."+"git")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	writeTestProviderConfig(t, kodeHome, srv.URL)
+
+	opts := cliOptions{CWD: repo, HomeDir: kodeHome}
+	stdin := "hi\n"
+	if printMode {
+		opts.PrintPrompt, stdin = "hi", ""
+	}
+	if err := runApp(context.Background(), opts, strings.NewReader(stdin), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("runApp: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if first == nil {
+		t.Fatal("kode sent no request to the model server")
+	}
+	canon, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return first, []string{canon, base, runtime.GOOS + "/" + runtime.GOARCH}
+}
+
+func TestPromptSurfaceBudget(t *testing.T) {
+	// Not parallel: captureFirstRequest sets HOME.
+	budgets, err := readResourceBudgets(resourceBudgetsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byMode := map[string]promptBudget{}
+	for _, b := range budgets.Prompt {
+		byMode[b.Mode] = b
+	}
+	var stale []string
+	for _, mode := range []string{"print", "interactive"} {
+		body, machine := captureFirstRequest(t, mode == "print")
+		got, err := measurePromptSurface(body, machine)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s mode: system %d bytes, %d tools, tool schemas %d bytes", mode, got.SystemBytes, got.Tools, got.ToolSchemaBytes)
+		b, ok := byMode[mode]
+		if !ok {
+			t.Errorf("no prompt budget for mode %q in %s; measured %+v", mode, resourceBudgetsPath, got)
+			continue
+		}
+		failures, s, lowered := judgePromptBudget(got, b)
+		for _, f := range failures {
+			t.Error(f)
+		}
+		stale = append(stale, s...)
+		for i := range budgets.Prompt {
+			if budgets.Prompt[i].Mode == mode {
+				budgets.Prompt[i] = lowered
+			}
+		}
+	}
+	if len(stale) == 0 {
+		return
+	}
+	if *updateResourceBudgets {
+		writeResourceBudgets(t, budgets)
+		t.Logf("lowered %d prompt budgets in %s", len(stale), resourceBudgetsPath)
+		return
+	}
+	for _, s := range stale {
+		t.Errorf("%s (go test ./cmd/kode -run TestPromptSurfaceBudget -update-resource-budgets)", s)
+	}
+}
+
+func writeResourceBudgets(t *testing.T, b resourceBudgets) {
+	t.Helper()
+	raw, err := json.MarshalIndent(b, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resourceBudgetsPath, append(raw, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// judgeBinaryBudget compares a stripped binary size with its platform's
+// budget: past the drift above fails, and past it below asks for a lower
+// budget so the freed room cannot be spent silently.
+func judgeBinaryBudget(size int64, b binaryBudget) error {
+	limit := b.StrippedBytes * int64(100+b.MaxDriftPercent) / 100
+	floor := b.StrippedBytes * int64(100-b.MaxDriftPercent) / 100
+	switch {
+	case size > limit:
+		return fmt.Errorf("%s binary is %d bytes, over its %d budget by more than %d%%: raise it in %s in this change, with the reason",
+			b.Platform, size, b.StrippedBytes, b.MaxDriftPercent, resourceBudgetsPath)
+	case size < floor:
+		return fmt.Errorf("%s binary is %d bytes, under its %d budget by more than %d%%: lower the budget in %s",
+			b.Platform, size, b.StrippedBytes, b.MaxDriftPercent, resourceBudgetsPath)
+	}
+	return nil
+}
+
+const binaryBudgetSubcommand = "binary-budget"
+
+func init() { testSubcommands[binaryBudgetSubcommand] = runBinaryBudget }
+
+// runBinaryBudget checks the stripped binary named by the argument against
+// the budget for this platform. `make binary-budget` builds and passes it.
+func runBinaryBudget() {
+	fail := func(format string, a ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", a...)
+		os.Exit(1)
+	}
+	if len(os.Args) != 4 {
+		fail("usage: %s %s <budgets.json> <binary>", os.Args[0], binaryBudgetSubcommand)
+	}
+	budgets, err := readResourceBudgets(os.Args[2])
+	if err != nil {
+		fail("%v", err)
+	}
+	info, err := os.Stat(os.Args[3])
+	if err != nil {
+		fail("%v", err)
+	}
+	platform := runtime.GOOS + "/" + runtime.GOARCH
+	for _, b := range budgets.Binary {
+		if b.Platform != platform {
+			continue
+		}
+		if err := judgeBinaryBudget(info.Size(), b); err != nil {
+			fail("%v", err)
+		}
+		fmt.Printf("%s binary: %d bytes, budget %d (+/-%d%%)\n", platform, info.Size(), b.StrippedBytes, b.MaxDriftPercent)
+		return
+	}
+	fail("no binary budget for %s in %s; measured %d bytes", platform, os.Args[2], info.Size())
+}
+
+func TestResourceBudgetJudges(t *testing.T) {
+	t.Parallel()
+
+	t.Run("prompt: growth fails, shrink is stale and lowered, equal passes", func(t *testing.T) {
+		b := promptBudget{Mode: "print", SystemBytes: 100, ToolSchemaBytes: 1000, Tools: 10, Reason: "r"}
+		failures, stale, lowered := judgePromptBudget(promptSurface{SystemBytes: 101, ToolSchemaBytes: 900, Tools: 10}, b)
+		if len(failures) != 1 || !strings.Contains(failures[0], "system_bytes grew from 100 to 101") {
+			t.Fatalf("failures = %q", failures)
+		}
+		if len(stale) != 1 || lowered.ToolSchemaBytes != 900 || lowered.SystemBytes != 100 {
+			t.Fatalf("stale = %q, lowered = %+v (growth must never be written back)", stale, lowered)
+		}
+		if f, s, _ := judgePromptBudget(promptSurface{100, 1000, 10}, b); len(f)+len(s) != 0 {
+			t.Fatalf("equal measurement reported %q %q", f, s)
+		}
+	})
+	t.Run("prompt: machine strings are neutralized", func(t *testing.T) {
+		body := func(dir string) []byte {
+			return []byte(`{"messages":[{"role":"system","content":"Working directory: ` + dir + `/repo\nPlatform: plan9/mips"}],"tools":[{"a":1}]}`)
+		}
+		short, err := measurePromptSurface(body("/t/1"), []string{"/t/1", "plan9/mips"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		long, err := measurePromptSurface(body("/private/var/folders/x/T/Test123456789/001"), []string{"/private/var/folders/x/T/Test123456789/001", "plan9/mips"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if short != long || short.Tools != 1 {
+			t.Fatalf("measurements differ by machine: %+v vs %+v", short, long)
+		}
+	})
+	t.Run("binary: drift band", func(t *testing.T) {
+		b := binaryBudget{Platform: "p/a", StrippedBytes: 1000, MaxDriftPercent: 2, Reason: "r"}
+		for size, wantErr := range map[int64]string{1020: "", 980: "", 1021: "over its 1000 budget", 979: "under its 1000 budget"} {
+			err := judgeBinaryBudget(size, b)
+			if (wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), wantErr)) {
+				t.Errorf("size %d: err = %v, want %q", size, err, wantErr)
+			}
+		}
+	})
+}

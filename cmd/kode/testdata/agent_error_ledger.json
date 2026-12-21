@@ -56,6 +56,25 @@
         "found by measuring unparam on main, not by review: attachCodeIndex takes an approver it never uses, readLineNonTTY a prompt it never prints, and several results are never read"
       ],
       "checks": ["unparam"]
+    },
+    {
+      "id": "L7",
+      "class": "Surfaces that every request or every user pays for (prompt, tool schemas, binary) grown without anyone measuring them",
+      "examples": [
+        "the first -p request grew from 12.3 KB (18 tools, main @ 3dc1135) to 20.4 KB (36 tools, d14a59f) within a day; the browser and debugger merge alone added 14 tool schemas",
+        "96fd22d then had to drop artifact_write and plan_submit from headless sessions: a DeepSeek baseline scored 8/12 because headless tasks detoured into plan tools nobody could approve",
+        "the stripped binary grew from 22.3 MB to 24.6 MB (+10.4%) over the same three days; no harm from this growth has been found, so it gets a drift budget rather than a freeze"
+      ],
+      "checks": ["prompt-budget", "binary-budget"]
+    },
+    {
+      "id": "L8",
+      "class": "Behavior changed without a test that runs the changed code",
+      "examples": [
+        "bdc6be8 fix(checkpoints): keep walking past unreadable entries, changed production code with no test",
+        "610302f fix(tools): prune exited background entries synchronously, changed production code with no test"
+      ],
+      "checks": ["touched-coverage"]
     }
   ],
   "unchecked": [
@@ -66,6 +85,14 @@
     {
       "class": "Ineffectual assignments and unused declarations",
       "reason": "already enforced by ineffassign and unused in the default golangci-lint set, with 0 findings"
+    },
+    {
+      "class": "Product paths broken in the built binary while in-process tests pass",
+      "reason": "no instance found; about 80 runApp tests already drive -p, json and stream-json golden output, exit codes and the REPL against a fake model server, and startup is gated by TestStartupLatencyAndLazyInitGate"
+    },
+    {
+      "class": "Vet findings and data races",
+      "reason": "already enforced: govet runs in the default golangci-lint set and make test runs every package with -race"
     }
   ]
 }

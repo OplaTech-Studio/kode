@@ -1,4 +1,4 @@
-.PHONY: run build test test-integration bench lint fmt vuln deadcode check
+.PHONY: run build test test-integration bench lint fmt vuln deadcode binary-budget touched-coverage check
 
 # Link-time version stamp read by `kode --version` (see cmd/kode/version.go).
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -55,5 +55,31 @@ deadcode:
 	if [ -n "$$paid" ]; then echo "no longer dead, remove from $(DEADCODE_BASELINE):"; echo "$$paid"; fi; \
 	[ -z "$$new" ] && [ -z "$$paid" ]
 
+# The stripped binary, built the way a release is, must stay within its
+# platform's budget in cmd/kode/testdata/resource_budgets.json. The check runs
+# from the cmd/kode test binary, which holds the budget logic and its tests.
+binary-budget:
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	go build -trimpath -ldflags "-s -w" -o "$$tmp/kode" ./cmd/kode; \
+	go test -c -o "$$tmp/kode.test" ./cmd/kode; \
+	"$$tmp/kode.test" binary-budget cmd/kode/testdata/resource_budgets.json "$$tmp/kode"
+
+# Warns, without failing, about every hunk changed since COVER_BASE that no
+# test executes. Coverage spans packages (-coverpkg) so a cmd/kode test that
+# drives internal code counts; -race already ran in make test, which is also
+# the gate for test failures: a test that fails only under coverage
+# instrumentation (wall-clock budgets) is reported as a warning here.
+COVER_BASE ?= origin/main
+touched-coverage:
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	if ! go test -count=1 -coverpkg=./... -coverprofile="$$tmp/cover.out" ./... > "$$tmp/test.log" 2>&1; then \
+		echo "::warning title=Coverage run had failures::make test is the gate for failures; these also failed in the coverage run, which slows wall-clock tests:"; \
+		grep -E -- '--- FAIL|^FAIL' "$$tmp/test.log" || true; \
+	fi; \
+	[ -s "$$tmp/cover.out" ] || { echo "::warning title=No coverage profile::touched coverage was not computed"; exit 0; }; \
+	git diff -U0 --no-color $$(git merge-base $(COVER_BASE) HEAD) -- '*.go' ':(exclude)*_test.go' > "$$tmp/diff"; \
+	go test -c -o "$$tmp/kode.test" ./cmd/kode; \
+	"$$tmp/kode.test" touched-coverage "$$tmp/diff" "$$tmp/cover.out"
+
 # Definition of done for every change.
-check: fmt lint deadcode test vuln
+check: fmt lint deadcode binary-budget test vuln
