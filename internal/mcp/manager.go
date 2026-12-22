@@ -205,7 +205,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	globalTrust, gtErr := config.LoadMCPTrust(m.globalTrustPath)
 	if gtErr != nil {
-		m.addNotice("global mcp-trust.yaml unreadable: " + m.scrubAndSafe(gtErr.Error(), 180))
+		m.addNotice("global mcp-trust.yaml unreadable, so every global MCP server is untrusted; fix or delete it: " + gtErr.Error())
 	}
 	projectTrust, ptErr := config.LoadMCPTrust(m.projectTrustPath)
 	if ptErr != nil {
@@ -221,17 +221,16 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		enabled := srvCfg.IsEnabled()
 		trust := TrustTrusted
 		pinnedTools := ""
-		if rec, ok := globalTrust.Servers[name]; ok {
-			if rec.Enabled != nil {
-				enabled = *rec.Enabled
-			}
-			if subtle.ConstantTimeCompare([]byte(rec.DefinitionSHA256), []byte(defSum)) == 1 {
-				if !rec.Trusted && rec.DefinitionSHA256 != "" {
-					trust = TrustUntrusted
-				} else {
-					pinnedTools = rec.ToolsSHA256
-				}
-			}
+		rec, recorded := globalTrust.Servers[name]
+		if rec.Enabled != nil {
+			enabled = *rec.Enabled
+		}
+		// A global server is trusted until the user revokes it. A revocation
+		// outlives an edit of the definition, and an unreadable file may hold one.
+		if gtErr != nil || recorded && !rec.Trusted {
+			trust = TrustUntrusted
+		} else if subtle.ConstantTimeCompare([]byte(rec.DefinitionSHA256), []byte(defSum)) == 1 {
+			pinnedTools = rec.ToolsSHA256
 		}
 		state := ConnDisconnected
 		if !enabled {
@@ -705,8 +704,9 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		return errors.New(msg)
 	}
 
-	if m.closed.Load() {
-		// Close ran while this server was starting; do not leave it running.
+	if m.closed.Load() || !srv.enabled || srv.trust != TrustTrusted {
+		// Closed, disabled or untrusted while it was starting; do not leave
+		// it running.
 		srv.mu.Unlock()
 		_ = client.Close()
 		return errClientClosed
@@ -1382,21 +1382,20 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 		return fmt.Sprintf("trust declined for MCP server %s", srv.name), nil
 	}
 
+	if !toolsModified {
+		candDigest = ""
+	}
+	// Saved first: trust that cannot be saved is not granted.
+	if err := m.persistServerTrust(srv, true, candDigest); err != nil {
+		return "", err
+	}
 	srv.mu.Lock()
 	srv.trust = TrustTrusted
 	srv.declined = false
-	if toolsModified && candDigest != "" {
-		srv.pinnedToolsDigest = candDigest
-	} else {
-		srv.pinnedToolsDigest = ""
-	}
+	srv.pinnedToolsDigest = candDigest
 	wasEnabled := srv.enabled
-	pinToSave := srv.pinnedToolsDigest
 	srv.mu.Unlock()
 
-	if err := m.persistServerTrust(srv, true, pinToSave); err != nil {
-		return "", err
-	}
 	if !wasEnabled {
 		return fmt.Sprintf("✓ trusted MCP server %s (currently disabled; run /mcp enable %s)", srv.name, srv.name), nil
 	}
@@ -1417,12 +1416,13 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 		return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
 	}
 
-	m.disconnectServer(srv, ConnDisconnected, "")
+	// Untrusted before the disconnect, so a connect in flight sees it.
 	srv.mu.Lock()
 	srv.trust = TrustUntrusted
 	srv.tools = nil
 	srv.pinnedToolsDigest = ""
 	srv.mu.Unlock()
+	m.disconnectServer(srv, ConnDisconnected, "")
 
 	if err := m.persistServerTrust(srv, false, ""); err != nil {
 		return "", err

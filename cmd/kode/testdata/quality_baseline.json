@@ -912,7 +912,7 @@
     {
       "rule": "cognitive",
       "key": "internal/mcp:NewManager",
-      "value": 46,
+      "value": 39,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

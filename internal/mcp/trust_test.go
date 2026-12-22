@@ -3,6 +3,7 @@ package mcp_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,10 +11,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // configureLookup makes env define the named global stdio servers and allow
@@ -186,6 +189,229 @@ func TestFailedTrustSaveIsReported(t *testing.T) {
 			defer mu.Unlock()
 			if !slices.ContainsFunc(notices, func(n string) bool { return strings.Contains(n, "saving MCP trust failed") }) {
 				t.Fatalf("no notice about the failed save, got %q", notices)
+			}
+		})
+	}
+}
+
+// watchedTransport records that the manager closed its server.
+type watchedTransport struct {
+	*fakePipeTransport
+	closed atomic.Bool
+}
+
+func (w *watchedTransport) Close() error {
+	w.closed.Store(true)
+	return w.fakePipeTransport.Close()
+}
+
+// countingStarter is lookupStarter that counts the servers it started.
+func countingStarter(t *testing.T, starts *atomic.Int32) mcp.StdioStarter {
+	t.Helper()
+	serve := lookupStarter(t)
+	return func(ctx context.Context, spec mcp.StdioSpec) (io.ReadWriteCloser, error) {
+		starts.Add(1)
+		return serve(ctx, spec)
+	}
+}
+
+// revokeLookup revokes srv in a session of its own.
+func revokeLookup(t *testing.T, env *redTeamEnv) {
+	t.Helper()
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t)})
+	if _, err := mgr.UntrustServer("srv"); err != nil {
+		t.Fatal(err)
+	}
+	_ = mgr.Close()
+}
+
+// wantRefused starts a session over env and fails unless it starts no server
+// and refuses to call srv.
+func wantRefused(t *testing.T, env *redTeamEnv) *mcp.Manager {
+	t.Helper()
+	var starts atomic.Int32
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: countingStarter(t, &starts)})
+	if err := mgr.DiscoverStartup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	out, err := mgr.CallTool(context.Background(), "srv", "lookup", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.IsError || starts.Load() != 0 {
+		t.Fatalf("revoked server started %d time(s) and answered: %s\nnotices: %v", starts.Load(), out.Content, mgr.Notices())
+	}
+	return mgr
+}
+
+// A trust file that cannot be read may hold a revocation: no global server
+// starts, and the file is left for the user to fix.
+func TestUnreadableTrustFileKeepsRevokedServerOff(t *testing.T) {
+	t.Parallel()
+	appendText := func(text string) func(string) error {
+		return func(path string) error {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(path, append(raw, text...), 0o600)
+		}
+	}
+	cases := []struct {
+		name   string
+		damage func(path string) error
+	}{
+		{"field of a newer version", appendText("schema_version: 2\n")},
+		{"YAML syntax error", appendText("servers: [\n")},
+		{"over 1 MiB", appendText("#" + strings.Repeat("x", 1<<20) + "\n")},
+		{"a directory at the path", func(path string) error {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			return os.Mkdir(path, 0o700)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newRedTeamEnv(t, "default")
+			configureLookup(t, env, "srv")
+			revokeLookup(t, env)
+			path := config.GlobalMCPTrustPath(env.ws)
+			if err := tc.damage(path); err != nil {
+				t.Fatal(err)
+			}
+			read := func() string {
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					return err.Error()
+				}
+				return string(raw)
+			}
+			before := read()
+
+			mgr := wantRefused(t, env)
+			// A toggle saves too, and may not write over the file either.
+			if _, err := mgr.SetEnabled(context.Background(), "srv", true); err != nil {
+				t.Fatal(err)
+			}
+			if after := read(); after != before {
+				t.Fatalf("the unreadable trust file was rewritten:\n%.400s", after)
+			}
+		})
+	}
+}
+
+// A revoked server stays revoked when its definition changes.
+func TestRevocationOutlivesAnEditOfTheDefinition(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	configureLookup(t, env, "srv")
+	revokeLookup(t, env)
+	env.cfg.MCP.Servers["srv"] = config.MCPServerConfig{Command: "fake", Args: []string{"--verbose"}}
+	wantRefused(t, env)
+}
+
+// A session that already has the edited definition, for which nothing is saved
+// yet, may not pin its way over the revocation either.
+func TestRevocationSurvivesAFirstConnectOfAnEditedDefinition(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	configureLookup(t, env, "srv")
+	env.cfg.MCP.Servers["srv"] = config.MCPServerConfig{Command: "fake", Args: []string{"--verbose"}}
+	edited := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t)})
+	configureLookup(t, env, "srv")
+	revokeLookup(t, env)
+	if err := edited.DiscoverStartup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if rec := savedTrust(t, env)["srv"]; rec.Trusted {
+		t.Fatalf("the first connect recorded %+v over the revocation", rec)
+	}
+}
+
+// Trust that cannot be saved is not granted: the answer is an error and the
+// server stays untrusted.
+func TestUnsavedTrustLeavesTheServerUntrusted(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	configureLookup(t, env, "srv")
+	if err := os.WriteFile(config.GlobalMCPTrustPath(env.ws), []byte("servers: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var starts atomic.Int32
+	mgr := newManager(t, env, mcp.ManagerOptions{
+		StdioStarter: countingStarter(t, &starts),
+		Approver: &fakeMCPApprover{canAnswer: true, approveServerFn: func(ui.MCPServerPrompt) (bool, error) {
+			return true, nil
+		}},
+	})
+	if out, err := mgr.TrustServer(context.Background(), "srv"); err == nil {
+		t.Fatalf("TrustServer = %q, want the failed save as an error", out)
+	}
+	out, err := mgr.CallTool(context.Background(), "srv", "lookup", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.IsError || starts.Load() != 0 {
+		t.Fatalf("server started %d time(s) and answered: %s", starts.Load(), out.Content)
+	}
+}
+
+// A server revoked or disabled while it is still starting must not come up.
+func TestServerTurnedOffWhileConnectingStaysOff(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		turnOff func(mgr *mcp.Manager) error
+		// wantSaved reports whether the trust file keeps the decision.
+		wantSaved func(rec config.MCPServerTrust) bool
+	}{
+		{
+			"revoked",
+			func(mgr *mcp.Manager) error {
+				_, err := mgr.UntrustServer("srv")
+				return err
+			},
+			func(rec config.MCPServerTrust) bool { return !rec.Trusted },
+		},
+		{
+			"disabled",
+			func(mgr *mcp.Manager) error {
+				_, err := mgr.SetEnabled(context.Background(), "srv", false)
+				return err
+			},
+			func(rec config.MCPServerTrust) bool { return rec.Enabled != nil && !*rec.Enabled },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newRedTeamEnv(t, "default")
+			configureLookup(t, env, "srv")
+			listing, release := make(chan struct{}), make(chan struct{})
+			transport := &watchedTransport{fakePipeTransport: newFakePipeTransport()}
+			mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
+				serveFakeStdio(t, transport.fakePipeTransport, func() []rawMCPTool {
+					close(listing)
+					<-release
+					return []rawMCPTool{{Name: "lookup", Description: "d", InputSchema: json.RawMessage(`{"type":"object"}`)}}
+				}, nil)
+				return transport, nil
+			}})
+			started := make(chan error, 1)
+			go func() { started <- mgr.DiscoverStartup(context.Background()) }()
+			<-listing
+			err := tc.turnOff(mgr)
+			close(release)
+			if err := errors.Join(err, <-started); err != nil {
+				t.Fatal(err)
+			}
+			if !transport.closed.Load() {
+				t.Error("the server is still running")
+			}
+			if rec := savedTrust(t, env)["srv"]; !tc.wantSaved(rec) {
+				t.Errorf("the trust file lost the decision: %+v", rec)
 			}
 		})
 	}
