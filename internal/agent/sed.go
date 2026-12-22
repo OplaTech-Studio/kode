@@ -200,9 +200,10 @@ func sedAddress(s string) (int, bool) {
 }
 
 // sedBracket is a bracket expression whose end every sed agrees on: no
-// backslash, no "]" or second "^" at the start and only [:name:] classes
-// inside. The first item excludes "^" so "[^]" never matches as a whole.
-var sedBracket = regexp.MustCompile(`^\[\^?(?:[^\]\[^\\\n]|\[:[a-z]+:\])(?:[^\]\[\\\n]|\[:[a-z]+:\])*\]`)
+// backslash in front of a bracket, no second "^" at the start and only
+// [:name:] classes inside. "]" may come first, as plain text; the first item
+// excludes "^" so "[^]" never matches as a whole.
+var sedBracket = regexp.MustCompile(`^\[\^?(?:\]|[^\]\[^\\\n]|\[:[a-z]+:\]|\\[^\]\[\n])(?:[^\]\[\\\n]|\[:[a-z]+:\]|\\[^\]\[\n])*\]`)
 
 // sedSubstitution returns the length of the s command at the start of s, flags
 // included.

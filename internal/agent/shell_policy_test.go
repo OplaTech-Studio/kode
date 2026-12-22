@@ -982,3 +982,34 @@ func TestShellVerificationFormsRunWithoutApproval(t *testing.T) {
 		t.Errorf("DirectArgv = %v for redirected command, want nil", plan.DirectArgv)
 	}
 }
+
+// Inside a bracket expression a backslash matters to where the bracket ends
+// only in front of a bracket or the delimiter, so trimming blanks and the like
+// needs no approval.
+func TestShellSedBracketsWithEscapesNeedNoApproval(t *testing.T) {
+	t.Parallel()
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "acceptEdits"},
+		{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}},
+	} {
+		f := newFixture(t, perm, true)
+		runShellCases(t, f, allow(
+			`sed -i '' 's/^[ \t]*//' a.txt`,
+			`sed 's/^[ \t]*//;s/[ \t]*$//' a.txt`,
+			`sed -E 's/[\s]+$//' a.txt`,
+			`sed -E 's/[\.,]//g' a.txt`,
+			`sed 's/[^\\]*$//' a.txt`,
+			`sed 's/[]]//' a.txt`,
+			`sed 's/[^]]//g' a.txt`,
+		))
+	}
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
+	runShellCases(t, f, ask(
+		`sed 's/[\]/]/;s|a/w out|b|' a.txt`,
+		`sed 's/[a\]/;s|a/w out|b|' a.txt`,
+		`sed 's/[\[]/;s|a/w out|b|' a.txt`,
+		`sed 's/[\/]/;s|a/w out|b|' a.txt`,
+		`sed 's/[]/]/;s|a/w out|b|' a.txt`,
+		`sed 's/[]]/;s|a/w out|b|' a.txt`,
+	))
+}
