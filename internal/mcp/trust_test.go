@@ -215,6 +215,16 @@ func countingStarter(t *testing.T, starts *atomic.Int32) mcp.StdioStarter {
 	}
 }
 
+// callLookup calls srv's lookup tool.
+func callLookup(t *testing.T, mgr *mcp.Manager) (content string, isError bool) {
+	t.Helper()
+	out, err := mgr.CallTool(context.Background(), "srv", "lookup", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.Content, out.IsError
+}
+
 // revokeLookup revokes srv in a session of its own.
 func revokeLookup(t *testing.T, env *redTeamEnv) {
 	t.Helper()
@@ -234,12 +244,8 @@ func wantRefused(t *testing.T, env *redTeamEnv) *mcp.Manager {
 	if err := mgr.DiscoverStartup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	out, err := mgr.CallTool(context.Background(), "srv", "lookup", json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !out.IsError || starts.Load() != 0 {
-		t.Fatalf("revoked server started %d time(s) and answered: %s\nnotices: %v", starts.Load(), out.Content, mgr.Notices())
+	if content, isError := callLookup(t, mgr); !isError || starts.Load() != 0 {
+		t.Fatalf("revoked server started %d time(s) and answered: %s\nnotices: %v", starts.Load(), content, mgr.Notices())
 	}
 	return mgr
 }
@@ -349,12 +355,8 @@ func TestUnsavedTrustLeavesTheServerUntrusted(t *testing.T) {
 	if out, err := mgr.TrustServer(context.Background(), "srv"); err == nil {
 		t.Fatalf("TrustServer = %q, want the failed save as an error", out)
 	}
-	out, err := mgr.CallTool(context.Background(), "srv", "lookup", json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !out.IsError || starts.Load() != 0 {
-		t.Fatalf("server started %d time(s) and answered: %s", starts.Load(), out.Content)
+	if content, isError := callLookup(t, mgr); !isError || starts.Load() != 0 {
+		t.Fatalf("server started %d time(s) and answered: %s", starts.Load(), content)
 	}
 }
 

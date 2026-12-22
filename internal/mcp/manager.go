@@ -1001,21 +1001,15 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		var connErr error
 		client, connErr = m.ensureConnected(ctx, srv)
 		if connErr != nil {
-			return tools.CallOutput{
-				Content: fmt.Sprintf("MCP server %q unavailable: %s", srv.name, m.scrubAndSafe(connErr.Error(), 220)),
-				Summary: "connect failed",
-				IsError: true,
-			}, nil
+			sentence := fmt.Sprintf("MCP server %q unavailable:", srv.name)
+			return failedMCPCall(sentence, serverName, rawToolName, m.scrubAndSafe(connErr.Error(), 220), "connect failed"), nil
 		}
 	}
 
 	if srv.reverifyTools.Swap(false) {
 		if vErr := m.verifyLiveToolsDigest(ctx, srv, client); vErr != nil {
-			return tools.CallOutput{
-				Content: fmt.Sprintf("MCP server %q blocked or failed verification: %s", srv.name, m.scrubAndSafe(vErr.Error(), 220)),
-				Summary: "blocked",
-				IsError: true,
-			}, nil
+			sentence := fmt.Sprintf("MCP server %q blocked or failed verification:", srv.name)
+			return failedMCPCall(sentence, serverName, rawToolName, m.scrubAndSafe(vErr.Error(), 220), "blocked"), nil
 		}
 	}
 
