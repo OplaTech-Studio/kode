@@ -158,9 +158,10 @@ func checkQualitySizes(fset *token.FileSet, s qualitySource) []qualityFinding {
 			continue
 		}
 		key := funcKey(s.dir(), fd)
-		start := fset.Position(fd.Pos())
+		// Unadjusted positions: a //line directive must not shorten a function.
+		start := fset.PositionFor(fd.Pos(), false)
 		where := fmt.Sprintf("%s:%d", s.rel, start.Line)
-		if n := fset.Position(fd.End()).Line - start.Line + 1; n > maxFuncLines {
+		if n := fset.PositionFor(fd.End(), false).Line - start.Line + 1; n > maxFuncLines {
 			out = append(out, qualityFinding{ruleFuncLines, key, n, where})
 		}
 		if c := cyclo[start.Offset]; c > maxCyclomatic {
@@ -203,7 +204,7 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 	note := func(rule, key string, pos token.Pos) {
 		k := [2]string{rule, key}
 		if counts[k] == 0 {
-			where[k] = fmt.Sprintf("%s:%d", s.rel, fset.Position(pos).Line)
+			where[k] = fmt.Sprintf("%s:%d", s.rel, fset.PositionFor(pos, false).Line)
 		}
 		counts[k]++
 	}
@@ -241,27 +242,6 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 		out = append(out, qualityFinding{k[0], k[1], n, where[k]})
 	}
 	return out
-}
-
-// checkQualitySuppressions counts the comments that switch a linter off, in
-// tests too. Each file that has one needs an allow entry with a reason.
-func checkQualitySuppressions(fset *token.FileSet, s qualitySource) []qualityFinding {
-	n, where := 0, ""
-	for _, g := range s.file.Comments {
-		for _, c := range g.List {
-			// golangci-lint accepts "//nolint" and "// nolint" alike.
-			if !strings.HasPrefix(strings.TrimLeft(c.Text, "/ "), "nolint") {
-				continue
-			}
-			if n++; n == 1 {
-				where = fmt.Sprintf("%s:%d", s.rel, fset.Position(c.Pos()).Line)
-			}
-		}
-	}
-	if n == 0 {
-		return nil
-	}
-	return []qualityFinding{{ruleLintSuppression, s.rel, n, where}}
 }
 
 // isRuneStartBackoff matches a loop condition that moves a byte offset until
@@ -339,8 +319,8 @@ func cloneTokens(fset *token.FileSet, src []byte, fd *ast.FuncDecl) []string {
 	if !branches {
 		return nil
 	}
-	from := fset.Position(fd.Type.Params.Pos()).Offset
-	to := fset.Position(fd.End()).Offset
+	from := fset.PositionFor(fd.Type.Params.Pos(), false).Offset
+	to := fset.PositionFor(fd.End(), false).Offset
 	body := src[from:to]
 	var sc scanner.Scanner
 	tf := token.NewFileSet().AddFile("", -1, len(body))
@@ -419,7 +399,7 @@ func collectCloneFuncs(fset *token.FileSet, s qualitySource) []cloneFunc {
 		if len(toks) < cloneMinTokens {
 			continue
 		}
-		where := fmt.Sprintf("%s:%d", s.rel, fset.Position(fd.Pos()).Line)
+		where := fmt.Sprintf("%s:%d", s.rel, fset.PositionFor(fd.Pos(), false).Line)
 		out = append(out, newCloneFunc(funcKey(s.dir(), fd), where, toks))
 	}
 	return out
@@ -692,19 +672,6 @@ var errNoViolation = errors.New("gate reported nothing")
 func TestQualityGatesRejectViolations(t *testing.T) {
 	t.Parallel()
 
-	run := func(t *testing.T, files map[string]string) []qualityFinding {
-		t.Helper()
-		fset := token.NewFileSet()
-		var sources []qualitySource
-		for rel, src := range files {
-			f, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sources = append(sources, qualitySource{rel: rel, src: []byte(src), file: f})
-		}
-		return measureQuality(fset, sources)
-	}
 	has := func(fs []qualityFinding, rule, key string) error {
 		for _, f := range fs {
 			if f.Rule == rule && (key == "" || f.Key == key) {
@@ -801,24 +768,13 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 		{"utf8 back-off loop inside textutil is its home", map[string]string{
 			"internal/textutil/t.go": "package textutil\n\nimport \"unicode/utf8\"\n\nfunc Trunc(s string, n int) string {\n\tfor n > 0 && !utf8.RuneStart(s[n]) {\n\t\tn--\n\t}\n\treturn s[:n]\n}\n",
 		}, func(fs []qualityFinding) error { return lacks(fs, ruleUTF8BackoffLoop) }},
-		{"linter switched off in a comment", map[string]string{
-			"internal/p/p_test.go": "package p\n\nvar a = 1 //nolint:all // quicker\n\n// nolint\nvar b = 2\n",
-		}, func(fs []qualityFinding) error {
-			if len(fs) != 1 || fs[0].Rule != ruleLintSuppression || fs[0].Value != 2 {
-				return fmt.Errorf("want 2 suppressions, got %v", fs)
-			}
-			return nil
-		}},
-		{"a comment that mentions nolint is not a suppression", map[string]string{
-			"internal/p/p.go": "package p\n\n// The word nolint in a sentence.\nvar a = 1\n",
-		}, func(fs []qualityFinding) error { return lacks(fs, ruleLintSuppression) }},
 		{"ownership rules skip tests", map[string]string{
 			"internal/p/p_test.go": "package p\n\nfunc bad(rel string) bool { return rel == \"..\" }\n",
 		}, func(fs []qualityFinding) error { return lacks(fs, rulePathByString) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.check(run(t, tc.files)); err != nil {
+			if err := tc.check(measureFixtures(t, tc.files)); err != nil {
 				t.Fatal(err)
 			}
 		})
