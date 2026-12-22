@@ -311,3 +311,31 @@ func TestShellWrapperValueInAVariableKeepsTheProgramsRisks(t *testing.T) {
 		`"$PY" x.py`,
 	))
 }
+
+// A short option may spell a long one a rule names only where programs
+// conventionally shorten it so, not wherever the first letters agree.
+func TestShellDenyLongOptionsLeaveUnrelatedShortOptionsAlone(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"default", "acceptEdits", "auto"} {
+		f := newFixture(t, config.PermissionsConfig{
+			DefaultMode: mode, DenyCommands: []string{"docker run --privileged", "git commit --amend"},
+			AllowCommands: []string{"docker run", "git commit"},
+		}, true)
+		runShellCases(t, f, allow("docker run -p 8080:80 nginx", "git commit -am fix", "git commit -a -m fix"))
+		runShellCases(t, f, ask("git commit --amen"))
+		runShellCases(t, f, deny("docker run --privileged nginx", "git commit --amend -m fix"))
+	}
+	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"git commit --amend"}}, true)
+	runShellCases(t, auto, allow(`git commit -am "fix: x"`, `git commit -a -m "fix: x"`))
+
+	short := newFixture(t, config.PermissionsConfig{
+		DefaultMode: "auto", DenyCommands: []string{
+			"docker rm --force", "git rm --recursive", "docker image prune --all", "terraform apply --yes",
+			"git push --delete", "git commit --no-verify",
+		},
+	}, true)
+	runShellCases(t, short, ask(
+		"docker rm -f x", "git rm -r dir", "git rm -R dir", "docker image prune -a", "terraform apply -y",
+		"git commit -n -m fix",
+	))
+}

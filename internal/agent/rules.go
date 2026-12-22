@@ -136,17 +136,31 @@ var flagSynonyms = map[string]map[string]string{
 	"git":   {"-D": "df", "--delete": "d", "--force": "f"},
 }
 
-// resembles reports whether one of got could be flag f in another spelling: a
-// short option and a long one with the same first letter, an abbreviated long
-// option, or the other case. Such a call asks.
+// conventionalShort maps long options to the letter programs conventionally
+// shorten them to.
+var conventionalShort = map[string]string{
+	"all": "a", "delete": "d", "force": "f", "no-verify": "n", "recursive": "r", "yes": "y",
+}
+
+// resembles reports whether one of got could be flag f in another spelling: an
+// abbreviated or extended long option, the other case, a long option for a
+// short one with the same first letter, or the conventional short form of a
+// long one. Such a call asks.
 func resembles(f string, got map[string]bool) bool {
+	long := strings.HasPrefix(f, "--")
 	f = strings.TrimLeft(f, "-")
 	for g := range got {
-		short, long := f, strings.TrimLeft(g, "-")
-		if len(short) > len(long) {
-			short, long = long, short
+		short, other := f, strings.TrimLeft(g, "-")
+		if long && !strings.HasPrefix(g, "--") {
+			if strings.EqualFold(conventionalShort[f], other) {
+				return true
+			}
+			continue
 		}
-		if short != "" && strings.EqualFold(long[:len(short)], short) {
+		if len(short) > len(other) {
+			short, other = other, short
+		}
+		if short != "" && strings.EqualFold(other[:len(short)], short) {
 			return true
 		}
 	}
