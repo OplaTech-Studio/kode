@@ -565,8 +565,8 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
 			}
 		case *syntax.ParamExp:
 			switch {
-			case p.Param == nil:
-				return false
+			case p.Param == nil || slashless(p):
+				return false // no "/" in it, as in an unknown name
 			case (p.Param.Value == "HOME" || p.Param.Value == "PWD") && modified(p):
 				sb.WriteString("~")
 				return false
@@ -582,6 +582,12 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
 		}
 	}
 	return true
+}
+
+// slashless reports whether p expands to text that holds no "/": a length, or
+// what "##*/" leaves of a value.
+func slashless(p *syntax.ParamExp) bool {
+	return p.Length || p.Exp != nil && p.Exp.Op == syntax.RemLargePrefix && p.Exp.Word != nil && p.Exp.Word.Lit() == "*/"
 }
 
 // modified reports whether an expansion changes the value of its variable.

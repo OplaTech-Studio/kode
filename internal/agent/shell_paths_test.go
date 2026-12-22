@@ -588,3 +588,24 @@ func TestShellDenyPathsIgnorePatternsThatNameNoFile(t *testing.T) {
 		"echo ${f%$(cat .env)}",
 	))
 }
+
+// The last part of the current directory holds no "/" and a length is a
+// number, so neither leads out of the workspace.
+func TestShellAutoModeAllowsTheCurrentDirectorysNameAndLength(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	runShellCases(t, f, allow(
+		`echo "${PWD##*/}"`,
+		"name=${PWD##*/}; echo $name",
+		"docker build -t ${PWD##*/} .",
+		"echo ${#PWD}",
+		`echo "${HOME##*/}"`,
+	))
+	runShellCases(t, f, ask(
+		"cat ${PWD##*}/x",
+		"cat ${PWD##*x}",
+		"cat ${PWD#*/}",
+		`cat "$HOME/${PWD##*/}"`,
+		"cat ${PWD%/*}/other/.env",
+	))
+}
