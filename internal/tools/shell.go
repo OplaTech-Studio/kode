@@ -172,7 +172,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			}, nil
 		}
 
-		preview := ac.Authorizer.PersistPreview(plan)
+		preview := persistOffer(ac.Authorizer, plan, args.RunInBackground)
 		sandboxed := t.state.sandboxStatus.Available
 		reason := plan.Reason
 		if args.RunInBackground && !strings.Contains(reason, backgroundReason) {
@@ -212,7 +212,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 				Feedback:     res.Feedback,
 			}, nil
 		}
-		if res.Choice == ui.ChoicePersist && plan.CanPersistPrefix && len(plan.PersistPrefixes) > 0 {
+		if res.Choice == ui.ChoicePersist && len(preview) > 0 {
 			_ = ac.Authorizer.PersistShellPrefixes(plan.PersistPrefixes)
 		}
 	}
@@ -283,6 +283,15 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		return CallOutput{}, ctxErr
 	}
 	return out, nil
+}
+
+// persistOffer is the prefixes an approval dialog offers to stop asking about.
+// Every background start asks, so a saved rule could not be honoured for one.
+func persistOffer(auth *agent.Authorizer, plan agent.ShellPlan, background bool) []string {
+	if background {
+		return nil
+	}
+	return auth.PersistPreview(plan)
 }
 
 func backgroundCapacityError() CallOutput {

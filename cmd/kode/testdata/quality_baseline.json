@@ -1892,7 +1892,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:shellTool.Execute",
-      "value": 43,
+      "value": 42,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

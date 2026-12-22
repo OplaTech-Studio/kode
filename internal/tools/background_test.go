@@ -753,3 +753,32 @@ func TestBackgroundPromptIsNeverApprovedByARecheck(t *testing.T) {
 		})
 	}
 }
+
+// Starting a background process asks every time, so its dialog must not offer
+// to stop asking, and no answer to it may save a rule.
+func TestBackgroundPromptOffersNoSavedRule(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"default", "acceptEdits", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var prompts []ui.ShellPrompt
+			appr := &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+				prompts = append(prompts, req)
+				return ui.ApprovalResult{Approved: true, Choice: ui.ChoicePersist}, nil
+			}}
+			env, reg, ctx := newBackgroundTestRegistry(t, mode, 0, nil, appr)
+			const cmd = "npm run dev"
+			before := env.authorizer.EvaluateShell(cmd).Decision
+			out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": cmd, "run_in_background": true}))
+			if err != nil || out.IsError {
+				t.Fatalf("approved background start: out=%+v err=%v", out, err)
+			}
+			if len(prompts) != 1 || prompts[0].CanPersistPrefix || len(prompts[0].PersistPrefixes) > 0 {
+				t.Fatalf("approval prompts = %+v, want one without a saved-rule option", prompts)
+			}
+			if after := env.authorizer.EvaluateShell(cmd).Decision; after != before {
+				t.Fatalf("decision for %q went from %v to %v", cmd, before, after)
+			}
+		})
+	}
+}
