@@ -155,3 +155,23 @@ func TestUpgradeReplacesServerTextAfterAFailedUpload(t *testing.T) {
 		}
 	}
 }
+
+// A chunk cut by an earlier kode can hold a secret's value without its name,
+// so every file is cut again, not only the ones that mention a key.
+func TestUpgradedIndexCutsEveryFileAgain(t *testing.T) {
+	t.Parallel()
+	const repoKey = "kode-dddddddddddddddddddddddddddddddd"
+	fake, srv := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	writeTree(t, repo, map[string]string{"deploy.yaml": "- name: DB_PASSWORD\n  value: zebra-pass\n"})
+	writeOldIndex(t, fake, repo, srv.URL, repoKey, "deploy.yaml", "  value: zebra-pass")
+	if !strings.Contains(fake.serverText(), "zebra-pass") {
+		t.Fatal("control: the server does not hold the old chunk")
+	}
+	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{repoKey: repoKey})
+	fx.settle(t)
+
+	if held := fake.serverText(); strings.Contains(held, "zebra-pass") {
+		t.Errorf("the server still holds %q", held)
+	}
+}

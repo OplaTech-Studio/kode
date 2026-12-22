@@ -18,7 +18,8 @@ const (
 	vagueWord = `(?:key|auth|token|` + secretWord + `)[a-z0-9_.-]*`
 	quoted    = "(?:\"(?:[^\"\\\\\n]|\\\\.)+\"|'(?:[^'\\\\\n]|\\\\.)+'|`[^`\n]+`)"
 	bare      = `[^\s"'&;,=<>][^\s"'&;,<]*`
-	noQuote   = "(?:[^\n\"'`]|&'[a-z_]+)"
+	// quotedSpan runs from the first quote on a line to the last one.
+	quotedSpan = "[\"'`][^\n]*[\"'`]"
 )
 
 const (
@@ -38,6 +39,10 @@ var (
 	keyMaterialRe = regexp.MustCompile(`(?m)(?:^|\\[rn])[^A-Za-z0-9\n]*[A-Za-z0-9+/]{32}`)
 )
 
+// basicAuthRe matches HTTP basic credentials; group 1 stays. It runs before
+// the pair rules, which would take the word "Basic" for the value.
+var basicAuthRe = regexp.MustCompile("(?i)(authorization[\"'`]?[ \t]*[:=,][ \t]*[\"'`]?basic[ \t]+)[a-z0-9+/_-]{8,}={0,2}")
+
 // secretPairRes match NAME=value and NAME: value (env files, YAML, JSON and
 // prose). Group 1, the name and separator, stays, so the text still says what
 // was there.
@@ -46,26 +51,55 @@ var secretPairRes = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(` + secretWord + `["']?\s*:\s*)(?:` + quoted + `|` + bare + `)`),
 }
 
+// valueBelowRes match a value given to a secret on a later line, which a piece
+// of a file can hold without the name; the groups stay.
+var valueBelowRes = []*regexp.Regexp{
+	// Kubernetes env: name: DB_PASSWORD, then value: on the next line.
+	regexp.MustCompile(`(?i)(` + secretWord + `["']?,?[ \t]*\n[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`),
+	// key =, then the quoted value.
+	regexp.MustCompile(`(?i)(` + vagueWord + `["']?[ \t]*(?::=|=>|[:=])[ \t]*\\?\n\s*)` + quoted),
+	// Setenv("DB_PASSWORD", then the value.
+	regexp.MustCompile(`(?i)(` + secretWord + "[\"'`]?[ \t]*[,(][ \t]*\n\\s*)" + quoted),
+	// password:, then a YAML scalar alone on its line.
+	regexp.MustCompile(`(?im)(` + secretWord + `["']?[ \t]*:[ \t]*\n[ \t]+)[^\s"'\[\]{}#|>&*!<-][^\s:]*([ \t]*)$`),
+}
+
+// terraformDefaultRe matches the default of a Terraform variable named for a
+// secret, any number of lines below the name; group 1 stays.
+var terraformDefaultRe = regexp.MustCompile(`(?i)(variable[ \t]+"[a-z0-9_.-]*` + secretWord + `"[ \t]*\{[^}]*?\bdefault[ \t]*=[ \t]*)` + quoted)
+
+// blockHeaderRe matches the line that gives a secret a YAML block value; group
+// 1 is what comes before the name, which the block is indented beyond.
+var blockHeaderRe = regexp.MustCompile(`(?i)^([ \t]*(?:-[ \t]+)?)["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*:[ \t]*[|>][0-9+-]*[ \t]*(?:#.*)?$`)
+
 // codeSecretRes match the other ways source code and config files give a
 // secret its value; group 1 stays.
 var codeSecretRes = []*regexp.Regexp{
+	// Everything quoted after the name on its line: a type before the value, a
+	// call and its arguments, a comparison, SQL, a JSON name and value.
+	regexp.MustCompile("(?i)(" + secretWord + "[\"'`]?[^\"'`\n]*)" + quotedSpan),
+	// The same after a vaguer name that is given a value.
+	regexp.MustCompile("(?i)(" + vagueWord + "[\"']?[ \t]*(?::=|=>|[:=])[^\"'`\n]*)" + quotedSpan),
 	// A whole line NAME: value or NAME=value, whatever the value holds.
 	regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]+|export[ \t]+)?["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*[:=][ \t]*)[^\s=>\[{(][^\n]*$`),
-	// user, password := "a", "b"
-	regexp.MustCompile(`(?i)(` + secretWord + noQuote + `{0,60}=\s*)` + quoted + `(?:\s*,\s*` + quoted + `)+`),
-	// The first quoted text after the name on its line: a type before the
-	// value, a call, a comparison, SQL.
-	regexp.MustCompile(`(?i)(` + secretWord + "[\"'`]?" + noQuote + `{0,60})` + quoted),
 	// key := value, "auth" => value, <token>value</token>
 	regexp.MustCompile(`(?i)(` + vagueWord + `(?:["']?\s*(?::=|=>|[:=])\s*|>))(?:` + quoted + `|` + bare + `)`),
-	// Kubernetes env: name: DB_PASSWORD, then value: on the next line.
-	regexp.MustCompile(`(?i)(` + secretWord + `["']?,?[ \t]*\n[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`),
+	// Dockerfile: ENV DB_PASSWORD value
+	regexp.MustCompile(`(?im)^([ \t]*(?:ENV|ARG)[ \t]+[a-z0-9_.-]*` + secretWord + `[ \t]+)[^\s=][^\n]*`),
 	// --password value
 	regexp.MustCompile(`(?i)(--[a-z0-9-]*` + secretWord + `[ \t]+)[^\s"'-][^\s"']*`),
 }
 
-// secretHintRe matches wherever one of codeSecretRes can.
+// secretHintRe matches wherever a rule that starts at a secret's name can.
 var secretHintRe = regexp.MustCompile(`(?i)key|auth|pass|pwd|secret|credential|token`)
+
+// keepGroups applies res, each keeping its groups around the redacted value.
+func keepGroups(s string, res []*regexp.Regexp) string {
+	for _, re := range res {
+		s = re.ReplaceAllString(s, "${1}"+redacted+"${2}")
+	}
+	return s
+}
 
 // urlPasswordRe matches the password of scheme://user:password@host.
 var urlPasswordRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/?#:@"'<>\\]*:)[^\s/?#"'<>\\]+@`)
@@ -86,13 +120,25 @@ var secretTokenRes = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*`),
 }
 
-// RedactPrivateKeys replaces private key blocks with [redacted] and keeps the
-// number of lines, for text that is cut into pieces afterwards: a piece from
-// the middle of a key carries nothing to recognize it by. A BEGIN line with no
-// END line and no key material after it is only a mention, in documentation or
-// a parser: it stays, so the text after it can still be found, and whatever
-// scrubs one of the pieces takes it from there.
-func RedactPrivateKeys(s string) string {
+// RedactAcrossLines redacts, in a whole file, the secrets that take more than
+// one line: private key blocks and values given to a secret on a later line.
+// Chunks are cut and scrubbed one by one, and a piece from the middle of such a
+// secret carries nothing to recognize it by. The number of lines is kept.
+func RedactAcrossLines(s string) string {
+	s = redactPrivateKeys(s)
+	if !secretHintRe.MatchString(s) {
+		return s
+	}
+	// Block values first: the other rules would take the header's "|" for the value.
+	s = terraformDefaultRe.ReplaceAllString(redactBlockValues(s), "${1}"+redacted)
+	return keepGroups(s, valueBelowRes)
+}
+
+// redactPrivateKeys replaces private key blocks with [redacted]. A BEGIN line
+// with no END line and no key material after it is only a mention, in
+// documentation or a parser: it stays, so the text after it can still be found,
+// and whatever scrubs one of the pieces takes it from there.
+func redactPrivateKeys(s string) string {
 	return privateKeyRe.ReplaceAllStringFunc(s, func(block string) string {
 		body := block[len(keyBeginRe.FindString(block)):]
 		if !keyEndRe.MatchString(body) && !keyMaterialRe.MatchString(body) {
@@ -103,6 +149,30 @@ func RedactPrivateKeys(s string) string {
 		trimmed := strings.TrimRight(block, " \t\n")
 		return strings.Repeat("\n", strings.Count(trimmed, "\n")) + redacted + block[len(trimmed):]
 	})
+}
+
+// redactBlockValues replaces the lines of a YAML block value given to a secret:
+// those indented beyond its header, and the blank ones between them.
+func redactBlockValues(s string) string {
+	lines := strings.Split(s, "\n")
+	indent := -1 // of the open block's header; -1 outside a block
+	for i, line := range lines {
+		text := strings.TrimLeft(line, " \t")
+		if indent >= 0 && (text == "" || len(line)-len(text) > indent) {
+			if text != "" {
+				lines[i] = line[:len(line)-len(text)] + redacted
+			}
+			continue
+		}
+		indent = -1
+		if !strings.ContainsAny(line, "|>") {
+			continue
+		}
+		if m := blockHeaderRe.FindStringSubmatch(line); m != nil {
+			indent = len(m[1])
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // ScrubSecretTokens replaces only well-known credential shapes (sk- and Stripe
@@ -122,27 +192,25 @@ func ScrubSecretTokens(s string) string {
 // of ScrubSecretTokens.
 // ponytail: pattern list, not entropy detection; add shapes here as they show up.
 func ScrubSecrets(s string) string {
-	// Key blocks first, so their base64 body is not half-matched by later rules.
-	s = privateKeyRe.ReplaceAllString(s, redacted)
+	// Shapes first, key blocks among them: a pair rule would take the word
+	// "Bearer" for the value and leave the token after it.
+	s = ScrubSecretTokens(s)
 	s = urlPasswordRe.ReplaceAllString(s, "${1}"+redacted+"@")
-	for _, re := range secretPairRes {
-		s = re.ReplaceAllString(s, "${1}"+redacted)
-	}
-	return ScrubSecretTokens(s)
+	s = basicAuthRe.ReplaceAllString(s, "${1}"+redacted)
+	return keepGroups(s, secretPairRes)
 }
 
 // ScrubCode is ScrubSecrets for source code and config files, where it also
 // takes the literal given to a secret name in the languages the index parses.
 // It redacts more than prose could lose.
 func ScrubCode(s string) string {
-	s = privateKeyRe.ReplaceAllString(s, redacted)
+	s = ScrubSecretTokens(s)
 	// ponytail: these rules run at well under 1 MB/s on text that names a
-	// secret, so a foreground upload of 256 KB can spend a second here; one
-	// tokenizing pass, or running them only near a hint, is the upgrade.
+	// secret; one tokenizing pass, or running them only near a hint, is the
+	// upgrade.
 	if secretHintRe.MatchString(s) {
-		for _, re := range codeSecretRes {
-			s = re.ReplaceAllString(s, "${1}"+redacted)
-		}
+		s = basicAuthRe.ReplaceAllString(RedactAcrossLines(s), "${1}"+redacted)
+		s = keepGroups(s, codeSecretRes)
 	}
 	return ScrubSecrets(s)
 }

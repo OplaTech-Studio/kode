@@ -1,9 +1,13 @@
 package codeindex_test
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
 // A password literal is redacted before upload and embedding, in the chunk and
@@ -46,6 +50,36 @@ func TestPasswordLiteralsLeaveTheMachineRedacted(t *testing.T) {
 			for _, out := range append(sent, emb.inputs...) {
 				if strings.Contains(out, "zebra-pass") {
 					t.Errorf("left the machine: %q", out)
+				}
+			}
+		})
+	}
+}
+
+// A file is cut into windows of 70 lines that are scrubbed one by one, so the
+// name of a secret and its value can end up in different windows.
+func TestPasswordSplitFromItsNameByAChunkBorderIsRedacted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, src string }{
+		{"kubernetes env", "- name: DB_PASSWORD\n  value: zebra-pass\n"},
+		{"json name and value", "\"name\": \"DB_PASSWORD\",\n\"value\": \"zebra-pass\"\n"},
+		{"value on the next line", "password:\n  zebra-pass\n"},
+		{"yaml block", "password: |\n  first line\n  second line\n  third line\n  fourth line\n  fifth line\n  sixth line\n  zebra-pass\n"},
+		{"call over two lines", "os.Setenv(\"DB_PASSWORD\",\n\t\"zebra-pass\")\n"},
+		{"terraform default", "variable \"db_password\" {\n  type = string\n  a = 1\n  b = 2\n  c = 3\n  d = 4\n  e = 5\n  default = \"zebra-pass\"\n}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for before := 56; before <= 72; before++ {
+				src := strings.Repeat("option: value\n", before) + tc.src + strings.Repeat("after: value\n", 40)
+				parsed, err := codeindex.ParseFile(context.Background(), "deploy.yaml", []byte(src))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, c := range parsed.Chunks {
+					if sent := memory.ScrubCode(c.Content); strings.Contains(sent, "zebra-pass") {
+						t.Errorf("after %d lines, the chunk at line %d holds the password: %q", before, c.StartLine, sent)
+					}
 				}
 			}
 		})

@@ -51,6 +51,20 @@ var secretsInCode = []string{
 	`key: "ZEBRA-pass"`,
 	`dsn := "postgres://app:ZEBRA-pass@db/main"`,
 	`dsn := "postgres://app:p@ZEBRA-pass@db/main"`,
+	`password := getEnv("DB_PASSWORD", "ZEBRA-pass")`,
+	`var jwtKey = []byte("ZEBRA_secret")`,
+	`private readonly key: string = "ZEBRA-pass"`,
+	`{"key": "password", "value": "ZEBRA-pass"}`,
+	`{"name": "DB_PASSWORD", "value": "ZEBRA-pass"}`,
+	`log.Fatalf("set DB_PASSWORD or use %s", "ZEBRA-pass")`,
+	"password: |\n  ZEBRA-pass",
+	"password: >-\n  correct horse\n  ZEBRA-pass",
+	"db:\n    password: |2+\n      first line\n\n      ZEBRA-pass\n    user: app",
+	"- clientSecret: |\n    ZEBRA-pass",
+	"os.Setenv(\"DB_PASSWORD\",\n\t\"ZEBRA-pass\")",
+	"variable \"db_password\" {\n  type      = string\n  sensitive = true\n  default   = \"ZEBRA-pass\"\n}",
+	"ENV DB_PASSWORD ZEBRA-pass",
+	"ARG API_TOKEN ZEBRA-pass",
 }
 
 // Token shapes are recognized without a name beside them.
@@ -62,6 +76,12 @@ var secretShapes = []string{
 	"rk_test_ZEBRApass0123456789",
 	"ASIAZEBRA00000000000",
 	"-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nZEBRA\n-----END PGP PRIVATE KEY BLOCK-----",
+	"Authorization: Basic ZEBRAcGFzc3dvcmQ=",
+	`req.Header.Set("Authorization", "Basic ZEBRAcGFzc3dvcmQ=")`,
+	`{"authorization": "Basic ZEBRAcGFzc3dvcmQ="}`,
+	"Authorization: Bearer ZEBRAcGFzc3dvcmQ0123",
+	"authorization=Bearer ZEBRAcGFzc3dvcmQ0123",
+	"password := bearer ZEBRAcGFzc3dvcmQ0123",
 }
 
 // Text queued for kode server or shown to the model unasked: env files, YAML,
@@ -97,6 +117,8 @@ func TestScrubKeepsTextThatOnlySoundsSecret(t *testing.T) {
 	for _, in := range []string{
 		"bypass := 1", "compass: north", "if token == nil {", "type Token struct {",
 		"clone ssh://git@github.com/a/b", "see http://localhost:8080/x",
+		"ENV PATH /usr/local/bin", "HTTP Basic authentication is supported",
+		"note: |\n  zebra stays", "variable \"region\" {\n  default = \"zebra\"\n}",
 	} {
 		if got := memory.ScrubCode(in); got != in {
 			t.Errorf("ScrubCode(%q) = %q", in, got)
@@ -108,6 +130,17 @@ func TestScrubKeepsTextThatOnlySoundsSecret(t *testing.T) {
 	} {
 		if got := memory.ScrubSecrets(in); got != in {
 			t.Errorf("ScrubSecrets(%q) = %q", in, got)
+		}
+	}
+}
+
+// Chunks are cut by line number, so no scrub rule may add or remove a line.
+func TestScrubCodeKeepsTheNumberOfLines(t *testing.T) {
+	t.Parallel()
+	for _, in := range secretsInCode {
+		src := "before\n" + in + "\nafter\n"
+		if got := memory.RedactAcrossLines(src); strings.Count(got, "\n") != strings.Count(src, "\n") {
+			t.Errorf("RedactAcrossLines(%q) = %q", src, got)
 		}
 	}
 }

@@ -80,9 +80,9 @@ func ParseFile(ctx context.Context, relPath string, src []byte) (ParsedFile, err
 		symbols = extractMarkdownHeadings(lines)
 	}
 
-	// Chunks are embedded and uploaded one by one, so keys are redacted
-	// before the text is cut.
-	chunks := buildChunksFromSymbols(splitSourceLines(memory.RedactPrivateKeys(normText)), symbols)
+	// Chunks are embedded and uploaded one by one, so secrets that take more
+	// than one line are redacted before the text is cut.
+	chunks := buildChunksFromSymbols(splitSourceLines(memory.RedactAcrossLines(normText)), symbols)
 
 	return ParsedFile{
 		RelPath:   relPath,

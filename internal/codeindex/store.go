@@ -148,9 +148,9 @@ CREATE TABLE codeindex_remote_rejected (
 
 // migrationV8PlainFTSAndRedactSQL rebuilds the chunk FTS table so that "_"
 // separates words, which lets a query find a name by any of its parts and
-// whatever underscores surround it. Files with a private key are indexed again,
-// since chunks are now cut from redacted text, and every file is uploaded again;
-// remoteHash is what keeps that true when an upload fails.
+// whatever underscores surround it. Every file is indexed again, since chunks
+// are now cut from redacted text, and uploaded again; remoteHash is what keeps
+// that true when an upload fails.
 const migrationV8PlainFTSAndRedactSQL = `
 DROP TABLE ast_chunks_fts;
 
@@ -164,9 +164,7 @@ CREATE VIRTUAL TABLE ast_chunks_fts USING fts5(
 INSERT INTO ast_chunks_fts(rowid, rel_path, symbol_name, content)
 SELECT id, rel_path, symbol_name, content FROM ast_chunks;
 
-UPDATE merkle_files SET sha256 = '', mtime_ns = 0
-WHERE (worktree_root, rel_path) IN
-	(SELECT worktree_root, rel_path FROM ast_chunks WHERE content LIKE '%PRIVATE KEY%');
+UPDATE merkle_files SET sha256 = '', mtime_ns = 0;
 
 DELETE FROM codeindex_remote_files;
 `
