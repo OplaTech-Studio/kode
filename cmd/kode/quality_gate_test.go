@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fzipp/gocyclo"
 	"github.com/uudashr/gocognit"
@@ -61,6 +63,7 @@ const (
 	ruleClone           = "clone"
 	rulePathByString    = "path-containment-by-string"
 	ruleUTF8BackoffLoop = "utf8-backoff-loop"
+	ruleLintSuppression = "lint-suppression"
 )
 
 const (
@@ -238,6 +241,27 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 		out = append(out, qualityFinding{k[0], k[1], n, where[k]})
 	}
 	return out
+}
+
+// checkQualitySuppressions counts the comments that switch a linter off, in
+// tests too. Each file that has one needs an allow entry with a reason.
+func checkQualitySuppressions(fset *token.FileSet, s qualitySource) []qualityFinding {
+	n, where := 0, ""
+	for _, g := range s.file.Comments {
+		for _, c := range g.List {
+			// golangci-lint accepts "//nolint" and "// nolint" alike.
+			if !strings.HasPrefix(strings.TrimLeft(c.Text, "/ "), "nolint") {
+				continue
+			}
+			if n++; n == 1 {
+				where = fmt.Sprintf("%s:%d", s.rel, fset.Position(c.Pos()).Line)
+			}
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	return []qualityFinding{{ruleLintSuppression, s.rel, n, where}}
 }
 
 // isRuneStartBackoff matches a loop condition that moves a byte offset until
@@ -432,6 +456,7 @@ func measureQuality(fset *token.FileSet, sources []qualitySource) []qualityFindi
 	for _, s := range sources {
 		out = append(out, checkQualitySizes(fset, s)...)
 		out = append(out, checkQualityOwnership(fset, s)...)
+		out = append(out, checkQualitySuppressions(fset, s)...)
 		clones = append(clones, collectCloneFuncs(fset, s)...)
 	}
 	out = append(out, findClones(clones)...)
@@ -468,9 +493,9 @@ type qualityVerdict struct {
 }
 
 func judgeQuality(findings []qualityFinding, base qualityBaseline) qualityVerdict {
-	allowed := map[[2]string]bool{}
+	allowed := map[[2]string]qualityEntry{}
 	for _, e := range base.Allow {
-		allowed[[2]string{e.Rule, e.Key}] = true
+		allowed[[2]string{e.Rule, e.Key}] = e
 	}
 	debt := map[[2]string]qualityEntry{}
 	for _, e := range base.Debt {
@@ -478,9 +503,14 @@ func judgeQuality(findings []qualityFinding, base qualityBaseline) qualityVerdic
 	}
 	var v qualityVerdict
 	measured := map[[2]string]int{}
+	used := map[[2]string]bool{}
 	for _, f := range findings {
 		k := [2]string{f.Rule, f.Key}
-		if allowed[k] {
+		if e, ok := allowed[k]; ok {
+			used[k] = true
+			if e.Value > 0 && f.Value > e.Value {
+				v.failures = append(v.failures, fmt.Sprintf("[%s] allowed exception %s grew from %d to %d (%s)", f.Rule, f.Key, e.Value, f.Value, f.Where))
+			}
 			continue
 		}
 		measured[k] = f.Value
@@ -508,7 +538,14 @@ func judgeQuality(findings []qualityFinding, base qualityBaseline) qualityVerdic
 			v.updated.Debt = append(v.updated.Debt, e)
 		}
 	}
-	v.updated.Allow = base.Allow
+	for _, e := range base.Allow {
+		// Linter exclusions live in .golangci.yml; make ratchet checks them.
+		if !used[[2]string{e.Rule, e.Key}] && e.Rule != ruleLintExclusion {
+			v.stale = append(v.stale, fmt.Sprintf("[%s] the exception for %s matches nothing: remove it", e.Rule, e.Key))
+			continue
+		}
+		v.updated.Allow = append(v.updated.Allow, e)
+	}
 	return v
 }
 
@@ -531,7 +568,7 @@ func loadQualitySources(t *testing.T, root string, fset *token.FileSet) []qualit
 			return err
 		}
 		if d.IsDir() {
-			if p != root && skipRepoDir(d.Name()) {
+			if skipRepoDir(root, p) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -562,22 +599,33 @@ func loadQualitySources(t *testing.T, root string, fset *token.FileSet) []qualit
 
 func readQualityBaseline(t *testing.T) qualityBaseline {
 	t.Helper()
-	raw, err := os.ReadFile(qualityBaselinePath)
+	base, err := parseQualityBaseline(qualityBaselinePath)
 	if err != nil {
-		t.Fatalf("read %s: %v", qualityBaselinePath, err)
-	}
-	var base qualityBaseline
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&base); err != nil {
-		t.Fatalf("parse %s: %v", qualityBaselinePath, err)
-	}
-	for _, e := range slices.Concat(base.Debt, base.Allow) {
-		if e.Rule == "" || e.Key == "" || e.Reason == "" || e.ReviewBy == "" {
-			t.Fatalf("%s: every entry needs rule, key, reason and review_by: %+v", qualityBaselinePath, e)
-		}
+		t.Fatal(err)
 	}
 	return base
+}
+
+func parseQualityBaseline(name string) (qualityBaseline, error) {
+	var base qualityBaseline
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		return base, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&base); err != nil {
+		return base, fmt.Errorf("parse %s: %w", name, err)
+	}
+	for _, e := range slices.Concat(base.Debt, base.Allow) {
+		if e.Rule == "" || e.Key == "" || e.Reason == "" {
+			return base, fmt.Errorf("%s: every entry needs rule, key, reason and review_by: %+v", name, e)
+		}
+		if _, err := time.Parse(time.DateOnly, e.ReviewBy); err != nil {
+			return base, fmt.Errorf("%s: [%s] %s: review_by must be a date: %w", name, e.Rule, e.Key, err)
+		}
+	}
+	return base, nil
 }
 
 func writeQualityBaseline(t *testing.T, base qualityBaseline) {
@@ -616,6 +664,9 @@ func TestQualityGatesOnRepository(t *testing.T) {
 	}
 	base := readQualityBaseline(t)
 	v := judgeQuality(findings, base)
+	if n := overdue(base.Allow, time.Now()); n > 0 {
+		t.Errorf("%d allow entries in %s are past review_by: remove each exception, or renew its reason and date", n, qualityBaselinePath)
+	}
 
 	if *updateQualityBaseline && len(v.stale) > 0 {
 		writeQualityBaseline(t, v.updated)
@@ -750,6 +801,17 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 		{"utf8 back-off loop inside textutil is its home", map[string]string{
 			"internal/textutil/t.go": "package textutil\n\nimport \"unicode/utf8\"\n\nfunc Trunc(s string, n int) string {\n\tfor n > 0 && !utf8.RuneStart(s[n]) {\n\t\tn--\n\t}\n\treturn s[:n]\n}\n",
 		}, func(fs []qualityFinding) error { return lacks(fs, ruleUTF8BackoffLoop) }},
+		{"linter switched off in a comment", map[string]string{
+			"internal/p/p_test.go": "package p\n\nvar a = 1 //nolint:all // quicker\n\n// nolint\nvar b = 2\n",
+		}, func(fs []qualityFinding) error {
+			if len(fs) != 1 || fs[0].Rule != ruleLintSuppression || fs[0].Value != 2 {
+				return fmt.Errorf("want 2 suppressions, got %v", fs)
+			}
+			return nil
+		}},
+		{"a comment that mentions nolint is not a suppression", map[string]string{
+			"internal/p/p.go": "package p\n\n// The word nolint in a sentence.\nvar a = 1\n",
+		}, func(fs []qualityFinding) error { return lacks(fs, ruleLintSuppression) }},
 		{"ownership rules skip tests", map[string]string{
 			"internal/p/p_test.go": "package p\n\nfunc bad(rel string) bool { return rel == \"..\" }\n",
 		}, func(fs []qualityFinding) error { return lacks(fs, rulePathByString) }},
@@ -775,6 +837,7 @@ func TestQualityBaselineJudge(t *testing.T) {
 		{ruleFuncLines, "internal/p:grew", 300, "p.go:9"},
 		{ruleFuncLines, "internal/p:shrank", 160, "p.go:20"},
 		{ruleClone, "internal/a:x ~ internal/b:y", 0, "a.go:1 ~ b.go:1"},
+		{ruleLintSuppression, "internal/p/p.go", 2, "p.go:3"},
 	}
 	base := qualityBaseline{
 		Debt: []qualityEntry{
@@ -782,14 +845,19 @@ func TestQualityBaselineJudge(t *testing.T) {
 			{ruleFuncLines, "internal/p:shrank", 170, "debt", "2027-01-01"},
 			{ruleFuncLines, "internal/p:paid", 400, "debt", "2027-01-01"},
 		},
-		Allow: []qualityEntry{{ruleClone, "internal/a:x ~ internal/b:y", 0, "two protocols, one frame", "2027-01-01"}},
+		Allow: []qualityEntry{
+			{ruleClone, "internal/a:x ~ internal/b:y", 0, "two protocols, one frame", "2027-01-01"},
+			{ruleLintSuppression, "internal/p/p.go", 1, "platform type", "2027-01-01"},
+			{ruleClone, "internal/a:gone ~ internal/b:gone", 0, "no longer there", "2027-01-01"},
+		},
 	}
 	v := judgeQuality(findings, base)
-	if len(v.failures) != 2 || !strings.Contains(v.failures[0], "internal/p:new") || !strings.Contains(v.failures[1], "grew from 250 to 300") {
+	if len(v.failures) != 3 || !strings.Contains(v.failures[0], "internal/p:new") || !strings.Contains(v.failures[1], "grew from 250 to 300") ||
+		!strings.Contains(v.failures[2], "allowed exception internal/p/p.go grew from 1 to 2") {
 		t.Fatalf("failures = %q", v.failures)
 	}
-	if len(v.stale) != 2 {
-		t.Fatalf("stale = %q", v.stale)
+	if len(v.stale) != 3 || len(v.updated.Allow) != 2 {
+		t.Fatalf("stale = %q, updated allow = %+v (an exception that matches nothing must go)", v.stale, v.updated.Allow)
 	}
 	// The update lowers and drops entries; it never adds the new one or raises the grown one.
 	want := []qualityEntry{
@@ -801,6 +869,57 @@ func TestQualityBaselineJudge(t *testing.T) {
 	}
 }
 
+// TestQualityBaselineReviewDates proves that a review date must be a date and
+// that it counts once it has passed.
+func TestQualityBaselineReviewDates(t *testing.T) {
+	t.Parallel()
+
+	for date, ok := range map[string]bool{"2027-03-31": true, "": false, "whenever": false, "2027-13-01": false} {
+		name := filepath.Join(t.TempDir(), "baseline.json")
+		raw := fmt.Sprintf(`{"debt":[],"allow":[{"rule":"clone","key":"a ~ b","reason":"r","review_by":%q}]}`, date)
+		if err := os.WriteFile(name, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parseQualityBaseline(name); (err == nil) != ok {
+			t.Errorf("review_by %q: err = %v, want accepted = %v", date, err, ok)
+		}
+	}
+	entries := []qualityEntry{{ReviewBy: "2027-03-30"}, {ReviewBy: "2027-03-31"}, {ReviewBy: "2027-04-01"}}
+	if n := overdue(entries, time.Date(2027, 3, 31, 12, 0, 0, 0, time.UTC)); n != 1 {
+		t.Errorf("overdue = %d, want 1", n)
+	}
+}
+
+// errorLedger is testdata/agent_error_ledger.json: each error class agents made
+// here and the checks that catch it.
+type errorLedger struct {
+	About   string `json:"about"`
+	Entries []struct {
+		ID       string   `json:"id"`
+		Class    string   `json:"class"`
+		Examples []string `json:"examples"`
+		Checks   []string `json:"checks"`
+	} `json:"entries"`
+	Unchecked []struct {
+		Class  string `json:"class"`
+		Reason string `json:"reason"`
+	} `json:"unchecked"`
+}
+
+func readErrorLedger(path string) (errorLedger, error) {
+	var l errorLedger
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return l, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&l); err != nil {
+		return l, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return l, nil
+}
+
 // TestQualityRulesTraceToLedger keeps checks and the error ledger in step:
 // every check answers a recorded error class with real examples, every check
 // the ledger names exists, and the checks that run outside this file are
@@ -808,32 +927,15 @@ func TestQualityBaselineJudge(t *testing.T) {
 func TestQualityRulesTraceToLedger(t *testing.T) {
 	t.Parallel()
 
-	raw, err := os.ReadFile(errorLedgerPath)
+	ledger, err := readErrorLedger(errorLedgerPath)
 	if err != nil {
 		t.Fatal(err)
-	}
-	var ledger struct {
-		About   string `json:"about"`
-		Entries []struct {
-			ID       string   `json:"id"`
-			Class    string   `json:"class"`
-			Examples []string `json:"examples"`
-			Checks   []string `json:"checks"`
-		} `json:"entries"`
-		Unchecked []struct {
-			Class  string `json:"class"`
-			Reason string `json:"reason"`
-		} `json:"unchecked"`
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&ledger); err != nil {
-		t.Fatalf("parse %s: %v", errorLedgerPath, err)
 	}
 
 	known := map[string]bool{
 		ruleFileLines: true, ruleFuncLines: true, ruleCyclomatic: true, ruleCognitive: true,
 		ruleClone: true, rulePathByString: true, ruleUTF8BackoffLoop: true,
+		ruleLintSuppression: true, "ratchet": true, "review-date": true, "tree-unchanged": true,
 		"deadcode": true, "unparam": true,
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
 	}
@@ -874,7 +976,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 			checkTargets = strings.Fields(deps)
 		}
 	}
-	for _, target := range []string{"deadcode", "binary-budget"} {
+	for _, target := range []string{"deadcode", "binary-budget", "ratchet"} {
 		if !slices.Contains(checkTargets, target) {
 			t.Errorf("Makefile: check %q is in the ledger but make check no longer runs it (check: %v)", target, checkTargets)
 		}
@@ -882,6 +984,8 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 	wired := []struct{ file, want, check string }{
 		{".golangci.yml", "\n    - unparam\n", "unparam"},
 		{".github/workflows/ci.yml", "make touched-coverage", "touched-coverage"},
+		{".github/workflows/ci.yml", "make check BASE=HEAD^1", "ratchet"},
+		{".github/workflows/ci.yml", "run: git diff --exit-code", "tree-unchanged"},
 		{"cmd/kode/budget_gate_test.go", "func TestPromptSurfaceBudget(", "prompt-budget"},
 	}
 	for _, w := range wired {

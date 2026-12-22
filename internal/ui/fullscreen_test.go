@@ -496,6 +496,108 @@ func TestQueuedMessageCanBeSentIntoTheRunningTurn(t *testing.T) {
 	}
 }
 
+func TestQueuedMessageCanBeEditedBeforeItIsSent(t *testing.T) {
+	t.Parallel()
+
+	const up, down, ctrlU, ctrlX = "\x1b[A", "\x1b[B", "\x15", "\x18"
+	tests := []struct {
+		name   string
+		queue  []string // sent from the box with Enter, oldest first
+		keys   string
+		queued []string // the rows under the box afterwards
+		box    string   // the box afterwards
+	}{
+		{"the newest comes back to the box", []string{"one", "two"}, up, []string{"one"}, "two"},
+		{"enter puts the edit back", []string{"one", "two"}, up + " more\r", []string{"one", "two more"}, ""},
+		{"an older one keeps its place", []string{"one", "two", "three"}, up + up + "!\r", []string{"one", "two!", "three"}, ""},
+		{"moving on keeps the edit", []string{"one", "two"}, up + "!" + up, []string{"two!"}, "one"},
+		{"down leaves the queue", []string{"one", "two"}, up + up + down + down, []string{"one", "two"}, ""},
+		{"past the oldest comes the history", []string{"one"}, up + up, []string{"one"}, "sent before"},
+		{"ctrl+u drops it", []string{"one", "two"}, up + ctrlU, []string{"one"}, ""},
+		{"a dropped one stays dropped", []string{"one", "two"}, up + ctrlU + up, nil, "one"},
+		{"a draft is not replaced", []string{"one"}, "draft" + up, []string{"one"}, "sent before"},
+		{"a command comes back without its menu", []string{"one", "/help"}, up + up, []string{"/help"}, "one"},
+		{"bash mode comes back", []string{"!ls"}, up + " -l\r", []string{"! ls -l"}, ""},
+		{"a message marked send now stays marked", []string{"one"}, ctrlX + up + "!\r", []string{"one! · " + sendingNowNote}, ""},
+		{"a command is never sent into the turn", []string{"help"}, ctrlX + up + "\x01/\r", []string{"/help"}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r := newFullscreenRig(t, 70, 20)
+			r.ed.mu.Lock()
+			r.ed.recordHistoryLocked("sent before", false, nil)
+			r.ed.draftLocked().historyCursor = len(r.ed.history)
+			r.ed.commands = func() []SlashItem { return []SlashItem{{Name: "help"}, {Name: "clear"}} }
+			r.ed.placeholder = func() string { return "mode hint" }
+			r.ed.mu.Unlock()
+			wantBox := tt.box
+			if wantBox == "" {
+				wantBox = editQueuedHint
+			}
+			for _, q := range tt.queue {
+				r.typeKeys(t, q+"\r")
+			}
+			r.typeKeys(t, tt.keys)
+			r.waitScreen(t, "the queue and the box", func(rows []string) bool {
+				var queued []string
+				box := "no box"
+				for _, row := range rows {
+					if text, ok := strings.CutPrefix(row, "  queued: "); ok {
+						queued = append(queued, strings.TrimSuffix(strings.TrimRight(text, " "), " · "+sendNowAction))
+					} else if text, ok := strings.CutPrefix(row, ">"); ok {
+						box = strings.TrimSpace(text)
+					}
+				}
+				return slices.Equal(queued, tt.queued) && box == wantBox
+			})
+		})
+	}
+}
+
+func TestQueuedMessageBeingEditedWaitsForEnter(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 70, 16)
+	r.typeKeys(t, "one\rtwo\r\x18\x18\x1b[A")
+	r.waitScreen(t, "the message in the box", shows("> two"))
+
+	// Neither the running turn nor its end takes the message being edited.
+	if sent := r.ed.TakeSendNow(); len(sent) != 1 || sent[0].Text != "one" {
+		t.Fatalf("taken = %+v, want only the message that is not being edited", sent)
+	}
+	lineCh := make(chan string, 1)
+	go func() {
+		l, _ := r.ed.ReadLine(r.ctx, "> ")
+		lineCh <- l
+	}()
+	r.typeKeys(t, " more\r")
+	select {
+	case l := <-lineCh:
+		if l != "two more" {
+			t.Errorf("ReadLine = %q, want the finished edit", l)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ReadLine did not return")
+	}
+}
+
+func TestDraftSurvivesASendNowAndHistory(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 70, 16)
+	r.typeKeys(t, "one\r\x18draft")
+	r.waitScreen(t, "the draft", shows("> draft"))
+	if sent := r.ed.TakeSendNow(); len(sent) != 1 {
+		t.Fatalf("taken = %+v, want one message", sent)
+	}
+	r.typeKeys(t, "\x1b[A")
+	r.waitScreen(t, "the message just sent", shows("> one"))
+	r.typeKeys(t, "\x1b[B")
+	r.waitScreen(t, "the draft again", shows("> draft"))
+}
+
 func TestSentDuringTheTurnMessageShowsAsAPromptWithItsNote(t *testing.T) {
 	t.Parallel()
 
