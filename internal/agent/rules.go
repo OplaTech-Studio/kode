@@ -276,7 +276,20 @@ func cutParenRule(tok string) (fn, arg string, ok bool) {
 	return tok[:open], strings.Trim(strings.TrimSpace(tok[open+1:len(tok)-1]), `"'`), true
 }
 
+// matchesReadPathRule reports whether rawPat covers rel or a directory above
+// it: as in .gitignore, a rule that matches a directory covers its contents.
 func matchesReadPathRule(rel, rawPat string) bool {
+	for p := path.Clean(rel); ; p = path.Dir(p) {
+		if matchesReadPath(p, rawPat) {
+			return true
+		}
+		if up := path.Dir(p); up == "." || up == "/" {
+			return false
+		}
+	}
+}
+
+func matchesReadPath(rel, rawPat string) bool {
 	pat := filepath.ToSlash(strings.Trim(strings.TrimSpace(rawPat), `"'`))
 	for strings.HasPrefix(pat, "./") {
 		pat = strings.TrimPrefix(pat, "./")
