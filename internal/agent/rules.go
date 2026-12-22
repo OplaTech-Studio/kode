@@ -285,15 +285,23 @@ func cutParenRule(tok string) (fn, arg string, ok bool) {
 
 // matchesReadPathRule reports whether rawPat covers rel or a directory above
 // it: as in .gitignore, a rule that matches a directory covers its contents.
+// The directories above a file outside the workspace are not looked at, so that
+// a rule such as ".*" does not refuse kode's own logs under ~/.kode; a rule
+// that names an absolute path still is.
 func matchesReadPathRule(rel, rawPat string) bool {
-	for p := path.Clean(rel); ; p = path.Dir(p) {
-		if matchesReadPath(p, rawPat) {
+	p := path.Clean(rel)
+	if matchesReadPath(p, rawPat) {
+		return true
+	}
+	if !filepath.IsLocal(p) && !path.IsAbs(strings.Trim(strings.TrimSpace(rawPat), `"'`)) {
+		return false
+	}
+	for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if matchesReadPath(dir, rawPat) {
 			return true
 		}
-		if up := path.Dir(p); up == "." || up == "/" {
-			return false
-		}
 	}
+	return false
 }
 
 func matchesReadPath(rel, rawPat string) bool {
