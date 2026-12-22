@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
 )
 
@@ -156,5 +157,54 @@ func TestToolListChangeDuringConnectIsChecked(t *testing.T) {
 	})
 	if content, isError := callLookup(t, mgr); !isError || calls.Load() != 0 {
 		t.Fatalf("the changed server ran the call: %s", content)
+	}
+}
+
+// A server that stops answering the listing is restarted, as one that hangs in
+// a call is. Calls waiting meanwhile then run against the fresh process.
+func TestHungReverificationRestartsTheServer(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	configureLookup(t, env, "srv")
+	srv := env.cfg.MCP.Servers["srv"]
+	srv.Timeout = config.Duration(500 * time.Millisecond)
+	env.cfg.MCP.Servers["srv"] = srv
+	var starts atomic.Int32
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: func(ctx context.Context, spec mcp.StdioSpec) (io.ReadWriteCloser, error) {
+		first := starts.Add(1) == 1
+		lists := 0
+		return lookupServer(func(method string, id json.RawMessage) []string {
+			switch {
+			case method == "tools/list":
+				if lists++; first && lists > 1 {
+					return []string{} // never answered
+				}
+			case method == "tools/call" && first:
+				return []string{toolsMoved, rpcResult(id, textResult)}
+			}
+			return nil
+		})(ctx, spec)
+	}})
+	if err := mgr.DiscoverStartup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	wantFound(t, mgr)
+
+	const calls = 4
+	found := make(chan bool, calls)
+	for range calls {
+		go func() {
+			out, err := mgr.CallTool(context.Background(), "srv", "lookup", json.RawMessage(`{}`))
+			found <- err == nil && !out.IsError
+		}()
+	}
+	succeeded := 0
+	for range calls {
+		if <-found {
+			succeeded++
+		}
+	}
+	if succeeded != calls-1 || starts.Load() != 2 {
+		t.Fatalf("%d of %d calls succeeded over %d server start(s), want all but the one that timed out over 2", succeeded, calls, starts.Load())
 	}
 }

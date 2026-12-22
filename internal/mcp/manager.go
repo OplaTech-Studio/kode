@@ -577,42 +577,6 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 	}
 }
 
-// ensureConnected returns the live client of srv, connecting it first when no
-// other caller did so while this one waited. After a tools/list_changed the
-// tool list is checked against the pin before the client is handed out. A check
-// that fails stays due, and connMu keeps other calls waiting for its verdict.
-func (m *Manager) ensureConnected(ctx context.Context, srv *managedServer) (rpcClient, error) {
-	srv.connMu.Lock()
-	defer srv.connMu.Unlock()
-	srv.mu.Lock()
-	cl := srv.client
-	srv.mu.Unlock()
-	if cl == nil || cl.Dead() {
-		if err := m.connectServerLocked(ctx, srv); err != nil {
-			return nil, err
-		}
-		srv.mu.Lock()
-		cl = srv.client
-		srv.mu.Unlock()
-		if cl == nil {
-			return nil, fmt.Errorf("MCP server %q is not connected", srv.name)
-		}
-	}
-	if srv.reverifyTools.Swap(false) {
-		if err := m.verifyLiveToolsDigest(ctx, srv, cl); err != nil {
-			srv.reverifyTools.Store(true)
-			return nil, err
-		}
-	}
-	return cl, nil
-}
-
-func (m *Manager) connectServer(ctx context.Context, srv *managedServer) error {
-	srv.connMu.Lock()
-	defer srv.connMu.Unlock()
-	return m.connectServerLocked(ctx, srv)
-}
-
 func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) error {
 	if m.closed.Load() {
 		return errClientClosed
@@ -1030,9 +994,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		if ctx.Err() != nil && (errors.Is(callErr, context.Canceled) || errors.Is(callErr, ui.ErrInputInterrupted)) {
 			return tools.CallOutput{}, ctx.Err()
 		}
-		if errors.Is(callErr, context.DeadlineExceeded) && ctx.Err() == nil {
-			// Kill & reap hung stdio server immediately so no runaway child survives.
-			m.disconnectServer(srv, ConnError, fmt.Sprintf("request timed out after %s", timeout))
+		if m.dropHungServer(ctx, srv, callErr) {
 			return tools.CallOutput{
 				Content: fmt.Sprintf("MCP tool %s timed out after %s", fullToolName, timeout),
 				Summary: "timeout",
@@ -1056,18 +1018,6 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		m.opts.Artifacts,
 		m.scrubSecrets,
 	), nil
-}
-
-func (m *Manager) disconnectServer(srv *managedServer, nextState ConnState, errMsg string) {
-	srv.mu.Lock()
-	cl := srv.client
-	srv.client = nil
-	srv.state = nextState
-	srv.lastErr = errMsg
-	srv.mu.Unlock()
-	if cl != nil {
-		_ = cl.Close()
-	}
 }
 
 // RefreshFrozenTools updates the frozen session MCP tool snapshot and replaces
