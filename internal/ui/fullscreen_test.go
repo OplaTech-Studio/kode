@@ -583,6 +583,21 @@ func TestQueuedMessageBeingEditedWaitsForEnter(t *testing.T) {
 	}
 }
 
+func TestDraftSurvivesASendNowAndHistory(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 70, 16)
+	r.typeKeys(t, "one\r\x18draft")
+	r.waitScreen(t, "the draft", shows("> draft"))
+	if sent := r.ed.TakeSendNow(); len(sent) != 1 {
+		t.Fatalf("taken = %+v, want one message", sent)
+	}
+	r.typeKeys(t, "\x1b[A")
+	r.waitScreen(t, "the message just sent", shows("> one"))
+	r.typeKeys(t, "\x1b[B")
+	r.waitScreen(t, "the draft again", shows("> draft"))
+}
+
 func TestSentDuringTheTurnMessageShowsAsAPromptWithItsNote(t *testing.T) {
 	t.Parallel()
 

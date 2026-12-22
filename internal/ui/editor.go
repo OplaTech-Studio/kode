@@ -2339,9 +2339,14 @@ func (e *Editor) recordHistoryLocked(line string, bash bool, pastes map[string]s
 		return
 	}
 	pastes = kept
+	// A box open below the message stays past its newest entry.
+	below := e.draft != nil && e.draft.historyCursor == len(e.history)
 	e.history = append(e.history, historyEntry{text: line, bash: bash, pastes: pastes})
 	if over := len(e.history) - maxHistoryEntries; over > 0 {
 		e.history = slices.Delete(e.history, 0, over)
+	}
+	if below {
+		e.draft.historyCursor = len(e.history)
 	}
 	if e.onHistory != nil {
 		e.onHistory(HistoryEntry{Text: line, Bash: bash, Pastes: maps.Clone(pastes)})
