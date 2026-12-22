@@ -127,10 +127,10 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}, nil
 	}
 	preStr := string(preBytes)
-	if out := validateUniqueOldText(relPath, preStr, args.OldText); out != nil {
-		return *out, nil
+	previewNew, matchErr := replaceUniqueText(relPath, preStr, args.OldText, args.NewText)
+	if matchErr != nil {
+		return *matchErr, nil
 	}
-	previewNew := strings.Replace(preStr, args.OldText, args.NewText, 1)
 
 	if decision == agent.DecisionAsk {
 		denyOut, err := t.state.promptEditApproval(ctx, ac, "edit_file", relPath, preStr, previewNew)
@@ -155,11 +155,8 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 				IsError: true,
 			}
 		}
-		diskStr := string(diskBytes)
-		if out := validateUniqueOldText(relPath, diskStr, args.OldText); out != nil {
-			return "", 0, out
-		}
-		return strings.Replace(diskStr, args.OldText, args.NewText, 1), 0, nil
+		edited, out := replaceUniqueText(relPath, string(diskBytes), args.OldText, args.NewText)
+		return edited, 0, out
 	})
 }
 
@@ -613,21 +610,24 @@ func pluralWord(n int, one, many string) string {
 	return many
 }
 
-func validateUniqueOldText(relPath, content, oldText string) *CallOutput {
-	count := strings.Count(content, oldText)
-	if count == 0 {
-		return &CallOutput{
+// replaceUniqueText replaces the only occurrence of oldText. The preview shown
+// for approval and the write both go through it, so they cannot differ.
+func replaceUniqueText(relPath, content, oldText, newText string) (string, *CallOutput) {
+	start := strings.Index(content, oldText)
+	if start < 0 {
+		return "", &CallOutput{
 			Content: fmt.Sprintf("edit_file %s: old_text not found in file", relPath),
 			IsError: true,
 		}
 	}
-	if count > 1 {
-		return &CallOutput{
-			Content: fmt.Sprintf("edit_file %s: old_text matched %d locations; include more surrounding lines to make old_text unique", relPath, count),
+	// Search again from the next byte: strings.Count skips matches that overlap.
+	if strings.Contains(content[start+1:], oldText) {
+		return "", &CallOutput{
+			Content: fmt.Sprintf("edit_file %s: old_text matched %d locations; include more surrounding lines to make old_text unique", relPath, max(2, strings.Count(content, oldText))),
 			IsError: true,
 		}
 	}
-	return nil
+	return content[:start] + newText + content[start+len(oldText):], nil
 }
 
 func readWorkspaceFileForWrite(root *os.Root, relPath string) ([]byte, os.FileMode, bool, *CallOutput) {

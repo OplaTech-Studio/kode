@@ -1225,7 +1225,7 @@ func TestShellAndHookSandboxPoliciesNeverGrantLocalDebug(t *testing.T) {
 func TestWriteThroughSymlinkIntoNestedGitDirectoryIsRefused(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "acceptEdits")
-	reg := newHookTestRegistry(t, env, func(*tools.CoreOptions) {})
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
 	hooks := filepath.Join(env.ws.WorktreeRoot, "sub", "lib", ".git", "hooks")
 	if err := os.MkdirAll(hooks, 0o755); err != nil {
 		t.Fatal(err)
@@ -1239,5 +1239,23 @@ func TestWriteThroughSymlinkIntoNestedGitDirectoryIsRefused(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(hooks, "pre-commit")); !os.IsNotExist(err) {
 		t.Errorf("hook planted in the nested repository (lstat err %v)", err)
+	}
+}
+
+// Three identical lines hold a two-line old_text twice, though strings.Count
+// sees it once.
+func TestEditFileRefusesOverlappingMatches(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	const content = "x:\n  - a\n  - a\n  - a\ny: 1\n"
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "list.yaml", content)
+	execToolOK(t, reg, "read_file", map[string]any{"path": "list.yaml"})
+	out, err := reg.Execute(context.Background(), "edit_file", mustJSON(t, map[string]any{"path": "list.yaml", "old_text": "  - a\n  - a\n", "new_text": "  - b\n"}))
+	if err != nil || !out.IsError || !strings.Contains(out.Content, "matched 2 locations") {
+		t.Errorf("edit_file: out=%+v err=%v, want a refusal naming 2 locations", out, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "list.yaml")); err != nil || string(got) != content {
+		t.Errorf("list.yaml = %q (err %v), want it unchanged", got, err)
 	}
 }

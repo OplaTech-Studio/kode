@@ -1079,9 +1079,9 @@ func TestRedTeamEditedProjectHookScriptRequiresRetrust(t *testing.T) {
 	}
 }
 
-// newHookTestRegistry builds a core registry over env, with whatever mut adds,
+// newCoreTestRegistry builds a core registry over env, with whatever mut adds,
 // such as a fake hook runner.
-func newHookTestRegistry(t *testing.T, env *testSuiteEnv, mut func(*tools.CoreOptions)) *tools.Registry {
+func newCoreTestRegistry(t *testing.T, env *testSuiteEnv, mut func(*tools.CoreOptions)) *tools.Registry {
 	t.Helper()
 	opts := tools.CoreOptions{
 		Config:        env.cfg,
@@ -1114,7 +1114,7 @@ func TestPostToolUseDoesNotMarkBytesSavedMeanwhileAsRead(t *testing.T) {
 				env.cfg.Hooks.PostToolUse = []config.LifecycleHook{{Name: "log", Matcher: "edit_file", Command: []string{"log-hook"}}}
 			}
 			writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", "one\ntwo\n")
-			reg := newHookTestRegistry(t, env, func(o *tools.CoreOptions) {
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
 				o.Checkpoints = tools.NewCheckpointStore(tools.CheckpointOptions{Dir: filepath.Join(env.ws.ProjectStateDir, "checkpoints")})
 				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
 					return procgroup.Result{}, nil
@@ -1151,7 +1151,7 @@ func TestPostToolUseFormatterOutputStaysRead(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "acceptEdits")
 	env.cfg.Hooks.PostToolUse = []config.LifecycleHook{{Name: "fmt", Matcher: "write_file", Command: []string{"fmt-hook"}}}
-	reg := newHookTestRegistry(t, env, func(o *tools.CoreOptions) {
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
 		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
 			return runFakeFmtFile(filepath.Join(env.ws.WorktreeRoot, "a.go")), nil
 		}
@@ -1166,7 +1166,7 @@ func echoHookRegistry(t *testing.T, change func(input map[string]any), seen *jso
 	t.Helper()
 	env := setupTestSuiteEnv(t, "acceptEdits")
 	env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "echo", Matcher: "write_file", Command: []string{"echo-hook"}}}
-	return env, newHookTestRegistry(t, env, func(o *tools.CoreOptions) {
+	return env, newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
 		o.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
 			var in struct {
 				ToolInput json.RawMessage `json:"tool_input"`
