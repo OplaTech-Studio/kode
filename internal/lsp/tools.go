@@ -4,12 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
-	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -123,16 +121,8 @@ func (m *Manager) readDeny(auth *agent.Authorizer, rawPath string) string {
 	if err != nil {
 		return "" // Query refuses the path with its own reason
 	}
-	paths := []string{slashRel}
-	if target, err := filepath.EvalSymlinks(filepath.Join(m.canonWorktree, slashRel)); err == nil {
-		if rel, ok := pathguard.LexicalRel(m.canonWorktree, target); ok {
-			paths = append(paths, filepath.ToSlash(rel))
-		}
-	}
-	for _, p := range paths {
-		if dec, reason := auth.CheckRead(p); dec == agent.DecisionDeny {
-			return reason
-		}
+	if dec, reason := auth.CheckReadThroughLinks(m.canonWorktree, slashRel); dec == agent.DecisionDeny {
+		return reason
 	}
 	return ""
 }

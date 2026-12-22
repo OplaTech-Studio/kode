@@ -387,6 +387,22 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 	return DecisionAllow, ""
 }
 
+// CheckReadThroughLinks is CheckRead for slashRel below root, a canonical
+// directory, both as named and where its links lead.
+func (a *Authorizer) CheckReadThroughLinks(root, slashRel string) (Decision, string) {
+	if dec, reason := a.CheckRead(slashRel); dec == DecisionDeny {
+		return dec, reason
+	}
+	target, err := filepath.EvalSymlinks(filepath.Join(root, slashRel))
+	if err != nil {
+		return DecisionAllow, "" // nothing there to read
+	}
+	if rel, ok := pathguard.LexicalRel(root, target); ok {
+		return a.CheckRead(filepath.ToSlash(rel))
+	}
+	return DecisionAllow, ""
+}
+
 func (a *Authorizer) normalizeReadTarget(raw string) string {
 	p := strings.TrimSpace(raw)
 	if p == "" {

@@ -23,6 +23,7 @@ var deniedReadCalls = map[string][]readCall{
 	"read_file": {
 		{`{"path":"secrets/hidden_zebra.go"}`, true},
 		{`{"path":"link.go"}`, true},
+		{`{"path":"pkg/a.go"}`, false},
 	},
 	"grep": {
 		{`{"pattern":"zebra"}`, false},
@@ -38,6 +39,7 @@ var deniedReadCalls = map[string][]readCall{
 		{`{"path":"secrets"}`, true},
 		{`{"path":"secrets/hidden_zebra.go"}`, true},
 		{`{"path":"link.go"}`, true},
+		{`{"path":"pkg/a.go"}`, false},
 	},
 	"semantic_search": {
 		{`{"query":"ZebraVault"}`, false},
@@ -61,7 +63,8 @@ var readOnlyWithoutWorkspaceFiles = map[string]string{
 }
 
 // deniedZebraApp is kode wired as at startup over a repository whose secrets/
-// directory is denied, with a link to the denied file beside it.
+// directory is denied, with a link to the denied file beside it and another
+// that poses as the rules of the pkg directory.
 func deniedZebraApp(t *testing.T) *app {
 	t.Helper()
 	base := t.TempDir()
@@ -78,6 +81,7 @@ func deniedZebraApp(t *testing.T) *app {
 		filepath.Join(repoDir, ".git", "HEAD"):               "ref: refs/heads/main\n",
 		filepath.Join(repoDir, ".kode.yaml"):                 "permissions:\n  deny_paths: [\"secrets/\"]\n",
 		filepath.Join(repoDir, "main.go"):                    "package main\n\nfunc main() {}\n",
+		filepath.Join(repoDir, "pkg", "a.go"):                "package pkg\n\nfunc A() {}\n",
 		filepath.Join(repoDir, "secrets", "hidden_zebra.go"): "package secrets\n\nfunc ZebraVault() string { return \"zebra-material\" }\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -87,8 +91,13 @@ func deniedZebraApp(t *testing.T) *app {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(filepath.Join("secrets", "hidden_zebra.go"), filepath.Join(repoDir, "link.go")); err != nil {
-		t.Fatal(err)
+	for link, target := range map[string]string{
+		"link.go":       filepath.Join("secrets", "hidden_zebra.go"),
+		"pkg/AGENTS.md": filepath.Join("..", "secrets", "hidden_zebra.go"),
+	} {
+		if err := os.Symlink(target, filepath.Join(repoDir, link)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	inst, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
 	if err != nil {

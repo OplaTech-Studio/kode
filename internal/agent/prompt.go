@@ -75,6 +75,8 @@ type PrefixOptions struct {
 	ToolsLoader     func() []llm.ToolSpec `json:"-"`
 	Skills          []SkillSummary
 	SkillsLoader    func() []SkillSummary `json:"-"`
+	// ReadRules keeps out a rule file they deny; nil denies none.
+	ReadRules *Authorizer `json:"-"`
 }
 
 // PrefixSnapshot holds the immutable system message and sorted tool schemas captured
@@ -315,7 +317,7 @@ func readRootWorkspaceRules(opts PrefixOptions) (content string, source string, 
 	if err != nil {
 		return "", "", err
 	}
-	content, source = rules.Read("", MaxRootRulesBytes)
+	content, source = rules.Read("", MaxRootRulesBytes, opts.ReadRules)
 	return content, source, nil
 }
 
@@ -369,8 +371,9 @@ const (
 // so a committed symlink cannot pull ~/.kode/.env or any file outside the
 // repository into the prompt.
 type WorkspaceRules struct {
-	root   *os.Root
-	guards []*pathguard.Guard // one per kode home; the first also answers worktree and git metadata
+	root     *os.Root
+	worktree string             // canonical, to see where a linked rule file lands
+	guards   []*pathguard.Guard // one per kode home; the first also answers worktree and git metadata
 }
 
 // NewWorkspaceRules builds a reader over root, the opened worktreeRoot. Paths
@@ -384,13 +387,18 @@ func NewWorkspaceRules(root *os.Root, worktreeRoot, kodeHome, userHome string) (
 	if err != nil {
 		return nil, fmt.Errorf("workspace rules: %w", err)
 	}
-	return &WorkspaceRules{root: root, guards: guards}, nil
+	canonical, err := filepath.EvalSymlinks(worktreeRoot)
+	if err != nil {
+		return nil, fmt.Errorf("workspace rules: %w", err)
+	}
+	return &WorkspaceRules{root: root, worktree: canonical, guards: guards}, nil
 }
 
 // Read returns the rules of slashDir ("" for the worktree root) and the
 // slash-separated path of the file they came from, or "" when the directory
-// has no readable rule file.
-func (w *WorkspaceRules) Read(slashDir string, maxBytes int64) (content string, source string) {
+// has no readable rule file. A rule file that rules deny, by its own name or
+// where its links lead, is passed over.
+func (w *WorkspaceRules) Read(slashDir string, maxBytes int64, rules *Authorizer) (content string, source string) {
 	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
 		slashRel := name
 		if slashDir != "" {
@@ -398,6 +406,9 @@ func (w *WorkspaceRules) Read(slashDir string, maxBytes int64) (content string, 
 		}
 		relOS := filepath.FromSlash(slashRel)
 		if pathguard.CheckAll(w.guards, relOS) != nil {
+			continue
+		}
+		if dec, _ := rules.CheckReadThroughLinks(w.worktree, slashRel); dec == DecisionDeny {
 			continue
 		}
 		if text := readBoundedRuleText(w.root, relOS, maxBytes); text != "" {
