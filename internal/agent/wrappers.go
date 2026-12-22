@@ -43,10 +43,7 @@ var wrappers = map[string]wrapperSpec{
 func unwrapStrict(argv []string) (inner []string, wrapped bool, why string) {
 	for {
 		name := argv[0]
-		if strings.ContainsRune(name, '/') {
-			return argv, wrapped, ""
-		}
-		w, ok := wrappers[foldName(name)]
+		w, ok := wrappers[normCmd(name)]
 		if !ok {
 			return argv, wrapped, ""
 		}

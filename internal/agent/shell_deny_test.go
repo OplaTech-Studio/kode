@@ -94,3 +94,28 @@ func TestShellDenyRulesSeeTextZshExpands(t *testing.T) {
 		}
 	}
 }
+
+// Naming a program by its path changes nothing about what it does, so it asks
+// wherever the short name asks.
+func TestShellProgramsNamedByPathKeepTheirRisks(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	for _, cmd := range []string{
+		"find . -delete", "git -c core.pager=id log", "git push", "xargs rm", "sudo ls", "curl x", "env -C sub ls",
+	} {
+		short := f.auth.EvaluateShell(cmd)
+		if short.Decision == agent.DecisionAllow {
+			t.Fatalf("precondition: %q is allowed", cmd)
+		}
+		for _, long := range []string{"/usr/bin/" + cmd, "timeout 5 /usr/bin/" + cmd, "/usr/bin/timeout 5 " + cmd} {
+			plan := f.auth.EvaluateShell(long)
+			if plan.Decision == agent.DecisionAllow || plan.NeedsNetwork != short.NeedsNetwork {
+				t.Errorf("%q = %v network=%v, %q = %v network=%v", long, plan.Decision, plan.NeedsNetwork, cmd, short.Decision, short.NeedsNetwork)
+			}
+		}
+	}
+	runShellCases(t, f, allow("/usr/bin/time go test ./...", "/usr/bin/env python3 x.py"))
+	// A path may name any program, so its name alone never allows it.
+	d := newFixture(t, config.PermissionsConfig{AllowCommands: []string{"git status"}}, true)
+	runShellCases(t, d, ask("./git status", "/usr/bin/ls", "/usr/bin/timeout 5 ls", "timeout 5 ./cat a.txt"))
+}
