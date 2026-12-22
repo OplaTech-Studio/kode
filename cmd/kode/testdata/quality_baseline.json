@@ -1282,13 +1282,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:Editor.readEscapeSequence",
-      "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:Editor.readOnboardingLine",
       "value": 65,
       "reason": "existing debt when the quality gates were added",
@@ -1437,7 +1430,7 @@
     {
       "rule": "cognitive",
       "key": "internal/ui:editSession.redrawLocked",
-      "value": 103,
+      "value": 79,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1906,7 +1899,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/ui:Editor.readEscapeSequence",
-      "value": 37,
+      "value": 35,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1962,7 +1955,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/ui:editSession.redrawLocked",
-      "value": 80,
+      "value": 66,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2067,7 +2060,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3479,
+      "value": 3281,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2452,14 +2445,14 @@
     {
       "rule": "func-lines",
       "key": "internal/ui:editSession.handleEventLocked",
-      "value": 365,
+      "value": 362,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/ui:editSession.redrawLocked",
-      "value": 270,
+      "value": 229,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2556,6 +2549,13 @@
     }
   ],
   "allow": [
+    {
+      "rule": "lint-suppression",
+      "key": "internal/codeindex/merkle.go",
+      "value": 1,
+      "reason": "Stat_t.Ino is uint32 on some platforms and uint64 on others, so the conversion is redundant on one and required on the other",
+      "review_by": "2027-03-31"
+    },
     {
       "rule": "path-containment-by-string",
       "key": "internal/ui:isFileCandidate",

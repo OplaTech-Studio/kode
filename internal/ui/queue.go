@@ -1,0 +1,255 @@
+package ui
+
+import (
+	"bytes"
+	"cmp"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/rivo/uniseg"
+)
+
+// queuedLine is a message sent from the input box during a turn, kept as
+// the box showed it, or the Ctrl+D that ends the session.
+type queuedLine struct {
+	text   string
+	bash   bool
+	pastes map[string]string
+	images []attachedImage
+	eof    bool
+	// now marks a message the user chose to send into the running turn; it
+	// goes at the turn's next step (TakeSendNow), or as the next message
+	// when the turn ends first.
+	now bool
+	// seq numbers the messages in the order they were first sent, from 1,
+	// and the queue is sorted by it.
+	seq int
+}
+
+// sendable reports whether q can go into a running turn: plain text, as a
+// command, a bash-mode line or an image needs the prompt to run it.
+func (q queuedLine) sendable() bool {
+	text := strings.TrimSpace(q.text)
+	return !q.eof && !q.bash && len(q.images) == 0 && text != "" && !strings.HasPrefix(text, "/")
+}
+
+// sendNowAction is the queued row's action; sendingNowNote replaces it once
+// chosen.
+const (
+	sendNowAction  = "ctrl+x send now"
+	sendingNowNote = "sending at the next step"
+)
+
+// editQueuedHint is drawn in the empty box while messages are queued.
+const editQueuedHint = "↑ to edit queued messages"
+
+// queueHit is where a queued row's send-now action was drawn in the input
+// box frame: frame row and columns [c0, c1), for the queue entry at index.
+type queueHit struct{ row, c0, c1, index int }
+
+// SentNow is a queued message taken into the running turn: Shown as the box
+// showed it, Text with its pastes expanded, as the model gets it.
+type SentNow struct{ Shown, Text string }
+
+// TakeSendNow removes the queued messages the user chose to send now and
+// returns them, oldest first. The agent loop calls it between steps; a
+// message it never takes stays queued and goes as the next message.
+func (e *Editor) TakeSendNow() []SentNow {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []SentNow
+	kept := e.queue[:0]
+	for _, q := range e.queue {
+		if !q.now {
+			kept = append(kept, q)
+			continue
+		}
+		out = append(out, SentNow{Shown: q.text, Text: expandPastes(q.text, q.pastes)})
+		e.recordHistoryLocked(q.text, false, q.pastes)
+	}
+	clear(e.queue[len(kept):])
+	e.queue = kept
+	if st := e.active; len(out) > 0 && st != nil && st.background && !st.done {
+		st.redrawLocked(true)
+	}
+	return out
+}
+
+// markSendNowLocked marks the queued message at index to be sent into the
+// running turn, or with index < 0 the oldest one not marked yet, and
+// reports whether it marked one.
+func (e *Editor) markSendNowLocked(index int) bool {
+	for i := range e.queue {
+		if (index < 0 || i == index) && !e.queue[i].now && e.queue[i].sendable() {
+			e.queue[i].now = true
+			return true
+		}
+	}
+	return false
+}
+
+// dockPressed handles a click in the fullscreen input box at frame row and
+// column: on a queued row's send-now action it marks that message.
+func (e *Editor) dockPressed(row, col int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := e.active
+	if st == nil || !st.background || st.done {
+		return
+	}
+	for _, h := range st.queueHits {
+		if h.row == row && col >= h.c0 && col < h.c1 && e.markSendNowLocked(h.index) {
+			st.redrawLocked(true)
+			return
+		}
+	}
+}
+
+// popQueued sends the oldest message queued from the input box during a
+// turn: it is drawn as a sent line under prompt and returned, as if typed
+// now. ok is false when nothing is queued.
+func (e *Editor) popQueued(prompt string) (line string, ok bool, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.lastPrompt = prompt
+	if len(e.queue) == 0 {
+		return "", false, nil
+	}
+	q := e.queue[0]
+	e.queue = slices.Delete(e.queue, 0, 1)
+	if q.eof {
+		return "", true, io.EOF
+	}
+	st := &editSession{editor: e, prompt: prompt}
+	st.setEntry(q.text, q.bash)
+	st.pastes, st.images = q.pastes, q.images
+	return st.submitLocked(), true, nil
+}
+
+// enqueueLocked queues q: a new message last, one taken back for editing at
+// the place it had.
+func (e *Editor) enqueueLocked(q queuedLine) {
+	if q.seq == 0 {
+		e.queueSeq++
+		q.seq = e.queueSeq
+	}
+	at, _ := slices.BinarySearchFunc(e.queue, q.seq, func(o queuedLine, seq int) int { return cmp.Compare(o.seq, seq) })
+	e.queue = slices.Insert(e.queue, at, q)
+}
+
+// queueLocked keeps the box's message for when the turn is over and empties
+// the box for the next one. A queued message that was edited down to nothing
+// is dropped.
+func (s *editSession) queueLocked() {
+	q := queuedLine{text: strings.Join(s.clusters, ""), bash: s.bash, pastes: s.pastes, images: s.images, seq: s.taken.seq}
+	q.now = s.taken.now && q.sendable()
+	if strings.TrimSpace(q.text) != "" {
+		s.editor.enqueueLocked(q)
+	}
+	s.clearLocked()
+}
+
+// clearLocked empties the box.
+func (s *editSession) clearLocked() {
+	s.setEntry("", false)
+	s.pastes, s.images = nil, nil
+	s.taken = queuedLine{}
+	s.resetMenu()
+	s.historyCursor = len(s.editor.history)
+}
+
+// browseQueueLocked takes the next older (delta < 0) or newer queued message
+// into the box for editing, putting back the one that was there, and reports
+// whether it took one. While it is in the box a message is not in the queue,
+// so it cannot be sent half edited. It leaves an unsent draft alone.
+func (s *editSession) browseQueueLocked(delta int) bool {
+	e, from := s.editor, s.taken.seq
+	switch {
+	case !s.background:
+		return false
+	case from != 0:
+		s.queueLocked()
+	case delta > 0 || len(s.clusters) > 0 || s.bash:
+		return false
+	default:
+		from = e.queueSeq + 1
+	}
+	next := -1
+	for i, q := range e.queue {
+		switch {
+		case q.eof:
+		case delta < 0 && q.seq < from:
+			next = i
+		case delta > 0 && q.seq > from && next < 0:
+			next = i
+		}
+	}
+	if next < 0 {
+		return false
+	}
+	q := e.queue[next]
+	e.queue = slices.Delete(e.queue, next, next+1)
+	s.clearLocked()
+	s.setEntry(q.text, q.bash)
+	s.pastes, s.images, s.taken = q.pastes, q.images, q
+	s.menuDismissed = true
+	return true
+}
+
+// placeholderText is drawn dim in the empty box: what bash mode takes, how to
+// edit what is queued, or else the mode.
+func (s *editSession) placeholderText() string {
+	switch {
+	case len(s.clusters) > 0 || s.transient || s.done:
+	case s.bash:
+		return bashPlaceholder
+	case s.background && slices.ContainsFunc(s.editor.queue, func(q queuedLine) bool { return !q.eof }):
+		return editQueuedHint
+	case s.editor.placeholder != nil:
+		return s.editor.placeholder()
+	}
+	return ""
+}
+
+// writeQueueLocked draws the queued messages under the box, whose last frame
+// row is row, and returns the frame's last row now: each message on its own
+// row, a plain one with its send-now action at the end.
+func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int {
+	s.queueHits = s.queueHits[:0]
+	if !s.background {
+		return row
+	}
+	for i, q := range s.editor.queue {
+		if q.eof {
+			continue
+		}
+		text := q.text
+		if q.bash {
+			text = BashPrefix + " " + text
+		}
+		action := ""
+		switch {
+		case q.now:
+			action = sendingNowNote
+		case q.sendable():
+			action = sendNowAction
+		}
+		row++
+		if action == "" {
+			frame.WriteString("\r\n" + s.editor.styles.Dim(ellipsize("  queued: "+oneLine(text), width)))
+			continue
+		}
+		aw := uniseg.StringWidth(action)
+		head := ellipsize("  queued: "+oneLine(text), max(12, width-aw-3)) + " · "
+		frame.WriteString("\r\n" + s.editor.styles.Dim(head))
+		if q.now {
+			frame.WriteString(s.editor.styles.Dim(action))
+			continue
+		}
+		frame.WriteString(s.editor.styles.Accent(action))
+		c0 := uniseg.StringWidth(head)
+		s.queueHits = append(s.queueHits, queueHit{row: row, c0: c0, c1: c0 + aw, index: i})
+	}
+	return row
+}

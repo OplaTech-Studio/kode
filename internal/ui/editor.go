@@ -34,10 +34,6 @@ const (
 	maxMenuVisible   = 8
 	defaultTermWidth = 80
 	tabVisualSpaces  = 4
-	pasteStartSeq    = "\x1b[200~"
-	pasteEndSeq      = "\x1b[201~"
-	enablePasteANSI  = "\x1b[?2004h"
-	disablePasteANSI = "\x1b[?2004l"
 	// Ask the terminal to report modified keys, so Shift+Enter differs from
 	// Enter: kitty's keyboard protocol (Ghostty, Kitty, WezTerm, iTerm2) and
 	// xterm's modifyOtherKeys. Terminals without them ignore the requests.
@@ -136,6 +132,7 @@ var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+l", Does: "redraw the screen"},
 	{Keys: "ctrl+o", Does: "sub-agent details: expand running sub-agents, or show the last ones"},
 	{Keys: "ctrl+t", Does: "todo list: toggle the pinned task list"},
+	{Keys: "↑/↓", Does: "move in the command menu, edit queued messages, or browse input history"},
 	{Keys: "ctrl+x", Does: "send the oldest queued message into the running turn (or click send now)"},
 	{Keys: "wheel · pgup/pgdn", Does: "scroll the conversation"},
 	{Keys: "ctrl+home / ctrl+end", Does: "jump to the top or the bottom"},
@@ -309,6 +306,7 @@ type Editor struct {
 	history    []historyEntry
 	onHistory  func(HistoryEntry)
 	pasteCount int
+	paste      openPaste // guarded by inputMu
 
 	pasteImage func(ctx context.Context) (llm.Image, error)
 	attachPath func(path string) (llm.Image, bool)
@@ -346,98 +344,9 @@ type Editor struct {
 	// resize, and lastPrompt the prompt ReadLine last showed.
 	draft      *editSession
 	queue      []queuedLine
+	queueSeq   int // number of the last message queued
 	active     *editSession
 	lastPrompt string
-}
-
-// queuedLine is a message sent from the input box during a turn, kept as
-// the box showed it, or the Ctrl+D that ends the session.
-type queuedLine struct {
-	text   string
-	bash   bool
-	pastes map[string]string
-	images []attachedImage
-	eof    bool
-	// now marks a message the user chose to send into the running turn; it
-	// goes at the turn's next step (TakeSendNow), or as the next message
-	// when the turn ends first.
-	now bool
-}
-
-// sendable reports whether q can go into a running turn: plain text, as a
-// command, a bash-mode line or an image needs the prompt to run it.
-func (q queuedLine) sendable() bool {
-	text := strings.TrimSpace(q.text)
-	return !q.eof && !q.bash && len(q.images) == 0 && text != "" && !strings.HasPrefix(text, "/")
-}
-
-// sendNowAction is the queued row's action; sendingNowNote replaces it once
-// chosen.
-const (
-	sendNowAction  = "ctrl+x send now"
-	sendingNowNote = "sending at the next step"
-)
-
-// queueHit is where a queued row's send-now action was drawn in the input
-// box frame: frame row and columns [c0, c1), for the queue entry at index.
-type queueHit struct{ row, c0, c1, index int }
-
-// SentNow is a queued message taken into the running turn: Shown as the box
-// showed it, Text with its pastes expanded, as the model gets it.
-type SentNow struct{ Shown, Text string }
-
-// TakeSendNow removes the queued messages the user chose to send now and
-// returns them, oldest first. The agent loop calls it between steps; a
-// message it never takes stays queued and goes as the next message.
-func (e *Editor) TakeSendNow() []SentNow {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var out []SentNow
-	kept := e.queue[:0]
-	for _, q := range e.queue {
-		if !q.now {
-			kept = append(kept, q)
-			continue
-		}
-		out = append(out, SentNow{Shown: q.text, Text: expandPastes(q.text, q.pastes)})
-		e.recordHistoryLocked(q.text, false, q.pastes)
-	}
-	clear(e.queue[len(kept):])
-	e.queue = kept
-	if st := e.active; len(out) > 0 && st != nil && st.background && !st.done {
-		st.redrawLocked(true)
-	}
-	return out
-}
-
-// markSendNowLocked marks the queued message at index to be sent into the
-// running turn, or with index < 0 the oldest one not marked yet, and
-// reports whether it marked one.
-func (e *Editor) markSendNowLocked(index int) bool {
-	for i := range e.queue {
-		if (index < 0 || i == index) && !e.queue[i].now && e.queue[i].sendable() {
-			e.queue[i].now = true
-			return true
-		}
-	}
-	return false
-}
-
-// dockPressed handles a click in the fullscreen input box at frame row and
-// column: on a queued row's send-now action it marks that message.
-func (e *Editor) dockPressed(row, col int) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	st := e.active
-	if st == nil || !st.background || st.done {
-		return
-	}
-	for _, h := range st.queueHits {
-		if h.row == row && col >= h.c0 && col < h.c1 && e.markSendNowLocked(h.index) {
-			st.redrawLocked(true)
-			return
-		}
-	}
 }
 
 // attachedImage is an image in the current edit and its "[Image #N]" placeholder.
@@ -652,7 +561,8 @@ func NewEditor(opts EditorOptions) *Editor {
 	return e
 }
 
-// rawMode switches the terminal to raw mode and remembers how to undo it, so
+// rawMode switches the terminal to raw mode, with pastes marked as such so no
+// reader takes one for typing, and remembers how to undo it, so
 // RestoreTerminal can still do so when a panic ends the process.
 func (e *Editor) rawMode() (func(), error) {
 	restore, err := e.tty.MakeRaw()
@@ -662,7 +572,13 @@ func (e *Editor) rawMode() (func(), error) {
 	e.termMu.Lock()
 	e.rawRestore = restore
 	e.termMu.Unlock()
+	pasteOn, pasteOff := enablePasteANSI, disablePasteANSI
+	if e.screen.Active() {
+		pasteOn, pasteOff = "", "" // on until fullscreen ends
+	}
+	_, _ = io.WriteString(e.out, pasteOn)
 	return func() {
+		_, _ = io.WriteString(e.out, pasteOff)
 		e.termMu.Lock()
 		e.rawRestore = nil
 		e.termMu.Unlock()
@@ -788,6 +704,10 @@ func (e *Editor) pumpInput(ctx context.Context) {
 		ev, err := e.readInputEvent()
 		if err != nil {
 			return
+		}
+		if ev.kind == keyCtrlZ {
+			e.screen.suspend()
+			continue
 		}
 		ev = e.resolveImageEvent(ctx, st, ev)
 		e.mu.Lock()
@@ -1002,6 +922,10 @@ func (t *OSTerminal) MakeCbreak() (func(), error) {
 	// Ctrl+\ arrives as a key that does nothing instead of SIGQUIT, which
 	// would end kode with the terminal left in this mode.
 	st.Cc[unix.VQUIT] = posixVDisable
+	// A paste can hold these bytes too. Ctrl+Z is read as a key outside one,
+	// and Ctrl+C interrupts without dropping the paste's start from the queue.
+	st.Cc[unix.VSUSP] = posixVDisable
+	st.Lflag |= unix.NOFLSH
 	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, &st); err != nil {
 		return nil, err
 	}
@@ -1133,8 +1057,8 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 	}
 	defer restore()
 
-	_, _ = io.WriteString(e.out, enablePasteANSI+enableKeysANSI)
-	defer func() { _, _ = io.WriteString(e.out, disableKeysANSI+disablePasteANSI) }()
+	_, _ = io.WriteString(e.out, enableKeysANSI)
+	defer func() { _, _ = io.WriteString(e.out, disableKeysANSI) }()
 
 	e.mu.Lock()
 	st := &editSession{
@@ -1203,27 +1127,6 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 			return result, actErr
 		}
 	}
-}
-
-// popQueued sends the oldest message queued from the input box during a
-// turn: it is drawn as a sent line under prompt and returned, as if typed
-// now. ok is false when nothing is queued.
-func (e *Editor) popQueued(prompt string) (line string, ok bool, err error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.lastPrompt = prompt
-	if len(e.queue) == 0 {
-		return "", false, nil
-	}
-	q := e.queue[0]
-	e.queue = slices.Delete(e.queue, 0, 1)
-	if q.eof {
-		return "", true, io.EOF
-	}
-	st := &editSession{editor: e, prompt: prompt}
-	st.setEntry(q.text, q.bash)
-	st.pastes, st.images = q.pastes, q.images
-	return st.submitLocked(), true, nil
 }
 
 func (e *Editor) readLineNonTTY(ctx context.Context, prompt string) (string, error) {
@@ -1381,6 +1284,7 @@ const (
 	keyCtrlO // sub-agent details
 	keyCtrlT // toggle or show todo list
 	keyCtrlX // send a queued message into the running turn
+	keyCtrlZ // suspend during a turn
 	keyCtrlG // open in the user's editor (artifact list)
 	keyShiftUp
 	keyShiftDown
@@ -1415,6 +1319,9 @@ func (e *Editor) readInputEvent() (inputEvent, error) {
 }
 
 func (e *Editor) readKey() (inputEvent, error) {
+	if e.pasteComing() {
+		return e.resumePaste()
+	}
 	b, err := e.bufIn.ReadByte()
 	if err != nil {
 		return inputEvent{}, err
@@ -1464,6 +1371,7 @@ var controlKeys = map[byte]keyKind{
 	0x16: keyCtrlV, // Ctrl+V
 	0x17: keyCtrlW, // Ctrl+W
 	0x18: keyCtrlX, // Ctrl+X
+	0x1a: keyCtrlZ, // Ctrl+Z
 }
 
 // controlByteEvent maps a Ctrl+letter byte to its editing key; ok is false
@@ -1532,7 +1440,7 @@ func (e *Editor) escapeFollows() bool {
 // by a byte that starts no sequence (left unread), is the Esc key.
 func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	if !e.escapeFollows() {
-		return inputEvent{kind: keyEscape}, nil
+		return e.cutOff("\x1b", e.src.canceled())
 	}
 
 	b1, err := e.bufIn.ReadByte()
@@ -1579,10 +1487,7 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	for i := 0; i < 16; i++ {
 		ch, err := e.bufIn.ReadByte()
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return inputEvent{kind: keyEscape}, nil
-			}
-			return inputEvent{}, err
+			return e.cutOff("\x1b["+seq.String(), err)
 		}
 		seq.WriteByte(ch)
 		if ch >= 0x40 && ch <= 0x7e {
@@ -1618,11 +1523,7 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	case "M":
 		return e.readX10Mouse()
 	case "200~":
-		pasted, err := e.readBracketedPasteBody()
-		if err != nil {
-			return inputEvent{}, err
-		}
-		return inputEvent{kind: keyPaste, text: pasted}, nil
+		return e.readBracketedPasteBody()
 	default:
 		if ev, ok := ctrlHomeEnd(seq.String()); ok {
 			return ev, nil
@@ -1811,38 +1712,6 @@ func atoiPrefix(s string) int {
 	return n
 }
 
-func (e *Editor) readBracketedPasteBody() (string, error) {
-	endMarker := []byte(pasteEndSeq)
-	var raw []byte
-	for {
-		b, err := e.bufIn.ReadByte()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return "", err
-		}
-		raw = append(raw, b)
-		if bytes.HasSuffix(raw, endMarker) {
-			raw = raw[:len(raw)-len(endMarker)]
-			break
-		}
-		// Past the cap keep only a marker-sized tail after the kept prefix, so the
-		// end marker is still found and later keys are not swallowed as paste body.
-		if len(raw) >= maxInputBytes+len(endMarker) {
-			keep := len(endMarker) - 1
-			copy(raw[maxInputBytes:], raw[len(raw)-keep:])
-			raw = raw[:maxInputBytes+keep]
-		}
-	}
-	if len(raw) > maxInputBytes {
-		raw = raw[:maxInputBytes]
-	}
-	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	return sanitizeInputText(normalized, true), nil
-}
-
 // sanitizeInputText strips terminal control sequences (including ESC and OSC 52
 // payloads) from typed or pasted text so pasted snippets remain clean plaintext.
 func sanitizeInputText(s string, allowNewline bool) string {
@@ -1947,6 +1816,7 @@ type editSession struct {
 	lastCols          int // terminal width on previous redraw for ghost-free SIGWINCH
 	// queueHits are the send-now actions of the last frame, for clicks.
 	queueHits []queueHit
+	taken     queuedLine // the queued message being edited; seq 0 for none
 }
 
 func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, err error) {
@@ -2043,7 +1913,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 			if s.background {
 				// Ends the session once the turn is over, as before the
 				// box took keys during a turn.
-				s.editor.queue = append(s.editor.queue, queuedLine{eof: true})
+				s.editor.enqueueLocked(queuedLine{eof: true})
 				return false, "", nil
 			}
 			s.abandonLocked()
@@ -2062,13 +1932,9 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 	case keyCtrlC:
 		if !s.transient && (len(s.clusters) > 0 || s.bash) {
 			// Everything typed goes, the pastes and images behind its
-			// placeholders included, and bash mode with it.
-			s.setText("", 0)
-			s.bash = false
-			s.pastes = nil
-			s.images = nil
-			s.resetMenu()
-			s.historyCursor = len(s.editor.history)
+			// placeholders included, and bash mode with it. A queued
+			// message taken back for editing is dropped.
+			s.clearLocked()
 			s.redrawLocked(false)
 			return false, "", nil
 		}
@@ -2307,25 +2173,13 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 		}
 		if s.background {
 			s.queueLocked()
+			s.redrawLocked(true)
 			return false, "", nil
 		}
 		return true, s.submitLocked(), nil
 	}
 
 	return false, "", nil
-}
-
-// queueLocked keeps the box's message for when the turn is over and empties
-// the box for the next one.
-func (s *editSession) queueLocked() {
-	e := s.editor
-	e.queue = append(e.queue, queuedLine{text: strings.Join(s.clusters, ""), bash: s.bash, pastes: s.pastes, images: s.images})
-	s.setText("", 0)
-	s.bash = false
-	s.pastes, s.images = nil, nil
-	s.resetMenu()
-	s.historyCursor = len(e.history)
-	s.redrawLocked(true)
 }
 
 // resetMenu shows the "/" menu again from its first row after an edit.
@@ -2404,7 +2258,7 @@ func (s *editSession) deletePrevWord() {
 }
 
 func (s *editSession) navigateHistory(delta int) {
-	if s.transient {
+	if s.transient || s.browseQueueLocked(delta) {
 		return
 	}
 	hist := s.editor.history
@@ -2469,9 +2323,14 @@ func (e *Editor) recordHistoryLocked(line string, bash bool, pastes map[string]s
 		return
 	}
 	pastes = kept
+	// A box open below the message stays past its newest entry.
+	below := e.draft != nil && e.draft.historyCursor == len(e.history)
 	e.history = append(e.history, historyEntry{text: line, bash: bash, pastes: pastes})
 	if over := len(e.history) - maxHistoryEntries; over > 0 {
 		e.history = slices.Delete(e.history, 0, over)
+	}
+	if below {
+		e.draft.historyCursor = len(e.history)
 	}
 	if e.onHistory != nil {
 		e.onHistory(HistoryEntry{Text: line, Bash: bash, Pastes: maps.Clone(pastes)})
@@ -3171,14 +3030,8 @@ func (s *editSession) redrawLocked(showMenu bool) {
 	if col < cols/2 {
 		indent = col
 	}
-	if len(s.clusters) == 0 && !s.transient && !s.done && (s.editor.placeholder != nil || s.bash) {
-		ph := bashPlaceholder
-		if !s.bash {
-			ph = s.editor.placeholder()
-		}
-		if ph != "" && width-col > 3 {
-			frame.WriteString(s.editor.styles.Dim(fitPlaceholder(TermSafe(ph), width-col)))
-		}
+	if ph := s.placeholderText(); ph != "" && width-col > 3 {
+		frame.WriteString(s.editor.styles.Dim(fitPlaceholder(TermSafe(ph), width-col)))
 	}
 
 	// A leading "/name" that names a known command is drawn in the accent
@@ -3222,42 +3075,7 @@ func (s *editSession) redrawLocked(showMenu bool) {
 		frame.WriteString("\r\n" + rule)
 		row++
 	}
-	s.queueHits = s.queueHits[:0]
-	if s.background {
-		// Messages sent during the turn wait under the box, each plain one
-		// with its send-now action at the end of the row.
-		for i, q := range s.editor.queue {
-			if q.eof {
-				continue
-			}
-			text := q.text
-			if q.bash {
-				text = BashPrefix + " " + text
-			}
-			action := ""
-			switch {
-			case q.now:
-				action = sendingNowNote
-			case q.sendable():
-				action = sendNowAction
-			}
-			row++
-			if action == "" {
-				frame.WriteString("\r\n" + s.editor.styles.Dim(ellipsize("  queued: "+oneLine(text), width)))
-				continue
-			}
-			aw := uniseg.StringWidth(action)
-			head := ellipsize("  queued: "+oneLine(text), max(12, width-aw-3)) + " · "
-			frame.WriteString("\r\n" + s.editor.styles.Dim(head))
-			if q.now {
-				frame.WriteString(s.editor.styles.Dim(action))
-				continue
-			}
-			frame.WriteString(s.editor.styles.Accent(action))
-			c0 := uniseg.StringWidth(head)
-			s.queueHits = append(s.queueHits, queueHit{row: row, c0: c0, c1: c0 + aw, index: i})
-		}
-	}
+	row = s.writeQueueLocked(&frame, row, width)
 
 	menuShown := false
 	if showMenu {
@@ -3441,22 +3259,6 @@ func splitGraphemes(s string) []string {
 		out = append(out, g.Str())
 	}
 	return out
-}
-
-// discardTypeaheadLocked drops unread input from the OS terminal queue, then
-// from kode's own buffers, and returns how many keys it dropped. The OS queue
-// goes first: draining the reader goroutine first would let it pull the OS
-// queue into a fresh chunk.
-func (e *Editor) discardTypeaheadLocked() int {
-	n := e.tty.FlushInput()
-	var dropped []byte
-	if buffered := e.bufIn.Buffered(); buffered > 0 {
-		peek, _ := e.bufIn.Peek(buffered)
-		dropped = append(dropped, peek...)
-		_, _ = e.bufIn.Discard(buffered)
-	}
-	dropped = append(dropped, e.src.discard()...)
-	return n + utf8.RuneCount(dropped)
 }
 
 func truncateCells(s string, maxCols int) string {

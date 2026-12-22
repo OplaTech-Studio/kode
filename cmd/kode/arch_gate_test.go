@@ -517,10 +517,16 @@ func checkMigrationSetIntegrity(migrations []sqlite.Migration, golden map[int]st
 }
 
 // skipRepoDir reports directories the repository gates never scan: hidden
-// directories (.git, .claude and similar tool state), plans and reports,
-// build output and test fixtures.
-func skipRepoDir(name string) bool {
-	return strings.HasPrefix(name, ".") || name == "plans" || name == "bin" || name == "testdata"
+// directories (.git, .claude and similar tool state), test fixtures, and
+// the plans and build output at the repository root. Only there: a package
+// named internal/plans is code like any other.
+func skipRepoDir(root, dir string) bool {
+	if dir == root {
+		return false
+	}
+	name := filepath.Base(dir)
+	return strings.HasPrefix(name, ".") || name == "testdata" ||
+		filepath.Dir(dir) == root && (name == "plans" || name == "bin")
 }
 
 var scannedTextExts = map[string]bool{
@@ -544,7 +550,7 @@ func TestArchitectureGatesOnRepository(t *testing.T) {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if p != root && skipRepoDir(name) {
+			if skipRepoDir(root, p) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -735,12 +741,12 @@ func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.
 	t.Run("repository walk skips hidden directories, plans and fixtures", func(t *testing.T) {
 		t.Parallel()
 		for _, name := range []string{".claude", ".git", ".venv", "plans", "bin", "testdata"} {
-			if !skipRepoDir(name) {
+			if !skipRepoDir("/repo", filepath.Join("/repo", name)) {
 				t.Errorf("skipRepoDir(%q) = false, want true", name)
 			}
 		}
-		for _, name := range []string{"internal", "docs", "application-config", "cmd"} {
-			if skipRepoDir(name) {
+		for _, name := range []string{"", "internal", "docs", "application-config", "cmd", "internal/plans", "internal/bin"} {
+			if skipRepoDir("/repo", filepath.Join("/repo", name)) {
 				t.Errorf("skipRepoDir(%q) = true, want false", name)
 			}
 		}

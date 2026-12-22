@@ -139,8 +139,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 	}
 	defer restore()
 
-	_, _ = io.WriteString(e.out, enablePasteANSI)
-	defer func() { _, _ = io.WriteString(e.out, disablePasteANSI+showCursor) }()
+	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
 
 	tabs := make([]*askTabState, len(req.Questions))
 	for i, q := range req.Questions {
