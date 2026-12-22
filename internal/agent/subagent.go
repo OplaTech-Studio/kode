@@ -77,6 +77,10 @@ type SubagentOptions struct {
 	WorktreeFactory    WorktreeFactory
 	Hooks              TurnHooks
 	LifecycleHooks     LifecycleHooks
+	// ConfirmHookAsk asks the person about a task or explore_codebase call a
+	// PreToolUse hook answered "ask" for. It returns the refusal, or nil when
+	// the call may run; without it the call is refused.
+	ConfirmHookAsk func(ctx context.Context, name, label, reason string) (*ToolResult, error)
 }
 
 type exploreArgs struct {
@@ -378,6 +382,15 @@ func (s *SubagentExecutor) executeSubagentTool(
 	if len(dec.UpdatedInput) > 0 {
 		args = dec.UpdatedInput
 	}
+	if dec.ForceAsk != "" {
+		refused, askErr := s.confirmHookAsk(ctx, name, args, dec.ForceAsk)
+		if askErr != nil {
+			return ToolResult{}, askErr
+		}
+		if refused != nil {
+			return *refused, nil
+		}
+	}
 	res, err := run(ctx, args)
 	if err != nil || res.UserRejected {
 		return res, err
@@ -397,6 +410,20 @@ func (s *SubagentExecutor) executeSubagentTool(
 		res.Content = strings.TrimRight(res.Content, "\n") + "\n\n" + strings.Join(extras, "\n\n")
 	}
 	return res, nil
+}
+
+// confirmHookAsk puts a PreToolUse "ask" about a sub-agent call, shown as it
+// will run, to the person. It returns nil when the call may run.
+func (s *SubagentExecutor) confirmHookAsk(ctx context.Context, name string, args json.RawMessage, reason string) (*ToolResult, error) {
+	if s.opts.ConfirmHookAsk == nil {
+		return &ToolResult{
+			Content: fmt.Sprintf("%s requires interactive approval (PreToolUse hook: %s)", name, ui.ClipOneLine(reason, 200)),
+			Summary: "approval required",
+			IsError: true,
+		}, nil
+	}
+	_, label := s.Risk(name, args)
+	return s.opts.ConfirmHookAsk(ctx, name, label, reason)
 }
 
 // runExplore reads through base, which is the worktree's executor when the

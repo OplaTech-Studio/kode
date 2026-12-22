@@ -1028,3 +1028,121 @@ func TestSubagentTokensSumEveryRequestOfTheSubagent(t *testing.T) {
 		t.Fatalf("progress and finished tokens = %v, want the running total %v", tokens, want)
 	}
 }
+
+// askHooks answers PreToolUse for the named tools with "ask", as a user hook
+// that prints {"decision":"ask"} does. Only the methods a sub-agent call
+// reaches are implemented.
+type askHooks struct {
+	agent.LifecycleHooks
+	asks    []string
+	updated json.RawMessage
+	posted  []string
+}
+
+func (h *askHooks) PreToolUse(_ context.Context, _, tool, _ string, _ json.RawMessage) (agent.HookDecision, error) {
+	if !slices.Contains(h.asks, tool) {
+		return agent.HookDecision{}, nil
+	}
+	return agent.HookDecision{ForceAsk: "sub-agents need my ok", UpdatedInput: h.updated}, nil
+}
+
+func (h *askHooks) PostToolUse(_ context.Context, _, tool, _ string, _ json.RawMessage, _ string, _ bool) (string, error) {
+	h.posted = append(h.posted, tool)
+	return "", nil
+}
+
+func (*askHooks) SubagentStop(context.Context, string, bool, string) (agent.HookDecision, error) {
+	return agent.HookDecision{}, nil
+}
+
+const askedSubagentArgs = `{"description":"old label","prompt":"p","query":"old query"}`
+
+type askedCall struct {
+	name      string
+	confirm   bool
+	answer    *agent.ToolResult
+	updated   string
+	wantRuns  int
+	wantLabel string
+}
+
+func TestPreToolUseAskHoldsForSubagentTools(t *testing.T) {
+	t.Parallel()
+
+	for _, tool := range []string{"task", "explore_codebase"} {
+		for _, tc := range []askedCall{
+			{name: "nobody to ask"},
+			{name: "declined", confirm: true, answer: &agent.ToolResult{Content: "not approved", IsError: true, UserRejected: true}, wantLabel: "old"},
+			{name: "approved", confirm: true, wantRuns: 1, wantLabel: "old"},
+			{
+				name: "approved rewritten call", confirm: true, wantRuns: 1, wantLabel: "new",
+				updated: `{"description":"new label","prompt":"p","query":"new query"}`,
+			},
+		} {
+			t.Run(tool+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				checkAskedSubagentCall(t, tool, tc)
+			})
+		}
+	}
+}
+
+func checkAskedSubagentCall(t *testing.T, tool string, tc askedCall) {
+	t.Helper()
+	child := &scriptedLoopClient{steps: []scriptedStep{textResp("child ran")}}
+	hooks := &askHooks{asks: []string{tool}, updated: json.RawMessage(tc.updated)}
+	var asked []string
+	opts := agent.SubagentOptions{Router: newFakeModelRouter(child, nil, 100000), LifecycleHooks: hooks}
+	if tc.confirm {
+		opts.ConfirmHookAsk = func(_ context.Context, name, label, reason string) (*agent.ToolResult, error) {
+			asked = append(asked, name+"|"+label+"|"+reason)
+			return tc.answer, nil
+		}
+	}
+	exec := agent.NewExecutorWithSubagents(&fakeToolExecutor{}, opts)
+
+	res, err := exec.Execute(context.Background(), tool, json.RawMessage(askedSubagentArgs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(child.reqs) != tc.wantRuns || len(hooks.posted) != tc.wantRuns {
+		t.Fatalf("sub-agent made %d requests and PostToolUse ran for %v, want %d of each; result %+v", len(child.reqs), hooks.posted, tc.wantRuns, res)
+	}
+	if rejected := tc.answer != nil; res.UserRejected != rejected {
+		t.Errorf("result = %+v, want UserRejected %v", res, rejected)
+	}
+	if !tc.confirm {
+		if !res.IsError || !strings.Contains(res.Content, "requires interactive approval") || !strings.Contains(res.Content, "sub-agents need my ok") {
+			t.Fatalf("result = %+v, want a refusal naming the hook's reason", res)
+		}
+		return
+	}
+	if len(asked) != 1 || !strings.HasPrefix(asked[0], tool+"|") || !strings.Contains(asked[0], tc.wantLabel) ||
+		!strings.HasSuffix(asked[0], "|sub-agents need my ok") {
+		t.Fatalf("asked = %q, want one question about the %s call as it will run (%q)", asked, tool, tc.wantLabel)
+	}
+}
+
+func TestPreToolUseAskHoldsForExploreInsideATask(t *testing.T) {
+	t.Parallel()
+
+	taskClient := &scriptedLoopClient{steps: []scriptedStep{
+		toolResp(llm.ToolCall{ID: "x", Name: "explore_codebase", Arguments: `{"query":"q"}`}),
+		textResp("could not explore"),
+	}}
+	explorer := &scriptedLoopClient{}
+	exec := agent.NewExecutorWithSubagents(&fakeToolExecutor{}, agent.SubagentOptions{
+		Router:         newFakeModelRouter(taskClient, explorer, 100000),
+		LifecycleHooks: &askHooks{asks: []string{"explore_codebase"}},
+	})
+	if _, err := exec.Execute(context.Background(), "task", json.RawMessage(askedSubagentArgs)); err != nil {
+		t.Fatal(err)
+	}
+	if len(explorer.reqs) != 0 || len(taskClient.reqs) != 2 {
+		t.Fatalf("explorer made %d requests and the task %d, want 0 and 2", len(explorer.reqs), len(taskClient.reqs))
+	}
+	last := taskClient.reqs[1].Messages
+	if got := last[len(last)-1]; !strings.Contains(got.Content, "requires interactive approval") {
+		t.Fatalf("the task was told %q, want the refusal", got.Content)
+	}
+}

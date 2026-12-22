@@ -464,6 +464,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		WorktreeFactory:    a.newGitWorktreeFactory(approver),
 		Hooks:              subHooks,
 		LifecycleHooks:     lifecycle,
+		ConfirmHookAsk:     a.confirmSubagentHookAsk(approver),
 	})
 	a.Subagents = fullExec
 
@@ -507,6 +508,20 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		},
 	})
 	return sess, loop, nil
+}
+
+// confirmSubagentHookAsk puts a PreToolUse "ask" about a task or
+// explore_codebase call to the confirmation the tool registry uses.
+func (a *app) confirmSubagentHookAsk(approver tools.Approver) func(context.Context, string, string, string) (*agent.ToolResult, error) {
+	return func(ctx context.Context, name, label, reason string) (*agent.ToolResult, error) {
+		confirmer, _ := approver.(tools.HookAskConfirmer)
+		notify := func(msg string) { a.Tools.NotifyApprovalNeeded(ctx, msg) }
+		out, err := tools.ConfirmHookAsk(ctx, confirmer, notify, name, label, reason)
+		if err != nil || out == nil {
+			return nil, err
+		}
+		return &agent.ToolResult{Content: out.Content, Summary: out.Summary, IsError: out.IsError, UserRejected: out.UserRejected}, nil
+	}
 }
 
 // activityHooks reports tool progress and budget actions through activity.
