@@ -102,3 +102,32 @@ func TestMakeRatchetRefusesToCompareHeadWithItselfInCI(t *testing.T) {
 		t.Fatalf("make ratchet BASE=HEAD in CI = %v\n%s", err, out)
 	}
 }
+
+// An init of a test file can end the test binary with status 0 before a single
+// gate runs, and go test reports such a package as ok. make test counts the
+// passing gates from outside that binary.
+func TestMakeTestNeedsBothRepositoryGatesToRun(t *testing.T) {
+	const (
+		goMod = "module example.test/m\n\ngo 1.25\n"
+		gates = "package main\n\nimport \"testing\"\n\nfunc TestArchitectureGatesOnRepository(*testing.T) {}\n\n" +
+			"func TestQualityGatesOnRepository(*testing.T) {}\n"
+		exits = "package main\n\nimport \"os\"\n\nfunc init() { os.Exit(0) }\n"
+	)
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		fails bool
+	}{
+		{"both pass", map[string]string{"cmd/kode/gates_test.go": gates}, false},
+		{"the binary exits first", map[string]string{"cmd/kode/gates_test.go": gates, "cmd/kode/exit_test.go": exits}, true},
+		{"one gate is gone", map[string]string{"cmd/kode/gates_test.go": strings.Split(gates, "func TestQuality")[0]}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.files["go.mod"] = goMod
+			out, err := makeIn(t, writeTree(t, tc.files), "test")
+			if (err != nil) != tc.fails {
+				t.Fatalf("make test = %v, want failure = %v\n%s", err, tc.fails, out)
+			}
+		})
+	}
+}

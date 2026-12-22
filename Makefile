@@ -12,8 +12,15 @@ run:
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o bin/kode ./cmd/kode
 
+# A test binary can end itself with status 0 before a single test runs, and go
+# test then reports ok. The repository gates are therefore run once more and
+# their two passes counted from outside the binary.
 test:
 	go test -race ./...
+	@out="$$(go test -count=1 -v -run '^Test(ArchitectureGates|QualityGates)OnRepository$$' ./cmd/kode 2>&1)"; \
+	if [ "$$(printf '%s\n' "$$out" | grep -c '^--- PASS')" != 2 ]; then \
+		printf '%s\n' "$$out"; echo "test: the two repository gates did not both run and pass"; exit 1; \
+	fi
 
 test-integration:
 	go test -race -tags=integration ./...
