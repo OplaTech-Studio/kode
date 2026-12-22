@@ -213,6 +213,7 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 		switch n := node.(type) {
 		case *syntax.Stmt:
 			reason, why = e.scanShellString(n, depth)
+			why = cmp.Or(why, e.unnamedInput(n))
 		case *syntax.CallExpr:
 			reason, why = e.denyCall(n)
 		case *syntax.Redirect:
@@ -277,6 +278,39 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 		}
 	}
 	return "", near
+}
+
+// unnamedInput returns why st must ask: it feeds a command that prints its
+// input from a file kode cannot name, as in "cat < $f", "{ cat; } < $f" or
+// zsh's bare "< $f".
+func (e *evaluation) unnamedInput(st *syntax.Stmt) string {
+	unnamed := func(r *syntax.Redirect) bool {
+		if r.Op != syntax.RdrIn && r.Op != syntax.RdrInOut {
+			return false
+		}
+		_, ok := literalText(r.Word)
+		expands, _ := zshExpands(r.Word)
+		return !ok || expands
+	}
+	if len(e.denyPaths) == 0 || !slices.ContainsFunc(st.Redirs, unnamed) || st.Cmd != nil && !printsInput(st.Cmd) {
+		return ""
+	}
+	return "reads a path kode cannot check against deny_paths"
+}
+
+// printsInput reports whether cmd holds a command that read_file's deny rules
+// cover.
+func printsInput(cmd syntax.Command) bool {
+	found := false
+	syntax.Walk(cmd, func(node syntax.Node) bool {
+		if call, ok := node.(*syntax.CallExpr); ok {
+			found = found || slices.ContainsFunc(ruleViews(readCall(call.Args).known), func(view []string) bool {
+				return readDenyCommands[normCmd(view[0])]
+			})
+		}
+		return !found
+	})
+	return found
 }
 
 func (e *evaluation) firstDenied(words []*syntax.Word, candidates func(string) []string) string {

@@ -265,3 +265,33 @@ func TestShellChecksSeeDecodedDollarQuotedText(t *testing.T) {
 	rules := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
 	runShellCases(t, rules, deny(`sh <<< $'rm\x20-rf dir'`))
 }
+
+// A redirection feeds a printing command the file as surely as an argument
+// does, so one kode cannot name asks just as "cat $f" does.
+func TestShellDenyPathsAskForInputAPrinterCannotName(t *testing.T) {
+	t.Parallel()
+	for _, mode := range shellModes {
+		f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyPaths: denyPathsConfig}, true)
+		deniedFiles(t, f.worktree)
+		runShellCases(t, f, ask(
+			"f=.en; cat < ${f}v",
+			"f=.en; head < ${f}v",
+			`f=.en; tail -n 1 < "${f}v"`,
+			"f=.en; < ${f}v",
+			"f=.en; cat 0<> ${f}v",
+			"f=.en; { cat; } < ${f}v",
+			"f=.en; (timeout 5 cat) < ${f}v",
+			"f=.en; exec < ${f}v; cat",
+			"f=.en; x=$(< ${f}v); echo $x",
+			"f=.en; command cat < $=f",
+		))
+	}
+	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: denyPathsConfig}, true)
+	runShellCases(t, auto, allow(
+		"cat < a.txt",
+		"f=a.txt; wc -l < $f",
+		`x=1; cat <<< "$x"`,
+		"x=1; cat <<EOF\n$x\nEOF",
+		"echo hi | cat <&0",
+	))
+}
