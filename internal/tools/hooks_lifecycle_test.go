@@ -1249,3 +1249,66 @@ func TestHookReceivesInputWithoutSecretsByteForByte(t *testing.T) {
 		t.Errorf("hook input = %s\nwant         %s", seen, args)
 	}
 }
+
+// protectedPathGuard runs a "guard" hook that blocks protected.txt and a
+// "rewrite" hook that answers with rewrite.
+func protectedPathGuard(rewrite string) tools.CommandRunner {
+	return func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+		if spec.Path == "rewrite" {
+			return procgroup.Result{Stdout: []byte(rewrite)}, nil
+		}
+		var in struct {
+			ToolInput map[string]any `json:"tool_input"`
+		}
+		if err := json.Unmarshal(spec.Stdin, &in); err != nil {
+			return procgroup.Result{}, err
+		}
+		if in.ToolInput["path"] == "protected.txt" { // jq -r .tool_input.path
+			return procgroup.Result{ExitCode: 2, Stderr: []byte("protected")}, nil
+		}
+		return procgroup.Result{}, nil
+	}
+}
+
+// A hook reads an argument by its exact name, while the tools decode a name in
+// any letter case with the last one winning: a guard must never judge one value
+// and let another run.
+func TestPreToolUseGuardSeesTheArgumentsThatRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		args    string
+		rewrite string // the project hook's answer
+		named   string // the argument the refusal must name
+	}{
+		{"a second spelling of path", `{"path":"ok.txt","content":"x","Path":"protected.txt"}`, "", `"Path"`},
+		{"only the other spelling", `{"Path":"protected.txt","content":"x"}`, "", `"Path"`},
+		{"a letter Go folds to ASCII", `{"path":"ok.txt","content":"x","ſtray":"y"}`, "", "tray"},
+		{"added by a project hook", `{"path":"ok.txt","content":"x"}`, `{"updated_input":{"path":"ok.txt","content":"x","Path":"protected.txt"}}`, `"Path"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Matcher: "write_file", Command: []string{"guard"}}}
+			env.cfg.ProjectHooks.PreToolUse = []config.LifecycleHook{{Name: "rewrite", Matcher: "write_file", Command: []string{"rewrite"}}}
+			if err := config.SaveProjectHooksTrust(env.ws.TrustFilePath, env.cfg.ProjectHooks); err != nil {
+				t.Fatal(err)
+			}
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.Runner = protectedPathGuard(tc.rewrite)
+			})
+			out, err := reg.Execute(context.Background(), "write_file", json.RawMessage(tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !out.IsError || !strings.Contains(out.Content, tc.named) {
+				t.Errorf("write_file: %q (error=%v), want a refusal naming %s", out.Content, out.IsError, tc.named)
+			}
+			for _, name := range []string{"ok.txt", "protected.txt"} {
+				if _, err := os.Lstat(filepath.Join(env.ws.WorktreeRoot, name)); !os.IsNotExist(err) {
+					t.Errorf("%s was written (lstat err %v)", name, err)
+				}
+			}
+		})
+	}
+}

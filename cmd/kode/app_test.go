@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -1409,5 +1411,61 @@ func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "denied web_search to 127.0.0.1") {
 		t.Errorf("headless stderr notice missing:\n%s", stderr.String())
+	}
+}
+
+// A PreToolUse hook reads arguments by their exact names, so kode refuses a
+// built-in argument that is not lower case. Every built-in schema, the
+// interactive tools and sub-agents included, must therefore declare none.
+func TestBuiltinToolArgumentNamesAreLowerCaseASCII(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
+	cfgPath := filepath.Join(homeDir, "config.yaml")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withSearch := string(raw) + "\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:18080\n"
+	if err := os.WriteFile(cfgPath, []byte(withSearch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+	terminal := ui.NewPrompter(ui.PrompterOptions{NonInteractive: true, Out: &bytes.Buffer{}, Styles: ui.NewStyles(true)})
+	if err := instance.attachTools(context.Background(), terminal, nil); err != nil {
+		t.Fatalf("attachTools: %v", err)
+	}
+	sess, _, err := instance.newAgentLoop(nil, agent.TurnHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, spec := range sess.Prefix().Tools {
+		names = append(names, spec.Name)
+		var schema struct {
+			Properties map[string]any `json:"properties"`
+		}
+		if err := json.Unmarshal(spec.Parameters, &schema); err != nil {
+			t.Fatalf("%s schema: %v", spec.Name, err)
+		}
+		for property := range schema.Properties {
+			if strings.ContainsFunc(property, func(r rune) bool { return r >= utf8.RuneSelf || unicode.IsUpper(r) }) {
+				t.Errorf("%s declares argument %q", spec.Name, property)
+			}
+		}
+	}
+	for _, want := range []string{"artifact_write", "plan_submit", "ask_user", "web_search", "task", "explore_codebase"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("%s is missing from the checked tools: %v", want, names)
+		}
 	}
 }

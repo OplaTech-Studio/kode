@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // redactionMarker replaces a secret in what a hook sees.
@@ -78,10 +82,18 @@ func (h *hookExecutor) scrubJSON(raw json.RawMessage) (json.RawMessage, bool) {
 	return out.Bytes(), true
 }
 
-// PreToolUse runs the matching hooks on a redacted copy of input. It refuses an
-// updated_input that carries the redaction marker back, which would make kode
-// write the marker where the model sent the real text.
+// PreToolUse runs the matching hooks on a redacted copy of input. It refuses
+// what would make kode run something other than what the hooks judged or the
+// model sent: an argument name in another letter case, which the tools decode
+// but a hook reading the exact name misses, and an updated_input that carries
+// the redaction marker back.
 func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, callID string, input json.RawMessage) (agent.HookDecision, error) {
+	if inHookExecution(ctx) || !h.hasMatchingEventHooks(config.HookPreToolUse, toolName) {
+		return agent.HookDecision{}, nil
+	}
+	if msg := misspelledArgument(toolName, input); msg != "" {
+		return agent.HookDecision{Blocked: true, Summary: msg, Reason: msg}, nil
+	}
 	redacted := false
 	dec, err := h.runEventWithMutableInput(ctx, config.HookPreToolUse, toolName, true, normalizeJSONObjectOrEmpty(input), func(cur json.RawMessage) hookStdinPayload {
 		clean, found := h.scrubJSON(cur)
@@ -96,8 +108,31 @@ func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, call
 			ToolInput:     clean,
 		}
 	})
-	if err == nil && redacted && bytes.Contains(dec.UpdatedInput, []byte(redactionMarker)) {
+	if err != nil || len(dec.UpdatedInput) == 0 {
+		return dec, err
+	}
+	if msg := misspelledArgument(toolName, dec.UpdatedInput); msg != "" {
+		return h.failClosedPreToolUse("updated_input", msg), nil
+	}
+	if redacted && bytes.Contains(dec.UpdatedInput, []byte(redactionMarker)) {
 		return h.failClosedPreToolUse("updated_input", "it carries "+redactionMarker+" where kode hid a secret from the hook; running it would write the marker instead of the real text"), nil
 	}
-	return dec, err
+	return dec, nil
+}
+
+// misspelledArgument describes a top-level argument of a built-in tool that is
+// not lower-case ASCII, as every built-in argument name is. encoding/json also
+// accepts upper case and letters such as the long s, the last one winning. MCP
+// servers get the raw arguments, so their tools are not checked.
+func misspelledArgument(toolName string, input json.RawMessage) string {
+	var given map[string]json.RawMessage
+	if strings.HasPrefix(toolName, "mcp__") || json.Unmarshal(input, &given) != nil {
+		return ""
+	}
+	for name := range given {
+		if strings.ContainsFunc(name, func(r rune) bool { return r >= utf8.RuneSelf || unicode.IsUpper(r) }) {
+			return fmt.Sprintf("%s: unknown argument %q; argument names are lower case", toolName, ui.ClipOneLine(name, 64))
+		}
+	}
+	return ""
 }
