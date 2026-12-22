@@ -68,7 +68,8 @@
       "examples": [
         "the first -p request grew from 12.3 KB (18 tools, main @ 3dc1135) to 20.4 KB (36 tools, d14a59f) within a day; the browser and debugger merge alone added 14 tool schemas",
         "96fd22d then had to drop artifact_write and plan_submit from headless sessions: a DeepSeek baseline scored 8/12 because headless tasks detoured into plan tools nobody could approve",
-        "the stripped binary grew from 22.3 MB to 24.6 MB (+10.4%) over the same three days; no harm from this growth has been found, so it gets a drift budget rather than a freeze"
+        "the stripped binary grew from 22.3 MB to 24.6 MB (+10.4%) over the same three days; no harm from this growth has been found, so it gets a drift budget rather than a freeze",
+        "406 lines put in front of the typed prompt instead of the system message left every prompt budget unchanged (reproduced on main @ 95c0bdf)"
       ],
       "checks": ["prompt-budget", "binary-budget"]
     },
