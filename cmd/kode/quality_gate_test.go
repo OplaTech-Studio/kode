@@ -876,8 +876,8 @@ func readErrorLedger(path string) (errorLedger, error) {
 
 // TestQualityRulesTraceToLedger keeps checks and the error ledger in step:
 // every check answers a recorded error class with real examples, every check
-// the ledger names exists, and the checks that run outside this file are
-// still wired into make check.
+// the ledger names exists, and the checks that run outside this file still
+// exist there (make check and CI themselves: see the gate wiring).
 func TestQualityRulesTraceToLedger(t *testing.T) {
 	t.Parallel()
 
@@ -892,7 +892,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		ruleLintSuppression: true, "ratchet": true, "review-date": true, "tree-unchanged": true,
 		"deadcode": true, "unparam": true,
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
-		"hidden-package": true, "build-tag": true,
+		"hidden-package": true, "build-tag": true, "gate-wiring": true,
 	}
 	traced := map[string]bool{}
 	for _, e := range ledger.Entries {
@@ -925,22 +925,9 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		}
 		return string(b)
 	}
-	var checkTargets []string
-	for line := range strings.SplitSeq(read("Makefile"), "\n") {
-		if deps, ok := strings.CutPrefix(line, "check:"); ok {
-			checkTargets = strings.Fields(deps)
-		}
-	}
-	for _, target := range []string{"packages", "deadcode", "binary-budget", "ratchet"} {
-		if !slices.Contains(checkTargets, target) {
-			t.Errorf("Makefile: check %q is in the ledger but make check no longer runs it (check: %v)", target, checkTargets)
-		}
-	}
 	wired := []struct{ file, want, check string }{
 		{".golangci.yml", "\n    - unparam\n", "unparam"},
-		{".github/workflows/ci.yml", "make touched-coverage", "touched-coverage"},
-		{".github/workflows/ci.yml", "make check BASE=HEAD^1", "ratchet"},
-		{".github/workflows/ci.yml", "run: git diff --exit-code", "tree-unchanged"},
+		{".github/workflows/ci.yml", "make -f Makefile touched-coverage", "touched-coverage"},
 		{"cmd/kode/budget_gate_test.go", "func TestPromptSurfaceBudget(", "prompt-budget"},
 	}
 	for _, w := range wired {

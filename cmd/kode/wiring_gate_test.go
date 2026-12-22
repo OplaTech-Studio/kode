@@ -1,14 +1,119 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Gate wiring: a check only counts while make and CI still run it, and still
 // run it against the configuration the ratchet compares.
+//
+// make has too many ways to skip or mute a recipe to match them one by one
+// (SHELL, .IGNORE, MAKEFLAGS, a comment inside a continued line), so the two
+// files are pinned as a whole. What must survive an update of the pin is
+// checked on top of it.
+
+const ciWorkflowPath = ".github/workflows/ci.yml"
+
+// pinnedWiringSums is the SHA-256 of the files that decide which checks run and
+// whether a failure is one. Change a sum only after reading the whole diff of
+// its file: every target still runs, a failure still fails make, and no check
+// step is conditional or allowed to fail.
+var pinnedWiringSums = map[string]string{
+	"Makefile":     "f8210fedc6e59f184681f31c0a2a78d5de9318dcce3dc523f8bcc5b1c42984b7",
+	ciWorkflowPath: "bc1fe054a21a8eb7ad350abce3b874067e572c209a3312d453699d6b925146c5",
+}
+
+// checkPrerequisites is everything `make check` runs.
+var checkPrerequisites = []string{"fmt", "lint", "packages", "deadcode", "binary-budget", "ratchet", "test", "vuln"}
+
+// gatingRuns are the CI steps that fail a change. -f keeps a GNUmakefile from
+// taking over.
+var gatingRuns = []string{"make -f Makefile check BASE=HEAD^1", "git diff --exit-code", "make -f Makefile test-integration"}
+
+var checkRule = regexp.MustCompile(`(?m)^check\s*:(.*)$`)
+
+// checkCheckTarget requires one check rule with exactly its prerequisites.
+func checkCheckTarget(makefile string) []string {
+	rules := checkRule.FindAllStringSubmatch(makefile, -1)
+	if len(rules) != 1 || !slices.Equal(strings.Fields(rules[0][1]), checkPrerequisites) {
+		return []string{fmt.Sprintf("Makefile: want the single rule \"check: %s\", got %q", strings.Join(checkPrerequisites, " "), rules)}
+	}
+	return nil
+}
+
+// checkGatingSteps requires the CI job and its gating steps to be
+// unconditional and unable to pass when they fail.
+func checkGatingSteps(ci string) []string {
+	var workflow struct {
+		Jobs map[string]map[string]any `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(ci), &workflow); err != nil {
+		return []string{ciWorkflowPath + ": " + err.Error()}
+	}
+	job := workflow.Jobs["check"]
+	var out []string
+	for _, key := range []string{"if", "continue-on-error"} {
+		if _, set := job[key]; set {
+			out = append(out, ciWorkflowPath+": the check job must not set "+key)
+		}
+	}
+	steps, _ := job["steps"].([]any)
+	found := map[string]bool{}
+	for _, s := range steps {
+		step, _ := s.(map[string]any)
+		run, _ := step["run"].(string)
+		for line := range strings.SplitSeq(run, "\n") {
+			if f := strings.Fields(line); len(f) > 1 && f[0] == "make" && !strings.HasPrefix(line, "make -f Makefile ") {
+				out = append(out, ciWorkflowPath+": name the file, make -f Makefile: "+line)
+			}
+		}
+		if !slices.Contains(gatingRuns, run) {
+			continue
+		}
+		found[run] = true
+		for key := range step {
+			if key != "name" && key != "run" {
+				out = append(out, fmt.Sprintf("%s: the step running %q may hold only name and run, not %s", ciWorkflowPath, run, key))
+			}
+		}
+	}
+	for _, run := range gatingRuns {
+		if !found[run] {
+			out = append(out, fmt.Sprintf("%s: no step of the check job runs exactly %q", ciWorkflowPath, run))
+		}
+	}
+	return out
+}
+
+// checkGateWiring reports how the Makefile and the CI workflow stopped running
+// the gates, or may have.
+func checkGateWiring(makefile, ci string, sums map[string]string) []string {
+	var out []string
+	for _, f := range []struct{ name, content string }{{"Makefile", makefile}, {ciWorkflowPath, ci}} {
+		if sum := fmt.Sprintf("%x", sha256.Sum256([]byte(f.content))); sum != sums[f.name] {
+			out = append(out, fmt.Sprintf("%s changed (sha256 %s): read the whole diff, then update pinnedWiringSums only if every target still runs, "+
+				"a failure still fails make, and no check step is conditional or may fail", f.name, sum))
+		}
+	}
+	return slices.Concat(out, checkCheckTarget(makefile), lintCallsWithoutConfig(makefile), checkGatingSteps(ci))
+}
+
+func TestGateWiringOnRepository(t *testing.T) {
+	t.Parallel()
+
+	for _, problem := range checkGateWiring(readRepoFile(t, "Makefile"), readRepoFile(t, ciWorkflowPath), pinnedWiringSums) {
+		t.Error(problem)
+	}
+}
 
 func readRepoFile(t *testing.T, name string) string {
 	t.Helper()
@@ -40,10 +145,68 @@ func lintCallsWithoutConfig(makefile string) []string {
 	return out
 }
 
-func TestMakefileNamesTheLinterConfig(t *testing.T) {
+// wiringSums are the sums that would pin exactly these contents.
+func wiringSums(makefile, ci string) map[string]string {
+	return map[string]string{
+		"Makefile":     fmt.Sprintf("%x", sha256.Sum256([]byte(makefile))),
+		ciWorkflowPath: fmt.Sprintf("%x", sha256.Sum256([]byte(ci))),
+	}
+}
+
+func TestGateWiringRejectsEdits(t *testing.T) {
 	t.Parallel()
 
-	for _, problem := range lintCallsWithoutConfig(readRepoFile(t, "Makefile")) {
-		t.Error(problem)
+	makefile, ci := readRepoFile(t, "Makefile"), readRepoFile(t, ciWorkflowPath)
+	pinned := wiringSums(makefile, ci)
+	if got := checkGateWiring(makefile, ci, pinned); len(got) != 0 {
+		t.Fatalf("the files as they are: %q", got)
+	}
+
+	const (
+		inMakefile = "Makefile"
+		inCI       = "ci.yml"
+		// structural edits are caught even after the pin is updated to them.
+		structural = true
+		pinOnly    = false
+		checkStep  = "        run: make -f Makefile check BASE=HEAD^1\n"
+		diffStep   = "        run: git diff --exit-code\n"
+	)
+	for _, tc := range []struct {
+		name, file, old, new string
+		structural           bool
+	}{
+		{"lint dropped from check", inMakefile, "check: fmt lint ", "check: fmt ", structural},
+		{"second check rule", inMakefile, "\ncheck: fmt", "\ncheck: fmt\ncheck: fmt", structural},
+		{"failure ignored", inMakefile, "--build-tags=integration\n", "--build-tags=integration || true\n", pinOnly},
+		{"recipe line that may fail", inMakefile, "\tgo test -race ./...\n", "\t-go test -race ./...\n", pinOnly},
+		{"shell replaced", inMakefile, "\nrun:\n", "\nSHELL = /usr/bin/true\nrun:\n", pinOnly},
+		{"errors ignored", inMakefile, "\nrun:\n", "\n.IGNORE:\nrun:\n", pinOnly},
+		{"base overridden", inMakefile, "BASE ?= origin/main", "override BASE = HEAD", pinOnly},
+		{"linter config left to be found", inMakefile, "fmt --config .golangci.yml", "fmt", structural},
+		{"check may fail in CI", inCI, checkStep, "        continue-on-error: true\n" + checkStep, structural},
+		{"diff step made conditional", inCI, diffStep, "        if: github.event_name == 'push'\n" + diffStep, structural},
+		{"job may fail", inCI, "    runs-on:", "    continue-on-error: true\n    runs-on:", structural},
+		{"job made conditional", inCI, "    runs-on:", "    if: github.event_name == 'push'\n    runs-on:", structural},
+		{"check step removed", inCI, checkStep, "        run: echo skipped\n", structural},
+		{"make found by name", inCI, "make -f Makefile touched-coverage", "make touched-coverage", structural},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m, c := makefile, ci
+			edited := &m
+			if tc.file == inCI {
+				edited = &c
+			}
+			if !strings.Contains(*edited, tc.old) {
+				t.Fatalf("%s has no %q", tc.file, tc.old)
+			}
+			*edited = strings.Replace(*edited, tc.old, tc.new, 1)
+			if len(checkGateWiring(m, c, pinned)) == 0 {
+				t.Error("passed against the pin")
+			}
+			if tc.structural && len(checkGateWiring(m, c, wiringSums(m, c))) == 0 {
+				t.Error("passed once the pin was updated to it")
+			}
+		})
 	}
 }

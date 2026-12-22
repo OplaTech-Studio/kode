@@ -35,7 +35,7 @@ jobs:
       # fmt, both lint passes (host and GOOS=linux), the ratchet against the
       # base, race tests with the architecture gates, govulncheck.
       - name: make check
-        run: make check BASE=HEAD^1
+        run: make -f Makefile check BASE=HEAD^1
 
       # make check starts with fmt, which rewrites files, so unformatted code
       # would pass lint here without ever being reported.
@@ -45,7 +45,7 @@ jobs:
       # Warns, never fails: GitHub annotations and a job summary list changed
       # code that no test executes.
       - name: make touched-coverage
-        run: make touched-coverage COVER_BASE=HEAD^1
+        run: make -f Makefile touched-coverage COVER_BASE=HEAD^1
 
       # The integration tests need zsh and gofmt and skip the gopls and
       # rust-analyzer cases when those are absent; gopls is installed so its
@@ -60,4 +60,4 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: make test-integration
-        run: make test-integration
+        run: make -f Makefile test-integration

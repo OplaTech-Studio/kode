@@ -84,13 +84,17 @@ binary-budget:
 
 # The debt lists, the budgets and the linter config, compared with the merge
 # base: a change may tighten them but not loosen them. CI passes BASE and must
-# find it; a copy without the base branch (a source archive) only says so.
+# find it behind HEAD; a copy without the base branch (a source archive) only
+# says so. Locally a base at HEAD still judges the uncommitted changes.
 BASE ?= origin/main
 RATCHET_FILES = .golangci.yml cmd/kode/testdata/quality_baseline.json $(DEADCODE_BASELINE) cmd/kode/testdata/resource_budgets.json cmd/kode/testdata/agent_error_ledger.json
 ratchet:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	if ! base=$$(git merge-base $(BASE) HEAD 2>/dev/null); then \
 		echo "ratchet: no merge base with $(BASE), nothing to compare with"; [ -z "$$CI" ]; exit; \
+	fi; \
+	if [ -n "$$CI" ] && [ "$$base" = "$$(git rev-parse HEAD)" ]; then \
+		echo "ratchet: $(BASE) is HEAD itself, nothing to compare with"; exit 1; \
 	fi; \
 	for f in $(RATCHET_FILES); do mkdir -p "$$tmp/$$(dirname $$f)"; git show "$$base:$$f" > "$$tmp/$$f"; done; \
 	go test -c -o "$$tmp/kode.test" ./cmd/kode; \

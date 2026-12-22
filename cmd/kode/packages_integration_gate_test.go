@@ -85,3 +85,20 @@ func TestMakePackagesNamesEveryUncheckedPackage(t *testing.T) {
 		})
 	}
 }
+
+// In CI a ratchet whose base is HEAD compares a commit with itself and passes
+// whatever it holds.
+func TestMakeRatchetRefusesToCompareHeadWithItselfInCI(t *testing.T) {
+	dir := writeTree(t, map[string]string{"a": "a\n"})
+	for _, args := range [][]string{{"init", "-q"}, {"add", "a"}, {"-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "a"}} {
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	out, err := makeIn(t, dir, "ratchet", "BASE=HEAD", "CI=true")
+	if err == nil || !strings.Contains(out, "HEAD is HEAD itself, nothing to compare with") {
+		t.Fatalf("make ratchet BASE=HEAD in CI = %v\n%s", err, out)
+	}
+}
