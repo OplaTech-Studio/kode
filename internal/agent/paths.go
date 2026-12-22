@@ -23,6 +23,9 @@ type pathChecker struct {
 	// is set when one of them is unknown: relative paths are then unknown too.
 	dirs []string
 	lost bool
+	// searched is set when the command may set CDPATH, which zsh searches for
+	// a cd target before it takes it for a directory here.
+	searched bool
 }
 
 // maxDirs caps how many directories of one command are tracked.
@@ -38,6 +41,7 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 	if c == nil || depth > maxShellDepth {
 		return
 	}
+	c.searched = c.searched || setsCdpath(prog)
 	for range 2 { // a function body may run after a later cd
 		syntax.Walk(prog, func(node syntax.Node) bool {
 			switch n := node.(type) {
@@ -59,6 +63,7 @@ func (c *pathChecker) followCall(call *syntax.CallExpr) {
 	words := readCall(call.Args)
 	if words.nameHidden() {
 		// "x=cd; $x sub": any directory it names may be where it goes.
+		c.lost = c.lost || c.searched
 		for _, word := range words.known {
 			if c.inside(word) {
 				c.enter(word)
@@ -69,7 +74,7 @@ func (c *pathChecker) followCall(call *syntax.CallExpr) {
 	for _, view := range ruleViews(words.known) {
 		if chdirCmds[normCmd(view[0])] {
 			target, ok := cdTarget(view)
-			c.lost = c.lost || !ok || words.inexact()
+			c.lost = c.lost || c.searched || !ok || words.inexact()
 			c.enter(target)
 		}
 	}
@@ -85,6 +90,43 @@ func (c *pathChecker) enter(target string) {
 			c.dirs = append(c.dirs, dir)
 		}
 	}
+}
+
+// setsCdpath reports whether prog may give cd other directories to search:
+// it names CDPATH or the cdpath array anywhere but where it unsets or empties
+// it.
+func setsCdpath(prog *syntax.File) bool {
+	found := false
+	mentions := func(s string) { found = found || strings.Contains(strings.ToLower(s), "cdpath") }
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.CallExpr:
+			return len(n.Args) == 0 || n.Args[0].Lit() != "unset"
+		case *syntax.Assign:
+			if n.Value != nil {
+				value, ok := literalText(n.Value)
+				if ok && value == "" {
+					return false
+				}
+			} else if n.Array == nil {
+				return false
+			}
+			if n.Name != nil {
+				mentions(n.Name.Value)
+			}
+		case *syntax.WordIter:
+			mentions(n.Name.Value)
+		case *syntax.ParamExp:
+			if n.Param != nil {
+				mentions(n.Param.Value)
+			}
+		case *syntax.Word:
+			text, _ := literalText(n)
+			mentions(text)
+		}
+		return !found
+	})
+	return found
 }
 
 // newPathChecker is built per evaluation so that ~/.kode, .git or the project

@@ -295,3 +295,38 @@ func TestShellDenyPathsAskForInputAPrinterCannotName(t *testing.T) {
 		"echo hi | cat <&0",
 	))
 }
+
+// zsh searches CDPATH before it takes a cd target for a directory here, so
+// once a command sets it kode no longer knows where cd leads.
+func TestShellPathChecksDoNotFollowCdThroughCdpath(t *testing.T) {
+	t.Parallel()
+	for _, mode := range shellModes {
+		f := cdFixture(t, config.PermissionsConfig{DefaultMode: mode})
+		runShellCases(t, f, ask(
+			"CDPATH=sub cd data && cat private.txt",
+			"CDPATH=sub; cd data; cat private.txt",
+			"CDPATH+=sub; cd data; cat private.txt",
+			"export CDPATH=sub; cd data && cat private.txt",
+			`export CD"PATH"=sub; cd data && cat private.txt`,
+			"typeset CDPATH=sub; cd data; cat private.txt",
+			"cdpath=(sub); cd data && cat private.txt",
+			": ${CDPATH:=sub}; cd data; cat private.txt",
+			"read CDPATH <<< sub; cd data; cat private.txt",
+			"printf -v CDPATH sub; cd data; cat private.txt",
+			"set -A cdpath sub; cd data; cat private.txt",
+			"for cdpath in sub; do cd data; cat private.txt; done",
+			"f() { cd data; cat private.txt; }; CDPATH=sub; f",
+			"CDPATH=sub sh -c 'cd data && cat private.txt'",
+			"eval 'CDPATH=sub'; cd data; cat private.txt",
+			"CDPATH=sub; x=cd; $x data; cat private.txt",
+		))
+	}
+	auto := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
+	runShellCases(t, auto, allow(
+		"CDPATH= cd sub && ls",
+		`CDPATH="" cd sub && ls`,
+		"unset CDPATH; cd sub && ls",
+		"export CDPATH; cd sub && ls",
+		"grep -c CDPATH a.txt",
+	))
+}
