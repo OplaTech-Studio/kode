@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -247,19 +248,22 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 		return WebResponse{}, err
 	}
 
-	runCtx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
-
+	// OnHop may ask a person, whose answer has no deadline: the clock starts
+	// after the first answer and stands still during a redirect's.
 	if req.OnHop != nil {
-		if hopErr := req.OnHop(runCtx, u, false); hopErr != nil {
+		if hopErr := req.OnHop(ctx, u, false); hopErr != nil {
 			return WebResponse{}, hopErr
 		}
 	}
+	runCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	clock := startFetchClock(c.timeout, cancel)
+	defer clock.timer.Stop()
 
 	st := &webReqState{
 		firstWasLoopback: firstLoopback,
 		noRedirects:      req.NoRedirects,
-		onHop:            req.OnHop,
+		onHop:            clock.pausedDuring(req.OnHop),
 		pinned:           make(map[string]pinnedEntry, 2),
 	}
 	if _, pinErr := c.pinAndCheckHost(runCtx, st, u.Hostname(), reqLoopback, false); pinErr != nil {
@@ -316,6 +320,38 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 		Header:      resp.Header.Clone(),
 		Body:        data,
 	}, nil
+}
+
+// fetchClock is the time budget of one Fetch: it cancels the fetch with
+// context.DeadlineExceeded when the budget is used up.
+type fetchClock struct {
+	timer    *time.Timer
+	deadline time.Time
+}
+
+func startFetchClock(budget time.Duration, cancel context.CancelCauseFunc) *fetchClock {
+	return &fetchClock{
+		timer:    time.AfterFunc(budget, func() { cancel(context.DeadlineExceeded) }),
+		deadline: time.Now().Add(budget),
+	}
+}
+
+// pausedDuring wraps a hop check so that the time it takes does not count, and
+// the time left stays what it was. Redirects are checked one after another.
+func (k *fetchClock) pausedDuring(onHop func(context.Context, *url.URL, bool) error) func(context.Context, *url.URL, bool) error {
+	if onHop == nil {
+		return nil
+	}
+	return func(ctx context.Context, target *url.URL, isRedirect bool) error {
+		if !k.timer.Stop() {
+			return context.DeadlineExceeded
+		}
+		left := time.Until(k.deadline)
+		err := onHop(ctx, target, isRedirect)
+		k.deadline = time.Now().Add(left)
+		k.timer.Reset(left)
+		return err
+	}
 }
 
 func (c *WebClient) checkRedirect(nextReq *http.Request, via []*http.Request) error {
@@ -432,7 +468,9 @@ func (c *WebClient) pinAndCheckHost(
 	} else {
 		resolved, lookupErr := c.lookupAddr(ctx, hostKey)
 		if lookupErr != nil {
-			return pinnedEntry{}, lookupErr
+			// A resolver reports only its own cancellation; the cause of
+			// the context says when that was the timeout.
+			return pinnedEntry{}, cmp.Or(context.Cause(ctx), lookupErr)
 		}
 		addrs = resolved
 	}

@@ -432,3 +432,92 @@ func TestWebClientRejectsAndRedactsCredentialsInURLs(t *testing.T) {
 		}
 	}
 }
+
+// The timeout bounds the network, not the person asked about a domain: OnHop
+// gets a context without a deadline, and a redirect's answer stops the clock
+// without giving the chain a new budget.
+func TestWebClientTimeoutDoesNotCountTheHopCheck(t *testing.T) {
+	t.Parallel()
+	const (
+		timeout  = time.Second
+		slowHop  = 800 * time.Millisecond // server time before it redirects
+		thinking = 1200 * time.Millisecond
+	)
+	stop := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ok", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("/headers", func(http.ResponseWriter, *http.Request) { <-stop })
+	mux.HandleFunc("/body", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("x"))
+		w.(http.Flusher).Flush()
+		<-stop
+	})
+	mux.HandleFunc("/to-ok", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/ok", http.StatusFound) })
+	mux.HandleFunc("/to-headers", func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(slowHop)
+		http.Redirect(w, r, "/headers", http.StatusFound)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) })
+
+	for _, tc := range []struct {
+		path string
+		want error
+	}{
+		{"/ok", nil},
+		{"/to-ok", nil},
+		{"/headers", context.DeadlineExceeded},
+		{"/body", context.DeadlineExceeded},
+		{"/to-headers", context.DeadlineExceeded},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			t.Parallel()
+			client := httpclient.NewWebClient(httpclient.WebOptions{AllowLoopback: true, Timeout: timeout})
+			var waited time.Duration
+			start := time.Now()
+			_, err := client.Fetch(context.Background(), httpclient.WebRequest{
+				URL: srv.URL + tc.path,
+				OnHop: func(ctx context.Context, _ *url.URL, _ bool) error {
+					if _, ok := ctx.Deadline(); ok {
+						t.Error("the hop check has a deadline")
+					}
+					time.Sleep(thinking)
+					waited += thinking
+					return ctx.Err()
+				},
+			})
+			if !errors.Is(err, tc.want) {
+				t.Errorf("Fetch = %v, want %v", err, tc.want)
+			}
+			if network := time.Since(start) - waited; network > timeout+500*time.Millisecond {
+				t.Errorf("spent %v outside the hop check, want at most about %v", network, timeout)
+			}
+		})
+	}
+}
+
+func TestWebClientTimeoutAndCancelKeepTheirCause(t *testing.T) {
+	t.Parallel()
+	stalledDNS := httpclient.NewWebClient(httpclient.WebOptions{
+		Timeout: 100 * time.Millisecond,
+		LookupAddr: func(ctx context.Context, _ string) ([]netip.Addr, error) {
+			<-ctx.Done()
+			return nil, errors.New("lookup canceled") // all a resolver says
+		},
+	})
+	if _, err := stalledDNS.Fetch(context.Background(), httpclient.WebRequest{URL: "https://stalled.example"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("stalled DNS lookup: %v, want a deadline", err)
+	}
+
+	stop := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-stop }))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) })
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	client := httpclient.NewWebClient(httpclient.WebOptions{AllowLoopback: true, Timeout: 5 * time.Second})
+	if _, err := client.Fetch(ctx, httpclient.WebRequest{URL: srv.URL}); !errors.Is(err, context.Canceled) {
+		t.Errorf("caller cancel: %v, want context.Canceled", err)
+	}
+}
