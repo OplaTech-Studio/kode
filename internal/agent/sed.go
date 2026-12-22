@@ -68,7 +68,7 @@ func (e *evaluation) sedDialectOK(args []string, bsd, edits bool) (int, bool) {
 	group:
 		for j := 1; j < len(a); j++ {
 			switch a[j] {
-			case 'n', 'E', 'r', 's':
+			case 'n', 'E', 'r', 's', 'u', 'z':
 			case 'i':
 				suffix := a[j+1:]
 				if bsd && suffix == "" {
@@ -148,9 +148,13 @@ func isSafeSedScript(s string) bool {
 // sedPrints is a command that only prints, deletes or moves text.
 var sedPrints = regexp.MustCompile(`^[pPdDqQnNhHgGx=](?:[ \t\n;}]|$)`)
 
+// sedText is an a, i or c command: the rest of the line, with the lines a "\"
+// joins to it, is its text.
+var sedText = regexp.MustCompile(`(?s)^[aic](?:\\.|[^\\\n])*`)
+
 // isPlainSedScript reports whether nothing in s can run a program, as GNU
-// sed's e command and e flag do: it holds only addresses, blocks, s commands
-// and commands that print, delete or move text.
+// sed's e command and e flag do: it holds only addresses, blocks, s and y
+// commands and commands that add, print, delete or move text.
 func isPlainSedScript(s string) bool {
 	for {
 		s = strings.TrimLeft(s, " \t\n;{}")
@@ -166,7 +170,17 @@ func isPlainSedScript(s string) bool {
 			s = s[1:]
 			continue
 		}
-		n, ok = sedSubstitution(s)
+		if text := sedText.FindString(s); text != "" {
+			s = s[len(text):]
+			continue
+		}
+		if strings.HasPrefix(s, "y") {
+			n, ok = sedReplacement(s, 'y', bracketsPlain)
+		} else {
+			// GNU sed cuts the expression at a delimiter a bracket holds and
+			// fails to compile it, so only the other reading can run.
+			n, ok = sedReplacement(s, 's', bracketsHold)
+		}
 		if !ok || n < len(s) && strings.IndexByte(" \t\n;}", s[n]) < 0 {
 			return false
 		}
@@ -183,7 +197,7 @@ func sedAddress(s string) (int, bool) {
 	i := 0
 	for range 2 {
 		if strings.HasPrefix(s[i:], "/") {
-			end, ok := sedDelimited(s, i+1, '/', 1)
+			end, ok := sedDelimited(s, i+1, '/', 1, bracketsApart)
 			if !ok {
 				return 0, false
 			}
@@ -206,27 +220,45 @@ func sedAddress(s string) (int, bool) {
 var sedBracket = regexp.MustCompile(`^\[\^?(?:\]|[^\]\[^\\\n]|\[:[a-z]+:\]|\\[^\]\[\n])(?:[^\]\[\\\n]|\[:[a-z]+:\]|\\[^\]\[\n])*\]`)
 
 // sedSubstitution returns the length of the s command at the start of s, flags
-// included.
+// included, as sed scripts that edit files must be read.
 func sedSubstitution(s string) (int, bool) {
-	if len(s) < 2 || s[0] != 's' {
+	return sedReplacement(s, 's', bracketsApart)
+}
+
+// sedReplacement is sedSubstitution for the command named name, which is s or
+// y: two fields between delimiters and, after s, flags.
+func sedReplacement(s string, name byte, brackets sedBrackets) (int, bool) {
+	if len(s) < 2 || s[0] != name {
 		return 0, false
 	}
 	d := s[1]
 	if d == '\\' || d == '\n' || d == ' ' || d >= 'a' && d <= 'z' || d >= 'A' && d <= 'Z' || d >= '0' && d <= '9' {
 		return 0, false
 	}
-	i, ok := sedDelimited(s, 2, d, 2)
+	i, ok := sedDelimited(s, 2, d, 2, brackets)
 	if !ok {
 		return 0, false
 	}
-	return len(s) - len(strings.TrimLeft(s[i:], "gpIi0123456789")), true
+	if name == 's' {
+		return len(s) - len(strings.TrimLeft(s[i:], "gpIi0123456789")), true
+	}
+	return i, true
 }
+
+// sedBrackets says how "[" is read in the first field of a command.
+type sedBrackets uint8
+
+const (
+	bracketsApart sedBrackets = iota // a bracket may not hold the delimiter
+	bracketsHold                     // it may, as BSD sed reads it
+	bracketsPlain                    // "[" is plain text, as in y
+)
 
 // sedDelimited reads parts fields of s from i, each ended by d, and returns
 // the index after the last. The first field is a regular expression: BSD sed
 // reads a delimiter inside a bracket expression as plain text and GNU sed does
-// not, so a bracket that holds one, or whose end is unclear, is refused.
-func sedDelimited(s string, i int, d byte, parts int) (int, bool) {
+// not, so a bracket whose end is unclear is refused.
+func sedDelimited(s string, i int, d byte, parts int, brackets sedBrackets) (int, bool) {
 	for part := 0; part < parts; {
 		switch {
 		case i >= len(s):
@@ -236,9 +268,9 @@ func sedDelimited(s string, i int, d byte, parts int) (int, bool) {
 		case s[i] == d:
 			i++
 			part++
-		case s[i] == '[' && part == 0:
+		case s[i] == '[' && part == 0 && brackets != bracketsPlain:
 			m := sedBracket.FindString(s[i:])
-			if m == "" || strings.IndexByte(m, d) >= 0 {
+			if m == "" || brackets == bracketsApart && strings.IndexByte(m, d) >= 0 {
 				return 0, false
 			}
 			i += len(m)

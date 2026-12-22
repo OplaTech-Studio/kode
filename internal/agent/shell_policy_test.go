@@ -1013,3 +1013,55 @@ func TestShellSedBracketsWithEscapesNeedNoApproval(t *testing.T) {
 		`sed 's/[]]/;s|a/w out|b|' a.txt`,
 	))
 }
+
+// With a rule set, sed and awk ask only when their program may run a command,
+// or kode cannot read the part that would say so.
+func TestShellAutoModeRunsSedAndAwkThatCannotRunAProgram(t *testing.T) {
+	t.Parallel()
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}},
+		{DefaultMode: "auto", AskCommands: []string{"rm -rf"}},
+		{DefaultMode: "auto", DenyPaths: []string{".env"}},
+	} {
+		f := newFixture(t, perm, true)
+		runShellCases(t, f, allow(
+			`awk -v n="$n" 'NR==n' a.txt`,
+			`awk -F"$sep" '{print $1}' a.txt`,
+			`awk '$1 ~ /^(a|b)$/ {print $2}' a.txt`,
+			`awk '{print $1 "|" $2}' a.txt`,
+			`awk '!/a|b/ { n += $1 / 1024 } END { print n " KB" }' a.txt`,
+			"awk '# print | sh\n{print $1}' a.txt",
+			`sed 's/[^/]*$//' a.txt`,
+			`sed '$a y' a.txt`,
+			`sed '1i y' a.txt`,
+			`sed 'y/abc/ABC/' a.txt`,
+			`sed 'y/[/]/' a.txt`,
+			`sed -u 's/a/b/' a.txt`,
+			`sed -z 's/\n/,/g' a.txt`,
+			"sed --version",
+			"awk --version",
+		))
+		runShellCases(t, f, ask(
+			`sed -n "${a},${b}p" a.txt`,
+			`sed $S a.txt`,
+			`sed 's/[^/]*$//e' a.txt`,
+			"sed '1a x\ne id' a.txt",
+			`sed 'y/a/b/;e id' a.txt`,
+			`sed -u 's/a/b/e' a.txt`,
+			`awk -v n=$n 'NR==n' a.txt`,
+			`awk -v n="$@" 'NR==n' a.txt`,
+			`awk "$p" a.txt`,
+			`awk -v x=1 "$p" a.txt`,
+			`awk -v n="$n" 'BEGIN{system(n)}'`,
+			`awk '{print | "sh"}' a.txt`,
+			`awk '{print a/2 | "sh"}' a.txt`,
+			`awk '{x = a++ / 2; print | "sh"} /y/' a.txt`,
+			"awk '{x = a \\\n/ 2; print | \"sh\"; y = /z/}' a.txt",
+			`awk '{if (1) /"/; print | "sh"} # "' a.txt`,
+			`awk '/[/"]/ {print | "sh"}' a.txt`,
+			"awk '# a \"comment\n{print | \"sh\"}' a.txt",
+			`awk '{f="sys" "tem"; @f("id")}' a.txt`,
+			`awk 'BEGIN { c = "id"; c | getline }'`,
+		))
+	}
+}

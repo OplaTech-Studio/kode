@@ -68,10 +68,11 @@ var codeRunners = map[string]bool{
 
 // runsHiddenCode reports whether a call runs code the rules cannot see.
 func (e *evaluation) runsHiddenCode(c callWords) bool {
-	// A word kode cannot read may be a sed or awk script, so the words before
-	// it must already hold one.
-	return slices.ContainsFunc(ruleViews(c.known), e.runsCode) ||
-		c.gaps && slices.ContainsFunc(ruleViews(c.known[:c.lead]), e.scriptRunsCode)
+	// A word kode cannot read keeps its place, so a sed or awk script must be
+	// readable where it stands. One that may vanish or split moves the others,
+	// so the readable words are judged by themselves too.
+	return slices.ContainsFunc(ruleViews(c.held), e.runsCode) ||
+		slices.Contains(c.held, anyWords) && slices.ContainsFunc(ruleViews(c.known), e.runsCode)
 }
 
 // runsCode reports whether view runs code the rules cannot see: a code
@@ -88,6 +89,9 @@ func (e *evaluation) runsCode(view []string) bool {
 
 // scriptRunsCode judges sed and awk, which take their code as an argument.
 func (e *evaluation) scriptRunsCode(view []string) bool {
+	if len(view) == 2 && (view[1] == "--version" || view[1] == "--help") {
+		return false
+	}
 	switch foldName(view[0]) {
 	case "sed", "gsed":
 		_, plain := e.sedDialectOK(view[1:], false, false)
@@ -98,21 +102,111 @@ func (e *evaluation) scriptRunsCode(view []string) bool {
 	return false
 }
 
-// awkRunsCode reports whether an awk call may run a command: its program calls
-// system or holds a pipe, or is not an argument kode can read (-f, or none).
+// awkRunsCode reports whether an awk call may run a command: its program may,
+// or is not an argument kode can read (-f, or none).
 func awkRunsCode(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
 		case a == "-F" || a == "-v":
-			i++
+			if i++; i < len(args) && args[i] == anyWords {
+				return true
+			}
 		case a == "--" || strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "-v"):
 		case strings.HasPrefix(a, "-"):
 			return true
 		default:
-			return strings.Contains(a, "system") || strings.Contains(strings.ReplaceAll(a, "||", ""), "|")
+			return awkProgramRuns(a)
 		}
 	}
 	return true
+}
+
+// awkProgramRuns reports whether program calls system or a function by name
+// ("@f"), or holds a pipe, or cannot be read.
+func awkProgramRuns(program string) bool {
+	if strings.ContainsAny(program, oneWord+anyWords) {
+		return true
+	}
+	code, ok := awkCode(program)
+	return !ok || strings.Contains(code, "system") || strings.Contains(code, "@") ||
+		strings.Contains(strings.ReplaceAll(code, "||", ""), "|")
+}
+
+// awkCode returns program without its strings, regular expressions and
+// comments. ok is false when where one of them ends is unclear.
+func awkCode(program string) (string, bool) {
+	var code strings.Builder
+	for i := 0; i < len(program); i++ {
+		switch c := program[i]; {
+		case c == '#':
+			for i+1 < len(program) && program[i+1] != '\n' {
+				i++
+			}
+		case c == '"' || c == '/' && startsRegexp(code.String()):
+			end, ok := awkLiteralEnd(program, i)
+			if !ok {
+				return "", false
+			}
+			i = end
+			code.WriteByte('_') // a value stands here
+		case c == '/' && mayOpenLiteral(program[i+1:]):
+			return "", false
+		default:
+			code.WriteByte(c)
+		}
+	}
+	return code.String(), true
+}
+
+// startsRegexp reports whether a "/" after code opens a regular expression,
+// which it does where no value stands for it to divide.
+func startsRegexp(code string) bool {
+	code = strings.TrimRight(code, " \t")
+	if code == "" {
+		return true
+	}
+	if strings.HasSuffix(code, "++") || strings.HasSuffix(code, "--") || strings.HasSuffix(code, "\\\n") {
+		return false
+	}
+	return strings.IndexByte("(,~!{};&|=?:\n", code[len(code)-1]) >= 0
+}
+
+// mayOpenLiteral reports whether rest, which follows a "/" taken as division,
+// reads differently if that "/" opens a regular expression after all, as in
+// "if (x) /\"/": a quote or a "#" stands before another "/" on the line.
+func mayOpenLiteral(rest string) bool {
+	line, _, _ := strings.Cut(rest, "\n")
+	body, _, closed := strings.Cut(line, "/")
+	return closed && strings.ContainsAny(body, `"#`)
+}
+
+// awkLiteralEnd returns the index of the byte that ends the string or regular
+// expression opened at i. ok is false when it does not end on its line, or
+// when a bracket holds the closing "/", which awks read differently.
+func awkLiteralEnd(program string, i int) (end int, ok bool) {
+	quote, depth := program[i], 0
+	for j := i + 1; j < len(program); j++ {
+		switch program[j] {
+		case '\\':
+			j++
+		case '\n':
+			return 0, false
+		case quote:
+			return j, depth == 0
+		case '[':
+			if quote == '/' {
+				depth++
+				// "]" written first is plain text
+				rest := strings.TrimPrefix(program[j+1:], "^")
+				if strings.HasPrefix(rest, "]") {
+					j = len(program) - len(rest)
+				}
+			}
+		case ']':
+			depth = max(depth-1, 0)
+		}
+	}
+	return 0, false
 }
 
 // detaches reports whether view starts a process meant to outlive the

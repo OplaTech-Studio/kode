@@ -139,8 +139,8 @@ type callWords struct {
 	gaps  bool     // a word is unreadable: it may stand for any words, options included
 	vars  bool     // such a word is not just a pattern, whose matches can be listed
 	// held is every word in order, so the readable ones keep their places. One
-	// kode cannot read is "", or the plain text it starts with and oneWord
-	// when zsh passes it as exactly one argument.
+	// kode cannot read is anyWords, or the plain text it starts with and
+	// oneWord when zsh passes it as exactly one argument.
 	held []string
 	// globName is set when a glob or brace stands where the program name goes.
 	globName bool
@@ -189,9 +189,13 @@ func (c callWords) inexact() bool {
 	return c.gaps || len(c.patterns) > 0
 }
 
-// oneWord marks, in callWords.held, a word kode cannot read that zsh passes
-// as exactly one argument.
-const oneWord = "\x00"
+// The marks of callWords.held: oneWord ends a word kode cannot read that zsh
+// passes as exactly one argument, and anyWords stands for one that may be none
+// or several.
+const (
+	oneWord  = "\x00"
+	anyWords = "\x01"
+)
 
 // heldWord is what stands in callWords.held for w, a word kode cannot read.
 func heldWord(w *syntax.Word) string {
@@ -201,7 +205,7 @@ func heldWord(w *syntax.Word) string {
 		switch p := part.(type) {
 		case *syntax.Lit:
 			if hasActive(p.Value, "*?[{") {
-				return ""
+				return anyWords
 			}
 			if !quoted {
 				prefix.WriteString(unescape(p.Value, ""))
@@ -210,15 +214,15 @@ func heldWord(w *syntax.Word) string {
 			quoted = true
 		case *syntax.DblQuoted:
 			if isList(p) {
-				return ""
+				return anyWords
 			}
 			quoted = true
 		default:
-			return "" // unquoted, it may vanish or become several words
+			return anyWords // unquoted, it may vanish or become several words
 		}
 	}
 	if !quoted {
-		return ""
+		return anyWords
 	}
 	return prefix.String() + oneWord
 }

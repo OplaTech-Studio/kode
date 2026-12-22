@@ -527,8 +527,8 @@ func otherSubcommand(words, rule []string) bool {
 			break
 		}
 		if takesNext && !attached {
-			if i++; i < len(words) && words[i] == "" {
-				return false // no word at all, or several
+			if i++; i < len(words) && words[i] == anyWords {
+				return false
 			}
 		}
 	}
@@ -536,7 +536,7 @@ func otherSubcommand(words, rule []string) bool {
 		return false
 	}
 	sub := words[i]
-	return sub != "" && sub != rule[1] && !strings.HasPrefix(sub, "-") && !strings.ContainsAny(sub, "*?[{"+oneWord)
+	return sub != "" && sub != rule[1] && !strings.HasPrefix(sub, "-") && !strings.ContainsAny(sub, "*?[{"+oneWord+anyWords)
 }
 
 func suggestCommandPrefix(argv []string) string {
