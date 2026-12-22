@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -34,8 +35,14 @@ func foldName(s string) string {
 
 // foldPath is the form read rules compare paths in. A composed and a
 // decomposed accented name look the same and, on macOS, open the same file.
+// A macOS volume also equates names by full Unicode case folding ("\u017f" opens
+// "s", "ss" opens "\u00df"), which lowercasing alone does not.
 func foldPath(s string) string {
-	return norm.NFC.String(foldName(s))
+	if runtime.GOOS == "darwin" {
+		// Lowercased too: cases.Fold leaves the two cases of Cherokee apart.
+		s = foldName(cases.Fold().String(norm.NFD.String(s)))
+	}
+	return norm.NFC.String(s)
 }
 
 // normCmd is the command name deny and ask rules compare: basename, folded.
