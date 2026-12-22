@@ -114,11 +114,14 @@ func unprintablePath(p string) bool {
 }
 
 // neverIndexed reports entries the walk leaves out whatever the ignore rules
-// say: git metadata, sub-agent worktrees, unprintable names, secret files and
-// paths the read rules deny.
+// say: git metadata, sub-agent worktrees, unprintable names, secret files,
+// paths the read rules deny and symlinks. A link is never followed: a target
+// worth indexing is walked under its own name, where the secret, deny and
+// ignore rules see what it is.
 func neverIndexed(slashPath string, d fs.DirEntry, denied func(slashRel string) bool) bool {
 	name := d.Name()
-	return strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir) ||
+	return d.Type()&fs.ModeSymlink != 0 ||
+		strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir) ||
 		unprintablePath(name) || (!d.IsDir() && isSecretFile(name)) || denied(slashPath)
 }
 
@@ -175,12 +178,8 @@ func walkCandidates(
 		}
 
 		relOS := filepath.FromSlash(slashPath)
-		isSymlink := d.Type()&fs.ModeSymlink != 0
-		if (isDir || isSymlink) && pathguard.CheckAll(guards, relOS) != nil {
-			if isDir {
-				return fs.SkipDir
-			}
-			return nil
+		if isDir && pathguard.CheckAll(guards, relOS) != nil {
+			return fs.SkipDir
 		}
 
 		if isIgnoredByStack(stack, slashPath, isDir) {
@@ -197,7 +196,7 @@ func walkCandidates(
 			return nil
 		}
 
-		info, ok := regularFileInfo(root, relOS, d, isSymlink)
+		info, ok := regularFileInfo(d)
 		if !ok || info.Size() > maxFileBytes {
 			return nil
 		}
@@ -215,17 +214,10 @@ func walkCandidates(
 	return files, truncatedAt, nil
 }
 
-// regularFileInfo stats a walked file, following a symlink inside root, and
-// reports whether it is a regular file. Files that vanish or cannot be
-// stat'ed are skipped, not errors.
-func regularFileInfo(root *os.Root, relOS string, d fs.DirEntry, isSymlink bool) (fs.FileInfo, bool) {
-	var info fs.FileInfo
-	var err error
-	if isSymlink {
-		info, err = root.Stat(relOS)
-	} else {
-		info, err = d.Info()
-	}
+// regularFileInfo stats a walked entry and reports whether it is a regular
+// file. Files that vanish or cannot be stat'ed are skipped, not errors.
+func regularFileInfo(d fs.DirEntry) (fs.FileInfo, bool) {
+	info, err := d.Info()
 	if err != nil {
 		return nil, false
 	}
