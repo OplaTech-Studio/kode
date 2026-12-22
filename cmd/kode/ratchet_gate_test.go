@@ -254,6 +254,9 @@ func TestRatchetRejectsLoosening(t *testing.T) {
 			s.quality.Debt = append(s.quality.Debt, qualityEntry{"deadcode", "internal/p New", 0, "later", "2027-01-01"})
 		}, "internal/p New was added"},
 		{"prompt budget raised silently", func(s *ratchetState) { s.budgets.Prompt[0].Tools = 11 }, "print was raised with the old reason"},
+		{"system prompt raised silently", func(s *ratchetState) { s.budgets.Prompt[0].SystemBytes++ }, "print was raised with the old reason"},
+		{"tool schemas raised silently", func(s *ratchetState) { s.budgets.Prompt[0].ToolSchemaBytes++ }, "print was raised with the old reason"},
+		{"binary budget raised silently", func(s *ratchetState) { s.budgets.Binary[0].StrippedBytes++ }, "p/a was raised"},
 		{"prompt budget raised with a reason", func(s *ratchetState) {
 			s.budgets.Prompt[0].Tools, s.budgets.Prompt[0].Reason = 11, "new tool"
 		}, ""},
@@ -268,5 +271,78 @@ func TestRatchetRejectsLoosening(t *testing.T) {
 				t.Fatalf("judgeRatchet = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A list that reads as empty has nothing to lose, so the ratchet would pass
+// without comparing anything.
+func TestRatchetReadsEveryFileItCompares(t *testing.T) {
+	t.Parallel()
+
+	root := repoRootDir(t)
+	s, err := readRatchetState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaves := func(prefix string) int {
+		n := 0
+		for leaf := range s.lint {
+			if strings.HasPrefix(leaf, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	for name, n := range map[string]int{
+		"debt": len(s.quality.Debt), "allow": len(s.quality.Allow), "checks": len(s.checks),
+		"prompt budgets": len(s.budgets.Prompt), "binary budgets": len(s.budgets.Binary),
+		"linters": leaves("linters.enable[]="), "exclusions": leaves(lintExclusionRules),
+		"gate files": len(s.gates), "tests": len(s.tests),
+	} {
+		if n == 0 {
+			t.Errorf("no %s read from the repository", name)
+		}
+	}
+	// The dead code debt may reach zero, so it is counted against its file.
+	lines, dead := 0, 0
+	for line := range strings.SplitSeq(readRepoFile(t, filepath.Join(gatePackageDir, deadcodeDebtPath)), "\n") {
+		if strings.HasPrefix(line, "debt ") || strings.HasPrefix(line, "allow ") {
+			lines++
+		}
+	}
+	for _, e := range slices.Concat(s.quality.Debt, s.quality.Allow) {
+		if e.Rule == ruleDeadcode {
+			dead++
+		}
+	}
+	if dead != lines {
+		t.Errorf("read %d dead code entries of %d", dead, lines)
+	}
+}
+
+// Nothing to read is an error, not an empty list.
+func TestRatchetNeedsEveryFileItCompares(t *testing.T) {
+	t.Parallel()
+
+	files := []string{
+		golangciConfigPath, filepath.Join(gatePackageDir, qualityBaselinePath), filepath.Join(gatePackageDir, resourceBudgetsPath),
+		filepath.Join(gatePackageDir, errorLedgerPath), filepath.Join(gatePackageDir, deadcodeDebtPath),
+	}
+	for _, missing := range files {
+		dir := t.TempDir()
+		for _, f := range files {
+			if f == missing {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(readRepoFile(t, f)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := readRatchetState(dir); err == nil {
+			t.Errorf("%s is missing, but the ratchet reads on", missing)
+		}
 	}
 }
