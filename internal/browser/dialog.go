@@ -1,0 +1,82 @@
+package browser
+
+// What a page opens unasked: popup windows and JavaScript dialogs.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// closePopup closes every page target except kode's own: a script or a click
+// may open one, and nothing would watch it.
+func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
+	var p struct {
+		SessionID  string `json:"sessionId"`
+		TargetInfo struct {
+			TargetID string `json:"targetId"`
+			Type     string `json:"type"`
+		} `json:"targetInfo"`
+	}
+	if json.Unmarshal(ev.Params, &p) == nil && p.TargetInfo.Type == "page" {
+		m.stateMu.Lock()
+		mainTarget := m.targetID
+		cdp := m.cdp
+		m.stateMu.Unlock()
+		if mainTarget != "" && p.TargetInfo.TargetID != "" && p.TargetInfo.TargetID != mainTarget && cdp != nil {
+			go func(tid string) {
+				defer crash.Recover()
+				cCtx, cancel := context.WithTimeout(connCtx, 2*time.Second)
+				defer cancel()
+				_ = cdp.Call(cCtx, "", "Target.closeTarget", map[string]any{"targetId": tid}, nil)
+			}(p.TargetInfo.TargetID)
+		}
+	}
+}
+
+// answerDialog answers a JavaScript dialog, which otherwise stops the page and
+// every later call. beforeunload is accepted so the page can be left; anything
+// else is dismissed, so a page never gets a yes nobody gave.
+func (m *Manager) answerDialog(connCtx context.Context, ev cdpEvent) {
+	var p struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(ev.Params, &p) // an unreadable dialog is still dismissed
+	accept := p.Type == "beforeunload"
+	answer := "dismissed"
+	if accept {
+		answer = "accepted"
+	}
+
+	m.stateMu.Lock()
+	cdp, op := m.cdp, m.activeOp
+	// The message is clipped first so the console keeps kode's answer.
+	m.console.add(fmt.Sprintf("[dialog.%s] %s (%s by kode)", p.Type, ui.ClipOneLine(p.Message, 300), answer))
+	m.stateMu.Unlock()
+	if op != nil {
+		op.dialogs.Add(1)
+	}
+	if cdp == nil {
+		return
+	}
+	go func() { // the CDP read loop, which calls this, must not wait for a reply
+		defer crash.Recover()
+		ctx, cancel := context.WithTimeout(connCtx, 3*time.Second)
+		defer cancel()
+		_ = cdp.Call(ctx, ev.SessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": accept}, nil)
+	}()
+}
+
+// dialogNote tells the model that a dialog was answered during its call: a
+// dismissed confirm usually means the page did not do what was asked.
+func (o *activeBrowserOp) dialogNote() string {
+	if o.dialogs.Load() == 0 {
+		return ""
+	}
+	return " (the page opened a JavaScript dialog and kode answered it; see browser_console)"
+}

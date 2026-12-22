@@ -56,6 +56,7 @@ type fakeCDPServer struct {
 	typedTexts       []string
 	screenshotBytes  []byte
 	broken           map[string]bool // method: answered with an error (true) or never (false)
+	dialog           map[string]any  // a JavaScript dialog every load opens
 
 	writeMu sync.Mutex
 	activeW io.Writer
@@ -139,6 +140,19 @@ func (s *fakeCDPServer) refused(id int64, sessionID, method string) bool {
 		_ = s.sendJSON(map[string]any{"id": id, "sessionId": sessionID, "error": map[string]any{"code": -32000, "message": "renderer is not responding"}})
 	}
 	return broken
+}
+
+// sent returns the parameters of every call of method.
+func (s *fakeCDPServer) sent(method string) []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var params []map[string]any
+	for _, c := range s.calls {
+		if c.Method == method {
+			params = append(params, c.Params)
+		}
+	}
+	return params
 }
 
 // countCalls reports how many times the client sent method.
@@ -316,6 +330,12 @@ func (s *fakeCDPServer) finishNavigation(sessionID, url string, reply func(map[s
 		})
 	}
 	reply(map[string]any{"frameId": "frame-1", "loaderId": "loader-1"})
+	s.mu.Lock()
+	dialog := s.dialog
+	s.mu.Unlock()
+	if dialog != nil {
+		s.emitEvent(sessionID, "Page.javascriptDialogOpening", dialog)
+	}
 	s.emitEvent(sessionID, "Page.loadEventFired", map[string]any{"timestamp": 1.0})
 }
 

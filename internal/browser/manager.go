@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -79,6 +80,7 @@ type activeBrowserOp struct {
 	blockedErr error
 
 	fetches fetchCount
+	dialogs atomic.Int32
 }
 
 // fetchCount counts in-flight Fetch.requestPaused handlers. A CDP event can
@@ -628,6 +630,9 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 	case "Page.loadEventFired":
 		m.notifyLoad()
 
+	case "Page.javascriptDialogOpening":
+		m.answerDialog(connCtx, ev)
+
 	case "Page.frameNavigated":
 		var p struct {
 			Frame struct {
@@ -642,27 +647,7 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 		}
 
 	case "Target.attachedToTarget":
-		var p struct {
-			SessionID  string `json:"sessionId"`
-			TargetInfo struct {
-				TargetID string `json:"targetId"`
-				Type     string `json:"type"`
-			} `json:"targetInfo"`
-		}
-		if json.Unmarshal(ev.Params, &p) == nil && p.TargetInfo.Type == "page" {
-			m.stateMu.Lock()
-			mainTarget := m.targetID
-			cdp := m.cdp
-			m.stateMu.Unlock()
-			if mainTarget != "" && p.TargetInfo.TargetID != "" && p.TargetInfo.TargetID != mainTarget && cdp != nil {
-				go func(tid string) {
-					defer crash.Recover()
-					cCtx, cancel := context.WithTimeout(connCtx, 2*time.Second)
-					defer cancel()
-					_ = cdp.Call(cCtx, "", "Target.closeTarget", map[string]any{"targetId": tid}, nil)
-				}(p.TargetInfo.TargetID)
-			}
-		}
+		m.closePopup(connCtx, ev)
 
 	case "Runtime.consoleAPICalled":
 		var p struct {
@@ -1048,7 +1033,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}
 
 	return tools.CallOutput{
-		Content: opened + "; use browser_snapshot to inspect interactive elements.\n" + untrustedPageBlock(finalURL, title, ""),
+		Content: opened + "; use browser_snapshot to inspect interactive elements." + op.dialogNote() + "\n" + untrustedPageBlock(finalURL, title, ""),
 		Summary: safeTitle,
 	}, nil
 }
@@ -1274,7 +1259,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 		return *verifyOut, ctx.Err()
 	}
 	return tools.CallOutput{
-		Content: fmt.Sprintf("Clicked [%s]; the page is now:\n%s", ref, untrustedPageBlock(afterURL, title, "")),
+		Content: fmt.Sprintf("Clicked [%s]%s; the page is now:\n%s", ref, op.dialogNote(), untrustedPageBlock(afterURL, title, "")),
 		Summary: "clicked " + ref,
 	}, nil
 }
@@ -1430,7 +1415,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		sum += " + Enter"
 	}
 	return tools.CallOutput{
-		Content: action,
+		Content: action + op.dialogNote(),
 		Summary: sum,
 	}, nil
 }

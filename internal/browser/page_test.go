@@ -162,3 +162,42 @@ func TestBrowserUnansweredCallTimesOutOrIsCancelled(t *testing.T) {
 		}
 	}
 }
+
+// Nothing may wait for a person in the headless browser: alert, confirm and
+// prompt are dismissed, so no page gets a yes nobody gave, and beforeunload is
+// accepted, so the page can be left.
+func TestBrowserAnswersJavaScriptDialogs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		kind, message string
+		accept        bool
+		line          string
+	}{
+		{"alert", strings.Repeat("long ", 200), false, "… (dismissed by kode)"},
+		{"confirm", "delete everything?", false, "[dialog.confirm] delete everything? (dismissed by kode)"},
+		{"prompt", "your name?", false, "[dialog.prompt] your name? (dismissed by kode)"},
+		{"beforeunload", "leave?", true, "[dialog.beforeunload] leave? (accepted by kode)"},
+		{"somethingnew", "?", false, "[dialog.somethingnew] ? (dismissed by kode)"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			t.Parallel()
+			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+			h.cdp.dialog = map[string]any{"type": tc.kind, "message": tc.message}
+			out := h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
+			if !strings.Contains(out.Content, "opened a JavaScript dialog") {
+				t.Errorf("browser_open does not mention the dialog:\n%s", out.Content)
+			}
+			answers := h.cdp.sent("Page.handleJavaScriptDialog")
+			for deadline := time.Now().Add(5 * time.Second); len(answers) == 0 && time.Now().Before(deadline); {
+				time.Sleep(10 * time.Millisecond)
+				answers = h.cdp.sent("Page.handleJavaScriptDialog")
+			}
+			if len(answers) != 1 || answers[0]["accept"] != tc.accept {
+				t.Errorf("answers = %v, want one with accept=%v", answers, tc.accept)
+			}
+			if con := h.run(t, "browser_console", map[string]any{}); !strings.Contains(con.Content, tc.line) {
+				t.Errorf("console lacks %q:\n%s", tc.line, con.Content)
+			}
+		})
+	}
+}

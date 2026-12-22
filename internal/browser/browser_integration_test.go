@@ -433,6 +433,47 @@ func TestIntegrationBrowserFragmentOpenDoesNotWaitForALoad(t *testing.T) {
 	}
 }
 
+// A dialog never wedges the page, and the result of an action that raised one
+// says so: a dismissed confirm means the page did not do what was asked.
+func TestIntegrationBrowserJavaScriptDialogsAreAnswered(t *testing.T) {
+	pages := map[string]string{
+		"/": `<title>Alerting</title><h1>Body</h1><script>alert("cookies!")</script>
+<button onclick="document.title = confirm('delete?') ? 'deleted' : 'kept'">Delete</button>
+<form onsubmit="document.title = confirm('send?') ? 'sent' : 'not sent'; return false"><input aria-label="Name"></form>`,
+		"/guarded": `<title>Guarded</title><button onclick="window.onbeforeunload = e => e.preventDefault()">Arm</button>`,
+		"/next":    `<title>Next</title>`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(pages[r.URL.Path]))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	const note = "opened a JavaScript dialog"
+	expect := func(out tools.CallOutput, wants ...string) {
+		t.Helper()
+		for _, want := range wants {
+			if !strings.Contains(out.Content, want) {
+				t.Fatalf("result lacks %q:\n%s", want, out.Content)
+			}
+		}
+	}
+	ref := func(role, label string) string {
+		t.Helper()
+		return findRefForLabel(t, ib.run(t, "browser_snapshot", map[string]any{}).Content, role, label)
+	}
+
+	expect(ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"}), "Opened the page;", note, `title="Alerting"`)
+	expect(ib.run(t, "browser_click", map[string]any{"ref": ref("button", "Delete")}), note, `title="kept"`)
+	expect(ib.run(t, "browser_type", map[string]any{"ref": ref("textbox", "Name"), "text": "a", "submit": true}), note)
+	expect(ib.run(t, "browser_snapshot", map[string]any{}), `title="not sent"`)
+
+	expect(ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/guarded"}), `title="Guarded"`)
+	ib.run(t, "browser_click", map[string]any{"ref": ref("button", "Arm")})
+	expect(ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/next"}), "Opened the page;", `title="Next"`)
+	expect(ib.run(t, "browser_console", map[string]any{}), "[dialog.beforeunload]", "(accepted by kode)")
+}
+
 // A page reaches the network around the Fetch interceptor through
 // WebSockets and worker requests. Every connection must still pass the
 // egress proxy's domain policy: 127.0.0.1 is allowed, "localhost" (same

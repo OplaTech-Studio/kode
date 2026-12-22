@@ -527,7 +527,7 @@
     {
       "rule": "cognitive",
       "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 74,
+      "value": 67,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1605,7 +1605,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 47,
+      "value": 42,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2025,7 +2025,7 @@
     {
       "rule": "file-lines",
       "key": "internal/browser/manager.go",
-      "value": 1839,
+      "value": 1824,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2207,7 +2207,7 @@
     {
       "rule": "func-lines",
       "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 197,
+      "value": 180,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
