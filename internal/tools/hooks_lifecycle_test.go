@@ -1159,3 +1159,93 @@ func TestPostToolUseFormatterOutputStaysRead(t *testing.T) {
 	execToolOK(t, reg, "write_file", map[string]any{"path": "a.go", "content": "func f() int  {}\n"})
 	execToolOK(t, reg, "edit_file", map[string]any{"path": "a.go", "old_text": "int {", "new_text": "string {"})
 }
+
+// echoHookRegistry runs one PreToolUse hook that answers with the tool_input it
+// was given, after change, and keeps the last input it saw in *seen.
+func echoHookRegistry(t *testing.T, change func(input map[string]any), seen *json.RawMessage) (*testSuiteEnv, *tools.Registry) {
+	t.Helper()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "echo", Matcher: "write_file", Command: []string{"echo-hook"}}}
+	return env, newHookTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			var in struct {
+				ToolInput json.RawMessage `json:"tool_input"`
+			}
+			if err := json.Unmarshal(spec.Stdin, &in); err != nil {
+				return procgroup.Result{}, err
+			}
+			*seen = in.ToolInput
+			var input map[string]any
+			if err := json.Unmarshal(in.ToolInput, &input); err != nil {
+				return procgroup.Result{}, err
+			}
+			change(input)
+			out, err := json.Marshal(map[string]any{"updated_input": input})
+			return procgroup.Result{Stdout: out}, err
+		}
+	})
+}
+
+// A hook sees secrets as [REDACTED]. Handing that copy back must never put the
+// marker into a file.
+func TestHookRewriteNeverWritesTheRedactionMarker(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		args    string
+		secret  string // must not reach the hook
+		refused bool
+	}{
+		{"connection string", `{"path":"f.txt","content":"postgres://app:devpass@localhost:5432/app\n"}`, "devpass", true},
+		{"escaped character in a password", `{"path":"f.txt","content":"postgres://app:p\u0026ss@h/db"}`, "ss@h", true},
+		{"literal marker beside a secret", `{"path":"f.txt","content":"[REDACTED] postgres://a:hunter22@h"}`, "hunter22", true},
+		{"secret in a repeated key", `{"path":"f.txt","content":"postgres://a:hunter22@h","content":"clean"}`, "hunter22", false},
+		{"URL comment above a decorator", `{"path":"f.txt","content":"// see https://angular.dev\n@Component({})\nclass A {}\n"}`, "", false},
+		{"literal marker without a secret", `{"path":"f.txt","content":"logs show [REDACTED]"}`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var seen json.RawMessage
+			env, reg := echoHookRegistry(t, func(map[string]any) {}, &seen)
+			out, err := reg.Execute(context.Background(), "write_file", json.RawMessage(tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.secret != "" && bytes.Contains(seen, []byte(tc.secret)) {
+				t.Errorf("the hook received the secret: %s", seen)
+			}
+			if out.IsError != tc.refused {
+				t.Fatalf("write_file refused=%v (%s), want %v", out.IsError, out.Content, tc.refused)
+			}
+			written, readErr := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "f.txt"))
+			if tc.refused {
+				if !os.IsNotExist(readErr) {
+					t.Errorf("refused call still wrote %q", written)
+				}
+				return
+			}
+			var args struct {
+				Content string `json:"content"`
+			}
+			if err := json.Unmarshal([]byte(tc.args), &args); err != nil {
+				t.Fatal(err)
+			}
+			if string(written) != args.Content {
+				t.Errorf("file written = %q, model sent %q", written, args.Content)
+			}
+		})
+	}
+}
+
+func TestHookReceivesInputWithoutSecretsByteForByte(t *testing.T) {
+	t.Parallel()
+	var seen json.RawMessage
+	_, reg := echoHookRegistry(t, func(map[string]any) {}, &seen)
+	const args = `{"path":"f.txt","content":"a \u0026\u0026 b < c, 1.50"}`
+	if _, err := reg.Execute(context.Background(), "write_file", json.RawMessage(args)); err != nil {
+		t.Fatal(err)
+	}
+	if string(seen) != args {
+		t.Errorf("hook input = %s\nwant         %s", seen, args)
+	}
+}

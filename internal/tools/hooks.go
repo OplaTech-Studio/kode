@@ -281,36 +281,6 @@ func (h *hookExecutor) secretLiterals() []string {
 	return h.secrets
 }
 
-var hookURLUserInfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/"'<>@]+)@`)
-
-func (h *hookExecutor) scrubSecrets(s string) string {
-	if s == "" {
-		return ""
-	}
-	for _, secret := range h.secretLiterals() {
-		s = strings.ReplaceAll(s, secret, "[REDACTED]")
-	}
-	return hookURLUserInfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
-}
-
-func (h *hookExecutor) scrubJSONRaw(raw json.RawMessage) json.RawMessage {
-	if len(raw) == 0 {
-		return nil
-	}
-	s := string(raw)
-	for _, secret := range h.secretLiterals() {
-		s = strings.ReplaceAll(s, secret, "[REDACTED]")
-		if enc, err := json.Marshal(secret); err == nil && len(enc) > 2 {
-			inner := string(enc[1 : len(enc)-1])
-			if inner != secret {
-				s = strings.ReplaceAll(s, inner, "[REDACTED]")
-			}
-		}
-	}
-	s = hookURLUserInfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
-	return json.RawMessage(s)
-}
-
 // RunPostEdit executes matching global hooks (trusted) and project hooks (trusted + sandboxed)
 // while the caller holds the per-path write lock.
 func (h *hookExecutor) RunPostEdit(ctx context.Context, relPath string) (hookRunOutcome, error) {
@@ -607,23 +577,8 @@ func (h *hookExecutor) UserPromptSubmit(ctx context.Context, prompt string) (age
 	})
 }
 
-func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, callID string, input json.RawMessage) (agent.HookDecision, error) {
-	currentInput := normalizeJSONObjectOrEmpty(input)
-	return h.runEventWithMutableInput(ctx, config.HookPreToolUse, toolName, true, currentInput, func(cur json.RawMessage) hookStdinPayload {
-		return hookStdinPayload{
-			HookEventName: string(config.HookPreToolUse),
-			SessionID:     h.currentSessionID(),
-			CWD:           h.currentCWD(),
-			AgentName:     h.capAndScrubField(agentName),
-			ToolName:      h.capAndScrubField(toolName),
-			ToolCallID:    h.capAndScrubField(callID),
-			ToolInput:     h.scrubJSONRaw(cur),
-		}
-	})
-}
-
 func (h *hookExecutor) PostToolUse(ctx context.Context, agentName, toolName, callID string, input json.RawMessage, response string, isError bool) (string, error) {
-	cleanInput := normalizeJSONObjectOrEmpty(input)
+	cleanInput, _ := h.scrubJSON(normalizeJSONObjectOrEmpty(input))
 	cleanResp := h.capAndScrubField(response)
 	isErrCopy := isError
 	dec, err := h.runEvent(ctx, config.HookPostToolUse, toolName, false, func() hookStdinPayload {
@@ -634,7 +589,7 @@ func (h *hookExecutor) PostToolUse(ctx context.Context, agentName, toolName, cal
 			AgentName:     h.capAndScrubField(agentName),
 			ToolName:      h.capAndScrubField(toolName),
 			ToolCallID:    h.capAndScrubField(callID),
-			ToolInput:     h.scrubJSONRaw(cleanInput),
+			ToolInput:     cleanInput,
 			ToolResponse:  &cleanResp,
 			IsError:       &isErrCopy,
 		}
