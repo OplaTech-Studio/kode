@@ -160,3 +160,31 @@ func TestScrubRedactsAWholeValueThatHoldsAngleBrackets(t *testing.T) {
 		}
 	}
 }
+
+// "name: words" in a stored fact or note says where a secret is kept or how
+// long it lives; only a value standing alone, or not a plain word, is one.
+func TestScrubSecretsKeepsProseThatFollowsASecretsName(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{
+		"access token: 15 min lifetime; refresh token: 30 days, stored in Redis",
+		"db password: read from Vault at kv/prod/db",
+		"- credentials: run `aws sso login` first",
+		"api token: 30-day expiry",
+	} {
+		if got := memory.ScrubSecrets(in); got != in {
+			t.Errorf("ScrubSecrets(%q) = %q", in, got)
+		}
+	}
+	for _, in := range []string{
+		"db password: ZEBRApass",
+		"db password: ZEBRApass, rotated monthly",
+		"db password: ZEBRApass (rotated monthly)",
+		"db password: ZEBRA-pass for the staging db",
+		"db password: ZEBRA42 for the staging db",
+		"db password: `ZEBRApass` for staging",
+	} {
+		if got := memory.ScrubSecrets(in); strings.Contains(got, "ZEBRA") {
+			t.Errorf("ScrubSecrets(%q) = %q", in, got)
+		}
+	}
+}

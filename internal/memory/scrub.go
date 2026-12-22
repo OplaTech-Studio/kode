@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const redacted = "[redacted]"
@@ -45,12 +47,38 @@ var (
 // the pair rules, which would take the word "Basic" for the value.
 var basicAuthRe = regexp.MustCompile("(?i)(authorization[\"'`]?[ \t]*[:=,][ \t]*[\"'`]?basic[ \t]+)[a-z0-9+/_-]{8,}={0,2}")
 
-// secretPairRes match NAME=value and NAME: value (env files, YAML, JSON and
-// prose). Group 1, the name and separator, stays, so the text still says what
-// was there.
-var secretPairRes = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)(` + vagueWord + `\s*=\s*)(?:` + quoted + `|` + bare + `)`),
-	regexp.MustCompile(`(?i)(` + secretWord + `["']?\s*:\s*)(?:` + quoted + `|` + bare + `)`),
+// assignRe and colonPairRe match NAME=value and NAME: value (env files, YAML,
+// JSON and prose). Group 1, the name and separator, stays, so the text still
+// says what was there.
+var (
+	assignRe    = regexp.MustCompile(`(?i)(` + vagueWord + `\s*=\s*)(?:` + quoted + `|` + bare + `)`)
+	colonPairRe = regexp.MustCompile(`(?i)(` + secretWord + `["']?\s*:\s*)(?:` + quoted + `|` + bare + `)`)
+	// plainWordRe matches a word, a number or a duration such as 30-day.
+	plainWordRe = regexp.MustCompile(`^(?:[A-Za-z]+|[0-9]+(?:-[a-z]+|[a-z])?)$`)
+)
+
+func redactPairs(s string) string {
+	s = assignRe.ReplaceAllString(s, "${1}"+redacted)
+	var out strings.Builder
+	done := 0
+	for _, m := range colonPairRe.FindAllStringSubmatchIndex(s, -1) {
+		if !startsSentence(s[m[3]:m[1]], s[m[1]:]) {
+			out.WriteString(s[done:m[3]] + redacted)
+			done = m[1]
+		}
+	}
+	out.WriteString(s[done:])
+	return out.String()
+}
+
+// startsSentence reports that value, after "name:", is the first word of a
+// sentence, as in "db password: read from Vault".
+// ponytail: a password that is one plain word with words after it reads as
+// prose too; only a dictionary could tell them apart.
+func startsSentence(value, rest string) bool {
+	next := strings.TrimLeft(rest, " \t")
+	r, _ := utf8.DecodeRuneInString(next)
+	return next != rest && (unicode.IsLetter(r) || r == '`') && plainWordRe.MatchString(value)
 }
 
 // valueBelowRes match a value given to a secret on a later line, which a piece
@@ -100,11 +128,20 @@ func namesSecret(line string) bool {
 	return slices.ContainsFunc(secretHints, func(w string) bool { return strings.Contains(low, w) })
 }
 
-// redactNearNames applies res, each keeping its groups, to every line that
-// names a secret and the two below it, which is as far as these rules reach.
-// Their patterns are too slow to run over text that names no secret, which is
-// most source code.
-func redactNearNames(s string, res []*regexp.Regexp) string {
+// keepingGroups applies res in turn, each keeping its groups.
+func keepingGroups(res []*regexp.Regexp) func(string) string {
+	return func(s string) string {
+		for _, re := range res {
+			s = re.ReplaceAllString(s, "${1}"+redacted+"${2}")
+		}
+		return s
+	}
+}
+
+// redactNearNames applies redact to every line that names a secret and the two
+// below it, which is as far as these rules reach. Their patterns are too slow to
+// run over text that names no secret, which is most source code.
+func redactNearNames(s string, redact func(string) string) string {
 	lines := strings.SplitAfter(s, "\n")
 	var out strings.Builder
 	done := 0 // lines written
@@ -119,11 +156,7 @@ func redactNearNames(s string, res []*regexp.Regexp) string {
 			}
 		}
 		end = min(end, len(lines))
-		part := strings.Join(lines[i:end], "")
-		for _, re := range res {
-			part = re.ReplaceAllString(part, "${1}"+redacted+"${2}")
-		}
-		out.WriteString(strings.Join(lines[done:i], "") + part)
+		out.WriteString(strings.Join(lines[done:i], "") + redact(strings.Join(lines[i:end], "")))
 		done, i = end, end-1
 	}
 	out.WriteString(strings.Join(lines[done:], ""))
@@ -157,7 +190,7 @@ func RedactAcrossLines(s string) string {
 	// Block values first: the other rules would take the header's "|" for the value.
 	s = redactBlockValues(redactPrivateKeys(s))
 	s = terraformDefaultRe.ReplaceAllString(s, "${1}"+redacted)
-	return redactNearNames(s, valueBelowRes)
+	return redactNearNames(s, keepingGroups(valueBelowRes))
 }
 
 // redactPrivateKeys replaces private key blocks with [redacted]. A BEGIN line
@@ -223,7 +256,7 @@ func ScrubSecrets(s string) string {
 	s = ScrubSecretTokens(s)
 	s = urlPasswordRe.ReplaceAllString(s, "${1}"+redacted+"@")
 	s = basicAuthRe.ReplaceAllString(s, "${1}"+redacted)
-	return redactNearNames(s, secretPairRes)
+	return redactNearNames(s, redactPairs)
 }
 
 // ScrubCode is ScrubSecrets for source code and config files, where it also
@@ -232,5 +265,5 @@ func ScrubSecrets(s string) string {
 func ScrubCode(s string) string {
 	s = ScrubSecretTokens(s)
 	s = basicAuthRe.ReplaceAllString(RedactAcrossLines(s), "${1}"+redacted)
-	return ScrubSecrets(redactNearNames(s, codeSecretRes))
+	return ScrubSecrets(redactNearNames(s, keepingGroups(codeSecretRes)))
 }
