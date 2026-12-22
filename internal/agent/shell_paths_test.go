@@ -1,6 +1,7 @@
 package agent_test
 
 import (
+	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -376,4 +377,68 @@ func TestShellReadingMoreFilesThanCanBeCheckedAsks(t *testing.T) {
 			runShellCases(t, f, ask("cat file{1..100}.txt"))
 		}
 	}
+}
+
+// envFixture has a .env at the root, which deny_paths covers, one in
+// linkdir-target, which it does not, and no link that leads out of the
+// workspace.
+func envFixture(t *testing.T, mode string) fixture {
+	t.Helper()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyPaths: []string{".env"}}, true)
+	for _, link := range []string{"-", "o", "k", "g"} {
+		if err := os.Remove(filepath.Join(f.worktree, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite(t, filepath.Join(f.worktree, ".env"), "TOKEN=x\n")
+	mustWrite(t, filepath.Join(f.worktree, "linkdir-target", ".env"), "x\n")
+	return f
+}
+
+// zsh's "*" and "?" leave dot files out unless the dot is spelled.
+func TestShellDenyPathsDoNotCountDotFilesZshSkips(t *testing.T) {
+	t.Parallel()
+	auto := envFixture(t, "auto")
+	runShellCases(t, auto, allow("cat *", "head -n 2 *", "ls *", "wc -l *", "grep x *", "cat ?env", "cat [.]env"))
+	for _, mode := range shellModes {
+		f := envFixture(t, mode)
+		runShellCases(t, f, deny("cat .*", "cat .e*", `cat "."e*`, "cat .en?"))
+		// An option that makes "*" match them puts them back.
+		for _, cmd := range []string{
+			"setopt globdots; cat *",
+			"setopt GLOB_DOTS && cat *",
+			"set -o glob_dots; cat *",
+			"set -4; cat *",
+			"o=glob; setopt ${o}dots; cat *",
+			"options[globdots]=on; cat *",
+			"sh -c 'setopt dotglob; cat *'",
+		} {
+			if plan := f.auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+				t.Errorf("%s: %q is allowed", mode, cmd)
+			}
+		}
+	}
+	runShellCases(t, auto, allow("set -euo pipefail; cat *"))
+}
+
+// After a cd kode cannot tell which directory a command runs in, so a file
+// covered only as seen from the root asks and is not refused outright.
+func TestShellDenyPathsAskForAFileCoveredOnlyWithoutTheCd(t *testing.T) {
+	t.Parallel()
+	for _, mode := range shellModes {
+		f := envFixture(t, mode)
+		runShellCases(t, f, ask(
+			"cd linkdir-target && cat .env",
+			"cd linkdir-target; cat .env",
+			`cd "$X" && cat .env`,
+		))
+		runShellCases(t, f, deny(
+			"cat .env; cd linkdir-target",
+			"cat .env && cd linkdir-target",
+			"cd missing; cat .env",
+			"cd . && cat .env",
+			"cd linkdir-target && cat ../.env",
+		))
+	}
+	runShellCases(t, envFixture(t, "auto"), allow("cd linkdir-target && cat *"))
 }

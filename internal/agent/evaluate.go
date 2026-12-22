@@ -19,6 +19,8 @@ type evaluation struct {
 
 	denyPaths  []string
 	readDenial func(path string) string // why reading path is blocked, or ""
+	// moved is set once the deny scan is past a cd.
+	moved bool
 }
 
 // leafVerdict is the decision for one simple command of a chain.

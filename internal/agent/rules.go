@@ -216,6 +216,7 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 			why = cmp.Or(why, e.unnamedInput(n))
 		case *syntax.CallExpr:
 			reason, why = e.denyCall(n)
+			e.moved = e.moved || changesDir(n)
 		case *syntax.Redirect:
 			if n.Hdoc != nil {
 				data[n.Hdoc] = true
@@ -349,18 +350,33 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 	_, pattern := zshExpands(w)
 	for _, text := range texts {
 		for _, p := range candidates(text) {
-			for _, at := range e.paths.from(p) {
+			for i, at := range e.paths.from(p) {
 				why, all := e.deniedAt(at, pattern)
-				if why != "" {
+				switch {
+				case why != "" && i == 0 && e.mayRunElsewhere(at):
+					unsure = why // another directory may be the one it reads in
+				case why != "":
 					return why, ""
-				}
-				if !all {
+				case !all:
 					unsure = "matches too many files to check against deny_paths"
 				}
 			}
 		}
 	}
 	return "", unsure
+}
+
+// mayRunElsewhere reports whether p, relative to the worktree root, may be
+// read from another directory: a cd came before it and leads somewhere.
+func (e *evaluation) mayRunElsewhere(p string) bool {
+	return e.moved && !filepath.IsAbs(p) && e.paths != nil && (e.paths.lost || len(e.paths.dirs) > 0)
+}
+
+// changesDir reports whether call is a cd, behind wrappers or not.
+func changesDir(call *syntax.CallExpr) bool {
+	return slices.ContainsFunc(ruleViews(readCall(call.Args).known), func(view []string) bool {
+		return chdirCmds[normCmd(view[0])]
+	})
 }
 
 // deniedAt checks p, relative to the worktree, as written and where it lands

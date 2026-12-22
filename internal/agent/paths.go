@@ -26,6 +26,9 @@ type pathChecker struct {
 	// searched is set when the command may set CDPATH, which zsh searches for
 	// a cd target before it takes it for a directory here.
 	searched bool
+	// dots is set when the command may set GLOB_DOTS, which makes "*" and "?"
+	// match dot files.
+	dots bool
 }
 
 // maxDirs caps how many directories of one command are tracked.
@@ -45,6 +48,8 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 	for range 2 { // a function body may run after a later cd
 		syntax.Walk(prog, func(node syntax.Node) bool {
 			switch n := node.(type) {
+			case *syntax.Assign:
+				c.dots = c.dots || n.Name != nil && n.Name.Value == "options"
 			case *syntax.Stmt:
 				if script, _, found, readable := shellString(n); found && readable {
 					if sub, err := parseShell(script); err == nil {
@@ -61,6 +66,7 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 
 func (c *pathChecker) followCall(call *syntax.CallExpr) {
 	words := readCall(call.Args)
+	c.dots = c.dots || setsGlobDots(words)
 	if words.nameHidden() {
 		// "x=cd; $x sub": any directory it names may be where it goes.
 		c.lost = c.lost || c.searched
@@ -127,6 +133,36 @@ func setsCdpath(prog *syntax.File) bool {
 		return !found
 	})
 	return found
+}
+
+// setsGlobDots reports whether a call may set GLOB_DOTS: setopt and its kin
+// naming it, by name or as -4, or given words kode cannot read.
+func setsGlobDots(words callWords) bool {
+	for _, view := range ruleViews(words.known) {
+		switch normCmd(view[0]) {
+		case "setopt", "unsetopt", "set", "emulate":
+			return words.inexact() || slices.ContainsFunc(view[1:], func(arg string) bool {
+				name := strings.ToLower(strings.ReplaceAll(arg, "_", ""))
+				return strings.Contains(name, "globdots") || strings.Contains(name, "dotglob") ||
+					len(arg) > 1 && (arg[0] == '-' || arg[0] == '+') && strings.ContainsRune(arg, '4')
+			})
+		}
+	}
+	return false
+}
+
+// hiddenMatch reports whether Go matched a dot file that zsh leaves out: a
+// wildcard component matches one only when it spells the leading dot. The two
+// are aligned from the end, since Go cleans the directory part of a match.
+func hiddenMatch(pattern, match string) bool {
+	want, got := strings.Split(filepath.Clean(pattern), "/"), strings.Split(match, "/")
+	for i := 1; i <= min(len(want), len(got)); i++ {
+		part := want[len(want)-i]
+		if strings.ContainsAny(part, "*?[") && !strings.HasPrefix(part, ".") && strings.HasPrefix(got[len(got)-i], ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // newPathChecker is built per evaluation so that ~/.kode, .git or the project
@@ -276,6 +312,9 @@ func (c *pathChecker) glob(pattern string) (matches []string, all bool) {
 		pattern = globEscape.Replace(literal) + pattern[len(literal):]
 	}
 	matches, err := filepath.Glob(pattern)
+	if c != nil && !c.dots {
+		matches = slices.DeleteFunc(matches, func(m string) bool { return hiddenMatch(pattern, m) })
+	}
 	if err != nil || len(matches) > maxGlobMatches {
 		return nil, false
 	}
