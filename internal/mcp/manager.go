@@ -507,14 +507,7 @@ func (m *Manager) approveProjectFolder(ctx context.Context) (bool, error) {
 	m.projectTrusted = true
 	m.folderDeclined = false
 	m.mu.Unlock()
-	if path := strings.TrimSpace(m.projectTrustPath); path != "" {
-		tf, loadErr := config.LoadMCPTrust(path)
-		if loadErr != nil {
-			tf = config.MCPTrustFile{}
-		}
-		tf.ProjectTrusted = true
-		m.logPersistErr(config.SaveMCPTrust(path, tf))
-	}
+	m.logPersistErr(updateTrustFile(m.projectTrustPath, func(tf *config.MCPTrustFile) { tf.ProjectTrusted = true }))
 	return true, nil
 }
 
@@ -544,7 +537,7 @@ func (m *Manager) recordDeclinedProjectServers() {
 
 func (m *Manager) logPersistErr(err error) {
 	if err != nil {
-		m.addNotice("saving MCP trust failed: " + err.Error())
+		m.emitNoticeOnce("saving MCP trust failed: " + err.Error())
 	}
 }
 
@@ -732,7 +725,7 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 	srv.mu.Unlock()
 
 	if needPersistPin {
-		_ = m.persistServerTrust(srv, true, digest)
+		m.logPersistErr(m.pinFirstUse(srv, digest))
 	}
 	return nil
 }
@@ -820,44 +813,6 @@ func (m *Manager) isInsideWorktree(absPath string) bool {
 	}
 	dirLoc, dErr := m.guards[0].Locate(filepath.Dir(absPath))
 	return dErr != nil || dirLoc.InWorktree
-}
-
-func (m *Manager) persistServerTrust(srv *managedServer, trusted bool, toolsDigest string) error {
-	path := m.globalTrustPath
-	if srv.source.IsProject() {
-		path = m.projectTrustPath
-	}
-	if strings.TrimSpace(path) == "" {
-		return nil
-	}
-
-	m.mu.Lock()
-	projTrusted := m.projectTrusted
-	m.mu.Unlock()
-
-	srv.mu.Lock()
-	enabled := srv.enabled
-	defSum := srv.defDigest
-	srv.mu.Unlock()
-
-	tf, err := config.LoadMCPTrust(path)
-	if err != nil {
-		tf = config.MCPTrustFile{}
-	}
-	if srv.source.IsProject() {
-		tf.ProjectTrusted = projTrusted
-	}
-	if tf.Servers == nil {
-		tf.Servers = make(map[string]config.MCPServerTrust)
-	}
-	enCopy := enabled
-	tf.Servers[srv.name] = config.MCPServerTrust{
-		Trusted:          trusted,
-		DefinitionSHA256: defSum,
-		ToolsSHA256:      toolsDigest,
-		Enabled:          &enCopy,
-	}
-	return config.SaveMCPTrust(path, tf)
 }
 
 func (m *Manager) verifyLiveToolsDigest(ctx context.Context, srv *managedServer, client rpcClient) error {
@@ -1341,19 +1296,24 @@ func (m *Manager) SetEnabled(ctx context.Context, name string, enabled bool) (st
 	trusted := srv.trust == TrustTrusted
 	srv.mu.Unlock()
 
+	// Only the toggle changes: this session's idea of the trust may be older
+	// than the record.
+	saveErr := m.updateServerTrust(srv, func(rec *config.MCPServerTrust, recorded bool) {
+		if !recorded {
+			rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = trusted, srv.defDigest, pinned
+		}
+		rec.Enabled = &enabled
+	})
+	if srv.source == SourceGlobal && m.globalConfigPath != "" {
+		_, cfgErr := config.SaveGlobalMCPEnabled(m.globalConfigPath, srv.name, enabled)
+		saveErr = errors.Join(saveErr, cfgErr)
+	}
+	m.logPersistErr(saveErr)
+
 	if !enabled {
 		m.disconnectServer(srv, ConnDisabled, "")
-		if srv.source == SourceGlobal && m.globalConfigPath != "" {
-			_, _ = config.SaveGlobalMCPEnabled(m.globalConfigPath, srv.name, false)
-		}
-		_ = m.persistServerTrust(srv, trusted, pinned)
 		return fmt.Sprintf("disabled MCP server %s (disconnected; prefix updates after /clear)", srv.name), nil
 	}
-
-	if srv.source == SourceGlobal && m.globalConfigPath != "" {
-		_, _ = config.SaveGlobalMCPEnabled(m.globalConfigPath, srv.name, true)
-	}
-	_ = m.persistServerTrust(srv, trusted, pinned)
 
 	srv.mu.Lock()
 	canConnect := srv.trust == TrustTrusted
