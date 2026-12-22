@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -487,6 +488,7 @@ type remoteFixtureOptions struct {
 	keyErr        error
 	embedder      codeindex.Embedder
 	ensureProject func(context.Context) error
+	authorizer    *agent.Authorizer
 }
 
 func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptions) *remoteFixture {
@@ -543,6 +545,7 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 		Store:         codeindex.NewStore(db),
 		Embedder:      o.embedder,
 		Remote:        remote,
+		Authorizer:    o.authorizer,
 	})
 	codeindex.SetRemoteRetryBase(f.idx, time.Millisecond)
 	t.Cleanup(func() { _ = f.idx.Close() })

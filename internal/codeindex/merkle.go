@@ -113,6 +113,15 @@ func unprintablePath(p string) bool {
 	return strings.ContainsFunc(p, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
+// neverIndexed reports entries the walk leaves out whatever the ignore rules
+// say: git metadata, sub-agent worktrees, unprintable names, secret files and
+// paths the read rules deny.
+func neverIndexed(slashPath string, d fs.DirEntry, denied func(slashRel string) bool) bool {
+	name := d.Name()
+	return strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir) ||
+		unprintablePath(name) || (!d.IsDir() && isSecretFile(name)) || denied(slashPath)
+}
+
 // walkCandidates walks root and returns the files to index, sorted by path.
 // baseRules (git's exclude files) apply below every .gitignore. When more than
 // maxFiles files qualify, the walk stops and truncatedAt is maxFiles.
@@ -121,6 +130,7 @@ func walkCandidates(
 	root *os.Root,
 	guards []*pathguard.Guard,
 	baseRules []gitignoreRule,
+	denied func(slashRel string) bool,
 	maxFiles int,
 	maxFileBytes int64,
 ) (files []candidateFile, truncatedAt int, err error) {
@@ -157,9 +167,7 @@ func walkCandidates(
 		}
 
 		isDir := d.IsDir()
-		name := d.Name()
-		if strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir) ||
-			unprintablePath(name) || (!isDir && isSecretFile(name)) {
+		if neverIndexed(slashPath, d, denied) {
 			if isDir {
 				return fs.SkipDir
 			}

@@ -10,10 +10,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -91,7 +93,7 @@ func (t *readOutlineTool) Execute(ctx context.Context, raw json.RawMessage) (too
 		return *argOut, nil
 	}
 
-	relOS, slashRel, denyOut := t.idx.resolveSafeWorkspaceRel(args.Path)
+	relOS, slashRel, denyOut := t.idx.resolveSafeWorkspaceRel(ctx, args.Path)
 	if denyOut != nil {
 		return *denyOut, nil
 	}
@@ -180,7 +182,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 	if guardOut != nil {
 		return *guardOut, nil
 	}
-	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, t.idx.gitExcludeRules(), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
+	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, t.idx.gitExcludeRules(), t.idx.toolDenied(ctx), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return tools.CallOutput{}, err
 	}
@@ -331,7 +333,7 @@ func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (
 
 	pathPrefix := ""
 	if strings.TrimSpace(args.Path) != "" {
-		_, slashRel, denyOut := t.idx.resolveSafeWorkspaceRel(args.Path)
+		_, slashRel, denyOut := t.idx.resolveSafeWorkspaceRel(ctx, args.Path)
 		if denyOut != nil {
 			return *denyOut, nil
 		}
@@ -351,6 +353,8 @@ func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (
 		}
 		return searchFailureOutput(err), nil
 	}
+	denied := t.idx.toolDenied(ctx)
+	resp.Hits = slices.DeleteFunc(resp.Hits, func(h SearchHit) bool { return denied(h.RelPath) })
 
 	if resp.Warning != "" && t.onWarning != nil {
 		t.onWarning(resp.Warning)
@@ -361,7 +365,21 @@ func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (
 	}, nil
 }
 
-func (idx *Indexer) resolveSafeWorkspaceRel(rawPath string) (relOS string, slashRel string, denied *tools.CallOutput) {
+// denyFunc reports the worktree-relative paths auth's read rules refuse.
+func denyFunc(auth *agent.Authorizer) func(slashRel string) bool {
+	return func(slashRel string) bool {
+		dec, _ := auth.CheckRead(slashRel)
+		return dec == agent.DecisionDeny
+	}
+}
+
+// toolDenied is denyFunc for the agent making the call, whose rules can be
+// narrower than the session's.
+func (idx *Indexer) toolDenied(ctx context.Context) func(slashRel string) bool {
+	return denyFunc(tools.AgentFromContext(ctx, idx.authorizer, nil).Authorizer)
+}
+
+func (idx *Indexer) resolveSafeWorkspaceRel(ctx context.Context, rawPath string) (relOS string, slashRel string, denied *tools.CallOutput) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
 		return "", "", &tools.CallOutput{Content: "path is required", IsError: true}
@@ -408,6 +426,13 @@ func (idx *Indexer) resolveSafeWorkspaceRel(rawPath string) (relOS string, slash
 		return "", "", &tools.CallOutput{
 			Content: "access to protected path (~/.kode, .git, or outside workspace) is blocked",
 			IsError: true,
+		}
+	}
+	// The path is checked as typed and where its links lead, as read_file does.
+	auth := tools.AgentFromContext(ctx, idx.authorizer, nil).Authorizer
+	for _, p := range []string{slash, idx.resolveDirSymlink(cleaned, slash)} {
+		if dec, reason := auth.CheckRead(p); dec == agent.DecisionDeny {
+			return "", "", &tools.CallOutput{Content: reason, IsError: true}
 		}
 	}
 	return cleaned, slash, nil

@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
@@ -107,6 +108,10 @@ type IndexerOptions struct {
 	Remote        *RemoteSyncer
 	OnFileParsed  func(relPath string)
 	SubdirRules   func(ctx context.Context, relDir string) string
+	// Authorizer holds the session's deny_paths and read deny rules: denied
+	// files are neither indexed, embedded nor uploaded, and leave the index at
+	// the next sync. Tools also apply the calling agent's narrower rules.
+	Authorizer *agent.Authorizer
 	// OnProgress reports parsing progress during a sync: done of total
 	// changed files. It may be called often; keep it cheap.
 	OnProgress func(done, total int)
@@ -125,6 +130,7 @@ type Indexer struct {
 	remote           *RemoteSyncer
 	onFileParsed     func(relPath string)
 	subdirRules      func(ctx context.Context, relDir string) string
+	authorizer       *agent.Authorizer
 	onProgress       func(done, total int)
 	onEmbeddingStart func(model string)
 	maxFiles         int
@@ -147,6 +153,7 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 	if opts.Remote != nil {
 		opts.Remote.store = opts.Store
 		opts.Remote.worktreeRoot = opts.Workspace.WorktreeRoot
+		opts.Remote.authorizer = opts.Authorizer
 	}
 	return &Indexer{
 		ws:               opts.Workspace,
@@ -156,6 +163,7 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 		remote:           opts.Remote,
 		onFileParsed:     opts.OnFileParsed,
 		subdirRules:      opts.SubdirRules,
+		authorizer:       opts.Authorizer,
 		onProgress:       opts.OnProgress,
 		onEmbeddingStart: opts.OnEmbeddingStart,
 		maxFiles:         defaultMaxIndexedFiles,
@@ -196,7 +204,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	if err != nil {
 		return SyncStats{}, err
 	}
-	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, idx.gitExcludeRules(), idx.maxFiles, defaultMaxIndexedFileBytes)
+	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, idx.gitExcludeRules(), denyFunc(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return SyncStats{}, err
 	}
@@ -364,7 +372,7 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 		return ""
 	}
 	for ctx.Err() == nil {
-		pending, err := idx.store.PendingEmbeddingChunks(ctx, idx.ws.WorktreeRoot, model, embeddingBatchSize)
+		pending, err := idx.nextPending(ctx, model)
 		if err != nil {
 			return "query pending embeddings: " + err.Error()
 		}
@@ -402,6 +410,18 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 		}
 	}
 	return ""
+}
+
+// nextPending loads the next batch to embed. When a read rule added since the
+// last sync denies one of its files it returns none, which ends the pass
+// before denied text goes out; the next sync drops the file and starts again.
+func (idx *Indexer) nextPending(ctx context.Context, model string) ([]PendingChunk, error) {
+	pending, err := idx.store.PendingEmbeddingChunks(ctx, idx.ws.WorktreeRoot, model, embeddingBatchSize)
+	denied := denyFunc(idx.authorizer)
+	if slices.ContainsFunc(pending, func(p PendingChunk) bool { return denied(p.RelPath) }) {
+		return nil, err
+	}
+	return pending, err
 }
 
 // embedChunks sends one request for pending and pairs the vectors with chunk ids.

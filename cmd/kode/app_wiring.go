@@ -318,6 +318,7 @@ func (a *app) attachCodeIndex(
 		Embedder:      embedder,
 		Remote:        remoteSync,
 		SubdirRules:   subdirFn,
+		Authorizer:    a.Authorizer,
 	}
 	var onWarning func(string)
 	if act := a.activity; act != nil {

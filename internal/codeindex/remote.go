@@ -23,6 +23,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -128,6 +129,7 @@ type RemoteSyncer struct {
 	// store and worktreeRoot are bound by NewIndexer.
 	store        *Store
 	worktreeRoot string
+	authorizer   *agent.Authorizer
 
 	// localGen counts local index changes; a cached client root holds only
 	// for the generation it was computed at.
@@ -335,7 +337,7 @@ func (r *RemoteSyncer) search(ctx context.Context, query, pathPrefix string, lim
 		if len(hits) == limit {
 			break
 		}
-		if !remotePathOK(h.RelPath) || isSecretFile(path.Base(h.RelPath)) || h.StartLine < 1 || h.EndLine < h.StartLine {
+		if !remotePathOK(h.RelPath) || r.excluded(h.RelPath) || h.StartLine < 1 || h.EndLine < h.StartLine {
 			continue
 		}
 		channels := make([]string, 0, min(len(h.Channels), maxRemoteChannels))
@@ -517,8 +519,14 @@ type remotePass struct {
 	rerooted bool
 }
 
-// newPass loads the local files that may be uploaded: secret names, names the
-// server's path rules reject, and paths it rejected at their current hash
+// excluded reports paths that must not be on kode server, whatever the local
+// index still holds: credential files and files the read rules deny.
+func (r *RemoteSyncer) excluded(rel string) bool {
+	return isSecretFile(path.Base(rel)) || denyFunc(r.authorizer)(rel)
+}
+
+// newPass loads the local files that may be uploaded: excluded files, names
+// the server's path rules reject, and paths it rejected at their current hash
 // are left out of the upload and the root hash.
 func (r *RemoteSyncer) newPass(ctx context.Context, repoKey, treeID string, reqTimeout time.Duration) (*remotePass, error) {
 	raw, err := r.store.FileHashes(ctx, r.worktreeRoot)
@@ -531,7 +539,7 @@ func (r *RemoteSyncer) newPass(ctx context.Context, repoKey, treeID string, reqT
 	}
 	local := make(map[string]string, len(raw))
 	for rel, sha := range raw {
-		if !remotePathOK(rel) || isSecretFile(path.Base(rel)) || rejected[rel] == sha {
+		if !remotePathOK(rel) || r.excluded(rel) || rejected[rel] == sha {
 			continue
 		}
 		local[rel] = sha
@@ -960,7 +968,7 @@ func (r *RemoteSyncer) scrubChunk(s string) string {
 // credentials and cut to the server's limits, and content_sha256 hashes the
 // text actually sent. ok is false for files no longer indexed or not uploadable.
 func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWire, bool, error) {
-	if !remotePathOK(rel) || isSecretFile(path.Base(rel)) {
+	if !remotePathOK(rel) || r.excluded(rel) {
 		return remoteFileWire{}, false, nil
 	}
 	db, err := r.store.dbProv.DB(ctx)
