@@ -39,6 +39,9 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 	}
 	facts = relevantFacts(query, facts, recallLimit)
 	for i := range facts {
+		// Scrubbed before the clip, which can cut a credential below the
+		// length its pattern needs.
+		facts[i].Detail = ScrubSecrets(facts[i].Detail)
 		if len(facts[i].Detail) > recallDetailBytes {
 			facts[i].Detail = textutil.TruncateUTF8(facts[i].Detail, recallDetailBytes) + "..."
 		}
