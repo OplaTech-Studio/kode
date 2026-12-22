@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -37,6 +38,9 @@ func (s *sharedFSState) projectHookScripts(hooks config.HooksConfig) []config.Ho
 	seenArg, seenPath := map[string]bool{}, map[string]bool{}
 	var out []config.HookScriptDigest
 	for _, argv := range argvs {
+		if len(argv) > 0 && filepath.Base(argv[0]) == "tee" {
+			argv = argv[:1] // tee writes its arguments
+		}
 		for _, arg := range argv {
 			for _, name := range hookScriptNames(arg) {
 				if seenArg[name] {
@@ -59,7 +63,8 @@ func (s *sharedFSState) projectHookScripts(hooks config.HooksConfig) []config.Ho
 // hookScriptNames lists what may name a file in one command argument: the
 // argument itself and, reading it as a shell string, each of its words, also in
 // nested strings. A word that names no script costs at most one more trust
-// prompt.
+// prompt. A file that changes on every run costs one each time and skips the
+// hook when nobody can answer, so what the string writes is left out.
 func hookScriptNames(arg string) []string {
 	if arg == "" || arg == config.HookFilePlaceholder {
 		return nil
@@ -74,8 +79,9 @@ func hookScriptNames(arg string) []string {
 }
 
 // shellWords returns the words of src read as a shell string, after quote
-// removal and with variables and command substitutions left empty. What is not
-// shell, such as inline Python, is split at spaces, quotes and punctuation.
+// removal and with variables and command substitutions left empty, without
+// redirect targets and tee arguments. What is not shell, such as inline Python,
+// is split at spaces, quotes and punctuation.
 func shellWords(src string) []string {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
 	if err != nil {
@@ -86,19 +92,35 @@ func shellWords(src string) []string {
 		CmdSubst: func(io.Writer, *syntax.CmdSubst) error { return nil },
 	}
 	var words []string
+	written := map[*syntax.Word]bool{}
 	syntax.Walk(file, func(node syntax.Node) bool {
-		word, ok := node.(*syntax.Word)
-		if !ok {
-			return true
-		}
-		if text, err := expand.Literal(unset, word); err == nil {
-			words = append(words, text)
-		} else { // ${ROOT:?} has no value to give
-			words = append(words, looseWords(src[word.Pos().Offset():word.End().Offset()])...)
+		switch n := node.(type) {
+		case *syntax.Redirect:
+			written[n.Word] = strings.Contains(n.Op.String(), ">")
+		case *syntax.CallExpr:
+			markTeeArgs(n, written)
+		case *syntax.Word:
+			if written[n] {
+				break // a substitution inside it still runs
+			}
+			if text, err := expand.Literal(unset, n); err == nil {
+				words = append(words, text)
+			} else { // ${ROOT:?} has no value to give
+				words = append(words, looseWords(src[n.Pos().Offset():n.End().Offset()])...)
+			}
 		}
 		return true
 	})
 	return words
+}
+
+func markTeeArgs(call *syntax.CallExpr, written map[*syntax.Word]bool) {
+	if len(call.Args) == 0 || path.Base(call.Args[0].Lit()) != "tee" {
+		return
+	}
+	for _, w := range call.Args[1:] {
+		written[w] = true
+	}
 }
 
 func looseWords(src string) []string {
