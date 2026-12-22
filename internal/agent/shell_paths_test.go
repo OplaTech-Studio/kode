@@ -510,3 +510,46 @@ func TestShellDenyPathsAskForAFileCoveredOnlyWithoutTheCd(t *testing.T) {
 	}
 	runShellCases(t, envFixture(t, "auto"), allow("cd linkdir-target && cat *"))
 }
+
+// zsh reads "[!x]" as a negation and "[[:alpha:]]" as a class, which Go's
+// matcher does not, so neither may take a denied file past the check.
+func TestShellDenyPathsReadBracketsAsZshDoes(t *testing.T) {
+	t.Parallel()
+	for _, mode := range shellModes {
+		f := envFixture(t, mode)
+		runShellCases(t, f, deny(
+			"cat .[!.]*",
+			"head -3 .[!.]*",
+			"cat .en[!x]",
+			`cat .en[\!v]`, // a quoted "!" is a member of the set
+		))
+		runShellCases(t, f, ask(
+			"grep TOKEN .[!.]*",
+			"for f in .[!.]*; do nl $f; done",
+			"cat .[[:alpha:]]nv",
+			"cat .en[[:alpha:]]",
+			`cat .en[\^v]`,
+		))
+		secrets := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyPaths: denyPathsConfig}, true)
+		deniedFiles(t, secrets.worktree)
+		runShellCases(t, secrets, deny("cat secret[!x]/prod.txt"))
+	}
+	runShellCases(t, envFixture(t, "auto"), allow("cat .en[!v]", "ls [[:upper:]]*", "cat [[:alpha:]].txt"))
+}
+
+// A bracket reaches through a link like any other wildcard.
+func TestShellAutoModeFollowsABracketGlobThroughALink(t *testing.T) {
+	t.Parallel()
+	f := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
+	runShellCases(t, f, ask(
+		"cat sub/[!x]ata/private.txt",
+		"cat sub/[!x]*/private.txt",
+		"nl sub/[!x]ata/private.txt",
+		"rm sub/[!x]ata/private.txt",
+		"touch sub/[!x]ata/private.txt",
+		"echo x > sub/[!x]ata/private.txt",
+		"cat sub/[[:alpha:]]ata/private.txt",
+		"cat sub/[[:lower:]]*/private.txt",
+	))
+	runShellCases(t, f, allow("cat sub/[!d]*.txt", "cat sub/[[:lower:]].txt", "cat [!x].txt"))
+}

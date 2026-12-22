@@ -362,7 +362,7 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 				case why != "":
 					return why, ""
 				case !all:
-					unsure = "matches too many files to check against deny_paths"
+					unsure = "matches files kode cannot list to check against deny_paths"
 				}
 			}
 		}
@@ -390,23 +390,30 @@ func (e *evaluation) deniedAt(p string, pattern bool) (denial string, all bool) 
 	if p == "" {
 		return "", true
 	}
-	names, all := []string{p}, true
-	if pattern {
-		var matches []string
-		matches, all = e.paths.glob(p)
-		names = append(names, matches...)
+	if why := e.covered(p); why != "" || !pattern {
+		return why, true
 	}
-	for _, name := range names {
-		if why := e.readDenial(name); why != "" {
-			return why, all
-		}
-		if rel, ok := pathguard.LexicalRel(e.paths.landsAt("."), e.paths.landsAt(name)); ok {
-			if why := e.readDenial(rel); why != "" {
-				return why, all
+	matches, all := e.paths.glob(p)
+	for _, name := range matches {
+		if why := e.covered(name); why != "" {
+			if classBracket.MatchString(p) {
+				return "", false // a match zsh may not make
 			}
+			return why, all
 		}
 	}
 	return "", all
+}
+
+// covered returns why name must not be read, as written or where it lands.
+func (e *evaluation) covered(name string) string {
+	if why := e.readDenial(name); why != "" {
+		return why
+	}
+	if rel, ok := pathguard.LexicalRel(e.paths.landsAt("."), e.paths.landsAt(name)); ok {
+		return e.readDenial(rel)
+	}
+	return ""
 }
 
 // gitPaths returns the path in a git operand: "HEAD:.env", ":0:.env" and the

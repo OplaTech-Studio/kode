@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -364,7 +365,12 @@ func linkedRecursion(pattern, match string) bool {
 	return false
 }
 
-// expand returns the files zsh matches for pattern, read by Go's rules.
+// classBracket is a bracket expression holding a named class such as
+// "[[:alpha:]]", which Go's matcher reads as plain characters.
+var classBracket = regexp.MustCompile(`\[[^\[\]/]*\[:[A-Za-z]+:\](?:\[:[A-Za-z]+:\]|[^\[\]/])*\]`)
+
+// expand returns the files zsh matches for pattern, read by Go's rules, with
+// each classBracket widened to "?": Go may then match more than zsh does.
 func (c *pathChecker) expand(pattern string) ([]string, error) {
 	if c != nil {
 		if !filepath.IsAbs(pattern) {
@@ -376,7 +382,7 @@ func (c *pathChecker) expand(pattern string) ([]string, error) {
 				literal = d
 			}
 		}
-		pattern = globEscape.Replace(literal) + pattern[len(literal):]
+		pattern = globEscape.Replace(literal) + classBracket.ReplaceAllString(pattern[len(literal):], "?")
 	}
 	matches, err := filepath.Glob(pattern)
 	if c != nil && !c.dots {

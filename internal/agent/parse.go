@@ -517,6 +517,10 @@ func pathText(parts []syntax.WordPart) string {
 	return s[:max(i, 1)]
 }
 
+// zshBrackets writes unquoted brackets as Go's matcher reads them: "[!" is
+// the negation "[^", and "[\^" holds a literal "^", which "[:punct:]" covers.
+var zshBrackets = strings.NewReplacer("[!", "[^", `[\^`, "[[:punct:]")
+
 // renderPath writes parts as a path and reports whether all of it is known.
 // What kode cannot follow ("${PWD:h}", "$=HOME") is written as "~", so it is
 // not taken for a path inside the workspace.
@@ -528,7 +532,7 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
 				sb.WriteString("~")
 				return false
 			}
-			sb.WriteString(unescape(p.Value, ""))
+			sb.WriteString(unescape(zshBrackets.Replace(p.Value), ""))
 		case *syntax.SglQuoted:
 			text, ok := quotedText(p)
 			if !ok {
