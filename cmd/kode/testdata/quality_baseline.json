@@ -505,13 +505,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/agent:isSafeSedScript",
-      "value": 40,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/browser:Manager.Click",
       "value": 48,
       "reason": "existing debt when the quality gates were added",
