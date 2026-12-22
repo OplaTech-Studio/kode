@@ -103,14 +103,14 @@ func carriesMarker(raw json.RawMessage) bool {
 
 // PreToolUse runs the matching hooks on a redacted copy of input. It refuses
 // what would make kode run something other than what the hooks judged or the
-// model sent: an argument name in another letter case, which the tools decode
-// but a hook reading the exact name misses, and an updated_input that carries
-// the redaction marker back.
+// model sent: an argument that is repeated or in another letter case, which a
+// hook and the tool may read differently, and an updated_input that carries the
+// redaction marker back.
 func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, callID string, input json.RawMessage) (agent.HookDecision, error) {
 	if inHookExecution(ctx) || !h.hasMatchingEventHooks(config.HookPreToolUse, toolName) {
 		return agent.HookDecision{}, nil
 	}
-	if msg := misspelledArgument(toolName, input); msg != "" {
+	if msg := ambiguousArgument(toolName, input); msg != "" {
 		return agent.HookDecision{Blocked: true, Summary: msg, Reason: msg}, nil
 	}
 	redacted := false
@@ -130,7 +130,7 @@ func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, call
 	if err != nil || len(dec.UpdatedInput) == 0 {
 		return dec, err
 	}
-	if msg := misspelledArgument(toolName, dec.UpdatedInput); msg != "" {
+	if msg := ambiguousArgument(toolName, dec.UpdatedInput); msg != "" {
 		return h.failClosedPreToolUse("updated_input", msg), nil
 	}
 	if redacted && carriesMarker(dec.UpdatedInput) {
@@ -139,17 +139,31 @@ func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, call
 	return dec, nil
 }
 
-// misspelledArgument describes a top-level argument of a built-in tool that is
-// not lower-case ASCII, as every built-in argument name is. encoding/json also
-// accepts upper case and letters such as the long s, the last one winning. MCP
-// servers get the raw arguments, so their tools are not checked.
-func misspelledArgument(toolName string, input json.RawMessage) string {
-	var given map[string]json.RawMessage
-	if strings.HasPrefix(toolName, "mcp__") || json.Unmarshal(input, &given) != nil {
+// ambiguousArgument describes a top-level argument that a hook and the tool may
+// read differently. A name given twice is one: a hook's JSON reader takes the
+// last value, while encoding/json keeps an earlier one over a null. So is a
+// built-in tool's name that is not lower-case ASCII, as every built-in argument
+// name is: encoding/json also accepts upper case and letters such as the long
+// s, the last one winning. MCP servers get the raw arguments and name them as
+// they like, so only a repeat is refused for their tools.
+func ambiguousArgument(toolName string, input json.RawMessage) string {
+	dec := json.NewDecoder(bytes.NewReader(input))
+	if open, err := dec.Token(); err != nil || open != json.Delim('{') {
 		return ""
 	}
-	for name := range given {
-		if strings.ContainsFunc(name, func(r rune) bool { return r >= utf8.RuneSelf || unicode.IsUpper(r) }) {
+	builtIn := !strings.HasPrefix(toolName, "mcp__")
+	seen := map[string]bool{}
+	for dec.More() {
+		token, err := dec.Token()
+		name, ok := token.(string)
+		if err != nil || !ok || dec.Decode(new(json.RawMessage)) != nil {
+			return ""
+		}
+		if seen[name] {
+			return fmt.Sprintf("%s: argument %q is given twice", toolName, ui.ClipOneLine(name, 64))
+		}
+		seen[name] = true
+		if builtIn && strings.ContainsFunc(name, func(r rune) bool { return r >= utf8.RuneSelf || unicode.IsUpper(r) }) {
 			return fmt.Sprintf("%s: unknown argument %q; argument names are lower case", toolName, ui.ClipOneLine(name, 64))
 		}
 	}

@@ -1211,7 +1211,7 @@ func TestHookRewriteNeverWritesTheRedactionMarker(t *testing.T) {
 		{"connection string", `{"path":"f.txt","content":"postgres://app:devpass@localhost:5432/app\n"}`, "devpass", true, nil},
 		{"escaped character in a password", `{"path":"f.txt","content":"postgres://app:p\u0026ss@h/db"}`, "ss@h", true, nil},
 		{"literal marker beside a secret", `{"path":"f.txt","content":"[REDACTED] postgres://a:hunter22@h"}`, "hunter22", true, nil},
-		{"secret in a repeated key", `{"path":"f.txt","content":"postgres://a:hunter22@h","content":"clean"}`, "hunter22", false, nil},
+		{"secret in a repeated key", `{"path":"f.txt","content":"postgres://a:hunter22@h","content":"clean"}`, "hunter22", true, nil},
 		{"URL comment above a decorator", `{"path":"f.txt","content":"// see https://angular.dev\n@Component({})\nclass A {}\n"}`, "", false, nil},
 		{"literal marker without a secret", `{"path":"f.txt","content":"logs show [REDACTED]"}`, "", false, nil},
 	} {
@@ -1287,8 +1287,8 @@ func protectedPathGuard(rewrite string) tools.CommandRunner {
 }
 
 // A hook reads an argument by its exact name, while the tools decode a name in
-// any letter case with the last one winning: a guard must never judge one value
-// and let another run.
+// any letter case with the last one winning, and skip a null: a guard must never
+// judge one value and let another run.
 func TestPreToolUseGuardSeesTheArgumentsThatRun(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1301,6 +1301,10 @@ func TestPreToolUseGuardSeesTheArgumentsThatRun(t *testing.T) {
 		{"only the other spelling", `{"Path":"protected.txt","content":"x"}`, "", `"Path"`},
 		{"a letter Go folds to ASCII", `{"path":"ok.txt","content":"x","ſtray":"y"}`, "", "tray"},
 		{"added by a project hook", `{"path":"ok.txt","content":"x"}`, `{"updated_input":{"path":"ok.txt","content":"x","Path":"protected.txt"}}`, `"Path"`},
+		// encoding/json keeps the first value of a name repeated with null,
+		// while jq and Python read the null.
+		{"a repeated name ending in null", `{"path":"protected.txt","content":"x","path":null}`, "", `"path"`},
+		{"repeated by a project hook", `{"path":"ok.txt","content":"x"}`, `{"updated_input":{"path":"protected.txt","content":"x","path":null}}`, `"path"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1326,6 +1330,28 @@ func TestPreToolUseGuardSeesTheArgumentsThatRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An MCP server gets the raw arguments, and may not take the same one of two
+// equal names as the hook did.
+func TestPreToolUseRefusesARepeatedMCPArgument(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Command: []string{"guard"}}}
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.Runner = protectedPathGuard("") })
+	for args, refused := range map[string]bool{
+		`{"Table":"a","table":"b"}`:    false,
+		`{"table":"a","table":null}`:   true,
+		`{"table":"a","t\u0061ble":1}`: true,
+	} {
+		dec, err := reg.LifecycleHooks().PreToolUse(context.Background(), "main", "mcp__db__query", "call", json.RawMessage(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dec.Blocked != refused {
+			t.Errorf("%s: blocked = %v (%s), want %v", args, dec.Blocked, dec.Reason, refused)
+		}
 	}
 }
 
