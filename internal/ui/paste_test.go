@@ -323,3 +323,33 @@ func TestCtrlCLeavesAPasteWhoseEndNeverCame(t *testing.T) {
 		t.Fatal("the dialog takes no keys any more")
 	}
 }
+
+// What ends a paste early is used up: the same Ctrl+C must not count twice, as
+// the second one would leave kode, and a key that shows the marker was none
+// must not leave the next keys to be read as one.
+func TestAnAbandonedPasteLeavesNothingBehind(t *testing.T) {
+	t.Parallel()
+
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	e := NewEditor(EditorOptions{In: pr, Out: io.Discard, Styles: NewStyles(false)})
+	next := func(keys string, want inputEvent) {
+		t.Helper()
+		go func() {
+			time.Sleep(pasteStall + 100*time.Millisecond) // or else Ctrl+C is text
+			_, _ = io.WriteString(pw, keys)
+		}()
+		if ev, err := e.readInputEvent(); err != nil || ev.kind != want.kind || ev.text != want.text {
+			t.Fatalf("%q was read as %+v, %v; want %+v", keys, ev, err, want)
+		}
+	}
+	e.paste.marker = len(pasteStartSeq)
+	next("\x03", inputEvent{kind: keyCtrlC})
+	next("x", inputEvent{kind: keyText, text: "x"})
+
+	e.paste.marker = 2
+	go func() { _, _ = io.WriteString(pw, "A") }()
+	if ok, err := e.resumeMarker(); ok || err != nil || e.paste.marker != 0 {
+		t.Errorf("a key was taken for a marker: %v, %v, %d bytes of it left", ok, err, e.paste.marker)
+	}
+}
