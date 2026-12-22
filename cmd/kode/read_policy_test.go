@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/tools"
+)
+
+// readCall is one call of a read-only tool that would reach the denied file.
+type readCall struct {
+	args    string
+	refused bool // the path argument itself names the file or its directory
+}
+
+// deniedReadCalls holds, for every read-only tool that returns workspace
+// content, the calls that must not return a file under deny_paths.
+var deniedReadCalls = map[string][]readCall{
+	"read_file": {
+		{`{"path":"secrets/hidden_zebra.go"}`, true},
+		{`{"path":"link.go"}`, true},
+	},
+	"grep": {
+		{`{"pattern":"zebra"}`, false},
+		{`{"pattern":"zebra","path":"secrets"}`, true},
+		{`{"pattern":"zebra","path":"link.go"}`, true},
+	},
+	"glob": {
+		{`{"pattern":"**/*"}`, false},
+		{`{"pattern":"*","path":"secrets"}`, true},
+	},
+	"read_outline": {
+		{`{"path":"."}`, false},
+		{`{"path":"secrets"}`, true},
+		{`{"path":"secrets/hidden_zebra.go"}`, true},
+		{`{"path":"link.go"}`, true},
+	},
+	"semantic_search": {
+		{`{"query":"ZebraVault"}`, false},
+		{`{"query":"zebra","path":"secrets"}`, true},
+	},
+	"lsp_query": {
+		{`{"action":"diagnostics","path":"secrets/hidden_zebra.go"}`, true},
+		{`{"action":"diagnostics","path":"link.go"}`, true},
+	},
+}
+
+// readOnlyWithoutWorkspaceFiles says why a read-only tool needs no row above.
+var readOnlyWithoutWorkspaceFiles = map[string]string{
+	"artifact_read": "reads the artifacts kode keeps under its home",
+	"ask_user":      "asks the user",
+	"bash_output":   "returns the output of the agent's own background commands, which the shell rules cover",
+	"memory_search": "returns stored facts",
+	"skill":         "returns an installed skill's instructions, chosen by name",
+	"web_fetch":     "reads the web",
+	"web_search":    "reads the web",
+}
+
+// deniedZebraApp is kode wired as at startup over a repository whose secrets/
+// directory is denied, with a link to the denied file beside it.
+func deniedZebraApp(t *testing.T) *app {
+	t.Helper()
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
+	// lsp_query must refuse before it needs a server, and no test may start one.
+	userConfig, err := os.ReadFile(filepath.Join(homeDir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for full, content := range map[string]string{
+		filepath.Join(homeDir, "config.yaml"):                string(userConfig) + "lsp:\n  enabled: false\n",
+		filepath.Join(repoDir, ".git", "HEAD"):               "ref: refs/heads/main\n",
+		filepath.Join(repoDir, ".kode.yaml"):                 "permissions:\n  deny_paths: [\"secrets/\"]\n",
+		filepath.Join(repoDir, "main.go"):                    "package main\n\nfunc main() {}\n",
+		filepath.Join(repoDir, "secrets", "hidden_zebra.go"): "package secrets\n\nfunc ZebraVault() string { return \"zebra-material\" }\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join("secrets", "hidden_zebra.go"), filepath.Join(repoDir, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
+	if err != nil {
+		t.Fatalf("newApp: %v", err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	if err := inst.attachTools(context.Background(), nil, nil); err != nil {
+		t.Fatalf("attachTools: %v", err)
+	}
+	return inst
+}
+
+func checkDeniedReadCall(t *testing.T, reg *tools.Registry, tool string, call readCall) {
+	t.Helper()
+	out, err := reg.Execute(context.Background(), tool, json.RawMessage(call.args))
+	if err != nil {
+		t.Fatalf("%s %s: %v", tool, call.args, err)
+	}
+	leaked := strings.Contains(out.Content, "zebra-material") || strings.Contains(out.Content, "func ZebraVault")
+	switch {
+	case call.refused:
+		if leaked || !out.IsError || !strings.Contains(out.Content, "deny") {
+			t.Errorf("%s %s was not refused: %q", tool, call.args, out.Content)
+		}
+	case leaked || out.IsError || strings.Contains(out.Content, "hidden_zebra"):
+		t.Errorf("%s %s: error = %v, result %q", tool, call.args, out.IsError, out.Content)
+	}
+}
+
+// Every tool that returns workspace content applies the read rules. A new
+// read-only tool fails here until it has a row or a reason.
+func TestReadOnlyToolsHonorDenyPaths(t *testing.T) {
+	t.Parallel()
+	reg := deniedZebraApp(t).Tools
+	readOnly := func(name string) bool {
+		risk, _ := reg.Risk(name, json.RawMessage(`{}`))
+		return risk == tools.RiskReadOnly
+	}
+
+	for _, spec := range reg.Specs() {
+		calls, listed := deniedReadCalls[spec.Name]
+		if !listed && readOnly(spec.Name) && readOnlyWithoutWorkspaceFiles[spec.Name] == "" {
+			t.Errorf("read-only tool %s has no call in deniedReadCalls and no reason in readOnlyWithoutWorkspaceFiles", spec.Name)
+		}
+		for _, call := range calls {
+			checkDeniedReadCall(t, reg, spec.Name, call)
+		}
+	}
+	for name := range deniedReadCalls {
+		if !readOnly(name) {
+			t.Errorf("%s is not a registered read-only tool", name)
+		}
+	}
+}
