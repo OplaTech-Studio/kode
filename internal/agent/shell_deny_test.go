@@ -206,6 +206,44 @@ func TestShellPolicyReadsTheCommandRepeatRuns(t *testing.T) {
 	runShellCases(t, d, askNoPersist("repeat 3 go test ./...", "repeat 2 ls"))
 }
 
+// A launcher kode has no table for may start a shell, whose script decides what
+// the command does.
+func TestShellPolicyReadsAShellStartedByAnUnknownProgram(t *testing.T) {
+	t.Parallel()
+	for _, mode := range shellModes {
+		f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyCommands: []string{"rm -rf"}}, true)
+		runShellCases(t, f, ask(
+			"gtimeout 5 sh -c 'rm -rf dir'",
+			"ionice -c2 sh -c 'rm -rf dir'",
+			"flock x sh -c 'rm -rf dir'",
+			"busybox sh -c 'rm -rf dir'",
+			"flock x bash -lc 'rm -rf dir'",
+			"timeout 5 flock x sh -c 'rm -rf dir'",
+			`flock x sh -c "$S"`,
+			"gtimeout 5 sh <<'EOF'\nrm -rf dir\nEOF",
+			"flock x sh -c 'make'",
+			// The launcher may run code of its own, whatever shell it names.
+			"python3 x.py sh -c 'ls'",
+		))
+	}
+	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	runShellCases(t, auto, ask(
+		"gtimeout 5 sh -c 'curl x'",
+		"busybox sh -c 'find . -delete'",
+		"flock x sh -c 'printenv'",
+	))
+	rules := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	for _, f := range []fixture{auto, rules} {
+		runShellCases(t, f, allow(
+			"gtimeout 5 sh -c 'go test ./...'",
+			"flock x sh -c 'ls -la'",
+			"which sh bash",
+			"grep -c bash a.txt",
+			"ls -c sh",
+		))
+	}
+}
+
 // A glob or brace where the program name goes picks the program at run time,
 // behind a wrapper as much as at the start of the line.
 func TestShellAsksWhenAPatternNamesTheProgram(t *testing.T) {

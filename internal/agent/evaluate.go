@@ -356,7 +356,7 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 	if why, network := e.review(sub, depth+1); why != "" {
 		return why, network
 	}
-	return e.reviewCall(call, false)
+	return e.reviewCall(call, !namesShell(st))
 }
 
 // reviewCall judges one call wherever it sits (in a pipe, subshell, loop or

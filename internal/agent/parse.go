@@ -372,42 +372,78 @@ func shellString(st *syntax.Stmt) (script string, word *syntax.Word, found, read
 		if name == "eval" {
 			return strings.Join(view[1:], " "), nil, true, !words.gaps
 		}
-		if !shells[name] {
+		if shells[name] {
+			return shellInput(st, argv, len(argv)-len(view), words.gaps)
+		}
+	}
+	// A launcher kode has no table for may start a shell too: "flock x sh -c y".
+	// Only one given -c or a here-document counts, not every word "sh".
+	_, here := hereText(st)
+	for at := 1; at < len(argv); at++ {
+		if !shells[normCmd(argv[at])] {
 			continue
 		}
-		i, hasC := shellOperand(view[1:])
-		switch {
-		case hasC && i >= 0:
-			at := len(argv) - len(view) + 1 + i
-			return argv[at], call.Args[at], true, true
-		case i >= 0:
-			return "", nil, false, false
-		case hasC || words.gaps:
-			return "", nil, true, false
+		if i, hasC := shellOperand(argv[at+1:]); hasC && (i >= 0 || words.gaps) || i < 0 && here {
+			return shellInput(st, argv, at, words.gaps)
 		}
-		for _, r := range st.Redirs {
-			var w *syntax.Word
-			switch r.Op {
-			case syntax.Hdoc, syntax.DashHdoc:
-				w = r.Hdoc
-			case syntax.WordHdoc:
-				w = r.Word
-			default:
-				continue
-			}
-			if w == nil {
-				return "", nil, true, true
-			}
-			text, ok := literalText(w)
-			return text, w, true, ok
-		}
-		return "", nil, true, false
 	}
 	// A shell after a word kode cannot read: "env $E sh -c x".
 	hidden := slices.ContainsFunc(words.known[words.lead:], func(s string) bool {
 		return shells[normCmd(s)] || s == "eval"
 	})
 	return "", nil, hidden, false
+}
+
+// namesShell reports whether the statement itself runs a shell or eval, behind
+// wrappers or not, rather than naming one to a program that may start it.
+func namesShell(st *syntax.Stmt) bool {
+	call, ok := st.Cmd.(*syntax.CallExpr)
+	if !ok {
+		return false
+	}
+	words := readCall(call.Args)
+	return slices.ContainsFunc(ruleViews(words.known[:words.lead]), func(view []string) bool {
+		name := normCmd(view[0])
+		return shells[name] || name == "eval"
+	})
+}
+
+// shellInput is shellString for the shell named by argv[at], argv being the
+// readable words the statement starts with and gaps set when more follow.
+func shellInput(st *syntax.Stmt, argv []string, at int, gaps bool) (script string, word *syntax.Word, found, readable bool) {
+	call := st.Cmd.(*syntax.CallExpr)
+	i, hasC := shellOperand(argv[at+1:])
+	switch {
+	case hasC && i >= 0:
+		return argv[at+1+i], call.Args[at+1+i], true, true
+	case i >= 0:
+		return "", nil, false, false
+	case hasC || gaps:
+		return "", nil, true, false
+	}
+	doc, here := hereText(st)
+	switch {
+	case !here:
+		return "", nil, true, false // standard input
+	case doc == nil:
+		return "", nil, true, true
+	}
+	script, readable = literalText(doc)
+	return script, doc, true, readable
+}
+
+// hereText returns the here-document or here-string st feeds its command, nil
+// for an empty one.
+func hereText(st *syntax.Stmt) (doc *syntax.Word, found bool) {
+	for _, r := range st.Redirs {
+		switch r.Op {
+		case syntax.Hdoc, syntax.DashHdoc:
+			return r.Hdoc, true
+		case syntax.WordHdoc:
+			return r.Word, true
+		}
+	}
+	return nil, false
 }
 
 // shellOperand returns the index of a shell's first operand (the script string

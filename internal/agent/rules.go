@@ -253,7 +253,11 @@ func (e *evaluation) scanShellString(st *syntax.Stmt, depth int) (reason, near s
 	if !readable || depth >= maxShellDepth || err != nil {
 		return "", "runs a shell string kode cannot check against deny rules"
 	}
-	return e.scanDeny(sub, depth+1)
+	reason, near = e.scanDeny(sub, depth+1)
+	if !namesShell(st) {
+		return "", cmp.Or(near, reason) // the launcher may not run it
+	}
+	return reason, near
 }
 
 // denyCall checks one call: its words against the deny rules, and the paths it
