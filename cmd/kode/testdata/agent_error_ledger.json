@@ -36,7 +36,8 @@
       "class": "Files and functions grown past review size",
       "examples": [
         "cmd/kode/app.go reached 2,894 lines (split to 849 by PRs #10 to #17, merged)",
-        "runInteractiveREPL reached 505 lines"
+        "runInteractiveREPL reached 505 lines",
+        "a 243-line function of complexity 81 and a copied one, held by package variables, passed every size and clone check (reproduced on main @ 95c0bdf)"
       ],
       "checks": ["file-lines", "func-lines", "cyclomatic", "cognitive"]
     },

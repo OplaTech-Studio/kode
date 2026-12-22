@@ -149,11 +149,7 @@ func checkQualitySizes(fset *token.FileSet, s qualitySource) []qualityFinding {
 	// Scored per function: the file-level analysers leave out any function
 	// whose doc comment asks them to.
 	recursive := gocognit.RecursiveFuncs([]*ast.File{s.file}, nil)
-	for _, d := range s.file.Decls {
-		fd, ok := d.(*ast.FuncDecl)
-		if !ok || fd.Body == nil {
-			continue
-		}
+	for _, fd := range qualityFuncs(s.file) {
 		key := funcKey(s.dir(), fd)
 		// Unadjusted positions: a //line directive must not shorten a function.
 		start := fset.PositionFor(fd.Pos(), false)
@@ -393,11 +389,7 @@ func collectCloneFuncs(fset *token.FileSet, s qualitySource) []cloneFunc {
 		return nil
 	}
 	var out []cloneFunc
-	for _, d := range s.file.Decls {
-		fd, ok := d.(*ast.FuncDecl)
-		if !ok || fd.Body == nil {
-			continue
-		}
+	for _, fd := range qualityFuncs(s.file) {
 		toks := cloneTokens(fset, s.src, fd)
 		if len(toks) < cloneMinTokens {
 			continue
@@ -715,6 +707,24 @@ func nestedSource(depth int) string {
 	return b.String()
 }
 
+// clipSource is the signature and body of a function worth not copying.
+const clipSource = `(s string, n int) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out := strings.TrimSpace(b.String())
+	if runes := []rune(out); len(runes) > n {
+		return string(runes[:n-1]) + "..."
+	}
+	return out
+}
+`
+
 // TestQualityGatesRejectViolations proves each rule fires on a synthetic
 // violation and stays quiet on the compliant form.
 func TestQualityGatesRejectViolations(t *testing.T) {
@@ -737,22 +747,6 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 		return nil
 	}
 
-	const clip = `(s string, n int) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r == '\n' || r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		b.WriteRune(r)
-	}
-	out := strings.TrimSpace(b.String())
-	if runes := []rune(out); len(runes) > n {
-		return string(runes[:n-1]) + "..."
-	}
-	return out
-}
-`
 	cases := []struct {
 		name  string
 		files map[string]string
@@ -771,8 +765,8 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 				return errors.Join(lacks(fs, ruleFileLines), lacks(fs, ruleFuncLines), lacks(fs, ruleCyclomatic), lacks(fs, ruleCognitive))
 			}},
 		{"clone across packages with renamed locals", map[string]string{
-			"internal/a/a.go": "package a\n\nimport \"strings\"\n\nfunc clip" + clip,
-			"internal/b/b.go": "package b\n\nimport \"strings\"\n\nfunc cut" + strings.NewReplacer("b.", "sb.", "var b", "var sb", "out", "res", "runes", "rs").Replace(clip),
+			"internal/a/a.go": "package a\n\nimport \"strings\"\n\nfunc clip" + clipSource,
+			"internal/b/b.go": "package b\n\nimport \"strings\"\n\nfunc cut" + strings.NewReplacer("b.", "sb.", "var b", "var sb", "out", "res", "runes", "rs").Replace(clipSource),
 		}, func(fs []qualityFinding) error { return has(fs, ruleClone, "internal/a:clip ~ internal/b:cut") }},
 		{"repeated shape without a branch is not a clone", map[string]string{
 			"internal/a/a.go": "package a\n\ntype T struct{ mu interface{ Lock(); Unlock() }; xs []int }\n\nfunc (t *T) All() []int {\n\tt.mu.Lock()\n\tdefer t.mu.Unlock()\n\tout := make([]int, len(t.xs))\n\tcopy(out, t.xs)\n\treturn out\n}\n",
