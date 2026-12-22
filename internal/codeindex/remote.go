@@ -322,9 +322,12 @@ func (r *RemoteSyncer) search(ctx context.Context, query, pathPrefix string, lim
 	// The budgets start after any prompt above.
 	syncCtx, cancelSync := context.WithTimeout(ctx, r.syncTimeout)
 	treeID, err := r.syncForSearch(syncCtx, repoKey)
+	// What did not fit in a search's budget goes to the background upload,
+	// which has its own: otherwise every later search would fail on it again.
+	outOfTime := errors.Is(syncCtx.Err(), context.DeadlineExceeded)
 	cancelSync()
 	r.mu.Unlock()
-	if errors.Is(err, errRemoteCatchingUp) {
+	if errors.Is(err, errRemoteCatchingUp) || err != nil && outOfTime {
 		r.kick(ctx)
 	}
 	if err != nil {
@@ -429,11 +432,15 @@ func (r *RemoteSyncer) syncForSearch(ctx context.Context, repoKey string) (strin
 			size += wireSize(f)
 			chunks += len(f.Chunks)
 		}
+		// Scrubbing is slow: stop as soon as this is too much for a search.
+		if size > maxRemoteForegroundBytes || chunks > r.batchChunks {
+			return "", errRemoteCatchingUp
+		}
 	}
 	for _, rel := range deleted {
 		size += len(rel) + 8
 	}
-	if size > maxRemoteForegroundBytes || chunks > r.batchChunks {
+	if size > maxRemoteForegroundBytes {
 		return "", errRemoteCatchingUp
 	}
 	resp, err := p.sendBatch(ctx, upserts, deleted)

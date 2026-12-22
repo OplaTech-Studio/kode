@@ -2,6 +2,7 @@ package memory
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -90,15 +91,42 @@ var codeSecretRes = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(--[a-z0-9-]*` + secretWord + `[ \t]+)[^\s"'-][^\s"']*`),
 }
 
-// secretHintRe matches wherever a rule that starts at a secret's name can.
-var secretHintRe = regexp.MustCompile(`(?i)key|auth|pass|pwd|secret|credential|token`)
+// secretHints are the words of which every secret name holds one.
+var secretHints = []string{"key", "auth", "pass", "pwd", "secret", "credential", "token"}
 
-// keepGroups applies res, each keeping its groups around the redacted value.
-func keepGroups(s string, res []*regexp.Regexp) string {
-	for _, re := range res {
-		s = re.ReplaceAllString(s, "${1}"+redacted+"${2}")
+func namesSecret(line string) bool {
+	low := strings.ToLower(line)
+	return slices.ContainsFunc(secretHints, func(w string) bool { return strings.Contains(low, w) })
+}
+
+// redactNearNames applies res, each keeping its groups, to every line that
+// names a secret and the two below it, which is as far as these rules reach.
+// Their patterns are too slow to run over text that names no secret, which is
+// most source code.
+func redactNearNames(s string, res []*regexp.Regexp) string {
+	lines := strings.SplitAfter(s, "\n")
+	var out strings.Builder
+	done := 0 // lines written
+	for i := 0; i < len(lines); i++ {
+		if !namesSecret(lines[i]) {
+			continue
+		}
+		end := i + 3
+		for j := i + 1; j < min(end, len(lines)); j++ {
+			if namesSecret(lines[j]) {
+				end = j + 3
+			}
+		}
+		end = min(end, len(lines))
+		part := strings.Join(lines[i:end], "")
+		for _, re := range res {
+			part = re.ReplaceAllString(part, "${1}"+redacted+"${2}")
+		}
+		out.WriteString(strings.Join(lines[done:i], "") + part)
+		done, i = end, end-1
 	}
-	return s
+	out.WriteString(strings.Join(lines[done:], ""))
+	return out.String()
 }
 
 // urlPasswordRe matches the password of scheme://user:password@host.
@@ -125,13 +153,10 @@ var secretTokenRes = []*regexp.Regexp{
 // Chunks are cut and scrubbed one by one, and a piece from the middle of such a
 // secret carries nothing to recognize it by. The number of lines is kept.
 func RedactAcrossLines(s string) string {
-	s = redactPrivateKeys(s)
-	if !secretHintRe.MatchString(s) {
-		return s
-	}
 	// Block values first: the other rules would take the header's "|" for the value.
-	s = terraformDefaultRe.ReplaceAllString(redactBlockValues(s), "${1}"+redacted)
-	return keepGroups(s, valueBelowRes)
+	s = redactBlockValues(redactPrivateKeys(s))
+	s = terraformDefaultRe.ReplaceAllString(s, "${1}"+redacted)
+	return redactNearNames(s, valueBelowRes)
 }
 
 // redactPrivateKeys replaces private key blocks with [redacted]. A BEGIN line
@@ -197,7 +222,7 @@ func ScrubSecrets(s string) string {
 	s = ScrubSecretTokens(s)
 	s = urlPasswordRe.ReplaceAllString(s, "${1}"+redacted+"@")
 	s = basicAuthRe.ReplaceAllString(s, "${1}"+redacted)
-	return keepGroups(s, secretPairRes)
+	return redactNearNames(s, secretPairRes)
 }
 
 // ScrubCode is ScrubSecrets for source code and config files, where it also
@@ -205,12 +230,6 @@ func ScrubSecrets(s string) string {
 // It redacts more than prose could lose.
 func ScrubCode(s string) string {
 	s = ScrubSecretTokens(s)
-	// ponytail: these rules run at well under 1 MB/s on text that names a
-	// secret; one tokenizing pass, or running them only near a hint, is the
-	// upgrade.
-	if secretHintRe.MatchString(s) {
-		s = basicAuthRe.ReplaceAllString(RedactAcrossLines(s), "${1}"+redacted)
-		s = keepGroups(s, codeSecretRes)
-	}
-	return ScrubSecrets(s)
+	s = basicAuthRe.ReplaceAllString(RedactAcrossLines(s), "${1}"+redacted)
+	return ScrubSecrets(redactNearNames(s, codeSecretRes))
 }

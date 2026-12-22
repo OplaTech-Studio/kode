@@ -500,6 +500,8 @@ type remoteFixtureOptions struct {
 	embedder      codeindex.Embedder
 	ensureProject func(context.Context) error
 	authorizer    *agent.Authorizer
+	// scrub defaults to memory.ScrubCode.
+	scrub func(string) string
 	// migrations defaults to codeindex.Migrations; older schemas are a prefix.
 	migrations []sqlite.Migration
 }
@@ -536,6 +538,9 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 	if o.repoKey == "" {
 		o.repoKey = "kode-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	}
+	if o.scrub == nil {
+		o.scrub = memory.ScrubCode
+	}
 	f := &remoteFixture{ws: ws, db: db}
 	remote := codeindex.NewRemoteSyncer(codeindex.RemoteOptions{
 		Remote: config.RemoteConfig{
@@ -547,7 +552,7 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 		},
 		Client:  remotesync.NewClient(remotesync.ClientOptions{BaseURL: srvURL, APIKey: config.NewSecret(testBearer)}),
 		RepoKey: func(context.Context, bool) (string, error) { return o.repoKey, o.keyErr },
-		Scrub:   memory.ScrubCode,
+		Scrub:   o.scrub,
 		OnError: func(err error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
