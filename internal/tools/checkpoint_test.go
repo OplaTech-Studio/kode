@@ -848,3 +848,67 @@ func TestCheckpointRewindRefusesFileChangedBetweenTwoWritesOfOneTurn(t *testing.
 		})
 	}
 }
+
+// Ctrl+C during a hook leaves kode's write, as the formatter rewrote it, on
+// disk: that is exactly what the user now wants to rewind. The agent never got
+// the result, so it still has to read the file again.
+func TestCheckpointRewindAfterInterruptedHookKeepsFileRestorable(t *testing.T) {
+	t.Parallel()
+	const sessID = "01950000-0000-7000-8000-00000000000b"
+	const formatted = "v1 formatted\n"
+	for _, tc := range []struct {
+		name  string
+		hooks config.HooksConfig
+	}{
+		{"post_edit", config.HooksConfig{PostEdit: []config.PostEditHook{
+			{Name: "fmt", Glob: "*.go", Command: []string{"fmt-hook"}},
+			{Name: "lint", Glob: "*.go", Command: []string{"slow-hook"}},
+		}}},
+		{"PostToolUse", config.HooksConfig{PostToolUse: []config.LifecycleHook{
+			{Name: "fmt-and-lint", Matcher: "write_file", Command: []string{"slow-hook"}},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			env.cfg.Hooks = tc.hooks
+			path := filepath.Join(env.ws.WorktreeRoot, "a.go")
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", "v0\n")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.Checkpoints = tools.NewCheckpointStore(tools.CheckpointOptions{Dir: filepath.Join(env.ws.ProjectStateDir, "checkpoints")})
+				o.Runner = func(hookCtx context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+					writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", formatted)
+					if spec.Path != "slow-hook" {
+						return procgroup.Result{}, nil
+					}
+					cancel() // the user presses Ctrl+C
+					<-hookCtx.Done()
+					return procgroup.Result{}, hookCtx.Err()
+				}
+			})
+			reg.BeginTurn(sessID, 1)
+			execToolOK(t, reg, "read_file", map[string]any{"path": "a.go"})
+			if _, err := reg.Execute(ctx, "write_file", mustJSON(t, map[string]any{"path": "a.go", "content": "v1   formatted\n"})); err == nil {
+				t.Fatal("the interrupted call returned no error")
+			}
+			reg.EndTurn()
+
+			out, err := reg.Execute(context.Background(), "edit_file", mustJSON(t, map[string]any{"path": "a.go", "old_text": "v1", "new_text": "v2"}))
+			if err != nil || !out.IsError {
+				t.Errorf("edit_file without a re-read: out=%+v err=%v, want a refusal", out, err)
+			}
+			plan, err := reg.PlanRestore(sessID, 1)
+			if err != nil || len(plan.Files) != 1 || !plan.Files[0].Restorable {
+				t.Fatalf("plan = %+v (err %v), want a.go restorable", plan.Files, err)
+			}
+			if _, err := reg.ExecuteRestore(context.Background(), plan, false); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "v0\n" {
+				t.Errorf("a.go after restore = %q (err %v), want v0", got, err)
+			}
+		})
+	}
+}

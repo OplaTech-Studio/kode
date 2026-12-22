@@ -581,14 +581,18 @@ func (r *Registry) runPostToolUse(
 	before, _, _, _ := readWorkspaceFileForWrite(st.wsRoot, relPath)
 	ours := ac.ReadTracker.Matches(trackerKey, sha256Bytes(before))
 	extra, err := run()
-	if err != nil || !ours {
+	if !ours {
 		return extra, err
 	}
 	if after, _, exists, rErr := readWorkspaceFileForWrite(st.wsRoot, relPath); rErr == nil && exists {
-		ac.ReadTracker.Record(trackerKey, sha256Bytes(after))
+		// Also after Ctrl+C: the hook may have rewritten the file, and rewind
+		// must still know those bytes. Only a delivered result counts as read.
 		st.checkpoints.recordPostWrite(relPath, after)
+		if err == nil {
+			ac.ReadTracker.Record(trackerKey, sha256Bytes(after))
+		}
 	}
-	return extra, nil
+	return extra, err
 }
 
 // Risk returns the RiskLevel and compact UI summary for a registered tool call.

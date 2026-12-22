@@ -471,17 +471,19 @@ func (s *sharedFSState) writeLocked(
 		s.checkpoints.recordPostWrite(relPath, []byte(contentA))
 	}
 
+	// An interrupted hook may already have rewritten the file: record what is
+	// on disk for rewind before giving up. The agent gets no result, so its
+	// read of the file is left stale.
 	hookOutcome, hookErr := s.hooks.RunPostEdit(ctx, relPath)
-	if hookErr != nil {
-		return lockedWriteResult{}, hookErr
-	}
-
 	bytesB, _, existsAfter, afterErr := readWorkspaceFileForWrite(s.wsRoot, relPath)
 	if afterErr != nil || !existsAfter {
 		bytesB = []byte(contentA)
 	}
 	if s.checkpoints != nil {
 		s.checkpoints.recordPostWrite(relPath, bytesB)
+	}
+	if hookErr != nil {
+		return lockedWriteResult{}, hookErr
 	}
 	if ac.ReadTracker != nil {
 		ac.ReadTracker.Record(trackerKey, sha256Bytes(bytesB))
