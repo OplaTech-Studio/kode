@@ -48,6 +48,7 @@ var editCmds = map[string]cmdSpec{
 var interpreters = map[string]bool{
 	"eval": true, "sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "csh": true,
 	"tcsh": true, "fish": true, "su": true, "sandbox-exec": true, "ssh": true, "source": true, ".": true,
+	"trap": true, "emulate": true, "alias": true,
 	"watch": true, "setsid": true, "script": true, "chroot": true, "unbuffer": true, "osascript": true,
 }
 
@@ -65,35 +66,53 @@ var codeRunners = map[string]bool{
 	"make": true, "gmake": true, "bmake": true, "just": true, "rake": true,
 }
 
-// scriptCmds take code as an argument, so it has to be readable where it
-// stands.
-var scriptCmds = map[string]bool{"sed": true, "gsed": true}
-
 // runsHiddenCode reports whether a call runs code the rules cannot see.
 func (e *evaluation) runsHiddenCode(c callWords) bool {
-	// A word kode cannot read may be the script itself, so the words before
+	// A word kode cannot read may be a sed or awk script, so the words before
 	// it must already hold one.
 	return slices.ContainsFunc(ruleViews(c.known), e.runsCode) ||
-		c.gaps && slices.ContainsFunc(ruleViews(c.known[:c.lead]), func(view []string) bool {
-			return scriptCmds[normCmd(view[0])] && e.runsCode(view)
-		})
+		c.gaps && slices.ContainsFunc(ruleViews(c.known[:c.lead]), e.scriptRunsCode)
 }
 
 // runsCode reports whether view runs code the rules cannot see: a code
 // runner, an interpreter from the interpreters list, a program named by path
-// such as ./build.sh, or a sed script that may run one.
+// such as ./build.sh, or a sed or awk script that may run a command.
 func (e *evaluation) runsCode(view []string) bool {
 	name := view[0]
 	if strings.ContainsRune(name, '/') {
 		return true
 	}
 	cmd := foldName(name)
-	switch cmd {
+	return interpreters[cmd] || codeRunners[strings.TrimRight(cmd, "0123456789.")] || e.scriptRunsCode(view)
+}
+
+// scriptRunsCode judges sed and awk, which take their code as an argument.
+func (e *evaluation) scriptRunsCode(view []string) bool {
+	switch foldName(view[0]) {
 	case "sed", "gsed":
 		_, plain := e.sedDialectOK(view[1:], false, false)
 		return !plain
+	case "awk", "gawk", "mawk", "nawk":
+		return awkRunsCode(view[1:])
 	}
-	return interpreters[cmd] || codeRunners[strings.TrimRight(cmd, "0123456789.")]
+	return false
+}
+
+// awkRunsCode reports whether an awk call may run a command: its program calls
+// system or holds a pipe, or is not an argument kode can read (-f, or none).
+func awkRunsCode(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-F" || a == "-v":
+			i++
+		case a == "--" || strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "-v"):
+		case strings.HasPrefix(a, "-"):
+			return true
+		default:
+			return strings.Contains(a, "system") || strings.Contains(strings.ReplaceAll(a, "||", ""), "|")
+		}
+	}
+	return true
 }
 
 // detaches reports whether view starts a process meant to outlive the

@@ -178,7 +178,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
   | auto | run | run inside the OS sandbox; ask for network, risky options and anything the sandbox cannot contain |
   | plan | no edits | ask |
 
-- `deny_commands`, `ask_commands` and `allow_commands` rules match command prefixes after the shell command is parsed. `--allow "go test"` adds a rule for one run.
+- `deny_commands`, `ask_commands` and `allow_commands` rules match command prefixes after the shell command is parsed. `--allow "go test"` adds a rule for one run. With a deny or ask rule or `deny_paths` set, auto mode also asks before code the rules cannot read (interpreters, `make`, scripts, `sed` and `awk` programs that can run a command). That list cannot be complete: test runners, package scripts and options such as `tar --to-command` run commands the rules never see, and only the sandbox contains them.
 - Model-run shell commands and project hooks run in Seatbelt (macOS) or Landlock (Linux): writes only inside the worktree and a project tmp dir, no network unless you approve it, and credential stores and shell histories under your home directory unreadable.
 - `!` bash mode is for you: the command runs unsandboxed as you, and its output joins your next message.
 
