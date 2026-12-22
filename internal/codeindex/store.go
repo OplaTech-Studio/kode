@@ -149,8 +149,8 @@ CREATE TABLE codeindex_remote_rejected (
 // migrationV8PlainFTSAndRedactSQL rebuilds the chunk FTS table so that "_"
 // separates words, which lets a query find a name by any of its parts and
 // whatever underscores surround it. Files with a private key are indexed again,
-// since chunks are now cut from redacted text, and every file is uploaded again
-// to replace what kode server holds.
+// since chunks are now cut from redacted text, and every file is uploaded again;
+// remoteHash is what keeps that true when an upload fails.
 const migrationV8PlainFTSAndRedactSQL = `
 DROP TABLE ast_chunks_fts;
 

@@ -198,6 +198,18 @@ func NewRemoteSyncer(opts RemoteOptions) *RemoteSyncer {
 	}
 }
 
+// redactionRules names the rules chunk text is redacted with before upload.
+// The server compares file hashes, not chunk text, so this is part of every
+// hash it is sent: changing it is what makes the server take each file again,
+// however many requests fail on the way. Bump it when redaction takes out more.
+const redactionRules = "redaction 2"
+
+// remoteHash is the file hash kode server holds for a file with fileSHA256.
+func remoteHash(fileSHA256 string) string {
+	sum := sha256.Sum256([]byte(redactionRules + "\x00" + fileSHA256))
+	return hex.EncodeToString(sum[:])
+}
+
 // ComputeRootHash computes the canonical SHA-256 hex digest over sorted (rel_path, sha256)
 // entries, matching memory-zone's compute_root_hash byte-for-byte.
 func ComputeRootHash(files map[string]string) string {
@@ -537,7 +549,8 @@ func (r *RemoteSyncer) newPass(ctx context.Context, repoKey, treeID string, reqT
 		return nil, err
 	}
 	local := make(map[string]string, len(raw))
-	for rel, sha := range raw {
+	for rel, fileSHA := range raw {
+		sha := remoteHash(fileSHA)
 		if !remotePathOK(rel) || r.excluded(rel) || rejected[rel] == sha {
 			continue
 		}
@@ -1004,7 +1017,7 @@ func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWi
 	if err := rows.Err(); err != nil {
 		return remoteFileWire{}, false, fmt.Errorf("iterate ast_chunks %s: %w", rel, err)
 	}
-	return remoteFileWire{RelPath: rel, SHA256: sha, Language: lang, Chunks: chunks}, true, nil
+	return remoteFileWire{RelPath: rel, SHA256: remoteHash(sha), Language: lang, Chunks: chunks}, true, nil
 }
 
 // remoteTree is this checkout's identity on one server for one repo_key.

@@ -2,6 +2,9 @@ package codeindex_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,9 +15,9 @@ import (
 )
 
 // writeOldIndex leaves the state an earlier kode wrote for repo: the schema
-// without the later migrations, every file uploaded, and the key file's chunk
-// as it is on disk.
-func writeOldIndex(t *testing.T, repo, srvURL, repoKey, keyFile, keyText string) {
+// without the later migrations, every file uploaded under the hash of its
+// bytes, and the key file's chunk, here and on the server, as it is on disk.
+func writeOldIndex(t *testing.T, fake *strictCodeServer, repo, srvURL, repoKey, keyFile, keyText string) {
 	t.Helper()
 	old := newRemoteFixture(t, repo, srvURL, remoteFixtureOptions{repoKey: repoKey, migrations: codeindex.Migrations()[:4]})
 	old.settle(t)
@@ -29,9 +32,44 @@ func writeOldIndex(t *testing.T, repo, srvURL, repoKey, keyFile, keyText string)
 	if _, err := db.ExecContext(ctx, `UPDATE ast_chunks SET content = ? WHERE rel_path = ?;`, keyText, keyFile); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.ExecContext(ctx, `UPDATE codeindex_remote_files SET sha256 =
+		(SELECT m.sha256 FROM merkle_files m WHERE m.rel_path = codeindex_remote_files.rel_path);`); err != nil {
+		t.Fatal(err)
+	}
+	fake.set(func(f *strictCodeServer) {
+		for _, tree := range f.trees {
+			for rel, file := range tree {
+				raw, err := os.ReadFile(filepath.Join(repo, rel))
+				if err != nil {
+					t.Error(err)
+				}
+				sum := sha256.Sum256(raw)
+				file.SHA256 = hex.EncodeToString(sum[:])
+				if rel == keyFile {
+					file.Chunks[0].Content = keyText
+				}
+				tree[rel] = file
+			}
+		}
+	})
 	if err := old.db.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// serverText is all the chunk text the server holds.
+func (f *strictCodeServer) serverText() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var b strings.Builder
+	for _, tree := range f.trees {
+		for _, file := range tree {
+			for _, c := range file.Chunks {
+				b.WriteString(c.Content + "\n")
+			}
+		}
+	}
+	return b.String()
 }
 
 func storedChunkText(t *testing.T, lazy *sqlite.LazyDB) string {
@@ -60,7 +98,7 @@ func TestUpgradedIndexDropsStoredKeysAndFindsIdentifiers(t *testing.T) {
 		"values.yaml": "tls: |\n" + block,
 		"under.py":    "def other():\n    return _QUUX_LIMIT\n",
 	})
-	writeOldIndex(t, repo, srv.URL, repoKey, "values.yaml", "tls: |\n"+block)
+	writeOldIndex(t, fake, repo, srv.URL, repoKey, "values.yaml", "tls: |\n"+block)
 	before := len(fake.syncsSince(0))
 	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{repoKey: repoKey})
 	fx.settle(t)
@@ -88,5 +126,32 @@ func TestUpgradedIndexDropsStoredKeysAndFindsIdentifiers(t *testing.T) {
 	local, _ := newTestIndexer(t, codeindex.NewStore(fx.db), repo, codeindex.IndexerOptions{})
 	if got := hitPaths(t, local, "_QUUX_LIMIT"); !slices.Contains(got, "under.py") {
 		t.Errorf("search after the upgrade: hits %q", got)
+	}
+}
+
+// The server compares file hashes, which redaction does not change, so a failed
+// request during the upload after an upgrade must not leave the old text there.
+func TestUpgradeReplacesServerTextAfterAFailedUpload(t *testing.T) {
+	t.Parallel()
+	const repoKey = "kode-cccccccccccccccccccccccccccccccc"
+	fake, srv := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	block, body := fakeKey("RSA PRIVATE KEY", "", 5, true)
+	writeWorkers(t, repo, 61) // more than a search uploads itself
+	writeTree(t, repo, map[string]string{"values.yaml": "tls: |\n" + block})
+	writeOldIndex(t, fake, repo, srv.URL, repoKey, "values.yaml", "tls: |\n"+block)
+	if !strings.Contains(fake.serverText(), body[0]) {
+		t.Fatal("control: the server does not hold the old key")
+	}
+	fake.set(func(f *strictCodeServer) { f.syncFailures = 1 })
+	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{repoKey: repoKey})
+	fx.settle(t)
+	fx.settle(t)
+
+	held := fake.serverText()
+	for _, line := range body {
+		if strings.Contains(held, line) {
+			t.Fatalf("the server still holds key line %.8s", line)
+		}
 	}
 }

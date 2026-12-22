@@ -131,6 +131,8 @@ type strictCodeServer struct {
 	// then answers only after the client gave up, like a server still
 	// embedding when kode's request timeout fires.
 	hangAfterCommit int
+	// syncFailures is how many /code/sync requests fail with 503 first.
+	syncFailures int
 }
 
 var treeIDRe = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -279,6 +281,15 @@ func (f *strictCodeServer) checkTree(w http.ResponseWriter, route, repoKey, tree
 	return true
 }
 
+// nextSyncStatusLocked is the status this /code/sync request fails with, or 0.
+func (f *strictCodeServer) nextSyncStatusLocked() int {
+	if f.syncFailures > 0 {
+		f.syncFailures--
+		return http.StatusServiceUnavailable
+	}
+	return f.syncStatus
+}
+
 func (f *strictCodeServer) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "Bearer "+testBearer {
 		http.Error(w, `{"detail":"unauthorized"}`, http.StatusUnauthorized)
@@ -298,7 +309,7 @@ func (f *strictCodeServer) handle(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/code/sync":
 		f.mu.Lock()
-		status := f.syncStatus
+		status := f.nextSyncStatusLocked()
 		f.mu.Unlock()
 		if status != 0 {
 			http.Error(w, `{"detail":"rejected `+r.Header.Get("Authorization")+`"}`, status)
