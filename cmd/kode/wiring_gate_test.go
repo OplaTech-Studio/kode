@@ -28,7 +28,7 @@ const ciWorkflowPath = ".github/workflows/ci.yml"
 // its file: every target still runs, a failure still fails make, and no check
 // step is conditional or allowed to fail.
 var pinnedWiringSums = map[string]string{
-	"Makefile":     "f8210fedc6e59f184681f31c0a2a78d5de9318dcce3dc523f8bcc5b1c42984b7",
+	"Makefile":     "f1b1cb4a323fb2e6277158afefce0be57d772b1da7cbd76501e022683c84ff62",
 	ciWorkflowPath: "bc1fe054a21a8eb7ad350abce3b874067e572c209a3312d453699d6b925146c5",
 }
 

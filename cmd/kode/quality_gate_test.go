@@ -73,13 +73,14 @@ const (
 
 var (
 	updateQualityBaseline = flag.Bool("update-quality-baseline", false,
-		"lower recorded debt to the measured values and drop paid entries; never adds or raises an entry")
+		"lower recorded debt and allowances to the measured values and drop paid entries; never adds or raises one")
 	bootstrapQualityBaseline = flag.String("bootstrap-quality-baseline", "",
 		"review date (YYYY-MM-DD) for a first baseline of every current violation; refused when the baseline exists")
 )
 
 // qualityEntry is one baselined violation or allowed exception. Value is the
-// measured size, complexity or occurrence count; clone pairs record none.
+// measured size, complexity or occurrence count, the ceiling of an exception;
+// clone pairs record none.
 type qualityEntry struct {
 	Rule     string `json:"rule"`
 	Key      string `json:"key"`
@@ -478,13 +479,17 @@ func judgeQuality(findings []qualityFinding, base qualityBaseline) qualityVerdic
 	}
 	var v qualityVerdict
 	measured := map[[2]string]int{}
-	used := map[[2]string]bool{}
+	used := map[[2]string]int{} // the value measured for an allowed finding
 	for _, f := range findings {
 		k := [2]string{f.Rule, f.Key}
 		if e, ok := allowed[k]; ok {
-			used[k] = true
-			if e.Value > 0 && f.Value > e.Value {
+			used[k] = f.Value
+			// An entry without a value covers a clone pair and nothing counted.
+			switch {
+			case f.Value > e.Value:
 				v.failures = append(v.failures, fmt.Sprintf("[%s] allowed exception %s grew from %d to %d (%s)", f.Rule, f.Key, e.Value, f.Value, f.Where))
+			case f.Value < e.Value:
+				v.stale = append(v.stale, fmt.Sprintf("[%s] the exception for %s allows %d, %d measured: lower it", f.Rule, f.Key, e.Value, f.Value))
 			}
 			continue
 		}
@@ -515,9 +520,13 @@ func judgeQuality(findings []qualityFinding, base qualityBaseline) qualityVerdic
 	}
 	for _, e := range base.Allow {
 		// Linter settings live in .golangci.yml; make ratchet checks them.
-		if !used[[2]string{e.Rule, e.Key}] && e.Rule != ruleLintConfig {
+		n, found := used[[2]string{e.Rule, e.Key}]
+		if !found && e.Rule != ruleLintConfig {
 			v.stale = append(v.stale, fmt.Sprintf("[%s] the exception for %s matches nothing: remove it", e.Rule, e.Key))
 			continue
+		}
+		if found {
+			e.Value = min(e.Value, n)
 		}
 		v.updated.Allow = append(v.updated.Allow, e)
 	}
@@ -639,8 +648,12 @@ func TestQualityGatesOnRepository(t *testing.T) {
 	}
 	base := readQualityBaseline(t)
 	v := judgeQuality(findings, base)
-	if n := overdue(base.Allow, time.Now()); n > 0 {
-		t.Errorf("%d allow entries in %s are past review_by: remove each exception, or renew its reason and date", n, qualityBaselinePath)
+	dead, err := readDeadcodeBaseline(deadcodeDebtPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range datesOutOfRange(slices.Concat(base.Debt, dead.Debt), slices.Concat(base.Allow, dead.Allow), time.Now()) {
+		t.Error(problem)
 	}
 
 	if *updateQualityBaseline && len(v.stale) > 0 {
