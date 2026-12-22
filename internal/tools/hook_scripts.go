@@ -11,6 +11,9 @@ import (
 	"syscall"
 	"unicode"
 
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/syntax"
+
 	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
@@ -40,9 +43,12 @@ func (s *sharedFSState) projectHookScripts(hooks config.HooksConfig) []config.Ho
 					continue
 				}
 				seenArg[name] = true
-				if d, ok := s.hookScriptDigest(name); ok && !seenPath[d.Path] {
-					seenPath[d.Path] = true
-					out = append(out, d)
+				// Python runs a directory through its __main__.py.
+				for _, file := range []string{name, name + "/__main__.py"} {
+					if d, ok := s.hookScriptDigest(file); ok && !seenPath[d.Path] {
+						seenPath[d.Path] = true
+						out = append(out, d)
+					}
 				}
 			}
 		}
@@ -51,24 +57,73 @@ func (s *sharedFSState) projectHookScripts(hooks config.HooksConfig) []config.Ho
 }
 
 // hookScriptNames lists what may name a file in one command argument: the
-// argument itself and the words of a shell string or of --flag=value. A word
-// that starts with a variable or a command substitution ($PWD/x.sh, or the
-// "/x.sh" left of "$(pwd)/x.sh") also counts without its first component. A
-// word that names no script costs at most one more trust prompt.
+// argument itself and, reading it as a shell string, each of its words, also in
+// nested strings. A word that names no script costs at most one more trust
+// prompt.
 func hookScriptNames(arg string) []string {
 	if arg == "" || arg == config.HookFilePlaceholder {
 		return nil
 	}
-	names := []string{arg}
-	for _, word := range strings.FieldsFunc(arg, func(r rune) bool {
-		return unicode.IsSpace(r) || strings.ContainsRune("\"'`=;&|()<>,", r)
-	}) {
-		names = append(names, word)
-		if _, rest, ok := strings.Cut(word, "/"); ok && (word[0] == '$' || word[0] == '/') {
-			names = append(names, rest)
+	names := pathForms(arg)
+	for _, word := range shellWords(arg) {
+		if len(word) < len(arg) { // a word of its own; ends the recursion
+			names = append(names, hookScriptNames(word)...)
 		}
 	}
 	return names
+}
+
+// shellWords returns the words of src read as a shell string, after quote
+// removal and with variables and command substitutions left empty. What is not
+// shell, such as inline Python, is split at spaces, quotes and punctuation.
+func shellWords(src string) []string {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
+	if err != nil {
+		return looseWords(src)
+	}
+	unset := &expand.Config{
+		Env:      expand.ListEnviron(),
+		CmdSubst: func(io.Writer, *syntax.CmdSubst) error { return nil },
+	}
+	var words []string
+	syntax.Walk(file, func(node syntax.Node) bool {
+		word, ok := node.(*syntax.Word)
+		if !ok {
+			return true
+		}
+		if text, err := expand.Literal(unset, word); err == nil {
+			words = append(words, text)
+		} else { // ${ROOT:?} has no value to give
+			words = append(words, looseWords(src[word.Pos().Offset():word.End().Offset()])...)
+		}
+		return true
+	})
+	return words
+}
+
+func looseWords(src string) []string {
+	return strings.FieldsFunc(src, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("\"'`=;&|()<>,", r)
+	})
+}
+
+// pathForms lists the paths a word may name: as it is, as a value after "=" or
+// ",", behind a short flag (-r./x.js) or a file: or @ prefix, and without a
+// leading variable ($ROOT/x.sh, or the "/x.sh" left of it once expanded).
+func pathForms(word string) []string {
+	var forms []string
+	parts := strings.FieldsFunc(word, func(r rune) bool { return r == '=' || r == ',' })
+	for _, part := range append(parts, word) {
+		if len(part) > 2 && part[0] == '-' && part[1] != '-' {
+			part = part[2:]
+		}
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(part, "@"), "file:")
+		forms = append(forms, part, trimmed)
+		if _, rest, ok := strings.Cut(trimmed, "/"); ok && (trimmed[0] == '$' || trimmed[0] == '/') {
+			forms = append(forms, rest)
+		}
+	}
+	return forms
 }
 
 // hookScriptDigest hashes arg when it resolves (relative to the worktree,
@@ -132,6 +187,6 @@ func describeAllProjectHooks(hooksCfg config.HooksConfig, scripts []config.HookS
 	for _, sc := range scripts {
 		descriptions = append(descriptions, fmt.Sprintf("script %s (sha256 %s)", sc.Path, sc.SHA256[:min(12, len(sc.SHA256))]))
 	}
-	descriptions = append(descriptions, "not covered: files these commands reach in other ways (scripts a script calls, make targets, python -m, paths after a cd)")
+	descriptions = append(descriptions, "not covered: files these commands reach in other ways (scripts a script or an @ argument file names, make targets, python -m, glob patterns, a directory's index.js, paths after a cd)")
 	return descriptions
 }
