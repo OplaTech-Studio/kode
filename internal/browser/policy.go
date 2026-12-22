@@ -145,6 +145,7 @@ func (m *Manager) authorizeDomain(
 	if m.opts.NotifyApproval != nil {
 		m.opts.NotifyApproval(ctx, toolName+" requires approval for domain: "+domain)
 	}
+	defer pauseBudget(ctx)()
 	res, err := wa.ApproveWeb(ctx, ui.WebPrompt{
 		AgentName:        ac.Name,
 		IsSubagent:       ac.IsSubagent,
@@ -171,6 +172,18 @@ func (m *Manager) authorizeDomain(
 	m.approved[domain] = true
 	m.stateMu.Unlock()
 	return nil
+}
+
+// confirmHookAsk asks about a PreToolUse hook's "ask" for a click that no
+// domain dialog has covered.
+func (m *Manager) confirmHookAsk(ctx context.Context, ref, hookAsk string) (*tools.CallOutput, error) {
+	defer pauseBudget(ctx)()
+	confirmer, _ := m.opts.Approver.(tools.HookAskConfirmer)
+	var notify func(string)
+	if m.opts.NotifyApproval != nil {
+		notify = func(msg string) { m.opts.NotifyApproval(ctx, msg) }
+	}
+	return tools.ConfirmHookAsk(ctx, confirmer, notify, "browser_click", "browser_click "+ref, hookAsk)
 }
 
 // proxyAllow is the egress proxy's domain check. It cannot prompt (no tool

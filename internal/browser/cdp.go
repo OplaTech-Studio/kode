@@ -140,8 +140,8 @@ func (c *cdpClient) failAll(err error) {
 
 // Call sends a CDP request (optionally scoped to sessionID) and decodes the JSON result into out.
 func (c *cdpClient) Call(ctx context.Context, sessionID, method string, params any, out any) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	id := c.nextID.Add(1)
 	replyCh := make(chan cdpCallReply, 1)
@@ -187,7 +187,7 @@ func (c *cdpClient) Call(ctx context.Context, sessionID, method string, params a
 		return nil
 	case <-ctx.Done():
 		c.removePending(id)
-		return ctx.Err()
+		return context.Cause(ctx)
 	case <-c.done:
 		c.removePending(id)
 		return errors.New("cdp connection closed while awaiting " + method)

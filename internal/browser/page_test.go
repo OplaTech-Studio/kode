@@ -2,15 +2,24 @@ package browser_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/browser"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func (h *browserHarness) run(t *testing.T, name string, args map[string]any) tools.CallOutput {
 	t.Helper()
-	out, err := h.reg.Execute(context.Background(), name, mustRawJSON(t, args))
+	return runIn(t, h.reg, name, args)
+}
+
+func runIn(t *testing.T, reg *tools.Registry, name string, args map[string]any) tools.CallOutput {
+	t.Helper()
+	out, err := reg.Execute(context.Background(), name, mustRawJSON(t, args))
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
@@ -62,6 +71,94 @@ func TestBrowserOpeningAnotherFragmentDoesNotWaitForALoad(t *testing.T) {
 		out := h.run(t, "browser_open", map[string]any{"url": url})
 		if out.IsError || strings.Contains(out.Content, "still loading") || !strings.Contains(out.Content, `url="`+url+`"`) {
 			t.Fatalf("browser_open %s = %+v", url, out)
+		}
+	}
+}
+
+// The time a person takes to answer a prompt is theirs, not the page's: what
+// they approve still happens.
+func TestBrowserApprovalTimeIsNotChargedToTheTimeLimits(t *testing.T) {
+	t.Parallel()
+	const limit, thinking = time.Second, 1500 * time.Millisecond
+	const other = "https://unapproved.example/next"
+	for _, tc := range []struct {
+		name  string
+		set   func(*fakeCDPServer)
+		hook  bool // a PreToolUse hook asks about browser_click
+		click bool
+		want  string
+	}{
+		{name: "redirect during open", want: `url="` + other + `"`,
+			set: func(s *fakeCDPServer) { s.openFetchChain = []fakeFetchStep{{URL: other}} }},
+		{name: "link target of a click", click: true, want: "Clicked [e3]",
+			set: func(s *fakeCDPServer) { s.boxHrefByNode[103] = other }},
+		{name: "navigation after a click", click: true, want: `url="` + other + `"`,
+			set: func(s *fakeCDPServer) { s.clickTriggersNav[103] = fakeFetchStep{URL: other} }},
+		{name: "hook confirmation of a click", click: true, hook: true, want: "Clicked [e3]",
+			set: func(*fakeCDPServer) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			approver := &testWebApprover{
+				canAnswer: true,
+				confirm:   func(string) bool { time.Sleep(thinking); return true },
+				decide: func(ui.WebPrompt) ui.ApprovalResult {
+					time.Sleep(thinking)
+					return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}
+				},
+			}
+			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, approver)
+			browser.SetTimeouts(h.mgr, limit, limit)
+			tc.set(h.cdp)
+			reg := h.reg
+			if tc.hook {
+				reg, _ = newHookAskRegistry(t, h, approver, "browser_click")
+			}
+			out := runIn(t, reg, "browser_open", map[string]any{"url": "https://approved.example/"})
+			if tc.click {
+				h.run(t, "browser_snapshot", map[string]any{})
+				out = runIn(t, reg, "browser_click", map[string]any{"ref": "e3"})
+			}
+			approver.mu.Lock()
+			defer approver.mu.Unlock()
+			if asked := len(approver.prompts) + len(approver.questions); asked != 1 || out.IsError || !strings.Contains(out.Content, tc.want) {
+				t.Fatalf("after %d approved prompt(s): %+v, want %q", asked, out, tc.want)
+			}
+		})
+	}
+}
+
+// Without a prompt the limits hold, and a cancelled turn ends the call at once.
+func TestBrowserUnansweredCallTimesOutOrIsCancelled(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
+	h.run(t, "browser_snapshot", map[string]any{})
+
+	h.cdp.hang("Input.dispatchMouseEvent")
+	browser.SetTimeouts(h.mgr, time.Second, 500*time.Millisecond)
+	out := h.run(t, "browser_click", map[string]any{"ref": "e3"})
+	if !out.IsError || !strings.Contains(out.Content, "context deadline exceeded") {
+		t.Fatalf("click that Chrome never answers = %+v", out)
+	}
+
+	browser.SetTimeouts(h.mgr, time.Minute, time.Minute)
+	for method, tool := range map[string]string{
+		"Input.dispatchMouseEvent": "browser_click",
+		"Page.getFrameTree":        "browser_snapshot",
+	} {
+		h.cdp.hang(method)
+		ctx, cancel := context.WithCancel(context.Background())
+		stop := time.AfterFunc(200*time.Millisecond, cancel)
+		args := map[string]any{}
+		if tool == "browser_click" {
+			args["ref"] = "e3"
+		}
+		_, err := h.reg.Execute(ctx, tool, mustRawJSON(t, args))
+		stop.Stop()
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled %s returned err = %v, want context.Canceled", tool, err)
 		}
 	}
 }

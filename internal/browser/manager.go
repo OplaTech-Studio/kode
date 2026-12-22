@@ -963,6 +963,8 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}
 
 	initialDom, _ := config.NormalizeDomain(parsedURL.Hostname())
+	ctx, navCtx, cancel := withBudget(ctx, m.opts.LoadTimeout)
+	defer cancel()
 	op := &activeBrowserOp{
 		ctx:             ctx,
 		ac:              ac,
@@ -980,9 +982,6 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}()
 
 	loadCh := m.subscribeLoad()
-	navCtx, cancel := context.WithTimeout(ctx, m.opts.LoadTimeout)
-	defer cancel()
-
 	var navResp struct {
 		FrameID   string `json:"frameId"`
 		LoaderID  string `json:"loaderId"`
@@ -1145,7 +1144,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 	}
 	backendID := target.backendNodeID
 
-	callCtx, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
+	ctx, callCtx, cancel := withBudget(ctx, m.opts.CallTimeout)
 	defer cancel()
 
 	_, curURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_click")
@@ -1203,12 +1202,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 		hookAsk = ""
 	}
 	if hookAsk != "" {
-		confirmer, _ := m.opts.Approver.(tools.HookAskConfirmer)
-		var notify func(string)
-		if m.opts.NotifyApproval != nil {
-			notify = func(msg string) { m.opts.NotifyApproval(ctx, msg) }
-		}
-		if out, err := tools.ConfirmHookAsk(ctx, confirmer, notify, "browser_click", "browser_click "+ref, hookAsk); err != nil || out != nil {
+		if out, err := m.confirmHookAsk(ctx, ref, hookAsk); err != nil || out != nil {
 			if err != nil {
 				return tools.CallOutput{}, err
 			}
@@ -1329,7 +1323,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		zap.Bool("submit", submit),
 	)
 
-	callCtx, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
+	ctx, callCtx, cancel := withBudget(ctx, m.opts.CallTimeout)
 	defer cancel()
 
 	_, curURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_type")

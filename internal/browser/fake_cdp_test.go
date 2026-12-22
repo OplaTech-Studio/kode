@@ -55,7 +55,7 @@ type fakeCDPServer struct {
 	failedRequests   []string
 	typedTexts       []string
 	screenshotBytes  []byte
-	failing          map[string]bool // methods answered with a CDP error
+	broken           map[string]bool // method: answered with an error (true) or never (false)
 
 	writeMu sync.Mutex
 	activeW io.Writer
@@ -118,22 +118,27 @@ func (s *fakeCDPServer) attach(t *testing.T, files []*os.File) error {
 	return nil
 }
 
-// fail makes every later method call answer with a CDP error.
-func (s *fakeCDPServer) fail(method string) {
+// fail makes every later call of method answer with a CDP error.
+func (s *fakeCDPServer) fail(method string) { s.breakMethod(method, true) }
+
+// hang makes every later call of method go unanswered.
+func (s *fakeCDPServer) hang(method string) { s.breakMethod(method, false) }
+
+func (s *fakeCDPServer) breakMethod(method string, answer bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.failing = map[string]bool{method: true}
+	s.broken = map[string]bool{method: answer}
 }
 
-// refused answers a call of a failing method and reports that it did.
+// refused deals with a call of a broken method and reports that it did.
 func (s *fakeCDPServer) refused(id int64, sessionID, method string) bool {
 	s.mu.Lock()
-	failing := s.failing[method]
+	answer, broken := s.broken[method]
 	s.mu.Unlock()
-	if failing {
+	if answer {
 		_ = s.sendJSON(map[string]any{"id": id, "sessionId": sessionID, "error": map[string]any{"code": -32000, "message": "renderer is not responding"}})
 	}
-	return failing
+	return broken
 }
 
 // countCalls reports how many times the client sent method.
