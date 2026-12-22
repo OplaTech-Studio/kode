@@ -292,7 +292,7 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 
 	resp, err := c.hc.Do(httpReq)
 	if err != nil {
-		return WebResponse{}, sanitizeWebError(err)
+		return WebResponse{}, sanitizeWebError(deadlineCause(runCtx, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -301,7 +301,7 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBodyBytes+1))
 	if err != nil {
-		return WebResponse{}, fmt.Errorf("read response: %w", sanitizeWebError(err))
+		return WebResponse{}, fmt.Errorf("read response: %w", sanitizeWebError(deadlineCause(runCtx, err)))
 	}
 	if int64(len(data)) > c.maxBodyBytes {
 		return WebResponse{}, ErrBodyTooLarge
@@ -320,6 +320,16 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 		Header:      resp.Header.Clone(),
 		Body:        data,
 	}, nil
+}
+
+// deadlineCause returns context.DeadlineExceeded in place of err when the fetch
+// ran out of time: Go's HTTP/2 transport reports only that the context was
+// canceled.
+func deadlineCause(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		return context.DeadlineExceeded
+	}
+	return err
 }
 
 // fetchClock is the time budget of one Fetch: it cancels the fetch with

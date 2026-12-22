@@ -459,25 +459,42 @@ func TestWebClientTimeoutDoesNotCountTheHopCheck(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
+	// Go's HTTP/2 transport reports a canceled context without its cause.
+	srv2 := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("request over %s, want HTTP/2", r.Proto)
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	srv2.EnableHTTP2 = true
+	srv2.StartTLS()
+	t.Cleanup(srv2.Close)
 	t.Cleanup(func() { close(stop) })
 
 	for _, tc := range []struct {
+		name string
 		path string
+		srv  *httptest.Server
+		tls  *tls.Config
 		want error
 	}{
-		{"/ok", nil},
-		{"/to-ok", nil},
-		{"/headers", context.DeadlineExceeded},
-		{"/body", context.DeadlineExceeded},
-		{"/to-headers", context.DeadlineExceeded},
+		{"ok", "/ok", srv, nil, nil},
+		{"redirect", "/to-ok", srv, nil, nil},
+		{"stalled headers", "/headers", srv, nil, context.DeadlineExceeded},
+		{"stalled body", "/body", srv, nil, context.DeadlineExceeded},
+		{"stalled after a redirect", "/to-headers", srv, nil, context.DeadlineExceeded},
+		{"HTTP2 ok", "/ok", srv2, tlsConfigForServer(srv2), nil},
+		{"HTTP2 stalled headers", "/headers", srv2, tlsConfigForServer(srv2), context.DeadlineExceeded},
+		{"HTTP2 stalled body", "/body", srv2, tlsConfigForServer(srv2), context.DeadlineExceeded},
+		{"HTTP2 stalled after a redirect", "/to-headers", srv2, tlsConfigForServer(srv2), context.DeadlineExceeded},
 	} {
-		t.Run(tc.path, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			client := httpclient.NewWebClient(httpclient.WebOptions{AllowLoopback: true, Timeout: timeout})
+			client := httpclient.NewWebClient(httpclient.WebOptions{AllowLoopback: true, Timeout: timeout, TLSConfig: tc.tls})
 			var waited time.Duration
 			start := time.Now()
 			_, err := client.Fetch(context.Background(), httpclient.WebRequest{
-				URL: srv.URL + tc.path,
+				URL: tc.srv.URL + tc.path,
 				OnHop: func(ctx context.Context, _ *url.URL, _ bool) error {
 					if _, ok := ctx.Deadline(); ok {
 						t.Error("the hop check has a deadline")
