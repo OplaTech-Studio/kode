@@ -612,8 +612,17 @@ func pluralWord(n int, one, many string) string {
 
 // replaceUniqueText replaces the only occurrence of oldText. The preview shown
 // for approval and the write both go through it, so they cannot differ.
+//
+// A file with CRLF line ends is matched the way read_file shows it, with LF,
+// and newText takes the line end used at the edited place; bytes outside the
+// match never change. An oldText that spells out a carriage return is matched,
+// and newText written, byte for byte.
 func replaceUniqueText(relPath, content, oldText, newText string) (string, *CallOutput) {
-	start := strings.Index(content, oldText)
+	view := content
+	if !strings.Contains(oldText, "\r") {
+		view = strings.ReplaceAll(content, "\r\n", "\n")
+	}
+	start := strings.Index(view, oldText)
 	if start < 0 {
 		return "", &CallOutput{
 			Content: fmt.Sprintf("edit_file %s: old_text not found in file", relPath),
@@ -621,13 +630,45 @@ func replaceUniqueText(relPath, content, oldText, newText string) (string, *Call
 		}
 	}
 	// Search again from the next byte: strings.Count skips matches that overlap.
-	if strings.Contains(content[start+1:], oldText) {
+	if strings.Contains(view[start+1:], oldText) {
 		return "", &CallOutput{
-			Content: fmt.Sprintf("edit_file %s: old_text matched %d locations; include more surrounding lines to make old_text unique", relPath, max(2, strings.Count(content, oldText))),
+			Content: fmt.Sprintf("edit_file %s: old_text matched %d locations; include more surrounding lines to make old_text unique", relPath, max(2, strings.Count(view, oldText))),
 			IsError: true,
 		}
 	}
-	return content[:start] + newText + content[start+len(oldText):], nil
+	end := start + len(oldText)
+	if len(view) != len(content) {
+		start, end = crlfOffset(content, start), crlfOffset(content, end)
+		if usesCRLFAt(content, start) {
+			newText = strings.ReplaceAll(strings.ReplaceAll(newText, "\r\n", "\n"), "\n", "\r\n")
+		}
+	}
+	return content[:start] + newText + content[end:], nil
+}
+
+// crlfOffset maps offset n of content read with CRLF as LF to the offset in
+// content itself.
+func crlfOffset(content string, n int) int {
+	off := 0
+	for range n {
+		if strings.HasPrefix(content[off:], "\r\n") {
+			off++
+		}
+		off++
+	}
+	return off
+}
+
+// usesCRLFAt reports whether the line holding offset off ends in CRLF. The last
+// line, which has no end, takes the one of the line before it.
+func usesCRLFAt(content string, off int) bool {
+	nl := strings.IndexByte(content[off:], '\n')
+	if nl >= 0 {
+		nl += off
+	} else {
+		nl = strings.LastIndexByte(content, '\n')
+	}
+	return nl > 0 && content[nl-1] == '\r'
 }
 
 func readWorkspaceFileForWrite(root *os.Root, relPath string) ([]byte, os.FileMode, bool, *CallOutput) {
