@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -90,12 +91,12 @@ func (t *globTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 		return CallOutput{Content: "glob: pattern is required", IsError: true}, nil
 	}
 
-	startDir, pathErr := t.state.resolveSearchSubpath(args.Path)
+	startDir, pathErr := t.state.searchStart(ctx, "glob", args.Path)
 	if pathErr != nil {
 		return *pathErr, nil
 	}
 
-	files, walkFailure := t.state.listWorkspaceFiles(ctx, startDir, "glob")
+	walked, walkFailure := t.state.listWorkspaceFiles(ctx, startDir, "glob")
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
@@ -103,9 +104,9 @@ func (t *globTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 		return *walkFailure, nil
 	}
 
-	matches := make([]string, 0, min(len(files), maxGlobMatches))
+	matches := make([]string, 0, min(len(walked.files), maxGlobMatches))
 	totalMatched := 0
-	for _, relSlash := range files {
+	for _, relSlash := range walked.files {
 		if err := ctx.Err(); err != nil {
 			return CallOutput{}, err
 		}
@@ -124,7 +125,7 @@ func (t *globTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 
 	if totalMatched == 0 {
 		return CallOutput{
-			Content: "no files matched pattern " + args.Pattern,
+			Content: "no files matched pattern " + args.Pattern + walked.note(),
 			Summary: "0 files",
 		}, nil
 	}
@@ -134,6 +135,7 @@ func (t *globTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	if totalMatched > len(matches) {
 		_, _ = fmt.Fprintf(&b, "\n... (%d more matching files omitted)", totalMatched-len(matches))
 	}
+	b.WriteString(walked.note())
 	unit := "files"
 	if totalMatched == 1 {
 		unit = "file"
@@ -196,7 +198,7 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 		return *reErr, nil
 	}
 
-	subPath, pathErr := t.state.resolveSearchSubpath(args.Path)
+	subPath, pathErr := t.state.searchStart(ctx, "grep", args.Path)
 	if pathErr != nil {
 		return *pathErr, nil
 	}
@@ -206,27 +208,27 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 		return *statOut, nil
 	}
 
-	var candidateFiles []string
+	var walked walkedFiles
 	if !info.IsDir() {
 		if info.Mode().IsRegular() {
-			candidateFiles = []string{filepath.ToSlash(subPath)}
+			walked.files = []string{filepath.ToSlash(subPath)}
 		}
 	} else {
-		walked, walkFailure := t.state.listWorkspaceFiles(ctx, subPath, "grep")
+		var walkFailure *CallOutput
+		walked, walkFailure = t.state.listWorkspaceFiles(ctx, subPath, "grep")
 		if err := ctx.Err(); err != nil {
 			return CallOutput{}, err
 		}
 		if walkFailure != nil {
 			return *walkFailure, nil
 		}
-		candidateFiles = walked
 	}
 
 	includeGlob := normalizeSlashGlob(args.Include)
 	matches := make([]string, 0, 32)
 	totalMatches := 0
 
-	for _, relSlash := range candidateFiles {
+	for _, relSlash := range walked.files {
 		if err := ctx.Err(); err != nil {
 			return CallOutput{}, err
 		}
@@ -240,7 +242,7 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 
 	if totalMatches == 0 {
 		return CallOutput{
-			Content: "no matches found for pattern " + args.Pattern,
+			Content: "no matches found for pattern " + args.Pattern + walked.note(),
 			Summary: "0 matches",
 		}, nil
 	}
@@ -250,6 +252,7 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	if totalMatches > len(matches) {
 		_, _ = fmt.Fprintf(&b, "\n... (%d more matches omitted; narrow path or include filter)", totalMatches-len(matches))
 	}
+	b.WriteString(walked.note())
 	return CallOutput{
 		Content: b.String(),
 		Summary: fmt.Sprintf("%d matches", totalMatches),
@@ -295,6 +298,28 @@ func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[
 			}
 		}
 	}
+}
+
+// searchStart resolves a search path to where it really lands, so files below
+// a linked directory are walked and checked under their own names, and applies
+// the calling agent's read rules to it.
+func (s *sharedFSState) searchStart(ctx context.Context, toolName, raw string) (string, *CallOutput) {
+	start, denied := s.resolveSearchSubpath(raw)
+	if denied != nil || start == "." {
+		return start, denied
+	}
+	loc, denied := s.checkReadable(start)
+	if denied != nil {
+		return "", denied
+	}
+	if target, ok := s.worktreeRel(loc.Abs); ok {
+		start = target
+	}
+	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer
+	if dec, reason := auth.CheckRead(filepath.ToSlash(start)); dec == agent.DecisionDeny {
+		return "", &CallOutput{Content: toolName + ": " + reason, IsError: true}
+	}
+	return start, nil
 }
 
 func (s *sharedFSState) resolveSearchSubpath(raw string) (string, *CallOutput) {
@@ -353,22 +378,39 @@ func statWorkspaceEntry(root *os.Root, subPath string) (os.FileInfo, *CallOutput
 	return info, nil
 }
 
-func (s *sharedFSState) listWorkspaceFiles(ctx context.Context, startRel, toolName string) ([]string, *CallOutput) {
-	files, err := s.walkWorkspaceFiles(ctx, startRel)
-	if err != nil {
-		return nil, &CallOutput{Content: toolName + ": " + err.Error(), IsError: true}
-	}
-	return files, nil
+// walkedFiles is what a workspace search covers and what it had to leave out.
+type walkedFiles struct {
+	files  []string
+	denied int // files and directories the read rules refuse
 }
 
-func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string) ([]string, error) {
+// note tells the model what a search left out, so that an empty result is not
+// read as "it does not exist". It gives no names for denied paths, and is ""
+// when nothing was left out.
+func (w walkedFiles) note() string {
+	if w.denied == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n(left out by deny rules: %d paths)", w.denied)
+}
+
+func (s *sharedFSState) listWorkspaceFiles(ctx context.Context, startRel, toolName string) (walkedFiles, *CallOutput) {
+	walked, err := s.walkWorkspaceFiles(ctx, startRel)
+	if err != nil {
+		return walkedFiles{}, &CallOutput{Content: toolName + ": " + err.Error(), IsError: true}
+	}
+	return walked, nil
+}
+
+func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string) (walkedFiles, error) {
 	rootFS := s.wsRoot.FS()
 	walkRoot := filepath.ToSlash(startRel)
 	if walkRoot == "" {
 		walkRoot = "."
 	}
 
-	var files []string
+	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer
+	var out walkedFiles
 	err := fs.WalkDir(rootFS, walkRoot, func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -382,16 +424,11 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string)
 		if p == "." {
 			return nil
 		}
-		// WalkDir does not descend into symlinked directories, so only a real
-		// directory or a symlink can lead into ~/.kode or .git; plain files
-		// inherit their directory's verdict.
-		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
-			if s.searchHidden(p, d.Name()) {
-				if d.IsDir() {
-					return fs.SkipDir
-				}
-				return nil
+		if s.skipEntry(auth, p, d, &out) {
+			if d.IsDir() {
+				return fs.SkipDir
 			}
+			return nil
 		}
 		if d.IsDir() {
 			return nil
@@ -401,15 +438,41 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string)
 
 		// Verify target via *os.Root Stat so symlinks pointing outside WorkspaceRoot are rejected by the kernel.
 		if isRegularFileInRoot(s.wsRoot, relOS) {
-			files = append(files, p)
+			out.files = append(out.files, p)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return walkedFiles{}, err
 	}
-	slices.Sort(files)
-	return files, nil
+	slices.Sort(out.files)
+	return out, nil
+}
+
+// skipEntry reports entries grep and glob must leave out: the ones no search
+// may enter, and the ones auth's read rules refuse, which it counts.
+func (s *sharedFSState) skipEntry(auth *agent.Authorizer, slashRel string, d fs.DirEntry, out *walkedFiles) bool {
+	// WalkDir does not descend into symlinked directories, so only a real
+	// directory or a symlink can lead into ~/.kode or .git; plain files
+	// inherit their directory's verdict.
+	isLink := d.Type()&fs.ModeSymlink != 0
+	if (d.IsDir() || isLink) && s.searchHidden(slashRel, d.Name()) {
+		return true
+	}
+	if dec, _ := auth.CheckRead(slashRel); dec == agent.DecisionDeny {
+		out.denied++
+		return true
+	}
+	if !isLink {
+		return false
+	}
+	// A link is also refused when the rules deny where it leads.
+	loc, err := s.locate(filepath.FromSlash(slashRel))
+	if err != nil || s.resolvedReadDeny(auth, loc) != "" {
+		out.denied++
+		return true
+	}
+	return false
 }
 
 // WorktreesDir is where kode puts sub-agent git worktrees, relative to
