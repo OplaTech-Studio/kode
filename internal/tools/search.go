@@ -132,6 +132,9 @@ func (t *globTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	}
 
 	if totalMatched == 0 {
+		if hint, ok := bracesMatchedNothing("glob pattern", args.Pattern, walked); ok {
+			return hint, nil
+		}
 		return CallOutput{
 			Content: "no files matched pattern " + args.Pattern + walked.note(),
 			Summary: "0 files",
@@ -246,6 +249,9 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	if totalMatches == 0 {
 		content := "no matches found for pattern " + args.Pattern
 		if includeGlob != "" && included == 0 {
+			if hint, ok := bracesMatchedNothing("grep include", args.Include, walked); ok {
+				return hint, nil
+			}
 			content = "no files to search matching include " + args.Include
 		}
 		return CallOutput{Content: content + walked.note(), Summary: "0 matches"}, nil
@@ -558,25 +564,48 @@ func (s *sharedFSState) searchGlob(label, raw string) (string, *CallOutput) {
 		return "", &CallOutput{Content: fmt.Sprintf("%s %s %s", label, raw, why), IsError: true}
 	}
 	if filepath.IsAbs(pattern) {
-		rel, ok := s.worktreeRel(pattern)
-		if !ok {
+		if rel, ok := s.worktreeRel(pattern); ok {
+			pattern = rel
+		} else if !s.rootedAtWorkspace(pattern) {
 			return refuse("is outside the workspace; use a pattern relative to its root, such as src/*.go")
 		}
-		pattern = rel
 	}
 	pattern = normalizeSlashGlob(pattern)
-	for _, seg := range splitPathSegments(pattern) {
+	segs := splitPathSegments(pattern)
+	for _, seg := range segs {
 		if _, err := path.Match(seg, ""); err != nil {
 			return refuse("is not a valid glob")
 		}
 	}
-	if pattern != "" && !fs.ValidPath(strings.TrimSuffix(pattern, "/")) {
+	// Empty and "." segments are gone here; ".." is what remains invalid.
+	if len(segs) > 0 && !fs.ValidPath(strings.Join(segs, "/")) {
 		return refuse("is not a path inside the workspace")
 	}
-	if open := strings.IndexByte(pattern, '{'); open >= 0 && strings.Contains(pattern[open:], ",") {
-		return refuse("uses {a,b}, which is not supported; make one call per alternative")
-	}
 	return pattern, nil
+}
+
+// rootedAtWorkspace reports a pattern such as /src/*.go, whose leading slash
+// means the workspace root: it starts with a wildcard or a workspace entry.
+func (s *sharedFSState) rootedAtWorkspace(pattern string) bool {
+	segs := splitPathSegments(filepath.ToSlash(pattern))
+	if len(segs) == 0 {
+		return false
+	}
+	if strings.ContainsAny(segs[0], "*?[") {
+		return true
+	}
+	_, err := s.wsRoot.Lstat(segs[0])
+	return err == nil
+}
+
+// bracesMatchedNothing explains a pattern with braces that matched no file.
+// Braces are part of a file name here, not a list of alternatives.
+func bracesMatchedNothing(label, raw string, walked walkedFiles) (CallOutput, bool) {
+	if !strings.Contains(raw, "{") {
+		return CallOutput{}, false
+	}
+	why := " matched no file: braces are matched literally, so make one call per alternative"
+	return CallOutput{Content: label + " " + raw + why + walked.note(), IsError: true}, true
 }
 
 func matchDoublestar(pattern, candidate string) bool {

@@ -14,6 +14,8 @@ func TestSearchPatternsThatCannotMatchAreRefused(t *testing.T) {
 	e := newSearchEnv(t, nil, nil)
 	e.write(t, "src/a.ts", "needle\n")
 	e.write(t, "src/c.go", "needle\n")
+	e.write(t, "tpl/{a},{b}.txt", "needle\n")
+	e.write(t, "tpl/{{name}}.py", "needle\n")
 
 	for _, tc := range []struct {
 		pattern string
@@ -25,6 +27,15 @@ func TestSearchPatternsThatCannotMatchAreRefused(t *testing.T) {
 		{pattern: "src/[ab].ts", found: "src/a.ts"},
 		{pattern: filepath.Join(e.ws.WorktreeRoot, "src", "*.ts"), found: "src/a.ts"},
 		{pattern: "**/*.{ts,tsx}", refused: "one call per alternative"},
+		{pattern: "**/*.{ts}", refused: "braces are matched literally"},
+		// Braces in names match themselves.
+		{pattern: "tpl/{a},{b}.txt", found: "tpl/{a},{b}.txt"},
+		{pattern: "**/{{name}}.py", found: "tpl/{{name}}.py"},
+		// Spellings that name workspace files, from its root or with empty parts.
+		{pattern: "/src/*.ts", found: "src/a.ts"},
+		{pattern: "/**/*.go", found: "src/c.go"},
+		{pattern: "src//*.ts", found: "src/a.ts"},
+		{pattern: "src/./*.ts", found: "src/a.ts"},
 		{pattern: "src/[a.ts", refused: "not a valid glob"},
 		{pattern: "/etc/*.conf", refused: "outside the workspace"},
 		{pattern: "../x/*.go", refused: "not a path inside the workspace"},
