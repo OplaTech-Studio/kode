@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1342,5 +1343,39 @@ func TestEditFileAcceptsEveryLineRangeReadFileShows(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestPostEditGlobSupportsDoubleStar(t *testing.T) {
+	t.Parallel()
+	files := []string{"main.go", "a/b.go", "a/b/c.go", "src/a.go", "src/x/y.go", "lib/a.go"}
+	for _, tc := range []struct {
+		glob string
+		want []string
+	}{
+		{"**/*.go", files},
+		{"*.go", files},
+		{"src/**", []string{"src/a.go", "src/x/y.go"}},
+		{"src/**/*.go", []string{"src/a.go", "src/x/y.go"}},
+		{"src/*.go", []string{"src/a.go"}},
+	} {
+		t.Run(tc.glob, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			env.cfg.Hooks.PostEdit = []config.PostEditHook{{Name: "fmt", Glob: tc.glob, Command: []string{"fmt", "{file}"}}}
+			var ran []string
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+					ran = append(ran, filepath.ToSlash(spec.Args[0]))
+					return procgroup.Result{}, nil
+				}
+			})
+			for _, file := range files {
+				execToolOK(t, reg, "write_file", map[string]any{"path": file, "content": "package a\n"})
+			}
+			if !slices.Equal(ran, tc.want) {
+				t.Errorf("hook ran for %q, want %q", ran, tc.want)
+			}
+		})
 	}
 }

@@ -1578,9 +1578,7 @@ func filterMatchingHooks(hooks []config.PostEditHook, relPath string) []config.P
 	base := filepath.Base(slashRel)
 	matched := make([]config.PostEditHook, 0, len(hooks))
 	for _, item := range hooks {
-		okBase, _ := filepath.Match(item.Glob, base)
-		okRel, _ := filepath.Match(item.Glob, slashRel)
-		if okBase || okRel {
+		if matchDoublestar(item.Glob, base) || matchDoublestar(item.Glob, slashRel) {
 			matched = append(matched, item)
 		}
 	}
