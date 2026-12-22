@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -69,7 +70,7 @@ func TestShellDenyPathsRefuseWhatReadFileRefuses(t *testing.T) {
 			"cat a.txt .env",
 			"timeout 5 cat .env",
 			`cat "secrets/$f"`,
-			"cat **/e", // more than the check can follow counts as covered
+			"cat **/e", // the matches that can be checked include a link to .env
 		))
 	}
 }
@@ -329,4 +330,50 @@ func TestShellPathChecksDoNotFollowCdThroughCdpath(t *testing.T) {
 		"export CDPATH; cd sub && ls",
 		"grep -c CDPATH a.txt",
 	))
+}
+
+// manyFiles fills dir with more files than the path check follows one by one.
+func manyFiles(t *testing.T, dir string) {
+	t.Helper()
+	mustMkdir(t, dir)
+	for i := range 80 {
+		mustWrite(t, filepath.Join(dir, "f"+strconv.Itoa(i)+".go"), "package many\n")
+	}
+}
+
+var wideReads = []string{"cat many/*.go", "head -n 3 many/*.go", "tail -n 1 many/*", "cat many/**/*.go"}
+
+// Nothing can be denied a read when no rule names a path, however many files a
+// command reads.
+func TestShellReadingManyFilesNeedsNoApprovalWithoutPathRules(t *testing.T) {
+	t.Parallel()
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto"},
+		{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}},
+	} {
+		f := newFixture(t, perm, true)
+		manyFiles(t, filepath.Join(f.worktree, "many"))
+		runShellCases(t, f, allow(wideReads...))
+		runShellCases(t, f, allow("ls many/*.go", "grep -rn foo many/*.go", "wc -l **/*.go", "gofmt -l **/*.go"))
+		// The workspace check follows no more brace words than this, and asks.
+		runShellCases(t, f, ask("cat file{1..100}.txt"))
+	}
+}
+
+// A check that cannot follow every file asks: it has found nothing to deny.
+func TestShellReadingMoreFilesThanCanBeCheckedAsks(t *testing.T) {
+	t.Parallel()
+	for _, perm := range []config.PermissionsConfig{
+		{DenyPaths: denyPathsConfig},
+		{DenyCommands: []string{"read(secrets/**)"}},
+		{DenyCommands: []string{"cat secrets/"}},
+	} {
+		for _, mode := range shellModes {
+			perm.DefaultMode = mode
+			f := newFixture(t, perm, true)
+			manyFiles(t, filepath.Join(f.worktree, "many"))
+			runShellCases(t, f, ask(wideReads...))
+			runShellCases(t, f, ask("cat file{1..100}.txt"))
+		}
+	}
 }

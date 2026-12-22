@@ -259,9 +259,10 @@ func (c *pathChecker) landsAt(p string) string {
 // globEscape keeps the worktree's own name from being read as a pattern.
 var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 
-// glob returns the files pattern matches; ok is false when there are more than
-// maxGlobMatches or when zsh would match more than Go does ("**").
-func (c *pathChecker) glob(pattern string) (matches []string, ok bool) {
+// glob returns the files pattern matches, none when there are more than
+// maxGlobMatches. all is false then, and when zsh would match more than Go
+// does ("**").
+func (c *pathChecker) glob(pattern string) (matches []string, all bool) {
 	if c != nil {
 		if !filepath.IsAbs(pattern) {
 			pattern = c.worktree + "/" + pattern
@@ -275,7 +276,10 @@ func (c *pathChecker) glob(pattern string) (matches []string, ok bool) {
 		pattern = globEscape.Replace(literal) + pattern[len(literal):]
 	}
 	matches, err := filepath.Glob(pattern)
-	return matches, err == nil && len(matches) <= maxGlobMatches && !strings.Contains(pattern, "**")
+	if err != nil || len(matches) > maxGlobMatches {
+		return nil, false
+	}
+	return matches, !strings.Contains(pattern, "**")
 }
 
 // readable reports whether p lies inside the worktree and outside ~/.kode.

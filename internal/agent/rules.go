@@ -222,7 +222,7 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 			}
 		case *syntax.Word:
 			if !data[n] {
-				why = e.deniedWord(n, pathCandidates)
+				why = cmp.Or(e.deniedWord(n, pathCandidates))
 			}
 		}
 		near = cmp.Or(near, why)
@@ -233,6 +233,14 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 
 func (e *evaluation) hasDeny() bool {
 	return len(e.deny) > 0 || len(e.denyPaths) > 0
+}
+
+// guardsReads reports whether any rule can deny the read of a path.
+func (e *evaluation) guardsReads() bool {
+	return len(e.denyPaths) > 0 || slices.ContainsFunc(e.deny, func(rule []string) bool {
+		_, _, paren := cutParenRule(rule[0])
+		return paren || readDenyCommands[normCmd(rule[0])]
+	})
 }
 
 func (e *evaluation) scanShellString(st *syntax.Stmt, depth int) (reason, near string) {
@@ -267,11 +275,14 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 	for _, view := range ruleViews(words.known) {
 		switch cmd := normCmd(view[0]); {
 		case cmd == "git":
-			near = cmp.Or(near, e.firstDenied(call.Args[1:], gitPaths))
+			denial, unsure := e.firstDenied(call.Args[1:], gitPaths)
+			near = cmp.Or(near, denial, unsure)
 		case readDenyCommands[cmd]:
-			if why := e.firstDenied(call.Args[1:], pathCandidates); why != "" {
-				return why, ""
+			denial, unsure := e.firstDenied(call.Args[1:], pathCandidates)
+			if denial != "" {
+				return denial, ""
 			}
+			near = cmp.Or(near, unsure)
 			if words.vars && len(e.denyPaths) > 0 {
 				near = cmp.Or(near, "reads a path kode cannot check against deny_paths")
 			}
@@ -313,61 +324,69 @@ func printsInput(cmd syntax.Command) bool {
 	return found
 }
 
-func (e *evaluation) firstDenied(words []*syntax.Word, candidates func(string) []string) string {
+func (e *evaluation) firstDenied(words []*syntax.Word, candidates func(string) []string) (denial, unsure string) {
 	for _, w := range words {
-		if why := e.deniedWord(w, candidates); why != "" {
-			return why
+		why, open := e.deniedWord(w, candidates)
+		if why != "" {
+			return why, ""
 		}
+		unsure = cmp.Or(unsure, open)
 	}
-	return ""
+	return "", unsure
 }
 
-// deniedWord returns why a path that w may name must not be read, by
-// deny_paths or a read rule. candidates picks the parts of the text that may
-// be paths.
-func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string) string {
+// deniedWord judges the paths w may name against deny_paths and the read
+// rules; candidates picks the parts of the text that may be paths. denial is
+// why one must not be read, unsure why the check could not follow them all.
+func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string) (denial, unsure string) {
+	if !e.guardsReads() {
+		return "", ""
+	}
 	texts, ok := pathTexts(w)
 	if !ok {
-		return "expands to too many paths to check against deny_paths"
+		unsure = "expands to too many paths to check against deny_paths"
 	}
 	_, pattern := zshExpands(w)
 	for _, text := range texts {
 		for _, p := range candidates(text) {
 			for _, at := range e.paths.from(p) {
-				if why := e.deniedAt(at, pattern); why != "" {
-					return why
+				why, all := e.deniedAt(at, pattern)
+				if why != "" {
+					return why, ""
+				}
+				if !all {
+					unsure = "matches too many files to check against deny_paths"
 				}
 			}
 		}
 	}
-	return ""
+	return "", unsure
 }
 
 // deniedAt checks p, relative to the worktree, as written and where it lands
-// after symlinks; a pattern is checked by its matches too.
-func (e *evaluation) deniedAt(p string, pattern bool) string {
+// after symlinks; a pattern is checked by its matches too, and all is false
+// when not every one of them was.
+func (e *evaluation) deniedAt(p string, pattern bool) (denial string, all bool) {
 	if p == "" {
-		return ""
+		return "", true
 	}
-	names := []string{p}
+	names, all := []string{p}, true
 	if pattern {
-		matches, ok := e.paths.glob(p)
-		if !ok {
-			return "matches too many files to check against deny_paths"
-		}
+		var matches []string
+		matches, all = e.paths.glob(p)
 		names = append(names, matches...)
 	}
 	for _, name := range names {
 		if why := e.readDenial(name); why != "" {
-			return why
+			return why, all
 		}
 		if rel, ok := pathguard.LexicalRel(e.paths.landsAt("."), e.paths.landsAt(name)); ok {
 			if why := e.readDenial(rel); why != "" {
-				return why
+				return why, all
 			}
 		}
 	}
-	return ""
+	return "", all
 }
 
 // gitPaths returns the path in a git operand: "HEAD:.env", ":0:.env" and the
