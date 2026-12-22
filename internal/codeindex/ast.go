@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
@@ -79,7 +80,9 @@ func ParseFile(ctx context.Context, relPath string, src []byte) (ParsedFile, err
 		symbols = extractMarkdownHeadings(lines)
 	}
 
-	chunks := buildChunksFromSymbols(lines, symbols)
+	// Chunks are embedded and uploaded one by one, so keys are redacted
+	// before the text is cut.
+	chunks := buildChunksFromSymbols(splitSourceLines(memory.RedactPrivateKeys(normText)), symbols)
 
 	return ParsedFile{
 		RelPath:   relPath,
