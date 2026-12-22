@@ -266,11 +266,12 @@ func TestCtrlCFreesThePromptFromAStuckPaste(t *testing.T) {
 		parts []string // each arrives after a pause
 		want  string
 	}{
-		{"ctrl+c", []string{"\x03", "hello\r"}, "hello"},
-		{"ctrl+c of the kitty protocol", []string{"\x1b[99;5u", "hello\r"}, "hello"},
-		{"ctrl+c of xterm", []string{"\x1b[27;5;99~", "hello\r"}, "hello"},
+		{"ctrl+c", []string{"\x03", "hello", "\r"}, "hello"},
+		{"ctrl+c of the kitty protocol", []string{"\x1b[99;5u", "hello", "\r"}, "hello"},
+		{"ctrl+c of xterm", []string{"\x1b[27;5;99~", "hello", "\r"}, "hello"},
 		{"inside the text", []string{"\x03!ls\r" + pasteEndSeq, "\r"}, "stuck!ls\n"},
 		{"the rest comes after all", []string{"\x03", "more\r!ls\r" + pasteEndSeq, "\r"}, "more\n!ls\n"},
+		{"the rest comes after all, in blocks", []string{"\x03", "more\r!ls\r", "tail\r" + pasteEndSeq, "\r"}, "more\n!ls\ntail\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()

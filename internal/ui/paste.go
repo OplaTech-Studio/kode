@@ -26,6 +26,7 @@ const (
 type openPaste struct {
 	marker int
 	raw    []byte
+	lost   bool // Ctrl+C gave up on it, and the rest of it may still come
 }
 
 // cutOff handles an escape sequence of which only read has arrived. Without an
@@ -58,19 +59,29 @@ func (r *ctxReader) canceled() error {
 
 // pasteComing waits for input and reports whether it belongs to a paste whose
 // start is gone. The Esc of a marker can arrive so far ahead of the rest that
-// it was read as the Esc key; nobody types what follows it in one go. And what
-// comes before an end marker is the rest of a paste the user gave up on.
+// it was read as the Esc key; nobody types what follows it in one go. What
+// comes before an end marker is the rest of a paste, and so is a line break in
+// a block once Ctrl+C gave up on a paste: Enter is typed by itself.
 func (e *Editor) pasteComing() bool {
 	if e.paste.marker > 0 {
 		return true
 	}
 	next := e.arrived()
-	if bytes.HasPrefix(next, []byte(pasteStartSeq[1:])) {
+	head, _, ended := bytes.Cut(next, []byte(pasteEndSeq))
+	switch {
+	case bytes.HasPrefix(next, []byte(pasteStartSeq[1:])):
 		e.paste.marker = 1
-	} else if head, _, ok := bytes.Cut(next, []byte(pasteEndSeq)); ok && !bytes.Contains(head, []byte(pasteStartSeq)) {
+	case ended && !bytes.Contains(head, []byte(pasteStartSeq)), e.paste.lost && ranOn(next):
 		e.paste.marker = len(pasteStartSeq)
 	}
 	return e.paste.marker > 0
+}
+
+// ranOn reports a line break that came in one block with other input. Alt+Enter
+// and the start of a new paste are keys that do.
+func ranOn(block []byte) bool {
+	return len(block) > 1 && bytes.ContainsAny(block, "\r\n") &&
+		string(block) != "\x1b\r" && !bytes.HasPrefix(block, []byte(pasteStartSeq))
 }
 
 // resumeMarker reads the rest of a start marker and reports whether it was one.
@@ -115,6 +126,7 @@ func (e *Editor) readBracketedPasteBody() (inputEvent, error) {
 		if e.bufIn.Buffered() == 0 && !e.src.waitMore(pasteStall) {
 			if key := e.arrived(); slices.Contains(ctrlCForms, string(key)) {
 				_, _ = e.bufIn.Discard(len(key))
+				e.paste.lost = true
 				return inputEvent{kind: keyCtrlC}, nil
 			}
 		}
