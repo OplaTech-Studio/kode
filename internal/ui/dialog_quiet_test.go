@@ -107,8 +107,11 @@ func TestWhatTheUserOpenedDoesNotWait(t *testing.T) {
 			r.ed.dialogQuiet = time.Hour
 			r.ed.waitForQuiet(true)
 			before := r.buf.String()
-			done := make(chan error, 1)
-			go func() { done <- open(r) }()
+			done := make(chan struct{})
+			go func() {
+				_ = open(r) // only that it returns matters here
+				close(done)
+			}()
 			for r.buf.String() == before {
 				time.Sleep(time.Millisecond)
 			}
