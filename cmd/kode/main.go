@@ -92,6 +92,7 @@ func printUsage(w io.Writer) {
 		"      --permission-mode <mode>  Start in default, acceptEdits, auto or plan mode\n"+
 		"      --allow <prefix>          Allow commands starting with prefix without asking,\n"+
 		"                                e.g. --allow \"go test\"; repeatable, never saved\n"+
+		"      --max-steps <n>           Cap the steps of one turn (default 40)\n"+
 		"      --version                 Print the kode version and exit\n"+
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
 		"denied and reported on stderr. Use --allow or --permission-mode to permit it.\n"+
@@ -141,8 +142,12 @@ func parseFlags(args []string) (cliOptions, error) {
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print kode version and exit")
 	fs.StringVar(&opts.PermissionMode, "permission-mode", "", "start in default, acceptEdits, auto or plan mode")
 	fs.Var((*allowList)(&opts.Allow), "allow", "allow commands starting with this prefix (repeatable)")
+	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "cap the steps of one turn (0 keeps the default)")
 	if err := fs.Parse(normalizeResumeFlagArgs(args)); err != nil {
 		return cliOptions{}, err
+	}
+	if opts.MaxSteps < 0 {
+		return cliOptions{}, fmt.Errorf("--max-steps %d: want 0 (default) or more", opts.MaxSteps)
 	}
 	switch opts.PermissionMode {
 	case "", "default", "acceptEdits", "auto", "plan":

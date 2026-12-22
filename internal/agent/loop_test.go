@@ -982,3 +982,54 @@ func TestToolDoneEventShowsArgumentsRewrittenByAHook(t *testing.T) {
 		t.Fatalf("done event = %+v, want the rewritten command that actually ran", done)
 	}
 }
+
+func TestLoopTellsTheModelItsRealBudgetAtMilestones(t *testing.T) {
+	t.Parallel()
+
+	okTool := simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+		return agent.ToolResult{Content: "body"}, nil
+	})
+	for _, tc := range []struct {
+		name     string
+		maxSteps int
+		disable  bool
+		want     map[int]string // step -> note expected in its tool result
+	}{
+		{"cap 10", 10, false, map[int]string{5: "5 of 10 steps used, 5 left", 8: "8 of 10 steps used, 2 left", 9: "final tool step reached"}},
+		{"cap 25", 25, false, map[int]string{13: "13 of 25 steps used", 19: "19 of 25 steps used", 23: "23 of 25 steps used", 24: "final tool step reached"}},
+		{"notices off keep the final-step note", 10, true, map[int]string{9: "final tool step reached"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			steps := make([]scriptedStep, tc.maxSteps)
+			for i := range steps {
+				steps[i] = toolResp(llm.ToolCall{ID: fmt.Sprintf("c%d", i+1), Name: "read_file", Arguments: `{}`})
+			}
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{"read_file": okTool}}
+			sess, loop := newTestLoop(t, &scriptedLoopClient{steps: steps}, exec,
+				agent.LoopOptions{MaxSteps: tc.maxSteps, BudgetNotices: !tc.disable})
+			if _, err := loop.RunTurn(context.Background(), "do it", agent.TurnHooks{}); err != nil {
+				t.Fatalf("RunTurn: %v", err)
+			}
+			for _, m := range sess.History() {
+				if m.Role != llm.RoleTool {
+					continue
+				}
+				var step int
+				if _, err := fmt.Sscanf(m.ToolCallID, "c%d", &step); err != nil {
+					t.Fatalf("tool call id %q", m.ToolCallID)
+				}
+				want, noted := tc.want[step]
+				switch {
+				case noted && !strings.Contains(m.Content, want):
+					t.Errorf("step %d result %q, want it to contain %q", step, m.Content, want)
+				case !noted && m.Content != "body":
+					t.Errorf("step %d result %q, want the plain tool output", step, m.Content)
+				}
+				if strings.Contains(m.Content, "input tokens") && !strings.Contains(m.Content, "context window is") {
+					t.Errorf("step %d budget note lacks the context figure: %q", step, m.Content)
+				}
+			}
+		})
+	}
+}
