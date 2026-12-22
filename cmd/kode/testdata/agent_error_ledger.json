@@ -75,6 +75,17 @@
         "610302f fix(tools): prune exited background entries synchronously, changed production code with no test"
       ],
       "checks": ["touched-coverage"]
+    },
+    {
+      "id": "L9",
+      "class": "A gate that stays green without checking what it claims, or that the change under test can loosen by itself",
+      "examples": [
+        "make check runs fmt before lint, so CI reformatted unformatted code and then passed it (reproduced on main @ 9c12baf)",
+        "a debt entry typed into quality_baseline.json by hand, for a new 400-line function and with a review date in 2020, passed; so did the review date \"whenever\" (reproduced on main @ 9c12baf)",
+        "a package named internal/plans was skipped by every repository gate, because plans was skipped at any depth (reproduced on main @ 9c12baf)",
+        "a bare nolint comment let internal/textutil read the environment with no reason recorded (reproduced on main @ 9c12baf)"
+      ],
+      "checks": ["ratchet", "review-date", "tree-unchanged", "lint-suppression"]
     }
   ],
   "unchecked": [
