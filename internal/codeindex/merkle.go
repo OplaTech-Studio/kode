@@ -396,6 +396,27 @@ func loadGitignoreRules(root *os.Root, relOS string) []gitignoreRule {
 	return parseGitignore(string(raw))
 }
 
+// gitClassReplacer rewrites the bracket expressions git accepts and path.Match
+// does not: "!" negation, "]" first in a class and the named classes. Escapes
+// are listed so that an escaped bracket stays as written.
+var gitClassReplacer = strings.NewReplacer(
+	`\\`, `\\`, `\[`, `\[`,
+	`[!]`, `[^\]`, `[^]`, `[^\]`, `[]`, `[\]`, `[!`, `[^`,
+	`[:alpha:]`, `a-zA-Z`, `[:digit:]`, `0-9`, `[:alnum:]`, `a-zA-Z0-9`, `[:xdigit:]`, `0-9a-fA-F`,
+	`[:upper:]`, `A-Z`, `[:lower:]`, `a-z`, `[:space:]`, " \t", `[:blank:]`, " \t",
+)
+
+// foldPathCase lowers patterns and paths on macOS, where git sets
+// core.ignorecase for the case-insensitive file system.
+// ponytail: decided by platform; read core.ignorecase if a case-sensitive
+// volume or a Windows port needs it.
+func foldPathCase(s string) string {
+	if runtime.GOOS == "darwin" {
+		return strings.ToLower(s)
+	}
+	return s
+}
+
 func parseGitignore(text string) []gitignoreRule {
 	var rules []gitignoreRule
 	for rawLine := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
@@ -408,11 +429,7 @@ func parseGitignore(text string) []gitignoreRule {
 			negated = true
 			line = line[1:]
 		}
-		line = strings.TrimPrefix(line, `\#`)
-		line = strings.TrimPrefix(line, `\!`)
-		if line == "" {
-			continue
-		}
+		line = foldPathCase(gitClassReplacer.Replace(line))
 
 		dirOnly := false
 		if strings.HasSuffix(line, "/") {
@@ -460,6 +477,7 @@ func isIgnoredByStack(stack []gitignoreLayer, slashPath string, isDir bool) bool
 			}
 			rel = strings.TrimPrefix(rel, prefix)
 		}
+		rel = foldPathCase(rel)
 		for _, r := range layer.rules {
 			if r.matches(rel, isDir) {
 				ignored = !r.negated
@@ -513,6 +531,8 @@ func matchMemoizedSegments(pat, cand []string) bool {
 		switch {
 		case i == len(pat):
 			ok = j == len(cand)
+		case pat[i] == "**" && i == len(pat)-1:
+			ok = j < len(cand) // "gen/**" is what is inside gen, not gen itself
 		case pat[i] == "**":
 			for k := j; k <= len(cand) && !ok; k++ {
 				ok = dp(i+1, k)
