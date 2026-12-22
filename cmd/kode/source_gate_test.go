@@ -1,0 +1,145 @@
+package main
+
+import (
+	"go/ast"
+	"go/build"
+	"go/build/constraint"
+	"go/parser"
+	"go/token"
+	"io"
+	"path"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Source gates: what the files of the repository themselves may not do, so
+// that every file stays in front of the linters.
+
+// lintedTags are the constraints lint and deadcode build under: darwin and
+// linux, with or without cgo. A file behind any other tag ships or runs
+// without either of them ever reading it.
+var lintedTags = map[string]bool{"cgo": true, "darwin": true, "linux": true}
+
+// hiddenTags lists the tags of a constraint that could keep a file from the
+// linters. The integration tag is set by them, so a test may require it, but
+// nothing may be built only without it.
+func hiddenTags(expr constraint.Expr, isTest, negated bool) []string {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		if lintedTags[e.Tag] || e.Tag == "integration" && isTest && !negated {
+			return nil
+		}
+		return []string{e.Tag}
+	case *constraint.NotExpr:
+		return hiddenTags(e.X, isTest, true)
+	case *constraint.AndExpr:
+		return append(hiddenTags(e.X, isTest, negated), hiddenTags(e.Y, isTest, negated)...)
+	case *constraint.OrExpr:
+		return append(hiddenTags(e.X, isTest, negated), hiddenTags(e.Y, isTest, negated)...)
+	}
+	return []string{expr.String()}
+}
+
+// builtByName reports whether a file's name alone lets it compile on both
+// architectures of darwin, or on both of linux.
+func builtByName(name string) bool {
+	on := func(goos string) bool {
+		for _, arch := range []string{"amd64", "arm64"} {
+			ctx := build.Context{GOOS: goos, GOARCH: arch, Compiler: "gc", CgoEnabled: true,
+				OpenFile: func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("package p\n")), nil }}
+			if ok, err := ctx.MatchFile(".", name); err != nil || !ok {
+				return false
+			}
+		}
+		return true
+	}
+	return on("darwin") || on("linux")
+}
+
+// checkBuildConstraints rejects a constraint line or a file name that hides a
+// file from lint and deadcode.
+func checkBuildConstraints(fset *token.FileSet, file *ast.File, relPath string) []archViolation {
+	slashPath := filepath.ToSlash(relPath)
+	var violations []archViolation
+	report := func(line int, detail string) {
+		violations = append(violations, archViolation{Gate: "build-tag", Path: slashPath, Line: line, Detail: detail})
+	}
+	if !builtByName(path.Base(slashPath)) {
+		report(1, "the file name compiles on neither darwin nor linux as a whole, so no linter reads it there")
+	}
+	for _, group := range file.Comments {
+		if group.Pos() > file.Package {
+			break
+		}
+		for _, c := range group.List {
+			if !constraint.IsGoBuild(c.Text) && !constraint.IsPlusBuild(c.Text) {
+				continue
+			}
+			line := fset.PositionFor(c.Pos(), false).Line
+			expr, err := constraint.Parse(c.Text)
+			if err != nil {
+				report(line, "unreadable constraint: "+err.Error())
+				continue
+			}
+			if tags := hiddenTags(expr, strings.HasSuffix(slashPath, "_test.go"), false); len(tags) > 0 {
+				report(line, "tag "+strings.Join(tags, ", ")+" hides the file from lint and deadcode: "+
+					"only cgo, darwin and linux are allowed, and integration, never negated, in tests")
+			}
+		}
+	}
+	return violations
+}
+
+// parseGateFixture parses one in-memory file for a gate that reads comments.
+func parseGateFixture(t *testing.T, rel, src string) (*token.FileSet, *ast.File) {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parse fixture %s: %v", rel, err)
+	}
+	return fset, f
+}
+
+func TestBuildConstraintsKeepEveryFileLinted(t *testing.T) {
+	t.Parallel()
+
+	const goBuild = "//go:build "
+	for _, tc := range []struct {
+		rel, line string
+		ok        bool
+	}{
+		{"internal/p/a.go", goBuild + "!integration", false},
+		{"internal/p/a_test.go", goBuild + "!integration", false},
+		{"internal/p/a.go", goBuild + "integration", false},
+		{"internal/p/a_test.go", goBuild + "!(integration && darwin)", false},
+		{"internal/p/a_test.go", goBuild + "!race", false},
+		{"internal/p/a.go", goBuild + "ignore", false},
+		{"internal/p/a.go", goBuild + "windows", false},
+		{"internal/p/a.go", "// +build ignore", false},
+		{"internal/p/a.go", goBuild + "&&", false},
+		{"internal/p/a_windows.go", "", false},
+		{"internal/p/a_arm64.go", "", false},
+		{"internal/p/a_js_wasm_test.go", "", false},
+		{"internal/p/_a.go", "", false},
+		{"internal/p/a.go", goBuild + "cgo", true},
+		{"internal/p/a.go", goBuild + "!cgo", true},
+		{"internal/p/a.go", goBuild + "darwin || linux", true},
+		{"internal/p/a.go", goBuild + "!darwin && !linux", true},
+		{"internal/p/a_test.go", goBuild + "integration && darwin", true},
+		{"internal/p/a_linux.go", "", true},
+		{"internal/p/a_linux_test.go", "", true},
+		{"internal/p/linux.go", "", true},
+		{"internal/p/a.go", "// The files of this package build everywhere.", true},
+	} {
+		t.Run(tc.rel+" "+tc.line, func(t *testing.T) {
+			t.Parallel()
+			fset, f := parseGateFixture(t, tc.rel, tc.line+"\n\npackage p\n")
+			got := checkBuildConstraints(fset, f, tc.rel)
+			if (len(got) == 0) != tc.ok || len(got) > 0 && got[0].Gate != "build-tag" {
+				t.Fatalf("violations = %+v, want allowed = %v", got, tc.ok)
+			}
+		})
+	}
+}
