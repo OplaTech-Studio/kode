@@ -695,7 +695,7 @@
     {
       "rule": "cognitive",
       "key": "internal/codeindex:walkCandidates",
-      "value": 49,
+      "value": 43,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
