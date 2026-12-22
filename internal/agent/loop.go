@@ -485,7 +485,11 @@ type LoopOptions struct {
 	// on the first message of a session (memory.auto_recall: false, and
 	// sub-agents, which get their context from the parent).
 	DisableAutoRecall bool
-	LifecycleHooks    LifecycleHooks
+	// BudgetNotices adds notes that tell the model, at 50%, 75% and 90% of
+	// MaxSteps, how many steps and input tokens remain. Sub-agents run
+	// without them.
+	BudgetNotices  bool
+	LifecycleHooks LifecycleHooks
 }
 
 // Loop drives the multi-step ReAct reasoning and tool-execution cycle.
@@ -501,6 +505,7 @@ type Loop struct {
 	scopeCtx     func(ctx context.Context) context.Context
 	maxTurnInput int
 	autoRecall   bool
+	budgetNotes  bool
 	lifecycle    LifecycleHooks
 }
 
@@ -526,6 +531,7 @@ func NewLoop(opts LoopOptions) *Loop {
 		scopeCtx:     opts.ScopeContext,
 		maxTurnInput: cmp.Or(max(0, opts.MaxTurnInputTokens), defaultMaxTurnInputTokens),
 		autoRecall:   !opts.DisableAutoRecall,
+		budgetNotes:  opts.BudgetNotices,
 		lifecycle:    opts.LifecycleHooks,
 	}
 }
@@ -739,8 +745,8 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 
 		assistantMsg := cloneMessage(resp.Message)
 		toolMsgs, toolImages, action, batchErr := l.executeToolBatch(execCtx, step, assistantMsg.ToolCalls, &subagentsLeft, hooks)
-		if batchErr == nil && action == batchContinue && step == l.maxSteps-1 {
-			toolMsgs[len(toolMsgs)-1].Content += penultimateStepNote
+		if batchErr == nil && action == batchContinue {
+			toolMsgs[len(toolMsgs)-1].Content += l.stepNote(step, turnInput, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
 		}
 		workHistory = append(workHistory, assistantMsg)
 		workHistory = append(workHistory, toolMsgs...)
@@ -1107,4 +1113,39 @@ func InvalidToolArguments(toolName string, err error) ToolResult {
 		Content: fmt.Sprintf("invalid %s arguments: %v", toolName, err),
 		IsError: true,
 	}
+}
+
+// stepNote is what the tool results of step end with: the final-step
+// warning on the penultimate step, a budget note at a milestone, or nothing.
+func (l *Loop) stepNote(step, turnInput int, contextRatio float64) string {
+	switch {
+	case step == l.maxSteps-1:
+		return penultimateStepNote
+	case l.budgetNotes && isBudgetMilestone(step, l.maxSteps):
+		return budgetNote(step, l.maxSteps, turnInput, l.maxTurnInput, contextRatio)
+	}
+	return ""
+}
+
+// isBudgetMilestone reports whether step is the first step at or past 50%,
+// 75% or 90% of maxSteps. The penultimate step has its own note.
+func isBudgetMilestone(step, maxSteps int) bool {
+	if step >= maxSteps-1 {
+		return false
+	}
+	for _, pct := range []int{50, 75, 90} {
+		if step == (maxSteps*pct+99)/100 {
+			return true
+		}
+	}
+	return false
+}
+
+// budgetNote tells the model what it really has left, so it plans against
+// the actual step cap and token budget rather than an imagined one. It reads
+// no clock, and it is appended to a tool result before that result is sent,
+// so the history stays append-only.
+func budgetNote(step, maxSteps, turnInput, maxTurnInput int, contextRatio float64) string {
+	return fmt.Sprintf("\n[system note: budget: %d of %d steps used, %d left; this turn has sent %d of %d input tokens; the context window is %d%% full. Plan the remaining steps so the work ends verified before the steps run out.]",
+		step, maxSteps, maxSteps-step, turnInput, maxTurnInput, int(contextRatio*100))
 }
