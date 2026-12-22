@@ -16,8 +16,8 @@ import (
 // Ratchet: the debt lists and budgets are files in the repository, so a change
 // could raise its own limit and pass the gate that reads it. `make ratchet`
 // compares them with the merge base: debt only shrinks, a raised budget states
-// a new reason, linters stay on, and a new linter exclusion needs an allow
-// entry.
+// a new reason, linters and checks stay, and a new linter exclusion needs an
+// allow entry. A rule the base does not have yet may bring its existing debt.
 
 const (
 	ratchetSubcommand  = "ratchet"
@@ -31,6 +31,7 @@ func init() { testSubcommands[ratchetSubcommand] = runRatchet }
 
 // ratchetState is every file that can loosen a gate, read from one tree.
 type ratchetState struct {
+	checks   []string // the checks the error ledger names
 	quality  qualityBaseline
 	deadcode string
 	budgets  resourceBudgets
@@ -57,6 +58,13 @@ func readRatchetState(root string) (ratchetState, error) {
 	}
 	if s.budgets, err = readResourceBudgets(filepath.Join(root, gatePackageDir, resourceBudgetsPath)); err != nil {
 		return s, err
+	}
+	ledger, err := readErrorLedger(filepath.Join(root, gatePackageDir, errorLedgerPath))
+	if err != nil {
+		return s, err
+	}
+	for _, e := range ledger.Entries {
+		s.checks = append(s.checks, e.Checks...)
 	}
 	raw, err := os.ReadFile(filepath.Join(root, gatePackageDir, deadcodeDebtPath))
 	if err != nil {
@@ -109,22 +117,26 @@ func added(base, head []string) []string {
 
 // judgeRatchet returns every way head is looser than base.
 func judgeRatchet(base, head ratchetState) []string {
-	out := slices.Concat(judgeDebtRatchet(base.quality.Debt, head.quality.Debt), judgeBudgetRatchet(base.budgets, head.budgets))
+	out := slices.Concat(judgeDebtRatchet(base, head), judgeBudgetRatchet(base.budgets, head.budgets))
+	for _, c := range added(head.checks, base.checks) {
+		out = append(out, fmt.Sprintf("[%s] the check was removed from %s", c, errorLedgerPath))
+	}
 	for _, d := range added(deadcodeDebt(base.deadcode), deadcodeDebt(head.deadcode)) {
 		out = append(out, "[deadcode] "+d+" was added as debt: delete the function")
 	}
 	return append(out, judgeLintRatchet(base.lint, head.lint, head.quality.Allow)...)
 }
 
-func judgeDebtRatchet(base, head []qualityEntry) []string {
+func judgeDebtRatchet(base, head ratchetState) []string {
 	debt := map[[2]string]int{}
-	for _, e := range base {
+	for _, e := range base.quality.Debt {
 		debt[[2]string{e.Rule, e.Key}] = e.Value
 	}
 	var out []string
-	for _, e := range head {
+	for _, e := range head.quality.Debt {
 		was, ok := debt[[2]string{e.Rule, e.Key}]
 		switch {
+		case !slices.Contains(base.checks, e.Rule): // a new rule records what it found
 		case !ok:
 			out = append(out, fmt.Sprintf("[%s] %s was added to the debt list: fix it, or give it an allow entry with an architectural reason", e.Rule, e.Key))
 		case e.Value > was:
@@ -197,6 +209,15 @@ func runRatchet() {
 			fmt.Printf("::warning title=New quality exception::[%s] %s: %s (review by %s)\n", e.Rule, e.Key, e.Reason, e.ReviewBy)
 		}
 	}
+	for _, c := range added(base.checks, head.checks) {
+		n := 0
+		for _, e := range head.quality.Debt {
+			if e.Rule == c {
+				n++
+			}
+		}
+		fmt.Printf("::notice title=New quality check::%s, with %d existing violations recorded as debt\n", c, n)
+	}
 	if n := overdue(head.quality.Debt, time.Now()); n > 0 {
 		fmt.Printf("::warning title=Overdue quality debt::%d debt entries are past their review date\n", n)
 	}
@@ -222,7 +243,7 @@ func TestRatchetRejectsLoosening(t *testing.T) {
 	t.Parallel()
 
 	state := func() ratchetState {
-		var s ratchetState
+		s := ratchetState{checks: []string{ruleFuncLines, ruleClone}}
 		s.quality.Debt = []qualityEntry{{ruleFuncLines, "internal/p:f", 200, "debt", "2027-01-01"}}
 		s.deadcode = "# note\ndebt internal/p Old 2027-01-01 existing\n"
 		s.budgets.Prompt = []promptBudget{{"print", 100, 1000, 10, "measured"}}
@@ -247,6 +268,11 @@ func TestRatchetRejectsLoosening(t *testing.T) {
 		{"debt added", func(s *ratchetState) {
 			s.quality.Debt = append(s.quality.Debt, qualityEntry{ruleClone, "a ~ b", 0, "debt", "2027-01-01"})
 		}, "[clone] a ~ b was added"},
+		{"debt of a rule the base does not have", func(s *ratchetState) {
+			s.checks = append(s.checks, "new-rule")
+			s.quality.Debt = append(s.quality.Debt, qualityEntry{"new-rule", "internal/p:f", 0, "debt", "2027-01-01"})
+		}, ""},
+		{"check removed", func(s *ratchetState) { s.checks = s.checks[1:] }, "[func-lines] the check was removed"},
 		{"dead function added as debt", func(s *ratchetState) { s.deadcode += "debt internal/p New 2027-01-01 later\n" }, "internal/p New was added"},
 		{"prompt budget raised silently", func(s *ratchetState) { s.budgets.Prompt[0].Tools = 11 }, "print was raised with the old reason"},
 		{"prompt budget raised with a reason", func(s *ratchetState) {

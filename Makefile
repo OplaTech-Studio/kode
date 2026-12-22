@@ -68,7 +68,7 @@ binary-budget:
 # base: a change may tighten them but not loosen them. CI passes BASE and must
 # find it; a copy without the base branch (a source archive) only says so.
 BASE ?= origin/main
-RATCHET_FILES = .golangci.yml cmd/kode/testdata/quality_baseline.json $(DEADCODE_BASELINE) cmd/kode/testdata/resource_budgets.json
+RATCHET_FILES = .golangci.yml cmd/kode/testdata/quality_baseline.json $(DEADCODE_BASELINE) cmd/kode/testdata/resource_budgets.json cmd/kode/testdata/agent_error_ledger.json
 ratchet:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	if ! base=$$(git merge-base $(BASE) HEAD 2>/dev/null); then \

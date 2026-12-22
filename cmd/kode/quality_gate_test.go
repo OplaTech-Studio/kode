@@ -890,6 +890,36 @@ func TestQualityBaselineReviewDates(t *testing.T) {
 	}
 }
 
+// errorLedger is testdata/agent_error_ledger.json: each error class agents made
+// here and the checks that catch it.
+type errorLedger struct {
+	About   string `json:"about"`
+	Entries []struct {
+		ID       string   `json:"id"`
+		Class    string   `json:"class"`
+		Examples []string `json:"examples"`
+		Checks   []string `json:"checks"`
+	} `json:"entries"`
+	Unchecked []struct {
+		Class  string `json:"class"`
+		Reason string `json:"reason"`
+	} `json:"unchecked"`
+}
+
+func readErrorLedger(path string) (errorLedger, error) {
+	var l errorLedger
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return l, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&l); err != nil {
+		return l, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return l, nil
+}
+
 // TestQualityRulesTraceToLedger keeps checks and the error ledger in step:
 // every check answers a recorded error class with real examples, every check
 // the ledger names exists, and the checks that run outside this file are
@@ -897,27 +927,9 @@ func TestQualityBaselineReviewDates(t *testing.T) {
 func TestQualityRulesTraceToLedger(t *testing.T) {
 	t.Parallel()
 
-	raw, err := os.ReadFile(errorLedgerPath)
+	ledger, err := readErrorLedger(errorLedgerPath)
 	if err != nil {
 		t.Fatal(err)
-	}
-	var ledger struct {
-		About   string `json:"about"`
-		Entries []struct {
-			ID       string   `json:"id"`
-			Class    string   `json:"class"`
-			Examples []string `json:"examples"`
-			Checks   []string `json:"checks"`
-		} `json:"entries"`
-		Unchecked []struct {
-			Class  string `json:"class"`
-			Reason string `json:"reason"`
-		} `json:"unchecked"`
-	}
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&ledger); err != nil {
-		t.Fatalf("parse %s: %v", errorLedgerPath, err)
 	}
 
 	known := map[string]bool{
