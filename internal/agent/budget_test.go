@@ -31,9 +31,10 @@ func (f *fakeCompactionProvider) RecordUsage(_ config.ModelSpec, u llm.TokenUsag
 }
 
 type staticReplyClient struct {
-	reply string
-	usage llm.TokenUsage
-	reqs  []llm.ChatRequest
+	reply  string
+	finish string
+	usage  llm.TokenUsage
+	reqs   []llm.ChatRequest
 }
 
 func (s *staticReplyClient) StreamChat(_ context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
@@ -44,9 +45,10 @@ func (s *staticReplyClient) StreamChat(_ context.Context, req llm.ChatRequest, o
 		}
 	}
 	return llm.ChatResponse{
-		Message:  llm.Message{Role: llm.RoleAssistant, Content: s.reply},
-		Usage:    s.usage,
-		HasUsage: s.usage.InputTokens > 0 || s.usage.OutputTokens > 0,
+		Message:      llm.Message{Role: llm.RoleAssistant, Content: s.reply},
+		FinishReason: s.finish,
+		Usage:        s.usage,
+		HasUsage:     s.usage.InputTokens > 0 || s.usage.OutputTokens > 0,
 	}, nil
 }
 
@@ -537,5 +539,96 @@ func TestBudgetCompactionTranscriptIsCappedKeepingRecentContent(t *testing.T) {
 	}
 	if last := out[len(out)-1]; last.Content != "current" {
 		t.Fatalf("current prompt lost: %+v", last)
+	}
+}
+
+// compactorHistory is a finished turn with a bulky tool result, then the
+// running turn's prompt.
+func compactorHistory() []llm.Message {
+	return []llm.Message{
+		{Role: llm.RoleUser, Content: "never touch the payments module; port the parser to Go"},
+		toolCallMsg("o1"), toolResultMsg("o1"),
+		{Role: llm.RoleAssistant, Content: "ported the lexer; the parser is next"},
+		{Role: llm.RoleUser, Content: "go on"},
+	}
+}
+
+func compactorProvider(reply, finish string) (*staticReplyClient, *fakeCompactionProvider) {
+	client := &staticReplyClient{reply: reply, finish: finish, usage: llm.TokenUsage{InputTokens: 10}}
+	return client, &fakeCompactionProvider{client: client, spec: config.ModelSpec{Model: "m", ContextWindow: 10000}}
+}
+
+// A compactor that answers with no text, or only the start of a summary, must
+// not replace the conversation.
+func TestCompactionWithoutACompleteSummaryKeepsTheHistory(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct{ name, reply, finish string }{
+		{"empty", "", "stop"},
+		{"whitespace only", " \n\t", "stop"},
+		{"cut off at the output limit", "## Goal & User Constraints\n- never", "length"},
+		{"filtered", "## Goal", "content_filter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, provider := compactorProvider(tc.reply, tc.finish)
+			out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), compactorHistory(), provider)
+			if err == nil || out != nil {
+				t.Fatalf("ForceCompact = (%+v, %v), want an error and no history", out, err)
+			}
+			if len(provider.recorded) != 1 {
+				t.Errorf("recorded usage %v, want the rejected reply counted", provider.recorded)
+			}
+			assertCompactCommandKeepsHistory(t, provider)
+			assertAutomaticCompactionOnlyPrunes(t, tc.reply, tc.finish)
+		})
+	}
+
+	t.Run("complete reply still compacts", func(t *testing.T) {
+		t.Parallel()
+		_, provider := compactorProvider("## Goal\n- port the parser", "stop")
+		out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), compactorHistory(), provider)
+		if err != nil || len(out) != 2 || !strings.Contains(out[0].Content, "port the parser") {
+			t.Fatalf("ForceCompact = (%+v, %v), want a checkpoint", out, err)
+		}
+	})
+}
+
+func assertCompactCommandKeepsHistory(t *testing.T, provider agent.CompactionModelProvider) {
+	t.Helper()
+	sess, err := agent.NewSession(agent.SessionOptions{
+		Prefix:         agent.PrefixOptions{BaseSystemPrompt: "Prefix."},
+		InitialHistory: compactorHistory(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary, err := sess.Compact(context.Background(), provider); err == nil {
+		t.Fatalf("Session.Compact reported success: %q", summary)
+	}
+	if got, want := fmt.Sprint(sess.History()), fmt.Sprint(compactorHistory()); got != want {
+		t.Fatalf("history changed:\n%s", got)
+	}
+}
+
+func assertAutomaticCompactionOnlyPrunes(t *testing.T, reply, finish string) {
+	t.Helper()
+	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Prefix."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, provider := compactorProvider(reply, finish)
+	history := compactorHistory()
+	bt := agent.NewBudgetTracker()
+	bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 8500}, true)
+	out, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, provider)
+	if err != nil {
+		t.Fatalf("a rejected summary aborted the turn: %v", err)
+	}
+	if out[0].Content != history[0].Content || action.Kind != agent.BudgetActionPruned || !isPrunedStub(out[2].Content) {
+		t.Fatalf("want the history kept and its old tool result pruned, got %+v: %q", action, out[0].Content)
+	}
+	if _, _, err := bt.MaybeMaintain(context.Background(), snap, out, 10000, provider); err != nil || len(client.reqs) != 1 {
+		t.Fatalf("compactor asked %d times (err %v), want once", len(client.reqs), err)
 	}
 }
