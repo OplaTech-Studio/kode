@@ -136,6 +136,10 @@
     {
       "class": "Vet findings and data races",
       "reason": "already enforced: govet runs in the default golangci-lint set and make test runs every package with -race"
+    },
+    {
+      "class": "A copied function with some of its loops moved into a helper",
+      "reason": "the clone check compares whole functions, so the two halves fall under its similarity threshold (reproduced on main @ 95c0bdf); a lower threshold reports parallel functions that are not copies, and no safe measure is known"
     }
   ]
 }
