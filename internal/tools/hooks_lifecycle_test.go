@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1310,5 +1311,32 @@ func TestPreToolUseGuardSeesTheArgumentsThatRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The trust check hashes the files a project hook names before any tool call:
+// a FIFO among them must not hang it.
+func TestProjectHookNamingAFIFODoesNotBlockToolCalls(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.ProjectHooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Command: []string{"cat", "pipe"}}}
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "a.txt", "x\n")
+	if err := syscall.Mkfifo(filepath.Join(env.ws.WorktreeRoot, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	args := mustJSON(t, map[string]any{"path": "a.txt"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := reg.Execute(context.Background(), "read_file", args)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("read_file is blocked on the FIFO a project hook names")
 	}
 }
