@@ -383,6 +383,14 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 			}
 		}
 	}
+	// "$d/.env" names the file whatever $d is, so it asks. The directory is
+	// unknown, so nothing is matched against the files of this one.
+	tails, _ := braceTexts(w, tailText)
+	for _, tail := range tails {
+		for _, p := range candidates(tail) {
+			unsure = cmp.Or(unsure, e.covered(p))
+		}
+	}
 	return "", unsure
 }
 

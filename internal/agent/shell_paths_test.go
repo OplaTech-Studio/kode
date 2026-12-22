@@ -609,3 +609,31 @@ func TestShellAutoModeAllowsTheCurrentDirectorysNameAndLength(t *testing.T) {
 		"cat ${PWD%/*}/other/.env",
 	))
 }
+
+// A covered file written out after a variable is named all the same, whatever
+// the command.
+func TestShellDenyPathsSeeAFileWrittenAfterAVariable(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: denyPathsConfig}, true)
+	deniedFiles(t, f.worktree)
+	runShellCases(t, f, ask(
+		`git show "$sha:.env"`,
+		"for c in $(git rev-list HEAD); do git show $c:.env; done",
+		`git log -p "$r:secrets/prod.txt"`,
+		`ROOT=$(git rev-parse --show-toplevel); grep TOKEN "$ROOT/.env"`,
+		`cp "$ROOT/.env" x`,
+		`nl "$d"/secrets/prod.txt`,
+		`nl "${d}/server.pem"`,
+		`grep x "$(pwd)"//.env`,
+		`grep x "$d"/{a.txt,.env}`,
+		`base64 --input="$d/.env"`,
+		`grep x "$d/../.env"`,
+	))
+	runShellCases(t, f, allow(
+		`grep x "$d/.env.example"`,
+		`git show "$sha:README.md"`,
+		`cp "$d/a.txt" x`,
+		`echo "$name.pem" "$a:$b"`,
+		`rm -f "$build"/*`,
+	))
+}

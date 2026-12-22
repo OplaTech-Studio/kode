@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -554,15 +555,20 @@ const maxBraceWords = 64
 // pathTexts renders w for the outside-path check, one text per brace
 // expansion. ok is false when w expands to more than maxBraceWords words.
 func pathTexts(w *syntax.Word) (texts []string, ok bool) {
+	return braceTexts(w, pathText)
+}
+
+// braceTexts is pathTexts with each brace expansion written by render.
+func braceTexts(w *syntax.Word, render func([]syntax.WordPart) string) (texts []string, ok bool) {
 	split := *w
 	if !syntax.SplitBraces(&split) {
-		return []string{pathText(w.Parts)}, true
+		return []string{render(w.Parts)}, true
 	}
 	for bw, err := range expand.BracesSeq(nil, &split) {
 		if err != nil || len(texts) == maxBraceWords {
 			return texts, false
 		}
-		texts = append(texts, pathText(bw.Parts))
+		texts = append(texts, render(bw.Parts))
 	}
 	return texts, true
 }
@@ -590,6 +596,37 @@ func pathText(parts []syntax.WordPart) string {
 // zshBrackets writes unquoted brackets as Go's matcher reads them: "[!" is
 // the negation "[^", and "[\^" holds a literal "^", which "[:punct:]" covers.
 var zshBrackets = strings.NewReplacer("[!", "[^", `[\^`, "[[:punct:]")
+
+// tailText is what parts hold after their last expansion kode cannot read,
+// when that starts a path of its own: ".env" for "$d/.env", ":.env" for
+// "$sha:.env".
+func tailText(parts []syntax.WordPart) string {
+	var sb strings.Builder
+	if !writeTail(&sb, parts) {
+		return ""
+	}
+	switch s := sb.String(); {
+	case strings.HasPrefix(s, "/"):
+		return strings.TrimPrefix(path.Clean(s), "/") // ".." cannot climb above it
+	case strings.HasPrefix(s, ":"):
+		return s
+	}
+	return ""
+}
+
+// writeTail leaves in sb what follows the last expansion of parts that cannot
+// be read, and reports whether there is one.
+func writeTail(sb *strings.Builder, parts []syntax.WordPart) (unread bool) {
+	for _, part := range parts {
+		if q, ok := part.(*syntax.DblQuoted); ok {
+			unread = writeTail(sb, q.Parts) || unread
+		} else if !renderPath(sb, []syntax.WordPart{part}) {
+			sb.Reset()
+			unread = true
+		}
+	}
+	return unread
+}
 
 // renderPath writes parts as a path and reports whether all of it is known.
 // What kode cannot follow ("${PWD:h}", "$=HOME") is written as "~", so it is
