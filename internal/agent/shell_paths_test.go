@@ -379,6 +379,54 @@ func TestShellReadingMoreFilesThanCanBeCheckedAsks(t *testing.T) {
 	}
 }
 
+// A wildcard follows links, so a glob is judged by what it reaches and not by
+// its text.
+func TestShellAutoModeFollowsAGlobThroughALink(t *testing.T) {
+	t.Parallel()
+	f := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
+	outside := filepath.Join(filepath.Dir(f.worktree), "outside", "private.txt")
+	mustSymlink(t, outside, filepath.Join(f.worktree, "sub", "leak"))
+	mustSymlink(t, outside, filepath.Join(f.worktree, ".hidden-leak"))
+	runShellCases(t, f, ask(
+		"cat sub/d*/private.txt",
+		"cat o*/private.txt",
+		"cat sub/[d]ata/private.txt",
+		"cat su?/data/private.txt",
+		"cat $PWD/o*/private.txt",
+		"cat s{u,}b/d*/private.txt",
+		"cd sub && cat d*/private.txt",
+		"cat --file=o*/private.txt",
+		"cat sub/le*",
+		"cat sub/le*(N)",
+		"cat .hidden*",
+		"cat ***/private.txt",
+		"cat **/leak",
+		"cat **/.hidden-leak",
+		"cat **/data/private.txt",
+		"cat sub/**/le?k",
+		"touch o*/x",
+		"rm o*/private.txt",
+		"echo x > o*/x",
+		"ls o*",
+	))
+	runShellCases(t, f, allow(
+		"cat sub/*.txt",
+		"cat sub/x*(N)",
+		"cat *.txt",
+		"wc -l *.md a.t?t",
+		"ls linkdir-*",
+		"ls s*b",
+		"cat linkdir-target/*",
+		"cat /usr/include/std*.h",
+		"wc -l **/*.txt",
+		"wc -l sub/**/x.txt",
+		"find . -name '*.go'",
+	))
+	// A glob qualifier or option that makes "*" match dot files is read too.
+	denied := envFixture(t, "auto")
+	runShellCases(t, denied, ask("grep x *(D)", "grep x .e*(n)v"))
+}
+
 // The person approves the command as a whole, so asking about a deny rule must
 // not lose the network the command needs.
 func TestShellPlanKeepsTheNetworkWhenADenyRuleNearlyMatches(t *testing.T) {

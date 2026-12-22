@@ -229,6 +229,8 @@ func zshExpands(w *syntax.Word) (expands, pattern bool) {
 				return true, false
 			}
 			atStart = atStart && len(p.Parts) == 0
+		case *syntax.ExtGlob:
+			pattern = true
 		}
 	}
 	return expands, pattern
@@ -535,6 +537,9 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
 				return false
 			}
 			sb.WriteString(text)
+		case *syntax.ExtGlob:
+			// zsh reads "x*(N)" and "x?(a|b)" as globs; "*" covers what they match.
+			sb.WriteString("*")
 		case *syntax.DblQuoted:
 			if !renderPath(sb, p.Parts) {
 				return false

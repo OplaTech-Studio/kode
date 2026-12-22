@@ -50,6 +50,9 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 			switch n := node.(type) {
 			case *syntax.Assign:
 				c.dots = c.dots || n.Name != nil && n.Name.Value == "options"
+			case *syntax.ExtGlob:
+				// The D qualifier of "*(D)" matches dot files too.
+				c.dots = c.dots || n.Pattern != nil && strings.Contains(n.Pattern.Value, "D")
 			case *syntax.Stmt:
 				if script, _, found, readable := shellString(n); found && readable {
 					if sub, err := parseShell(script); err == nil {
@@ -299,6 +302,70 @@ var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 // maxGlobMatches. all is false then, and when zsh would match more than Go
 // does ("**").
 func (c *pathChecker) glob(pattern string) (matches []string, all bool) {
+	matches, err := c.expand(pattern)
+	if err != nil || len(matches) > maxGlobMatches {
+		return nil, false
+	}
+	return matches, !strings.Contains(pattern, "**")
+}
+
+// maxLinkMatches bounds the matches of one wildcard checked for links that lead
+// out of the workspace; more count as leading out.
+const maxLinkMatches = 4096
+
+// linksOut reports whether zsh's expansion of pattern, a path inside the
+// workspace as written, may leave it through a link: by a match, or by a
+// directory a wildcard passes through.
+func (c *pathChecker) linksOut(pattern string) bool {
+	if c == nil {
+		return false
+	}
+	// "**/" stands for no directory as well as for any number of them.
+	if before, after, found := strings.Cut(pattern, "**/"); found && !strings.HasSuffix(before, "*") &&
+		(c.outside(before+after) || c.linksOut(before+after)) {
+		return true
+	}
+	for i := 1; i <= len(pattern); i++ {
+		prefix := pattern[:i]
+		if i < len(pattern) && pattern[i] != '/' || !strings.ContainsAny(prefix, "*?[") {
+			continue
+		}
+		if strings.Contains(prefix, "***") {
+			return true // zsh follows links all the way down
+		}
+		if prefix == "**" || strings.HasSuffix(prefix, "/**") {
+			continue // "**/" alone follows none
+		}
+		// ponytail: "**/" is expanded one directory deep, as Go does, so a
+		// linked file further down goes unseen, as under "grep -R".
+		matches, err := c.expand(prefix)
+		matches = slices.DeleteFunc(matches, func(m string) bool { return linkedRecursion(prefix, m) })
+		if err != nil || len(matches) > maxLinkMatches ||
+			slices.ContainsFunc(matches, func(m string) bool { return !c.inside(m) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// linkedRecursion reports whether match passes a link where pattern has "**",
+// which zsh does not follow. The two are aligned from the end.
+func linkedRecursion(pattern, match string) bool {
+	want, got := strings.Split(filepath.Clean(pattern), "/"), strings.Split(match, "/")
+	for i, part := range want {
+		n := len(got) - len(want) + i + 1
+		if part != "**" || n <= 0 {
+			continue
+		}
+		if info, err := os.Lstat(strings.Join(got[:n], "/")); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// expand returns the files zsh matches for pattern, read by Go's rules.
+func (c *pathChecker) expand(pattern string) ([]string, error) {
 	if c != nil {
 		if !filepath.IsAbs(pattern) {
 			pattern = c.worktree + "/" + pattern
@@ -315,10 +382,7 @@ func (c *pathChecker) glob(pattern string) (matches []string, all bool) {
 	if c != nil && !c.dots {
 		matches = slices.DeleteFunc(matches, func(m string) bool { return hiddenMatch(pattern, m) })
 	}
-	if err != nil || len(matches) > maxGlobMatches {
-		return nil, false
-	}
-	return matches, !strings.Contains(pattern, "**")
+	return matches, err
 }
 
 // readable reports whether p lies inside the worktree and outside ~/.kode.

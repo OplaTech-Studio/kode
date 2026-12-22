@@ -411,10 +411,14 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 		return "expands to too many paths to check"
 	}
 	partial := !renderPath(&strings.Builder{}, w.Parts)
+	_, pattern := zshExpands(w)
 	for _, text := range texts {
 		for _, p := range pathCandidates(text) {
 			if !slices.ContainsFunc(e.paths.from(p), func(q string) bool {
-				return e.paths.outside(q) && !e.paths.systemReadOK(q, use, partial)
+				if e.paths.outside(q) {
+					return !e.paths.systemReadOK(q, use, partial)
+				}
+				return pattern && e.paths.linksOut(q)
 			}) {
 				continue
 			}
