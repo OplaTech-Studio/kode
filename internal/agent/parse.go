@@ -171,6 +171,12 @@ func readCall(words []*syntax.Word) callWords {
 	return c
 }
 
+// inexact reports whether kode sees less than zsh will: a word it cannot read
+// or a pattern.
+func (c callWords) inexact() bool {
+	return c.gaps || len(c.patterns) > 0
+}
+
 // nameHidden reports whether the program a call runs is itself unreadable,
 // alone or behind wrappers ("$X -rf b", "timeout 5 $X -rf b").
 func (c callWords) nameHidden() bool {

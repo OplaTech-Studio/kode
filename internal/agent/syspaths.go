@@ -89,7 +89,7 @@ func markOperandUses(call *syntax.CallExpr, uses map[*syntax.Word]wordUse) {
 		switch cmd := normCmd(view[0]); {
 		case writesOperands(cmd, view):
 			use = max(use, useWrite)
-		case cmd == "cd" || cmd == "pushd":
+		case chdirCmds[cmd]:
 			use = max(use, useChdir)
 		case cmd == "ls":
 			use = max(use, useList)
@@ -124,7 +124,6 @@ func (c *pathChecker) systemReadOK(s string, use wordUse, partial bool) bool {
 	if c == nil || use >= useChdir {
 		return false
 	}
-	s = c.expandTilde(s)
 	i := strings.IndexAny(s, "*?[")
 	if i < 0 {
 		return c.pathReadOK(s, use, partial)

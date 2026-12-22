@@ -125,3 +125,95 @@ func TestShellDenyPathsHoldWhenTheWorktreeIsOpenedThroughASymlink(t *testing.T) 
 		}
 	}
 }
+
+// cdFixture has sub/data, a link a cloned repository could carry that leads
+// outside the worktree.
+func cdFixture(t *testing.T, perm config.PermissionsConfig) fixture {
+	t.Helper()
+	f := newFixture(t, perm, true)
+	outside := filepath.Join(filepath.Dir(f.worktree), "outside")
+	mustWrite(t, filepath.Join(outside, "private.txt"), "x\n")
+	deniedFiles(t, f.worktree)
+	mustWrite(t, filepath.Join(f.worktree, "sub", "x.txt"), "x\n")
+	mustSymlink(t, outside, filepath.Join(f.worktree, "sub", "data"))
+	return f
+}
+
+// After cd the shell resolves operands in that directory, so "cd D && X P" is
+// never weaker than "X D/P".
+func TestShellPathChecksFollowCd(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ program, dir, path string }{
+		{"cat", "sub", "data/private.txt"},
+		{"ls", "sub", "data"},
+		{"touch", "sub", "data/new"},
+		{"rm", "sub", "data/private.txt"},
+		{"cat", "sub", "../../outside/private.txt"},
+	}
+	for _, mode := range shellModes {
+		f := cdFixture(t, config.PermissionsConfig{DefaultMode: mode})
+		for _, tc := range cases {
+			direct := tc.program + " " + tc.dir + "/" + tc.path
+			if plan := f.auth.EvaluateShell(direct); plan.Decision == agent.DecisionAllow {
+				t.Fatalf("%s: precondition: %q is allowed", mode, direct)
+			}
+			if cmd := "cd " + tc.dir + " && " + tc.program + " " + tc.path; f.auth.EvaluateShell(cmd).Decision == agent.DecisionAllow {
+				t.Errorf("%s: %q is allowed", mode, cmd)
+			}
+		}
+		for _, cmd := range []string{
+			"cd sub; cat data/private.txt",
+			"cd sub && cat $PWD/data/private.txt",
+			"cd sub; for f in a; do cat data/private.txt; done",
+			"f() { cat data/private.txt; }; cd sub; f",
+			"while true; do cat data/private.txt; cd sub; done",
+			"sh -c 'cd sub && cat data/private.txt'",
+			"(cd sub && cat data/private.txt)",
+			"builtin cd sub && cat data/private.txt",
+			"pushd sub && cat data/private.txt",
+			"chdir sub && cat data/private.txt",
+			"cd -q sub && cat data/private.txt",
+			"cd su* && cat data/private.txt",
+			"cd s{u,}b && cat data/private.txt",
+			"x=cd; $x sub && cat data/private.txt",
+			"cd linkdir-target sub && cat data/private.txt",
+			"cd $X sub && cat data/private.txt",
+		} {
+			if plan := f.auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+				t.Errorf("%s: %q is allowed", mode, cmd)
+			}
+		}
+	}
+}
+
+func TestShellDenyPathsFollowCd(t *testing.T) {
+	t.Parallel()
+	for _, mode := range shellModes {
+		f := cdFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyPaths: denyPathsConfig})
+		app := filepath.Join(f.worktree, "app", "[id]")
+		mustMkdir(t, app)
+		mustWrite(t, filepath.Join(app, "k.pem"), "x\n")
+		runShellCases(t, f, deny(
+			"cd sub && cat ../.env",
+			"cd sub && cat e",
+			"cd secrets && cat prod.txt",
+			"cd 'app/[id]' && cat k*",
+		))
+	}
+}
+
+func TestShellCdInsideTheWorkspaceStillRunsUnasked(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"acceptEdits", "auto"} {
+		f := cdFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyCommands: []string{"rm -rf"}, AllowCommands: []string{"go test"}})
+		runShellCases(t, f, allow(
+			"cd sub && go test ./...",
+			"cd sub && cat x.txt",
+			"cd -P sub && ls",
+			"cd linkdir-target; cd missing; ls",
+			"cd sub && touch new.txt",
+		))
+	}
+	auto := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
+	runShellCases(t, auto, allow("(cd sub && ls); (cd linkdir-target && ls); cat a.txt", "cd sub && cd -q . && ls"))
+}

@@ -108,18 +108,23 @@ func dumpsEnv(cmd string, view []string, last bool) bool {
 	return false
 }
 
-// leavesForHome reports whether view is cd or pushd with no directory or "-":
-// a move to the home or previous directory that the path check cannot see.
-func leavesForHome(cmd string, view []string) bool {
-	if cmd != "cd" && cmd != "pushd" {
-		return false
+// cdTarget returns the directory cd, chdir or pushd changes to. ok is false
+// when the path check cannot follow it: no directory (home), "-" and "+1" (the
+// directory stack), two words (zsh edits the current path with them), unknown
+// options, or ".." after another component, which cd resolves by name.
+func cdTarget(view []string) (target string, ok bool) {
+	args := view[1:]
+	for len(args) > 0 && isCdOption(args[0]) {
+		args = args[1:]
 	}
-	for _, a := range view[1:] {
-		if a == "-" || !strings.HasPrefix(a, "-") {
-			return a == "-"
-		}
+	if len(args) != 1 || args[0] == "" || args[0][0] == '-' || args[0][0] == '+' {
+		return "", false
 	}
-	return true
+	return args[0], !strings.Contains(args[0]+"/", "/../")
+}
+
+func isCdOption(a string) bool {
+	return a == "--" || len(a) > 1 && a[0] == '-' && strings.Trim(a[1:], "LPqs") == ""
 }
 
 // pathMutators can create, move or link paths, so the path checks of the

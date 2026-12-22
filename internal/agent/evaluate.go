@@ -65,6 +65,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 
 	e.readDenial = func(p string) string { return a.readDenial(p, e.denyPaths, e.deny) }
 	e.paths = newPathChecker(a.worktreeRoot, a.homeKodeDir, a.projectTmp, a.userHome)
+	e.paths.follow(prog, 0)
 	deniedReason, nearDeny := e.scanDeny(prog, 0)
 	if deniedReason != "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
@@ -273,18 +274,8 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 // workspace ("." included). Flags other than -L/-P, a missing target, "-"
 // and "~" forms do not qualify.
 func (e *evaluation) cdOK(argv []string) bool {
-	args := argv[1:]
-	for len(args) > 0 && (args[0] == "-L" || args[0] == "-P" || args[0] == "--") {
-		args = args[1:]
-	}
-	if len(args) != 1 {
-		return false
-	}
-	target := args[0]
-	if target == "-" || strings.HasPrefix(target, "~") {
-		return false
-	}
-	return e.paths.writable(target)
+	target, ok := cdTarget(argv)
+	return ok && !strings.HasPrefix(target, "~") && e.paths.writable(target)
 }
 
 // review walks the whole command for what auto mode asks about although the
@@ -382,8 +373,10 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 			return "starts a background process", v.network
 		case dumpsEnv(cmd, view, i == len(views)-1):
 			return "dumps the environment", v.network
-		case leavesForHome(cmd, view) || words.gaps && (cmd == "cd" || cmd == "pushd"):
-			return "changes to a directory outside the workspace", v.network
+		case chdirCmds[cmd]:
+			if _, ok := cdTarget(view); !ok || words.inexact() {
+				return "changes to a directory outside the workspace", v.network
+			}
 		}
 	}
 	if v.review || v.network {
@@ -410,7 +403,9 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 	partial := !renderPath(&strings.Builder{}, w.Parts)
 	for _, text := range texts {
 		for _, p := range pathCandidates(text) {
-			if !e.paths.outside(p) || e.paths.systemReadOK(p, use, partial) {
+			if !slices.ContainsFunc(e.paths.from(p), func(q string) bool {
+				return e.paths.outside(q) && !e.paths.systemReadOK(q, use, partial)
+			}) {
 				continue
 			}
 			switch use {
