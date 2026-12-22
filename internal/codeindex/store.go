@@ -146,6 +146,31 @@ CREATE TABLE codeindex_remote_rejected (
 );
 `
 
+// migrationV8PlainFTSAndRedactSQL rebuilds the chunk FTS table so that "_"
+// separates words, which lets a query find a name by any of its parts and
+// whatever underscores surround it. Files with a private key are indexed again,
+// since chunks are now cut from redacted text, and every file is uploaded again
+// to replace what kode server holds.
+const migrationV8PlainFTSAndRedactSQL = `
+DROP TABLE ast_chunks_fts;
+
+CREATE VIRTUAL TABLE ast_chunks_fts USING fts5(
+	rel_path,
+	symbol_name,
+	content,
+	tokenize = 'unicode61'
+);
+
+INSERT INTO ast_chunks_fts(rowid, rel_path, symbol_name, content)
+SELECT id, rel_path, symbol_name, content FROM ast_chunks;
+
+UPDATE merkle_files SET sha256 = '', mtime_ns = 0
+WHERE (worktree_root, rel_path) IN
+	(SELECT worktree_root, rel_path FROM ast_chunks WHERE content LIKE '%PRIVATE KEY%');
+
+DELETE FROM codeindex_remote_files;
+`
+
 // Migrations returns the immutable SQLite schema migrations owned by codeindex.
 func Migrations() []sqlite.Migration {
 	return []sqlite.Migration{
@@ -168,6 +193,11 @@ func Migrations() []sqlite.Migration {
 			Version: 6,
 			Name:    "codeindex_remote_trees",
 			SQL:     migrationV6RemoteTreesSQL,
+		},
+		{
+			Version: 8,
+			Name:    "codeindex_plain_fts_redacted_chunks",
+			SQL:     migrationV8PlainFTSAndRedactSQL,
 		},
 	}
 }

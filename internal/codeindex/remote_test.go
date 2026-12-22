@@ -489,6 +489,8 @@ type remoteFixtureOptions struct {
 	embedder      codeindex.Embedder
 	ensureProject func(context.Context) error
 	authorizer    *agent.Authorizer
+	// migrations defaults to codeindex.Migrations; older schemas are a prefix.
+	migrations []sqlite.Migration
 }
 
 func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptions) *remoteFixture {
@@ -508,7 +510,10 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = wsRoot.Close() })
-	db := sqlite.NewLazy(ws.StateDBPath, codeindex.Migrations())
+	if o.migrations == nil {
+		o.migrations = codeindex.Migrations()
+	}
+	db := sqlite.NewLazy(ws.StateDBPath, o.migrations)
 	t.Cleanup(func() { _ = db.Close() })
 
 	if o.timeout == 0 {

@@ -54,6 +54,7 @@ var (
 		5: "e1e7048bac309688d7f95d25917a2bf4f2d206e885ef126b172033f7439ce3f9",
 		6: "8c99e62b7e5fdd7fa3fdfc18c678c2408bda3d9c6c4a980e5244fd91c95a9960",
 		7: "1d4b7c7ecded8404bddbb7de1433d6d5dd1dd3bdda0e3874acdb739681ed8da5",
+		8: "e74b56988db44b066745fd4c45eec64b1921ff6d1db2f215cca64375b1a0d587",
 	}
 
 	// wallClockAllowedAgentFiles lists internal/agent files that may read the
