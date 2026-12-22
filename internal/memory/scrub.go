@@ -126,17 +126,26 @@ func startsSentence(value, rest string) bool {
 	return next != rest && (unicode.IsLetter(r) || r == '`') && plainWordRe.MatchString(value)
 }
 
+// mappingKey starts a line that gives a YAML or JSON key; "case x.Token:" and
+// "if not password:" are not one.
+const mappingKey = `^[ \t]*(?:-[ \t]+)?["']?[a-z0-9_.-]*`
+
 // valueBelowRes match a value given to a secret on a later line, which a piece
-// of a file can hold without the name; the groups stay.
+// of a file can hold without the name; the groups stay. They also run over the
+// local index, so each asks for more than a secret's name at the end of a line.
 var valueBelowRes = []*regexp.Regexp{
 	// Kubernetes env: name: DB_PASSWORD, then value: on the next line.
-	regexp.MustCompile(`(?i)(` + secretWord + `["']?,?[ \t]*\n[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`),
+	regexp.MustCompile(`(?i)((?:name|key)["']?[ \t]*:[ \t]*["']?[a-z0-9_.-]*?` + secretWord + `["']?,?[ \t]*\n[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`),
 	// key =, then the quoted value.
-	regexp.MustCompile(`(?i)(` + vagueWord + `["']?[ \t]*(?::=|=>|[:=])[ \t]*\\?\n\s*)` + quoted),
+	regexp.MustCompile(`(?i)(` + vagueWord + `["']?[ \t]*(?::=|=>|=)[ \t]*\\?\n\s*)` + quoted),
+	// key:, then the quoted value.
+	regexp.MustCompile(`(?im)(` + mappingKey + vagueWord + `["']?[ \t]*:[ \t]*\n\s*)` + quoted),
 	// Setenv("DB_PASSWORD", then the value.
-	regexp.MustCompile(`(?i)(` + secretWord + "[\"'`]?[ \t]*[,(][ \t]*\n\\s*)" + quoted),
+	regexp.MustCompile("(?i)(\\(\\s*[\"'`][a-z0-9_.-]*?" + secretWord + "[\"'`][ \t]*,[ \t]*\n\\s*)" + quoted),
+	// WithPassword(, then the value as the only argument.
+	regexp.MustCompile(`(?i)(` + secretWord + `[ \t]*\([ \t]*\n\s*)` + quoted + `([ \t]*,?\s*\))`),
 	// password:, then a YAML scalar alone on its line.
-	regexp.MustCompile(`(?im)(` + secretWord + `["']?[ \t]*:[ \t]*\n[ \t]+)[^\s"'\[\]{}#|>&*!<-][^\s:]*([ \t]*)$`),
+	regexp.MustCompile(`(?im)(` + mappingKey + secretWord + `["']?[ \t]*:[ \t]*\n[ \t]+)[^\s"'\[\]{}#|>&*!<-][^\s:(]*([ \t]*)$`),
 }
 
 // terraformDefaultRe matches the default of a Terraform variable named for a
