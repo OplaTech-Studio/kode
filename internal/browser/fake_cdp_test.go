@@ -55,6 +55,7 @@ type fakeCDPServer struct {
 	failedRequests   []string
 	typedTexts       []string
 	screenshotBytes  []byte
+	failing          map[string]bool // methods answered with a CDP error
 
 	writeMu sync.Mutex
 	activeW io.Writer
@@ -115,6 +116,24 @@ func (s *fakeCDPServer) attach(t *testing.T, files []*os.File) error {
 	})
 	go s.handlePipe(files[0], files[1])
 	return nil
+}
+
+// fail makes every later method call answer with a CDP error.
+func (s *fakeCDPServer) fail(method string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failing = map[string]bool{method: true}
+}
+
+// refused answers a call of a failing method and reports that it did.
+func (s *fakeCDPServer) refused(id int64, sessionID, method string) bool {
+	s.mu.Lock()
+	failing := s.failing[method]
+	s.mu.Unlock()
+	if failing {
+		_ = s.sendJSON(map[string]any{"id": id, "sessionId": sessionID, "error": map[string]any{"code": -32000, "message": "renderer is not responding"}})
+	}
+	return failing
 }
 
 // countCalls reports how many times the client sent method.
@@ -193,6 +212,10 @@ func (s *fakeCDPServer) handlePipe(r, w *os.File) {
 			Params:    msg.Params,
 		})
 		s.mu.Unlock()
+
+		if s.refused(msg.ID, msg.SessionID, msg.Method) {
+			continue
+		}
 
 		// Handle Fetch.continueRequest / Fetch.failRequest asynchronously so
 		// paused navigations waiting on them can unblock.
@@ -382,18 +405,11 @@ func (s *fakeCDPServer) dispatchCommand(
 	case "Runtime.evaluate":
 		expr, _ := params["expression"].(string)
 		s.mu.Lock()
-		u := s.currentURL
 		title := s.currentTitle
 		s.mu.Unlock()
-		val := any("")
-		switch {
-		case strings.Contains(expr, "document.title") && strings.Contains(expr, "location.href"):
-			raw, _ := json.Marshal(map[string]string{"title": title, "url": u})
-			val = string(raw)
-		case strings.Contains(expr, "document.title"):
+		val := ""
+		if strings.Contains(expr, "document.title") {
 			val = title
-		case strings.Contains(expr, "location.href"):
-			val = u
 		}
 		reply(map[string]any{
 			"result": map[string]any{

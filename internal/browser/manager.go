@@ -1041,21 +1041,22 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		}, nil
 	}
 
+	opened := "Opened the page"
 	select {
 	case <-loadCh:
 	case <-navCtx.Done():
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return tools.CallOutput{}, ctxErr
 		}
-		// Bounded load timeout elapsed: proceed to inspect committed page if valid.
+		opened = "Opened the page, which is still loading"
 	}
 
-	title, finalURL, verifyOut := m.verifyCommittedPage(navCtx, ac, cdp, sid, "browser_open")
+	// navCtx is used up when the load limit ended the wait.
+	verifyCtx, cancelVerify := context.WithTimeout(ctx, m.opts.CallTimeout)
+	defer cancelVerify()
+	title, finalURL, verifyOut := m.verifyCommittedPage(verifyCtx, ac, cdp, sid, "browser_open")
 	if verifyOut != nil {
-		return *verifyOut, nil
-	}
-	if finalURL == "" || finalURL == "about:blank" {
-		finalURL = parsedURL.String()
+		return *verifyOut, ctx.Err()
 	}
 
 	safeTitle := ui.ClipOneLine(title, 200)
@@ -1064,7 +1065,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}
 
 	return tools.CallOutput{
-		Content: "Opened the page; use browser_snapshot to inspect interactive elements.\n" + untrustedPageBlock(finalURL, title, ""),
+		Content: opened + "; use browser_snapshot to inspect interactive elements.\n" + untrustedPageBlock(finalURL, title, ""),
 		Summary: safeTitle,
 	}, nil
 }
@@ -1095,7 +1096,7 @@ func (m *Manager) Snapshot(ctx context.Context, ac tools.AgentContext) (tools.Ca
 
 	title, curURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_snapshot")
 	if verifyOut != nil {
-		return *verifyOut, nil
+		return *verifyOut, ctx.Err()
 	}
 
 	var axResp struct {
@@ -1165,7 +1166,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 
 	_, curURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_click")
 	if verifyOut != nil {
-		return *verifyOut, nil
+		return *verifyOut, ctx.Err()
 	}
 
 	initialDom := ""
@@ -1292,7 +1293,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 
 	title, afterURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_click")
 	if verifyOut != nil {
-		return *verifyOut, nil
+		return *verifyOut, ctx.Err()
 	}
 	return tools.CallOutput{
 		Content: fmt.Sprintf("Clicked [%s]; the page is now:\n%s", ref, untrustedPageBlock(afterURL, title, "")),
@@ -1349,7 +1350,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 
 	_, curURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_type")
 	if verifyOut != nil {
-		return *verifyOut, nil
+		return *verifyOut, ctx.Err()
 	}
 
 	initialDom := ""
@@ -1489,7 +1490,7 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 	defer cancel()
 
 	if _, _, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_screenshot"); verifyOut != nil {
-		return *verifyOut, nil
+		return *verifyOut, ctx.Err()
 	}
 
 	var shotResp struct {
@@ -1809,9 +1810,15 @@ func (m *Manager) verifyCommittedPage(
 			} `json:"frame"`
 		} `json:"frameTree"`
 	}
-	if err := cdp.Call(ctx, sid, "Page.getFrameTree", nil, &treeResp); err == nil {
-		pageURL = strings.TrimSpace(treeResp.FrameTree.Frame.URL)
+	// An address that cannot be read cannot be checked against the policy.
+	if err := cdp.Call(ctx, sid, "Page.getFrameTree", nil, &treeResp); err != nil {
+		return "", "", &tools.CallOutput{
+			Content: toolName + " failed: the page does not answer, so its address could not be checked (" + ui.ClipOneLine(err.Error(), 180) + "); browser_close ends a page that stays stuck",
+			Summary: "page not responding",
+			IsError: true,
+		}
 	}
+	pageURL = strings.TrimSpace(treeResp.FrameTree.Frame.URL)
 
 	var evalResp struct {
 		Result struct {
@@ -1819,19 +1826,10 @@ func (m *Manager) verifyCommittedPage(
 		} `json:"result"`
 	}
 	if err := cdp.Call(ctx, sid, "Runtime.evaluate", map[string]any{
-		"expression":    `JSON.stringify({title: String(document.title || ""), url: String(location.href || "")})`,
+		"expression":    `String(document.title || "")`,
 		"returnByValue": true,
-	}, &evalResp); err == nil && evalResp.Result.Value != "" {
-		var meta struct {
-			Title string `json:"title"`
-			URL   string `json:"url"`
-		}
-		if json.Unmarshal([]byte(evalResp.Result.Value), &meta) == nil {
-			title = meta.Title
-			if pageURL == "" {
-				pageURL = strings.TrimSpace(meta.URL)
-			}
-		}
+	}, &evalResp); err == nil {
+		title = evalResp.Result.Value
 	}
 
 	if pageURL == "" || pageURL == "about:blank" {

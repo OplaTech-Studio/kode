@@ -40,10 +40,30 @@ type integrationBrowser struct {
 // on 127.0.0.1 and nothing else.
 func newIntegrationBrowser(t *testing.T) *integrationBrowser {
 	t.Helper()
-	return startIntegrationBrowser(t, func(cfg *config.Config, _ *browser.ManagerOptions) {
-		cfg.Web.AllowPrivate = true
-		cfg.Permissions.AllowDomains = []string{"127.0.0.1"}
-	})
+	return startIntegrationBrowser(t, localServerOnly)
+}
+
+func localServerOnly(cfg *config.Config, _ *browser.ManagerOptions) {
+	cfg.Web.AllowPrivate = true
+	cfg.Permissions.AllowDomains = []string{"127.0.0.1"}
+}
+
+// shortLimits is localServerOnly with time limits a test can wait out.
+func shortLimits(cfg *config.Config, opts *browser.ManagerOptions) {
+	localServerOnly(cfg, opts)
+	opts.LoadTimeout, opts.CallTimeout = 2*time.Second, 5*time.Second
+}
+
+// run executes one browser tool and fails the test on anything but a result.
+func (ib *integrationBrowser) run(t *testing.T, name string, args map[string]any) tools.CallOutput {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	out, err := ib.reg.Execute(ctx, name, mustRawJSON(t, args))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return out
 }
 
 // startIntegrationBrowser locates a real Chrome (skipping with a reason when
@@ -352,6 +372,46 @@ func TestIntegrationBrowserPublicPageOpensUnderDefaultConfig(t *testing.T) {
 		if addr != "93.184.216.34:443" {
 			t.Errorf("egress proxy dialed %s; only the public page may be dialed", addr)
 		}
+	}
+}
+
+// The address reported after browser_open is the one Chrome is on: also when
+// the load limit ends the wait, and when the page has left for about:blank.
+func TestIntegrationBrowserSlowPageIsReportedUnderItsOwnAddress(t *testing.T) {
+	release := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/start", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/landed", http.StatusFound)
+	})
+	mux.HandleFunc("/landed", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Landed</title><p>text</p><img src="/hang.png">`))
+	})
+	mux.HandleFunc("/hang.png", func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	mux.HandleFunc("/leaves", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Leaving</title><script>location.replace("about:blank")</script>`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	defer close(release)
+	ib := startIntegrationBrowser(t, shortLimits)
+
+	slow := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/start"})
+	for _, want := range []string{"which is still loading", `url="` + srv.URL + `/landed"`, `title="Landed"`} {
+		if !strings.Contains(slow.Content, want) {
+			t.Errorf("browser_open of a slow redirect lacks %q:\n%s", want, slow.Content)
+		}
+	}
+
+	left := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/leaves"})
+	if !strings.Contains(left.Content, `url="about:blank"`) || strings.Contains(left.Content, "/leaves") {
+		t.Errorf("browser_open of a page that left for about:blank:\n%s", left.Content)
 	}
 }
 
