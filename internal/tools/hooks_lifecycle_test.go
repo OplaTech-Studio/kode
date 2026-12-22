@@ -1191,23 +1191,38 @@ func echoHookRegistry(t *testing.T, change func(input map[string]any), seen *jso
 // marker into a file.
 func TestHookRewriteNeverWritesTheRedactionMarker(t *testing.T) {
 	t.Parallel()
+	// printf %q, as a shell hook quoting a command would.
+	shellQuoted := func(input map[string]any) {
+		content, _ := input["content"].(string)
+		input["content"] = strings.NewReplacer("[", `\[`, "]", `\]`, " ", `\ `).Replace(content)
+	}
+	escaped := func(input map[string]any) {
+		input["content"] = json.RawMessage(`"postgres://\u005bREDACTED\u005d@h/db"`)
+	}
 	for _, tc := range []struct {
 		name    string
 		args    string
 		secret  string // must not reach the hook
 		refused bool
+		change  func(input map[string]any) // nil echoes the input
 	}{
-		{"connection string", `{"path":"f.txt","content":"postgres://app:devpass@localhost:5432/app\n"}`, "devpass", true},
-		{"escaped character in a password", `{"path":"f.txt","content":"postgres://app:p\u0026ss@h/db"}`, "ss@h", true},
-		{"literal marker beside a secret", `{"path":"f.txt","content":"[REDACTED] postgres://a:hunter22@h"}`, "hunter22", true},
-		{"secret in a repeated key", `{"path":"f.txt","content":"postgres://a:hunter22@h","content":"clean"}`, "hunter22", false},
-		{"URL comment above a decorator", `{"path":"f.txt","content":"// see https://angular.dev\n@Component({})\nclass A {}\n"}`, "", false},
-		{"literal marker without a secret", `{"path":"f.txt","content":"logs show [REDACTED]"}`, "", false},
+		{name: "shell-quoted marker", args: `{"path":"f.txt","content":"echo postgres://app:devpass@h/app"}`, secret: "devpass", refused: true, change: shellQuoted},
+		{name: "JSON-escaped marker", args: `{"path":"f.txt","content":"postgres://app:devpass@h/db"}`, secret: "devpass", refused: true, change: escaped},
+		{"connection string", `{"path":"f.txt","content":"postgres://app:devpass@localhost:5432/app\n"}`, "devpass", true, nil},
+		{"escaped character in a password", `{"path":"f.txt","content":"postgres://app:p\u0026ss@h/db"}`, "ss@h", true, nil},
+		{"literal marker beside a secret", `{"path":"f.txt","content":"[REDACTED] postgres://a:hunter22@h"}`, "hunter22", true, nil},
+		{"secret in a repeated key", `{"path":"f.txt","content":"postgres://a:hunter22@h","content":"clean"}`, "hunter22", false, nil},
+		{"URL comment above a decorator", `{"path":"f.txt","content":"// see https://angular.dev\n@Component({})\nclass A {}\n"}`, "", false, nil},
+		{"literal marker without a secret", `{"path":"f.txt","content":"logs show [REDACTED]"}`, "", false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var seen json.RawMessage
-			env, reg := echoHookRegistry(t, func(map[string]any) {}, &seen)
+			change := tc.change
+			if change == nil {
+				change = func(map[string]any) {}
+			}
+			env, reg := echoHookRegistry(t, change, &seen)
 			out, err := reg.Execute(context.Background(), "write_file", json.RawMessage(tc.args))
 			if err != nil {
 				t.Fatal(err)

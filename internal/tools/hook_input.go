@@ -18,7 +18,10 @@ import (
 )
 
 // redactionMarker replaces a secret in what a hook sees.
-const redactionMarker = "[REDACTED]"
+const (
+	redactionWord   = "REDACTED"
+	redactionMarker = "[" + redactionWord + "]"
+)
 
 var hookURLUserInfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/"'<>@]+)@`)
 
@@ -82,6 +85,22 @@ func (h *hookExecutor) scrubJSON(raw json.RawMessage) (json.RawMessage, bool) {
 	return out.Bytes(), true
 }
 
+// carriesMarker reports whether a string of raw holds the marker. It looks for
+// the bare word in the decoded strings, because a hook may hand the marker back
+// with its brackets quoted for a shell or escaped for JSON.
+func carriesMarker(raw json.RawMessage) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	for {
+		token, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		if s, ok := token.(string); ok && strings.Contains(s, redactionWord) {
+			return true
+		}
+	}
+}
+
 // PreToolUse runs the matching hooks on a redacted copy of input. It refuses
 // what would make kode run something other than what the hooks judged or the
 // model sent: an argument name in another letter case, which the tools decode
@@ -114,7 +133,7 @@ func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, call
 	if msg := misspelledArgument(toolName, dec.UpdatedInput); msg != "" {
 		return h.failClosedPreToolUse("updated_input", msg), nil
 	}
-	if redacted && bytes.Contains(dec.UpdatedInput, []byte(redactionMarker)) {
+	if redacted && carriesMarker(dec.UpdatedInput) {
 		return h.failClosedPreToolUse("updated_input", "it carries "+redactionMarker+" where kode hid a secret from the hook; running it would write the marker instead of the real text"), nil
 	}
 	return dec, nil
