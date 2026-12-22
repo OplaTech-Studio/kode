@@ -111,7 +111,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		_ = lspMgr.Close()
 		return err
 	}
-	if err := reg.RegisterProvider(ctx, lsp.NewProvider(lspMgr)); err != nil {
+	if err := reg.RegisterProvider(ctx, lsp.NewProvider(lspMgr, a.Authorizer)); err != nil {
 		_ = lspMgr.Close()
 		_ = reg.Close()
 		return err

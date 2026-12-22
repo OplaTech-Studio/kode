@@ -160,7 +160,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			_ = wtRoot.Close()
 			return fail(err)
 		}
-		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP)); err != nil {
+		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP, a.Authorizer)); err != nil {
 			_ = wtDAP.Close()
 			_ = wtLSP.Close()
 			_ = wtReg.Close()

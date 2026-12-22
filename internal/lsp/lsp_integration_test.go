@@ -99,7 +99,7 @@ func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reg.Close() })
-	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr)); err != nil {
+	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr, nil)); err != nil {
 		t.Fatal(err)
 	}
 
