@@ -361,8 +361,10 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 	rules := e.hasDeny() || len(e.ask) > 0
 	words := readCall(call.Args)
 	argv := words.known
-	if rules && words.nameHidden() {
-		return "runs a command whose name kode cannot read, so deny and ask rules cannot be checked", false
+	// Without rules a variable may still name the program: build tools are often
+	// run that way. A glob or brace in its place has no such use.
+	if words.nameHidden() && (rules || words.globName) {
+		return "runs a command whose name kode cannot read, so it cannot be checked", false
 	}
 	if len(argv) == 0 {
 		return "", false

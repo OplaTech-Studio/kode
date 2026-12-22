@@ -137,6 +137,8 @@ type callWords struct {
 	lead  int      // how many of them come before the first unreadable word
 	gaps  bool     // a word is unreadable: it may stand for any words, options included
 	vars  bool     // such a word is not just a pattern, whose matches can be listed
+	// globName is set when a glob or brace stands where the program name goes.
+	globName bool
 	// patterns holds the plain text in front of each readable glob or brace:
 	// every word it expands to starts with that text.
 	patterns []string
@@ -145,13 +147,16 @@ type callWords struct {
 // readCall reads every word of a call as zsh will see it. A word that needs
 // expansion is skipped, not a reason to stop reading: an unset variable expands
 // to nothing and the words after it still count. A pattern stays readable only
-// when text in front of it makes every match an operand.
+// where every match is an operand: not where the program name goes, and with
+// text in front of it that keeps a match from being an option.
 func readCall(words []*syntax.Word) callWords {
 	var c callWords
-	for i, w := range words {
+	for _, w := range words {
 		text, ok := literalText(w)
 		expands, pattern := zshExpands(w)
-		if !ok || expands || pattern && (i == 0 || strings.IndexAny(text, "-*?[{") <= 0) {
+		name := pattern && !c.gaps && awaitsCommand(c.known)
+		if !ok || expands || pattern && (name || strings.IndexAny(text, "-*?[{") <= 0) {
+			c.globName = c.globName || name && ok && !expands
 			c.gaps = true
 			c.vars = c.vars || !ok || expands
 			continue
@@ -180,10 +185,16 @@ func (c callWords) inexact() bool {
 // nameHidden reports whether the program a call runs is itself unreadable,
 // alone or behind wrappers ("$X -rf b", "timeout 5 $X -rf b").
 func (c callWords) nameHidden() bool {
-	if !c.gaps || c.lead == 0 {
-		return c.gaps
+	return c.gaps && awaitsCommand(c.known[:c.lead])
+}
+
+// awaitsCommand reports whether the word after known, the words a call starts
+// with, may be the program name: there is none yet, or only wrappers.
+func awaitsCommand(known []string) bool {
+	if len(known) == 0 {
+		return true
 	}
-	views := ruleViews(c.known[:c.lead])
+	views := ruleViews(known)
 	_, wrapper := wrappers[normCmd(views[len(views)-1][0])]
 	return wrapper
 }

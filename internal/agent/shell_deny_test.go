@@ -205,3 +205,40 @@ func TestShellPolicyReadsTheCommandRepeatRuns(t *testing.T) {
 	d := newFixture(t, config.PermissionsConfig{DefaultMode: "default", AllowCommands: []string{"go test"}}, true)
 	runShellCases(t, d, askNoPersist("repeat 3 go test ./...", "repeat 2 ls"))
 }
+
+// A glob or brace where the program name goes picks the program at run time,
+// behind a wrapper as much as at the start of the line.
+func TestShellAsksWhenAPatternNamesTheProgram(t *testing.T) {
+	t.Parallel()
+	cmds := []string{
+		"command r{m,} -rf build", "noglob r{m,} -rf build", "exec r{m,} -rf build", "nice r{m,} -rf build",
+		"nice -n 5 r{m,} -rf build", "env r{m,} -rf build", "env A=1 r{m,} -rf build", "timeout 5 r{m,} -rf build",
+		"repeat 1 r{m,} -rf build", "command rm{,} -rf build", "command git{,} push", "echo $(command r{m,} -rf build)",
+	}
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto", DenyCommands: []string{"rm -rf", "git push"}},
+		{DefaultMode: "auto", AskCommands: []string{"rm -rf", "git push"}},
+	} {
+		runShellCases(t, newFixture(t, perm, true), ask(cmds...))
+	}
+	// Without rules the program still decides which risks apply.
+	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	runShellCases(t, auto, ask(
+		"/usr/bin/fin[d] . -delete",
+		"fin{d,} . -delete",
+		"/usr/bin/sud[o] ls",
+		"command fin{d,} . -delete",
+		"timeout 5 /usr/bin/fin? . -delete",
+	))
+	rules := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	for _, f := range []fixture{auto, rules} {
+		runShellCases(t, f, allow(
+			"command ls *.txt",
+			"timeout 5 go vet ./{a,linkdir-target}/...",
+			"nice -n 5 wc -l *.txt",
+			"env ls a.t*",
+			"command -v go",
+			"command [ -f a.txt ]",
+		))
+	}
+}
