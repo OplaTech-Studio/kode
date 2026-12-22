@@ -22,6 +22,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
@@ -450,9 +451,9 @@ func (idx *Indexer) embedChunks(ctx context.Context, pending []PendingChunk) ([]
 func embeddingInput(p PendingChunk) string {
 	header := p.RelPath
 	if p.SymbolName != "" {
-		header += " " + p.SymbolName
+		header += " " + memory.ScrubCode(p.SymbolName)
 	}
-	in := header + "\n" + p.Content
+	in := header + "\n" + memory.ScrubCode(p.Content)
 	if len(in) > maxEmbedInputBytes {
 		in = strings.ToValidUTF8(in[:maxEmbedInputBytes], "")
 	}

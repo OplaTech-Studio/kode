@@ -303,7 +303,7 @@ func (a *app) attachCodeIndex(
 				}
 				return a.RemoteSync.EnsureCodeProject(ctx)
 			},
-			Scrub: memory.ScrubSecrets,
+			Scrub: memory.ScrubCode,
 			OnError: func(err error) {
 				if a.Logger != nil {
 					a.Logger.Warn("code index upload failed", zap.Error(err))

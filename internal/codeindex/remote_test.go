@@ -531,7 +531,7 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 		},
 		Client:  remotesync.NewClient(remotesync.ClientOptions{BaseURL: srvURL, APIKey: config.NewSecret(testBearer)}),
 		RepoKey: func(context.Context, bool) (string, error) { return o.repoKey, o.keyErr },
-		Scrub:   memory.ScrubSecrets,
+		Scrub:   memory.ScrubCode,
 		OnError: func(err error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()

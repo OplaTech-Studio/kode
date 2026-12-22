@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -91,7 +90,7 @@ type RemoteOptions struct {
 	Client  RemoteClient
 	RepoKey RemoteKeyProvider
 	// Scrub redacts credentials in chunk text before upload
-	// (memory.ScrubSecrets). Required: without it nothing is uploaded.
+	// (memory.ScrubCode). Required: without it nothing is uploaded.
 	Scrub func(string) string
 	// OnError receives background upload failures, once per distinct
 	// message, for the log. It runs on the background goroutine and must not
@@ -952,20 +951,8 @@ func oneLineField(s string, maxBytes int) string {
 	return textutil.TruncateUTF8(strings.Join(strings.Fields(s), " "), maxBytes)
 }
 
-// secretColonRe catches name: value secrets (db_password: hunter2,
-// "api_key": "x") in YAML, JSON and code, which the injected scrubber, written
-// for NAME=value text, leaves alone.
-// ponytail: also redacts type annotations such as token: string; the name
-// stays, so search still finds it.
-var secretColonRe = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|pwd|credentials?|auth)[a-z0-9_.-]*)("?\s*:\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'&;,]+)`)
-
-// scrubChunk redacts credentials in chunk text bound for kode server.
-func (r *RemoteSyncer) scrubChunk(s string) string {
-	return secretColonRe.ReplaceAllString(r.scrub(s), "${1}${2}[redacted]")
-}
-
-// loadUpsert builds the upload of one indexed file: chunk text is scrubbed of
-// credentials and cut to the server's limits, and content_sha256 hashes the
+// loadUpsert builds the upload of one indexed file: chunk text and symbol names
+// are scrubbed of credentials and cut to the server's limits, and content_sha256 hashes the
 // text actually sent. ok is false for files no longer indexed or not uploadable.
 func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWire, bool, error) {
 	if !remotePathOK(rel) || r.excluded(rel) {
@@ -1005,9 +992,9 @@ func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWi
 		if err := rows.Scan(&c.ChunkIndex, &c.SymbolName, &c.SymbolKind, &c.StartLine, &c.EndLine, &c.Content); err != nil {
 			return remoteFileWire{}, false, fmt.Errorf("scan ast_chunks %s: %w", rel, err)
 		}
-		c.SymbolName = textutil.TruncateUTF8(strings.ToValidUTF8(c.SymbolName, "�"), maxRemoteSymbolBytes)
+		c.SymbolName = textutil.TruncateUTF8(r.scrub(strings.ToValidUTF8(c.SymbolName, "�")), maxRemoteSymbolBytes)
 		c.SymbolKind = textutil.TruncateUTF8(strings.ToValidUTF8(c.SymbolKind, "�"), maxRemoteSymbolBytes)
-		c.Content = textutil.TruncateUTF8(r.scrubChunk(strings.ToValidUTF8(c.Content, "�")), maxRemoteChunkBytes)
+		c.Content = textutil.TruncateUTF8(r.scrub(strings.ToValidUTF8(c.Content, "�")), maxRemoteChunkBytes)
 		sum := sha256.Sum256([]byte(c.Content))
 		c.ContentSHA256 = hex.EncodeToString(sum[:])
 		c.StartLine = max(c.StartLine, 1)
