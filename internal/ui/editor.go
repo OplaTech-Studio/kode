@@ -34,10 +34,6 @@ const (
 	maxMenuVisible   = 8
 	defaultTermWidth = 80
 	tabVisualSpaces  = 4
-	pasteStartSeq    = "\x1b[200~"
-	pasteEndSeq      = "\x1b[201~"
-	enablePasteANSI  = "\x1b[?2004h"
-	disablePasteANSI = "\x1b[?2004l"
 	// Ask the terminal to report modified keys, so Shift+Enter differs from
 	// Enter: kitty's keyboard protocol (Ghostty, Kitty, WezTerm, iTerm2) and
 	// xterm's modifyOtherKeys. Terminals without them ignore the requests.
@@ -791,6 +787,10 @@ func (e *Editor) pumpInput(ctx context.Context) {
 		if err != nil {
 			return
 		}
+		if ev.kind == keyCtrlZ {
+			e.screen.suspend()
+			continue
+		}
 		ev = e.resolveImageEvent(ctx, st, ev)
 		e.mu.Lock()
 		_, _, _ = st.handleEventLocked(ev)
@@ -1004,6 +1004,10 @@ func (t *OSTerminal) MakeCbreak() (func(), error) {
 	// Ctrl+\ arrives as a key that does nothing instead of SIGQUIT, which
 	// would end kode with the terminal left in this mode.
 	st.Cc[unix.VQUIT] = posixVDisable
+	// A paste can hold these bytes too. Ctrl+Z is read as a key outside one,
+	// and Ctrl+C interrupts without dropping the paste's start from the queue.
+	st.Cc[unix.VSUSP] = posixVDisable
+	st.Lflag |= unix.NOFLSH
 	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, &st); err != nil {
 		return nil, err
 	}
@@ -1383,6 +1387,7 @@ const (
 	keyCtrlO // sub-agent details
 	keyCtrlT // toggle or show todo list
 	keyCtrlX // send a queued message into the running turn
+	keyCtrlZ // suspend during a turn
 	keyCtrlG // open in the user's editor (artifact list)
 	keyShiftUp
 	keyShiftDown
@@ -1417,7 +1422,7 @@ func (e *Editor) readInputEvent() (inputEvent, error) {
 }
 
 func (e *Editor) readKey() (inputEvent, error) {
-	if e.paste.open {
+	if e.pasteComing() {
 		return e.resumePaste()
 	}
 	b, err := e.bufIn.ReadByte()
@@ -1469,6 +1474,7 @@ var controlKeys = map[byte]keyKind{
 	0x16: keyCtrlV, // Ctrl+V
 	0x17: keyCtrlW, // Ctrl+W
 	0x18: keyCtrlX, // Ctrl+X
+	0x1a: keyCtrlZ, // Ctrl+Z
 }
 
 // controlByteEvent maps a Ctrl+letter byte to its editing key; ok is false
@@ -1537,7 +1543,7 @@ func (e *Editor) escapeFollows() bool {
 // by a byte that starts no sequence (left unread), is the Esc key.
 func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	if !e.escapeFollows() {
-		return inputEvent{kind: keyEscape}, nil
+		return e.cutOff("\x1b", e.src.canceled())
 	}
 
 	b1, err := e.bufIn.ReadByte()
@@ -1584,10 +1590,7 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	for i := 0; i < 16; i++ {
 		ch, err := e.bufIn.ReadByte()
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return inputEvent{kind: keyEscape}, nil
-			}
-			return inputEvent{}, err
+			return e.cutOff("\x1b["+seq.String(), err)
 		}
 		seq.WriteByte(ch)
 		if ch >= 0x40 && ch <= 0x7e {
@@ -1623,11 +1626,7 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	case "M":
 		return e.readX10Mouse()
 	case "200~":
-		pasted, err := e.readBracketedPasteBody()
-		if err != nil {
-			return inputEvent{}, err
-		}
-		return inputEvent{kind: keyPaste, text: pasted}, nil
+		return e.readBracketedPasteBody()
 	default:
 		if ev, ok := ctrlHomeEnd(seq.String()); ok {
 			return ev, nil
