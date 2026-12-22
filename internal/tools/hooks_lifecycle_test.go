@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1076,4 +1077,85 @@ func TestRedTeamEditedProjectHookScriptRequiresRetrust(t *testing.T) {
 	if runs.Load() != before {
 		t.Fatalf("declined edited script ran %d times", runs.Load()-before)
 	}
+}
+
+// newHookTestRegistry builds a core registry over env, with whatever mut adds,
+// such as a fake hook runner.
+func newHookTestRegistry(t *testing.T, env *testSuiteEnv, mut func(*tools.CoreOptions)) *tools.Registry {
+	t.Helper()
+	opts := tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+	}
+	mut(&opts)
+	reg, err := tools.NewCoreRegistry(opts)
+	if err != nil {
+		t.Fatalf("NewCoreRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	return reg
+}
+
+// Bytes saved by someone else while kode waits for diagnostics were never shown
+// to the agent: they stay unread, and a rewind leaves them alone.
+func TestPostToolUseDoesNotMarkBytesSavedMeanwhileAsRead(t *testing.T) {
+	t.Parallel()
+	const sessID = "01950000-0000-7000-8000-00000000000a"
+	const saved = "ONE\ntwo\nUSER WORK\n"
+	for _, withHook := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hook configured=%v", withHook), func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			if withHook {
+				env.cfg.Hooks.PostToolUse = []config.LifecycleHook{{Name: "log", Matcher: "edit_file", Command: []string{"log-hook"}}}
+			}
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", "one\ntwo\n")
+			reg := newHookTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.Checkpoints = tools.NewCheckpointStore(tools.CheckpointOptions{Dir: filepath.Join(env.ws.ProjectStateDir, "checkpoints")})
+				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					return procgroup.Result{}, nil
+				}
+				var once sync.Once
+				o.PostEditDiagnostics = func(context.Context, string, string) (string, int, error) {
+					once.Do(func() { writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", saved) })
+					return "", 0, nil
+				}
+			})
+			reg.BeginTurn(sessID, 1)
+			execToolOK(t, reg, "read_file", map[string]any{"path": "a.go"})
+			execToolOK(t, reg, "edit_file", map[string]any{"path": "a.go", "old_text": "one", "new_text": "ONE"})
+
+			out, err := reg.Execute(context.Background(), "write_file", mustJSON(t, map[string]any{"path": "a.go", "content": "ONE\nTWO\n"}))
+			if err != nil || !out.IsError {
+				t.Errorf("write_file without a re-read: out=%+v err=%v, want a refusal", out, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "a.go")); err != nil || string(got) != saved {
+				t.Errorf("a.go = %q (err %v), want the saved bytes %q", got, err, saved)
+			}
+			reg.EndTurn()
+			plan, err := reg.PlanRestore(sessID, 1)
+			if err != nil || len(plan.Files) != 1 || plan.Files[0].Restorable {
+				t.Errorf("plan = %+v (err %v), want a.go not restorable", plan.Files, err)
+			}
+		})
+	}
+}
+
+// What a PostToolUse hook itself rewrites is kode's own: the next edit needs
+// no re-read.
+func TestPostToolUseFormatterOutputStaysRead(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PostToolUse = []config.LifecycleHook{{Name: "fmt", Matcher: "write_file", Command: []string{"fmt-hook"}}}
+	reg := newHookTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return runFakeFmtFile(filepath.Join(env.ws.WorktreeRoot, "a.go")), nil
+		}
+	})
+	execToolOK(t, reg, "write_file", map[string]any{"path": "a.go", "content": "func f() int  {}\n"})
+	execToolOK(t, reg, "edit_file", map[string]any{"path": "a.go", "old_text": "int {", "new_text": "string {"})
 }

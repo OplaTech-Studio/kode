@@ -557,30 +557,38 @@ func (r *Registry) runPostToolUse(
 	out CallOutput,
 ) (string, error) {
 	st := r.fsState
-	if (name == "edit_file" || name == "write_file") && !out.IsError && st.hooks.hasMatchingEventHooks(config.HookPostToolUse, name) {
-		var pathHolder struct {
-			Path string `json:"path"`
-		}
-		if json.Unmarshal(args, &pathHolder) == nil {
-			if relPath, trackerKey, pathErr := st.resolveWritableRelPath(pathHolder.Path); pathErr == nil {
-				unlock := st.pathLocks.Lock(trackerKey)
-				defer unlock()
-				extra, err := st.hooks.PostToolUse(ctx, ac.Name, name, callID, args, out.Content, out.IsError)
-				if err == nil && (ac.ReadTracker != nil || st.checkpoints != nil) {
-					if bytesAfter, _, existsAfter, rErr := readWorkspaceFileForWrite(st.wsRoot, relPath); rErr == nil && existsAfter {
-						if ac.ReadTracker != nil {
-							ac.ReadTracker.Record(trackerKey, sha256Bytes(bytesAfter))
-						}
-						if st.checkpoints != nil {
-							st.checkpoints.recordPostWrite(relPath, bytesAfter)
-						}
-					}
-				}
-				return extra, err
-			}
-		}
+	run := func() (string, error) {
+		return st.hooks.PostToolUse(ctx, ac.Name, name, callID, args, out.Content, out.IsError)
 	}
-	return st.hooks.PostToolUse(ctx, ac.Name, name, callID, args, out.Content, out.IsError)
+	if (name != "edit_file" && name != "write_file") || out.IsError || !st.hooks.hasMatchingEventHooks(config.HookPostToolUse, name) {
+		return run()
+	}
+	var target struct {
+		Path string `json:"path"`
+	}
+	if json.Unmarshal(args, &target) != nil {
+		return run()
+	}
+	relPath, trackerKey, pathErr := st.resolveWritableRelPath(target.Path)
+	if pathErr != nil {
+		return run()
+	}
+
+	unlock := st.pathLocks.Lock(trackerKey)
+	defer unlock()
+	// Only what the hook changes is kode's own. Bytes saved while the lock was
+	// free (by the user or another agent) stay unread and unrecorded.
+	before, _, _, _ := readWorkspaceFileForWrite(st.wsRoot, relPath)
+	ours := ac.ReadTracker.Matches(trackerKey, sha256Bytes(before))
+	extra, err := run()
+	if err != nil || !ours {
+		return extra, err
+	}
+	if after, _, exists, rErr := readWorkspaceFileForWrite(st.wsRoot, relPath); rErr == nil && exists {
+		ac.ReadTracker.Record(trackerKey, sha256Bytes(after))
+		st.checkpoints.recordPostWrite(relPath, after)
+	}
+	return extra, nil
 }
 
 // Risk returns the RiskLevel and compact UI summary for a registered tool call.
