@@ -29,15 +29,20 @@ const ciWorkflowPath = ".github/workflows/ci.yml"
 // step is conditional or allowed to fail.
 var pinnedWiringSums = map[string]string{
 	"Makefile":     "34dc59555a4d9ec464ad4514d0449fc420ef5afee9b3c6c7737844a459933e09",
-	ciWorkflowPath: "bc1fe054a21a8eb7ad350abce3b874067e572c209a3312d453699d6b925146c5",
+	ciWorkflowPath: "c6309198927a980a91f7dd3e5f3af64b67024d917bb9b50c973d1032567f732d",
 }
 
 // checkPrerequisites is everything `make check` runs.
 var checkPrerequisites = []string{"fmt", "lint", "packages", "deadcode", "binary-budget", "ratchet", "test", "vuln"}
 
+// ciBase is what CI compares a change with: the tip a push replaced, so that
+// every commit of the push is compared, and the base branch tip of a pull
+// request.
+const ciBase = "${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}"
+
 // gatingRuns are the CI steps that fail a change. -f keeps a GNUmakefile from
 // taking over.
-var gatingRuns = []string{"make -f Makefile check BASE=HEAD^1", "git diff --exit-code", "make -f Makefile test-integration"}
+var gatingRuns = []string{"make -f Makefile check BASE=" + ciBase, "git diff --exit-code", "make -f Makefile test-integration"}
 
 var checkRule = regexp.MustCompile(`(?m)^check\s*:(.*)$`)
 
@@ -168,7 +173,7 @@ func TestGateWiringRejectsEdits(t *testing.T) {
 		// structural edits are caught even after the pin is updated to them.
 		structural = true
 		pinOnly    = false
-		checkStep  = "        run: make -f Makefile check BASE=HEAD^1\n"
+		checkStep  = "        run: make -f Makefile check BASE=" + ciBase + "\n"
 		diffStep   = "        run: git diff --exit-code\n"
 	)
 	for _, tc := range []struct {
@@ -188,6 +193,7 @@ func TestGateWiringRejectsEdits(t *testing.T) {
 		{"job may fail", inCI, "    runs-on:", "    continue-on-error: true\n    runs-on:", structural},
 		{"job made conditional", inCI, "    runs-on:", "    if: github.event_name == 'push'\n    runs-on:", structural},
 		{"check step removed", inCI, checkStep, "        run: echo skipped\n", structural},
+		{"a push compared with its last commit", inCI, checkStep, "        run: make -f Makefile check BASE=HEAD^1\n", structural},
 		{"make found by name", inCI, "make -f Makefile touched-coverage", "make touched-coverage", structural},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -95,7 +95,8 @@
         "lint dropped from make check, '|| true' on a recipe, continue-on-error on a CI step or 'override BASE = HEAD' left every gate green (reproduced on main @ 95c0bdf)",
         "a widened allow entry, a deadcode allow line dated 2020, a prompt budget raised by 4000 bytes and an allow entry without a value dated 9999 passed without a message (reproduced on main @ 95c0bdf)",
         "a cgo preamble holding write(2) and system(3) calls passed every Go rule (reproduced on main @ 95c0bdf)",
-        "a test-file init that calls os.Exit(0) when CI is set turned every gate of cmd/kode into ok (reproduced on main @ 95c0bdf)"
+        "a test-file init that calls os.Exit(0) when CI is set turned every gate of cmd/kode into ok (reproduced on main @ 95c0bdf)",
+        "a push of two commits to main compared only the second with its parent, so a limit raised in the first was never judged (reproduced on main @ 95c0bdf)"
       ],
       "checks": ["ratchet", "review-date", "tree-unchanged", "lint-suppression", "hidden-package", "build-tag", "gate-wiring", "no-cgo"]
     },

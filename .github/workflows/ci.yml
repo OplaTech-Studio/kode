@@ -21,11 +21,13 @@ jobs:
         os: [macos-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      # Depth 2 gives touched-coverage its base: on a pull request HEAD is the
-      # merge commit and HEAD^1 the base branch tip; on main, the previous tip.
+      # The whole history, for the base of the ratchet and touched-coverage: on
+      # a pull request HEAD is the merge commit and HEAD^1 the base branch tip;
+      # on a push to main it is the tip the push replaced, however many commits
+      # it brought.
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
 
       - uses: actions/setup-go@v7
         with:
@@ -35,7 +37,7 @@ jobs:
       # fmt, both lint passes (host and GOOS=linux), the ratchet against the
       # base, race tests with the architecture gates, govulncheck.
       - name: make check
-        run: make -f Makefile check BASE=HEAD^1
+        run: make -f Makefile check BASE=${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
 
       # make check starts with fmt, which rewrites files, so unformatted code
       # would pass lint here without ever being reported.
@@ -45,7 +47,7 @@ jobs:
       # Warns, never fails: GitHub annotations and a job summary list changed
       # code that no test executes.
       - name: make touched-coverage
-        run: make -f Makefile touched-coverage COVER_BASE=HEAD^1
+        run: make -f Makefile touched-coverage COVER_BASE=${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
 
       # The integration tests need zsh and gofmt and skip the gopls and
       # rust-analyzer cases when those are absent; gopls is installed so its
