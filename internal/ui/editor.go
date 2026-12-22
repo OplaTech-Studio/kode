@@ -136,6 +136,7 @@ var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+l", Does: "redraw the screen"},
 	{Keys: "ctrl+o", Does: "sub-agent details: expand running sub-agents, or show the last ones"},
 	{Keys: "ctrl+t", Does: "todo list: toggle the pinned task list"},
+	{Keys: "↑/↓", Does: "move in the command menu, edit queued messages, or browse input history"},
 	{Keys: "ctrl+x", Does: "send the oldest queued message into the running turn (or click send now)"},
 	{Keys: "wheel · pgup/pgdn", Does: "scroll the conversation"},
 	{Keys: "ctrl+home / ctrl+end", Does: "jump to the top or the bottom"},
@@ -341,6 +342,7 @@ type Editor struct {
 	// resize, and lastPrompt the prompt ReadLine last showed.
 	draft      *editSession
 	queue      []queuedLine
+	queueSeq   int // number of the last message queued
 	active     *editSession
 	lastPrompt string
 }
@@ -1830,6 +1832,7 @@ type editSession struct {
 	lastCols          int // terminal width on previous redraw for ghost-free SIGWINCH
 	// queueHits are the send-now actions of the last frame, for clicks.
 	queueHits []queueHit
+	taken     queuedLine // the queued message being edited; seq 0 for none
 }
 
 func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, err error) {
@@ -1926,7 +1929,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 			if s.background {
 				// Ends the session once the turn is over, as before the
 				// box took keys during a turn.
-				s.editor.queue = append(s.editor.queue, queuedLine{eof: true})
+				s.editor.enqueueLocked(queuedLine{eof: true})
 				return false, "", nil
 			}
 			s.abandonLocked()
@@ -1945,13 +1948,9 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 	case keyCtrlC:
 		if !s.transient && (len(s.clusters) > 0 || s.bash) {
 			// Everything typed goes, the pastes and images behind its
-			// placeholders included, and bash mode with it.
-			s.setText("", 0)
-			s.bash = false
-			s.pastes = nil
-			s.images = nil
-			s.resetMenu()
-			s.historyCursor = len(s.editor.history)
+			// placeholders included, and bash mode with it. A queued
+			// message taken back for editing is dropped.
+			s.clearLocked()
 			s.redrawLocked(false)
 			return false, "", nil
 		}
@@ -2190,6 +2189,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 		}
 		if s.background {
 			s.queueLocked()
+			s.redrawLocked(true)
 			return false, "", nil
 		}
 		return true, s.submitLocked(), nil
@@ -2274,7 +2274,7 @@ func (s *editSession) deletePrevWord() {
 }
 
 func (s *editSession) navigateHistory(delta int) {
-	if s.transient {
+	if s.transient || s.browseQueueLocked(delta) {
 		return
 	}
 	hist := s.editor.history
@@ -3041,14 +3041,8 @@ func (s *editSession) redrawLocked(showMenu bool) {
 	if col < cols/2 {
 		indent = col
 	}
-	if len(s.clusters) == 0 && !s.transient && !s.done && (s.editor.placeholder != nil || s.bash) {
-		ph := bashPlaceholder
-		if !s.bash {
-			ph = s.editor.placeholder()
-		}
-		if ph != "" && width-col > 3 {
-			frame.WriteString(s.editor.styles.Dim(fitPlaceholder(TermSafe(ph), width-col)))
-		}
+	if ph := s.placeholderText(); ph != "" && width-col > 3 {
+		frame.WriteString(s.editor.styles.Dim(fitPlaceholder(TermSafe(ph), width-col)))
 	}
 
 	// A leading "/name" that names a known command is drawn in the accent

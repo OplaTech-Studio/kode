@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"cmp"
 	"io"
 	"slices"
 	"strings"
@@ -21,6 +22,9 @@ type queuedLine struct {
 	// goes at the turn's next step (TakeSendNow), or as the next message
 	// when the turn ends first.
 	now bool
+	// seq numbers the messages in the order they were first sent, from 1,
+	// and the queue is sorted by it.
+	seq int
 }
 
 // sendable reports whether q can go into a running turn: plain text, as a
@@ -36,6 +40,9 @@ const (
 	sendNowAction  = "ctrl+x send now"
 	sendingNowNote = "sending at the next step"
 )
+
+// editQueuedHint is drawn in the empty box while messages are queued.
+const editQueuedHint = "↑ to edit queued messages"
 
 // queueHit is where a queued row's send-now action was drawn in the input
 // box frame: frame row and columns [c0, c1), for the queue entry at index.
@@ -120,17 +127,89 @@ func (e *Editor) popQueued(prompt string) (line string, ok bool, err error) {
 	return st.submitLocked(), true, nil
 }
 
+// enqueueLocked queues q: a new message last, one taken back for editing at
+// the place it had.
+func (e *Editor) enqueueLocked(q queuedLine) {
+	if q.seq == 0 {
+		e.queueSeq++
+		q.seq = e.queueSeq
+	}
+	at, _ := slices.BinarySearchFunc(e.queue, q.seq, func(o queuedLine, seq int) int { return cmp.Compare(o.seq, seq) })
+	e.queue = slices.Insert(e.queue, at, q)
+}
+
 // queueLocked keeps the box's message for when the turn is over and empties
-// the box for the next one.
+// the box for the next one. A queued message that was edited down to nothing
+// is dropped.
 func (s *editSession) queueLocked() {
-	e := s.editor
-	e.queue = append(e.queue, queuedLine{text: strings.Join(s.clusters, ""), bash: s.bash, pastes: s.pastes, images: s.images})
-	s.setText("", 0)
-	s.bash = false
+	q := queuedLine{text: strings.Join(s.clusters, ""), bash: s.bash, pastes: s.pastes, images: s.images, seq: s.taken.seq}
+	q.now = s.taken.now && q.sendable()
+	if strings.TrimSpace(q.text) != "" {
+		s.editor.enqueueLocked(q)
+	}
+	s.clearLocked()
+}
+
+// clearLocked empties the box.
+func (s *editSession) clearLocked() {
+	s.setEntry("", false)
 	s.pastes, s.images = nil, nil
+	s.taken = queuedLine{}
 	s.resetMenu()
-	s.historyCursor = len(e.history)
-	s.redrawLocked(true)
+	s.historyCursor = len(s.editor.history)
+}
+
+// browseQueueLocked takes the next older (delta < 0) or newer queued message
+// into the box for editing, putting back the one that was there, and reports
+// whether it took one. While it is in the box a message is not in the queue,
+// so it cannot be sent half edited. It leaves an unsent draft alone.
+func (s *editSession) browseQueueLocked(delta int) bool {
+	e, from := s.editor, s.taken.seq
+	switch {
+	case !s.background:
+		return false
+	case from != 0:
+		s.queueLocked()
+	case delta > 0 || len(s.clusters) > 0 || s.bash:
+		return false
+	default:
+		from = e.queueSeq + 1
+	}
+	next := -1
+	for i, q := range e.queue {
+		switch {
+		case q.eof:
+		case delta < 0 && q.seq < from:
+			next = i
+		case delta > 0 && q.seq > from && next < 0:
+			next = i
+		}
+	}
+	if next < 0 {
+		return false
+	}
+	q := e.queue[next]
+	e.queue = slices.Delete(e.queue, next, next+1)
+	s.clearLocked()
+	s.setEntry(q.text, q.bash)
+	s.pastes, s.images, s.taken = q.pastes, q.images, q
+	s.menuDismissed = true
+	return true
+}
+
+// placeholderText is drawn dim in the empty box: what bash mode takes, how to
+// edit what is queued, or else the mode.
+func (s *editSession) placeholderText() string {
+	switch {
+	case len(s.clusters) > 0 || s.transient || s.done:
+	case s.bash:
+		return bashPlaceholder
+	case s.background && slices.ContainsFunc(s.editor.queue, func(q queuedLine) bool { return !q.eof }):
+		return editQueuedHint
+	case s.editor.placeholder != nil:
+		return s.editor.placeholder()
+	}
+	return ""
 }
 
 // writeQueueLocked draws the queued messages under the box, whose last frame
