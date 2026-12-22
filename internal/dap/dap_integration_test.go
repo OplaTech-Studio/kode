@@ -290,3 +290,56 @@ func waitForProcessGone(t *testing.T, pid int, label string) {
 	}
 	t.Fatalf("%s process (pid %d) is still alive after debug_stop", label, pid)
 }
+
+// With real Delve, what the program writes to stdout and stderr is part of the
+// result, however it was written.
+func TestIntegrationRealDelveReportsProgramOutput(t *testing.T) {
+	if _, err := exec.LookPath("dlv"); err != nil {
+		t.Skip("dlv not found in PATH")
+	}
+	cases := []struct {
+		name, src string
+		want      []string
+	}{
+		{
+			"both streams and the exit code",
+			"package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {\n\tfmt.Println(\"answer is 42\")\n\tfmt.Fprintln(os.Stderr, \"warning on stderr\")\n\tos.Exit(3)\n}\n",
+			[]string{"exited with code 3", "answer is 42", "warning on stderr"},
+		},
+		{
+			"many lines, then one written in pieces",
+			"package main\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc main() {\n\tfor i := range 200 {\n\t\tfmt.Println(\"line\", i)\n\t}\n\tfor range 80 {\n\t\tfmt.Print(\".\")\n\t\ttime.Sleep(2 * time.Millisecond)\n\t}\n\tfmt.Println(\"done\")\n}\n",
+			[]string{"earlier line(s) dropped", "line 199\n" + strings.Repeat(".", 80) + "done"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			env := newDAPEnv(t, agent.ModeAuto, true)
+			if err := os.WriteFile(filepath.Join(env.repoDir, "main.go"), []byte(tc.src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			self, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			mgr, err := dap.NewManager(dap.ManagerOptions{
+				Config: config.DefaultConfig(), Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: env.auth,
+				Approver: autoTrustApprover{}, SandboxStatus: sandbox.Detect(self), SelfExecutable: self,
+				CallWait: 15 * time.Second, LaunchWait: 45 * time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mgr.Close() })
+			out, err := mgr.Start(context.Background(), dap.StartRequest{Program: "."})
+			if err != nil || out.IsError {
+				t.Fatalf("start: %+v %v", out, err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out.Content, want) {
+					t.Errorf("result lacks %q:\n%s", want, out.Content)
+				}
+			}
+		})
+	}
+}

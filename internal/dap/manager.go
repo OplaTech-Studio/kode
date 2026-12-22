@@ -992,18 +992,14 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 		}
 		if sess.client.Dead() {
 			m.cleanupFinishedSession(sess)
-			tail := sess.client.OutputTail()
-			body := actionLabel + ": debug session ended"
-			if tail != "" {
-				body += "\noutput:\n" + tail
-			}
 			return tools.CallOutput{
-				Content: wrapUntrustedDebuggerOutput("session_ended", body),
+				Content: wrapUntrustedDebuggerOutput("session_ended", sess.client.withOutput(actionLabel+": debug session ended")),
 				Summary: "exited",
 			}, nil
 		}
+		running := fmt.Sprintf("%s: target is still running after %s without hitting a breakpoint (use debug_stop to terminate)", actionLabel, m.launchWait)
 		return tools.CallOutput{
-			Content: fmt.Sprintf("%s: target is still running after %s without hitting a breakpoint (use debug_stop to terminate)", actionLabel, m.launchWait),
+			Content: wrapUntrustedDebuggerOutput("running", sess.client.withOutput(running)),
 			Summary: "running (timeout)",
 			IsError: true,
 		}, nil
@@ -1015,11 +1011,8 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 		if rt.Exited {
 			exitMsg = fmt.Sprintf("%s: target exited with code %d", actionLabel, rt.ExitCode)
 		}
-		if tail := sess.client.OutputTail(); tail != "" {
-			exitMsg += "\noutput:\n" + tail
-		}
 		return tools.CallOutput{
-			Content: wrapUntrustedDebuggerOutput("exited", exitMsg),
+			Content: wrapUntrustedDebuggerOutput("exited", sess.client.withOutput(exitMsg)),
 			Summary: fmt.Sprintf("exited (%d)", rt.ExitCode),
 		}, nil
 	}
@@ -1055,11 +1048,8 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 
 	m.setSessionPause(sess, snap.pause)
 	body := actionLabel + "\n" + snap.formattedStack
-	if tail := sess.client.OutputTail(); tail != "" {
-		body += "\nrecent output:\n" + tail
-	}
 	return tools.CallOutput{
-		Content: wrapUntrustedDebuggerOutput("stopped", body),
+		Content: wrapUntrustedDebuggerOutput("stopped", sess.client.withOutput(body)),
 		Summary: snap.summary,
 	}, nil
 }

@@ -15,8 +15,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -32,6 +34,7 @@ const (
 
 	maxCapturedOutputLines = 64
 	maxCapturedOutputBytes = 16 << 10
+	maxCapturedLineBytes   = 512
 )
 
 var errClientClosed = errors.New("dap client is closed")
@@ -183,6 +186,10 @@ type Client struct {
 	outMu      sync.Mutex
 	outputTail []string
 	outputSize int
+	// outputOpen says that no newline has ended the last line yet.
+	outputOpen     bool
+	outputCategory string
+	outputDropped  int
 
 	closeOnce sync.Once
 	done      chan struct{}
@@ -222,12 +229,31 @@ func (c *Client) State() RuntimeState {
 	return c.state
 }
 
-// OutputTail returns recent adapter/target output lines captured from output events.
+// OutputTail returns the recent lines of the output events, long ones cut, after
+// a note of how many older ones were dropped.
 func (c *Client) OutputTail() string {
 	c.outMu.Lock()
 	lines := slices.Clone(c.outputTail)
+	dropped := c.outputDropped
 	c.outMu.Unlock()
-	return strings.TrimSpace(strings.Join(lines, "\n"))
+	for i, line := range lines {
+		if len(line) > maxCapturedLineBytes {
+			lines[i] = textutil.TruncateUTF8(line, maxCapturedLineBytes) + "..."
+		}
+	}
+	tail := strings.TrimSpace(strings.Join(lines, "\n"))
+	if dropped > 0 {
+		tail = fmt.Sprintf("[%d earlier line(s) dropped]\n%s", dropped, tail)
+	}
+	return tail
+}
+
+// withOutput appends the recent output, if there is any, to body.
+func (c *Client) withOutput(body string) string {
+	if tail := c.OutputTail(); tail != "" {
+		return body + "\nrecent output:\n" + tail
+	}
+	return body
 }
 
 // MarkRunning clears Paused before sending a resume/step/configurationDone
@@ -711,28 +737,40 @@ func (c *Client) dispatchEvent(msg Message) {
 			Output   string `json:"output"`
 		}
 		if json.Unmarshal(msg.Body, &body) == nil && body.Output != "" && body.Category != "telemetry" {
-			c.recordOutput(body.Output)
+			c.recordOutput(body.Category, body.Output)
 		}
 	}
 }
 
-func (c *Client) recordOutput(raw string) {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	norm = strings.TrimRight(norm, "\n")
-	if strings.TrimSpace(norm) == "" {
-		return
-	}
+// recordOutput keeps the tail of the output. A line may arrive in several
+// events, so text goes on with the last line of its category until a newline
+// ends it.
+func (c *Client) recordOutput(category, raw string) {
 	c.outMu.Lock()
 	defer c.outMu.Unlock()
-	for line := range strings.SplitSeq(norm, "\n") {
-		if len(line) > 512 {
-			line = line[:512] + "..."
+	for piece := range strings.SplitAfterSeq(raw, "\n") {
+		if piece == "" {
+			continue
 		}
+		line, ended := strings.CutSuffix(piece, "\n")
+		if c.outputOpen && c.outputCategory == category {
+			last := len(c.outputTail) - 1
+			line = c.outputTail[last] + line
+			c.outputSize -= len(c.outputTail[last])
+			c.outputTail = c.outputTail[:last]
+		}
+		if ended {
+			line = strings.TrimSuffix(line, "\r")
+		}
+		// Room to spare, so OutputTail still sees that a long line was cut.
+		line = textutil.TruncateUTF8(line, maxCapturedLineBytes+utf8.UTFMax)
 		c.outputTail = append(c.outputTail, line)
 		c.outputSize += len(line)
+		c.outputOpen, c.outputCategory = !ended, category
 		for len(c.outputTail) > maxCapturedOutputLines || (c.outputSize > maxCapturedOutputBytes && len(c.outputTail) > 1) {
 			c.outputSize -= len(c.outputTail[0])
 			c.outputTail = c.outputTail[1:]
+			c.outputDropped++
 		}
 	}
 }
