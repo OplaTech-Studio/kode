@@ -265,6 +265,20 @@ func (s *fakeCDPServer) pauseAndAwaitFetch(
 	return <-ch
 }
 
+// finishNavigation answers Page.navigate the way Chrome behind kode's egress
+// proxy does: whatever the site's address is, the document's response reports
+// the proxy's, 127.0.0.1.
+func (s *fakeCDPServer) finishNavigation(sessionID, url string, reply func(map[string]any)) {
+	if strings.HasPrefix(url, "http") {
+		s.emitEvent(sessionID, "Network.responseReceived", map[string]any{
+			"requestId": "navigation",
+			"response":  map[string]any{"url": url, "status": 200, "remoteIPAddress": "127.0.0.1"},
+		})
+	}
+	reply(map[string]any{"frameId": "frame-1"})
+	s.emitEvent(sessionID, "Page.loadEventFired", map[string]any{"timestamp": 1.0})
+}
+
 func (s *fakeCDPServer) dispatchCommand(
 	id int64,
 	sessionID string,
@@ -350,8 +364,7 @@ func (s *fakeCDPServer) dispatchCommand(
 			s.currentTitle = "Welcome Page"
 		}
 		s.mu.Unlock()
-		reply(map[string]any{"frameId": "frame-1"})
-		s.emitEvent(sessionID, "Page.loadEventFired", map[string]any{"timestamp": 1.0})
+		s.finishNavigation(sessionID, finalURL, reply)
 
 	case "Page.getFrameTree":
 		s.mu.Lock()

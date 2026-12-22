@@ -625,26 +625,6 @@ func IsLoopbackHost(rawHost string) bool {
 	return isSyntacticLoopbackHost(rawHost)
 }
 
-// IsBlockedIP reports whether addr is loopback, private, link-local,
-// multicast, unspecified, CGNAT, metadata (169.254.169.254), IPv4-mapped IPv6,
-// or otherwise non-public under allowLoopback and allowPrivate.
-func IsBlockedIP(addr netip.Addr, allowLoopback, allowPrivate bool) bool {
-	if !addr.IsValid() || addr.Zone() != "" {
-		return true
-	}
-	if addr.Is4In6() && !allowPrivate {
-		return true
-	}
-	isLoopback, isNonPublic := classifyAddr(addr)
-	if isLoopback {
-		return !allowLoopback && !allowPrivate
-	}
-	if isNonPublic {
-		return !allowPrivate
-	}
-	return false
-}
-
 // ValidateWebTargetURL validates rawURL under WebClient's scheme, credential,
 // loopback, DNS-resolution, and non-public IP guards without issuing an HTTP
 // request. When lookup is nil, net.DefaultResolver.LookupNetIP is used.

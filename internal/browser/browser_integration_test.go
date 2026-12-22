@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,10 +36,20 @@ type integrationBrowser struct {
 	worktree string
 }
 
-// newIntegrationBrowser locates a real Chrome (skipping with a reason when
-// none is installed) and wires a Manager whose only allowed domain is
-// 127.0.0.1, the address of the local test server.
+// newIntegrationBrowser is a real browser that may open the local test server
+// on 127.0.0.1 and nothing else.
 func newIntegrationBrowser(t *testing.T) *integrationBrowser {
+	t.Helper()
+	return startIntegrationBrowser(t, func(cfg *config.Config, _ *browser.ManagerOptions) {
+		cfg.Web.AllowPrivate = true
+		cfg.Permissions.AllowDomains = []string{"127.0.0.1"}
+	})
+}
+
+// startIntegrationBrowser locates a real Chrome (skipping with a reason when
+// none is installed) and wires a Manager from config.DefaultConfig() and what
+// setup changes.
+func startIntegrationBrowser(t *testing.T, setup func(*config.Config, *browser.ManagerOptions)) *integrationBrowser {
 	t.Helper()
 	base := t.TempDir()
 	worktree := filepath.Join(base, "repo")
@@ -58,8 +70,8 @@ func newIntegrationBrowser(t *testing.T) *integrationBrowser {
 	}
 
 	cfg := config.DefaultConfig()
-	cfg.Web.AllowPrivate = true
-	cfg.Permissions.AllowDomains = []string{"127.0.0.1"}
+	var opts browser.ManagerOptions
+	setup(&cfg, &opts)
 
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
 		Config:              cfg.Permissions,
@@ -79,12 +91,8 @@ func newIntegrationBrowser(t *testing.T) *integrationBrowser {
 	t.Cleanup(func() { _ = wsRoot.Close() })
 
 	artStore := artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts"))
-	mgr := browser.NewManager(browser.ManagerOptions{
-		Config:     cfg,
-		Workspace:  ws,
-		Artifacts:  artStore,
-		Authorizer: auth,
-	})
+	opts.Config, opts.Workspace, opts.Artifacts, opts.Authorizer = cfg, ws, artStore, auth
+	mgr := browser.NewManager(opts)
 	t.Cleanup(func() { _ = mgr.Close() })
 
 	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
@@ -280,6 +288,70 @@ func TestIntegrationBrowserEndToEndIsolationAndProcessGroupReaping(t *testing.T)
 	waitProcessGroupGone(t, pid2)
 	if _, err := os.Lstat(profileDir2); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("profileDir2 %q still exists after Manager.Close", profileDir2)
+	}
+}
+
+// Under the default configuration (web.allow_private off) a public https page
+// opens, although Chrome reports the egress proxy's 127.0.0.1 as the address of
+// every response, and its requests for loopback and private hosts are never
+// dialed.
+func TestIntegrationBrowserPublicPageOpensUnderDefaultConfig(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Public Page</title><p>hello</p>
+<img src="https://127.0.0.1/loopback.png"><img src="https://private.example/private.png">`))
+	}))
+	defer srv.Close()
+
+	var mu sync.Mutex
+	var dialed []string
+	ib := startIntegrationBrowser(t, func(cfg *config.Config, opts *browser.ManagerOptions) {
+		cfg.Permissions.AllowDomains = []string{"site.example", "private.example", "127.0.0.1"}
+		opts.LookupAddr = func(_ context.Context, host string) ([]netip.Addr, error) {
+			if host == "private.example" {
+				return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+			}
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+		opts.DialContext = func(ctx context.Context, network, ipPort string) (net.Conn, error) {
+			mu.Lock()
+			dialed = append(dialed, ipPort)
+			mu.Unlock()
+			var d net.Dialer
+			return d.DialContext(ctx, network, srv.Listener.Addr().String())
+		}
+		opts.Starter = func(ctx context.Context, spec procgroup.Spec, bg procgroup.BackgroundOptions) (*procgroup.Background, error) {
+			spec.Args = append([]string{"--ignore-certificate-errors"}, spec.Args...)
+			return procgroup.StartBackground(ctx, spec, bg)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	open, err := ib.reg.Execute(ctx, "browser_open", mustRawJSON(t, map[string]any{"url": "https://site.example/"}))
+	if err != nil || open.IsError || !strings.Contains(open.Content, "Public Page") {
+		t.Fatalf("browser_open of a public page: err=%v out=%+v", err, open)
+	}
+	snap, err := ib.reg.Execute(ctx, "browser_snapshot", mustRawJSON(t, map[string]any{}))
+	if err != nil || !strings.Contains(snap.Content, "hello") {
+		t.Fatalf("browser_snapshot: err=%v out=%+v", err, snap)
+	}
+	con, err := ib.reg.Execute(ctx, "browser_console", mustRawJSON(t, map[string]any{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, blocked := range []string{"https://127.0.0.1/loopback.png", "https://private.example/private.png"} {
+		if !strings.Contains(con.Content, "[network blocked] "+blocked) {
+			t.Errorf("request for %s was not blocked:\n%s", blocked, con.Content)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, addr := range dialed {
+		if addr != "93.184.216.34:443" {
+			t.Errorf("egress proxy dialed %s; only the public page may be dialed", addr)
+		}
 	}
 }
 

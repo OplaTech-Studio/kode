@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/netip"
 	"net/url"
 	"strings"
 
@@ -213,21 +212,6 @@ func (m *Manager) proxyBlocked(host string, err error) {
 	m.stateMu.Lock()
 	m.console.add(fmt.Sprintf("[network blocked] %s: %s", host, err.Error()))
 	m.stateMu.Unlock()
-}
-
-func (m *Manager) checkRemoteIPAllowed(rawIP string) bool {
-	trimmed := strings.TrimSpace(rawIP)
-	trimmed = strings.TrimPrefix(trimmed, "[")
-	trimmed = strings.TrimSuffix(trimmed, "]")
-	if trimmed == "" {
-		return true
-	}
-	addr, err := netip.ParseAddr(trimmed)
-	if err != nil {
-		return false
-	}
-	allowPriv := m.opts.Config.Web.AllowPrivate
-	return !httpclient.IsBlockedIP(addr, allowPriv, allowPriv)
 }
 
 func classifyBrowserPolicyError(toolName string, err error, callerCtx context.Context) (out tools.CallOutput, abortErr error, handled bool) {

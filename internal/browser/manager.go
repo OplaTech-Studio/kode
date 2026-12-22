@@ -807,9 +807,8 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 		var p struct {
 			RequestID string `json:"requestId"`
 			Response  struct {
-				URL             string `json:"url"`
-				Status          int    `json:"status"`
-				RemoteIPAddress string `json:"remoteIPAddress"`
+				URL    string `json:"url"`
+				Status int    `json:"status"`
 			} `json:"response"`
 		}
 		if json.Unmarshal(ev.Params, &p) == nil {
@@ -819,26 +818,7 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 			if p.Response.Status >= 400 {
 				m.console.add(fmt.Sprintf("[network HTTP %d] %s", p.Response.Status, safeURL))
 			}
-			cdp := m.cdp
-			sid := m.sessionID
-			op := m.activeOp
 			m.stateMu.Unlock()
-
-			if !m.checkRemoteIPAllowed(p.Response.RemoteIPAddress) {
-				err := fmt.Errorf("%w: remote IP %s is non-public", httpclient.ErrDisallowedAddress, p.Response.RemoteIPAddress)
-				op.recordBlocked(err)
-				m.stateMu.Lock()
-				m.console.add(fmt.Sprintf("[network blocked] %s resolved to non-public IP", safeURL))
-				m.stateMu.Unlock()
-				if cdp != nil && sid != "" {
-					go func() {
-						defer crash.Recover()
-						rCtx, cancel := context.WithTimeout(connCtx, 2*time.Second)
-						defer cancel()
-						_ = cdp.Call(rCtx, sid, "Page.navigate", map[string]any{"url": "about:blank"}, nil)
-					}()
-				}
-			}
 		}
 	}
 }
