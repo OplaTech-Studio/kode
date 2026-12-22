@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,22 +8,21 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 // Ratchet: the debt lists and budgets are files in the repository, so a change
 // could raise its own limit and pass the gate that reads it. `make ratchet`
 // compares them with the merge base: debt only shrinks, a raised budget states
-// a new reason, linters and checks stay, and a new linter exclusion needs an
-// allow entry. A rule the base does not have yet may bring its existing debt.
+// a new reason, checks stay, and any change of the linter config that could
+// loosen it needs an allow entry. A rule the base does not have yet may bring
+// its existing debt.
 
 const (
 	ratchetSubcommand  = "ratchet"
 	gatePackageDir     = "cmd/kode"
 	deadcodeDebtPath   = "testdata/deadcode_baseline.txt"
 	golangciConfigPath = ".golangci.yml"
-	ruleLintExclusion  = "lint-exclusion"
+	ruleLintConfig     = "lint-config"
 )
 
 func init() { testSubcommands[ratchetSubcommand] = runRatchet }
@@ -35,19 +33,7 @@ type ratchetState struct {
 	quality  qualityBaseline
 	deadcode string
 	budgets  resourceBudgets
-	lint     lintConfig
-}
-
-type lintConfig struct {
-	Linters struct {
-		Enable     []string `yaml:"enable"`
-		Disable    []string `yaml:"disable"`
-		Exclusions struct {
-			Paths   []string         `yaml:"paths"`
-			Presets []string         `yaml:"presets"`
-			Rules   []map[string]any `yaml:"rules"`
-		} `yaml:"exclusions"`
-	} `yaml:"linters"`
+	lint     lintLeaves
 }
 
 func readRatchetState(root string) (ratchetState, error) {
@@ -74,24 +60,10 @@ func readRatchetState(root string) (ratchetState, error) {
 	if raw, err = os.ReadFile(filepath.Join(root, golangciConfigPath)); err != nil {
 		return s, err
 	}
-	if err := yaml.Unmarshal(raw, &s.lint); err != nil {
+	if s.lint, err = readLintLeaves(raw); err != nil {
 		return s, fmt.Errorf("parse %s: %w", golangciConfigPath, err)
 	}
 	return s, nil
-}
-
-// exclusionKeys names each linter exclusion rule by its content, so moving or
-// re-indenting one is not a change.
-func (c lintConfig) exclusionKeys() []string {
-	keys := make([]string, 0, len(c.Linters.Exclusions.Rules))
-	for _, r := range c.Linters.Exclusions.Rules {
-		raw, err := json.Marshal(r) // sorts map keys
-		if err != nil {
-			raw = fmt.Append(nil, r)
-		}
-		keys = append(keys, string(raw))
-	}
-	return keys
 }
 
 func deadcodeDebt(text string) []string {
@@ -167,24 +139,6 @@ func judgeBudgetRatchet(base, head resourceBudgets) []string {
 	return out
 }
 
-func judgeLintRatchet(base, head lintConfig, allow []qualityEntry) []string {
-	var out []string
-	bl, hl := base.Linters, head.Linters
-	for _, l := range added(hl.Enable, bl.Enable) {
-		out = append(out, fmt.Sprintf("[%s] linter %s is no longer enabled in %s", ruleLintExclusion, l, golangciConfigPath))
-	}
-	for _, l := range slices.Concat(added(bl.Disable, hl.Disable), added(bl.Exclusions.Paths, hl.Exclusions.Paths),
-		added(bl.Exclusions.Presets, hl.Exclusions.Presets)) {
-		out = append(out, fmt.Sprintf("[%s] %s is newly disabled or excluded in %s", ruleLintExclusion, l, golangciConfigPath))
-	}
-	for _, k := range added(base.exclusionKeys(), head.exclusionKeys()) {
-		if !slices.ContainsFunc(allow, func(e qualityEntry) bool { return e.Rule == ruleLintExclusion && e.Key == k }) {
-			out = append(out, fmt.Sprintf("[%s] new exclusion in %s needs an allow entry with this rule and the key %s", ruleLintExclusion, golangciConfigPath, k))
-		}
-	}
-	return out
-}
-
 // runRatchet compares the working tree (the current directory) with the base
 // files under the directory named by the argument. `make ratchet` runs it.
 func runRatchet() {
@@ -248,13 +202,7 @@ func TestRatchetRejectsLoosening(t *testing.T) {
 		s.deadcode = "# note\ndebt internal/p Old 2027-01-01 existing\n"
 		s.budgets.Prompt = []promptBudget{{"print", 100, 1000, 10, "measured"}}
 		s.budgets.Binary = []binaryBudget{{"p/a", 1000, 2, "measured"}}
-		s.lint.Linters.Enable = []string{"unparam", "noctx"}
-		s.lint.Linters.Exclusions.Rules = []map[string]any{{"path": "^cmd/", "linters": []any{"forbidigo"}}}
 		return s
-	}
-	addRule := func(s *ratchetState) {
-		s.lint.Linters.Exclusions.Rules = append(s.lint.Linters.Exclusions.Rules,
-			map[string]any{"text": "x is unused", "linters": []any{"unparam"}})
 	}
 	for _, tc := range []struct {
 		name   string
@@ -279,14 +227,6 @@ func TestRatchetRejectsLoosening(t *testing.T) {
 			s.budgets.Prompt[0].Tools, s.budgets.Prompt[0].Reason = 11, "new tool"
 		}, ""},
 		{"binary drift widened silently", func(s *ratchetState) { s.budgets.Binary[0].MaxDriftPercent = 20 }, "p/a was raised"},
-		{"linter removed", func(s *ratchetState) { s.lint.Linters.Enable = []string{"noctx"} }, "linter unparam is no longer enabled"},
-		{"default linter disabled", func(s *ratchetState) { s.lint.Linters.Disable = []string{"errcheck"} }, "errcheck is newly disabled"},
-		{"path excluded", func(s *ratchetState) { s.lint.Linters.Exclusions.Paths = []string{"internal/ui"} }, "internal/ui is newly disabled or excluded"},
-		{"exclusion rule added", addRule, "needs an allow entry"},
-		{"exclusion rule added with an allow entry", func(s *ratchetState) {
-			addRule(s)
-			s.quality.Allow = []qualityEntry{{ruleLintExclusion, `{"linters":["unparam"],"text":"x is unused"}`, 0, "interface", "2027-01-01"}}
-		}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

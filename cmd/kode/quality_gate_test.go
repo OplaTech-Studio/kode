@@ -514,8 +514,8 @@ func judgeQuality(findings []qualityFinding, base qualityBaseline) qualityVerdic
 		}
 	}
 	for _, e := range base.Allow {
-		// Linter exclusions live in .golangci.yml; make ratchet checks them.
-		if !used[[2]string{e.Rule, e.Key}] && e.Rule != ruleLintExclusion {
+		// Linter settings live in .golangci.yml; make ratchet checks them.
+		if !used[[2]string{e.Rule, e.Key}] && e.Rule != ruleLintConfig {
 			v.stale = append(v.stale, fmt.Sprintf("[%s] the exception for %s matches nothing: remove it", e.Rule, e.Key))
 			continue
 		}
