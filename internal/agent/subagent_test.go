@@ -1146,3 +1146,100 @@ func TestPreToolUseAskHoldsForExploreInsideATask(t *testing.T) {
 		t.Fatalf("the task was told %q, want the refusal", got.Content)
 	}
 }
+
+// runChildScript runs a sub-agent tool whose child model follows steps and
+// whose read_file answers with read, with a cap of two steps.
+func runChildScript(t *testing.T, tool, args string, read agent.ToolResult, steps ...scriptedStep) agent.ToolResult {
+	t.Helper()
+	newExec := func() *fakeToolExecutor {
+		return &fakeToolExecutor{tools: map[string]fakeTool{"read_file": simpleTool("read_file", agent.ToolRiskReadOnly,
+			func(context.Context, json.RawMessage) (agent.ToolResult, error) { return read, nil })}}
+	}
+	exec := agent.NewExecutorWithSubagents(newExec(), agent.SubagentOptions{
+		Router:          newFakeModelRouter(&scriptedLoopClient{steps: steps}, nil, 100000),
+		TaskMaxSteps:    2,
+		ExploreMaxSteps: 2,
+		WorktreeFactory: func(context.Context, string, *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
+			return newExec(), "/wt", nil, nil
+		},
+	})
+	res, err := exec.Execute(context.Background(), tool, json.RawMessage(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// A sub-agent that ends without a final answer must say so to its parent, in
+// the content too: a provider never receives IsError.
+func TestSubagentThatDidNotFinishSaysSo(t *testing.T) {
+	t.Parallel()
+
+	call := llm.ToolCall{ID: "a", Name: "read_file", Arguments: `{}`}
+	capped := func(text string) []scriptedStep {
+		last := toolResp(call)
+		last.resp.Message.Content = text
+		return []scriptedStep{toolResp(call), last}
+	}
+	cut := textResp("Half of the answ")
+	cut.resp.FinishReason = "length"
+
+	for _, tool := range []string{"task", "explore_codebase"} {
+		for _, tc := range []struct {
+			name  string
+			steps []scriptedStep
+			want  []string
+		}{
+			{"step cap with text", capped("Now I will update the callers."), []string{"Now I will update the callers.", "maximum 2 steps"}},
+			{"step cap without text", capped(""), []string{"maximum 2 steps"}},
+			{"long reply at the step cap", capped(strings.Repeat("x", 20<<10)), []string{"maximum 2 steps"}},
+			{"reply cut off", []scriptedStep{cut}, []string{"Half of the answ", "cut off"}},
+			{"empty reply", []scriptedStep{textResp("")}, []string{"the reply was empty"}},
+		} {
+			t.Run(tool+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				res := runChildScript(t, tool, `{"description":"d","prompt":"migrate","query":"q"}`, agent.ToolResult{Content: "body"}, tc.steps...)
+				if !res.IsError || res.UserRejected || !strings.HasSuffix(res.Summary, ", did not finish") {
+					t.Fatalf("result = IsError %v UserRejected %v Summary %q, want an unfinished sub-agent", res.IsError, res.UserRejected, res.Summary)
+				}
+				for _, want := range append(tc.want, "did not finish") {
+					if strings.Count(res.Content, want) != 1 {
+						t.Errorf("content should say %q exactly once:\n%.300s", want, res.Content)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSubagentResultFollowsHowTheChildEnded(t *testing.T) {
+	t.Parallel()
+
+	const args = `{"description":"d","prompt":"p","query":"q"}`
+	read := llm.ToolCall{ID: "a", Name: "read_file", Arguments: `{}`}
+
+	for _, tool := range []string{"task", "explore_codebase"} {
+		t.Run(tool+"/normal answer", func(t *testing.T) {
+			t.Parallel()
+			res := runChildScript(t, tool, args, agent.ToolResult{}, textResp("the answer"))
+			if res.IsError || res.Content != "the answer" || strings.Contains(res.Summary, "did not finish") {
+				t.Fatalf("result = %+v, want the reply as it is", res)
+			}
+		})
+		t.Run(tool+"/declined action", func(t *testing.T) {
+			t.Parallel()
+			declined := agent.ToolResult{Content: "not approved", IsError: true, UserRejected: true}
+			res := runChildScript(t, tool, args, declined, toolResp(read))
+			if !res.UserRejected || !res.IsError || !strings.Contains(res.Content, "stopped: user declined action]") {
+				t.Fatalf("result = %+v, want the refusal to reach the parent", res)
+			}
+		})
+	}
+	t.Run("task in a worktree", func(t *testing.T) {
+		t.Parallel()
+		res := runChildScript(t, "task", `{"description":"d","prompt":"p","worktree":true}`, agent.ToolResult{}, textResp(""))
+		if !res.IsError || !strings.HasPrefix(res.Content, "[worktree: /wt]\n[the reply was empty]\n") {
+			t.Fatalf("result = %+v, want the worktree line first", res)
+		}
+	})
+}
