@@ -119,3 +119,54 @@ func TestShellProgramsNamedByPathKeepTheirRisks(t *testing.T) {
 	d := newFixture(t, config.PermissionsConfig{AllowCommands: []string{"git status"}}, true)
 	runShellCases(t, d, ask("./git status", "/usr/bin/ls", "/usr/bin/timeout 5 ls", "timeout 5 ./cat a.txt"))
 }
+
+// The same option in another spelling must not slip past a deny rule, whether
+// the rule is written with the short or the long form.
+func TestShellDenyRulesSeeEquivalentOptions(t *testing.T) {
+	t.Parallel()
+	rules := []string{"rm -rf", "cp -r", "chmod -R 777", "chown --recursive", "chgrp -R", "git push --force", "git clean -fd", "git branch -D", "git reset --hard", "docker rm -f"}
+	for _, mode := range shellModes {
+		f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyCommands: rules}, true)
+		runShellCases(t, f, deny(
+			"rm -Rf dir",
+			"rm -R -f dir",
+			"rm --recursive --force dir",
+			"rm -r --force dir",
+			"rm --rec --fo dir",
+			"rm dir -fR",
+			"cp -R a b",
+			"cp -a a b",
+			"cp --recursive a b",
+			"cp --archive a b",
+			"chmod --recursive 777 a.txt",
+			"chown -R me a.txt",
+			"chgrp --recurs me a.txt",
+			"git push -f origin",
+			"git push --forc origin",
+			"git clean --force -d",
+			"git branch --delete --force x",
+		))
+		// Another program's long option, or one kode has no table for, asks.
+		runShellCases(t, f, ask(
+			"git reset --har",
+			"docker rm --force x",
+			"git push --force-with-lease",
+			"rm -Fr dir",
+		))
+	}
+}
+
+func TestShellDenyRulesLeaveOtherOptionsAlone(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{
+		DefaultMode: "acceptEdits", DenyCommands: []string{"rm -rf /", "git push --force", "git branch -D"},
+		AllowCommands: []string{"git push", "git commit", "git branch"},
+	}, true)
+	runShellCases(t, f, allow(
+		"git commit -m 'force it'",
+		"git branch -d old",
+		"rm -rf linkdir-target",
+	))
+	// These ask for the network, which is not a deny.
+	runShellCases(t, f, ask("git push origin main", "git push -u origin x"))
+}

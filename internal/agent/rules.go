@@ -60,8 +60,20 @@ type argShape struct {
 	pos   []string
 }
 
-func shapeOf(args []string) argShape {
+func shapeOf(call []string) argShape {
 	s := argShape{flags: map[string]bool{}}
+	args, synonyms := call[1:], flagSynonyms[normCmd(call[0])]
+	set := func(name string) {
+		for long, short := range synonyms {
+			if name == long || len(name) > 2 && strings.HasPrefix(long, name) {
+				for _, c := range short {
+					s.flags["-"+string(c)] = true
+				}
+				return
+			}
+		}
+		s.flags[name] = true
+	}
 	for i, a := range args {
 		switch {
 		case a == "--":
@@ -69,10 +81,10 @@ func shapeOf(args []string) argShape {
 			return s
 		case strings.HasPrefix(a, "--"):
 			name, _, _ := strings.Cut(a, "=")
-			s.flags[name] = true
+			set(name)
 		case len(a) > 1 && a[0] == '-':
 			for _, c := range a[1:] {
-				s.flags["-"+string(c)] = true
+				set("-" + string(c))
 			}
 		default:
 			s.pos = append(s.pos, a)
@@ -88,14 +100,18 @@ func matchShape(argv, rule []string) (exact, near bool) {
 	if len(argv) == 0 || normCmd(argv[0]) != normCmd(rule[0]) {
 		return false, false
 	}
-	want, got := shapeOf(rule[1:]), shapeOf(argv[1:])
+	want, got := shapeOf(rule), shapeOf(argv)
+	exact = true
 	for f := range want.flags {
 		if !got.flags[f] {
-			return false, false
+			if !resembles(f, got.flags) {
+				return false, false
+			}
+			exact = false
 		}
 	}
 	if len(got.pos) >= len(want.pos) && slices.Equal(got.pos[:len(want.pos)], want.pos) {
-		return true, true
+		return exact, true
 	}
 	rest := got.pos
 	for _, w := range want.pos {
@@ -106,6 +122,35 @@ func matchShape(argv, rule []string) (exact, near bool) {
 		rest = rest[i+1:]
 	}
 	return false, true
+}
+
+// flagSynonyms spells options as the short ones they equal, abbreviated long
+// options included, for the commands deny rules are most often written for.
+// Everything else is caught by resembles.
+var flagSynonyms = map[string]map[string]string{
+	"rm":    {"-R": "r", "--recursive": "r", "--force": "f"},
+	"cp":    {"-R": "r", "-a": "r", "--recursive": "r", "--archive": "r", "--force": "f"},
+	"chmod": {"--recursive": "R"},
+	"chown": {"--recursive": "R"},
+	"chgrp": {"--recursive": "R"},
+	"git":   {"-D": "df", "--delete": "d", "--force": "f"},
+}
+
+// resembles reports whether one of got could be flag f in another spelling: a
+// short option and a long one with the same first letter, an abbreviated long
+// option, or the other case. Such a call asks.
+func resembles(f string, got map[string]bool) bool {
+	f = strings.TrimLeft(f, "-")
+	for g := range got {
+		short, long := f, strings.TrimLeft(g, "-")
+		if len(short) > len(long) {
+			short, long = long, short
+		}
+		if short != "" && strings.EqualFold(long[:len(short)], short) {
+			return true
+		}
+	}
+	return false
 }
 
 // ruleViews returns argv followed by the command each wrapper runs, so that
@@ -316,7 +361,7 @@ func (c callWords) mayHide(rules [][]string) bool {
 // patternFits reports whether a readable pattern could expand to an operand of
 // rule ("git pus?" may be "git push", "internal/*.o" is never "-rf").
 func (c callWords) patternFits(rule []string) bool {
-	return slices.ContainsFunc(shapeOf(rule[1:]).pos, func(operand string) bool {
+	return slices.ContainsFunc(shapeOf(rule).pos, func(operand string) bool {
 		return slices.ContainsFunc(c.patterns, func(prefix string) bool { return strings.HasPrefix(operand, prefix) })
 	})
 }
@@ -399,7 +444,7 @@ func matchReadDenyCommandRules(rel string, rules [][]string) string {
 		if !readDenyCommands[cmd] {
 			continue
 		}
-		ops := shapeOf(rule[1:]).pos
+		ops := shapeOf(rule).pos
 		if len(ops) == 0 && (cmd == "read_file" || cmd == "read") {
 			return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, strings.Join(rule, " "))
 		}
