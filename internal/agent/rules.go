@@ -108,6 +108,9 @@ func matchShape(argv, rule []string) (exact, near bool) {
 // ruleViews returns argv followed by the command each wrapper runs, so that
 // "sudo timeout 5 rm -rf /" is also seen as "timeout 5 rm -rf /" and "rm -rf /".
 func ruleViews(argv []string) [][]string {
+	if len(argv) == 0 {
+		return nil
+	}
 	views := [][]string{argv}
 	for v := argv; ; {
 		inner, ok := unwrapLiberal(v)
@@ -184,20 +187,60 @@ func scanDenyDepth(prog *syntax.File, rules [][]string, depth int) (reason, near
 			reason = r
 			nearBy(nr)
 		case *syntax.CallExpr:
-			argv := bestEffortArgv(n.Args)
-			if len(argv) == 0 {
-				break
-			}
-			exact, nr := matchRules(argv, rules)
-			if exact {
-				reason = fmt.Sprintf("command %q is blocked by deny_commands", strings.Join(argv, " "))
-			} else if nr {
-				nearBy("command nearly matches a deny rule")
-			}
+			r, nr := denyCall(n, rules)
+			reason = r
+			nearBy(nr)
 		}
 		return reason == ""
 	})
 	return reason, near
+}
+
+// denyCall checks the readable words of one call against the deny rules.
+func denyCall(call *syntax.CallExpr, rules [][]string) (reason, near string) {
+	words := readCall(call.Args)
+	if len(words.known) == 0 {
+		return "", ""
+	}
+	exact, nr := matchRules(words.known, rules)
+	switch {
+	case exact:
+		return fmt.Sprintf("command %q is blocked by deny_commands", strings.Join(words.known, " ")), ""
+	case nr:
+		return "", "command nearly matches a deny rule"
+	case words.mayHide(rules):
+		return "", "contains a word kode cannot read that may complete a deny rule"
+	}
+	return "", ""
+}
+
+// mayHide reports whether the words kode cannot read could complete one of
+// rules. Deny and ask rules share it, so deny is never the weaker of the two.
+func (c callWords) mayHide(rules [][]string) bool {
+	return c.gaps && slices.ContainsFunc(rules, c.namesCommandOf)
+}
+
+// namesCommandOf reports whether a readable word names the command of rule.
+// For a tool whose first word picks the subcommand, a readable subcommand
+// other than the rule's settles it ("git commit -m $MSG" is never a push).
+func (c callWords) namesCommandOf(rule []string) bool {
+	for j, word := range c.known {
+		if normCmd(word) != normCmd(rule[0]) {
+			continue
+		}
+		otherSubcommand := subcommandTools[normCmd(word)] && len(rule) > 1 && j+1 < c.lead &&
+			!strings.HasPrefix(rule[1], "-") && !strings.HasPrefix(c.known[j+1], "-") && c.known[j+1] != rule[1]
+		if !otherSubcommand {
+			return true
+		}
+	}
+	return false
+}
+
+// subcommandTools take the subcommand as their first word.
+var subcommandTools = map[string]bool{
+	"go": true, "git": true, "cargo": true, "npm": true, "pnpm": true, "yarn": true, "bun": true,
+	"docker": true, "kubectl": true,
 }
 
 func suggestCommandPrefix(argv []string) string {
@@ -205,8 +248,7 @@ func suggestCommandPrefix(argv []string) string {
 		return ""
 	}
 	if len(argv) >= 2 && !strings.HasPrefix(argv[1], "-") {
-		switch argv[0] {
-		case "go", "git", "cargo", "npm", "pnpm", "yarn", "bun", "docker", "kubectl", "make":
+		if subcommandTools[argv[0]] || argv[0] == "make" {
 			return argv[0] + " " + argv[1]
 		}
 	}

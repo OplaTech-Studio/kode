@@ -81,15 +81,11 @@ func writesTarget(op syntax.RedirOperator) bool {
 // command (dd only through of=), changed to by cd or pushd, listed by ls.
 // Words after one kode cannot read count as written for a writing command.
 func markOperandUses(call *syntax.CallExpr, uses map[*syntax.Word]wordUse) {
-	argv := bestEffortArgv(call.Args)
-	if len(argv) == 0 {
-		return
-	}
 	set := func(w *syntax.Word, u wordUse) {
 		uses[w] = max(uses[w], u)
 	}
 	use := useRead
-	for _, view := range ruleViews(argv) {
+	for _, view := range ruleViews(readCall(call.Args).known) {
 		switch cmd := normCmd(view[0]); {
 		case writesOperands(cmd, view):
 			use = max(use, useWrite)
@@ -98,8 +94,8 @@ func markOperandUses(call *syntax.CallExpr, uses map[*syntax.Word]wordUse) {
 		case cmd == "ls":
 			use = max(use, useList)
 		case cmd == "dd":
-			for i, w := range call.Args[1:] {
-				if i+1 >= len(argv) || strings.HasPrefix(argv[i+1], "of=") {
+			for _, w := range call.Args[1:] {
+				if text, ok := literalText(w); !ok || strings.HasPrefix(text, "of=") {
 					set(w, useWrite)
 				}
 			}

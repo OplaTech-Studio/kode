@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/expand"
@@ -130,34 +131,66 @@ func isSafeLiteralASCII(s string) bool {
 	return true
 }
 
-// bestEffortArgv returns the leading words of a call that are plain text after
-// quote removal ("\rm" and r”m both give "rm"). It stops at the first word
-// that needs expansion. Deny rules match against it.
-func bestEffortArgv(words []*syntax.Word) []string {
-	var out []string
+// callWords is what kode can read of a call.
+type callWords struct {
+	known []string // the readable words, in order
+	lead  int      // how many of them come before the first unreadable word
+	gaps  bool     // a word is unreadable: it may stand for any words, options included
+}
+
+// readCall reads every word of a call that is plain text after quote removal.
+// A word that needs expansion is skipped, not a reason to stop reading: an
+// unset variable expands to nothing and the words after it still count.
+func readCall(words []*syntax.Word) callWords {
+	var c callWords
 	for _, w := range words {
-		var sb strings.Builder
-		for _, part := range w.Parts {
-			switch p := part.(type) {
-			case *syntax.Lit:
-				sb.WriteString(unescape(p.Value, ""))
-			case *syntax.SglQuoted:
-				sb.WriteString(p.Value)
-			case *syntax.DblQuoted:
-				for _, dp := range p.Parts {
-					lit, isLit := dp.(*syntax.Lit)
-					if !isLit {
-						return out
-					}
-					sb.WriteString(unescape(lit.Value, "$`\"\\\n"))
-				}
-			default:
-				return out
-			}
+		text, ok := literalText(w)
+		if !ok {
+			c.gaps = true
+			continue
 		}
-		out = append(out, sb.String())
+		c.known = append(c.known, text)
+		if !c.gaps {
+			c.lead++
+		}
 	}
-	return out
+	return c
+}
+
+// nameHidden reports whether the program a call runs is itself unreadable,
+// alone or behind wrappers ("$X -rf b", "timeout 5 $X -rf b").
+func (c callWords) nameHidden() bool {
+	if !c.gaps || c.lead == 0 {
+		return c.gaps
+	}
+	views := ruleViews(c.known[:c.lead])
+	_, wrapper := wrappers[normCmd(views[len(views)-1][0])]
+	return wrapper
+}
+
+// literalText returns the text of w after quote removal ("\rm" and r”m both
+// give "rm"); ok is false when a part of it is an expansion.
+func literalText(w *syntax.Word) (string, bool) {
+	var sb strings.Builder
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			sb.WriteString(unescape(p.Value, ""))
+		case *syntax.SglQuoted:
+			sb.WriteString(p.Value)
+		case *syntax.DblQuoted:
+			for _, dp := range p.Parts {
+				lit, isLit := dp.(*syntax.Lit)
+				if !isLit {
+					return "", false
+				}
+				sb.WriteString(unescape(lit.Value, "$`\"\\\n"))
+			}
+		default:
+			return "", false
+		}
+	}
+	return sb.String(), true
 }
 
 // unescape removes the backslashes the shell would remove: before any byte when
@@ -191,15 +224,12 @@ func shellString(st *syntax.Stmt) (script string, word *syntax.Word, found, read
 	if !ok {
 		return "", nil, false, false
 	}
-	argv := bestEffortArgv(call.Args)
-	if len(argv) == 0 {
-		return "", nil, false, false
-	}
-	truncated := len(argv) < len(call.Args)
+	words := readCall(call.Args)
+	argv := words.known[:words.lead]
 	for _, view := range ruleViews(argv) {
 		name := normCmd(view[0])
 		if name == "eval" {
-			return strings.Join(view[1:], " "), nil, true, !truncated
+			return strings.Join(view[1:], " "), nil, true, !words.gaps
 		}
 		if !shells[name] {
 			continue
@@ -209,10 +239,10 @@ func shellString(st *syntax.Stmt) (script string, word *syntax.Word, found, read
 		case hasC && i >= 0:
 			at := len(argv) - len(view) + 1 + i
 			return argv[at], call.Args[at], true, true
-		case hasC:
-			return "", nil, true, false
-		case i >= 0 || truncated:
+		case i >= 0:
 			return "", nil, false, false
+		case hasC || words.gaps:
+			return "", nil, true, false
 		}
 		for _, r := range st.Redirs {
 			var w *syntax.Word
@@ -227,14 +257,16 @@ func shellString(st *syntax.Stmt) (script string, word *syntax.Word, found, read
 			if w == nil {
 				return "", nil, true, true
 			}
-			if text := bestEffortArgv([]*syntax.Word{w}); len(text) == 1 {
-				return text[0], w, true, true
-			}
-			return "", nil, true, false
+			text, ok := literalText(w)
+			return text, w, true, ok
 		}
 		return "", nil, true, false
 	}
-	return "", nil, false, false
+	// A shell after a word kode cannot read: "env $E sh -c x".
+	hidden := slices.ContainsFunc(words.known[words.lead:], func(s string) bool {
+		return shells[normCmd(s)] || s == "eval"
+	})
+	return "", nil, hidden, false
 }
 
 // shellOperand returns the index of a shell's first operand (the script string

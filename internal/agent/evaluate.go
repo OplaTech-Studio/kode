@@ -361,11 +361,12 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 // too. codeRunner is false for a shell whose string was already checked.
 func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
 	rules := len(e.deny) > 0 || len(e.ask) > 0
-	argv := bestEffortArgv(call.Args)
+	words := readCall(call.Args)
+	argv := words.known
+	if rules && words.nameHidden() {
+		return "runs a command whose name kode cannot read, so deny and ask rules cannot be checked", false
+	}
 	if len(argv) == 0 {
-		if rules {
-			return "runs a command whose name kode cannot read, so deny and ask rules cannot be checked", false
-		}
 		return "", false
 	}
 	v := e.judge(argv)
@@ -377,34 +378,20 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 			return "starts a background process", v.network
 		case dumpsEnv(cmd, view, i == len(views)-1):
 			return "dumps the environment", v.network
-		case leavesForHome(cmd, view):
+		case leavesForHome(cmd, view) || words.gaps && (cmd == "cd" || cmd == "pushd"):
 			return "changes to a directory outside the workspace", v.network
 		}
 	}
 	if v.review || v.network {
 		return v.reason, v.network
 	}
-	truncated := len(argv) < len(call.Args)
-	if exact, near := matchRules(argv, e.ask); exact || near || (truncated && namesRuleCommand(views, e.ask)) {
+	if exact, near := matchRules(argv, e.ask); exact || near || words.mayHide(e.ask) {
 		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
 	}
 	if codeRunner && rules && slices.ContainsFunc(views, runsCode) {
 		return fmt.Sprintf("%q runs code that deny and ask rules cannot see into", argv[0]), false
 	}
 	return "", false
-}
-
-// namesRuleCommand reports whether a view runs the command of one of rules;
-// used when the rest of the call cannot be read.
-func namesRuleCommand(views [][]string, rules [][]string) bool {
-	for _, view := range views {
-		for _, rule := range rules {
-			if normCmd(view[0]) == normCmd(rule[0]) {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 // outsidePath returns a reason when word w names a path outside the worktree
@@ -442,7 +429,7 @@ func listsVariables(d *syntax.DeclClause) bool {
 		if a.Name != nil || a.Value == nil {
 			return false
 		}
-		if lit := bestEffortArgv([]*syntax.Word{a.Value}); len(lit) != 1 || !strings.HasPrefix(lit[0], "-") {
+		if lit, ok := literalText(a.Value); !ok || !strings.HasPrefix(lit, "-") {
 			return false
 		}
 	}
