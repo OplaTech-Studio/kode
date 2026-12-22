@@ -242,6 +242,7 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 			}
 		}
 		near = cmp.Or(near, why)
+		e.created = e.created || makesFiles(node)
 		return reason == ""
 	})
 	return reason, near
@@ -279,7 +280,7 @@ func (e *evaluation) scanShellString(st *syntax.Stmt, depth int) (reason, near s
 // is given against deny_paths. A command that prints files is refused what
 // read_file is refused; any other that names such a path asks.
 func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
-	words := readCall(call.Args)
+	words := readCall(e.listed(call.Args))
 	if len(words.known) == 0 {
 		return "", ""
 	}

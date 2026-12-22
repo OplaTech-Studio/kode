@@ -339,3 +339,46 @@ func TestShellDenyLongOptionsLeaveUnrelatedShortOptionsAlone(t *testing.T) {
 		"git commit -n -m fix",
 	))
 }
+
+// A glob that starts a word may hide an option, so the files it matches now
+// are judged, as long as no earlier command can have added one.
+func TestShellDenyRulesJudgeWhatALeadingGlobMatches(t *testing.T) {
+	t.Parallel()
+	files := []string{"a.tmp", "b.o", "c.log", "linkdir-target/d.o"}
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}},
+		{DefaultMode: "auto", AskCommands: []string{"rm -rf"}},
+	} {
+		f := newFixture(t, perm, true)
+		for _, name := range files {
+			mustWrite(t, filepath.Join(f.worktree, name), "x\n")
+		}
+		runShellCases(t, f, allow(
+			"rm *.tmp",
+			"rm -f *.o",
+			"rm -f *.log *.tmp",
+			"rm -f *.none",
+			"rm -f ?.o && echo done",
+			"ls; rm -f *.o",
+			"cd linkdir-target && rm -f *.o",
+			"rm -f *.log && go test ./...",
+		))
+		runShellCases(t, f, ask(
+			`rm "$tmp"`,
+			"touch -- -rf; rm *.tmp",
+			"echo x > -rf && rm *.tmp",
+			"x=-rf; cp a.txt $x; rm *.tmp",
+			"sh -c 'touch -- -rf'; rm *.tmp",
+			`cd "$d" && rm *.o`,
+			"rm **/*.o",
+			"rm *(N)",
+			"rm -f [[:alpha:]].o",
+		))
+	}
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	mustWrite(t, filepath.Join(f.worktree, "linkdir-target", "-rf"), "x\n")
+	runShellCases(t, f, allow("rm *.txt"))
+	runShellCases(t, f, deny("cd linkdir-target && rm *"))
+	mustWrite(t, filepath.Join(f.worktree, "-rf"), "x\n")
+	runShellCases(t, f, deny("rm *", "rm ?rf build"))
+}

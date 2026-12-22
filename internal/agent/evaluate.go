@@ -22,6 +22,10 @@ type evaluation struct {
 	readDenial func(path string) string // why reading path is blocked, or ""
 	// moved is set once the deny scan is past a cd.
 	moved bool
+	// created is set once a scan is past a command that may create files.
+	// ponytail: source order, so a loop that creates one after the glob it
+	// feeds goes unseen; treat loops as creating if that ever matters.
+	created bool
 }
 
 // leafVerdict is the decision for one simple command of a chain.
@@ -119,6 +123,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	// running, code the rules cannot see) still asks, and approving it once is
 	// not offered as a [p] prefix.
 	if !allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !needsReview {
+		e.created = false // review reads the command from the start again
 		why, network := e.review(prog, 0)
 		if cmp.Or(nearDeny, why) == "" {
 			if len(leaves) != 1 || complexControl {
@@ -297,6 +302,7 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 			return false // Walk still visits siblings
 		}
 		markPatterns(node, skip)
+		defer func() { e.created = e.created || makesFiles(node) }()
 		switch n := node.(type) {
 		case *syntax.Stmt:
 			reason, network = e.reviewStmt(n, skip, uses, depth)
@@ -379,7 +385,8 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 	if reason != "" {
 		return reason, network
 	}
-	if exact, near := matchRules(argv, e.ask); exact || near || words.mayHide(e.ask) {
+	listed := readCall(e.listed(call.Args))
+	if exact, near := matchRules(listed.known, e.ask); exact || near || listed.mayHide(e.ask) {
 		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
 	}
 	if codeRunner && rules && e.runsHiddenCode(words) {
@@ -410,6 +417,69 @@ func (e *evaluation) reviewWords(argv []string, inexact bool) (string, bool) {
 		return v.reason, v.network
 	}
 	return "", false
+}
+
+// keepsFiles are commands, besides cd and the read-only ones, that create no
+// file unless redirected.
+var keepsFiles = map[string]bool{
+	"echo": true, "printf": true, "rm": true, "rmdir": true, "test": true, "[": true, "true": true, "false": true,
+}
+
+// makesFiles reports whether node may create a file, which a glob after it
+// could then match.
+func makesFiles(node syntax.Node) bool {
+	switch n := node.(type) {
+	case *syntax.Redirect:
+		to := n.Word.Lit()
+		descriptor := n.Op == syntax.DplOut && (to == "-" || isDigits(to))
+		return writesTarget(n.Op) && !descriptor && to != "/dev/null"
+	case *syntax.CallExpr:
+		if len(n.Args) == 0 {
+			return false
+		}
+		words := readCall(n.Args)
+		views := ruleViews(words.known)
+		if words.nameHidden() || len(views) == 0 {
+			return true
+		}
+		cmd := normCmd(views[len(views)-1][0])
+		_, readOnly := readOnlyCmds[cmd]
+		return !readOnly && !chdirCmds[cmd] && !keepsFiles[cmd]
+	}
+	return false
+}
+
+// listed returns args with each glob that starts a word replaced by the files
+// it matches now, so that rules judge what the program will get instead of any
+// words at all. A glob stays as written when that cannot be told in advance.
+func (e *evaluation) listed(args []*syntax.Word) []*syntax.Word {
+	if e.created || e.paths == nil || e.paths.lost {
+		return args
+	}
+	out := make([]*syntax.Word, 0, len(args))
+	for i, w := range args {
+		names, ok := e.leadingGlob(w)
+		if !ok || awaitsCommand(readCall(args[:i]).known) {
+			out = append(out, w)
+			continue
+		}
+		for _, name := range names {
+			out = append(out, &syntax.Word{Parts: []syntax.WordPart{&syntax.SglQuoted{Value: name}}})
+		}
+	}
+	return out
+}
+
+// leadingGlob returns the matches of w when it is a glob starting with a
+// wildcard, "**" and named classes apart, whose matches can all be listed.
+func (e *evaluation) leadingGlob(w *syntax.Word) ([]string, bool) {
+	text, ok := literalText(w)
+	expands, pattern := zshExpands(w)
+	if !ok || expands || !pattern || text == "" || strings.IndexByte("*?[", text[0]) < 0 ||
+		strings.Contains(text, "{") || strings.Contains(text, "**") || classBracket.MatchString(text) {
+		return nil, false
+	}
+	return e.paths.list(text)
 }
 
 // outsidePath returns a reason when word w names a path outside the worktree

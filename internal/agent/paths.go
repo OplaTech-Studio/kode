@@ -391,6 +391,22 @@ func (c *pathChecker) expand(pattern string) ([]string, error) {
 	return matches, err
 }
 
+// list returns what pattern, which starts with a wildcard, expands to from
+// every directory the command may be in, as the program gets it. ok is false
+// when there are too many to list.
+func (c *pathChecker) list(pattern string) (names []string, ok bool) {
+	for _, dir := range append([]string{c.worktree}, c.dirs...) {
+		matches, err := c.expand(dir + "/" + pattern)
+		if err != nil || len(names)+len(matches) > maxLinkMatches {
+			return nil, false
+		}
+		for _, m := range matches {
+			names = append(names, strings.TrimPrefix(m, dir+"/"))
+		}
+	}
+	return names, true
+}
+
 // readable reports whether p lies inside the worktree and outside ~/.kode.
 func (c *pathChecker) readable(p string) bool {
 	return c.everywhere(p, func(q string) bool { return c.guard.CheckRead(q) == nil })
