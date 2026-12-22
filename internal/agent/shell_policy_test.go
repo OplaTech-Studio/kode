@@ -455,6 +455,29 @@ func TestShellAcceptEditsSedScripts(t *testing.T) {
 	runShellCases(t, f, []shellCase{{cmd: "sed -i 's/a/b/g' README.md", want: want}})
 }
 
+// BSD sed reads a delimiter inside a bracket expression as plain text, so
+// ending the pattern there hides a w flag, which writes a file, or GNU sed's e
+// flag, which runs a command.
+func TestShellSedBracketsCannotHideAFlag(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
+	runShellCases(t, f, ask(
+		"sed 's/[/]/;s|a/w out|b|' a.txt",
+		"sed 's/[/]/;s#a/e#b#' a.txt",
+		"sed 's/[^]/]/;s|a/w out|b|' a.txt",
+		"sed 's/[[:alpha:]/]/;s|a/w out|b|' a.txt",
+		"sed 's/[[]/;s|a/w out|b|' a.txt",
+		"sed 's,[,],x,' a.txt",
+	))
+	runShellCases(t, f, allow(
+		"sed -i.bak 's/[0-9]*/N/' README.md",
+		"sed -i.bak 's/[[:space:]]*$//' README.md",
+		"sed -i.bak 's/[^ ]*$//' README.md",
+		"sed -i.bak 's/\\[x\\]/y/' README.md",
+		"sed -i.bak 's|[/]|x|g' README.md",
+	))
+}
+
 func TestShellWrappersAreJudgedByInnerCommand(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, config.PermissionsConfig{DefaultMode: "default"}, true)

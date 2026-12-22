@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"regexp"
 	"runtime"
 	"strings"
 )
@@ -125,42 +126,55 @@ func sedSuffixOK(s string) bool {
 // by ";" or whitespace, with flags from [gpIi0-9]. Addresses, other commands
 // (r, R, w, W, e...) and the w, e and m flags are refused.
 func isSafeSedScript(s string) bool {
-	i := 0
 	for {
-		for i < len(s) && strings.IndexByte(" \t\n;", s[i]) >= 0 {
-			i++
-		}
-		if i == len(s) {
+		s = strings.TrimLeft(s, " \t\n;")
+		if s == "" {
 			return true
 		}
-		if s[i] != 's' || i+1 >= len(s) {
+		n, ok := sedSubstitution(s)
+		if !ok || n < len(s) && strings.IndexByte(" \t\n;", s[n]) < 0 {
 			return false
 		}
-		d := s[i+1]
-		if d == '\\' || d == '\n' || d == ' ' || d >= 'a' && d <= 'z' || d >= 'A' && d <= 'Z' || d >= '0' && d <= '9' {
-			return false
-		}
-		i += 2
-		for part := 0; part < 2; part++ {
-			for {
-				if i >= len(s) {
-					return false
-				}
-				if s[i] == '\\' {
-					i += 2
-					continue
-				}
-				i++
-				if s[i-1] == d {
-					break
-				}
+		s = s[n:]
+	}
+}
+
+// sedBracket is a bracket expression whose end every sed agrees on: no
+// backslash, no "]" or second "^" at the start and only [:name:] classes
+// inside. The first item excludes "^" so "[^]" never matches as a whole.
+var sedBracket = regexp.MustCompile(`^\[\^?(?:[^\]\[^\\\n]|\[:[a-z]+:\])(?:[^\]\[\\\n]|\[:[a-z]+:\])*\]`)
+
+// sedSubstitution returns the length of the s command at the start of s, flags
+// included. BSD sed reads a delimiter inside a bracket expression as plain
+// text and GNU sed does not, so a bracket that holds one, or whose end is
+// unclear, is refused.
+func sedSubstitution(s string) (int, bool) {
+	if len(s) < 2 || s[0] != 's' {
+		return 0, false
+	}
+	d := s[1]
+	if d == '\\' || d == '\n' || d == ' ' || d >= 'a' && d <= 'z' || d >= 'A' && d <= 'Z' || d >= '0' && d <= '9' {
+		return 0, false
+	}
+	i := 2
+	for part := 0; part < 2; {
+		switch {
+		case i >= len(s):
+			return 0, false
+		case s[i] == '\\':
+			i += 2
+		case s[i] == d:
+			i++
+			part++
+		case s[i] == '[' && part == 0:
+			m := sedBracket.FindString(s[i:])
+			if m == "" || strings.IndexByte(m, d) >= 0 {
+				return 0, false
 			}
-		}
-		for i < len(s) && strings.IndexByte("gpIi0123456789", s[i]) >= 0 {
+			i += len(m)
+		default:
 			i++
 		}
-		if i < len(s) && strings.IndexByte(" \t\n;", s[i]) < 0 {
-			return false
-		}
 	}
+	return len(s) - len(strings.TrimLeft(s[min(i, len(s)):], "gpIi0123456789")), true
 }
