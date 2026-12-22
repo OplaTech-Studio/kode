@@ -1094,3 +1094,60 @@ func TestLoopCancelWithQueuedParallelCallsAnswersEveryCall(t *testing.T) {
 		})
 	}
 }
+
+// A message sent into the running turn is a user message too, but the turn
+// still starts at its prompt, which context maintenance keeps word for word.
+func TestLoopCompactionKeepsTheRunningTurnsPrompt(t *testing.T) {
+	t.Parallel()
+
+	const prompt = "Refactor auth.go. Do NOT change the public API."
+	for _, tc := range []struct {
+		name    string
+		earlier []llm.Message
+	}{
+		{name: "first turn"},
+		{name: "after a finished turn", earlier: []llm.Message{
+			{Role: llm.RoleUser, Content: "port the lexer"},
+			{Role: llm.RoleAssistant, Content: "ported"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read := simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: bigToolOutput("x")}, nil
+			})
+			step1 := toolResp(llm.ToolCall{ID: "a", Name: "read_file", Arguments: `{}`})
+			step1.resp.Usage, step1.resp.HasUsage = llm.TokenUsage{InputTokens: 85000}, true
+			// The second reply is the compactor's when there is an earlier turn.
+			client := &scriptedLoopClient{steps: []scriptedStep{step1, textResp("summary"), textResp("done")}}
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{"read_file": read}}
+			sess, err := agent.NewSession(agent.SessionOptions{
+				Prefix:         agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()},
+				InitialHistory: tc.earlier,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 100000), Executor: exec})
+
+			pending := []string{"also run gofmt"}
+			hooks := agent.TurnHooks{TakeUserMessages: func() []string {
+				out := pending
+				pending = nil
+				return out
+			}}
+			if _, err := loop.RunTurn(context.Background(), prompt, hooks); err != nil {
+				t.Fatal(err)
+			}
+			var hasPrompt, hasCheckpoint bool
+			last := client.reqs[len(client.reqs)-1].Messages
+			for _, m := range last {
+				hasPrompt = hasPrompt || (m.Role == llm.RoleUser && m.Content == prompt)
+				hasCheckpoint = hasCheckpoint || strings.HasPrefix(m.Content, "[Session Compaction Checkpoint]")
+			}
+			if !hasPrompt || hasCheckpoint != (tc.earlier != nil) {
+				t.Fatalf("prompt kept %v, checkpoint %v; next request:\n%+v", hasPrompt, hasCheckpoint, last)
+			}
+		})
+	}
+}

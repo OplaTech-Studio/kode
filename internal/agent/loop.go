@@ -30,6 +30,9 @@ const (
 	interruptedNote           = "[interrupted]"
 	declinedNote              = "[stopped: a tool action was not approved]"
 	cutOffNote                = "[reply cut off: output token limit reached]"
+	// stopFeedbackHeader starts the user message that carries a Stop hook's
+	// feedback. Saved sessions hold it, so its bytes must not change.
+	stopFeedbackHeader = "[hook blocked stop; address the feedback below before finishing]\n"
 )
 
 var errTruncatedArguments = errors.New("arguments are not a valid JSON object, likely truncated because the reply hit " +
@@ -735,7 +738,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 				if stopDec.Blocked && stopBlocks < maxStopHookBlocksPerTurn && step < l.maxSteps {
 					stopBlocks++
 					stopHookActive = true
-					feedback := "[hook blocked stop; address the feedback below before finishing]\n" + stopDec.Reason
+					feedback := stopFeedbackHeader + stopDec.Reason
 					workHistory = append(workHistory, finalMsg, llm.Message{Role: llm.RoleUser, Content: feedback})
 					continue
 				}
@@ -787,6 +790,26 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			}
 		}
 	}
+}
+
+// opensTurn reports whether history[i] is the message a user turn starts with.
+// The loop adds user messages inside a turn too: text sent mid-turn and tool
+// images follow a tool result, and Stop-hook feedback carries its header. A
+// finished or failed turn always ends on an assistant message.
+func opensTurn(history []llm.Message, i int) bool {
+	return history[i].Role == llm.RoleUser &&
+		(i == 0 || history[i-1].Role != llm.RoleTool) &&
+		!strings.HasPrefix(history[i].Content, stopFeedbackHeader)
+}
+
+// currentTurnStart returns the index where the newest turn starts, or -1.
+func currentTurnStart(history []llm.Message) int {
+	for i := len(history) - 1; i >= 0; i-- {
+		if opensTurn(history, i) {
+			return i
+		}
+	}
+	return -1
 }
 
 // checkImages refuses images the model cannot take or that break the

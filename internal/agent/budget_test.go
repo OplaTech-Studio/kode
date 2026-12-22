@@ -632,3 +632,56 @@ func assertAutomaticCompactionOnlyPrunes(t *testing.T, reply, finish string) {
 		t.Fatalf("compactor asked %d times (err %v), want once", len(client.reqs), err)
 	}
 }
+
+// Text sent mid-turn, tool images and Stop-hook feedback are user messages
+// inside a turn; none of them starts a new one.
+func TestBudgetKeepsTheWholeRunningTurn(t *testing.T) {
+	t.Parallel()
+	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Prefix."})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		follow []llm.Message
+	}{
+		{"text sent mid-turn", []llm.Message{{Role: llm.RoleUser, Content: "also run gofmt"}}},
+		{"a tool image", []llm.Message{{Role: llm.RoleUser, Content: "[Image #1] [untrusted image returned by tool]", Images: []llm.Image{testPNG}}}},
+		{"stop hook feedback", []llm.Message{
+			{Role: llm.RoleAssistant, Content: "all done"},
+			{Role: llm.RoleUser, Content: "[hook blocked stop; address the feedback below before finishing]\nrun the tests"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			history := append([]llm.Message{
+				{Role: llm.RoleUser, Content: "old turn"},
+				toolCallMsg("o1"), toolResultMsg("o1"),
+				{Role: llm.RoleAssistant, Content: "done"},
+				{Role: llm.RoleUser, Content: "current turn"},
+				toolCallMsg("c1"), toolResultMsg("c1"),
+			}, tc.follow...)
+			maintain := func(input int) []llm.Message {
+				t.Helper()
+				_, provider := compactorProvider("summary", "stop")
+				bt := agent.NewBudgetTracker()
+				bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: input}, true)
+				out, _, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, provider)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+
+			compacted := maintain(8500)
+			if len(compacted) != 2+len(history[4:]) || fmt.Sprint(compacted[2:]) != fmt.Sprint(history[4:]) {
+				t.Fatalf("at 85%% the running turn was not kept word for word:\n%+v", compacted)
+			}
+			pruned := maintain(6400)
+			if !isPrunedStub(pruned[2].Content) || pruned[6].Content != bigToolOutput("c1") {
+				t.Fatalf("at 64%% want only the earlier turn's result pruned:\n%+v", pruned)
+			}
+		})
+	}
+}

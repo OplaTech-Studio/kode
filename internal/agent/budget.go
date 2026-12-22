@@ -191,7 +191,7 @@ func (b *BudgetTracker) maybeMaintain(
 		return history, none, nil
 	}
 
-	turnStart := lastIndexOfRole(history, llm.RoleUser)
+	turnStart := currentTurnStart(history)
 	if ratio < CompactionThreshold {
 		if pruneDisarmed {
 			return history, none, nil
