@@ -144,3 +144,46 @@ func TestLinterConfigRejectsTestLibraries(t *testing.T) {
 		t.Errorf("the assertion library is not reported:\n%s", report)
 	}
 }
+
+// Exporting a function must not excuse a parameter nothing reads. The one
+// result that interfaces force to be there, an error that is always nil, stays
+// quiet on exported names only.
+func TestLinterConfigChecksExportedParameters(t *testing.T) {
+	report := lintModule(t, map[string]string{
+		"go.mod": "module github.com/OplaTech-Studio/kode\n\ngo 1.26\n",
+		"internal/textutil/p.go": `package textutil
+
+import "strings"
+
+// ClipTo never reads its ellipsis.
+func ClipTo(s string, n int, ellipsis string) string { return strings.TrimSpace(s[:n]) }
+
+// Store has nothing that can fail.
+type Store struct{ open bool }
+
+// Close satisfies io.Closer.
+func (s *Store) Close() error { s.open = false; return nil }
+
+func drop(s *Store) error { s.open = false; return nil }
+
+// Drop uses drop.
+func Drop(s *Store) {
+	if err := drop(s); err != nil {
+		panic(err)
+	}
+}
+`,
+	})
+	if !reported(report, "internal/textutil/p.go", "ClipTo - ellipsis is unused") {
+		t.Errorf("the unused parameter of an exported function is not reported")
+	}
+	if reported(report, "internal/textutil/p.go", "Close - result") {
+		t.Errorf("an interface method is reported")
+	}
+	if !reported(report, "internal/textutil/p.go", "drop - result 0 (error) is always nil") {
+		t.Errorf("the exclusion also silences unexported functions")
+	}
+	if t.Failed() {
+		t.Log(report)
+	}
+}

@@ -79,6 +79,9 @@ linters:
           deny:
             - pkg: golang.org/x/sys/unix
               desc: "golang.org/x/sys/unix is limited to terminal handling (internal/ui, cmd/kode) and process reaping (internal/procgroup)"
+    unparam:
+      # An unused parameter is as unused on an exported function.
+      check-exported: true
     forbidigo:
       analyze-types: true
       forbid:
@@ -130,6 +133,10 @@ linters:
         linters:
           - forbidigo
           - unparam
+      # An exported method returns the error its interface asks for, even when
+      # it cannot fail. The capital letter keeps unexported functions reported.
+      - linters: [unparam]
+        text: '^(\(\*?\w+\)\.)?[A-Z]\w* - result \d+ \(error\) is always nil$'
       # unparam debt and exceptions, keyed by the function named in the
       # report (not by file, so moving a function keeps its entry). Debt may
       # only be removed. review_by: 2027-03-31 for every entry.

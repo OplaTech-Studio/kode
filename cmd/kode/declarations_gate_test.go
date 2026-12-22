@@ -2,12 +2,74 @@ package main
 
 import (
 	"go/ast"
+	"go/token"
 	"slices"
 	"strings"
 	"testing"
 )
 
 // Rules about what a package declares.
+
+const ruleBlankedParam = "blanked-param"
+
+// blanksParam reports an assignment that puts one of params into "_".
+func blanksParam(a *ast.AssignStmt, params map[string]bool) bool {
+	if len(a.Lhs) != len(a.Rhs) {
+		return false
+	}
+	for i, l := range a.Lhs {
+		to, ok := l.(*ast.Ident)
+		from, isName := ast.Unparen(a.Rhs[i]).(*ast.Ident)
+		if ok && to.Name == "_" && isName && params[from.Name] {
+			return true
+		}
+	}
+	return false
+}
+
+// blankingAssignments are the assignments of a file that "use" a parameter of
+// an enclosing function only to silence the unused-parameter check.
+func blankingAssignments(file *ast.File) map[ast.Node]bool {
+	found := map[ast.Node]bool{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		var signature *ast.FuncType
+		var body *ast.BlockStmt
+		switch f := n.(type) {
+		case *ast.FuncDecl:
+			signature, body = f.Type, f.Body
+		case *ast.FuncLit:
+			signature, body = f.Type, f.Body
+		}
+		if body == nil {
+			return true
+		}
+		params := map[string]bool{}
+		for _, field := range signature.Params.List {
+			for _, name := range field.Names {
+				params[name.Name] = name.Name != "_"
+			}
+		}
+		ast.Inspect(body, func(n ast.Node) bool {
+			if a, ok := n.(*ast.AssignStmt); ok && blanksParam(a, params) {
+				found[a] = true
+			}
+			return true
+		})
+		return true
+	})
+	return found
+}
+
+// checkBlankedParams counts them per function, in tests too.
+func checkBlankedParams(fset *token.FileSet, s qualitySource) []qualityFinding {
+	blanking := blankingAssignments(s.file)
+	return countByFunc(fset, s, func(n ast.Node) string {
+		if blanking[n] {
+			return ruleBlankedParam
+		}
+		return ""
+	})
+}
 
 // qualityFuncs lists the functions of a file: the declared ones, and each
 // outermost literal held by a package-level variable, named after it.
@@ -74,6 +136,32 @@ func TestFunctionsHeldByVariablesAreMeasured(t *testing.T) {
 			t.Parallel()
 			if keys := findingKeys(measureFixtures(t, tc.files), tc.rule); !slices.Equal(keys, tc.want) {
 				t.Fatalf("%s = %q, want %q", tc.rule, keys, tc.want)
+			}
+		})
+	}
+}
+
+func TestBlankedParametersAreCounted(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, src string
+		want      []string
+	}{
+		{"one", "func f(p int) { _ = p }", []string{"internal/p:f"}},
+		{"two at once", "func f(p, q int) { _, _ = p, q }", []string{"internal/p:f"}},
+		{"in parentheses", "func f(p int) { _ = (p) }", []string{"internal/p:f"}},
+		{"from a closure", "func f(p int) { func() { _ = p }() }", []string{"internal/p:f"}},
+		{"of a literal", "var g = func(p int) { _ = p }", []string{"internal/p:(package scope)"}},
+		{"a local", "func f(p int) int { x := p; _ = x; return p }", nil},
+		{"the result of a call", "func f(p int) int { _ = g(p); return p }\nfunc g(int) int { return 0 }", nil},
+		{"a parameter named blank", "func f(_ int) { _ = 1 }", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := measureFixtures(t, map[string]string{"internal/p/a.go": "package p\n\n" + tc.src + "\n"})
+			if keys := findingKeys(got, ruleBlankedParam); !slices.Equal(keys, tc.want) {
+				t.Fatalf("%s = %q, want %q", ruleBlankedParam, keys, tc.want)
 			}
 		})
 	}

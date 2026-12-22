@@ -2618,6 +2618,18 @@
       "review_by": "2027-03-31"
     },
     {
+      "rule": "lint-config",
+      "key": "+ linters.exclusions.rules[]={\"linters\":[\"unparam\"],\"text\":\"^(\\\\(\\\\*?\\\\w+\\\\)\\\\.)?[A-Z]\\\\w* - result \\\\d+ \\\\(error\\\\) is always nil$\"}",
+      "reason": "an exported method returns the error its interface asks for even when it cannot fail",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "lint-config",
+      "key": "+ linters.settings.unparam.check-exported=true",
+      "reason": "turns the unused-parameter check on for exported functions; an added setting needs an entry whichever way it points",
+      "review_by": "2027-03-31"
+    },
+    {
       "rule": "lint-suppression",
       "key": "internal/codeindex/merkle.go:nolint:unconvert",
       "value": 1,

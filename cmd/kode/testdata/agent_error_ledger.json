@@ -56,9 +56,10 @@
       "id": "L6",
       "class": "Parameters that are unused, and results that are constant or never read",
       "examples": [
-        "found by measuring unparam on main, not by review: attachCodeIndex takes an approver it never uses, readLineNonTTY a prompt it never prints, and several results are never read"
+        "found by measuring unparam on main, not by review: attachCodeIndex takes an approver it never uses, readLineNonTTY a prompt it never prints, and several results are never read",
+        "an unused parameter passed on an exported function, and on any function after '_ = param' (reproduced on main @ 95c0bdf)"
       ],
-      "checks": ["unparam"]
+      "checks": ["unparam", "blanked-param"]
     },
     {
       "id": "L7",

@@ -408,6 +408,7 @@ func measureQuality(fset *token.FileSet, sources []qualitySource) []qualityFindi
 		out = append(out, checkQualityOwnership(fset, s)...)
 		out = append(out, checkQualitySuppressions(fset, s)...)
 		out = append(out, checkTestCode(fset, s)...)
+		out = append(out, checkBlankedParams(fset, s)...)
 		clones = append(clones, collectCloneFuncs(fset, s)...)
 	}
 	out = append(out, findClones(clones)...)
@@ -890,7 +891,8 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
 		"hidden-package": true, "build-tag": true, "gate-wiring": true,
 		"forbidigo": true, "depguard": true, rulePathPrefix: true,
-		ruleTestSkip: true, ruleTestExternalBinary: true,
+		ruleBlankedParam: true,
+		ruleTestSkip:     true, ruleTestExternalBinary: true,
 	}
 	traced := map[string]bool{}
 	for _, e := range ledger.Entries {
