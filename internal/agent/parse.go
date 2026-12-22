@@ -138,6 +138,9 @@ type callWords struct {
 	lead  int      // how many of them come before the first unreadable word
 	gaps  bool     // a word is unreadable: it may stand for any words, options included
 	vars  bool     // such a word is not just a pattern, whose matches can be listed
+	// held is every word in order, "" standing for one kode cannot read, so the
+	// readable ones keep their places.
+	held []string
 	// globName is set when a glob or brace stands where the program name goes.
 	globName bool
 	// patterns holds the plain text in front of each readable glob or brace:
@@ -160,6 +163,7 @@ func readCall(words []*syntax.Word) callWords {
 			c.globName = c.globName || name && ok && !expands
 			c.gaps = true
 			c.vars = c.vars || !ok || expands
+			c.held = append(c.held, "")
 			continue
 		}
 		if pattern {
@@ -170,6 +174,7 @@ func readCall(words []*syntax.Word) callWords {
 			c.patterns = append(c.patterns, prefix)
 		}
 		c.known = append(c.known, text)
+		c.held = append(c.held, text)
 		if !c.gaps {
 			c.lead++
 		}
@@ -181,6 +186,16 @@ func readCall(words []*syntax.Word) callWords {
 // or a pattern.
 func (c callWords) inexact() bool {
 	return c.gaps || len(c.patterns) > 0
+}
+
+// readings returns the word lists a call may run as. An unreadable word may
+// vanish, or stand where it is as one word, as a wrapper's own value does in
+// "timeout \"$T\" sudo ls".
+func (c callWords) readings() [][]string {
+	if !c.gaps {
+		return [][]string{c.known}
+	}
+	return [][]string{c.known, c.held}
 }
 
 // nameHidden reports whether the program a call runs is itself unreadable,

@@ -374,6 +374,26 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 	if len(argv) == 0 {
 		return "", false
 	}
+	reason, network := "", false
+	for _, reading := range words.readings() {
+		why, needs := e.reviewWords(reading, words.inexact())
+		reason, network = cmp.Or(reason, why), network || needs
+	}
+	if reason != "" {
+		return reason, network
+	}
+	if exact, near := matchRules(argv, e.ask); exact || near || words.mayHide(e.ask) {
+		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
+	}
+	if codeRunner && rules && e.runsHiddenCode(words) {
+		return fmt.Sprintf("%q runs code that deny and ask rules cannot see into", argv[0]), false
+	}
+	return "", false
+}
+
+// reviewWords judges one reading of a call's words, and the commands its
+// wrappers run, for what auto mode asks about.
+func (e *evaluation) reviewWords(argv []string, inexact bool) (string, bool) {
 	v := e.judge(argv)
 	views := ruleViews(argv)
 	for i, view := range views {
@@ -384,19 +404,13 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 		case dumpsEnv(cmd, view, i == len(views)-1):
 			return "dumps the environment", v.network
 		case chdirCmds[cmd]:
-			if _, ok := cdTarget(view); !ok || words.inexact() {
+			if _, ok := cdTarget(view); !ok || inexact {
 				return "changes to a directory outside the workspace", v.network
 			}
 		}
 	}
 	if v.review || v.network {
 		return v.reason, v.network
-	}
-	if exact, near := matchRules(argv, e.ask); exact || near || words.mayHide(e.ask) {
-		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
-	}
-	if codeRunner && rules && e.runsHiddenCode(words) {
-		return fmt.Sprintf("%q runs code that deny and ask rules cannot see into", argv[0]), false
 	}
 	return "", false
 }

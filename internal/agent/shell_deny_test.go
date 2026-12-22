@@ -280,3 +280,34 @@ func TestShellAsksWhenAPatternNamesTheProgram(t *testing.T) {
 		))
 	}
 }
+
+// A variable as a wrapper's own value must not be skipped over: the program
+// after it would be taken for that value and what it does never checked.
+func TestShellWrapperValueInAVariableKeepsTheProgramsRisks(t *testing.T) {
+	t.Parallel()
+	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	runShellCases(t, auto, ask(
+		`timeout "$T" sudo rm x`,
+		"timeout ${T:-60} find build -name '*.o' -delete",
+		`timeout "$t" nohup sleep 9`,
+		`nice -n $N git config user.name x`,
+		`stdbuf -o "$x" find . -delete`,
+		`timeout "$T" rm /etc/hosts`,
+		`echo "$(timeout "$T" sudo ls)"`,
+	))
+	for _, cmd := range []string{
+		`timeout "$T" git push origin main`,
+		`timeout "${T:-60}" npm install`,
+		`caffeinate -t "$x" curl y`,
+	} {
+		if plan := auto.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk || !plan.NeedsNetwork {
+			t.Errorf("%q = %v network=%v (%s), want Ask with the network", cmd, plan.Decision, plan.NeedsNetwork, plan.Reason)
+		}
+	}
+	runShellCases(t, auto, allow(
+		`timeout "$T" go test ./...`,
+		`timeout 60 $GO test ./...`,
+		`nice -n "$N" go build ./...`,
+		`"$PY" x.py`,
+	))
+}

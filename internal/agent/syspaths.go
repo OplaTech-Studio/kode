@@ -85,7 +85,8 @@ func markOperandUses(call *syntax.CallExpr, uses map[*syntax.Word]wordUse) {
 		uses[w] = max(uses[w], u)
 	}
 	use := useRead
-	for _, view := range ruleViews(readCall(call.Args).known) {
+	words := readCall(call.Args)
+	for _, view := range slices.Concat(ruleViews(words.known), ruleViews(words.held)) {
 		switch cmd := normCmd(view[0]); {
 		case writesOperands(cmd, view):
 			use = max(use, useWrite)
