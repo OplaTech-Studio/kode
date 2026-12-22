@@ -421,15 +421,25 @@ func pathText(parts []syntax.WordPart) string {
 	s := sb.String()
 	i := strings.LastIndexByte(s, '/')
 	if i < 0 {
+		if strings.HasPrefix(s, "~") {
+			return "~" // "$HOME$x" is somewhere at or next to the home directory
+		}
 		return ""
 	}
 	return s[:max(i, 1)]
 }
 
+// renderPath writes parts as a path and reports whether all of it is known.
+// What kode cannot follow ("${PWD:h}", "$=HOME") is written as "~", so it is
+// not taken for a path inside the workspace.
 func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
-	for _, part := range parts {
+	for i, part := range parts {
 		switch p := part.(type) {
 		case *syntax.Lit:
+			if p.Value == "$" && zshDollar(litRun(parts[i:])) {
+				sb.WriteString("~")
+				return false
+			}
 			sb.WriteString(unescape(p.Value, ""))
 		case *syntax.SglQuoted:
 			sb.WriteString(p.Value)
@@ -440,6 +450,9 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
 		case *syntax.ParamExp:
 			switch {
 			case p.Param == nil:
+				return false
+			case (p.Param.Value == "HOME" || p.Param.Value == "PWD") && modified(p):
+				sb.WriteString("~")
 				return false
 			case p.Param.Value == "HOME":
 				sb.WriteString("~")
@@ -453,6 +466,11 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
 		}
 	}
 	return true
+}
+
+// modified reports whether an expansion changes the value of its variable.
+func modified(p *syntax.ParamExp) bool {
+	return p.Exp != nil || p.Slice != nil || p.Repl != nil || p.Index != nil || p.Length || p.Excl || p.Width
 }
 
 // pathCandidates returns the parts of a word that may name a path: the word
