@@ -35,6 +35,7 @@ type ratchetState struct {
 	budgets resourceBudgets
 	lint    lintLeaves
 	gates   map[string]string // the files that hold the gates, by path
+	tests   []string          // every Test and Fuzz function, by package
 }
 
 func readRatchetState(root string) (ratchetState, error) {
@@ -60,6 +61,9 @@ func readRatchetState(root string) (ratchetState, error) {
 	s.quality.Debt = append(s.quality.Debt, dead.Debt...)
 	s.quality.Allow = append(s.quality.Allow, dead.Allow...)
 	if s.gates, err = readGateFiles(root); err != nil {
+		return s, err
+	}
+	if s.tests, err = readTestNames(root); err != nil {
 		return s, err
 	}
 	raw, err := os.ReadFile(filepath.Join(root, golangciConfigPath))
@@ -222,6 +226,7 @@ func ratchetFixture() ratchetState {
 	s.budgets.Prompt = []promptBudget{{"print", 100, 1000, 10, "measured"}}
 	s.budgets.Binary = []binaryBudget{{"p/a", 1000, 2, "measured"}}
 	s.gates = map[string]string{"Makefile": "check:", "cmd/kode/a_gate_test.go": "package main"}
+	s.tests = []string{"internal/p TestA"}
 	return s
 }
 

@@ -2574,6 +2574,62 @@
       "value": 1,
       "reason": "not a containment decision: it filters words of terminal output that may be file names to hyperlink, and \".\" or \"..\" alone never is one",
       "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-external-binary",
+      "key": "internal/procgroup:TestRunFeedsStdinAndKillsHangingProcessGroup",
+      "value": 1,
+      "reason": "procgroup is what starts processes: stdin and group termination need a real one, and sh is part of every supported platform",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/browser:newIntegrationBrowser",
+      "value": 1,
+      "reason": "no Chrome or Chromium is installed on the machine running the integration suite",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/dap:TestIntegrationRealDelveDAPProgramAndTestInsideSandbox",
+      "value": 1,
+      "reason": "dlv is not on PATH; the integration suite skips debuggers that are not installed",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/lsp:TestIntegrationRealGoplsDiagnosticsAndDefinition",
+      "value": 1,
+      "reason": "gopls is not on PATH; CI installs it",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/lsp:TestIntegrationTrustedRustAnalyzerNeverRunsBuildScripts",
+      "value": 1,
+      "reason": "rust-analyzer is not on PATH; CI does not install it",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/lsp:runTrustedRustAnalyzer",
+      "value": 1,
+      "reason": "a rustup shim without the rust-analyzer component exits at once",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/tools:TestExternalKodeHomeReadRefusedWithoutPrompt",
+      "value": 1,
+      "reason": "a case-sensitive filesystem has no second spelling of the kode home to refuse",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/tools:TestIntegrationSandboxedProjectHookReceivesStdinBlocksOutsideWriteAndReapsGrandchildren",
+      "value": 1,
+      "reason": "the machine offers no OS sandbox to run the hook in",
+      "review_by": "2027-03-31"
     }
   ]
 }

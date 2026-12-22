@@ -126,3 +126,21 @@ func init() {
 		t.Log(report)
 	}
 }
+
+// Tests use the standard library and hand-written fakes: an assertion or mock
+// library is one import away, already in the module's requirements.
+func TestLinterConfigRejectsTestLibraries(t *testing.T) {
+	report := lintModule(t, map[string]string{
+		"go.mod": "module github.com/OplaTech-Studio/kode\n\ngo 1.26\n\n" +
+			"require github.com/stretchr/testify v0.0.0\n\nreplace github.com/stretchr/testify => ./faketestify\n",
+		"faketestify/go.mod":           "module github.com/stretchr/testify\n\ngo 1.26\n",
+		"faketestify/assert/assert.go": "package assert\n\nfunc True(bool) {}\n",
+		"internal/textutil/t.go":       "package textutil\n",
+		"internal/textutil/t_test.go": "package textutil\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n)\n\n" +
+			"func TestA(t *testing.T) { assert.True(t != nil) }\n",
+	})
+	const want = "import 'github.com/stretchr/testify/assert' is not allowed from list 'stdlib_testing_only'"
+	if !reported(report, "internal/textutil/t_test.go", want) {
+		t.Errorf("the assertion library is not reported:\n%s", report)
+	}
+}

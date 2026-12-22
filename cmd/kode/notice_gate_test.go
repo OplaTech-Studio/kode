@@ -144,6 +144,7 @@ func ratchetNotices(base, head ratchetState, now time.Time) []string {
 	warn("Changed quality exceptions", changedExceptions(base.quality.Allow, head.quality.Allow))
 	warn("Raised resource budgets", raisedBudgets(base.budgets, head.budgets))
 	warn("Changed gate files", changedFiles(base.gates, head.gates))
+	warn("Removed tests", added(head.tests, base.tests))
 	if n := overdue(head.quality.Debt, now); n > 0 {
 		warn("Overdue quality debt", []string{fmt.Sprintf("%d debt entries are past their review date", n)})
 	}
@@ -181,6 +182,8 @@ func TestRatchetAnnouncesEveryLooserLimit(t *testing.T) {
 		{"gate file added", func(s *ratchetState) { s.gates[".github/workflows/b.yml"] = "on:" }, []string{".github/workflows/b.yml added"}},
 		{"a reason cannot start a command of its own", func(s *ratchetState) { s.quality.Allow[0].Reason = "100%\r\n::error::gone" },
 			[]string{"100%25%0D%0A::error::gone"}},
+		{"deleted test", func(s *ratchetState) { s.tests = nil }, []string{"Removed tests", "internal/p TestA"}},
+		{"new test", func(s *ratchetState) { s.tests = append(s.tests, "internal/p TestB") }, nil},
 		{"overdue debt", func(s *ratchetState) { s.quality.Debt[0].ReviewBy = "2026-11-30" }, []string{"1 debt entries are past"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

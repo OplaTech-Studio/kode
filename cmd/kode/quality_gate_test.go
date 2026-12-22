@@ -13,6 +13,7 @@ import (
 	"go/token"
 	"hash/fnv"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -195,49 +196,55 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 		return nil
 	}
 	byName, _ := fileImports(s.file)
-	counts := map[[2]string]int{}
-	where := map[[2]string]string{}
-	note := func(rule, key string, pos token.Pos) {
-		k := [2]string{rule, key}
-		if counts[k] == 0 {
-			where[k] = fmt.Sprintf("%s:%d", s.rel, fset.PositionFor(pos, false).Line)
-		}
-		counts[k]++
-	}
-	scan := func(key string, root ast.Node) {
-		ast.Inspect(root, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.BinaryExpr:
-				if (n.Op == token.EQL || n.Op == token.NEQ) && (isDotDotLiteral(n.X) || isDotDotLiteral(n.Y)) &&
-					s.dir() != pathContainmentOwner {
-					note(rulePathByString, key, n.Pos())
-				}
-			case *ast.CallExpr:
-				if pkg, name, ok := importedRef(n.Fun, byName); ok && pkg == "strings" &&
-					(name == "HasPrefix" || name == "CutPrefix") && len(n.Args) == 2 && startsWithDotDot(n.Args[1]) &&
-					s.dir() != pathContainmentOwner {
-					note(rulePathByString, key, n.Pos())
-				}
-			case *ast.ForStmt:
-				if isRuneStartBackoff(n.Cond, byName) && s.dir() != utf8TruncationOwner {
-					note(ruleUTF8BackoffLoop, key, n.Pos())
-				}
+	return countByFunc(fset, s, func(n ast.Node) string {
+		switch n := n.(type) {
+		case *ast.BinaryExpr:
+			if (n.Op == token.EQL || n.Op == token.NEQ) && (isDotDotLiteral(n.X) || isDotDotLiteral(n.Y)) &&
+				s.dir() != pathContainmentOwner {
+				return rulePathByString
 			}
+		case *ast.CallExpr:
+			if pkg, name, ok := importedRef(n.Fun, byName); ok && pkg == "strings" &&
+				(name == "HasPrefix" || name == "CutPrefix") && len(n.Args) == 2 && startsWithDotDot(n.Args[1]) &&
+				s.dir() != pathContainmentOwner {
+				return rulePathByString
+			}
+		case *ast.ForStmt:
+			if isRuneStartBackoff(n.Cond, byName) && s.dir() != utf8TruncationOwner {
+				return ruleUTF8BackoffLoop
+			}
+		}
+		return ""
+	})
+}
+
+// countByFunc counts, per rule and enclosing function, the nodes that match
+// names a rule for. What sits outside a function is counted for the package.
+func countByFunc(fset *token.FileSet, s qualitySource, match func(ast.Node) string) []qualityFinding {
+	found := map[[2]string]qualityFinding{}
+	for _, d := range s.file.Decls {
+		key := s.dir() + ":(package scope)"
+		if fd, ok := d.(*ast.FuncDecl); ok {
+			key = funcKey(s.dir(), fd)
+		}
+		ast.Inspect(d, func(n ast.Node) bool {
+			if n == nil {
+				return true
+			}
+			rule := match(n)
+			if rule == "" {
+				return true
+			}
+			f, seen := found[[2]string{rule, key}]
+			if !seen {
+				f = qualityFinding{Rule: rule, Key: key, Where: fmt.Sprintf("%s:%d", s.rel, fset.PositionFor(n.Pos(), false).Line)}
+			}
+			f.Value++
+			found[[2]string{rule, key}] = f
 			return true
 		})
 	}
-	for _, d := range s.file.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok {
-			scan(funcKey(s.dir(), fd), fd)
-			continue
-		}
-		scan(s.dir()+":(package scope)", d)
-	}
-	var out []qualityFinding
-	for k, n := range counts {
-		out = append(out, qualityFinding{k[0], k[1], n, where[k]})
-	}
-	return out
+	return slices.Collect(maps.Values(found))
 }
 
 // isRuneStartBackoff matches a loop condition that moves a byte offset until
@@ -433,6 +440,7 @@ func measureQuality(fset *token.FileSet, sources []qualitySource) []qualityFindi
 		out = append(out, checkQualitySizes(fset, s)...)
 		out = append(out, checkQualityOwnership(fset, s)...)
 		out = append(out, checkQualitySuppressions(fset, s)...)
+		out = append(out, checkTestCode(fset, s)...)
 		clones = append(clones, collectCloneFuncs(fset, s)...)
 	}
 	out = append(out, findClones(clones)...)
@@ -546,6 +554,15 @@ func valueNote(f qualityFinding) string {
 
 func loadQualitySources(t *testing.T, root string, fset *token.FileSet) []qualitySource {
 	t.Helper()
+	sources, err := readGoSources(root, fset)
+	if err != nil {
+		t.Fatalf("walk repository: %v", err)
+	}
+	return sources
+}
+
+// readGoSources parses every Go file the repository gates look at.
+func readGoSources(root string, fset *token.FileSet) ([]qualitySource, error) {
 	var out []qualitySource
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -575,10 +592,7 @@ func loadQualitySources(t *testing.T, root string, fset *token.FileSet) []qualit
 		out = append(out, qualitySource{rel: filepath.ToSlash(rel), src: src, file: f})
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("walk repository: %v", err)
-	}
-	return out
+	return out, err
 }
 
 func readQualityBaseline(t *testing.T) qualityBaseline {
@@ -907,6 +921,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
 		"hidden-package": true, "build-tag": true, "gate-wiring": true,
 		"forbidigo": true, "depguard": true,
+		ruleTestSkip: true, ruleTestExternalBinary: true,
 	}
 	traced := map[string]bool{}
 	for _, e := range ledger.Entries {

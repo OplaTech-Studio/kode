@@ -101,6 +101,14 @@
         "a constant holding /dev/tty reached os.OpenFile unreported (reproduced on main @ 95c0bdf)"
       ],
       "checks": ["forbidigo", "depguard"]
+    },
+    {
+      "id": "L11",
+      "class": "Tests switched off, removed, or leaning on outside libraries and programs",
+      "examples": [
+        "a new t.Skip with no reason on record, an import of testify and exec.Command(\"git\") in a unit test passed every gate, and deleted test files said nothing (reproduced on main @ 95c0bdf)"
+      ],
+      "checks": ["test-skip", "test-external-binary", "depguard"]
     }
   ],
   "unchecked": [

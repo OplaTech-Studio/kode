@@ -45,6 +45,23 @@ linters:
           deny:
             - pkg: golang.org/x/term
               desc: "only internal/ui and cmd/kode may put the terminal in raw mode or query it"
+        # Tests are stdlib testing with hand-written fakes: no assertion or
+        # mock library, whatever it is called.
+        stdlib_testing_only:
+          list-mode: strict
+          files:
+            - "$test"
+          allow:
+            - $gostd
+            - github.com/OplaTech-Studio/kode
+            - github.com/fzipp/gocyclo
+            - github.com/rivo/uniseg
+            - github.com/uudashr/gocognit
+            - go.uber.org/zap
+            - golang.org/x/sys/unix
+            - golang.org/x/term
+            - gopkg.in/yaml.v3
+            - mvdan.cc/sh/v3/syntax
         flag_output:
           files:
             - "$all"
