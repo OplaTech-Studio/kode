@@ -139,9 +139,9 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		useDirectArgv = false
 		forcedAsk = true
 	}
-	// Auto mode asks before starting a background process, as it does for
-	// "cmd &": the sandbox cannot contain a process that outlives the turn.
-	if args.RunInBackground && ac.Authorizer.Mode() == agent.ModeAuto && plan.Decision == agent.DecisionAllow {
+	// Every mode asks before starting a background process, as the policy does
+	// for "cmd &": the sandbox cannot contain a process that outlives the turn.
+	if args.RunInBackground && plan.Decision == agent.DecisionAllow {
 		plan.Decision = agent.DecisionAsk
 		plan.Reason = backgroundReason
 		useDirectArgv = false
