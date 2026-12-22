@@ -1219,3 +1219,25 @@ func TestShellAndHookSandboxPoliciesNeverGrantLocalDebug(t *testing.T) {
 		}
 	}
 }
+
+// A symlink into a nested clone's git directory must not let a write plant a
+// hook that git runs outside the sandbox.
+func TestWriteThroughSymlinkIntoNestedGitDirectoryIsRefused(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	reg := newHookTestRegistry(t, env, func(*tools.CoreOptions) {})
+	hooks := filepath.Join(env.ws.WorktreeRoot, "sub", "lib", ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("sub", "lib", ".git"), filepath.Join(env.ws.WorktreeRoot, "g")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := reg.Execute(context.Background(), "write_file", mustJSON(t, map[string]any{"path": "g/hooks/pre-commit", "content": "#!/bin/sh\n"}))
+	if err != nil || !out.IsError {
+		t.Errorf("write_file through the symlink: out=%+v err=%v, want a refusal", out, err)
+	}
+	if _, err := os.Lstat(filepath.Join(hooks, "pre-commit")); !os.IsNotExist(err) {
+		t.Errorf("hook planted in the nested repository (lstat err %v)", err)
+	}
+}
