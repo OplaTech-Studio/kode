@@ -311,6 +311,13 @@ func TestIntegrationRealDelveReportsProgramOutput(t *testing.T) {
 			"package main\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc main() {\n\tfor i := range 200 {\n\t\tfmt.Println(\"line\", i)\n\t}\n\tfor range 80 {\n\t\tfmt.Print(\".\")\n\t\ttime.Sleep(2 * time.Millisecond)\n\t}\n\tfmt.Println(\"done\")\n}\n",
 			[]string{"earlier line(s) dropped", "line 199\n" + strings.Repeat(".", 80) + "done"},
 		},
+		{
+			// The child outlives the launch wait, so only the program's own
+			// exit can end it in time.
+			"an exit while a child still holds the output",
+			"package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"os/exec\"\n)\n\nfunc main() {\n\tchild := exec.Command(\"sleep\", \"61\")\n\tchild.Stdout, child.Stderr = os.Stdout, os.Stderr\n\tif err := child.Start(); err != nil {\n\t\tpanic(err)\n\t}\n\tfmt.Println(\"parent done\")\n\tos.Exit(3)\n}\n",
+			[]string{"exited with code 3", "parent done"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

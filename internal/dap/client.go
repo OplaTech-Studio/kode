@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -35,7 +36,14 @@ const (
 	maxCapturedOutputLines = 64
 	maxCapturedOutputBytes = 16 << 10
 	maxCapturedLineBytes   = 512
+
+	// exitProbeInterval is how often a wait for the target asks whether it
+	// has exited without the adapter saying so.
+	exitProbeInterval = 200 * time.Millisecond
 )
+
+// exitedRefusal is how Delve refuses a request about a process that has exited.
+var exitedRefusal = regexp.MustCompile(`has exited with status (-?\d+)`)
 
 var errClientClosed = errors.New("dap client is closed")
 
@@ -271,6 +279,9 @@ func (c *Client) MarkRunning() uint64 {
 // WaitStateSince blocks until a stopped, terminated, or exited event arrives
 // with Seq > sinceSeq, or until ctx expires or the adapter disconnects.
 func (c *Client) WaitStateSince(ctx context.Context, sinceSeq uint64) (RuntimeState, error) {
+	probe := time.NewTicker(exitProbeInterval)
+	defer probe.Stop()
+	sawExit := false
 	for {
 		c.stateMu.Lock()
 		st := c.state
@@ -286,6 +297,15 @@ func (c *Client) WaitStateSince(ctx context.Context, sinceSeq uint64) (RuntimeSt
 
 		select {
 		case <-ch:
+		case <-probe.C:
+			if code, exited := c.heldBackExit(ctx); exited {
+				// Recorded on the second sighting, which leaves the last
+				// output time to arrive.
+				if sawExit {
+					c.noteExit(code)
+				}
+				sawExit = true
+			}
 		case <-c.done:
 			c.stateMu.Lock()
 			final := c.state
@@ -298,6 +318,38 @@ func (c *Client) WaitStateSince(ctx context.Context, sinceSeq uint64) (RuntimeSt
 			return st, ctx.Err()
 		}
 	}
+}
+
+// heldBackExit asks for a stack to learn whether the target has exited while
+// the adapter still holds its exited event back: Delve sends that event only
+// once every process holding the target's output, a child of it for one, has
+// closed it.
+func (c *Client) heldBackExit(ctx context.Context) (int, bool) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, _, err := c.StackTrace(ctx, 1, 1)
+	if err == nil {
+		return 0, false
+	}
+	match := exitedRefusal.FindStringSubmatch(err.Error())
+	if match == nil {
+		return 0, false
+	}
+	code, err := strconv.Atoi(match[1])
+	return code, err == nil
+}
+
+// noteExit records that the target exited with code and wakes the waiters.
+func (c *Client) noteExit(code int) {
+	c.stateMu.Lock()
+	c.state.Seq++
+	c.state.Paused = false
+	c.state.Exited = true
+	c.state.ExitCode = code
+	oldCh := c.stateNotify
+	c.stateNotify = make(chan struct{})
+	c.stateMu.Unlock()
+	close(oldCh)
 }
 
 // Initialize sends the DAP initialize request and waits for capabilities.
@@ -720,16 +772,7 @@ func (c *Client) dispatchEvent(msg Message) {
 			ExitCode int `json:"exitCode"`
 		}
 		_ = json.Unmarshal(msg.Body, &body)
-
-		c.stateMu.Lock()
-		c.state.Seq++
-		c.state.Paused = false
-		c.state.Exited = true
-		c.state.ExitCode = body.ExitCode
-		oldCh := c.stateNotify
-		c.stateNotify = make(chan struct{})
-		c.stateMu.Unlock()
-		close(oldCh)
+		c.noteExit(body.ExitCode)
 
 	case "output":
 		var body struct {

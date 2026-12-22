@@ -112,3 +112,49 @@ func TestDAPRunningTargetShowsItsOutput(t *testing.T) {
 		t.Fatalf("result has %d closing tags, want one at the end:\n%s", n, out.Content)
 	}
 }
+
+// Delve sends its exited event only once nothing holds the program's output any
+// more, and a child of the program may hold it for long. The exit then shows in
+// why Delve refuses to show a stack.
+func TestDAPExitIsReportedWhileTheOutputIsHeldOpen(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, refusal, want string
+		running             bool
+	}{
+		{"the program exited", "Process 4242 has exited with status 3", "target exited with code 3", false},
+		{"the program is running", "debuggee is running", "target is still running", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newDAPEnv(t, agent.ModeAuto, true)
+			env.handler = func(cmd string, _ json.RawMessage, peer *fakeDAPPeer) {
+				switch cmd {
+				case "configurationDone":
+					peer.replyOK(peer.lastReqSeq(), cmd, map[string]any{})
+					peer.event("output", map[string]any{"category": "stdout", "output": "parent done\n"})
+				case "stackTrace":
+					peer.sendJSON(map[string]any{
+						"seq": peer.seq.Add(1), "type": "response", "request_seq": peer.lastReqSeq(),
+						"command": cmd, "success": false, "message": "Unable to produce stack trace",
+						"body": map[string]any{"error": map[string]any{"format": "Unable to produce stack trace: " + tc.refusal}},
+					})
+				default:
+					peer.defaultHandle(cmd)
+				}
+			}
+			mgr := env.newManager(t, "")
+			out, err := env.newRegistry(t, mgr).Execute(context.Background(), "debug_start", json.RawMessage(`{"program":"."}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.IsError != tc.running || !strings.Contains(out.Content, tc.want) || !strings.Contains(out.Content, "parent done") {
+				t.Fatalf("start = %+v, want %q with the output", out, tc.want)
+			}
+			if st := mgr.Status(); st.Active != tc.running {
+				t.Fatalf("Status() = %+v, want active %v", st, tc.running)
+			}
+		})
+	}
+}
