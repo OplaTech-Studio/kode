@@ -193,7 +193,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			CanPersistPrefix: len(preview) > 0,
 			// Without the OS sandbox every command is asked for, whatever the policy says.
 			Recheck: func() bool {
-				return sandboxed && !forcedAsk && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
+				return sandboxed && !forcedAsk && !args.RunInBackground && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
 			},
 		})
 		if err != nil {

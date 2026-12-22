@@ -719,3 +719,37 @@ func TestBackgroundAsksBeforeStartingAProcessInEveryMode(t *testing.T) {
 		})
 	}
 }
+
+// A prompt that waits its turn is re-checked against the policy before it is
+// shown. An answer to another prompt or a mode switch may allow the command by
+// then, but neither is a yes to leaving it running.
+func TestBackgroundPromptIsNeverApprovedByARecheck(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"default", "acceptEdits", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var recheck func() bool
+			appr := &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+				recheck = req.Recheck
+				return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
+			}}
+			env, reg, ctx := newBackgroundTestRegistry(t, mode, 0, nil, appr)
+			const cmd = "npm run dev"
+			if _, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": cmd, "run_in_background": true})); err != nil {
+				t.Fatal(err)
+			}
+			if recheck == nil {
+				t.Fatal("no prompt with a re-check was shown")
+			}
+			if err := env.authorizer.PersistShellPrefixes([]string{"npm run"}); err != nil {
+				t.Fatal(err)
+			}
+			if plan := env.authorizer.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow {
+				t.Fatalf("precondition: the saved rule does not allow %q: %v (%s)", cmd, plan.Decision, plan.Reason)
+			}
+			if recheck() {
+				t.Fatal("the re-check starts the background process without asking")
+			}
+		})
+	}
+}
