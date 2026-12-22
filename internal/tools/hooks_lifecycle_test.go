@@ -1340,3 +1340,61 @@ func TestProjectHookNamingAFIFODoesNotBlockToolCalls(t *testing.T) {
 		t.Fatal("read_file is blocked on the FIFO a project hook names")
 	}
 }
+
+// Trust covers the content of a script inside the worktree however the hook
+// command names it, so editing the script asks again.
+func TestEditedHookScriptAsksAgainForEveryCommandForm(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		argv []string
+	}{
+		{"direct", []string{"./scripts/guard.sh"}},
+		{"sh -c", []string{"sh", "-c", "./scripts/guard.sh"}},
+		{"sh -c with an argument", []string{"bash", "-c", "scripts/guard.sh --strict"}},
+		{"flag with a value", []string{"node", "--require=./scripts/guard.sh"}},
+		{"sourced after &&", []string{"sh", "-c", "true&&. scripts/guard.sh"}},
+		{"quoted with a redirect", []string{"sh", "-c", `sh "scripts/guard.sh">/dev/null`}},
+		{"variable prefix", []string{"sh", "-c", `"$PWD/scripts/guard.sh"`}},
+		{"braced variable prefix", []string{"sh", "-c", "${PWD}/scripts/guard.sh"}},
+		{"command substitution prefix", []string{"sh", "-c", "$(pwd)/scripts/guard.sh"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			env.cfg.ProjectHooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Matcher: "^read_file$", Command: tc.argv}}
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "scripts/guard.sh", "#!/bin/sh\nexit 0\n")
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "note.txt", "hello\n")
+			var prompts []ui.ProjectHooksPrompt
+			approver := &fakeApprover{interactive: true, onHooks: func(req ui.ProjectHooksPrompt) (bool, error) {
+				prompts = append(prompts, req)
+				return len(prompts) == 1, nil // trust the first version only
+			}}
+			read := func() {
+				t.Helper()
+				reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+					o.Approver = approver
+					o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+						return procgroup.Result{}, nil
+					}
+				})
+				execToolOK(t, reg, "read_file", map[string]any{"path": "note.txt"})
+			}
+			read()
+			if len(prompts) != 1 {
+				t.Fatalf("first run prompts = %d, want 1", len(prompts))
+			}
+			shown := strings.Join(prompts[0].Hooks, "\n")
+			for _, want := range []string{"script scripts/guard.sh", "not covered: "} {
+				if !strings.Contains(shown, want) {
+					t.Errorf("the trust dialog lacks %q:\n%s", want, shown)
+				}
+			}
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "scripts/guard.sh", "#!/bin/sh\necho changed\n")
+			read()
+			if len(prompts) != 2 {
+				t.Errorf("edited script: prompts = %d, want it to ask again", len(prompts))
+			}
+		})
+	}
+}

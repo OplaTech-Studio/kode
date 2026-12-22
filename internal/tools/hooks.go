@@ -389,36 +389,6 @@ func (h *hookExecutor) ensureProjectHooksTrusted(ctx context.Context, allProject
 	return true, "", nil
 }
 
-func describeAllProjectHooks(hooksCfg config.HooksConfig, scripts []config.HookScriptDigest) []string {
-	var descriptions []string
-	for _, item := range hooksCfg.PostEdit {
-		label := strings.TrimSpace(item.Name)
-		if label == "" && len(item.Command) > 0 {
-			label = item.Command[0]
-		}
-		descriptions = append(descriptions, fmt.Sprintf("post_edit · %s (%s, timeout %s): %s",
-			label, item.Glob, hookTimeout(item.Timeout, defaultHookTimeout), strings.Join(item.Command, " ")))
-	}
-	for _, ev := range config.AllHookEvents {
-		for _, item := range hooksCfg.ForEvent(ev) {
-			label := strings.TrimSpace(item.Name)
-			if label == "" && len(item.Command) > 0 {
-				label = filepath.Base(item.Command[0])
-			}
-			matcher := item.Matcher
-			if matcher == "" {
-				matcher = "*"
-			}
-			descriptions = append(descriptions, fmt.Sprintf("%s · %s (%s, timeout %s): %s",
-				ev, label, matcher, hookTimeout(item.Timeout, defaultLifecycleTimeout), strings.Join(item.Command, " ")))
-		}
-	}
-	for _, sc := range scripts {
-		descriptions = append(descriptions, fmt.Sprintf("script %s (sha256 %s)", sc.Path, sc.SHA256[:min(12, len(sc.SHA256))]))
-	}
-	return descriptions
-}
-
 // hookTimeout is a hook's configured timeout, def when unset, never above
 // config.MaxHookTimeout.
 func hookTimeout(configured config.Duration, def time.Duration) time.Duration {

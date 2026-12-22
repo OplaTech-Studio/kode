@@ -2046,7 +2046,7 @@
     {
       "rule": "file-lines",
       "key": "internal/tools/hooks.go",
-      "value": 1607,
+      "value": 1577,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
