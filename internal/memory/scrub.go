@@ -18,7 +18,8 @@ const (
 		`(?:\b|[_.-]|(?-i:[a-z0-9]P))(?-i:[Pp]?)ass\b)[a-z0-9_.-]*`
 	vagueWord = `(?:key|auth|token|` + secretWord + `)[a-z0-9_.-]*`
 	quoted    = "(?:\"(?:[^\"\\\\\n]|\\\\.)+\"|'(?:[^'\\\\\n]|\\\\.)+'|`[^`\n]+`)"
-	bare      = `[^\s"'&;,=<>][^\s"'&;,<]*`
+	// "<" ends a value only where it opens a closing tag.
+	bare = `[^\s"'&;,=<>](?:[^\s"'&;,<]|<(?:[^/\s"'&;,]|(?m:$)))*`
 	// quotedSpan runs from the first quote on a line to the last one.
 	quotedSpan = "[\"'`][^\n]*[\"'`]"
 )

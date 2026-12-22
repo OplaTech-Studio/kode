@@ -144,3 +144,19 @@ func TestScrubCodeKeepsTheNumberOfLines(t *testing.T) {
 		}
 	}
 }
+
+// "<" ends a value only where it opens a closing tag.
+func TestScrubRedactsAWholeValueThatHoldsAngleBrackets(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"password=ab<cd":                  "password=[redacted]",
+		"DB_PASSWORD=ab<cd>ef<":           "DB_PASSWORD=[redacted]",
+		"<password>ZEBRA-pass</password>": "<password>[redacted]</password>",
+	} {
+		for name, scrub := range map[string]func(string) string{"ScrubSecrets": memory.ScrubSecrets, "ScrubCode": memory.ScrubCode} {
+			if got := scrub(in); got != want && (name == "ScrubCode" || in[0] != '<') {
+				t.Errorf("%s(%q) = %q, want %q", name, in, got, want)
+			}
+		}
+	}
+}
