@@ -415,6 +415,24 @@ func TestIntegrationBrowserSlowPageIsReportedUnderItsOwnAddress(t *testing.T) {
 	}
 }
 
+// Reopening the open document with another #fragment answers at once, and
+// without the fragment it is a real load again.
+func TestIntegrationBrowserFragmentOpenDoesNotWaitForALoad(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Docs</title><h1 id="a">A</h1><h1 id="b">B</h1>`))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	for _, path := range []string{"/#a", "/#b", "/#b", "/"} {
+		out := ib.run(t, "browser_open", map[string]any{"url": srv.URL + path})
+		// Chrome gives the frame's address without its fragment.
+		if strings.Contains(out.Content, "still loading") || !strings.Contains(out.Content, `url="`+srv.URL+`/" title="Docs"`) {
+			t.Fatalf("browser_open %s:\n%s", path, out.Content)
+		}
+	}
+}
+
 // A page reaches the network around the Fetch interceptor through
 // WebSockets and worker requests. Every connection must still pass the
 // egress proxy's domain policy: 127.0.0.1 is allowed, "localhost" (same

@@ -296,27 +296,6 @@ func (m *Manager) getOp() *activeBrowserOp {
 	return m.activeOp
 }
 
-func (m *Manager) subscribeLoad() chan struct{} {
-	ch := make(chan struct{}, 1)
-	m.stateMu.Lock()
-	m.loadWaiters = append(m.loadWaiters, ch)
-	m.stateMu.Unlock()
-	return ch
-}
-
-func (m *Manager) notifyLoad() {
-	m.stateMu.Lock()
-	waiters := m.loadWaiters
-	m.loadWaiters = nil
-	m.stateMu.Unlock()
-	for _, ch := range waiters {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
-}
-
 func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error) {
 	m.stateMu.Lock()
 	if m.cdp != nil && m.proc != nil && m.proc.State().Running && m.sessionID != "" {
@@ -1006,6 +985,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 
 	var navResp struct {
 		FrameID   string `json:"frameId"`
+		LoaderID  string `json:"loaderId"`
 		ErrorText string `json:"errorText"`
 	}
 	err = cdp.Call(navCtx, sid, "Page.navigate", map[string]any{
@@ -1042,13 +1022,17 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}
 
 	opened := "Opened the page"
-	select {
-	case <-loadCh:
-	case <-navCtx.Done():
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return tools.CallOutput{}, ctxErr
+	// A same-document navigation (another #fragment) names no loader and
+	// fires no load event.
+	if navResp.LoaderID != "" {
+		select {
+		case <-loadCh:
+		case <-navCtx.Done():
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return tools.CallOutput{}, ctxErr
+			}
+			opened = "Opened the page, which is still loading"
 		}
-		opened = "Opened the page, which is still loading"
 	}
 
 	// navCtx is used up when the load limit ended the wait.

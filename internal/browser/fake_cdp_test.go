@@ -288,17 +288,29 @@ func (s *fakeCDPServer) pauseAndAwaitFetch(
 	return <-ch
 }
 
-// finishNavigation answers Page.navigate the way Chrome behind kode's egress
-// proxy does: whatever the site's address is, the document's response reports
-// the proxy's, 127.0.0.1.
+// finishNavigation commits url and answers Page.navigate the way Chrome behind
+// kode's egress proxy does. A change of only the #fragment stays in the
+// document: no loader, response or load event. Otherwise the response reports
+// the proxy's address, 127.0.0.1, whatever the site's is.
 func (s *fakeCDPServer) finishNavigation(sessionID, url string, reply func(map[string]any)) {
+	s.mu.Lock()
+	document, _, _ := strings.Cut(s.currentURL, "#")
+	s.currentURL = url
+	if s.currentTitle == "" && url != "about:blank" {
+		s.currentTitle = "Welcome Page"
+	}
+	s.mu.Unlock()
+	if next, _, fragment := strings.Cut(url, "#"); fragment && next == document {
+		reply(map[string]any{"frameId": "frame-1"})
+		return
+	}
 	if strings.HasPrefix(url, "http") {
 		s.emitEvent(sessionID, "Network.responseReceived", map[string]any{
 			"requestId": "navigation",
 			"response":  map[string]any{"url": url, "status": 200, "remoteIPAddress": "127.0.0.1"},
 		})
 	}
-	reply(map[string]any{"frameId": "frame-1"})
+	reply(map[string]any{"frameId": "frame-1", "loaderId": "loader-1"})
 	s.emitEvent(sessionID, "Page.loadEventFired", map[string]any{"timestamp": 1.0})
 }
 
@@ -381,12 +393,6 @@ func (s *fakeCDPServer) dispatchCommand(
 				finalURL = step.URL
 			}
 		}
-		s.mu.Lock()
-		s.currentURL = finalURL
-		if s.currentTitle == "" && finalURL != "about:blank" {
-			s.currentTitle = "Welcome Page"
-		}
-		s.mu.Unlock()
 		s.finishNavigation(sessionID, finalURL, reply)
 
 	case "Page.getFrameTree":
