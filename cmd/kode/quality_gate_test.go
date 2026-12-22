@@ -200,10 +200,8 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 				return rulePathByString
 			}
 		case *ast.CallExpr:
-			if pkg, name, ok := importedRef(n.Fun, byName); ok && pkg == "strings" &&
-				(name == "HasPrefix" || name == "CutPrefix") && len(n.Args) == 2 && startsWithDotDot(n.Args[1]) &&
-				s.dir() != pathContainmentOwner {
-				return rulePathByString
+			if s.dir() != pathContainmentOwner {
+				return prefixRule(n, byName)
 			}
 		case *ast.ForStmt:
 			if isRuneStartBackoff(n.Cond, byName) && s.dir() != utf8TruncationOwner {
@@ -914,7 +912,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		"deadcode": true, "unparam": true,
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
 		"hidden-package": true, "build-tag": true, "gate-wiring": true,
-		"forbidigo": true, "depguard": true,
+		"forbidigo": true, "depguard": true, rulePathPrefix: true,
 		ruleTestSkip: true, ruleTestExternalBinary: true,
 	}
 	traced := map[string]bool{}

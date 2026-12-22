@@ -2546,6 +2546,62 @@
       "value": 2,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/agent:kernelReadOK",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/agent:within",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:hasBlockedInternalSegment",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/memory:unseenCandidateAncestors",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/sandbox:addWritablePath",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/sandbox:collectAllowedReadPaths",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/sandbox:collectDeniedAncestors",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/sandbox:underAny",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
     }
   ],
   "allow": [
@@ -2573,6 +2629,34 @@
       "key": "internal/ui:isFileCandidate",
       "value": 1,
       "reason": "not a containment decision: it filters words of terminal output that may be file names to hyperlink, and \".\" or \"..\" alone never is one",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/agent:matchesReadPathRule",
+      "value": 4,
+      "reason": "not a containment decision: it matches a relative name against the text of a permission rule pattern",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:FileList.scanOnce",
+      "value": 1,
+      "reason": "not a containment decision: it pops the .gitignore layers of directories its own walk has left",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:walkCandidates",
+      "value": 1,
+      "reason": "not a containment decision: it pops the .gitignore layers of directories its own walk has left",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/ui:ShortenPath",
+      "value": 1,
+      "reason": "not a containment decision: it shortens the home directory to ~ for display",
       "review_by": "2027-03-31"
     },
     {
