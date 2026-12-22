@@ -163,3 +163,17 @@ func TestHangupEndsTheSessionLikeTerminate(t *testing.T) {
 		t.Fatal("SIGHUP did not cancel the session context")
 	}
 }
+
+func TestParseFlagsStepCap(t *testing.T) {
+	t.Parallel()
+	opts, err := parseFlags([]string{"--max-steps", "25", "-p", "fix"})
+	if err != nil || opts.MaxSteps != 25 {
+		t.Fatalf("parseFlags: opts %+v, err %v; want MaxSteps 25", opts, err)
+	}
+	if opts, err := parseFlags([]string{"-p", "fix"}); err != nil || opts.MaxSteps != 0 {
+		t.Errorf("default: opts %+v, err %v; want MaxSteps 0", opts, err)
+	}
+	if _, err := parseFlags([]string{"--max-steps", "-1"}); err == nil {
+		t.Error("parseFlags accepted a negative --max-steps")
+	}
+}
