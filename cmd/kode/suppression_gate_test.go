@@ -171,3 +171,21 @@ func TestSuppressionCommentsAreCounted(t *testing.T) {
 		}
 	})
 }
+
+func TestComplexityIgnoreCommentsDoNothing(t *testing.T) {
+	t.Parallel()
+
+	ignored := func(src string) string {
+		return strings.Replace(src, "\nfunc ", "\n//\n//gocyclo:ignore\n//gocognit:ignore\nfunc ", 1)
+	}
+	got := measureFixtures(t, map[string]string{
+		"internal/p/c.go": ignored(ifChainSource(maxCyclomatic)),
+		"internal/q/n.go": ignored(strings.Replace(nestedSource(8), "package p", "package q", 1)),
+	})
+	if keys := findingKeys(got, ruleCyclomatic); !slices.Contains(keys, "internal/p:f") {
+		t.Errorf("cyclomatic = %q, want internal/p:f", keys)
+	}
+	if keys := findingKeys(got, ruleCognitive); !slices.Contains(keys, "internal/q:g") {
+		t.Errorf("cognitive = %q, want internal/q:g", keys)
+	}
+}

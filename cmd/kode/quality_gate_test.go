@@ -144,14 +144,9 @@ func checkQualitySizes(fset *token.FileSet, s qualitySource) []qualityFinding {
 	if n := strings.Count(string(s.src), "\n"); n > maxFileLines {
 		out = append(out, qualityFinding{ruleFileLines, s.rel, n, s.rel})
 	}
-	cyclo := map[int]int{}
-	for _, st := range gocyclo.AnalyzeASTFile(s.file, fset, nil) {
-		cyclo[st.Pos.Offset] = st.Complexity
-	}
-	cognit := map[int]int{}
-	for _, st := range gocognit.ComplexityStats(s.file, fset, nil) {
-		cognit[st.Pos.Offset] = st.Complexity
-	}
+	// Scored per function: the file-level analysers leave out any function
+	// whose doc comment asks them to.
+	recursive := gocognit.RecursiveFuncs([]*ast.File{s.file}, nil)
 	for _, d := range s.file.Decls {
 		fd, ok := d.(*ast.FuncDecl)
 		if !ok || fd.Body == nil {
@@ -164,10 +159,10 @@ func checkQualitySizes(fset *token.FileSet, s qualitySource) []qualityFinding {
 		if n := fset.PositionFor(fd.End(), false).Line - start.Line + 1; n > maxFuncLines {
 			out = append(out, qualityFinding{ruleFuncLines, key, n, where})
 		}
-		if c := cyclo[start.Offset]; c > maxCyclomatic {
+		if c := gocyclo.Complexity(fd); c > maxCyclomatic {
 			out = append(out, qualityFinding{ruleCyclomatic, key, c, where})
 		}
-		if c := cognit[start.Offset]; c > maxCognitive {
+		if c := gocognit.ScanComplexityWithRecursion(fd, recursive[fd], false).Complexity; c > maxCognitive {
 			out = append(out, qualityFinding{ruleCognitive, key, c, where})
 		}
 	}
@@ -667,6 +662,32 @@ func TestQualityGatesOnRepository(t *testing.T) {
 
 var errNoViolation = errors.New("gate reported nothing")
 
+// ifChainSource is a package with one function f holding n branches.
+func ifChainSource(n int) string {
+	var b strings.Builder
+	b.WriteString("package p\n\nfunc f(x int) int {\n")
+	for i := range n {
+		fmt.Fprintf(&b, "\tif x == %d {\n\t\treturn %d\n\t}\n", i, i)
+	}
+	b.WriteString("\treturn 0\n}\n")
+	return b.String()
+}
+
+// nestedSource is a package with one function g nested depth deep.
+func nestedSource(depth int) string {
+	var b strings.Builder
+	b.WriteString("package p\n\nfunc g(x int) int {\n")
+	for range depth {
+		b.WriteString("if x > 0 {\n")
+	}
+	b.WriteString("return x\n")
+	for range depth {
+		b.WriteString("}\n")
+	}
+	b.WriteString("return 0\n}\n")
+	return b.String()
+}
+
 // TestQualityGatesRejectViolations proves each rule fires on a synthetic
 // violation and stays quiet on the compliant form.
 func TestQualityGatesRejectViolations(t *testing.T) {
@@ -687,29 +708,6 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 			}
 		}
 		return nil
-	}
-
-	ifChain := func(n int) string {
-		var b strings.Builder
-		b.WriteString("package p\n\nfunc f(x int) int {\n")
-		for i := range n {
-			fmt.Fprintf(&b, "\tif x == %d {\n\t\treturn %d\n\t}\n", i, i)
-		}
-		b.WriteString("\treturn 0\n}\n")
-		return b.String()
-	}
-	nested := func(depth int) string {
-		var b strings.Builder
-		b.WriteString("package p\n\nfunc g(x int) int {\n")
-		for range depth {
-			b.WriteString("if x > 0 {\n")
-		}
-		b.WriteString("return x\n")
-		for range depth {
-			b.WriteString("}\n")
-		}
-		b.WriteString("return 0\n}\n")
-		return b.String()
 	}
 
 	const clip = `(s string, n int) string {
@@ -737,11 +735,11 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 			func(fs []qualityFinding) error { return has(fs, ruleFileLines, "internal/p/big.go") }},
 		{"function over the line ceiling", map[string]string{"internal/p/long.go": "package p\n\nfunc long() {\n" + strings.Repeat("\t_ = 0\n", maxFuncLines) + "}\n"},
 			func(fs []qualityFinding) error { return has(fs, ruleFuncLines, "internal/p:long") }},
-		{"cyclomatic complexity over the ceiling", map[string]string{"internal/p/c.go": ifChain(maxCyclomatic)},
+		{"cyclomatic complexity over the ceiling", map[string]string{"internal/p/c.go": ifChainSource(maxCyclomatic)},
 			func(fs []qualityFinding) error { return has(fs, ruleCyclomatic, "internal/p:f") }},
-		{"cognitive complexity over the ceiling", map[string]string{"internal/p/n.go": nested(8)},
+		{"cognitive complexity over the ceiling", map[string]string{"internal/p/n.go": nestedSource(8)},
 			func(fs []qualityFinding) error { return has(fs, ruleCognitive, "internal/p:g") }},
-		{"small simple code passes the size rules", map[string]string{"internal/p/ok.go": ifChain(3)},
+		{"small simple code passes the size rules", map[string]string{"internal/p/ok.go": ifChainSource(3)},
 			func(fs []qualityFinding) error {
 				return errors.Join(lacks(fs, ruleFileLines), lacks(fs, ruleFuncLines), lacks(fs, ruleCyclomatic), lacks(fs, ruleCognitive))
 			}},
