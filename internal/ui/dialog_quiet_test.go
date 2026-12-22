@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"io"
 	"testing"
 	"time"
 )
@@ -85,23 +86,72 @@ func TestADialogTakesTheAnswerOnceItIsQuiet(t *testing.T) {
 	}
 }
 
-// A menu the user opened takes the next key at once.
-func TestAMenuTheUserOpenedDoesNotWait(t *testing.T) {
+// What the user opened takes the next key at once, also right after a dialog
+// that waited.
+func TestWhatTheUserOpenedDoesNotWait(t *testing.T) {
 	t.Parallel()
 
-	r := newFullscreenRig(t, 80, 24)
-	r.ed.dialogQuiet = time.Hour
-	done := make(chan int, 1)
-	go func() {
-		i, _, _ := r.p.Pick(r.ctx, "Intro line.", []PickItem{{Label: "alpha"}, {Label: "beta"}})
-		done <- i
-	}()
-	r.waitScreen(t, "the menu", shows("Intro line."))
-	time.Sleep(20 * time.Millisecond)
-	r.typeKeys(t, "\r")
-	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the menu did not take the key")
+	for name, open := range map[string]func(r *fullscreenRig) error{
+		"menu": func(r *fullscreenRig) error {
+			_, _, err := r.p.Pick(r.ctx, "Intro line.", []PickItem{{Label: "alpha"}, {Label: "beta"}})
+			return err
+		},
+		"artifact": func(r *fullscreenRig) error {
+			_, err := r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), false)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, 80, 24)
+			r.ed.dialogQuiet = time.Hour
+			r.ed.waitForQuiet(true)
+			before := r.buf.String()
+			done := make(chan error, 1)
+			go func() { done <- open(r) }()
+			for r.buf.String() == before {
+				time.Sleep(time.Millisecond)
+			}
+			time.Sleep(50 * time.Millisecond)
+			r.typeKeys(t, "\x1b")
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("the key was not taken")
+			}
+		})
+	}
+}
+
+func TestWhichEventsAreNoAnswerYet(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		ev   inputEvent
+		want int
+	}{
+		{"text", inputEvent{kind: keyText, text: "né"}, 2},
+		{"a key", inputEvent{kind: keyEnter}, 1},
+		{"a paste", inputEvent{kind: keyPaste}, 1},
+		{"ctrl+c", inputEvent{kind: keyCtrlC}, 0},
+		{"the mouse", inputEvent{kind: keyMouse}, 0},
+		{"nothing", inputEvent{kind: keyText}, 0},
+	} {
+		now := time.Unix(0, 0)
+		e := NewEditor(EditorOptions{Out: io.Discard, Now: func() time.Time { return now }, DialogQuiet: time.Second})
+		e.waitForQuiet(true)
+		now = now.Add(time.Second - 1)
+		if got := e.tooEarly(tt.ev); got != tt.want {
+			t.Errorf("%s: %d keys, want %d", tt.name, got, tt.want)
+		}
+		now = now.Add(1)
+		if got := e.tooEarly(tt.ev); got != tt.want {
+			t.Errorf("%s: %d keys right after, want %d as it began the wait again", tt.name, got, tt.want)
+		}
+		now = now.Add(time.Second)
+		if got := e.tooEarly(tt.ev); got != 0 {
+			t.Errorf("%s: %d keys once it was quiet, want 0", tt.name, got)
+		}
 	}
 }
