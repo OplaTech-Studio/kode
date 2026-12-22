@@ -1,0 +1,143 @@
+package ui
+
+import (
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// readLine ends the turn: the prompt asks for its next line.
+func (r *fullscreenRig) readLine() <-chan string {
+	ch := make(chan string, 1)
+	go func() {
+		l, err := r.ed.ReadLine(r.ctx, "> ")
+		if err != nil {
+			l = err.Error()
+		}
+		ch <- l
+	}()
+	return ch
+}
+
+func wantLine(t *testing.T, ch <-chan string, want string) {
+	t.Helper()
+	select {
+	case got := <-ch:
+		if got != want {
+			t.Fatalf("the prompt returned %q, want %q", got, want)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("the prompt returned nothing, want %q", want)
+	}
+}
+
+// The box looks the same with a queued message, a draft and a history entry
+// in it, so the line under it says when Enter puts a message back.
+func TestTheScreenSaysThatAQueuedMessageIsEdited(t *testing.T) {
+	t.Parallel()
+
+	const up, esc = "\x1b[A", "\x1b\x1b[99~"
+	const editing = "editing a queued message"
+	r := newFullscreenRig(t, 80, 16)
+	for _, step := range []struct {
+		keys, want, not string
+	}{
+		{"one\r", editQueuedHint, editing},
+		{up, "enter puts it back · esc cancels", editQueuedHint},
+		{"\x15", "enter drops the queued message · esc keeps it", editQueuedHint},
+		{"new", "enter puts it back", "drops"},
+		{"\x15?" + esc, "enter drops the queued message", "shift+tab"}, // esc closed the key list, not the edit
+		{esc + "\x18" + up, "enter sends it at the next step", "puts it back"},
+		{up, "queued: one · sending at the next step", editing}, // nothing older, and no history
+		{esc + "draft", "> draft", editing},
+	} {
+		r.typeKeys(t, step.keys)
+		r.settle(t)
+		r.waitScreen(t, step.want+" and not "+step.not, func(rows []string) bool {
+			return shows(step.want)(rows) && !shows(step.not)(rows)
+		})
+	}
+}
+
+func TestAPasteStaysWithItsQueuedMessage(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("line\n", 40)
+	r := newFullscreenRig(t, 80, 16)
+	r.typeKeys(t, "see "+pasteStartSeq+long+pasteEndSeq+"\rtwo\r")
+	r.typeKeys(t, "\x1b[A\x1b[A now\r")
+	r.settle(t)
+	r.waitScreen(t, "the short form of the paste", shows("queued: see [Pasted text"))
+	wantLine(t, r.readLine(), "see "+long+" now")
+	wantLine(t, r.readLine(), "two")
+}
+
+func TestSendNowMarkEndsWithTheTurn(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 80, 16)
+	r.typeKeys(t, "one\rtwo\r\x18\x1b[A\x1b[A") // "one" is marked and in the box
+	r.waitScreen(t, "the message in the box", shows("> one"))
+	wantLine(t, r.readLine(), "two")
+	r.typeKeys(t, "!\r")
+	r.waitScreen(t, "the message back in the queue", shows("queued: one!"))
+	if sent := r.ed.TakeSendNow(); len(sent) != 0 {
+		t.Errorf("%+v went into a turn it was not marked for", sent)
+	}
+}
+
+func TestCtrlDDoesNotEndTheSessionOverUnsentText(t *testing.T) {
+	t.Parallel()
+
+	const up, ctrlD = "\x1b[A", "\x04"
+	for _, tt := range []struct {
+		name, keys string
+		lines      []string // what the prompt returns, one per turn
+		finish     string   // typed at the prompt that opens instead of the exit
+	}{
+		{"a message being edited", "one\rtwo\r" + ctrlD + up + "!", []string{"one", "two!"}, "\r"},
+		{"a draft", "one\r" + ctrlD + "draft", []string{"one", "draft"}, "\r"},
+		{"a message queued after it", ctrlD + "one\r", []string{"one"}, ""},
+		{"nothing left", "one\r" + ctrlD, []string{"one", io.EOF.Error()}, ""},
+		{"an edit that was put back", "one\r" + ctrlD + up + "!\r", []string{"one!", io.EOF.Error()}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFullscreenRig(t, 80, 16)
+			r.typeKeys(t, tt.keys)
+			r.settle(t)
+			for i, want := range tt.lines {
+				ch := r.readLine()
+				if tt.finish != "" && i == len(tt.lines)-1 {
+					r.typeKeys(t, tt.finish)
+				}
+				wantLine(t, ch, want)
+			}
+		})
+	}
+}
+
+// Browsing the history away from a message whose turn ended during the edit
+// does not lose it.
+func TestAnEditThatOutlivesItsTurnIsKeptInTheHistory(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 80, 16)
+	r.ed.mu.Lock()
+	r.ed.recordHistoryLocked("start", false, nil)
+	r.ed.draftLocked().historyCursor = len(r.ed.history)
+	r.ed.mu.Unlock()
+	r.typeKeys(t, "one\r\x1b[A!")
+	r.waitScreen(t, "the edit", shows("> one!"))
+	ch := r.readLine()
+	r.waitScreen(t, "the prompt", func(rows []string) bool { return shows("> one!")(rows) && !shows("editing")(rows) })
+	r.typeKeys(t, "\x1b[A\x1b[A\r")
+	wantLine(t, ch, "start")
+	r.ed.mu.Lock()
+	defer r.ed.mu.Unlock()
+	if !slices.ContainsFunc(r.ed.history, func(h historyEntry) bool { return h.text == "one!" }) {
+		t.Errorf("the edited message is gone; history = %+v", r.ed.history)
+	}
+}

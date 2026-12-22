@@ -697,7 +697,9 @@ func (e *Editor) pumpInput(ctx context.Context) {
 		}
 		ev = e.resolveImageEvent(ctx, st, ev)
 		e.mu.Lock()
-		_, _, _ = st.handleEventLocked(ev)
+		if !st.endEditLocked(ev) {
+			_, _, _ = st.handleEventLocked(ev)
+		}
 		e.mu.Unlock()
 	}
 }
@@ -1053,7 +1055,7 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 		// The box keeps what was typed into it during the turn.
 		if e.draft != nil {
 			st, e.draft = e.draft, nil
-			st.prompt, st.background = prompt, false
+			st.promptLocked(prompt)
 		}
 		e.active = st
 		defer func() {
@@ -2112,12 +2114,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 			s.redrawLocked(true)
 			return false, "", nil
 		}
-		hasMenu := len(s.activeMenuItems()) > 0
-		if !hasMenu {
-			fileMatches, _ := s.activeFileMenuItems()
-			hasMenu = len(fileMatches) > 0
-		}
-		if hasMenu && !s.menuDismissed {
+		if s.menuOpen() {
 			s.menuDismissed = true
 			s.lastEmptyEsc = time.Time{}
 			s.redrawLocked(false)
@@ -2203,6 +2200,12 @@ func (s *editSession) resetMenu() {
 	s.menuDismissed = false
 	s.menuIndex, s.menuTop = 0, 0
 	s.menuMoved = false
+}
+
+// menuOpen reports whether the "/" or "@" menu is shown.
+func (s *editSession) menuOpen() bool {
+	files, _ := s.activeFileMenuItems()
+	return !s.menuDismissed && (len(files) > 0 || len(s.activeMenuItems()) > 0)
 }
 
 func (s *editSession) insertText(text string) {
@@ -2294,6 +2297,7 @@ func (s *editSession) navigateHistory(delta int) {
 	if target == len(hist) {
 		s.setEntry(s.savedDraft.text, s.savedDraft.bash)
 		s.pastes = s.draftPastes
+		s.takeQueuedLocked(0, delta) // the history is older than the queue
 	} else {
 		s.setEntry(hist[target].text, hist[target].bash)
 		s.pastes = maps.Clone(hist[target].pastes)
@@ -2368,6 +2372,9 @@ type historySearch struct {
 func (s *editSession) handleSearchKey(ev inputEvent) bool {
 	hist := s.editor.history
 	if s.search == nil {
+		if s.taken.seq != 0 {
+			s.queueLocked()
+		}
 		s.search = &historySearch{match: -1, draft: s.entry(), draftPastes: s.pastes}
 		s.searchFromNewest()
 		s.redrawLocked(true)
@@ -2992,17 +2999,8 @@ func (s *editSession) redrawLocked(showMenu bool) {
 	statusText, tone := "", ToneNormal
 	if s.editor.status != nil && !s.transient {
 		statusText, tone = s.editor.status()
-		// The hint is for an empty input; typing hides it.
-		if len(s.clusters) > 0 {
-			statusText = ""
-		}
 	}
-	if s.bash {
-		statusText = BashPrefix + " bash mode · esc to exit"
-	}
-	if s.notice != "" {
-		statusText = s.notice
-	}
+	statusText = s.hintText(statusText)
 	tint := s.editor.styles.toneCode(tone)
 	// The prompt is built by kode itself and may carry SGR styling (the dim
 	// feedback prompt, for one). Those sequences go out as they are and take no
