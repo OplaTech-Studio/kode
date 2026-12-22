@@ -217,3 +217,51 @@ func TestShellCdInsideTheWorkspaceStillRunsUnasked(t *testing.T) {
 	auto := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
 	runShellCases(t, auto, allow("(cd sub && ls); (cd linkdir-target && ls); cat a.txt", "cd sub && cd -q . && ls"))
 }
+
+// zsh decodes $'...' before it runs the command, so the path checks and the
+// shell scripts kode reads must see the decoded text.
+func TestShellChecksSeeDecodedDollarQuotedText(t *testing.T) {
+	t.Parallel()
+	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	runShellCases(t, auto, ask(
+		`cat $'\x2e\x2e/outside/deep'`,
+		`cat $'..\x2foutside/deep'`,
+		`cat $'\x2fetc/shadow'`,
+		`cat $'\56\56\057outside'`,
+		`cat $'\.\./outside'`,
+		`cat $'o\u002fdeep'`,
+		`cat linkdir-target/$'\C-a/x'`,
+		`cat $'a.txt\0'`,
+	))
+	runShellCases(t, auto, allow(
+		`grep -c $'\t' a.txt`,
+		`grep -c $'a\nb' a.txt`,
+		`cut -d$'\t' -f1 a.txt`,
+		`printf $'%s\n' x`,
+		`cat $'a\x2etxt'`,
+		`echo $'it\'s \e[1mbold\e[0m'`,
+	))
+
+	for _, mode := range shellModes {
+		f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyPaths: denyPathsConfig}, true)
+		deniedFiles(t, f.worktree)
+		runShellCases(t, f, deny(
+			`cat $'\x2eenv'`,
+			`cat $'\.env'`,
+			`cat $'\56env'`,
+			`head $'secrets\x2fprod.txt'`,
+			`cat $'\x2e'e*`,
+		))
+		runShellCases(t, f, ask(
+			`cat < $'\x2eenv'`,
+			`head < $'\x2eenv'`,
+			`grep '' $'\x2eenv'`,
+			`grep '' $'\.env'`,
+			`cp $'\x2eenv' b`,
+			`grep '' $'secrets\x2fprod.txt'`,
+		))
+	}
+
+	rules := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	runShellCases(t, rules, deny(`sh <<< $'rm\x20-rf dir'`))
+}

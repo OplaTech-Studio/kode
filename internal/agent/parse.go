@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -221,9 +222,7 @@ func zshExpands(w *syntax.Word) (expands, pattern bool) {
 			pattern = pattern || hasActive(p.Value, "*?[")
 			atStart = atStart && p.Value == ""
 		case *syntax.SglQuoted:
-			if p.Dollar && strings.Contains(p.Value, `\`) {
-				return true, false
-			}
+			expands = expands || p.Dollar && strings.Contains(p.Value, `\`)
 			atStart = atStart && p.Value == ""
 		case *syntax.DblQuoted:
 			if zshDollar(litRun(p.Parts)) {
@@ -232,7 +231,7 @@ func zshExpands(w *syntax.Word) (expands, pattern bool) {
 			atStart = atStart && len(p.Parts) == 0
 		}
 	}
-	return false, pattern
+	return expands, pattern
 }
 
 // zshAfterDollar are the bytes that make zsh expand a "$" in front of them.
@@ -287,7 +286,11 @@ func literalText(w *syntax.Word) (string, bool) {
 		case *syntax.Lit:
 			sb.WriteString(unescape(p.Value, ""))
 		case *syntax.SglQuoted:
-			sb.WriteString(p.Value)
+			text, ok := quotedText(p)
+			if !ok {
+				return "", false
+			}
+			sb.WriteString(text)
 		case *syntax.DblQuoted:
 			for _, dp := range p.Parts {
 				lit, isLit := dp.(*syntax.Lit)
@@ -301,6 +304,34 @@ func literalText(w *syntax.Word) (string, bool) {
 		}
 	}
 	return sb.String(), true
+}
+
+// ansiEscape is one escape of $'...', with the first digit of a numeric one.
+var ansiEscape = regexp.MustCompile(`(?s)\\(?:[xuU][0-9a-fA-F]|.)`)
+
+// quotedText is the text zsh reads between single quotes, decoding $'...',
+// where an escape zsh does not know stands for the character after the
+// backslash. ok is false for the control and meta escapes, which spell no
+// path, and for a NUL, which would cut the argument short.
+func quotedText(q *syntax.SglQuoted) (string, bool) {
+	if !q.Dollar {
+		return q.Value, true
+	}
+	ok := true
+	known := ansiEscape.ReplaceAllStringFunc(q.Value, func(esc string) string {
+		switch c := esc[1]; {
+		case c == 'x' || c == 'u' || c == 'U':
+			ok = ok && len(esc) > 2 // without digits it is a NUL
+			return esc
+		case c == 'C' || c == 'M':
+			ok = false
+		case strings.IndexByte(`abeEfnrtv\'01234567`, c) >= 0:
+			return esc
+		}
+		return esc[1:]
+	})
+	text, _, err := expand.Format(nil, known, nil)
+	return text, ok && err == nil && !strings.ContainsRune(text, 0)
 }
 
 // unescape removes the backslashes the shell would remove: before any byte when
@@ -461,7 +492,13 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
 			}
 			sb.WriteString(unescape(p.Value, ""))
 		case *syntax.SglQuoted:
-			sb.WriteString(p.Value)
+			text, ok := quotedText(p)
+			if !ok {
+				sb.Reset() // the rest may lead anywhere, "../" included
+				sb.WriteString("~")
+				return false
+			}
+			sb.WriteString(text)
 		case *syntax.DblQuoted:
 			if !renderPath(sb, p.Parts) {
 				return false
