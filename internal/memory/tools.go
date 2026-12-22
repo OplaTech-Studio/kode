@@ -425,7 +425,7 @@ var pinnedFenceRe = regexp.MustCompile(`(?i)<\s*(/?)\s*pinned_memory\s*>`)
 // MEMORY.md is wrapped in a <pinned_memory> fence in the system prompt, so
 // fence tags are neutralized.
 func pinnedLineFor(rec FactRecord) string {
-	line := fmt.Sprintf("- %s %s %s", rec.Subject, rec.Relation, rec.Object)
+	line := fmt.Sprintf("- %s %s %s", rec.Subject, rec.Relation, ScrubFactObject(rec.Subject, rec.Relation, rec.Object))
 	if rec.Detail != "" {
 		line += ": " + rec.Detail
 	}

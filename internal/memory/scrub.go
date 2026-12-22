@@ -55,7 +55,37 @@ var (
 	colonPairRe = regexp.MustCompile(`(?i)(` + secretWord + `["']?\s*:\s*)(?:` + quoted + `|` + bare + `)`)
 	// plainWordRe matches a word, a number or a duration such as 30-day.
 	plainWordRe = regexp.MustCompile(`^(?:[A-Za-z]+|[0-9]+(?:-[a-z]+|[a-z])?)$`)
+	// isPairRe matches "password is value": group 1 stays, group 2 is a quoted
+	// value, group 3 a bare one that ends its clause.
+	isPairRe = regexp.MustCompile(`(?im)(` + secretWord + `[ \t]+(?:is|was)[ \t]+)(?:(` + quoted + `)|(` + bare + `)([ \t]*(?:$|[.,;)\]}"'])))`)
+	// secretShapeRe matches what a password holds and an identifier does not.
+	secretShapeRe = regexp.MustCompile(`[-0-9!@#$%^&*+~]`)
 )
+
+var (
+	// namedValueRe matches a relation that names its object as the secret
+	// itself, as in "has_password" or "api key". A plural one, such as
+	// "manages_secrets", names a kind of thing.
+	namedValueRe = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|pwd|secret|credential|token|` +
+		`(?:api|access|secret|private|signing|encryption|master|auth|session|license|client|service|account|shared|storage)[_ .-]?key|` +
+		`(?:\b|[_ .-])pass)(?:[_ -](?:is|value))?$`)
+	copulaRe = regexp.MustCompile(`(?i)^(?:is|equals|=|value|set[_ ]to)$`)
+)
+
+// ScrubFactObject returns a stored fact's object as it may be shared: redacted
+// when the relation, or the subject of "X is Y", names it as a secret. The
+// sentence the fact makes has only a space between the name and the value,
+// which ScrubSecrets cannot read. An object of several words is a description.
+func ScrubFactObject(subject, relation, object string) string {
+	name := strings.TrimSpace(relation)
+	if copulaRe.MatchString(name) {
+		name = strings.TrimSpace(subject)
+	}
+	if namedValueRe.MatchString(name) && len(strings.Fields(object)) == 1 {
+		return redacted
+	}
+	return object
+}
 
 func redactPairs(s string) string {
 	s = assignRe.ReplaceAllString(s, "${1}"+redacted)
@@ -68,7 +98,22 @@ func redactPairs(s string) string {
 		}
 	}
 	out.WriteString(s[done:])
-	return out.String()
+	return isPairRe.ReplaceAllStringFunc(out.String(), redactStatedValue)
+}
+
+// redactStatedValue redacts the value of an isPairRe match when it is quoted
+// or shaped like a secret, not like the next word of a sentence or a name in
+// code.
+func redactStatedValue(match string) string {
+	m := isPairRe.FindStringSubmatch(match)
+	if m[2] != "" {
+		return m[1] + redacted
+	}
+	value := strings.TrimRight(m[3], ".:!?)]}")
+	if !secretShapeRe.MatchString(value) || strings.ContainsAny(value, ".()[]{}") {
+		return match
+	}
+	return m[1] + redacted + m[3][len(value):] + m[4]
 }
 
 // startsSentence reports that value, after "name:", is the first word of a
