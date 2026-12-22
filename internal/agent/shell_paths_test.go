@@ -379,6 +379,26 @@ func TestShellReadingMoreFilesThanCanBeCheckedAsks(t *testing.T) {
 	}
 }
 
+// The person approves the command as a whole, so asking about a deny rule must
+// not lose the network the command needs.
+func TestShellPlanKeepsTheNetworkWhenADenyRuleNearlyMatches(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"git push --force"}}, true)
+	for cmd, network := range map[string]bool{
+		`git push origin "$BRANCH"`:                                true,
+		`git push -u origin "$(git branch --show-current)"`:        true,
+		`git add -A && git commit -m "$M" && git push origin "$B"`: true,
+		`git push origin main --force-with-lease`:                  true,
+		`git $X --force`:        false,
+		`echo git push --force`: false,
+	} {
+		plan := f.auth.EvaluateShell(cmd)
+		if plan.Decision != agent.DecisionAsk || plan.NeedsNetwork != network {
+			t.Errorf("%q = %v network=%v (%s), want Ask network=%v", cmd, plan.Decision, plan.NeedsNetwork, plan.Reason, network)
+		}
+	}
+}
+
 // envFixture has a .env at the root, which deny_paths covers, one in
 // linkdir-target, which it does not, and no link that leads out of the
 // workspace.

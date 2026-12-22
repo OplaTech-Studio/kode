@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -111,9 +112,6 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		}
 	}
 
-	if nearDeny != "" {
-		return ShellPlan{Decision: DecisionAsk, Reason: nearDeny, NeedsNetwork: needsNetwork}
-	}
 	// Auto mode lets the sandbox contain whatever the allowlists cannot
 	// prove safe: unknown programs, interpreters, pipes and redirections run
 	// with writes confined to the worktree and no network. What the sandbox
@@ -122,7 +120,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	// not offered as a [p] prefix.
 	if !allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !needsReview {
 		why, network := e.review(prog, 0)
-		if why == "" {
+		if cmp.Or(nearDeny, why) == "" {
 			if len(leaves) != 1 || complexControl {
 				direct = nil
 			}
@@ -131,6 +129,11 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		reasons = append([]string{why}, reasons...)
 		anyUnsafe = true
 		needsNetwork = needsNetwork || network
+	}
+	// Checked after the review, which finds the network need that an approval
+	// of the whole command has to carry.
+	if nearDeny != "" {
+		return ShellPlan{Decision: DecisionAsk, Reason: nearDeny, NeedsNetwork: needsNetwork}
 	}
 	if allAllowed {
 		if !a.sandboxAvailable {
