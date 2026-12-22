@@ -578,25 +578,33 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 }
 
 // ensureConnected returns the live client of srv, connecting it first when no
-// other caller did so while this one waited.
+// other caller did so while this one waited. After a tools/list_changed the
+// tool list is checked against the pin before the client is handed out. A check
+// that fails stays due, and connMu keeps other calls waiting for its verdict.
 func (m *Manager) ensureConnected(ctx context.Context, srv *managedServer) (rpcClient, error) {
 	srv.connMu.Lock()
 	defer srv.connMu.Unlock()
 	srv.mu.Lock()
 	cl := srv.client
 	srv.mu.Unlock()
-	if cl != nil && !cl.Dead() {
-		return cl, nil
+	if cl == nil || cl.Dead() {
+		if err := m.connectServerLocked(ctx, srv); err != nil {
+			return nil, err
+		}
+		srv.mu.Lock()
+		cl = srv.client
+		srv.mu.Unlock()
+		if cl == nil {
+			return nil, fmt.Errorf("MCP server %q is not connected", srv.name)
+		}
 	}
-	if err := m.connectServerLocked(ctx, srv); err != nil {
-		return nil, err
+	if srv.reverifyTools.Swap(false) {
+		if err := m.verifyLiveToolsDigest(ctx, srv, cl); err != nil {
+			srv.reverifyTools.Store(true)
+			return nil, err
+		}
 	}
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
-	if srv.client == nil {
-		return nil, fmt.Errorf("MCP server %q is not connected", srv.name)
-	}
-	return srv.client, nil
+	return cl, nil
 }
 
 func (m *Manager) connectServer(ctx context.Context, srv *managedServer) error {
@@ -663,6 +671,7 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		return errors.New(safeMsg)
 	}
 
+	srv.reverifyTools.Store(false) // a change announced from here on is checked
 	rawTools, err := client.ListTools(opCtx)
 	if err != nil {
 		_ = client.Close()
@@ -721,7 +730,6 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 	srv.candidateDigest = ""
 	srv.state = ConnConnected
 	srv.lastErr = ""
-	srv.reverifyTools.Store(false)
 	srv.mu.Unlock()
 
 	if needPersistPin {
@@ -972,7 +980,6 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 	srv.mu.Lock()
 	enabled := srv.enabled
 	trust := srv.trust
-	client := srv.client
 	srv.mu.Unlock()
 
 	if !enabled {
@@ -997,20 +1004,10 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		}, nil
 	}
 
-	if client == nil || client.Dead() {
-		var connErr error
-		client, connErr = m.ensureConnected(ctx, srv)
-		if connErr != nil {
-			sentence := fmt.Sprintf("MCP server %q unavailable:", srv.name)
-			return failedMCPCall(sentence, serverName, rawToolName, m.scrubAndSafe(connErr.Error(), 220), "connect failed"), nil
-		}
-	}
-
-	if srv.reverifyTools.Swap(false) {
-		if vErr := m.verifyLiveToolsDigest(ctx, srv, client); vErr != nil {
-			sentence := fmt.Sprintf("MCP server %q blocked or failed verification:", srv.name)
-			return failedMCPCall(sentence, serverName, rawToolName, m.scrubAndSafe(vErr.Error(), 220), "blocked"), nil
-		}
+	client, connErr := m.ensureConnected(ctx, srv)
+	if connErr != nil {
+		sentence := fmt.Sprintf("MCP server %q is unavailable or blocked:", srv.name)
+		return failedMCPCall(sentence, serverName, rawToolName, m.scrubAndSafe(connErr.Error(), 220), "unavailable"), nil
 	}
 
 	srv.mu.Lock()
@@ -1203,8 +1200,8 @@ func (m *Manager) ServerTools(ctx context.Context, name string) ([]ToolInfo, Ser
 	trust := srv.trust
 	srv.mu.Unlock()
 
-	if enabled && trust == TrustTrusted && cl != nil && !cl.Dead() && srv.reverifyTools.Swap(false) {
-		_ = m.verifyLiveToolsDigest(ctx, srv, cl)
+	if enabled && trust == TrustTrusted && cl != nil && !cl.Dead() {
+		_, _ = m.ensureConnected(ctx, srv) // a check that fails stays due
 	}
 	st := m.snapshotServerStatus(srv)
 	return st.Tools, st, nil
