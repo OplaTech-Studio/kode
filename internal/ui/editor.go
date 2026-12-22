@@ -242,7 +242,10 @@ type EditorOptions struct {
 	Out      io.Writer
 	Styles   Styles
 	Terminal Terminal
-	Commands func() []SlashItem
+	// DialogQuiet is how long the keyboard has to be quiet after a dialog the
+	// agent opened appeared before a key answers it.
+	DialogQuiet time.Duration
+	Commands    func() []SlashItem
 	// Files returns workspace-relative file and directory paths (directories
 	// suffixed with "/") for the inline "@" mention completion menu.
 	Files      func() []string
@@ -296,6 +299,8 @@ type Editor struct {
 	pet         *Pet
 	resizeCh    <-chan struct{}
 	now         func() time.Time
+	dialogQuiet time.Duration
+	quietUntil  time.Time // keys before it are no answer to the open dialog
 
 	src *ctxReader
 
@@ -639,6 +644,7 @@ func NewEditor(opts EditorOptions) *Editor {
 		pet:         opts.Pet,
 		resizeCh:    opts.ResizeCh,
 		now:         nowFn,
+		dialogQuiet: opts.DialogQuiet,
 		pasteImage:  opts.PasteImage,
 		attachPath:  opts.AttachPath,
 		screen:      opts.Screen,
@@ -3435,13 +3441,6 @@ func splitGraphemes(s string) []string {
 		out = append(out, g.Str())
 	}
 	return out
-}
-
-// dialogShownLocked runs once a dialog's first frame is drawn: the frame is
-// painted, then keys typed before it are dropped, so none can answer it.
-func (e *Editor) dialogShownLocked() {
-	e.screen.paintNow()
-	_ = e.discardTypeaheadLocked()
 }
 
 // discardTypeaheadLocked drops unread input from the OS terminal queue, then
