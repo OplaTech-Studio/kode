@@ -387,7 +387,7 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 	if exact, near := matchRules(argv, e.ask); exact || near || words.mayHide(e.ask) {
 		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
 	}
-	if codeRunner && rules && slices.ContainsFunc(views, runsCode) {
+	if codeRunner && rules && e.runsHiddenCode(words) {
 		return fmt.Sprintf("%q runs code that deny and ask rules cannot see into", argv[0]), false
 	}
 	return "", false

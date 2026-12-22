@@ -65,15 +65,34 @@ var codeRunners = map[string]bool{
 	"make": true, "gmake": true, "bmake": true, "just": true, "rake": true,
 }
 
+// scriptCmds take code as an argument, so it has to be readable where it
+// stands.
+var scriptCmds = map[string]bool{"sed": true, "gsed": true}
+
+// runsHiddenCode reports whether a call runs code the rules cannot see.
+func (e *evaluation) runsHiddenCode(c callWords) bool {
+	// A word kode cannot read may be the script itself, so the words before
+	// it must already hold one.
+	return slices.ContainsFunc(ruleViews(c.known), e.runsCode) ||
+		c.gaps && slices.ContainsFunc(ruleViews(c.known[:c.lead]), func(view []string) bool {
+			return scriptCmds[normCmd(view[0])] && e.runsCode(view)
+		})
+}
+
 // runsCode reports whether view runs code the rules cannot see: a code
-// runner, an interpreter from the interpreters list, or a program named by
-// path such as ./build.sh.
-func runsCode(view []string) bool {
+// runner, an interpreter from the interpreters list, a program named by path
+// such as ./build.sh, or a sed script that may run one.
+func (e *evaluation) runsCode(view []string) bool {
 	name := view[0]
 	if strings.ContainsRune(name, '/') {
 		return true
 	}
 	cmd := foldName(name)
+	switch cmd {
+	case "sed", "gsed":
+		_, plain := e.sedDialectOK(view[1:], false, false)
+		return !plain
+	}
 	return interpreters[cmd] || codeRunners[strings.TrimRight(cmd, "0123456789.")]
 }
 

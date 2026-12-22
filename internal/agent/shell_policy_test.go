@@ -478,6 +478,47 @@ func TestShellSedBracketsCannotHideAFlag(t *testing.T) {
 	))
 }
 
+// GNU sed's e command and flag run a command the deny rules cannot read, so a
+// script that is more than printing, deleting and substituting asks.
+func TestShellAutoModeAsksBeforeSedScriptsThatMayRunCommands(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	runAutoReviewCases(t, f, []reasonCase{
+		{"sed 's/a/b/e' a.txt", "runs code"},
+		{"sed 's/a/b/ge' a.txt", "runs code"},
+		{"sed '1e id' a.txt", "runs code"},
+		{"sed '1!e id' a.txt", "runs code"},
+		{"sed '1{e id\n}' a.txt", "runs code"},
+		{"sed -n -e '$e id' a.txt", "runs code"},
+		{"ls | gsed 's/a/b/e'", "runs code"},
+		{"sed -f script.sed a.txt", "runs code"},
+		{`sed "$S" a.txt`, "runs code"},
+		// The file name reads as a script when the script cannot be read.
+		{`sed "$S" p`, "runs code"},
+		{`sed -n "$S" 1p`, "runs code"},
+		{`sed -n p "$f" -e 'e id'`, "runs code"},
+		{"sed '/x/e id' a.txt", "runs code"},
+		{"sed '0,/x/e id' a.txt", "runs code"},
+		{"sed '/[/]/s#a/e#b#' a.txt", "runs code"},
+		{"ls | xargs -n1 sed 's/a/b/e'", "changed privileges or arguments"},
+	})
+	runShellCases(t, f, allow(
+		"ls | sed 's/a/b/'",
+		"sed -e 's/[a-z]*/x/' -e '5,$d' a.txt",
+		"sed -n '1,200p' a.txt",
+		"sed -n '$p' a.txt",
+		"sed -n '10q;p' a.txt",
+		"sed -n '3{s/a/b/;p}' a.txt",
+		"sed -n '2,+4 p' a.txt",
+		"sed 's/[^ ]*$//' a.txt",
+		"sed -E 's/([a-z]+)=.*/\\1/;s/x/y/g' a.txt",
+		"sed -n '1,/^[[:space:]]*$/p' a.txt",
+		"sed '1,/end/{/^$/d;}' a.txt | head",
+		"sed -n 1p *.txt",
+		`for f in *.txt; do sed -n 1p "$f"; done`,
+	))
+}
+
 func TestShellWrappersAreJudgedByInnerCommand(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, config.PermissionsConfig{DefaultMode: "default"}, true)

@@ -3,6 +3,7 @@ package agent
 import (
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -13,14 +14,19 @@ var sedLong = opts("", "expression:", "in-place::", "quiet", "silent", "regexp-e
 // BSD sed takes the next word as the backup suffix; outside Linux the command
 // must be safe under both readings.
 func (e *evaluation) sedOK(args []string) (int, bool) {
-	n, ok := e.sedDialectOK(args, false)
+	n, ok := e.sedDialectOK(args, false, true)
 	if ok && runtime.GOOS != "linux" {
-		_, ok = e.sedDialectOK(args, true)
+		var m int
+		m, ok = e.sedDialectOK(args, true, true)
+		n = min(n, m)
 	}
-	return n, ok
+	return n, ok && n > 0
 }
 
-func (e *evaluation) sedDialectOK(args []string, bsd bool) (int, bool) {
+// sedDialectOK splits args as GNU or BSD sed does. With edits every script
+// must be made of s commands and every file be writable, and it returns the
+// number of files; without, it is enough that no script can run a program.
+func (e *evaluation) sedDialectOK(args []string, bsd, edits bool) (int, bool) {
 	var scripts, files []string
 	explicit := false
 	for i := 0; i < len(args); i++ {
@@ -96,8 +102,8 @@ func (e *evaluation) sedDialectOK(args []string, bsd bool) (int, bool) {
 		}
 		scripts, files = files[:1], files[1:]
 	}
-	if len(files) == 0 {
-		return 0, false
+	if !edits {
+		return 0, !slices.ContainsFunc(scripts, func(s string) bool { return !isPlainSedScript(s) })
 	}
 	for _, s := range scripts {
 		if !isSafeSedScript(s) {
@@ -139,15 +145,67 @@ func isSafeSedScript(s string) bool {
 	}
 }
 
+// sedPrints is a command that only prints, deletes or moves text.
+var sedPrints = regexp.MustCompile(`^[pPdDqQnNhHgGx=](?:[ \t\n;}]|$)`)
+
+// isPlainSedScript reports whether nothing in s can run a program, as GNU
+// sed's e command and e flag do: it holds only addresses, blocks, s commands
+// and commands that print, delete or move text.
+func isPlainSedScript(s string) bool {
+	for {
+		s = strings.TrimLeft(s, " \t\n;{}")
+		if s == "" {
+			return true
+		}
+		n, ok := sedAddress(s)
+		if !ok {
+			return false
+		}
+		s = s[n:]
+		if strings.HasPrefix(s, "{") || sedPrints.MatchString(s) {
+			s = s[1:]
+			continue
+		}
+		n, ok = sedSubstitution(s)
+		if !ok || n < len(s) && strings.IndexByte(" \t\n;}", s[n]) < 0 {
+			return false
+		}
+		s = s[n:]
+	}
+}
+
+var sedLineAddress = regexp.MustCompile(`^(?:\+?\d+|\$)`)
+
+// sedAddress returns the length of the address or range at the start of s,
+// "!" and blanks included; ok is false when a regular expression in it cannot
+// be read.
+func sedAddress(s string) (int, bool) {
+	i := 0
+	for range 2 {
+		if strings.HasPrefix(s[i:], "/") {
+			end, ok := sedDelimited(s, i+1, '/', 1)
+			if !ok {
+				return 0, false
+			}
+			i = end
+		} else {
+			i += len(sedLineAddress.FindString(s[i:]))
+		}
+		if i == 0 || !strings.HasPrefix(s[i:], ",") {
+			break
+		}
+		i++
+	}
+	return len(s) - len(strings.TrimLeft(s[i:], " \t!")), true
+}
+
 // sedBracket is a bracket expression whose end every sed agrees on: no
 // backslash, no "]" or second "^" at the start and only [:name:] classes
 // inside. The first item excludes "^" so "[^]" never matches as a whole.
 var sedBracket = regexp.MustCompile(`^\[\^?(?:[^\]\[^\\\n]|\[:[a-z]+:\])(?:[^\]\[\\\n]|\[:[a-z]+:\])*\]`)
 
 // sedSubstitution returns the length of the s command at the start of s, flags
-// included. BSD sed reads a delimiter inside a bracket expression as plain
-// text and GNU sed does not, so a bracket that holds one, or whose end is
-// unclear, is refused.
+// included.
 func sedSubstitution(s string) (int, bool) {
 	if len(s) < 2 || s[0] != 's' {
 		return 0, false
@@ -156,8 +214,19 @@ func sedSubstitution(s string) (int, bool) {
 	if d == '\\' || d == '\n' || d == ' ' || d >= 'a' && d <= 'z' || d >= 'A' && d <= 'Z' || d >= '0' && d <= '9' {
 		return 0, false
 	}
-	i := 2
-	for part := 0; part < 2; {
+	i, ok := sedDelimited(s, 2, d, 2)
+	if !ok {
+		return 0, false
+	}
+	return len(s) - len(strings.TrimLeft(s[i:], "gpIi0123456789")), true
+}
+
+// sedDelimited reads parts fields of s from i, each ended by d, and returns
+// the index after the last. The first field is a regular expression: BSD sed
+// reads a delimiter inside a bracket expression as plain text and GNU sed does
+// not, so a bracket that holds one, or whose end is unclear, is refused.
+func sedDelimited(s string, i int, d byte, parts int) (int, bool) {
+	for part := 0; part < parts; {
 		switch {
 		case i >= len(s):
 			return 0, false
@@ -176,5 +245,5 @@ func sedSubstitution(s string) (int, bool) {
 			i++
 		}
 	}
-	return len(s) - len(strings.TrimLeft(s[min(i, len(s)):], "gpIi0123456789")), true
+	return i, true
 }
