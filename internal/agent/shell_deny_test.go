@@ -170,3 +170,38 @@ func TestShellDenyRulesLeaveOtherOptionsAlone(t *testing.T) {
 	// These ask for the network, which is not a deny.
 	runShellCases(t, f, ask("git push origin main", "git push -u origin x"))
 }
+
+// repeat is a zsh keyword: the bash parser reads it as a program name, but zsh
+// runs what follows its count as a command of its own.
+func TestShellPolicyReadsTheCommandRepeatRuns(t *testing.T) {
+	t.Parallel()
+	for _, mode := range shellModes {
+		f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyCommands: []string{"rm -rf"}}, true)
+		runShellCases(t, f, deny("repeat 1 rm -rf build", "repeat 1 { rm -rf build }"))
+		runShellCases(t, f, ask(
+			"x=rm; repeat 1 $x -rf build",
+			"repeat 1 {rm,-rf,build}",
+			"x=rm; repeat 1 { $x -rf build }",
+			"x=rm; repeat 1 y=1 $x -rf build",
+		))
+	}
+	auto := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
+	runShellCases(t, auto, ask(
+		"repeat 1 printenv",
+		"repeat 1 { printenv }",
+		"repeat 1 curl x",
+		"repeat 1 sudo ls",
+		"repeat 1 nohup sleep 9",
+		"repeat 1 find . -delete",
+		"repeat 1 y=1 curl x",
+		"repeat 1 { sudo ls }",
+		`repeat "$n" ls`,
+		"repeat n ls",
+		"repeat 1 cd sub; cat data/private.txt",
+		"repeat 1 { cd sub }; cat data/private.txt",
+	))
+	runShellCases(t, auto, allow("repeat 3 go test ./...", "repeat 2 ls"))
+	// A loop is not one command, so no rule or built-in list approves it.
+	d := newFixture(t, config.PermissionsConfig{DefaultMode: "default", AllowCommands: []string{"go test"}}, true)
+	runShellCases(t, d, askNoPersist("repeat 3 go test ./...", "repeat 2 ls"))
+}

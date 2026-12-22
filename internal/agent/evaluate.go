@@ -235,9 +235,10 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	if network {
 		return leafVerdict{reason: fmt.Sprintf("%q requires network access", name), unsafe: true, network: true}
 	}
-	// A path may name any program, so a program named by one is never allowed
-	// on the strength of its name; only the risks above are read from it.
-	if slices.ContainsFunc(argv[:len(argv)-len(inner)+1], func(s string) bool { return strings.ContainsRune(s, '/') }) {
+	// A path may name any program, and a repeat loop is more than one command,
+	// so neither is allowed on the strength of a name; only the risks above are
+	// read from them.
+	if slices.ContainsFunc(argv[:len(argv)-len(inner)+1], func(s string) bool { return strings.ContainsRune(s, '/') || normCmd(s) == "repeat" }) {
 		return unsafeVerdict(fmt.Sprintf("%q is not in allowlist", name))
 	}
 	var direct []string
