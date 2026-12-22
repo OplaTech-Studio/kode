@@ -613,9 +613,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			Images:  slices.Clone(images),
 		})
 	}
-	if dropped := ageOutImages(workHistory, imageKeepUserTurns); dropped > 0 {
-		l.session.budget.forgetTokens(dropped * imageTokenEstimate)
-	}
+	l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
 
 	// workHistory only ever grows by whole steps (an assistant message with all
 	// of its tool results), so it is valid to commit at any return.
@@ -786,7 +784,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 				Images:  attachImages,
 			})
 			if len(attachImages) > 0 {
-				ageOutImages(workHistory, imageKeepUserTurns)
+				l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
 			}
 		}
 	}
@@ -837,27 +835,33 @@ func (l *Loop) checkImages(images []llm.Image) error {
 	return nil
 }
 
-// imageKeepUserTurns is how many of the newest user messages keep their
-// images; older ones lose them when a new turn starts.
-const imageKeepUserTurns = 2
+// imageKeep is how many of the newest turns keep their prompt's images, and
+// how many of the newest images added inside those turns (by tools) stay.
+const imageKeep = 2
 
 // AgedImagesNote is appended to a user message whose images were dropped, so
 // the model knows its [Image #N] placeholders no longer come with a picture.
 const AgedImagesNote = "\n[images no longer attached]"
 
-// ageOutImages drops the images of every user message older than the newest
-// keep user messages, in place, and returns how many it dropped. It runs once
-// per turn, when the new user message is added, so a message's images leave
-// the prompt exactly once: the prompt cache from that message on is lost at
-// that one step instead of every image staying in every later request.
-// Stored sessions save the history without them too.
-func ageOutImages(history []llm.Message, keep int) int {
-	dropped, seen := 0, 0
+// ageOutImages drops, in place, the images that are no longer kept and returns
+// how many it dropped. It runs when a turn starts and when a tool adds an
+// image. A message's images leave the prompt exactly once: the prompt cache
+// from that message on is lost at that one step instead of every image staying
+// in every later request. Stored sessions save the history without them too.
+func ageOutImages(history []llm.Message) int {
+	dropped, turns, shots := 0, 0, 0
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != llm.RoleUser {
 			continue
 		}
-		if seen++; seen <= keep || len(history[i].Images) == 0 {
+		newer := turns
+		if opensTurn(history, i) {
+			turns++
+		} else if len(history[i].Images) > 0 {
+			newer = max(newer, shots)
+			shots++
+		}
+		if newer < imageKeep || len(history[i].Images) == 0 {
 			continue
 		}
 		dropped += len(history[i].Images)
