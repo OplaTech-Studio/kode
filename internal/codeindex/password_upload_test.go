@@ -23,6 +23,20 @@ func TestPasswordLiteralsLeaveTheMachineRedacted(t *testing.T) {
 		{"yaml", "f.yaml", "password: zebra-pass\n"},
 		{"json", "g.json", "{\"password\": \"zebra-pass\"}\n"},
 		{"markdown heading", "h.md", "# password: zebra-pass\n\nbody\n"},
+		{"python list", "i.py", "API_TOKENS = [\n    \"zebra-pass\",\n]\n"},
+		{"python parenthesis", "j.py", "SECRET_KEY = (\n    \"zebra-pass\"\n)\n"},
+		{"yaml list", "k.yaml", "passwords:\n  - zebra-pass\n"},
+		{"cloudformation", "l.yaml", "DBPassword:\n  Type: String\n  Default: zebra-pass\n"},
+		{"kubernetes secret", "m.yaml", "kind: Secret\nstringData:\n  DATABASE_URL: zebra-pass\n"},
+		{"android string", "n.xml", "<string name=\"api_key\">zebra-pass</string>\n"},
+		{"ios plist", "o.plist", "<key>ApiSecret</key>\n<string>zebra-pass</string>\n"},
+		{"terraform heredoc", "p.tf", "password = <<EOT\nzebra-pass\nEOT\n"},
+		{"yaml comment", "q.yaml", "password: # rotate monthly\n  zebra-pass\n"},
+		{"curl token", "r.sh", "curl -H \"Authorization: Token zebra-pass\" https://example.test\n"},
+		{"nginx header", "s.conf", "proxy_set_header Authorization \"Basic zebra-pass\";\n"},
+		{"redis", "t.conf", "requirepass zebra-pass\n"},
+		{"docker login", "u.sh", "docker login -p zebra-pass registry.example.test\n"},
+		{"slack webhook", "v.yaml", "url: https://hooks.slack.com/services/T00000000/B00000000/zebra-passzebra-pass\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -67,6 +81,9 @@ func TestPasswordSplitFromItsNameByAChunkBorderIsRedacted(t *testing.T) {
 		{"yaml block", "password: |\n  first line\n  second line\n  third line\n  fourth line\n  fifth line\n  sixth line\n  zebra-pass\n"},
 		{"call over two lines", "os.Setenv(\"DB_PASSWORD\",\n\t\"zebra-pass\")\n"},
 		{"terraform default", "variable \"db_password\" {\n  type = string\n  a = 1\n  b = 2\n  c = 3\n  d = 4\n  e = 5\n  default = \"zebra-pass\"\n}\n"},
+		{"list", "API_TOKENS = [\n  \"a-1\",\n  \"b-2\",\n  \"c-3\",\n  \"zebra-pass\",\n]\n"},
+		{"cloudformation", "DBPassword:\n  Type: String\n  a: 1\n  b: 2\n  c: 3\n  Default: zebra-pass\n"},
+		{"heredoc", "password = <<EOT\n1\n2\n3\nzebra-pass\nEOT\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

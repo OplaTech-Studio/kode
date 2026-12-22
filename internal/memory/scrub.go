@@ -20,8 +20,9 @@ const (
 		`(?:\b|[_.-]|(?-i:[a-z0-9]P))(?-i:[Pp]?)ass\b)[a-z0-9_.-]*`
 	vagueWord = `(?:key|auth|token|` + secretWord + `)[a-z0-9_.-]*`
 	quoted    = "(?:\"(?:[^\"\\\\\n]|\\\\.)+\"|'(?:[^'\\\\\n]|\\\\.)+'|`[^`\n]+`)"
-	// "<" ends a value only where it opens a closing tag.
-	bare = `[^\s"'&;,=<>](?:[^\s"'&;,<]|<(?:[^/\s"'&;,]|(?m:$)))*`
+	// A value is not a list marker or a comment sign before a space, nor the
+	// bracket that opens a list, and "<" ends it only where it opens a closing tag.
+	bare = `(?:[^\s"'&;,=<>#\[({-]|[#\[({-][^\s"'&;,<\])}])(?:[^\s"'&;,<]|<(?:[^/\s"'&;,]|(?m:$)))*`
 	// quotedSpan runs from the first quote on a line to the last one.
 	quotedSpan = "[\"'`][^\n]*[\"'`]"
 )
@@ -43,9 +44,10 @@ var (
 	keyMaterialRe = regexp.MustCompile(`(?m)(?:^|\\[rn])[^A-Za-z0-9\n]*[A-Za-z0-9+/]{32}`)
 )
 
-// basicAuthRe matches HTTP basic credentials; group 1 stays. It runs before
-// the pair rules, which would take the word "Basic" for the value.
-var basicAuthRe = regexp.MustCompile("(?i)(authorization[\"'`]?[ \t]*[:=,][ \t]*[\"'`]?basic[ \t]+)[a-z0-9+/_-]{8,}={0,2}")
+// authSchemeRe matches the credentials of an Authorization header; group 1
+// stays. It runs before the pair rules, which would take "Basic" or "Token" for
+// the value.
+var authSchemeRe = regexp.MustCompile("(?i)(authorization[\"'`]?(?:[ \t]*[:=,][ \t]*[\"'`]?|[ \t]+[\"'`])(?:basic|token|apikey|api-key)[ \t]+)[a-z0-9+/_.~-]{8,}={0,2}")
 
 // assignRe and colonPairRe match NAME=value and NAME: value (env files, YAML,
 // JSON and prose). Group 1, the name and separator, stays, so the text still
@@ -145,7 +147,7 @@ var valueBelowRes = []*regexp.Regexp{
 	// WithPassword(, then the value as the only argument.
 	regexp.MustCompile(`(?i)(` + secretWord + `[ \t]*\([ \t]*\n\s*)` + quoted + `([ \t]*,?\s*\))`),
 	// password:, then a YAML scalar alone on its line.
-	regexp.MustCompile(`(?im)(` + mappingKey + secretWord + `["']?[ \t]*:[ \t]*\n[ \t]+)[^\s"'\[\]{}#|>&*!<-][^\s:(]*([ \t]*)$`),
+	regexp.MustCompile(`(?im)(` + mappingKey + secretWord + `["']?[ \t]*:[ \t]*(?:#[^\n]*)?\n[ \t]+)[^\s"'\[\]{}#|>&*!<-][^\s:(]*([ \t]*)$`),
 }
 
 // terraformDefaultRe matches the default of a Terraform variable named for a
@@ -165,7 +167,7 @@ var codeSecretRes = []*regexp.Regexp{
 	// The same after a vaguer name that is given a value.
 	regexp.MustCompile("(?i)(" + vagueWord + "[\"']?[ \t]*(?::=|=>|[:=])[^\"'`\n]*)" + quotedSpan),
 	// A whole line NAME: value or NAME=value, whatever the value holds.
-	regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]+|export[ \t]+)?["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*[:=][ \t]*)[^\s=>\[{(][^\n]*$`),
+	regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]+|export[ \t]+)?["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*[:=][ \t]*)(?:[^\s=>\[{(#]|#[^ \t\n])[^\n]*$`),
 	// key := value, "auth" => value, <token>value</token>
 	regexp.MustCompile(`(?i)(` + vagueWord + `(?:["']?\s*(?::=|=>|[:=])\s*|>))(?:` + quoted + `|` + bare + `)`),
 	// Dockerfile: ENV DB_PASSWORD value
@@ -234,6 +236,7 @@ var secretTokenRes = []*regexp.Regexp{
 	regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`),
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}`),
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*`),
+	regexp.MustCompile(`\bhooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{20,}`),
 }
 
 // RedactAcrossLines redacts, in a whole file, the secrets that take more than
@@ -241,8 +244,8 @@ var secretTokenRes = []*regexp.Regexp{
 // Chunks are cut and scrubbed one by one, and a piece from the middle of such a
 // secret carries nothing to recognize it by. The number of lines is kept.
 func RedactAcrossLines(s string) string {
-	// Block values first: the other rules would take the header's "|" for the value.
-	s = redactBlockValues(redactPrivateKeys(s))
+	// Blocks first: the other rules would take a header's "|" for the value.
+	s = redactMarkup(redactBlocks(redactPrivateKeys(s)))
 	s = terraformDefaultRe.ReplaceAllString(s, "${1}"+redacted)
 	return redactNearNames(s, keepingGroups(valueBelowRes))
 }
@@ -264,33 +267,9 @@ func redactPrivateKeys(s string) string {
 	})
 }
 
-// redactBlockValues replaces the lines of a YAML block value given to a secret:
-// those indented beyond its header, and the blank ones between them.
-func redactBlockValues(s string) string {
-	lines := strings.Split(s, "\n")
-	indent := -1 // of the open block's header; -1 outside a block
-	for i, line := range lines {
-		text := strings.TrimLeft(line, " \t")
-		if indent >= 0 && (text == "" || len(line)-len(text) > indent) {
-			if text != "" {
-				lines[i] = line[:len(line)-len(text)] + redacted
-			}
-			continue
-		}
-		indent = -1
-		if !strings.ContainsAny(line, "|>") {
-			continue
-		}
-		if m := blockHeaderRe.FindStringSubmatch(line); m != nil {
-			indent = len(m[1])
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
 // ScrubSecretTokens replaces only well-known credential shapes (sk- and Stripe
-// keys, GitHub, GitLab, npm, Google, AWS and Slack tokens, JWTs, bearer
-// tokens, private key blocks), not NAME=value pairs: for prose such as model
+// keys, GitHub, GitLab, npm, Google, AWS and Slack tokens and webhooks, JWTs,
+// bearer tokens, private key blocks), not NAME=value pairs: for prose such as model
 // output, where API_KEY=$TOKEN is an example, not a secret.
 func ScrubSecretTokens(s string) string {
 	for _, re := range secretTokenRes {
@@ -309,8 +288,8 @@ func ScrubSecrets(s string) string {
 	// "Bearer" for the value and leave the token after it.
 	s = ScrubSecretTokens(s)
 	s = urlPasswordRe.ReplaceAllString(s, "${1}"+redacted+"@")
-	s = basicAuthRe.ReplaceAllString(s, "${1}"+redacted)
-	return redactNearNames(s, redactPairs)
+	s = authSchemeRe.ReplaceAllString(s, "${1}"+redacted)
+	return redactNearNames(redactCommands(s), redactPairs)
 }
 
 // ScrubCode is ScrubSecrets for source code and config files, where it also
@@ -318,6 +297,6 @@ func ScrubSecrets(s string) string {
 // It redacts more than prose could lose.
 func ScrubCode(s string) string {
 	s = ScrubSecretTokens(s)
-	s = basicAuthRe.ReplaceAllString(RedactAcrossLines(s), "${1}"+redacted)
+	s = authSchemeRe.ReplaceAllString(RedactAcrossLines(s), "${1}"+redacted)
 	return ScrubSecrets(redactNearNames(s, keepingGroups(codeSecretRes)))
 }
