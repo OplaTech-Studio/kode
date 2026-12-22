@@ -194,12 +194,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/mcp:parseHTTPMediaType ~ internal/tools:parseMediaTypeLower",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/slash:Catalog.isAllowedUserSkillFile ~ internal/slash:Catalog.isAllowedUserSkillRoot",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -934,13 +928,6 @@
       "rule": "cognitive",
       "key": "internal/mcp:TestRedTeamHangingServersTimeoutAndReapProcessGroup",
       "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/mcp:httpClient.extractResponseFromSSE",
-      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
