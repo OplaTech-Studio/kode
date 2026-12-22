@@ -169,3 +169,35 @@ func TestTerminalDevicePathIsRejectedWhereverItIsSpelled(t *testing.T) {
 		}
 	})
 }
+
+// A cgo preamble is C: it can write to the terminal or start a process where
+// no Go rule looks.
+func TestCgoIsRejected(t *testing.T) {
+	t.Parallel()
+
+	for _, rel := range []string{"internal/p/a.go", "internal/p/a_test.go", "cmd/kode/b.go"} {
+		fset, f := parseGateFixture(t, rel, "package p\n\n// #include <unistd.h>\nimport \"C\"\n")
+		if got := checkNoCgo(fset, f, rel); len(got) != 1 || got[0].Gate != "no-cgo" || got[0].Line != 4 {
+			t.Errorf("%s: violations = %+v, want no-cgo on line 4", rel, got)
+		}
+	}
+	fset, f := parseGateFixture(t, "internal/p/a.go", "package p\n\nimport \"fmt\"\n\nvar _ = fmt.Sprint\n")
+	if got := checkNoCgo(fset, f, "internal/p/a.go"); len(got) != 0 {
+		t.Errorf("violations = %+v, want none", got)
+	}
+}
+
+// checkNoCgo rejects import "C" in any file of this repository; kode needs cgo
+// only through its dependencies.
+func checkNoCgo(fset *token.FileSet, file *ast.File, rel string) []archViolation {
+	var violations []archViolation
+	for _, spec := range file.Imports {
+		if spec.Path.Value == `"C"` {
+			violations = append(violations, archViolation{
+				Gate: "no-cgo", Path: filepath.ToSlash(rel), Line: fset.Position(spec.Pos()).Line,
+				Detail: "a cgo preamble is C code that no Go rule reads",
+			})
+		}
+	}
+	return violations
+}

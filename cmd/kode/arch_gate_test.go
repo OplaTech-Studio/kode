@@ -571,6 +571,7 @@ func TestArchitectureGatesOnRepository(t *testing.T) {
 		violations = append(violations, checkNoEscapedEmojiInGoLiterals(fset, parsed, rel)...)
 		violations = append(violations, checkGoPackageLayout(rel)...)
 		violations = append(violations, checkBuildConstraints(fset, parsed, rel)...)
+		violations = append(violations, checkNoCgo(fset, parsed, rel)...)
 		violations = append(violations, checkNoDirectTerminalOutput(fset, parsed, rel)...)
 		violations = append(violations, checkLayerImports(fset, parsed, rel)...)
 		wallClock, scanned := checkNoWallClockInFrozenPrefix(fset, parsed, rel)
