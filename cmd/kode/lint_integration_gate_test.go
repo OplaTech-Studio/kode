@@ -1,0 +1,128 @@
+//go:build integration
+
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// lintModule runs the repository's linter and config over a throwaway module
+// that has the repository's module path, and returns the report.
+func lintModule(t *testing.T, files map[string]string) string {
+	t.Helper()
+	find := exec.CommandContext(t.Context(), "go", "tool", "-n", "golangci-lint")
+	find.Dir = repoRootDir(t)
+	bin, err := find.Output()
+	if err != nil {
+		t.Fatalf("locate golangci-lint: %v", err)
+	}
+	files[golangciConfigPath] = readRepoFile(t, golangciConfigPath)
+	cmd := exec.CommandContext(t.Context(), strings.TrimSpace(string(bin)), "run", "--config", golangciConfigPath,
+		"--allow-parallel-runners", "--max-issues-per-linter=0", "--max-same-issues=0", "./...")
+	cmd.Dir = writeTree(t, files)
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=")
+	out, err := cmd.CombinedOutput()
+	// Exit status 1 means findings; anything else is the linter not running.
+	if exit := (*exec.ExitError)(nil); err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 1) {
+		t.Fatalf("golangci-lint: %v\n%s", err, out)
+	}
+	return string(out)
+}
+
+// reported says whether one finding line names both the file and the text.
+func reported(report, file, text string) bool {
+	for line := range strings.SplitSeq(report, "\n") {
+		if strings.Contains(line, file+":") && strings.Contains(line, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// An effect with an owning package is rejected everywhere else, under every
+// name it goes by, cmd/kode included.
+func TestLinterConfigRejectsEffectsOutsideTheirOwner(t *testing.T) {
+	report := lintModule(t, map[string]string{
+		"go.mod": "module github.com/OplaTech-Studio/kode\n\ngo 1.26\n\n" +
+			"require golang.org/x/sys v0.0.0\n\nreplace golang.org/x/sys => ./fakesys\n",
+		"fakesys/go.mod":             "module golang.org/x/sys\n\ngo 1.26\n",
+		"fakesys/execabs/execabs.go": "package execabs\n\nfunc Command(name string) string { return name }\n",
+		"cmd/kode/main.go":           "package main\n\nimport \"context\"\n\nfunc main() { use(context.Background()) }\n\nfunc use(context.Context) {}\n",
+		"cmd/kode/effects.go": `package main
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"os/exec"
+)
+
+func init() {
+	_ = os.Getenv("A")
+	ctx := context.TODO()
+	_ = exec.CommandContext(ctx, "git").Run()
+	_ = http.DefaultClient
+}
+`,
+		"internal/textutil/env.go": "package textutil\n\nimport \"os\"\n\nfunc init() {\n\t_ = os.ExpandEnv(\"$A\")\n\t_ = os.Setenv(\"A\", \"b\")\n}\n",
+		"internal/crash/out.go": `package crash
+
+import (
+	"flag"
+	"runtime/debug"
+	"syscall"
+)
+
+func init() {
+	debug.PrintStack()
+	_, _ = flag.CommandLine.Output().Write(nil)
+	_, _ = syscall.Write(2, nil)
+}
+`,
+		"internal/textutil/client.go": `package textutil
+
+import (
+	"net/http"
+
+	"golang.org/x/sys/execabs"
+)
+
+func init() {
+	_ = &http.Client{}
+	_ = execabs.Command("git")
+}
+`,
+		"internal/httpclient/client.go": "package httpclient\n\nimport \"net/http\"\n\n" +
+			"// New builds the shared client.\nfunc New() *http.Client { return &http.Client{Transport: &http.Transport{}} }\n",
+	})
+
+	for _, want := range []struct{ file, text string }{
+		{"cmd/kode/effects.go", "`os.Getenv`"},
+		{"cmd/kode/effects.go", "`context.TODO`"},
+		{"cmd/kode/effects.go", "`exec.CommandContext`"},
+		{"cmd/kode/effects.go", "`http.DefaultClient`"},
+		{"internal/textutil/env.go", "`os.ExpandEnv`"},
+		{"internal/textutil/env.go", "`os.Setenv`"},
+		{"internal/crash/out.go", "`debug.PrintStack`"},
+		{"internal/crash/out.go", "`syscall.Write`"},
+		{"internal/crash/out.go", "import 'flag' is not allowed"},
+		{"internal/textutil/client.go", "`http.Client`"},
+		{"internal/textutil/client.go", "`execabs.Command`"},
+	} {
+		if !reported(report, want.file, want.text) {
+			t.Errorf("%s: %s is not reported", want.file, want.text)
+		}
+	}
+	for _, allowed := range []string{"cmd/kode/main.go", "internal/httpclient/client.go"} {
+		if reported(report, allowed, "") {
+			t.Errorf("%s is the owner of what it does, yet it is reported", allowed)
+		}
+	}
+	if t.Failed() {
+		t.Log(report)
+	}
+}

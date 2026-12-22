@@ -2568,6 +2568,18 @@
       "key": "internal/ui:isFileCandidate",
       "reason": "not a containment decision: it filters words of terminal output that may be file names to hyperlink, and \".\" or \"..\" alone never is one",
       "review_by": "2027-03-31"
+    },
+    {
+      "rule": "lint-config",
+      "key": "+ linters.exclusions.rules[]={\"linters\":[\"forbidigo\"],\"path\":\"^cmd/kode/main\\\\.go$\",\"text\":\"propagate caller ctx\"}",
+      "reason": "main creates the root context that every other caller receives",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "lint-config",
+      "key": "+ linters.exclusions.rules[]={\"linters\":[\"forbidigo\"],\"path\":\"^internal/httpclient/\",\"text\":\"use internal/httpclient\"}",
+      "reason": "internal/httpclient builds the shared client that the rule sends everyone else to",
+      "review_by": "2027-03-31"
     }
   ]
 }

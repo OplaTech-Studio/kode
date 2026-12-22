@@ -893,6 +893,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		"deadcode": true, "unparam": true,
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
 		"hidden-package": true, "build-tag": true, "gate-wiring": true,
+		"forbidigo": true, "depguard": true,
 	}
 	traced := map[string]bool{}
 	for _, e := range ledger.Entries {
@@ -927,6 +928,8 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 	}
 	wired := []struct{ file, want, check string }{
 		{".golangci.yml", "\n    - unparam\n", "unparam"},
+		{".golangci.yml", "\n    - forbidigo\n", "forbidigo"},
+		{".golangci.yml", "\n    - depguard\n", "depguard"},
 		{".github/workflows/ci.yml", "make -f Makefile touched-coverage", "touched-coverage"},
 		{"cmd/kode/budget_gate_test.go", "func TestPromptSurfaceBudget(", "prompt-budget"},
 	}

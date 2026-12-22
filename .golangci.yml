@@ -45,6 +45,14 @@ linters:
           deny:
             - pkg: golang.org/x/term
               desc: "only internal/ui and cmd/kode may put the terminal in raw mode or query it"
+        flag_output:
+          files:
+            - "$all"
+            - "!$test"
+            - "!**/cmd/kode/*.go"
+          deny:
+            - pkg: flag$
+              desc: "the flag package writes to stderr by default; only cmd/kode parses flags"
         raw_syscalls:
           files:
             - "$all"
@@ -81,6 +89,19 @@ linters:
           msg: "use internal/procgroup so child processes run with Setpgid and group termination"
         - pattern: '^context\.(Background|TODO)$'
           msg: "propagate caller ctx instead of context.Background/TODO"
+        # The same effects under other names.
+        - pattern: '^(debug\.PrintStack|ast\.Print)$'
+          msg: "only cmd/kode and internal/ui may write to terminal output; use logging.FromContext(ctx) or ui renderers"
+        - pattern: '^(syscall|unix)\.(Write|Pwrite|Writev|Pwritev|Sendfile|Dup|Dup2|Dup3)$'
+          msg: "raw descriptor writes can reach the terminal; use internal/procgroup or an *os.File"
+        - pattern: '^os\.(ExpandEnv|Setenv|Unsetenv|Clearenv)$'
+          msg: "only internal/config may read environment variables"
+        - pattern: '^(syscall|unix)\.(Setenv|Unsetenv|Clearenv)$'
+          msg: "only internal/config may read environment variables"
+        - pattern: '^http\.(Client|Transport|DefaultTransport)$'
+          msg: "use internal/httpclient instead of building an HTTP client or transport"
+        - pattern: '^execabs\.'
+          msg: "use internal/procgroup so child processes run with Setpgid and group termination"
   exclusions:
     # Reports exclusion rules that no longer match anything, so paid unparam
     # debt below gets removed instead of lingering as a license to regrow.
@@ -119,6 +140,17 @@ linters:
       - linters: [unparam]
         text: '^\(\*vt\)\.csi\$1 - def always receives 1$'
       - path: ^cmd/
+        text: "only cmd/kode and internal/ui may write to terminal output"
+        linters:
+          - forbidigo
+      # The root context is created where the process starts.
+      - path: ^cmd/kode/main\.go$
+        text: "propagate caller ctx"
+        linters:
+          - forbidigo
+      # The package that builds the shared HTTP client.
+      - path: ^internal/httpclient/
+        text: "use internal/httpclient"
         linters:
           - forbidigo
       - path: ^internal/ui/
