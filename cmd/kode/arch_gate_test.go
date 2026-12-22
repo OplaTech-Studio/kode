@@ -452,7 +452,16 @@ func checkNoEscapedEmojiInGoLiterals(fset *token.FileSet, file *ast.File, relPat
 	var violations []archViolation
 	ast.Inspect(file, func(n ast.Node) bool {
 		lit, ok := n.(*ast.BasicLit)
-		if !ok || (lit.Kind != token.STRING && lit.Kind != token.CHAR) {
+		if !ok {
+			return true
+		}
+		if r, ok := hexEmoji(lit); ok {
+			violations = append(violations, archViolation{
+				Gate: "no-emoji", Path: slashPath, Line: fset.Position(lit.Pos()).Line,
+				Detail: "emoji code point " + strconv.QuoteRuneToASCII(r) + " as a hex number",
+			})
+		}
+		if lit.Kind != token.STRING && lit.Kind != token.CHAR {
 			return true
 		}
 		decoded, err := strconv.Unquote(lit.Value)
@@ -508,20 +517,17 @@ func checkMigrationSetIntegrity(migrations []sqlite.Migration, golden map[int]st
 }
 
 // skipRepoDir reports directories the repository gates never scan: hidden
-// directories (.git, .claude and similar tool state), test fixtures, and
-// the plans and build output at the repository root. Only there: a package
-// named internal/plans is code like any other.
+// directories (.git, .claude and similar tool state, but not the root .github,
+// which is part of the project), test fixtures, and the plans and build output
+// at the repository root. Only there: a package named internal/plans is code
+// like any other.
 func skipRepoDir(root, dir string) bool {
 	if dir == root {
 		return false
 	}
 	name := filepath.Base(dir)
-	return strings.HasPrefix(name, ".") || name == "testdata" ||
+	return strings.HasPrefix(name, ".") && dir != filepath.Join(root, ".github") || name == "testdata" ||
 		filepath.Dir(dir) == root && (name == "plans" || name == "bin")
-}
-
-var scannedTextExts = map[string]bool{
-	".go": true, ".md": true, ".json": true, ".yaml": true, ".yml": true, ".txt": true, ".toml": true, ".sh": true,
 }
 
 func TestArchitectureGatesOnRepository(t *testing.T) {
@@ -539,15 +545,10 @@ func TestArchitectureGatesOnRepository(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		name := d.Name()
 		if d.IsDir() {
 			if skipRepoDir(root, p) {
 				return filepath.SkipDir
 			}
-			return nil
-		}
-		ext := filepath.Ext(name)
-		if !scannedTextExts[ext] {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
@@ -558,8 +559,8 @@ func TestArchitectureGatesOnRepository(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		violations = append(violations, checkNoEmojiInText(rel, string(raw))...)
-		if ext != ".go" {
+		violations = append(violations, checkNoEmojiInFile(rel, raw)...)
+		if filepath.Ext(p) != ".go" {
 			return nil
 		}
 
@@ -736,7 +737,7 @@ func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.
 				t.Errorf("skipRepoDir(%q) = false, want true", name)
 			}
 		}
-		for _, name := range []string{"", "internal", "docs", "application-config", "cmd", "internal/plans", "internal/bin"} {
+		for _, name := range []string{"", "internal", "docs", "application-config", "cmd", "internal/plans", "internal/bin", ".github"} {
 			if skipRepoDir("/repo", filepath.Join("/repo", name)) {
 				t.Errorf("skipRepoDir(%q) = true, want false", name)
 			}
