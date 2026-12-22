@@ -217,7 +217,17 @@ func denyCall(call *syntax.CallExpr, rules [][]string) (reason, near string) {
 // mayHide reports whether the words kode cannot read could complete one of
 // rules. Deny and ask rules share it, so deny is never the weaker of the two.
 func (c callWords) mayHide(rules [][]string) bool {
-	return c.gaps && slices.ContainsFunc(rules, c.namesCommandOf)
+	return slices.ContainsFunc(rules, func(rule []string) bool {
+		return (c.gaps || c.patternFits(rule)) && c.namesCommandOf(rule)
+	})
+}
+
+// patternFits reports whether a readable pattern could expand to an operand of
+// rule ("git pus?" may be "git push", "internal/*.o" is never "-rf").
+func (c callWords) patternFits(rule []string) bool {
+	return slices.ContainsFunc(shapeOf(rule[1:]).pos, func(operand string) bool {
+		return slices.ContainsFunc(c.patterns, func(prefix string) bool { return strings.HasPrefix(operand, prefix) })
+	})
 }
 
 // namesCommandOf reports whether a readable word names the command of rule.
@@ -229,7 +239,8 @@ func (c callWords) namesCommandOf(rule []string) bool {
 			continue
 		}
 		otherSubcommand := subcommandTools[normCmd(word)] && len(rule) > 1 && j+1 < c.lead &&
-			!strings.HasPrefix(rule[1], "-") && !strings.HasPrefix(c.known[j+1], "-") && c.known[j+1] != rule[1]
+			!strings.HasPrefix(rule[1], "-") && !strings.HasPrefix(c.known[j+1], "-") && c.known[j+1] != rule[1] &&
+			!strings.ContainsAny(c.known[j+1], "*?[{")
 		if !otherSubcommand {
 			return true
 		}

@@ -61,6 +61,13 @@ func (t *shellTool) Spec() llm.ToolSpec {
 	}
 }
 
+// modelShellArgs runs the model's command in zsh. The policy judged it as
+// written, so zsh reads no startup files and no "=cmd" turns a word into a
+// program path.
+func modelShellArgs(cmd string) []string {
+	return []string{"-f", "-o", "NO_EQUALS", "-c", cmd}
+}
+
 // backgroundReason is the approval reason for run_in_background, worded as
 // the shell policy words "cmd &".
 const backgroundReason = "starts a background process"
@@ -222,7 +229,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	} else {
 		spec = procgroup.Spec{
 			Path: "zsh",
-			Args: []string{"-c", cmdStr},
+			Args: modelShellArgs(cmdStr),
 			Dir:  t.state.ws.WorktreeRoot,
 			Env:  childEnv,
 		}

@@ -3,6 +3,7 @@ package agent_test
 import (
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
@@ -50,5 +51,30 @@ func TestShellRulesLeaveEverydayCommandsUnasked(t *testing.T) {
 		"rm a.txt",
 		"echo $((1+2))",
 		"[ -f a.txt ] && echo yes",
+		"rm -f internal/*.o",
+		"git add internal/*.go",
+		`grep -c "end$" a.txt`,
+		`echo "costs 5$" a$`,
+		"bash <<'EOF'\nwc -l internal/*.go\nEOF",
 	))
+}
+
+// zsh runs the command, so text it replaces must not pass as the plain words
+// the bash parser sees: "=rm" is the path of rm, "$=x" splits x into words and
+// $'\162m' spells rm.
+func TestShellDenyRulesSeeTextZshExpands(t *testing.T) {
+	t.Parallel()
+	cmds := []string{
+		"=rm -rf dir", "''=rm -rf dir", `""=rm -rf dir`, "command =rm -rf dir", "=git push origin main",
+		"=sh -c 'rm -rf dir'", "zsh -c '=rm -rf dir'", "x=-rf; rm $=x dir", `$'\162m' -rf dir`, `rm $'\55rf' dir`,
+		"r[m] -rf dir", "{rm,-rf,dir}", "rm -r{f,v} dir", "rm * -rf dir", "git pus? origin",
+	}
+	for _, mode := range shellModes {
+		f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyCommands: []string{"rm -rf", "git push"}}, true)
+		for _, cmd := range cmds {
+			if plan := f.auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+				t.Errorf("%s: %q is allowed", mode, cmd)
+			}
+		}
+	}
 }

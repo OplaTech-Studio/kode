@@ -136,18 +136,30 @@ type callWords struct {
 	known []string // the readable words, in order
 	lead  int      // how many of them come before the first unreadable word
 	gaps  bool     // a word is unreadable: it may stand for any words, options included
+	// patterns holds the plain text in front of each readable glob or brace:
+	// every word it expands to starts with that text.
+	patterns []string
 }
 
-// readCall reads every word of a call that is plain text after quote removal.
-// A word that needs expansion is skipped, not a reason to stop reading: an
-// unset variable expands to nothing and the words after it still count.
+// readCall reads every word of a call as zsh will see it. A word that needs
+// expansion is skipped, not a reason to stop reading: an unset variable expands
+// to nothing and the words after it still count. A pattern stays readable only
+// when text in front of it makes every match an operand.
 func readCall(words []*syntax.Word) callWords {
 	var c callWords
-	for _, w := range words {
+	for i, w := range words {
 		text, ok := literalText(w)
-		if !ok {
+		expands, pattern := zshExpands(w)
+		if !ok || expands || pattern && (i == 0 || strings.IndexAny(text, "-*?[{") <= 0) {
 			c.gaps = true
 			continue
+		}
+		if pattern {
+			prefix, _, _ := strings.Cut(text, "{")
+			if j := strings.IndexAny(prefix, "*?["); j >= 0 {
+				prefix = prefix[:j]
+			}
+			c.patterns = append(c.patterns, prefix)
 		}
 		c.known = append(c.known, text)
 		if !c.gaps {
@@ -166,6 +178,85 @@ func (c callWords) nameHidden() bool {
 	views := ruleViews(c.known[:c.lead])
 	_, wrapper := wrappers[normCmd(views[len(views)-1][0])]
 	return wrapper
+}
+
+// zshExpands reports whether zsh replaces part of w that the bash parser reads
+// as plain text: "=rm" (the path of rm), "$=x" (x split into words) and
+// $'\162m' (rm). pattern is set when w holds an unquoted glob or brace.
+func zshExpands(w *syntax.Word) (expands, pattern bool) {
+	if w.Lit() == "[" { // the test command, not a glob
+		return false, false
+	}
+	split := *w
+	pattern = syntax.SplitBraces(&split)
+	if zshDollar(litRun(w.Parts)) {
+		return true, false
+	}
+	atStart := true // only empty quotes so far, as in ''=rm
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if atStart && strings.HasPrefix(p.Value, "=") {
+				return true, false
+			}
+			pattern = pattern || hasActive(p.Value, "*?[")
+			atStart = atStart && p.Value == ""
+		case *syntax.SglQuoted:
+			if p.Dollar && strings.Contains(p.Value, `\`) {
+				return true, false
+			}
+			atStart = atStart && p.Value == ""
+		case *syntax.DblQuoted:
+			if zshDollar(litRun(p.Parts)) {
+				return true, false
+			}
+			atStart = atStart && len(p.Parts) == 0
+		}
+	}
+	return false, pattern
+}
+
+// zshAfterDollar are the bytes that make zsh expand a "$" in front of them.
+const zshAfterDollar = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_{([=~^+#*@?-!$"
+
+// litRun joins the literal text of parts, which the parser splits after a "$"
+// ("$=x" is "$" and "=x"); a space stands for every other part.
+func litRun(parts []syntax.WordPart) string {
+	var sb strings.Builder
+	for _, part := range parts {
+		if lit, ok := part.(*syntax.Lit); ok {
+			sb.WriteString(lit.Value)
+		} else {
+			sb.WriteByte(' ')
+		}
+	}
+	return sb.String()
+}
+
+// zshDollar reports whether an unescaped "$" in s starts an expansion; one at
+// the end or before "/", ")" and the like is plain text to zsh too.
+func zshDollar(s string) bool {
+	for i := 0; i+1 < len(s); i++ {
+		switch {
+		case s[i] == '\\':
+			i++
+		case s[i] == '$' && strings.IndexByte(zshAfterDollar, s[i+1]) >= 0:
+			return true
+		}
+	}
+	return false
+}
+
+// hasActive reports whether s holds a byte of set that no backslash escapes.
+func hasActive(s, set string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' {
+			i++
+		} else if strings.IndexByte(set, s[i]) >= 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // literalText returns the text of w after quote removal ("\rm" and r”m both
