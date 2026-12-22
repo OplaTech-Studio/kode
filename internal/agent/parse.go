@@ -136,6 +136,7 @@ type callWords struct {
 	known []string // the readable words, in order
 	lead  int      // how many of them come before the first unreadable word
 	gaps  bool     // a word is unreadable: it may stand for any words, options included
+	vars  bool     // such a word is not just a pattern, whose matches can be listed
 	// patterns holds the plain text in front of each readable glob or brace:
 	// every word it expands to starts with that text.
 	patterns []string
@@ -152,6 +153,7 @@ func readCall(words []*syntax.Word) callWords {
 		expands, pattern := zshExpands(w)
 		if !ok || expands || pattern && (i == 0 || strings.IndexAny(text, "-*?[{") <= 0) {
 			c.gaps = true
+			c.vars = c.vars || !ok || expands
 			continue
 		}
 		if pattern {

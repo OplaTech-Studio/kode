@@ -16,6 +16,9 @@ type evaluation struct {
 	ask   [][]string
 	allow [][]string
 	paths *pathChecker
+
+	denyPaths  []string
+	readDenial func(path string) string // why reading path is blocked, or ""
 }
 
 // leafVerdict is the decision for one simple command of a chain.
@@ -45,7 +48,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		return ShellPlan{Decision: DecisionDeny, Reason: "shell execution is disabled for read-only sub-agent"}
 	}
 	a.session.mu.RLock()
-	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules}
+	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths}
 	a.session.mu.RUnlock()
 	if len(a.extraDeny) > 0 {
 		e.deny = slices.Concat(e.deny, a.extraDeny)
@@ -60,7 +63,9 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		return ShellPlan{Decision: DecisionAsk, Reason: "shell syntax requires manual review"}
 	}
 
-	deniedReason, nearDeny := scanDeny(prog, e.deny)
+	e.readDenial = func(p string) string { return a.readDenial(p, e.denyPaths, e.deny) }
+	e.paths = newPathChecker(a.worktreeRoot, a.homeKodeDir, a.projectTmp, a.userHome)
+	deniedReason, nearDeny := e.scanDeny(prog, 0)
 	if deniedReason != "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
 	}
@@ -76,7 +81,6 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		return ShellPlan{Decision: DecisionAsk, Reason: "empty statement list requires manual review"}
 	}
 
-	e.paths = newPathChecker(a.worktreeRoot, a.homeKodeDir, a.projectTmp, a.userHome)
 	allAllowed, anyUnsafe := !complexControl, complexControl
 	var reasons, persist []string
 	var direct []string
@@ -360,7 +364,7 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 // substitution), so ask rules, network use and risky options are seen there
 // too. codeRunner is false for a shell whose string was already checked.
 func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
-	rules := len(e.deny) > 0 || len(e.ask) > 0
+	rules := e.hasDeny() || len(e.ask) > 0
 	words := readCall(call.Args)
 	argv := words.known
 	if rules && words.nameHidden() {

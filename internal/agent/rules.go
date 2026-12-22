@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 func compilePrefixRules(raw []string) [][]string {
@@ -148,70 +151,158 @@ const maxShellDepth = 3
 
 // scanDeny checks every call in the AST, including those inside substitutions,
 // subshells, loops and shell strings (sh -c, eval, a here-document fed to a
-// shell), against the deny rules. near explains why the command must ask: a
-// call nearly matches a rule, or a shell string cannot be read, parsed, or is
-// nested deeper than maxShellDepth.
-func scanDeny(prog *syntax.File, rules [][]string) (reason, near string) {
-	if len(rules) == 0 {
+// shell), against the deny rules, and every word against deny_paths. near
+// explains why the command must ask: a call nearly matches a rule, a word kode
+// cannot read may complete one, a word names a denied path, or a shell string
+// cannot be read, parsed, or is nested deeper than maxShellDepth.
+func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string) {
+	if !e.hasDeny() {
 		return "", ""
 	}
-	return scanDenyDepth(prog, rules, 0)
-}
-
-func scanDenyDepth(prog *syntax.File, rules [][]string, depth int) (reason, near string) {
-	nearBy := func(why string) {
-		if near == "" {
-			near = why
-		}
-	}
+	data := map[*syntax.Word]bool{} // here-document bodies, not operands
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
 		}
+		why := ""
 		switch n := node.(type) {
 		case *syntax.Stmt:
-			script, _, found, readable := shellString(n)
-			if !found {
-				break
-			}
-			if !readable || depth >= maxShellDepth {
-				nearBy("runs a shell string kode cannot check against deny rules")
-				break
-			}
-			sub, err := parseShell(script)
-			if err != nil {
-				nearBy("runs a shell string kode cannot check against deny rules")
-				break
-			}
-			r, nr := scanDenyDepth(sub, rules, depth+1)
-			reason = r
-			nearBy(nr)
+			reason, why = e.scanShellString(n, depth)
 		case *syntax.CallExpr:
-			r, nr := denyCall(n, rules)
-			reason = r
-			nearBy(nr)
+			reason, why = e.denyCall(n)
+		case *syntax.Redirect:
+			if n.Hdoc != nil {
+				data[n.Hdoc] = true
+			}
+		case *syntax.Word:
+			if !data[n] {
+				why = e.deniedWord(n, pathCandidates)
+			}
 		}
+		near = cmp.Or(near, why)
 		return reason == ""
 	})
 	return reason, near
 }
 
-// denyCall checks the readable words of one call against the deny rules.
-func denyCall(call *syntax.CallExpr, rules [][]string) (reason, near string) {
+func (e *evaluation) hasDeny() bool {
+	return len(e.deny) > 0 || len(e.denyPaths) > 0
+}
+
+func (e *evaluation) scanShellString(st *syntax.Stmt, depth int) (reason, near string) {
+	script, _, found, readable := shellString(st)
+	if !found {
+		return "", ""
+	}
+	sub, err := parseShell(script)
+	if !readable || depth >= maxShellDepth || err != nil {
+		return "", "runs a shell string kode cannot check against deny rules"
+	}
+	return e.scanDeny(sub, depth+1)
+}
+
+// denyCall checks one call: its words against the deny rules, and the paths it
+// is given against deny_paths. A command that prints files is refused what
+// read_file is refused; any other that names such a path asks.
+func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 	words := readCall(call.Args)
 	if len(words.known) == 0 {
 		return "", ""
 	}
-	exact, nr := matchRules(words.known, rules)
+	exact, nr := matchRules(words.known, e.deny)
 	switch {
 	case exact:
 		return fmt.Sprintf("command %q is blocked by deny_commands", strings.Join(words.known, " ")), ""
 	case nr:
-		return "", "command nearly matches a deny rule"
-	case words.mayHide(rules):
-		return "", "contains a word kode cannot read that may complete a deny rule"
+		near = "command nearly matches a deny rule"
+	case words.mayHide(e.deny):
+		near = "contains a word kode cannot read that may complete a deny rule"
 	}
-	return "", ""
+	for _, view := range ruleViews(words.known) {
+		switch cmd := normCmd(view[0]); {
+		case cmd == "git":
+			near = cmp.Or(near, e.firstDenied(call.Args[1:], gitPaths))
+		case readDenyCommands[cmd]:
+			if why := e.firstDenied(call.Args[1:], pathCandidates); why != "" {
+				return why, ""
+			}
+			if words.vars && len(e.denyPaths) > 0 {
+				near = cmp.Or(near, "reads a path kode cannot check against deny_paths")
+			}
+		}
+	}
+	return "", near
+}
+
+func (e *evaluation) firstDenied(words []*syntax.Word, candidates func(string) []string) string {
+	for _, w := range words {
+		if why := e.deniedWord(w, candidates); why != "" {
+			return why
+		}
+	}
+	return ""
+}
+
+// deniedWord returns why a path that w may name must not be read, by
+// deny_paths or a read rule. candidates picks the parts of the text that may
+// be paths.
+func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string) string {
+	texts, ok := pathTexts(w)
+	if !ok {
+		return "expands to too many paths to check against deny_paths"
+	}
+	_, pattern := zshExpands(w)
+	for _, text := range texts {
+		for _, p := range candidates(text) {
+			for _, at := range e.paths.from(p) {
+				if why := e.deniedAt(at, pattern); why != "" {
+					return why
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// deniedAt checks p, relative to the worktree, as written and where it lands
+// after symlinks; a pattern is checked by its matches too.
+func (e *evaluation) deniedAt(p string, pattern bool) string {
+	if p == "" {
+		return ""
+	}
+	names := []string{p}
+	if pattern {
+		matches, ok := e.paths.glob(p)
+		if !ok {
+			return "matches too many files to check against deny_paths"
+		}
+		names = append(names, matches...)
+	}
+	for _, name := range names {
+		if why := e.readDenial(name); why != "" {
+			return why
+		}
+		if rel, ok := pathguard.LexicalRel(e.paths.landsAt("."), e.paths.landsAt(name)); ok {
+			if why := e.readDenial(rel); why != "" {
+				return why
+			}
+		}
+	}
+	return ""
+}
+
+// gitPaths returns the path in a git operand: "HEAD:.env", ":0:.env" and the
+// pathspecs ":/.env" and ":(top).env" all name .env.
+func gitPaths(text string) []string {
+	i := strings.LastIndexByte(text, ':')
+	if i < 0 {
+		return nil
+	}
+	text = text[i+1:]
+	if strings.HasPrefix(text, "(") {
+		_, text, _ = strings.Cut(text, ")")
+	}
+	return []string{strings.TrimLeft(text, "/")}
 }
 
 // mayHide reports whether the words kode cannot read could complete one of

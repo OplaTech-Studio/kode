@@ -109,6 +109,39 @@ func (c *pathChecker) expandTilde(s string) string {
 	return dir + "/" + tail
 }
 
+// from returns p as the command sees it, with a leading "~" expanded.
+func (c *pathChecker) from(p string) []string {
+	if c == nil {
+		return []string{p}
+	}
+	return []string{c.expandTilde(p)}
+}
+
+// landsAt is the absolute path p resolves to, or p when it does not resolve.
+func (c *pathChecker) landsAt(p string) string {
+	if c == nil {
+		return p
+	}
+	loc, err := c.guard.Locate(p)
+	if err != nil {
+		return p
+	}
+	return loc.Abs
+}
+
+// globEscape keeps the worktree's own name from being read as a pattern.
+var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+
+// glob returns the files pattern matches; ok is false when there are more than
+// maxGlobMatches or when zsh would match more than Go does ("**").
+func (c *pathChecker) glob(pattern string) (matches []string, ok bool) {
+	if c != nil && !filepath.IsAbs(pattern) {
+		pattern = globEscape.Replace(c.worktree) + "/" + pattern
+	}
+	matches, err := filepath.Glob(pattern)
+	return matches, err == nil && len(matches) <= maxGlobMatches && !strings.Contains(pattern, "**")
+}
+
 // readable reports whether p lies inside the worktree and outside ~/.kode.
 func (c *pathChecker) readable(p string) bool {
 	return c != nil && c.guard.CheckRead(p) == nil

@@ -1,6 +1,7 @@
 package agent_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -41,7 +42,9 @@ func TestShellRulesLeaveEverydayCommandsUnasked(t *testing.T) {
 		DefaultMode:  "auto",
 		DenyCommands: []string{"rm -rf", "git push", "git reset --hard", "sudo"},
 		AskCommands:  []string{"make deploy"},
+		DenyPaths:    denyPathsConfig,
 	}, true)
+	mustWrite(t, filepath.Join(f.worktree, ".env"), "TOKEN=x\n")
 	runShellCases(t, f, allow(
 		`git commit -m "$MSG"`,
 		"git commit -m \"$(cat <<'EOF'\nfix: x\n\nbody with * and $x\nEOF\n)\"",
@@ -56,6 +59,19 @@ func TestShellRulesLeaveEverydayCommandsUnasked(t *testing.T) {
 		`grep -c "end$" a.txt`,
 		`echo "costs 5$" a$`,
 		"bash <<'EOF'\nwc -l internal/*.go\nEOF",
+		"ls -la",
+		"cat *.txt",
+		"cat a.txt | head",
+		"cat .env.example",
+		"find . -name '*.go' | wc -l",
+		"find . -name *.go",
+		"grep -rn 'func main' . | head",
+		`grep -rn '\*\*kwargs' .`,
+		"git show HEAD:README.md",
+		"git diff -- ':!web'",
+		"git diff --stat | cat",
+		"cp a.txt b.txt",
+		"while read -r line; do echo \"$line\"; done < a.txt",
 	))
 }
 
