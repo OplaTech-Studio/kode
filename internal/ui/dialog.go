@@ -178,8 +178,7 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 		return ChoiceNo, "", err
 	}
 	defer restore()
-	_, _ = io.WriteString(e.out, enablePasteANSI)
-	defer func() { _, _ = io.WriteString(e.out, disablePasteANSI+showCursor) }()
+	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
 
 	no := d.options[d.noOption()].choice
 	st := &dialogState{}

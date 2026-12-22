@@ -304,6 +304,7 @@ type Editor struct {
 	history    []historyEntry
 	onHistory  func(HistoryEntry)
 	pasteCount int
+	paste      openPaste // guarded by inputMu
 
 	pasteImage func(ctx context.Context) (llm.Image, error)
 	attachPath func(path string) (llm.Image, bool)
@@ -646,7 +647,8 @@ func NewEditor(opts EditorOptions) *Editor {
 	return e
 }
 
-// rawMode switches the terminal to raw mode and remembers how to undo it, so
+// rawMode switches the terminal to raw mode, with pastes marked as such so no
+// reader takes one for typing, and remembers how to undo it, so
 // RestoreTerminal can still do so when a panic ends the process.
 func (e *Editor) rawMode() (func(), error) {
 	restore, err := e.tty.MakeRaw()
@@ -656,7 +658,13 @@ func (e *Editor) rawMode() (func(), error) {
 	e.termMu.Lock()
 	e.rawRestore = restore
 	e.termMu.Unlock()
+	pasteOn, pasteOff := enablePasteANSI, disablePasteANSI
+	if e.screen.Active() {
+		pasteOn, pasteOff = "", "" // on until fullscreen ends
+	}
+	_, _ = io.WriteString(e.out, pasteOn)
 	return func() {
+		_, _ = io.WriteString(e.out, pasteOff)
 		e.termMu.Lock()
 		e.rawRestore = nil
 		e.termMu.Unlock()
@@ -1127,8 +1135,8 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 	}
 	defer restore()
 
-	_, _ = io.WriteString(e.out, enablePasteANSI+enableKeysANSI)
-	defer func() { _, _ = io.WriteString(e.out, disableKeysANSI+disablePasteANSI) }()
+	_, _ = io.WriteString(e.out, enableKeysANSI)
+	defer func() { _, _ = io.WriteString(e.out, disableKeysANSI) }()
 
 	e.mu.Lock()
 	st := &editSession{
@@ -1409,6 +1417,9 @@ func (e *Editor) readInputEvent() (inputEvent, error) {
 }
 
 func (e *Editor) readKey() (inputEvent, error) {
+	if e.paste.open {
+		return e.resumePaste()
+	}
 	b, err := e.bufIn.ReadByte()
 	if err != nil {
 		return inputEvent{}, err
@@ -1803,38 +1814,6 @@ func atoiPrefix(s string) int {
 		n = n*10 + int(c-'0')
 	}
 	return n
-}
-
-func (e *Editor) readBracketedPasteBody() (string, error) {
-	endMarker := []byte(pasteEndSeq)
-	var raw []byte
-	for {
-		b, err := e.bufIn.ReadByte()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return "", err
-		}
-		raw = append(raw, b)
-		if bytes.HasSuffix(raw, endMarker) {
-			raw = raw[:len(raw)-len(endMarker)]
-			break
-		}
-		// Past the cap keep only a marker-sized tail after the kept prefix, so the
-		// end marker is still found and later keys are not swallowed as paste body.
-		if len(raw) >= maxInputBytes+len(endMarker) {
-			keep := len(endMarker) - 1
-			copy(raw[maxInputBytes:], raw[len(raw)-keep:])
-			raw = raw[:maxInputBytes+keep]
-		}
-	}
-	if len(raw) > maxInputBytes {
-		raw = raw[:maxInputBytes]
-	}
-	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	return sanitizeInputText(normalized, true), nil
 }
 
 // sanitizeInputText strips terminal control sequences (including ESC and OSC 52
@@ -3442,22 +3421,6 @@ func splitGraphemes(s string) []string {
 func (e *Editor) dialogShownLocked() {
 	e.screen.paintNow()
 	_ = e.discardTypeaheadLocked()
-}
-
-// discardTypeaheadLocked drops unread input from the OS terminal queue, then
-// from kode's own buffers, and returns how many keys it dropped. The OS queue
-// goes first: draining the reader goroutine first would let it pull the OS
-// queue into a fresh chunk.
-func (e *Editor) discardTypeaheadLocked() int {
-	n := e.tty.FlushInput()
-	var dropped []byte
-	if buffered := e.bufIn.Buffered(); buffered > 0 {
-		peek, _ := e.bufIn.Peek(buffered)
-		dropped = append(dropped, peek...)
-		_, _ = e.bufIn.Discard(buffered)
-	}
-	dropped = append(dropped, e.src.discard()...)
-	return n + utf8.RuneCount(dropped)
 }
 
 func truncateCells(s string, maxCols int) string {
