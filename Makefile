@@ -1,4 +1,4 @@
-.PHONY: run build test test-integration bench lint fmt vuln deadcode binary-budget touched-coverage check
+.PHONY: run build test test-integration bench lint fmt vuln deadcode binary-budget ratchet touched-coverage check
 
 # Link-time version stamp read by `kode --version` (see cmd/kode/version.go).
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -64,12 +64,26 @@ binary-budget:
 	go test -c -o "$$tmp/kode.test" ./cmd/kode; \
 	"$$tmp/kode.test" binary-budget cmd/kode/testdata/resource_budgets.json "$$tmp/kode"
 
+# The debt lists, the budgets and the linter config, compared with the merge
+# base: a change may tighten them but not loosen them. CI passes BASE and must
+# find it; a copy without the base branch (a source archive) only says so.
+BASE ?= origin/main
+RATCHET_FILES = .golangci.yml cmd/kode/testdata/quality_baseline.json $(DEADCODE_BASELINE) cmd/kode/testdata/resource_budgets.json cmd/kode/testdata/agent_error_ledger.json
+ratchet:
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	if ! base=$$(git merge-base $(BASE) HEAD 2>/dev/null); then \
+		echo "ratchet: no merge base with $(BASE), nothing to compare with"; [ -z "$$CI" ]; exit; \
+	fi; \
+	for f in $(RATCHET_FILES); do mkdir -p "$$tmp/$$(dirname $$f)"; git show "$$base:$$f" > "$$tmp/$$f"; done; \
+	go test -c -o "$$tmp/kode.test" ./cmd/kode; \
+	"$$tmp/kode.test" ratchet "$$tmp"
+
 # Warns, without failing, about every hunk changed since COVER_BASE that no
 # test executes. Coverage spans packages (-coverpkg) so a cmd/kode test that
 # drives internal code counts; -race already ran in make test, which is also
 # the gate for test failures: a test that fails only under coverage
 # instrumentation (wall-clock budgets) is reported as a warning here.
-COVER_BASE ?= origin/main
+COVER_BASE ?= $(BASE)
 touched-coverage:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	if ! go test -count=1 -coverpkg=./... -coverprofile="$$tmp/cover.out" ./... > "$$tmp/test.log" 2>&1; then \
@@ -82,4 +96,4 @@ touched-coverage:
 	"$$tmp/kode.test" touched-coverage "$$tmp/diff" "$$tmp/cover.out"
 
 # Definition of done for every change.
-check: fmt lint deadcode binary-budget test vuln
+check: fmt lint deadcode binary-budget ratchet test vuln

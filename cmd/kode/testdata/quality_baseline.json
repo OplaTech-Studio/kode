@@ -2557,6 +2557,13 @@
   ],
   "allow": [
     {
+      "rule": "lint-suppression",
+      "key": "internal/codeindex/merkle.go",
+      "value": 1,
+      "reason": "Stat_t.Ino is uint32 on some platforms and uint64 on others, so the conversion is redundant on one and required on the other",
+      "review_by": "2027-03-31"
+    },
+    {
       "rule": "path-containment-by-string",
       "key": "internal/ui:isFileCandidate",
       "reason": "not a containment decision: it filters words of terminal output that may be file names to hyperlink, and \".\" or \"..\" alone never is one",
