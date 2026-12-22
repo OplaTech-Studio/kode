@@ -3247,10 +3247,10 @@ func (s *editSession) footerLine(left string, width int) string {
 		detail, rightText = "", mode
 		rw = uniseg.StringWidth(rightText)
 	}
-	if lw+rw+2 > width {
+	if lw+rw+2 > width && s.taken.seq == 0 {
 		left, lw = "", 0
 	}
-	if mode == "" || rw >= width {
+	if mode == "" || rw >= width || (lw > 0 && lw+rw+2 > width) {
 		return st.Dim(truncateCells(left, width))
 	}
 	right := st.Status(mode, tone)

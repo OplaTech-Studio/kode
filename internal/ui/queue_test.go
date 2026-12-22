@@ -49,7 +49,10 @@ func TestTheScreenSaysThatAQueuedMessageIsEdited(t *testing.T) {
 		{"\x15", "enter drops the queued message · esc keeps it", editQueuedHint},
 		{"new", "enter puts it back", "drops"},
 		{"\x15?" + esc, "enter drops the queued message", "shift+tab"}, // esc closed the key list, not the edit
+		{" ", "enter drops the queued message", "puts it back"},
 		{esc + "\x18" + up, "enter sends it at the next step", "puts it back"},
+		{"\x01/", "enter puts it back", "next step"}, // a command cannot go into a running turn
+		{"\x7f", "enter sends it at the next step", "puts it back"},
 		{up, "queued: one · sending at the next step", editing}, // nothing older, and no history
 		{esc + "draft", "> draft", editing},
 	} {
@@ -59,6 +62,23 @@ func TestTheScreenSaysThatAQueuedMessageIsEdited(t *testing.T) {
 			return shows(step.want)(rows) && !shows(step.not)(rows)
 		})
 	}
+}
+
+// The mode gives way to the state of the edit in a narrow terminal.
+func TestTheEditIsShownInANarrowTerminal(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 40, 16)
+	r.ed.mu.Lock()
+	r.ed.footer = func() (string, Tone, string) { return "accept edits", ToneNormal, "some-model" }
+	r.ed.mu.Unlock()
+	r.typeKeys(t, "one\r")
+	r.settle(t)
+	r.waitScreen(t, "the mode", shows("accept edits"))
+	r.typeKeys(t, "\x1b[A")
+	r.waitScreen(t, "the edit", shows("editing a queued message"))
+	r.typeKeys(t, "\x15")
+	r.waitScreen(t, "the emptied edit", shows("enter drops the queued message"))
 }
 
 func TestAPasteStaysWithItsQueuedMessage(t *testing.T) {
@@ -79,7 +99,7 @@ func TestSendNowMarkEndsWithTheTurn(t *testing.T) {
 
 	r := newFullscreenRig(t, 80, 16)
 	r.typeKeys(t, "one\rtwo\r\x18\x1b[A\x1b[A") // "one" is marked and in the box
-	r.waitScreen(t, "the message in the box", shows("> one"))
+	r.settle(t)
 	wantLine(t, r.readLine(), "two")
 	r.typeKeys(t, "!\r")
 	r.waitScreen(t, "the message back in the queue", shows("queued: one!"))
@@ -99,7 +119,8 @@ func TestCtrlDDoesNotEndTheSessionOverUnsentText(t *testing.T) {
 	}{
 		{"a message being edited", "one\rtwo\r" + ctrlD + up + "!", []string{"one", "two!"}, "\r"},
 		{"a draft", "one\r" + ctrlD + "draft", []string{"one", "draft"}, "\r"},
-		{"a message queued after it", ctrlD + "one\r", []string{"one"}, ""},
+		{"an emptied edit", "one\r" + ctrlD + up + "\x15", []string{"one"}, "\r"},
+		{"a message queued after it", ctrlD + ctrlD + "one\r", []string{"one", io.EOF.Error()}, ""},
 		{"nothing left", "one\r" + ctrlD, []string{"one", io.EOF.Error()}, ""},
 		{"an edit that was put back", "one\r" + ctrlD + up + "!\r", []string{"one!", io.EOF.Error()}, ""},
 	} {
@@ -116,6 +137,18 @@ func TestCtrlDDoesNotEndTheSessionOverUnsentText(t *testing.T) {
 				wantLine(t, ch, want)
 			}
 		})
+	}
+}
+
+func TestSendNowMarksInTheQueueEndWithTheTurn(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 80, 16)
+	r.typeKeys(t, "one\rtwo\r\x18\x18")
+	r.settle(t)
+	wantLine(t, r.readLine(), "one")
+	if sent := r.ed.TakeSendNow(); len(sent) != 0 {
+		t.Errorf("%+v went into a turn it was not marked for", sent)
 	}
 }
 

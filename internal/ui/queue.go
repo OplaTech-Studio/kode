@@ -113,23 +113,30 @@ func (e *Editor) popQueued(prompt string) (line string, ok bool, err error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.lastPrompt = prompt
+	// The send-now marks were meant for the turn that is over.
+	for i := range e.queue {
+		e.queue[i].now = false
+	}
 	unsent := false
 	if e.draft != nil {
-		unsent = len(e.draft.clusters) > 0
-		e.draft.taken.now = false // meant for the turn that is over
+		unsent = len(e.draft.clusters) > 0 || e.draft.taken.seq != 0
+		e.draft.taken.now = false
 	}
-	// Whatever was written after Ctrl+D is still to be sent.
-	for len(e.queue) > 0 && e.queue[0].eof && (unsent || len(e.queue) > 1) {
+	quit := false
+	for len(e.queue) > 0 && e.queue[0].eof {
 		e.queue = slices.Delete(e.queue, 0, 1)
+		quit = !unsent
 	}
-	if len(e.queue) == 0 {
+	switch {
+	case len(e.queue) == 0 && quit:
+		return "", true, io.EOF
+	case len(e.queue) == 0:
 		return "", false, nil
+	case quit: // once what was written after Ctrl+D is sent
+		e.enqueueLocked(queuedLine{eof: true})
 	}
 	q := e.queue[0]
 	e.queue = slices.Delete(e.queue, 0, 1)
-	if q.eof {
-		return "", true, io.EOF
-	}
 	st := &editSession{editor: e, prompt: prompt}
 	st.setEntry(q.text, q.bash)
 	st.pastes, st.images = q.pastes, q.images
@@ -147,14 +154,27 @@ func (e *Editor) enqueueLocked(q queuedLine) {
 	e.queue = slices.Insert(e.queue, at, q)
 }
 
-// queueLocked keeps the box's message for when the turn is over and empties
-// the box for the next one. A queued message that was edited down to nothing
-// is dropped.
-func (s *editSession) queueLocked() {
+// blankLocked reports whether the box has nothing to send.
+func (s *editSession) blankLocked() bool {
+	return strings.TrimSpace(strings.Join(s.clusters, "")) == ""
+}
+
+// messageLocked is what the box would queue.
+func (s *editSession) messageLocked() queuedLine {
 	q := queuedLine{text: strings.Join(s.clusters, ""), bash: s.bash, pastes: s.pastes, images: s.images, seq: s.taken.seq}
 	q.now = s.taken.now && q.sendable()
-	if strings.TrimSpace(q.text) != "" {
-		s.editor.enqueueLocked(q)
+	return q
+}
+
+// queueLocked keeps the box's message for when the turn is over and empties
+// the box for the next one. A queued message that was edited down to nothing
+// goes back as it was: only Enter drops it (endEditLocked).
+func (s *editSession) queueLocked() {
+	switch {
+	case !s.blankLocked():
+		s.editor.enqueueLocked(s.messageLocked())
+	case s.taken.seq != 0:
+		s.editor.enqueueLocked(s.taken)
 	}
 	s.clearLocked()
 }
@@ -168,7 +188,7 @@ func (s *editSession) endEditLocked(ev inputEvent) bool {
 		return false
 	case ev.kind == keyEscape && !s.menuOpen():
 		s.editor.enqueueLocked(s.taken)
-	case ev.kind == keyEnter && strings.TrimSpace(strings.Join(s.clusters, "")) == "":
+	case ev.kind == keyEnter && s.blankLocked():
 	default:
 		return false
 	}
@@ -179,11 +199,16 @@ func (s *editSession) endEditLocked(ev inputEvent) bool {
 }
 
 // promptLocked makes the box used during a turn the one of the prompt after it.
-// A queued message that was still being edited is an ordinary draft now; the
-// history has it too, as browsing that replaces a draft.
+// A queued message that was still being edited is an ordinary draft now, as it
+// was if the box is empty; the history has it too, as browsing that replaces a
+// draft.
 func (s *editSession) promptLocked(prompt string) {
 	s.prompt, s.background = prompt, false
 	if s.taken.seq != 0 {
+		if s.blankLocked() {
+			s.setEntry(s.taken.text, s.taken.bash)
+			s.pastes, s.images = s.taken.pastes, s.taken.images
+		}
 		s.editor.recordHistoryLocked(strings.Join(s.clusters, ""), s.bash, s.pastes)
 		s.historyCursor = len(s.editor.history)
 		s.taken = queuedLine{}
@@ -264,9 +289,9 @@ func (s *editSession) hintText(mode string) string {
 	switch {
 	case s.notice != "":
 		return s.notice
-	case s.taken.seq != 0 && len(s.clusters) == 0:
+	case s.taken.seq != 0 && s.blankLocked():
 		return "enter drops the queued message · esc keeps it"
-	case s.taken.now:
+	case s.messageLocked().now:
 		return "editing a queued message · enter sends it at the next step · esc cancels"
 	case s.taken.seq != 0:
 		return "editing a queued message · enter puts it back · esc cancels"
