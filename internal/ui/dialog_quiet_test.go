@@ -3,11 +3,23 @@ package ui
 import (
 	"errors"
 	"io"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-const testQuiet = 200 * time.Millisecond
+const testQuiet = time.Second
+
+// quietRig is a fullscreen rig whose quiet time passes only when the returned
+// function moves its clock, however slow the machine is.
+func quietRig(t *testing.T) (*fullscreenRig, func(time.Duration)) {
+	t.Helper()
+	r := newFullscreenRig(t, 80, 24)
+	var clock atomic.Int64
+	r.ed.now = func() time.Time { return time.Unix(0, clock.Load()) }
+	r.ed.dialogQuiet = testQuiet
+	return r, func(d time.Duration) { clock.Add(int64(d)) }
+}
 
 // Keys meant for the input box can arrive just after a dialog the agent opened
 // covers it. They must not approve anything.
@@ -30,8 +42,7 @@ func TestKeysTypedAsADialogAppearsAreNoAnswer(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := newFullscreenRig(t, 80, 24)
-			r.ed.dialogQuiet = testQuiet
+			r, pass := quietRig(t)
 			before := r.buf.String()
 			done := make(chan error, 1)
 			go func() { done <- open(r) }()
@@ -40,13 +51,14 @@ func TestKeysTypedAsADialogAppearsAreNoAnswer(t *testing.T) {
 			}
 			// Slower than the quiet time in all, but never quiet for that long.
 			for _, key := range []string{"\r", "1", "y", "a", "\r", "\r"} {
-				time.Sleep(testQuiet / 3)
+				pass(testQuiet * 2 / 3)
 				r.typeKeys(t, key)
+				r.settle(t) // the key was handled at this time
 			}
 			select {
 			case err := <-done:
 				t.Fatalf("typing on answered the dialog (%v)", err)
-			case <-time.After(testQuiet / 3):
+			case <-time.After(50 * time.Millisecond):
 			}
 			r.typeKeys(t, "\x03") // never too early
 			select {
@@ -64,8 +76,7 @@ func TestKeysTypedAsADialogAppearsAreNoAnswer(t *testing.T) {
 func TestADialogTakesTheAnswerOnceItIsQuiet(t *testing.T) {
 	t.Parallel()
 
-	r := newFullscreenRig(t, 80, 24)
-	r.ed.dialogQuiet = testQuiet
+	r, pass := quietRig(t)
 	done := make(chan ApprovalResult, 1)
 	go func() {
 		res, _ := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
@@ -74,7 +85,7 @@ func TestADialogTakesTheAnswerOnceItIsQuiet(t *testing.T) {
 	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
 	r.typeKeys(t, "ab")
 	r.waitScreen(t, "the note about the keys", shows("(ignored 2 keys typed too early)"))
-	time.Sleep(testQuiet + 50*time.Millisecond)
+	pass(testQuiet)
 	r.typeKeys(t, "y")
 	select {
 	case res := <-done:
