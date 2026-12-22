@@ -296,13 +296,10 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 		if reason != "" {
 			return false // Walk still visits siblings
 		}
+		markPatterns(node, skip)
 		switch n := node.(type) {
 		case *syntax.Stmt:
 			reason, network = e.reviewStmt(n, skip, uses, depth)
-		case *syntax.CaseItem:
-			for _, w := range n.Patterns {
-				skip[w] = true
-			}
 		case *syntax.Redirect:
 			if n.Op == syntax.Hdoc || n.Op == syntax.DashHdoc {
 				skip[n.Word] = true // the delimiter

@@ -553,3 +553,38 @@ func TestShellAutoModeFollowsABracketGlobThroughALink(t *testing.T) {
 	))
 	runShellCases(t, f, allow("cat sub/[!d]*.txt", "cat sub/[[:lower:]].txt", "cat [!x].txt"))
 }
+
+// The patterns of case and [[ ]] compare text, and "${f%.pem}" trims it: none
+// of them names a file.
+func TestShellDenyPathsIgnorePatternsThatNameNoFile(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{
+		DefaultMode: "auto", DenyPaths: []string{".env", "secrets/**", "**/*.pem", "*.key"},
+	}, true)
+	deniedFiles(t, f.worktree)
+	mustWrite(t, filepath.Join(f.worktree, "x.pem"), "x\n")
+	runShellCases(t, f, allow(
+		`case "$1" in start) npm start;; *) echo usage;; esac`,
+		`case $x in *.pem) echo pem;; esac`,
+		`[[ $f == *.pem ]] && echo yes`,
+		`[[ $f == s* ]] && echo yes`,
+		`[[ $f = s* ]] && echo yes`,
+		`[[ $f != .env ]] || echo no`,
+		`[[ $f =~ .env ]] && echo yes`,
+		`echo ${f%.pem}`,
+		`echo ${f##*.key}`,
+		`echo ${f/.env/x}`,
+	))
+	runShellCases(t, f, ask(
+		"[[ -f .env ]] && echo yes",
+		"[[ .env -nt a.txt ]] && echo yes",
+		"case .env in x) echo x;; esac",
+		"echo ${f:-.env}",
+		"echo ${f/x/.env}",
+	))
+	runShellCases(t, f, deny(
+		"case $x in a) cat .env;; esac",
+		"[[ $f == $(cat .env) ]]",
+		"echo ${f%$(cat .env)}",
+	))
+}

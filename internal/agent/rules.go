@@ -218,11 +218,12 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 	if !e.hasDeny() {
 		return "", ""
 	}
-	data := map[*syntax.Word]bool{} // here-document bodies, not operands
+	data := map[*syntax.Word]bool{} // here-document bodies and patterns, not operands
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
 		}
+		markPatterns(node, data)
 		why := ""
 		switch n := node.(type) {
 		case *syntax.Stmt:

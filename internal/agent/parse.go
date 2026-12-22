@@ -589,6 +589,37 @@ func modified(p *syntax.ParamExp) bool {
 	return p.Exp != nil || p.Slice != nil || p.Repl != nil || p.Index != nil || p.Length || p.Excl || p.Width
 }
 
+// markPatterns records in skip the words of node that are matched against
+// text and never name a file: the patterns of case, the right side of a
+// [[ ]] comparison, and what "${x%p}" or "${x/p/r}" takes away. Substitutions
+// inside them are still walked.
+func markPatterns(node syntax.Node, skip map[*syntax.Word]bool) {
+	switch n := node.(type) {
+	case *syntax.CaseItem:
+		for _, w := range n.Patterns {
+			skip[w] = true
+		}
+	case *syntax.BinaryTest:
+		switch n.Op {
+		case syntax.TsMatch, syntax.TsMatchShort, syntax.TsNoMatch, syntax.TsReMatch:
+			if w, ok := n.Y.(*syntax.Word); ok {
+				skip[w] = true
+			}
+		}
+	case *syntax.ParamExp:
+		if n.Repl != nil {
+			skip[n.Repl.Orig] = true
+		}
+		if n.Exp == nil {
+			return
+		}
+		switch n.Exp.Op {
+		case syntax.RemSmallSuffix, syntax.RemLargeSuffix, syntax.RemSmallPrefix, syntax.RemLargePrefix:
+			skip[n.Exp.Word] = true
+		}
+	}
+}
+
 // pathCandidates returns the parts of a word that may name a path: the word
 // itself, or for an option the value attached to it ("-I/usr/include",
 // "--file=/x"), plus the value of an assignment-like word ("if=/dev/disk0").
