@@ -792,3 +792,59 @@ func TestCheckpointProjectRetentionPrunesOldManyAndOversizedSessions(t *testing.
 		}
 	})
 }
+
+// A restore goes back to the bytes from before the turn, so whatever someone
+// else saved between two of kode's writes of that turn would be lost.
+func TestCheckpointRewindRefusesFileChangedBetweenTwoWritesOfOneTurn(t *testing.T) {
+	t.Parallel()
+	const sessID = "01950000-0000-7000-8000-000000000009"
+	for _, tc := range []struct {
+		name       string
+		before     string // content before the turn; empty when kode creates the file
+		saved      string // content on disk between the two writes; empty when deleted
+		restorable bool
+		after      string // content once the restore has run
+	}{
+		{"user edit", "v0\n", "v1\nUSER\n", false, "v2\nUSER\n"},
+		{"user edit of a file the turn created", "", "v1\nUSER\n", false, "v2\nUSER\n"},
+		{"user delete", "v0\n", "", false, "v2\n"},
+		{"nothing in between", "v0\n", "v1\n", true, "v0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, reg, _ := newCheckpointTestRegistry(t, tools.CheckpointOptions{})
+			path := filepath.Join(env.ws.WorktreeRoot, "a.go")
+			reg.BeginTurn(sessID, 1)
+			if tc.before != "" {
+				writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", tc.before)
+				execToolOK(t, reg, "read_file", map[string]any{"path": "a.go"})
+			}
+			execToolOK(t, reg, "write_file", map[string]any{"path": "a.go", "content": "v1\n"})
+			if tc.saved == "" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				execToolOK(t, reg, "write_file", map[string]any{"path": "a.go", "content": "v2\n"})
+			} else {
+				writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", tc.saved)
+				execToolOK(t, reg, "read_file", map[string]any{"path": "a.go"})
+				execToolOK(t, reg, "edit_file", map[string]any{"path": "a.go", "old_text": "v1", "new_text": "v2"})
+			}
+			reg.EndTurn()
+
+			plan, err := reg.PlanRestore(sessID, 1)
+			if err != nil {
+				t.Fatalf("PlanRestore: %v", err)
+			}
+			if len(plan.Files) != 1 || plan.Files[0].Restorable != tc.restorable {
+				t.Errorf("plan = %+v, want one file with restorable=%v", plan.Files, tc.restorable)
+			}
+			if _, err := reg.ExecuteRestore(context.Background(), plan, false); err != nil {
+				t.Fatalf("ExecuteRestore: %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != tc.after {
+				t.Errorf("a.go after restore = %q (err %v), want %q", got, err, tc.after)
+			}
+		})
+	}
+}
