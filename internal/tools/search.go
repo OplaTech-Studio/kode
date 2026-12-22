@@ -91,7 +91,10 @@ func (t *globTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	if argErr != nil {
 		return *argErr, nil
 	}
-	pattern := normalizeSlashGlob(args.Pattern)
+	pattern, refused := t.state.searchGlob("glob pattern", args.Pattern)
+	if refused != nil {
+		return *refused, nil
+	}
 	if pattern == "" {
 		return CallOutput{Content: "glob: pattern is required", IsError: true}, nil
 	}
@@ -203,32 +206,24 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 		return *reErr, nil
 	}
 
+	includeGlob, refused := t.state.searchGlob("grep include", args.Include)
+	if refused != nil {
+		return *refused, nil
+	}
+
 	subPath, pathErr := t.state.searchStart(ctx, "grep", args.Path)
 	if pathErr != nil {
 		return *pathErr, nil
 	}
 
-	info, statOut := statWorkspaceEntry(t.state.wsRoot, subPath)
-	if statOut != nil {
-		return *statOut, nil
+	walked, named, failure := t.grepTargets(ctx, subPath)
+	if err := ctx.Err(); err != nil {
+		return CallOutput{}, err
+	}
+	if failure != nil {
+		return *failure, nil
 	}
 
-	var walked walkedFiles
-	named := !info.IsDir() // one file, so even a binary one is reported
-	if named {
-		walked.files = []string{filepath.ToSlash(subPath)}
-	} else {
-		var walkFailure *CallOutput
-		walked, walkFailure = t.state.listWorkspaceFiles(ctx, subPath, "grep")
-		if err := ctx.Err(); err != nil {
-			return CallOutput{}, err
-		}
-		if walkFailure != nil {
-			return *walkFailure, nil
-		}
-	}
-
-	includeGlob := normalizeSlashGlob(args.Include)
 	matches := make([]string, 0, 32)
 	totalMatches := 0
 	included := 0
@@ -266,6 +261,20 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 		Content: b.String(),
 		Summary: fmt.Sprintf("%d matches", totalMatches),
 	}, nil
+}
+
+// grepTargets lists what grep reads: the files below a directory, or the one
+// file the call names, for which named is true.
+func (t *grepTool) grepTargets(ctx context.Context, subPath string) (walked walkedFiles, named bool, failure *CallOutput) {
+	info, failure := statWorkspaceEntry(t.state.wsRoot, subPath)
+	if failure != nil {
+		return walkedFiles{}, false, failure
+	}
+	if !info.IsDir() {
+		return walkedFiles{files: []string{filepath.ToSlash(subPath)}}, true, nil
+	}
+	walked, failure = t.state.listWorkspaceFiles(ctx, subPath, "grep")
+	return walked, false, failure
 }
 
 // grepSingleFile collects the matching lines of one file. It returns why the
@@ -538,6 +547,36 @@ func normalizeSlashGlob(raw string) string {
 	g = strings.TrimPrefix(g, "./")
 	g = strings.TrimPrefix(g, "/")
 	return g
+}
+
+// searchGlob prepares a file pattern for matching against workspace-relative
+// paths. One that could never match is refused with the reason, so that it does
+// not look like a file that does not exist.
+func (s *sharedFSState) searchGlob(label, raw string) (string, *CallOutput) {
+	pattern := strings.TrimSpace(raw)
+	refuse := func(why string) (string, *CallOutput) {
+		return "", &CallOutput{Content: fmt.Sprintf("%s %s %s", label, raw, why), IsError: true}
+	}
+	if filepath.IsAbs(pattern) {
+		rel, ok := s.worktreeRel(pattern)
+		if !ok {
+			return refuse("is outside the workspace; use a pattern relative to its root, such as src/*.go")
+		}
+		pattern = rel
+	}
+	pattern = normalizeSlashGlob(pattern)
+	for _, seg := range splitPathSegments(pattern) {
+		if _, err := path.Match(seg, ""); err != nil {
+			return refuse("is not a valid glob")
+		}
+	}
+	if pattern != "" && !fs.ValidPath(strings.TrimSuffix(pattern, "/")) {
+		return refuse("is not a path inside the workspace")
+	}
+	if open := strings.IndexByte(pattern, '{'); open >= 0 && strings.Contains(pattern[open:], ",") {
+		return refuse("uses {a,b}, which is not supported; make one call per alternative")
+	}
+	return pattern, nil
 }
 
 func matchDoublestar(pattern, candidate string) bool {
