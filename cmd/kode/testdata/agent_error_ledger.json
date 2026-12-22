@@ -48,9 +48,10 @@
       "class": "Functions no command calls, kept green by tests or by nothing",
       "examples": [
         "dap.IsDebugTool (PR #9, merged)",
-        "config.IsProjectAgentsTrusted, remotesync.ResolveRemoteRepoKey, ui.FormatSlashHelp, ui.UnifiedDiff and renderDiff, rowCounter.count (PRs #18 to #22, merged)"
+        "config.IsProjectAgentsTrusted, remotesync.ResolveRemoteRepoKey, ui.FormatSlashHelp, ui.UnifiedDiff and renderDiff, rowCounter.count (PRs #18 to #22, merged)",
+        "an exported variable nobody reads is never reported and keeps the dead function it names alive; dap.AllToolNames is one (found on main @ 95c0bdf)"
       ],
-      "checks": ["deadcode"]
+      "checks": ["deadcode", "dead-declaration"]
     },
     {
       "id": "L6",

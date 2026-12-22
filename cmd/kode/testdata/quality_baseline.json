@@ -2016,6 +2016,13 @@
       "review_by": "2027-03-31"
     },
     {
+      "rule": "dead-declaration",
+      "key": "internal/dap:AllToolNames",
+      "value": 1,
+      "reason": "existing unused variable when this rule was added: delete it",
+      "review_by": "2027-03-31"
+    },
+    {
       "rule": "file-lines",
       "key": "internal/browser/manager.go",
       "value": 1883,

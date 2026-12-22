@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"slices"
@@ -10,7 +11,65 @@ import (
 
 // Rules about what a package declares.
 
-const ruleBlankedParam = "blanked-param"
+const (
+	ruleBlankedParam    = "blanked-param"
+	ruleDeadDeclaration = "dead-declaration"
+)
+
+// declaredNames are the names a package-level var, const or type declaration
+// introduces.
+func declaredNames(file *ast.File) []*ast.Ident {
+	var out []*ast.Ident
+	for _, d := range file.Decls {
+		gen, ok := d.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			switch spec := spec.(type) {
+			case *ast.ValueSpec:
+				out = append(out, spec.Names...)
+			case *ast.TypeSpec:
+				out = append(out, spec.Name)
+			}
+		}
+	}
+	return out
+}
+
+// findDeadDeclarations reports an exported var, const or type of internal/
+// whose name is written once outside tests: in its own declaration. Known
+// ceiling: any other identifier spelled the same way, a field or a method
+// included, hides it.
+func findDeadDeclarations(fset *token.FileSet, sources []qualitySource) []qualityFinding {
+	uses := map[string]int{}
+	var shipped []qualitySource
+	for _, s := range sources {
+		if s.isTest() {
+			continue
+		}
+		shipped = append(shipped, s)
+		ast.Inspect(s.file, func(n ast.Node) bool {
+			if id, ok := n.(*ast.Ident); ok {
+				uses[id.Name]++
+			}
+			return true
+		})
+	}
+	var out []qualityFinding
+	for _, s := range shipped {
+		if !strings.HasPrefix(s.rel, "internal/") {
+			continue
+		}
+		for _, name := range declaredNames(s.file) {
+			if name.IsExported() && uses[name.Name] == 1 {
+				out = append(out, qualityFinding{Rule: ruleDeadDeclaration, Key: s.dir() + ":" + name.Name, Value: 1,
+					Where: fmt.Sprintf("%s:%d", s.rel, fset.PositionFor(name.Pos(), false).Line)})
+			}
+		}
+	}
+	return out
+}
 
 // blanksParam reports an assignment that puts one of params into "_".
 func blanksParam(a *ast.AssignStmt, params map[string]bool) bool {
@@ -164,5 +223,23 @@ func TestBlankedParametersAreCounted(t *testing.T) {
 				t.Fatalf("%s = %q, want %q", ruleBlankedParam, keys, tc.want)
 			}
 		})
+	}
+}
+
+// An exported variable nobody reads is dead, and it keeps every function it
+// mentions alive for the dead code check.
+func TestExportedDeclarationsNothingNamesAreCounted(t *testing.T) {
+	t.Parallel()
+
+	got := measureFixtures(t, map[string]string{
+		"internal/p/a.go": "package p\n\nvar Names = []string{}\n\nconst Limit = 1\n\ntype Gone struct{}\n\n" +
+			"var Used, unused = 1, 2\n\nconst (\n\tTested = 3\n)\n\nfunc Exported() { var Local = 1; _ = Local }\n",
+		"internal/p/a_test.go": "package p\n\nvar _ = Tested\n",
+		"internal/q/b.go":      "package q\n\nimport \"github.com/OplaTech-Studio/kode/internal/p\"\n\nvar _ = p.Used\n",
+		"cmd/kode/c.go":        "package main\n\nvar Elsewhere = 1\n",
+	})
+	want := []string{"internal/p:Gone", "internal/p:Limit", "internal/p:Names", "internal/p:Tested"}
+	if keys := findingKeys(got, ruleDeadDeclaration); !slices.Equal(keys, want) {
+		t.Fatalf("%s = %q, want %q", ruleDeadDeclaration, keys, want)
 	}
 }
