@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -29,6 +30,12 @@ func foldName(s string) string {
 		return strings.ToLower(s)
 	}
 	return s
+}
+
+// foldPath is the form read rules compare paths in. A composed and a
+// decomposed accented name look the same and, on macOS, open the same file.
+func foldPath(s string) string {
+	return norm.NFC.String(foldName(s))
 }
 
 // normCmd is the command name deny and ask rules compare: basename, folded.
@@ -300,8 +307,8 @@ func matchesReadPath(rel, rawPat string) bool {
 		return false
 	}
 
-	relCmp := foldName(path.Clean(rel))
-	patCmp := foldName(pat)
+	relCmp := foldPath(path.Clean(rel))
+	patCmp := foldPath(pat)
 
 	if strings.HasSuffix(patCmp, "/**") {
 		base := strings.TrimSuffix(patCmp, "/**")

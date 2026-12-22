@@ -39,11 +39,11 @@ func denyAuthorizer(t *testing.T, work string, denyPaths ...string) *agent.Autho
 }
 
 // indexTools registers read_outline and semantic_search over a fresh index of
-// deniedTree and returns a runner for them.
-func indexTools(t *testing.T, sessionDeny ...string) (*agent.Authorizer, func(context.Context, string, map[string]any) tools.CallOutput) {
+// tree and returns a runner for them.
+func indexTools(t *testing.T, tree map[string]string, sessionDeny ...string) (*agent.Authorizer, func(context.Context, string, map[string]any) tools.CallOutput) {
 	t.Helper()
 	work := filepath.Join(t.TempDir(), "repo")
-	writeTree(t, work, deniedTree)
+	writeTree(t, work, tree)
 	auth := denyAuthorizer(t, work, sessionDeny...)
 	idx, ws := newTestIndexer(t, newTestStore(t), work, codeindex.IndexerOptions{Authorizer: auth})
 	root, err := os.OpenRoot(ws.WorktreeRoot)
@@ -84,8 +84,33 @@ var indexReads = []struct {
 
 func TestIndexToolsHonorDenyPaths(t *testing.T) {
 	t.Parallel()
-	_, run := indexTools(t, "secrets/**")
+	_, run := indexTools(t, deniedTree, "secrets/**")
 	for _, tc := range indexReads {
+		out := run(context.Background(), tc.tool, tc.args)
+		if strings.Contains(out.Content, "zebra-material") || strings.Contains(out.Content, "func ZebraVault") ||
+			strings.Contains(out.Content, "keys.go (") {
+			t.Errorf("%s %v returned denied content:\n%s", tc.tool, tc.args, out.Content)
+		}
+	}
+}
+
+// A rule typed with composed letters covers a directory the disk holds
+// decomposed, as one from an older Mac or a zip is.
+func TestIndexToolsHonorDenyPathsForDecomposedNames(t *testing.T) {
+	t.Parallel()
+	const composed, decomposed = "b\u00ed-m\u1eadt", "bi\u0301-ma\u0323\u0302t"
+	_, run := indexTools(t, map[string]string{
+		"main.go":               deniedTree["main.go"],
+		decomposed + "/keys.go": deniedTree["secrets/keys.go"],
+	}, composed+"/")
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"semantic_search", map[string]any{"query": "ZebraVault"}},
+		{"read_outline", map[string]any{"path": "."}},
+		{"read_outline", map[string]any{"path": decomposed + "/keys.go"}},
+	} {
 		out := run(context.Background(), tc.tool, tc.args)
 		if strings.Contains(out.Content, "zebra-material") || strings.Contains(out.Content, "func ZebraVault") ||
 			strings.Contains(out.Content, "keys.go (") {
@@ -97,7 +122,7 @@ func TestIndexToolsHonorDenyPaths(t *testing.T) {
 // A sub-agent's narrower rules apply to what the shared index returns to it.
 func TestIndexToolsHonorTheCallingAgentsRules(t *testing.T) {
 	t.Parallel()
-	auth, run := indexTools(t)
+	auth, run := indexTools(t, deniedTree)
 	child := tools.WithAgentContext(context.Background(), tools.AgentContext{
 		Name:       "task-1",
 		Authorizer: auth.NarrowChild(true, []string{"Read(secrets/**)"}),
