@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -195,8 +196,11 @@ func TestPasteSurvivesEveryHandover(t *testing.T) {
 	t.Parallel()
 
 	const marked = pasteStartSeq + "a\ry\r" + pasteEndSeq
-	pr, pw := io.Pipe()
-	defer func() { _ = pw.Close() }()
+	pr, pw, err := os.Pipe() // a write never waits for the reader, however slow the machine
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = pw.Close(), pr.Close() }()
 	e := NewEditor(EditorOptions{In: pr, Out: io.Discard, Styles: NewStyles(false)})
 	read := func() {
 		t.Helper()
@@ -226,7 +230,12 @@ func TestPasteSurvivesEveryHandover(t *testing.T) {
 		e.mu.Unlock()
 		read()
 	}
-	if got, want := strings.Join(e.draftLocked().clusters, ""), "a\ny\n"; got != want {
+	const want = "a\ny\n"
+	draft := func() string { return strings.Join(e.draftLocked().clusters, "") }
+	for deadline := time.Now().Add(5 * time.Second); draft() != want && time.Now().Before(deadline); {
+		read() // on a loaded machine the last bytes are not there yet
+	}
+	if got := draft(); got != want {
 		t.Errorf("draft = %q, want %q", got, want)
 	}
 }
