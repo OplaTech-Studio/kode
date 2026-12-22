@@ -138,8 +138,9 @@ type callWords struct {
 	lead  int      // how many of them come before the first unreadable word
 	gaps  bool     // a word is unreadable: it may stand for any words, options included
 	vars  bool     // such a word is not just a pattern, whose matches can be listed
-	// held is every word in order, "" standing for one kode cannot read, so the
-	// readable ones keep their places.
+	// held is every word in order, so the readable ones keep their places. One
+	// kode cannot read is "", or the plain text it starts with and oneWord
+	// when zsh passes it as exactly one argument.
 	held []string
 	// globName is set when a glob or brace stands where the program name goes.
 	globName bool
@@ -163,7 +164,7 @@ func readCall(words []*syntax.Word) callWords {
 			c.globName = c.globName || name && ok && !expands
 			c.gaps = true
 			c.vars = c.vars || !ok || expands
-			c.held = append(c.held, "")
+			c.held = append(c.held, heldWord(w))
 			continue
 		}
 		if pattern {
@@ -186,6 +187,56 @@ func readCall(words []*syntax.Word) callWords {
 // or a pattern.
 func (c callWords) inexact() bool {
 	return c.gaps || len(c.patterns) > 0
+}
+
+// oneWord marks, in callWords.held, a word kode cannot read that zsh passes
+// as exactly one argument.
+const oneWord = "\x00"
+
+// heldWord is what stands in callWords.held for w, a word kode cannot read.
+func heldWord(w *syntax.Word) string {
+	var prefix strings.Builder
+	quoted := false
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if hasActive(p.Value, "*?[{") {
+				return ""
+			}
+			if !quoted {
+				prefix.WriteString(unescape(p.Value, ""))
+			}
+		case *syntax.SglQuoted:
+			quoted = true
+		case *syntax.DblQuoted:
+			if isList(p) {
+				return ""
+			}
+			quoted = true
+		default:
+			return "" // unquoted, it may vanish or become several words
+		}
+	}
+	if !quoted {
+		return ""
+	}
+	return prefix.String() + oneWord
+}
+
+// isList reports whether q may expand to several words, as "$@" and
+// "${a[@]}" do.
+func isList(q *syntax.DblQuoted) bool {
+	found := false
+	syntax.Walk(q, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.ParamExp:
+			found = found || n.Param != nil && n.Param.Value == "@"
+		case *syntax.Lit:
+			found = found || n.Value == "@" || strings.Contains(n.Value, "[@]")
+		}
+		return !found
+	})
+	return found
 }
 
 // readings returns the word lists a call may run as. An unreadable word may

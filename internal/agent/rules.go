@@ -462,28 +462,81 @@ func (c callWords) patternFits(rule []string) bool {
 	})
 }
 
-// namesCommandOf reports whether a readable word names the command of rule.
-// For a tool whose first word picks the subcommand, a readable subcommand
-// other than the rule's settles it ("git commit -m $MSG" is never a push).
+// namesCommandOf reports whether a readable word names the command of rule
+// where it may run: not as an argument of a program that only reads its
+// arguments, and for a tool whose first word picks the subcommand, not with a
+// readable subcommand other than the rule's ("git commit -m $MSG" is never a
+// push).
 func (c callWords) namesCommandOf(rule []string) bool {
-	for j, word := range c.known {
-		if normCmd(word) != normCmd(rule[0]) {
-			continue
-		}
-		otherSubcommand := subcommandTools[normCmd(word)] && len(rule) > 1 && j+1 < c.lead &&
-			!strings.HasPrefix(rule[1], "-") && !strings.HasPrefix(c.known[j+1], "-") && c.known[j+1] != rule[1] &&
-			!strings.ContainsAny(c.known[j+1], "*?[{")
-		if !otherSubcommand {
+	views := ruleViews(c.held)
+	if len(views) == 0 {
+		return false
+	}
+	words := c.held
+	if program := len(words) - len(views[len(views)-1]); onlyReadsArguments(normCmd(words[program])) {
+		words = words[:program+1]
+	}
+	for j, word := range words {
+		if normCmd(word) == normCmd(rule[0]) && !otherSubcommand(c.held[j:], rule) {
 			return true
 		}
 	}
 	return false
 }
 
-// subcommandTools take the subcommand as their first word.
-var subcommandTools = map[string]bool{
-	"go": true, "git": true, "cargo": true, "npm": true, "pnpm": true, "yarn": true, "bun": true,
-	"docker": true, "kubectl": true,
+// onlyReadsArguments reports whether cmd runs none of its arguments.
+func onlyReadsArguments(cmd string) bool {
+	switch cmd {
+	case "grep", "which", "whereis", "type", "echo", "printf":
+		return true
+	}
+	_, readOnly := readOnlyCmds[cmd]
+	return readOnly
+}
+
+// subcommandTools take the subcommand as their first word, after these global
+// options; true means the option takes the next word as its value.
+var subcommandTools = map[string]map[string]bool{
+	"go": {"-C": true},
+	"git": {
+		"-C": true, "-P": false, "--no-pager": false, "--no-optional-locks": false, "--literal-pathspecs": false,
+		"--glob-pathspecs": false, "--noglob-pathspecs": false, "--icase-pathspecs": false,
+		"--no-replace-objects": false, "--no-advice": false,
+	},
+	"cargo":   {},
+	"npm":     {"--prefix": true, "-w": true, "--workspace": true, "--silent": false},
+	"pnpm":    {"-C": true, "--dir": true, "-F": true, "--filter": true},
+	"yarn":    {"--cwd": true},
+	"bun":     {"--cwd": true},
+	"docker":  {"-H": true, "--host": true, "--context": true},
+	"kubectl": {"-n": true, "--namespace": true, "--context": true, "--cluster": true, "--kubeconfig": true},
+}
+
+// otherSubcommand reports whether words, which start at a tool's name, hold a
+// readable subcommand other than the one rule names.
+func otherSubcommand(words, rule []string) bool {
+	globals, ok := subcommandTools[normCmd(words[0])]
+	if !ok || len(rule) < 2 || strings.HasPrefix(rule[1], "-") {
+		return false
+	}
+	i := 1
+	for ; i < len(words); i++ {
+		name, _, attached := strings.Cut(words[i], "=")
+		takesNext, global := globals[name]
+		if !global {
+			break
+		}
+		if takesNext && !attached {
+			if i++; i < len(words) && words[i] == "" {
+				return false // no word at all, or several
+			}
+		}
+	}
+	if i >= len(words) {
+		return false
+	}
+	sub := words[i]
+	return sub != "" && sub != rule[1] && !strings.HasPrefix(sub, "-") && !strings.ContainsAny(sub, "*?[{"+oneWord)
 }
 
 func suggestCommandPrefix(argv []string) string {
@@ -491,7 +544,7 @@ func suggestCommandPrefix(argv []string) string {
 		return ""
 	}
 	if len(argv) >= 2 && !strings.HasPrefix(argv[1], "-") {
-		if subcommandTools[argv[0]] || argv[0] == "make" {
+		if _, ok := subcommandTools[argv[0]]; ok || argv[0] == "make" {
 			return argv[0] + " " + argv[1]
 		}
 	}

@@ -382,3 +382,38 @@ func TestShellDenyRulesJudgeWhatALeadingGlobMatches(t *testing.T) {
 	mustWrite(t, filepath.Join(f.worktree, "-rf"), "x\n")
 	runShellCases(t, f, deny("rm *", "rm ?rf build"))
 }
+
+// The subcommand is readable behind the tool's own options even when one of
+// their values is a variable, and a program that only reads its arguments runs
+// none of them.
+func TestShellDenyRulesSeeTheSubcommandBehindGlobalOptions(t *testing.T) {
+	t.Parallel()
+	rules := []string{"git push", "kubectl delete", "npm publish"}
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto", DenyCommands: rules},
+		{DefaultMode: "auto", AskCommands: rules},
+	} {
+		f := newFixture(t, perm, true)
+		runShellCases(t, f, allow(
+			`git --no-pager diff "$base"`,
+			`grep git "$f"`,
+			"which git $x",
+			`echo kubectl "$x"`,
+			`kubectl -n "$ns" get pods`,
+			`kubectl --namespace="$ns" get pods`,
+			`npm --prefix "$d" test`,
+		))
+		runShellCases(t, f, ask(
+			`git --no-pager "$verb"`,
+			`kubectl -n "$ns" "$verb" pods`,
+			"kubectl -n $ns get pods", // may be no word at all, or several
+			`kubectl -n "${a[@]}" get pods`,
+			`kubectl -n "$@" get pods`,
+			`kubectl --unknown "$ns" get pods`,
+			`npm --prefix "$d" $cmd`,
+			`env $E grep git "$f"`,
+			`flock x grep git "$f"`,
+			`git -C "$d" "$verb"`,
+		))
+	}
+}
