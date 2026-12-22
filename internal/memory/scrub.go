@@ -24,21 +24,18 @@ const (
 const (
 	keyBegin = `-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`
 	keyEnd   = `-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`
-	// The lines that may follow a BEGIN line: base64 body, a short last line
-	// of it, and a blank line or armor header before it.
-	keyBody   = `[^\n]*[A-Za-z0-9+/]{40}[^\n]*`
-	keyTail   = `[ \t]*=?[A-Za-z0-9+/]+={0,2}[ \t]*(?m:$)`
-	keyHeader = `[ \t]*(?:(?:Proc-Type|DEK-Info|Version|Comment|Charset|MessageID|Hash):[^\n]*)?`
 )
 
 // privateKeyRe matches a PEM or PGP private key block; without its END line it
-// runs to the end of the text. keyBlockRe is its form for a whole file, where
-// an unfinished block ends with its last line of key material, so that one
-// mention of a BEGIN line does not take the rest of the file with it.
+// runs to the end of the text.
 var (
 	privateKeyRe = regexp.MustCompile(`(?s)` + keyBegin + `.*?(?:` + keyEnd + `|\z)`)
-	keyBlockRe   = regexp.MustCompile(keyBegin + `(?:(?s:.*?)` + keyEnd +
-		`|[^\n]*(?:\n(?:` + keyBody + `|` + keyTail + `|` + keyHeader + `))*)`)
+	keyBeginRe   = regexp.MustCompile(keyBegin)
+	keyEndRe     = regexp.MustCompile(keyEnd)
+	// keyMaterialRe matches a line, or a line of an escaped string, that
+	// starts with a long run of base64, as the body of a key does whatever
+	// quotes, list marker or comment sign surround it.
+	keyMaterialRe = regexp.MustCompile(`(?m)(?:^|\\[rn])[^A-Za-z0-9\n]*[A-Za-z0-9+/]{32}`)
 )
 
 // secretPairRes match NAME=value and NAME: value (env files, YAML, JSON and
@@ -91,13 +88,20 @@ var secretTokenRes = []*regexp.Regexp{
 
 // RedactPrivateKeys replaces private key blocks with [redacted] and keeps the
 // number of lines, for text that is cut into pieces afterwards: a piece from
-// the middle of a key carries nothing to recognize it by.
+// the middle of a key carries nothing to recognize it by. A BEGIN line with no
+// END line and no key material after it is only a mention, in documentation or
+// a parser: it stays, so the text after it can still be found, and whatever
+// scrubs one of the pieces takes it from there.
 func RedactPrivateKeys(s string) string {
-	return keyBlockRe.ReplaceAllStringFunc(s, func(m string) string {
+	return privateKeyRe.ReplaceAllStringFunc(s, func(block string) string {
+		body := block[len(keyBeginRe.FindString(block)):]
+		if !keyEndRe.MatchString(body) && !keyMaterialRe.MatchString(body) {
+			return block
+		}
 		// The marker goes after the block's newlines, so that a key at the end
 		// of the text still leaves the same number of lines.
-		block := strings.TrimRight(m, " \t\n")
-		return strings.Repeat("\n", strings.Count(block, "\n")) + redacted + m[len(block):]
+		trimmed := strings.TrimRight(block, " \t\n")
+		return strings.Repeat("\n", strings.Count(trimmed, "\n")) + redacted + block[len(trimmed):]
 	})
 }
 
