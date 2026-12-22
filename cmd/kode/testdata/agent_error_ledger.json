@@ -96,7 +96,8 @@
       "class": "An effect with an owning package (terminal, environment, child process, HTTP client, root context) reached from elsewhere or under another name",
       "examples": [
         "cmd/kode was exempt from every forbidigo rule, so os.Getenv, exec.CommandContext and http.DefaultClient passed there (reproduced on main @ 95c0bdf)",
-        "os.ExpandEnv, debug.PrintStack, flag.CommandLine, syscall.Write, execabs and &http.Client{} passed everywhere (reproduced on main @ 95c0bdf)"
+        "os.ExpandEnv, debug.PrintStack, flag.CommandLine, syscall.Write, execabs and &http.Client{} passed everywhere (reproduced on main @ 95c0bdf)",
+        "a constant holding /dev/tty reached os.OpenFile unreported (reproduced on main @ 95c0bdf)"
       ],
       "checks": ["forbidigo", "depguard"]
     }

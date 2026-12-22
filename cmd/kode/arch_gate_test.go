@@ -189,12 +189,9 @@ var fdWriters = map[string]map[string]bool{
 	pkgUnix:   {"Write": true, "Pwrite": true},
 }
 
-// pathOpeners open a file by name.
-var pathOpeners = map[string]map[string]bool{
-	"os":      {"Open": true, "OpenFile": true, "Create": true},
-	"syscall": {"Open": true},
-	pkgUnix:   {"Open": true, "Openat": true},
-}
+// terminalPathAllowedFiles may spell a terminal device path: they classify
+// paths found in shell commands and open nothing.
+var terminalPathAllowedFiles = map[string]bool{"internal/agent/paths.go": true}
 
 func isTerminalDevicePath(p string) bool {
 	switch p {
@@ -229,7 +226,7 @@ func isStdFDLiteral(expr ast.Expr) bool {
 
 // checkNoDirectTerminalOutput rejects every way of reaching the terminal from
 // internal packages outside internal/ui: the os/syscall/unix standard streams,
-// os.NewFile, opening a terminal device, writing to descriptors 0-2, the
+// os.NewFile, naming a terminal device, writing to descriptors 0-2, the
 // package-level fmt, log and log/slog printers, and the print/println builtins.
 // Imports are resolved by local name, and dot imports of these packages are
 // rejected because they hide the package at the call site.
@@ -262,6 +259,11 @@ func checkNoDirectTerminalOutput(fset *token.FileSet, file *ast.File, relPath st
 			if p, name, ok := importedRef(node, byName); ok && terminalRefs[p][name] {
 				report(node.Pos(), "forbidden terminal access "+p+"."+name)
 			}
+		case *ast.BasicLit:
+			// Wherever it is spelled, a constant or a variable reaches an open call.
+			if s, err := strconv.Unquote(node.Value); err == nil && isTerminalDevicePath(s) && !terminalPathAllowedFiles[slashPath] {
+				report(node.Pos(), "terminal device path "+strconv.Quote(s))
+			}
 		case *ast.CallExpr:
 			if ident, ok := node.Fun.(*ast.Ident); ok && (ident.Name == "print" || ident.Name == "println") {
 				report(node.Pos(), "builtin "+ident.Name+" writes to stderr")
@@ -273,17 +275,6 @@ func checkNoDirectTerminalOutput(fset *token.FileSet, file *ast.File, relPath st
 			}
 			if fdWriters[p][name] && len(node.Args) > 0 && isStdFDLiteral(node.Args[0]) {
 				report(node.Pos(), p+"."+name+" to a standard descriptor")
-			}
-			if pathOpeners[p][name] {
-				for _, arg := range node.Args {
-					lit, isLit := arg.(*ast.BasicLit)
-					if !isLit || lit.Kind != token.STRING {
-						continue
-					}
-					if s, err := strconv.Unquote(lit.Value); err == nil && isTerminalDevicePath(s) {
-						report(node.Pos(), p+"."+name+" of terminal device "+strconv.Quote(s))
-					}
-				}
 			}
 		}
 		return true
@@ -689,7 +680,6 @@ import (
 	"syscall"
 	_ "log/slog"
 )
-var deny = map[string]bool{"/dev/tty": true}
 func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.Write(fd, b); _, _ = syscall.Write(7, b) }
 `)
 		if got := checkNoDirectTerminalOutput(fset, f, "internal/tools/ok.go"); len(got) != 0 {

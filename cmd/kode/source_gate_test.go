@@ -143,3 +143,29 @@ func TestBuildConstraintsKeepEveryFileLinted(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminalDevicePathIsRejectedWhereverItIsSpelled(t *testing.T) {
+	t.Parallel()
+
+	const rel = "internal/tools/bad.go"
+	for name, src := range map[string]string{
+		"constant": "import \"os\"\nconst ttyPath = \"/dev/tty\"\nfunc leak() { _, _ = os.OpenFile(ttyPath, os.O_WRONLY, 0) }",
+		"variable": "var errPath = \"/dev/stderr\"",
+		"map key":  "var ports = map[string]bool{\"/dev/pts/0\": true}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fset, f := parseGateFixture(t, rel, "package tools\n"+src+"\n")
+			if got := checkNoDirectTerminalOutput(fset, f, rel); len(got) != 1 || got[0].Gate != "no-direct-terminal-io" {
+				t.Fatalf("violations = %+v, want one", got)
+			}
+		})
+	}
+	t.Run("the file that classifies paths in shell commands", func(t *testing.T) {
+		t.Parallel()
+		fset, f := parseGateFixture(t, "internal/agent/paths.go", "package agent\nvar device = map[string]bool{\"/dev/tty\": true}\n")
+		if got := checkNoDirectTerminalOutput(fset, f, "internal/agent/paths.go"); len(got) != 0 {
+			t.Fatalf("violations = %+v, want none", got)
+		}
+	})
+}
