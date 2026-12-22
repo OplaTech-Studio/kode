@@ -19,11 +19,16 @@ type gitignoreCase struct {
 }
 
 func gitignoreCases() []gitignoreCase {
-	// git ignores case where the file system does, as on macOS.
+	// git ignores case where the file system does, and composes accented
+	// names, as on macOS.
+	const composed, decomposed = "b\u00ed", "bi\u0301"
 	otherCase := []string{".gitignore", "Gen/x.go", "main.go"}
+	otherSpelling := []string{".gitignore", decomposed + "/k.txt", "ok.txt"}
 	if runtime.GOOS == "darwin" {
 		otherCase = []string{".gitignore", "main.go"}
+		otherSpelling = []string{".gitignore", "ok.txt"}
 	}
+	hyphens := []string{"local-config.txt", "local_config.txt", "localx"}
 	return []gitignoreCase{
 		{"double star then negated child", "gen/**\n!gen/keep.go\n",
 			[]string{"gen/keep.go", "gen/drop.go", "main.go"}, []string{".gitignore", "gen/keep.go", "main.go"}},
@@ -50,6 +55,27 @@ func gitignoreCases() []gitignoreCase {
 		{"directory only", "gen/\n",
 			[]string{"gen/a.go", "sub/gen/b.go", "sub/gen.go"}, []string{".gitignore", "sub/gen.go"}},
 		{"other letter case", "gen/\n", []string{"Gen/x.go", "main.go"}, otherCase},
+		{"hyphen last in a class", "local[_-]*\n", hyphens, []string{".gitignore", "localx"}},
+		{"hyphen first in a class", "local[-_]*\n", hyphens, []string{".gitignore", "localx"}},
+		{"hyphen among others", "*[-.]private.txt\n",
+			[]string{"a-private.txt", "a.private.txt", "a_private.txt"}, []string{".gitignore", "a_private.txt"}},
+		{"hyphen after a range", "v[a-c-]\n", []string{"va", "vb", "v-", "vd"}, []string{".gitignore", "vd"}},
+		{"negated hyphen", "v[!-]\n", []string{"v-", "va"}, []string{".gitignore", "v-"}},
+		{"reversed range", "v[c-a]\n", []string{"va", "vc"}, []string{".gitignore", "va"}},
+		{"punctuation class", "a[[:punct:]]b\n",
+			[]string{"a-b", "a_b", "a]b", "a[b", "a~b", "axb"}, []string{".gitignore", "axb"}},
+		{"unknown class name", "v[[:nope:]]\n", []string{"v:", "vn"}, []string{".gitignore", "v:", "vn"}},
+		{"class without a closing colon", "v[[:]\n", []string{"v:", "va"}, []string{".gitignore", "va"}},
+		{"double slash", "gen//x\n//top\nout//\n",
+			[]string{"gen/x", "top", "out/y"}, []string{".gitignore", "gen/x", "out/y", "top"}},
+		{"trailing tab", "a.txt\t\nb.txt\t \n", []string{"a.txt", "b.txt"}, []string{".gitignore", "a.txt", "b.txt"}},
+		{"three stars as a directory", "a/***/k.txt\n***/z.txt\n",
+			[]string{"a/k.txt", "a/b/c/k.txt", "q/r/z.txt", "k.txt"}, []string{".gitignore", "k.txt"}},
+		{"negated class of a slash", "v[!/]\n", []string{"va", "v-", "vab"}, []string{".gitignore", "vab"}},
+		{"slash in a class anchors", "x[!/]\n", []string{"xa", "d/xa"}, []string{".gitignore", "d/xa"}},
+		{"dot segment", "./va\nd/.\n", []string{"va", "d/k"}, []string{".gitignore", "d/k", "va"}},
+		{"composed rule, decomposed name", composed + "/\n",
+			[]string{decomposed + "/k.txt", "ok.txt"}, otherSpelling},
 	}
 }
 
