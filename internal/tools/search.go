@@ -26,6 +26,11 @@ const (
 	maxGrepFileSize     = 4 << 20 // 4 MiB
 	maxGrepLineDisplay  = 300
 	grepBinarySniffSize = 4096
+	maxUnsearchedShown  = 5
+
+	// Why grep did not search a file.
+	notRegular = "not a regular file"
+	binaryFile = "binary"
 )
 
 type globArgs struct {
@@ -209,10 +214,9 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	}
 
 	var walked walkedFiles
-	if !info.IsDir() {
-		if info.Mode().IsRegular() {
-			walked.files = []string{filepath.ToSlash(subPath)}
-		}
+	named := !info.IsDir() // one file, so even a binary one is reported
+	if named {
+		walked.files = []string{filepath.ToSlash(subPath)}
 	} else {
 		var walkFailure *CallOutput
 		walked, walkFailure = t.state.listWorkspaceFiles(ctx, subPath, "grep")
@@ -227,6 +231,7 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	includeGlob := normalizeSlashGlob(args.Include)
 	matches := make([]string, 0, 32)
 	totalMatches := 0
+	included := 0
 
 	for _, relSlash := range walked.files {
 		if err := ctx.Err(); err != nil {
@@ -237,14 +242,18 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 				continue
 			}
 		}
-		t.grepSingleFile(relSlash, re, &matches, &totalMatches)
+		included++
+		if why := t.grepSingleFile(relSlash, re, &matches, &totalMatches); why != "" && (named || why != binaryFile) {
+			walked.unsearched = append(walked.unsearched, relSlash+" ("+why+")")
+		}
 	}
 
 	if totalMatches == 0 {
-		return CallOutput{
-			Content: "no matches found for pattern " + args.Pattern + walked.note(),
-			Summary: "0 matches",
-		}, nil
+		content := "no matches found for pattern " + args.Pattern
+		if includeGlob != "" && included == 0 {
+			content = "no files to search matching include " + args.Include
+		}
+		return CallOutput{Content: content + walked.note(), Summary: "0 matches"}, nil
 	}
 
 	var b strings.Builder
@@ -259,28 +268,13 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	}, nil
 }
 
-func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[]string, totalMatches *int) {
-	relOS := filepath.FromSlash(relSlash)
-	f, err := t.state.wsRoot.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return
+// grepSingleFile collects the matching lines of one file. It returns why the
+// file was not searched, or "".
+func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[]string, totalMatches *int) string {
+	data, why := readGrepTarget(t.state.wsRoot, filepath.FromSlash(relSlash))
+	if why != "" {
+		return why
 	}
-	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxGrepFileSize {
-		return
-	}
-
-	data, err := io.ReadAll(io.LimitReader(f, maxGrepFileSize))
-	if err != nil {
-		return
-	}
-	sniff := data[:min(len(data), grepBinarySniffSize)]
-	if bytes.IndexByte(sniff, 0) >= 0 {
-		return
-	}
-
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 64*1024), maxGrepFileSize+1024)
 	lineNo := 0
@@ -298,6 +292,36 @@ func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[
 			}
 		}
 	}
+	return ""
+}
+
+// readGrepTarget returns the text of a file grep can search, or why it cannot.
+func readGrepTarget(root *os.Root, relOS string) (data []byte, why string) {
+	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, "unreadable"
+	}
+	defer func() { _ = f.Close() }()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, "unreadable"
+	}
+	if !info.Mode().IsRegular() {
+		return nil, notRegular
+	}
+	// One byte past the limit tells a file that is too large from one that
+	// just fits, whatever size it reported.
+	data, err = io.ReadAll(io.LimitReader(f, maxGrepFileSize+1))
+	switch {
+	case err != nil:
+		return nil, "unreadable"
+	case len(data) > maxGrepFileSize:
+		return nil, fmt.Sprintf("over %d MiB", maxGrepFileSize>>20)
+	case bytes.IndexByte(data[:min(len(data), grepBinarySniffSize)], 0) >= 0:
+		return nil, binaryFile
+	}
+	return data, ""
 }
 
 // searchStart resolves a search path to where it really lands, so files below
@@ -380,18 +404,27 @@ func statWorkspaceEntry(root *os.Root, subPath string) (os.FileInfo, *CallOutput
 
 // walkedFiles is what a workspace search covers and what it had to leave out.
 type walkedFiles struct {
-	files  []string
-	denied int // files and directories the read rules refuse
+	files      []string
+	unsearched []string // "path (why)"
+	denied     int      // files and directories the read rules refuse
 }
 
 // note tells the model what a search left out, so that an empty result is not
 // read as "it does not exist". It gives no names for denied paths, and is ""
 // when nothing was left out.
 func (w walkedFiles) note() string {
-	if w.denied == 0 {
-		return ""
+	note := ""
+	if n := len(w.unsearched); n > 0 {
+		list := strings.Join(w.unsearched[:min(n, maxUnsearchedShown)], ", ")
+		if n > maxUnsearchedShown {
+			list += fmt.Sprintf(" and %d more", n-maxUnsearchedShown)
+		}
+		note = "\n(not searched: " + list + ")"
 	}
-	return fmt.Sprintf("\n(left out by deny rules: %d paths)", w.denied)
+	if w.denied > 0 {
+		note += fmt.Sprintf("\n(left out by deny rules: %d paths)", w.denied)
+	}
+	return note
 }
 
 func (s *sharedFSState) listWorkspaceFiles(ctx context.Context, startRel, toolName string) (walkedFiles, *CallOutput) {
@@ -417,6 +450,7 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string)
 		}
 		if walkErr != nil {
 			if d != nil && d.IsDir() {
+				out.unsearched = append(out.unsearched, p+"/ (unreadable)")
 				return fs.SkipDir
 			}
 			return walkErr
