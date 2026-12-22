@@ -1033,3 +1033,64 @@ func TestLoopTellsTheModelItsRealBudgetAtMilestones(t *testing.T) {
 		})
 	}
 }
+
+// Ctrl+C while more calls are queued than run at once: calls already running
+// may finish normally, and every call must still be answered, or the session
+// can never be sent again.
+func TestLoopCancelWithQueuedParallelCallsAnswersEveryCall(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		tool  string
+		risk  agent.ToolRisk
+		calls int
+	}{
+		{"read_file", agent.ToolRiskReadOnly, 24},
+		{"task", agent.ToolRiskSubagent, 8},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var running atomic.Int32
+			tool := simpleTool(tc.tool, tc.risk, func(c context.Context, _ json.RawMessage) (agent.ToolResult, error) {
+				// Like the real read_file: ctx is checked at the start only.
+				if err := c.Err(); err != nil {
+					return agent.ToolResult{}, err
+				}
+				running.Add(1)
+				<-c.Done()
+				return agent.ToolResult{Content: "body"}, nil
+			})
+			calls := make([]llm.ToolCall, tc.calls)
+			for i := range calls {
+				calls[i] = llm.ToolCall{ID: fmt.Sprintf("c%d", i), Name: tc.tool, Arguments: `{}`}
+			}
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{tc.tool: tool}}
+			sess, loop := newTestLoop(t, &scriptedLoopClient{steps: []scriptedStep{toolResp(calls...)}}, exec, agent.LoopOptions{})
+			go func() {
+				// Cancel once every slot is taken and the other calls wait.
+				for prev := int32(0); prev == 0 || running.Load() != prev; time.Sleep(50 * time.Millisecond) {
+					prev = running.Load()
+				}
+				cancel()
+			}()
+
+			if _, err := loop.RunTurn(ctx, "go", agent.TurnHooks{}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("RunTurn err = %v, want context.Canceled", err)
+			}
+			hist := sess.History()
+			assertValidHistory(t, hist)
+			results := map[string]int{}
+			for _, m := range hist {
+				if m.Role == llm.RoleTool {
+					results[m.Content]++
+				}
+			}
+			ran := int(running.Load())
+			if ran >= tc.calls || results["body"] != ran || results["interrupted before this tool call finished"] != tc.calls-ran {
+				t.Fatalf("%d of %d calls ran, results = %v", ran, tc.calls, results)
+			}
+		})
+	}
+}

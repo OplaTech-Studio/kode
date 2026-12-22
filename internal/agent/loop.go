@@ -1061,6 +1061,16 @@ func (l *Loop) runParallelSlice(
 	sem := make(chan struct{}, max(1, concurrency))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	// Every call leaves a result or an error behind: one with neither would be
+	// committed to the session as an empty message.
+	giveUp := func(cause error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err == nil {
+			err = cause
+			cancel()
+		}
+	}
 
 	for slot := start; slot < end; slot++ {
 		wg.Go(func() {
@@ -1069,6 +1079,7 @@ func (l *Loop) runParallelSlice(
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-groupCtx.Done():
+				giveUp(groupCtx.Err())
 				return
 			}
 
@@ -1082,15 +1093,12 @@ func (l *Loop) runParallelSlice(
 			}
 
 			res, runErr := l.runTool(groupCtx, tc, events[slot], hooks)
-			mu.Lock()
-			defer mu.Unlock()
 			if runErr != nil {
-				if err == nil {
-					err = runErr
-					cancel()
-				}
+				giveUp(runErr)
 				return
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			// Each goroutine writes only its own slot, so results keep the
 			// original tool_call_id order.
 			results[slot] = toolMessage(tc.ID, res)
