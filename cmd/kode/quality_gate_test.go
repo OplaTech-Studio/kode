@@ -892,6 +892,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		ruleLintSuppression: true, "ratchet": true, "review-date": true, "tree-unchanged": true,
 		"deadcode": true, "unparam": true,
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
+		"hidden-package": true,
 	}
 	traced := map[string]bool{}
 	for _, e := range ledger.Entries {
@@ -930,7 +931,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 			checkTargets = strings.Fields(deps)
 		}
 	}
-	for _, target := range []string{"deadcode", "binary-budget", "ratchet"} {
+	for _, target := range []string{"packages", "deadcode", "binary-budget", "ratchet"} {
 		if !slices.Contains(checkTargets, target) {
 			t.Errorf("Makefile: check %q is in the ledger but make check no longer runs it (check: %v)", target, checkTargets)
 		}

@@ -1,4 +1,4 @@
-.PHONY: run build test test-integration bench lint fmt vuln deadcode binary-budget ratchet touched-coverage check
+.PHONY: run build test test-integration bench lint fmt vuln packages deadcode binary-budget ratchet touched-coverage check
 
 # Link-time version stamp read by `kode --version` (see cmd/kode/version.go).
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -33,6 +33,22 @@ fmt:
 
 vuln:
 	go tool govulncheck ./...
+
+# lint, deadcode, test and vuln check what ./... matches. Anything of this
+# module that is built but not matched (testdata, an underscore or hidden
+# directory, a go.mod ignore, a replaced module, vendor) would ship unchecked.
+# go list writes to files, so that a failing go list fails the target.
+packages:
+	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	gomod=$$(go env GOMOD); root=$$(dirname "$$gomod"); \
+	for os in darwin linux; do for cgo in 0 1; do \
+		GOOS=$$os CGO_ENABLED=$$cgo go list -tags integration -f '{{.Dir}}' ./... > "$$tmp/listed"; \
+		GOOS=$$os CGO_ENABLED=$$cgo go list -tags integration -deps -test -f '{{if not .Standard}}{{.Dir}}{{end}}' ./... > "$$tmp/built"; \
+		sort -u "$$tmp/listed" > "$$tmp/matched"; \
+		awk -v root="$$root" '$$0 == root || index($$0, root "/") == 1' "$$tmp/built" | sort -u > "$$tmp/own"; \
+		comm -13 "$$tmp/matched" "$$tmp/own" >> "$$tmp/unchecked"; \
+	done; done; \
+	if [ -s "$$tmp/unchecked" ]; then echo "built, but not matched by ./..., so nothing lints or tests it:"; sort -u "$$tmp/unchecked"; exit 1; fi
 
 # A function is dead when no command reaches it on any platform: deadcode runs
 # for darwin and linux (cgo off, so any host gets the same answer) and only
@@ -96,4 +112,4 @@ touched-coverage:
 	"$$tmp/kode.test" touched-coverage "$$tmp/diff" "$$tmp/cover.out"
 
 # Definition of done for every change.
-check: fmt lint deadcode binary-budget ratchet test vuln
+check: fmt lint packages deadcode binary-budget ratchet test vuln

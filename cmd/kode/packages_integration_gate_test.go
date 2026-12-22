@@ -1,0 +1,87 @@
+//go:build integration
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// makeIn runs the repository's Makefile from dir, away from the caller's make
+// flags, and returns what it printed.
+func makeIn(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "make", append([]string{"-f", filepath.Join(repoRootDir(t), "Makefile")}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "MAKEFLAGS=", "MFLAGS=")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range files {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// A package that is built but not matched by ./... is linted, tested and
+// scanned by nothing, so make packages must name it.
+func TestMakePackagesNamesEveryUncheckedPackage(t *testing.T) {
+	const (
+		goMod = "module example.test/m\n\ngo 1.25\n"
+		lib   = "package warm\n\nconst Name = \"warm\"\n"
+		use   = "package main\n\nimport _ %q\n\nfunc main() {}\n"
+	)
+	importing := func(path string) string { return strings.Replace(use, "%q", `"`+path+`"`, 1) }
+
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string // the directory reported, "" when the module is clean
+	}{
+		{"clean module", map[string]string{"go.mod": goMod, "main.go": importing("example.test/m/warm"), "warm/warm.go": lib}, ""},
+		{"testdata", map[string]string{"go.mod": goMod, "main.go": importing("example.test/m/testdata/warm"), "testdata/warm/warm.go": lib},
+			"testdata/warm"},
+		{"underscore directory", map[string]string{"go.mod": goMod, "main.go": importing("example.test/m/_warm"), "_warm/warm.go": lib}, "_warm"},
+		{"ignored in go.mod", map[string]string{"go.mod": goMod + "\nignore ./warm\n", "main.go": importing("example.test/m/warm"), "warm/warm.go": lib},
+			"warm"},
+		{"hidden module behind replace", map[string]string{
+			"go.mod":       goMod + "\nrequire example.invalid/warm v0.0.0\n\nreplace example.invalid/warm => ./.warm\n",
+			"main.go":      importing("example.invalid/warm"),
+			".warm/go.mod": "module example.invalid/warm\n\ngo 1.25\n", ".warm/warm.go": lib,
+		}, ".warm"},
+		{"imported on linux only", map[string]string{
+			"go.mod": goMod, "main.go": "package main\n\nfunc main() {}\n",
+			"warm_linux.go": "package main\n\nimport _ \"example.test/m/_warm\"\n", "_warm/warm.go": lib,
+		}, "_warm"},
+		{"imported by a test only", map[string]string{
+			"go.mod": goMod, "main.go": "package main\n\nfunc main() {}\n",
+			"main_test.go": "package main\n\nimport _ \"example.test/m/_warm\"\n", "_warm/warm.go": lib,
+		}, "_warm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := makeIn(t, writeTree(t, tc.files), "packages")
+			if tc.want == "" {
+				if err != nil {
+					t.Fatalf("make packages = %v\n%s", err, out)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(out, "/"+tc.want+"\n") {
+				t.Fatalf("make packages = %v, want it to fail naming %s\n%s", err, tc.want, out)
+			}
+		})
+	}
+}

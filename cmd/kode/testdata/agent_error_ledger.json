@@ -83,9 +83,10 @@
         "make check runs fmt before lint, so CI reformatted unformatted code and then passed it (reproduced on main @ 9c12baf)",
         "a debt entry typed into quality_baseline.json by hand, for a new 400-line function and with a review date in 2020, passed; so did the review date \"whenever\" (reproduced on main @ 9c12baf)",
         "a package named internal/plans was skipped by every repository gate, because plans was skipped at any depth (reproduced on main @ 9c12baf)",
-        "a bare nolint comment let internal/textutil read the environment with no reason recorded (reproduced on main @ 9c12baf)"
+        "a bare nolint comment let internal/textutil read the environment with no reason recorded (reproduced on main @ 9c12baf)",
+        "a package under testdata, an underscore or hidden directory, or a go.mod ignore was built into kode while ./... matched none of them, so nothing linted or tested it (reproduced on main @ 95c0bdf)"
       ],
-      "checks": ["ratchet", "review-date", "tree-unchanged", "lint-suppression"]
+      "checks": ["ratchet", "review-date", "tree-unchanged", "lint-suppression", "hidden-package"]
     }
   ],
   "unchecked": [
