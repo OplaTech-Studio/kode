@@ -185,8 +185,8 @@ func startsWithDotDot(e ast.Expr) bool {
 
 // checkQualityOwnership finds logic that has an owning package written
 // somewhere else: deciding whether a path escapes a directory by comparing
-// its spelling with "..", and the loop that moves a byte offset to a rune
-// start to cut a string without splitting a UTF-8 sequence.
+// its spelling, and the loop that moves a byte offset to a rune boundary to
+// cut a string without splitting a UTF-8 sequence.
 func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFinding {
 	if s.isTest() {
 		return nil
@@ -204,7 +204,7 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 				return prefixRule(n, byName)
 			}
 		case *ast.ForStmt:
-			if isRuneStartBackoff(n.Cond, byName) && s.dir() != utf8TruncationOwner {
+			if searchesRuneBoundary(n.Cond, byName) && s.dir() != utf8TruncationOwner {
 				return ruleUTF8BackoffLoop
 			}
 		}
@@ -239,29 +239,6 @@ func countByFunc(fset *token.FileSet, s qualitySource, match func(ast.Node) stri
 		})
 	}
 	return slices.Collect(maps.Values(found))
-}
-
-// isRuneStartBackoff matches a loop condition that moves a byte offset until
-// it reaches a rune start, "i > 0 && !utf8.RuneStart(...)" to cut a head or
-// "i < len(s) && !utf8.RuneStart(...)" to cut a tail, in either operand order.
-func isRuneStartBackoff(cond ast.Expr, byName map[string]string) bool {
-	and, ok := cond.(*ast.BinaryExpr)
-	if !ok || and.Op != token.LAND {
-		return false
-	}
-	isNotRuneStart := func(e ast.Expr) bool {
-		u, ok := e.(*ast.UnaryExpr)
-		if !ok || u.Op != token.NOT {
-			return false
-		}
-		call, ok := u.X.(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		pkg, name, ok := importedRef(call.Fun, byName)
-		return ok && pkg == "unicode/utf8" && name == "RuneStart"
-	}
-	return isNotRuneStart(and.X) || isNotRuneStart(and.Y)
 }
 
 // cloneFunc is one function prepared for clone comparison.

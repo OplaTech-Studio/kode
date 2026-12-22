@@ -28,7 +28,8 @@
       "id": "L3",
       "class": "The loop that moves a byte offset to a rune start (back to cut a head, forward to cut a tail), so a cut never splits a UTF-8 sequence, rewritten per package",
       "examples": [
-        "10 functions across 7 packages on main @ 9adc2d6; PR #23 (merged) gave it a home in internal/textutil, and the tail cut in tools.Truncator became textutil.TailUTF8"
+        "10 functions across 7 packages on main @ 9adc2d6; PR #23 (merged) gave it a home in internal/textutil, and the tail cut in tools.Truncator became textutil.TailUTF8",
+        "a cut written with &0xC0 == 0x80 or utf8.ValidString passed, as tools.trimLeadingUTF8Continuation already did (reproduced on main @ 95c0bdf)"
       ],
       "checks": ["utf8-backoff-loop"]
     },

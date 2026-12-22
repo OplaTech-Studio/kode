@@ -2714,6 +2714,13 @@
       "value": 1,
       "reason": "the machine offers no OS sandbox to run the hook in",
       "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/tools:trimLeadingUTF8Continuation",
+      "value": 1,
+      "reason": "skips continuation bytes at the front of a chunk that starts mid-sequence, at most utf8.UTFMax-1 so binary output is not swallowed; textutil cuts whole strings by length",
+      "review_by": "2027-03-31"
     }
   ]
 }

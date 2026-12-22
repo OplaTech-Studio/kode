@@ -13,6 +13,29 @@ import (
 
 const rulePathPrefix = "path-prefix-by-string"
 
+// searchesRuneBoundary reports a loop condition that looks for a UTF-8
+// boundary by hand: it asks unicode/utf8 about the bytes, or tests them against
+// the continuation bits. FullRune is left out: decoding input waits with it for
+// a whole rune.
+func searchesRuneBoundary(cond ast.Expr, byName map[string]string) bool {
+	if cond == nil {
+		return false
+	}
+	found := false
+	ast.Inspect(cond, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			pkg, name, ok := importedRef(n.Fun, byName)
+			found = found || ok && pkg == "unicode/utf8" && name != "FullRune" && name != "FullRuneInString"
+		case *ast.BasicLit:
+			v, err := strconv.ParseUint(n.Value, 0, 64)
+			found = found || n.Kind == token.INT && err == nil && (v == 0xC0 || v == 0x80)
+		}
+		return !found
+	})
+	return found
+}
+
 // prefixRule names the rule a prefix test breaks when it decides containment:
 // comparing with "..", or with a directory spelled "dir + separator".
 func prefixRule(call *ast.CallExpr, byName map[string]string) string {
@@ -83,6 +106,33 @@ func TestContainmentByPrefixIsCounted(t *testing.T) {
 			}
 			if !slices.Equal(counts, want) {
 				t.Fatalf("%s counts = %v, want %v", rulePathPrefix, counts, want)
+			}
+		})
+	}
+}
+
+func TestRuneBoundarySearchesAreCounted(t *testing.T) {
+	t.Parallel()
+
+	const head = "package p\n\nimport \"unicode/utf8\"\n\nvar _ = utf8.UTFMax\n\nfunc f(s string, n int) string {\n\t"
+	for _, tc := range []struct {
+		name, rel, loop string
+		want            bool
+	}{
+		{"continuation mask", "internal/p/a.go", "for n > 0 && s[n]&0xC0 == 0x80 {\n\t\tn--\n\t}", true},
+		{"continuation byte", "internal/p/a.go", "for n > 0 && s[n] >= 0x80 {\n\t\tn--\n\t}", true},
+		{"valid string", "internal/p/a.go", "for !utf8.ValidString(s[:n]) {\n\t\tn--\n\t}", true},
+		{"rune start alone", "internal/p/a.go", "for !utf8.RuneStart(s[n]) {\n\t\tn--\n\t}", true},
+		{"waiting for a whole rune", "internal/p/a.go", "for !utf8.FullRuneInString(s[n:]) {\n\t\tn--\n\t}", false},
+		{"an ordinary loop", "internal/p/a.go", "for n > 0 && s[n] != ' ' {\n\t\tn--\n\t}", false},
+		{"a loop without a condition", "internal/p/a.go", "for {\n\t\tbreak\n\t}", false},
+		{"textutil is its home", "internal/textutil/a.go", "for n > 0 && s[n]&0xC0 == 0x80 {\n\t\tn--\n\t}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := measureFixtures(t, map[string]string{tc.rel: head + tc.loop + "\n\treturn s[:n]\n}\n"})
+			if keys := findingKeys(got, ruleUTF8BackoffLoop); (len(keys) == 1) != tc.want {
+				t.Fatalf("%s = %q, want a finding = %v", ruleUTF8BackoffLoop, keys, tc.want)
 			}
 		})
 	}
