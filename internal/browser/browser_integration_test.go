@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -505,6 +506,41 @@ func TestIntegrationBrowserLeavingAPageWithADialogDoesNotWedge(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A frame from another site that keeps showing dialogs shares the process the
+// page is about to move into. A dialog raised there could not be answered and
+// stopped the new page for good.
+func TestIntegrationBrowserDialogsOfAForeignFrameDoNotWedgeANavigation(t *testing.T) {
+	var port string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/next":
+			time.Sleep(150 * time.Millisecond)
+			_, _ = w.Write([]byte(`<title>Next</title><h1>next page</h1>`))
+		case "/noisy":
+			_, _ = w.Write([]byte(`<script>setInterval(() => alert("n"), 1)</script>`))
+		default:
+			_, _ = fmt.Fprintf(w, `<title>Start</title><iframe src="http://localhost:%[1]s/noisy"></iframe>
+<button onclick="location.href='http://localhost:%[1]s/next'">Go</button>`, port)
+		}
+	}))
+	defer srv.Close()
+	port = srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	ib := startIntegrationBrowser(t, func(cfg *config.Config, opts *browser.ManagerOptions) {
+		shortLimits(cfg, opts)
+		cfg.Permissions.AllowDomains = []string{"127.0.0.1", "localhost"}
+	})
+	for round := range 4 {
+		ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+		ref := findRefForLabel(t, ib.run(t, "browser_snapshot", map[string]any{}).Content, "button", "Go")
+		ib.run(t, "browser_click", map[string]any{"ref": ref})
+		time.Sleep(500 * time.Millisecond) // the server answers after 150 ms
+		if snap := ib.run(t, "browser_snapshot", map[string]any{}); !strings.Contains(snap.Content, "next page") {
+			t.Fatalf("round %d, after leaving for the frame's site:\n%s", round, snap.Content)
+		}
 	}
 }
 

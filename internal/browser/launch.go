@@ -40,6 +40,10 @@ func chromeLaunchArgs(profileDir, proxyAddr string) []string {
 		// the active one, and an ongoing navigation moves the DevTools session
 		// to the next document while the old one can still raise a dialog.
 		"--disable-features=BackForwardCache,RenderDocument",
+		// A frame from another origin can share the process the page is about
+		// to move into, and a dialog it raises then cannot be answered either.
+		// Such a frame gets no dialog at all, the same answer kode would give.
+		"--enable-features=SuppressDifferentOriginSubframeJSDialogs",
 		"--incognito",
 		"about:blank",
 	}
