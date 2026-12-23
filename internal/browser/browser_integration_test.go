@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -502,6 +503,44 @@ func TestIntegrationBrowserLeavingAPageWithADialogDoesNotWedge(t *testing.T) {
 				if next.IsError || !strings.Contains(next.Content, `title="Next"`) || !strings.Contains(snap.Content, "next page") {
 					t.Fatalf("round %d, leaving the page:\n%s\n%s", round, next.Content, snap.Content)
 				}
+			}
+		})
+	}
+}
+
+// A click that took effect is not reported as a failure when the page is too
+// busy to answer afterwards, or while still inside the click handler.
+func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
+	const busy = `const end = Date.now() + 3500; while (Date.now() < end);`
+	for name, handler := range map[string]string{
+		"busy after the handler": `fetch('/paid', {method: 'POST'}); setTimeout(() => { ` + busy + ` }, 0)`,
+		"busy in the handler":    `fetch('/paid', {method: 'POST'}); ` + busy,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var paid atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					paid.Add(1)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<title>Shop</title><button onclick="` + handler + `">Pay</button>`))
+			}))
+			defer srv.Close()
+			ib := startIntegrationBrowser(t, func(cfg *config.Config, opts *browser.ManagerOptions) {
+				localServerOnly(cfg, opts)
+				opts.CallTimeout = 2 * time.Second
+			})
+			ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+			ref := findRefForLabel(t, ib.run(t, "browser_snapshot", map[string]any{}).Content, "button", "Pay")
+
+			out := ib.run(t, "browser_click", map[string]any{"ref": ref})
+			if out.IsError || !strings.Contains(out.Content, "The click was sent") {
+				t.Errorf("click on a busy page = %+v", out)
+			}
+			time.Sleep(2 * time.Second) // the page is free again
+			if n := paid.Load(); n != 1 {
+				t.Errorf("the server saw %d payments, want 1", n)
 			}
 		})
 	}

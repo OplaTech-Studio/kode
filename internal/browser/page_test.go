@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -217,6 +218,48 @@ func TestBrowserAnswersJavaScriptDialogs(t *testing.T) {
 			}
 			if con := h.run(t, "browser_console", map[string]any{}); !strings.Contains(con.Content, tc.line) {
 				t.Errorf("console lacks %q:\n%s", tc.line, con.Content)
+			}
+		})
+	}
+}
+
+// A click Chrome was given is never reported as failed or blocked because the
+// page is too busy to answer afterwards: the model would click again.
+func TestBrowserClickOnAPageThatStopsAnsweringIsReportedAsSent(t *testing.T) {
+	t.Parallel()
+	for name, stuck := range map[string]func(method string, params map[string]any) bool{
+		"address cannot be read": func(method string, _ map[string]any) bool { return method == "Page.getFrameTree" },
+		"title cannot be read":   func(method string, _ map[string]any) bool { return method == "Runtime.evaluate" },
+		"release never acknowledged": func(method string, params map[string]any) bool {
+			return method == "Input.dispatchMouseEvent" && params["type"] == "mouseReleased"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+			var pressed atomic.Bool
+			release := make(chan struct{})
+			t.Cleanup(func() { close(release) })
+			h.cdp.before = func(method string, params map[string]any, _ func(fakeFetchStep)) {
+				if params["type"] == "mousePressed" {
+					pressed.Store(true)
+				}
+				if pressed.Load() && stuck(method, params) {
+					<-release
+				}
+			}
+			h.run(t, "browser_open", map[string]any{"url": "https://approved.example/pay"})
+			h.run(t, "browser_snapshot", map[string]any{})
+			browser.SetTimeouts(h.mgr, time.Second, time.Second)
+
+			out := h.run(t, "browser_click", map[string]any{"ref": "e3"})
+			if out.IsError || !strings.Contains(out.Content, "The click was sent") || strings.Contains(out.Content, "approved.example") {
+				t.Fatalf("click on a page that stops answering = %+v", out)
+			}
+			for _, call := range h.cdp.sent("Runtime.callFunctionOn") {
+				if decl, _ := call["functionDeclaration"].(string); strings.Contains(decl, "this.click()") {
+					t.Fatal("the click was sent a second time through click()")
+				}
 			}
 		})
 	}

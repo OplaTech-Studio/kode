@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -1144,16 +1143,8 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 
 	_ = cdp.Call(callCtx, sid, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": backendID}, nil)
 
-	clicked, clickErr := m.dispatchMouseClick(callCtx, cdp, sid, backendID)
-	if !clicked && objID != "" {
-		clickErr = cdp.Call(callCtx, sid, "Runtime.callFunctionOn", map[string]any{
-			"objectId":            objID,
-			"functionDeclaration": `function() { if (typeof this.click === "function") { this.click(); } }`,
-			"returnByValue":       true,
-		}, nil)
-		clicked = clickErr == nil
-	}
-	if !clicked {
+	sent, clickErr := m.sendClick(callCtx, cdp, sid, backendID, objID)
+	if !sent {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return tools.CallOutput{}, ctxErr
 		}
@@ -1190,6 +1181,9 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 
 	title, afterURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_click")
 	if verifyOut != nil {
+		if verifyOut.Summary == pageNotResponding {
+			return unansweredClick(ref, op.dialogNote()), ctx.Err()
+		}
 		return *verifyOut, ctx.Err()
 	}
 	return tools.CallOutput{
@@ -1655,44 +1649,6 @@ func (m *Manager) inspectElementTargets(ctx context.Context, cdp *cdpClient, sid
 	return objectID, hrefs
 }
 
-func (m *Manager) dispatchMouseClick(ctx context.Context, cdp *cdpClient, sid string, backendID int64) (bool, error) {
-	var boxResp struct {
-		Model struct {
-			Border []float64 `json:"border"`
-		} `json:"model"`
-	}
-	if err := cdp.Call(ctx, sid, "DOM.getBoxModel", map[string]any{
-		"backendNodeId": backendID,
-	}, &boxResp); err != nil {
-		return false, err
-	}
-	b := boxResp.Model.Border
-	if len(b) < 8 {
-		return false, errors.New("empty box model")
-	}
-	minX := slices.Min([]float64{b[0], b[2], b[4], b[6]})
-	maxX := slices.Max([]float64{b[0], b[2], b[4], b[6]})
-	minY := slices.Min([]float64{b[1], b[3], b[5], b[7]})
-	maxY := slices.Max([]float64{b[1], b[3], b[5], b[7]})
-	if maxX <= minX || maxY <= minY {
-		return false, errors.New("zero-area element")
-	}
-	cx := (b[0] + b[2] + b[4] + b[6]) / 4.0
-	cy := (b[1] + b[3] + b[5] + b[7]) / 4.0
-
-	events := []map[string]any{
-		{"type": "mouseMoved", "x": cx, "y": cy},
-		{"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1},
-		{"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1},
-	}
-	for _, ev := range events {
-		if err := cdp.Call(ctx, sid, "Input.dispatchMouseEvent", ev, nil); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
 func (m *Manager) verifyCommittedPage(
 	ctx context.Context,
 	ac tools.AgentContext,
@@ -1709,11 +1665,7 @@ func (m *Manager) verifyCommittedPage(
 	}
 	// An address that cannot be read cannot be checked against the policy.
 	if err := cdp.Call(ctx, sid, "Page.getFrameTree", nil, &treeResp); err != nil {
-		return "", "", &tools.CallOutput{
-			Content: toolName + " failed: the page does not answer, so its address could not be checked (" + ui.ClipOneLine(err.Error(), 180) + "); browser_close ends a page that stays stuck",
-			Summary: "page not responding",
-			IsError: true,
-		}
+		return "", "", notResponding(toolName, err)
 	}
 	pageURL = strings.TrimSpace(treeResp.FrameTree.Frame.URL)
 
@@ -1737,6 +1689,10 @@ func (m *Manager) verifyCommittedPage(
 	parsed, err := m.validateTargetURL(ctx, pageURL)
 	if err == nil {
 		err = m.authorizeDomain(ctx, ac, toolName, parsed, false, false, "")
+	}
+	if err != nil && ctx.Err() != nil {
+		// The time ran out before the check did: that says nothing of the URL.
+		return "", "", notResponding(toolName, context.Cause(ctx))
 	}
 	if err != nil {
 		_ = cdp.Call(ctx, sid, "Page.navigate", map[string]any{"url": "about:blank"}, nil)
