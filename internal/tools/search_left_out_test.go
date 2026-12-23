@@ -89,6 +89,8 @@ func TestSearchToolsSayWhatTheyDidNotSearch(t *testing.T) {
 		{"UTF-16 text in the walk", utf16File, "grep", grep, []string{"not searched", "le.sql (UTF-16 text)", "be.sql (UTF-16 text)"}, ""},
 		{"links leading outside", outwardLinks, "grep", grep, linksOut, "out.txt"},
 		{"links leading outside in glob", outwardLinks, "glob", map[string]any{"pattern": "**/*"}, linksOut, "out.txt"},
+		{"glob below a directory that does not exist", func(*testing.T, searchEnv) {},
+			"glob", map[string]any{"pattern": "*", "path": "no-such-dir"}, []string{"glob: ", "no-such-dir"}, "no files"},
 		{"nothing left out", func(t *testing.T, e searchEnv) { e.write(t, "empty.txt", "") },
 			"grep", grep, []string{"no matches found"}, "not searched"},
 	} {

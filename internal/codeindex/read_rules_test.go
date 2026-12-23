@@ -338,3 +338,35 @@ func TestSearchFallsBackWhenServerHitsAreRefusedToTheCaller(t *testing.T) {
 		t.Errorf("hits = %q, want only main.go", paths)
 	}
 }
+
+// A hit the caller may not read sends the search to the local index. A notice
+// about rejected paths that is still pending is then the whole warning.
+func TestRefusedServerHitsStillReportRejectedPaths(t *testing.T) {
+	t.Parallel()
+	fake, srv := newStrictCodeServer(t)
+	fake.set(func(f *strictCodeServer) { f.rejectExtra = "extra/blob.go" })
+	repo := filepath.Join(t.TempDir(), "repo")
+	writeTree(t, repo, map[string]string{
+		"main.go":         "package main\n\n// zebra\nfunc main() {}\n",
+		"extra/blob.go":   "package extra\n\nfunc Blob() {}\n",
+		"secrets/keys.go": "package secrets\n\n// zebra\nfunc Zebra() {}\n",
+	})
+	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{authorizer: denyAuthorizer(t, repo)})
+	fx.settle(t)
+	fake.set(func(f *strictCodeServer) {
+		f.evilHits = []map[string]any{{
+			"rel_path": "secrets/keys.go", "start_line": 1, "end_line": 1,
+			"content": "zebra-material", "score": 1, "channels": []string{"bm25"},
+		}}
+	})
+	resp, err := fx.idx.Search(context.Background(), codeindex.SearchRequest{
+		Query:   "zebra",
+		Exclude: func(rel string) bool { return strings.HasPrefix(rel, "secrets/") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(resp.Warning, "kode server rejected some paths") {
+		t.Errorf("warning = %q, want only the notice about rejected paths", resp.Warning)
+	}
+}
