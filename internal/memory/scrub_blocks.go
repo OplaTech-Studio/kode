@@ -2,6 +2,7 @@ package memory
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -38,8 +39,9 @@ var blockRules = []blockRule{
 }
 
 var (
-	// heredocRe matches password = <<EOT; group 1 is the closing word.
-	heredocRe = regexp.MustCompile(`(?i)` + secretWord + `["']?[ \t]*=[ \t]*<<[-~]?[ \t]*["']?([a-z_][a-z0-9_]*)`)
+	// heredocRe matches password = <<EOT; group 1 is the closing word, which
+	// a placeholder such as <<YOUR_KEY>> or << parameters.key >> does not end.
+	heredocRe = regexp.MustCompile(`(?i)` + secretWord + `["']?[ \t]*=[ \t]*<<[-~]?[ \t]*["']?([a-z_][a-z0-9_]*)["']?[ \t\r]*(?:[;)#,|].*)?$`)
 
 	stringLineRe = regexp.MustCompile("^([ \\t]*[\"'`])([^\"'`\\n]*)([\"'`][ \\t]*,?[ \\t]*(?:[\\])}]+[;,]?)?[ \\t]*(?://.*|#.*)?)$")
 	listItemRe   = regexp.MustCompile(`^([ \t]*-[ \t]+["']?)([^\s"'\[\]{}#&*!<|>:]+)(["']?[ \t]*(?:#.*)?)$`)
@@ -140,6 +142,20 @@ func (b *blockRule) holds(line string, indent int) bool {
 	return text == "" || depth > indent || b.atHeader && depth == indent && strings.HasPrefix(text, "- ")
 }
 
+// heredocWord returns the closing word of the here-document line opens for a
+// secret, or "". Without that word below it is no here-document, and taking it
+// for one would redact the rest of the file.
+func heredocWord(line string, below []string) string {
+	if !strings.Contains(line, "<<") || !namesSecret(line) {
+		return ""
+	}
+	m := heredocRe.FindStringSubmatch(line)
+	if m == nil || !slices.ContainsFunc(below, func(l string) bool { return strings.TrimSpace(l) == m[1] }) {
+		return ""
+	}
+	return m[1]
+}
+
 // redactBlocks redacts, line by line, the values a header gives to a secret:
 // YAML blocks and lists, bracketed lists, parameter defaults, Secret manifests
 // and here-documents. The number of lines stays.
@@ -164,11 +180,9 @@ func redactBlocks(s string) string {
 			continue
 		}
 		// The patterns are slow, so only a line that could hold one is matched.
-		if strings.Contains(line, "<<") && namesSecret(line) {
-			if m := heredocRe.FindStringSubmatch(line); m != nil {
-				open, until = nil, m[1]
-				continue
-			}
+		if word := heredocWord(line, lines[i+1:]); word != "" {
+			open, until = nil, word
+			continue
 		}
 		open, indent = openBlock(line, i < len(secretDoc) && secretDoc[i])
 	}

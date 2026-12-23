@@ -19,6 +19,9 @@ func TestLocalIndexKeepsIdentifiersNearSecretSoundingNames(t *testing.T) {
 		{"translation file", "en.json", "{\n  \"password\": \"Password\",\n  \"forgotAccountHelp\": \"Need help?\"\n}\n", "forgotAccountHelp"},
 		{"switch case", "d.go", "package d\n\nfunc f(k Kind) {\n\tswitch k {\n\tcase Kind.QuestionToken:\n\t\tparseQuestionThing()\n\t}\n}\n", "parseQuestionThing"},
 		{"token kind field", "e.go", "package e\n\nvar lit = Literal{\n\tKind: token.INT,\n\tValue: formatIntValue(n),\n}\n", "formatIntValue"},
+		{"placeholder in angle brackets", "setup.md", "API_KEY=<<YOUR_API_KEY>>\n\n## Next\n\nrun nightly_wombat\n", "nightly_wombat"},
+		{"template parameter", "config.yml", "_authToken=<< parameters.token >>\njobs:\n  nightly_wombat:\n", "nightly_wombat"},
+		{"here-document that never closes", "g.tf", "password = <<EOT\n}\n\nresource nightly_wombat {}\n", "nightly_wombat"},
 		{"quoted case", "f.ts", "switch (k) {\n  case Kind.QuestionToken:\n    'questionDotToken';\n}\n", "questionDotToken"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
