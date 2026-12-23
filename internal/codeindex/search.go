@@ -124,6 +124,7 @@ type IndexerOptions struct {
 	// OnEmbeddingStart is called once per Indexer, just before file content is
 	// first sent to the embeddings endpoint, so the user can be told.
 	OnEmbeddingStart func(model string)
+	SelfExecutable   string // see ParseFile
 	// Added index the directories added to the worktree. The tools use them for
 	// the paths there, and Close closes them.
 	Added []*Indexer
@@ -143,6 +144,7 @@ type Indexer struct {
 	onProgress       func(done, total int)
 	onEmbeddingStart func(model string)
 	maxFiles         int
+	selfExecutable   string
 	added            []*Indexer
 	absoluteNames    bool // of an added directory, whose files are named so
 
@@ -181,6 +183,7 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 		authorizer:       opts.Authorizer,
 		onProgress:       opts.OnProgress,
 		onEmbeddingStart: opts.OnEmbeddingStart,
+		selfExecutable:   opts.SelfExecutable,
 		maxFiles:         defaultMaxIndexedFiles,
 	}
 }
@@ -273,7 +276,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 				batch.Touched = append(batch.Touched, hf.file)
 				continue
 			}
-			parsed, pErr := ParseFile(ctx, hf.file.RelPath, hf.data)
+			parsed, pErr := ParseFile(ctx, idx.selfExecutable, hf.file.RelPath, hf.data)
 			if pErr != nil {
 				return SyncStats{}, pErr
 			}

@@ -601,21 +601,21 @@
     {
       "rule": "cognitive",
       "key": "internal/codeindex:extractGoAST",
-      "value": 44,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/codeindex:extractJSTSAST",
-      "value": 67,
+      "value": 64,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/codeindex:extractRustAST",
-      "value": 47,
+      "value": 45,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

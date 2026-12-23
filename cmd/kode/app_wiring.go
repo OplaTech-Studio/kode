@@ -325,13 +325,14 @@ func (a *app) attachCodeIndex(
 		})
 	}
 	opts := codeindex.IndexerOptions{
-		Workspace:     ws,
-		WorkspaceRoot: wsRoot,
-		Store:         store,
-		Embedder:      embedder,
-		Remote:        remoteSync,
-		SubdirRules:   subdirFn,
-		Authorizer:    a.Authorizer,
+		Workspace:      ws,
+		WorkspaceRoot:  wsRoot,
+		Store:          store,
+		Embedder:       embedder,
+		Remote:         remoteSync,
+		SubdirRules:    subdirFn,
+		Authorizer:     a.Authorizer,
+		SelfExecutable: a.SelfExecutable,
 	}
 	var onWarning func(string)
 	if act := a.activity; act != nil {

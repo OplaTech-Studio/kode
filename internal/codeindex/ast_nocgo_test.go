@@ -21,7 +21,7 @@ func symbolByName(parsed codeindex.ParsedFile, name string) (codeindex.SymbolOut
 func TestFallbackGoKeepsSymbolsBeforeSyntaxError(t *testing.T) {
 	t.Parallel()
 	src := "package p\n\nfunc Good() int {\n\treturn 1\n}\n\ntype Kept struct{}\n\nfunc Broken( {\n"
-	parsed, err := codeindex.ParseFile(context.Background(), "p/broken.go", []byte(src))
+	parsed, err := codeindex.ParseFile(context.Background(), "", "p/broken.go", []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestFallbackRegexSymbolsSpanToNextSymbol(t *testing.T) {
 		"def helper():\n" + // 10
 		"    x = 1\n" + // 11
 		"    return x\n" // 12
-	parsed, err := codeindex.ParseFile(context.Background(), "pkg/store.py", []byte(src))
+	parsed, err := codeindex.ParseFile(context.Background(), "", "pkg/store.py", []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}

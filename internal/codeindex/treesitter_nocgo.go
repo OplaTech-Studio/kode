@@ -19,6 +19,8 @@ var (
 	fallbackBashRe     = regexp.MustCompile(`^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)\s*\{`)
 )
 
+func hasGrammar(string) bool { return false }
+
 func extractLanguageSymbols(_ context.Context, lang string, src []byte) ([]SymbolOutline, error) {
 	if lang == "go" {
 		return extractGoStdlibAST(src), nil

@@ -26,7 +26,7 @@ func TestLocalIndexKeepsIdentifiersNearSecretSoundingNames(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			parsed, err := codeindex.ParseFile(context.Background(), tc.file, []byte(tc.src))
+			parsed, err := codeindex.ParseFile(context.Background(), "", tc.file, []byte(tc.src))
 			if err != nil {
 				t.Fatal(err)
 			}

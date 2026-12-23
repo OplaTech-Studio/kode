@@ -17,7 +17,7 @@ func outlineOf(t *testing.T, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := codeindex.ParseFile(context.Background(), name, src)
+	parsed, err := codeindex.ParseFile(context.Background(), "", name, src)
 	if err != nil {
 		t.Fatal(err)
 	}

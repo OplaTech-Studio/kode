@@ -24,13 +24,13 @@ func TestStoreWorktreeIsolationCascadeDeleteAndVectorReuse(t *testing.T) {
 	wtBranch := "/repo/.kode/worktrees/task-1"
 
 	srcV1 := []byte("package demo\n\nfunc KeepMe() int { return 1 }\n\nfunc ChangeMe() int { return 2 }\n")
-	parsedV1, err := codeindex.ParseFile(ctx, "demo.go", srcV1)
+	parsedV1, err := codeindex.ParseFile(ctx, "", "demo.go", srcV1)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	srcBranch := []byte("package demo\n\nfunc BranchOnlySymbol() string { return \"branch\" }\n")
-	parsedBranch, err := codeindex.ParseFile(ctx, "demo.go", srcBranch)
+	parsedBranch, err := codeindex.ParseFile(ctx, "", "demo.go", srcBranch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestStoreWorktreeIsolationCascadeDeleteAndVectorReuse(t *testing.T) {
 	}
 
 	srcV2 := []byte("package demo\n\nfunc KeepMe() int { return 1 }\n\nfunc ChangeMe() int { return 999 }\n")
-	parsedV2, err := codeindex.ParseFile(ctx, "demo.go", srcV2)
+	parsedV2, err := codeindex.ParseFile(ctx, "", "demo.go", srcV2)
 	if err != nil {
 		t.Fatal(err)
 	}

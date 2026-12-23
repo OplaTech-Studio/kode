@@ -102,6 +102,7 @@ func TestMain(m *testing.M) {
 			run()
 			os.Exit(0)
 		}
+		runHelper(os.Args[1], os.Args[2:])
 	}
 	if os.Getenv(execMainEnv) == "1" {
 		main()

@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -22,17 +23,31 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == sandbox.HelperSubcommand {
-		code, err := sandbox.RunHelper(os.Args[2:])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
-		}
-		os.Exit(code)
+	if len(os.Args) > 1 {
+		runHelper(os.Args[1], os.Args[2:])
 	}
 	// First, before anything reads the environment, starts a goroutine or
 	// touches the terminal: this may re-execute kode.
 	secretEnv := scrubSecretEnv()
 	os.Exit(runCLI(os.Args[1:], secretEnv, os.Stdin, os.Stdout, os.Stderr))
+}
+
+// runHelper ends the process when kode was started as one of its own helpers.
+func runHelper(name string, args []string) {
+	code, err := 0, error(nil)
+	switch {
+	case name == sandbox.HelperSubcommand:
+		code, err = sandbox.RunHelper(args)
+	case name == codeindex.OutlineSubcommand && len(args) == 1:
+		err = codeindex.RunOutlineHelper(context.Background(), args[0], os.Stdin, os.Stdout)
+	default:
+		return
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
+		code = max(code, 1)
+	}
+	os.Exit(code)
 }
 
 func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, stdout, stderr io.Writer) int {

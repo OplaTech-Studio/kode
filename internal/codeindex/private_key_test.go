@@ -54,7 +54,7 @@ func TestPrivateKeyNeverReachesAChunk(t *testing.T) {
 
 func checkNoKeyInChunks(t *testing.T, name, src string, body []string) {
 	t.Helper()
-	parsed, err := codeindex.ParseFile(context.Background(), "values.yaml", []byte(src))
+	parsed, err := codeindex.ParseFile(context.Background(), "", "values.yaml", []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func checkNoKeyInChunks(t *testing.T, name, src string, body []string) {
 func TestMentionOfAKeyHeaderKeepsTheFile(t *testing.T) {
 	t.Parallel()
 	src := "# Keys\n\nThe file starts with -----BEGIN RSA PRIVATE KEY----- and\n\nnote: zebra-after-the-mention\n"
-	parsed, err := codeindex.ParseFile(context.Background(), "notes.txt", []byte(src))
+	parsed, err := codeindex.ParseFile(context.Background(), "", "notes.txt", []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}

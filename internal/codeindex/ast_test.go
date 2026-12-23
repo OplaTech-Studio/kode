@@ -140,9 +140,9 @@ build_release() {
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
 			t.Parallel()
-			parsed, err := codeindex.ParseFile(context.Background(), tc.path, []byte(tc.src))
+			parsed, err := codeindex.ParseFile(context.Background(), "", tc.path, []byte(tc.src))
 			if err != nil {
-				t.Fatalf("ParseFile(%s): %v", tc.path, err)
+				t.Fatalf("codeindex.ParseFile(%s): %v", tc.path, err)
 			}
 			if parsed.Language != tc.wantLang {
 				t.Errorf("Language = %q, want %q", parsed.Language, tc.wantLang)
@@ -197,7 +197,7 @@ func TestReadOutlineReducesTokensByMoreThan85PercentComparedToFullFile(t *testin
 	}
 
 	fullContent := sb.String()
-	parsed, err := codeindex.ParseFile(context.Background(), "internal/order/repo.go", []byte(fullContent))
+	parsed, err := codeindex.ParseFile(context.Background(), "", "internal/order/repo.go", []byte(fullContent))
 	if err != nil {
 		t.Fatalf("ParseFile: %v", err)
 	}

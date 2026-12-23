@@ -163,7 +163,7 @@ func (t *readOutlineTool) outline(ctx context.Context, slashRel string, data []b
 			return cached, nil
 		}
 	}
-	return ParseFile(ctx, slashRel, data)
+	return ParseFile(ctx, t.idx.selfExecutable, slashRel, data)
 }
 
 // capOutput keeps a tool result under maxToolOutputBytes, cutting at a line end.

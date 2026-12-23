@@ -62,7 +62,7 @@ func TestChunksSplitAtMethodsInsideClassesImplsAndTraits(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.path, func(t *testing.T) {
 			t.Parallel()
-			parsed, err := codeindex.ParseFile(context.Background(), tc.path, []byte(tc.src))
+			parsed, err := codeindex.ParseFile(context.Background(), "", tc.path, []byte(tc.src))
 			if err != nil {
 				t.Fatal(err)
 			}

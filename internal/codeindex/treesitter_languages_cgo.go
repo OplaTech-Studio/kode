@@ -41,8 +41,7 @@ var javaDeclarations = map[string]string{
 
 func extractJavaAST(container *tree_sitter.Node, src []byte, class string) []SymbolOutline {
 	var out []SymbolOutline
-	for i := range container.NamedChildCount() {
-		decl := container.NamedChild(i)
+	for _, decl := range namedChildren(container) {
 		if decl.Kind() == "enum_body_declarations" {
 			out = append(out, extractJavaAST(decl, src, class)...)
 			continue
@@ -69,8 +68,8 @@ func extractJavaAST(container *tree_sitter.Node, src []byte, class string) []Sym
 func afterAnnotations(decl *tree_sitter.Node) uint {
 	from := decl.StartByte()
 	if modifiers := decl.NamedChild(0); modifiers != nil && modifiers.Kind() == "modifiers" {
-		for i := range modifiers.NamedChildCount() {
-			from = modifiers.NamedChild(i).EndByte() // only annotations are named
+		for _, annotation := range namedChildren(modifiers) { // nothing else is named
+			from = annotation.EndByte()
 		}
 	}
 	return from
@@ -78,8 +77,7 @@ func afterAnnotations(decl *tree_sitter.Node) uint {
 
 func extractCAST(container *tree_sitter.Node, src []byte) []SymbolOutline {
 	var out []SymbolOutline
-	for i := range container.NamedChildCount() {
-		decl := container.NamedChild(i)
+	for _, decl := range namedChildren(container) {
 		name, kind := "", ""
 		switch decl.Kind() {
 		case "preproc_ifdef", "preproc_if", "preproc_elif", "preproc_else", "declaration_list":
@@ -170,19 +168,17 @@ func cFunctionName(decl *tree_sitter.Node, src []byte) string {
 
 func extractHCLAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 	var out []SymbolOutline
-	for i := range root.NamedChildCount() {
-		body := root.NamedChild(i)
+	for _, body := range namedChildren(root) {
 		if body.Kind() != "body" {
 			continue
 		}
-		for j := range body.NamedChildCount() {
-			block := body.NamedChild(j)
+		for _, block := range namedChildren(body) {
 			if block.Kind() != "block" {
 				continue
 			}
 			kind, labels := "", ""
-			for k := range block.NamedChildCount() {
-				switch part := block.NamedChild(k); {
+			for _, part := range namedChildren(block) {
+				switch {
 				case kind == "":
 					kind = part.Utf8Text(src)
 				case part.Kind() == "string_lit" || part.Kind() == "identifier":
