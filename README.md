@@ -226,7 +226,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - `/fork` goes on in a new session, from here or from before a turn you pick; the session you leave stays as it was, and so do the files.
 - `/export` writes the conversation to a new Markdown file, or to JSON with `/export talk.json`. The keys kode holds and other text that looks like a secret are left out.
 - Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, deletes and moves, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring. Checkpoints are capped at 200 MiB per session and, per project, at the 20 most recent sessions, 30 days and 1 GiB.
-- `AGENTS.md` at the root is part of the prefix; nested `AGENTS.md` files are attached when the agent works in that directory, without touching the prefix. `/memory` shows, adds to or clears the notes pinned in `MEMORY.md`.
+- `AGENTS.md` at the root is part of the prefix; nested `AGENTS.md` files are attached when the agent works in that directory, without touching the prefix. `/memory` shows, adds to or clears the notes pinned in `MEMORY.md`; what the model wants to pin there, you approve line by line, and with `kode -p` it takes `--pin-memory`.
 - `/init` surveys the repository to create or improve `AGENTS.md` (and `CLAUDE.md` pointing to `@AGENTS.md` when absent) through normal diff review and approval.
 - A local temporal memory graph in SQLite keeps the facts the agent records; a fact is superseded or invalidated, not silently overwritten.
 - Optional sync with a self-hosted server (`remote.mode: sync`). Local state stays the source of truth, so kode keeps working offline.
@@ -391,7 +391,7 @@ Session 1 asked each agent to learn and remember five project rules (where files
 
 What the numbers say:
 
-- Recall was kode's weak spot in this run. Its facts were stored and synced correctly, including into a fresh clone through the server, but the model had to choose to search memory, and in non-interactive mode it cannot pin rules into `MEMORY.md`. Since then kode searches memory by itself on the first message of a session; the table has not been measured again with that.
+- Recall was kode's weak spot in this run. Its facts were stored and synced correctly, including into a fresh clone through the server, but the model had to choose to search memory, and in non-interactive mode it could not pin rules into `MEMORY.md`. Since then kode searches memory by itself on the first message of a session, and `--pin-memory` allows that pin; the table has not been measured again with that.
 - kode's first session was the cheapest by a wide margin (14k to 27k tokens against 98k to 978k).
 - Codex CLI and Claude Code recovered the rules in the fresh clone because both clones shared one home directory. A second machine with its own home directory is the case a memory server is built for; that run is still to come.
 

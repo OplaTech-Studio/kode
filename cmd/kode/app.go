@@ -68,6 +68,9 @@ type cliOptions struct {
 	// MaxBudgetUSD stops model requests once this run has cost so much; 0 is
 	// no cap.
 	MaxBudgetUSD float64
+	// PinMemory (--pin-memory) lets the model pin facts to MEMORY.md with -p,
+	// where nobody can approve them.
+	PinMemory bool
 	// AllowedTools and DisallowedTools narrow the tools the session offers;
 	// see tools.ParseToolNames.
 	AllowedTools, DisallowedTools []string
@@ -111,6 +114,7 @@ type app struct {
 	Checkpoints    *tools.CheckpointStore
 	// maxSteps comes from --max-steps.
 	maxSteps   int
+	pinMemory  bool             // --pin-memory
 	userPrompt agent.UserPrompt // --system-prompt and --append-system-prompt
 	// toolSelection is which tools the session offers the model.
 	toolSelection *tools.Selection
@@ -273,6 +277,7 @@ func newApp(opts cliOptions) (*app, error) {
 		commandRunner:     opts.CommandRunner,
 		backgroundStarter: opts.BackgroundStarter,
 		maxSteps:          opts.MaxSteps,
+		pinMemory:         opts.PinMemory,
 		userPrompt:        agent.UserPrompt{Replace: opts.SystemPrompt, Append: opts.AppendSystemPrompt},
 		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, opts.DisallowedTools),
 	}, nil

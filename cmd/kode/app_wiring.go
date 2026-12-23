@@ -425,6 +425,7 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 		Engine:           graph,
 		Pinned:           a.PinnedMemory,
 		Approver:         approver,
+		PinUnasked:       a.pinMemory,
 		Remote:           remote,
 		OnSyncWarning:    onSyncWarn,
 		OnAutoPin:        func(line string) { a.notice("pinned to MEMORY.md: " + line) },

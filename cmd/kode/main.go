@@ -124,6 +124,8 @@ func printUsage(w io.Writer) {
 		"      --system-prompt <text>    Replace kode's own instructions to the model; rule\n"+
 		"                                files, memory and skills still follow\n"+
 		"      --append-system-prompt <text> Add text after those instructions (not for sub-agents)\n"+
+		"      --pin-memory              With -p, let the model pin facts to MEMORY.md, which every\n"+
+		"                                later session in the project starts with\n"+
 		"      --max-steps <n>           Cap the steps of one turn (default 40)\n"+
 		"      --max-budget-usd <amount> Stop once this run has cost so much; needs pricing\n"+
 		"                                for every chat model, and the last request may go over\n"+
@@ -229,6 +231,7 @@ func parseFlags(args []string) (cliOptions, error) {
 		opts.MaxBudgetUSD = usd
 		return nil
 	})
+	fs.BoolVar(&opts.PinMemory, "pin-memory", false, "with -p, let the model pin facts to MEMORY.md")
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "cap the steps of one turn (0 keeps the default)")
 	if err := fs.Parse(normalizeResumeFlagArgs(args)); err != nil {
 		return cliOptions{}, err
@@ -249,6 +252,9 @@ func parseFlags(args []string) (cliOptions, error) {
 	}
 	if len(opts.Images) > 0 && opts.PrintPrompt == "" {
 		return cliOptions{}, errors.New("--image needs -p/--print; in a session, paste the image or its path")
+	}
+	if opts.PinMemory && opts.PrintPrompt == "" {
+		return cliOptions{}, errors.New("--pin-memory needs -p/--print; in a session, kode asks you about each line")
 	}
 	if opts.AnswerSchema != nil && opts.PrintPrompt == "" {
 		return cliOptions{}, errors.New("--json-schema needs -p/--print")

@@ -37,10 +37,12 @@ type RemoteSync interface {
 type ProviderOptions struct {
 	Engine Engine
 	Pinned *PinnedStore
-	// Approver asks before a fact is pinned to MEMORY.md, except in auto mode.
-	Approver tools.Approver
-	// OnAutoPin shows the line an auto-mode pin wrote to MEMORY.md without
-	// asking, so the user sees it and can undo it with /memory.
+	// Approver asks before a fact is pinned to MEMORY.md, except in auto mode
+	// and with PinUnasked.
+	Approver   tools.Approver
+	PinUnasked bool
+	// OnAutoPin shows the line that was pinned to MEMORY.md without asking, so
+	// the user sees it and can undo it with /memory.
 	OnAutoPin func(line string)
 	// OnApprovalNeeded fires Notification(approval_needed) before interactive pin approval.
 	OnApprovalNeeded func(ctx context.Context, message string)
@@ -343,15 +345,15 @@ func (t *memoryUpsertTool) executeInvalidate(ctx context.Context, factID, reason
 // pin appends line to MEMORY.md. MEMORY.md becomes part of the system
 // prompt of every later session, so outside auto mode the user approves the
 // exact line first, even in acceptEdits; when nobody can approve (headless
-// -p), the pin is refused. In auto mode the line is written without asking
-// and shown through OnAutoPin, so the user can undo it with /memory. The line
+// -p), the pin is refused. In auto mode, or when the user allowed it for the
+// run, the line is written without asking and shown through OnAutoPin, so the user can undo it with /memory. The line
 // is scrubbed and the 150-line cap holds in every mode; the fact itself stays
 // recorded either way.
 func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, line string) (note string, pinned bool, err error) {
 	if t.opts.Pinned == nil {
 		return "not pinned: MEMORY.md is not configured; the fact is still recorded", false, nil
 	}
-	auto := ac.Authorizer != nil && ac.Authorizer.Mode() == agent.ModeAuto
+	auto := t.opts.PinUnasked || ac.Authorizer != nil && ac.Authorizer.Mode() == agent.ModeAuto
 	ap := t.opts.Approver
 	if !auto && (ap == nil || !ap.CanAnswer()) {
 		return "pin refused: pinning to MEMORY.md needs the user's approval and no one can approve here; the fact is still recorded", false, nil
