@@ -847,3 +847,19 @@ func TestProjectAgentsTrustDialogPreviewsPromptBody(t *testing.T) {
 		t.Errorf("raw control character from the agent prompt reached the terminal: %q", raw)
 	}
 }
+
+func TestAttachDialogNamesTheProcess(t *testing.T) {
+	t.Parallel()
+	p, out := answered("1", 100)
+	res, err := p.ApproveDebugStart(context.Background(), ui.DebugStartPrompt{
+		PID: 4242, Target: "/opt/srv/api", Args: "api --token 'a b'", Adapter: "dlv", Binary: "/usr/local/bin/dlv", Reason: "this process runs outside the sandbox",
+	})
+	if err != nil || !res.Approved {
+		t.Fatalf("answer = (%+v, %v)", res, err)
+	}
+	for _, want := range []string{"Attach debugger", "process: 4242 api --token 'a b'", "program: /opt/srv/api", "/usr/local/bin/dlv", "outside the sandbox", "pause, read and change this running process"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("dialog lacks %q:\n%s", want, out.String())
+		}
+	}
+}

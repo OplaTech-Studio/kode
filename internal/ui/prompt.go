@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -152,6 +153,7 @@ type DebugTrustPrompt struct {
 type DebugStartPrompt struct {
 	AgentName  string
 	IsSubagent bool
+	PID        int // of the running process to attach to; 0 starts one
 	Mode       string
 	Target     string
 	Args       string // quoted as a shell command line, empty without any
@@ -694,24 +696,24 @@ func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) 
 	}
 	defer p.begin()()
 
-	mode := strings.TrimSpace(req.Mode)
-	if mode == "" {
-		mode = "debug"
-	}
-	rows := []string{
-		"target:  " + mode + " " + strings.TrimSpace(req.Target),
-	}
+	what, question := "Start debugger", "Do you want to launch this debug target?"
+	rows := []string{"target:  " + cmp.Or(strings.TrimSpace(req.Mode), "debug") + " " + strings.TrimSpace(req.Target)}
 	if req.Args != "" {
 		rows = append(rows, "args:    "+req.Args)
+	}
+	if req.PID != 0 {
+		what = "Attach debugger"
+		question = "Do you want to let the debugger pause, read and change this running process?"
+		rows = []string{fmt.Sprintf("process: %d %s", req.PID, req.Args), "program: " + req.Target}
 	}
 	if bin := strings.TrimSpace(req.Binary); bin != "" {
 		rows = append(rows, "adapter: "+bin)
 	}
 	return p.decide(ctx, &approvalDialog{
-		title:    dialogTitle(req.AgentName, "Start debugger"),
+		title:    dialogTitle(req.AgentName, what),
 		body:     indented(func(w int) []string { return textRows(w, rows...) }),
 		notes:    askingBecause(req.Reason),
-		question: "Do you want to launch this debug target?",
+		question: question,
 		options: []dialogOption{
 			{label: "Yes", choice: ChoiceYes},
 			refuseOption,

@@ -1258,7 +1258,7 @@ func checkPreHookDeny(ctx context.Context, st *sharedFSState, toolName string, r
 			return &CallOutput{Content: "debug_break: " + ui.TermSafe(reason), Summary: "denied", IsError: true}
 		}
 
-	case "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop":
+	case "debug_attach", "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop":
 		if denied := checkDebugModeDeny(ac, toolName); denied != nil {
 			return denied
 		}

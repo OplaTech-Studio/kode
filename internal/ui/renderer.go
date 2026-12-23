@@ -781,6 +781,7 @@ var toolDisplayNames = map[string]string{
 	"web_fetch":          "WebFetch",
 	"web_search":         "WebSearch",
 	"debug_start":        "DebugStart",
+	"debug_attach":       "DebugAttach",
 	"debug_break":        "DebugBreak",
 	"debug_continue":     "DebugContinue",
 	"debug_step":         "DebugStep",

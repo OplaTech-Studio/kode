@@ -41,6 +41,8 @@ type ResolvedAdapter struct {
 	Spec         AdapterSpec
 	BinaryPath   string
 	BinarySHA256 string
+	// Attach says that the adapter is to debug a process it did not start.
+	Attach bool
 }
 
 // Starter spawns a resolved debug adapter and returns its framed DAP stream.
@@ -66,9 +68,10 @@ func newDefaultStarter(sb sandboxRunnerConfig) Starter {
 	}
 }
 
-func buildAdapterSandboxPolicy(ws config.WorkspacePaths, extraWriteDirs []string, unixSockDirs []string) sandbox.Policy {
+func buildAdapterSandboxPolicy(ws config.WorkspacePaths, extraWriteDirs []string, unixSockDirs []string, attach bool) sandbox.Policy {
 	policy := sandbox.DefaultPolicy(ws, false)
 	policy.AllowLocalDebug = true
+	policy.AllowAttach = attach
 	if len(extraWriteDirs) > 0 {
 		policy.ExtraWritePaths = append(slices.Clone(policy.ExtraWritePaths), extraWriteDirs...)
 	}
@@ -78,12 +81,14 @@ func buildAdapterSandboxPolicy(ws config.WorkspacePaths, extraWriteDirs []string
 	return policy
 }
 
-func wrapAdapterSpec(spec procgroup.Spec, ws config.WorkspacePaths, sb sandboxRunnerConfig, extraWriteDirs, unixSockDirs []string) (procgroup.Spec, error) {
-	if !sb.status.Available {
+func wrapAdapterSpec(spec procgroup.Spec, ws config.WorkspacePaths, sb sandboxRunnerConfig, sockDirs []string, attach bool) (procgroup.Spec, error) {
+	// Landlock keeps a process from tracing any outside its own sandbox, so
+	// there an attached debugger runs without; the user was asked.
+	if !sb.status.Available || (attach && sb.status.Backend == "landlock") {
 		spec.Env = withScratchEnv(spec.Env, ws.SandboxTmpDir)
 		return spec, nil
 	}
-	policy := buildAdapterSandboxPolicy(ws, extraWriteDirs, unixSockDirs)
+	policy := buildAdapterSandboxPolicy(ws, sockDirs, sockDirs, attach)
 	return sandbox.Wrap(sb.selfExe, spec, policy)
 }
 
@@ -122,12 +127,21 @@ func startAdapter(procCtx context.Context, adapter ResolvedAdapter, args []strin
 	if sockDir != "" {
 		sockDirs = []string{sockDir}
 	}
+	dir := ws.WorktreeRoot
+	if adapter.Attach {
+		// Away from files of the repository a debugger might read as its own,
+		// such as .lldbinit: nothing of the repository runs in this sandbox.
+		dir = ws.SandboxTmpDir
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+	}
 	runSpec, err := wrapAdapterSpec(procgroup.Spec{
 		Path: adapter.BinaryPath,
 		Args: slices.Concat(adapter.Spec.Args, args),
-		Dir:  ws.WorktreeRoot,
+		Dir:  dir,
 		Env:  env,
-	}, ws, sb, sockDirs, sockDirs)
+	}, ws, sb, sockDirs, adapter.Attach)
 	if err != nil {
 		return nil, err
 	}

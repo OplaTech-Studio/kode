@@ -895,7 +895,7 @@
     {
       "rule": "cognitive",
       "key": "internal/sandbox:BuildSeatbeltProfile",
-      "value": 50,
+      "value": 36,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1657,13 +1657,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/sandbox:BuildSeatbeltProfile",
-      "value": 33,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/slash:Router.pickPermissions",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -1877,13 +1870,6 @@
       "key": "internal/ui:wrapStyledWords",
       "value": 33,
       "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "dead-declaration",
-      "key": "internal/dap:AllToolNames",
-      "value": 1,
-      "reason": "existing unused variable when this rule was added: delete it",
       "review_by": "2027-03-31"
     },
     {

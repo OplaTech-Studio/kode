@@ -34,6 +34,9 @@ type AdapterSpec struct {
 	// itself, for the permission rules. It may be nil.
 	Commands        func(mode, slashRel string) [][]string
 	BuildLaunchArgs func(target LaunchTarget) (map[string]any, error)
+	// AttachArgs asks for a running process, paused at once. It is nil for an
+	// adapter that attaches to none.
+	AttachArgs func(pid int) map[string]any
 }
 
 // LaunchTarget describes the workspace-confined target to launch under a DAP adapter.
@@ -105,6 +108,9 @@ func delveAdapterSpec() AdapterSpec {
 				launch["args"] = slices.Clone(target.Args)
 			}
 			return launch, nil
+		},
+		AttachArgs: func(pid int) map[string]any {
+			return map[string]any{"mode": "local", "processId": pid, "stopOnEntry": true}
 		},
 	}
 }
@@ -221,6 +227,9 @@ func lldbAdapterSpec() AdapterSpec {
 				"cwd":     target.Worktree,
 				"args":    append([]string{}, target.Args...),
 			}, nil
+		},
+		AttachArgs: func(pid int) map[string]any {
+			return map[string]any{"pid": pid, "stopOnEntry": true}
 		},
 	}
 }

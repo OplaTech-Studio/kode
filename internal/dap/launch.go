@@ -45,7 +45,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 		return startRefused(err)
 	}
 	ac := m.agentContext(ctx)
-	shellPlan, denyOut := evaluateStartPolicy(ac.Authorizer, specs[0], mode, slashRel, req.Args)
+	shellPlan, denyOut := evaluateStartPolicy("debug_start", ac.Authorizer, specs[0], mode, slashRel, req.Args)
 	if denyOut != nil {
 		return *denyOut, nil
 	}
@@ -68,7 +68,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 	if len(req.Args) > 0 {
 		targetDesc += " " + tools.DescribeCommand(req.Args)
 	}
-	if out, err := m.ensureDebugTrusted(ctx, resolved, targetDesc); out != nil || err != nil {
+	if out, err := m.ensureDebugTrusted(ctx, "debug_start", resolved, targetDesc); out != nil || err != nil {
 		return deref(out), err
 	}
 	if out, err := m.authorizeDebugStart(ctx, ac, resolved, mode, slashRel, req.Args, shellPlan); out != nil || err != nil {
@@ -136,6 +136,9 @@ func (m *Manager) open(ctx context.Context, o opening) (tools.CallOutput, error)
 // abortOpening ends a session that did not begin and reports why, with what the
 // target and the adapter printed.
 func (m *Manager) abortOpening(ctx context.Context, o opening, sess *activeSession, transport io.ReadWriteCloser, cause error) (tools.CallOutput, error) {
+	if o.adapter.Attach {
+		m.teardownSession(sess) // lets go of the process first
+	}
 	sess.cancelProc()
 	_ = sess.client.Close()
 	if sess.root != nil {

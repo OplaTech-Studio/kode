@@ -1400,8 +1400,8 @@ func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {
 	if err := instance.attachTools(context.Background(), headless, nil); err != nil {
 		t.Fatalf("attachTools: %v", err)
 	}
-	if got := len(instance.Tools.Specs()); got != 36 {
-		t.Fatalf("len(Tools.Specs()) = %d, want 36 with every pack and web_search on (headless: no artifact_write or plan_submit)", got)
+	if got := len(instance.Tools.Specs()); got != 37 {
+		t.Fatalf("len(Tools.Specs()) = %d, want 37 with every pack and web_search on (headless: no artifact_write or plan_submit)", got)
 	}
 	if _, ok := instance.Tools.Get("web_search"); !ok {
 		t.Fatal("expected web_search tool registered when web.search is configured")

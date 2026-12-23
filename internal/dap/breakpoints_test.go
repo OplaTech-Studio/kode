@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/dap"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -18,6 +19,7 @@ import (
 // adapter.
 type breakEnv struct {
 	*dapEnv
+	mgr  *dap.Manager
 	reg  *tools.Registry
 	caps map[string]any
 
@@ -44,7 +46,8 @@ func newBreakEnv(t *testing.T, caps map[string]any) *breakEnv {
 		}
 		peer.defaultHandle(cmd)
 	}
-	env.reg = env.newRegistry(t, env.newManager(t, ""))
+	env.mgr = env.newManager(t, "")
+	env.reg = env.newRegistry(t, env.mgr)
 	return env
 }
 

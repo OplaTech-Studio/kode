@@ -137,6 +137,7 @@ func TestDebugToolDisplayNames(t *testing.T) {
 
 	cases := map[string]string{
 		"debug_start":    "DebugStart",
+		"debug_attach":   "DebugAttach",
 		"debug_break":    "DebugBreak",
 		"debug_continue": "DebugContinue",
 		"debug_step":     "DebugStep",

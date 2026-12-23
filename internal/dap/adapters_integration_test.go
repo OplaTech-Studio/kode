@@ -3,6 +3,7 @@
 package dap_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +47,7 @@ func newRealEnv(t *testing.T, files map[string]string) *breakEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
+	env.mgr = mgr
 	env.reg = env.newRegistry(t, mgr)
 	return env
 }
@@ -138,4 +140,91 @@ func TestIntegrationDelveLogsAndForgetsBreakpoints(t *testing.T) {
 	env.refused(t, "debug_break", `{"action":"exceptions","exceptions":["raised"]}`, "it has:")
 	// Neither the breakpoint that was removed nor the logpoint pauses again.
 	env.ok(t, "debug_continue", `{}`, "exited with code 0")
+}
+
+// attachTarget is a program that runs outside the sandbox.
+func attachTarget(t *testing.T, env *breakEnv, files map[string]string, build ...string) (pid int, progress func() int64) {
+	t.Helper()
+	for rel, content := range files {
+		if err := os.WriteFile(filepath.Join(env.repoDir, rel), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compile := exec.CommandContext(t.Context(), build[0], build[1:]...)
+	compile.Dir = env.ws.WorktreeRoot
+	if out, err := compile.CombinedOutput(); err != nil {
+		t.Fatalf("compile: %v\n%s", err, out)
+	}
+	log, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := exec.CommandContext(t.Context(), filepath.Join(env.ws.WorktreeRoot, "ticker"), "last")
+	target.Stdout = log
+	if err := target.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = target.Process.Kill(); _ = target.Wait(); _ = log.Close() })
+	return target.Process.Pid, func() int64 {
+		info, err := log.Stat()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Size()
+	}
+}
+
+func testAttach(t *testing.T, env *breakEnv, pid int, progress func() int64, breakpoint string) {
+	t.Helper()
+	env.ok(t, "debug_attach", fmt.Sprintf(`{"pid":%d}`, pid), fmt.Sprintf("attached to %d (ticker)", pid))
+	if len(env.approver.startPrompts) != 1 || env.approver.startPrompts[0].PID != pid || !strings.Contains(env.approver.startPrompts[0].Args, "ticker last") {
+		t.Fatalf("dialogs: %+v", env.approver.startPrompts)
+	}
+	if before := progress(); !stays(progress, before) {
+		t.Error("the process runs on while it is attached to and paused")
+	}
+	env.ok(t, "debug_break", breakpoint, "verified")
+	env.ok(t, "debug_continue", `{}`, "paused (breakpoint")
+	env.ok(t, "debug_eval", `{"expr":"n >= 0"}`, "true")
+	env.ok(t, "debug_stop", `{}`, "detached from process")
+	if before := progress(); stays(progress, before) {
+		t.Error("the process does not go on after debug_stop")
+	}
+	// kode ending without a word lets go of it as well.
+	env.ok(t, "debug_attach", fmt.Sprintf(`{"pid":%d}`, pid), "attached to")
+	if err := env.mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if before := progress(); stays(progress, before) {
+		t.Error("the process does not go on after kode has ended")
+	}
+}
+
+func stays(progress func() int64, before int64) bool {
+	for range 20 {
+		time.Sleep(50 * time.Millisecond)
+		if progress() != before {
+			return false
+		}
+	}
+	return true
+}
+
+func TestIntegrationDelveAttachesToARunningProcess(t *testing.T) {
+	needDebugger(t, "dlv")
+	env := newRealEnv(t, nil)
+	pid, progress := attachTarget(t, env, map[string]string{
+		"main.go": "package main\n\nimport (\n\t\"fmt\"\n\t\"time\"\n)\n\nfunc main() {\n\tfor n := 0; n < 2000; n++ {\n\t\tfmt.Println(n)\n\t\ttime.Sleep(20 * time.Millisecond)\n\t}\n}\n",
+	}, "go", "build", "-gcflags=all=-N -l", "-buildvcs=false", "-o", "ticker", ".")
+	testAttach(t, env, pid, progress, `{"file":"main.go","line":10}`)
+}
+
+func TestIntegrationLLDBAttachesToARunningProcess(t *testing.T) {
+	needDebugger(t, "lldb-dap")
+	needDebugger(t, "cc")
+	env := newRealEnv(t, nil)
+	pid, progress := attachTarget(t, env, map[string]string{
+		"m.c": "#include <stdio.h>\n#include <unistd.h>\nint main(void) {\n  for (int n = 0; n < 2000; n++) {\n    printf(\"%d\\n\", n);\n    fflush(stdout);\n    usleep(20000);\n  }\n  return 0;\n}\n",
+	}, "cc", "-g", "-O0", "-o", "ticker", "m.c")
+	testAttach(t, env, pid, progress, `{"file":"m.c","line":5}`)
 }

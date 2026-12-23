@@ -35,6 +35,9 @@ func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
 		}, nil
 	}
 	body := "debug session stopped and debuggee process group terminated"
+	if sess.adapter.Attach {
+		body = "detached from process " + sess.target
+	}
 	if rt.Terminated || rt.Exited {
 		body = "debug session stopped: " + howItEnded(rt)
 	}

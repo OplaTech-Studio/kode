@@ -16,6 +16,7 @@ func (f *fakeDebugBaseExecutor) Specs() []llm.ToolSpec {
 	names := []string{
 		"read_file",
 		"debug_start",
+		"debug_attach",
 		"debug_break",
 		"debug_continue",
 		"debug_step",
@@ -53,7 +54,7 @@ func TestReadOnlySubagentsExcludeAllDebugTools(t *testing.T) {
 	}
 
 	debugTools := []string{
-		"debug_start", "debug_break", "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop",
+		"debug_start", "debug_attach", "debug_break", "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop",
 	}
 	for _, name := range debugTools {
 		res, err := ro.Execute(context.Background(), name, json.RawMessage(`{}`))

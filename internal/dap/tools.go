@@ -12,17 +12,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// AllToolNames lists every built-in debugger tool in deterministic order.
-var AllToolNames = []string{
-	"debug_break",
-	"debug_continue",
-	"debug_eval",
-	"debug_stack",
-	"debug_start",
-	"debug_step",
-	"debug_stop",
-}
-
 // Provider exposes kode's DAP debugger tools as a tools.Provider.
 type Provider struct {
 	manager *Manager
@@ -33,10 +22,11 @@ func NewProvider(mgr *Manager) *Provider {
 	return &Provider{manager: mgr}
 }
 
-// Tools returns all seven debug_* tools.
+// Tools returns the debug_* tools.
 func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 	return []tools.Tool{
 		&debugStartTool{mgr: p.manager},
+		&debugAttachTool{mgr: p.manager},
 		&debugBreakTool{mgr: p.manager},
 		&debugContinueTool{mgr: p.manager},
 		&debugStepTool{mgr: p.manager},
@@ -165,6 +155,42 @@ func (t *debugStartTool) Execute(ctx context.Context, raw json.RawMessage) (tool
 		return *bad, nil
 	}
 	return t.mgr.Start(ctx, StartRequest(args))
+}
+
+type debugAttachTool struct{ mgr *Manager }
+
+type debugAttachArgs struct {
+	PID int `json:"pid"`
+}
+
+func (t *debugAttachTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "debug_attach",
+		Description: "Debug a running Go or native process of the user and pause it at once. The user is asked every time. debug_stop lets it go on.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": { "pid": { "type": "integer" } },
+  "required": ["pid"],
+  "additionalProperties": false
+}`),
+	}
+}
+
+func (t *debugAttachTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a debugAttachArgs
+	_ = json.Unmarshal(raw, &a)
+	return tools.RiskExecShell, fmt.Sprintf("debug_attach: %d", a.PID)
+}
+
+func (t *debugAttachTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	args, bad := decodeStrictArgs[debugAttachArgs](raw, "debug_attach")
+	if bad != nil {
+		return *bad, nil
+	}
+	return t.mgr.Attach(ctx, args.PID)
 }
 
 type debugBreakTool struct{ mgr *Manager }

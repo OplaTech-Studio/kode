@@ -24,6 +24,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -112,6 +113,7 @@ type ManagerOptions struct {
 	SearchPath       string
 	LookPath         func(string) (string, error)
 	Starter          Starter
+	Inspect          func(pid int) (procgroup.ProcessInfo, error) // nil: procgroup.Inspect
 	CallWait         time.Duration
 	LaunchWait       time.Duration
 	OnPauseChange    func(ui.DebugPauseState)
@@ -149,6 +151,7 @@ type Manager struct {
 	searchPath    string
 	lookPath      func(string) (string, error)
 	starter       Starter
+	inspect       func(pid int) (procgroup.ProcessInfo, error)
 	callWait      time.Duration
 	launchWait    time.Duration
 	onPause       func(ui.DebugPauseState)
@@ -183,6 +186,9 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 			selfExe: opts.SelfExecutable,
 		})
 	}
+	if opts.Inspect == nil {
+		opts.Inspect = procgroup.Inspect
+	}
 	canonWT := filepath.Clean(opts.Workspace.WorktreeRoot)
 	if resolved, evalErr := filepath.EvalSymlinks(canonWT); evalErr == nil {
 		canonWT = resolved
@@ -202,6 +208,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		searchPath:    opts.SearchPath,
 		lookPath:      opts.LookPath,
 		starter:       starter,
+		inspect:       opts.Inspect,
 		callWait:      cmp.Or(opts.CallWait, defaultCallWait),
 		launchWait:    cmp.Or(opts.LaunchWait, defaultLaunchWait),
 		onPause:       opts.OnPauseChange,
@@ -505,8 +512,12 @@ func (m *Manager) teardownSession(sess *activeSession) {
 		return
 	}
 	if sess.client != nil && !sess.client.Dead() {
-		discCtx, cancelDisc := context.WithTimeout(sess.procCtx, disconnectWait)
-		_ = sess.client.Disconnect(discCtx, true)
+		wait := disconnectWait
+		if sess.adapter.Attach {
+			wait = detachWait
+		}
+		discCtx, cancelDisc := context.WithTimeout(sess.procCtx, wait)
+		_ = sess.client.Disconnect(discCtx, !sess.adapter.Attach)
 		cancelDisc()
 	}
 	if sess.cancelProc != nil {
@@ -823,7 +834,7 @@ func validateStartTargetFields(req StartRequest) (mode, rawTarget string, err er
 
 // evaluateStartPolicy judges a launch by the rules for shell commands: as the
 // debugger's own, and as the commands it amounts to. The strictest answer counts.
-func evaluateStartPolicy(auth *agent.Authorizer, spec AdapterSpec, mode, slashRel string, args []string) (agent.ShellPlan, *tools.CallOutput) {
+func evaluateStartPolicy(tool string, auth *agent.Authorizer, spec AdapterSpec, mode, slashRel string, args []string) (agent.ShellPlan, *tools.CallOutput) {
 	commands := [][]string{{spec.Name, mode, slashRel}}
 	if spec.Commands != nil {
 		commands = append(commands, spec.Commands(mode, slashRel)...)
@@ -832,16 +843,12 @@ func evaluateStartPolicy(auth *agent.Authorizer, spec AdapterSpec, mode, slashRe
 	for i, command := range commands {
 		line, err := tools.ShellCommandLine(slices.Concat(command, args))
 		if err != nil {
-			out := errorOutput("debug_start: " + ui.TermSafe(err.Error()))
+			out := errorOutput(tool + ": " + ui.TermSafe(err.Error()))
 			return agent.ShellPlan{}, &out
 		}
 		plan := auth.EvaluateShell(line)
 		if plan.Decision == agent.DecisionDeny {
-			return plan, &tools.CallOutput{
-				Content: "debug_start denied by policy: " + ui.TermSafe(plan.Reason),
-				Summary: "denied",
-				IsError: true,
-			}
+			return plan, refusedByPolicy(tool, plan)
 		}
 		if i == 0 || (plan.Decision == agent.DecisionAsk && strictest.Decision == agent.DecisionAllow) {
 			strictest = plan
@@ -850,7 +857,7 @@ func evaluateStartPolicy(auth *agent.Authorizer, spec AdapterSpec, mode, slashRe
 	return strictest, nil
 }
 
-func (m *Manager) ensureDebugTrusted(ctx context.Context, resolved ResolvedAdapter, targetDesc string) (*tools.CallOutput, error) {
+func (m *Manager) ensureDebugTrusted(ctx context.Context, tool string, resolved ResolvedAdapter, targetDesc string) (*tools.CallOutput, error) {
 	if m.trustPath != "" {
 		if ok, err := config.IsDebugAdapterTrusted(m.trustPath, m.canonWorktree, resolved.BinaryPath, resolved.BinarySHA256); err == nil && ok {
 			return nil, nil
@@ -858,7 +865,8 @@ func (m *Manager) ensureDebugTrusted(ctx context.Context, resolved ResolvedAdapt
 	}
 	untrustedOut := func(detail string) *tools.CallOutput {
 		msg := fmt.Sprintf(
-			"debug_start refused: project %s is not trusted to run %s (%s)",
+			"%s refused: project %s is not trusted to run %s (%s)",
+			tool,
 			ui.TermSafe(m.ws.WorktreeRoot),
 			ui.TermSafe(resolved.Spec.Name),
 			ui.TermSafe(resolved.BinaryPath),
@@ -927,15 +935,7 @@ func (m *Manager) authorizeDebugStart(
 	}
 	reason = tools.HookAskReason(hookAsk, reason)
 
-	if m.approver == nil || !m.approver.CanAnswer() {
-		return &tools.CallOutput{
-			Content: fmt.Sprintf("debug_start requires interactive approval (%s)", ui.TermSafe(reason)),
-			Summary: "approval required",
-			IsError: true,
-		}, nil
-	}
-	m.notifyApproval(ctx, fmt.Sprintf("Approve debug_start %s %s", mode, slashRel))
-	res, err := m.approver.ApproveDebugStart(ctx, ui.DebugStartPrompt{
+	return m.askToStart(ctx, "debug_start", ui.DebugStartPrompt{
 		AgentName:  ac.Name,
 		IsSubagent: ac.IsSubagent,
 		Mode:       mode,
@@ -945,23 +945,6 @@ func (m *Manager) authorizeDebugStart(
 		Binary:     resolved.BinaryPath,
 		Reason:     reason,
 	})
-	if err != nil {
-		return nil, err
-	}
-	if !res.Approved {
-		msg := "debug_start declined by user"
-		if note := strings.TrimSpace(res.Feedback); note != "" {
-			msg += ": " + ui.TermSafe(note)
-		}
-		return &tools.CallOutput{
-			Content:      msg,
-			Summary:      "declined",
-			IsError:      true,
-			UserRejected: true,
-			Feedback:     res.Feedback,
-		}, nil
-	}
-	return nil, nil
 }
 
 func (m *Manager) authorizeEvalExpr(
@@ -976,7 +959,11 @@ func (m *Manager) authorizeEvalExpr(
 
 	needsAsk := false
 	reason := ""
+	outside := m.outsideReason(pure)
 	switch {
+	case outside != "":
+		needsAsk = true
+		reason = outside
 	case curMode == agent.ModeDefault || curMode == agent.ModeAcceptEdits:
 		needsAsk = true
 		reason = fmt.Sprintf("debugger expression evaluation in %s mode can execute code or mutate target state", curMode)

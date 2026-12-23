@@ -30,7 +30,7 @@ var packTools = map[string][]string{
 		"browser_snapshot", "browser_type",
 	},
 	config.PackDebug: {
-		"debug_break", "debug_continue", "debug_eval", "debug_stack", "debug_start", "debug_step", "debug_stop",
+		"debug_attach", "debug_break", "debug_continue", "debug_eval", "debug_stack", "debug_start", "debug_step", "debug_stop",
 	},
 	config.PackArtifacts: {"artifact_read", "artifact_write", "plan_submit"},
 }
