@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,39 @@ func datesOutOfRange(debt, allow []qualityEntry, now time.Time) []string {
 		}
 	}
 	return out
+}
+
+// dateProblems applies the review dates to the quality baseline and to the dead
+// code one.
+func dateProblems(base qualityBaseline, deadcodeBaseline string, now time.Time) ([]string, error) {
+	dead, err := readDeadcodeBaseline(deadcodeBaseline)
+	if err != nil {
+		return nil, err
+	}
+	return datesOutOfRange(slices.Concat(base.Debt, dead.Debt), slices.Concat(base.Allow, dead.Allow), now), nil
+}
+
+func TestReviewDatesAreAppliedToBothBaselines(t *testing.T) {
+	t.Parallel()
+
+	dead := filepath.Join(t.TempDir(), "dead.txt")
+	const lines = "allow internal/p Old 2000-01-01 long ago\ndebt internal/p Far 9999-01-01 never\n"
+	if err := os.WriteFile(dead, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	base := qualityBaseline{
+		Allow: []qualityEntry{{ruleClone, "a ~ b", 0, "r", "2000-01-01"}},
+		Debt:  []qualityEntry{{ruleClone, "c ~ d", 0, "r", "9999-01-01"}},
+	}
+	got, err := dateProblems(base, dead, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"a ~ b", "c ~ d", "internal/p Old", "internal/p Far"} {
+		if !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, key) }) {
+			t.Errorf("%s: its date passes, got %q", key, got)
+		}
+	}
 }
 
 // annotationEscaper keeps text from the repository inside one GitHub

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,6 +108,12 @@ func readDeadcodeBaseline(name string) (qualityBaseline, error) {
 	return base, nil
 }
 
+// ratchetFiles are the files a tree must have for the ratchet to read it.
+var ratchetFiles = []string{
+	golangciConfigPath, filepath.Join(gatePackageDir, qualityBaselinePath), filepath.Join(gatePackageDir, resourceBudgetsPath),
+	filepath.Join(gatePackageDir, errorLedgerPath), filepath.Join(gatePackageDir, deadcodeDebtPath),
+}
+
 // added returns the elements of head that base does not have.
 func added(base, head []string) []string {
 	var out []string
@@ -169,24 +177,29 @@ func judgeBudgetRatchet(base, head resourceBudgets) []string {
 // runRatchet compares the working tree (the current directory) with the base
 // files under the directory named by the argument. `make ratchet` runs it.
 func runRatchet() {
-	fail := func(format string, a ...any) {
-		fmt.Fprintf(os.Stderr, format+"\n", a...)
+	if len(os.Args) != 3 {
+		fmt.Fprintf(os.Stderr, "usage: %s %s <directory with the base files>\n", os.Args[0], ratchetSubcommand)
 		os.Exit(1)
 	}
-	if len(os.Args) != 3 {
-		fail("usage: %s %s <directory with the base files>", os.Args[0], ratchetSubcommand)
+	if err := ratchet(os.Stdout, os.Args[2], ".", time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	base, err := readRatchetState(os.Args[2])
+}
+
+// ratchet writes what changed between two trees and returns what may not.
+func ratchet(w io.Writer, baseDir, headDir string, now time.Time) error {
+	base, err := readRatchetState(baseDir)
 	if err != nil {
-		fail("base: %v", err)
+		return fmt.Errorf("base: %w", err)
 	}
-	head, err := readRatchetState(".")
+	head, err := readRatchetState(headDir)
 	if err != nil {
-		fail("%v", err)
+		return err
 	}
 	// Looser limits and overdue debt may pass, but never unseen.
-	for _, line := range ratchetNotices(base, head, time.Now()) {
-		fmt.Println(line)
+	for _, line := range ratchetNotices(base, head, now) {
+		_, _ = fmt.Fprintln(w, line)
 	}
 	for _, c := range added(base.checks, head.checks) {
 		n := 0
@@ -195,12 +208,13 @@ func runRatchet() {
 				n++
 			}
 		}
-		fmt.Printf("::notice title=New quality check::%s, with %d existing violations recorded as debt\n", c, n)
+		_, _ = fmt.Fprintf(w, "::notice title=New quality check::%s, with %d existing violations recorded as debt\n", c, n)
 	}
 	if problems := judgeRatchet(base, head); len(problems) > 0 {
-		fail("%s", strings.Join(problems, "\n"))
+		return errors.New(strings.Join(problems, "\n"))
 	}
-	fmt.Printf("ratchet: %d debt entries (base %d), nothing loosened\n", len(head.quality.Debt), len(base.quality.Debt))
+	_, _ = fmt.Fprintf(w, "ratchet: %d debt entries (base %d), nothing loosened\n", len(head.quality.Debt), len(base.quality.Debt))
+	return nil
 }
 
 // overdue counts the entries whose review date has passed; the review day
@@ -324,17 +338,56 @@ func TestRatchetReadsEveryFileItCompares(t *testing.T) {
 	}
 }
 
+// The judges are only worth what the run calls: a loosened linter and a new
+// exception must both come out of a comparison of two trees.
+func TestRatchetRunJudgesAndAnnounces(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	tree := func(edit func(name, content string) string) string {
+		dir := t.TempDir()
+		for _, f := range ratchetFiles {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(edit(f, readRepoFile(t, f))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	base := tree(func(_, content string) string { return content })
+	head := tree(func(name, content string) string {
+		switch name {
+		case golangciConfigPath:
+			return strings.Replace(content, "    - noctx\n", "", 1)
+		case filepath.Join(gatePackageDir, deadcodeDebtPath):
+			return content + "allow internal/p Later 2027-01-01 used by the next change\n"
+		}
+		return content
+	})
+
+	var out strings.Builder
+	if err := ratchet(&out, base, base, now); err != nil || !strings.Contains(out.String(), "nothing loosened") {
+		t.Fatalf("a tree against itself: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	err := ratchet(&out, base, head, now)
+	if err == nil || !strings.Contains(err.Error(), "[lint-config] - linters.enable[]=\"noctx\"") {
+		t.Errorf("a linter switched off: %v", err)
+	}
+	if !strings.Contains(out.String(), "Changed quality exceptions") || !strings.Contains(out.String(), "internal/p Later") {
+		t.Errorf("a new exception is not announced:\n%s", out.String())
+	}
+}
+
 // Nothing to read is an error, not an empty list.
 func TestRatchetNeedsEveryFileItCompares(t *testing.T) {
 	t.Parallel()
 
-	files := []string{
-		golangciConfigPath, filepath.Join(gatePackageDir, qualityBaselinePath), filepath.Join(gatePackageDir, resourceBudgetsPath),
-		filepath.Join(gatePackageDir, errorLedgerPath), filepath.Join(gatePackageDir, deadcodeDebtPath),
-	}
-	for _, missing := range files {
+	for _, missing := range ratchetFiles {
 		dir := t.TempDir()
-		for _, f := range files {
+		for _, f := range ratchetFiles {
 			if f == missing {
 				continue
 			}

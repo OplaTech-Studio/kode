@@ -530,18 +530,45 @@ func skipRepoDir(root, dir string) bool {
 		filepath.Dir(dir) == root && (name == "plans" || name == "bin")
 }
 
-func TestArchitectureGatesOnRepository(t *testing.T) {
-	t.Parallel()
+// repositoryScan is what the architecture gates found in one tree.
+type repositoryScan struct {
+	violations       []archViolation
+	wallClockScanned []string
+	prefixBuilderIn  string
+}
 
-	root := repoRootDir(t)
+// add runs every gate that looks at one file.
+func (s *repositoryScan) add(fset *token.FileSet, rel, file string, raw []byte) error {
+	s.violations = append(s.violations, checkNoEmojiInFile(rel, raw)...)
+	if filepath.Ext(rel) != ".go" {
+		return nil
+	}
+	parsed, err := parser.ParseFile(fset, file, raw, parser.ParseComments)
+	if err != nil {
+		return err
+	}
+	s.violations = append(s.violations, checkNoEscapedEmojiInGoLiterals(fset, parsed, rel)...)
+	s.violations = append(s.violations, checkGoPackageLayout(rel)...)
+	s.violations = append(s.violations, checkBuildConstraints(fset, parsed, rel)...)
+	s.violations = append(s.violations, checkNoCgo(fset, parsed, rel)...)
+	s.violations = append(s.violations, checkNoDirectTerminalOutput(fset, parsed, rel)...)
+	s.violations = append(s.violations, checkLayerImports(fset, parsed, rel)...)
+	wallClock, scanned := checkNoWallClockInFrozenPrefix(fset, parsed, rel)
+	s.violations = append(s.violations, wallClock...)
+	if scanned {
+		s.wallClockScanned = append(s.wallClockScanned, filepath.ToSlash(rel))
+		if declaresFunc(parsed, prefixBuilderFunc) {
+			s.prefixBuilderIn = filepath.ToSlash(rel)
+		}
+	}
+	return nil
+}
+
+// scanRepository applies the file gates to everything under root.
+func scanRepository(root string) (repositoryScan, error) {
+	var scan repositoryScan
 	fset := token.NewFileSet()
-	var (
-		violations       []archViolation
-		wallClockScanned []string
-		prefixBuilderIn  string
-	)
-
-	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -559,43 +586,75 @@ func TestArchitectureGatesOnRepository(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		violations = append(violations, checkNoEmojiInFile(rel, raw)...)
-		if filepath.Ext(p) != ".go" {
-			return nil
-		}
-
-		parsed, parseErr := parser.ParseFile(fset, p, raw, parser.ParseComments)
-		if parseErr != nil {
-			return parseErr
-		}
-		violations = append(violations, checkNoEscapedEmojiInGoLiterals(fset, parsed, rel)...)
-		violations = append(violations, checkGoPackageLayout(rel)...)
-		violations = append(violations, checkBuildConstraints(fset, parsed, rel)...)
-		violations = append(violations, checkNoCgo(fset, parsed, rel)...)
-		violations = append(violations, checkNoDirectTerminalOutput(fset, parsed, rel)...)
-		violations = append(violations, checkLayerImports(fset, parsed, rel)...)
-		wallClock, scanned := checkNoWallClockInFrozenPrefix(fset, parsed, rel)
-		violations = append(violations, wallClock...)
-		if scanned {
-			wallClockScanned = append(wallClockScanned, filepath.ToSlash(rel))
-			if declaresFunc(parsed, prefixBuilderFunc) {
-				prefixBuilderIn = filepath.ToSlash(rel)
-			}
-		}
-		return nil
+		return scan.add(fset, rel, p, raw)
 	})
-	if walkErr != nil {
-		t.Fatalf("walk repository: %v", walkErr)
+	return scan, err
+}
+
+func TestArchitectureGatesOnRepository(t *testing.T) {
+	t.Parallel()
+
+	scan, err := scanRepository(repoRootDir(t))
+	if err != nil {
+		t.Fatalf("walk repository: %v", err)
 	}
-	if prefixBuilderIn == "" {
+	if scan.prefixBuilderIn == "" {
 		t.Errorf("wall-clock gate scanned %v but none declares %s; the gate no longer covers the frozen prefix builder",
-			wallClockScanned, prefixBuilderFunc)
+			scan.wallClockScanned, prefixBuilderFunc)
 	}
 
-	violations = append(violations, checkMigrationSetIntegrity(allStateMigrations(), releasedMigrationSums)...)
+	violations := append(scan.violations, checkMigrationSetIntegrity(allStateMigrations(), releasedMigrationSums)...)
 
 	for _, v := range violations {
 		t.Errorf("[%s] %s:%d: %s", v.Gate, v.Path, v.Line, v.Detail)
+	}
+}
+
+// A gate the walk no longer calls finds nothing, which looks like a clean tree.
+func TestRepositoryScanRunsEveryFileGate(t *testing.T) {
+	t.Parallel()
+
+	rocket := string(rune(0x1F680))
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"notes.md":                "go " + rocket,
+		"internal/p/escaped.go":   "package p\n\nvar a = \"\\U0001F680\"\n",
+		"pkg/layout.go":           "package pkg\n",
+		"internal/p/tag.go":       "//go:build ignore\n\npackage p\n",
+		"internal/p/cgo.go":       "package p\n\nimport \"C\"\n",
+		"internal/p/terminal.go":  "package p\n\nimport \"os\"\n\nvar _ = os.Stdout\n",
+		"internal/crash/layer.go": "package crash\n\nimport _ \"github.com/OplaTech-Studio/kode/internal/ui\"\n",
+		"internal/agent/clock.go": "package agent\n\nimport \"time\"\n\nvar now = time.Now\n",
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan, err := scanRepository(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range scan.violations {
+		got = append(got, v.Gate+" "+v.Path)
+	}
+	slices.Sort(got)
+	want := []string{
+		"build-tag internal/p/tag.go",
+		"flat-internal-layout pkg/layout.go",
+		"foundation-purity internal/crash/layer.go",
+		"no-cgo internal/p/cgo.go",
+		"no-direct-terminal-io internal/p/terminal.go",
+		"no-emoji internal/p/escaped.go",
+		"no-emoji notes.md",
+		"prompt-cache-invariance internal/agent/clock.go",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("violations = %q, want %q", got, want)
 	}
 }
 

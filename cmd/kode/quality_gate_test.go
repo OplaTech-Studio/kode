@@ -631,11 +631,11 @@ func TestQualityGatesOnRepository(t *testing.T) {
 	}
 	base := readQualityBaseline(t)
 	v := judgeQuality(findings, base)
-	dead, err := readDeadcodeBaseline(deadcodeDebtPath)
+	dated, err := dateProblems(base, deadcodeDebtPath, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, problem := range datesOutOfRange(slices.Concat(base.Debt, dead.Debt), slices.Concat(base.Allow, dead.Allow), time.Now()) {
+	for _, problem := range dated {
 		t.Error(problem)
 	}
 
