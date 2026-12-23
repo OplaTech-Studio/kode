@@ -51,6 +51,13 @@ func (r *fullscreenRig) typeKeys(t *testing.T, s string) {
 	}
 }
 
+// settle returns once every key typed before it was handled: input is read only
+// on request, so a chunk is taken after the one before it is used up.
+func (r *fullscreenRig) settle(t *testing.T) {
+	t.Helper()
+	r.typeKeys(t, "\x1b[99~") // a sequence that means nothing
+}
+
 // waitScreen waits until the terminal shows what ok accepts.
 func (r *fullscreenRig) waitScreen(t *testing.T, what string, ok func(rows []string) bool) []string {
 	t.Helper()
@@ -499,7 +506,8 @@ func TestQueuedMessageCanBeSentIntoTheRunningTurn(t *testing.T) {
 func TestQueuedMessageCanBeEditedBeforeItIsSent(t *testing.T) {
 	t.Parallel()
 
-	const up, down, ctrlU, ctrlX = "\x1b[A", "\x1b[B", "\x15", "\x18"
+	const up, down, ctrlU, ctrlX, ctrlR = "\x1b[A", "\x1b[B", "\x15", "\x18", "\x12"
+	const esc = "\x1b\x1b[99~" // the sequence that means nothing ends the wait for more
 	tests := []struct {
 		name   string
 		queue  []string // sent from the box with Enter, oldest first
@@ -511,10 +519,27 @@ func TestQueuedMessageCanBeEditedBeforeItIsSent(t *testing.T) {
 		{"enter puts the edit back", []string{"one", "two"}, up + " more\r", []string{"one", "two more"}, ""},
 		{"an older one keeps its place", []string{"one", "two", "three"}, up + up + "!\r", []string{"one", "two!", "three"}, ""},
 		{"moving on keeps the edit", []string{"one", "two"}, up + "!" + up, []string{"two!"}, "one"},
+		{"down goes to the newer one", []string{"one", "two", "three"}, up + up + up + down, []string{"one", "three"}, "two"},
+		{"a new message after an edit goes last", []string{"one", "two"}, up + up + "!\rnew\r", []string{"one!", "two", "new"}, ""},
+		{"history starts from its end after an edit", []string{"one"}, "x" + up + "\r" + up + up + up, []string{"one", "sent before"}, "sent before"},
+		{"the command menu opens again after an edit", []string{"one"}, up + "\r/he\r", []string{"one", "/help"}, ""},
 		{"down leaves the queue", []string{"one", "two"}, up + up + down + down, []string{"one", "two"}, ""},
 		{"past the oldest comes the history", []string{"one"}, up + up, []string{"one"}, "sent before"},
-		{"ctrl+u drops it", []string{"one", "two"}, up + ctrlU, []string{"one"}, ""},
-		{"a dropped one stays dropped", []string{"one", "two"}, up + ctrlU + up, nil, "one"},
+		{"ctrl+u and enter drop it", []string{"one", "two"}, up + ctrlU + "\r", []string{"one"}, ""},
+		{"down in the empty box does nothing", []string{"one", "two"}, down, []string{"one", "two"}, ""},
+		{"moving on from the emptied box keeps the message", []string{"one", "two", "three"}, up + up + up + ctrlU + down, []string{"one", "three"}, "two"},
+		{"so does moving on from a blank one", []string{"one", "two"}, up + ctrlU + " " + up, []string{"two"}, "one"},
+		{"and a search", []string{"one", "two"}, up + ctrlU + ctrlR + esc, []string{"one", "two"}, ""},
+		{"no hint without a queued message", []string{"one"}, up + ctrlU + "\r", nil, "mode hint"},
+		{"enter in the emptied box ends the edit", []string{"one", "two", "three"}, ctrlX + up + up + up + ctrlU + "\rnew\r", []string{"two", "three", "new"}, ""},
+		{"after a drop the newest comes first", []string{"one", "two", "three"}, up + up + ctrlU + "\r" + up, []string{"one"}, "three"},
+		{"esc undoes the edit", []string{"one", "two"}, up + up + "!" + esc, []string{"one", "two"}, ""},
+		{"esc keeps the mark and the place", []string{"one", "two"}, ctrlX + up + up + ctrlU + "other" + esc, []string{"one · " + sendingNowNote, "two"}, ""},
+		{"esc undoes the edit of a command line", []string{"!ls"}, up + " -l" + esc, []string{"! ls"}, ""},
+		{"esc closes the menu first", []string{"one"}, up + ctrlU + "/he" + esc, nil, "/he"},
+		{"a search leaves the message in the queue", []string{"one", "two"}, up + "!" + ctrlR + "before\r", []string{"one", "two!"}, "sent before"},
+		{"down from the history goes to the oldest", []string{"one", "two"}, up + up + up + down, []string{"two"}, "one"},
+		{"a dropped one stays dropped", []string{"one", "two"}, up + ctrlU + "\r" + up, nil, "one"},
 		{"a draft is not replaced", []string{"one"}, "draft" + up, []string{"one"}, "sent before"},
 		{"a command comes back without its menu", []string{"one", "/help"}, up + up, []string{"/help"}, "one"},
 		{"bash mode comes back", []string{"!ls"}, up + " -l\r", []string{"! ls -l"}, ""},
@@ -540,6 +565,7 @@ func TestQueuedMessageCanBeEditedBeforeItIsSent(t *testing.T) {
 				r.typeKeys(t, q+"\r")
 			}
 			r.typeKeys(t, tt.keys)
+			r.settle(t)
 			r.waitScreen(t, "the queue and the box", func(rows []string) bool {
 				var queued []string
 				box := "no box"

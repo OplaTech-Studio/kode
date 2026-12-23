@@ -1054,13 +1054,14 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 	}
 	paint()
 	e.dialogShownLocked()
+	e.waitForQuiet(v.review)
 	e.src.ctx = viewCtx
 	started = true
 	go func() {
 		defer close(readerDone)
 		defer crash.Recover()
 		for {
-			ev, err := e.readKey()
+			ev, err := e.readAnswer(e.readKey, func(int) {})
 			if err != nil {
 				readErr <- err
 				return

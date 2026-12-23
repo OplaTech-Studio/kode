@@ -34,10 +34,6 @@ const (
 	maxMenuVisible   = 8
 	defaultTermWidth = 80
 	tabVisualSpaces  = 4
-	pasteStartSeq    = "\x1b[200~"
-	pasteEndSeq      = "\x1b[201~"
-	enablePasteANSI  = "\x1b[?2004h"
-	disablePasteANSI = "\x1b[?2004l"
 	// Ask the terminal to report modified keys, so Shift+Enter differs from
 	// Enter: kitty's keyboard protocol (Ghostty, Kitty, WezTerm, iTerm2) and
 	// xterm's modifyOtherKeys. Terminals without them ignore the requests.
@@ -243,7 +239,10 @@ type EditorOptions struct {
 	Out      io.Writer
 	Styles   Styles
 	Terminal Terminal
-	Commands func() []SlashItem
+	// DialogQuiet is how long the keyboard has to be quiet after a dialog the
+	// agent opened appeared before a key answers it.
+	DialogQuiet time.Duration
+	Commands    func() []SlashItem
 	// Files returns workspace-relative file and directory paths (directories
 	// suffixed with "/") for the inline "@" mention completion menu.
 	Files      func() []string
@@ -297,6 +296,8 @@ type Editor struct {
 	pet         *Pet
 	resizeCh    <-chan struct{}
 	now         func() time.Time
+	dialogQuiet time.Duration
+	quietUntil  time.Time // keys before it are no answer to the open dialog
 
 	src *ctxReader
 
@@ -305,6 +306,7 @@ type Editor struct {
 	history    []historyEntry
 	onHistory  func(HistoryEntry)
 	pasteCount int
+	paste      openPaste // guarded by inputMu
 
 	pasteImage func(ctx context.Context) (llm.Image, error)
 	attachPath func(path string) (llm.Image, bool)
@@ -551,6 +553,7 @@ func NewEditor(opts EditorOptions) *Editor {
 		pet:         opts.Pet,
 		resizeCh:    opts.ResizeCh,
 		now:         nowFn,
+		dialogQuiet: opts.DialogQuiet,
 		pasteImage:  opts.PasteImage,
 		attachPath:  opts.AttachPath,
 		screen:      opts.Screen,
@@ -558,7 +561,8 @@ func NewEditor(opts EditorOptions) *Editor {
 	return e
 }
 
-// rawMode switches the terminal to raw mode and remembers how to undo it, so
+// rawMode switches the terminal to raw mode, with pastes marked as such so no
+// reader takes one for typing, and remembers how to undo it, so
 // RestoreTerminal can still do so when a panic ends the process.
 func (e *Editor) rawMode() (func(), error) {
 	restore, err := e.tty.MakeRaw()
@@ -568,7 +572,13 @@ func (e *Editor) rawMode() (func(), error) {
 	e.termMu.Lock()
 	e.rawRestore = restore
 	e.termMu.Unlock()
+	pasteOn, pasteOff := enablePasteANSI, disablePasteANSI
+	if e.screen.Active() {
+		pasteOn, pasteOff = "", "" // on until fullscreen ends
+	}
+	_, _ = io.WriteString(e.out, pasteOn)
 	return func() {
+		_, _ = io.WriteString(e.out, pasteOff)
 		e.termMu.Lock()
 		e.rawRestore = nil
 		e.termMu.Unlock()
@@ -695,9 +705,15 @@ func (e *Editor) pumpInput(ctx context.Context) {
 		if err != nil {
 			return
 		}
+		if ev.kind == keyCtrlZ {
+			e.screen.suspend()
+			continue
+		}
 		ev = e.resolveImageEvent(ctx, st, ev)
 		e.mu.Lock()
-		_, _, _ = st.handleEventLocked(ev)
+		if !st.endEditLocked(ev) {
+			_, _, _ = st.handleEventLocked(ev)
+		}
 		e.mu.Unlock()
 	}
 }
@@ -908,6 +924,10 @@ func (t *OSTerminal) MakeCbreak() (func(), error) {
 	// Ctrl+\ arrives as a key that does nothing instead of SIGQUIT, which
 	// would end kode with the terminal left in this mode.
 	st.Cc[unix.VQUIT] = posixVDisable
+	// A paste can hold these bytes too. Ctrl+Z is read as a key outside one,
+	// and Ctrl+C interrupts without dropping the paste's start from the queue.
+	st.Cc[unix.VSUSP] = posixVDisable
+	st.Lflag |= unix.NOFLSH
 	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, &st); err != nil {
 		return nil, err
 	}
@@ -1039,8 +1059,8 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 	}
 	defer restore()
 
-	_, _ = io.WriteString(e.out, enablePasteANSI+enableKeysANSI)
-	defer func() { _, _ = io.WriteString(e.out, disableKeysANSI+disablePasteANSI) }()
+	_, _ = io.WriteString(e.out, enableKeysANSI)
+	defer func() { _, _ = io.WriteString(e.out, disableKeysANSI) }()
 
 	e.mu.Lock()
 	st := &editSession{
@@ -1053,7 +1073,7 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 		// The box keeps what was typed into it during the turn.
 		if e.draft != nil {
 			st, e.draft = e.draft, nil
-			st.prompt, st.background = prompt, false
+			st.promptLocked(prompt)
 		}
 		e.active = st
 		defer func() {
@@ -1266,6 +1286,7 @@ const (
 	keyCtrlO // sub-agent details
 	keyCtrlT // toggle or show todo list
 	keyCtrlX // send a queued message into the running turn
+	keyCtrlZ // suspend during a turn
 	keyCtrlG // open in the user's editor (artifact list)
 	keyShiftUp
 	keyShiftDown
@@ -1300,6 +1321,9 @@ func (e *Editor) readInputEvent() (inputEvent, error) {
 }
 
 func (e *Editor) readKey() (inputEvent, error) {
+	if e.pasteComing() {
+		return e.resumePaste()
+	}
 	b, err := e.bufIn.ReadByte()
 	if err != nil {
 		return inputEvent{}, err
@@ -1349,6 +1373,7 @@ var controlKeys = map[byte]keyKind{
 	0x16: keyCtrlV, // Ctrl+V
 	0x17: keyCtrlW, // Ctrl+W
 	0x18: keyCtrlX, // Ctrl+X
+	0x1a: keyCtrlZ, // Ctrl+Z
 }
 
 // controlByteEvent maps a Ctrl+letter byte to its editing key; ok is false
@@ -1417,7 +1442,7 @@ func (e *Editor) escapeFollows() bool {
 // by a byte that starts no sequence (left unread), is the Esc key.
 func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	if !e.escapeFollows() {
-		return inputEvent{kind: keyEscape}, nil
+		return e.cutOff("\x1b", e.src.canceled())
 	}
 
 	b1, err := e.bufIn.ReadByte()
@@ -1464,10 +1489,7 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	for i := 0; i < 16; i++ {
 		ch, err := e.bufIn.ReadByte()
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return inputEvent{kind: keyEscape}, nil
-			}
-			return inputEvent{}, err
+			return e.cutOff("\x1b["+seq.String(), err)
 		}
 		seq.WriteByte(ch)
 		if ch >= 0x40 && ch <= 0x7e {
@@ -1503,11 +1525,7 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 	case "M":
 		return e.readX10Mouse()
 	case "200~":
-		pasted, err := e.readBracketedPasteBody()
-		if err != nil {
-			return inputEvent{}, err
-		}
-		return inputEvent{kind: keyPaste, text: pasted}, nil
+		return e.readBracketedPasteBody()
 	default:
 		if ev, ok := ctrlHomeEnd(seq.String()); ok {
 			return ev, nil
@@ -1694,38 +1712,6 @@ func atoiPrefix(s string) int {
 		n = n*10 + int(c-'0')
 	}
 	return n
-}
-
-func (e *Editor) readBracketedPasteBody() (string, error) {
-	endMarker := []byte(pasteEndSeq)
-	var raw []byte
-	for {
-		b, err := e.bufIn.ReadByte()
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return "", err
-		}
-		raw = append(raw, b)
-		if bytes.HasSuffix(raw, endMarker) {
-			raw = raw[:len(raw)-len(endMarker)]
-			break
-		}
-		// Past the cap keep only a marker-sized tail after the kept prefix, so the
-		// end marker is still found and later keys are not swallowed as paste body.
-		if len(raw) >= maxInputBytes+len(endMarker) {
-			keep := len(endMarker) - 1
-			copy(raw[maxInputBytes:], raw[len(raw)-keep:])
-			raw = raw[:maxInputBytes+keep]
-		}
-	}
-	if len(raw) > maxInputBytes {
-		raw = raw[:maxInputBytes]
-	}
-	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	return sanitizeInputText(normalized, true), nil
 }
 
 // sanitizeInputText strips terminal control sequences (including ESC and OSC 52
@@ -2112,12 +2098,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 			s.redrawLocked(true)
 			return false, "", nil
 		}
-		hasMenu := len(s.activeMenuItems()) > 0
-		if !hasMenu {
-			fileMatches, _ := s.activeFileMenuItems()
-			hasMenu = len(fileMatches) > 0
-		}
-		if hasMenu && !s.menuDismissed {
+		if s.menuOpen() {
 			s.menuDismissed = true
 			s.lastEmptyEsc = time.Time{}
 			s.redrawLocked(false)
@@ -2203,6 +2184,12 @@ func (s *editSession) resetMenu() {
 	s.menuDismissed = false
 	s.menuIndex, s.menuTop = 0, 0
 	s.menuMoved = false
+}
+
+// menuOpen reports whether the "/" or "@" menu is shown.
+func (s *editSession) menuOpen() bool {
+	files, _ := s.activeFileMenuItems()
+	return !s.menuDismissed && (len(files) > 0 || len(s.activeMenuItems()) > 0)
 }
 
 func (s *editSession) insertText(text string) {
@@ -2294,6 +2281,7 @@ func (s *editSession) navigateHistory(delta int) {
 	if target == len(hist) {
 		s.setEntry(s.savedDraft.text, s.savedDraft.bash)
 		s.pastes = s.draftPastes
+		s.takeQueuedLocked(0, delta) // the history is older than the queue
 	} else {
 		s.setEntry(hist[target].text, hist[target].bash)
 		s.pastes = maps.Clone(hist[target].pastes)
@@ -2368,6 +2356,9 @@ type historySearch struct {
 func (s *editSession) handleSearchKey(ev inputEvent) bool {
 	hist := s.editor.history
 	if s.search == nil {
+		if s.taken.seq != 0 {
+			s.queueLocked()
+		}
 		s.search = &historySearch{match: -1, draft: s.entry(), draftPastes: s.pastes}
 		s.searchFromNewest()
 		s.redrawLocked(true)
@@ -2992,17 +2983,8 @@ func (s *editSession) redrawLocked(showMenu bool) {
 	statusText, tone := "", ToneNormal
 	if s.editor.status != nil && !s.transient {
 		statusText, tone = s.editor.status()
-		// The hint is for an empty input; typing hides it.
-		if len(s.clusters) > 0 {
-			statusText = ""
-		}
 	}
-	if s.bash {
-		statusText = BashPrefix + " bash mode · esc to exit"
-	}
-	if s.notice != "" {
-		statusText = s.notice
-	}
+	statusText = s.hintText(statusText)
 	tint := s.editor.styles.toneCode(tone)
 	// The prompt is built by kode itself and may carry SGR styling (the dim
 	// feedback prompt, for one). Those sequences go out as they are and take no
@@ -3249,10 +3231,10 @@ func (s *editSession) footerLine(left string, width int) string {
 		detail, rightText = "", mode
 		rw = uniseg.StringWidth(rightText)
 	}
-	if lw+rw+2 > width {
+	if lw+rw+2 > width && s.taken.seq == 0 {
 		left, lw = "", 0
 	}
-	if mode == "" || rw >= width {
+	if mode == "" || rw >= width || (lw > 0 && lw+rw+2 > width) {
 		return st.Dim(truncateCells(left, width))
 	}
 	right := st.Status(mode, tone)
@@ -3275,29 +3257,6 @@ func splitGraphemes(s string) []string {
 		out = append(out, g.Str())
 	}
 	return out
-}
-
-// dialogShownLocked runs once a dialog's first frame is drawn: the frame is
-// painted, then keys typed before it are dropped, so none can answer it.
-func (e *Editor) dialogShownLocked() {
-	e.screen.paintNow()
-	_ = e.discardTypeaheadLocked()
-}
-
-// discardTypeaheadLocked drops unread input from the OS terminal queue, then
-// from kode's own buffers, and returns how many keys it dropped. The OS queue
-// goes first: draining the reader goroutine first would let it pull the OS
-// queue into a fresh chunk.
-func (e *Editor) discardTypeaheadLocked() int {
-	n := e.tty.FlushInput()
-	var dropped []byte
-	if buffered := e.bufIn.Buffered(); buffered > 0 {
-		peek, _ := e.bufIn.Peek(buffered)
-		dropped = append(dropped, peek...)
-		_, _ = e.bufIn.Discard(buffered)
-	}
-	dropped = append(dropped, e.src.discard()...)
-	return n + utf8.RuneCount(dropped)
 }
 
 func truncateCells(s string, maxCols int) string {

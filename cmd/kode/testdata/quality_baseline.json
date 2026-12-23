@@ -1275,13 +1275,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:Editor.readEscapeSequence",
-      "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:Editor.readOnboardingLine",
       "value": 65,
       "reason": "existing debt when the quality gates were added",
@@ -1423,14 +1416,14 @@
     {
       "rule": "cognitive",
       "key": "internal/ui:editSession.handleEventLocked",
-      "value": 128,
+      "value": 125,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/ui:editSession.redrawLocked",
-      "value": 79,
+      "value": 75,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1899,7 +1892,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/ui:Editor.readEscapeSequence",
-      "value": 37,
+      "value": 35,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1948,14 +1941,14 @@
     {
       "rule": "cyclomatic",
       "key": "internal/ui:editSession.handleEventLocked",
-      "value": 108,
+      "value": 106,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cyclomatic",
       "key": "internal/ui:editSession.redrawLocked",
-      "value": 66,
+      "value": 63,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2060,7 +2053,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3320,
+      "value": 3279,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2445,14 +2438,14 @@
     {
       "rule": "func-lines",
       "key": "internal/ui:editSession.handleEventLocked",
-      "value": 362,
+      "value": 357,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/ui:editSession.redrawLocked",
-      "value": 229,
+      "value": 220,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
