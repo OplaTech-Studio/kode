@@ -291,7 +291,9 @@ func cutParenRule(tok string) (fn, arg string, ok bool) {
 }
 
 // matchesReadPathRule reports whether rawPat covers rel or a directory above
-// it: as in .gitignore, a rule that matches a directory covers its contents.
+// it: as in .gitignore, a rule that matches a directory covers its contents,
+// and a rule that is a single name or glob covers it in every directory. Only a
+// plain name written "./name" stays at the root.
 // The directories above a file outside the workspace are not looked at, so that
 // a rule such as ".*" does not refuse kode's own logs under ~/.kode; a rule
 // that names an absolute path still is.
@@ -313,10 +315,10 @@ func matchesReadPathRule(rel, rawPat string) bool {
 
 func matchesReadPath(rel, rawPat string) bool {
 	pat := filepath.ToSlash(strings.Trim(strings.TrimSpace(rawPat), `"'`))
+	rootOnly := strings.HasPrefix(pat, "./") && !strings.ContainsAny(pat, "*?[")
 	for strings.HasPrefix(pat, "./") {
 		pat = strings.TrimPrefix(pat, "./")
 	}
-	dirPrefix := strings.HasSuffix(pat, "/")
 	pat = strings.TrimRight(pat, "/")
 	if pat == "" {
 		return false
@@ -331,20 +333,10 @@ func matchesReadPath(rel, rawPat string) bool {
 			return true
 		}
 	}
-	if dirPrefix {
-		if relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/") {
-			return true
-		}
-	}
-	if !strings.Contains(patCmp, "/") {
-		if strings.ContainsAny(patCmp, "*?[") {
-			if ok, err := path.Match(patCmp, path.Base(relCmp)); err == nil && ok {
-				return true
-			}
-			ok, err := path.Match(patCmp, relCmp)
-			return err == nil && ok
-		}
-		return relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/")
+	if !rootOnly && !strings.Contains(patCmp, "/") {
+		base := path.Base(relCmp)
+		ok, err := path.Match(patCmp, base)
+		return base == patCmp || (err == nil && ok)
 	}
 	if relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/") {
 		return true
