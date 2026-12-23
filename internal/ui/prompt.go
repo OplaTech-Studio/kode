@@ -160,6 +160,8 @@ type DebugStartPrompt struct {
 	Adapter    string
 	Binary     string
 	Reason     string
+	// Breakpoints are those that run code in the process to attach to.
+	Breakpoints []string
 }
 
 // DebugEvalPrompt describes a debug_eval (or conditional breakpoint) expression
@@ -429,8 +431,6 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 	return res, err
 }
 
-// ApproveShell shows the whole command, wrapped and lightly highlighted, with
-// the policy's reason, and asks Yes / Yes, and don't ask again for <scope> /
 // changeRows shows the diff of one file, or that a binary file is replaced.
 func changeRows(path, before, after string, width int, styles Styles) []string {
 	if strings.ContainsRune(before, 0) || strings.ContainsRune(after, 0) {
@@ -439,6 +439,8 @@ func changeRows(path, before, after string, width int, styles Styles) []string {
 	return diffRows(path, before, after, width, styles)
 }
 
+// ApproveShell shows the whole command, wrapped and lightly highlighted, with
+// the policy's reason, and asks Yes / Yes, and don't ask again for <scope> /
 // No, and tell kode what to do differently. The second answer is offered only
 // when the policy can remember the command; OnShellGrant applies it before
 // the queue moves on.
@@ -713,6 +715,9 @@ func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) 
 	}
 	if bin := strings.TrimSpace(req.Binary); bin != "" {
 		rows = append(rows, "adapter: "+bin)
+	}
+	for _, b := range req.Breakpoints {
+		rows = append(rows, "runs code in the process at breakpoint "+b)
 	}
 	return p.decide(ctx, &approvalDialog{
 		title:    dialogTitle(req.AgentName, what),

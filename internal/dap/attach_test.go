@@ -185,6 +185,82 @@ func TestExpressionsInAnAttachedProcessAsk(t *testing.T) {
 	}
 }
 
+// A breakpoint from before the attach brings its code along, so the dialog shows
+// it. One nobody was shown is not sent.
+func TestQueuedBreakpointsThatRunCodeAreShownWhenAttaching(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ set, shown string }{
+		"condition": {`{"file":"main.go","line":4,"condition":"a == b"}`, "main.go:4 if a == b"},
+		"log":       {`{"file":"main.go","line":4,"log":"is {a}"}`, `main.go:4 log "is {a}"`},
+		"plain":     {`{"file":"main.go","line":4}`, ""},
+		"text":      {`{"file":"main.go","line":4,"log":"here"}`, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newAttachEnv(t, agent.ModeAuto)
+			env.ok(t, "debug_break", tc.set, "queued")
+			env.approver.allowStart = false
+			env.refused(t, "debug_attach", `{"pid":4242}`, "declined")
+			env.approver.allowStart = true
+			env.ok(t, "debug_attach", `{"pid":4242}`, "attached to")
+			for _, dialog := range env.approver.startPrompts {
+				if got := strings.Join(dialog.Breakpoints, "; "); got != tc.shown {
+					t.Errorf("the dialog shows %q, want %q", got, tc.shown)
+				}
+			}
+			if n := len(env.approver.evalPrompts); n != 0 {
+				t.Errorf("%d more dialogs", n)
+			}
+		})
+	}
+}
+
+func TestABreakpointThatNoDialogShowedStopsTheAttach(t *testing.T) {
+	t.Parallel()
+	env := newAttachEnv(t, agent.ModeAuto)
+	first, set := env.inspect, false
+	env.inspect = func(pid int) (procgroup.ProcessInfo, error) {
+		if len(env.approver.startPrompts) > 0 && !set { // the user has just agreed
+			set = true
+			env.ok(t, "debug_break", `{"file":"main.go","line":4,"condition":"a == b"}`, "queued")
+		}
+		return first(pid)
+	}
+	env.mgr = env.newManager(t, "")
+	env.reg = env.newRegistry(t, env.mgr)
+	env.refused(t, "debug_attach", `{"pid":4242}`, "was not allowed to")
+	if sent := env.takeSent(); len(sent) != 0 {
+		t.Errorf("sent %q", sent)
+	}
+	env.ok(t, "debug_attach", `{"pid":4242}`, "attached to")
+	env.takeSent()
+
+	// One set now is asked about on its own.
+	env.ok(t, "debug_break", `{"file":"main.go","line":5,"condition":"b == a"}`, "")
+	if sent := strings.Join(env.takeSent(), "\n"); !strings.Contains(sent, "b == a") {
+		t.Errorf("sent %q", sent)
+	}
+}
+
+// Stopping must not say that a process was let go when nobody confirmed it.
+func TestAnUnconfirmedDetachIsNotCalledOne(t *testing.T) {
+	t.Parallel()
+	env := newAttachEnv(t, agent.ModeAuto)
+	next := env.handler
+	env.handler = func(cmd string, args json.RawMessage, peer *fakeDAPPeer) {
+		if cmd == "disconnect" {
+			peer.sendJSON(map[string]any{"seq": 99, "type": "response", "request_seq": peer.lastReqSeq(), "command": cmd, "success": false, "message": "process is gone"})
+			return
+		}
+		next(cmd, args, peer)
+	}
+	env.ok(t, "debug_attach", `{"pid":4242}`, "attached to")
+	out := env.call(t, "debug_stop", `{}`)
+	if strings.Contains(out.Content, "detached") || !strings.Contains(out.Content, "did not confirm") || !strings.Contains(out.Content, "process is gone") {
+		t.Errorf("debug_stop = %s", out.Content)
+	}
+}
+
 func TestDelveAttachesToGoPrograms(t *testing.T) {
 	t.Parallel()
 	env := newAttachEnv(t, agent.ModeAuto)

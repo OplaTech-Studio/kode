@@ -856,11 +856,12 @@ func TestAttachDialogNamesTheProcess(t *testing.T) {
 	p, out := answered("1", 100)
 	res, err := p.ApproveDebugStart(context.Background(), ui.DebugStartPrompt{
 		PID: 4242, Target: "/opt/srv/api", Args: "api --token 'a b'", Adapter: "dlv", Binary: "/usr/local/bin/dlv", Reason: "this process runs outside the sandbox",
+		Breakpoints: []string{"main.go:4 if drop(\x1b[2J)"},
 	})
 	if err != nil || !res.Approved {
 		t.Fatalf("answer = (%+v, %v)", res, err)
 	}
-	for _, want := range []string{"Attach debugger", "process: 4242 api --token 'a b'", "program: /opt/srv/api", "/usr/local/bin/dlv", "outside the sandbox", "pause, read and change this running process"} {
+	for _, want := range []string{"Attach debugger", "process: 4242 api --token 'a b'", "program: /opt/srv/api", "/usr/local/bin/dlv", "outside the sandbox", "pause, read and change this running process", `runs code in the process at breakpoint main.go:4 if drop(\x1b[2J)`} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("dialog lacks %q:\n%s", want, out.String())
 		}

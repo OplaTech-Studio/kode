@@ -40,6 +40,31 @@ type BreakpointInfo struct {
 	Log       string
 	Verified  bool
 	id        int // the running adapter's
+	// outside is set when the user let its code run in a process outside the
+	// sandbox.
+	outside bool
+}
+
+// code returns what the adapter evaluates at the breakpoint, "" for nothing,
+// and whether that only reads.
+func (b BreakpointInfo) code() (expr string, pure bool) {
+	evaluatesLog := strings.ContainsAny(b.Log, "{}")
+	if b.Condition == "" && !evaluatesLog {
+		return "", true
+	}
+	pure = b.Condition == "" || isPureInspectionExpr(b.Condition)
+	if evaluatesLog {
+		// A brace left over means that the adapter may read the message otherwise.
+		pure = pure && !strings.ContainsAny(logExpression.ReplaceAllString(b.Log, ""), "{}")
+		for _, match := range logExpression.FindAllStringSubmatch(b.Log, -1) {
+			pure = pure && isPureInspectionExpr(match[1])
+		}
+	}
+	expr = b.Condition
+	if b.Log != "" {
+		expr = strings.TrimSpace(expr + " log " + strconv.Quote(b.Log))
+	}
+	return expr, pure
 }
 
 func (b BreakpointInfo) place() string { return fmt.Sprintf("%s:%d", b.File, b.Line) }
@@ -141,6 +166,8 @@ func (m *Manager) setBreakpoint(ctx context.Context, req BreakRequest) (tools.Ca
 		return errorOutput(fmt.Sprintf("debug_break: line %d exceeds %s length (%d lines)", req.Line, slashRel, lineCount)), nil
 	}
 	bp.File = slashRel
+	_, pure := bp.code()
+	bp.outside = m.outsideReason(pure) != "" // the question below says so
 	if out, err := m.authorizeBreakpoint(ctx, bp); out != nil || err != nil {
 		return deref(out), err
 	}
@@ -202,21 +229,9 @@ var logExpression = regexp.MustCompile(`\{([^{}]*)\}`)
 // authorizeBreakpoint asks about the code a breakpoint has evaluated: its
 // condition and the expressions in its log message.
 func (m *Manager) authorizeBreakpoint(ctx context.Context, bp BreakpointInfo) (*tools.CallOutput, error) {
-	evaluatesLog := strings.ContainsAny(bp.Log, "{}")
-	if bp.Condition == "" && !evaluatesLog {
+	expr, pure := bp.code()
+	if expr == "" {
 		return m.confirmHookAsk(ctx, bp.place())
-	}
-	pure := bp.Condition == "" || isPureInspectionExpr(bp.Condition)
-	if evaluatesLog {
-		// A brace left over means that the adapter may read the message otherwise.
-		pure = pure && !strings.ContainsAny(logExpression.ReplaceAllString(bp.Log, ""), "{}")
-		for _, match := range logExpression.FindAllStringSubmatch(bp.Log, -1) {
-			pure = pure && isPureInspectionExpr(match[1])
-		}
-	}
-	expr := bp.Condition
-	if bp.Log != "" {
-		expr = strings.TrimSpace(expr + " log " + strconv.Quote(bp.Log))
 	}
 	return m.authorizeEvalExpr(ctx, "debug_break", expr, pure, nil, bp.place())
 }
@@ -384,6 +399,36 @@ func (m *Manager) currentBreakpoints() []BreakpointInfo {
 	return list
 }
 
+// runsOutside reports whether the code of b may do more than read when the
+// session is attached to a running process of that language, "" if it is not.
+func runsOutside(attachedTo string, b BreakpointInfo) bool {
+	expr, pure := b.code()
+	return expr != "" && mayRunCode(attachedTo, pure)
+}
+
+// allowOutside lists the queued breakpoints whose code may run in a process of
+// that language and returns what marks them as allowed to.
+func (m *Manager) allowOutside(language string) (list []string, allow func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	asked := map[BreakpointInfo]bool{}
+	for _, b := range flattenBreakpoints(m.breakpoints) {
+		if runsOutside(language, b) {
+			asked[b] = true
+			list = append(list, b.String())
+		}
+	}
+	return list, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, queued := range m.breakpoints {
+			for i := range queued {
+				queued[i].outside = queued[i].outside || asked[queued[i]]
+			}
+		}
+	}
+}
+
 // sendAll gives a new session the queued breakpoints and exceptions.
 func (m *Manager) sendAll(ctx context.Context, client *Client) error {
 	m.mu.Lock()
@@ -406,8 +451,12 @@ func (m *Manager) sendAll(ctx context.Context, client *Client) error {
 // had there, and records which it could place.
 func (m *Manager) sendFile(ctx context.Context, client *Client, slashRel string) ([]BreakpointResult, error) {
 	m.mu.Lock()
-	list := toSourceBreakpoints(m.breakpoints[slashRel])
+	queued := slices.Clone(m.breakpoints[slashRel])
 	m.mu.Unlock()
+	if i := slices.IndexFunc(queued, func(b BreakpointInfo) bool { return !b.outside && runsOutside(client.attachedTo, b) }); i >= 0 {
+		return nil, fmt.Errorf("the breakpoint at %s may run code in the attached process and was not allowed to; set it again", queued[i].place())
+	}
+	list := toSourceBreakpoints(queued)
 	ctx, cancel := context.WithTimeout(ctx, m.callWait)
 	defer cancel()
 	results, err := client.SetBreakpoints(ctx, filepath.Join(m.canonWorktree, filepath.FromSlash(slashRel)), list)

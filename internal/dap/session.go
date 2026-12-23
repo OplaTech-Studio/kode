@@ -27,7 +27,7 @@ func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
 		rt = cur.client.settledState(ctx)
 	}
 
-	sess := m.stopCurrent()
+	sess, err := m.stopCurrent()
 	if sess == nil {
 		return tools.CallOutput{
 			Content: "no active debug session",
@@ -37,6 +37,9 @@ func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
 	body := "debug session stopped and debuggee process group terminated"
 	if sess.adapter.Attach {
 		body = "detached from process " + sess.target
+		if err != nil {
+			body = fmt.Sprintf("debugger stopped, but it did not confirm that it let go of process %s, which may have ended: %s", sess.target, sanitizeInline(err.Error(), 200))
+		}
 	}
 	if rt.Terminated || rt.Exited {
 		body = "debug session stopped: " + howItEnded(rt)
@@ -56,19 +59,19 @@ func (m *Manager) Stop(_ context.Context) (bool, error) {
 	}
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	return m.stopCurrent() != nil, nil
+	sess, _ := m.stopCurrent()
+	return sess != nil, nil
 }
 
-// stopCurrent tears down the active session, if any, and returns it. The caller
-// holds opMu.
-func (m *Manager) stopCurrent() *activeSession {
+// stopCurrent tears down the active session, if any, and returns it with the
+// error of teardownSession. The caller holds opMu.
+func (m *Manager) stopCurrent() (*activeSession, error) {
 	m.mu.Lock()
 	sess := m.detachSessionLocked()
 	m.mu.Unlock()
 
 	m.publishPause(ui.DebugPauseState{})
-	m.teardownSession(sess)
-	return sess
+	return sess, m.teardownSession(sess)
 }
 
 func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int, *tools.CallOutput) {
@@ -166,5 +169,5 @@ func (m *Manager) cleanupFinishedSession(sess *activeSession) {
 	if current {
 		m.publishPause(ui.DebugPauseState{})
 	}
-	m.teardownSession(sess)
+	_ = m.teardownSession(sess)
 }

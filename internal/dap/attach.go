@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -113,16 +114,26 @@ func (m *Manager) adaptersToAttach(executable string) []AdapterSpec {
 }
 
 func (m *Manager) authorizeAttach(ctx context.Context, ac tools.AgentContext, resolved ResolvedAdapter, proc procgroup.ProcessInfo) (*tools.CallOutput, error) {
-	return m.askToStart(ctx, "debug_attach", ui.DebugStartPrompt{
-		AgentName:  ac.Name,
-		IsSubagent: ac.IsSubagent,
-		PID:        proc.PID,
-		Target:     proc.Executable,
-		Args:       tools.DescribeCommand(proc.Args),
-		Adapter:    resolved.Spec.Name,
-		Binary:     resolved.BinaryPath,
-		Reason:     tools.HookAskReason(tools.HookForceAskFromContext(ctx), "this process runs outside the sandbox, and what the debugger reads from it goes to the model"),
+	reason := "this process runs outside the sandbox, and what the debugger reads from it goes to the model"
+	if runtime.GOOS == "linux" {
+		reason = "this process and the debugger run outside the sandbox, and what the debugger reads goes to the model"
+	}
+	code, allow := m.allowOutside(resolved.Spec.Language)
+	out, err := m.askToStart(ctx, "debug_attach", ui.DebugStartPrompt{
+		AgentName:   ac.Name,
+		IsSubagent:  ac.IsSubagent,
+		PID:         proc.PID,
+		Target:      proc.Executable,
+		Args:        tools.DescribeCommand(proc.Args),
+		Adapter:     resolved.Spec.Name,
+		Binary:      resolved.BinaryPath,
+		Reason:      tools.HookAskReason(tools.HookForceAskFromContext(ctx), reason),
+		Breakpoints: code,
 	})
+	if out == nil && err == nil {
+		allow()
+	}
+	return out, err
 }
 
 // askToStart asks the user whether a debugger may start or attach. It returns
@@ -159,15 +170,22 @@ func (m *Manager) askToStart(ctx context.Context, tool string, req ui.DebugStart
 
 // outsideReason is why an expression needs consent in a session attached to a
 // process outside the sandbox. It is empty in any other, and for one that only
-// reads. Whether it does is only known for Go: C++ and Swift run functions of
-// the program for plain operators.
+// reads.
 func (m *Manager) outsideReason(pure bool) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.session == nil || !m.session.adapter.Attach || (pure && m.session.adapter.Spec.Language == "go") {
+	if m.session == nil || !mayRunCode(m.session.client.attachedTo, pure) {
 		return ""
 	}
 	return fmt.Sprintf("it may run code in process %s, outside the sandbox", m.session.target)
+}
+
+// mayRunCode reports whether an expression may run code in the process of that
+// language a session is attached to, "" if it is not. Whether one only reads is
+// only known for Go: C++ and Swift run functions of the program for plain
+// operators.
+func mayRunCode(attachedTo string, pure bool) bool {
+	return attachedTo != "" && (!pure || attachedTo != "go")
 }
 
 // refusedByPolicy is the answer to a debugger start a rule denies.

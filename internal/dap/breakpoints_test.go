@@ -3,9 +3,11 @@ package dap_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -228,4 +230,18 @@ func TestBreakpointRequestsThatMakeNoSense(t *testing.T) {
 		env.refused(t, "debug_break", args, want)
 	}
 	env.ok(t, "debug_break", `{"action":"list"}`, "no breakpoints")
+}
+
+// What Go calls a comment is a division and a call in Python, and in
+// JavaScript it ends at more characters.
+func TestACommentHidesNoCode(t *testing.T) {
+	t.Parallel()
+	for _, expr := range []string{`n // open('f','w').write('x')`, "n //\u2028 && drop()", `n /* */ + 1`} {
+		env := newBreakEnv(t, allCaps)
+		env.ok(t, "debug_start", `{"program":"."}`, "paused")
+		env.ok(t, "debug_eval", fmt.Sprintf(`{"expr":%s}`, strconv.Quote(expr)), "")
+		if n := len(env.approver.evalPrompts); n != 1 {
+			t.Errorf("%q: %d dialogs", expr, n)
+		}
+	}
 }
