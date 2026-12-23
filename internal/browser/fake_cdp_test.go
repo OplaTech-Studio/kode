@@ -57,6 +57,9 @@ type fakeCDPServer struct {
 	screenshotBytes  []byte
 	broken           map[string]bool // method: answered with an error (true) or never (false)
 	dialog           map[string]any  // a JavaScript dialog every load opens
+	// before runs ahead of the reply to a call. request makes the page ask for
+	// a URL and waits for kode's decision, as a synchronous XHR holds Chrome.
+	before func(method string, params map[string]any, request func(fakeFetchStep))
 
 	writeMu sync.Mutex
 	activeW io.Writer
@@ -267,7 +270,14 @@ func (s *fakeCDPServer) handlePipe(r, w *os.File) {
 			continue
 		}
 
-		go s.dispatchCommand(msg.ID, msg.SessionID, msg.Method, msg.Params, &fetchMu, pendingFetches, &reqSeq)
+		go func() {
+			if s.before != nil {
+				s.before(msg.Method, msg.Params, func(step fakeFetchStep) {
+					s.pauseAndAwaitFetch(msg.SessionID, step, &fetchMu, pendingFetches, &reqSeq)
+				})
+			}
+			s.dispatchCommand(msg.ID, msg.SessionID, msg.Method, msg.Params, &fetchMu, pendingFetches, &reqSeq)
+		}()
 	}
 }
 

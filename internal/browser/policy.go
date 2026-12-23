@@ -142,10 +142,11 @@ func (m *Manager) authorizeDomain(
 		}
 	}
 
+	// Neither the Notification hooks nor the answer is the page's time.
+	defer pauseBudget(ctx)()
 	if m.opts.NotifyApproval != nil {
 		m.opts.NotifyApproval(ctx, toolName+" requires approval for domain: "+domain)
 	}
-	defer pauseBudget(ctx)()
 	res, err := wa.ApproveWeb(ctx, ui.WebPrompt{
 		AgentName:        ac.Name,
 		IsSubagent:       ac.IsSubagent,

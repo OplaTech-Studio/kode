@@ -954,7 +954,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}
 
 	// navCtx is used up when the load limit ended the wait.
-	verifyCtx, cancelVerify := context.WithTimeout(ctx, m.opts.CallTimeout)
+	verifyCtx, cancelVerify := nextLimit(ctx, m.opts.CallTimeout)
 	defer cancelVerify()
 	title, finalURL, verifyOut := m.verifyCommittedPage(verifyCtx, ac, cdp, sid, "browser_open")
 	if verifyOut != nil {

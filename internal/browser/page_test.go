@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,12 +83,26 @@ func TestBrowserApprovalTimeIsNotChargedToTheTimeLimits(t *testing.T) {
 	const limit, thinking = time.Second, 1500 * time.Millisecond
 	const other = "https://unapproved.example/next"
 	for _, tc := range []struct {
-		name  string
-		set   func(*fakeCDPServer)
-		hook  bool // a PreToolUse hook asks about browser_click
-		click bool
-		want  string
+		name   string
+		set    func(*fakeCDPServer)
+		notify bool // the time goes to a Notification hook, not the person
+		hook   bool // a PreToolUse hook asks about browser_click
+		click  bool
+		want   string
 	}{
+		{name: "notification hook before a redirect prompt", notify: true, want: `url="` + other + `"`,
+			set: func(s *fakeCDPServer) { s.openFetchChain = []fakeFetchStep{{URL: other}} }},
+		{name: "notification hook before a click's prompt", notify: true, click: true, want: "Clicked [e3]",
+			set: func(s *fakeCDPServer) { s.boxHrefByNode[103] = other }},
+		{name: "request that holds the loaded page", want: `url="https://approved.example/"`,
+			set: func(s *fakeCDPServer) {
+				var once sync.Once
+				s.before = func(method string, _ map[string]any, request func(fakeFetchStep)) {
+					if method == "Page.getFrameTree" {
+						once.Do(func() { request(fakeFetchStep{URL: other, ResourceType: "XHR"}) })
+					}
+				}
+			}},
 		{name: "redirect during open", want: `url="` + other + `"`,
 			set: func(s *fakeCDPServer) { s.openFetchChain = []fakeFetchStep{{URL: other}} }},
 		{name: "link target of a click", click: true, want: "Clicked [e3]",
@@ -99,16 +114,21 @@ func TestBrowserApprovalTimeIsNotChargedToTheTimeLimits(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			wait, hookTime := thinking, time.Duration(0)
+			if tc.notify {
+				wait, hookTime = 0, thinking
+			}
 			approver := &testWebApprover{
 				canAnswer: true,
-				confirm:   func(string) bool { time.Sleep(thinking); return true },
+				confirm:   func(string) bool { time.Sleep(wait); return true },
 				decide: func(ui.WebPrompt) ui.ApprovalResult {
-					time.Sleep(thinking)
+					time.Sleep(wait)
 					return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}
 				},
 			}
 			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, approver)
 			browser.SetTimeouts(h.mgr, limit, limit)
+			browser.SetNotifyApproval(h.mgr, func(context.Context, string) { time.Sleep(hookTime) })
 			tc.set(h.cdp)
 			reg := h.reg
 			if tc.hook {

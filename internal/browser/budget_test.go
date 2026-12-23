@@ -48,3 +48,28 @@ func TestBudgetEndsWithTheCallerWhilePaused(t *testing.T) {
 		}
 	})
 }
+
+// A later step of the same call gets a limit of its own on the same clock.
+func TestBudgetNextLimitIsHeldByAnOpenPrompt(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ask, first, cancel := withBudget(context.Background(), time.Second)
+		defer cancel()
+		time.Sleep(2 * time.Second)
+		resume := pauseBudget(ask)
+		next, cancelNext := nextLimit(ask, 10*time.Second)
+		defer cancelNext()
+		time.Sleep(time.Hour)
+		resume()
+		time.Sleep(10*time.Second - time.Nanosecond)
+		synctest.Wait()
+		if !errors.Is(context.Cause(first), context.DeadlineExceeded) || next.Err() != nil {
+			t.Fatalf("first step = %v, next step = %v before its limit", context.Cause(first), context.Cause(next))
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if !errors.Is(context.Cause(next), context.DeadlineExceeded) {
+			t.Fatalf("cause after the next limit = %v, want DeadlineExceeded", context.Cause(next))
+		}
+	})
+}
