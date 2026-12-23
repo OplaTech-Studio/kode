@@ -504,13 +504,19 @@ func judgeQuality(findings []qualityFinding, base qualityBaseline) qualityVerdic
 	return v
 }
 
+// ruleHints says what to do about a finding of a rule that honest code matches
+// too.
+var ruleHints = map[string]string{
+	rulePathPrefix: "; if the text is no file path (a URL, a git ref, a model or MIME name), add an allow entry saying so",
+}
+
 func valueNote(f qualityFinding) string {
 	limits := map[string]int{ruleFileLines: maxFileLines, ruleFuncLines: maxFuncLines, ruleCyclomatic: maxCyclomatic, ruleCognitive: maxCognitive}
 	if limit, ok := limits[f.Rule]; ok {
 		return fmt.Sprintf(": %d, ceiling %d", f.Value, limit)
 	}
 	if f.Value > 0 {
-		return fmt.Sprintf(": %d occurrence(s)", f.Value)
+		return fmt.Sprintf(": %d occurrence(s)%s", f.Value, ruleHints[f.Rule])
 	}
 	return ""
 }
@@ -812,6 +818,17 @@ func TestQualityBaselineJudge(t *testing.T) {
 	}
 	if !slices.Equal(v.updated.Debt, want) {
 		t.Fatalf("updated debt = %+v, want %+v", v.updated.Debt, want)
+	}
+}
+
+// A prefix test with a slash is not always about a path, and the rule cannot
+// tell, so its failure says what to do then.
+func TestPrefixFindingSaysHowToAcceptTextThatIsNoPath(t *testing.T) {
+	t.Parallel()
+
+	v := judgeQuality([]qualityFinding{{rulePathPrefix, "internal/p:f", 1, "p.go:1"}}, qualityBaseline{})
+	if len(v.failures) != 1 || !strings.Contains(v.failures[0], "no file path") || !strings.Contains(v.failures[0], "allow entry") {
+		t.Fatalf("failures = %q, want the way out named", v.failures)
 	}
 }
 
