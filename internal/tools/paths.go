@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -75,18 +76,49 @@ func (s *sharedFSState) checkReadable(p string) (pathguard.Location, *CallOutput
 // checkWritable refuses rel (relative to the worktree) when it lands in kode
 // home, in the worktree's git metadata, or outside the worktree.
 func (s *sharedFSState) checkWritable(rel string) *CallOutput {
+	if _, err := s.locateWritable(rel); err != nil {
+		return &CallOutput{Content: err.Error(), IsError: true}
+	}
+	return nil
+}
+
+func (s *sharedFSState) locateWritable(rel string) (pathguard.Location, error) {
 	loc, err := s.locate(rel)
 	switch {
 	case err != nil:
-		return &CallOutput{Content: fmt.Sprintf("%s: %v", rel, err), IsError: true}
+		return loc, fmt.Errorf("%s: %w", rel, err)
 	case loc.InKodeHome:
-		return &CallOutput{Content: "writes to ~/.kode are blocked", IsError: true}
+		return loc, errors.New("writes to ~/.kode are blocked")
 	case loc.InGitMetadata || hasGitComponent(rel):
-		return &CallOutput{Content: "writes inside .git metadata are blocked", IsError: true}
+		return loc, errors.New("writes inside .git metadata are blocked")
 	case !loc.InWorktree:
-		return &CallOutput{Content: fmt.Sprintf("path %s is outside workspace root %s", rel, s.ws.WorktreeRoot), IsError: true}
+		return loc, fmt.Errorf("path %s is outside workspace root %s", rel, s.ws.WorktreeRoot)
 	}
-	return nil
+	return loc, nil
+}
+
+// openWritableDir opens a workspace directory to change a file in it. The path
+// was checked before, but a command left running can put a symlink in its place
+// while a dialog is open: what counts is that the directory now open is the one
+// a check allows.
+func (s *sharedFSState) openWritableDir(relDir string) (*os.Root, error) {
+	dir, err := s.wsRoot.OpenRoot(relDir)
+	if err != nil {
+		return nil, err
+	}
+	loc, err := s.locateWritable(relDir)
+	if err == nil {
+		opened, openedErr := dir.Stat(".")
+		checked, checkedErr := os.Lstat(loc.Abs)
+		if err = errors.Join(openedErr, checkedErr); err == nil && !os.SameFile(opened, checked) {
+			err = fmt.Errorf("directory %s changed while it was opened", relDir)
+		}
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
 }
 
 // hasGitComponent reports a ".git" component in any letter case. Identity

@@ -423,14 +423,11 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 }
 
 func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFilePlan) (skipReason string, err error) {
-	unlockPath := s.pathLocks.Lock(fp.trackerKey)
-	defer unlockPath()
-
-	unlockFlock, flockErr := acquireRepoFlock(ctx, s.ws.WriteLockPath)
-	if flockErr != nil {
-		return "", flockErr
+	unlock, lockErr := s.lockForChange(ctx, fp.trackerKey)
+	if lockErr != nil {
+		return "", lockErr
 	}
-	defer unlockFlock()
+	defer unlock()
 
 	if reason := s.checkRestoreTargetSafety(fp.cleanRel); reason != "" {
 		return reason, nil

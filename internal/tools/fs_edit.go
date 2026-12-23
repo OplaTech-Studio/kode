@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -429,14 +430,11 @@ func (s *sharedFSState) writeLocked(
 	op, relPath, trackerKey string,
 	compute func(diskBytes []byte, perm os.FileMode, exists bool) (string, os.FileMode, *CallOutput),
 ) (lockedWriteResult, error) {
-	unlockPath := s.pathLocks.Lock(trackerKey)
-	defer unlockPath()
-
-	unlockFlock, flockErr := acquireRepoFlock(ctx, s.ws.WriteLockPath)
-	if flockErr != nil {
-		return lockedWriteResult{}, flockErr
+	unlock, lockErr := s.lockForChange(ctx, trackerKey)
+	if lockErr != nil {
+		return lockedWriteResult{}, lockErr
 	}
-	defer unlockFlock()
+	defer unlock()
 
 	diskBytes, existingPerm, exists, readErr := readWorkspaceFileForWrite(s.wsRoot, relPath)
 	if readErr != nil {
@@ -460,19 +458,7 @@ func (s *sharedFSState) writeLocked(
 		undoCheckpoint = s.checkpoints.recordPreWrite(relPath, diskBytes, existingPerm, exists)
 	}
 
-	if !exists {
-		if mkErr := mkdirAllViaRoot(s.wsRoot, filepath.Dir(relPath)); mkErr != nil {
-			if undoCheckpoint != nil {
-				undoCheckpoint()
-			}
-			return lockedWriteResult{failed: &CallOutput{
-				Content: fmt.Sprintf("%s %s: create parent directory: %v", op, relPath, mkErr),
-				IsError: true,
-			}}, nil
-		}
-	}
-
-	if wErr := atomicWriteViaRoot(s.wsRoot, relPath, []byte(contentA), desiredPerm); wErr != nil {
+	if wErr := s.putFile(relPath, []byte(contentA), desiredPerm); wErr != nil {
 		if undoCheckpoint != nil {
 			undoCheckpoint()
 		}
@@ -506,12 +492,47 @@ func (s *sharedFSState) writeLocked(
 	return lockedWriteResult{hook: hookOutcome, oldContent: string(diskBytes), contentA: contentA, contentB: string(bytesB)}, nil
 }
 
+// lockForChange takes the per-path locks of keys, in the same order for every
+// caller, and then the lock shared with other kode processes.
+func (s *sharedFSState) lockForChange(ctx context.Context, keys ...string) (unlock func(), err error) {
+	keys = slices.Compact(slices.Sorted(slices.Values(keys)))
+	var held []func()
+	unlock = func() {
+		for _, u := range slices.Backward(held) {
+			u()
+		}
+	}
+	for _, key := range keys {
+		held = append(held, s.pathLocks.Lock(key))
+	}
+	unlockFlock, err := acquireRepoFlock(ctx, s.ws.WriteLockPath)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	held = append(held, unlockFlock)
+	return unlock, nil
+}
+
+// putFile writes a workspace file whole, creating its directory if needed.
+func (s *sharedFSState) putFile(relPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(relPath)
+	if err := mkdirAllViaRoot(s.wsRoot, dir); err != nil {
+		return fmt.Errorf("create parent directory: %w", err)
+	}
+	parent, err := s.openWritableDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	return atomicWriteViaRoot(parent, filepath.Base(relPath), data, perm)
+}
+
 // maxDiffLines bounds the line diff behind the "+A -D" summary: when the
 // changed region between the common first and last lines is longer on either
 // side, every line in it counts as changed.
 const maxDiffLines = 5000
 
-// formatLineDelta summarizes changed lines as "+A -D" for the edit_file/write_file status line.
 // staleReadMessage tells the model why an edit needs a fresh read: it never
 // read the file, or the file changed after it did.
 func staleReadMessage(op, relPath string, tracker *ReadTracker, key string) string {
@@ -549,6 +570,7 @@ func countLineDelta(before, after string) (added, removed int) {
 	return added, removed
 }
 
+// formatLineDelta summarizes changed lines as "+A -D" for the edit_file/write_file status line.
 func formatLineDelta(before, after string) string {
 	added, removed := countLineDelta(before, after)
 	switch {
