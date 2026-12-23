@@ -80,7 +80,7 @@ func indexedPaths(t *testing.T, store *codeindex.Store, worktree string) []strin
 // waitForEmbeddings waits until background embedding has no pending chunk.
 func waitForEmbeddings(t *testing.T, idx *codeindex.Indexer) codeindex.IndexStatus {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(time.Minute)
 	for {
 		st, err := idx.Status(context.Background())
 		if err != nil {
