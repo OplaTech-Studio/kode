@@ -334,7 +334,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 	}
 	client := NewClient(transport)
 	abortLaunch := func(cause error) tools.CallOutput {
-		tail := client.OutputTail()
+		tail := client.takeOutput()
 		cancelProc()
 		_ = client.Close()
 		msg := "debug_start failed: " + sanitizeInline(cause.Error(), 400)
@@ -810,54 +810,6 @@ func (m *Manager) Eval(ctx context.Context, req EvalRequest) (tools.CallOutput, 
 	}, nil
 }
 
-// StopTool handles the debug_stop tool call.
-func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
-	if m == nil {
-		return errorOutput("debugger manager is not initialized"), nil
-	}
-	if denied := m.checkModeAllowed(ctx, "debug_stop"); denied != nil {
-		return *denied, nil
-	}
-	if m.disabled != "" {
-		return errorOutput(m.disabled), nil
-	}
-	stopped, err := m.Stop(ctx)
-	if err != nil {
-		return tools.CallOutput{}, err
-	}
-	if !stopped {
-		return tools.CallOutput{
-			Content: "no active debug session",
-			Summary: "already stopped",
-		}, nil
-	}
-	return tools.CallOutput{
-		Content: "debug session stopped and debuggee process group terminated",
-		Summary: "stopped",
-	}, nil
-}
-
-// Stop disconnects and kills the active debug session (if any) and clears the
-// UI pause block. It returns true when an active session was stopped.
-func (m *Manager) Stop(_ context.Context) (bool, error) {
-	if m == nil {
-		return false, nil
-	}
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-
-	m.mu.Lock()
-	sess := m.detachSessionLocked()
-	m.mu.Unlock()
-
-	m.publishPause(ui.DebugPauseState{})
-	if sess == nil {
-		return false, nil
-	}
-	m.teardownSession(sess)
-	return true, nil
-}
-
 // Reset stops any active debug session and clears queued breakpoints (for /clear).
 func (m *Manager) Reset() {
 	if m == nil {
@@ -905,7 +857,7 @@ func (m *Manager) Status() SessionStatus {
 	if sess == nil || sess.client.Dead() {
 		return st
 	}
-	rt := sess.client.State()
+	rt := sess.client.settledState(sess.procCtx)
 	if rt.Terminated || rt.Exited {
 		return st
 	}
@@ -992,36 +944,21 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 		}
 		if sess.client.Dead() {
 			m.cleanupFinishedSession(sess)
-			tail := sess.client.OutputTail()
-			body := actionLabel + ": debug session ended"
-			if tail != "" {
-				body += "\noutput:\n" + tail
-			}
 			return tools.CallOutput{
-				Content: wrapUntrustedDebuggerOutput("session_ended", body),
+				Content: wrapUntrustedDebuggerOutput("session_ended", sess.client.withOutput(actionLabel+": debug session ended")),
 				Summary: "exited",
 			}, nil
 		}
+		running := fmt.Sprintf("%s: target is still running after %s without hitting a breakpoint (use debug_stop to terminate)", actionLabel, m.launchWait)
 		return tools.CallOutput{
-			Content: fmt.Sprintf("%s: target is still running after %s without hitting a breakpoint (use debug_stop to terminate)", actionLabel, m.launchWait),
+			Content: wrapUntrustedDebuggerOutput("running", sess.client.withOutput(running)),
 			Summary: "running (timeout)",
 			IsError: true,
 		}, nil
 	}
 
 	if rt.Terminated || rt.Exited {
-		m.cleanupFinishedSession(sess)
-		exitMsg := fmt.Sprintf("%s: target exited", actionLabel)
-		if rt.Exited {
-			exitMsg = fmt.Sprintf("%s: target exited with code %d", actionLabel, rt.ExitCode)
-		}
-		if tail := sess.client.OutputTail(); tail != "" {
-			exitMsg += "\noutput:\n" + tail
-		}
-		return tools.CallOutput{
-			Content: wrapUntrustedDebuggerOutput("exited", exitMsg),
-			Summary: fmt.Sprintf("exited (%d)", rt.ExitCode),
-		}, nil
+		return m.finishSession(sess, rt, actionLabel), nil
 	}
 
 	threadID := rt.ThreadID
@@ -1055,11 +992,8 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 
 	m.setSessionPause(sess, snap.pause)
 	body := actionLabel + "\n" + snap.formattedStack
-	if tail := sess.client.OutputTail(); tail != "" {
-		body += "\nrecent output:\n" + tail
-	}
 	return tools.CallOutput{
-		Content: wrapUntrustedDebuggerOutput("stopped", body),
+		Content: wrapUntrustedDebuggerOutput("stopped", sess.client.withOutput(body)),
 		Summary: snap.summary,
 	}, nil
 }
@@ -1187,51 +1121,6 @@ func (m *Manager) inspectThreadState(ctx context.Context, client *Client, thread
 		formattedStack: b.String(),
 		summary:        summary,
 	}, nil
-}
-
-func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int, *tools.CallOutput) {
-	m.mu.Lock()
-	sess := m.session
-	m.mu.Unlock()
-	if sess == nil || sess.client.Dead() {
-		out := errorOutput("no active debug session (call debug_start first)")
-		return nil, 0, &out
-	}
-	rt := sess.client.State()
-	if rt.Terminated || rt.Exited {
-		m.cleanupFinishedSession(sess)
-		out := errorOutput("debug session has already exited")
-		return nil, 0, &out
-	}
-	if !rt.Paused {
-		out := errorOutput("debug target is not paused at a breakpoint or step")
-		return nil, 0, &out
-	}
-	threadID := rt.ThreadID
-	if threadID <= 0 {
-		tCtx, cancel := context.WithTimeout(ctx, m.callWait)
-		threads, err := sess.client.Threads(tCtx)
-		cancel()
-		if err == nil && len(threads) > 0 {
-			threadID = threads[0].ID
-		} else {
-			threadID = 1
-		}
-	}
-	return sess, threadID, nil
-}
-
-func (m *Manager) cleanupFinishedSession(sess *activeSession) {
-	m.mu.Lock()
-	current := m.session == sess
-	if current {
-		_ = m.detachSessionLocked()
-	}
-	m.mu.Unlock()
-	if current {
-		m.publishPause(ui.DebugPauseState{})
-	}
-	m.teardownSession(sess)
 }
 
 func (m *Manager) setSessionPause(sess *activeSession, st ui.DebugPauseState) {

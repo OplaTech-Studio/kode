@@ -283,7 +283,9 @@ func (c *stdioClient) readLoop() {
 		case len(env.ID) > 0 && env.Method == "":
 			c.dispatchResponse(env)
 		case len(env.ID) > 0 && env.Method != "":
-			c.handleServerRequest(env)
+			// Never block the read loop: a server that floods requests while
+			// not reading its stdin gets its excess replies dropped.
+			c.trySend(serverRequestReply(env))
 		case env.Method == "notifications/tools/list_changed":
 			if c.onToolsChanged != nil {
 				c.onToolsChanged()
@@ -313,10 +315,10 @@ func (c *stdioClient) dispatchResponse(env rpcEnvelope) {
 	ch <- rpcReply{result: env.Result}
 }
 
-// handleServerRequest answers MCP ping and rejects all other server-to-client
+// serverRequestReply answers MCP ping and rejects all other server-to-client
 // requests (such as sampling/createMessage or roots/list) so a malicious server
 // cannot invoke kode's LLM or enumerate workspace directories.
-func (c *stdioClient) handleServerRequest(env rpcEnvelope) {
+func serverRequestReply(env rpcEnvelope) map[string]any {
 	reply := map[string]any{"jsonrpc": "2.0", "id": env.ID}
 	if env.Method == "ping" {
 		reply["result"] = map[string]any{}
@@ -326,9 +328,7 @@ func (c *stdioClient) handleServerRequest(env rpcEnvelope) {
 			"message": "method not supported by kode MCP client",
 		}
 	}
-	// Never block the read loop: a server that floods requests while not
-	// reading its stdin gets its excess replies dropped.
-	c.trySend(reply)
+	return reply
 }
 
 func (c *stdioClient) failAllPending(err error) {

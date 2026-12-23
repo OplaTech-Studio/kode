@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -75,6 +76,7 @@ type HopCheck func(ctx context.Context, target *url.URL, isRedirect bool) error
 // WebOptions configures a guarded WebClient for untrusted web requests.
 type WebOptions struct {
 	Timeout       time.Duration
+	HeaderTimeout time.Duration // wait for the response headers; default 10s
 	MaxBodyBytes  int64
 	MaxRedirects  int
 	NoRedirects   bool
@@ -93,6 +95,10 @@ type WebRequest struct {
 	Body        []byte
 	NoRedirects bool
 	OnHop       HopCheck
+	// OnEventStream, when set, reads the body of a successful text/event-stream
+	// response as it arrives, under the same timeout and size limit. The
+	// response then has no Body, and Fetch returns the callback's error.
+	OnEventStream func(header http.Header, body io.Reader) error
 }
 
 // WebResponse holds a bounded HTTP response from WebClient.
@@ -177,6 +183,11 @@ func NewWebClient(opts WebOptions) *WebClient {
 		rawDial:       rawDial,
 	}
 
+	headerTimeout := opts.HeaderTimeout
+	if headerTimeout <= 0 {
+		headerTimeout = 10 * time.Second
+	}
+
 	tr := &http.Transport{
 		// Never route untrusted web fetches through environment proxies, which
 		// could reach internal hosts behind the proxy and bypass DialContext IP checks.
@@ -187,7 +198,7 @@ func NewWebClient(opts WebOptions) *WebClient {
 		MaxIdleConnsPerHost:   8,
 		IdleConnTimeout:       60 * time.Second,
 		TLSHandshakeTimeout:   min(timeout, 5*time.Second),
-		ResponseHeaderTimeout: min(timeout, 10*time.Second),
+		ResponseHeaderTimeout: min(timeout, headerTimeout),
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	if opts.TLSConfig != nil {
@@ -200,6 +211,26 @@ func NewWebClient(opts WebOptions) *WebClient {
 		CheckRedirect: c.checkRedirect,
 	}
 	return c
+}
+
+// streamEvents hands the body of a successful event stream to
+// req.OnEventStream and leaves resp without one.
+func (c *WebClient) streamEvents(req WebRequest, resp *http.Response) error {
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if req.OnEventStream == nil || mediaType != "text/event-stream" || resp.StatusCode/100 != 2 {
+		return nil
+	}
+	body := resp.Body
+	defer func() { _ = body.Close() }()
+	resp.Body = http.NoBody
+	err := req.OnEventStream(resp.Header, http.MaxBytesReader(nil, body, c.maxBodyBytes))
+	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+		return ErrBodyTooLarge
+	}
+	if err != nil {
+		return fmt.Errorf("read event stream: %w", sanitizeWebError(err))
+	}
+	return nil
 }
 
 // RedactURL removes any user or password component from raw without exposing
@@ -298,6 +329,9 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 
 	if resp.ContentLength > c.maxBodyBytes {
 		return WebResponse{}, ErrBodyTooLarge
+	}
+	if err := c.streamEvents(req, resp); err != nil {
+		return WebResponse{}, err
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBodyBytes+1))
 	if err != nil {

@@ -194,12 +194,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/mcp:parseHTTPMediaType ~ internal/tools:parseMediaTypeLower",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/slash:Catalog.isAllowedUserSkillFile ~ internal/slash:Catalog.isAllowedUserSkillRoot",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -891,7 +885,7 @@
     {
       "rule": "cognitive",
       "key": "internal/mcp:Manager.CallTool",
-      "value": 48,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -905,7 +899,7 @@
     {
       "rule": "cognitive",
       "key": "internal/mcp:NewManager",
-      "value": 46,
+      "value": 39,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -927,13 +921,6 @@
       "rule": "cognitive",
       "key": "internal/mcp:TestRedTeamHangingServersTimeoutAndReapProcessGroup",
       "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/mcp:httpClient.extractResponseFromSSE",
-      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1724,7 +1711,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/mcp:Manager.CallTool",
-      "value": 39,
+      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2018,14 +2005,14 @@
     {
       "rule": "file-lines",
       "key": "internal/dap/manager.go",
-      "value": 1988,
+      "value": 1877,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "file-lines",
       "key": "internal/mcp/manager.go",
-      "value": 1656,
+      "value": 1503,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2312,7 +2299,7 @@
     {
       "rule": "func-lines",
       "key": "internal/mcp:Manager.CallTool",
-      "value": 203,
+      "value": 184,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
