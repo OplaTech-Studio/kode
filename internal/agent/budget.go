@@ -433,6 +433,9 @@ func compactConversation(
 	}
 
 	resp, err := client.StreamChat(ctx, req, nil)
+	if err != nil && failedOver(provider, provider.Compact, spec, err) {
+		return compactConversation(ctx, older, retainedTail, provider)
+	}
 	if err != nil {
 		return nil, "", fmt.Errorf("compact conversation stream: %w", err)
 	}

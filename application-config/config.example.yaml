@@ -57,6 +57,11 @@ models:
   # efforts lists the levels /model offers for that model.
   # vision: true lets prompts carry images (Ctrl+V or a pasted image path);
   # only models.main and models.choices may set it.
+  # models.main.fallbacks lists models from here that take over, in order, for
+  # the rest of the session when the provider of the main model still answers
+  # 429 or 5xx after the retries, for example fallbacks: ["gpt-5"]. kode says
+  # so, because the prompt cache starts anew. fast and compact models of their
+  # own have no fallback.
   choices:
     - provider: "default"
       model: "gpt-4.1"

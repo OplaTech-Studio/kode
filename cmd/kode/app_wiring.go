@@ -43,6 +43,13 @@ func (o openedClosers) Close() error {
 	return errors.Join(errs...)
 }
 
+func (a *app) tellFailOver(from, to config.ModelSpec, why error) {
+	if a.activity != nil {
+		a.activity.Info(fmt.Sprintf("%s is unavailable (%s); %s takes over until /model picks another, and the prompt cache starts anew",
+			from.Model, oneLine(why.Error()), to.Model))
+	}
+}
+
 // attachTools builds the tool registry, once per run, with the approver that
 // fits how kode runs: the terminal Prompter in the REPL, headlessApprover with -p.
 // activity receives code-index progress and notices; it may be nil.

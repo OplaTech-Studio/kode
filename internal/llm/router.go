@@ -45,6 +45,9 @@ type Router struct {
 	// a response under a cap came without usage.
 	spendCap  float64
 	unmetered bool
+	// failed are the main models FailOver replaced since the user last chose one.
+	failed     map[string]bool
+	onFailOver func(from, to config.ModelSpec, why error)
 }
 
 // NewRouter constructs a Router from named provider clients and model bindings.
@@ -217,8 +220,16 @@ func (r *Router) SelectMain(modelName, effort string) (spec config.ModelSpec, li
 	if _, ok := r.clients[providerOrDefault(next.Provider)]; !ok {
 		return config.ModelSpec{}, listed, fmt.Errorf("provider %q for %s is not configured", providerOrDefault(next.Provider), next.Model)
 	}
-	r.models.Main = next
+	r.chooseMainLocked(next)
 	return next, listed, nil
+}
+
+// chooseMainLocked makes the user's choice the main model. The fallbacks stay,
+// and those that failed before may be tried again.
+func (r *Router) chooseMainLocked(spec config.ModelSpec) {
+	spec.Fallbacks = r.models.Main.Fallbacks
+	r.models.Main = spec
+	r.failed = nil
 }
 
 // SetMain switches the main model to spec, a model the caller already knows
@@ -236,7 +247,7 @@ func (r *Router) SetMain(spec config.ModelSpec) error {
 	if _, ok := r.clients[providerOrDefault(spec.Provider)]; !ok {
 		return fmt.Errorf("provider %q for %s is not configured", providerOrDefault(spec.Provider), spec.Model)
 	}
-	r.models.Main = spec
+	r.chooseMainLocked(spec)
 	return nil
 }
 

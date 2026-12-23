@@ -233,6 +233,10 @@ type ModelSpec struct {
 	// models.main and models.choices may set it; kode refuses to send an
 	// image to a model without it.
 	Vision bool `yaml:"vision"`
+	// Fallbacks name the models.choices that take over, in order, when the
+	// provider of models.main, the only one to set it, stays overloaded or
+	// broken.
+	Fallbacks []string `yaml:"fallbacks"`
 }
 
 // ReasoningEfforts are the reasoning_effort values kode sends.
@@ -817,6 +821,7 @@ func (p projectModel) apply(role string, spec *ModelSpec, models ModelsConfig) s
 	if role != "main" {
 		choice.Vision = false // only models.main may accept images
 	}
+	choice.Fallbacks = spec.Fallbacks
 	*spec = choice
 	return ""
 }
@@ -1056,14 +1061,7 @@ func (c Config) Validate() error {
 	errs = append(errs, c.validateModelSpec("models.fast", c.Models.Fast, false, true)...)
 	errs = append(errs, c.validateModelSpec("models.compact", c.Models.Compact, false, true)...)
 	errs = append(errs, c.validateModelSpec("models.embedding", c.Models.Embedding, false, false)...)
-	for _, role := range []struct {
-		field string
-		spec  ModelSpec
-	}{{"models.fast", c.Models.Fast}, {"models.compact", c.Models.Compact}, {"models.embedding", c.Models.Embedding}} {
-		if role.spec.Vision {
-			errs = append(errs, fmt.Errorf("%s.vision: only models.main and models.choices may set vision", role.field))
-		}
-	}
+	errs = append(errs, c.Models.validateMainOnly()...)
 	seen := map[string]bool{}
 	for i, ch := range c.Models.Choices {
 		field := fmt.Sprintf("models.choices[%d]", i)
@@ -1206,6 +1204,32 @@ func CheckHookCommand(cmd []string) error {
 		}
 	}
 	return nil
+}
+
+// validateMainOnly checks the settings that only models.main, or it and
+// models.choices, may have.
+func (m ModelsConfig) validateMainOnly() []error {
+	var errs []error
+	roles := map[string]ModelSpec{"models.fast": m.Fast, "models.compact": m.Compact, "models.embedding": m.Embedding}
+	for _, field := range slices.Sorted(maps.Keys(roles)) {
+		if roles[field].Vision {
+			errs = append(errs, fmt.Errorf("%s.vision: only models.main and models.choices may set vision", field))
+		}
+	}
+	for i, ch := range m.Choices {
+		roles[fmt.Sprintf("models.choices[%d]", i)] = ch
+	}
+	for _, field := range slices.Sorted(maps.Keys(roles)) {
+		if len(roles[field].Fallbacks) > 0 {
+			errs = append(errs, fmt.Errorf("%s.fallbacks: only models.main may set fallbacks", field))
+		}
+	}
+	for i, name := range m.Main.Fallbacks {
+		if _, ok := m.FindChoice(name); !ok {
+			errs = append(errs, fmt.Errorf("models.main.fallbacks[%d] %q is not listed in models.choices", i, name))
+		}
+	}
+	return errs
 }
 
 func (c Config) validateModelSpec(field string, spec ModelSpec, required bool, needContextWindow bool) []error {

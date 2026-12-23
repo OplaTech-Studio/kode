@@ -88,6 +88,23 @@ type ChoiceModelRouter interface {
 	Choice(modelName string) (llm.Client, config.ModelSpec, error)
 }
 
+// FailoverRouter is optionally implemented by LoopModelRouter to replace a
+// main model whose provider cannot answer. FailOver reports whether it did.
+type FailoverRouter interface {
+	FailOver(failed config.ModelSpec, err error) bool
+}
+
+// failedOver reports whether to ask again: router replaced the model that
+// failed with err, and resolve gives the new one.
+func failedOver(router any, resolve func() (llm.Client, config.ModelSpec, error), failed config.ModelSpec, err error) bool {
+	fr, ok := router.(FailoverRouter)
+	if !ok || !fr.FailOver(failed, err) {
+		return false
+	}
+	_, next, rErr := resolve()
+	return rErr == nil && !llm.SameModel(next, failed)
+}
+
 // TurnHooks provides optional UI observation callbacks during a ReAct turn.
 type TurnHooks struct {
 	OnStepStart    func(step int)
@@ -684,32 +701,10 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			return fail(err)
 		}
 
-		client, spec, err := l.resolveModel()
-		if err != nil {
-			return fail(err)
-		}
+		var resp llm.ChatResponse
+		var spec config.ModelSpec
+		resp, spec, workHistory, err = l.ask(execCtx, step, prefix, workHistory, hooks)
 		out.ContextWindow = spec.ContextWindow
-
-		if !l.session.disableAutoBudget {
-			maintained, action, mErr := l.session.budget.maybeMaintain(execCtx, prefix, workHistory, spec.ContextWindow, l.router, l.lifecycle)
-			if mErr != nil {
-				return fail(mErr)
-			}
-			workHistory = maintained
-			if action.Kind != BudgetActionNone {
-				// The rewritten history may have lost earlier <subdir_rules> blocks.
-				l.session.rules.reset()
-				if hooks.OnBudgetAction != nil {
-					hooks.OnBudgetAction(action)
-				}
-			}
-		}
-
-		if hooks.OnStepStart != nil {
-			hooks.OnStepStart(step)
-		}
-
-		resp, err := client.StreamChat(execCtx, l.chatRequest(prefix, workHistory, spec), hooks.OnStreamDelta)
 		if err != nil {
 			return fail(err)
 		}
@@ -907,6 +902,37 @@ func historyForModel(history []llm.Message, vision bool) []llm.Message {
 		out[i].Images = nil
 	}
 	return out
+}
+
+// ask sends one step's request, after shrinking a history that has outgrown the
+// model, and returns the answer with the model that gave it and the history.
+func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history []llm.Message, hooks TurnHooks) (llm.ChatResponse, config.ModelSpec, []llm.Message, error) {
+	client, spec, err := l.resolveModel()
+	if err != nil {
+		return llm.ChatResponse{}, spec, history, err
+	}
+	if !l.session.disableAutoBudget {
+		maintained, action, err := l.session.budget.maybeMaintain(ctx, prefix, history, spec.ContextWindow, l.router, l.lifecycle)
+		if err != nil {
+			return llm.ChatResponse{}, spec, history, err
+		}
+		history = maintained
+		if action.Kind != BudgetActionNone {
+			// The rewritten history may have lost earlier <subdir_rules> blocks.
+			l.session.rules.reset()
+			if hooks.OnBudgetAction != nil {
+				hooks.OnBudgetAction(action)
+			}
+		}
+	}
+	if hooks.OnStepStart != nil {
+		hooks.OnStepStart(step)
+	}
+	resp, err := client.StreamChat(ctx, l.chatRequest(prefix, history, spec), hooks.OnStreamDelta)
+	if err != nil && failedOver(l.router, l.resolveModel, spec, err) {
+		return l.ask(ctx, step, prefix, history, hooks)
+	}
+	return resp, spec, history, err
 }
 
 func (l *Loop) resolveModel() (llm.Client, config.ModelSpec, error) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -787,11 +788,47 @@ models:
 		"level not offered":     "models:\n  choices:\n    - {model: x, context_window: 1, reasoning_effort: high, efforts: [low]}\n",
 		"choice without window": "models:\n  choices:\n    - {model: x}\n",
 		"choice listed twice":   "models:\n  choices:\n    - {model: x, context_window: 1}\n    - {model: X, context_window: 2}\n",
+		"unlisted fallback":     "models:\n  main: {model: m, context_window: 1, fallbacks: [y]}\n  choices:\n    - {model: x, context_window: 1}\n",
+		"fallback of fast":      "models:\n  fast: {model: m, context_window: 1, fallbacks: [x]}\n  choices:\n    - {model: x, context_window: 1}\n",
+		"fallback of a choice":  "models:\n  choices:\n    - {model: x, context_window: 1, fallbacks: [x]}\n",
 	} {
 		if err := load(t, body); err == nil {
 			t.Errorf("%s: expected a validation error", name)
 		}
 	}
+}
+
+// The fallbacks are the user's, whichever model the repository or /model makes
+// the main one.
+func TestFallbacksOutliveAChangeOfTheMainModel(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	global, project := filepath.Join(dir, "config.yaml"), filepath.Join(dir, ".kode.yaml")
+	for path, body := range map[string]string{
+		global:  "models:\n  main: {model: a, context_window: 1, fallbacks: [B, c]}\n  choices:\n    - {model: b, context_window: 2}\n    - {model: c, context_window: 3}\n",
+		project: "models:\n  main:\n    model: c\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(what, model string, opts ...config.Option) {
+		t.Helper()
+		cfg, err := config.Load(append(opts, config.WithGlobalConfigPath(global), config.WithEnvLookup(noEnv))...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if main := cfg.Models.Main; main.Model != model || !slices.Equal(main.Fallbacks, []string{"B", "c"}) {
+			t.Errorf("%s: main %+v", what, main)
+		}
+	}
+	check("as written", "a")
+	check("renamed by the project", "c", config.WithProjectConfigPath(project))
+	if _, err := config.SaveMainModel(global, config.ModelSpec{Model: "b", ContextWindow: 2}); err != nil {
+		t.Fatal(err)
+	}
+	check("saved by /model", "b")
 }
 
 func TestVisionIsSetOnlyForMainAndChoicesByTheGlobalConfig(t *testing.T) {

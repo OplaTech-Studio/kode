@@ -23,6 +23,11 @@ func (r *Router) SetSpendCap(usd float64) error {
 			return err
 		}
 	}
+	for _, name := range r.ModelsSnapshot().Main.Fallbacks {
+		if _, _, err := r.Choice(name); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

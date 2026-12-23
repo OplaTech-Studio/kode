@@ -522,6 +522,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		Offers:             a.toolSelection.Offers,
 	})
 	a.Subagents = fullExec
+	a.LLMRouter.OnFailOver(a.tellFailOver)
 	for _, entry := range a.toolSelection.Unmatched(slices.Concat(fullExec.Specs(), a.Tools.DeferredSpecs())) {
 		a.warnOnce(fmt.Sprintf("--allowed-tools %s: this session has no such tool; it may need a setting in ~/.kode/config.yaml", entry))
 	}

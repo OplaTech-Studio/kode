@@ -411,7 +411,7 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 118,
+      "value": 102,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -663,7 +663,7 @@
     {
       "rule": "cognitive",
       "key": "internal/config:Config.Validate",
-      "value": 38,
+      "value": 35,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1482,7 +1482,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 65,
+      "value": 59,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2021,7 +2021,7 @@
     {
       "rule": "func-lines",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 227,
+      "value": 205,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
