@@ -23,11 +23,13 @@ func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
 		} `json:"targetInfo"`
 	}
 	if json.Unmarshal(ev.Params, &p) == nil && p.TargetInfo.Type == "page" {
-		m.stateMu.Lock()
-		mainTarget := m.targetID
-		cdp := m.cdp
+		t := m.lockTab("")
+		if t == nil {
+			return
+		}
+		cdp, own := m.cdp, t.targetID
 		m.stateMu.Unlock()
-		if mainTarget != "" && p.TargetInfo.TargetID != "" && p.TargetInfo.TargetID != mainTarget && cdp != nil {
+		if p.TargetInfo.TargetID != "" && p.TargetInfo.TargetID != own {
 			go func(popupSession, tid string) {
 				defer crash.Recover()
 				// Each call has its own limit: a popup still waiting for its

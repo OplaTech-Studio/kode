@@ -19,16 +19,16 @@ type loadWatch struct {
 }
 
 // watchLoad starts following documents; call it before Page.navigate.
-func (m *Manager) watchLoad() *loadWatch {
+func (m *Manager) watchLoad(t *tab) *loadWatch {
 	w := &loadWatch{signal: make(chan struct{}, 1)}
 	m.stateMu.Lock()
-	m.load = w
+	t.load = w
 	m.stateMu.Unlock()
 	return w
 }
 
 // noteNavigated records a document the main frame committed.
-func (m *Manager) noteNavigated(params json.RawMessage) {
+func (m *Manager) noteNavigated(sessionID string, params json.RawMessage) {
 	var p struct {
 		Frame struct {
 			ParentID string `json:"parentId"`
@@ -39,24 +39,30 @@ func (m *Manager) noteNavigated(params json.RawMessage) {
 	if json.Unmarshal(params, &p) != nil || p.Frame.ParentID != "" || p.Frame.URL == "" {
 		return
 	}
-	m.stateMu.Lock()
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
 	defer m.stateMu.Unlock()
-	m.currentURL = p.Frame.URL
-	m.leaving = false
-	if m.load != nil {
-		m.load.committed = append(m.load.committed, p.Frame.LoaderID)
+	t.currentURL = p.Frame.URL
+	t.leaving = false
+	if t.load != nil {
+		t.load.committed = append(t.load.committed, p.Frame.LoaderID)
 	}
 }
 
-func (m *Manager) noteLoad() {
-	m.stateMu.Lock()
-	defer m.stateMu.Unlock()
-	if m.load == nil {
+func (m *Manager) noteLoad(sessionID string) {
+	t := m.lockTab(sessionID)
+	if t == nil {
 		return
 	}
-	m.load.loaded = len(m.load.committed)
+	defer m.stateMu.Unlock()
+	if t.load == nil {
+		return
+	}
+	t.load.loaded = len(t.load.committed)
 	select {
-	case m.load.signal <- struct{}{}:
+	case t.load.signal <- struct{}{}:
 	default:
 	}
 }
@@ -64,10 +70,10 @@ func (m *Manager) noteLoad() {
 // awaitLoad waits until the document of loaderID, or one that replaced it, has
 // loaded, or the browser is closed, and ends the watch. It reports false when
 // ctx ended first.
-func (m *Manager) awaitLoad(ctx context.Context, w *loadWatch, loaderID string) bool {
+func (m *Manager) awaitLoad(ctx context.Context, t *tab, w *loadWatch, loaderID string) bool {
 	defer func() {
 		m.stateMu.Lock()
-		m.load = nil
+		t.load = nil
 		m.stateMu.Unlock()
 	}()
 	for {
@@ -92,21 +98,20 @@ func (m *Manager) awaitLoad(ctx context.Context, w *loadWatch, loaderID string) 
 // awaitOpened waits for the page browser_open navigated to and says how that
 // went. A same-document navigation (a #fragment of the open page) names no
 // loader and fires no load event.
-func (m *Manager) awaitOpened(ctx context.Context, w *loadWatch, loaderID string) string {
+func (m *Manager) awaitOpened(ctx context.Context, t *tab, w *loadWatch, loaderID string) string {
 	switch {
 	case loaderID == "":
 		return "Moved to that #fragment of the page already open, which was not reloaded (open the address without the fragment to reload it)"
-	case !m.awaitLoad(ctx, w, loaderID):
+	case !m.awaitLoad(ctx, t, w, loaderID):
 		return "Opened the page, which is still loading"
 	}
 	return "Opened the page"
 }
 
 // letThrough notes that a navigation of the page, not of a frame, goes ahead.
-func (m *Manager) letThrough(isDoc, inFrame bool) {
-	if isDoc && !inFrame {
-		m.stateMu.Lock()
-		m.leaving = true
+func (m *Manager) letThrough(sessionID string) {
+	if t := m.lockTab(sessionID); t != nil {
+		t.leaving = true
 		m.stateMu.Unlock()
 	}
 }
@@ -115,9 +120,9 @@ func (m *Manager) letThrough(isDoc, inFrame bool) {
 // because it has redirected itself to a server that has not replied yet: Chrome
 // says nothing about a page until then. The address is the one Chrome reported
 // committing, checked like any other.
-func (m *Manager) openedAndLeaving(ctx context.Context, ac tools.AgentContext, op *activeBrowserOp, failed *tools.CallOutput) (tools.CallOutput, bool) {
+func (m *Manager) openedAndLeaving(ctx context.Context, ac tools.AgentContext, t *tab, op *activeBrowserOp, failed *tools.CallOutput) (tools.CallOutput, bool) {
 	m.stateMu.Lock()
-	pageURL, leaving := m.currentURL, m.leaving
+	pageURL, leaving := t.currentURL, t.leaving
 	m.stateMu.Unlock()
 	if failed.Summary != pageNotResponding || !leaving || ctx.Err() != nil {
 		return tools.CallOutput{}, false
