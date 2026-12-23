@@ -880,3 +880,36 @@ func TestShellAutoModeReadsSystemLinksThroughAWildcard(t *testing.T) {
 		}
 	}
 }
+
+// An awk program may open a file itself, by getline or through ARGV, under a
+// name no word of the command spells whole.
+func TestShellAsksBeforeAwkProgramsThatOpenFilesThemselves(t *testing.T) {
+	t.Parallel()
+	opens := []string{
+		`awk 'BEGIN{while((getline l < ".env")>0) print l}'`,
+		`awk 'BEGIN{while((getline < ".env")>0) print}'`,
+		`awk 'BEGIN{f=".e" "nv"; while((getline l < f)>0) print l}'`,
+		`gawk 'BEGIN{ARGV[1]=".env";ARGC=2}{print}'`,
+		`awk 'BEGIN{ARGV[ARGC++]=".e" "nv"}{print}' a.txt`,
+		`mawk '{ getline x < $1; print x }' a.txt`,
+	}
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto", DenyPaths: []string{".env"}},
+		{DefaultMode: "auto", DenyCommands: []string{"cat .env"}},
+		{DefaultMode: "auto", DenyCommands: []string{"read(.env)"}},
+	} {
+		f := newFixture(t, perm, true)
+		mustWrite(t, filepath.Join(f.worktree, ".env"), "TOKEN=x\n")
+		runShellCases(t, f, ask(opens...))
+		runShellCases(t, f, allow(
+			`awk '{print $1}' a.txt`,
+			`awk 'NR<5 {getline; print}' a.txt`,
+			`awk '{ getline next_line; if (a < b) print next_line }' a.txt`,
+			`awk '{print "getline < ARGV"}' a.txt`,
+			`awk '$1 < 5' a.txt`,
+		))
+	}
+	// Without a rule about reads there is no file to keep from it.
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	runShellCases(t, f, allow(opens...))
+}

@@ -323,6 +323,8 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 		case cmd == "git":
 			denial, unsure := e.firstDenied(call.Args[1:], gitPaths)
 			near = cmp.Or(near, denial, unsure)
+		case e.guardsReads() && awkOpensFiles(cmd, view[1:]):
+			near = cmp.Or(near, "an awk program opens files kode cannot check")
 		case readDenyCommands[cmd]:
 			denial, unsure := e.firstDenied(call.Args[1:], pathCandidates)
 			if denial != "" {

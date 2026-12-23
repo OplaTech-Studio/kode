@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -103,22 +104,47 @@ func (e *evaluation) scriptRunsCode(view []string) bool {
 }
 
 // awkRunsCode reports whether an awk call may run a command: its program may,
-// or is not an argument kode can read (-f, or none).
+// or is not an argument kode can read.
 func awkRunsCode(args []string) bool {
+	program, ok := awkProgram(args)
+	return !ok || awkProgramRuns(program)
+}
+
+// awkProgram returns the program of an awk call. ok is false when it is not an
+// argument kode can read: -f or another option, or none.
+func awkProgram(args []string) (program string, ok bool) {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
 		case a == "-F" || a == "-v":
 			if i++; i < len(args) && args[i] == anyWords {
-				return true
+				return "", false
 			}
 		case a == "--" || strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "-v"):
 		case strings.HasPrefix(a, "-"):
-			return true
+			return "", false
 		default:
-			return awkProgramRuns(a)
+			return a, true
 		}
 	}
-	return true
+	return "", false
+}
+
+// awkRedirectedRead matches a getline that reads a file the program names.
+var awkRedirectedRead = regexp.MustCompile(`\bgetline\b[^;\n}]*<`)
+
+// awkOpensFiles reports whether cmd is awk with a program that opens files on
+// its own, by "getline <" or through the list of files in ARGV. A program kode
+// cannot read at all is code it cannot see into, which is judged as that.
+func awkOpensFiles(cmd string, args []string) bool {
+	switch cmd {
+	case "awk", "gawk", "mawk", "nawk":
+	default:
+		return false
+	}
+	program, found := awkProgram(args)
+	code, ok := awkCode(program)
+	code = strings.ReplaceAll(code, "\\\n", "") // a continued line is one
+	return found && ok && (strings.Contains(code, "ARGV") || awkRedirectedRead.MatchString(code))
 }
 
 // awkProgramRuns reports whether program calls system or a function by name
