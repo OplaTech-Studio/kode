@@ -89,23 +89,6 @@ type ServerStatus struct {
 	Error string
 }
 
-// QueryAction identifies an lsp_query operation.
-type QueryAction string
-
-const (
-	QueryDefinition  QueryAction = "definition"
-	QueryReferences  QueryAction = "references"
-	QueryDiagnostics QueryAction = "diagnostics"
-)
-
-// QueryRequest specifies a 1-based workspace LSP query.
-type QueryRequest struct {
-	Action QueryAction
-	Path   string
-	Line   int
-	Column int
-}
-
 // ManagerOptions configures an opportunistic workspace LSP Manager.
 type ManagerOptions struct {
 	Config        config.Config
@@ -393,98 +376,6 @@ func (m *Manager) PostEditDiagnostics(ctx context.Context, relPath string, forma
 
 func (m *Manager) pendingNote(binName string) string {
 	return fmt.Sprintf("lsp diagnostics pending (%s slower than %s)", binName, m.diagWait)
-}
-
-// Query executes definition, references, or diagnostics on a confined workspace file.
-func (m *Manager) Query(ctx context.Context, req QueryRequest) (string, error) {
-	if m == nil {
-		return "", errors.New("lsp manager is not initialized")
-	}
-	relOS, slashRel, err := m.resolveConfinedPath(req.Path)
-	if err != nil {
-		return "", err
-	}
-	lang, langID, ok := m.classify(slashRel)
-	if !ok {
-		return "", fmt.Errorf("no LSP support registered for %s", slashRel)
-	}
-	initial, err := readTextViaRoot(m.wsRoot, relOS, slashRel)
-	if err != nil {
-		return "", err
-	}
-	// Bad arguments fail before a server is started for them.
-	switch req.Action {
-	case QueryDiagnostics:
-	case QueryDefinition, QueryReferences:
-		if _, err := toLSPPosition(initial, req.Line, req.Column); err != nil {
-			return "", err
-		}
-	default:
-		return "", fmt.Errorf("unknown lsp_query action %q (want definition, references, or diagnostics)", req.Action)
-	}
-
-	client, binName, err := m.getOrStart(ctx, lang)
-	if err != nil {
-		if ue, ok := errors.AsType[*unavailableError](err); ok {
-			return ue.msg, nil
-		}
-		return "", err
-	}
-
-	opCtx, cancel := context.WithTimeout(ctx, m.callWait)
-	defer cancel()
-	uri := m.fileURI(slashRel)
-	if err := m.syncDisk(opCtx, client, lang, uri); err != nil {
-		return "", fmt.Errorf("lsp: tell %s which files changed on disk: %w", binName, err)
-	}
-	// Read and send under the document lock, so the server never receives
-	// older content than a concurrent post-edit sync already sent.
-	unlock, err := m.lockDoc(opCtx, uri)
-	if err != nil {
-		return "", err
-	}
-	content, err := readTextViaRoot(m.wsRoot, relOS, slashRel)
-	if err != nil {
-		unlock()
-		return "", err
-	}
-	ticket, _, err := client.syncDocument(opCtx, uri, langID, content)
-	unlock()
-	if err != nil {
-		return "", fmt.Errorf("lsp sync %s: %w", slashRel, err)
-	}
-
-	if req.Action == QueryDiagnostics {
-		// Unchanged content was not resent, but its diagnostics may still be
-		// on the way (a post-edit wait that timed out); waitDiagnostics returns
-		// at once when they are already here.
-		diags, have := client.waitDiagnostics(opCtx, uri, ticket, m.diagWait)
-		if !have {
-			return m.pendingNote(binName), nil
-		}
-		if formatted, _ := formatPostEditDiagnostics(binName, slashRel, diags); formatted != "" {
-			return formatted, nil
-		}
-		return fmt.Sprintf("lsp (%s): 0 diagnostics in %s", binName, slashRel), nil
-	}
-
-	pos, err := toLSPPosition(content, req.Line, req.Column)
-	if err != nil {
-		return "", err
-	}
-	var locs []Location
-	if req.Action == QueryDefinition {
-		locs, err = client.Definition(opCtx, uri, pos)
-	} else {
-		locs, err = client.References(opCtx, uri, pos)
-	}
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return "", fmt.Errorf("%s did not answer %s within %s", binName, req.Action, m.callWait)
-		}
-		return "", err
-	}
-	return m.formatLocations(string(req.Action), slashRel, req.Line, req.Column, locs), nil
 }
 
 // Status reports installed and currently running language servers for /lsp.
@@ -925,38 +816,6 @@ func (m *Manager) resolveConfinedPath(rawPath string) (relOS string, slashRel st
 	return cleaned, slash, nil
 }
 
-func (m *Manager) formatLocations(kind, slashRel string, line, col int, locs []Location) string {
-	if len(locs) == 0 {
-		return fmt.Sprintf("lsp %s for %s:%d:%d: no locations found", kind, slashRel, line, col)
-	}
-	shown := locs[:min(len(locs), maxLocationsShown)]
-	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "lsp %s for %s:%d:%d (%d results):", kind, slashRel, line, col, len(locs))
-	for _, loc := range shown {
-		displayPath := loc.URI
-		if fsPath, ok := URIToPath(loc.URI); ok {
-			canon := filepath.Clean(fsPath)
-			if eval, err := filepath.EvalSymlinks(canon); err == nil {
-				canon = eval
-			}
-			if rel, ok := pathguard.LexicalRel(m.canonWorktree, canon); ok {
-				displayPath = filepath.ToSlash(rel)
-			} else {
-				displayPath = filepath.ToSlash(fsPath)
-			}
-		}
-		_, _ = fmt.Fprintf(&b, "\n  %s:%d:%d",
-			sanitizeOneLine(displayPath),
-			loc.Range.Start.Line+1,
-			loc.Range.Start.Character+1,
-		)
-	}
-	if len(locs) > len(shown) {
-		_, _ = fmt.Fprintf(&b, "\n  ... (%d more locations omitted)", len(locs)-len(shown))
-	}
-	return b.String()
-}
-
 // formatPostEditDiagnostics lists error and warning diagnostics and returns
 // the error count; it returns "" when there are none.
 func formatPostEditDiagnostics(binName, slashRel string, diags []Diagnostic) (string, int) {
@@ -1092,16 +951,17 @@ func readTextViaRoot(root *os.Root, relOS, display string) (string, error) {
 }
 
 func sanitizeOneLine(s string) string {
-	mapped := strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' || r == '\t' {
-			return ' '
-		}
-		if unicode.IsControl(r) {
+	return strings.Join(strings.Fields(printable(s)), " ")
+}
+
+// printable drops the control characters of s but line breaks and tabs.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return -1
 		}
 		return r
-	}, s)
-	return strings.Join(strings.Fields(mapped), " ")
+	}, strings.ReplaceAll(s, "\r", "\n"))
 }
 
 type procTransport struct {

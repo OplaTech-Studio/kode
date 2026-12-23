@@ -193,6 +193,7 @@ func (c *Client) Initialize(ctx context.Context, rootURI, workspaceName string, 
 		"capabilities": map[string]any{
 			"workspace": map[string]any{
 				"configuration": true,
+				"symbol":        map[string]any{},
 			},
 			"textDocument": map[string]any{
 				"synchronization": map[string]any{
@@ -205,7 +206,11 @@ func (c *Client) Initialize(ctx context.Context, rootURI, workspaceName string, 
 				"definition": map[string]any{
 					"linkSupport": true,
 				},
-				"references": map[string]any{},
+				"references":     map[string]any{},
+				"implementation": map[string]any{"linkSupport": true},
+				"hover":          map[string]any{"contentFormat": []string{"plaintext", "markdown"}},
+				"callHierarchy":  map[string]any{},
+				"documentSymbol": map[string]any{"hierarchicalDocumentSymbolSupport": true},
 			},
 		},
 	}
@@ -354,29 +359,11 @@ func snapshotCovers(snap diagSnapshot, t docTicket) bool {
 	return snap.seq > t.seq
 }
 
-// Definition queries textDocument/definition at 0-based pos, supporting null,
-// single Location, []Location, and []LocationLink responses.
-func (c *Client) Definition(ctx context.Context, uri string, pos Position) ([]Location, error) {
-	params := map[string]any{
-		"textDocument": map[string]any{"uri": uri},
-		"position":     pos,
-	}
+// locations sends a request whose answer is null, one Location, a list of them
+// or a list of LocationLinks.
+func (c *Client) locations(ctx context.Context, method string, params any) ([]Location, error) {
 	var raw json.RawMessage
-	if err := c.Call(ctx, "textDocument/definition", params, &raw); err != nil {
-		return nil, err
-	}
-	return decodeLocationsOrLinks(raw)
-}
-
-// References queries textDocument/references at 0-based pos.
-func (c *Client) References(ctx context.Context, uri string, pos Position) ([]Location, error) {
-	params := map[string]any{
-		"textDocument": map[string]any{"uri": uri},
-		"position":     pos,
-		"context":      map[string]any{"includeDeclaration": true},
-	}
-	var raw json.RawMessage
-	if err := c.Call(ctx, "textDocument/references", params, &raw); err != nil {
+	if err := c.Call(ctx, method, params, &raw); err != nil {
 		return nil, err
 	}
 	return decodeLocationsOrLinks(raw)

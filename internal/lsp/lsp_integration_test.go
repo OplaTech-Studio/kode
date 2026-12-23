@@ -21,15 +21,15 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-func needGopls(t *testing.T) {
+func needServer(t *testing.T, binary string) {
 	t.Helper()
-	if _, err := exec.LookPath("gopls"); err != nil {
-		t.Skip("gopls not found in PATH")
+	if _, err := exec.LookPath(binary); err != nil {
+		t.Skip(binary + " not found in PATH")
 	}
 }
 
 func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
-	needGopls(t)
+	needServer(t, "gopls")
 
 	base := t.TempDir()
 	repoDir := filepath.Join(base, "repo")
@@ -175,9 +175,7 @@ func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
 // a repository rust-analyzer.toml must not turn build scripts, proc macros or
 // cargo check back on.
 func TestIntegrationTrustedRustAnalyzerNeverRunsBuildScripts(t *testing.T) {
-	if _, err := exec.LookPath("rust-analyzer"); err != nil {
-		t.Skip("rust-analyzer not found in PATH")
-	}
+	needServer(t, "rust-analyzer")
 	const enableAll = "checkOnSave = true\n\n[cargo.buildScripts]\nenable = true\n\n[procMacro]\nenable = true\n"
 	for name, extra := range map[string]map[string]string{
 		"plain crate":                   nil,
@@ -304,10 +302,64 @@ func realServers(t *testing.T, cfg config.Config, files map[string]string) (*lsp
 	return env, reg
 }
 
-func TestIntegrationClangdFromTheUsersConfig(t *testing.T) {
-	if _, err := exec.LookPath("clangd"); err != nil {
-		t.Skip("clangd not found in PATH")
+func TestIntegrationRealGoplsAnswersEveryQuery(t *testing.T) {
+	needServer(t, "gopls")
+	cfg := config.DefaultConfig()
+	cfg.Permissions.DenyPaths = []string{"secret/"}
+	_, reg := realServers(t, cfg, map[string]string{
+		"go.mod":           "module example.com/demo\n\ngo 1.24\n",
+		"secret/secret.go": "package secret\n\n// Key opens the door.\nconst Key = \"hunter2\"\n",
+		"shape.go": `package demo
+
+import "example.com/demo/secret"
+
+// Shape has an area.
+type Shape interface {
+	Area() float64
+}
+
+// Square is a Shape.
+type Square struct{ side float64 }
+
+func (s Square) Area() float64 { return mul(s.side, s.side) }
+
+func mul(a, b float64) float64 { return a * b }
+
+const door = secret.Key
+`,
+	})
+	for _, tc := range []struct {
+		query  string
+		want   []string
+		absent string
+	}{
+		{`"action":"definition","line":13,"column":41`, []string{"shape.go:15:6"}, ""},
+		{`"action":"references","line":15,"column":6`, []string{"(2 results)", "shape.go:13:41", "shape.go:15:6"}, ""},
+		{`"action":"implementation","line":6,"column":6`, []string{"shape.go:11:6"}, ""},
+		{`"action":"hover","line":13,"column":9`, []string{"type Square struct", "Square is a Shape."}, ""},
+		{`"action":"hover","line":17,"column":21`, []string{"the permission rules hide"}, "hunter2"},
+		{`"action":"call_hierarchy","line":15,"column":6`, []string{"mul is called by (1)", "shape.go:13:41", "Area", "mul calls nothing"}, ""},
+		{`"action":"document_symbol"`, []string{"6:6 interface Shape", "11:6 struct Square", "13:17 method (Square).Area", "15:6 function mul"}, ""},
+		{`"action":"workspace_symbol","query":"Square"`, []string{"shape.go:11:6 struct Square"}, ""},
+		{`"action":"workspace_symbol","query":"Key"`, []string{"no symbol matches"}, "secret.go"},
+	} {
+		out, err := reg.Execute(t.Context(), "lsp_query", json.RawMessage(`{"path":"shape.go",`+tc.query+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(out.Content, want) {
+				t.Errorf("%s: no %q in:\n%s", tc.query, want, out.Content)
+			}
+		}
+		if tc.absent != "" && strings.Contains(out.Content, tc.absent) {
+			t.Errorf("%s shows %q:\n%s", tc.query, tc.absent, out.Content)
+		}
 	}
+}
+
+func TestIntegrationClangdFromTheUsersConfig(t *testing.T) {
+	needServer(t, "clangd")
 	cfg := config.DefaultConfig()
 	cfg.LSP.Servers = map[string]config.LSPServerConfig{"c": {Command: "clangd", Extensions: []string{".c", ".h"}}}
 	env, reg := realServers(t, cfg, map[string]string{
@@ -334,7 +386,7 @@ func (trustingApprover) ApproveLanguageServers(context.Context, ui.LanguageServe
 
 // b.go breaks because a.go changed outside edit_file.
 func TestIntegrationRealGoplsSeesFilesChangedOnDisk(t *testing.T) {
-	needGopls(t)
+	needServer(t, "gopls")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	const bSrc = "package demo\n\nfunc Caller() { Helper(21) }\n"

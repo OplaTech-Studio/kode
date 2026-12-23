@@ -56,6 +56,9 @@ type fakeOpts struct {
 	stopReadingAfterInit bool
 	// ignoreDefinition never answers textDocument/definition.
 	ignoreDefinition bool
+	// replies answers these methods with what the function returns: a result,
+	// or an error sent as JSON-RPC error -32601.
+	replies map[string]func(params json.RawMessage) any
 }
 
 type fakeLSPServer struct {
@@ -234,37 +237,13 @@ func (s *fakeLSPServer) serveLoop() {
 			continue
 		}
 
+		if s.answerScripted(method, rawID, msg["params"]) {
+			continue
+		}
+
 		switch method {
 		case "initialize":
-			s.recordEvent("initialize")
-			var params struct {
-				InitializationOptions json.RawMessage `json:"initializationOptions"`
-			}
-			_ = json.Unmarshal(msg["params"], &params)
-			s.mu.Lock()
-			s.initOptions = params.InitializationOptions
-			s.mu.Unlock()
-			// Send a server->client request before replying to initialize to ensure
-			// the client multiplexes bidirectional requests without deadlocking.
-			s.writeFrame(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      9001,
-				"method":  "workspace/configuration",
-				"params": map[string]any{
-					"items": []map[string]any{{"section": "gopls"}},
-				},
-			})
-			s.writeFrame(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      rawID,
-				"result": map[string]any{
-					"capabilities": map[string]any{
-						"textDocumentSync":   1,
-						"definitionProvider": true,
-						"referencesProvider": true,
-					},
-				},
-			})
+			s.initialize(rawID, msg["params"])
 
 		case "initialized":
 			s.recordEvent("initialized")
@@ -373,6 +352,58 @@ func (s *fakeLSPServer) serveLoop() {
 			return
 		}
 	}
+}
+
+// answerScripted answers a method of opts.replies.
+func (s *fakeLSPServer) answerScripted(method string, id, params json.RawMessage) bool {
+	reply := s.opts.replies[method]
+	if reply == nil {
+		return false
+	}
+	s.recordEvent(method)
+	answer := map[string]any{"jsonrpc": "2.0", "id": id, "result": nil}
+	switch result := reply(params).(type) {
+	case nil:
+	case error:
+		delete(answer, "result")
+		answer["error"] = map[string]any{"code": -32601, "message": result.Error()}
+	default:
+		answer["result"] = result
+	}
+	s.writeFrame(answer)
+	return true
+}
+
+func (s *fakeLSPServer) initialize(rawID, raw json.RawMessage) {
+	s.recordEvent("initialize")
+	var params struct {
+		InitializationOptions json.RawMessage `json:"initializationOptions"`
+	}
+	_ = json.Unmarshal(raw, &params)
+	s.mu.Lock()
+	s.initOptions = params.InitializationOptions
+	s.mu.Unlock()
+	// Send a server->client request before replying to initialize to ensure
+	// the client multiplexes bidirectional requests without deadlocking.
+	s.writeFrame(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      9001,
+		"method":  "workspace/configuration",
+		"params": map[string]any{
+			"items": []map[string]any{{"section": "gopls"}},
+		},
+	})
+	s.writeFrame(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      rawID,
+		"result": map[string]any{
+			"capabilities": map[string]any{
+				"textDocumentSync":   1,
+				"definitionProvider": true,
+				"referencesProvider": true,
+			},
+		},
+	})
 }
 
 func (s *fakeLSPServer) handleDocSync(uri string, version int, text string) {

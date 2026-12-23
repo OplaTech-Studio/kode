@@ -152,12 +152,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/lsp:sanitizeOneLine ~ internal/memory/sqlitegraph:singleLineClean",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/mcp:httpClient.CallTool ~ internal/mcp:stdioClient.CallTool",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -2202,13 +2196,6 @@
     },
     {
       "rule": "func-lines",
-      "key": "internal/lsp:fakeLSPServer.serveLoop",
-      "value": 158,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "internal/mcp:Manager.CallTool",
       "value": 184,
       "reason": "existing debt when the quality gates were added",
@@ -2641,16 +2628,9 @@
     },
     {
       "rule": "test-skip",
-      "key": "internal/lsp:TestIntegrationTrustedRustAnalyzerNeverRunsBuildScripts",
+      "key": "internal/lsp:needServer",
       "value": 1,
-      "reason": "rust-analyzer is not on PATH; CI does not install it",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "test-skip",
-      "key": "internal/lsp:needGopls",
-      "value": 1,
-      "reason": "gopls is not on PATH; CI installs it",
+      "reason": "the language server is not on PATH; CI installs gopls",
       "review_by": "2027-03-31"
     },
     {

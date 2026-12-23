@@ -35,6 +35,7 @@ type lspQueryArgs struct {
 	Path   string `json:"path"`
 	Line   int    `json:"line,omitempty"`
 	Column int    `json:"column,omitempty"`
+	Query  string `json:"query,omitempty"`
 }
 
 type lspQueryTool struct {
@@ -45,27 +46,15 @@ type lspQueryTool struct {
 func (t *lspQueryTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "lsp_query",
-		Description: "Query an attached language server (gopls, vtsls/typescript-language-server, pyright-langserver, rust-analyzer) for symbol definition, references, or current diagnostics on a workspace file.",
+		Description: "Ask the language server of a workspace file. definition, references, implementation, hover and call_hierarchy are about the symbol at line and column; workspace_symbol finds query in the project, with path any file of the language.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "action": {
-      "type": "string",
-      "enum": ["definition", "references", "diagnostics"],
-      "description": "LSP query operation to run."
-    },
-    "path": {
-      "type": "string",
-      "description": "Relative file path inside the workspace."
-    },
-    "line": {
-      "type": "integer",
-      "description": "1-based line number (required for definition and references)."
-    },
-    "column": {
-      "type": "integer",
-      "description": "1-based character column on line (required for definition and references)."
-    }
+    "action": {"type": "string", "enum": ["` + strings.Join(queryActionNames(), `", "`) + `"]},
+    "path": {"type": "string"},
+    "line": {"type": "integer", "description": "1-based."},
+    "column": {"type": "integer", "description": "1-based, in characters."},
+    "query": {"type": "string"}
   },
   "required": ["action", "path"]
 }`),
@@ -91,16 +80,14 @@ func (t *lspQueryTool) Execute(ctx context.Context, raw json.RawMessage) (tools.
 	if badOut != nil {
 		return *badOut, nil
 	}
-	auth := tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer
-	if reason := t.mgr.readDeny(auth, args.Path); reason != "" {
-		return tools.CallOutput{Content: "lsp_query: " + reason, IsError: true}, nil
-	}
-
+	action := strings.ToLower(strings.TrimSpace(args.Action))
 	out, err := t.mgr.Query(ctx, QueryRequest{
-		Action: QueryAction(strings.ToLower(strings.TrimSpace(args.Action))),
-		Path:   args.Path,
-		Line:   args.Line,
-		Column: args.Column,
+		Action:     QueryAction(action),
+		Path:       args.Path,
+		Line:       args.Line,
+		Column:     args.Column,
+		Name:       args.Query,
+		Authorizer: tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -110,21 +97,8 @@ func (t *lspQueryTool) Execute(ctx context.Context, raw json.RawMessage) (tools.
 	}
 	return tools.CallOutput{
 		Content: out,
-		Summary: strings.ToLower(strings.TrimSpace(args.Action)),
+		Summary: action,
 	}, nil
-}
-
-// readDeny applies auth's read rules to rawPath, as typed and where its links
-// lead: diagnostics quote the file. It returns the deny reason or "".
-func (m *Manager) readDeny(auth *agent.Authorizer, rawPath string) string {
-	_, slashRel, err := m.resolveConfinedPath(rawPath)
-	if err != nil {
-		return "" // Query refuses the path with its own reason
-	}
-	if dec, reason := auth.CheckReadThroughLinks(m.canonWorktree, slashRel); dec == agent.DecisionDeny {
-		return reason
-	}
-	return ""
 }
 
 func decodeLSPArgs(raw json.RawMessage) (lspQueryArgs, *tools.CallOutput) {
