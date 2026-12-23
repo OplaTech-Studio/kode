@@ -2714,6 +2714,20 @@
       "review_by": "2027-03-31"
     },
     {
+      "rule": "test-external-binary",
+      "key": "internal/procgroup:TestRunRejectsStatusFDWithExtraFilesAndClosesThem",
+      "value": 1,
+      "reason": "procgroup is what starts processes: the spec is rejected before anything runs, and sh is part of every supported system",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-external-binary",
+      "key": "internal/procgroup:TestStartBackgroundPassesExtraFilesAndClosesParentCopies",
+      "value": 1,
+      "reason": "procgroup is what starts processes: passing descriptors needs a child that reads and writes them, and sh is part of every supported system",
+      "review_by": "2027-03-31"
+    },
+    {
       "rule": "test-skip",
       "key": "internal/browser:newIntegrationBrowser",
       "value": 1,

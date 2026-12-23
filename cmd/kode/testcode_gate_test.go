@@ -26,17 +26,65 @@ var skipMethods = map[string]bool{"Skip": true, "Skipf": true, "SkipNow": true}
 // programArgument is the argument of each os/exec function that names a program.
 var programArgument = map[string]int{"Command": 0, "CommandContext": 1, "LookPath": 0}
 
-// runsNamedProgram reports a call that runs or looks up a program by a literal
-// name. Known ceiling: a name held in a variable, or handed to internal/procgroup
-// in a Spec, is not seen.
-func runsNamedProgram(call *ast.CallExpr, byName map[string]string) bool {
-	pkg, name, ok := importedRef(call.Fun, byName)
-	i, named := programArgument[name]
-	if !ok || !named || pkg != "os/exec" && pkg != "golang.org/x/sys/execabs" || len(call.Args) <= i {
-		return false
-	}
-	lit, ok := call.Args[i].(*ast.BasicLit)
+// procgroupStarts are the functions that start the program a procgroup.Spec names.
+var procgroupStarts = map[string]bool{"Run": true, "RunAttached": true, "Start": true, "StartBackground": true}
+
+const procgroupPath = "github.com/OplaTech-Studio/kode/internal/procgroup"
+
+func isStringLiteral(e ast.Expr) bool {
+	lit, ok := e.(*ast.BasicLit)
 	return ok && lit.Kind == token.STRING
+}
+
+// namesProgram reports a Spec or Cmd literal whose Path is written in the file.
+func namesProgram(e ast.Expr, values namedValues) bool {
+	lit, ok := e.(*ast.CompositeLit)
+	return ok && slices.ContainsFunc(lit.Elts, func(elt ast.Expr) bool {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			return false
+		}
+		key, ok := kv.Key.(*ast.Ident)
+		return ok && key.Name == "Path" && values.any(kv.Value, isStringLiteral)
+	})
+}
+
+// runsNamedProgram reports a call that runs or looks up a program by a name
+// written in the file, directly or through internal/procgroup. Known ceiling:
+// a name that arrives as a parameter or a struct field is not seen.
+func runsNamedProgram(call *ast.CallExpr, byName map[string]string, values namedValues, dir string) bool {
+	pkg, name, ok := importedRef(call.Fun, byName)
+	if id, own := call.Fun.(*ast.Ident); own && dir == "internal/procgroup" {
+		pkg, name, ok = procgroupPath, id.Name, true
+	}
+	switch {
+	case !ok:
+	case pkg == procgroupPath && procgroupStarts[name]:
+		return len(call.Args) > 1 && values.any(call.Args[1], func(e ast.Expr) bool { return namesProgram(e, values) })
+	case pkg == "os/exec" || pkg == "golang.org/x/sys/execabs":
+		i, named := programArgument[name]
+		return named && len(call.Args) > i && values.any(call.Args[i], isStringLiteral)
+	}
+	return false
+}
+
+// programRuns marks where a file runs an outside program it names.
+func programRuns(s qualitySource, byName map[string]string) map[ast.Node]bool {
+	found := map[ast.Node]bool{}
+	for _, d := range s.file.Decls {
+		values := valuesIn(s.file, d)
+		ast.Inspect(d, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				found[n] = runsNamedProgram(n, byName, values, s.dir())
+			case *ast.CompositeLit:
+				pkg, name, ok := importedRef(n.Type, byName)
+				found[n] = ok && pkg == "os/exec" && name == "Cmd" && namesProgram(n, values)
+			}
+			return true
+		})
+	}
+	return found
 }
 
 // requiresTag reports whether a constraint can only hold with the tag set.
@@ -74,17 +122,16 @@ func checkTestCode(fset *token.FileSet, s qualitySource) []qualityFinding {
 		return nil
 	}
 	byName, _ := fileImports(s.file)
-	unit := !integrationOnly(s.file)
+	var runs map[ast.Node]bool
+	if !integrationOnly(s.file) {
+		runs = programRuns(s, byName)
+	}
 	return countByFunc(fset, s, func(n ast.Node) string {
-		switch n := n.(type) {
-		case *ast.SelectorExpr:
-			if skipMethods[n.Sel.Name] {
-				return ruleTestSkip
-			}
-		case *ast.CallExpr:
-			if unit && runsNamedProgram(n, byName) {
-				return ruleTestExternalBinary
-			}
+		if sel, ok := n.(*ast.SelectorExpr); ok && skipMethods[sel.Sel.Name] {
+			return ruleTestSkip
+		}
+		if runs[n] {
+			return ruleTestExternalBinary
 		}
 		return ""
 	})
@@ -203,6 +250,7 @@ func TestSkippedTestsAndOutsideProgramsAreCounted(t *testing.T) {
 
 	const rel = "internal/p/p_test.go"
 	const head = "package p\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"path/filepath\"\n\t\"testing\"\n)\n\n"
+	const spawn = "package p\n\nimport (\n\t\"os\"\n\t\"testing\"\n\n\t\"github.com/OplaTech-Studio/kode/internal/procgroup\"\n)\n\n"
 	for _, tc := range []struct {
 		name, src string
 		skips     []string
@@ -218,6 +266,18 @@ func TestSkippedTestsAndOutsideProgramsAreCounted(t *testing.T) {
 			nil, []string{"internal/p:TestA"}},
 		{"looked up on PATH", head + "func TestA(t *testing.T) { _, _ = exec.LookPath(\"sh\") }\n", nil, []string{"internal/p:TestA"}},
 		{"the test binary itself", head + "func TestA(t *testing.T) { _ = exec.Command(os.Args[0]) }\n", nil, nil},
+		{"a program named by a constant", head + "const tool = \"git\"\n\nfunc TestA(t *testing.T) { _ = exec.Command(tool) }\n",
+			nil, []string{"internal/p:TestA"}},
+		{"a program named by a variable", head + "func TestA(t *testing.T) {\n\ttool := \"git\"\n\t_, _ = exec.LookPath(tool)\n}\n",
+			nil, []string{"internal/p:TestA"}},
+		{"a command written as a literal", head + "func TestA(t *testing.T) { _ = (&exec.Cmd{Path: \"/bin/sh\"}).Run() }\n",
+			nil, []string{"internal/p:TestA"}},
+		{"through procgroup", spawn + "func TestA(t *testing.T) { _, _ = procgroup.Run(t.Context(), procgroup.Spec{Path: \"git\"}) }\n",
+			nil, []string{"internal/p:TestA"}},
+		{"through procgroup with a spec in a variable", spawn + "func TestA(t *testing.T) {\n\tspec := procgroup.Spec{Path: \"sh\"}\n" +
+			"\t_, _ = procgroup.Start(t.Context(), spec)\n}\n", nil, []string{"internal/p:TestA"}},
+		{"through procgroup, the test binary", spawn + "func TestA(t *testing.T) {\n\t_, _ = procgroup.Run(t.Context(), procgroup.Spec{Path: os.Args[0]})\n}\n", nil, nil},
+		{"a spec that is never run", spawn + "func TestA(t *testing.T) { _ = procgroup.Spec{Path: \"go\"} }\n", nil, nil},
 		{"an integration test", "//go:build integration && darwin\n\n" + head + "func TestA(t *testing.T) { _ = exec.Command(\"git\") }\n",
 			nil, nil},
 		{"a test built without the tag too", "//go:build integration || darwin\n\n" + head + "func TestA(t *testing.T) { _ = exec.Command(\"git\") }\n",
