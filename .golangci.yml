@@ -51,17 +51,22 @@ linters:
           list-mode: strict
           files:
             - "$test"
+          # The module and the direct requirements of go.mod: a test may use
+          # what the product ships. A testing library is in neither.
           allow:
             - $gostd
             - github.com/OplaTech-Studio/kode
             - github.com/fzipp/gocyclo
+            - github.com/landlock-lsm/go-landlock
             - github.com/rivo/uniseg
+            - github.com/tree-sitter/
             - github.com/uudashr/gocognit
             - go.uber.org/zap
-            - golang.org/x/sys/unix
+            - golang.org/x/sys
             - golang.org/x/term
             - gopkg.in/yaml.v3
-            - mvdan.cc/sh/v3/syntax
+            - modernc.org/sqlite
+            - mvdan.cc/sh/v3
         flag_output:
           files:
             - "$all"

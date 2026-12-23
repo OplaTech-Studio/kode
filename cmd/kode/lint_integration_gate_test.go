@@ -176,6 +176,26 @@ func TestLinterConfigRejectsTestLibraries(t *testing.T) {
 	}
 }
 
+// What the product ships, a test may import: the rule is about testing
+// libraries.
+func TestLinterConfigAcceptsShippedLibrariesInTests(t *testing.T) {
+	report := lintModule(t, map[string]string{
+		"go.mod": "module github.com/OplaTech-Studio/kode\n\ngo 1.26\n\n" +
+			"require modernc.org/sqlite v0.0.0\n\nreplace modernc.org/sqlite => ./fakesqlite\n" +
+			"require mvdan.cc/sh/v3 v3.0.0\n\nreplace mvdan.cc/sh/v3 => ./fakesh\n",
+		"fakesqlite/go.mod":      "module modernc.org/sqlite\n\ngo 1.26\n",
+		"fakesqlite/sqlite.go":   "package sqlite\n\nfunc Open() {}\n",
+		"fakesh/go.mod":          "module mvdan.cc/sh/v3\n\ngo 1.26\n",
+		"fakesh/interp/in.go":    "package interp\n\nfunc Run() {}\n",
+		"internal/textutil/t.go": "package textutil\n",
+		"internal/textutil/t_test.go": "package textutil\n\nimport (\n\t\"testing\"\n\n\t\"modernc.org/sqlite\"\n\t\"mvdan.cc/sh/v3/interp\"\n)\n\n" +
+			"func TestA(*testing.T) { sqlite.Open(); interp.Run() }\n",
+	})
+	if reported(report, "internal/textutil/t_test.go", "stdlib_testing_only") {
+		t.Errorf("a shipped library is refused:\n%s", report)
+	}
+}
+
 // Exporting a function must not excuse a parameter nothing reads. The one
 // result that interfaces force to be there, an error that is always nil, stays
 // quiet on exported names only.
