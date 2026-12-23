@@ -2081,7 +2081,7 @@
     {
       "rule": "func-lines",
       "key": "cmd/kode:TestArchitectureGatesRejectViolations",
-      "value": 221,
+      "value": 214,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

@@ -189,10 +189,55 @@ var terminalRefs = map[string]map[string]bool{
 	},
 }
 
-// fdWriters write to a raw file descriptor given as their first argument.
-var fdWriters = map[string]map[string]bool{
-	"syscall": {"Write": true, "Pwrite": true},
-	pkgUnix:   {"Write": true, "Pwrite": true},
+// fdWriters write to the raw descriptor given as their first argument.
+var fdWriters = map[string]bool{"Write": true, "Pwrite": true}
+
+var rawSyscalls = map[string]bool{"Syscall": true, "Syscall6": true, "RawSyscall": true, "RawSyscall6": true}
+
+// writesToStdFD reports a call that writes to descriptor 0, 1 or 2: a write
+// function, or a raw system call that names a write by its SYS_ constant.
+func writesToStdFD(call *ast.CallExpr, pkg, name string) bool {
+	if pkg != "syscall" && pkg != pkgUnix {
+		return false
+	}
+	switch {
+	case fdWriters[name]:
+		return len(call.Args) > 0 && isStdFDLiteral(call.Args[0])
+	case rawSyscalls[name] && len(call.Args) > 1:
+		number, ok := call.Args[0].(*ast.SelectorExpr)
+		return ok && strings.HasPrefix(number.Sel.Name, "SYS_") && strings.Contains(number.Sel.Name, "WRITE") &&
+			isStdFDLiteral(call.Args[1])
+	}
+	return false
+}
+
+// spelledString is the value of a string written in pieces: a literal, a sum of
+// them, or a path joined from them.
+func spelledString(e ast.Expr, byName map[string]string) (string, bool) {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.BasicLit:
+		s, err := strconv.Unquote(e.Value)
+		return s, err == nil && e.Kind == token.STRING
+	case *ast.BinaryExpr:
+		x, okX := spelledString(e.X, byName)
+		y, okY := spelledString(e.Y, byName)
+		return x + y, e.Op == token.ADD && okX && okY
+	case *ast.CallExpr:
+		pkg, name, ok := importedRef(e.Fun, byName)
+		if !ok || name != "Join" || pkg != "path" && pkg != "path/filepath" {
+			return "", false
+		}
+		var parts []string
+		for _, arg := range e.Args {
+			part, ok := spelledString(arg, byName)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, part)
+		}
+		return path.Join(parts...), true
+	}
+	return "", false
 }
 
 // terminalPathAllowedFiles may spell a terminal device path: they classify
@@ -260,15 +305,17 @@ func checkNoDirectTerminalOutput(fset *token.FileSet, file *ast.File, relPath st
 	}
 
 	ast.Inspect(file, func(n ast.Node) bool {
+		// Wherever it is spelled, a constant or a variable reaches an open call.
+		if e, ok := n.(ast.Expr); ok {
+			if s, ok := spelledString(e, byName); ok && isTerminalDevicePath(s) && !terminalPathAllowedFiles[slashPath] {
+				report(e.Pos(), "terminal device path "+strconv.Quote(s))
+				return false
+			}
+		}
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
 			if p, name, ok := importedRef(node, byName); ok && terminalRefs[p][name] {
 				report(node.Pos(), "forbidden terminal access "+p+"."+name)
-			}
-		case *ast.BasicLit:
-			// Wherever it is spelled, a constant or a variable reaches an open call.
-			if s, err := strconv.Unquote(node.Value); err == nil && isTerminalDevicePath(s) && !terminalPathAllowedFiles[slashPath] {
-				report(node.Pos(), "terminal device path "+strconv.Quote(s))
 			}
 		case *ast.CallExpr:
 			if ident, ok := node.Fun.(*ast.Ident); ok && (ident.Name == "print" || ident.Name == "println") {
@@ -279,7 +326,7 @@ func checkNoDirectTerminalOutput(fset *token.FileSet, file *ast.File, relPath st
 			if !ok {
 				return true
 			}
-			if fdWriters[p][name] && len(node.Args) > 0 && isStdFDLiteral(node.Args[0]) {
+			if writesToStdFD(node, p, name) {
 				report(node.Pos(), p+"."+name+" to a standard descriptor")
 			}
 		}
@@ -711,6 +758,19 @@ func TestRepositoryWalksReadOnlyFilesOfTheRepository(t *testing.T) {
 	}
 }
 
+// ordinaryFileAccess opens and writes without reaching the terminal.
+const ordinaryFileAccess = `package tools
+import (
+	"os"
+	"syscall"
+	_ "log/slog"
+)
+func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.Write(fd, b); _, _ = syscall.Write(7, b) }
+var sink, tmp = "/dev/" + "null", "/dev" + "/shm"
+func raw(fd uintptr) { _, _, _ = syscall.Syscall(syscall.SYS_WRITE, fd, 0, 0) }
+func query() { _, _, _ = syscall.Syscall(444, 0, 0, 1) }
+`
+
 // terminalCases each reach the terminal from a package that may not.
 var terminalCases = []struct {
 	name string
@@ -744,6 +804,13 @@ var fd = sys.Stderr`},
 func leak() { log.Default().Print("boom") }`},
 	{"aliased log.Printf", `import stdlog "log"
 func leak() { stdlog.Printf("boom") }`},
+	{"a device path joined from parts", `import "path/filepath"
+var tty = filepath.Join("/dev", "tty")`},
+	{"a device path concatenated", `const errDevice = "/dev/" + "stderr"`},
+	{"a raw system call on fd 2", `import "syscall"
+func leak() { _, _, _ = syscall.Syscall(syscall.SYS_WRITE, 2, 0, 0) }`},
+	{"a raw unix system call on fd 1", `import "golang.org/x/sys/unix"
+func leak() { _, _, _ = unix.RawSyscall(unix.SYS_WRITE, 1, 0, 0) }`},
 	{"slog package-level output", `import "log/slog"
 func leak() { slog.Info("boom") }`},
 	{"slog component logger on the default", `import "log/slog"
@@ -802,14 +869,7 @@ func TestArchitectureGatesRejectViolations(t *testing.T) {
 		if got := checkNoDirectTerminalOutput(fset, f, "internal/ui/ok.go"); len(got) != 0 {
 			t.Fatalf("internal/ui should be allowed to reference os.Stdout, got %+v", got)
 		}
-		fset, f = parseFixture(t, "internal/tools/ok.go", `package tools
-import (
-	"os"
-	"syscall"
-	_ "log/slog"
-)
-func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.Write(fd, b); _, _ = syscall.Write(7, b) }
-`)
+		fset, f = parseFixture(t, "internal/tools/ok.go", ordinaryFileAccess)
 		if got := checkNoDirectTerminalOutput(fset, f, "internal/tools/ok.go"); len(got) != 0 {
 			t.Fatalf("ordinary file and fd access must pass, got %+v", got)
 		}
