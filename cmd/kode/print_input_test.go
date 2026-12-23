@@ -33,31 +33,49 @@ func (r printRun) lastMessage(t *testing.T, i int) string {
 	return messages[len(messages)-1].Content
 }
 
-// runPrint runs kode with args against a model whose reply to each request,
-// counted from 1, is the answer text of reply.
-func runPrint(t *testing.T, extraConfig string, stdin io.Reader, reply func(turn int) string, args ...string) printRun {
+// printEnv is a user, a repository and a fake model for kode -p commands.
+type printEnv struct {
+	homeDir, repoDir string
+	requests         []map[string]json.RawMessage
+}
+
+// newPrintEnv starts a model whose reply to each request, counted from 1, is
+// the answer text of reply.
+func newPrintEnv(t *testing.T, extraConfig string, reply func(turn int) string) *printEnv {
 	t.Helper()
-	var run printRun
+	e := &printEnv{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]json.RawMessage
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		run.requests = append(run.requests, body) // one request at a time
-		text, _ := json.Marshal(reply(len(run.requests)))
+		e.requests = append(e.requests, body) // one request at a time
+		text, _ := json.Marshal(reply(len(e.requests)))
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%s}}]}\n\ndata: [DONE]\n\n", text)
 	}))
-	defer srv.Close()
+	t.Cleanup(srv.Close)
+	e.homeDir, e.repoDir = newTUITestRepo(t, srv.URL, extraConfig)
+	return e
+}
+
+func (e *printEnv) run(t *testing.T, stdin io.Reader, args ...string) printRun {
+	t.Helper()
 	opts, err := parseFlags(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts.HomeDir, opts.CWD = newTUITestRepo(t, srv.URL, extraConfig)
+	opts.HomeDir, opts.CWD = e.homeDir, e.repoDir
+	before := len(e.requests)
 	var stdout, stderr bytes.Buffer
-	run.err = runApp(context.Background(), opts, stdin, &stdout, &stderr)
-	run.stdout, run.stderr = stdout.String(), stderr.String()
-	return run
+	err = runApp(context.Background(), opts, stdin, &stdout, &stderr)
+	return printRun{requests: e.requests[before:], stdout: stdout.String(), stderr: stderr.String(), err: err}
+}
+
+// runPrint is one command in an environment of its own.
+func runPrint(t *testing.T, extraConfig string, stdin io.Reader, reply func(turn int) string, args ...string) printRun {
+	t.Helper()
+	return newPrintEnv(t, extraConfig, reply).run(t, stdin, args...)
 }
 
 func answerDone(int) string { return "done" }

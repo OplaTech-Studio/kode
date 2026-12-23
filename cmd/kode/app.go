@@ -60,6 +60,9 @@ type cliOptions struct {
 	// MaxSteps (--max-steps) caps the steps of one turn of the main agent;
 	// 0 keeps the default.
 	MaxSteps int
+	// SystemPrompt replaces kode's own instructions and AppendSystemPrompt
+	// follows them; rules, memory and skills come after either way.
+	SystemPrompt, AppendSystemPrompt string
 	// AllowedTools and DisallowedTools narrow the tools the session offers;
 	// see tools.ParseToolNames.
 	AllowedTools, DisallowedTools []string
@@ -102,6 +105,8 @@ type app struct {
 	Checkpoints    *tools.CheckpointStore
 	// maxSteps comes from --max-steps.
 	maxSteps int
+	// systemPrompt and appendSystemPrompt come from the flags of those names.
+	systemPrompt, appendSystemPrompt string
 	// toolSelection is which tools the session offers the model.
 	toolSelection *tools.Selection
 	Tools         *tools.Registry
@@ -228,29 +233,31 @@ func newApp(opts cliOptions) (*app, error) {
 		return nil, err
 	}
 	return &app{
-		Config:            cfg,
-		Workspace:         ws,
-		WorkspaceRoot:     wsRoot,
-		SelfExecutable:    selfExe,
-		SandboxStatus:     sbStatus,
-		Authorizer:        authorizer,
-		ReadTracker:       tools.NewReadTracker(),
-		Todos:             tools.NewTodoStore(nil),
-		SubdirRules:       subdirRules,
-		PinnedMemory:      pinnedMem,
-		Sessions:          sessionStore,
-		MemoryGraph:       memGraph,
-		Artifacts:         artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts")),
-		RepoKeys:          repoKeys,
-		Logger:            logger,
-		HTTPClients:       httpClients,
-		LLMRouter:         llmRouter,
-		StateDB:           stateDB,
-		logCloser:         logCloser,
-		commandRunner:     opts.CommandRunner,
-		backgroundStarter: opts.BackgroundStarter,
-		maxSteps:          opts.MaxSteps,
-		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, opts.DisallowedTools),
+		Config:             cfg,
+		Workspace:          ws,
+		WorkspaceRoot:      wsRoot,
+		SelfExecutable:     selfExe,
+		SandboxStatus:      sbStatus,
+		Authorizer:         authorizer,
+		ReadTracker:        tools.NewReadTracker(),
+		Todos:              tools.NewTodoStore(nil),
+		SubdirRules:        subdirRules,
+		PinnedMemory:       pinnedMem,
+		Sessions:           sessionStore,
+		MemoryGraph:        memGraph,
+		Artifacts:          artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts")),
+		RepoKeys:           repoKeys,
+		Logger:             logger,
+		HTTPClients:        httpClients,
+		LLMRouter:          llmRouter,
+		StateDB:            stateDB,
+		logCloser:          logCloser,
+		commandRunner:      opts.CommandRunner,
+		backgroundStarter:  opts.BackgroundStarter,
+		maxSteps:           opts.MaxSteps,
+		systemPrompt:       opts.SystemPrompt,
+		appendSystemPrompt: opts.AppendSystemPrompt,
+		toolSelection:      tools.NewSelection(cfg.Tools, opts.AllowedTools, opts.DisallowedTools),
 	}, nil
 }
 
@@ -268,6 +275,23 @@ func (a *app) isHeadless(approver tools.Approver) bool {
 		return false
 	}
 	return a.Authorizer == nil || a.Authorizer.Mode() != agent.ModePlan
+}
+
+// basePrompt is what the system message starts with: the user's
+// --system-prompt or kode's own, then --append-system-prompt.
+func (a *app) basePrompt(approver tools.Approver, offered []llm.ToolSpec) string {
+	base := a.systemPrompt
+	if base == "" {
+		base = agent.DefaultSystemPrompt
+		if a.isHeadless(approver) {
+			base = agent.HeadlessSystemPrompt
+		}
+		base = tools.PromptFor(base, offered)
+	}
+	if a.appendSystemPrompt != "" {
+		base += "\n\n" + a.appendSystemPrompt
+	}
+	return base
 }
 
 // autoMode reports whether the session is in auto mode now.
@@ -491,13 +515,9 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		a.warnOnce(fmt.Sprintf("--allowed-tools %s: this session has no such tool; it may need a setting in ~/.kode/config.yaml", entry))
 	}
 
-	basePrompt := agent.DefaultSystemPrompt
-	if a.isHeadless(approver) {
-		basePrompt = agent.HeadlessSystemPrompt
-	}
 	sess, err := agent.NewSession(agent.SessionOptions{
 		Prefix: agent.PrefixOptions{
-			BaseSystemPrompt: tools.PromptFor(basePrompt, fullExec.Specs()),
+			BaseSystemPrompt: a.basePrompt(approver, fullExec.Specs()),
 			HomeKodeDir:      a.Workspace.HomeDir,
 			UserHomeDir:      a.Workspace.UserHomeDir,
 			WorktreeRoot:     a.Workspace.WorktreeRoot,

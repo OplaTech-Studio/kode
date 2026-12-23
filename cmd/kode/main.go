@@ -97,6 +97,9 @@ func printUsage(w io.Writer) {
 		"                                tools, packs (core, web, browser, debug, artifacts),\n"+
 		"                                mcp, mcp__<server> or a prefix such as \"bash*\"\n"+
 		"      --disallowed-tools <names> Take these tools away, named the same way\n"+
+		"      --system-prompt <text>    Replace kode's own instructions to the model; rule\n"+
+		"                                files, memory and skills still follow\n"+
+		"      --append-system-prompt <text> Add text after those instructions\n"+
 		"      --max-steps <n>           Cap the steps of one turn (default 40)\n"+
 		"      --version                 Print the kode version and exit\n"+
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
@@ -146,6 +149,17 @@ func (l *toolList) Set(v string) error {
 	return err
 }
 
+// textFlag sets dst to the value of a flag that makes no sense empty, as when
+// a script passes a variable it never set.
+func textFlag(dst *string) func(string) error {
+	return func(v string) error {
+		if *dst = strings.TrimSpace(v); *dst == "" {
+			return errors.New("must not be empty")
+		}
+		return nil
+	}
+}
+
 func parseFlags(args []string) (cliOptions, error) {
 	var opts cliOptions
 	if len(args) > 0 && args[0] == "init" {
@@ -167,6 +181,8 @@ func parseFlags(args []string) (cliOptions, error) {
 	fs.Var((*allowList)(&opts.Allow), "allow", "allow commands starting with this prefix (repeatable)")
 	fs.Var((*toolList)(&opts.AllowedTools), "allowed-tools", "offer only these tools or packs (repeatable)")
 	fs.Var((*toolList)(&opts.DisallowedTools), "disallowed-tools", "take these tools or packs away (repeatable)")
+	fs.Func("system-prompt", "replace kode's own instructions", textFlag(&opts.SystemPrompt))
+	fs.Func("append-system-prompt", "add text after kode's own instructions", textFlag(&opts.AppendSystemPrompt))
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "cap the steps of one turn (0 keeps the default)")
 	if err := fs.Parse(normalizeResumeFlagArgs(args)); err != nil {
 		return cliOptions{}, err

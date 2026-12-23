@@ -260,7 +260,11 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if err != nil {
 		return "", err
 	}
-	r.session.Restore(res.ActivePrefix, res.Session.History)
+	prefix := res.ActivePrefix
+	if r.app.systemPrompt != "" || r.app.appendSystemPrompt != "" {
+		prefix = r.session.Prefix() // the saved one lacks this command line's text
+	}
+	r.session.Restore(prefix, res.Session.History)
 	if r.app.Todos != nil {
 		_ = r.app.Todos.SetMainItems(res.Session.Todos)
 	}
