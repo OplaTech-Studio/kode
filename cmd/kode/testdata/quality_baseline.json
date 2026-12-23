@@ -2026,7 +2026,7 @@
     {
       "rule": "file-lines",
       "key": "internal/dap/manager.go",
-      "value": 1978,
+      "value": 1877,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

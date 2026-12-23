@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/dap"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -155,6 +157,97 @@ func TestDAPExitIsReportedWhileTheOutputIsHeldOpen(t *testing.T) {
 			if st := mgr.Status(); st.Active != tc.running {
 				t.Fatalf("Status() = %+v, want active %v", st, tc.running)
 			}
+		})
+	}
+}
+
+// startOutliving runs debug_start against a target that prints one line and is
+// still running when the launch wait ends. A stack is refused with what refusal
+// returns, and the adapter side is returned for the test to go on with.
+func startOutliving(t *testing.T, refusal func() string) (*dap.Manager, *tools.Registry, *fakeDAPPeer) {
+	t.Helper()
+	env := newDAPEnv(t, agent.ModeAuto, true)
+	peers := make(chan *fakeDAPPeer, 1)
+	env.handler = func(cmd string, _ json.RawMessage, peer *fakeDAPPeer) {
+		switch cmd {
+		case "configurationDone":
+			peer.replyOK(peer.lastReqSeq(), cmd, map[string]any{})
+			peer.event("output", map[string]any{"category": "stdout", "output": "early line\n"})
+			peers <- peer
+		case "stackTrace":
+			peer.sendJSON(map[string]any{
+				"seq": peer.seq.Add(1), "type": "response", "request_seq": peer.lastReqSeq(),
+				"command": cmd, "success": false, "message": "Unable to produce stack trace",
+				"body": map[string]any{"error": map[string]any{"format": refusal()}},
+			})
+		default:
+			peer.defaultHandle(cmd)
+		}
+	}
+	mgr := env.newManager(t, "")
+	reg := env.newRegistry(t, mgr)
+	out := execute(t, reg, "debug_start", `{"program":"."}`)
+	if !strings.Contains(out.Content, "still running") || !strings.Contains(out.Content, "early line") {
+		t.Fatalf("start = %+v, want a target that is still running", out)
+	}
+	return mgr, reg, <-peers
+}
+
+func execute(t *testing.T, reg *tools.Registry, tool, args string) tools.CallOutput {
+	t.Helper()
+	out, err := reg.Execute(context.Background(), tool, json.RawMessage(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// wantExitReport fails unless out tells how the target ended and what it
+// printed last, and the session is gone with that.
+func wantExitReport(t *testing.T, reg *tools.Registry, out tools.CallOutput) {
+	t.Helper()
+	if !strings.Contains(out.Content, "exited with code 3") || !strings.Contains(out.Content, "FINAL RESULT") {
+		t.Fatalf("result lacks the exit code or the last output:\n%s", out.Content)
+	}
+	if next := execute(t, reg, "debug_stack", `{}`); !strings.Contains(next.Content, "no active debug session") {
+		t.Fatalf("session survived its report: %s", next.Content)
+	}
+}
+
+// The tools that look at a session.
+var lookingTools = []struct {
+	tool, args string
+	// failed is whether the tool could not do what it is for.
+	failed bool
+}{
+	{"debug_continue", `{}`, true},
+	{"debug_step", `{"kind":"over"}`, true},
+	{"debug_stack", `{}`, true},
+	{"debug_eval", `{"expr":"x"}`, true},
+	{"debug_stop", `{}`, false},
+}
+
+// A program may print its result and exit long after the launch wait: the first
+// tool that finds the session ended reports both.
+func TestDAPExitAfterTheLaunchWaitIsReported(t *testing.T) {
+	t.Parallel()
+	for _, tc := range lookingTools {
+		t.Run(tc.tool, func(t *testing.T) {
+			t.Parallel()
+			mgr, reg, peer := startOutliving(t, func() string { return "debuggee is running" })
+			peer.event("output", map[string]any{"category": "stdout", "output": "FINAL RESULT: failed\n"})
+			peer.event("exited", map[string]any{"exitCode": 3})
+			peer.event("terminated", map[string]any{})
+			for deadline := time.Now().Add(2 * time.Second); mgr.Status().Active; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the exit event was not recorded")
+				}
+			}
+			out := execute(t, reg, tc.tool, tc.args)
+			if out.IsError != tc.failed {
+				t.Errorf("IsError = %v, want %v", out.IsError, tc.failed)
+			}
+			wantExitReport(t, reg, out)
 		})
 	}
 }
