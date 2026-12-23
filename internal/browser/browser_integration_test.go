@@ -653,6 +653,46 @@ func TestIntegrationBrowserOpenIgnoresTheLoadOfThePageBeingLeft(t *testing.T) {
 	}
 }
 
+// WebRTC can send UDP straight from the browser, past the egress proxy and its
+// address and domain checks. No datagram may leave that way.
+func TestIntegrationBrowserWebRTCSendsNoUDPAroundTheEgressProxy(t *testing.T) {
+	var lc net.ListenConfig
+	udp, err := lc.ListenPacket(context.Background(), "udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = udp.Close() }()
+	var datagrams atomic.Int32
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			if _, _, err := udp.ReadFrom(buf); err != nil {
+				return
+			}
+			datagrams.Add(1)
+		}
+	}()
+	page := strings.ReplaceAll(`<title>P</title><script>
+const pc = new RTCPeerConnection({iceServers: [{urls: "stun:ADDR"}, {urls: "turn:ADDR?transport=udp", username: "u", credential: "c"}]});
+pc.createDataChannel("x");
+pc.createOffer().then(offer => pc.setLocalDescription(offer));
+</script>`, "ADDR", udp.LocalAddr().String())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer srv.Close()
+
+	ib := newIntegrationBrowser(t)
+	if out := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"}); out.IsError {
+		t.Fatalf("browser_open = %+v", out)
+	}
+	time.Sleep(1500 * time.Millisecond) // ICE gathering starts at once
+	if n := datagrams.Load(); n != 0 {
+		t.Errorf("%d UDP datagrams left the browser around the egress proxy", n)
+	}
+}
+
 // A page reaches the network around the Fetch interceptor through
 // WebSockets and worker requests. Every connection must still pass the
 // egress proxy's domain policy: 127.0.0.1 is allowed, "localhost" (same

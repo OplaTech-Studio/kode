@@ -17,7 +17,8 @@ import (
 // chromeLaunchArgs routes all traffic, loopback included, through the egress
 // proxy; QUIC and non-proxied WebRTC UDP are off so nothing leaves around it,
 // and Chrome's own resolver answers nothing, so a path that skipped the proxy
-// could not resolve a host either.
+// could not resolve a host either. Chrome ignores a WebRTC switch it does not
+// know, and builds differ in its name, so both names are passed.
 func chromeLaunchArgs(profileDir, proxyAddr string) []string {
 	return []string{
 		"--headless=new",
@@ -27,6 +28,7 @@ func chromeLaunchArgs(profileDir, proxyAddr string) []string {
 		"--proxy-bypass-list=<-loopback>",
 		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
 		"--disable-quic",
+		"--webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--no-first-run",
 		"--no-default-browser-check",
