@@ -4,6 +4,7 @@ package dap
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,8 +100,29 @@ func (e *AdapterError) Error() string {
 
 // SourceBreakpoint is one 1-based line breakpoint sent in setBreakpoints.
 type SourceBreakpoint struct {
-	Line      int    `json:"line"`
-	Condition string `json:"condition,omitempty"`
+	Line       int    `json:"line"`
+	Condition  string `json:"condition,omitempty"`
+	LogMessage string `json:"logMessage,omitempty"`
+}
+
+// ExceptionFilter is one kind of exception the adapter can pause at.
+type ExceptionFilter struct {
+	Filter  string `json:"filter"`
+	Default bool   `json:"default"`
+}
+
+// Capabilities is what kode uses of an adapter's answer to initialize.
+type Capabilities struct {
+	LogPoints        bool              `json:"supportsLogPoints"`
+	ExceptionFilters []ExceptionFilter `json:"exceptionBreakpointFilters"`
+}
+
+func (c Capabilities) filterNames() string {
+	names := make([]string, len(c.ExceptionFilters))
+	for i, f := range c.ExceptionFilters {
+		names[i] = f.Filter
+	}
+	return cmp.Or(strings.Join(names, ", "), "none")
 }
 
 // BreakpointResult is one verified/unverified breakpoint returned by the adapter.
@@ -177,6 +199,7 @@ type Client struct {
 	writeCh    chan []byte
 	writerDone chan struct{}
 	nextSeq    atomic.Int64
+	caps       Capabilities // set by Initialize, before the client is shared
 
 	pendingMu sync.Mutex
 	pending   map[int64]chan dapReply
@@ -399,8 +422,7 @@ func (c *Client) Initialize(ctx context.Context, adapterID string) error {
 		"linesStartAt1":   true,
 		"columnsStartAt1": true,
 	}
-	var caps json.RawMessage
-	if err := c.Call(ctx, "initialize", args, &caps); err != nil {
+	if err := c.Call(ctx, "initialize", args, &c.caps); err != nil {
 		return fmt.Errorf("initialize: %w", err)
 	}
 	return nil
@@ -486,6 +508,11 @@ func (c *Client) SetBreakpoints(ctx context.Context, absFilePath string, bps []S
 		return nil, err
 	}
 	return resp.Breakpoints, nil
+}
+
+// SetExceptionBreakpoints replaces the exception filters that pause the target.
+func (c *Client) SetExceptionBreakpoints(ctx context.Context, filters []string) error {
+	return c.Call(ctx, "setExceptionBreakpoints", map[string]any{"filters": append([]string{}, filters...)}, nil)
 }
 
 // ConfigurationDone signals the end of initial breakpoint configuration.

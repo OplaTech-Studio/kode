@@ -112,11 +112,7 @@ func (r *Router) formatDebugStatus(st dap.SessionStatus) string {
 			if bp.Verified {
 				badge = "verified"
 			}
-			line := fmt.Sprintf("[%s] %s:%d", badge, oneLineSafe(bp.File, 100), bp.Line)
-			if cond := oneLineSafe(bp.Condition, 80); cond != "" {
-				line += " if " + cond
-			}
-			b.WriteString("\n    " + line)
+			_, _ = fmt.Fprintf(&b, "\n    [%s] %s", badge, oneLineSafe(bp.String(), 240))
 		}
 	}
 

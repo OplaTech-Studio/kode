@@ -1242,21 +1242,14 @@ func checkPreHookDeny(ctx context.Context, st *sharedFSState, toolName string, r
 		if denied := checkDebugModeDeny(ac, toolName); denied != nil {
 			return denied
 		}
-		type preDebugBreakArgs struct {
-			File      string `json:"file"`
-			Line      int    `json:"line"`
-			Condition string `json:"condition,omitempty"`
+		// The tool checks the rest; a file that may not be read is refused
+		// before a hook sees the call.
+		var args struct {
+			Action string `json:"action"`
+			File   string `json:"file"`
 		}
-		args, argErr := decodeStrictToolArgs[preDebugBreakArgs](rawArgs, "debug_break")
-		if argErr != nil {
-			argErr.Summary = "invalid arguments"
-			return argErr
-		}
-		if args.Line < 1 {
-			return &CallOutput{Content: "debug_break: line must be >= 1", Summary: "invalid line", IsError: true}
-		}
-		if strings.TrimSpace(args.File) == "" || strings.HasPrefix(strings.TrimSpace(args.File), "-") {
-			return &CallOutput{Content: "debug_break: invalid file path", Summary: "invalid file", IsError: true}
+		if json.Unmarshal(rawArgs, &args) != nil || args.File == "" || args.Action == "remove" {
+			return nil
 		}
 		if _, pathErr := st.resolveSearchSubpath(args.File); pathErr != nil {
 			return pathErr

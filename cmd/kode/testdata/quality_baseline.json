@@ -733,22 +733,8 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/dap:Manager.Break",
-      "value": 37,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/dap:Manager.Eval",
-      "value": 36,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/dap:Manager.Start",
-      "value": 46,
+      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -930,7 +916,7 @@
     {
       "rule": "cognitive",
       "key": "internal/slash:Router.formatDebugStatus",
-      "value": 34,
+      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1161,7 +1147,7 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 146,
+      "value": 142,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1608,13 +1594,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/dap:Manager.Start",
-      "value": 37,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/dap:TestDAPFullSessionLifecycleBreakpointsSteppingEvalAndPauseUI",
       "value": 44,
       "reason": "existing debt when the quality gates were added",
@@ -1763,7 +1742,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 87,
+      "value": 86,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1924,7 +1903,7 @@
     {
       "rule": "file-lines",
       "key": "internal/dap/manager.go",
-      "value": 1840,
+      "value": 1552,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1938,7 +1917,7 @@
     {
       "rule": "file-lines",
       "key": "internal/tools/hooks.go",
-      "value": 1564,
+      "value": 1557,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2140,13 +2119,6 @@
     },
     {
       "rule": "func-lines",
-      "key": "internal/dap:Manager.Start",
-      "value": 207,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "internal/dap:TestDAPFullSessionLifecycleBreakpointsSteppingEvalAndPauseUI",
       "value": 166,
       "reason": "existing debt when the quality gates were added",
@@ -2267,7 +2239,7 @@
     {
       "rule": "func-lines",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 276,
+      "value": 269,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2624,6 +2596,13 @@
       "key": "internal/dap:TestIntegrationRealDelveReportsProgramOutput",
       "value": 1,
       "reason": "dlv is not on PATH; the integration suite skips debuggers that are not installed",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/dap:needDebugger",
+      "value": 1,
+      "reason": "the debug adapter is not installed on the machine running the integration suite",
       "review_by": "2027-03-31"
     },
     {

@@ -720,7 +720,7 @@ func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) 
 }
 
 // ApproveDebugEval shows a debugger expression (from debug_eval or a
-// conditional breakpoint) and asks for explicit approval before evaluation.
+// breakpoint) and asks for explicit approval before evaluation.
 func (p *Prompter) ApproveDebugEval(ctx context.Context, req DebugEvalPrompt) (ApprovalResult, error) {
 	if !p.CanAnswer() {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
@@ -730,8 +730,8 @@ func (p *Prompter) ApproveDebugEval(ctx context.Context, req DebugEvalPrompt) (A
 	what := "Evaluate in debugger"
 	question := "Do you want to evaluate this expression in the debugged process?"
 	if strings.TrimSpace(req.Tool) == "debug_break" {
-		what = "Conditional breakpoint"
-		question = "Do you want to evaluate this breakpoint condition in the debugged process?"
+		what = "Breakpoint expression"
+		question = "Do you want this breakpoint to evaluate the expression in the debugged process?"
 	}
 	rows := []string{"expr:  " + req.Expression}
 	if loc := strings.TrimSpace(req.Location); loc != "" {

@@ -36,9 +36,9 @@
     },
     {
       "pack": "debug",
-      "tool_schema_bytes": 2856,
+      "tool_schema_bytes": 3135,
       "tools": 7,
-      "reason": "measured when tools were split into packs"
+      "reason": "debug_break removes and lists breakpoints, sets logpoints and chooses the exceptions that pause (279 bytes; the pack is off by default)"
     },
     {
       "pack": "artifacts",

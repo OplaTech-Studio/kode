@@ -53,9 +53,12 @@ type debugStartArgs struct {
 }
 
 type debugBreakArgs struct {
-	File      string `json:"file"`
-	Line      int    `json:"line"`
-	Condition string `json:"condition,omitempty"`
+	Action     string   `json:"action,omitempty"`
+	File       string   `json:"file,omitempty"`
+	Line       int      `json:"line,omitempty"`
+	Condition  string   `json:"condition,omitempty"`
+	Log        string   `json:"log,omitempty"`
+	Exceptions []string `json:"exceptions,omitempty"`
 }
 
 type debugContinueArgs struct{}
@@ -169,24 +172,25 @@ type debugBreakTool struct{ mgr *Manager }
 func (t *debugBreakTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "debug_break",
-		Description: "Set or update a line breakpoint in a workspace file (works before debug_start by queueing, or live on an active debug session).",
+		Description: "Set, remove or list breakpoints, or choose the exceptions that pause. Works before debug_start (queued) and during a session.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "file": {
+    "action": {
       "type": "string",
-      "description": "Relative file path inside the workspace."
+      "enum": ["set", "remove", "list", "exceptions"],
+      "description": "Default set. remove without line takes all of file, without file all."
     },
-    "line": {
-      "type": "integer",
-      "description": "1-based line number for the breakpoint."
-    },
-    "condition": {
-      "type": "string",
-      "description": "Optional boolean breakpoint condition expression."
+    "file": { "type": "string", "description": "Workspace file." },
+    "line": { "type": "integer", "description": "1-based." },
+    "condition": { "type": "string", "description": "Pause only when true." },
+    "log": { "type": "string", "description": "Print this instead of pausing; {expr} is evaluated." },
+    "exceptions": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "For action exceptions: the adapter's filter names, as list shows them."
     }
   },
-  "required": ["file", "line"],
   "additionalProperties": false
 }`),
 	}
@@ -195,9 +199,19 @@ func (t *debugBreakTool) Spec() llm.ToolSpec {
 func (t *debugBreakTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	var a debugBreakArgs
 	_ = json.Unmarshal(raw, &a)
-	label := fmt.Sprintf("%s:%d", compactLabelTarget(a.File, 56), a.Line)
-	if cond := compactLabelTarget(a.Condition, 32); cond != "" {
-		label += " if " + cond
+	bp := BreakpointInfo{File: compactLabelTarget(a.File, 56), Line: a.Line, Condition: compactLabelTarget(a.Condition, 32), Log: compactLabelTarget(a.Log, 32)}
+	label := bp.String()
+	switch {
+	case a.Action == "exceptions":
+		label = compactLabelTarget("exceptions "+strings.Join(a.Exceptions, ", "), 72)
+	case a.Action != "" && a.Action != "set":
+		label = compactLabelTarget(a.Action, 16)
+		if a.File != "" {
+			label += " " + bp.File
+		}
+		if a.Line != 0 {
+			label += fmt.Sprintf(":%d", a.Line)
+		}
 	}
 	return tools.RiskExecShell, "debug_break: " + label
 }

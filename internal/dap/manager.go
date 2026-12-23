@@ -12,7 +12,6 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
-	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -73,25 +72,10 @@ type StartRequest struct {
 	Args    []string
 }
 
-// BreakRequest specifies a debug_break line breakpoint.
-type BreakRequest struct {
-	File      string
-	Line      int
-	Condition string
-}
-
 // EvalRequest specifies a debug_eval expression and optional 0-based frame index.
 type EvalRequest struct {
 	Expr  string
 	Frame *int
-}
-
-// BreakpointInfo summarizes one queued or active workspace breakpoint.
-type BreakpointInfo struct {
-	File      string
-	Line      int
-	Condition string
-	Verified  bool
 }
 
 // SessionStatus summarizes the debugger manager state for /debug.
@@ -169,6 +153,7 @@ type Manager struct {
 	mu          sync.Mutex
 	session     *activeSession
 	breakpoints map[string][]BreakpointInfo // slashRel -> sorted breakpoints
+	exceptions  []string                    // filters that pause; nil: the adapter's default
 	closed      bool
 }
 
@@ -234,14 +219,8 @@ func (m *Manager) SetOnPauseChange(fn func(ui.DebugPauseState)) {
 // syncs queued breakpoints, sends configurationDone, and waits for the first
 // breakpoint stop or program exit.
 func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput, error) {
-	if m == nil {
-		return errorOutput("debugger manager is not initialized"), nil
-	}
-	if denied := m.checkModeAllowed(ctx, "debug_start"); denied != nil {
+	if denied := m.refusal(ctx, "debug_start"); denied != nil {
 		return *denied, nil
-	}
-	if m.disabled != "" {
-		return errorOutput(m.disabled), nil
 	}
 
 	mode, rawTarget, valErr := validateStartTargetFields(req)
@@ -298,7 +277,6 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 		return errorOutput("debugger manager is closed"), nil
 	}
 	oldSess := m.detachSessionLocked()
-	queuedBPs := cloneBreakpointMap(m.breakpoints)
 	m.mu.Unlock()
 
 	if oldSess != nil {
@@ -346,76 +324,14 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 		}
 	}
 
-	initCtx, cancelInit := context.WithTimeout(ctx, m.callWait)
-	initErr := client.Initialize(initCtx, spec.AdapterID)
-	cancelInit()
-	if initErr != nil {
+	sinceSeq, err := m.configure(ctx, startCtx, client, spec, "launch", launchArgs)
+	if err != nil {
 		if ctx.Err() != nil {
 			cancelProc()
 			_ = client.Close()
 			return tools.CallOutput{}, ctx.Err()
 		}
-		return abortLaunch(initErr), nil
-	}
-
-	sinceSeq := client.MarkRunning()
-	launchReplyCh, cleanupLaunch, launchSendErr := client.AsyncCall(startCtx, "launch", launchArgs)
-	if launchSendErr != nil {
-		if ctx.Err() != nil {
-			cancelProc()
-			_ = client.Close()
-			return tools.CallOutput{}, ctx.Err()
-		}
-		return abortLaunch(launchSendErr), nil
-	}
-	defer cleanupLaunch()
-
-	earlyLaunch, waitInitErr := client.WaitInitialized(startCtx, launchReplyCh)
-	if waitInitErr != nil {
-		if ctx.Err() != nil {
-			cancelProc()
-			_ = client.Close()
-			return tools.CallOutput{}, ctx.Err()
-		}
-		return abortLaunch(waitInitErr), nil
-	}
-
-	verifiedMap, bpSyncErr := m.syncAllBreakpoints(ctx, client, queuedBPs)
-	if bpSyncErr != nil {
-		if ctx.Err() != nil {
-			cancelProc()
-			_ = client.Close()
-			return tools.CallOutput{}, ctx.Err()
-		}
-		return abortLaunch(bpSyncErr), nil
-	}
-
-	cfgCtx, cancelCfg := context.WithTimeout(ctx, m.callWait)
-	cfgErr := client.ConfigurationDone(cfgCtx)
-	cancelCfg()
-	if cfgErr != nil {
-		if ctx.Err() != nil {
-			cancelProc()
-			_ = client.Close()
-			return tools.CallOutput{}, ctx.Err()
-		}
-		return abortLaunch(cfgErr), nil
-	}
-
-	if earlyLaunch == nil {
-		select {
-		case rep := <-launchReplyCh:
-			if rep.err != nil {
-				return abortLaunch(rep.err), nil
-			}
-		case <-startCtx.Done():
-			if ctx.Err() != nil {
-				cancelProc()
-				_ = client.Close()
-				return tools.CallOutput{}, ctx.Err()
-			}
-			return abortLaunch(fmt.Errorf("%s did not finish launch within %s", spec.Name, m.launchWait)), nil
-		}
+		return abortLaunch(err), nil
 	}
 
 	sess := &activeSession{
@@ -434,158 +350,16 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 		m.teardownSession(sess)
 		return errorOutput("debugger manager is closed"), nil
 	}
-	m.applyVerifiedLocked(verifiedMap)
 	m.session = sess
 	m.mu.Unlock()
 
 	return m.awaitStopAndFormat(ctx, sess, sinceSeq, fmt.Sprintf("launched %s %s", mode, slashRel))
 }
 
-// Break queues a workspace breakpoint or applies it immediately to an active session.
-func (m *Manager) Break(ctx context.Context, req BreakRequest) (tools.CallOutput, error) {
-	if m == nil {
-		return errorOutput("debugger manager is not initialized"), nil
-	}
-	if denied := m.checkModeAllowed(ctx, "debug_break"); denied != nil {
-		return *denied, nil
-	}
-	if m.disabled != "" {
-		return errorOutput(m.disabled), nil
-	}
-
-	if req.Line < 1 {
-		return errorOutput("debug_break: line must be >= 1"), nil
-	}
-	cond := strings.TrimSpace(req.Condition)
-	if strings.ContainsRune(cond, 0) || strings.ContainsAny(cond, "\r\n") {
-		return errorOutput("debug_break: condition must be a single line without NUL bytes"), nil
-	}
-	if len(cond) > maxConditionBytes {
-		return errorOutput(fmt.Sprintf("debug_break: condition exceeds %d bytes", maxConditionBytes)), nil
-	}
-
-	_, slashRel, lineCount, err := m.resolveBreakpointFile(ctx, req.File)
-	if err != nil {
-		return errorOutput("debug_break: " + err.Error()), nil
-	}
-	if req.Line > lineCount {
-		return errorOutput(fmt.Sprintf("debug_break: line %d exceeds %s length (%d lines)", req.Line, slashRel, lineCount)), nil
-	}
-
-	loc := fmt.Sprintf("%s:%d", slashRel, req.Line)
-	var authOut *tools.CallOutput
-	var authErr error
-	if cond != "" {
-		authOut, authErr = m.authorizeEvalExpr(ctx, "debug_break", cond, nil, loc)
-	} else if hookAsk := tools.HookForceAskFromContext(ctx); hookAsk != "" {
-		// No condition, so no dialog of our own: the hook's ask gets the generic one.
-		confirmer, _ := m.approver.(tools.HookAskConfirmer)
-		authOut, authErr = tools.ConfirmHookAsk(ctx, confirmer, func(msg string) { m.notifyApproval(ctx, msg) }, "debug_break", "debug_break "+loc, hookAsk)
-	}
-	if authErr != nil {
-		return tools.CallOutput{}, authErr
-	}
-	if authOut != nil {
-		return *authOut, nil
-	}
-
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-
-	m.mu.Lock()
-	list := slices.Clone(m.breakpoints[slashRel])
-	replaced := false
-	for i := range list {
-		if list[i].Line == req.Line {
-			list[i] = BreakpointInfo{File: slashRel, Line: req.Line, Condition: cond}
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		total := 0
-		for _, l := range m.breakpoints {
-			total += len(l)
-		}
-		if total >= maxBreakpoints {
-			m.mu.Unlock()
-			return errorOutput(fmt.Sprintf("debug_break: at most %d breakpoints are allowed; restart the session with /clear or debug_stop and fewer breakpoints", maxBreakpoints)), nil
-		}
-		list = append(list, BreakpointInfo{File: slashRel, Line: req.Line, Condition: cond})
-		slices.SortFunc(list, func(a, b BreakpointInfo) int {
-			return cmp.Compare(a.Line, b.Line)
-		})
-	}
-	m.breakpoints[slashRel] = list
-	sess := m.session
-	m.mu.Unlock()
-
-	if sess == nil || sess.client.Dead() {
-		msg := fmt.Sprintf("breakpoint queued at %s:%d (applies on debug_start)", slashRel, req.Line)
-		if cond != "" {
-			msg = fmt.Sprintf("conditional breakpoint queued at %s:%d (applies on debug_start)", slashRel, req.Line)
-		}
-		return tools.CallOutput{
-			Content: msg,
-			Summary: fmt.Sprintf("queued %s:%d", slashRel, req.Line),
-		}, nil
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, m.callWait)
-	defer cancel()
-	absFile := filepath.Join(m.canonWorktree, filepath.FromSlash(slashRel))
-	results, setErr := sess.client.SetBreakpoints(callCtx, absFile, toSourceBreakpoints(list))
-	if setErr != nil {
-		if ctx.Err() != nil {
-			return tools.CallOutput{}, ctx.Err()
-		}
-		return errorOutput("debug_break failed: " + sanitizeInline(setErr.Error(), 320)), nil
-	}
-
-	verified := false
-	note := ""
-	m.mu.Lock()
-	cur := m.breakpoints[slashRel]
-	for i := range cur {
-		if i < len(results) {
-			cur[i].Verified = results[i].Verified
-			if cur[i].Line == req.Line {
-				verified = results[i].Verified
-				note = results[i].Message
-			}
-		}
-	}
-	m.breakpoints[slashRel] = cur
-	m.mu.Unlock()
-
-	statusWord := "set"
-	if verified {
-		statusWord = "verified"
-	}
-	var body strings.Builder
-	_, _ = fmt.Fprintf(&body, "breakpoint %s at %s:%d", statusWord, slashRel, req.Line)
-	if cond != "" {
-		_, _ = fmt.Fprintf(&body, " (condition: %s)", cond)
-	}
-	if strings.TrimSpace(note) != "" {
-		_, _ = fmt.Fprintf(&body, "\nadapter note: %s", note)
-	}
-	return tools.CallOutput{
-		Content: wrapUntrustedDebuggerOutput("debug_break", body.String()),
-		Summary: fmt.Sprintf("%s %s:%d", statusWord, slashRel, req.Line),
-	}, nil
-}
-
 // Continue resumes execution of the paused debug session until the next stop or exit.
 func (m *Manager) Continue(ctx context.Context) (tools.CallOutput, error) {
-	if m == nil {
-		return errorOutput("debugger manager is not initialized"), nil
-	}
-	if denied := m.checkModeAllowed(ctx, "debug_continue"); denied != nil {
+	if denied := m.refusal(ctx, "debug_continue"); denied != nil {
 		return *denied, nil
-	}
-	if m.disabled != "" {
-		return errorOutput(m.disabled), nil
 	}
 
 	m.opMu.Lock()
@@ -603,14 +377,8 @@ func (m *Manager) Continue(ctx context.Context) (tools.CallOutput, error) {
 
 // Step advances execution of the paused debug session by one step ("over", "in", or "out").
 func (m *Manager) Step(ctx context.Context, rawKind string) (tools.CallOutput, error) {
-	if m == nil {
-		return errorOutput("debugger manager is not initialized"), nil
-	}
-	if denied := m.checkModeAllowed(ctx, "debug_step"); denied != nil {
+	if denied := m.refusal(ctx, "debug_step"); denied != nil {
 		return *denied, nil
-	}
-	if m.disabled != "" {
-		return errorOutput(m.disabled), nil
 	}
 
 	kind := strings.ToLower(strings.TrimSpace(rawKind))
@@ -635,14 +403,8 @@ func (m *Manager) Step(ctx context.Context, rawKind string) (tools.CallOutput, e
 
 // Stack returns the bounded stack trace and top-frame locals for the paused session.
 func (m *Manager) Stack(ctx context.Context) (tools.CallOutput, error) {
-	if m == nil {
-		return errorOutput("debugger manager is not initialized"), nil
-	}
-	if denied := m.checkModeAllowed(ctx, "debug_stack"); denied != nil {
+	if denied := m.refusal(ctx, "debug_stack"); denied != nil {
 		return *denied, nil
-	}
-	if m.disabled != "" {
-		return errorOutput(m.disabled), nil
 	}
 
 	m.opMu.Lock()
@@ -670,14 +432,8 @@ func (m *Manager) Stack(ctx context.Context) (tools.CallOutput, error) {
 
 // Eval authorizes and evaluates req.Expr in the selected frame (default top frame 0).
 func (m *Manager) Eval(ctx context.Context, req EvalRequest) (tools.CallOutput, error) {
-	if m == nil {
-		return errorOutput("debugger manager is not initialized"), nil
-	}
-	if denied := m.checkModeAllowed(ctx, "debug_eval"); denied != nil {
+	if denied := m.refusal(ctx, "debug_eval"); denied != nil {
 		return *denied, nil
-	}
-	if m.disabled != "" {
-		return errorOutput(m.disabled), nil
 	}
 
 	expr := strings.TrimSpace(req.Expr)
@@ -705,7 +461,7 @@ func (m *Manager) Eval(ctx context.Context, req EvalRequest) (tools.CallOutput, 
 	}
 	m.mu.Unlock()
 
-	authOut, authErr := m.authorizeEvalExpr(ctx, "debug_eval", expr, req.Frame, loc)
+	authOut, authErr := m.authorizeEvalExpr(ctx, "debug_eval", expr, isPureInspectionExpr(expr), req.Frame, loc)
 	if authErr != nil {
 		return tools.CallOutput{}, authErr
 	}
@@ -799,6 +555,7 @@ func (m *Manager) Reset() {
 	m.mu.Lock()
 	sess := m.detachSessionLocked()
 	clear(m.breakpoints)
+	m.exceptions = nil
 	m.mu.Unlock()
 
 	m.publishPause(ui.DebugPauseState{})
@@ -1126,69 +883,24 @@ func (m *Manager) publishPause(st ui.DebugPauseState) {
 	}
 }
 
-func (m *Manager) syncAllBreakpoints(ctx context.Context, client *Client, bpMap map[string][]BreakpointInfo) (map[string][]BreakpointResult, error) {
-	if len(bpMap) == 0 {
-		return nil, nil
-	}
-	verified := make(map[string][]BreakpointResult, len(bpMap))
-	for _, slashRel := range slices.Sorted(maps.Keys(bpMap)) {
-		list := bpMap[slashRel]
-		if len(list) == 0 {
-			continue
-		}
-		bpCtx, cancel := context.WithTimeout(ctx, m.callWait)
-		absFile := filepath.Join(m.canonWorktree, filepath.FromSlash(slashRel))
-		res, err := client.SetBreakpoints(bpCtx, absFile, toSourceBreakpoints(list))
-		cancel()
-		if err != nil {
-			return nil, fmt.Errorf("setBreakpoints %s: %w", slashRel, err)
-		}
-		verified[slashRel] = res
-	}
-	return verified, nil
-}
-
-func (m *Manager) applyVerifiedLocked(verified map[string][]BreakpointResult) {
-	for slashRel, results := range verified {
-		list := m.breakpoints[slashRel]
-		for i := range list {
-			if i < len(results) {
-				list[i].Verified = results[i].Verified
-			}
-		}
-		m.breakpoints[slashRel] = list
-	}
-}
-
-func toSourceBreakpoints(list []BreakpointInfo) []SourceBreakpoint {
-	out := make([]SourceBreakpoint, len(list))
-	for i, bp := range list {
-		out[i] = SourceBreakpoint{
-			Line:      bp.Line,
-			Condition: bp.Condition,
-		}
-	}
-	return out
-}
-
-func cloneBreakpointMap(in map[string][]BreakpointInfo) map[string][]BreakpointInfo {
-	out := make(map[string][]BreakpointInfo, len(in))
-	for k, v := range in {
-		out[k] = slices.Clone(v)
-	}
-	return out
-}
-
-func flattenBreakpoints(in map[string][]BreakpointInfo) []BreakpointInfo {
-	var out []BreakpointInfo
-	for _, file := range slices.Sorted(maps.Keys(in)) {
-		out = append(out, in[file]...)
-	}
-	return out
-}
-
 func (m *Manager) agentContext(ctx context.Context) tools.AgentContext {
 	return tools.AgentFromContext(ctx, m.defaultAuth, nil)
+}
+
+// refusal says why a tool cannot be used now, or is nil.
+func (m *Manager) refusal(ctx context.Context, toolName string) *tools.CallOutput {
+	if m == nil {
+		out := errorOutput("debugger manager is not initialized")
+		return &out
+	}
+	if denied := m.checkModeAllowed(ctx, toolName); denied != nil {
+		return denied
+	}
+	if m.disabled != "" {
+		out := errorOutput(m.disabled)
+		return &out
+	}
+	return nil
 }
 
 func (m *Manager) checkModeAllowed(ctx context.Context, toolName string) *tools.CallOutput {
@@ -1395,12 +1107,12 @@ func (m *Manager) authorizeDebugStart(
 func (m *Manager) authorizeEvalExpr(
 	ctx context.Context,
 	toolName, expr string,
+	pure bool,
 	frame *int,
 	location string,
 ) (*tools.CallOutput, error) {
 	ac := m.agentContext(ctx)
 	curMode := ac.Authorizer.Mode()
-	pure := isPureInspectionExpr(expr)
 
 	needsAsk := false
 	reason := ""

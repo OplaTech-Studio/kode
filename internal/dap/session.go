@@ -10,14 +10,8 @@ import (
 
 // StopTool handles the debug_stop tool call.
 func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
-	if m == nil {
-		return errorOutput("debugger manager is not initialized"), nil
-	}
-	if denied := m.checkModeAllowed(ctx, "debug_stop"); denied != nil {
+	if denied := m.refusal(ctx, "debug_stop"); denied != nil {
 		return *denied, nil
-	}
-	if m.disabled != "" {
-		return errorOutput(m.disabled), nil
 	}
 
 	m.opMu.Lock()
