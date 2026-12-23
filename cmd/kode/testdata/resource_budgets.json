@@ -24,9 +24,9 @@
     },
     {
       "platform": "linux/amd64",
-      "stripped_bytes": 26210064,
+      "stripped_bytes": 26795984,
       "max_drift_percent": 2,
-      "reason": "measured on ubuntu-latest in CI run 50594342055 (go1.27.5, -trimpath -ldflags '-s -w') when the budget gate was added"
+      "reason": "measured on ubuntu-latest in CI run 51373757472 (go1.27.5, -trimpath -ldflags '-s -w'): the growth came with main since 1f8c3ef and with golang.org/x/text case folding and normalization, which deny_paths needs to compare names as the volume does"
     }
   ]
 }
