@@ -496,7 +496,7 @@
     {
       "rule": "cognitive",
       "key": "internal/browser:TestRedTeamBrowserNeutralizesPromptInjectionEscapesAndProtectsLogsAndModes",
-      "value": 34,
+      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1104,13 +1104,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:checkPreHookBrowserDeny",
-      "value": 45,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/tools:checkPreHookDeny",
       "value": 142,
       "reason": "existing debt when the quality gates were added",
@@ -1483,7 +1476,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/browser:TestRedTeamBrowserNeutralizesPromptInjectionEscapesAndProtectsLogsAndModes",
-      "value": 37,
+      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1840,7 +1833,7 @@
     {
       "rule": "file-lines",
       "key": "internal/tools/hooks.go",
-      "value": 1557,
+      "value": 1522,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1966,7 +1959,7 @@
     {
       "rule": "func-lines",
       "key": "internal/browser:TestRedTeamBrowserNeutralizesPromptInjectionEscapesAndProtectsLogsAndModes",
-      "value": 175,
+      "value": 174,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

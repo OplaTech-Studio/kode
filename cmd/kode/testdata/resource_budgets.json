@@ -30,9 +30,9 @@
     },
     {
       "pack": "browser",
-      "tool_schema_bytes": 2260,
-      "tools": 7,
-      "reason": "measured when tools were split into packs"
+      "tool_schema_bytes": 3037,
+      "tools": 8,
+      "reason": "browser_act (777 bytes) does in one tool what would take nine: scroll, keys, select lists, hover, waiting, history, reload, viewport (the pack is off by default)"
     },
     {
       "pack": "debug",

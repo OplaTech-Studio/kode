@@ -17,6 +17,8 @@ type tab struct {
 	// leaving is set while a navigation of the page has been let through and
 	// has neither committed a page nor ended without one.
 	leaving bool
+	// posted is set while the page is the answer to a form that was sent.
+	posted, posting bool
 	// dialogs counts those opened since the latest call or new document.
 	dialogs int
 }

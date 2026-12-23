@@ -594,6 +594,66 @@ func TestIntegrationBrowserReportsThePageAnInputLeadsTo(t *testing.T) {
 	}
 }
 
+// Everything browser_act does, against a real page.
+func TestIntegrationBrowserAct(t *testing.T) {
+	const page = `<title>Start</title><style>#box{height:100px;overflow:auto}#box p,main p{height:900px}</style>
+<select aria-label="Size" onchange="document.title='size '+this.value"><option value="s">Small</option><option value="l">Very
+ large</option><option disabled>None</option></select>
+<button onmouseover="document.title='hovered'">Menu</button>
+<input aria-label="Field" value="old" onkeydown="if (event.key === 'Escape') document.title='escaped'">
+<button onclick="setTimeout(() => document.body.append('all done'), 500)">Work</button>
+<button onclick="history.pushState({}, '', '/step')">Step</button>
+<div id="box"><button>Inner</button><p>long</p></div><main><p>tall</p><p>tall</p></main>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/next" {
+			_, _ = w.Write([]byte(`<title>Next</title>`))
+			return
+		}
+		_, _ = w.Write([]byte(page))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, localServerOnly)
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+	snap := ib.run(t, "browser_snapshot", map[string]any{}).Content
+	do := func(action, ref, value, want string) {
+		t.Helper()
+		out := ib.run(t, "browser_act", map[string]any{"action": action, "ref": ref, "value": value})
+		if !strings.Contains(out.Content, want) {
+			t.Errorf("%s %s %q = %+v, want %q", action, ref, value, out, want)
+		}
+	}
+	size, menu, field := findRefForLabel(t, snap, "combobox", "Size"), findRefForLabel(t, snap, "button", "Menu"), findRefForLabel(t, snap, "textbox", "Field")
+	do("select", size, "Very large", `title="size l"`)
+	do("select", size, "s", `title="size s"`)
+	do("select", size, "None", "disabled")
+	do("select", size, "Huge", "no such option")
+	do("select", menu, "x", "not a select list")
+	do("hover", menu, "", `title="hovered"`)
+	do("press_key", field, "Escape", `title="escaped"`)
+	do("press_key", field, "Control+a", "Pressed")
+	do("press_key", "", "Z", "Pressed")
+	if after := ib.run(t, "browser_snapshot", map[string]any{}).Content; !strings.Contains(after, `value="Z"`) {
+		t.Errorf("typing over the selected text left:\n%s", after)
+	}
+	do("scroll", findRefForLabel(t, snap, "button", "Inner"), "", "Scrolled down, now 80 of 8")
+	do("scroll", "", "bottom", "Scrolled bottom")
+	do("scroll", "", "up", "Scrolled up")
+	do("scroll", "", "top", "now 0 of")
+	ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap, "button", "Work")})
+	do("wait_for", "", "all done", "is on the page")
+	do("resize", "", "390x844", "390x844")
+	do("back", "", "", "no page to go back to")
+
+	ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap, "button", "Step")})
+	do("back", "", "", srv.URL+`/" title="`)
+	do("forward", "", "", srv.URL+"/step")
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/next"})
+	do("back", "", "", srv.URL+`/step" title="Start"`)
+	do("forward", "", "", `/next" title="Next"`)
+	do("reload", "", "", `/next" title="Next"`)
+}
+
 // A click that took effect is not reported as a failure when the page is too
 // busy to answer afterwards, or while still inside the click handler.
 func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {

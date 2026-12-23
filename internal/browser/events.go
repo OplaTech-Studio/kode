@@ -40,6 +40,8 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 		m.noteLoad(ev.SessionID)
 	case "Page.frameStoppedLoading":
 		m.noteStopped(ev.SessionID, ev.Params)
+	case "Page.navigatedWithinDocument":
+		m.noteWithinDocument(ev.SessionID, ev.Params)
 	case "Page.frameNavigated":
 		m.noteNavigated(ev.SessionID, ev.Params)
 	case "Page.javascriptDialogOpening":

@@ -726,17 +726,16 @@ func TestRedTeamBrowserNeutralizesPromptInjectionEscapesAndProtectsLogsAndModes(
 	if err := h.auth.SetMode(agent.ModePlan); err != nil {
 		t.Fatal(err)
 	}
-	for _, toolName := range []string{"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_screenshot", "browser_console", "browser_close"} {
-		args := map[string]any{}
-		switch toolName {
-		case "browser_open":
-			args["url"] = "https://approved.example/"
-		case "browser_click":
-			args["ref"] = "e1"
-		case "browser_type":
-			args["ref"] = "e1"
-			args["text"] = "hi"
-		}
+	for toolName, args := range map[string]map[string]any{
+		"browser_open":       {"url": "https://approved.example/"},
+		"browser_snapshot":   {},
+		"browser_click":      {"ref": "e1"},
+		"browser_type":       {"ref": "e1", "text": "hi"},
+		"browser_act":        {"action": "scroll"},
+		"browser_screenshot": {},
+		"browser_console":    {},
+		"browser_close":      {},
+	} {
 		planOut, pErr := h.reg.Execute(ctx, toolName, mustRawJSON(t, args))
 		if pErr != nil || !planOut.IsError {
 			t.Fatalf("%s was not blocked in ModePlan: err=%v out=%+v", toolName, pErr, planOut)

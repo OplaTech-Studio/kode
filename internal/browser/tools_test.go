@@ -140,6 +140,7 @@ func TestBrowserInteractiveDomainPersistFullWorkflowAndRendererLabels(t *testing
 		{"browser_snapshot", map[string]any{}, "BrowserSnapshot"},
 		{"browser_click", map[string]any{"ref": "e3"}, "BrowserClick(e3)"},
 		{"browser_type", map[string]any{"ref": "e2", "text": "hidden-pw"}, "BrowserType(e2)"},
+		{"browser_act", map[string]any{"action": "press_key", "ref": "e2", "value": "hidden-pw"}, "BrowserAct(press_key e2)"},
 		{"browser_screenshot", map[string]any{}, "BrowserScreenshot"},
 		{"browser_console", map[string]any{}, "BrowserConsole"},
 		{"browser_close", map[string]any{}, "BrowserClose"},
@@ -267,7 +268,7 @@ func TestBrowserExcludedFromExploreAndReadOnlyCustomAgentAndPreHookDenyBlocksRew
 
 	allBrowserTools := []string{
 		"browser_open", "browser_snapshot", "browser_click",
-		"browser_type", "browser_screenshot", "browser_console", "browser_close",
+		"browser_type", "browser_act", "browser_screenshot", "browser_console", "browser_close",
 	}
 	for _, name := range allBrowserTools {
 		tl, ok := h.reg.Get(name)

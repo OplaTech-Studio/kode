@@ -2,6 +2,7 @@ package browser_test
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -35,6 +36,7 @@ type cdpCallRecord struct {
 }
 
 type fakeFetchStep struct {
+	Method       string
 	URL          string
 	ResourceType string
 	FrameID      string // set for a document of a frame inside the page
@@ -91,6 +93,8 @@ type fakeCDPServer struct {
 	// arrive runs before the page a click leads to replaces the one clicked on,
 	// which it does not when arrive returns false.
 	arrive func(sessionID string) bool
+	// answer replaces the reply to a call when it returns one.
+	answer func(method string, params map[string]any) map[string]any
 
 	writeMu sync.Mutex
 	activeW io.Writer
@@ -307,6 +311,12 @@ func (s *fakeCDPServer) handlePipe(r, w *os.File) {
 					s.pauseAndAwaitFetch(msg.SessionID, step, &fetchMu, pendingFetches, &reqSeq)
 				})
 			}
+			if s.answer != nil {
+				if res := s.answer(msg.Method, msg.Params); res != nil {
+					_ = s.sendJSON(map[string]any{"id": msg.ID, "sessionId": msg.SessionID, "result": res})
+					return
+				}
+			}
 			s.dispatchCommand(msg.ID, msg.SessionID, msg.Method, msg.Params, &fetchMu, pendingFetches, &reqSeq)
 		}()
 	}
@@ -343,7 +353,7 @@ func (s *fakeCDPServer) pauseAndAwaitFetch(
 		"frameId":      step.FrameID,
 		"request": map[string]any{
 			"url":    step.URL,
-			"method": "GET",
+			"method": cmp.Or(step.Method, "GET"),
 		},
 	})
 	return <-ch

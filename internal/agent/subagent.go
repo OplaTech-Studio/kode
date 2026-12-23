@@ -988,14 +988,19 @@ func (r *readOnlyExecutor) Specs() []llm.ToolSpec {
 	return out
 }
 
+// actsOutside reports whether a tool acts through another program: an MCP
+// server, a debugger or a browser. No read-only agent gets one.
+func actsOutside(name string) bool {
+	name = strings.TrimSpace(name)
+	return strings.HasPrefix(name, "mcp__") || strings.HasPrefix(name, "debug_") || strings.HasPrefix(name, "browser_")
+}
+
 func readOnlyExcludedTool(name string) bool {
-	if strings.HasPrefix(strings.TrimSpace(name), "mcp__") {
+	if actsOutside(name) {
 		return true
 	}
 	switch name {
-	case "explore_codebase", "task", ToolSearchName, UseToolName, skillToolName, "ask_user", "web_fetch", "web_search", "bash_output", "bash_kill",
-		"debug_start", "debug_attach", "debug_break", "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop",
-		"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_screenshot", "browser_console", "browser_close":
+	case "explore_codebase", "task", ToolSearchName, UseToolName, skillToolName, "ask_user", "web_fetch", "web_search", "bash_output", "bash_kill":
 		return true
 	default:
 		return false

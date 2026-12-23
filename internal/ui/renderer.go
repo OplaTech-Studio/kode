@@ -792,6 +792,7 @@ var toolDisplayNames = map[string]string{
 	"browser_snapshot":   "BrowserSnapshot",
 	"browser_click":      "BrowserClick",
 	"browser_type":       "BrowserType",
+	"browser_act":        "BrowserAct",
 	"browser_screenshot": "BrowserScreenshot",
 	"browser_console":    "BrowserConsole",
 	"browser_close":      "BrowserClose",

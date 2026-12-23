@@ -118,7 +118,9 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		if !submit {
 			return tools.CallOutput{Content: done + c.op.note(), Summary: summary}, nil
 		}
-		c.pressEnter()
+		if enter, err := keyEvent("Enter"); err == nil {
+			_ = c.press(enter)
+		}
 		return c.report(done+" and pressed Enter", summary+" + Enter")
 	})
 }
@@ -126,16 +128,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 // focus puts the cursor into target and selects what it holds.
 func (c *pageCall) focus(target elementTarget) error {
 	focusErr := c.call("DOM.focus", map[string]any{"backendNodeId": target.backendNodeID}, nil)
-	objID := c.resolve(target)
-	if objID == "" {
-		return focusErr
-	}
-	err := c.call("Runtime.callFunctionOn", map[string]any{
-		"objectId":            objID,
-		"functionDeclaration": `function() { if (typeof this.focus === "function") { this.focus(); } if ("value" in this && typeof this.select === "function") { this.select(); } }`,
-		"returnByValue":       true,
-	}, nil)
-	if err == nil {
+	if c.js(&target, `function() { if (typeof this.focus === "function") { this.focus(); } if ("value" in this && typeof this.select === "function") { this.select(); } }`, "", nil) == nil {
 		return nil
 	}
 	return focusErr
@@ -152,23 +145,6 @@ func (c *pageCall) resolve(target elementTarget) string {
 		return ""
 	}
 	return resolved.Object.ObjectID
-}
-
-func (c *pageCall) pressEnter() {
-	for _, evType := range []string{"keyDown", "keyUp"} {
-		params := map[string]any{
-			"type":                  evType,
-			"key":                   "Enter",
-			"code":                  "Enter",
-			"windowsVirtualKeyCode": 13,
-			"nativeVirtualKeyCode":  13,
-		}
-		if evType == "keyDown" {
-			params["text"] = "\r"
-			params["unmodifiedText"] = "\r"
-		}
-		_ = c.call("Input.dispatchKeyEvent", params, nil)
-	}
 }
 
 func normalizeRef(raw string) string {

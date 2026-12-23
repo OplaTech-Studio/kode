@@ -3,6 +3,7 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"time"
 
@@ -47,6 +48,7 @@ func (m *Manager) noteNavigated(sessionID string, params json.RawMessage) {
 	defer m.stateMu.Unlock()
 	t.currentURL = p.Frame.URL
 	t.leaving = false
+	t.posted = t.posting
 	t.dialogs = 0
 	if t.load != nil {
 		t.load.committed = append(t.load.committed, p.Frame.LoaderID)
@@ -133,6 +135,31 @@ func (m *Manager) await(ctx context.Context, t *tab, w *loadWatch, done func() b
 	}
 }
 
+// noteWithinDocument records that the page changed its address without loading,
+// as a step in the history of a single-page application does.
+func (m *Manager) noteWithinDocument(sessionID string, params json.RawMessage) {
+	var p struct {
+		FrameID string `json:"frameId"`
+		URL     string `json:"url"`
+	}
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
+	defer m.stateMu.Unlock()
+	if json.Unmarshal(params, &p) == nil && p.FrameID == t.targetID {
+		t.currentURL = p.URL
+		t.leaving = false
+		t.load.settle()
+	}
+}
+
+func (m *Manager) setLeaving(t *tab, leaving bool) {
+	m.stateMu.Lock()
+	t.leaving = leaving
+	m.stateMu.Unlock()
+}
+
 func (m *Manager) isLeaving(t *tab) bool {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
@@ -152,10 +179,11 @@ func (m *Manager) awaitOpened(ctx context.Context, t *tab, w *loadWatch, loaderI
 	return "Opened the page"
 }
 
-// letThrough notes that a navigation of the page, not of a frame, goes ahead.
-func (m *Manager) letThrough(sessionID string) {
+// letThrough notes that a navigation of the page, not of a frame, goes ahead
+// with a request of that method.
+func (m *Manager) letThrough(sessionID, method string) {
 	if t := m.lockTab(sessionID); t != nil {
-		t.leaving = true
+		t.leaving, t.posting = true, method != "" && method != http.MethodGet
 		m.stateMu.Unlock()
 	}
 }

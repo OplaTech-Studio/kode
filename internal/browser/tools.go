@@ -26,8 +26,7 @@ func NewProvider(mgr *Manager) *Provider {
 	return &Provider{mgr: mgr}
 }
 
-// Tools returns browser_open, browser_snapshot, browser_click, browser_type,
-// browser_screenshot, browser_console, and browser_close.
+// Tools returns the browser_* tools.
 func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 	if p == nil || p.mgr == nil {
 		return nil, errors.New("browser tools require a manager")
@@ -37,6 +36,7 @@ func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 		&snapshotTool{mgr: p.mgr},
 		&clickTool{mgr: p.mgr},
 		&typeTool{mgr: p.mgr},
+		&actTool{mgr: p.mgr},
 		&screenshotTool{mgr: p.mgr},
 		&consoleTool{mgr: p.mgr},
 		&closeTool{mgr: p.mgr},
@@ -204,6 +204,49 @@ func (t *typeTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Call
 	}
 	ac := tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil)
 	return t.mgr.Type(ctx, ac, args.Ref, args.Text, args.Submit)
+}
+
+type actTool struct{ mgr *Manager }
+
+func (*actTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "browser_act",
+		Description: "Scroll, press a key, pick an option of a select list, hover, wait for text, go back or forward, reload, or resize the viewport on the open page.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "action": {"type": "string", "enum": ["scroll", "press_key", "select", "hover", "wait_for", "back", "forward", "reload", "resize"]},
+    "ref": {
+      "type": "string",
+      "description": "Element reference from the latest browser_snapshot: required for select and hover; scroll and press_key act on the page without it."
+    },
+    "value": {
+      "type": "string",
+      "description": "scroll: down (default), up, top or bottom. press_key: a key such as Escape or Control+a. select: the option's text. wait_for: the text. resize: such as 390x844."
+    }
+  },
+  "required": ["action"]
+}`),
+	}
+}
+
+func (*actTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a actArgs
+	_ = json.Unmarshal(raw, &a)
+	// Never include the value: a key or an option may be part of a secret.
+	what := strings.TrimSpace(ui.ClipOneLine(a.Action, 24) + " " + ui.ClipOneLine(a.Ref, 24))
+	if what == "" {
+		return tools.RiskExecShell, "browser_act"
+	}
+	return tools.RiskExecShell, "browser_act: " + what
+}
+
+func (t *actTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	args, argErr := decodeStrictArgs[actArgs](raw, "browser_act")
+	if argErr != nil {
+		return *argErr, nil
+	}
+	return t.mgr.Act(ctx, tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil), args)
 }
 
 type screenshotTool struct{ mgr *Manager }

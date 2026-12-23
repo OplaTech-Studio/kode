@@ -52,7 +52,8 @@ func (m *Manager) sendClick(ctx context.Context, cdp *cdpClient, sid string, bac
 	return err == nil || ctx.Err() != nil, err
 }
 
-func (m *Manager) dispatchMouseClick(ctx context.Context, cdp *cdpClient, sid string, backendID int64) (bool, error) {
+// centerOf returns where the middle of an element is in the viewport.
+func centerOf(ctx context.Context, cdp *cdpClient, sid string, backendID int64) (x, y float64, err error) {
 	var boxResp struct {
 		Model struct {
 			Border []float64 `json:"border"`
@@ -61,22 +62,27 @@ func (m *Manager) dispatchMouseClick(ctx context.Context, cdp *cdpClient, sid st
 	if err := cdp.Call(ctx, sid, "DOM.getBoxModel", map[string]any{
 		"backendNodeId": backendID,
 	}, &boxResp); err != nil {
-		return false, err
+		return 0, 0, err
 	}
 	b := boxResp.Model.Border
 	if len(b) < 8 {
-		return false, errors.New("empty box model")
+		return 0, 0, errors.New("empty box model")
 	}
 	minX := slices.Min([]float64{b[0], b[2], b[4], b[6]})
 	maxX := slices.Max([]float64{b[0], b[2], b[4], b[6]})
 	minY := slices.Min([]float64{b[1], b[3], b[5], b[7]})
 	maxY := slices.Max([]float64{b[1], b[3], b[5], b[7]})
 	if maxX <= minX || maxY <= minY {
-		return false, errors.New("zero-area element")
+		return 0, 0, errors.New("zero-area element")
 	}
-	cx := (b[0] + b[2] + b[4] + b[6]) / 4.0
-	cy := (b[1] + b[3] + b[5] + b[7]) / 4.0
+	return (b[0] + b[2] + b[4] + b[6]) / 4.0, (b[1] + b[3] + b[5] + b[7]) / 4.0, nil
+}
 
+func (m *Manager) dispatchMouseClick(ctx context.Context, cdp *cdpClient, sid string, backendID int64) (bool, error) {
+	cx, cy, err := centerOf(ctx, cdp, sid, backendID)
+	if err != nil {
+		return false, err
+	}
 	events := []map[string]any{
 		{"type": "mouseMoved", "x": cx, "y": cy},
 		{"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1},

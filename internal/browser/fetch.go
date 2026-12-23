@@ -48,7 +48,7 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 
 	continueReq := func() {
 		if isDoc && !inFrame {
-			m.letThrough(sid)
+			m.letThrough(sid, paused.Request.Method)
 		}
 		cCtx, cancel := context.WithTimeout(connCtx, 3*time.Second)
 		defer cancel()

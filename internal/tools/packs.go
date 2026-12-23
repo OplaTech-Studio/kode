@@ -26,7 +26,7 @@ var packTools = map[string][]string{
 	},
 	config.PackWeb: {"web_fetch", "web_search"},
 	config.PackBrowser: {
-		"browser_click", "browser_close", "browser_console", "browser_open", "browser_screenshot",
+		"browser_act", "browser_click", "browser_close", "browser_console", "browser_open", "browser_screenshot",
 		"browser_snapshot", "browser_type",
 	},
 	config.PackDebug: {
