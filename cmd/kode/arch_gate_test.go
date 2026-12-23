@@ -572,16 +572,22 @@ func checkMigrationSetIntegrity(migrations []sqlite.Migration, golden map[int]st
 
 // skipRepoDir reports directories the repository gates never scan: hidden
 // directories (.git, .claude and similar tool state, but not the root .github,
-// which is part of the project), test fixtures, and the plans and build output
-// at the repository root. Only there: a package named internal/plans is code
-// like any other.
+// which is part of the project) and test fixtures.
 func skipRepoDir(root, dir string) bool {
 	if dir == root {
 		return false
 	}
 	name := filepath.Base(dir)
-	return strings.HasPrefix(name, ".") && dir != filepath.Join(root, ".github") || name == "testdata" ||
-		filepath.Dir(dir) == root && (name == "plans" || name == "bin")
+	return strings.HasPrefix(name, ".") && dir != filepath.Join(root, ".github") || name == "testdata"
+}
+
+// isLocalOutput reports what the root's plans and bin hold besides code: local
+// notes and build output, no part of the repository. A Go file there is code
+// like any other, since ./... matches it.
+func isLocalOutput(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	top, _, below := strings.Cut(filepath.ToSlash(rel), "/")
+	return err == nil && below && (top == "plans" || top == "bin") && filepath.Ext(p) != ".go"
 }
 
 // repositoryScan is what the architecture gates found in one tree.
@@ -639,7 +645,7 @@ func scanRepository(root string) (repositoryScan, error) {
 			}
 			return nil
 		}
-		if !isRegularFile(p) {
+		if !isRegularFile(p) || isLocalOutput(root, p) {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
@@ -689,6 +695,12 @@ func TestRepositoryScanRunsEveryFileGate(t *testing.T) {
 		"internal/p/terminal.go":  "package p\n\nimport \"os\"\n\nvar _ = os.Stdout\n",
 		"internal/crash/layer.go": "package crash\n\nimport _ \"github.com/OplaTech-Studio/kode/internal/ui\"\n",
 		"internal/agent/clock.go": "package agent\n\nimport \"time\"\n\nvar now = time.Now\n",
+		// A package under the root's local directories ships like any other;
+		// the notes and build output beside it are no part of the repository.
+		"plans/warm/warm.go": "package warm\n\nimport \"os\"\n\nvar _ = os.Stdout\n",
+		"bin/warm/warm.go":   "package warm\n",
+		"plans/notes.md":     "go " + rocket,
+		"bin/kode":           "go " + rocket,
 	} {
 		p := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
@@ -709,7 +721,9 @@ func TestRepositoryScanRunsEveryFileGate(t *testing.T) {
 	slices.Sort(got)
 	want := []string{
 		"build-tag internal/p/tag.go",
+		"flat-internal-layout bin/warm/warm.go",
 		"flat-internal-layout pkg/layout.go",
+		"flat-internal-layout plans/warm/warm.go",
 		"foundation-purity internal/crash/layer.go",
 		"no-cgo internal/p/cgo.go",
 		"no-direct-terminal-io internal/p/terminal.go",
@@ -917,14 +931,14 @@ func TestArchitectureGatesRejectViolations(t *testing.T) {
 		}
 	})
 
-	t.Run("repository walk skips hidden directories, plans and fixtures", func(t *testing.T) {
+	t.Run("repository walk skips hidden directories and fixtures", func(t *testing.T) {
 		t.Parallel()
-		for _, name := range []string{".claude", ".git", ".venv", "plans", "bin", "testdata"} {
+		for _, name := range []string{".claude", ".git", ".venv", "testdata", "internal/testdata"} {
 			if !skipRepoDir("/repo", filepath.Join("/repo", name)) {
 				t.Errorf("skipRepoDir(%q) = false, want true", name)
 			}
 		}
-		for _, name := range []string{"", "internal", "docs", "application-config", "cmd", "internal/plans", "internal/bin", ".github"} {
+		for _, name := range []string{"", "internal", "docs", "application-config", "cmd", "plans", "bin", ".github"} {
 			if skipRepoDir("/repo", filepath.Join("/repo", name)) {
 				t.Errorf("skipRepoDir(%q) = true, want false", name)
 			}
