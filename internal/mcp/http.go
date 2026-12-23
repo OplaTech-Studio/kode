@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,16 +201,15 @@ func (c *httpClient) call(ctx context.Context, method string, params any, out an
 	}
 
 	if env == nil { // a plain JSON reply
-		if err := json.Unmarshal(bytes.TrimSpace(resp.Body), &env); err != nil {
+		msgs, err := decodeMessages(resp.Body)
+		if err != nil {
 			return fmt.Errorf("decode %s HTTP JSON-RPC response: %w", method, c.scrubErr(err))
 		}
-		if env == nil {
-			return fmt.Errorf("empty JSON-RPC response on %s", method)
-		}
-		gotID, ok := parseRPCID(env.ID)
-		if !ok || gotID != id {
+		i := slices.IndexFunc(msgs, func(m rpcEnvelope) bool { return isReplyTo(m, id) })
+		if i < 0 {
 			return fmt.Errorf("mismatched JSON-RPC response id on %s", method)
 		}
+		env = &msgs[i]
 	}
 
 	if env.Error != nil {
@@ -313,6 +313,11 @@ func (c *httpClient) captureSessionID(hdr http.Header) {
 	c.mu.Unlock()
 }
 
+func isReplyTo(env rpcEnvelope, id int64) bool {
+	gotID, ok := parseRPCID(env.ID)
+	return ok && gotID == id && env.Method == ""
+}
+
 // readReply returns the reply to wantID as soon as it arrives. A server may keep
 // the stream open after it, so stop cuts the stream trailingGrace later: long
 // enough for a server to send a tools/list_changed behind the reply and end the
@@ -323,17 +328,17 @@ func (c *httpClient) readReply(ctx context.Context, stop context.CancelFunc, bod
 	// The blank line ends a last event that the server left unterminated.
 	events := httpclient.NewSSEScanner(io.MultiReader(body, strings.NewReader("\n\n")), MaxMCPFrameBytes)
 	for events.Next() {
-		var env rpcEnvelope
-		if json.Unmarshal([]byte(events.Event().Data), &env) != nil {
+		msgs, err := decodeMessages([]byte(events.Event().Data))
+		if err != nil {
 			continue
 		}
-		switch {
-		case env.Method == "notifications/tools/list_changed":
-			c.toolsChanged()
-		case env.Method != "" && len(env.ID) > 0:
-			_ = c.postOnly(ctx, serverRequestReply(env)) // a server that misses it fails the call
-		case env.Method == "" && reply == nil:
-			if gotID, ok := parseRPCID(env.ID); ok && gotID == wantID {
+		for _, env := range msgs {
+			switch {
+			case env.Method == "notifications/tools/list_changed":
+				c.toolsChanged()
+			case env.Method != "" && len(env.ID) > 0:
+				_ = c.postOnly(ctx, serverRequestReply(env)) // a server that misses it fails the call
+			case reply == nil && isReplyTo(env, wantID):
 				reply = &env
 				defer time.AfterFunc(trailingGrace, stop).Stop()
 			}

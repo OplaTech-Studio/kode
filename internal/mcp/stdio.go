@@ -253,6 +253,9 @@ func (c *stdioClient) writeLoop() {
 		select {
 		case frame := <-c.writeCh:
 			if _, err := c.transport.Write(frame); err != nil {
+				// A peer that takes no more requests is gone: ending the
+				// stream fails every waiting call and marks the client dead.
+				_ = c.transport.Close()
 				return
 			}
 		case <-c.done:
@@ -274,24 +277,42 @@ func (c *stdioClient) readLoop() {
 		if len(trimmed) == 0 {
 			continue
 		}
-		var env rpcEnvelope
-		if err := json.Unmarshal(trimmed, &env); err != nil {
+		msgs, err := decodeMessages(trimmed)
+		if err != nil {
 			continue
 		}
-
-		switch {
-		case len(env.ID) > 0 && env.Method == "":
-			c.dispatchResponse(env)
-		case len(env.ID) > 0 && env.Method != "":
-			// Never block the read loop: a server that floods requests while
-			// not reading its stdin gets its excess replies dropped.
-			c.trySend(serverRequestReply(env))
-		case env.Method == "notifications/tools/list_changed":
-			if c.onToolsChanged != nil {
-				c.onToolsChanged()
-			}
+		for _, env := range msgs {
+			c.handleMessage(env)
 		}
 	}
+}
+
+func (c *stdioClient) handleMessage(env rpcEnvelope) {
+	switch {
+	case len(env.ID) > 0 && env.Method == "":
+		c.dispatchResponse(env)
+	case len(env.ID) > 0 && env.Method != "":
+		// Never block the read loop: a server that floods requests while
+		// not reading its stdin gets its excess replies dropped.
+		c.trySend(serverRequestReply(env))
+	case env.Method == "notifications/tools/list_changed":
+		if c.onToolsChanged != nil {
+			c.onToolsChanged()
+		}
+	}
+}
+
+// decodeMessages reads one JSON-RPC message, or a batch of them: protocol
+// 2025-03-26, which kode asks for, lets a server send several in one array.
+func decodeMessages(raw []byte) ([]rpcEnvelope, error) {
+	if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+		var batch []rpcEnvelope
+		err := json.Unmarshal(raw, &batch)
+		return batch, err
+	}
+	var env rpcEnvelope
+	err := json.Unmarshal(raw, &env)
+	return []rpcEnvelope{env}, err
 }
 
 func (c *stdioClient) dispatchResponse(env rpcEnvelope) {
