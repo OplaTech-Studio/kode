@@ -109,6 +109,28 @@ func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int
 	return sess, threadID, nil
 }
 
+// resume lets the paused target run and reports its next stop or its end.
+func (m *Manager) resume(ctx context.Context, sess *activeSession, tool, action string, request func(context.Context) error) (tools.CallOutput, error) {
+	m.mu.Lock()
+	pause := sess.pauseState
+	m.mu.Unlock()
+	m.clearSessionPause(sess)
+
+	callCtx, cancel := context.WithTimeout(ctx, m.callWait)
+	sinceSeq, err := sess.client.resume(callCtx, request)
+	cancel()
+	if err != nil {
+		if sess.client.State().Paused {
+			m.setSessionPause(sess, pause)
+		}
+		if ctx.Err() != nil {
+			return tools.CallOutput{}, ctx.Err()
+		}
+		return errorOutput(tool + " failed: " + sanitizeInline(err.Error(), 320)), nil
+	}
+	return m.awaitStopAndFormat(ctx, sess, sinceSeq, action)
+}
+
 // finishSession tears down a session whose target has ended and returns how it
 // ended, after label, with the output it printed.
 func (m *Manager) finishSession(sess *activeSession, rt RuntimeState, label string) tools.CallOutput {

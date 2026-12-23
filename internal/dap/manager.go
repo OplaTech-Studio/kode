@@ -603,28 +603,6 @@ func (m *Manager) Continue(ctx context.Context) (tools.CallOutput, error) {
 	})
 }
 
-// resume lets the paused target run and reports its next stop or its end.
-func (m *Manager) resume(ctx context.Context, sess *activeSession, tool, action string, request func(context.Context) error) (tools.CallOutput, error) {
-	m.mu.Lock()
-	pause := sess.pauseState
-	m.mu.Unlock()
-	m.clearSessionPause(sess)
-
-	callCtx, cancel := context.WithTimeout(ctx, m.callWait)
-	sinceSeq, err := sess.client.resume(callCtx, request)
-	cancel()
-	if err != nil {
-		if sess.client.State().Paused {
-			m.setSessionPause(sess, pause)
-		}
-		if ctx.Err() != nil {
-			return tools.CallOutput{}, ctx.Err()
-		}
-		return errorOutput(tool + " failed: " + sanitizeInline(err.Error(), 320)), nil
-	}
-	return m.awaitStopAndFormat(ctx, sess, sinceSeq, action)
-}
-
 // Step advances execution of the paused debug session by one step ("over", "in", or "out").
 func (m *Manager) Step(ctx context.Context, rawKind string) (tools.CallOutput, error) {
 	if m == nil {

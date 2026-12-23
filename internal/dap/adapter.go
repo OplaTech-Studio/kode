@@ -251,6 +251,46 @@ func (t *unixAdapterTransport) Close() error {
 	return t.closeErr
 }
 
+// adapterOutput is what an adapter prints before it connects.
+type adapterOutput struct {
+	mu     sync.Mutex
+	stderr strings.Builder
+	ended  chan struct{} // closed once both streams have ended: the adapter is gone
+}
+
+func drainAdapter(proc *procgroup.Process) *adapterOutput {
+	o := &adapterOutput{ended: make(chan struct{})}
+	var streams sync.WaitGroup
+	streams.Go(func() {
+		defer crash.Recover()
+		_, _ = io.Copy(io.Discard, proc.Stdout())
+	})
+	streams.Go(func() {
+		defer crash.Recover()
+		_, _ = io.Copy(o, proc.Stderr())
+	})
+	go func() {
+		defer crash.Recover()
+		streams.Wait()
+		close(o.ended)
+	}()
+	return o
+}
+
+// Write keeps the first 4 KiB, which say why an adapter did not start.
+func (o *adapterOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, _ = o.stderr.Write(p[:min(len(p), 4096-o.stderr.Len())])
+	return len(p), nil
+}
+
+func (o *adapterOutput) stderrStart() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return strings.TrimSpace(o.stderr.String())
+}
+
 func startUnixClientAdapter(
 	procCtx context.Context,
 	dialCtx context.Context,
@@ -326,49 +366,14 @@ func startUnixClientAdapter(
 		_, _ = proc.Wait()
 		cleanupSockDir()
 	}
-	// An adapter whose output streams have both ended is gone.
-	var streams sync.WaitGroup
-	streams.Go(func() {
-		defer crash.Recover()
-		_, _ = io.Copy(io.Discard, proc.Stdout())
-	})
-	// Capture a small bounded stderr snippet in case the adapter fails to start
-	// before dialing the unix socket.
-	var stderrMu sync.Mutex
-	var stderrBuf strings.Builder
-	streams.Go(func() {
-		defer crash.Recover()
-		buf := make([]byte, 1024)
-		for {
-			n, rErr := proc.Stderr().Read(buf)
-			if n > 0 {
-				stderrMu.Lock()
-				if stderrBuf.Len() < 4096 {
-					stderrBuf.Write(buf[:min(n, 4096-stderrBuf.Len())])
-				}
-				stderrMu.Unlock()
-			}
-			if rErr != nil {
-				return
-			}
-		}
-	})
-	gone := make(chan struct{})
-	go func() {
-		defer crash.Recover()
-		streams.Wait()
-		close(gone)
-	}()
+	output := drainAdapter(proc)
 	fail := func(what string, cause error) error {
 		abort()
-		stderrMu.Lock()
-		detail := strings.TrimSpace(stderrBuf.String())
-		stderrMu.Unlock()
 		err := fmt.Errorf("%s %s", adapter.Spec.Name, what)
 		if cause != nil {
 			err = fmt.Errorf("%w: %w", err, cause)
 		}
-		if detail != "" {
+		if detail := output.stderrStart(); detail != "" {
 			err = fmt.Errorf("%w (%s)", err, detail)
 		}
 		return err
@@ -401,7 +406,7 @@ func startUnixClientAdapter(
 			sockDir: canonSockDir,
 		}, nil
 
-	case <-gone:
+	case <-output.ended:
 		return nil, fail("exited before it connected", nil)
 
 	case <-dialCtx.Done():
