@@ -77,8 +77,17 @@ func (p *cdpPipe) WriteMessage(ctx context.Context, payload []byte) error {
 
 	dl, _ := ctx.Deadline()
 	_ = p.w.SetWriteDeadline(dl)
-	stop := context.AfterFunc(ctx, func() { _ = p.w.SetWriteDeadline(time.Now()) })
-	defer stop()
+	expired := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		defer close(expired)
+		_ = p.w.SetWriteDeadline(time.Now())
+	})
+	defer func() {
+		// A cancel that came too late for this write must not expire the next.
+		if !stop() {
+			<-expired
+		}
+	}()
 
 	if _, err := p.w.Write(append(payload, 0)); err != nil {
 		_ = p.Close()

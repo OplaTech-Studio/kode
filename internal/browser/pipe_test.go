@@ -3,8 +3,10 @@ package browser
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -122,5 +124,59 @@ func TestFetchCountAllowsAddDuringWait(t *testing.T) {
 	case <-returned:
 	case <-time.After(5 * time.Second):
 		t.Fatal("wait did not return after every handler finished")
+	}
+}
+
+// A write whose context ends just after it finished must not break the next
+// write: that one closes the pipe, and with it the browser.
+func TestLateCancelDoesNotBreakTheNextWrite(t *testing.T) {
+	newPipe := func() (*cdpPipe, func()) {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		er, ew, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _, _ = io.Copy(io.Discard, pr) }()
+		p := newCDPPipe(pw, er, 1<<20)
+		return p, func() { _ = p.Close(); _ = pr.Close(); _ = ew.Close() }
+	}
+	p, done := newPipe()
+	defer func() { done() }()
+	first, broken := 0, 0
+	var spin atomic.Int64
+	for i := range 20000 {
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			for range i % 60 {
+				spin.Add(1)
+			}
+			cancel()
+		}()
+		if p.WriteMessage(ctx, []byte("{}")) != nil {
+			// The cancelled call itself failed: allowed, start over.
+			first++
+			done()
+			p, done = newPipe()
+			continue
+		}
+		next, cancelNext := context.WithTimeout(context.Background(), 10*time.Second)
+		err := p.WriteMessage(next, []byte("{}"))
+		cancelNext()
+		if err != nil {
+			broken++
+			t.Logf("round %d: write with 10s left failed: %v", i, err)
+			done()
+			p, done = newPipe()
+			if broken == 3 {
+				break
+			}
+		}
+	}
+	t.Logf("%d of the writes were cancelled in time", first)
+	if broken > 0 {
+		t.Fatalf("%d healthy writes failed after an earlier, successful write was cancelled late (%d writes were cancelled in time)", broken, first)
 	}
 }
