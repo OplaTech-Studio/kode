@@ -859,14 +859,9 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		}, nil
 	}
 
-	opened := "Opened the page"
-	// A same-document navigation (another #fragment) names no loader and
-	// fires no load event.
-	if navResp.LoaderID != "" && !m.awaitLoad(navCtx, watch, navResp.LoaderID) {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return tools.CallOutput{}, ctxErr
-		}
-		opened = "Opened the page, which is still loading"
+	opened := m.awaitOpened(navCtx, watch, navResp.LoaderID)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return tools.CallOutput{}, ctxErr
 	}
 
 	// navCtx is used up when the load limit ended the wait.

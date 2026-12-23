@@ -89,6 +89,19 @@ func (m *Manager) awaitLoad(ctx context.Context, w *loadWatch, loaderID string) 
 	}
 }
 
+// awaitOpened waits for the page browser_open navigated to and says how that
+// went. A same-document navigation (a #fragment of the open page) names no
+// loader and fires no load event.
+func (m *Manager) awaitOpened(ctx context.Context, w *loadWatch, loaderID string) string {
+	switch {
+	case loaderID == "":
+		return "Moved to that #fragment of the page already open, which was not reloaded (open the address without the fragment to reload it)"
+	case !m.awaitLoad(ctx, w, loaderID):
+		return "Opened the page, which is still loading"
+	}
+	return "Opened the page"
+}
+
 // letThrough notes that a navigation of the page, not of a frame, goes ahead.
 func (m *Manager) letThrough(isDoc, inFrame bool) {
 	if isDoc && !inFrame {

@@ -426,11 +426,14 @@ func TestIntegrationBrowserFragmentOpenDoesNotWaitForALoad(t *testing.T) {
 	}))
 	defer srv.Close()
 	ib := startIntegrationBrowser(t, shortLimits)
-	for _, path := range []string{"/#a", "/#b", "/#b", "/"} {
+	for n, path := range []string{"/#a", "/#b", "/#b", "/"} {
 		out := ib.run(t, "browser_open", map[string]any{"url": srv.URL + path})
 		// Chrome gives the frame's address without its fragment.
 		if strings.Contains(out.Content, "still loading") || !strings.Contains(out.Content, `url="`+srv.URL+`/" title="Docs"`) {
 			t.Fatalf("browser_open %s:\n%s", path, out.Content)
+		}
+		if stayed := n == 1 || n == 2; strings.Contains(out.Content, "not reloaded") != stayed {
+			t.Fatalf("browser_open %s, not reloaded = %v:\n%s", path, stayed, out.Content)
 		}
 	}
 }

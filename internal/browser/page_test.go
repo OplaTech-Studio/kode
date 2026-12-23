@@ -64,15 +64,19 @@ func TestBrowserUnreadablePageAddressFailsEveryPageTool(t *testing.T) {
 }
 
 // Another #fragment of the open document is not a load: Chrome names no loader
-// and sends no load event, so waiting for one runs into the load limit.
+// and sends no load event, so waiting for one runs into the load limit. The
+// result says the page was not reloaded, or the model reads old content as new.
 func TestBrowserOpeningAnotherFragmentDoesNotWaitForALoad(t *testing.T) {
 	t.Parallel()
 	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
-	for _, fragment := range []string{"#a", "#b", "#b"} {
+	for n, fragment := range []string{"#a", "#b", "#b"} {
 		url := "https://approved.example/docs" + fragment
 		out := h.run(t, "browser_open", map[string]any{"url": url})
 		if out.IsError || strings.Contains(out.Content, "still loading") || !strings.Contains(out.Content, `url="`+url+`"`) {
 			t.Fatalf("browser_open %s = %+v", url, out)
+		}
+		if strings.Contains(out.Content, "not reloaded") != (n > 0) {
+			t.Fatalf("browser_open %s, call %d: %s", url, n+1, out.Content)
 		}
 	}
 }
