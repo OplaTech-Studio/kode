@@ -81,6 +81,16 @@ var (
 		`(?:api|access|secret|private|signing|encryption|master|auth|session|license|client|service|account|shared|storage)[_ .-]?key|` +
 		`(?:\b|[_ .-])pass)(s)?(?:[_ -](?:is|value))?(?:[_ -](?:for|of|on|at|to)(?:[_ -].*)?)?$`)
 	copulaRe = regexp.MustCompile(`(?i)^(?:is|equals|=|value|set[_ ]to)$`)
+	// handlingRe starts a relation whose object says where or how a secret is
+	// handled, as in "stores_secret Vault".
+	handlingRe = regexp.MustCompile(`(?i)^(?:stores|mounts|hashes|reads|manages|rotates|encrypts|validates|requires|needs|generates|` +
+		`issues|signs|checks|verifies|loads|fetches|protects|supports)(?:[_ -]|$)`)
+	// mentioningRe starts one whose object can be the secret or a kind of it,
+	// as in "uses_token JWT", so only the shape of the value tells.
+	mentioningRe = regexp.MustCompile(`(?i)^(?:uses|accepts|expects|sends|takes|returns|provides)(?:[_ -]|$)`)
+	// statesRe matches an object that names a state or a variable.
+	statesRe = regexp.MustCompile(`^(?:\$.*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?i:optional|required|none|no|yes|true|false|` +
+		`disabled|enabled|unset|empty|missing|rotated|expired|unused|random|temporary))$`)
 )
 
 // ScrubFactObject returns a stored fact's object as it may be shared: redacted
@@ -95,11 +105,12 @@ func ScrubFactObject(subject, relation, object string) string {
 	}
 	m := namedValueRe.FindStringSubmatch(name)
 	words := strings.Fields(object)
-	if m == nil || len(words) == 0 {
+	if m == nil || len(words) == 0 || handlingRe.MatchString(name) {
 		return object
 	}
 	value := strings.TrimRight(words[0], ".,;:)")
-	if (len(words) > 1 || m[1] != "") && !shapedLikeSecret(value) {
+	wordCanBeKind := len(words) > 1 || m[1] != "" || mentioningRe.MatchString(name)
+	if statesRe.MatchString(value) || wordCanBeKind && !shapedLikeSecret(value) {
 		return object
 	}
 	return strings.Replace(object, value, redacted, 1)

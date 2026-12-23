@@ -104,3 +104,34 @@ func TestFactThatOnlyMentionsASecretIsSharedWhole(t *testing.T) {
 		}
 	}
 }
+
+// A relation can mention a secret without its object being one: what handles
+// it, what kind it is, or where it is read from.
+func TestScrubFactObjectTellsASecretFromWhatIsSaidAboutIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ subject, relation, object string }{
+		{"auth service", "uses_token", "JWT"},
+		{"auth service", "stores_secret", "Vault"},
+		{"deployment", "mounts_secret", "db-credentials"},
+		{"auth service", "hashes_password", "argon2id"},
+		{"billing", "rotates_api_key", "90d"},
+		{"api", "reads_api_key", "OPENAI_API_KEY"},
+		{"guest password", "is", "optional"},
+		{"ci", "has_token", "$CI_TOKEN"},
+		{"webhook", "has_secret", "none"},
+	} {
+		if got := memory.ScrubFactObject(tc.subject, tc.relation, tc.object); got != tc.object {
+			t.Errorf("%s %s %s became %q", tc.subject, tc.relation, tc.object, got)
+		}
+	}
+	for _, tc := range []struct{ subject, relation, object string }{
+		{"staging db", "has_password", "zebrapass"},
+		{"admin user", "uses_password", "zebra-pass"},
+		{"DB_PASSWORD", "is", "zebrapass"},
+		{"billing", "api key", "Zebra4417"},
+	} {
+		if got := memory.ScrubFactObject(tc.subject, tc.relation, tc.object); got != "[redacted]" {
+			t.Errorf("%s %s %s stayed %q", tc.subject, tc.relation, tc.object, got)
+		}
+	}
+}
