@@ -219,13 +219,8 @@ func (f *FileList) scanOnce() ([]string, bool) {
 		return nil, false
 	}
 
-	var baseRules []gitignoreRule
-	for _, text := range config.GitExcludeRules(f.ws) {
-		baseRules = append(baseRules, parseGitignore(text)...)
-	}
-
 	var stack []gitignoreLayer
-	if len(baseRules) > 0 {
+	if baseRules := gitExcludeRules(f.ws); len(baseRules) > 0 {
 		stack = append(stack, gitignoreLayer{baseDir: "", rules: baseRules})
 	}
 	if rootRules := loadGitignoreRules(f.wsRoot, ".gitignore"); len(rootRules) > 0 {

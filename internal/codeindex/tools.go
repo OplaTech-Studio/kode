@@ -181,7 +181,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 	if guardOut != nil {
 		return *guardOut, nil
 	}
-	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, t.idx.gitExcludeRules(), t.idx.toolDenied(ctx), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
+	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitExcludeRules(t.idx.ws), t.idx.toolDenied(ctx), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return tools.CallOutput{}, err
 	}

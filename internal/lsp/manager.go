@@ -199,42 +199,50 @@ type Manager struct {
 	docLocks sync.Map // normalized URI -> chan struct{} (1-slot lock)
 }
 
-var languageCatalog = []struct {
+type languageEntry struct {
 	language   string
 	extensions []string
+	// projectFiles are other files whose content changes what the server reports.
+	projectFiles []string
 	// needsTrust marks servers that can run repository code (build scripts,
 	// project-local plugins or compilers), so they start only in trusted projects.
 	needsTrust bool
 	candidates []ServerSpec
-}{
+}
+
+var languageCatalog = []languageEntry{
 	{
-		language:   "go",
-		extensions: []string{".go"},
+		language:     "go",
+		extensions:   []string{".go"},
+		projectFiles: []string{"go.mod", "go.sum", "go.work"},
 		candidates: []ServerSpec{
 			{Language: "go", LanguageID: "go", Binary: "gopls"},
 		},
 	},
 	{
-		language:   "typescript",
-		extensions: []string{".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"},
-		needsTrust: true,
+		language:     "typescript",
+		extensions:   []string{".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"},
+		projectFiles: []string{"package.json", "tsconfig.json", "jsconfig.json"},
+		needsTrust:   true,
 		candidates: []ServerSpec{
 			{Language: "typescript", LanguageID: "typescript", Binary: "vtsls", Args: []string{"--stdio"}},
 			{Language: "typescript", LanguageID: "typescript", Binary: "typescript-language-server", Args: []string{"--stdio"}},
 		},
 	},
 	{
-		language:   "python",
-		extensions: []string{".py", ".pyi"},
-		needsTrust: true,
+		language:     "python",
+		extensions:   []string{".py", ".pyi"},
+		projectFiles: []string{"pyproject.toml", "pyrightconfig.json"},
+		needsTrust:   true,
 		candidates: []ServerSpec{
 			{Language: "python", LanguageID: "python", Binary: "pyright-langserver", Args: []string{"--stdio"}},
 		},
 	},
 	{
-		language:   "rust",
-		extensions: []string{".rs"},
-		needsTrust: true,
+		language:     "rust",
+		extensions:   []string{".rs"},
+		projectFiles: []string{"Cargo.toml", "Cargo.lock"},
+		needsTrust:   true,
 		candidates: []ServerSpec{
 			{Language: "rust", LanguageID: "rust", Binary: "rust-analyzer", InitOptions: rustAnalyzerInitOptions},
 		},
@@ -312,7 +320,10 @@ func (m *Manager) PostEditDiagnostics(ctx context.Context, relPath string, forma
 
 	opCtx, cancel := context.WithTimeout(ctx, m.callWait)
 	defer cancel()
-	uri := FileURI(filepath.Join(m.ws.WorktreeRoot, filepath.FromSlash(slashRel)))
+	uri := m.fileURI(slashRel)
+	if err := m.syncDisk(opCtx, client, lang, uri); err != nil {
+		return m.pendingNote(binName), 0, nil
+	}
 	unlock, err := m.lockDoc(opCtx, uri)
 	if err != nil {
 		return "", 0, nil
@@ -382,7 +393,10 @@ func (m *Manager) Query(ctx context.Context, req QueryRequest) (string, error) {
 
 	opCtx, cancel := context.WithTimeout(ctx, m.callWait)
 	defer cancel()
-	uri := FileURI(filepath.Join(m.ws.WorktreeRoot, relOS))
+	uri := m.fileURI(slashRel)
+	if err := m.syncDisk(opCtx, client, lang, uri); err != nil {
+		return "", fmt.Errorf("lsp: tell %s which files changed on disk: %w", binName, err)
+	}
 	// Read and send under the document lock, so the server never receives
 	// older content than a concurrent post-edit sync already sent.
 	unlock, err := m.lockDoc(opCtx, uri)
@@ -669,9 +683,15 @@ func (m *Manager) runStart(lang string, srv *managedServer) {
 	execSpec := srv.spec
 	execSpec.BinaryPath = srv.binaryPath
 	var client *Client
+	// Stamped before the server reads the files, so a change it misses while
+	// it starts is sent with the first request. After an error every file is.
+	scanCtx, cancelScan := context.WithTimeout(srv.procCtx, m.callWait)
+	disk, _ := m.languageFiles(scanCtx, lang)
+	cancelScan()
 	transport, err := m.starter(srv.procCtx, execSpec, m.ws.WorktreeRoot, config.ChildEnv(m.cfg))
 	if err == nil {
 		client = NewClient(transport)
+		client.disk = disk
 		initCtx, cancelInit := context.WithTimeout(srv.procCtx, m.callWait)
 		err = client.Initialize(initCtx, FileURI(m.ws.WorktreeRoot), filepath.Base(m.ws.WorktreeRoot), srv.spec.InitOptions)
 		cancelInit()
@@ -1065,12 +1085,14 @@ func sanitizeOneLine(s string) string {
 
 type procTransport struct {
 	proc *procgroup.Process
+	kill context.CancelFunc
 }
 
 func (p *procTransport) Read(b []byte) (int, error)  { return p.proc.Stdout().Read(b) }
 func (p *procTransport) Write(b []byte) (int, error) { return p.proc.Stdin().Write(b) }
 func (p *procTransport) Close() error {
 	_ = p.proc.Stdin().Close()
+	p.kill()
 	_, err := p.proc.Wait()
 	return err
 }
@@ -1080,6 +1102,7 @@ func startProcgroupServer(ctx context.Context, spec ServerSpec, dir string, env 
 	if bin == "" {
 		bin = spec.Binary
 	}
+	ctx, kill := context.WithCancel(ctx)
 	proc, err := procgroup.Start(ctx, procgroup.Spec{
 		Path: bin,
 		Args: spec.Args,
@@ -1087,6 +1110,7 @@ func startProcgroupServer(ctx context.Context, spec ServerSpec, dir string, env 
 		Env:  env,
 	})
 	if err != nil {
+		kill()
 		return nil, err
 	}
 	// Drain stderr in background so a chatty language server never blocks on a full pipe.
@@ -1094,5 +1118,5 @@ func startProcgroupServer(ctx context.Context, spec ServerSpec, dir string, env 
 		defer crash.Recover()
 		_, _ = io.Copy(io.Discard, proc.Stderr())
 	}()
-	return &procTransport{proc: proc}, nil
+	return &procTransport{proc: proc, kill: kill}, nil
 }

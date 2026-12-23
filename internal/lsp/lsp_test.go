@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -192,7 +193,27 @@ func (s *fakeLSPServer) readFrame() (map[string]json.RawMessage, bool) {
 	if err := json.Unmarshal(buf, &msg); err != nil {
 		return nil, false
 	}
+	s.recordFileEvents(msg)
 	return msg, true
+}
+
+// recordFileEvents records what the server is told about files on disk.
+func (s *fakeLSPServer) recordFileEvents(msg map[string]json.RawMessage) {
+	switch string(msg["method"]) {
+	case `"textDocument/didClose"`:
+		s.recordEvent("didClose")
+	case `"workspace/didChangeWatchedFiles"`:
+		var params struct {
+			Changes []struct {
+				URI  string `json:"uri"`
+				Type int    `json:"type"`
+			} `json:"changes"`
+		}
+		_ = json.Unmarshal(msg["params"], &params)
+		for _, c := range params.Changes {
+			s.recordEvent(fmt.Sprintf("disk %s %d", path.Base(c.URI), c.Type))
+		}
+	}
 }
 
 func (s *fakeLSPServer) serveLoop() {

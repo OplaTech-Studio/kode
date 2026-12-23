@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -215,6 +217,31 @@ func walkCandidates(
 	}
 	slices.SortFunc(files, func(a, b candidateFile) int { return cmp.Compare(a.rel, b.rel) })
 	return files, truncatedAt, nil
+}
+
+// FileStamp is the stat of a file: equal stamps mean it was not written in
+// between.
+type FileStamp = fileStat
+
+// SourceStamps stamps every file below root that match accepts, by its
+// slash-separated path. It leaves out what the index does: ignored files,
+// secret files, links and sub-agent worktrees.
+func SourceStamps(ctx context.Context, ws config.WorkspacePaths, root *os.Root, match func(slashRel string) bool) (map[string]FileStamp, error) {
+	guards, err := pathguard.NewGuards(ws.WorktreeRoot, ws.HomeDir, ws.UserHomeDir)
+	if err != nil {
+		return nil, err
+	}
+	files, _, err := walkCandidates(ctx, root, guards, gitExcludeRules(ws), func(string) bool { return false }, math.MaxInt, math.MaxInt64)
+	if err != nil {
+		return nil, err
+	}
+	stamps := make(map[string]FileStamp)
+	for _, f := range files {
+		if match(f.rel) {
+			stamps[f.rel] = f.stat
+		}
+	}
+	return stamps, nil
 }
 
 // regularFileInfo stats a walked entry and reports whether it is a regular

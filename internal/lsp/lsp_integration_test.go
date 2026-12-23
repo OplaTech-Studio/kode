@@ -21,10 +21,15 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
+func needGopls(t *testing.T) {
+	t.Helper()
 	if _, err := exec.LookPath("gopls"); err != nil {
 		t.Skip("gopls not found in PATH")
 	}
+}
+
+func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
+	needGopls(t)
 
 	base := t.TempDir()
 	repoDir := filepath.Join(base, "repo")
@@ -266,4 +271,48 @@ type trustingApprover struct{}
 func (trustingApprover) CanAnswer() bool { return true }
 func (trustingApprover) ApproveLanguageServers(context.Context, ui.LanguageServerPrompt) (bool, error) {
 	return true, nil
+}
+
+// b.go breaks because a.go changed outside edit_file.
+func TestIntegrationRealGoplsSeesFilesChangedOnDisk(t *testing.T) {
+	needGopls(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	const bSrc = "package demo\n\nfunc Caller() { Helper(21) }\n"
+	run := func(openFirst string) string {
+		env := &lspTestEnv{ws: newLSPWorkspace(t)}
+		env.writeFile(t, "go.mod", "module example.com/demo\n\ngo 1.24\n")
+		env.writeFile(t, "a.go", "package demo\n\nfunc Helper(x int) {}\n")
+		env.writeFile(t, "b.go", bSrc)
+		root, err := os.OpenRoot(env.ws.WorktreeRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		mgr, err := lsp.NewManager(lsp.ManagerOptions{Config: config.DefaultConfig(), Workspace: env.ws, WorkspaceRoot: root, DiagWait: 10 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = mgr.Close() })
+		diag := func(rel string) string {
+			out, err := mgr.Query(ctx, lsp.QueryRequest{Action: lsp.QueryDiagnostics, Path: rel})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		env.writeFile(t, "c.go", "package demo\n")
+		if openFirst != "" {
+			_ = diag(openFirst)
+		}
+		env.writeFile(t, "a.go", "package demo\n\nfunc Helper(x string) {}\n")
+		return diag("b.go")
+	}
+	control, unopened, stale := run(""), run("c.go"), run("a.go")
+	if !strings.Contains(control, "[error]") {
+		t.Fatalf("control run, with gopls started after the change, shows no error: %s", control)
+	}
+	if !strings.Contains(stale, "[error]") || !strings.Contains(unopened, "[error]") {
+		t.Fatalf("a.go changed Helper(int) to Helper(string) on disk; b.go still calls Helper(21)\ngopls started after the change: %s\ngopls running, a.go never opened: %s\ngopls running, a.go opened earlier: %s", control, unopened, stale)
+	}
 }

@@ -558,7 +558,7 @@
     {
       "rule": "cognitive",
       "key": "internal/codeindex:FileList.scanOnce",
-      "value": 85,
+      "value": 84,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1594,7 +1594,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/codeindex:FileList.scanOnce",
-      "value": 42,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2725,16 +2725,16 @@
     },
     {
       "rule": "test-skip",
-      "key": "internal/lsp:TestIntegrationRealGoplsDiagnosticsAndDefinition",
+      "key": "internal/lsp:TestIntegrationTrustedRustAnalyzerNeverRunsBuildScripts",
       "value": 1,
-      "reason": "gopls is not on PATH; CI installs it",
+      "reason": "rust-analyzer is not on PATH; CI does not install it",
       "review_by": "2027-03-31"
     },
     {
       "rule": "test-skip",
-      "key": "internal/lsp:TestIntegrationTrustedRustAnalyzerNeverRunsBuildScripts",
+      "key": "internal/lsp:needGopls",
       "value": 1,
-      "reason": "rust-analyzer is not on PATH; CI does not install it",
+      "reason": "gopls is not on PATH; CI installs it",
       "review_by": "2027-03-31"
     },
     {

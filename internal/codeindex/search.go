@@ -210,7 +210,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	if err != nil {
 		return SyncStats{}, err
 	}
-	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, idx.gitExcludeRules(), denyFunc(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
+	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, gitExcludeRules(idx.ws), denyFunc(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return SyncStats{}, err
 	}
@@ -1074,9 +1074,9 @@ func (idx *Indexer) Status(ctx context.Context) (IndexStatus, error) {
 
 // gitExcludeRules parses the ignore files git applies besides .gitignore
 // (.git/info/exclude and core.excludesFile).
-func (idx *Indexer) gitExcludeRules() []gitignoreRule {
+func gitExcludeRules(ws config.WorkspacePaths) []gitignoreRule {
 	var rules []gitignoreRule
-	for _, text := range config.GitExcludeRules(idx.ws) {
+	for _, text := range config.GitExcludeRules(ws) {
 		rules = append(rules, parseGitignore(text)...)
 	}
 	return rules

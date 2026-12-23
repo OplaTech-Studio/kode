@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
@@ -134,6 +135,10 @@ type Client struct {
 	syncMu   sync.Mutex
 	docs     map[string]*docState
 	openDocs atomic.Int32
+
+	// disk is every file of the server's language as the server last heard of
+	// it; only Manager.syncDisk touches it, one call at a time.
+	disk map[string]codeindex.FileStamp
 
 	diagMu     sync.Mutex
 	diagsByURI map[string]diagSnapshot
@@ -266,6 +271,40 @@ func (c *Client) syncDocument(ctx context.Context, uri, languageID, content stri
 	}
 	doc.ticket, doc.hash, doc.synced = next, hash, true
 	return next, true, nil
+}
+
+// closeDocument sends didClose for an open document whose file is gone.
+func (c *Client) closeDocument(ctx context.Context, uri string) error {
+	normURI := normalizeURIKey(uri)
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+	if c.docs[normURI] == nil {
+		return nil
+	}
+	err := c.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]any{"uri": uri}})
+	if err == nil {
+		delete(c.docs, normURI)
+		c.openDocs.Add(-1)
+	}
+	return err
+}
+
+// isOpen reports whether the server has uri open.
+func (c *Client) isOpen(uri string) bool {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+	return c.docs[normalizeURIKey(uri)] != nil
+}
+
+// resendAll makes the next sync of every document send it again: when one file
+// changed, the diagnostics held for the others may no longer be true, and a
+// server publishes them again for a new version.
+func (c *Client) resendAll() {
+	c.syncMu.Lock()
+	defer c.syncMu.Unlock()
+	for _, doc := range c.docs {
+		doc.synced = false
+	}
 }
 
 // waitDiagnostics blocks until diagnostics for the content named by t arrive,
@@ -467,6 +506,9 @@ func (c *Client) writeLoop() {
 		select {
 		case frame := <-c.writeCh:
 			if _, err := c.transport.Write(frame); err != nil {
+				// A peer that takes no more requests is gone: ending the
+				// stream fails every waiting call and marks the client dead.
+				_ = c.transport.Close()
 				return
 			}
 		case <-c.done:
