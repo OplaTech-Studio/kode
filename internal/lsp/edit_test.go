@@ -80,7 +80,6 @@ func TestRenameWritesTheServersEdits(t *testing.T) {
 	for _, tc := range []struct{ name, content, edits, want string }{
 		{"after characters outside the BMP", "// é𝄞 x\n", editAt(0, 7, 0, 8, "y"), "// é𝄞 y\n"},
 		{"carriage returns stay", "a\r\nx\r\nb\r\n", editAt(1, 0, 1, 1, "y"), "a\r\ny\r\nb\r\n"},
-		{"lines that end in a bare carriage return", "a\rx\rb", editAt(1, 0, 1, 1, "y"), "a\ry\rb"},
 		{"edits in any order", "x x x\n", editAt(0, 4, 0, 5, "z") + "," + editAt(0, 0, 0, 1, "y"), "y x z\n"},
 		{"insertions at one place keep their order", "x\n", editAt(0, 0, 0, 0, "1") + "," + editAt(0, 0, 0, 0, "2"), "12x\n"},
 		{"an insertion before what is replaced, listed last", "x\n", editAt(0, 0, 0, 1, "y") + "," + editAt(0, 0, 0, 0, "1"), "1y\n"},
@@ -177,12 +176,12 @@ func TestCodeActions(t *testing.T) {
 	const list = "textDocument/codeAction"
 	edit := `{"changes":{"ROOT/a.go":[` + editAt(0, 0, 0, 1, "y") + `]}}`
 	actions := `[
-		{"title":"With an edit","kind":"quickfix","edit":` + edit + `},
+		{"title":"With an edit","kind":"quickfix","edit":` + edit + `,"command":null,"disabled":null},
 		{"title":"To resolve","kind":"refactor","data":{"id":1}},
 		{"title":"Run tests","command":"tests.run"},
 		{"title":"Edit and command","edit":` + edit + `,"command":{"title":"x","command":"y"}},
 		{"title":"Not now","disabled":{"reason":"no selection"},"edit":` + edit + `},
-		{"title":"Empty"}]`
+		{"title":"Empty","data":null}]`
 	for _, tc := range []struct {
 		name, title, resolved string
 		want                  string // in the answer
@@ -247,6 +246,24 @@ func TestCodeActionRequest(t *testing.T) {
 		got := <-asked
 		if !strings.Contains(got, tc.want) || !strings.Contains(got, uri) || strings.Count(got, "undefined: undefinedIdent") != 1 {
 			t.Errorf("column %d asked with %s", tc.column, got)
+		}
+	}
+}
+
+// The protocol ends a line at a lone carriage return and gopls does not, so a
+// position in such a file means one place to the server and another to kode.
+func TestAFileWithALoneCarriageReturnIsNotEdited(t *testing.T) {
+	t.Parallel()
+	for name, content := range map[string]string{
+		"in a line":  "package a\n/* x\ry */\nfunc Foo() {}\n",
+		"at the end": "package a\nfunc Foo() {}\r",
+		"doubled":    "package a\r\r\nfunc Foo() {}\r\n",
+	} {
+		env, reg := newEditEnv(t, map[string]string{"textDocument/rename": `{"changes":{"ROOT/a.go":[` + editAt(1, 5, 1, 8, "Renamed") + `]}}`}, map[string]string{"a.go": content})
+		callTool(t, reg, "read_file", map[string]any{"path": "a.go"})
+		out := callTool(t, reg, "lsp_edit", map[string]any{"action": "rename", "path": "a.go", "line": 1, "column": 1, "new_name": "Renamed"})
+		if !out.IsError || !strings.Contains(out.Content, "carriage return") || env.readFile(t, "a.go") != content {
+			t.Errorf("%s: %+v left %q", name, out, env.readFile(t, "a.go"))
 		}
 	}
 }

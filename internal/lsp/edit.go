@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf16"
@@ -48,11 +49,15 @@ func (w workspaceEdit) byFile() (map[string][]textEdit, error) {
 	return out, nil
 }
 
+// loneCR finds a carriage return without a line feed. The protocol calls that a
+// line end and gopls does not, so its line numbers would not be kode's.
+var loneCR = regexp.MustCompile(`\r([^\n]|$)`)
+
 // lineStarts returns the byte offset of every line of content.
 func lineStarts(content string) []int {
 	starts := []int{0}
 	for i := 0; i < len(content); i++ {
-		if content[i] == '\n' || content[i] == '\r' && !strings.HasPrefix(content[i+1:], "\n") {
+		if content[i] == '\n' {
 			starts = append(starts, i+1)
 		}
 	}
@@ -153,6 +158,9 @@ func (m *Manager) fileChanges(ctx context.Context, f openFile, edit workspaceEdi
 		if err != nil {
 			return nil, err
 		}
+		if loneCR.MatchString(old) {
+			return nil, fmt.Errorf("%s has a carriage return without a line feed, which language servers count differently as a line end; use edit_file there", rel)
+		}
 		changed, err := applyTextEdits(old, edits[rel])
 		if err != nil {
 			return nil, fmt.Errorf("the server's edit of %s does not fit the file: %w", rel, err)
@@ -192,8 +200,11 @@ type codeAction struct {
 // usable reports whether kode can make the change itself. A command would run
 // in the server, which may do anything with it.
 func (a codeAction) usable() bool {
-	return a.Command == nil && a.Disabled == nil && (a.Edit != nil || a.Data != nil)
+	return !present(a.Command) && !present(a.Disabled) && (a.Edit != nil || present(a.Data))
 }
+
+// present reports whether a server sent the field: some send null for none.
+func present(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
 
 // codeActions returns what the server offers at the column of the request, or
 // for its whole line when it has none, and how many of them need a command.
@@ -232,7 +243,7 @@ func (m *Manager) codeActions(ctx context.Context, column int, f openFile) (usab
 		switch {
 		case a.usable():
 			usable = append(usable, a)
-		case a.Command != nil:
+		case present(a.Command):
 			commands++
 		}
 	}
@@ -276,7 +287,7 @@ func (m *Manager) applyCodeAction(ctx context.Context, req EditRequest, f openFi
 			return workspaceEdit{}, err
 		}
 	}
-	if a.Edit == nil || a.Command != nil {
+	if a.Edit == nil || present(a.Command) {
 		return workspaceEdit{}, errors.New("this action runs a command in the server, which kode does not do")
 	}
 	return *a.Edit, nil
