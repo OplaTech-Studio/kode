@@ -122,6 +122,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			Config:        a.Config,
 			Workspace:     wtWS,
 			WorkspaceRoot: wtRoot,
+			MainWorktree:  a.Workspace.WorktreeRoot,
 		})
 		if err != nil {
 			return fail(err)
@@ -160,7 +161,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			SandboxStatus:    a.SandboxStatus,
 			SelfExecutable:   a.SelfExecutable,
 			OnApprovalNeeded: wtReg.NotifyApprovalNeeded,
-			TrustRoot:        a.Workspace.WorktreeRoot,
+			MainWorktree:     a.Workspace.WorktreeRoot,
 		})
 		if err != nil {
 			return fail(err)

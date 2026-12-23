@@ -118,9 +118,9 @@ type ManagerOptions struct {
 	LaunchWait       time.Duration
 	OnPauseChange    func(ui.DebugPauseState)
 	OnApprovalNeeded func(ctx context.Context, message string)
-	// TrustRoot is the checkout whose trust record counts when Workspace is a
-	// task worktree of it. Empty: Workspace's own.
-	TrustRoot string
+	// MainWorktree is the checkout Workspace is a task worktree of: its trust
+	// record counts, and no adapter is taken from it. Empty: Workspace's own.
+	MainWorktree string
 }
 
 type activeSession struct {
@@ -147,6 +147,7 @@ type Manager struct {
 	trustRoot     string
 	guards        []*pathguard.Guard
 	defaultAuth   *agent.Authorizer
+	untrusted     []*pathguard.Guard // of the directories no adapter is taken from
 	approver      Approver
 	trustPath     string
 	adapters      []AdapterSpec
@@ -178,6 +179,10 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		return nil, fmt.Errorf("dap: %w", err)
 	}
 	adapters := slices.Clone(opts.Adapters)
+	untrusted, err := pathguard.NewEach(opts.Workspace.HomeDir, append(slices.Clone(opts.Workspace.AddedDirs), opts.Workspace.WorktreeRoot, opts.MainWorktree)...)
+	if err != nil {
+		return nil, fmt.Errorf("dap: %w", err)
+	}
 	if len(adapters) == 0 {
 		adapters = DefaultAdapters()
 	}
@@ -198,12 +203,13 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	return &Manager{
 		cfg:           opts.Config,
-		trustRoot:     cmp.Or(opts.TrustRoot, canonWT),
+		trustRoot:     cmp.Or(opts.MainWorktree, canonWT),
 		ws:            opts.Workspace,
 		wsRoot:        opts.WorkspaceRoot,
 		canonWorktree: canonWT,
 		guards:        guards,
 		defaultAuth:   opts.Authorizer,
+		untrusted:     untrusted,
 		approver:      opts.Approver,
 		trustPath:     config.DebugTrustPath(opts.Workspace),
 		adapters:      adapters,
@@ -1172,12 +1178,9 @@ func (m *Manager) validateAdapterCandidate(spec AdapterSpec, cand string, withHa
 }
 
 func (m *Manager) insideWorktreeOrKodeHome(p string) bool {
-	for i, g := range m.guards {
+	for _, g := range slices.Concat(m.guards, m.untrusted) {
 		loc, err := g.Locate(p)
-		if err != nil || loc.InKodeHome {
-			return true
-		}
-		if i == 0 && (loc.InWorktree || loc.InGitMetadata) {
+		if err != nil || loc.InKodeHome || loc.InWorktree || loc.InGitMetadata {
 			return true
 		}
 	}

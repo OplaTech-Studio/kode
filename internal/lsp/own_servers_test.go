@@ -2,7 +2,10 @@ package lsp_test
 
 import (
 	"context"
+	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -91,5 +94,35 @@ func TestServersOfTheUsersChoiceNeedATrustedProject(t *testing.T) {
 	env := newLSPTestEnv(t, lspEnvOptions{cfg: &cfg})
 	if out := env.postEdit(t, t.Context(), "a.go", "undefinedIdent\n"); out != "" || env.spawns.Load() != 0 {
 		t.Fatalf("a server of the user's started in an untrusted project: %q", out)
+	}
+}
+
+// Agents write to added directories, and the repository to the checkout that a
+// task worktree belongs to, so no server is taken from either.
+func TestNoServerIsTakenFromTheOtherDirectoriesOfAProject(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	server := filepath.Join(dir, "bin", "gopls")
+	if err := errors.Join(os.Mkdir(filepath.Dir(server), 0o700), os.WriteFile(server, []byte("#!/bin/sh\n"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	withAdded := newLSPWorkspace(t)
+	withAdded.AddedDirs = []string{dir}
+	for name, tc := range map[string]struct {
+		opts lspEnvOptions
+		want int32
+	}{
+		"main checkout": {lspEnvOptions{mainWorktree: dir}, 0},
+		"added":         {lspEnvOptions{ws: &withAdded}, 0},
+		"elsewhere":     {lspEnvOptions{}, 1},
+	} {
+		tc.opts.lookPath = func(string) (string, error) { return server, nil }
+		env := newLSPTestEnv(t, tc.opts)
+		if _, _, err := env.mgr.PostEditDiagnostics(t.Context(), "main.go", "package main\n"); err != nil {
+			t.Fatal(err)
+		}
+		if n := env.spawns.Load(); n != tc.want {
+			t.Errorf("%s: %d servers started, want %d", name, n, tc.want)
+		}
 	}
 }

@@ -467,14 +467,15 @@ type lspTestEnv struct {
 }
 
 type lspEnvOptions struct {
-	cfg      *config.Config
-	fake     fakeOpts
-	approver lsp.Approver
-	diagWait time.Duration
-	callWait time.Duration
-	starter  lsp.Starter
-	lookPath func(string) (string, error)
-	ws       *config.WorkspacePaths
+	cfg          *config.Config
+	fake         fakeOpts
+	approver     lsp.Approver
+	diagWait     time.Duration
+	callWait     time.Duration
+	starter      lsp.Starter
+	lookPath     func(string) (string, error)
+	ws           *config.WorkspacePaths
+	mainWorktree string
 }
 
 func newLSPWorkspace(t *testing.T) config.WorkspacePaths {
@@ -539,6 +540,7 @@ func newLSPTestEnv(t *testing.T, o lspEnvOptions) *lspTestEnv {
 		Workspace:     env.ws,
 		WorkspaceRoot: wsRoot,
 		LookPath:      lookPath,
+		MainWorktree:  o.mainWorktree,
 		Starter:       starter,
 		DiagWait:      o.diagWait,
 		CallWait:      o.callWait,

@@ -177,7 +177,7 @@ func (e *dapEnv) newManager(t *testing.T, searchPath string) *dap.Manager {
 		CallWait:      400 * time.Millisecond,
 		LaunchWait:    800 * time.Millisecond,
 		Inspect:       e.inspect,
-		TrustRoot:     e.trustRoot,
+		MainWorktree:  e.trustRoot,
 		Starter: func(_ context.Context, _ context.Context, adapter dap.ResolvedAdapter, _ config.WorkspacePaths, _ []string) (io.ReadWriteCloser, error) {
 			e.spawned.Add(1)
 			e.lastBin.Store(adapter.BinaryPath)

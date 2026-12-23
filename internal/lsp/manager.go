@@ -104,6 +104,9 @@ type ManagerOptions struct {
 	// repository code. Nil means no one can answer: such servers are skipped
 	// with one hint per language.
 	Approver Approver
+	// MainWorktree is the checkout Workspace is a task worktree of. No server is
+	// taken from it either. Empty: Workspace's own.
+	MainWorktree string
 }
 
 type serverState uint8
@@ -156,6 +159,7 @@ type Manager struct {
 	wsRoot        *os.Root
 	canonWorktree string
 	guards        []*pathguard.Guard
+	untrusted     []*pathguard.Guard // of the directories no server is taken from
 	catalog       []languageEntry
 	lookPath      func(string) (string, error)
 	starter       Starter
@@ -277,6 +281,10 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lsp: %w", err)
 	}
+	untrusted, err := pathguard.NewEach(opts.Workspace.HomeDir, append(slices.Clone(opts.Workspace.AddedDirs), opts.Workspace.WorktreeRoot, opts.MainWorktree)...)
+	if err != nil {
+		return nil, fmt.Errorf("lsp: %w", err)
+	}
 	lookFn := opts.LookPath
 	if lookFn == nil {
 		lookFn = exec.LookPath
@@ -304,6 +312,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		wsRoot:        opts.WorkspaceRoot,
 		canonWorktree: canonWT,
 		guards:        guards,
+		untrusted:     untrusted,
 		catalog:       catalogFor(opts.Config.LSP.Servers),
 		lookPath:      lookFn,
 		starter:       startFn,
@@ -771,12 +780,17 @@ func (m *Manager) findSafeBinary(lang string) binaryLookup {
 	return result
 }
 
-// insideWorktree reports whether p resolves inside the worktree by file
-// identity; an unresolvable path counts as inside, failing closed.
+// insideWorktree reports whether p resolves, by file identity, inside a
+// directory that agents or the repository write: the worktree, the checkout it
+// is a task worktree of, or an added one. An unresolvable path counts as inside,
+// failing closed.
 func (m *Manager) insideWorktree(p string) bool {
-	loc, err := m.guards[0].Locate(p)
-	return err != nil || loc.InWorktree
+	return slices.ContainsFunc(m.untrusted, func(g *pathguard.Guard) bool {
+		loc, err := g.Locate(p)
+		return err != nil || loc.InWorktree
+	})
 }
+
 func (m *Manager) resolveConfinedPath(rawPath string) (relOS string, slashRel string, err error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
