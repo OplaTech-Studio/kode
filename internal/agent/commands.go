@@ -49,7 +49,7 @@ var editCmds = map[string]cmdSpec{
 var interpreters = map[string]bool{
 	"eval": true, "sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "csh": true,
 	"tcsh": true, "fish": true, "su": true, "sandbox-exec": true, "ssh": true, "source": true, ".": true,
-	"trap": true, "emulate": true, "alias": true,
+	"trap": true, "emulate": true, "alias": true, "compgen": true, "complete": true,
 	"watch": true, "setsid": true, "script": true, "chroot": true, "unbuffer": true, "osascript": true,
 }
 
@@ -88,12 +88,14 @@ func (e *evaluation) runsCode(view []string) bool {
 	return interpreters[cmd] || codeRunners[strings.TrimRight(cmd, "0123456789.")] || e.scriptRunsCode(view)
 }
 
-// scriptRunsCode judges sed and awk, which take their code as an argument.
+// scriptRunsCode judges the commands that take code as an argument.
 func (e *evaluation) scriptRunsCode(view []string) bool {
 	if len(view) == 2 && (view[1] == "--version" || view[1] == "--help") {
 		return false
 	}
 	switch foldName(view[0]) {
+	case "mapfile", "readarray": // bash runs the callback of -C
+		return slices.ContainsFunc(view[1:], func(arg string) bool { return strings.HasPrefix(arg, "-") && strings.Contains(arg, "C") })
 	case "sed", "gsed":
 		_, plain := e.sedDialectOK(view[1:], false, false)
 		return !plain

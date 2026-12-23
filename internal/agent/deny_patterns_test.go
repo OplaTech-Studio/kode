@@ -14,6 +14,7 @@ func denyAuthorizer(t *testing.T, root string, perms config.PermissionsConfig) *
 	t.Helper()
 	perms.DefaultMode = "auto"
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell:  "zsh",
 		Config: perms, WorktreeRoot: root, HomeKodeDir: filepath.Join(root, "home"), SandboxAvailable: true,
 	})
 	if err != nil {

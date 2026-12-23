@@ -53,6 +53,7 @@ func newFixture(t testing.TB, permCfg config.PermissionsConfig, sandboxAvailable
 	}
 	permFile := filepath.Join(kodeHome, "projects", "-repo", "permissions.yaml")
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell:               "zsh",
 		Config:              permCfg,
 		WorktreeRoot:        worktree,
 		HomeKodeDir:         kodeHome,
@@ -936,6 +937,7 @@ func TestTaskAuthorizerRootedAtItsWorktreeTreatsItAsInside(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell:               "zsh",
 		Config:              config.PermissionsConfig{DefaultMode: "auto"},
 		WorktreeRoot:        main,
 		HomeKodeDir:         kodeHome,

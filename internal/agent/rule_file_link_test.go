@@ -34,6 +34,7 @@ func TestRootRulesLinkToADeniedFileStaysOut(t *testing.T) {
 			t.Fatal(err)
 		}
 		auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+			Shell:        "zsh",
 			Config:       config.PermissionsConfig{DefaultMode: "auto", DenyPaths: []string{"secrets/"}},
 			WorktreeRoot: root, HomeKodeDir: filepath.Join(root, "home"), SandboxAvailable: true,
 		})

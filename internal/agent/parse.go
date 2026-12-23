@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -14,6 +15,54 @@ import (
 // held to the safe-literal rules below, which keep the two from disagreeing.
 func parseShell(cmd string) (*syntax.File, error) {
 	return syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+}
+
+// parseCommand is parseShell for a command that shell will run. It fails when
+// that shell may read it another way.
+func parseCommand(shell, cmd string) (*syntax.File, error) {
+	if posixShells[shell] && !posixReads(cmd) {
+		return nil, fmt.Errorf("%s may not read this as bash does", shell)
+	}
+	return parseShell(cmd)
+}
+
+// posixDecls are the declarations every sh knows, which bash's parser takes
+// for syntax.
+var posixDecls = map[string]bool{"export": true, "readonly": true, "local": true}
+
+// posixReads reports whether a POSIX shell reads cmd as bash does. What stands
+// behind the name sh differs by system: to dash "$'a\'" is a closed quote, "[["
+// a program and "&>" a background job, to busybox they are what they are to
+// bash. A command that depends on it hides from the rules what it runs.
+func posixReads(cmd string) bool {
+	shape := func(lang syntax.LangVariant) (nodes []string) {
+		prog, err := syntax.NewParser(syntax.Variant(lang)).Parse(strings.NewReader(cmd), "")
+		if err != nil {
+			return nil
+		}
+		same := map[syntax.Node]bool{} // means the same to both, though not to the parser
+		syntax.Walk(prog, func(n syntax.Node) bool {
+			kind := fmt.Sprintf("%T", n)
+			switch n := n.(type) {
+			case nil, *syntax.Word, *syntax.Lit:
+				return true
+			case *syntax.DeclClause:
+				if posixDecls[n.Variant.Value] {
+					kind = "*syntax.CallExpr"
+					for _, arg := range n.Args {
+						same[arg] = true
+					}
+				}
+			}
+			if !same[n] {
+				nodes = append(nodes, fmt.Sprintf("%s %d-%d", kind, n.Pos().Offset(), n.End().Offset()))
+			}
+			return true
+		})
+		return nodes
+	}
+	nodes := shape(syntax.LangPOSIX)
+	return nodes != nil && slices.Equal(nodes, shape(syntax.LangBash))
 }
 
 // flattenStmt splits top-level &&, ||, ;, |, |& and newlines into leaf
@@ -456,15 +505,30 @@ func unescape(s, only string) string {
 	return sb.String()
 }
 
+// subscriptCode is a quoted array subscript with a substitution in it, as in
+// let 'a[$(cmd)]=1': zsh and bash run it wherever they read a variable name or
+// arithmetic.
+var subscriptCode = regexp.MustCompile("[A-Za-z0-9_]\\[[^\\]]*(\\$\\(|`)")
+
+func hidesSubscriptCode(w *syntax.Word) bool {
+	text, _ := literalText(w)
+	return subscriptCode.MatchString(text)
+}
+
 // shells take a script string with -c, or read one from a here-document, a
 // here-string or standard input when given no script file.
-var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true}
+var shells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ash": true, "ksh": true}
+
+// posixShells are the names behind which a shell without the syntax of bash
+// may stand.
+var posixShells = map[string]bool{"sh": true, "dash": true, "ash": true}
 
 // shellString finds the script a statement runs from a string: a shell's -c
 // argument, eval's arguments, or a here-document or here-string fed to a shell
 // without a script file. found is false for every other statement, a shell
 // running a script file included. readable is false when the string holds an
-// expansion or arrives on standard input. word is the argument or
+// expansion, arrives on standard input, or may mean something else to the shell
+// that runs it. word is the argument or
 // here-document holding the script, when there is one.
 func shellString(st *syntax.Stmt) (script string, word *syntax.Word, found, readable bool) {
 	call, ok := st.Cmd.(*syntax.CallExpr)
@@ -476,10 +540,11 @@ func shellString(st *syntax.Stmt) (script string, word *syntax.Word, found, read
 	for _, view := range ruleViews(argv) {
 		name := normCmd(view[0])
 		if name == "eval" {
-			return strings.Join(view[1:], " "), nil, true, !words.gaps
+			script = strings.Join(view[1:], " ")
+			return script, nil, true, !words.gaps && posixReads(script)
 		}
 		if shells[name] {
-			return shellInput(st, argv, len(argv)-len(view), words.gaps)
+			return shellScript(st, argv, len(argv)-len(view), words.gaps)
 		}
 	}
 	// A launcher kode has no table for may start a shell too: "flock x sh -c y".
@@ -490,7 +555,7 @@ func shellString(st *syntax.Stmt) (script string, word *syntax.Word, found, read
 			continue
 		}
 		if i, hasC := shellOperand(argv[at+1:]); hasC && (i >= 0 || words.gaps) || i < 0 && here {
-			return shellInput(st, argv, at, words.gaps)
+			return shellScript(st, argv, at, words.gaps)
 		}
 	}
 	// A shell after a word kode cannot read: "env $E sh -c x".
@@ -514,8 +579,14 @@ func namesShell(st *syntax.Stmt) bool {
 	})
 }
 
-// shellInput is shellString for the shell named by argv[at], argv being the
+// shellScript is shellString for the shell named by argv[at], argv being the
 // readable words the statement starts with and gaps set when more follow.
+func shellScript(st *syntax.Stmt, argv []string, at int, gaps bool) (script string, word *syntax.Word, found, readable bool) {
+	script, word, found, readable = shellInput(st, argv, at, gaps)
+	return script, word, found, readable && (!posixShells[normCmd(argv[at])] || posixReads(script))
+}
+
+// shellInput finds the script itself, whatever shell will read it.
 func shellInput(st *syntax.Stmt, argv []string, at int, gaps bool) (script string, word *syntax.Word, found, readable bool) {
 	call := st.Cmd.(*syntax.CallExpr)
 	i, hasC := shellOperand(argv[at+1:])

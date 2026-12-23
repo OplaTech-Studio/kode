@@ -106,6 +106,7 @@ func setupRealWorkspaceTools(
 		},
 	}
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell:               "zsh",
 		Config:              cfg.Permissions,
 		WorktreeRoot:        ws.WorktreeRoot,
 		HomeKodeDir:         ws.HomeDir,

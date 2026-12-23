@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 const maxPersistableSubcommands = 5
@@ -79,6 +81,7 @@ type AuthorizerOptions struct {
 	HomeKodeDir         string
 	PermissionsFilePath string
 	SandboxAvailable    bool
+	Shell               string // what runs the commands; "" is procgroup.DefaultShell
 	// GlobalConfigPath is ~/.kode/config.yaml, where /permissions saves rules
 	// for every project; empty leaves those rules read-only.
 	GlobalConfigPath string
@@ -107,6 +110,7 @@ type Authorizer struct {
 	sandboxAvailable bool
 	isSubagent       bool
 	readOnly         bool
+	shell            string
 	extraDeny        [][]string // a sub-agent's own deny rules
 	session          *sessionPolicy
 }
@@ -267,6 +271,7 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 		userHome:         userHome,
 		projectTmp:       projectTmpDir(opts.PermissionsFilePath),
 		sandboxAvailable: opts.SandboxAvailable,
+		shell:            cmp.Or(opts.Shell, procgroup.DefaultShell().Name),
 		session:          session,
 	}, nil
 }

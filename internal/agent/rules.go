@@ -274,6 +274,9 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 		case *syntax.Word:
 			if !data[n] {
 				why = cmp.Or(e.deniedWord(n, pathCandidates))
+				if hidesSubscriptCode(n) {
+					why = cmp.Or(why, hiddenSubscript)
+				}
 			}
 		}
 		near = cmp.Or(near, why)

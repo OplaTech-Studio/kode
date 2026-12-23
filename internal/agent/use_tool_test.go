@@ -183,7 +183,7 @@ func TestUseToolInSubagents(t *testing.T) {
 				return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: agent.UseToolName, Arguments: string(args)}}}}
 			}}
 			dir := t.TempDir()
-			auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Config: config.PermissionsConfig{DefaultMode: "auto"}, WorktreeRoot: dir})
+			auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Shell: "zsh", Config: config.PermissionsConfig{DefaultMode: "auto"}, WorktreeRoot: dir})
 			if err != nil {
 				t.Fatal(err)
 			}
