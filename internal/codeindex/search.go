@@ -664,7 +664,7 @@ func (idx *Indexer) leftOut(ctx context.Context, pathPrefix string, exclude func
 	}
 	n := 0
 	for rel := range files {
-		if (pathPrefix == "" || rel == pathPrefix || strings.HasPrefix(rel, pathPrefix+"/")) && exclude(rel) {
+		if (pathPrefix == "" || pathguard.LexicallyWithin(pathPrefix, rel)) && exclude(rel) {
 			n++
 		}
 	}

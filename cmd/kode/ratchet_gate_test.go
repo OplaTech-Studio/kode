@@ -1,53 +1,42 @@
 package main
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v3"
 )
 
 // Ratchet: the debt lists and budgets are files in the repository, so a change
 // could raise its own limit and pass the gate that reads it. `make ratchet`
 // compares them with the merge base: debt only shrinks, a raised budget states
-// a new reason, linters and checks stay, and a new linter exclusion needs an
-// allow entry. A rule the base does not have yet may bring its existing debt.
+// a new reason, checks stay, and any change of the linter config that could
+// loosen it needs an allow entry. A rule the base does not have yet may bring
+// its existing debt.
 
 const (
 	ratchetSubcommand  = "ratchet"
 	gatePackageDir     = "cmd/kode"
 	deadcodeDebtPath   = "testdata/deadcode_baseline.txt"
 	golangciConfigPath = ".golangci.yml"
-	ruleLintExclusion  = "lint-exclusion"
+	ruleLintConfig     = "lint-config"
+	ruleDeadcode       = "deadcode"
 )
-
-func init() { testSubcommands[ratchetSubcommand] = runRatchet }
 
 // ratchetState is every file that can loosen a gate, read from one tree.
 type ratchetState struct {
-	checks   []string // the checks the error ledger names
-	quality  qualityBaseline
-	deadcode string
-	budgets  resourceBudgets
-	lint     lintConfig
-}
-
-type lintConfig struct {
-	Linters struct {
-		Enable     []string `yaml:"enable"`
-		Disable    []string `yaml:"disable"`
-		Exclusions struct {
-			Paths   []string         `yaml:"paths"`
-			Presets []string         `yaml:"presets"`
-			Rules   []map[string]any `yaml:"rules"`
-		} `yaml:"exclusions"`
-	} `yaml:"linters"`
+	checks  []string        // the checks the error ledger names
+	quality qualityBaseline // the dead code list included
+	budgets resourceBudgets
+	lint    lintLeaves
+	gates   map[string]string // the files that hold the gates, by path
+	tests   []string          // every Test and Fuzz function, by package
 }
 
 func readRatchetState(root string) (ratchetState, error) {
@@ -66,42 +55,62 @@ func readRatchetState(root string) (ratchetState, error) {
 	for _, e := range ledger.Entries {
 		s.checks = append(s.checks, e.Checks...)
 	}
-	raw, err := os.ReadFile(filepath.Join(root, gatePackageDir, deadcodeDebtPath))
+	dead, err := readDeadcodeBaseline(filepath.Join(root, gatePackageDir, deadcodeDebtPath))
 	if err != nil {
 		return s, err
 	}
-	s.deadcode = string(raw)
-	if raw, err = os.ReadFile(filepath.Join(root, golangciConfigPath)); err != nil {
+	s.quality.Debt = append(s.quality.Debt, dead.Debt...)
+	s.quality.Allow = append(s.quality.Allow, dead.Allow...)
+	if s.gates, err = readGateFiles(root); err != nil {
 		return s, err
 	}
-	if err := yaml.Unmarshal(raw, &s.lint); err != nil {
+	if s.tests, err = readTestNames(root); err != nil {
+		return s, err
+	}
+	raw, err := os.ReadFile(filepath.Join(root, golangciConfigPath))
+	if err != nil {
+		return s, err
+	}
+	if s.lint, err = readLintLeaves(raw); err != nil {
 		return s, fmt.Errorf("parse %s: %w", golangciConfigPath, err)
 	}
 	return s, nil
 }
 
-// exclusionKeys names each linter exclusion rule by its content, so moving or
-// re-indenting one is not a change.
-func (c lintConfig) exclusionKeys() []string {
-	keys := make([]string, 0, len(c.Linters.Exclusions.Rules))
-	for _, r := range c.Linters.Exclusions.Rules {
-		raw, err := json.Marshal(r) // sorts map keys
-		if err != nil {
-			raw = fmt.Append(nil, r)
-		}
-		keys = append(keys, string(raw))
+// readDeadcodeBaseline reads the list `make deadcode` compares with as quality
+// entries, so that its debt and its exceptions are ratcheted, dated and
+// announced like the others.
+func readDeadcodeBaseline(name string) (qualityBaseline, error) {
+	var base qualityBaseline
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		return base, err
 	}
-	return keys
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if len(f) < 5 || f[0] != "debt" && f[0] != "allow" {
+			return base, fmt.Errorf("%s: each entry is: debt|allow package function review_by reason: %q", name, line)
+		}
+		e := qualityEntry{Rule: ruleDeadcode, Key: f[1] + " " + f[2], Reason: strings.Join(f[4:], " "), ReviewBy: f[3]}
+		if _, err := time.Parse(time.DateOnly, e.ReviewBy); err != nil {
+			return base, fmt.Errorf("%s: %s: review_by must be a date: %w", name, e.Key, err)
+		}
+		if f[0] == "debt" {
+			base.Debt = append(base.Debt, e)
+		} else {
+			base.Allow = append(base.Allow, e)
+		}
+	}
+	return base, nil
 }
 
-func deadcodeDebt(text string) []string {
-	var out []string
-	for line := range strings.SplitSeq(text, "\n") {
-		if f := strings.Fields(line); len(f) >= 3 && f[0] == "debt" {
-			out = append(out, f[1]+" "+f[2])
-		}
-	}
-	return out
+// ratchetFiles are the files a tree must have for the ratchet to read it.
+var ratchetFiles = []string{
+	golangciConfigPath, filepath.Join(gatePackageDir, qualityBaselinePath), filepath.Join(gatePackageDir, resourceBudgetsPath),
+	filepath.Join(gatePackageDir, errorLedgerPath), filepath.Join(gatePackageDir, deadcodeDebtPath),
 }
 
 // added returns the elements of head that base does not have.
@@ -120,9 +129,6 @@ func judgeRatchet(base, head ratchetState) []string {
 	out := slices.Concat(judgeDebtRatchet(base, head), judgeBudgetRatchet(base.budgets, head.budgets))
 	for _, c := range added(head.checks, base.checks) {
 		out = append(out, fmt.Sprintf("[%s] the check was removed from %s", c, errorLedgerPath))
-	}
-	for _, d := range added(deadcodeDebt(base.deadcode), deadcodeDebt(head.deadcode)) {
-		out = append(out, "[deadcode] "+d+" was added as debt: delete the function")
 	}
 	return append(out, judgeLintRatchet(base.lint, head.lint, head.quality.Allow)...)
 }
@@ -167,47 +173,32 @@ func judgeBudgetRatchet(base, head resourceBudgets) []string {
 	return out
 }
 
-func judgeLintRatchet(base, head lintConfig, allow []qualityEntry) []string {
-	var out []string
-	bl, hl := base.Linters, head.Linters
-	for _, l := range added(hl.Enable, bl.Enable) {
-		out = append(out, fmt.Sprintf("[%s] linter %s is no longer enabled in %s", ruleLintExclusion, l, golangciConfigPath))
-	}
-	for _, l := range slices.Concat(added(bl.Disable, hl.Disable), added(bl.Exclusions.Paths, hl.Exclusions.Paths),
-		added(bl.Exclusions.Presets, hl.Exclusions.Presets)) {
-		out = append(out, fmt.Sprintf("[%s] %s is newly disabled or excluded in %s", ruleLintExclusion, l, golangciConfigPath))
-	}
-	for _, k := range added(base.exclusionKeys(), head.exclusionKeys()) {
-		if !slices.ContainsFunc(allow, func(e qualityEntry) bool { return e.Rule == ruleLintExclusion && e.Key == k }) {
-			out = append(out, fmt.Sprintf("[%s] new exclusion in %s needs an allow entry with this rule and the key %s", ruleLintExclusion, golangciConfigPath, k))
-		}
-	}
-	return out
-}
-
 // runRatchet compares the working tree (the current directory) with the base
 // files under the directory named by the argument. `make ratchet` runs it.
 func runRatchet() {
-	fail := func(format string, a ...any) {
-		fmt.Fprintf(os.Stderr, format+"\n", a...)
+	if len(os.Args) != 3 {
+		fmt.Fprintf(os.Stderr, "usage: %s %s <directory with the base files>\n", os.Args[0], ratchetSubcommand)
 		os.Exit(1)
 	}
-	if len(os.Args) != 3 {
-		fail("usage: %s %s <directory with the base files>", os.Args[0], ratchetSubcommand)
+	if err := ratchet(os.Stdout, os.Args[2], ".", time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	base, err := readRatchetState(os.Args[2])
+}
+
+// ratchet writes what changed between two trees and returns what may not.
+func ratchet(w io.Writer, baseDir, headDir string, now time.Time) error {
+	base, err := readRatchetState(baseDir)
 	if err != nil {
-		fail("base: %v", err)
+		return fmt.Errorf("base: %w", err)
 	}
-	head, err := readRatchetState(".")
+	head, err := readRatchetState(headDir)
 	if err != nil {
-		fail("%v", err)
+		return err
 	}
-	// A new exception and overdue debt pass, but never unseen.
-	for _, e := range head.quality.Allow {
-		if !slices.ContainsFunc(base.quality.Allow, func(b qualityEntry) bool { return b.Rule == e.Rule && b.Key == e.Key }) {
-			fmt.Printf("::warning title=New quality exception::[%s] %s: %s (review by %s)\n", e.Rule, e.Key, e.Reason, e.ReviewBy)
-		}
+	// Looser limits and overdue debt may pass, but never unseen.
+	for _, line := range ratchetNotices(base, head, now) {
+		_, _ = fmt.Fprintln(w, line)
 	}
 	for _, c := range added(base.checks, head.checks) {
 		n := 0
@@ -216,15 +207,13 @@ func runRatchet() {
 				n++
 			}
 		}
-		fmt.Printf("::notice title=New quality check::%s, with %d existing violations recorded as debt\n", c, n)
-	}
-	if n := overdue(head.quality.Debt, time.Now()); n > 0 {
-		fmt.Printf("::warning title=Overdue quality debt::%d debt entries are past their review date\n", n)
+		_, _ = fmt.Fprintf(w, "::notice title=New quality check::%s, with %d existing violations recorded as debt\n", c, n)
 	}
 	if problems := judgeRatchet(base, head); len(problems) > 0 {
-		fail("%s", strings.Join(problems, "\n"))
+		return errors.New(strings.Join(problems, "\n"))
 	}
-	fmt.Printf("ratchet: %d debt entries (base %d), nothing loosened\n", len(head.quality.Debt), len(base.quality.Debt))
+	_, _ = fmt.Fprintf(w, "ratchet: %d debt entries (base %d), nothing loosened\n", len(head.quality.Debt), len(base.quality.Debt))
+	return nil
 }
 
 // overdue counts the entries whose review date has passed; the review day
@@ -239,30 +228,31 @@ func overdue(entries []qualityEntry, now time.Time) int {
 	return n
 }
 
+// ratchetFixture is a small base state for the ratchet's judges.
+func ratchetFixture() ratchetState {
+	s := ratchetState{checks: []string{ruleFuncLines, ruleClone, "deadcode"}}
+	s.quality.Debt = []qualityEntry{
+		{ruleFuncLines, "internal/p:f", 200, "debt", "2027-01-01"},
+		{"deadcode", "internal/p Old", 0, "existing", "2027-01-01"},
+	}
+	s.quality.Allow = []qualityEntry{{ruleLintSuppression, "internal/p/p.go:nolint:unconvert", 1, "platform type", "2027-01-01"}}
+	s.budgets.Prompt = []promptBudget{{"print", 100, 1000, 10, "measured"}}
+	s.budgets.Binary = []binaryBudget{{"p/a", 1000, 2, "measured"}}
+	s.gates = map[string]string{"Makefile": "check:", "cmd/kode/a_gate_test.go": "package main"}
+	s.tests = []string{"internal/p TestA"}
+	return s
+}
+
 func TestRatchetRejectsLoosening(t *testing.T) {
 	t.Parallel()
 
-	state := func() ratchetState {
-		s := ratchetState{checks: []string{ruleFuncLines, ruleClone}}
-		s.quality.Debt = []qualityEntry{{ruleFuncLines, "internal/p:f", 200, "debt", "2027-01-01"}}
-		s.deadcode = "# note\ndebt internal/p Old 2027-01-01 existing\n"
-		s.budgets.Prompt = []promptBudget{{"print", 100, 1000, 10, "measured"}}
-		s.budgets.Binary = []binaryBudget{{"p/a", 1000, 2, "measured"}}
-		s.lint.Linters.Enable = []string{"unparam", "noctx"}
-		s.lint.Linters.Exclusions.Rules = []map[string]any{{"path": "^cmd/", "linters": []any{"forbidigo"}}}
-		return s
-	}
-	addRule := func(s *ratchetState) {
-		s.lint.Linters.Exclusions.Rules = append(s.lint.Linters.Exclusions.Rules,
-			map[string]any{"text": "x is unused", "linters": []any{"unparam"}})
-	}
 	for _, tc := range []struct {
 		name   string
 		change func(*ratchetState)
 		want   string // "" when the change is allowed
 	}{
 		{"unchanged", func(*ratchetState) {}, ""},
-		{"debt paid", func(s *ratchetState) { s.quality.Debt, s.deadcode = nil, "" }, ""},
+		{"debt paid", func(s *ratchetState) { s.quality.Debt = nil }, ""},
 		{"debt lowered", func(s *ratchetState) { s.quality.Debt[0].Value = 160 }, ""},
 		{"debt raised", func(s *ratchetState) { s.quality.Debt[0].Value = 201 }, "raised from 200 to 201"},
 		{"debt added", func(s *ratchetState) {
@@ -273,29 +263,165 @@ func TestRatchetRejectsLoosening(t *testing.T) {
 			s.quality.Debt = append(s.quality.Debt, qualityEntry{"new-rule", "internal/p:f", 0, "debt", "2027-01-01"})
 		}, ""},
 		{"check removed", func(s *ratchetState) { s.checks = s.checks[1:] }, "[func-lines] the check was removed"},
-		{"dead function added as debt", func(s *ratchetState) { s.deadcode += "debt internal/p New 2027-01-01 later\n" }, "internal/p New was added"},
+		{"dead function added as debt", func(s *ratchetState) {
+			s.quality.Debt = append(s.quality.Debt, qualityEntry{"deadcode", "internal/p New", 0, "later", "2027-01-01"})
+		}, "internal/p New was added"},
 		{"prompt budget raised silently", func(s *ratchetState) { s.budgets.Prompt[0].Tools = 11 }, "print was raised with the old reason"},
+		{"system prompt raised silently", func(s *ratchetState) { s.budgets.Prompt[0].SystemBytes++ }, "print was raised with the old reason"},
+		{"tool schemas raised silently", func(s *ratchetState) { s.budgets.Prompt[0].ToolSchemaBytes++ }, "print was raised with the old reason"},
+		{"binary budget raised silently", func(s *ratchetState) { s.budgets.Binary[0].StrippedBytes++ }, "p/a was raised"},
 		{"prompt budget raised with a reason", func(s *ratchetState) {
 			s.budgets.Prompt[0].Tools, s.budgets.Prompt[0].Reason = 11, "new tool"
 		}, ""},
 		{"binary drift widened silently", func(s *ratchetState) { s.budgets.Binary[0].MaxDriftPercent = 20 }, "p/a was raised"},
-		{"linter removed", func(s *ratchetState) { s.lint.Linters.Enable = []string{"noctx"} }, "linter unparam is no longer enabled"},
-		{"default linter disabled", func(s *ratchetState) { s.lint.Linters.Disable = []string{"errcheck"} }, "errcheck is newly disabled"},
-		{"path excluded", func(s *ratchetState) { s.lint.Linters.Exclusions.Paths = []string{"internal/ui"} }, "internal/ui is newly disabled or excluded"},
-		{"exclusion rule added", addRule, "needs an allow entry"},
-		{"exclusion rule added with an allow entry", func(s *ratchetState) {
-			addRule(s)
-			s.quality.Allow = []qualityEntry{{ruleLintExclusion, `{"linters":["unparam"],"text":"x is unused"}`, 0, "interface", "2027-01-01"}}
-		}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			head := state()
+			head := ratchetFixture()
 			tc.change(&head)
-			got := strings.Join(judgeRatchet(state(), head), "\n")
+			got := strings.Join(judgeRatchet(ratchetFixture(), head), "\n")
 			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 				t.Fatalf("judgeRatchet = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A list that reads as empty has nothing to lose, so the ratchet would pass
+// without comparing anything.
+func TestRatchetReadsEveryFileItCompares(t *testing.T) {
+	t.Parallel()
+
+	root := repoRootDir(t)
+	s, err := readRatchetState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaves := func(prefix string) int {
+		n := 0
+		for leaf := range s.lint {
+			if strings.HasPrefix(leaf, prefix) {
+				n++
+			}
+		}
+		return n
+	}
+	for name, n := range map[string]int{
+		"debt": len(s.quality.Debt), "allow": len(s.quality.Allow), "checks": len(s.checks),
+		"prompt budgets": len(s.budgets.Prompt), "binary budgets": len(s.budgets.Binary),
+		"linters": leaves("linters.enable[]="), "exclusions": leaves(lintExclusionRules),
+		"gate files": len(s.gates), "tests": len(s.tests),
+	} {
+		if n == 0 {
+			t.Errorf("no %s read from the repository", name)
+		}
+	}
+	// Any test file of the gates' package shares their variables.
+	if _, ok := s.gates["cmd/kode/app_test.go"]; !ok {
+		t.Error("the other test files of cmd/kode are not among the gate files")
+	}
+	// go.mod decides what ./... matches, so a change to it is announced.
+	if _, ok := s.gates["go.mod"]; !ok {
+		t.Error("go.mod is not among the gate files")
+	}
+	// The dead code debt may reach zero, so it is counted against its file.
+	lines, dead := 0, 0
+	for line := range strings.SplitSeq(readRepoFile(t, filepath.Join(gatePackageDir, deadcodeDebtPath)), "\n") {
+		if strings.HasPrefix(line, "debt ") || strings.HasPrefix(line, "allow ") {
+			lines++
+		}
+	}
+	for _, e := range slices.Concat(s.quality.Debt, s.quality.Allow) {
+		if e.Rule == ruleDeadcode {
+			dead++
+		}
+	}
+	if dead != lines {
+		t.Errorf("read %d dead code entries of %d", dead, lines)
+	}
+}
+
+// The judges are only worth what the run calls: a loosened linter and a new
+// exception must both come out of a comparison of two trees.
+func TestRatchetRunJudgesAndAnnounces(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	tree := func(edit func(name, content string) string) string {
+		dir := t.TempDir()
+		for _, f := range ratchetFiles {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(edit(f, readRepoFile(t, f))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	base := tree(func(_, content string) string { return content })
+	head := tree(func(name, content string) string {
+		switch name {
+		case golangciConfigPath:
+			return strings.Replace(content, "    - noctx\n", "", 1)
+		case filepath.Join(gatePackageDir, deadcodeDebtPath):
+			return content + "allow internal/p Later 2027-01-01 used by the next change\n"
+		}
+		return content
+	})
+
+	var out strings.Builder
+	if err := ratchet(&out, base, base, now); err != nil || !strings.Contains(out.String(), "nothing loosened") {
+		t.Fatalf("a tree against itself: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	err := ratchet(&out, base, head, now)
+	if err == nil || !strings.Contains(err.Error(), "[lint-config] - linters.enable[]=\"noctx\"") {
+		t.Errorf("a linter switched off: %v", err)
+	}
+	if !strings.Contains(out.String(), "Changed quality exceptions") || !strings.Contains(out.String(), "internal/p Later") {
+		t.Errorf("a new exception is not announced:\n%s", out.String())
+	}
+}
+
+// Any test file of this package can write the table of helper programs, so
+// the gates' own commands are not looked up in it.
+func TestATestFileCannotReplaceAGateCommand(t *testing.T) {
+	// Not parallel: it writes the table that other tests read.
+	for name, want := range map[string]func(){ratchetSubcommand: runRatchet, binaryBudgetSubcommand: runBinaryBudget} {
+		was, had := testSubcommands[name]
+		testSubcommands[name] = func() {}
+		got := subcommand(name)
+		if had {
+			testSubcommands[name] = was
+		} else {
+			delete(testSubcommands, name)
+		}
+		if got == nil || reflect.ValueOf(got).Pointer() != reflect.ValueOf(want).Pointer() {
+			t.Errorf("%s: a write to the table replaced the gate", name)
+		}
+	}
+}
+
+// Nothing to read is an error, not an empty list.
+func TestRatchetNeedsEveryFileItCompares(t *testing.T) {
+	t.Parallel()
+
+	for _, missing := range ratchetFiles {
+		dir := t.TempDir()
+		for _, f := range ratchetFiles {
+			if f == missing {
+				continue
+			}
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(readRepoFile(t, f)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := readRatchetState(dir); err == nil {
+			t.Errorf("%s is missing, but the ratchet reads on", missing)
+		}
 	}
 }

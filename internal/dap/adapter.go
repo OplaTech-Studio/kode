@@ -100,6 +100,9 @@ func delveAdapterSpec() AdapterSpec {
 				// The sandbox keeps .git read-only, so VCS stamping (which runs
 				// git and may refresh the index) cannot work there.
 				"buildFlags": "-buildvcs=false",
+				// Without this the program writes to dlv's own stdout and
+				// stderr, which nothing shows; "remote" sends output events.
+				"outputMode": "remote",
 			}
 			if strings.TrimSpace(target.ScratchDir) != "" {
 				launch["output"] = filepath.Join(target.ScratchDir, "__kode_debug_bin")

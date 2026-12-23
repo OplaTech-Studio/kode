@@ -182,12 +182,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/mcp:parseHTTPMediaType ~ internal/tools:parseMediaTypeLower",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/slash:Catalog.isAllowedUserSkillFile ~ internal/slash:Catalog.isAllowedUserSkillRoot",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -334,13 +328,6 @@
       "rule": "cognitive",
       "key": "cmd/kode:artifactUI.command",
       "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "cmd/kode:checkNoDirectTerminalOutput",
-      "value": 42,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -879,7 +866,7 @@
     {
       "rule": "cognitive",
       "key": "internal/mcp:Manager.CallTool",
-      "value": 48,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -893,7 +880,7 @@
     {
       "rule": "cognitive",
       "key": "internal/mcp:NewManager",
-      "value": 46,
+      "value": 39,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -915,13 +902,6 @@
       "rule": "cognitive",
       "key": "internal/mcp:TestRedTeamHangingServersTimeoutAndReapProcessGroup",
       "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/mcp:httpClient.extractResponseFromSSE",
-      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1712,7 +1692,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/mcp:Manager.CallTool",
-      "value": 39,
+      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1990,6 +1970,13 @@
       "review_by": "2027-03-31"
     },
     {
+      "rule": "dead-declaration",
+      "key": "internal/dap:AllToolNames",
+      "value": 1,
+      "reason": "existing unused variable when this rule was added: delete it",
+      "review_by": "2027-03-31"
+    },
+    {
       "rule": "file-lines",
       "key": "internal/browser/manager.go",
       "value": 1883,
@@ -2006,14 +1993,14 @@
     {
       "rule": "file-lines",
       "key": "internal/dap/manager.go",
-      "value": 1988,
+      "value": 1877,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "file-lines",
       "key": "internal/mcp/manager.go",
-      "value": 1656,
+      "value": 1503,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2041,7 +2028,7 @@
     {
       "rule": "func-lines",
       "key": "cmd/kode:TestArchitectureGatesRejectViolations",
-      "value": 259,
+      "value": 214,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2300,7 +2287,7 @@
     {
       "rule": "func-lines",
       "key": "internal/mcp:Manager.CallTool",
-      "value": 203,
+      "value": 184,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2513,20 +2500,332 @@
       "value": 2,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/agent:kernelReadOK",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/agent:within",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:hasBlockedInternalSegment",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/memory:unseenCandidateAncestors",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/sandbox:addWritablePath",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/sandbox:collectAllowedReadPaths",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/sandbox:collectDeniedAncestors",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/sandbox:underAny",
+      "value": 1,
+      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-cut-by-validation",
+      "key": "internal/agent:capPinnedMemory",
+      "value": 1,
+      "reason": "existing cut cleaned up by validation when this rule was added: use textutil.TruncateUTF8",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-cut-by-validation",
+      "key": "internal/codeindex:embeddingInput",
+      "value": 1,
+      "reason": "existing cut cleaned up by validation when this rule was added: use textutil.TruncateUTF8",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-cut-by-validation",
+      "key": "internal/tools:HTMLToMarkdown",
+      "value": 1,
+      "reason": "existing cut cleaned up by validation when this rule was added: use textutil.TruncateUTF8",
+      "review_by": "2027-03-31"
     }
   ],
   "allow": [
     {
+      "rule": "exit-before-tests",
+      "key": "cmd/kode:TestMain",
+      "value": 2,
+      "reason": "the test binary doubles as kode and as the gate subcommands; both leave from TestMain before the tests run",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "exit-before-tests",
+      "key": "internal/mcp:TestMain",
+      "value": 4,
+      "reason": "the test binary doubles as the MCP server processes the tests start; each leaves from TestMain before the tests run",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "lint-config",
+      "key": "+ linters.exclusions.rules[]={\"linters\":[\"forbidigo\"],\"path\":\"^cmd/kode/main\\\\.go$\",\"text\":\"propagate caller ctx\"}",
+      "reason": "main creates the root context that every other caller receives",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "lint-config",
+      "key": "+ linters.exclusions.rules[]={\"linters\":[\"forbidigo\"],\"path\":\"^internal/httpclient/\",\"text\":\"use internal/httpclient\"}",
+      "reason": "internal/httpclient builds the shared client that the rule sends everyone else to",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "lint-config",
+      "key": "+ linters.exclusions.rules[]={\"linters\":[\"unparam\"],\"text\":\"^(\\\\(\\\\*?\\\\w+\\\\)\\\\.)?[A-Z]\\\\w* - result \\\\d+ \\\\(error\\\\) is always nil$\"}",
+      "reason": "an exported method returns the error its interface asks for even when it cannot fail",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "lint-config",
+      "key": "+ linters.settings.unparam.check-exported=true",
+      "reason": "turns the unused-parameter check on for exported functions; an added setting needs an entry whichever way it points",
+      "review_by": "2027-03-31"
+    },
+    {
       "rule": "lint-suppression",
-      "key": "internal/codeindex/merkle.go",
+      "key": "internal/codeindex/merkle.go:nolint:unconvert",
       "value": 1,
       "reason": "Stat_t.Ino is uint32 on some platforms and uint64 on others, so the conversion is redundant on one and required on the other",
       "review_by": "2027-03-31"
     },
     {
       "rule": "path-containment-by-string",
+      "key": "internal/agent:cdTarget",
+      "value": 1,
+      "reason": "not a containment decision: it refuses to follow a cd whose text has \"..\" after a name, which the shell resolves by name; where an accepted target lands is checked by pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-containment-by-string",
+      "key": "internal/agent:pathChecker.descend",
+      "value": 1,
+      "reason": "not a containment decision: a glob with \"..\" in it is not expanded and counts as leading out of the workspace",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-containment-by-string",
+      "key": "internal/agent:pathChecker.pathReadOK",
+      "value": 1,
+      "reason": "the kernel makes the links under /proc and /sys, so pathguard cannot judge them by identity: such a path is judged as written and any \"..\" in it is refused",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-containment-by-string",
       "key": "internal/ui:isFileCandidate",
+      "value": 1,
       "reason": "not a containment decision: it filters words of terminal output that may be file names to hyperlink, and \".\" or \"..\" alone never is one",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/agent:matchesReadPattern",
+      "value": 2,
+      "reason": "not a containment decision: it matches a relative name against the text of a permission rule pattern",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/agent:pathChecker.literalDir",
+      "value": 1,
+      "reason": "not a containment decision: it splits the text of a glob into the directory the command is in, whose name may hold wildcard characters, and the pattern after it",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:FileList.scanOnce",
+      "value": 1,
+      "reason": "not a containment decision: it pops the .gitignore layers of directories its own walk has left",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:isIgnoredByStack",
+      "value": 1,
+      "reason": "not a containment decision: it matches names the walk produced against the directory of a .gitignore layer",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:readOutlineTool.outlineDirectory",
+      "value": 1,
+      "reason": "not a containment decision: it picks, from the files the walk of the worktree returned, those under the requested directory",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:walkCandidates",
+      "value": 1,
+      "reason": "not a containment decision: it pops the .gitignore layers of directories its own walk has left",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/ui:ShortenPath",
+      "value": 1,
+      "reason": "not a containment decision: it shortens the home directory to ~ for display",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-external-binary",
+      "key": "internal/procgroup:TestRunFeedsStdinAndKillsHangingProcessGroup",
+      "value": 4,
+      "reason": "procgroup is what starts processes: stdin and group termination need a real one, and sh is part of every supported platform",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-external-binary",
+      "key": "internal/procgroup:TestRunRejectsStatusFDWithExtraFilesAndClosesThem",
+      "value": 1,
+      "reason": "procgroup is what starts processes: the spec is rejected before anything runs, and sh is part of every supported system",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-external-binary",
+      "key": "internal/procgroup:TestStartBackgroundPassesExtraFilesAndClosesParentCopies",
+      "value": 1,
+      "reason": "procgroup is what starts processes: passing descriptors needs a child that reads and writes them, and sh is part of every supported system",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/browser:newIntegrationBrowser",
+      "value": 1,
+      "reason": "no Chrome or Chromium is installed on the machine running the integration suite",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/dap:TestIntegrationRealDelveDAPProgramAndTestInsideSandbox",
+      "value": 1,
+      "reason": "dlv is not on PATH; the integration suite skips debuggers that are not installed",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/dap:TestIntegrationRealDelveReportsProgramOutput",
+      "value": 1,
+      "reason": "dlv is not on PATH; the integration suite skips debuggers that are not installed",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/lsp:TestIntegrationRealGoplsDiagnosticsAndDefinition",
+      "value": 1,
+      "reason": "gopls is not on PATH; CI installs it",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/lsp:TestIntegrationTrustedRustAnalyzerNeverRunsBuildScripts",
+      "value": 1,
+      "reason": "rust-analyzer is not on PATH; CI does not install it",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/lsp:runTrustedRustAnalyzer",
+      "value": 1,
+      "reason": "a rustup shim without the rust-analyzer component exits at once",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/tools:TestExternalKodeHomeReadRefusedWithoutPrompt",
+      "value": 1,
+      "reason": "a case-sensitive filesystem has no second spelling of the kode home to refuse",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/tools:TestIntegrationSandboxedProjectHookReceivesStdinBlocksOutsideWriteAndReapsGrandchildren",
+      "value": 1,
+      "reason": "the machine offers no OS sandbox to run the hook in",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/tools:searchEnv.noRead",
+      "value": 1,
+      "reason": "root reads files of any mode, so a file it may not read cannot be made",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/tools:mightStartUTF8Sequence",
+      "value": 1,
+      "reason": "recognises an unfinished rune at the end of a chunk so that the next read completes it; it cuts nothing and textutil has no streaming form",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/tools:trimLeadingUTF8Continuation",
+      "value": 1,
+      "reason": "skips continuation bytes at the front of a chunk that starts mid-sequence, at most utf8.UTFMax-1 so binary output is not swallowed; textutil cuts whole strings by length",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/tools:trimTrailingPartialUTF8",
+      "value": 1,
+      "reason": "drops the partial rune a size-capped preview ends in, at most three bytes, from a []byte that textutil's string helpers do not take",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/ui:classicBanner.flush",
+      "value": 1,
+      "reason": "holds an unfinished rune at the end of a terminal write back for the next one; it cuts nothing and textutil has no streaming form",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/ui:mightStartValidUTF8",
+      "value": 1,
+      "reason": "recognises an unfinished rune at the end of a chunk so that the next write completes it; it cuts nothing and textutil has no streaming form",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/ui:vt.flushText",
+      "value": 1,
+      "reason": "holds an unfinished rune at the end of a terminal write back for the next one; it cuts nothing and textutil has no streaming form",
       "review_by": "2027-03-31"
     }
   ]

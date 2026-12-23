@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -81,9 +82,22 @@ const execMainEnv = "KODE_ARCH_GATE_EXEC_MAIN"
 // execMainEnv on) is not kode again.
 var testSubcommands = map[string]func(){}
 
+// subcommand is the helper program the test binary runs under a name, or nil.
+// The gates' own commands are named here: any test file of the package can
+// write the table, and one writing their names would replace the gate.
+func subcommand(name string) func() {
+	switch name {
+	case ratchetSubcommand:
+		return runRatchet
+	case binaryBudgetSubcommand:
+		return runBinaryBudget
+	}
+	return testSubcommands[name]
+}
+
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
-		if run, ok := testSubcommands[os.Args[1]]; ok {
+		if run := subcommand(os.Args[1]); run != nil {
 			run()
 			os.Exit(0)
 		}
@@ -180,22 +194,70 @@ var terminalRefs = map[string]map[string]bool{
 	pkgSlog: {
 		"Debug": true, "Info": true, "Warn": true, "Error": true, "Log": true, "LogAttrs": true,
 		"DebugContext": true, "InfoContext": true, "WarnContext": true, "ErrorContext": true,
-		"Default": true, "SetDefault": true,
+		"Default": true, "SetDefault": true, "With": true,
+	},
+	// Each of these builds a logger that writes to stderr or stdout, or opens
+	// the standard streams by name.
+	"go.uber.org/zap": {
+		"NewProduction": true, "NewDevelopment": true, "NewExample": true,
+		"NewProductionConfig": true, "NewDevelopmentConfig": true, "Config": true, "Open": true,
 	},
 }
 
-// fdWriters write to a raw file descriptor given as their first argument.
-var fdWriters = map[string]map[string]bool{
-	"syscall": {"Write": true, "Pwrite": true},
-	pkgUnix:   {"Write": true, "Pwrite": true},
+// fdWriters write to the raw descriptor given as their first argument.
+var fdWriters = map[string]bool{"Write": true, "Pwrite": true}
+
+var rawSyscalls = map[string]bool{"Syscall": true, "Syscall6": true, "RawSyscall": true, "RawSyscall6": true}
+
+// writesToStdFD reports a call that writes to descriptor 0, 1 or 2: a write
+// function, or a raw system call that names a write by its SYS_ constant.
+func writesToStdFD(call *ast.CallExpr, pkg, name string) bool {
+	if pkg != "syscall" && pkg != pkgUnix {
+		return false
+	}
+	switch {
+	case fdWriters[name]:
+		return len(call.Args) > 0 && isStdFDLiteral(call.Args[0])
+	case rawSyscalls[name] && len(call.Args) > 1:
+		number, ok := call.Args[0].(*ast.SelectorExpr)
+		return ok && strings.HasPrefix(number.Sel.Name, "SYS_") && strings.Contains(number.Sel.Name, "WRITE") &&
+			isStdFDLiteral(call.Args[1])
+	}
+	return false
 }
 
-// pathOpeners open a file by name.
-var pathOpeners = map[string]map[string]bool{
-	"os":      {"Open": true, "OpenFile": true, "Create": true},
-	"syscall": {"Open": true},
-	pkgUnix:   {"Open": true, "Openat": true},
+// spelledString is the value of a string written in pieces: a literal, a sum of
+// them, or a path joined from them.
+func spelledString(e ast.Expr, byName map[string]string) (string, bool) {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.BasicLit:
+		s, err := strconv.Unquote(e.Value)
+		return s, err == nil && e.Kind == token.STRING
+	case *ast.BinaryExpr:
+		x, okX := spelledString(e.X, byName)
+		y, okY := spelledString(e.Y, byName)
+		return x + y, e.Op == token.ADD && okX && okY
+	case *ast.CallExpr:
+		pkg, name, ok := importedRef(e.Fun, byName)
+		if !ok || name != "Join" || pkg != "path" && pkg != "path/filepath" {
+			return "", false
+		}
+		var parts []string
+		for _, arg := range e.Args {
+			part, ok := spelledString(arg, byName)
+			if !ok {
+				return "", false
+			}
+			parts = append(parts, part)
+		}
+		return path.Join(parts...), true
+	}
+	return "", false
 }
+
+// terminalPathAllowedFiles may spell a terminal device path: they classify
+// paths found in shell commands and open nothing.
+var terminalPathAllowedFiles = map[string]bool{"internal/agent/paths.go": true}
 
 func isTerminalDevicePath(p string) bool {
 	switch p {
@@ -230,7 +292,7 @@ func isStdFDLiteral(expr ast.Expr) bool {
 
 // checkNoDirectTerminalOutput rejects every way of reaching the terminal from
 // internal packages outside internal/ui: the os/syscall/unix standard streams,
-// os.NewFile, opening a terminal device, writing to descriptors 0-2, the
+// os.NewFile, naming a terminal device, writing to descriptors 0-2, the
 // package-level fmt, log and log/slog printers, and the print/println builtins.
 // Imports are resolved by local name, and dot imports of these packages are
 // rejected because they hide the package at the call site.
@@ -258,6 +320,13 @@ func checkNoDirectTerminalOutput(fset *token.FileSet, file *ast.File, relPath st
 	}
 
 	ast.Inspect(file, func(n ast.Node) bool {
+		// Wherever it is spelled, a constant or a variable reaches an open call.
+		if e, ok := n.(ast.Expr); ok {
+			if s, ok := spelledString(e, byName); ok && isTerminalDevicePath(s) && !terminalPathAllowedFiles[slashPath] {
+				report(e.Pos(), "terminal device path "+strconv.Quote(s))
+				return false
+			}
+		}
 		switch node := n.(type) {
 		case *ast.SelectorExpr:
 			if p, name, ok := importedRef(node, byName); ok && terminalRefs[p][name] {
@@ -272,19 +341,8 @@ func checkNoDirectTerminalOutput(fset *token.FileSet, file *ast.File, relPath st
 			if !ok {
 				return true
 			}
-			if fdWriters[p][name] && len(node.Args) > 0 && isStdFDLiteral(node.Args[0]) {
+			if writesToStdFD(node, p, name) {
 				report(node.Pos(), p+"."+name+" to a standard descriptor")
-			}
-			if pathOpeners[p][name] {
-				for _, arg := range node.Args {
-					lit, isLit := arg.(*ast.BasicLit)
-					if !isLit || lit.Kind != token.STRING {
-						continue
-					}
-					if s, err := strconv.Unquote(lit.Value); err == nil && isTerminalDevicePath(s) {
-						report(node.Pos(), p+"."+name+" of terminal device "+strconv.Quote(s))
-					}
-				}
 			}
 		}
 		return true
@@ -460,9 +518,19 @@ func checkNoEscapedEmojiInGoLiterals(fset *token.FileSet, file *ast.File, relPat
 		return nil
 	}
 	var violations []archViolation
+	asRune := runeLiterals(file)
 	ast.Inspect(file, func(n ast.Node) bool {
 		lit, ok := n.(*ast.BasicLit)
-		if !ok || (lit.Kind != token.STRING && lit.Kind != token.CHAR) {
+		if !ok {
+			return true
+		}
+		if r, ok := hexEmoji(lit); ok && (r >= emojiPlane || asRune[lit]) {
+			violations = append(violations, archViolation{
+				Gate: "no-emoji", Path: slashPath, Line: fset.Position(lit.Pos()).Line,
+				Detail: "emoji code point " + strconv.QuoteRuneToASCII(r) + " as a hex number",
+			})
+		}
+		if lit.Kind != token.STRING && lit.Kind != token.CHAR {
 			return true
 		}
 		decoded, err := strconv.Unquote(lit.Value)
@@ -518,46 +586,81 @@ func checkMigrationSetIntegrity(migrations []sqlite.Migration, golden map[int]st
 }
 
 // skipRepoDir reports directories the repository gates never scan: hidden
-// directories (.git, .claude and similar tool state), test fixtures, and
-// the plans and build output at the repository root. Only there: a package
-// named internal/plans is code like any other.
+// directories (.git, .claude and similar tool state, but not the root .github,
+// which is part of the project) and test fixtures.
 func skipRepoDir(root, dir string) bool {
 	if dir == root {
 		return false
 	}
 	name := filepath.Base(dir)
-	return strings.HasPrefix(name, ".") || name == "testdata" ||
-		filepath.Dir(dir) == root && (name == "plans" || name == "bin")
+	return strings.HasPrefix(name, ".") && dir != filepath.Join(root, ".github") || name == "testdata"
 }
 
-var scannedTextExts = map[string]bool{
-	".go": true, ".md": true, ".json": true, ".yaml": true, ".yml": true, ".txt": true, ".toml": true, ".sh": true,
+// isLocalOutput reports what the root's plans and bin hold besides code: local
+// notes and build output, no part of the repository. A Go file there is code
+// like any other, since ./... matches it.
+func isLocalOutput(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	top, _, below := strings.Cut(filepath.ToSlash(rel), "/")
+	return err == nil && below && (top == "plans" || top == "bin") && filepath.Ext(p) != ".go"
 }
 
-func TestArchitectureGatesOnRepository(t *testing.T) {
-	t.Parallel()
+// repositoryScan is what the architecture gates found in one tree.
+type repositoryScan struct {
+	violations       []archViolation
+	wallClockScanned []string
+	prefixBuilderIn  string
+}
 
-	root := repoRootDir(t)
+// add runs every gate that looks at one file.
+func (s *repositoryScan) add(fset *token.FileSet, rel, file string, raw []byte) error {
+	s.violations = append(s.violations, checkNoEmojiInFile(rel, raw)...)
+	if filepath.Ext(rel) != ".go" {
+		return nil
+	}
+	parsed, err := parser.ParseFile(fset, file, raw, parser.ParseComments)
+	if err != nil {
+		return err
+	}
+	s.violations = append(s.violations, checkNoEscapedEmojiInGoLiterals(fset, parsed, rel)...)
+	s.violations = append(s.violations, checkGoPackageLayout(rel)...)
+	s.violations = append(s.violations, checkBuildConstraints(fset, parsed, rel)...)
+	s.violations = append(s.violations, checkNoCgo(fset, parsed, rel)...)
+	s.violations = append(s.violations, checkNoDirectTerminalOutput(fset, parsed, rel)...)
+	s.violations = append(s.violations, checkLayerImports(fset, parsed, rel)...)
+	wallClock, scanned := checkNoWallClockInFrozenPrefix(fset, parsed, rel)
+	s.violations = append(s.violations, wallClock...)
+	if scanned {
+		s.wallClockScanned = append(s.wallClockScanned, filepath.ToSlash(rel))
+		if declaresFunc(parsed, prefixBuilderFunc) {
+			s.prefixBuilderIn = filepath.ToSlash(rel)
+		}
+	}
+	return nil
+}
+
+// isRegularFile reports a file, or a link to one. A link to a directory or to
+// nothing cannot be read, and reading a named pipe waits for a writer.
+func isRegularFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// scanRepository applies the file gates to everything under root.
+func scanRepository(root string) (repositoryScan, error) {
+	var scan repositoryScan
 	fset := token.NewFileSet()
-	var (
-		violations       []archViolation
-		wallClockScanned []string
-		prefixBuilderIn  string
-	)
-
-	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		name := d.Name()
 		if d.IsDir() {
 			if skipRepoDir(root, p) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		ext := filepath.Ext(name)
-		if !scannedTextExts[ext] {
+		if !isRegularFile(p) || isLocalOutput(root, p) {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
@@ -568,42 +671,195 @@ func TestArchitectureGatesOnRepository(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		violations = append(violations, checkNoEmojiInText(rel, string(raw))...)
-		if ext != ".go" {
-			return nil
-		}
-
-		parsed, parseErr := parser.ParseFile(fset, p, raw, parser.ParseComments)
-		if parseErr != nil {
-			return parseErr
-		}
-		violations = append(violations, checkNoEscapedEmojiInGoLiterals(fset, parsed, rel)...)
-		violations = append(violations, checkGoPackageLayout(rel)...)
-		violations = append(violations, checkNoDirectTerminalOutput(fset, parsed, rel)...)
-		violations = append(violations, checkLayerImports(fset, parsed, rel)...)
-		wallClock, scanned := checkNoWallClockInFrozenPrefix(fset, parsed, rel)
-		violations = append(violations, wallClock...)
-		if scanned {
-			wallClockScanned = append(wallClockScanned, filepath.ToSlash(rel))
-			if declaresFunc(parsed, prefixBuilderFunc) {
-				prefixBuilderIn = filepath.ToSlash(rel)
-			}
-		}
-		return nil
+		return scan.add(fset, rel, p, raw)
 	})
-	if walkErr != nil {
-		t.Fatalf("walk repository: %v", walkErr)
+	return scan, err
+}
+
+func TestArchitectureGatesOnRepository(t *testing.T) {
+	t.Parallel()
+
+	scan, err := scanRepository(repoRootDir(t))
+	if err != nil {
+		t.Fatalf("walk repository: %v", err)
 	}
-	if prefixBuilderIn == "" {
+	if scan.prefixBuilderIn == "" {
 		t.Errorf("wall-clock gate scanned %v but none declares %s; the gate no longer covers the frozen prefix builder",
-			wallClockScanned, prefixBuilderFunc)
+			scan.wallClockScanned, prefixBuilderFunc)
 	}
 
-	violations = append(violations, checkMigrationSetIntegrity(allStateMigrations(), releasedMigrationSums)...)
+	violations := append(scan.violations, checkMigrationSetIntegrity(allStateMigrations(), releasedMigrationSums)...)
 
 	for _, v := range violations {
 		t.Errorf("[%s] %s:%d: %s", v.Gate, v.Path, v.Line, v.Detail)
 	}
+}
+
+// A gate the walk no longer calls finds nothing, which looks like a clean tree.
+func TestRepositoryScanRunsEveryFileGate(t *testing.T) {
+	t.Parallel()
+
+	rocket := string(rune(0x1F680))
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"notes.md":                "go " + rocket,
+		"internal/p/escaped.go":   "package p\n\nvar a = \"\\U0001F680\"\n",
+		"pkg/layout.go":           "package pkg\n",
+		"internal/p/tag.go":       "//go:build ignore\n\npackage p\n",
+		"internal/p/cgo.go":       "package p\n\nimport \"C\"\n",
+		"internal/p/terminal.go":  "package p\n\nimport \"os\"\n\nvar _ = os.Stdout\n",
+		"internal/crash/layer.go": "package crash\n\nimport _ \"github.com/OplaTech-Studio/kode/internal/ui\"\n",
+		"internal/agent/clock.go": "package agent\n\nimport \"time\"\n\nvar now = time.Now\n",
+		// A package under the root's local directories ships like any other;
+		// the notes and build output beside it are no part of the repository.
+		"plans/warm/warm.go": "package warm\n\nimport \"os\"\n\nvar _ = os.Stdout\n",
+		"bin/warm/warm.go":   "package warm\n",
+		"plans/notes.md":     "go " + rocket,
+		"bin/kode":           "go " + rocket,
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan, err := scanRepository(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, v := range scan.violations {
+		got = append(got, v.Gate+" "+v.Path)
+	}
+	slices.Sort(got)
+	want := []string{
+		"build-tag internal/p/tag.go",
+		"flat-internal-layout bin/warm/warm.go",
+		"flat-internal-layout pkg/layout.go",
+		"flat-internal-layout plans/warm/warm.go",
+		"foundation-purity internal/crash/layer.go",
+		"no-cgo internal/p/cgo.go",
+		"no-direct-terminal-io internal/p/terminal.go",
+		"no-emoji internal/p/escaped.go",
+		"no-emoji notes.md",
+		"prompt-cache-invariance internal/agent/clock.go",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("violations = %q, want %q", got, want)
+	}
+}
+
+// A link to a directory, a dangling link, a named pipe and a log are things a
+// working tree picks up; none of them is a file of the repository to read.
+func TestRepositoryWalksReadOnlyFilesOfTheRepository(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	pkg := filepath.Join(dir, "internal", "p")
+	if err := os.MkdirAll(pkg, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "a.go"), []byte("package p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "trace.log"), []byte(string(rune(0x1F680))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"current": "internal", "result": "gone", "internal/p/gone.go": "gone.go.orig"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"pipe", "internal/p/pipe.go"} {
+		if err := syscall.Mkfifo(filepath.Join(dir, name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan, err := scanRepository(dir)
+	if err != nil || len(scan.violations) != 0 {
+		t.Fatalf("scanRepository = %v, violations %+v", err, scan.violations)
+	}
+	sources, err := readGoSources(dir, token.NewFileSet())
+	if err != nil || len(sources) != 1 {
+		t.Fatalf("readGoSources = %v, %d sources, want a.go alone", err, len(sources))
+	}
+}
+
+// ordinaryFileAccess opens and writes without reaching the terminal.
+const ordinaryFileAccess = `package tools
+import (
+	"os"
+	"syscall"
+	_ "log/slog"
+)
+func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.Write(fd, b); _, _ = syscall.Write(7, b) }
+var sink, tmp = "/dev/" + "null", "/dev" + "/shm"
+func raw(fd uintptr) { _, _, _ = syscall.Syscall(syscall.SYS_WRITE, fd, 0, 0) }
+func query() { _, _, _ = syscall.Syscall(444, 0, 0, 1) }
+`
+
+// terminalCases each reach the terminal from a package that may not.
+var terminalCases = []struct {
+	name string
+	src  string
+}{
+	{"os.Stderr", `import "os"
+func leak() { _, _ = os.Stderr.WriteString("boom") }`},
+	{"aliased os", `import xos "os"
+func leak() { _, _ = xos.Stdout.WriteString("boom") }`},
+	{"dot-imported os", `import . "os"
+func leak() { _, _ = Stdout.WriteString("boom") }`},
+	{"os.NewFile on fd 1", `import "os"
+func leak() { _, _ = os.NewFile(1, "out").WriteString("boom") }`},
+	{"os.NewFile method value", `import "os"
+var mk = os.NewFile`},
+	{"os.OpenFile of /dev/tty", `import "os"
+func leak() { f, _ := os.OpenFile("/dev/tty", os.O_WRONLY, 0); _ = f }`},
+	{"os.Open of /dev/stderr", `import "os"
+func leak() { f, _ := os.Open("/dev/stderr"); _ = f }`},
+	{"syscall.Write to fd 2", `import "syscall"
+func leak() { _, _ = syscall.Write(2, []byte("boom")) }`},
+	{"syscall.Stdout", `import "syscall"
+var fd = syscall.Stdout`},
+	{"unix.Write to fd 1", `import "golang.org/x/sys/unix"
+func leak() { _, _ = unix.Write(int(1), []byte("boom")) }`},
+	{"unix.Stderr", `import sys "golang.org/x/sys/unix"
+var fd = sys.Stderr`},
+	{"println builtin", `func leak() { println("boom") }`},
+	{"print builtin", `func leak() { print("boom") }`},
+	{"log.Default", `import "log"
+func leak() { log.Default().Print("boom") }`},
+	{"aliased log.Printf", `import stdlog "log"
+func leak() { stdlog.Printf("boom") }`},
+	{"a device path joined from parts", `import "path/filepath"
+var tty = filepath.Join("/dev", "tty")`},
+	{"a device path concatenated", `const errDevice = "/dev/" + "stderr"`},
+	{"a raw system call on fd 2", `import "syscall"
+func leak() { _, _, _ = syscall.Syscall(syscall.SYS_WRITE, 2, 0, 0) }`},
+	{"a raw unix system call on fd 1", `import "golang.org/x/sys/unix"
+func leak() { _, _, _ = unix.RawSyscall(unix.SYS_WRITE, 1, 0, 0) }`},
+	{"slog package-level output", `import "log/slog"
+func leak() { slog.Info("boom") }`},
+	{"slog component logger on the default", `import "log/slog"
+var log = slog.With("part", "x")`},
+	{"zap production logger", `import "go.uber.org/zap"
+func leak() { l, _ := zap.NewProduction(); l.Info("boom") }`},
+	{"zap development logger", `import "go.uber.org/zap"
+func leak() { l, _ := zap.NewDevelopment(); l.Info("boom") }`},
+	{"zap example logger", `import "go.uber.org/zap"
+func leak() { zap.NewExample().Info("boom") }`},
+	{"zap production config", `import "go.uber.org/zap"
+func leak() { _ = zap.NewProductionConfig() }`},
+	{"zap development config", `import z "go.uber.org/zap"
+func leak() { _ = z.NewDevelopmentConfig() }`},
+	{"zap logger built from a config", `import "go.uber.org/zap"
+func leak() { _, _ = zap.Config{OutputPaths: []string{"stderr"}}.Build() }`},
+	{"zap sink opened by name", `import "go.uber.org/zap"
+func leak() { _, _, _ = zap.Open("stderr") }`},
+	{"aliased fmt.Println", `import f "fmt"
+func leak() { f.Println("boom") }`},
 }
 
 // TestArchitectureGatesRejectViolations is the negative gate test suite: it feeds
@@ -629,43 +885,6 @@ func TestArchitectureGatesRejectViolations(t *testing.T) {
 		return out
 	}
 
-	terminalCases := []struct {
-		name string
-		src  string
-	}{
-		{"os.Stderr", `import "os"
-func leak() { _, _ = os.Stderr.WriteString("boom") }`},
-		{"aliased os", `import xos "os"
-func leak() { _, _ = xos.Stdout.WriteString("boom") }`},
-		{"dot-imported os", `import . "os"
-func leak() { _, _ = Stdout.WriteString("boom") }`},
-		{"os.NewFile on fd 1", `import "os"
-func leak() { _, _ = os.NewFile(1, "out").WriteString("boom") }`},
-		{"os.NewFile method value", `import "os"
-var mk = os.NewFile`},
-		{"os.OpenFile of /dev/tty", `import "os"
-func leak() { f, _ := os.OpenFile("/dev/tty", os.O_WRONLY, 0); _ = f }`},
-		{"os.Open of /dev/stderr", `import "os"
-func leak() { f, _ := os.Open("/dev/stderr"); _ = f }`},
-		{"syscall.Write to fd 2", `import "syscall"
-func leak() { _, _ = syscall.Write(2, []byte("boom")) }`},
-		{"syscall.Stdout", `import "syscall"
-var fd = syscall.Stdout`},
-		{"unix.Write to fd 1", `import "golang.org/x/sys/unix"
-func leak() { _, _ = unix.Write(int(1), []byte("boom")) }`},
-		{"unix.Stderr", `import sys "golang.org/x/sys/unix"
-var fd = sys.Stderr`},
-		{"println builtin", `func leak() { println("boom") }`},
-		{"print builtin", `func leak() { print("boom") }`},
-		{"log.Default", `import "log"
-func leak() { log.Default().Print("boom") }`},
-		{"aliased log.Printf", `import stdlog "log"
-func leak() { stdlog.Printf("boom") }`},
-		{"slog package-level output", `import "log/slog"
-func leak() { slog.Info("boom") }`},
-		{"aliased fmt.Println", `import f "fmt"
-func leak() { f.Println("boom") }`},
-	}
 	for _, tc := range terminalCases {
 		t.Run("terminal gate rejects "+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -683,15 +902,7 @@ func leak() { f.Println("boom") }`},
 		if got := checkNoDirectTerminalOutput(fset, f, "internal/ui/ok.go"); len(got) != 0 {
 			t.Fatalf("internal/ui should be allowed to reference os.Stdout, got %+v", got)
 		}
-		fset, f = parseFixture(t, "internal/tools/ok.go", `package tools
-import (
-	"os"
-	"syscall"
-	_ "log/slog"
-)
-var deny = map[string]bool{"/dev/tty": true}
-func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.Write(fd, b); _, _ = syscall.Write(7, b) }
-`)
+		fset, f = parseFixture(t, "internal/tools/ok.go", ordinaryFileAccess)
 		if got := checkNoDirectTerminalOutput(fset, f, "internal/tools/ok.go"); len(got) != 0 {
 			t.Fatalf("ordinary file and fd access must pass, got %+v", got)
 		}
@@ -739,14 +950,14 @@ func ok(fd int, b []byte) { f, _ := os.Open("notes.txt"); _ = f; _, _ = syscall.
 		}
 	})
 
-	t.Run("repository walk skips hidden directories, plans and fixtures", func(t *testing.T) {
+	t.Run("repository walk skips hidden directories and fixtures", func(t *testing.T) {
 		t.Parallel()
-		for _, name := range []string{".claude", ".git", ".venv", "plans", "bin", "testdata"} {
+		for _, name := range []string{".claude", ".git", ".venv", "testdata", "internal/testdata"} {
 			if !skipRepoDir("/repo", filepath.Join("/repo", name)) {
 				t.Errorf("skipRepoDir(%q) = false, want true", name)
 			}
 		}
-		for _, name := range []string{"", "internal", "docs", "application-config", "cmd", "internal/plans", "internal/bin"} {
+		for _, name := range []string{"", "internal", "docs", "application-config", "cmd", "plans", "bin", ".github"} {
 			if skipRepoDir("/repo", filepath.Join("/repo", name)) {
 				t.Errorf("skipRepoDir(%q) = true, want false", name)
 			}

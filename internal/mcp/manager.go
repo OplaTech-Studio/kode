@@ -205,7 +205,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	globalTrust, gtErr := config.LoadMCPTrust(m.globalTrustPath)
 	if gtErr != nil {
-		m.addNotice("global mcp-trust.yaml unreadable: " + m.scrubAndSafe(gtErr.Error(), 180))
+		m.addNotice("global mcp-trust.yaml unreadable, so every global MCP server is untrusted; fix or delete it: " + gtErr.Error())
 	}
 	projectTrust, ptErr := config.LoadMCPTrust(m.projectTrustPath)
 	if ptErr != nil {
@@ -221,17 +221,16 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		enabled := srvCfg.IsEnabled()
 		trust := TrustTrusted
 		pinnedTools := ""
-		if rec, ok := globalTrust.Servers[name]; ok {
-			if rec.Enabled != nil {
-				enabled = *rec.Enabled
-			}
-			if subtle.ConstantTimeCompare([]byte(rec.DefinitionSHA256), []byte(defSum)) == 1 {
-				if !rec.Trusted && rec.DefinitionSHA256 != "" {
-					trust = TrustUntrusted
-				} else {
-					pinnedTools = rec.ToolsSHA256
-				}
-			}
+		rec, recorded := globalTrust.Servers[name]
+		if rec.Enabled != nil {
+			enabled = *rec.Enabled
+		}
+		// A global server is trusted until the user revokes it. A revocation
+		// outlives an edit of the definition, and an unreadable file may hold one.
+		if gtErr != nil || recorded && !rec.Trusted {
+			trust = TrustUntrusted
+		} else if subtle.ConstantTimeCompare([]byte(rec.DefinitionSHA256), []byte(defSum)) == 1 {
+			pinnedTools = rec.ToolsSHA256
 		}
 		state := ConnDisconnected
 		if !enabled {
@@ -409,6 +408,7 @@ func (m *Manager) DiscoverStartup(ctx context.Context) error {
 				continue
 			}
 		} else if trust != TrustTrusted {
+			m.emitNoticeOnce(fmt.Sprintf("global MCP server %q skipped (%s; run /mcp trust %s)", srv.name, trust, srv.name))
 			continue
 		}
 		toConnect = append(toConnect, srv)
@@ -488,66 +488,6 @@ func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedS
 	return true, nil
 }
 
-// approveProjectFolder asks whether this repository may define MCP servers at
-// all and records only the folder answer; each server still asks on its own.
-// Without a folder approver it fails closed.
-func (m *Manager) approveProjectFolder(ctx context.Context) (bool, error) {
-	fa, ok := m.opts.Approver.(ProjectFolderApprover)
-	if !ok || fa == nil {
-		return false, nil
-	}
-	folderOK, err := fa.ApproveMCPProject(ctx, ui.MCPProjectPrompt{
-		WorktreeRoot: m.opts.Workspace.WorktreeRoot,
-		Sources:      m.projectSources(),
-	})
-	if err != nil || !folderOK {
-		return false, err
-	}
-	m.mu.Lock()
-	m.projectTrusted = true
-	m.folderDeclined = false
-	m.mu.Unlock()
-	if path := strings.TrimSpace(m.projectTrustPath); path != "" {
-		tf, loadErr := config.LoadMCPTrust(path)
-		if loadErr != nil {
-			tf = config.MCPTrustFile{}
-		}
-		tf.ProjectTrusted = true
-		m.logPersistErr(config.SaveMCPTrust(path, tf))
-	}
-	return true, nil
-}
-
-// recordDeclinedProjectServers remembers a declined folder as a "no" for every
-// untrusted project server definition, so the next start does not ask again.
-func (m *Manager) recordDeclinedProjectServers() {
-	m.mu.Lock()
-	var servers []*managedServer
-	for _, n := range m.order {
-		if s := m.servers[n]; s.source.IsProject() {
-			servers = append(servers, s)
-		}
-	}
-	m.mu.Unlock()
-	for _, s := range servers {
-		s.mu.Lock()
-		skip := s.trust == TrustTrusted
-		if !skip {
-			s.declined = true
-		}
-		s.mu.Unlock()
-		if !skip {
-			m.logPersistErr(m.persistServerTrust(s, false, ""))
-		}
-	}
-}
-
-func (m *Manager) logPersistErr(err error) {
-	if err != nil {
-		m.addNotice("saving MCP trust failed: " + err.Error())
-	}
-}
-
 func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModified bool, previewTools []ToolInfo) ui.MCPServerPrompt {
 	transport := "stdio"
 	cmdLine := ""
@@ -585,34 +525,6 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 	}
 }
 
-// ensureConnected returns the live client of srv, connecting it first when no
-// other caller did so while this one waited.
-func (m *Manager) ensureConnected(ctx context.Context, srv *managedServer) (rpcClient, error) {
-	srv.connMu.Lock()
-	defer srv.connMu.Unlock()
-	srv.mu.Lock()
-	cl := srv.client
-	srv.mu.Unlock()
-	if cl != nil && !cl.Dead() {
-		return cl, nil
-	}
-	if err := m.connectServerLocked(ctx, srv); err != nil {
-		return nil, err
-	}
-	srv.mu.Lock()
-	defer srv.mu.Unlock()
-	if srv.client == nil {
-		return nil, fmt.Errorf("MCP server %q is not connected", srv.name)
-	}
-	return srv.client, nil
-}
-
-func (m *Manager) connectServer(ctx context.Context, srv *managedServer) error {
-	srv.connMu.Lock()
-	defer srv.connMu.Unlock()
-	return m.connectServerLocked(ctx, srv)
-}
-
 func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) error {
 	if m.closed.Load() {
 		return errClientClosed
@@ -633,6 +545,9 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 
 	if oldClient != nil {
 		_ = oldClient.Close()
+	}
+	if err := m.heedRevocation(srv); err != nil {
+		return err
 	}
 
 	timeout := srv.cfg.EffectiveTimeout()
@@ -671,6 +586,7 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		return errors.New(safeMsg)
 	}
 
+	srv.reverifyTools.Store(false) // a change announced from here on is checked
 	rawTools, err := client.ListTools(opCtx)
 	if err != nil {
 		_ = client.Close()
@@ -696,9 +612,11 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		return errors.New(safeMsg)
 	}
 
+	// Before the client is handed out: another session may have pinned a
+	// different list since this one started.
+	pinned := m.pinInForce(srv, digest)
 	srv.mu.Lock()
-	pinned := srv.pinnedToolsDigest
-	if pinned != "" && subtle.ConstantTimeCompare([]byte(pinned), []byte(digest)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(pinned), []byte(digest)) != 1 {
 		srv.trust = TrustToolsModified
 		srv.state = ConnBlocked
 		srv.tools = nil
@@ -712,28 +630,21 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		return errors.New(msg)
 	}
 
-	if m.closed.Load() {
-		// Close ran while this server was starting; do not leave it running.
+	if m.closed.Load() || !srv.enabled || srv.trust != TrustTrusted {
+		// Closed, disabled or untrusted while it was starting; do not leave
+		// it running.
 		srv.mu.Unlock()
 		_ = client.Close()
 		return errClientClosed
 	}
-	needPersistPin := pinned == ""
-	if needPersistPin {
-		srv.pinnedToolsDigest = digest
-	}
+	srv.pinnedToolsDigest = digest
 	srv.client = client
 	srv.tools = infos
 	srv.candidateTools = nil
 	srv.candidateDigest = ""
 	srv.state = ConnConnected
 	srv.lastErr = ""
-	srv.reverifyTools.Store(false)
 	srv.mu.Unlock()
-
-	if needPersistPin {
-		_ = m.persistServerTrust(srv, true, digest)
-	}
 	return nil
 }
 
@@ -820,44 +731,6 @@ func (m *Manager) isInsideWorktree(absPath string) bool {
 	}
 	dirLoc, dErr := m.guards[0].Locate(filepath.Dir(absPath))
 	return dErr != nil || dirLoc.InWorktree
-}
-
-func (m *Manager) persistServerTrust(srv *managedServer, trusted bool, toolsDigest string) error {
-	path := m.globalTrustPath
-	if srv.source.IsProject() {
-		path = m.projectTrustPath
-	}
-	if strings.TrimSpace(path) == "" {
-		return nil
-	}
-
-	m.mu.Lock()
-	projTrusted := m.projectTrusted
-	m.mu.Unlock()
-
-	srv.mu.Lock()
-	enabled := srv.enabled
-	defSum := srv.defDigest
-	srv.mu.Unlock()
-
-	tf, err := config.LoadMCPTrust(path)
-	if err != nil {
-		tf = config.MCPTrustFile{}
-	}
-	if srv.source.IsProject() {
-		tf.ProjectTrusted = projTrusted
-	}
-	if tf.Servers == nil {
-		tf.Servers = make(map[string]config.MCPServerTrust)
-	}
-	enCopy := enabled
-	tf.Servers[srv.name] = config.MCPServerTrust{
-		Trusted:          trusted,
-		DefinitionSHA256: defSum,
-		ToolsSHA256:      toolsDigest,
-		Enabled:          &enCopy,
-	}
-	return config.SaveMCPTrust(path, tf)
 }
 
 func (m *Manager) verifyLiveToolsDigest(ctx context.Context, srv *managedServer, client rpcClient) error {
@@ -1017,7 +890,6 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 	srv.mu.Lock()
 	enabled := srv.enabled
 	trust := srv.trust
-	client := srv.client
 	srv.mu.Unlock()
 
 	if !enabled {
@@ -1042,26 +914,10 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		}, nil
 	}
 
-	if client == nil || client.Dead() {
-		var connErr error
-		client, connErr = m.ensureConnected(ctx, srv)
-		if connErr != nil {
-			return tools.CallOutput{
-				Content: fmt.Sprintf("MCP server %q unavailable: %s", srv.name, m.scrubAndSafe(connErr.Error(), 220)),
-				Summary: "connect failed",
-				IsError: true,
-			}, nil
-		}
-	}
-
-	if srv.reverifyTools.Swap(false) {
-		if vErr := m.verifyLiveToolsDigest(ctx, srv, client); vErr != nil {
-			return tools.CallOutput{
-				Content: fmt.Sprintf("MCP server %q blocked or failed verification: %s", srv.name, m.scrubAndSafe(vErr.Error(), 220)),
-				Summary: "blocked",
-				IsError: true,
-			}, nil
-		}
+	client, connErr := m.ensureConnected(ctx, srv)
+	if connErr != nil {
+		sentence := fmt.Sprintf("MCP server %q is unavailable or blocked:", srv.name)
+		return failedMCPCall(sentence, serverName, rawToolName, m.scrubAndSafe(connErr.Error(), 220), "unavailable"), nil
 	}
 
 	srv.mu.Lock()
@@ -1084,9 +940,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		if ctx.Err() != nil && (errors.Is(callErr, context.Canceled) || errors.Is(callErr, ui.ErrInputInterrupted)) {
 			return tools.CallOutput{}, ctx.Err()
 		}
-		if errors.Is(callErr, context.DeadlineExceeded) && ctx.Err() == nil {
-			// Kill & reap hung stdio server immediately so no runaway child survives.
-			m.disconnectServer(srv, ConnError, fmt.Sprintf("request timed out after %s", timeout))
+		if m.dropHungServer(ctx, srv, callErr) {
 			return tools.CallOutput{
 				Content: fmt.Sprintf("MCP tool %s timed out after %s", fullToolName, timeout),
 				Summary: "timeout",
@@ -1110,18 +964,6 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		m.opts.Artifacts,
 		m.scrubSecrets,
 	), nil
-}
-
-func (m *Manager) disconnectServer(srv *managedServer, nextState ConnState, errMsg string) {
-	srv.mu.Lock()
-	cl := srv.client
-	srv.client = nil
-	srv.state = nextState
-	srv.lastErr = errMsg
-	srv.mu.Unlock()
-	if cl != nil {
-		_ = cl.Close()
-	}
 }
 
 // RefreshFrozenTools updates the frozen session MCP tool snapshot and replaces
@@ -1254,8 +1096,8 @@ func (m *Manager) ServerTools(ctx context.Context, name string) ([]ToolInfo, Ser
 	trust := srv.trust
 	srv.mu.Unlock()
 
-	if enabled && trust == TrustTrusted && cl != nil && !cl.Dead() && srv.reverifyTools.Swap(false) {
-		_ = m.verifyLiveToolsDigest(ctx, srv, cl)
+	if enabled && trust == TrustTrusted && cl != nil && !cl.Dead() {
+		_, _ = m.ensureConnected(ctx, srv) // a check that fails stays due
 	}
 	st := m.snapshotServerStatus(srv)
 	return st.Tools, st, nil
@@ -1341,19 +1183,24 @@ func (m *Manager) SetEnabled(ctx context.Context, name string, enabled bool) (st
 	trusted := srv.trust == TrustTrusted
 	srv.mu.Unlock()
 
+	// Only the toggle changes: this session's idea of the trust may be older
+	// than the record.
+	saveErr := m.updateServerTrust(srv, func(rec *config.MCPServerTrust, recorded bool) {
+		if !recorded {
+			rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = trusted, srv.defDigest, pinned
+		}
+		rec.Enabled = &enabled
+	})
+	if srv.source == SourceGlobal && m.globalConfigPath != "" {
+		_, cfgErr := config.SaveGlobalMCPEnabled(m.globalConfigPath, srv.name, enabled)
+		saveErr = errors.Join(saveErr, cfgErr)
+	}
+	m.logPersistErr(saveErr)
+
 	if !enabled {
 		m.disconnectServer(srv, ConnDisabled, "")
-		if srv.source == SourceGlobal && m.globalConfigPath != "" {
-			_, _ = config.SaveGlobalMCPEnabled(m.globalConfigPath, srv.name, false)
-		}
-		_ = m.persistServerTrust(srv, trusted, pinned)
 		return fmt.Sprintf("disabled MCP server %s (disconnected; prefix updates after /clear)", srv.name), nil
 	}
-
-	if srv.source == SourceGlobal && m.globalConfigPath != "" {
-		_, _ = config.SaveGlobalMCPEnabled(m.globalConfigPath, srv.name, true)
-	}
-	_ = m.persistServerTrust(srv, trusted, pinned)
 
 	srv.mu.Lock()
 	canConnect := srv.trust == TrustTrusted
@@ -1422,21 +1269,20 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 		return fmt.Sprintf("trust declined for MCP server %s", srv.name), nil
 	}
 
+	if !toolsModified {
+		candDigest = ""
+	}
+	// Saved first: trust that cannot be saved is not granted.
+	if err := m.persistServerTrust(srv, true, candDigest); err != nil {
+		return "", err
+	}
 	srv.mu.Lock()
 	srv.trust = TrustTrusted
 	srv.declined = false
-	if toolsModified && candDigest != "" {
-		srv.pinnedToolsDigest = candDigest
-	} else {
-		srv.pinnedToolsDigest = ""
-	}
+	srv.pinnedToolsDigest = candDigest
 	wasEnabled := srv.enabled
-	pinToSave := srv.pinnedToolsDigest
 	srv.mu.Unlock()
 
-	if err := m.persistServerTrust(srv, true, pinToSave); err != nil {
-		return "", err
-	}
 	if !wasEnabled {
 		return fmt.Sprintf("✓ trusted MCP server %s (currently disabled; run /mcp enable %s)", srv.name, srv.name), nil
 	}
@@ -1457,12 +1303,13 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 		return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
 	}
 
-	m.disconnectServer(srv, ConnDisconnected, "")
+	// Untrusted before the disconnect, so a connect in flight sees it.
 	srv.mu.Lock()
 	srv.trust = TrustUntrusted
 	srv.tools = nil
 	srv.pinnedToolsDigest = ""
 	srv.mu.Unlock()
+	m.disconnectServer(srv, ConnDisconnected, "")
 
 	if err := m.persistServerTrust(srv, false, ""); err != nil {
 		return "", err

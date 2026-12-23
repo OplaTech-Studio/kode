@@ -1,14 +1,12 @@
 package mcp
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -28,6 +26,8 @@ const (
 	mcpSessionIDHeader  = "Mcp-Session-Id"
 	maxMCPSessionIDLen  = 256
 	maxHTTPErrorPreview = 200
+	// trailingGrace is how long a reply stream is still read after the reply.
+	trailingGrace = 100 * time.Millisecond
 )
 
 type httpClient struct {
@@ -40,6 +40,10 @@ type httpClient struct {
 	scrub          func(string) string
 
 	nextID atomic.Int64
+	// leftStream is set once a reply stream had to be left before the server
+	// ended it. What the server says on it goes unread, a tools/list_changed
+	// too, so from then on every call leaves the tool list due for a check.
+	leftStream atomic.Bool
 
 	mu        sync.RWMutex
 	sessionID string
@@ -72,6 +76,7 @@ func newHTTPClient(
 
 	opts := baseWebOpts
 	opts.Timeout = timeout
+	opts.HeaderTimeout = timeout // a plain JSON reply sends its headers when the tool is done
 	opts.MaxBodyBytes = MaxMCPFrameBytes
 	opts.NoRedirects = true
 	// A server the user configured in ~/.kode/config.yaml may live on a
@@ -161,7 +166,13 @@ func (c *httpClient) CallTool(ctx context.Context, name string, args json.RawMes
 }
 
 func (c *httpClient) notify(ctx context.Context, method string, params any) error {
-	resp, err := c.postJSON(ctx, rpcOutgoing{JSONRPC: "2.0", Method: method, Params: params})
+	return c.postOnly(ctx, rpcOutgoing{JSONRPC: "2.0", Method: method, Params: params})
+}
+
+// postOnly sends a message that has no reply; a stream the server opens for it
+// is dropped unread.
+func (c *httpClient) postOnly(ctx context.Context, msg any) error {
+	resp, err := c.postJSON(ctx, msg, func(http.Header, io.Reader) error { return nil })
 	if err != nil {
 		return err
 	}
@@ -171,24 +182,29 @@ func (c *httpClient) notify(ctx context.Context, method string, params any) erro
 
 func (c *httpClient) call(ctx context.Context, method string, params any, out any) error {
 	id := c.nextID.Add(1)
-	resp, err := c.postJSON(ctx, rpcOutgoing{JSONRPC: "2.0", ID: id, Method: method, Params: params})
+	streamCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	var env *rpcEnvelope
+	resp, err := c.postJSON(streamCtx, rpcOutgoing{JSONRPC: "2.0", ID: id, Method: method, Params: params},
+		func(header http.Header, body io.Reader) (err error) {
+			c.captureSessionID(header) // a request on this stream is answered under its session
+			env, err = c.readReply(streamCtx, stop, body, id)
+			return err
+		})
 	if err != nil {
 		return err
 	}
 	c.captureSessionID(resp.Header)
+	if c.leftStream.Load() {
+		c.toolsChanged()
+	}
 
-	mediaType := parseHTTPMediaType(resp.ContentType)
-	var env rpcEnvelope
-	switch mediaType {
-	case "text/event-stream":
-		parsed, sseErr := c.extractResponseFromSSE(resp.Body, id)
-		if sseErr != nil {
-			return c.scrubErr(sseErr)
-		}
-		env = parsed
-	default:
+	if env == nil { // a plain JSON reply
 		if err := json.Unmarshal(bytes.TrimSpace(resp.Body), &env); err != nil {
 			return fmt.Errorf("decode %s HTTP JSON-RPC response: %w", method, c.scrubErr(err))
+		}
+		if env == nil {
+			return fmt.Errorf("empty JSON-RPC response on %s", method)
 		}
 		gotID, ok := parseRPCID(env.ID)
 		if !ok || gotID != id {
@@ -207,7 +223,7 @@ func (c *httpClient) call(ctx context.Context, method string, params any, out an
 	return nil
 }
 
-func (c *httpClient) postJSON(ctx context.Context, payload any) (httpclient.WebResponse, error) {
+func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(http.Header, io.Reader) error) (httpclient.WebResponse, error) {
 	if c.Dead() {
 		return httpclient.WebResponse{}, errClientClosed
 	}
@@ -235,11 +251,12 @@ func (c *httpClient) postJSON(ctx context.Context, payload any) (httpclient.WebR
 	}
 
 	resp, err := c.web.Fetch(ctx, httpclient.WebRequest{
-		Method:      http.MethodPost,
-		URL:         c.endpointURL,
-		Headers:     headers,
-		Body:        body,
-		NoRedirects: true,
+		Method:        http.MethodPost,
+		URL:           c.endpointURL,
+		Headers:       headers,
+		Body:          body,
+		NoRedirects:   true,
+		OnEventStream: onStream,
 		OnHop: func(_ context.Context, target *url.URL, isRedirect bool) error {
 			if isRedirect {
 				return errors.New("HTTP redirects are refused for MCP endpoints")
@@ -296,73 +313,50 @@ func (c *httpClient) captureSessionID(hdr http.Header) {
 	c.mu.Unlock()
 }
 
-func (c *httpClient) extractResponseFromSSE(body []byte, wantID int64) (rpcEnvelope, error) {
-	reader := bufio.NewReader(bytes.NewReader(body))
-	var dataBuf strings.Builder
-	hasData := false
-	var matched *rpcEnvelope
-
-	processEvent := func() {
-		if !hasData {
-			return
-		}
-		raw := strings.TrimSpace(dataBuf.String())
-		dataBuf.Reset()
-		hasData = false
-		if raw == "" || raw == "[DONE]" {
-			return
-		}
+// readReply returns the reply to wantID as soon as it arrives. A server may keep
+// the stream open after it, so stop cuts the stream trailingGrace later: long
+// enough for a server to send a tools/list_changed behind the reply and end the
+// stream. Requests of the server are answered meanwhile, since it may wait for
+// the answer.
+func (c *httpClient) readReply(ctx context.Context, stop context.CancelFunc, body io.Reader, wantID int64) (*rpcEnvelope, error) {
+	var reply *rpcEnvelope
+	// The blank line ends a last event that the server left unterminated.
+	events := httpclient.NewSSEScanner(io.MultiReader(body, strings.NewReader("\n\n")), MaxMCPFrameBytes)
+	for events.Next() {
 		var env rpcEnvelope
-		if json.Unmarshal([]byte(raw), &env) != nil {
-			return
+		if json.Unmarshal([]byte(events.Event().Data), &env) != nil {
+			continue
 		}
-		if env.Method == "notifications/tools/list_changed" && c.onToolsChanged != nil {
-			c.onToolsChanged()
-		}
-		if len(env.ID) > 0 && env.Method == "" {
+		switch {
+		case env.Method == "notifications/tools/list_changed":
+			c.toolsChanged()
+		case env.Method != "" && len(env.ID) > 0:
+			_ = c.postOnly(ctx, serverRequestReply(env)) // a server that misses it fails the call
+		case env.Method == "" && reply == nil:
 			if gotID, ok := parseRPCID(env.ID); ok && gotID == wantID {
-				cp := env
-				matched = &cp
+				reply = &env
+				defer time.AfterFunc(trailingGrace, stop).Stop()
 			}
 		}
 	}
-
-	for {
-		lineBytes, err := readBoundedJSONLine(reader, MaxMCPFrameBytes)
-		if len(lineBytes) > 0 {
-			line := strings.TrimRight(string(lineBytes), "\r\n")
-			switch {
-			case line == "":
-				processEvent()
-			case strings.HasPrefix(line, ":"):
-				// SSE comment / heartbeat
-			default:
-				field, val, found := strings.Cut(line, ":")
-				if found {
-					val = strings.TrimPrefix(val, " ")
-				}
-				if field == "data" {
-					if hasData {
-						dataBuf.WriteByte('\n')
-					}
-					dataBuf.WriteString(val)
-					hasData = true
-				}
-			}
+	if reply != nil {
+		// Without [DONE] the scanner reports the end of the stream this way.
+		if !errors.Is(events.Err(), io.ErrUnexpectedEOF) {
+			c.leftStream.Store(true)
 		}
-		if errors.Is(err, io.EOF) {
-			processEvent()
-			break
-		}
-		if err != nil {
-			return rpcEnvelope{}, err
-		}
+		return reply, nil
 	}
-
-	if matched == nil {
-		return rpcEnvelope{}, errors.New("SSE stream ended without matching JSON-RPC response")
+	// An MCP stream ends without the "[DONE]" the scanner waits for.
+	if err := events.Err(); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, c.scrubErr(err)
 	}
-	return *matched, nil
+	return nil, errors.New("SSE stream ended without matching JSON-RPC response")
+}
+
+func (c *httpClient) toolsChanged() {
+	if c.onToolsChanged != nil {
+		c.onToolsChanged()
+	}
 }
 
 func (c *httpClient) cleanPreview(raw string) string {
@@ -390,19 +384,4 @@ func (c *httpClient) scrubErr(err error) error {
 		return err
 	}
 	return errors.New(clean)
-}
-
-func parseHTTPMediaType(contentType string) string {
-	trimmed := strings.TrimSpace(contentType)
-	if trimmed == "" {
-		return ""
-	}
-	mt, _, err := mime.ParseMediaType(trimmed)
-	if err != nil {
-		if semi := strings.IndexByte(trimmed, ';'); semi >= 0 {
-			trimmed = trimmed[:semi]
-		}
-		return strings.ToLower(strings.TrimSpace(trimmed))
-	}
-	return strings.ToLower(strings.TrimSpace(mt))
 }
