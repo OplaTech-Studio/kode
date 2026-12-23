@@ -144,6 +144,9 @@ func TestApproveDialogsOfChangesToFiles(t *testing.T) {
 	}{
 		{ui.EditPrompt{Operation: "delete_file", Path: "a.go", OldContent: "gone\n"}, []string{"Delete file · a.go", "-gone", "Do you want to delete a.go?"}},
 		{ui.EditPrompt{Operation: "delete_file", Path: "a.png", OldContent: "\x89\x00\x01"}, []string{"Delete file · a.png", "binary file, 3 bytes"}},
+		{ui.EditPrompt{Operation: "lsp_edit", Path: "a.go", OldContent: "f\x00\n", NewContent: "g\x00\n", Also: []ui.FileDiff{
+			{Path: "b.go", OldContent: "f()\n", NewContent: "g()\n"}, {Path: "c.dat", OldContent: "\x00", NewContent: "\x00\x00"},
+		}}, []string{"binary file, 3 bytes", "b.go", "-f()", "+g()", "c.dat", "binary file, 1 byte"}},
 		{ui.EditPrompt{Operation: "move_file", Path: "d/a.go", OldContent: "same\n", NewPath: "e/b\u202e.go"}, []string{"Move file · d/a.go", `to e/b\u202e.go`, "Do you want to move a.go?"}},
 		{ui.EditPrompt{Operation: "lsp_edit", Path: "a.go", OldContent: "f\n", NewContent: "g\n", Also: []ui.FileDiff{
 			{Path: "d/b\x1b[2J.go", OldContent: "same\nf()\n", NewContent: "same\ng()\n"}, {Path: "c.go", OldContent: "x f\n", NewContent: "x g\n"},

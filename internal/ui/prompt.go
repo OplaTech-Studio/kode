@@ -410,16 +410,13 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 	res, err := p.decide(ctx, &approvalDialog{
 		title: dialogTitle(req.AgentName, what+" · "+where),
 		body: indented(func(w int) []string {
-			switch {
-			case req.NewPath != "":
+			if req.NewPath != "" {
 				return textRows(w, "to "+req.NewPath)
-			case strings.ContainsRune(req.OldContent, 0):
-				return []string{fmt.Sprintf("binary file, %d bytes", len(req.OldContent))}
 			}
-			rows := diffRows(req.Path, req.OldContent, req.NewContent, w, p.styles)
+			rows := changeRows(req.Path, req.OldContent, req.NewContent, w, p.styles)
 			for _, f := range req.Also {
 				rows = append(append(rows, ""), textRows(w, f.Path)...)
-				rows = append(rows, diffRows(f.Path, f.OldContent, f.NewContent, w, p.styles)...)
+				rows = append(rows, changeRows(f.Path, f.OldContent, f.NewContent, w, p.styles)...)
 			}
 			return rows
 		}),
@@ -434,6 +431,14 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 
 // ApproveShell shows the whole command, wrapped and lightly highlighted, with
 // the policy's reason, and asks Yes / Yes, and don't ask again for <scope> /
+// changeRows shows the diff of one file, or that a binary file is replaced.
+func changeRows(path, before, after string, width int, styles Styles) []string {
+	if strings.ContainsRune(before, 0) || strings.ContainsRune(after, 0) {
+		return []string{fmt.Sprintf("binary file, %d bytes, %d after", len(before), len(after))}
+	}
+	return diffRows(path, before, after, width, styles)
+}
+
 // No, and tell kode what to do differently. The second answer is offered only
 // when the policy can remember the command; OnShellGrant applies it before
 // the queue moves on.
