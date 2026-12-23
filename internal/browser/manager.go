@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -16,7 +15,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -67,88 +65,6 @@ type ManagerOptions struct {
 	StartupTimeout time.Duration
 }
 
-type activeBrowserOp struct {
-	ctx           context.Context
-	ac            tools.AgentContext
-	toolName      string
-	initialDomain string
-
-	promptMu        sync.Mutex
-	rejectedDomains map[string]bool
-
-	errMu      sync.Mutex
-	blockedErr error // why the page the call asked for was refused
-	frameErr   error // why a frame inside it was refused
-
-	fetches fetchCount
-	dialogs atomic.Int32
-}
-
-// fetchCount counts in-flight Fetch.requestPaused handlers. A CDP event can
-// start one while the tool call waits for the earlier ones, which
-// sync.WaitGroup forbids (Add from zero concurrent with Wait).
-type fetchCount struct {
-	mu   sync.Mutex
-	idle sync.Cond
-	n    int
-}
-
-func (f *fetchCount) add() {
-	f.mu.Lock()
-	f.n++
-	f.mu.Unlock()
-}
-
-func (f *fetchCount) done() {
-	f.mu.Lock()
-	if f.n--; f.n == 0 && f.idle.L != nil {
-		f.idle.Broadcast()
-	}
-	f.mu.Unlock()
-}
-
-// wait returns once no handler is in flight.
-func (f *fetchCount) wait() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.idle.L == nil {
-		f.idle.L = &f.mu
-	}
-	for f.n > 0 {
-		f.idle.Wait()
-	}
-}
-
-// recordBlocked keeps why a document was refused. Only a refused page fails the
-// call, and an interrupted prompt, which ends the turn: a refused frame leaves
-// the page in place.
-func (o *activeBrowserOp) recordBlocked(err error, frame bool) {
-	if o == nil || err == nil {
-		return
-	}
-	if _, abort := errors.AsType[*promptAbortError](err); abort {
-		frame = false
-	}
-	o.errMu.Lock()
-	defer o.errMu.Unlock()
-	kept := &o.blockedErr
-	if frame {
-		kept = &o.frameErr
-	}
-	if *kept == nil {
-		*kept = err
-	}
-}
-
-func (o *activeBrowserOp) takeBlocked() error {
-	if o == nil {
-		return nil
-	}
-	o.errMu.Lock()
-	defer o.errMu.Unlock()
-	return o.blockedErr
-}
-
 // Manager lazily starts an isolated headless Chrome instance on the first
 // approved browser_open call and tears down the entire process group and
 // temporary profile on browser_close or Close.
@@ -172,6 +88,11 @@ type Manager struct {
 	netURLs    map[string]string
 	load       *loadWatch
 	activeOp   *activeBrowserOp
+	// leaving is set while a navigation of the page has been let through and
+	// has committed nothing yet.
+	// ponytail: one that ends without a commit (204, download) leaves it set
+	// until the next browser_open; it only matters if that page then hangs.
+	leaving bool
 	// approved holds domains the user approved during this browser session,
 	// so the egress proxy admits their WebSocket and worker connections.
 	approved map[string]bool
@@ -748,8 +669,8 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 		return
 	}
 
+	isDoc := paused.ResourceType == "" || strings.EqualFold(paused.ResourceType, "Document")
 	failReq := func(cause error) {
-		isDoc := paused.ResourceType == "" || strings.EqualFold(paused.ResourceType, "Document")
 		if isDoc {
 			op.recordBlocked(cause, inFrame)
 		}
@@ -766,6 +687,7 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 	}
 
 	continueReq := func() {
+		m.letThrough(isDoc, inFrame)
 		cCtx, cancel := context.WithTimeout(connCtx, 3*time.Second)
 		defer cancel()
 		_ = cdp.Call(cCtx, sid, "Fetch.continueRequest", map[string]any{
@@ -898,6 +820,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	m.stateMu.Lock()
 	m.refs = nil
 	m.activeOp = op
+	m.leaving = false
 	m.stateMu.Unlock()
 	defer func() {
 		op.fetches.wait()
@@ -951,6 +874,9 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	defer cancelVerify()
 	title, finalURL, verifyOut := m.verifyCommittedPage(verifyCtx, ac, cdp, sid, "browser_open")
 	if verifyOut != nil {
+		if out, ok := m.openedAndLeaving(ctx, ac, op, verifyOut); ok {
+			return out, nil
+		}
 		return *verifyOut, ctx.Err()
 	}
 
@@ -1631,6 +1557,15 @@ func (m *Manager) inspectElementTargets(ctx context.Context, cdp *cdpClient, sid
 	return objectID, hrefs
 }
 
+// checkAddress applies the policy to an address a page is on, without asking.
+func (m *Manager) checkAddress(ctx context.Context, ac tools.AgentContext, toolName, pageURL string) error {
+	parsed, err := m.validateTargetURL(ctx, pageURL)
+	if err != nil {
+		return err
+	}
+	return m.authorizeDomain(ctx, ac, toolName, parsed, false, false, "")
+}
+
 func (m *Manager) verifyCommittedPage(
 	ctx context.Context,
 	ac tools.AgentContext,
@@ -1668,10 +1603,7 @@ func (m *Manager) verifyCommittedPage(
 	}
 
 	// Verify the active committed frame URL never escaped scheme/IP/domain policy.
-	parsed, err := m.validateTargetURL(ctx, pageURL)
-	if err == nil {
-		err = m.authorizeDomain(ctx, ac, toolName, parsed, false, false, "")
-	}
+	err := m.checkAddress(ctx, ac, toolName, pageURL)
 	if err != nil && ctx.Err() != nil {
 		// The time ran out before the check did: that says nothing of the URL.
 		return "", "", notResponding(toolName, context.Cause(ctx))

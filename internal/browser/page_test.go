@@ -367,3 +367,23 @@ func TestBrowserBlockedNavigationAfterAClickSaysTheClickWasSent(t *testing.T) {
 		t.Fatalf("click that leads to a refused page = %+v", out)
 	}
 }
+
+// Chrome answers nothing about a page whose next navigation is waiting for its
+// server. A page browser_open loaded and that redirects itself is not stuck.
+func TestBrowserOpenOfAPageThatRedirectsToASlowServerSucceeds(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	browser.SetTimeouts(h.mgr, time.Second, time.Second)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	h.cdp.before = func(method string, _ map[string]any, request func(fakeFetchStep)) {
+		if method == "Page.getFrameTree" {
+			request(fakeFetchStep{URL: "https://approved.example/slow"})
+			<-release
+		}
+	}
+	out := h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
+	if out.IsError || !strings.Contains(out.Content, "navigating on") || !strings.Contains(out.Content, `url="https://approved.example/"`) {
+		t.Fatalf("browser_open of a page that redirects to a slow server = %+v", out)
+	}
+}

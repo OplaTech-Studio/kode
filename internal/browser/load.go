@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 // loadWatch follows the documents the page commits and loads while
@@ -39,6 +42,7 @@ func (m *Manager) noteNavigated(params json.RawMessage) {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
 	m.currentURL = p.Frame.URL
+	m.leaving = false
 	if m.load != nil {
 		m.load.committed = append(m.load.committed, p.Frame.LoaderID)
 	}
@@ -83,4 +87,36 @@ func (m *Manager) awaitLoad(ctx context.Context, w *loadWatch, loaderID string) 
 			return false
 		}
 	}
+}
+
+// letThrough notes that a navigation of the page, not of a frame, goes ahead.
+func (m *Manager) letThrough(isDoc, inFrame bool) {
+	if isDoc && !inFrame {
+		m.stateMu.Lock()
+		m.leaving = true
+		m.stateMu.Unlock()
+	}
+}
+
+// openedAndLeaving is browser_open's result for a page that does not answer
+// because it has redirected itself to a server that has not replied yet: Chrome
+// says nothing about a page until then. The address is the one Chrome reported
+// committing, checked like any other.
+func (m *Manager) openedAndLeaving(ctx context.Context, ac tools.AgentContext, op *activeBrowserOp, failed *tools.CallOutput) (tools.CallOutput, bool) {
+	m.stateMu.Lock()
+	pageURL, leaving := m.currentURL, m.leaving
+	m.stateMu.Unlock()
+	if failed.Summary != pageNotResponding || !leaving || ctx.Err() != nil {
+		return tools.CallOutput{}, false
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if m.checkAddress(checkCtx, ac, "browser_open", pageURL) != nil {
+		return tools.CallOutput{}, false
+	}
+	return tools.CallOutput{
+		Content: "Opened the page, which is navigating on to one its server has not sent yet; browser_snapshot shows it once it has." +
+			op.note() + "\n" + untrustedPageBlock(pageURL, "", ""),
+		Summary: "navigating",
+	}, true
 }

@@ -652,6 +652,36 @@ func TestIntegrationBrowserRefusedFrameDoesNotFailTheClick(t *testing.T) {
 	}
 }
 
+// A script redirect to a server that is slower than the time limits leaves
+// Chrome silent about the page, which is not a failure to open it.
+func TestIntegrationBrowserRedirectToASlowServerIsNotAFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/slow" {
+			select {
+			case <-time.After(6 * time.Second):
+			case <-r.Context().Done():
+			}
+			_, _ = w.Write([]byte(`<title>Slow</title><h1>slow page</h1>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<title>Start</title><script>location.href = "/slow"</script>`))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, func(cfg *config.Config, opts *browser.ManagerOptions) {
+		localServerOnly(cfg, opts)
+		opts.LoadTimeout, opts.CallTimeout = 2*time.Second, 2*time.Second
+	})
+	out := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+	if out.IsError || !strings.Contains(out.Content, "navigating on") || !strings.Contains(out.Content, `url="`+srv.URL+`/"`) {
+		t.Fatalf("browser_open = %+v", out)
+	}
+	time.Sleep(4 * time.Second)
+	if snap := ib.run(t, "browser_snapshot", map[string]any{}); !strings.Contains(snap.Content, "slow page") {
+		t.Fatalf("the slow page a moment later:\n%s", snap.Content)
+	}
+}
+
 // A new tab that is still waiting for its server is closed too. Left open it
 // stays in front, and later pages get no animation frames.
 func TestIntegrationBrowserSlowNewTabIsClosed(t *testing.T) {

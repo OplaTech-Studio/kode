@@ -17,7 +17,8 @@ const pageNotResponding = "page not responding"
 
 func notResponding(toolName string, err error) *tools.CallOutput {
 	return &tools.CallOutput{
-		Content: toolName + " failed: the page does not answer, so its address could not be checked (" + ui.ClipOneLine(err.Error(), 180) + "); browser_close ends a page that stays stuck",
+		Content: toolName + " failed: the page does not answer, so its address could not be checked (" + ui.ClipOneLine(err.Error(), 180) + "). " +
+			"A page waiting for a server to answer its next navigation does this too: try again in a moment; browser_close ends a page that stays stuck",
 		Summary: pageNotResponding,
 		IsError: true,
 	}
