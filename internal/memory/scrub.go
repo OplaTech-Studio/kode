@@ -63,36 +63,52 @@ var (
 	pairBelowRe = regexp.MustCompile(`(?im)((?:` + vagueWord + `[ \t]*=|` + secretWord + `["']?[ \t]*:)[ \t\r]*\n\s*)` + belowValue + endsLine)
 	// plainWordRe matches a word, a number or a duration such as 30-day.
 	plainWordRe = regexp.MustCompile(`^(?:[A-Za-z]+|[0-9]+(?:-[a-z]+|[a-z])?)$`)
-	// isPairRe matches "password is value": group 1 stays, group 2 is a quoted
-	// value, group 3 a bare one that ends its clause.
-	isPairRe = regexp.MustCompile(`(?im)(` + secretWord + `[ \t]+(?:is|was)[ \t]+)(?:(` + quoted + `)|(` + bare + `)([ \t]*(?:$|[.,;)\]}"'])))`)
+	// isPairRe matches "password is value" and "with password value": group 1
+	// stays, group 2 is a quoted value, group 3 a bare one that ends its
+	// clause.
+	isPairRe = regexp.MustCompile(`(?im)((?:` + secretWord + `[ \t]+(?:is|was)|\b(?:with|using|via)[ \t]+(?:(?:the|a)[ \t]+)?(?:` + secretWord +
+		`|api[ \t]key))[ \t]+)(?:(` + quoted + `)|(` + bare + `)([ \t]*(?:$|[.,;)\]}"'])))`)
 	// secretShapeRe matches what a password holds and an identifier does not.
 	secretShapeRe = regexp.MustCompile(`[-0-9!@#$%^&*+~]`)
 )
 
 var (
 	// namedValueRe matches a relation that names its object as the secret
-	// itself, as in "has_password" or "api key". A plural one, such as
-	// "manages_secrets", names a kind of thing.
+	// itself, as in "has_password", "api keys" or "password_for_admin"; group
+	// 1 is set for a plural, which can also name a kind of thing, as in
+	// "manages_secrets Vault".
 	namedValueRe = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|pwd|secret|credential|token|` +
 		`(?:api|access|secret|private|signing|encryption|master|auth|session|license|client|service|account|shared|storage)[_ .-]?key|` +
-		`(?:\b|[_ .-])pass)(?:[_ -](?:is|value))?$`)
+		`(?:\b|[_ .-])pass)(s)?(?:[_ -](?:is|value))?(?:[_ -](?:for|of|on|at|to)(?:[_ -].*)?)?$`)
 	copulaRe = regexp.MustCompile(`(?i)^(?:is|equals|=|value|set[_ ]to)$`)
 )
 
 // ScrubFactObject returns a stored fact's object as it may be shared: redacted
 // when the relation, or the subject of "X is Y", names it as a secret. The
 // sentence the fact makes has only a space between the name and the value,
-// which ScrubSecrets cannot read. An object of several words is a description.
+// which ScrubSecrets cannot read. Of an object of several words, only a first
+// word shaped like a secret is one; the rest describes it.
 func ScrubFactObject(subject, relation, object string) string {
 	name := strings.TrimSpace(relation)
 	if copulaRe.MatchString(name) {
 		name = strings.TrimSpace(subject)
 	}
-	if namedValueRe.MatchString(name) && len(strings.Fields(object)) == 1 {
-		return redacted
+	m := namedValueRe.FindStringSubmatch(name)
+	words := strings.Fields(object)
+	if m == nil || len(words) == 0 {
+		return object
 	}
-	return object
+	value := strings.TrimRight(words[0], ".,;:)")
+	if (len(words) > 1 || m[1] != "") && !shapedLikeSecret(value) {
+		return object
+	}
+	return strings.Replace(object, value, redacted, 1)
+}
+
+// shapedLikeSecret reports that value holds what a password does and a word, a
+// number or a duration does not.
+func shapedLikeSecret(value string) bool {
+	return secretShapeRe.MatchString(value) && !plainWordRe.MatchString(value)
 }
 
 func redactPairs(s string) string {
