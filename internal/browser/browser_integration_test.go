@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1120,6 +1121,9 @@ func TestIntegrationBrowserShowsRequests(t *testing.T) {
 			w.Header().Set("Content-Type", "image/png")
 			_ = png.Encode(w, image.NewGray(image.Rect(0, 0, 2, 2)))
 		case "/big":
+			// A server that answers before it has read the request may close the
+			// connection while Chrome still receives.
+			_, _ = io.Copy(io.Discard, r.Body)
 			// More than Chrome keeps, and more than one message to kode may be.
 			w.Header().Set("Content-Type", "text/plain")
 			_, _ = w.Write(bytes.Repeat([]byte("0123456789abcdef"), 20<<16))
