@@ -278,8 +278,8 @@ type consoleTool struct{ mgr *Manager }
 func (*consoleTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "browser_console",
-		Description: "Read recent browser console messages, JavaScript exceptions, and failed network requests, tagged as untrusted external content.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+		Description: "Read recent browser console messages, JavaScript exceptions, and failed network requests, or the requests of the page with their headers and bodies, tagged as untrusted external content.",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"request":{"type":"string","description":"list, or the number of one in that list for its details"}}}`),
 	}
 }
 
@@ -288,11 +288,13 @@ func (*consoleTool) Risk(json.RawMessage) (tools.RiskLevel, string) {
 }
 
 func (t *consoleTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
-	if argErr := verifyEmptyArgs(raw, "browser_console"); argErr != nil {
+	args, argErr := decodeStrictArgs[struct {
+		Request string `json:"request"`
+	}](raw, "browser_console")
+	if argErr != nil {
 		return *argErr, nil
 	}
-	ac := tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil)
-	return t.mgr.Console(ctx, ac)
+	return t.mgr.Console(ctx, tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil), args.Request)
 }
 
 type closeTool struct{ mgr *Manager }
@@ -319,6 +321,9 @@ func (t *closeTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Cal
 
 func decodeStrictArgs[T any](raw json.RawMessage, toolName string) (T, *tools.CallOutput) {
 	var parsed T
+	if len(bytes.TrimSpace(raw)) == 0 {
+		raw = json.RawMessage("{}")
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&parsed); err != nil {
@@ -340,9 +345,6 @@ func decodeStrictArgs[T any](raw json.RawMessage, toolName string) (T, *tools.Ca
 }
 
 func verifyEmptyArgs(raw json.RawMessage, toolName string) *tools.CallOutput {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
 	_, errOut := decodeStrictArgs[struct{}](raw, toolName)
 	return errOut
 }

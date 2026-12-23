@@ -39,10 +39,11 @@ type tab struct {
 	dialogs int
 	// op is the call at work on the page. What the page does without one may
 	// not ask the user anything.
-	op      *activeBrowserOp
-	frames  []*frameSession
-	console consoleRing
-	netURLs map[string]string // of requests without an answer yet
+	op          *activeBrowserOp
+	frames      []*frameSession
+	console     consoleRing
+	requests    []*netRequest // the latest, oldest first
+	lastRequest int
 }
 
 // createTab makes an empty page and turns on what kode needs to watch and guard
@@ -66,17 +67,8 @@ func (m *Manager) createTab(ctx context.Context, cdp *cdpClient) (*tab, error) {
 	}, &attached); err != nil || attached.SessionID == "" {
 		return nil, fmt.Errorf("attach to page target: %w", err)
 	}
-	for _, method := range []string{
-		"Page.enable",
-		"Runtime.enable",
-		"Log.enable",
-		"Network.enable",
-		"DOM.enable",
-		"Accessibility.enable",
-	} {
-		if err := cdp.Call(ctx, attached.SessionID, method, nil, nil); err != nil {
-			return nil, err
-		}
+	if err := watchDocument(ctx, cdp, attached.SessionID); err != nil {
+		return nil, err
 	}
 	_ = cdp.Call(ctx, attached.SessionID, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil)
 	if err := guardPage(ctx, cdp, attached.SessionID); err != nil {
@@ -85,7 +77,17 @@ func (m *Manager) createTab(ctx context.Context, cdp *cdpClient) (*tab, error) {
 	if err := watchFrames(ctx, cdp, attached.SessionID); err != nil {
 		return nil, err
 	}
-	return &tab{targetID: created.TargetID, sessionID: attached.SessionID, currentURL: blankPage, netURLs: make(map[string]string)}, nil
+	return &tab{targetID: created.TargetID, sessionID: attached.SessionID, currentURL: blankPage}, nil
+}
+
+// watchDocument has Chrome report what happens in the documents of session.
+func watchDocument(ctx context.Context, cdp *cdpClient, session string) error {
+	for _, method := range []string{"Page.enable", "Runtime.enable", "Log.enable", "DOM.enable", "Accessibility.enable"} {
+		if err := cdp.Call(ctx, session, method, nil, nil); err != nil {
+			return err
+		}
+	}
+	return cdp.Call(ctx, session, "Network.enable", networkLimits, nil)
 }
 
 // lockTab returns the page an event of sessionID is about with stateMu held,

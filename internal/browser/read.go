@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -98,8 +99,10 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 }
 
 // Console returns the bounded ring buffer of console messages, JS exceptions,
-// and failed network requests of the current page wrapped in <untrusted_browser_console>.
-func (m *Manager) Console(ctx context.Context, ac tools.AgentContext) (tools.CallOutput, error) {
+// and failed network requests of the current page, a list of its requests when
+// request is "list", or else the details of the request with that number, all
+// wrapped in <untrusted_browser_console>.
+func (m *Manager) Console(ctx context.Context, ac tools.AgentContext, request string) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
 	}
@@ -108,13 +111,19 @@ func (m *Manager) Console(ctx context.Context, ac tools.AgentContext) (tools.Cal
 	}
 
 	var lines []string
-	if t := m.lockTab(""); t != nil {
-		lines = t.console.snapshot()
-		m.stateMu.Unlock()
+	switch request {
+	case "":
+		if t := m.lockTab(""); t != nil {
+			lines = t.console.snapshot()
+			m.stateMu.Unlock()
+		}
+	case "list":
+		lines = m.listRequests()
+	default:
+		return m.showRequest(ctx, ac, request)
 	}
-
 	return tools.CallOutput{
-		Content: formatConsoleBlock(lines),
+		Content: formatConsoleBlock(strings.Join(lines, "\n")),
 		Summary: fmt.Sprintf("%d entries", len(lines)),
 	}, nil
 }

@@ -57,6 +57,8 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 		m.noteRequest(ev.SessionID, ev.Params)
 	case "Network.responseReceived":
 		m.noteResponse(ev.SessionID, ev.Params)
+	case "Network.loadingFinished":
+		m.noteRequestFinished(ev.SessionID, ev.Params)
 	case "Network.loadingFailed":
 		m.noteRequestFailed(ev.SessionID, ev.Params)
 

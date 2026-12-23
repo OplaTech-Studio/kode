@@ -25,7 +25,6 @@ const (
 	defaultLoadTimeout    = 20 * time.Second
 	defaultCallTimeout    = 15 * time.Second
 	maxScreenshotB64Bytes = (artifact.MaxMediaBytes * 4 / 3) + 1024
-	maxTrackedNetRequests = 256
 	fetchWorkerLimit      = 16
 )
 

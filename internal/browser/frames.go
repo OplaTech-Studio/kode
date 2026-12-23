@@ -51,9 +51,7 @@ func (m *Manager) attachFrame(connCtx context.Context, parent, session, frameID 
 		defer close(f.ready)
 		ctx, cancel := context.WithTimeout(connCtx, 3*time.Second)
 		defer cancel()
-		for _, method := range []string{"Page.enable", "DOM.enable", "Runtime.enable", "Log.enable", "Network.enable"} {
-			_ = cdp.Call(ctx, session, method, nil, nil)
-		}
+		_ = watchDocument(ctx, cdp, session)
 		_ = watchFrames(ctx, cdp, session)
 	}()
 }

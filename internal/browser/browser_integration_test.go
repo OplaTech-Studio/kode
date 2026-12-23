@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1094,4 +1097,72 @@ func waitProcessGroupGone(t *testing.T, pgid int) {
 	}
 	t.Fatalf("Chrome process or group %d still alive after close (leader=%v group=%v)",
 		pgid, syscall.Kill(pgid, 0), syscall.Kill(-pgid, 0))
+}
+
+func TestIntegrationBrowserShowsRequests(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<title>page</title><img src="/pic"><script>(async () => {
+	await fetch("/api?token=hunter2", {method: "POST", headers: {Authorization: "Bearer hunter2", "Content-Type": "application/json"}, body: '{"password":"hunter2","city":"Hue"}'});
+	await fetch("/big");
+	await fetch("/big", {method: "POST", body: "z".repeat(70000)});
+	await fetch("/moved");
+	document.body.append("all done");
+})()</script>`))
+		case "/api":
+			w.Header().Set("Set-Cookie", "sid=hunter2")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTeapot)
+			_, _ = w.Write([]byte(`{"refresh_token":"hunter2","reason":"short and stout"}`))
+		case "/pic":
+			w.Header().Set("Content-Type", "image/png")
+			_ = png.Encode(w, image.NewGray(image.Rect(0, 0, 2, 2)))
+		case "/big":
+			// More than Chrome keeps, and more than one message to kode may be.
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write(bytes.Repeat([]byte("0123456789abcdef"), 20<<16))
+		case "/moved":
+			http.Redirect(w, r, "/there", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte("made it"))
+		}
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+	if out := ib.run(t, "browser_act", act("wait_for", "", "all done")); out.IsError {
+		t.Fatal(out.Content)
+	}
+	list := ib.run(t, "browser_console", map[string]any{"request": "list"}).Content
+	details := func(line string) string {
+		t.Helper()
+		m := regexp.MustCompile(`(?m)^(\d+) ` + line).FindStringSubmatch(list)
+		if m == nil {
+			t.Fatalf("no request like %q in\n%s", line, list)
+		}
+		return ib.run(t, "browser_console", map[string]any{"request": m[1]}).Content
+	}
+	for line, want := range map[string][]string{
+		`POST 418 fetch application/json .* ms .* bytes .*/api\?token=\[redacted\]$`: {
+			"\nAuthorization: [redacted]\n", `"city":"Hue"}`, `"reason":"short and stout"}`,
+		},
+		`GET 200 image image/png .*/pic$`:              {"response body: not shown, as image/png is no text"},
+		`GET 200 fetch text/plain .*/big$`:             {"response body: Chrome does not have it"},
+		`POST 200 fetch text/plain .*/big$`:            {"request body: not shown"},
+		`GET 302 fetch .*/moved$`:                      {"\nLocation: /there\n"},
+		`GET 200 fetch text/plain .*/there$`:           {"response body:\nmade it\n"},
+		`GET 200 document text/html .* http://[^/]+/$`: {"<title>page</title>"},
+	} {
+		got := details(line)
+		for _, part := range want {
+			if !strings.Contains(got, part) {
+				t.Errorf("%s lacks %q:\n%.1500s", line, part, got)
+			}
+		}
+		if strings.Contains(got, "refresh_token\":\"hunter2") || strings.Contains(line, "418") && strings.Contains(got, "hunter2") {
+			t.Errorf("%s shows a secret:\n%s", line, got)
+		}
+	}
 }
