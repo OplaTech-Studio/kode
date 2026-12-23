@@ -5,6 +5,7 @@ package mcp
 // tokens. Everything read here comes from servers kode does not trust.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,7 +28,10 @@ import (
 const (
 	maxOAuthReplyBytes = 1 << 20
 	maxTokenLifetime   = 10 * 365 * 24 * time.Hour
-	formContentType    = "application/x-www-form-urlencoded"
+	// renewalMargin is how long before its end a token is renewed, or half of
+	// its life when that is shorter.
+	renewalMargin   = 30 * time.Second
+	formContentType = "application/x-www-form-urlencoded"
 )
 
 // How a client that has a secret sends it.
@@ -157,10 +161,10 @@ func (w oauthWeb) ask(ctx context.Context, req httpclient.WebRequest, out any) e
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		refusal := &oauthRefusal{}
-		_ = json.Unmarshal(resp.Body, refusal) // often a page of text
-		refusal.status = resp.StatusCode
+	refusal := &oauthRefusal{status: resp.StatusCode}
+	_ = json.Unmarshal(resp.Body, refusal) // often a page of text
+	// Some refuse with 200.
+	if refusal.Code != "" || resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return refusal
 	}
 	if err := json.Unmarshal(resp.Body, out); err != nil {
@@ -194,15 +198,14 @@ func (w oauthWeb) find(ctx context.Context, c challenge) (signInPlace, error) {
 		addresses = slices.Insert(addresses, 0, c.metadataURL)
 	}
 	res, err := firstOf[protectedResource](ctx, w, addresses...)
-	place := signInPlace{resource: res.Resource}
+	place := signInPlace{resource: cmp.Or(res.Resource, origin(w.server)+path)}
 	switch {
 	case ctx.Err() != nil:
 		return place, ctx.Err()
-	case err != nil:
-		place.resource = origin(w.server) + path
-		place.signInServer, err = w.legacyServer(ctx)
-	case len(res.Servers) == 0 || !w.isPartOf(res.Resource):
+	case !w.isPartOf(place.resource):
 		err = fmt.Errorf("the server describes the resource %q instead of itself", ui.ClipOneLine(res.Resource, 160))
+	case err != nil || len(res.Servers) == 0:
+		place.signInServer, err = w.legacyServer(ctx)
 	default:
 		// ponytail: the first one; ask which when a server with several turns up
 		place.signInServer, err = w.issuedBy(ctx, res.Servers[0])
@@ -391,12 +394,13 @@ func (w oauthWeb) fetchTokens(ctx context.Context, t config.MCPTokens, form url.
 	if got.AccessToken == "" || !strings.EqualFold(got.TokenType, "bearer") {
 		return t, fmt.Errorf("the sign-in server gives no bearer token (type %q)", ui.ClipOneLine(got.TokenType, 40))
 	}
-	t.AccessToken, t.ExpiresAt = config.NewSecret(got.AccessToken), time.Time{}
-	if s, err := got.ExpiresIn.Float64(); err == nil && s > 0 {
-		t.ExpiresAt = time.Now().Add(time.Duration(min(s, maxTokenLifetime.Seconds()) * float64(time.Second)))
-	}
 	if got.RefreshToken != "" {
 		t.RefreshToken = config.NewSecret(got.RefreshToken)
+	}
+	t.AccessToken, t.RenewAt = config.NewSecret(got.AccessToken), time.Time{}
+	if s, err := got.ExpiresIn.Float64(); err == nil && s > 0 && !t.RefreshToken.IsEmpty() {
+		life := time.Duration(min(s, maxTokenLifetime.Seconds()) * float64(time.Second))
+		t.RenewAt = time.Now().Add(life - min(renewalMargin, life/2))
 	}
 	if got.Scope != "" {
 		t.Scope = got.Scope

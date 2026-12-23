@@ -20,7 +20,7 @@ type MCPTokens struct {
 	Scope            string    `yaml:"scope,omitempty"`
 	ClientID         string    `yaml:"client_id"`
 	ClientAuth       string    `yaml:"client_auth,omitempty"` // how ClientSecret is sent
-	ExpiresAt        time.Time `yaml:"expires_at,omitempty"`  // of AccessToken; zero when unknown
+	RenewAt          time.Time `yaml:"renew_at,omitempty"`    // a while before AccessToken ends; zero for never
 
 	ClientSecret Secret `yaml:"-"`
 	AccessToken  Secret `yaml:"-"`

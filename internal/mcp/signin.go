@@ -31,9 +31,7 @@ const (
 	callbackPath   = "/callback"
 	// renewalPatience is how long the end of a session waits for a renewal.
 	renewalPatience = 5 * time.Second
-	// expiryMargin is how long before its end a token is no longer used.
-	expiryMargin = 30 * time.Second
-	answerPage   = `<!doctype html><meta charset="utf-8"><title>kode</title><p>kode has the answer. You can close this page and go back to the terminal.`
+	answerPage      = `<!doctype html><meta charset="utf-8"><title>kode</title><p>kode has the answer. You can close this page and go back to the terminal.`
 )
 
 // SignInApprover asks the user before kode opens a sign-in page.
@@ -79,6 +77,10 @@ func (m *Manager) oauthWeb(ctx context.Context, srv *managedServer) (oauthWeb, e
 	}
 	return oauthWeb{}, err
 }
+
+// endOfSignIn are the refusals of a refresh token that no later try changes. The
+// last one is GitHub's.
+var endOfSignIn = []string{"invalid_grant", "invalid_client", "bad_refresh_token"}
 
 // tokenSource gives the requests to a server the token of the user's sign-in.
 // The file is read each time, so what another session does to it counts here.
@@ -147,7 +149,7 @@ func (s tokenSource) renew(ctx context.Context, path, refused string) (string, e
 			return token, config.SaveMCPTokens(path, next)
 		}
 		var refusal *oauthRefusal
-		if !errors.As(err, &refusal) || refusal.Code != "invalid_grant" && refusal.Code != "invalid_client" {
+		if !errors.As(err, &refusal) || !slices.Contains(endOfSignIn, refusal.Code) {
 			return "", fmt.Errorf("renew the sign-in: %w", err)
 		}
 	}
@@ -158,7 +160,7 @@ func (s tokenSource) renew(ctx context.Context, path, refused string) (string, e
 }
 
 func fresh(t config.MCPTokens, refused string) bool {
-	return t.AccessToken.Value() != refused && (t.ExpiresAt.IsZero() || time.Until(t.ExpiresAt) > expiryMargin)
+	return t.AccessToken.Value() != refused && (t.RenewAt.IsZero() || time.Now().Before(t.RenewAt))
 }
 
 // use returns the access token of t after making sure that what the server says

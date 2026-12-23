@@ -36,20 +36,21 @@ import (
 type oauthSite struct {
 	mcpURL, issuer string
 
-	mu       sync.Mutex
-	resource map[string]any // metadata of the MCP server; nil for none
-	server   map[string]any // metadata of the sign-in server
-	lifetime any            // expires_in
-	secret   string         // given to every client that registers
-	auth     string         // how that has to be sent
-	answer   func(q url.Values)
-	refresh  int // status that refreshes fail with; 0 for none
-	oauthErr string
-	need     string            // scope a tool call needs
-	oneToken bool              // the refresh token stays the same
-	metaPath string            // of the MCP server's metadata, when only a refusal names it
-	renewed  func()            // runs before the answer to a renewal that worked
-	replies  map[string]string // of the MCP server, by method; TOKEN is the one it was sent, "!" begins an error
+	mu        sync.Mutex
+	resource  map[string]any // metadata of the MCP server; nil for none
+	server    map[string]any // metadata of the sign-in server
+	lifetime  any            // expires_in
+	secret    string         // given to every client that registers
+	auth      string         // how that has to be sent
+	answer    func(q url.Values)
+	refresh   int // status that refreshes fail with; 0 for none
+	oauthErr  string
+	need      string            // scope a tool call needs
+	noRenewal bool              // no refresh tokens
+	oneToken  bool              // the refresh token stays the same
+	metaPath  string            // of the MCP server's metadata, when only a refusal names it
+	renewed   func()            // runs before the answer to a renewal that worked
+	replies   map[string]string // of the MCP server, by method; TOKEN is the one it was sent, "!" begins an error
 
 	seq      int
 	codes    map[string]url.Values // the request each was given for
@@ -99,7 +100,7 @@ func (s *oauthSite) serveMCP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	case "/.well-known/oauth-authorization-server":
-		if s.resource == nil {
+		if s.resource["authorization_servers"] == nil {
 			reply(w, http.StatusOK, s.server)
 			return
 		}
@@ -240,7 +241,11 @@ func (s *oauthSite) serveToken(w http.ResponseWriter, r *http.Request) {
 	if s.renewed != nil && r.Form.Get("grant_type") == "refresh_token" {
 		s.renewed()
 	}
-	reply(w, http.StatusOK, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": s.lifetime, "refresh_token": renewal, "scope": scope})
+	res := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": s.lifetime, "refresh_token": renewal, "scope": scope}
+	if s.noRenewal {
+		delete(res, "refresh_token")
+	}
+	reply(w, http.StatusOK, res)
 }
 
 func (s *oauthSite) with(change func()) {
@@ -434,9 +439,10 @@ func TestExpiredTokensAreRenewedOnce(t *testing.T) {
 		t.Errorf("%d renewals for 3 expiries, one token used twice: %v", n, s.reused)
 	}
 	// By the clock, before the server refuses it. The number may be a string.
-	s.with(func() { s.lifetime = "2"; clear(s.access) })
+	s.with(func() { s.lifetime = "0.02"; clear(s.access) })
 	wantFound(t, first)
 	before := len(s.steps())
+	time.Sleep(20 * time.Millisecond)
 	wantFound(t, second)
 	if got := s.steps()[before:]; len(got) == 0 || got[0] != "refresh" {
 		t.Errorf("an expiring token was sent: %q", got)
@@ -464,6 +470,9 @@ func TestRenewalThatFails(t *testing.T) {
 	}{
 		"the sign-in has ended":  {http.StatusBadRequest, "invalid_grant", true},
 		"the client is unknown":  {http.StatusUnauthorized, "invalid_client", true},
+		"it says so with 200":    {http.StatusOK, "invalid_grant", true},
+		"in words of its own":    {http.StatusOK, "bad_refresh_token", true},
+		"too busy, with 200":     {http.StatusOK, "slow_down", false},
 		"the server is down":     {http.StatusBadGateway, "", false},
 		"the server is too busy": {http.StatusTooManyRequests, "slow_down", false},
 	} {
@@ -618,6 +627,48 @@ func TestServersWithoutResourceMetadata(t *testing.T) {
 	wantFound(t, mgr)
 	if s.lastAuth.Get("resource") != s.mcpURL {
 		t.Errorf("resource = %q", s.lastAuth.Get("resource"))
+	}
+}
+
+// The metadata need not name the sign-in server.
+func TestResourceMetadataWithoutSignInServer(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(*oauthSite){
+		"none named":       func(s *oauthSite) { delete(s.resource, "authorization_servers") },
+		"an answer to all": func(s *oauthSite) { s.resource = map[string]any{"status": "ok"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newOAuthSite(t)
+			change(s)
+			mgr := s.connect(t, newRedTeamEnv(t, "default"), &signInUser{})
+			signInTo(t, mgr)
+			wantFound(t, mgr)
+			if s.lastAuth.Get("resource") != s.mcpURL {
+				t.Errorf("resource = %q", s.lastAuth.Get("resource"))
+			}
+		})
+	}
+}
+
+// A token that lives for less than the usual margin is still used.
+func TestShortLivedTokensAreUsed(t *testing.T) {
+	t.Parallel()
+	s := newOAuthSite(t)
+	s.lifetime = 30
+	mgr := s.connect(t, newRedTeamEnv(t, "default"), &signInUser{})
+	signInTo(t, mgr)
+	wantFound(t, mgr)
+	if steps := s.steps(); slices.Contains(steps, "refresh") {
+		t.Errorf("steps = %q", steps)
+	}
+	// One that cannot be renewed is used for as long as the server takes it.
+	s.with(func() { s.lifetime, s.noRenewal = 1e-9, true })
+	signInTo(t, mgr)
+	wantFound(t, mgr)
+	s.with(func() { clear(s.access) })
+	if content, isError := callLookup(t, mgr); !isError || !strings.Contains(content, "/mcp login srv") {
+		t.Errorf("after its end: %s", content)
 	}
 }
 
