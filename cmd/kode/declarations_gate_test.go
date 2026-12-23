@@ -17,22 +17,29 @@ const (
 )
 
 // declaredNames are the names a package-level var, const or type declaration
-// introduces.
-func declaredNames(file *ast.File) []*ast.Ident {
+// introduces, one group per declaration. A group of constants of which one is
+// named elsewhere is left out: its other members are values of the same list,
+// and removing one would shift or lose a value.
+func declaredNames(file *ast.File, uses map[string]int) []*ast.Ident {
 	var out []*ast.Ident
 	for _, d := range file.Decls {
 		gen, ok := d.(*ast.GenDecl)
 		if !ok {
 			continue
 		}
+		var group []*ast.Ident
 		for _, spec := range gen.Specs {
 			switch spec := spec.(type) {
 			case *ast.ValueSpec:
-				out = append(out, spec.Names...)
+				group = append(group, spec.Names...)
 			case *ast.TypeSpec:
-				out = append(out, spec.Name)
+				group = append(group, spec.Name)
 			}
 		}
+		if gen.Tok == token.CONST && slices.ContainsFunc(group, func(n *ast.Ident) bool { return uses[n.Name] > 1 }) {
+			continue
+		}
+		out = append(out, group...)
 	}
 	return out
 }
@@ -61,7 +68,7 @@ func findDeadDeclarations(fset *token.FileSet, sources []qualitySource) []qualit
 		if !strings.HasPrefix(s.rel, "internal/") {
 			continue
 		}
-		for _, name := range declaredNames(s.file) {
+		for _, name := range declaredNames(s.file, uses) {
 			if name.IsExported() && uses[name.Name] == 1 {
 				out = append(out, qualityFinding{Rule: ruleDeadDeclaration, Key: s.dir() + ":" + name.Name, Value: 1,
 					Where: fmt.Sprintf("%s:%d", s.rel, fset.PositionFor(name.Pos(), false).Line)})
@@ -223,6 +230,24 @@ func TestBlankedParametersAreCounted(t *testing.T) {
 				t.Fatalf("%s = %q, want %q", ruleBlankedParam, keys, tc.want)
 			}
 		})
+	}
+}
+
+// A constant of an enumeration cannot go without changing the values after it,
+// or leaving a hole in a protocol's list.
+func TestConstantsOfAGroupInUseAreNotDead(t *testing.T) {
+	t.Parallel()
+
+	got := measureFixtures(t, map[string]string{
+		"internal/p/a.go": "package p\n\ntype Severity int\n\n" +
+			"const (\n\tError Severity = iota + 1\n\tWarning\n\tInformation\n)\n\n" +
+			"const (\n\tMethodOpen = \"open\"\n\tMethodShut = \"shut\"\n)\n\n" +
+			"const (\n\tNeverA = 1\n\tNeverB = 2\n)\n\n" +
+			"var (\n\tHeld = 1\n\tLoose = 2\n)\n\nvar _ = []any{Error, Warning, MethodOpen, Held}\n",
+	})
+	want := []string{"internal/p:Loose", "internal/p:NeverA", "internal/p:NeverB"}
+	if keys := findingKeys(got, ruleDeadDeclaration); !slices.Equal(keys, want) {
+		t.Fatalf("%s = %q, want %q", ruleDeadDeclaration, keys, want)
 	}
 }
 
