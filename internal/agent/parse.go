@@ -252,12 +252,23 @@ func isList(q *syntax.DblQuoted) bool {
 
 // readings returns the word lists a call may run as. An unreadable word may
 // vanish, or stand where it is as one word, as a wrapper's own value does in
-// "timeout \"$T\" sudo ls".
+// "timeout \"$T\" sudo ls". Behind a wrapper any of them may also be the last
+// word before the command, when another one vanishes and leaves it as the
+// value: "timeout $O \"$T\" sudo ls".
 func (c callWords) readings() [][]string {
 	if !c.gaps {
 		return [][]string{c.known}
 	}
-	return [][]string{c.known, c.held}
+	out := [][]string{c.known, c.held}
+	if !c.nameHidden() {
+		return out
+	}
+	for i := 1; i < len(c.held); i++ {
+		if unreadableWord(c.held[i-1]) && !unreadableWord(c.held[i]) {
+			out = append(out, c.held[i:])
+		}
+	}
+	return out
 }
 
 // nameHidden reports whether the program a call runs is itself unreadable,

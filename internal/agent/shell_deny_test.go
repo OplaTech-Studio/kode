@@ -417,3 +417,19 @@ func TestShellDenyRulesSeeTheSubcommandBehindGlobalOptions(t *testing.T) {
 		))
 	}
 }
+
+// One unquoted variable in a wrapper's arguments may vanish while a later one
+// gives the wrapper its value, so the command starts after either.
+func TestShellWrapperKeepsTheProgramsRisksWhenAVariableVanishes(t *testing.T) {
+	t.Parallel()
+	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	for _, prefix := range []string{`timeout $O "$T" `, "timeout $O $T ", `nice -n $N "$M" `, `stdbuf $A "$B" `} {
+		for cmd, network := range map[string]bool{"git push origin main": true, "npm install": true, "find . -delete": false, "sudo ls": false} {
+			plan := auto.auth.EvaluateShell(prefix + cmd)
+			if plan.Decision != agent.DecisionAsk || plan.NeedsNetwork != network {
+				t.Errorf("%q = %v network=%v (%s), want Ask network=%v", prefix+cmd, plan.Decision, plan.NeedsNetwork, plan.Reason, network)
+			}
+		}
+	}
+	runShellCases(t, auto, allow(`timeout $O "$T" go test ./...`, `nice -n $N "$M" go build ./...`, `timeout $O "$T" ls -la`))
+}
