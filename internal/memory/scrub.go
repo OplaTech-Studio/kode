@@ -185,26 +185,52 @@ func saysAbout(name, value, rest string) bool {
 // "if not password:" are not one.
 const mappingKey = `^[ \t]*(?:-[ \t]+)?["']?[a-z0-9_.-]*`
 
+// gatedRe is a pattern with words of which every match holds one. They are
+// looked for in the text in lower case with no blanks, backslashes or quotes,
+// which is far cheaper than running the pattern.
+type gatedRe struct {
+	words []string
+	re    *regexp.Regexp
+}
+
+var squeezer = strings.NewReplacer(" ", "", "\t", "", "\r", "", `\`, "", `"`, "", "'", "")
+
+// applicable returns the patterns of rules that could match s.
+func applicable(rules []gatedRe, s string) []*regexp.Regexp {
+	text := squeezer.Replace(strings.ToLower(s))
+	var res []*regexp.Regexp
+	for _, r := range rules {
+		if containsAny(text, r.words) {
+			res = append(res, r.re)
+		}
+	}
+	return res
+}
+
+func containsAny(s string, words []string) bool {
+	return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(s, w) })
+}
+
 // valueBelowRes match a value given to a secret on a later line, which a piece
 // of a file can hold without the name; the groups stay. They also run over the
 // local index, so each asks for more than a secret's name at the end of a line.
-var valueBelowRes = []*regexp.Regexp{
+var valueBelowRes = []gatedRe{
 	// Kubernetes env: name: DB_PASSWORD, then value: on the next line.
-	regexp.MustCompile(`(?i)((?:name|key)["']?[ \t]*:[ \t]*["']?[a-z0-9_.-]*?` + secretWord + `["']?,?[ \t]*(?:#[^\n]*)?\n(?:[ \t]*#[^\n]*\n)*[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`),
+	{[]string{"value:"}, regexp.MustCompile(`(?i)((?:name|key)["']?[ \t]*:[ \t]*["']?[a-z0-9_.-]*?` + secretWord + `["']?,?[ \t]*(?:#[^\n]*)?\n(?:[ \t]*#[^\n]*\n)*[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`)},
 	// key =, or key: Type =, then the quoted value.
-	regexp.MustCompile("(?i)(" + vagueWord + "[\"']?[ \t]*(?::[^=\n\"'`]*)?(?::=|=>|=)[ \t]*\\\\?\n\\s*)" + quoted),
+	{[]string{"=\n", "=>\n"}, regexp.MustCompile("(?i)(" + vagueWord + "[\"']?[ \t]*(?::[^=\n\"'`]*)?(?::=|=>|=)[ \t]*\\\\?\n\\s*)" + quoted)},
 	// secret || or secret ??, then the quoted fallback alone on its line.
-	regexp.MustCompile("(?im)(" + secretWord + "[\"'\\]]*[^\"'`\n]*(?:\\|\\||\\?\\?)[ \t\r]*\n\\s*)" + quoted + "([ \t\r]*(?:$|[;,)\\]}]))"),
+	{[]string{"||\n", "??\n"}, regexp.MustCompile("(?im)(" + secretWord + "[\"'\\]]*[^\"'`\n]*(?:\\|\\||\\?\\?)[ \t\r]*\n\\s*)" + quoted + "([ \t\r]*(?:$|[;,)\\]}]))")},
 	// INSERT ... (password), then the VALUES.
-	regexp.MustCompile("(?i)(" + secretWord + "[^\n]*\\)[ \t\r]*\n[ \t]*values\\b[^\"'\n]*\n?[^\"'\n]*)" + quotedSpan),
+	{[]string{"values"}, regexp.MustCompile("(?i)(" + secretWord + "[^\n]*\\)[ \t\r]*\n[ \t]*values\\b[^\"'\n]*\n?[^\"'\n]*)" + quotedSpan)},
 	// key:, then the quoted value.
-	regexp.MustCompile(`(?im)(` + mappingKey + vagueWord + `["']?[ \t]*:[ \t]*\n\s*)` + quoted),
+	{[]string{":\n"}, regexp.MustCompile(`(?im)(` + mappingKey + vagueWord + `["']?[ \t]*:[ \t]*\n\s*)` + quoted)},
 	// Setenv("DB_PASSWORD", then the value.
-	regexp.MustCompile("(?i)(\\(\\s*[\"'`][a-z0-9_.-]*?" + secretWord + "[\"'`][ \t]*,[ \t]*\n\\s*)" + quoted),
+	{[]string{",\n"}, regexp.MustCompile("(?i)(\\(\\s*[\"'`][a-z0-9_.-]*?" + secretWord + "[\"'`][ \t]*,[ \t]*\n\\s*)" + quoted)},
 	// WithPassword(, then the value as the only argument.
-	regexp.MustCompile(`(?i)(` + secretWord + `[ \t]*\([ \t]*\n\s*)` + quoted + `([ \t]*,?\s*\))`),
+	{[]string{"(\n"}, regexp.MustCompile(`(?i)(` + secretWord + `[ \t]*\([ \t]*\n\s*)` + quoted + `([ \t]*,?\s*\))`)},
 	// password:, then a YAML scalar alone on its line.
-	regexp.MustCompile(`(?im)(` + mappingKey + secretWord + `["']?[ \t]*:[ \t]*(?:#[^\n]*)?\n[ \t]+)[^\s"'\[\]{}#|>&*!<-][^\s:(]*([ \t]*)$`),
+	{[]string{":\n", ":#"}, regexp.MustCompile(`(?im)(` + mappingKey + secretWord + `["']?[ \t]*:[ \t]*(?:#[^\n]*)?\n[ \t]+)[^\s"'\[\]{}#|>&*!<-][^\s:(]*([ \t]*)$`)},
 }
 
 // terraformDefaultRe matches the default of a Terraform variable named for a
@@ -239,8 +265,7 @@ var codeSecretRes = []*regexp.Regexp{
 var secretHints = []string{"key", "auth", "pass", "pwd", "secret", "credential", "token"}
 
 func namesSecret(line string) bool {
-	low := strings.ToLower(line)
-	return slices.ContainsFunc(secretHints, func(w string) bool { return strings.Contains(low, w) })
+	return containsAny(strings.ToLower(line), secretHints)
 }
 
 // opensBlockRe matches what stands where a value would but only opens one: a
@@ -344,7 +369,9 @@ func RedactAcrossLines(s string) string {
 	// Blocks first: the other rules would take a header's "|" for the value.
 	s = redactMarkup(redactBlocks(redactPrivateKeys(s)))
 	s = terraformDefaultRe.ReplaceAllString(s, "${1}"+redacted)
-	return redactNearNames(redactNearNames(redactCommands(s), redactFlow), keepingGroups(valueBelowRes))
+	return redactNearNames(redactNearNames(redactCommands(s), redactFlow), func(near string) string {
+		return keepingGroups(applicable(valueBelowRes, near))(near)
+	})
 }
 
 // redactPrivateKeys replaces private key blocks with [redacted]. A BEGIN line

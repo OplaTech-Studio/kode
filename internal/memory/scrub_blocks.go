@@ -67,6 +67,9 @@ var (
 	// flowRe matches a list or map of secrets written on one line; group 2 is
 	// what is between its brackets.
 	flowRe = regexp.MustCompile(`(?i)(` + secretsPlural + `["']?[ \t]*[:=][ \t]*[\[{])([^\[\]{}\n]*)([\]}])`)
+	// flowOpenings are how every match of flowRe opens, squeezed as for
+	// gatedRe: a plural name ends in s.
+	flowOpenings = []string{"s:[", "s:{", "s=[", "s={"}
 	// flowItemRe splits an item of flowRe into its key, value and the space
 	// after it.
 	flowItemRe = regexp.MustCompile(`^([ \t]*(?:["']?([A-Za-z0-9_.-]+)["']?[ \t]*[:=][ \t]*)?)(.*?)([ \t]*)$`)
@@ -154,6 +157,9 @@ func secretEntry(key, raw string) bool {
 
 // redactFlow redacts the secrets of lists and maps written on one line.
 func redactFlow(s string) string {
+	if !containsAny(squeezer.Replace(strings.ToLower(s)), flowOpenings) {
+		return s
+	}
 	return flowRe.ReplaceAllStringFunc(s, func(match string) string {
 		m := flowRe.FindStringSubmatch(match)
 		items := strings.Split(m[2], ",")
@@ -184,7 +190,7 @@ func redactSecretData(line string) string {
 // secretColumns gives, for each line of s, the columns at which its YAML
 // document says "kind: Secret".
 func secretColumns(s string) [][]int {
-	if !secretKindRe.MatchString(s) {
+	if !strings.Contains(s, "Secret") || !secretKindRe.MatchString(s) {
 		return nil
 	}
 	var lines [][]int
@@ -211,7 +217,7 @@ func openBlock(line string, secretAt [][]int, i int) (*blockRule, int) {
 			return &blockRule{items: []func(string) string{redactSecretData}}, len(m[1])
 		}
 	}
-	if !namesSecret(line) {
+	if !mayOpenBlock(line) || !namesSecret(line) {
 		return nil, 0
 	}
 	for i := range blockRules {
@@ -220,6 +226,14 @@ func openBlock(line string, secretAt [][]int, i int) (*blockRule, int) {
 		}
 	}
 	return nil, 0
+}
+
+// mayOpenBlock reports that line ends the way every header does, or holds a
+// comment that could hide its end.
+func mayOpenBlock(line string) bool {
+	end := strings.TrimRight(line, " \t\r0123456789+-")
+	return end != "" && strings.IndexByte("|>[({:", end[len(end)-1]) >= 0 ||
+		strings.Contains(line, "#") || strings.Contains(line, "//")
 }
 
 type openedBlock struct {
@@ -233,12 +247,15 @@ func (b openedBlock) holds(line string) bool {
 	return text == "" || depth > b.indent || b.rule.atHeader && depth == b.indent && strings.HasPrefix(text, "- ")
 }
 
+// textMarks are what opens a here-document or a triple-quoted string.
+var textMarks = []string{"<<", `"""`, "'''"}
+
 // textOpens reports the here-document or triple-quoted string that line opens
 // for a secret: what ends it, and line without what it holds of the string.
 // Without an end below it is neither, and taking it for one would redact the
 // rest of the file.
 func textOpens(line string, below []string) (kept, until string) {
-	if !namesSecret(line) {
+	if !containsAny(line, textMarks) || !namesSecret(line) {
 		return line, ""
 	}
 	if m := heredocRe.FindStringSubmatch(line); m != nil &&
@@ -338,33 +355,25 @@ func redactMarkup(s string) string {
 // commandSecretRes match the secrets that command lines, server configs,
 // connection strings and READMEs give with no name=value around them; group 1
 // stays. A variable or placeholder stays too.
-var commandSecretRes = []*regexp.Regexp{
-	regexp.MustCompile(`(?m)((?:^[ \t]*|[ \t]--)(?:requirepass|masterauth)(?:[ \t]+|=)["']?)[^\s"'$<{][^\s"']*`),
-	regexp.MustCompile(`(docker[ \t]+login\b[^\n]*?[ \t](?:-p|--password)(?:[ \t]+|=)["']?)[^\s"'$<{-][^\s"']*`),
+var commandSecretRes = []gatedRe{
+	{[]string{"requirepass", "masterauth"}, regexp.MustCompile(`(?m)((?:^[ \t]*|[ \t]--)(?:requirepass|masterauth)(?:[ \t]+|=)["']?)[^\s"'$<{][^\s"']*`)},
+	{[]string{"dockerlogin"}, regexp.MustCompile(`(docker[ \t]+login\b[^\n]*?[ \t](?:-p|--password)(?:[ \t]+|=)["']?)[^\s"'$<{-][^\s"']*`)},
 	// curl -u user:password, also after a line continuation.
-	regexp.MustCompile(`(curl\b(?:[^\n]|\\\r?\n)*?[ \t](?:-u|--user)(?:[ \t]+|=)["']?[^\s:"'$<{]+:)[^\s"'$<{][^\s"']*`),
-	regexp.MustCompile(`(\bsshpass[ \t]+-p[ \t]*["']?)[^\s"'$<{][^\s"']*`),
-	regexp.MustCompile(`(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]*?[ \t]-p["']?)[^\s"'$<{][^\s"']*`),
+	{[]string{"curl"}, regexp.MustCompile(`(curl\b(?:[^\n]|\\\r?\n)*?[ \t](?:-u|--user)(?:[ \t]+|=)["']?[^\s:"'$<{]+:)[^\s"'$<{][^\s"']*`)},
+	{[]string{"sshpass"}, regexp.MustCompile(`(\bsshpass[ \t]+-p[ \t]*["']?)[^\s"'$<{][^\s"']*`)},
+	{[]string{"mysql", "mariadb"}, regexp.MustCompile(`(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]*?[ \t]-p["']?)[^\s"'$<{][^\s"']*`)},
 	// SQL: IDENTIFIED BY, in capitals or after CREATE, ALTER or GRANT, as
 	// prose says "identified by" too.
-	regexp.MustCompile(`((?:\bIDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY|(?i:\b(?:create|alter|grant)\b[^\n]*?\bidentified(?:[ \t]+with[ \t]+\S+)?[ \t]+by))[ \t]+)` +
-		`(?:'[^'\n%$<{][^'\n]*'|"[^"\n%$<{][^"\n]*")`),
+	{[]string{"identified"}, regexp.MustCompile(`((?:\bIDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY|(?i:\b(?:create|alter|grant)\b[^\n]*?\bidentified(?:[ \t]+with[ \t]+\S+)?[ \t]+by))[ \t]+)` +
+		`(?:'[^'\n%$<{][^'\n]*'|"[^"\n%$<{][^"\n]*")`)},
 	// user:password@tcp(host), as the Go MySQL driver writes it.
-	regexp.MustCompile("([A-Za-z0-9_.-]+:)(?:[^\\s\"'`%$<{/]|/[^\\s\"'`/])[^\\s\"'`]*(@(?:tcp|udp|unix)\\()"),
-	regexp.MustCompile("(?i)(\\b(?:set|http)?basic_?auth\\([^,\n]*,[ \t]*)(?:\"[^\"\n]+\"|'[^'\n]+')"),
+	{[]string{"@tcp(", "@udp(", "@unix("}, regexp.MustCompile("([A-Za-z0-9_.-]+:)(?:[^\\s\"'`%$<{/]|/[^\\s\"'`/])[^\\s\"'`]*(@(?:tcp|udp|unix)\\()")},
+	{[]string{"auth("}, regexp.MustCompile("(?i)(\\b(?:set|http)?basic_?auth\\([^,\n]*,[ \t]*)(?:\"[^\"\n]+\"|'[^'\n]+')")},
 	// - **Password**: value
-	regexp.MustCompile("(?im)^([ \t]*(?:[-*+][ \t]+)?\\*\\*[^*\n]*(?:" + secretWord + "|(?:api|access|secret)[ \t]key)[^*\n]*(?::\\*\\*|\\*\\*[ \t]*:)[ \t]*)" +
-		"(?:`[^`\n]+`|\"[^\"\n]+\"|[^\\s\"'`*\\[<(]\\S*)([ \t]*(?:\\([^)\n]*\\))?[ \t\r]*$)"),
+	{[]string{"**"}, regexp.MustCompile("(?im)^([ \t]*(?:[-*+][ \t]+)?\\*\\*[^*\n]*(?:" + secretWord + "|(?:api|access|secret)[ \t]key)[^*\n]*(?::\\*\\*|\\*\\*[ \t]*:)[ \t]*)" +
+		"(?:`[^`\n]+`|\"[^\"\n]+\"|[^\\s\"'`*\\[<(]\\S*)([ \t]*(?:\\([^)\n]*\\))?[ \t\r]*$)")},
 }
 
-// commandHints are words of which every match of commandSecretRes holds one.
-var commandHints = []string{"requirepass", "masterauth", "docker", "curl", "sshpass", "mysql", "mariadb", "identified",
-	"auth(", "@tcp(", "@udp(", "@unix(", "**"}
-
 func redactCommands(s string) string {
-	low := strings.ToLower(s)
-	if !slices.ContainsFunc(commandHints, func(hint string) bool { return strings.Contains(low, hint) }) {
-		return s
-	}
-	return keepingGroups(commandSecretRes)(s)
+	return keepingGroups(applicable(commandSecretRes, s))(s)
 }
