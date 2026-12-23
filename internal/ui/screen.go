@@ -33,9 +33,10 @@ const (
 	// Autowrap is off in the alternate screen: a row the terminal measures
 	// wider than kode did is cut instead of spilling into the row below.
 	// Mouse reports: clicks and the wheel (1000), motion while a button is
-	// held, for selecting (1002), in the SGR encoding (1006).
-	enterAltScreen = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?1002h\x1b[?7l\x1b[H\x1b[2J"
-	leaveAltScreen = "\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l"
+	// held, for selecting (1002), in the SGR encoding (1006). Pastes are
+	// marked (2004) all the time, as the input box takes keys during a turn.
+	enterAltScreen = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?1002h\x1b[?7l\x1b[H\x1b[2J" + enablePasteANSI
+	leaveAltScreen = disablePasteANSI + "\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l"
 	syncStart      = "\x1b[?2026h"
 	syncEnd        = "\x1b[?2026l"
 	sgrPill        = "\x1b[0;30;48;2;94;219;184m"
