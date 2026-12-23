@@ -380,7 +380,7 @@ func TestApprovalDialogIgnoresKeysTypedBeforeItAppeared(t *testing.T) {
 	if res.Approved {
 		t.Fatalf("keys typed before the dialog approved the command: %+v", res)
 	}
-	if !strings.Contains(scr.String(), "(ignored 13 keys typed before this prompt)") {
+	if !strings.Contains(scr.String(), "(ignored 13 keys typed too early)") {
 		t.Errorf("missing ignored-keys notice:\n%s", scr.String())
 	}
 	if tty.unread.Load() != 0 {
