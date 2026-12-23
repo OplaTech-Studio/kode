@@ -145,32 +145,152 @@ func runsAsTest(fd *ast.FuncDecl) bool {
 		(strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Fuzz") || strings.HasPrefix(name, "Benchmark"))
 }
 
+// mentions reports a node that names the identifier.
+func mentions(node ast.Node, name string) bool {
+	found := false
+	ast.Inspect(node, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		found = found || ok && id.Name == name
+		return !found
+	})
+	return found
+}
+
 // ignoresM reports a TestMain that never uses its testing.M, so runs nothing.
 func ignoresM(fd *ast.FuncDecl) bool {
 	params := fd.Type.Params.List
-	if len(params) != 1 || len(params[0].Names) != 1 {
+	return len(params) != 1 || len(params[0].Names) != 1 || !mentions(fd.Body, params[0].Names[0].Name)
+}
+
+// testingM is the name of the *testing.M a function is given, or "".
+func testingM(fd *ast.FuncDecl, byName map[string]string) string {
+	for _, field := range fd.Type.Params.List {
+		star, ok := field.Type.(*ast.StarExpr)
+		if !ok || len(field.Names) == 0 {
+			continue
+		}
+		if pkg, name, ok := importedRef(star.X, byName); ok && pkg == "testing" && name == "M" {
+			return field.Names[0].Name
+		}
+	}
+	return ""
+}
+
+// alwaysUses reports a statement that uses m whichever way it goes.
+func alwaysUses(s ast.Stmt, m string) bool {
+	switch s := s.(type) {
+	case *ast.ExprStmt, *ast.AssignStmt, *ast.DeclStmt, *ast.DeferStmt, *ast.ReturnStmt:
+		return mentions(s, m)
+	case *ast.IfStmt:
+		return s.Init != nil && mentions(s.Init, m) || mentions(s.Cond, m)
+	case *ast.SwitchStmt:
+		return s.Init != nil && mentions(s.Init, m) || s.Tag != nil && mentions(s.Tag, m)
+	}
+	return false
+}
+
+// beforeRun holds the returns and calls that can be reached before m was used:
+// each list of statements up to the first one that always uses it. Function
+// literals are left out, since they run when they are called.
+func beforeRun(body *ast.BlockStmt, m string) map[ast.Node]bool {
+	found := map[ast.Node]bool{}
+	var walk func([]ast.Stmt)
+	walk = func(list []ast.Stmt) {
+		for _, s := range list {
+			if alwaysUses(s, m) {
+				return
+			}
+			ast.Inspect(s, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.FuncLit:
+					return false
+				case *ast.BlockStmt:
+					walk(n.List)
+					return false
+				case *ast.CaseClause:
+					walk(n.Body)
+					return false
+				case *ast.CommClause:
+					walk(n.Body)
+					return false
+				case *ast.ReturnStmt, *ast.CallExpr:
+					found[n] = true
+				}
+				return true
+			})
+		}
+	}
+	walk(body.List)
+	return found
+}
+
+// exitStatus is the status an os.Exit or syscall.Exit call ends with.
+func exitStatus(call *ast.CallExpr, byName map[string]string) (ast.Expr, bool) {
+	pkg, name, ok := importedRef(call.Fun, byName)
+	if !ok || name != "Exit" || pkg != "os" && pkg != "syscall" || len(call.Args) != 1 {
+		return nil, false
+	}
+	return call.Args[0], true
+}
+
+// writtenAsFailure reports a status written as a number that is not zero.
+func writtenAsFailure(e ast.Expr) bool {
+	if negated, ok := e.(*ast.UnaryExpr); ok && negated.Op == token.SUB {
+		e = negated.X
+	}
+	_, literal := e.(*ast.BasicLit)
+	return literal && !isNumber(e, 0)
+}
+
+// zeroStatus reports a status written as zero, or a name whose last assignment
+// is zero or that is never assigned.
+func zeroStatus(e ast.Expr, values namedValues) bool {
+	if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+		assigned := values[id.Name]
+		return len(assigned) == 0 || isNumber(assigned[len(assigned)-1], 0)
+	}
+	return isNumber(e, 0)
+}
+
+// fromRun reports a status that m has a say in: an expression that names it,
+// or a name that is at some point assigned one.
+func fromRun(e ast.Expr, m string, values namedValues, seen map[string]bool) bool {
+	if mentions(e, m) {
 		return true
 	}
-	used := false
+	id, ok := ast.Unparen(e).(*ast.Ident)
+	if !ok || seen[id.Name] {
+		return false
+	}
+	seen[id.Name] = true
+	return slices.ContainsFunc(values[id.Name], func(v ast.Expr) bool { return fromRun(v, m, values, seen) })
+}
+
+// markUnrunEnds marks how a function given the testing.M can report success
+// whatever the tests do: a return before they ran that is not written as a
+// failure, and an exit with a status that is zero or, once they ran, is not
+// theirs. Known ceiling: before the tests, a status computed by a call passes,
+// since the helper processes a test binary serves end that way.
+func markUnrunEnds(found map[ast.Node]bool, file *ast.File, fd *ast.FuncDecl, m string, byName map[string]string) {
+	early, values := beforeRun(fd.Body, m), valuesIn(file, fd)
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
-		id, ok := n.(*ast.Ident)
-		used = used || ok && id.Name == params[0].Names[0].Name
-		return !used
+		switch n := n.(type) {
+		case *ast.ReturnStmt:
+			found[n] = early[n] && !slices.ContainsFunc(n.Results, writtenAsFailure)
+		case *ast.CallExpr:
+			status, ok := exitStatus(n, byName)
+			found[n] = ok && !writtenAsFailure(status) &&
+				(zeroStatus(status, values) || !early[n] && !fromRun(status, m, values, map[string]bool{}))
+		}
+		return true
 	})
-	return !used
 }
 
 // exitsAsSuccess reports an exit with status 0, and at start, where no status
 // has a reason to be computed, any exit not written as a failure.
 func exitsAsSuccess(call *ast.CallExpr, byName map[string]string, atStart bool) bool {
-	pkg, name, ok := importedRef(call.Fun, byName)
-	if !ok || name != "Exit" || pkg != "os" && pkg != "syscall" || len(call.Args) != 1 {
-		return false
-	}
-	if lit, ok := call.Args[0].(*ast.BasicLit); ok {
-		return lit.Value == "0"
-	}
-	return atStart
+	status, ok := exitStatus(call, byName)
+	return ok && !writtenAsFailure(status) && (atStart || isNumber(status, 0))
 }
 
 // exitsBeforeTests marks what can end a test binary with status 0 before or
@@ -182,11 +302,19 @@ func exitsBeforeTests(s qualitySource, byName map[string]string) map[ast.Node]bo
 	for _, d := range s.file.Decls {
 		fd, isFunc := d.(*ast.FuncDecl)
 		atStart := !isFunc || fd.Recv == nil && fd.Name.Name == "init"
-		if !atStart && (!s.isTest() || runsAsTest(fd)) {
+		m := ""
+		if isFunc && s.isTest() {
+			m = testingM(fd, byName)
+		}
+		if !atStart && (!s.isTest() || runsAsTest(fd) && m == "") {
 			continue
 		}
 		if isFunc && s.isTest() && fd.Name.Name == "TestMain" && ignoresM(fd) {
 			found[fd] = true
+		}
+		if m != "" && fd.Body != nil {
+			markUnrunEnds(found, s.file, fd, m, byName)
+			continue
 		}
 		ast.Inspect(d, func(n ast.Node) bool {
 			if call, ok := n.(*ast.CallExpr); ok && exitsAsSuccess(call, byName, atStart) {
@@ -319,6 +447,31 @@ func TestExitsThatPassForSuccessAreCounted(t *testing.T) {
 		{"status of the run", "internal/p/a_test.go", main + "{ os.Exit(m.Run()) }", nil},
 		{"run handed on", "internal/p/a_test.go", main + "{ os.Exit(run(m)) }\n\nfunc run(m *testing.M) int { return m.Run() }", nil},
 		{"helper status in a variable", "internal/p/a_test.go", main + "{\n\tif code := len(os.Args); code > 1 {\n\t\tos.Exit(code)\n\t}\n\tm.Run()\n}", nil},
+		// A return before the tests, or a status they had no say in, passes too.
+		{"returns before the run", "internal/p/a_test.go", main + "{\n\tif len(os.Args) > 1 {\n\t\treturn\n\t}\n\tos.Exit(m.Run())\n}",
+			[]string{"internal/p:TestMain"}},
+		{"runs on one branch only", "internal/p/a_test.go",
+			main + "{\n\tif len(os.Args) > 1 {\n\t\tm.Run()\n\t}\n\tif len(os.Args) > 2 {\n\t\treturn\n\t}\n\tm.Run()\n}", []string{"internal/p:TestMain"}},
+		{"a status set before the run", "internal/p/a_test.go", main + "{\n\tcode := 0\n\tm.Run()\n\tos.Exit(code)\n}", []string{"internal/p:TestMain"}},
+		{"a status from elsewhere after the run", "internal/p/a_test.go", main + "{\n\tm.Run()\n\tos.Exit(len(os.Args) - 1)\n}",
+			[]string{"internal/p:TestMain"}},
+		{"the run's status overwritten", "internal/p/a_test.go", main + "{\n\tcode := m.Run()\n\tcode = 0\n\tos.Exit(code)\n}",
+			[]string{"internal/p:TestMain"}},
+		{"a status never set", "internal/p/a_test.go", main + "{\n\tvar code int\n\tif len(os.Args) > 1 {\n\t\tos.Exit(code)\n\t}\n\tm.Run()\n}",
+			[]string{"internal/p:TestMain"}},
+		{"a helper that returns before the run", "internal/p/a_test.go",
+			main + "{ os.Exit(run(m)) }\n\nfunc run(m *testing.M) int {\n\tif len(os.Args) > 1 {\n\t\treturn 0\n\t}\n\treturn m.Run()\n}",
+			[]string{"internal/p:run"}},
+		{"a helper that fails before the run", "internal/p/a_test.go",
+			main + "{ os.Exit(run(m)) }\n\nfunc run(m *testing.M) int {\n\tif len(os.Args) > 1 {\n\t\treturn 2\n\t}\n\treturn m.Run()\n}", nil},
+		{"the run's status, then a failure of its own", "internal/p/a_test.go",
+			main + "{\n\tcode := m.Run()\n\tif code == 0 && len(os.Args) > 9 {\n\t\tcode = 1\n\t}\n\tos.Exit(code)\n}", nil},
+		{"the run's status, passed on", "internal/p/a_test.go", main + "{\n\tcode := m.Run()\n\tstatus := code\n\tos.Exit(status)\n}", nil},
+		{"deferred exit with the run's status", "internal/p/a_test.go",
+			main + "{\n\tcode := 0\n\tdefer func() { os.Exit(code) }()\n\tcode = m.Run()\n}", nil},
+		{"left to testing", "internal/p/a_test.go", main + "{\n\tm.Run()\n\tif len(os.Args) > 1 {\n\t\treturn\n\t}\n}", nil},
+		{"the run in an if header", "internal/p/a_test.go", main + "{\n\tif code := m.Run(); code != 0 {\n\t\tos.Exit(code)\n\t}\n}", nil},
+		{"a setup that fails", "internal/p/a_test.go", main + "{\n\tif len(os.Args) > 1 {\n\t\tos.Exit(-1)\n\t}\n\tos.Exit(m.Run())\n}", nil},
 		// testing panics on os.Exit(0) while a test runs.
 		{"inside a test", "internal/p/a_test.go", "func TestHelperProcess(t *testing.T) { os.Exit(0) }", nil},
 		{"shipped code after start", "internal/p/a.go", "func stop() { os.Exit(0) }", nil},

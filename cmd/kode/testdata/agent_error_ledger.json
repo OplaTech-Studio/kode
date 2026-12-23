@@ -123,7 +123,8 @@
       "examples": [
         "a new t.Skip with no reason on record, an import of testify and exec.Command(\"git\") in a unit test passed every gate, and deleted test files said nothing (reproduced on 242e0d2)",
         "a TestMain that dropped the result of m.Run and exited 0, and an init that exited 0 when CI was set, reported failing and unrun tests as ok (reproduced on 353371d)",
-        "a unit test running git through procgroup.Spec, a constant program name or an exec.Cmd literal was not counted (reproduced on 353371d)"
+        "a unit test running git through procgroup.Spec, a constant program name or an exec.Cmd literal was not counted (reproduced on 353371d)",
+        "a TestMain that returned before m.Run, or left with a status the run had no say in, reported a failing test and an unrun package as ok (reproduced on 4e1fedf)"
       ],
       "checks": ["test-skip", "test-external-binary", "exit-before-tests", "depguard"]
     }
@@ -148,6 +149,10 @@
     {
       "class": "A copied function with some of its loops moved into a helper",
       "reason": "the clone check compares whole functions, so the two halves fall under its similarity threshold (reproduced on 242e0d2); a lower threshold reports parallel functions that are not copies, and no safe measure is known"
+    },
+    {
+      "class": "A TestMain that leaves before the tests with a status a call computed",
+      "reason": "the helper processes a test binary serves end that way (dap, sandbox and tools), and no rule tells them from a setup that returns zero"
     }
   ]
 }
