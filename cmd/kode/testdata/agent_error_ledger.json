@@ -20,7 +20,7 @@
       "examples": [
         "tools.isWithinPath, codeindex.relInside, remotesync.isPathWithin, agent.isPathWithinDir and slash.isInsideAnyDir (PR #24, merged)",
         "20 functions on main @ 9adc2d6",
-        "slash.isInsideAnyDir rewritten as strings.HasPrefix(p, dir+\"/\") passed every gate (reproduced on main @ 95c0bdf)"
+        "slash.isInsideAnyDir rewritten as strings.HasPrefix(p, dir+\"/\") passed every gate (reproduced on 242e0d2)"
       ],
       "checks": ["path-containment-by-string", "path-prefix-by-string"]
     },
@@ -29,7 +29,7 @@
       "class": "The loop that moves a byte offset to a rune start (back to cut a head, forward to cut a tail), so a cut never splits a UTF-8 sequence, rewritten per package",
       "examples": [
         "10 functions across 7 packages on main @ 9adc2d6; PR #23 (merged) gave it a home in internal/textutil, and the tail cut in tools.Truncator became textutil.TailUTF8",
-        "a cut written with &0xC0 == 0x80 or utf8.ValidString passed, as tools.trimLeadingUTF8Continuation already did (reproduced on main @ 95c0bdf)"
+        "a cut written with &0xC0 == 0x80 or utf8.ValidString passed, as tools.trimLeadingUTF8Continuation already did (reproduced on 242e0d2)"
       ],
       "checks": ["utf8-backoff-loop"]
     },
@@ -39,7 +39,7 @@
       "examples": [
         "cmd/kode/app.go reached 2,894 lines (split to 849 by PRs #10 to #17, merged)",
         "runInteractiveREPL reached 505 lines",
-        "a 243-line function of complexity 81 and a copied one, held by package variables, passed every size and clone check (reproduced on main @ 95c0bdf)"
+        "a 243-line function of complexity 81 and a copied one, held by package variables, passed every size and clone check (reproduced on 242e0d2)"
       ],
       "checks": ["file-lines", "func-lines", "cyclomatic", "cognitive"]
     },
@@ -58,7 +58,7 @@
       "class": "Parameters that are unused, and results that are constant or never read",
       "examples": [
         "found by measuring unparam on main, not by review: attachCodeIndex takes an approver it never uses, readLineNonTTY a prompt it never prints, and several results are never read",
-        "an unused parameter passed on an exported function, and on any function after '_ = param' (reproduced on main @ 95c0bdf)"
+        "an unused parameter passed on an exported function, and on any function after '_ = param' (reproduced on 242e0d2)"
       ],
       "checks": ["unparam", "blanked-param"]
     },
@@ -69,7 +69,7 @@
         "the first -p request grew from 12.3 KB (18 tools, main @ 3dc1135) to 20.4 KB (36 tools, d14a59f) within a day; the browser and debugger merge alone added 14 tool schemas",
         "96fd22d then had to drop artifact_write and plan_submit from headless sessions: a DeepSeek baseline scored 8/12 because headless tasks detoured into plan tools nobody could approve",
         "the stripped binary grew from 22.3 MB to 24.6 MB (+10.4%) over the same three days; no harm from this growth has been found, so it gets a drift budget rather than a freeze",
-        "406 lines put in front of the typed prompt instead of the system message left every prompt budget unchanged (reproduced on main @ 95c0bdf)"
+        "400 lines of rules put in front of the typed prompt instead of the system message left every prompt budget unchanged (reproduced on 242e0d2)"
       ],
       "checks": ["prompt-budget", "binary-budget"]
     },
@@ -90,14 +90,14 @@
         "a debt entry typed into quality_baseline.json by hand, for a new 400-line function and with a review date in 2020, passed; so did the review date \"whenever\" (reproduced on main @ 9c12baf)",
         "a package named internal/plans was skipped by every repository gate, because plans was skipped at any depth (reproduced on main @ 9c12baf)",
         "a bare nolint comment let internal/textutil read the environment with no reason recorded (reproduced on main @ 9c12baf)",
-        "a package under testdata, an underscore or hidden directory, or a go.mod ignore was built into kode while ./... matched none of them, so nothing linted or tested it (reproduced on main @ 95c0bdf)",
-        "a negated integration tag, an ignore line or a _windows file name kept shipped code away from lint and deadcode (reproduced on main @ 95c0bdf)",
-        "issues-exit-code 0, linters.default none or new-from-rev switched linting off past a ratchet that compared five keys of .golangci.yml (reproduced on main @ 95c0bdf)",
-        "lint dropped from make check, '|| true' on a recipe, continue-on-error on a CI step or 'override BASE = HEAD' left every gate green (reproduced on main @ 95c0bdf)",
-        "a widened allow entry, a deadcode allow line dated 2020, a prompt budget raised by 4000 bytes and an allow entry without a value dated 9999 passed without a message (reproduced on main @ 95c0bdf)",
-        "a cgo preamble holding write(2) and system(3) calls passed every Go rule (reproduced on main @ 95c0bdf)",
-        "a test-file init that calls os.Exit(0) when CI is set turned every gate of cmd/kode into ok (reproduced on main @ 95c0bdf)",
-        "a push of two commits to main compared only the second with its parent, so a limit raised in the first was never judged (reproduced on main @ 95c0bdf)"
+        "a package under testdata, an underscore or hidden directory, or a go.mod ignore was built into kode while ./... matched none of them, so nothing linted or tested it (reproduced on 242e0d2)",
+        "a negated integration tag, an ignore line or a _windows file name kept shipped code away from lint and deadcode (reproduced on 242e0d2)",
+        "issues-exit-code 0, linters.default none or new-from-rev switched linting off past a ratchet that compared five keys of .golangci.yml (reproduced on 242e0d2)",
+        "lint dropped from make check, '|| true' on a recipe, continue-on-error on a CI step or 'override BASE = HEAD' left every gate green (reproduced on 242e0d2)",
+        "a widened allow entry, a deadcode allow line dated 2020, a prompt budget raised by 4000 bytes and an allow entry without a value dated 9999 passed without a message (reproduced on 242e0d2)",
+        "a cgo preamble holding getenv, fputs to stderr and system calls passed every Go rule (reproduced on 242e0d2)",
+        "a test-file init that calls os.Exit(0) when CI is set turned every gate of cmd/kode into ok (reproduced on 242e0d2)",
+        "a push of two commits to main compared only the second with its parent, so a limit raised in the first was never judged (reproduced on 242e0d2)"
       ],
       "checks": ["ratchet", "review-date", "tree-unchanged", "lint-suppression", "hidden-package", "build-tag", "gate-wiring", "no-cgo"]
     },
@@ -105,9 +105,9 @@
       "id": "L10",
       "class": "An effect with an owning package (terminal, environment, child process, HTTP client, root context) reached from elsewhere or under another name",
       "examples": [
-        "cmd/kode was exempt from every forbidigo rule, so os.Getenv, exec.CommandContext and http.DefaultClient passed there (reproduced on main @ 95c0bdf)",
-        "os.ExpandEnv, debug.PrintStack, flag.CommandLine, syscall.Write, execabs and &http.Client{} passed everywhere (reproduced on main @ 95c0bdf)",
-        "a constant holding /dev/tty reached os.OpenFile unreported (reproduced on main @ 95c0bdf)"
+        "cmd/kode was exempt from every forbidigo rule, so os.Getenv, exec.CommandContext and http.DefaultClient passed there (reproduced on 242e0d2)",
+        "os.ExpandEnv, debug.PrintStack, flag.CommandLine, syscall.Write, execabs and &http.Client{} passed everywhere (reproduced on 242e0d2)",
+        "a constant holding /dev/tty reached os.OpenFile unreported (reproduced on 242e0d2)"
       ],
       "checks": ["forbidigo", "depguard"]
     },
@@ -115,7 +115,7 @@
       "id": "L11",
       "class": "Tests switched off, removed, or leaning on outside libraries and programs",
       "examples": [
-        "a new t.Skip with no reason on record, an import of testify and exec.Command(\"git\") in a unit test passed every gate, and deleted test files said nothing (reproduced on main @ 95c0bdf)"
+        "a new t.Skip with no reason on record, an import of testify and exec.Command(\"git\") in a unit test passed every gate, and deleted test files said nothing (reproduced on 242e0d2)"
       ],
       "checks": ["test-skip", "test-external-binary", "depguard"]
     }
@@ -139,7 +139,7 @@
     },
     {
       "class": "A copied function with some of its loops moved into a helper",
-      "reason": "the clone check compares whole functions, so the two halves fall under its similarity threshold (reproduced on main @ 95c0bdf); a lower threshold reports parallel functions that are not copies, and no safe measure is known"
+      "reason": "the clone check compares whole functions, so the two halves fall under its similarity threshold (reproduced on 242e0d2); a lower threshold reports parallel functions that are not copies, and no safe measure is known"
     }
   ]
 }
