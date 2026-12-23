@@ -19,23 +19,42 @@ const (
 // blockRule redacts what a header line opens: the lines indented beyond it.
 type blockRule struct {
 	header   *regexp.Regexp // group 1 is the indent the block is deeper than
-	item     func(line string) string
+	items    []func(line string) string
 	atHeader bool // list items may sit at the header's indent
+	text     bool // the block is one string, with no headers inside it
 }
+
+const (
+	// secretsName is a name under which several secrets are kept.
+	secretsName = `(?:(?:` + secretKeyName + `|` + qualifiedToken + `)s|credentials?|secret)`
+	// bracketOpens follows a header's name: = [, : {, = map[string]string{
+	// and = new Map([ with the types and calls they come with.
+	bracketOpens = `["']?\]?[ \t]*(?::[^=\n]*?)?(?::=|=>|=|:)[ \t]*&?(?:(?:new[ \t]+)?[a-z0-9_.]*(?:\[[^\]\n]*\][a-z0-9_.*\[\]]*|<[^\n]*>)?)?[ \t]*[\[({]+[ \t\r]*(?://.*|#.*)?$`
+	// bracketName starts the header of a bracketed list or map.
+	bracketName = `(?i)^([ \t]*)(?:[a-z0-9_<>\[\]]+[ \t]+){0,4}["'$@]?[a-z0-9_.-]*?`
+	// mappingHeader ends the header of a YAML map or list.
+	mappingHeader = `["']?[ \t]*:[ \t\r]*(?:#.*)?$`
+)
 
 var blockRules = []blockRule{
 	// password: | and the lines of the block.
-	{header: blockHeaderRe, item: redactWholeLine},
-	// API_TOKENS = [, SECRET_KEY = (, and the strings inside.
-	{header: regexp.MustCompile(`(?i)^([ \t]*)(?:[a-z0-9_<>\[\]]+[ \t]+){0,4}["']?[a-z0-9_.-]*?(?:` +
-		secretKeyName + `|` + qualifiedToken + `)s?["']?[ \t]*(?::[^=\n]*?)?(?::=|=|:)[ \t]*(?:\[[^\]\n]*\][a-z0-9_.]*)?[ \t]*[\[({][ \t]*(?://.*|#.*)?$`),
-		item: redactStringLine},
-	// passwords: and the list below it. A plain "secrets:" lists names.
+	{header: blockHeaderRe, items: []func(string) string{redactWholeLine}, text: true},
+	// secrets = {, apiTokens := map[string]string{ and the entries inside.
+	{header: regexp.MustCompile(bracketName + secretsName + bracketOpens),
+		items: []func(string) string{redactStringLine, redactMapEntry}},
+	// API_TOKEN = [, SECRET_KEY = (, and the strings inside. A singular name
+	// can be a form field, whose other settings stay.
+	{header: regexp.MustCompile(bracketName + `(?:` + secretKeyName + `|` + qualifiedToken + `)` + bracketOpens),
+		items: []func(string) string{redactStringLine}},
+	// passwords: and the list or map below it. A plain "secrets:" lists names.
 	{header: regexp.MustCompile(`(?i)` + yamlKey + `(?:(?:passw(?:or)?d|passphrase|pwd|` + qualifiedToken +
-		`|(?:api|secret|access|private|signing|encryption|master|license|client|shared|storage)[_.-]?key)s|(?:passw(?:or)?d|token)[_.-]?list)["']?[ \t]*:[ \t]*(?:#.*)?$`),
-		item: redactListItem, atHeader: true},
-	// DBPassword: with its Type and Default, as CloudFormation writes it.
-	{header: regexp.MustCompile(`(?i)` + yamlKey + secretKeyName + `["']?[ \t]*:[ \t]*(?:#.*)?$`), item: redactDefault},
+		`|(?:api|secret|access|private|signing|encryption|master|license|client|shared|storage)[_.-]?key)s|(?:passw(?:or)?d|token)[_.-]?list)` +
+		mappingHeader),
+		items: []func(string) string{redactListItem, redactMapEntry}, atHeader: true},
+	// secrets: and the entries of its map, and DBPassword: with its Type and
+	// Default, as CloudFormation writes it.
+	{header: regexp.MustCompile(`(?i)` + yamlKey + `(?:` + secretsName + `|` + secretKeyName + `|` + qualifiedToken + `)` + mappingHeader),
+		items: []func(string) string{redactDefault, redactMapEntry}},
 }
 
 var (
@@ -46,6 +65,20 @@ var (
 	stringLineRe = regexp.MustCompile("^([ \\t]*[\"'`])([^\"'`\\n]*)([\"'`][ \\t]*,?[ \\t]*(?:[\\])}]+[;,]?)?[ \\t]*(?://.*|#.*)?)$")
 	listItemRe   = regexp.MustCompile(`^([ \t]*-[ \t]+["']?)([^\s"'\[\]{}#&*!<|>:]+)(["']?[ \t]*(?:#.*)?)$`)
 	defaultRe    = regexp.MustCompile(`^([ \t]*[Dd]efault[ \t]*:[ \t]*)[^\s#|>].*$`)
+	// mapEntryRe matches key: value, key = value and 'key' => value; group 2
+	// is the key and group 3 the value.
+	mapEntryRe = regexp.MustCompile("(?i)^([ \\t]*(?:-[ \\t]+)?[\"'`]?([a-z0-9_.-]+)[\"'`]?[ \\t]*(?::|=>|=)[ \\t]*)(" +
+		quoted + "|" + bare + ")([ \\t\\r]*[,;]?[ \\t\\r]*(?://.*|#.*)?)$")
+	// describingKeyRe names an entry that says where a secret is or how it is
+	// handled, not what it is.
+	describingKeyRe = regexp.MustCompile(`(?i)(?:name|file|path|ref|from|type|kind|class|provider|driver|namespace|version|store|engine|` +
+		`url|uri|endpoint|region|format|encoding|mode|source|target|[ug]id|pattern|ttl|expir(?:y|es|ation)|expires[_-]?(?:in|at)|` +
+		`lifetime|length|algorithm|alg|rotation|timeout|interval|age|label|description|title|placeholder|autocomplete|hint)$`)
+	// plainValueRe matches a short number or a duration.
+	plainValueRe = regexp.MustCompile(`^(?:[0-9]{1,5}|[0-9]+(?:ms|[smhdwy]))$`)
+	// referenceRe matches an unquoted value that reads it from elsewhere: a
+	// variable, a template or a name or call in code.
+	referenceRe = regexp.MustCompile(`(?i)^(?:\$|\{\{|[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$|[a-z_][a-z0-9_.]*[(\[])`)
 
 	// A Kubernetes Secret holds nothing but secrets under data and stringData.
 	secretKindRe = regexp.MustCompile(`(?m)^kind:[ \t]*["']?Secret["']?[ \t]*$`)
@@ -83,6 +116,19 @@ func redactShaped(re *regexp.Regexp, line string) string {
 func redactStringLine(line string) string { return redactShaped(stringLineRe, line) }
 
 func redactListItem(line string) string { return redactShaped(listItemRe, line) }
+
+// redactMapEntry redacts the value of an entry of a map of secrets.
+func redactMapEntry(line string) string {
+	m := mapEntryRe.FindStringSubmatch(line)
+	if m == nil || describingKeyRe.MatchString(m[2]) {
+		return line
+	}
+	value := strings.Trim(m[3], "\"'`")
+	if !looksSecret(value) || plainValueRe.MatchString(value) || value == m[3] && referenceRe.MatchString(value) {
+		return line
+	}
+	return m[1] + redacted + m[4]
+}
 
 func redactDefault(line string) string {
 	return defaultRe.ReplaceAllString(line, "${1}"+redacted)
@@ -122,7 +168,7 @@ func secretManifestLines(s string) []bool {
 func openBlock(line string, inSecret bool) (*blockRule, int) {
 	if inSecret {
 		if m := secretDataRe.FindStringSubmatch(line); m != nil {
-			return &blockRule{item: redactSecretData}, len(m[1])
+			return &blockRule{items: []func(string) string{redactSecretData}}, len(m[1])
 		}
 	}
 	if !namesSecret(line) {
@@ -136,10 +182,15 @@ func openBlock(line string, inSecret bool) (*blockRule, int) {
 	return nil, 0
 }
 
-func (b *blockRule) holds(line string, indent int) bool {
+type openedBlock struct {
+	rule   *blockRule
+	indent int
+}
+
+func (b openedBlock) holds(line string) bool {
 	text := strings.TrimLeft(line, " \t")
 	depth := len(line) - len(text)
-	return text == "" || depth > indent || b.atHeader && depth == indent && strings.HasPrefix(text, "- ")
+	return text == "" || depth > b.indent || b.rule.atHeader && depth == b.indent && strings.HasPrefix(text, "- ")
 }
 
 // heredocWord returns the closing word of the here-document line opens for a
@@ -157,34 +208,41 @@ func heredocWord(line string, below []string) string {
 }
 
 // redactBlocks redacts, line by line, the values a header gives to a secret:
-// YAML blocks and lists, bracketed lists, parameter defaults, Secret manifests
-// and here-documents. The number of lines stays.
+// YAML blocks, lists and maps, bracketed lists and maps, parameter defaults,
+// Secret manifests and here-documents. Blocks nest. The number of lines stays.
 func redactBlocks(s string) string {
 	lines := strings.Split(s, "\n")
 	secretDoc := secretManifestLines(s)
-	var open *blockRule
-	indent, until := 0, ""
+	var open []openedBlock
+	until := ""
 	for i, line := range lines {
-		switch {
-		case until != "":
+		if until != "" {
 			if strings.TrimSpace(line) == until {
 				until = ""
 			} else {
 				lines[i] = redactWholeLine(line)
 			}
 			continue
-		case open != nil && open.holds(line, indent):
-			if strings.TrimSpace(line) != "" {
-				lines[i] = open.item(line)
+		}
+		open = slices.DeleteFunc(open, func(b openedBlock) bool { return !b.holds(line) })
+		if n := len(open); n == 0 || !open[n-1].rule.text {
+			if until = heredocWord(line, lines[i+1:]); until != "" {
+				continue
 			}
+			// The patterns are slow, so only a line that could hold one is matched.
+			if rule, indent := openBlock(line, i < len(secretDoc) && secretDoc[i]); rule != nil {
+				open = append(open, openedBlock{rule, indent})
+				continue
+			}
+		}
+		if strings.TrimSpace(line) == "" {
 			continue
 		}
-		// The patterns are slow, so only a line that could hold one is matched.
-		if word := heredocWord(line, lines[i+1:]); word != "" {
-			open, until = nil, word
-			continue
+		for _, b := range open {
+			for _, item := range b.rule.items {
+				lines[i] = item(lines[i])
+			}
 		}
-		open, indent = openBlock(line, i < len(secretDoc) && secretDoc[i])
 	}
 	return strings.Join(lines, "\n")
 }

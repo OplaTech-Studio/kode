@@ -23,6 +23,11 @@ const (
 	// A value is not a list marker or a comment sign before a space, nor the
 	// bracket that opens a list, and "<" ends it only where it opens a closing tag.
 	bare = `(?:[^\s"'&;,=<>#\[({-]|[#\[({-][^\s"'&;,<\])}])(?:[^\s"'&;,<]|<(?:[^/\s"'&;,]|(?m:$)))*`
+	// A value on a later line stands alone there and does not end in ":",
+	// which would make it the next key.
+	// Nor does it hold "=" inside, which would make it the next assignment.
+	belowValue = `(?:` + quoted + `|[^\s"'&;,=<>#\[({-](?:[^\s"'&;,<=]*[^\s"'&;,<:=])?=*)`
+	endsLine   = `([ \t\r]*(?:$|[,;#)}\]]))`
 	// quotedSpan runs from the first quote on a line to the last one.
 	quotedSpan = "[\"'`][^\n]*[\"'`]"
 )
@@ -50,11 +55,12 @@ var (
 var authSchemeRe = regexp.MustCompile("(?i)(authorization[\"'`]?(?:[ \t]*[:=,][ \t]*[\"'`]?|[ \t]+[\"'`])(?:basic|token|apikey|api-key)[ \t]+)[a-z0-9+/_.~-]{8,}={0,2}")
 
 // assignRe and colonPairRe match NAME=value and NAME: value (env files, YAML,
-// JSON and prose). Group 1, the name and separator, stays, so the text still
-// says what was there.
+// JSON and prose), pairBelowRe the same with the value on a later line. Group
+// 1, the name and separator, stays, so the text still says what was there.
 var (
-	assignRe    = regexp.MustCompile(`(?i)(` + vagueWord + `\s*=\s*)(?:` + quoted + `|` + bare + `)`)
-	colonPairRe = regexp.MustCompile(`(?i)(` + secretWord + `["']?\s*:\s*)(?:` + quoted + `|` + bare + `)`)
+	assignRe    = regexp.MustCompile(`(?i)(` + vagueWord + `[ \t]*=[ \t]*)(?:` + quoted + `|` + bare + `)`)
+	colonPairRe = regexp.MustCompile(`(?i)(` + secretWord + `["']?[ \t]*:[ \t]*)(?:` + quoted + `|` + bare + `)`)
+	pairBelowRe = regexp.MustCompile(`(?im)((?:` + vagueWord + `[ \t]*=|` + secretWord + `["']?[ \t]*:)[ \t\r]*\n\s*)` + belowValue + endsLine)
 	// plainWordRe matches a word, a number or a duration such as 30-day.
 	plainWordRe = regexp.MustCompile(`^(?:[A-Za-z]+|[0-9]+(?:-[a-z]+|[a-z])?)$`)
 	// isPairRe matches "password is value": group 1 stays, group 2 is a quoted
@@ -90,17 +96,18 @@ func ScrubFactObject(subject, relation, object string) string {
 }
 
 func redactPairs(s string) string {
-	s = assignRe.ReplaceAllString(s, "${1}"+redacted)
+	s = keepingGroups([]*regexp.Regexp{assignRe})(s)
 	var out strings.Builder
 	done := 0
 	for _, m := range colonPairRe.FindAllStringSubmatchIndex(s, -1) {
-		if !startsSentence(s[m[3]:m[1]], s[m[1]:]) {
+		if !opensBlockRe.MatchString(s[m[3]:m[1]]) && !startsSentence(s[m[3]:m[1]], s[m[1]:]) {
 			out.WriteString(s[done:m[3]] + redacted)
 			done = m[1]
 		}
 	}
 	out.WriteString(s[done:])
-	return isPairRe.ReplaceAllStringFunc(out.String(), redactStatedValue)
+	s = keepingGroups([]*regexp.Regexp{pairBelowRe})(out.String())
+	return isPairRe.ReplaceAllStringFunc(s, redactStatedValue)
 }
 
 // redactStatedValue redacts the value of an isPairRe match when it is quoted
@@ -167,9 +174,11 @@ var codeSecretRes = []*regexp.Regexp{
 	// The same after a vaguer name that is given a value.
 	regexp.MustCompile("(?i)(" + vagueWord + "[\"']?[ \t]*(?::=|=>|[:=])[^\"'`\n]*)" + quotedSpan),
 	// A whole line NAME: value or NAME=value, whatever the value holds.
-	regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]+|export[ \t]+)?["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*[:=][ \t]*)(?:[^\s=>\[{(#]|#[^ \t\n])[^\n]*$`),
-	// key := value, "auth" => value, <token>value</token>
-	regexp.MustCompile(`(?i)(` + vagueWord + `(?:["']?\s*(?::=|=>|[:=])\s*|>))(?:` + quoted + `|` + bare + `)`),
+	regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]+|export[ \t]+)?["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*[:=][ \t]*)(?:[^\s=>\[{(#<]|<[^<\n]|#[^ \t\n])[^\n]*$`),
+	// key := value, "auth" => value, <token>value</token>, and the value on a
+	// later line.
+	regexp.MustCompile(`(?i)(` + vagueWord + `(?:["']?[ \t]*(?::=|=>|[:=])[ \t]*|>))(?:` + quoted + `|` + bare + `)`),
+	regexp.MustCompile(`(?im)(` + vagueWord + `["']?[ \t]*(?::=|=>|[:=])[ \t\r]*\\?\n\s*)` + belowValue + endsLine),
 	// Dockerfile: ENV DB_PASSWORD value
 	regexp.MustCompile(`(?im)^([ \t]*(?:ENV|ARG)[ \t]+[a-z0-9_.-]*` + secretWord + `[ \t]+)[^\s=][^\n]*`),
 	// --password value
@@ -184,11 +193,23 @@ func namesSecret(line string) bool {
 	return slices.ContainsFunc(secretHints, func(w string) bool { return strings.Contains(low, w) })
 }
 
-// keepingGroups applies res in turn, each keeping its groups.
+// opensBlockRe matches what stands where a value would but only opens one: a
+// YAML "|", or the bracket of a list, map, type or call.
+var opensBlockRe = regexp.MustCompile(`^(?:[|>][0-9+-]*|(?:&|new )?(?:[A-Za-z_][\w.]*)?(?:\[[^\]\n]*\][\w.*\[\]]*|<[^\n]*>)?[\[({]+)[ \t\r]*$`)
+
+// keepingGroups applies res in turn, each replacing what is between group 1,
+// which starts the match, and group 2, which ends it.
 func keepingGroups(res []*regexp.Regexp) func(string) string {
 	return func(s string) string {
 		for _, re := range res {
-			s = re.ReplaceAllString(s, "${1}"+redacted+"${2}")
+			s = re.ReplaceAllStringFunc(s, func(match string) string {
+				m := re.FindStringSubmatch(match)
+				tail := strings.Join(m[2:], "")
+				if opensBlockRe.MatchString(strings.TrimSuffix(match[len(m[1]):], tail)) {
+					return match
+				}
+				return m[1] + redacted + tail
+			})
 		}
 		return s
 	}
