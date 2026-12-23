@@ -192,7 +192,7 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 		return nil
 	}
 	byName, _ := fileImports(s.file)
-	prefixes := prefixRules(s.file, byName)
+	prefixes, searches := prefixRules(s.file, byName), boundarySearches(s.file, byName)
 	return countByFunc(fset, s, func(n ast.Node) string {
 		switch n := n.(type) {
 		case *ast.BinaryExpr:
@@ -205,7 +205,7 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 				return prefixes[n]
 			}
 		case *ast.ForStmt, *ast.RangeStmt:
-			if s.dir() != utf8TruncationOwner && searchesRuneBoundary(n, byName) {
+			if s.dir() != utf8TruncationOwner && searches[n] {
 				return ruleUTF8BackoffLoop
 			}
 		}

@@ -31,7 +31,8 @@
       "examples": [
         "10 functions across 7 packages on main @ 9adc2d6; PR #23 (merged) gave it a home in internal/textutil, and the tail cut in tools.Truncator became textutil.TailUTF8",
         "a cut written with &0xC0 == 0x80 or utf8.ValidString passed, as tools.trimLeadingUTF8Continuation already did (reproduced on 242e0d2)",
-        "the same search with utf8.RuneStart, ValidString or DecodeLastRune in the loop body, or with >= utf8.RuneSelf or >>6 == 2, passed; tools.trimTrailingPartialUTF8 and the flushes of ui already did (reproduced on 353371d)"
+        "the same search with utf8.RuneStart, ValidString or DecodeLastRune in the loop body, or with >= utf8.RuneSelf or >>6 == 2, passed; tools.trimTrailingPartialUTF8 and the flushes of ui already did (reproduced on 353371d)",
+        "the first widened rule reported ordinary loops: a count to 128, a queue longer than 128, padding by rune count and a count of rune starts (reproduced on 4e1fedf)"
       ],
       "checks": ["utf8-backoff-loop"]
     },

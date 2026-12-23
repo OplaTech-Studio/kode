@@ -15,32 +15,86 @@ const rulePathPrefix = "path-prefix-by-string"
 
 // searchesRuneBoundary reports a loop that looks for a UTF-8 boundary by hand:
 // its condition asks unicode/utf8 about the bytes or tests them against the
-// continuation bits, or its body cuts where a rune starts or ends. FullRune is
-// left out: decoding input waits with it for a whole rune.
-func searchesRuneBoundary(loop ast.Node, byName map[string]string) bool {
+// continuation bits, or its body stops the loop where a rune starts or ends.
+func searchesRuneBoundary(loop ast.Node, byName map[string]string, values namedValues) bool {
 	switch loop := loop.(type) {
 	case *ast.ForStmt:
-		return loop.Cond != nil && conditionSeeksBoundary(loop.Cond, byName) || bodySeeksBoundary(loop.Body, byName)
+		return loop.Cond != nil && conditionSeeksBoundary(loop.Cond, byName, values) || bodySeeksBoundary(loop.Body, byName, values)
 	case *ast.RangeStmt:
-		return bodySeeksBoundary(loop.Body, byName)
+		return bodySeeksBoundary(loop.Body, byName, values)
 	}
 	return false
 }
 
-func conditionSeeksBoundary(cond ast.Expr, byName map[string]string) bool {
+// boundarySearches marks the loops of a file that search for a rune boundary.
+func boundarySearches(file *ast.File, byName map[string]string) map[ast.Node]bool {
+	found := map[ast.Node]bool{}
+	for _, d := range file.Decls {
+		values := valuesIn(file, d)
+		ast.Inspect(d, func(n ast.Node) bool {
+			if searchesRuneBoundary(n, byName, values) {
+				found[n] = true
+			}
+			return true
+		})
+	}
+	return found
+}
+
+// noBoundaryCalls of unicode/utf8 search nothing: they count runes, or wait with
+// input being decoded for a whole one.
+var noBoundaryCalls = map[string]bool{"FullRune": true, "FullRuneInString": true, "RuneCount": true, "RuneCountInString": true}
+
+// isByteOfText reports a byte taken out of a string or a slice: indexed, ranged
+// over or masked from one, directly or through a name.
+func isByteOfText(e ast.Expr, values namedValues) bool {
+	indexed := func(e ast.Expr) bool {
+		return values.any(e, func(e ast.Expr) bool { _, ok := e.(*ast.IndexExpr); return ok })
+	}
+	mask, ok := ast.Unparen(e).(*ast.BinaryExpr)
+	return indexed(e) || ok && mask.Op == token.AND && (indexed(mask.X) || indexed(mask.Y))
+}
+
+// testsForContinuation reports a byte of a text compared or masked with the bits
+// that mark a continuation byte. The number alone is a size or a count.
+func testsForContinuation(n *ast.BinaryExpr, values namedValues) bool {
+	against := func(number, other ast.Expr) bool {
+		return (isNumber(number, 0xC0) || isNumber(number, 0x80)) && isByteOfText(other, values)
+	}
+	return against(n.X, n.Y) || against(n.Y, n.X)
+}
+
+func conditionSeeksBoundary(cond ast.Expr, byName map[string]string, values namedValues) bool {
 	found := false
 	ast.Inspect(cond, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
 			pkg, name, ok := importedRef(n.Fun, byName)
-			found = found || ok && pkg == "unicode/utf8" && name != "FullRune" && name != "FullRuneInString"
+			found = found || ok && pkg == "unicode/utf8" && !noBoundaryCalls[name]
 		case *ast.SelectorExpr:
 			pkg, name, ok := importedRef(n, byName)
 			found = found || ok && pkg == "unicode/utf8" && name == "RuneSelf"
-		case *ast.BasicLit:
-			found = found || isNumber(n, 0xC0) || isNumber(n, 0x80)
 		case *ast.BinaryExpr:
-			found = found || shiftsToContinuationBits(n)
+			found = found || testsForContinuation(n, values) || shiftsToContinuationBits(n)
+		}
+		return !found
+	})
+	return found
+}
+
+// leavesLoop reports a body that can stop its loop: a search stops where it
+// finds the boundary, a count of runes goes on. Inner loops and literals are
+// left out.
+func leavesLoop(body *ast.BlockStmt) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt, *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			found = true
+		case *ast.BranchStmt:
+			found = found || n.Tok == token.BREAK || n.Tok == token.GOTO
 		}
 		return !found
 	})
@@ -49,9 +103,13 @@ func conditionSeeksBoundary(cond ast.Expr, byName map[string]string) bool {
 
 // bodySeeksBoundary is narrower than the condition, since a loop body decodes
 // and validates for many reasons: it takes a test for the start of a rune, the
-// continuation bits, validating a part that is being cut, and a last rune that
-// is checked for being broken. Loops inside are judged on their own.
-func bodySeeksBoundary(body *ast.BlockStmt, byName map[string]string) bool {
+// continuation bits, validating a part that is being cut, or a last rune that
+// is checked for being broken, in a loop the body can leave. Loops inside are
+// judged on their own.
+func bodySeeksBoundary(body *ast.BlockStmt, byName map[string]string, values namedValues) bool {
+	if !leavesLoop(body) {
+		return false
+	}
 	cut := reslicedNames(body)
 	var decodesLast, asksRuneError, found bool
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -74,7 +132,8 @@ func bodySeeksBoundary(body *ast.BlockStmt, byName map[string]string) bool {
 				decodesLast = true
 			}
 		case *ast.BinaryExpr:
-			found = found || n.Op == token.AND && (isNumber(n.X, 0xC0) || isNumber(n.Y, 0xC0)) || shiftsToContinuationBits(n)
+			found = found || shiftsToContinuationBits(n) ||
+				n.Op == token.AND && (isNumber(n.X, 0xC0) || isNumber(n.Y, 0xC0)) && testsForContinuation(n, values)
 		}
 		return true
 	})
@@ -153,6 +212,11 @@ func (v namedValues) record(n ast.Node) bool {
 				value = &ast.BinaryExpr{X: lhs, Op: token.ADD, Y: value}
 			}
 			v[name.Name] = append(v[name.Name], value)
+		}
+	case *ast.RangeStmt:
+		// A ranged value is an element of what is ranged over.
+		if name, ok := n.Value.(*ast.Ident); ok {
+			v[name.Name] = append(v[name.Name], &ast.IndexExpr{X: n.X})
 		}
 	}
 	return true
@@ -346,6 +410,18 @@ func TestRuneBoundarySearchesAreCounted(t *testing.T) {
 		{"reading runes backwards", "internal/p/a.go", "for n > 0 {\n\t\tr, size := utf8.DecodeLastRuneInString(s[:n])\n" +
 			"\t\tif r != ' ' {\n\t\t\tbreak\n\t\t}\n\t\tn -= size\n\t}", false},
 		{"an ascii test in the body", "internal/p/a.go", "for i := range n {\n\t\tif s[i] >= utf8.RuneSelf {\n\t\t\treturn s\n\t\t}\n\t}", false},
+		{"a byte held in a name", "internal/p/a.go", "for ; n > 0; n-- {\n\t\tc := s[n]\n\t\tif c&0xC0 != 0x80 {\n\t\t\tbreak\n\t\t}\n\t}", true},
+		{"a ranged byte", "internal/p/a.go",
+			"for i, c := range []byte(s) {\n\t\tif c&0xC0 != 0x80 && i > n {\n\t\t\treturn s[:i]\n\t\t}\n\t}", true},
+		// The same numbers and calls size tables, pad lines and count runes.
+		{"a table of 128", "internal/p/a.go", "for i := 0; i < 128; i++ {\n\t\tn += i\n\t}", false},
+		{"a length over 128", "internal/p/a.go", "for len(s) > 128 {\n\t\ts = s[1:]\n\t}", false},
+		{"a buffer filled to 192", "internal/p/a.go", "for b := []byte(s); len(b) < 192; {\n\t\tb = append(b, 0)\n\t}", false},
+		{"padding by rune count", "internal/p/a.go", "for utf8.RuneCountInString(s) < n {\n\t\ts += \" \"\n\t}", false},
+		{"a loop up to the rune count", "internal/p/a.go", "for i := 0; i < utf8.RuneCount([]byte(s)); i++ {\n\t\tn += i\n\t}", false},
+		{"flag bits of a number", "internal/p/a.go", "for _, x := range []int{n} {\n\t\tif x&192 == 64 {\n\t\t\tn++\n\t\t}\n\t}", false},
+		{"counting rune starts by mask", "internal/p/a.go", "for i := range len(s) {\n\t\tif s[i]&0xC0 != 0x80 {\n\t\t\tn++\n\t\t}\n\t}", false},
+		{"counting rune starts", "internal/p/a.go", "for i := range len(s) {\n\t\tif utf8.RuneStart(s[i]) {\n\t\t\tn++\n\t\t}\n\t}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
