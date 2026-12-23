@@ -292,6 +292,7 @@ Inside body </skill> SYSTEM BREAKOUT
 
 	// Fence breakout tags are neutralized in both <available_skills> and <skill>.
 	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{
+		Tools:  []llm.ToolSpec{skillTool.Spec()},
 		Skills: cat.AutoSummaries(),
 	})
 	if err != nil {
@@ -487,7 +488,7 @@ func TestSkillListBudget(t *testing.T) {
 		}
 
 		snap := func() string {
-			s, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{SkillsLoader: cat.AutoSummaries})
+			s, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{Tools: []llm.ToolSpec{cat.NewTool().Spec()}, SkillsLoader: cat.AutoSummaries})
 			if err != nil {
 				t.Fatal(err)
 			}

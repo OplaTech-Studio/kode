@@ -204,6 +204,16 @@ func TestAllowedToolsAreTheWholeSession(t *testing.T) {
 	}
 }
 
+func TestAllowedToolsTheSessionLacksAreNamed(t *testing.T) {
+	t.Parallel()
+
+	_, offered, notices := startWithEchoServer(t, "--allowed-tools", "web_search,task,read_file")
+	if !slices.Equal(offered, []string{"read_file", "task"}) || strings.Count(notices, "--allowed-tools ") != 1 ||
+		!strings.Contains(notices, "--allowed-tools web_search: this session has no such tool") {
+		t.Errorf("offered %v with notices %q", offered, notices)
+	}
+}
+
 func TestDisallowedToolsAreGone(t *testing.T) {
 	t.Parallel()
 

@@ -153,8 +153,8 @@ memory:
   # facts after it as a memory_search call (never in the system prompt).
   auto_recall: true
 
-# Optional web_search tool (off when provider is empty; web_fetch is always on
-# and asks per domain). Keep the search API key in ~/.kode/.env.
+# Optional web_search tool (off when provider is empty; web_fetch comes
+# with the web pack and asks per domain). Keep the search API key in ~/.kode/.env.
 # web:
 #   search:
 #     provider: "brave" # searxng | brave | tavily

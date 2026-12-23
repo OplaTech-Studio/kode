@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -52,22 +51,6 @@ var HeadlessSystemPrompt = strings.Replace(DefaultSystemPrompt,
 	"- Put plans and reports for the user in artifacts (artifact_write), not workspace files. In plan mode, write the plan with artifact_write kind=plan and call plan_submit instead of editing files.",
 	"- This session is headless: nobody can review a plan, so do the work directly and put the report in your final answer.",
 	1)
-
-var promptToolName = regexp.MustCompile(`[a-z]+(_[a-z]+)+`)
-
-// PromptForTools returns a built-in system prompt without the rules that are
-// only about tools the session does not have: a rule naming tools stays while
-// at least one of them is offered.
-func PromptForTools(prompt string, offered []llm.ToolSpec) string {
-	lines := strings.Split(prompt, "\n")
-	lines = slices.DeleteFunc(lines, func(line string) bool {
-		names := promptToolName.FindAllString(line, -1)
-		return strings.HasPrefix(line, "- ") && len(names) > 0 && !slices.ContainsFunc(offered, func(t llm.ToolSpec) bool {
-			return slices.Contains(names, t.Name)
-		})
-	})
-	return strings.Join(lines, "\n")
-}
 
 // SkillSummary is the compact one-line auto-invocable skill entry pinned in the session prefix.
 type SkillSummary struct {
@@ -126,6 +109,9 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 	skills := opts.Skills
 	if opts.SkillsLoader != nil {
 		skills = opts.SkillsLoader()
+	}
+	if !hasTool(sortedTools, skillToolName) {
+		skills = nil // nothing could load them
 	}
 	sortedSkills := cloneAndSortSkills(skills)
 

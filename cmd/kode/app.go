@@ -477,6 +477,9 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		Offers:             a.toolSelection.Offers,
 	})
 	a.Subagents = fullExec
+	for _, entry := range a.toolSelection.Unmatched(slices.Concat(fullExec.Specs(), a.Tools.DeferredSpecs())) {
+		a.warnOnce(fmt.Sprintf("--allowed-tools %s: this session has no such tool; it may need a setting in ~/.kode/config.yaml", entry))
+	}
 
 	basePrompt := agent.DefaultSystemPrompt
 	if a.isHeadless(approver) {
@@ -484,7 +487,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	}
 	sess, err := agent.NewSession(agent.SessionOptions{
 		Prefix: agent.PrefixOptions{
-			BaseSystemPrompt: agent.PromptForTools(basePrompt, fullExec.Specs()),
+			BaseSystemPrompt: tools.PromptFor(basePrompt, fullExec.Specs()),
 			HomeKodeDir:      a.Workspace.HomeDir,
 			UserHomeDir:      a.Workspace.UserHomeDir,
 			WorktreeRoot:     a.Workspace.WorktreeRoot,

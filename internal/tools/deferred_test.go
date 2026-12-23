@@ -215,3 +215,17 @@ func TestUseToolIsJudgedByItsTarget(t *testing.T) {
 		}
 	}
 }
+
+// A resumed history can be full of use_tool calls that this session has no use
+// for; telling the model to call the target directly would only fail again.
+func TestFindersAreUnknownWhileNothingIsDeferred(t *testing.T) {
+	t.Parallel()
+
+	reg := deferringRegistry(t, nil, "mcp")
+	for name, args := range map[string]string{"use_tool": `{"name":"browser_open","arguments":{}}`, "tool_search": `{"query":"browser"}`} {
+		out, err := reg.Execute(context.Background(), name, json.RawMessage(args))
+		if err != nil || !out.IsError || out.Content != fmt.Sprintf("unknown tool %q", name) {
+			t.Errorf("%s: %+v, %v", name, out, err)
+		}
+	}
+}

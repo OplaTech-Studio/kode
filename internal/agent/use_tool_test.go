@@ -143,6 +143,15 @@ func TestUseToolInSubagents(t *testing.T) {
 			resultMention: "not permitted",
 		},
 		{
+			name: "so has one in its own worktree", call: llm.ToolCall{Name: "task", Arguments: `{"agent":"named","description":"d","prompt":"p","worktree":true}`},
+			wrapped: "other", offered: []string{"far"}, not: []string{"near", "other"}, resultMention: "not permitted",
+		},
+		{
+			name: "an agent that names its tools has nothing to search", call: llm.ToolCall{Name: "task", Arguments: `{"agent":"searcher","description":"d","prompt":"p"}`},
+			wrapped: "other", offered: []string{"near"}, not: []string{"far", agent.ToolSearchName, agent.UseToolName},
+			resultMention: "not permitted",
+		},
+		{
 			name: "a read-only agent", call: llm.ToolCall{Name: "task", Arguments: `{"agent":"reader","description":"d","prompt":"p"}`},
 			wrapped: "far", offered: []string{"near"}, not: []string{"far", agent.ToolSearchName, agent.UseToolName},
 			resultMention: "forbidden in read-only",
@@ -178,11 +187,16 @@ func TestUseToolInSubagents(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			exec := agent.NewExecutorWithSubagents(deferringExecutor{fake, []string{"far", "other"}}, agent.SubagentOptions{
+			base := deferringExecutor{fake, []string{"far", "other"}}
+			exec := agent.NewExecutorWithSubagents(base, agent.SubagentOptions{
 				Router:           newFakeModelRouter(client, client, 128000),
 				ParentAuthorizer: auth,
 				WorktreeRoot:     dir,
+				WorktreeFactory: func(context.Context, string, *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
+					return agent.WithSkills(base, nil), dir, nil, nil
+				},
 				CustomAgents: []agent.CustomAgent{
+					{Name: "searcher", Description: "d", Body: "b", HasTools: true, Tools: []string{"near", agent.ToolSearchName, agent.UseToolName}},
 					{Name: "named", Description: "d", Body: "b", HasTools: true, Tools: []string{"far"}},
 					{Name: "reader", Description: "d", Body: "b", ReadOnly: true},
 				},
@@ -198,5 +212,43 @@ func TestUseToolInSubagents(t *testing.T) {
 				t.Errorf("the sub-agent was told %q, want %q", result, tc.resultMention)
 			}
 		})
+	}
+}
+
+// The packs that are off by default change under agent files written before.
+func TestCustomAgentSaysWhichToolsItLacks(t *testing.T) {
+	t.Parallel()
+
+	var offered []string
+	client := &dynamicTurnClient{handler: func(req llm.ChatRequest) llm.ChatResponse {
+		for _, s := range req.Tools {
+			offered = append(offered, s.Name)
+		}
+		return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: "looked"}}
+	}}
+	var ran []string
+	exec := agent.NewExecutorWithSubagents(&fakeToolExecutor{tools: map[string]fakeTool{"near": recordingTool("near", agent.ToolRiskReadOnly, &ran)}}, agent.SubagentOptions{
+		Router:       newFakeModelRouter(client, client, 128000),
+		WorktreeRoot: t.TempDir(),
+		Offers:       func(name string) bool { return name != "explore_codebase" },
+		CustomAgents: []agent.CustomAgent{
+			{Name: "none", Description: "d", Body: "b", HasTools: true, Tools: []string{"browser_open", "browser_type"}},
+			{Name: "some", Description: "d", Body: "b", HasTools: true, Tools: []string{"browser_open", "near"}},
+		},
+	})
+	for _, tc := range []struct {
+		args, content string
+		isError       bool
+		offered       string
+	}{
+		{`{"agent":"none","description":"d","prompt":"p"}`, "task: [this session does not offer browser_open, browser_type, which custom agent \"none\" names]\n", true, ""},
+		{`{"agent":"some","description":"d","prompt":"p"}`, "[this session does not offer browser_open, which custom agent \"some\" names]\nlooked", false, "near"},
+		{`{"description":"d","prompt":"p"}`, "looked", false, "near"}, // explore_codebase was taken away
+	} {
+		offered = nil
+		res, err := exec.Execute(context.Background(), "task", json.RawMessage(tc.args))
+		if err != nil || res.Content != tc.content || res.IsError != tc.isError || strings.Join(offered, " ") != tc.offered {
+			t.Errorf("%s: %+v, %v with tools %v", tc.args, res, err, offered)
+		}
 	}
 }

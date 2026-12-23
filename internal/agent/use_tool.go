@@ -51,10 +51,7 @@ func ParseUseTool(args json.RawMessage) (name string, toolArgs json.RawMessage, 
 // them. A call of a tool that is offered directly stays wrapped, and use_tool
 // refuses it: reading history by tool name must keep finding those.
 func directCalls(offered []llm.ToolSpec, calls []llm.ToolCall) []llm.ToolCall {
-	has := func(name string) bool {
-		return slices.ContainsFunc(offered, func(t llm.ToolSpec) bool { return t.Name == name })
-	}
-	if !has(UseToolName) {
+	if !hasTool(offered, UseToolName) {
 		return calls
 	}
 	out := slices.Clone(calls)
@@ -62,11 +59,15 @@ func directCalls(offered []llm.ToolSpec, calls []llm.ToolCall) []llm.ToolCall {
 		if tc.Name != UseToolName {
 			continue
 		}
-		if name, args, err := ParseUseTool(json.RawMessage(tc.Arguments)); err == nil && !has(name) {
+		if name, args, err := ParseUseTool(json.RawMessage(tc.Arguments)); err == nil && !hasTool(offered, name) {
 			out[i].Name, out[i].Arguments = name, string(args)
 		}
 	}
 	return out
+}
+
+func hasTool(offered []llm.ToolSpec, name string) bool {
+	return slices.ContainsFunc(offered, func(t llm.ToolSpec) bool { return t.Name == name })
 }
 
 // deferredSpecs returns the tools exec can run but leaves out of Specs.

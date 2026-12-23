@@ -46,15 +46,18 @@ func (r *Registry) split() (direct, deferred []Tool) {
 	}
 	r.mu.RUnlock()
 	if len(deferred) == 0 {
-		direct = slices.DeleteFunc(direct, func(t Tool) bool {
-			switch t.(type) {
-			case *toolSearchTool, *useToolTool:
-				return true
-			}
-			return false
-		})
+		direct = slices.DeleteFunc(direct, isFinder)
 	}
 	return direct, deferred
+}
+
+// isFinder reports whether t is one of the two tools that reach deferred ones.
+func isFinder(t Tool) bool {
+	switch t.(type) {
+	case *toolSearchTool, *useToolTool:
+		return true
+	}
+	return false
 }
 
 func toolSpecs(list []Tool) []llm.ToolSpec {

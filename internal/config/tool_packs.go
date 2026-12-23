@@ -31,6 +31,9 @@ type ToolsConfig struct {
 	// model finds them with tool_search and calls them with use_tool, at the
 	// price of a search first. They need not be in Packs.
 	Deferred []string `yaml:"deferred"`
+	// ProjectOff are the packs of the two lists above that the project's
+	// .kode.yaml left out.
+	ProjectOff []string `yaml:"-"`
 }
 
 func (t ToolsConfig) validate() []error {
@@ -62,7 +65,12 @@ func (t *ToolsConfig) keepOnly(keep []string) []string {
 				p, strings.Join(on, ", ")))
 		}
 	}
-	left := func(p string) bool { return p != PackMCP && !slices.Contains(keep, p) }
+	left := func(p string) bool { return p != PackCore && p != PackMCP && !slices.Contains(keep, p) }
+	for _, p := range on {
+		if left(p) && !slices.Contains(t.ProjectOff, p) {
+			t.ProjectOff = append(t.ProjectOff, p)
+		}
+	}
 	t.Packs = slices.DeleteFunc(slices.Clone(t.Packs), left)
 	t.Deferred = slices.DeleteFunc(slices.Clone(t.Deferred), left)
 	return notices

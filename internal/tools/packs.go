@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 const mcpToolPrefix = "mcp__"
@@ -47,15 +48,31 @@ func PackOf(name string) string {
 	return ""
 }
 
+// PromptFor returns a built-in system prompt without the rules that name a
+// tool the session does not offer.
+func PromptFor(prompt string, offered []llm.ToolSpec) string {
+	missing := func(word string) bool {
+		return PackOf(word) != "" && !slices.ContainsFunc(offered, func(t llm.ToolSpec) bool { return t.Name == word })
+	}
+	lines := slices.DeleteFunc(strings.Split(prompt, "\n"), func(line string) bool {
+		words := strings.FieldsFunc(line, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) })
+		return strings.HasPrefix(line, "- ") && slices.ContainsFunc(words, missing)
+	})
+	return strings.Join(lines, "\n")
+}
+
 // Selection decides which tools a session offers. A nil Selection offers all.
 type Selection struct {
-	packs, deferred, allowed, disallowed []string
+	packs, deferred, projectOff, allowed, disallowed []string
 }
 
 // NewSelection returns the selection of a loaded config, narrowed by the names
 // given to --allowed-tools, which replace the packs, and --disallowed-tools.
 func NewSelection(cfg config.ToolsConfig, allowed, disallowed []string) *Selection {
-	return &Selection{packs: slices.Concat(cfg.Packs, cfg.Deferred), deferred: cfg.Deferred, allowed: allowed, disallowed: disallowed}
+	return &Selection{
+		packs: slices.Concat(cfg.Packs, cfg.Deferred), deferred: cfg.Deferred, projectOff: cfg.ProjectOff,
+		allowed: allowed, disallowed: disallowed,
+	}
 }
 
 // ParseToolNames splits the value of --allowed-tools or --disallowed-tools at
@@ -116,6 +133,18 @@ func (s *Selection) Defers(name string) bool {
 	return s != nil && slices.Contains(s.deferred, PackOf(name))
 }
 
+// Unmatched returns the --allowed-tools entries that chose none of the offered
+// tools. MCP entries are left to Registry.UnmatchedMCPEntries.
+func (s *Selection) Unmatched(offered []llm.ToolSpec) []string {
+	if s == nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(s.allowed), func(e string) bool {
+		return e == config.PackMCP || strings.HasPrefix(e, mcpToolPrefix) ||
+			slices.ContainsFunc(offered, func(t llm.ToolSpec) bool { return entryMatches(e, t.Name) })
+	})
+}
+
 // Summary says in one line which packs are on, for /doctor.
 func (s *Selection) Summary() string {
 	if len(s.allowed) > 0 {
@@ -123,19 +152,26 @@ func (s *Selection) Summary() string {
 		if len(s.disallowed) > 0 {
 			line += " without " + strings.Join(s.disallowed, ", ")
 		}
-		return line + " (command line)"
+		line += " (command line)"
+		if len(s.deferred) > 0 {
+			line += "; of those, found with tool_search: " + strings.Join(s.deferred, ", ")
+		}
+		return line
 	}
 	on, off := []string{config.PackCore}, []string{}
 	for _, pack := range optionalPacks {
 		if slices.Contains(s.packs, pack) {
 			on = append(on, pack)
-		} else {
+		} else if !slices.Contains(s.projectOff, pack) {
 			off = append(off, pack)
 		}
 	}
 	line := strings.Join(on, ", ")
 	if len(off) > 0 {
 		line += "; off: " + strings.Join(off, ", ") + " (tools.packs in ~/.kode/config.yaml)"
+	}
+	if len(s.projectOff) > 0 {
+		line += "; turned off by this project's .kode.yaml: " + strings.Join(s.projectOff, ", ")
 	}
 	if len(s.deferred) > 0 {
 		line += "; found with tool_search: " + strings.Join(s.deferred, ", ")

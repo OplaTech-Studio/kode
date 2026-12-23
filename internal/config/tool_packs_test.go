@@ -39,19 +39,20 @@ func TestToolPacks(t *testing.T) {
 		name, global, project string
 		want                  []string
 		deferred              []string
-		notice                string // part of the one expected notice
+		off                   []string // by the project
+		notice                string   // part of the one expected notice
 	}{
 		{name: "browser and debug are off by default", want: []string{"web", "artifacts"}},
 		{name: "the user's list replaces the default", global: "tools:\n  packs: [browser]\n", want: []string{"browser"}},
 		{name: "an empty list leaves core", global: "tools:\n  packs: []\n", want: []string{}},
 		{name: "core may be named", global: "tools:\n  packs: [core, debug]\n", want: []string{"core", "debug"}},
-		{name: "a project leaves packs out", global: "tools:\n  packs: [web, browser, debug]\n", project: "tools:\n  packs: [core, debug]\n", want: []string{"debug"}},
-		{name: "a project can leave every pack out", project: "tools:\n  packs: []\n", want: []string{}},
+		{name: "a project leaves packs out", global: "tools:\n  packs: [web, browser, debug]\n", project: "tools:\n  packs: [core, debug]\n", want: []string{"debug"}, off: []string{"web", "browser"}},
+		{name: "a project can leave every pack out", project: "tools:\n  packs: []\n", want: []string{}, off: []string{"web", "artifacts"}},
 		{name: "a project without the setting changes nothing", project: "tools: {}\n", want: []string{"web", "artifacts"}},
-		{name: "a project cannot turn a pack on", project: "tools:\n  packs: [web, browser]\n", want: []string{"web"}, notice: `ignored tools.packs "browser"`},
-		{name: "a project's unknown pack is ignored", project: "tools:\n  packs: [web, everything]\n", want: []string{"web"}, notice: `ignored tools.packs "everything"`},
+		{name: "a project cannot turn a pack on", project: "tools:\n  packs: [web, browser]\n", want: []string{"web"}, off: []string{"artifacts"}, notice: `ignored tools.packs "browser"`},
+		{name: "a project's unknown pack is ignored", project: "tools:\n  packs: [web, everything]\n", want: []string{"web"}, off: []string{"artifacts"}, notice: `ignored tools.packs "everything"`},
 		{name: "deferred packs", global: "tools:\n  packs: [web]\n  deferred: [mcp, browser]\n", want: []string{"web"}, deferred: []string{"mcp", "browser"}},
-		{name: "a project leaves a deferred pack out, not the user's servers", global: "tools:\n  packs: [web]\n  deferred: [mcp, browser, debug]\n", project: "tools:\n  packs: [debug]\n", want: []string{}, deferred: []string{"mcp", "debug"}},
+		{name: "a project leaves a deferred pack out, not the user's servers", global: "tools:\n  packs: [web]\n  deferred: [mcp, browser, debug]\n", project: "tools:\n  packs: [debug]\n", want: []string{}, deferred: []string{"mcp", "debug"}, off: []string{"web", "browser"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -64,6 +65,9 @@ func TestToolPacks(t *testing.T) {
 			}
 			if !slices.Equal(cfg.Tools.Deferred, tc.deferred) {
 				t.Errorf("deferred = %v, want %v", cfg.Tools.Deferred, tc.deferred)
+			}
+			if !slices.Equal(cfg.Tools.ProjectOff, tc.off) {
+				t.Errorf("turned off by the project = %v, want %v", cfg.Tools.ProjectOff, tc.off)
 			}
 			switch {
 			case tc.notice == "" && len(cfg.Notices) > 0:

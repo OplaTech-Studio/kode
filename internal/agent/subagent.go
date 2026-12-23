@@ -574,7 +574,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 
 	targetBase := s.base
 	skillsLoader := s.opts.SkillsLoader
-	worktreeNote, workDir := "", ""
+	note, workDir := "", ""
 	if args.Worktree {
 		if s.opts.WorktreeFactory == nil {
 			return ToolResult{
@@ -605,7 +605,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		if se, ok := wtExec.(skillsExecutor); ok {
 			skillsLoader = se.loader
 		}
-		worktreeNote, workDir = "[worktree: "+wtPath+"]\n", wtPath
+		note, workDir = "[worktree: "+wtPath+"]\n", wtPath
 	}
 
 	var childExec ToolExecutor
@@ -617,11 +617,12 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 	if customDef != nil {
 		cExec := newCustomAgentExecutor(targetBase, *customDef, effectiveReadOnly, childAuth)
 		childExec = cExec
-		childSkills := skillsLoader
-		if !cExec.allowsToolSpec(skillToolName) {
-			childSkills = nil
+		missing, usable := cExec.missingTools()
+		if !usable {
+			return ToolResult{Content: "task: " + missing, IsError: true}, nil
 		}
-		snap, err = s.getOrCaptureCustomSnapshot(*customDef, cExec, effectiveReadOnly, args.Worktree, workDir, childSkills)
+		note += missing
+		snap, err = s.getOrCaptureCustomSnapshot(*customDef, cExec, effectiveReadOnly, args.Worktree, workDir, skillsLoader)
 		if err != nil {
 			return ToolResult{}, err
 		}
@@ -630,7 +631,6 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		}
 		switch strings.ToLower(strings.TrimSpace(customDef.Model)) {
 		case "", "main":
-			useFast = false
 		case "fast":
 			useFast = true
 		default:
@@ -689,7 +689,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 	}
 
 	res = childResult(agentName, out, fmt.Sprintf("%s (%d steps)", agentName, out.Steps))
-	res.Content = worktreeNote + res.Content
+	res.Content = note + res.Content
 	return res, nil
 }
 
@@ -882,6 +882,9 @@ func newCustomAgentExecutor(base ToolExecutor, def CustomAgent, effectiveReadOnl
 		for _, tName := range def.Tools {
 			allowSet[tName] = true
 		}
+		// It gets every tool it may call, so there is nothing to find.
+		delete(allowSet, ToolSearchName)
+		delete(allowSet, UseToolName)
 	}
 	return &customAgentExecutor{
 		base:      base,
@@ -910,6 +913,16 @@ func (c *customAgentExecutor) allowsToolSpec(name string) bool {
 		}
 	}
 	return true
+}
+
+// missingTools says which tools of the definition the session does not have,
+// and whether the agent has any left.
+func (c *customAgentExecutor) missingTools() (note string, usable bool) {
+	missing := slices.DeleteFunc(slices.Clone(c.def.Tools), func(name string) bool { return c.baseSet[name] })
+	if len(missing) == 0 {
+		return "", true
+	}
+	return fmt.Sprintf("[this session does not offer %s, which custom agent %q names]\n", ui.TermSafe(strings.Join(missing, ", ")), c.def.Name), len(c.Specs()) > 0
 }
 
 // Specs lists what the definition names. Deferred tools are among them only

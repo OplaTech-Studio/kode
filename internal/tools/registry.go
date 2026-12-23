@@ -424,10 +424,17 @@ func (r *Registry) NotifyApprovalNeeded(ctx context.Context, message string) {
 	r.fsState.hooks.NotifyApprovalNeeded(ctx, message)
 }
 
+// callable is Get for a call: tool_search and use_tool are unknown tools while
+// nothing is deferred, as Specs has it.
+func (r *Registry) callable(name string) (Tool, bool) {
+	t, ok := r.Get(name)
+	return t, ok && (!isFinder(t) || len(r.DeferredSpecs()) > 0)
+}
+
 // Execute invokes the named tool with PreToolUse / PostToolUse lifecycle hooks,
 // strict pre-hook deny ordering, updated_input re-authorization, and Smart Output Truncation.
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) (CallOutput, error) {
-	t, ok := r.Get(name)
+	t, ok := r.callable(name)
 	if !ok {
 		return CallOutput{
 			Content: fmt.Sprintf("unknown tool %q", name),

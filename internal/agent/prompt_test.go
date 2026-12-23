@@ -20,9 +20,10 @@ func TestCapturePrefixSnapshotSortsToolsAndSkillsDeterministically(t *testing.T)
 	toolsA := []llm.ToolSpec{
 		{Name: "write_file", Description: "Write", Parameters: json.RawMessage(`{"type":"object"}`)},
 		{Name: "bash", Description: "Shell", Parameters: json.RawMessage(`{"type":"object"}`)},
+		{Name: "skill", Description: "Skill", Parameters: json.RawMessage(`{"type":"object"}`)},
 		{Name: "read_file", Description: "Read", Parameters: json.RawMessage(`{"type":"object"}`)},
 	}
-	toolsB := []llm.ToolSpec{toolsA[2], toolsA[1], toolsA[0]}
+	toolsB := []llm.ToolSpec{toolsA[2], toolsA[3], toolsA[1], toolsA[0]}
 
 	skillsA := []agent.SkillSummary{
 		{Name: "review", Description: "Review code changes"},
@@ -56,7 +57,7 @@ func TestCapturePrefixSnapshotSortsToolsAndSkillsDeterministically(t *testing.T)
 	}
 
 	gotTools := snapA.ToolsClone()
-	wantToolOrder := []string{"bash", "read_file", "write_file"}
+	wantToolOrder := []string{"bash", "read_file", "skill", "write_file"}
 	for i, want := range wantToolOrder {
 		if gotTools[i].Name != want {
 			t.Fatalf("Tools[%d].Name = %q, want %q", i, gotTools[i].Name, want)
@@ -462,32 +463,19 @@ func TestHeadlessSystemPromptOmitsArtifactTools(t *testing.T) {
 	}
 }
 
-func TestPromptForToolsDropsRulesAboutMissingTools(t *testing.T) {
+func TestSkillsAreListedOnlyWithTheSkillTool(t *testing.T) {
 	t.Parallel()
 
-	offered := func(names ...string) []llm.ToolSpec {
-		var out []llm.ToolSpec
-		for _, n := range names {
-			out = append(out, llm.ToolSpec{Name: n})
+	for tool, listed := range map[string]bool{"skill": true, "read_file": false} {
+		snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{
+			Tools:  []llm.ToolSpec{{Name: tool}},
+			Skills: []agent.SkillSummary{{Name: "demo", Description: "a demo"}},
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return out
-	}
-	all := offered("read_file", "edit_file", "explore_codebase", "ask_user", "artifact_write", "plan_submit", "todo_write")
-	for _, prompt := range []string{agent.DefaultSystemPrompt, agent.HeadlessSystemPrompt} {
-		if got := agent.PromptForTools(prompt, all); got != prompt {
-			t.Errorf("a rule was dropped although every tool is offered:\n%s", got)
-		}
-	}
-
-	got := agent.PromptForTools(agent.DefaultSystemPrompt, offered("read_file", "todo_write"))
-	for _, gone := range []string{"artifact_write", "plan_submit", "ask_user", "edit_file"} {
-		if strings.Contains(got, gone) {
-			t.Errorf("the prompt still mentions %s, which is not offered:\n%s", gone, got)
-		}
-	}
-	for _, kept := range []string{"You are kode", "Prefer targeted read_file", "Keep responses technical", "relative/path.go:line", "use todo_write"} {
-		if !strings.Contains(got, kept) {
-			t.Errorf("the prompt lost %q:\n%s", kept, got)
+		if got := strings.Contains(snap.SystemMessage.Content, "demo"); got != listed {
+			t.Errorf("with only %s offered, the prompt lists skills: %v", tool, got)
 		}
 	}
 }
