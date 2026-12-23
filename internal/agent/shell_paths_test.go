@@ -666,3 +666,30 @@ func TestShellDenyPathsReadQuotedBracketMembersAsZshDoes(t *testing.T) {
 	mustWrite(t, filepath.Join(rules.worktree, "-rf"), "x\n")
 	runShellCases(t, rules, deny("rm [!a]rf build", `rm [!""a]rf build`, `rm [^"a"]rf build`))
 }
+
+// zsh reads "<1-5>" as a range of numbers in a file name, where the bash
+// parser sees two redirections and no file name at all.
+func TestShellAsksBeforeZshNumberRanges(t *testing.T) {
+	t.Parallel()
+	ranges := []string{
+		"cat db<1-1>.yaml", "cat db<->.yaml", "cat db<1->.yaml", "cat db<-9>.yaml",
+		"echo $(cat db<->.yaml)", "eval 'cat db<->.yaml'", "zsh -c 'cat db<->.yaml'",
+		"ls; cat <1-9>.yaml",
+	}
+	linked := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
+	runShellCases(t, linked, ask(ranges...))
+	runShellCases(t, linked, ask("cat sub/<->/private.txt"))
+	for _, mode := range shellModes {
+		f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyPaths: []string{"db1.yaml"}}, true)
+		mustWrite(t, filepath.Join(f.worktree, "db1.yaml"), "x\n")
+		for _, cmd := range ranges {
+			if plan := f.auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+				t.Errorf("%s: %q is allowed", mode, cmd)
+			}
+		}
+	}
+	runShellCases(t, linked, allow(
+		"cat < a.txt", "wc -l <a.txt", `echo "<1-5>"`, "grep '<->' a.txt", "go test ./... 2>&1 | tail -n 5",
+		"diff <(ls) <(ls linkdir-target)",
+	))
+}

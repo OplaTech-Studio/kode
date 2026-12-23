@@ -3,6 +3,7 @@ package agent
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -330,6 +331,9 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 	if st.Background || st.Coprocess || st.Disown {
 		return "starts a background process", false
 	}
+	if slices.ContainsFunc(st.Redirs, opensNumberRange) {
+		return "holds a zsh number range, whose files kode cannot list", false
+	}
 	if decl, ok := st.Cmd.(*syntax.DeclClause); ok && listsVariables(decl) {
 		return "dumps the environment", false
 	}
@@ -361,6 +365,15 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 	}
 	return e.reviewCall(call, !namesShell(st))
 }
+
+// opensNumberRange reports whether r is the start of zsh's "<1-5>", which
+// stands for the numbers of a file name: the bash parser reads it as input
+// from "1-5", followed by whatever stands after the ">".
+func opensNumberRange(r *syntax.Redirect) bool {
+	return r.Op == syntax.RdrIn && r.Word.Pos().Offset() == r.OpPos.Offset()+1 && rangeBounds.MatchString(r.Word.Lit())
+}
+
+var rangeBounds = regexp.MustCompile(`^[0-9]*-[0-9]*$`)
 
 // reviewCall judges one call wherever it sits (in a pipe, subshell, loop or
 // substitution), so ask rules, network use and risky options are seen there
