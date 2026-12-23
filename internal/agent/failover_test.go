@@ -97,6 +97,17 @@ func TestFailoverCompactsForTheSmallerModel(t *testing.T) {
 	}
 }
 
+func TestFailoverNeverAnswersAnImageItCannotSee(t *testing.T) {
+	t.Parallel()
+
+	client := &downClient{down: []string{"main"}}
+	loop, _ := failoverLoop(t, client, config.ModelsConfig{Main: config.ModelSpec{Vision: true}}, agent.LoopOptions{})
+	_, err := loop.RunTurnWithImages(context.Background(), "[Image #1] what is this?", []llm.Image{testPNG}, agent.TurnHooks{})
+	if _, isAPI := errors.AsType[*llm.APIError](err); !isAPI || !slices.Equal(client.asked, []string{"main"}) {
+		t.Errorf("asked %v, error %v; want the error of the model with vision", client.asked, err)
+	}
+}
+
 func TestFailoverEnds(t *testing.T) {
 	t.Parallel()
 

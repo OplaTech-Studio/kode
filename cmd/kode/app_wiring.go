@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,10 +45,15 @@ func (o openedClosers) Close() error {
 }
 
 func (a *app) tellFailOver(from, to config.ModelSpec, why error) {
-	if a.activity != nil {
-		a.activity.Info(fmt.Sprintf("%s is unavailable (%s); %s takes over until /model picks another, and the prompt cache starts anew",
-			from.Model, oneLine(why.Error()), to.Model))
+	if a.activity == nil {
+		return
 	}
+	failed, next := from.Model, to.Model
+	if failed == next {
+		failed, next = failed+" of "+cmp.Or(from.Provider, "default"), next+" of "+cmp.Or(to.Provider, "default")
+	}
+	a.activity.Info(fmt.Sprintf("%s is unavailable (%s); %s takes over until /model picks another, and the prompt cache starts anew",
+		failed, oneLine(scrubSecretsOnly(why.Error())), next))
 }
 
 // attachTools builds the tool registry, once per run, with the approver that

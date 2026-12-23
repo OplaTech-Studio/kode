@@ -53,17 +53,11 @@ func RetryAfter(h http.Header) time.Duration {
 	return 0
 }
 
-// IsRetryableStatus reports whether statusCode is a transient upstream status (429, 502, 503, 504).
+// IsRetryableStatus reports whether statusCode is a transient upstream status:
+// 429, or any 5xx but 501, which stays what it is.
 func IsRetryableStatus(statusCode int) bool {
-	switch statusCode {
-	case http.StatusTooManyRequests,
-		http.StatusBadGateway,
-		http.StatusServiceUnavailable,
-		http.StatusGatewayTimeout:
-		return true
-	default:
-		return false
-	}
+	return statusCode == http.StatusTooManyRequests ||
+		statusCode >= http.StatusInternalServerError && statusCode != http.StatusNotImplemented
 }
 
 // IsRetryableError reports whether err represents a transient HTTP or transport failure

@@ -24,7 +24,7 @@ func TestPrintGoesOnWithTheFallbackModel(t *testing.T) {
 		asked = append(asked, body.Model)
 		if body.Model == "test-main" {
 			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = io.WriteString(w, `{"error":{"message":"overloaded\u001b[2J"}}`)
+			_, _ = io.WriteString(w, `{"error":{"message":"overloaded\u001b[2J, key sk-live-0123456789abcdef0123456789abcdef"}}`)
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -46,14 +46,14 @@ func TestPrintGoesOnWithTheFallbackModel(t *testing.T) {
 	if err := runApp(context.Background(), opts, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(asked); got != "[test-main backup]" {
+	if got := fmt.Sprint(asked); got != "[test-main test-main test-main backup]" {
 		t.Errorf("asked %s", got)
 	}
 	events, _ := decodeNDJSONLines(t, stdout.String())
 	if last := events[len(events)-1]; last.Result != "still here" || last.CostUSD < 0.0069 || last.CostUSD > 0.0071 {
 		t.Errorf("result %+v, want the fallback's answer at its price", last)
 	}
-	if got := stderr.String(); !strings.Contains(got, "test-main is unavailable") || !strings.Contains(got, "backup takes over") || strings.Contains(got, "\x1b[2J") {
+	if got := stderr.String(); !strings.Contains(got, "test-main is unavailable") || !strings.Contains(got, "backup takes over") || strings.Contains(got, "\x1b[2J") || strings.Contains(got, "0123456789abcdef") {
 		t.Errorf("notice %q", got)
 	}
 }

@@ -383,7 +383,7 @@
     {
       "rule": "cognitive",
       "key": "cmd/kode:runStructuredOneShotPrint",
-      "value": 44,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2014,7 +2014,7 @@
     {
       "rule": "func-lines",
       "key": "cmd/kode:runStructuredOneShotPrint",
-      "value": 168,
+      "value": 166,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2189,7 +2189,7 @@
     {
       "rule": "func-lines",
       "key": "internal/llm/openai:Client.streamOnce",
-      "value": 156,
+      "value": 155,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

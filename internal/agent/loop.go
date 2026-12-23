@@ -89,16 +89,17 @@ type ChoiceModelRouter interface {
 }
 
 // FailoverRouter is optionally implemented by LoopModelRouter to replace a
-// main model whose provider cannot answer. FailOver reports whether it did.
+// main model whose provider cannot answer, with images by one that sees them.
+// FailOver reports whether it did.
 type FailoverRouter interface {
-	FailOver(failed config.ModelSpec, err error) bool
+	FailOver(failed config.ModelSpec, err error, images bool) bool
 }
 
 // failedOver reports whether to ask again: router replaced the model that
 // failed with err, and resolve gives the new one.
-func failedOver(router any, resolve func() (llm.Client, config.ModelSpec, error), failed config.ModelSpec, err error) bool {
+func failedOver(router any, resolve func() (llm.Client, config.ModelSpec, error), failed config.ModelSpec, err error, images bool) bool {
 	fr, ok := router.(FailoverRouter)
-	if !ok || !fr.FailOver(failed, err) {
+	if !ok || !fr.FailOver(failed, err, images) {
 		return false
 	}
 	_, next, rErr := resolve()
@@ -886,7 +887,7 @@ func ageOutImages(history []llm.Message) int {
 // as after /model switches away from one; their placeholders stay in the
 // text. History is returned as is otherwise, so sent bytes never change.
 func historyForModel(history []llm.Message, vision bool) []llm.Message {
-	if vision || !slices.ContainsFunc(history, func(m llm.Message) bool { return len(m.Images) > 0 }) {
+	if vision || !hasImages(history) {
 		return history
 	}
 	out := slices.Clone(history)
@@ -894,6 +895,10 @@ func historyForModel(history []llm.Message, vision bool) []llm.Message {
 		out[i].Images = nil
 	}
 	return out
+}
+
+func hasImages(history []llm.Message) bool {
+	return slices.ContainsFunc(history, func(m llm.Message) bool { return len(m.Images) > 0 })
 }
 
 // ask sends one step's request, after shrinking a history that has outgrown the

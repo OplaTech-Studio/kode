@@ -12,6 +12,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -246,8 +247,7 @@ func (c *Client) streamOnce(
 			return llm.ChatResponse{}, fmt.Errorf("decode sse json chunk: %w", err)
 		}
 
-		if streamErr := extractMidStreamError(chunk.Error); streamErr != nil {
-			*emittedAny = true
+		if streamErr := extractMidStreamError(chunk.Error, emittedAny); streamErr != nil {
 			return llm.ChatResponse{}, streamErr
 		}
 
@@ -522,7 +522,7 @@ func responseFormat(schema json.RawMessage) *wireResponseFormat {
 // own way, so any refusal of the request is worth one more without it.
 func refusesResponseFormat(err error) bool {
 	api, ok := errors.AsType[*llm.APIError](err)
-	if !ok || api.StatusCode != http.StatusBadRequest && api.StatusCode != http.StatusUnprocessableEntity {
+	if !ok {
 		return false
 	}
 	switch api.StatusCode {
@@ -710,11 +710,32 @@ func verifyEventStreamContentType(rawHeader string) error {
 	return nil
 }
 
-func extractMidStreamError(raw json.RawMessage) error {
+// statusInStream returns the HTTP status that a gateway, having answered 200
+// already, sends as the code of an error in the stream, or 0.
+func statusInStream(raw json.RawMessage) int {
+	var parsed struct {
+		Code json.RawMessage `json:"code"`
+	}
+	_ = json.Unmarshal(raw, &parsed) // an error that is no object has no code
+	code, _ := strconv.Atoi(strings.Trim(string(parsed.Code), `"`))
+	if code < http.StatusBadRequest || code > 599 {
+		return 0
+	}
+	return code
+}
+
+// extractMidStreamError returns the error of a stream chunk. One with a status
+// is as good as an answer with that status while nothing was emitted; any other
+// is not worth a retry, so it counts as emitted.
+func extractMidStreamError(raw json.RawMessage, emittedAny *bool) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil
 	}
+	if status := statusInStream(trimmed); status != 0 && !*emittedAny {
+		return &httpclient.StatusError{StatusCode: status, Body: string(trimmed)}
+	}
+	*emittedAny = true
 	var parsed struct {
 		Message string `json:"message"`
 		Type    string `json:"type"`
@@ -791,7 +812,7 @@ func (c *Client) checkAPIKey() error {
 	if env == "" {
 		env = "the provider's api_key_env"
 	}
-	return fmt.Errorf("API key is missing: run kode init (or /setup), or set %s in your environment or ~/.kode/.env (run /doctor to check)", env)
+	return fmt.Errorf("%w: run kode init (or /setup), or set %s in your environment or ~/.kode/.env (run /doctor to check)", llm.ErrNoAPIKey, env)
 }
 
 func truncateRunes(s string, maxRunes int) string {

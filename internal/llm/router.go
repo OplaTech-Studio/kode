@@ -45,8 +45,10 @@ type Router struct {
 	// a response under a cap came without usage.
 	spendCap  float64
 	unmetered bool
-	// failed are the main models FailOver replaced since the user last chose one.
+	// failed are the main models FailOver replaced since the user last chose
+	// one, which is first.
 	failed     map[string]bool
+	first      config.ModelSpec
 	onFailOver func(from, to config.ModelSpec, why error)
 }
 
@@ -296,8 +298,6 @@ func (r *Router) ModelsSnapshot() config.ModelsConfig {
 	return r.models
 }
 
-// RecordUsage updates cumulative session token and cost counters.
-func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 // costIsReported reports whether to count the cost the provider names. A cost
 // of 0 for a model the user has a price for only says that the provider does
 // not bill it itself, as with a key of the user's own behind a gateway.
@@ -305,6 +305,8 @@ func (u TokenUsage) costIsReported(p config.ModelPricing) bool {
 	return u.HasReportedCost && (u.ReportedCostUSD > 0 || p.InputPer1M <= 0 && p.OutputPer1M <= 0)
 }
 
+// RecordUsage updates cumulative session token and cost counters.
+func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 	in := max(0, usage.InputTokens)
 	cached := min(max(0, usage.CachedInputTokens), in)
 	out := max(0, usage.OutputTokens)

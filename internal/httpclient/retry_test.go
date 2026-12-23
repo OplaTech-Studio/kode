@@ -129,7 +129,10 @@ func TestRetryDefaultOnlyRetriesTransientFailures(t *testing.T) {
 		{"400 bad request is not retried", &httpclient.StatusError{StatusCode: 400}, 1},
 		{"plain error is not retried", errors.New("decode response: unexpected EOF"), 1},
 		{"429 is retried", &httpclient.StatusError{StatusCode: 429}, 3},
+		{"500 is retried", &httpclient.StatusError{StatusCode: 500}, 3},
 		{"503 is retried", &httpclient.StatusError{StatusCode: 503}, 3},
+		{"529 is retried", &httpclient.StatusError{StatusCode: 529}, 3},
+		{"501 is not retried", &httpclient.StatusError{StatusCode: 501}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

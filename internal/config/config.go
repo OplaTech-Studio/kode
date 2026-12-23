@@ -235,7 +235,7 @@ type ModelSpec struct {
 	Vision bool `yaml:"vision"`
 	// Fallbacks name the models.choices that take over, in order, when the
 	// provider of models.main, the only one to set it, stays overloaded or
-	// broken.
+	// broken. One without vision is passed over while there are images.
 	Fallbacks []string `yaml:"fallbacks"`
 }
 
