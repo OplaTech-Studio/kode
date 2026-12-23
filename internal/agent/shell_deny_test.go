@@ -452,3 +452,32 @@ func TestShellDenyRulesSeeShortAndSingleDashSpellings(t *testing.T) {
 	))
 	runShellCases(t, f, allow("docker compose down", "terraform apply -lock=false", "docker compose down -t 5"))
 }
+
+// A function runs when it is called and a loop runs again, so a glob in one
+// may match a file that is created further on in the text.
+func TestShellDenyRulesDoNotListAGlobThatMayRunLater(t *testing.T) {
+	t.Parallel()
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}},
+		{DefaultMode: "auto", AskCommands: []string{"rm -rf"}},
+	} {
+		f := newFixture(t, perm, true)
+		mustWrite(t, filepath.Join(f.worktree, "xf"), "x\n")
+		runShellCases(t, f, ask(
+			"clean() { rm *f; }; touch -- -rf; clean",
+			"clean() { rm *f a.txt; }; echo > -rf; clean",
+			"function clean { rm *f; }; touch -- -rf; clean",
+			"eval 'clean() { rm *f; }'; touch -- -rf; clean",
+			"while rm *f; do touch -- -rf; done",
+			"until rm *f; do echo > -rf; done",
+			"for i in 1 2; do rm *f; touch -- -rf; done",
+			"repeat 2 rm *f \\; ; touch -- -rf",
+			"repeat 2 { rm *f; touch -- -rf }",
+		))
+		runShellCases(t, f, allow(
+			"for f in a.txt README.md; do echo $f; done; rm *f",
+			"for i in 1 2; do rm -f *.o; done",
+			"while false; do echo x; done; rm *f",
+		))
+	}
+}

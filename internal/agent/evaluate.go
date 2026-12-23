@@ -23,9 +23,8 @@ type evaluation struct {
 	readDenial func(path string) string // why reading path is blocked, or ""
 	// moved is set once the deny scan is past a cd.
 	moved bool
-	// created is set once a scan is past a command that may create files.
-	// ponytail: source order, so a loop that creates one after the glob it
-	// feeds goes unseen; treat loops as creating if that ever matters.
+	// created is set once a scan is past a command that may create files, or
+	// from the start when source order says nothing (see reorders).
 	created bool
 }
 
@@ -298,6 +297,7 @@ func (e *evaluation) cdOK(argv []string) bool {
 func (e *evaluation) review(prog *syntax.File, depth int) (reason string, network bool) {
 	skip := map[*syntax.Word]bool{} // words that are not operands
 	uses := map[*syntax.Word]wordUse{}
+	e.created = e.created || reorders(prog)
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
@@ -479,6 +479,28 @@ func makesFiles(node syntax.Node) bool {
 		return !readOnly && !chdirCmds[cmd] && !keepsFiles[cmd]
 	}
 	return false
+}
+
+// reorders reports whether a glob of prog may expand after a command written
+// behind it has created a file: a function runs wherever it is called, which
+// may be after anything, and a loop or repeat runs again after what follows
+// the glob in its body.
+func reorders(prog *syntax.File) bool {
+	function, loop, creates := false, false, false
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.FuncDecl:
+			function = true
+		case *syntax.WhileClause, *syntax.ForClause:
+			loop = true
+		case *syntax.CallExpr:
+			loop = loop || len(n.Args) > 0 && n.Args[0].Lit() == "repeat"
+		}
+		creates = creates || makesFiles(node)
+		return true
+	})
+	// A function body in an eval string is seen without what creates files.
+	return function || loop && creates
 }
 
 // listed returns args with each glob that starts a word replaced by the files

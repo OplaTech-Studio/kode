@@ -240,6 +240,7 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 		return "", ""
 	}
 	data := map[*syntax.Word]bool{} // here-document bodies and patterns, not operands
+	e.created = e.created || reorders(prog)
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
