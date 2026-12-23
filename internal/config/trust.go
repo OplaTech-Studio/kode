@@ -295,6 +295,11 @@ func SaveDebugAdapterTrust(path, worktreeRoot, binaryPath, binarySHA256 string) 
 	cleanWT := filepath.Clean(wt)
 	cleanBin := filepath.Clean(bin)
 
+	unlock, err := LockFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	var rec debugTrustRecord
 	if raw, err := readConfigFile(path); err == nil && len(bytes.TrimSpace(raw)) > 0 {
 		var existing debugTrustRecord
@@ -440,13 +445,8 @@ func writeTrustFile(path string, rec any) error {
 	if err != nil {
 		return fmt.Errorf("marshal trust file: %w", err)
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, encoded, 0o600); err != nil {
-		return fmt.Errorf("write temp trust file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("rename trust file: %w", err)
+	if err := atomicWriteFile(path, encoded, 0o600); err != nil {
+		return fmt.Errorf("write trust file: %w", err)
 	}
 	return nil
 }

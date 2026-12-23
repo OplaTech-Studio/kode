@@ -1280,8 +1280,8 @@ func dotEnvValue(val string) string {
 		}
 		return val
 	}
-	for i := 1; i < len(val); i++ {
-		if val[i] == '#' && (val[i-1] == ' ' || val[i-1] == '\t') {
+	for i := range len(val) {
+		if val[i] == '#' && (i == 0 || val[i-1] == ' ' || val[i-1] == '\t') {
 			return strings.TrimSpace(val[:i])
 		}
 	}
@@ -1408,35 +1408,14 @@ func SaveTUI(path, tui string) (saved bool, err error) {
 	if tui != TUIFullscreen && tui != TUIClassic {
 		return false, fmt.Errorf("ui.tui %q: want fullscreen or classic", tui)
 	}
-	target, perm, exists, err := resolveWriteTarget(path)
-	if err != nil || !exists {
-		return false, err
-	}
-	raw, err := readConfigFile(target)
-	if err != nil {
-		return false, fmt.Errorf("read config %s: %w", target, err)
-	}
-	doc, root, err := parseConfigDoc(raw, path)
-	if err != nil {
-		return false, err
-	}
-	ui, err := mappingSection(root, "ui", path)
-	if err != nil {
-		return false, err
-	}
-	setScalar(ui, "tui", "!!str", tui)
-	data, err := encodeConfigDoc(doc, root, raw, path)
-	if err != nil {
-		return false, err
-	}
-	// The edit must leave a file kode still loads.
-	if err := overlayYAML(data, new(DefaultConfig()), path); err != nil {
-		return false, fmt.Errorf("config %s after setting ui.tui: %w", path, err)
-	}
-	if err := atomicWriteFile(target, data, perm); err != nil {
-		return false, fmt.Errorf("write %s: %w", target, err)
-	}
-	return true, nil
+	return editConfigRoot(path, "setting ui.tui", func(root *yaml.Node, _ Config) error {
+		ui, err := mappingSection(root, "ui", path)
+		if err != nil {
+			return err
+		}
+		setScalar(ui, "tui", "!!str", tui)
+		return nil
+	}, nil)
 }
 
 // parseConfigDoc decodes config source raw into a YAML node tree for an

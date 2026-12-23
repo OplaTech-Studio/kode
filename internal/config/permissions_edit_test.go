@@ -134,3 +134,22 @@ func TestNormalizeAndEditDomainRules(t *testing.T) {
 		t.Fatalf("after remove = (%+v, %v)", loaded, err)
 	}
 }
+
+// Adding a rule to a one-line list keeps the comment on that line.
+func TestAddingARuleKeepsTheCommentOfAFlowList(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	in := "permissions:\n  deny_commands: [mkfs] # required by the security team\n  ask_commands: [git push]\n"
+	if err := os.WriteFile(path, []byte(in), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.EditPermissionRule(path, config.SourceGlobal, "", config.RuleDeny, "reboot"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "# required by the security team") {
+		t.Errorf("comment lost:\n%s", out)
+	}
+}

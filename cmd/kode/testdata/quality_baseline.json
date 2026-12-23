@@ -1972,7 +1972,7 @@
     {
       "rule": "file-lines",
       "key": "internal/config/config.go",
-      "value": 1560,
+      "value": 1539,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

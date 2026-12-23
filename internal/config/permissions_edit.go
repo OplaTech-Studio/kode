@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/netip"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -354,6 +352,11 @@ func EditPermissionRules(path string, src RuleSource, from, to RuleList, prefixe
 // editProjectPermissions edits permissions.yaml at path, creating it (0600,
 // in a 0700 directory) when it does not exist yet.
 func editProjectPermissions(path string, edit func(root *yaml.Node) error) error {
+	unlock, err := LockFile(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	target, perm, exists, err := resolveWriteTarget(path)
 	if err != nil {
 		return err
@@ -363,8 +366,6 @@ func editProjectPermissions(path string, edit func(root *yaml.Node) error) error
 		if raw, err = readConfigFile(target); err != nil {
 			return fmt.Errorf("read permissions file %s: %w", target, err)
 		}
-	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create permissions dir: %w", err)
 	}
 	doc, root, err := parseConfigDoc(raw, path)
 	if err != nil {
@@ -411,7 +412,9 @@ func editRuleNodes(m *yaml.Node, path string, from, to RuleList, prefix string) 
 			return err
 		}
 		if !slices.ContainsFunc(seq.Content, func(n *yaml.Node) bool { return samePrefix(n.Value, prefix) }) {
-			seq.Style = 0
+			if len(seq.Content) == 0 {
+				seq.Style = 0 // "[]" cannot stay: the list grows one rule per line
+			}
 			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: strings.Join(strings.Fields(prefix), " ")})
 		}
 	}
@@ -492,7 +495,9 @@ func editDomainNodes(m *yaml.Node, path string, from, to RuleList, normDomain st
 			return err
 		}
 		if !slices.ContainsFunc(seq.Content, func(n *yaml.Node) bool { return sameDomain(n.Value, normDomain) }) {
-			seq.Style = 0
+			if len(seq.Content) == 0 {
+				seq.Style = 0 // "[]" cannot stay: the list grows one rule per line
+			}
 			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: normDomain})
 		}
 	}
@@ -606,7 +611,9 @@ func editMCPToolNodes(m *yaml.Node, path string, from, to RuleList, normTool str
 			return err
 		}
 		if !slices.ContainsFunc(seq.Content, func(n *yaml.Node) bool { return sameMCPTool(n.Value, normTool) }) {
-			seq.Style = 0
+			if len(seq.Content) == 0 {
+				seq.Style = 0 // "[]" cannot stay: the list grows one rule per line
+			}
 			seq.Content = append(seq.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: normTool})
 		}
 	}

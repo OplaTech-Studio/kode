@@ -128,12 +128,18 @@ func editConfigFile(path, what string, edit func(models *yaml.Node, old Config) 
 // editConfigRoot is editConfigFile over the whole top-level mapping. A
 // non-nil beforeWrite runs once the edited file has passed the Load checks
 // and before it replaces the old one; the undo it returns runs when that
-// write fails, so a change to another file (~/.kode/.env) is put back.
+// write fails, so a change to another file (~/.kode/.env) is put back. The lock
+// of config.yaml covers .env too.
 func editConfigRoot(path, what string, edit func(root *yaml.Node, old Config) error, beforeWrite func() (undo func() error, err error)) (bool, error) {
 	target, perm, exists, err := resolveWriteTarget(path)
 	if err != nil || !exists {
 		return false, err
 	}
+	unlock, err := LockFile(path)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	raw, err := readConfigFile(target)
 	if err != nil {
 		return false, fmt.Errorf("read config %s: %w", target, err)

@@ -87,6 +87,11 @@ func SaveOnboarding(homeDir string, in OnboardingInput) ([]string, error) {
 	}
 
 	cfgPath := filepath.Join(homeDir, "config.yaml")
+	unlock, err := LockFile(cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	target, perm, exists, err := resolveWriteTarget(cfgPath)
 	if err != nil {
 		return nil, err

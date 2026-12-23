@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -71,7 +70,7 @@ func (s *PinnedStore) Save(content string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	unlock, err := lockPinnedFile(s.path)
+	unlock, err := config.LockFile(s.path)
 	if err != nil {
 		return 0, err
 	}
@@ -103,7 +102,7 @@ func (s *PinnedStore) Append(entry string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	unlock, err := lockPinnedFile(s.path)
+	unlock, err := config.LockFile(s.path)
 	if err != nil {
 		return 0, err
 	}
@@ -135,7 +134,7 @@ func (s *PinnedStore) Clear() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	unlock, err := lockPinnedFile(s.path)
+	unlock, err := config.LockFile(s.path)
 	if err != nil {
 		return err
 	}
@@ -207,24 +206,4 @@ func removeIfExists(path string) error {
 		return fmt.Errorf("remove MEMORY.md: %w", err)
 	}
 	return nil
-}
-
-func lockPinnedFile(path string) (func(), error) {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, fmt.Errorf("create project state dir: %w", err)
-	}
-	lockPath := path + ".lock"
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("open MEMORY.md lock: %w", err)
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("lock MEMORY.md: %w", err)
-	}
-	return func() {
-		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-		_ = f.Close()
-	}, nil
 }

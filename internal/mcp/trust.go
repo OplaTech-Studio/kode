@@ -4,33 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// updateTrustFile applies edit to the trust file at path while holding a flock,
+// updateTrustFile applies edit to the trust file at path while holding its lock,
 // so servers that connect in parallel, and other kode processes, never lose
 // each other's records.
 func updateTrustFile(path string, edit func(*config.MCPTrustFile)) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("create MCP trust dir: %w", err)
-	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := config.LockFile(path)
 	if err != nil {
-		return fmt.Errorf("open MCP trust lock: %w", err)
+		return err
 	}
-	defer func() { _ = lock.Close() }() // closing drops the flock
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("lock MCP trust file: %w", err)
-	}
+	defer unlock()
 	tf, err := config.LoadMCPTrust(path)
 	if err != nil {
 		return fmt.Errorf("not saved, fix or delete the trust file: %w", err)

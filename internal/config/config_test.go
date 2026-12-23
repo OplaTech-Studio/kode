@@ -1023,3 +1023,18 @@ func TestSaveTUIEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+// "NAME= # note" leaves NAME empty: the note is not an API key.
+func TestDotEnvEmptyValueWithACommentIsNoKey(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(path, []byte("KODE_API_KEY= # paste the key here\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.WithDotEnvPath(path), config.WithEnvLookup(noEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Providers["default"].APIKey.Value(); got != "" {
+		t.Errorf("APIKey = %q, want none", got)
+	}
+}
