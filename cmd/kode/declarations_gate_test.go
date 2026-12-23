@@ -44,10 +44,43 @@ func declaredNames(file *ast.File, uses map[string]int) []*ast.Ident {
 	return out
 }
 
+// discardedNames are the names that are only put into "_", which reads nothing.
+func discardedNames(file *ast.File) map[*ast.Ident]bool {
+	found := map[*ast.Ident]bool{}
+	discard := func(to, from ast.Expr) {
+		if id, ok := to.(*ast.Ident); !ok || id.Name != "_" {
+			return
+		}
+		if address, ok := ast.Unparen(from).(*ast.UnaryExpr); ok && address.Op == token.AND {
+			from = address.X
+		}
+		switch from := ast.Unparen(from).(type) {
+		case *ast.Ident:
+			found[from] = true
+		case *ast.SelectorExpr:
+			found[from.Sel] = true
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.ValueSpec:
+			for i := range min(len(n.Names), len(n.Values)) {
+				discard(n.Names[i], n.Values[i])
+			}
+		case *ast.AssignStmt:
+			for i := range min(len(n.Lhs), len(n.Rhs)) {
+				discard(n.Lhs[i], n.Rhs[i])
+			}
+		}
+		return true
+	})
+	return found
+}
+
 // findDeadDeclarations reports an exported var, const or type of internal/
-// whose name is written once outside tests: in its own declaration. Known
-// ceiling: any other identifier spelled the same way, a field or a method
-// included, hides it.
+// whose name is written once outside tests: in its own declaration. A name put
+// into "_" does not count. Known ceiling: any other identifier spelled the same
+// way, a field or a method included, hides it.
 func findDeadDeclarations(fset *token.FileSet, sources []qualitySource) []qualityFinding {
 	uses := map[string]int{}
 	var shipped []qualitySource
@@ -56,8 +89,9 @@ func findDeadDeclarations(fset *token.FileSet, sources []qualitySource) []qualit
 			continue
 		}
 		shipped = append(shipped, s)
+		discarded := discardedNames(s.file)
 		ast.Inspect(s.file, func(n ast.Node) bool {
-			if id, ok := n.(*ast.Ident); ok {
+			if id, ok := n.(*ast.Ident); ok && !discarded[id] {
 				uses[id.Name]++
 			}
 			return true
@@ -233,6 +267,23 @@ func TestBlankedParametersAreCounted(t *testing.T) {
 	}
 }
 
+// Putting a name into "_" reads nothing, so it does not keep it alive.
+func TestANamePutIntoBlankIsStillDead(t *testing.T) {
+	t.Parallel()
+
+	got := measureFixtures(t, map[string]string{
+		"internal/p/a.go": "package p\n\nvar Hook = func() {}\n\nvar _ = Hook\n\nvar Pointed = 1\n\nvar _ = &Pointed\n\n" +
+			"var Paired = 1\n\nvar _, _ = (Paired), 2\n\nvar Assigned = 1\n\nfunc init() { _ = Assigned }\n\n" +
+			"type Closer interface{ Close() }\n\ntype file struct{}\n\nfunc (*file) Close() {}\n\nvar _ Closer = (*file)(nil)\n",
+		"internal/q/b.go": "package q\n\nimport \"github.com/OplaTech-Studio/kode/internal/p\"\n\nvar _ = p.Far\n",
+		"internal/p/f.go": "package p\n\nconst Far = 1\n",
+	})
+	want := []string{"internal/p:Assigned", "internal/p:Far", "internal/p:Hook", "internal/p:Paired", "internal/p:Pointed"}
+	if keys := findingKeys(got, ruleDeadDeclaration); !slices.Equal(keys, want) {
+		t.Fatalf("%s = %q, want %q", ruleDeadDeclaration, keys, want)
+	}
+}
+
 // A constant of an enumeration cannot go without changing the values after it,
 // or leaving a hole in a protocol's list.
 func TestConstantsOfAGroupInUseAreNotDead(t *testing.T) {
@@ -260,7 +311,7 @@ func TestExportedDeclarationsNothingNamesAreCounted(t *testing.T) {
 		"internal/p/a.go": "package p\n\nvar Names = []string{}\n\nconst Limit = 1\n\ntype Gone struct{}\n\n" +
 			"var Used, unused = 1, 2\n\nconst (\n\tTested = 3\n)\n\nfunc Exported() { var Local = 1; _ = Local }\n",
 		"internal/p/a_test.go": "package p\n\nvar _ = Tested\n",
-		"internal/q/b.go":      "package q\n\nimport \"github.com/OplaTech-Studio/kode/internal/p\"\n\nvar _ = p.Used\n",
+		"internal/q/b.go":      "package q\n\nimport \"github.com/OplaTech-Studio/kode/internal/p\"\n\nvar used = p.Used + 1\n",
 		"cmd/kode/c.go":        "package main\n\nvar Elsewhere = 1\n",
 	})
 	want := []string{"internal/p:Gone", "internal/p:Limit", "internal/p:Names", "internal/p:Tested"}

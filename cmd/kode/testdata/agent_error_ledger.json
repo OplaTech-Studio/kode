@@ -51,7 +51,8 @@
       "examples": [
         "dap.IsDebugTool (PR #9, merged)",
         "config.IsProjectAgentsTrusted, remotesync.ResolveRemoteRepoKey, ui.FormatSlashHelp, ui.UnifiedDiff and renderDiff, rowCounter.count (PRs #18 to #22, merged)",
-        "an exported variable nobody reads is never reported and keeps the dead function it names alive; dap.AllToolNames is one (found on main @ 95c0bdf)"
+        "an exported variable nobody reads is never reported and keeps the dead function it names alive; dap.AllToolNames is one (found on main @ 95c0bdf)",
+        "'var _ = X' beside such a variable counted as a use, and hid it and the function it names (reproduced on 353371d)"
       ],
       "checks": ["deadcode", "dead-declaration"]
     },
