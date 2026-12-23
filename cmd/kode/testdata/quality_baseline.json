@@ -411,14 +411,14 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 102,
+      "value": 89,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.executeToolBatch",
-      "value": 53,
+      "value": 50,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1482,7 +1482,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 59,
+      "value": 52,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2014,7 +2014,7 @@
     {
       "rule": "func-lines",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 205,
+      "value": 190,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2693,6 +2693,13 @@
       "key": "internal/tools:TestExternalKodeHomeReadRefusedWithoutPrompt",
       "value": 1,
       "reason": "a case-sensitive filesystem has no second spelling of the kode home to refuse",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/tools:TestIntegrationReadFileRunsPDFToTextInTheSandbox",
+      "value": 1,
+      "reason": "pdftotext is not on PATH; CI installs it on Linux",
       "review_by": "2027-03-31"
     },
     {

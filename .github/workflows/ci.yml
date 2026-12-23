@@ -49,12 +49,12 @@ jobs:
       - name: make touched-coverage
         run: make -f Makefile touched-coverage COVER_BASE=${{ github.event_name == 'push' && github.event.before || 'HEAD^1' }}
 
-      # The integration tests need zsh and gofmt and skip the gopls and
-      # rust-analyzer cases when those are absent; gopls is installed so its
-      # case runs, rust-analyzer is not.
+      # The integration tests need zsh and gofmt and skip the gopls,
+      # rust-analyzer and pdftotext cases when those are absent; gopls and, on
+      # Linux, pdftotext are installed so their cases run.
       - name: Install integration prerequisites (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh ripgrep
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh ripgrep poppler-utils
 
       - name: Install gopls
         run: |

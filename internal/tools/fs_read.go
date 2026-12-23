@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -44,7 +43,7 @@ func newReadFileTool(st *sharedFSState) Tool {
 func (t *readFileTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "read_file",
-		Description: "Read numbered lines from a file inside the workspace (or an approved external file / tool tmp log). Output is capped at 64 KiB per call and 2000 bytes per line; continue with start_line.",
+		Description: "Read numbered lines from a file inside the workspace (or an approved external file / tool tmp log), or an image, a PDF's text or a notebook's cells. Output is capped at 64 KiB per call and 2000 bytes per line; continue with start_line.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -129,21 +128,20 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		return *readOut, nil
 	}
 
+	out := t.state.showFile(ctx, rawPath, data, args)
+	if err := ctx.Err(); err != nil || out.IsError {
+		return out, err
+	}
 	if target.trackerKey != "" && ac.ReadTracker != nil {
 		ac.ReadTracker.Record(target.trackerKey, sha256Bytes(data))
 	}
-
-	formatted, summary := formatNumberedSlice(rawPath, string(data), args.StartLine, args.EndLine)
 	if target.workspaceRelDir != "" && t.state.subdirRules != nil {
 		if extra := strings.TrimSpace(t.state.subdirRules(ctx, target.workspaceRelDir)); extra != "" {
-			formatted += "\n\n<subdir_rules path=\"" + target.workspaceRelDir + "\">\n" + extra + "\n</subdir_rules>"
+			out.Content += "\n\n<subdir_rules path=\"" + target.workspaceRelDir + "\">\n" + extra + "\n</subdir_rules>"
 		}
 	}
 
-	return CallOutput{
-		Content: formatted,
-		Summary: summary,
-	}, nil
+	return out, nil
 }
 
 type resolvedReadTarget struct {
@@ -406,13 +404,6 @@ func readRegularFileViaRoot(root *os.Root, relPath, displayPath string) ([]byte,
 	if int64(len(data)) > maxReadableFileBytes {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: file exceeds %d MiB limit", displayPath, maxReadableFileBytes>>20),
-			IsError: true,
-		}
-	}
-	sniff := data[:min(len(data), binarySniffBytes)]
-	if bytes.IndexByte(sniff, 0) >= 0 {
-		return nil, &CallOutput{
-			Content: fmt.Sprintf("read_file %s: binary file (%d bytes)", displayPath, len(data)),
 			IsError: true,
 		}
 	}

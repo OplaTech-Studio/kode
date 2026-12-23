@@ -3,24 +3,24 @@
     {
       "mode": "print",
       "system_bytes": 1260,
-      "tool_schema_bytes": 13370,
+      "tool_schema_bytes": 13419,
       "tools": 22,
-      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot"
+      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot; 49 bytes say that read_file shows images, PDFs and notebooks"
     },
     {
       "mode": "interactive",
       "system_bytes": 1336,
-      "tool_schema_bytes": 14464,
+      "tool_schema_bytes": 14513,
       "tools": 24,
-      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot"
+      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot; 49 bytes say that read_file shows images, PDFs and notebooks"
     }
   ],
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 12515,
+      "tool_schema_bytes": 12564,
       "tools": 20,
-      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot"
+      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot; 49 bytes say that read_file shows images, PDFs and notebooks"
     },
     {
       "pack": "web",

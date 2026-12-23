@@ -193,6 +193,12 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - Sub-agents: `explore_codebase` searches in a read-only sub-agent with its own context; `task` delegates work and can run in its own git worktree.
 - A main model and a fast model, with `/model` to switch between the choices you list in config, and `models.main.fallbacks` for the ones that take over when its provider stays overloaded or broken (while the conversation holds images, only those with `vision: true`).
 
+### Files
+
+- `edit_file` changes several places of a file in one call, all or none, or every occurrence with `replace_all`, in one approval dialog.
+- `delete_file` and `move_file` go through the same permissions as an edit, and `/rewind` brings the file back, which it cannot do after a shell `rm` or `mv`.
+- `read_file` also shows images (to a model with `vision: true`), the cells and outputs of Jupyter notebooks, and the text of PDFs. PDFs need `pdftotext` (poppler) and are parsed inside the OS sandbox.
+
 ### Code intelligence
 
 - Worktree change scan: `stat` first, SHA-256 only for files whose metadata changed.
@@ -204,7 +210,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 ### Memory
 
 - Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it.
-- Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring. Checkpoints are capped at 200 MiB per session and, per project, at the 20 most recent sessions, 30 days and 1 GiB.
+- Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, deletes and moves, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring. Checkpoints are capped at 200 MiB per session and, per project, at the 20 most recent sessions, 30 days and 1 GiB.
 - `AGENTS.md` at the root is part of the prefix; nested `AGENTS.md` files are attached when the agent works in that directory, without touching the prefix. `/memory` shows, adds to or clears the notes pinned in `MEMORY.md`.
 - `/init` surveys the repository to create or improve `AGENTS.md` (and `CLAUDE.md` pointing to `@AGENTS.md` when absent) through normal diff review and approval.
 - A local temporal memory graph in SQLite keeps the facts the agent records; a fact is superseded or invalidated, not silently overwritten.
