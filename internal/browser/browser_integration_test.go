@@ -546,6 +546,41 @@ func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
 	}
 }
 
+// A popup is closed and leaves the page that opened it usable, on load or on a
+// click, and also when the popup shows a dialog of its own.
+func TestIntegrationBrowserPopupDoesNotStopItsOpener(t *testing.T) {
+	pages := map[string]string{
+		"/on-load":       `<title>Start</title><script>window.open("/popup")</script>`,
+		"/on-load-alert": `<title>Start</title><script>window.open("/alerting")</script>`,
+		"/on-click":      `<title>Start</title><button onclick="window.open('/popup')">Go</button>`,
+		"/popup":         `<title>Popup</title>`,
+		"/alerting":      `<title>Popup</title><script>alert("from the popup")</script>`,
+		"/next":          `<title>Next</title><h1>next page</h1>`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(pages[r.URL.Path]))
+	}))
+	defer srv.Close()
+	for _, start := range []string{"/on-load", "/on-load-alert", "/on-click"} {
+		t.Run(start[1:], func(t *testing.T) {
+			ib := startIntegrationBrowser(t, shortLimits)
+			ib.run(t, "browser_open", map[string]any{"url": srv.URL + start})
+			if start == "/on-click" {
+				snap := ib.run(t, "browser_snapshot", map[string]any{})
+				ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, "button", "Go")})
+			}
+			for range 2 {
+				next := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/next"})
+				snap := ib.run(t, "browser_snapshot", map[string]any{})
+				if strings.Contains(next.Content, "still loading") || !strings.Contains(next.Content, `title="Next"`) || !strings.Contains(snap.Content, "next page") {
+					t.Fatalf("after a popup:\n%s\n%s", next.Content, snap.Content)
+				}
+			}
+		})
+	}
+}
+
 // A page reaches the network around the Fetch interceptor through
 // WebSockets and worker requests. Every connection must still pass the
 // egress proxy's domain policy: 127.0.0.1 is allowed, "localhost" (same

@@ -28,12 +28,16 @@ func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
 		cdp := m.cdp
 		m.stateMu.Unlock()
 		if mainTarget != "" && p.TargetInfo.TargetID != "" && p.TargetInfo.TargetID != mainTarget && cdp != nil {
-			go func(tid string) {
+			go func(popupSession, tid string) {
 				defer crash.Recover()
 				cCtx, cancel := context.WithTimeout(connCtx, 2*time.Second)
 				defer cancel()
+				// Auto-attach holds a new popup until it is told to run, and the
+				// page that opened it shares the held renderer: closing the popup
+				// alone leaves both stopped.
+				_ = cdp.Call(cCtx, popupSession, "Runtime.runIfWaitingForDebugger", nil, nil)
 				_ = cdp.Call(cCtx, "", "Target.closeTarget", map[string]any{"targetId": tid}, nil)
-			}(p.TargetInfo.TargetID)
+			}(p.SessionID, p.TargetInfo.TargetID)
 		}
 	}
 }
