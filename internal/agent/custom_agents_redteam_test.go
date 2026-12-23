@@ -791,8 +791,8 @@ Search briefly.
 
 	// 2. reasoner routes to secondary choice provider and stops at max_steps=2 without mutating Main.
 	resChoice, err := exec.Execute(t.Context(), "task", json.RawMessage(`{"agent":"reasoner","description":"reason","prompt":"deep check"}`))
-	if err != nil || resChoice.IsError {
-		t.Fatalf("reasoner = (%+v, %v)", resChoice, err)
+	if err != nil || !resChoice.IsError || !strings.Contains(resChoice.Content, "maximum 2 steps") {
+		t.Fatalf("reasoner = (%+v, %v), want it reported as stopped at its step cap", resChoice, err)
 	}
 	if choiceCalls.Load() != 2 {
 		t.Fatalf("choiceCalls = %d, want 2 (bounded by max_steps: 2)", choiceCalls.Load())

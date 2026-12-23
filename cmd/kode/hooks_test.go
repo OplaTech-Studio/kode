@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,10 +13,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 func TestLifecycleHooksEndToEndPrintJSONAndUntrustedProjectHooksSkipped(t *testing.T) {
@@ -250,5 +254,88 @@ hooks:
 	defer hookMu.Unlock()
 	if len(invocations) == 0 || invocations[0].payload["hook_event_name"] != "SessionStart" || invocations[0].payload["source"] != "resume" {
 		t.Fatalf("expected first resumed hook to be SessionStart(source=resume), got %+v", invocations)
+	}
+}
+
+// confirmingApprover is headlessApprover with a person who says yes.
+type confirmingApprover struct {
+	*headlessApprover
+	questions []string
+}
+
+func (c *confirmingApprover) Confirm(_ context.Context, question string) (bool, error) {
+	c.questions = append(c.questions, question)
+	return true, nil
+}
+
+// newAskingApp builds an app whose global PreToolUse hook answers "ask" for
+// task, against a model server at modelURL.
+func newAskingApp(t *testing.T, modelURL string) *app {
+	t.Helper()
+	homeDir := filepath.Join(t.TempDir(), "home")
+	writeTestProviderConfig(t, homeDir, modelURL)
+	cfgPath := filepath.Join(homeDir, "config.yaml")
+	cfg, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg = append(cfg, "hooks:\n  PreToolUse:\n    - matcher: \"^task$\"\n      command: [\"ask-hook\"]\n"...)
+	if err := os.WriteFile(cfgPath, cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instance, err := newApp(cliOptions{
+		CWD: t.TempDir(), HomeDir: homeDir,
+		CommandRunner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{Stdout: []byte(`{"decision":"ask","reason":"sub-agents need my ok"}`)}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+	return instance
+}
+
+// A PreToolUse hook that answers "ask" for task must reach the approver the
+// agent loop was built with, and refuse the call when nobody can answer.
+func TestPreToolUseAskForTaskReachesTheApprover(t *testing.T) {
+	t.Parallel()
+
+	for _, someoneThere := range []bool{false, true} {
+		t.Run(fmt.Sprintf("someone to ask %v", someoneThere), func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			srv := newFakeSSEServer(t, func(int, int) []string {
+				requests.Add(1)
+				return []string{`data: {"choices":[{"delta":{"content":"child ran"}}]}`, `data: [DONE]`}
+			})
+			instance := newAskingApp(t, srv.URL)
+			person := &confirmingApprover{headlessApprover: &headlessApprover{w: io.Discard}}
+			var approver tools.Approver = person.headlessApprover
+			wantRequests, wantQuestions := int32(0), 0
+			if someoneThere {
+				approver, wantRequests, wantQuestions = person, 1, 1
+			}
+			if err := instance.attachTools(context.Background(), approver, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := instance.newAgentLoop(approver, agent.TurnHooks{}); err != nil {
+				t.Fatal(err)
+			}
+
+			res, err := instance.Subagents.Execute(context.Background(), "task", json.RawMessage(`{"description":"d","prompt":"p"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if requests.Load() != wantRequests || res.IsError == someoneThere {
+				t.Fatalf("requests = %d, result = %+v; want %d requests", requests.Load(), res, wantRequests)
+			}
+			if !someoneThere && !strings.Contains(res.Content, "requires interactive approval") {
+				t.Fatalf("result = %+v, want the refusal", res)
+			}
+			if len(person.questions) != wantQuestions || (someoneThere && !strings.Contains(person.questions[0], "sub-agents need my ok")) {
+				t.Fatalf("questions = %q, want %d naming the hook's reason", person.questions, wantQuestions)
+			}
+		})
 	}
 }

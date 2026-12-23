@@ -436,7 +436,7 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 119,
+      "value": 118,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -450,7 +450,7 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:SubagentExecutor.runTask",
-      "value": 46,
+      "value": 44,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1556,14 +1556,14 @@
     {
       "rule": "cyclomatic",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 68,
+      "value": 67,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cyclomatic",
       "key": "internal/agent:SubagentExecutor.runTask",
-      "value": 33,
+      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2130,14 +2130,14 @@
     {
       "rule": "func-lines",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 239,
+      "value": 237,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/agent:SubagentExecutor.runTask",
-      "value": 185,
+      "value": 171,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

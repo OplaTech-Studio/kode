@@ -202,11 +202,21 @@ func (t *readFileTool) resolveReadRoot(
 	case ui.ReadDirectory:
 		return st.openExternalReadTarget(extDir, filepath.Base(resolvedAbs), resolvedAbs), nil
 	}
-	return deniedTarget(&CallOutput{
-		Content:      "external file read was not approved",
-		IsError:      true,
-		UserRejected: true,
-	}), nil
+	return deniedTarget(externalReadRefusal(st.approver)), nil
+}
+
+// unattendedReadDenier is an Approver that refuses external reads with nobody
+// there to ask. Its note keeps that refusal apart from a person's bare "no",
+// which ends the turn.
+type unattendedReadDenier interface{ ReadDenialFeedback() string }
+
+func externalReadRefusal(approver Approver) *CallOutput {
+	out := &CallOutput{Content: "external file read was not approved", IsError: true, UserRejected: true}
+	if auto, ok := approver.(unattendedReadDenier); ok {
+		out.Feedback = auto.ReadDenialFeedback()
+		out.Content += "; feedback: " + out.Feedback
+	}
+	return out
 }
 
 // workspaceTarget opens rel through the workspace root after checking the

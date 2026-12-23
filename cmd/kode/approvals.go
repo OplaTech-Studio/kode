@@ -97,6 +97,12 @@ func (h *headlessApprover) ApproveExternalRead(_ context.Context, req ui.Externa
 	return ui.ReadDenied, nil
 }
 
+// ReadDenialFeedback is the note a ReadScope cannot carry. External reads ask
+// in every permission mode, so it names no flag to rerun with.
+func (h *headlessApprover) ReadDenialFeedback() string {
+	return "denied automatically: no one can approve in -p mode"
+}
+
 func (h *headlessApprover) ApproveProjectHooks(_ context.Context, req ui.ProjectHooksPrompt) (bool, error) {
 	h.notice("skipped untrusted project hooks in %s (no one can approve in -p mode)", oneLine(req.WorktreeRoot))
 	return false, nil

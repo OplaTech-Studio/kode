@@ -642,6 +642,36 @@ func TestLoopKeepsCompletedWorkWhenTurnIsInterrupted(t *testing.T) {
 	})
 }
 
+// One of two calls run side by side is interrupted: the turn stops, and both
+// calls are still answered.
+func TestLoopInterruptedConcurrentCallAnswersEveryCall(t *testing.T) {
+	t.Parallel()
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"probe": simpleTool("probe", agent.ToolRiskReadOnly, func(_ context.Context, args json.RawMessage) (agent.ToolResult, error) {
+			if strings.Contains(string(args), "stop") {
+				return agent.ToolResult{}, ui.ErrInputInterrupted
+			}
+			return agent.ToolResult{Content: "probed"}, nil
+		}),
+	}}
+	client := &scriptedLoopClient{steps: []scriptedStep{toolResp(
+		llm.ToolCall{ID: "tc_stop", Name: "probe", Arguments: `{"x":"stop"}`},
+		llm.ToolCall{ID: "tc_ok", Name: "probe", Arguments: `{}`},
+	)}}
+	sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
+
+	if _, err := loop.RunTurn(context.Background(), "look", agent.TurnHooks{}); !errors.Is(err, ui.ErrInputInterrupted) {
+		t.Fatalf("err = %v, want ErrInputInterrupted", err)
+	}
+	hist := sess.History()
+	assertValidHistory(t, hist)
+	for _, m := range hist {
+		if m.Role == llm.RoleTool && m.Content == "" {
+			t.Errorf("call %s was committed with an empty result", m.ToolCallID)
+		}
+	}
+}
+
 func TestLoopParallelRejectionSkipsLaterCallsAndStops(t *testing.T) {
 	t.Parallel()
 
@@ -1029,6 +1059,124 @@ func TestLoopTellsTheModelItsRealBudgetAtMilestones(t *testing.T) {
 				if strings.Contains(m.Content, "input tokens") && !strings.Contains(m.Content, "context window is") {
 					t.Errorf("step %d budget note lacks the context figure: %q", step, m.Content)
 				}
+			}
+		})
+	}
+}
+
+// Ctrl+C while more calls are queued than run at once: calls already running
+// may finish normally, and every call must still be answered, or the session
+// can never be sent again.
+func TestLoopCancelWithQueuedParallelCallsAnswersEveryCall(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		tool  string
+		risk  agent.ToolRisk
+		calls int
+	}{
+		{"read_file", agent.ToolRiskReadOnly, 24},
+		{"task", agent.ToolRiskSubagent, 8},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var running atomic.Int32
+			tool := simpleTool(tc.tool, tc.risk, func(c context.Context, _ json.RawMessage) (agent.ToolResult, error) {
+				// Like the real read_file: ctx is checked at the start only.
+				if err := c.Err(); err != nil {
+					return agent.ToolResult{}, err
+				}
+				running.Add(1)
+				<-c.Done()
+				return agent.ToolResult{Content: "body"}, nil
+			})
+			calls := make([]llm.ToolCall, tc.calls)
+			for i := range calls {
+				calls[i] = llm.ToolCall{ID: fmt.Sprintf("c%d", i), Name: tc.tool, Arguments: `{}`}
+			}
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{tc.tool: tool}}
+			sess, loop := newTestLoop(t, &scriptedLoopClient{steps: []scriptedStep{toolResp(calls...)}}, exec, agent.LoopOptions{})
+			go func() {
+				// Cancel once every slot is taken and the other calls wait.
+				for prev := int32(0); prev == 0 || running.Load() != prev; time.Sleep(50 * time.Millisecond) {
+					prev = running.Load()
+				}
+				cancel()
+			}()
+
+			if _, err := loop.RunTurn(ctx, "go", agent.TurnHooks{}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("RunTurn err = %v, want context.Canceled", err)
+			}
+			hist := sess.History()
+			assertValidHistory(t, hist)
+			results := map[string]int{}
+			for _, m := range hist {
+				if m.Role == llm.RoleTool {
+					results[m.Content]++
+				}
+			}
+			ran := int(running.Load())
+			if ran >= tc.calls || results["body"] != ran || results["interrupted before this tool call finished"] != tc.calls-ran {
+				t.Fatalf("%d of %d calls ran, results = %v", ran, tc.calls, results)
+			}
+		})
+	}
+}
+
+// A message sent into the running turn is a user message too, but the turn
+// still starts at its prompt, which context maintenance keeps word for word.
+func TestLoopCompactionKeepsTheRunningTurnsPrompt(t *testing.T) {
+	t.Parallel()
+
+	const prompt = "Refactor auth.go. Do NOT change the public API."
+	for _, tc := range []struct {
+		name    string
+		earlier []llm.Message
+	}{
+		{name: "first turn"},
+		{name: "after a finished turn", earlier: []llm.Message{
+			{Role: llm.RoleUser, Content: "port the lexer"},
+			{Role: llm.RoleAssistant, Content: "ported"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read := simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: bigToolOutput("x")}, nil
+			})
+			step1 := toolResp(llm.ToolCall{ID: "a", Name: "read_file", Arguments: `{}`})
+			step1.resp.Usage, step1.resp.HasUsage = llm.TokenUsage{InputTokens: 85000}, true
+			// The second reply is the compactor's when there is an earlier turn.
+			client := &scriptedLoopClient{steps: []scriptedStep{step1, textResp("summary"), textResp("done")}}
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{"read_file": read}}
+			sess, err := agent.NewSession(agent.SessionOptions{
+				Prefix:         agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()},
+				InitialHistory: tc.earlier,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 100000), Executor: exec})
+
+			pending := []string{"also run gofmt"}
+			hooks := agent.TurnHooks{TakeUserMessages: func() []string {
+				out := pending
+				pending = nil
+				return out
+			}}
+			if _, err := loop.RunTurn(context.Background(), prompt, hooks); err != nil {
+				t.Fatal(err)
+			}
+			var hasPrompt, hasCheckpoint bool
+			last := client.reqs[len(client.reqs)-1].Messages
+			for _, m := range last {
+				hasPrompt = hasPrompt || (m.Role == llm.RoleUser && m.Content == prompt)
+				hasCheckpoint = hasCheckpoint || strings.HasPrefix(m.Content, "[Session Compaction Checkpoint]")
+			}
+			if !hasPrompt || hasCheckpoint != (tc.earlier != nil) {
+				t.Fatalf("prompt kept %v, checkpoint %v; next request:\n%+v", hasPrompt, hasCheckpoint, last)
 			}
 		})
 	}

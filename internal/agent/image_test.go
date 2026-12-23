@@ -177,3 +177,131 @@ func TestImagesCountTowardTheContextThresholds(t *testing.T) {
 		t.Fatalf("four images in a 10000-token window give a usage ratio of %.2f, want at least %.2f", ratio, agent.BatchPruneThreshold)
 	}
 }
+
+const shotMarker = "[Image #1] [untrusted image returned by tool]"
+
+// newShotLoop is a loop on a vision model with a tool that returns one
+// screenshot ("shot") and one that returns text only ("note").
+func newShotLoop(t *testing.T, client llm.Client, window int, initial []llm.Message) *agent.Loop {
+	t.Helper()
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"shot": simpleTool("shot", agent.ToolRiskExecShell, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+			return agent.ToolResult{Content: "shot", Images: []llm.Image{testPNG}}, nil
+		}),
+		"note": simpleTool("note", agent.ToolRiskExecShell, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+			return agent.ToolResult{Content: "noted"}, nil
+		}),
+	}}
+	sess, err := agent.NewSession(agent.SessionOptions{
+		Prefix:         agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()},
+		InitialHistory: initial,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := newFakeModelRouter(client, nil, window)
+	router.mainSpec.Vision = true
+	return agent.NewLoop(agent.LoopOptions{Session: sess, Router: router, Executor: exec})
+}
+
+func shotStep(tool, id string, input int) scriptedStep {
+	s := toolResp(llm.ToolCall{ID: id, Name: tool, Arguments: `{}`})
+	if input > 0 {
+		s.resp.Usage, s.resp.HasUsage = llm.TokenUsage{InputTokens: input}, true
+	}
+	return s
+}
+
+// checkNewestShots requires the newest keep screenshots of req to carry their
+// image and every older one to say its image is gone.
+func checkNewestShots(t *testing.T, req llm.ChatRequest, keep int) {
+	t.Helper()
+	var shots []llm.Message
+	for _, m := range req.Messages {
+		if m.Role == llm.RoleUser && strings.HasPrefix(m.Content, shotMarker) {
+			shots = append(shots, m)
+		}
+	}
+	for i, m := range shots {
+		want := i >= len(shots)-keep
+		if got := len(m.Images) == 1; got != want || strings.HasSuffix(m.Content, agent.AgedImagesNote) == want {
+			t.Errorf("screenshot %d of %d: %d images, content %q; want image %v", i+1, len(shots), len(m.Images), m.Content, want)
+		}
+	}
+}
+
+// A picture the user attached stays for its whole turn and the next one,
+// however many screenshots tools return; only the two newest of those stay.
+func TestPromptImageOutlivesToolScreenshots(t *testing.T) {
+	t.Parallel()
+
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		shotStep("shot", "s1", 0), shotStep("shot", "s2", 0), shotStep("shot", "s3", 0), shotStep("shot", "s4", 0),
+		textResp("matched"), textResp("second turn"), textResp("third turn"),
+	}}
+	loop := newShotLoop(t, client, 100000, nil)
+	const prompt = "[Image #1] make the page match this mockup"
+	if _, err := loop.RunTurnWithImages(context.Background(), prompt, []llm.Image{testPNG}, agent.TurnHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, next := range []string{"check the spacing", "ship it"} {
+		if _, err := loop.RunTurn(context.Background(), next, agent.TurnHooks{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for i, req := range client.reqs[:6] {
+		if got := req.Messages[1]; len(got.Images) != 1 || got.Content != prompt {
+			t.Errorf("request %d sends the prompt as %q with %d images", i, got.Content, len(got.Images))
+		}
+		checkNewestShots(t, req, 2)
+	}
+	third := client.reqs[6]
+	if got := third.Messages[1]; len(got.Images) != 0 || got.Content != prompt+agent.AgedImagesNote {
+		t.Errorf("third turn sends the first prompt as %q with %d images", got.Content, len(got.Images))
+	}
+	checkNewestShots(t, third, 0)
+}
+
+func TestTextSentMidTurnDoesNotPushAScreenshotOut(t *testing.T) {
+	t.Parallel()
+
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		shotStep("shot", "s1", 0), shotStep("note", "n1", 0), shotStep("shot", "s2", 0), textResp("done"),
+	}}
+	loop := newShotLoop(t, client, 100000, nil)
+	step := 0
+	hooks := agent.TurnHooks{TakeUserMessages: func() []string {
+		if step++; step == 2 {
+			return []string{"keep going"}
+		}
+		return nil
+	}}
+	if _, err := loop.RunTurn(context.Background(), "compare the pages", hooks); err != nil {
+		t.Fatal(err)
+	}
+	checkNewestShots(t, client.reqs[3], 2)
+}
+
+// A screenshot dropped mid-turn no longer counts toward the context, so it
+// cannot trigger pruning.
+func TestScreenshotDroppedMidTurnLeavesTheUsageEstimate(t *testing.T) {
+	t.Parallel()
+
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		shotStep("shot", "s1", 1000), shotStep("shot", "s2", 3000), shotStep("shot", "s3", 5000), textResp("done"),
+	}}
+	loop := newShotLoop(t, client, 10000, []llm.Message{
+		{Role: llm.RoleUser, Content: "old turn"},
+		toolCallMsg("o1"), toolResultMsg("o1"),
+		{Role: llm.RoleAssistant, Content: "done"},
+	})
+	var actions []agent.BudgetAction
+	hooks := agent.TurnHooks{OnBudgetAction: func(a agent.BudgetAction) { actions = append(actions, a) }}
+	if _, err := loop.RunTurn(context.Background(), "take three screenshots", hooks); err != nil {
+		t.Fatal(err)
+	}
+	if len(actions) != 0 {
+		t.Fatalf("budget actions = %+v, want none: with the dropped image forgotten the context stays under 60%%", actions)
+	}
+}
