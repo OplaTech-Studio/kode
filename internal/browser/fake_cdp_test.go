@@ -39,6 +39,25 @@ type fakeFetchStep struct {
 	ResourceType string
 }
 
+// fakeDocEvent is the commit of a document by loader, or a load event when
+// loader is empty.
+type fakeDocEvent struct{ loader string }
+
+func (s *fakeCDPServer) emitDocEvents(sessionID, url string, events []fakeDocEvent) {
+	if events == nil {
+		events = []fakeDocEvent{{loader: "loader-1"}, {}}
+	}
+	for _, ev := range events {
+		if ev.loader == "" {
+			s.emitEvent(sessionID, "Page.loadEventFired", map[string]any{"timestamp": 1.0})
+			continue
+		}
+		s.emitEvent(sessionID, "Page.frameNavigated", map[string]any{
+			"frame": map[string]any{"id": "frame-1", "loaderId": ev.loader, "url": url},
+		})
+	}
+}
+
 // fakeCDPServer answers CDP over the pipe pair the manager hands to its
 // starter, the way Chrome does with --remote-debugging-pipe.
 type fakeCDPServer struct {
@@ -60,6 +79,9 @@ type fakeCDPServer struct {
 	// before runs ahead of the reply to a call. request makes the page ask for
 	// a URL and waits for kode's decision, as a synchronous XHR holds Chrome.
 	before func(method string, params map[string]any, request func(fakeFetchStep))
+	// events replaces what follows the reply to a navigation; nil commits the
+	// new document and loads it.
+	events []fakeDocEvent
 
 	writeMu sync.Mutex
 	activeW io.Writer
@@ -341,12 +363,12 @@ func (s *fakeCDPServer) finishNavigation(sessionID, url string, reply func(map[s
 	}
 	reply(map[string]any{"frameId": "frame-1", "loaderId": "loader-1"})
 	s.mu.Lock()
-	dialog := s.dialog
+	dialog, events := s.dialog, s.events
 	s.mu.Unlock()
 	if dialog != nil {
 		s.emitEvent(sessionID, "Page.javascriptDialogOpening", dialog)
 	}
-	s.emitEvent(sessionID, "Page.loadEventFired", map[string]any{"timestamp": 1.0})
+	s.emitDocEvents(sessionID, url, events)
 }
 
 func (s *fakeCDPServer) dispatchCommand(

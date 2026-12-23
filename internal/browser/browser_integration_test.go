@@ -581,6 +581,42 @@ func TestIntegrationBrowserPopupDoesNotStopItsOpener(t *testing.T) {
 	}
 }
 
+// The page being left finishing its load while the next one is requested does
+// not end browser_open's wait for the next one.
+func TestIntegrationBrowserOpenIgnoresTheLoadOfThePageBeingLeft(t *testing.T) {
+	finishA, finishB, askedB := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/a":
+			_, _ = w.Write([]byte(`<title>Page A</title><img src="/a.png">`))
+		case "/a.png":
+			<-finishA
+			w.WriteHeader(http.StatusNotFound)
+		case "/b":
+			close(askedB)
+			<-finishB
+			_, _ = w.Write([]byte(`<p>early</p>`))
+			_ = http.NewResponseController(w).Flush()
+			time.Sleep(700 * time.Millisecond)
+			_, _ = w.Write([]byte(`<title>Page B</title>`))
+		}
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/a"})
+	go func() {
+		<-askedB
+		close(finishA) // page A loads while page B is on its way
+		time.Sleep(300 * time.Millisecond)
+		close(finishB)
+	}()
+	out := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/b"})
+	if !strings.Contains(out.Content, `title="Page B"`) {
+		t.Fatalf("browser_open returned before page B loaded:\n%s", out.Content)
+	}
+}
+
 // A page reaches the network around the Fetch interceptor through
 // WebSockets and worker requests. Every connection must still pass the
 // egress proxy's domain policy: 127.0.0.1 is allowed, "localhost" (same

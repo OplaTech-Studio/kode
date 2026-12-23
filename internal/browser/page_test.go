@@ -264,3 +264,30 @@ func TestBrowserClickOnAPageThatStopsAnsweringIsReportedAsSent(t *testing.T) {
 		})
 	}
 }
+
+// A load event names no document, so only one that follows the commit of the
+// opened page says it has loaded: the page being left may still finish.
+func TestBrowserOpenWaitsForTheLoadOfItsOwnDocument(t *testing.T) {
+	t.Parallel()
+	load := fakeDocEvent{}
+	for _, tc := range []struct {
+		name    string
+		events  []fakeDocEvent // after the reply, which names loader-1
+		loading bool
+	}{
+		{"the page being left finishes first", []fakeDocEvent{load, {"loader-1"}}, true},
+		{"the page being left commits and loads first", []fakeDocEvent{{"loader-0"}, load, {"loader-1"}}, true},
+		{"a redirect by script replaces the page before it loads", []fakeDocEvent{{"loader-1"}, {"loader-2"}, load}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+			browser.SetTimeouts(h.mgr, time.Second, time.Second)
+			h.cdp.events = tc.events
+			out := h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
+			if out.IsError || strings.Contains(out.Content, "still loading") != tc.loading {
+				t.Fatalf("browser_open = %+v, want still loading: %v", out, tc.loading)
+			}
+		})
+	}
+}

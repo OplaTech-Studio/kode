@@ -146,20 +146,20 @@ type Manager struct {
 
 	opMu sync.Mutex
 
-	stateMu     sync.Mutex
-	proc        *procgroup.Background
-	proxy       *egressProxy
-	cdp         *cdpClient
-	sessionID   string
-	targetID    string
-	profileDir  string
-	tmpDir      string
-	currentURL  string
-	refs        map[string]elementTarget
-	console     consoleRing
-	netURLs     map[string]string
-	loadWaiters []chan struct{}
-	activeOp    *activeBrowserOp
+	stateMu    sync.Mutex
+	proc       *procgroup.Background
+	proxy      *egressProxy
+	cdp        *cdpClient
+	sessionID  string
+	targetID   string
+	profileDir string
+	tmpDir     string
+	currentURL string
+	refs       map[string]elementTarget
+	console    consoleRing
+	netURLs    map[string]string
+	load       *loadWatch
+	activeOp   *activeBrowserOp
 	// approved holds domains the user approved during this browser session,
 	// so the egress proxy admits their WebSocket and worker connections.
 	approved map[string]bool
@@ -252,10 +252,10 @@ func (m *Manager) shutdownBrowser(polite bool) error {
 	m.activeOp = nil
 	m.console.reset()
 	clear(m.netURLs)
-	for _, ch := range m.loadWaiters {
-		close(ch)
+	if m.load != nil {
+		close(m.load.signal)
+		m.load = nil
 	}
-	m.loadWaiters = nil
 	m.stateMu.Unlock()
 
 	if polite && cdp != nil && cdp.ctx != nil && cdp.ctx.Err() == nil {
@@ -561,23 +561,13 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 		}()
 
 	case "Page.loadEventFired":
-		m.notifyLoad()
+		m.noteLoad()
 
 	case "Page.javascriptDialogOpening":
 		m.answerDialog(connCtx, ev)
 
 	case "Page.frameNavigated":
-		var p struct {
-			Frame struct {
-				ParentID string `json:"parentId"`
-				URL      string `json:"url"`
-			} `json:"frame"`
-		}
-		if json.Unmarshal(ev.Params, &p) == nil && p.Frame.ParentID == "" && p.Frame.URL != "" {
-			m.stateMu.Lock()
-			m.currentURL = p.Frame.URL
-			m.stateMu.Unlock()
-		}
+		m.noteNavigated(ev.Params)
 
 	case "Target.attachedToTarget":
 		m.closePopup(connCtx, ev)
@@ -899,7 +889,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		m.setOp(nil)
 	}()
 
-	loadCh := m.subscribeLoad()
+	watch := m.watchLoad()
 	var navResp struct {
 		FrameID   string `json:"frameId"`
 		LoaderID  string `json:"loaderId"`
@@ -941,15 +931,11 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	opened := "Opened the page"
 	// A same-document navigation (another #fragment) names no loader and
 	// fires no load event.
-	if navResp.LoaderID != "" {
-		select {
-		case <-loadCh:
-		case <-navCtx.Done():
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return tools.CallOutput{}, ctxErr
-			}
-			opened = "Opened the page, which is still loading"
+	if navResp.LoaderID != "" && !m.awaitLoad(navCtx, watch, navResp.LoaderID) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return tools.CallOutput{}, ctxErr
 		}
+		opened = "Opened the page, which is still loading"
 	}
 
 	// navCtx is used up when the load limit ended the wait.
