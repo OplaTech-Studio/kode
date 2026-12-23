@@ -351,11 +351,14 @@ func (sc *factScan) searchSeeds(ctx context.Context, tx *sql.Tx, search string) 
 		args = append(args, "%"+memory.EscapeLike(tok)+"%")
 	}
 	args = append(args, "{relation detail} : ("+buildMemoryFTS5Query(tokens)+")")
+	contains, containsArgs := factContains(unspacedTokens(tokens))
 	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
 		SELECT 0, id FROM mem_entities WHERE %s
 		UNION ALL
-		SELECT 1, rowid FROM mem_relations_fts WHERE mem_relations_fts MATCH ?;`,
-		strings.Join(likes, " OR ")), args...)
+		SELECT 1, rowid FROM mem_relations_fts WHERE mem_relations_fts MATCH ?
+		UNION ALL
+		SELECT 1, rowid_pk FROM mem_relations WHERE %s;`,
+		strings.Join(likes, " OR "), contains), append(args, containsArgs...)...)
 	if err != nil {
 		return nil, fmt.Errorf("query graph search seeds: %w", err)
 	}

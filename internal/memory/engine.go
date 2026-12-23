@@ -353,6 +353,24 @@ const migrationV7SessionTodosSQL = `
 ALTER TABLE sessions ADD COLUMN todos_json TEXT NOT NULL DEFAULT '[]';
 `
 
+// migrationV9MemoryDiacriticsSQL rebuilds mem_relations_fts so that a search
+// without accents finds accented words: the default removes only one mark from
+// a letter, and a Vietnamese one often carries two. The triggers stay.
+const migrationV9MemoryDiacriticsSQL = `
+DROP TABLE mem_relations_fts;
+
+CREATE VIRTUAL TABLE mem_relations_fts USING fts5(
+	subject,
+	relation,
+	object,
+	detail,
+	tokenize = 'unicode61 remove_diacritics 2'
+);
+
+INSERT INTO mem_relations_fts(rowid, subject, relation, object, detail)
+	SELECT rowid_pk, subject, relation, object, detail FROM mem_relations;
+`
+
 // Migrations returns the immutable SQLite schema migrations owned by package memory
 // (starting at Version 3 after codeindex's Versions 1 and 2).
 func Migrations() []sqlite.Migration {
@@ -371,6 +389,11 @@ func Migrations() []sqlite.Migration {
 			Version: 7,
 			Name:    "memory_session_todos",
 			SQL:     migrationV7SessionTodosSQL,
+		},
+		{
+			Version: 9,
+			Name:    "memory_fts_all_diacritics",
+			SQL:     migrationV9MemoryDiacriticsSQL,
 		},
 	}
 }

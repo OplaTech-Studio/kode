@@ -339,6 +339,13 @@ func (g *Graph) Search(ctx context.Context, query string, limit int) ([]memory.F
 		}
 		appendUnique(direct)
 	}
+	if unspaced := unspacedTokens(tokens); len(unspaced) > 0 {
+		inside, qErr := queryFactsContaining(ctx, db, unspaced, limit*2)
+		if qErr != nil {
+			return nil, qErr
+		}
+		appendUnique(inside)
+	}
 
 	// Graph expansion starts only from entities whose name matched the query,
 	// so "2-hop" really means two relations away from what was asked about.
@@ -984,6 +991,49 @@ func queryFTSActiveFacts(ctx context.Context, db *sql.DB, ftsQuery string, limit
 	return scanFactRows(rows)
 }
 
+// unspacedTokens returns the tokens in scripts that put no space between words.
+// FTS5 indexes a run of them as one word, of which it finds only the start.
+func unspacedTokens(tokens []string) []string {
+	var out []string
+	for _, tok := range tokens {
+		if strings.ContainsFunc(tok, func(r rune) bool {
+			return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+		}) {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+// factContains is a condition on mem_relations with its arguments: the text of
+// the fact contains one of tokens.
+// ponytail: it reads every fact; use a trigram index if graphs grow past
+// 100,000 facts.
+func factContains(tokens []string) (string, []any) {
+	conds := []string{"0"}
+	var args []any
+	for _, tok := range tokens {
+		conds = append(conds, `subject || ' ' || relation || ' ' || object || ' ' || detail LIKE ? ESCAPE '\'`)
+		args = append(args, "%"+memory.EscapeLike(tok)+"%")
+	}
+	return "(" + strings.Join(conds, " OR ") + ")", args
+}
+
+func queryFactsContaining(ctx context.Context, db *sql.DB, tokens []string, limit int) ([]rowWithEndpoints, error) {
+	cond, args := factContains(tokens)
+	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
+		SELECT id, subject_id, subject, relation, object_id, object, detail, origin, valid_from
+		FROM mem_relations
+		WHERE invalidated_at IS NULL AND %s
+		ORDER BY valid_from DESC, rowid_pk DESC
+		LIMIT ?;`, cond), append(args, limit)...)
+	if err != nil {
+		return nil, fmt.Errorf("query facts containing text: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanFactRows(rows)
+}
+
 func findMatchingEntityIDs(ctx context.Context, db *sql.DB, tokens []string, limit int) ([]int64, error) {
 	if len(tokens) == 0 {
 		return nil, nil
@@ -1134,7 +1184,7 @@ func extractMemoryTokens(raw string) []string {
 		}
 	}
 	for _, r := range raw {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.' {
+		if unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.' {
 			cur.WriteRune(r)
 		} else {
 			flush()
