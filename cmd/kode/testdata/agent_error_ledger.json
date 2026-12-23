@@ -133,7 +133,8 @@
         "a new t.Skip with no reason on record, an import of testify and exec.Command(\"git\") in a unit test passed every gate, and deleted test files said nothing (reproduced on 242e0d2)",
         "a TestMain that dropped the result of m.Run and exited 0, and an init that exited 0 when CI was set, reported failing and unrun tests as ok (reproduced on 353371d)",
         "a unit test running git through procgroup.Spec, a constant program name or an exec.Cmd literal was not counted (reproduced on 353371d)",
-        "a TestMain that returned before m.Run, or left with a status the run had no say in, reported a failing test and an unrun package as ok (reproduced on 4e1fedf)"
+        "a TestMain that returned before m.Run, or left with a status the run had no say in, reported a failing test and an unrun package as ok (reproduced on 4e1fedf)",
+        "a table test, argv[0], a slice of tools or a helper given the program name ran git or zsh from a unit test and passed, since only a name written at the call counted (reproduced on 4e1fedf)"
       ],
       "checks": ["test-skip", "test-external-binary", "exit-before-tests", "depguard"]
     }
@@ -166,6 +167,10 @@
     {
       "class": "Containment decided by a plain strings.HasPrefix(p, root)",
       "reason": "no separator and no \"..\" tells it from any other prefix test, so only review sees it; a helper in another file that builds the prefix is not followed either"
+    },
+    {
+      "class": "A unit test that starts an outside program out of the rule's sight",
+      "reason": "a Path set on a Spec after its literal, a start function held in a name, or code under test that starts programs itself can only be seen by review"
     }
   ]
 }

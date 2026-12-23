@@ -31,28 +31,60 @@ var procgroupStarts = map[string]bool{"Run": true, "RunAttached": true, "Start":
 
 const procgroupPath = "github.com/OplaTech-Studio/kode/internal/procgroup"
 
-func isStringLiteral(e ast.Expr) bool {
-	lit, ok := e.(*ast.BasicLit)
-	return ok && lit.Kind == token.STRING
+// onlyEver reports a name whose every assigned value matches, through a few
+// other names. A name nothing here assigns, such as a parameter, does not.
+func onlyEver(id *ast.Ident, values namedValues, depth int, match func(ast.Expr, int) bool) bool {
+	all := values[id.Name]
+	return depth < 3 && len(all) > 0 && !slices.ContainsFunc(all, func(v ast.Expr) bool { return !match(v, depth+1) })
 }
 
-// namesProgram reports a Spec or Cmd literal whose Path is written in the file.
-func namesProgram(e ast.Expr, values namedValues) bool {
-	lit, ok := e.(*ast.CompositeLit)
-	return ok && slices.ContainsFunc(lit.Elts, func(elt ast.Expr) bool {
-		kv, ok := elt.(*ast.KeyValueExpr)
-		if !ok {
-			return false
+// isSelf reports the test binary's own path: os.Args[0], what os.Executable
+// returns, or a name that only ever holds one of those.
+func isSelf(e ast.Expr, byName map[string]string, values namedValues, depth int) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return onlyEver(e, values, depth, func(v ast.Expr, d int) bool { return isSelf(v, byName, values, d) })
+	case *ast.IndexExpr:
+		pkg, name, ok := importedRef(e.X, byName)
+		at, _ := e.Index.(*ast.BasicLit)
+		return ok && pkg == "os" && name == "Args" && at != nil && at.Value == "0"
+	case *ast.CallExpr:
+		pkg, name, ok := importedRef(e.Fun, byName)
+		return ok && pkg == "os" && name == "Executable"
+	}
+	return false
+}
+
+// literalPath is the Path a Spec or Cmd literal sets, or nil.
+func literalPath(lit *ast.CompositeLit) ast.Expr {
+	for _, elt := range lit.Elts {
+		if kv, ok := elt.(*ast.KeyValueExpr); ok {
+			if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Path" {
+				return kv.Value
+			}
 		}
-		key, ok := kv.Key.(*ast.Ident)
-		return ok && key.Name == "Path" && values.any(kv.Value, isStringLiteral)
-	})
+	}
+	return nil
 }
 
-// runsNamedProgram reports a call that runs or looks up a program by a name
-// written in the file, directly or through internal/procgroup. Known ceiling:
-// a name that arrives as a parameter or a struct field is not seen.
-func runsNamedProgram(call *ast.CallExpr, byName map[string]string, values namedValues, dir string) bool {
+// specRunsSelf reports a procgroup.Spec written here whose Path is the test
+// binary. One that arrives from elsewhere may name anything.
+func specRunsSelf(e ast.Expr, byName map[string]string, values namedValues, depth int) bool {
+	switch e := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return onlyEver(e, values, depth, func(v ast.Expr, d int) bool { return specRunsSelf(v, byName, values, d) })
+	case *ast.CompositeLit:
+		path := literalPath(e)
+		return path != nil && isSelf(path, byName, values, depth)
+	}
+	return false
+}
+
+// runsOutsideProgram reports a call that runs or looks up anything but the test
+// binary, directly or through internal/procgroup. Known ceilings: a Path set on
+// a Spec after its literal, a start function held in a name, and what the code
+// under test starts are not seen.
+func runsOutsideProgram(call *ast.CallExpr, byName map[string]string, values namedValues, dir string) bool {
 	pkg, name, ok := importedRef(call.Fun, byName)
 	if id, own := call.Fun.(*ast.Ident); own && dir == "internal/procgroup" {
 		pkg, name, ok = procgroupPath, id.Name, true
@@ -60,15 +92,15 @@ func runsNamedProgram(call *ast.CallExpr, byName map[string]string, values named
 	switch {
 	case !ok:
 	case pkg == procgroupPath && procgroupStarts[name]:
-		return len(call.Args) > 1 && values.any(call.Args[1], func(e ast.Expr) bool { return namesProgram(e, values) })
+		return len(call.Args) > 1 && !specRunsSelf(call.Args[1], byName, values, 0)
 	case pkg == "os/exec" || pkg == "golang.org/x/sys/execabs":
 		i, named := programArgument[name]
-		return named && len(call.Args) > i && values.any(call.Args[i], isStringLiteral)
+		return named && len(call.Args) > i && !isSelf(call.Args[i], byName, values, 0)
 	}
 	return false
 }
 
-// programRuns marks where a file runs an outside program it names.
+// programRuns marks where a file runs a program other than its own binary.
 func programRuns(s qualitySource, byName map[string]string) map[ast.Node]bool {
 	found := map[ast.Node]bool{}
 	for _, d := range s.file.Decls {
@@ -76,10 +108,11 @@ func programRuns(s qualitySource, byName map[string]string) map[ast.Node]bool {
 		ast.Inspect(d, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.CallExpr:
-				found[n] = runsNamedProgram(n, byName, values, s.dir())
+				found[n] = runsOutsideProgram(n, byName, values, s.dir())
 			case *ast.CompositeLit:
 				pkg, name, ok := importedRef(n.Type, byName)
-				found[n] = ok && pkg == "os/exec" && name == "Cmd" && namesProgram(n, values)
+				path := literalPath(n)
+				found[n] = ok && pkg == "os/exec" && name == "Cmd" && path != nil && !isSelf(path, byName, values, 0)
 			}
 			return true
 		})
@@ -116,7 +149,8 @@ func integrationOnly(file *ast.File) bool {
 }
 
 // checkTestCode counts skips in test files, whether called or taken as a
-// value, and the outside programs a test without the integration tag runs.
+// value, and the programs other than itself a test without the integration tag
+// runs.
 func checkTestCode(fset *token.FileSet, s qualitySource) []qualityFinding {
 	if !s.isTest() {
 		return nil
@@ -405,6 +439,20 @@ func TestSkippedTestsAndOutsideProgramsAreCounted(t *testing.T) {
 		{"through procgroup with a spec in a variable", spawn + "func TestA(t *testing.T) {\n\tspec := procgroup.Spec{Path: \"sh\"}\n" +
 			"\t_, _ = procgroup.Start(t.Context(), spec)\n}\n", nil, []string{"internal/p:TestA"}},
 		{"through procgroup, the test binary", spawn + "func TestA(t *testing.T) {\n\t_, _ = procgroup.Run(t.Context(), procgroup.Spec{Path: os.Args[0]})\n}\n", nil, nil},
+		{"a table of programs", head + "func TestA(t *testing.T) {\n\tfor _, tc := range []struct{ name string }{{\"git\"}, {\"zsh\"}} {\n" +
+			"\t\t_ = exec.CommandContext(t.Context(), tc.name, \"--version\").Run()\n\t}\n}\n", nil, []string{"internal/p:TestA"}},
+		{"a program from argv", head + "func TestA(t *testing.T) {\n\targv := []string{\"git\", \"-v\"}\n\t_ = exec.Command(argv[0], argv[1:]...)\n}\n",
+			nil, []string{"internal/p:TestA"}},
+		{"programs ranged over", head + "func TestA(t *testing.T) {\n\tfor _, tool := range []string{\"git\"} {\n\t\t_, _ = exec.LookPath(tool)\n\t}\n}\n",
+			nil, []string{"internal/p:TestA"}},
+		{"a helper given the program", head + "func start(tool string) { _ = exec.Command(tool) }\n", nil, []string{"internal/p:start"}},
+		{"the binary's own path", head + "func TestA(t *testing.T) {\n\tself, err := os.Executable()\n\tif err == nil {\n\t\t_ = exec.Command(self)\n\t}\n}\n", nil, nil},
+		{"the binary's path under another name", head + "func TestA(t *testing.T) {\n\tfirst := os.Args[0]\n\tagain := first\n\t_ = exec.Command(again)\n}\n", nil, nil},
+		{"the binary, or else another program", head + "func TestA(t *testing.T) {\n\ttool := os.Args[0]\n\tif t.Name() == \"\" {\n\t\ttool = \"git\"\n\t}\n" +
+			"\t_ = exec.Command(tool)\n}\n", nil, []string{"internal/p:TestA"}},
+		{"another argument of this process", head + "func TestA(t *testing.T) { _ = exec.Command(os.Args[1]) }\n", nil, []string{"internal/p:TestA"}},
+		{"a spec handed on", spawn + "func start(t *testing.T, spec procgroup.Spec) { _, _ = procgroup.Run(t.Context(), spec) }\n", nil, []string{"internal/p:start"}},
+		{"a command literal of the binary", head + "func TestA(t *testing.T) { _ = (&exec.Cmd{Path: os.Args[0]}).Run() }\n", nil, nil},
 		{"a spec that is never run", spawn + "func TestA(t *testing.T) { _ = procgroup.Spec{Path: \"go\"} }\n", nil, nil},
 		{"an integration test", "//go:build integration && darwin\n\n" + head + "func TestA(t *testing.T) { _ = exec.Command(\"git\") }\n",
 			nil, nil},

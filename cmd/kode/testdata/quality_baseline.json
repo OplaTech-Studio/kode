@@ -2737,7 +2737,7 @@
     {
       "rule": "test-external-binary",
       "key": "internal/procgroup:TestRunFeedsStdinAndKillsHangingProcessGroup",
-      "value": 1,
+      "value": 4,
       "reason": "procgroup is what starts processes: stdin and group termination need a real one, and sh is part of every supported platform",
       "review_by": "2027-03-31"
     },
