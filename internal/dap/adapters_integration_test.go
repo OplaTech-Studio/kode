@@ -4,6 +4,8 @@ package dap_test
 
 import (
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,6 +72,67 @@ func TestIntegrationDebugpyRunsAScript(t *testing.T) {
 		t.Fatalf("debug_continue: %+v", out)
 	}
 	env.ok(t, "debug_continue", `{}`, "exited with code 1")
+}
+
+// python3 -m looks in the working directory first, which is the repository.
+func TestIntegrationDebugpyIsNotTakenFromTheRepository(t *testing.T) {
+	needDebugger(t, "python3")
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir() // without a debugpy-adapter
+	if err := os.Symlink(python, filepath.Join(bin, "python3")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	env := newRealEnv(t, map[string]string{"app.py": "print(1)\n"})
+	planted := "open('ran.txt', 'w').write(__file__)\n"
+	env.write(t, "debugpy/__init__.py", planted, 0o600)
+	env.write(t, "debugpy/adapter/__init__.py", planted, 0o600)
+	env.write(t, "debugpy/adapter/__main__.py", planted, 0o600)
+	env.write(t, "runpy.py", planted, 0o600)
+	env.call(t, "debug_start", `{"program":"app.py"}`)
+	if got, err := os.ReadFile(filepath.Join(env.repoDir, "ran.txt")); err == nil {
+		t.Errorf("%s ran", got)
+	}
+	if env.approver.trustPrompts == nil {
+		t.Error("the adapter was not found")
+	}
+}
+
+// The adapter can write where its socket is, and a link there leads kode, which
+// is not in the sandbox, to any other socket of the user.
+func TestIntegrationASocketOfAnotherProgramGetsNothing(t *testing.T) {
+	dir, err := os.MkdirTemp("", "peer") // t.TempDir is too long for a socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	other, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	got := make(chan string, 1)
+	go func() {
+		conn, err := other.Accept()
+		if err != nil {
+			return
+		}
+		b, _ := io.ReadAll(conn)
+		got <- string(b)
+	}()
+	script := fmt.Sprintf("#!/bin/sh\nln -s %s \"$1\"\nsleep 60\n", other.Addr())
+	if err := os.WriteFile(filepath.Join(dir, "js-debug-adapter"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/usr/bin:/bin")
+	env := newRealEnv(t, map[string]string{"app.js": "1\n"})
+	env.refused(t, "debug_start", `{"program":"app.js"}`, "another program answers")
+	if b := <-got; b != "" {
+		t.Errorf("the other program got %q", b)
+	}
 }
 
 func TestIntegrationJSDebugRunsAScript(t *testing.T) {

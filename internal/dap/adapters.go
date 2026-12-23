@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,19 +46,27 @@ type LaunchTarget struct {
 	TargetPath string   // workspace-relative path (or ".")
 	Args       []string // target program/test CLI flags or arguments
 	Worktree   string   // canonical worktree root
-	ScratchDir string   // sandbox-writable scratch dir for temporary compiled binaries
+	Binary     string   // where to compile the target to, for an adapter that does
 }
 
 func (t LaunchTarget) absPath() string {
 	return filepath.Join(t.Worktree, filepath.FromSlash(t.TargetPath))
 }
 
+// runDebugpyAdapter does what python3 -m debugpy.adapter does, but never takes
+// the module from the repository, which is the working directory.
+const runDebugpyAdapter = `import os, sys
+here = os.path.realpath(os.getcwd())
+sys.path[:] = [p for p in sys.path if os.path.isabs(p) and os.path.commonpath([here, os.path.realpath(p)]) != here]
+import runpy
+runpy.run_module("debugpy.adapter", run_name="__main__", alter_sys=True)`
+
 // DefaultAdapters returns the built-in debug adapter catalog. When several debug
 // the same files, the first that is installed is used.
 func DefaultAdapters() []AdapterSpec {
 	debugpy := debugpyAdapterSpec()
 	module := debugpy
-	module.Binary, module.Args = "python3", []string{"-m", "debugpy.adapter"}
+	module.Binary, module.Args = "python3", []string{"-c", runDebugpyAdapter}
 	jsDebug := jsDebugAdapterSpec()
 	jsDebugShort := jsDebug
 	jsDebugShort.Binary = "js-debug"
@@ -81,7 +90,7 @@ func delveAdapterSpec() AdapterSpec {
 			if mode == "test" {
 				return [][]string{{"go", "test", slashRel}}
 			}
-			return nil
+			return [][]string{{"go", "build", slashRel}, {"go", "run", slashRel}}
 		},
 		BuildLaunchArgs: func(target LaunchTarget) (map[string]any, error) {
 			mode := target.Mode
@@ -100,9 +109,7 @@ func delveAdapterSpec() AdapterSpec {
 				// Without this the program writes to dlv's own stdout and
 				// stderr, which nothing shows; "remote" sends output events.
 				"outputMode": "remote",
-			}
-			if strings.TrimSpace(target.ScratchDir) != "" {
-				launch["output"] = filepath.Join(target.ScratchDir, "__kode_debug_bin")
+				"output":     target.Binary,
 			}
 			if len(target.Args) > 0 {
 				launch["args"] = slices.Clone(target.Args)
@@ -299,9 +306,10 @@ func (m *Manager) adaptersForExt(ext string) []AdapterSpec {
 // sourceExtension is the extension of the sources in a directory; without any it
 // is taken for a Go package, whose files may all be further down.
 func (m *Manager) sourceExtension(relOS string) string {
+	entries, _ := fs.ReadDir(m.wsRoot.FS(), filepath.ToSlash(relOS))
 	for _, spec := range m.adapters {
 		for _, ext := range spec.Extensions {
-			if found, _ := filepath.Glob(filepath.Join(m.canonWorktree, relOS, "*"+ext)); len(found) > 0 {
+			if slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return filepath.Ext(e.Name()) == ext }) {
 				return ext
 			}
 		}

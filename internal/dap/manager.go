@@ -133,6 +133,7 @@ type activeSession struct {
 	procCtx    context.Context
 	cancelProc context.CancelFunc
 	pauseState ui.DebugPauseState
+	binary     string // compiled for this session, "" if none was
 }
 
 // Manager lazily manages one workspace Debug Adapter Protocol session, queued
@@ -146,8 +147,8 @@ type Manager struct {
 	canonWorktree string
 	trustRoot     string
 	guards        []*pathguard.Guard
-	defaultAuth   *agent.Authorizer
 	untrusted     []*pathguard.Guard // of the directories no adapter is taken from
+	defaultAuth   *agent.Authorizer
 	approver      Approver
 	trustPath     string
 	adapters      []AdapterSpec
@@ -178,11 +179,11 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("dap: %w", err)
 	}
-	adapters := slices.Clone(opts.Adapters)
 	untrusted, err := pathguard.NewEach(opts.Workspace.HomeDir, append(slices.Clone(opts.Workspace.AddedDirs), opts.Workspace.WorktreeRoot, opts.MainWorktree)...)
 	if err != nil {
 		return nil, fmt.Errorf("dap: %w", err)
 	}
+	adapters := slices.Clone(opts.Adapters)
 	if len(adapters) == 0 {
 		adapters = DefaultAdapters()
 	}
@@ -208,8 +209,8 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		wsRoot:        opts.WorkspaceRoot,
 		canonWorktree: canonWT,
 		guards:        guards,
-		defaultAuth:   opts.Authorizer,
 		untrusted:     untrusted,
+		defaultAuth:   opts.Authorizer,
 		approver:      opts.Approver,
 		trustPath:     config.DebugTrustPath(opts.Workspace),
 		adapters:      adapters,
@@ -439,7 +440,7 @@ func (m *Manager) Reset() {
 
 	m.publishPause(ui.DebugPauseState{})
 	if sess != nil {
-		m.teardownSession(sess)
+		_ = m.teardownSession(sess)
 	}
 }
 
@@ -498,7 +499,7 @@ func (m *Manager) Close() error {
 
 	m.publishPause(ui.DebugPauseState{})
 	if sess != nil {
-		m.teardownSession(sess)
+		_ = m.teardownSession(sess)
 	}
 	return nil
 }
@@ -515,17 +516,20 @@ func (m *Manager) detachSessionLocked() *activeSession {
 	return sess
 }
 
-func (m *Manager) teardownSession(sess *activeSession) {
+// teardownSession ends sess. It returns an error when the adapter did not say
+// that it let go of the program.
+func (m *Manager) teardownSession(sess *activeSession) error {
 	if sess == nil {
-		return
+		return nil
 	}
+	err := errors.New("the debug adapter had ended")
 	if sess.client != nil && !sess.client.Dead() {
 		wait := disconnectWait
 		if sess.adapter.Attach {
 			wait = detachWait
 		}
 		discCtx, cancelDisc := context.WithTimeout(sess.procCtx, wait)
-		_ = sess.client.Disconnect(discCtx, !sess.adapter.Attach)
+		err = sess.client.Disconnect(discCtx, !sess.adapter.Attach)
 		cancelDisc()
 	}
 	if sess.cancelProc != nil {
@@ -537,6 +541,10 @@ func (m *Manager) teardownSession(sess *activeSession) {
 	if sess.root != nil {
 		_ = sess.root.Close()
 	}
+	if sess.binary != "" {
+		_ = os.Remove(sess.binary) // the adapter does it, unless it was killed
+	}
+	return err
 }
 
 type inspectedStop struct {
@@ -1031,6 +1039,11 @@ func (m *Manager) authorizeEvalExpr(
 func isPureInspectionExpr(expr string) bool {
 	trimmed := strings.TrimSpace(expr)
 	if trimmed == "" || strings.ContainsAny(trimmed, "\r\n;`") {
+		return false
+	}
+	// The parser drops Go comments, which are code in Python and end earlier
+	// than in Go in JavaScript.
+	if strings.Contains(trimmed, "//") || strings.Contains(trimmed, "/*") {
 		return false
 	}
 	low := strings.ToLower(trimmed)

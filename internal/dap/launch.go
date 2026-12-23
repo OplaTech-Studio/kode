@@ -2,9 +2,11 @@ package dap
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -23,6 +25,7 @@ type opening struct {
 	// mode, target and targetArgs are what /debug shows.
 	mode, target string
 	targetArgs   []string
+	binary       string // where the adapter may compile the target to
 }
 
 // Start validates and authorizes req, launches the debug adapter and target,
@@ -53,12 +56,14 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 	if err != nil {
 		return startRefused(err)
 	}
+	// The directory is shared with the project's other sessions and worktrees.
+	binary := filepath.Join(m.ws.SandboxTmpDir, "__kode_debug_"+rand.Text())
 	launchArgs, err := resolved.Spec.BuildLaunchArgs(LaunchTarget{
 		Mode:       mode,
 		TargetPath: slashRel,
 		Args:       req.Args,
 		Worktree:   m.canonWorktree,
-		ScratchDir: m.ws.SandboxTmpDir,
+		Binary:     binary,
 	})
 	if err != nil {
 		return startRefused(err)
@@ -77,7 +82,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 	return m.open(ctx, opening{
 		tool: "debug_start", adapter: resolved, request: "launch", args: launchArgs,
 		label: fmt.Sprintf("launched %s %s", mode, slashRel),
-		mode:  mode, target: slashRel, targetArgs: slices.Clone(req.Args),
+		mode:  mode, target: slashRel, targetArgs: slices.Clone(req.Args), binary: binary,
 	})
 }
 
@@ -97,7 +102,7 @@ func (m *Manager) open(ctx context.Context, o opening) (tools.CallOutput, error)
 	}
 	old := m.detachSessionLocked()
 	m.mu.Unlock()
-	m.teardownSession(old)
+	_ = m.teardownSession(old)
 	m.publishPause(ui.DebugPauseState{})
 
 	procCtx, cancelProc := context.WithCancel(context.WithoutCancel(ctx))
@@ -111,6 +116,10 @@ func (m *Manager) open(ctx context.Context, o opening) (tools.CallOutput, error)
 	sess := &activeSession{
 		adapter: o.adapter, mode: o.mode, target: o.target, args: o.targetArgs,
 		client: NewClient(transport, o.adapter.Spec, nil), procCtx: procCtx, cancelProc: cancelProc,
+		binary: o.binary,
+	}
+	if o.adapter.Attach {
+		sess.client.attachedTo = o.adapter.Spec.Language
 	}
 	sinceSeq, err := m.configure(ctx, startCtx, sess.client, o.adapter.Spec, o.request, o.args)
 	if err == nil && o.adapter.Spec.ChildSession {
@@ -127,7 +136,7 @@ func (m *Manager) open(ctx context.Context, o opening) (tools.CallOutput, error)
 	}
 	m.mu.Unlock()
 	if closed {
-		m.teardownSession(sess)
+		_ = m.teardownSession(sess)
 		return errorOutput("debugger manager is closed"), nil
 	}
 	return m.awaitStopAndFormat(ctx, sess, sinceSeq, o.label)
@@ -136,14 +145,10 @@ func (m *Manager) open(ctx context.Context, o opening) (tools.CallOutput, error)
 // abortOpening ends a session that did not begin and reports why, with what the
 // target and the adapter printed.
 func (m *Manager) abortOpening(ctx context.Context, o opening, sess *activeSession, transport io.ReadWriteCloser, cause error) (tools.CallOutput, error) {
-	if o.adapter.Attach {
-		m.teardownSession(sess) // lets go of the process first
+	if !o.adapter.Attach {
+		sess.cancelProc() // an attached debugger lets go of the process first
 	}
-	sess.cancelProc()
-	_ = sess.client.Close()
-	if sess.root != nil {
-		_ = sess.root.Close()
-	}
+	_ = m.teardownSession(sess)
 	if ctx.Err() != nil {
 		return tools.CallOutput{}, ctx.Err()
 	}

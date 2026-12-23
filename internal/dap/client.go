@@ -236,6 +236,9 @@ type Client struct {
 	// evalContext and holdsExitBack come from the adapter's spec.
 	evalContext   string
 	holdsExitBack bool
+	// attachedTo is the language of the running process the session is attached
+	// to, "" when it started its program itself, in the sandbox.
+	attachedTo string
 	// children gets the session an adapter asks for; nil refuses all.
 	children chan childSession
 

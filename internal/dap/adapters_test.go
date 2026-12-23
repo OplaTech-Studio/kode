@@ -120,6 +120,9 @@ func TestRulesForTheCommandHoldForTheDebugger(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ rule, args string }{
 		{"python3 app.py", `{"program":"app.py"}`},
+		{"go", `{"program":"."}`},
+		{"go run", `{"program":"."}`},
+		{"go build", `{"program":"main.go"}`},
 		{"pytest", `{"test":"app.py"}`},
 		{"node", `{"program":"app.js"}`},
 		{"./tool", `{"program":"tool","args":["--now"]}`},
@@ -339,5 +342,78 @@ func TestOnlyAdaptersWithChildSessionsGetOne(t *testing.T) {
 	b.refused(t, "debug_start", `{"program":"."}`, "still running")
 	if n := env.spawned.Load(); n != 1 {
 		t.Errorf("%d connections", n)
+	}
+}
+
+// The main session and its task worktrees share one scratch directory: a
+// program compiled to the same place would be the one another session debugs.
+func TestEveryGoLaunchCompilesToItsOwnFile(t *testing.T) {
+	t.Parallel()
+	env := newBreakEnv(t, allCaps)
+	next := env.handler
+	seen := map[string]bool{}
+	env.handler = func(cmd string, args json.RawMessage, peer *fakeDAPPeer) {
+		if cmd == "launch" {
+			var launch struct{ Output string }
+			_ = json.Unmarshal(args, &launch)
+			seen[launch.Output] = true
+			if err := os.WriteFile(launch.Output, nil, 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		next(cmd, args, peer)
+	}
+	if err := os.MkdirAll(env.ws.SandboxTmpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		env.ok(t, "debug_start", `{"program":"."}`, "paused")
+	}
+	if err := env.mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 2 {
+		t.Errorf("two launches compiled to %v", seen)
+	}
+	for path := range seen {
+		if filepath.Dir(path) != env.ws.SandboxTmpDir {
+			t.Errorf("compiled to %s", path)
+		}
+		if _, err := os.Stat(path); err == nil {
+			t.Errorf("%s is left", path)
+		}
+	}
+}
+
+// Agents write to added directories, and the repository to the checkout that a
+// task worktree belongs to, so no adapter is taken from either.
+func TestNoAdapterIsTakenFromTheOtherDirectoriesOfAProject(t *testing.T) {
+	t.Parallel()
+	for name, use := range map[string]func(e *dapEnv, dir string){
+		"main checkout": func(e *dapEnv, dir string) { e.trustRoot = dir },
+		"added":         func(e *dapEnv, dir string) { e.ws.AddedDirs = []string{dir} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := newDAPEnv(t, agent.ModeAuto, true)
+			use(env, filepath.Dir(env.safeBin))
+			b := &breakEnv{dapEnv: env, reg: env.newRegistry(t, env.newManager(t, ""))}
+			b.refused(t, "debug_start", `{"program":"."}`, "inside workspace")
+			if n := env.spawned.Load(); n != 0 {
+				t.Errorf("%d adapters started", n)
+			}
+		})
+	}
+}
+
+func TestADirectoryWithGlobCharactersIsReadAsNamed(t *testing.T) {
+	t.Parallel()
+	env := newDAPEnv(t, agent.ModeAuto, true)
+	env.write(t, "app[1]/main.py", "x = 1\n", 0o600)
+	env.install(t, "debugpy-adapter")
+	b := &breakEnv{dapEnv: env, reg: env.newRegistry(t, env.newManager(t, ""))}
+	b.ok(t, "debug_start", `{"program":"app[1]"}`, "")
+	if got, _ := env.lastBin.Load().(string); filepath.Base(got) != "debugpy-adapter" {
+		t.Errorf("debugged with %s", got)
 	}
 }
