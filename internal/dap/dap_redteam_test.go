@@ -661,7 +661,7 @@ func TestRedTeamHostileAdapterPayloadsEscapesTagBreakoutAndHangs(t *testing.T) {
 	t.Run("oversized Content-Length rejected immediately", func(t *testing.T) {
 		t.Parallel()
 		clientConn, serverConn := net.Pipe()
-		cl := dap.NewClient(clientConn)
+		cl := dap.NewClient(clientConn, dap.AdapterSpec{}, nil)
 		t.Cleanup(func() { _ = cl.Close() })
 
 		go func() {
@@ -804,14 +804,14 @@ func TestRedTeamHangingAdapterProcessIsKilledOnLaunchTimeout(t *testing.T) {
 			env := newDAPEnv(t, agent.ModeAuto, true)
 			pidFile := filepath.Join(env.base, "adapter.pid")
 			spec := dap.AdapterSpec{
-				Language:      "go",
-				Name:          "hang",
-				Binary:        "hang",
-				Extensions:    []string{".go"},
-				Transport:     transport,
-				Args:          []string{hangAdapterSubcommand, pidFile},
-				ClientAddrArg: func(sock string) string { return "--client-addr=unix:" + sock },
-				AdapterID:     "hang",
+				Language:   "go",
+				Name:       "hang",
+				Binary:     "hang",
+				Extensions: []string{".go"},
+				Transport:  transport,
+				Args:       []string{hangAdapterSubcommand, pidFile},
+				AddrArg:    func(sock string) string { return "--client-addr=unix:" + sock },
+				AdapterID:  "hang",
 				BuildLaunchArgs: func(dap.LaunchTarget) (map[string]any, error) {
 					return map[string]any{"request": "launch"}, nil
 				},

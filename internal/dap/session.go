@@ -3,6 +3,7 @@ package dap
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -128,6 +129,12 @@ func (m *Manager) resume(ctx context.Context, sess *activeSession, tool, action 
 // finishSession tears down a session whose target has ended and returns how it
 // ended, after label, with the output it printed.
 func (m *Manager) finishSession(sess *activeSession, rt RuntimeState, label string) tools.CallOutput {
+	if sess.root != nil {
+		// The first session ends last, after the rest of the output.
+		waitCtx, cancel := context.WithTimeout(sess.procCtx, time.Second)
+		_, _ = sess.root.WaitStateSince(waitCtx, 0)
+		cancel()
+	}
 	m.cleanupFinishedSession(sess)
 	summary := "exited"
 	if rt.Exited {

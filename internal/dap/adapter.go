@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -29,31 +30,10 @@ const (
 	// TransportUnixClient passes a 0700 Unix domain socket address flag to the
 	// adapter (used by Delve's `dlv dap --client-addr=unix:<path>`).
 	TransportUnixClient
+	// TransportUnixServer passes a Unix socket path the adapter listens at; kode
+	// connects to it, more than once for adapters with child sessions.
+	TransportUnixServer
 )
-
-// LaunchTarget describes the workspace-confined target to launch under a DAP adapter.
-type LaunchTarget struct {
-	Mode       string   // "debug" (program) or "test" (test package/file)
-	TargetPath string   // workspace-relative path (or ".")
-	Args       []string // target program/test CLI flags or arguments
-	Worktree   string   // canonical worktree root
-	ScratchDir string   // sandbox-writable scratch dir for temporary compiled binaries
-}
-
-// AdapterSpec defines a language's DAP adapter executable and launch contract.
-// New adapters (such as debugpy for Python or js-debug for Node) plug into
-// DefaultAdapters without changing the DAP client, session manager, or tools.
-type AdapterSpec struct {
-	Language        string
-	Name            string
-	Binary          string
-	Extensions      []string
-	Transport       TransportKind
-	Args            []string
-	ClientAddrArg   func(sockPath string) string
-	AdapterID       string
-	BuildLaunchArgs func(target LaunchTarget) (map[string]any, error)
-}
 
 // ResolvedAdapter pairs an AdapterSpec with its verified canonical binary path
 // and SHA-256 digest outside the untrusted workspace.
@@ -65,66 +45,6 @@ type ResolvedAdapter struct {
 
 // Starter spawns a resolved debug adapter and returns its framed DAP stream.
 type Starter func(ctx context.Context, dialCtx context.Context, adapter ResolvedAdapter, ws config.WorkspacePaths, env []string) (io.ReadWriteCloser, error)
-
-// DefaultAdapters returns the built-in debug adapter catalog (Delve first;
-// structured so debugpy and Node DAP plug in cleanly next).
-func DefaultAdapters() []AdapterSpec {
-	return []AdapterSpec{
-		delveAdapterSpec(),
-	}
-}
-
-func delveAdapterSpec() AdapterSpec {
-	return AdapterSpec{
-		Language:   "go",
-		Name:       "dlv",
-		Binary:     "dlv",
-		Extensions: []string{".go"},
-		Transport:  TransportUnixClient,
-		Args:       []string{"dap"},
-		ClientAddrArg: func(sockPath string) string {
-			return "--client-addr=unix:" + sockPath
-		},
-		AdapterID: "dlv",
-		BuildLaunchArgs: func(target LaunchTarget) (map[string]any, error) {
-			mode := target.Mode
-			if mode != "debug" && mode != "test" {
-				return nil, fmt.Errorf("unsupported Go debug launch mode %q", mode)
-			}
-			prog := dotRelativeTarget(target.TargetPath)
-			launch := map[string]any{
-				"request": "launch",
-				"mode":    mode,
-				"program": prog,
-				"cwd":     target.Worktree,
-				// The sandbox keeps .git read-only, so VCS stamping (which runs
-				// git and may refresh the index) cannot work there.
-				"buildFlags": "-buildvcs=false",
-				// Without this the program writes to dlv's own stdout and
-				// stderr, which nothing shows; "remote" sends output events.
-				"outputMode": "remote",
-			}
-			if strings.TrimSpace(target.ScratchDir) != "" {
-				launch["output"] = filepath.Join(target.ScratchDir, "__kode_debug_bin")
-			}
-			if len(target.Args) > 0 {
-				launch["args"] = slices.Clone(target.Args)
-			}
-			return launch, nil
-		},
-	}
-}
-
-func dotRelativeTarget(slashRel string) string {
-	cleaned := filepath.ToSlash(filepath.Clean(slashRel))
-	if cleaned == "." {
-		return "."
-	}
-	if strings.HasPrefix(cleaned, "./") {
-		return cleaned
-	}
-	return "./" + cleaned
-}
 
 type sandboxRunnerConfig struct {
 	status  sandbox.Status
@@ -138,6 +58,8 @@ func newDefaultStarter(sb sandboxRunnerConfig) Starter {
 			return startStdioAdapter(procCtx, adapter, ws, env, sb)
 		case TransportUnixClient:
 			return startUnixClientAdapter(procCtx, dialCtx, adapter, ws, env, sb)
+		case TransportUnixServer:
+			return startUnixServerAdapter(procCtx, dialCtx, adapter, ws, env, sb)
 		default:
 			return nil, fmt.Errorf("unsupported dap transport kind %d", adapter.Spec.Transport)
 		}
@@ -184,35 +106,28 @@ func withScratchEnv(env []string, scratchDir string) []string {
 	return out
 }
 
-// Both transports cancel the adapter's own context on Close, so a hostile
+// adapterProcess is a running adapter. stop cancels its own context, so a hostile
 // adapter that ignores a closed stream is killed with its whole process group
 // instead of blocking Wait forever.
-type stdioAdapterTransport struct {
-	proc      *procgroup.Process
-	kill      context.CancelFunc
-	closeOnce sync.Once
-	closeErr  error
+type adapterProcess struct {
+	name    string
+	proc    *procgroup.Process
+	kill    context.CancelFunc
+	output  *adapterOutput
+	sockDir string // removed with the process; empty for stdio
 }
 
-func (t *stdioAdapterTransport) Read(b []byte) (int, error)  { return t.proc.Stdout().Read(b) }
-func (t *stdioAdapterTransport) Write(b []byte) (int, error) { return t.proc.Stdin().Write(b) }
-func (t *stdioAdapterTransport) Close() error {
-	t.closeOnce.Do(func() {
-		_ = t.proc.Stdin().Close()
-		t.kill()
-		_, t.closeErr = t.proc.Wait()
-	})
-	return t.closeErr
-}
-
-func startStdioAdapter(procCtx context.Context, adapter ResolvedAdapter, ws config.WorkspacePaths, env []string, sb sandboxRunnerConfig) (io.ReadWriteCloser, error) {
-	rawSpec := procgroup.Spec{
+func startAdapter(procCtx context.Context, adapter ResolvedAdapter, args []string, ws config.WorkspacePaths, env []string, sb sandboxRunnerConfig, sockDir string) (*adapterProcess, error) {
+	var sockDirs []string
+	if sockDir != "" {
+		sockDirs = []string{sockDir}
+	}
+	runSpec, err := wrapAdapterSpec(procgroup.Spec{
 		Path: adapter.BinaryPath,
-		Args: slices.Clone(adapter.Spec.Args),
+		Args: slices.Concat(adapter.Spec.Args, args),
 		Dir:  ws.WorktreeRoot,
 		Env:  env,
-	}
-	runSpec, err := wrapAdapterSpec(rawSpec, ws, sb, nil, nil)
+	}, ws, sb, sockDirs, sockDirs)
 	if err != nil {
 		return nil, err
 	}
@@ -222,56 +137,115 @@ func startStdioAdapter(procCtx context.Context, adapter ResolvedAdapter, ws conf
 		kill()
 		return nil, err
 	}
-	go func() {
-		defer crash.Recover()
-		_, _ = io.Copy(io.Discard, proc.Stderr())
-	}()
-	return &stdioAdapterTransport{proc: proc, kill: kill}, nil
+	p := &adapterProcess{name: adapter.Spec.Name, proc: proc, kill: kill, sockDir: sockDir}
+	streams := []io.Reader{proc.Stderr()}
+	if adapter.Spec.Transport != TransportStdio {
+		streams = append(streams, proc.Stdout())
+	}
+	p.output = drainAdapter(streams)
+	return p, nil
 }
 
-type unixAdapterTransport struct {
-	conn      net.Conn
-	proc      *procgroup.Process
-	kill      context.CancelFunc
-	sockDir   string
+func (p *adapterProcess) stop() error {
+	p.kill()
+	_, err := p.proc.Wait()
+	if p.sockDir != "" {
+		_ = os.RemoveAll(p.sockDir)
+	}
+	return err
+}
+
+// fail stops an adapter that did not come up and says why. It is killed before
+// the wait, so a hostile binary cannot hang debug_start past its launch timeout.
+func (p *adapterProcess) fail(what string, cause error) error {
+	_ = p.stop()
+	err := fmt.Errorf("%s %s", p.name, what)
+	if cause != nil {
+		err = fmt.Errorf("%w: %w", err, cause)
+	}
+	if detail := p.stderrStart(); detail != "" {
+		err = fmt.Errorf("%w (%s)", err, detail)
+	}
+	return err
+}
+
+func (p *adapterProcess) stderrStart() string { return p.output.start() }
+
+type stdioAdapterTransport struct {
+	*adapterProcess
 	closeOnce sync.Once
 	closeErr  error
 }
 
-func (t *unixAdapterTransport) Read(b []byte) (int, error)  { return t.conn.Read(b) }
-func (t *unixAdapterTransport) Write(b []byte) (int, error) { return t.conn.Write(b) }
-func (t *unixAdapterTransport) Close() error {
+func (t *stdioAdapterTransport) Read(b []byte) (int, error)  { return t.proc.Stdout().Read(b) }
+func (t *stdioAdapterTransport) Write(b []byte) (int, error) { return t.proc.Stdin().Write(b) }
+func (t *stdioAdapterTransport) Close() error {
 	t.closeOnce.Do(func() {
-		connErr := t.conn.Close()
-		t.kill()
-		_, waitErr := t.proc.Wait()
-		_ = os.RemoveAll(t.sockDir)
-		t.closeErr = errors.Join(connErr, waitErr)
+		_ = t.proc.Stdin().Close()
+		t.closeErr = t.stop()
 	})
 	return t.closeErr
 }
 
-// adapterOutput is what an adapter prints before it connects.
-type adapterOutput struct {
-	mu     sync.Mutex
-	stderr strings.Builder
-	ended  chan struct{} // closed once both streams have ended: the adapter is gone
+func startStdioAdapter(procCtx context.Context, adapter ResolvedAdapter, ws config.WorkspacePaths, env []string, sb sandboxRunnerConfig) (io.ReadWriteCloser, error) {
+	p, err := startAdapter(procCtx, adapter, nil, ws, env, sb, "")
+	if err != nil {
+		return nil, err
+	}
+	return &stdioAdapterTransport{adapterProcess: p}, nil
 }
 
-func drainAdapter(proc *procgroup.Process) *adapterOutput {
+type unixAdapterTransport struct {
+	net.Conn
+	*adapterProcess
+	sockPath  string
+	closeOnce sync.Once
+	closeErr  error
+}
+
+func (t *unixAdapterTransport) Close() error {
+	t.closeOnce.Do(func() {
+		connErr := t.Conn.Close()
+		t.closeErr = errors.Join(connErr, t.stop())
+	})
+	return t.closeErr
+}
+
+// childDialer is a transport over which the adapter takes further sessions.
+type childDialer interface {
+	DialChild(ctx context.Context) (io.ReadWriteCloser, error)
+}
+
+// DialChild connects once more to an adapter that listens.
+func (t *unixAdapterTransport) DialChild(ctx context.Context) (io.ReadWriteCloser, error) {
+	var d net.Dialer
+	return d.DialContext(ctx, "unix", t.sockPath)
+}
+
+// adapterOutput is what an adapter prints outside the protocol.
+type adapterOutput struct {
+	mu    sync.Mutex
+	text  strings.Builder
+	ended chan struct{} // closed once the streams have ended: the adapter is gone
+}
+
+// drainAdapter reads the streams to their end and keeps the start of the first.
+func drainAdapter(streams []io.Reader) *adapterOutput {
 	o := &adapterOutput{ended: make(chan struct{})}
-	var streams sync.WaitGroup
-	streams.Go(func() {
-		defer crash.Recover()
-		_, _ = io.Copy(io.Discard, proc.Stdout())
-	})
-	streams.Go(func() {
-		defer crash.Recover()
-		_, _ = io.Copy(o, proc.Stderr())
-	})
+	var readers sync.WaitGroup
+	for i, stream := range streams {
+		to := io.Discard
+		if i == 0 {
+			to = o
+		}
+		readers.Go(func() {
+			defer crash.Recover()
+			_, _ = io.Copy(to, stream)
+		})
+	}
 	go func() {
 		defer crash.Recover()
-		streams.Wait()
+		readers.Wait()
 		close(o.ended)
 	}()
 	return o
@@ -281,14 +255,39 @@ func drainAdapter(proc *procgroup.Process) *adapterOutput {
 func (o *adapterOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	_, _ = o.stderr.Write(p[:min(len(p), 4096-o.stderr.Len())])
+	_, _ = o.text.Write(p[:min(len(p), 4096-o.text.Len())])
 	return len(p), nil
 }
 
-func (o *adapterOutput) stderrStart() string {
+func (o *adapterOutput) start() string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return strings.TrimSpace(o.stderr.String())
+	return strings.TrimSpace(o.text.String())
+}
+
+// newSocketDir makes a fresh 0700 directory owned by kode, so that no other
+// local user can reach the socket in it. Its path is short: a socket path has at
+// most 104 bytes on macOS.
+func newSocketDir() (string, error) {
+	raw, err := os.MkdirTemp("", "kdap-*")
+	if err != nil {
+		return "", fmt.Errorf("create dap socket dir: %w", err)
+	}
+	if err := os.Chmod(raw, 0o700); err != nil {
+		_ = os.RemoveAll(raw)
+		return "", fmt.Errorf("chmod dap socket dir: %w", err)
+	}
+	canon, err := sandbox.CanonicalPath(raw)
+	if err != nil {
+		_ = os.RemoveAll(raw)
+		return "", fmt.Errorf("canonicalize dap socket dir: %w", err)
+	}
+	info, err := os.Lstat(canon)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		_ = os.RemoveAll(raw)
+		return "", errors.New("dap socket dir failed 0700 ownership check")
+	}
+	return canon, nil
 }
 
 func startUnixClientAdapter(
@@ -299,84 +298,23 @@ func startUnixClientAdapter(
 	env []string,
 	sb sandboxRunnerConfig,
 ) (io.ReadWriteCloser, error) {
-	// Keep the socket path short (< 104 bytes on macOS sun_path) and inside a
-	// fresh 0700 directory owned by kode so no other local user can race to
-	// connect to it.
-	rawSockDir, err := os.MkdirTemp("", "kdap-*")
+	sockDir, err := newSocketDir()
 	if err != nil {
-		return nil, fmt.Errorf("create dap socket dir: %w", err)
+		return nil, err
 	}
-	cleanupSockDir := func() { _ = os.RemoveAll(rawSockDir) }
-
-	if err := os.Chmod(rawSockDir, 0o700); err != nil {
-		cleanupSockDir()
-		return nil, fmt.Errorf("chmod dap socket dir: %w", err)
-	}
-	canonSockDir, err := sandbox.CanonicalPath(rawSockDir)
-	if err != nil {
-		cleanupSockDir()
-		return nil, fmt.Errorf("canonicalize dap socket dir: %w", err)
-	}
-	info, err := os.Lstat(canonSockDir)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
-		cleanupSockDir()
-		return nil, errors.New("dap socket dir failed 0700 ownership check")
-	}
-
-	sockPath := filepath.Join(canonSockDir, "s")
+	sockPath := filepath.Join(sockDir, "s")
 	var lc net.ListenConfig
 	ln, err := lc.Listen(dialCtx, "unix", sockPath)
 	if err != nil {
-		cleanupSockDir()
+		_ = os.RemoveAll(sockDir)
 		return nil, fmt.Errorf("listen dap unix socket: %w", err)
 	}
 	defer func() { _ = ln.Close() }()
 
-	args := slices.Clone(adapter.Spec.Args)
-	if adapter.Spec.ClientAddrArg == nil {
-		cleanupSockDir()
-		return nil, fmt.Errorf("adapter %s missing ClientAddrArg", adapter.Spec.Name)
-	}
-	args = append(args, adapter.Spec.ClientAddrArg(sockPath))
-
-	rawSpec := procgroup.Spec{
-		Path: adapter.BinaryPath,
-		Args: args,
-		Dir:  ws.WorktreeRoot,
-		Env:  env,
-	}
-	runSpec, err := wrapAdapterSpec(rawSpec, ws, sb, []string{canonSockDir}, []string{canonSockDir})
+	p, err := startAdapter(procCtx, adapter, []string{adapter.Spec.AddrArg(sockPath)}, ws, env, sb, sockDir)
 	if err != nil {
-		cleanupSockDir()
+		_ = os.RemoveAll(sockDir)
 		return nil, err
-	}
-
-	procCtx, kill := context.WithCancel(procCtx)
-	proc, err := procgroup.Start(procCtx, runSpec)
-	if err != nil {
-		kill()
-		cleanupSockDir()
-		return nil, err
-	}
-	// An adapter that never dials in (or fails to) is killed before Wait so a
-	// hostile binary cannot hang debug_start past its launch timeout.
-	abort := func() {
-		_ = ln.Close()
-		kill()
-		_, _ = proc.Wait()
-		cleanupSockDir()
-	}
-	output := drainAdapter(proc)
-	fail := func(what string, cause error) error {
-		abort()
-		err := fmt.Errorf("%s %s", adapter.Spec.Name, what)
-		if cause != nil {
-			err = fmt.Errorf("%w: %w", err, cause)
-		}
-		if detail := output.stderrStart(); detail != "" {
-			err = fmt.Errorf("%w (%s)", err, detail)
-		}
-		return err
 	}
 
 	type acceptRes struct {
@@ -393,23 +331,56 @@ func startUnixClientAdapter(
 	select {
 	case res := <-accCh:
 		if res.err != nil {
-			return nil, fail("could not connect", res.err)
+			return nil, p.fail("could not connect", res.err)
 		}
 		// Unlink the socket immediately once the single adapter connection is
 		// accepted so no second process can ever connect.
 		_ = ln.Close()
 		_ = os.Remove(sockPath)
-		return &unixAdapterTransport{
-			conn:    res.conn,
-			proc:    proc,
-			kill:    kill,
-			sockDir: canonSockDir,
-		}, nil
+		return &unixAdapterTransport{Conn: res.conn, adapterProcess: p}, nil
 
-	case <-output.ended:
-		return nil, fail("exited before it connected", nil)
+	case <-p.output.ended:
+		return nil, p.fail("exited before it connected", nil)
 
 	case <-dialCtx.Done():
-		return nil, fail("did not connect before timeout", dialCtx.Err())
+		return nil, p.fail("did not connect before timeout", dialCtx.Err())
+	}
+}
+
+func startUnixServerAdapter(
+	procCtx context.Context,
+	dialCtx context.Context,
+	adapter ResolvedAdapter,
+	ws config.WorkspacePaths,
+	env []string,
+	sb sandboxRunnerConfig,
+) (io.ReadWriteCloser, error) {
+	sockDir, err := newSocketDir()
+	if err != nil {
+		return nil, err
+	}
+	// The adapter talks to the program over sockets in its TMPDIR, whose usual
+	// path is too long for one.
+	ws.SandboxTmpDir = sockDir
+	t := &unixAdapterTransport{sockPath: filepath.Join(sockDir, "s")}
+	t.adapterProcess, err = startAdapter(procCtx, adapter, []string{adapter.Spec.AddrArg(t.sockPath)}, ws, env, sb, sockDir)
+	if err != nil {
+		_ = os.RemoveAll(sockDir)
+		return nil, err
+	}
+	poll := time.NewTicker(20 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		var d net.Dialer
+		if t.Conn, err = d.DialContext(dialCtx, "unix", t.sockPath); err == nil {
+			return t, nil
+		}
+		select {
+		case <-poll.C:
+		case <-t.output.ended:
+			return nil, t.fail("exited before it listened", nil)
+		case <-dialCtx.Done():
+			return nil, t.fail("did not listen before timeout", err)
+		}
 	}
 }

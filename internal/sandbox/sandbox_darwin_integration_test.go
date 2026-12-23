@@ -383,7 +383,7 @@ func TestSandboxedCommandCannotReachTheUsersTerminals(t *testing.T) {
 	t.Parallel()
 	f := newDarwinFixture(t)
 	name := filepath.Join(f.base, "tty")
-	outside := exec.Command("/usr/bin/script", "-q", filepath.Join(f.base, "typescript"), "/bin/sh", "-c", `tty > "$0.part"; mv "$0.part" "$0"; sleep 30`, name)
+	outside := exec.CommandContext(t.Context(), "/usr/bin/script", "-q", filepath.Join(f.base, "typescript"), "/bin/sh", "-c", `tty > "$0.part"; mv "$0.part" "$0"; sleep 30`, name)
 	stdin, err := outside.StdinPipe()
 	if err != nil {
 		t.Fatal(err)

@@ -116,22 +116,22 @@ type debugStartTool struct{ mgr *Manager }
 func (t *debugStartTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "debug_start",
-		Description: "Launch a workspace program or test package under the Debug Adapter Protocol (Delve for Go) and run until the first breakpoint or exit.",
+		Description: "Run a workspace program or test under its debugger (Go, Python, JavaScript/TypeScript, native binary) until the first breakpoint, uncaught exception or exit.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
     "program": {
       "type": "string",
-      "description": "Relative workspace package directory or source file to debug (mutually exclusive with test; use \".\" for workspace root)."
+      "description": "Go package directory, .py, .js or .ts file, or compiled binary with debug information."
     },
     "test": {
       "type": "string",
-      "description": "Relative workspace package directory whose tests to debug (mutually exclusive with program; pass \"-test.run\" in args to select tests)."
+      "description": "Instead of program: Go package directory (select with -test.run in args), pytest path, or node:test file."
     },
     "args": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Optional arguments passed to the target program or test binary."
+      "description": "Arguments of the program or test run."
     }
   },
   "additionalProperties": false

@@ -125,7 +125,7 @@ func TestAdapterThatExitsBeforeConnectingFailsAtOnce(t *testing.T) {
 		Adapters: []dap.AdapterSpec{{
 			Language: "go", Name: "dies", Binary: "dies", Extensions: []string{".go"}, Transport: dap.TransportUnixClient,
 			Args: []string{"-test.run=^$"}, AdapterID: "dies",
-			ClientAddrArg:   func(string) string { return "-test.v=false" },
+			AddrArg:         func(string) string { return "-test.v=false" },
 			BuildLaunchArgs: func(dap.LaunchTarget) (map[string]any, error) { return map[string]any{"request": "launch"}, nil },
 		}},
 		LookPath: func(string) (string, error) { return self, nil },
@@ -154,7 +154,7 @@ func TestFailedWriteFailsTheRequest(t *testing.T) {
 	t.Parallel()
 	local, remote := net.Pipe()
 	defer func() { _ = remote.Close() }()
-	c := dap.NewClient(brokenWriteConn{local})
+	c := dap.NewClient(brokenWriteConn{local}, dap.AdapterSpec{}, nil)
 	defer func() { _ = c.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

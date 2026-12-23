@@ -50,6 +50,77 @@ func newRealEnv(t *testing.T, files map[string]string) *breakEnv {
 	return env
 }
 
+func TestIntegrationDebugpyRunsAScript(t *testing.T) {
+	needDebugger(t, "debugpy-adapter")
+	env := newRealEnv(t, map[string]string{
+		"helper.py": "STEP = 10\n",
+		"app.py":    "import sys\nfrom helper import STEP\n\ndef add(a, b):\n    total = a + b\n    return total\n\nn = 0\nfor i in range(3):\n    n += add(i, STEP)\nprint('n is', n, sys.argv[1])\nraise ValueError('boom')\n",
+	})
+	env.ok(t, "debug_break", `{"file":"app.py","line":10,"log":"i={i}"}`, "logpoint queued")
+	env.ok(t, "debug_break", `{"file":"app.py","line":6,"condition":"a == 1"}`, "queued")
+	if out := env.call(t, "debug_start", `{"program":"app.py","args":["last"]}`); !strings.Contains(out.Content, "app.py:6") || !strings.Contains(out.Content, "total (int) = 11") || !strings.Contains(out.Content, "i=1") {
+		t.Fatalf("debug_start: %+v", out)
+	}
+	env.ok(t, "debug_eval", `{"expr":"total + b"}`, "= 21")
+	env.ok(t, "debug_step", `{"kind":"out"}`, "app.py:10")
+	// An exception nothing catches pauses by default.
+	if out := env.call(t, "debug_continue", `{}`); !strings.Contains(out.Content, "exception: ValueError (boom)") || !strings.Contains(out.Content, "33 last") {
+		t.Fatalf("debug_continue: %+v", out)
+	}
+	env.ok(t, "debug_continue", `{}`, "exited with code 1")
+}
+
+func TestIntegrationJSDebugRunsAScript(t *testing.T) {
+	needDebugger(t, "js-debug-adapter")
+	env := newRealEnv(t, map[string]string{
+		"app.js":      "function add(a, b) {\n  const sum = a + b;\n  return sum;\n}\nlet total = 0;\nfor (let i = 0; i < 3; i++) {\n  total += add(i, 10);\n}\nconsole.log('total', total, process.argv[2]);\nconst broken = undefined;\nbroken.x;\n",
+		"app.test.ts": "import { test } from 'node:test';\nimport assert from 'node:assert';\ntest('adds', () => {\n  const sum: number = 1 + 1;\n  assert.equal(sum, 2);\n});\n",
+	})
+	env.ok(t, "debug_break", `{"file":"app.js","line":7,"log":"i={i}"}`, "logpoint queued")
+	env.ok(t, "debug_break", `{"file":"app.js","line":3,"condition":"a === 1"}`, "queued")
+	env.ok(t, "debug_break", `{"action":"exceptions","exceptions":["uncaught"]}`, "uncaught")
+	if out := env.call(t, "debug_start", `{"program":"app.js","args":["last"]}`); !strings.Contains(out.Content, "app.js:3") || !strings.Contains(out.Content, "sum (number) = 11") || !strings.Contains(out.Content, "i=1") {
+		t.Fatalf("debug_start: %+v", out)
+	}
+	env.ok(t, "debug_eval", `{"expr":"sum + b"}`, "= 21")
+	env.ok(t, "debug_step", `{"kind":"out"}`, "paused (step) on thread 0 at app.js:")
+	if out := env.call(t, "debug_continue", `{}`); !strings.Contains(out.Content, "paused (exception") || !strings.Contains(out.Content, "app.js:11") || !strings.Contains(out.Content, "total 33 last") {
+		t.Fatalf("debug_continue: %+v", out)
+	}
+	env.ok(t, "debug_continue", `{}`, "target exited")
+
+	env.ok(t, "debug_break", `{"action":"remove"}`, "removed")
+	env.ok(t, "debug_break", `{"file":"app.test.ts","line":5}`, "queued")
+	env.ok(t, "debug_start", `{"test":"app.test.ts"}`, "app.test.ts:5")
+	env.ok(t, "debug_continue", `{}`, "target exited")
+}
+
+func TestIntegrationLLDBRunsABinary(t *testing.T) {
+	needDebugger(t, "lldb-dap")
+	needDebugger(t, "cc")
+	env := newRealEnv(t, map[string]string{
+		"m.c": "#include <stdio.h>\nint add(int a, int b) {\n  int sum = a + b;\n  return sum;\n}\nint main(int argc, char **argv) {\n  int n = 0;\n  for (int i = 0; i < 3; i++) {\n    n += add(i, 10);\n  }\n  printf(\"n is %d %s\\n\", n, argv[1]);\n  return 7;\n}\n",
+	})
+	compile := exec.CommandContext(t.Context(), "cc", "-g", "-O0", "-o", "m", "m.c")
+	compile.Dir = env.ws.WorktreeRoot
+	if out, err := compile.CombinedOutput(); err != nil {
+		t.Fatalf("compile: %v\n%s", err, out)
+	}
+	env.refused(t, "debug_start", `{"program":"m.c"}`, "is not an executable: compile it")
+	env.ok(t, "debug_break", `{"file":"m.c","line":9,"log":"i={i}"}`, "logpoint queued")
+	env.ok(t, "debug_break", `{"file":"m.c","line":4,"condition":"a == 1"}`, "queued")
+	if out := env.call(t, "debug_start", `{"program":"m","args":["last"]}`); !strings.Contains(out.Content, "m.c:4") || !strings.Contains(out.Content, "sum (int) = 11") || !strings.Contains(out.Content, "i=1") {
+		t.Fatalf("debug_start: %+v", out)
+	}
+	env.ok(t, "debug_eval", `{"expr":"sum + b"}`, "= 21")
+	// An LLDB command is no expression.
+	env.refused(t, "debug_eval", `{"expr":"version"}`, "eval_error")
+	env.ok(t, "debug_step", `{"kind":"out"}`, "m.c:9")
+	if out := env.call(t, "debug_continue", `{}`); !strings.Contains(out.Content, "exited with code 7") || !strings.Contains(out.Content, "n is 33 last") {
+		t.Fatalf("debug_continue: %+v", out)
+	}
+}
+
 func TestIntegrationDelveLogsAndForgetsBreakpoints(t *testing.T) {
 	needDebugger(t, "dlv")
 	env := newRealEnv(t, map[string]string{

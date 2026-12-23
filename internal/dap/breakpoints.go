@@ -39,6 +39,7 @@ type BreakpointInfo struct {
 	Condition string
 	Log       string
 	Verified  bool
+	id        int // the running adapter's
 }
 
 func (b BreakpointInfo) place() string { return fmt.Sprintf("%s:%d", b.File, b.Line) }
@@ -288,8 +289,8 @@ func (m *Manager) removeBreakpoints(ctx context.Context, req BreakRequest) (tool
 }
 
 func (m *Manager) listBreakpoints() tools.CallOutput {
+	list := m.currentBreakpoints()
 	m.mu.Lock()
-	list := flattenBreakpoints(m.breakpoints)
 	chosen := m.exceptions
 	m.mu.Unlock()
 	client := m.liveClient()
@@ -363,6 +364,26 @@ func (m *Manager) liveClient() *Client {
 	return m.session.client
 }
 
+// currentBreakpoints lists the breakpoints with what the adapter says about them
+// now: some place one only when its file is loaded.
+func (m *Manager) currentBreakpoints() []BreakpointInfo {
+	client := m.liveClient()
+	m.mu.Lock()
+	list := flattenBreakpoints(m.breakpoints)
+	m.mu.Unlock()
+	if client == nil {
+		return list
+	}
+	client.stateMu.Lock()
+	defer client.stateMu.Unlock()
+	for i := range list {
+		if verified, known := client.placed[list[i].id]; known {
+			list[i].Verified = verified
+		}
+	}
+	return list
+}
+
 // sendAll gives a new session the queued breakpoints and exceptions.
 func (m *Manager) sendAll(ctx context.Context, client *Client) error {
 	m.mu.Lock()
@@ -397,7 +418,7 @@ func (m *Manager) sendFile(ctx context.Context, client *Client, slashRel string)
 	defer m.mu.Unlock()
 	cur := m.breakpoints[slashRel]
 	for i := range min(len(cur), len(results)) {
-		cur[i].Verified = results[i].Verified
+		cur[i].Verified, cur[i].id = results[i].Verified, results[i].ID
 	}
 	return results, nil
 }

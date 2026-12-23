@@ -740,13 +740,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/dap:Manager.inspectThreadState",
-      "value": 54,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/dap:TestDAPFullSessionLifecycleBreakpointsSteppingEvalAndPauseUI",
       "value": 32,
       "reason": "existing debt when the quality gates were added",
@@ -1897,13 +1890,6 @@
       "rule": "file-lines",
       "key": "internal/browser/manager.go",
       "value": 1614,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
-      "key": "internal/dap/manager.go",
-      "value": 1552,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

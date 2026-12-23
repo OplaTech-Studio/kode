@@ -13,7 +13,6 @@ import (
 	"go/token"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -78,13 +77,18 @@ type EvalRequest struct {
 	Frame *int
 }
 
+// AdapterInfo is a debug adapter and its binary; Path is empty when it is not
+// installed.
+type AdapterInfo struct {
+	Name string
+	Path string
+}
+
 // SessionStatus summarizes the debugger manager state for /debug.
 type SessionStatus struct {
 	Active       bool
-	State        string // "idle", "running", "paused"
-	Adapter      string
-	AdapterPath  string
-	Installed    bool
+	State        string        // "idle", "running", "paused"
+	Adapters     []AdapterInfo // of the session, or all when idle
 	Mode         string
 	Target       string
 	Args         []string
@@ -121,6 +125,7 @@ type activeSession struct {
 	target     string
 	args       []string
 	client     *Client
+	root       *Client // the session that asked for client, if one did
 	procCtx    context.Context
 	cancelProc context.CancelFunc
 	pauseState ui.DebugPauseState
@@ -213,147 +218,6 @@ func (m *Manager) SetOnPauseChange(fn func(ui.DebugPauseState)) {
 	m.mu.Lock()
 	m.onPause = fn
 	m.mu.Unlock()
-}
-
-// Start validates and authorizes req, launches the debug adapter and target,
-// syncs queued breakpoints, sends configurationDone, and waits for the first
-// breakpoint stop or program exit.
-func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput, error) {
-	if denied := m.refusal(ctx, "debug_start"); denied != nil {
-		return *denied, nil
-	}
-
-	mode, rawTarget, valErr := validateStartTargetFields(req)
-	if valErr != nil {
-		return errorOutput("debug_start: " + valErr.Error()), nil
-	}
-	relOS, slashRel, pathErr := m.resolveTargetPath(ctx, rawTarget)
-	if pathErr != nil {
-		return errorOutput("debug_start: " + pathErr.Error()), nil
-	}
-
-	ac := m.agentContext(ctx)
-	spec, specErr := m.selectAdapter(relOS, slashRel)
-	if specErr != nil {
-		return errorOutput("debug_start: " + specErr.Error()), nil
-	}
-
-	shellPlan, denyOut := m.evaluateStartPolicy(ac.Authorizer, spec, mode, slashRel, req.Args)
-	if denyOut != nil {
-		return *denyOut, nil
-	}
-
-	resolved, findErr := m.findSafeBinary(spec, true)
-	if findErr != nil {
-		return errorOutput("debug_start: " + findErr.Error()), nil
-	}
-
-	targetDesc := mode + " " + slashRel
-	if len(req.Args) > 0 {
-		targetDesc += " " + tools.DescribeCommand(req.Args)
-	}
-	trustOut, err := m.ensureDebugTrusted(ctx, resolved, targetDesc)
-	if err != nil {
-		return tools.CallOutput{}, err
-	}
-	if trustOut != nil {
-		return *trustOut, nil
-	}
-
-	authOut, err := m.authorizeDebugStart(ctx, ac, resolved, mode, slashRel, req.Args, shellPlan)
-	if err != nil {
-		return tools.CallOutput{}, err
-	}
-	if authOut != nil {
-		return *authOut, nil
-	}
-
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return errorOutput("debugger manager is closed"), nil
-	}
-	oldSess := m.detachSessionLocked()
-	m.mu.Unlock()
-
-	if oldSess != nil {
-		m.teardownSession(oldSess)
-	}
-	m.publishPause(ui.DebugPauseState{})
-
-	scratchDir := m.ws.SandboxTmpDir
-	if strings.TrimSpace(scratchDir) == "" && strings.TrimSpace(m.ws.ProjectStateDir) != "" {
-		scratchDir = filepath.Join(m.ws.ProjectStateDir, "tmp", "sandbox")
-	}
-	launchArgs, lErr := spec.BuildLaunchArgs(LaunchTarget{
-		Mode:       mode,
-		TargetPath: filepath.ToSlash(relOS),
-		Args:       req.Args,
-		Worktree:   m.canonWorktree,
-		ScratchDir: scratchDir,
-	})
-	if lErr != nil {
-		return errorOutput("debug_start: " + lErr.Error()), nil
-	}
-
-	procCtx, cancelProc := context.WithCancel(context.WithoutCancel(ctx))
-	startCtx, cancelStart := context.WithTimeout(ctx, m.launchWait)
-	defer cancelStart()
-
-	transport, startErr := m.starter(procCtx, startCtx, resolved, m.ws, config.ChildEnv(m.cfg))
-	if startErr != nil {
-		cancelProc()
-		return errorOutput("debug_start failed to launch adapter: " + ui.TermSafe(startErr.Error())), nil
-	}
-	client := NewClient(transport)
-	abortLaunch := func(cause error) tools.CallOutput {
-		tail := client.takeOutput()
-		cancelProc()
-		_ = client.Close()
-		msg := "debug_start failed: " + sanitizeInline(cause.Error(), 400)
-		if tail != "" {
-			msg += "\n" + wrapUntrustedDebuggerOutput("launch_error", tail)
-		}
-		return tools.CallOutput{
-			Content: msg,
-			Summary: "launch failed",
-			IsError: true,
-		}
-	}
-
-	sinceSeq, err := m.configure(ctx, startCtx, client, spec, "launch", launchArgs)
-	if err != nil {
-		if ctx.Err() != nil {
-			cancelProc()
-			_ = client.Close()
-			return tools.CallOutput{}, ctx.Err()
-		}
-		return abortLaunch(err), nil
-	}
-
-	sess := &activeSession{
-		adapter:    resolved,
-		mode:       mode,
-		target:     slashRel,
-		args:       slices.Clone(req.Args),
-		client:     client,
-		procCtx:    procCtx,
-		cancelProc: cancelProc,
-	}
-
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		m.teardownSession(sess)
-		return errorOutput("debugger manager is closed"), nil
-	}
-	m.session = sess
-	m.mu.Unlock()
-
-	return m.awaitStopAndFormat(ctx, sess, sinceSeq, fmt.Sprintf("launched %s %s", mode, slashRel))
 }
 
 // Continue resumes execution of the paused debug session until the next stop or exit.
@@ -571,7 +435,6 @@ func (m *Manager) Status() SessionStatus {
 	}
 	m.mu.Lock()
 	sess := m.session
-	bps := flattenBreakpoints(m.breakpoints)
 	var pause ui.DebugPauseState
 	if sess != nil {
 		pause = sess.pauseState
@@ -580,14 +443,8 @@ func (m *Manager) Status() SessionStatus {
 
 	st := SessionStatus{
 		State:       "idle",
-		Breakpoints: bps,
-	}
-	if len(m.adapters) > 0 {
-		st.Adapter = m.adapters[0].Name
-		if resolved, err := m.findSafeBinary(m.adapters[0], false); err == nil {
-			st.Installed = true
-			st.AdapterPath = resolved.BinaryPath
-		}
+		Adapters:    m.knownAdapters(),
+		Breakpoints: m.currentBreakpoints(),
 	}
 	if sess == nil || sess.client.Dead() {
 		return st
@@ -598,9 +455,7 @@ func (m *Manager) Status() SessionStatus {
 	}
 
 	st.Active = true
-	st.Installed = true
-	st.Adapter = sess.adapter.Spec.Name
-	st.AdapterPath = sess.adapter.BinaryPath
+	st.Adapters = []AdapterInfo{{Name: sess.adapter.Spec.Name, Path: sess.adapter.BinaryPath}}
 	st.Mode = sess.mode
 	st.Target = sess.target
 	st.Args = slices.Clone(sess.args)
@@ -660,6 +515,9 @@ func (m *Manager) teardownSession(sess *activeSession) {
 	if sess.client != nil {
 		_ = sess.client.Close()
 	}
+	if sess.root != nil {
+		_ = sess.root.Close()
+	}
 }
 
 type inspectedStop struct {
@@ -712,6 +570,9 @@ func (m *Manager) awaitStopAndFormat(ctx context.Context, sess *activeSession, s
 	if txt := strings.TrimSpace(rt.Text); txt != "" {
 		reason += ": " + txt
 	}
+	if desc := strings.TrimSpace(rt.Description); desc != "" && rt.Reason == "exception" {
+		reason += " (" + desc + ")"
+	}
 	snap, inspErr := m.inspectThreadState(ctx, sess.client, threadID, reason)
 	if inspErr != nil {
 		if ctx.Err() != nil {
@@ -757,44 +618,7 @@ func (m *Manager) inspectThreadState(ctx context.Context, client *Client, thread
 		topLoc = m.displayFrameLocation(top)
 		topFn = truncateRunes(top.Name, maxFrameNameRunes)
 
-		scCtx, cancelSC := context.WithTimeout(ctx, m.callWait)
-		scopes, scErr := client.Scopes(scCtx, top.ID)
-		cancelSC()
-		if scErr == nil {
-			visitedRefs := make(map[int]bool)
-			inspectedScopes := 0
-			for _, sc := range scopes {
-				if sc.Expensive || sc.VariablesReference <= 0 || visitedRefs[sc.VariablesReference] {
-					continue
-				}
-				if strings.EqualFold(strings.TrimSpace(sc.Name), "Globals") {
-					continue
-				}
-				visitedRefs[sc.VariablesReference] = true
-				inspectedScopes++
-				if inspectedScopes > maxScopesInspected {
-					break
-				}
-
-				vCtx, cancelV := context.WithTimeout(ctx, m.callWait)
-				vars, vErr := client.Variables(vCtx, sc.VariablesReference, maxVarsPerScope+1)
-				cancelV()
-				if vErr != nil {
-					continue
-				}
-				for _, v := range vars {
-					if len(locals) >= maxVarsPerScope {
-						omittedLocals++
-						continue
-					}
-					locals = append(locals, ui.DebugVar{
-						Name:  truncateRunes(v.Name, maxVarNameRunes),
-						Type:  truncateRunes(v.Type, maxVarTypeRunes),
-						Value: truncateRunes(v.Value, maxVarValueRunes),
-					})
-				}
-			}
-		}
+		locals, omittedLocals = m.localsOf(ctx, client, top.ID)
 	}
 
 	cleanReason := truncateRunes(cmp.Or(strings.TrimSpace(reason), "paused"), 80)
@@ -856,6 +680,46 @@ func (m *Manager) inspectThreadState(ctx context.Context, client *Client, thread
 		formattedStack: b.String(),
 		summary:        summary,
 	}, nil
+}
+
+// localsOf reads the variables of a frame, without globals and registers, and
+// tells how many more there are.
+func (m *Manager) localsOf(ctx context.Context, client *Client, frameID int) (locals []ui.DebugVar, omitted int) {
+	callCtx, cancel := context.WithTimeout(ctx, m.callWait)
+	scopes, err := client.Scopes(callCtx, frameID)
+	cancel()
+	if err != nil {
+		return nil, 0
+	}
+	seen := make(map[int]bool)
+	for _, sc := range scopes {
+		name := strings.TrimSpace(sc.Name)
+		if sc.Expensive || sc.VariablesReference <= 0 || seen[sc.VariablesReference] || strings.EqualFold(name, "Globals") || strings.EqualFold(name, "Registers") {
+			continue
+		}
+		seen[sc.VariablesReference] = true
+		if len(seen) > maxScopesInspected {
+			break
+		}
+		callCtx, cancel := context.WithTimeout(ctx, m.callWait)
+		vars, err := client.Variables(callCtx, sc.VariablesReference, maxVarsPerScope+1)
+		cancel()
+		if err != nil {
+			continue
+		}
+		for _, v := range vars {
+			if len(locals) >= maxVarsPerScope {
+				omitted++
+				continue
+			}
+			locals = append(locals, ui.DebugVar{
+				Name:  truncateRunes(v.Name, maxVarNameRunes),
+				Type:  truncateRunes(v.Type, maxVarTypeRunes),
+				Value: truncateRunes(v.Value, maxVarValueRunes),
+			})
+		}
+	}
+	return locals, omitted
 }
 
 func (m *Manager) setSessionPause(sess *activeSession, st ui.DebugPauseState) {
@@ -957,37 +821,33 @@ func validateStartTargetFields(req StartRequest) (mode, rawTarget string, err er
 	return mode, rawTarget, nil
 }
 
-func (m *Manager) evaluateStartPolicy(auth *agent.Authorizer, spec AdapterSpec, mode, slashRel string, args []string) (agent.ShellPlan, *tools.CallOutput) {
-	cmdLine, quoteErr := tools.ShellCommandLine(append([]string{spec.Binary, mode, slashRel}, args...))
-	if quoteErr != nil {
-		out := errorOutput("debug_start: " + ui.TermSafe(quoteErr.Error()))
-		return agent.ShellPlan{}, &out
+// evaluateStartPolicy judges a launch by the rules for shell commands: as the
+// debugger's own, and as the commands it amounts to. The strictest answer counts.
+func evaluateStartPolicy(auth *agent.Authorizer, spec AdapterSpec, mode, slashRel string, args []string) (agent.ShellPlan, *tools.CallOutput) {
+	commands := [][]string{{spec.Name, mode, slashRel}}
+	if spec.Commands != nil {
+		commands = append(commands, spec.Commands(mode, slashRel)...)
 	}
-	plan := auth.EvaluateShell(cmdLine)
-	if plan.Decision == agent.DecisionDeny {
-		out := tools.CallOutput{
-			Content: "debug_start denied by policy: " + ui.TermSafe(plan.Reason),
-			Summary: "denied",
-			IsError: true,
+	var strictest agent.ShellPlan
+	for i, command := range commands {
+		line, err := tools.ShellCommandLine(slices.Concat(command, args))
+		if err != nil {
+			out := errorOutput("debug_start: " + ui.TermSafe(err.Error()))
+			return agent.ShellPlan{}, &out
 		}
-		return plan, &out
-	}
-	if mode == "test" {
-		goTestLine, _ := tools.ShellCommandLine([]string{"go", "test", slashRel})
-		goTestPlan := auth.EvaluateShell(goTestLine)
-		if goTestPlan.Decision == agent.DecisionDeny {
-			out := tools.CallOutput{
-				Content: "debug_start denied by policy: " + ui.TermSafe(goTestPlan.Reason),
+		plan := auth.EvaluateShell(line)
+		if plan.Decision == agent.DecisionDeny {
+			return plan, &tools.CallOutput{
+				Content: "debug_start denied by policy: " + ui.TermSafe(plan.Reason),
 				Summary: "denied",
 				IsError: true,
 			}
-			return goTestPlan, &out
 		}
-		if goTestPlan.Decision == agent.DecisionAsk && plan.Decision == agent.DecisionAllow {
-			plan = goTestPlan
+		if i == 0 || (plan.Decision == agent.DecisionAsk && strictest.Decision == agent.DecisionAllow) {
+			strictest = plan
 		}
 	}
-	return plan, nil
+	return strictest, nil
 }
 
 func (m *Manager) ensureDebugTrusted(ctx context.Context, resolved ResolvedAdapter, targetDesc string) (*tools.CallOutput, error) {
@@ -1220,25 +1080,6 @@ func (m *Manager) notifyApproval(ctx context.Context, msg string) {
 	}
 }
 
-func (m *Manager) selectAdapter(relOS, slashRel string) (AdapterSpec, error) {
-	if len(m.adapters) == 0 {
-		return AdapterSpec{}, errors.New("no debug adapters registered")
-	}
-	if info, err := m.wsRoot.Stat(relOS); err == nil && info.IsDir() {
-		return m.adapters[0], nil
-	}
-	ext := strings.ToLower(path.Ext(slashRel))
-	if ext != "" && ext != "." {
-		for _, spec := range m.adapters {
-			if slices.Contains(spec.Extensions, ext) {
-				return spec, nil
-			}
-		}
-		return AdapterSpec{}, fmt.Errorf("no debug adapter registered for %q files", ui.TermSafe(ext))
-	}
-	return m.adapters[0], nil
-}
-
 // findSafeBinary searches PATH for spec.Binary, skipping any candidate or
 // symlink target that resolves inside the untrusted worktree or ~/.kode, or any
 // non-regular, non-executable, or world-writable file. It resolves symlinks to
@@ -1280,7 +1121,8 @@ func (m *Manager) effectiveSearchPath() string {
 	}
 	for _, kv := range config.ChildEnv(m.cfg) {
 		if val, ok := strings.CutPrefix(kv, "PATH="); ok {
-			return val
+			dirs := append(filepath.SplitList(val), adapterDirs(m.ws.UserHomeDir)...)
+			return strings.Join(dirs, string(filepath.ListSeparator))
 		}
 	}
 	return ""

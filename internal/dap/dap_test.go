@@ -194,7 +194,7 @@ func TestDAPRejectsReverseRunInTerminalAndHonorsDenyRules(t *testing.T) {
 	t.Run("reverse runInTerminal request from adapter is rejected", func(t *testing.T) {
 		t.Parallel()
 		clientConn, serverConn := net.Pipe()
-		cl := dap.NewClient(clientConn)
+		cl := dap.NewClient(clientConn, dap.AdapterSpec{}, nil)
 		t.Cleanup(func() { _ = cl.Close() })
 
 		reverseRejected := make(chan bool, 1)
