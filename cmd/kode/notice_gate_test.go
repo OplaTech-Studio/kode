@@ -91,7 +91,7 @@ func raisedBudgets(base, head resourceBudgets) []string {
 
 // gateFilePatterns are the files whose Go code, recipes or config decide what
 // the gates check.
-var gateFilePatterns = []string{"Makefile", golangciConfigPath, ".github/workflows/*", gatePackageDir + "/*_gate_test.go"}
+var gateFilePatterns = []string{"Makefile", "go.mod", golangciConfigPath, ".github/workflows/*", gatePackageDir + "/*_gate_test.go"}
 
 func readGateFiles(root string) (map[string]string, error) {
 	tree := os.DirFS(root)

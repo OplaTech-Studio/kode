@@ -46,13 +46,15 @@ vuln:
 # lint, deadcode, test and vuln check what ./... matches. Anything of this
 # module that is built but not matched (testdata, an underscore or hidden
 # directory, a go.mod ignore, a replaced module, vendor) would ship unchecked.
+# The command is named too: ignored in go.mod, nothing matched would build it.
 # go list writes to files, so that a failing go list fails the target.
 packages:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	gomod=$$(go env GOMOD); root=$$(dirname "$$gomod"); \
 	for os in darwin linux; do for cgo in 0 1; do \
 		GOOS=$$os CGO_ENABLED=$$cgo go list -tags integration -f '{{.Dir}}' ./... > "$$tmp/listed"; \
-		GOOS=$$os CGO_ENABLED=$$cgo go list -tags integration -deps -test -f '{{if not .Standard}}{{.Dir}}{{end}}' ./... > "$$tmp/built"; \
+		GOOS=$$os CGO_ENABLED=$$cgo go list -tags integration -deps -test -f '{{if not .Standard}}{{.Dir}}{{end}}' \
+			./... $$([ ! -d cmd/kode ] || echo ./cmd/kode) > "$$tmp/built"; \
 		sort -u "$$tmp/listed" > "$$tmp/matched"; \
 		awk -v root="$$root" '$$0 == root || index($$0, root "/") == 1' "$$tmp/built" | sort -u > "$$tmp/own"; \
 		comm -13 "$$tmp/matched" "$$tmp/own" >> "$$tmp/unchecked"; \
@@ -63,13 +65,14 @@ packages:
 # for darwin and linux (cgo off, so any host gets the same answer) and only
 # functions unreachable on both count. The result must match the baseline
 # exactly: a new dead function fails, and so does a paid entry left behind.
-# As with lint, the deadcode binary path is resolved for the host first.
+# As with lint, the deadcode binary path is resolved for the host first. Its
+# output goes through a file, so that a failing deadcode fails the target.
 DEADCODE_BASELINE = cmd/kode/testdata/deadcode_baseline.txt
 deadcode:
 	@set -e; dc=$$(go tool -n deadcode); tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
 	for os in darwin linux; do \
-		GOOS=$$os CGO_ENABLED=0 $$dc -tags integration ./... \
-			| sed -E 's#^(.*)/[^/]+\.go:[0-9]+:[0-9]+: unreachable func: (.*)$$#\1 \2#' | sort -u > "$$tmp/$$os"; \
+		GOOS=$$os CGO_ENABLED=0 $$dc -tags integration ./... > "$$tmp/out"; \
+		sed -E 's#^(.*)/[^/]+\.go:[0-9]+:[0-9]+: unreachable func: (.*)$$#\1 \2#' "$$tmp/out" | sort -u > "$$tmp/$$os"; \
 	done; \
 	comm -12 "$$tmp/darwin" "$$tmp/linux" > "$$tmp/dead"; \
 	bad=$$(awk '!/^#/ && NF && ($$1 != "debt" && $$1 != "allow" || NF < 5 || $$4 !~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$$/)' $(DEADCODE_BASELINE)); \

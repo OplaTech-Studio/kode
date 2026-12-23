@@ -303,6 +303,10 @@ func TestRatchetReadsEveryFileItCompares(t *testing.T) {
 			t.Errorf("no %s read from the repository", name)
 		}
 	}
+	// go.mod decides what ./... matches, so a change to it is announced.
+	if _, ok := s.gates["go.mod"]; !ok {
+		t.Error("go.mod is not among the gate files")
+	}
 	// The dead code debt may reach zero, so it is counted against its file.
 	lines, dead := 0, 0
 	for line := range strings.SplitSeq(readRepoFile(t, filepath.Join(gatePackageDir, deadcodeDebtPath)), "\n") {

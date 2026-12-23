@@ -62,6 +62,9 @@ func TestMakePackagesNamesEveryUncheckedPackage(t *testing.T) {
 			"main.go":      importing("example.invalid/warm"),
 			".warm/go.mod": "module example.invalid/warm\n\ngo 1.25\n", ".warm/warm.go": lib,
 		}, ".warm"},
+		{"the command itself ignored in go.mod", map[string]string{
+			"go.mod": goMod + "\nignore ./cmd/kode\n", "cmd/kode/main.go": "package main\n\nfunc main() {}\n", "warm/warm.go": lib,
+		}, "cmd/kode"},
 		{"imported on linux only", map[string]string{
 			"go.mod": goMod, "main.go": "package main\n\nfunc main() {}\n",
 			"warm_linux.go": "package main\n\nimport _ \"example.test/m/_warm\"\n", "_warm/warm.go": lib,
@@ -83,6 +86,23 @@ func TestMakePackagesNamesEveryUncheckedPackage(t *testing.T) {
 				t.Fatalf("make packages = %v, want it to fail naming %s\n%s", err, tc.want, out)
 			}
 		})
+	}
+}
+
+// deadcode fails when it finds no command to start from; a pipe would drop that
+// failure and leave nothing dead.
+func TestMakeDeadcodeFailsWithoutACommand(t *testing.T) {
+	const baseline = "cmd/kode/testdata/deadcode_baseline.txt"
+	dir := writeTree(t, map[string]string{
+		"go.mod":                readRepoFile(t, "go.mod") + "\nignore ./cmd/kode\n",
+		"go.sum":                readRepoFile(t, "go.sum"),
+		"cmd/kode/main.go":      "package main\n\nfunc main() {}\n",
+		"internal/warm/warm.go": "package warm\n\n// Unused is never called.\nfunc Unused() {}\n",
+		baseline:                "# none\n",
+	})
+	out, err := makeIn(t, dir, "deadcode", "DEADCODE_BASELINE="+baseline)
+	if err == nil || !strings.Contains(out, "no main packages") {
+		t.Fatalf("make deadcode = %v, want it to fail\n%s", err, out)
 	}
 }
 
