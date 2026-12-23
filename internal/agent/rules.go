@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -38,6 +39,11 @@ func foldName(s string) string {
 // A macOS volume also equates names by full Unicode case folding ("\u017f" opens
 // "s", "ss" opens "\u00df"), which lowercasing alone does not.
 func foldPath(s string) string {
+	// Nearly every path is ASCII, which the Unicode tables leave as foldName
+	// does, many times more slowly; a search folds paths for every file.
+	if !strings.ContainsFunc(s, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		return foldName(s)
+	}
 	if runtime.GOOS == "darwin" {
 		// Lowercased too: cases.Fold leaves the two cases of Cherokee apart.
 		s = foldName(cases.Fold().String(norm.NFD.String(s)))
