@@ -94,7 +94,7 @@ func (g *Graph) UpsertFact(ctx context.Context, in memory.FactInput) (memory.Fac
 	}
 
 	now := g.nowFn().UTC()
-	nowText := now.Format(time.RFC3339Nano)
+	nowText := memory.FormatStoredTime(now)
 	factID := memory.NewUUIDv7()
 	key := g.currentOutboxKey(ctx)
 
@@ -192,7 +192,7 @@ func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (b
 		return false, err
 	}
 
-	nowText := g.nowFn().UTC().Format(time.RFC3339Nano)
+	nowText := memory.FormatStoredTime(g.nowFn())
 	key := g.currentOutboxKey(ctx)
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -267,7 +267,7 @@ func (g *Graph) RecordEpisode(ctx context.Context, in memory.EpisodeInput) error
 		return err
 	}
 
-	nowText := g.nowFn().UTC().Format(time.RFC3339Nano)
+	nowText := memory.FormatStoredTime(g.nowFn())
 	epID := memory.NewUUIDv7()
 	sessID := strings.TrimSpace(in.SessionID)
 	key := g.currentOutboxKey(ctx)
@@ -562,7 +562,7 @@ func (g *Graph) ApplySnapshotPage(ctx context.Context, cursor memory.SyncCursor,
 	if err != nil {
 		return err
 	}
-	nowText := g.nowFn().UTC().Format(time.RFC3339Nano)
+	nowText := memory.FormatStoredTime(g.nowFn())
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -591,7 +591,7 @@ func (g *Graph) ApplyFeedBatch(ctx context.Context, cursor memory.SyncCursor, ch
 	if err != nil {
 		return err
 	}
-	nowText := g.nowFn().UTC().Format(time.RFC3339Nano)
+	nowText := memory.FormatStoredTime(g.nowFn())
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -884,11 +884,11 @@ func upsertServerFactTx(ctx context.Context, tx *sql.Tx, sf memory.ServerFact, n
 
 	validFrom := nowText
 	if !sf.ValidAt.IsZero() {
-		validFrom = sf.ValidAt.UTC().Format(time.RFC3339Nano)
+		validFrom = memory.FormatStoredTime(sf.ValidAt)
 	}
 	var invalidCol any
 	if sf.InvalidAt != nil && !sf.InvalidAt.IsZero() {
-		invalidCol = sf.InvalidAt.UTC().Format(time.RFC3339Nano)
+		invalidCol = memory.FormatStoredTime(*sf.InvalidAt)
 	}
 
 	if _, err := tx.ExecContext(ctx, `

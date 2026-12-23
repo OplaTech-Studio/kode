@@ -894,7 +894,7 @@ func (r *Router) handleResume(ctx context.Context, args string) (string, error) 
 		if !s.UpdatedAt.IsZero() {
 			stamp = s.UpdatedAt.Local().Format(time.DateTime)
 		}
-		_, _ = fmt.Fprintf(&b, "\n  %2d. %-8s  %s  (%d msgs)  %s",
+		_, _ = fmt.Fprintf(&b, "\n  %2d. %-13s  %s  (%d msgs)  %s",
 			i+1,
 			memory.ShortSessionID(s.ID),
 			stamp,

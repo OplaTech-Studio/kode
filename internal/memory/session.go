@@ -141,13 +141,15 @@ func (s *SessionStore) unchangedPrefix(id string, revision int64, hashes [][sha2
 	return same, len(prev.hashes), true
 }
 
-// ShortSessionID returns an 8-character human-readable prefix of id.
+// shortIDLen is the length of the whole millisecond timestamp a UUIDv7 starts
+// with; a shorter prefix is the same for all ids of about a minute.
+const shortIDLen = len("01a29c98-0b56")
+
+// ShortSessionID returns the prefix of id that is shown for it and that
+// /resume accepts.
 func ShortSessionID(id string) string {
 	trimmed := strings.TrimSpace(id)
-	if len(trimmed) <= 8 {
-		return trimmed
-	}
-	return trimmed[:8]
+	return trimmed[:min(len(trimmed), shortIDLen)]
 }
 
 // Save atomically persists a non-empty session's Frozen Prefix Snapshot, usage,
@@ -207,7 +209,7 @@ func (s *SessionStore) Save(ctx context.Context, in SaveSessionInput) (SaveResul
 		todos:    todosJSON,
 		in:       in,
 		msgs:     encodedMsgs,
-		nowText:  s.nowFn().UTC().Format(time.RFC3339Nano),
+		nowText:  FormatStoredTime(s.nowFn()),
 	}
 	row.keep, row.stored, row.known = s.unchangedPrefix(id, in.Revision, hashes)
 	rev, err := saveSessionTx(ctx, db, id, row)

@@ -208,11 +208,12 @@ func (r *Router) memoryFacts(ctx context.Context, query string) (string, error) 
 		names[n.ID] = n.Name
 	}
 	// The search also returns the matches' neighbours and the facts among
-	// them; only the facts that mention the query are listed.
+	// them; only the facts that mention every word are listed.
 	facts := g.Edges
-	if q := strings.ToLower(query); q != "" {
+	if words := strings.Fields(strings.ToLower(query)); len(words) > 0 {
 		facts = slices.DeleteFunc(slices.Clone(facts), func(f memory.GraphEdge) bool {
-			return !strings.Contains(strings.ToLower(names[f.From]+" "+f.Relation+" "+names[f.To]+" "+f.Fact), q)
+			text := strings.ToLower(names[f.From] + " " + f.Relation + " " + names[f.To] + " " + f.Fact)
+			return slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) })
 		})
 	}
 	if len(facts) == 0 {

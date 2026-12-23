@@ -375,6 +375,12 @@ func Migrations() []sqlite.Migration {
 	}
 }
 
+// FormatStoredTime writes t with all nine fraction digits, so that SQL sorts
+// the text in time order; RFC3339Nano drops zeros, and "05Z" sorts after "05.5Z".
+func FormatStoredTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+}
+
 // ParseStoredTime parses an RFC 3339 timestamp written by this package,
 // returning the zero time for anything else.
 func ParseStoredTime(raw string) time.Time {
