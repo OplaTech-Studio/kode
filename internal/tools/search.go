@@ -594,7 +594,8 @@ func (s *sharedFSState) searchGlob(label, raw string) (string, *CallOutput) {
 	pattern = normalizeSlashGlob(pattern)
 	segs := splitPathSegments(pattern)
 	for _, seg := range segs {
-		if _, err := path.Match(seg, ""); err != nil {
+		// Brackets that pair up can be a name, as in "[user-]".
+		if _, err := path.Match(seg, ""); err != nil && strings.Count(seg, "[") != strings.Count(seg, "]") {
 			return refuse("is not a valid glob")
 		}
 	}
@@ -670,10 +671,7 @@ func matchSegments(pat, cand []string) bool {
 				ok = match(i+1, k)
 			}
 		case j < len(cand):
-			// A segment also matches itself: routing frameworks name
-			// directories "[slug]", which as a glob means one of those letters.
-			m, err := path.Match(pat[i], cand[j])
-			ok = (pat[i] == cand[j] || (err == nil && m)) && match(i+1, j+1)
+			ok = matchSegment(pat[i], cand[j]) && match(i+1, j+1)
 		}
 		memo[key] = -1
 		if ok {
@@ -682,4 +680,15 @@ func matchSegments(pat, cand []string) bool {
 		return ok
 	}
 	return match(0, 0)
+}
+
+// matchSegment matches one path segment against one pattern segment, whose
+// brackets are also read as written: routing frameworks name files "[id].tsx",
+// which as a glob means one of those letters.
+func matchSegment(pat, name string) bool {
+	if m, err := path.Match(pat, name); pat == name || err == nil && m {
+		return true
+	}
+	m, err := path.Match(strings.ReplaceAll(pat, "[", `\[`), name)
+	return err == nil && m
 }

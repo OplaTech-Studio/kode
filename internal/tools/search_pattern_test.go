@@ -19,6 +19,8 @@ func TestSearchPatternsThatCannotMatchAreRefused(t *testing.T) {
 	e.write(t, "app/[slug]/page.tsx", "needle\n")
 	e.write(t, "app/[...all]/view.tsx", "needle\n")
 	e.write(t, "app/[[...opt]]/[id].tsx", "needle\n")
+	e.write(t, "pages/[id].tsx", "needle\n")
+	e.write(t, "pages/[user-]/x.ts", "needle\n")
 
 	for _, tc := range []struct {
 		pattern string
@@ -41,6 +43,13 @@ func TestSearchPatternsThatCannotMatchAreRefused(t *testing.T) {
 		{pattern: "app/[...all]/view.tsx", found: "app/[...all]/view.tsx"},
 		{pattern: "app/[[...opt]]/[id].tsx", found: "app/[[...opt]]/[id].tsx"},
 		{pattern: "**/[id].tsx", found: "app/[[...opt]]/[id].tsx"},
+		// A wildcard beside a bracketed name keeps the brackets literal.
+		{pattern: "pages/[id].*", found: "pages/[id].tsx"},
+		{pattern: "**/[id]*", found: "pages/[id].tsx"},
+		{pattern: "pages/[id]*.tsx", found: "pages/[id].tsx"},
+		// Brackets that are no character class are a name too.
+		{pattern: "pages/[user-]/x.ts", found: "pages/[user-]/x.ts"},
+		{pattern: "pages/[user-]/*.ts", found: "pages/[user-]/x.ts"},
 		// Spellings that name workspace files, from its root or with empty parts.
 		{pattern: "/src/*.ts", found: "src/a.ts"},
 		{pattern: "/**/*.go", found: "src/c.go"},
