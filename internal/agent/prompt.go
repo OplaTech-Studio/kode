@@ -20,6 +20,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 const (
@@ -187,8 +188,8 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 
 // environmentSection tells the model where it runs, so it does not guess
 // paths. It holds only what is fixed for the session (no clock, no git state),
-// keeping the prefix byte-identical across turns. Commands run with zsh
-// whatever the user's login shell is, so that is the shell named.
+// keeping the prefix byte-identical across turns. The shell is the one that
+// runs commands, whatever the user's login shell is.
 func environmentSection(workDir, home string) string {
 	if workDir == "" {
 		return ""
@@ -201,7 +202,7 @@ func environmentSection(workDir, home string) string {
 	if home != "" {
 		b.WriteString("\nHome directory: " + home + " (~)")
 	}
-	b.WriteString("\nPlatform: " + runtime.GOOS + "/" + runtime.GOARCH + "\nShell: zsh\n")
+	b.WriteString("\nPlatform: " + runtime.GOOS + "/" + runtime.GOARCH + "\nShell: " + procgroup.DefaultShell().Name + "\n")
 	b.WriteString("Tool paths are relative to the working directory; the workspace is confined to it (access outside may need approval).\n</environment>")
 	return b.String()
 }

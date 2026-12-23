@@ -182,6 +182,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 
 - `deny_commands`, `ask_commands` and `allow_commands` rules match command prefixes after the shell command is parsed. `--allow "go test"` adds a rule for one run. With a deny or ask rule or `deny_paths` set, auto mode also asks before code the rules cannot read (interpreters, `make`, scripts, `sed` and `awk` programs that can run a command). That list cannot be complete: test runners, package scripts and options such as `tar --to-command` run commands the rules never see, and only the sandbox contains them.
 - Model-run shell commands and project hooks run in Seatbelt (macOS) or Landlock (Linux): writes only inside the worktree and a project tmp dir, no network unless you approve it, and credential stores and shell histories under your home directory unreadable.
+- Commands run in `zsh` without startup files; on a machine without it kode uses `bash`, then `sh`, and `/doctor` names the one in use.
 - `!` bash mode is for you: the command runs unsandboxed as you, and its output joins your next message.
 
 ### Context and caching
@@ -391,7 +392,7 @@ What the numbers say:
 
 ```sh
 make check             # fmt, lint (host and GOOS=linux), race tests with architecture gates, govulncheck
-make test-integration  # real git, gofmt, zsh, the OS sandbox; gopls and rust-analyzer cases skip if absent
+make test-integration  # real git, gofmt, zsh and bash, the OS sandbox; gopls and rust-analyzer cases skip if absent
 make bench             # change-scan and prompt-token benchmarks
 make build             # ./bin/kode, stamped with git describe
 ```

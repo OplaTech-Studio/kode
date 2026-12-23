@@ -73,7 +73,7 @@ type fakeShell struct {
 }
 
 func (f *fakeShell) run(ctx context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
-	if spec.Path != "zsh" || len(spec.Args) != 2 {
+	if spec.Path != procgroup.DefaultShell().Name || len(spec.Args) != 2 {
 		return procgroup.Result{}, nil
 	}
 	cmd := spec.Args[1]

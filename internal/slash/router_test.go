@@ -241,7 +241,7 @@ func TestDoctorDiagnosticsWithoutExternalBinaries(t *testing.T) {
 		"[warn] home permissions", // 0755 on kode-home should warn to tighten to 0700
 		"[ok] provider default",
 		"[ok] sqlite",
-		"[ok] tool zsh",
+		"[ok] shell zsh: /usr/bin/zsh",
 		"[ok] lsp gopls: /usr/bin/gopls",
 		"[info] lsp rust-analyzer: not found in PATH",
 		"rg",

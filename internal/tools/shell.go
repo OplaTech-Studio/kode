@@ -62,13 +62,6 @@ func (t *shellTool) Spec() llm.ToolSpec {
 	}
 }
 
-// modelShellArgs runs the model's command in zsh. The policy judged it as
-// written, so zsh reads no startup files and no "=cmd" turns a word into a
-// program path.
-func modelShellArgs(cmd string) []string {
-	return []string{"-f", "-o", "NO_EQUALS", "-c", cmd}
-}
-
 // backgroundReason is the approval reason for run_in_background, worded as
 // the shell policy words "cmd &".
 const backgroundReason = "starts a background process"
@@ -228,12 +221,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			Env:  childEnv,
 		}
 	} else {
-		spec = procgroup.Spec{
-			Path: "zsh",
-			Args: modelShellArgs(cmdStr),
-			Dir:  t.state.ws.WorktreeRoot,
-			Env:  childEnv,
-		}
+		spec = procgroup.DefaultShell().Spec(cmdStr, t.state.ws.WorktreeRoot, childEnv)
 	}
 
 	var policy *sandbox.Policy
@@ -319,7 +307,7 @@ type UserCommand struct {
 // keystrokes reach it, never the model, so it runs as their own shell would:
 // no permission rules, no prompt, no OS sandbox, and the environment kode was
 // started with minus kode's own API keys (config.UserShellEnv). It keeps the
-// bash tool's process handling: zsh in its own process group in the
+// bash tool's process handling: the same shell in its own process group in the
 // session's worktree, stdin from /dev/null, the default timeout, the output
 // caps and truncation. When ctx ends first, the process group is killed and
 // ctx's error comes back with what it printed so far.
@@ -337,7 +325,7 @@ func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator
 	runCtx, cancel := context.WithTimeout(ctx, defaultShellTimeout)
 	defer cancel()
 	res, err := t.state.runner(runCtx, procgroup.Spec{
-		Path: "zsh",
+		Path: procgroup.DefaultShell().Name,
 		Args: []string{"-c", cmdStr},
 		Dir:  t.state.ws.WorktreeRoot,
 		Env:  config.UserShellEnv(t.state.cfg),

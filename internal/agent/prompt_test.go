@@ -12,6 +12,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 func TestCapturePrefixSnapshotSortsToolsAndSkillsDeterministically(t *testing.T) {
@@ -403,7 +404,7 @@ func TestPrefixNamesTheEnvironmentOnceAndOnlyThere(t *testing.T) {
 		"Working directory: " + repoA + " (~" + string(filepath.Separator) + filepath.Join("src", "a") + ")\n",
 		"Home directory: " + home + " (~)\n",
 		"Platform: " + runtime.GOOS + "/" + runtime.GOARCH + "\n",
-		"Shell: zsh\n",
+		"Shell: " + procgroup.DefaultShell().Name + "\n",
 		"Tool paths are relative to the working directory; the workspace is confined to it",
 	} {
 		if !strings.Contains(a, want) {

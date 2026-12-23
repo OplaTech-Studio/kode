@@ -25,6 +25,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/lsp"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -704,7 +705,15 @@ func (r *Router) toolDoctorLines() []string {
 	if r.opts.ToolPacks != "" {
 		lines = append(lines, "  [ok] tool packs: "+r.opts.ToolPacks)
 	}
-	for _, bin := range []string{"zsh", "rg", "gofmt"} {
+	switch sh := procgroup.FindShell(r.opts.LookPath); {
+	case sh.Path == "":
+		lines = append(lines, "  [warn] shell: none of zsh, bash and sh found in PATH; commands cannot run")
+	case sh.Name == "zsh":
+		lines = append(lines, "  [ok] shell zsh: "+r.shortPath(sh.Path))
+	default:
+		lines = append(lines, fmt.Sprintf("  [info] shell %s: %s (zsh not found in PATH)", sh.Name, r.shortPath(sh.Path)))
+	}
+	for _, bin := range []string{"rg", "gofmt"} {
 		if path, err := r.opts.LookPath(bin); err == nil {
 			lines = append(lines, fmt.Sprintf("  [ok] tool %s: %s", bin, r.shortPath(path)))
 		} else {

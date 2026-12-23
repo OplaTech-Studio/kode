@@ -74,7 +74,7 @@ func TestRunUserCommandRunsLikeTheUsersShell(t *testing.T) {
 		}
 	}
 	spec := specs[0]
-	if spec.Path != "zsh" || !slices.Equal(spec.Args, []string{"-c", "ls"}) || spec.Dir != env.ws.WorktreeRoot {
+	if spec.Path != procgroup.DefaultShell().Name || !slices.Equal(spec.Args, []string{"-c", "ls"}) || spec.Dir != env.ws.WorktreeRoot {
 		t.Fatalf("spec = %+v, want zsh -c in the worktree %s", spec, env.ws.WorktreeRoot)
 	}
 	joined := "\n" + strings.Join(spec.Env, "\n") + "\n"

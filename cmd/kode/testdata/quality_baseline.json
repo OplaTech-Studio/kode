@@ -2301,7 +2301,7 @@
     {
       "rule": "func-lines",
       "key": "internal/tools:shellTool.Execute",
-      "value": 199,
+      "value": 194,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
