@@ -101,6 +101,11 @@ func printUsage(w io.Writer) {
 		"      --version                 Print the kode version and exit\n"+
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
 		"denied and reported on stderr. Use --allow or --permission-mode to permit it.\n"+
+		"Text piped or redirected into kode -p is attached to the prompt as data, up to\n"+
+		"256 KiB: git diff | kode -p \"review this\". An open pipe that stays silent for\n"+
+		"3 seconds is ignored; end the command with - to wait for slow input instead, and\n"+
+		"give kode < /dev/null in a loop that reads its own list from stdin. kode -p -\n"+
+		"takes the prompt itself from stdin.\n"+
 		"A -p prompt starting with ! goes to the model as text; bash mode (! on an\n"+
 		"empty input) is for interactive sessions only.\n"+
 		"\nExit codes:\n"+
@@ -179,12 +184,10 @@ func parseFlags(args []string) (cliOptions, error) {
 	}
 	// A plain argument opens the session with it as the first message; after
 	// -p the words that follow belong to the one-shot prompt.
-	if rest := strings.Join(fs.Args(), " "); rest != "" {
-		if opts.PrintPrompt != "" {
-			opts.PrintPrompt += " " + rest
-		} else {
-			opts.InitialPrompt = rest
-		}
+	if opts.PrintPrompt != "" {
+		opts.PrintPrompt, opts.ReadStdin = printPromptArg(opts.PrintPrompt, fs.Args())
+	} else {
+		opts.InitialPrompt = strings.Join(fs.Args(), " ")
 	}
 	format, err := normalizeOutputFormat(opts.OutputFormat)
 	if err != nil {

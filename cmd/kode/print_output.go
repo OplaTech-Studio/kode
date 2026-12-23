@@ -689,7 +689,7 @@ func runStructuredOneShotPrint(
 	stdout io.Writer,
 	format string,
 	resumeSelector string,
-	prompt string,
+	in printInput,
 	startedAt time.Time,
 	nowFn func() time.Time,
 ) error {
@@ -752,7 +752,7 @@ func runStructuredOneShotPrint(
 	if err := instance.fireSessionStart(ctx, sess, startSource); err != nil {
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
-	resolvedPrompt, err := expandOneShotPrompt(ctx, instance, status, activity, prompt)
+	resolvedPrompt, err := in.expand(ctx, instance, status, activity)
 	if err != nil {
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}

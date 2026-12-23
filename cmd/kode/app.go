@@ -47,7 +47,10 @@ type cliOptions struct {
 	HomeDir       string
 	ModelOverride string
 	PrintPrompt   string
-	OutputFormat  string // --output-format: text (default), json or stream-json
+	// ReadStdin (a lone - at the end of a -p command) reads standard input to
+	// its end, however long that takes.
+	ReadStdin    bool
+	OutputFormat string // --output-format: text (default), json or stream-json
 	// InitialPrompt, given as a plain argument, is sent as the first message
 	// of the interactive session.
 	InitialPrompt  string
@@ -420,14 +423,21 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 		for _, n := range instance.Config.Notices {
 			status.Warn(n)
 		}
+		in, err := readPrintInput(ctx, opts, stdin, status)
+		if err != nil {
+			if jsonMode {
+				writeStartupErrorJSON(stdout, startedAt, nowFn, err)
+			}
+			return err
+		}
 		activity := ui.NewActivity(status, false, nil)
 		if jsonMode {
-			return runStructuredOneShotPrint(ctx, instance, approver, status, activity, stdout, outputFormat, opts.ResumeSession, opts.PrintPrompt, startedAt, nowFn)
+			return runStructuredOneShotPrint(ctx, instance, approver, status, activity, stdout, outputFormat, opts.ResumeSession, in, startedAt, nowFn)
 		}
 		if err := instance.attachTools(ctx, approver, activity); err != nil {
 			return err
 		}
-		return runOneShotPrint(ctx, instance, approver, renderer, status, activity, opts.ResumeSession, opts.PrintPrompt)
+		return runOneShotPrint(ctx, instance, approver, renderer, status, activity, opts.ResumeSession, in)
 	}
 
 	return runInteractiveREPL(ctx, instance, renderer, styles, stdin, stdout, opts)

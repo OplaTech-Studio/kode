@@ -16,7 +16,7 @@ import (
 // errTurnIncomplete makes -p exit non-zero when the turn has no normal answer.
 var errTurnIncomplete = errors.New("turn ended without a final answer")
 
-func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver, renderer, status *ui.Renderer, activity *ui.Activity, resumeSelector, prompt string) error {
+func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver, renderer, status *ui.Renderer, activity *ui.Activity, resumeSelector string, in printInput) error {
 	sess, loop, err := instance.newAgentLoop(approver, activityHooks(activity, "[sub-agent] "))
 	if err != nil {
 		return err
@@ -64,7 +64,7 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return flushStream()
 	}
-	resolvedPrompt, err := expandOneShotPrompt(ctx, instance, status, activity, prompt)
+	resolvedPrompt, err := in.expand(ctx, instance, status, activity)
 	if err != nil {
 		return err
 	}

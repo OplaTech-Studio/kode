@@ -129,6 +129,7 @@ cd your-project
 kode             # interactive session
 kode "why does TestRetry flake?"   # start a session with a first message
 kode -p "summarize internal/agent" # answer once and exit
+git diff | kode -p "review this"   # piped text is attached as data
 ```
 
 `kode init` writes `~/.kode/config.yaml` and keeps the key in `~/.kode/.env`. Inside a session, `/setup` runs the same wizard and `/doctor` checks the provider, the sandbox and the tools. When you quit, kode prints `kode --resume <id>` to pick the session up again.
@@ -226,7 +227,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - Background processes (`bash` with `run_in_background`, `bash_output`, `bash_kill`): run up to 8 long-lived commands in their own process group inside the OS sandbox under the same permission rules (starting one always asks, so `-p` refuses it), inspect or stop them from `/bashes`, and reap the whole group on exit.
 - Post-edit hooks in YAML (for example `gofmt -w {file}` on `*.go`), run inside the sandbox.
 - Lifecycle hooks on `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `PreCompact` and `Notification`: JSON event payload on stdin, exit `2` to block, `PreToolUse` `updated_input` re-evaluated by permissions and shown on the tool line, project hooks gated by folder trust inside the OS sandbox, and project hooks run before your global hooks so your own hooks judge the final input. A `PreToolUse` `ask` always reaches you: tools without their own dialog (`mcp__*`, `browser_*`, `debug_*` included) show a confirmation naming the call, and `-p` refuses the call.
-- `kode -p` for scripts: approvals cannot be answered there, so anything that needs one is denied and reported on stderr unless `--allow` or `--permission-mode` permits it.
+- `kode -p` for scripts: approvals cannot be answered there, so anything that needs one is denied and reported on stderr unless `--allow` or `--permission-mode` permits it. Text piped or redirected into it (up to 256 KiB) is attached to the prompt as untrusted data; a pipe that stays silent for 3 seconds is ignored with a notice, a trailing `-` waits for slow input (`go test ./... | kode -p "why does it fail" -`), and `kode -p -` reads the prompt itself from stdin.
 - Structured `-p` output with `--output-format text|json|stream-json`: `json` writes one result object (session ID, token usage, cost, turn count, duration) and `stream-json` writes NDJSON `system/init`, `assistant`, `tool_use`, `tool_result` and `result` events on stdout with notices on stderr; exits `0` on success, `1` on runtime or incomplete-turn errors and `2` on invalid flags.
 
 ## Architecture
