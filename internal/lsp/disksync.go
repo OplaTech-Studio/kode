@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"context"
+	"fmt"
 	"path"
 	"path/filepath"
 	"slices"
@@ -84,6 +85,30 @@ func (m *Manager) syncDisk(ctx context.Context, client *Client, lang, target str
 		}
 	}
 	client.disk = now
+	return nil
+}
+
+// sameOnDisk fails when one of the files is no longer as the server last heard
+// of it: what the server worked out would then land in the wrong places.
+func (m *Manager) sameOnDisk(ctx context.Context, f openFile, rels []string) error {
+	unlock, err := m.lockDoc(ctx, "files on disk for "+f.lang)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	now, err := m.languageFiles(ctx, f.lang)
+	if err != nil {
+		return err
+	}
+	for _, rel := range rels {
+		stamp, watched := now[rel]
+		if !watched {
+			return fmt.Errorf("the server wants to change %s, which kode does not watch: it is ignored by git or no source file of the language", rel)
+		}
+		if f.client.disk[rel] != stamp {
+			return fmt.Errorf("%s changed meanwhile; try again", rel)
+		}
+	}
 	return nil
 }
 

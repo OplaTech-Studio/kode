@@ -136,7 +136,7 @@ func optionsIn(out string) []string {
 	return opts
 }
 
-func TestApproveDeleteAndMoveDialogs(t *testing.T) {
+func TestApproveDialogsOfChangesToFiles(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		req  ui.EditPrompt
@@ -145,6 +145,9 @@ func TestApproveDeleteAndMoveDialogs(t *testing.T) {
 		{ui.EditPrompt{Operation: "delete_file", Path: "a.go", OldContent: "gone\n"}, []string{"Delete file · a.go", "-gone", "Do you want to delete a.go?"}},
 		{ui.EditPrompt{Operation: "delete_file", Path: "a.png", OldContent: "\x89\x00\x01"}, []string{"Delete file · a.png", "binary file, 3 bytes"}},
 		{ui.EditPrompt{Operation: "move_file", Path: "d/a.go", OldContent: "same\n", NewPath: "e/b\u202e.go"}, []string{"Move file · d/a.go", `to e/b\u202e.go`, "Do you want to move a.go?"}},
+		{ui.EditPrompt{Operation: "lsp_edit", Path: "a.go", OldContent: "f\n", NewContent: "g\n", Also: []ui.FileDiff{
+			{Path: "d/b\x1b[2J.go", OldContent: "same\nf()\n", NewContent: "same\ng()\n"}, {Path: "c.go", OldContent: "x f\n", NewContent: "x g\n"},
+		}}, []string{"Edit files · a.go and 2 more", "-f", "+g", `d/b\x1b[2J.go`, "-f()", "+g()", "c.go", "Do you want to make these edits to 3 files?"}},
 	} {
 		p, out := answered("1", 80)
 		if res, err := p.ApproveEdit(context.Background(), tc.req); err != nil || !res.Approved {
@@ -155,7 +158,7 @@ func TestApproveDeleteAndMoveDialogs(t *testing.T) {
 				t.Errorf("dialog missing %q:\n%s", s, out.String())
 			}
 		}
-		if strings.Contains(out.String(), "same") {
+		if len(tc.req.Also) == 0 && strings.Contains(out.String(), "same") {
 			t.Errorf("a move shows the content:\n%s", out.String())
 		}
 	}

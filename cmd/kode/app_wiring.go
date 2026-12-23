@@ -146,7 +146,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		return fail(err)
 	}
 	opened = append(opened, reg)
-	if err := reg.RegisterProvider(ctx, lsp.NewProvider(lspMgr, a.Authorizer)); err != nil {
+	if err := reg.RegisterProvider(ctx, lsp.NewProvider(lspMgr, a.Authorizer, reg.ChangeFiles)); err != nil {
 		return fail(err)
 	}
 	dapApprover, _ := approver.(dap.Approver)

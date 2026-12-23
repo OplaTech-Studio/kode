@@ -21,7 +21,7 @@ var optionalPacks = []string{config.PackWeb, config.PackBrowser, config.PackDebu
 var packTools = map[string][]string{
 	config.PackCore: {
 		"ask_user", "bash", "bash_kill", "bash_output", "delete_file", "edit_file", "explore_codebase", "glob", "grep",
-		"lsp_query", "memory_search", "memory_upsert", "move_file", "read_file", "read_outline", "semantic_search",
+		"lsp_edit", "lsp_query", "memory_search", "memory_upsert", "move_file", "read_file", "read_outline", "semantic_search",
 		"skill", "task", "todo_write", "write_file",
 	},
 	config.PackWeb: {"web_fetch", "web_search"},

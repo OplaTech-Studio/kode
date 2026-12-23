@@ -161,7 +161,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			return fail(err)
 		}
 		opened = append(opened, wtReg)
-		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP, a.Authorizer)); err != nil {
+		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP, a.Authorizer, wtReg.ChangeFiles)); err != nil {
 			return fail(err)
 		}
 		if err := wtReg.RegisterProvider(ctx, dap.NewProvider(wtDAP)); err != nil {

@@ -77,23 +77,28 @@ func (s *sharedFSState) resolveRemoval(ctx context.Context, ac AgentContext, op 
 	if rm.from, denied = s.resolveChange(ctx, ac, args.Path); denied != nil {
 		return rm, denied
 	}
-	if ac.Authorizer != nil {
-		dec, reason := ac.Authorizer.CheckRead(filepath.ToSlash(rm.from.relPath))
-		if dec != agent.DecisionDeny {
-			loc, err := s.locate(rm.from.relPath)
-			if err != nil {
-				return rm, &CallOutput{Content: fmt.Sprintf("%s: %v", op, err), IsError: true}
-			}
-			reason = s.resolvedReadDeny(ac.Authorizer, loc)
-		}
-		if reason != "" {
-			return rm, &CallOutput{Content: op + ": " + reason, IsError: true}
-		}
+	if reason := s.hiddenFrom(ac, rm.from.relPath); reason != "" {
+		return rm, &CallOutput{Content: op + ": " + reason, IsError: true}
 	}
 	if op == moveFileName {
 		rm.to, denied = s.resolveChange(ctx, ac, args.NewPath)
 	}
 	return rm, denied
+}
+
+// hiddenFrom returns why the agent may not read a workspace file, or "".
+func (s *sharedFSState) hiddenFrom(ac AgentContext, relPath string) string {
+	if ac.Authorizer == nil {
+		return ""
+	}
+	if dec, reason := ac.Authorizer.CheckRead(filepath.ToSlash(relPath)); dec == agent.DecisionDeny {
+		return reason
+	}
+	loc, err := s.locate(relPath)
+	if err != nil {
+		return err.Error()
+	}
+	return s.resolvedReadDeny(ac.Authorizer, loc)
 }
 
 func (t *removeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {

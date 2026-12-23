@@ -769,6 +769,7 @@ var toolDisplayNames = map[string]string{
 	"write_file":         "Write",
 	"delete_file":        "Delete",
 	"move_file":          "Move",
+	"lsp_edit":           "Refactor",
 	"grep":               "Search",
 	"glob":               "Glob",
 	"explore_codebase":   "Explore",

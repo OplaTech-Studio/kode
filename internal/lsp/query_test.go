@@ -92,7 +92,7 @@ func TestQueryActions(t *testing.T) {
 
 		{"a server without the feature", `"action":"implementation","line":1,"column":1`, nil, "lsp_query failed: gopls does not support implementation"},
 		{"an unknown action", `"action":"rename"`, nil,
-			`lsp_query failed: unknown lsp_query action "rename" (want definition, references, implementation, hover, call_hierarchy, document_symbol, workspace_symbol, diagnostics)`},
+			`lsp_query failed: unknown lsp_query action "rename" (want definition, references, implementation, hover, call_hierarchy, document_symbol, workspace_symbol, diagnostics, code_action)`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -114,7 +114,7 @@ func TestQueryActions(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			list, err := lsp.NewProvider(env.mgr, auth).Tools(t.Context())
+			list, err := lsp.NewProvider(env.mgr, auth, nil).Tools(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}

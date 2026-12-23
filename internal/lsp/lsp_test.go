@@ -765,8 +765,8 @@ func TestDisabledLanguageServersNeverSpawnAndKeepTheToolList(t *testing.T) {
 	if n := env.spawns.Load(); n != 0 {
 		t.Fatalf("disabled lsp spawned %d servers", n)
 	}
-	toolList, err := lsp.NewProvider(env.mgr, nil).Tools(ctx)
-	if err != nil || len(toolList) != 1 || toolList[0].Spec().Name != "lsp_query" {
+	toolList, err := lsp.NewProvider(env.mgr, nil, nil).Tools(ctx)
+	if err != nil || len(toolList) != 2 || toolList[0].Spec().Name != "lsp_query" || toolList[1].Spec().Name != "lsp_edit" {
 		t.Fatalf("tool list must not depend on lsp.enabled: %v %v", toolList, err)
 	}
 }
@@ -1289,7 +1289,7 @@ func TestEditHookReformatThenLSPSyncPipelineAndLSPQueryTool(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = reg.Close() })
 
-	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr, nil)); err != nil {
+	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr, nil, reg.ChangeFiles)); err != nil {
 		t.Fatalf("RegisterProvider(lsp): %v", err)
 	}
 

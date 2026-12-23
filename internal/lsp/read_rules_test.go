@@ -31,7 +31,7 @@ func TestQueryToolHonorsReadDenyRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := lsp.NewProvider(env.mgr, auth).Tools(context.Background())
+	list, err := lsp.NewProvider(env.mgr, auth, nil).Tools(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

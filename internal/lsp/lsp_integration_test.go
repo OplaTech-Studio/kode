@@ -104,7 +104,7 @@ func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reg.Close() })
-	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr, nil)); err != nil {
+	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr, nil, reg.ChangeFiles)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -296,7 +296,7 @@ func realServers(t *testing.T, cfg config.Config, files map[string]string) (*lsp
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reg.Close() })
-	if err := reg.RegisterProvider(t.Context(), lsp.NewProvider(env.mgr, auth)); err != nil {
+	if err := reg.RegisterProvider(t.Context(), lsp.NewProvider(env.mgr, auth, reg.ChangeFiles)); err != nil {
 		t.Fatal(err)
 	}
 	return env, reg
@@ -355,6 +355,44 @@ const door = secret.Key
 		if tc.absent != "" && strings.Contains(out.Content, tc.absent) {
 			t.Errorf("%s shows %q:\n%s", tc.query, tc.absent, out.Content)
 		}
+	}
+}
+
+func TestIntegrationRealGoplsRenamesAndFixes(t *testing.T) {
+	needServer(t, "gopls")
+	cfg := config.DefaultConfig()
+	cfg.Permissions.DefaultMode = "acceptEdits"
+	env, reg := realServers(t, cfg, map[string]string{
+		"go.mod":    "module example.com/demo\n\ngo 1.24\n",
+		"a.go":      "package demo\n\nfunc Helper(x int) int { return x }\n\ntype T struct{ A int }\n\nvar v = T{}\n\nfunc g() { println(\"é𝄞\", Helper(1)); /* 𝄞 */ Helper(2) }\n",
+		"b/b.go":    "package b\n\nimport \"example.com/demo\"\n\nvar X = demo.Helper(3)\n",
+		"a_test.go": "package demo\n\nimport \"testing\"\n\nfunc TestHelper(t *testing.T) { Helper(4) }\n",
+	})
+	callTool(t, reg, "read_file", map[string]any{"path": "a.go"})
+	// The second call on the line, after characters of two and four bytes.
+	if out := callTool(t, reg, "lsp_edit", map[string]any{"action": "rename", "path": "a.go", "line": 9, "column": 48, "new_name": "Assist"}); out.IsError {
+		t.Fatal(out.Content)
+	}
+	for rel, want := range map[string]string{
+		"a.go":      "func g() { println(\"é𝄞\", Assist(1)); /* 𝄞 */ Assist(2) }",
+		"b/b.go":    "demo.Assist(3)",
+		"a_test.go": "Assist(4)",
+	} {
+		if got := env.readFile(t, rel); !strings.Contains(got, want) || strings.Contains(got, "Helper(") && rel != "a_test.go" {
+			t.Errorf("%s after the rename:\n%s", rel, got)
+		}
+	}
+	if out := callTool(t, reg, "lsp_query", map[string]any{"action": "code_action", "path": "a.go", "line": 7, "column": 10}); !strings.Contains(out.Content, `"Fill T"`) {
+		t.Errorf("code actions: %s", out.Content)
+	}
+	if out := callTool(t, reg, "lsp_edit", map[string]any{"action": "code_action", "path": "a.go", "line": 7, "column": 10, "title": "Fill T"}); out.IsError {
+		t.Error(out.Content)
+	}
+	if got := env.readFile(t, "a.go"); !strings.Contains(got, "var v = T{\n\tA: 0,\n}\n") {
+		t.Errorf("a.go after the action:\n%s", got)
+	}
+	if out := callTool(t, reg, "lsp_edit", map[string]any{"action": "rename", "path": "a.go", "line": 3, "column": 6, "new_name": "1st"}); !out.IsError || !strings.Contains(out.Content, "1st") {
+		t.Errorf("a name that is none: %+v", out)
 	}
 }
 

@@ -556,7 +556,7 @@ const maxRewrittenArgsNote = 1024
 // in confirmHookAsk.
 func handlesHookAsk(name string) bool {
 	switch name {
-	case "bash", "edit_file", "write_file", "delete_file", "move_file", "web_fetch", "web_search",
+	case "bash", "edit_file", "write_file", "delete_file", "move_file", "lsp_edit", "web_fetch", "web_search",
 		"browser_open", "browser_click", "debug_start", "debug_break", "debug_eval":
 		return true
 	}

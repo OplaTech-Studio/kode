@@ -217,7 +217,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
         project_files: ["compile_commands.json"]  # optional: changes to them reach the server
         # also optional: language_id, init_options
   ```
-- `lsp_query` asks them for definitions, references, implementations, types and documentation, callers and callees, the symbols of a file or of the project, and diagnostics.
+- `lsp_query` asks them for definitions, references, implementations, types and documentation, callers and callees, the symbols of a file or of the project, and diagnostics. `lsp_edit` lets them rename a symbol in every file that uses it, or apply one of their fixes and refactorings, as one change: one approval with the diff of every file, all files or none, undone by `/rewind`.
 - Debug Adapter Protocol, with the `debug` tool pack on (`debug_start`, `debug_break`, `debug_continue`, `debug_step`, `debug_stack`, `debug_eval`, `debug_stop`) with Delve (`dlv dap`) for Go: runs inside the OS sandbox after project and adapter trust, pins the stop location and top locals above the input box while paused, and inspects or stops sessions from `/debug`.
 
 ### Memory

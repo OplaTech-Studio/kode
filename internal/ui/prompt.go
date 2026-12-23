@@ -52,12 +52,17 @@ type EditPrompt struct {
 	NewContent string
 	// NewPath is where move_file puts the file; its content stays the same.
 	NewPath string
+	// Also are the other files the same change touches, as a rename does.
+	Also []FileDiff
 	// Recheck, when set, asks the permission policy again once the dialog's
 	// turn comes (it may wait behind other agents' dialogs): true means an
 	// answer given meanwhile ("allow all edits") now allows the edit, so it is
 	// approved without asking.
 	Recheck func() bool
 }
+
+// FileDiff is the change of one file.
+type FileDiff struct{ Path, OldContent, NewContent string }
 
 // ShellPrompt describes a pending shell command requiring user review.
 type ShellPrompt struct {
@@ -391,12 +396,17 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 	case "pin to":
 		what, question = "Pin to memory", "Do you want to pin this line?"
 	}
+	where := req.Path
+	if n := len(req.Also); n > 0 {
+		what, question = "Edit files", fmt.Sprintf("Do you want to make these edits to %d files?", n+1)
+		where += fmt.Sprintf(" and %d more", n)
+	}
 	options := []dialogOption{{label: "Yes", choice: ChoiceYes}}
 	if !req.NoAutoEdit {
 		options = append(options, dialogOption{label: "Yes, allow all edits this session", choice: ChoiceAutoEdit})
 	}
 	res, err := p.decide(ctx, &approvalDialog{
-		title: dialogTitle(req.AgentName, what+" · "+req.Path),
+		title: dialogTitle(req.AgentName, what+" · "+where),
 		body: indented(func(w int) []string {
 			switch {
 			case req.NewPath != "":
@@ -404,7 +414,12 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 			case strings.ContainsRune(req.OldContent, 0):
 				return []string{fmt.Sprintf("binary file, %d bytes", len(req.OldContent))}
 			}
-			return diffRows(req.Path, req.OldContent, req.NewContent, w, p.styles)
+			rows := diffRows(req.Path, req.OldContent, req.NewContent, w, p.styles)
+			for _, f := range req.Also {
+				rows = append(append(rows, ""), textRows(w, f.Path)...)
+				rows = append(rows, diffRows(f.Path, f.OldContent, f.NewContent, w, p.styles)...)
+			}
+			return rows
 		}),
 		question: question,
 		options:  append(options, refuseOption),

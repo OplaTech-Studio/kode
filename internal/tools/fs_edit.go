@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -286,7 +287,7 @@ func (s *sharedFSState) resolveChange(ctx context.Context, ac AgentContext, rawP
 	return changeTarget{relPath, trackerKey, decision == agent.DecisionAsk || s.forcedEditAsk(ctx, relPath)}, nil
 }
 
-// promptEditApproval asks about the change in req, whose Path is as resolved.
+// promptEditApproval asks about the change in req, whose paths are as resolved.
 func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext, req ui.EditPrompt) (*CallOutput, error) {
 	op, relPath := req.Operation, req.Path
 	if s.approver == nil || !s.approver.CanAnswer() {
@@ -298,9 +299,15 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 
 	s.hooks.NotifyApprovalNeeded(ctx, op+" requires approval: "+filepath.ToSlash(relPath))
 	req.AgentName, req.IsSubagent, req.Path = ac.Name, ac.IsSubagent, filepath.ToSlash(relPath)
+	paths := []string{relPath}
+	for _, other := range req.Also {
+		paths = append(paths, other.Path)
+	}
 	// A forced ask holds even when the policy allows the edit.
 	req.Recheck = func() bool {
-		return !s.forcedEditAsk(ctx, relPath) && ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionAllow
+		return !slices.ContainsFunc(paths, func(p string) bool {
+			return s.forcedEditAsk(ctx, p) || ac.Authorizer == nil || ac.Authorizer.CheckEdit(p) != agent.DecisionAllow
+		})
 	}
 	res, err := s.approver.ApproveEdit(ctx, req)
 	if err != nil {
@@ -366,10 +373,7 @@ func (s *sharedFSState) commitLockedWrite(
 	}
 	parts := append([]string{done}, res.hook.notices...)
 	if res.contentB != res.contentA {
-		hookLabel := strings.Join(res.hook.ranNames, ", ")
-		if hookLabel == "" {
-			hookLabel = "post_edit"
-		}
+		hookLabel := res.hook.label()
 		parts = append(parts,
 			fmt.Sprintf("file reformatted by hook (%s); updated region:\n%s",
 				hookLabel,
@@ -458,24 +462,32 @@ func (s *sharedFSState) writeLocked(
 		s.checkpoints.recordPostWrite(relPath, []byte(contentA))
 	}
 
-	// An interrupted hook may already have rewritten the file: record what is
-	// on disk for rewind before giving up. The agent gets no result, so its
-	// read of the file is left stale.
-	hookOutcome, hookErr := s.hooks.RunPostEdit(ctx, relPath)
-	bytesB, _, existsAfter, afterErr := s.readForWrite(relPath)
-	if afterErr != nil || !existsAfter {
-		bytesB = []byte(contentA)
-	}
-	if s.checkpoints != nil {
-		s.checkpoints.recordPostWrite(relPath, bytesB)
-	}
+	hookOutcome, contentB, hookErr := s.runPostEdit(ctx, relPath, contentA)
 	if hookErr != nil {
 		return lockedWriteResult{}, hookErr
 	}
 	if ac.ReadTracker != nil {
-		ac.ReadTracker.Record(trackerKey, sha256Bytes(bytesB))
+		ac.ReadTracker.Record(trackerKey, sha256Bytes([]byte(contentB)))
 	}
-	return lockedWriteResult{hook: hookOutcome, oldContent: string(diskBytes), contentA: contentA, contentB: string(bytesB)}, nil
+	return lockedWriteResult{hook: hookOutcome, oldContent: string(diskBytes), contentA: contentA, contentB: contentB}, nil
+}
+
+// runPostEdit runs the post-edit hooks on a file that now holds written and
+// returns what it holds after them. An interrupted hook may already have
+// rewritten the file, so rewind learns what is on disk in every case; the agent
+// then gets no result, and its read of the file is left stale.
+func (s *sharedFSState) runPostEdit(ctx context.Context, relPath, written string) (hookRunOutcome, string, error) {
+	outcome, err := s.hooks.RunPostEdit(ctx, relPath)
+	after, _, exists, readErr := s.readForWrite(relPath)
+	if readErr != nil || !exists {
+		after = []byte(written)
+	}
+	s.checkpoints.recordPostWrite(relPath, after)
+	return outcome, string(after), err
+}
+
+func (o hookRunOutcome) label() string {
+	return cmp.Or(strings.Join(o.ranNames, ", "), "post_edit")
 }
 
 // lockForChange takes the per-path locks of keys, in the same order for every

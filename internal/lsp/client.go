@@ -61,7 +61,10 @@ type Diagnostic struct {
 	Range    Range  `json:"range"`
 	Severity int    `json:"severity"` // 1=Error, 2=Warning, 3=Information, 4=Hint
 	Source   string `json:"source,omitempty"`
-	Message  string `json:"message"`
+	// Code and Data go back to the server when it is asked for a fix.
+	Code    json.RawMessage `json:"code,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Message string          `json:"message"`
 }
 
 type diagSnapshot struct {
@@ -194,6 +197,7 @@ func (c *Client) Initialize(ctx context.Context, rootURI, workspaceName string, 
 			"workspace": map[string]any{
 				"configuration": true,
 				"symbol":        map[string]any{},
+				"workspaceEdit": map[string]any{"documentChanges": true},
 			},
 			"textDocument": map[string]any{
 				"synchronization": map[string]any{
@@ -210,6 +214,15 @@ func (c *Client) Initialize(ctx context.Context, rootURI, workspaceName string, 
 				"implementation": map[string]any{"linkSupport": true},
 				"hover":          map[string]any{"contentFormat": []string{"plaintext", "markdown"}},
 				"callHierarchy":  map[string]any{},
+				"rename":         map[string]any{},
+				"codeAction": map[string]any{
+					"codeActionLiteralSupport": map[string]any{"codeActionKind": map[string]any{
+						"valueSet": []string{"", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite", "source", "source.organizeImports"},
+					}},
+					"dataSupport":     true,
+					"disabledSupport": true,
+					"resolveSupport":  map[string]any{"properties": []string{"edit"}},
+				},
 				"documentSymbol": map[string]any{"hierarchicalDocumentSymbolSupport": true},
 			},
 		},

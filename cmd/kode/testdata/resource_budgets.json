@@ -3,24 +3,24 @@
     {
       "mode": "print",
       "system_bytes": 1260,
-      "tool_schema_bytes": 13361,
-      "tools": 22,
-      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot; 49 bytes say that read_file shows images, PDFs and notebooks"
+      "tool_schema_bytes": 13991,
+      "tools": 23,
+      "reason": "lsp_edit (630 bytes): a rename in N files is one call instead of N reads and N edits, and misses no use; the six new actions of lsp_query took no more bytes, as its descriptions were shortened"
     },
     {
       "mode": "interactive",
       "system_bytes": 1336,
-      "tool_schema_bytes": 14455,
-      "tools": 24,
-      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot; 49 bytes say that read_file shows images, PDFs and notebooks"
+      "tool_schema_bytes": 15085,
+      "tools": 25,
+      "reason": "lsp_edit (630 bytes): a rename in N files is one call instead of N reads and N edits, and misses no use; the six new actions of lsp_query took no more bytes, as its descriptions were shortened"
     }
   ],
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 12506,
-      "tools": 20,
-      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot; 49 bytes say that read_file shows images, PDFs and notebooks"
+      "tool_schema_bytes": 13135,
+      "tools": 21,
+      "reason": "lsp_edit (630 bytes): a rename in N files is one call instead of N reads and N edits, and misses no use; the six new actions of lsp_query took no more bytes, as its descriptions were shortened"
     },
     {
       "pack": "web",

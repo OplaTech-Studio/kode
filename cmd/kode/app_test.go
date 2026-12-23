@@ -462,8 +462,8 @@ func TestREPLShiftTabCyclesPermissionModeAndToolsRegistered(t *testing.T) {
 	if err := instance.attachTools(context.Background(), nil, nil); err != nil {
 		t.Fatalf("attachTools: %v", err)
 	}
-	if got := len(instance.Tools.Specs()); got != 20 {
-		t.Fatalf("len(Tools.Specs()) = %d, want 20 tools (13 core + 2 codeindex + 2 memory + 1 artifact + 1 lsp + 1 skill; browser and debug are off by default and headless attach omits artifact_write and plan_submit)", got)
+	if got := len(instance.Tools.Specs()); got != 21 {
+		t.Fatalf("len(Tools.Specs()) = %d, want 21 tools (13 core + 2 codeindex + 2 memory + 1 artifact + 2 lsp + 1 skill; browser and debug are off by default and headless attach omits artifact_write and plan_submit)", got)
 	}
 	if _, statErr := os.Stat(instance.Workspace.StateDBPath); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Fatalf("StateDBPath must remain uncreated until first index/memory call, stat err = %v", statErr)
@@ -1400,8 +1400,8 @@ func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {
 	if err := instance.attachTools(context.Background(), headless, nil); err != nil {
 		t.Fatalf("attachTools: %v", err)
 	}
-	if got := len(instance.Tools.Specs()); got != 35 {
-		t.Fatalf("len(Tools.Specs()) = %d, want 35 with every pack and web_search on (headless: no artifact_write or plan_submit)", got)
+	if got := len(instance.Tools.Specs()); got != 36 {
+		t.Fatalf("len(Tools.Specs()) = %d, want 36 with every pack and web_search on (headless: no artifact_write or plan_submit)", got)
 	}
 	if _, ok := instance.Tools.Get("web_search"); !ok {
 		t.Fatal("expected web_search tool registered when web.search is configured")

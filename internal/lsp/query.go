@@ -49,21 +49,34 @@ type QueryRequest struct {
 
 type queryOperation struct {
 	name QueryAction
-	// positioned operations are about the symbol at Line and Column.
-	positioned bool
-	run        func(*Manager, context.Context, QueryRequest, openFile) (string, error)
+	run  func(*Manager, context.Context, QueryRequest, openFile) (string, error)
 }
 
 // queryActions are the operations of lsp_query, in the order of its schema.
 var queryActions = []queryOperation{
-	{QueryDefinition, true, (*Manager).locations},
-	{QueryReferences, true, (*Manager).locations},
-	{QueryImplementation, true, (*Manager).locations},
-	{QueryHover, true, (*Manager).hover},
-	{QueryCallHierarchy, true, (*Manager).callHierarchy},
-	{QueryDocumentSymbol, false, (*Manager).documentSymbols},
-	{QueryWorkspaceSymbol, false, (*Manager).workspaceSymbols},
-	{QueryDiagnostics, false, (*Manager).diagnostics},
+	{QueryDefinition, (*Manager).locations},
+	{QueryReferences, (*Manager).locations},
+	{QueryImplementation, (*Manager).locations},
+	{QueryHover, (*Manager).hover},
+	{QueryCallHierarchy, (*Manager).callHierarchy},
+	{QueryDocumentSymbol, (*Manager).documentSymbols},
+	{QueryWorkspaceSymbol, (*Manager).workspaceSymbols},
+	{QueryDiagnostics, (*Manager).diagnostics},
+	{editCodeAction, (*Manager).listCodeActions},
+}
+
+// position returns where in content the request points. The actions about a
+// whole file or project point at its start, and a code action needs no column.
+func (r QueryRequest) position(content string) (Position, error) {
+	switch r.Action {
+	case QueryDocumentSymbol, QueryWorkspaceSymbol, QueryDiagnostics:
+		return Position{}, nil
+	case editCodeAction:
+		if r.Column == 0 {
+			r.Column = 1
+		}
+	}
+	return toLSPPosition(content, r.Line, r.Column)
 }
 
 func queryActionNames() []string {
@@ -78,6 +91,7 @@ func queryActionNames() []string {
 type openFile struct {
 	client  *Client
 	server  string // its binary, for messages
+	lang    string
 	rel     string // slash-separated
 	uri     string
 	content string
@@ -103,7 +117,7 @@ func (m *Manager) Query(ctx context.Context, req QueryRequest) (string, error) {
 		return "", errors.New("workspace_symbol needs query, the name to look for")
 	}
 	var out string
-	err := m.onFile(ctx, req, queryActions[i].positioned, func(ctx context.Context, f openFile) error {
+	err := m.onFile(ctx, req, func(ctx context.Context, f openFile) error {
 		var err error
 		out, err = queryActions[i].run(m, ctx, req, f)
 		return err
@@ -116,7 +130,7 @@ func (m *Manager) Query(ctx context.Context, req QueryRequest) (string, error) {
 
 // onFile calls do once the language server of the file in req runs and has the
 // file as it is on disk. The context of do ends after callWait.
-func (m *Manager) onFile(ctx context.Context, req QueryRequest, positioned bool, do func(context.Context, openFile) error) error {
+func (m *Manager) onFile(ctx context.Context, req QueryRequest, do func(context.Context, openFile) error) error {
 	relOS, slashRel, err := m.resolveConfinedPath(req.Path)
 	if err != nil {
 		return err
@@ -133,13 +147,11 @@ func (m *Manager) onFile(ctx context.Context, req QueryRequest, positioned bool,
 		return err
 	}
 	// Bad arguments fail before a server is started for them.
-	if positioned {
-		if _, err := toLSPPosition(initial, req.Line, req.Column); err != nil {
-			return err
-		}
+	if _, err := req.position(initial); err != nil {
+		return err
 	}
 
-	f := openFile{rel: slashRel, uri: m.fileURI(slashRel)}
+	f := openFile{lang: lang, rel: slashRel, uri: m.fileURI(slashRel)}
 	if f.client, f.server, err = m.getOrStart(ctx, lang); err != nil {
 		return err
 	}
@@ -151,10 +163,8 @@ func (m *Manager) onFile(ctx context.Context, req QueryRequest, positioned bool,
 	if err := m.sendFile(opCtx, &f, relOS, langID); err != nil {
 		return err
 	}
-	if positioned {
-		if f.pos, err = toLSPPosition(f.content, req.Line, req.Column); err != nil {
-			return err
-		}
+	if f.pos, err = req.position(f.content); err != nil {
+		return err
 	}
 
 	err = do(opCtx, f)
