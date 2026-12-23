@@ -40,10 +40,17 @@ func updateTrustFile(path string, edit func(*config.MCPTrustFile)) error {
 // file already has one, for this definition or an older one.
 func (m *Manager) updateServerTrust(srv *managedServer, edit func(rec *config.MCPServerTrust, recorded bool)) error {
 	path := m.globalTrustPath
+	folder := false
 	if srv.source.IsProject() {
 		path = m.projectTrustPath
+		m.mu.Lock()
+		folder = m.projectTrusted
+		m.mu.Unlock()
 	}
 	return updateTrustFile(path, func(tf *config.MCPTrustFile) {
+		// The folder answer goes with every record: the file may have been
+		// deleted, or never written, since it was given.
+		tf.ProjectTrusted = tf.ProjectTrusted || folder
 		rec, recorded := tf.Servers[srv.name]
 		edit(&rec, recorded)
 		if tf.Servers == nil {

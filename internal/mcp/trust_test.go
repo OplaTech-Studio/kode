@@ -467,3 +467,43 @@ func TestPinSavedByAnotherSessionHolds(t *testing.T) {
 	}
 	wantFound(t, older)
 }
+
+// The folder answer reaches the trust file with the server's: deleting an
+// unreadable file, as kode says to, loses the first save of it.
+func TestFolderTrustIsSavedWithTheServer(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	env.cfg.ProjectMCP.Servers = map[string]config.MCPServerConfig{"srv": {Command: "fake"}}
+	env.auth = allowAll(t, env, "default", "mcp__srv__lookup")
+	path := config.MCPTrustPath(env.ws)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("servers: [\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	yes := &fakeMCPApprover{
+		canAnswer:       true,
+		approveFolderFn: func(ui.MCPProjectPrompt) (bool, error) { return true, nil },
+		approveServerFn: func(ui.MCPServerPrompt) (bool, error) { return true, nil },
+	}
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t), Approver: yes})
+	if out, err := mgr.TrustServer(context.Background(), "srv"); err == nil {
+		t.Fatalf("TrustServer = %q, want the failed save as an error", out)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.TrustServer(context.Background(), "srv"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next start has nobody to ask.
+	next := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t)})
+	if err := next.DiscoverStartup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if content, isError := callLookup(t, next); isError {
+		t.Fatalf("the trusted server is off after a restart: %s\nnotices: %v", content, next.Notices())
+	}
+}
