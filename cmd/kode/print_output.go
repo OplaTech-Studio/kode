@@ -651,6 +651,9 @@ func resultSubtypeForError(err error) string {
 	if errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted) {
 		return "error_interrupted"
 	}
+	if errors.Is(err, llm.ErrSpendCap) {
+		return "error_max_budget_usd"
+	}
 	return "error_during_execution"
 }
 

@@ -63,6 +63,9 @@ type cliOptions struct {
 	// SystemPrompt replaces kode's own instructions and AppendSystemPrompt
 	// follows them; rules, memory and skills come after either way.
 	SystemPrompt, AppendSystemPrompt string
+	// MaxBudgetUSD stops model requests once this run has cost so much; 0 is
+	// no cap.
+	MaxBudgetUSD float64
 	// AllowedTools and DisallowedTools narrow the tools the session offers;
 	// see tools.ParseToolNames.
 	AllowedTools, DisallowedTools []string
@@ -183,6 +186,12 @@ func newApp(opts cliOptions) (*app, error) {
 	httpClients, llmClients := buildProviderClients(cfg)
 
 	llmRouter, err := llm.NewRouter(llmClients, cfg.Models)
+	if err == nil && opts.MaxBudgetUSD > 0 {
+		if emb := cfg.Models.Embedding; emb.Model != "" && emb.Pricing.InputPer1M <= 0 {
+			cfg.Notices = append(cfg.Notices, "models.embedding has no pricing: --max-budget-usd does not count "+emb.Model)
+		}
+		err = llmRouter.SetSpendCap(opts.MaxBudgetUSD)
+	}
 	if err != nil {
 		_ = logCloser.Close()
 		_ = wsRoot.Close()

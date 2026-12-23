@@ -161,8 +161,6 @@ linters:
       - linters: [unparam]
         text: '^loadConfigBytes - result 0 \(.*\) is never used$'
       - linters: [unparam]
-        text: '^\(\*Router\)\.resolveLocked - requireModel always receives true$'
-      - linters: [unparam]
         text: '^\(\*Client\)\.syncDocument - result 1 \(bool\) is never used$'
       - linters: [unparam]
         text: '^ensureRealDir - perm always receives 0o700 \(448\)$'

@@ -6,8 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -101,6 +103,8 @@ func printUsage(w io.Writer) {
 		"                                files, memory and skills still follow\n"+
 		"      --append-system-prompt <text> Add text after those instructions\n"+
 		"      --max-steps <n>           Cap the steps of one turn (default 40)\n"+
+		"      --max-budget-usd <amount> Stop once this run has cost so much; needs pricing\n"+
+		"                                for every chat model, and the last request may go over\n"+
 		"      --version                 Print the kode version and exit\n"+
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
 		"denied and reported on stderr. Use --allow or --permission-mode to permit it.\n"+
@@ -183,6 +187,14 @@ func parseFlags(args []string) (cliOptions, error) {
 	fs.Var((*toolList)(&opts.DisallowedTools), "disallowed-tools", "take these tools or packs away (repeatable)")
 	fs.Func("system-prompt", "replace kode's own instructions", textFlag(&opts.SystemPrompt))
 	fs.Func("append-system-prompt", "add text after kode's own instructions", textFlag(&opts.AppendSystemPrompt))
+	fs.Func("max-budget-usd", "stop model requests once this run has cost so much", func(v string) error {
+		usd, err := strconv.ParseFloat(v, 64)
+		if err != nil || !(usd > 0) || math.IsInf(usd, 0) {
+			return errors.New("want an amount in US dollars above 0")
+		}
+		opts.MaxBudgetUSD = usd
+		return nil
+	})
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "cap the steps of one turn (0 keeps the default)")
 	if err := fs.Parse(normalizeResumeFlagArgs(args)); err != nil {
 		return cliOptions{}, err

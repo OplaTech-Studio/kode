@@ -41,6 +41,10 @@ type Router struct {
 	mu      sync.RWMutex
 	models  config.ModelsConfig
 	summary UsageSummary
+	// spendCap is the most to spend in USD, 0 for no cap; unmetered is set once
+	// a response under a cap came without usage.
+	spendCap  float64
+	unmetered bool
 }
 
 // NewRouter constructs a Router from named provider clients and model bindings.
@@ -62,7 +66,7 @@ func NewRouter(clients map[string]Client, models config.ModelsConfig) (*Router, 
 func (r *Router) Main() (Client, config.ModelSpec, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.resolveLocked(r.models.Main, true)
+	return r.chatLocked(r.models.Main)
 }
 
 // Fast returns the fast/cheap sub-agent client and model spec, falling back to Main when unset.
@@ -73,7 +77,7 @@ func (r *Router) Fast() (Client, config.ModelSpec, error) {
 	if strings.TrimSpace(spec.Model) == "" {
 		spec = r.models.Main
 	}
-	return r.resolveLocked(spec, true)
+	return r.chatLocked(spec)
 }
 
 // Compact returns the compaction client and model spec, defaulting to Main when unset.
@@ -84,7 +88,7 @@ func (r *Router) Compact() (Client, config.ModelSpec, error) {
 	if strings.TrimSpace(spec.Model) == "" {
 		spec = r.models.Main
 	}
-	return r.resolveLocked(spec, true)
+	return r.chatLocked(spec)
 }
 
 // Choice resolves a model name listed in models.choices to its configured
@@ -97,7 +101,7 @@ func (r *Router) Choice(modelName string) (Client, config.ModelSpec, error) {
 		return nil, config.ModelSpec{}, fmt.Errorf("model %q is not listed in models.choices", modelName)
 	}
 	choice.Vision = false
-	return r.resolveLocked(choice, true)
+	return r.chatLocked(choice)
 }
 
 // Embedding returns the optional embedding client and model spec.
@@ -109,7 +113,7 @@ func (r *Router) Embedding() (client Client, spec config.ModelSpec, configured b
 	if strings.TrimSpace(spec.Model) == "" {
 		return nil, config.ModelSpec{}, false, nil
 	}
-	c, resolved, err := r.resolveLocked(spec, true)
+	c, resolved, err := resolveFrom(r.clients, spec)
 	if err != nil {
 		return nil, config.ModelSpec{}, false, err
 	}
@@ -123,7 +127,7 @@ func (r *Router) Reconfigure(clients map[string]Client, models config.ModelsConf
 		return errors.New("llm router requires at least one provider client")
 	}
 	nextClients := maps.Clone(clients)
-	if _, _, err := resolveFrom(nextClients, models.Main, true); err != nil {
+	if _, _, err := resolveFrom(nextClients, models.Main); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -322,12 +326,17 @@ func (r *Router) Summary() UsageSummary {
 	return r.summary
 }
 
-func (r *Router) resolveLocked(spec config.ModelSpec, requireModel bool) (Client, config.ModelSpec, error) {
-	return resolveFrom(r.clients, spec, requireModel)
+// chatLocked resolves a model for chat requests, which the spend cap covers.
+func (r *Router) chatLocked(spec config.ModelSpec) (Client, config.ModelSpec, error) {
+	client, spec, err := resolveFrom(r.clients, spec)
+	if err != nil {
+		return nil, config.ModelSpec{}, err
+	}
+	return r.cappedLocked(client, spec)
 }
 
-func resolveFrom(clients map[string]Client, spec config.ModelSpec, requireModel bool) (Client, config.ModelSpec, error) {
-	if requireModel && strings.TrimSpace(spec.Model) == "" {
+func resolveFrom(clients map[string]Client, spec config.ModelSpec) (Client, config.ModelSpec, error) {
+	if strings.TrimSpace(spec.Model) == "" {
 		return nil, config.ModelSpec{}, errors.New("model name is empty")
 	}
 	prov := spec.Provider
