@@ -142,6 +142,7 @@ kode -p "summarize internal/agent" # answer once and exit
 | `shift+tab` | cycle mode: default, accept edits, auto, plan |
 | `enter` / `shift+enter` | send / new line (`\` then `enter` works in any terminal, tmux included) |
 | `up` / `down` | move in the command menu, edit messages queued during a turn, or browse input history |
+| `enter` / `esc` | while editing a queued message: put it back (dropped when emptied), or undo the edit |
 | `ctrl+x` | send the oldest queued message into the running turn (fullscreen) |
 | `ctrl+r` | search earlier prompts in this project |
 | `ctrl+t` | toggle or show the todo list |
