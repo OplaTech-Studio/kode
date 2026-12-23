@@ -89,6 +89,8 @@ func printUsage(w io.Writer) {
 		"answers once and exits.\n\nFlags:\n"+
 		"  -p, --print <prompt>          Answer one prompt without a session and exit\n"+
 		"      --output-format <format>  Format -p output as text (default), json or stream-json\n"+
+		"      --image <file>            Attach a PNG, JPEG, GIF or WebP image to the -p prompt;\n"+
+		"                                repeatable, needs a model with vision: true\n"+
 		"      --resume [id|latest]      Resume a saved session for the current directory\n"+
 		"      --model <name>            Override the main model for this session\n"+
 		"      --cwd <dir>               Override the working directory\n"+
@@ -177,6 +179,10 @@ func parseFlags(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.PrintPrompt, "p", "", "execute a one-shot non-interactive prompt and exit")
 	fs.StringVar(&opts.PrintPrompt, "print", "", "execute a one-shot non-interactive prompt and exit")
 	fs.StringVar(&opts.OutputFormat, "output-format", "", "output format for -p: text, json or stream-json")
+	fs.Func("image", "attach an image file to the -p prompt (repeatable)", func(v string) error {
+		opts.Images = append(opts.Images, v)
+		return nil
+	})
 	fs.StringVar(&opts.ResumeSession, "resume", "", "resume a saved session for cwd")
 	fs.StringVar(&opts.ModelOverride, "model", "", "override main model name for this session")
 	fs.StringVar(&opts.CWD, "cwd", "", "override working directory")
@@ -209,6 +215,9 @@ func parseFlags(args []string) (cliOptions, error) {
 	}
 	if opts.RunInit && opts.PrintPrompt != "" {
 		return cliOptions{}, errors.New("kode init cannot be combined with -p/--print")
+	}
+	if len(opts.Images) > 0 && opts.PrintPrompt == "" {
+		return cliOptions{}, errors.New("--image needs -p/--print; in a session, paste the image or its path")
 	}
 	// A plain argument opens the session with it as the first message; after
 	// -p the words that follow belong to the one-shot prompt.

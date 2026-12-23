@@ -823,7 +823,7 @@ func runStructuredOneShotPrint(
 	}
 
 	endTurn := activeSess.beginTurn(instance, sess)
-	outcome, runErr := loop.RunTurn(ctx, resolvedPrompt, hooks)
+	outcome, runErr := loop.RunTurnWithImages(ctx, resolvedPrompt, in.images, hooks)
 	endTurn()
 	activity.Finish()
 	if deltas != nil {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -43,7 +44,8 @@ var (
 type printInput struct {
 	prompt string
 	// piped is what standard input held, attached to the prompt as data.
-	piped string
+	piped  string
+	images []llm.Image
 }
 
 // printPromptArg joins the -p value and the words after it into the prompt,
@@ -57,8 +59,15 @@ func printPromptArg(value string, rest []string) (prompt string, readStdin bool)
 }
 
 // readPrintInput reads what the -p run of opts sends besides the command line.
-func readPrintInput(ctx context.Context, opts cliOptions, stdin io.Reader, status *ui.Renderer) (printInput, error) {
+func readPrintInput(ctx context.Context, opts cliOptions, stdin io.Reader, status *ui.Renderer, userHome string) (printInput, error) {
 	in := printInput{prompt: opts.PrintPrompt}
+	for _, path := range opts.Images {
+		img, ok := readImageFile(path, userHome)
+		if !ok {
+			return in, fmt.Errorf("--image %s: want a PNG, JPEG, GIF or WebP file of at most %d MiB", path, llm.MaxImageBytes>>20)
+		}
+		in.images = append(in.images, img)
+	}
 	if !opts.ReadStdin && !carriesInput(stdin) {
 		return in, nil
 	}
@@ -142,12 +151,18 @@ func readPipedInput(ctx context.Context, r io.Reader, wait time.Duration) (strin
 	return colorCodes.ReplaceAllString(strings.ToValidUTF8(string(res.data), "\uFFFD"), ""), nil
 }
 
-// expand resolves the prompt's slash command and @-mentions and attaches the
-// piped input, in which neither has a meaning.
+// expand resolves the prompt's slash command and @-mentions, names the images
+// and attaches the piped input, in which neither has a meaning.
 func (in printInput) expand(ctx context.Context, instance *app, status *ui.Renderer, activity *ui.Activity) (string, error) {
 	prompt, err := expandOneShotPrompt(ctx, instance, status, activity, in.prompt)
-	if err != nil || strings.TrimSpace(in.piped) == "" {
-		return prompt, err
+	if err != nil {
+		return "", err
 	}
-	return prompt + tools.PipedInputBlock(in.piped), nil
+	for i := range in.images {
+		prompt += fmt.Sprintf("\n[Image #%d]", i+1)
+	}
+	if strings.TrimSpace(in.piped) != "" {
+		prompt += tools.PipedInputBlock(in.piped)
+	}
+	return prompt, nil
 }

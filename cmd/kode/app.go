@@ -47,6 +47,7 @@ type cliOptions struct {
 	HomeDir       string
 	ModelOverride string
 	PrintPrompt   string
+	Images        []string // --image paths, attached to the -p prompt
 	// ReadStdin (a lone - at the end of a -p command) reads standard input to
 	// its end, however long that takes.
 	ReadStdin    bool
@@ -456,7 +457,7 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 		for _, n := range instance.Config.Notices {
 			status.Warn(n)
 		}
-		in, err := readPrintInput(ctx, opts, stdin, status)
+		in, err := readPrintInput(ctx, opts, stdin, status, instance.Workspace.UserHomeDir)
 		if err != nil {
 			if jsonMode {
 				writeStartupErrorJSON(stdout, startedAt, nowFn, err)
