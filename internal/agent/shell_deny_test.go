@@ -433,3 +433,22 @@ func TestShellWrapperKeepsTheProgramsRisksWhenAVariableVanishes(t *testing.T) {
 	}
 	runShellCases(t, auto, allow(`timeout $O "$T" go test ./...`, `nice -n $N "$M" go build ./...`, `timeout $O "$T" ls -la`))
 }
+
+// Programs shorten a long option to its first letter far more often than any
+// table can list, and some read "-name" and "--name" alike.
+func TestShellDenyRulesSeeShortAndSingleDashSpellings(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{
+		DefaultMode: "auto", DenyCommands: []string{
+			"docker compose down --volumes", "psql --command", "terraform apply --auto-approve", "tofu apply -auto-approve",
+		},
+	}, true)
+	runShellCases(t, f, ask("docker compose down -v", "psql -c x", "psql -qc x db"))
+	runShellCases(t, f, deny(
+		"terraform apply -auto-approve",
+		"terraform apply -auto-approve=true",
+		"tofu apply --auto-approve",
+		"tofu apply --auto-approve=true",
+	))
+	runShellCases(t, f, allow("docker compose down", "terraform apply -lock=false", "docker compose down -t 5"))
+}

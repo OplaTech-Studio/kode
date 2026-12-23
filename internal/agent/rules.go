@@ -63,6 +63,7 @@ type argShape struct {
 func shapeOf(call []string) argShape {
 	s := argShape{flags: map[string]bool{}}
 	args, synonyms := call[1:], flagSynonyms[normCmd(call[0])]
+	goFlags := goFlagTools[normCmd(call[0])]
 	set := func(name string) {
 		for long, short := range synonyms {
 			if name == long || len(name) > 2 && strings.HasPrefix(long, name) {
@@ -79,7 +80,7 @@ func shapeOf(call []string) argShape {
 		case a == "--":
 			s.pos = append(s.pos, args[i+1:]...)
 			return s
-		case strings.HasPrefix(a, "--"):
+		case strings.HasPrefix(a, "--") || goFlags && len(a) > 2 && a[0] == '-':
 			name, _, _ := strings.Cut(a, "=")
 			set(name)
 		case len(a) > 1 && a[0] == '-':
@@ -93,6 +94,12 @@ func shapeOf(call []string) argShape {
 	return s
 }
 
+// goFlagTools spell their long options with one dash, so such a word is one
+// option there and not a cluster of letters.
+var goFlagTools = map[string]bool{
+	"go": true, "terraform": true, "tofu": true, "packer": true, "nomad": true, "consul": true, "vault": true,
+}
+
 // matchShape compares argv with a deny or ask rule after normalising both.
 // exact needs the rule's operands to be argv's first operands; near accepts
 // them anywhere, in order ("rm -rf /tmp /" nearly matches "rm -rf /").
@@ -100,7 +107,7 @@ func matchShape(argv, rule []string) (exact, near bool) {
 	if len(argv) == 0 || normCmd(argv[0]) != normCmd(rule[0]) {
 		return false, false
 	}
-	want, got := shapeOf(rule), shapeOf(argv)
+	want, got := shapeOf(rule), shapeOf(respellDashes(argv, rule))
 	exact = true
 	for f := range want.flags {
 		if !got.flags[f] {
@@ -136,25 +143,39 @@ var flagSynonyms = map[string]map[string]string{
 	"git":   {"-D": "df", "--delete": "d", "--force": "f"},
 }
 
-// conventionalShort maps long options to the letter programs conventionally
-// shorten them to.
-var conventionalShort = map[string]string{
-	"all": "a", "delete": "d", "force": "f", "no-verify": "n", "recursive": "r", "yes": "y",
+// respellDashes writes each option of argv that rule spells with the other
+// number of dashes as rule does: Go's flag package, and terraform with it,
+// read "-auto-approve" and "--auto-approve" alike.
+func respellDashes(argv, rule []string) []string {
+	out := slices.Clone(argv)
+	for i := 1; i < len(out) && out[i] != "--"; i++ {
+		name, _, _ := strings.Cut(out[i], "=")
+		bare := strings.TrimLeft(name, "-")
+		if len(bare) < 2 || bare == name {
+			continue
+		}
+		for _, r := range rule[1:] {
+			if spelt, _, _ := strings.Cut(r, "="); spelt != bare && strings.TrimLeft(spelt, "-") == bare {
+				out[i] = spelt + out[i][len(name):]
+			}
+		}
+	}
+	return out
 }
 
-// resembles reports whether one of got could be flag f in another spelling: an
-// abbreviated or extended long option, the other case, a long option for a
-// short one with the same first letter, or the conventional short form of a
-// long one. Such a call asks.
+// noShortForm are long options whose first letter is another option of the
+// program: "docker run -p" publishes a port and "git commit -a" adds files.
+var noShortForm = map[string]bool{"amend": true, "privileged": true}
+
+// resembles reports whether one of got could be flag f in another spelling: a
+// short option and a long one with the same first letter, an abbreviated or
+// extended long option, or the other case. Such a call asks.
 func resembles(f string, got map[string]bool) bool {
 	long := strings.HasPrefix(f, "--")
 	f = strings.TrimLeft(f, "-")
 	for g := range got {
 		short, other := f, strings.TrimLeft(g, "-")
-		if long && !strings.HasPrefix(g, "--") {
-			if strings.EqualFold(conventionalShort[f], other) {
-				return true
-			}
+		if long && !strings.HasPrefix(g, "--") && noShortForm[f] {
 			continue
 		}
 		if len(short) > len(other) {
