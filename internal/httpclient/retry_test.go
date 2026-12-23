@@ -3,6 +3,7 @@ package httpclient_test
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -139,6 +140,56 @@ func TestRetryDefaultOnlyRetriesTransientFailures(t *testing.T) {
 			}, noSleep)
 			if attempts != tc.wantAttempts {
 				t.Errorf("attempts = %d, want %d", attempts, tc.wantAttempts)
+			}
+		})
+	}
+}
+
+func TestRetryAfterReadsSecondsAndDates(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]time.Duration{
+		"":                              0,
+		"2":                             2 * time.Second,
+		"-5":                            0,
+		"soon":                          0,
+		"Wed, 21 Oct 2015 07:28:00 GMT": 0, // past
+	} {
+		if got := httpclient.RetryAfter(http.Header{"Retry-After": {raw}}); got != want {
+			t.Errorf("RetryAfter(%q) = %v, want %v", raw, got, want)
+		}
+	}
+	in := time.Now().Add(30 * time.Second).UTC().Format(http.TimeFormat)
+	if got := httpclient.RetryAfter(http.Header{"Retry-After": {in}}); got < 25*time.Second || got > 30*time.Second {
+		t.Errorf("RetryAfter(%q) = %v, want about 30s", in, got)
+	}
+}
+
+func TestRetryWaitsAsLongAsTheServerAsked(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		after    time.Duration
+		attempts int
+	}{
+		{"a short wait is waited for", 7 * time.Second, 2},
+		{"a wait of an hour is reported at once", time.Hour, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var slept []time.Duration
+			attempts := 0
+			err := httpclient.Retry(context.Background(), func(context.Context) error {
+				attempts++
+				return &httpclient.StatusError{StatusCode: http.StatusTooManyRequests, RetryAfter: tc.after}
+			}, httpclient.WithMaxAttempts(2), httpclient.WithSleep(func(_ context.Context, d time.Duration) error {
+				slept = append(slept, d)
+				return nil
+			}))
+			if err == nil || attempts != tc.attempts || len(slept) != tc.attempts-1 {
+				t.Fatalf("attempts = %d, slept %v, err = %v", attempts, slept, err)
+			}
+			if len(slept) > 0 && slept[0] < tc.after {
+				t.Errorf("waited %v, the server asked for %v", slept[0], tc.after)
 			}
 		})
 	}

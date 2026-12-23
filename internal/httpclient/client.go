@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -27,6 +29,9 @@ var ErrBodyTooLarge = errors.New("http response body exceeds limit")
 type StatusError struct {
 	StatusCode int
 	Body       string
+	// RetryAfter is how long the server asked callers to wait, 0 when it did
+	// not say.
+	RetryAfter time.Duration
 }
 
 func (e *StatusError) Error() string {
@@ -34,6 +39,18 @@ func (e *StatusError) Error() string {
 		return fmt.Sprintf("upstream http status %d", e.StatusCode)
 	}
 	return fmt.Sprintf("upstream http status %d: %s", e.StatusCode, e.Body)
+}
+
+// RetryAfter reads the Retry-After header, which holds seconds or a date.
+func RetryAfter(h http.Header) time.Duration {
+	raw := strings.TrimSpace(h.Get("Retry-After"))
+	if secs, err := strconv.ParseInt(raw, 10, 32); err == nil {
+		return max(0, time.Duration(secs)*time.Second)
+	}
+	if at, err := http.ParseTime(raw); err == nil {
+		return max(0, time.Until(at))
+	}
+	return 0
 }
 
 // IsRetryableStatus reports whether statusCode is a transient upstream status (429, 502, 503, 504).
@@ -50,12 +67,14 @@ func IsRetryableStatus(statusCode int) bool {
 }
 
 // IsRetryableError reports whether err represents a transient HTTP or transport failure
-// eligible for retry (excluding caller context cancellation).
+// eligible for retry (excluding cancellation). A dial or header timeout of the
+// client also matches context.DeadlineExceeded, so a deadline is retryable here;
+// Retry itself stops once the caller's context has ended.
 func IsRetryableError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) {
 		return false
 	}
 
@@ -179,7 +198,7 @@ func (c *Client) DoJSON(ctx context.Context, method, url string, reqBody, respOu
 		if runes := []rune(snippet); len(runes) > 256 {
 			snippet = string(runes[:256])
 		}
-		return &StatusError{StatusCode: resp.StatusCode, Body: snippet}
+		return &StatusError{StatusCode: resp.StatusCode, Body: snippet, RetryAfter: RetryAfter(resp.Header)}
 	}
 	if respOut != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, respOut); err != nil {

@@ -645,8 +645,10 @@ func (o *streamToolOrderer) flushAllLocked() {
 	}
 }
 
+// resultSubtypeForError names a failed run. A deadline is no interrupt: only a
+// signal ends a print run early, and that cancels.
 func resultSubtypeForError(err error) string {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ui.ErrInputInterrupted) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted) {
 		return "error_interrupted"
 	}
 	return "error_during_execution"

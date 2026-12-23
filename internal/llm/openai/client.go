@@ -198,6 +198,7 @@ func (c *Client) streamOnce(
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		// The whole bounded body: StreamChat parses the message out of it
 		// and logs it; a cut body is no longer valid JSON.
+			RetryAfter: httpclient.RetryAfter(resp.Header),
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		return llm.ChatResponse{}, &httpclient.StatusError{
 			StatusCode: resp.StatusCode,
@@ -393,6 +394,7 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 		if buildErr != nil {
 			return fmt.Errorf("build embeddings request: %w", buildErr)
 		}
+				RetryAfter: httpclient.RetryAfter(resp.Header),
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Accept", "application/json")
 		if !c.apiKey.IsEmpty() {

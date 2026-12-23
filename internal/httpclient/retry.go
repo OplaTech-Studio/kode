@@ -2,9 +2,14 @@ package httpclient
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"time"
 )
+
+// maxRetryAfter is the longest Retry-After that is waited for. A server that
+// asks for more is reported at once: asking sooner would only be refused again.
+const maxRetryAfter = time.Minute
 
 // RetryOption configures Retry behavior.
 type RetryOption func(*retryConfig)
@@ -74,6 +79,7 @@ func WithOnRetry(fn func(attempt, maxAttempts int, delay time.Duration, err erro
 
 // Retry executes fn with bounded exponential backoff and full jitter until it
 // succeeds, returns a non-retryable error, exhausts attempts, or ctx is canceled.
+// It never comes back sooner than a StatusError's RetryAfter.
 func Retry(ctx context.Context, fn func(context.Context) error, opts ...RetryOption) error {
 	cfg := retryConfig{
 		maxAttempts: 3,
@@ -99,6 +105,12 @@ func Retry(ctx context.Context, fn func(context.Context) error, opts ...RetryOpt
 			return err
 		}
 		delay := jitteredBackoff(attempt, cfg.baseDelay, cfg.maxDelay)
+		if status, ok := errors.AsType[*StatusError](lastErr); ok {
+			if status.RetryAfter > maxRetryAfter {
+				return lastErr
+			}
+			delay = max(delay, status.RetryAfter)
+		}
 		if cfg.onRetry != nil {
 			cfg.onRetry(attempt+2, cfg.maxAttempts, delay, lastErr)
 		}
