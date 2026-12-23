@@ -1950,13 +1950,6 @@
     },
     {
       "rule": "file-lines",
-      "key": "internal/config/config.go",
-      "value": 1539,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
       "key": "internal/dap/manager.go",
       "value": 1840,
       "reason": "existing debt when the quality gates were added",
