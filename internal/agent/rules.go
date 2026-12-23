@@ -376,7 +376,7 @@ func matchRuleSegments(pat, cand []string) bool {
 			}
 		case j < len(cand):
 			m, err := path.Match(pat[i], cand[j])
-			ok = err == nil && m && dp(i+1, j+1)
+			ok = (pat[i] == cand[j] || (err == nil && m)) && dp(i+1, j+1)
 		}
 		if ok {
 			memo[idx] = 1

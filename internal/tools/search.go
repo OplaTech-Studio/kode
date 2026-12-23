@@ -649,8 +649,10 @@ func matchSegments(pat, cand []string) bool {
 				ok = match(i+1, k)
 			}
 		case j < len(cand):
+			// A segment also matches itself: routing frameworks name
+			// directories "[slug]", which as a glob means one of those letters.
 			m, err := path.Match(pat[i], cand[j])
-			ok = err == nil && m && match(i+1, j+1)
+			ok = (pat[i] == cand[j] || (err == nil && m)) && match(i+1, j+1)
 		}
 		memo[key] = -1
 		if ok {

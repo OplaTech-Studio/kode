@@ -74,12 +74,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/codeindex:matchMemoizedSegments ~ internal/tools:matchSegments",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/codeindex:splitCleanSegments ~ internal/tools:splitPathSegments",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"

@@ -35,6 +35,7 @@ func TestReadRuleMatchingADirectoryCoversItsFiles(t *testing.T) {
 		{"./.env", ".env", true},
 		{"./.env", "apps/web/.env", false},
 		{"./*.pem", "certs/a.pem", true},
+		{"**/[slug]/key.ts", "app/[slug]/key.ts", true},
 		{"**/secrets/", "secretsX/a", false},
 		{"secrets/", "docs/secret.md", false},
 		{"conf/*/private", "conf/a/public/key", false},

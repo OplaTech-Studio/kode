@@ -16,6 +16,9 @@ func TestSearchPatternsThatCannotMatchAreRefused(t *testing.T) {
 	e.write(t, "src/c.go", "needle\n")
 	e.write(t, "tpl/{a},{b}.txt", "needle\n")
 	e.write(t, "tpl/{{name}}.py", "needle\n")
+	e.write(t, "app/[slug]/page.tsx", "needle\n")
+	e.write(t, "app/[...all]/view.tsx", "needle\n")
+	e.write(t, "app/[[...opt]]/[id].tsx", "needle\n")
 
 	for _, tc := range []struct {
 		pattern string
@@ -31,6 +34,13 @@ func TestSearchPatternsThatCannotMatchAreRefused(t *testing.T) {
 		// Braces in names match themselves.
 		{pattern: "tpl/{a},{b}.txt", found: "tpl/{a},{b}.txt"},
 		{pattern: "**/{{name}}.py", found: "tpl/{{name}}.py"},
+		// So do brackets, which routing frameworks put in names.
+		{pattern: "app/[slug]/page.tsx", found: "app/[slug]/page.tsx"},
+		{pattern: "**/[slug]/page.tsx", found: "app/[slug]/page.tsx"},
+		{pattern: "app/[slug]/*.tsx", found: "app/[slug]/page.tsx"},
+		{pattern: "app/[...all]/view.tsx", found: "app/[...all]/view.tsx"},
+		{pattern: "app/[[...opt]]/[id].tsx", found: "app/[[...opt]]/[id].tsx"},
+		{pattern: "**/[id].tsx", found: "app/[[...opt]]/[id].tsx"},
 		// Spellings that name workspace files, from its root or with empty parts.
 		{pattern: "/src/*.ts", found: "src/a.ts"},
 		{pattern: "/**/*.go", found: "src/c.go"},
@@ -50,7 +60,8 @@ func TestSearchPatternsThatCannotMatchAreRefused(t *testing.T) {
 				if !out.IsError || !strings.Contains(out.Content, tc.refused) {
 					t.Errorf("%s %q: %q, want an error saying %q", tool, tc.pattern, out.Content, tc.refused)
 				}
-			case out.IsError || !strings.Contains(out.Content, tc.found):
+			// "no files ..." repeats the pattern, which can spell the file.
+			case out.IsError || strings.HasPrefix(out.Content, "no files") || !strings.Contains(out.Content, tc.found):
 				t.Errorf("%s %q: %q, want %s", tool, tc.pattern, out.Content, tc.found)
 			}
 		}
