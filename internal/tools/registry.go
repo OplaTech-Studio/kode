@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -272,6 +271,9 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 			return nil, regErr
 		}
 	}
+	// Not through Register: the flags choose what can be found, not the finder.
+	reg.tools[agent.ToolSearchName] = &toolSearchTool{reg}
+	reg.tools[agent.UseToolName] = &useToolTool{reg}
 	return reg, nil
 }
 
@@ -387,21 +389,6 @@ func (r *Registry) Get(name string) (Tool, bool) {
 	defer r.mu.RUnlock()
 	t, ok := r.tools[name]
 	return t, ok
-}
-
-// Specs returns all registered tool specifications sorted strictly by Name.
-func (r *Registry) Specs() []llm.ToolSpec {
-	r.mu.RLock()
-	out := make([]llm.ToolSpec, 0, len(r.tools))
-	for _, t := range r.tools {
-		out = append(out, t.Spec())
-	}
-	r.mu.RUnlock()
-
-	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
-	return out
 }
 
 // SetSession binds the active session ID lookup used in lifecycle hook stdin payloads.
@@ -659,6 +646,11 @@ func AsAgentExecutor(reg *Registry) agent.ToolExecutor {
 
 func (a agentExecutorAdapter) Specs() []llm.ToolSpec {
 	return a.reg.Specs()
+}
+
+// DeferredSpecs lists what Specs leaves out, for a sub-agent that names its tools.
+func (a agentExecutorAdapter) DeferredSpecs() []llm.ToolSpec {
+	return a.reg.DeferredSpecs()
 }
 
 func (a agentExecutorAdapter) Risk(name string, args json.RawMessage) (agent.ToolRisk, string) {

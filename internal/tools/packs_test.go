@@ -75,6 +75,16 @@ func TestToolsOfAnOffPackCannotRun(t *testing.T) {
 	}
 }
 
+func TestSummaryNamesDeferredPacks(t *testing.T) {
+	t.Parallel()
+
+	s := tools.NewSelection(config.ToolsConfig{Packs: []string{"web"}, Deferred: []string{"mcp", "browser"}}, nil, nil)
+	want := "core, web, browser; off: debug, artifacts (tools.packs in ~/.kode/config.yaml); found with tool_search: mcp, browser"
+	if got := s.Summary(); got != want {
+		t.Errorf("summary %q, want %q", got, want)
+	}
+}
+
 func TestToolFlagsNarrowTheSelection(t *testing.T) {
 	t.Parallel()
 

@@ -49,13 +49,13 @@ func PackOf(name string) string {
 
 // Selection decides which tools a session offers. A nil Selection offers all.
 type Selection struct {
-	packs, allowed, disallowed []string
+	packs, deferred, allowed, disallowed []string
 }
 
 // NewSelection returns the selection of a loaded config, narrowed by the names
 // given to --allowed-tools, which replace the packs, and --disallowed-tools.
 func NewSelection(cfg config.ToolsConfig, allowed, disallowed []string) *Selection {
-	return &Selection{packs: cfg.Packs, allowed: allowed, disallowed: disallowed}
+	return &Selection{packs: slices.Concat(cfg.Packs, cfg.Deferred), deferred: cfg.Deferred, allowed: allowed, disallowed: disallowed}
 }
 
 // ParseToolNames splits the value of --allowed-tools or --disallowed-tools at
@@ -110,6 +110,12 @@ func (s *Selection) Offers(name string) bool {
 	return !slices.Contains(optionalPacks, pack) || slices.Contains(s.packs, pack)
 }
 
+// Defers reports whether the tool is left out of requests for the model to
+// find with tool_search.
+func (s *Selection) Defers(name string) bool {
+	return s != nil && slices.Contains(s.deferred, PackOf(name))
+}
+
 // Summary says in one line which packs are on, for /doctor.
 func (s *Selection) Summary() string {
 	if len(s.allowed) > 0 {
@@ -130,6 +136,9 @@ func (s *Selection) Summary() string {
 	line := strings.Join(on, ", ")
 	if len(off) > 0 {
 		line += "; off: " + strings.Join(off, ", ") + " (tools.packs in ~/.kode/config.yaml)"
+	}
+	if len(s.deferred) > 0 {
+		line += "; found with tool_search: " + strings.Join(s.deferred, ", ")
 	}
 	if len(s.disallowed) > 0 {
 		line += "; without " + strings.Join(s.disallowed, ", ") + " (command line)"

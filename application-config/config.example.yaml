@@ -136,6 +136,10 @@ tools:
   # schema goes with every request, so browser (about 2.3 KB) and debug (about
   # 2.9 KB) are off by default. A project's .kode.yaml can only leave packs out.
   packs: ["web", "artifacts"] # web | browser | debug | artifacts
+  # Packs whose schemas stay out of the requests: the model finds a tool with
+  # tool_search and calls it with use_tool. Worth it with many MCP tools; each
+  # new tool costs the model a search first. Deferred packs need not be in packs.
+  deferred: [] # mcp | browser | debug
 
 ui:
   # Renderer of an interactive session on a terminal: fullscreen (alternate

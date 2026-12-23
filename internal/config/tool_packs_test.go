@@ -38,6 +38,7 @@ func TestToolPacks(t *testing.T) {
 	for _, tc := range []struct {
 		name, global, project string
 		want                  []string
+		deferred              []string
 		notice                string // part of the one expected notice
 	}{
 		{name: "browser and debug are off by default", want: []string{"web", "artifacts"}},
@@ -49,6 +50,8 @@ func TestToolPacks(t *testing.T) {
 		{name: "a project without the setting changes nothing", project: "tools: {}\n", want: []string{"web", "artifacts"}},
 		{name: "a project cannot turn a pack on", project: "tools:\n  packs: [web, browser]\n", want: []string{"web"}, notice: `ignored tools.packs "browser"`},
 		{name: "a project's unknown pack is ignored", project: "tools:\n  packs: [web, everything]\n", want: []string{"web"}, notice: `ignored tools.packs "everything"`},
+		{name: "deferred packs", global: "tools:\n  packs: [web]\n  deferred: [mcp, browser]\n", want: []string{"web"}, deferred: []string{"mcp", "browser"}},
+		{name: "a project leaves a deferred pack out, not the user's servers", global: "tools:\n  packs: [web]\n  deferred: [mcp, browser, debug]\n", project: "tools:\n  packs: [debug]\n", want: []string{}, deferred: []string{"mcp", "debug"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -58,6 +61,9 @@ func TestToolPacks(t *testing.T) {
 			}
 			if !slices.Equal(cfg.Tools.Packs, tc.want) {
 				t.Errorf("packs = %v, want %v", cfg.Tools.Packs, tc.want)
+			}
+			if !slices.Equal(cfg.Tools.Deferred, tc.deferred) {
+				t.Errorf("deferred = %v, want %v", cfg.Tools.Deferred, tc.deferred)
 			}
 			switch {
 			case tc.notice == "" && len(cfg.Notices) > 0:
@@ -75,7 +81,8 @@ func TestToolPacksRejectsUnknownNames(t *testing.T) {
 	for _, tc := range []struct{ name, global, project, want string }{
 		{"a typo in the user's config", "tools:\n  packs: [brwser]\n", "", `tools.packs[0] "brwser"`},
 		{"mcp is not a pack to turn on", "tools:\n  packs: [mcp]\n", "", `tools.packs[0] "mcp"`},
-		{"a project setting besides packs", "", "tools:\n  other: [web]\n", "tools.packs"},
+		{"core cannot be deferred", "tools:\n  deferred: [core]\n", "", `tools.deferred[0] "core"`},
+		{"a project cannot defer", "", "tools:\n  deferred: [mcp]\n", "tools.packs"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

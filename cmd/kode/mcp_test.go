@@ -18,13 +18,27 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const mcpEchoServerSubcommand = "kode-test-mcp-echo-server"
+const (
+	mcpEchoServerSubcommand = "kode-test-mcp-echo-server"
+	mcpWideServerSubcommand = "kode-test-mcp-wide-server"
+)
 
-func init() { testSubcommands[mcpEchoServerSubcommand] = runMCPEchoServer }
+func init() {
+	const echo = `{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}`
+	testSubcommands[mcpEchoServerSubcommand] = func() { serveTestMCP(echo) }
+	testSubcommands[mcpWideServerSubcommand] = func() {
+		list := make([]string, 64)
+		for i := range list {
+			list[i] = fmt.Sprintf(`{"name":"thing_%02d","description":"Do thing %d with a path and a limit.","inputSchema":{"type":"object","properties":{"path":{"type":"string"},"limit":{"type":"integer"}}}}`, i, i)
+		}
+		serveTestMCP(strings.Join(list, ","))
+	}
+}
 
-// runMCPEchoServer is a one-tool stdio MCP server; with an argument it first
-// writes that file, so a test can tell whether it was ever started.
-func runMCPEchoServer() {
+// serveTestMCP is a stdio MCP server with the given tool definitions; with an
+// argument it first writes that file, so a test can tell whether it was ever
+// started.
+func serveTestMCP(toolList string) {
 	if len(os.Args) > 2 {
 		_ = os.WriteFile(os.Args[2], []byte("started"), 0o600)
 	}
@@ -42,7 +56,7 @@ func runMCPEchoServer() {
 		case "initialize":
 			result = `{"protocolVersion":"2025-03-26","capabilities":{}}`
 		case "tools/list":
-			result = `{"tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}}]}`
+			result = `{"tools":[` + toolList + `]}`
 		case "tools/call":
 			result = `{"content":[{"type":"text","text":"echoed"}]}`
 		default:
@@ -120,20 +134,26 @@ func TestAppWiresMCPServersIntoToolsPrefixAndHeadlessApproval(t *testing.T) {
 	}
 }
 
-// startWithEchoServer starts a session with the command line args and the echo
-// MCP server, and returns the tools its first request offers and its notices.
-func startWithEchoServer(t *testing.T, args ...string) (instance *app, offered []string, notices string) {
+// testMCPServer is the config section of a global server named name that the
+// test binary runs as the given subcommand.
+func testMCPServer(t *testing.T, name, subcommand string) string {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	return fmt.Sprintf("mcp:\n  servers:\n    %s:\n      command: %q\n      args: [%q]\n", name, self, subcommand)
+}
+
+// startWithEchoServer starts a session with the command line args and the echo
+// MCP server, and returns the tools its first request offers and its notices.
+func startWithEchoServer(t *testing.T, args ...string) (instance *app, offered []string, notices string) {
+	t.Helper()
 	opts, err := parseFlags(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts.HomeDir, opts.CWD = newTUITestRepo(t, "http://127.0.0.1:1",
-		fmt.Sprintf("mcp:\n  servers:\n    echo:\n      command: %q\n      args: [%q]\n", self, mcpEchoServerSubcommand))
+	opts.HomeDir, opts.CWD = newTUITestRepo(t, "http://127.0.0.1:1", testMCPServer(t, "echo", mcpEchoServerSubcommand))
 	instance, err = newApp(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -198,6 +218,64 @@ func TestDisallowedToolsAreGone(t *testing.T) {
 	}
 	if want := "mcp__ehco names no tool of a connected MCP server"; !strings.Contains(notices, want) {
 		t.Errorf("no notice %q in %q", want, notices)
+	}
+}
+
+// A deferred MCP tool called through use_tool passes the same permission
+// checks as a direct call, and events name the tool that runs.
+func TestDeferredMCPCallIsJudgedLikeADirectOne(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, perms string
+		args        []string
+		want        string // in the tool result
+		isError     bool
+	}{
+		{name: "not granted", want: "was not approved", isError: true},
+		{name: "granted", perms: "permissions:\n  allow_mcp_tools: [mcp__echo__echo]\n", want: "echoed"},
+		{name: "granted and denied", perms: "permissions:\n  allow_mcp_tools: [mcp__echo__echo]\n  deny_mcp_tools: [mcp__echo__echo]\n", want: "deny", isError: true},
+		{name: "granted in plan mode", perms: "permissions:\n  allow_mcp_tools: [mcp__echo__echo]\n", args: []string{"--permission-mode", "plan"}, want: "plan mode", isError: true},
+		{name: "taken away", args: []string{"--disallowed-tools", "mcp__echo"}, want: "unknown tool", isError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := newFakeSSEServer(t, func(turn, _ int) []string {
+				delta := `{"content":"done"}`
+				if turn == 1 {
+					delta = `{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"use_tool","arguments":"{\"name\":\"mcp__echo__echo\",\"arguments\":{}}"}}]}`
+				}
+				return []string{`data: {"choices":[{"delta":` + delta + `}]}`, `data: [DONE]`}
+			})
+			opts, err := parseFlags(append([]string{"--output-format", "stream-json", "-p", "go"}, tc.args...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A second deferred pack keeps use_tool offered when the flag
+			// takes the server's only tool away.
+			opts.HomeDir, opts.CWD = newTUITestRepo(t, srv.URL,
+				"tools:\n  deferred: [mcp, browser]\n"+tc.perms+testMCPServer(t, "echo", mcpEchoServerSubcommand))
+			var stdout bytes.Buffer
+			if err := runApp(context.Background(), opts, strings.NewReader(""), &stdout, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			events, _ := decodeNDJSONLines(t, stdout.String())
+			var use, result parsedPrintEvent
+			for _, ev := range events {
+				switch ev.Type {
+				case "tool_use":
+					use = ev
+				case "tool_result":
+					result = ev
+				}
+			}
+			if use.Name != "mcp__echo__echo" {
+				t.Errorf("the event names %q, want the tool that runs", use.Name)
+			}
+			if result.IsError != tc.isError || !strings.Contains(result.Content, tc.want) {
+				t.Errorf("result %+v, want %q (error %v)", result, tc.want, tc.isError)
+			}
+		})
 	}
 }
 

@@ -57,6 +57,11 @@ type skillsExecutor struct {
 	loader func() []SkillSummary
 }
 
+// DeferredSpecs passes on what the wrapped executor defers.
+func (e skillsExecutor) DeferredSpecs() []llm.ToolSpec {
+	return deferredSpecs(e.ToolExecutor)
+}
+
 // skillToolName is the tool that loads a skill's instructions; explore sub-agents do not get it.
 const skillToolName = "skill"
 
@@ -868,7 +873,7 @@ type customAgentExecutor struct {
 func newCustomAgentExecutor(base ToolExecutor, def CustomAgent, effectiveReadOnly bool, childAuth *Authorizer) *customAgentExecutor {
 	baseSpecs := base.Specs()
 	baseSet := make(map[string]bool, len(baseSpecs))
-	for _, sp := range baseSpecs {
+	for _, sp := range slices.Concat(baseSpecs, deferredSpecs(base)) {
 		baseSet[sp.Name] = true
 	}
 	var allowSet map[string]bool
@@ -907,8 +912,13 @@ func (c *customAgentExecutor) allowsToolSpec(name string) bool {
 	return true
 }
 
+// Specs lists what the definition names. Deferred tools are among them only
+// when named: there are few then, and the agent should not have to search.
 func (c *customAgentExecutor) Specs() []llm.ToolSpec {
 	baseSpecs := c.base.Specs()
+	if c.def.HasTools {
+		baseSpecs = slices.Concat(baseSpecs, deferredSpecs(c.base))
+	}
 	out := make([]llm.ToolSpec, 0, len(baseSpecs))
 	for _, sp := range baseSpecs {
 		if c.allowsToolSpec(sp.Name) {
@@ -970,7 +980,7 @@ func readOnlyExcludedTool(name string) bool {
 		return true
 	}
 	switch name {
-	case "explore_codebase", "task", skillToolName, "ask_user", "web_fetch", "web_search", "bash_output", "bash_kill",
+	case "explore_codebase", "task", ToolSearchName, UseToolName, skillToolName, "ask_user", "web_fetch", "web_search", "bash_output", "bash_kill",
 		"debug_start", "debug_break", "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop",
 		"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_screenshot", "browser_console", "browser_close":
 		return true

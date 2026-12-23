@@ -17,13 +17,20 @@ const (
 	PackMCP = "mcp"
 )
 
-var offeredPacks = []string{PackCore, PackWeb, PackBrowser, PackDebug, PackArtifacts}
+var (
+	offeredPacks    = []string{PackCore, PackWeb, PackBrowser, PackDebug, PackArtifacts}
+	deferrablePacks = []string{PackMCP, PackBrowser, PackDebug}
+)
 
 // ToolsConfig chooses which tools the model is offered. Every offered tool's
 // schema goes with every request, so a pack that is off costs nothing.
 type ToolsConfig struct {
 	// Packs are the packs offered besides core, which is always on.
 	Packs []string `yaml:"packs"`
+	// Deferred are packs whose tools are offered without their schemas: the
+	// model finds them with tool_search and calls them with use_tool, at the
+	// price of a search first. They need not be in Packs.
+	Deferred []string `yaml:"deferred"`
 }
 
 func (t ToolsConfig) validate() []error {
@@ -31,6 +38,11 @@ func (t ToolsConfig) validate() []error {
 	for i, p := range t.Packs {
 		if !slices.Contains(offeredPacks, p) {
 			errs = append(errs, fmt.Errorf("tools.packs[%d] %q must be one of %v", i, p, offeredPacks))
+		}
+	}
+	for i, p := range t.Deferred {
+		if !slices.Contains(deferrablePacks, p) {
+			errs = append(errs, fmt.Errorf("tools.deferred[%d] %q must be one of %v", i, p, deferrablePacks))
 		}
 	}
 	return errs
@@ -42,13 +54,16 @@ func (t *ToolsConfig) keepOnly(keep []string) []string {
 	if keep == nil {
 		return nil
 	}
+	on := slices.Concat([]string{PackCore}, t.Packs, t.Deferred)
 	var notices []string
 	for _, p := range keep {
-		if p != PackCore && !slices.Contains(t.Packs, p) {
+		if !slices.Contains(on, p) {
 			notices = append(notices, fmt.Sprintf("project .kode.yaml: ignored tools.packs %q; a project may only leave out packs that ~/.kode/config.yaml turns on (%s)",
-				p, strings.Join(append([]string{PackCore}, t.Packs...), ", ")))
+				p, strings.Join(on, ", ")))
 		}
 	}
-	t.Packs = slices.DeleteFunc(slices.Clone(t.Packs), func(p string) bool { return !slices.Contains(keep, p) })
+	left := func(p string) bool { return p != PackMCP && !slices.Contains(keep, p) }
+	t.Packs = slices.DeleteFunc(slices.Clone(t.Packs), left)
+	t.Deferred = slices.DeleteFunc(slices.Clone(t.Deferred), left)
 	return notices
 }

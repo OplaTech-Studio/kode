@@ -758,7 +758,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 
 		assistantMsg := cloneMessage(resp.Message)
-		toolMsgs, toolImages, action, batchErr := l.executeToolBatch(execCtx, step, assistantMsg.ToolCalls, &subagentsLeft, hooks)
+		toolMsgs, toolImages, action, batchErr := l.executeToolBatch(execCtx, step, directCalls(prefix.Tools, assistantMsg.ToolCalls), &subagentsLeft, hooks)
 		workHistory = append(workHistory, assistantMsg)
 		workHistory = append(workHistory, toolMsgs...)
 		if batchErr == nil && action == batchContinue { // after the appends: the provider's token count includes the reply

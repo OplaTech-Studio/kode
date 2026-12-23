@@ -285,6 +285,31 @@ func TestPromptSurfaceBudget(t *testing.T) {
 	reportStaleBudgets(t, budgets, stale)
 }
 
+// maxDeferredServerBytes is how much a deferred MCP server may add to the
+// first request, however many tools it has.
+const maxDeferredServerBytes = 1024
+
+func TestDeferredMCPServerBarelyGrowsTheFirstRequest(t *testing.T) {
+	// Not parallel: captureFirstRequest sets HOME.
+	server := testMCPServer(t, "wide", mcpWideServerSubcommand)
+	size := func(config string) int {
+		body, _ := captureFirstRequest(t, false, config)
+		s, err := measurePromptSurface(body, nil, typedPrompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.ToolSchemaBytes
+	}
+	without, direct, deferred := size(""), size(server), size("tools:\n  deferred: [mcp]\n"+server)
+	t.Logf("tool schemas: %d bytes without the server, %d with it, %d with it deferred", without, direct, deferred)
+	if direct-without < 8*maxDeferredServerBytes {
+		t.Fatalf("the test server adds only %d bytes; it no longer shows what deferring saves", direct-without)
+	}
+	if grown := deferred - without; grown <= 0 || grown > maxDeferredServerBytes {
+		t.Errorf("a deferred 64-tool server adds %d bytes to the first request, want 1 to %d", grown, maxDeferredServerBytes)
+	}
+}
+
 // reportStaleBudgets fails on budgets above what was measured, or lowers them
 // with -update-resource-budgets.
 func reportStaleBudgets(t *testing.T, budgets resourceBudgets, stale []string) {
