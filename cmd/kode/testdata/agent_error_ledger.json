@@ -115,9 +115,10 @@
       "id": "L11",
       "class": "Tests switched off, removed, or leaning on outside libraries and programs",
       "examples": [
-        "a new t.Skip with no reason on record, an import of testify and exec.Command(\"git\") in a unit test passed every gate, and deleted test files said nothing (reproduced on 242e0d2)"
+        "a new t.Skip with no reason on record, an import of testify and exec.Command(\"git\") in a unit test passed every gate, and deleted test files said nothing (reproduced on 242e0d2)",
+        "a TestMain that dropped the result of m.Run and exited 0, and an init that exited 0 when CI was set, reported failing and unrun tests as ok (reproduced on 353371d)"
       ],
-      "checks": ["test-skip", "test-external-binary", "depguard"]
+      "checks": ["test-skip", "test-external-binary", "exit-before-tests", "depguard"]
     }
   ],
   "unchecked": [

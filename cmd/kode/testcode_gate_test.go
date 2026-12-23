@@ -18,6 +18,7 @@ import (
 const (
 	ruleTestSkip           = "test-skip"
 	ruleTestExternalBinary = "test-external-binary"
+	ruleExitBeforeTests    = "exit-before-tests"
 )
 
 var skipMethods = map[string]bool{"Skip": true, "Skipf": true, "SkipNow": true}
@@ -84,6 +85,78 @@ func checkTestCode(fset *token.FileSet, s qualitySource) []qualityFinding {
 			if unit && runsNamedProgram(n, byName) {
 				return ruleTestExternalBinary
 			}
+		}
+		return ""
+	})
+}
+
+// runsAsTest reports a Test, Fuzz or Benchmark function: os.Exit(0) panics
+// while testing runs one.
+func runsAsTest(fd *ast.FuncDecl) bool {
+	name := fd.Name.Name
+	return fd.Recv == nil && name != "TestMain" &&
+		(strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Fuzz") || strings.HasPrefix(name, "Benchmark"))
+}
+
+// ignoresM reports a TestMain that never uses its testing.M, so runs nothing.
+func ignoresM(fd *ast.FuncDecl) bool {
+	params := fd.Type.Params.List
+	if len(params) != 1 || len(params[0].Names) != 1 {
+		return true
+	}
+	used := false
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		id, ok := n.(*ast.Ident)
+		used = used || ok && id.Name == params[0].Names[0].Name
+		return !used
+	})
+	return !used
+}
+
+// exitsAsSuccess reports an exit with status 0, and at start, where no status
+// has a reason to be computed, any exit not written as a failure.
+func exitsAsSuccess(call *ast.CallExpr, byName map[string]string, atStart bool) bool {
+	pkg, name, ok := importedRef(call.Fun, byName)
+	if !ok || name != "Exit" || pkg != "os" && pkg != "syscall" || len(call.Args) != 1 {
+		return false
+	}
+	if lit, ok := call.Args[0].(*ast.BasicLit); ok {
+		return lit.Value == "0"
+	}
+	return atStart
+}
+
+// exitsBeforeTests marks what can end a test binary with status 0 before or
+// around its tests: in an init or a package variable of any file, in TestMain
+// or a helper of a test file, and a TestMain that never uses its testing.M.
+// Known ceiling: a shipped function that an init calls is not followed.
+func exitsBeforeTests(s qualitySource, byName map[string]string) map[ast.Node]bool {
+	found := map[ast.Node]bool{}
+	for _, d := range s.file.Decls {
+		fd, isFunc := d.(*ast.FuncDecl)
+		atStart := !isFunc || fd.Recv == nil && fd.Name.Name == "init"
+		if !atStart && (!s.isTest() || runsAsTest(fd)) {
+			continue
+		}
+		if isFunc && s.isTest() && fd.Name.Name == "TestMain" && ignoresM(fd) {
+			found[fd] = true
+		}
+		ast.Inspect(d, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok && exitsAsSuccess(call, byName, atStart) {
+				found[call] = true
+			}
+			return true
+		})
+	}
+	return found
+}
+
+func checkExitBeforeTests(fset *token.FileSet, s qualitySource) []qualityFinding {
+	byName, _ := fileImports(s.file)
+	exits := exitsBeforeTests(s, byName)
+	return countByFunc(fset, s, func(n ast.Node) string {
+		if exits[n] {
+			return ruleExitBeforeTests
 		}
 		return ""
 	})
@@ -158,6 +231,43 @@ func TestSkippedTestsAndOutsideProgramsAreCounted(t *testing.T) {
 			}
 			if keys := findingKeys(got, ruleTestExternalBinary); !slices.Equal(keys, tc.programs) {
 				t.Errorf("outside programs = %q, want %q", keys, tc.programs)
+			}
+		})
+	}
+}
+
+// Code that runs before or around the tests can end the binary with status 0,
+// and go test then reports ok for tests that failed or never ran.
+func TestExitsThatPassForSuccessAreCounted(t *testing.T) {
+	t.Parallel()
+
+	const head = "package p\n\nimport (\n\t\"os\"\n\t\"syscall\"\n\t\"testing\"\n)\n\nvar _ testing.T\nvar _ = syscall.Getpid\n\n"
+	const main = "func TestMain(m *testing.M) "
+	for _, tc := range []struct {
+		name, rel, src string
+		want           []string
+	}{
+		{"result dropped", "internal/p/a_test.go", main + "{\n\t_ = m.Run()\n\tos.Exit(0)\n}", []string{"internal/p:TestMain"}},
+		{"tests never run", "internal/p/a_test.go", main + "{}", []string{"internal/p:TestMain"}},
+		{"init", "internal/p/a_test.go", "func init() {\n\tif os.Args[0] != \"\" {\n\t\tos.Exit(0)\n\t}\n}", []string{"internal/p:init"}},
+		{"init through syscall", "internal/p/a_test.go", "func init() { syscall.Exit(0) }", []string{"internal/p:init"}},
+		{"init with a variable", "internal/p/a_test.go", "var code int\n\nfunc init() { os.Exit(code) }", []string{"internal/p:init"}},
+		{"init of shipped code", "internal/p/a.go", "func init() { os.Exit(0) }", []string{"internal/p:init"}},
+		{"package variable", "internal/p/a_test.go", "var _ = func() int { os.Exit(0); return 0 }()", []string{"internal/p:(package scope)"}},
+		{"a helper", "internal/p/a_test.go", "func leave() { os.Exit(0) }", []string{"internal/p:leave"}},
+		{"init that fails the run", "internal/p/a_test.go", "func init() { os.Exit(2) }", nil},
+		{"status of the run", "internal/p/a_test.go", main + "{ os.Exit(m.Run()) }", nil},
+		{"run handed on", "internal/p/a_test.go", main + "{ os.Exit(run(m)) }\n\nfunc run(m *testing.M) int { return m.Run() }", nil},
+		{"helper status in a variable", "internal/p/a_test.go", main + "{\n\tif code := len(os.Args); code > 1 {\n\t\tos.Exit(code)\n\t}\n\tm.Run()\n}", nil},
+		// testing panics on os.Exit(0) while a test runs.
+		{"inside a test", "internal/p/a_test.go", "func TestHelperProcess(t *testing.T) { os.Exit(0) }", nil},
+		{"shipped code after start", "internal/p/a.go", "func stop() { os.Exit(0) }", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := measureFixtures(t, map[string]string{tc.rel: head + tc.src + "\n"})
+			if keys := findingKeys(got, ruleExitBeforeTests); !slices.Equal(keys, tc.want) {
+				t.Fatalf("%s = %q, want %q", ruleExitBeforeTests, keys, tc.want)
 			}
 		})
 	}

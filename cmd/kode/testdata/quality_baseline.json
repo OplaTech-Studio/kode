@@ -2613,6 +2613,20 @@
   ],
   "allow": [
     {
+      "rule": "exit-before-tests",
+      "key": "cmd/kode:TestMain",
+      "value": 2,
+      "reason": "the test binary doubles as kode and as the gate subcommands; both leave from TestMain before the tests run",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "exit-before-tests",
+      "key": "internal/mcp:TestMain",
+      "value": 4,
+      "reason": "the test binary doubles as the MCP server processes the tests start; each leaves from TestMain before the tests run",
+      "review_by": "2027-03-31"
+    },
+    {
       "rule": "lint-config",
       "key": "+ linters.exclusions.rules[]={\"linters\":[\"forbidigo\"],\"path\":\"^cmd/kode/main\\\\.go$\",\"text\":\"propagate caller ctx\"}",
       "reason": "main creates the root context that every other caller receives",
