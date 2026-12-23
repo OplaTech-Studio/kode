@@ -38,7 +38,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 		}
 		c.begin()
 		c.scrollTo(target)
-		sent, err := m.sendClick(c.work, c.cdp, c.tab.sessionID, target.backendNodeID, objID)
+		sent, err := c.sendClick(target, objID)
 		if !sent {
 			return c.failed("browser_click failed", "click failed", cmp.Or(err, errors.New("element is not clickable")))
 		}
@@ -127,7 +127,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 
 // focus puts the cursor into target and selects what it holds.
 func (c *pageCall) focus(target elementTarget) error {
-	focusErr := c.call("DOM.focus", map[string]any{"backendNodeId": target.backendNodeID}, nil)
+	focusErr := c.callOn(target, "DOM.focus", map[string]any{"backendNodeId": target.backendNodeID}, nil)
 	if c.js(&target, `function() { if (typeof this.focus === "function") { this.focus(); } if ("value" in this && typeof this.select === "function") { this.select(); } }`, "", nil) == nil {
 		return nil
 	}
@@ -141,7 +141,7 @@ func (c *pageCall) resolve(target elementTarget) string {
 			ObjectID string `json:"objectId"`
 		} `json:"object"`
 	}
-	if err := c.call("DOM.resolveNode", map[string]any{"backendNodeId": target.backendNodeID}, &resolved); err != nil {
+	if err := c.callOn(target, "DOM.resolveNode", map[string]any{"backendNodeId": target.backendNodeID}, &resolved); err != nil {
 		return ""
 	}
 	return resolved.Object.ObjectID
@@ -197,7 +197,7 @@ func (c *pageCall) inspectElementTargets(target elementTarget) (objectID string,
 			Attributes []string `json:"attributes"`
 		} `json:"node"`
 	}
-	if err := c.call("DOM.describeNode", map[string]any{
+	if err := c.callOn(target, "DOM.describeNode", map[string]any{
 		"backendNodeId": target.backendNodeID,
 	}, &descResp); err == nil {
 		attrs := descResp.Node.Attributes
@@ -240,7 +240,7 @@ func (c *pageCall) inspectElementTargets(target elementTarget) (objectID string,
   }
   return "";
 }`
-	if err := c.call("Runtime.callFunctionOn", map[string]any{
+	if err := c.callOn(target, "Runtime.callFunctionOn", map[string]any{
 		"objectId":            objectID,
 		"functionDeclaration": jsInspectHref,
 		"returnByValue":       true,

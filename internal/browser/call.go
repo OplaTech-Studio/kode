@@ -36,6 +36,11 @@ func (c *pageCall) call(method string, params map[string]any, out any) error {
 	return c.cdp.Call(c.work, c.tab.sessionID, method, params, out)
 }
 
+// callOn is call for the session of target.
+func (c *pageCall) callOn(target elementTarget, method string, params map[string]any, out any) error {
+	return c.cdp.Call(c.work, target.session, method, params, out)
+}
+
 // onPage runs one tool call against the open page once the page's address was
 // found to be permitted.
 func (m *Manager) onPage(ctx context.Context, ac tools.AgentContext, tool string, do func(*pageCall) (tools.CallOutput, error)) (tools.CallOutput, error) {
@@ -102,10 +107,6 @@ func (c *pageCall) element(ref string) (elementTarget, *tools.CallOutput) {
 	}
 	c.target = &target
 	return target, nil
-}
-
-func (c *pageCall) scrollTo(target elementTarget) {
-	_ = c.call("DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": target.backendNodeID}, nil)
 }
 
 // domain is that of the page the call found, or "".

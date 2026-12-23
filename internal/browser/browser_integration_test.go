@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1055,19 +1054,6 @@ fetch("/worker-hit").catch(() => {});`))
 	// Even with 127.0.0.1 allowed and pages opening sockets and workers,
 	// there is no DevTools TCP endpoint a page or local process could reach.
 	assertChromeHasNoDevToolsListener(t, ib.mgr.PID(), ib.mgr.ProfileDir())
-}
-
-var refLinePattern = regexp.MustCompile(`\[(e\d+)\]\s+([A-Za-z]+)\s+"([^"]*)"`)
-
-func findRefForLabel(t *testing.T, snapshot, wantRole, wantLabel string) string {
-	t.Helper()
-	for _, m := range refLinePattern.FindAllStringSubmatch(snapshot, -1) {
-		if strings.EqualFold(m[2], wantRole) && strings.Contains(m[3], wantLabel) {
-			return m[1]
-		}
-	}
-	t.Fatalf("could not find [%s %q] ref in snapshot:\n%s", wantRole, wantLabel, snapshot)
-	return ""
 }
 
 // assertChromeHasNoDevToolsListener proves no other local process can drive

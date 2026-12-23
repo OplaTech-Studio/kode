@@ -223,7 +223,10 @@ func (m *Manager) sessionApproved(domain string) bool {
 }
 
 func (m *Manager) proxyBlocked(host string, err error) {
-	m.logTo("", fmt.Sprintf("[network blocked] %s: %s", host, err.Error()))
+	if t := m.lockTab(""); t != nil {
+		t.console.add(fmt.Sprintf("[network blocked] %s: %s", host, err.Error()))
+		m.stateMu.Unlock()
+	}
 }
 
 func classifyBrowserPolicyError(toolName string, err error, callerCtx context.Context) (out tools.CallOutput, abortErr error, handled bool) {

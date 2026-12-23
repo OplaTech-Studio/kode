@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -12,7 +13,9 @@ import (
 
 const (
 	maxAXTreeDepth     = 48
-	maxAXRenderedNodes = 400
+	maxAXRenderedNodes = 400 // of the page without its frames
+	maxInlineNodes     = 280 // that a tool result shows without a file
+	maxFrameNodes      = 200 // of one frame
 	maxAXTextRunes     = 200
 	maxConsoleEntries  = 200
 	maxConsoleRunes    = 400
@@ -62,20 +65,97 @@ type axNode struct {
 	BackendDOMNodeID int64        `json:"backendDOMNodeId"`
 }
 
+// elementTarget is an element of a page or of a frame in it. Without a node it
+// is the document that session belongs to.
 type elementTarget struct {
+	session       string
 	backendNodeID int64
 	axURL         string
 }
 
-// formatAXSnapshot builds a compact, deterministic text view of an
-// Accessibility.getFullAXTree node list, assigning e1..eN references to
-// visible/semantic elements with a backendDOMNodeId and wrapping the result in
-// <untrusted_browser_page>.
-func formatAXSnapshot(rawURL, rawTitle string, nodes []axNode) (formatted string, refs map[string]elementTarget, nodeCount int) {
-	refs = make(map[string]elementTarget)
-	byID := make(map[string]axNode, len(nodes))
-	hasParent := make(map[string]bool, len(nodes))
-	for _, n := range nodes {
+// axTree is the Accessibility.getFullAXTree answer for one document.
+type axTree struct {
+	session string
+	url     string // of a frame
+	nodes   []axNode
+}
+
+// axDocument is the text view of one document, a line for each element.
+type axDocument struct {
+	lines  []string
+	frames []*axFrame
+}
+
+type axFrame struct {
+	line   int // which of the lines around it is about it
+	depth  int
+	holder elementTarget
+	url    string
+	shown  *axDocument
+}
+
+// axWriter builds a compact, deterministic text view of a page, assigning
+// e1..eN references to visible/semantic elements with a backendDOMNodeId.
+type axWriter struct {
+	refs      map[string]elementTarget
+	doc       *axDocument
+	limit     int
+	truncated bool
+}
+
+// formatAXSnapshot wraps the view of page in <untrusted_browser_page>, with that
+// of its frames, which inside reads, below the elements that hold them.
+func formatAXSnapshot(rawURL, rawTitle string, page axTree, inside func(elementTarget) (axTree, bool)) (formatted string, refs map[string]elementTarget, nodeCount int) {
+	w := &axWriter{refs: make(map[string]elementTarget)}
+	doc := w.write(page, 0, maxAXRenderedNodes)
+	// The frames may not push the page out of a result that would hold it. When
+	// little room is left, it goes to a file, which holds all.
+	left := maxInlineNodes - len(doc.lines)
+	if left < maxInlineNodes/3 {
+		left = maxFrameNodes
+	}
+	for pending := doc.frames; len(pending) > 0 && left > 0; {
+		f := pending[0]
+		pending = pending[1:]
+		if tree, ok := inside(f.holder); ok {
+			f.url, f.shown = tree.url, w.write(tree, f.depth+1, min(left, maxFrameNodes))
+			left -= len(f.shown.lines)
+			pending = append(pending, f.shown.frames...)
+		}
+	}
+	lines := doc.appendTo(nil)
+	body := strings.Join(lines, "\n")
+	if strings.TrimSpace(body) == "" {
+		body = "(empty accessibility tree)"
+	}
+	return untrustedPageBlock(rawURL, rawTitle, body), w.refs, len(lines)
+}
+
+func (d *axDocument) appendTo(lines []string) []string {
+	frames := d.frames
+	for i, line := range d.lines {
+		if len(frames) == 0 || frames[0].line != i {
+			lines = append(lines, line)
+			continue
+		}
+		f := frames[0]
+		frames = frames[1:]
+		if f.url != "" {
+			line += " " + ui.ClipOneLine(httpclient.RedactURL(f.url), maxAXTextRunes)
+		}
+		lines = append(lines, line)
+		if f.shown != nil {
+			lines = f.shown.appendTo(lines)
+		}
+	}
+	return lines
+}
+
+// write returns the document of tree, indented by depth, in up to limit lines.
+func (w *axWriter) write(tree axTree, depth, limit int) *axDocument {
+	byID := make(map[string]axNode, len(tree.nodes))
+	hasParent := make(map[string]bool, len(tree.nodes))
+	for _, n := range tree.nodes {
 		if n.NodeID == "" {
 			continue
 		}
@@ -84,89 +164,70 @@ func formatAXSnapshot(rawURL, rawTitle string, nodes []axNode) (formatted string
 			hasParent[cid] = true
 		}
 	}
-
 	var roots []string
-	for _, n := range nodes {
+	for _, n := range tree.nodes {
 		if n.NodeID != "" && !hasParent[n.NodeID] {
 			roots = append(roots, n.NodeID)
 		}
 	}
-	if len(roots) == 0 && len(nodes) > 0 && nodes[0].NodeID != "" {
-		roots = []string{nodes[0].NodeID}
+	if len(roots) == 0 && len(tree.nodes) > 0 && tree.nodes[0].NodeID != "" {
+		roots = []string{tree.nodes[0].NodeID}
 	}
-
-	var lines []string
-	visited := make(map[string]bool, len(nodes))
-	nextRef := 1
-	truncated := false
-
-	var walk func(id string, depth int, parentName string)
-	walk = func(id string, depth int, parentName string) {
-		if depth > maxAXTreeDepth || visited[id] {
-			return
-		}
-		if len(lines) >= maxAXRenderedNodes {
-			truncated = true
-			return
-		}
-		visited[id] = true
-		node, ok := byID[id]
-		if !ok {
-			return
-		}
-
-		role := strings.TrimSpace(node.Role.String())
-		lowerRole := strings.ToLower(role)
-		if lowerRole == "inlinetextbox" || lowerRole == "linebreak" {
-			return
-		}
-
-		nodeName := ui.ClipOneLine(node.Name.String(), maxAXTextRunes)
-		if lowerRole == "statictext" && nodeName != "" && nodeName == parentName {
-			return
-		}
-
-		childDepth := depth
-		nextParentName := parentName
-		if !node.Ignored && shouldRenderAXNode(lowerRole, node) {
-			line := renderAXNodeLine(node, role, lowerRole, depth, &nextRef, refs)
-			if line != "" {
-				lines = append(lines, line)
-				childDepth = depth + 1
-				if nodeName != "" {
-					nextParentName = nodeName
-				}
-			}
-		}
-
-		// Textbox and searchbox nodes already surface their value attribute;
-		// skip internal shadow StaticText nodes so typing does not churn sibling refs.
-		if lowerRole == "textbox" || lowerRole == "searchbox" {
-			return
-		}
-
-		for _, cid := range node.ChildIDs {
-			if len(lines) >= maxAXRenderedNodes {
-				truncated = true
-				return
-			}
-			walk(cid, childDepth, nextParentName)
-		}
+	w.doc, w.limit, w.truncated = &axDocument{}, limit, false
+	for _, id := range roots {
+		w.node(tree.session, byID, id, depth, "")
 	}
-
-	for _, rootID := range roots {
-		walk(rootID, 0, "")
+	if w.truncated {
+		w.doc.lines = append(w.doc.lines, indentAX(depth)+fmt.Sprintf("... [accessibility tree capped at %d nodes]", limit))
 	}
-	if truncated {
-		lines = append(lines, fmt.Sprintf("... [accessibility tree capped at %d nodes]", maxAXRenderedNodes))
-	}
-
-	body := strings.Join(lines, "\n")
-	if strings.TrimSpace(body) == "" {
-		body = "(empty accessibility tree)"
-	}
-	return untrustedPageBlock(rawURL, rawTitle, body), refs, len(lines)
+	return w.doc
 }
+
+// node adds a node of a document and what is below it, taking it out of byID.
+func (w *axWriter) node(session string, byID map[string]axNode, id string, depth int, parentName string) {
+	node, ok := byID[id]
+	if depth > maxAXTreeDepth || !ok {
+		return
+	}
+	if len(w.doc.lines) >= w.limit {
+		w.truncated = true
+		return
+	}
+	delete(byID, id)
+
+	role := strings.TrimSpace(node.Role.String())
+	lowerRole := strings.ToLower(role)
+	if lowerRole == "inlinetextbox" || lowerRole == "linebreak" {
+		return
+	}
+
+	nodeName := ui.ClipOneLine(node.Name.String(), maxAXTextRunes)
+	if lowerRole == "statictext" && nodeName != "" && nodeName == parentName {
+		return
+	}
+	if lowerRole == "iframe" && !node.Ignored {
+		w.doc.frames = append(w.doc.frames, &axFrame{
+			line: len(w.doc.lines), depth: depth, holder: elementTarget{session: session, backendNodeID: node.BackendDOMNodeID},
+		})
+	}
+
+	if !node.Ignored && shouldRenderAXNode(lowerRole, node) {
+		w.doc.lines = append(w.doc.lines, renderAXNodeLine(session, node, role, lowerRole, depth, w.refs))
+		depth++
+		parentName = cmp.Or(nodeName, parentName)
+	}
+
+	// Textbox and searchbox nodes already surface their value attribute;
+	// skip internal shadow StaticText nodes so typing does not churn sibling refs.
+	if lowerRole == "textbox" || lowerRole == "searchbox" {
+		return
+	}
+	for _, cid := range node.ChildIDs {
+		w.node(session, byID, cid, depth, parentName)
+	}
+}
+
+func indentAX(depth int) string { return strings.Repeat("  ", min(depth, 16)) }
 
 // untrustedPageBlock wraps page-controlled text (URL, title, body) in
 // <untrusted_browser_page>. Every part is TermSafe'd and none can close the
@@ -213,7 +274,7 @@ func isInteractiveAXRole(lowerRole string) bool {
 func isLandmarkOrSemanticRole(lowerRole string) bool {
 	switch lowerRole {
 	case "heading", "paragraph", "listitem", "cell", "columnheader", "rowheader",
-		"img", "image", "alert", "dialog", "status", "navigation", "main", "form", "region":
+		"img", "image", "alert", "dialog", "status", "navigation", "main", "form", "region", "iframe":
 		return true
 	default:
 		return false
@@ -239,17 +300,9 @@ func shouldAssignRef(lowerRole string, n axNode) bool {
 	return false
 }
 
-func renderAXNodeLine(
-	n axNode,
-	role string,
-	lowerRole string,
-	depth int,
-	nextRef *int,
-	refs map[string]elementTarget,
-) string {
-	indent := strings.Repeat("  ", min(depth, 16))
+func renderAXNodeLine(session string, n axNode, role, lowerRole string, depth int, refs map[string]elementTarget) string {
 	var b strings.Builder
-	b.WriteString(indent)
+	b.WriteString(indentAX(depth))
 
 	var propURL string
 	for _, prop := range n.Properties {
@@ -260,9 +313,9 @@ func renderAXNodeLine(
 	}
 
 	if shouldAssignRef(lowerRole, n) {
-		ref := "e" + strconv.Itoa(*nextRef)
-		*nextRef++
+		ref := "e" + strconv.Itoa(len(refs)+1)
 		refs[ref] = elementTarget{
+			session:       session,
 			backendNodeID: n.BackendDOMNodeID,
 			axURL:         propURL,
 		}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -85,8 +86,11 @@ func (c *pageCall) js(target *elementTarget, fn, arg string, out any) error {
 		} `json:"result"`
 		ExceptionDetails json.RawMessage `json:"exceptionDetails"`
 	}
-	method, params := "Runtime.evaluate", map[string]any{"returnByValue": true}
 	if target == nil {
+		target = &elementTarget{session: c.tab.sessionID}
+	}
+	method, params := "Runtime.evaluate", map[string]any{"returnByValue": true}
+	if target.backendNodeID == 0 {
 		quoted, err := json.Marshal(arg)
 		if err != nil {
 			return err
@@ -95,12 +99,12 @@ func (c *pageCall) js(target *elementTarget, fn, arg string, out any) error {
 	} else {
 		objID := c.resolve(*target)
 		if objID == "" {
-			return errors.New("the element is gone; run browser_snapshot to refresh refs")
+			return errGone
 		}
 		method = "Runtime.callFunctionOn"
 		params["objectId"], params["functionDeclaration"], params["arguments"] = objID, fn, []map[string]any{{"value": arg}}
 	}
-	if err := c.call(method, params, &resp); err != nil {
+	if err := c.callOn(*target, method, params, &resp); err != nil {
 		return err
 	}
 	if len(resp.ExceptionDetails) > 0 {
@@ -167,21 +171,28 @@ func (c *pageCall) selectOption(target *elementTarget, value string) (string, er
 
 func (c *pageCall) hover(target *elementTarget, _ string) (string, error) {
 	c.scrollTo(*target)
-	x, y, err := centerOf(c.work, c.cdp, c.tab.sessionID, target.backendNodeID)
-	if err != nil {
-		return "", err
-	}
-	return "Moved the pointer over the element", c.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil)
+	_, _, err := c.pointAt(*target)
+	return "Moved the pointer over the element", err
 }
 
 func (c *pageCall) waitFor(_ *elementTarget, text string) (string, error) {
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
-	for {
+	shows := func(document *elementTarget) bool {
 		var there bool
 		// A page that is being replaced answers with an error: look again.
-		if c.js(nil, `function(text) { return !!document.body && document.body.innerText.includes(text); }`, text, &there) == nil && there {
+		err := c.js(document, `function(text) { return !!this.body && this.body.innerText.includes(text); }`, text, &there)
+		return err == nil && there
+	}
+	for round := 0; ; round++ {
+		if shows(nil) {
 			return "The text is on the page", nil
+		}
+		if round%5 == 0 && slices.ContainsFunc(c.frames(), func(f *pageFrame) bool {
+			document, err := c.document(f)
+			return err == nil && shows(&document)
+		}) {
+			return "The text is in a frame of the page", nil
 		}
 		select {
 		case <-tick.C:

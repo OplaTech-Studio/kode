@@ -49,7 +49,9 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 	case "Page.windowOpen":
 		m.noteWindow(ev.SessionID, ev.Params)
 	case "Target.attachedToTarget":
-		m.closePopup(connCtx, ev)
+		m.noteAttached(connCtx, ev)
+	case "Target.detachedFromTarget":
+		m.detachFrame(ev.Params)
 
 	case "Network.requestWillBeSent":
 		m.noteRequest(ev.SessionID, ev.Params)
@@ -65,9 +67,9 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 	}
 }
 
-// logTo adds a line to the console of the page of sessionID.
+// logTo adds a line to the console of the page that sessionID belongs to.
 func (m *Manager) logTo(sessionID, line string) {
-	if t := m.lockTab(sessionID); t != nil {
+	if t := m.lockSession(sessionID); t != nil {
 		t.console.add(line)
 		m.stateMu.Unlock()
 	}

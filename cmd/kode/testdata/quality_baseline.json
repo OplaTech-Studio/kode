@@ -509,13 +509,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/browser:formatAXSnapshot",
-      "value": 45,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/codeindex:BenchmarkIndexChangeScan",
       "value": 69,
       "reason": "existing debt when the quality gates were added",
@@ -1959,7 +1952,7 @@
     {
       "rule": "func-lines",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 181,
+      "value": 179,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

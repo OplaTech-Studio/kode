@@ -13,9 +13,9 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// closePopup closes every page target except kode's own tabs: a script or a
-// click may open one, and nothing would watch it.
-func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
+// noteAttached takes note of a frame, and closes every page except kode's own
+// tabs: a script or a click may open one, and nothing would watch it.
+func (m *Manager) noteAttached(connCtx context.Context, ev cdpEvent) {
 	var p struct {
 		SessionID  string `json:"sessionId"`
 		TargetInfo struct {
@@ -23,7 +23,11 @@ func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
 			Type     string `json:"type"`
 		} `json:"targetInfo"`
 	}
-	if json.Unmarshal(ev.Params, &p) == nil && p.TargetInfo.Type == "page" {
+	_ = json.Unmarshal(ev.Params, &p)
+	switch p.TargetInfo.Type {
+	case "iframe":
+		m.attachFrame(connCtx, ev.SessionID, p.SessionID, p.TargetInfo.TargetID)
+	case "page":
 		cdp, _, open := m.activeTab()
 		if tid := p.TargetInfo.TargetID; open && tid != "" && !m.isTab(tid) {
 			go func(popupSession string) {
@@ -58,7 +62,7 @@ func (m *Manager) noteWindow(sessionID string, params json.RawMessage) {
 		URL         string `json:"url"`
 		UserGesture bool   `json:"userGesture"`
 	}
-	t := m.lockTab(sessionID)
+	t := m.lockSession(sessionID)
 	if t == nil {
 		return
 	}
@@ -106,7 +110,7 @@ func (m *Manager) answerDialog(connCtx context.Context, ev cdpEvent) {
 		answer = "accepted"
 	}
 
-	t := m.lockTab(ev.SessionID)
+	t := m.lockSession(ev.SessionID)
 	if t == nil {
 		return
 	}

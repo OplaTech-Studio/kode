@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -36,63 +37,118 @@ func blockedResult(ctx context.Context, toolName, what string, blocked error) (t
 	}, nil
 }
 
-// sendClick gives Chrome one click on backendID: mouse events where the element
+// sendClick gives Chrome one click on target: mouse events where the element
 // has a box, else its click(). sent is also true when the time ran out before
 // Chrome acknowledged the click, which the page may have got by then.
-func (m *Manager) sendClick(ctx context.Context, cdp *cdpClient, sid string, backendID int64, objID string) (sent bool, err error) {
-	sent, err = m.dispatchMouseClick(ctx, cdp, sid, backendID)
-	if sent || objID == "" || ctx.Err() != nil {
+func (c *pageCall) sendClick(target elementTarget, objID string) (sent bool, err error) {
+	sent, err = c.dispatchMouseClick(target)
+	if sent || objID == "" || c.work.Err() != nil {
 		return sent, err
 	}
-	err = cdp.Call(ctx, sid, "Runtime.callFunctionOn", map[string]any{
+	err = c.callOn(target, "Runtime.callFunctionOn", map[string]any{
 		"objectId":            objID,
 		"functionDeclaration": `function() { if (typeof this.click === "function") { this.click(); } }`,
 		"returnByValue":       true,
 	}, nil)
-	return err == nil || ctx.Err() != nil, err
+	return err == nil || c.work.Err() != nil, err
+}
+
+// scrollTo brings target into view. Frames around it in other processes scroll
+// only after this returns; see pointAt.
+func (c *pageCall) scrollTo(target elementTarget) {
+	_ = c.callOn(target, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": target.backendNodeID}, nil)
 }
 
 // centerOf returns where the middle of an element is in the viewport.
-func centerOf(ctx context.Context, cdp *cdpClient, sid string, backendID int64) (x, y float64, err error) {
-	var boxResp struct {
-		Model struct {
-			Border []float64 `json:"border"`
-		} `json:"model"`
-	}
-	if err := cdp.Call(ctx, sid, "DOM.getBoxModel", map[string]any{
-		"backendNodeId": backendID,
-	}, &boxResp); err != nil {
+func (c *pageCall) centerOf(target elementTarget) (x, y float64, err error) {
+	holders, err := c.holders(target)
+	if err != nil {
 		return 0, 0, err
 	}
-	b := boxResp.Model.Border
-	if len(b) < 8 {
-		return 0, 0, errors.New("empty box model")
+	border, _, err := c.boxOf(target)
+	if err != nil {
+		return 0, 0, err
 	}
-	minX := slices.Min([]float64{b[0], b[2], b[4], b[6]})
-	maxX := slices.Max([]float64{b[0], b[2], b[4], b[6]})
-	minY := slices.Min([]float64{b[1], b[3], b[5], b[7]})
-	maxY := slices.Max([]float64{b[1], b[3], b[5], b[7]})
+	minX := slices.Min([]float64{border[0], border[2], border[4], border[6]})
+	maxX := slices.Max([]float64{border[0], border[2], border[4], border[6]})
+	minY := slices.Min([]float64{border[1], border[3], border[5], border[7]})
+	maxY := slices.Max([]float64{border[1], border[3], border[5], border[7]})
 	if maxX <= minX || maxY <= minY {
 		return 0, 0, errors.New("zero-area element")
 	}
-	return (b[0] + b[2] + b[4] + b[6]) / 4.0, (b[1] + b[3] + b[5] + b[7]) / 4.0, nil
+	x, y = (border[0]+border[2]+border[4]+border[6])/4.0, (border[1]+border[3]+border[5]+border[7])/4.0
+	// A process knows only its own viewport.
+	// ponytail: a frame that the page scales or turns is not clicked where it
+	// is; that takes the matrix of each holder.
+	for _, holder := range holders {
+		_, content, err := c.boxOf(holder)
+		if err != nil {
+			return 0, 0, err
+		}
+		x, y = x+content[0], y+content[1]
+	}
+	return x, y, nil
 }
 
-func (m *Manager) dispatchMouseClick(ctx context.Context, cdp *cdpClient, sid string, backendID int64) (bool, error) {
-	cx, cy, err := centerOf(ctx, cdp, sid, backendID)
+func (c *pageCall) boxOf(target elementTarget) (border, content []float64, err error) {
+	var resp struct {
+		Model struct {
+			Border  []float64 `json:"border"`
+			Content []float64 `json:"content"`
+		} `json:"model"`
+	}
+	if err := c.callOn(target, "DOM.getBoxModel", map[string]any{"backendNodeId": target.backendNodeID}, &resp); err != nil {
+		return nil, nil, err
+	}
+	if len(resp.Model.Border) < 8 || len(resp.Model.Content) < 8 {
+		return nil, nil, errors.New("empty box model")
+	}
+	return resp.Model.Border, resp.Model.Content, nil
+}
+
+func (c *pageCall) dispatchMouseClick(target elementTarget) (bool, error) {
+	x, y, err := c.pointAt(target)
 	if err != nil {
 		return false, err
 	}
-	events := []map[string]any{
-		{"type": "mouseMoved", "x": cx, "y": cy},
-		{"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1},
-		{"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1},
-	}
-	for _, ev := range events {
-		if err := cdp.Call(ctx, sid, "Input.dispatchMouseEvent", ev, nil); err != nil {
+	for _, kind := range []string{"mousePressed", "mouseReleased"} {
+		if err := c.call("Input.dispatchMouseEvent", map[string]any{"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}, nil); err != nil {
 			// A busy click handler holds the acknowledgement of a button event.
-			return ev["type"] != "mouseMoved" && ctx.Err() != nil, err
+			return c.work.Err() != nil, err
 		}
 	}
 	return true, nil
+}
+
+// pointAt moves the pointer over the middle of target and returns where that
+// is. After a scroll it takes a moment until the pointer reaches an element in
+// the process of a frame: the frames around it scroll one after another, and
+// Chrome sends the pointer to what was there when it last drew. An element that
+// something else covers is never reached.
+func (c *pageCall) pointAt(target elementTarget) (x, y float64, err error) {
+	for range 20 {
+		if x, y, err = c.centerOf(target); err == nil {
+			err = c.call("Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil)
+		}
+		if err != nil || target.session == c.tab.sessionID || c.isUnderPointer(target) {
+			return x, y, err
+		}
+		select {
+		case <-time.After(25 * time.Millisecond):
+		case <-c.work.Done():
+			return 0, 0, c.work.Err()
+		}
+	}
+	return x, y, nil
+}
+
+// isUnderPointer also holds for an element that cannot tell.
+func (c *pageCall) isUnderPointer(target elementTarget) bool {
+	var over bool
+	// Without a name, :hover is for links only in a page of the old kind.
+	err := c.js(&target, `function() {
+	const el = this.nodeType === 1 ? this : this.parentElement;
+	return el.matches(CSS.escape(el.localName) + ":hover");
+}`, "", &over)
+	return over || err != nil
 }

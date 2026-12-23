@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +29,9 @@ var tinyPNG = []byte{
 	0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
 	0x42, 0x60, 0x82,
 }
+
+// fakeBox is where every element of the fake page is, as a DOM quad.
+var fakeBox = []float64{10, 10, 50, 10, 50, 30, 10, 30}
 
 type cdpCallRecord struct {
 	ID        int64
@@ -93,7 +98,8 @@ type fakeCDPServer struct {
 	// arrive runs before the page a click leads to replaces the one clicked on,
 	// which it does not when arrive returns false.
 	arrive func(sessionID string) bool
-	// answer replaces the reply to a call when it returns one.
+	// answer replaces the reply to a call when it returns one. The parameters
+	// have the session of the call added as "session".
 	answer func(method string, params map[string]any) map[string]any
 
 	writeMu sync.Mutex
@@ -323,7 +329,12 @@ func (s *fakeCDPServer) handlePipe(r, w *os.File) {
 				})
 			}
 			if s.answer != nil {
-				if res := s.answer(msg.Method, msg.Params); res != nil {
+				params := maps.Clone(msg.Params)
+				if params == nil {
+					params = make(map[string]any)
+				}
+				params["session"] = msg.SessionID
+				if res := s.answer(msg.Method, params); res != nil {
 					_ = s.sendJSON(map[string]any{"id": msg.ID, "sessionId": msg.SessionID, "result": res})
 					return
 				}
@@ -586,9 +597,7 @@ func (s *fakeCDPServer) dispatchCommand(
 		navStep, hasNav := s.clickTriggersNav[backendID]
 		s.mu.Unlock()
 		reply(map[string]any{
-			"model": map[string]any{
-				"border": []float64{10, 10, 50, 10, 50, 30, 10, 30},
-			},
+			"model": map[string]any{"border": fakeBox, "content": fakeBox},
 		})
 		if hasNav {
 			go s.navigateItself(sessionID, navStep, fetchMu, pending, reqSeq)
@@ -618,4 +627,17 @@ func (s *fakeCDPServer) dispatchCommand(
 	default:
 		reply(map[string]any{})
 	}
+}
+
+var refLinePattern = regexp.MustCompile(`\[(e\d+)\]\s+([A-Za-z]+)\s+"([^"]*)"`)
+
+func findRefForLabel(t *testing.T, snapshot, wantRole, wantLabel string) string {
+	t.Helper()
+	for _, m := range refLinePattern.FindAllStringSubmatch(snapshot, -1) {
+		if strings.EqualFold(m[2], wantRole) && strings.Contains(m[3], wantLabel) {
+			return m[1]
+		}
+	}
+	t.Fatalf("could not find [%s %q] ref in snapshot:\n%s", wantRole, wantLabel, snapshot)
+	return ""
 }

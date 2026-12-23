@@ -19,7 +19,7 @@ func (m *Manager) noteRequest(sessionID string, params json.RawMessage) {
 	if json.Unmarshal(params, &p) != nil || p.RequestID == "" || p.Request.URL == "" {
 		return
 	}
-	t := m.lockTab(sessionID)
+	t := m.lockSession(sessionID)
 	if t == nil {
 		return
 	}
@@ -41,7 +41,7 @@ func (m *Manager) noteResponse(sessionID string, params json.RawMessage) {
 	if json.Unmarshal(params, &p) != nil {
 		return
 	}
-	t := m.lockTab(sessionID)
+	t := m.lockSession(sessionID)
 	if t == nil {
 		return
 	}
@@ -65,7 +65,7 @@ func (m *Manager) noteRequestFailed(sessionID string, params json.RawMessage) {
 	if p.BlockedReason != "" {
 		reason += " (" + p.BlockedReason + ")"
 	}
-	t := m.lockTab(sessionID)
+	t := m.lockSession(sessionID)
 	if t == nil {
 		return
 	}

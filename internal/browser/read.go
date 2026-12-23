@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -17,18 +19,44 @@ import (
 // Snapshot captures the live Accessibility tree with deterministic e1..eN refs.
 func (m *Manager) Snapshot(ctx context.Context, ac tools.AgentContext) (tools.CallOutput, error) {
 	return m.onPage(ctx, ac, "browser_snapshot", func(c *pageCall) (tools.CallOutput, error) {
-		var tree struct {
-			Nodes []axNode `json:"nodes"`
-		}
-		if err := c.call("Accessibility.getFullAXTree", nil, &tree); err != nil {
+		page, err := c.axTree(c.tab.sessionID, nil)
+		if err != nil {
 			return c.failed("browser_snapshot failed", "snapshot failed", err)
 		}
-		formatted, refs, count := formatAXSnapshot(c.url, c.title, tree.Nodes)
+		formatted, refs, count := formatAXSnapshot(c.url, c.title, page, c.frameReader())
 		m.stateMu.Lock()
 		c.tab.refs = refs
 		m.stateMu.Unlock()
 		return tools.CallOutput{Content: formatted, Summary: fmt.Sprintf("%d nodes · %d refs", count, len(refs))}, nil
 	})
+}
+
+func (c *pageCall) axTree(session string, params map[string]any) (axTree, error) {
+	var resp struct {
+		Nodes []axNode `json:"nodes"`
+	}
+	err := c.cdp.Call(c.work, session, "Accessibility.getFullAXTree", params, &resp)
+	return axTree{session: session, nodes: resp.Nodes}, err
+}
+
+// frameReader returns what reads the frame that an element holds. Most pages
+// have none, so it looks for them only once it is asked.
+func (c *pageCall) frameReader() func(elementTarget) (axTree, bool) {
+	frames := sync.OnceValue(c.frames)
+	return func(holder elementTarget) (axTree, bool) {
+		at := slices.IndexFunc(frames(), func(f *pageFrame) bool { return f.owner == holder })
+		if at < 0 {
+			return axTree{}, false
+		}
+		f := frames()[at]
+		var params map[string]any
+		if !f.ownProcess() {
+			params = map[string]any{"frameId": f.id}
+		}
+		tree, err := c.axTree(f.session, params)
+		tree.url = f.url
+		return tree, err == nil
+	}
 }
 
 // Screenshot captures a PNG screenshot and stores it strictly in the project's

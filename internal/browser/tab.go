@@ -40,6 +40,7 @@ type tab struct {
 	// op is the call at work on the page. What the page does without one may
 	// not ask the user anything.
 	op      *activeBrowserOp
+	frames  []*frameSession
 	console consoleRing
 	netURLs map[string]string // of requests without an answer yet
 }
@@ -79,6 +80,9 @@ func (m *Manager) createTab(ctx context.Context, cdp *cdpClient) (*tab, error) {
 	}
 	_ = cdp.Call(ctx, attached.SessionID, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil)
 	if err := guardPage(ctx, cdp, attached.SessionID); err != nil {
+		return nil, err
+	}
+	if err := watchFrames(ctx, cdp, attached.SessionID); err != nil {
 		return nil, err
 	}
 	return &tab{targetID: created.TargetID, sessionID: attached.SessionID, currentURL: blankPage, netURLs: make(map[string]string)}, nil
