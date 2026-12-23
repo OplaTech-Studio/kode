@@ -747,8 +747,15 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart, mode pathMode) boo
 				return false
 			}
 		case *syntax.ParamExp:
+			if p.Param == nil {
+				return false
+			}
+			if text, ok := dirText(p); ok {
+				sb.WriteString(text)
+				continue
+			}
 			switch {
-			case p.Param == nil || slashless(p):
+			case slashless(p):
 				return false // no "/" in it, as in an unknown name
 			case (p.Param.Value == "HOME" || p.Param.Value == "PWD") && modified(p):
 				sb.WriteString("~")
@@ -771,6 +778,32 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart, mode pathMode) boo
 // what "##*/" leaves of a value.
 func slashless(p *syntax.ParamExp) bool {
 	return p.Length || p.Exp != nil && p.Exp.Op == syntax.RemLargePrefix && p.Exp.Word != nil && p.Exp.Word.Lit() == "*/"
+}
+
+// Placeholders for the last element of $PWD and of $HOME, which hold no "/";
+// pathChecker.named writes them out.
+const (
+	pwdName  = "\x02"
+	homeName = "\x03"
+)
+
+// dirText is what p leaves of PWD or HOME when that holds no "/": their last
+// element ("${PWD##*/}", zsh's "${PWD:t}") or their length. The path goes on
+// after it, so it must be written out to see where "../.." leads.
+func dirText(p *syntax.ParamExp) (string, bool) {
+	name, known := map[string]string{"PWD": pwdName, "HOME": homeName}[p.Param.Value]
+	switch {
+	case !known || p.Excl || p.Width || p.Index != nil || p.Repl != nil:
+		return "", false
+	case p.Length:
+		return "0", true
+	case p.Exp != nil:
+		return name, p.Slice == nil && slashless(p)
+	case p.Slice == nil || p.Slice.Length != nil:
+		return "", false
+	}
+	modifier, ok := p.Slice.Offset.(*syntax.Word)
+	return name, ok && modifier.Lit() == "t"
 }
 
 // modified reports whether an expansion changes the value of its variable.

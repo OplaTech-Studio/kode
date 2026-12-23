@@ -393,7 +393,7 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 	}
 	_, pattern := zshExpands(w)
 	for _, text := range texts {
-		for _, p := range candidates(text) {
+		for _, p := range candidates(e.paths.named(text)) {
 			for i, at := range e.paths.from(p) {
 				why, all := e.deniedAt(at, pattern)
 				switch {
@@ -411,7 +411,7 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 	// unknown, so nothing is matched against the files of this one.
 	tails, _ := braceTexts(w, tailText)
 	for _, tail := range tails {
-		for _, p := range candidates(tail) {
+		for _, p := range candidates(e.paths.named(tail)) {
 			unsure = cmp.Or(unsure, e.covered(p))
 		}
 	}

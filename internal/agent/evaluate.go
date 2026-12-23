@@ -530,7 +530,7 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 	partial := !renderPath(&strings.Builder{}, w.Parts, plainPath)
 	_, pattern := zshExpands(w)
 	for _, text := range texts {
-		for _, p := range pathCandidates(text) {
+		for _, p := range pathCandidates(e.paths.named(text)) {
 			if !slices.ContainsFunc(e.paths.from(p), func(q string) bool {
 				if e.paths.outside(q) {
 					return !e.paths.systemReadOK(q, use, partial)

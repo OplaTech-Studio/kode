@@ -351,6 +351,14 @@ func (c *pathChecker) expandTilde(s string) string {
 	return dir + "/" + tail
 }
 
+// named writes out the directory names that pathText leaves as placeholders.
+func (c *pathChecker) named(s string) string {
+	if c == nil {
+		return s
+	}
+	return strings.NewReplacer(pwdName, filepath.Base(c.worktree), homeName, filepath.Base(c.home)).Replace(s)
+}
+
 // from returns p as seen from every directory the command may be in, with a
 // leading "~" expanded.
 func (c *pathChecker) from(p string) []string {

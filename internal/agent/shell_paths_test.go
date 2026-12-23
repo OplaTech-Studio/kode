@@ -764,3 +764,31 @@ func TestShellAutoModeAsksBeforeGlobQualifiersThatRunCode(t *testing.T) {
 		))
 	}
 }
+
+// The name of the current directory holds no "/", but the path goes on after
+// it and may climb out.
+func TestShellAutoModeReadsThePathAfterTheDirectorysName(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	runShellCases(t, f, ask(
+		"cat ${PWD##*/}/../../outside/x",
+		`cat "${PWD##*/}/../../outside/x"`,
+		"cat ${PWD:t}/../../outside/x",
+		"cat ../${PWD##*/}/../outside/x",
+		"cat ${#PWD}/../../outside/x",
+		"cat ${HOME##*/}/../../outside/x",
+		`cat "$HOME/${PWD:t}"`,
+		"cat ${PWD:h}/x",
+		"cat ${PWD:t:h}/x",
+	))
+	runShellCases(t, f, allow(
+		"cat ${PWD##*/}/x",
+		"ls ${PWD:t}",
+		"docker build -t ${PWD:t} .",
+		`echo "${HOME:t}"`,
+		"cat ${PWD##*/}/../a.txt",
+	))
+	// The name may be a link of the workspace itself.
+	mustSymlink(t, filepath.Join(filepath.Dir(f.worktree), "outside"), filepath.Join(f.worktree, "repo"))
+	runShellCases(t, f, ask("cat ${PWD##*/}/private.txt", "cat ${PWD:t}/private.txt"))
+}
