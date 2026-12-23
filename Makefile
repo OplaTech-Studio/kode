@@ -63,25 +63,36 @@ packages:
 	done; done; \
 	if [ -s "$$tmp/unchecked" ]; then echo "built, but not matched by ./..., so nothing lints or tests it:"; sort -u "$$tmp/unchecked"; exit 1; fi
 
-# A function is dead when no command reaches it on any platform: deadcode runs
-# for darwin and linux (cgo off, so any host gets the same answer) and only
-# functions unreachable on both count. The result must match the baseline
-# exactly: a new dead function fails, and so does a paid entry left behind.
-# As with lint, the deadcode binary path is resolved for the host first. Its
-# output goes through a file, so that a failing deadcode fails the target.
+# A function is dead when every build that compiles its file finds no command
+# reaching it. The builds are darwin and linux without cgo, so any host gets the
+# same answer for them, and the host with cgo, which release builds use; cgo for
+# another platform needs its C compiler, so CI covers each host. The result must
+# match the baseline exactly: a new dead function fails, and so does a paid
+# entry left behind. As with lint, the deadcode binary path is resolved for the
+# host first. Output goes through files, so that a failing command fails the
+# target.
 DEADCODE_BASELINE = cmd/kode/testdata/deadcode_baseline.txt
 deadcode:
 	@set -e; dc=$$(go tool -n deadcode); tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	for os in darwin linux; do \
-		GOOS=$$os CGO_ENABLED=0 $$dc -tags integration ./... > "$$tmp/out"; \
-		sed -E 's#^(.*)/[^/]+\.go:[0-9]+:[0-9]+: unreachable func: (.*)$$#\1 \2#' "$$tmp/out" | sort -u > "$$tmp/$$os"; \
+	root=$$(dirname "$$(go env GOMOD)"); builds="darwin/0 linux/0 $$(go env GOHOSTOS)/1"; \
+	for b in $$builds; do n=$${b%/*}$${b#*/}; \
+		GOOS=$${b%/*} CGO_ENABLED=$${b#*/} $$dc -tags integration ./... > "$$tmp/out"; \
+		sed -E 's#^(.*):[0-9]+:[0-9]+: unreachable func: (.*)$$#\1 \2#' "$$tmp/out" > "$$tmp/$$n.dead"; \
+		GOOS=$${b%/*} CGO_ENABLED=$${b#*/} go list -tags integration \
+			-f '{{range .GoFiles}}{{$$.Dir}}/{{.}}{{"\n"}}{{end}}{{range .CgoFiles}}{{$$.Dir}}/{{.}}{{"\n"}}{{end}}' ./... > "$$tmp/out"; \
+		sed "s#^$$root/##" "$$tmp/out" > "$$tmp/$$n.files"; \
 	done; \
-	comm -12 "$$tmp/darwin" "$$tmp/linux" > "$$tmp/dead"; \
+	sort -u "$$tmp"/*.dead > "$$tmp/listed"; : > "$$tmp/alive"; \
+	for b in $$builds; do n=$${b%/*}$${b#*/}; \
+		awk 'FILENAME == ARGV[1] {built[$$0]; next} FILENAME == ARGV[2] {dead[$$0]; next} ($$1 in built) && !($$0 in dead)' \
+			"$$tmp/$$n.files" "$$tmp/$$n.dead" "$$tmp/listed" >> "$$tmp/alive"; \
+	done; \
+	sort -u "$$tmp/alive" | comm -23 "$$tmp/listed" - | sed -E 's#/[^/ ]+\.go # #' | sort -u > "$$tmp/dead"; \
 	bad=$$(awk '!/^#/ && NF && ($$1 != "debt" && $$1 != "allow" || NF < 5 || $$4 !~ /^[0-9]{4}-[0-9]{2}-[0-9]{2}$$/)' $(DEADCODE_BASELINE)); \
 	if [ -n "$$bad" ]; then echo "$(DEADCODE_BASELINE): each entry is: debt|allow package function review_by reason"; echo "$$bad"; exit 1; fi; \
 	awk '!/^#/ && NF {print $$2, $$3}' $(DEADCODE_BASELINE) | sort -u > "$$tmp/base"; \
 	new=$$(comm -23 "$$tmp/dead" "$$tmp/base"); paid=$$(comm -13 "$$tmp/dead" "$$tmp/base"); \
-	if [ -n "$$new" ]; then echo "dead code (unreachable on every platform; test-only callers do not count):"; echo "$$new"; fi; \
+	if [ -n "$$new" ]; then echo "dead code (unreachable in every build that compiles it; test-only callers do not count):"; echo "$$new"; fi; \
 	if [ -n "$$paid" ]; then echo "no longer dead, remove from $(DEADCODE_BASELINE):"; echo "$$paid"; fi; \
 	[ -z "$$new" ] && [ -z "$$paid" ]
 

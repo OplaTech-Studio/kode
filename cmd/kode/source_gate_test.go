@@ -17,7 +17,8 @@ import (
 // that every file stays in front of the linters.
 
 // lintedTags are the constraints lint and deadcode build under: darwin and
-// linux, with or without cgo (make lint has a pass for darwin without it). A file behind any other tag ships or runs
+// linux, with and without cgo (the cgo builds that need another platform's C
+// compiler run on that platform in CI). A file behind any other tag ships or runs
 // without either of them ever reading it.
 var lintedTags = map[string]bool{"cgo": true, "darwin": true, "linux": true}
 

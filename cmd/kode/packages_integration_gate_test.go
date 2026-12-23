@@ -106,6 +106,40 @@ func TestMakeDeadcodeFailsWithoutACommand(t *testing.T) {
 	}
 }
 
+// A file that only cgo, or only one platform, compiles is judged by the builds
+// that do compile it; a function another build reaches is not dead.
+func TestMakeDeadcodeSeesFilesOneBuildCompiles(t *testing.T) {
+	const baseline = "cmd/kode/testdata/deadcode_baseline.txt"
+	dir := writeTree(t, map[string]string{
+		"go.mod": readRepoFile(t, "go.mod"),
+		"go.sum": readRepoFile(t, "go.sum"),
+		"cmd/kode/main.go": "package main\n\nimport \"github.com/OplaTech-Studio/kode/internal/warm\"\n\n" +
+			"func main() { warm.Used() }\n",
+		"internal/warm/warm.go":       "package warm\n\n// Used is called.\nfunc Used() { perBuild() }\n\nfunc calledOnLinux() {}\n",
+		"internal/warm/with.go":       "//go:build cgo\n\npackage warm\n\nfunc perBuild() {}\n\nfunc DeadWithCgo() {}\n",
+		"internal/warm/without.go":    "//go:build !cgo\n\npackage warm\n\nfunc perBuild() {}\n",
+		"internal/warm/warm_linux.go": "package warm\n\nfunc init() { calledOnLinux() }\n\nfunc DeadOnLinux() {}\n",
+		baseline:                      "# none\n",
+	})
+	out, err := makeIn(t, dir, "deadcode", "DEADCODE_BASELINE="+baseline)
+	if err == nil {
+		t.Fatalf("make deadcode passed\n%s", out)
+	}
+	for _, dead := range []string{"internal/warm DeadWithCgo\n", "internal/warm DeadOnLinux\n"} {
+		if !strings.Contains(out, dead) {
+			t.Errorf("%q is not reported", dead)
+		}
+	}
+	for _, live := range []string{"calledOnLinux", "perBuild"} {
+		if strings.Contains(out, live) {
+			t.Errorf("%s is reached by a build, yet reported", live)
+		}
+	}
+	if t.Failed() {
+		t.Log(out)
+	}
+}
+
 // darwin without cgo is a build README documents: a file that only it compiles
 // must pass through a lint pass like any other.
 func TestMakeLintReadsDarwinFilesBuiltWithoutCgo(t *testing.T) {
