@@ -428,11 +428,13 @@ func TestIntegrationWorktreeSweepRemovesOldEmptyLeftoversOnly(t *testing.T) {
 	}
 	old := time.Now().Add(-worktreeSweepAge - time.Hour)
 	emptyOld, dirtyOld, committedOld, recent := leftover("a"), leftover("b"), leftover("c"), leftover("d")
+	switched := leftover("f")
+	runGit(switched, "switch", "-c", "the-users-branch")
 	if err := os.WriteFile(filepath.Join(dirtyOld, "wip.txt"), []byte("wip\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGit(committedOld, "commit", "--allow-empty", "-m", "unpushed")
-	for _, p := range []string{emptyOld, dirtyOld, committedOld} {
+	for _, p := range []string{emptyOld, dirtyOld, committedOld, switched} {
 		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
 		}
@@ -453,9 +455,9 @@ func TestIntegrationWorktreeSweepRemovesOldEmptyLeftoversOnly(t *testing.T) {
 	if b := runGit(repoDir, "branch", "--list", "worktree-"+filepath.Base(emptyOld)); strings.TrimSpace(b) != "" {
 		t.Errorf("swept worktree's branch remains: %q", b)
 	}
-	for _, kept := range []string{dirtyOld, committedOld, recent} {
+	for _, kept := range []string{dirtyOld, committedOld, recent, switched} {
 		if _, err := os.Stat(kept); err != nil {
-			t.Errorf("sweep removed %s, which has work in it or is recent", kept)
+			t.Errorf("sweep removed %s, which has work in it, is recent or is on a branch of its own", kept)
 		}
 	}
 }

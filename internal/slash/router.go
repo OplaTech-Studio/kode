@@ -196,12 +196,12 @@ type Options struct {
 	Conversation ConversationCommands
 }
 
-// ConversationCommands run the commands about the conversation at hand, each
-// with the argument typed after it: /rewind and /fork with an optional turn,
-// /rename with the new name, /export with an optional file. One that is nil
-// is not available.
+// ConversationCommands run the commands that need the session the user is in,
+// each with the argument typed after it: /rewind and /fork with an optional
+// turn, /rename with the new name, /export with an optional file, /worktrees
+// with what to do to which. One that is nil is not available.
 type ConversationCommands struct {
-	Rewind, Rename, Fork, Export func(ctx context.Context, arg string) (string, error)
+	Rewind, Rename, Fork, Export, Worktrees func(ctx context.Context, arg string) (string, error)
 }
 
 // artifactAlias is the second name of /artifacts.
@@ -378,6 +378,13 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[id|kill <id>]",
 		Description: "list, inspect or kill background shell processes",
 	}, r.handleBashes)
+	r.register(CommandSpec{
+		Name:        "worktrees",
+		ArgHint:     "[name|apply <name>|commits <name>|remove <name>]",
+		Description: "see what tasks changed in their worktrees, and apply it",
+	}, func(ctx context.Context, args string) (string, error) {
+		return runOnSession(ctx, r.opts.Conversation.Worktrees, args)
+	})
 	r.register(CommandSpec{
 		Name:        "rewind",
 		ArgHint:     "[turn]",

@@ -17,7 +17,7 @@ import (
 // ArtifactInfo describes the artifact a viewer shows.
 type ArtifactInfo struct {
 	Name   string
-	Kind   string // plan, doc or media
+	Kind   string // plan, doc, media or ArtifactDiff
 	Status string // draft, submitted, approved, rejected, changes_requested
 	Reason string
 	// Revision is the latest revision.
@@ -272,7 +272,7 @@ func (v *artifactView) resize(cols, rows int) {
 	v.cols, v.rows = max(20, cols), max(8, rows)
 	if w := v.cols - 1 - artifactGutter; w != v.laidW {
 		v.laidW = w
-		v.body, v.rowUnit, v.units = layoutArtifact(v.st, v.text, w)
+		v.body, v.rowUnit, v.units = layoutOf(v.st, v.info.Kind, v.text, w)
 		v.cursor = v.nonBlank(min(v.cursor, len(v.units)-1), 1)
 		if v.anchor >= len(v.units) {
 			v.anchor = -1
@@ -542,7 +542,9 @@ func (v *artifactView) typed(r rune) bool {
 	case 'c':
 		v.panel, v.input, v.editID = panelComment, nil, ""
 	case 'v':
-		v.panel, v.pick = panelRevisions, 0
+		if v.info.Kind != ArtifactDiff {
+			v.panel, v.pick = panelRevisions, 0
+		}
 	case 'a', 'r', 's':
 		if !v.isPlan() {
 			v.notice = "only plans are approved; c comments on this document"
@@ -784,6 +786,18 @@ func (v *artifactView) handleRevisions(ev inputEvent) {
 	}
 }
 
+// facts says what the artifact is, for the title: a revision of it, unless it
+// is a diff, and its status.
+func (i ArtifactInfo) facts(rev int) string {
+	switch {
+	case i.Kind == ArtifactDiff:
+		return i.Kind + " · " + oneLine(i.Status)
+	case rev != i.Revision:
+		return fmt.Sprintf("%s · revision %d of %d · %s", i.Kind, rev, i.Revision, statusLabel(i.Status))
+	}
+	return fmt.Sprintf("%s · revision %d · %s", i.Kind, rev, statusLabel(i.Status))
+}
+
 // statusLabel words a status for the title.
 func statusLabel(s string) string {
 	if s == "changes_requested" {
@@ -799,12 +813,7 @@ func (v *artifactView) render() []string {
 	st := v.st
 	out := make([]string, 0, v.rows)
 
-	title := st.Bold("Artifact") + " · " + st.Bold(oneLine(v.info.Name)) + st.Dim(" · "+v.info.Kind)
-	revText := fmt.Sprintf("revision %d", v.rev)
-	if v.rev != v.info.Revision {
-		revText = fmt.Sprintf("revision %d of %d", v.rev, v.info.Revision)
-	}
-	title += st.Dim(" · " + revText + " · " + statusLabel(v.info.Status))
+	title := st.Bold("Artifact") + " · " + st.Bold(oneLine(v.info.Name)) + st.Dim(" · "+v.info.facts(v.rev))
 	if v.review {
 		title += " · " + st.Warn("waiting for your decision")
 	}
@@ -885,7 +894,10 @@ func (v *artifactView) actionBar(w int) string {
 		parts = append(parts, key("a", "approve"), key("r", "reject"),
 			key("s", fmt.Sprintf("request changes (%d %s)", v.openCount(), plural(v.openCount(), "comment", "comments"))))
 	}
-	parts = append(parts, key("c", "comment"), key("v", "revisions"))
+	parts = append(parts, key("c", "comment"))
+	if v.info.Kind != ArtifactDiff {
+		parts = append(parts, key("v", "revisions"))
+	}
 	if !v.review {
 		parts = append(parts, key("q", "close"))
 	}

@@ -367,7 +367,7 @@ func runInteractiveREPL(
 		},
 		GraphView:    prompter,
 		Artifacts:    artifacts.command,
-		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export},
+		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export, Worktrees: newChangesUI(artifacts).worktrees},
 	})
 
 	var lastEmptyCtrlC time.Time

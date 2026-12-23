@@ -35,11 +35,13 @@ const (
 // repository's hooks and fsmonitor must not run, and git must not adopt a bare
 // repository it discovers from the working directory: a directory shaped like
 // one can set core.worktree and a filter.<name>.clean command, which git status
-// would run.
+// would run. Names of files come as they are, not in escapes, unless they hold
+// control characters.
 var gitSafetyArgs = []string{
 	"-c", "safe.bareRepository=explicit",
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "core.fsmonitor=false",
+	"-c", "core.quotePath=false",
 }
 
 // taskWorktree is a linked worktree of the main repository, with the admin
@@ -354,9 +356,8 @@ func parseWorktreeList(out string) []listedWorktree {
 
 // sweepWorktrees removes leftover task worktrees (for example from a crash)
 // older than worktreeSweepAge that hold no work: a clean status and no commit
-// that is not also on another branch or a remote. It only considers worktrees
-// the main repository's git lists, that sit directly in wtBase on their own
-// worktree-<name> branch, and that openTaskWorktree accepts; a directory
+// that is not also on another branch or a remote. It only considers those of
+// keptWorktrees that are on their own worktree-<name> branch; a directory
 // merely found on disk is never entered. Worktrees an older kode left in
 // <repo>/.kode/worktrees are not swept.
 func (a *app) sweepWorktrees(ctx context.Context, wtBase string) {
@@ -364,39 +365,64 @@ func (a *app) sweepWorktrees(ctx context.Context, wtBase string) {
 	if err != nil {
 		return
 	}
-	out, err := a.runGit(ctx, "worktree", "list", "--porcelain")
+	kept, err := a.keptWorktrees(ctx, base)
 	if err != nil {
 		return
 	}
+	for _, wt := range kept {
+		if !wt.onBranch || time.Since(wt.changed) < worktreeSweepAge {
+			continue
+		}
+		if status, err := a.runGitIn(ctx, wt.taskWorktree, "status", "--porcelain"); err != nil || status != "" {
+			continue
+		}
+		unique, err := a.runGitIn(ctx, wt.taskWorktree, "rev-list", "--count", "HEAD", "--not",
+			"--exclude="+wt.branch, "--branches", "--remotes")
+		if err != nil || unique != "0" {
+			continue
+		}
+		if err := a.removeWorktree(ctx, wt.dir, wt.branch); err == nil {
+			a.purgeWorktreeIndexIfInitialized(ctx, wt.dir)
+		}
+	}
+}
+
+// keptWorktree is a task worktree found on disk.
+type keptWorktree struct {
+	taskWorktree
+	name string
+	// onBranch is false when its files are no longer those of its own branch.
+	onBranch bool
+	changed  time.Time
+}
+
+// keptWorktrees lists the task worktrees in base, which has its symlinks
+// resolved: those the main repository's git lists and openTaskWorktree
+// accepts.
+func (a *app) keptWorktrees(ctx context.Context, base string) ([]keptWorktree, error) {
+	out, err := a.runGit(ctx, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var kept []keptWorktree
 	for _, e := range parseWorktreeList(out) {
 		dir, err := filepath.EvalSymlinks(e.path)
 		if err != nil || filepath.Dir(dir) != base {
 			continue
 		}
-		branch := "worktree-" + filepath.Base(dir)
-		if e.branch != "refs/heads/"+branch {
-			continue
-		}
 		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() || time.Since(info.ModTime()) < worktreeSweepAge {
+		if err != nil || !info.IsDir() {
 			continue
 		}
 		wt, err := a.openTaskWorktree(ctx, dir)
 		if err != nil {
 			continue
 		}
-		if status, err := a.runGitIn(ctx, wt, "status", "--porcelain"); err != nil || status != "" {
-			continue
-		}
-		unique, err := a.runGitIn(ctx, wt, "rev-list", "--count", "HEAD", "--not",
-			"--exclude="+branch, "--branches", "--remotes")
-		if err != nil || unique != "0" {
-			continue
-		}
-		if err := a.removeWorktree(ctx, e.path, branch); err == nil {
-			a.purgeWorktreeIndexIfInitialized(ctx, dir)
-		}
+		name := filepath.Base(dir)
+		wt.branch = "worktree-" + name
+		kept = append(kept, keptWorktree{taskWorktree: wt, name: name, onBranch: e.branch == "refs/heads/"+wt.branch, changed: info.ModTime()})
 	}
+	return kept, nil
 }
 
 func (a *app) purgeWorktreeIndexIfInitialized(ctx context.Context, wtDir string) {
@@ -431,18 +457,30 @@ func (a *app) runGit(ctx context.Context, args ...string) (string, error) {
 // named explicitly, so nothing inside the worktree decides which repository
 // or config git uses.
 func (a *app) runGitIn(ctx context.Context, wt taskWorktree, args ...string) (string, error) {
-	return a.execGit(ctx, wt.dir, append([]string{"--git-dir=" + wt.gitDir, "--work-tree=" + wt.dir}, args...))
+	return a.execGit(ctx, wt.dir, wt.gitArgs(args...))
+}
+
+func (wt taskWorktree) gitArgs(args ...string) []string {
+	return append([]string{"--git-dir=" + wt.gitDir, "--work-tree=" + wt.dir}, args...)
 }
 
 func (a *app) execGit(ctx context.Context, dir string, args []string) (string, error) {
+	res, err := a.rawGit(ctx, dir, args, nil)
+	return strings.TrimSpace(string(res.Stdout)), err
+}
+
+// rawGit runs git with stdin and more environment, and returns its output as
+// it is.
+func (a *app) rawGit(ctx context.Context, dir string, args []string, stdin []byte, env ...string) (procgroup.Result, error) {
 	res, err := procgroup.Run(ctx, procgroup.Spec{
-		Path: "git",
-		Args: append(append([]string{}, gitSafetyArgs...), args...),
-		Dir:  dir,
-		Env:  config.ChildEnv(a.Config),
+		Path:  "git",
+		Args:  append(append([]string{}, gitSafetyArgs...), args...),
+		Dir:   dir,
+		Env:   append(config.ChildEnv(a.Config), env...),
+		Stdin: stdin,
 	})
 	if err != nil {
-		return "", err
+		return procgroup.Result{}, err
 	}
 	if res.ExitCode != 0 {
 		msg := strings.TrimSpace(string(res.Stderr))
@@ -456,9 +494,9 @@ func (a *app) execGit(ctx context.Context, dir string, args []string) (string, e
 				break
 			}
 		}
-		return "", fmt.Errorf("git %s exited %d: %s", sub, res.ExitCode, msg)
+		return procgroup.Result{}, fmt.Errorf("git %s exited %d: %s", sub, res.ExitCode, msg)
 	}
-	return strings.TrimSpace(string(res.Stdout)), nil
+	return res, nil
 }
 
 // bestEffortRemoveWorktree runs on failure paths, often after ctx was cancelled.
