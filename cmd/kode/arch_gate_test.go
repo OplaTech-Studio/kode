@@ -456,12 +456,13 @@ func checkNoEscapedEmojiInGoLiterals(fset *token.FileSet, file *ast.File, relPat
 		return nil
 	}
 	var violations []archViolation
+	asRune := runeLiterals(file)
 	ast.Inspect(file, func(n ast.Node) bool {
 		lit, ok := n.(*ast.BasicLit)
 		if !ok {
 			return true
 		}
-		if r, ok := hexEmoji(lit); ok {
+		if r, ok := hexEmoji(lit); ok && (r >= emojiPlane || asRune[lit]) {
 			violations = append(violations, archViolation{
 				Gate: "no-emoji", Path: slashPath, Line: fset.Position(lit.Pos()).Line,
 				Detail: "emoji code point " + strconv.QuoteRuneToASCII(r) + " as a hex number",

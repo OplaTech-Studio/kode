@@ -53,6 +53,56 @@ func checkNoEmojiInFile(rel string, raw []byte) []archViolation {
 	return violations
 }
 
+// emojiPlane is where the pictographs outside the basic plane start: a hex
+// number that large is hardly anything but one of them.
+const emojiPlane = 0x1F000
+
+// runeLiterals are the literals a file writes as runes: converted by rune() or
+// string(), declared as a rune, or listed in a slice or map of runes. Known
+// ceiling: an untyped constant that is converted elsewhere is not followed.
+func runeLiterals(file *ast.File) map[ast.Expr]bool {
+	found := map[ast.Expr]bool{}
+	isRune := func(e ast.Expr) bool {
+		id, ok := e.(*ast.Ident)
+		return ok && id.Name == "rune"
+	}
+	mark := func(wanted bool, e ast.Expr) {
+		if wanted {
+			found[ast.Unparen(e)] = true
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			id, ok := n.Fun.(*ast.Ident)
+			if ok && len(n.Args) == 1 {
+				mark(id.Name == "rune" || id.Name == "string", n.Args[0])
+			}
+		case *ast.ValueSpec:
+			for _, value := range n.Values {
+				mark(isRune(n.Type), value)
+			}
+		case *ast.CompositeLit:
+			var keys, values bool
+			switch kind := n.Type.(type) {
+			case *ast.ArrayType:
+				values = isRune(kind.Elt)
+			case *ast.MapType:
+				keys, values = isRune(kind.Key), isRune(kind.Value)
+			}
+			for _, elt := range n.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					mark(keys, kv.Key)
+					elt = kv.Value
+				}
+				mark(values, elt)
+			}
+		}
+		return true
+	})
+	return found
+}
+
 // hexEmoji reports an integer written in hex that is an emoji code point.
 // Decimal numbers that fall in the emoji blocks are ordinary numbers.
 func hexEmoji(lit *ast.BasicLit) (rune, bool) {
@@ -101,7 +151,7 @@ func TestEmojiAreRejectedHoweverTheyAreSpelled(t *testing.T) {
 
 	t.Run("hex integers in shipped Go", func(t *testing.T) {
 		t.Parallel()
-		const src = "package ui\n\nvar a = rune(0x1F680)\nvar b = 0X2B50\nvar c, d, e = 0x276F, 128640, 0x7FFFFFFFFFFF\n"
+		const src = "package ui\n\nvar a = rune(0x1F680)\nvar b rune = 0X2B50\nvar c, d, e = 0x276F, 128640, 0x7FFFFFFFFFFF\n"
 		fset, f := parseGateFixture(t, "internal/ui/bad.go", src)
 		got := checkNoEscapedEmojiInGoLiterals(fset, f, "internal/ui/bad.go")
 		if len(got) != 2 || got[0].Line != 3 || got[1].Line != 4 {
@@ -109,6 +159,25 @@ func TestEmojiAreRejectedHoweverTheyAreSpelled(t *testing.T) {
 		}
 		if got := checkNoEscapedEmojiInGoLiterals(fset, f, "internal/ui/bad_test.go"); len(got) != 0 {
 			t.Fatalf("test files feed emoji to the code under test, got %+v", got)
+		}
+	})
+	t.Run("a hex number of the basic plane counts where it is a rune", func(t *testing.T) {
+		t.Parallel()
+		for src, want := range map[string]int{
+			"var magic = []byte{0x77, 0x4F, 0x46, 0xA9, 0xAE}": 0,
+			"const port, mask = 0x2328, 0x2600":                0,
+			"var sizes = []int{0x2B50}":                        0,
+			"var s = string(rune(0x2600))":                     1,
+			"const heart rune = 0x2764":                        1,
+			"var set = []rune{0x2B50, 0x2705}":                 2,
+			"var table = map[rune]int{0x2705: 0x2600}":         1,
+			"var names = map[string]rune{\"star\": 0x2B50}":    1,
+			"var high = 0x1F600":                               1,
+		} {
+			fset, f := parseGateFixture(t, "internal/ui/a.go", "package ui\n\n"+src+"\n")
+			if got := checkNoEscapedEmojiInGoLiterals(fset, f, "internal/ui/a.go"); len(got) != want {
+				t.Errorf("%s: violations = %+v, want %d", src, got, want)
+			}
 		}
 	})
 }
