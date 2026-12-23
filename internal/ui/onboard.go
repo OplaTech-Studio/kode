@@ -183,9 +183,6 @@ func (e *Editor) readOnboardingLine(ctx context.Context, prompt string, mask boo
 	}
 	defer restore()
 
-	_, _ = io.WriteString(e.out, enablePasteANSI)
-	defer func() { _, _ = io.WriteString(e.out, disablePasteANSI) }()
-
 	var clusters []string
 	cursor := 0
 	rows := 0 // terminal rows the last frame took

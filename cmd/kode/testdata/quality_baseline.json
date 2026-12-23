@@ -1275,13 +1275,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:Editor.readEscapeSequence",
-      "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:Editor.readOnboardingLine",
       "value": 65,
       "reason": "existing debt when the quality gates were added",
@@ -1899,7 +1892,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/ui:Editor.readEscapeSequence",
-      "value": 37,
+      "value": 35,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2067,7 +2060,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3318,
+      "value": 3279,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

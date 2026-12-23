@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -63,6 +64,8 @@ func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, s
 	signal.Notify(sigIntCh, os.Interrupt)
 	defer signal.Stop(sigIntCh)
 	opts.InterruptCh = sigIntCh
+	// Long enough to notice a dialog, short enough not to wait for it.
+	opts.DialogQuiet = 500 * time.Millisecond
 
 	if err := runApp(ctx, opts, stdin, stdout, stderr); err != nil {
 		_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(err.Error())))
