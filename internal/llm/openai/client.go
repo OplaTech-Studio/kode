@@ -517,16 +517,19 @@ func responseFormat(schema json.RawMessage) *wireResponseFormat {
 	return &wireResponseFormat{Type: "json_schema", JSONSchema: wireJSONSchema{Name: "answer", Schema: schema}}
 }
 
-// refusesResponseFormat reports whether err is a provider's refusal of the
-// response format, which not every provider or model knows.
+// refusesResponseFormat reports whether err may be a provider's refusal of the
+// response format, which not every provider or model knows. Each words it its
+// own way, so any refusal of the request is worth one more without it.
 func refusesResponseFormat(err error) bool {
 	api, ok := errors.AsType[*llm.APIError](err)
 	if !ok || api.StatusCode != http.StatusBadRequest && api.StatusCode != http.StatusUnprocessableEntity {
 		return false
 	}
-	body := strings.ToLower(api.Status.Body)
-	return strings.Contains(body, "response_format") || strings.Contains(body, "json_schema") ||
-		strings.Contains(body, "response format") || strings.Contains(body, "response mime type")
+	switch api.StatusCode {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotImplemented:
+		return true
+	}
+	return false
 }
 
 func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {

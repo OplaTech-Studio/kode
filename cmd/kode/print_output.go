@@ -701,6 +701,7 @@ func runStructuredOneShotPrint(
 	nowFn func() time.Time,
 ) error {
 	scrubber := newEventScrubber(instance.Config)
+	in.schema.redactWith(scrubber.CleanModelText)
 	enc := newJSONLineWriter(stdout)
 	activeSess := newActiveSession()
 
@@ -716,10 +717,7 @@ func runStructuredOneShotPrint(
 		if instance.LLMRouter != nil {
 			sum = instance.LLMRouter.Summary()
 		}
-		var structured json.RawMessage
-		if in.schema != nil && !isErr && json.Valid([]byte(clean)) {
-			structured = json.RawMessage(clean)
-		}
+		clean, structured := in.schema.output(clean, resultText, isErr)
 		return enc.Write(printResultEvent{
 			Type:      "result",
 			Subtype:   subtype,

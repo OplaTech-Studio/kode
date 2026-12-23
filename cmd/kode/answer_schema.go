@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -23,7 +24,12 @@ const schemaMismatchNote = "the answer does not match --json-schema: "
 type answerSchema struct {
 	raw      json.RawMessage
 	resolved *jsonschema.Resolved
+	// clean redacts a string of the answer before the answer is checked, so
+	// what is printed is what matched; nil prints it as it is.
+	clean func(string) string
 }
+
+var jsonString = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // parseAnswerSchema reads the value of --json-schema. A $ref may only point
 // inside the schema, so nothing is fetched.
@@ -43,6 +49,14 @@ func parseAnswerSchema(text string) (*answerSchema, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The library checks the draft only while it validates.
+	draft, err := (&jsonschema.Schema{Schema: schema.Schema}).Resolve(nil)
+	if err == nil {
+		err = draft.Validate(nil)
+	}
+	if err != nil {
+		return nil, err
+	}
 	return &answerSchema{raw: compact.Bytes(), resolved: resolved}, nil
 }
 
@@ -53,6 +67,14 @@ func (s *answerSchema) extract(answer string) (string, error) {
 		_, body, _ = strings.Cut(body, "\n") // the language tag
 		answer = strings.TrimSuffix(body, "```")
 	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(answer)); err != nil {
+		return "", fmt.Errorf("not JSON: %w", err)
+	}
+	answer = compact.String()
+	if s.clean != nil {
+		answer = jsonString.ReplaceAllStringFunc(answer, s.cleanString)
+	}
 	var value any
 	if err := json.Unmarshal([]byte(answer), &value); err != nil {
 		return "", fmt.Errorf("not JSON: %w", err)
@@ -60,14 +82,10 @@ func (s *answerSchema) extract(answer string) (string, error) {
 	if err := s.resolved.Validate(value); err != nil {
 		return "", err
 	}
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, []byte(answer)); err != nil {
-		return "", err
-	}
 	// Control characters above ASCII are legal in a JSON string but not safe
 	// on a terminal; escaped they are the same JSON.
 	var out strings.Builder
-	for _, r := range compact.String() {
+	for _, r := range answer {
 		if unicode.IsControl(r) || isBidiControl(r) {
 			_, _ = fmt.Fprintf(&out, `\u%04x`, r)
 		} else {
@@ -75,6 +93,37 @@ func (s *answerSchema) extract(answer string) (string, error) {
 		}
 	}
 	return out.String(), nil
+}
+
+// redactWith sets what redacts the answers; without a schema nothing is needed.
+func (s *answerSchema) redactWith(clean func(string) string) {
+	if s != nil {
+		s.clean = clean
+	}
+}
+
+// output is the result text and the structured output of a turn. The answer of
+// a finished one was redacted string by string before it was checked, so it is
+// not redacted again as a whole.
+func (s *answerSchema) output(redacted, answer string, failed bool) (string, json.RawMessage) {
+	if s == nil || failed {
+		return redacted, nil
+	}
+	return answer, json.RawMessage(answer)
+}
+
+// cleanString redacts one string literal of JSON.
+func (s *answerSchema) cleanString(literal string) string {
+	var text string
+	if json.Unmarshal([]byte(literal), &text) != nil {
+		return literal
+	}
+	cleaned := s.clean(text)
+	if cleaned == text {
+		return literal // spelled as the model did
+	}
+	out, _ := json.Marshal(cleaned) // a string always encodes
+	return string(out)
 }
 
 // instruction tells the model about the schema; it goes with the prompt.

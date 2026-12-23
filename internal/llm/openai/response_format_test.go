@@ -29,7 +29,8 @@ func TestResponseSchemaIsDroppedOnlyWhenRefused(t *testing.T) {
 		{"supported", http.StatusOK, "", 1, true},
 		{"unknown to the provider", http.StatusBadRequest, `{"error":{"message":"response_format is not supported"}}`, 2, true},
 		{"unknown to the model", http.StatusUnprocessableEntity, `{"detail":[{"loc":["body","Response_Format"]}]}`, 2, true},
-		{"another mistake", http.StatusBadRequest, `{"error":{"message":"max_tokens is too large"}}`, 1, false},
+		{"in other words", http.StatusBadRequest, `{"error":{"message":"Failed to parse grammar"}}`, 2, true},
+		{"not implemented", http.StatusNotImplemented, `{"error":{"message":"structured outputs"}}`, 2, true},
 		{"no access", http.StatusForbidden, `{"error":{"message":"response_format needs a paid plan"}}`, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
