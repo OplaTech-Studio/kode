@@ -473,9 +473,13 @@ func (e *evaluation) listed(args []*syntax.Word) []*syntax.Word {
 // leadingGlob returns the matches of w when it is a glob starting with a
 // wildcard, "**" and named classes apart, whose matches can all be listed.
 func (e *evaluation) leadingGlob(w *syntax.Word) ([]string, bool) {
-	text, ok := literalText(w)
+	_, ok := literalText(w)
 	expands, pattern := zshExpands(w)
-	if !ok || expands || !pattern || text == "" || strings.IndexByte("*?[", text[0]) < 0 ||
+	if !ok || expands || !pattern {
+		return nil, false
+	}
+	text := pathText(w.Parts) // brackets as Go's matcher reads them
+	if text == "" || strings.IndexByte("*?[", text[0]) < 0 ||
 		strings.Contains(text, "{") || strings.Contains(text, "**") || classBracket.MatchString(text) {
 		return nil, false
 	}
@@ -491,7 +495,7 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 	if !ok {
 		return "expands to too many paths to check"
 	}
-	partial := !renderPath(&strings.Builder{}, w.Parts)
+	partial := !renderPath(&strings.Builder{}, w.Parts, plainPath)
 	_, pattern := zshExpands(w)
 	for _, text := range texts {
 		for _, p := range pathCandidates(text) {

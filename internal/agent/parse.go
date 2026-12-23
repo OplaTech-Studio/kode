@@ -579,10 +579,12 @@ func braceTexts(w *syntax.Word, render func([]syntax.WordPart) string) (texts []
 // and "$f" not at all.
 func pathText(parts []syntax.WordPart) string {
 	var sb strings.Builder
-	if renderPath(&sb, parts) {
-		return sb.String()
+	mode := pathModeOf(parts)
+	complete := renderPath(&sb, parts, mode)
+	s := mode.translate(sb.String())
+	if complete {
+		return s
 	}
-	s := sb.String()
 	i := strings.LastIndexByte(s, '/')
 	if i < 0 {
 		if strings.HasPrefix(s, "~") {
@@ -593,19 +595,91 @@ func pathText(parts []syntax.WordPart) string {
 	return s[:max(i, 1)]
 }
 
+// pathMode says how renderPath writes text. A word with an unquoted "[" is a
+// glob, where what zsh takes as a plain member of a bracket must reach Go's
+// matcher as one: ["^"v] is not the negation [^v], nor does [v\]] end at its
+// first "]".
+type pathMode uint8
+
+const (
+	plainPath      pathMode = iota // quotes and backslashes removed
+	globPath                       // unquoted text of a glob
+	quotedGlobPath                 // quoted text of a glob
+)
+
+// bracketMembers are the characters a bracket expression can read as more
+// than themselves.
+const bracketMembers = `!^-[]\`
+
+var escapeMembers = strings.NewReplacer(`!`, `\!`, `^`, `\^`, `-`, `\-`, `[`, `\[`, `]`, `\]`, `\`, `\\`)
+
 // zshBrackets writes unquoted brackets as Go's matcher reads them: "[!" is
 // the negation "[^", and "[\^" holds a literal "^", which "[:punct:]" covers.
 var zshBrackets = strings.NewReplacer("[!", "[^", `[\^`, "[[:punct:]")
+
+func pathModeOf(parts []syntax.WordPart) pathMode {
+	if hasActive(litRun(parts), "[") {
+		return globPath
+	}
+	return plainPath
+}
+
+// lit writes a literal, quoted or not as the mode says.
+func (m pathMode) lit(s string) string {
+	switch m {
+	case globPath:
+		var sb strings.Builder
+		for i := 0; i < len(s); i++ {
+			if s[i] == '\\' && i+1 < len(s) {
+				if strings.IndexByte(bracketMembers, s[i+1]) >= 0 {
+					sb.WriteByte('\\')
+				}
+				i++
+			}
+			sb.WriteByte(s[i])
+		}
+		return sb.String()
+	case quotedGlobPath:
+		return escapeMembers.Replace(unescape(s, "$`\"\\\n"))
+	}
+	return unescape(s, "")
+}
+
+// quoted writes the text of single quotes.
+func (m pathMode) quoted(s string) string {
+	if m == plainPath {
+		return s
+	}
+	return escapeMembers.Replace(s)
+}
+
+// inQuotes is the mode for the parts of double quotes.
+func (m pathMode) inQuotes() pathMode {
+	if m == globPath {
+		return quotedGlobPath
+	}
+	return m
+}
+
+// translate is applied to the whole text, so that empty quotes between "["
+// and "!" change nothing.
+func (m pathMode) translate(s string) string {
+	if m == plainPath {
+		return s
+	}
+	return zshBrackets.Replace(s)
+}
 
 // tailText is what parts hold after their last expansion kode cannot read,
 // when that starts a path of its own: ".env" for "$d/.env", ":.env" for
 // "$sha:.env".
 func tailText(parts []syntax.WordPart) string {
 	var sb strings.Builder
-	if !writeTail(&sb, parts) {
+	mode := pathModeOf(parts)
+	if !writeTail(&sb, parts, mode) {
 		return ""
 	}
-	switch s := sb.String(); {
+	switch s := mode.translate(sb.String()); {
 	case strings.HasPrefix(s, "/"):
 		return strings.TrimPrefix(path.Clean(s), "/") // ".." cannot climb above it
 	case strings.HasPrefix(s, ":"):
@@ -616,11 +690,11 @@ func tailText(parts []syntax.WordPart) string {
 
 // writeTail leaves in sb what follows the last expansion of parts that cannot
 // be read, and reports whether there is one.
-func writeTail(sb *strings.Builder, parts []syntax.WordPart) (unread bool) {
+func writeTail(sb *strings.Builder, parts []syntax.WordPart, mode pathMode) (unread bool) {
 	for _, part := range parts {
 		if q, ok := part.(*syntax.DblQuoted); ok {
-			unread = writeTail(sb, q.Parts) || unread
-		} else if !renderPath(sb, []syntax.WordPart{part}) {
+			unread = writeTail(sb, q.Parts, mode.inQuotes()) || unread
+		} else if !renderPath(sb, []syntax.WordPart{part}, mode) {
 			sb.Reset()
 			unread = true
 		}
@@ -631,7 +705,7 @@ func writeTail(sb *strings.Builder, parts []syntax.WordPart) (unread bool) {
 // renderPath writes parts as a path and reports whether all of it is known.
 // What kode cannot follow ("${PWD:h}", "$=HOME") is written as "~", so it is
 // not taken for a path inside the workspace.
-func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
+func renderPath(sb *strings.Builder, parts []syntax.WordPart, mode pathMode) bool {
 	for i, part := range parts {
 		switch p := part.(type) {
 		case *syntax.Lit:
@@ -639,7 +713,7 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
 				sb.WriteString("~")
 				return false
 			}
-			sb.WriteString(unescape(zshBrackets.Replace(p.Value), ""))
+			sb.WriteString(mode.lit(p.Value))
 		case *syntax.SglQuoted:
 			text, ok := quotedText(p)
 			if !ok {
@@ -647,12 +721,12 @@ func renderPath(sb *strings.Builder, parts []syntax.WordPart) bool {
 				sb.WriteString("~")
 				return false
 			}
-			sb.WriteString(text)
+			sb.WriteString(mode.quoted(text))
 		case *syntax.ExtGlob:
 			// zsh reads "x*(N)" and "x?(a|b)" as globs; "*" covers what they match.
 			sb.WriteString("*")
 		case *syntax.DblQuoted:
-			if !renderPath(sb, p.Parts) {
+			if !renderPath(sb, p.Parts, mode.inQuotes()) {
 				return false
 			}
 		case *syntax.ParamExp:

@@ -637,3 +637,32 @@ func TestShellDenyPathsSeeAFileWrittenAfterAVariable(t *testing.T) {
 		`rm -f "$build"/*`,
 	))
 }
+
+// A quoted or escaped character in a bracket is a plain member of it, and
+// empty quotes in front of "!" do not stop it negating the set.
+func TestShellDenyPathsReadQuotedBracketMembersAsZshDoes(t *testing.T) {
+	t.Parallel()
+	for _, mode := range shellModes {
+		f := envFixture(t, mode)
+		for _, cmd := range []string{
+			`cat .en["^"v]`, `cat .en['^'v]`, `cat ".en"['^'v]`, `cat .en[''!x]`, `cat .en[""!x]`,
+			`cat .en[v"]"]`, `cat .en[v\]]`, `grep x .en["^"v]`,
+		} {
+			if plan := f.auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+				t.Errorf("%s: %q is allowed", mode, cmd)
+			}
+		}
+	}
+	runShellCases(t, envFixture(t, "auto"), allow(`cat "a"[.]txt`, `ls "linkdir-target/"[ab]*`, `grep "[!x]" a.txt`))
+
+	linked := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
+	runShellCases(t, linked, ask(
+		`cat sub/["^"d]ata/private.txt`,
+		`nl sub/['^'d]ata/private.txt`,
+		`rm sub/["^"d]ata/private.txt`,
+	))
+
+	rules := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	mustWrite(t, filepath.Join(rules.worktree, "-rf"), "x\n")
+	runShellCases(t, rules, deny("rm [!a]rf build", `rm [!""a]rf build`, `rm [^"a"]rf build`))
+}
