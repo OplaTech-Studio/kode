@@ -36,16 +36,23 @@ func lookupServer(override func(method string, id json.RawMessage) []string) mcp
 
 // serveScripted sends what answer returns for each client message.
 func serveScripted(tr *fakePipeTransport, answer func(method string, id json.RawMessage) []string) {
+	serveMessages(tr, func(msg scriptedMessage) []string { return answer(msg.Method, msg.ID) })
+}
+
+type scriptedMessage struct {
+	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
+	Params json.RawMessage `json:"params"`
+}
+
+func serveMessages(tr *fakePipeTransport, answer func(scriptedMessage) []string) {
 	dec := json.NewDecoder(tr.serverR)
 	for {
-		var msg struct {
-			ID     json.RawMessage `json:"id"`
-			Method string          `json:"method"`
-		}
+		var msg scriptedMessage
 		if dec.Decode(&msg) != nil {
 			return
 		}
-		for _, line := range answer(msg.Method, msg.ID) {
+		for _, line := range answer(msg) {
 			if _, err := io.WriteString(tr.serverW, line+"\n"); err != nil {
 				return
 			}

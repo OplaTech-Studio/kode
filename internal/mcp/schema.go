@@ -314,6 +314,8 @@ func formatMCPResultOutput(
 			} else {
 				parts = append(parts, "[unsupported binary resource omitted]")
 			}
+		case "resource_link":
+			parts = append(parts, "[resource "+ui.ClipOneLine(item.URI, 512)+"] "+ui.ClipOneLine(item.Name, 80))
 		default:
 			parts = append(parts, fmt.Sprintf("[unsupported MCP content type %q omitted]", ui.ClipOneLine(item.Type, 48)))
 		}

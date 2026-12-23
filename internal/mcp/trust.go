@@ -54,7 +54,7 @@ func (m *Manager) heedRevocation(srv *managedServer) error {
 		return nil
 	}
 	srv.mu.Lock()
-	srv.trust, srv.tools, srv.pinnedToolsDigest = TrustUntrusted, nil, ""
+	srv.trust, srv.offer, srv.pinnedToolsDigest = TrustUntrusted, offer{}, ""
 	srv.mu.Unlock()
 	m.disconnectServer(srv, ConnDisconnected, "")
 	msg := fmt.Sprintf("mcp server %q is off: %s; run /mcp trust %s", srv.name, why, srv.name)
@@ -144,27 +144,28 @@ func (m *Manager) persistServerTrust(srv *managedServer, trusted bool, toolsDige
 	})
 }
 
-// pinInForce returns the digest that the tool list srv offers has to match: the
-// pin of this session or, on first use, offered itself, which is then saved. A
+// pinInForce returns the digest that the offer of srv has to match: the pin of
+// this session or, on first use, that of offered itself, which is then saved. A
 // pin that another session saved meanwhile for this definition stays and is the
-// one returned. A revocation stays too.
-func (m *Manager) pinInForce(srv *managedServer, offered string) string {
+// one returned. A revocation stays too. A pin from before prompts and resources
+// were part of it is replaced when the tools match it.
+func (m *Manager) pinInForce(srv *managedServer, offered offer) string {
 	srv.mu.Lock()
 	pin := srv.pinnedToolsDigest
 	srv.mu.Unlock()
-	if pin != "" {
+	if pin != "" && pin != offered.toolsDigest {
 		return pin
 	}
-	pin = offered
+	pin = offered.digest
 	m.logPersistErr(m.updateServerTrust(srv, func(rec *config.MCPServerTrust, recorded bool) {
 		if recorded && !rec.Trusted {
 			return
 		}
-		if recorded && rec.DefinitionSHA256 == srv.defDigest && rec.ToolsSHA256 != "" {
+		if recorded && rec.DefinitionSHA256 == srv.defDigest && rec.ToolsSHA256 != "" && rec.ToolsSHA256 != offered.toolsDigest {
 			pin = rec.ToolsSHA256
 			return
 		}
-		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = true, srv.defDigest, offered
+		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = true, srv.defDigest, offered.digest
 	}))
 	return pin
 }

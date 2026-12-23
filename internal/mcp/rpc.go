@@ -4,7 +4,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,7 +26,7 @@ const (
 	UntrustedResultTag = "untrusted_mcp_result"
 
 	mcpProtocolVersion = "2025-03-26"
-	maxToolListPages   = 4
+	codeMethodNotFound = -32601
 )
 
 var (
@@ -55,7 +54,7 @@ const (
 	TrustTrusted            TrustState = "trusted"
 	TrustUntrusted          TrustState = "untrusted"
 	TrustDefinitionModified TrustState = "definition modified — re-trust required"
-	TrustToolsModified      TrustState = "tool list modified — re-trust required"
+	TrustToolsModified      TrustState = "tools or prompts modified — re-trust required"
 )
 
 // ConnState reports the active runtime state of an MCP server.
@@ -75,6 +74,7 @@ type ToolInfo struct {
 	ExposedName string
 	Description string
 	Parameters  json.RawMessage
+	resources   bool // kode's own tool for the resources of the server
 }
 
 // ServerStatus summarizes one configured MCP server for /mcp and /doctor.
@@ -89,6 +89,7 @@ type ServerStatus struct {
 	State       ConnState
 	Error       string
 	Tools       []ToolInfo
+	Prompts     []PromptInfo
 }
 
 type rpcEnvelope struct {
@@ -127,34 +128,27 @@ type wireToolDef struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-type wireListToolsResult struct {
-	Tools      []wireToolDef `json:"tools"`
-	NextCursor string        `json:"nextCursor,omitempty"`
+type wireContentItem struct {
+	Type     string               `json:"type"`
+	Text     string               `json:"text,omitempty"`
+	Data     string               `json:"data,omitempty"`
+	MimeType string               `json:"mimeType,omitempty"`
+	Resource *wireResourceContent `json:"resource,omitempty"`
+	// of a resource_link
+	URI  string `json:"uri,omitempty"`
+	Name string `json:"name,omitempty"`
 }
 
-type wireContentItem struct {
-	Type     string `json:"type"`
-	Text     string `json:"text,omitempty"`
-	Data     string `json:"data,omitempty"`
+type wireResourceContent struct {
+	URI      string `json:"uri,omitempty"`
 	MimeType string `json:"mimeType,omitempty"`
-	Resource *struct {
-		URI      string `json:"uri,omitempty"`
-		MimeType string `json:"mimeType,omitempty"`
-		Text     string `json:"text,omitempty"`
-	} `json:"resource,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Blob     string `json:"blob,omitempty"`
 }
 
 type wireCallToolResult struct {
 	Content []wireContentItem `json:"content"`
 	IsError bool              `json:"isError,omitempty"`
-}
-
-type rpcClient interface {
-	Initialize(ctx context.Context) error
-	ListTools(ctx context.Context) ([]wireToolDef, error)
-	CallTool(ctx context.Context, name string, args json.RawMessage) (wireCallToolResult, error)
-	Dead() bool
-	Close() error
 }
 
 func parseRPCID(raw json.RawMessage) (int64, bool) {

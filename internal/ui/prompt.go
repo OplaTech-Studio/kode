@@ -185,7 +185,7 @@ type MCPProjectPrompt struct {
 }
 
 // MCPServerPrompt asks whether a specific MCP server may be trusted (or
-// re-trusted after its definition or tool list changed).
+// re-trusted after its definition, tools or prompts changed).
 type MCPServerPrompt struct {
 	Server             string
 	Source             string
@@ -800,12 +800,12 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (b
 		rows = append(rows, "api_key:   "+req.APIKeyEnv+" (Bearer header to exact origin only)")
 	}
 	for _, tl := range req.Tools {
-		rows = append(rows, "tool:      "+tl)
+		rows = append(rows, "offers:    "+tl)
 	}
 
 	var notes []string
 	if req.ToolsModified {
-		notes = append(notes, "WARNING: This server's tool list, descriptions, or schemas changed since prior approval (possible tool poisoning).")
+		notes = append(notes, "WARNING: This server's tools, their descriptions or schemas, or its prompts changed since prior approval (possible tool poisoning).")
 	}
 	if req.DefinitionModified {
 		notes = append(notes, "This server's configuration changed since prior approval.")

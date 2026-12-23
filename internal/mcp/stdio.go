@@ -32,10 +32,10 @@ type StdioSpec struct {
 type StdioStarter func(ctx context.Context, spec StdioSpec) (io.ReadWriteCloser, error)
 
 type stdioClient struct {
-	transport      io.ReadWriteCloser
-	reader         *bufio.Reader
-	onToolsChanged func()
-	scrub          func(string) string
+	transport io.ReadWriteCloser
+	reader    *bufio.Reader
+	onChanged func()
+	scrub     func(string) string
 
 	writeCh    chan []byte
 	writerDone chan struct{}
@@ -50,16 +50,16 @@ type stdioClient struct {
 	done      chan struct{}
 }
 
-func newStdioClient(transport io.ReadWriteCloser, onToolsChanged func(), scrub func(string) string) *stdioClient {
+func newStdioClient(transport io.ReadWriteCloser, onChanged func(), scrub func(string) string) *stdioClient {
 	c := &stdioClient{
-		transport:      transport,
-		reader:         bufio.NewReaderSize(transport, 32*1024),
-		onToolsChanged: onToolsChanged,
-		scrub:          scrub,
-		writeCh:        make(chan []byte, stdioWriteQueueFrames),
-		writerDone:     make(chan struct{}),
-		pending:        make(map[int64]chan rpcReply),
-		done:           make(chan struct{}),
+		transport:  transport,
+		reader:     bufio.NewReaderSize(transport, 32*1024),
+		onChanged:  onChanged,
+		scrub:      scrub,
+		writeCh:    make(chan []byte, stdioWriteQueueFrames),
+		writerDone: make(chan struct{}),
+		pending:    make(map[int64]chan rpcReply),
+		done:       make(chan struct{}),
 	}
 	go c.readLoop()
 	go c.writeLoop()
@@ -73,62 +73,6 @@ func (c *stdioClient) Dead() bool {
 	default:
 		return false
 	}
-}
-
-func (c *stdioClient) Initialize(ctx context.Context) error {
-	var initRes json.RawMessage
-	if err := c.call(ctx, "initialize", initializeParams(), &initRes); err != nil {
-		return fmt.Errorf("mcp initialize: %w", err)
-	}
-	if err := c.notify(ctx, "notifications/initialized", nil); err != nil {
-		return fmt.Errorf("mcp initialized notification: %w", err)
-	}
-	return nil
-}
-
-func (c *stdioClient) ListTools(ctx context.Context) ([]wireToolDef, error) {
-	var all []wireToolDef
-	cursor := ""
-	for page := range maxToolListPages {
-		params := map[string]any{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		var pageRes wireListToolsResult
-		if err := c.call(ctx, "tools/list", params, &pageRes); err != nil {
-			return nil, fmt.Errorf("mcp tools/list: %w", err)
-		}
-		all = append(all, pageRes.Tools...)
-		if len(all) > MaxToolsPerServer {
-			return nil, fmt.Errorf("server advertised more than %d tools", MaxToolsPerServer)
-		}
-		if pageRes.NextCursor == "" || pageRes.NextCursor == cursor {
-			return all, nil
-		}
-		if page == maxToolListPages-1 {
-			return nil, fmt.Errorf("mcp tools/list exceeded %d pagination pages", maxToolListPages)
-		}
-		cursor = pageRes.NextCursor
-	}
-	return all, nil
-}
-
-func (c *stdioClient) CallTool(ctx context.Context, name string, args json.RawMessage) (wireCallToolResult, error) {
-	var parsedArgs any = map[string]any{}
-	if trimmed := bytes.TrimSpace(args); len(trimmed) > 0 {
-		if err := json.Unmarshal(trimmed, &parsedArgs); err != nil {
-			return wireCallToolResult{}, fmt.Errorf("invalid tool arguments JSON: %w", err)
-		}
-	}
-	params := map[string]any{
-		"name":      name,
-		"arguments": parsedArgs,
-	}
-	var out wireCallToolResult
-	if err := c.call(ctx, "tools/call", params, &out); err != nil {
-		return wireCallToolResult{}, err
-	}
-	return out, nil
 }
 
 func (c *stdioClient) call(ctx context.Context, method string, params any, out any) error {
@@ -295,9 +239,9 @@ func (c *stdioClient) handleMessage(env rpcEnvelope) {
 		// Never block the read loop: a server that floods requests while
 		// not reading its stdin gets its excess replies dropped.
 		c.trySend(serverRequestReply(env))
-	case env.Method == "notifications/tools/list_changed":
-		if c.onToolsChanged != nil {
-			c.onToolsChanged()
+	case isOfferChange(env.Method):
+		if c.onChanged != nil {
+			c.onChanged()
 		}
 	}
 }
@@ -345,7 +289,7 @@ func serverRequestReply(env rpcEnvelope) map[string]any {
 		reply["result"] = map[string]any{}
 	} else {
 		reply["error"] = map[string]any{
-			"code":    -32601,
+			"code":    codeMethodNotFound,
 			"message": "method not supported by kode MCP client",
 		}
 	}

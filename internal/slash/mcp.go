@@ -20,6 +20,34 @@ type MCPController interface {
 	TrustServer(ctx context.Context, name string) (string, error)
 	UntrustServer(name string) (string, error)
 	Notices() []string
+	Prompts() []mcp.PromptInfo
+	Prompt(ctx context.Context, command, args string) (string, error)
+}
+
+// mcpPromptPrefix begins the command of every prompt of an MCP server.
+const mcpPromptPrefix = "mcp__"
+
+func (r *Router) mcpPromptSpecs() []CommandSpec {
+	if r.opts.MCP == nil {
+		return nil
+	}
+	var specs []CommandSpec
+	for _, p := range r.opts.MCP.Prompts() {
+		desc := p.Description
+		if desc == "" {
+			desc = "prompt of the MCP server " + p.Server
+		}
+		specs = append(specs, CommandSpec{Name: p.Command, ArgHint: p.Usage(), Description: desc, Project: p.Project})
+	}
+	return specs
+}
+
+func (r *Router) runMCPPrompt(ctx context.Context, name, args string) (Result, error) {
+	text, err := r.opts.MCP.Prompt(ctx, name, args)
+	if err != nil {
+		return Result{Handled: true}, err
+	}
+	return Result{Handled: true, Output: "prompt loaded from its MCP server", AgentPrompt: text}, nil
 }
 
 const mcpUsage = "usage: /mcp [tools <server> | reconnect [server] | enable <server> | disable <server> | trust <server> | untrust <server>]"
@@ -129,6 +157,9 @@ func (r *Router) mcpStatusText() string {
 			} else {
 				b.WriteString("\n    tools: 0")
 			}
+			if len(st.Prompts) > 0 {
+				_, _ = fmt.Fprintf(&b, "\n    prompts (%d): %s", len(st.Prompts), strings.Join(promptCommands(st.Prompts), ", "))
+			}
 			if st.Error != "" {
 				_, _ = fmt.Fprintf(&b, "\n    error: %s", ui.TermSafe(st.Error))
 			}
@@ -139,6 +170,14 @@ func (r *Router) mcpStatusText() string {
 	}
 	b.WriteString("\n(/mcp tools <server> · /mcp reconnect [server] · /mcp enable|disable <server> · /mcp trust|untrust <server>)")
 	return b.String()
+}
+
+func promptCommands(prompts []mcp.PromptInfo) []string {
+	names := make([]string, len(prompts))
+	for i, p := range prompts {
+		names[i] = "/" + ui.TermSafe(p.Command)
+	}
+	return names
 }
 
 func (r *Router) mcpServerToolsText(ctx context.Context, serverName string) (string, error) {
@@ -167,11 +206,17 @@ func (r *Router) mcpServerToolsText(ctx context.Context, serverName string) (str
 	}
 	if len(toolList) == 0 {
 		b.WriteString("\n  tools:    none")
-		return b.String(), nil
+	} else {
+		_, _ = fmt.Fprintf(&b, "\n  tools (%d):", len(toolList))
 	}
-	_, _ = fmt.Fprintf(&b, "\n  tools (%d):", len(toolList))
 	for _, tl := range toolList {
 		_, _ = fmt.Fprintf(&b, "\n    %-28s  %s", ui.TermSafe(tl.ExposedName), ui.TermSafe(tl.Description))
+	}
+	if len(st.Prompts) > 0 {
+		_, _ = fmt.Fprintf(&b, "\n  prompts (%d):", len(st.Prompts))
+	}
+	for _, p := range st.Prompts {
+		_, _ = fmt.Fprintf(&b, "\n    %-28s  %s", ui.TermSafe(strings.TrimSpace("/"+p.Command+" "+p.Usage())), ui.TermSafe(p.Description))
 	}
 	return b.String(), nil
 }
@@ -266,7 +311,7 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 	if st.Trust != mcp.TrustTrusted {
 		label := "Trust server"
 		if st.Trust == mcp.TrustToolsModified {
-			label = "Review and re-trust modified tool list"
+			label = "Review and re-trust the modified tools and prompts"
 		}
 		actions = append(actions, actionItem{kind: actTrust, label: label, note: ui.TermSafe(string(st.Trust))})
 	}

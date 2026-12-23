@@ -2,6 +2,8 @@ package slash_test
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -46,6 +48,53 @@ func (f *fakeMCPController) TrustServer(_ context.Context, name string) (string,
 func (f *fakeMCPController) UntrustServer(name string) (string, error) {
 	f.calls = append(f.calls, "untrust "+name)
 	return "untrusted", nil
+}
+
+func (f *fakeMCPController) Prompts() []mcp.PromptInfo { return f.statuses[0].Prompts }
+
+func (f *fakeMCPController) Prompt(_ context.Context, command, args string) (string, error) {
+	f.calls = append(f.calls, "prompt "+command+" "+args)
+	if args == "" {
+		return "", errors.New("usage: /" + command + " <file>")
+	}
+	return "the text", nil
+}
+
+func TestMCPPromptsAreCommands(t *testing.T) {
+	t.Parallel()
+	ctrl := &fakeMCPController{statuses: []mcp.ServerStatus{{Name: "gh", Enabled: true, Trust: mcp.TrustTrusted, Prompts: []mcp.PromptInfo{
+		{Server: "gh", RawName: "Review", Command: "mcp__gh__review", Description: "Review a file \x1b[31m", Args: []mcp.PromptArg{{Name: "file", Required: true}}, Project: true},
+		{Server: "gh", RawName: "plain", Command: "mcp__gh__plain"},
+	}}}}
+	r := slash.NewRouter(slash.Options{MCP: ctrl})
+	specs := make(map[string]slash.CommandSpec)
+	for _, c := range r.Commands() {
+		specs[c.Name] = c
+	}
+	if got := specs["mcp__gh__review"]; got.ArgHint != "<file>" || !got.Project || got.Description == "" {
+		t.Errorf("spec = %+v", got)
+	}
+	if got := specs["mcp__gh__plain"]; got.Description != "prompt of the MCP server gh" || got.Project {
+		t.Errorf("spec without a description = %+v", got)
+	}
+	res, err := r.Dispatch(t.Context(), "/mcp__gh__Review main.go now")
+	if err != nil || !res.Handled || res.AgentPrompt != "the text" || res.Output == "" {
+		t.Errorf("dispatch = %+v, %v", res, err)
+	}
+	if res, err := r.Dispatch(t.Context(), "/mcp__gh__review"); err == nil || res.AgentPrompt != "" || !res.Handled {
+		t.Errorf("without its argument = %+v, %v", res, err)
+	}
+	if want := []string{"prompt mcp__gh__review main.go now", "prompt mcp__gh__review "}; !slices.Equal(ctrl.calls, want) {
+		t.Errorf("calls = %q, want %q", ctrl.calls, want)
+	}
+	for _, line := range []string{"/mcp", "/mcp tools gh"} {
+		if res, err := r.Dispatch(t.Context(), line); err != nil || !strings.Contains(res.Output, "/mcp__gh__review") || strings.Contains(res.Output, "\x1b") {
+			t.Errorf("%s = %q, %v", line, res.Output, err)
+		}
+	}
+	if res, err := slash.NewRouter(slash.Options{}).Dispatch(t.Context(), "/mcp__gh__review x"); err != nil || !strings.Contains(res.Output, "unknown command") {
+		t.Errorf("without MCP = %+v, %v", res, err)
+	}
 }
 
 func TestMCPCommandListsServersAndDispatchesActions(t *testing.T) {

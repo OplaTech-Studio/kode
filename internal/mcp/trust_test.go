@@ -519,7 +519,7 @@ func TestPinSavedByAnotherSessionHolds(t *testing.T) {
 		t.Fatalf("the unapproved list ran %d calls: %s", calls.Load(), content)
 	}
 	if st := older.Status()[0]; st.Trust != mcp.TrustToolsModified || !slices.ContainsFunc(older.Notices(), func(n string) bool {
-		return strings.Contains(n, "tool list modified")
+		return strings.Contains(n, "modified since trust")
 	}) {
 		t.Fatalf("the conflict is not reported: %+v, notices %q", st, older.Notices())
 	}

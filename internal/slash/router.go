@@ -390,12 +390,12 @@ func (r *Router) registerTurn(spec CommandSpec, fn turnHandlerFunc) {
 	r.commands[spec.Name] = commandEntry{spec: spec, turn: fn}
 }
 
-// Commands returns all registered built-in commands and discovered SKILL.md commands
-// sorted deterministically by name.
+// Commands returns all registered built-in commands, discovered SKILL.md commands
+// and prompts of MCP servers, sorted deterministically by name.
 func (r *Router) Commands() []CommandSpec {
-	var skillSpecs []CommandSpec
+	skillSpecs := r.mcpPromptSpecs()
 	if r.opts.Skills != nil {
-		skillSpecs = r.opts.Skills.SlashSpecs()
+		skillSpecs = append(skillSpecs, r.opts.Skills.SlashSpecs()...)
 	}
 	out := make([]CommandSpec, 0, len(r.commands)+len(skillSpecs))
 	for _, entry := range r.commands {
@@ -459,6 +459,9 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 
 	entry, ok := r.commands[name]
 	if !ok {
+		if r.opts.MCP != nil && strings.HasPrefix(name, mcpPromptPrefix) {
+			return r.runMCPPrompt(ctx, name, args)
+		}
 		if r.opts.Skills != nil {
 			prompt, matched, err := r.opts.Skills.InvokeSlash(name, args)
 			if matched {

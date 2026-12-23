@@ -4,14 +4,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 )
 
 // ensureConnected returns the live client of srv, connecting it first when no
 // other caller did so while this one waited. A server revoked in another
-// session is turned off instead. After a tools/list_changed the
-// tool list is checked against the pin before the client is handed out. A check
-// that fails stays due, and connMu keeps other calls waiting for its verdict.
-func (m *Manager) ensureConnected(ctx context.Context, srv *managedServer) (rpcClient, error) {
+// session is turned off instead. After a change the server announced, its offer
+// is checked against the pin before the client is handed out. A check that fails
+// stays due, and connMu keeps other calls waiting for its verdict.
+func (m *Manager) ensureConnected(ctx context.Context, srv *managedServer) (rpcConn, error) {
 	srv.connMu.Lock()
 	defer srv.connMu.Unlock()
 	srv.mu.Lock()
@@ -30,9 +38,9 @@ func (m *Manager) ensureConnected(ctx context.Context, srv *managedServer) (rpcC
 	} else if err := m.heedRevocation(srv); err != nil {
 		return nil, err
 	}
-	if srv.reverifyTools.Swap(false) {
-		if err := m.verifyLiveToolsDigest(ctx, srv, cl); err != nil {
-			srv.reverifyTools.Store(true)
+	if srv.reverify.Swap(false) {
+		if err := m.verifyLiveOffer(ctx, srv, cl); err != nil {
+			srv.reverify.Store(true)
 			m.dropHungServer(ctx, srv, err)
 			return nil, err
 		}
@@ -44,6 +52,225 @@ func (m *Manager) connectServer(ctx context.Context, srv *managedServer) error {
 	srv.connMu.Lock()
 	defer srv.connMu.Unlock()
 	return m.connectServerLocked(ctx, srv)
+}
+
+func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) error {
+	if m.closed.Load() {
+		return errClientClosed
+	}
+	srv.mu.Lock()
+	if !srv.enabled {
+		srv.state = ConnDisabled
+		srv.mu.Unlock()
+		return errors.New("server is disabled")
+	}
+	if srv.trust != TrustTrusted {
+		srv.mu.Unlock()
+		return fmt.Errorf("server %q is %s", srv.name, srv.trust)
+	}
+	oldClient := srv.client
+	srv.client = nil
+	srv.mu.Unlock()
+
+	if oldClient != nil {
+		_ = oldClient.Close()
+	}
+	if err := m.heedRevocation(srv); err != nil {
+		return err
+	}
+
+	opCtx, cancel := context.WithTimeout(ctx, srv.cfg.EffectiveTimeout())
+	defer cancel()
+	client, err := m.openClient(opCtx, srv)
+	if err != nil {
+		return m.connectFailed(srv, nil, err)
+	}
+	caps, err := initialize(opCtx, client)
+	if err != nil {
+		return m.connectFailed(srv, client, err)
+	}
+	srv.reverify.Store(false) // a change announced from here on is checked
+	got, err := readOffer(opCtx, srv.name, client, caps)
+	if err != nil {
+		return m.connectFailed(srv, client, err)
+	}
+
+	// Before the client is handed out: another session may have pinned a
+	// different offer since this one started.
+	if m.pinInForce(srv, got) != got.digest {
+		return m.blockModified(srv, client, got)
+	}
+	srv.mu.Lock()
+	if m.closed.Load() || !srv.enabled || srv.trust != TrustTrusted {
+		// Closed, disabled or untrusted while it was starting; do not leave
+		// it running.
+		srv.mu.Unlock()
+		_ = client.Close()
+		return errClientClosed
+	}
+	srv.pinnedToolsDigest = got.digest
+	srv.client = client
+	srv.offer, srv.candidate = got, offer{}
+	srv.state = ConnConnected
+	srv.lastErr = ""
+	srv.mu.Unlock()
+	return nil
+}
+
+func (m *Manager) openClient(ctx context.Context, srv *managedServer) (rpcConn, error) {
+	onChanged := func() { srv.reverify.Store(true) }
+	if srv.cfg.IsStdio() {
+		return m.openStdioClient(ctx, srv, onChanged)
+	}
+	return newHTTPClient(srv.cfg.URL, srv.cfg.APIKey, srv.cfg.EffectiveTimeout(), m.opts.HTTPTransport, !srv.source.IsProject(), onChanged, m.scrubSecrets)
+}
+
+// connectFailed turns srv off because of err. client is nil when there is none
+// yet.
+func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) error {
+	safeMsg := m.scrubAndSafe(err.Error(), 220)
+	srv.mu.Lock()
+	if srv.client == client {
+		srv.client = nil
+	}
+	srv.state = ConnError
+	srv.lastErr = safeMsg
+	srv.offer = offer{}
+	srv.mu.Unlock()
+	if client != nil {
+		_ = client.Close()
+	}
+	var refused refusedOffer
+	if errors.As(err, &refused) {
+		m.emitNoticeOnce(fmt.Sprintf("mcp server %q rejected: %s", srv.name, safeMsg))
+	}
+	return errors.New(safeMsg)
+}
+
+// blockModified turns srv off until the user has approved what it offers now.
+func (m *Manager) blockModified(srv *managedServer, client rpcConn, got offer) error {
+	srv.mu.Lock()
+	if srv.client == client {
+		srv.client = nil
+	}
+	srv.trust = TrustToolsModified
+	srv.state = ConnBlocked
+	srv.offer, srv.candidate = offer{}, got
+	srv.lastErr = fmt.Sprintf("%s (/mcp trust %s)", TrustToolsModified, srv.name)
+	srv.mu.Unlock()
+	_ = client.Close()
+	msg := fmt.Sprintf("mcp server %q blocked: tools or prompts modified since trust — run /mcp trust %s", srv.name, srv.name)
+	m.emitNoticeOnce(msg)
+	return errors.New(msg)
+}
+
+func (m *Manager) verifyLiveOffer(ctx context.Context, srv *managedServer, client rpcConn) error {
+	opCtx, cancel := context.WithTimeout(ctx, srv.cfg.EffectiveTimeout())
+	defer cancel()
+	srv.mu.Lock()
+	caps := srv.offer.caps
+	srv.mu.Unlock()
+	got, err := readOffer(opCtx, srv.name, client, caps)
+	if errors.As(err, new(refusedOffer)) {
+		return m.connectFailed(srv, client, err)
+	}
+	if err != nil {
+		return err
+	}
+	srv.mu.Lock()
+	pinned := srv.pinnedToolsDigest
+	if pinned == "" || pinned == got.digest {
+		srv.offer = got
+		srv.mu.Unlock()
+		return nil
+	}
+	srv.mu.Unlock()
+	return m.blockModified(srv, client, got)
+}
+
+func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onChanged func()) (rpcConn, error) {
+	cmdPath, err := m.resolveStdioBinary(srv)
+	if err != nil {
+		return nil, err
+	}
+	dir := m.opts.Workspace.WorktreeRoot
+	sandboxTmp := ""
+	var policy *sandbox.Policy
+	if srv.source.IsProject() {
+		p := sandbox.DefaultPolicy(m.opts.Workspace, false)
+		policy = &p
+		sandboxTmp = m.opts.Workspace.SandboxTmpDir
+	}
+	env := config.MCPServerEnv(srv.cfg, sandboxTmp)
+	spec := StdioSpec{
+		Server:  srv.name,
+		Command: cmdPath,
+		Args:    slices.Clone(srv.cfg.Args),
+		Dir:     dir,
+		Env:     env,
+		Policy:  policy,
+	}
+
+	starter := m.opts.StdioStarter
+	if starter == nil {
+		starter = func(startCtx context.Context, sp StdioSpec) (io.ReadWriteCloser, error) {
+			return startStdioProcess(startCtx, m.opts.SelfExecutable, m.opts.SandboxStatus, sp)
+		}
+	}
+	transport, err := starter(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return newStdioClient(transport, onChanged, m.scrubSecrets), nil
+}
+
+func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
+	rawCmd := strings.TrimSpace(srv.cfg.Command)
+	if rawCmd == "" {
+		return "", errors.New("empty stdio command")
+	}
+	if !strings.ContainsRune(rawCmd, filepath.Separator) {
+		resolved, err := m.lookPath(rawCmd)
+		if err != nil {
+			return "", fmt.Errorf("locate MCP server binary %q in PATH: %w", rawCmd, err)
+		}
+		absBin, absErr := filepath.Abs(resolved)
+		if absErr != nil {
+			return "", absErr
+		}
+		// Never let '.' in PATH trick a global server into executing a trojan binary inside the worktree.
+		if !srv.source.IsProject() && m.isInsideWorktree(absBin) {
+			return "", fmt.Errorf("refusing global MCP binary %q resolved inside repository worktree", rawCmd)
+		}
+		return absBin, nil
+	}
+
+	if filepath.IsAbs(rawCmd) {
+		return filepath.Clean(rawCmd), nil
+	}
+	if !srv.source.IsProject() {
+		return "", fmt.Errorf("global MCP server command %q must be an absolute path or binary name in PATH", rawCmd)
+	}
+	// Worktree-relative command for a trusted, sandboxed project server: verify confinement.
+	if pathguard.CheckAll(m.guards, rawCmd) != nil {
+		return "", fmt.Errorf("project MCP command %q escapes workspace confinement", rawCmd)
+	}
+	return filepath.Join(m.opts.Workspace.WorktreeRoot, filepath.Clean(rawCmd)), nil
+}
+
+func (m *Manager) isInsideWorktree(absPath string) bool {
+	if len(m.guards) == 0 {
+		return false
+	}
+	loc, err := m.guards[0].Locate(absPath)
+	if err != nil {
+		return true
+	}
+	if loc.InWorktree {
+		return true
+	}
+	dirLoc, dErr := m.guards[0].Locate(filepath.Dir(absPath))
+	return dErr != nil || dirLoc.InWorktree
 }
 
 // dropHungServer disconnects srv when err says that a request of ours timed out,

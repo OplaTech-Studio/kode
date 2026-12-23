@@ -32,18 +32,18 @@ const (
 )
 
 type httpClient struct {
-	endpointURL    string
-	originScheme   string
-	originHost     string
-	apiKey         config.Secret
-	web            *httpclient.WebClient
-	onToolsChanged func()
-	scrub          func(string) string
+	endpointURL  string
+	originScheme string
+	originHost   string
+	apiKey       config.Secret
+	web          *httpclient.WebClient
+	onChanged    func()
+	scrub        func(string) string
 
 	nextID atomic.Int64
 	// leftStream is set once a reply stream had to be left before the server
-	// ended it. What the server says on it goes unread, a tools/list_changed
-	// too, so from then on every call leaves the tool list due for a check.
+	// ended it. What the server says on it goes unread, a list_changed too,
+	// so from then on every call leaves the offer due for a check.
 	leftStream atomic.Bool
 
 	mu        sync.RWMutex
@@ -57,7 +57,7 @@ func newHTTPClient(
 	timeout time.Duration,
 	baseWebOpts httpclient.WebOptions,
 	allowPrivate bool,
-	onToolsChanged func(),
+	onChanged func(),
 	scrub func(string) string,
 ) (*httpClient, error) {
 	trimmed := strings.TrimSpace(rawURL)
@@ -86,13 +86,13 @@ func newHTTPClient(
 	opts.AllowLoopback = config.IsLoopbackURL(trimmed)
 
 	return &httpClient{
-		endpointURL:    parsed.String(),
-		originScheme:   strings.ToLower(parsed.Scheme),
-		originHost:     strings.ToLower(parsed.Host),
-		apiKey:         apiKey,
-		web:            httpclient.NewWebClient(opts),
-		onToolsChanged: onToolsChanged,
-		scrub:          scrub,
+		endpointURL:  parsed.String(),
+		originScheme: strings.ToLower(parsed.Scheme),
+		originHost:   strings.ToLower(parsed.Host),
+		apiKey:       apiKey,
+		web:          httpclient.NewWebClient(opts),
+		onChanged:    onChanged,
+		scrub:        scrub,
 	}, nil
 }
 
@@ -108,62 +108,6 @@ func (c *httpClient) Close() error {
 	c.sessionID = ""
 	c.mu.Unlock()
 	return nil
-}
-
-func (c *httpClient) Initialize(ctx context.Context) error {
-	var initRes json.RawMessage
-	if err := c.call(ctx, "initialize", initializeParams(), &initRes); err != nil {
-		return fmt.Errorf("mcp initialize: %w", err)
-	}
-	if err := c.notify(ctx, "notifications/initialized", nil); err != nil {
-		return fmt.Errorf("mcp initialized notification: %w", err)
-	}
-	return nil
-}
-
-func (c *httpClient) ListTools(ctx context.Context) ([]wireToolDef, error) {
-	var all []wireToolDef
-	cursor := ""
-	for page := range maxToolListPages {
-		params := map[string]any{}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		var pageRes wireListToolsResult
-		if err := c.call(ctx, "tools/list", params, &pageRes); err != nil {
-			return nil, fmt.Errorf("mcp tools/list: %w", err)
-		}
-		all = append(all, pageRes.Tools...)
-		if len(all) > MaxToolsPerServer {
-			return nil, fmt.Errorf("server advertised more than %d tools", MaxToolsPerServer)
-		}
-		if pageRes.NextCursor == "" || pageRes.NextCursor == cursor {
-			return all, nil
-		}
-		if page == maxToolListPages-1 {
-			return nil, fmt.Errorf("mcp tools/list exceeded %d pagination pages", maxToolListPages)
-		}
-		cursor = pageRes.NextCursor
-	}
-	return all, nil
-}
-
-func (c *httpClient) CallTool(ctx context.Context, name string, args json.RawMessage) (wireCallToolResult, error) {
-	var parsedArgs any = map[string]any{}
-	if trimmed := bytes.TrimSpace(args); len(trimmed) > 0 {
-		if err := json.Unmarshal(trimmed, &parsedArgs); err != nil {
-			return wireCallToolResult{}, fmt.Errorf("invalid tool arguments JSON: %w", err)
-		}
-	}
-	params := map[string]any{
-		"name":      name,
-		"arguments": parsedArgs,
-	}
-	var out wireCallToolResult
-	if err := c.call(ctx, "tools/call", params, &out); err != nil {
-		return wireCallToolResult{}, err
-	}
-	return out, nil
 }
 
 func (c *httpClient) notify(ctx context.Context, method string, params any) error {
@@ -197,7 +141,7 @@ func (c *httpClient) call(ctx context.Context, method string, params any, out an
 	}
 	c.captureSessionID(resp.Header)
 	if c.leftStream.Load() {
-		c.toolsChanged()
+		c.offerChanged()
 	}
 
 	if env == nil { // a plain JSON reply
@@ -334,8 +278,8 @@ func (c *httpClient) readReply(ctx context.Context, stop context.CancelFunc, bod
 		}
 		for _, env := range msgs {
 			switch {
-			case env.Method == "notifications/tools/list_changed":
-				c.toolsChanged()
+			case isOfferChange(env.Method):
+				c.offerChanged()
 			case env.Method != "" && len(env.ID) > 0:
 				_ = c.postOnly(ctx, serverRequestReply(env)) // a server that misses it fails the call
 			case reply == nil && isReplyTo(env, wantID):
@@ -358,9 +302,9 @@ func (c *httpClient) readReply(ctx context.Context, stop context.CancelFunc, bod
 	return nil, errors.New("SSE stream ended without matching JSON-RPC response")
 }
 
-func (c *httpClient) toolsChanged() {
-	if c.onToolsChanged != nil {
-		c.onToolsChanged()
+func (c *httpClient) offerChanged() {
+	if c.onChanged != nil {
+		c.onChanged()
 	}
 }
 
