@@ -579,12 +579,10 @@ func (l *Loop) RunTurn(ctx context.Context, userPrompt string, hooks TurnHooks) 
 
 // cutShortNote says why resp ends the turn although the model had not finished,
 // "" when it had.
-func (l *Loop) cutShortNote(resp llm.ChatResponse, turnInput int) string {
+func (l *Loop) cutShortNote(resp llm.ChatResponse, spend *turnSpend) string {
 	switch {
-	case len(resp.Message.ToolCalls) > 0 && turnInput >= l.maxTurnInput:
-		return fmt.Sprintf("[stopped: this turn sent %d input tokens, over the cap of %d]", turnInput, l.maxTurnInput)
 	case len(resp.Message.ToolCalls) > 0:
-		return fmt.Sprintf("[reached maximum %d steps]", l.maxSteps)
+		return cmp.Or(spend.stopNote(), fmt.Sprintf("[reached maximum %d steps]", l.maxSteps))
 	case resp.FinishReason == "length":
 		return cutOffNote
 	case resp.FinishReason == "content_filter":
@@ -609,7 +607,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 	}
 
-	execCtx := WithDeliveredRules(ctx, l.session.rules)
+	execCtx, spend := l.startSpend(WithDeliveredRules(ctx, l.session.rules))
 	if l.scopeCtx != nil {
 		execCtx = l.scopeCtx(execCtx)
 	}
@@ -683,7 +681,6 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 	}
 	workHistory = append(workHistory, recalled...)
 
-	turnInput := 0
 	subagentsLeft := maxSubagentCallsPerTurn
 	stopBlocks := 0
 	stopHookActive := false
@@ -706,14 +703,13 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			l.router.RecordUsage(spec, resp.Usage)
 			out.LastUsage = resp.Usage
 			out.HasUsage = true
-			turnInput += max(0, resp.Usage.InputTokens)
+			spend.add(resp.Usage)
 			if hooks.OnUsage != nil {
 				hooks.OnUsage(resp.Usage)
 			}
 		}
-		overCap := turnInput >= l.maxTurnInput
 
-		hasTools := len(resp.Message.ToolCalls) > 0 && l.executor != nil && step < l.maxSteps && !overCap
+		hasTools := len(resp.Message.ToolCalls) > 0 && l.executor != nil && step < l.maxSteps && spend.stopNote() == ""
 		if hooks.OnStepComplete != nil {
 			if cErr := hooks.OnStepComplete(step, hasTools); cErr != nil {
 				return fail(cErr)
@@ -726,7 +722,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 
 		if !hasTools {
 			finalMsg := resp.Message
-			notice := l.cutShortNote(resp, turnInput)
+			notice := l.cutShortNote(resp, spend)
 			if len(finalMsg.ToolCalls) > 0 && strings.TrimSpace(finalMsg.Content) == "" {
 				finalMsg.Content = notice
 			}
@@ -762,7 +758,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		workHistory = append(workHistory, assistantMsg)
 		workHistory = append(workHistory, toolMsgs...)
 		if batchErr == nil && action == batchContinue { // after the appends: the provider's token count includes the reply
-			workHistory[len(workHistory)-1].Content += l.stepNote(step, turnInput, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
+			workHistory[len(workHistory)-1].Content += l.stepNote(step, spend.sent, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
 		}
 		if batchErr != nil {
 			return fail(batchErr)

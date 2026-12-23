@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -192,7 +193,7 @@ func TestUseToolInSubagents(t *testing.T) {
 				Router:           newFakeModelRouter(client, client, 128000),
 				ParentAuthorizer: auth,
 				WorktreeRoot:     dir,
-				WorktreeFactory: func(context.Context, string, *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
+				WorktreeFactory: func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func() error, error) {
 					return agent.WithSkills(base, nil), dir, nil, nil
 				},
 				CustomAgents: []agent.CustomAgent{
@@ -236,14 +237,17 @@ func TestCustomAgentSaysWhichToolsItLacks(t *testing.T) {
 			{Name: "some", Description: "d", Body: "b", HasTools: true, Tools: []string{"browser_open", "near"}},
 		},
 	})
+	footer := func(name string) string {
+		return fmt.Sprintf("\n[%s changed no files with its file tools; resume %q to follow up]", name, name)
+	}
 	for _, tc := range []struct {
 		args, content string
 		isError       bool
 		offered       string
 	}{
 		{`{"agent":"none","description":"d","prompt":"p"}`, "task: [this session does not offer browser_open, browser_type, which custom agent \"none\" names]\n", true, ""},
-		{`{"agent":"some","description":"d","prompt":"p"}`, "[this session does not offer browser_open, which custom agent \"some\" names]\nlooked", false, "near"},
-		{`{"description":"d","prompt":"p"}`, "looked", false, "near"}, // explore_codebase was taken away
+		{`{"agent":"some","description":"d","prompt":"p"}`, "[this session does not offer browser_open, which custom agent \"some\" names]\nlooked" + footer("some-2"), false, "near"},
+		{`{"description":"d","prompt":"p"}`, "looked" + footer("task-3"), false, "near"}, // explore_codebase was taken away
 	} {
 		offered = nil
 		res, err := exec.Execute(context.Background(), "task", json.RawMessage(tc.args))

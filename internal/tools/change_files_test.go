@@ -45,8 +45,10 @@ func TestChangeFilesIsOneAskedChange(t *testing.T) {
 			return res, nil
 		}}
 	})
+	var told []string
+	ctx := tools.WithAgentContext(t.Context(), tools.AgentContext{OnFileChange: func(path string) { told = append(told, path) }})
 	change := func() tools.CallOutput {
-		out, err := reg.ChangeFiles(t.Context(), "lsp_edit", "a", changeXtoY("a", "d/b", "c"))
+		out, err := reg.ChangeFiles(ctx, "lsp_edit", "a", changeXtoY("a", "d/b", "c"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,12 +69,15 @@ func TestChangeFilesIsOneAskedChange(t *testing.T) {
 	if got := treeOf(t, root); !maps.Equal(got, untouched) {
 		t.Errorf("the tree is %q, want it untouched", got)
 	}
+	if len(told) != 0 {
+		t.Errorf("reported as changed: %q, want nothing yet", told)
+	}
 	meanwhile = nil
 	if out := change(); out.IsError || !strings.HasPrefix(out.Content, "updated 3 files:\na (+1 -1)\nd/b (+1 -1)\nc (+1 -1)\n") {
 		t.Errorf("an approved change: %+v", out)
 	}
-	if got, want := treeOf(t, root), map[string]string{"a": "600 y\n", "d/b": "600 y\n", "c": "600 y\n"}; !maps.Equal(got, want) {
-		t.Errorf("the tree is %q, want %q", got, want)
+	if got, want := treeOf(t, root), map[string]string{"a": "600 y\n", "d/b": "600 y\n", "c": "600 y\n"}; !maps.Equal(got, want) || !slices.Equal(told, []string{"a", "d/b", "c"}) {
+		t.Errorf("the tree is %q with %q reported, want %q", got, told, want)
 	}
 
 	if len(asked) != 3 {

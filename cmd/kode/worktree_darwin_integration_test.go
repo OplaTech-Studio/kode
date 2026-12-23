@@ -26,7 +26,7 @@ func TestIntegrationSandboxedSubagentCanCommitInItsWorktreeButNotTouchTheMainChe
 		t.Fatal(err)
 	}
 	a := &app{Workspace: ws}
-	_, wtPath, _, err := a.newGitWorktreeFactory(nil)(context.Background(), "task-1", nil)
+	_, wtPath, _, err := a.newGitWorktreeFactory(nil)(context.Background(), "task-1", nil, "")
 	if err != nil {
 		t.Fatalf("factory: %v", err)
 	}

@@ -105,6 +105,7 @@ type app struct {
 	// worktreeSweep runs the leftover-worktree sweep once, on the first task
 	// that asks for a worktree, to keep it off the startup path.
 	worktreeSweep  sync.Once
+	taskWorktrees  sync.Map // the taskWorktree made in this session for each directory
 	WorkspaceRoot  *os.Root
 	SelfExecutable string
 	SandboxStatus  sandbox.Status
@@ -518,6 +519,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		ProjectStateDir:    a.Workspace.ProjectStateDir,
 		SkillsLoader:       skillsLoader,
 		CustomAgentsLoader: agentsLoader,
+		MaxTurnInputTokens: a.Config.Agent.MaxTurnInputTokens,
 		ScopeBinder:        tools.BindSubagentScope,
 		WorktreeFactory:    a.newGitWorktreeFactory(approver),
 		Hooks:              subHooks,

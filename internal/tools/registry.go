@@ -695,12 +695,21 @@ func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args jso
 }
 
 // BindSubagentScope attaches an isolated ReadTracker and narrowed Authorizer to ctx
-// for each spawned sub-agent (explore_codebase or task).
+// for each spawned sub-agent (explore_codebase or task). A resumed one still
+// knows the files it has read.
 func BindSubagentScope(ctx context.Context, scope agent.SubagentScope) context.Context {
+	reads := NewReadTracker()
+	if scope.Carry != nil {
+		if kept, ok := (*scope.Carry).(*ReadTracker); ok {
+			reads = kept
+		}
+		*scope.Carry = reads
+	}
 	return WithAgentContext(ctx, AgentContext{
-		Name:        scope.Name,
-		IsSubagent:  scope.IsSubagent,
-		Authorizer:  scope.Authorizer,
-		ReadTracker: NewReadTracker(),
+		Name:         scope.Name,
+		IsSubagent:   scope.IsSubagent,
+		Authorizer:   scope.Authorizer,
+		ReadTracker:  reads,
+		OnFileChange: scope.OnFileChange,
 	})
 }

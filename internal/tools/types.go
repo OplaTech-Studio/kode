@@ -194,6 +194,14 @@ type AgentContext struct {
 	IsSubagent  bool
 	Authorizer  *agent.Authorizer
 	ReadTracker *ReadTracker
+	// OnFileChange, when set, is told each file the agent changed.
+	OnFileChange func(path string)
+}
+
+func (ac AgentContext) changedFile(relPath string) {
+	if ac.OnFileChange != nil {
+		ac.OnFileChange(filepath.ToSlash(relPath))
+	}
 }
 
 type agentCtxKey struct{}

@@ -121,6 +121,7 @@ func (s *sharedFSState) commitChanges(ctx context.Context, ac AgentContext, op, 
 	var interrupted error
 	for _, f := range files {
 		s.checkpoints.recordPostWrite(f.relPath, []byte(f.New))
+		ac.changedFile(f.relPath)
 		outcome, after, err := s.runPostEdit(ctx, f.relPath, f.New)
 		if err != nil {
 			interrupted = err

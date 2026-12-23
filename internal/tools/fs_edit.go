@@ -461,6 +461,7 @@ func (s *sharedFSState) writeLocked(
 	if s.checkpoints != nil {
 		s.checkpoints.recordPostWrite(relPath, []byte(contentA))
 	}
+	ac.changedFile(relPath)
 
 	hookOutcome, contentB, hookErr := s.runPostEdit(ctx, relPath, contentA)
 	if hookErr != nil {

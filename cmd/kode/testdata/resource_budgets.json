@@ -3,24 +3,24 @@
     {
       "mode": "print",
       "system_bytes": 1260,
-      "tool_schema_bytes": 13991,
+      "tool_schema_bytes": 14209,
       "tools": 23,
-      "reason": "lsp_edit (630 bytes): a rename in N files is one call instead of N reads and N edits, and misses no use; the six new actions of lsp_query took no more bytes, as its descriptions were shortened"
+      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     },
     {
       "mode": "interactive",
       "system_bytes": 1336,
-      "tool_schema_bytes": 15085,
+      "tool_schema_bytes": 15303,
       "tools": 25,
-      "reason": "lsp_edit (630 bytes): a rename in N files is one call instead of N reads and N edits, and misses no use; the six new actions of lsp_query took no more bytes, as its descriptions were shortened"
+      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     }
   ],
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 13135,
+      "tool_schema_bytes": 13353,
       "tools": 21,
-      "reason": "lsp_edit (630 bytes): a rename in N files is one call instead of N reads and N edits, and misses no use; the six new actions of lsp_query took no more bytes, as its descriptions were shortened"
+      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     },
     {
       "pack": "web",

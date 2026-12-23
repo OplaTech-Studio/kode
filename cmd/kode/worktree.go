@@ -48,6 +48,8 @@ type taskWorktree struct {
 	dir    string
 	gitDir string
 	common string
+	// branch was made for it at the commit startHead.
+	branch, startHead string
 }
 
 // newGitWorktreeFactory gives each task sub-agent its own git worktree, the
@@ -56,37 +58,27 @@ type taskWorktree struct {
 // branched from the default branch unless agent.worktree_base_ref is "head".
 // A clean worktree with no new commits is removed when the task ends; one
 // with work in it is kept and reported, and a sweep later removes leftovers
-// that are old and have nothing in them.
+// that are old and have nothing in them. A resumed task gets the worktree it
+// had, if that was kept.
 func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFactory {
-	return func(ctx context.Context, agentName string, childAuth *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
-		wtBase, err := a.worktreesDir()
-		if err != nil {
-			return nil, "", nil, err
+	return func(ctx context.Context, agentName string, childAuth *agent.Authorizer, reopen string) (agent.ToolExecutor, string, func() error, error) {
+		var wt taskWorktree
+		var err error
+		if reopen == "" {
+			wt, err = a.addTaskWorktree(ctx, agentName)
+		} else {
+			wt, err = a.reopenTaskWorktree(ctx, reopen)
 		}
-		a.worktreeSweep.Do(func() { a.sweepWorktrees(ctx, wtBase) })
-
-		name := fmt.Sprintf("%s-%d", agentName, time.Now().UnixMilli())
-		wtDir := filepath.Join(wtBase, name)
-		branch := "worktree-" + name
-		baseRef := a.worktreeBaseRef(ctx)
-
-		if _, err := a.runGit(ctx, "worktree", "add", "-b", branch, wtDir, baseRef); err != nil {
-			a.bestEffortRemoveWorktree(ctx, wtDir, branch)
+		if err != nil {
 			return nil, "", nil, err
 		}
 		var opened openedClosers
 		fail := func(err error) (agent.ToolExecutor, string, func() error, error) {
 			_ = opened.Close()
-			a.bestEffortRemoveWorktree(ctx, wtDir, branch)
+			if reopen == "" {
+				a.bestEffortRemoveWorktree(ctx, wt.dir, wt.branch)
+			}
 			return nil, "", nil, err
-		}
-		wt, err := a.openTaskWorktree(ctx, wtDir)
-		if err != nil {
-			return fail(err)
-		}
-		startHead, err := a.runGitIn(ctx, wt, "rev-parse", "HEAD")
-		if err != nil {
-			return fail(err)
 		}
 
 		wtRoot, err := os.OpenRoot(wt.dir)
@@ -184,18 +176,67 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			return fail(err)
 		}
 
-		cleanup := func() error { return a.finishTaskWorktree(ctx, wt, branch, startHead, opened.Close()) }
+		cleanup := func() error { return a.finishTaskWorktree(ctx, wt, opened.Close()) }
 		return agent.WithSkills(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries), wt.dir, cleanup, nil
 	}
 }
 
+// addTaskWorktree makes the worktree of a new task.
+func (a *app) addTaskWorktree(ctx context.Context, agentName string) (taskWorktree, error) {
+	wtBase, err := a.worktreesDir()
+	if err != nil {
+		return taskWorktree{}, err
+	}
+	a.worktreeSweep.Do(func() { a.sweepWorktrees(ctx, wtBase) })
+
+	name := fmt.Sprintf("%s-%d", agentName, time.Now().UnixMilli())
+	wtDir := filepath.Join(wtBase, name)
+	branch := "worktree-" + name
+	fail := func(err error) (taskWorktree, error) {
+		a.bestEffortRemoveWorktree(ctx, wtDir, branch)
+		return taskWorktree{}, err
+	}
+	if _, err := a.runGit(ctx, "worktree", "add", "-b", branch, wtDir, a.worktreeBaseRef(ctx)); err != nil {
+		return fail(err)
+	}
+	wt, err := a.openTaskWorktree(ctx, wtDir)
+	if err != nil {
+		return fail(err)
+	}
+	wt.branch = branch
+	if wt.startHead, err = a.runGitIn(ctx, wt, "rev-parse", "HEAD"); err != nil {
+		return fail(err)
+	}
+	a.taskWorktrees.Store(wt.dir, wt)
+	return wt, nil
+}
+
+// reopenTaskWorktree returns the worktree a task of this session was given in
+// dir, checked anew.
+func (a *app) reopenTaskWorktree(ctx context.Context, dir string) (taskWorktree, error) {
+	kept, _ := a.taskWorktrees.Load(dir)
+	made, ok := kept.(taskWorktree)
+	if !ok {
+		return taskWorktree{}, fmt.Errorf("no task worktree %q", dir)
+	}
+	if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+		return taskWorktree{}, errors.New("its worktree is gone, because it held no changes or was removed")
+	}
+	wt, err := a.openTaskWorktree(ctx, dir)
+	if err != nil {
+		return taskWorktree{}, err
+	}
+	wt.branch, wt.startHead = made.branch, made.startHead
+	return wt, nil
+}
+
 // finishTaskWorktree removes a task's worktree unless it holds work: changes, or
-// commits after startHead. closeErr is reported along with the outcome.
-func (a *app) finishTaskWorktree(ctx context.Context, wt taskWorktree, branch, startHead string, closeErr error) error {
+// commits since it was made. closeErr is reported along with the outcome.
+func (a *app) finishTaskWorktree(ctx context.Context, wt taskWorktree, closeErr error) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
 	defer cancel()
 	kept := func(why error) error {
-		return errors.Join(closeErr, fmt.Errorf("worktree kept at %s on branch %s: %w", wt.dir, branch, why))
+		return errors.Join(closeErr, fmt.Errorf("worktree kept at %s on branch %s: %w", wt.dir, wt.branch, why))
 	}
 	status, err := a.runGitIn(ctx, wt, "status", "--porcelain")
 	if err != nil {
@@ -205,10 +246,10 @@ func (a *app) finishTaskWorktree(ctx context.Context, wt taskWorktree, branch, s
 	if err != nil {
 		return kept(err)
 	}
-	if status != "" || head != startHead {
+	if status != "" || head != wt.startHead {
 		return kept(errors.New("it has uncommitted changes or new commits"))
 	}
-	if err := a.removeWorktree(ctx, wt.dir, branch); err != nil {
+	if err := a.removeWorktree(ctx, wt.dir, wt.branch); err != nil {
 		return errors.Join(closeErr, err)
 	}
 	a.purgeWorktreeIndexIfInitialized(ctx, wt.dir)
