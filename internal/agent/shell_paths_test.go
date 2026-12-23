@@ -817,3 +817,36 @@ func TestShellAutoModeReadsThePathAfterTheDirectorysName(t *testing.T) {
 	mustSymlink(t, filepath.Join(filepath.Dir(f.worktree), "outside"), filepath.Join(f.worktree, "repo"))
 	runShellCases(t, f, ask("cat ${PWD##*/}/private.txt", "cat ${PWD:t}/private.txt"))
 }
+
+// A quoted value of head's or tail's count is no file, and neither is a quoted
+// word that starts with "-" in front of "--".
+func TestShellDenyPathsDoNotTakeACountForAFile(t *testing.T) {
+	t.Parallel()
+	f := envFixture(t, "auto")
+	runShellCases(t, f, allow(
+		`head -n "$n" a.txt`,
+		`tail -n +"$n" a.txt`,
+		`tail -c "$n" a.txt`,
+		`head -n"$n" a.txt`,
+		`head --lines="$n" a.txt`,
+		`head --bytes "$n" a.txt`,
+		`tail -qn "$n" a.txt`,
+		`git log --oneline | head -n "$n"`,
+		`ls | tail -n +"$n"`,
+		`head "-$n" a.txt`,
+		`cat "-$flags" a.txt`,
+	))
+	runShellCases(t, f, ask(
+		`head -n "$n" "$f"`,
+		`head -n $n a.txt`,
+		`head "$f"`,
+		`head -c 4 "$f"`,
+		`head -v "$f"`,
+		`head "x$n"`,
+		`head -n "$@"`,
+		`cat -n "$f"`,
+		`head -- "-$f"`,
+		`head -- -n "$f"`,
+		`git log --oneline | head -n "$n" "$f"`,
+	))
+}

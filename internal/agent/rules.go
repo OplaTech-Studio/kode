@@ -329,12 +329,42 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 				return denial, ""
 			}
 			near = cmp.Or(near, unsure)
-			if words.vars && len(e.denyPaths) > 0 {
+			if words.vars && len(e.denyPaths) > 0 && mayNameFile(cmd, call.Args) {
 				near = cmp.Or(near, "reads a path kode cannot check against deny_paths")
 			}
 		}
 	}
 	return "", near
+}
+
+// mayNameFile reports whether a word kode cannot read may be a file that cmd,
+// a command that prints files, opens. A quoted word is one argument: before
+// "--" it is no file when it starts with "-" or is the count head or tail take.
+func mayNameFile(cmd string, args []*syntax.Word) bool {
+	counts := cmd == "head" || cmd == "tail"
+	options := true
+	for i, w := range args {
+		if text, ok := literalText(w); ok {
+			if expands, _ := zshExpands(w); !expands {
+				options = options && text != "--"
+				continue
+			}
+		}
+		start, one := strings.CutSuffix(heldWord(w), oneWord)
+		if !one || !options || !strings.HasPrefix(start, "-") && (!counts || i == 0 || !takesCount(args[i-1].Lit())) {
+			return true
+		}
+	}
+	return false
+}
+
+// takesCount reports whether head or tail take the word after flag as a count:
+// "-n", "-c", a cluster ending in one of them, or their long spellings.
+func takesCount(flag string) bool {
+	if flag == "--lines" || flag == "--bytes" {
+		return true
+	}
+	return len(flag) > 1 && flag[0] == '-' && flag[1] != '-' && strings.IndexByte("nc", flag[len(flag)-1]) >= 0
 }
 
 // unnamedInput returns why st must ask: it feeds a command that prints its
