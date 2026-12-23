@@ -23,6 +23,9 @@ type httpMessage struct {
 	} `json:"error"`
 }
 
+// httpLookupTimeout is how long the server of startHTTPLookup may take.
+const httpLookupTimeout = 2 * time.Second
+
 // startHTTPLookup is a session over an HTTP server with the tool lookup that is
 // well-behaved except where handle answers a message itself and reports true.
 func startHTTPLookup(t *testing.T, handle func(http.ResponseWriter, *http.Request, httpMessage) bool) *mcp.Manager {
@@ -49,7 +52,7 @@ func startHTTPLookup(t *testing.T, handle func(http.ResponseWriter, *http.Reques
 	t.Cleanup(srv.Close)
 	env := newRedTeamEnv(t, "default")
 	configureLookup(t, env, "srv")
-	env.cfg.MCP.Servers["srv"] = config.MCPServerConfig{URL: srv.URL + "/mcp", Timeout: config.Duration(2 * time.Second)}
+	env.cfg.MCP.Servers["srv"] = config.MCPServerConfig{URL: srv.URL + "/mcp", Timeout: config.Duration(httpLookupTimeout)}
 	mgr := newManager(t, env, mcp.ManagerOptions{})
 	if err := mgr.DiscoverStartup(context.Background()); err != nil {
 		t.Fatal(err)
@@ -90,8 +93,13 @@ func TestHTTPReplyOnAnOpenStreamIsDelivered(t *testing.T) {
 		}
 		return false
 	})
+	start := time.Now()
 	wantFound(t, mgr)
 	wantFound(t, mgr)
+	// A reply held back until the call times out is delivered too, only late.
+	if took := time.Since(start); took >= httpLookupTimeout {
+		t.Fatalf("two calls took %s, want each reply when it arrives", took)
+	}
 	if n := len(listings); n != 2 {
 		t.Fatalf("tools listed %d time(s), want again after the announced change", n)
 	}
