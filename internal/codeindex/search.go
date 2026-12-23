@@ -124,6 +124,9 @@ type IndexerOptions struct {
 	// OnEmbeddingStart is called once per Indexer, just before file content is
 	// first sent to the embeddings endpoint, so the user can be told.
 	OnEmbeddingStart func(model string)
+	// Added index the directories added to the worktree. The tools use them for
+	// the paths there, and Close closes them.
+	Added []*Indexer
 }
 
 // Indexer coordinates incremental file syncing, AST parsing, background vector
@@ -140,6 +143,8 @@ type Indexer struct {
 	onProgress       func(done, total int)
 	onEmbeddingStart func(model string)
 	maxFiles         int
+	added            []*Indexer
+	absoluteNames    bool // of an added directory, whose files are named so
 
 	syncMu    sync.Mutex
 	hasSynced atomic.Bool
@@ -161,7 +166,11 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 		opts.Remote.worktreeRoot = opts.Workspace.WorktreeRoot
 		opts.Remote.authorizer = opts.Authorizer
 	}
+	for _, a := range opts.Added {
+		a.absoluteNames = true
+	}
 	return &Indexer{
+		added:            opts.Added,
 		ws:               opts.Workspace,
 		wsRoot:           opts.WorkspaceRoot,
 		store:            opts.Store,
@@ -189,6 +198,9 @@ func (idx *Indexer) Close() error {
 	if idx.remote != nil {
 		idx.remote.close()
 	}
+	for _, a := range idx.added {
+		_ = a.Close() // always nil
+	}
 	return nil
 }
 
@@ -210,7 +222,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	if err != nil {
 		return SyncStats{}, err
 	}
-	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, gitExcludeRules(idx.ws), denyFunc(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
+	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, gitExcludeRules(idx.ws), idx.denied(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return SyncStats{}, err
 	}
@@ -423,7 +435,7 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 // before denied text goes out; the next sync drops the file and starts again.
 func (idx *Indexer) nextPending(ctx context.Context, model string) ([]PendingChunk, error) {
 	pending, err := idx.store.PendingEmbeddingChunks(ctx, idx.ws.WorktreeRoot, model, embeddingBatchSize)
-	denied := denyFunc(idx.authorizer)
+	denied := idx.denied(idx.authorizer)
 	if slices.ContainsFunc(pending, func(p PendingChunk) bool { return denied(p.RelPath) }) {
 		return nil, err
 	}

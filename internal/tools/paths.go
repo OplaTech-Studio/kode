@@ -68,6 +68,16 @@ func (s *sharedFSState) sandboxPolicy(allowNetwork bool) *sandbox.Policy {
 	return &p
 }
 
+// AddedRoots returns the open added directories by their canonical path. They
+// are closed with the registry.
+func (r *Registry) AddedRoots() map[string]*os.Root {
+	roots := make(map[string]*os.Root)
+	for _, d := range r.fsState.added {
+		roots[d.dir] = d.root
+	}
+	return roots
+}
+
 // addedDirOf returns the added directory that a file name belongs to, or nil.
 func (s *sharedFSState) addedDirOf(name string) *addedDir {
 	for i, d := range s.added {

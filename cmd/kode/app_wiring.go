@@ -345,6 +345,12 @@ func (a *app) attachCodeIndex(
 			a.notices.show(act, "semantic_search: "+oneLine(warning))
 		}
 	}
+	for dir, root := range reg.AddedRoots() {
+		added := opts
+		added.Workspace.WorktreeRoot, added.Workspace.ProjectRoot, added.WorkspaceRoot = dir, dir, root
+		added.Remote, added.SubdirRules, added.Added = nil, nil, nil // of this repository
+		opts.Added = append(opts.Added, codeindex.NewIndexer(added))
+	}
 	idx := codeindex.NewIndexer(opts)
 	if err := reg.RegisterProvider(ctx, codeindex.NewProvider(idx, onWarning)); err != nil {
 		return nil, err
