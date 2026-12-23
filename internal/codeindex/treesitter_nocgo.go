@@ -23,6 +23,9 @@ func extractLanguageSymbols(_ context.Context, lang string, src []byte) ([]Symbo
 	if lang == "go" {
 		return extractGoStdlibAST(src), nil
 	}
+	if out, ok := regexOutline(lang, src); ok {
+		return out, nil
+	}
 
 	lines := strings.Split(string(src), "\n")
 	var out []SymbolOutline

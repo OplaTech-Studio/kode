@@ -7,9 +7,12 @@ import (
 	"strings"
 	"sync"
 
+	tree_sitter_hcl "github.com/tree-sitter-grammars/tree-sitter-hcl/bindings/go"
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
 	tree_sitter_bash "github.com/tree-sitter/tree-sitter-bash/bindings/go"
+	tree_sitter_c "github.com/tree-sitter/tree-sitter-c/bindings/go"
 	tree_sitter_go "github.com/tree-sitter/tree-sitter-go/bindings/go"
+	tree_sitter_java "github.com/tree-sitter/tree-sitter-java/bindings/go"
 	tree_sitter_javascript "github.com/tree-sitter/tree-sitter-javascript/bindings/go"
 	tree_sitter_python "github.com/tree-sitter/tree-sitter-python/bindings/go"
 	tree_sitter_rust "github.com/tree-sitter/tree-sitter-rust/bindings/go"
@@ -31,15 +34,22 @@ func loadLanguages() map[string]*tree_sitter.Language {
 			"python":     tree_sitter.NewLanguage(tree_sitter_python.Language()),
 			"rust":       tree_sitter.NewLanguage(tree_sitter_rust.Language()),
 			"bash":       tree_sitter.NewLanguage(tree_sitter_bash.Language()),
+			"java":       tree_sitter.NewLanguage(tree_sitter_java.Language()),
+			"c":          tree_sitter.NewLanguage(tree_sitter_c.Language()),
+			"hcl":        tree_sitter.NewLanguage(tree_sitter_hcl.Language()),
 		}
 	})
 	return languages
 }
 
 func extractLanguageSymbols(ctx context.Context, lang string, src []byte) ([]SymbolOutline, error) {
+	if lang == "c" && cppInHeader.Match(src) {
+		lang = "cpp"
+	}
 	tsLang, ok := loadLanguages()[lang]
 	if !ok || tsLang == nil {
-		return nil, nil
+		out, _ := regexOutline(lang, src)
+		return out, nil
 	}
 
 	parser := tree_sitter.NewParser()
@@ -87,6 +97,12 @@ func extractLanguageSymbols(ctx context.Context, lang string, src []byte) ([]Sym
 		return extractRustAST(root, src, "", true), nil
 	case "bash":
 		return extractBashAST(root, src), nil
+	case "java":
+		return extractJavaAST(root, src, ""), nil
+	case "c":
+		return extractCAST(root, src), nil
+	case "hcl":
+		return extractHCLAST(root, src), nil
 	default:
 		return nil, nil
 	}

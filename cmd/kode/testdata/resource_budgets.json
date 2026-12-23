@@ -50,15 +50,15 @@
   "binary": [
     {
       "platform": "darwin/arm64",
-      "stripped_bytes": 25903618,
+      "stripped_bytes": 27209154,
       "max_drift_percent": 2,
-      "reason": "measured with --json-schema (go1.27.5, -trimpath -ldflags '-s -w'): 0.3 MB for github.com/google/jsonschema-go, half of what the validator already in the module graph would add, and 0.3 MB for the tool packs and the other -p flags since f01f073"
+      "reason": "measured with the Tree-sitter grammars of C (0.63 MB), Java (0.41 MB) and HCL (0.10 MB) (go1.27.5, -trimpath -ldflags '-s -w'). Left out for their size: PHP and Ruby (2 MB each), Kotlin and C++ (3.5 MB each), C# (5.5 MB)"
     },
     {
       "platform": "linux/amd64",
-      "stripped_bytes": 27391248,
+      "stripped_bytes": 28564528,
       "max_drift_percent": 2,
-      "reason": "the ubuntu-latest measurement of CI run 51373757472 plus the 0.6 MB this change and its predecessors added on darwin/arm64 (jsonschema-go, tool packs, -p flags); not yet measured on Linux itself"
+      "reason": "the ubuntu-latest measurement of CI run 51373757472 plus what was added since on darwin/arm64: 0.6 MB for jsonschema-go, tool packs and -p flags, 1.2 MB for the grammars of C, Java and HCL; not yet measured on Linux itself"
     }
   ]
 }

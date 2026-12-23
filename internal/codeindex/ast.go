@@ -55,7 +55,8 @@ type ParsedFile struct {
 }
 
 // ParseFile parses src according to relPath's language grammar (native C go-tree-sitter
-// when built with CGo, pure-Go fallback when CGO_ENABLED=0) and produces both a
+// when built with CGo, pure-Go fallback when CGO_ENABLED=0 or the language has no
+// grammar here) and produces both a
 // token-minimal SymbolOutline list and syntax-aligned ASTChunks.
 func ParseFile(ctx context.Context, relPath string, src []byte) (ParsedFile, error) {
 	if err := ctx.Err(); err != nil {

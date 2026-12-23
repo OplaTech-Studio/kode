@@ -239,7 +239,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	present := make(map[string]bool, len(files))
 	for _, f := range files {
 		present[f.rel] = true
-		if prev, ok := stored[f.rel]; !ok || prev.stat != f.stat {
+		if prev, ok := stored[f.rel]; !ok || !prev.unchanged(f.rel, f.stat) {
 			toRead = append(toRead, f.rel)
 		}
 	}
@@ -269,7 +269,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 			if hf.file.ModTimeNs > racyAfter {
 				hf.file.ModTimeNs = 0
 			}
-			if prev, ok := stored[hf.file.RelPath]; ok && prev.sha == hf.file.SHA256 {
+			if prev, ok := stored[hf.file.RelPath]; ok && prev.sha == hf.file.SHA256 && prev.lang == hf.file.Language {
 				batch.Touched = append(batch.Touched, hf.file)
 				continue
 			}
