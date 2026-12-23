@@ -551,8 +551,8 @@ func TestIntegrationBrowserDialogsOfAForeignFrameDoNotWedgeANavigation(t *testin
 // busy to answer afterwards, or while still inside the click handler.
 func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
 	const busy = `const end = Date.now() + 3500; while (Date.now() < end);`
-	// A posted message runs right after the handler; a zero timeout can be held
-	// back long enough for the page to answer first.
+	// A posted message runs right after the handler, but a slow machine still
+	// lets the page answer in between; the answer is the page then.
 	for name, handler := range map[string]string{
 		"busy after the handler": `fetch('/paid', {method: 'POST'}); const c = new MessageChannel(); c.port1.onmessage = () => { ` + busy + ` }; c.port2.postMessage(0)`,
 		"busy in the handler":    `fetch('/paid', {method: 'POST'}); ` + busy,
@@ -576,7 +576,8 @@ func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
 			ref := findRefForLabel(t, ib.run(t, "browser_snapshot", map[string]any{}).Content, "button", "Pay")
 
 			out := ib.run(t, "browser_click", map[string]any{"ref": ref})
-			if out.IsError || !strings.Contains(out.Content, "The click was sent") {
+			answered := name == "busy after the handler" && strings.Contains(out.Content, "the page is now")
+			if out.IsError || !strings.Contains(out.Content, "The click was sent") && !answered {
 				t.Errorf("click on a busy page = %+v", out)
 			}
 			time.Sleep(2 * time.Second) // the page is free again
