@@ -4,9 +4,7 @@ package openai
 
 import (
 	"bytes"
-	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,7 +12,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +28,7 @@ const (
 	defaultIdleTimeout     = 300 * time.Second
 	maxErrorBodyBytes      = 64 * 1024
 	maxErrorSnippetRunes   = 256
-	maxSSEFrameBytes       = 4 << 20 // 4 MiB
-	maxToolCallsPerTurn    = 128
+	maxSSEFrameBytes       = 4 << 20  // 4 MiB
 	maxResponseBytes       = 16 << 20 // text + reasoning + tool arguments of one turn
 	maxEphemeralCacheHints = 4
 )
@@ -198,11 +194,11 @@ func (c *Client) streamOnce(
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		// The whole bounded body: StreamChat parses the message out of it
 		// and logs it; a cut body is no longer valid JSON.
-			RetryAfter: httpclient.RetryAfter(resp.Header),
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		return llm.ChatResponse{}, &httpclient.StatusError{
 			StatusCode: resp.StatusCode,
 			Body:       strings.TrimSpace(string(body)),
+			RetryAfter: httpclient.RetryAfter(resp.Header),
 		}
 	}
 
@@ -222,7 +218,7 @@ func (c *Client) streamOnce(
 	var finishReason string
 	var usage llm.TokenUsage
 	hasUsage := false
-	toolAccum := make(map[int]*toolCallBuilder)
+	var toolCalls toolCallAssembler
 	// Each frame is capped by the scanner; this caps the whole turn so a server
 	// that never stops cannot grow the answer without bound.
 	received := 0
@@ -277,27 +273,11 @@ func (c *Client) streamOnce(
 
 			for _, tc := range choice.Delta.ToolCalls {
 				*emittedAny = true
-				if tc.Index < 0 || tc.Index >= maxToolCallsPerTurn {
-					return llm.ChatResponse{}, fmt.Errorf("tool call index %d out of bounds [0, %d)", tc.Index, maxToolCallsPerTurn)
-				}
-				b, exists := toolAccum[tc.Index]
-				if !exists {
-					b = &toolCallBuilder{index: tc.Index}
-					toolAccum[tc.Index] = b
-				}
 				if err := grow(len(tc.Function.Arguments)); err != nil {
 					return llm.ChatResponse{}, err
 				}
-				if tc.ID != "" {
-					b.id = tc.ID
-				}
-				// OpenAI sends the name once; some compatible proxies repeat it in
-				// every delta, so keep the first instead of concatenating.
-				if b.name == "" {
-					b.name = tc.Function.Name
-				}
-				if tc.Function.Arguments != "" {
-					b.args.WriteString(tc.Function.Arguments)
+				if err := toolCalls.add(tc); err != nil {
+					return llm.ChatResponse{}, err
 				}
 			}
 
@@ -325,7 +305,7 @@ func (c *Client) streamOnce(
 		return llm.ChatResponse{}, io.ErrUnexpectedEOF
 	}
 
-	assembledCalls, err := finalizeToolCalls(toolAccum)
+	assembledCalls, err := toolCalls.finish()
 	if err != nil {
 		return llm.ChatResponse{}, err
 	}
@@ -394,7 +374,6 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 		if buildErr != nil {
 			return fmt.Errorf("build embeddings request: %w", buildErr)
 		}
-				RetryAfter: httpclient.RetryAfter(resp.Header),
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("Accept", "application/json")
 		if !c.apiKey.IsEmpty() {
@@ -415,6 +394,7 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 			return &httpclient.StatusError{
 				StatusCode: resp.StatusCode,
 				Body:       strings.TrimSpace(string(data[:min(len(data), maxErrorBodyBytes)])),
+				RetryAfter: httpclient.RetryAfter(resp.Header),
 			}
 		}
 		if unmarshalErr := json.Unmarshal(data, &respPayload); unmarshalErr != nil {
@@ -644,17 +624,10 @@ type wireStreamChunk struct {
 	Choices []struct {
 		FinishReason string `json:"finish_reason"`
 		Delta        struct {
-			Content          string `json:"content"`
-			ReasoningContent string `json:"reasoning_content"`
-			Reasoning        string `json:"reasoning"`
-			ToolCalls        []struct {
-				Index    int    `json:"index"`
-				ID       string `json:"id"`
-				Function struct {
-					Name      string `json:"name"`
-					Arguments string `json:"arguments"`
-				} `json:"function"`
-			} `json:"tool_calls"`
+			Content          string              `json:"content"`
+			ReasoningContent string              `json:"reasoning_content"`
+			Reasoning        string              `json:"reasoning"`
+			ToolCalls        []wireToolCallDelta `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
 	Usage *wireUsage `json:"usage"`
@@ -711,55 +684,6 @@ func extractMidStreamError(raw json.RawMessage) error {
 		return fmt.Errorf("upstream stream error: %s", truncateRunes(parsed.Message, maxErrorSnippetRunes))
 	}
 	return fmt.Errorf("upstream stream error: %s", truncateRunes(string(trimmed), maxErrorSnippetRunes))
-}
-
-type toolCallBuilder struct {
-	index int
-	id    string
-	name  string
-	args  strings.Builder
-}
-
-func finalizeToolCalls(accum map[int]*toolCallBuilder) ([]llm.ToolCall, error) {
-	if len(accum) == 0 {
-		return nil, nil
-	}
-	builders := make([]*toolCallBuilder, 0, len(accum))
-	for _, b := range accum {
-		builders = append(builders, b)
-	}
-	slices.SortFunc(builders, func(a, b *toolCallBuilder) int {
-		return cmp.Compare(a.index, b.index)
-	})
-
-	calls := make([]llm.ToolCall, len(builders))
-	seen := make(map[string]bool, len(builders))
-	for i, b := range builders {
-		name := strings.TrimSpace(b.name)
-		if name == "" {
-			return nil, fmt.Errorf("incomplete tool call at index %d: missing function name", b.index)
-		}
-		// Invalid arguments (a reply cut at the token limit) are kept as sent:
-		// the agent loop answers the call with an error so the model can retry.
-		rawArgs := strings.TrimSpace(b.args.String())
-		if rawArgs == "" {
-			rawArgs = "{}"
-		}
-		// A missing or repeated id would pair results with the wrong call, and
-		// some proxies reject ids seen earlier in the conversation, so generate
-		// a random one instead of call_<index>.
-		id := b.id
-		if id == "" || seen[id] {
-			id = "call_" + rand.Text()
-		}
-		seen[id] = true
-		calls[i] = llm.ToolCall{
-			ID:        id,
-			Name:      name,
-			Arguments: rawArgs,
-		}
-	}
-	return calls, nil
 }
 
 // replayArguments sends invalid arguments back as {}: the call was answered
