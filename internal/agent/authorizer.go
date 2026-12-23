@@ -382,6 +382,7 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 		return DecisionAllow, ""
 	}
 	covers := func(pat string) bool {
+		pat = a.expandHome(pat)
 		if matchesReadPathRule(rel, pat) {
 			return true
 		}

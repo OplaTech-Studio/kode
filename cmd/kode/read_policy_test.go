@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -150,5 +151,35 @@ func TestReadOnlyToolsHonorDenyPaths(t *testing.T) {
 		if !readOnly(name) {
 			t.Errorf("%s is not a registered read-only tool", name)
 		}
+	}
+}
+
+// A rule that can never match is named at startup: its owner believes the
+// files are protected.
+func TestStartupWarnsAboutADenyRuleThatCannotMatch(t *testing.T) {
+	t.Parallel()
+	srv := newFakeSSEServer(t, func(int, int) []string {
+		return []string{`data: {"choices":[{"delta":{"content":"ok"}}]}`, `data: [DONE]`}
+	})
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	writeTestProviderConfig(t, homeDir, srv.URL)
+	configPath := filepath.Join(homeDir, "config.yaml")
+	userConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userConfig = append(userConfig, "permissions:\n  deny_paths: [\"secrets/[a\"]\n"...)
+	if err := os.WriteFile(configPath, userConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	err = runApp(context.Background(), cliOptions{CWD: t.TempDir(), HomeDir: homeDir, PrintPrompt: "hi"},
+		strings.NewReader(""), &stdout, &stderr)
+	if err != nil {
+		t.Fatalf("runApp -p: %v", err)
+	}
+	if !strings.Contains(stderr.String(), `"secrets/[a"`) {
+		t.Errorf("stderr names no broken rule: %q", stderr.String())
 	}
 }

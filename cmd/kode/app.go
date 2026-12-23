@@ -206,6 +206,7 @@ func newApp(opts cliOptions) (*app, error) {
 		_ = wsRoot.Close()
 		return nil, err
 	}
+	cfg.Notices = append(cfg.Notices, authorizer.RuleWarnings()...)
 
 	subdirRules, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{
 		Workspace:     ws,

@@ -313,6 +313,10 @@ func matchesReadPathRule(rel, rawPat string) bool {
 }
 
 func matchesReadPath(rel, rawPat string) bool {
+	return slices.ContainsFunc(readPatterns(rawPat), func(p string) bool { return matchesReadPattern(rel, p) })
+}
+
+func matchesReadPattern(rel, rawPat string) bool {
 	pat := filepath.ToSlash(strings.Trim(strings.TrimSpace(rawPat), `"'`))
 	rootOnly := strings.HasPrefix(pat, "./") && !strings.ContainsAny(pat, "*?[")
 	for strings.HasPrefix(pat, "./") {
