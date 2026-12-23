@@ -36,41 +36,124 @@ func searchesRuneBoundary(cond ast.Expr, byName map[string]string) bool {
 	return found
 }
 
-// prefixRule names the rule a prefix test breaks when it decides containment:
-// comparing with "..", or with a directory spelled "dir + separator".
-func prefixRule(call *ast.CallExpr, byName map[string]string) string {
+// namedValues is what the names of one declaration, and the package values of
+// its file, are assigned. Known ceilings: scopes are not told apart, and a
+// value declared in another file is not seen.
+type namedValues map[string][]ast.Expr
+
+func valuesIn(file *ast.File, decl ast.Decl) namedValues {
+	values := namedValues{}
+	for _, d := range file.Decls {
+		if gen, ok := d.(*ast.GenDecl); ok {
+			ast.Inspect(gen, values.record)
+		}
+	}
+	if _, ok := decl.(*ast.FuncDecl); ok {
+		ast.Inspect(decl, values.record)
+	}
+	return values
+}
+
+// record notes one assignment: "x += y" counts as x + y, and the first name of
+// "a, b := f()" as f().
+func (v namedValues) record(n ast.Node) bool {
+	switch n := n.(type) {
+	case *ast.ValueSpec:
+		for i, name := range n.Names {
+			if i < len(n.Values) {
+				v[name.Name] = append(v[name.Name], n.Values[i])
+			}
+		}
+	case *ast.AssignStmt:
+		for i, lhs := range n.Lhs {
+			name, ok := lhs.(*ast.Ident)
+			if !ok || i >= len(n.Rhs) {
+				continue
+			}
+			value := n.Rhs[i]
+			if n.Tok == token.ADD_ASSIGN {
+				value = &ast.BinaryExpr{X: lhs, Op: token.ADD, Y: value}
+			}
+			v[name.Name] = append(v[name.Name], value)
+		}
+	}
+	return true
+}
+
+// any reports whether e, or what a name e is assigned, matches.
+func (v namedValues) any(e ast.Expr, match func(ast.Expr) bool) bool {
+	e = ast.Unparen(e)
+	if id, ok := e.(*ast.Ident); ok {
+		return slices.ContainsFunc(v[id.Name], func(value ast.Expr) bool { return match(ast.Unparen(value)) })
+	}
+	return match(e)
+}
+
+// prefixRules names the rule each prefix test of a file breaks when it decides
+// containment: comparing with "..", with "." on a relative path, or with a
+// directory spelled "dir + separator".
+func prefixRules(file *ast.File, byName map[string]string) map[ast.Node]string {
+	found := map[ast.Node]string{}
+	for _, d := range file.Decls {
+		values := valuesIn(file, d)
+		ast.Inspect(d, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if rule := prefixRule(call, byName, values); rule != "" {
+					found[call] = rule
+				}
+			}
+			return true
+		})
+	}
+	return found
+}
+
+func prefixRule(call *ast.CallExpr, byName map[string]string, values namedValues) string {
 	pkg, name, ok := importedRef(call.Fun, byName)
 	if !ok || pkg != "strings" || name != "HasPrefix" && name != "CutPrefix" || len(call.Args) != 2 {
 		return ""
 	}
+	relative := values.any(call.Args[0], func(e ast.Expr) bool {
+		c, ok := e.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		pkg, name, ok := importedRef(c.Fun, byName)
+		return ok && pkg == "path/filepath" && name == "Rel"
+	})
 	switch {
-	case startsWithDotDot(call.Args[1]):
+	case values.any(call.Args[1], startsWithDotDot), relative && values.any(call.Args[1], isDotLiteral):
 		return rulePathByString
-	case endsWithSeparator(call.Args[1], byName):
+	case values.any(call.Args[1], func(e ast.Expr) bool { return endsWithSeparator(e, byName, values) }):
 		return rulePathPrefix
 	}
 	return ""
 }
 
+func isDotLiteral(e ast.Expr) bool {
+	lit, ok := e.(*ast.BasicLit)
+	return ok && lit.Value == `"."`
+}
+
 // endsWithSeparator reports a concatenation whose last part is a path
 // separator, or a literal that ends in one.
-func endsWithSeparator(e ast.Expr, byName map[string]string) bool {
+func endsWithSeparator(e ast.Expr, byName map[string]string, values namedValues) bool {
 	sum, ok := e.(*ast.BinaryExpr)
-	if !ok || sum.Op != token.ADD {
-		return false
-	}
-	switch last := sum.Y.(type) {
-	case *ast.BasicLit:
-		text, err := strconv.Unquote(last.Value)
-		return err == nil && strings.HasSuffix(text, "/")
-	case *ast.CallExpr:
-		if convert, ok := last.Fun.(*ast.Ident); !ok || convert.Name != "string" || len(last.Args) != 1 {
-			return false
+	return ok && sum.Op == token.ADD && values.any(sum.Y, func(last ast.Expr) bool {
+		switch last := last.(type) {
+		case *ast.BasicLit:
+			text, err := strconv.Unquote(last.Value)
+			return err == nil && strings.HasSuffix(text, "/")
+		case *ast.CallExpr:
+			if convert, ok := last.Fun.(*ast.Ident); !ok || convert.Name != "string" || len(last.Args) != 1 {
+				return false
+			}
+			pkg, name, ok := importedRef(last.Args[0], byName)
+			return ok && (pkg == "path/filepath" && name == "Separator" || pkg == "os" && name == "PathSeparator")
 		}
-		pkg, name, ok := importedRef(last.Args[0], byName)
-		return ok && (pkg == "path/filepath" && name == "Separator" || pkg == "os" && name == "PathSeparator")
-	}
-	return false
+		// A sum within the sum: dir + (sub + "/").
+		return endsWithSeparator(last, byName, namedValues{})
+	})
 }
 
 func TestContainmentByPrefixIsCounted(t *testing.T) {
@@ -106,6 +189,50 @@ func TestContainmentByPrefixIsCounted(t *testing.T) {
 			}
 			if !slices.Equal(counts, want) {
 				t.Fatalf("%s counts = %v, want %v", rulePathPrefix, counts, want)
+			}
+		})
+	}
+}
+
+// The prefix is as often built a line earlier as in the call.
+func TestContainmentByPrefixHeldInANameIsCounted(t *testing.T) {
+	t.Parallel()
+
+	const head = "package p\n\nimport (\n\t\"path/filepath\"\n\t\"strings\"\n)\n\nconst sep = \"/\"\n\nvar _ = filepath.Base\n\n"
+	body := func(stmts string) string { return "func f(p, dir string) bool {\n\t" + stmts + "\n}\n" }
+	for _, tc := range []struct {
+		name, src, rule string // rule "" when nothing decides containment
+	}{
+		{"a variable", body("prefix := dir + \"/\"\n\treturn strings.HasPrefix(p, prefix)"), rulePathPrefix},
+		{"trimmed first", body("prefix := strings.TrimSuffix(dir, \"/\") + \"/\"\n\treturn strings.HasPrefix(p, prefix)"), rulePathPrefix},
+		{"assigned later", body("prefix := \"\"\n\tif dir != \"\" {\n\t\tprefix = dir + \"/\"\n\t}\n\treturn strings.HasPrefix(p, prefix)"),
+			rulePathPrefix},
+		{"appended", body("prefix := dir\n\tprefix += string(filepath.Separator)\n\treturn strings.HasPrefix(p, prefix)"), rulePathPrefix},
+		{"a separator constant", body("return strings.HasPrefix(p, dir+sep)"), rulePathPrefix},
+		{"parentheses", body("return strings.HasPrefix(p, (dir + \"/\"))"), rulePathPrefix},
+		{"a relative path and a dot", body("rel, _ := filepath.Rel(dir, p)\n\treturn !strings.HasPrefix(rel, \".\")"), rulePathByString},
+		{"a parent prefix in a variable", body("up := \"..\" + sep\n\treturn strings.HasPrefix(p, up)"), rulePathByString},
+		{"a fixed prefix in a variable", body("prefix := \"x/\"\n\treturn strings.HasPrefix(p, prefix)"), ""},
+		{"the separator alone", body("return strings.HasPrefix(p, sep)"), ""},
+		{"a dot on a name that is no relative path", body("return strings.HasPrefix(p, \".\")"), ""},
+		{"a name of another function", "func g(dir string) string {\n\tprefix := dir + \"/\"\n\treturn prefix\n}\n\n" +
+			"func f(p, prefix string) bool { return strings.HasPrefix(p, prefix) }\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := measureFixtures(t, map[string]string{"internal/p/a.go": head + tc.src})
+			var rules []string
+			for _, f := range got {
+				if f.Rule == rulePathPrefix || f.Rule == rulePathByString {
+					rules = append(rules, f.Rule)
+				}
+			}
+			var want []string
+			if tc.rule != "" {
+				want = []string{tc.rule}
+			}
+			if !slices.Equal(rules, want) {
+				t.Fatalf("rules = %q, want %q", rules, want)
 			}
 		})
 	}

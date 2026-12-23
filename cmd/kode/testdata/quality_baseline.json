@@ -2680,6 +2680,20 @@
     },
     {
       "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:isIgnoredByStack",
+      "value": 1,
+      "reason": "not a containment decision: it matches names the walk produced against the directory of a .gitignore layer",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/codeindex:readOutlineTool.outlineDirectory",
+      "value": 1,
+      "reason": "not a containment decision: it picks, from the files the walk of the worktree returned, those under the requested directory",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
       "key": "internal/codeindex:walkCandidates",
       "value": 1,
       "reason": "not a containment decision: it pops the .gitignore layers of directories its own walk has left",

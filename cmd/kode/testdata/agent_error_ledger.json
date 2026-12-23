@@ -20,7 +20,8 @@
       "examples": [
         "tools.isWithinPath, codeindex.relInside, remotesync.isPathWithin, agent.isPathWithinDir and slash.isInsideAnyDir (PR #24, merged)",
         "20 functions on main @ 9adc2d6",
-        "slash.isInsideAnyDir rewritten as strings.HasPrefix(p, dir+\"/\") passed every gate (reproduced on 242e0d2)"
+        "slash.isInsideAnyDir rewritten as strings.HasPrefix(p, dir+\"/\") passed every gate (reproduced on 242e0d2)",
+        "the same test with the prefix held in a variable, a separator constant, or filepath.Rel followed by HasPrefix(rel, \".\") passed every gate (reproduced on 353371d)"
       ],
       "checks": ["path-containment-by-string", "path-prefix-by-string"]
     },
