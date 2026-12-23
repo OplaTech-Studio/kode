@@ -21,7 +21,8 @@
         "tools.isWithinPath, codeindex.relInside, remotesync.isPathWithin, agent.isPathWithinDir and slash.isInsideAnyDir (PR #24, merged)",
         "20 functions on main @ 9adc2d6",
         "slash.isInsideAnyDir rewritten as strings.HasPrefix(p, dir+\"/\") passed every gate (reproduced on 242e0d2)",
-        "the same test with the prefix held in a variable, a separator constant, or filepath.Rel followed by HasPrefix(rel, \".\") passed every gate (reproduced on 353371d)"
+        "the same test with the prefix held in a variable, a separator constant, or filepath.Rel followed by HasPrefix(rel, \".\") passed every gate (reproduced on 353371d)",
+        "filepath.Rel followed by !strings.Contains(rel, \"..\"), a switch on \"..\", TrimPrefix compared with the path it trimmed, p[len(root)] == '/' and a prefix built by a one-line helper passed every gate (reproduced on 4e1fedf)"
       ],
       "checks": ["path-containment-by-string", "path-prefix-by-string"]
     },
@@ -157,6 +158,10 @@
     {
       "class": "A TestMain that leaves before the tests with a status a call computed",
       "reason": "the helper processes a test binary serves end that way (dap, sandbox and tools), and no rule tells them from a setup that returns zero"
+    },
+    {
+      "class": "Containment decided by a plain strings.HasPrefix(p, root)",
+      "reason": "no separator and no \"..\" tells it from any other prefix test, so only review sees it; a helper in another file that builds the prefix is not followed either"
     }
   ]
 }

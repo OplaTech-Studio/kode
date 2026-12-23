@@ -193,23 +193,15 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 		return nil
 	}
 	byName, _ := fileImports(s.file)
-	prefixes, searches := prefixRules(s.file, byName), boundarySearches(s.file, byName)
+	spelled, searches := containmentRules(s.file, byName), boundarySearches(s.file, byName)
 	return countByFunc(fset, s, func(n ast.Node) string {
 		if rule := searches[n]; rule != "" && s.dir() != utf8TruncationOwner {
 			return rule
 		}
-		switch n := n.(type) {
-		case *ast.BinaryExpr:
-			if (n.Op == token.EQL || n.Op == token.NEQ) && (isDotDotLiteral(n.X) || isDotDotLiteral(n.Y)) &&
-				s.dir() != pathContainmentOwner {
-				return rulePathByString
-			}
-		case *ast.CallExpr:
-			if s.dir() != pathContainmentOwner {
-				return prefixes[n]
-			}
+		if s.dir() == pathContainmentOwner {
+			return ""
 		}
-		return ""
+		return spelled[n]
 	})
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"go/ast"
 	"go/token"
+	"go/types"
 	"slices"
 	"strconv"
 	"strings"
@@ -344,14 +345,32 @@ type namedValues map[string][]ast.Expr
 func valuesIn(file *ast.File, decl ast.Decl) namedValues {
 	values := namedValues{}
 	for _, d := range file.Decls {
-		if gen, ok := d.(*ast.GenDecl); ok {
-			ast.Inspect(gen, values.record)
+		switch d := d.(type) {
+		case *ast.GenDecl:
+			ast.Inspect(d, values.record)
+		case *ast.FuncDecl:
+			// What a one-line function returns, under its name and "()".
+			if result := onlyResult(d); result != nil {
+				values[d.Name.Name+"()"] = []ast.Expr{result}
+			}
 		}
 	}
 	if _, ok := decl.(*ast.FuncDecl); ok {
 		ast.Inspect(decl, values.record)
 	}
 	return values
+}
+
+// onlyResult is what a function that is one return statement returns, or nil.
+func onlyResult(fd *ast.FuncDecl) ast.Expr {
+	if fd.Recv != nil || fd.Body == nil || len(fd.Body.List) != 1 {
+		return nil
+	}
+	ret, ok := fd.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return nil
+	}
+	return ret.Results[0]
 }
 
 // record notes one assignment: "x += y" counts as x + y, and the first name of
@@ -394,18 +413,36 @@ func (v namedValues) any(e ast.Expr, match func(ast.Expr) bool) bool {
 	return match(e)
 }
 
-// prefixRules names the rule each prefix test of a file breaks when it decides
-// containment: comparing with "..", with "." on a relative path, or with a
-// directory spelled "dir + separator".
-func prefixRules(file *ast.File, byName map[string]string) map[ast.Node]string {
+// containmentRules names the rule each node of a file breaks by deciding
+// containment from a path's spelling: comparing with "..", searching or
+// switching on it, testing a relative path for ".", testing a prefix spelled
+// "dir + separator" or comparing what is left after trimming it, or looking for
+// the separator after a directory.
+// Known ceiling: a plain HasPrefix(p, dir) is not seen.
+func containmentRules(file *ast.File, byName map[string]string) map[ast.Node]string {
 	found := map[ast.Node]string{}
 	for _, d := range file.Decls {
 		values := valuesIn(file, d)
 		ast.Inspect(d, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				if rule := prefixRule(call, byName, values); rule != "" {
-					found[call] = rule
+			rule := ""
+			switch n := n.(type) {
+			case *ast.BinaryExpr:
+				switch {
+				case n.Op != token.EQL && n.Op != token.NEQ:
+				case isDotDotLiteral(n.X) || isDotDotLiteral(n.Y):
+					rule = rulePathByString
+				case separatorAfter(n, byName) || trimmedAndCompared(n, byName, values):
+					rule = rulePathPrefix
 				}
+			case *ast.CaseClause:
+				if slices.ContainsFunc(n.List, namesParent) {
+					rule = rulePathByString
+				}
+			case *ast.CallExpr:
+				rule = prefixRule(n, byName, values)
+			}
+			if rule != "" {
+				found[n] = rule
 			}
 			return true
 		})
@@ -413,9 +450,72 @@ func prefixRules(file *ast.File, byName map[string]string) map[ast.Node]string {
 	return found
 }
 
+// namesParent reports a string with ".." as a whole part of a path, which an
+// ellipsis is not.
+func namesParent(e ast.Expr) bool {
+	if sum, ok := e.(*ast.BinaryExpr); ok && sum.Op == token.ADD {
+		return namesParent(sum.X) || namesParent(sum.Y)
+	}
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return false
+	}
+	text, err := strconv.Unquote(lit.Value)
+	return err == nil && slices.Contains(strings.Split(text, "/"), "..")
+}
+
+// isSeparatorName reports filepath.Separator or os.PathSeparator.
+func isSeparatorName(e ast.Expr, byName map[string]string) bool {
+	pkg, name, ok := importedRef(e, byName)
+	return ok && (pkg == "path/filepath" && name == "Separator" || pkg == "os" && name == "PathSeparator")
+}
+
+// separatorAfter reports "p[len(dir)] == '/'", the other half of a containment
+// test that starts with a plain prefix.
+func separatorAfter(n *ast.BinaryExpr, byName map[string]string) bool {
+	at, ok := ast.Unparen(n.X).(*ast.IndexExpr)
+	if !ok {
+		return false
+	}
+	length, ok := at.Index.(*ast.CallExpr)
+	if !ok || len(length.Args) != 1 {
+		return false
+	}
+	id, ok := length.Fun.(*ast.Ident)
+	if !ok || id.Name != "len" || types.ExprString(length.Args[0]) == types.ExprString(at.X) {
+		return false
+	}
+	lit, ok := n.Y.(*ast.BasicLit)
+	return ok && lit.Value == "'/'" || isSeparatorName(n.Y, byName)
+}
+
+// trimmedAndCompared reports "strings.TrimPrefix(p, dir+"/") != p", the
+// directory test written as a trim. A trim alone makes a name relative.
+func trimmedAndCompared(n *ast.BinaryExpr, byName map[string]string, values namedValues) bool {
+	trims := func(trimmed, whole ast.Expr) bool {
+		return values.any(trimmed, func(e ast.Expr) bool {
+			call, ok := e.(*ast.CallExpr)
+			if !ok || len(call.Args) != 2 {
+				return false
+			}
+			pkg, name, ok := importedRef(call.Fun, byName)
+			return ok && pkg == "strings" && name == "TrimPrefix" && types.ExprString(call.Args[0]) == types.ExprString(whole) &&
+				values.any(call.Args[1], func(e ast.Expr) bool { return endsWithSeparator(e, byName, values) })
+		})
+	}
+	return trims(n.X, n.Y) || trims(n.Y, n.X)
+}
+
 func prefixRule(call *ast.CallExpr, byName map[string]string, values namedValues) string {
 	pkg, name, ok := importedRef(call.Fun, byName)
-	if !ok || pkg != "strings" || name != "HasPrefix" && name != "CutPrefix" || len(call.Args) != 2 {
+	if !ok || len(call.Args) != 2 {
+		return ""
+	}
+	switch {
+	case (pkg == "strings" && (name == "Contains" || name == "Index") || pkg == "slices" && name == "Contains") &&
+		values.any(call.Args[1], namesParent):
+		return rulePathByString
+	case pkg != "strings" || name != "HasPrefix" && name != "CutPrefix":
 		return ""
 	}
 	relative := values.any(call.Args[0], func(e ast.Expr) bool {
@@ -441,8 +541,14 @@ func isDotLiteral(e ast.Expr) bool {
 }
 
 // endsWithSeparator reports a concatenation whose last part is a path
-// separator, or a literal that ends in one.
+// separator or a literal that ends in one, or a one-line function returning it.
 func endsWithSeparator(e ast.Expr, byName map[string]string, values namedValues) bool {
+	if call, ok := e.(*ast.CallExpr); ok {
+		id, own := call.Fun.(*ast.Ident)
+		return own && slices.ContainsFunc(values[id.Name+"()"], func(result ast.Expr) bool {
+			return endsWithSeparator(ast.Unparen(result), byName, namedValues{})
+		})
+	}
 	sum, ok := e.(*ast.BinaryExpr)
 	return ok && sum.Op == token.ADD && values.any(sum.Y, func(last ast.Expr) bool {
 		switch last := last.(type) {
@@ -450,11 +556,8 @@ func endsWithSeparator(e ast.Expr, byName map[string]string, values namedValues)
 			text, err := strconv.Unquote(last.Value)
 			return err == nil && strings.HasSuffix(text, "/")
 		case *ast.CallExpr:
-			if convert, ok := last.Fun.(*ast.Ident); !ok || convert.Name != "string" || len(last.Args) != 1 {
-				return false
-			}
-			pkg, name, ok := importedRef(last.Args[0], byName)
-			return ok && (pkg == "path/filepath" && name == "Separator" || pkg == "os" && name == "PathSeparator")
+			convert, ok := last.Fun.(*ast.Ident)
+			return ok && convert.Name == "string" && len(last.Args) == 1 && isSeparatorName(last.Args[0], byName)
 		}
 		// A sum within the sum: dir + (sub + "/").
 		return endsWithSeparator(last, byName, namedValues{})
@@ -629,6 +732,54 @@ func TestRuneCutsWrittenAnotherWayAreCounted(t *testing.T) {
 			var rules, want []string
 			for _, f := range measureFixtures(t, map[string]string{"internal/p/a.go": head + tc.src + "\n"}) {
 				if f.Rule == ruleUTF8BackoffLoop || f.Rule == ruleUTF8CutByValidation {
+					rules = append(rules, f.Rule)
+				}
+			}
+			if tc.rule != "" {
+				want = []string{tc.rule}
+			}
+			if !slices.Equal(rules, want) {
+				t.Fatalf("rules = %q, want %q", rules, want)
+			}
+		})
+	}
+}
+
+// Containment is as often asked by searching for the parent's dots, by trimming
+// the directory, or by looking at the byte after it.
+func TestContainmentWrittenAnotherWayIsCounted(t *testing.T) {
+	t.Parallel()
+
+	const head = "package p\n\nimport (\n\t\"os\"\n\t\"path/filepath\"\n\t\"slices\"\n\t\"strings\"\n)\n\n" +
+		"var _, _, _ = os.Args, filepath.Base, slices.Sort[[]int]\n\n"
+	body := func(stmts string) string { return "func f(p, dir string) any {\n\t" + stmts + "\n}\n" }
+	for _, tc := range []struct {
+		name, src, rule string // rule "" when nothing decides containment
+	}{
+		{"a relative path searched for dots", body("rel, _ := filepath.Rel(dir, p)\n\treturn !strings.Contains(rel, \"..\")"), rulePathByString},
+		{"a parent looked up", body("return strings.Index(p, \"../\") >= 0"), rulePathByString},
+		{"dots among the parts", body("return slices.Contains(strings.Split(p, \"/\"), \"..\")"), rulePathByString},
+		{"a switch on the parent", body("switch p {\n\tcase \".\", \"..\":\n\t\treturn false\n\t}\n\treturn true"), rulePathByString},
+		{"a directory trimmed off", body("return strings.TrimPrefix(p, dir+\"/\") != p"), rulePathPrefix},
+		{"a directory trimmed off, compared later", body("rest := strings.TrimPrefix(p, dir+\"/\")\n\treturn p == rest"), rulePathPrefix},
+		{"a name made relative", body("return strings.TrimPrefix(p, dir+\"/\")"), ""},
+		{"a slash after the directory", body("return strings.HasPrefix(p, dir) && p[len(dir)] == '/'"), rulePathPrefix},
+		{"a separator after the directory", body("return p[len(dir)] != os.PathSeparator"), rulePathPrefix},
+		{"a prefix from a helper", body("return strings.HasPrefix(p, inside(dir))") +
+			"\nfunc inside(d string) string { return d + string(filepath.Separator) }\n", rulePathPrefix},
+		{"an ellipsis looked for", body("return strings.Contains(p, \"...\")"), ""},
+		{"a slash looked for", body("return strings.Contains(p, \"/\")"), ""},
+		{"the last byte", body("return p[len(p)-1] == '/'"), ""},
+		{"another byte after a name", body("return p[len(dir)] == ':'"), ""},
+		{"a fixed prefix trimmed off", body("return strings.TrimPrefix(p, \"x/\")"), ""},
+		{"a helper that adds no separator", body("return strings.HasPrefix(p, tag(dir))") +
+			"\nfunc tag(d string) string { return d + \"-\" }\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var rules, want []string
+			for _, f := range measureFixtures(t, map[string]string{"internal/p/a.go": head + tc.src}) {
+				if f.Rule == rulePathPrefix || f.Rule == rulePathByString {
 					rules = append(rules, f.Rule)
 				}
 			}
