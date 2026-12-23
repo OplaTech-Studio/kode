@@ -333,11 +333,11 @@ func TestShellPathChecksDoNotFollowCdThroughCdpath(t *testing.T) {
 	))
 }
 
-// manyFiles fills dir with more files than the path check follows one by one.
-func manyFiles(t *testing.T, dir string) {
+// manyFiles fills dir with count Go files.
+func manyFiles(t *testing.T, dir string, count int) {
 	t.Helper()
 	mustMkdir(t, dir)
-	for i := range 80 {
+	for i := range count {
 		mustWrite(t, filepath.Join(dir, "f"+strconv.Itoa(i)+".go"), "package many\n")
 	}
 }
@@ -353,7 +353,7 @@ func TestShellReadingManyFilesNeedsNoApprovalWithoutPathRules(t *testing.T) {
 		{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}},
 	} {
 		f := newFixture(t, perm, true)
-		manyFiles(t, filepath.Join(f.worktree, "many"))
+		manyFiles(t, filepath.Join(f.worktree, "many"), 80)
 		runShellCases(t, f, allow(wideReads...))
 		runShellCases(t, f, allow("ls many/*.go", "grep -rn foo many/*.go", "wc -l **/*.go", "gofmt -l **/*.go"))
 		// The workspace check follows no more brace words than this, and asks.
@@ -362,21 +362,46 @@ func TestShellReadingManyFilesNeedsNoApprovalWithoutPathRules(t *testing.T) {
 }
 
 // A check that cannot follow every file asks: it has found nothing to deny.
+// Only auto mode runs a pattern unasked, so only there does it matter.
 func TestShellReadingMoreFilesThanCanBeCheckedAsks(t *testing.T) {
 	t.Parallel()
+	worktree := newFixture(t, config.PermissionsConfig{}, true).worktree
+	manyFiles(t, filepath.Join(worktree, "many"), 4100)
 	for _, perm := range []config.PermissionsConfig{
-		{DenyPaths: denyPathsConfig},
-		{DenyCommands: []string{"read(secrets/**)"}},
-		{DenyCommands: []string{"cat secrets/"}},
+		{DefaultMode: "auto", DenyPaths: denyPathsConfig},
+		{DefaultMode: "auto", DenyCommands: []string{"read(secrets/**)"}},
+		{DefaultMode: "auto", DenyCommands: []string{"cat secrets/"}},
 	} {
-		for _, mode := range shellModes {
-			perm.DefaultMode = mode
-			f := newFixture(t, perm, true)
-			manyFiles(t, filepath.Join(f.worktree, "many"))
-			runShellCases(t, f, ask(wideReads...))
-			runShellCases(t, f, ask("cat file{1..100}.txt"))
+		auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Config: perm, WorktreeRoot: worktree, SandboxAvailable: true})
+		if err != nil {
+			t.Fatal(err)
 		}
+		f := fixture{auth: auth, worktree: worktree}
+		runShellCases(t, f, ask(wideReads...))
+		runShellCases(t, f, ask("grep foo **/*.go", "cat file{1..100}.txt"))
 	}
+}
+
+// Listing names costs little, so a glob over many files, or a recursive one,
+// asks only when a file it matches is covered.
+func TestShellDenyPathsCheckLargeAndRecursiveGlobsByName(t *testing.T) {
+	t.Parallel()
+	f := envFixture(t, "auto")
+	manyFiles(t, filepath.Join(f.worktree, "many"), 90)
+	manyFiles(t, filepath.Join(f.worktree, "many", "deep", "er"), 90)
+	runShellCases(t, f, allow(
+		"grep foo many/*.go", "wc -l many/*.go", "gofmt -l many/*.go", "git add many/*.go", "cat many/*.go",
+		"grep foo **/*.go", "wc -l many/**/*.go", "cat **/*.go", "ls many/**", "cat **/*env",
+	))
+
+	covered := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: denyPathsConfig}, true)
+	deniedFiles(t, covered.worktree)
+	manyFiles(t, filepath.Join(covered.worktree, "many"), 90)
+	mustMkdir(t, filepath.Join(covered.worktree, "many", "a", "b"))
+	mustWrite(t, filepath.Join(covered.worktree, "many", "a", "b", "server.pem"), "x\n")
+	runShellCases(t, covered, deny("cat **/*.pem", "cat many/**/*.pem", "head -n 1 **/server.p?m", "cat **/prod.txt"))
+	runShellCases(t, covered, ask("grep x **/*.pem", "wc -l many/**/*", "grep x **/b/*"))
+	runShellCases(t, covered, allow("grep x many/*.go", "cat **/*.go"))
 }
 
 // A wildcard follows links, so a glob is judged by what it reaches and not by

@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"cmp"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -400,20 +403,90 @@ func (c *pathChecker) landsAt(p string) string {
 // globEscape keeps the worktree's own name from being read as a pattern.
 var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
 
-// glob returns the files pattern matches, none when there are more than
-// maxGlobMatches. all is false then, and when zsh would match more than Go
-// does ("**").
+// maxListed bounds the names one pattern is checked by. A glob with more of
+// them is not fully checked, and counts as leading out of the workspace.
+const maxListed = 4096
+
+// glob returns the files pattern matches. all is false when not every one of
+// them was found: there are too many, or zsh follows links all the way down
+// ("***").
 func (c *pathChecker) glob(pattern string) (matches []string, all bool) {
 	matches, err := c.expand(pattern)
-	if err != nil || len(matches) > maxGlobMatches {
+	switch {
+	case err != nil || len(matches) > maxListed || strings.Contains(pattern, "***"):
 		return nil, false
+	case !strings.Contains(pattern, "**"):
+		return matches, true
 	}
-	return matches, !strings.Contains(pattern, "**")
+	// Go reads "**" as "*", which still finds what lies behind a link.
+	deeper, all := c.descend(pattern)
+	return append(matches, deeper...), all
 }
 
-// maxLinkMatches bounds the matches of one wildcard checked for links that lead
-// out of the workspace; more count as leading out.
-const maxLinkMatches = 4096
+// descend matches pattern, which holds "**", against the tree it starts in, as
+// zsh does: "**/" stands for any number of directories, none of them a link,
+// and a wildcard matches no name that starts with a dot. all is false when the
+// tree holds more than maxListed names.
+func (c *pathChecker) descend(pattern string) (matches []string, all bool) {
+	if c == nil {
+		return nil, false
+	}
+	literal, rest := c.literalDir(pattern)
+	root := cmp.Or(literal, "/")
+	segments := splitRuleSegments(classBracket.ReplaceAllString(rest, "?"))
+	for len(segments) > 0 && !strings.ContainsAny(segments[0], `*?[\`) {
+		root, segments = filepath.Join(root, segments[0]), segments[1:]
+	}
+	if len(segments) == 0 || slices.Contains(segments, "..") {
+		return nil, false
+	}
+	if last := len(segments) - 1; segments[last] == "**" {
+		segments[last] = "*" // "**/" alone recurses
+	}
+	hidden := func(name string) bool {
+		return !c.dots && strings.HasPrefix(name, ".") && !slices.ContainsFunc(segments, func(s string) bool {
+			ok, err := path.Match(s, name)
+			return strings.HasPrefix(s, ".") && err == nil && ok
+		})
+	}
+	seen := 0
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return fs.SkipDir // zsh cannot read it either
+		case p == root:
+			return nil
+		case hidden(d.Name()) && d.IsDir():
+			return fs.SkipDir
+		case hidden(d.Name()):
+			return nil
+		}
+		if seen++; seen > maxListed {
+			return fs.SkipAll
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, root), "/")
+		if matchRuleSegments(segments, strings.Split(rel, "/")) {
+			matches = append(matches, p)
+		}
+		return nil
+	})
+	return matches, err == nil && seen <= maxListed
+}
+
+// literalDir splits pattern, made absolute, into the directory the command is
+// in, which is a name and not a pattern, and the rest. dir is empty when the
+// pattern starts in none of them.
+func (c *pathChecker) literalDir(pattern string) (dir, rest string) {
+	if !filepath.IsAbs(pattern) {
+		pattern = c.worktree + "/" + pattern
+	}
+	for _, d := range slices.Concat(c.dirs, []string{c.worktree}) {
+		if len(d) > len(dir) && strings.HasPrefix(pattern, d+"/") {
+			dir = d
+		}
+	}
+	return dir, pattern[len(dir):]
+}
 
 // linksOut reports whether zsh's expansion of pattern, a path inside the
 // workspace as written, may leave it through a link: by a match, or by a
@@ -442,7 +515,7 @@ func (c *pathChecker) linksOut(pattern string) bool {
 		// linked file further down goes unseen, as under "grep -R".
 		matches, err := c.expand(prefix)
 		matches = slices.DeleteFunc(matches, func(m string) bool { return linkedRecursion(prefix, m) })
-		if err != nil || len(matches) > maxLinkMatches ||
+		if err != nil || len(matches) > maxListed ||
 			slices.ContainsFunc(matches, func(m string) bool { return !c.inside(m) }) {
 			return true
 		}
@@ -474,16 +547,8 @@ var classBracket = regexp.MustCompile(`\[[^\[\]/]*\[:[A-Za-z]+:\](?:\[:[A-Za-z]+
 // each classBracket widened to "?": Go may then match more than zsh does.
 func (c *pathChecker) expand(pattern string) ([]string, error) {
 	if c != nil {
-		if !filepath.IsAbs(pattern) {
-			pattern = c.worktree + "/" + pattern
-		}
-		literal := "" // the directory the command is in is a name, not a pattern
-		for _, d := range slices.Concat(c.dirs, []string{c.worktree}) {
-			if len(d) > len(literal) && strings.HasPrefix(pattern, d+"/") {
-				literal = d
-			}
-		}
-		pattern = globEscape.Replace(literal) + classBracket.ReplaceAllString(pattern[len(literal):], "?")
+		literal, rest := c.literalDir(pattern)
+		pattern = globEscape.Replace(literal) + classBracket.ReplaceAllString(rest, "?")
 	}
 	matches, err := filepath.Glob(pattern)
 	if c != nil && !c.dots {
@@ -498,7 +563,7 @@ func (c *pathChecker) expand(pattern string) ([]string, error) {
 func (c *pathChecker) list(pattern string) (names []string, ok bool) {
 	for _, dir := range append([]string{c.worktree}, c.dirs...) {
 		matches, err := c.expand(dir + "/" + pattern)
-		if err != nil || len(names)+len(matches) > maxLinkMatches {
+		if err != nil || len(names)+len(matches) > maxListed {
 			return nil, false
 		}
 		for _, m := range matches {
