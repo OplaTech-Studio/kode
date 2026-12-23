@@ -7,16 +7,18 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
 // makeIn runs the repository's Makefile from dir, away from the caller's make
-// flags, and returns what it printed.
+// flags and with its own temp directory, where golangci-lint keeps its lock,
+// and returns what it printed.
 func makeIn(t *testing.T, dir string, args ...string) (string, error) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "make", append([]string{"-f", filepath.Join(repoRootDir(t), "Makefile")}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "MAKEFLAGS=", "MFLAGS=")
+	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=", "MAKEFLAGS=", "MFLAGS=", "TMPDIR="+t.TempDir())
 	out, err := cmd.CombinedOutput()
 	return string(out), err
 }
@@ -154,6 +156,30 @@ func TestMakeLintReadsDarwinFilesBuiltWithoutCgo(t *testing.T) {
 	out, err := makeIn(t, dir, "lint")
 	if err == nil || !strings.Contains(out, "warm.go:") {
 		t.Fatalf("make lint = %v, want warm.go reported\n%s", err, out)
+	}
+}
+
+// golangci-lint keeps one lock in the temp directory, so another run on the
+// machine would otherwise fail the tests that run make lint.
+func TestMakeInDoesNotShareTheLinterLock(t *testing.T) {
+	shared := t.TempDir()
+	t.Setenv("TMPDIR", shared)
+	lock, err := os.Create(filepath.Join(shared, "golangci-lint.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	dir := writeTree(t, map[string]string{
+		"go.mod":                 readRepoFile(t, "go.mod"),
+		"go.sum":                 readRepoFile(t, "go.sum"),
+		golangciConfigPath:       readRepoFile(t, golangciConfigPath),
+		"internal/textutil/t.go": "package textutil\n",
+	})
+	if out, err := makeIn(t, dir, "lint"); err != nil {
+		t.Fatalf("make lint = %v\n%s", err, out)
 	}
 }
 
