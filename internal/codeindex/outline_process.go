@@ -21,27 +21,25 @@ const OutlineSubcommand = "__outline"
 // of their length: 24 KB of `b|b|b` took 1.2 GB in the Bash one. That happens
 // within one step, which nothing can interrupt, so all but small files are
 // parsed in a process of their own that ends at these limits. A file that
-// reaches one has no outline.
+// reaches one has no outline. The time is that of the processor: on a busy
+// machine an ordinary file takes many times as long by the clock, which
+// maxHelperWait therefore only bounds.
 const (
 	maxInProcessParse = 12 << 10
 	maxParseTime      = 3 * time.Second
+	maxHelperWait     = 10 * maxParseTime
 	maxParseMemory    = 512 << 20
 )
 
 func extractWithinLimits(ctx context.Context, selfExecutable, lang string, src []byte) (symbols []SymbolOutline, err error) {
-	limited, cancel := context.WithTimeout(ctx, maxParseTime)
-	defer cancel()
-	defer func() {
-		if limited.Err() != nil {
-			symbols, err = nil, ctx.Err()
-		}
-	}()
 	if selfExecutable != "" && len(src) > maxInProcessParse && hasGrammar(lang) {
+		limited, cancel := context.WithTimeout(ctx, maxHelperWait)
+		defer cancel()
 		res, err := procgroup.Run(limited, procgroup.Spec{
 			Path: selfExecutable, Args: []string{OutlineSubcommand, lang}, Stdin: src, Env: []string{},
 		})
 		if limited.Err() != nil || err == nil && res.ExitCode != 0 {
-			return nil, nil
+			return nil, ctx.Err()
 		}
 		if err == nil {
 			err = json.Unmarshal(res.Stdout, &symbols)
@@ -49,10 +47,17 @@ func extractWithinLimits(ctx context.Context, selfExecutable, lang string, src [
 		}
 		// It did not start: an update of kode can have moved the file.
 	}
-	return extractLanguageSymbols(limited, lang, src)
+	limited, cancel := context.WithTimeout(ctx, maxParseTime)
+	defer cancel()
+	symbols, err = extractLanguageSymbols(limited, lang, src)
+	if limited.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return symbols, err
 }
 
-// RunOutlineHelper is OutlineSubcommand. It ends the process at maxParseMemory.
+// RunOutlineHelper is OutlineSubcommand. It ends the process at maxParseTime
+// and maxParseMemory.
 func RunOutlineHelper(ctx context.Context, lang string, stdin io.Reader, stdout io.Writer) error {
 	src, err := io.ReadAll(stdin)
 	if err != nil {
@@ -60,7 +65,7 @@ func RunOutlineHelper(ctx context.Context, lang string, stdin io.Reader, stdout 
 	}
 	go func() {
 		for range time.Tick(5 * time.Millisecond) {
-			if peakMemory() > maxParseMemory {
+			if spent, memory := usage(); spent > maxParseTime || memory > maxParseMemory {
 				os.Exit(1)
 			}
 		}
@@ -72,15 +77,16 @@ func RunOutlineHelper(ctx context.Context, lang string, stdin io.Reader, stdout 
 	return json.NewEncoder(stdout).Encode(symbols)
 }
 
-// peakMemory is the most memory the process has held, in bytes: the parser
-// allocates outside the Go heap.
-func peakMemory() int64 {
-	var usage syscall.Rusage
-	if syscall.Getrusage(syscall.RUSAGE_SELF, &usage) != nil {
-		return 0
+// usage is the processor time the process has taken and the most memory, in
+// bytes, that it has held: the parser allocates outside the Go heap.
+func usage() (spent time.Duration, memory int64) {
+	var used syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &used) != nil {
+		return 0, 0
 	}
+	spent = time.Duration(used.Utime.Nano() + used.Stime.Nano())
 	if runtime.GOOS == "darwin" {
-		return usage.Maxrss
+		return spent, used.Maxrss
 	}
-	return usage.Maxrss << 10
+	return spent, used.Maxrss << 10
 }
