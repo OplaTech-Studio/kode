@@ -642,6 +642,36 @@ func TestLoopKeepsCompletedWorkWhenTurnIsInterrupted(t *testing.T) {
 	})
 }
 
+// One of two calls run side by side is interrupted: the turn stops, and both
+// calls are still answered.
+func TestLoopInterruptedConcurrentCallAnswersEveryCall(t *testing.T) {
+	t.Parallel()
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"probe": simpleTool("probe", agent.ToolRiskReadOnly, func(_ context.Context, args json.RawMessage) (agent.ToolResult, error) {
+			if strings.Contains(string(args), "stop") {
+				return agent.ToolResult{}, ui.ErrInputInterrupted
+			}
+			return agent.ToolResult{Content: "probed"}, nil
+		}),
+	}}
+	client := &scriptedLoopClient{steps: []scriptedStep{toolResp(
+		llm.ToolCall{ID: "tc_stop", Name: "probe", Arguments: `{"x":"stop"}`},
+		llm.ToolCall{ID: "tc_ok", Name: "probe", Arguments: `{}`},
+	)}}
+	sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
+
+	if _, err := loop.RunTurn(context.Background(), "look", agent.TurnHooks{}); !errors.Is(err, ui.ErrInputInterrupted) {
+		t.Fatalf("err = %v, want ErrInputInterrupted", err)
+	}
+	hist := sess.History()
+	assertValidHistory(t, hist)
+	for _, m := range hist {
+		if m.Role == llm.RoleTool && m.Content == "" {
+			t.Errorf("call %s was committed with an empty result", m.ToolCallID)
+		}
+	}
+}
+
 func TestLoopParallelRejectionSkipsLaterCallsAndStops(t *testing.T) {
 	t.Parallel()
 
