@@ -1033,3 +1033,34 @@ func TestLoopTellsTheModelItsRealBudgetAtMilestones(t *testing.T) {
 		})
 	}
 }
+
+// The budget note states the context use the provider reported, the figure
+// pruning and compaction act on.
+func TestBudgetNoteStatesTheProvidersContextUse(t *testing.T) {
+	t.Parallel()
+
+	steps := make([]scriptedStep, 10)
+	for i := range steps {
+		steps[i] = toolResp(llm.ToolCall{ID: fmt.Sprintf("c%d", i+1), Name: "read_file", Arguments: `{}`})
+		// 55% of the 100000-token window of newTestLoop, on every request.
+		steps[i].resp.Usage, steps[i].resp.HasUsage = llm.TokenUsage{InputTokens: 55000}, true
+	}
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"read_file": simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+			return agent.ToolResult{Content: "body"}, nil
+		}),
+	}}
+	sess, loop := newTestLoop(t, &scriptedLoopClient{steps: steps}, exec, agent.LoopOptions{MaxSteps: 10, BudgetNotices: true})
+	if _, err := loop.RunTurn(context.Background(), "do it", agent.TurnHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range sess.History() {
+		if m.ToolCallID == "c5" {
+			if !strings.Contains(m.Content, "context window is 55% full") {
+				t.Errorf("provider reported 55000 of 100000 tokens, but the result of step 5 ends with: %q", m.Content)
+			}
+			return
+		}
+	}
+	t.Fatal("step 5 left no tool result")
+}

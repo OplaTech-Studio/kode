@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,6 +130,27 @@ func TestMakeCbreakKeepsSignalsButNotQuit(t *testing.T) {
 	after, _ := unix.IoctlGetTermios(sfd, ioctlGetTermios)
 	if after.Lflag != before.Lflag || after.Cc != before.Cc {
 		t.Error("restore did not put the mode back")
+	}
+}
+
+// The kernel acts on control bytes before kode reads them, also on those inside
+// a paste: Ctrl+C may not drop the start marker it already holds, or the rest
+// would be typed, and Ctrl+Z may not hand the rest to the shell.
+func TestCbreakKeepsAPasteWithControlBytesWhole(t *testing.T) {
+	t.Parallel()
+
+	master, slave := openTestPTY(t)
+	if _, err := NewOSTerminal(slave, slave).MakeCbreak(); err != nil {
+		t.Fatal(err)
+	}
+	const paste = pasteStartSeq + "\x03a\x1ab" + pasteEndSeq
+	if _, err := master.WriteString(paste); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	n, err := slave.Read(buf)
+	if want := strings.Replace(paste, "\x03", "", 1); err != nil || string(buf[:n]) != want {
+		t.Errorf("read %q, %v; want %q", buf[:n], err, want)
 	}
 }
 
