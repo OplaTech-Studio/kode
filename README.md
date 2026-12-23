@@ -156,7 +156,7 @@ git diff | kode -p "review this"   # piped text is attached as data
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/tui`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/rename`, `/fork`, `/export`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/tui`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 
@@ -222,7 +222,9 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 
 ### Memory
 
-- Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it.
+- Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it. `/rename` gives the session a name that both take instead of the id. `/resume search <words>` finds sessions by what you and the model wrote in them (not by tool output), and `/resume delete` removes one for good, with its checkpoints.
+- `/fork` goes on in a new session, from here or from before a turn you pick; the session you leave stays as it was, and so do the files.
+- `/export` writes the conversation to a new Markdown file, or to JSON with `/export talk.json`. The keys kode holds and other text that looks like a secret are left out.
 - Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, deletes and moves, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring. Checkpoints are capped at 200 MiB per session and, per project, at the 20 most recent sessions, 30 days and 1 GiB.
 - `AGENTS.md` at the root is part of the prefix; nested `AGENTS.md` files are attached when the agent works in that directory, without touching the prefix. `/memory` shows, adds to or clears the notes pinned in `MEMORY.md`.
 - `/init` surveys the repository to create or improve `AGENTS.md` (and `CLAUDE.md` pointing to `@AGENTS.md` when absent) through normal diff review and approval.

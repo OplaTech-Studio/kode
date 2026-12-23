@@ -64,3 +64,18 @@ func EscapeTag(s, name string) string {
 		s = rest
 	}
 }
+
+// CodeFence is the line of backticks that opens and closes a Markdown code
+// block around code: longer than any run of backticks in it.
+func CodeFence(code string) string {
+	longest, run := 2, 0
+	for i := range len(code) {
+		if code[i] == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return strings.Repeat("`", longest+1)
+}

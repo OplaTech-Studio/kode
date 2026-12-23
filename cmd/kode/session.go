@@ -24,6 +24,8 @@ type activeSession struct {
 	mu       sync.Mutex
 	id       string
 	revision int64
+	// name is what the user called the session, "" when they did not.
+	name string
 	// usageBase is the usage stored with a resumed session; routerBase is the
 	// router total when this session started (resume or /clear).
 	usageBase      memory.SessionUsage
@@ -54,12 +56,19 @@ func routerUsage(r *llm.Router) memory.SessionUsage {
 func (s *activeSession) reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.startNew("", nil)
+}
+
+// startNew gives the conversation hist an identity of its own: usage counts
+// from here, and no file checkpoint belongs to it. s.mu is held.
+func (s *activeSession) startNew(name string, hist []llm.Message) {
 	s.id = memory.NewUUIDv7()
 	s.revision = 0
+	s.name = name
 	s.usageBase = memory.SessionUsage{}
 	s.routerBase = routerUsage(s.router)
-	s.lastCheckpoint = ""
-	s.turnCount = 0
+	s.lastCheckpoint = memory.CheckpointSummary(hist)
+	s.turnCount = len(extractHistoryTurns(hist))
 	s.turnSnaps = nil
 }
 
@@ -90,6 +99,7 @@ func (s *activeSession) resumed(a *app, stored memory.StoredSession) {
 	s.router = a.LLMRouter
 	s.id = stored.Summary.ID
 	s.revision = stored.Revision
+	s.name = stored.Summary.Name
 	s.usageBase = stored.Summary.Usage
 	s.routerBase = routerUsage(s.router)
 	s.lastCheckpoint = memory.CheckpointSummary(stored.History)
@@ -104,15 +114,21 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 	if s == nil || a == nil || sess == nil {
 		return
 	}
+	if err := s.save(parentCtx, a, sess); err != nil {
+		a.warnOnce("session not saved: " + err.Error())
+	}
+}
+
+func (s *activeSession) save(parentCtx context.Context, a *app, sess *agent.Session) error {
 	hist := sess.History()
 	if len(hist) == 0 {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 5*time.Second)
 	defer cancel()
 	s.recordCheckpoint(ctx, a, hist)
 	if a.Sessions == nil {
-		return
+		return nil
 	}
 
 	s.mu.Lock()
@@ -125,6 +141,7 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 		Revision:     s.revision,
 		CWD:          a.Workspace.CWD,
 		WorktreeRoot: a.Workspace.WorktreeRoot,
+		Name:         s.name,
 		Prefix:       sess.Prefix(),
 		History:      hist,
 		Todos:        a.Todos.MainItems(),
@@ -138,8 +155,7 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 
 	res, err := a.Sessions.Save(ctx, in)
 	if err != nil {
-		a.warnOnce("session not saved: " + err.Error())
-		return
+		return err
 	}
 	s.mu.Lock()
 	s.id, s.revision = res.ID, res.Revision
@@ -147,6 +163,7 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 	if res.Notice != "" {
 		a.warnOnce(res.Notice)
 	}
+	return nil
 }
 
 // recordCheckpoint stores each new compaction summary (automatic at 80% or

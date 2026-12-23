@@ -626,8 +626,30 @@ func TestDoctorReportsCodeIndexStatus(t *testing.T) {
 }
 
 type fakeResumer struct {
-	list   []memory.SessionSummary
-	lastID string
+	list    []memory.SessionSummary
+	found   []memory.SessionMatch
+	words   string
+	lastID  string
+	removed string
+}
+
+func (f *fakeResumer) Search(_ context.Context, words string) ([]memory.SessionMatch, error) {
+	f.words = words
+	return f.found, nil
+}
+
+func (f *fakeResumer) Find(_ context.Context, selector string) (memory.SessionSummary, error) {
+	for _, s := range f.list {
+		if s.ID == selector {
+			return s, nil
+		}
+	}
+	return memory.SessionSummary{}, memory.ErrSessionNotFound
+}
+
+func (f *fakeResumer) Remove(_ context.Context, id string) error {
+	f.removed = id
+	return nil
 }
 
 func (f *fakeResumer) List(_ context.Context) ([]memory.SessionSummary, error) {
@@ -697,6 +719,9 @@ type fakePicker struct {
 	err       error
 	title     string
 	items     []ui.PickItem
+	yes       bool   // the answer to Confirm
+	line      string // the answer to AskLine
+	question  string
 }
 
 func (f *fakePicker) CanAnswer() bool { return f.canAnswer }
@@ -711,10 +736,13 @@ func (f *fakePicker) PickKey(_ context.Context, title string, items []ui.PickIte
 	return f.idx, 0, f.ok, f.err
 }
 
-func (f *fakePicker) Confirm(context.Context, string) (bool, error) { return false, f.err }
+func (f *fakePicker) Confirm(_ context.Context, question string) (bool, error) {
+	f.question = question
+	return f.yes, f.err
+}
 
 func (f *fakePicker) AskLine(context.Context, string, string) (string, bool, error) {
-	return "", false, f.err
+	return f.line, f.line != "", f.err
 }
 
 func (f *fakePicker) AskSecret(context.Context, string) (config.Secret, bool, error) {
@@ -825,7 +853,7 @@ func TestSlashHelpWrapsDescriptionsToTheTerminal(t *testing.T) {
 			t.Errorf("line longer than 55 columns: %q", ln)
 		}
 	}
-	if !strings.Contains(res.Output, "\n  /resume [id|#|latest]") {
+	if !strings.Contains(res.Output, "\n  /rewind [turn]") {
 		t.Errorf("/help rows changed shape:\n%s", res.Output)
 	}
 }
@@ -1062,10 +1090,10 @@ func TestSlashRouterRewindCommand(t *testing.T) {
 	sr := slash.NewRouter(slash.Options{
 		Models:  newTestLLMRouter(t, true),
 		Session: &fakeSession{},
-		Rewind: func(_ context.Context, args string) (string, error) {
+		Conversation: slash.ConversationCommands{Rewind: func(_ context.Context, args string) (string, error) {
 			gotArgs = args
 			return "rewound turn " + args, nil
-		},
+		}},
 	})
 	help, err := sr.Dispatch(context.Background(), "/help")
 	if err != nil || !strings.Contains(help.Output, "/rewind") || !strings.Contains(help.Output, "esc esc") {

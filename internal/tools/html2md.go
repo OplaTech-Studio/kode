@@ -6,6 +6,8 @@ import (
 	"html"
 	"net/url"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 type htmlTokenKind uint8
@@ -154,7 +156,7 @@ func HTMLToMarkdown(ctx context.Context, rawHTML, rawBaseURL string) (string, er
 		preBuf.Reset()
 		preLang = ""
 		ensureBlankLine()
-		fence := blockBacktickFence(text)
+		fence := textutil.CodeFence(text)
 		out.WriteString(fence + lang + "\n" + text + "\n" + fence + "\n\n")
 	}
 
@@ -732,19 +734,6 @@ func inlineBacktickFence(code string) string {
 		}
 	}
 	return strings.Repeat("`", maxRun+1)
-}
-
-func blockBacktickFence(code string) string {
-	maxRun, cur := 2, 0
-	for i := 0; i < len(code); i++ {
-		if code[i] == '`' {
-			cur++
-			maxRun = max(maxRun, cur)
-		} else {
-			cur = 0
-		}
-	}
-	return strings.Repeat("`", max(3, maxRun+1))
 }
 
 func resolveSafeHref(rawHref string, base *url.URL) string {

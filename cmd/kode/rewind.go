@@ -209,7 +209,18 @@ func (u *rewindUI) rewindConversation(
 	if !selected.hasConversation {
 		return false
 	}
+	u.cutConversation(selected, skippedFiles)
+	u.active.rewindToBeforeTurn(selected.turn)
+	u.active.saveAfterRewind(ctx, u.app, u.session)
+	if u.onConversationRewound != nil {
+		u.onConversationRewound(selected.typed)
+	}
+	return true
+}
 
+// cutConversation takes the history, the todo list and the record of files
+// read back to what they were before the selected turn.
+func (u *rewindUI) cutConversation(selected rewindTurnEntry, skippedFiles []tools.RestoreFilePlan) {
 	prevHist := u.session.History()
 	keep := min(max(0, selected.historyKeep), len(prevHist))
 	u.session.TruncateHistory(keep)
@@ -247,13 +258,6 @@ func (u *rewindUI) rewindConversation(
 			u.app.ReadTracker.Reset()
 		}
 	}
-
-	u.active.rewindToBeforeTurn(selected.turn)
-	u.active.saveAfterRewind(ctx, u.app, u.session)
-	if u.onConversationRewound != nil {
-		u.onConversationRewound(selected.typed)
-	}
-	return true
 }
 
 func (u *rewindUI) turns() []rewindTurnEntry {

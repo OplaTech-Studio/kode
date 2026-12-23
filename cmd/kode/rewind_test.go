@@ -426,6 +426,19 @@ func TestInteractiveREPLDoubleEscAndSlashRewindFlow(t *testing.T) {
 		t.Fatalf("expected hello.txt deleted by /rewind 1 code-only, err=%v", err)
 	}
 
+	// "/fork" offers "from here" first and the oldest turn last, whose prompt
+	// comes back to the input box.
+	mark = len(out.String())
+	send("one more\r")
+	waitFor("another answer", func(s string) bool { return strings.Contains(s[mark:], "created second.txt") })
+	send("/fork\r")
+	waitFor("fork picker", func(s string) bool { return strings.Contains(s[mark:], "before #1") })
+	send("\x1b[B\x1b[B\r")
+	waitFor("fork result", func(s string) bool { return strings.Contains(s[mark:], "forked from before turn 1") })
+	afterFork := strings.LastIndex(out.String(), "forked from before turn 1")
+	waitFor("prompt in the input box", func(s string) bool { return strings.Contains(s[afterFork:], "create hello") })
+	send("\x03")
+
 	send("\x04")
 	if err := <-done; err != nil {
 		t.Fatalf("runApp exit: %v", err)

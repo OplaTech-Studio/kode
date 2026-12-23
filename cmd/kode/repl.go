@@ -365,9 +365,9 @@ func runInteractiveREPL(
 			}
 			return instance.RepoKeys.KeyOrEmpty(keyCtx)
 		},
-		GraphView: prompter,
-		Artifacts: artifacts.command,
-		Rewind:    rewind.command,
+		GraphView:    prompter,
+		Artifacts:    artifacts.command,
+		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export},
 	})
 
 	var lastEmptyCtrlC time.Time

@@ -301,13 +301,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "cmd/kode:rewindUI.rewindConversation",
-      "value": 32,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "cmd/kode:runInteractiveREPL",
       "value": 151,
       "reason": "existing debt when the quality gates were added",

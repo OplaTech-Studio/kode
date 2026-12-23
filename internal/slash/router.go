@@ -70,10 +70,14 @@ type PinnedMemoryStore interface {
 	Clear() error
 }
 
-// SessionResumer lists and restores cwd-scoped conversation sessions (/resume).
+// SessionResumer lists, searches, restores and deletes cwd-scoped conversation
+// sessions (/resume).
 type SessionResumer interface {
 	List(ctx context.Context) ([]memory.SessionSummary, error)
+	Search(ctx context.Context, words string) ([]memory.SessionMatch, error)
 	Resume(ctx context.Context, selector string) (string, error)
+	Find(ctx context.Context, selector string) (memory.SessionSummary, error)
+	Remove(ctx context.Context, id string) error
 }
 
 // SessionPicker asks the user through the terminal: arrow-key lists for
@@ -188,9 +192,16 @@ type Options struct {
 	// Artifacts runs /artifacts with its argument (an artifact name or "");
 	// nil when artifacts are not set up.
 	Artifacts func(ctx context.Context, name string) (string, error)
-	// Rewind runs /rewind with an optional turn selector ("", "1", ...);
-	// nil when rewind is not set up.
-	Rewind func(ctx context.Context, args string) (string, error)
+	// Conversation acts on the session the user is in.
+	Conversation ConversationCommands
+}
+
+// ConversationCommands run the commands about the conversation at hand, each
+// with the argument typed after it: /rewind and /fork with an optional turn,
+// /rename with the new name, /export with an optional file. One that is nil
+// is not available.
+type ConversationCommands struct {
+	Rewind, Rename, Fork, Export func(ctx context.Context, arg string) (string, error)
 }
 
 // artifactAlias is the second name of /artifacts.
@@ -204,10 +215,15 @@ func (r *Router) handleArtifacts(ctx context.Context, args string) (string, erro
 }
 
 func (r *Router) handleRewind(ctx context.Context, args string) (string, error) {
-	if r.opts.Rewind == nil {
-		return "", errors.New("/rewind is not available in this session")
+	return runOnSession(ctx, r.opts.Conversation.Rewind, args)
+}
+
+// runOnSession runs a command that needs the session of the REPL.
+func runOnSession(ctx context.Context, run func(context.Context, string) (string, error), args string) (string, error) {
+	if run == nil {
+		return "", errors.New("not available in this session")
 	}
-	return r.opts.Rewind(ctx, strings.TrimSpace(args))
+	return run(ctx, strings.TrimSpace(args))
 }
 
 // MemoryGraphViewer shows the memory graph: the interactive view in the
@@ -335,9 +351,28 @@ func (r *Router) registerBuiltins() {
 	}, r.handleAgents)
 	r.register(CommandSpec{
 		Name:        "resume",
-		ArgHint:     "[id|#|latest]",
-		Description: "pick a saved session to continue",
+		ArgHint:     "[id|name|latest|search <words>|delete]",
+		Description: "continue a saved session, or find or delete one",
 	}, r.handleResume)
+	r.register(CommandSpec{
+		Name:        "rename",
+		ArgHint:     "<name>",
+		Description: "name this session for /resume",
+	}, r.handleRename)
+	r.register(CommandSpec{
+		Name:        "fork",
+		ArgHint:     "[turn]",
+		Description: "go on in a new session, from here or from before a turn",
+	}, func(ctx context.Context, args string) (string, error) {
+		return runOnSession(ctx, r.opts.Conversation.Fork, args)
+	})
+	r.register(CommandSpec{
+		Name:        "export",
+		ArgHint:     "[file.md|file.json]",
+		Description: "write this conversation to a file, secrets left out",
+	}, func(ctx context.Context, args string) (string, error) {
+		return runOnSession(ctx, r.opts.Conversation.Export, args)
+	})
 	r.register(CommandSpec{
 		Name:        "bashes",
 		ArgHint:     "[id|kill <id>]",
@@ -903,64 +938,6 @@ func (r *Router) drawMascot(ctx context.Context, description string) (string, er
 		})
 	}
 	return "", fmt.Errorf("the model could not draw a valid mascot: %w", lastErr)
-}
-
-func (r *Router) handleResume(ctx context.Context, args string) (string, error) {
-	if r.opts.Resumer == nil {
-		return "", errors.New("session persistence is not initialized")
-	}
-	sel := strings.TrimSpace(args)
-	if sel != "" {
-		return r.opts.Resumer.Resume(ctx, sel)
-	}
-
-	list, err := r.opts.Resumer.List(ctx)
-	if err != nil {
-		return "", err
-	}
-	cwdLabel := r.shortPath(r.opts.Workspace.CWD)
-	if len(list) == 0 {
-		return "no saved sessions for " + cwdLabel, nil
-	}
-	if p := r.opts.Picker; p != nil && p.CanAnswer() {
-		return r.pickSession(ctx, list)
-	}
-
-	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "saved sessions for %s:", cwdLabel)
-	for i, s := range list {
-		stamp := "unknown"
-		if !s.UpdatedAt.IsZero() {
-			stamp = s.UpdatedAt.Local().Format(time.DateTime)
-		}
-		_, _ = fmt.Fprintf(&b, "\n  %2d. %-13s  %s  (%d msgs)  %s",
-			i+1,
-			memory.ShortSessionID(s.ID),
-			stamp,
-			s.MessageCount,
-			ui.TermSafe(s.Title),
-		)
-	}
-	b.WriteString("\nuse /resume <id|#|latest> to restore a session")
-	return b.String(), nil
-}
-
-// pickSession lets the user choose one of list and restores it the way
-// "/resume <id>" does. Esc or ctrl+c leaves the session as it is.
-func (r *Router) pickSession(ctx context.Context, list []memory.SessionSummary) (string, error) {
-	now := time.Now()
-	items := make([]ui.PickItem, len(list))
-	for i, s := range list {
-		items[i] = ui.PickItem{
-			Detail: fmt.Sprintf("%-9s %3d %s", relativeTime(s.UpdatedAt, now), s.MessageCount, pluralWord(s.MessageCount, "msg", "msgs")),
-			Label:  ui.TypedText(s.Title),
-		}
-	}
-	idx, ok, err := r.pick(ctx, "Resume a session", items)
-	if err != nil || !ok {
-		return pickCancelled, err
-	}
-	return r.opts.Resumer.Resume(ctx, list[idx].ID)
 }
 
 // relativeTime says how long ago t was: "just now", "5m ago", "3h ago",
