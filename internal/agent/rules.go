@@ -498,11 +498,15 @@ func (c callWords) mayHide(rules [][]string) bool {
 func completes(words, rule []string) bool {
 	var readable, starts []string
 	options, anyFlag := true, false
-	for _, w := range words {
+	values := subcommandTools[normCmd(words[0])]
+	for i, w := range words {
 		if !unreadableWord(w) {
 			options = options && w != "--"
 			readable = append(readable, w)
 			continue
+		}
+		if w != anyWords && values[words[i-1]] {
+			continue // one word, taken by the option in front of it
 		}
 		start, one := strings.CutSuffix(w, oneWord)
 		if !one {
@@ -570,7 +574,8 @@ func onlyReadsArguments(cmd string) bool {
 }
 
 // subcommandTools take the subcommand as their first word, after these global
-// options; true means the option takes the next word as its value.
+// options; true means the option takes the next word as its value. gradle
+// runs every task it is given, so only its option values are known.
 var subcommandTools = map[string]map[string]bool{
 	"go": {"-C": true},
 	"git": {
@@ -585,13 +590,38 @@ var subcommandTools = map[string]map[string]bool{
 	"bun":     {"--cwd": true},
 	"docker":  {"-H": true, "--host": true, "--context": true},
 	"kubectl": {"-n": true, "--namespace": true, "--context": true, "--cluster": true, "--kubeconfig": true},
+	"gh":      {"-R": true, "--repo": true},
+	"uv": {
+		"--directory": true, "--project": true, "-q": false, "--quiet": false, "-v": false, "--verbose": false,
+		"--offline": false, "--no-cache": false,
+	},
+	"poetry": {
+		"-C": true, "--directory": true, "-P": true, "--project": true, "-q": false, "--quiet": false, "-v": false,
+		"--verbose": false, "-n": false, "--no-interaction": false, "--no-ansi": false,
+	},
+	"brew":      {"-v": false, "--verbose": false, "-q": false, "--quiet": false, "-d": false, "--debug": false},
+	"terraform": {"-chdir": false},
+	"gradle":    {"--tests": true, "-p": true, "--project-dir": true},
+}
+
+// nestedSubcommand reports whether tool's subcommand sub is followed by a
+// subcommand of its own, as in "gh pr merge" and "docker compose down".
+func nestedSubcommand(tool, sub string) bool {
+	switch tool {
+	case "gh":
+		return true
+	case "docker":
+		return slices.Contains([]string{"compose", "container", "image", "network", "system", "volume"}, sub)
+	}
+	return false
 }
 
 // otherSubcommand reports whether words, which start at a tool's name, hold a
 // readable subcommand other than the one rule names.
 func otherSubcommand(words, rule []string) bool {
-	globals, ok := subcommandTools[normCmd(words[0])]
-	if !ok || len(rule) < 2 || strings.HasPrefix(rule[1], "-") {
+	tool := normCmd(words[0])
+	globals, ok := subcommandTools[tool]
+	if !ok || tool == "gradle" {
 		return false
 	}
 	i := 1
@@ -607,11 +637,23 @@ func otherSubcommand(words, rule []string) bool {
 			}
 		}
 	}
-	if i >= len(words) {
-		return false
+	for _, want := range rule[1:] {
+		if i >= len(words) || strings.HasPrefix(want, "-") {
+			break
+		}
+		sub := words[i]
+		if sub == "" || strings.HasPrefix(sub, "-") || strings.ContainsAny(sub, "*?[{"+oneWord+anyWords) {
+			break
+		}
+		if sub != want {
+			return true
+		}
+		if !nestedSubcommand(tool, sub) {
+			break
+		}
+		i++
 	}
-	sub := words[i]
-	return sub != "" && sub != rule[1] && !strings.HasPrefix(sub, "-") && !strings.ContainsAny(sub, "*?[{"+oneWord+anyWords)
+	return false
 }
 
 func suggestCommandPrefix(argv []string) string {

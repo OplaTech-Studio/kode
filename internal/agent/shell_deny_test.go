@@ -523,3 +523,47 @@ func TestShellDenyRulesAskOnlyWhereAVariableCouldCompleteThem(t *testing.T) {
 		runShellCases(t, f, ask(`sed "1a $x" a.txt`, `sed "s/a/b/;$x" a.txt`, `sed "-n$x" a.txt`))
 	}
 }
+
+// A readable subcommand other than the rule's rules it out for tools that run
+// one, and the value of an option that takes one is no subcommand.
+func TestShellDenyRulesLeaveOtherSubcommandsOfMoreToolsAlone(t *testing.T) {
+	t.Parallel()
+	rules := []string{
+		"gh pr merge", "uv publish", "poetry publish", "gradle publish", "terraform destroy", "brew uninstall",
+		"docker compose down",
+	}
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto", DenyCommands: rules},
+		{DefaultMode: "auto", AskCommands: rules},
+	} {
+		f := newFixture(t, perm, true)
+		runShellCases(t, f, allow(
+			`gh pr view "$n"`,
+			`gh pr create --title "$t" --body "$b"`,
+			`gh -R me/repo pr view "$n"`,
+			`uv run pytest -k "$t"`,
+			`uv --directory "$d" run pytest`,
+			`poetry run pytest "$t"`,
+			`gradle test --tests "$t"`,
+			`gradle -p "$d" test`,
+			`terraform plan -var "x=$v"`,
+			`terraform -chdir="$d" plan`,
+			`brew info "$p"`,
+			`docker compose up "$svc"`,
+		))
+		runShellCases(t, f, ask(
+			`gh pr "$verb"`,
+			`gh "$group" merge 1`,
+			`gh -R "$r" pr "$verb"`,
+			`uv "$cmd"`,
+			`poetry "$cmd"`,
+			`gradle "$task"`,
+			`gradle test "$task"`,
+			`terraform "$action"`,
+			`terraform -chdir=infra "$action"`,
+			`brew "$cmd" x`,
+			`docker compose "$verb"`,
+			`docker compose -f x.yml "$verb"`,
+		))
+	}
+}
