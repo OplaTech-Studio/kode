@@ -38,7 +38,7 @@ OpenCode               ███████████████████
 | Cost per solved task | **$0.014** | $0.021 | $0.022 | $0.035 | $0.045 |
 | First request (system prompt and tools) | **2.8k tokens** | 8.2k | 7.5k | 15.6k | 12.3k |
 
-<sub>Preliminary: one run per task (two for go-bug), 2026-12-17. Long sessions are not measured yet, and recall across sessions is where kode is behind today; see the <a href="#benchmark-against-other-coding-agents">full benchmark</a>. Claude Code ran through CCS (Claude Code Switch) on DeepSeek, not on Claude models.</sub>
+<sub>Preliminary: one run per task (two for go-bug), 2026-12-17. Long sessions are not measured yet, and in this run recall across sessions is where kode was behind; see the <a href="#benchmark-against-other-coding-agents">full benchmark</a>. Claude Code ran through CCS (Claude Code Switch) on DeepSeek, not on Claude models.</sub>
 
 ## Why kode
 
@@ -366,7 +366,7 @@ Session 1 asked each agent to learn and remember five project rules (where files
 
 What the numbers say:
 
-- Recall is kode's weak spot today. Its facts are stored and synced correctly, including into a fresh clone through the server, but the model has to choose to search memory, and in non-interactive mode it cannot pin rules into `MEMORY.md`.
+- Recall was kode's weak spot in this run. Its facts were stored and synced correctly, including into a fresh clone through the server, but the model had to choose to search memory, and in non-interactive mode it cannot pin rules into `MEMORY.md`. Since then kode searches memory by itself on the first message of a session; the table has not been measured again with that.
 - kode's first session was the cheapest by a wide margin (14k to 27k tokens against 98k to 978k).
 - Codex CLI and Claude Code recovered the rules in the fresh clone because both clones shared one home directory. A second machine with its own home directory is the case a memory server is built for; that run is still to come.
 
