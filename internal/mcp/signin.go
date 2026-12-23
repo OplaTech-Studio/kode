@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,8 @@ const (
 	// signInPatience is how long the user may take on the sign-in page.
 	signInPatience = 5 * time.Minute
 	callbackPath   = "/callback"
+	// renewalPatience is how long the end of a session waits for a renewal.
+	renewalPatience = 5 * time.Second
 	// expiryMargin is how long before its end a token is no longer used.
 	expiryMargin = 30 * time.Second
 	answerPage   = `<!doctype html><meta charset="utf-8"><title>kode</title><p>kode has the answer. You can close this page and go back to the terminal.`
@@ -83,14 +86,39 @@ func (s tokenSource) token(ctx context.Context, refused string) (string, error) 
 	if fresh(t, refused) {
 		return s.use(t), nil
 	}
+	// The caller may give up while another session has the lock, or while the
+	// sign-in server takes its time. What that answers has to be kept even then.
+	type outcome struct {
+		token string
+		err   error
+	}
+	done := make(chan outcome, 1)
+	if !s.m.keepRunning(func() {
+		token, err := s.renew(ctx, path, refused)
+		done <- outcome{token, err}
+	}) {
+		return "", errClientClosed
+	}
+	select {
+	case got := <-done:
+		return got.token, got.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+// renew trades the refresh token at path for new tokens. Once it is sent, ctx
+// does not stop it: the server may have used it up already.
+func (s tokenSource) renew(ctx context.Context, path, refused string) (string, error) {
 	// One refresh at a time: a refresh token often works only once.
 	unlock, err := config.LockFile(path)
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
-	if t, err = config.LoadMCPTokens(path, s.srv.defDigest); err != nil || t.AccessToken.IsEmpty() {
-		return "", err
+	t, err := config.LoadMCPTokens(path, s.srv.defDigest)
+	if err != nil || t.AccessToken.IsEmpty() || ctx.Err() != nil {
+		return "", errors.Join(err, ctx.Err())
 	}
 	if fresh(t, refused) {
 		return s.use(t), nil
@@ -101,7 +129,7 @@ func (s tokenSource) token(ctx context.Context, refused string) (string, error) 
 		if err != nil {
 			return "", err
 		}
-		next, err := web.refresh(ctx, t)
+		next, err := web.refresh(context.WithoutCancel(ctx), t)
 		if err == nil {
 			token := s.use(next)
 			return token, config.SaveMCPTokens(path, next)
@@ -203,50 +231,95 @@ func (m *Manager) Login(ctx context.Context, name string) (string, error) {
 	return fmt.Sprintf("✓ signed in to MCP server %s (%d tool(s); run /clear to expose new tools in this session)", srv.name, len(m.snapshotServerStatus(srv).Tools)), nil
 }
 
-func (m *Manager) saveTokens(srv *managedServer, t config.MCPTokens) error {
-	if err := m.heedRevocation(srv); err != nil {
-		return err
+// keepRunning runs task, which Close waits for. It reports false once m is closed.
+func (m *Manager) keepRunning(task func()) bool {
+	m.mu.Lock() // see Close
+	defer m.mu.Unlock()
+	if m.closed.Load() {
+		return false
 	}
+	m.renewals.Go(func() {
+		defer crash.Recover()
+		task()
+	})
+	return true
+}
+
+// awaitRenewals gives the renewals under way some time: tokens that arrive after
+// the end of the process are lost, and the sign-in with them.
+func (m *Manager) awaitRenewals() {
+	saved := make(chan struct{})
+	go func() {
+		defer crash.Recover()
+		m.renewals.Wait()
+		close(saved)
+	}()
+	select {
+	case <-saved:
+	case <-time.After(renewalPatience):
+	}
+}
+
+func (m *Manager) saveTokens(srv *managedServer, t config.MCPTokens) error {
 	path := m.tokensPath(srv)
 	unlock, err := config.LockFile(path)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	// With the lock, so that a revocation either shows here or deletes what is
+	// saved now.
+	if err := m.heedRevocation(srv); err != nil {
+		return err
+	}
 	return config.SaveMCPTokens(path, t)
 }
 
 // Logout forgets the sign-in to server name.
 func (m *Manager) Logout(name string) (string, error) {
-	srv, err := m.findServer(name)
-	if err != nil {
-		return "", err
+	srv, unknown := m.findServer(name)
+	var paths []string
+	if unknown == nil {
+		paths = append(paths, m.tokensPath(srv))
+	} else if name = strings.TrimSpace(name); m != nil && config.ValidateMCPServerName(name) == nil {
+		// A server that is configured no more may have left tokens behind.
+		paths = append(paths, config.MCPTokensPath(m.globalTrustPath, name), config.MCPTokensPath(m.projectTrustPath, name))
 	}
-	had, err := m.forgetSignIn(srv)
-	if err != nil {
-		return "", err
+	had := false
+	for _, path := range paths {
+		deleted, err := deleteTokens(path)
+		if err != nil {
+			return "", err
+		}
+		had = had || deleted
 	}
-	if !had {
+	switch {
+	case !had && unknown != nil:
+		return "", unknown
+	case !had:
 		return "not signed in to MCP server " + srv.name, nil
+	case unknown == nil:
+		name = srv.name
+		m.disconnectServer(srv, ConnDisconnected, "")
 	}
-	m.disconnectServer(srv, ConnDisconnected, "")
-	return fmt.Sprintf("signed out of MCP server %s (its tokens are deleted here; the sign-in server may still list kode among your applications)", srv.name), nil
+	return fmt.Sprintf("signed out of MCP server %s (its tokens are deleted here; the sign-in server may still list kode among your applications)", name), nil
 }
 
-func (m *Manager) forgetSignIn(srv *managedServer) (bool, error) {
-	if !m.takesSignIn(srv) {
-		return false, nil
-	}
-	path := m.tokensPath(srv)
-	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+// deleteTokens reports whether there were any at path.
+func deleteTokens(path string) (bool, error) {
+	if _, err := os.Lstat(filepath.Dir(path)); path == "" || errors.Is(err, fs.ErrNotExist) {
+		return false, nil // nobody ever signed in
 	}
 	unlock, err := config.LockFile(path) // a refresh in flight would write them again
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	err = os.Remove(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
 		return false, fmt.Errorf("delete the MCP sign-in: %w", err)
 	}
 	return true, nil

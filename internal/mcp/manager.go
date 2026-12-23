@@ -138,6 +138,7 @@ type Manager struct {
 	frozenTools    []tools.Tool
 	notices        []string
 	closed         atomic.Bool
+	renewals       sync.WaitGroup // of sign-ins; grows only under mu and before closed
 }
 
 // NewManager loads MCP server definitions (global config, project .kode.yaml,
@@ -861,10 +862,11 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 	srv.mu.Unlock()
 	m.disconnectServer(srv, ConnDisconnected, "")
 
-	// The tokens go even when the "no" cannot be saved.
-	_, tokensErr := m.forgetSignIn(srv)
-	if err := errors.Join(m.persistServerTrust(srv, false, ""), tokensErr); err != nil {
-		return "", err
+	// The "no" first: a sign-in about to end looks for it. The tokens go even
+	// when it cannot be saved.
+	saveErr := m.persistServerTrust(srv, false, "")
+	if _, err := deleteTokens(m.tokensPath(srv)); err != nil || saveErr != nil {
+		return "", errors.Join(saveErr, err)
 	}
 	return fmt.Sprintf("revoked trust for MCP server %s (disconnected; tool calls blocked immediately)", srv.name), nil
 }
@@ -915,6 +917,7 @@ func (m *Manager) Close() error {
 		})
 	}
 	wg.Wait()
+	m.awaitRenewals()
 	return errors.Join(errs...)
 }
 

@@ -1,12 +1,15 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +46,7 @@ type oauthSite struct {
 	need     string            // scope a tool call needs
 	oneToken bool              // the refresh token stays the same
 	metaPath string            // of the MCP server's metadata, when only a refusal names it
+	renewed  func()            // runs before the answer to a renewal that worked
 	replies  map[string]string // of the MCP server, by method; TOKEN is the one it was sent, "!" begins an error
 
 	seq      int
@@ -231,6 +235,9 @@ func (s *oauthSite) serveToken(w http.ResponseWriter, r *http.Request) {
 	n := s.next()
 	access, renewal := fmt.Sprintf("access-token-%d", n), fmt.Sprintf("refresh-token-%d", n)
 	s.access[access], s.renewals[renewal] = scope, scope
+	if s.renewed != nil && r.Form.Get("grant_type") == "refresh_token" {
+		s.renewed()
+	}
 	reply(w, http.StatusOK, map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": s.lifetime, "refresh_token": renewal, "scope": scope})
 }
 
@@ -999,5 +1006,145 @@ func rewriteTokens(t *testing.T, env *redTeamEnv, old, new string) {
 	}
 	if err := os.WriteFile(tokensFile(env), []byte(strings.Replace(string(raw), old, new, 1)), 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The old refresh token is worth nothing once the server has used it, so the new
+// one is kept even when nobody waits for it any more.
+func TestRenewalOutlivesTheCallThatNeededIt(t *testing.T) {
+	t.Parallel()
+	for name, next := range map[string]func(t *testing.T, mgr *mcp.Manager){
+		"another call":      func(t *testing.T, mgr *mcp.Manager) { wantFound(t, mgr) },
+		"the session's end": func(*testing.T, *mcp.Manager) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, env := newOAuthSite(t), newRedTeamEnv(t, "default")
+			mgr := s.connect(t, env, &signInUser{})
+			signInTo(t, mgr)
+			before, err := os.ReadFile(tokensFile(env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, giveUp := context.WithCancel(t.Context())
+			gaveUp := make(chan struct{})
+			s.with(func() {
+				clear(s.access)
+				s.renewed = func() {
+					s.renewed = nil
+					giveUp()
+					<-gaveUp
+					time.Sleep(50 * time.Millisecond) // the next step begins without the answer
+				}
+			})
+			if _, err := mgr.CallTool(ctx, "srv", "lookup", json.RawMessage(`{}`)); !errors.Is(err, context.Canceled) {
+				t.Errorf("the call that was given up = %v", err)
+			}
+			close(gaveUp)
+			next(t, mgr)
+			if err := mgr.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if raw, err := os.ReadFile(tokensFile(env)); err != nil || bytes.Equal(raw, before) {
+				t.Errorf("the new tokens were not saved before the end, %v", err)
+			}
+			wantFound(t, s.connect(t, env, &signInUser{}))
+			s.with(func() {
+				if s.reused {
+					t.Error("a refresh token was used twice")
+				}
+			})
+		})
+	}
+}
+
+func TestCallsDoNotWaitForAnotherSessionsRenewal(t *testing.T) {
+	t.Parallel()
+	s, env := newOAuthSite(t), newRedTeamEnv(t, "default")
+	mgr := s.connect(t, env, &signInUser{})
+	signInTo(t, mgr)
+	unlock, err := config.LockFile(tokensFile(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.with(func() { clear(s.access) })
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := mgr.CallTool(ctx, "srv", "lookup", json.RawMessage(`{}`)); err == nil && ctx.Err() == nil {
+		t.Error("the call did not wait for its token")
+	}
+	unlock()
+	if err := mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(s.steps(), "refresh") {
+		t.Error("a token was renewed for a call that had been given up")
+	}
+}
+
+// Whichever of the two ends last, the tokens are gone.
+func TestUntrustDuringASignIn(t *testing.T) {
+	t.Parallel()
+	s, env, user := newOAuthSite(t), newRedTeamEnv(t, "default"), &signInUser{}
+	mgr := s.connect(t, env, user)
+	unlock, err := config.LockFile(tokensFile(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loggedIn := make(chan error, 1)
+	go func() {
+		_, err := mgr.Login(t.Context(), "srv")
+		loggedIn <- err
+	}()
+	for !slices.Contains(s.steps(), "code") {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond) // the login is at the lock
+	other := s.connect(t, env, &signInUser{})
+	untrusted := make(chan error, 1)
+	go func() {
+		_, err := other.UntrustServer("srv")
+		untrusted <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // and so is this
+	unlock()
+	if err := <-untrusted; err != nil {
+		t.Error(err)
+	}
+	if err := <-loggedIn; err == nil || !strings.Contains(err.Error(), "revoked in another session") {
+		t.Errorf("login = %v", err)
+	}
+	if _, err := os.Stat(tokensFile(env)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("tokens of a server without trust: %v", err)
+	}
+}
+
+func TestTokensOfAServerThatTakesNoneAnyMore(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(map[string]config.MCPServerConfig){
+		"it has a key now": func(servers map[string]config.MCPServerConfig) {
+			cfg := servers["srv"]
+			cfg.APIKeyEnv = "SRV_KEY"
+			servers["srv"] = cfg
+		},
+		"it is not configured": func(servers map[string]config.MCPServerConfig) { delete(servers, "srv") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, env := newOAuthSite(t), newRedTeamEnv(t, "default")
+			signInTo(t, s.connect(t, env, &signInUser{}))
+			change(env.cfg.MCP.Servers)
+			mgr := s.connect(t, env, &signInUser{})
+			if out, err := mgr.Logout("../mcp-oauth/srv"); err == nil {
+				t.Errorf("logout of a path = %q", out)
+			}
+			if out, err := mgr.Logout("srv"); err != nil || !strings.HasPrefix(out, "signed out of MCP server srv") {
+				t.Errorf("logout = %q, %v", out, err)
+			}
+			if _, err := os.Stat(tokensFile(env)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("tokens: %v", err)
+			}
+			if out, err := mgr.Logout("srv"); err == nil && !strings.HasPrefix(out, "not signed in") {
+				t.Errorf("second logout = %q", out)
+			}
+		})
 	}
 }
