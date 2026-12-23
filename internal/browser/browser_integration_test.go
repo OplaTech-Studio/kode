@@ -617,6 +617,41 @@ func TestIntegrationBrowserPopupDoesNotStopItsOpener(t *testing.T) {
 	}
 }
 
+// Chrome names the frame each document request is for: a refused frame does not
+// fail the click that was accepted, a refused page does.
+func TestIntegrationBrowserRefusedFrameDoesNotFailTheClick(t *testing.T) {
+	var port string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/pay":
+			_, _ = fmt.Fprintf(w, `<title>Thanks</title><h1>paid</h1><iframe src="http://localhost:%s/ad"></iframe>`, port)
+		case "/moved":
+			http.Redirect(w, r, "http://localhost:"+port+"/elsewhere", http.StatusSeeOther)
+		default:
+			_, _ = w.Write([]byte(`<title>Shop</title><form action="/pay" method="post"><button>Pay</button></form><a href="/moved">Leave</a>`))
+		}
+	}))
+	defer srv.Close()
+	port = srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	ib := startIntegrationBrowser(t, shortLimits)
+	click := func(role, label string) tools.CallOutput {
+		t.Helper()
+		ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+		snap := ib.run(t, "browser_snapshot", map[string]any{})
+		return ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, role, label)})
+	}
+	for range 3 {
+		out := click("button", "Pay")
+		if out.IsError || !strings.Contains(out.Content, `title="Thanks"`) {
+			t.Fatalf("click on a page with a refused frame = %+v", out)
+		}
+		if out := click("link", "Leave"); !out.IsError || !strings.Contains(out.Content, "localhost") {
+			t.Fatalf("click to a refused page = %+v", out)
+		}
+	}
+}
+
 // A new tab that is still waiting for its server is closed too. Left open it
 // stays in front, and later pages get no animation frames.
 func TestIntegrationBrowserSlowNewTabIsClosed(t *testing.T) {

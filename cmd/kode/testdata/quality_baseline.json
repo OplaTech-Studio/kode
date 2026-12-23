@@ -513,14 +513,7 @@
     {
       "rule": "cognitive",
       "key": "internal/browser:Manager.Click",
-      "value": 46,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/browser:Manager.Type",
-      "value": 33,
+      "value": 44,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -576,7 +569,7 @@
     {
       "rule": "cognitive",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 48,
+      "value": 44,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1598,7 +1591,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/browser:Manager.Click",
-      "value": 32,
+      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1647,7 +1640,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 40,
+      "value": 36,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2025,7 +2018,7 @@
     {
       "rule": "file-lines",
       "key": "internal/browser/manager.go",
-      "value": 1700,
+      "value": 1696,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2193,14 +2186,7 @@
     {
       "rule": "func-lines",
       "key": "internal/browser:Manager.Click",
-      "value": 164,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/browser:Manager.Type",
-      "value": 153,
+      "value": 158,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

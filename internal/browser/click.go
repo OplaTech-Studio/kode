@@ -33,6 +33,27 @@ func unansweredClick(ref, note string) tools.CallOutput {
 	}
 }
 
+// blockedResult is the result of a call whose page was refused.
+func blockedResult(ctx context.Context, toolName, what string, blocked error) (tools.CallOutput, error) {
+	if out, abortErr, ok := classifyBrowserPolicyError(toolName, blocked, ctx); ok {
+		return out, abortErr
+	}
+	return tools.CallOutput{
+		Content: what + ": " + ui.ClipOneLine(blocked.Error(), 220),
+		Summary: "blocked",
+		IsError: true,
+	}, nil
+}
+
+// afterClick says that a refused navigation came of a click or Enter that was
+// sent: the form behind it may have been submitted.
+func afterClick(ref string, out tools.CallOutput) tools.CallOutput {
+	if out.Content != "" {
+		out.Content = "The click was sent to [" + ref + "], so check what it did before doing it again. " + out.Content
+	}
+	return out
+}
+
 // sendClick gives Chrome one click on backendID: mouse events where the element
 // has a box, else its click(). sent is also true when the time ran out before
 // Chrome acknowledged the click, which the page may have got by then.

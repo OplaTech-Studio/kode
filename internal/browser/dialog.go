@@ -81,11 +81,20 @@ func (m *Manager) answerDialog(connCtx context.Context, ev cdpEvent) {
 	}()
 }
 
-// dialogNote tells the model that a dialog was answered during its call: a
-// dismissed confirm usually means the page did not do what was asked.
-func (o *activeBrowserOp) dialogNote() string {
-	if o.dialogs.Load() == 0 {
-		return ""
+// note tells the model what else happened during its call: a dialog was
+// answered, where a dismissed confirm usually means the page did not do what
+// was asked, or a frame of the page was refused.
+func (o *activeBrowserOp) note() string {
+	var note string
+	if o.dialogs.Load() > 0 {
+		note = " (the page opened a JavaScript dialog and kode answered it; see browser_console)"
 	}
-	return " (the page opened a JavaScript dialog and kode answered it; see browser_console)"
+	o.errMu.Lock()
+	refused := o.frameErr
+	o.errMu.Unlock()
+	if refused != nil {
+		out, _ := blockedResult(o.ctx, o.toolName, "blocked", refused)
+		note += " (a frame was not loaded: " + out.Content + ")"
+	}
+	return note
 }

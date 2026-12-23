@@ -37,6 +37,12 @@ type cdpCallRecord struct {
 type fakeFetchStep struct {
 	URL          string
 	ResourceType string
+	FrameID      string // set for a document of a frame inside the page
+}
+
+// pageDocument reports whether the step is the page's own document.
+func (s fakeFetchStep) pageDocument() bool {
+	return s.FrameID == "" && (s.ResourceType == "" || s.ResourceType == "Document")
 }
 
 // fakeDocEvent is the commit of a document by loader, or a load event when
@@ -331,6 +337,7 @@ func (s *fakeCDPServer) pauseAndAwaitFetch(
 	s.emitEvent(sessionID, "Fetch.requestPaused", map[string]any{
 		"requestId":    reqID,
 		"resourceType": rt,
+		"frameId":      step.FrameID,
 		"request": map[string]any{
 			"url":    step.URL,
 			"method": "GET",
@@ -437,7 +444,7 @@ func (s *fakeCDPServer) dispatchCommand(
 		finalURL := targetURL
 		for _, step := range chain {
 			if !s.pauseAndAwaitFetch(sessionID, step, fetchMu, pending, reqSeq) {
-				if step.ResourceType == "" || step.ResourceType == "Document" {
+				if step.pageDocument() {
 					reply(map[string]any{
 						"frameId":   "frame-1",
 						"errorText": "net::ERR_BLOCKED_BY_CLIENT",
@@ -446,7 +453,7 @@ func (s *fakeCDPServer) dispatchCommand(
 				}
 				continue
 			}
-			if step.ResourceType == "" || step.ResourceType == "Document" {
+			if step.pageDocument() {
 				finalURL = step.URL
 			}
 		}
@@ -523,7 +530,7 @@ func (s *fakeCDPServer) dispatchCommand(
 		if hasNav {
 			if s.pauseAndAwaitFetch(sessionID, navStep, fetchMu, pending, reqSeq) {
 				s.mu.Lock()
-				if navStep.ResourceType == "" || navStep.ResourceType == "Document" {
+				if navStep.pageDocument() {
 					s.currentURL = navStep.URL
 				}
 				s.mu.Unlock()
@@ -550,7 +557,7 @@ func (s *fakeCDPServer) dispatchCommand(
 			go func() {
 				if s.pauseAndAwaitFetch(sessionID, navStep, fetchMu, pending, reqSeq) {
 					s.mu.Lock()
-					if navStep.ResourceType == "" || navStep.ResourceType == "Document" {
+					if navStep.pageDocument() {
 						s.currentURL = navStep.URL
 					}
 					s.mu.Unlock()

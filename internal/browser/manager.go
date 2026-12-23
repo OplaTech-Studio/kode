@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -76,7 +77,8 @@ type activeBrowserOp struct {
 	rejectedDomains map[string]bool
 
 	errMu      sync.Mutex
-	blockedErr error
+	blockedErr error // why the page the call asked for was refused
+	frameErr   error // why a frame inside it was refused
 
 	fetches fetchCount
 	dialogs atomic.Int32
@@ -117,15 +119,25 @@ func (f *fetchCount) wait() {
 	}
 }
 
-func (o *activeBrowserOp) recordBlocked(err error) {
+// recordBlocked keeps why a document was refused. Only a refused page fails the
+// call, and an interrupted prompt, which ends the turn: a refused frame leaves
+// the page in place.
+func (o *activeBrowserOp) recordBlocked(err error, frame bool) {
 	if o == nil || err == nil {
 		return
 	}
-	o.errMu.Lock()
-	if o.blockedErr == nil {
-		o.blockedErr = err
+	if _, abort := errors.AsType[*promptAbortError](err); abort {
+		frame = false
 	}
-	o.errMu.Unlock()
+	o.errMu.Lock()
+	defer o.errMu.Unlock()
+	kept := &o.blockedErr
+	if frame {
+		kept = &o.frameErr
+	}
+	if *kept == nil {
+		*kept = err
+	}
 }
 
 func (o *activeBrowserOp) takeBlocked() error {
@@ -714,6 +726,7 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 	var paused struct {
 		RequestID    string `json:"requestId"`
 		ResourceType string `json:"resourceType"`
+		FrameID      string `json:"frameId"`
 		Request      struct {
 			URL string `json:"url"`
 		} `json:"request"`
@@ -728,6 +741,8 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 	if sid == "" {
 		sid = m.sessionID
 	}
+	// Chrome gives a page's main frame the ID of its target.
+	inFrame := paused.FrameID != "" && paused.FrameID != m.targetID
 	m.stateMu.Unlock()
 	if cdp == nil {
 		return
@@ -736,7 +751,7 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 	failReq := func(cause error) {
 		isDoc := paused.ResourceType == "" || strings.EqualFold(paused.ResourceType, "Document")
 		if isDoc {
-			op.recordBlocked(cause)
+			op.recordBlocked(cause, inFrame)
 		}
 		m.stateMu.Lock()
 		m.console.add(fmt.Sprintf("[network blocked] %s", httpclient.RedactURL(paused.Request.URL)))
@@ -901,14 +916,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	op.fetches.wait()
 
 	if blocked := op.takeBlocked(); blocked != nil {
-		if out, abortErr, ok := classifyBrowserPolicyError("browser_open", blocked, ctx); ok {
-			return out, abortErr
-		}
-		return tools.CallOutput{
-			Content: "browser_open blocked: " + ui.ClipOneLine(blocked.Error(), 220),
-			Summary: "blocked",
-			IsError: true,
-		}, nil
+		return blockedResult(ctx, "browser_open", "browser_open blocked", blocked)
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -952,7 +960,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}
 
 	return tools.CallOutput{
-		Content: opened + "; use browser_snapshot to inspect interactive elements." + op.dialogNote() + "\n" + untrustedPageBlock(finalURL, title, ""),
+		Content: opened + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, ""),
 		Summary: safeTitle,
 	}, nil
 }
@@ -1155,25 +1163,19 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 	op.fetches.wait()
 
 	if blocked := op.takeBlocked(); blocked != nil {
-		if out, abortErr, ok := classifyBrowserPolicyError("browser_click", blocked, ctx); ok {
-			return out, abortErr
-		}
-		return tools.CallOutput{
-			Content: "browser_click blocked: " + ui.ClipOneLine(blocked.Error(), 220),
-			Summary: "blocked",
-			IsError: true,
-		}, nil
+		out, err := blockedResult(ctx, "browser_click", "browser_click blocked", blocked)
+		return afterClick(ref, out), err
 	}
 
 	title, afterURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_click")
 	if verifyOut != nil {
 		if verifyOut.Summary == pageNotResponding {
-			return unansweredClick(ref, op.dialogNote()), ctx.Err()
+			return unansweredClick(ref, op.note()), ctx.Err()
 		}
 		return *verifyOut, ctx.Err()
 	}
 	return tools.CallOutput{
-		Content: fmt.Sprintf("Clicked [%s]%s; the page is now:\n%s", ref, op.dialogNote(), untrustedPageBlock(afterURL, title, "")),
+		Content: fmt.Sprintf("Clicked [%s]%s; the page is now:\n%s", ref, op.note(), untrustedPageBlock(afterURL, title, "")),
 		Summary: "clicked " + ref,
 	}, nil
 }
@@ -1310,14 +1312,8 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		}
 		op.fetches.wait()
 		if blocked := op.takeBlocked(); blocked != nil {
-			if out, abortErr, ok := classifyBrowserPolicyError("browser_type", blocked, ctx); ok {
-				return out, abortErr
-			}
-			return tools.CallOutput{
-				Content: "browser_type submit blocked: " + ui.ClipOneLine(blocked.Error(), 220),
-				Summary: "blocked",
-				IsError: true,
-			}, nil
+			out, err := blockedResult(ctx, "browser_type", "browser_type submit blocked", blocked)
+			return afterClick(ref, out), err
 		}
 	}
 
@@ -1329,7 +1325,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		sum += " + Enter"
 	}
 	return tools.CallOutput{
-		Content: action + op.dialogNote(),
+		Content: action + op.note(),
 		Summary: sum,
 	}, nil
 }

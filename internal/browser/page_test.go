@@ -312,3 +312,58 @@ func TestBrowserPopupThatDoesNotAnswerIsStillClosed(t *testing.T) {
 		t.Fatalf("Target.closeTarget calls = %v, want one for popup-1", closed)
 	}
 }
+
+// A frame the policy refuses leaves the page the call asked for in place, so
+// the call is not reported as failed or rejected: the model would submit
+// again. What the person typed when refusing still reaches the model.
+func TestBrowserRefusedFrameDoesNotFailTheCallThatLoadedIt(t *testing.T) {
+	t.Parallel()
+	ad := fakeFetchStep{URL: "https://unapproved.example/ad", FrameID: "frame-ad"}
+	for _, tc := range []struct {
+		name, tool, method, event string
+		args                      map[string]any
+	}{
+		{name: "open", tool: "browser_open", args: map[string]any{"url": "https://approved.example/pay"}},
+		{name: "click", tool: "browser_click", method: "Input.dispatchMouseEvent", event: "mouseReleased",
+			args: map[string]any{"ref": "e3"}},
+		{name: "submit", tool: "browser_type", method: "Input.dispatchKeyEvent", event: "keyDown",
+			args: map[string]any{"ref": "e2", "text": "x", "submit": true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			approver := &testWebApprover{canAnswer: true, decide: func(ui.WebPrompt) ui.ApprovalResult {
+				return ui.ApprovalResult{Feedback: "no adverts"}
+			}}
+			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, approver)
+			if tc.method == "" {
+				h.cdp.openFetchChain = []fakeFetchStep{ad}
+			} else {
+				h.cdp.before = func(method string, params map[string]any, request func(fakeFetchStep)) {
+					if method == tc.method && params["type"] == tc.event {
+						request(ad)
+					}
+				}
+				h.run(t, "browser_open", map[string]any{"url": "https://approved.example/pay"})
+				h.run(t, "browser_snapshot", map[string]any{})
+			}
+			out := h.run(t, tc.tool, tc.args)
+			if out.IsError || out.UserRejected || !strings.Contains(out.Content, "a frame was not loaded") || !strings.Contains(out.Content, "no adverts") {
+				t.Fatalf("%s with a refused frame = %+v", tc.tool, out)
+			}
+		})
+	}
+}
+
+// A navigation the policy refuses after a click is an error, but the click was
+// sent and may have submitted a form.
+func TestBrowserBlockedNavigationAfterAClickSaysTheClickWasSent(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	h.cdp.clickTriggersNav[103] = fakeFetchStep{URL: "https://unapproved.example/next"}
+	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/pay"})
+	h.run(t, "browser_snapshot", map[string]any{})
+	out := h.run(t, "browser_click", map[string]any{"ref": "e3"})
+	if !out.IsError || !strings.Contains(out.Content, "The click was sent") || !strings.Contains(out.Content, "unapproved.example") {
+		t.Fatalf("click that leads to a refused page = %+v", out)
+	}
+}
