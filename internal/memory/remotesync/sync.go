@@ -847,7 +847,7 @@ func (s *Syncer) syncTimeout() time.Duration {
 }
 
 // pushOutboxLocked sends the rows bound to key. A row the server rejects for
-// good (4xx other than 408/429) moves to dead-letter and the next row goes on;
+// good (4xx other than 401/403/408/429) moves to dead-letter and the next row goes on;
 // anything else stops the push for a later retry.
 func (s *Syncer) pushOutboxLocked(ctx context.Context, key, projectID string) error {
 	for range maxPagesPerSync {
@@ -868,6 +868,9 @@ func (s *Syncer) pushOutboxLocked(ctx context.Context, key, projectID string) er
 			case item.Op == memory.OutboxOpAddEpisode && statusCode(pushErr) == http.StatusNotFound:
 				// The project is gone on the server: provision it again next run.
 				s.ensuredProjectKey = ""
+				return fmt.Errorf("push outbox seq %d: %w", item.Seq, pushErr)
+			case statusCode(pushErr) == http.StatusUnauthorized, statusCode(pushErr) == http.StatusForbidden:
+				// The caller was refused, not the row: it goes out once the key works.
 				return fmt.Errorf("push outbox seq %d: %w", item.Seq, pushErr)
 			case isPermanentStatus(statusCode(pushErr)):
 				if err := s.store.DeadLetterOutbox(ctx, item.Seq, pushErr.Error()); err != nil {

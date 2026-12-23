@@ -1169,3 +1169,40 @@ func TestEnsureCodeProjectProvisionsOnceAndKeepsAnExistingProject(t *testing.T) 
 		t.Fatalf("existing project renamed to %q", name)
 	}
 }
+
+// A 401 or 403 rejects the caller, not the row: once the key is fixed the
+// queued facts must still go out.
+func TestOutboxKeepsRowsWhenTheServerRejectsTheKey(t *testing.T) {
+	for _, code := range []int32{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(int(code)), func(t *testing.T) {
+			fakeSrv, srv := newFakeKodeServer(t, "mz-fake-key")
+			fx := newSyncFixture(t, srv.URL, "https://github.com/org/repo.git", 2*time.Second)
+			ctx := context.Background()
+			if err := fx.syncer.Confirm(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// The project is provisioned while the key still works.
+			if err := fx.syncer.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, subj := range []string{"First", "Second", "Third"} {
+				if _, err := fx.graph.UpsertFact(ctx, memory.FactInput{Subject: subj, Relation: "is", Object: "fact"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fakeSrv.addStatus.Store(code)
+			if err := fx.syncer.Sync(ctx); err == nil {
+				t.Errorf("a sync refused with %d reported no error", code)
+			}
+
+			fakeSrv.addStatus.Store(0)
+			if err := fx.syncer.Sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(fakeSrv.ingestedMessages()); got != 3 {
+				st, _ := fx.graph.Stats(ctx)
+				t.Errorf("after the key works again the server has %d of 3 facts (pending=%d, dead-letter=%d)", got, st.OutboxPending, st.DeadLetter)
+			}
+		})
+	}
+}
