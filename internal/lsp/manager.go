@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -175,6 +176,7 @@ type Manager struct {
 	wsRoot        *os.Root
 	canonWorktree string
 	guards        []*pathguard.Guard
+	catalog       []languageEntry
 	lookPath      func(string) (string, error)
 	starter       Starter
 	diagWait      time.Duration
@@ -249,6 +251,43 @@ var languageCatalog = []languageEntry{
 	},
 }
 
+// catalogFor returns the built-in languages and the user's servers. A server
+// of the user's needs trust whatever it is: kode does not know what it runs.
+func catalogFor(servers map[string]config.LSPServerConfig) []languageEntry {
+	var out []languageEntry
+	taken := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		s := servers[name]
+		spec := ServerSpec{Language: name, LanguageID: cmp.Or(s.LanguageID, name), Binary: s.Command, Args: s.Args}
+		if s.InitOptions != nil {
+			spec.InitOptions = s.InitOptions
+		}
+		for _, ext := range s.Extensions {
+			taken[ext] = true
+		}
+		out = append(out, languageEntry{
+			language: name, extensions: s.Extensions, projectFiles: s.ProjectFiles,
+			needsTrust: true, candidates: []ServerSpec{spec},
+		})
+	}
+	for _, entry := range languageCatalog {
+		if _, replaced := servers[entry.language]; replaced {
+			continue
+		}
+		entry.extensions = slices.DeleteFunc(slices.Clone(entry.extensions), func(ext string) bool { return taken[ext] })
+		if len(entry.extensions) > 0 {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// entry returns the language named lang, which came from m.classify.
+func (m *Manager) entry(lang string) languageEntry {
+	i := slices.IndexFunc(m.catalog, func(e languageEntry) bool { return e.language == lang })
+	return m.catalog[i]
+}
+
 // NewManager constructs an opportunistic LSP Manager without spawning subprocesses at startup.
 func NewManager(opts ManagerOptions) (*Manager, error) {
 	if opts.WorkspaceRoot == nil {
@@ -285,6 +324,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		wsRoot:        opts.WorkspaceRoot,
 		canonWorktree: canonWT,
 		guards:        guards,
+		catalog:       catalogFor(opts.Config.LSP.Servers),
 		lookPath:      lookFn,
 		starter:       startFn,
 		diagWait:      waitDur,
@@ -309,7 +349,7 @@ func (m *Manager) PostEditDiagnostics(ctx context.Context, relPath string, forma
 		return "", 0, nil
 	}
 	slashRel := filepath.ToSlash(filepath.Clean(relPath))
-	lang, langID, ok := classifyExtension(slashRel)
+	lang, langID, ok := m.classify(slashRel)
 	if !ok {
 		return "", 0, nil
 	}
@@ -364,7 +404,7 @@ func (m *Manager) Query(ctx context.Context, req QueryRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	lang, langID, ok := classifyExtension(slashRel)
+	lang, langID, ok := m.classify(slashRel)
 	if !ok {
 		return "", fmt.Errorf("no LSP support registered for %s", slashRel)
 	}
@@ -467,8 +507,8 @@ func (m *Manager) Status() []ServerStatus {
 	}
 	m.mu.Unlock()
 
-	out := make([]ServerStatus, 0, len(languageCatalog))
-	for _, entry := range languageCatalog {
+	out := make([]ServerStatus, 0, len(m.catalog))
+	for _, entry := range m.catalog {
 		st := ServerStatus{
 			Language: entry.language,
 			Binary:   entry.candidates[0].Binary,
@@ -643,13 +683,18 @@ func (m *Manager) getOrStart(ctx context.Context, lang string) (*Client, string,
 // returns nil once the slot is no longer empty (claimed here or elsewhere).
 func (m *Manager) startServer(ctx context.Context, lang string) error {
 	found := m.findSafeBinary(lang)
+	entry := m.entry(lang)
 	if !found.found {
+		var names []string
+		for _, cand := range entry.candidates {
+			names = append(names, cand.Binary)
+		}
 		m.hintOnce("missing/"+lang, fmt.Sprintf("hint: no %s language server in PATH (%s); proceeding without LSP diagnostics",
-			lang, strings.Join(candidateNames(lang), "/")))
+			lang, strings.Join(names, "/")))
 		return &unavailableError{fmt.Sprintf("no language server installed in PATH for %s (expected one of: %s)",
-			lang, strings.Join(candidateNames(lang), ", "))}
+			lang, strings.Join(names, ", "))}
 	}
-	if needsTrust(lang) {
+	if entry.needsTrust {
 		if err := m.ensureTrusted(ctx, lang, found); err != nil {
 			return err
 		}
@@ -802,15 +847,6 @@ func (m *Manager) lockDoc(ctx context.Context, uri string) (func(), error) {
 	}
 }
 
-func needsTrust(lang string) bool {
-	for _, entry := range languageCatalog {
-		if entry.language == lang {
-			return entry.needsTrust
-		}
-	}
-	return true
-}
-
 // findSafeBinary resolves the first installed server for lang that lies
 // outside the untrusted worktree (defeating '.' in PATH trojans), caching the
 // answer, found or not, until Restart. It returns the path LookPath gave, so
@@ -825,25 +861,19 @@ func (m *Manager) findSafeBinary(lang string) binaryLookup {
 	}
 
 	var result binaryLookup
-	for _, entry := range languageCatalog {
-		if entry.language != lang {
+	for _, cand := range m.entry(lang).candidates {
+		resolved, err := m.lookPath(cand.Binary)
+		if err != nil || strings.TrimSpace(resolved) == "" {
 			continue
 		}
-		for _, cand := range entry.candidates {
-			resolved, err := m.lookPath(cand.Binary)
-			if err != nil || strings.TrimSpace(resolved) == "" {
-				continue
-			}
-			absBin, absErr := filepath.Abs(resolved)
-			if absErr != nil {
-				continue
-			}
-			if m.insideWorktree(filepath.Dir(absBin)) || m.insideWorktree(absBin) {
-				continue
-			}
-			result = binaryLookup{spec: cand, path: absBin, found: true}
-			break
+		absBin, absErr := filepath.Abs(resolved)
+		if absErr != nil {
+			continue
 		}
+		if m.insideWorktree(filepath.Dir(absBin)) || m.insideWorktree(absBin) {
+			continue
+		}
+		result = binaryLookup{spec: cand, path: absBin, found: true}
 		break
 	}
 
@@ -1007,11 +1037,15 @@ func toLSPPosition(content string, line1, col1 int) (Position, error) {
 	}, nil
 }
 
-func classifyExtension(slashPath string) (language string, languageID string, ok bool) {
+// classify returns the language of a file and the languageId to open it with.
+func (m *Manager) classify(slashPath string) (language string, languageID string, ok bool) {
 	ext := strings.ToLower(path.Ext(slashPath))
-	for _, entry := range languageCatalog {
+	for _, entry := range m.catalog {
 		if slices.Contains(entry.extensions, ext) {
 			langID := entry.candidates[0].LanguageID
+			if langID != "typescript" {
+				return entry.language, langID, true
+			}
 			switch ext {
 			case ".tsx":
 				langID = "typescriptreact"
@@ -1024,19 +1058,6 @@ func classifyExtension(slashPath string) (language string, languageID string, ok
 		}
 	}
 	return "", "", false
-}
-
-func candidateNames(lang string) []string {
-	for _, entry := range languageCatalog {
-		if entry.language == lang {
-			names := make([]string, len(entry.candidates))
-			for i, c := range entry.candidates {
-				names[i] = c.Binary
-			}
-			return names
-		}
-	}
-	return nil
 }
 
 func readTextViaRoot(root *os.Root, relOS, display string) (string, error) {

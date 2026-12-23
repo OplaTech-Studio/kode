@@ -266,6 +266,65 @@ func runTrustedRustAnalyzer(t *testing.T, base string, files map[string]string) 
 	time.Sleep(10 * time.Second)
 }
 
+// realServers is a trusted workspace of files and the tools of its real
+// language servers.
+func realServers(t *testing.T, cfg config.Config, files map[string]string) (*lspTestEnv, *tools.Registry) {
+	t.Helper()
+	env := &lspTestEnv{ws: newLSPWorkspace(t)}
+	for rel, content := range files {
+		env.writeFile(t, rel, content)
+	}
+	root, err := os.OpenRoot(env.ws.WorktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	env.mgr, err = lsp.NewManager(lsp.ManagerOptions{
+		Config: cfg, Workspace: env.ws, WorkspaceRoot: root,
+		DiagWait: 10 * time.Second, CallWait: 30 * time.Second, Approver: trustingApprover{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.mgr.Close() })
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config: cfg.Permissions, WorktreeRoot: env.ws.WorktreeRoot, HomeKodeDir: env.ws.HomeDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{Config: cfg, Workspace: env.ws, WorkspaceRoot: root, Authorizer: auth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	if err := reg.RegisterProvider(t.Context(), lsp.NewProvider(env.mgr, auth)); err != nil {
+		t.Fatal(err)
+	}
+	return env, reg
+}
+
+func TestIntegrationClangdFromTheUsersConfig(t *testing.T) {
+	if _, err := exec.LookPath("clangd"); err != nil {
+		t.Skip("clangd not found in PATH")
+	}
+	cfg := config.DefaultConfig()
+	cfg.LSP.Servers = map[string]config.LSPServerConfig{"c": {Command: "clangd", Extensions: []string{".c", ".h"}}}
+	env, reg := realServers(t, cfg, map[string]string{
+		"add.h":  "int add(int a, int b);\n",
+		"main.c": "#include \"add.h\"\n\nint main(void) {\n  return add(1, 2);\n}\n",
+	})
+	out, err := reg.Execute(t.Context(), "lsp_query", json.RawMessage(`{"action":"definition","path":"main.c","line":4,"column":10}`))
+	if err != nil || !strings.Contains(out.Content, "add.h:1:5") {
+		t.Errorf("definition of add = (%q, %v), want add.h:1:5", out.Content, err)
+	}
+	broken := "int main(void) {\n  return undeclared;\n}\n"
+	env.writeFile(t, "main.c", broken)
+	if diag, n, err := env.mgr.PostEditDiagnostics(t.Context(), "main.c", broken); err != nil || n != 1 {
+		t.Errorf("diagnostics = (%q, %d, %v), want the undeclared name", diag, n, err)
+	}
+}
+
 type trustingApprover struct{}
 
 func (trustingApprover) CanAnswer() bool { return true }

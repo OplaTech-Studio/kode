@@ -23,10 +23,10 @@ const (
 // languageFiles stamps the files whose content decides what lang's server
 // reports: its sources and its project files.
 func (m *Manager) languageFiles(ctx context.Context, lang string) (map[string]codeindex.FileStamp, error) {
-	i := slices.IndexFunc(languageCatalog, func(e languageEntry) bool { return e.language == lang })
+	projectFiles := m.entry(lang).projectFiles
 	return codeindex.SourceStamps(ctx, m.ws, m.wsRoot, func(slashRel string) bool {
-		of, _, _ := classifyExtension(slashRel)
-		return of == lang || slices.Contains(languageCatalog[i].projectFiles, path.Base(slashRel))
+		of, _, _ := m.classify(slashRel)
+		return of == lang || slices.Contains(projectFiles, path.Base(slashRel))
 	})
 }
 
@@ -100,7 +100,7 @@ func (m *Manager) resyncOpen(ctx context.Context, client *Client, slashRel strin
 	if err != nil {
 		return client.closeDocument(ctx, uri)
 	}
-	_, langID, _ := classifyExtension(slashRel)
+	_, langID, _ := m.classify(slashRel)
 	_, _, err = client.syncDocument(ctx, uri, langID, content)
 	return err
 }

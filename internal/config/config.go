@@ -112,13 +112,6 @@ type Config struct {
 	envLookup    EnvLookupFunc     `yaml:"-"`
 }
 
-// LSPConfig switches language servers on or off. It comes only from the global
-// config: a project .kode.yaml cannot set it.
-type LSPConfig struct {
-	// Enabled (default true) lets kode start language servers on demand.
-	Enabled bool `yaml:"enabled"`
-}
-
 // MemoryConfig controls how kode uses its memory graph. It comes only from the
 // global config: a project .kode.yaml cannot set it.
 type MemoryConfig struct {
@@ -1078,6 +1071,7 @@ func (c Config) Validate() error {
 	errs = append(errs, c.Remote.validate()...)
 	errs = append(errs, c.Web.Search.validate()...)
 	errs = append(errs, c.Tools.validate()...)
+	errs = append(errs, c.LSP.validate()...)
 
 	if !slices.Contains(validPermissionModes, c.Permissions.DefaultMode) {
 		errs = append(errs, fmt.Errorf("permissions.default_mode %q must be one of %v", c.Permissions.DefaultMode, validPermissionModes))

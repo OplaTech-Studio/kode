@@ -205,7 +205,18 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - Worktree change scan: `stat` first, SHA-256 only for files whose metadata changed.
 - Tree-sitter outlines and chunks for Go, Rust, Python, JavaScript, TypeScript, Bash, Java, C and HCL (Terraform). C++, C#, Kotlin, Swift, PHP and Ruby are outlined by patterns instead, because their grammars would add up to 5.5 MB each to the binary.
 - Search with SQLite FTS5 (BM25) and optional embeddings, fused with reciprocal rank fusion.
-- Language servers after each edit: `gopls` starts automatically; `vtsls` or `typescript-language-server`, `pyright-langserver` and `rust-analyzer` start after you trust the project.
+- Language servers after each edit: `gopls` starts automatically; `vtsls` or `typescript-language-server`, `pyright-langserver` and `rust-analyzer` start after you trust the project. `lsp.servers` in `~/.kode/config.yaml` adds a server for another language, or replaces a built-in one of the same name; it also needs a trusted project, and a project's `.kode.yaml` cannot name one:
+
+  ```yaml
+  lsp:
+    servers:
+      c:
+        command: clangd
+        args: ["--log=error"]            # optional
+        extensions: [".c", ".h"]
+        project_files: ["compile_commands.json"]  # optional: changes to them reach the server
+        # also optional: language_id, init_options
+  ```
 - Debug Adapter Protocol, with the `debug` tool pack on (`debug_start`, `debug_break`, `debug_continue`, `debug_step`, `debug_stack`, `debug_eval`, `debug_stop`) with Delve (`dlv dap`) for Go: runs inside the OS sandbox after project and adapter trust, pins the stop location and top locals above the input box while paused, and inspects or stops sessions from `/debug`.
 
 ### Memory
