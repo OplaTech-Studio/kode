@@ -334,7 +334,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 	}
 	client := NewClient(transport)
 	abortLaunch := func(cause error) tools.CallOutput {
-		tail := client.OutputTail()
+		tail := client.takeOutput()
 		cancelProc()
 		_ = client.Close()
 		msg := "debug_start failed: " + sanitizeInline(cause.Error(), 400)

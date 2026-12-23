@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -237,12 +236,13 @@ func (c *Client) State() RuntimeState {
 	return c.state
 }
 
-// OutputTail returns the recent lines of the output events, long ones cut, after
-// a note of how many older ones were dropped.
-func (c *Client) OutputTail() string {
+// takeOutput returns the lines printed since it was last called, the recent ones
+// with long ones cut, after a note of how many older ones were dropped.
+func (c *Client) takeOutput() string {
 	c.outMu.Lock()
-	lines := slices.Clone(c.outputTail)
+	lines := c.outputTail
 	dropped := c.outputDropped
+	c.outputTail, c.outputSize, c.outputDropped, c.outputOpen = nil, 0, 0, false
 	c.outMu.Unlock()
 	for i, line := range lines {
 		if len(line) > maxCapturedLineBytes {
@@ -256,9 +256,9 @@ func (c *Client) OutputTail() string {
 	return tail
 }
 
-// withOutput appends the recent output, if there is any, to body.
+// withOutput appends the output no result has shown yet, if any, to body.
 func (c *Client) withOutput(body string) string {
-	if tail := c.OutputTail(); tail != "" {
+	if tail := c.takeOutput(); tail != "" {
 		return body + "\nrecent output:\n" + tail
 	}
 	return body
@@ -822,7 +822,7 @@ func (c *Client) recordOutput(category, raw string) {
 		if ended {
 			line = strings.TrimSuffix(line, "\r")
 		}
-		// Room to spare, so OutputTail still sees that a long line was cut.
+		// Room to spare, so takeOutput still sees that a long line was cut.
 		line = textutil.TruncateUTF8(line, maxCapturedLineBytes+utf8.UTFMax)
 		c.outputTail = append(c.outputTail, line)
 		c.outputSize += len(line)

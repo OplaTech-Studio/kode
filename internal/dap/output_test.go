@@ -162,6 +162,46 @@ func TestDAPExitIsReportedWhileTheOutputIsHeldOpen(t *testing.T) {
 	}
 }
 
+// A result shows what was printed since the one before: the whole tail at every
+// stop would fill the context with copies.
+func TestDAPOutputIsShownOnce(t *testing.T) {
+	t.Parallel()
+	env := newDAPEnv(t, agent.ModeAuto, true)
+	var steps atomic.Int32
+	env.handler = func(cmd string, _ json.RawMessage, peer *fakeDAPPeer) {
+		stop := func(printed string) {
+			peer.replyOK(peer.lastReqSeq(), cmd, map[string]any{})
+			if printed != "" {
+				peer.event("output", map[string]any{"category": "stdout", "output": printed})
+			}
+			peer.event("stopped", map[string]any{"reason": "step", "threadId": 1})
+		}
+		switch {
+		case cmd == "configurationDone":
+			stop("first\n")
+		case cmd != "next":
+			peer.defaultHandle(cmd)
+		case steps.Add(1) == 1:
+			stop("")
+		default:
+			stop("second\n")
+		}
+	}
+	reg := env.newRegistry(t, env.newManager(t, ""))
+	for i, tc := range []struct{ tool, args, printed string }{
+		{"debug_start", `{"program":"."}`, "first"},
+		{"debug_step", `{"kind":"over"}`, ""},
+		{"debug_step", `{"kind":"over"}`, "second"},
+		{"debug_stop", `{}`, ""},
+	} {
+		out := execute(t, reg, tc.tool, tc.args)
+		_, shown, _ := strings.Cut(out.Content, "recent output:\n")
+		if shown, _, _ = strings.Cut(shown, "\n</untrusted"); shown != tc.printed {
+			t.Fatalf("result %d (%s) shows output %q, want %q", i, tc.tool, shown, tc.printed)
+		}
+	}
+}
+
 // startOutliving runs debug_start against a target that prints one line and is
 // still running when the launch wait ends. A stack is refused with what refusal
 // returns, and the adapter side is returned for the test to go on with.
