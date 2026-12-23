@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -569,6 +570,13 @@ func (s *repositoryScan) add(fset *token.FileSet, rel, file string, raw []byte) 
 	return nil
 }
 
+// isRegularFile reports a file, or a link to one. A link to a directory or to
+// nothing cannot be read, and reading a named pipe waits for a writer.
+func isRegularFile(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.Mode().IsRegular()
+}
+
 // scanRepository applies the file gates to everything under root.
 func scanRepository(root string) (repositoryScan, error) {
 	var scan repositoryScan
@@ -581,6 +589,9 @@ func scanRepository(root string) (repositoryScan, error) {
 			if skipRepoDir(root, p) {
 				return filepath.SkipDir
 			}
+			return nil
+		}
+		if !isRegularFile(p) {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
@@ -660,6 +671,42 @@ func TestRepositoryScanRunsEveryFileGate(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("violations = %q, want %q", got, want)
+	}
+}
+
+// A link to a directory, a dangling link, a named pipe and a log are things a
+// working tree picks up; none of them is a file of the repository to read.
+func TestRepositoryWalksReadOnlyFilesOfTheRepository(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	pkg := filepath.Join(dir, "internal", "p")
+	if err := os.MkdirAll(pkg, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkg, "a.go"), []byte("package p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "trace.log"), []byte(string(rune(0x1F680))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for link, target := range map[string]string{"current": "internal", "result": "gone", "internal/p/gone.go": "gone.go.orig"} {
+		if err := os.Symlink(target, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"pipe", "internal/p/pipe.go"} {
+		if err := syscall.Mkfifo(filepath.Join(dir, name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scan, err := scanRepository(dir)
+	if err != nil || len(scan.violations) != 0 {
+		t.Fatalf("scanRepository = %v, violations %+v", err, scan.violations)
+	}
+	sources, err := readGoSources(dir, token.NewFileSet())
+	if err != nil || len(sources) != 1 {
+		t.Fatalf("readGoSources = %v, %d sources, want a.go alone", err, len(sources))
 	}
 }
 

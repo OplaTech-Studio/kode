@@ -24,14 +24,15 @@ var (
 )
 
 // checkNoEmojiInFile applies the emoji rule to a file of any name: whatever is
-// UTF-8 with no NUL byte is text. Markdown and SVG are read as they render,
-// with their character references decoded, and Markdown outside code also
-// turns ":name:" into an emoji.
+// UTF-8 with no NUL byte is text, a log excepted, which is what a run left
+// behind. Markdown and SVG are read as they render, with their character
+// references decoded, and Markdown outside code also turns ":name:" into an
+// emoji.
 func checkNoEmojiInFile(rel string, raw []byte) []archViolation {
-	if !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
+	text, ext := string(raw), filepath.Ext(rel)
+	if ext == ".log" || !utf8.Valid(raw) || bytes.IndexByte(raw, 0) >= 0 {
 		return nil
 	}
-	text, ext := string(raw), filepath.Ext(rel)
 	if ext != ".md" && ext != ".svg" {
 		return checkNoEmojiInText(rel, text)
 	}

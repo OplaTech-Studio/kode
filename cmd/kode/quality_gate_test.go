@@ -545,7 +545,7 @@ func readGoSources(root string, fset *token.FileSet) ([]qualitySource, error) {
 			}
 			return nil
 		}
-		if filepath.Ext(p) != ".go" {
+		if filepath.Ext(p) != ".go" || !isRegularFile(p) {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
