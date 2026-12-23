@@ -5,6 +5,7 @@ import (
 	"go/build/constraint"
 	"go/token"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -88,8 +89,11 @@ func checkTestCode(fset *token.FileSet, s qualitySource) []qualityFinding {
 	})
 }
 
-// readTestNames lists every Test and Fuzz function under root as "dir Name", so
-// that moving one between the files of a package is no change.
+// readTestNames lists every Test and Fuzz function under root that darwin or
+// linux compiles, as "dir Name", so that moving one between the files of a
+// package is no change. make test runs with cgo, so a test that only a build
+// without it compiles says so: putting one behind !cgo is no longer the same
+// test.
 func readTestNames(root string) ([]string, error) {
 	sources, err := readGoSources(root, token.NewFileSet())
 	if err != nil {
@@ -100,13 +104,20 @@ func readTestNames(root string) ([]string, error) {
 		if !s.isTest() {
 			continue
 		}
+		how, file := "", path.Base(s.rel)
+		if !compiledOnce(s.file, file, true) {
+			if !compiledOnce(s.file, file, false) {
+				continue
+			}
+			how = " (without cgo)"
+		}
 		for _, d := range s.file.Decls {
 			fd, ok := d.(*ast.FuncDecl)
 			if !ok || fd.Recv != nil || fd.Name.Name == "TestMain" {
 				continue
 			}
 			if name := fd.Name.Name; strings.HasPrefix(name, "Test") || strings.HasPrefix(name, "Fuzz") {
-				names = append(names, s.dir()+" "+name)
+				names = append(names, s.dir()+" "+name+how)
 			}
 		}
 	}
@@ -179,5 +190,13 @@ func TestTestNamesFollowThePackageNotTheFile(t *testing.T) {
 	}
 	if moved := tree(map[string]string{"internal/p/b_test.go": tests}); !slices.Equal(moved, before) {
 		t.Fatalf("moving a test to another file changed the names: %q", moved)
+	}
+	// What go test would not compile is no test, and make test runs with cgo.
+	switched := tree(map[string]string{
+		"internal/p/never_test.go": "//go:build darwin && linux\n\npackage p\n\nfunc TestA() {}\n",
+		"internal/p/pure_test.go":  "//go:build !cgo\n\npackage p\n\nfunc FuzzB() {}\n",
+	})
+	if want := []string{"internal/p FuzzB (without cgo)"}; !slices.Equal(switched, want) {
+		t.Fatalf("names = %q, want %q", switched, want)
 	}
 }

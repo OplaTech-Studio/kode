@@ -41,31 +41,61 @@ func hiddenTags(expr constraint.Expr, isTest, negated bool) []string {
 	return []string{expr.String()}
 }
 
+// compiles reports whether go build takes a file of this name whose header
+// lines are header, for one platform.
+func compiles(goos, arch string, cgo bool, tags []string, name, header string) bool {
+	ctx := build.Context{GOOS: goos, GOARCH: arch, Compiler: "gc", CgoEnabled: cgo, BuildTags: tags,
+		OpenFile: func(string) (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader(header + "\n\npackage p\n")), nil
+		}}
+	ok, err := ctx.MatchFile(".", name)
+	return err == nil && ok
+}
+
 // builtByName reports whether a file's name alone lets it compile on both
 // architectures of darwin, or on both of linux.
 func builtByName(name string) bool {
 	on := func(goos string) bool {
-		for _, arch := range []string{"amd64", "arm64"} {
-			ctx := build.Context{GOOS: goos, GOARCH: arch, Compiler: "gc", CgoEnabled: true,
-				OpenFile: func(string) (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("package p\n")), nil }}
-			if ok, err := ctx.MatchFile(".", name); err != nil || !ok {
-				return false
-			}
-		}
-		return true
+		return compiles(goos, "amd64", true, nil, name, "") && compiles(goos, "arm64", true, nil, name, "")
 	}
 	return on("darwin") || on("linux")
 }
 
+// compiledOnce reports whether darwin or linux compiles the file, its name and
+// constraint lines taken together, with cgo set as given.
+func compiledOnce(file *ast.File, name string, cgo bool) bool {
+	var lines []string
+	for _, group := range file.Comments {
+		if group.Pos() > file.Package {
+			break
+		}
+		for _, c := range group.List {
+			if constraint.IsGoBuild(c.Text) || constraint.IsPlusBuild(c.Text) {
+				lines = append(lines, c.Text)
+			}
+		}
+	}
+	header := strings.Join(lines, "\n")
+	for _, goos := range []string{"darwin", "linux"} {
+		for _, tags := range [][]string{nil, {"integration"}} {
+			if compiles(goos, "amd64", cgo, tags, name, header) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // checkBuildConstraints rejects a constraint line or a file name that hides a
-// file from lint and deadcode.
+// file from lint and deadcode, and a test file that nothing compiles.
 func checkBuildConstraints(fset *token.FileSet, file *ast.File, relPath string) []archViolation {
 	slashPath := filepath.ToSlash(relPath)
+	name, isTest := path.Base(slashPath), strings.HasSuffix(slashPath, "_test.go")
 	var violations []archViolation
 	report := func(line int, detail string) {
 		violations = append(violations, archViolation{Gate: "build-tag", Path: slashPath, Line: line, Detail: detail})
 	}
-	if !builtByName(path.Base(slashPath)) {
+	if !builtByName(name) {
 		report(1, "the file name compiles on neither darwin nor linux as a whole, so no linter reads it there")
 	}
 	for _, group := range file.Comments {
@@ -82,11 +112,14 @@ func checkBuildConstraints(fset *token.FileSet, file *ast.File, relPath string) 
 				report(line, "unreadable constraint: "+err.Error())
 				continue
 			}
-			if tags := hiddenTags(expr, strings.HasSuffix(slashPath, "_test.go"), false); len(tags) > 0 {
+			if tags := hiddenTags(expr, isTest, false); len(tags) > 0 {
 				report(line, "tag "+strings.Join(tags, ", ")+" hides the file from lint and deadcode: "+
 					"only cgo, darwin and linux are allowed, and integration, never negated, in tests")
 			}
 		}
+	}
+	if isTest && len(violations) == 0 && !compiledOnce(file, name, true) && !compiledOnce(file, name, false) {
+		report(1, "compiles on neither darwin nor linux, so no test in it ever runs")
 	}
 	return violations
 }
@@ -132,6 +165,14 @@ func TestBuildConstraintsKeepEveryFileLinted(t *testing.T) {
 		{"internal/p/a_linux_test.go", "", true},
 		{"internal/p/linux.go", "", true},
 		{"internal/p/a.go", "// The files of this package build everywhere.", true},
+		// A test file that nothing compiles is a test switched off.
+		{"internal/p/a_test.go", goBuild + "!darwin && !linux", false},
+		{"internal/p/a_test.go", goBuild + "darwin && linux", false},
+		{"internal/p/a_test.go", goBuild + "integration && !darwin && !linux", false},
+		{"internal/p/a_darwin_test.go", goBuild + "linux", false},
+		{"internal/p/a_test.go", goBuild + "!cgo", true},
+		{"internal/p/a_test.go", goBuild + "darwin || linux", true},
+		{"internal/p/a_linux_test.go", goBuild + "integration && !cgo", true},
 	} {
 		t.Run(tc.rel+" "+tc.line, func(t *testing.T) {
 			t.Parallel()
