@@ -23,6 +23,7 @@ const (
 func SingleLineTermSafe(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
+	prev := rune(0)
 	for _, r := range s {
 		switch r {
 		case '\n':
@@ -32,8 +33,9 @@ func SingleLineTermSafe(s string) string {
 		case '\t':
 			b.WriteString(`\x09`)
 		default:
-			writeSafeRune(&b, r)
+			writeSafeRune(&b, prev, r)
 		}
+		prev = r
 	}
 	return b.String()
 }

@@ -1198,9 +1198,6 @@ type StreamSession struct {
 	inReasoning   bool
 	wroteAnything bool
 	endedNewline  bool
-	// pendingCR holds a chunk's trailing "\r" until the next chunk shows
-	// whether it starts a "\r\n" line break.
-	pendingCR bool
 }
 
 // WriteReasoning streams incremental thinking/reasoning deltas in dim text.
@@ -1241,18 +1238,6 @@ func (s *StreamSession) WriteText(delta string) error {
 		s.inReasoning = false
 	}
 
-	// CRLF line breaks become "\n" before the sanitizer, which would show the
-	// "\r" as an escape and hide closing code fences; a lone "\r" is still
-	// escaped.
-	if s.pendingCR {
-		delta = "\r" + delta
-		s.pendingCR = false
-	}
-	if strings.HasSuffix(delta, "\r") {
-		delta = delta[:len(delta)-1]
-		s.pendingCR = true
-	}
-	delta = strings.ReplaceAll(delta, "\r\n", "\n")
 	safe := s.textBuf.Feed(delta, false)
 	if safe == "" {
 		return nil
@@ -1276,11 +1261,7 @@ func (s *StreamSession) Finish() error {
 			return err
 		}
 	}
-	tail := ""
-	if s.pendingCR {
-		tail, s.pendingCR = "\r", false
-	}
-	if remText := s.textBuf.Feed(tail, true); remText != "" {
+	if remText := s.textBuf.Feed("", true); remText != "" {
 		s.wroteAnything = true
 		if s.md != nil {
 			if err := s.md.Write(remText); err != nil {
@@ -1315,6 +1296,7 @@ func (s *StreamSession) Finish() error {
 type utf8StreamSanitizer struct {
 	pending [utf8.UTFMax]byte
 	n       int
+	last    rune // the rune before the next one, as TermSafe judges some by it
 }
 
 func (u *utf8StreamSanitizer) Feed(chunk string, flush bool) string {
@@ -1333,6 +1315,12 @@ func (u *utf8StreamSanitizer) Feed(chunk string, flush bool) string {
 
 	i := 0
 	for i < len(combined) {
+		if !flush && i == len(combined)-1 && combined[i] == '\r' {
+			// The next chunk shows whether it starts a CRLF.
+			u.n = 1
+			u.pending[0] = '\r'
+			break
+		}
 		if !flush && !utf8.FullRune(combined[i:]) {
 			// Save trailing 1..3 bytes that may complete a valid UTF-8 sequence on next chunk.
 			rem := len(combined) - i
@@ -1344,7 +1332,11 @@ func (u *utf8StreamSanitizer) Feed(chunk string, flush bool) string {
 		}
 		r, width := utf8.DecodeRune(combined[i:])
 		i += width
-		writeSafeRune(&out, r)
+		if r == '\r' && i < len(combined) && combined[i] == '\n' {
+			continue // a CRLF line break is a "\n"; a lone "\r" is escaped
+		}
+		writeSafeRune(&out, u.last, r)
+		u.last = r
 	}
 	return out.String()
 }

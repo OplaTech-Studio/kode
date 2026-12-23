@@ -43,8 +43,10 @@ const (
 func TermSafe(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
+	prev := rune(0)
 	for _, r := range s {
-		writeSafeRune(&b, r)
+		writeSafeRune(&b, prev, r)
+		prev = r
 	}
 	return b.String()
 }
@@ -100,13 +102,12 @@ func unsafeRune(r rune) bool {
 }
 
 // defaultIgnorable reports Unicode's Default_Ignorable_Code_Point, except the
-// joiners, variation selectors and tags that emoji and scripts are built of,
-// which are part of the grapheme before them.
+// joiners and variation selectors that emoji and scripts are built of, which
+// hiddenAfter judges by what they follow. The tags of the flags of England,
+// Scotland and Wales can spell any text unseen, so they show as escapes.
 func defaultIgnorable(r rune) bool {
 	switch {
-	case r == '\u200c' || r == '\u200d',
-		unicode.Is(unicode.Variation_Selector, r),
-		r >= 0xe0020 && r <= 0xe007f:
+	case isJoiner(r), unicode.Is(unicode.Variation_Selector, r):
 		return false
 	case unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r):
 		return true
@@ -117,10 +118,30 @@ func defaultIgnorable(r rune) bool {
 	return false
 }
 
-// writeSafeRune writes r, or its escape (\x1b, \u202e) when it is unsafe.
-func writeSafeRune(b *strings.Builder, r rune) {
+func isJoiner(r rune) bool { return r == '\u200c' || r == '\u200d' }
+
+// hiddenAfter reports a joiner or variation selector that means nothing after
+// prev: behind ASCII, or behind another of them. It draws nothing there, and a
+// run of them can spell any text. Keycaps (1, U+FE0F, U+20E3) and a selector
+// before a joiner, as in many emoji, are the uses that remain.
+func hiddenAfter(prev, r rune) bool {
+	selector := unicode.Is(unicode.Variation_Selector, r)
 	switch {
-	case !unsafeRune(r):
+	case !selector && !isJoiner(r):
+		return false
+	case prev < 0x80:
+		return !selector || !strings.ContainsRune("0123456789#*", prev)
+	case selector:
+		return isJoiner(prev) || unicode.Is(unicode.Variation_Selector, prev)
+	}
+	return isJoiner(prev)
+}
+
+// writeSafeRune writes r, which follows prev (0 at the start), or its escape
+// (\x1b, \u202e) when it is unsafe.
+func writeSafeRune(b *strings.Builder, prev, r rune) {
+	switch {
+	case !unsafeRune(r) && !hiddenAfter(prev, r):
 		b.WriteRune(r)
 	case r <= 0xff:
 		_, _ = fmt.Fprintf(b, `\x%02x`, r)
