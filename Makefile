@@ -29,13 +29,15 @@ bench:
 	go test -bench=. -benchmem -run=^$$ ./internal/codeindex ./internal/agent
 
 # The second pass lints the _linux.go files (Landlock, terminal, orphan
-# reaping) from any host. `GOOS=linux go tool golangci-lint` would build the
-# linter itself for Linux, so the host binary path is resolved first. The
-# config is named: golangci-lint would take a .golangci.json, .toml or .yaml
-# over the .yml the ratchet compares.
+# reaping) from any host. The third lints what only a macOS build without cgo
+# compiles. `GOOS=linux go tool golangci-lint` would build the linter itself for
+# Linux, so the host binary path is resolved first. The config is named:
+# golangci-lint would take a .golangci.json, .toml or .yaml over the .yml the
+# ratchet compares.
 lint:
 	go tool golangci-lint run --config .golangci.yml --build-tags=integration
 	GOOS=linux $$(go tool -n golangci-lint) run --config .golangci.yml --build-tags=integration
+	GOOS=darwin CGO_ENABLED=0 $$(go tool -n golangci-lint) run --config .golangci.yml --build-tags=integration
 
 fmt:
 	go tool golangci-lint fmt --config .golangci.yml

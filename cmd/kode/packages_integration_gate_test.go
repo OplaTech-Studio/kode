@@ -106,6 +106,23 @@ func TestMakeDeadcodeFailsWithoutACommand(t *testing.T) {
 	}
 }
 
+// darwin without cgo is a build README documents: a file that only it compiles
+// must pass through a lint pass like any other.
+func TestMakeLintReadsDarwinFilesBuiltWithoutCgo(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"go.mod":                 readRepoFile(t, "go.mod"),
+		"go.sum":                 readRepoFile(t, "go.sum"),
+		golangciConfigPath:       readRepoFile(t, golangciConfigPath),
+		"internal/textutil/t.go": "package textutil\n",
+		"internal/textutil/warm.go": "//go:build darwin && !cgo\n\npackage textutil\n\nimport \"os\"\n\n" +
+			"func init() { _ = os.Getenv(\"WARM\") }\n",
+	})
+	out, err := makeIn(t, dir, "lint")
+	if err == nil || !strings.Contains(out, "warm.go:") {
+		t.Fatalf("make lint = %v, want warm.go reported\n%s", err, out)
+	}
+}
+
 // In CI a ratchet whose base is HEAD compares a commit with itself and passes
 // whatever it holds.
 func TestMakeRatchetRefusesToCompareHeadWithItselfInCI(t *testing.T) {
