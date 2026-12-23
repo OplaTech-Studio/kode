@@ -135,6 +135,9 @@ type sessionPolicy struct {
 	allowMCPTools []string
 	denyMCPTools  []string
 	denyPaths     []string
+
+	root     os.FileInfo // the workspace root; nil when there is none
+	anchored sync.Map    // absolute read rule -> its form relative to root, "" when outside
 }
 
 // ruleSources holds the rule lists by where they are kept.
@@ -255,6 +258,8 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 		},
 	}
 	session.compileLocked()
+	// A root that cannot be read leaves absolute rules matching as written.
+	session.root, _ = os.Stat(opts.WorktreeRoot)
 
 	return &Authorizer{
 		worktreeRoot:     absOrEmpty(opts.WorktreeRoot),
@@ -376,15 +381,40 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 	if rel == "" {
 		return DecisionAllow, ""
 	}
-	for _, pat := range denyPaths {
+	covers := func(pat string) bool {
 		if matchesReadPathRule(rel, pat) {
+			return true
+		}
+		inside := a.session.anchor(pat)
+		return inside != "" && matchesReadPathRule(rel, inside)
+	}
+	for _, pat := range denyPaths {
+		if covers(pat) {
 			return DecisionDeny, fmt.Sprintf("reading %q is blocked by deny_paths rule %q", rel, pat)
 		}
 	}
-	if reason := matchReadDenyCommandRules(rel, denyRules); reason != "" {
+	if reason := matchReadDenyCommandRules(rel, denyRules, covers); reason != "" {
 		return DecisionDeny, reason
 	}
 	return DecisionAllow, ""
+}
+
+// anchor returns a read rule that names an absolute path inside the workspace
+// in its form relative to the root, "./...", and "" for any other rule.
+func (s *sessionPolicy) anchor(rule string) string {
+	p := strings.Trim(strings.TrimSpace(rule), `"'`)
+	if !filepath.IsAbs(p) {
+		return ""
+	}
+	if inside, ok := s.anchored.Load(p); ok {
+		return inside.(string)
+	}
+	inside := ""
+	if rel, ok := pathguard.BelowByIdentity(s.root, p); ok {
+		inside = "./" + filepath.ToSlash(rel)
+	}
+	s.anchored.Store(p, inside)
+	return inside
 }
 
 // CheckReadThroughLinks is CheckRead for slashRel below root, a canonical

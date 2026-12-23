@@ -251,7 +251,7 @@ var readDenyCommands = map[string]bool{
 	"more":      true,
 }
 
-func matchReadDenyCommandRules(rel string, rules [][]string) string {
+func matchReadDenyCommandRules(rel string, rules [][]string, covers func(pat string) bool) string {
 	for _, rule := range rules {
 		if len(rule) == 0 {
 			continue
@@ -259,7 +259,7 @@ func matchReadDenyCommandRules(rel string, rules [][]string) string {
 		if len(rule) == 1 {
 			if fn, arg, ok := cutParenRule(rule[0]); ok &&
 				(strings.EqualFold(fn, "read") || strings.EqualFold(fn, "read_file")) {
-				if arg == "" || matchesReadPathRule(rel, arg) {
+				if arg == "" || covers(arg) {
 					return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, rule[0])
 				}
 				continue
@@ -274,7 +274,7 @@ func matchReadDenyCommandRules(rel string, rules [][]string) string {
 			return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, strings.Join(rule, " "))
 		}
 		for _, op := range ops {
-			if matchesReadPathRule(rel, op) {
+			if covers(op) {
 				return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, strings.Join(rule, " "))
 			}
 		}
