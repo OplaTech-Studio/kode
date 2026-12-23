@@ -37,6 +37,31 @@ type cdpCallRecord struct {
 type fakeFetchStep struct {
 	URL          string
 	ResourceType string
+	FrameID      string // set for a document of a frame inside the page
+}
+
+// pageDocument reports whether the step is the page's own document.
+func (s fakeFetchStep) pageDocument() bool {
+	return s.FrameID == "" && (s.ResourceType == "" || s.ResourceType == "Document")
+}
+
+// fakeDocEvent is the commit of a document by loader, or a load event when
+// loader is empty.
+type fakeDocEvent struct{ loader string }
+
+func (s *fakeCDPServer) emitDocEvents(sessionID, url string, events []fakeDocEvent) {
+	if events == nil {
+		events = []fakeDocEvent{{loader: "loader-1"}, {}}
+	}
+	for _, ev := range events {
+		if ev.loader == "" {
+			s.emitEvent(sessionID, "Page.loadEventFired", map[string]any{"timestamp": 1.0})
+			continue
+		}
+		s.emitEvent(sessionID, "Page.frameNavigated", map[string]any{
+			"frame": map[string]any{"id": "frame-1", "loaderId": ev.loader, "url": url},
+		})
+	}
 }
 
 // fakeCDPServer answers CDP over the pipe pair the manager hands to its
@@ -55,6 +80,14 @@ type fakeCDPServer struct {
 	failedRequests   []string
 	typedTexts       []string
 	screenshotBytes  []byte
+	broken           map[string]bool // method: answered with an error (true) or never (false)
+	dialog           map[string]any  // a JavaScript dialog every load opens
+	// before runs ahead of the reply to a call. request makes the page ask for
+	// a URL and waits for kode's decision, as a synchronous XHR holds Chrome.
+	before func(method string, params map[string]any, request func(fakeFetchStep))
+	// events replaces what follows the reply to a navigation; nil commits the
+	// new document and loads it.
+	events []fakeDocEvent
 
 	writeMu sync.Mutex
 	activeW io.Writer
@@ -115,6 +148,42 @@ func (s *fakeCDPServer) attach(t *testing.T, files []*os.File) error {
 	})
 	go s.handlePipe(files[0], files[1])
 	return nil
+}
+
+// fail makes every later call of method answer with a CDP error.
+func (s *fakeCDPServer) fail(method string) { s.breakMethod(method, true) }
+
+// hang makes every later call of method go unanswered.
+func (s *fakeCDPServer) hang(method string) { s.breakMethod(method, false) }
+
+func (s *fakeCDPServer) breakMethod(method string, answer bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.broken = map[string]bool{method: answer}
+}
+
+// refused deals with a call of a broken method and reports that it did.
+func (s *fakeCDPServer) refused(id int64, sessionID, method string) bool {
+	s.mu.Lock()
+	answer, broken := s.broken[method]
+	s.mu.Unlock()
+	if answer {
+		_ = s.sendJSON(map[string]any{"id": id, "sessionId": sessionID, "error": map[string]any{"code": -32000, "message": "renderer is not responding"}})
+	}
+	return broken
+}
+
+// sent returns the parameters of every call of method.
+func (s *fakeCDPServer) sent(method string) []map[string]any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var params []map[string]any
+	for _, c := range s.calls {
+		if c.Method == method {
+			params = append(params, c.Params)
+		}
+	}
+	return params
 }
 
 // countCalls reports how many times the client sent method.
@@ -194,6 +263,10 @@ func (s *fakeCDPServer) handlePipe(r, w *os.File) {
 		})
 		s.mu.Unlock()
 
+		if s.refused(msg.ID, msg.SessionID, msg.Method) {
+			continue
+		}
+
 		// Handle Fetch.continueRequest / Fetch.failRequest asynchronously so
 		// paused navigations waiting on them can unblock.
 		switch msg.Method {
@@ -225,7 +298,14 @@ func (s *fakeCDPServer) handlePipe(r, w *os.File) {
 			continue
 		}
 
-		go s.dispatchCommand(msg.ID, msg.SessionID, msg.Method, msg.Params, &fetchMu, pendingFetches, &reqSeq)
+		go func() {
+			if s.before != nil {
+				s.before(msg.Method, msg.Params, func(step fakeFetchStep) {
+					s.pauseAndAwaitFetch(msg.SessionID, step, &fetchMu, pendingFetches, &reqSeq)
+				})
+			}
+			s.dispatchCommand(msg.ID, msg.SessionID, msg.Method, msg.Params, &fetchMu, pendingFetches, &reqSeq)
+		}()
 	}
 }
 
@@ -257,12 +337,45 @@ func (s *fakeCDPServer) pauseAndAwaitFetch(
 	s.emitEvent(sessionID, "Fetch.requestPaused", map[string]any{
 		"requestId":    reqID,
 		"resourceType": rt,
+		"frameId":      step.FrameID,
 		"request": map[string]any{
 			"url":    step.URL,
 			"method": "GET",
 		},
 	})
 	return <-ch
+}
+
+// finishNavigation commits url and answers Page.navigate the way Chrome behind
+// kode's egress proxy does. A change of only the #fragment stays in the
+// document: no loader, response or load event. Otherwise the response reports
+// the proxy's address, 127.0.0.1, whatever the site's is.
+func (s *fakeCDPServer) finishNavigation(sessionID, url string, reply func(map[string]any)) {
+	s.mu.Lock()
+	document, _, _ := strings.Cut(s.currentURL, "#")
+	s.currentURL = url
+	if s.currentTitle == "" && url != "about:blank" {
+		s.currentTitle = "Welcome Page"
+	}
+	s.mu.Unlock()
+	if next, _, fragment := strings.Cut(url, "#"); fragment && next == document {
+		reply(map[string]any{"frameId": "frame-1"})
+		return
+	}
+	if strings.HasPrefix(url, "http") {
+		s.emitEvent(sessionID, "Network.responseReceived", map[string]any{
+			"requestId": "navigation",
+			"response":  map[string]any{"url": url, "status": 200, "remoteIPAddress": "127.0.0.1"},
+		})
+	}
+	reply(map[string]any{"frameId": "frame-1", "loaderId": "loader-1"})
+	s.mu.Lock()
+	dialog, events := s.dialog, s.events
+	s.mu.Unlock()
+	if dialog != nil {
+		s.emitEvent(sessionID, "Page.javascriptDialogOpening", dialog)
+	}
+	s.emitDocEvents(sessionID, url, events)
 }
 
 func (s *fakeCDPServer) dispatchCommand(
@@ -331,7 +444,7 @@ func (s *fakeCDPServer) dispatchCommand(
 		finalURL := targetURL
 		for _, step := range chain {
 			if !s.pauseAndAwaitFetch(sessionID, step, fetchMu, pending, reqSeq) {
-				if step.ResourceType == "" || step.ResourceType == "Document" {
+				if step.pageDocument() {
 					reply(map[string]any{
 						"frameId":   "frame-1",
 						"errorText": "net::ERR_BLOCKED_BY_CLIENT",
@@ -340,18 +453,11 @@ func (s *fakeCDPServer) dispatchCommand(
 				}
 				continue
 			}
-			if step.ResourceType == "" || step.ResourceType == "Document" {
+			if step.pageDocument() {
 				finalURL = step.URL
 			}
 		}
-		s.mu.Lock()
-		s.currentURL = finalURL
-		if s.currentTitle == "" && finalURL != "about:blank" {
-			s.currentTitle = "Welcome Page"
-		}
-		s.mu.Unlock()
-		reply(map[string]any{"frameId": "frame-1"})
-		s.emitEvent(sessionID, "Page.loadEventFired", map[string]any{"timestamp": 1.0})
+		s.finishNavigation(sessionID, finalURL, reply)
 
 	case "Page.getFrameTree":
 		s.mu.Lock()
@@ -369,18 +475,11 @@ func (s *fakeCDPServer) dispatchCommand(
 	case "Runtime.evaluate":
 		expr, _ := params["expression"].(string)
 		s.mu.Lock()
-		u := s.currentURL
 		title := s.currentTitle
 		s.mu.Unlock()
-		val := any("")
-		switch {
-		case strings.Contains(expr, "document.title") && strings.Contains(expr, "location.href"):
-			raw, _ := json.Marshal(map[string]string{"title": title, "url": u})
-			val = string(raw)
-		case strings.Contains(expr, "document.title"):
+		val := ""
+		if strings.Contains(expr, "document.title") {
 			val = title
-		case strings.Contains(expr, "location.href"):
-			val = u
 		}
 		reply(map[string]any{
 			"result": map[string]any{
@@ -431,7 +530,7 @@ func (s *fakeCDPServer) dispatchCommand(
 		if hasNav {
 			if s.pauseAndAwaitFetch(sessionID, navStep, fetchMu, pending, reqSeq) {
 				s.mu.Lock()
-				if navStep.ResourceType == "" || navStep.ResourceType == "Document" {
+				if navStep.pageDocument() {
 					s.currentURL = navStep.URL
 				}
 				s.mu.Unlock()
@@ -458,7 +557,7 @@ func (s *fakeCDPServer) dispatchCommand(
 			go func() {
 				if s.pauseAndAwaitFetch(sessionID, navStep, fetchMu, pending, reqSeq) {
 					s.mu.Lock()
-					if navStep.ResourceType == "" || navStep.ResourceType == "Document" {
+					if navStep.pageDocument() {
 						s.currentURL = navStep.URL
 					}
 					s.mu.Unlock()

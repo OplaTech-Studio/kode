@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -66,76 +65,6 @@ type ManagerOptions struct {
 	StartupTimeout time.Duration
 }
 
-type activeBrowserOp struct {
-	ctx           context.Context
-	ac            tools.AgentContext
-	toolName      string
-	initialDomain string
-
-	promptMu        sync.Mutex
-	rejectedDomains map[string]bool
-
-	errMu      sync.Mutex
-	blockedErr error
-
-	fetches fetchCount
-}
-
-// fetchCount counts in-flight Fetch.requestPaused handlers. A CDP event can
-// start one while the tool call waits for the earlier ones, which
-// sync.WaitGroup forbids (Add from zero concurrent with Wait).
-type fetchCount struct {
-	mu   sync.Mutex
-	idle sync.Cond
-	n    int
-}
-
-func (f *fetchCount) add() {
-	f.mu.Lock()
-	f.n++
-	f.mu.Unlock()
-}
-
-func (f *fetchCount) done() {
-	f.mu.Lock()
-	if f.n--; f.n == 0 && f.idle.L != nil {
-		f.idle.Broadcast()
-	}
-	f.mu.Unlock()
-}
-
-// wait returns once no handler is in flight.
-func (f *fetchCount) wait() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.idle.L == nil {
-		f.idle.L = &f.mu
-	}
-	for f.n > 0 {
-		f.idle.Wait()
-	}
-}
-
-func (o *activeBrowserOp) recordBlocked(err error) {
-	if o == nil || err == nil {
-		return
-	}
-	o.errMu.Lock()
-	if o.blockedErr == nil {
-		o.blockedErr = err
-	}
-	o.errMu.Unlock()
-}
-
-func (o *activeBrowserOp) takeBlocked() error {
-	if o == nil {
-		return nil
-	}
-	o.errMu.Lock()
-	defer o.errMu.Unlock()
-	return o.blockedErr
-}
-
 // Manager lazily starts an isolated headless Chrome instance on the first
 // approved browser_open call and tears down the entire process group and
 // temporary profile on browser_close or Close.
@@ -145,20 +74,25 @@ type Manager struct {
 
 	opMu sync.Mutex
 
-	stateMu     sync.Mutex
-	proc        *procgroup.Background
-	proxy       *egressProxy
-	cdp         *cdpClient
-	sessionID   string
-	targetID    string
-	profileDir  string
-	tmpDir      string
-	currentURL  string
-	refs        map[string]elementTarget
-	console     consoleRing
-	netURLs     map[string]string
-	loadWaiters []chan struct{}
-	activeOp    *activeBrowserOp
+	stateMu    sync.Mutex
+	proc       *procgroup.Background
+	proxy      *egressProxy
+	cdp        *cdpClient
+	sessionID  string
+	targetID   string
+	profileDir string
+	tmpDir     string
+	currentURL string
+	refs       map[string]elementTarget
+	console    consoleRing
+	netURLs    map[string]string
+	load       *loadWatch
+	activeOp   *activeBrowserOp
+	// leaving is set while a navigation of the page has been let through and
+	// has committed nothing yet.
+	// ponytail: one that ends without a commit (204, download) leaves it set
+	// until the next browser_open; it only matters if that page then hangs.
+	leaving bool
 	// approved holds domains the user approved during this browser session,
 	// so the egress proxy admits their WebSocket and worker connections.
 	approved map[string]bool
@@ -251,10 +185,10 @@ func (m *Manager) shutdownBrowser(polite bool) error {
 	m.activeOp = nil
 	m.console.reset()
 	clear(m.netURLs)
-	for _, ch := range m.loadWaiters {
-		close(ch)
+	if m.load != nil {
+		close(m.load.signal)
+		m.load = nil
 	}
-	m.loadWaiters = nil
 	m.stateMu.Unlock()
 
 	if polite && cdp != nil && cdp.ctx != nil && cdp.ctx.Err() == nil {
@@ -294,27 +228,6 @@ func (m *Manager) getOp() *activeBrowserOp {
 	m.stateMu.Lock()
 	defer m.stateMu.Unlock()
 	return m.activeOp
-}
-
-func (m *Manager) subscribeLoad() chan struct{} {
-	ch := make(chan struct{}, 1)
-	m.stateMu.Lock()
-	m.loadWaiters = append(m.loadWaiters, ch)
-	m.stateMu.Unlock()
-	return ch
-}
-
-func (m *Manager) notifyLoad() {
-	m.stateMu.Lock()
-	waiters := m.loadWaiters
-	m.loadWaiters = nil
-	m.stateMu.Unlock()
-	for _, ch := range waiters {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
 }
 
 func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, string, error) {
@@ -469,72 +382,6 @@ func (m *Manager) profileParentDir() string {
 	return filepath.Join(os.TempDir(), "kode-browser")
 }
 
-// chromeLaunchArgs routes all traffic, loopback included, through the egress
-// proxy; QUIC and non-proxied WebRTC UDP are off so nothing leaves around it,
-// and Chrome's own resolver answers nothing, so a path that skipped the proxy
-// could not resolve a host either.
-func chromeLaunchArgs(profileDir, proxyAddr string) []string {
-	return []string{
-		"--headless=new",
-		"--user-data-dir=" + profileDir,
-		"--remote-debugging-pipe",
-		"--proxy-server=http://" + proxyAddr,
-		"--proxy-bypass-list=<-loopback>",
-		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-		"--disable-quic",
-		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-extensions",
-		"--disable-sync",
-		"--disable-background-networking",
-		"--disable-popup-blocking",
-		"--incognito",
-		"about:blank",
-	}
-}
-
-// chromeTempBase is where Chrome's private TMPDIR is created. Chrome binds its
-// singleton socket at $TMPDIR/com.google.Chrome.XXXXXX/SingletonSocket and a
-// unix socket path must fit sun_path (104 bytes on macOS, 108 on Linux), which
-// a TMPDIR under a deep project state dir does not; neither does a deep system
-// temp dir, so that falls back to /tmp.
-func chromeTempBase() string {
-	base := os.TempDir()
-	if len(base+"/kchrome-0000000000/com.google.Chrome.XXXXXX/SingletonSocket") >= 104 {
-		return "/tmp"
-	}
-	return base
-}
-
-func browserChildEnv(tmpDir string) []string {
-	base := config.MinimalChildEnv()
-	out := make([]string, 0, len(base)+1)
-	for _, kv := range base {
-		if strings.HasPrefix(kv, "TMPDIR=") {
-			continue
-		}
-		out = append(out, kv)
-	}
-	out = append(out, "TMPDIR="+tmpDir)
-	return out
-}
-
-// chromeExitDetail adds Chrome's last output to a startup failure caused by
-// Chrome exiting (a closed pipe), so a bad binary or flag is diagnosable.
-func chromeExitDetail(proc *procgroup.Background, cause error) error {
-	select {
-	case <-proc.Done():
-	case <-time.After(250 * time.Millisecond):
-		return cause
-	}
-	tail, _ := proc.Tail(512)
-	if detail := ui.ClipOneLine(string(tail), 200); detail != "" {
-		return fmt.Errorf("headless chrome exited during startup: %s: %w", detail, cause)
-	}
-	return fmt.Errorf("headless chrome exited during startup: %w", cause)
-}
-
 func (m *Manager) initializeCDPSession(ctx context.Context, cdp *cdpClient) (targetID, sessionID string, err error) {
 	// 1. Deny downloads browser-wide immediately upon connection.
 	if err := cdp.Call(ctx, "", "Browser.setDownloadBehavior", map[string]any{
@@ -607,12 +454,8 @@ func (m *Manager) initializeCDPSession(ctx context.Context, cdp *cdpClient) (tar
 	}
 	_ = cdp.Call(ctx, sessionID, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil)
 
-	if err := cdp.Call(ctx, sessionID, "Fetch.enable", map[string]any{
-		"patterns": []map[string]any{
-			{"urlPattern": "*"},
-		},
-	}, nil); err != nil {
-		return "", "", fmt.Errorf("enable Fetch request interceptor: %w", err)
+	if err := guardPage(ctx, cdp, sessionID); err != nil {
+		return "", "", err
 	}
 
 	// Best-effort auto-attach so unexpected popup windows are closed immediately.
@@ -647,43 +490,16 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 		}()
 
 	case "Page.loadEventFired":
-		m.notifyLoad()
+		m.noteLoad()
+
+	case "Page.javascriptDialogOpening":
+		m.answerDialog(connCtx, ev)
 
 	case "Page.frameNavigated":
-		var p struct {
-			Frame struct {
-				ParentID string `json:"parentId"`
-				URL      string `json:"url"`
-			} `json:"frame"`
-		}
-		if json.Unmarshal(ev.Params, &p) == nil && p.Frame.ParentID == "" && p.Frame.URL != "" {
-			m.stateMu.Lock()
-			m.currentURL = p.Frame.URL
-			m.stateMu.Unlock()
-		}
+		m.noteNavigated(ev.Params)
 
 	case "Target.attachedToTarget":
-		var p struct {
-			SessionID  string `json:"sessionId"`
-			TargetInfo struct {
-				TargetID string `json:"targetId"`
-				Type     string `json:"type"`
-			} `json:"targetInfo"`
-		}
-		if json.Unmarshal(ev.Params, &p) == nil && p.TargetInfo.Type == "page" {
-			m.stateMu.Lock()
-			mainTarget := m.targetID
-			cdp := m.cdp
-			m.stateMu.Unlock()
-			if mainTarget != "" && p.TargetInfo.TargetID != "" && p.TargetInfo.TargetID != mainTarget && cdp != nil {
-				go func(tid string) {
-					defer crash.Recover()
-					cCtx, cancel := context.WithTimeout(connCtx, 2*time.Second)
-					defer cancel()
-					_ = cdp.Call(cCtx, "", "Target.closeTarget", map[string]any{"targetId": tid}, nil)
-				}(p.TargetInfo.TargetID)
-			}
-		}
+		m.closePopup(connCtx, ev)
 
 	case "Runtime.consoleAPICalled":
 		var p struct {
@@ -807,9 +623,8 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 		var p struct {
 			RequestID string `json:"requestId"`
 			Response  struct {
-				URL             string `json:"url"`
-				Status          int    `json:"status"`
-				RemoteIPAddress string `json:"remoteIPAddress"`
+				URL    string `json:"url"`
+				Status int    `json:"status"`
 			} `json:"response"`
 		}
 		if json.Unmarshal(ev.Params, &p) == nil {
@@ -819,38 +634,13 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 			if p.Response.Status >= 400 {
 				m.console.add(fmt.Sprintf("[network HTTP %d] %s", p.Response.Status, safeURL))
 			}
-			cdp := m.cdp
-			sid := m.sessionID
-			op := m.activeOp
 			m.stateMu.Unlock()
-
-			if !m.checkRemoteIPAllowed(p.Response.RemoteIPAddress) {
-				err := fmt.Errorf("%w: remote IP %s is non-public", httpclient.ErrDisallowedAddress, p.Response.RemoteIPAddress)
-				op.recordBlocked(err)
-				m.stateMu.Lock()
-				m.console.add(fmt.Sprintf("[network blocked] %s resolved to non-public IP", safeURL))
-				m.stateMu.Unlock()
-				if cdp != nil && sid != "" {
-					go func() {
-						defer crash.Recover()
-						rCtx, cancel := context.WithTimeout(connCtx, 2*time.Second)
-						defer cancel()
-						_ = cdp.Call(rCtx, sid, "Page.navigate", map[string]any{"url": "about:blank"}, nil)
-					}()
-				}
-			}
 		}
 	}
 }
 
 func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp, ev cdpEvent) {
-	var paused struct {
-		RequestID    string `json:"requestId"`
-		ResourceType string `json:"resourceType"`
-		Request      struct {
-			URL string `json:"url"`
-		} `json:"request"`
-	}
+	var paused pausedRequest
 	if err := json.Unmarshal(ev.Params, &paused); err != nil || paused.RequestID == "" {
 		return
 	}
@@ -861,15 +651,17 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 	if sid == "" {
 		sid = m.sessionID
 	}
+	// Chrome gives a page's main frame the ID of its target.
+	inFrame := paused.FrameID != "" && paused.FrameID != m.targetID
 	m.stateMu.Unlock()
 	if cdp == nil {
 		return
 	}
 
+	isDoc := paused.ResourceType == "" || strings.EqualFold(paused.ResourceType, "Document")
 	failReq := func(cause error) {
-		isDoc := paused.ResourceType == "" || strings.EqualFold(paused.ResourceType, "Document")
 		if isDoc {
-			op.recordBlocked(cause)
+			op.recordBlocked(cause, inFrame)
 		}
 		m.stateMu.Lock()
 		m.console.add(fmt.Sprintf("[network blocked] %s", httpclient.RedactURL(paused.Request.URL)))
@@ -884,11 +676,18 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 	}
 
 	continueReq := func() {
+		m.letThrough(isDoc, inFrame)
 		cCtx, cancel := context.WithTimeout(connCtx, 3*time.Second)
 		defer cancel()
 		_ = cdp.Call(cCtx, sid, "Fetch.continueRequest", map[string]any{
 			"requestId": paused.RequestID,
 		}, nil)
+	}
+
+	evalCtx := liveContext(connCtx, op)
+	if paused.answered() {
+		m.passOnDocument(evalCtx, cdp, sid, &paused, failReq)
+		return
 	}
 
 	rawURL := strings.TrimSpace(paused.Request.URL)
@@ -901,10 +700,6 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 		return
 	}
 
-	evalCtx := connCtx
-	if op != nil && op.ctx != nil && op.ctx.Err() == nil {
-		evalCtx = op.ctx
-	}
 	checkCtx, cancel := context.WithTimeout(evalCtx, 5*time.Second)
 	parsedURL, err := m.validateTargetURL(checkCtx, rawURL)
 	cancel()
@@ -1004,6 +799,8 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}
 
 	initialDom, _ := config.NormalizeDomain(parsedURL.Hostname())
+	ctx, navCtx, cancel := withBudget(ctx, m.opts.LoadTimeout)
+	defer cancel()
 	op := &activeBrowserOp{
 		ctx:             ctx,
 		ac:              ac,
@@ -1014,18 +811,17 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	m.stateMu.Lock()
 	m.refs = nil
 	m.activeOp = op
+	m.leaving = false
 	m.stateMu.Unlock()
 	defer func() {
 		op.fetches.wait()
 		m.setOp(nil)
 	}()
 
-	loadCh := m.subscribeLoad()
-	navCtx, cancel := context.WithTimeout(ctx, m.opts.LoadTimeout)
-	defer cancel()
-
+	watch := m.watchLoad()
 	var navResp struct {
 		FrameID   string `json:"frameId"`
+		LoaderID  string `json:"loaderId"`
 		ErrorText string `json:"errorText"`
 	}
 	err = cdp.Call(navCtx, sid, "Page.navigate", map[string]any{
@@ -1034,14 +830,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	op.fetches.wait()
 
 	if blocked := op.takeBlocked(); blocked != nil {
-		if out, abortErr, ok := classifyBrowserPolicyError("browser_open", blocked, ctx); ok {
-			return out, abortErr
-		}
-		return tools.CallOutput{
-			Content: "browser_open blocked: " + ui.ClipOneLine(blocked.Error(), 220),
-			Summary: "blocked",
-			IsError: true,
-		}, nil
+		return blockedResult(ctx, "browser_open", "browser_open blocked", blocked)
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -1061,21 +850,20 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		}, nil
 	}
 
-	select {
-	case <-loadCh:
-	case <-navCtx.Done():
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return tools.CallOutput{}, ctxErr
-		}
-		// Bounded load timeout elapsed: proceed to inspect committed page if valid.
+	opened := m.awaitOpened(navCtx, watch, navResp.LoaderID)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return tools.CallOutput{}, ctxErr
 	}
 
-	title, finalURL, verifyOut := m.verifyCommittedPage(navCtx, ac, cdp, sid, "browser_open")
+	// navCtx is used up when the load limit ended the wait.
+	verifyCtx, cancelVerify := nextLimit(ctx, m.opts.CallTimeout)
+	defer cancelVerify()
+	title, finalURL, verifyOut := m.verifyCommittedPage(verifyCtx, ac, cdp, sid, "browser_open")
 	if verifyOut != nil {
-		return *verifyOut, nil
-	}
-	if finalURL == "" || finalURL == "about:blank" {
-		finalURL = parsedURL.String()
+		if out, ok := m.openedAndLeaving(ctx, ac, op, verifyOut); ok {
+			return out, nil
+		}
+		return *verifyOut, ctx.Err()
 	}
 
 	safeTitle := ui.ClipOneLine(title, 200)
@@ -1084,7 +872,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}
 
 	return tools.CallOutput{
-		Content: "Opened the page; use browser_snapshot to inspect interactive elements.\n" + untrustedPageBlock(finalURL, title, ""),
+		Content: opened + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, ""),
 		Summary: safeTitle,
 	}, nil
 }
@@ -1115,7 +903,7 @@ func (m *Manager) Snapshot(ctx context.Context, ac tools.AgentContext) (tools.Ca
 
 	title, curURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_snapshot")
 	if verifyOut != nil {
-		return *verifyOut, nil
+		return *verifyOut, ctx.Err()
 	}
 
 	var axResp struct {
@@ -1180,12 +968,12 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 	}
 	backendID := target.backendNodeID
 
-	callCtx, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
+	ctx, callCtx, cancel := withBudget(ctx, m.opts.CallTimeout)
 	defer cancel()
 
 	_, curURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_click")
 	if verifyOut != nil {
-		return *verifyOut, nil
+		return *verifyOut, ctx.Err()
 	}
 
 	initialDom := ""
@@ -1238,12 +1026,7 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 		hookAsk = ""
 	}
 	if hookAsk != "" {
-		confirmer, _ := m.opts.Approver.(tools.HookAskConfirmer)
-		var notify func(string)
-		if m.opts.NotifyApproval != nil {
-			notify = func(msg string) { m.opts.NotifyApproval(ctx, msg) }
-		}
-		if out, err := tools.ConfirmHookAsk(ctx, confirmer, notify, "browser_click", "browser_click "+ref, hookAsk); err != nil || out != nil {
+		if out, err := m.confirmHookAsk(ctx, ref, hookAsk); err != nil || out != nil {
 			if err != nil {
 				return tools.CallOutput{}, err
 			}
@@ -1266,16 +1049,8 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 
 	_ = cdp.Call(callCtx, sid, "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": backendID}, nil)
 
-	clicked, clickErr := m.dispatchMouseClick(callCtx, cdp, sid, backendID)
-	if !clicked && objID != "" {
-		clickErr = cdp.Call(callCtx, sid, "Runtime.callFunctionOn", map[string]any{
-			"objectId":            objID,
-			"functionDeclaration": `function() { if (typeof this.click === "function") { this.click(); } }`,
-			"returnByValue":       true,
-		}, nil)
-		clicked = clickErr == nil
-	}
-	if !clicked {
+	sent, clickErr := m.sendClick(callCtx, cdp, sid, backendID, objID)
+	if !sent {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return tools.CallOutput{}, ctxErr
 		}
@@ -1300,22 +1075,19 @@ func (m *Manager) Click(ctx context.Context, ac tools.AgentContext, rawRef strin
 	op.fetches.wait()
 
 	if blocked := op.takeBlocked(); blocked != nil {
-		if out, abortErr, ok := classifyBrowserPolicyError("browser_click", blocked, ctx); ok {
-			return out, abortErr
-		}
-		return tools.CallOutput{
-			Content: "browser_click blocked: " + ui.ClipOneLine(blocked.Error(), 220),
-			Summary: "blocked",
-			IsError: true,
-		}, nil
+		out, err := blockedResult(ctx, "browser_click", "browser_click blocked", blocked)
+		return afterClick(ref, out), err
 	}
 
 	title, afterURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_click")
 	if verifyOut != nil {
-		return *verifyOut, nil
+		if verifyOut.Summary == pageNotResponding {
+			return unansweredClick(ref, op.note()), ctx.Err()
+		}
+		return *verifyOut, ctx.Err()
 	}
 	return tools.CallOutput{
-		Content: fmt.Sprintf("Clicked [%s]; the page is now:\n%s", ref, untrustedPageBlock(afterURL, title, "")),
+		Content: fmt.Sprintf("Clicked [%s]%s; the page is now:\n%s", ref, op.note(), untrustedPageBlock(afterURL, title, "")),
 		Summary: "clicked " + ref,
 	}, nil
 }
@@ -1364,12 +1136,12 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		zap.Bool("submit", submit),
 	)
 
-	callCtx, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
+	ctx, callCtx, cancel := withBudget(ctx, m.opts.CallTimeout)
 	defer cancel()
 
 	_, curURL, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_type")
 	if verifyOut != nil {
-		return *verifyOut, nil
+		return *verifyOut, ctx.Err()
 	}
 
 	initialDom := ""
@@ -1452,14 +1224,8 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		}
 		op.fetches.wait()
 		if blocked := op.takeBlocked(); blocked != nil {
-			if out, abortErr, ok := classifyBrowserPolicyError("browser_type", blocked, ctx); ok {
-				return out, abortErr
-			}
-			return tools.CallOutput{
-				Content: "browser_type submit blocked: " + ui.ClipOneLine(blocked.Error(), 220),
-				Summary: "blocked",
-				IsError: true,
-			}, nil
+			out, err := blockedResult(ctx, "browser_type", "browser_type submit blocked", blocked)
+			return afterClick(ref, out), err
 		}
 	}
 
@@ -1471,7 +1237,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		sum += " + Enter"
 	}
 	return tools.CallOutput{
-		Content: action,
+		Content: action + op.note(),
 		Summary: sum,
 	}, nil
 }
@@ -1509,7 +1275,7 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 	defer cancel()
 
 	if _, _, verifyOut := m.verifyCommittedPage(callCtx, ac, cdp, sid, "browser_screenshot"); verifyOut != nil {
-		return *verifyOut, nil
+		return *verifyOut, ctx.Err()
 	}
 
 	var shotResp struct {
@@ -1777,42 +1543,13 @@ func (m *Manager) inspectElementTargets(ctx context.Context, cdp *cdpClient, sid
 	return objectID, hrefs
 }
 
-func (m *Manager) dispatchMouseClick(ctx context.Context, cdp *cdpClient, sid string, backendID int64) (bool, error) {
-	var boxResp struct {
-		Model struct {
-			Border []float64 `json:"border"`
-		} `json:"model"`
+// checkAddress applies the policy to an address a page is on, without asking.
+func (m *Manager) checkAddress(ctx context.Context, ac tools.AgentContext, toolName, pageURL string) error {
+	parsed, err := m.validateTargetURL(ctx, pageURL)
+	if err != nil {
+		return err
 	}
-	if err := cdp.Call(ctx, sid, "DOM.getBoxModel", map[string]any{
-		"backendNodeId": backendID,
-	}, &boxResp); err != nil {
-		return false, err
-	}
-	b := boxResp.Model.Border
-	if len(b) < 8 {
-		return false, errors.New("empty box model")
-	}
-	minX := slices.Min([]float64{b[0], b[2], b[4], b[6]})
-	maxX := slices.Max([]float64{b[0], b[2], b[4], b[6]})
-	minY := slices.Min([]float64{b[1], b[3], b[5], b[7]})
-	maxY := slices.Max([]float64{b[1], b[3], b[5], b[7]})
-	if maxX <= minX || maxY <= minY {
-		return false, errors.New("zero-area element")
-	}
-	cx := (b[0] + b[2] + b[4] + b[6]) / 4.0
-	cy := (b[1] + b[3] + b[5] + b[7]) / 4.0
-
-	events := []map[string]any{
-		{"type": "mouseMoved", "x": cx, "y": cy},
-		{"type": "mousePressed", "x": cx, "y": cy, "button": "left", "clickCount": 1},
-		{"type": "mouseReleased", "x": cx, "y": cy, "button": "left", "clickCount": 1},
-	}
-	for _, ev := range events {
-		if err := cdp.Call(ctx, sid, "Input.dispatchMouseEvent", ev, nil); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
+	return m.authorizeDomain(ctx, ac, toolName, parsed, false, false, "")
 }
 
 func (m *Manager) verifyCommittedPage(
@@ -1829,9 +1566,11 @@ func (m *Manager) verifyCommittedPage(
 			} `json:"frame"`
 		} `json:"frameTree"`
 	}
-	if err := cdp.Call(ctx, sid, "Page.getFrameTree", nil, &treeResp); err == nil {
-		pageURL = strings.TrimSpace(treeResp.FrameTree.Frame.URL)
+	// An address that cannot be read cannot be checked against the policy.
+	if err := cdp.Call(ctx, sid, "Page.getFrameTree", nil, &treeResp); err != nil {
+		return "", "", notResponding(toolName, err)
 	}
+	pageURL = strings.TrimSpace(treeResp.FrameTree.Frame.URL)
 
 	var evalResp struct {
 		Result struct {
@@ -1839,19 +1578,10 @@ func (m *Manager) verifyCommittedPage(
 		} `json:"result"`
 	}
 	if err := cdp.Call(ctx, sid, "Runtime.evaluate", map[string]any{
-		"expression":    `JSON.stringify({title: String(document.title || ""), url: String(location.href || "")})`,
+		"expression":    `String(document.title || "")`,
 		"returnByValue": true,
-	}, &evalResp); err == nil && evalResp.Result.Value != "" {
-		var meta struct {
-			Title string `json:"title"`
-			URL   string `json:"url"`
-		}
-		if json.Unmarshal([]byte(evalResp.Result.Value), &meta) == nil {
-			title = meta.Title
-			if pageURL == "" {
-				pageURL = strings.TrimSpace(meta.URL)
-			}
-		}
+	}, &evalResp); err == nil {
+		title = evalResp.Result.Value
 	}
 
 	if pageURL == "" || pageURL == "about:blank" {
@@ -1859,9 +1589,10 @@ func (m *Manager) verifyCommittedPage(
 	}
 
 	// Verify the active committed frame URL never escaped scheme/IP/domain policy.
-	parsed, err := m.validateTargetURL(ctx, pageURL)
-	if err == nil {
-		err = m.authorizeDomain(ctx, ac, toolName, parsed, false, false, "")
+	err := m.checkAddress(ctx, ac, toolName, pageURL)
+	if err != nil && ctx.Err() != nil {
+		// The time ran out before the check did: that says nothing of the URL.
+		return "", "", notResponding(toolName, context.Cause(ctx))
 	}
 	if err != nil {
 		_ = cdp.Call(ctx, sid, "Page.navigate", map[string]any{"url": "about:blank"}, nil)
