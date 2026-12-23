@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -960,7 +961,8 @@ func TestSearchGlobAndGrepConfinedToOSRoot(t *testing.T) {
 	if strings.Contains(globOut.Content, ".kode/worktrees") {
 		t.Errorf("glob listed a sub-agent worktree:\n%s", globOut.Content)
 	}
-	if strings.Contains(globOut.Content, "escaped.go") {
+	// The link may be named as not searched, never listed as a file.
+	if slices.Contains(strings.Split(globOut.Content, "\n"), "internal/svc/escaped.go") {
 		t.Errorf("glob must not include symlinks escaping workspace:\n%s", globOut.Content)
 	}
 
@@ -974,7 +976,8 @@ func TestSearchGlobAndGrepConfinedToOSRoot(t *testing.T) {
 	if strings.Contains(grepOut.Content, "in worktree") {
 		t.Errorf("grep searched a sub-agent worktree:\n%s", grepOut.Content)
 	}
-	if strings.Contains(grepOut.Content, "needle_secret") || strings.Contains(grepOut.Content, "outside") {
+	if strings.Contains(grepOut.Content, "needle_secret") || strings.Contains(grepOut.Content, "needle_target outside") ||
+		strings.Contains(grepOut.Content, "escaped.go:") {
 		t.Errorf("grep leaked .git or symlinked outside file:\n%s", grepOut.Content)
 	}
 }

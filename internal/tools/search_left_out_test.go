@@ -42,6 +42,23 @@ func TestSearchToolsSayWhatTheyDidNotSearch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// "needle" after a byte order mark, two bytes a letter.
+	utf16File := func(t *testing.T, e searchEnv) {
+		e.write(t, "le.sql", "\xff\xfen\x00e\x00e\x00d\x00l\x00e\x00")
+		e.write(t, "be.sql", "\xfe\xff\x00n\x00e\x00e\x00d\x00l\x00e")
+	}
+	outwardLinks := func(t *testing.T, e searchEnv) {
+		outside := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outside, "out.txt"), []byte("needle\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for name, target := range map[string]string{"x.txt": filepath.Join(outside, "out.txt"), "shared": outside} {
+			if err := os.Symlink(target, filepath.Join(e.ws.WorktreeRoot, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	linksOut := []string{"not searched", "x.txt (link leading outside the workspace)", "shared (link leading outside the workspace)"}
 	grep := map[string]any{"pattern": "needle"}
 	grepPath := func(p string) map[string]any { return map[string]any{"pattern": "needle", "path": p} }
 
@@ -69,6 +86,9 @@ func TestSearchToolsSayWhatTheyDidNotSearch(t *testing.T) {
 		{"include that names no file", func(t *testing.T, e searchEnv) { e.write(t, "a.ts", "needle\n") },
 			"grep", map[string]any{"pattern": "needle", "include": "*.ts,*.tsx"},
 			[]string{"no files to search matching include *.ts,*.tsx"}, "no matches found"},
+		{"UTF-16 text in the walk", utf16File, "grep", grep, []string{"not searched", "le.sql (UTF-16 text)", "be.sql (UTF-16 text)"}, ""},
+		{"links leading outside", outwardLinks, "grep", grep, linksOut, "out.txt"},
+		{"links leading outside in glob", outwardLinks, "glob", map[string]any{"pattern": "**/*"}, linksOut, "out.txt"},
 		{"nothing left out", func(t *testing.T, e searchEnv) { e.write(t, "empty.txt", "") },
 			"grep", grep, []string{"no matches found"}, "not searched"},
 	} {
@@ -86,5 +106,18 @@ func TestSearchToolsSayWhatTheyDidNotSearch(t *testing.T) {
 				t.Errorf("%s %v: %q, want no %q in it", tc.tool, tc.args, out.Content, tc.not)
 			}
 		})
+	}
+}
+
+// A link the read rules refuse is counted, never named.
+func TestSearchToolsDoNotNameADeniedOutwardLink(t *testing.T) {
+	t.Parallel()
+	e := newSearchEnv(t, []string{"vault"}, nil)
+	if err := os.Symlink(t.TempDir(), filepath.Join(e.ws.WorktreeRoot, "vault")); err != nil {
+		t.Fatal(err)
+	}
+	out := e.run(context.Background(), t, "grep", map[string]any{"pattern": "needle"})
+	if strings.Contains(out.Content, "vault") || !strings.Contains(out.Content, "left out by deny rules: 1 paths") {
+		t.Errorf("grep = %q, want one path left out and no name", out.Content)
 	}
 }

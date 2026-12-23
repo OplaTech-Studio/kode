@@ -333,6 +333,10 @@ func readGrepTarget(root *os.Root, relOS string) (data []byte, why string) {
 		return nil, "unreadable"
 	case len(data) > maxGrepFileSize:
 		return nil, fmt.Sprintf("over %d MiB", maxGrepFileSize>>20)
+	// A byte order mark says it is text, which the pattern cannot match as
+	// bytes, so unlike a binary it is worth naming.
+	case bytes.HasPrefix(data, []byte{0xff, 0xfe}), bytes.HasPrefix(data, []byte{0xfe, 0xff}):
+		return nil, "UTF-16 text"
 	case bytes.IndexByte(data[:min(len(data), grepBinarySniffSize)], 0) >= 0:
 		return nil, binaryFile
 	}
@@ -506,6 +510,9 @@ func (s *sharedFSState) skipEntry(auth *agent.Authorizer, slashRel string, d fs.
 	// inherit their directory's verdict.
 	isLink := d.Type()&fs.ModeSymlink != 0
 	if (d.IsDir() || isLink) && s.searchHidden(slashRel, d.Name()) {
+		if isLink {
+			s.noteOutwardLink(auth, slashRel, out)
+		}
 		return true
 	}
 	if dec, _ := auth.CheckRead(slashRel); dec == agent.DecisionDeny {
@@ -522,6 +529,20 @@ func (s *sharedFSState) skipEntry(auth *agent.Authorizer, slashRel string, d fs.
 		return true
 	}
 	return false
+}
+
+// noteOutwardLink reports a link the search does not follow because it leads
+// out of the workspace, so an empty result is not read as "it does not exist".
+func (s *sharedFSState) noteOutwardLink(auth *agent.Authorizer, slashRel string, out *walkedFiles) {
+	loc, err := s.locate(filepath.FromSlash(slashRel))
+	if err != nil || loc.InWorktree || loc.InKodeHome || loc.InGitMetadata {
+		return
+	}
+	if dec, _ := auth.CheckRead(slashRel); dec == agent.DecisionDeny || s.resolvedReadDeny(auth, loc) != "" {
+		out.denied++
+		return
+	}
+	out.unsearched = append(out.unsearched, slashRel+" (link leading outside the workspace)")
 }
 
 // WorktreesDir is where kode puts sub-agent git worktrees, relative to
