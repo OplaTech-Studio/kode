@@ -95,6 +95,10 @@ linters:
           msg: "use internal/logging instead of stdlib log"
         - pattern: '^slog\.(Debug|Info|Warn|Error|Log|LogAttrs|DebugContext|InfoContext|WarnContext|ErrorContext|Default|SetDefault)$'
           msg: "use internal/logging instead of the log/slog default logger, which writes to stderr"
+        - pattern: '^slog\.With$'
+          msg: "use internal/logging instead of the log/slog default logger, which writes to stderr"
+        - pattern: '^zap\.(NewProduction|NewDevelopment|NewExample|NewProductionConfig|NewDevelopmentConfig)$'
+          msg: "use internal/logging; the loggers these zap constructors build write to the terminal"
         - pattern: '^os\.(Getenv|LookupEnv|Environ)$'
           msg: "only internal/config may read environment variables"
         - pattern: '^(syscall|unix)\.(Getenv|Environ)$'

@@ -48,7 +48,28 @@ func reported(report, file, text string) bool {
 func TestLinterConfigRejectsEffectsOutsideTheirOwner(t *testing.T) {
 	report := lintModule(t, map[string]string{
 		"go.mod": "module github.com/OplaTech-Studio/kode\n\ngo 1.26\n\n" +
-			"require golang.org/x/sys v0.0.0\n\nreplace golang.org/x/sys => ./fakesys\n",
+			"require golang.org/x/sys v0.0.0\n\nreplace golang.org/x/sys => ./fakesys\n" +
+			"require go.uber.org/zap v0.0.0\n\nreplace go.uber.org/zap => ./fakezap\n",
+		"fakezap/go.mod": "module go.uber.org/zap\n\ngo 1.26\n",
+		"fakezap/zap.go": "package zap\n\nfunc NewProduction() {}\n\nfunc NewDevelopment() {}\n\nfunc NewExample() {}\n\n" +
+			"func NewProductionConfig() {}\n\nfunc NewDevelopmentConfig() {}\n",
+		"internal/textutil/loud.go": `package textutil
+
+import (
+	"log/slog"
+
+	"go.uber.org/zap"
+)
+
+func init() {
+	slog.With("part", "x").Info("boom")
+	zap.NewProduction()
+	zap.NewDevelopment()
+	zap.NewExample()
+	zap.NewProductionConfig()
+	zap.NewDevelopmentConfig()
+}
+`,
 		"fakesys/go.mod":             "module golang.org/x/sys\n\ngo 1.26\n",
 		"fakesys/execabs/execabs.go": "package execabs\n\nfunc Command(name string) string { return name }\n",
 		"cmd/kode/main.go":           "package main\n\nimport \"context\"\n\nfunc main() { use(context.Background()) }\n\nfunc use(context.Context) {}\n",
@@ -112,6 +133,12 @@ func init() {
 		{"internal/crash/out.go", "import 'flag' is not allowed"},
 		{"internal/textutil/client.go", "`http.Client`"},
 		{"internal/textutil/client.go", "`execabs.Command`"},
+		{"internal/textutil/loud.go", "`slog.With`"},
+		{"internal/textutil/loud.go", "`zap.NewProduction`"},
+		{"internal/textutil/loud.go", "`zap.NewDevelopment`"},
+		{"internal/textutil/loud.go", "`zap.NewExample`"},
+		{"internal/textutil/loud.go", "`zap.NewProductionConfig`"},
+		{"internal/textutil/loud.go", "`zap.NewDevelopmentConfig`"},
 	} {
 		if !reported(report, want.file, want.text) {
 			t.Errorf("%s: %s is not reported", want.file, want.text)

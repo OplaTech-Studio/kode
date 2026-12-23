@@ -179,7 +179,12 @@ var terminalRefs = map[string]map[string]bool{
 	pkgSlog: {
 		"Debug": true, "Info": true, "Warn": true, "Error": true, "Log": true, "LogAttrs": true,
 		"DebugContext": true, "InfoContext": true, "WarnContext": true, "ErrorContext": true,
-		"Default": true, "SetDefault": true,
+		"Default": true, "SetDefault": true, "With": true,
+	},
+	// Each of these builds a logger that writes to stderr or stdout.
+	"go.uber.org/zap": {
+		"NewProduction": true, "NewDevelopment": true, "NewExample": true,
+		"NewProductionConfig": true, "NewDevelopmentConfig": true,
 	},
 }
 
@@ -658,6 +663,57 @@ func TestRepositoryScanRunsEveryFileGate(t *testing.T) {
 	}
 }
 
+// terminalCases each reach the terminal from a package that may not.
+var terminalCases = []struct {
+	name string
+	src  string
+}{
+	{"os.Stderr", `import "os"
+func leak() { _, _ = os.Stderr.WriteString("boom") }`},
+	{"aliased os", `import xos "os"
+func leak() { _, _ = xos.Stdout.WriteString("boom") }`},
+	{"dot-imported os", `import . "os"
+func leak() { _, _ = Stdout.WriteString("boom") }`},
+	{"os.NewFile on fd 1", `import "os"
+func leak() { _, _ = os.NewFile(1, "out").WriteString("boom") }`},
+	{"os.NewFile method value", `import "os"
+var mk = os.NewFile`},
+	{"os.OpenFile of /dev/tty", `import "os"
+func leak() { f, _ := os.OpenFile("/dev/tty", os.O_WRONLY, 0); _ = f }`},
+	{"os.Open of /dev/stderr", `import "os"
+func leak() { f, _ := os.Open("/dev/stderr"); _ = f }`},
+	{"syscall.Write to fd 2", `import "syscall"
+func leak() { _, _ = syscall.Write(2, []byte("boom")) }`},
+	{"syscall.Stdout", `import "syscall"
+var fd = syscall.Stdout`},
+	{"unix.Write to fd 1", `import "golang.org/x/sys/unix"
+func leak() { _, _ = unix.Write(int(1), []byte("boom")) }`},
+	{"unix.Stderr", `import sys "golang.org/x/sys/unix"
+var fd = sys.Stderr`},
+	{"println builtin", `func leak() { println("boom") }`},
+	{"print builtin", `func leak() { print("boom") }`},
+	{"log.Default", `import "log"
+func leak() { log.Default().Print("boom") }`},
+	{"aliased log.Printf", `import stdlog "log"
+func leak() { stdlog.Printf("boom") }`},
+	{"slog package-level output", `import "log/slog"
+func leak() { slog.Info("boom") }`},
+	{"slog component logger on the default", `import "log/slog"
+var log = slog.With("part", "x")`},
+	{"zap production logger", `import "go.uber.org/zap"
+func leak() { l, _ := zap.NewProduction(); l.Info("boom") }`},
+	{"zap development logger", `import "go.uber.org/zap"
+func leak() { l, _ := zap.NewDevelopment(); l.Info("boom") }`},
+	{"zap example logger", `import "go.uber.org/zap"
+func leak() { zap.NewExample().Info("boom") }`},
+	{"zap production config", `import "go.uber.org/zap"
+func leak() { _ = zap.NewProductionConfig() }`},
+	{"zap development config", `import z "go.uber.org/zap"
+func leak() { _ = z.NewDevelopmentConfig() }`},
+	{"aliased fmt.Println", `import f "fmt"
+func leak() { f.Println("boom") }`},
+}
+
 // TestArchitectureGatesRejectViolations is the negative gate test suite: it feeds
 // synthetic rule violations into each gate to prove that no gate silently passes
 // broken code.
@@ -681,43 +737,6 @@ func TestArchitectureGatesRejectViolations(t *testing.T) {
 		return out
 	}
 
-	terminalCases := []struct {
-		name string
-		src  string
-	}{
-		{"os.Stderr", `import "os"
-func leak() { _, _ = os.Stderr.WriteString("boom") }`},
-		{"aliased os", `import xos "os"
-func leak() { _, _ = xos.Stdout.WriteString("boom") }`},
-		{"dot-imported os", `import . "os"
-func leak() { _, _ = Stdout.WriteString("boom") }`},
-		{"os.NewFile on fd 1", `import "os"
-func leak() { _, _ = os.NewFile(1, "out").WriteString("boom") }`},
-		{"os.NewFile method value", `import "os"
-var mk = os.NewFile`},
-		{"os.OpenFile of /dev/tty", `import "os"
-func leak() { f, _ := os.OpenFile("/dev/tty", os.O_WRONLY, 0); _ = f }`},
-		{"os.Open of /dev/stderr", `import "os"
-func leak() { f, _ := os.Open("/dev/stderr"); _ = f }`},
-		{"syscall.Write to fd 2", `import "syscall"
-func leak() { _, _ = syscall.Write(2, []byte("boom")) }`},
-		{"syscall.Stdout", `import "syscall"
-var fd = syscall.Stdout`},
-		{"unix.Write to fd 1", `import "golang.org/x/sys/unix"
-func leak() { _, _ = unix.Write(int(1), []byte("boom")) }`},
-		{"unix.Stderr", `import sys "golang.org/x/sys/unix"
-var fd = sys.Stderr`},
-		{"println builtin", `func leak() { println("boom") }`},
-		{"print builtin", `func leak() { print("boom") }`},
-		{"log.Default", `import "log"
-func leak() { log.Default().Print("boom") }`},
-		{"aliased log.Printf", `import stdlog "log"
-func leak() { stdlog.Printf("boom") }`},
-		{"slog package-level output", `import "log/slog"
-func leak() { slog.Info("boom") }`},
-		{"aliased fmt.Println", `import f "fmt"
-func leak() { f.Println("boom") }`},
-	}
 	for _, tc := range terminalCases {
 		t.Run("terminal gate rejects "+tc.name, func(t *testing.T) {
 			t.Parallel()
