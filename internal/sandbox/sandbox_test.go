@@ -404,6 +404,8 @@ func TestSeatbeltProfileLocalDebugStaysInsideTheSandbox(t *testing.T) {
 		`(allow sysctl-read (sysctl-name "machdep.virtual_address_size"))`,
 		`(allow network-outbound (remote ip "localhost:*"))`,
 		"unix-socket",
+		"pseudo-tty",
+		`(require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty"))`,
 	}
 	for _, rule := range debugRules {
 		if strings.Contains(plain, rule) {

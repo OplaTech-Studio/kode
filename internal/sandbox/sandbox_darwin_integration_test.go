@@ -376,3 +376,48 @@ func TestSandboxedDetachedProcessDoesNotOutliveItsCommand(t *testing.T) {
 		t.Errorf("a concurrent sandboxed command was killed: code=%d out=%q", res.ExitCode, res.Stdout)
 	}
 }
+
+// The user's terminals stay out of reach: a command could type into them, or read
+// what the user types. A debugger may use the ones it makes for the program.
+func TestSandboxedCommandCannotReachTheUsersTerminals(t *testing.T) {
+	t.Parallel()
+	f := newDarwinFixture(t)
+	name := filepath.Join(f.base, "tty")
+	outside := exec.Command("/usr/bin/script", "-q", filepath.Join(f.base, "typescript"), "/bin/sh", "-c", `tty > "$0.part"; mv "$0.part" "$0"; sleep 30`, name)
+	stdin, err := outside.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outside.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = outside.Process.Kill()
+		_ = stdin.Close()
+		_ = outside.Wait()
+	})
+	if !waitForFile(name, 5*time.Second) {
+		t.Fatal("no terminal was made outside the sandbox")
+	}
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tty := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(tty, "/dev/ttys") {
+		t.Fatalf("tty = %q", tty)
+	}
+	for _, debug := range []bool{false, true} {
+		f.policy.AllowLocalDebug = debug
+		for _, script := range []string{`echo injected > "$1"`, `head -c 1 < "$1"`, `exec 3<> "$1"`} {
+			res := run(t, f.sandboxed(t, "/bin/sh", "-c", script, "sh", tty))
+			if res.ExitCode == 0 || !strings.Contains(string(res.Stderr), "not permitted") {
+				t.Errorf("debugger %v: %s on %s: code=%d out=%q err=%q", debug, script, tty, res.ExitCode, res.Stdout, res.Stderr)
+			}
+		}
+		res := run(t, f.sandboxed(t, "/usr/bin/script", "-q", "/dev/null", "/bin/echo", "from a terminal"))
+		if made := res.ExitCode == 0 && strings.Contains(string(res.Stdout), "from a terminal"); made != debug {
+			t.Errorf("debugger %v: a terminal of its own: code=%d out=%q err=%q", debug, res.ExitCode, res.Stdout, res.Stderr)
+		}
+	}
+}

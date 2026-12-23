@@ -84,7 +84,8 @@ func RunHelper(args []string) (int, error) {
 }
 
 func applyLandlock(policy Policy) error {
-	var canonDenies []string
+	// What is typed into the user's terminals, the one kode runs in included.
+	canonDenies := []string{"/dev/pts"}
 	for _, d := range policy.DenyReadPaths {
 		if strings.TrimSpace(d) == "" {
 			continue

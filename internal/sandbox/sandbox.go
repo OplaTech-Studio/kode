@@ -43,8 +43,8 @@ type Policy struct {
 	// task ports, and loopback-only sockets for Apple's debugserver stub) while
 	// keeping external network off and workspace write confinement intact.
 	AllowLocalDebug bool `json:"allow_local_debug,omitempty"`
-	// LocalUnixSockets grants outbound AF_UNIX connection to specific local
-	// socket directories owned by kode (for example a 0700 DAP transport dir).
+	// LocalUnixSockets lets commands connect to and listen at AF_UNIX sockets in
+	// directories owned by kode (for example a 0700 DAP transport dir).
 	LocalUnixSockets []string `json:"local_unix_sockets,omitempty"`
 }
 
@@ -204,6 +204,8 @@ const seatbeltBase = `(version 1)
 (allow ipc-posix-sem)
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
 (allow file-read*)
+; what is typed into the user's terminals, the one kode runs in included
+(deny file-read-data (regex #"^/dev/ttys[0-9]+$"))
 (allow file-read* file-write-data file-ioctl
   (literal "/dev/null")
   (literal "/dev/zero")
@@ -245,10 +247,16 @@ const seatbeltNetwork = `(allow network*)
 // debugserver reads machdep.virtual_address_size to strip pointer
 // authentication bits from thread registers; without it every PC it reports
 // still carries the PAC signature and no frame resolves to a function.
+// LLDB reads the program's output from a pseudo-terminal; the extension limits
+// the terminals to those a process in the sandbox made itself. file-read-data is
+// named because the base profile denies it by name, which beats a wildcard.
 const seatbeltLocalDebug = `(allow system-debug)
 (allow mach-priv-task-port (target same-sandbox))
 (allow mach-task-name (target same-sandbox))
 (allow sysctl-read (sysctl-name "machdep.virtual_address_size"))
+(allow pseudo-tty)
+(allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
+(allow file-read* file-read-data file-write* file-ioctl (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
 `
 
 const seatbeltLocalLoopback = `(allow system-socket)
@@ -364,7 +372,8 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 			if escErr != nil {
 				return "", escErr
 			}
-			b.WriteString("(allow network-outbound (remote unix-socket (subpath \"" + esc + "\")))\n")
+			socket := "unix-socket (subpath \"" + esc + "\")"
+			b.WriteString("(allow network-outbound (remote " + socket + "))\n(allow network-bind network-inbound (local " + socket + "))\n")
 		}
 	}
 	if policy.AllowNetwork {
