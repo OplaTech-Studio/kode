@@ -44,24 +44,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/browser:neutralizeClosingTag ~ internal/dap:neutralizeClosingTag",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/browser:neutralizeClosingTag ~ internal/mcp:neutralizeTagCaseInsensitive",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/browser:neutralizeClosingTag ~ internal/tools:neutralizeClosingTagCaseInsensitive",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/codeindex:decodeToolJSON ~ internal/memory:decodeMemoryJSON",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -116,18 +98,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/dap:neutralizeClosingTag ~ internal/mcp:neutralizeTagCaseInsensitive",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/dap:neutralizeClosingTag ~ internal/tools:neutralizeClosingTagCaseInsensitive",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/llm:Router.Compact ~ internal/llm:Router.Fast",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -165,12 +135,6 @@
     {
       "rule": "clone",
       "key": "internal/mcp:httpClient.ListTools ~ internal/mcp:stdioClient.ListTools",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/mcp:neutralizeTagCaseInsensitive ~ internal/tools:neutralizeClosingTagCaseInsensitive",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

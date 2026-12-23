@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -233,8 +234,8 @@ func indentAX(depth int) string { return strings.Repeat("  ", min(depth, 16)) }
 // <untrusted_browser_page>. Every part is TermSafe'd and none can close the
 // wrapper tag, so a hostile title is still data to the model.
 func untrustedPageBlock(rawURL, rawTitle, body string) string {
-	safeURL := neutralizeClosingTag(ui.ClipOneLine(httpclient.RedactURL(rawURL), 512), tagUntrustedBrowserPage)
-	safeTitle := neutralizeClosingTag(ui.ClipOneLine(rawTitle, 200), tagUntrustedBrowserPage)
+	safeURL := textutil.EscapeTag(ui.ClipOneLine(httpclient.RedactURL(rawURL), 512), tagUntrustedBrowserPage)
+	safeTitle := textutil.EscapeTag(ui.ClipOneLine(rawTitle, 200), tagUntrustedBrowserPage)
 
 	var out strings.Builder
 	_, _ = fmt.Fprintf(&out, "<%s url=%q title=%q>\n", tagUntrustedBrowserPage, safeURL, safeTitle)
@@ -397,30 +398,5 @@ func sanitizeUntrustedBlock(raw, tagName string) string {
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "\n")
 	safe := ui.TermSafe(norm)
-	return neutralizeClosingTag(safe, tagName)
-}
-
-func neutralizeClosingTag(s, tagName string) string {
-	lowerTag := strings.ToLower(tagName)
-	var b strings.Builder
-	b.Grow(len(s))
-	i := 0
-	for i < len(s) {
-		lt := strings.IndexByte(s[i:], '<')
-		if lt < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		b.WriteString(s[i : i+lt])
-		pos := i + lt
-		rest := s[pos+1:]
-		trimmed := strings.TrimLeft(rest, " \t/")
-		if len(trimmed) >= len(lowerTag) && strings.EqualFold(trimmed[:len(lowerTag)], lowerTag) {
-			b.WriteString("&lt;")
-		} else {
-			b.WriteByte('<')
-		}
-		i = pos + 1
-	}
-	return b.String()
+	return textutil.EscapeTag(safe, tagName)
 }

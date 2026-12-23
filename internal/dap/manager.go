@@ -26,6 +26,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -1345,7 +1346,7 @@ func truncateRunes(s string, maxRunes int) string {
 func sanitizeInline(s string, maxRunes int) string {
 	collapsed := strings.Join(strings.Fields(s), " ")
 	safe := ui.TermSafe(collapsed)
-	safe = neutralizeClosingTag(safe, untrustedDebuggerTag)
+	safe = textutil.EscapeTag(safe, untrustedDebuggerTag)
 	return truncateRunes(safe, maxRunes)
 }
 
@@ -1353,38 +1354,13 @@ func sanitizeUntrustedDebuggerBody(raw string) string {
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "\n")
 	safe := ui.TermSafe(norm)
-	return neutralizeClosingTag(safe, untrustedDebuggerTag)
+	return textutil.EscapeTag(safe, untrustedDebuggerTag)
 }
 
 func wrapUntrustedDebuggerOutput(source, raw string) string {
 	safeAttr := sanitizeInline(source, 48)
 	safeBody := sanitizeUntrustedDebuggerBody(raw)
 	return fmt.Sprintf("<%s source=%q>\n%s\n</%s>", untrustedDebuggerTag, safeAttr, safeBody, untrustedDebuggerTag)
-}
-
-func neutralizeClosingTag(s, tagName string) string {
-	lowerTag := strings.ToLower(tagName)
-	var b strings.Builder
-	b.Grow(len(s))
-	i := 0
-	for i < len(s) {
-		lt := strings.IndexByte(s[i:], '<')
-		if lt < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		b.WriteString(s[i : i+lt])
-		pos := i + lt
-		rest := s[pos+1:]
-		trimmed := strings.TrimLeft(rest, " \t/")
-		if len(trimmed) >= len(lowerTag) && strings.EqualFold(trimmed[:len(lowerTag)], lowerTag) {
-			b.WriteString("&lt;")
-		} else {
-			b.WriteByte('<')
-		}
-		i = pos + 1
-	}
-	return b.String()
 }
 
 func errorOutput(msg string) tools.CallOutput {
