@@ -306,7 +306,10 @@ type Editor struct {
 	history    []historyEntry
 	onHistory  func(HistoryEntry)
 	pasteCount int
-	paste      openPaste // guarded by inputMu
+	// prompted: a prompt for a message was open before, so input that waits when
+	// the next one opens was typed or pasted during the turn between them.
+	prompted bool
+	paste    openPaste // guarded by inputMu
 
 	pasteImage func(ctx context.Context) (llm.Image, error)
 	attachPath func(path string) (llm.Image, bool)
@@ -1096,13 +1099,14 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 	st.redrawLocked(true)
 	e.mu.Unlock()
 
+	ahead := !transient && e.typedAhead()
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		e.drainPendingResize(st)
 
-		ev, err := e.readInputEvent()
+		ev, err := e.readPromptEvent(st, &ahead)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				e.mu.Lock()
@@ -1432,16 +1436,22 @@ func (e *Editor) readUTF8Text(first byte) inputEvent {
 	return inputEvent{kind: keyText, text: sanitizeInputText(sb.String(), false)}
 }
 
-// escapeFollows reports whether more bytes follow an ESC just read: they are
-// buffered, or arrive within escTimeout. A lone Esc key has nothing after it.
-func (e *Editor) escapeFollows() bool {
+// moreArrives reports whether more input is buffered or arrives within
+// escTimeout. A lone Esc key has nothing after it.
+func (e *Editor) moreArrives() bool {
 	return e.bufIn.Buffered() > 0 || e.src.waitMore(escTimeout)
+}
+
+// applicationKeys are the keys a terminal in application mode sends as ESC O and
+// one byte. The others, such as F1 to F4, are read as an empty key.
+var applicationKeys = map[byte]keyKind{
+	'A': keyUp, 'B': keyDown, 'C': keyRight, 'D': keyLeft, 'H': keyHome, 'F': keyEnd, 'M': keyEnter,
 }
 
 // readEscapeSequence reads what follows an ESC. A lone ESC, or one followed
 // by a byte that starts no sequence (left unread), is the Esc key.
 func (e *Editor) readEscapeSequence() (inputEvent, error) {
-	if !e.escapeFollows() {
+	if !e.moreArrives() {
 		return e.cutOff("\x1b", e.src.canceled())
 	}
 
@@ -1453,7 +1463,7 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 		return inputEvent{}, err
 	}
 
-	if b1 == 'O' {
+	if b1 == 'O' && e.moreArrives() {
 		b2, err := e.bufIn.ReadByte()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -1461,14 +1471,7 @@ func (e *Editor) readEscapeSequence() (inputEvent, error) {
 			}
 			return inputEvent{}, err
 		}
-		switch b2 {
-		case 'H':
-			return inputEvent{kind: keyHome}, nil
-		case 'F':
-			return inputEvent{kind: keyEnd}, nil
-		default:
-			return inputEvent{kind: keyEscape}, nil
-		}
+		return inputEvent{kind: applicationKeys[b2]}, nil
 	}
 
 	if b1 == '\r' || b1 == '\n' {
@@ -1712,73 +1715,6 @@ func atoiPrefix(s string) int {
 		n = n*10 + int(c-'0')
 	}
 	return n
-}
-
-// sanitizeInputText strips terminal control sequences (including ESC and OSC 52
-// payloads) from typed or pasted text so pasted snippets remain clean plaintext.
-func sanitizeInputText(s string, allowNewline bool) string {
-	var out strings.Builder
-	out.Grow(len(s))
-
-	i := 0
-	for i < len(s) {
-		if s[i] == 0x1b {
-			i = skipANSISequence(s, i)
-			continue
-		}
-		r, w := utf8.DecodeRuneInString(s[i:])
-		i += w
-		if r == utf8.RuneError && w == 1 {
-			continue
-		}
-		if r == '\n' && allowNewline {
-			out.WriteByte('\n')
-			continue
-		}
-		if r == '\t' {
-			out.WriteByte('\t')
-			continue
-		}
-		if unicode.IsControl(r) {
-			continue
-		}
-		out.WriteRune(r)
-	}
-	return out.String()
-}
-
-func skipANSISequence(s string, start int) int {
-	i := start + 1
-	if i >= len(s) {
-		return i
-	}
-	switch s[i] {
-	case '[': // CSI: ESC [ ... final byte 0x40..0x7E
-		i++
-		for i < len(s) {
-			c := s[i]
-			i++
-			if c >= 0x40 && c <= 0x7e {
-				break
-			}
-		}
-	case ']': // OSC: ESC ] ... BEL (0x07) or ST (ESC \)
-		i++
-		for i < len(s) {
-			if s[i] == 0x07 {
-				i++
-				break
-			}
-			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-				i += 2
-				break
-			}
-			i++
-		}
-	default:
-		i++
-	}
-	return i
 }
 
 type editSession struct {
@@ -2556,22 +2492,6 @@ func (s *editSession) commandTokenLen() int {
 	return 0
 }
 
-// collapsePasteLocked returns a placeholder for a long paste and remembers the
-// text behind it for this edit.
-func (s *editSession) collapsePasteLocked(text string) string {
-	lines := strings.Count(strings.TrimRight(text, "\n"), "\n") + 1
-	if len(text) <= collapsePasteBytes && lines < collapsePasteLines {
-		return text
-	}
-	s.editor.pasteCount++
-	placeholder := fmt.Sprintf("[Pasted text #%d +%d lines]", s.editor.pasteCount, lines)
-	if s.pastes == nil {
-		s.pastes = make(map[string]string)
-	}
-	s.pastes[placeholder] = text
-	return placeholder
-}
-
 // attachImageLocked inserts an "[Image #N]" placeholder for img at the
 // cursor, or shows a notice when the message already holds the most images.
 func (s *editSession) attachImageLocked(img llm.Image) {
@@ -2586,8 +2506,7 @@ func (s *editSession) attachImageLocked(img llm.Image) {
 		s.notice = fmt.Sprintf("a message takes at most %d images", llm.MaxImagesPerMessage)
 		return
 	}
-	s.editor.imageCount++
-	placeholder := fmt.Sprintf("[Image #%d]", s.editor.imageCount)
+	placeholder := s.newPlaceholder(&s.editor.imageCount, func(n int) string { return fmt.Sprintf("[Image #%d]", n) })
 	s.images = append(s.images, attachedImage{placeholder: placeholder, image: img})
 	s.insertText(placeholder)
 }

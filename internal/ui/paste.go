@@ -3,10 +3,12 @@ package ui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -88,7 +90,7 @@ func ranOn(block []byte) bool {
 // Any other sequence is a key that was typed before the input changed hands.
 func (e *Editor) resumeMarker() (bool, error) {
 	for e.paste.marker < len(pasteStartSeq) {
-		if e.paste.marker == 1 && !e.escapeFollows() {
+		if e.paste.marker == 1 && !e.moreArrives() {
 			if err := e.src.canceled(); err != nil {
 				return false, err
 			}
@@ -208,4 +210,126 @@ func (e *Editor) discardTypeaheadLocked() int {
 		}
 	}
 	return e.tty.FlushInput() + utf8.RuneCount(dropped)
+}
+
+// typedAhead reports, as a prompt opens, whether input that waits came during the
+// turn before it. Outside fullscreen nothing reads the input then, and the
+// terminal does not mark a paste. Input already read came while the last prompt
+// was open, with pastes marked, so it is keys.
+// ponytail: keys left over from the last prompt hide a paste right behind them;
+// count the leftover bytes if that ever happens.
+func (e *Editor) typedAhead() bool {
+	again := e.prompted
+	e.prompted = true
+	return again && !e.screen.Active() && e.bufIn.Buffered() == 0
+}
+
+// readPromptEvent reads the next key of a prompt. While ahead, what waits was
+// typed or pasted before the prompt opened, and an Enter in it only breaks the
+// line when more input follows, as several lines are more likely a paste than
+// messages, or when it would run a command, which asks nobody. Both wait in the
+// box for an Enter pressed at the prompt.
+func (e *Editor) readPromptEvent(st *editSession, ahead *bool) (inputEvent, error) {
+	*ahead = *ahead && e.moreArrives()
+	ev, err := e.readInputEvent()
+	if *ahead && ev.kind == keyEnter && (st.bash || slices.Contains(st.clusters, "\n") || e.moreArrives()) {
+		ev.kind = keyNewline
+	}
+	return ev, err
+}
+
+// sanitizeInputText strips terminal control sequences (including ESC and OSC 52
+// payloads) from typed or pasted text so pasted snippets remain clean plaintext.
+func sanitizeInputText(s string, allowNewline bool) string {
+	var out strings.Builder
+	out.Grow(len(s))
+
+	i := 0
+	for i < len(s) {
+		if s[i] == 0x1b {
+			i = skipANSISequence(s, i)
+			continue
+		}
+		r, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+		if r == utf8.RuneError && w == 1 {
+			continue
+		}
+		if r == '\n' && allowNewline {
+			out.WriteByte('\n')
+			continue
+		}
+		if r == '\t' {
+			out.WriteByte('\t')
+			continue
+		}
+		if unicode.IsControl(r) {
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
+// skipANSISequence returns where the escape sequence at start ends. Of one that
+// is cut short or broken by a control character only the ESC is skipped, so the
+// text after it stays.
+func skipANSISequence(s string, start int) int {
+	i := start + 1
+	if i >= len(s) || s[i] < 0x20 || s[i] > 0x7e {
+		return i
+	}
+	switch s[i] {
+	case '[': // CSI: ESC [ ... final byte 0x40..0x7E
+		for j := i + 1; j < len(s) && s[j] >= 0x20 && s[j] <= 0x7e; j++ {
+			if s[j] >= 0x40 {
+				return j + 1
+			}
+		}
+		return i
+	case ']': // OSC: ESC ] ... BEL (0x07) or ST (ESC \)
+		j := i + 1
+		for j < len(s) && s[j] >= 0x20 {
+			j++
+		}
+		switch {
+		case strings.HasPrefix(s[j:], "\a"):
+			return j + 1
+		case strings.HasPrefix(s[j:], "\x1b\\"):
+			return j + 2
+		}
+		return i
+	}
+	return i + 1
+}
+
+// collapsePasteLocked returns a placeholder for a long paste and remembers the
+// text behind it for this edit.
+func (s *editSession) collapsePasteLocked(text string) string {
+	lines := strings.Count(strings.TrimRight(text, "\n"), "\n") + 1
+	if len(text) <= collapsePasteBytes && lines < collapsePasteLines {
+		return text
+	}
+	placeholder := s.newPlaceholder(&s.editor.pasteCount, func(n int) string {
+		return fmt.Sprintf("[Pasted text #%d +%d lines]", n, lines)
+	})
+	if s.pastes == nil {
+		s.pastes = make(map[string]string)
+	}
+	s.pastes[placeholder] = text
+	return placeholder
+}
+
+// newPlaceholder counts up until name gives a placeholder this edit does not
+// hold yet. The count starts again in every session, while a line recalled from
+// history still has the placeholders of its own.
+func (s *editSession) newPlaceholder(count *int, name func(n int) string) string {
+	line := strings.Join(s.clusters, "")
+	for {
+		*count++
+		placeholder := name(*count)
+		if _, used := s.pastes[placeholder]; !used && !strings.Contains(line, placeholder) {
+			return placeholder
+		}
+	}
 }

@@ -420,8 +420,9 @@ func (s *askSession) handleTypingEvent(ev inputEvent) (bool, AskResult, error) {
 			return false, AskResult{}, nil
 		}
 		curLen := len(strings.Join(tab.customClusters, ""))
-		if curLen+len(clean) > maxAskCustomBytes {
-			return false, AskResult{}, nil
+		if fits := cutGraphemes(clean, max(0, maxAskCustomBytes-curLen)); fits != clean {
+			clean = fits
+			s.notice = fmt.Sprintf("an answer takes at most %d bytes; the rest was left out", maxAskCustomBytes)
 		}
 		before := strings.Join(tab.customClusters[:tab.customCursor], "")
 		after := strings.Join(tab.customClusters[tab.customCursor:], "")
