@@ -623,3 +623,26 @@ func TestTrustPromptShowsTheWholeCommand(t *testing.T) {
 		t.Errorf("command shown as %q, want it to end in %q", shown, want)
 	}
 }
+
+// Commands, and token files on most disks, do not tell capital letters from small
+// ones, so one name is one server.
+func TestNamesThatDifferInCaseOnly(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"github": {Command: "one"}, "GitHub": {Command: "two"}}
+	env.cfg.ProjectMCP.Servers = map[string]config.MCPServerConfig{"GITHUB": {Command: "three"}, "docs": {Command: "four"}}
+	mgr := newManager(t, env, mcp.ManagerOptions{})
+	var names []string
+	for _, st := range mgr.Status() {
+		names = append(names, st.Name+" "+st.Endpoint)
+	}
+	if want := []string{"GitHub two", "docs four"}; !slices.Equal(names, want) {
+		t.Errorf("servers = %q, want %q", names, want)
+	}
+	notices := strings.Join(mgr.Notices(), "\n")
+	for _, ignored := range []string{`"github" ignored`, `"GITHUB" ignored`} {
+		if !strings.Contains(notices, ignored) {
+			t.Errorf("no %s in %q", ignored, notices)
+		}
+	}
+}

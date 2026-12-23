@@ -742,13 +742,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/mcp:NewManager",
-      "value": 39,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/mcp:TestMCPToolHookAskSharesOneDialogWithToolPolicy",
       "value": 90,
       "reason": "existing debt when the quality gates were added",

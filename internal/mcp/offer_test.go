@@ -442,6 +442,31 @@ func TestPromptsThatCannotBeListed(t *testing.T) {
 	}
 }
 
+// The prompt of a server that is down connects it again, as a call would.
+func TestPromptOfAServerThatIsDown(t *testing.T) {
+	t.Parallel()
+	s := newOfferServer(`{"prompts":{}}`, map[string]string{
+		"prompts/list": `{"prompts":[{"name":"p"}]}`, "prompts/get": `{"messages":[{"role":"user","content":{"type":"text","text":"hi"}}]}`,
+	})
+	up := s.results["initialize"]
+	s.set("initialize", "!starting")
+	mgr := startOffer(t, newRedTeamEnv(t, "default"), s, nil)
+	if _, err := mgr.Prompt(t.Context(), "mcp__srv__p", ""); err == nil {
+		t.Fatal("a server that is down ran a prompt")
+	}
+	s.set("initialize", up)
+	if text, err := mgr.Prompt(t.Context(), "mcp__srv__p", ""); err != nil || !strings.Contains(text, "hi") {
+		t.Errorf("prompt = %s, %v", text, err)
+	}
+	if _, err := mgr.SetEnabled(t.Context(), "srv", false); err != nil {
+		t.Fatal(err)
+	}
+	before := len(s.requests("initialize"))
+	if _, err := mgr.Prompt(t.Context(), "mcp__srv__p", ""); err == nil || len(s.requests("initialize")) != before {
+		t.Errorf("a disabled server was started: %v", err)
+	}
+}
+
 // Prompts that show up while the session runs are not those it knew.
 func TestPromptsChangedBehindTrouble(t *testing.T) {
 	t.Parallel()

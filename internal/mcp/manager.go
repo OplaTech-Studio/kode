@@ -222,42 +222,12 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	// 1. Global servers (~/.kode/config.yaml) always take precedence.
 	for _, name := range slices.Sorted(maps.Keys(opts.Config.MCP.Servers)) {
-		srvCfg := opts.Config.MCP.Servers[name]
-		defSum := config.MCPServerDefinitionDigest(name, srvCfg)
-		enabled := srvCfg.IsEnabled()
-		trust := TrustTrusted
-		pin := ""
-		rec, recorded := globalTrust.Servers[name]
-		if rec.Enabled != nil {
-			enabled = *rec.Enabled
-		}
-		// A global server is trusted until the user revokes it. A revocation
-		// outlives an edit of the definition, and an unreadable file may hold one.
-		if gtErr != nil || recorded && !rec.Trusted {
-			trust = TrustUntrusted
-		} else if subtle.ConstantTimeCompare([]byte(rec.DefinitionSHA256), []byte(defSum)) == 1 {
-			pin = rec.ToolsSHA256
-		}
-		state := ConnDisconnected
-		if !enabled {
-			state = ConnDisabled
-		}
-		m.servers[name] = &managedServer{
-			name:      name,
-			source:    SourceGlobal,
-			cfg:       srvCfg,
-			defDigest: defSum,
-			enabled:   enabled,
-			trust:     trust,
-			state:     state,
-			pin:       pin,
-		}
+		m.registerGlobalServer(name, opts.Config.MCP.Servers[name], globalTrust, gtErr == nil)
 	}
 
 	// 2. Project .kode.yaml servers.
 	for _, name := range slices.Sorted(maps.Keys(opts.Config.ProjectMCP.Servers)) {
-		if _, exists := m.servers[name]; exists {
-			m.addNotice(fmt.Sprintf("project .kode.yaml MCP server %q ignored: shadowed by global config", name))
+		if m.ignoreNamesake(name, SourceProjectYAML) {
 			continue
 		}
 		m.registerProjectServer(name, SourceProjectYAML, opts.Config.ProjectMCP.Servers[name], projectTrust)
@@ -265,8 +235,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	// 3. Project .mcp.json servers.
 	for _, name := range slices.Sorted(maps.Keys(jsonServers)) {
-		if existing, exists := m.servers[name]; exists {
-			m.addNotice(fmt.Sprintf("project %s MCP server %q ignored: shadowed by %s", projectMCPJSONName, name, existing.source))
+		if m.ignoreNamesake(name, SourceProjectJSON) {
 			continue
 		}
 		m.registerProjectServer(name, SourceProjectJSON, jsonServers[name], projectTrust)
@@ -274,6 +243,45 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	m.order = slices.Sorted(maps.Keys(m.servers))
 	return m, nil
+}
+
+// ignoreNamesake reports, also to the user, that there is a server of this name
+// already. Commands, and token files on most disks, do not tell capital letters
+// from small ones, so neither does this.
+func (m *Manager) ignoreNamesake(name string, source ServerSource) bool {
+	for known, srv := range m.servers {
+		if strings.EqualFold(known, name) {
+			m.addNotice(fmt.Sprintf("%s MCP server %q ignored: shadowed by %s MCP server %q", source, name, srv.source, known))
+			return true
+		}
+	}
+	return false
+}
+
+// registerGlobalServer adds a server of the user's own configuration. It is
+// trusted until the user revokes that. A revocation outlives an edit of the
+// definition, and a trust file that is not readable may hold one.
+func (m *Manager) registerGlobalServer(name string, cfg config.MCPServerConfig, trustFile config.MCPTrustFile, readable bool) {
+	if m.ignoreNamesake(name, SourceGlobal) {
+		return
+	}
+	srv := &managedServer{
+		name: name, source: SourceGlobal, cfg: cfg, defDigest: config.MCPServerDefinitionDigest(name, cfg),
+		enabled: cfg.IsEnabled(), trust: TrustTrusted, state: ConnDisconnected,
+	}
+	rec, recorded := trustFile.Servers[name]
+	if rec.Enabled != nil {
+		srv.enabled = *rec.Enabled
+	}
+	if !readable || recorded && !rec.Trusted {
+		srv.trust = TrustUntrusted
+	} else if subtle.ConstantTimeCompare([]byte(rec.DefinitionSHA256), []byte(srv.defDigest)) == 1 {
+		srv.pin = rec.ToolsSHA256
+	}
+	if !srv.enabled {
+		srv.state = ConnDisabled
+	}
+	m.servers[name] = srv
 }
 
 func (m *Manager) registerProjectServer(
