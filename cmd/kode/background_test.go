@@ -12,6 +12,8 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // backgroundWaitHelper is a test-binary subcommand that prints a line and
@@ -25,6 +27,16 @@ func init() {
 			time.Sleep(time.Hour)
 		}
 	}
+}
+
+// approveShell answers yes to the prompt a background start raises; the other
+// approvals stay unused.
+type approveShell struct{ tools.Approver }
+
+func (approveShell) CanAnswer() bool { return true }
+
+func (approveShell) ApproveShell(context.Context, ui.ShellPrompt) (ui.ApprovalResult, error) {
+	return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
 }
 
 func TestREPLBashesSlashCommandFooterAndHelpIntegration(t *testing.T) {
@@ -81,7 +93,7 @@ ui:
 	}
 	defer func() { _ = inst.Close() }()
 
-	if err := inst.attachTools(context.Background(), nil, nil); err != nil {
+	if err := inst.attachTools(context.Background(), approveShell{}, nil); err != nil {
 		t.Fatalf("attachTools: %v", err)
 	}
 

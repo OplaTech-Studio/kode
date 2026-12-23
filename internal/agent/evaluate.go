@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -16,6 +18,14 @@ type evaluation struct {
 	ask   [][]string
 	allow [][]string
 	paths *pathChecker
+
+	denyPaths  []string
+	readDenial func(path string) string // why reading path is blocked, or ""
+	// moved is set once the deny scan is past a cd.
+	moved bool
+	// created is set once a scan is past a command that may create files, or
+	// from the start when source order says nothing (see reorders).
+	created bool
 }
 
 // leafVerdict is the decision for one simple command of a chain.
@@ -45,7 +55,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		return ShellPlan{Decision: DecisionDeny, Reason: "shell execution is disabled for read-only sub-agent"}
 	}
 	a.session.mu.RLock()
-	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules}
+	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths}
 	a.session.mu.RUnlock()
 	if len(a.extraDeny) > 0 {
 		e.deny = slices.Concat(e.deny, a.extraDeny)
@@ -60,7 +70,10 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		return ShellPlan{Decision: DecisionAsk, Reason: "shell syntax requires manual review"}
 	}
 
-	deniedReason, nearDeny := scanDeny(prog, e.deny)
+	e.readDenial = func(p string) string { return a.readDenial(p, e.denyPaths, e.deny) }
+	e.paths = newPathChecker(a.worktreeRoot, a.homeKodeDir, a.projectTmp, a.userHome)
+	e.paths.follow(prog, 0)
+	deniedReason, nearDeny := e.scanDeny(prog, 0)
 	if deniedReason != "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
 	}
@@ -76,7 +89,6 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		return ShellPlan{Decision: DecisionAsk, Reason: "empty statement list requires manual review"}
 	}
 
-	e.paths = newPathChecker(a.worktreeRoot, a.homeKodeDir, a.projectTmp, a.userHome)
 	allAllowed, anyUnsafe := !complexControl, complexControl
 	var reasons, persist []string
 	var direct []string
@@ -104,9 +116,6 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		}
 	}
 
-	if nearDeny != "" {
-		return ShellPlan{Decision: DecisionAsk, Reason: nearDeny, NeedsNetwork: needsNetwork}
-	}
 	// Auto mode lets the sandbox contain whatever the allowlists cannot
 	// prove safe: unknown programs, interpreters, pipes and redirections run
 	// with writes confined to the worktree and no network. What the sandbox
@@ -114,8 +123,9 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	// running, code the rules cannot see) still asks, and approving it once is
 	// not offered as a [p] prefix.
 	if !allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !needsReview {
+		e.created = false // review reads the command from the start again
 		why, network := e.review(prog, 0)
-		if why == "" {
+		if cmp.Or(nearDeny, why) == "" {
 			if len(leaves) != 1 || complexControl {
 				direct = nil
 			}
@@ -124,6 +134,11 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		reasons = append([]string{why}, reasons...)
 		anyUnsafe = true
 		needsNetwork = needsNetwork || network
+	}
+	// Checked after the review, which finds the network need that an approval
+	// of the whole command has to carry.
+	if nearDeny != "" {
+		return ShellPlan{Decision: DecisionAsk, Reason: nearDeny, NeedsNetwork: needsNetwork}
 	}
 	if allAllowed {
 		if !a.sandboxAvailable {
@@ -215,10 +230,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 		return v
 	}
 	name := inner[0]
-	if strings.ContainsRune(name, '/') {
-		return unsafeVerdict(fmt.Sprintf("%q is not in allowlist", name))
-	}
-	cmd := foldName(name)
+	cmd := normCmd(name)
 	if interpreters[cmd] {
 		return unsafeVerdict(fmt.Sprintf("%q runs arbitrary code", name))
 	}
@@ -232,6 +244,12 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	}
 	if network {
 		return leafVerdict{reason: fmt.Sprintf("%q requires network access", name), unsafe: true, network: true}
+	}
+	// A path may name any program, and a repeat loop is more than one command,
+	// so neither is allowed on the strength of a name; only the risks above are
+	// read from them.
+	if slices.ContainsFunc(argv[:len(argv)-len(inner)+1], func(s string) bool { return strings.ContainsRune(s, '/') || normCmd(s) == "repeat" }) {
+		return unsafeVerdict(fmt.Sprintf("%q is not in allowlist", name))
 	}
 	var direct []string
 	if !wrapped {
@@ -269,18 +287,8 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 // workspace ("." included). Flags other than -L/-P, a missing target, "-"
 // and "~" forms do not qualify.
 func (e *evaluation) cdOK(argv []string) bool {
-	args := argv[1:]
-	for len(args) > 0 && (args[0] == "-L" || args[0] == "-P" || args[0] == "--") {
-		args = args[1:]
-	}
-	if len(args) != 1 {
-		return false
-	}
-	target := args[0]
-	if target == "-" || strings.HasPrefix(target, "~") {
-		return false
-	}
-	return e.paths.writable(target)
+	target, ok := cdTarget(argv)
+	return ok && !strings.HasPrefix(target, "~") && e.paths.writable(target)
 }
 
 // review walks the whole command for what auto mode asks about although the
@@ -289,17 +297,16 @@ func (e *evaluation) cdOK(argv []string) bool {
 func (e *evaluation) review(prog *syntax.File, depth int) (reason string, network bool) {
 	skip := map[*syntax.Word]bool{} // words that are not operands
 	uses := map[*syntax.Word]wordUse{}
+	e.created = e.created || reorders(prog)
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
 		}
+		markPatterns(node, skip)
+		defer func() { e.created = e.created || makesFiles(node) }()
 		switch n := node.(type) {
 		case *syntax.Stmt:
 			reason, network = e.reviewStmt(n, skip, uses, depth)
-		case *syntax.CaseItem:
-			for _, w := range n.Patterns {
-				skip[w] = true
-			}
 		case *syntax.Redirect:
 			if n.Op == syntax.Hdoc || n.Op == syntax.DashHdoc {
 				skip[n.Word] = true // the delimiter
@@ -314,15 +321,28 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 			if !skip[n] {
 				reason = e.outsidePath(n, uses[n])
 			}
+		case *syntax.ExtGlob:
+			if runsQualifier(n.Pattern.Value) {
+				reason = "holds a glob qualifier that can run a command"
+			}
 		}
 		return reason == ""
 	})
+	if reason == "" && e.paths.rereads() {
+		reason = changedPatterns
+	}
 	return reason, network
 }
+
+// changedPatterns is why a command that sets its own shell options asks.
+const changedPatterns = "changes how the shell matches file names"
 
 func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, uses map[*syntax.Word]wordUse, depth int) (string, bool) {
 	if st.Background || st.Coprocess || st.Disown {
 		return "starts a background process", false
+	}
+	if slices.ContainsFunc(st.Redirs, opensNumberRange) {
+		return "holds a zsh number range, whose files kode cannot list", false
 	}
 	if decl, ok := st.Cmd.(*syntax.DeclClause); ok && listsVariables(decl) {
 		return "dumps the environment", false
@@ -353,21 +373,63 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 	if why, network := e.review(sub, depth+1); why != "" {
 		return why, network
 	}
-	return e.reviewCall(call, false)
+	return e.reviewCall(call, !namesShell(st))
+}
+
+// opensNumberRange reports whether r is the start of zsh's "<1-5>", which
+// stands for the numbers of a file name: the bash parser reads it as input
+// from "1-5", followed by whatever stands after the ">".
+func opensNumberRange(r *syntax.Redirect) bool {
+	return r.Op == syntax.RdrIn && r.Word.Pos().Offset() == r.OpPos.Offset()+1 && rangeBounds.MatchString(r.Word.Lit())
+}
+
+var rangeBounds = regexp.MustCompile(`^[0-9]*-[0-9]*$`)
+
+// runsQualifier reports whether the parentheses of a pattern may be a zsh
+// glob qualifier that runs a command ("*(e:x:)", "*(+f)") or passes other
+// words than the names ("*(P:x:)", "*(:s/a/b/)"), and not a plain filter such
+// as "*(.N)". zsh takes parentheses with an unquoted "|" for a group.
+func runsQualifier(inside string) bool {
+	group := strings.Contains(inside, "|") && !strings.ContainsAny(inside, `'"\{[<:`)
+	return !group && strings.ContainsAny(inside, "e+P:")
 }
 
 // reviewCall judges one call wherever it sits (in a pipe, subshell, loop or
 // substitution), so ask rules, network use and risky options are seen there
 // too. codeRunner is false for a shell whose string was already checked.
 func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
-	rules := len(e.deny) > 0 || len(e.ask) > 0
-	argv := bestEffortArgv(call.Args)
+	rules := e.hasDeny() || len(e.ask) > 0
+	words := readCall(call.Args)
+	argv := words.known
+	// Without rules a variable may still name the program: build tools are often
+	// run that way. A glob or brace in its place has no such use.
+	if words.nameHidden() && (rules || words.globName) {
+		return "runs a command whose name kode cannot read, so it cannot be checked", false
+	}
 	if len(argv) == 0 {
-		if rules {
-			return "runs a command whose name kode cannot read, so deny and ask rules cannot be checked", false
-		}
 		return "", false
 	}
+	reason, network := "", false
+	for _, reading := range words.readings() {
+		why, needs := e.reviewWords(reading, words.inexact())
+		reason, network = cmp.Or(reason, why), network || needs
+	}
+	if reason != "" {
+		return reason, network
+	}
+	listed := readCall(e.listed(call.Args))
+	if exact, near := matchRules(listed.known, e.ask); exact || near || listed.mayHide(e.ask) {
+		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
+	}
+	if codeRunner && rules && e.runsHiddenCode(words) {
+		return fmt.Sprintf("%q runs code that deny and ask rules cannot see into", argv[0]), false
+	}
+	return "", false
+}
+
+// reviewWords judges one reading of a call's words, and the commands its
+// wrappers run, for what auto mode asks about.
+func (e *evaluation) reviewWords(argv []string, inexact bool) (string, bool) {
 	v := e.judge(argv)
 	views := ruleViews(argv)
 	for i, view := range views {
@@ -377,34 +439,105 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 			return "starts a background process", v.network
 		case dumpsEnv(cmd, view, i == len(views)-1):
 			return "dumps the environment", v.network
-		case leavesForHome(cmd, view):
-			return "changes to a directory outside the workspace", v.network
+		case chdirCmds[cmd]:
+			if _, ok := cdTarget(view); !ok || inexact {
+				return "changes to a directory outside the workspace", v.network
+			}
 		}
 	}
 	if v.review || v.network {
 		return v.reason, v.network
 	}
-	truncated := len(argv) < len(call.Args)
-	if exact, near := matchRules(argv, e.ask); exact || near || (truncated && namesRuleCommand(views, e.ask)) {
-		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
-	}
-	if codeRunner && rules && slices.ContainsFunc(views, runsCode) {
-		return fmt.Sprintf("%q runs code that deny and ask rules cannot see into", argv[0]), false
-	}
 	return "", false
 }
 
-// namesRuleCommand reports whether a view runs the command of one of rules;
-// used when the rest of the call cannot be read.
-func namesRuleCommand(views [][]string, rules [][]string) bool {
-	for _, view := range views {
-		for _, rule := range rules {
-			if normCmd(view[0]) == normCmd(rule[0]) {
-				return true
-			}
+// keepsFiles are commands, besides cd and the read-only ones, that create no
+// file unless redirected.
+var keepsFiles = map[string]bool{
+	"echo": true, "printf": true, "rm": true, "rmdir": true, "test": true, "[": true, "true": true, "false": true,
+}
+
+// makesFiles reports whether node may create a file, which a glob after it
+// could then match.
+func makesFiles(node syntax.Node) bool {
+	switch n := node.(type) {
+	case *syntax.Redirect:
+		to := n.Word.Lit()
+		descriptor := n.Op == syntax.DplOut && (to == "-" || isDigits(to))
+		return writesTarget(n.Op) && !descriptor && to != "/dev/null"
+	case *syntax.CallExpr:
+		if len(n.Args) == 0 {
+			return false
 		}
+		words := readCall(n.Args)
+		views := ruleViews(words.known)
+		if words.nameHidden() || len(views) == 0 {
+			return true
+		}
+		cmd := normCmd(views[len(views)-1][0])
+		_, readOnly := readOnlyCmds[cmd]
+		return !readOnly && !chdirCmds[cmd] && !keepsFiles[cmd]
 	}
 	return false
+}
+
+// reorders reports whether a glob of prog may expand after a command written
+// behind it has created a file: a function runs wherever it is called, which
+// may be after anything, and a loop or repeat runs again after what follows
+// the glob in its body.
+func reorders(prog *syntax.File) bool {
+	function, loop, creates := false, false, false
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.FuncDecl:
+			function = true
+		case *syntax.WhileClause, *syntax.ForClause:
+			loop = true
+		case *syntax.CallExpr:
+			loop = loop || len(n.Args) > 0 && n.Args[0].Lit() == "repeat"
+		}
+		creates = creates || makesFiles(node)
+		return true
+	})
+	// A function body in an eval string is seen without what creates files.
+	return function || loop && creates
+}
+
+// listed returns args with each glob that starts a word replaced by the files
+// it matches now, so that rules judge what the program will get instead of any
+// words at all. A glob stays as written when that cannot be told in advance.
+func (e *evaluation) listed(args []*syntax.Word) []*syntax.Word {
+	if e.created || e.paths == nil || e.paths.lost {
+		return args
+	}
+	out := make([]*syntax.Word, 0, len(args))
+	for i, w := range args {
+		names, ok := e.leadingGlob(w)
+		if !ok || awaitsCommand(readCall(args[:i]).known) {
+			out = append(out, w)
+			continue
+		}
+		for _, name := range names {
+			out = append(out, &syntax.Word{Parts: []syntax.WordPart{&syntax.SglQuoted{Value: name}}})
+		}
+	}
+	return out
+}
+
+// leadingGlob returns the matches of w when it is a glob starting with a
+// wildcard, "**" and named classes apart, whose matches can all be listed.
+func (e *evaluation) leadingGlob(w *syntax.Word) ([]string, bool) {
+	_, ok := literalText(w)
+	expands, pattern := zshExpands(w)
+	if !ok || expands || !pattern {
+		return nil, false
+	}
+	text := pathText(w.Parts) // brackets as Go's matcher reads them
+	if text == "" || strings.IndexByte("*?[", text[0]) < 0 ||
+		strings.Contains(text, "{") || strings.Contains(text, "**") || classBracket.MatchString(text) {
+		return nil, false
+	}
+	return e.paths.list(text)
 }
 
 // outsidePath returns a reason when word w names a path outside the worktree
@@ -416,19 +549,33 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 	if !ok {
 		return "expands to too many paths to check"
 	}
-	partial := !renderPath(&strings.Builder{}, w.Parts)
+	partial := !renderPath(&strings.Builder{}, w.Parts, plainPath)
+	_, pattern := zshExpands(w)
 	for _, text := range texts {
-		for _, p := range pathCandidates(text) {
-			if !e.paths.outside(p) || e.paths.systemReadOK(p, use, partial) {
+		for _, p := range pathCandidates(e.paths.named(text)) {
+			through := ""
+			if !slices.ContainsFunc(e.paths.from(p), func(q string) bool {
+				if e.paths.outside(q) {
+					return !e.paths.systemReadOK(q, use, partial)
+				}
+				if !pattern {
+					return false
+				}
+				link, out := e.paths.linksOut(q, use, partial)
+				if link != "" {
+					through = " through the link " + link
+				}
+				return out
+			}) {
 				continue
 			}
 			switch use {
 			case useWrite:
-				return "writes " + p + " outside the workspace"
+				return "writes " + p + " outside the workspace" + through
 			case useChdir:
-				return "changes to " + p + " outside the workspace"
+				return "changes to " + p + " outside the workspace" + through
 			default:
-				return "reads " + p + " outside the workspace"
+				return "reads " + p + " outside the workspace" + through
 			}
 		}
 	}
@@ -442,7 +589,7 @@ func listsVariables(d *syntax.DeclClause) bool {
 		if a.Name != nil || a.Value == nil {
 			return false
 		}
-		if lit := bestEffortArgv([]*syntax.Word{a.Value}); len(lit) != 1 || !strings.HasPrefix(lit[0], "-") {
+		if lit, ok := literalText(a.Value); !ok || !strings.HasPrefix(lit, "-") {
 			return false
 		}
 	}

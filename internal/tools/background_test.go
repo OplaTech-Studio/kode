@@ -580,6 +580,7 @@ func TestBackgroundExitedRetentionCapAndToolStatusLabels(t *testing.T) {
 		WorkspaceRoot:     env.wsRoot,
 		Authorizer:        env.authorizer,
 		ReadTracker:       env.tracker,
+		Approver:          &fakeApprover{interactive: true}, // background starts ask
 		SandboxStatus:     sandbox.Status{Available: true, Backend: "seatbelt"},
 		BackgroundStarter: helperBackgroundStarter(0, nil),
 	})
@@ -668,52 +669,116 @@ func (r *singleClientRouter) Compact() (llm.Client, config.ModelSpec, error) {
 
 func (*singleClientRouter) RecordUsage(config.ModelSpec, llm.TokenUsage) {}
 
-// Auto mode asks before run_in_background starts a process, as it does for
-// "cmd &", even for a command the allowlist would run in the foreground; the
-// dialog names the reason accurately and a headless session refuses.
-func TestBackgroundAutoModeAsksBeforeStartingAProcess(t *testing.T) {
+// Every mode asks before run_in_background starts a process, as the policy does
+// for "cmd &", even for a command an allow rule runs in the foreground; the
+// dialog names the reason and a headless session refuses.
+func TestBackgroundAsksBeforeStartingAProcessInEveryMode(t *testing.T) {
 	t.Parallel()
+	for _, mode := range []string{"default", "acceptEdits", "auto"} {
+		t.Run(mode+" dialog names the background process", func(t *testing.T) {
+			t.Parallel()
+			var started atomic.Int32
+			var prompts []ui.ShellPrompt
+			appr := &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+				prompts = append(prompts, req)
+				return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
+			}}
+			_, reg, ctx := newBackgroundTestRegistry(t, mode, 0, &started, appr)
+			out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
+				"command":           "go test ./...",
+				"run_in_background": true,
+			}))
+			if err != nil || !out.UserRejected {
+				t.Fatalf("declined background start: out=%+v err=%v", out, err)
+			}
+			if len(prompts) != 1 || !strings.Contains(prompts[0].Reason, "starts a background process") {
+				t.Fatalf("approval prompts = %+v, want one naming the background process", prompts)
+			}
+			if prompts[0].Recheck != nil && prompts[0].Recheck() {
+				t.Fatal("Recheck approves the background start without asking")
+			}
+			if started.Load() != 0 {
+				t.Fatalf("declined background command spawned %d processes", started.Load())
+			}
+		})
 
-	t.Run("interactive dialog names the background process", func(t *testing.T) {
-		t.Parallel()
-		var started atomic.Int32
-		var prompts []ui.ShellPrompt
-		appr := &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
-			prompts = append(prompts, req)
-			return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
-		}}
-		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, appr)
-		out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
-			"command":           "go test ./...",
-			"run_in_background": true,
-		}))
-		if err != nil || !out.UserRejected {
-			t.Fatalf("declined background start: out=%+v err=%v", out, err)
-		}
-		if len(prompts) != 1 || !strings.Contains(prompts[0].Reason, "starts a background process") {
-			t.Fatalf("approval prompts = %+v, want one naming the background process", prompts)
-		}
-		if prompts[0].Recheck != nil && prompts[0].Recheck() {
-			t.Fatal("Recheck approves the background start without asking")
-		}
-		if started.Load() != 0 {
-			t.Fatalf("declined background command spawned %d processes", started.Load())
-		}
-	})
+		t.Run(mode+" headless session refuses", func(t *testing.T) {
+			t.Parallel()
+			var started atomic.Int32
+			_, reg, ctx := newBackgroundTestRegistry(t, mode, 0, &started, nil)
+			out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
+				"command":           "go test ./...",
+				"run_in_background": true,
+			}))
+			if err != nil || !out.IsError || !strings.Contains(out.Content, "starts a background process") {
+				t.Fatalf("headless background start: out=%+v err=%v", out, err)
+			}
+			if started.Load() != 0 {
+				t.Fatalf("unapproved background command spawned %d processes", started.Load())
+			}
+		})
+	}
+}
 
-	t.Run("headless session refuses", func(t *testing.T) {
-		t.Parallel()
-		var started atomic.Int32
-		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, nil)
-		out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
-			"command":           "go test ./...",
-			"run_in_background": true,
-		}))
-		if err != nil || !out.IsError || !strings.Contains(out.Content, "starts a background process") {
-			t.Fatalf("headless auto-mode background start: out=%+v err=%v", out, err)
-		}
-		if started.Load() != 0 {
-			t.Fatalf("unapproved background command spawned %d processes", started.Load())
-		}
-	})
+// A prompt that waits its turn is re-checked against the policy before it is
+// shown. An answer to another prompt or a mode switch may allow the command by
+// then, but neither is a yes to leaving it running.
+func TestBackgroundPromptIsNeverApprovedByARecheck(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"default", "acceptEdits", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var recheck func() bool
+			appr := &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+				recheck = req.Recheck
+				return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo}, nil
+			}}
+			env, reg, ctx := newBackgroundTestRegistry(t, mode, 0, nil, appr)
+			const cmd = "npm run dev"
+			if _, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": cmd, "run_in_background": true})); err != nil {
+				t.Fatal(err)
+			}
+			if recheck == nil {
+				t.Fatal("no prompt with a re-check was shown")
+			}
+			if err := env.authorizer.PersistShellPrefixes([]string{"npm run"}); err != nil {
+				t.Fatal(err)
+			}
+			if plan := env.authorizer.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow {
+				t.Fatalf("precondition: the saved rule does not allow %q: %v (%s)", cmd, plan.Decision, plan.Reason)
+			}
+			if recheck() {
+				t.Fatal("the re-check starts the background process without asking")
+			}
+		})
+	}
+}
+
+// Starting a background process asks every time, so its dialog must not offer
+// to stop asking, and no answer to it may save a rule.
+func TestBackgroundPromptOffersNoSavedRule(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"default", "acceptEdits", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			var prompts []ui.ShellPrompt
+			appr := &fakeApprover{interactive: true, onShell: func(req ui.ShellPrompt) (ui.ApprovalResult, error) {
+				prompts = append(prompts, req)
+				return ui.ApprovalResult{Approved: true, Choice: ui.ChoicePersist}, nil
+			}}
+			env, reg, ctx := newBackgroundTestRegistry(t, mode, 0, nil, appr)
+			const cmd = "npm run dev"
+			before := env.authorizer.EvaluateShell(cmd).Decision
+			out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": cmd, "run_in_background": true}))
+			if err != nil || out.IsError {
+				t.Fatalf("approved background start: out=%+v err=%v", out, err)
+			}
+			if len(prompts) != 1 || prompts[0].CanPersistPrefix || len(prompts[0].PersistPrefixes) > 0 {
+				t.Fatalf("approval prompts = %+v, want one without a saved-rule option", prompts)
+			}
+			if after := env.authorizer.EvaluateShell(cmd).Decision; after != before {
+				t.Fatalf("decision for %q went from %v to %v", cmd, before, after)
+			}
+		})
+	}
 }

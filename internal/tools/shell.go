@@ -61,6 +61,13 @@ func (t *shellTool) Spec() llm.ToolSpec {
 	}
 }
 
+// modelShellArgs runs the model's command in zsh. The policy judged it as
+// written, so zsh reads no startup files and no "=cmd" turns a word into a
+// program path.
+func modelShellArgs(cmd string) []string {
+	return []string{"-f", "-o", "NO_EQUALS", "-c", cmd}
+}
+
 // backgroundReason is the approval reason for run_in_background, worded as
 // the shell policy words "cmd &".
 const backgroundReason = "starts a background process"
@@ -132,9 +139,9 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		useDirectArgv = false
 		forcedAsk = true
 	}
-	// Auto mode asks before starting a background process, as it does for
-	// "cmd &": the sandbox cannot contain a process that outlives the turn.
-	if args.RunInBackground && ac.Authorizer.Mode() == agent.ModeAuto && plan.Decision == agent.DecisionAllow {
+	// Every mode asks before starting a background process, as the policy does
+	// for "cmd &": the sandbox cannot contain a process that outlives the turn.
+	if args.RunInBackground && plan.Decision == agent.DecisionAllow {
 		plan.Decision = agent.DecisionAsk
 		plan.Reason = backgroundReason
 		useDirectArgv = false
@@ -165,7 +172,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			}, nil
 		}
 
-		preview := ac.Authorizer.PersistPreview(plan)
+		preview := persistOffer(ac.Authorizer, plan, args.RunInBackground)
 		sandboxed := t.state.sandboxStatus.Available
 		reason := plan.Reason
 		if args.RunInBackground && !strings.Contains(reason, backgroundReason) {
@@ -186,7 +193,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			CanPersistPrefix: len(preview) > 0,
 			// Without the OS sandbox every command is asked for, whatever the policy says.
 			Recheck: func() bool {
-				return sandboxed && !forcedAsk && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
+				return sandboxed && !forcedAsk && !args.RunInBackground && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
 			},
 		})
 		if err != nil {
@@ -205,7 +212,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 				Feedback:     res.Feedback,
 			}, nil
 		}
-		if res.Choice == ui.ChoicePersist && plan.CanPersistPrefix && len(plan.PersistPrefixes) > 0 {
+		if res.Choice == ui.ChoicePersist && len(preview) > 0 {
 			_ = ac.Authorizer.PersistShellPrefixes(plan.PersistPrefixes)
 		}
 	}
@@ -222,7 +229,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	} else {
 		spec = procgroup.Spec{
 			Path: "zsh",
-			Args: []string{"-c", cmdStr},
+			Args: modelShellArgs(cmdStr),
 			Dir:  t.state.ws.WorktreeRoot,
 			Env:  childEnv,
 		}
@@ -276,6 +283,15 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		return CallOutput{}, ctxErr
 	}
 	return out, nil
+}
+
+// persistOffer is the prefixes an approval dialog offers to stop asking about.
+// Every background start asks, so a saved rule could not be honoured for one.
+func persistOffer(auth *agent.Authorizer, plan agent.ShellPlan, background bool) []string {
+	if background {
+		return nil
+	}
+	return auth.PersistPreview(plan)
 }
 
 func backgroundCapacityError() CallOutput {

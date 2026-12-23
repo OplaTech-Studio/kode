@@ -470,6 +470,70 @@ func TestShellAcceptEditsSedScripts(t *testing.T) {
 	runShellCases(t, f, []shellCase{{cmd: "sed -i 's/a/b/g' README.md", want: want}})
 }
 
+// BSD sed reads a delimiter inside a bracket expression as plain text, so
+// ending the pattern there hides a w flag, which writes a file, or GNU sed's e
+// flag, which runs a command.
+func TestShellSedBracketsCannotHideAFlag(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
+	runShellCases(t, f, ask(
+		"sed 's/[/]/;s|a/w out|b|' a.txt",
+		"sed 's/[/]/;s#a/e#b#' a.txt",
+		"sed 's/[^]/]/;s|a/w out|b|' a.txt",
+		"sed 's/[[:alpha:]/]/;s|a/w out|b|' a.txt",
+		"sed 's/[[]/;s|a/w out|b|' a.txt",
+		"sed 's,[,],x,' a.txt",
+	))
+	runShellCases(t, f, allow(
+		"sed -i.bak 's/[0-9]*/N/' README.md",
+		"sed -i.bak 's/[[:space:]]*$//' README.md",
+		"sed -i.bak 's/[^ ]*$//' README.md",
+		"sed -i.bak 's/\\[x\\]/y/' README.md",
+		"sed -i.bak 's|[/]|x|g' README.md",
+	))
+}
+
+// GNU sed's e command and flag run a command the deny rules cannot read, so a
+// script that is more than printing, deleting and substituting asks.
+func TestShellAutoModeAsksBeforeSedScriptsThatMayRunCommands(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	runAutoReviewCases(t, f, []reasonCase{
+		{"sed 's/a/b/e' a.txt", "runs code"},
+		{"sed 's/a/b/ge' a.txt", "runs code"},
+		{"sed '1e id' a.txt", "runs code"},
+		{"sed '1!e id' a.txt", "runs code"},
+		{"sed '1{e id\n}' a.txt", "runs code"},
+		{"sed -n -e '$e id' a.txt", "runs code"},
+		{"ls | gsed 's/a/b/e'", "runs code"},
+		{"sed -f script.sed a.txt", "runs code"},
+		{`sed "$S" a.txt`, "runs code"},
+		// The file name reads as a script when the script cannot be read.
+		{`sed "$S" p`, "runs code"},
+		{`sed -n "$S" 1p`, "runs code"},
+		{`sed -n p "$f" -e 'e id'`, "runs code"},
+		{"sed '/x/e id' a.txt", "runs code"},
+		{"sed '0,/x/e id' a.txt", "runs code"},
+		{"sed '/[/]/s#a/e#b#' a.txt", "runs code"},
+		{"ls | xargs -n1 sed 's/a/b/e'", "changed privileges or arguments"},
+	})
+	runShellCases(t, f, allow(
+		"ls | sed 's/a/b/'",
+		"sed -e 's/[a-z]*/x/' -e '5,$d' a.txt",
+		"sed -n '1,200p' a.txt",
+		"sed -n '$p' a.txt",
+		"sed -n '10q;p' a.txt",
+		"sed -n '3{s/a/b/;p}' a.txt",
+		"sed -n '2,+4 p' a.txt",
+		"sed 's/[^ ]*$//' a.txt",
+		"sed -E 's/([a-z]+)=.*/\\1/;s/x/y/g' a.txt",
+		"sed -n '1,/^[[:space:]]*$/p' a.txt",
+		"sed '1,/end/{/^$/d;}' a.txt | head",
+		"sed -n 1p *.txt",
+		`for f in *.txt; do sed -n 1p "$f"; done`,
+	))
+}
+
 func TestShellWrappersAreJudgedByInnerCommand(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, config.PermissionsConfig{DefaultMode: "default"}, true)
@@ -932,4 +996,138 @@ func TestShellVerificationFormsRunWithoutApproval(t *testing.T) {
 	if plan := f.auth.EvaluateShell("go test ./... > /dev/null"); plan.DirectArgv != nil {
 		t.Errorf("DirectArgv = %v for redirected command, want nil", plan.DirectArgv)
 	}
+}
+
+// Inside a bracket expression a backslash matters to where the bracket ends
+// only in front of a bracket or the delimiter, so trimming blanks and the like
+// needs no approval.
+func TestShellSedBracketsWithEscapesNeedNoApproval(t *testing.T) {
+	t.Parallel()
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "acceptEdits"},
+		{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}},
+	} {
+		f := newFixture(t, perm, true)
+		runShellCases(t, f, allow(
+			`sed -i '' 's/^[ \t]*//' a.txt`,
+			`sed 's/^[ \t]*//;s/[ \t]*$//' a.txt`,
+			`sed -E 's/[\s]+$//' a.txt`,
+			`sed -E 's/[\.,]//g' a.txt`,
+			`sed 's/[^\\]*$//' a.txt`,
+			`sed 's/[]]//' a.txt`,
+			`sed 's/[^]]//g' a.txt`,
+		))
+	}
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
+	runShellCases(t, f, ask(
+		`sed 's/[\]/]/;s|a/w out|b|' a.txt`,
+		`sed 's/[a\]/;s|a/w out|b|' a.txt`,
+		`sed 's/[\[]/;s|a/w out|b|' a.txt`,
+		`sed 's/[\/]/;s|a/w out|b|' a.txt`,
+		`sed 's/[]/]/;s|a/w out|b|' a.txt`,
+		`sed 's/[]]/;s|a/w out|b|' a.txt`,
+	))
+}
+
+// With a rule set, sed and awk ask only when their program may run a command,
+// or kode cannot read the part that would say so.
+func TestShellAutoModeRunsSedAndAwkThatCannotRunAProgram(t *testing.T) {
+	t.Parallel()
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}},
+		{DefaultMode: "auto", AskCommands: []string{"rm -rf"}},
+		{DefaultMode: "auto", DenyPaths: []string{".env"}},
+	} {
+		f := newFixture(t, perm, true)
+		runShellCases(t, f, allow(
+			`awk -v n="$n" 'NR==n' a.txt`,
+			`awk -F"$sep" '{print $1}' a.txt`,
+			`awk '$1 ~ /^(a|b)$/ {print $2}' a.txt`,
+			`awk '{print $1 "|" $2}' a.txt`,
+			`awk '!/a|b/ { n += $1 / 1024 } END { print n " KB" }' a.txt`,
+			"awk '# print | sh\n{print $1}' a.txt",
+			`sed 's/[^/]*$//' a.txt`,
+			`sed '$a y' a.txt`,
+			`sed '1i y' a.txt`,
+			`sed 'y/abc/ABC/' a.txt`,
+			`sed 'y/[/]/' a.txt`,
+			`sed -u 's/a/b/' a.txt`,
+			`sed -z 's/\n/,/g' a.txt`,
+			"sed --version",
+			"awk --version",
+		))
+		runShellCases(t, f, ask(
+			`sed -n "${a},${b}p" a.txt`,
+			`sed $S a.txt`,
+			`sed 's/[^/]*$//e' a.txt`,
+			"sed '1a x\ne id' a.txt",
+			`sed 'y/a/b/;e id' a.txt`,
+			`sed -u 's/a/b/e' a.txt`,
+			`awk -v n=$n 'NR==n' a.txt`,
+			`awk -v n="$@" 'NR==n' a.txt`,
+			`awk "$p" a.txt`,
+			`awk -v x=1 "$p" a.txt`,
+			`awk -v n="$n" 'BEGIN{system(n)}'`,
+			`awk '{print | "sh"}' a.txt`,
+			`awk '{print a/2 | "sh"}' a.txt`,
+			`awk '{x = a++ / 2; print | "sh"} /y/' a.txt`,
+			"awk '{x = a \\\n/ 2; print | \"sh\"; y = /z/}' a.txt",
+			`awk '{if (1) /"/; print | "sh"} # "' a.txt`,
+			`awk '/[/"]/ {print | "sh"}' a.txt`,
+			"awk '# a \"comment\n{print | \"sh\"}' a.txt",
+			`awk '{f="sys" "tem"; @f("id")}' a.txt`,
+			`awk 'BEGIN { c = "id"; c | getline }'`,
+		))
+	}
+}
+
+// Everyday sed scripts that cannot run a program: a "[" inside a bracket
+// expression, labels and jumps, GNU step addresses, an address with its own
+// delimiter and the command "=".
+func TestShellEverydaySedScriptsNeedNoApproval(t *testing.T) {
+	t.Parallel()
+	substitutions := []string{
+		`sed 's/[][]//g' b.log`,
+		`sed 's/[^[]*\[//' b.log`,
+		`sed 's/[[]//' b.log`,
+		`sed 's/[a[b]//' b.log`,
+	}
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
+	runShellCases(t, f, allow(substitutions...))
+	f = newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	runShellCases(t, f, allow(substitutions...))
+	runShellCases(t, f, allow(
+		`sed ':a;N;$!ba;s/\n/ /g' b.log`,
+		`sed -e ':a' -e 'N;$!ba' -e 's/\n/ /g' b.log`,
+		"sed ':a\ns/^0//\nta' b.log",
+		`sed '$!{N;ba};s/a/b/' b.log`,
+		`sed 's/a/b/;t;s/c/d/' b.log`,
+		`sed 's/a/b/;t end;s/c/d/;:end' b.log`,
+		`sed -n '2~3p' b.log`,
+		`sed -n '1,~4p' b.log`,
+		`sed '\|foo|d' b.log`,
+		`sed -n '\%a/b%,\%c%p' b.log`,
+		`sed = b.log`,
+	))
+}
+
+// A label ends where GNU sed ends it, and BSD sed reads the rest of the line as
+// part of it, so neither reading may find a command in what follows.
+func TestShellAsksBeforeSedScriptsThatHideACommandBehindTheseForms(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	runShellCases(t, f, ask(
+		`sed ':a;s/x/y/e' b.log`,
+		`sed 'b;e id' b.log`,
+		`sed ':a}e id' b.log`,
+		`sed 't x e id' b.log`,
+		"sed ':x;a\\\nr .env' b.log",
+		"sed 'b;s/x/y/\ne id' b.log",
+		`sed '\|x|e id' b.log`,
+		`sed '\%a%!e id' b.log`,
+		`sed '2~3e id' b.log`,
+		`sed 's/[[:]/x/e' b.log`,
+		`sed 's/[[]]/x/;e id' b.log`,
+		`sed '\ne id' b.log`,
+	))
 }

@@ -372,19 +372,25 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 		denyRules = slices.Concat(denyRules, a.extraDeny)
 	}
 
-	rel := a.normalizeReadTarget(targetPath)
-	if rel == "" {
-		return DecisionAllow, ""
-	}
-	for _, pat := range denyPaths {
-		if matchesReadPathRule(rel, pat) {
-			return DecisionDeny, fmt.Sprintf("reading %q is blocked by deny_paths rule %q", rel, pat)
-		}
-	}
-	if reason := matchReadDenyCommandRules(rel, denyRules); reason != "" {
+	if reason := a.readDenial(targetPath, denyPaths, denyRules); reason != "" {
 		return DecisionDeny, reason
 	}
 	return DecisionAllow, ""
+}
+
+// readDenial returns why reading targetPath is blocked, or "". File tools and
+// the shell policy share it.
+func (a *Authorizer) readDenial(targetPath string, denyPaths []string, denyRules [][]string) string {
+	rel := a.normalizeReadTarget(targetPath)
+	if rel == "" {
+		return ""
+	}
+	for _, pat := range denyPaths {
+		if matchesReadPathRule(rel, pat) {
+			return fmt.Sprintf("reading %q is blocked by deny_paths rule %q", rel, pat)
+		}
+	}
+	return matchReadDenyCommandRules(rel, denyRules)
 }
 
 func (a *Authorizer) normalizeReadTarget(raw string) string {
