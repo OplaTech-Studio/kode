@@ -105,7 +105,8 @@
         "a cgo preamble holding getenv, fputs to stderr and system calls passed every Go rule (reproduced on 242e0d2)",
         "a test-file init that calls os.Exit(0) when CI is set turned every gate of cmd/kode into ok (reproduced on 242e0d2)",
         "a push of two commits to main compared only the second with its parent, so a limit raised in the first was never judged (reproduced on 242e0d2)",
-        "a shipped package under plans/ or bin/ at the repository root was read by no repository gate (reproduced on 4e1fedf)"
+        "a shipped package under plans/ or bin/ at the repository root was read by no repository gate (reproduced on 4e1fedf)",
+        "a test file of cmd/kode that wrote the ratchet's name into the helper-program table replaced it, and make ratchet printed nothing and passed (reproduced on 4e1fedf)"
       ],
       "checks": ["ratchet", "review-date", "tree-unchanged", "lint-suppression", "hidden-package", "build-tag", "gate-wiring", "no-cgo"]
     },

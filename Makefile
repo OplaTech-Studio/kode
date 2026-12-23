@@ -97,7 +97,8 @@ binary-budget:
 # The debt lists, the budgets and the linter config, compared with the merge
 # base: a change may tighten them but not loosen them. CI passes BASE and must
 # find it behind HEAD; a copy without the base branch (a source archive) only
-# says so. Locally a base at HEAD still judges the uncommitted changes.
+# says so. Locally a base at HEAD still judges the uncommitted changes. The run
+# must give its verdict: an exit status of 0 alone says nothing was judged.
 BASE ?= origin/main
 ratchet:
 	@set -e; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
@@ -109,7 +110,9 @@ ratchet:
 	fi; \
 	mkdir "$$tmp/base"; git archive "$$base" | tar -x -C "$$tmp/base"; \
 	go test -c -o "$$tmp/kode.test" ./cmd/kode; \
-	"$$tmp/kode.test" ratchet "$$tmp/base"
+	if ! "$$tmp/kode.test" ratchet "$$tmp/base" > "$$tmp/said"; then cat "$$tmp/said"; exit 1; fi; \
+	cat "$$tmp/said"; \
+	grep -q '^ratchet: .*, nothing loosened$$' "$$tmp/said" || { echo "ratchet: the run gave no verdict"; exit 1; }
 
 # Warns, without failing, about every hunk changed since COVER_BASE that no
 # test executes. Coverage spans packages (-coverpkg) so a cmd/kode test that

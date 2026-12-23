@@ -81,9 +81,22 @@ const execMainEnv = "KODE_ARCH_GATE_EXEC_MAIN"
 // execMainEnv on) is not kode again.
 var testSubcommands = map[string]func(){}
 
+// subcommand is the helper program the test binary runs under a name, or nil.
+// The gates' own commands are named here: any test file of the package can
+// write the table, and one writing their names would replace the gate.
+func subcommand(name string) func() {
+	switch name {
+	case ratchetSubcommand:
+		return runRatchet
+	case binaryBudgetSubcommand:
+		return runBinaryBudget
+	}
+	return testSubcommands[name]
+}
+
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 {
-		if run, ok := testSubcommands[os.Args[1]]; ok {
+		if run := subcommand(os.Args[1]); run != nil {
 			run()
 			os.Exit(0)
 		}

@@ -274,8 +274,6 @@ func judgeBinaryBudget(size int64, b binaryBudget) error {
 
 const binaryBudgetSubcommand = "binary-budget"
 
-func init() { testSubcommands[binaryBudgetSubcommand] = runBinaryBudget }
-
 // runBinaryBudget checks the stripped binary named by the argument against
 // the budget for this platform. `make binary-budget` builds and passes it.
 func runBinaryBudget() {

@@ -123,17 +123,34 @@ func TestMakeLintReadsDarwinFilesBuiltWithoutCgo(t *testing.T) {
 	}
 }
 
-// In CI a ratchet whose base is HEAD compares a commit with itself and passes
-// whatever it holds.
-func TestMakeRatchetRefusesToCompareHeadWithItselfInCI(t *testing.T) {
-	dir := writeTree(t, map[string]string{"a": "a\n"})
-	for _, args := range [][]string{{"init", "-q"}, {"add", "a"}, {"-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "a"}} {
+// gitCommit makes dir a repository whose HEAD holds its files.
+func gitCommit(t *testing.T, dir string) {
+	t.Helper()
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", "a"}} {
 		cmd := exec.CommandContext(t.Context(), "git", args...)
 		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
+}
+
+// A ratchet that gives no verdict judged nothing, however it exits.
+func TestMakeRatchetNeedsItsVerdict(t *testing.T) {
+	const silent = "package main\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(*testing.M) { os.Exit(0) }\n"
+	dir := writeTree(t, map[string]string{"go.mod": "module example.test/m\n\ngo 1.25\n", "cmd/kode/m_test.go": silent})
+	gitCommit(t, dir)
+	out, err := makeIn(t, dir, "ratchet", "BASE=HEAD", "CI=")
+	if err == nil || !strings.Contains(out, "ratchet: the run gave no verdict") {
+		t.Fatalf("make ratchet = %v\n%s", err, out)
+	}
+}
+
+// In CI a ratchet whose base is HEAD compares a commit with itself and passes
+// whatever it holds.
+func TestMakeRatchetRefusesToCompareHeadWithItselfInCI(t *testing.T) {
+	dir := writeTree(t, map[string]string{"a": "a\n"})
+	gitCommit(t, dir)
 	out, err := makeIn(t, dir, "ratchet", "BASE=HEAD", "CI=true")
 	if err == nil || !strings.Contains(out, "HEAD is HEAD itself, nothing to compare with") {
 		t.Fatalf("make ratchet BASE=HEAD in CI = %v\n%s", err, out)

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -27,8 +28,6 @@ const (
 	ruleLintConfig     = "lint-config"
 	ruleDeadcode       = "deadcode"
 )
-
-func init() { testSubcommands[ratchetSubcommand] = runRatchet }
 
 // ratchetState is every file that can loosen a gate, read from one tree.
 type ratchetState struct {
@@ -317,6 +316,10 @@ func TestRatchetReadsEveryFileItCompares(t *testing.T) {
 			t.Errorf("no %s read from the repository", name)
 		}
 	}
+	// Any test file of the gates' package shares their variables.
+	if _, ok := s.gates["cmd/kode/app_test.go"]; !ok {
+		t.Error("the other test files of cmd/kode are not among the gate files")
+	}
 	// go.mod decides what ./... matches, so a change to it is announced.
 	if _, ok := s.gates["go.mod"]; !ok {
 		t.Error("go.mod is not among the gate files")
@@ -378,6 +381,25 @@ func TestRatchetRunJudgesAndAnnounces(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Changed quality exceptions") || !strings.Contains(out.String(), "internal/p Later") {
 		t.Errorf("a new exception is not announced:\n%s", out.String())
+	}
+}
+
+// Any test file of this package can write the table of helper programs, so
+// the gates' own commands are not looked up in it.
+func TestATestFileCannotReplaceAGateCommand(t *testing.T) {
+	// Not parallel: it writes the table that other tests read.
+	for name, want := range map[string]func(){ratchetSubcommand: runRatchet, binaryBudgetSubcommand: runBinaryBudget} {
+		was, had := testSubcommands[name]
+		testSubcommands[name] = func() {}
+		got := subcommand(name)
+		if had {
+			testSubcommands[name] = was
+		} else {
+			delete(testSubcommands, name)
+		}
+		if got == nil || reflect.ValueOf(got).Pointer() != reflect.ValueOf(want).Pointer() {
+			t.Errorf("%s: a write to the table replaced the gate", name)
+		}
 	}
 }
 
