@@ -84,6 +84,13 @@ func TestPasswordSplitFromItsNameByAChunkBorderIsRedacted(t *testing.T) {
 		{"list", "API_TOKENS = [\n  \"a-1\",\n  \"b-2\",\n  \"c-3\",\n  \"zebra-pass\",\n]\n"},
 		{"cloudformation", "DBPassword:\n  Type: String\n  a: 1\n  b: 2\n  c: 3\n  Default: zebra-pass\n"},
 		{"heredoc", "password = <<EOT\n1\n2\n3\nzebra-pass\nEOT\n"},
+		{"value after ||", "const jwtSecret =\n  process.env.JWT_SECRET ||\n  \"zebra-pass\";\n"},
+		{"typed value on the next line", "const API_KEY: &str =\n    \"zebra-pass\";\n"},
+		{"triple quotes", "password = \"\"\"\n1\n2\n3\nzebra-pass\n\"\"\"\n"},
+		{"commented name", "- name: DB_PASSWORD # rotated\n  value: zebra-pass\n"},
+		{"secret in a list", "kind: List\nitems:\n- kind: Secret\n  stringData:\n    a: b\n    c: d\n    e: f\n    URL: zebra-pass\n"},
+		{"insert values", "INSERT INTO users (name, password)\nVALUES ('admin', 'zebra-pass');\n"},
+		{"curl continuation", "curl https://example.test \\\n  -H a \\\n  -H b \\\n  -H c \\\n  -u admin:zebra-pass\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

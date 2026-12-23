@@ -97,16 +97,8 @@ func ScrubFactObject(subject, relation, object string) string {
 
 func redactPairs(s string) string {
 	s = keepingGroups([]*regexp.Regexp{assignRe})(s)
-	var out strings.Builder
-	done := 0
-	for _, m := range colonPairRe.FindAllStringSubmatchIndex(s, -1) {
-		if !opensBlockRe.MatchString(s[m[3]:m[1]]) && !startsSentence(s[m[3]:m[1]], s[m[1]:]) {
-			out.WriteString(s[done:m[3]] + redacted)
-			done = m[1]
-		}
-	}
-	out.WriteString(s[done:])
-	s = keepingGroups([]*regexp.Regexp{pairBelowRe})(out.String())
+	s = replaceValues(colonPairRe, s, startsSentence)
+	s = keepingGroups([]*regexp.Regexp{pairBelowRe})(s)
 	return isPairRe.ReplaceAllStringFunc(s, redactStatedValue)
 }
 
@@ -144,9 +136,13 @@ const mappingKey = `^[ \t]*(?:-[ \t]+)?["']?[a-z0-9_.-]*`
 // local index, so each asks for more than a secret's name at the end of a line.
 var valueBelowRes = []*regexp.Regexp{
 	// Kubernetes env: name: DB_PASSWORD, then value: on the next line.
-	regexp.MustCompile(`(?i)((?:name|key)["']?[ \t]*:[ \t]*["']?[a-z0-9_.-]*?` + secretWord + `["']?,?[ \t]*\n[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`),
-	// key =, then the quoted value.
-	regexp.MustCompile(`(?i)(` + vagueWord + `["']?[ \t]*(?::=|=>|=)[ \t]*\\?\n\s*)` + quoted),
+	regexp.MustCompile(`(?i)((?:name|key)["']?[ \t]*:[ \t]*["']?[a-z0-9_.-]*?` + secretWord + `["']?,?[ \t]*(?:#[^\n]*)?\n(?:[ \t]*#[^\n]*\n)*[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`),
+	// key =, or key: Type =, then the quoted value.
+	regexp.MustCompile("(?i)(" + vagueWord + "[\"']?[ \t]*(?::[^=\n\"'`]*)?(?::=|=>|=)[ \t]*\\\\?\n\\s*)" + quoted),
+	// secret || or secret ??, then the quoted fallback alone on its line.
+	regexp.MustCompile("(?im)(" + secretWord + "[\"'\\]]*[^\"'`\n]*(?:\\|\\||\\?\\?)[ \t\r]*\n\\s*)" + quoted + "([ \t\r]*(?:$|[;,)\\]}]))"),
+	// INSERT ... (password), then the VALUES.
+	regexp.MustCompile("(?i)(" + secretWord + "[^\n]*\\)[ \t\r]*\n[ \t]*values\\b[^\"'\n]*\n?[^\"'\n]*)" + quotedSpan),
 	// key:, then the quoted value.
 	regexp.MustCompile(`(?im)(` + mappingKey + vagueWord + `["']?[ \t]*:[ \t]*\n\s*)` + quoted),
 	// Setenv("DB_PASSWORD", then the value.
@@ -197,19 +193,44 @@ func namesSecret(line string) bool {
 // YAML "|", or the bracket of a list, map, type or call.
 var opensBlockRe = regexp.MustCompile(`^(?:[|>][0-9+-]*|(?:&|new )?(?:[A-Za-z_][\w.]*)?(?:\[[^\]\n]*\][\w.*\[\]]*|<[^\n]*>)?[\[({]+)[ \t\r]*$`)
 
-// keepingGroups applies res in turn, each replacing what is between group 1,
-// which starts the match, and group 2, which ends it.
+// opensBlock reports that value, followed by rest, is no value: it opens a
+// block, or a list or map that closes on the same line, whose entries are
+// redacted one by one.
+func opensBlock(value, rest string) bool {
+	if opensBlockRe.MatchString(value) {
+		return true
+	}
+	line, _, _ := strings.Cut(rest, "\n")
+	return value != "" && (value[0] == '[' && strings.Contains(line, "]") || value[0] == '{' && strings.Contains(line, "}"))
+}
+
+// replaceValues redacts, in each match of re, what is between group 1, which
+// starts it, and group 2 or else its end. It leaves what only opens a block and
+// what keep, when given, reports.
+func replaceValues(re *regexp.Regexp, s string, keep func(value, rest string) bool) string {
+	var out strings.Builder
+	done := 0
+	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+		end := m[1]
+		if len(m) > 4 && m[4] >= 0 {
+			end = m[4]
+		}
+		value, rest := s[m[3]:end], s[end:]
+		if opensBlock(value, rest) || keep != nil && keep(value, rest) {
+			continue
+		}
+		out.WriteString(s[done:m[3]] + redacted)
+		done = end
+	}
+	out.WriteString(s[done:])
+	return out.String()
+}
+
+// keepingGroups applies res in turn, each keeping its groups.
 func keepingGroups(res []*regexp.Regexp) func(string) string {
 	return func(s string) string {
 		for _, re := range res {
-			s = re.ReplaceAllStringFunc(s, func(match string) string {
-				m := re.FindStringSubmatch(match)
-				tail := strings.Join(m[2:], "")
-				if opensBlockRe.MatchString(strings.TrimSuffix(match[len(m[1]):], tail)) {
-					return match
-				}
-				return m[1] + redacted + tail
-			})
+			s = replaceValues(re, s, nil)
 		}
 		return s
 	}
@@ -255,6 +276,7 @@ var secretTokenRes = []*regexp.Regexp{
 	regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}`),
 	regexp.MustCompile(`\bA(?:KI|SI)A[0-9A-Z]{16}\b`),
 	regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`),
+	regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`),
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}`),
 	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*`),
 	regexp.MustCompile(`\bhooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{20,}`),
@@ -268,7 +290,7 @@ func RedactAcrossLines(s string) string {
 	// Blocks first: the other rules would take a header's "|" for the value.
 	s = redactMarkup(redactBlocks(redactPrivateKeys(s)))
 	s = terraformDefaultRe.ReplaceAllString(s, "${1}"+redacted)
-	return redactNearNames(s, keepingGroups(valueBelowRes))
+	return redactNearNames(redactNearNames(redactCommands(s), redactFlow), keepingGroups(valueBelowRes))
 }
 
 // redactPrivateKeys replaces private key blocks with [redacted]. A BEGIN line
