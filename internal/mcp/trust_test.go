@@ -418,3 +418,52 @@ func TestServerTurnedOffWhileConnectingStaysOff(t *testing.T) {
 		})
 	}
 }
+
+// A pin that another session saved after this one started holds here too: a
+// different tool list is not run without a question, and the saved pin stays.
+func TestPinSavedByAnotherSessionHolds(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	configureLookup(t, env, "srv")
+	var calls atomic.Int32
+	older := newManager(t, env, mcp.ManagerOptions{
+		StdioStarter: lookupServer(func(method string, id json.RawMessage) []string {
+			switch method {
+			case "tools/list":
+				return []string{rpcResult(id, movedList)}
+			case "tools/call":
+				calls.Add(1)
+			}
+			return nil
+		}),
+		Approver: &fakeMCPApprover{canAnswer: true, approveServerFn: func(ui.MCPServerPrompt) (bool, error) {
+			return true, nil
+		}},
+	})
+	newer := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t)})
+	if err := newer.DiscoverStartup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	pin := savedTrust(t, env)["srv"].ToolsSHA256
+
+	if err := older.DiscoverStartup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if content, isError := callLookup(t, older); !isError || calls.Load() != 0 {
+		t.Fatalf("the unapproved list ran %d calls: %s", calls.Load(), content)
+	}
+	if st := older.Status()[0]; st.Trust != mcp.TrustToolsModified || !slices.ContainsFunc(older.Notices(), func(n string) bool {
+		return strings.Contains(n, "tool list modified")
+	}) {
+		t.Fatalf("the conflict is not reported: %+v, notices %q", st, older.Notices())
+	}
+	if got := savedTrust(t, env)["srv"].ToolsSHA256; pin == "" || got != pin {
+		t.Fatalf("saved pin = %q, want the other session's %q", got, pin)
+	}
+
+	// The user can still approve the new list.
+	if _, err := older.TrustServer(context.Background(), "srv"); err != nil {
+		t.Fatal(err)
+	}
+	wantFound(t, older)
+}

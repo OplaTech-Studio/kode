@@ -661,9 +661,11 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		return errors.New(safeMsg)
 	}
 
+	// Before the client is handed out: another session may have pinned a
+	// different list since this one started.
+	pinned := m.pinInForce(srv, digest)
 	srv.mu.Lock()
-	pinned := srv.pinnedToolsDigest
-	if pinned != "" && subtle.ConstantTimeCompare([]byte(pinned), []byte(digest)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(pinned), []byte(digest)) != 1 {
 		srv.trust = TrustToolsModified
 		srv.state = ConnBlocked
 		srv.tools = nil
@@ -684,10 +686,7 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		_ = client.Close()
 		return errClientClosed
 	}
-	needPersistPin := pinned == ""
-	if needPersistPin {
-		srv.pinnedToolsDigest = digest
-	}
+	srv.pinnedToolsDigest = digest
 	srv.client = client
 	srv.tools = infos
 	srv.candidateTools = nil
@@ -695,10 +694,6 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 	srv.state = ConnConnected
 	srv.lastErr = ""
 	srv.mu.Unlock()
-
-	if needPersistPin {
-		m.logPersistErr(m.pinFirstUse(srv, digest))
-	}
 	return nil
 }
 

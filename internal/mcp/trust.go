@@ -60,13 +60,27 @@ func (m *Manager) persistServerTrust(srv *managedServer, trusted bool, toolsDige
 	})
 }
 
-// pinFirstUse records the tool list a trusted server offered while it had no
-// pin. A revocation, or a pin another session saved meanwhile, stays.
-func (m *Manager) pinFirstUse(srv *managedServer, toolsDigest string) error {
-	return m.updateServerTrust(srv, func(rec *config.MCPServerTrust, recorded bool) {
-		if recorded && (!rec.Trusted || rec.DefinitionSHA256 == srv.defDigest && rec.ToolsSHA256 != "") {
+// pinInForce returns the digest that the tool list srv offers has to match: the
+// pin of this session or, on first use, offered itself, which is then saved. A
+// pin that another session saved meanwhile for this definition stays and is the
+// one returned. A revocation stays too.
+func (m *Manager) pinInForce(srv *managedServer, offered string) string {
+	srv.mu.Lock()
+	pin := srv.pinnedToolsDigest
+	srv.mu.Unlock()
+	if pin != "" {
+		return pin
+	}
+	pin = offered
+	m.logPersistErr(m.updateServerTrust(srv, func(rec *config.MCPServerTrust, recorded bool) {
+		if recorded && !rec.Trusted {
 			return
 		}
-		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = true, srv.defDigest, toolsDigest
-	})
+		if recorded && rec.DefinitionSHA256 == srv.defDigest && rec.ToolsSHA256 != "" {
+			pin = rec.ToolsSHA256
+			return
+		}
+		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = true, srv.defDigest, offered
+	}))
+	return pin
 }
