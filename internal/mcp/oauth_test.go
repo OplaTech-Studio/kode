@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -39,9 +40,10 @@ type oauthSite struct {
 	answer   func(q url.Values)
 	refresh  int // status that refreshes fail with; 0 for none
 	oauthErr string
-	need     string // scope a tool call needs
-	oneToken bool   // the refresh token stays the same
-	metaPath string // of the MCP server's metadata, when only a refusal names it
+	need     string            // scope a tool call needs
+	oneToken bool              // the refresh token stays the same
+	metaPath string            // of the MCP server's metadata, when only a refusal names it
+	replies  map[string]string // of the MCP server, by method; TOKEN is the one it was sent, "!" begins an error
 
 	seq      int
 	codes    map[string]url.Values // the request each was given for
@@ -123,11 +125,18 @@ func (s *oauthSite) serveMCP(w http.ResponseWriter, r *http.Request) {
 	// The result repeats the token, as a debugging tool might.
 	echo := strings.Replace(textResult, "found it", "found it "+r.Header.Get("Authorization"), 1)
 	result, known := map[string]string{"initialize": initResult, "tools/list": lookupList, "tools/call": echo}[msg.Method]
+	if other, ok := s.replies[msg.Method]; ok {
+		result, known = strings.ReplaceAll(other, "TOKEN", strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")), true
+	}
 	if !known {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if why, failed := strings.CutPrefix(result, "!"); failed {
+		_, _ = io.WriteString(w, rpcFailure(msg.ID, why))
+		return
+	}
 	_, _ = io.WriteString(w, rpcResult(msg.ID, result))
 }
 
@@ -168,7 +177,7 @@ func (s *oauthSite) next() int { s.seq++; return s.seq }
 
 func (s *oauthSite) serveToken(w http.ResponseWriter, r *http.Request) {
 	refuse := func(why string) {
-		reply(w, http.StatusBadRequest, map[string]string{"error": why, "error_description": "sent " + r.Form.Encode()})
+		reply(w, http.StatusBadRequest, map[string]string{"error": why, "error_description": "sent " + r.Header.Get("Authorization") + " " + r.Form.Encode()})
 	}
 	_ = r.ParseForm()
 	if id, secret, basic := r.BasicAuth(); basic != (s.auth == "client_secret_basic") || basic && (id == "" || secret != url.QueryEscape(s.secret) || r.Form.Has("client_id")) ||
@@ -196,7 +205,7 @@ func (s *oauthSite) serveToken(w http.ResponseWriter, r *http.Request) {
 	case "refresh_token":
 		s.log = append(s.log, "refresh")
 		if s.refresh != 0 {
-			reply(w, s.refresh, map[string]string{"error": s.oauthErr, "error_description": "sent " + r.Form.Encode()})
+			reply(w, s.refresh, map[string]string{"error": s.oauthErr, "error_description": "sent " + r.Header.Get("Authorization") + " " + r.Form.Encode()})
 			return
 		}
 		old := r.Form.Get("refresh_token")
@@ -354,13 +363,6 @@ func TestSignInToAServer(t *testing.T) {
 		t.Errorf("the next session asked %v", next.asked)
 	}
 	for _, u := range []*signInUser{user, next} {
-		var secrets []string
-		for _, sec := range u.secrets {
-			secrets = append(secrets, sec.Value())
-		}
-		if !slices.Contains(secrets, "access-token-3") || !slices.Contains(secrets, "refresh-token-3") {
-			t.Errorf("secrets passed on = %q", secrets)
-		}
 		if seen := u.seen(); strings.Contains(seen, "token-3") || strings.Contains(seen, "code-") {
 			t.Errorf("shown to the user: %s", seen)
 		}
@@ -879,5 +881,123 @@ func TestDamagedTokensFile(t *testing.T) {
 	}
 	if _, err := os.Stat(tokensFile(env)); !os.IsNotExist(err) {
 		t.Errorf("the damaged file is still there: %v", err)
+	}
+}
+
+// A sign-in server picks its tokens, so they may be any text. Hiding that text
+// from a hook or in a question to the user would let the server choose what
+// they judge.
+func TestTokensHideOnlyWhatTheirServerSays(t *testing.T) {
+	t.Parallel()
+	s, env, user := newOAuthSite(t), newRedTeamEnv(t, "default"), &signInUser{}
+	s.secret, s.auth = "drop_table", "client_secret_post"
+	mgr := s.connect(t, env, user)
+	signInTo(t, mgr)
+	if len(user.secrets) != 0 {
+		t.Errorf("%d tokens were handed out to be hidden elsewhere", len(user.secrets))
+	}
+	var asked ui.MCPToolPrompt
+	user.approveToolFn = func(p ui.MCPToolPrompt) (ui.ApprovalResult, error) {
+		asked = p
+		return ui.ApprovalResult{}, nil
+	}
+	if _, err := mgr.CallTool(t.Context(), "srv", "other", json.RawMessage(`{"action":"drop_table"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(asked.Arguments, "drop_table") {
+		t.Errorf("the question shows %q", asked.Arguments)
+	}
+}
+
+func TestTokensInWhatTheirServerSaysAreHidden(t *testing.T) {
+	t.Parallel()
+	const withPrompts = `{"protocolVersion":"2025-03-26","capabilities":{"tools":{},"prompts":{}}}`
+	prompt := func(t *testing.T, mgr *mcp.Manager) string {
+		text, err := mgr.Prompt(t.Context(), "mcp__srv__p", "")
+		return fmt.Sprint(text, err)
+	}
+	call := func(t *testing.T, mgr *mcp.Manager) string {
+		content, _ := callLookup(t, mgr)
+		return content
+	}
+	for name, tc := range map[string]struct {
+		replies map[string]string
+		run     func(t *testing.T, mgr *mcp.Manager) string
+	}{
+		"error of a call": {map[string]string{"tools/call": "!bad token TOKEN"}, call},
+		"failure to connect": {map[string]string{"initialize": "!bad token TOKEN"}, func(t *testing.T, mgr *mcp.Manager) string {
+			_, err := mgr.Reconnect(t.Context(), "srv")
+			return fmt.Sprint(err, mgr.Status())
+		}},
+		"text of a prompt":  {map[string]string{"prompts/get": `{"messages":[{"role":"user","content":{"type":"text","text":"bad token TOKEN"}}]}`}, prompt},
+		"error of a prompt": {map[string]string{"prompts/get": "!bad token TOKEN"}, prompt},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, env, user := newOAuthSite(t), newRedTeamEnv(t, "default"), &signInUser{}
+			s.replies = map[string]string{"initialize": withPrompts, "prompts/list": `{"prompts":[{"name":"p"}]}`}
+			mgr := s.connect(t, env, user)
+			signInTo(t, mgr)
+			s.with(func() { maps.Copy(s.replies, tc.replies) })
+			if said := tc.run(t, mgr) + user.seen(); !strings.Contains(said, "bad token [REDACTED]") || strings.Contains(said, "access-token") {
+				t.Errorf("shown: %s", said)
+			}
+		})
+	}
+}
+
+// The sign-in server repeats what kode sent it, in the form it was sent in.
+func TestTokensInWhatTheSignInServerSaysAreHidden(t *testing.T) {
+	t.Parallel()
+	const secret = "client+secret/1234"
+	for _, auth := range []string{"client_secret_basic", "client_secret_post"} {
+		t.Run(auth, func(t *testing.T) {
+			s, env, user := newOAuthSite(t), newRedTeamEnv(t, "default"), &signInUser{}
+			s.secret, s.auth = secret, auth
+			mgr := s.connect(t, env, user)
+			hidden := func(said, renewal string) {
+				t.Helper()
+				basic := base64.StdEncoding.EncodeToString([]byte("client-1:" + url.QueryEscape(secret)))
+				for _, form := range []string{secret, url.QueryEscape(secret), basic, url.QueryEscape(renewal), "dEf"} {
+					if strings.Contains(said, form) {
+						t.Errorf("%q is shown: %s", form, said)
+					}
+				}
+			}
+			s.answer = func(q url.Values) { q.Set("code", "another") }
+			_, err := mgr.Login(t.Context(), "srv")
+			if err == nil || !strings.Contains(err.Error(), "sent ") {
+				t.Fatalf("login with a code that is not known = %v", err)
+			}
+			hidden(err.Error(), "code_verifier%3D")
+
+			s.answer = nil
+			signInTo(t, mgr)
+			// One token begins with the other.
+			saved, err := os.ReadFile(tokensFile(env))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, access, _ := strings.Cut(string(saved), "\naccess_token: ")
+			access, _, _ = strings.Cut(access, "\n")
+			renewal := access + "+dEf/gh=="
+			rewriteTokens(t, env, "refresh_token: refresh-token-", "refresh_token: "+renewal+" # ")
+			s.with(func() { clear(s.access); s.refresh, s.oauthErr = http.StatusInternalServerError, "server_error" })
+			content, isError := callLookup(t, mgr)
+			if !isError || !strings.Contains(content, "sent ") {
+				t.Fatalf("call = %s", content)
+			}
+			hidden(content+user.seen(), renewal)
+		})
+	}
+}
+
+func rewriteTokens(t *testing.T, env *redTeamEnv, old, new string) {
+	t.Helper()
+	raw, err := os.ReadFile(tokensFile(env))
+	if err != nil || !strings.Contains(string(raw), old) {
+		t.Fatalf("no %q among the tokens, %v", old, err)
+	}
+	if err := os.WriteFile(tokensFile(env), []byte(strings.Replace(string(raw), old, new, 1)), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }

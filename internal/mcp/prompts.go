@@ -147,7 +147,7 @@ func (m *Manager) Prompt(ctx context.Context, command, args string) (string, err
 		m.dropHungServer(ctx, srv, err)
 		return "", fmt.Errorf("/%s: %s", prompt.Command, m.scrubAndSafe(err.Error(), 240))
 	}
-	text := m.promptText(res)
+	text := m.promptText(srv, res)
 	if text == "" {
 		return "", fmt.Errorf("/%s: the server sent no text", prompt.Command)
 	}
@@ -174,7 +174,7 @@ func (m *Manager) findPrompt(command string) (PromptInfo, error) {
 	return PromptInfo{}, fmt.Errorf("no connected MCP server has the prompt /%s (/mcp shows the servers)", ui.ClipOneLine(command, 140))
 }
 
-func (m *Manager) promptText(res wirePromptResult) string {
+func (m *Manager) promptText(srv *managedServer, res wirePromptResult) string {
 	var parts []string
 	for _, msg := range res.Messages {
 		text := msg.Content.Text
@@ -193,7 +193,7 @@ func (m *Manager) promptText(res wirePromptResult) string {
 	if len(text) > maxPromptBytes {
 		text = textutil.TruncateUTF8(text, maxPromptBytes) + "\n[the rest is left out]"
 	}
-	return strings.TrimSpace(sanitizeUntrustedMCPBody(text, m.scrubSecrets))
+	return strings.TrimSpace(sanitizeUntrustedMCPBody(text, func(s string) string { return m.scrubFrom(srv, s) }))
 }
 
 // promptArguments gives the words of typed to the arguments of p in order, where

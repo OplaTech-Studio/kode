@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,13 +121,31 @@ func fresh(t config.MCPTokens, refused string) bool {
 	return t.AccessToken.Value() != refused && (t.ExpiresAt.IsZero() || time.Until(t.ExpiresAt) > expiryMargin)
 }
 
-// use returns the access token of t after making sure that it and its like are
-// never shown.
+// use returns the access token of t after making sure that what the server says
+// never shows it or its like.
 func (s tokenSource) use(t config.MCPTokens) string {
-	for _, secret := range []config.Secret{t.AccessToken, t.RefreshToken, t.ClientSecret} {
-		s.m.recordSecret(secret)
-	}
+	s.srv.hide(t)
 	return t.AccessToken.Value()
+}
+
+// hide keeps the secrets of t, as they are and as they are sent, out of what srv
+// says from now on.
+func (srv *managedServer) hide(t config.MCPTokens) {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	given := slices.Clone(srv.given) // others read the old one
+	for _, secret := range []config.Secret{t.AccessToken, t.RefreshToken, t.ClientSecret} {
+		for _, form := range []string{secret.Value(), url.QueryEscape(secret.Value())} {
+			if form != "" && !slices.Contains(given, form) {
+				given = append(given, form)
+			}
+		}
+	}
+	if !t.ClientSecret.IsEmpty() {
+		given = append(given, basicAuth(t))
+	}
+	slices.SortFunc(given, func(a, b string) int { return cmp.Compare(len(b), len(a)) }) // one may be part of another
+	srv.given = slices.Compact(given)
 }
 
 // refusedFor is the error for an answer that asks for a sign-in, or for one that
@@ -169,7 +189,7 @@ func (m *Manager) Login(ctx context.Context, name string) (string, error) {
 		if errors.Is(err, context.Canceled) {
 			return "", err
 		}
-		return "", fmt.Errorf("sign in to MCP server %s: %s", srv.name, m.scrubAndSafe(err.Error(), 300))
+		return "", fmt.Errorf("sign in to MCP server %s: %s", srv.name, ui.ClipOneLine(m.scrubFrom(srv, err.Error()), 300))
 	}
 	if t.AccessToken.IsEmpty() {
 		return "sign-in declined for MCP server " + srv.name, nil
@@ -269,7 +289,7 @@ func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignI
 	if err != nil {
 		return none, err
 	}
-	m.recordSecret(t.ClientSecret)
+	srv.hide(t)
 	t.DefinitionSHA256 = srv.defDigest
 	attempt := newSignInAttempt(answers.redirect())
 	address, err := attempt.page(place, t.ClientID)

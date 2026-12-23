@@ -98,7 +98,7 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 		wireRes,
 		m.innerTruncator,
 		m.opts.Artifacts,
-		m.scrubSecrets,
+		func(s string) string { return m.scrubFrom(srv, s) },
 	), nil
 }
 

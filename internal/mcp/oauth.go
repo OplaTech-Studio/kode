@@ -353,13 +353,17 @@ func (w oauthWeb) refresh(ctx context.Context, t config.MCPTokens) (config.MCPTo
 	return w.fetchTokens(ctx, t, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {t.RefreshToken.Value()}})
 }
 
+// basicAuth is the client of t and its secret for an Authorization header.
+func basicAuth(t config.MCPTokens) string {
+	return base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(t.ClientID) + ":" + url.QueryEscape(t.ClientSecret.Value())))
+}
+
 func (w oauthWeb) fetchTokens(ctx context.Context, t config.MCPTokens, form url.Values) (config.MCPTokens, error) {
 	headers := map[string]string{"Content-Type": formContentType}
 	form.Set("resource", t.Resource)
 	secret := t.ClientSecret.Value()
 	if secret != "" && t.ClientAuth == clientAuthBasic {
-		pair := url.QueryEscape(t.ClientID) + ":" + url.QueryEscape(secret)
-		headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(pair))
+		headers["Authorization"] = "Basic " + basicAuth(t)
 	} else {
 		form.Set("client_id", t.ClientID)
 		if secret != "" {

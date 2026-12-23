@@ -85,7 +85,7 @@ func (m *Manager) openHTTPClient(srv *managedServer, onChanged func()) (*httpCli
 		apiKey:       srv.cfg.APIKey,
 		web:          httpclient.NewWebClient(webOptions(m.opts.HTTPTransport, trimmed, srv.cfg.EffectiveTimeout(), !srv.source.IsProject(), MaxMCPFrameBytes)),
 		onChanged:    onChanged,
-		scrub:        m.scrubSecrets,
+		scrub:        func(s string) string { return m.scrubFrom(srv, s) },
 	}
 	if m.takesSignIn(srv) {
 		c.signIn = &tokenSource{m: m, srv: srv}

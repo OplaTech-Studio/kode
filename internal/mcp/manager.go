@@ -80,8 +80,8 @@ type ManagerOptions struct {
 	// parallel, so it may be called from several goroutines at once.
 	OnNotice         func(string)
 	OnApprovalNeeded func(ctx context.Context, message string)
-	// OnSecret receives every credential of an MCP server as soon as it is
-	// known, for others that must not show it.
+	// OnSecret receives every credential that the user configured for an MCP
+	// server, for others that must not show it.
 	OnSecret func(...config.Secret)
 	// OpenSignIn shows the user the address of a sign-in page and opens it in
 	// their browser. The address is good for one sign-in and must not be logged.
@@ -112,6 +112,7 @@ type managedServer struct {
 	offer             offer     // as it was last checked
 	candidate         offer     // that the user has to approve first
 	challenge         challenge // that the server last answered a request with
+	given             []string  // tokens it was given in a sign-in, see scrubFrom
 	reverify          atomic.Bool
 }
 
@@ -1046,6 +1047,19 @@ func (m *Manager) scrubSecrets(s string) string {
 		s = strings.ReplaceAll(s, sec, "[REDACTED]")
 	}
 	return mcpURLUserInfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
+}
+
+// scrubFrom is scrubSecrets for what srv says, which may also repeat the tokens
+// of the sign-in to it. They are hidden nowhere else: the sign-in server picks
+// them, and could pick the very text that a hook or the user has to see.
+func (m *Manager) scrubFrom(srv *managedServer, s string) string {
+	srv.mu.Lock()
+	given := srv.given
+	srv.mu.Unlock()
+	for _, token := range given {
+		s = strings.ReplaceAll(s, token, "[REDACTED]")
+	}
+	return m.scrubSecrets(s)
 }
 
 func (m *Manager) scrubAndSafe(s string, maxRunes int) string {
