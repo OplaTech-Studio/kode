@@ -36,7 +36,7 @@ func (r *Router) cappedLocked(client Client, spec config.ModelSpec) (Client, con
 	if r.spendCap <= 0 {
 		return client, spec, nil
 	}
-	if spec.Pricing.InputPer1M <= 0 || spec.Pricing.OutputPer1M <= 0 {
+	if !(spec.Pricing.InputPer1M > 0 && spec.Pricing.OutputPer1M > 0) { // NaN too
 		return nil, config.ModelSpec{}, fmt.Errorf("%w: %s has no input and output pricing in ~/.kode/config.yaml, so its cost cannot be counted", ErrSpendCap, spec.Model)
 	}
 	return &cappedClient{Client: client, router: r}, spec, nil
@@ -62,7 +62,8 @@ func (c *cappedClient) StreamChat(ctx context.Context, req ChatRequest, onEvent 
 		return ChatResponse{}, fmt.Errorf("%w: $%.4f spent of $%g", ErrSpendCap, spent, limit)
 	}
 	resp, err := c.Client.StreamChat(ctx, req, onEvent)
-	if err == nil && !resp.HasUsage {
+	counted := resp.HasUsage && resp.Usage.InputTokens > 0 && resp.Usage.OutputTokens > 0
+	if err == nil && !counted && resp.Usage.ReportedCostUSD <= 0 {
 		r.mu.Lock()
 		r.unmetered = true
 		r.mu.Unlock()

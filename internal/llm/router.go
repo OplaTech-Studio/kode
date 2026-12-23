@@ -169,7 +169,7 @@ func (r *Router) recordEmbeddingUsage(spec config.ModelSpec, usage TokenUsage) {
 	defer r.mu.Unlock()
 	r.summary.EmbeddingTokens += in
 	switch {
-	case usage.HasReportedCost:
+	case usage.costIsReported(spec.Pricing):
 		r.summary.TotalCostUSD += usage.ReportedCostUSD
 		r.summary.HasCostUSD = true
 	case spec.Pricing.InputPer1M > 0:
@@ -298,6 +298,13 @@ func (r *Router) ModelsSnapshot() config.ModelsConfig {
 
 // RecordUsage updates cumulative session token and cost counters.
 func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
+// costIsReported reports whether to count the cost the provider names. A cost
+// of 0 for a model the user has a price for only says that the provider does
+// not bill it itself, as with a key of the user's own behind a gateway.
+func (u TokenUsage) costIsReported(p config.ModelPricing) bool {
+	return u.HasReportedCost && (u.ReportedCostUSD > 0 || p.InputPer1M <= 0 && p.OutputPer1M <= 0)
+}
+
 	in := max(0, usage.InputTokens)
 	cached := min(max(0, usage.CachedInputTokens), in)
 	out := max(0, usage.OutputTokens)
@@ -313,7 +320,7 @@ func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 	r.summary.CachedInputTokens += cached
 	r.summary.OutputTokens += out
 
-	if usage.HasReportedCost {
+	if usage.costIsReported(spec.Pricing) {
 		r.summary.TotalCostUSD += usage.ReportedCostUSD
 		r.summary.HasCostUSD = true
 		return

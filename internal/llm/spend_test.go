@@ -3,6 +3,7 @@ package llm_test
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -12,20 +13,23 @@ import (
 // answeringClient answers every request and counts them.
 type answeringClient struct {
 	fakeClient
-	hasUsage bool
+	usage    *llm.TokenUsage
 	requests int
 }
 
 func (c *answeringClient) StreamChat(context.Context, llm.ChatRequest, func(llm.StreamEvent) error) (llm.ChatResponse, error) {
 	c.requests++
-	return llm.ChatResponse{HasUsage: c.hasUsage}, nil
+	if c.usage == nil {
+		return llm.ChatResponse{}, nil
+	}
+	return llm.ChatResponse{HasUsage: true, Usage: *c.usage}, nil
 }
 
 func TestSpendCapStopsEveryChatRole(t *testing.T) {
 	t.Parallel()
 
 	priced := config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}
-	client := &answeringClient{hasUsage: true}
+	client := &answeringClient{usage: &llm.TokenUsage{InputTokens: 10, OutputTokens: 1}}
 	r, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{
 		Main:    config.ModelSpec{Model: "main", Pricing: priced},
 		Fast:    config.ModelSpec{Model: "fast", Pricing: priced},
@@ -73,14 +77,14 @@ func TestSpendCapNeedsPricesAndUsage(t *testing.T) {
 	t.Parallel()
 
 	priced := config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}
-	client := &answeringClient{}
 	for name, models := range map[string]config.ModelsConfig{
 		"main":          {Main: config.ModelSpec{Model: "m"}},
 		"only an input": {Main: config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: 1}}},
 		"fast":          {Main: config.ModelSpec{Model: "m", Pricing: priced}, Fast: config.ModelSpec{Model: "f"}},
 		"compact":       {Main: config.ModelSpec{Model: "m", Pricing: priced}, Compact: config.ModelSpec{Model: "c"}},
+		"not a number":  {Main: config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: math.NaN(), OutputPer1M: 1}}},
 	} {
-		r, err := llm.NewRouter(map[string]llm.Client{"default": client}, models)
+		r, err := llm.NewRouter(map[string]llm.Client{"default": &answeringClient{}}, models)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -89,21 +93,58 @@ func TestSpendCapNeedsPricesAndUsage(t *testing.T) {
 		}
 	}
 
-	r, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{Main: config.ModelSpec{Model: "m", Pricing: priced}})
+	for _, tc := range []struct {
+		usage   *llm.TokenUsage
+		counted bool
+	}{
+		{nil, false},
+		{&llm.TokenUsage{}, false},
+		{&llm.TokenUsage{InputTokens: 10}, false},
+		{&llm.TokenUsage{HasReportedCost: true}, false},
+		{&llm.TokenUsage{HasReportedCost: true, ReportedCostUSD: 0.1}, true},
+		{&llm.TokenUsage{InputTokens: 10, OutputTokens: 1}, true},
+	} {
+		r, err := llm.NewRouter(map[string]llm.Client{"default": &answeringClient{usage: tc.usage}}, config.ModelsConfig{Main: config.ModelSpec{Model: "m", Pricing: priced}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.SetSpendCap(1); err != nil {
+			t.Fatal(err)
+		}
+		c, _, err := r.Main()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.StreamChat(context.Background(), llm.ChatRequest{}, nil); err != nil {
+			t.Errorf("the first answer with usage %+v: %v", tc.usage, err)
+		}
+		if _, err := c.StreamChat(context.Background(), llm.ChatRequest{}, nil); errors.Is(err, llm.ErrSpendCap) == tc.counted {
+			t.Errorf("a request after an answer with usage %+v: %v", tc.usage, err)
+		}
+	}
+}
+
+// A gateway reports no cost for what is billed to a key of the user's own.
+func TestAPriceBeatsAReportedCostOfNothing(t *testing.T) {
+	t.Parallel()
+
+	priced := config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}}
+	r, err := llm.NewRouter(map[string]llm.Client{"default": &fakeClient{}}, config.ModelsConfig{Main: priced})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.SetSpendCap(1); err != nil {
-		t.Fatal(err)
-	}
-	c, _, err := r.Main()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.StreamChat(context.Background(), llm.ChatRequest{}, nil); err != nil {
-		t.Errorf("the first answer without usage: %v", err)
-	}
-	if _, err := c.StreamChat(context.Background(), llm.ChatRequest{}, nil); !errors.Is(err, llm.ErrSpendCap) {
-		t.Errorf("a request after an answer without usage: %v", err)
+	for _, step := range []struct {
+		spec     config.ModelSpec
+		reported float64
+		total    float64
+	}{
+		{config.ModelSpec{Model: "free"}, 0, 0},
+		{priced, 0, 2},
+		{priced, 0.5, 2.5},
+	} {
+		r.RecordUsage(step.spec, llm.TokenUsage{InputTokens: 1_000_000, OutputTokens: 100_000, HasReportedCost: true, ReportedCostUSD: step.reported})
+		if got := r.Summary(); math.Abs(got.TotalCostUSD-step.total) > 1e-9 || !got.HasCostUSD {
+			t.Errorf("after %s with a reported cost of $%v: %+v, want $%v", step.spec.Model, step.reported, got, step.total)
+		}
 	}
 }
