@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -220,6 +221,9 @@ func parseFlags(args []string) (cliOptions, error) {
 	default:
 		return cliOptions{}, fmt.Errorf("--permission-mode %q: want default, acceptEdits, auto or plan", opts.PermissionMode)
 	}
+	if err := checkPrintPrompt(fs, opts.PrintPrompt, args); err != nil {
+		return cliOptions{}, err
+	}
 	if opts.RunInit && opts.PrintPrompt != "" {
 		return cliOptions{}, errors.New("kode init cannot be combined with -p/--print")
 	}
@@ -244,6 +248,32 @@ func parseFlags(args []string) (cliOptions, error) {
 		return cliOptions{}, errors.New("--output-format json and stream-json require -p/--print")
 	}
 	return opts, nil
+}
+
+// checkPrintPrompt refuses an empty -p, as from a variable a script never set:
+// without a prompt kode would open a session and take what is piped to it for
+// one message a line. It also refuses a flag among the words of the prompt,
+// where it would be read to the model instead of applied.
+func checkPrintPrompt(fs *flag.FlagSet, prompt string, args []string) error {
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "p" || f.Name == "print" })
+	if !given {
+		return nil
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return errors.New("-p/--print needs a prompt; -p - reads it from standard input")
+	}
+	if slices.Contains(args, "--") {
+		return nil
+	}
+	for _, word := range fs.Args() {
+		name, isFlag := strings.CutPrefix(word, "--")
+		name, _, _ = strings.Cut(name, "=")
+		if isFlag && fs.Lookup(name) != nil {
+			return fmt.Errorf("--%s stands after the prompt, which would make it part of the prompt; put it before -p, or quote the prompt", name)
+		}
+	}
+	return nil
 }
 
 func normalizeResumeFlagArgs(args []string) []string {

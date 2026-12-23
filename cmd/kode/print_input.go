@@ -65,6 +65,9 @@ func readPrintInput(ctx context.Context, opts cliOptions, stdin io.Reader, statu
 	for _, path := range opts.Images {
 		img, ok := readImageFile(path, userHome)
 		if !ok {
+			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+				return in, fmt.Errorf("--image %s: no such file", path)
+			}
 			return in, fmt.Errorf("--image %s: want a PNG, JPEG, GIF or WebP file of at most %d MiB", path, llm.MaxImageBytes>>20)
 		}
 		in.images = append(in.images, img)

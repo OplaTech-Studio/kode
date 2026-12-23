@@ -119,6 +119,30 @@ func TestPrintPromptEndingInADash(t *testing.T) {
 	}
 }
 
+func TestPrintPromptThatWouldBeMisread(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		args   []string
+		prompt string // "" when refused
+	}{
+		{[]string{"-p", ""}, ""},
+		{[]string{"-p", " \n"}, ""},
+		{[]string{"--print="}, ""},
+		{[]string{"-p", "", "go"}, ""},
+		{[]string{"-p", "x", "-", "--output-format", "json"}, ""},
+		{[]string{"-p", "fix", "it", "--max-budget-usd=1"}, ""},
+		{[]string{"-p", "what does --resume do"}, "what does --resume do"},
+		{[]string{"-p", "explain", "this", "--color"}, "explain this --color"},
+		{[]string{"-p", "explain", "--", "--resume"}, "explain --resume"},
+	} {
+		opts, err := parseFlags(tc.args)
+		if (err != nil) != (tc.prompt == "") || opts.PrintPrompt != tc.prompt {
+			t.Errorf("parseFlags(%q) = prompt %q, %v; want %q", tc.args, opts.PrintPrompt, err, tc.prompt)
+		}
+	}
+}
+
 func TestPrintAttachesPipedInput(t *testing.T) {
 	t.Parallel()
 
@@ -214,6 +238,25 @@ func TestPrintDoesNotHangOnASilentPipe(t *testing.T) {
 	}
 	if !strings.Contains(run.stderr, "nothing arrived on standard input within 3s") {
 		t.Errorf("stderr %q does not say the pipe was ignored", run.stderr)
+	}
+}
+
+// A trailing "-" says the input is meant for kode, however slow.
+func TestPrintWaitsForInputItWasTold(t *testing.T) {
+	t.Parallel()
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	time.AfterFunc(pipedInputWait+500*time.Millisecond, func() {
+		_, _ = io.WriteString(w, "late")
+		_ = w.Close()
+	})
+	run := runPrint(t, "", r, answerDone, "-p", "review", "-")
+	if run.err != nil || !strings.Contains(run.lastMessage(t, 0), "late") {
+		t.Errorf("%v; sent %q", run.err, run.requests)
 	}
 }
 
