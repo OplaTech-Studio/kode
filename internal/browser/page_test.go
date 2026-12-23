@@ -291,3 +291,24 @@ func TestBrowserOpenWaitsForTheLoadOfItsOwnDocument(t *testing.T) {
 		})
 	}
 }
+
+// A popup whose server has not answered does not answer the call that lets it
+// run either; it is closed all the same, or it stays in front of kode's page.
+func TestBrowserPopupThatDoesNotAnswerIsStillClosed(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
+	h.cdp.hang("Runtime.runIfWaitingForDebugger")
+	h.cdp.emitEvent("", "Target.attachedToTarget", map[string]any{
+		"sessionId":  "sess-popup",
+		"targetInfo": map[string]any{"targetId": "popup-1", "type": "page"},
+	})
+	closed := h.cdp.sent("Target.closeTarget")
+	for deadline := time.Now().Add(10 * time.Second); len(closed) == 0 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+		closed = h.cdp.sent("Target.closeTarget")
+	}
+	if len(closed) != 1 || closed[0]["targetId"] != "popup-1" {
+		t.Fatalf("Target.closeTarget calls = %v, want one for popup-1", closed)
+	}
+}

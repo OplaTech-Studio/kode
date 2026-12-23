@@ -617,6 +617,42 @@ func TestIntegrationBrowserPopupDoesNotStopItsOpener(t *testing.T) {
 	}
 }
 
+// A new tab that is still waiting for its server is closed too. Left open it
+// stays in front, and later pages get no animation frames.
+func TestIntegrationBrowserSlowNewTabIsClosed(t *testing.T) {
+	pages := map[string]string{
+		"/link": `<title>Start</title><a href="/slow" target="_blank">Go</a>`,
+		"/form": `<title>Start</title><form action="/slow" target="_blank" rel="noopener"><button>Go</button></form>`,
+		"/app": `<title>App</title><div id="r">loading</div>
+<script>requestAnimationFrame(() => { r.textContent = "rendered" })</script>`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/slow" {
+			select {
+			case <-time.After(10 * time.Second):
+			case <-r.Context().Done():
+			}
+		}
+		_, _ = w.Write([]byte(pages[r.URL.Path]))
+	}))
+	defer srv.Close()
+	for start, role := range map[string]string{"/link": "link", "/form": "button"} {
+		t.Run(start[1:], func(t *testing.T) {
+			ib := startIntegrationBrowser(t, shortLimits)
+			ib.run(t, "browser_open", map[string]any{"url": srv.URL + start})
+			snap := ib.run(t, "browser_snapshot", map[string]any{})
+			ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, role, "Go")})
+			time.Sleep(3 * time.Second)
+			ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/app"})
+			time.Sleep(500 * time.Millisecond)
+			if snap := ib.run(t, "browser_snapshot", map[string]any{}); !strings.Contains(snap.Content, "rendered") {
+				t.Fatalf("a page opened after the new tab does not render:\n%s", snap.Content)
+			}
+		})
+	}
+}
+
 // The page being left finishing its load while the next one is requested does
 // not end browser_open's wait for the next one.
 func TestIntegrationBrowserOpenIgnoresTheLoadOfThePageBeingLeft(t *testing.T) {

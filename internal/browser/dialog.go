@@ -30,13 +30,18 @@ func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
 		if mainTarget != "" && p.TargetInfo.TargetID != "" && p.TargetInfo.TargetID != mainTarget && cdp != nil {
 			go func(popupSession, tid string) {
 				defer crash.Recover()
-				cCtx, cancel := context.WithTimeout(connCtx, 2*time.Second)
-				defer cancel()
+				// Each call has its own limit: a popup still waiting for its
+				// server does not answer the first and must be closed all the same.
+				call := func(limit time.Duration, sessionID, method string, params any) {
+					cCtx, cancel := context.WithTimeout(connCtx, limit)
+					defer cancel()
+					_ = cdp.Call(cCtx, sessionID, method, params, nil)
+				}
 				// Auto-attach holds a new popup until it is told to run, and the
 				// page that opened it shares the held renderer: closing the popup
 				// alone leaves both stopped.
-				_ = cdp.Call(cCtx, popupSession, "Runtime.runIfWaitingForDebugger", nil, nil)
-				_ = cdp.Call(cCtx, "", "Target.closeTarget", map[string]any{"targetId": tid}, nil)
+				call(500*time.Millisecond, popupSession, "Runtime.runIfWaitingForDebugger", nil)
+				call(2*time.Second, "", "Target.closeTarget", map[string]any{"targetId": tid})
 			}(p.SessionID, p.TargetInfo.TargetID)
 		}
 	}
