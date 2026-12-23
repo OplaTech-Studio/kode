@@ -222,7 +222,9 @@ func TestPasteSurvivesEveryHandover(t *testing.T) {
 		if _, err := pw.Write([]byte{marked[i]}); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(time.Millisecond) // the byte is waiting when the dialog drops earlier keys
+		if e.src.ctx = nil; !e.src.waitMore(time.Minute) { // it is there when the dialog drops earlier keys
+			t.Fatalf("byte %d of the paste never arrived", i)
+		}
 		e.mu.Lock()
 		if n := e.discardTypeaheadLocked(); n != 0 {
 			t.Fatalf("byte %d of the paste was dropped as a key", i)
