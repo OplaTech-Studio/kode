@@ -778,6 +778,38 @@ func (p *Prompter) ApproveMCPProject(ctx context.Context, req MCPProjectPrompt) 
 	})
 }
 
+// MCPSignInPrompt describes a sign-in page that kode is about to open.
+type MCPSignInPrompt struct {
+	Server   string
+	Project  bool   // the repository defines the server
+	Page     string // address of the sign-in page, without its parameters
+	TokenFor string // the MCP server that will get the token
+	Scope    string // what the token is asked for
+	ClientID string // of a configured application
+}
+
+// ApproveMCPSignIn asks before the browser opens. Whoever runs the MCP server
+// chooses the page, so the dialog names both.
+func (p *Prompter) ApproveMCPSignIn(ctx context.Context, req MCPSignInPrompt) (bool, error) {
+	rows := []string{"sign-in page:   " + req.Page, "token goes to:  " + req.TokenFor}
+	if req.Scope != "" {
+		rows = append(rows, "asks for:       "+ClipOneLine(req.Scope, 300))
+	}
+	if req.ClientID != "" {
+		rows = append(rows, "application id: "+ClipOneLine(req.ClientID, 120))
+	}
+	notes := []string{"The MCP server will act with what you grant on that page. kode keeps the token in ~/.kode, readable by you only."}
+	if req.Project {
+		notes = append(notes, "This repository defines the server: sign in only if you know both addresses.")
+	}
+	return p.trust(ctx, &approvalDialog{
+		title:    "Sign in to MCP server " + TermSafe(req.Server),
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    notes,
+		question: "Open the sign-in page in your browser?",
+	})
+}
+
 // ApproveMCPServer asks whether to trust (or re-trust) a specific MCP server.
 func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (bool, error) {
 	var rows []string

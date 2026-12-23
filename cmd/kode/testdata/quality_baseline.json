@@ -637,13 +637,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/config:validateMCPServerConfig",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/dap:Manager.Eval",
       "value": 34,
       "reason": "existing debt when the quality gates were added",
@@ -813,13 +806,6 @@
     {
       "rule": "cognitive",
       "key": "internal/slash:Router.formatDebugStatus",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/slash:Router.handleMCP",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -2346,6 +2332,13 @@
       "key": "internal/codeindex:walkCandidates",
       "value": 1,
       "reason": "not a containment decision: it pops the .gitignore layers of directories its own walk has left",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/mcp:oauthWeb.isPartOf",
+      "value": 1,
+      "reason": "compares the paths of two URLs of one origin, no files",
       "review_by": "2027-03-31"
     },
     {

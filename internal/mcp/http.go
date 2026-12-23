@@ -36,6 +36,7 @@ type httpClient struct {
 	originScheme string
 	originHost   string
 	apiKey       config.Secret
+	signIn       *tokenSource // instead of apiKey; nil for a server that takes none
 	web          *httpclient.WebClient
 	onChanged    func()
 	scrub        func(string) string
@@ -51,49 +52,45 @@ type httpClient struct {
 	closed    bool
 }
 
-func newHTTPClient(
-	rawURL string,
-	apiKey config.Secret,
-	timeout time.Duration,
-	baseWebOpts httpclient.WebOptions,
-	allowPrivate bool,
-	onChanged func(),
-	scrub func(string) string,
-) (*httpClient, error) {
-	trimmed := strings.TrimSpace(rawURL)
+// webOptions are those of the requests to the server at rawURL and to where it
+// signs in.
+func webOptions(base httpclient.WebOptions, rawURL string, timeout time.Duration, allowPrivate bool, maxBody int64) httpclient.WebOptions {
+	base.Timeout = timeout
+	base.HeaderTimeout = timeout // a plain JSON reply sends its headers when the tool is done
+	base.MaxBodyBytes = maxBody
+	base.NoRedirects = true
+	// A server the user configured in ~/.kode/config.yaml may live on a
+	// private network; one a repository defines may not reach into it.
+	base.AllowPrivate = allowPrivate
+	base.AllowLoopback = config.IsLoopbackURL(rawURL)
+	return base
+}
+
+func (m *Manager) openHTTPClient(srv *managedServer, onChanged func()) (*httpClient, error) {
+	trimmed := strings.TrimSpace(srv.cfg.URL)
 	if err := config.CheckBaseURL(trimmed); err != nil {
 		return nil, err
 	}
 	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+	if err != nil {
 		return nil, fmt.Errorf("invalid MCP HTTP URL %q", httpclient.RedactURL(trimmed))
 	}
 	if parsed.User != nil {
 		return nil, httpclient.ErrCredentialsInURL
 	}
-	if timeout <= 0 {
-		timeout = config.DefaultMCPTimeout.Std()
-	}
-
-	opts := baseWebOpts
-	opts.Timeout = timeout
-	opts.HeaderTimeout = timeout // a plain JSON reply sends its headers when the tool is done
-	opts.MaxBodyBytes = MaxMCPFrameBytes
-	opts.NoRedirects = true
-	// A server the user configured in ~/.kode/config.yaml may live on a
-	// private network; one a repository defines may not reach into it.
-	opts.AllowPrivate = allowPrivate
-	opts.AllowLoopback = config.IsLoopbackURL(trimmed)
-
-	return &httpClient{
+	c := &httpClient{
 		endpointURL:  parsed.String(),
 		originScheme: strings.ToLower(parsed.Scheme),
 		originHost:   strings.ToLower(parsed.Host),
-		apiKey:       apiKey,
-		web:          httpclient.NewWebClient(opts),
+		apiKey:       srv.cfg.APIKey,
+		web:          httpclient.NewWebClient(webOptions(m.opts.HTTPTransport, trimmed, srv.cfg.EffectiveTimeout(), !srv.source.IsProject(), MaxMCPFrameBytes)),
 		onChanged:    onChanged,
-		scrub:        scrub,
-	}, nil
+		scrub:        m.scrubSecrets,
+	}
+	if m.takesSignIn(srv) {
+		c.signIn = &tokenSource{m: m, srv: srv}
+	}
+	return c, nil
 }
 
 func (c *httpClient) Dead() bool {
@@ -179,22 +176,74 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 		return httpclient.WebResponse{}, errFrameTooLarge
 	}
 
+	c.mu.RLock()
+	sid := c.sessionID
+	c.mu.RUnlock()
+	resp, err := c.sendSignedIn(ctx, body, sid, onStream)
+	if err != nil {
+		return httpclient.WebResponse{}, c.scrubErr(err)
+	}
+	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
+		return httpclient.WebResponse{}, fmt.Errorf("HTTP %d redirect from %s is refused", resp.StatusCode, httpclient.RedactURL(c.endpointURL))
+	}
+	if resp.StatusCode == http.StatusNotFound && sid != "" {
+		// The server forgot this session: the next call reconnects and
+		// initializes a new one.
+		_ = c.Close()
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		preview := c.cleanPreview(string(resp.Body))
+		if preview != "" {
+			return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s: %s", resp.StatusCode, httpclient.RedactURL(c.endpointURL), preview)
+		}
+		return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s", resp.StatusCode, httpclient.RedactURL(c.endpointURL))
+	}
+	return resp, nil
+}
+
+// sendSignedIn sends body with the API key or, for a server that the user signs
+// in to, with the token of that. A token that the server does not take is
+// renewed once.
+func (c *httpClient) sendSignedIn(ctx context.Context, body []byte, sid string, onStream func(http.Header, io.Reader) error) (httpclient.WebResponse, error) {
+	if c.signIn == nil {
+		return c.send(ctx, body, sid, c.apiKey.Value(), onStream)
+	}
+	token, err := c.signIn.token(ctx, "")
+	if err != nil {
+		return httpclient.WebResponse{}, err
+	}
+	resp, err := c.send(ctx, body, sid, token, onStream)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && token != "" {
+		if token, err = c.signIn.token(ctx, token); err != nil {
+			return resp, err
+		}
+		if token != "" {
+			resp, err = c.send(ctx, body, sid, token, onStream)
+		}
+	}
+	if err != nil || resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+		return resp, err
+	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		_ = c.Close() // the next call connects again, and says what is missing
+	}
+	return resp, c.signIn.refusedFor(resp.StatusCode, resp.Header)
+}
+
+func (c *httpClient) send(ctx context.Context, body []byte, sid, bearer string, onStream func(http.Header, io.Reader) error) (httpclient.WebResponse, error) {
 	headers := map[string]string{
 		"User-Agent":   mcpHTTPUserAgent,
 		"Content-Type": "application/json",
 		"Accept":       mcpHTTPAcceptHeader,
 	}
-	if !c.apiKey.IsEmpty() {
-		headers["Authorization"] = "Bearer " + c.apiKey.Value()
+	if bearer != "" {
+		headers["Authorization"] = "Bearer " + bearer
 	}
-	c.mu.RLock()
-	sid := c.sessionID
-	c.mu.RUnlock()
 	if sid != "" {
 		headers[mcpSessionIDHeader] = sid
 	}
 
-	resp, err := c.web.Fetch(ctx, httpclient.WebRequest{
+	return c.web.Fetch(ctx, httpclient.WebRequest{
 		Method:        http.MethodPost,
 		URL:           c.endpointURL,
 		Headers:       headers,
@@ -213,28 +262,6 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 			return nil
 		},
 	})
-	if err != nil {
-		return httpclient.WebResponse{}, c.scrubErr(err)
-	}
-	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
-		return httpclient.WebResponse{}, fmt.Errorf("HTTP %d redirect from %s is refused", resp.StatusCode, httpclient.RedactURL(c.endpointURL))
-	}
-	if resp.StatusCode == http.StatusNotFound && sid != "" {
-		// The server forgot this session: the next call reconnects and
-		// initializes a new one.
-		c.mu.Lock()
-		c.closed = true
-		c.sessionID = ""
-		c.mu.Unlock()
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		preview := c.cleanPreview(string(resp.Body))
-		if preview != "" {
-			return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s: %s", resp.StatusCode, httpclient.RedactURL(c.endpointURL), preview)
-		}
-		return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s", resp.StatusCode, httpclient.RedactURL(c.endpointURL))
-	}
-	return resp, nil
 }
 
 func (c *httpClient) captureSessionID(hdr http.Header) {

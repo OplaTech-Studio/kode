@@ -360,7 +360,7 @@ func (r *Router) registerBuiltins() {
 	}, r.handleDebug)
 	r.register(CommandSpec{
 		Name:        "mcp",
-		ArgHint:     "[tools|reconnect|enable|disable|trust|untrust]",
+		ArgHint:     "[tools|reconnect|enable|disable|trust|untrust|login|logout]",
 		Description: "show, trust, reconnect or toggle MCP servers",
 	}, r.handleMCP)
 	r.register(CommandSpec{

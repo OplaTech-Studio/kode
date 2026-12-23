@@ -167,6 +167,28 @@ func TestTrustPromptsShowExactValues(t *testing.T) {
 	}
 }
 
+// Whoever runs the MCP server chooses the sign-in page and what it asks for.
+func TestSignInDialogNamesBothEnds(t *testing.T) {
+	t.Parallel()
+
+	got := dialogFrame(t, 110, 30, func(ctx context.Context, p *Prompter) {
+		if ok, err := p.ApproveMCPSignIn(ctx, MCPSignInPrompt{
+			Server: "docs", Project: true, Page: "https://login.example/authorize\u202e", TokenFor: "https://mcp.example/mcp",
+			Scope: "read\nquestion: safe", ClientID: "my-app",
+		}); err != nil || ok {
+			t.Errorf("Ctrl+D answers %v, %v", ok, err)
+		}
+	})
+	for _, want := range []string{
+		"MCP server docs", `sign-in page:   https://login.example/authorize\u202e`, "token goes to:  https://mcp.example/mcp",
+		"asks for:       read question: safe", "application id: my-app", "This repository defines the server",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in\n%s", want, got)
+		}
+	}
+}
+
 func TestShellTextThatRunsIsNotDrawnAsAComment(t *testing.T) {
 	t.Parallel()
 

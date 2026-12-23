@@ -122,7 +122,7 @@ func (m *Manager) openClient(ctx context.Context, srv *managedServer) (rpcConn, 
 	if srv.cfg.IsStdio() {
 		return m.openStdioClient(ctx, srv, onChanged)
 	}
-	return newHTTPClient(srv.cfg.URL, srv.cfg.APIKey, srv.cfg.EffectiveTimeout(), m.opts.HTTPTransport, !srv.source.IsProject(), onChanged, m.scrubSecrets)
+	return m.openHTTPClient(srv, onChanged)
 }
 
 // connectFailed turns srv off because of err. client is nil when there is none
@@ -140,9 +140,11 @@ func (m *Manager) connectFailed(srv *managedServer, client rpcConn, err error) e
 	if client != nil {
 		_ = client.Close()
 	}
-	var refused refusedOffer
-	if errors.As(err, &refused) {
+	switch {
+	case errors.As(err, new(refusedOffer)):
 		m.emitNoticeOnce(fmt.Sprintf("mcp server %q rejected: %s", srv.name, safeMsg))
+	case errors.As(err, new(signInNeeded)):
+		m.emitNoticeOnce(fmt.Sprintf("mcp server %q is off: %s", srv.name, safeMsg))
 	}
 	return errors.New(safeMsg)
 }

@@ -237,6 +237,8 @@ func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools
 		GlobalConfigPath: filepath.Join(a.Workspace.HomeDir, "config.yaml"),
 		OnNotice:         a.warnOnce,
 		OnApprovalNeeded: reg.NotifyApprovalNeeded,
+		OnSecret:         reg.AddHookSecrets,
+		OpenSignIn:       a.openSignIn,
 		PromptOnStartup:  interactive,
 	})
 	if err != nil {
@@ -249,7 +251,6 @@ func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools
 	for _, n := range mgr.Notices() {
 		a.warnOnce("mcp: " + n)
 	}
-	reg.AddHookSecrets(mgr.Secrets()...)
 	if err := reg.RegisterProvider(ctx, mgr.NewProvider()); err != nil {
 		_ = mgr.Close()
 		return nil, err
@@ -258,6 +259,17 @@ func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools
 		a.warnOnce(fmt.Sprintf("%s names no tool of a connected MCP server", entry))
 	}
 	return mgr, nil
+}
+
+// openSignIn opens a sign-in page in the browser. Its address is also shown,
+// for a browser that does not come up, but never logged: it is good for one
+// sign-in.
+func (a *app) openSignIn(ctx context.Context, address string) {
+	hint := "Waiting for the sign-in in your browser; Ctrl+C gives up. If no page opened, open this address:"
+	if err := a.openWithSystem(ctx, address); err != nil {
+		hint = "Open this address in a browser on this machine to sign in; Ctrl+C gives up:"
+	}
+	a.activity.Info(hint + "\n" + address)
 }
 
 func (a *app) lspHintCallback() func(string) {

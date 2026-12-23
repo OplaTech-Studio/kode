@@ -88,6 +88,7 @@ type ServerStatus struct {
 	Trust       TrustState
 	State       ConnState
 	Error       string
+	TakesSignIn bool
 	Tools       []ToolInfo
 	Prompts     []PromptInfo
 }

@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,6 +55,11 @@ mcp:
 	}{
 		{"valid stdio", `{"mcpServers":{"lint":{"type":"stdio","command":"./bin/lint","args":["--stdio"],"env_keys":["LINT_LEVEL"]}}}`, ""},
 		{"valid http", `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example.com/mcp"}}}`, ""},
+		{"sign-in client", `{"mcpServers":{"docs":{"type":"http","url":"https://docs.example.com/mcp","oauth":{"clientId":"app","callbackPort":8123}}}}`, ""},
+		{"sign-in for stdio", `{"mcpServers":{"x":{"command":"a","oauth":{"clientId":"app"}}}}`, "only valid for HTTP"},
+		{"sign-in besides a key", `{"mcpServers":{"x":{"url":"https://a.example.com","api_key_env":"K","oauth":{"clientId":"app"}}}}`, "never both"},
+		{"sign-in port", `{"mcpServers":{"x":{"url":"https://a.example.com","oauth":{"callbackPort":65536}}}}`, "callback_port"},
+		{"unknown sign-in field", `{"mcpServers":{"x":{"url":"https://a.example.com","oauth":{"secret":"s"}}}}`, "unknown field"},
 		{"unknown field", `{"mcpServers":{"x":{"command":"a","env":{"A":"b"}}}}`, "unknown field"},
 		{"trailing data", `{"mcpServers":{}} {"more":1}`, "trailing"},
 		{"missing servers", `{}`, "mcpServers"},
@@ -138,6 +145,17 @@ func TestMCPServerDefinitionDigest(t *testing.T) {
 	}
 	if config.MCPServerDefinitionDigest("y", base) == d {
 		t.Error("renaming the server kept the digest")
+	}
+	// The digest of a definition without a sign-in client is saved in the trust
+	// files of older versions.
+	web := config.MCPServerConfig{URL: "https://a.example.com/mcp"}
+	if got := config.MCPServerDefinitionDigest("x", web); got != fmt.Sprintf("%x", sha256.Sum256([]byte(`{"name":"x","url":"https://a.example.com/mcp"}`))) {
+		t.Errorf("the digest of an HTTP server is another one now: %s", got)
+	}
+	other := web
+	other.OAuth.ClientID = "app"
+	if config.MCPServerDefinitionDigest("x", other) == config.MCPServerDefinitionDigest("x", web) {
+		t.Error("another sign-in client kept the digest")
 	}
 }
 

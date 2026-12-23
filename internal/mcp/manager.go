@@ -80,6 +80,12 @@ type ManagerOptions struct {
 	// parallel, so it may be called from several goroutines at once.
 	OnNotice         func(string)
 	OnApprovalNeeded func(ctx context.Context, message string)
+	// OnSecret receives every credential of an MCP server as soon as it is
+	// known, for others that must not show it.
+	OnSecret func(...config.Secret)
+	// OpenSignIn shows the user the address of a sign-in page and opens it in
+	// their browser. The address is good for one sign-in and must not be logged.
+	OpenSignIn func(ctx context.Context, address string)
 	// PromptOnStartup lets DiscoverStartup ask the folder and server trust
 	// questions for project servers (interactive sessions only).
 	PromptOnStartup bool
@@ -103,8 +109,9 @@ type managedServer struct {
 	lastErr           string
 	pinnedToolsDigest string
 	client            rpcConn
-	offer             offer // as it was last checked
-	candidate         offer // that the user has to approve first
+	offer             offer     // as it was last checked
+	candidate         offer     // that the user has to approve first
+	challenge         challenge // that the server last answered a request with
 	reverify          atomic.Bool
 }
 
@@ -121,7 +128,6 @@ type Manager struct {
 
 	secretsMu    sync.RWMutex
 	secretValues []string
-	allSecrets   []config.Secret
 
 	mu             sync.Mutex
 	servers        map[string]*managedServer
@@ -611,6 +617,7 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 	if srv.cfg.IsHTTP() {
 		transport = "http"
 		endpoint = ui.ClipOneLine(httpclient.RedactURL(srv.cfg.URL), 160)
+		authSummary = m.signInSummary(srv)
 		if srv.cfg.APIKeyEnv != "" {
 			if srv.cfg.APIKey.IsEmpty() {
 				authSummary = ui.ClipOneLine(srv.cfg.APIKeyEnv, 64) + " (unset)"
@@ -636,6 +643,7 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 		Trust:       trust,
 		State:       state,
 		Error:       m.scrubAndSafe(lastErr, 220),
+		TakesSignIn: m.takesSignIn(srv),
 		Tools:       toolsCopy,
 		Prompts:     prompts,
 	}
@@ -643,12 +651,9 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 
 // ServerTools returns the validated tools of name (re-verifying live digest if connected).
 func (m *Manager) ServerTools(ctx context.Context, name string) ([]ToolInfo, ServerStatus, error) {
-	if m == nil {
-		return nil, ServerStatus{}, errors.New("MCP manager is not initialized")
-	}
-	srv := m.serverByName(strings.TrimSpace(name))
-	if srv == nil {
-		return nil, ServerStatus{}, fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
+	srv, err := m.findServer(name)
+	if err != nil {
+		return nil, ServerStatus{}, err
 	}
 	srv.mu.Lock()
 	cl := srv.client
@@ -671,19 +676,12 @@ func (m *Manager) Reconnect(ctx context.Context, name string) (string, error) {
 	}
 	target := strings.TrimSpace(name)
 	if target != "" {
-		srv := m.serverByName(target)
-		if srv == nil {
-			return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(target, 64))
+		srv, err := m.findServer(target)
+		if err != nil {
+			return "", err
 		}
-		srv.mu.Lock()
-		enabled := srv.enabled
-		trust := srv.trust
-		srv.mu.Unlock()
-		if !enabled {
-			return "", fmt.Errorf("MCP server %q is disabled; run /mcp enable %s first", srv.name, srv.name)
-		}
-		if trust != TrustTrusted {
-			return "", fmt.Errorf("MCP server %q is %s; run /mcp trust %s first", srv.name, trust, srv.name)
+		if err := srv.usable(); err != nil {
+			return "", err
 		}
 		if err := m.connectServer(ctx, srv); err != nil {
 			return "", errors.New(m.scrubAndSafe(err.Error(), 220))
@@ -729,12 +727,9 @@ func (m *Manager) Reconnect(ctx context.Context, name string) (string, error) {
 // SetEnabled enables or disables name, disconnecting immediately when disabled
 // and persisting the toggle in config.yaml (if global) or mcp-trust.yaml.
 func (m *Manager) SetEnabled(ctx context.Context, name string, enabled bool) (string, error) {
-	if m == nil {
-		return "", errors.New("MCP manager is not initialized")
-	}
-	srv := m.serverByName(strings.TrimSpace(name))
-	if srv == nil {
-		return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
+	srv, err := m.findServer(name)
+	if err != nil {
+		return "", err
 	}
 
 	srv.mu.Lock()
@@ -780,12 +775,9 @@ func (m *Manager) SetEnabled(ctx context.Context, name string, enabled bool) (st
 // TrustServer interactively approves (or re-approves after tool-list / definition
 // modification) server name, connects it, and pins its SHA-256 digests (0600).
 func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) {
-	if m == nil {
-		return "", errors.New("MCP manager is not initialized")
-	}
-	srv := m.serverByName(strings.TrimSpace(name))
-	if srv == nil {
-		return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
+	srv, err := m.findServer(name)
+	if err != nil {
+		return "", err
 	}
 
 	ta, ok := m.opts.Approver.(TrustApprover)
@@ -855,12 +847,9 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 
 // UntrustServer disconnects name immediately and revokes its saved trust.
 func (m *Manager) UntrustServer(name string) (string, error) {
-	if m == nil {
-		return "", errors.New("MCP manager is not initialized")
-	}
-	srv := m.serverByName(strings.TrimSpace(name))
-	if srv == nil {
-		return "", fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
+	srv, err := m.findServer(name)
+	if err != nil {
+		return "", err
 	}
 
 	// Untrusted before the disconnect, so a connect in flight sees it.
@@ -871,7 +860,9 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 	srv.mu.Unlock()
 	m.disconnectServer(srv, ConnDisconnected, "")
 
-	if err := m.persistServerTrust(srv, false, ""); err != nil {
+	// The tokens go even when the "no" cannot be saved.
+	_, tokensErr := m.forgetSignIn(srv)
+	if err := errors.Join(m.persistServerTrust(srv, false, ""), tokensErr); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("revoked trust for MCP server %s (disconnected; tool calls blocked immediately)", srv.name), nil
@@ -885,17 +876,6 @@ func (m *Manager) Notices() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return slices.Clone(m.notices)
-}
-
-// Secrets returns every configured MCP secret (including .mcp.json secrets) for
-// event/hook output scrubbers.
-func (m *Manager) Secrets() []config.Secret {
-	if m == nil {
-		return nil
-	}
-	m.secretsMu.RLock()
-	defer m.secretsMu.RUnlock()
-	return slices.Clone(m.allSecrets)
 }
 
 // Close shuts down all active MCP connections and reaps stdio process groups.
@@ -941,6 +921,30 @@ func (m *Manager) serverByName(name string) *managedServer {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.servers[name]
+}
+
+func (m *Manager) findServer(name string) (*managedServer, error) {
+	if m == nil {
+		return nil, errors.New("MCP manager is not initialized")
+	}
+	srv := m.serverByName(strings.TrimSpace(name))
+	if srv == nil {
+		return nil, fmt.Errorf("unknown MCP server %q", ui.ClipOneLine(name, 64))
+	}
+	return srv, nil
+}
+
+// usable returns why srv may not be connected, if so.
+func (srv *managedServer) usable() error {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if !srv.enabled {
+		return fmt.Errorf("MCP server %q is disabled; run /mcp enable %s first", srv.name, srv.name)
+	}
+	if srv.trust != TrustTrusted {
+		return fmt.Errorf("MCP server %q is %s; run /mcp trust %s first", srv.name, srv.trust, srv.name)
+	}
+	return nil
 }
 
 func (m *Manager) projectSources() []string {
@@ -1012,13 +1016,15 @@ func (m *Manager) recordSecret(s config.Secret) {
 	if len(val) < 4 {
 		return
 	}
+	if m.opts.OnSecret != nil {
+		m.opts.OnSecret(s)
+	}
 	m.secretsMu.Lock()
 	defer m.secretsMu.Unlock()
 	if slices.Contains(m.secretValues, val) {
 		return
 	}
-	m.allSecrets = append(m.allSecrets, s)
-	m.secretValues = append(m.secretValues, val)
+	m.secretValues = append(slices.Clone(m.secretValues), val) // others read the old one
 	slices.SortFunc(m.secretValues, func(a, b string) int {
 		if c := cmp.Compare(len(b), len(a)); c != 0 {
 			return c
