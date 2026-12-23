@@ -61,7 +61,8 @@
       "class": "Parameters that are unused, and results that are constant or never read",
       "examples": [
         "found by measuring unparam on main, not by review: attachCodeIndex takes an approver it never uses, readLineNonTTY a prompt it never prints, and several results are never read",
-        "an unused parameter passed on an exported function, and on any function after '_ = param' (reproduced on 242e0d2)"
+        "an unused parameter passed on an exported function, and on any function after '_ = param' (reproduced on 242e0d2)",
+        "'_ = len(p)', '_ = p + s' and 'x := p; _ = x' silenced unparam past the blanked parameter rule (reproduced on 353371d)"
       ],
       "checks": ["unparam", "blanked-param"]
     },

@@ -112,24 +112,106 @@ func findDeadDeclarations(fset *token.FileSet, sources []qualitySource) []qualit
 	return out
 }
 
-// blanksParam reports an assignment that puts one of params into "_".
-func blanksParam(a *ast.AssignStmt, params map[string]bool) bool {
-	if len(a.Lhs) != len(a.Rhs) {
-		return false
-	}
-	for i, l := range a.Lhs {
-		to, ok := l.(*ast.Ident)
-		from, isName := ast.Unparen(a.Rhs[i]).(*ast.Ident)
-		if ok && to.Name == "_" && isName && params[from.Name] {
-			return true
-		}
-	}
-	return false
+// pureCalls read their argument and do nothing else with it: builtins and
+// conversions to basic types.
+var pureCalls = map[string]bool{
+	"len": true, "cap": true, "min": true, "max": true, "string": true, "bool": true, "byte": true, "rune": true,
+	"int": true, "int64": true, "uint": true, "uint64": true, "float64": true,
 }
 
-// blankingAssignments are the assignments of a file that "use" a parameter of
-// an enclosing function only to silence the unused-parameter check.
-func blankingAssignments(file *ast.File) map[ast.Node]bool {
+// isPure reports an expression that can be dropped without losing an effect.
+func isPure(e ast.Expr) bool {
+	pure := true
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			id, named := n.Fun.(*ast.Ident)
+			_, slice := n.Fun.(*ast.ArrayType) // []byte(s)
+			pure = pure && (slice || named && pureCalls[id.Name])
+		case *ast.UnaryExpr:
+			pure = pure && n.Op != token.ARROW
+		case *ast.FuncLit:
+			pure = false
+		}
+		return pure
+	})
+	return pure
+}
+
+// movedInto are the names a plain assignment of pure expressions writes, or nil
+// for any other statement.
+func movedInto(a *ast.AssignStmt) []string {
+	if a.Tok != token.ASSIGN && a.Tok != token.DEFINE || slices.ContainsFunc(a.Rhs, func(e ast.Expr) bool { return !isPure(e) }) {
+		return nil
+	}
+	var names []string
+	for _, lhs := range a.Lhs {
+		id, ok := lhs.(*ast.Ident)
+		if !ok {
+			return nil
+		}
+		names = append(names, id.Name)
+	}
+	return names
+}
+
+// valueReads lists where each name of a body is read, and for a read that only
+// moves the value, the names it moves into.
+func valueReads(body *ast.BlockStmt) (reads map[string][]*ast.Ident, moves map[*ast.Ident][]string) {
+	reads, moves = map[string][]*ast.Ident{}, map[*ast.Ident][]string{}
+	notRead := map[ast.Expr]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				notRead[lhs] = true
+			}
+			if into := movedInto(n); into != nil {
+				for _, rhs := range n.Rhs {
+					ast.Inspect(rhs, func(n ast.Node) bool {
+						if id, ok := n.(*ast.Ident); ok {
+							moves[id] = into
+						}
+						return true
+					})
+				}
+			}
+		case *ast.SelectorExpr:
+			notRead[n.Sel] = true
+		case *ast.Ident:
+			if !notRead[n] {
+				reads[n.Name] = append(reads[n.Name], n)
+			}
+		}
+		return true
+	})
+	return reads, moves
+}
+
+// discardedOnly are the names of a body whose every read ends in "_", through
+// pure expressions and other such locals. Known ceiling: scopes are not told
+// apart.
+func discardedOnly(body *ast.BlockStmt) map[string]bool {
+	reads, moves := valueReads(body)
+	dead := map[string]bool{"_": true}
+	for grew := true; grew; {
+		grew = false
+		for name, at := range reads {
+			lost := !slices.ContainsFunc(at, func(id *ast.Ident) bool {
+				into := moves[id]
+				return into == nil || slices.ContainsFunc(into, func(to string) bool { return !dead[to] })
+			})
+			if lost && !dead[name] {
+				dead[name], grew = true, true
+			}
+		}
+	}
+	return dead
+}
+
+// blankedParams are the parameters that are "used" only to be thrown away,
+// which silences the unused-parameter check and nothing else.
+func blankedParams(file *ast.File) map[ast.Node]bool {
 	found := map[ast.Node]bool{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		var signature *ast.FuncType
@@ -143,18 +225,12 @@ func blankingAssignments(file *ast.File) map[ast.Node]bool {
 		if body == nil {
 			return true
 		}
-		params := map[string]bool{}
+		dead := discardedOnly(body)
 		for _, field := range signature.Params.List {
 			for _, name := range field.Names {
-				params[name.Name] = name.Name != "_"
+				found[name] = name.Name != "_" && dead[name.Name]
 			}
 		}
-		ast.Inspect(body, func(n ast.Node) bool {
-			if a, ok := n.(*ast.AssignStmt); ok && blanksParam(a, params) {
-				found[a] = true
-			}
-			return true
-		})
 		return true
 	})
 	return found
@@ -162,9 +238,9 @@ func blankingAssignments(file *ast.File) map[ast.Node]bool {
 
 // checkBlankedParams counts them per function, in tests too.
 func checkBlankedParams(fset *token.FileSet, s qualitySource) []qualityFinding {
-	blanking := blankingAssignments(s.file)
+	blanked := blankedParams(s.file)
 	return countByFunc(fset, s, func(n ast.Node) string {
-		if blanking[n] {
+		if blanked[n] {
 			return ruleBlankedParam
 		}
 		return ""
@@ -256,6 +332,15 @@ func TestBlankedParametersAreCounted(t *testing.T) {
 		{"a local", "func f(p int) int { x := p; _ = x; return p }", nil},
 		{"the result of a call", "func f(p int) int { _ = g(p); return p }\nfunc g(int) int { return 0 }", nil},
 		{"a parameter named blank", "func f(_ int) { _ = 1 }", nil},
+		{"its length", "func f(p []int) { _ = len(p) }", []string{"internal/p:f"}},
+		{"in an expression", "func f(p, q string) { _ = p + q }", []string{"internal/p:f"}},
+		{"converted", "func f(p []byte) { _ = string(p) }", []string{"internal/p:f"}},
+		{"through a local", "func f(p int) { x := p; _ = x }", []string{"internal/p:f"}},
+		{"through two locals", "func f(p int) { x := p; y := x + 1; _ = y }", []string{"internal/p:f"}},
+		{"a bounds hint", "func f(p []byte) byte { _ = p[7]; return p[0] }", nil},
+		{"a local that is used", "func f(p int) int { x := p; return x }", nil},
+		{"a receive", "func f(p chan int) { _ = <-p }", nil},
+		{"a method of it", "func f(p interface{ Close() error }) { _ = p.Close() }", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
