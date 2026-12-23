@@ -85,7 +85,7 @@ func TestBrowserOpeningAnotherFragmentDoesNotWaitForALoad(t *testing.T) {
 // they approve still happens.
 func TestBrowserApprovalTimeIsNotChargedToTheTimeLimits(t *testing.T) {
 	t.Parallel()
-	const limit, thinking = time.Second, 1500 * time.Millisecond
+	const limit, thinking = 2 * time.Second, 2500 * time.Millisecond
 	const other = "https://unapproved.example/next"
 	for _, tc := range []struct {
 		name   string
@@ -257,7 +257,9 @@ func TestBrowserClickOnAPageThatStopsAnsweringIsReportedAsSent(t *testing.T) {
 			browser.SetTimeouts(h.mgr, time.Second, time.Second)
 
 			out := h.run(t, "browser_click", map[string]any{"ref": "e3"})
-			if out.IsError || !strings.Contains(out.Content, "The click was sent") || strings.Contains(out.Content, "approved.example") {
+			// A page that only holds the acknowledgement still tells its address.
+			answers := name == "release never acknowledged"
+			if out.IsError || !strings.Contains(out.Content, "Clicked [e3]") || strings.Contains(out.Content, "approved.example") != answers {
 				t.Fatalf("click on a page that stops answering = %+v", out)
 			}
 			for _, call := range h.cdp.sent("Runtime.callFunctionOn") {
@@ -367,7 +369,7 @@ func TestBrowserBlockedNavigationAfterAClickSaysTheClickWasSent(t *testing.T) {
 	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/pay"})
 	h.run(t, "browser_snapshot", map[string]any{})
 	out := h.run(t, "browser_click", map[string]any{"ref": "e3"})
-	if !out.IsError || !strings.Contains(out.Content, "The click was sent") || !strings.Contains(out.Content, "unapproved.example") {
+	if !out.IsError || !strings.Contains(out.Content, "Clicked [e3]") || !strings.Contains(out.Content, "unapproved.example") {
 		t.Fatalf("click that leads to a refused page = %+v", out)
 	}
 }
@@ -389,5 +391,46 @@ func TestBrowserOpenOfAPageThatRedirectsToASlowServerSucceeds(t *testing.T) {
 	out := h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
 	if out.IsError || !strings.Contains(out.Content, "navigating on") || !strings.Contains(out.Content, `url="https://approved.example/"`) {
 		t.Fatalf("browser_open of a page that redirects to a slow server = %+v", out)
+	}
+}
+
+// The page a click leads to may take its server a while. The click waits for
+// it, and for a navigation that ends without a page, such as a download.
+func TestBrowserClickWaitsForThePageItLeadsTo(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		arrive func(h *browserHarness, sessionID string) bool
+		want   string
+	}{
+		"slow server": {func(*browserHarness, string) bool {
+			time.Sleep(300 * time.Millisecond)
+			return true
+		}, `the page is now:
+<untrusted_browser_page url="https://approved.example/next"`},
+		"download": {func(h *browserHarness, sessionID string) bool {
+			h.cdp.emitEvent(sessionID, "Page.frameStoppedLoading", map[string]any{"frameId": "page-1"})
+			return false
+		}, `the page is now:
+<untrusted_browser_page url="https://approved.example/pay"`},
+		"a frame that stops loading is not the page": {func(h *browserHarness, sessionID string) bool {
+			h.cdp.emitEvent(sessionID, "Page.frameStoppedLoading", map[string]any{"frameId": "frame-7"})
+			time.Sleep(200 * time.Millisecond)
+			return true
+		}, `the page is now:
+<untrusted_browser_page url="https://approved.example/next"`},
+		"server that never answers": {func(*browserHarness, string) bool { return false }, "going to another page, which its server has not sent yet"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+			h.cdp.clickTriggersNav[103] = fakeFetchStep{URL: "https://approved.example/next"}
+			h.cdp.arrive = func(sessionID string) bool { return tc.arrive(h, sessionID) }
+			h.run(t, "browser_open", map[string]any{"url": "https://approved.example/pay"})
+			h.run(t, "browser_snapshot", map[string]any{})
+			browser.SetTimeouts(h.mgr, 5*time.Second, time.Second)
+			if out := h.run(t, "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, tc.want) {
+				t.Fatalf("click = %+v, want %q", out, tc.want)
+			}
+		})
 	}
 }

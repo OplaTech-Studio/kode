@@ -4,12 +4,13 @@ import (
 	"context"
 	"strings"
 
+	"go.uber.org/zap"
+
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/logging"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
-	"go.uber.org/zap"
 )
 
 // Opening a page, and checking the address one is on.

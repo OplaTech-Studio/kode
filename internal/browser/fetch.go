@@ -63,60 +63,49 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 		return
 	}
 
-	rawURL := strings.TrimSpace(paused.Request.URL)
-	if rawURL == "about:blank" || isSafeSubresourceDataURL(rawURL, paused.ResourceType) {
-		continueReq()
-		return
-	}
-	if hasForbiddenSchemePrefix(rawURL) {
-		failReq(fmt.Errorf("%w: %s", httpclient.ErrDisallowedScheme, httpclient.RedactURL(rawURL)))
-		return
-	}
-
-	checkCtx, cancel := context.WithTimeout(evalCtx, 5*time.Second)
-	parsedURL, err := m.validateTargetURL(checkCtx, rawURL)
-	cancel()
-	if err != nil {
+	if err := m.mayRequest(evalCtx, op, &paused); err != nil {
 		failReq(err)
 		return
 	}
-
-	domain, dErr := config.NormalizeDomain(parsedURL.Hostname())
-	if dErr != nil {
-		failReq(&policyDeniedError{reason: dErr.Error()})
-		return
-	}
-
-	if op != nil {
-		op.promptMu.Lock()
-		alreadyRejected := op.rejectedDomains[domain]
-		var authErr error
-		if alreadyRejected {
-			authErr = &userRejectedDomainError{domain: domain}
-		} else {
-			isCross := op.initialDomain == "" || !strings.EqualFold(domain, op.initialDomain)
-			authErr = m.authorizeDomain(op.ctx, op.ac, op.toolName, parsedURL, isCross, true, "")
-			if authErr != nil {
-				if op.rejectedDomains == nil {
-					op.rejectedDomains = make(map[string]bool)
-				}
-				op.rejectedDomains[domain] = true
-			}
-		}
-		op.promptMu.Unlock()
-		if authErr != nil {
-			failReq(authErr)
-			return
-		}
-		continueReq()
-		return
-	}
-
-	// Background request outside an active tool invocation: allow only pre-approved domains.
-	bgAC := tools.AgentContext{Name: "main", Authorizer: m.opts.Authorizer}
-	if authErr := m.authorizeDomain(connCtx, bgAC, "browser", parsedURL, true, false, ""); authErr != nil {
-		failReq(authErr)
-		return
-	}
 	continueReq()
+}
+
+// mayRequest applies the policy to a request of a page. One made during a call
+// asks the user about an unknown domain; one the page makes on its own may only
+// go to a domain that needs no asking.
+func (m *Manager) mayRequest(ctx context.Context, op *activeBrowserOp, paused *pausedRequest) error {
+	rawURL := strings.TrimSpace(paused.Request.URL)
+	if rawURL == "about:blank" || isSafeSubresourceDataURL(rawURL, paused.ResourceType) {
+		return nil
+	}
+	if hasForbiddenSchemePrefix(rawURL) {
+		return fmt.Errorf("%w: %s", httpclient.ErrDisallowedScheme, httpclient.RedactURL(rawURL))
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	parsedURL, err := m.validateTargetURL(checkCtx, rawURL)
+	cancel()
+	if err != nil {
+		return err
+	}
+	domain, err := config.NormalizeDomain(parsedURL.Hostname())
+	if err != nil {
+		return &policyDeniedError{reason: err.Error()}
+	}
+	if op == nil {
+		bgAC := tools.AgentContext{Name: "main", Authorizer: m.opts.Authorizer}
+		return m.authorizeDomain(ctx, bgAC, "browser", parsedURL, true, false, "")
+	}
+
+	op.promptMu.Lock()
+	defer op.promptMu.Unlock()
+	if op.rejectedDomains[domain] {
+		return &userRejectedDomainError{domain: domain}
+	}
+	isCross := op.initialDomain == "" || !strings.EqualFold(domain, op.initialDomain)
+	err = m.authorizeDomain(op.ctx, op.ac, op.toolName, parsedURL, isCross, true, "")
+	if err != nil {
+		op.rejectedDomains[domain] = true
+	}
+	return err
 }

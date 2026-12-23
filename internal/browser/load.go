@@ -9,8 +9,8 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
-// loadWatch follows the documents the page commits and loads while
-// browser_open waits for its own. A load event names no document, so it counts
+// loadWatch follows the documents the page commits and loads while a call waits
+// for one. A load event names no document, so it counts
 // only once that document has committed: the page being left may still finish.
 type loadWatch struct {
 	signal    chan struct{} // told of each load, closed with the browser
@@ -51,26 +51,63 @@ func (m *Manager) noteNavigated(sessionID string, params json.RawMessage) {
 	}
 }
 
+// noteStopped records that a frame loads nothing any more. For the page itself
+// that ends a navigation that came to nothing too: a download, or an answer
+// without a page.
+func (m *Manager) noteStopped(sessionID string, params json.RawMessage) {
+	var p struct {
+		FrameID string `json:"frameId"`
+	}
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
+	defer m.stateMu.Unlock()
+	if json.Unmarshal(params, &p) == nil && p.FrameID == t.targetID {
+		t.leaving = false
+		t.load.settle()
+	}
+}
+
 func (m *Manager) noteLoad(sessionID string) {
 	t := m.lockTab(sessionID)
 	if t == nil {
 		return
 	}
 	defer m.stateMu.Unlock()
-	if t.load == nil {
+	t.load.settle()
+}
+
+// settle notes that every document committed so far has loaded.
+func (w *loadWatch) settle() {
+	if w == nil {
 		return
 	}
-	t.load.loaded = len(t.load.committed)
+	w.loaded = len(w.committed)
 	select {
-	case t.load.signal <- struct{}{}:
+	case w.signal <- struct{}{}:
 	default:
 	}
 }
 
 // awaitLoad waits until the document of loaderID, or one that replaced it, has
-// loaded, or the browser is closed, and ends the watch. It reports false when
-// ctx ended first.
+// loaded. It reports false when ctx ended first.
 func (m *Manager) awaitLoad(ctx context.Context, t *tab, w *loadWatch, loaderID string) bool {
+	return m.await(ctx, t, w, func() bool {
+		at := slices.Index(w.committed, loaderID)
+		return at >= 0 && w.loaded > at
+	})
+}
+
+// awaitArrival waits until the page, if it is going to another one, has got
+// there and loaded it. It reports false when ctx ended first.
+func (m *Manager) awaitArrival(ctx context.Context, t *tab, w *loadWatch) bool {
+	return m.await(ctx, t, w, func() bool { return !t.leaving && w.loaded == len(w.committed) })
+}
+
+// await waits for done, which stateMu guards, or until the browser is closed,
+// and ends the watch.
+func (m *Manager) await(ctx context.Context, t *tab, w *loadWatch, done func() bool) bool {
 	defer func() {
 		m.stateMu.Lock()
 		t.load = nil
@@ -78,10 +115,9 @@ func (m *Manager) awaitLoad(ctx context.Context, t *tab, w *loadWatch, loaderID 
 	}()
 	for {
 		m.stateMu.Lock()
-		at := slices.Index(w.committed, loaderID)
-		done := at >= 0 && w.loaded > at
+		reached := done()
 		m.stateMu.Unlock()
-		if done {
+		if reached {
 			return true
 		}
 		select {
@@ -93,6 +129,12 @@ func (m *Manager) awaitLoad(ctx context.Context, t *tab, w *loadWatch, loaderID 
 			return false
 		}
 	}
+}
+
+func (m *Manager) isLeaving(t *tab) bool {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return t.leaving
 }
 
 // awaitOpened waits for the page browser_open navigated to and says how that

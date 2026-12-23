@@ -24,16 +24,6 @@ func notResponding(toolName string, err error) *tools.CallOutput {
 	}
 }
 
-// unansweredClick reports a click that was sent to a page which then stopped
-// answering. It is no failure: a model told so would click again.
-func unansweredClick(ref, note string) tools.CallOutput {
-	return tools.CallOutput{
-		Content: "The click was sent to [" + ref + "]" + note + ", but the page does not answer, so its address and title are unknown. " +
-			"Do not click again before browser_snapshot shows what the click did; browser_close ends a page that stays stuck.",
-		Summary: "clicked " + ref + " · " + pageNotResponding,
-	}
-}
-
 // blockedResult is the result of a call whose page was refused.
 func blockedResult(ctx context.Context, toolName, what string, blocked error) (tools.CallOutput, error) {
 	if out, abortErr, ok := classifyBrowserPolicyError(toolName, blocked, ctx); ok {
@@ -44,15 +34,6 @@ func blockedResult(ctx context.Context, toolName, what string, blocked error) (t
 		Summary: "blocked",
 		IsError: true,
 	}, nil
-}
-
-// afterClick says that a refused navigation came of a click or Enter that was
-// sent: the form behind it may have been submitted.
-func afterClick(ref string, out tools.CallOutput) tools.CallOutput {
-	if out.Content != "" {
-		out.Content = "The click was sent to [" + ref + "], so check what it did before doing it again. " + out.Content
-	}
-	return out
 }
 
 // sendClick gives Chrome one click on backendID: mouse events where the element

@@ -467,20 +467,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/browser:Manager.Click",
-      "value": 44,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 64,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/browser:TestBrowserInteractiveDomainPersistFullWorkflowAndRendererLabels",
       "value": 35,
       "reason": "existing debt when the quality gates were added",
@@ -518,13 +504,6 @@
       "rule": "cognitive",
       "key": "internal/browser:TestRedTeamBrowserProfileIsolationWorktreeBinarySkipAndCleanup",
       "value": 39,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 44,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1482,20 +1461,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/browser:Manager.Click",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 39,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/browser:TestBrowserInteractiveDomainPersistFullWorkflowAndRendererLabels",
       "value": 33,
       "reason": "existing debt when the quality gates were added",
@@ -1532,7 +1497,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 36,
+      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1867,13 +1832,6 @@
     },
     {
       "rule": "file-lines",
-      "key": "internal/browser/manager.go",
-      "value": 1614,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
       "key": "internal/mcp/manager.go",
       "value": 1501,
       "reason": "existing debt when the quality gates were added",
@@ -2000,20 +1958,6 @@
     },
     {
       "rule": "func-lines",
-      "key": "internal/browser:Manager.Click",
-      "value": 158,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 170,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "internal/browser:TestIntegrationBrowserEndToEndIsolationAndProcessGroupReaping",
       "value": 179,
       "reason": "existing debt when the quality gates were added",
@@ -2029,7 +1973,7 @@
     {
       "rule": "func-lines",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 212,
+      "value": 198,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

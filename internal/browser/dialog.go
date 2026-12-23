@@ -64,16 +64,16 @@ func (m *Manager) answerDialog(connCtx context.Context, ev cdpEvent) {
 		answer = "accepted"
 	}
 
-	m.stateMu.Lock()
+	t := m.lockTab(ev.SessionID)
+	if t == nil {
+		return
+	}
 	cdp, op := m.cdp, m.activeOp
 	// The message is clipped first so the console keeps kode's answer.
 	m.console.add(fmt.Sprintf("[dialog.%s] %s (%s by kode)", p.Type, ui.ClipOneLine(p.Message, 300), answer))
 	m.stateMu.Unlock()
 	if op != nil {
 		op.dialogs.Add(1)
-	}
-	if cdp == nil {
-		return
 	}
 	go func() { // the CDP read loop, which calls this, must not wait for a reply
 		defer crash.Recover()

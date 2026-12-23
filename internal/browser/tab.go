@@ -15,9 +15,7 @@ type tab struct {
 	refs       map[string]elementTarget
 	load       *loadWatch
 	// leaving is set while a navigation of the page has been let through and
-	// has committed nothing yet.
-	// ponytail: one that ends without a commit (204, download) leaves it set
-	// until the next browser_open; it only matters if that page then hangs.
+	// has neither committed a page nor ended without one.
 	leaving bool
 }
 

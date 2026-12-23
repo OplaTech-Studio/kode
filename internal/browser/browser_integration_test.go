@@ -547,6 +547,53 @@ func TestIntegrationBrowserDialogsOfAForeignFrameDoNotWedgeANavigation(t *testin
 	}
 }
 
+// What a click or Enter leads to is reported once it is there, however long the
+// server takes, and a click that leads to no page does not wait for one.
+func TestIntegrationBrowserReportsThePageAnInputLeadsTo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/none":
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case "/file":
+			w.Header().Set("Content-Disposition", "attachment; filename=a.txt")
+			_, _ = w.Write([]byte("x"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/found" {
+			time.Sleep(600 * time.Millisecond)
+			_, _ = fmt.Fprintf(w, `<title>Found %s</title>`, r.URL.Query().Get("q"))
+			return
+		}
+		_, _ = w.Write([]byte(`<title>Start</title><form action="/found"><input name="q" aria-label="Query"><button>Search</button></form>
+<a href="/none">None</a> <a href="/file">File</a> <a href="#part">Part</a>`))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, localServerOnly)
+	for _, tc := range []struct{ role, label, tool, want string }{
+		{"textbox", "Query", "browser_type", `title="Found shoes"`},
+		{"button", "Search", "browser_click", `title="Found"`},
+		{"link", "None", "browser_click", `title="Start"`},
+		{"link", "File", "browser_click", `title="Start"`},
+		{"link", "Part", "browser_click", `title="Start"`},
+	} {
+		ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+		args := map[string]any{"ref": findRefForLabel(t, ib.run(t, "browser_snapshot", map[string]any{}).Content, tc.role, tc.label)}
+		if tc.tool == "browser_type" {
+			args["text"], args["submit"] = "shoes", true
+		}
+		began := time.Now()
+		out := ib.run(t, tc.tool, args)
+		if out.IsError || !strings.Contains(out.Content, tc.want) {
+			t.Errorf("%s: %+v, want %q", tc.label, out, tc.want)
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Errorf("%s took %s", tc.label, took)
+		}
+	}
+}
+
 // A click that took effect is not reported as a failure when the page is too
 // busy to answer afterwards, or while still inside the click handler.
 func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
@@ -577,7 +624,7 @@ func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
 
 			out := ib.run(t, "browser_click", map[string]any{"ref": ref})
 			answered := name == "busy after the handler" && strings.Contains(out.Content, "the page is now")
-			if out.IsError || !strings.Contains(out.Content, "The click was sent") && !answered {
+			if out.IsError || !strings.Contains(out.Content, "Clicked [") && !answered {
 				t.Errorf("click on a busy page = %+v", out)
 			}
 			time.Sleep(2 * time.Second) // the page is free again

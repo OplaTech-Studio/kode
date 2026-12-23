@@ -88,6 +88,9 @@ type fakeCDPServer struct {
 	// events replaces what follows the reply to a navigation; nil commits the
 	// new document and loads it.
 	events []fakeDocEvent
+	// arrive runs before the page a click leads to replaces the one clicked on,
+	// which it does not when arrive returns false.
+	arrive func(sessionID string) bool
 
 	writeMu sync.Mutex
 	activeW io.Writer
@@ -378,6 +381,21 @@ func (s *fakeCDPServer) finishNavigation(sessionID, url string, reply func(map[s
 	s.emitDocEvents(sessionID, url, events)
 }
 
+// navigateItself is what a click on a link does: the page asks for step and,
+// when it may, goes there.
+func (s *fakeCDPServer) navigateItself(sessionID string, step fakeFetchStep, fetchMu *sync.Mutex, pending map[string]chan bool, reqSeq *int) {
+	if !s.pauseAndAwaitFetch(sessionID, step, fetchMu, pending, reqSeq) || !step.pageDocument() {
+		return
+	}
+	if s.arrive != nil && !s.arrive(sessionID) {
+		return
+	}
+	s.mu.Lock()
+	s.currentURL = step.URL
+	s.mu.Unlock()
+	s.emitDocEvents(sessionID, step.URL, nil)
+}
+
 func (s *fakeCDPServer) dispatchCommand(
 	id int64,
 	sessionID string,
@@ -528,13 +546,7 @@ func (s *fakeCDPServer) dispatchCommand(
 			return
 		}
 		if hasNav {
-			if s.pauseAndAwaitFetch(sessionID, navStep, fetchMu, pending, reqSeq) {
-				s.mu.Lock()
-				if navStep.pageDocument() {
-					s.currentURL = navStep.URL
-				}
-				s.mu.Unlock()
-			}
+			s.navigateItself(sessionID, navStep, fetchMu, pending, reqSeq)
 		}
 		reply(map[string]any{
 			"result": map[string]any{"type": "undefined"},
@@ -554,15 +566,7 @@ func (s *fakeCDPServer) dispatchCommand(
 			},
 		})
 		if hasNav {
-			go func() {
-				if s.pauseAndAwaitFetch(sessionID, navStep, fetchMu, pending, reqSeq) {
-					s.mu.Lock()
-					if navStep.pageDocument() {
-						s.currentURL = navStep.URL
-					}
-					s.mu.Unlock()
-				}
-			}()
+			go s.navigateItself(sessionID, navStep, fetchMu, pending, reqSeq)
 		}
 
 	case "Input.dispatchMouseEvent", "Input.dispatchKeyEvent":
