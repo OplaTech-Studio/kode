@@ -30,6 +30,8 @@ const (
 	interruptedNote           = "[interrupted]"
 	declinedNote              = "[stopped: a tool action was not approved]"
 	cutOffNote                = "[reply cut off: output token limit reached]"
+	filteredNote              = "[reply cut off: stopped by the provider's content filter]"
+	emptyReplyNote            = "[the reply was empty]"
 	// stopFeedbackHeader starts the user message that carries a Stop hook's
 	// feedback. Saved sessions hold it, so its bytes must not change.
 	stopFeedbackHeader = "[hook blocked stop; address the feedback below before finishing]\n"
@@ -549,6 +551,22 @@ func (l *Loop) RunTurn(ctx context.Context, userPrompt string, hooks TurnHooks) 
 	return l.RunTurnWithImages(ctx, userPrompt, nil, hooks)
 }
 
+// cutShortNote says why resp ends the turn although the model had not finished,
+// "" when it had.
+func (l *Loop) cutShortNote(resp llm.ChatResponse, turnInput int) string {
+	switch {
+	case len(resp.Message.ToolCalls) > 0 && turnInput >= l.maxTurnInput:
+		return fmt.Sprintf("[stopped: this turn sent %d input tokens, over the cap of %d]", turnInput, l.maxTurnInput)
+	case len(resp.Message.ToolCalls) > 0:
+		return fmt.Sprintf("[reached maximum %d steps]", l.maxSteps)
+	case resp.FinishReason == "length":
+		return cutOffNote
+	case resp.FinishReason == "content_filter":
+		return filteredNote
+	}
+	return ""
+}
+
 // RunTurnWithImages is RunTurn with images attached to the user message. When
 // the model does not accept images, or they break the per-message limits, it
 // fails before anything is sent or added to history.
@@ -709,15 +727,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 
 		if !hasTools {
 			finalMsg := resp.Message
-			notice := ""
-			switch {
-			case len(finalMsg.ToolCalls) > 0 && overCap:
-				notice = fmt.Sprintf("[stopped: this turn sent %d input tokens, over the cap of %d]", turnInput, l.maxTurnInput)
-			case len(finalMsg.ToolCalls) > 0:
-				notice = fmt.Sprintf("[reached maximum %d steps]", l.maxSteps)
-			case resp.FinishReason == "length":
-				notice = cutOffNote
-			}
+			notice := l.cutShortNote(resp, turnInput)
 			if len(finalMsg.ToolCalls) > 0 && strings.TrimSpace(finalMsg.Content) == "" {
 				finalMsg.Content = notice
 			}
@@ -740,6 +750,9 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 					workHistory = append(workHistory, finalMsg, llm.Message{Role: llm.RoleUser, Content: feedback})
 					continue
 				}
+			}
+			if notice == "" && strings.TrimSpace(finalMsg.Content) == "" {
+				notice, finalMsg.Content = emptyReplyNote, emptyReplyNote
 			}
 			return finish(finalMsg, notice, nil)
 		}

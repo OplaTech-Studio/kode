@@ -686,13 +686,12 @@ func childResult(agentName string, out TurnOutcome, summary string) ToolResult {
 		}
 	}
 	reply := strings.TrimSpace(out.FinalMessage.Content)
-	if !out.Incomplete && reply != "" {
+	if !out.Incomplete {
 		return ToolResult{Content: reply, Summary: summary}
 	}
-	reason := cmp.Or(out.Notice, "[the reply was empty]")
-	lines := []string{reason, fmt.Sprintf("[%s did not finish; check what it did before relying on it]", agentName)}
+	lines := []string{out.Notice, fmt.Sprintf("[%s did not finish; check what it did before relying on it]", agentName)}
 	// A step without text already carries the notice as its reply.
-	if reply != "" && reply != reason {
+	if reply != "" && reply != out.Notice {
 		lines = append([]string{reply}, lines...)
 	}
 	return ToolResult{Content: strings.Join(lines, "\n"), Summary: summary + ", did not finish", IsError: true}
