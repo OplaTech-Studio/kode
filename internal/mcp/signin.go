@@ -59,13 +59,25 @@ func (m *Manager) tokensPath(srv *managedServer) string {
 	return config.MCPTokensPath(m.trustPath(srv), srv.name)
 }
 
-func (m *Manager) oauthWeb(srv *managedServer) (oauthWeb, error) {
-	server, err := url.Parse(srv.cfg.URL)
-	if err != nil {
-		return oauthWeb{}, err
+// oauthWeb returns a client for the places that srv signs users in at. They may
+// be as close to this machine as srv is, not closer: of the guards, from the
+// strictest on, the first that lets srv itself through holds for them.
+func (m *Manager) oauthWeb(ctx context.Context, srv *managedServer) (oauthWeb, error) {
+	ctx, cancel := context.WithTimeout(ctx, srv.cfg.EffectiveTimeout())
+	defer cancel()
+	own := webOptions(m.opts.HTTPTransport, srv.cfg.URL, srv.cfg.EffectiveTimeout(), !srv.source.IsProject(), maxOAuthReplyBytes)
+	internet, network := own, own
+	internet.AllowPrivate, internet.AllowLoopback = false, false
+	network.NoLoopback = true
+	var err error
+	for _, opts := range []httpclient.WebOptions{internet, network, own} {
+		web := httpclient.NewWebClient(opts)
+		var server *url.URL
+		if server, err = web.CheckURL(ctx, srv.cfg.URL); err == nil {
+			return oauthWeb{web: web, server: server}, nil
+		}
 	}
-	web := httpclient.NewWebClient(webOptions(m.opts.HTTPTransport, srv.cfg.URL, srv.cfg.EffectiveTimeout(), !srv.source.IsProject(), maxOAuthReplyBytes))
-	return oauthWeb{web: web, server: server}, nil
+	return oauthWeb{}, err
 }
 
 // tokenSource gives the requests to a server the token of the user's sign-in.
@@ -125,7 +137,7 @@ func (s tokenSource) renew(ctx context.Context, path, refused string) (string, e
 	}
 	s.use(t) // what follows may quote it
 	if !t.RefreshToken.IsEmpty() {
-		web, err := s.m.oauthWeb(s.srv)
+		web, err := s.m.oauthWeb(ctx, s.srv)
 		if err != nil {
 			return "", err
 		}
@@ -328,7 +340,7 @@ func deleteTokens(path string) (bool, error) {
 // signIn returns empty tokens when the user does not want to.
 func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignInApprover) (config.MCPTokens, error) {
 	none := config.MCPTokens{}
-	web, err := m.oauthWeb(srv)
+	web, err := m.oauthWeb(ctx, srv)
 	if err != nil {
 		return none, err
 	}
@@ -339,12 +351,16 @@ func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignI
 	if err != nil {
 		return none, err
 	}
-	page, err := web.checkURL(place.AuthorizeURL)
+	page, err := plainURL(place.AuthorizeURL)
 	if err != nil {
 		return none, err
 	}
+	others := []string{place.TokenURL}
+	if srv.cfg.OAuth.ClientID == "" {
+		others = append(others, place.RegisterURL)
+	}
 	approved, err := approver.ApproveMCPSignIn(ctx, ui.MCPSignInPrompt{
-		Server: srv.name, Project: srv.source.IsProject(), Page: origin(page) + page.EscapedPath(),
+		Server: srv.name, Project: srv.source.IsProject(), Page: origin(page) + page.EscapedPath(), Others: otherOrigins(page, others),
 		TokenFor: httpclient.RedactURL(srv.cfg.URL), Scope: place.scope, ClientID: srv.cfg.OAuth.ClientID,
 	})
 	if err != nil || !approved {
@@ -386,6 +402,18 @@ func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignI
 		tokenSource{m, srv}.use(t)
 		return t, nil
 	}
+}
+
+// otherOrigins lists where addresses are, apart from page.
+func otherOrigins(page *url.URL, addresses []string) string {
+	var others []string
+	for _, address := range addresses {
+		u, err := url.Parse(address)
+		if err == nil && address != "" && origin(u) != origin(page) && !slices.Contains(others, origin(u)) {
+			others = append(others, origin(u))
+		}
+	}
+	return strings.Join(others, ", ")
 }
 
 // codeIn takes the code out of the answer of the sign-in page.

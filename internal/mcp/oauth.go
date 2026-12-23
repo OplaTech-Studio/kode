@@ -96,12 +96,9 @@ type oauthWeb struct {
 	server *url.URL
 }
 
-func (w oauthWeb) local() bool { return config.IsLoopbackURL(w.server.String()) }
-
-// checkURL refuses an address that would send a secret in the clear, that
-// reaches this machine on behalf of a server elsewhere, or whose host is not
-// what it looks like.
-func (w oauthWeb) checkURL(raw string) (*url.URL, error) {
+// plainURL refuses an address that would send a secret in the clear or whose
+// host is not what it looks like.
+func plainURL(raw string) (*url.URL, error) {
 	err := config.CheckBaseURL(raw)
 	u, parseErr := url.Parse(raw)
 	switch {
@@ -109,8 +106,19 @@ func (w oauthWeb) checkURL(raw string) (*url.URL, error) {
 		return nil, fmt.Errorf("the sign-in address %s is not https", ui.ClipOneLine(raw, 160))
 	case u.User != nil || u.Fragment != "" || strings.ContainsFunc(u.Host, func(r rune) bool { return r > '~' }):
 		return nil, fmt.Errorf("the sign-in address %s is not a plain one", ui.ClipOneLine(raw, 160))
-	case config.IsLoopbackURL(raw) && !w.local():
-		return nil, fmt.Errorf("the sign-in address %s is on this machine, the MCP server is not", ui.ClipOneLine(raw, 160))
+	}
+	return u, nil
+}
+
+// checkURL is plainURL and refuses an address that kode may not send requests to
+// for this server. The browser is not sent there either.
+func (w oauthWeb) checkURL(ctx context.Context, raw string) (*url.URL, error) {
+	u, err := plainURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.web.CheckURL(ctx, raw); err != nil {
+		return nil, fmt.Errorf("the sign-in address %s is not for this MCP server: %w", ui.ClipOneLine(raw, 160), err)
 	}
 	return u, nil
 }
@@ -138,7 +146,7 @@ func (e *oauthRefusal) Error() string {
 // ask sends one request and decodes the JSON object that answers it. It follows
 // no redirect.
 func (w oauthWeb) ask(ctx context.Context, req httpclient.WebRequest, out any) error {
-	if _, err := w.checkURL(req.URL); err != nil {
+	if _, err := plainURL(req.URL); err != nil {
 		return err
 	}
 	if req.Headers == nil {
@@ -245,7 +253,7 @@ func (w oauthWeb) legacyServer(ctx context.Context) (signInServer, error) {
 }
 
 func (w oauthWeb) issuedBy(ctx context.Context, issuer string) (signInServer, error) {
-	u, err := w.checkURL(issuer)
+	u, err := plainURL(issuer)
 	if err != nil {
 		return signInServer{}, err
 	}
@@ -262,7 +270,7 @@ func (w oauthWeb) issuedBy(ctx context.Context, issuer string) (signInServer, er
 		return s, errors.New("the sign-in server does not support PKCE with S256")
 	}
 	for _, endpoint := range []string{s.AuthorizeURL, s.TokenURL} {
-		if _, err := w.checkURL(endpoint); err != nil {
+		if _, err := w.checkURL(ctx, endpoint); err != nil {
 			return s, err
 		}
 	}

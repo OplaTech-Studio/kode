@@ -81,7 +81,8 @@ type WebOptions struct {
 	MaxRedirects  int
 	NoRedirects   bool
 	AllowLoopback bool
-	AllowPrivate  bool
+	AllowPrivate  bool // and loopback, unless NoLoopback
+	NoLoopback    bool
 	TLSConfig     *tls.Config
 	LookupAddr    func(ctx context.Context, host string) ([]netip.Addr, error)
 	DialContext   func(ctx context.Context, network, ipPort string) (net.Conn, error)
@@ -136,6 +137,7 @@ type WebClient struct {
 	noRedirects   bool
 	allowLoopback bool
 	allowPrivate  bool
+	noLoopback    bool
 	lookupAddr    func(ctx context.Context, host string) ([]netip.Addr, error)
 	rawDial       func(ctx context.Context, network, ipPort string) (net.Conn, error)
 	hc            *http.Client
@@ -179,6 +181,7 @@ func NewWebClient(opts WebOptions) *WebClient {
 		noRedirects:   opts.NoRedirects,
 		allowLoopback: opts.AllowLoopback,
 		allowPrivate:  opts.AllowPrivate,
+		noLoopback:    opts.NoLoopback,
 		lookupAddr:    lookup,
 		rawDial:       rawDial,
 	}
@@ -440,7 +443,7 @@ func (c *WebClient) checkRedirect(nextReq *http.Request, via []*http.Request) er
 }
 
 func (c *WebClient) loopbackPermitted() bool {
-	return c.allowLoopback || c.allowPrivate
+	return !c.noLoopback && (c.allowLoopback || c.allowPrivate)
 }
 
 // DialGuarded opens a TCP connection to addr (host:port) under the same
@@ -735,13 +738,6 @@ func ValidateWebTargetURL(
 	allowPrivate bool,
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error),
 ) (*url.URL, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	u, err := parseStrictWebURL(rawURL)
-	if err != nil {
-		return nil, err
-	}
 	wc := &WebClient{
 		allowLoopback: allowLoopback,
 		allowPrivate:  allowPrivate,
@@ -752,8 +748,20 @@ func ValidateWebTargetURL(
 			return net.DefaultResolver.LookupNetIP(c, "ip", host)
 		}
 	}
+	return wc.CheckURL(ctx, rawURL)
+}
+
+// CheckURL applies the checks that Fetch makes before it connects to rawURL.
+func (c *WebClient) CheckURL(ctx context.Context, rawURL string) (*url.URL, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	u, err := parseStrictWebURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
 	firstLoopback := isSyntacticLoopbackHost(u.Hostname())
-	reqLoopback, err := wc.validateHopURL(u, nil, firstLoopback)
+	reqLoopback, err := c.validateHopURL(u, nil, firstLoopback)
 	if err != nil {
 		return nil, err
 	}
@@ -761,8 +769,8 @@ func ValidateWebTargetURL(
 		firstWasLoopback: firstLoopback,
 		pinned:           make(map[string]pinnedEntry, 1),
 	}
-	forbidLoopback := !firstLoopback && !allowPrivate
-	if _, err := wc.pinAndCheckHost(ctx, st, u.Hostname(), reqLoopback, forbidLoopback); err != nil {
+	forbidLoopback := !firstLoopback && !c.allowPrivate
+	if _, err := c.pinAndCheckHost(ctx, st, u.Hostname(), reqLoopback, forbidLoopback); err != nil {
 		return nil, err
 	}
 	return u, nil

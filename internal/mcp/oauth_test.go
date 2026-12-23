@@ -2,6 +2,7 @@ package mcp_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -805,17 +807,44 @@ func TestSignInForMoreAccess(t *testing.T) {
 	wantFound(t, mgr)
 }
 
-// A repository may define a server, but the user's machine and network are not
-// its sign-in page.
-func TestRemoteServersCannotPointInside(t *testing.T) {
+// Where a server signs its users in may be as close to the user's machine as the
+// server itself is, not closer: neither kode nor the browser goes there for it.
+func TestServersCannotPointInside(t *testing.T) {
 	t.Parallel()
-	const login = "https://login.example.com"
-	for name, tc := range map[string]struct{ issuer, page string }{
-		"issuer on this machine":     {"https://localhost:8443", ""},
-		"plain issuer on it":         {"http://127.0.0.1:8080", ""},
-		"issuer in the home network": {"https://192.168.1.1", ""},
-		"page on this machine":       {login, "https://localhost:8443/a"},
-		"plain page on it":           {login, "http://127.0.0.1:8080/a"},
+	const (
+		login, router, this = "https://login.example.com", "https://router.example.com", "https://this.example.com"
+		public, private     = "93.184.216.34", "10.1.2.3"
+	)
+	names := map[string][]netip.Addr{}
+	for host, addr := range map[string]string{
+		"login.example.com": public, "elsewhere.example": public, "router.example.com": "192.168.1.1",
+		"this.example.com": "127.0.0.1", "localhost": "127.0.0.1", "127.1": "127.0.0.1",
+	} {
+		names[host] = []netip.Addr{netip.MustParseAddr(addr)}
+	}
+	for name, tc := range map[string]struct {
+		server       string // its address
+		project      bool
+		issuer, page string
+		tokens       string // host of the token endpoint; empty for that of the issuer
+		allowed      bool
+	}{
+		"issuer on this machine":       {public, true, "https://localhost:8443", "", "", false},
+		"plain issuer on it":           {public, true, "http://127.0.0.1:8080", "", "", false},
+		"issuer in the home network":   {public, true, "https://192.168.1.1", "", "", false},
+		"page on this machine":         {public, true, login, "https://localhost:8443/a", "", false},
+		"plain page on it":             {public, true, login, "http://127.0.0.1:8080/a", "", false},
+		"other spelling of localhost":  {public, false, "https://localhost.:8443", "", "", false},
+		"short address":                {public, false, "https://127.1:8443", "", "", false},
+		"name of this machine":         {public, false, this, "", "", false},
+		"name in the home network":     {public, false, router, "", "", false},
+		"page in the home network":     {public, false, login, router + "/a", "", false},
+		"tokens from the home network": {public, false, login, login + "/a", router, false},
+		"elsewhere on the internet":    {public, false, login, login + "/a", "", true},
+		"both in the network":          {private, false, router, router + "/a", "", true},
+		"both, for a project's server": {private, true, router, router + "/a", "", false},
+		"from the network to this one": {private, false, this, "", "", false},
+		"both on this machine":         {"127.0.0.1", false, this, this + "/a", "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -829,9 +858,9 @@ func TestRemoteServersCannotPointInside(t *testing.T) {
 					reply(w, http.StatusOK, map[string]any{"resource": "https://mcp.example.com/mcp", "authorization_servers": []string{tc.issuer}})
 					return
 				}
-				if r.Host == "login.example.com" {
+				if r.Host != "mcp.example.com" {
 					reply(w, http.StatusOK, map[string]any{
-						"issuer": login, "authorization_endpoint": tc.page, "token_endpoint": login + "/t", "registration_endpoint": login + "/r",
+						"issuer": tc.issuer, "authorization_endpoint": tc.page, "token_endpoint": cmp.Or(tc.tokens, tc.issuer) + "/t", "registration_endpoint": tc.issuer + "/r",
 						"code_challenge_methods_supported": []string{"S256"},
 					})
 					return
@@ -840,29 +869,63 @@ func TestRemoteServersCannotPointInside(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 			}))
 			t.Cleanup(srv.Close)
-			env, user := newRedTeamEnv(t, "default"), &signInUser{}
+			env, user := newRedTeamEnv(t, "default"), &signInUser{declines: true}
 			user.canAnswer = true
-			env.cfg.ProjectMCP.Servers = map[string]config.MCPServerConfig{"srv": {URL: "https://mcp.example.com/mcp"}}
+			servers := map[string]config.MCPServerConfig{"srv": {URL: "https://mcp.example.com/mcp"}}
+			if tc.project {
+				env.cfg.ProjectMCP.Servers = servers
+			} else {
+				env.cfg.MCP.Servers = servers
+			}
 			user.approveFolderFn = func(ui.MCPProjectPrompt) (bool, error) { return true, nil }
 			user.approveServerFn = func(ui.MCPServerPrompt) (bool, error) { return true, nil }
-			mgr := newManager(t, env, mcp.ManagerOptions{
-				Approver: user, OpenSignIn: user.open, PromptOnStartup: true,
-				HTTPTransport: publicTLSWebOptions(srv, map[string][]netip.Addr{"mcp.example.com": {netip.MustParseAddr("93.184.216.34")}, "login.example.com": {netip.MustParseAddr("93.184.216.34")}, "elsewhere.example": {netip.MustParseAddr("93.184.216.34")}}),
-			})
+			dns := maps.Clone(names)
+			dns["mcp.example.com"] = []netip.Addr{netip.MustParseAddr(tc.server)}
+			web := publicTLSWebOptions(srv, dns)
+			web.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+			}
+			mgr := newManager(t, env, mcp.ManagerOptions{Approver: user, OpenSignIn: user.open, PromptOnStartup: true, HTTPTransport: web})
 			if err := mgr.DiscoverStartup(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := mgr.Login(t.Context(), "srv"); err == nil || len(user.asked)+len(user.addresses) != 0 {
+			_, err := mgr.Login(t.Context(), "srv")
+			if tc.allowed != (err == nil && len(user.asked) == 1) || len(user.addresses) != 0 {
 				t.Errorf("err = %v, asked %v, opened %q", err, user.asked, user.addresses)
 			}
 			mu.Lock()
 			defer mu.Unlock()
 			for _, a := range asked {
-				if !strings.HasPrefix(a, "mcp.example.com/") && !strings.HasPrefix(a, "login.example.com/.well-known/") {
+				if !tc.allowed && !strings.HasPrefix(a, "mcp.example.com/") && !strings.HasPrefix(a, "login.example.com/.well-known/") {
 					t.Errorf("kode asked %s", a)
 				}
 			}
 		})
+	}
+}
+
+// The dialog names the page and the MCP server, and whoever else takes part.
+func TestSignInNamesAllWhoTakePart(t *testing.T) {
+	t.Parallel()
+	s, user := newOAuthSite(t), &signInUser{declines: true}
+	elsewhere := httptest.NewServer(http.HandlerFunc(s.serveSignIn))
+	t.Cleanup(elsewhere.Close)
+	mgr := s.connect(t, newRedTeamEnv(t, "default"), user)
+	for _, tc := range []struct{ tokens, register, want string }{
+		{s.issuer, s.issuer, ""},
+		{elsewhere.URL + "/tenant", s.issuer, elsewhere.URL},
+		{s.issuer, elsewhere.URL + "/tenant", elsewhere.URL},
+		{elsewhere.URL + "/tenant", elsewhere.URL + "/tenant", elsewhere.URL},
+	} {
+		s.with(func() {
+			s.server["token_endpoint"], s.server["registration_endpoint"] = tc.tokens+"/token", tc.register+"/register"
+		})
+		if _, err := mgr.Login(t.Context(), "srv"); err != nil {
+			t.Fatal(err)
+		}
+		if got := user.asked[len(user.asked)-1].Others; got != tc.want {
+			t.Errorf("others = %q, want %q", got, tc.want)
+		}
 	}
 }
 

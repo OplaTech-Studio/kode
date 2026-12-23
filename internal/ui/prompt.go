@@ -783,6 +783,7 @@ type MCPSignInPrompt struct {
 	Server   string
 	Project  bool   // the repository defines the server
 	Page     string // address of the sign-in page, without its parameters
+	Others   string // other hosts that take part, if any
 	TokenFor string // the MCP server that will get the token
 	Scope    string // what the token is asked for
 	ClientID string // of a configured application
@@ -792,6 +793,9 @@ type MCPSignInPrompt struct {
 // chooses the page, so the dialog names both.
 func (p *Prompter) ApproveMCPSignIn(ctx context.Context, req MCPSignInPrompt) (bool, error) {
 	rows := []string{"sign-in page:   " + req.Page, "token goes to:  " + req.TokenFor}
+	if req.Others != "" {
+		rows = append(rows, "also involved:  "+ClipOneLine(req.Others, 300))
+	}
 	if req.Scope != "" {
 		rows = append(rows, "asks for:       "+ClipOneLine(req.Scope, 300))
 	}

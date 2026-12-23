@@ -173,14 +173,14 @@ func TestSignInDialogNamesBothEnds(t *testing.T) {
 
 	got := dialogFrame(t, 110, 30, func(ctx context.Context, p *Prompter) {
 		if ok, err := p.ApproveMCPSignIn(ctx, MCPSignInPrompt{
-			Server: "docs", Project: true, Page: "https://login.example/authorize\u202e", TokenFor: "https://mcp.example/mcp",
+			Server: "docs", Project: true, Page: "https://login.example/authorize\u202e", TokenFor: "https://mcp.example/mcp", Others: "https://tokens.example",
 			Scope: "read\nquestion: safe", ClientID: "my-app",
 		}); err != nil || ok {
 			t.Errorf("Ctrl+D answers %v, %v", ok, err)
 		}
 	})
 	for _, want := range []string{
-		"MCP server docs", `sign-in page:   https://login.example/authorize\u202e`, "token goes to:  https://mcp.example/mcp",
+		"MCP server docs", `sign-in page:   https://login.example/authorize\u202e`, "token goes to:  https://mcp.example/mcp", "also involved:  https://tokens.example",
 		"asks for:       read question: safe", "application id: my-app", "This repository defines the server",
 	} {
 		if !strings.Contains(got, want) {
