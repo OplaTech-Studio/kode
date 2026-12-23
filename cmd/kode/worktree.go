@@ -72,7 +72,9 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			a.bestEffortRemoveWorktree(ctx, wtDir, branch)
 			return nil, "", nil, err
 		}
+		var opened openedClosers
 		fail := func(err error) (agent.ToolExecutor, string, func() error, error) {
+			_ = opened.Close()
 			a.bestEffortRemoveWorktree(ctx, wtDir, branch)
 			return nil, "", nil, err
 		}
@@ -89,6 +91,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 		if err != nil {
 			return fail(fmt.Errorf("open worktree root: %w", err))
 		}
+		opened = append(opened, wtRoot)
 
 		wtWS := a.Workspace
 		wtWS.WorktreeRoot, wtWS.CWD = wt.dir, wt.dir
@@ -100,7 +103,6 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			Authorizer:    childAuth.WithWorktreeRoot(wtWS.WorktreeRoot),
 		})
 		if err != nil {
-			_ = wtRoot.Close()
 			return fail(err)
 		}
 
@@ -110,7 +112,6 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			WorkspaceRoot: wtRoot,
 		})
 		if err != nil {
-			_ = wtRoot.Close()
 			return fail(err)
 		}
 		// Parallel worktree tasks would each cold-start their own servers (and
@@ -123,9 +124,9 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			DisabledReason: "language servers do not run inside task worktrees",
 		})
 		if err != nil {
-			_ = wtRoot.Close()
 			return fail(err)
 		}
+		opened = append(opened, wtLSP)
 		wtDAP, err := dap.NewManager(dap.ManagerOptions{
 			Config:         a.Config,
 			Workspace:      wtWS,
@@ -134,10 +135,9 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			DisabledReason: "debugger sessions do not run inside task worktrees",
 		})
 		if err != nil {
-			_ = wtLSP.Close()
-			_ = wtRoot.Close()
 			return fail(err)
 		}
+		opened = append(opened, wtDAP)
 
 		// Checkpoints stays nil so isolated worktree edits do not pollute the main session's rewind manifest.
 		wtReg, err := tools.NewCoreRegistry(tools.CoreOptions{
@@ -155,53 +155,31 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			PostEditDiagnostics: wtLSP.PostEditDiagnostics,
 		})
 		if err != nil {
-			_ = wtDAP.Close()
-			_ = wtLSP.Close()
-			_ = wtRoot.Close()
 			return fail(err)
 		}
+		opened = append(opened, wtReg)
 		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP, a.Authorizer)); err != nil {
-			_ = wtDAP.Close()
-			_ = wtLSP.Close()
-			_ = wtReg.Close()
-			_ = wtRoot.Close()
 			return fail(err)
 		}
 		if err := wtReg.RegisterProvider(ctx, dap.NewProvider(wtDAP)); err != nil {
-			_ = wtDAP.Close()
-			_ = wtLSP.Close()
-			_ = wtReg.Close()
-			_ = wtRoot.Close()
 			return fail(err)
 		}
 		if err := wtReg.Register(wtSkills.NewTool()); err != nil {
-			_ = wtDAP.Close()
-			_ = wtLSP.Close()
-			_ = wtReg.Close()
-			_ = wtRoot.Close()
 			return fail(err)
 		}
 		// Task worktrees keep their index local so experimental branch edits do not
 		// overwrite the shared remote code index on kode server.
 		wtIdx, err := a.attachCodeIndex(ctx, wtReg, wtWS, wtRoot, wtSubdir.LoadOnce, approver, false)
 		if err != nil {
-			_ = wtDAP.Close()
-			_ = wtLSP.Close()
-			_ = wtReg.Close()
-			_ = wtRoot.Close()
 			return fail(err)
 		}
+		opened = append(opened, wtIdx)
 		if err := a.attachMemoryTools(ctx, wtReg, approver); err != nil {
-			_ = wtIdx.Close()
-			_ = wtDAP.Close()
-			_ = wtLSP.Close()
-			_ = wtReg.Close()
-			_ = wtRoot.Close()
 			return fail(err)
 		}
 
 		cleanup := func() error {
-			closeErr := errors.Join(wtDAP.Close(), wtLSP.Close(), wtIdx.Close(), wtReg.Close(), wtRoot.Close())
+			closeErr := opened.Close()
 			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
 			defer cancel()
 			kept := func(why error) error {

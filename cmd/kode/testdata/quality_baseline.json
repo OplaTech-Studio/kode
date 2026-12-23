@@ -2013,15 +2013,8 @@
     },
     {
       "rule": "func-lines",
-      "key": "cmd/kode:app.attachTools",
-      "value": 168,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "cmd/kode:app.newGitWorktreeFactory",
-      "value": 172,
+      "value": 151,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

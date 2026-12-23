@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +30,18 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
+
+// openedClosers is what a setup of several steps has opened so far.
+type openedClosers []io.Closer
+
+// Close closes everything, newest first.
+func (o openedClosers) Close() error {
+	var errs []error
+	for _, c := range slices.Backward(o) {
+		errs = append(errs, c.Close())
+	}
+	return errors.Join(errs...)
+}
 
 // attachTools builds the tool registry, once per run, with the approver that
 // fits how kode runs: the terminal Prompter in the REPL, headlessApprover with -p.
@@ -77,6 +92,11 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	if err != nil {
 		return err
 	}
+	var opened openedClosers
+	fail := func(err error) error {
+		_ = opened.Close()
+		return err
+	}
 	// The REPL prompter can trust a project for language servers; headless runs
 	// pass nil, so servers that can run repository code are skipped with a hint.
 	lspApprover, _ := approver.(lsp.Approver)
@@ -88,8 +108,9 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		Approver:      lspApprover,
 	})
 	if err != nil {
-		return err
+		return fail(err)
 	}
+	opened = append(opened, lspMgr)
 	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
 		Config:              a.Config,
 		Workspace:           a.Workspace,
@@ -108,13 +129,11 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		PostEditDiagnostics: lspMgr.PostEditDiagnostics,
 	})
 	if err != nil {
-		_ = lspMgr.Close()
-		return err
+		return fail(err)
 	}
+	opened = append(opened, reg)
 	if err := reg.RegisterProvider(ctx, lsp.NewProvider(lspMgr, a.Authorizer)); err != nil {
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	dapApprover, _ := approver.(dap.Approver)
 	var onDebugPause func(ui.DebugPauseState)
@@ -133,55 +152,32 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		OnApprovalNeeded: reg.NotifyApprovalNeeded,
 	})
 	if err != nil {
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
+	opened = append(opened, dapMgr)
 	if err := reg.RegisterProvider(ctx, dap.NewProvider(dapMgr)); err != nil {
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	if err := reg.Register(skillsCat.NewTool()); err != nil {
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	idx, err := a.attachCodeIndex(ctx, reg, a.Workspace, a.WorkspaceRoot, subdirFn, approver, true)
 	if err != nil {
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
+	opened = append(opened, idx)
 	if err := a.attachMemoryTools(ctx, reg, approver); err != nil {
-		_ = idx.Close()
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	if err := a.attachArtifactTools(ctx, reg, approver); err != nil {
-		_ = idx.Close()
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	if err := a.attachBrowserTools(ctx, reg, approver); err != nil {
-		_ = idx.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	mcpMgr, err := a.attachMCP(ctx, reg, approver)
 	if err != nil {
-		_ = idx.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	a.MCP = mcpMgr
 	a.Tools = reg
