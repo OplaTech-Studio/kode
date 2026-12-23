@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -536,5 +537,56 @@ func TestWebClientTimeoutAndCancelKeepTheirCause(t *testing.T) {
 	client := httpclient.NewWebClient(httpclient.WebOptions{AllowLoopback: true, Timeout: 5 * time.Second})
 	if _, err := client.Fetch(ctx, httpclient.WebRequest{URL: srv.URL}); !errors.Is(err, context.Canceled) {
 		t.Errorf("caller cancel: %v, want context.Canceled", err)
+	}
+}
+
+// localhost is often ::1 first, and a server that listens on 127.0.0.1 alone is
+// still there.
+func TestWebClientTriesEveryAddressOfAHost(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("here")) }))
+	t.Cleanup(srv.Close)
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6, v4 := netip.MustParseAddr("::1"), netip.MustParseAddr("127.0.0.1")
+	for name, tc := range map[string]struct {
+		addrs  []netip.Addr
+		dialed string
+		err    string
+	}{
+		"the second one answers": {[]netip.Addr{v6, v4}, "[::1] 127.0.0.1", ""},
+		"the first one answers":  {[]netip.Addr{v4, v6}, "127.0.0.1", ""},
+		"none answers":           {[]netip.Addr{v6, v6}, "[::1] [::1]", "refused 1"},
+		"one is not allowed":     {[]netip.Addr{v4, netip.MustParseAddr("10.0.0.1")}, "", "10.0.0.1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var dialed []string
+			client := httpclient.NewWebClient(httpclient.WebOptions{
+				AllowLoopback: true,
+				LookupAddr:    func(context.Context, string) ([]netip.Addr, error) { return tc.addrs, nil },
+				DialContext: func(ctx context.Context, network, ipPort string) (net.Conn, error) {
+					dialed = append(dialed, strings.TrimSuffix(ipPort, ":"+port))
+					if !strings.HasPrefix(ipPort, "127.") {
+						return nil, fmt.Errorf("refused %d", len(dialed))
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, ipPort)
+				},
+			})
+			res, err := client.Fetch(t.Context(), httpclient.WebRequest{URL: "http://localhost:" + port})
+			switch {
+			case tc.err != "":
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Errorf("err = %v, want %q", err, tc.err)
+				}
+			case err != nil || string(res.Body) != "here":
+				t.Errorf("answer = %q, %v", res.Body, err)
+			}
+			if got := strings.Join(dialed, " "); got != tc.dialed {
+				t.Errorf("dialed %q, want %q", got, tc.dialed)
+			}
+		})
 	}
 }

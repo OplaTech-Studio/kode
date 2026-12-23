@@ -113,7 +113,7 @@ type WebResponse struct {
 type webReqCtxKey struct{}
 
 type pinnedEntry struct {
-	addr            netip.Addr
+	addrs           []netip.Addr // all checked, in the resolver's order
 	requireLoopback bool
 	forbidLoopback  bool
 }
@@ -465,11 +465,29 @@ func (c *WebClient) guardedDialContext(ctx context.Context, network, addr string
 	if err != nil {
 		return nil, err
 	}
-	// Re-verify the exact pinned IP immediately before opening the socket.
-	if err := c.checkAddr(pinned.addr, pinned.requireLoopback, pinned.forbidLoopback); err != nil {
+	// Re-verify the exact pinned IPs immediately before opening the socket.
+	if err := c.checkAddrs(pinned.addrs, pinned.requireLoopback, pinned.forbidLoopback); err != nil {
 		return nil, err
 	}
-	return c.rawDial(ctx, network, net.JoinHostPort(pinned.addr.Unmap().String(), port))
+	var firstErr error
+	for _, ip := range pinned.addrs {
+		conn, err := c.rawDial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		firstErr = cmp.Or(firstErr, err)
+	}
+	return nil, firstErr
+}
+
+// checkAddrs applies checkAddr to all of addrs.
+func (c *WebClient) checkAddrs(addrs []netip.Addr, requireLoopback, forbidLoopback bool) error {
+	for _, ip := range addrs {
+		if err := c.checkAddr(ip, requireLoopback, forbidLoopback); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *WebClient) pinAndCheckHost(
@@ -493,10 +511,10 @@ func (c *WebClient) pinAndCheckHost(
 	if ok {
 		reqLoop := existing.requireLoopback || requireLoopback
 		forbidLoop := existing.forbidLoopback || forbidLoopback
-		if err := c.checkAddr(existing.addr, reqLoop, forbidLoop); err != nil {
+		if err := c.checkAddrs(existing.addrs, reqLoop, forbidLoop); err != nil {
 			return pinnedEntry{}, err
 		}
-		updated := pinnedEntry{addr: existing.addr, requireLoopback: reqLoop, forbidLoopback: forbidLoop}
+		updated := pinnedEntry{addrs: existing.addrs, requireLoopback: reqLoop, forbidLoopback: forbidLoop}
 		st.mu.Lock()
 		st.pinned[hostKey] = updated
 		st.mu.Unlock()
@@ -527,13 +545,13 @@ func (c *WebClient) pinAndCheckHost(
 		if !syntacticLoopback && ip.Is4In6() {
 			return pinnedEntry{}, fmt.Errorf("%w: IPv4-mapped IPv6 record for %s is refused", ErrDisallowedAddress, hostKey)
 		}
-		if err := c.checkAddr(ip, requireLoopback, forbidLoopback); err != nil {
-			return pinnedEntry{}, err
-		}
+	}
+	if err := c.checkAddrs(addrs, requireLoopback, forbidLoopback); err != nil {
+		return pinnedEntry{}, err
 	}
 
 	entry := pinnedEntry{
-		addr:            addrs[0],
+		addrs:           addrs,
 		requireLoopback: requireLoopback,
 		forbidLoopback:  forbidLoopback,
 	}
