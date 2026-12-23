@@ -106,7 +106,7 @@ func printUsage(w io.Writer) {
 		"      --disallowed-tools <names> Take these tools away, named the same way\n"+
 		"      --system-prompt <text>    Replace kode's own instructions to the model; rule\n"+
 		"                                files, memory and skills still follow\n"+
-		"      --append-system-prompt <text> Add text after those instructions\n"+
+		"      --append-system-prompt <text> Add text after those instructions (not for sub-agents)\n"+
 		"      --max-steps <n>           Cap the steps of one turn (default 40)\n"+
 		"      --max-budget-usd <amount> Stop once this run has cost so much; needs pricing\n"+
 		"                                for every chat model, and the last request may go over\n"+

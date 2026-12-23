@@ -109,9 +109,8 @@ type app struct {
 	Todos          *tools.TodoStore
 	Checkpoints    *tools.CheckpointStore
 	// maxSteps comes from --max-steps.
-	maxSteps int
-	// systemPrompt and appendSystemPrompt come from the flags of those names.
-	systemPrompt, appendSystemPrompt string
+	maxSteps   int
+	userPrompt agent.UserPrompt // --system-prompt and --append-system-prompt
 	// toolSelection is which tools the session offers the model.
 	toolSelection *tools.Selection
 	Tools         *tools.Registry
@@ -244,31 +243,30 @@ func newApp(opts cliOptions) (*app, error) {
 		return nil, err
 	}
 	return &app{
-		Config:             cfg,
-		Workspace:          ws,
-		WorkspaceRoot:      wsRoot,
-		SelfExecutable:     selfExe,
-		SandboxStatus:      sbStatus,
-		Authorizer:         authorizer,
-		ReadTracker:        tools.NewReadTracker(),
-		Todos:              tools.NewTodoStore(nil),
-		SubdirRules:        subdirRules,
-		PinnedMemory:       pinnedMem,
-		Sessions:           sessionStore,
-		MemoryGraph:        memGraph,
-		Artifacts:          artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts")),
-		RepoKeys:           repoKeys,
-		Logger:             logger,
-		HTTPClients:        httpClients,
-		LLMRouter:          llmRouter,
-		StateDB:            stateDB,
-		logCloser:          logCloser,
-		commandRunner:      opts.CommandRunner,
-		backgroundStarter:  opts.BackgroundStarter,
-		maxSteps:           opts.MaxSteps,
-		systemPrompt:       opts.SystemPrompt,
-		appendSystemPrompt: opts.AppendSystemPrompt,
-		toolSelection:      tools.NewSelection(cfg.Tools, opts.AllowedTools, opts.DisallowedTools),
+		Config:            cfg,
+		Workspace:         ws,
+		WorkspaceRoot:     wsRoot,
+		SelfExecutable:    selfExe,
+		SandboxStatus:     sbStatus,
+		Authorizer:        authorizer,
+		ReadTracker:       tools.NewReadTracker(),
+		Todos:             tools.NewTodoStore(nil),
+		SubdirRules:       subdirRules,
+		PinnedMemory:      pinnedMem,
+		Sessions:          sessionStore,
+		MemoryGraph:       memGraph,
+		Artifacts:         artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts")),
+		RepoKeys:          repoKeys,
+		Logger:            logger,
+		HTTPClients:       httpClients,
+		LLMRouter:         llmRouter,
+		StateDB:           stateDB,
+		logCloser:         logCloser,
+		commandRunner:     opts.CommandRunner,
+		backgroundStarter: opts.BackgroundStarter,
+		maxSteps:          opts.MaxSteps,
+		userPrompt:        agent.UserPrompt{Replace: opts.SystemPrompt, Append: opts.AppendSystemPrompt},
+		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, opts.DisallowedTools),
 	}, nil
 }
 
@@ -288,21 +286,14 @@ func (a *app) isHeadless(approver tools.Approver) bool {
 	return a.Authorizer == nil || a.Authorizer.Mode() != agent.ModePlan
 }
 
-// basePrompt is what the system message starts with: the user's
-// --system-prompt or kode's own, then --append-system-prompt.
+// basePrompt is what the system message starts with unless --system-prompt
+// replaces it.
 func (a *app) basePrompt(approver tools.Approver, offered []llm.ToolSpec) string {
-	base := a.systemPrompt
-	if base == "" {
-		base = agent.DefaultSystemPrompt
-		if a.isHeadless(approver) {
-			base = agent.HeadlessSystemPrompt
-		}
-		base = tools.PromptFor(base, offered)
+	base := agent.DefaultSystemPrompt
+	if a.isHeadless(approver) {
+		base = agent.HeadlessSystemPrompt
 	}
-	if a.appendSystemPrompt != "" {
-		base += "\n\n" + a.appendSystemPrompt
-	}
-	return base
+	return tools.PromptFor(base, offered)
 }
 
 // autoMode reports whether the session is in auto mode now.
@@ -530,6 +521,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	sess, err := agent.NewSession(agent.SessionOptions{
 		Prefix: agent.PrefixOptions{
 			BaseSystemPrompt: a.basePrompt(approver, fullExec.Specs()),
+			UserPrompt:       a.userPrompt,
 			HomeKodeDir:      a.Workspace.HomeDir,
 			UserHomeDir:      a.Workspace.UserHomeDir,
 			WorktreeRoot:     a.Workspace.WorktreeRoot,

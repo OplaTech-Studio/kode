@@ -261,7 +261,7 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 		return "", err
 	}
 	prefix := res.ActivePrefix
-	if r.app.systemPrompt != "" || r.app.appendSystemPrompt != "" {
+	if r.app.userPrompt != (agent.UserPrompt{}) {
 		prefix = r.session.Prefix() // the saved one lacks this command line's text
 	}
 	r.session.Restore(prefix, res.Session.History)

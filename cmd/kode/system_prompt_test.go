@@ -85,6 +85,28 @@ func TestResumeAppliesTheSystemPromptFlags(t *testing.T) {
 	}
 }
 
+// Other tools mean a new system message; the user's part of it stays.
+func TestResumeWithOtherToolsKeepsTheUsersPrompt(t *testing.T) {
+	t.Parallel()
+
+	for flag, gone := range map[string]string{"--append-system-prompt": "", "--system-prompt": "You are kode"} {
+		env := newPrintEnv(t, "", answerDone)
+		for _, args := range [][]string{
+			{flag, "Never touch prod.", "-p", "one"},
+			{"--resume", "latest", "--disallowed-tools", "web", "-p", "two"},
+			{"--resume", "latest", "-p", "three"},
+		} {
+			run := env.run(t, strings.NewReader(""), args...)
+			if run.err != nil {
+				t.Fatal(run.err)
+			}
+			if got := run.systemMessage(t, 0); strings.Count(got, "Never touch prod.") != 1 || gone != "" && strings.Contains(got, gone) {
+				t.Errorf("%s, then %q: system message %.300q", flag, args, got)
+			}
+		}
+	}
+}
+
 // A repository has no say in the instructions the user gives the model.
 func TestProjectConfigCannotSetTheSystemPrompt(t *testing.T) {
 	t.Parallel()

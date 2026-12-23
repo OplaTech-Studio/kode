@@ -59,9 +59,16 @@ type SkillSummary struct {
 	Description string `json:"description"`
 }
 
+// UserPrompt is what the user's command line says about the system message.
+type UserPrompt struct {
+	Replace string `json:"replace,omitempty"` // in place of BaseSystemPrompt
+	Append  string `json:"append,omitempty"`
+}
+
 // PrefixOptions configures a one-time Frozen Session Prefix Snapshot capture.
 type PrefixOptions struct {
 	BaseSystemPrompt string
+	UserPrompt       UserPrompt
 	HomeKodeDir      string
 	// UserHomeDir locates the default ~/.kode, which stays protected when
 	// KODE_HOME moves the active kode home elsewhere.
@@ -87,14 +94,16 @@ type PrefixSnapshot struct {
 	Tools           []llm.ToolSpec `json:"tools"`
 	ToolSpecsSHA256 string         `json:"tool_specs_sha256"`
 	SystemSHA256    string         `json:"system_sha256"`
+	// UserPrompt is in SystemMessage; it is kept for a rebuild.
+	UserPrompt UserPrompt `json:"user_prompt,omitzero"`
 }
 
 // CapturePrefixSnapshot reads global/root rules and pinned MEMORY.md once, sorts tools
 // and auto-skills deterministically by name, and freezes the resulting prefix in memory.
 func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
-	base := strings.TrimSpace(opts.BaseSystemPrompt)
-	if base == "" {
-		base = DefaultSystemPrompt
+	base := cmp.Or(opts.UserPrompt.Replace, strings.TrimSpace(opts.BaseSystemPrompt), DefaultSystemPrompt)
+	if opts.UserPrompt.Append != "" {
+		base += "\n\n" + opts.UserPrompt.Append
 	}
 
 	tools := opts.Tools
@@ -176,6 +185,7 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 	sysSum := sha256.Sum256([]byte(sysContent))
 
 	return PrefixSnapshot{
+		UserPrompt: opts.UserPrompt,
 		SystemMessage: llm.Message{
 			Role:    llm.RoleSystem,
 			Content: sysContent,

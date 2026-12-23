@@ -322,12 +322,9 @@ func prefixOptionsSet(o PrefixOptions) bool {
 func (s *Session) Prefix() PrefixSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return PrefixSnapshot{
-		SystemMessage:   s.prefix.SystemMessage,
-		Tools:           s.prefix.ToolsClone(),
-		ToolSpecsSHA256: s.prefix.ToolSpecsSHA256,
-		SystemSHA256:    s.prefix.SystemSHA256,
-	}
+	prefix := s.prefix
+	prefix.Tools = prefix.ToolsClone()
+	return prefix
 }
 
 // PrefixOptionsSnapshot returns a defensive copy of the session's PrefixOptions.
@@ -343,18 +340,13 @@ func (s *Session) PrefixOptionsSnapshot() PrefixOptions {
 // Restore replaces the active prefix snapshot and message history (used by /resume)
 // and resets the context budget anchor.
 func (s *Session) Restore(prefix PrefixSnapshot, history []llm.Message) {
-	snapCopy := PrefixSnapshot{
-		SystemMessage:   prefix.SystemMessage,
-		Tools:           prefix.ToolsClone(),
-		ToolSpecsSHA256: prefix.ToolSpecsSHA256,
-		SystemSHA256:    prefix.SystemSHA256,
-	}
+	prefix.Tools = prefix.ToolsClone()
 	histCopy := make([]llm.Message, len(history))
 	for i, m := range history {
 		histCopy[i] = cloneMessage(m)
 	}
 	s.mu.Lock()
-	s.prefix = snapCopy
+	s.prefix = prefix
 	s.history = histCopy
 	s.recalled = false
 	s.mu.Unlock()
@@ -928,8 +920,9 @@ func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history
 	if hooks.OnStepStart != nil {
 		hooks.OnStepStart(step)
 	}
-	resp, err := client.StreamChat(ctx, l.chatRequest(prefix, history, spec), hooks.OnStreamDelta)
-	if err != nil && failedOver(l.router, l.resolveModel, spec, err) {
+	req := l.chatRequest(prefix, history, spec)
+	resp, err := client.StreamChat(ctx, req, hooks.OnStreamDelta)
+	if err != nil && failedOver(l.router, l.resolveModel, spec, err, hasImages(req.Messages)) {
 		return l.ask(ctx, step, prefix, history, hooks)
 	}
 	return resp, spec, history, err

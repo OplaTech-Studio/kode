@@ -482,6 +482,9 @@ func (s *SessionStore) Resume(
 		}, nil
 	}
 
+	if currentPrefixOpts.UserPrompt == (agent.UserPrompt{}) {
+		currentPrefixOpts.UserPrompt = stored.Prefix.UserPrompt
+	}
 	rebuilt, err := agent.CapturePrefixSnapshot(currentPrefixOpts)
 	if err != nil {
 		return ResumeResult{}, fmt.Errorf("rebuild prefix snapshot on resume: %w", err)
