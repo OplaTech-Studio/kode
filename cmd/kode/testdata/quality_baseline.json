@@ -1489,13 +1489,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 32,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/codeindex:FileList.scanOnce",
       "value": 41,
       "reason": "existing debt when the quality gates were added",
@@ -1966,7 +1959,7 @@
     {
       "rule": "func-lines",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 198,
+      "value": 181,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

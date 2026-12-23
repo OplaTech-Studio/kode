@@ -44,7 +44,8 @@ func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 }
 
 type openArgs struct {
-	URL string `json:"url"`
+	URL    string `json:"url"`
+	NewTab bool   `json:"new_tab,omitempty"`
 }
 
 type openTool struct{ mgr *Manager }
@@ -59,7 +60,8 @@ func (*openTool) Spec() llm.ToolSpec {
     "url": {
       "type": "string",
       "description": "Absolute HTTPS URL to open (HTTP is allowed only for loopback targets when allow_private is enabled)."
-    }
+    },
+    "new_tab": {"type": "boolean", "description": "Keep the current page open and use a new tab."}
   },
   "required": ["url"]
 }`),
@@ -86,7 +88,7 @@ func (t *openTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Call
 		return tools.CallOutput{Content: "browser_open: url is required", Summary: "missing url", IsError: true}, nil
 	}
 	ac := tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil)
-	return t.mgr.Open(ctx, ac, urlStr)
+	return t.mgr.Open(ctx, ac, urlStr, args.NewTab)
 }
 
 type snapshotTool struct{ mgr *Manager }
@@ -211,18 +213,18 @@ type actTool struct{ mgr *Manager }
 func (*actTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "browser_act",
-		Description: "Scroll, press a key, pick an option of a select list, hover, wait for text, go back or forward, reload, or resize the viewport on the open page.",
+		Description: "Scroll, press a key, pick an option of a select list, hover, wait for text, go back or forward, reload, or resize the viewport on the open page, or change or close a tab.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "action": {"type": "string", "enum": ["scroll", "press_key", "select", "hover", "wait_for", "back", "forward", "reload", "resize"]},
+    "action": {"type": "string", "enum": ["scroll", "press_key", "select", "hover", "wait_for", "back", "forward", "reload", "resize", "tab", "close_tab"]},
     "ref": {
       "type": "string",
       "description": "Element reference from the latest browser_snapshot: required for select and hover; scroll and press_key act on the page without it."
     },
     "value": {
       "type": "string",
-      "description": "scroll: down (default), up, top or bottom. press_key: a key such as Escape or Control+a. select: the option's text. wait_for: the text. resize: such as 390x844."
+      "description": "scroll: down (default), up, top or bottom. press_key: a key such as Escape or Control+a. select: the option's text. wait_for: the text. resize: such as 390x844. tab, close_tab: the tab number; tab without one lists the tabs."
     }
   },
   "required": ["action"]

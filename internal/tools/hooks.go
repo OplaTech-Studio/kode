@@ -1297,7 +1297,8 @@ func checkPreHookBrowserDeny(ac AgentContext, allowPrivate bool, toolName string
 		return nil
 	}
 	openArgs, argErr := decodeStrictToolArgs[struct {
-		URL string `json:"url"`
+		URL    string `json:"url"`
+		NewTab bool   `json:"new_tab"`
 	}](rawArgs, "browser_open")
 	if argErr != nil {
 		argErr.Summary = "invalid arguments"
@@ -1307,8 +1308,7 @@ func checkPreHookBrowserDeny(ac AgentContext, allowPrivate bool, toolName string
 	if rawURL == "" {
 		return &CallOutput{Content: "browser_open: url is required", Summary: "missing url", IsError: true}
 	}
-	if strings.Contains(rawURL, "://") {
-		rest := rawURL[strings.Index(rawURL, "://")+3:]
+	if _, rest, ok := strings.Cut(rawURL, "://"); ok {
 		if end := strings.IndexAny(rest, "/?#"); end >= 0 {
 			rest = rest[:end]
 		}

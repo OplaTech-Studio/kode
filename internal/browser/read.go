@@ -70,7 +70,7 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 }
 
 // Console returns the bounded ring buffer of console messages, JS exceptions,
-// and failed network requests wrapped in <untrusted_browser_console>.
+// and failed network requests of the current page wrapped in <untrusted_browser_console>.
 func (m *Manager) Console(ctx context.Context, ac tools.AgentContext) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
@@ -79,9 +79,11 @@ func (m *Manager) Console(ctx context.Context, ac tools.AgentContext) (tools.Cal
 		return *out, nil
 	}
 
-	m.stateMu.Lock()
-	lines := m.console.snapshot()
-	m.stateMu.Unlock()
+	var lines []string
+	if t := m.lockTab(""); t != nil {
+		lines = t.console.snapshot()
+		m.stateMu.Unlock()
+	}
 
 	return tools.CallOutput{
 		Content: formatConsoleBlock(lines),

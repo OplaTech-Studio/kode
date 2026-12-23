@@ -576,7 +576,7 @@ func TestRedTeamBrowserBlocksDownloadsForbiddenSchemesCredentialsSSRFAndUnapprov
 	// Clicking e3 triggers Fetch.requestPaused navigation to unapproved.example, which must be blocked!
 	_, _ = h.reg.Execute(ctx, "browser_click", mustRawJSON(t, map[string]any{"ref": "e3"}))
 	h.cdp.mu.Lock()
-	curURL := h.cdp.currentURL
+	curURL := h.cdp.urls["sess-1"]
 	h.cdp.mu.Unlock()
 	if strings.Contains(curURL, "unapproved.example") {
 		t.Fatalf("browser_click allowed cross-domain navigation to unapproved domain: currentURL=%q", curURL)

@@ -73,7 +73,7 @@ type fakeCDPServer struct {
 	calls            []cdpCallRecord
 	downloadBehavior string
 	fetchEnabled     bool
-	currentURL       string
+	urls             map[string]string // of the page of each session
 	currentTitle     string
 	axNodes          []map[string]any
 	boxHrefByNode    map[int64]string
@@ -103,7 +103,7 @@ type fakeCDPServer struct {
 func newFakeCDPServer(t *testing.T) *fakeCDPServer {
 	t.Helper()
 	s := &fakeCDPServer{
-		currentURL:       "about:blank",
+		urls:             make(map[string]string),
 		currentTitle:     "",
 		boxHrefByNode:    make(map[int64]string),
 		clickTriggersNav: make(map[int64]fakeFetchStep),
@@ -191,6 +191,17 @@ func (s *fakeCDPServer) sent(method string) []map[string]any {
 		}
 	}
 	return params
+}
+
+// closedTargets names the pages kode closed since Chrome started.
+func (s *fakeCDPServer) closedTargets() []string {
+	var ids []string
+	for _, call := range s.sent("Target.closeTarget") {
+		if id, _ := call["targetId"].(string); id != "startup" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // countCalls reports how many times the client sent method.
@@ -365,8 +376,8 @@ func (s *fakeCDPServer) pauseAndAwaitFetch(
 // the proxy's address, 127.0.0.1, whatever the site's is.
 func (s *fakeCDPServer) finishNavigation(sessionID, url string, reply func(map[string]any)) {
 	s.mu.Lock()
-	document, _, _ := strings.Cut(s.currentURL, "#")
-	s.currentURL = url
+	document, _, _ := strings.Cut(s.urls[sessionID], "#")
+	s.urls[sessionID] = url
 	if s.currentTitle == "" && url != "about:blank" {
 		s.currentTitle = "Welcome Page"
 	}
@@ -401,9 +412,30 @@ func (s *fakeCDPServer) navigateItself(sessionID string, step fakeFetchStep, fet
 		return
 	}
 	s.mu.Lock()
-	s.currentURL = step.URL
+	s.urls[sessionID] = step.URL
 	s.mu.Unlock()
 	s.emitDocEvents(sessionID, step.URL, nil)
+}
+
+// targetAnswer is the reply about the tabs: the Nth one kode makes is page-N with
+// session sess-N.
+func (s *fakeCDPServer) targetAnswer(method string, params map[string]any) map[string]any {
+	switch method {
+	case "Target.getTargets":
+		return map[string]any{"targetInfos": []map[string]any{{"targetId": "startup", "type": "page", "url": "about:blank"}}}
+	case "Target.createBrowserContext":
+		return map[string]any{"browserContextId": "profile-1"}
+	case "Target.createTarget":
+		id := s.countCalls(method)
+		target := fmt.Sprintf("page-%d", id)
+		// Chrome attaches kode to every new page and says so first.
+		s.emitEvent("", "Target.attachedToTarget", map[string]any{
+			"sessionId": fmt.Sprintf("auto-%d", id), "targetInfo": map[string]any{"targetId": target, "type": "page"},
+		})
+		return map[string]any{"targetId": target}
+	}
+	target, _ := params["targetId"].(string)
+	return map[string]any{"sessionId": strings.Replace(target, "page-", "sess-", 1)}
 }
 
 func (s *fakeCDPServer) dispatchCommand(
@@ -431,25 +463,8 @@ func (s *fakeCDPServer) dispatchCommand(
 		s.mu.Unlock()
 		reply(map[string]any{})
 
-	case "Target.getTargets":
-		reply(map[string]any{
-			"targetInfos": []map[string]any{
-				{
-					"targetId":         "page-1",
-					"type":             "page",
-					"title":            "",
-					"url":              "about:blank",
-					"attached":         false,
-					"browserContextId": "ctx-incog",
-				},
-			},
-		})
-
-	case "Target.createTarget":
-		reply(map[string]any{"targetId": "page-1"})
-
-	case "Target.attachToTarget":
-		reply(map[string]any{"sessionId": "sess-1"})
+	case "Target.getTargets", "Target.createBrowserContext", "Target.createTarget", "Target.attachToTarget":
+		reply(s.targetAnswer(method, params))
 
 	case "Target.setAutoAttach":
 		reply(map[string]any{})
@@ -489,7 +504,7 @@ func (s *fakeCDPServer) dispatchCommand(
 
 	case "Page.getFrameTree":
 		s.mu.Lock()
-		u := s.currentURL
+		u := cmp.Or(s.urls[sessionID], "about:blank")
 		s.mu.Unlock()
 		reply(map[string]any{
 			"frameTree": map[string]any{

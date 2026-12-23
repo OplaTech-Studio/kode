@@ -6,14 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// closePopup closes every page target except kode's own: a script or a click
-// may open one, and nothing would watch it.
+// closePopup closes every page target except kode's own tabs: a script or a
+// click may open one, and nothing would watch it.
 func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
 	var p struct {
 		SessionID  string `json:"sessionId"`
@@ -23,14 +24,9 @@ func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
 		} `json:"targetInfo"`
 	}
 	if json.Unmarshal(ev.Params, &p) == nil && p.TargetInfo.Type == "page" {
-		t := m.lockTab("")
-		if t == nil {
-			return
-		}
-		cdp, own := m.cdp, t.targetID
-		m.stateMu.Unlock()
-		if p.TargetInfo.TargetID != "" && p.TargetInfo.TargetID != own {
-			go func(popupSession, tid string) {
+		cdp, _, open := m.activeTab()
+		if tid := p.TargetInfo.TargetID; open && tid != "" && !m.isTab(tid) {
+			go func(popupSession string) {
 				defer crash.Recover()
 				// Each call has its own limit: a popup still waiting for its
 				// server does not answer the first and must be closed all the same.
@@ -43,10 +39,39 @@ func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
 				// page that opened it shares the held renderer: closing the popup
 				// alone leaves both stopped.
 				call(500*time.Millisecond, popupSession, "Runtime.runIfWaitingForDebugger", nil)
-				call(2*time.Second, "", "Target.closeTarget", map[string]any{"targetId": tid})
-			}(p.SessionID, p.TargetInfo.TargetID)
+				// A tab that kode is opening is known once this lock is free.
+				m.newTabMu.Lock()
+				own := m.isTab(tid)
+				m.newTabMu.Unlock()
+				if !own {
+					call(2*time.Second, "", "Target.closeTarget", map[string]any{"targetId": tid})
+				}
+			}(p.SessionID)
 		}
 	}
+}
+
+// noteWindow records the address that a click would open in a window of its own.
+// The sandbox of the pages refuses them the window, so kode opens a tab.
+func (m *Manager) noteWindow(sessionID string, params json.RawMessage) {
+	var p struct {
+		URL         string `json:"url"`
+		UserGesture bool   `json:"userGesture"`
+	}
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
+	defer m.stateMu.Unlock()
+	if json.Unmarshal(params, &p) == nil && p.UserGesture && t.op != nil && t.op.window == "" {
+		t.op.window = p.URL
+	}
+}
+
+func (m *Manager) isTab(targetID string) bool {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return slices.ContainsFunc(m.tabs, func(t *tab) bool { return t.targetID == targetID })
 }
 
 // maxDialogs is how many dialogs a page may open in one call, or between two.
@@ -85,13 +110,13 @@ func (m *Manager) answerDialog(connCtx context.Context, ev cdpEvent) {
 	if t == nil {
 		return
 	}
-	cdp, op := m.cdp, m.activeOp
+	cdp, op := m.cdp, t.op
 	// The message is clipped first so the console keeps kode's answer.
-	m.console.add(fmt.Sprintf("[dialog.%s] %s (%s by kode)", p.Type, ui.ClipOneLine(p.Message, 300), answer))
+	t.console.add(fmt.Sprintf("[dialog.%s] %s (%s by kode)", p.Type, ui.ClipOneLine(p.Message, 300), answer))
 	t.dialogs++
 	silence := t.dialogs == maxDialogs
 	if silence {
-		m.console.add("[dialog] the page keeps opening dialogs; kode has turned them off until it is left")
+		t.console.add("[dialog] the page keeps opening dialogs; kode has turned them off until it is left")
 	}
 	m.stateMu.Unlock()
 	if op != nil {

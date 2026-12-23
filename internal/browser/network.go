@@ -9,7 +9,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 )
 
-func (m *Manager) noteRequest(params json.RawMessage) {
+func (m *Manager) noteRequest(sessionID string, params json.RawMessage) {
 	var p struct {
 		RequestID string `json:"requestId"`
 		Request   struct {
@@ -19,15 +19,18 @@ func (m *Manager) noteRequest(params json.RawMessage) {
 	if json.Unmarshal(params, &p) != nil || p.RequestID == "" || p.Request.URL == "" {
 		return
 	}
-	m.stateMu.Lock()
-	defer m.stateMu.Unlock()
-	if len(m.netURLs) >= maxTrackedNetRequests {
-		clear(m.netURLs)
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
 	}
-	m.netURLs[p.RequestID] = httpclient.RedactURL(p.Request.URL)
+	defer m.stateMu.Unlock()
+	if len(t.netURLs) >= maxTrackedNetRequests {
+		clear(t.netURLs)
+	}
+	t.netURLs[p.RequestID] = httpclient.RedactURL(p.Request.URL)
 }
 
-func (m *Manager) noteResponse(params json.RawMessage) {
+func (m *Manager) noteResponse(sessionID string, params json.RawMessage) {
 	var p struct {
 		RequestID string `json:"requestId"`
 		Response  struct {
@@ -38,15 +41,18 @@ func (m *Manager) noteResponse(params json.RawMessage) {
 	if json.Unmarshal(params, &p) != nil {
 		return
 	}
-	m.stateMu.Lock()
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
 	defer m.stateMu.Unlock()
-	delete(m.netURLs, p.RequestID)
+	delete(t.netURLs, p.RequestID)
 	if p.Response.Status >= 400 {
-		m.console.add(fmt.Sprintf("[network HTTP %d] %s", p.Response.Status, httpclient.RedactURL(p.Response.URL)))
+		t.console.add(fmt.Sprintf("[network HTTP %d] %s", p.Response.Status, httpclient.RedactURL(p.Response.URL)))
 	}
 }
 
-func (m *Manager) noteRequestFailed(params json.RawMessage) {
+func (m *Manager) noteRequestFailed(sessionID string, params json.RawMessage) {
 	var p struct {
 		RequestID     string `json:"requestId"`
 		ErrorText     string `json:"errorText"`
@@ -59,14 +65,17 @@ func (m *Manager) noteRequestFailed(params json.RawMessage) {
 	if p.BlockedReason != "" {
 		reason += " (" + p.BlockedReason + ")"
 	}
-	m.stateMu.Lock()
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
 	defer m.stateMu.Unlock()
-	reqURL := m.netURLs[p.RequestID]
-	delete(m.netURLs, p.RequestID)
+	reqURL := t.netURLs[p.RequestID]
+	delete(t.netURLs, p.RequestID)
 	switch {
 	case reqURL != "":
-		m.console.add(fmt.Sprintf("[network failed] %s: %s", reqURL, reason))
+		t.console.add(fmt.Sprintf("[network failed] %s: %s", reqURL, reason))
 	case reason != "":
-		m.console.add("[network failed] " + reason)
+		t.console.add("[network failed] " + reason)
 	}
 }

@@ -330,12 +330,6 @@ func (r *consoleRing) snapshot() []string {
 	return out
 }
 
-func (r *consoleRing) reset() {
-	r.entries = nil
-	r.start = 0
-	r.full = false
-}
-
 func formatConsoleBlock(lines []string) string {
 	var body string
 	if len(lines) == 0 {

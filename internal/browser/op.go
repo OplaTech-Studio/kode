@@ -26,6 +26,7 @@ type activeBrowserOp struct {
 
 	fetches fetchCount
 	dialogs atomic.Int32
+	window  string // the address the page wanted a new window for; stateMu guards it
 }
 
 // fetchCount counts in-flight Fetch.requestPaused handlers. A CDP event can

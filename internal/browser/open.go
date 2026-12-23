@@ -2,7 +2,9 @@ package browser
 
 import (
 	"context"
+	"net/url"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -16,8 +18,9 @@ import (
 // Opening a page, and checking the address one is on.
 
 // Open validates and authorizes rawURL, lazily launches headless Chrome if not
-// yet running, navigates, waits for load, and returns the sanitized title and URL.
-func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string) (tools.CallOutput, error) {
+// yet running, navigates, waits for load, and returns the sanitized title and
+// URL. With beside set, the page that is open stays so in a tab of its own.
+func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string, beside bool) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
 	}
@@ -25,27 +28,9 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		return *out, nil
 	}
 
-	parsedURL, err := m.validateTargetURL(ctx, rawURL)
+	parsedURL, err := m.mayOpen(ctx, ac, "browser_open", rawURL, tools.HookForceAskFromContext(ctx))
 	if err != nil {
-		if out, abortErr, ok := classifyBrowserPolicyError("browser_open", err, ctx); ok {
-			return out, abortErr
-		}
-		return tools.CallOutput{
-			Content: "browser_open blocked: " + ui.ClipOneLine(err.Error(), 220),
-			Summary: "blocked",
-			IsError: true,
-		}, nil
-	}
-
-	if err := m.authorizeDomain(ctx, ac, "browser_open", parsedURL, false, true, tools.HookForceAskFromContext(ctx)); err != nil {
-		if out, abortErr, ok := classifyBrowserPolicyError("browser_open", err, ctx); ok {
-			return out, abortErr
-		}
-		return tools.CallOutput{
-			Content: "browser_open denied: " + ui.ClipOneLine(err.Error(), 200),
-			Summary: "denied",
-			IsError: true,
-		}, nil
+		return blockedResult(ctx, "browser_open", "browser_open blocked", err)
 	}
 
 	m.opMu.Lock()
@@ -65,24 +50,62 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		}, nil
 	}
 
-	initialDom, _ := config.NormalizeDomain(parsedURL.Hostname())
+	if beside && t.currentURL != blankPage {
+		return m.openBeside(ctx, ac, "browser_open", cdp, parsedURL)
+	}
+	return m.load(ctx, ac, "browser_open", cdp, t, parsedURL)
+}
+
+// mayOpen checks an address and asks for its domain if that takes asking.
+func (m *Manager) mayOpen(ctx context.Context, ac tools.AgentContext, toolName, rawURL, hookAsk string) (*url.URL, error) {
+	address, err := m.validateTargetURL(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return address, m.authorizeDomain(ctx, ac, toolName, address, false, true, hookAsk)
+}
+
+// openBeside opens a page in a tab of its own, which goes away again when that
+// fails. The caller holds opMu.
+func (m *Manager) openBeside(ctx context.Context, ac tools.AgentContext, toolName string, cdp *cdpClient, address *url.URL) (tools.CallOutput, error) {
+	limited, cancel := context.WithTimeout(ctx, m.opts.CallTimeout)
+	defer cancel()
+	t, err := m.newTab(limited, cdp)
+	if err != nil {
+		if ctx.Err() != nil {
+			return tools.CallOutput{}, ctx.Err()
+		}
+		return refusal(toolName+" failed to open a tab: "+ui.ClipOneLine(err.Error(), 220), "no new tab"), nil
+	}
+	out, err := m.load(ctx, ac, toolName, cdp, t, address)
+	if err != nil || out.IsError {
+		dropCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		_ = m.closeTab(dropCtx, cdp, t)
+	}
+	return out, err
+}
+
+// load goes to an address that was found to be permitted. The caller holds opMu.
+func (m *Manager) load(ctx context.Context, ac tools.AgentContext, toolName string, cdp *cdpClient, t *tab, address *url.URL) (tools.CallOutput, error) {
+	initialDom, _ := config.NormalizeDomain(address.Hostname())
 	ctx, navCtx, cancel := withBudget(ctx, m.opts.LoadTimeout)
 	defer cancel()
 	op := &activeBrowserOp{
 		ctx:             ctx,
 		ac:              ac,
-		toolName:        "browser_open",
+		toolName:        toolName,
 		initialDomain:   initialDom,
 		rejectedDomains: make(map[string]bool),
 	}
 	m.stateMu.Lock()
 	t.refs = nil
-	m.activeOp = op
+	t.op = op
 	t.leaving = false
 	m.stateMu.Unlock()
 	defer func() {
 		op.fetches.wait()
-		m.setOp(nil)
+		m.setOp(t, nil)
 	}()
 
 	watch := m.watchLoad(t)
@@ -91,30 +114,22 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 		LoaderID  string `json:"loaderId"`
 		ErrorText string `json:"errorText"`
 	}
-	err = cdp.Call(navCtx, t.sessionID, "Page.navigate", map[string]any{
-		"url": parsedURL.String(),
+	err := cdp.Call(navCtx, t.sessionID, "Page.navigate", map[string]any{
+		"url": address.String(),
 	}, &navResp)
 	op.fetches.wait()
 
 	if blocked := op.takeBlocked(); blocked != nil {
-		return blockedResult(ctx, "browser_open", "browser_open blocked", blocked)
+		return blockedResult(ctx, toolName, toolName+" blocked", blocked)
 	}
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return tools.CallOutput{}, ctxErr
 		}
-		return tools.CallOutput{
-			Content: "browser_open failed: " + ui.ClipOneLine(err.Error(), 220),
-			Summary: "navigate failed",
-			IsError: true,
-		}, nil
+		return refusal(toolName+" failed: "+ui.ClipOneLine(err.Error(), 220), "navigate failed"), nil
 	}
 	if strings.TrimSpace(navResp.ErrorText) != "" {
-		return tools.CallOutput{
-			Content: "browser_open failed: " + ui.ClipOneLine(navResp.ErrorText, 220),
-			Summary: "navigate failed",
-			IsError: true,
-		}, nil
+		return refusal(toolName+" failed: "+ui.ClipOneLine(navResp.ErrorText, 220), "navigate failed"), nil
 	}
 
 	opened := m.awaitOpened(navCtx, t, watch, navResp.LoaderID)
@@ -125,7 +140,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	// navCtx is used up when the load limit ended the wait.
 	verifyCtx, cancelVerify := nextLimit(ctx, m.opts.CallTimeout)
 	defer cancelVerify()
-	title, finalURL, verifyOut := m.verifyCommittedPage(verifyCtx, ac, cdp, t, "browser_open")
+	title, finalURL, verifyOut := m.verifyCommittedPage(verifyCtx, ac, cdp, t, toolName)
 	if verifyOut != nil {
 		if out, ok := m.openedAndLeaving(ctx, ac, t, op, verifyOut); ok {
 			return out, nil
@@ -139,7 +154,7 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 	}
 
 	return tools.CallOutput{
-		Content: opened + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, ""),
+		Content: opened + "; use browser_snapshot to inspect interactive elements." + op.note() + "\n" + untrustedPageBlock(finalURL, title, m.listTabs()),
 		Summary: safeTitle,
 	}, nil
 }
@@ -185,7 +200,7 @@ func (m *Manager) verifyCommittedPage(
 		title = evalResp.Result.Value
 	}
 
-	if pageURL == "" || pageURL == "about:blank" {
+	if pageURL == "" || pageURL == blankPage {
 		return title, pageURL, nil
 	}
 
@@ -196,9 +211,9 @@ func (m *Manager) verifyCommittedPage(
 		return "", "", notResponding(toolName, context.Cause(ctx))
 	}
 	if err != nil {
-		_ = cdp.Call(ctx, t.sessionID, "Page.navigate", map[string]any{"url": "about:blank"}, nil)
+		_ = cdp.Call(ctx, t.sessionID, "Page.navigate", map[string]any{"url": blankPage}, nil)
 		m.stateMu.Lock()
-		t.currentURL = "about:blank"
+		t.currentURL = blankPage
 		t.refs = nil
 		m.stateMu.Unlock()
 		return "", "", &tools.CallOutput{

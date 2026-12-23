@@ -3,6 +3,7 @@ package browser_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -309,13 +310,13 @@ func TestBrowserPopupThatDoesNotAnswerIsStillClosed(t *testing.T) {
 		"sessionId":  "sess-popup",
 		"targetInfo": map[string]any{"targetId": "popup-1", "type": "page"},
 	})
-	closed := h.cdp.sent("Target.closeTarget")
+	closed := h.cdp.closedTargets()
 	for deadline := time.Now().Add(10 * time.Second); len(closed) == 0 && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
-		closed = h.cdp.sent("Target.closeTarget")
+		closed = h.cdp.closedTargets()
 	}
-	if len(closed) != 1 || closed[0]["targetId"] != "popup-1" {
-		t.Fatalf("Target.closeTarget calls = %v, want one for popup-1", closed)
+	if !slices.Equal(closed, []string{"popup-1"}) {
+		t.Fatalf("closed %v, want popup-1", closed)
 	}
 }
 

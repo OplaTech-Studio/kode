@@ -805,6 +805,67 @@ func TestIntegrationBrowserRedirectToASlowServerIsNotAFailure(t *testing.T) {
 	}
 }
 
+// The tabs share their cookies, and each draws and logs for itself.
+func TestIntegrationBrowserTabs(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		seen, _ := r.Cookie("login")
+		http.SetCookie(w, &http.Cookie{Name: "login", Value: "me"})
+		_, _ = fmt.Fprintf(w, `<title>%s</title><h1>%s, signed in %t</h1><p id="r">loading</p>
+<script>console.log("log of", location.pathname); requestAnimationFrame(() => { r.textContent = "rendered" })</script>
+<a href="/linked" target="_blank" rel="noopener">Link</a><button onclick="window.open('/scripted')">Script</button>
+<form method="post" action="/posted" target="_blank"><button>Send</button></form>`, r.URL.Path, r.URL.Path, seen != nil)
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/first"})
+	if out := ib.run(t, "browser_open", openInNewTab(srv.URL+"/second")); out.IsError {
+		t.Fatalf("a second tab = %+v", out)
+	}
+	shows := func(page string) string {
+		t.Helper()
+		if out := ib.run(t, "browser_act", act("wait_for", "", "rendered")); out.IsError {
+			t.Fatalf("%s does not draw: %+v", page, out)
+		}
+		if out := ib.run(t, "browser_screenshot", map[string]any{}); out.IsError {
+			t.Fatalf("screenshot of %s = %+v", page, out)
+		}
+		if out := ib.run(t, "browser_console", map[string]any{}); strings.Count(out.Content, "log of") != 1 || !strings.Contains(out.Content, "log of "+page) {
+			t.Fatalf("console of %s:\n%s", page, out.Content)
+		}
+		snap := ib.run(t, "browser_snapshot", map[string]any{})
+		if !strings.Contains(snap.Content, page+", signed in "+strconv.FormatBool(page != "/first")) {
+			t.Fatalf("snapshot of %s:\n%s", page, snap.Content)
+		}
+		return snap.Content
+	}
+	shows("/second")
+	click := func(role, label string) tools.CallOutput {
+		t.Helper()
+		ib.run(t, "browser_act", act("tab", "", "1"))
+		return ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, shows("/first"), role, label)})
+	}
+	for page, label := range map[string][2]string{"/linked": {"link", "Link"}, "/scripted": {"button", "Script"}} {
+		if out := click(label[0], label[1]); out.IsError || !strings.Contains(out.Content, "opened a new tab") {
+			t.Fatalf("click on %s = %+v", label[1], out)
+		}
+		shows(page)
+	}
+	if out := click("button", "Send"); !out.IsError || !strings.Contains(out.Content, "nothing was sent") || posts.Load() != 0 {
+		t.Fatalf("a form for a new window = %+v, %d sent", out, posts.Load())
+	}
+	for _, tab := range []string{"3", "1"} {
+		if out := ib.run(t, "browser_act", act("close_tab", "", tab)); out.IsError {
+			t.Fatalf("close tab %s = %+v", tab, out)
+		}
+	}
+	shows("/second")
+}
+
 // A new tab that is still waiting for its server is closed too. Left open it
 // stays in front, and later pages get no animation frames.
 func TestIntegrationBrowserSlowNewTabIsClosed(t *testing.T) {

@@ -27,6 +27,7 @@ type pageCall struct {
 	tab  *tab
 
 	title, url string // the page the call found
+	target     *elementTarget
 	op         *activeBrowserOp
 	load       *loadWatch
 }
@@ -67,13 +68,13 @@ func (m *Manager) onPage(ctx context.Context, ac tools.AgentContext, tool string
 func (c *pageCall) begin() {
 	c.op = &activeBrowserOp{ctx: c.ctx, ac: c.ac, toolName: c.tool, initialDomain: c.domain(), rejectedDomains: make(map[string]bool)}
 	c.load = c.m.watchLoad(c.tab)
-	c.m.setOp(c.op)
+	c.m.setOp(c.tab, c.op)
 }
 
 func (c *pageCall) end() {
 	if c.op != nil {
 		c.op.fetches.wait()
-		c.m.setOp(nil)
+		c.m.setOp(c.tab, nil)
 	}
 }
 
@@ -99,6 +100,7 @@ func (c *pageCall) element(ref string) (elementTarget, *tools.CallOutput) {
 		out := refusal(fmt.Sprintf("%s: unknown element ref %q; run browser_snapshot to refresh refs", c.tool, ui.ClipOneLine(ref, 32)), "unknown ref")
 		return target, &out
 	}
+	c.target = &target
 	return target, nil
 }
 
@@ -151,6 +153,9 @@ func (c *pageCall) report(done, summary string) (tools.CallOutput, error) {
 		}
 		return *denied, c.ctx.Err()
 	}
+	if out, opened, err := c.openWindow(done, summary); opened || err != nil {
+		return out, err
+	}
 	still := ""
 	if !loaded {
 		still = " (still loading)"
@@ -159,6 +164,41 @@ func (c *pageCall) report(done, summary string) (tools.CallOutput, error) {
 		Content: done + c.op.note() + "; the page is now" + still + ":\n" + untrustedPageBlock(address, title, ""),
 		Summary: summary,
 	}, nil
+}
+
+// openWindow opens the address that the input wanted a new window for in a tab.
+func (c *pageCall) openWindow(done, summary string) (out tools.CallOutput, opened bool, err error) {
+	c.m.stateMu.Lock()
+	wanted := c.op.window
+	c.m.stateMu.Unlock()
+	if wanted == "" {
+		return out, false, nil
+	}
+	var sends bool
+	// An element that is gone since the click is no form that can be told of.
+	_ = c.js(c.target, `function() {
+	const el = this === document ? document.activeElement : this, form = el && (el.form || el.closest("form"));
+	return !!form && form.method === "post" && !el.closest("a[href]");
+}`, "", &sends)
+	if sends {
+		return refusal(done+", but the page sends that form to a new window, which kode does not open; nothing was sent", "new window refused"), true, nil
+	}
+	address, err := c.m.mayOpen(c.ctx, c.ac, c.tool, wanted, "")
+	if err == nil {
+		out, err = c.m.openBeside(c.ctx, c.ac, c.tool, c.cdp, address)
+	} else {
+		out, err = blockedResult(c.ctx, c.tool, c.tool+" blocked", err)
+	}
+	if err != nil {
+		return tools.CallOutput{}, false, err
+	}
+	if out.IsError {
+		out.Content = done + ", which opens a new tab, but " + out.Content
+		return out, true, nil
+	}
+	out.Content = done + ", which opened a new tab. " + out.Content
+	out.Summary = summary + " · new tab"
+	return out, true, nil
 }
 
 // unanswered reports an input that was sent to a page which then stopped

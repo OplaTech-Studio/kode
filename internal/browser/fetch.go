@@ -34,9 +34,7 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 		if isDoc {
 			op.recordBlocked(cause, inFrame)
 		}
-		m.stateMu.Lock()
-		m.console.add(fmt.Sprintf("[network blocked] %s", httpclient.RedactURL(paused.Request.URL)))
-		m.stateMu.Unlock()
+		m.logTo(sid, "[network blocked] "+httpclient.RedactURL(paused.Request.URL))
 
 		fCtx, cancel := context.WithTimeout(connCtx, 3*time.Second)
 		defer cancel()
@@ -75,7 +73,7 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 // go to a domain that needs no asking.
 func (m *Manager) mayRequest(ctx context.Context, op *activeBrowserOp, paused *pausedRequest) error {
 	rawURL := strings.TrimSpace(paused.Request.URL)
-	if rawURL == "about:blank" || isSafeSubresourceDataURL(rawURL, paused.ResourceType) {
+	if rawURL == blankPage || isSafeSubresourceDataURL(rawURL, paused.ResourceType) {
 		return nil
 	}
 	if hasForbiddenSchemePrefix(rawURL) {

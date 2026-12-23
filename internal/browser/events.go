@@ -18,7 +18,7 @@ import (
 func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 	switch ev.Method {
 	case "Fetch.requestPaused":
-		op := m.getOp()
+		op := m.opOf(ev.SessionID)
 		if op != nil {
 			op.fetches.add()
 		}
@@ -46,22 +46,30 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 		m.noteNavigated(ev.SessionID, ev.Params)
 	case "Page.javascriptDialogOpening":
 		m.answerDialog(connCtx, ev)
+	case "Page.windowOpen":
+		m.noteWindow(ev.SessionID, ev.Params)
 	case "Target.attachedToTarget":
 		m.closePopup(connCtx, ev)
 
 	case "Network.requestWillBeSent":
-		m.noteRequest(ev.Params)
+		m.noteRequest(ev.SessionID, ev.Params)
 	case "Network.responseReceived":
-		m.noteResponse(ev.Params)
+		m.noteResponse(ev.SessionID, ev.Params)
 	case "Network.loadingFailed":
-		m.noteRequestFailed(ev.Params)
+		m.noteRequestFailed(ev.SessionID, ev.Params)
 
 	default:
 		if line := consoleLine(ev); line != "" {
-			m.stateMu.Lock()
-			m.console.add(line)
-			m.stateMu.Unlock()
+			m.logTo(ev.SessionID, line)
 		}
+	}
+}
+
+// logTo adds a line to the console of the page of sessionID.
+func (m *Manager) logTo(sessionID, line string) {
+	if t := m.lockTab(sessionID); t != nil {
+		t.console.add(line)
+		m.stateMu.Unlock()
 	}
 }
 

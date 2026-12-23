@@ -41,6 +41,8 @@ var pageActions = map[string]pageAction{
 	"forward":   {do: func(c *pageCall, _ *elementTarget, _ string) (string, error) { return c.travel(1, "forward") }},
 	"reload":    {do: (*pageCall).reload},
 	"resize":    {needsValue: true, do: (*pageCall).resize},
+	"tab":       {}, // see useTab
+	"close_tab": {},
 }
 
 // Act does one of pageActions and reports how the page is afterwards.
@@ -54,6 +56,8 @@ func (m *Manager) Act(ctx context.Context, ac tools.AgentContext, args actArgs) 
 		return refusal("browser_act: "+args.Action+" needs a ref", "missing ref"), nil
 	case action.needsValue && args.Value == "":
 		return refusal("browser_act: "+args.Action+" needs a value", "missing value"), nil
+	case action.do == nil:
+		return m.useTab(ctx, ac, args.Action, args.Value)
 	}
 	return m.onPage(ctx, ac, "browser_act", func(c *pageCall) (tools.CallOutput, error) {
 		var target *elementTarget
@@ -203,7 +207,7 @@ func (c *pageCall) travel(step int, name string) (string, error) {
 		return "", err
 	}
 	at := history.CurrentIndex + step
-	if at < 0 || at >= len(history.Entries) || history.Entries[at].URL == "about:blank" {
+	if at < 0 || at >= len(history.Entries) || history.Entries[at].URL == blankPage {
 		return "", errors.New("there is no page to go " + name + " to")
 	}
 	return "Went " + name, c.navigate("Page.navigateToHistoryEntry", map[string]any{"entryId": history.Entries[at].ID})

@@ -62,17 +62,20 @@ type Manager struct {
 	fetchSem chan struct{}
 
 	opMu sync.Mutex
+	// newTabMu is held while kode opens a tab, which Chrome announces before
+	// kode knows it, as it does a popup.
+	newTabMu sync.Mutex
 
 	stateMu    sync.Mutex
 	proc       *procgroup.Background
 	proxy      *egressProxy
 	cdp        *cdpClient
-	tab        *tab // nil while the browser is closed
+	tabs       []*tab
+	tab        *tab // the one of tabs that calls act on, nil while the browser is closed
+	lastTab    int
+	contextID  string // the profile of every tab
 	profileDir string
 	tmpDir     string
-	console    consoleRing
-	netURLs    map[string]string
-	activeOp   *activeBrowserOp
 	// approved holds domains the user approved during this browser session,
 	// so the egress proxy admits their WebSocket and worker connections.
 	approved map[string]bool
@@ -93,7 +96,6 @@ func NewManager(opts ManagerOptions) *Manager {
 	return &Manager{
 		opts:     opts,
 		fetchSem: make(chan struct{}, fetchWorkerLimit),
-		netURLs:  make(map[string]string),
 	}
 }
 
@@ -161,15 +163,14 @@ func (m *Manager) shutdownBrowser(polite bool) error {
 	m.cdp = nil
 	m.proc = nil
 	m.proxy = nil
-	if m.tab != nil && m.tab.load != nil {
-		close(m.tab.load.signal)
+	for _, t := range m.tabs {
+		if t.load != nil {
+			close(t.load.signal)
+		}
 	}
-	m.tab = nil
+	m.tabs, m.tab, m.lastTab, m.contextID = nil, nil, 0, ""
 	m.profileDir = ""
 	m.tmpDir = ""
-	m.activeOp = nil
-	m.console.reset()
-	clear(m.netURLs)
 	m.stateMu.Unlock()
 
 	if polite && cdp != nil && cdp.ctx != nil && cdp.ctx.Err() == nil {
@@ -199,16 +200,19 @@ func (m *Manager) shutdownBrowser(polite bool) error {
 	return closeErr
 }
 
-func (m *Manager) setOp(op *activeBrowserOp) {
+func (m *Manager) setOp(t *tab, op *activeBrowserOp) {
 	m.stateMu.Lock()
-	m.activeOp = op
+	t.op = op
 	m.stateMu.Unlock()
 }
 
-func (m *Manager) getOp() *activeBrowserOp {
-	m.stateMu.Lock()
+func (m *Manager) opOf(sessionID string) *activeBrowserOp {
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return nil
+	}
 	defer m.stateMu.Unlock()
-	return m.activeOp
+	return t.op
 }
 
 func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, *tab, error) {
@@ -341,7 +345,7 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, *tab, error) {
 	m.proc = proc
 	m.proxy = proxy
 	m.cdp = cdp
-	m.tab = first
+	m.addTab(first)
 	m.profileDir = profileDir
 	m.tmpDir = tmpDir
 	m.stateMu.Unlock()
@@ -359,55 +363,44 @@ func (m *Manager) profileParentDir() string {
 	return filepath.Join(os.TempDir(), "kode-browser")
 }
 
+// initializeCDPSession makes the profile that every tab belongs to, which Chrome
+// keeps in memory only, and the first tab. The page Chrome starts with is in
+// another one, where no more tabs can be opened.
 func (m *Manager) initializeCDPSession(ctx context.Context, cdp *cdpClient) (*tab, error) {
-	// 1. Deny downloads browser-wide immediately upon connection.
-	if err := cdp.Call(ctx, "", "Browser.setDownloadBehavior", map[string]any{
-		"behavior": "deny",
-	}, nil); err != nil {
-		return nil, fmt.Errorf("deny browser downloads: %w", err)
-	}
-
-	// 2. Discover existing page target or create one on about:blank.
-	var targetsResp struct {
+	var started struct {
 		TargetInfos []struct {
-			TargetID         string `json:"targetId"`
-			Type             string `json:"type"`
-			URL              string `json:"url"`
-			Attached         bool   `json:"attached"`
-			BrowserContextID string `json:"browserContextId"`
+			TargetID string `json:"targetId"`
+			Type     string `json:"type"`
 		} `json:"targetInfos"`
 	}
-	var targetID, browserCtxID string
-	if err := cdp.Call(ctx, "", "Target.getTargets", nil, &targetsResp); err == nil {
-		for _, info := range targetsResp.TargetInfos {
-			if info.Type == "page" && !info.Attached {
-				targetID = info.TargetID
-				browserCtxID = info.BrowserContextID
-				break
-			}
+	if err := cdp.Call(ctx, "", "Target.getTargets", nil, &started); err != nil {
+		return nil, fmt.Errorf("list page targets: %w", err)
+	}
+	var profile struct {
+		ID string `json:"browserContextId"`
+	}
+	if err := cdp.Call(ctx, "", "Target.createBrowserContext", nil, &profile); err != nil {
+		return nil, fmt.Errorf("create browser profile: %w", err)
+	}
+	for _, params := range []map[string]any{
+		{"behavior": "deny"},
+		{"behavior": "deny", "browserContextId": profile.ID},
+	} {
+		if err := cdp.Call(ctx, "", "Browser.setDownloadBehavior", params, nil); err != nil {
+			return nil, fmt.Errorf("deny browser downloads: %w", err)
 		}
 	}
-	if targetID == "" {
-		var createResp struct {
-			TargetID string `json:"targetId"`
-		}
-		if err := cdp.Call(ctx, "", "Target.createTarget", map[string]any{
-			"url": "about:blank",
-		}, &createResp); err != nil {
-			return nil, fmt.Errorf("create page target: %w", err)
-		}
-		targetID = createResp.TargetID
-	}
-	if browserCtxID != "" {
-		_ = cdp.Call(ctx, "", "Browser.setDownloadBehavior", map[string]any{
-			"behavior":         "deny",
-			"browserContextId": browserCtxID,
-		}, nil)
-	}
-
-	first, err := openTab(ctx, cdp, targetID)
+	m.stateMu.Lock()
+	m.contextID = profile.ID
+	m.stateMu.Unlock()
+	first, err := m.createTab(ctx, cdp)
 	if err != nil {
 		return nil, err
+	}
+	for _, info := range started.TargetInfos {
+		if info.Type == "page" {
+			_ = cdp.Call(ctx, "", "Target.closeTarget", map[string]any{"targetId": info.TargetID}, nil)
+		}
 	}
 
 	// Best-effort auto-attach so unexpected popup windows are closed immediately.
