@@ -97,7 +97,8 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 
 	// Before the client is handed out: another session may have pinned a
 	// different offer since this one started.
-	if m.pinInForce(srv, got) != got.digest {
+	pin, holds := m.checkPin(srv, got)
+	if !holds {
 		return m.blockModified(srv, client, got)
 	}
 	srv.mu.Lock()
@@ -108,13 +109,20 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 		_ = client.Close()
 		return errClientClosed
 	}
-	srv.pinnedToolsDigest = got.digest
+	srv.pin = pin
 	srv.client = client
 	srv.offer, srv.candidate = got, offer{}
 	srv.state = ConnConnected
 	srv.lastErr = ""
 	srv.mu.Unlock()
+	m.noteMissingPrompts(srv, got)
 	return nil
+}
+
+func (m *Manager) noteMissingPrompts(srv *managedServer, got offer) {
+	if got.promptsErr != nil {
+		m.emitNoticeOnce(fmt.Sprintf("mcp server %q is used without its prompts: %s", srv.name, got.promptsErr))
+	}
 }
 
 func (m *Manager) openClient(ctx context.Context, srv *managedServer) (rpcConn, error) {
@@ -179,15 +187,17 @@ func (m *Manager) verifyLiveOffer(ctx context.Context, srv *managedServer, clien
 	if err != nil {
 		return err
 	}
+	pin, holds := m.checkPin(srv, got)
+	if !holds {
+		return m.blockModified(srv, client, got)
+	}
 	srv.mu.Lock()
-	pinned := srv.pinnedToolsDigest
-	if pinned == "" || pinned == got.digest {
-		srv.offer = got
-		srv.mu.Unlock()
-		return nil
+	if srv.trust == TrustTrusted {
+		srv.offer, srv.pin = got, pin
 	}
 	srv.mu.Unlock()
-	return m.blockModified(srv, client, got)
+	m.noteMissingPrompts(srv, got)
+	return nil
 }
 
 func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onChanged func()) (rpcConn, error) {

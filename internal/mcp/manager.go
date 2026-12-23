@@ -101,19 +101,19 @@ type managedServer struct {
 	// processes (or sessions) for one server and leak the first.
 	connMu sync.Mutex
 
-	mu                sync.Mutex
-	enabled           bool
-	trust             TrustState
-	declined          bool
-	state             ConnState
-	lastErr           string
-	pinnedToolsDigest string
-	client            rpcConn
-	offer             offer     // as it was last checked
-	candidate         offer     // that the user has to approve first
-	challenge         challenge // that the server last answered a request with
-	given             []string  // tokens it was given in a sign-in, see scrubFrom
-	reverify          atomic.Bool
+	mu        sync.Mutex
+	enabled   bool
+	trust     TrustState
+	declined  bool
+	state     ConnState
+	lastErr   string
+	pin       string // see offer.pin
+	client    rpcConn
+	offer     offer     // as it was last checked
+	candidate offer     // that the user has to approve first
+	challenge challenge // that the server last answered a request with
+	given     []string  // tokens it was given in a sign-in, see scrubFrom
+	reverify  atomic.Bool
 }
 
 // Manager owns configured global and project MCP servers, trust & tool-digest
@@ -226,7 +226,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		defSum := config.MCPServerDefinitionDigest(name, srvCfg)
 		enabled := srvCfg.IsEnabled()
 		trust := TrustTrusted
-		pinnedTools := ""
+		pin := ""
 		rec, recorded := globalTrust.Servers[name]
 		if rec.Enabled != nil {
 			enabled = *rec.Enabled
@@ -236,21 +236,21 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		if gtErr != nil || recorded && !rec.Trusted {
 			trust = TrustUntrusted
 		} else if subtle.ConstantTimeCompare([]byte(rec.DefinitionSHA256), []byte(defSum)) == 1 {
-			pinnedTools = rec.ToolsSHA256
+			pin = rec.ToolsSHA256
 		}
 		state := ConnDisconnected
 		if !enabled {
 			state = ConnDisabled
 		}
 		m.servers[name] = &managedServer{
-			name:              name,
-			source:            SourceGlobal,
-			cfg:               srvCfg,
-			defDigest:         defSum,
-			enabled:           enabled,
-			trust:             trust,
-			state:             state,
-			pinnedToolsDigest: pinnedTools,
+			name:      name,
+			source:    SourceGlobal,
+			cfg:       srvCfg,
+			defDigest: defSum,
+			enabled:   enabled,
+			trust:     trust,
+			state:     state,
+			pin:       pin,
 		}
 	}
 
@@ -285,7 +285,7 @@ func (m *Manager) registerProjectServer(
 	defSum := config.MCPServerDefinitionDigest(name, srvCfg)
 	enabled := srvCfg.IsEnabled()
 	trust := TrustUntrusted
-	pinnedTools := ""
+	pin := ""
 
 	declined := false
 	if rec, ok := projectTrust.Servers[name]; ok {
@@ -296,7 +296,7 @@ func (m *Manager) registerProjectServer(
 		switch {
 		case projectTrust.ProjectTrusted && rec.Trusted && sameDef:
 			trust = TrustTrusted
-			pinnedTools = rec.ToolsSHA256
+			pin = rec.ToolsSHA256
 		case rec.Trusted && rec.DefinitionSHA256 != "":
 			trust = TrustDefinitionModified
 		case !rec.Trusted && sameDef:
@@ -311,15 +311,15 @@ func (m *Manager) registerProjectServer(
 		state = ConnDisabled
 	}
 	m.servers[name] = &managedServer{
-		name:              name,
-		source:            source,
-		cfg:               srvCfg,
-		defDigest:         defSum,
-		enabled:           enabled,
-		trust:             trust,
-		declined:          declined,
-		state:             state,
-		pinnedToolsDigest: pinnedTools,
+		name:      name,
+		source:    source,
+		cfg:       srvCfg,
+		defDigest: defSum,
+		enabled:   enabled,
+		trust:     trust,
+		declined:  declined,
+		state:     state,
+		pin:       pin,
 	}
 }
 
@@ -488,7 +488,7 @@ func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedS
 	srv.mu.Lock()
 	srv.trust = TrustTrusted
 	srv.declined = false
-	srv.pinnedToolsDigest = ""
+	srv.pin = ""
 	srv.mu.Unlock()
 	m.logPersistErr(m.persistServerTrust(srv, true, ""))
 	return true, nil
@@ -736,7 +736,7 @@ func (m *Manager) SetEnabled(ctx context.Context, name string, enabled bool) (st
 
 	srv.mu.Lock()
 	srv.enabled = enabled
-	pinned := srv.pinnedToolsDigest
+	pinned := srv.pin
 	trusted := srv.trust == TrustTrusted
 	srv.mu.Unlock()
 
@@ -789,7 +789,7 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 
 	srv.mu.Lock()
 	curTrust := srv.trust
-	candidate := srv.candidate
+	candidate, pin := srv.candidate, srv.pin
 	srv.mu.Unlock()
 
 	if curTrust == TrustTrusted {
@@ -822,18 +822,18 @@ func (m *Manager) TrustServer(ctx context.Context, name string) (string, error) 
 		return fmt.Sprintf("trust declined for MCP server %s", srv.name), nil
 	}
 
-	digest := ""
+	newPin := ""
 	if toolsModified {
-		digest = candidate.digest
+		newPin = candidate.pin(pin)
 	}
 	// Saved first: trust that cannot be saved is not granted.
-	if err := m.persistServerTrust(srv, true, digest); err != nil {
+	if err := m.persistServerTrust(srv, true, newPin); err != nil {
 		return "", err
 	}
 	srv.mu.Lock()
 	srv.trust = TrustTrusted
 	srv.declined = false
-	srv.pinnedToolsDigest = digest
+	srv.pin = newPin
 	wasEnabled := srv.enabled
 	srv.mu.Unlock()
 
@@ -858,7 +858,7 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 	srv.mu.Lock()
 	srv.trust = TrustUntrusted
 	srv.offer = offer{}
-	srv.pinnedToolsDigest = ""
+	srv.pin = ""
 	srv.mu.Unlock()
 	m.disconnectServer(srv, ConnDisconnected, "")
 

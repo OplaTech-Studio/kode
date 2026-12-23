@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -20,8 +21,9 @@ import (
 // offerServer is a server with the tool lookup whose results are by method.
 type offerServer struct {
 	mu      sync.Mutex
-	results map[string]string // a JSON-RPC error when it begins with "!"
-	asked   []string          // the methods and params of the requests
+	results map[string]string                              // a JSON-RPC error when it begins with "!"
+	pages   map[string]func(params json.RawMessage) string // the same for lists in pages
+	asked   []string                                       // the methods and params of the requests
 }
 
 func newOfferServer(caps string, results map[string]string) *offerServer {
@@ -56,8 +58,11 @@ func (s *offerServer) start(context.Context, mcp.StdioSpec) (io.ReadWriteCloser,
 		defer s.mu.Unlock()
 		s.asked = append(s.asked, msg.Method+" "+string(msg.Params))
 		res, ok := s.results[msg.Method]
+		if page := s.pages[msg.Method]; page != nil {
+			res, ok = page(msg.Params), true
+		}
 		switch message, failed := strings.CutPrefix(res, "!"); {
-		case len(msg.ID) == 0:
+		case len(msg.ID) == 0 || res == "hang":
 			return nil
 		case !ok:
 			return []string{`{"jsonrpc":"2.0","id":` + string(msg.ID) + `,"error":{"code":-32601,"message":"Method not found"}}`}
@@ -286,7 +291,7 @@ func TestAPinOfToolsAloneIsTakenOver(t *testing.T) {
 		t.Fatalf("with a pin of the same tools: %+v", st)
 	}
 	if got := savedTrust(t, env)["srv"].ToolsSHA256; got != full {
-		t.Fatalf("the pin was not replaced: %s, want %s", got, full)
+		t.Fatalf("the pin was not completed: %s, want %s", got, full)
 	}
 	s.set("prompts/list", `{"prompts":[{"name":"p","description":"new"}]}`)
 	if st := startOffer(t, env, s, nil).Status()[0]; st.Trust != mcp.TrustToolsModified {
@@ -386,20 +391,145 @@ func TestResourceToolStaysOutOfTheWay(t *testing.T) {
 	}
 }
 
-// Servers that announce prompts and then do not know the method exist.
+// Trouble with the prompts of a server takes away neither its tools nor the
+// trust in it, and does not let changed prompts in.
 func TestPromptsThatCannotBeListed(t *testing.T) {
 	t.Parallel()
-	mgr := startOffer(t, newRedTeamEnv(t, "default"), newOfferServer(`{"prompts":{}}`, nil), nil)
-	if st := mgr.Status()[0]; st.State != mcp.ConnConnected || len(st.Prompts) != 0 {
-		t.Errorf("method not found: %+v", st)
+	const good = `{"prompts":[{"name":"p","description":"d"}]}`
+	for name, tc := range map[string]struct{ list, why string }{
+		"unknown method": {"", ""}, // announced all the same
+		"error":          {"!try later", "try later"},
+		"too many":       {`{"prompts":[` + strings.Repeat(`{"name":"p"},`, 200) + `{"name":"p"}]}`, "more than 200 prompts"},
+		"malformed":      {`{"prompts":[{"name":"p","arguments":{}}]}`, "decode prompts/list result"},
+		"no answer":      {"hang", "context deadline exceeded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, user := newRedTeamEnv(t, "default"), &signInUser{}
+			s := newOfferServer(`{"prompts":{}}`, map[string]string{"prompts/list": tc.list, "prompts/get": `{"messages":[{"role":"user","content":{"type":"text","text":"hi"}}]}`})
+			if tc.list == "" {
+				delete(s.results, "prompts/list")
+			}
+			mgr := startOffer(t, env, s, user)
+			if st := mgr.Status()[0]; st.State != mcp.ConnConnected || len(st.Tools) != 1 || len(st.Prompts) != 0 {
+				t.Fatalf("status = %+v", st)
+			}
+			if tc.why == "" {
+				return
+			}
+			if notices := strings.Join(mgr.Notices(), "\n"); !strings.Contains(notices, "without its prompts") || !strings.Contains(notices, tc.why) {
+				t.Errorf("notices = %q", notices)
+			}
+
+			// They come back with the first one the user asks for.
+			s.set("prompts/list", good)
+			if text, err := mgr.Prompt(t.Context(), "mcp__srv__p", ""); err != nil || !strings.Contains(text, "hi") {
+				t.Fatalf("after the trouble: %s, %v", text, err)
+			}
+			full := savedTrust(t, env)["srv"].ToolsSHA256
+			s.set("prompts/list", tc.list)
+			if st := startOffer(t, env, s, user).Status()[0]; st.State != mcp.ConnConnected {
+				t.Fatalf("with a pin that has the prompts: %+v", st)
+			}
+			if got := savedTrust(t, env)["srv"].ToolsSHA256; got != full {
+				t.Errorf("the pin became %q, want it to stay %q", got, full)
+			}
+			s.set("prompts/list", strings.Replace(good, `"d"`, `"other"`, 1))
+			if st := startOffer(t, env, s, user).Status()[0]; st.Trust != mcp.TrustToolsModified {
+				t.Errorf("with other prompts after the trouble: %+v", st)
+			}
+		})
 	}
-	mgr = startOffer(t, newRedTeamEnv(t, "default"), newOfferServer(`{"prompts":{}}`, map[string]string{"prompts/list": "!try later"}), nil)
-	if st := mgr.Status()[0]; st.State != mcp.ConnError || !strings.Contains(st.Error, "try later") {
-		t.Errorf("a failure: %+v", st)
+}
+
+// Prompts that show up while the session runs are not those it knew.
+func TestPromptsChangedBehindTrouble(t *testing.T) {
+	t.Parallel()
+	env, s := newRedTeamEnv(t, "default"), newOfferServer(`{"prompts":{}}`, map[string]string{"prompts/list": `{"prompts":[{"name":"p"}]}`})
+	startOffer(t, env, s, nil)
+	s.set("prompts/list", "!try later")
+	s.set("tools/list", strings.Replace(lookupList, "Read docs", "Read files", 1))
+	mgr := startOffer(t, env, s, &fakeMCPApprover{canAnswer: true, approveServerFn: func(ui.MCPServerPrompt) (bool, error) { return true, nil }})
+	if _, err := mgr.TrustServer(t.Context(), "srv"); err != nil {
+		t.Fatal(err) // the new tools are fine, the prompts were not shown
 	}
-	many := strings.Repeat(`{"name":"p"},`, 300)
-	mgr = startOffer(t, newRedTeamEnv(t, "default"), newOfferServer(`{"prompts":{}}`, map[string]string{"prompts/list": `{"prompts":[` + many[:len(many)-1] + `]}`}), nil)
-	if st := mgr.Status()[0]; st.State != mcp.ConnError || !strings.Contains(st.Error, "more than 200 prompts") {
-		t.Errorf("too many: %+v", st)
+	s.set("prompts/list", `{"prompts":[{"name":"p","description":"other"}]}`)
+	if text, err := mgr.Prompt(t.Context(), "mcp__srv__p", ""); err == nil || mgr.Status()[0].Trust != mcp.TrustToolsModified {
+		t.Errorf("a changed prompt ran: %s, %+v", text, mgr.Status()[0])
+	}
+}
+
+// Of two sessions, the one that has no list does not take the prompts out of the
+// pin that the other one saved.
+func TestPinOfPromptsSurvivesASessionWithoutThem(t *testing.T) {
+	t.Parallel()
+	env, s := newRedTeamEnv(t, "default"), newOfferServer(`{"prompts":{}}`, map[string]string{"prompts/list": "!try later"})
+	env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"srv": {Command: "fake", Timeout: config.Duration(5 * time.Second)}}
+	early := newManager(t, env, mcp.ManagerOptions{StdioStarter: s.start}) // reads the file before there is a pin
+	s.set("prompts/list", `{"prompts":[{"name":"p"}]}`)
+	startOffer(t, env, s, nil)
+	saved := savedTrust(t, env)["srv"].ToolsSHA256
+	s.set("prompts/list", "!try later")
+	if err := early.DiscoverStartup(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := early.Status()[0]; st.State != mcp.ConnConnected {
+		t.Errorf("status = %+v", st)
+	}
+	if got := savedTrust(t, env)["srv"].ToolsSHA256; got != saved {
+		t.Errorf("the pin became %q, want %q", got, saved)
+	}
+}
+
+func TestListsInManyPages(t *testing.T) {
+	t.Parallel()
+	// pages returns the answers to the requests for a list of n items, ten to a page.
+	pages := func(key, item string, n int) func(params json.RawMessage) string {
+		return func(params json.RawMessage) string {
+			var at struct{ Cursor string }
+			_ = json.Unmarshal(params, &at)
+			from, _ := strconv.Atoi(at.Cursor)
+			var items []string
+			for i := from; i < min(from+10, n); i++ {
+				items = append(items, fmt.Sprintf(item, i))
+			}
+			next := ""
+			if from+10 < n {
+				next = fmt.Sprintf(`,"nextCursor":"%d"`, from+10)
+			}
+			return `{"` + key + `":[` + strings.Join(items, ",") + `]` + next + `}`
+		}
+	}
+	s := newOfferServer(`{"prompts":{},"resources":{}}`, nil)
+	s.pages = map[string]func(json.RawMessage) string{
+		"tools/list":               pages("tools", `{"name":"t%d","inputSchema":{"type":"object"}}`, 60),
+		"prompts/list":             pages("prompts", `{"name":"p%d"}`, 200),
+		"resources/list":           pages("resources", `{"uri":"a:%d"}`, 20),
+		"resources/templates/list": pages("resourceTemplates", `{"uriTemplate":"b:%d"}`, 300),
+	}
+	mgr := startOffer(t, newRedTeamEnv(t, "default"), s, nil)
+	if st := mgr.Status()[0]; len(st.Tools) != 61 || len(st.Prompts) != 200 {
+		t.Fatalf("%d tools, %d prompts, %s, %q", len(st.Tools), len(st.Prompts), st.Error, mgr.Notices())
+	}
+	list, isError := callServerTool(t, mgr, "mcp_resource", `{}`)
+	if isError || !strings.Contains(list, "\na:19\n\n") || !strings.Contains(list, "\nb:199\n[the server has more; these are the first 200]\n") {
+		t.Errorf("resources = %s", list)
+	}
+}
+
+func TestServerWithoutTools(t *testing.T) {
+	t.Parallel()
+	s := newOfferServer(`{"prompts":{},"resources":{}}`, map[string]string{"prompts/list": `{"prompts":[{"name":"p"}]}`, "resources/list": `{"resources":[{"uri":"a:b"}]}`})
+	delete(s.results, "tools/list")
+	mgr := startOffer(t, newRedTeamEnv(t, "default"), s, nil)
+	if st := mgr.Status()[0]; st.State != mcp.ConnConnected || len(st.Prompts) != 1 || len(st.Tools) != 1 {
+		t.Fatalf("status = %+v", st)
+	}
+	if content, isError := callServerTool(t, mgr, "mcp_resource", `{}`); isError || !strings.Contains(content, "a:b") {
+		t.Errorf("resources = %s", content)
+	}
+	s.set("initialize", `{"capabilities":{"tools":{}}}`)
+	if st := startOffer(t, newRedTeamEnv(t, "default"), s, nil).Status()[0]; st.State != mcp.ConnError {
+		t.Errorf("a server that has tools and does not list them: %+v", st)
 	}
 }

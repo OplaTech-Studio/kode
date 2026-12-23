@@ -81,22 +81,23 @@ func listResources(ctx context.Context, c rpcConn) (wireCallToolResult, error) {
 		return wireCallToolResult{}, err
 	}
 	var b strings.Builder
-	for _, r := range found {
-		b.WriteString(r.line() + "\n")
+	write := func(list []wireResource, complete bool) {
+		for _, r := range list {
+			b.WriteString(r.line() + "\n")
+		}
+		if !complete {
+			_, _ = fmt.Fprintf(&b, "[the server has more; these are the first %d]\n", len(list))
+		}
 	}
-	if !complete {
-		_, _ = fmt.Fprintf(&b, "[the server has more; these are the first %d]\n", len(found))
-	}
+	write(found, complete)
 	// A server need not know of templates.
-	templates, _, err := listAll[wireResource](ctx, c, "resources/templates/list", "resourceTemplates", maxListedResources)
+	templates, complete, err := listAll[wireResource](ctx, c, "resources/templates/list", "resourceTemplates", maxListedResources)
 	if err != nil && !errors.As(err, new(*rpcError)) {
 		return wireCallToolResult{}, err
 	}
 	if len(templates) > 0 {
 		b.WriteString("\nresources whose uri has parts in braces to fill in:\n")
-		for _, r := range templates {
-			b.WriteString(r.line() + "\n")
-		}
+		write(templates, complete)
 	}
 	if b.Len() == 0 {
 		b.WriteString("the server has no resources now")

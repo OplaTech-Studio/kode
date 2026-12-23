@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -127,7 +128,7 @@ func (m *Manager) Prompts() []PromptInfo {
 // Prompt asks the server of the prompt that command runs for its text, with args
 // as the user typed them, and returns it as a message to the model.
 func (m *Manager) Prompt(ctx context.Context, command, args string) (string, error) {
-	prompt, err := m.findPrompt(command)
+	prompt, err := m.findPrompt(ctx, command)
 	if err != nil {
 		return "", err
 	}
@@ -165,13 +166,39 @@ func (m *Manager) Prompt(ctx context.Context, command, args string) (string, err
 	return b.String(), nil
 }
 
-func (m *Manager) findPrompt(command string) (PromptInfo, error) {
-	for _, p := range m.Prompts() {
-		if p.Command == command {
-			return p, nil
-		}
+func (m *Manager) findPrompt(ctx context.Context, command string) (PromptInfo, error) {
+	known := func() int {
+		return slices.IndexFunc(m.Prompts(), func(p PromptInfo) bool { return p.Command == command })
+	}
+	if known() < 0 {
+		m.askAgainForPrompts(ctx, command)
+	}
+	if i := known(); i >= 0 {
+		return m.Prompts()[i], nil
 	}
 	return PromptInfo{}, fmt.Errorf("no connected MCP server has the prompt /%s (/mcp shows the servers)", ui.ClipOneLine(command, 140))
+}
+
+// askAgainForPrompts reads the prompts of the server that command names once
+// more when they are not known, because it is not connected or had no list.
+func (m *Manager) askAgainForPrompts(ctx context.Context, command string) {
+	m.mu.Lock()
+	at := slices.IndexFunc(m.order, func(name string) bool { return strings.HasPrefix(command, promptCommand(name, "")) })
+	var srv *managedServer
+	if at >= 0 {
+		srv = m.servers[m.order[at]]
+	}
+	m.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	srv.mu.Lock()
+	missing := srv.offer.promptsErr != nil
+	srv.mu.Unlock()
+	if missing {
+		srv.reverify.Store(true)
+	}
+	_, _ = m.ensureConnected(ctx, srv) // what is wrong shows in /mcp
 }
 
 func (m *Manager) promptText(srv *managedServer, res wirePromptResult) string {

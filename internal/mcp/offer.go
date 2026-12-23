@@ -9,23 +9,28 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"time"
 )
 
 // maxPromptsPerServer bounds the prompts of one server.
 const maxPromptsPerServer = 200
+
+// promptsPatience bounds the wait for the prompts of a server, whose tools are
+// there already. A server that needs all of its time for them has none.
+const promptsPatience = 5 * time.Second
 
 // offer is what a server has for a session. The user trusts a server with the
 // offer it has at that time: its tools and prompts, and whether it has
 // resources. Which resources those are may change, as files and tables do; what
 // it says about them reaches the model only as untrusted data.
 type offer struct {
-	caps    capabilities // as the server said when it was connected
-	tools   []ToolInfo
-	prompts []PromptInfo
-	digest  string
-	// toolsDigest is what kode pinned before prompts and resources were part
-	// of the pin.
-	toolsDigest string
+	caps          capabilities // as the server said when it was connected
+	tools         []ToolInfo
+	prompts       []PromptInfo
+	promptsErr    error // why they are not known
+	toolsDigest   string
+	promptsDigest string // of prompts and resources; empty when prompts are not known
 }
 
 // refusedOffer is the error for an offer that breaks a rule, however often the
@@ -34,38 +39,68 @@ type refusedOffer struct{ error }
 
 func readOffer(ctx context.Context, server string, c rpcConn, caps capabilities) (offer, error) {
 	raw, err := listTools(ctx, c)
-	if err != nil {
+	var rpcErr *rpcError
+	if err != nil && (caps.Tools != nil || !errors.As(err, &rpcErr) || rpcErr.Code != codeMethodNotFound) {
 		return offer{}, err
 	}
 	got := offer{caps: caps}
 	if got.tools, got.toolsDigest, err = ValidateAndSanitizeTools(server, raw); err != nil {
 		return offer{}, refusedOffer{err}
 	}
-	var prompts []wirePrompt
-	if caps.Prompts != nil {
-		var complete bool
-		prompts, complete, err = listAll[wirePrompt](ctx, c, "prompts/list", "prompts", maxPromptsPerServer)
-		var rpcErr *rpcError
-		switch {
-		case errors.As(err, &rpcErr) && rpcErr.Code == codeMethodNotFound:
-			// Some servers announce prompts without having any.
-		case err != nil:
-			return offer{}, err
-		case !complete:
-			return offer{}, refusedOffer{fmt.Errorf("server advertised more than %d prompts", maxPromptsPerServer)}
-		}
-	}
-	slices.SortFunc(prompts, func(a, b wirePrompt) int { return cmp.Compare(a.Name, b.Name) })
-	got.prompts = promptInfos(server, prompts)
 	if caps.Resources != nil {
 		got.tools = withResourceTool(server, got.tools)
 	}
-
-	encoded, err := json.Marshal(map[string]any{"tools": got.toolsDigest, "prompts": prompts, "resources": caps.Resources != nil})
+	var prompts []wirePrompt
+	prompts, got.promptsErr = listPrompts(ctx, c, caps)
+	if got.promptsErr != nil {
+		return got, ctx.Err()
+	}
+	got.prompts = promptInfos(server, prompts)
+	encoded, err := json.Marshal(map[string]any{"prompts": prompts, "resources": caps.Resources != nil})
 	if err != nil {
 		return offer{}, err
 	}
 	sum := sha256.Sum256(encoded)
-	got.digest = hex.EncodeToString(sum[:])
+	got.promptsDigest = hex.EncodeToString(sum[:])
 	return got, nil
+}
+
+// listPrompts returns the prompts of a server by name.
+func listPrompts(ctx context.Context, c rpcConn, caps capabilities) ([]wirePrompt, error) {
+	if caps.Prompts == nil {
+		return nil, nil
+	}
+	patience := promptsPatience
+	if end, ok := ctx.Deadline(); ok {
+		patience = min(patience, time.Until(end)/2)
+	}
+	ctx, cancel := context.WithTimeout(ctx, patience)
+	defer cancel()
+	prompts, complete, err := listAll[wirePrompt](ctx, c, "prompts/list", "prompts", maxPromptsPerServer)
+	var rpcErr *rpcError
+	switch {
+	case errors.As(err, &rpcErr) && rpcErr.Code == codeMethodNotFound:
+		return nil, nil // some servers announce prompts without having any
+	case err == nil && !complete:
+		err = fmt.Errorf("the server has more than %d prompts", maxPromptsPerServer)
+	}
+	slices.SortFunc(prompts, func(a, b wirePrompt) int { return cmp.Compare(a.Name, b.Name) })
+	return prompts, err
+}
+
+// A pin is the digest of the tools, "+" and that of the prompts and resources,
+// which is empty when the prompts are not known yet. The pins of an older kode
+// have the first part only.
+
+// matches reports whether o is what pin stands for, as far as both know it.
+func (o offer) matches(pin string) bool {
+	tools, prompts, _ := strings.Cut(pin, "+")
+	return tools == o.toolsDigest && (prompts == "" || o.promptsErr != nil || prompts == o.promptsDigest)
+}
+
+// pin is the pin for o, which replaces old. Prompts that are not known stay as
+// they were pinned.
+func (o offer) pin(old string) string {
+	_, prompts, _ := strings.Cut(old, "+")
+	return o.toolsDigest + "+" + cmp.Or(o.promptsDigest, prompts)
 }

@@ -11,7 +11,7 @@ import (
 )
 
 // maxListPages bounds the pages of one list a server sends.
-const maxListPages = 4
+const maxListPages = 20
 
 // rpcConn is a connection to a server.
 type rpcConn interface {
@@ -21,8 +21,9 @@ type rpcConn interface {
 	Close() error
 }
 
-// capabilities is what a server says it has besides tools.
+// capabilities is what a server says it has.
 type capabilities struct {
+	Tools     *struct{} `json:"tools"`
 	Prompts   *struct{} `json:"prompts"`
 	Resources *struct{} `json:"resources"`
 }
