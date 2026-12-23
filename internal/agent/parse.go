@@ -307,7 +307,8 @@ func awaitsCommand(known []string) bool {
 // as plain text: "=rm" (the path of rm), "$=x" (x split into words) and
 // $'\162m' (rm). pattern is set when w holds an unquoted glob or brace.
 func zshExpands(w *syntax.Word) (expands, pattern bool) {
-	if w.Lit() == "[" { // the test command, not a glob
+	// "[" is the test command and "=" alone is itself.
+	if lit := w.Lit(); lit == "[" || lit == "=" {
 		return false, false
 	}
 	split := *w

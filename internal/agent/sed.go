@@ -170,6 +170,15 @@ func isPlainSedScript(s string) bool {
 			return false
 		}
 		s = s[n:]
+		if jump := sedJump.FindString(s); jump != "" {
+			s = s[len(jump):]
+			// BSD sed reads the rest of the line as the name and runs none of
+			// it, so no later line may be read differently for that.
+			if !strings.HasSuffix(jump, "\n") && strings.Contains(s, "\n") {
+				return false
+			}
+			continue
+		}
 		if strings.HasPrefix(s, "{") || sedPrints.MatchString(s) {
 			s = s[1:]
 			continue
@@ -192,7 +201,11 @@ func isPlainSedScript(s string) bool {
 	}
 }
 
-var sedLineAddress = regexp.MustCompile(`^(?:\+?\d+|\$)`)
+// sedJump is a label or a jump to one. The name ends at ";", a newline or the
+// end of the script; "}" may follow it, which some versions count to the name.
+var sedJump = regexp.MustCompile(`^[:btT][ \t]*[A-Za-z0-9_.-]*[ \t]*(?:\}[ \t]*)*(?:;|\n|$)`)
+
+var sedLineAddress = regexp.MustCompile(`^(?:\d+~\d+|[+~]?\d+|\$)`)
 
 // sedAddress returns the length of the address or range at the start of s,
 // "!" and blanks included; ok is false when a regular expression in it cannot
@@ -200,8 +213,12 @@ var sedLineAddress = regexp.MustCompile(`^(?:\+?\d+|\$)`)
 func sedAddress(s string) (int, bool) {
 	i := 0
 	for range 2 {
-		if strings.HasPrefix(s[i:], "/") {
-			end, ok := sedDelimited(s, i+1, '/', 1, bracketsApart)
+		delim := i
+		if strings.HasPrefix(s[i:], `\`) {
+			delim++ // "\%re%" names its own delimiter
+		}
+		if delim < len(s) && (s[delim] == '/' || delim > i && sedDelimiter(s[delim])) {
+			end, ok := sedDelimited(s, delim+1, s[delim], 1, bracketsApart)
 			if !ok {
 				return 0, false
 			}
@@ -218,10 +235,12 @@ func sedAddress(s string) (int, bool) {
 }
 
 // sedBracket is a bracket expression whose end every sed agrees on: no
-// backslash in front of a bracket, no second "^" at the start and only
-// [:name:] classes inside. "]" may come first, as plain text; the first item
-// excludes "^" so "[^]" never matches as a whole.
-var sedBracket = regexp.MustCompile(`^\[\^?(?:\]|[^\]\[^\\\n]|\[:[a-z]+:\]|\\[^\]\[\n])(?:[^\]\[\\\n]|\[:[a-z]+:\]|\\[^\]\[\n])*\]`)
+// backslash in front of a bracket, no second "^" at the start, and "[" opens a
+// [:name:] class or stands for itself, which it does unless ":", "." or "="
+// follows. "]" may come first, as plain text; the first item excludes "^" so
+// "[^]" never matches as a whole.
+var sedBracket = regexp.MustCompile(`^\[\^?(?:(?:\]|[^\]\[^\\\n]|\[:[a-z]+:\]|\\[^\]\[\n]|\[+[^\]\[^:.=\\\n])` +
+	`(?:[^\]\[\\\n]|\[:[a-z]+:\]|\\[^\]\[\n]|\[+[^\]\[:.=\\\n])*\[*|\[+)\]`)
 
 // sedSubstitution returns the length of the s command at the start of s, flags
 // included, as sed scripts that edit files must be read.
@@ -236,7 +255,7 @@ func sedReplacement(s string, name byte, brackets sedBrackets) (int, bool) {
 		return 0, false
 	}
 	d := s[1]
-	if d == '\\' || d == '\n' || d == ' ' || d >= 'a' && d <= 'z' || d >= 'A' && d <= 'Z' || d >= '0' && d <= '9' {
+	if !sedDelimiter(d) {
 		return 0, false
 	}
 	i, ok := sedDelimited(s, 2, d, 2, brackets)
@@ -247,6 +266,11 @@ func sedReplacement(s string, name byte, brackets sedBrackets) (int, bool) {
 		return len(s) - len(strings.TrimLeft(s[i:], "gpIi0123456789")), true
 	}
 	return i, true
+}
+
+// sedDelimiter reports whether d may delimit an expression of one's choosing.
+func sedDelimiter(d byte) bool {
+	return d != '\\' && d != '\n' && d != ' ' && (d < 'a' || d > 'z') && (d < 'A' || d > 'Z') && (d < '0' || d > '9')
 }
 
 // sedBrackets says how "[" is read in the first field of a command.

@@ -1065,3 +1065,54 @@ func TestShellAutoModeRunsSedAndAwkThatCannotRunAProgram(t *testing.T) {
 		))
 	}
 }
+
+// Everyday sed scripts that cannot run a program: a "[" inside a bracket
+// expression, labels and jumps, GNU step addresses, an address with its own
+// delimiter and the command "=".
+func TestShellEverydaySedScriptsNeedNoApproval(t *testing.T) {
+	t.Parallel()
+	substitutions := []string{
+		`sed 's/[][]//g' b.log`,
+		`sed 's/[^[]*\[//' b.log`,
+		`sed 's/[[]//' b.log`,
+		`sed 's/[a[b]//' b.log`,
+	}
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
+	runShellCases(t, f, allow(substitutions...))
+	f = newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	runShellCases(t, f, allow(substitutions...))
+	runShellCases(t, f, allow(
+		`sed ':a;N;$!ba;s/\n/ /g' b.log`,
+		`sed -e ':a' -e 'N;$!ba' -e 's/\n/ /g' b.log`,
+		"sed ':a\ns/^0//\nta' b.log",
+		`sed '$!{N;ba};s/a/b/' b.log`,
+		`sed 's/a/b/;t;s/c/d/' b.log`,
+		`sed 's/a/b/;t end;s/c/d/;:end' b.log`,
+		`sed -n '2~3p' b.log`,
+		`sed -n '1,~4p' b.log`,
+		`sed '\|foo|d' b.log`,
+		`sed -n '\%a/b%,\%c%p' b.log`,
+		`sed = b.log`,
+	))
+}
+
+// A label ends where GNU sed ends it, and BSD sed reads the rest of the line as
+// part of it, so neither reading may find a command in what follows.
+func TestShellAsksBeforeSedScriptsThatHideACommandBehindTheseForms(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
+	runShellCases(t, f, ask(
+		`sed ':a;s/x/y/e' b.log`,
+		`sed 'b;e id' b.log`,
+		`sed ':a}e id' b.log`,
+		`sed 't x e id' b.log`,
+		"sed ':x;a\\\nr .env' b.log",
+		"sed 'b;s/x/y/\ne id' b.log",
+		`sed '\|x|e id' b.log`,
+		`sed '\%a%!e id' b.log`,
+		`sed '2~3e id' b.log`,
+		`sed 's/[[:]/x/e' b.log`,
+		`sed 's/[[]]/x/;e id' b.log`,
+		`sed '\ne id' b.log`,
+	))
+}
