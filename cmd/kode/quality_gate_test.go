@@ -204,8 +204,8 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 			if s.dir() != pathContainmentOwner {
 				return prefixes[n]
 			}
-		case *ast.ForStmt:
-			if searchesRuneBoundary(n.Cond, byName) && s.dir() != utf8TruncationOwner {
+		case *ast.ForStmt, *ast.RangeStmt:
+			if s.dir() != utf8TruncationOwner && searchesRuneBoundary(n, byName) {
 				return ruleUTF8BackoffLoop
 			}
 		}

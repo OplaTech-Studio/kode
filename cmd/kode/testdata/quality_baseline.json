@@ -2764,9 +2764,44 @@
     },
     {
       "rule": "utf8-backoff-loop",
+      "key": "internal/tools:mightStartUTF8Sequence",
+      "value": 1,
+      "reason": "recognises an unfinished rune at the end of a chunk so that the next read completes it; it cuts nothing and textutil has no streaming form",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
       "key": "internal/tools:trimLeadingUTF8Continuation",
       "value": 1,
       "reason": "skips continuation bytes at the front of a chunk that starts mid-sequence, at most utf8.UTFMax-1 so binary output is not swallowed; textutil cuts whole strings by length",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/tools:trimTrailingPartialUTF8",
+      "value": 1,
+      "reason": "drops the partial rune a size-capped preview ends in, at most three bytes, from a []byte that textutil's string helpers do not take",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/ui:classicBanner.flush",
+      "value": 1,
+      "reason": "holds an unfinished rune at the end of a terminal write back for the next one; it cuts nothing and textutil has no streaming form",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/ui:mightStartValidUTF8",
+      "value": 1,
+      "reason": "recognises an unfinished rune at the end of a chunk so that the next write completes it; it cuts nothing and textutil has no streaming form",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-backoff-loop",
+      "key": "internal/ui:vt.flushText",
+      "value": 1,
+      "reason": "holds an unfinished rune at the end of a terminal write back for the next one; it cuts nothing and textutil has no streaming form",
       "review_by": "2027-03-31"
     }
   ]

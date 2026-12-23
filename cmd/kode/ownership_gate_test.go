@@ -13,27 +13,105 @@ import (
 
 const rulePathPrefix = "path-prefix-by-string"
 
-// searchesRuneBoundary reports a loop condition that looks for a UTF-8
-// boundary by hand: it asks unicode/utf8 about the bytes, or tests them against
-// the continuation bits. FullRune is left out: decoding input waits with it for
-// a whole rune.
-func searchesRuneBoundary(cond ast.Expr, byName map[string]string) bool {
-	if cond == nil {
-		return false
+// searchesRuneBoundary reports a loop that looks for a UTF-8 boundary by hand:
+// its condition asks unicode/utf8 about the bytes or tests them against the
+// continuation bits, or its body cuts where a rune starts or ends. FullRune is
+// left out: decoding input waits with it for a whole rune.
+func searchesRuneBoundary(loop ast.Node, byName map[string]string) bool {
+	switch loop := loop.(type) {
+	case *ast.ForStmt:
+		return loop.Cond != nil && conditionSeeksBoundary(loop.Cond, byName) || bodySeeksBoundary(loop.Body, byName)
+	case *ast.RangeStmt:
+		return bodySeeksBoundary(loop.Body, byName)
 	}
+	return false
+}
+
+func conditionSeeksBoundary(cond ast.Expr, byName map[string]string) bool {
 	found := false
 	ast.Inspect(cond, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.CallExpr:
 			pkg, name, ok := importedRef(n.Fun, byName)
 			found = found || ok && pkg == "unicode/utf8" && name != "FullRune" && name != "FullRuneInString"
+		case *ast.SelectorExpr:
+			pkg, name, ok := importedRef(n, byName)
+			found = found || ok && pkg == "unicode/utf8" && name == "RuneSelf"
 		case *ast.BasicLit:
-			v, err := strconv.ParseUint(n.Value, 0, 64)
-			found = found || n.Kind == token.INT && err == nil && (v == 0xC0 || v == 0x80)
+			found = found || isNumber(n, 0xC0) || isNumber(n, 0x80)
+		case *ast.BinaryExpr:
+			found = found || shiftsToContinuationBits(n)
 		}
 		return !found
 	})
 	return found
+}
+
+// bodySeeksBoundary is narrower than the condition, since a loop body decodes
+// and validates for many reasons: it takes a test for the start of a rune, the
+// continuation bits, validating a part that is being cut, and a last rune that
+// is checked for being broken. Loops inside are judged on their own.
+func bodySeeksBoundary(body *ast.BlockStmt, byName map[string]string) bool {
+	cut := reslicedNames(body)
+	var decodesLast, asksRuneError, found bool
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return false
+		case *ast.SelectorExpr:
+			pkg, name, ok := importedRef(n, byName)
+			asksRuneError = asksRuneError || ok && pkg == "unicode/utf8" && name == "RuneError"
+		case *ast.CallExpr:
+			switch pkg, name, _ := importedRef(n.Fun, byName); {
+			case pkg != "unicode/utf8" || len(n.Args) != 1:
+			case name == "RuneStart":
+				found = true
+			case name == "Valid" || name == "ValidString":
+				id, isName := n.Args[0].(*ast.Ident)
+				_, isSlice := n.Args[0].(*ast.SliceExpr)
+				found = found || isSlice || isName && cut[id.Name]
+			case name == "DecodeLastRune" || name == "DecodeLastRuneInString":
+				decodesLast = true
+			}
+		case *ast.BinaryExpr:
+			found = found || n.Op == token.AND && (isNumber(n.X, 0xC0) || isNumber(n.Y, 0xC0)) || shiftsToContinuationBits(n)
+		}
+		return true
+	})
+	return found || decodesLast && asksRuneError
+}
+
+// reslicedNames are the names a block assigns a slice of themselves.
+func reslicedNames(body *ast.BlockStmt) map[string]bool {
+	names := map[string]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		a, ok := n.(*ast.AssignStmt)
+		if !ok || len(a.Lhs) != 1 || len(a.Rhs) != 1 {
+			return true
+		}
+		to, isName := a.Lhs[0].(*ast.Ident)
+		if slice, ok := a.Rhs[0].(*ast.SliceExpr); ok && isName {
+			from, ok := slice.X.(*ast.Ident)
+			names[to.Name] = names[to.Name] || ok && from.Name == to.Name
+		}
+		return true
+	})
+	return names
+}
+
+func isNumber(e ast.Expr, want uint64) bool {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.INT {
+		return false
+	}
+	v, err := strconv.ParseUint(lit.Value, 0, 64)
+	return err == nil && v == want
+}
+
+// shiftsToContinuationBits reports "b>>6 == 2", or its negation.
+func shiftsToContinuationBits(n *ast.BinaryExpr) bool {
+	shift, ok := ast.Unparen(n.X).(*ast.BinaryExpr)
+	return ok && (n.Op == token.EQL || n.Op == token.NEQ) && shift.Op == token.SHR && isNumber(shift.Y, 6) && isNumber(n.Y, 2)
 }
 
 // namedValues is what the names of one declaration, and the package values of
@@ -254,6 +332,20 @@ func TestRuneBoundarySearchesAreCounted(t *testing.T) {
 		{"an ordinary loop", "internal/p/a.go", "for n > 0 && s[n] != ' ' {\n\t\tn--\n\t}", false},
 		{"a loop without a condition", "internal/p/a.go", "for {\n\t\tbreak\n\t}", false},
 		{"textutil is its home", "internal/textutil/a.go", "for n > 0 && s[n]&0xC0 == 0x80 {\n\t\tn--\n\t}", false},
+		{"the named continuation bit", "internal/p/a.go", "for n > 0 && s[n] >= utf8.RuneSelf {\n\t\tn--\n\t}", true},
+		{"a shift to the continuation bits", "internal/p/a.go", "for n > 0 && s[n]>>6 == 2 {\n\t\tn--\n\t}", true},
+		{"rune start in the body", "internal/p/a.go", "for i := n; i > 0; i-- {\n\t\tif utf8.RuneStart(s[i]) {\n\t\t\treturn s[:i]\n\t\t}\n\t}", true},
+		{"mask in the body", "internal/p/a.go", "for ; n > 0; n-- {\n\t\tif s[n]&0xC0 != 0x80 {\n\t\t\tbreak\n\t\t}\n\t}", true},
+		{"a valid head in the body", "internal/p/a.go", "for ; n > 0; n-- {\n\t\tif utf8.ValidString(s[:n]) {\n\t\t\tbreak\n\t\t}\n\t}", true},
+		{"shortened until valid", "internal/p/a.go",
+			"for range 3 {\n\t\tif utf8.ValidString(s) {\n\t\t\tbreak\n\t\t}\n\t\ts = s[:len(s)-1]\n\t}", true},
+		{"a partial last rune in the body", "internal/p/a.go", "for n > 0 {\n\t\tr, size := utf8.DecodeLastRuneInString(s[:n])\n" +
+			"\t\tif r != utf8.RuneError || size != 1 {\n\t\t\tbreak\n\t\t}\n\t\tn--\n\t}", true},
+		{"checking each item", "internal/p/a.go",
+			"for _, line := range []string{s} {\n\t\tif !utf8.ValidString(line) {\n\t\t\tn--\n\t\t}\n\t}", false},
+		{"reading runes backwards", "internal/p/a.go", "for n > 0 {\n\t\tr, size := utf8.DecodeLastRuneInString(s[:n])\n" +
+			"\t\tif r != ' ' {\n\t\t\tbreak\n\t\t}\n\t\tn -= size\n\t}", false},
+		{"an ascii test in the body", "internal/p/a.go", "for i := range n {\n\t\tif s[i] >= utf8.RuneSelf {\n\t\t\treturn s\n\t\t}\n\t}", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
