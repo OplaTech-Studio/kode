@@ -740,3 +740,27 @@ func TestShellAsksWhenACommandChangesHowPatternsAreRead(t *testing.T) {
 		runShellCases(t, f, allow(everyday...))
 	}
 }
+
+// A zsh glob qualifier can run a command for each name it matches, or hand
+// the program other words than the names, past every rule.
+func TestShellAutoModeAsksBeforeGlobQualifiersThatRunCode(t *testing.T) {
+	t.Parallel()
+	runs := []string{
+		"echo *(e:'git push':)", "echo a*(+f)", "ls *(oe{'rm -rf a.txt'})", "ls a*(e%'rm -rf a.txt'%)",
+		"ls *(e:'echo x|sh':)", "echo {a*(+f),x}", "zsh -c 'echo *(+f)'",
+		"rm a*(P:-rf:)", "cat a*(:s/a/.env/)",
+	}
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto"},
+		{DefaultMode: "auto", DenyCommands: []string{"git push", "rm -rf"}},
+		{DefaultMode: "auto", DenyPaths: []string{".env"}},
+	} {
+		auth, _, _ := newPlainAuthorizer(t, perm, true)
+		f := fixture{auth: auth}
+		runShellCases(t, f, ask(runs...))
+		runShellCases(t, f, allow(
+			"ls *(N)", "ls *(.om[1])", "ls *(-/)", "ls *(a|e)", "ls *(x|+)",
+			"[[ a == @(yes|no) ]] && echo y", `case x in *(.go|.mod)) echo y;; esac`,
+		))
+	}
+}

@@ -321,6 +321,10 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 			if !skip[n] {
 				reason = e.outsidePath(n, uses[n])
 			}
+		case *syntax.ExtGlob:
+			if runsQualifier(n.Pattern.Value) {
+				reason = "holds a glob qualifier that can run a command"
+			}
 		}
 		return reason == ""
 	})
@@ -380,6 +384,15 @@ func opensNumberRange(r *syntax.Redirect) bool {
 }
 
 var rangeBounds = regexp.MustCompile(`^[0-9]*-[0-9]*$`)
+
+// runsQualifier reports whether the parentheses of a pattern may be a zsh
+// glob qualifier that runs a command ("*(e:x:)", "*(+f)") or passes other
+// words than the names ("*(P:x:)", "*(:s/a/b/)"), and not a plain filter such
+// as "*(.N)". zsh takes parentheses with an unquoted "|" for a group.
+func runsQualifier(inside string) bool {
+	group := strings.Contains(inside, "|") && !strings.ContainsAny(inside, `'"\{[<:`)
+	return !group && strings.ContainsAny(inside, "e+P:")
+}
 
 // reviewCall judges one call wherever it sits (in a pipe, subshell, loop or
 // substitution), so ask rules, network use and risky options are seen there
