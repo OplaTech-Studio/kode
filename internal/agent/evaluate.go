@@ -553,21 +553,29 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 	_, pattern := zshExpands(w)
 	for _, text := range texts {
 		for _, p := range pathCandidates(e.paths.named(text)) {
+			through := ""
 			if !slices.ContainsFunc(e.paths.from(p), func(q string) bool {
 				if e.paths.outside(q) {
 					return !e.paths.systemReadOK(q, use, partial)
 				}
-				return pattern && e.paths.linksOut(q)
+				if !pattern {
+					return false
+				}
+				link, out := e.paths.linksOut(q, use, partial)
+				if link != "" {
+					through = " through the link " + link
+				}
+				return out
 			}) {
 				continue
 			}
 			switch use {
 			case useWrite:
-				return "writes " + p + " outside the workspace"
+				return "writes " + p + " outside the workspace" + through
 			case useChdir:
-				return "changes to " + p + " outside the workspace"
+				return "changes to " + p + " outside the workspace" + through
 			default:
-				return "reads " + p + " outside the workspace"
+				return "reads " + p + " outside the workspace" + through
 			}
 		}
 	}

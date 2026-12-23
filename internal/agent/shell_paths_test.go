@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -849,4 +850,33 @@ func TestShellDenyPathsDoNotTakeACountForAFile(t *testing.T) {
 		`head -- -n "$f"`,
 		`git log --oneline | head -n "$n" "$f"`,
 	))
+}
+
+// A link to a system location that may be read by name may be read through a
+// wildcard too, and the prompt for any other link names it.
+func TestShellAutoModeReadsSystemLinksThroughAWildcard(t *testing.T) {
+	t.Parallel()
+	f := envFixture(t, "auto")
+	mustSymlink(t, "/usr", filepath.Join(f.worktree, "result"))
+	runShellCases(t, f, allow(
+		"ls *", "wc -l *", "grep foo *", "file *", "echo *", "git add *", "for f in *; do echo $f; done",
+		"ls r*/bin", "cat result/share/x*",
+	))
+	runShellCases(t, f, ask("touch r*/x", "rm r*/x", "echo x > r*/x"))
+
+	for target, cmds := range map[string][]string{
+		"/etc":     {"cat *", "grep -r foo *"},
+		"/var/log": {"ls *", "cat *"},
+		"..":       {"wc -l *"},
+	} {
+		f := envFixture(t, "auto")
+		mustSymlink(t, target, filepath.Join(f.worktree, "result"))
+		for _, cmd := range cmds {
+			plan := f.auth.EvaluateShell(cmd)
+			// "ls" lists /etc by name too.
+			if plan.Decision != agent.DecisionAsk || !strings.Contains(plan.Reason, "result") {
+				t.Errorf("link to %s: %q = %v (%q), want Ask naming the link", target, cmd, plan.Decision, plan.Reason)
+			}
+		}
+	}
 }

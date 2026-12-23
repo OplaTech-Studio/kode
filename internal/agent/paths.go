@@ -489,16 +489,21 @@ func (c *pathChecker) literalDir(pattern string) (dir, rest string) {
 }
 
 // linksOut reports whether zsh's expansion of pattern, a path inside the
-// workspace as written, may leave it through a link: by a match, or by a
-// directory a wildcard passes through.
-func (c *pathChecker) linksOut(pattern string) bool {
+// workspace as written, may leave it through a link for somewhere this use may
+// not reach unasked: by a match, or by a directory a wildcard passes through.
+// link names the match that leaves, when there is one.
+func (c *pathChecker) linksOut(pattern string, use wordUse, partial bool) (link string, out bool) {
 	if c == nil {
-		return false
+		return "", false
 	}
 	// "**/" stands for no directory as well as for any number of them.
-	if before, after, found := strings.Cut(pattern, "**/"); found && !strings.HasSuffix(before, "*") &&
-		(c.outside(before+after) || c.linksOut(before+after)) {
-		return true
+	if before, after, found := strings.Cut(pattern, "**/"); found && !strings.HasSuffix(before, "*") {
+		if c.outside(before + after) {
+			return "", true
+		}
+		if link, out = c.linksOut(before+after, use, partial); out {
+			return link, true
+		}
 	}
 	for i := 1; i <= len(pattern); i++ {
 		prefix := pattern[:i]
@@ -506,7 +511,7 @@ func (c *pathChecker) linksOut(pattern string) bool {
 			continue
 		}
 		if strings.Contains(prefix, "***") {
-			return true // zsh follows links all the way down
+			return "", true // zsh follows links all the way down
 		}
 		if prefix == "**" || strings.HasSuffix(prefix, "/**") {
 			continue // "**/" alone follows none
@@ -515,12 +520,18 @@ func (c *pathChecker) linksOut(pattern string) bool {
 		// linked file further down goes unseen, as under "grep -R".
 		matches, err := c.expand(prefix)
 		matches = slices.DeleteFunc(matches, func(m string) bool { return linkedRecursion(prefix, m) })
-		if err != nil || len(matches) > maxListed ||
-			slices.ContainsFunc(matches, func(m string) bool { return !c.inside(m) }) {
-			return true
+		if err != nil || len(matches) > maxListed {
+			return "", true
+		}
+		// A link may lead to software or documentation, which reads by name.
+		i := slices.IndexFunc(matches, func(m string) bool {
+			return !c.inside(m) && !c.systemReadOK(c.landsAt(m), use, partial)
+		})
+		if i >= 0 {
+			return strings.TrimPrefix(matches[i], c.worktree+"/"), true
 		}
 	}
-	return false
+	return "", false
 }
 
 // linkedRecursion reports whether match passes a link where pattern has "**",
