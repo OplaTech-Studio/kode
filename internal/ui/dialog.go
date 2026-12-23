@@ -45,11 +45,32 @@ type dialogState struct {
 	cursor  int
 	typing  bool     // the feedback input is open
 	typed   []string // its grapheme clusters
+	full    bool     // the end of what was typed or pasted last did not fit in it
 	ignored int      // keys dropped because they were typed before the dialog showed
 }
 
-// dialogMinCols is the narrowest box drawn; a narrower terminal clips it.
-const dialogMinCols = 24
+const (
+	// dialogMinCols is the narrowest box drawn; a narrower terminal clips it.
+	dialogMinCols = 24
+	// dialogChrome is the rows of the box that hold no text: two borders, three
+	// blank rows between its parts, and the row kept free under it so its top
+	// never scrolls away.
+	dialogChrome = 6
+	// dialogMinBody is how many rows of what is asked about come before a long
+	// title, reason or question.
+	dialogMinBody = 4
+	// dialogCapRows is what is left of a text that would push them out.
+	dialogCapRows = 3
+)
+
+// capRows cuts rows to dialogCapRows and says how many are left out.
+func capRows(rows []string, styles Styles) []string {
+	if len(rows) <= dialogCapRows {
+		return rows
+	}
+	kept := dialogCapRows - 1
+	return append(rows[:kept:kept], styles.Dim(fmt.Sprintf("… +%d lines (v to view)", len(rows)-kept)))
+}
 
 // boxChars are the corners and edges of the box: rounded lines, or ASCII
 // without colors (NO_COLOR, dumb terminals).
@@ -64,80 +85,120 @@ func boxChars(styles Styles) (tl, tr, bl, br, h, v string) {
 // unknown): the title, the body, the notes and the question with its
 // answers, a blank row between them, in a box that spans the width short of
 // the last column. The body loses rows until the box fits the height with a
-// row to spare. It also returns how many body rows are hidden and all of them.
+// row to spare; texts around it that are too long to leave it any are cut first.
+// It also returns how many rows are hidden and, for v, all of them.
 func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogState) (out []string, hidden int, all []string) {
 	cols = max(cols, dialogMinCols)
 	inner := cols - 1 - 4 // "│ " and " │"
-	wrapped := func(text string, style func(string) string) []string {
-		var rows []string
-		for _, r := range wrapWords(oneLine(text), inner) {
-			rows = append(rows, style(r))
-		}
-		return rows
-	}
 
-	var title, notes, ask []string
-	if t := strings.TrimSpace(d.title); t != "" {
-		title = wrapped(t, styles.Bold)
-	}
+	title := styledRows(SingleLineTermSafe(strings.TrimSpace(d.title)), inner, styles.Bold)
+	var notes, question []string
 	for _, n := range d.notes {
-		if strings.TrimSpace(n) != "" {
-			notes = append(notes, wrapped(n, styles.Dim)...)
-		}
+		notes = append(notes, styledRows(oneLine(n), inner, styles.Dim)...)
 	}
-	if st.typing {
-		ask = wrapped("Tell kode what to do differently", styles.Bold)
-		ask = append(ask, styles.Accent(dialogCursor(styles))+caretField(st.typed, len(st.typed), inner-2, styles))
-		ask = append(ask, wrapped("enter to send · esc to decline without a note", styles.Dim)...)
-	} else {
-		ask = wrapped(d.question, styles.Bold)
-		for i, o := range d.options {
-			num := fmt.Sprintf("%d. ", i+1)
-			label := o.label
-			if i == d.noOption() && len(d.options) > 1 {
-				label += " (esc)"
-			}
-			for j, r := range wrapWords(oneLine(label), inner-2-len(num)) {
-				lead := "  " + strings.Repeat(" ", len(num))
-				if j == 0 {
-					lead = "  " + num
-				}
-				switch {
-				case i != st.cursor:
-					ask = append(ask, lead+r)
-				case j == 0:
-					ask = append(ask, styles.Accent(dialogCursor(styles)+num+r))
-				default:
-					ask = append(ask, styles.Accent(lead+r))
-				}
-			}
-		}
+	if !st.typing {
+		question = styledRows(oneLine(d.question), inner, styles.Bold)
 	}
-	if st.ignored > 0 {
-		ask = append(ask, styles.Dim(fmt.Sprintf("(ignored %d %s typed too early)", st.ignored, plural(st.ignored, "key", "keys"))))
-	}
+	answers := d.answerRows(styles, inner, st)
+	size := func() int { return dialogChrome + len(title) + len(notes) + len(question) + len(answers) }
 
 	var body []string
 	if d.body != nil {
 		all = d.body(inner)
-		body = all
-		limit := len(all)
-		if d.maxBody > 0 {
-			limit = min(limit, d.maxBody)
+		var cut []string // the texts in full, once they lost rows
+		before := size()
+		if termRows > 0 && min(len(all), dialogMinBody)+before > termRows {
+			for _, rows := range []*[]string{&title, &notes, &question} {
+				cut = append(cut, *rows...)
+				*rows = capRows(*rows, styles)
+			}
 		}
-		if termRows > 0 {
-			// The box keeps a row free under it so its top never scrolls away.
-			chrome := 2 + 1 + len(title) + len(notes) + len(ask) + 3 // borders, spare row, rows, blank rows
-			limit = min(limit, max(2, termRows-chrome))
-		}
-		if len(all) > limit {
-			hidden = len(all) - (limit - 1)
-			body = append(all[:limit-1:limit-1], styles.Dim(fmt.Sprintf("+%d %s (v to view)", hidden, plural(hidden, "line", "lines"))))
+		body, hidden = d.fitBody(all, termRows, size(), styles)
+		if n := before - size(); n > 0 {
+			hidden += n
+			all = append(all[:len(all):len(all)], cut...)
 		}
 	}
+	return boxRows(styles, inner, title, body, notes, append(question, answers...)), hidden, all
+}
 
+// fitBody returns the rows of body shown on a terminal termRows tall, of which
+// taken go to the rest of the dialog, and how many are hidden.
+func (d *approvalDialog) fitBody(body []string, termRows, taken int, styles Styles) ([]string, int) {
+	limit := len(body)
+	if d.maxBody > 0 {
+		limit = min(limit, d.maxBody)
+	}
+	if termRows > 0 {
+		limit = min(limit, max(2, termRows-taken))
+	}
+	if len(body) <= limit {
+		return body, 0
+	}
+	hidden := len(body) - (limit - 1)
+	return append(body[:limit-1:limit-1], styles.Dim(fmt.Sprintf("+%d %s (v to view)", hidden, plural(hidden, "line", "lines")))), hidden
+}
+
+// styledRows wraps text, safe for the terminal already, to width.
+func styledRows(text string, width int, style func(string) string) []string {
+	if text == "" {
+		return nil
+	}
+	rows := wrapWords(text, width)
+	for i, r := range rows {
+		rows[i] = style(r)
+	}
+	return rows
+}
+
+// answerRows draws the numbered answers, or the input for a note.
+func (d *approvalDialog) answerRows(styles Styles, inner int, st *dialogState) []string {
 	var rows []string
-	for _, section := range [][]string{title, body, notes, ask} {
+	if st.typing {
+		rows = styledRows("Tell kode what to do differently", inner, styles.Bold)
+		rows = append(rows, styles.Accent(dialogCursor(styles))+caretField(st.typed, len(st.typed), inner-2, styles))
+		if st.full {
+			rows = append(rows, styledRows(fmt.Sprintf("the note takes at most %d bytes; the rest was left out", maxAskCustomBytes), inner, styles.Warn)...)
+		}
+		rows = append(rows, styledRows("enter to send · esc to decline without a note", inner, styles.Dim)...)
+	} else {
+		for i, o := range d.options {
+			if i == d.noOption() && len(d.options) > 1 {
+				o.label += " (esc)"
+			}
+			rows = append(rows, optionRows(o.label, i+1, i == st.cursor, inner, styles)...)
+		}
+	}
+	if st.ignored > 0 {
+		rows = append(rows, styles.Dim(fmt.Sprintf("(ignored %d %s typed too early)", st.ignored, plural(st.ignored, "key", "keys"))))
+	}
+	return rows
+}
+
+// optionRows draws answer number n, wrapped under its text.
+func optionRows(label string, n int, chosen bool, inner int, styles Styles) []string {
+	num := fmt.Sprintf("%d. ", n)
+	rows := wrapWords(SingleLineTermSafe(label), inner-2-len(num))
+	for i, r := range rows {
+		lead := "  " + strings.Repeat(" ", len(num))
+		if i == 0 {
+			lead = "  " + num
+			if chosen {
+				lead = dialogCursor(styles) + num
+			}
+		}
+		rows[i] = lead + r
+		if chosen {
+			rows[i] = styles.Accent(rows[i])
+		}
+	}
+	return rows
+}
+
+// boxRows draws sections in a box inner columns wide, a blank row between them.
+func boxRows(styles Styles, inner int, sections ...[]string) []string {
+	var rows []string
+	for _, section := range sections {
 		if len(section) == 0 {
 			continue
 		}
@@ -148,13 +209,12 @@ func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogStat
 	}
 	tl, tr, bl, br, h, v := boxChars(styles)
 	edge := styles.Accent
-	out = append(out, edge(tl+strings.Repeat(h, inner+2)+tr))
+	out := []string{edge(tl + strings.Repeat(h, inner+2) + tr)}
 	for _, r := range rows {
 		r = clipStyled(r, inner)
 		out = append(out, edge(v)+" "+r+strings.Repeat(" ", max(0, inner-visibleWidth(r)))+" "+edge(v))
 	}
-	out = append(out, edge(bl+strings.Repeat(h, inner+2)+br))
-	return out, hidden, all
+	return append(out, edge(bl+strings.Repeat(h, inner+2)+br))
 }
 
 // dialogCursor marks the highlighted option and the feedback input.
@@ -228,19 +288,20 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 				f.erase()
 				return no, "", nil
 			case keyBackspace:
+				st.full = false
 				if n := len(st.typed); n > 0 {
 					st.typed = st.typed[:n-1]
 				}
 			case keyCtrlU:
-				st.typed = nil
+				st.typed, st.full = nil, false
 			case keyText, keyPaste:
 				text := ev.text
 				if ev.kind == keyPaste {
 					text = strings.Join(strings.Fields(text), " ")
 				}
-				if len(strings.Join(st.typed, ""))+len(text) <= maxAskCustomBytes {
-					st.typed = append(st.typed, splitGraphemes(text)...)
-				}
+				fits := cutGraphemes(text, max(0, maxAskCustomBytes-len(strings.Join(st.typed, ""))))
+				st.full = len(fits) < len(text)
+				st.typed = append(st.typed, splitGraphemes(fits)...)
 			}
 			draw()
 			continue
@@ -373,7 +434,10 @@ func (d *approvalDialog) printAll(out io.Writer, rows []string) {
 // commandRows lays a shell command out for a dialog body: lightly
 // highlighted, every line on rows of its own, a line too long for one row
 // wrapped onto rows indented under it (so a wrapped row never reads as a
-// new line), and runs of blank lines collapsed to one marker.
+// new line), and runs of blank lines collapsed to one marker. Nothing in it is
+// drawn as a comment: one line does not tell whether a "#" is inside quotes
+// opened on an earlier one, and text that runs must not look like text that
+// does not.
 func commandRows(command string, width int, styles Styles) []string {
 	lines := strings.Split(strings.ReplaceAll(command, "\r\n", "\n"), "\n")
 	indent := "  "
@@ -389,7 +453,11 @@ func commandRows(command string, width int, styles Styles) []string {
 			continue
 		}
 		safe := TermSafe(expandTabs(lines[i]))
-		for k, row := range wrapCodeSpans(highlightCodeLine("sh", safe), max(1, width-len(indent))) {
+		spans := highlightCodeLine("sh", safe)
+		for k := range spans {
+			spans[k].style &^= spanDim
+		}
+		for k, row := range wrapCodeSpans(spans, max(1, width-len(indent))) {
 			text := spansText(row, styles)
 			if k > 0 {
 				text = indent + text
@@ -438,11 +506,13 @@ func diffRows(path, oldContent, newContent string, width int, styles Styles) []s
 	return out
 }
 
-// textRows wraps untrusted lines to width for a dialog body.
+// textRows wraps untrusted lines to width for a dialog body. Each is shown as
+// it is, with its line breaks and tabs as escapes, as an answer is about the
+// exact path or command.
 func textRows(width int, lines ...string) []string {
 	var out []string
 	for _, l := range lines {
-		out = append(out, wrapCells(oneLine(l), width)...)
+		out = append(out, wrapCells(SingleLineTermSafe(l), width)...)
 	}
 	return out
 }

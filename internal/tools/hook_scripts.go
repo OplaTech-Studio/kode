@@ -182,6 +182,30 @@ func (s *sharedFSState) hookScriptDigest(arg string) (config.HookScriptDigest, b
 	return config.HookScriptDigest{Path: filepath.ToSlash(rel), SHA256: sum}, true
 }
 
+// ShellCommandLine renders argv as one shell-quoted command line, so whoever
+// reads it, a permission rule or the user, gets exactly the words that run: an
+// argument holding shell syntax cannot pass for another command.
+func ShellCommandLine(argv []string) (string, error) {
+	quoted := make([]string, len(argv))
+	for i, a := range argv {
+		q, err := syntax.Quote(a, syntax.LangBash)
+		if err != nil {
+			return "", fmt.Errorf("argument %d cannot be shell-quoted: %w", i, err)
+		}
+		quoted[i] = q
+	}
+	return strings.Join(quoted, " "), nil
+}
+
+// DescribeCommand is ShellCommandLine for showing argv to the user.
+func DescribeCommand(argv []string) string {
+	line, err := ShellCommandLine(argv)
+	if err != nil {
+		return fmt.Sprintf("%q", argv) // it holds a NUL byte, so it cannot run either
+	}
+	return line
+}
+
 func describeAllProjectHooks(hooksCfg config.HooksConfig, scripts []config.HookScriptDigest) []string {
 	var descriptions []string
 	for _, item := range hooksCfg.PostEdit {
@@ -190,7 +214,7 @@ func describeAllProjectHooks(hooksCfg config.HooksConfig, scripts []config.HookS
 			label = item.Command[0]
 		}
 		descriptions = append(descriptions, fmt.Sprintf("post_edit · %s (%s, timeout %s): %s",
-			label, item.Glob, hookTimeout(item.Timeout, defaultHookTimeout), strings.Join(item.Command, " ")))
+			label, item.Glob, hookTimeout(item.Timeout, defaultHookTimeout), DescribeCommand(item.Command)))
 	}
 	for _, ev := range config.AllHookEvents {
 		for _, item := range hooksCfg.ForEvent(ev) {
@@ -203,7 +227,7 @@ func describeAllProjectHooks(hooksCfg config.HooksConfig, scripts []config.HookS
 				matcher = "*"
 			}
 			descriptions = append(descriptions, fmt.Sprintf("%s · %s (%s, timeout %s): %s",
-				ev, label, matcher, hookTimeout(item.Timeout, defaultLifecycleTimeout), strings.Join(item.Command, " ")))
+				ev, label, matcher, hookTimeout(item.Timeout, defaultLifecycleTimeout), DescribeCommand(item.Command)))
 		}
 	}
 	for _, sc := range scripts {

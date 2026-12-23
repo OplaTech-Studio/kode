@@ -1244,7 +1244,7 @@
     {
       "rule": "cognitive",
       "key": "internal/ui:Editor.runDialog",
-      "value": 55,
+      "value": 51,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1341,13 +1341,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:approvalDialog.lines",
-      "value": 39,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:artifactView.renderPanel",
       "value": 54,
       "reason": "existing debt when the quality gates were added",
@@ -1384,7 +1377,7 @@
     {
       "rule": "cognitive",
       "key": "internal/ui:highlightCodeLine",
-      "value": 41,
+      "value": 40,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1392,13 +1385,6 @@
       "rule": "cognitive",
       "key": "internal/ui:inlineParser.construct",
       "value": 61,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:inlineSettled",
-      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1839,7 +1825,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/ui:Editor.readEscapeSequence",
-      "value": 35,
+      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1896,13 +1882,6 @@
       "rule": "cyclomatic",
       "key": "internal/ui:editSession.redrawLocked",
       "value": 63,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/ui:highlightCodeLine",
-      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1979,14 +1958,14 @@
     {
       "rule": "file-lines",
       "key": "internal/dap/manager.go",
-      "value": 1857,
+      "value": 1840,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "file-lines",
       "key": "internal/mcp/manager.go",
-      "value": 1503,
+      "value": 1501,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2000,14 +1979,14 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3279,
+      "value": 3198,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "file-lines",
       "key": "internal/ui/markdown.go",
-      "value": 1972,
+      "value": 1817,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

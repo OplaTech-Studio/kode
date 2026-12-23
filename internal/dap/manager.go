@@ -23,8 +23,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"mvdan.cc/sh/v3/syntax"
-
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
@@ -273,7 +271,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 
 	targetDesc := mode + " " + slashRel
 	if len(req.Args) > 0 {
-		targetDesc += " " + strings.Join(req.Args, " ")
+		targetDesc += " " + tools.DescribeCommand(req.Args)
 	}
 	trustOut, err := m.ensureDebugTrusted(ctx, resolved, targetDesc)
 	if err != nil {
@@ -1248,7 +1246,7 @@ func validateStartTargetFields(req StartRequest) (mode, rawTarget string, err er
 }
 
 func (m *Manager) evaluateStartPolicy(auth *agent.Authorizer, spec AdapterSpec, mode, slashRel string, args []string) (agent.ShellPlan, *tools.CallOutput) {
-	cmdLine, quoteErr := shellCommandLine(append([]string{spec.Binary, mode, slashRel}, args...))
+	cmdLine, quoteErr := tools.ShellCommandLine(append([]string{spec.Binary, mode, slashRel}, args...))
 	if quoteErr != nil {
 		out := errorOutput("debug_start: " + ui.TermSafe(quoteErr.Error()))
 		return agent.ShellPlan{}, &out
@@ -1263,7 +1261,7 @@ func (m *Manager) evaluateStartPolicy(auth *agent.Authorizer, spec AdapterSpec, 
 		return plan, &out
 	}
 	if mode == "test" {
-		goTestLine, _ := shellCommandLine([]string{"go", "test", slashRel})
+		goTestLine, _ := tools.ShellCommandLine([]string{"go", "test", slashRel})
 		goTestPlan := auth.EvaluateShell(goTestLine)
 		if goTestPlan.Decision == agent.DecisionDeny {
 			out := tools.CallOutput{
@@ -1278,21 +1276,6 @@ func (m *Manager) evaluateStartPolicy(auth *agent.Authorizer, spec AdapterSpec, 
 		}
 	}
 	return plan, nil
-}
-
-// shellCommandLine renders argv as one shell-quoted command line so the
-// authorizer judges exactly the words the debugger receives: an argument
-// holding shell syntax cannot split into extra commands or redirections.
-func shellCommandLine(argv []string) (string, error) {
-	quoted := make([]string, len(argv))
-	for i, a := range argv {
-		q, err := syntax.Quote(a, syntax.LangBash)
-		if err != nil {
-			return "", fmt.Errorf("argument %d cannot be shell-quoted: %w", i, err)
-		}
-		quoted[i] = q
-	}
-	return strings.Join(quoted, " "), nil
 }
 
 func (m *Manager) ensureDebugTrusted(ctx context.Context, resolved ResolvedAdapter, targetDesc string) (*tools.CallOutput, error) {
@@ -1385,7 +1368,7 @@ func (m *Manager) authorizeDebugStart(
 		IsSubagent: ac.IsSubagent,
 		Mode:       mode,
 		Target:     slashRel,
-		Args:       slices.Clone(args),
+		Args:       tools.DescribeCommand(args),
 		Adapter:    resolved.Spec.Name,
 		Binary:     resolved.BinaryPath,
 		Reason:     reason,

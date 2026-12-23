@@ -37,7 +37,6 @@ import (
 const (
 	projectMCPJSONName    = ".mcp.json"
 	maxMCPJSONFileBytes   = 1 << 20
-	maxArgsPreviewRunes   = 4000
 	innerTruncateHeadroom = 2048
 )
 
@@ -498,12 +497,11 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 	} else {
 		// Show the binary that would actually run, so a look-alike earlier on
 		// PATH cannot hide behind a familiar name.
-		bin := srv.cfg.Command + " (not found)"
+		bin, missing := srv.cfg.Command, " (not found)"
 		if resolved, err := m.resolveStdioBinary(srv); err == nil {
-			bin = resolved
+			bin, missing = resolved, ""
 		}
-		parts := append([]string{bin}, srv.cfg.Args...)
-		cmdLine = ui.ClipOneLine(strings.Join(parts, " "), 1000)
+		cmdLine = tools.DescribeCommand(append([]string{bin}, srv.cfg.Args...)) + missing
 	}
 	var toolLines []string
 	for _, tl := range previewTools {
@@ -1499,5 +1497,5 @@ func formatMCPArgsPreview(raw json.RawMessage, scrub func(string) string) string
 	if scrub != nil {
 		s = scrub(s)
 	}
-	return ui.ClipOneLine(s, maxArgsPreviewRunes)
+	return s
 }

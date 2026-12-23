@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
 
@@ -146,7 +147,7 @@ type DebugStartPrompt struct {
 	IsSubagent bool
 	Mode       string
 	Target     string
-	Args       []string
+	Args       string // quoted as a shell command line, empty without any
 	Adapter    string
 	Binary     string
 	Reason     string
@@ -421,7 +422,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 
 	options := []dialogOption{{label: "Yes", choice: ChoiceYes}}
 	if scope := p.shellGrantScope(req); scope != "" {
-		options = append(options, dialogOption{label: "Yes, and don't ask again for " + scope, choice: ChoicePersist})
+		options = appendGrant(options, "Yes, and don't ask again for "+scope)
 	}
 	res, err := p.decide(ctx, &approvalDialog{
 		title: dialogTitle(req.AgentName, "Bash command"),
@@ -437,6 +438,20 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 		p.onShellGrant(ctx, req)
 	}
 	return res, err
+}
+
+// maxGrantLabelRunes bounds the text of an answer that grants more than what is
+// asked about.
+const maxGrantLabelRunes = 240
+
+// appendGrant adds an answer that grants more than what is asked about. What
+// it covers is part of the label, so one too long to be read in the dialog is
+// not offered, rather than cut.
+func appendGrant(options []dialogOption, label string) []dialogOption {
+	if utf8.RuneCountInString(label) > maxGrantLabelRunes {
+		return options
+	}
+	return append(options, dialogOption{label: label, choice: ChoicePersist})
 }
 
 // maxCommandRows is how many rows of a command an approval shows before
@@ -467,15 +482,13 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 	}
 	defer p.begin()()
 
+	options := appendGrant([]dialogOption{{label: "Yes, this file once", choice: ChoiceYes}},
+		"Yes, and allow reading "+req.Directory+" for this session")
 	choice, _, err := p.editor.runDialog(ctx, &approvalDialog{
 		title:    dialogTitle(req.AgentName, "Read outside the workspace"),
 		body:     indented(func(w int) []string { return textRows(w, req.TargetPath) }),
 		question: "Do you want to allow this read?",
-		options: []dialogOption{
-			{label: "Yes, this file once", choice: ChoiceYes},
-			{label: "Yes, and allow reading " + req.Directory + " for this session", choice: ChoicePersist},
-			{label: "No", choice: ChoiceNo},
-		},
+		options:  append(options, dialogOption{label: "No", choice: ChoiceNo}),
 	})
 	switch {
 	case err != nil:
@@ -519,10 +532,7 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 
 	options := []dialogOption{{label: "Yes, allow once", choice: ChoiceYes}}
 	if req.CanPersistDomain && domain != "" {
-		options = append(options, dialogOption{
-			label:  "Yes, and don't ask again for " + domain + " in this project",
-			choice: ChoicePersist,
-		})
+		options = appendGrant(options, "Yes, and don't ask again for "+domain+" in this project")
 	}
 	question := "Do you want to allow this request?"
 	if domain != "" {
@@ -610,7 +620,7 @@ func agentPromptPreview(body string) []string {
 		if r := []rune(l); len(r) > agentPreviewRunes {
 			l = string(r[:agentPreviewRunes]) + "…"
 		}
-		out = append(out, "  │ "+l)
+		out = append(out, "  │ "+expandTabs(l))
 	}
 	if more := len(lines) - agentPreviewLines; more > 0 {
 		out = append(out, fmt.Sprintf("  │ … +%d more lines", more))
@@ -664,8 +674,8 @@ func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) 
 	rows := []string{
 		"target:  " + mode + " " + strings.TrimSpace(req.Target),
 	}
-	if len(req.Args) > 0 {
-		rows = append(rows, "args:    "+strings.Join(req.Args, " "))
+	if req.Args != "" {
+		rows = append(rows, "args:    "+req.Args)
 	}
 	if bin := strings.TrimSpace(req.Binary); bin != "" {
 		rows = append(rows, "adapter: "+bin)
@@ -813,10 +823,7 @@ func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (Appro
 
 	options := []dialogOption{{label: "Yes, allow once", choice: ChoiceYes}}
 	if req.CanPersistTool && toolName != "" {
-		options = append(options, dialogOption{
-			label:  "Yes, and don't ask again for " + TermSafe(toolName) + " in this project",
-			choice: ChoicePersist,
-		})
+		options = appendGrant(options, "Yes, and don't ask again for "+TermSafe(toolName)+" in this project")
 	}
 	title := "MCP tool"
 	if toolName != "" {
@@ -1000,6 +1007,10 @@ func diffLines(relPath, oldContent, newContent string, limit int) ([]diffOp, int
 	ops := computeDiffOps(oldLines, newLines)
 	hunks := buildDiffHunks(ops, diffContextLines)
 
+	for _, note := range invisibleChanges(oldContent, newContent, len(hunks) == 0) {
+		out = append(out, diffOp{kind: diffMeta, text: note})
+	}
+
 	renderedBody := 0
 	truncated := 0
 	for _, h := range hunks {
@@ -1033,6 +1044,43 @@ func styleDiffLine(l diffOp, styles Styles) string {
 		return styles.DiffAdd(l.text)
 	}
 	return styles.Plain(l.text)
+}
+
+// invisibleChanges says what a line diff leaves out: other line endings and a
+// final newline added or removed. noHunks means that is all that changed.
+func invisibleChanges(oldContent, newContent string, noHunks bool) []string {
+	if oldContent == "" || newContent == "" {
+		return nil
+	}
+	var notes []string
+	from, to := lineEndings(oldContent), lineEndings(newContent)
+	if from != to && from != "" && to != "" {
+		notes = append(notes, "line endings: "+from+" -> "+to)
+	}
+	switch had, has := strings.HasSuffix(oldContent, "\n"), strings.HasSuffix(newContent, "\n"); {
+	case had && !has:
+		notes = append(notes, "final newline removed")
+	case has && !had:
+		notes = append(notes, "final newline added")
+	}
+	if noHunks && len(notes) == 0 {
+		notes = append(notes, "only line endings changed")
+	}
+	return notes
+}
+
+// lineEndings names how the lines of s end, empty when it has one line.
+func lineEndings(s string) string {
+	all, crlf := strings.Count(s, "\n"), strings.Count(s, "\r\n")
+	switch {
+	case all == 0:
+		return ""
+	case crlf == 0:
+		return "LF"
+	case crlf == all:
+		return "CRLF"
+	}
+	return "LF and CRLF"
 }
 
 func splitDiffLines(s string) []string {
