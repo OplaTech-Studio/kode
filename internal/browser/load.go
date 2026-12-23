@@ -23,6 +23,7 @@ func (m *Manager) watchLoad(t *tab) *loadWatch {
 	w := &loadWatch{signal: make(chan struct{}, 1)}
 	m.stateMu.Lock()
 	t.load = w
+	t.dialogs = 0
 	m.stateMu.Unlock()
 	return w
 }
@@ -46,6 +47,7 @@ func (m *Manager) noteNavigated(sessionID string, params json.RawMessage) {
 	defer m.stateMu.Unlock()
 	t.currentURL = p.Frame.URL
 	t.leaving = false
+	t.dialogs = 0
 	if t.load != nil {
 		t.load.committed = append(t.load.committed, p.Frame.LoaderID)
 	}

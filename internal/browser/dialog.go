@@ -49,6 +49,23 @@ func (m *Manager) closePopup(connCtx context.Context, ev cdpEvent) {
 	}
 }
 
+// maxDialogs is how many dialogs a page may open in one call, or between two.
+// Each one Chrome has shown
+// makes the next slower to close, and every call waits while it closes: a page
+// that kept opening them took half a second for each after thirty.
+const maxDialogs = 5
+
+// silenceDialogs makes the page's own dialog functions do nothing, as the
+// "prevent additional dialogs" box of a browser does.
+// ponytail: a page that kept a copy of the functions goes on; browser_close
+// ends that.
+const silenceDialogs = `(function silence(w) {
+	try {
+		w.alert = w.confirm = w.prompt = () => null;
+		for (let i = 0; i < w.frames.length; i++) silence(w.frames[i]);
+	} catch (_) {}
+})(window)`
+
 // answerDialog answers a JavaScript dialog, which otherwise stops the page and
 // every later call. beforeunload is accepted so the page can be left; anything
 // else is dismissed, so a page never gets a yes nobody gave.
@@ -71,6 +88,11 @@ func (m *Manager) answerDialog(connCtx context.Context, ev cdpEvent) {
 	cdp, op := m.cdp, m.activeOp
 	// The message is clipped first so the console keeps kode's answer.
 	m.console.add(fmt.Sprintf("[dialog.%s] %s (%s by kode)", p.Type, ui.ClipOneLine(p.Message, 300), answer))
+	t.dialogs++
+	silence := t.dialogs == maxDialogs
+	if silence {
+		m.console.add("[dialog] the page keeps opening dialogs; kode has turned them off until it is left")
+	}
 	m.stateMu.Unlock()
 	if op != nil {
 		op.dialogs.Add(1)
@@ -79,6 +101,14 @@ func (m *Manager) answerDialog(connCtx context.Context, ev cdpEvent) {
 		defer crash.Recover()
 		ctx, cancel := context.WithTimeout(connCtx, 3*time.Second)
 		defer cancel()
+		if silence {
+			// The page runs this once its dialog is closed, so it must not hold
+			// up the answer that closes it.
+			go func() {
+				defer crash.Recover()
+				_ = cdp.Call(ctx, ev.SessionID, "Runtime.evaluate", map[string]any{"expression": silenceDialogs}, nil)
+			}()
+		}
 		_ = cdp.Call(ctx, ev.SessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": accept}, nil)
 	}()
 }

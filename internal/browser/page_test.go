@@ -434,3 +434,57 @@ func TestBrowserClickWaitsForThePageItLeadsTo(t *testing.T) {
 		})
 	}
 }
+
+// Chrome takes longer over each dialog than over the one before. A page that
+// keeps opening them loses the right to, one that asks once per click does not.
+func TestBrowserTurnsOffTheDialogsOfAPageThatKeepsOpeningThem(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
+	h.run(t, "browser_snapshot", map[string]any{})
+	answered := 0
+	open := func(times int) {
+		t.Helper()
+		for range times {
+			h.cdp.emitEvent("sess-1", "Page.javascriptDialogOpening", map[string]any{"type": "confirm", "message": "sure?"})
+		}
+		answered += times
+		for range 200 {
+			if len(h.cdp.sent("Page.handleJavaScriptDialog")) == answered {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%d of %d dialogs were answered", len(h.cdp.sent("Page.handleJavaScriptDialog")), answered)
+	}
+	turnedOff := func() bool {
+		return strings.Contains(h.run(t, "browser_console", map[string]any{}).Content, "kode has turned them off")
+	}
+	for range 4 {
+		open(4)
+		h.run(t, "browser_click", map[string]any{"ref": "e3"})
+	}
+	if turnedOff() {
+		t.Fatal("a page that asks now and then lost its dialogs")
+	}
+	open(6)
+	if !turnedOff() {
+		t.Fatal("a page that keeps opening dialogs was left to")
+	}
+	silenced := 0
+	for range 200 {
+		silenced = 0
+		for _, call := range h.cdp.sent("Runtime.evaluate") {
+			if expr, _ := call["expression"].(string); strings.Contains(expr, "w.confirm") {
+				silenced++
+			}
+		}
+		if silenced > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if silenced != 1 {
+		t.Fatalf("the page's dialogs were turned off %d times", silenced)
+	}
+}
