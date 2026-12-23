@@ -1055,26 +1055,20 @@ func checkPreHookDeny(ctx context.Context, st *sharedFSState, toolName string, r
 		if argErr != nil {
 			return argErr
 		}
-		relPath, _, pathErr := st.resolveWritableRelPath(args.Path)
-		if pathErr != nil {
-			return pathErr
-		}
-		if ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionDeny {
-			return &CallOutput{Content: "file edits are blocked in plan/read-only mode", IsError: true}
-		}
+		_, denied := st.resolveChange(ctx, ac, args.Path)
+		return denied
 
 	case "write_file":
 		args, argErr := decodeToolArgs[writeFileArgs](rawArgs, "write_file")
 		if argErr != nil {
 			return argErr
 		}
-		relPath, _, pathErr := st.resolveWritableRelPath(args.Path)
-		if pathErr != nil {
-			return pathErr
-		}
-		if ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionDeny {
-			return &CallOutput{Content: "file writes are blocked in plan/read-only mode", IsError: true}
-		}
+		_, denied := st.resolveChange(ctx, ac, args.Path)
+		return denied
+
+	case "delete_file", "move_file":
+		_, denied := st.resolveRemoval(ctx, ac, toolName, rawArgs)
+		return denied
 
 	case "read_file":
 		args, argErr := decodeToolArgs[readFileArgs](rawArgs, "read_file")

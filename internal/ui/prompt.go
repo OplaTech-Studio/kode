@@ -50,6 +50,8 @@ type EditPrompt struct {
 	Path       string
 	OldContent string
 	NewContent string
+	// NewPath is where move_file puts the file; its content stays the same.
+	NewPath string
 	// Recheck, when set, asks the permission policy again once the dialog's
 	// turn comes (it may wait behind other agents' dialogs): true means an
 	// answer given meanwhile ("allow all edits") now allows the edit, so it is
@@ -382,6 +384,10 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 		if req.OldContent == "" {
 			what, question = "Create file", "Do you want to create "+base+"?"
 		}
+	case "delete_file":
+		what, question = "Delete file", "Do you want to delete "+base+"?"
+	case "move_file":
+		what, question = "Move file", "Do you want to move "+base+"?"
 	case "pin to":
 		what, question = "Pin to memory", "Do you want to pin this line?"
 	}
@@ -392,6 +398,12 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 	res, err := p.decide(ctx, &approvalDialog{
 		title: dialogTitle(req.AgentName, what+" · "+req.Path),
 		body: indented(func(w int) []string {
+			switch {
+			case req.NewPath != "":
+				return textRows(w, "to "+req.NewPath)
+			case strings.ContainsRune(req.OldContent, 0):
+				return []string{fmt.Sprintf("binary file, %d bytes", len(req.OldContent))}
+			}
 			return diffRows(req.Path, req.OldContent, req.NewContent, w, p.styles)
 		}),
 		question: question,

@@ -202,10 +202,10 @@ func TestRegistrySortsSpecsAndTruncatesLargeOutputToTmp(t *testing.T) {
 	t.Cleanup(func() { _ = reg.Close() })
 
 	specs := reg.Specs()
-	if len(specs) != 11 {
-		t.Fatalf("len(specs) = %d, want 11", len(specs))
+	if len(specs) != 13 {
+		t.Fatalf("len(specs) = %d, want 13", len(specs))
 	}
-	wantOrder := []string{"ask_user", "bash", "bash_kill", "bash_output", "edit_file", "glob", "grep", "read_file", "todo_write", "web_fetch", "write_file"}
+	wantOrder := []string{"ask_user", "bash", "bash_kill", "bash_output", "delete_file", "edit_file", "glob", "grep", "move_file", "read_file", "todo_write", "web_fetch", "write_file"}
 	for i, w := range wantOrder {
 		if specs[i].Name != w {
 			t.Fatalf("specs[%d].Name = %q, want %q", i, specs[i].Name, w)

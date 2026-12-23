@@ -466,7 +466,7 @@ func (a *Authorizer) normalizeReadTarget(raw string) string {
 	return slash
 }
 
-// CheckEdit evaluates whether edit_file / write_file may proceed under the
+// CheckEdit evaluates whether a file tool may change a file under the
 // current mode. It reads the live session state, so calling it again right
 // before showing a queued edit prompt tells whether that prompt is still
 // needed.

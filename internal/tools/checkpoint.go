@@ -56,10 +56,22 @@ type checkpointEntry struct {
 	PreMode    uint32             `json:"pre_mode,omitempty"`
 	PreSize    int64              `json:"pre_size,omitempty"`
 	PreSHA256  string             `json:"pre_sha256,omitempty"`
-	PostSHA256 string             `json:"post_sha256,omitempty"`
+	PostSHA256 string             `json:"post_sha256,omitempty"` // or fileAbsent after a delete or a move
+	MovedFrom  []string           `json:"moved_from,omitempty"`  // files moved here in this turn
 	// ForeignEdit: the file changed outside kode's file tools between two
 	// kode writes of this turn.
 	ForeignEdit bool `json:"foreign_edit,omitempty"`
+}
+
+// fileAbsent stands for the digest of a file that is not there.
+const fileAbsent = "absent"
+
+// fileState is the digest of a file's content, or fileAbsent.
+func fileState(content []byte, exists bool) string {
+	if !exists {
+		return fileAbsent
+	}
+	return sha256Hex(content)
 }
 
 type turnManifest struct {
@@ -302,7 +314,7 @@ func (s *CheckpointStore) recordPreWriteLocked(
 // holds the bytes kode wrote there last: a restore would drop that change.
 func markForeignEdit(turnRoot *os.Root, tm turnManifest, i int, preBytes []byte, existed bool) []string {
 	entry := &tm.Entries[i]
-	if entry.ForeignEdit || (existed && sha256Hex(preBytes) == entry.PostSHA256) {
+	if entry.ForeignEdit || fileState(preBytes, existed) == entry.PostSHA256 {
 		return nil
 	}
 	entry.ForeignEdit = true
@@ -313,6 +325,12 @@ func markForeignEdit(turnRoot *os.Root, tm turnManifest, i int, preBytes []byte,
 }
 
 func (s *CheckpointStore) recordPostWrite(relPath string, postBytes []byte) {
+	s.recordPost(relPath, sha256Hex(postBytes), "")
+}
+
+// recordPost notes the state a change left relPath in, and the file its content
+// was moved from, if any.
+func (s *CheckpointStore) recordPost(relPath, state, movedFrom string) {
 	if s == nil || s.dir == "" {
 		return
 	}
@@ -320,7 +338,6 @@ func (s *CheckpointStore) recordPostWrite(relPath string, postBytes []byte) {
 	if slashRel == "" {
 		return
 	}
-	postSum := sha256Hex(postBytes)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -352,10 +369,13 @@ func (s *CheckpointStore) recordPostWrite(relPath string, postBytes []byte) {
 	if idx < 0 {
 		return
 	}
-	if tm.Entries[idx].PostSHA256 == postSum {
+	if tm.Entries[idx].PostSHA256 == state && movedFrom == "" {
 		return
 	}
-	tm.Entries[idx].PostSHA256 = postSum
+	tm.Entries[idx].PostSHA256 = state
+	if from := normalizeCheckpointRelPath(movedFrom); from != "" {
+		tm.Entries[idx].MovedFrom = append(tm.Entries[idx].MovedFrom, from)
+	}
 	_ = saveTurnManifest(turnRoot, tm)
 }
 

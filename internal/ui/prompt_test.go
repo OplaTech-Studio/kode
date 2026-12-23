@@ -136,6 +136,31 @@ func optionsIn(out string) []string {
 	return opts
 }
 
+func TestApproveDeleteAndMoveDialogs(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		req  ui.EditPrompt
+		want []string
+	}{
+		{ui.EditPrompt{Operation: "delete_file", Path: "a.go", OldContent: "gone\n"}, []string{"Delete file · a.go", "-gone", "Do you want to delete a.go?"}},
+		{ui.EditPrompt{Operation: "delete_file", Path: "a.png", OldContent: "\x89\x00\x01"}, []string{"Delete file · a.png", "binary file, 3 bytes"}},
+		{ui.EditPrompt{Operation: "move_file", Path: "d/a.go", OldContent: "same\n", NewPath: "e/b\u202e.go"}, []string{"Move file · d/a.go", `to e/b\u202e.go`, "Do you want to move a.go?"}},
+	} {
+		p, out := answered("1", 80)
+		if res, err := p.ApproveEdit(context.Background(), tc.req); err != nil || !res.Approved {
+			t.Fatalf("got (%+v, %v), want approved", res, err)
+		}
+		for _, s := range tc.want {
+			if !strings.Contains(out.String(), s) {
+				t.Errorf("dialog missing %q:\n%s", s, out.String())
+			}
+		}
+		if strings.Contains(out.String(), "same") {
+			t.Errorf("a move shows the content:\n%s", out.String())
+		}
+	}
+}
+
 func TestApproveEditDialogOptions(t *testing.T) {
 	t.Parallel()
 	edit := ui.EditPrompt{AgentName: "main", Operation: "edit_file", Path: "retry.go", OldContent: "a\n", NewContent: "b\n"}

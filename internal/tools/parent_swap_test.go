@@ -23,6 +23,9 @@ func TestDirectorySwappedDuringApprovalDoesNotRedirectTheChange(t *testing.T) {
 		{"write_file", map[string]any{"path": "d/new", "content": "#!/bin/sh\n"}},
 		{"write_file", map[string]any{"path": "d/f", "content": "#!/bin/sh\n"}},
 		{"edit_file", map[string]any{"path": "d/f", "old_text": "a", "new_text": "b"}},
+		{"delete_file", map[string]any{"path": "d/f"}},
+		{"move_file", map[string]any{"path": "d/f", "new_path": "x"}},
+		{"move_file", map[string]any{"path": "g", "new_path": "d/new"}},
 	} {
 		t.Run(tc.tool+" "+tc.args["path"].(string), func(t *testing.T) {
 			t.Parallel()
@@ -30,6 +33,7 @@ func TestDirectorySwappedDuringApprovalDoesNotRedirectTheChange(t *testing.T) {
 			root := env.ws.WorktreeRoot
 			hooks := filepath.Join(root, ".git", "hooks")
 			writeWorktreeFile(t, root, "d/f", "a")
+			writeWorktreeFile(t, root, "g", "a")
 			writeWorktreeFile(t, root, ".git/hooks/f", "a")
 			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
 				o.Approver = &fakeApprover{interactive: true, onEdit: func(ui.EditPrompt) (ui.ApprovalResult, error) {
@@ -54,6 +58,9 @@ func TestDirectorySwappedDuringApprovalDoesNotRedirectTheChange(t *testing.T) {
 			}
 			if got, _ := os.ReadFile(filepath.Join(hooks, "f")); string(got) != "a" {
 				t.Errorf("the hook became %q", got)
+			}
+			if tree := treeOf(t, root); len(tree) != 3 { // d, g and moved/f
+				t.Errorf("the tree is %q", tree)
 			}
 		})
 	}

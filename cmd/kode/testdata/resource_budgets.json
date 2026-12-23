@@ -3,24 +3,24 @@
     {
       "mode": "print",
       "system_bytes": 1260,
-      "tool_schema_bytes": 12919,
-      "tools": 20,
-      "reason": "replace_all and edits of edit_file: 401 bytes once per session, against one more call and its result for every further place changed in a file"
+      "tool_schema_bytes": 13370,
+      "tools": 22,
+      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot"
     },
     {
       "mode": "interactive",
       "system_bytes": 1336,
-      "tool_schema_bytes": 14013,
-      "tools": 22,
-      "reason": "replace_all and edits of edit_file: 401 bytes once per session, against one more call and its result for every further place changed in a file"
+      "tool_schema_bytes": 14464,
+      "tools": 24,
+      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot"
     }
   ],
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 12066,
-      "tools": 18,
-      "reason": "replace_all and edits of edit_file: 401 bytes once per session, against one more call and its result for every further place changed in a file"
+      "tool_schema_bytes": 12515,
+      "tools": 20,
+      "reason": "the edits of edit_file (401 bytes, against one more call and result for every further place changed), and delete_file and move_file (451 bytes), whose changes /rewind can undo and a shell rm or mv cannot"
     },
     {
       "pack": "web",

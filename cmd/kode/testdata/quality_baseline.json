@@ -1167,7 +1167,7 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 156,
+      "value": 146,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1769,7 +1769,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 92,
+      "value": 87,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1887,13 +1887,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/ui:toolDisplayName",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:vt.reflow",
       "value": 33,
       "reason": "existing debt when the quality gates were added",
@@ -1951,7 +1944,7 @@
     {
       "rule": "file-lines",
       "key": "internal/tools/hooks.go",
-      "value": 1571,
+      "value": 1565,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2287,7 +2280,7 @@
     {
       "rule": "func-lines",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 282,
+      "value": 276,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

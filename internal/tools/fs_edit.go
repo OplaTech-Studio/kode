@@ -96,25 +96,12 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		return *argErr, nil
 	}
 
-	relPath, trackerKey, pathErr := t.state.resolveWritableRelPath(args.Path)
-	if pathErr != nil {
-		return *pathErr, nil
-	}
-
 	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	decision := agent.DecisionAsk
-	if ac.Authorizer != nil {
-		decision = ac.Authorizer.CheckEdit(relPath)
+	target, denied := t.state.resolveChange(ctx, ac, args.Path)
+	if denied != nil {
+		return *denied, nil
 	}
-	if decision == agent.DecisionDeny {
-		return CallOutput{
-			Content: "file edits are blocked in plan/read-only mode",
-			IsError: true,
-		}, nil
-	}
-	if decision == agent.DecisionAllow && t.state.forcedEditAsk(ctx, relPath) {
-		decision = agent.DecisionAsk
-	}
+	relPath, trackerKey := target.relPath, target.trackerKey
 
 	// Pre-validate read-before-edit hash and unique old_text before showing any prompt.
 	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)
@@ -139,8 +126,8 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		return *matchErr, nil
 	}
 
-	if decision == agent.DecisionAsk {
-		denyOut, err := t.state.promptEditApproval(ctx, ac, "edit_file", relPath, preStr, previewNew)
+	if target.ask {
+		denyOut, err := t.state.promptEditApproval(ctx, ac, ui.EditPrompt{Operation: "edit_file", Path: relPath, OldContent: preStr, NewContent: previewNew})
 		if err != nil {
 			return CallOutput{}, err
 		}
@@ -207,25 +194,12 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		return *argErr, nil
 	}
 
-	relPath, trackerKey, pathErr := t.state.resolveWritableRelPath(args.Path)
-	if pathErr != nil {
-		return *pathErr, nil
-	}
-
 	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	decision := agent.DecisionAsk
-	if ac.Authorizer != nil {
-		decision = ac.Authorizer.CheckEdit(relPath)
+	target, denied := t.state.resolveChange(ctx, ac, args.Path)
+	if denied != nil {
+		return *denied, nil
 	}
-	if decision == agent.DecisionDeny {
-		return CallOutput{
-			Content: "file writes are blocked in plan/read-only mode",
-			IsError: true,
-		}, nil
-	}
-	if decision == agent.DecisionAllow && t.state.forcedEditAsk(ctx, relPath) {
-		decision = agent.DecisionAsk
-	}
+	relPath, trackerKey := target.relPath, target.trackerKey
 
 	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)
 	if preErr != nil {
@@ -238,8 +212,8 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		}, nil
 	}
 
-	if decision == agent.DecisionAsk {
-		denyOut, err := t.state.promptEditApproval(ctx, ac, "write_file", relPath, string(preBytes), args.Content)
+	if target.ask {
+		denyOut, err := t.state.promptEditApproval(ctx, ac, ui.EditPrompt{Operation: "write_file", Path: relPath, OldContent: string(preBytes), NewContent: args.Content})
 		if err != nil {
 			return CallOutput{}, err
 		}
@@ -292,11 +266,33 @@ func (s *sharedFSState) resolveWritableRelPath(rawPath string) (relPath string, 
 	return rel, s.trackerKeyForRel(rel), nil
 }
 
-func (s *sharedFSState) promptEditApproval(
-	ctx context.Context,
-	ac AgentContext,
-	op, relPath, oldStr, newStr string,
-) (*CallOutput, error) {
+// changeTarget is a workspace file that a tool may change, or may after asking.
+type changeTarget struct {
+	relPath    string
+	trackerKey string
+	ask        bool
+}
+
+// resolveChange applies the path checks and the permission mode to a file that
+// is about to change.
+func (s *sharedFSState) resolveChange(ctx context.Context, ac AgentContext, rawPath string) (changeTarget, *CallOutput) {
+	relPath, trackerKey, denied := s.resolveWritableRelPath(rawPath)
+	if denied != nil {
+		return changeTarget{}, denied
+	}
+	decision := agent.DecisionAsk
+	if ac.Authorizer != nil {
+		decision = ac.Authorizer.CheckEdit(relPath)
+	}
+	if decision == agent.DecisionDeny {
+		return changeTarget{}, &CallOutput{Content: "file changes are blocked in plan/read-only mode", IsError: true}
+	}
+	return changeTarget{relPath, trackerKey, decision == agent.DecisionAsk || s.forcedEditAsk(ctx, relPath)}, nil
+}
+
+// promptEditApproval asks about the change in req, whose Path is as resolved.
+func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext, req ui.EditPrompt) (*CallOutput, error) {
+	op, relPath := req.Operation, req.Path
 	if s.approver == nil || !s.approver.CanAnswer() {
 		return &CallOutput{
 			Content: fmt.Sprintf("%s %s requires interactive approval", op, relPath),
@@ -305,18 +301,12 @@ func (s *sharedFSState) promptEditApproval(
 	}
 
 	s.hooks.NotifyApprovalNeeded(ctx, op+" requires approval: "+filepath.ToSlash(relPath))
-	res, err := s.approver.ApproveEdit(ctx, ui.EditPrompt{
-		AgentName:  ac.Name,
-		IsSubagent: ac.IsSubagent,
-		Operation:  op,
-		Path:       filepath.ToSlash(relPath),
-		OldContent: oldStr,
-		NewContent: newStr,
-		// A forced ask holds even when the policy allows the edit.
-		Recheck: func() bool {
-			return !s.forcedEditAsk(ctx, relPath) && ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionAllow
-		},
-	})
+	req.AgentName, req.IsSubagent, req.Path = ac.Name, ac.IsSubagent, filepath.ToSlash(relPath)
+	// A forced ask holds even when the policy allows the edit.
+	req.Recheck = func() bool {
+		return !s.forcedEditAsk(ctx, relPath) && ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionAllow
+	}
+	res, err := s.approver.ApproveEdit(ctx, req)
 	if err != nil {
 		// Ctrl+C (ui.ErrInputInterrupted) cancels the turn; only 'n'/Esc is a rejection.
 		return nil, fmt.Errorf("%s %s: approval: %w", op, relPath, err)

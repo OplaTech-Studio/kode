@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,12 +33,12 @@ type RestoreFilePlan struct {
 	Restorable bool
 	Reason     string
 
-	cleanRel           string
-	trackerKey         string
-	preBytes           []byte
-	preMode            os.FileMode
-	expectedDiskExists bool
-	expectedDiskSHA256 string
+	cleanRel     string
+	trackerKey   string
+	preBytes     []byte
+	preMode      os.FileMode
+	expectedDisk string // the fileState the plan was made for
+	movedGroup   string // the same for files that moves connect, see blockMovedTogether
 }
 
 // RestorePlan holds the computed file restoration plan back to before FromTurn.
@@ -206,7 +207,46 @@ func (r *Registry) PlanRestore(sessionID string, fromTurn int) (RestorePlan, err
 			plan.Files = append(plan.Files, fp)
 		}
 	}
+	blockMovedTogether(plan.Files, chains)
 	return plan, nil
+}
+
+// blockMovedTogether keeps a rewind from losing a moved file: it removes the
+// file from where it went only if it can put it back where it was. Files that
+// moves connect are restored together or not at all.
+func blockMovedTogether(files []RestoreFilePlan, chains map[string][]loadedChainEntry) {
+	joined := make(map[string]string)
+	group := func(p string) string {
+		for joined[p] != "" {
+			p = joined[p]
+		}
+		return p
+	}
+	for to, chain := range chains {
+		for _, link := range chain {
+			for _, from := range link.entry.MovedFrom {
+				if a, b := group(from), group(to); a != b {
+					joined[a] = b
+				}
+			}
+		}
+	}
+	lost := make(map[string]string)
+	for i := range files {
+		files[i].movedGroup = group(files[i].RelPath)
+		if !files[i].Restorable {
+			lost[files[i].movedGroup] = files[i].RelPath
+		}
+	}
+	for i := range files {
+		if first := lost[files[i].movedGroup]; files[i].Restorable && first != "" {
+			files[i].Restorable, files[i].Reason = false, movedTogetherReason(first)
+		}
+	}
+}
+
+func movedTogetherReason(other string) string {
+	return "moved from or to " + other + ", which is not restorable"
 }
 
 func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedChainEntry) (RestoreFilePlan, bool) {
@@ -261,26 +301,18 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 		fp.Reason = readOut.Content
 		return fp, true
 	}
-	diskSHA := ""
-	if diskExists {
-		diskSHA = sha256Hex(diskBytes)
-	}
-
 	if earliest.entry.PreState == CheckpointPreAbsent && !diskExists {
 		// Already absent on disk; nothing to remove.
 		return fp, false
 	}
-	if !diskExists {
-		fp.Reason = "deleted outside kode's file tools"
-		return fp, true
-	}
-	if latest.entry.PostSHA256 == "" || diskSHA != latest.entry.PostSHA256 {
+	fp.expectedDisk = fileState(diskBytes, diskExists)
+	if fp.expectedDisk != latest.entry.PostSHA256 {
 		fp.Reason = "modified outside kode's file tools"
+		if !diskExists {
+			fp.Reason = "deleted outside kode's file tools"
+		}
 		return fp, true
 	}
-
-	fp.expectedDiskExists = true
-	fp.expectedDiskSHA256 = diskSHA
 
 	if earliest.entry.PreState == CheckpointPreAbsent {
 		fp.Action = RestoreActionDelete
@@ -293,13 +325,15 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 	if wantPerm == 0 {
 		wantPerm = 0o644
 	}
-	sameBytes := bytes.Equal(diskBytes, earliest.preBytes)
-	sameMode := diskPerm.Perm() == wantPerm
-	if sameBytes && sameMode {
+	sameMode := !diskExists || diskPerm.Perm() == wantPerm
+	if diskExists && sameMode && bytes.Equal(diskBytes, earliest.preBytes) {
 		return fp, false
 	}
 
 	fp.Action = RestoreActionUpdate
+	if !diskExists {
+		fp.Action = RestoreActionCreate
+	}
 	fp.Added, fp.Removed = countLineDelta(string(diskBytes), string(earliest.preBytes))
 	if !sameMode {
 		fp.ModeChange = fmt.Sprintf("%04o -> %04o", diskPerm.Perm(), wantPerm)
@@ -321,7 +355,8 @@ func chainBroken(chain []loadedChainEntry) bool {
 			continue
 		}
 		prev := chain[k-1].entry
-		if prev.PostSHA256 == "" || link.entry.PreState == CheckpointPreAbsent ||
+		if prev.PostSHA256 == "" ||
+			(link.entry.PreState == CheckpointPreAbsent) != (prev.PostSHA256 == fileAbsent) ||
 			(link.entry.PreSHA256 != "" && link.entry.PreSHA256 != prev.PostSHA256) {
 			return true
 		}
@@ -382,7 +417,13 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 	st := r.fsState
 	var appliedPaths []string
 
-	for _, fp := range plan.Files {
+	// A moved file is put back before it is removed from where it went.
+	files := slices.Clone(plan.Files)
+	slices.SortStableFunc(files, func(a, b RestoreFilePlan) int {
+		return cmp.Compare(removalLast(a), removalLast(b))
+	})
+	skippedGroups := make(map[string]string)
+	for _, fp := range files {
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
@@ -390,15 +431,21 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 			out.Skipped = append(out.Skipped, fp)
 			continue
 		}
-		skipReason, err := st.applySingleFileRestore(ctx, fp)
-		if err != nil {
-			return out, err
+		var skipReason string
+		if first := skippedGroups[fp.movedGroup]; first != "" {
+			skipReason = movedTogetherReason(first)
+		} else {
+			var err error
+			if skipReason, err = st.applySingleFileRestore(ctx, fp); err != nil {
+				return out, err
+			}
 		}
 		if skipReason != "" {
 			skipped := fp
 			skipped.Restorable = false
 			skipped.Reason = skipReason
 			out.Skipped = append(out.Skipped, skipped)
+			skippedGroups[fp.movedGroup] = fp.RelPath
 			continue
 		}
 		if st.defaultTracker != nil {
@@ -422,6 +469,13 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 	return out, nil
 }
 
+func removalLast(fp RestoreFilePlan) int {
+	if fp.Action == RestoreActionDelete {
+		return 1
+	}
+	return 0
+}
+
 func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFilePlan) (skipReason string, err error) {
 	unlock, lockErr := s.lockForChange(ctx, fp.trackerKey)
 	if lockErr != nil {
@@ -437,10 +491,7 @@ func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFi
 	if readOut != nil {
 		return readOut.Content, nil
 	}
-	if diskExists != fp.expectedDiskExists {
-		return "modified outside kode's file tools", nil
-	}
-	if diskExists && sha256Hex(diskBytes) != fp.expectedDiskSHA256 {
+	if fileState(diskBytes, diskExists) != fp.expectedDisk {
 		return "modified outside kode's file tools", nil
 	}
 

@@ -46,7 +46,7 @@ type ToolRisk uint8
 
 const (
 	ToolRiskReadOnly  ToolRisk = iota // read_file, glob, grep, explore_codebase (safe to parallelize)
-	ToolRiskEditFile                  // edit_file, write_file (sequential within a single agent)
+	ToolRiskEditFile                  // edit_file, write_file, delete_file, move_file (sequential within a single agent)
 	ToolRiskExecShell                 // bash (sequential within a single agent)
 	ToolRiskSubagent                  // isolated task sub-agents (parallelizable across sibling tasks)
 )

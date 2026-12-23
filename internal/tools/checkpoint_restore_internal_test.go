@@ -1,9 +1,12 @@
 package tools
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 )
 
 // The restore write opens its parent directories without following
@@ -57,5 +60,34 @@ func TestOpenRestoreParentRefusesSymlinkedParents(t *testing.T) {
 	_ = created.Close()
 	if info, err := os.Lstat(filepath.Join(dir, "real", "new", "deeper")); err != nil || !info.IsDir() {
 		t.Fatalf("missing parents not created: %v", err)
+	}
+}
+
+// Agents that move files both ways at once wait for each other, not forever.
+func TestLocksOfTwoFilesAreTakenInOneOrder(t *testing.T) {
+	t.Parallel()
+
+	var st sharedFSState
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, keys := range [][]string{{"a", "b"}, {"b", "a"}, {"a", "a"}} {
+		wg.Go(func() {
+			for range 5000 {
+				unlock, err := st.lockForChange(ctx, keys...)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				unlock()
+			}
+		})
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("the locks of a and b were never free again")
 	}
 }
