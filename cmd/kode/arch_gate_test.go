@@ -182,10 +182,11 @@ var terminalRefs = map[string]map[string]bool{
 		"DebugContext": true, "InfoContext": true, "WarnContext": true, "ErrorContext": true,
 		"Default": true, "SetDefault": true, "With": true,
 	},
-	// Each of these builds a logger that writes to stderr or stdout.
+	// Each of these builds a logger that writes to stderr or stdout, or opens
+	// the standard streams by name.
 	"go.uber.org/zap": {
 		"NewProduction": true, "NewDevelopment": true, "NewExample": true,
-		"NewProductionConfig": true, "NewDevelopmentConfig": true,
+		"NewProductionConfig": true, "NewDevelopmentConfig": true, "Config": true, "Open": true,
 	},
 }
 
@@ -839,6 +840,10 @@ func leak() { zap.NewExample().Info("boom") }`},
 func leak() { _ = zap.NewProductionConfig() }`},
 	{"zap development config", `import z "go.uber.org/zap"
 func leak() { _ = z.NewDevelopmentConfig() }`},
+	{"zap logger built from a config", `import "go.uber.org/zap"
+func leak() { _, _ = zap.Config{OutputPaths: []string{"stderr"}}.Build() }`},
+	{"zap sink opened by name", `import "go.uber.org/zap"
+func leak() { _, _, _ = zap.Open("stderr") }`},
 	{"aliased fmt.Println", `import f "fmt"
 func leak() { f.Println("boom") }`},
 }

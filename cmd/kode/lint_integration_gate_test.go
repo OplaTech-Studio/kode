@@ -52,7 +52,7 @@ func TestLinterConfigRejectsEffectsOutsideTheirOwner(t *testing.T) {
 			"require go.uber.org/zap v0.0.0\n\nreplace go.uber.org/zap => ./fakezap\n",
 		"fakezap/go.mod": "module go.uber.org/zap\n\ngo 1.26\n",
 		"fakezap/zap.go": "package zap\n\nfunc NewProduction() {}\n\nfunc NewDevelopment() {}\n\nfunc NewExample() {}\n\n" +
-			"func NewProductionConfig() {}\n\nfunc NewDevelopmentConfig() {}\n",
+			"func NewProductionConfig() {}\n\nfunc NewDevelopmentConfig() {}\n\ntype Config struct{}\n\nfunc Open(...string) {}\n",
 		"internal/textutil/loud.go": `package textutil
 
 import (
@@ -68,6 +68,8 @@ func init() {
 	zap.NewExample()
 	zap.NewProductionConfig()
 	zap.NewDevelopmentConfig()
+	_ = zap.Config{}
+	zap.Open("stderr")
 }
 `,
 		"fakesys/go.mod":             "module golang.org/x/sys\n\ngo 1.26\n",
@@ -139,6 +141,8 @@ func init() {
 		{"internal/textutil/loud.go", "`zap.NewExample`"},
 		{"internal/textutil/loud.go", "`zap.NewProductionConfig`"},
 		{"internal/textutil/loud.go", "`zap.NewDevelopmentConfig`"},
+		{"internal/textutil/loud.go", "`zap.Config`"},
+		{"internal/textutil/loud.go", "`zap.Open`"},
 	} {
 		if !reported(report, want.file, want.text) {
 			t.Errorf("%s: %s is not reported", want.file, want.text)

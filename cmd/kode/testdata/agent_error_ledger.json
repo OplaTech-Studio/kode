@@ -116,7 +116,8 @@
         "os.ExpandEnv, debug.PrintStack, flag.CommandLine, syscall.Write, execabs and &http.Client{} passed everywhere (reproduced on 242e0d2)",
         "a constant holding /dev/tty reached os.OpenFile unreported (reproduced on 242e0d2)",
         "slog.With and the zap constructors for production, development and example loggers wrote to the terminal past lint and the terminal gate (reproduced on 353371d)",
-        "a terminal device path joined or concatenated from parts, and a raw write system call on descriptor 2, passed the terminal gate (reproduced on 353371d)"
+        "a terminal device path joined or concatenated from parts, and a raw write system call on descriptor 2, passed the terminal gate (reproduced on 353371d)",
+        "zap.Config with OutputPaths stderr, and zap.Open(\"stderr\"), wrote to the terminal past lint and the terminal gate (reproduced on 4e1fedf)"
       ],
       "checks": ["forbidigo", "depguard"]
     },
