@@ -146,6 +146,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			WorkspaceRoot:       wtRoot,
 			Authorizer:          childAuth.WithWorktreeRoot(wtWS.WorktreeRoot),
 			ReadTracker:         tools.NewReadTracker(),
+			Selection:           a.toolSelection,
 			Approver:            approver,
 			SandboxStatus:       a.SandboxStatus,
 			SelfExecutable:      a.SelfExecutable,

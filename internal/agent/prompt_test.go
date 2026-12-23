@@ -461,3 +461,33 @@ func TestHeadlessSystemPromptOmitsArtifactTools(t *testing.T) {
 		t.Fatalf("HeadlessSystemPrompt lost the headless rule or other guidance:\n%s", p)
 	}
 }
+
+func TestPromptForToolsDropsRulesAboutMissingTools(t *testing.T) {
+	t.Parallel()
+
+	offered := func(names ...string) []llm.ToolSpec {
+		var out []llm.ToolSpec
+		for _, n := range names {
+			out = append(out, llm.ToolSpec{Name: n})
+		}
+		return out
+	}
+	all := offered("read_file", "edit_file", "explore_codebase", "ask_user", "artifact_write", "plan_submit", "todo_write")
+	for _, prompt := range []string{agent.DefaultSystemPrompt, agent.HeadlessSystemPrompt} {
+		if got := agent.PromptForTools(prompt, all); got != prompt {
+			t.Errorf("a rule was dropped although every tool is offered:\n%s", got)
+		}
+	}
+
+	got := agent.PromptForTools(agent.DefaultSystemPrompt, offered("read_file", "todo_write"))
+	for _, gone := range []string{"artifact_write", "plan_submit", "ask_user", "edit_file"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("the prompt still mentions %s, which is not offered:\n%s", gone, got)
+		}
+	}
+	for _, kept := range []string{"You are kode", "Prefer targeted read_file", "Keep responses technical", "relative/path.go:line", "use todo_write"} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("the prompt lost %q:\n%s", kept, got)
+		}
+	}
+}

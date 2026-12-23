@@ -131,6 +131,12 @@ agent:
   # default branch, else HEAD) or head (the current local HEAD).
   worktree_base_ref: "default"
 
+tools:
+  # Groups of tools offered to the model besides core. Every offered tool's
+  # schema goes with every request, so browser (about 2.3 KB) and debug (about
+  # 2.9 KB) are off by default. A project's .kode.yaml can only leave packs out.
+  packs: ["web", "artifacts"] # web | browser | debug | artifacts
+
 ui:
   # Renderer of an interactive session on a terminal: fullscreen (alternate
   # screen, mouse wheel scrolling, input pinned at the bottom) or classic

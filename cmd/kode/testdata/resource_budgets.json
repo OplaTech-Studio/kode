@@ -3,16 +3,48 @@
     {
       "mode": "print",
       "system_bytes": 1260,
-      "tool_schema_bytes": 17648,
-      "tools": 34,
-      "reason": "measured on main @ 1f8c3ef when the budget gate was added"
+      "tool_schema_bytes": 12518,
+      "tools": 20,
+      "reason": "measured when the browser and debug packs became opt-in, 27% below the 36-tool session before"
     },
     {
       "mode": "interactive",
       "system_bytes": 1336,
-      "tool_schema_bytes": 18742,
-      "tools": 36,
-      "reason": "measured on main @ 1f8c3ef when the budget gate was added"
+      "tool_schema_bytes": 13612,
+      "tools": 22,
+      "reason": "measured when the browser and debug packs became opt-in, 27% below the 36-tool session before"
+    }
+  ],
+  "packs": [
+    {
+      "pack": "core",
+      "tool_schema_bytes": 11665,
+      "tools": 18,
+      "reason": "measured when tools were split into packs"
+    },
+    {
+      "pack": "web",
+      "tool_schema_bytes": 1014,
+      "tools": 2,
+      "reason": "measured when tools were split into packs"
+    },
+    {
+      "pack": "browser",
+      "tool_schema_bytes": 2260,
+      "tools": 7,
+      "reason": "measured when tools were split into packs"
+    },
+    {
+      "pack": "debug",
+      "tool_schema_bytes": 2856,
+      "tools": 7,
+      "reason": "measured when tools were split into packs"
+    },
+    {
+      "pack": "artifacts",
+      "tool_schema_bytes": 1382,
+      "tools": 3,
+      "reason": "measured when tools were split into packs"
     }
   ],
   "binary": [

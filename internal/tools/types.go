@@ -233,6 +233,7 @@ type CoreOptions struct {
 	ReadTracker        *ReadTracker
 	Todos              *TodoStore
 	Checkpoints        *CheckpointStore
+	Selection          *Selection // which tools to offer; nil offers all
 	Approver           Approver
 	SandboxStatus      sandbox.Status
 	SelfExecutable     string

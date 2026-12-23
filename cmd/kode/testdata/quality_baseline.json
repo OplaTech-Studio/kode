@@ -376,7 +376,7 @@
     {
       "rule": "cognitive",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 154,
+      "value": 151,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -942,13 +942,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/slash:Router.handleDoctor",
-      "value": 49,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/slash:Router.handleMCP",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -1468,7 +1461,7 @@
     {
       "rule": "cyclomatic",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 80,
+      "value": 79,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1700,13 +1693,6 @@
       "rule": "cyclomatic",
       "key": "internal/sandbox:BuildSeatbeltProfile",
       "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/slash:Router.handleDoctor",
-      "value": 38,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2021,7 +2007,7 @@
     {
       "rule": "func-lines",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 505,
+      "value": 499,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

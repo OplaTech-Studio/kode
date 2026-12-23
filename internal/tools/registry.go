@@ -214,6 +214,7 @@ type Registry struct {
 	mu        sync.RWMutex
 	tools     map[string]Tool
 	truncator *Truncator
+	selection *Selection
 	fsState   *sharedFSState
 	closers   []func() error
 }
@@ -244,6 +245,7 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 	}
 	reg := NewRegistry(NewTruncator(truncOpts))
 	reg.fsState = st
+	reg.selection = opts.Selection
 	reg.closers = append(reg.closers, st.Close)
 
 	coreTools := []Tool{
@@ -271,7 +273,8 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 	return reg, nil
 }
 
-// Register adds t to the registry, rejecting duplicate or empty names.
+// Register adds t to the registry, rejecting duplicate or empty names. A tool
+// the session does not offer is left out: calling it is an unknown tool.
 func (r *Registry) Register(t Tool) error {
 	if t == nil {
 		return errors.New("tools: cannot register nil tool")
@@ -279,6 +282,9 @@ func (r *Registry) Register(t Tool) error {
 	name := strings.TrimSpace(t.Spec().Name)
 	if name == "" {
 		return errors.New("tools: tool name must not be empty")
+	}
+	if !r.selection.Offers(name) {
+		return nil
 	}
 
 	r.mu.Lock()

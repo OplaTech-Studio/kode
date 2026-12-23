@@ -336,6 +336,7 @@ func runInteractiveREPL(
 		EditAgentFile: newAgentEditorRunner(instance, prompter, runOnTerminal, nil),
 		SandboxStatus: &sbStatus,
 		SecretEnv:     opts.SecretEnv,
+		ToolPacks:     instance.toolSelection.Summary(),
 		CheckSQLite: func(checkCtx context.Context) error {
 			_, err := instance.StateDB.DB(checkCtx)
 			return err
@@ -347,17 +348,10 @@ func runInteractiveREPL(
 			if setupErr != nil {
 				return "", setupErr
 			}
-			if !completed {
-				return "setup cancelled (no files changed)", nil
-			}
-			if slashRouter != nil {
+			if completed && slashRouter != nil {
 				slashRouter.SetConfig(instance.Config)
 			}
-			out := "✓ " + summary
-			for _, n := range notes {
-				out += "\n  [info] " + n
-			}
-			return out, nil
+			return setupOutcome(summary, notes, completed), nil
 		},
 		CheckKey: func(checkCtx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
 			return checkProviderKey(checkCtx, opts.KeyCheckTransport, baseURL, key)
@@ -843,4 +837,12 @@ func drainSignals(ch <-chan os.Signal) {
 			return
 		}
 	}
+}
+
+// setupOutcome is what /setup prints when it ends.
+func setupOutcome(summary string, notes []string, completed bool) string {
+	if !completed {
+		return "setup cancelled (no files changed)"
+	}
+	return strings.Join(append([]string{"✓ " + summary}, notes...), "\n  [info] ")
 }

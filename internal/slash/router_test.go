@@ -432,6 +432,29 @@ func TestDoctorSandboxReportAndPermissionsCommand(t *testing.T) {
 	}
 }
 
+func TestDoctorShowsToolPacks(t *testing.T) {
+	t.Parallel()
+
+	for packs, want := range map[string]string{
+		"core, web; off: browser": "[ok] tool packs: core, web; off: browser",
+		"":                        "",
+	} {
+		sr := slash.NewRouter(slash.Options{
+			Models:    newTestLLMRouter(t, false),
+			Session:   &fakeSession{},
+			ToolPacks: packs,
+			LookPath:  func(string) (string, error) { return "", errors.New("not found") },
+		})
+		res, err := sr.Dispatch(context.Background(), "/doctor")
+		if err != nil {
+			t.Fatalf("/doctor: %v", err)
+		}
+		if want == "" && strings.Contains(res.Output, "tool packs") || !strings.Contains(res.Output, want) {
+			t.Errorf("packs %q: want %q in:\n%s", packs, want, res.Output)
+		}
+	}
+}
+
 func TestDoctorReportsSecretsInKodesEnvironment(t *testing.T) {
 	t.Parallel()
 

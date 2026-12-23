@@ -7,14 +7,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 // Resource budgets: every surface that grows with features is measured and
@@ -35,6 +39,15 @@ type promptBudget struct {
 	Reason          string `json:"reason"`
 }
 
+// packBudget is the size of one tool pack's schemas in a session that offers
+// every pack: what turning the pack on costs each request.
+type packBudget struct {
+	Pack            string `json:"pack"`
+	ToolSchemaBytes int    `json:"tool_schema_bytes"`
+	Tools           int    `json:"tools"`
+	Reason          string `json:"reason"`
+}
+
 type binaryBudget struct {
 	Platform        string `json:"platform"`
 	StrippedBytes   int64  `json:"stripped_bytes"`
@@ -44,6 +57,7 @@ type binaryBudget struct {
 
 type resourceBudgets struct {
 	Prompt []promptBudget `json:"prompt"`
+	Packs  []packBudget   `json:"packs"`
 	Binary []binaryBudget `json:"binary"`
 }
 
@@ -61,6 +75,11 @@ func readResourceBudgets(path string) (resourceBudgets, error) {
 	for _, p := range b.Prompt {
 		if p.Mode == "" || p.Reason == "" {
 			return resourceBudgets{}, fmt.Errorf("%s: prompt budget needs a mode and a reason: %+v", path, p)
+		}
+	}
+	for _, p := range b.Packs {
+		if p.Pack == "" || p.Reason == "" {
+			return resourceBudgets{}, fmt.Errorf("%s: pack budget needs a pack and a reason: %+v", path, p)
 		}
 	}
 	for _, p := range b.Binary {
@@ -122,6 +141,36 @@ func measurePromptSurface(body []byte, replace []string, prompt string) (promptS
 	return s, nil
 }
 
+// measurePacks sums the tool schemas of a captured chat request per pack.
+func measurePacks(body []byte) (map[string]promptSurface, error) {
+	var req struct {
+		Tools []json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, fmt.Errorf("decode request: %w", err)
+	}
+	packs := map[string]promptSurface{}
+	for _, raw := range req.Tools {
+		var spec struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		}
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			return nil, err
+		}
+		pack := tools.PackOf(spec.Function.Name)
+		if pack == "" {
+			return nil, fmt.Errorf("tool %q is in no pack: add it to packTools in internal/tools/packs.go", spec.Function.Name)
+		}
+		s := packs[pack]
+		s.Tools++
+		s.ToolSchemaBytes += len(raw)
+		packs[pack] = s
+	}
+	return packs, nil
+}
+
 // judgePromptBudget returns growth failures and stale (paid) budgets, and
 // the budget lowered to the measurement where it shrank.
 func judgePromptBudget(got promptSurface, b promptBudget) (failures, stale []string, lowered promptBudget) {
@@ -144,8 +193,9 @@ func judgePromptBudget(got promptSurface, b promptBudget) (failures, stale []str
 
 // captureFirstRequest runs kode against a fake model server and returns the
 // body of the first chat request, plus the strings that differ by machine.
-// It sets HOME, so it must not run in parallel with other tests.
-func captureFirstRequest(t *testing.T, printMode bool) ([]byte, []string) {
+// extraConfig is added to the user's config.yaml. It sets HOME, so it must not
+// run in parallel with other tests.
+func captureFirstRequest(t *testing.T, printMode bool, extraConfig string) ([]byte, []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var first []byte
@@ -176,6 +226,7 @@ func captureFirstRequest(t *testing.T, printMode bool) ([]byte, []string) {
 	}
 	t.Setenv("HOME", home)
 	writeTestProviderConfig(t, kodeHome, srv.URL)
+	appendConfig(t, kodeHome, extraConfig)
 
 	opts := cliOptions{CWD: repo, HomeDir: kodeHome}
 	stdin := typedPrompt + "\n"
@@ -209,7 +260,7 @@ func TestPromptSurfaceBudget(t *testing.T) {
 	}
 	var stale []string
 	for _, mode := range []string{"print", "interactive"} {
-		body, machine := captureFirstRequest(t, mode == "print")
+		body, machine := captureFirstRequest(t, mode == "print", "")
 		got, err := measurePromptSurface(body, machine, typedPrompt)
 		if err != nil {
 			t.Fatal(err)
@@ -231,17 +282,57 @@ func TestPromptSurfaceBudget(t *testing.T) {
 			}
 		}
 	}
-	if len(stale) == 0 {
-		return
-	}
-	if *updateResourceBudgets {
+	reportStaleBudgets(t, budgets, stale)
+}
+
+// reportStaleBudgets fails on budgets above what was measured, or lowers them
+// with -update-resource-budgets.
+func reportStaleBudgets(t *testing.T, budgets resourceBudgets, stale []string) {
+	t.Helper()
+	switch {
+	case len(stale) == 0:
+	case *updateResourceBudgets:
 		writeResourceBudgets(t, budgets)
-		t.Logf("lowered %d prompt budgets in %s", len(stale), resourceBudgetsPath)
-		return
+		t.Logf("lowered %d budgets in %s", len(stale), resourceBudgetsPath)
+	default:
+		for _, s := range stale {
+			t.Errorf("%s (go test ./cmd/kode -run Budget -update-resource-budgets)", s)
+		}
 	}
-	for _, s := range stale {
-		t.Errorf("%s (go test ./cmd/kode -run TestPromptSurfaceBudget -update-resource-budgets)", s)
+}
+
+func TestToolPackBudget(t *testing.T) {
+	// Not parallel: captureFirstRequest sets HOME.
+	budgets, err := readResourceBudgets(resourceBudgetsPath)
+	if err != nil {
+		t.Fatal(err)
 	}
+	body, _ := captureFirstRequest(t, false,
+		"tools:\n  packs: [web, browser, debug, artifacts]\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:1\n")
+	got, err := measurePacks(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stale []string
+	for i, b := range budgets.Packs {
+		m, ok := got[b.Pack]
+		if !ok {
+			t.Errorf("%s has a budget for pack %q, which offers no tool", resourceBudgetsPath, b.Pack)
+			continue
+		}
+		delete(got, b.Pack)
+		t.Logf("pack %s: %d tools, %d bytes", b.Pack, m.Tools, m.ToolSchemaBytes)
+		failures, s, lowered := judgePromptBudget(m, promptBudget{Mode: "pack " + b.Pack, ToolSchemaBytes: b.ToolSchemaBytes, Tools: b.Tools})
+		for _, f := range failures {
+			t.Error(f)
+		}
+		stale = append(stale, s...)
+		budgets.Packs[i].ToolSchemaBytes, budgets.Packs[i].Tools = lowered.ToolSchemaBytes, lowered.Tools
+	}
+	for _, pack := range slices.Sorted(maps.Keys(got)) {
+		t.Errorf("no budget for pack %q in %s; measured %d tools, %d bytes", pack, resourceBudgetsPath, got[pack].Tools, got[pack].ToolSchemaBytes)
+	}
+	reportStaleBudgets(t, budgets, stale)
 }
 
 func writeResourceBudgets(t *testing.T, b resourceBudgets) {

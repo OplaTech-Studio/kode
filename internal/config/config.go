@@ -94,6 +94,7 @@ type Config struct {
 	ProjectSkills   SkillsConfig      `yaml:"-"`
 	Log             LogConfig         `yaml:"log"`
 	Agent           AgentConfig       `yaml:"agent"`
+	Tools           ToolsConfig       `yaml:"tools"`
 	LSP             LSPConfig         `yaml:"lsp"`
 	Memory          MemoryConfig      `yaml:"memory"`
 	Web             WebConfig         `yaml:"web"`
@@ -626,6 +627,7 @@ func DefaultConfig() Config {
 		Agent: AgentConfig{
 			MaxTurnInputTokens: defaultMaxTurnInputTokens,
 		},
+		Tools:  ToolsConfig{Packs: []string{PackWeb, PackArtifacts}},
 		LSP:    LSPConfig{Enabled: true},
 		Memory: MemoryConfig{AutoRecall: true},
 		UI:     UIConfig{TUI: TUIFullscreen},
@@ -765,7 +767,8 @@ func overlayYAML(raw []byte, dst *Config, path string) error {
 // allow list. For models it may only pick one of the user's models.choices by
 // name, so provider, context window and pricing always come from the user's
 // config: a repository cannot stop compaction or hide what a session costs.
-// Its ask and deny rules are added to the user's.
+// Its ask and deny rules are added to the user's, and it can only leave tool
+// packs out.
 type projectConfig struct {
 	Models struct {
 		Main      projectModel `yaml:"main"`
@@ -782,6 +785,9 @@ type projectConfig struct {
 	Hooks  HooksConfig  `yaml:"hooks"`
 	Skills SkillsConfig `yaml:"skills"`
 	MCP    MCPConfig    `yaml:"mcp"`
+	Tools  struct {
+		Packs []string `yaml:"packs"`
+	} `yaml:"tools"`
 }
 
 type projectModel struct {
@@ -830,7 +836,7 @@ func overlayProjectFile(path string, dst *Config) error {
 	dec.KnownFields(true)
 	if err := dec.Decode(&proj); err != nil {
 		return fmt.Errorf("decode project config %s (a project .kode.yaml may only set models.<role>.model, "+
-			"permissions.ask_commands, permissions.deny_commands, permissions.deny_paths, permissions.deny_mcp_tools, hooks, skills.dirs and mcp; "+
+			"permissions.ask_commands, permissions.deny_commands, permissions.deny_paths, permissions.deny_mcp_tools, hooks, skills.dirs, tools.packs and mcp; "+
 			"put other settings in ~/.kode/config.yaml): %w", path, err)
 	}
 	for _, r := range []struct {
@@ -847,6 +853,7 @@ func overlayProjectFile(path string, dst *Config) error {
 			dst.Notices = append(dst.Notices, notice)
 		}
 	}
+	dst.Notices = append(dst.Notices, dst.Tools.keepOnly(proj.Tools.Packs)...)
 	dst.Permissions.AskCommands = append(dst.Permissions.AskCommands, proj.Permissions.AskCommands...)
 	dst.Permissions.DenyCommands = append(dst.Permissions.DenyCommands, proj.Permissions.DenyCommands...)
 	dst.Permissions.DenyPaths = append(dst.Permissions.DenyPaths, proj.Permissions.DenyPaths...)
@@ -1068,6 +1075,7 @@ func (c Config) Validate() error {
 
 	errs = append(errs, c.Remote.validate()...)
 	errs = append(errs, c.Web.Search.validate()...)
+	errs = append(errs, c.Tools.validate()...)
 
 	if !slices.Contains(validPermissionModes, c.Permissions.DefaultMode) {
 		errs = append(errs, fmt.Errorf("permissions.default_mode %q must be one of %v", c.Permissions.DefaultMode, validPermissionModes))

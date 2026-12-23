@@ -135,15 +135,7 @@ func TestFrozenPrefixIsDeterministicWithAllToolFamilies(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
-	cfgPath := filepath.Join(homeDir, "config.yaml")
-	raw, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	withMCP := fmt.Sprintf("%s\nmcp:\n  servers:\n    echo:\n      command: %q\n      args: [%q]\n", raw, self, mcpEchoServerSubcommand)
-	if err := os.WriteFile(cfgPath, []byte(withMCP), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	appendConfig(t, homeDir, fmt.Sprintf("tools:\n  packs: [web, browser, debug, artifacts]\nmcp:\n  servers:\n    echo:\n      command: %q\n      args: [%q]\n", self, mcpEchoServerSubcommand))
 
 	capture := func() ([]byte, []string) {
 		t.Helper()

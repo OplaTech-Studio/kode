@@ -119,6 +119,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		ReadTracker:         a.ReadTracker,
 		Todos:               a.Todos,
 		Checkpoints:         a.Checkpoints,
+		Selection:           a.toolSelection,
 		Approver:            approver,
 		SandboxStatus:       a.SandboxStatus,
 		SelfExecutable:      a.SelfExecutable,

@@ -96,8 +96,10 @@ type app struct {
 	Checkpoints    *tools.CheckpointStore
 	// maxSteps comes from --max-steps.
 	maxSteps int
-	Tools    *tools.Registry
-	toolsRef atomic.Pointer[tools.Registry]
+	// toolSelection is which tools the session offers the model.
+	toolSelection *tools.Selection
+	Tools         *tools.Registry
+	toolsRef      atomic.Pointer[tools.Registry]
 	// Files is the lazy workspace path cache backing the "@" mention menu.
 	Files *codeindex.FileList
 	// Index is the code index of the main worktree, for /doctor.
@@ -242,6 +244,7 @@ func newApp(opts cliOptions) (*app, error) {
 		commandRunner:     opts.CommandRunner,
 		backgroundStarter: opts.BackgroundStarter,
 		maxSteps:          opts.MaxSteps,
+		toolSelection:     tools.NewSelection(cfg.Tools),
 	}, nil
 }
 
@@ -477,7 +480,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	}
 	sess, err := agent.NewSession(agent.SessionOptions{
 		Prefix: agent.PrefixOptions{
-			BaseSystemPrompt: basePrompt,
+			BaseSystemPrompt: agent.PromptForTools(basePrompt, fullExec.Specs()),
 			HomeKodeDir:      a.Workspace.HomeDir,
 			UserHomeDir:      a.Workspace.UserHomeDir,
 			WorktreeRoot:     a.Workspace.WorktreeRoot,

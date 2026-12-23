@@ -149,6 +149,19 @@ func writeTestProviderConfig(t *testing.T, homeDir, baseURL string) {
 	}
 }
 
+// appendConfig adds YAML sections to the test user's config.yaml.
+func appendConfig(t *testing.T, homeDir, yaml string) {
+	t.Helper()
+	path := filepath.Join(homeDir, "config.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(raw, yaml...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunPrintModeStreamsOneShotResponse(t *testing.T) {
 	t.Parallel()
 
@@ -449,8 +462,8 @@ func TestREPLShiftTabCyclesPermissionModeAndToolsRegistered(t *testing.T) {
 	if err := instance.attachTools(context.Background(), nil, nil); err != nil {
 		t.Fatalf("attachTools: %v", err)
 	}
-	if got := len(instance.Tools.Specs()); got != 32 {
-		t.Fatalf("len(Tools.Specs()) = %d, want 32 tools (11 core + 2 codeindex + 2 memory + 1 artifact + 7 browser + 1 lsp + 7 debug + 1 skill; headless attach omits artifact_write and plan_submit)", got)
+	if got := len(instance.Tools.Specs()); got != 18 {
+		t.Fatalf("len(Tools.Specs()) = %d, want 18 tools (11 core + 2 codeindex + 2 memory + 1 artifact + 1 lsp + 1 skill; browser and debug are off by default and headless attach omits artifact_write and plan_submit)", got)
 	}
 	if _, statErr := os.Stat(instance.Workspace.StateDBPath); !errors.Is(statErr, fs.ErrNotExist) {
 		t.Fatalf("StateDBPath must remain uncreated until first index/memory call, stat err = %v", statErr)
@@ -1374,15 +1387,7 @@ func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {
 	}
 	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1")
 
-	cfgPath := filepath.Join(homeDir, "config.yaml")
-	rawCfg, err := os.ReadFile(cfgPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	withSearch := string(rawCfg) + "\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:18080\n"
-	if err := os.WriteFile(cfgPath, []byte(withSearch), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	appendConfig(t, homeDir, "tools:\n  packs: [web, browser, debug, artifacts]\nweb:\n  search:\n    provider: searxng\n    url: http://127.0.0.1:18080\n")
 
 	instance, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
 	if err != nil {
@@ -1396,7 +1401,7 @@ func TestWebSearchOptInRegistrationAndHeadlessDenial(t *testing.T) {
 		t.Fatalf("attachTools: %v", err)
 	}
 	if got := len(instance.Tools.Specs()); got != 33 {
-		t.Fatalf("len(Tools.Specs()) = %d, want 33 with web_search enabled (headless: no artifact_write or plan_submit)", got)
+		t.Fatalf("len(Tools.Specs()) = %d, want 33 with every pack and web_search on (headless: no artifact_write or plan_submit)", got)
 	}
 	if _, ok := instance.Tools.Get("web_search"); !ok {
 		t.Fatal("expected web_search tool registered when web.search is configured")

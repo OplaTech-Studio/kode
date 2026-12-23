@@ -157,6 +157,8 @@ type Options struct {
 	// SecretEnv is what startup did with the secrets exported in kode's
 	// environment; nil leaves the line out.
 	SecretEnv *config.SecretEnvStatus
+	// ToolPacks says which tools the session offers; empty leaves the line out.
+	ToolPacks string
 	Setup     func(context.Context) (string, error)
 	// CheckKey asks a provider once, with GET {baseURL}/models, whether it
 	// accepts key; nil skips the check.
@@ -616,24 +618,7 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 		}
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(r.opts.Config.Providers)) {
-		p := r.opts.Config.Providers[name]
-		if p.APIKey.IsEmpty() {
-			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set", name, redactURL(p.BaseURL), p.APIKeyEnv))
-		} else {
-			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.APIKeyEnv, p.CacheMode))
-		}
-	}
-	if ws := r.opts.Config.Web.Search; ws.Enabled() {
-		switch {
-		case ws.Provider != "searxng" && ws.APIKey.IsEmpty():
-			lines = append(lines, fmt.Sprintf("  [warn] web search %s: %s, api key %s is not set", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
-		case ws.APIKeyEnv != "" && !ws.APIKey.IsEmpty():
-			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s, api key from %s", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
-		default:
-			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s", ws.Provider, redactURL(ws.URL)))
-		}
-	}
+	lines = append(lines, r.providerDoctorLines()...)
 
 	if r.opts.CheckSQLite != nil {
 		shortDB := r.shortPath(r.opts.Workspace.StateDBPath)
@@ -677,6 +662,48 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 		lines = append(lines, line)
 	}
 
+	lines = append(lines, r.toolDoctorLines()...)
+	for _, notice := range r.opts.Skills.Notices() {
+		lines = append(lines, "  [warn] skills: "+ui.TermSafe(notice))
+	}
+	for _, notice := range r.opts.Agents.Notices() {
+		lines = append(lines, "  [warn] agents: "+ui.TermSafe(notice))
+	}
+	lines = append(lines, r.mcpDoctorLines()...)
+
+	return strings.Join(lines, "\n"), nil
+}
+
+// providerDoctorLines reports each model provider and the search provider.
+func (r *Router) providerDoctorLines() []string {
+	var lines []string
+	for _, name := range slices.Sorted(maps.Keys(r.opts.Config.Providers)) {
+		p := r.opts.Config.Providers[name]
+		if p.APIKey.IsEmpty() {
+			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set", name, redactURL(p.BaseURL), p.APIKeyEnv))
+		} else {
+			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.APIKeyEnv, p.CacheMode))
+		}
+	}
+	if ws := r.opts.Config.Web.Search; ws.Enabled() {
+		switch {
+		case ws.Provider != "searxng" && ws.APIKey.IsEmpty():
+			lines = append(lines, fmt.Sprintf("  [warn] web search %s: %s, api key %s is not set", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
+		case ws.APIKeyEnv != "" && !ws.APIKey.IsEmpty():
+			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s, api key from %s", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
+		default:
+			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s", ws.Provider, redactURL(ws.URL)))
+		}
+	}
+	return lines
+}
+
+// toolDoctorLines reports the tools offered to the model and the programs they use.
+func (r *Router) toolDoctorLines() []string {
+	var lines []string
+	if r.opts.ToolPacks != "" {
+		lines = append(lines, "  [ok] tool packs: "+r.opts.ToolPacks)
+	}
 	for _, bin := range []string{"zsh", "rg", "gofmt"} {
 		if path, err := r.opts.LookPath(bin); err == nil {
 			lines = append(lines, fmt.Sprintf("  [ok] tool %s: %s", bin, r.shortPath(path)))
@@ -693,12 +720,12 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 			}
 		}
 	}
-	for _, notice := range r.opts.Skills.Notices() {
-		lines = append(lines, "  [warn] skills: "+ui.TermSafe(notice))
-	}
-	for _, notice := range r.opts.Agents.Notices() {
-		lines = append(lines, "  [warn] agents: "+ui.TermSafe(notice))
-	}
+	return lines
+}
+
+// mcpDoctorLines reports every configured MCP server.
+func (r *Router) mcpDoctorLines() []string {
+	var lines []string
 	if r.opts.MCP != nil {
 		for _, st := range r.opts.MCP.Status() {
 			switch {
@@ -715,11 +742,10 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 			}
 		}
 	}
-
-	return strings.Join(lines, "\n"), nil
+	return lines
 }
 
-// indexDoctorLine summarizes the code index of the current worktree.
+// secretEnvDoctorLine says whether API keys are still in kode's environment.
 func secretEnvDoctorLine(st *config.SecretEnvStatus) string {
 	switch {
 	case st == nil:
@@ -737,6 +763,7 @@ func secretEnvDoctorLine(st *config.SecretEnvStatus) string {
 	}
 }
 
+// indexDoctorLine summarizes the code index of the current worktree.
 func indexDoctorLine(ctx context.Context, status func(context.Context) (codeindex.IndexStatus, error)) string {
 	st, err := status(ctx)
 	if err != nil {
