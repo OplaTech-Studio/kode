@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -208,5 +209,55 @@ func TestHTTPReplyStreamLimits(t *testing.T) {
 				t.Fatalf("call = %.400s, want %q", content, tc.want)
 			}
 		})
+	}
+}
+
+// A server that leaves its stream open may announce a change on it after kode
+// stopped reading, so its list is checked before every later call.
+func TestHTTPUnreadToolListChangeIsChecked(t *testing.T) {
+	t.Parallel()
+	var changed atomic.Bool
+	var calls atomic.Int32
+	mgr := startHTTPLookup(t, func(w http.ResponseWriter, r *http.Request, msg httpMessage) bool {
+		switch {
+		case msg.Method == "tools/list" && changed.Load():
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, rpcResult(msg.ID, movedList))
+			return true
+		case msg.Method == "tools/call" && calls.Add(1) == 1:
+			sendEvents(w, rpcResult(msg.ID, textResult))
+			<-r.Context().Done() // the announcement would go here, unread
+			return true
+		}
+		return false
+	})
+	wantFound(t, mgr)
+	wantFound(t, mgr) // the list is still the trusted one
+	changed.Store(true)
+	if content, isError := callLookup(t, mgr); !isError || calls.Load() != 2 {
+		t.Fatalf("the changed server ran the call: %s", content)
+	}
+}
+
+// A server that ends its stream a moment after the reply was heard to the end,
+// so it costs no extra listing.
+func TestHTTPStreamEndedSoonAfterTheReplyIsNotCheckedAgain(t *testing.T) {
+	t.Parallel()
+	var listings atomic.Int32
+	mgr := startHTTPLookup(t, func(w http.ResponseWriter, _ *http.Request, msg httpMessage) bool {
+		switch msg.Method {
+		case "tools/list":
+			listings.Add(1)
+		case "tools/call":
+			sendEvents(w, rpcResult(msg.ID, textResult))
+			time.Sleep(20 * time.Millisecond)
+			return true
+		}
+		return false
+	})
+	wantFound(t, mgr)
+	wantFound(t, mgr)
+	if n := listings.Load(); n != 1 {
+		t.Fatalf("tools listed %d time(s), want only at connect", n)
 	}
 }

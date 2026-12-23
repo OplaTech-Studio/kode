@@ -40,6 +40,10 @@ type httpClient struct {
 	scrub          func(string) string
 
 	nextID atomic.Int64
+	// leftStream is set once a reply stream had to be left before the server
+	// ended it. What the server says on it goes unread, a tools/list_changed
+	// too, so from then on every call leaves the tool list due for a check.
+	leftStream atomic.Bool
 
 	mu        sync.RWMutex
 	sessionID string
@@ -191,6 +195,9 @@ func (c *httpClient) call(ctx context.Context, method string, params any, out an
 		return err
 	}
 	c.captureSessionID(resp.Header)
+	if c.leftStream.Load() {
+		c.toolsChanged()
+	}
 
 	if env == nil { // a plain JSON reply
 		if err := json.Unmarshal(bytes.TrimSpace(resp.Body), &env); err != nil {
@@ -308,8 +315,9 @@ func (c *httpClient) captureSessionID(hdr http.Header) {
 
 // readReply returns the reply to wantID as soon as it arrives. A server may keep
 // the stream open after it, so stop cuts the stream trailingGrace later: long
-// enough for a tools/list_changed sent right behind the reply. Requests of the
-// server are answered meanwhile, since it may wait for the answer.
+// enough for a server to send a tools/list_changed behind the reply and end the
+// stream. Requests of the server are answered meanwhile, since it may wait for
+// the answer.
 func (c *httpClient) readReply(ctx context.Context, stop context.CancelFunc, body io.Reader, wantID int64) (*rpcEnvelope, error) {
 	var reply *rpcEnvelope
 	// The blank line ends a last event that the server left unterminated.
@@ -321,9 +329,7 @@ func (c *httpClient) readReply(ctx context.Context, stop context.CancelFunc, bod
 		}
 		switch {
 		case env.Method == "notifications/tools/list_changed":
-			if c.onToolsChanged != nil {
-				c.onToolsChanged()
-			}
+			c.toolsChanged()
 		case env.Method != "" && len(env.ID) > 0:
 			_ = c.postOnly(ctx, serverRequestReply(env)) // a server that misses it fails the call
 		case env.Method == "" && reply == nil:
@@ -334,6 +340,10 @@ func (c *httpClient) readReply(ctx context.Context, stop context.CancelFunc, bod
 		}
 	}
 	if reply != nil {
+		// Without [DONE] the scanner reports the end of the stream this way.
+		if !errors.Is(events.Err(), io.ErrUnexpectedEOF) {
+			c.leftStream.Store(true)
+		}
 		return reply, nil
 	}
 	// An MCP stream ends without the "[DONE]" the scanner waits for.
@@ -341,6 +351,12 @@ func (c *httpClient) readReply(ctx context.Context, stop context.CancelFunc, bod
 		return nil, c.scrubErr(err)
 	}
 	return nil, errors.New("SSE stream ended without matching JSON-RPC response")
+}
+
+func (c *httpClient) toolsChanged() {
+	if c.onToolsChanged != nil {
+		c.onToolsChanged()
+	}
 }
 
 func (c *httpClient) cleanPreview(raw string) string {
