@@ -156,6 +156,10 @@ var sedText = regexp.MustCompile(`(?s)^[aic](?:\\.|[^\\\n])*`)
 // sed's e command and e flag do: it holds only addresses, blocks, s and y
 // commands and commands that add, print, delete or move text.
 func isPlainSedScript(s string) bool {
+	// A script with a part kode cannot read may hold any command there.
+	if strings.ContainsAny(s, oneWord+anyWords) {
+		return false
+	}
 	for {
 		s = strings.TrimLeft(s, " \t\n;{}")
 		if s == "" {

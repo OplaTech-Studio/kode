@@ -481,3 +481,45 @@ func TestShellDenyRulesDoNotListAGlobThatMayRunLater(t *testing.T) {
 		))
 	}
 }
+
+// A quoted variable behind plain text or "--" cannot be an option, and one
+// that starts with other text cannot be an operand a rule names.
+func TestShellDenyRulesAskOnlyWhereAVariableCouldCompleteThem(t *testing.T) {
+	t.Parallel()
+	for _, perm := range []config.PermissionsConfig{
+		{DefaultMode: "auto", DenyCommands: []string{"rm -rf", "git reset --hard", "git push origin main"}},
+		{DefaultMode: "auto", AskCommands: []string{"rm -rf", "git reset --hard", "git push origin main"}},
+	} {
+		f := newFixture(t, perm, true)
+		runShellCases(t, f, allow(
+			`rm -f "gen/$name.js"`,
+			`rm "src/$f"`,
+			`rm -f ./"$f"`,
+			`rm -f 'src/'"$f"`,
+			`rm -f -- "$f"`,
+			`rm -- "$f"`,
+			`rm -f -- $f`,
+			`rm -- *.txt`,
+			`git reset -- "$f"`,
+			`git log "v$n"`,
+		))
+		runShellCases(t, f, ask(
+			`rm "$f"`,
+			`rm -f "$dir/x"`,
+			`rm "-$f"`,
+			`rm "--$f"`,
+			`rm -f $f`,
+			`rm "src/"$f`,
+			`rm "src/$@"`,
+			`rm -f "a"$=f`,
+			`git reset "$f"`,
+			`git reset --h"$x"`,
+			`git push origin "m$x"`,
+			`git push "$remote" main`,
+			`git push -- "$remote" main`,
+			`sudo -- rm "$f"`,
+		))
+		// A script with a variable in it is still not plain.
+		runShellCases(t, f, ask(`sed "1a $x" a.txt`, `sed "s/a/b/;$x" a.txt`, `sed "-n$x" a.txt`))
+	}
+}

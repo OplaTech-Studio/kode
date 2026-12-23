@@ -206,24 +206,39 @@ const (
 
 // heldWord is what stands in callWords.held for w, a word kode cannot read.
 func heldWord(w *syntax.Word) string {
+	if expands, _ := zshExpands(w); expands {
+		return anyWords // "=x" is a path and "$=x" several words
+	}
 	var prefix strings.Builder
-	quoted := false
+	quoted, plain := false, true // plain: still in the text the word starts with
+	add := func(text string) {
+		if plain {
+			prefix.WriteString(text)
+		}
+	}
 	for _, part := range w.Parts {
 		switch p := part.(type) {
 		case *syntax.Lit:
 			if hasActive(p.Value, "*?[{") {
 				return anyWords
 			}
-			if !quoted {
-				prefix.WriteString(unescape(p.Value, ""))
-			}
+			add(unescape(p.Value, ""))
 		case *syntax.SglQuoted:
 			quoted = true
+			text, ok := quotedText(p)
+			plain = plain && ok
+			add(text)
 		case *syntax.DblQuoted:
 			if isList(p) {
 				return anyWords
 			}
 			quoted = true
+			for _, inner := range p.Parts {
+				lit, ok := inner.(*syntax.Lit)
+				if plain = plain && ok; plain {
+					add(unescape(lit.Value, "$`\"\\\n"))
+				}
+			}
 		default:
 			return anyWords // unquoted, it may vanish or become several words
 		}

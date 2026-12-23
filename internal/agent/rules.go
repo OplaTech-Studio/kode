@@ -483,7 +483,49 @@ func gitPaths(text string) []string {
 // rules. Deny and ask rules share it, so deny is never the weaker of the two.
 func (c callWords) mayHide(rules [][]string) bool {
 	return slices.ContainsFunc(rules, func(rule []string) bool {
-		return (c.gaps || c.patternFits(rule)) && c.namesCommandOf(rule)
+		calls := c.callsOf(rule)
+		if len(calls) > 0 && c.patternFits(rule) {
+			return true
+		}
+		return c.gaps && slices.ContainsFunc(calls, func(words []string) bool { return completes(words, rule) })
+	})
+}
+
+// completes reports whether the words kode cannot read could supply what rule
+// still needs; words are those of a call from the name of rule's command on. A
+// flag needs a word that may start with "-" and stands before "--", an operand
+// a word whose plain start the operand shares.
+func completes(words, rule []string) bool {
+	var readable, starts []string
+	options, anyFlag := true, false
+	for _, w := range words {
+		if !unreadableWord(w) {
+			options = options && w != "--"
+			readable = append(readable, w)
+			continue
+		}
+		start, one := strings.CutSuffix(w, oneWord)
+		if !one {
+			start = ""
+		}
+		starts = append(starts, start)
+		switch name, _, attached := strings.Cut(start, "="); {
+		case !options:
+		case attached && strings.HasPrefix(name, "-"):
+			readable = append(readable, name) // that option and no other
+		default:
+			anyFlag = anyFlag || start == "" || start[0] == '-'
+		}
+	}
+	want, have := shapeOf(rule), shapeOf(readable)
+	for flag := range want.flags {
+		if !have.flags[flag] && !anyFlag {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(want.pos, func(operand string) bool {
+		return !slices.Contains(have.pos, operand) &&
+			!slices.ContainsFunc(starts, func(start string) bool { return strings.HasPrefix(operand, start) })
 	})
 }
 
@@ -495,15 +537,15 @@ func (c callWords) patternFits(rule []string) bool {
 	})
 }
 
-// namesCommandOf reports whether a readable word names the command of rule
-// where it may run: not as an argument of a program that only reads its
+// callsOf returns the call from each readable word that names the command of
+// rule where it may run: not as an argument of a program that only reads its
 // arguments, and for a tool whose first word picks the subcommand, not with a
 // readable subcommand other than the rule's ("git commit -m $MSG" is never a
 // push).
-func (c callWords) namesCommandOf(rule []string) bool {
+func (c callWords) callsOf(rule []string) (calls [][]string) {
 	views := ruleViews(c.held)
 	if len(views) == 0 {
-		return false
+		return nil
 	}
 	words := c.held
 	if program := len(words) - len(views[len(views)-1]); onlyReadsArguments(normCmd(words[program])) {
@@ -511,10 +553,10 @@ func (c callWords) namesCommandOf(rule []string) bool {
 	}
 	for j, word := range words {
 		if normCmd(word) == normCmd(rule[0]) && !otherSubcommand(c.held[j:], rule) {
-			return true
+			calls = append(calls, c.held[j:])
 		}
 	}
-	return false
+	return calls
 }
 
 // onlyReadsArguments reports whether cmd runs none of its arguments.
