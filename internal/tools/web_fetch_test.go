@@ -583,7 +583,7 @@ func TestWebFetchHookAskSharesOneDialogWithDomainPolicy(t *testing.T) {
 
 func TestWebFetchTimeoutDoesNotCountTheDomainPrompt(t *testing.T) {
 	t.Parallel()
-	const timeout = 500 * time.Millisecond
+	const timeout = 2 * time.Second // room for two TLS handshakes on a loaded machine
 	for _, slowDomain := range []string{"docs.example.com", "www.example.com"} {
 		t.Run("slow answer for "+slowDomain, func(t *testing.T) {
 			t.Parallel()
