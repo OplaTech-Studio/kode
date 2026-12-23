@@ -46,6 +46,7 @@ type printInput struct {
 	// piped is what standard input held, attached to the prompt as data.
 	piped  string
 	images []llm.Image
+	schema *answerSchema
 }
 
 // printPromptArg joins the -p value and the words after it into the prompt,
@@ -60,7 +61,7 @@ func printPromptArg(value string, rest []string) (prompt string, readStdin bool)
 
 // readPrintInput reads what the -p run of opts sends besides the command line.
 func readPrintInput(ctx context.Context, opts cliOptions, stdin io.Reader, status *ui.Renderer, userHome string) (printInput, error) {
-	in := printInput{prompt: opts.PrintPrompt}
+	in := printInput{prompt: opts.PrintPrompt, schema: opts.AnswerSchema}
 	for _, path := range opts.Images {
 		img, ok := readImageFile(path, userHome)
 		if !ok {
@@ -151,8 +152,9 @@ func readPipedInput(ctx context.Context, r io.Reader, wait time.Duration) (strin
 	return colorCodes.ReplaceAllString(strings.ToValidUTF8(string(res.data), "\uFFFD"), ""), nil
 }
 
-// expand resolves the prompt's slash command and @-mentions, names the images
-// and attaches the piped input, in which neither has a meaning.
+// expand resolves the prompt's slash command and @-mentions, adds what the
+// model must know about the images and the schema, and attaches the piped
+// input, in which commands and mentions have no meaning.
 func (in printInput) expand(ctx context.Context, instance *app, status *ui.Renderer, activity *ui.Activity) (string, error) {
 	prompt, err := expandOneShotPrompt(ctx, instance, status, activity, in.prompt)
 	if err != nil {
@@ -160,6 +162,9 @@ func (in printInput) expand(ctx context.Context, instance *app, status *ui.Rende
 	}
 	for i := range in.images {
 		prompt += fmt.Sprintf("\n[Image #%d]", i+1)
+	}
+	if in.schema != nil {
+		prompt += in.schema.instruction()
 	}
 	if strings.TrimSpace(in.piped) != "" {
 		prompt += tools.PipedInputBlock(in.piped)

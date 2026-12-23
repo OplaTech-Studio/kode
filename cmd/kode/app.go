@@ -47,7 +47,8 @@ type cliOptions struct {
 	HomeDir       string
 	ModelOverride string
 	PrintPrompt   string
-	Images        []string // --image paths, attached to the -p prompt
+	Images        []string      // --image paths, attached to the -p prompt
+	AnswerSchema  *answerSchema // --json-schema
 	// ReadStdin (a lone - at the end of a -p command) reads standard input to
 	// its end, however long that takes.
 	ReadStdin    bool

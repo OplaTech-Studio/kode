@@ -512,6 +512,22 @@ type Loop struct {
 	autoRecall   bool
 	budgetNotes  bool
 	lifecycle    LifecycleHooks
+	// answerSchema is sent as the response format; see RequireSchema.
+	answerSchema json.RawMessage
+}
+
+// RequireSchema asks the provider, from the next turn on, for answers that
+// match a JSON Schema. The caller still has to check them.
+func (l *Loop) RequireSchema(schema json.RawMessage) { l.answerSchema = schema }
+
+func (l *Loop) chatRequest(prefix PrefixSnapshot, history []llm.Message, spec config.ModelSpec) llm.ChatRequest {
+	return llm.ChatRequest{
+		Model:           spec.Model,
+		Messages:        prefix.MessagesWithHistory(historyForModel(history, spec.Vision)),
+		Tools:           prefix.ToolsClone(),
+		ReasoningEffort: spec.ReasoningEffort,
+		ResponseSchema:  l.answerSchema,
+	}
 }
 
 // NewLoop constructs a ReAct Loop.
@@ -693,12 +709,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			hooks.OnStepStart(step)
 		}
 
-		resp, err := client.StreamChat(execCtx, llm.ChatRequest{
-			Model:           spec.Model,
-			Messages:        prefix.MessagesWithHistory(historyForModel(workHistory, spec.Vision)),
-			Tools:           prefix.ToolsClone(),
-			ReasoningEffort: spec.ReasoningEffort,
-		}, hooks.OnStreamDelta)
+		resp, err := client.StreamChat(execCtx, l.chatRequest(prefix, workHistory, spec), hooks.OnStreamDelta)
 		if err != nil {
 			return fail(err)
 		}

@@ -89,6 +89,9 @@ func printUsage(w io.Writer) {
 		"answers once and exits.\n\nFlags:\n"+
 		"  -p, --print <prompt>          Answer one prompt without a session and exit\n"+
 		"      --output-format <format>  Format -p output as text (default), json or stream-json\n"+
+		"      --json-schema <schema>    Make the -p answer one line of JSON that matches this\n"+
+		"                                JSON Schema; exit 1 when it still does not after one\n"+
+		"                                correction\n"+
 		"      --image <file>            Attach a PNG, JPEG, GIF or WebP image to the -p prompt;\n"+
 		"                                repeatable, needs a model with vision: true\n"+
 		"      --resume [id|latest]      Resume a saved session for the current directory\n"+
@@ -183,6 +186,10 @@ func parseFlags(args []string) (cliOptions, error) {
 		opts.Images = append(opts.Images, v)
 		return nil
 	})
+	fs.Func("json-schema", "make the -p answer JSON that matches this schema", func(v string) (err error) {
+		opts.AnswerSchema, err = parseAnswerSchema(v)
+		return err
+	})
 	fs.StringVar(&opts.ResumeSession, "resume", "", "resume a saved session for cwd")
 	fs.StringVar(&opts.ModelOverride, "model", "", "override main model name for this session")
 	fs.StringVar(&opts.CWD, "cwd", "", "override working directory")
@@ -218,6 +225,9 @@ func parseFlags(args []string) (cliOptions, error) {
 	}
 	if len(opts.Images) > 0 && opts.PrintPrompt == "" {
 		return cliOptions{}, errors.New("--image needs -p/--print; in a session, paste the image or its path")
+	}
+	if opts.AnswerSchema != nil && opts.PrintPrompt == "" {
+		return cliOptions{}, errors.New("--json-schema needs -p/--print")
 	}
 	// A plain argument opens the session with it as the first message; after
 	// -p the words that follow belong to the one-shot prompt.

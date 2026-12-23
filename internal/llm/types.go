@@ -113,6 +113,9 @@ type ChatRequest struct {
 	MaxTokens   int
 	// ReasoningEffort is sent as reasoning_effort when non-empty.
 	ReasoningEffort string
+	// ResponseSchema, when set, asks for an answer that matches this JSON
+	// Schema. A provider that cannot do so answers as if it were not set.
+	ResponseSchema json.RawMessage
 }
 
 // ChatResponse holds the complete validated assistant message and final usage metrics

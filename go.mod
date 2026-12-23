@@ -6,6 +6,7 @@ toolchain go1.27.5
 
 require (
 	github.com/fzipp/gocyclo v0.6.0
+	github.com/google/jsonschema-go v0.4.4
 	github.com/landlock-lsm/go-landlock v0.11.2
 	github.com/rivo/uniseg v0.4.7
 	github.com/tree-sitter/go-tree-sitter v0.25.0

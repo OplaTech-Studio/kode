@@ -50,15 +50,15 @@
   "binary": [
     {
       "platform": "darwin/arm64",
-      "stripped_bytes": 25308354,
+      "stripped_bytes": 25903618,
       "max_drift_percent": 2,
-      "reason": "measured on this change merged with main @ f01f073 (go1.27.5, -trimpath -ldflags '-s -w'): 0.3 MB came with main since 1f8c3ef, 0.4 MB with this change, which brings golang.org/x/text case folding and normalization so deny_paths compares names as a macOS volume does"
+      "reason": "measured with --json-schema (go1.27.5, -trimpath -ldflags '-s -w'): 0.3 MB for github.com/google/jsonschema-go, half of what the validator already in the module graph would add, and 0.3 MB for the tool packs and the other -p flags since f01f073"
     },
     {
       "platform": "linux/amd64",
-      "stripped_bytes": 26795984,
+      "stripped_bytes": 27391248,
       "max_drift_percent": 2,
-      "reason": "measured on ubuntu-latest in CI run 51373757472 (go1.27.5, -trimpath -ldflags '-s -w'): the growth came with main since 1f8c3ef and with golang.org/x/text case folding and normalization, which deny_paths needs to compare names as the volume does"
+      "reason": "the ubuntu-latest measurement of CI run 51373757472 plus the 0.6 MB this change and its predecessors added on darwin/arm64 (jsonschema-go, tool packs, -p flags); not yet measured on Linux itself"
     }
   ]
 }

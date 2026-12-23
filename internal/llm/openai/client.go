@@ -146,7 +146,12 @@ func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent fu
 		return nil
 	}, retryOpts...)
 	if err != nil {
-		return llm.ChatResponse{}, apiError(ctx, err, req.Model)
+		err = apiError(ctx, err, req.Model)
+		if len(req.ResponseSchema) > 0 && refusesResponseFormat(err) {
+			req.ResponseSchema = nil
+			return c.StreamChat(ctx, req, onEvent)
+		}
+		return llm.ChatResponse{}, err
 	}
 	return finalResp, nil
 }
@@ -491,7 +496,37 @@ type wireChatRequest struct {
 	MaxTokens     int               `json:"max_tokens,omitempty"`
 	// Sent only when the user chose a level, so providers without it never
 	// see an unknown field.
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	ReasoningEffort string              `json:"reasoning_effort,omitempty"`
+	ResponseFormat  *wireResponseFormat `json:"response_format,omitempty"`
+}
+
+type wireResponseFormat struct {
+	Type       string         `json:"type"`
+	JSONSchema wireJSONSchema `json:"json_schema"`
+}
+
+type wireJSONSchema struct {
+	Name   string          `json:"name"`
+	Schema json.RawMessage `json:"schema"`
+}
+
+func responseFormat(schema json.RawMessage) *wireResponseFormat {
+	if len(schema) == 0 {
+		return nil
+	}
+	return &wireResponseFormat{Type: "json_schema", JSONSchema: wireJSONSchema{Name: "answer", Schema: schema}}
+}
+
+// refusesResponseFormat reports whether err is a provider's refusal of the
+// response format, which not every provider or model knows.
+func refusesResponseFormat(err error) bool {
+	api, ok := errors.AsType[*llm.APIError](err)
+	if !ok || api.StatusCode != http.StatusBadRequest && api.StatusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	body := strings.ToLower(api.Status.Body)
+	return strings.Contains(body, "response_format") || strings.Contains(body, "json_schema") ||
+		strings.Contains(body, "response format") || strings.Contains(body, "response mime type")
 }
 
 func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
@@ -589,6 +624,7 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 		Temperature:     req.Temperature,
 		MaxTokens:       req.MaxTokens,
 		ReasoningEffort: req.ReasoningEffort,
+		ResponseFormat:  responseFormat(req.ResponseSchema),
 	}
 	encoded, err := json.Marshal(wireReq)
 	if err != nil {
