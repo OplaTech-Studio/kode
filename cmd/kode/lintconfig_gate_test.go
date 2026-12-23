@@ -27,8 +27,7 @@ func readLintLeaves(raw []byte) (lintLeaves, error) {
 		return nil, err
 	}
 	leaves := lintLeaves{}
-	leaves.add("", cfg)
-	return leaves, nil
+	return leaves, leaves.add("", cfg)
 }
 
 func jsonText(v any) string {
@@ -40,16 +39,23 @@ func jsonText(v any) string {
 }
 
 // add records the settings under one path. An empty map or list is a setting
-// too: a second key that differs only in case would otherwise empty a list
-// unseen.
-func (l lintLeaves) add(path string, v any) {
+// too: it can take the place of a default. golangci-lint ignores the case of a
+// key and splits it on its dots, so a key that is not written the way it is
+// read is an error, not a second setting.
+func (l lintLeaves) add(path string, v any) error {
 	switch v := v.(type) {
 	case map[string]any:
 		if len(v) == 0 {
 			l[path+"={}"] = true
 		}
 		for k, child := range v {
-			l.add(strings.TrimPrefix(path+"."+k, "."), child)
+			if k != strings.ToLower(k) || strings.Contains(k, ".") {
+				return fmt.Errorf("key %q under %q: golangci-lint ignores case and splits on dots, "+
+					"so write it lower-case and nested", k, path)
+			}
+			if err := l.add(strings.TrimPrefix(path+"."+k, "."), child); err != nil {
+				return err
+			}
 		}
 	case []any:
 		if len(v) == 0 {
@@ -61,6 +67,7 @@ func (l lintLeaves) add(path string, v any) {
 	default:
 		l[path+"="+jsonText(v)] = true
 	}
+	return nil
 }
 
 var (
@@ -269,7 +276,6 @@ func TestRatchetRejectsLooserLinterConfig(t *testing.T) {
 		{"laxer generated-file detection", "    warn-unused: true\n", "    warn-unused: true\n    generated: lax\n", nil, `+ linters.exclusions.generated="lax"`},
 		{"file left out of an import rule", "            - \"**/x/*.go\"\n", "            - \"**/x/*.go\"\n            - \"!**/x/y.go\"\n", nil,
 			`+ linters.settings.depguard.rules.pure.files[]=`},
-		{"key in capitals", "linters:\n  enable:", "Linters:\n  Enable: []\nlinters:\n  enable:", nil, "+ Linters.Enable=[]"},
 		{"path excluded", "      - generated\n", "      - generated\n      - internal/ui\n", nil, "+ linters.exclusions.paths[]="},
 		{"exclusion rule added", "      - path: ^cmd/\n", "      - text: unused\n        linters: [unparam]\n      - path: ^cmd/\n", nil, "+ linters.exclusions.rules[]="},
 		{"exclusion widened to more linters", "          - forbidigo\n", "          - forbidigo\n          - unparam\n", nil, "+ linters.exclusions.rules[]="},
@@ -296,6 +302,29 @@ func TestRatchetRejectsLooserLinterConfig(t *testing.T) {
 			got := lintChange(t, lintFixture, strings.Replace(lintFixture, tc.old, tc.new, 1), tc.allow)
 			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 				t.Fatalf("judged %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// golangci-lint splits a key on its dots and ignores its case, so such a key
+// takes the place of a setting that the ratchet goes on reading as unchanged.
+func TestRatchetRejectsKeysTheLinterReadsDifferently(t *testing.T) {
+	t.Parallel()
+
+	for name, edit := range map[string][2]string{
+		"dotted key at the top": {"formatters:\n", "\"linters.enable\": [noctx]\nformatters:\n"},
+		"dotted key inside":     {"  disable:\n", "  \"settings.unparam\": {check-exported: false}\n  disable:\n"},
+		"rule name in capitals": {"      rules:\n", "      rules:\n        Pure: {files: [\"**/y/*.go\"]}\n"},
+		"section in capitals":   {"linters:\n  enable:", "Linters:\n  Enable: []\nlinters:\n  enable:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if !strings.Contains(lintFixture, edit[0]) {
+				t.Fatalf("the fixture has no %q", edit[0])
+			}
+			if _, err := readLintLeaves([]byte(strings.Replace(lintFixture, edit[0], edit[1], 1))); err == nil {
+				t.Error("read without complaint")
 			}
 		})
 	}
