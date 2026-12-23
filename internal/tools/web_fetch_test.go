@@ -580,3 +580,40 @@ func TestWebFetchHookAskSharesOneDialogWithDomainPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestWebFetchTimeoutDoesNotCountTheDomainPrompt(t *testing.T) {
+	t.Parallel()
+	const timeout = 500 * time.Millisecond
+	for _, slowDomain := range []string{"docs.example.com", "www.example.com"} {
+		t.Run("slow answer for "+slowDomain, func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Host == "docs.example.com" {
+					http.Redirect(w, r, "https://www.example.com/", http.StatusFound)
+					return
+				}
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = w.Write([]byte("hello"))
+			}))
+			t.Cleanup(srv.Close)
+			ip := []netip.Addr{netip.MustParseAddr("93.184.216.34")}
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.WebClient = newPublicWebClient(srv, map[string][]netip.Addr{"docs.example.com": ip, "www.example.com": ip}, timeout, 0)
+				o.Approver = &fakeWebApprover{
+					fakeApprover: fakeApprover{interactive: true},
+					onWeb: func(p ui.WebPrompt) (ui.ApprovalResult, error) {
+						if p.Domain == slowDomain {
+							time.Sleep(timeout + 100*time.Millisecond) // the person reads the dialog
+						}
+						return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+					},
+				}
+			})
+			out, err := reg.Execute(context.Background(), "web_fetch", mustJSON(t, map[string]any{"url": "https://docs.example.com/"}))
+			if err != nil || out.IsError || !strings.Contains(out.Content, "hello") {
+				t.Errorf("web_fetch after a slow approval: out=%q err=%v", out.Content, err)
+			}
+		})
+	}
+}

@@ -792,3 +792,123 @@ func TestCheckpointProjectRetentionPrunesOldManyAndOversizedSessions(t *testing.
 		}
 	})
 }
+
+// A restore goes back to the bytes from before the turn, so whatever someone
+// else saved between two of kode's writes of that turn would be lost.
+func TestCheckpointRewindRefusesFileChangedBetweenTwoWritesOfOneTurn(t *testing.T) {
+	t.Parallel()
+	const sessID = "01950000-0000-7000-8000-000000000009"
+	for _, tc := range []struct {
+		name       string
+		before     string // content before the turn; empty when kode creates the file
+		saved      string // content on disk between the two writes; empty when deleted
+		restorable bool
+		after      string // content once the restore has run
+	}{
+		{"user edit", "v0\n", "v1\nUSER\n", false, "v2\nUSER\n"},
+		{"user edit of a file the turn created", "", "v1\nUSER\n", false, "v2\nUSER\n"},
+		{"user delete", "v0\n", "", false, "v2\n"},
+		{"nothing in between", "v0\n", "v1\n", true, "v0\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env, reg, _ := newCheckpointTestRegistry(t, tools.CheckpointOptions{})
+			path := filepath.Join(env.ws.WorktreeRoot, "a.go")
+			reg.BeginTurn(sessID, 1)
+			if tc.before != "" {
+				writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", tc.before)
+				execToolOK(t, reg, "read_file", map[string]any{"path": "a.go"})
+			}
+			execToolOK(t, reg, "write_file", map[string]any{"path": "a.go", "content": "v1\n"})
+			if tc.saved == "" {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				execToolOK(t, reg, "write_file", map[string]any{"path": "a.go", "content": "v2\n"})
+			} else {
+				writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", tc.saved)
+				execToolOK(t, reg, "read_file", map[string]any{"path": "a.go"})
+				execToolOK(t, reg, "edit_file", map[string]any{"path": "a.go", "old_text": "v1", "new_text": "v2"})
+			}
+			reg.EndTurn()
+
+			plan, err := reg.PlanRestore(sessID, 1)
+			if err != nil {
+				t.Fatalf("PlanRestore: %v", err)
+			}
+			if len(plan.Files) != 1 || plan.Files[0].Restorable != tc.restorable {
+				t.Errorf("plan = %+v, want one file with restorable=%v", plan.Files, tc.restorable)
+			}
+			if _, err := reg.ExecuteRestore(context.Background(), plan, false); err != nil {
+				t.Fatalf("ExecuteRestore: %v", err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != tc.after {
+				t.Errorf("a.go after restore = %q (err %v), want %q", got, err, tc.after)
+			}
+		})
+	}
+}
+
+// Ctrl+C during a hook leaves kode's write, as the formatter rewrote it, on
+// disk: that is exactly what the user now wants to rewind. The agent never got
+// the result, so it still has to read the file again.
+func TestCheckpointRewindAfterInterruptedHookKeepsFileRestorable(t *testing.T) {
+	t.Parallel()
+	const sessID = "01950000-0000-7000-8000-00000000000b"
+	const formatted = "v1 formatted\n"
+	for _, tc := range []struct {
+		name  string
+		hooks config.HooksConfig
+	}{
+		{"post_edit", config.HooksConfig{PostEdit: []config.PostEditHook{
+			{Name: "fmt", Glob: "*.go", Command: []string{"fmt-hook"}},
+			{Name: "lint", Glob: "*.go", Command: []string{"slow-hook"}},
+		}}},
+		{"PostToolUse", config.HooksConfig{PostToolUse: []config.LifecycleHook{
+			{Name: "fmt-and-lint", Matcher: "write_file", Command: []string{"slow-hook"}},
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			env.cfg.Hooks = tc.hooks
+			path := filepath.Join(env.ws.WorktreeRoot, "a.go")
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", "v0\n")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.Checkpoints = tools.NewCheckpointStore(tools.CheckpointOptions{Dir: filepath.Join(env.ws.ProjectStateDir, "checkpoints")})
+				o.Runner = func(hookCtx context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+					writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", formatted)
+					if spec.Path != "slow-hook" {
+						return procgroup.Result{}, nil
+					}
+					cancel() // the user presses Ctrl+C
+					<-hookCtx.Done()
+					return procgroup.Result{}, hookCtx.Err()
+				}
+			})
+			reg.BeginTurn(sessID, 1)
+			execToolOK(t, reg, "read_file", map[string]any{"path": "a.go"})
+			if _, err := reg.Execute(ctx, "write_file", mustJSON(t, map[string]any{"path": "a.go", "content": "v1   formatted\n"})); err == nil {
+				t.Fatal("the interrupted call returned no error")
+			}
+			reg.EndTurn()
+
+			out, err := reg.Execute(context.Background(), "edit_file", mustJSON(t, map[string]any{"path": "a.go", "old_text": "v1", "new_text": "v2"}))
+			if err != nil || !out.IsError {
+				t.Errorf("edit_file without a re-read: out=%+v err=%v, want a refusal", out, err)
+			}
+			plan, err := reg.PlanRestore(sessID, 1)
+			if err != nil || len(plan.Files) != 1 || !plan.Files[0].Restorable {
+				t.Fatalf("plan = %+v (err %v), want a.go restorable", plan.Files, err)
+			}
+			if _, err := reg.ExecuteRestore(context.Background(), plan, false); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "v0\n" {
+				t.Errorf("a.go after restore = %q (err %v), want v0", got, err)
+			}
+		})
+	}
+}

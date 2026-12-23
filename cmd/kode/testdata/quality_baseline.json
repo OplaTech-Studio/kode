@@ -1121,13 +1121,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:Registry.runPostToolUse",
-      "value": 32,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/tools:TestBackgroundRedTeamKillAndCloseReapDetachedGrandchildAndRejectForeignPIDs",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -2045,15 +2038,8 @@
     },
     {
       "rule": "file-lines",
-      "key": "internal/tools/checkpoint.go",
-      "value": 1589,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
       "key": "internal/tools/hooks.go",
-      "value": 1725,
+      "value": 1577,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

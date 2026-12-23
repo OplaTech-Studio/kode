@@ -127,10 +127,10 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}, nil
 	}
 	preStr := string(preBytes)
-	if out := validateUniqueOldText(relPath, preStr, args.OldText); out != nil {
-		return *out, nil
+	previewNew, matchErr := replaceUniqueText(relPath, preStr, args.OldText, args.NewText)
+	if matchErr != nil {
+		return *matchErr, nil
 	}
-	previewNew := strings.Replace(preStr, args.OldText, args.NewText, 1)
 
 	if decision == agent.DecisionAsk {
 		denyOut, err := t.state.promptEditApproval(ctx, ac, "edit_file", relPath, preStr, previewNew)
@@ -155,11 +155,8 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 				IsError: true,
 			}
 		}
-		diskStr := string(diskBytes)
-		if out := validateUniqueOldText(relPath, diskStr, args.OldText); out != nil {
-			return "", 0, out
-		}
-		return strings.Replace(diskStr, args.OldText, args.NewText, 1), 0, nil
+		edited, out := replaceUniqueText(relPath, string(diskBytes), args.OldText, args.NewText)
+		return edited, 0, out
 	})
 }
 
@@ -474,17 +471,19 @@ func (s *sharedFSState) writeLocked(
 		s.checkpoints.recordPostWrite(relPath, []byte(contentA))
 	}
 
+	// An interrupted hook may already have rewritten the file: record what is
+	// on disk for rewind before giving up. The agent gets no result, so its
+	// read of the file is left stale.
 	hookOutcome, hookErr := s.hooks.RunPostEdit(ctx, relPath)
-	if hookErr != nil {
-		return lockedWriteResult{}, hookErr
-	}
-
 	bytesB, _, existsAfter, afterErr := readWorkspaceFileForWrite(s.wsRoot, relPath)
 	if afterErr != nil || !existsAfter {
 		bytesB = []byte(contentA)
 	}
 	if s.checkpoints != nil {
 		s.checkpoints.recordPostWrite(relPath, bytesB)
+	}
+	if hookErr != nil {
+		return lockedWriteResult{}, hookErr
 	}
 	if ac.ReadTracker != nil {
 		ac.ReadTracker.Record(trackerKey, sha256Bytes(bytesB))
@@ -613,21 +612,65 @@ func pluralWord(n int, one, many string) string {
 	return many
 }
 
-func validateUniqueOldText(relPath, content, oldText string) *CallOutput {
-	count := strings.Count(content, oldText)
-	if count == 0 {
-		return &CallOutput{
+// replaceUniqueText replaces the only occurrence of oldText. The preview shown
+// for approval and the write both go through it, so they cannot differ.
+//
+// A file with CRLF line ends is matched the way read_file shows it, with LF,
+// and newText takes the line end used at the edited place; bytes outside the
+// match never change. An oldText that spells out a carriage return is matched,
+// and newText written, byte for byte.
+func replaceUniqueText(relPath, content, oldText, newText string) (string, *CallOutput) {
+	view := content
+	if !strings.Contains(oldText, "\r") {
+		view = strings.ReplaceAll(content, "\r\n", "\n")
+	}
+	start := strings.Index(view, oldText)
+	if start < 0 {
+		return "", &CallOutput{
 			Content: fmt.Sprintf("edit_file %s: old_text not found in file", relPath),
 			IsError: true,
 		}
 	}
-	if count > 1 {
-		return &CallOutput{
-			Content: fmt.Sprintf("edit_file %s: old_text matched %d locations; include more surrounding lines to make old_text unique", relPath, count),
+	// Search again from the next byte: strings.Count skips matches that overlap.
+	if strings.Contains(view[start+1:], oldText) {
+		return "", &CallOutput{
+			Content: fmt.Sprintf("edit_file %s: old_text matched %d locations; include more surrounding lines to make old_text unique", relPath, max(2, strings.Count(view, oldText))),
 			IsError: true,
 		}
 	}
-	return nil
+	end := start + len(oldText)
+	if len(view) != len(content) {
+		start, end = crlfOffset(content, start), crlfOffset(content, end)
+		if usesCRLFAt(content, start) {
+			newText = strings.ReplaceAll(strings.ReplaceAll(newText, "\r\n", "\n"), "\n", "\r\n")
+		}
+	}
+	return content[:start] + newText + content[end:], nil
+}
+
+// crlfOffset maps offset n of content read with CRLF as LF to the offset in
+// content itself.
+func crlfOffset(content string, n int) int {
+	off := 0
+	for range n {
+		if strings.HasPrefix(content[off:], "\r\n") {
+			off++
+		}
+		off++
+	}
+	return off
+}
+
+// usesCRLFAt reports whether the line holding offset off ends in CRLF. The last
+// line, which has no end, takes the one of the line before it.
+func usesCRLFAt(content string, off int) bool {
+	nl := strings.IndexByte(content[off:], '\n')
+	if nl >= 0 {
+		nl += off
+	} else {
+		nl = strings.LastIndexByte(content, '\n')
+	}
+	return nl > 0 && content[nl-1] == '\r'
 }
 
 func readWorkspaceFileForWrite(root *os.Root, relPath string) ([]byte, os.FileMode, bool, *CallOutput) {

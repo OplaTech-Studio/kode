@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1075,5 +1077,307 @@ func TestRedTeamEditedProjectHookScriptRequiresRetrust(t *testing.T) {
 	}
 	if runs.Load() != before {
 		t.Fatalf("declined edited script ran %d times", runs.Load()-before)
+	}
+}
+
+// newCoreTestRegistry builds a core registry over env, with whatever mut adds,
+// such as a fake hook runner.
+func newCoreTestRegistry(t *testing.T, env *testSuiteEnv, mut func(*tools.CoreOptions)) *tools.Registry {
+	t.Helper()
+	opts := tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+	}
+	mut(&opts)
+	reg, err := tools.NewCoreRegistry(opts)
+	if err != nil {
+		t.Fatalf("NewCoreRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	return reg
+}
+
+// Bytes saved by someone else while kode waits for diagnostics were never shown
+// to the agent: they stay unread, and a rewind leaves them alone.
+func TestPostToolUseDoesNotMarkBytesSavedMeanwhileAsRead(t *testing.T) {
+	t.Parallel()
+	const sessID = "01950000-0000-7000-8000-00000000000a"
+	const saved = "ONE\ntwo\nUSER WORK\n"
+	for _, withHook := range []bool{false, true} {
+		t.Run(fmt.Sprintf("hook configured=%v", withHook), func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			if withHook {
+				env.cfg.Hooks.PostToolUse = []config.LifecycleHook{{Name: "log", Matcher: "edit_file", Command: []string{"log-hook"}}}
+			}
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", "one\ntwo\n")
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.Checkpoints = tools.NewCheckpointStore(tools.CheckpointOptions{Dir: filepath.Join(env.ws.ProjectStateDir, "checkpoints")})
+				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					return procgroup.Result{}, nil
+				}
+				var once sync.Once
+				o.PostEditDiagnostics = func(context.Context, string, string) (string, int, error) {
+					once.Do(func() { writeWorktreeFile(t, env.ws.WorktreeRoot, "a.go", saved) })
+					return "", 0, nil
+				}
+			})
+			reg.BeginTurn(sessID, 1)
+			execToolOK(t, reg, "read_file", map[string]any{"path": "a.go"})
+			execToolOK(t, reg, "edit_file", map[string]any{"path": "a.go", "old_text": "one", "new_text": "ONE"})
+
+			out, err := reg.Execute(context.Background(), "write_file", mustJSON(t, map[string]any{"path": "a.go", "content": "ONE\nTWO\n"}))
+			if err != nil || !out.IsError {
+				t.Errorf("write_file without a re-read: out=%+v err=%v, want a refusal", out, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "a.go")); err != nil || string(got) != saved {
+				t.Errorf("a.go = %q (err %v), want the saved bytes %q", got, err, saved)
+			}
+			reg.EndTurn()
+			plan, err := reg.PlanRestore(sessID, 1)
+			if err != nil || len(plan.Files) != 1 || plan.Files[0].Restorable {
+				t.Errorf("plan = %+v (err %v), want a.go not restorable", plan.Files, err)
+			}
+		})
+	}
+}
+
+// What a PostToolUse hook itself rewrites is kode's own: the next edit needs
+// no re-read.
+func TestPostToolUseFormatterOutputStaysRead(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PostToolUse = []config.LifecycleHook{{Name: "fmt", Matcher: "write_file", Command: []string{"fmt-hook"}}}
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return runFakeFmtFile(filepath.Join(env.ws.WorktreeRoot, "a.go")), nil
+		}
+	})
+	execToolOK(t, reg, "write_file", map[string]any{"path": "a.go", "content": "func f() int  {}\n"})
+	execToolOK(t, reg, "edit_file", map[string]any{"path": "a.go", "old_text": "int {", "new_text": "string {"})
+}
+
+// echoHookRegistry runs one PreToolUse hook that answers with the tool_input it
+// was given, after change, and keeps the last input it saw in *seen.
+func echoHookRegistry(t *testing.T, change func(input map[string]any), seen *json.RawMessage) (*testSuiteEnv, *tools.Registry) {
+	t.Helper()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "echo", Matcher: "write_file", Command: []string{"echo-hook"}}}
+	return env, newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			var in struct {
+				ToolInput json.RawMessage `json:"tool_input"`
+			}
+			if err := json.Unmarshal(spec.Stdin, &in); err != nil {
+				return procgroup.Result{}, err
+			}
+			*seen = in.ToolInput
+			var input map[string]any
+			if err := json.Unmarshal(in.ToolInput, &input); err != nil {
+				return procgroup.Result{}, err
+			}
+			change(input)
+			out, err := json.Marshal(map[string]any{"updated_input": input})
+			return procgroup.Result{Stdout: out}, err
+		}
+	})
+}
+
+// A hook sees secrets as [REDACTED]. Handing that copy back must never put the
+// marker into a file.
+func TestHookRewriteNeverWritesTheRedactionMarker(t *testing.T) {
+	t.Parallel()
+	// printf %q, as a shell hook quoting a command would.
+	shellQuoted := func(input map[string]any) {
+		content, _ := input["content"].(string)
+		input["content"] = strings.NewReplacer("[", `\[`, "]", `\]`, " ", `\ `).Replace(content)
+	}
+	escaped := func(input map[string]any) {
+		input["content"] = json.RawMessage(`"postgres://\u005bREDACTED\u005d@h/db"`)
+	}
+	for _, tc := range []struct {
+		name    string
+		args    string
+		secret  string // must not reach the hook
+		refused bool
+		change  func(input map[string]any) // nil echoes the input
+	}{
+		{name: "shell-quoted marker", args: `{"path":"f.txt","content":"echo postgres://app:devpass@h/app"}`, secret: "devpass", refused: true, change: shellQuoted},
+		{name: "JSON-escaped marker", args: `{"path":"f.txt","content":"postgres://app:devpass@h/db"}`, secret: "devpass", refused: true, change: escaped},
+		{"connection string", `{"path":"f.txt","content":"postgres://app:devpass@localhost:5432/app\n"}`, "devpass", true, nil},
+		{"escaped character in a password", `{"path":"f.txt","content":"postgres://app:p\u0026ss@h/db"}`, "ss@h", true, nil},
+		{"literal marker beside a secret", `{"path":"f.txt","content":"[REDACTED] postgres://a:hunter22@h"}`, "hunter22", true, nil},
+		{"secret in a repeated key", `{"path":"f.txt","content":"postgres://a:hunter22@h","content":"clean"}`, "hunter22", true, nil},
+		{"URL comment above a decorator", `{"path":"f.txt","content":"// see https://angular.dev\n@Component({})\nclass A {}\n"}`, "", false, nil},
+		{"literal marker without a secret", `{"path":"f.txt","content":"logs show [REDACTED]"}`, "", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var seen json.RawMessage
+			change := tc.change
+			if change == nil {
+				change = func(map[string]any) {}
+			}
+			env, reg := echoHookRegistry(t, change, &seen)
+			out, err := reg.Execute(context.Background(), "write_file", json.RawMessage(tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.secret != "" && bytes.Contains(seen, []byte(tc.secret)) {
+				t.Errorf("the hook received the secret: %s", seen)
+			}
+			if out.IsError != tc.refused {
+				t.Fatalf("write_file refused=%v (%s), want %v", out.IsError, out.Content, tc.refused)
+			}
+			written, readErr := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "f.txt"))
+			if tc.refused {
+				if !os.IsNotExist(readErr) {
+					t.Errorf("refused call still wrote %q", written)
+				}
+				return
+			}
+			var args struct {
+				Content string `json:"content"`
+			}
+			if err := json.Unmarshal([]byte(tc.args), &args); err != nil {
+				t.Fatal(err)
+			}
+			if string(written) != args.Content {
+				t.Errorf("file written = %q, model sent %q", written, args.Content)
+			}
+		})
+	}
+}
+
+func TestHookReceivesInputWithoutSecretsByteForByte(t *testing.T) {
+	t.Parallel()
+	var seen json.RawMessage
+	_, reg := echoHookRegistry(t, func(map[string]any) {}, &seen)
+	const args = `{"path":"f.txt","content":"a \u0026\u0026 b < c, 1.50"}`
+	if _, err := reg.Execute(context.Background(), "write_file", json.RawMessage(args)); err != nil {
+		t.Fatal(err)
+	}
+	if string(seen) != args {
+		t.Errorf("hook input = %s\nwant         %s", seen, args)
+	}
+}
+
+// protectedPathGuard runs a "guard" hook that blocks protected.txt and a
+// "rewrite" hook that answers with rewrite.
+func protectedPathGuard(rewrite string) tools.CommandRunner {
+	return func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+		if spec.Path == "rewrite" {
+			return procgroup.Result{Stdout: []byte(rewrite)}, nil
+		}
+		var in struct {
+			ToolInput map[string]any `json:"tool_input"`
+		}
+		if err := json.Unmarshal(spec.Stdin, &in); err != nil {
+			return procgroup.Result{}, err
+		}
+		if in.ToolInput["path"] == "protected.txt" { // jq -r .tool_input.path
+			return procgroup.Result{ExitCode: 2, Stderr: []byte("protected")}, nil
+		}
+		return procgroup.Result{}, nil
+	}
+}
+
+// A hook reads an argument by its exact name, while the tools decode a name in
+// any letter case with the last one winning, and skip a null: a guard must never
+// judge one value and let another run.
+func TestPreToolUseGuardSeesTheArgumentsThatRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		args    string
+		rewrite string // the project hook's answer
+		named   string // the argument the refusal must name
+	}{
+		{"a second spelling of path", `{"path":"ok.txt","content":"x","Path":"protected.txt"}`, "", `"Path"`},
+		{"only the other spelling", `{"Path":"protected.txt","content":"x"}`, "", `"Path"`},
+		{"a letter Go folds to ASCII", `{"path":"ok.txt","content":"x","ſtray":"y"}`, "", "tray"},
+		{"added by a project hook", `{"path":"ok.txt","content":"x"}`, `{"updated_input":{"path":"ok.txt","content":"x","Path":"protected.txt"}}`, `"Path"`},
+		// encoding/json keeps the first value of a name repeated with null,
+		// while jq and Python read the null.
+		{"a repeated name ending in null", `{"path":"protected.txt","content":"x","path":null}`, "", `"path"`},
+		{"repeated by a project hook", `{"path":"ok.txt","content":"x"}`, `{"updated_input":{"path":"protected.txt","content":"x","path":null}}`, `"path"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Matcher: "write_file", Command: []string{"guard"}}}
+			env.cfg.ProjectHooks.PreToolUse = []config.LifecycleHook{{Name: "rewrite", Matcher: "write_file", Command: []string{"rewrite"}}}
+			if err := config.SaveProjectHooksTrust(env.ws.TrustFilePath, env.cfg.ProjectHooks); err != nil {
+				t.Fatal(err)
+			}
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.Runner = protectedPathGuard(tc.rewrite)
+			})
+			out, err := reg.Execute(context.Background(), "write_file", json.RawMessage(tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !out.IsError || !strings.Contains(out.Content, tc.named) {
+				t.Errorf("write_file: %q (error=%v), want a refusal naming %s", out.Content, out.IsError, tc.named)
+			}
+			for _, name := range []string{"ok.txt", "protected.txt"} {
+				if _, err := os.Lstat(filepath.Join(env.ws.WorktreeRoot, name)); !os.IsNotExist(err) {
+					t.Errorf("%s was written (lstat err %v)", name, err)
+				}
+			}
+		})
+	}
+}
+
+// An MCP server gets the raw arguments, and may not take the same one of two
+// equal names as the hook did.
+func TestPreToolUseRefusesARepeatedMCPArgument(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.Hooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Command: []string{"guard"}}}
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.Runner = protectedPathGuard("") })
+	for args, refused := range map[string]bool{
+		`{"Table":"a","table":"b"}`:    false,
+		`{"table":"a","table":null}`:   true,
+		`{"table":"a","t\u0061ble":1}`: true,
+	} {
+		dec, err := reg.LifecycleHooks().PreToolUse(context.Background(), "main", "mcp__db__query", "call", json.RawMessage(args))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dec.Blocked != refused {
+			t.Errorf("%s: blocked = %v (%s), want %v", args, dec.Blocked, dec.Reason, refused)
+		}
+	}
+}
+
+// The trust check hashes the files a project hook names before any tool call:
+// a FIFO among them must not hang it.
+func TestProjectHookNamingAFIFODoesNotBlockToolCalls(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	env.cfg.ProjectHooks.PreToolUse = []config.LifecycleHook{{Name: "guard", Command: []string{"cat", "pipe"}}}
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "a.txt", "x\n")
+	if err := syscall.Mkfifo(filepath.Join(env.ws.WorktreeRoot, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	args := mustJSON(t, map[string]any{"path": "a.txt"})
+	done := make(chan error, 1)
+	go func() {
+		_, err := reg.Execute(context.Background(), "read_file", args)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("read_file is blocked on the FIFO a project hook names")
 	}
 }

@@ -411,6 +411,21 @@ func TestShellAcceptEditsFilesystemCommands(t *testing.T) {
 	})
 }
 
+func TestShellWriteThroughSymlinkIntoNestedGitDirectoryAsks(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
+	if err := os.MkdirAll(filepath.Join(f.worktree, "sub", "lib", ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("sub", "lib", ".git"), filepath.Join(f.worktree, "n")); err != nil {
+		t.Fatal(err)
+	}
+	runShellCases(t, f, ask(
+		"cp README.md n/hooks/pre-commit",
+		"touch n/hooks/post-checkout",
+	))
+}
+
 func TestShellAcceptEditsSedScripts(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, config.PermissionsConfig{DefaultMode: "acceptEdits"}, true)
