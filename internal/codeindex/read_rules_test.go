@@ -2,6 +2,7 @@ package codeindex_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -275,5 +276,65 @@ func TestRuleAddedDuringASessionStopsEmbedding(t *testing.T) {
 		if strings.Contains(in, "zebra-material") {
 			t.Errorf("sent to the embeddings endpoint: %q", in)
 		}
+	}
+}
+
+// Files the calling agent may not read must not use up its result limit, or a
+// search finds nothing although files it may read match.
+func TestSearchRanksOnlyWhatTheCallingAgentMayRead(t *testing.T) {
+	t.Parallel()
+	tree := map[string]string{"main.go": "package main\n\n// zebra\nfunc main() {}\n"}
+	for i := range 40 {
+		tree[fmt.Sprintf("secrets/s%02d.go", i)] = "package secrets\n\n// zebra zebra zebra\nfunc Zebra() {}\n"
+	}
+	auth, run := indexTools(t, tree)
+	child := tools.WithAgentContext(context.Background(), tools.AgentContext{
+		Name:       "task-1",
+		Authorizer: auth.NarrowChild(true, []string{"Read(secrets/**)"}),
+	})
+	out := run(child, "semantic_search", map[string]any{"query": "zebra"})
+	if !strings.Contains(out.Content, "main.go") || strings.Contains(out.Content, "secrets/") {
+		t.Errorf("sub-agent search = %q, want main.go only", out.Content)
+	}
+	if !strings.Contains(out.Content, "40 indexed files are left out by deny rules") {
+		t.Errorf("sub-agent search does not say what was left out: %q", out.Content)
+	}
+	if out := run(context.Background(), "semantic_search", map[string]any{"query": "zebra"}); strings.Contains(out.Content, "left out") {
+		t.Errorf("main agent search reports left-out files: %q", out.Content)
+	}
+}
+
+// Server hits the calling agent may not read are not replaced by the server, so
+// the local index answers.
+func TestSearchFallsBackWhenServerHitsAreRefusedToTheCaller(t *testing.T) {
+	t.Parallel()
+	fake, srv := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	writeTree(t, repo, map[string]string{
+		"main.go":         "package main\n\n// zebra\nfunc main() {}\n",
+		"secrets/keys.go": "package secrets\n\n// zebra\nfunc Zebra() {}\n",
+	})
+	auth := denyAuthorizer(t, repo)
+	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{authorizer: auth})
+	fx.settle(t)
+	fake.set(func(f *strictCodeServer) {
+		f.evilHits = []map[string]any{{
+			"rel_path": "secrets/keys.go", "start_line": 1, "end_line": 1,
+			"content": "zebra-material", "score": 1, "channels": []string{"bm25"},
+		}}
+	})
+	resp, err := fx.idx.Search(context.Background(), codeindex.SearchRequest{
+		Query:   "zebra",
+		Exclude: func(rel string) bool { return strings.HasPrefix(rel, "secrets/") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var paths []string
+	for _, h := range resp.Hits {
+		paths = append(paths, h.RelPath)
+	}
+	if !slices.Equal(paths, []string{"main.go"}) {
+		t.Errorf("hits = %q, want only main.go", paths)
 	}
 }

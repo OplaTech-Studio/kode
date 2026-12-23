@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -346,6 +345,7 @@ func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (
 		Query:      query,
 		PathPrefix: pathPrefix,
 		Limit:      args.Limit,
+		Exclude:    t.idx.toolDenied(ctx),
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -353,8 +353,6 @@ func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (
 		}
 		return searchFailureOutput(err), nil
 	}
-	denied := t.idx.toolDenied(ctx)
-	resp.Hits = slices.DeleteFunc(resp.Hits, func(h SearchHit) bool { return denied(h.RelPath) })
 
 	if resp.Warning != "" && t.onWarning != nil {
 		t.onWarning(resp.Warning)
@@ -533,6 +531,9 @@ func formatSearchResponse(query string, resp SearchResponse, truncatedAt int) st
 	if resp.Warning != "" {
 		// A warning can carry a server's error body: keep it to one line.
 		_, _ = fmt.Fprintf(&b, "\n[note: %s]", oneLineField(resp.Warning, 1024))
+	}
+	if resp.LeftOut > 0 {
+		_, _ = fmt.Fprintf(&b, "\n[note: %d indexed files are left out by deny rules]", resp.LeftOut)
 	}
 	if len(resp.Hits) == 0 {
 		b.WriteString("\n  (no matching symbols or chunks found)")
