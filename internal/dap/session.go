@@ -113,9 +113,13 @@ func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int
 // ended, after label, with the output it printed.
 func (m *Manager) finishSession(sess *activeSession, rt RuntimeState, label string) tools.CallOutput {
 	m.cleanupFinishedSession(sess)
+	summary := "exited"
+	if rt.Exited {
+		summary = fmt.Sprintf("exited (%d)", rt.ExitCode)
+	}
 	return tools.CallOutput{
 		Content: wrapUntrustedDebuggerOutput("exited", sess.client.withOutput(label+": "+howItEnded(rt))),
-		Summary: fmt.Sprintf("exited (%d)", rt.ExitCode),
+		Summary: summary,
 	}
 }
 

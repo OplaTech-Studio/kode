@@ -598,19 +598,31 @@ func (m *Manager) Continue(ctx context.Context) (tools.CallOutput, error) {
 		return *out, nil
 	}
 
-	sinceSeq := sess.client.MarkRunning()
+	return m.resume(ctx, sess, "debug_continue", "continued", func(ctx context.Context) error {
+		return sess.client.Continue(ctx, threadID)
+	})
+}
+
+// resume lets the paused target run and reports its next stop or its end.
+func (m *Manager) resume(ctx context.Context, sess *activeSession, tool, action string, request func(context.Context) error) (tools.CallOutput, error) {
+	m.mu.Lock()
+	pause := sess.pauseState
+	m.mu.Unlock()
 	m.clearSessionPause(sess)
 
 	callCtx, cancel := context.WithTimeout(ctx, m.callWait)
-	err := sess.client.Continue(callCtx, threadID)
+	sinceSeq, err := sess.client.resume(callCtx, request)
 	cancel()
 	if err != nil {
+		if sess.client.State().Paused {
+			m.setSessionPause(sess, pause)
+		}
 		if ctx.Err() != nil {
 			return tools.CallOutput{}, ctx.Err()
 		}
-		return errorOutput("debug_continue failed: " + sanitizeInline(err.Error(), 320)), nil
+		return errorOutput(tool + " failed: " + sanitizeInline(err.Error(), 320)), nil
 	}
-	return m.awaitStopAndFormat(ctx, sess, sinceSeq, "continued")
+	return m.awaitStopAndFormat(ctx, sess, sinceSeq, action)
 }
 
 // Step advances execution of the paused debug session by one step ("over", "in", or "out").
@@ -640,19 +652,9 @@ func (m *Manager) Step(ctx context.Context, rawKind string) (tools.CallOutput, e
 		return *out, nil
 	}
 
-	sinceSeq := sess.client.MarkRunning()
-	m.clearSessionPause(sess)
-
-	callCtx, cancel := context.WithTimeout(ctx, m.callWait)
-	err := sess.client.Step(callCtx, kind, threadID)
-	cancel()
-	if err != nil {
-		if ctx.Err() != nil {
-			return tools.CallOutput{}, ctx.Err()
-		}
-		return errorOutput("debug_step failed: " + sanitizeInline(err.Error(), 320)), nil
-	}
-	return m.awaitStopAndFormat(ctx, sess, sinceSeq, "step "+kind)
+	return m.resume(ctx, sess, "debug_step", "step "+kind, func(ctx context.Context) error {
+		return sess.client.Step(ctx, kind, threadID)
+	})
 }
 
 // Stack returns the bounded stack trace and top-frame locals for the paused session.

@@ -276,6 +276,23 @@ func (c *Client) MarkRunning() uint64 {
 	return c.state.Seq
 }
 
+// resume marks the target running, sends the request that lets it run and
+// returns the watermark for WaitStateSince. A target whose adapter refuses is
+// still paused where it was, unless it refuses because the target has exited.
+func (c *Client) resume(ctx context.Context, request func(context.Context) error) (uint64, error) {
+	before := c.State()
+	seq := c.MarkRunning()
+	err := request(ctx)
+	if _, refused := errors.AsType[*AdapterError](err); refused && !exitedRefusal.MatchString(err.Error()) {
+		c.stateMu.Lock()
+		if c.state.Seq == seq {
+			c.state = before
+		}
+		c.stateMu.Unlock()
+	}
+	return seq, err
+}
+
 // WaitStateSince blocks until a stopped, terminated, or exited event arrives
 // with Seq > sinceSeq, or until ctx expires or the adapter disconnects.
 func (c *Client) WaitStateSince(ctx context.Context, sinceSeq uint64) (RuntimeState, error) {
@@ -662,6 +679,9 @@ func (c *Client) writeLoop() {
 		select {
 		case frame := <-c.writeCh:
 			if _, err := c.transport.Write(frame); err != nil {
+				// A peer that takes no more requests is gone: ending the
+				// stream fails every waiting call and marks the client dead.
+				_ = c.transport.Close()
 				return
 			}
 		case <-c.done:

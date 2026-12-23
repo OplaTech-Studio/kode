@@ -326,15 +326,17 @@ func startUnixClientAdapter(
 		_, _ = proc.Wait()
 		cleanupSockDir()
 	}
-	go func() {
+	// An adapter whose output streams have both ended is gone.
+	var streams sync.WaitGroup
+	streams.Go(func() {
 		defer crash.Recover()
 		_, _ = io.Copy(io.Discard, proc.Stdout())
-	}()
+	})
 	// Capture a small bounded stderr snippet in case the adapter fails to start
 	// before dialing the unix socket.
 	var stderrMu sync.Mutex
 	var stderrBuf strings.Builder
-	go func() {
+	streams.Go(func() {
 		defer crash.Recover()
 		buf := make([]byte, 1024)
 		for {
@@ -350,7 +352,27 @@ func startUnixClientAdapter(
 				return
 			}
 		}
+	})
+	gone := make(chan struct{})
+	go func() {
+		defer crash.Recover()
+		streams.Wait()
+		close(gone)
 	}()
+	fail := func(what string, cause error) error {
+		abort()
+		stderrMu.Lock()
+		detail := strings.TrimSpace(stderrBuf.String())
+		stderrMu.Unlock()
+		err := fmt.Errorf("%s %s", adapter.Spec.Name, what)
+		if cause != nil {
+			err = fmt.Errorf("%w: %w", err, cause)
+		}
+		if detail != "" {
+			err = fmt.Errorf("%w (%s)", err, detail)
+		}
+		return err
+	}
 
 	type acceptRes struct {
 		conn net.Conn
@@ -366,14 +388,7 @@ func startUnixClientAdapter(
 	select {
 	case res := <-accCh:
 		if res.err != nil {
-			abort()
-			stderrMu.Lock()
-			detail := strings.TrimSpace(stderrBuf.String())
-			stderrMu.Unlock()
-			if detail != "" {
-				return nil, fmt.Errorf("accept %s connection: %w (%s)", adapter.Spec.Name, res.err, detail)
-			}
-			return nil, fmt.Errorf("accept %s connection: %w", adapter.Spec.Name, res.err)
+			return nil, fail("could not connect", res.err)
 		}
 		// Unlink the socket immediately once the single adapter connection is
 		// accepted so no second process can ever connect.
@@ -386,14 +401,10 @@ func startUnixClientAdapter(
 			sockDir: canonSockDir,
 		}, nil
 
+	case <-gone:
+		return nil, fail("exited before it connected", nil)
+
 	case <-dialCtx.Done():
-		abort()
-		stderrMu.Lock()
-		detail := strings.TrimSpace(stderrBuf.String())
-		stderrMu.Unlock()
-		if detail != "" {
-			return nil, fmt.Errorf("%s did not connect before timeout: %w (%s)", adapter.Spec.Name, dialCtx.Err(), detail)
-		}
-		return nil, fmt.Errorf("%s did not connect before timeout: %w", adapter.Spec.Name, dialCtx.Err())
+		return nil, fail("did not connect before timeout", dialCtx.Err())
 	}
 }
