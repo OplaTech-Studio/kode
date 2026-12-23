@@ -1167,7 +1167,7 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 160,
+      "value": 156,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1769,7 +1769,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 94,
+      "value": 92,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1951,7 +1951,7 @@
     {
       "rule": "file-lines",
       "key": "internal/tools/hooks.go",
-      "value": 1577,
+      "value": 1571,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2287,7 +2287,7 @@
     {
       "rule": "func-lines",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 288,
+      "value": 282,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

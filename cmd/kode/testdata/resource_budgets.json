@@ -3,24 +3,24 @@
     {
       "mode": "print",
       "system_bytes": 1260,
-      "tool_schema_bytes": 12518,
+      "tool_schema_bytes": 12919,
       "tools": 20,
-      "reason": "measured when the browser and debug packs became opt-in, 27% below the 36-tool session before"
+      "reason": "replace_all and edits of edit_file: 401 bytes once per session, against one more call and its result for every further place changed in a file"
     },
     {
       "mode": "interactive",
       "system_bytes": 1336,
-      "tool_schema_bytes": 13612,
+      "tool_schema_bytes": 14013,
       "tools": 22,
-      "reason": "measured when the browser and debug packs became opt-in, 27% below the 36-tool session before"
+      "reason": "replace_all and edits of edit_file: 401 bytes once per session, against one more call and its result for every further place changed in a file"
     }
   ],
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 11665,
+      "tool_schema_bytes": 12066,
       "tools": 18,
-      "reason": "measured when tools were split into packs"
+      "reason": "replace_all and edits of edit_file: 401 bytes once per session, against one more call and its result for every further place changed in a file"
     },
     {
       "pack": "web",

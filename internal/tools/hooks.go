@@ -1051,15 +1051,9 @@ func checkPreHookDeny(ctx context.Context, st *sharedFSState, toolName string, r
 		}
 
 	case "edit_file":
-		args, argErr := decodeToolArgs[editFileArgs](rawArgs, "edit_file")
+		args, argErr := decodeEditFileArgs(rawArgs)
 		if argErr != nil {
 			return argErr
-		}
-		if args.OldText == "" {
-			return &CallOutput{Content: "edit_file: old_text must not be empty", IsError: true}
-		}
-		if args.OldText == args.NewText {
-			return &CallOutput{Content: "edit_file: old_text and new_text are identical", IsError: true}
 		}
 		relPath, _, pathErr := st.resolveWritableRelPath(args.Path)
 		if pathErr != nil {

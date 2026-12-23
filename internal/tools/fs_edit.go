@@ -22,12 +22,6 @@ import (
 
 var atomicTmpSeq atomic.Uint64
 
-type editFileArgs struct {
-	Path    string `json:"path"`
-	OldText string `json:"old_text"`
-	NewText string `json:"new_text"`
-}
-
 type writeFileArgs struct {
 	Path    string `json:"path"`
 	Content string `json:"content"`
@@ -47,7 +41,7 @@ func newWriteFileTool(st *sharedFSState) Tool { return &writeFileTool{state: st}
 func (t *editFileTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "edit_file",
-		Description: "Replace a unique exact text block in an existing workspace file (requires reading the file first with read_file).",
+		Description: "Replace exact text in an existing workspace file (requires reading the file first with read_file). Several changes to one file go in one call as edits.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -57,14 +51,31 @@ func (t *editFileTool) Spec() llm.ToolSpec {
     },
     "old_text": {
       "type": "string",
-      "description": "Exact existing text to replace (must appear exactly once in the file)."
+      "description": "Exact existing text to replace (must appear exactly once in the file, unless replace_all is set)."
     },
     "new_text": {
       "type": "string",
       "description": "Replacement text."
+    },
+    "replace_all": {
+      "type": "boolean",
+      "description": "Replace every occurrence."
+    },
+    "edits": {
+      "type": "array",
+      "description": "Instead of old_text and new_text: replacements made in order, all or none.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "old_text": {"type": "string"},
+          "new_text": {"type": "string"},
+          "replace_all": {"type": "boolean"}
+        },
+        "required": ["old_text", "new_text"]
+      }
     }
   },
-  "required": ["path", "old_text", "new_text"]
+  "required": ["path"]
 }`),
 	}
 }
@@ -79,15 +90,9 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-	args, argErr := decodeToolArgs[editFileArgs](raw, "edit_file")
+	args, argErr := decodeEditFileArgs(raw)
 	if argErr != nil {
 		return *argErr, nil
-	}
-	if args.OldText == "" {
-		return CallOutput{Content: "edit_file: old_text must not be empty", IsError: true}, nil
-	}
-	if args.OldText == args.NewText {
-		return CallOutput{Content: "edit_file: old_text and new_text are identical", IsError: true}, nil
 	}
 
 	relPath, trackerKey, pathErr := t.state.resolveWritableRelPath(args.Path)
@@ -128,7 +133,7 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}, nil
 	}
 	preStr := string(preBytes)
-	previewNew, matchErr := replaceUniqueText(relPath, preStr, args.OldText, args.NewText)
+	previewNew, note, matchErr := applyEdits(relPath, preStr, args.Edits)
 	if matchErr != nil {
 		return *matchErr, nil
 	}
@@ -143,7 +148,7 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}
 	}
 
-	return t.state.commitLockedWrite(ctx, ac, "edit_file", relPath, trackerKey, func(diskBytes []byte, _ os.FileMode, diskExists bool) (string, os.FileMode, *CallOutput) {
+	out, err := t.state.commitLockedWrite(ctx, ac, "edit_file", relPath, trackerKey, func(diskBytes []byte, _ os.FileMode, diskExists bool) (string, os.FileMode, *CallOutput) {
 		if !diskExists {
 			return "", 0, &CallOutput{
 				Content: staleReadMessage("edit_file", relPath, ac.ReadTracker, trackerKey),
@@ -156,9 +161,13 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 				IsError: true,
 			}
 		}
-		edited, out := replaceUniqueText(relPath, string(diskBytes), args.OldText, args.NewText)
+		edited, _, out := applyEdits(relPath, string(diskBytes), args.Edits)
 		return edited, 0, out
 	})
+	if err == nil && !out.IsError && note != "" {
+		out.Content += "\n" + note
+	}
+	return out, err
 }
 
 func (t *writeFileTool) Spec() llm.ToolSpec {
@@ -616,67 +625,6 @@ func pluralWord(n int, one, many string) string {
 		return one
 	}
 	return many
-}
-
-// replaceUniqueText replaces the only occurrence of oldText. The preview shown
-// for approval and the write both go through it, so they cannot differ.
-//
-// A file with CRLF line ends is matched the way read_file shows it, with LF,
-// and newText takes the line end used at the edited place; bytes outside the
-// match never change. An oldText that spells out a carriage return is matched,
-// and newText written, byte for byte.
-func replaceUniqueText(relPath, content, oldText, newText string) (string, *CallOutput) {
-	view := content
-	if !strings.Contains(oldText, "\r") {
-		view = strings.ReplaceAll(content, "\r\n", "\n")
-	}
-	start := strings.Index(view, oldText)
-	if start < 0 {
-		return "", &CallOutput{
-			Content: fmt.Sprintf("edit_file %s: old_text not found in file", relPath),
-			IsError: true,
-		}
-	}
-	// Search again from the next byte: strings.Count skips matches that overlap.
-	if strings.Contains(view[start+1:], oldText) {
-		return "", &CallOutput{
-			Content: fmt.Sprintf("edit_file %s: old_text matched %d locations; include more surrounding lines to make old_text unique", relPath, max(2, strings.Count(view, oldText))),
-			IsError: true,
-		}
-	}
-	end := start + len(oldText)
-	if len(view) != len(content) {
-		start, end = crlfOffset(content, start), crlfOffset(content, end)
-		if usesCRLFAt(content, start) {
-			newText = strings.ReplaceAll(strings.ReplaceAll(newText, "\r\n", "\n"), "\n", "\r\n")
-		}
-	}
-	return content[:start] + newText + content[end:], nil
-}
-
-// crlfOffset maps offset n of content read with CRLF as LF to the offset in
-// content itself.
-func crlfOffset(content string, n int) int {
-	off := 0
-	for range n {
-		if strings.HasPrefix(content[off:], "\r\n") {
-			off++
-		}
-		off++
-	}
-	return off
-}
-
-// usesCRLFAt reports whether the line holding offset off ends in CRLF. The last
-// line, which has no end, takes the one of the line before it.
-func usesCRLFAt(content string, off int) bool {
-	nl := strings.IndexByte(content[off:], '\n')
-	if nl >= 0 {
-		nl += off
-	} else {
-		nl = strings.LastIndexByte(content, '\n')
-	}
-	return nl > 0 && content[nl-1] == '\r'
 }
 
 func readWorkspaceFileForWrite(root *os.Root, relPath string) ([]byte, os.FileMode, bool, *CallOutput) {
