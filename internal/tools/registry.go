@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -215,6 +216,7 @@ type Registry struct {
 	tools     map[string]Tool
 	truncator *Truncator
 	selection *Selection
+	leftOut   []string // MCP tools the selection turned away
 	fsState   *sharedFSState
 	closers   []func() error
 }
@@ -283,12 +285,15 @@ func (r *Registry) Register(t Tool) error {
 	if name == "" {
 		return errors.New("tools: tool name must not be empty")
 	}
-	if !r.selection.Offers(name) {
-		return nil
-	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !r.selection.Offers(name) {
+		if PackOf(name) == config.PackMCP {
+			r.leftOut = append(r.leftOut, name)
+		}
+		return nil
+	}
 	if _, exists := r.tools[name]; exists {
 		return fmt.Errorf("tools: duplicate tool registration %q", name)
 	}
@@ -345,10 +350,26 @@ func (r *Registry) ReplaceToolsByPrefix(prefix string, list []Tool) error {
 		}
 	}
 	for _, t := range list {
-		name := strings.TrimSpace(t.Spec().Name)
-		r.tools[name] = t
+		if name := strings.TrimSpace(t.Spec().Name); r.selection.Offers(name) {
+			r.tools[name] = t
+		}
 	}
 	return nil
+}
+
+// UnmatchedMCPEntries returns the MCP entries of --allowed-tools and
+// --disallowed-tools that matched no tool of a connected server.
+func (r *Registry) UnmatchedMCPEntries() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.selection == nil {
+		return nil
+	}
+	names := slices.AppendSeq(slices.Clone(r.leftOut), maps.Keys(r.tools))
+	return slices.DeleteFunc(slices.Concat(r.selection.allowed, r.selection.disallowed), func(e string) bool {
+		return !strings.HasPrefix(e, mcpToolPrefix) ||
+			slices.ContainsFunc(names, func(name string) bool { return entryMatches(e, name) })
+	})
 }
 
 // AddHookSecrets registers additional secret literals (for example from

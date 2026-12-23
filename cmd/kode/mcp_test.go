@@ -15,6 +15,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const mcpEchoServerSubcommand = "kode-test-mcp-echo-server"
@@ -116,6 +117,87 @@ func TestAppWiresMCPServersIntoToolsPrefixAndHeadlessApproval(t *testing.T) {
 	}
 	if st := instance.MCP.Status(); len(st) != 2 {
 		t.Fatalf("status = %+v, want the global and the project server", st)
+	}
+}
+
+// startWithEchoServer starts a session with the command line args and the echo
+// MCP server, and returns the tools its first request offers and its notices.
+func startWithEchoServer(t *testing.T, args ...string) (instance *app, offered []string, notices string) {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := parseFlags(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.HomeDir, opts.CWD = newTUITestRepo(t, "http://127.0.0.1:1",
+		fmt.Sprintf("mcp:\n  servers:\n    echo:\n      command: %q\n      args: [%q]\n", self, mcpEchoServerSubcommand))
+	instance, err = newApp(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = instance.Close() })
+	var status bytes.Buffer
+	activity := ui.NewActivity(ui.NewRenderer(&status, ui.NewStyles(true)), false, nil)
+	if err := instance.attachTools(context.Background(), &headlessApprover{w: io.Discard}, activity); err != nil {
+		t.Fatal(err)
+	}
+	sess, _, err := instance.newAgentLoop(nil, agent.TurnHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sess.Prefix().Tools {
+		offered = append(offered, s.Name)
+	}
+	return instance, offered, status.String()
+}
+
+// --allowed-tools decides exactly what the first request offers, sub-agent
+// tools included, and nothing else runs when the model calls it anyway.
+func TestAllowedToolsAreTheWholeSession(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want []string
+		call string // a tool the model tries anyway
+	}{
+		{"named tools", []string{"--allowed-tools", "read_file,grep", "--allowed-tools", "browser_open"}, []string{"browser_open", "grep", "read_file"}, "task"},
+		{"task without explorers", []string{"--allowed-tools", "task read_file"}, []string{"read_file", "task"}, "explore_codebase"},
+		{"one MCP server", []string{"--allowed-tools", "mcp__echo"}, []string{"mcp__echo__echo"}, "bash"},
+		{"one tool taken away again", []string{"--allowed-tools", "bash*", "--disallowed-tools", "bash_kill"}, []string{"bash", "bash_output"}, "bash_kill"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			instance, offered, _ := startWithEchoServer(t, tc.args...)
+			if !slices.Equal(offered, tc.want) {
+				t.Errorf("the session offers %v, want %v", offered, tc.want)
+			}
+			res, err := instance.Subagents.Execute(context.Background(), tc.call, json.RawMessage(`{"description":"d","prompt":"p","query":"q","command":"true"}`))
+			if err != nil || !res.IsError || !strings.Contains(res.Content, "unknown tool") {
+				t.Errorf("%s ran although it is not offered: %+v, %v", tc.call, res, err)
+			}
+		})
+	}
+}
+
+func TestDisallowedToolsAreGone(t *testing.T) {
+	t.Parallel()
+
+	_, offered, notices := startWithEchoServer(t, "--disallowed-tools", "mcp,bash*,task,explore_codebase,mcp__ehco")
+	for _, name := range []string{"mcp__echo__echo", "bash", "bash_output", "bash_kill", "task", "explore_codebase"} {
+		if slices.Contains(offered, name) {
+			t.Errorf("the session still offers %s: %v", name, offered)
+		}
+	}
+	if !slices.Contains(offered, "read_file") {
+		t.Errorf("read_file is gone too: %v", offered)
+	}
+	if want := "mcp__ehco names no tool of a connected MCP server"; !strings.Contains(notices, want) {
+		t.Errorf("no notice %q in %q", want, notices)
 	}
 }
 

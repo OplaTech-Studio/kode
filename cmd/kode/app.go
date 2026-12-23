@@ -56,12 +56,15 @@ type cliOptions struct {
 	Allow          []string // --allow prefixes; this session only, never persisted
 	// MaxSteps (--max-steps) caps the steps of one turn of the main agent;
 	// 0 keeps the default.
-	MaxSteps    int
-	ShowVersion bool
-	RunInit     bool
-	InterruptCh <-chan os.Signal
-	DialogQuiet time.Duration // see ui.EditorOptions
-	Terminal    ui.Terminal
+	MaxSteps int
+	// AllowedTools and DisallowedTools narrow the tools the session offers;
+	// see tools.ParseToolNames.
+	AllowedTools, DisallowedTools []string
+	ShowVersion                   bool
+	RunInit                       bool
+	InterruptCh                   <-chan os.Signal
+	DialogQuiet                   time.Duration // see ui.EditorOptions
+	Terminal                      ui.Terminal
 	// OutputTerminal treats stdout as a terminal, for tests that pass a fake
 	// Terminal and capture the output.
 	OutputTerminal bool
@@ -244,7 +247,7 @@ func newApp(opts cliOptions) (*app, error) {
 		commandRunner:     opts.CommandRunner,
 		backgroundStarter: opts.BackgroundStarter,
 		maxSteps:          opts.MaxSteps,
-		toolSelection:     tools.NewSelection(cfg.Tools),
+		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, opts.DisallowedTools),
 	}, nil
 }
 
@@ -471,6 +474,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		Hooks:              subHooks,
 		LifecycleHooks:     lifecycle,
 		ConfirmHookAsk:     a.confirmSubagentHookAsk(approver),
+		Offers:             a.toolSelection.Offers,
 	})
 	a.Subagents = fullExec
 

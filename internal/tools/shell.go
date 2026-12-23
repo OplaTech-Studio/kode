@@ -324,12 +324,9 @@ type UserCommand struct {
 // caps and truncation. When ctx ends first, the process group is killed and
 // ctx's error comes back with what it printed so far.
 func (r *Registry) RunUserCommand(ctx context.Context, cmd string) (UserCommand, error) {
-	t, _ := r.Get("bash")
-	sh, ok := t.(*shellTool)
-	if !ok {
-		return UserCommand{}, errors.New("bash mode needs the bash tool")
-	}
-	return sh.runUser(ctx, cmd, r.truncator)
+	// Not the registered tool: taking bash away from the model leaves the
+	// user's own commands alone.
+	return (&shellTool{state: r.fsState}).runUser(ctx, cmd, r.truncator)
 }
 
 func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator) (UserCommand, error) {

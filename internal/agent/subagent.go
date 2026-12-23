@@ -81,6 +81,13 @@ type SubagentOptions struct {
 	// PreToolUse hook answered "ask" for. It returns the refusal, or nil when
 	// the call may run; without it the call is refused.
 	ConfirmHookAsk func(ctx context.Context, name, label, reason string) (*ToolResult, error)
+	// Offers reports whether the session has explore_codebase or task; nil
+	// offers both.
+	Offers func(name string) bool
+}
+
+func (o SubagentOptions) offers(name string) bool {
+	return o.Offers == nil || o.Offers(name)
 }
 
 type exploreArgs struct {
@@ -312,7 +319,12 @@ func (s *SubagentExecutor) Specs() []llm.ToolSpec {
 	baseSpecs := s.base.Specs()
 	out := make([]llm.ToolSpec, 0, len(baseSpecs)+2)
 	out = append(out, baseSpecs...)
-	out = append(out, exploreToolSpec(), taskToolSpec(s.snapshotCustomAgents()))
+	if s.opts.offers("explore_codebase") {
+		out = append(out, exploreToolSpec())
+	}
+	if s.opts.offers("task") {
+		out = append(out, taskToolSpec(s.snapshotCustomAgents()))
+	}
 	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
@@ -360,6 +372,9 @@ func (s *SubagentExecutor) executeSubagentTool(
 	args json.RawMessage,
 	run func(context.Context, json.RawMessage) (ToolResult, error),
 ) (ToolResult, error) {
+	if !s.opts.offers(name) {
+		return ToolResult{Content: fmt.Sprintf("unknown tool %q", name), IsError: true}, nil
+	}
 	if s.opts.LifecycleHooks == nil {
 		return run(ctx, args)
 	}
@@ -1000,7 +1015,9 @@ func (t *taskScopedExecutor) Specs() []llm.ToolSpec {
 		}
 		out = append(out, sp)
 	}
-	out = append(out, exploreToolSpec())
+	if t.parent.opts.offers("explore_codebase") {
+		out = append(out, exploreToolSpec())
+	}
 	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
 		return cmp.Compare(a.Name, b.Name)
 	})

@@ -14,6 +14,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -92,6 +93,10 @@ func printUsage(w io.Writer) {
 		"      --permission-mode <mode>  Start in default, acceptEdits, auto or plan mode\n"+
 		"      --allow <prefix>          Allow commands starting with prefix without asking,\n"+
 		"                                e.g. --allow \"go test\"; repeatable, never saved\n"+
+		"      --allowed-tools <names>   Offer the model only these tools, comma-separated:\n"+
+		"                                tools, packs (core, web, browser, debug, artifacts),\n"+
+		"                                mcp, mcp__<server> or a prefix such as \"bash*\"\n"+
+		"      --disallowed-tools <names> Take these tools away, named the same way\n"+
 		"      --max-steps <n>           Cap the steps of one turn (default 40)\n"+
 		"      --version                 Print the kode version and exit\n"+
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
@@ -123,6 +128,19 @@ func (l *allowList) Set(v string) error {
 	return nil
 }
 
+// toolList collects the names of --allowed-tools and --disallowed-tools.
+type toolList []string
+
+func (l *toolList) String() string {
+	return (*allowList)(l).String()
+}
+
+func (l *toolList) Set(v string) error {
+	names, err := tools.ParseToolNames(v)
+	*l = append(*l, names...)
+	return err
+}
+
 func parseFlags(args []string) (cliOptions, error) {
 	var opts cliOptions
 	if len(args) > 0 && args[0] == "init" {
@@ -142,6 +160,8 @@ func parseFlags(args []string) (cliOptions, error) {
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print kode version and exit")
 	fs.StringVar(&opts.PermissionMode, "permission-mode", "", "start in default, acceptEdits, auto or plan mode")
 	fs.Var((*allowList)(&opts.Allow), "allow", "allow commands starting with this prefix (repeatable)")
+	fs.Var((*toolList)(&opts.AllowedTools), "allowed-tools", "offer only these tools or packs (repeatable)")
+	fs.Var((*toolList)(&opts.DisallowedTools), "disallowed-tools", "take these tools or packs away (repeatable)")
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "cap the steps of one turn (0 keeps the default)")
 	if err := fs.Parse(normalizeResumeFlagArgs(args)); err != nil {
 		return cliOptions{}, err

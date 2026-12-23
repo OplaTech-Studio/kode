@@ -241,6 +241,9 @@ func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools
 		_ = mgr.Close()
 		return nil, err
 	}
+	for _, entry := range reg.UnmatchedMCPEntries() {
+		a.warnOnce(fmt.Sprintf("%s names no tool of a connected MCP server", entry))
+	}
 	return mgr, nil
 }
 

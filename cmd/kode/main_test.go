@@ -176,4 +176,9 @@ func TestParseFlagsStepCap(t *testing.T) {
 	if _, err := parseFlags([]string{"--max-steps", "-1"}); err == nil {
 		t.Error("parseFlags accepted a negative --max-steps")
 	}
+	for _, args := range [][]string{{"--allowed-tools", "raed_file"}, {"--disallowed-tools", "bsah"}, {"--disallowed-tools", ""}} {
+		if _, err := parseFlags(args); err == nil {
+			t.Errorf("parseFlags accepted %q", args)
+		}
+	}
 }

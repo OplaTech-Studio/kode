@@ -47,14 +47,7 @@ func newTUITestRepo(t *testing.T, baseURL, extra string) (homeDir, repoDir strin
 		t.Fatalf("mkdir repo: %v", err)
 	}
 	writeTestProviderConfig(t, homeDir, baseURL)
-	if extra != "" {
-		f, err := os.OpenFile(filepath.Join(homeDir, "config.yaml"), os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = io.WriteString(f, extra)
-		_ = f.Close()
-	}
+	appendConfig(t, homeDir, extra)
 	return homeDir, repoDir
 }
 
