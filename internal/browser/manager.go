@@ -454,12 +454,8 @@ func (m *Manager) initializeCDPSession(ctx context.Context, cdp *cdpClient) (tar
 	}
 	_ = cdp.Call(ctx, sessionID, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil)
 
-	if err := cdp.Call(ctx, sessionID, "Fetch.enable", map[string]any{
-		"patterns": []map[string]any{
-			{"urlPattern": "*"},
-		},
-	}, nil); err != nil {
-		return "", "", fmt.Errorf("enable Fetch request interceptor: %w", err)
+	if err := guardPage(ctx, cdp, sessionID); err != nil {
+		return "", "", err
 	}
 
 	// Best-effort auto-attach so unexpected popup windows are closed immediately.
@@ -644,14 +640,7 @@ func (m *Manager) handleCDPEvent(connCtx context.Context, ev cdpEvent) {
 }
 
 func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp, ev cdpEvent) {
-	var paused struct {
-		RequestID    string `json:"requestId"`
-		ResourceType string `json:"resourceType"`
-		FrameID      string `json:"frameId"`
-		Request      struct {
-			URL string `json:"url"`
-		} `json:"request"`
-	}
+	var paused pausedRequest
 	if err := json.Unmarshal(ev.Params, &paused); err != nil || paused.RequestID == "" {
 		return
 	}
@@ -695,6 +684,12 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 		}, nil)
 	}
 
+	evalCtx := liveContext(connCtx, op)
+	if paused.answered() {
+		m.passOnDocument(evalCtx, cdp, sid, &paused, failReq)
+		return
+	}
+
 	rawURL := strings.TrimSpace(paused.Request.URL)
 	if rawURL == "about:blank" || isSafeSubresourceDataURL(rawURL, paused.ResourceType) {
 		continueReq()
@@ -705,10 +700,6 @@ func (m *Manager) handleFetchPaused(connCtx context.Context, op *activeBrowserOp
 		return
 	}
 
-	evalCtx := connCtx
-	if op != nil && op.ctx != nil && op.ctx.Err() == nil {
-		evalCtx = op.ctx
-	}
 	checkCtx, cancel := context.WithTimeout(evalCtx, 5*time.Second)
 	parsedURL, err := m.validateTargetURL(checkCtx, rawURL)
 	cancel()

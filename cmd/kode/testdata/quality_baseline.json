@@ -2018,7 +2018,7 @@
     {
       "rule": "file-lines",
       "key": "internal/browser/manager.go",
-      "value": 1623,
+      "value": 1614,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
