@@ -94,6 +94,28 @@ func changedExceptions(base, head []qualityEntry) []string {
 	return out
 }
 
+// maxPostponedListed is how many postponed entries one annotation names.
+const maxPostponedListed = 10
+
+// postponedDebt lists the debt entries whose review date moved later or whose
+// reason was rewritten, which is how overdue debt goes quiet for another year.
+func postponedDebt(base, head []qualityEntry) []string {
+	was := map[[2]string]qualityEntry{}
+	for _, e := range base {
+		was[[2]string{e.Rule, e.Key}] = e
+	}
+	var out []string
+	for _, e := range head {
+		if old, ok := was[[2]string{e.Rule, e.Key}]; ok && (e.ReviewBy > old.ReviewBy || e.Reason != old.Reason) {
+			out = append(out, fmt.Sprintf("[%s] %s: review by %s, %s (was %s, %s)", e.Rule, e.Key, e.ReviewBy, e.Reason, old.ReviewBy, old.Reason))
+		}
+	}
+	if more := len(out) - maxPostponedListed; more > 0 {
+		out = append(out[:maxPostponedListed], fmt.Sprintf("and %d more", more))
+	}
+	return out
+}
+
 // raisedBudgets lists every number of a budget that went up, with the reason
 // now recorded for it.
 func raisedBudgets(base, head resourceBudgets) []string {
@@ -177,6 +199,7 @@ func ratchetNotices(base, head ratchetState, now time.Time) []string {
 		}
 	}
 	warn("Changed quality exceptions", changedExceptions(base.quality.Allow, head.quality.Allow))
+	warn("Postponed quality debt", postponedDebt(base.quality.Debt, head.quality.Debt))
 	warn("Raised resource budgets", raisedBudgets(base.budgets, head.budgets))
 	warn("Changed gate files", changedFiles(base.gates, head.gates))
 	warn("Removed tests", added(head.tests, base.tests))
@@ -218,6 +241,11 @@ func TestRatchetAnnouncesEveryLooserLimit(t *testing.T) {
 		{"a reason cannot start a command of its own", func(s *ratchetState) { s.quality.Allow[0].Reason = "100%\r\n::error::gone" },
 			[]string{"100%25%0D%0A::error::gone"}},
 		{"deleted test", func(s *ratchetState) { s.tests = nil }, []string{"Removed tests", "internal/p TestA"}},
+		{"debt postponed", func(s *ratchetState) { s.quality.Debt[0].ReviewBy = "2027-11-30" },
+			[]string{"Postponed quality debt", "[func-lines] internal/p:f", "review by 2027-11-30", "was 2027-01-01"}},
+		{"debt reason rewritten", func(s *ratchetState) { s.quality.Debt[0].Reason = "later" },
+			[]string{"Postponed quality debt", "later (was 2027-01-01, debt)"}},
+		{"debt brought forward", func(s *ratchetState) { s.quality.Debt[0].ReviewBy = "2026-12-31" }, nil},
 		{"new test", func(s *ratchetState) { s.tests = append(s.tests, "internal/p TestB") }, nil},
 		{"overdue debt", func(s *ratchetState) { s.quality.Debt[0].ReviewBy = "2026-11-30" }, []string{"1 debt entries are past"}},
 	} {
@@ -241,6 +269,25 @@ func TestRatchetAnnouncesEveryLooserLimit(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// One annotation holds what GitHub shows of it, so a sweeping change of dates
+// is counted rather than listed in full.
+func TestPostponedDebtIsCounted(t *testing.T) {
+	t.Parallel()
+
+	base, head := ratchetFixture(), ratchetFixture()
+	base.quality.Debt, head.quality.Debt = nil, nil
+	for i := range 25 {
+		e := qualityEntry{ruleClone, fmt.Sprintf("pair %02d", i), 0, "debt", "2027-01-01"}
+		base.quality.Debt = append(base.quality.Debt, e)
+		e.ReviewBy = "2027-12-01"
+		head.quality.Debt = append(head.quality.Debt, e)
+	}
+	got := ratchetNotices(base, head, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	if len(got) != 1 || !strings.Contains(got[0], "pair 09") || strings.Contains(got[0], "pair 10") || !strings.Contains(got[0], "and 15 more") {
+		t.Fatalf("notices = %q", got)
 	}
 }
 
