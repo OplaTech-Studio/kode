@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // updateTrustFile applies edit to the trust file at path while holding a flock,
@@ -36,18 +39,48 @@ func updateTrustFile(path string, edit func(*config.MCPTrustFile)) error {
 	return config.SaveMCPTrust(path, tf)
 }
 
+// trustPath is the trust file that holds the record of srv.
+func (m *Manager) trustPath(srv *managedServer) string {
+	if srv.source.IsProject() {
+		return m.projectTrustPath
+	}
+	return m.globalTrustPath
+}
+
+// heedRevocation turns srv off when the trust file says "no" to it: another
+// session may have revoked it since this one read the file. A global server is
+// trusted unless the file says otherwise, so an unreadable file counts too.
+func (m *Manager) heedRevocation(srv *managedServer) error {
+	tf, err := config.LoadMCPTrust(m.trustPath(srv))
+	rec, recorded := tf.Servers[srv.name]
+	var why string
+	switch {
+	case err != nil && !srv.source.IsProject():
+		why = "the trust file cannot be read and may revoke it"
+	case recorded && !rec.Trusted:
+		why = "revoked in another session"
+	default:
+		return nil
+	}
+	srv.mu.Lock()
+	srv.trust, srv.tools, srv.pinnedToolsDigest = TrustUntrusted, nil, ""
+	srv.mu.Unlock()
+	m.disconnectServer(srv, ConnDisconnected, "")
+	msg := fmt.Sprintf("mcp server %q is off: %s; run /mcp trust %s", srv.name, why, srv.name)
+	m.emitNoticeOnce(msg)
+	return errors.New(msg)
+}
+
 // updateServerTrust edits the saved record of srv. recorded says whether the
 // file already has one, for this definition or an older one.
 func (m *Manager) updateServerTrust(srv *managedServer, edit func(rec *config.MCPServerTrust, recorded bool)) error {
-	path := m.globalTrustPath
 	folder := false
 	if srv.source.IsProject() {
-		path = m.projectTrustPath
 		m.mu.Lock()
 		folder = m.projectTrusted
 		m.mu.Unlock()
 	}
-	return updateTrustFile(path, func(tf *config.MCPTrustFile) {
+	return updateTrustFile(m.trustPath(srv), func(tf *config.MCPTrustFile) {
 		// The folder answer goes with every record: the file may have been
 		// deleted, or never written, since it was given.
 		tf.ProjectTrusted = tf.ProjectTrusted || folder
@@ -63,6 +96,53 @@ func (m *Manager) updateServerTrust(srv *managedServer, edit func(rec *config.MC
 func (m *Manager) logPersistErr(err error) {
 	if err != nil {
 		m.emitNoticeOnce("saving MCP trust failed: " + err.Error())
+	}
+}
+
+// approveProjectFolder asks whether this repository may define MCP servers at
+// all and records only the folder answer; each server still asks on its own.
+// Without a folder approver it fails closed.
+func (m *Manager) approveProjectFolder(ctx context.Context) (bool, error) {
+	fa, ok := m.opts.Approver.(ProjectFolderApprover)
+	if !ok || fa == nil {
+		return false, nil
+	}
+	folderOK, err := fa.ApproveMCPProject(ctx, ui.MCPProjectPrompt{
+		WorktreeRoot: m.opts.Workspace.WorktreeRoot,
+		Sources:      m.projectSources(),
+	})
+	if err != nil || !folderOK {
+		return false, err
+	}
+	m.mu.Lock()
+	m.projectTrusted = true
+	m.folderDeclined = false
+	m.mu.Unlock()
+	m.logPersistErr(updateTrustFile(m.projectTrustPath, func(tf *config.MCPTrustFile) { tf.ProjectTrusted = true }))
+	return true, nil
+}
+
+// recordDeclinedProjectServers remembers a declined folder as a "no" for every
+// untrusted project server definition, so the next start does not ask again.
+func (m *Manager) recordDeclinedProjectServers() {
+	m.mu.Lock()
+	var servers []*managedServer
+	for _, n := range m.order {
+		if s := m.servers[n]; s.source.IsProject() {
+			servers = append(servers, s)
+		}
+	}
+	m.mu.Unlock()
+	for _, s := range servers {
+		s.mu.Lock()
+		skip := s.trust == TrustTrusted
+		if !skip {
+			s.declined = true
+		}
+		s.mu.Unlock()
+		if !skip {
+			m.logPersistErr(m.persistServerTrust(s, false, ""))
+		}
 	}
 }
 

@@ -488,53 +488,6 @@ func (m *Manager) promptAndGrantProjectServer(ctx context.Context, srv *managedS
 	return true, nil
 }
 
-// approveProjectFolder asks whether this repository may define MCP servers at
-// all and records only the folder answer; each server still asks on its own.
-// Without a folder approver it fails closed.
-func (m *Manager) approveProjectFolder(ctx context.Context) (bool, error) {
-	fa, ok := m.opts.Approver.(ProjectFolderApprover)
-	if !ok || fa == nil {
-		return false, nil
-	}
-	folderOK, err := fa.ApproveMCPProject(ctx, ui.MCPProjectPrompt{
-		WorktreeRoot: m.opts.Workspace.WorktreeRoot,
-		Sources:      m.projectSources(),
-	})
-	if err != nil || !folderOK {
-		return false, err
-	}
-	m.mu.Lock()
-	m.projectTrusted = true
-	m.folderDeclined = false
-	m.mu.Unlock()
-	m.logPersistErr(updateTrustFile(m.projectTrustPath, func(tf *config.MCPTrustFile) { tf.ProjectTrusted = true }))
-	return true, nil
-}
-
-// recordDeclinedProjectServers remembers a declined folder as a "no" for every
-// untrusted project server definition, so the next start does not ask again.
-func (m *Manager) recordDeclinedProjectServers() {
-	m.mu.Lock()
-	var servers []*managedServer
-	for _, n := range m.order {
-		if s := m.servers[n]; s.source.IsProject() {
-			servers = append(servers, s)
-		}
-	}
-	m.mu.Unlock()
-	for _, s := range servers {
-		s.mu.Lock()
-		skip := s.trust == TrustTrusted
-		if !skip {
-			s.declined = true
-		}
-		s.mu.Unlock()
-		if !skip {
-			m.logPersistErr(m.persistServerTrust(s, false, ""))
-		}
-	}
-}
-
 func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModified bool, previewTools []ToolInfo) ui.MCPServerPrompt {
 	transport := "stdio"
 	cmdLine := ""
@@ -592,6 +545,9 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 
 	if oldClient != nil {
 		_ = oldClient.Close()
+	}
+	if err := m.heedRevocation(srv); err != nil {
+		return err
 	}
 
 	timeout := srv.cfg.EffectiveTimeout()

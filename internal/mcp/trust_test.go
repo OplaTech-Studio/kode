@@ -121,22 +121,88 @@ func TestRevocationSurvivesAnOlderSession(t *testing.T) {
 	t.Parallel()
 	env := newRedTeamEnv(t, "default")
 	configureLookup(t, env, "srv")
+	var starts atomic.Int32
 	revoker := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t)})
-	older := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t)})
+	older := newManager(t, env, mcp.ManagerOptions{StdioStarter: countingStarter(t, &starts)})
 	if _, err := revoker.UntrustServer("srv"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Disabling writes the toggle; enabling again connects for the first time
-	// in this session, which would pin the tool list and record it as trusted.
+	// Disabling writes the toggle; enabling again would connect for the first
+	// time in this session, which is refused.
 	for _, enabled := range []bool{false, true} {
-		if _, err := older.SetEnabled(context.Background(), "srv", enabled); err != nil {
-			t.Fatal(err)
+		if _, err := older.SetEnabled(context.Background(), "srv", enabled); (err != nil) != enabled {
+			t.Fatalf("SetEnabled(%v) = %v", enabled, err)
 		}
 		rec := savedTrust(t, env)["srv"]
 		if rec.Trusted || rec.Enabled == nil || *rec.Enabled != enabled {
 			t.Fatalf("after SetEnabled(%v) the trust file records %+v, want it still revoked", enabled, rec)
 		}
+	}
+	if n := starts.Load(); n != 0 {
+		t.Fatalf("the revoked server was started %d time(s)", n)
+	}
+}
+
+// A session that started before another one revoked a server neither starts it
+// nor goes on using it, and says why. /mcp trust turns it on again.
+func TestRevocationReachesASessionStartedBefore(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		connected bool
+		revoke    func(t *testing.T, env *redTeamEnv)
+	}{
+		{"not yet connected", false, revokeLookup},
+		{"already connected", true, revokeLookup},
+		{"trust file made unreadable", true, func(t *testing.T, env *redTeamEnv) {
+			if err := os.WriteFile(config.GlobalMCPTrustPath(env.ws), []byte("servers: [\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := newRedTeamEnv(t, "default")
+			configureLookup(t, env, "srv")
+			var starts atomic.Int32
+			older := newManager(t, env, mcp.ManagerOptions{
+				StdioStarter: countingStarter(t, &starts),
+				Approver: &fakeMCPApprover{canAnswer: true, approveServerFn: func(ui.MCPServerPrompt) (bool, error) {
+					return true, nil
+				}},
+			})
+			var before int32
+			if tc.connected {
+				if content, isError := callLookup(t, older); isError {
+					t.Fatalf("call before the revocation: %s", content)
+				}
+				before = 1
+			}
+			tc.revoke(t, env)
+
+			content, isError := callLookup(t, older)
+			if !isError || starts.Load() != before {
+				t.Fatalf("revoked server started %d time(s) and answered: %s", starts.Load(), content)
+			}
+			st := older.Status()[0]
+			if st.Trust != mcp.TrustUntrusted || st.State == mcp.ConnConnected || !slices.ContainsFunc(older.Notices(), func(n string) bool {
+				return strings.Contains(n, "run /mcp trust srv")
+			}) {
+				t.Fatalf("status %+v, notices %q: want it off and reported", st, older.Notices())
+			}
+
+			if tc.name == "trust file made unreadable" {
+				return
+			}
+			if _, err := older.TrustServer(context.Background(), "srv"); err != nil {
+				t.Fatal(err)
+			}
+			if content, isError := callLookup(t, older); isError {
+				t.Fatalf("call after trusting again: %s", content)
+			}
+		})
 	}
 }
 

@@ -7,7 +7,8 @@ import (
 )
 
 // ensureConnected returns the live client of srv, connecting it first when no
-// other caller did so while this one waited. After a tools/list_changed the
+// other caller did so while this one waited. A server revoked in another
+// session is turned off instead. After a tools/list_changed the
 // tool list is checked against the pin before the client is handed out. A check
 // that fails stays due, and connMu keeps other calls waiting for its verdict.
 func (m *Manager) ensureConnected(ctx context.Context, srv *managedServer) (rpcClient, error) {
@@ -26,6 +27,8 @@ func (m *Manager) ensureConnected(ctx context.Context, srv *managedServer) (rpcC
 		if cl == nil {
 			return nil, fmt.Errorf("MCP server %q is not connected", srv.name)
 		}
+	} else if err := m.heedRevocation(srv); err != nil {
+		return nil, err
 	}
 	if srv.reverifyTools.Swap(false) {
 		if err := m.verifyLiveToolsDigest(ctx, srv, cl); err != nil {
