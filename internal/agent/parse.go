@@ -190,6 +190,12 @@ func (c callWords) inexact() bool {
 	return c.gaps || len(c.patterns) > 0
 }
 
+// unreadableWord reports whether w, a word of callWords.held, stands for one
+// kode cannot read.
+func unreadableWord(w string) bool {
+	return w == anyWords || strings.HasSuffix(w, oneWord)
+}
+
 // The marks of callWords.held: oneWord ends a word kode cannot read that zsh
 // passes as exactly one argument, and anyWords stands for one that may be none
 // or several.

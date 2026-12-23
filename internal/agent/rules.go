@@ -245,6 +245,9 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 		e.created = e.created || makesFiles(node)
 		return reason == ""
 	})
+	if e.paths.rereads() && e.guardsReads() {
+		near = cmp.Or(near, changedPatterns+", so its paths cannot be checked against deny_paths")
+	}
 	return reason, near
 }
 

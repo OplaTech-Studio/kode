@@ -30,6 +30,9 @@ type pathChecker struct {
 	// dots is set when the command may set GLOB_DOTS, which makes "*" and "?"
 	// match dot files.
 	dots bool
+	// reread is set when the command may set an option that changes what a
+	// pattern matches in any other way: nothing it names can then be checked.
+	reread bool
 }
 
 // maxDirs caps how many directories of one command are tracked.
@@ -51,6 +54,8 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 			switch n := node.(type) {
 			case *syntax.Assign:
 				c.dots = c.dots || n.Name != nil && n.Name.Value == "options"
+				// zsh's options array, and bash's list that also matches dot files.
+				c.reread = c.reread || n.Name != nil && (n.Name.Value == "options" || n.Name.Value == "GLOBIGNORE")
 			case *syntax.ExtGlob:
 				// The D qualifier of "*(D)" matches dot files too.
 				c.dots = c.dots || n.Pattern != nil && strings.Contains(n.Pattern.Value, "D")
@@ -71,6 +76,7 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 func (c *pathChecker) followCall(call *syntax.CallExpr) {
 	words := readCall(call.Args)
 	c.dots = c.dots || setsGlobDots(words)
+	c.reread = c.reread || changesPatterns(words)
 	if words.nameHidden() {
 		// "x=cd; $x sub": any directory it names may be where it goes.
 		c.lost = c.lost || c.searched
@@ -153,6 +159,93 @@ func setsGlobDots(words callWords) bool {
 		}
 	}
 	return false
+}
+
+// patternSafeOptions are the shell options that leave the matching of file
+// names alone, written without "_", "-" and the "no" that negates one.
+var patternSafeOptions = map[string]bool{
+	"allexport": true, "badpattern": true, "clobber": true, "errexit": true, "errreturn": true, "errtrace": true,
+	"expandaliases": true, "failglob": true, "functrace": true, "glob": true, "help": true, "inheriterrexit": true,
+	"lastpipe": true, "localoptions": true, "localtraps": true, "login": true, "match": true, "monitor": true,
+	"nomatch": true, "notify": true, "nounset": true, "nullglob": true, "pipefail": true, "posix": true,
+	"profile": true, "rc": true, "rcfile": true, "rcs": true, "unset": true, "verbose": true, "version": true,
+	"xtrace": true,
+}
+
+// patternSafeLetters are the same, as letters of set or of a shell's flags.
+const patternSafeLetters = "abcefhilmnsuvxBCEFGHT3"
+
+func keepsPatterns(option string) bool {
+	name := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(option))
+	return patternSafeOptions[name] || patternSafeOptions[strings.TrimPrefix(name, "no")]
+}
+
+// changesPatterns reports whether a call may set an option that changes what
+// a pattern matches: setopt, shopt and emulate by name, set and a shell by
+// their flags.
+func changesPatterns(words callWords) bool {
+	// held keeps the words kode cannot read, which may name any option.
+	for _, view := range ruleViews(words.held) {
+		switch cmd := normCmd(view[0]); {
+		case cmd == "emulate":
+			return true
+		case cmd == "setopt" || cmd == "unsetopt":
+			return slices.ContainsFunc(view[1:], func(a string) bool {
+				if strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+") {
+					return flagsChangePatterns([]string{a}, true)
+				}
+				return !keepsPatterns(a)
+			})
+		case cmd == "shopt":
+			return slices.ContainsFunc(view[1:], func(a string) bool { return !strings.HasPrefix(a, "-") && !keepsPatterns(a) })
+		case cmd == "set":
+			return flagsChangePatterns(view[1:], true)
+		case shells[cmd]:
+			return flagsChangePatterns(view[1:], false)
+		}
+	}
+	return false
+}
+
+// flagsChangePatterns reads the leading flags of set or of a shell, up to its
+// first operand. unreadIsFlag counts an operand kode cannot read as a flag, as
+// it may be to set; to a shell it is the script.
+func flagsChangePatterns(args []string, unreadIsFlag bool) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || a == "-" {
+			return false
+		}
+		if len(a) < 2 || a[0] != '-' && a[0] != '+' {
+			return unreadIsFlag && unreadableWord(a)
+		}
+		if a[1] == '-' {
+			if !keepsPatterns(a[2:]) {
+				return true
+			}
+			continue
+		}
+		for _, letter := range a[1:] {
+			switch {
+			case letter == 'o' || letter == 'O':
+				if i+1 < len(args) {
+					if i++; !keepsPatterns(args[i]) {
+						return true
+					}
+				}
+			case letter == 'A': // set -A name values
+				return false
+			case !strings.ContainsRune(patternSafeLetters, letter):
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// rereads reports whether the command may change what its patterns match.
+func (c *pathChecker) rereads() bool {
+	return c != nil && c.reread
 }
 
 // hiddenMatch reports whether Go matched a dot file that zsh leaves out: a

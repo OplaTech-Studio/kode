@@ -324,8 +324,14 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 		}
 		return reason == ""
 	})
+	if reason == "" && e.paths.rereads() {
+		reason = changedPatterns
+	}
 	return reason, network
 }
+
+// changedPatterns is why a command that sets its own shell options asks.
+const changedPatterns = "changes how the shell matches file names"
 
 func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, uses map[*syntax.Word]wordUse, depth int) (string, bool) {
 	if st.Background || st.Coprocess || st.Disown {

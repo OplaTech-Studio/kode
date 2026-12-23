@@ -693,3 +693,50 @@ func TestShellAsksBeforeZshNumberRanges(t *testing.T) {
 		"diff <(ls) <(ls linkdir-target)",
 	))
 }
+
+// An option the command sets itself can change what a pattern matches, such
+// as "#" and "^" under extendedglob or case under nocaseglob, so no name
+// after it can be checked.
+func TestShellAsksWhenACommandChangesHowPatternsAreRead(t *testing.T) {
+	t.Parallel()
+	changed := []string{
+		"setopt extendedglob; cat .en#v",
+		"set -o extendedglob; cat .en#v",
+		"setopt nocaseglob; nl .EN*",
+		"unsetopt caseglob; nl .EN*",
+		"setopt globsubst; x='.en*'; nl $x",
+		"setopt braceccl; cat .en{v}",
+		"builtin setopt extended_glob; cat .en#v",
+		`setopt "$o"; cat .en#v`,
+		"setopt -m '*glob'; cat .en#v",
+		"options[extendedglob]=on; cat .en#v",
+		"emulate sh; cat a.txt",
+		"set -y; nl $x",
+		`set -$f; cat .en#v`,
+		"zsh -o extendedglob -c 'cat .en#v'",
+		"zsh --extendedglob -c 'cat .en#v'",
+		"bash -O dotglob -c 'cat *'",
+		"bash -c 'shopt -s nocaseglob; cat .EN*'",
+		"bash -c 'GLOBIGNORE=x; cat *'",
+	}
+	linked := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
+	runShellCases(t, linked, ask(changed...))
+	runShellCases(t, linked, ask("setopt extendedglob; cat sub/dat#a/private.txt"))
+	for _, mode := range shellModes {
+		f := envFixture(t, mode)
+		for _, cmd := range changed {
+			if plan := f.auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+				t.Errorf("%s: %q is allowed", mode, cmd)
+			}
+		}
+	}
+	everyday := []string{
+		"set -e; ls", "set -euo pipefail; cat a.txt", "set -ex && ls", "set +e; ls", "set -- a b; ls",
+		"setopt nullglob; ls", "setopt err_exit pipe_fail; ls", "set -o pipefail; ls | wc -l",
+		"unsetopt nomatch; ls", "bash -lc 'ls'", "bash --norc --noprofile -c 'ls'", "sh -e -c 'ls'",
+		"bash -o pipefail -c 'ls'",
+	}
+	for _, f := range []fixture{linked, envFixture(t, "auto")} {
+		runShellCases(t, f, allow(everyday...))
+	}
+}
