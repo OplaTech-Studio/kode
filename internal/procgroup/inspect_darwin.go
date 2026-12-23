@@ -45,3 +45,8 @@ func parseProcArgs(raw []byte) (executable string, args []string) {
 	}
 	return string(path), args
 }
+
+// peerPID returns the process at the other end of a connected Unix socket.
+func peerPID(fd int) (int, error) {
+	return unix.GetsockoptInt(fd, unix.SOL_LOCAL, unix.LOCAL_PEERPID)
+}

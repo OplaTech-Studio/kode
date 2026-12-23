@@ -232,8 +232,28 @@ type childDialer interface {
 
 // DialChild connects once more to an adapter that listens.
 func (t *unixAdapterTransport) DialChild(ctx context.Context) (io.ReadWriteCloser, error) {
+	conn, err := t.dial(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+var errOtherPeer = errors.New("another program answers at its socket")
+
+// dial connects to the adapter. The adapter can write where its socket is, so
+// it is made sure that no other program answers there.
+func (t *unixAdapterTransport) dial(ctx context.Context) (net.Conn, error) {
 	var d net.Dialer
-	return d.DialContext(ctx, "unix", t.sockPath)
+	conn, err := d.DialContext(ctx, "unix", t.sockPath)
+	if err != nil {
+		return nil, err
+	}
+	if !t.proc.IsPeerOf(conn) {
+		_ = conn.Close()
+		return nil, errOtherPeer
+	}
+	return conn, nil
 }
 
 // adapterOutput is what an adapter prints outside the protocol.
@@ -385,9 +405,11 @@ func startUnixServerAdapter(
 	poll := time.NewTicker(20 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		var d net.Dialer
-		if t.Conn, err = d.DialContext(dialCtx, "unix", t.sockPath); err == nil {
+		if t.Conn, err = t.dial(dialCtx); err == nil {
 			return t, nil
+		}
+		if errors.Is(err, errOtherPeer) {
+			return nil, t.fail("cannot be trusted", err)
 		}
 		select {
 		case <-poll.C:
