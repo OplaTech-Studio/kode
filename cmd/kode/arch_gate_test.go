@@ -258,8 +258,11 @@ func spelledString(e ast.Expr, byName map[string]string) (string, bool) {
 }
 
 // terminalPathAllowedFiles may spell a terminal device path: they classify
-// paths found in shell commands and open nothing.
-var terminalPathAllowedFiles = map[string]bool{"internal/agent/paths.go": true}
+// paths found in shell commands, or deny them to a sandbox, and open nothing.
+var terminalPathAllowedFiles = map[string]bool{
+	"internal/agent/paths.go":            true,
+	"internal/sandbox/landlock_linux.go": true,
+}
 
 func isTerminalDevicePath(p string) bool {
 	switch p {
