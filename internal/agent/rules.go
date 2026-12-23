@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
 func compilePrefixRules(raw []string) [][]string {
@@ -70,25 +73,44 @@ type argShape struct {
 	pos   []string
 }
 
-func shapeOf(args []string) argShape {
+func shapeOf(call []string) argShape {
 	s := argShape{flags: map[string]bool{}}
+	args, synonyms := call[1:], flagSynonyms[normCmd(call[0])]
+	goFlags := goFlagTools[normCmd(call[0])]
+	set := func(name string) {
+		for long, short := range synonyms {
+			if name == long || len(name) > 2 && strings.HasPrefix(long, name) {
+				for _, c := range short {
+					s.flags["-"+string(c)] = true
+				}
+				return
+			}
+		}
+		s.flags[name] = true
+	}
 	for i, a := range args {
 		switch {
 		case a == "--":
 			s.pos = append(s.pos, args[i+1:]...)
 			return s
-		case strings.HasPrefix(a, "--"):
+		case strings.HasPrefix(a, "--") || goFlags && len(a) > 2 && a[0] == '-':
 			name, _, _ := strings.Cut(a, "=")
-			s.flags[name] = true
+			set(name)
 		case len(a) > 1 && a[0] == '-':
 			for _, c := range a[1:] {
-				s.flags["-"+string(c)] = true
+				set("-" + string(c))
 			}
 		default:
 			s.pos = append(s.pos, a)
 		}
 	}
 	return s
+}
+
+// goFlagTools spell their long options with one dash, so such a word is one
+// option there and not a cluster of letters.
+var goFlagTools = map[string]bool{
+	"go": true, "terraform": true, "tofu": true, "packer": true, "nomad": true, "consul": true, "vault": true,
 }
 
 // matchShape compares argv with a deny or ask rule after normalising both.
@@ -98,14 +120,18 @@ func matchShape(argv, rule []string) (exact, near bool) {
 	if len(argv) == 0 || normCmd(argv[0]) != normCmd(rule[0]) {
 		return false, false
 	}
-	want, got := shapeOf(rule[1:]), shapeOf(argv[1:])
+	want, got := shapeOf(rule), shapeOf(respellDashes(argv, rule))
+	exact = true
 	for f := range want.flags {
 		if !got.flags[f] {
-			return false, false
+			if !resembles(f, got.flags) {
+				return false, false
+			}
+			exact = false
 		}
 	}
 	if len(got.pos) >= len(want.pos) && slices.Equal(got.pos[:len(want.pos)], want.pos) {
-		return true, true
+		return exact, true
 	}
 	rest := got.pos
 	for _, w := range want.pos {
@@ -118,9 +144,69 @@ func matchShape(argv, rule []string) (exact, near bool) {
 	return false, true
 }
 
+// flagSynonyms spells options as the short ones they equal, abbreviated long
+// options included, for the commands deny rules are most often written for.
+// Everything else is caught by resembles.
+var flagSynonyms = map[string]map[string]string{
+	"rm":    {"-R": "r", "--recursive": "r", "--force": "f"},
+	"cp":    {"-R": "r", "-a": "r", "--recursive": "r", "--archive": "r", "--force": "f"},
+	"chmod": {"--recursive": "R"},
+	"chown": {"--recursive": "R"},
+	"chgrp": {"--recursive": "R"},
+	"git":   {"-D": "df", "--delete": "d", "--force": "f"},
+}
+
+// respellDashes writes each option of argv that rule spells with the other
+// number of dashes as rule does: Go's flag package, and terraform with it,
+// read "-auto-approve" and "--auto-approve" alike.
+func respellDashes(argv, rule []string) []string {
+	out := slices.Clone(argv)
+	for i := 1; i < len(out) && out[i] != "--"; i++ {
+		name, _, _ := strings.Cut(out[i], "=")
+		bare := strings.TrimLeft(name, "-")
+		if len(bare) < 2 || bare == name {
+			continue
+		}
+		for _, r := range rule[1:] {
+			if spelt, _, _ := strings.Cut(r, "="); spelt != bare && strings.TrimLeft(spelt, "-") == bare {
+				out[i] = spelt + out[i][len(name):]
+			}
+		}
+	}
+	return out
+}
+
+// noShortForm are long options whose first letter is another option of the
+// program: "docker run -p" publishes a port and "git commit -a" adds files.
+var noShortForm = map[string]bool{"amend": true, "privileged": true}
+
+// resembles reports whether one of got could be flag f in another spelling: a
+// short option and a long one with the same first letter, an abbreviated or
+// extended long option, or the other case. Such a call asks.
+func resembles(f string, got map[string]bool) bool {
+	long := strings.HasPrefix(f, "--")
+	f = strings.TrimLeft(f, "-")
+	for g := range got {
+		short, other := f, strings.TrimLeft(g, "-")
+		if long && !strings.HasPrefix(g, "--") && noShortForm[f] {
+			continue
+		}
+		if len(short) > len(other) {
+			short, other = other, short
+		}
+		if short != "" && strings.EqualFold(other[:len(short)], short) {
+			return true
+		}
+	}
+	return false
+}
+
 // ruleViews returns argv followed by the command each wrapper runs, so that
 // "sudo timeout 5 rm -rf /" is also seen as "timeout 5 rm -rf /" and "rm -rf /".
 func ruleViews(argv []string) [][]string {
+	if len(argv) == 0 {
+		return nil
+	}
 	views := [][]string{argv}
 	for v := argv; ; {
 		inner, ok := unwrapLiberal(v)
@@ -158,59 +244,461 @@ const maxShellDepth = 3
 
 // scanDeny checks every call in the AST, including those inside substitutions,
 // subshells, loops and shell strings (sh -c, eval, a here-document fed to a
-// shell), against the deny rules. near explains why the command must ask: a
-// call nearly matches a rule, or a shell string cannot be read, parsed, or is
-// nested deeper than maxShellDepth.
-func scanDeny(prog *syntax.File, rules [][]string) (reason, near string) {
-	if len(rules) == 0 {
+// shell), against the deny rules, and every word against deny_paths. near
+// explains why the command must ask: a call nearly matches a rule, a word kode
+// cannot read may complete one, a word names a denied path, or a shell string
+// cannot be read, parsed, or is nested deeper than maxShellDepth.
+func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string) {
+	if !e.hasDeny() {
 		return "", ""
 	}
-	return scanDenyDepth(prog, rules, 0)
-}
-
-func scanDenyDepth(prog *syntax.File, rules [][]string, depth int) (reason, near string) {
-	nearBy := func(why string) {
-		if near == "" {
-			near = why
-		}
-	}
+	data := map[*syntax.Word]bool{} // here-document bodies and patterns, not operands
+	e.created = e.created || reorders(prog)
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
 		}
+		markPatterns(node, data)
+		why := ""
 		switch n := node.(type) {
 		case *syntax.Stmt:
-			script, _, found, readable := shellString(n)
-			if !found {
-				break
-			}
-			if !readable || depth >= maxShellDepth {
-				nearBy("runs a shell string kode cannot check against deny rules")
-				break
-			}
-			sub, err := parseShell(script)
-			if err != nil {
-				nearBy("runs a shell string kode cannot check against deny rules")
-				break
-			}
-			r, nr := scanDenyDepth(sub, rules, depth+1)
-			reason = r
-			nearBy(nr)
+			reason, why = e.scanShellString(n, depth)
+			why = cmp.Or(why, e.unnamedInput(n))
 		case *syntax.CallExpr:
-			argv := bestEffortArgv(n.Args)
-			if len(argv) == 0 {
-				break
+			reason, why = e.denyCall(n)
+			e.moved = e.moved || changesDir(n)
+		case *syntax.Redirect:
+			if n.Hdoc != nil {
+				data[n.Hdoc] = true
 			}
-			exact, nr := matchRules(argv, rules)
-			if exact {
-				reason = fmt.Sprintf("command %q is blocked by deny_commands", strings.Join(argv, " "))
-			} else if nr {
-				nearBy("command nearly matches a deny rule")
+		case *syntax.Word:
+			if !data[n] {
+				why = cmp.Or(e.deniedWord(n, pathCandidates))
 			}
 		}
+		near = cmp.Or(near, why)
+		e.created = e.created || makesFiles(node)
 		return reason == ""
 	})
+	if e.paths.rereads() && e.guardsReads() {
+		near = cmp.Or(near, changedPatterns+", so its paths cannot be checked against deny_paths")
+	}
 	return reason, near
+}
+
+func (e *evaluation) hasDeny() bool {
+	return len(e.deny) > 0 || len(e.denyPaths) > 0
+}
+
+// guardsReads reports whether any rule can deny the read of a path.
+func (e *evaluation) guardsReads() bool {
+	return len(e.denyPaths) > 0 || slices.ContainsFunc(e.deny, func(rule []string) bool {
+		_, _, paren := cutParenRule(rule[0])
+		return paren || readDenyCommands[normCmd(rule[0])]
+	})
+}
+
+func (e *evaluation) scanShellString(st *syntax.Stmt, depth int) (reason, near string) {
+	script, _, found, readable := shellString(st)
+	if !found {
+		return "", ""
+	}
+	sub, err := parseShell(script)
+	if !readable || depth >= maxShellDepth || err != nil {
+		return "", "runs a shell string kode cannot check against deny rules"
+	}
+	reason, near = e.scanDeny(sub, depth+1)
+	if !namesShell(st) {
+		return "", cmp.Or(near, reason) // the launcher may not run it
+	}
+	return reason, near
+}
+
+// denyCall checks one call: its words against the deny rules, and the paths it
+// is given against deny_paths. A command that prints files is refused what
+// read_file is refused; any other that names such a path asks.
+func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
+	words := readCall(e.listed(call.Args))
+	if len(words.known) == 0 {
+		return "", ""
+	}
+	exact, nr := matchRules(words.known, e.deny)
+	switch {
+	case exact:
+		return fmt.Sprintf("command %q is blocked by deny_commands", strings.Join(words.known, " ")), ""
+	case nr:
+		near = "command nearly matches a deny rule"
+	case words.mayHide(e.deny):
+		near = "contains a word kode cannot read that may complete a deny rule"
+	}
+	for _, view := range ruleViews(words.known) {
+		switch cmd := normCmd(view[0]); {
+		case cmd == "git":
+			denial, unsure := e.firstDenied(call.Args[1:], gitPaths)
+			near = cmp.Or(near, denial, unsure)
+		case e.guardsReads() && awkOpensFiles(cmd, view[1:]):
+			near = cmp.Or(near, "an awk program opens files kode cannot check")
+		case readDenyCommands[cmd]:
+			denial, unsure := e.firstDenied(call.Args[1:], pathCandidates)
+			if denial != "" {
+				return denial, ""
+			}
+			near = cmp.Or(near, unsure)
+			if words.vars && len(e.denyPaths) > 0 && mayNameFile(cmd, call.Args) {
+				near = cmp.Or(near, "reads a path kode cannot check against deny_paths")
+			}
+		}
+	}
+	return "", near
+}
+
+// mayNameFile reports whether a word kode cannot read may be a file that cmd,
+// a command that prints files, opens. A quoted word is one argument: before
+// "--" it is no file when it starts with "-" or is the count head or tail take.
+func mayNameFile(cmd string, args []*syntax.Word) bool {
+	counts := cmd == "head" || cmd == "tail"
+	options := true
+	for i, w := range args {
+		if text, ok := literalText(w); ok {
+			if expands, _ := zshExpands(w); !expands {
+				options = options && text != "--"
+				continue
+			}
+		}
+		start, one := strings.CutSuffix(heldWord(w), oneWord)
+		if !one || !options || !strings.HasPrefix(start, "-") && (!counts || i == 0 || !takesCount(args[i-1].Lit())) {
+			return true
+		}
+	}
+	return false
+}
+
+// takesCount reports whether head or tail take the word after flag as a count:
+// "-n", "-c", a cluster ending in one of them, or their long spellings.
+func takesCount(flag string) bool {
+	if flag == "--lines" || flag == "--bytes" {
+		return true
+	}
+	return len(flag) > 1 && flag[0] == '-' && flag[1] != '-' && strings.IndexByte("nc", flag[len(flag)-1]) >= 0
+}
+
+// unnamedInput returns why st must ask: it feeds a command that prints its
+// input from a file kode cannot name, as in "cat < $f", "{ cat; } < $f" or
+// zsh's bare "< $f".
+func (e *evaluation) unnamedInput(st *syntax.Stmt) string {
+	unnamed := func(r *syntax.Redirect) bool {
+		if r.Op != syntax.RdrIn && r.Op != syntax.RdrInOut {
+			return false
+		}
+		_, ok := literalText(r.Word)
+		expands, _ := zshExpands(r.Word)
+		return !ok || expands
+	}
+	if len(e.denyPaths) == 0 || !slices.ContainsFunc(st.Redirs, unnamed) || st.Cmd != nil && !printsInput(st.Cmd) {
+		return ""
+	}
+	return "reads a path kode cannot check against deny_paths"
+}
+
+// printsInput reports whether cmd holds a command that read_file's deny rules
+// cover.
+func printsInput(cmd syntax.Command) bool {
+	found := false
+	syntax.Walk(cmd, func(node syntax.Node) bool {
+		if call, ok := node.(*syntax.CallExpr); ok {
+			found = found || slices.ContainsFunc(ruleViews(readCall(call.Args).known), func(view []string) bool {
+				return readDenyCommands[normCmd(view[0])]
+			})
+		}
+		return !found
+	})
+	return found
+}
+
+func (e *evaluation) firstDenied(words []*syntax.Word, candidates func(string) []string) (denial, unsure string) {
+	for _, w := range words {
+		why, open := e.deniedWord(w, candidates)
+		if why != "" {
+			return why, ""
+		}
+		unsure = cmp.Or(unsure, open)
+	}
+	return "", unsure
+}
+
+// deniedWord judges the paths w may name against deny_paths and the read
+// rules; candidates picks the parts of the text that may be paths. denial is
+// why one must not be read, unsure why the check could not follow them all.
+func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string) (denial, unsure string) {
+	if !e.guardsReads() {
+		return "", ""
+	}
+	texts, ok := pathTexts(w)
+	if !ok {
+		unsure = "expands to too many paths to check against deny_paths"
+	}
+	_, pattern := zshExpands(w)
+	for _, text := range texts {
+		for _, p := range candidates(e.paths.named(text)) {
+			for i, at := range e.paths.from(p) {
+				why, all := e.deniedAt(at, pattern)
+				switch {
+				case why != "" && i == 0 && e.mayRunElsewhere(at):
+					unsure = why // another directory may be the one it reads in
+				case why != "":
+					return why, ""
+				case !all:
+					unsure = "matches files kode cannot list to check against deny_paths"
+				}
+			}
+		}
+	}
+	// "$d/.env" names the file whatever $d is, so it asks. The directory is
+	// unknown, so nothing is matched against the files of this one.
+	tails, _ := braceTexts(w, tailText)
+	for _, tail := range tails {
+		for _, p := range candidates(e.paths.named(tail)) {
+			unsure = cmp.Or(unsure, e.covered(p))
+		}
+	}
+	return "", unsure
+}
+
+// mayRunElsewhere reports whether p, relative to the worktree root, may be
+// read from another directory: a cd came before it and leads somewhere.
+func (e *evaluation) mayRunElsewhere(p string) bool {
+	return e.moved && !filepath.IsAbs(p) && e.paths != nil && (e.paths.lost || len(e.paths.dirs) > 0)
+}
+
+// changesDir reports whether call is a cd, behind wrappers or not.
+func changesDir(call *syntax.CallExpr) bool {
+	return slices.ContainsFunc(ruleViews(readCall(call.Args).known), func(view []string) bool {
+		return chdirCmds[normCmd(view[0])]
+	})
+}
+
+// deniedAt checks p, relative to the worktree, as written and where it lands
+// after symlinks; a pattern is checked by its matches too, and all is false
+// when not every one of them was.
+func (e *evaluation) deniedAt(p string, pattern bool) (denial string, all bool) {
+	if p == "" {
+		return "", true
+	}
+	if why := e.covered(p); why != "" || !pattern {
+		return why, true
+	}
+	matches, all := e.paths.glob(p)
+	for _, name := range matches {
+		if why := e.covered(name); why != "" {
+			if classBracket.MatchString(p) {
+				return "", false // a match zsh may not make
+			}
+			return why, all
+		}
+	}
+	return "", all
+}
+
+// covered returns why name must not be read, as written or where it lands.
+func (e *evaluation) covered(name string) string {
+	if why := e.readDenial(name); why != "" {
+		return why
+	}
+	if rel, ok := pathguard.LexicalRel(e.paths.landsAt("."), e.paths.landsAt(name)); ok {
+		return e.readDenial(rel)
+	}
+	return ""
+}
+
+// gitPaths returns the path in a git operand: "HEAD:.env", ":0:.env" and the
+// pathspecs ":/.env" and ":(top).env" all name .env.
+func gitPaths(text string) []string {
+	i := strings.LastIndexByte(text, ':')
+	if i < 0 {
+		return nil
+	}
+	text = text[i+1:]
+	if strings.HasPrefix(text, "(") {
+		_, text, _ = strings.Cut(text, ")")
+	}
+	return []string{strings.TrimLeft(text, "/")}
+}
+
+// mayHide reports whether the words kode cannot read could complete one of
+// rules. Deny and ask rules share it, so deny is never the weaker of the two.
+func (c callWords) mayHide(rules [][]string) bool {
+	return slices.ContainsFunc(rules, func(rule []string) bool {
+		calls := c.callsOf(rule)
+		if len(calls) > 0 && c.patternFits(rule) {
+			return true
+		}
+		return c.gaps && slices.ContainsFunc(calls, func(words []string) bool { return completes(words, rule) })
+	})
+}
+
+// completes reports whether the words kode cannot read could supply what rule
+// still needs; words are those of a call from the name of rule's command on. A
+// flag needs a word that may start with "-" and stands before "--", an operand
+// a word whose plain start the operand shares.
+func completes(words, rule []string) bool {
+	var readable, starts []string
+	options, anyFlag := true, false
+	values := subcommandTools[normCmd(words[0])]
+	for i, w := range words {
+		if !unreadableWord(w) {
+			options = options && w != "--"
+			readable = append(readable, w)
+			continue
+		}
+		if w != anyWords && values[words[i-1]] {
+			continue // one word, taken by the option in front of it
+		}
+		start, one := strings.CutSuffix(w, oneWord)
+		if !one {
+			start = ""
+		}
+		starts = append(starts, start)
+		switch name, _, attached := strings.Cut(start, "="); {
+		case !options:
+		case attached && strings.HasPrefix(name, "-"):
+			readable = append(readable, name) // that option and no other
+		default:
+			anyFlag = anyFlag || start == "" || start[0] == '-'
+		}
+	}
+	want, have := shapeOf(rule), shapeOf(readable)
+	for flag := range want.flags {
+		if !have.flags[flag] && !anyFlag {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(want.pos, func(operand string) bool {
+		return !slices.Contains(have.pos, operand) &&
+			!slices.ContainsFunc(starts, func(start string) bool { return strings.HasPrefix(operand, start) })
+	})
+}
+
+// patternFits reports whether a readable pattern could expand to an operand of
+// rule ("git pus?" may be "git push", "internal/*.o" is never "-rf").
+func (c callWords) patternFits(rule []string) bool {
+	return slices.ContainsFunc(shapeOf(rule).pos, func(operand string) bool {
+		return slices.ContainsFunc(c.patterns, func(prefix string) bool { return strings.HasPrefix(operand, prefix) })
+	})
+}
+
+// callsOf returns the call from each readable word that names the command of
+// rule where it may run: not as an argument of a program that only reads its
+// arguments, and for a tool whose first word picks the subcommand, not with a
+// readable subcommand other than the rule's ("git commit -m $MSG" is never a
+// push).
+func (c callWords) callsOf(rule []string) (calls [][]string) {
+	views := ruleViews(c.held)
+	if len(views) == 0 {
+		return nil
+	}
+	words := c.held
+	if program := len(words) - len(views[len(views)-1]); onlyReadsArguments(normCmd(words[program])) {
+		words = words[:program+1]
+	}
+	for j, word := range words {
+		if normCmd(word) == normCmd(rule[0]) && !otherSubcommand(c.held[j:], rule) {
+			calls = append(calls, c.held[j:])
+		}
+	}
+	return calls
+}
+
+// onlyReadsArguments reports whether cmd runs none of its arguments.
+func onlyReadsArguments(cmd string) bool {
+	switch cmd {
+	case "grep", "which", "whereis", "type", "echo", "printf":
+		return true
+	}
+	_, readOnly := readOnlyCmds[cmd]
+	return readOnly
+}
+
+// subcommandTools take the subcommand as their first word, after these global
+// options; true means the option takes the next word as its value. gradle
+// runs every task it is given, so only its option values are known.
+var subcommandTools = map[string]map[string]bool{
+	"go": {"-C": true},
+	"git": {
+		"-C": true, "-P": false, "--no-pager": false, "--no-optional-locks": false, "--literal-pathspecs": false,
+		"--glob-pathspecs": false, "--noglob-pathspecs": false, "--icase-pathspecs": false,
+		"--no-replace-objects": false, "--no-advice": false,
+	},
+	"cargo":   {},
+	"npm":     {"--prefix": true, "-w": true, "--workspace": true, "--silent": false},
+	"pnpm":    {"-C": true, "--dir": true, "-F": true, "--filter": true},
+	"yarn":    {"--cwd": true},
+	"bun":     {"--cwd": true},
+	"docker":  {"-H": true, "--host": true, "--context": true},
+	"kubectl": {"-n": true, "--namespace": true, "--context": true, "--cluster": true, "--kubeconfig": true},
+	"gh":      {"-R": true, "--repo": true},
+	"uv": {
+		"--directory": true, "--project": true, "-q": false, "--quiet": false, "-v": false, "--verbose": false,
+		"--offline": false, "--no-cache": false,
+	},
+	"poetry": {
+		"-C": true, "--directory": true, "-P": true, "--project": true, "-q": false, "--quiet": false, "-v": false,
+		"--verbose": false, "-n": false, "--no-interaction": false, "--no-ansi": false,
+	},
+	"brew":      {"-v": false, "--verbose": false, "-q": false, "--quiet": false, "-d": false, "--debug": false},
+	"terraform": {"-chdir": false},
+	"gradle":    {"--tests": true, "-p": true, "--project-dir": true},
+}
+
+// nestedSubcommand reports whether tool's subcommand sub is followed by a
+// subcommand of its own, as in "gh pr merge" and "docker compose down".
+func nestedSubcommand(tool, sub string) bool {
+	switch tool {
+	case "gh":
+		return true
+	case "docker":
+		return slices.Contains([]string{"compose", "container", "image", "network", "system", "volume"}, sub)
+	}
+	return false
+}
+
+// otherSubcommand reports whether words, which start at a tool's name, hold a
+// readable subcommand other than the one rule names.
+func otherSubcommand(words, rule []string) bool {
+	tool := normCmd(words[0])
+	globals, ok := subcommandTools[tool]
+	if !ok || tool == "gradle" {
+		return false
+	}
+	i := 1
+	for ; i < len(words); i++ {
+		name, _, attached := strings.Cut(words[i], "=")
+		takesNext, global := globals[name]
+		if !global {
+			break
+		}
+		if takesNext && !attached {
+			if i++; i < len(words) && words[i] == anyWords {
+				return false
+			}
+		}
+	}
+	for _, want := range rule[1:] {
+		if i >= len(words) || strings.HasPrefix(want, "-") {
+			break
+		}
+		sub := words[i]
+		if sub == "" || strings.HasPrefix(sub, "-") || strings.ContainsAny(sub, "*?[{"+oneWord+anyWords) {
+			break
+		}
+		if sub != want {
+			return true
+		}
+		if !nestedSubcommand(tool, sub) {
+			break
+		}
+		i++
+	}
+	return false
 }
 
 func suggestCommandPrefix(argv []string) string {
@@ -218,8 +706,7 @@ func suggestCommandPrefix(argv []string) string {
 		return ""
 	}
 	if len(argv) >= 2 && !strings.HasPrefix(argv[1], "-") {
-		switch argv[0] {
-		case "go", "git", "cargo", "npm", "pnpm", "yarn", "bun", "docker", "kubectl", "make":
+		if _, ok := subcommandTools[argv[0]]; ok || argv[0] == "make" {
 			return argv[0] + " " + argv[1]
 		}
 	}
@@ -268,7 +755,7 @@ func matchReadDenyCommandRules(rel string, rules [][]string, covers func(pat str
 		if !readDenyCommands[cmd] {
 			continue
 		}
-		ops := shapeOf(rule[1:]).pos
+		ops := shapeOf(rule).pos
 		if len(ops) == 0 && (cmd == "read_file" || cmd == "read") {
 			return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, strings.Join(rule, " "))
 		}

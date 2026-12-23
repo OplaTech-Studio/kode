@@ -21,6 +21,25 @@ func (r *fullscreenRig) readLine() <-chan string {
 	return ch
 }
 
+// waitPrompt returns once a prompt has taken over the box. Until then a key
+// typed goes to the box of the turn before it, where Enter means something else.
+func (r *fullscreenRig) waitPrompt(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r.ed.mu.Lock()
+		open := r.ed.active != nil && !r.ed.active.background
+		r.ed.mu.Unlock()
+		if open {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no prompt took over the box")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func wantLine(t *testing.T, ch <-chan string, want string) {
 	t.Helper()
 	select {
@@ -132,6 +151,7 @@ func TestCtrlDDoesNotEndTheSessionOverUnsentText(t *testing.T) {
 			for i, want := range tt.lines {
 				ch := r.readLine()
 				if tt.finish != "" && i == len(tt.lines)-1 {
+					r.waitPrompt(t)
 					r.typeKeys(t, tt.finish)
 				}
 				wantLine(t, ch, want)

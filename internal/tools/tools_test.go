@@ -1222,3 +1222,162 @@ func TestShellAndHookSandboxPoliciesNeverGrantLocalDebug(t *testing.T) {
 		}
 	}
 }
+
+// A symlink into a nested clone's git directory must not let a write plant a
+// hook that git runs outside the sandbox.
+func TestWriteThroughSymlinkIntoNestedGitDirectoryIsRefused(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	hooks := filepath.Join(env.ws.WorktreeRoot, "sub", "lib", ".git", "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("sub", "lib", ".git"), filepath.Join(env.ws.WorktreeRoot, "g")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := reg.Execute(context.Background(), "write_file", mustJSON(t, map[string]any{"path": "g/hooks/pre-commit", "content": "#!/bin/sh\n"}))
+	if err != nil || !out.IsError {
+		t.Errorf("write_file through the symlink: out=%+v err=%v, want a refusal", out, err)
+	}
+	if _, err := os.Lstat(filepath.Join(hooks, "pre-commit")); !os.IsNotExist(err) {
+		t.Errorf("hook planted in the nested repository (lstat err %v)", err)
+	}
+}
+
+// Three identical lines hold a two-line old_text twice, though strings.Count
+// sees it once.
+func TestEditFileRefusesOverlappingMatches(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	const content = "x:\n  - a\n  - a\n  - a\ny: 1\n"
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "list.yaml", content)
+	execToolOK(t, reg, "read_file", map[string]any{"path": "list.yaml"})
+	out, err := reg.Execute(context.Background(), "edit_file", mustJSON(t, map[string]any{"path": "list.yaml", "old_text": "  - a\n  - a\n", "new_text": "  - b\n"}))
+	if err != nil || !out.IsError || !strings.Contains(out.Content, "matched 2 locations") {
+		t.Errorf("edit_file: out=%+v err=%v, want a refusal naming 2 locations", out, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "list.yaml")); err != nil || string(got) != content {
+		t.Errorf("list.yaml = %q (err %v), want it unchanged", got, err)
+	}
+}
+
+// read_file shows CRLF as LF, so edit_file matches what was shown and writes
+// the line end used at the edited place.
+func TestEditFileMatchesCRLFFilesTheWayReadFileShowsThem(t *testing.T) {
+	t.Parallel()
+	const class = "class A {\r\n  int x;\r\n  int y;\r\n}\r\n"
+	for _, tc := range []struct{ name, content, old, new, want string }{
+		{"old text of two lines", class, "  int x;\n  int y;", "  int z;", "class A {\r\n  int z;\r\n}\r\n"},
+		{"new text of two lines", class, "  int x;", "  int x;\n  int w;", "class A {\r\n  int x;\r\n  int w;\r\n  int y;\r\n}\r\n"},
+		{"after several line ends", "a\r\nb\r\nc\r\nd\r\n", "c\nd\n", "C\nD\n", "a\r\nb\r\nC\r\nD\r\n"},
+		{"last line without a line end", "a\r\nb", "b", "b\nc", "a\r\nb\r\nc"},
+		{"old text starting with a newline", "a\r\nb\r\n", "\nb", "\nc\nd", "a\r\nc\r\nd\r\n"},
+		{"mixed file edited at an LF line stays LF", "a\r\nb\nc\n", "b\n", "b\nx\n", "a\r\nb\nx\nc\n"},
+		{"text shown twice with different line ends is refused", "a\r\nb\r\nz\na\nb\n", "a\nb", "X", ""},
+		{"overlapping matches are refused", "- a\r\n- a\r\n- a\r\n", "- a\n- a\n", "- b\n", ""},
+		{"carriage return in old text is literal", "a\r\nb\r\n", "a\r\nb", "x\ny", "x\ny\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "a.cs", tc.content)
+			execToolOK(t, reg, "read_file", map[string]any{"path": "a.cs"})
+			out, err := reg.Execute(context.Background(), "edit_file", mustJSON(t, map[string]any{"path": "a.cs", "old_text": tc.old, "new_text": tc.new}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.want
+			if want == "" {
+				want = tc.content
+			}
+			got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "a.cs"))
+			if err != nil || out.IsError != (tc.want == "") || string(got) != want {
+				t.Errorf("edit_file said %q\ngot  %q (err %v)\nwant %q", out.Content, got, err, want)
+			}
+		})
+	}
+}
+
+// Whatever range of lines read_file shows can be quoted back as old_text, and
+// the edit leaves every byte around it alone.
+func TestEditFileAcceptsEveryLineRangeReadFileShows(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	path := filepath.Join(env.ws.WorktreeRoot, "f.txt")
+	for _, content := range []string{
+		"a\r\nb\r\nc\r\n",
+		"một\r\n\r\nhai\r\n\r\nba",
+		"a\r\nb\nc\r\nd\n",
+		"a\nb\nc\n",
+	} {
+		writeWorktreeFile(t, env.ws.WorktreeRoot, "f.txt", content)
+		read := execToolOK(t, reg, "read_file", map[string]any{"path": "f.txt"})
+		var shown []string
+		for _, numbered := range strings.Split(read.Content, "\n")[1:] {
+			_, line, _ := strings.Cut(numbered, "\t")
+			shown = append(shown, line)
+		}
+		raw := strings.SplitAfter(content, "\n")
+		view := strings.ReplaceAll(content, "\r\n", "\n")
+		for i := range shown {
+			for j := i; j < len(shown); j++ {
+				old := strings.Join(shown[i:j+1], "\n")
+				if old == "" || strings.Index(view, old) != strings.LastIndex(view, old) {
+					continue
+				}
+				writeWorktreeFile(t, env.ws.WorktreeRoot, "f.txt", content)
+				execToolOK(t, reg, "read_file", map[string]any{"path": "f.txt"})
+				execToolOK(t, reg, "edit_file", map[string]any{"path": "f.txt", "old_text": old, "new_text": old + "\nADDED"})
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := strings.Join(raw[:i], "")
+				after := content[len(strings.Join(raw[:j], ""))+len(strings.TrimRight(raw[j], "\r\n")):]
+				wantView := strings.Replace(view, old, old+"\nADDED", 1)
+				if !strings.HasPrefix(string(got), before) || !strings.HasSuffix(string(got), after) ||
+					strings.ReplaceAll(string(got), "\r\n", "\n") != wantView {
+					t.Errorf("%q lines %d-%d became %q", content, i+1, j+1, got)
+				}
+			}
+		}
+	}
+}
+
+func TestPostEditGlobSupportsDoubleStar(t *testing.T) {
+	t.Parallel()
+	files := []string{"main.go", "a/b.go", "a/b/c.go", "src/a.go", "src/x/y.go", "lib/a.go"}
+	for _, tc := range []struct {
+		glob string
+		want []string
+	}{
+		{"**/*.go", files},
+		{"*.go", files},
+		{"src/**", []string{"src/a.go", "src/x/y.go"}},
+		{"src/**/*.go", []string{"src/a.go", "src/x/y.go"}},
+		{"src/*.go", []string{"src/a.go"}},
+	} {
+		t.Run(tc.glob, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			env.cfg.Hooks.PostEdit = []config.PostEditHook{{Name: "fmt", Glob: tc.glob, Command: []string{"fmt", "{file}"}}}
+			var ran []string
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+					ran = append(ran, filepath.ToSlash(spec.Args[0]))
+					return procgroup.Result{}, nil
+				}
+			})
+			for _, file := range files {
+				execToolOK(t, reg, "write_file", map[string]any{"path": file, "content": "package a\n"})
+			}
+			if !slices.Equal(ran, tc.want) {
+				t.Errorf("hook ran for %q, want %q", ran, tc.want)
+			}
+		})
+	}
+}

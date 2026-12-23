@@ -108,6 +108,7 @@ func (g *Guard) Locate(p string) (Location, error) {
 		return Location{}, err
 	}
 	loc := Location{Abs: abs}
+	gitNamed := false
 	for dir := abs; ; dir = filepath.Dir(dir) {
 		// Lstat for the .git entry itself (a linked worktree's .git is a file);
 		// Stat for directories, which cannot be hard-linked.
@@ -119,6 +120,7 @@ func (g *Guard) Locate(p string) (Location, error) {
 		if si, err := os.Stat(dir); err == nil {
 			if os.SameFile(si, g.worktreeInfo) {
 				loc.InWorktree = true
+				loc.InGitMetadata = loc.InGitMetadata || gitNamed
 			}
 			// A task worktree lives in ~/.kode/projects/<repo-id>/worktrees:
 			// kode home above the worktree does not make its files kode's own.
@@ -127,6 +129,10 @@ func (g *Guard) Locate(p string) (Location, error) {
 				loc.InKodeHome = true
 			}
 		}
+		// Identity knows only this worktree's git directory; a nested clone has
+		// its own, recognised by name where the path lands. Set after the
+		// worktree test above, so the root and what contains it never count.
+		gitNamed = gitNamed || strings.EqualFold(filepath.Base(dir), ".git")
 		if parent := filepath.Dir(dir); parent == dir {
 			break
 		}

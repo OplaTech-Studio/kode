@@ -377,9 +377,18 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 		denyRules = slices.Concat(denyRules, a.extraDeny)
 	}
 
+	if reason := a.readDenial(targetPath, denyPaths, denyRules); reason != "" {
+		return DecisionDeny, reason
+	}
+	return DecisionAllow, ""
+}
+
+// readDenial returns why reading targetPath is blocked, or "". File tools and
+// the shell policy share it.
+func (a *Authorizer) readDenial(targetPath string, denyPaths []string, denyRules [][]string) string {
 	rel := a.normalizeReadTarget(targetPath)
 	if rel == "" {
-		return DecisionAllow, ""
+		return ""
 	}
 	covers := func(pat string) bool {
 		pat = a.expandHome(pat)
@@ -391,13 +400,10 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 	}
 	for _, pat := range denyPaths {
 		if covers(pat) {
-			return DecisionDeny, fmt.Sprintf("reading %q is blocked by deny_paths rule %q", rel, pat)
+			return fmt.Sprintf("reading %q is blocked by deny_paths rule %q", rel, pat)
 		}
 	}
-	if reason := matchReadDenyCommandRules(rel, denyRules, covers); reason != "" {
-		return DecisionDeny, reason
-	}
-	return DecisionAllow, ""
+	return matchReadDenyCommandRules(rel, denyRules, covers)
 }
 
 // anchor returns a read rule that names an absolute path inside the workspace

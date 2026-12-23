@@ -14,6 +14,9 @@ type wrapperSpec struct {
 	// inner command is judged on its own.
 	transparent bool
 	env         bool // NAME=value words may precede the command
+	// keyword marks zsh's repeat: the fixed argument is its count, and what
+	// follows is a command of its own, assignments and "{" included.
+	keyword bool
 }
 
 var wrappers = map[string]wrapperSpec{
@@ -29,6 +32,7 @@ var wrappers = map[string]wrapperSpec{
 	"nocorrect":  {transparent: true},
 	"-":          {transparent: true},
 	"time":       {opts: opts("p"), transparent: true},
+	"repeat":     {fixedArgs: 1, transparent: true, keyword: true},
 	"env":        {opts: opts("i0vu:C:S:P:", "ignore-environment", "null", "unset:", "chdir:", "split-string:"), transparent: true, env: true},
 	"sudo":       {opts: opts("AbEeHKkLlnPSsVvC:g:h:p:R:r:T:U:u:D:")},
 	"doas":       {opts: opts("Lnsa:C:u:")},
@@ -43,10 +47,7 @@ var wrappers = map[string]wrapperSpec{
 func unwrapStrict(argv []string) (inner []string, wrapped bool, why string) {
 	for {
 		name := argv[0]
-		if strings.ContainsRune(name, '/') {
-			return argv, wrapped, ""
-		}
-		w, ok := wrappers[foldName(name)]
+		w, ok := wrappers[normCmd(name)]
 		if !ok {
 			return argv, wrapped, ""
 		}
@@ -63,6 +64,10 @@ func unwrapStrict(argv []string) (inner []string, wrapped bool, why string) {
 		}
 		if len(rest) <= w.fixedArgs {
 			return nil, true, fmt.Sprintf("%q has no command to run", name)
+		}
+		// zsh evaluates the count as arithmetic, which can run commands.
+		if w.keyword && (!allDigits(rest[0]) || beforeCommand(rest[1])) {
+			return nil, true, fmt.Sprintf("%q is used in a form that requires approval", name)
 		}
 		argv, wrapped = rest[w.fixedArgs:], true
 	}
@@ -93,7 +98,17 @@ func unwrapLiberal(argv []string) ([]string, bool) {
 	if len(rest) <= w.fixedArgs {
 		return nil, false
 	}
-	return rest[w.fixedArgs:], true
+	rest = rest[w.fixedArgs:]
+	for w.keyword && len(rest) > 0 && beforeCommand(rest[0]) {
+		rest = rest[1:]
+	}
+	return rest, len(rest) > 0
+}
+
+// beforeCommand reports whether s may stand between repeat's count and the
+// command it runs.
+func beforeCommand(s string) bool {
+	return s == "{" || s == "!" || isAssignment(s)
 }
 
 func isAssignment(s string) bool {

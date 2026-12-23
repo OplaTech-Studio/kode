@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -281,36 +278,6 @@ func (h *hookExecutor) secretLiterals() []string {
 	return h.secrets
 }
 
-var hookURLUserInfoRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/"'<>@]+)@`)
-
-func (h *hookExecutor) scrubSecrets(s string) string {
-	if s == "" {
-		return ""
-	}
-	for _, secret := range h.secretLiterals() {
-		s = strings.ReplaceAll(s, secret, "[REDACTED]")
-	}
-	return hookURLUserInfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
-}
-
-func (h *hookExecutor) scrubJSONRaw(raw json.RawMessage) json.RawMessage {
-	if len(raw) == 0 {
-		return nil
-	}
-	s := string(raw)
-	for _, secret := range h.secretLiterals() {
-		s = strings.ReplaceAll(s, secret, "[REDACTED]")
-		if enc, err := json.Marshal(secret); err == nil && len(enc) > 2 {
-			inner := string(enc[1 : len(enc)-1])
-			if inner != secret {
-				s = strings.ReplaceAll(s, inner, "[REDACTED]")
-			}
-		}
-	}
-	s = hookURLUserInfoRe.ReplaceAllString(s, "${1}[REDACTED]@")
-	return json.RawMessage(s)
-}
-
 // RunPostEdit executes matching global hooks (trusted) and project hooks (trusted + sandboxed)
 // while the caller holds the per-path write lock.
 func (h *hookExecutor) RunPostEdit(ctx context.Context, relPath string) (hookRunOutcome, error) {
@@ -422,36 +389,6 @@ func (h *hookExecutor) ensureProjectHooksTrusted(ctx context.Context, allProject
 	return true, "", nil
 }
 
-func describeAllProjectHooks(hooksCfg config.HooksConfig, scripts []config.HookScriptDigest) []string {
-	var descriptions []string
-	for _, item := range hooksCfg.PostEdit {
-		label := strings.TrimSpace(item.Name)
-		if label == "" && len(item.Command) > 0 {
-			label = item.Command[0]
-		}
-		descriptions = append(descriptions, fmt.Sprintf("post_edit · %s (%s, timeout %s): %s",
-			label, item.Glob, hookTimeout(item.Timeout, defaultHookTimeout), strings.Join(item.Command, " ")))
-	}
-	for _, ev := range config.AllHookEvents {
-		for _, item := range hooksCfg.ForEvent(ev) {
-			label := strings.TrimSpace(item.Name)
-			if label == "" && len(item.Command) > 0 {
-				label = filepath.Base(item.Command[0])
-			}
-			matcher := item.Matcher
-			if matcher == "" {
-				matcher = "*"
-			}
-			descriptions = append(descriptions, fmt.Sprintf("%s · %s (%s, timeout %s): %s",
-				ev, label, matcher, hookTimeout(item.Timeout, defaultLifecycleTimeout), strings.Join(item.Command, " ")))
-		}
-	}
-	for _, sc := range scripts {
-		descriptions = append(descriptions, fmt.Sprintf("script %s (sha256 %s)", sc.Path, sc.SHA256[:min(12, len(sc.SHA256))]))
-	}
-	return descriptions
-}
-
 // hookTimeout is a hook's configured timeout, def when unset, never above
 // config.MaxHookTimeout.
 func hookTimeout(configured config.Duration, def time.Duration) time.Duration {
@@ -460,74 +397,6 @@ func hookTimeout(configured config.Duration, def time.Duration) time.Duration {
 		t = def
 	}
 	return min(t, config.MaxHookTimeout.Std())
-}
-
-// maxHookScriptHashBytes bounds how much of one hook script is hashed; a
-// larger file is identified by its size and the hash of its first bytes.
-const maxHookScriptHashBytes = 16 << 20
-
-// projectHookScripts returns the content digest of every file inside the
-// worktree that a project hook command names (the program, or a script
-// passed to an interpreter), so editing the script asks for trust again.
-func (s *sharedFSState) projectHookScripts(hooks config.HooksConfig) []config.HookScriptDigest {
-	var argvs [][]string
-	for _, item := range hooks.PostEdit {
-		argvs = append(argvs, item.Command)
-	}
-	for _, ev := range config.AllHookEvents {
-		for _, item := range hooks.ForEvent(ev) {
-			argvs = append(argvs, item.Command)
-		}
-	}
-	seenArg, seenPath := map[string]bool{}, map[string]bool{}
-	var out []config.HookScriptDigest
-	for _, argv := range argvs {
-		for _, arg := range argv {
-			if arg == "" || arg == config.HookFilePlaceholder || seenArg[arg] {
-				continue
-			}
-			seenArg[arg] = true
-			if d, ok := s.hookScriptDigest(arg); ok && !seenPath[d.Path] {
-				seenPath[d.Path] = true
-				out = append(out, d)
-			}
-		}
-	}
-	return out
-}
-
-// hookScriptDigest hashes arg when it resolves (relative to the worktree,
-// where hooks run) to a regular file inside the worktree.
-func (s *sharedFSState) hookScriptDigest(arg string) (config.HookScriptDigest, bool) {
-	if len(s.guards) == 0 || s.wsRoot == nil {
-		return config.HookScriptDigest{}, false
-	}
-	loc, err := s.locate(arg)
-	if err != nil || !loc.InWorktree {
-		return config.HookScriptDigest{}, false
-	}
-	rel, ok := s.worktreeRel(loc.Abs)
-	if !ok {
-		return config.HookScriptDigest{}, false
-	}
-	f, err := s.wsRoot.Open(rel)
-	if err != nil {
-		return config.HookScriptDigest{}, false
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return config.HookScriptDigest{}, false
-	}
-	h := sha256.New()
-	if _, err := io.Copy(h, io.LimitReader(f, maxHookScriptHashBytes)); err != nil {
-		return config.HookScriptDigest{}, false
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	if info.Size() > maxHookScriptHashBytes {
-		sum = fmt.Sprintf("%s+%d", sum, info.Size())
-	}
-	return config.HookScriptDigest{Path: filepath.ToSlash(rel), SHA256: sum}, true
 }
 
 func checkSavedHookTrust(trustFilePath string, hooks config.HooksConfig, scripts []config.HookScriptDigest) (bool, string) {
@@ -607,23 +476,8 @@ func (h *hookExecutor) UserPromptSubmit(ctx context.Context, prompt string) (age
 	})
 }
 
-func (h *hookExecutor) PreToolUse(ctx context.Context, agentName, toolName, callID string, input json.RawMessage) (agent.HookDecision, error) {
-	currentInput := normalizeJSONObjectOrEmpty(input)
-	return h.runEventWithMutableInput(ctx, config.HookPreToolUse, toolName, true, currentInput, func(cur json.RawMessage) hookStdinPayload {
-		return hookStdinPayload{
-			HookEventName: string(config.HookPreToolUse),
-			SessionID:     h.currentSessionID(),
-			CWD:           h.currentCWD(),
-			AgentName:     h.capAndScrubField(agentName),
-			ToolName:      h.capAndScrubField(toolName),
-			ToolCallID:    h.capAndScrubField(callID),
-			ToolInput:     h.scrubJSONRaw(cur),
-		}
-	})
-}
-
 func (h *hookExecutor) PostToolUse(ctx context.Context, agentName, toolName, callID string, input json.RawMessage, response string, isError bool) (string, error) {
-	cleanInput := normalizeJSONObjectOrEmpty(input)
+	cleanInput, _ := h.scrubJSON(normalizeJSONObjectOrEmpty(input))
 	cleanResp := h.capAndScrubField(response)
 	isErrCopy := isError
 	dec, err := h.runEvent(ctx, config.HookPostToolUse, toolName, false, func() hookStdinPayload {
@@ -634,7 +488,7 @@ func (h *hookExecutor) PostToolUse(ctx context.Context, agentName, toolName, cal
 			AgentName:     h.capAndScrubField(agentName),
 			ToolName:      h.capAndScrubField(toolName),
 			ToolCallID:    h.capAndScrubField(callID),
-			ToolInput:     h.scrubJSONRaw(cleanInput),
+			ToolInput:     cleanInput,
 			ToolResponse:  &cleanResp,
 			IsError:       &isErrCopy,
 		}
@@ -1623,9 +1477,7 @@ func filterMatchingHooks(hooks []config.PostEditHook, relPath string) []config.P
 	base := filepath.Base(slashRel)
 	matched := make([]config.PostEditHook, 0, len(hooks))
 	for _, item := range hooks {
-		okBase, _ := filepath.Match(item.Glob, base)
-		okRel, _ := filepath.Match(item.Glob, slashRel)
-		if okBase || okRel {
+		if matchDoublestar(item.Glob, base) || matchDoublestar(item.Glob, slashRel) {
 			matched = append(matched, item)
 		}
 	}

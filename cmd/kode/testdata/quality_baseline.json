@@ -424,7 +424,7 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 119,
+      "value": 118,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -438,7 +438,7 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:SubagentExecutor.runTask",
-      "value": 46,
+      "value": 44,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -488,13 +488,6 @@
       "rule": "cognitive",
       "key": "internal/agent:extractSafeArgv",
       "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/agent:isSafeSedScript",
-      "value": 40,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1109,13 +1102,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:Registry.runPostToolUse",
-      "value": 32,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/tools:TestBackgroundRedTeamKillAndCloseReapDetachedGrandchildAndRejectForeignPIDs",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -1544,14 +1530,14 @@
     {
       "rule": "cyclomatic",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 68,
+      "value": 67,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cyclomatic",
       "key": "internal/agent:SubagentExecutor.runTask",
-      "value": 33,
+      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1880,7 +1866,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:shellTool.Execute",
-      "value": 43,
+      "value": 42,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2033,15 +2019,8 @@
     },
     {
       "rule": "file-lines",
-      "key": "internal/tools/checkpoint.go",
-      "value": 1589,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
       "key": "internal/tools/hooks.go",
-      "value": 1725,
+      "value": 1577,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2118,14 +2097,14 @@
     {
       "rule": "func-lines",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 239,
+      "value": 237,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/agent:SubagentExecutor.runTask",
-      "value": 185,
+      "value": 171,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

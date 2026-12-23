@@ -408,3 +408,37 @@ func TestLexicalRel(t *testing.T) {
 		}
 	})
 }
+
+// A nested clone has its own git directory, which identity does not know: it is
+// recognised by name where a path lands, and only below the worktree root.
+func TestLocateRecognisesNestedGitDirectories(t *testing.T) {
+	t.Parallel()
+	base := evalTemp(t)
+	// The worktree's own parent is named like a git directory.
+	wt := filepath.Join(base, ".git", "wt")
+	mkdir(t, filepath.Join(wt, "sub", "lib", ".git", "hooks"))
+	if err := os.Symlink(filepath.Join("sub", "lib", ".git"), filepath.Join(wt, "g")); err != nil {
+		t.Fatal(err)
+	}
+	g, err := pathguard.New(wt, filepath.Join(base, ".kode"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{
+		"main.go":                       false,
+		"sub/lib/main.go":               false,
+		"sub/lib/.gitignore":            false,
+		"sub/lib/.git/hooks/pre-commit": true,
+		"g/hooks/pre-commit":            true,
+		"sub/lib/.GIT/config":           true,
+		"not-yet-cloned/.git/config":    true,
+	} {
+		loc, err := g.Locate(p)
+		if err != nil {
+			t.Fatalf("Locate(%q): %v", p, err)
+		}
+		if !loc.InWorktree || loc.InGitMetadata != want {
+			t.Errorf("Locate(%q) = %+v, want in the worktree with InGitMetadata=%v", p, loc, want)
+		}
+	}
+}

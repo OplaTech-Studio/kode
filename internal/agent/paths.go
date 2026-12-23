@@ -1,9 +1,16 @@
 package agent
 
 import (
+	"cmp"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
@@ -16,6 +23,246 @@ type pathChecker struct {
 	worktree string
 	home     string
 	tmp      *pathguard.Guard // project tmp dir; nil while it does not exist
+	// dirs are the other directories a cd in the command may lead to, and lost
+	// is set when one of them is unknown: relative paths are then unknown too.
+	dirs []string
+	lost bool
+	// searched is set when the command may set CDPATH, which zsh searches for
+	// a cd target before it takes it for a directory here.
+	searched bool
+	// dots is set when the command may set GLOB_DOTS, which makes "*" and "?"
+	// match dot files.
+	dots bool
+	// reread is set when the command may set an option that changes what a
+	// pattern matches in any other way: nothing it names can then be checked.
+	reread bool
+}
+
+// maxDirs caps how many directories of one command are tracked.
+const maxDirs = 64
+
+// chdirCmds change the directory the rest of the command runs in.
+var chdirCmds = map[string]bool{"cd": true, "chdir": true, "pushd": true}
+
+// follow records every directory the cd calls of prog may lead to. Order,
+// loops, failed cds, functions and subshells are not modelled: a relative path
+// has to be fine from each of them, the worktree root included.
+func (c *pathChecker) follow(prog *syntax.File, depth int) {
+	if c == nil || depth > maxShellDepth {
+		return
+	}
+	c.searched = c.searched || setsCdpath(prog)
+	for range 2 { // a function body may run after a later cd
+		syntax.Walk(prog, func(node syntax.Node) bool {
+			switch n := node.(type) {
+			case *syntax.Assign:
+				c.dots = c.dots || n.Name != nil && n.Name.Value == "options"
+				// zsh's options array, and bash's list that also matches dot files.
+				c.reread = c.reread || n.Name != nil && (n.Name.Value == "options" || n.Name.Value == "GLOBIGNORE")
+			case *syntax.ExtGlob:
+				// The D qualifier of "*(D)" matches dot files too.
+				c.dots = c.dots || n.Pattern != nil && strings.Contains(n.Pattern.Value, "D")
+			case *syntax.Stmt:
+				if script, _, found, readable := shellString(n); found && readable {
+					if sub, err := parseShell(script); err == nil {
+						c.follow(sub, depth+1)
+					}
+				}
+			case *syntax.CallExpr:
+				c.followCall(n)
+			}
+			return true
+		})
+	}
+}
+
+func (c *pathChecker) followCall(call *syntax.CallExpr) {
+	words := readCall(call.Args)
+	c.dots = c.dots || setsGlobDots(words)
+	c.reread = c.reread || changesPatterns(words)
+	if words.nameHidden() {
+		// "x=cd; $x sub": any directory it names may be where it goes.
+		c.lost = c.lost || c.searched
+		for _, word := range words.known {
+			if c.inside(word) {
+				c.enter(word)
+			}
+		}
+		return
+	}
+	for _, view := range ruleViews(words.known) {
+		if chdirCmds[normCmd(view[0])] {
+			target, ok := cdTarget(view)
+			c.lost = c.lost || c.searched || !ok || words.inexact()
+			c.enter(target)
+		}
+	}
+}
+
+func (c *pathChecker) enter(target string) {
+	for _, p := range c.from(target) {
+		if len(c.dirs) > maxDirs || !c.inside(p) {
+			c.lost = true
+			return
+		}
+		if dir := c.landsAt(p); isDir(dir) && !slices.Contains(c.dirs, dir) {
+			c.dirs = append(c.dirs, dir)
+		}
+	}
+}
+
+// setsCdpath reports whether prog may give cd other directories to search:
+// it names CDPATH or the cdpath array anywhere but where it unsets or empties
+// it.
+func setsCdpath(prog *syntax.File) bool {
+	found := false
+	mentions := func(s string) { found = found || strings.Contains(strings.ToLower(s), "cdpath") }
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.CallExpr:
+			return len(n.Args) == 0 || n.Args[0].Lit() != "unset"
+		case *syntax.Assign:
+			if n.Value != nil {
+				value, ok := literalText(n.Value)
+				if ok && value == "" {
+					return false
+				}
+			} else if n.Array == nil {
+				return false
+			}
+			if n.Name != nil {
+				mentions(n.Name.Value)
+			}
+		case *syntax.WordIter:
+			mentions(n.Name.Value)
+		case *syntax.ParamExp:
+			if n.Param != nil {
+				mentions(n.Param.Value)
+			}
+		case *syntax.Word:
+			text, _ := literalText(n)
+			mentions(text)
+		}
+		return !found
+	})
+	return found
+}
+
+// setsGlobDots reports whether a call may set GLOB_DOTS: setopt and its kin
+// naming it, by name or as -4, or given words kode cannot read.
+func setsGlobDots(words callWords) bool {
+	for _, view := range ruleViews(words.known) {
+		switch normCmd(view[0]) {
+		case "setopt", "unsetopt", "set", "emulate":
+			return words.inexact() || slices.ContainsFunc(view[1:], func(arg string) bool {
+				name := strings.ToLower(strings.ReplaceAll(arg, "_", ""))
+				return strings.Contains(name, "globdots") || strings.Contains(name, "dotglob") ||
+					len(arg) > 1 && (arg[0] == '-' || arg[0] == '+') && strings.ContainsRune(arg, '4')
+			})
+		}
+	}
+	return false
+}
+
+// patternSafeOptions are the shell options that leave the matching of file
+// names alone, written without "_", "-" and the "no" that negates one.
+var patternSafeOptions = map[string]bool{
+	"allexport": true, "badpattern": true, "clobber": true, "errexit": true, "errreturn": true, "errtrace": true,
+	"expandaliases": true, "failglob": true, "functrace": true, "glob": true, "help": true, "inheriterrexit": true,
+	"lastpipe": true, "localoptions": true, "localtraps": true, "login": true, "match": true, "monitor": true,
+	"nomatch": true, "notify": true, "nounset": true, "nullglob": true, "pipefail": true, "posix": true,
+	"profile": true, "rc": true, "rcfile": true, "rcs": true, "unset": true, "verbose": true, "version": true,
+	"xtrace": true,
+}
+
+// patternSafeLetters are the same, as letters of set or of a shell's flags.
+const patternSafeLetters = "abcefhilmnsuvxBCEFGHT3"
+
+func keepsPatterns(option string) bool {
+	name := strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(option))
+	return patternSafeOptions[name] || patternSafeOptions[strings.TrimPrefix(name, "no")]
+}
+
+// changesPatterns reports whether a call may set an option that changes what
+// a pattern matches: setopt, shopt and emulate by name, set and a shell by
+// their flags.
+func changesPatterns(words callWords) bool {
+	// held keeps the words kode cannot read, which may name any option.
+	for _, view := range ruleViews(words.held) {
+		switch cmd := normCmd(view[0]); {
+		case cmd == "emulate":
+			return true
+		case cmd == "setopt" || cmd == "unsetopt":
+			return slices.ContainsFunc(view[1:], func(a string) bool {
+				if strings.HasPrefix(a, "-") || strings.HasPrefix(a, "+") {
+					return flagsChangePatterns([]string{a}, true)
+				}
+				return !keepsPatterns(a)
+			})
+		case cmd == "shopt":
+			return slices.ContainsFunc(view[1:], func(a string) bool { return !strings.HasPrefix(a, "-") && !keepsPatterns(a) })
+		case cmd == "set":
+			return flagsChangePatterns(view[1:], true)
+		case shells[cmd]:
+			return flagsChangePatterns(view[1:], false)
+		}
+	}
+	return false
+}
+
+// flagsChangePatterns reads the leading flags of set or of a shell, up to its
+// first operand. unreadIsFlag counts an operand kode cannot read as a flag, as
+// it may be to set; to a shell it is the script.
+func flagsChangePatterns(args []string, unreadIsFlag bool) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || a == "-" {
+			return false
+		}
+		if len(a) < 2 || a[0] != '-' && a[0] != '+' {
+			return unreadIsFlag && unreadableWord(a)
+		}
+		if a[1] == '-' {
+			if !keepsPatterns(a[2:]) {
+				return true
+			}
+			continue
+		}
+		for _, letter := range a[1:] {
+			switch {
+			case letter == 'o' || letter == 'O':
+				if i+1 < len(args) {
+					if i++; !keepsPatterns(args[i]) {
+						return true
+					}
+				}
+			case letter == 'A': // set -A name values
+				return false
+			case !strings.ContainsRune(patternSafeLetters, letter):
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// rereads reports whether the command may change what its patterns match.
+func (c *pathChecker) rereads() bool {
+	return c != nil && c.reread
+}
+
+// hiddenMatch reports whether Go matched a dot file that zsh leaves out: a
+// wildcard component matches one only when it spells the leading dot. The two
+// are aligned from the end, since Go cleans the directory part of a match.
+func hiddenMatch(pattern, match string) bool {
+	want, got := strings.Split(filepath.Clean(pattern), "/"), strings.Split(match, "/")
+	for i := 1; i <= min(len(want), len(got)); i++ {
+		part := want[len(want)-i]
+		if strings.ContainsAny(part, "*?[") && !strings.HasPrefix(part, ".") && strings.HasPrefix(got[len(got)-i], ".") {
+			return true
+		}
+	}
+	return false
 }
 
 // newPathChecker is built per evaluation so that ~/.kode, .git or the project
@@ -47,18 +294,19 @@ var deviceFiles = map[string]bool{
 	"/dev/stdin": true, "/dev/stdout": true, "/dev/stderr": true, "/dev/tty": true,
 }
 
-// outside reports whether s names a path outside the worktree and the
-// project tmp dir. s counts as a path when it is absolute, starts with "~",
+// outside reports whether s, as returned by from, names a path outside the
+// worktree and the project tmp dir. s counts as a path when it is absolute, starts with "~",
 // contains "/", or names an existing entry of the worktree (such as "..").
 // Without a worktree every such path is outside.
 func (c *pathChecker) outside(s string) bool {
 	if c == nil {
 		return s != "" && (filepath.IsAbs(s) || strings.HasPrefix(s, "~") || strings.Contains(s, "/"))
 	}
-	s = c.expandTilde(s)
 	switch {
 	case s == "":
 		return false
+	case c.lost && !filepath.IsAbs(s):
+		return true
 	case filepath.IsAbs(s):
 		if deviceFiles[filepath.Clean(s)] {
 			return false
@@ -88,20 +336,17 @@ func (c *pathChecker) inside(p string) bool {
 	return err == nil && t.InWorktree
 }
 
-// expandTilde replaces a leading "~" the way the shell does. "~+" is the
-// working directory; "~user" and "~-" are taken as siblings of the home
-// directory, which is outside the worktree either way.
+// expandTilde replaces a leading "~" the way the shell does. "~user" and "~-"
+// are taken as siblings of the home directory, which is outside the worktree
+// either way; from has already replaced "~+".
 func (c *pathChecker) expandTilde(s string) string {
 	if !strings.HasPrefix(s, "~") {
 		return s
 	}
 	head, tail, _ := strings.Cut(s[1:], "/")
 	dir := filepath.Join(filepath.Dir(c.home), head)
-	switch head {
-	case "":
+	if head == "" {
 		dir = c.home
-	case "+":
-		dir = c.worktree
 	}
 	if tail == "" {
 		return dir
@@ -109,16 +354,246 @@ func (c *pathChecker) expandTilde(s string) string {
 	return dir + "/" + tail
 }
 
+// named writes out the directory names that pathText leaves as placeholders.
+func (c *pathChecker) named(s string) string {
+	if c == nil {
+		return s
+	}
+	return strings.NewReplacer(pwdName, filepath.Base(c.worktree), homeName, filepath.Base(c.home)).Replace(s)
+}
+
+// from returns p as seen from every directory the command may be in, with a
+// leading "~" expanded.
+func (c *pathChecker) from(p string) []string {
+	if c == nil {
+		return []string{p}
+	}
+	if p == "~+" || strings.HasPrefix(p, "~+/") {
+		p = "." + p[2:] // the directory the command is in
+	}
+	p = c.expandTilde(p)
+	out := []string{p}
+	if p == "" || filepath.IsAbs(p) {
+		return out
+	}
+	for _, d := range c.dirs {
+		out = append(out, d+"/"+p)
+	}
+	return out
+}
+
+// everywhere reports whether ok holds for p from every directory the command
+// may be in.
+func (c *pathChecker) everywhere(p string, ok func(string) bool) bool {
+	return c != nil && !c.lost && !slices.ContainsFunc(c.from(p), func(q string) bool { return !ok(q) })
+}
+
+// landsAt is the absolute path p resolves to, or p when it does not resolve.
+func (c *pathChecker) landsAt(p string) string {
+	if c == nil {
+		return p
+	}
+	loc, err := c.guard.Locate(p)
+	if err != nil {
+		return p
+	}
+	return loc.Abs
+}
+
+// globEscape keeps the worktree's own name from being read as a pattern.
+var globEscape = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`)
+
+// maxListed bounds the names one pattern is checked by. A glob with more of
+// them is not fully checked, and counts as leading out of the workspace.
+const maxListed = 4096
+
+// glob returns the files pattern matches. all is false when not every one of
+// them was found: there are too many, or zsh follows links all the way down
+// ("***").
+func (c *pathChecker) glob(pattern string) (matches []string, all bool) {
+	matches, err := c.expand(pattern)
+	switch {
+	case err != nil || len(matches) > maxListed || strings.Contains(pattern, "***"):
+		return nil, false
+	case !strings.Contains(pattern, "**"):
+		return matches, true
+	}
+	// Go reads "**" as "*", which still finds what lies behind a link.
+	deeper, all := c.descend(pattern)
+	return append(matches, deeper...), all
+}
+
+// descend matches pattern, which holds "**", against the tree it starts in, as
+// zsh does: "**/" stands for any number of directories, none of them a link,
+// and a wildcard matches no name that starts with a dot. all is false when the
+// tree holds more than maxListed names.
+func (c *pathChecker) descend(pattern string) (matches []string, all bool) {
+	if c == nil {
+		return nil, false
+	}
+	literal, rest := c.literalDir(pattern)
+	root := cmp.Or(literal, "/")
+	segments := splitRuleSegments(classBracket.ReplaceAllString(rest, "?"))
+	for len(segments) > 0 && !strings.ContainsAny(segments[0], `*?[\`) {
+		root, segments = filepath.Join(root, segments[0]), segments[1:]
+	}
+	if len(segments) == 0 || slices.Contains(segments, "..") {
+		return nil, false
+	}
+	if last := len(segments) - 1; segments[last] == "**" {
+		segments[last] = "*" // "**/" alone recurses
+	}
+	hidden := func(name string) bool {
+		return !c.dots && strings.HasPrefix(name, ".") && !slices.ContainsFunc(segments, func(s string) bool {
+			ok, err := path.Match(s, name)
+			return strings.HasPrefix(s, ".") && err == nil && ok
+		})
+	}
+	seen := 0
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return fs.SkipDir // zsh cannot read it either
+		case p == root:
+			return nil
+		case hidden(d.Name()) && d.IsDir():
+			return fs.SkipDir
+		case hidden(d.Name()):
+			return nil
+		}
+		if seen++; seen > maxListed {
+			return fs.SkipAll
+		}
+		rel := strings.TrimPrefix(strings.TrimPrefix(p, root), "/")
+		if matchRuleSegments(segments, strings.Split(rel, "/")) {
+			matches = append(matches, p)
+		}
+		return nil
+	})
+	return matches, err == nil && seen <= maxListed
+}
+
+// literalDir splits pattern, made absolute, into the directory the command is
+// in, which is a name and not a pattern, and the rest. dir is empty when the
+// pattern starts in none of them.
+func (c *pathChecker) literalDir(pattern string) (dir, rest string) {
+	if !filepath.IsAbs(pattern) {
+		pattern = c.worktree + "/" + pattern
+	}
+	for _, d := range slices.Concat(c.dirs, []string{c.worktree}) {
+		if len(d) > len(dir) && strings.HasPrefix(pattern, d+"/") {
+			dir = d
+		}
+	}
+	return dir, pattern[len(dir):]
+}
+
+// linksOut reports whether zsh's expansion of pattern, a path inside the
+// workspace as written, may leave it through a link for somewhere this use may
+// not reach unasked: by a match, or by a directory a wildcard passes through.
+// link names the match that leaves, when there is one.
+func (c *pathChecker) linksOut(pattern string, use wordUse, partial bool) (link string, out bool) {
+	if c == nil {
+		return "", false
+	}
+	// "**/" stands for no directory as well as for any number of them.
+	if before, after, found := strings.Cut(pattern, "**/"); found && !strings.HasSuffix(before, "*") {
+		if c.outside(before + after) {
+			return "", true
+		}
+		if link, out = c.linksOut(before+after, use, partial); out {
+			return link, true
+		}
+	}
+	for i := 1; i <= len(pattern); i++ {
+		prefix := pattern[:i]
+		if i < len(pattern) && pattern[i] != '/' || !strings.ContainsAny(prefix, "*?[") {
+			continue
+		}
+		if strings.Contains(prefix, "***") {
+			return "", true // zsh follows links all the way down
+		}
+		if prefix == "**" || strings.HasSuffix(prefix, "/**") {
+			continue // "**/" alone follows none
+		}
+		// ponytail: "**/" is expanded one directory deep, as Go does, so a
+		// linked file further down goes unseen, as under "grep -R".
+		matches, err := c.expand(prefix)
+		matches = slices.DeleteFunc(matches, func(m string) bool { return linkedRecursion(prefix, m) })
+		if err != nil || len(matches) > maxListed {
+			return "", true
+		}
+		// A link may lead to software or documentation, which reads by name.
+		i := slices.IndexFunc(matches, func(m string) bool {
+			return !c.inside(m) && !c.systemReadOK(c.landsAt(m), use, partial)
+		})
+		if i >= 0 {
+			return strings.TrimPrefix(matches[i], c.worktree+"/"), true
+		}
+	}
+	return "", false
+}
+
+// linkedRecursion reports whether match passes a link where pattern has "**",
+// which zsh does not follow. The two are aligned from the end.
+func linkedRecursion(pattern, match string) bool {
+	want, got := strings.Split(filepath.Clean(pattern), "/"), strings.Split(match, "/")
+	for i, part := range want {
+		n := len(got) - len(want) + i + 1
+		if part != "**" || n <= 0 {
+			continue
+		}
+		if info, err := os.Lstat(strings.Join(got[:n], "/")); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// classBracket is a bracket expression holding a named class such as
+// "[[:alpha:]]", which Go's matcher reads as plain characters.
+var classBracket = regexp.MustCompile(`\[[^\[\]/]*\[:[A-Za-z]+:\](?:\[:[A-Za-z]+:\]|[^\[\]/])*\]`)
+
+// expand returns the files zsh matches for pattern, read by Go's rules, with
+// each classBracket widened to "?": Go may then match more than zsh does.
+func (c *pathChecker) expand(pattern string) ([]string, error) {
+	if c != nil {
+		literal, rest := c.literalDir(pattern)
+		pattern = globEscape.Replace(literal) + classBracket.ReplaceAllString(rest, "?")
+	}
+	matches, err := filepath.Glob(pattern)
+	if c != nil && !c.dots {
+		matches = slices.DeleteFunc(matches, func(m string) bool { return hiddenMatch(pattern, m) })
+	}
+	return matches, err
+}
+
+// list returns what pattern, which starts with a wildcard, expands to from
+// every directory the command may be in, as the program gets it. ok is false
+// when there are too many to list.
+func (c *pathChecker) list(pattern string) (names []string, ok bool) {
+	for _, dir := range append([]string{c.worktree}, c.dirs...) {
+		matches, err := c.expand(dir + "/" + pattern)
+		if err != nil || len(names)+len(matches) > maxListed {
+			return nil, false
+		}
+		for _, m := range matches {
+			names = append(names, strings.TrimPrefix(m, dir+"/"))
+		}
+	}
+	return names, true
+}
+
 // readable reports whether p lies inside the worktree and outside ~/.kode.
 func (c *pathChecker) readable(p string) bool {
-	return c != nil && c.guard.CheckRead(p) == nil
+	return c.everywhere(p, func(q string) bool { return c.guard.CheckRead(q) == nil })
 }
 
 // writable also keeps p out of the worktree's git metadata. Besides identity,
 // any component spelled ".git" in any case counts, which covers a .git that
 // does not exist yet.
 func (c *pathChecker) writable(p string) bool {
-	if c == nil || c.guard.CheckWrite(p) != nil {
+	if !c.everywhere(p, func(q string) bool { return c.guard.CheckWrite(q) == nil }) {
 		return false
 	}
 	for _, part := range strings.Split(filepath.ToSlash(p), "/") {
@@ -131,15 +606,10 @@ func (c *pathChecker) writable(p string) bool {
 
 // isRoot reports whether p resolves to the worktree root itself.
 func (c *pathChecker) isRoot(p string) bool {
-	if c == nil {
-		return false
-	}
-	loc, err := c.guard.Locate(p)
-	if err != nil {
-		return false
-	}
-	info, err := os.Stat(loc.Abs)
-	return err == nil && os.SameFile(info, c.root)
+	return !c.everywhere(p, func(q string) bool {
+		info, err := os.Stat(c.landsAt(q))
+		return err != nil || !os.SameFile(info, c.root)
+	})
 }
 
 func (c *pathChecker) allReadable(paths []string) bool {

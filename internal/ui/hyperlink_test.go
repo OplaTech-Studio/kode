@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/rivo/uniseg"
 
@@ -262,18 +261,13 @@ func TestTranscriptRendersHyperlinks(t *testing.T) {
 }
 
 func TestHyperlinkedLongLinesRenderInLinearTime(t *testing.T) {
-	t.Parallel()
-
-	const limit = 2 * time.Second
-	var src strings.Builder
-	for _, unit := range []string{"a/b.go ", "https://a.example/x ", "((((", "![a](", "[a](https://x", "![a](img/a.png) ", "x.go:1:"} {
-		src.WriteString(strings.Repeat(unit, (15<<10)/len(unit)) + "\n")
-	}
-	src.WriteString(strings.Repeat("https://a.example/"+strings.Repeat("z", 64), 512) + "\n")
 	opts := &ui.LinkOptions{Enabled: true, ResolvePath: newCountingResolver("a/b.go").resolve, Images: ui.ImageKitty}
-	start := time.Now()
-	_ = renderLinks(src.String(), 80, 4, opts)
-	if d := time.Since(start); d > limit {
-		t.Errorf("%v for %d KiB, want under %v", d, src.Len()>>10, limit)
-	}
+	assertLinearTime(t, "links", func(scale int) string {
+		var src strings.Builder
+		for _, unit := range []string{"a/b.go ", "https://a.example/x ", "((((", "![a](", "[a](https://x", "![a](img/a.png) ", "x.go:1:"} {
+			src.WriteString(strings.Repeat(unit, scale*(1<<10)/len(unit)) + "\n")
+		}
+		src.WriteString(strings.Repeat("https://a.example/"+strings.Repeat("z", 64), scale*32) + "\n")
+		return src.String()
+	}, func(src string) { _ = renderLinks(src, 80, 4, opts) })
 }
