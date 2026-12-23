@@ -50,6 +50,12 @@ func TestScrubCodeKeepsNamesAndSettingsInSecretMaps(t *testing.T) {
 		"credentials:\n  token:\n    header: Authorization",
 		"auth:\n  secrets:\n    enabled: true",
 		"SECRET_KEY=\nDATABASE_HOST=localhost",
+		"Secret:\n  properties:\n    ID:\n      example: \"blt1owaxmitz71\"",
+		"credential:\n  mechanism: MONGODB-X509\n  mechanism_properties: ~\n  AccountID: \"012345678901\"",
+		"masterKey:\n  projectId: devprod-drivers\n  location: us-east-1",
+		"secrets:\n  kms:\n    primary: arn:aws:kms:us-east-1:1:key/89fc",
+		"const STORAGE_KEYS = {\n  theme: \"app-theme\",\n};",
+		"run-with-test-credentials:\n  - command: shell.exec\n    params:\n      working_dir: src/go.example.org/driver-v2",
 	} {
 		for name, scrub := range map[string]func(string) string{"ScrubCode": memory.ScrubCode, "RedactAcrossLines": memory.RedactAcrossLines} {
 			if got := scrub(in); got != in {

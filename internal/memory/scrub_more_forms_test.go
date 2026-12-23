@@ -67,10 +67,17 @@ func TestScrubCodeKeepsWhatOnlyLooksLikeThoseForms(t *testing.T) {
 		"curl https://example.test \\\n  -d @body.json",
 		"- **Password**: must be at least 8 characters",
 		"**Password** reset",
+		"q := \"CREATE USER %s IDENTIFIED BY '%s'\"",
+		"// the frame on the goroutine identified by 'goid'.",
 	} {
 		if got := memory.ScrubCode(in); got != in {
 			t.Errorf("ScrubCode(%q) = %q", in, got)
 		}
+	}
+	// A URL with a user is not a driver's user:password@tcp(host).
+	url := "mysql://root:ZEBRA-pass1@tcp(db:3306)/main"
+	if got, want := memory.ScrubCode(url), "mysql://root:[redacted]@tcp(db:3306)/main"; got != want {
+		t.Errorf("ScrubCode(%q) = %q, want %q", url, got, want)
 	}
 	// A name that only starts like a secret's opens no string to redact.
 	help := "PASSWORD_HELP = \"\"\"\nChoose 12 characters.\n\"\"\""

@@ -26,9 +26,11 @@ type blockRule struct {
 
 const (
 	// secretsPlural names several secrets; secretsName also takes the two
-	// names that hold several without saying so.
-	secretsPlural = `(?:(?:` + secretKeyName + `|` + qualifiedToken + `)s|credentials)`
-	secretsName   = `(?:` + secretsPlural + `|credential|secret)`
+	// names that hold several without saying so. "storage keys" is left out:
+	// web code names the entries of its local storage so.
+	secretsPlural = `(?:(?:passw(?:or)?d|passphrase|pwd|secret|(?:api|access|secret|private|signing|encryption|master|license|client|shared)[_.-]?key|` +
+		qualifiedToken + `)s|credentials)`
+	secretsName = `(?:` + secretsPlural + `|credential|secret)`
 	// bracketOpens follows a header's name: = [, : {, = map[string]string{
 	// and = new Map([ with the types and calls they come with.
 	bracketOpens = `["']?\]?[ \t]*(?::[^=\n]*?)?(?::=|=>|=|:)[ \t]*&?(?:(?:new[ \t]+)?[a-z0-9_.]*(?:\[[^\]\n]*\][a-z0-9_.*\[\]]*|<[^\n]*>)?)?[ \t]*[\[({]+[ \t\r]*(?://.*|#.*)?$`
@@ -53,10 +55,12 @@ var blockRules = []blockRule{
 		`|(?:api|secret|access|private|signing|encryption|master|license|client|shared|storage)[_.-]?key)s|(?:passw(?:or)?d|token)[_.-]?list)` +
 		mappingHeader),
 		items: []func(string) string{redactListItem, redactMapEntry}, atHeader: true},
-	// secrets: and the entries of its map, and DBPassword: with its Type and
-	// Default, as CloudFormation writes it.
-	{header: regexp.MustCompile(`(?i)` + yamlKey + `(?:` + secretsName + `|` + secretKeyName + `|` + qualifiedToken + `)` + mappingHeader),
+	// secrets: and the entries of its map.
+	{header: regexp.MustCompile(`(?i)` + yamlKey + secretsName + mappingHeader),
 		items: []func(string) string{redactDefault, redactMapEntry}},
+	// DBPassword: with its Type and Default, as CloudFormation writes it.
+	{header: regexp.MustCompile(`(?i)` + yamlKey + `(?:` + secretKeyName + `|` + qualifiedToken + `)` + mappingHeader),
+		items: []func(string) string{redactDefault}},
 }
 
 var (
@@ -82,15 +86,16 @@ var (
 		quoted + "|" + bare + ")([ \\t\\r]*[,;]?[ \\t\\r]*(?://.*|#.*)?)$")
 	// describingKeyRe names an entry that says where a secret is or how it is
 	// handled, not what it is.
-	describingKeyRe = regexp.MustCompile(`(?i)(?:name|file|path|ref|from|type|kind|class|provider|driver|namespace|version|store|engine|` +
-		`url|uri|endpoint|region|format|encoding|mode|source|target|[ug]id|pattern|ttl|expir(?:y|es|ation)|expires[_-]?(?:in|at)|` +
-		`lifetime|length|algorithm|alg|rotation|timeout|interval|age|label|description|title|placeholder|autocomplete|hint)$`)
+	describingKeyRe = regexp.MustCompile(`(?i)(?:name|file|path|dir|directory|ref|from|type|kind|class|provider|driver|namespace|version|store|engine|` +
+		`url|uri|endpoint|region|format|encoding|mode|source|target|id|pattern|ttl|expir(?:y|es|ation)|expires[_-]?(?:in|at)|` +
+		`lifetime|length|algorithm|alg|mechanism|rotation|timeout|interval|age|label|description|title|placeholder|autocomplete|` +
+		`hint|example)$`)
 	// shortNumberRe matches a number too short to be a secret: a port, a mode
 	// or a count.
 	shortNumberRe = regexp.MustCompile(`^[0-9]{1,5}$`)
 	// referenceRe matches an unquoted value that reads it from elsewhere: a
 	// variable, a template or a name or call in code.
-	referenceRe = regexp.MustCompile(`(?i)^(?:\$|\{\{|[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$|[a-z_][a-z0-9_.]*[(\[])`)
+	referenceRe = regexp.MustCompile(`(?i)^(?:\$|\{\{|~$|arn:|[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$|[a-z_][a-z0-9_.]*[(\[])`)
 
 	// A Kubernetes Secret holds nothing but secrets under data and stringData,
 	// which sit in the column of its "kind", in YAML, JSON or a List.
@@ -340,9 +345,12 @@ var commandSecretRes = []*regexp.Regexp{
 	regexp.MustCompile(`(curl\b(?:[^\n]|\\\r?\n)*?[ \t](?:-u|--user)(?:[ \t]+|=)["']?[^\s:"'$<{]+:)[^\s"'$<{][^\s"']*`),
 	regexp.MustCompile(`(\bsshpass[ \t]+-p[ \t]*["']?)[^\s"'$<{][^\s"']*`),
 	regexp.MustCompile(`(\b(?:mysql|mysqldump|mysqladmin|mariadb|mariadb-dump)\b[^\n]*?[ \t]-p["']?)[^\s"'$<{][^\s"']*`),
-	regexp.MustCompile(`(?i)(\bidentified(?:[ \t]+with[ \t]+["']?[a-z0-9_]+["']?)?[ \t]+by[ \t]+)(?:'[^'\n]+'|"[^"\n]+")`),
+	// SQL: IDENTIFIED BY, in capitals or after CREATE, ALTER or GRANT, as
+	// prose says "identified by" too.
+	regexp.MustCompile(`((?:\bIDENTIFIED(?:[ \t]+WITH[ \t]+\S+)?[ \t]+BY|(?i:\b(?:create|alter|grant)\b[^\n]*?\bidentified(?:[ \t]+with[ \t]+\S+)?[ \t]+by))[ \t]+)` +
+		`(?:'[^'\n%$<{][^'\n]*'|"[^"\n%$<{][^"\n]*")`),
 	// user:password@tcp(host), as the Go MySQL driver writes it.
-	regexp.MustCompile("([A-Za-z0-9_.-]+:)[^\\s\"'`%$<{][^\\s\"'`]*(@(?:tcp|udp|unix)\\()"),
+	regexp.MustCompile("([A-Za-z0-9_.-]+:)(?:[^\\s\"'`%$<{/]|/[^\\s\"'`/])[^\\s\"'`]*(@(?:tcp|udp|unix)\\()"),
 	regexp.MustCompile("(?i)(\\b(?:set|http)?basic_?auth\\([^,\n]*,[ \t]*)(?:\"[^\"\n]+\"|'[^'\n]+')"),
 	// - **Password**: value
 	regexp.MustCompile("(?im)^([ \t]*(?:[-*+][ \t]+)?\\*\\*[^*\n]*(?:" + secretWord + "|(?:api|access|secret)[ \t]key)[^*\n]*(?::\\*\\*|\\*\\*[ \t]*:)[ \t]*)" +
