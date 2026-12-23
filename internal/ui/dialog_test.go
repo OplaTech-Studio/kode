@@ -92,7 +92,7 @@ func TestApprovalDialogLayout(t *testing.T) {
 			"| Tell kode what to do differently              |",
 			"| > use vm_stat_                                |",
 			"| enter to send · esc to decline without a note |",
-			"| (ignored 2 keys typed before this prompt)     |",
+			"| (ignored 2 keys typed too early)              |",
 			"+-----------------------------------------------+",
 		}},
 	} {
