@@ -13,6 +13,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -80,7 +81,7 @@ func (t *shellTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 		cmd = cmd[:idx] + " ..."
 	}
 	if len(cmd) > 80 {
-		cmd = cmd[:80] + "..."
+		cmd = textutil.TruncateUTF8(cmd, 80) + "..."
 	}
 	return RiskExecShell, "bash: " + cmd
 }

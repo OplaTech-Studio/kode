@@ -135,9 +135,8 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return result(exitCodeFromError(err)), ctxErr
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return result(exitErr.ExitCode()), nil
+	if code := exitCodeFromError(err); code >= 0 {
+		return result(code), nil
 	}
 
 	return Result{}, fmt.Errorf("wait %s: %w", spec.Path, err)
@@ -173,9 +172,8 @@ func RunAttached(ctx context.Context, spec Spec, stdin, stdout, stderr *os.File)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return exitCodeFromError(err), ctxErr
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), nil
+	if code := exitCodeFromError(err); code >= 0 {
+		return code, nil
 	}
 	return 0, fmt.Errorf("wait %s: %w", spec.Path, err)
 }
@@ -372,8 +370,11 @@ func readStatus(r *os.File) (int, bool) {
 
 func exitCodeFromError(err error) int {
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode()
+	if !errors.As(err, &exitErr) {
+		return -1
 	}
-	return -1
+	if ws, ok := exitErr.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return exitErr.ExitCode()
 }

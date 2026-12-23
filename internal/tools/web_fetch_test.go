@@ -617,3 +617,45 @@ func TestWebFetchTimeoutDoesNotCountTheDomainPrompt(t *testing.T) {
 		})
 	}
 }
+
+func TestHTMLToMarkdownKeepsTheBlocksOfALinkApart(t *testing.T) {
+	t.Parallel()
+	md, err := tools.HTMLToMarkdown(t.Context(), `<a href="/x"><div>First card</div><p>Second line</p><ul><li>x</li></ul></a>`, "https://e.com/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(md, "[First card Second line](https://e.com/x)") {
+		t.Errorf("markdown = %q", md)
+	}
+}
+
+func TestWebFetchDecodesSingleByteCharsets(t *testing.T) {
+	t.Parallel()
+	pages := map[string]struct{ contentType, body, want string }{
+		"/header":  {"text/html; charset=ISO-8859-1", "<p>caf\xe9 \xa3100 \x93quoted\x94</p>", "caf\u00e9 \u00a3100 \u201cquoted\u201d"},
+		"/meta":    {"text/html", `<head><meta charset="windows-1251"></head><p>` + "\xcf\xf0\xe8\xe2\xe5\xf2</p>", "\u041f\u0440\u0438\u0432\u0435\u0442"},
+		"/plain":   {"text/plain; charset=koi8-r", "\xf0\xd2\xc9\xd7\xc5\xd4", "\u041f\u0440\u0438\u0432\u0435\u0442"},
+		"/lies":    {"text/plain; charset=iso-8859-1", "caf\u00e9", "caf\u00e9"},
+		"/unknown": {"text/plain; charset=gbk", "ascii \xc4\xe3", "ascii "},
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", pages[r.URL.Path].contentType)
+		_, _ = w.Write([]byte(pages[r.URL.Path].body))
+	}))
+	t.Cleanup(srv.Close)
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.WebClient = newPublicWebClient(srv, map[string][]netip.Addr{"docs.example.com": {netip.MustParseAddr("93.184.216.34")}}, 0, 0)
+		ap := &fakeWebApprover{onWeb: func(ui.WebPrompt) (ui.ApprovalResult, error) {
+			return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+		}}
+		ap.interactive = true
+		o.Approver = ap
+	})
+	for path, page := range pages {
+		out := execToolOK(t, reg, "web_fetch", map[string]any{"url": "https://docs.example.com" + path})
+		if !strings.Contains(out.Content, page.want) {
+			t.Errorf("%s: %q does not contain %q", path, out.Content, page.want)
+		}
+	}
+}

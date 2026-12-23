@@ -10,9 +10,12 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
+	"golang.org/x/text/encoding/charmap"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -163,15 +166,13 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}, nil
 	}
 
-	var bodyText string
+	bodyText := decodeWebText(resp.Body, resp.ContentType)
 	if isHTMLPayload(mediaType, resp.Body) {
-		md, convErr := HTMLToMarkdown(ctx, string(resp.Body), resp.FinalURL)
+		md, convErr := HTMLToMarkdown(ctx, bodyText, resp.FinalURL)
 		if convErr != nil {
 			return CallOutput{}, convErr
 		}
 		bodyText = md
-	} else {
-		bodyText = string(resp.Body)
 	}
 	safeBody := sanitizeUntrustedTagBlock(bodyText, "untrusted_web_content")
 	if safeBody == "" {
@@ -387,6 +388,39 @@ func parseMediaTypeLower(contentType string) string {
 		return strings.ToLower(strings.TrimSpace(trimmed))
 	}
 	return strings.ToLower(strings.TrimSpace(mt))
+}
+
+var (
+	metaCharset    = regexp.MustCompile(`(?i)<meta[^>]+charset\s*=\s*["']?([\w-]+)`)
+	charsetIgnored = strings.NewReplacer("-", "", "_", "", " ", "")
+)
+
+// decodeWebText returns body as UTF-8. A body that is not UTF-8 is read in the
+// single-byte charset its header or its <meta> names; Chinese, Japanese and
+// Korean charsets are not decoded, since their tables would add a megabyte.
+func decodeWebText(body []byte, contentType string) string {
+	if utf8.Valid(body) {
+		return string(body)
+	}
+	_, params, _ := mime.ParseMediaType(contentType)
+	label := params["charset"]
+	if m := metaCharset.FindSubmatch(body[:min(len(body), 1024)]); label == "" && m != nil {
+		label = string(m[1])
+	}
+	name := charsetIgnored.Replace(strings.ToLower(label))
+	switch name {
+	case "iso88591", "latin1", "ascii", "usascii", "cp1252":
+		name = "windows1252" // what browsers read under these names
+	}
+	for _, enc := range charmap.All {
+		if charsetIgnored.Replace(strings.ToLower(fmt.Sprint(enc))) != name {
+			continue
+		}
+		if text, err := enc.NewDecoder().Bytes(body); err == nil {
+			return string(text)
+		}
+	}
+	return string(body)
 }
 
 func isBinaryWebPayload(mediaType string, body []byte) bool {

@@ -1062,7 +1062,7 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:HTMLToMarkdown",
-      "value": 251,
+      "value": 231,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1755,7 +1755,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:HTMLToMarkdown",
-      "value": 122,
+      "value": 110,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1979,7 +1979,7 @@
     {
       "rule": "file-lines",
       "key": "internal/dap/manager.go",
-      "value": 1877,
+      "value": 1857,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2308,7 +2308,7 @@
     {
       "rule": "func-lines",
       "key": "internal/tools:HTMLToMarkdown",
-      "value": 406,
+      "value": 380,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

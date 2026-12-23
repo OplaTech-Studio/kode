@@ -18,6 +18,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -296,18 +297,32 @@ func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[
 	for scanner.Scan() {
 		lineNo++
 		line := scanner.Text()
-		if re.MatchString(line) {
+		if at := re.FindStringIndex(line); at != nil {
 			*totalMatches++
 			if len(*matches) < maxGrepMatches {
-				display := line
-				if len(display) > maxGrepLineDisplay {
-					display = display[:maxGrepLineDisplay] + "..."
-				}
-				*matches = append(*matches, fmt.Sprintf("%s:%d:%s", relSlash, lineNo, display))
+				*matches = append(*matches, fmt.Sprintf("%s:%d:%s", relSlash, lineNo, grepExcerpt(line, at)))
 			}
 		}
 	}
 	return ""
+}
+
+// grepExcerpt cuts a long line to a part that shows the match at: read_file
+// sends the model to grep for what it leaves out of such a line.
+func grepExcerpt(line string, at []int) string {
+	if len(line) <= maxGrepLineDisplay {
+		return line
+	}
+	before := ""
+	if start := at[0] - maxGrepLineDisplay/4; at[1] > maxGrepLineDisplay && start > 0 {
+		line = textutil.TailUTF8(line, len(line)-start)
+		before = "..."
+	}
+	shown := textutil.TruncateUTF8(line, maxGrepLineDisplay)
+	if len(shown) < len(line) {
+		shown += "..."
+	}
+	return before + shown
 }
 
 // readGrepTarget returns the text of a file grep can search, or why it cannot.

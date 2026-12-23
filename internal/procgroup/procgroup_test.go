@@ -325,7 +325,7 @@ func TestRunReportsTheStatusAWrapperWroteBeforeKillingItself(t *testing.T) {
 		Env:  append(os.Environ(), "KODE_TEST_HELPER_MODE=status_then_kill"),
 	}
 	res, err := procgroup.Run(context.Background(), spec)
-	if err != nil || res.ExitCode != -1 {
+	if err != nil || res.ExitCode != 128+int(syscall.SIGKILL) {
 		t.Fatalf("without StatusFD a SIGKILL is reported as such: code=%d err=%v", res.ExitCode, err)
 	}
 	spec.StatusFD = true
@@ -342,7 +342,7 @@ func TestStartReportsTheStatusAWrapperWroteBeforeKillingItself(t *testing.T) {
 		statusFD bool
 		want     int
 	}{
-		{statusFD: false, want: -1},
+		{statusFD: false, want: 128 + int(syscall.SIGKILL)},
 		{statusFD: true, want: 7},
 	} {
 		proc, err := procgroup.Start(context.Background(), procgroup.Spec{

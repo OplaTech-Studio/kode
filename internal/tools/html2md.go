@@ -89,8 +89,16 @@ func HTMLToMarkdown(ctx context.Context, rawHTML, rawBaseURL string) (string, er
 		return &out
 	}
 
+	// A link's label stays on one line: a space keeps its blocks apart.
+	mayBreak := func() bool {
+		if inLink {
+			linkBuf.WriteByte(' ')
+		}
+		return inPre == 0 && !inLink
+	}
+
 	ensureNewline := func() {
-		if inPre > 0 || inLink {
+		if !mayBreak() {
 			return
 		}
 		s := out.String()
@@ -101,7 +109,7 @@ func HTMLToMarkdown(ctx context.Context, rawHTML, rawBaseURL string) (string, er
 	}
 
 	ensureBlankLine := func() {
-		if inPre > 0 || inLink {
+		if !mayBreak() {
 			return
 		}
 		s := out.String()
@@ -121,40 +129,6 @@ func HTMLToMarkdown(ctx context.Context, rawHTML, rawBaseURL string) (string, er
 			return
 		}
 		out.WriteString("\n\n")
-	}
-
-	writeCollapsedText := func(dst *strings.Builder, decoded string) {
-		if decoded == "" {
-			return
-		}
-		var collapsed strings.Builder
-		collapsed.Grow(len(decoded))
-		prevSpace := false
-		for _, r := range decoded {
-			if isHTMLSpace(r) {
-				if !prevSpace {
-					collapsed.WriteByte(' ')
-					prevSpace = true
-				}
-				continue
-			}
-			prevSpace = false
-			collapsed.WriteRune(r)
-		}
-		chunk := collapsed.String()
-		if chunk == " " {
-			cur := dst.String()
-			if cur == "" || strings.HasSuffix(cur, "\n") || strings.HasSuffix(cur, " ") {
-				return
-			}
-			dst.WriteByte(' ')
-			return
-		}
-		cur := dst.String()
-		if strings.HasPrefix(chunk, " ") && (cur == "" || strings.HasSuffix(cur, "\n") || strings.HasSuffix(cur, " ")) {
-			chunk = chunk[1:]
-		}
-		dst.WriteString(chunk)
 	}
 
 	flushInlineCode := func() {
@@ -456,6 +430,41 @@ func HTMLToMarkdown(ctx context.Context, rawHTML, rawBaseURL string) (string, er
 		md += "\n\n" + htmlTruncationNote
 	}
 	return md, nil
+}
+
+// writeCollapsedText appends text with each run of white space as one space.
+func writeCollapsedText(dst *strings.Builder, decoded string) {
+	if decoded == "" {
+		return
+	}
+	var collapsed strings.Builder
+	collapsed.Grow(len(decoded))
+	prevSpace := false
+	for _, r := range decoded {
+		if isHTMLSpace(r) {
+			if !prevSpace {
+				collapsed.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		prevSpace = false
+		collapsed.WriteRune(r)
+	}
+	chunk := collapsed.String()
+	if chunk == " " {
+		cur := dst.String()
+		if cur == "" || strings.HasSuffix(cur, "\n") || strings.HasSuffix(cur, " ") {
+			return
+		}
+		dst.WriteByte(' ')
+		return
+	}
+	cur := dst.String()
+	if strings.HasPrefix(chunk, " ") && (cur == "" || strings.HasSuffix(cur, "\n") || strings.HasSuffix(cur, " ")) {
+		chunk = chunk[1:]
+	}
+	dst.WriteString(chunk)
 }
 
 func nextHTMLToken(src string, pos int) (htmlToken, int) {

@@ -16,6 +16,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -358,11 +359,16 @@ func (s *sharedFSState) commitLockedWrite(
 	}
 
 	slashRel := filepath.ToSlash(relPath)
-	parts := append([]string{"updated " + slashRel}, res.hook.notices...)
+	done := "updated " + slashRel
 	var notes []string
 	if delta := formatLineDelta(res.oldContent, res.contentB); delta != "" {
 		notes = append(notes, delta)
+		if op == "write_file" {
+			// The whole file was replaced, also the part a partial read left out.
+			done += " (" + delta + " lines)"
+		}
 	}
+	parts := append([]string{done}, res.hook.notices...)
 	if res.contentB != res.contentA {
 		hookLabel := strings.Join(res.hook.ranNames, ", ")
 		if hookLabel == "" {
@@ -808,7 +814,9 @@ func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.File
 		return errors.New("refusing to overwrite symbolic link")
 	}
 
-	tmpRel := fmt.Sprintf("%s.kode-tmp-%d-%d", relPath, os.Getpid(), atomicTmpSeq.Add(1))
+	// The name is cut so that the longest file name still fits with the suffix.
+	dir, base := filepath.Split(relPath)
+	tmpRel := fmt.Sprintf("%s%s.kode-tmp-%d-%d", dir, textutil.TruncateUTF8(base, 200), os.Getpid(), atomicTmpSeq.Add(1))
 	f, err := root.OpenFile(tmpRel, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, perm)
 	if err != nil {
 		return err
