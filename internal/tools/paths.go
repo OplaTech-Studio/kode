@@ -10,6 +10,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 )
 
 const kodeHomeBlockedMsg = "access to kode configuration directory (~/.kode) is blocked"
@@ -29,11 +30,118 @@ func newPathGuards(ws config.WorkspacePaths) ([]*pathguard.Guard, error) {
 	return guards, nil
 }
 
+// addedDir is a directory the user added to the worktree. The tools name its
+// files by their absolute path, and those of the worktree relative to it.
+type addedDir struct {
+	dir    string // canonical
+	root   *os.Root
+	guards []*pathguard.Guard
+}
+
+func openAddedDirs(ws config.WorkspacePaths) (added []addedDir, err error) {
+	defer func() {
+		if err != nil {
+			for _, d := range added {
+				_ = d.root.Close()
+			}
+		}
+	}()
+	for _, dir := range ws.AddedDirs {
+		guards, err := pathguard.NewGuards(dir, ws.HomeDir, ws.UserHomeDir)
+		if err != nil {
+			return added, fmt.Errorf("tools: %w", err)
+		}
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return added, fmt.Errorf("tools: open added directory: %w", err)
+		}
+		added = append(added, addedDir{dir, root, guards})
+	}
+	return added, nil
+}
+
+// sandboxPolicy is the policy of the model's commands and of hooks on the files
+// it edits, which may write in the added directories too.
+func (s *sharedFSState) sandboxPolicy(allowNetwork bool) *sandbox.Policy {
+	p := sandbox.DefaultPolicy(s.ws, allowNetwork)
+	p.AddedDirs = s.ws.AddedDirs
+	return &p
+}
+
+// addedDirOf returns the added directory that a file name belongs to, or nil.
+func (s *sharedFSState) addedDirOf(name string) *addedDir {
+	for i, d := range s.added {
+		if _, ok := pathguard.LexicalRel(d.dir, name); ok {
+			return &s.added[i]
+		}
+	}
+	return nil
+}
+
+// at returns the open directory that holds the file called name, and its path
+// there. A name outside of every one is refused by the *os.Root it is used on.
+func (s *sharedFSState) at(name string) (root *os.Root, rel string) {
+	if d := s.addedDirOf(name); d != nil {
+		rel, _ = pathguard.LexicalRel(d.dir, name)
+		return d.root, rel
+	}
+	return s.wsRoot, name
+}
+
+// fileName returns the name of the file at p, which is relative to the
+// worktree unless absolute. It is false for one outside the workspace. The
+// cleaned path counts, since that is what *os.Root opens; a check of where it
+// lands has to follow.
+func (s *sharedFSState) fileName(p string) (string, bool) {
+	p = filepath.Clean(p)
+	if filepath.IsLocal(p) {
+		return p, true
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(s.ws.WorktreeRoot, p)
+	}
+	if rel, ok := s.worktreeRel(p); ok {
+		return rel, true
+	}
+	if len(s.added) == 0 {
+		return "", false
+	}
+	for _, spelled := range append([]string{p}, canonicalNames(p)...) {
+		if s.addedDirOf(spelled) != nil {
+			return spelled, true
+		}
+	}
+	return "", false
+}
+
+// canonicalNames returns the absolute path p with the links above its last
+// component followed, so that a link still is one, and with all of them.
+func canonicalNames(p string) []string {
+	return []string{filepath.Join(canonicalOrClean(filepath.Dir(p)), filepath.Base(p)), canonicalOrClean(p)}
+}
+
+func (s *sharedFSState) lstat(name string) (os.FileInfo, error) {
+	root, rel := s.at(name)
+	return root.Lstat(rel)
+}
+
+// isWholeDir reports whether name is the worktree or an added directory.
+func (s *sharedFSState) isWholeDir(name string) bool {
+	_, rel := s.at(name)
+	return rel == "."
+}
+
 // locate classifies p (relative to the worktree unless absolute) by file
-// identity, counting it as kode home when any guarded home contains it.
+// identity, from the added directory it names or else the worktree: that one
+// is the InWorktree of the result. It counts as kode home when any guarded
+// home contains it.
 func (s *sharedFSState) locate(p string) (pathguard.Location, error) {
+	guards := s.guards
+	if d := s.addedDirOf(p); d != nil {
+		guards = d.guards
+	}
 	var loc pathguard.Location
-	for i, g := range s.guards {
+	for i, g := range guards {
 		l, err := g.Locate(p)
 		if err != nil {
 			return pathguard.Location{}, err
@@ -102,7 +210,8 @@ func (s *sharedFSState) locateWritable(rel string) (pathguard.Location, error) {
 // while a dialog is open: what counts is that the directory now open is the one
 // a check allows.
 func (s *sharedFSState) openWritableDir(relDir string) (*os.Root, error) {
-	dir, err := s.wsRoot.OpenRoot(relDir)
+	root, below := s.at(relDir)
+	dir, err := root.OpenRoot(below)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +248,12 @@ func (s *sharedFSState) worktreeRel(abs string) (string, bool) {
 	if rel, ok := pathguard.LexicalRel(filepath.Clean(s.ws.WorktreeRoot), clean); ok {
 		return rel, true
 	}
-	return pathguard.LexicalRel(s.canonWorktree, canonicalOrClean(clean))
+	for _, name := range canonicalNames(clean) {
+		if rel, ok := pathguard.LexicalRel(s.canonWorktree, name); ok {
+			return rel, true
+		}
+	}
+	return "", false
 }
 
 // resolvedReadDeny applies deny_paths and read deny rules to where an
@@ -149,7 +263,7 @@ func (s *sharedFSState) resolvedReadDeny(auth *agent.Authorizer, loc pathguard.L
 	if auth == nil || !loc.InWorktree {
 		return ""
 	}
-	rel, ok := s.worktreeRel(loc.Abs)
+	rel, ok := s.fileName(loc.Abs)
 	if !ok {
 		return ""
 	}

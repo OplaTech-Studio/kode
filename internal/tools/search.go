@@ -273,9 +273,10 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 // grepTargets lists what grep reads: the files below a directory, or the one
 // file the call names, for which named is true.
 func (t *grepTool) grepTargets(ctx context.Context, subPath string) (walked walkedFiles, named bool, failure *CallOutput) {
-	info, failure := statWorkspaceEntry(t.state.wsRoot, subPath)
-	if failure != nil {
-		return walkedFiles{}, false, failure
+	root, below := t.state.at(subPath)
+	info, err := root.Stat(below)
+	if err != nil {
+		return walkedFiles{}, false, &CallOutput{Content: fmt.Sprintf("grep %s: %v", subPath, err), IsError: true}
 	}
 	if !info.IsDir() {
 		return walkedFiles{files: []string{filepath.ToSlash(subPath)}}, true, nil
@@ -287,7 +288,7 @@ func (t *grepTool) grepTargets(ctx context.Context, subPath string) (walked walk
 // grepSingleFile collects the matching lines of one file. It returns why the
 // file was not searched, or "".
 func (t *grepTool) grepSingleFile(relSlash string, re *regexp.Regexp, matches *[]string, totalMatches *int) string {
-	data, why := readGrepTarget(t.state.wsRoot, filepath.FromSlash(relSlash))
+	data, why := readGrepTarget(t.state.at(filepath.FromSlash(relSlash)))
 	if why != "" {
 		return why
 	}
@@ -370,7 +371,7 @@ func (s *sharedFSState) searchStart(ctx context.Context, toolName, raw string) (
 	if denied != nil {
 		return "", denied
 	}
-	if target, ok := s.worktreeRel(loc.Abs); ok {
+	if target, ok := s.fileName(loc.Abs); ok {
 		start = target
 	}
 	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer
@@ -385,22 +386,16 @@ func (s *sharedFSState) resolveSearchSubpath(raw string) (string, *CallOutput) {
 	if trimmed == "" || trimmed == "." {
 		return ".", nil
 	}
-	if filepath.IsAbs(trimmed) {
-		rel, ok := s.worktreeRel(trimmed)
-		if !ok {
-			return "", &CallOutput{
-				Content: fmt.Sprintf("search path %s is outside workspace root", raw),
-				IsError: true,
-			}
+	cleaned, ok := s.fileName(trimmed)
+	switch {
+	case !ok && filepath.IsAbs(trimmed):
+		return "", &CallOutput{
+			Content: fmt.Sprintf("search path %s is outside workspace root", raw),
+			IsError: true,
 		}
-		trimmed = rel
-	}
-
-	cleaned := filepath.Clean(trimmed)
-	if cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+	case !ok:
 		return "", &CallOutput{Content: fmt.Sprintf("search path %s escapes workspace root", raw), IsError: true}
-	}
-	if cleaned == "." {
+	case cleaned == ".":
 		return cleaned, nil
 	}
 	loc, denied := s.checkReadable(cleaned)
@@ -426,14 +421,6 @@ func compileGrepRegex(pattern string, caseInsensitive bool) (*regexp.Regexp, *Ca
 		return nil, &CallOutput{Content: "invalid grep regex: " + err.Error(), IsError: true}
 	}
 	return re, nil
-}
-
-func statWorkspaceEntry(root *os.Root, subPath string) (os.FileInfo, *CallOutput) {
-	info, err := root.Stat(subPath)
-	if err != nil {
-		return nil, &CallOutput{Content: fmt.Sprintf("grep %s: %v", subPath, err), IsError: true}
-	}
-	return info, nil
 }
 
 // walkedFiles is what a workspace search covers and what it had to leave out.
@@ -470,17 +457,21 @@ func (s *sharedFSState) listWorkspaceFiles(ctx context.Context, startRel, toolNa
 }
 
 func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string) (walkedFiles, error) {
-	rootFS := s.wsRoot.FS()
-	walkRoot := filepath.ToSlash(startRel)
-	if walkRoot == "" {
-		walkRoot = "."
+	root, walkRoot := s.at(startRel)
+	added := ""
+	if d := s.addedDirOf(startRel); d != nil {
+		added = d.dir
 	}
 
 	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer
 	var out walkedFiles
-	err := fs.WalkDir(rootFS, walkRoot, func(p string, d fs.DirEntry, walkErr error) error {
+	err := fs.WalkDir(root.FS(), filepath.ToSlash(walkRoot), func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		relOS, isTop := filepath.FromSlash(p), p == "."
+		if added != "" {
+			p = path.Join(filepath.ToSlash(added), p)
 		}
 		if walkErr != nil {
 			if d != nil && d.IsDir() {
@@ -489,7 +480,7 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string)
 			}
 			return walkErr
 		}
-		if p == "." {
+		if isTop {
 			return nil
 		}
 		if s.skipEntry(auth, p, d, &out) {
@@ -502,10 +493,8 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string)
 			return nil
 		}
 
-		relOS := filepath.FromSlash(p)
-
 		// Verify target via *os.Root Stat so symlinks pointing outside WorkspaceRoot are rejected by the kernel.
-		if isRegularFileInRoot(s.wsRoot, relOS) {
+		if isRegularFileInRoot(root, relOS) {
 			out.files = append(out.files, p)
 		}
 		return nil
@@ -572,7 +561,7 @@ func (s *sharedFSState) searchHidden(slashRel, name string) bool {
 	}
 	// Sub-agent worktrees are full checkouts of the repository; listing them
 	// would repeat every match.
-	if strings.EqualFold(slashRel, WorktreesDir) {
+	if _, below := s.at(slashRel); strings.EqualFold(below, WorktreesDir) {
 		return true
 	}
 	loc, err := s.locate(filepath.FromSlash(slashRel))
@@ -602,6 +591,8 @@ func (s *sharedFSState) searchGlob(label, raw string) (string, *CallOutput) {
 	if filepath.IsAbs(pattern) {
 		if rel, ok := s.worktreeRel(pattern); ok {
 			pattern = rel
+		} else if d := s.addedDirOf(pattern); d != nil {
+			return refuse("is a full path; set path to " + d.dir + " and give a pattern relative to it")
 		} else if !s.rootedAtWorkspace(pattern) {
 			return refuse("is outside the workspace; use a pattern relative to its root, such as src/*.go")
 		}

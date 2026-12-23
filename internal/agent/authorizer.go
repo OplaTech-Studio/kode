@@ -78,6 +78,7 @@ type ShellPlan struct {
 type AuthorizerOptions struct {
 	Config              config.PermissionsConfig
 	WorktreeRoot        string
+	AddedDirs           []string // config.WorkspacePaths.AddedDirs
 	HomeKodeDir         string
 	PermissionsFilePath string
 	SandboxAvailable    bool
@@ -104,6 +105,7 @@ type AuthorizerOptions struct {
 // worktree root, read-only narrowing, and a child's extra deny rules.
 type Authorizer struct {
 	worktreeRoot     string
+	addedDirs        []string // inside the workspace like the worktree
 	homeKodeDir      string
 	userHome         string // what "~" and $HOME expand to
 	projectTmp       string // ~/.kode/projects/<id>/tmp, the sandbox's TMPDIR
@@ -267,6 +269,7 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 
 	return &Authorizer{
 		worktreeRoot:     absOrEmpty(opts.WorktreeRoot),
+		addedDirs:        slices.Clone(opts.AddedDirs),
 		homeKodeDir:      absOrEmpty(opts.HomeKodeDir),
 		userHome:         userHome,
 		projectTmp:       projectTmpDir(opts.PermissionsFilePath),
@@ -293,6 +296,15 @@ func absOrEmpty(p string) string {
 		return abs
 	}
 	return p
+}
+
+// AddedDirs are the directories that belong to the workspace next to the
+// worktree.
+func (a *Authorizer) AddedDirs() []string {
+	if a == nil {
+		return nil
+	}
+	return slices.Clone(a.addedDirs)
 }
 
 // Mode returns the mode this agent runs under: the session's current mode,
@@ -389,12 +401,25 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 }
 
 // readDenial returns why reading targetPath is blocked, or "". File tools and
-// the shell policy share it.
+// the shell policy share it. A relative rule also counts from each added
+// directory.
 func (a *Authorizer) readDenial(targetPath string, denyPaths []string, denyRules [][]string) string {
 	rel := a.normalizeReadTarget(targetPath)
 	if rel == "" {
 		return ""
 	}
+	if why := a.readDenialOf(rel, denyPaths, denyRules); why != "" || !filepath.IsAbs(rel) {
+		return why
+	}
+	for _, dir := range a.addedDirs {
+		if below, ok := pathguard.LexicalRel(dir, rel); ok {
+			return a.readDenialOf(filepath.ToSlash(below), denyPaths, denyRules)
+		}
+	}
+	return ""
+}
+
+func (a *Authorizer) readDenialOf(rel string, denyPaths []string, denyRules [][]string) string {
 	covers := func(pat string) bool {
 		pat = a.expandHome(pat)
 		if matchesReadPathRule(rel, pat) {

@@ -1419,8 +1419,7 @@ func (h *hookExecutor) executeSingleHook(
 
 	var policy *sandbox.Policy
 	if forceSandbox {
-		p := sandbox.DefaultPolicy(h.state.ws, false)
-		policy = &p
+		policy = h.state.sandboxPolicy(false)
 	}
 
 	ranLabel, hookNotice := runHookProcess(hookCtx, h.state.runner, spec, policy, label)

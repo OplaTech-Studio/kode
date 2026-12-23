@@ -25,6 +25,8 @@ type Policy struct {
 	WorktreeRoot    string   `json:"worktree_root"`
 	ProjectTmpDir   string   `json:"project_tmp_dir"`
 	ExtraWritePaths []string `json:"extra_write_paths,omitempty"`
+	// AddedDirs are writable like the worktree, git metadata excepted.
+	AddedDirs []string `json:"added_dirs,omitempty"`
 	// GitWritePaths are git metadata directories outside the worktree that
 	// commits need (see config.WorkspacePaths.GitWritePaths). Only Seatbelt
 	// honors them, because its rule that keeps hooks, config and commondir
@@ -263,7 +265,7 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("canonicalize worktree: %w", err)
 	}
-	extras, err := canonicalPaths(slices.Concat(policy.ExtraWritePaths, policy.GitWritePaths))
+	extras, err := canonicalPaths(slices.Concat(policy.AddedDirs, policy.ExtraWritePaths, policy.GitWritePaths))
 	if err != nil {
 		return "", err
 	}

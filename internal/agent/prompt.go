@@ -83,7 +83,8 @@ type PrefixOptions struct {
 	ToolsLoader     func() []llm.ToolSpec `json:"-"`
 	Skills          []SkillSummary
 	SkillsLoader    func() []SkillSummary `json:"-"`
-	// ReadRules keeps out a rule file they deny; nil denies none.
+	// ReadRules keeps out a rule file they deny, and knows the added
+	// directories; nil denies none.
 	ReadRules *Authorizer `json:"-"`
 }
 
@@ -96,6 +97,8 @@ type PrefixSnapshot struct {
 	SystemSHA256    string         `json:"system_sha256"`
 	// UserPrompt is in SystemMessage; it is kept for a rebuild.
 	UserPrompt UserPrompt `json:"user_prompt,omitzero"`
+	// AddedDirs are named in SystemMessage.
+	AddedDirs []string `json:"added_dirs,omitempty"`
 }
 
 // CapturePrefixSnapshot reads global/root rules and pinned MEMORY.md once, sorts tools
@@ -127,7 +130,8 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 
 	var sections []string
 	sections = append(sections, base)
-	if env := environmentSection(cmp.Or(opts.WorkingDir, opts.WorktreeRoot), opts.UserHomeDir); env != "" {
+	addedDirs := opts.ReadRules.AddedDirs()
+	if env := environmentSection(cmp.Or(opts.WorkingDir, opts.WorktreeRoot), opts.UserHomeDir, addedDirs); env != "" {
 		sections = append(sections, env)
 	}
 
@@ -186,6 +190,7 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 
 	return PrefixSnapshot{
 		UserPrompt: opts.UserPrompt,
+		AddedDirs:  addedDirs,
 		SystemMessage: llm.Message{
 			Role:    llm.RoleSystem,
 			Content: sysContent,
@@ -200,7 +205,7 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 // paths. It holds only what is fixed for the session (no clock, no git state),
 // keeping the prefix byte-identical across turns. The shell is the one that
 // runs commands, whatever the user's login shell is.
-func environmentSection(workDir, home string) string {
+func environmentSection(workDir, home string, addedDirs []string) string {
 	if workDir == "" {
 		return ""
 	}
@@ -213,7 +218,12 @@ func environmentSection(workDir, home string) string {
 		b.WriteString("\nHome directory: " + home + " (~)")
 	}
 	b.WriteString("\nPlatform: " + runtime.GOOS + "/" + runtime.GOARCH + "\nShell: " + procgroup.DefaultShell().Name + "\n")
-	b.WriteString("Tool paths are relative to the working directory; the workspace is confined to it (access outside may need approval).\n</environment>")
+	b.WriteString("Tool paths are relative to the working directory; the workspace is confined to it (access outside may need approval).\n")
+	if len(addedDirs) > 0 {
+		b.WriteString("The user added these directories to it: " + strings.Join(addedDirs, ", ") +
+			". Name their files by absolute path, and pass one as path to search it.\n")
+	}
+	b.WriteString("</environment>")
 	return b.String()
 }
 

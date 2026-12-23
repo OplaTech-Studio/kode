@@ -71,6 +71,7 @@ type cliOptions struct {
 	// AllowedTools and DisallowedTools narrow the tools the session offers;
 	// see tools.ParseToolNames.
 	AllowedTools, DisallowedTools []string
+	AddDirs                       []string // --add-dir
 	ShowVersion                   bool
 	RunInit                       bool
 	InterruptCh                   <-chan os.Signal
@@ -169,6 +170,12 @@ func newApp(opts cliOptions) (*app, error) {
 		return nil, err
 	}
 
+	dirs, notices, err := addedDirs(ws, opts.AddDirs, cfg.Permissions.AddDirs)
+	if err != nil {
+		return nil, err
+	}
+	ws.AddedDirs, cfg.Notices = dirs, append(cfg.Notices, notices...)
+
 	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace root %s: %w", ws.WorktreeRoot, err)
@@ -218,6 +225,7 @@ func newApp(opts cliOptions) (*app, error) {
 	authorizer, err := agent.NewAuthorizer(agent.AuthorizerOptions{
 		Config:              cfg.Permissions,
 		WorktreeRoot:        ws.WorktreeRoot,
+		AddedDirs:           ws.AddedDirs,
 		HomeKodeDir:         ws.HomeDir,
 		PermissionsFilePath: ws.PermissionsFilePath,
 		SandboxAvailable:    sbStatus.Available,

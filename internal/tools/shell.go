@@ -226,8 +226,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 
 	var policy *sandbox.Policy
 	if t.state.sandboxStatus.Available {
-		p := sandbox.DefaultPolicy(t.state.ws, plan.NeedsNetwork)
-		policy = &p
+		policy = t.state.sandboxPolicy(plan.NeedsNetwork)
 	}
 
 	if args.RunInBackground {

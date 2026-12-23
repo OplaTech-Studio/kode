@@ -268,6 +268,7 @@ type sharedFSState struct {
 	ws            config.WorkspacePaths
 	wsRoot        *os.Root
 	canonWorktree string
+	added         []addedDir
 	guards        []*pathguard.Guard // one per kode home; the first also answers worktree and .git
 
 	defaultAuth    *agent.Authorizer
@@ -312,6 +313,10 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 	if err != nil {
 		return nil, err
 	}
+	added, err := openAddedDirs(opts.Workspace)
+	if err != nil {
+		return nil, err
+	}
 
 	runner := opts.Runner
 	if runner == nil {
@@ -342,6 +347,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		wsRoot:              opts.WorkspaceRoot,
 		canonWorktree:       canonicalOrClean(opts.Workspace.WorktreeRoot),
 		guards:              guards,
+		added:               added,
 		defaultAuth:         opts.Authorizer,
 		defaultTracker:      tracker,
 		todos:               todos,
@@ -385,11 +391,21 @@ func (s *sharedFSState) Close() error {
 		}
 		delete(s.externalRoots, dir)
 	}
+	for _, d := range s.added {
+		if err := d.root.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	s.added = nil
 	return firstErr
 }
 
-func (s *sharedFSState) trackerKeyForRel(rel string) string {
-	return filepath.Join(s.canonWorktree, filepath.Clean(rel))
+// trackerKeyForRel is the absolute path of the file called name.
+func (s *sharedFSState) trackerKeyForRel(name string) string {
+	if filepath.IsAbs(name) {
+		return filepath.Clean(name)
+	}
+	return filepath.Join(s.canonWorktree, filepath.Clean(name))
 }
 
 func canonicalOrClean(p string) string {

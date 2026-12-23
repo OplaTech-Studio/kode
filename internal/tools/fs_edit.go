@@ -242,18 +242,14 @@ func (s *sharedFSState) resolveWritableRelPath(rawPath string) (relPath string, 
 		return "", "", &CallOutput{Content: "path is required", IsError: true}
 	}
 
-	rel := filepath.Clean(p)
-	if filepath.IsAbs(p) {
-		r, ok := s.worktreeRel(p)
-		if !ok {
-			return "", "", &CallOutput{
-				Content: fmt.Sprintf("path %s is outside workspace root %s", p, s.ws.WorktreeRoot),
-				IsError: true,
-			}
+	rel, ok := s.fileName(p)
+	if !ok && filepath.IsAbs(p) {
+		return "", "", &CallOutput{
+			Content: fmt.Sprintf("path %s is outside workspace root %s", p, s.ws.WorktreeRoot),
+			IsError: true,
 		}
-		rel = r
 	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !ok || s.isWholeDir(rel) {
 		return "", "", &CallOutput{
 			Content: fmt.Sprintf("path %s escapes workspace root", p),
 			IsError: true,
@@ -335,7 +331,7 @@ func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext,
 func (s *sharedFSState) readUnderPathLock(relPath, trackerKey string) ([]byte, os.FileMode, bool, *CallOutput) {
 	unlock := s.pathLocks.Lock(trackerKey)
 	defer unlock()
-	return readWorkspaceFileForWrite(s.wsRoot, relPath)
+	return s.readForWrite(relPath)
 }
 
 // commitLockedWrite runs the fixed pipeline: under both the in-process per-path
@@ -383,7 +379,7 @@ func (s *sharedFSState) commitLockedWrite(
 		notes = append(notes, "reformatted by "+hookLabel)
 	}
 
-	if s.postEditDiagnostics != nil {
+	if s.postEditDiagnostics != nil && !filepath.IsAbs(relPath) { // language servers know the worktree only
 		diagText, errCount := runDiagnosticsNotice(ctx, s.postEditDiagnostics, slashRel, res.contentB)
 		if diagText != "" {
 			parts = append(parts, diagText)
@@ -426,7 +422,7 @@ func (s *sharedFSState) writeLocked(
 	}
 	defer unlock()
 
-	diskBytes, existingPerm, exists, readErr := readWorkspaceFileForWrite(s.wsRoot, relPath)
+	diskBytes, existingPerm, exists, readErr := s.readForWrite(relPath)
 	if readErr != nil {
 		return lockedWriteResult{failed: readErr}, nil
 	}
@@ -466,7 +462,7 @@ func (s *sharedFSState) writeLocked(
 	// on disk for rewind before giving up. The agent gets no result, so its
 	// read of the file is left stale.
 	hookOutcome, hookErr := s.hooks.RunPostEdit(ctx, relPath)
-	bytesB, _, existsAfter, afterErr := readWorkspaceFileForWrite(s.wsRoot, relPath)
+	bytesB, _, existsAfter, afterErr := s.readForWrite(relPath)
 	if afterErr != nil || !existsAfter {
 		bytesB = []byte(contentA)
 	}
@@ -507,7 +503,7 @@ func (s *sharedFSState) lockForChange(ctx context.Context, keys ...string) (unlo
 // putFile writes a workspace file whole, creating its directory if needed.
 func (s *sharedFSState) putFile(relPath string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(relPath)
-	if err := mkdirAllViaRoot(s.wsRoot, dir); err != nil {
+	if err := mkdirAllViaRoot(s.at(dir)); err != nil {
 		return fmt.Errorf("create parent directory: %w", err)
 	}
 	parent, err := s.openWritableDir(dir)
@@ -639,14 +635,15 @@ func pluralWord(n int, one, many string) string {
 	return many
 }
 
-func readWorkspaceFileForWrite(root *os.Root, relPath string) ([]byte, os.FileMode, bool, *CallOutput) {
-	if linfo, lerr := root.Lstat(relPath); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+func (s *sharedFSState) readForWrite(relPath string) ([]byte, os.FileMode, bool, *CallOutput) {
+	root, below := s.at(relPath)
+	if linfo, lerr := root.Lstat(below); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
 		return nil, 0, false, &CallOutput{
 			Content: fmt.Sprintf("%s: refusing to overwrite symbolic link", relPath),
 			IsError: true,
 		}
 	}
-	f, err := root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := root.OpenFile(below, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, 0, false, nil
@@ -701,7 +698,8 @@ func (s *sharedFSState) forcedEditAsk(ctx context.Context, relPath string) bool 
 	if len(protected) == 0 {
 		return false
 	}
-	info, err := s.wsRoot.Stat(relPath)
+	root, below := s.at(relPath)
+	info, err := root.Stat(below)
 	if err != nil {
 		return false // a new file replaces nothing
 	}

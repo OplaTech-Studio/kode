@@ -507,10 +507,11 @@ func (e *evaluation) covered(name string) string {
 	if why := e.readDenial(name); why != "" {
 		return why
 	}
-	if rel, ok := pathguard.LexicalRel(e.paths.landsAt("."), e.paths.landsAt(name)); ok {
-		return e.readDenial(rel)
+	lands := e.paths.landsAt(name)
+	if rel, ok := pathguard.LexicalRel(e.paths.landsAt("."), lands); ok {
+		lands = rel
 	}
-	return ""
+	return e.readDenial(lands)
 }
 
 // gitPaths returns the path in a git operand: "HEAD:.env", ":0:.env" and the

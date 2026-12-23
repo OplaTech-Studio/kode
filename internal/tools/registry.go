@@ -601,13 +601,13 @@ func (r *Registry) runPostToolUse(
 	defer unlock()
 	// Only what the hook changes is kode's own. Bytes saved while the lock was
 	// free (by the user or another agent) stay unread and unrecorded.
-	before, _, _, _ := readWorkspaceFileForWrite(st.wsRoot, relPath)
+	before, _, _, _ := st.readForWrite(relPath)
 	ours := ac.ReadTracker.Matches(trackerKey, sha256Bytes(before))
 	extra, err := run()
 	if !ours {
 		return extra, err
 	}
-	if after, _, exists, rErr := readWorkspaceFileForWrite(st.wsRoot, relPath); rErr == nil && exists {
+	if after, _, exists, rErr := st.readForWrite(relPath); rErr == nil && exists {
 		// Also after Ctrl+C: the hook may have rewritten the file, and rewind
 		// must still know those bytes. Only a delivered result counts as read.
 		st.checkpoints.recordPostWrite(relPath, after)

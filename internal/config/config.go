@@ -287,6 +287,8 @@ type PermissionsConfig struct {
 	AllowMCPTools []string `yaml:"allow_mcp_tools,omitempty"`
 	DenyMCPTools  []string `yaml:"deny_mcp_tools,omitempty"`
 	DenyPaths     []string `yaml:"deny_paths,omitempty"`
+	// AddDirs are directories every session may use next to its worktree.
+	AddDirs []string `yaml:"add_dirs,omitempty"`
 }
 
 // HookEvent names one lifecycle hook event.

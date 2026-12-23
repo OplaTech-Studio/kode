@@ -125,19 +125,18 @@ func applyLandlock(policy Policy) error {
 		rules = append(rules, landlock.ROFiles(roFiles...).IgnoreIfMissing())
 	}
 
-	var rwDirs, rwFiles []string
-	if wt, err := CanonicalPath(policy.WorktreeRoot); err == nil {
-		rwDirs, rwFiles = landlockWritablePaths(wt, canonDenies)
+	roots, err := canonicalPaths(append([]string{policy.WorktreeRoot}, policy.AddedDirs...))
+	if err != nil {
+		return err
 	}
-	if strings.TrimSpace(policy.ProjectTmpDir) != "" {
-		if tmp, err := CanonicalPath(policy.ProjectTmpDir); err == nil {
-			rwDirs = append(rwDirs, tmp)
-		}
+	rwDirs, err := canonicalPaths(append([]string{policy.ProjectTmpDir}, policy.ExtraWritePaths...))
+	if err != nil {
+		return err
 	}
-	for _, extra := range policy.ExtraWritePaths {
-		if ce, err := CanonicalPath(extra); err == nil {
-			rwDirs = append(rwDirs, ce)
-		}
+	var rwFiles []string
+	for _, root := range roots {
+		dirs, files := landlockWritablePaths(root, canonDenies)
+		rwDirs, rwFiles = append(rwDirs, dirs...), append(rwFiles, files...)
 	}
 	if len(rwDirs) > 0 {
 		rules = append(rules, landlock.RWDirs(rwDirs...).IgnoreIfMissing())

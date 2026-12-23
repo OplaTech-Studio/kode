@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/dap"
 	"github.com/OplaTech-Studio/kode/internal/lsp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -95,7 +97,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 
 		wtWS := a.Workspace
 		wtWS.WorktreeRoot, wtWS.CWD = wt.dir, wt.dir
-		wtWS.GitWritePaths = wt.gitWritePaths()
+		wtWS.GitWritePaths = wt.gitWritePaths(wtWS.AddedDirs)
 
 		wtSubdir, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{
 			Workspace:     wtWS,
@@ -267,17 +269,22 @@ func (a *app) openTaskWorktree(ctx context.Context, dir string) (taskWorktree, e
 // gitWritePaths lists the shared git metadata a commit in the worktree writes
 // outside it: objects, refs, logs and the worktree's own admin dir. Paths are
 // only granted when the common dir is named .git, because the sandbox rule
-// that keeps hooks and config read-only matches on that name.
-func (wt taskWorktree) gitWritePaths() []string {
+// that keeps hooks and config read-only matches on that name. What an added
+// directory holds is left out: it is writable already, and a command could have
+// swapped it for a link to anywhere.
+func (wt taskWorktree) gitWritePaths(addedDirs []string) []string {
 	if filepath.Base(wt.common) != ".git" {
 		return nil
 	}
-	return []string{
+	paths := []string{
 		filepath.Join(wt.common, "objects"),
 		filepath.Join(wt.common, "refs"),
 		filepath.Join(wt.common, "logs"),
 		wt.gitDir,
 	}
+	return slices.DeleteFunc(paths, func(p string) bool {
+		return slices.ContainsFunc(addedDirs, func(dir string) bool { return pathguard.LexicallyWithin(dir, p) })
+	})
 }
 
 // listedWorktree is one entry of `git worktree list --porcelain`.

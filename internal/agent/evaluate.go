@@ -75,7 +75,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	}
 
 	e.readDenial = func(p string) string { return a.readDenial(p, e.denyPaths, e.deny) }
-	e.paths = newPathChecker(a.worktreeRoot, a.homeKodeDir, a.projectTmp, a.userHome)
+	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
 	deniedReason, nearDeny := e.scanDeny(prog, 0)
 	if deniedReason != "" {

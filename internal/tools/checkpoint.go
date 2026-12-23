@@ -804,7 +804,7 @@ func (s *CheckpointStore) clearRestoredPathsFrom(sessionID string, fromTurn int,
 
 func normalizeCheckpointRelPath(raw string) string {
 	cleaned := filepath.Clean(strings.TrimSpace(raw))
-	if cleaned == "" || cleaned == "." || cleaned == ".." || filepath.IsAbs(cleaned) ||
+	if cleaned == "" || cleaned == "." || cleaned == ".." ||
 		strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
 		return ""
 	}

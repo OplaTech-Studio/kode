@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -473,7 +474,8 @@ func (s *SessionStore) Resume(
 	}
 
 	short := ShortSessionID(stored.Summary.ID)
-	if stored.Prefix.ToolSpecsSHA256 != "" && stored.Prefix.ToolSpecsSHA256 == currentToolsHash {
+	sameTools := stored.Prefix.ToolSpecsSHA256 != "" && stored.Prefix.ToolSpecsSHA256 == currentToolsHash
+	if sameTools && slices.Equal(stored.Prefix.AddedDirs, currentPrefixOpts.ReadRules.AddedDirs()) {
 		return ResumeResult{
 			Session:       stored,
 			ActivePrefix:  stored.Prefix,
@@ -489,11 +491,15 @@ func (s *SessionStore) Resume(
 	if err != nil {
 		return ResumeResult{}, fmt.Errorf("rebuild prefix snapshot on resume: %w", err)
 	}
+	changed := "tool definitions"
+	if sameTools {
+		changed = "added directories"
+	}
 	return ResumeResult{
 		Session:       stored,
 		ActivePrefix:  rebuilt,
 		PrefixRebuilt: true,
-		Notice:        fmt.Sprintf("resumed session %s (%d messages; rebuilt system prefix because tool definitions changed)", short, len(stored.History)),
+		Notice:        fmt.Sprintf("resumed session %s (%d messages; rebuilt system prefix because %s changed)", short, len(stored.History), changed),
 	}, nil
 }
 

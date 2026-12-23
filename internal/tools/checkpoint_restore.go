@@ -296,7 +296,7 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 	}
 
 	// 4. Read current workspace file and compare against kode's last recorded PostSHA256.
-	diskBytes, diskPerm, diskExists, readOut := readWorkspaceFileForWrite(s.wsRoot, cleanRel)
+	diskBytes, diskPerm, diskExists, readOut := s.readForWrite(cleanRel)
 	if readOut != nil {
 		fp.Reason = readOut.Content
 		return fp, true
@@ -365,13 +365,18 @@ func chainBroken(chain []loadedChainEntry) bool {
 }
 
 func (s *sharedFSState) checkRestoreTargetSafety(cleanRel string) string {
-	if cleanRel == "" || cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
+	name, ok := s.fileName(cleanRel)
+	if !ok && filepath.IsAbs(cleanRel) {
+		return "its directory is not added to this session (--add-dir)"
+	}
+	if !ok || name != cleanRel || s.isWholeDir(name) {
 		return "path escapes workspace root"
 	}
 	if denied := s.checkWritable(cleanRel); denied != nil {
 		return denied.Content
 	}
-	segments := strings.Split(cleanRel, string(filepath.Separator))
+	root, below := s.at(cleanRel)
+	segments := strings.Split(below, string(filepath.Separator))
 	cur := ""
 	for i, seg := range segments {
 		if seg == "" || seg == "." {
@@ -383,7 +388,7 @@ func (s *sharedFSState) checkRestoreTargetSafety(cleanRel string) string {
 			cur = cur + string(filepath.Separator) + seg
 		}
 		isLast := i == len(segments)-1
-		linfo, err := s.wsRoot.Lstat(cur)
+		linfo, err := root.Lstat(cur)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -487,7 +492,7 @@ func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFi
 		return reason, nil
 	}
 
-	diskBytes, _, diskExists, readOut := readWorkspaceFileForWrite(s.wsRoot, fp.cleanRel)
+	diskBytes, _, diskExists, readOut := s.readForWrite(fp.cleanRel)
 	if readOut != nil {
 		return readOut.Content, nil
 	}
@@ -499,7 +504,8 @@ func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFi
 	// write, so a parent swapped for a symlink after the checks above is
 	// refused instead of redirecting the write.
 	create := fp.Action != RestoreActionDelete && !diskExists
-	parent, pErr := openRestoreParent(s.wsRoot, filepath.Dir(fp.cleanRel), create)
+	root, below := s.at(fp.cleanRel)
+	parent, pErr := openRestoreParent(root, filepath.Dir(below), create)
 	if pErr != nil {
 		if fp.Action == RestoreActionDelete && errors.Is(pErr, fs.ErrNotExist) {
 			return "", nil

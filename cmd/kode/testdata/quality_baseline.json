@@ -1202,7 +1202,7 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 54,
+      "value": 50,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1797,7 +1797,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 44,
+      "value": 42,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1944,7 +1944,7 @@
     {
       "rule": "file-lines",
       "key": "internal/tools/hooks.go",
-      "value": 1565,
+      "value": 1564,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2287,14 +2287,14 @@
     {
       "rule": "func-lines",
       "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 189,
+      "value": 182,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/tools:shellTool.Execute",
-      "value": 194,
+      "value": 193,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2393,34 +2393,6 @@
       "rule": "path-containment-by-string",
       "key": "internal/tools:readFileTool.resolveReadRootLocal",
       "value": 3,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-containment-by-string",
-      "key": "internal/tools:sharedFSState.checkRestoreTargetSafety",
-      "value": 2,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-containment-by-string",
-      "key": "internal/tools:sharedFSState.resolveSearchSubpath",
-      "value": 2,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-containment-by-string",
-      "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 2,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-containment-by-string",
-      "key": "internal/tools:sharedFSState.resolveWritableRelPath",
-      "value": 2,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

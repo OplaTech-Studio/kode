@@ -98,6 +98,7 @@ func printUsage(w io.Writer) {
 		"      --resume [id|latest]      Resume a saved session for the current directory\n"+
 		"      --model <name>            Override the main model for this session\n"+
 		"      --cwd <dir>               Override the working directory\n"+
+		"      --add-dir <dir>           Work in this directory too; repeatable\n"+
 		"      --permission-mode <mode>  Start in default, acceptEdits, auto or plan mode\n"+
 		"      --allow <prefix>          Allow commands starting with prefix without asking,\n"+
 		"                                e.g. --allow \"go test\"; repeatable, never saved\n"+
@@ -194,6 +195,10 @@ func parseFlags(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.ResumeSession, "resume", "", "resume a saved session for cwd")
 	fs.StringVar(&opts.ModelOverride, "model", "", "override main model name for this session")
 	fs.StringVar(&opts.CWD, "cwd", "", "override working directory")
+	fs.Func("add-dir", "work in this directory too (repeatable)", func(v string) error {
+		opts.AddDirs = append(opts.AddDirs, v)
+		return nil
+	})
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print kode version and exit")
 	fs.StringVar(&opts.PermissionMode, "permission-mode", "", "start in default, acceptEdits, auto or plan mode")
 	fs.Var((*allowList)(&opts.Allow), "allow", "allow commands starting with this prefix (repeatable)")

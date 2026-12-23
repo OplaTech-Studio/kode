@@ -41,6 +41,9 @@ func (r *Router) handleCwd(ctx context.Context, args string) (string, error) {
 	if ws.WorktreeRoot != "" && ws.WorktreeRoot != ws.CWD {
 		row("worktree", r.shortPath(ws.WorktreeRoot))
 	}
+	for _, dir := range ws.AddedDirs {
+		row("added", ui.TermSafe(r.shortPath(dir)))
+	}
 	if r.opts.GitStatus != nil {
 		st, ok, err := r.opts.GitStatus(ctx)
 		switch {

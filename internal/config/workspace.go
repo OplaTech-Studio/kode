@@ -45,6 +45,11 @@ type WorkspacePaths struct {
 	// outside WorktreeRoot (shared objects and refs, and its own gitdir), which a
 	// sandboxed command needs to write for git add and git commit.
 	GitWritePaths []string
+	// AddedDirs are the canonical paths of the directories the user works on
+	// next to the worktree (--add-dir and permissions.add_dirs). None of them
+	// holds or lies inside the worktree, another one, or anything private: a
+	// command may write in each, so it could swap what lies below for a link.
+	AddedDirs []string
 }
 
 // DefaultHomeDir returns KODE_HOME if set, otherwise ~/.kode.

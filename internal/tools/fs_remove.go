@@ -134,7 +134,7 @@ func (s *sharedFSState) readForRemoval(ac AgentContext, rm removal) ([]byte, os.
 	refuse := func(why string) ([]byte, os.FileMode, *CallOutput) {
 		return nil, 0, &CallOutput{Content: fmt.Sprintf("%s %s: %s", rm.op, rm.from.relPath, why), IsError: true}
 	}
-	content, perm, exists, denied := readWorkspaceFileForWrite(s.wsRoot, rm.from.relPath)
+	content, perm, exists, denied := s.readForWrite(rm.from.relPath)
 	switch {
 	case denied != nil:
 		return nil, 0, denied
@@ -145,14 +145,14 @@ func (s *sharedFSState) readForRemoval(ac AgentContext, rm removal) ([]byte, os.
 	case rm.op == deleteFileName:
 		return content, perm, nil
 	}
-	there, err := s.wsRoot.Lstat(rm.to.relPath)
+	there, err := s.lstat(rm.to.relPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return content, perm, nil
 	}
 	if err != nil {
 		return refuse(err.Error())
 	}
-	if from, err := s.wsRoot.Lstat(rm.from.relPath); err == nil && os.SameFile(from, there) {
+	if from, err := s.lstat(rm.from.relPath); err == nil && os.SameFile(from, there) {
 		return refuse(rm.to.relPath + " is another name of the same file; move it to a third name first")
 	}
 	return refuse(rm.to.relPath + " already exists")
