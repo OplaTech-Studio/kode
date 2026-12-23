@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -162,5 +163,39 @@ func TestFailedWriteFailsTheRequest(t *testing.T) {
 	err := c.Initialize(ctx, "dlv")
 	if d := time.Since(start); d > time.Second || !c.Dead() {
 		t.Fatalf("write failed at once; Initialize returned after %s with %v, Dead() = %v", d.Round(time.Millisecond), err, c.Dead())
+	}
+}
+
+// A task worktree is a checkout of a project the user has decided about, so its
+// debugger does not ask for that trust again, and another checkout does.
+func TestATaskWorktreeSharesTheTrustOfItsProject(t *testing.T) {
+	t.Parallel()
+	env := newBreakEnv(t, nil)
+	env.ok(t, "debug_start", `{"program":"."}`, "paused")
+	if n := len(env.approver.trustPrompts); n != 1 {
+		t.Fatalf("%d trust dialogs in the project", n)
+	}
+	project := env.ws.WorktreeRoot
+	task := filepath.Join(env.base, "task")
+	if err := errors.Join(os.Mkdir(task, 0o700), os.CopyFS(task, os.DirFS(project))); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	env.ws.WorktreeRoot, env.ws.CWD, env.wsRoot = task, task, root
+	env.trustRoot = project
+	env.reg = env.newRegistry(t, env.newManager(t, ""))
+	env.ok(t, "debug_start", `{"program":"."}`, "paused")
+	if n := len(env.approver.trustPrompts); n != 1 {
+		t.Errorf("%d trust dialogs with the task worktree", n)
+	}
+	env.trustRoot = ""
+	env.reg = env.newRegistry(t, env.newManager(t, ""))
+	env.ok(t, "debug_start", `{"program":"."}`, "paused")
+	if n := len(env.approver.trustPrompts); n != 2 {
+		t.Errorf("%d trust dialogs with an unrelated checkout", n)
 	}
 }

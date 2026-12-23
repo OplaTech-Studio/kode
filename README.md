@@ -191,7 +191,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - ReAct loop over a frozen prompt prefix (system prompt, sorted tools, skills summary, root `AGENTS.md`, `MEMORY.md`) captured once per session, so every turn can hit the provider's prompt cache.
 - Old tool output is pruned in batches at budget thresholds rather than every turn, so a prune costs one cache miss.
 - `/compact` summarizes the conversation with the compact model when the window fills; `/cost` shows tokens and cost so far.
-- Sub-agents: `explore_codebase` searches in a read-only sub-agent with its own context; `task` delegates work and can run in its own git worktree.
+- Sub-agents: `explore_codebase` searches in a read-only sub-agent with its own context; `task` delegates work and can run in its own git worktree, with language servers and the debugger as in your checkout (servers that can run repository code start there only if you trusted the project for them before).
 - A main model and a fast model, with `/model` to switch between the choices you list in config, and `models.main.fallbacks` for the ones that take over when its provider stays overloaded or broken (while the conversation holds images, only those with `vision: true`).
 
 ### Files

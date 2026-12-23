@@ -118,7 +118,9 @@ type ManagerOptions struct {
 	LaunchWait       time.Duration
 	OnPauseChange    func(ui.DebugPauseState)
 	OnApprovalNeeded func(ctx context.Context, message string)
-	DisabledReason   string
+	// TrustRoot is the checkout whose trust record counts when Workspace is a
+	// task worktree of it. Empty: Workspace's own.
+	TrustRoot string
 }
 
 type activeSession struct {
@@ -139,10 +141,10 @@ type activeSession struct {
 // well below kode's 30 ms budget.
 type Manager struct {
 	cfg           config.Config
-	disabled      string
 	ws            config.WorkspacePaths
 	wsRoot        *os.Root
 	canonWorktree string
+	trustRoot     string
 	guards        []*pathguard.Guard
 	defaultAuth   *agent.Authorizer
 	approver      Approver
@@ -196,7 +198,7 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	return &Manager{
 		cfg:           opts.Config,
-		disabled:      strings.TrimSpace(opts.DisabledReason),
+		trustRoot:     cmp.Or(opts.TrustRoot, canonWT),
 		ws:            opts.Workspace,
 		wsRoot:        opts.WorkspaceRoot,
 		canonWorktree: canonWT,
@@ -771,10 +773,6 @@ func (m *Manager) refusal(ctx context.Context, toolName string) *tools.CallOutpu
 	if denied := m.checkModeAllowed(ctx, toolName); denied != nil {
 		return denied
 	}
-	if m.disabled != "" {
-		out := errorOutput(m.disabled)
-		return &out
-	}
 	return nil
 }
 
@@ -859,7 +857,7 @@ func evaluateStartPolicy(tool string, auth *agent.Authorizer, spec AdapterSpec, 
 
 func (m *Manager) ensureDebugTrusted(ctx context.Context, tool string, resolved ResolvedAdapter, targetDesc string) (*tools.CallOutput, error) {
 	if m.trustPath != "" {
-		if ok, err := config.IsDebugAdapterTrusted(m.trustPath, m.canonWorktree, resolved.BinaryPath, resolved.BinarySHA256); err == nil && ok {
+		if ok, err := config.IsDebugAdapterTrusted(m.trustPath, m.trustRoot, resolved.BinaryPath, resolved.BinarySHA256); err == nil && ok {
 			return nil, nil
 		}
 	}
@@ -867,7 +865,7 @@ func (m *Manager) ensureDebugTrusted(ctx context.Context, tool string, resolved 
 		msg := fmt.Sprintf(
 			"%s refused: project %s is not trusted to run %s (%s)",
 			tool,
-			ui.TermSafe(m.ws.WorktreeRoot),
+			ui.TermSafe(m.trustRoot),
 			ui.TermSafe(resolved.Spec.Name),
 			ui.TermSafe(resolved.BinaryPath),
 		)
@@ -883,13 +881,13 @@ func (m *Manager) ensureDebugTrusted(ctx context.Context, tool string, resolved 
 	if m.approver == nil || !m.approver.CanAnswer() {
 		return untrustedOut("trust it once from an interactive session"), nil
 	}
-	m.notifyApproval(ctx, fmt.Sprintf("Trust debugger %s (%s) in %s", resolved.Spec.Name, resolved.BinaryPath, m.ws.WorktreeRoot))
+	m.notifyApproval(ctx, fmt.Sprintf("Trust debugger %s (%s) in %s", resolved.Spec.Name, resolved.BinaryPath, m.trustRoot))
 	ok, err := m.approver.ApproveDebug(ctx, ui.DebugTrustPrompt{
 		Adapter:      resolved.Spec.Name,
 		Binary:       resolved.BinaryPath,
 		BinarySHA256: resolved.BinarySHA256,
 		Target:       targetDesc,
-		WorktreeRoot: m.ws.WorktreeRoot,
+		WorktreeRoot: m.trustRoot,
 	})
 	if err != nil {
 		return nil, err
@@ -900,7 +898,7 @@ func (m *Manager) ensureDebugTrusted(ctx context.Context, tool string, resolved 
 		return out, nil
 	}
 	if m.trustPath != "" {
-		_ = config.SaveDebugAdapterTrust(m.trustPath, m.canonWorktree, resolved.BinaryPath, resolved.BinarySHA256)
+		_ = config.SaveDebugAdapterTrust(m.trustPath, m.trustRoot, resolved.BinaryPath, resolved.BinarySHA256)
 	}
 	return nil, nil
 }

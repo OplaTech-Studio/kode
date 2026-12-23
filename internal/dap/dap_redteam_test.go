@@ -96,6 +96,7 @@ type dapEnv struct {
 	lastBin   atomic.Value
 	handler   func(cmd string, args json.RawMessage, srv *fakeDAPPeer)
 	inspect   func(pid int) (procgroup.ProcessInfo, error)
+	trustRoot string
 }
 
 func newDAPEnv(t *testing.T, mode agent.Mode, sandboxAvail bool) *dapEnv {
@@ -176,6 +177,7 @@ func (e *dapEnv) newManager(t *testing.T, searchPath string) *dap.Manager {
 		CallWait:      400 * time.Millisecond,
 		LaunchWait:    800 * time.Millisecond,
 		Inspect:       e.inspect,
+		TrustRoot:     e.trustRoot,
 		Starter: func(_ context.Context, _ context.Context, adapter dap.ResolvedAdapter, _ config.WorkspacePaths, _ []string) (io.ReadWriteCloser, error) {
 			e.spawned.Add(1)
 			e.lastBin.Store(adapter.BinaryPath)

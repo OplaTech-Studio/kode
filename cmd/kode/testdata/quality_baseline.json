@@ -313,13 +313,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "cmd/kode:app.newGitWorktreeFactory",
-      "value": 43,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "cmd/kode:artifactUI.command",
       "value": 35,
       "reason": "existing debt when the quality gates were added",
@@ -1937,13 +1930,6 @@
     },
     {
       "rule": "func-lines",
-      "key": "cmd/kode:app.newGitWorktreeFactory",
-      "value": 151,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "cmd/kode:runInteractiveREPL",
       "value": 499,
       "reason": "existing debt when the quality gates were added",
@@ -2547,6 +2533,13 @@
       "key": "internal/procgroup:TestStartBackgroundPassesExtraFilesAndClosesParentCopies",
       "value": 1,
       "reason": "procgroup is what starts processes: passing descriptors needs a child that reads and writes them, and sh is part of every supported system",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "cmd/kode:needWorktreeTool",
+      "value": 1,
+      "reason": "gopls or dlv is not installed on the machine running the integration suite",
       "review_by": "2027-03-31"
     },
     {

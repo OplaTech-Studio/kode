@@ -475,7 +475,6 @@ type lspEnvOptions struct {
 	starter  lsp.Starter
 	lookPath func(string) (string, error)
 	ws       *config.WorkspacePaths
-	disabled string
 }
 
 func newLSPWorkspace(t *testing.T) config.WorkspacePaths {
@@ -536,15 +535,14 @@ func newLSPTestEnv(t *testing.T, o lspEnvOptions) *lspTestEnv {
 		lookPath = fakeLookPath
 	}
 	mgr, err := lsp.NewManager(lsp.ManagerOptions{
-		Config:         cfg,
-		Workspace:      env.ws,
-		WorkspaceRoot:  wsRoot,
-		LookPath:       lookPath,
-		Starter:        starter,
-		DiagWait:       o.diagWait,
-		CallWait:       o.callWait,
-		Approver:       o.approver,
-		DisabledReason: o.disabled,
+		Config:        cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: wsRoot,
+		LookPath:      lookPath,
+		Starter:       starter,
+		DiagWait:      o.diagWait,
+		CallWait:      o.callWait,
+		Approver:      o.approver,
 		OnHint: func(h string) {
 			env.hintsMu.Lock()
 			env.hints = append(env.hints, h)
@@ -768,23 +766,6 @@ func TestDisabledLanguageServersNeverSpawnAndKeepTheToolList(t *testing.T) {
 	toolList, err := lsp.NewProvider(env.mgr, nil, nil).Tools(ctx)
 	if err != nil || len(toolList) != 2 || toolList[0].Spec().Name != "lsp_query" || toolList[1].Spec().Name != "lsp_edit" {
 		t.Fatalf("tool list must not depend on lsp.enabled: %v %v", toolList, err)
-	}
-}
-
-func TestDisabledReasonKeepsServersOffAndIsWhatQueriesReport(t *testing.T) {
-	t.Parallel()
-	env := newLSPTestEnv(t, lspEnvOptions{disabled: "language servers do not run inside task worktrees"})
-	ctx := context.Background()
-
-	if out := env.postEdit(t, ctx, "main.go", "package main\n"); out != "" {
-		t.Fatalf("disabled manager produced diagnostics output %q", out)
-	}
-	out, err := env.mgr.Query(ctx, lsp.QueryRequest{Action: lsp.QueryDiagnostics, Path: "main.go"})
-	if err != nil || !strings.Contains(out, "do not run inside task worktrees") {
-		t.Fatalf("Query on a disabled manager = (%q, %v)", out, err)
-	}
-	if n := env.spawns.Load(); n != 0 {
-		t.Fatalf("disabled manager spawned %d servers", n)
 	}
 }
 

@@ -104,9 +104,6 @@ type ManagerOptions struct {
 	// repository code. Nil means no one can answer: such servers are skipped
 	// with one hint per language.
 	Approver Approver
-	// DisabledReason, when set, keeps every server off for this manager and is
-	// what lsp_query reports (for example inside a task worktree).
-	DisabledReason string
 }
 
 type serverState uint8
@@ -296,8 +293,8 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		canonWT = resolved
 	}
 
-	disabled := opts.DisabledReason
-	if disabled == "" && !opts.Config.LSP.Enabled {
+	disabled := ""
+	if !opts.Config.LSP.Enabled {
 		disabled = "language servers are disabled (lsp.enabled is false in ~/.kode/config.yaml)"
 	}
 	return &Manager{

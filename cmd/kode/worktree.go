@@ -116,31 +116,17 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 		if err != nil {
 			return fail(err)
 		}
-		// Parallel worktree tasks would each cold-start their own servers (and
-		// ask for trust again); their edits still run post-edit hooks, and the
-		// main agent can run lsp_query once the change lands in its checkout.
+		// Without an approver the servers that can run code of the repository
+		// start only when the project was trusted for them before.
 		wtLSP, err := lsp.NewManager(lsp.ManagerOptions{
-			Config:         a.Config,
-			Workspace:      wtWS,
-			WorkspaceRoot:  wtRoot,
-			DisabledReason: "language servers do not run inside task worktrees",
+			Config:        a.Config,
+			Workspace:     wtWS,
+			WorkspaceRoot: wtRoot,
 		})
 		if err != nil {
 			return fail(err)
 		}
 		opened = append(opened, wtLSP)
-		wtDAP, err := dap.NewManager(dap.ManagerOptions{
-			Config:         a.Config,
-			Workspace:      wtWS,
-			WorkspaceRoot:  wtRoot,
-			Authorizer:     childAuth.WithWorktreeRoot(wtWS.WorktreeRoot),
-			DisabledReason: "debugger sessions do not run inside task worktrees",
-		})
-		if err != nil {
-			return fail(err)
-		}
-		opened = append(opened, wtDAP)
-
 		// Checkpoints stays nil so isolated worktree edits do not pollute the main session's rewind manifest.
 		wtReg, err := tools.NewCoreRegistry(tools.CoreOptions{
 			Config:              a.Config,
@@ -164,6 +150,22 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP, a.Authorizer, wtReg.ChangeFiles)); err != nil {
 			return fail(err)
 		}
+		dapApprover, _ := approver.(dap.Approver)
+		wtDAP, err := dap.NewManager(dap.ManagerOptions{
+			Config:           a.Config,
+			Workspace:        wtWS,
+			WorkspaceRoot:    wtRoot,
+			Authorizer:       childAuth.WithWorktreeRoot(wtWS.WorktreeRoot),
+			Approver:         dapApprover,
+			SandboxStatus:    a.SandboxStatus,
+			SelfExecutable:   a.SelfExecutable,
+			OnApprovalNeeded: wtReg.NotifyApprovalNeeded,
+			TrustRoot:        a.Workspace.WorktreeRoot,
+		})
+		if err != nil {
+			return fail(err)
+		}
+		opened = append(opened, wtDAP)
 		if err := wtReg.RegisterProvider(ctx, dap.NewProvider(wtDAP)); err != nil {
 			return fail(err)
 		}
@@ -181,32 +183,35 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			return fail(err)
 		}
 
-		cleanup := func() error {
-			closeErr := opened.Close()
-			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
-			defer cancel()
-			kept := func(why error) error {
-				return errors.Join(closeErr, fmt.Errorf("worktree kept at %s on branch %s: %w", wt.dir, branch, why))
-			}
-			status, err := a.runGitIn(cctx, wt, "status", "--porcelain")
-			if err != nil {
-				return kept(err)
-			}
-			head, err := a.runGitIn(cctx, wt, "rev-parse", "HEAD")
-			if err != nil {
-				return kept(err)
-			}
-			if status != "" || head != startHead {
-				return kept(errors.New("it has uncommitted changes or new commits"))
-			}
-			if err := a.removeWorktree(cctx, wtDir, branch); err != nil {
-				return errors.Join(closeErr, err)
-			}
-			a.purgeWorktreeIndexIfInitialized(cctx, wt.dir)
-			return closeErr
-		}
+		cleanup := func() error { return a.finishTaskWorktree(ctx, wt, branch, startHead, opened.Close()) }
 		return agent.WithSkills(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries), wt.dir, cleanup, nil
 	}
+}
+
+// finishTaskWorktree removes a task's worktree unless it holds work: changes, or
+// commits after startHead. closeErr is reported along with the outcome.
+func (a *app) finishTaskWorktree(ctx context.Context, wt taskWorktree, branch, startHead string, closeErr error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
+	defer cancel()
+	kept := func(why error) error {
+		return errors.Join(closeErr, fmt.Errorf("worktree kept at %s on branch %s: %w", wt.dir, branch, why))
+	}
+	status, err := a.runGitIn(ctx, wt, "status", "--porcelain")
+	if err != nil {
+		return kept(err)
+	}
+	head, err := a.runGitIn(ctx, wt, "rev-parse", "HEAD")
+	if err != nil {
+		return kept(err)
+	}
+	if status != "" || head != startHead {
+		return kept(errors.New("it has uncommitted changes or new commits"))
+	}
+	if err := a.removeWorktree(ctx, wt.dir, branch); err != nil {
+		return errors.Join(closeErr, err)
+	}
+	a.purgeWorktreeIndexIfInitialized(ctx, wt.dir)
+	return closeErr
 }
 
 // worktreesDir returns ~/.kode/projects/<repo-id>/worktrees, created 0700.
