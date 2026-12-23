@@ -170,6 +170,13 @@ func TestScrubSecretsKeepsProseThatFollowsASecretsName(t *testing.T) {
 		"db password: read from Vault at kv/prod/db",
 		"- credentials: run `aws sso login` first",
 		"api token: 30-day expiry",
+		"access token: 15m, refresh token: 30d",
+		"secrets: Vault, never in env files",
+		"password: min 8 chars",
+		"the session token is short-lived",
+		"The secret is AES-256.",
+		"password hashing secret: argon2id",
+		"the reset token is \"one-time\" and the api key is server-side.",
 	} {
 		if got := memory.ScrubSecrets(in); got != in {
 			t.Errorf("ScrubSecrets(%q) = %q", in, got)
@@ -182,6 +189,8 @@ func TestScrubSecretsKeepsProseThatFollowsASecretsName(t *testing.T) {
 		"db password: ZEBRA-pass for the staging db",
 		"db password: ZEBRA42 for the staging db",
 		"db password: `ZEBRApass` for staging",
+		"the db password is ZEBRA-pass.",
+		"secret: ZEBRA-pass, never in env files",
 	} {
 		if got := memory.ScrubSecrets(in); strings.Contains(got, "ZEBRA") {
 			t.Errorf("ScrubSecrets(%q) = %q", in, got)

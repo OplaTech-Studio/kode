@@ -70,7 +70,24 @@ var (
 		`|api[ \t]key))[ \t]+)(?:(` + quoted + `)|(` + bare + `)([ \t]*(?:$|[.,;)\]}"'])))`)
 	// secretShapeRe matches what a password holds and an identifier does not.
 	secretShapeRe = regexp.MustCompile(`[-0-9!@#$%^&*+~]`)
+	// describesRe matches a value that holds a digit or a hyphen and still
+	// says something about a secret: a duration, an algorithm or a compound
+	// such as short-lived.
+	describesRe = regexp.MustCompile(`(?i)^(?:[0-9]+-?(?:ms|[smhdwy]|mo|sec|second|min|minute|hour|day|week|month|year)s?|` +
+		`(?:aes|rsa|sha|hs|rs|es|ps|md|pbkdf|hmac)-?[0-9]+(?:-?(?:gcm|cbc))?|argon2(?:id?|d)?|bcrypt|scrypt|ed25519|x509|oauth2|` +
+		`(?:auto|self|per|non|pre|post|short|long|single|multi|one|read|write|case)-[a-z]+|` +
+		`[a-z]+-(?:lived|generated|based|only|side|time|specific|bound|encoded|signed|managed|protected|encrypted|rotated|issued|` +
+		`scoped|wide|safe|like|style|level|free|ready|aware|backed|sensitive|dependent|independent|defined|provided|configured|` +
+		`derived|prefixed|enabled|disabled|optional|required))$`)
+	// pluralNameRe matches the name of a kind of secret, as in "secrets:".
+	pluralNameRe = regexp.MustCompile(`(?i)(?:secrets|credentials|passwords|tokens|keys)["']?[ \t]*:`)
 )
+
+// describes reports that value, quoted or with the punctuation that ends a
+// sentence, says something about a secret instead of being one.
+func describes(value string) bool {
+	return describesRe.MatchString(strings.Trim(value, "\"'`.,;:!?()[]{}"))
+}
 
 var (
 	// namedValueRe matches a relation that names its object as the secret
@@ -119,12 +136,12 @@ func ScrubFactObject(subject, relation, object string) string {
 // shapedLikeSecret reports that value holds what a password does and a word, a
 // number or a duration does not.
 func shapedLikeSecret(value string) bool {
-	return secretShapeRe.MatchString(value) && !plainWordRe.MatchString(value)
+	return secretShapeRe.MatchString(value) && !plainWordRe.MatchString(value) && !describes(value)
 }
 
 func redactPairs(s string) string {
 	s = keepingGroups([]*regexp.Regexp{assignRe})(s)
-	s = replaceValues(colonPairRe, s, startsSentence)
+	s = replaceValues(colonPairRe, s, saysAbout)
 	s = keepingGroups([]*regexp.Regexp{pairBelowRe})(s)
 	return isPairRe.ReplaceAllStringFunc(s, redactStatedValue)
 }
@@ -134,24 +151,34 @@ func redactPairs(s string) string {
 // code.
 func redactStatedValue(match string) string {
 	m := isPairRe.FindStringSubmatch(match)
-	if m[2] != "" {
+	if m[2] != "" && !describes(m[2]) {
 		return m[1] + redacted
 	}
 	value := strings.TrimRight(m[3], ".:!?)]}")
-	if !secretShapeRe.MatchString(value) || strings.ContainsAny(value, ".()[]{}") {
+	if !shapedLikeSecret(value) || strings.ContainsAny(value, ".()[]{}") {
 		return match
 	}
 	return m[1] + redacted + m[3][len(value):] + m[4]
 }
 
-// startsSentence reports that value, after "name:", is the first word of a
-// sentence, as in "db password: read from Vault".
+// saysAbout reports that value, after "name:", describes the secret or is the
+// first word of a sentence, as in "db password: read from Vault" and, after a
+// plural name, "secrets: Vault, never in env files".
 // ponytail: a password that is one plain word with words after it reads as
 // prose too; only a dictionary could tell them apart.
-func startsSentence(value, rest string) bool {
+func saysAbout(name, value, rest string) bool {
+	if describes(value) {
+		return true
+	}
+	if !plainWordRe.MatchString(value) {
+		return false
+	}
 	next := strings.TrimLeft(rest, " \t")
 	r, _ := utf8.DecodeRuneInString(next)
-	return next != rest && (unicode.IsLetter(r) || r == '`') && plainWordRe.MatchString(value)
+	if next != rest && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '`') {
+		return true
+	}
+	return strings.HasPrefix(rest, ",") && pluralNameRe.MatchString(name)
 }
 
 // mappingKey starts a line that gives a YAML or JSON key; "case x.Token:" and
@@ -234,7 +261,7 @@ func opensBlock(value, rest string) bool {
 // replaceValues redacts, in each match of re, what is between group 1, which
 // starts it, and group 2 or else its end. It leaves what only opens a block and
 // what keep, when given, reports.
-func replaceValues(re *regexp.Regexp, s string, keep func(value, rest string) bool) string {
+func replaceValues(re *regexp.Regexp, s string, keep func(name, value, rest string) bool) string {
 	var out strings.Builder
 	done := 0
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
@@ -243,7 +270,7 @@ func replaceValues(re *regexp.Regexp, s string, keep func(value, rest string) bo
 			end = m[4]
 		}
 		value, rest := s[m[3]:end], s[end:]
-		if opensBlock(value, rest) || keep != nil && keep(value, rest) {
+		if opensBlock(value, rest) || keep != nil && keep(s[m[0]:m[3]], value, rest) {
 			continue
 		}
 		out.WriteString(s[done:m[3]] + redacted)

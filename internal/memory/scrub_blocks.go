@@ -85,8 +85,9 @@ var (
 	describingKeyRe = regexp.MustCompile(`(?i)(?:name|file|path|ref|from|type|kind|class|provider|driver|namespace|version|store|engine|` +
 		`url|uri|endpoint|region|format|encoding|mode|source|target|[ug]id|pattern|ttl|expir(?:y|es|ation)|expires[_-]?(?:in|at)|` +
 		`lifetime|length|algorithm|alg|rotation|timeout|interval|age|label|description|title|placeholder|autocomplete|hint)$`)
-	// plainValueRe matches a short number or a duration.
-	plainValueRe = regexp.MustCompile(`^(?:[0-9]{1,5}|[0-9]+(?:ms|[smhdwy]))$`)
+	// shortNumberRe matches a number too short to be a secret: a port, a mode
+	// or a count.
+	shortNumberRe = regexp.MustCompile(`^[0-9]{1,5}$`)
 	// referenceRe matches an unquoted value that reads it from elsewhere: a
 	// variable, a template or a name or call in code.
 	referenceRe = regexp.MustCompile(`(?i)^(?:\$|\{\{|[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)+$|[a-z_][a-z0-9_.]*[(\[])`)
@@ -142,7 +143,7 @@ func redactMapEntry(line string) string {
 // with the key "", holds a secret.
 func secretEntry(key, raw string) bool {
 	value := strings.Trim(raw, "\"'`")
-	return !describingKeyRe.MatchString(key) && looksSecret(value) && !plainValueRe.MatchString(value) &&
+	return !describingKeyRe.MatchString(key) && looksSecret(value) && !shortNumberRe.MatchString(value) && !describes(value) &&
 		(value != raw || !referenceRe.MatchString(value))
 }
 
