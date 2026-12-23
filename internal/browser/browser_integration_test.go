@@ -551,8 +551,10 @@ func TestIntegrationBrowserDialogsOfAForeignFrameDoNotWedgeANavigation(t *testin
 // busy to answer afterwards, or while still inside the click handler.
 func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
 	const busy = `const end = Date.now() + 3500; while (Date.now() < end);`
+	// A posted message runs right after the handler; a zero timeout can be held
+	// back long enough for the page to answer first.
 	for name, handler := range map[string]string{
-		"busy after the handler": `fetch('/paid', {method: 'POST'}); setTimeout(() => { ` + busy + ` }, 0)`,
+		"busy after the handler": `fetch('/paid', {method: 'POST'}); const c = new MessageChannel(); c.port1.onmessage = () => { ` + busy + ` }; c.port2.postMessage(0)`,
 		"busy in the handler":    `fetch('/paid', {method: 'POST'}); ` + busy,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -624,10 +626,12 @@ func TestIntegrationBrowserPopupDoesNotStopItsOpener(t *testing.T) {
 // fail the click that was accepted, a refused page does.
 func TestIntegrationBrowserRefusedFrameDoesNotFailTheClick(t *testing.T) {
 	var port string
+	var paid atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		switch r.URL.Path {
 		case "/pay":
+			paid.Add(1)
 			_, _ = fmt.Fprintf(w, `<title>Thanks</title><h1>paid</h1><iframe src="http://localhost:%s/ad"></iframe>`, port)
 		case "/moved":
 			http.Redirect(w, r, "http://localhost:"+port+"/elsewhere", http.StatusSeeOther)
@@ -644,10 +648,18 @@ func TestIntegrationBrowserRefusedFrameDoesNotFailTheClick(t *testing.T) {
 		snap := ib.run(t, "browser_snapshot", map[string]any{})
 		return ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, role, label)})
 	}
-	for range 3 {
+	for round := range 3 {
 		out := click("button", "Pay")
-		if out.IsError || !strings.Contains(out.Content, `title="Thanks"`) {
+		if out.IsError {
 			t.Fatalf("click on a page with a refused frame = %+v", out)
+		}
+		// A click can be reported before the page its form leads to is shown.
+		for start := time.Now(); !strings.Contains(out.Content, "Thanks"); {
+			if time.Since(start) > 5*time.Second {
+				t.Fatalf("round %d: %d forms posted, the page shows %+v", round, paid.Load(), out)
+			}
+			time.Sleep(50 * time.Millisecond)
+			out = ib.run(t, "browser_snapshot", map[string]any{})
 		}
 		if out := click("link", "Leave"); !out.IsError || !strings.Contains(out.Content, "localhost") {
 			t.Fatalf("click to a refused page = %+v", out)
