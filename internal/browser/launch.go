@@ -1,0 +1,87 @@
+package browser
+
+// The command line, environment and startup diagnostics of the headless Chrome
+// process.
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// chromeLaunchArgs routes all traffic, loopback included, through the egress
+// proxy; QUIC and non-proxied WebRTC UDP are off so nothing leaves around it,
+// and Chrome's own resolver answers nothing, so a path that skipped the proxy
+// could not resolve a host either.
+func chromeLaunchArgs(profileDir, proxyAddr string) []string {
+	return []string{
+		"--headless=new",
+		"--user-data-dir=" + profileDir,
+		"--remote-debugging-pipe",
+		"--proxy-server=http://" + proxyAddr,
+		"--proxy-bypass-list=<-loopback>",
+		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+		"--disable-quic",
+		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-extensions",
+		"--disable-sync",
+		"--disable-background-networking",
+		"--disable-popup-blocking",
+		// With either of these on, a dialog raised while a page is being left
+		// cannot be answered ("Not attached to an active page") and the page
+		// stops for good: the old page's pagehide runs after it stopped being
+		// the active one, and an ongoing navigation moves the DevTools session
+		// to the next document while the old one can still raise a dialog.
+		"--disable-features=BackForwardCache,RenderDocument",
+		"--incognito",
+		"about:blank",
+	}
+}
+
+// chromeTempBase is where Chrome's private TMPDIR is created. Chrome binds its
+// singleton socket at $TMPDIR/com.google.Chrome.XXXXXX/SingletonSocket and a
+// unix socket path must fit sun_path (104 bytes on macOS, 108 on Linux), which
+// a TMPDIR under a deep project state dir does not; neither does a deep system
+// temp dir, so that falls back to /tmp.
+func chromeTempBase() string {
+	base := os.TempDir()
+	if len(base+"/kchrome-0000000000/com.google.Chrome.XXXXXX/SingletonSocket") >= 104 {
+		return "/tmp"
+	}
+	return base
+}
+
+func browserChildEnv(tmpDir string) []string {
+	base := config.MinimalChildEnv()
+	out := make([]string, 0, len(base)+1)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "TMPDIR=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	out = append(out, "TMPDIR="+tmpDir)
+	return out
+}
+
+// chromeExitDetail adds Chrome's last output to a startup failure caused by
+// Chrome exiting (a closed pipe), so a bad binary or flag is diagnosable.
+func chromeExitDetail(proc *procgroup.Background, cause error) error {
+	select {
+	case <-proc.Done():
+	case <-time.After(250 * time.Millisecond):
+		return cause
+	}
+	tail, _ := proc.Tail(512)
+	if detail := ui.ClipOneLine(string(tail), 200); detail != "" {
+		return fmt.Errorf("headless chrome exited during startup: %s: %w", detail, cause)
+	}
+	return fmt.Errorf("headless chrome exited during startup: %w", cause)
+}

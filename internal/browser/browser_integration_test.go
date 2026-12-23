@@ -474,6 +474,39 @@ func TestIntegrationBrowserJavaScriptDialogsAreAnswered(t *testing.T) {
 	expect(ib.run(t, "browser_console", map[string]any{}), "[dialog.beforeunload]", "(accepted by kode)")
 }
 
+// Leaving a page must work whatever it does on the way out. Chrome refuses to
+// answer a dialog raised while the next document is taking the page over, so
+// kode launches it so that none of these leaves a dialog open.
+func TestIntegrationBrowserLeavingAPageWithADialogDoesNotWedge(t *testing.T) {
+	for name, script := range map[string]string{
+		"alert in pagehide":         `onpagehide = () => alert("x")`,
+		"confirm in pagehide":       `onpagehide = () => confirm("x")`,
+		"alert in visibilitychange": `document.onvisibilitychange = () => alert("x")`,
+		"alert in an interval":      `setInterval(() => alert("x"), 0)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				if r.URL.Path == "/next" {
+					_, _ = w.Write([]byte(`<title>Next</title><h1>next page</h1>`))
+					return
+				}
+				_, _ = w.Write([]byte(`<title>Start</title><script>` + script + `</script>`))
+			}))
+			defer srv.Close()
+			ib := startIntegrationBrowser(t, shortLimits)
+			for round := range 3 {
+				ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+				next := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/next"})
+				snap := ib.run(t, "browser_snapshot", map[string]any{})
+				if next.IsError || !strings.Contains(next.Content, `title="Next"`) || !strings.Contains(snap.Content, "next page") {
+					t.Fatalf("round %d, leaving the page:\n%s\n%s", round, next.Content, snap.Content)
+				}
+			}
+		})
+	}
+}
+
 // A page reaches the network around the Fetch interceptor through
 // WebSockets and worker requests. Every connection must still pass the
 // egress proxy's domain policy: 127.0.0.1 is allowed, "localhost" (same
