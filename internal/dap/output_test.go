@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -250,4 +251,48 @@ func TestDAPExitAfterTheLaunchWaitIsReported(t *testing.T) {
 			wantExitReport(t, reg, out)
 		})
 	}
+}
+
+// startHeldExit is a program that exited after the launch wait while a child
+// still holds its output, so the adapter keeps the exit to itself.
+func startHeldExit(t *testing.T) (*dap.Manager, *tools.Registry) {
+	t.Helper()
+	var exited atomic.Bool
+	mgr, reg, peer := startOutliving(t, func() string {
+		if exited.Load() {
+			return "Unable to produce stack trace: Process 4242 has exited with status 3"
+		}
+		return "debuggee is running"
+	})
+	if st := mgr.Status(); !st.Active || st.State != "running" {
+		t.Fatalf("Status() = %+v, want it running", st)
+	}
+	if out := execute(t, reg, "debug_continue", `{}`); !strings.Contains(out.Content, "not paused") {
+		t.Fatalf("debug_continue = %s", out.Content)
+	}
+	exited.Store(true)
+	peer.event("output", map[string]any{"category": "stdout", "output": "FINAL RESULT: failed\n"})
+	return mgr, reg
+}
+
+// Nothing waits for the program after the launch wait, so a held back exit is
+// found when somebody looks.
+func TestDAPExitHeldBackAfterTheLaunchWaitIsFound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range lookingTools {
+		t.Run(tc.tool, func(t *testing.T) {
+			t.Parallel()
+			_, reg := startHeldExit(t)
+			wantExitReport(t, reg, execute(t, reg, tc.tool, tc.args))
+		})
+	}
+	t.Run("/debug", func(t *testing.T) {
+		t.Parallel()
+		mgr, reg := startHeldExit(t)
+		if st := mgr.Status(); st.Active {
+			t.Fatalf("Status() = %+v, want the exit", st)
+		}
+		// The session stays until a tool has read how it ended.
+		wantExitReport(t, reg, execute(t, reg, "debug_continue", `{}`))
+	})
 }

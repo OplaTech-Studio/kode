@@ -857,7 +857,7 @@ func (m *Manager) Status() SessionStatus {
 	if sess == nil || sess.client.Dead() {
 		return st
 	}
-	rt := sess.client.State()
+	rt := sess.client.settledState(sess.procCtx)
 	if rt.Terminated || rt.Exited {
 		return st
 	}

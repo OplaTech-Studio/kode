@@ -26,10 +26,11 @@ func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
 	// How the target ended is read before the teardown, which ends it itself.
 	var rt RuntimeState
 	m.mu.Lock()
-	if m.session != nil {
-		rt = m.session.client.State()
-	}
+	cur := m.session
 	m.mu.Unlock()
+	if cur != nil {
+		rt = cur.client.settledState(ctx)
+	}
 
 	sess := m.stopCurrent()
 	if sess == nil {
@@ -78,7 +79,7 @@ func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int
 	m.mu.Unlock()
 	var rt RuntimeState
 	if sess != nil {
-		rt = sess.client.State()
+		rt = sess.client.settledState(ctx)
 		// An ended target is reported also when the adapter is gone with it.
 		if rt.Terminated || rt.Exited {
 			out := m.finishSession(sess, rt, "debug session has already exited")

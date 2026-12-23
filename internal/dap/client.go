@@ -339,6 +339,23 @@ func (c *Client) heldBackExit(ctx context.Context) (int, bool) {
 	return code, err == nil
 }
 
+// settledState is State, asking the adapter about a program that looks running:
+// when a held back exit comes after the last wait, nothing else records it.
+func (c *Client) settledState(ctx context.Context) RuntimeState {
+	st := c.State()
+	if st.Paused || st.Terminated || st.Exited {
+		return st
+	}
+	if _, exited := c.heldBackExit(ctx); !exited {
+		return st
+	}
+	// The wait records it, once the last output had time to arrive.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	st, _ = c.WaitStateSince(ctx, st.Seq)
+	return st
+}
+
 // noteExit records that the target exited with code and wakes the waiters.
 func (c *Client) noteExit(code int) {
 	c.stateMu.Lock()
