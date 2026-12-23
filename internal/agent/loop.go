@@ -746,11 +746,11 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 
 		assistantMsg := cloneMessage(resp.Message)
 		toolMsgs, toolImages, action, batchErr := l.executeToolBatch(execCtx, step, assistantMsg.ToolCalls, &subagentsLeft, hooks)
-		if batchErr == nil && action == batchContinue {
-			toolMsgs[len(toolMsgs)-1].Content += l.stepNote(step, turnInput, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
-		}
 		workHistory = append(workHistory, assistantMsg)
 		workHistory = append(workHistory, toolMsgs...)
+		if batchErr == nil && action == batchContinue { // after the appends: the provider's token count includes the reply
+			workHistory[len(workHistory)-1].Content += l.stepNote(step, turnInput, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
+		}
 		if batchErr != nil {
 			return fail(batchErr)
 		}

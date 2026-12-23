@@ -101,9 +101,9 @@ func runInteractiveREPL(
 		In:       stdin,
 		Out:      out,
 		Styles:   styles,
-		Terminal: opts.Terminal,
-		Screen:   screen,
-		Pet:      instance.Pet,
+		Terminal: opts.Terminal, DialogQuiet: opts.DialogQuiet,
+		Screen: screen,
+		Pet:    instance.Pet,
 		OnShiftTab: func() string {
 			next := instance.Authorizer.CycleMode()
 			return promptForMode(next)

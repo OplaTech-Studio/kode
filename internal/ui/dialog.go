@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -113,7 +114,7 @@ func (d *approvalDialog) lines(styles Styles, cols, termRows int, st *dialogStat
 		}
 	}
 	if st.ignored > 0 {
-		ask = append(ask, styles.Dim(fmt.Sprintf("(ignored %d %s typed before this prompt)", st.ignored, plural(st.ignored, "key", "keys"))))
+		ask = append(ask, styles.Dim(fmt.Sprintf("(ignored %d %s typed too early)", st.ignored, plural(st.ignored, "key", "keys"))))
 	}
 
 	var body []string
@@ -178,8 +179,7 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 		return ChoiceNo, "", err
 	}
 	defer restore()
-	_, _ = io.WriteString(e.out, enablePasteANSI)
-	defer func() { _, _ = io.WriteString(e.out, disablePasteANSI+showCursor) }()
+	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
 
 	no := d.options[d.noOption()].choice
 	st := &dialogState{}
@@ -200,13 +200,14 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 	if st.ignored = e.discardTypeaheadLocked(); st.ignored > 0 {
 		draw()
 	}
+	e.waitForQuiet(true)
 
 	for {
 		if err := ctx.Err(); err != nil {
 			f.erase()
 			return no, "", err
 		}
-		ev, readErr := e.readInputEvent()
+		ev, readErr := e.readAnswer(e.readInputEvent, func(keys int) { st.ignored += keys; draw() })
 		if readErr != nil {
 			f.erase()
 			if errors.Is(readErr, io.EOF) {
@@ -293,6 +294,49 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 			st.typing = true
 		}
 		draw()
+	}
+}
+
+// dialogShownLocked runs once a dialog's first frame is drawn: the frame is
+// painted, then keys typed before it are dropped, so none can answer it.
+func (e *Editor) dialogShownLocked() {
+	e.screen.paintNow()
+	_ = e.discardTypeaheadLocked()
+}
+
+// waitForQuiet starts the time an open dialog takes no answer when the agent
+// opened it: the user may have been typing something else as it appeared.
+func (e *Editor) waitForQuiet(agentOpened bool) {
+	e.quietUntil = time.Time{}
+	if agentOpened {
+		e.quietUntil = e.now().Add(e.dialogQuiet)
+	}
+}
+
+// tooEarly returns how many keys ev has that cannot be meant for the open
+// dialog, as the keyboard has not been quiet for long enough since it appeared.
+// Each of them starts the wait again. Ctrl+C always counts.
+func (e *Editor) tooEarly(ev inputEvent) int {
+	if !e.now().Before(e.quietUntil) || ev.kind == keyCtrlC || ev.kind == keyMouse || (ev.kind == keyText && ev.text == "") {
+		return 0
+	}
+	e.waitForQuiet(true)
+	return max(1, utf8.RuneCountInString(ev.text))
+}
+
+// readAnswer returns the next key from read that can answer the open dialog;
+// early is told about those that cannot.
+func (e *Editor) readAnswer(read func() (inputEvent, error), early func(keys int)) (inputEvent, error) {
+	for {
+		ev, err := read()
+		if err != nil {
+			return ev, err
+		}
+		n := e.tooEarly(ev)
+		if n == 0 {
+			return ev, nil
+		}
+		early(n)
 	}
 }
 
