@@ -26,19 +26,180 @@ func searchesRuneBoundary(loop ast.Node, byName map[string]string, values namedV
 	return false
 }
 
-// boundarySearches marks the loops of a file that search for a rune boundary.
-func boundarySearches(file *ast.File, byName map[string]string) map[ast.Node]bool {
-	found := map[ast.Node]bool{}
+// boundarySearches names the rule each node of a file breaks by cutting text at
+// a rune boundary itself: a loop that searches for one, a function that returns
+// the test such a loop is built on, or a cut by bytes cleaned up by validation.
+func boundarySearches(file *ast.File, byName map[string]string) map[ast.Node]string {
+	found := map[ast.Node]string{}
 	for _, d := range file.Decls {
-		values := valuesIn(file, d)
+		values, texts := valuesIn(file, d), stringNames(d)
 		ast.Inspect(d, func(n ast.Node) bool {
-			if searchesRuneBoundary(n, byName, values) {
-				found[n] = true
+			switch n := n.(type) {
+			case *ast.ForStmt, *ast.RangeStmt:
+				if searchesRuneBoundary(n, byName, values) || searchesUpToBudget(n, byName, texts) {
+					found[n] = ruleUTF8BackoffLoop
+				}
+			case *ast.ReturnStmt:
+				if len(n.Results) == 1 && isContinuationTest(n.Results[0], byName) {
+					found[n] = ruleUTF8BackoffLoop
+				}
+			case *ast.CallExpr:
+				if isValidatedCut(n, byName, values) {
+					found[n] = ruleUTF8CutByValidation
+				}
 			}
 			return true
 		})
 	}
 	return found
+}
+
+// isContinuationTest reports the test of whether a byte starts a rune: moved
+// into a function, it takes the search out of the loop's sight.
+func isContinuationTest(e ast.Expr, byName map[string]string) bool {
+	e = ast.Unparen(e)
+	if not, ok := e.(*ast.UnaryExpr); ok && not.Op == token.NOT {
+		e = ast.Unparen(not.X)
+	}
+	switch e := e.(type) {
+	case *ast.CallExpr:
+		pkg, name, ok := importedRef(e.Fun, byName)
+		return ok && pkg == "unicode/utf8" && name == "RuneStart"
+	case *ast.BinaryExpr:
+		if e.Op != token.EQL && e.Op != token.NEQ {
+			return false
+		}
+		mask, ok := ast.Unparen(e.X).(*ast.BinaryExpr)
+		return shiftsToContinuationBits(e) ||
+			ok && mask.Op == token.AND && (isNumber(mask.X, 0xC0) || isNumber(mask.Y, 0xC0)) && isNumber(e.Y, 0x80)
+	}
+	return false
+}
+
+// isValidatedCut reports ToValidUTF8 dropping the partial rune that a cut by
+// bytes left behind, which textutil does.
+func isValidatedCut(call *ast.CallExpr, byName map[string]string, values namedValues) bool {
+	pkg, name, ok := importedRef(call.Fun, byName)
+	if !ok || name != "ToValidUTF8" || pkg != "strings" && pkg != "bytes" || len(call.Args) != 2 {
+		return false
+	}
+	lit, literal := call.Args[1].(*ast.BasicLit)
+	none, named := call.Args[1].(*ast.Ident)
+	return (literal && lit.Value == `""` || named && none.Name == "nil") &&
+		values.any(call.Args[0], func(e ast.Expr) bool { _, cut := e.(*ast.SliceExpr); return cut })
+}
+
+// stringNames are the names a declaration gives the type string.
+func stringNames(d ast.Decl) map[string]bool {
+	names := map[string]bool{}
+	ast.Inspect(d, func(n ast.Node) bool {
+		var ids []*ast.Ident
+		var typ ast.Expr
+		switch n := n.(type) {
+		case *ast.Field:
+			ids, typ = n.Names, n.Type
+		case *ast.ValueSpec:
+			ids, typ = n.Names, n.Type
+		}
+		if t, ok := typ.(*ast.Ident); ok && t.Name == "string" {
+			for _, id := range ids {
+				names[id.Name] = true
+			}
+		}
+		return true
+	})
+	return names
+}
+
+// runeSizes are the names a loop body gives the size of a decoded rune.
+func runeSizes(body *ast.BlockStmt, byName map[string]string) map[string]bool {
+	sizes := map[string]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		a, ok := n.(*ast.AssignStmt)
+		if !ok || len(a.Lhs) != 2 || len(a.Rhs) != 1 {
+			return true
+		}
+		call, isCall := a.Rhs[0].(*ast.CallExpr)
+		size, isName := a.Lhs[1].(*ast.Ident)
+		if !isCall || !isName || size.Name == "_" {
+			return true
+		}
+		if pkg, name, ok := importedRef(call.Fun, byName); ok && pkg == "unicode/utf8" && strings.HasPrefix(name, "Decode") {
+			sizes[size.Name] = true
+		}
+		return true
+	})
+	return sizes
+}
+
+// holdsRuneSize reports an expression with the size of a rune in it.
+func holdsRuneSize(e ast.Expr, byName map[string]string, sizes map[string]bool) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			found = found || sizes[n.Name]
+		case *ast.CallExpr:
+			pkg, name, ok := importedRef(n.Fun, byName)
+			found = found || ok && pkg == "unicode/utf8" && name == "RuneLen"
+		}
+		return !found
+	})
+	return found
+}
+
+// isBudget reports the other side of a comparison that limits bytes. A number up
+// to utf8.UTFMax asks how wide a rune is, and a length guards the end.
+func isBudget(e ast.Expr) bool {
+	if call, ok := e.(*ast.CallExpr); ok {
+		id, named := call.Fun.(*ast.Ident)
+		return !named || id.Name != "len"
+	}
+	lit, ok := e.(*ast.BasicLit)
+	return !ok || len(lit.Value) != 1 || lit.Value > "4"
+}
+
+// stopsAtBudget reports a loop body that leaves once something measured passes a
+// bound: a comparison of order guards the way out.
+func stopsAtBudget(body *ast.BlockStmt, measured func(ast.Expr) bool) bool {
+	found := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return false
+		case *ast.IfStmt:
+			c, ok := ast.Unparen(n.Cond).(*ast.BinaryExpr)
+			if ok && slices.Contains([]token.Token{token.LSS, token.GTR, token.LEQ, token.GEQ}, c.Op) && leavesLoop(n.Body) {
+				found = found || measured(c.X) && isBudget(c.Y) || measured(c.Y) && isBudget(c.X)
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// searchesUpToBudget reports a loop that walks the runes of a text until they
+// pass a budget of bytes: ranging over a string by its rune starts, or adding up
+// the sizes unicode/utf8 gives.
+func searchesUpToBudget(loop ast.Node, byName map[string]string, texts map[string]bool) bool {
+	var body *ast.BlockStmt
+	start := ""
+	switch loop := loop.(type) {
+	case *ast.ForStmt:
+		body = loop.Body
+	case *ast.RangeStmt:
+		body = loop.Body
+		over, isName := loop.X.(*ast.Ident)
+		if key, ok := loop.Key.(*ast.Ident); ok && isName && texts[over.Name] && loop.Value == nil {
+			start = key.Name
+		}
+	default:
+		return false
+	}
+	sizes := runeSizes(body, byName)
+	return stopsAtBudget(body, func(e ast.Expr) bool {
+		return start != "" && mentions(e, start) || holdsRuneSize(e, byName, sizes)
+	})
 }
 
 // noBoundaryCalls of unicode/utf8 search nothing: they count runes, or wait with
@@ -59,7 +220,9 @@ func isByteOfText(e ast.Expr, values namedValues) bool {
 // that mark a continuation byte. The number alone is a size or a count.
 func testsForContinuation(n *ast.BinaryExpr, values namedValues) bool {
 	against := func(number, other ast.Expr) bool {
-		return (isNumber(number, 0xC0) || isNumber(number, 0x80)) && isByteOfText(other, values)
+		// "> 127" and "<= 127" are the other spelling of the high bit.
+		bits := isNumber(number, 0xC0) || isNumber(number, 0x80) || isNumber(number, 0x7F) && (n.Op == token.GTR || n.Op == token.LEQ)
+		return bits && isByteOfText(other, values)
 	}
 	return against(n.X, n.Y) || against(n.Y, n.X)
 }
@@ -428,6 +591,52 @@ func TestRuneBoundarySearchesAreCounted(t *testing.T) {
 			got := measureFixtures(t, map[string]string{tc.rel: head + tc.loop + "\n\treturn s[:n]\n}\n"})
 			if keys := findingKeys(got, ruleUTF8BackoffLoop); (len(keys) == 1) != tc.want {
 				t.Fatalf("%s = %q, want a finding = %v", ruleUTF8BackoffLoop, keys, tc.want)
+			}
+		})
+	}
+}
+
+// The same cut with its test moved out of the loop, or its loop written another
+// way.
+func TestRuneCutsWrittenAnotherWayAreCounted(t *testing.T) {
+	t.Parallel()
+
+	const head = "package p\n\nimport (\n\t\"strings\"\n\t\"unicode/utf8\"\n)\n\nvar _, _ = strings.Cut, utf8.UTFMax\n\n"
+	cut := func(body string) string { return "func f(s string, n int) string {\n\t" + body + "\n}" }
+	for _, tc := range []struct{ name, src, rule string }{ // rule "" when nothing cuts
+		{"the mask in a helper", "func isContinuation(b byte) bool { return b&0xC0 == 0x80 }", ruleUTF8BackoffLoop},
+		{"a start test in a helper", "func boundary(b byte) bool { return !utf8.RuneStart(b) }", ruleUTF8BackoffLoop},
+		{"a byte over 127", cut("for n > 0 && s[n] > 127 {\n\t\tn--\n\t}\n\treturn s[:n]"), ruleUTF8BackoffLoop},
+		{"rune starts ranged up to a budget",
+			cut("end := 0\n\tfor i := range s {\n\t\tif i > n {\n\t\t\tbreak\n\t\t}\n\t\tend = i\n\t}\n\treturn s[:end]"), ruleUTF8BackoffLoop},
+		{"runes decoded up to a budget", cut("end := 0\n\tfor end < len(s) {\n\t\t_, size := utf8.DecodeRuneInString(s[end:])\n" +
+			"\t\tif end+size > n {\n\t\t\tbreak\n\t\t}\n\t\tend += size\n\t}\n\treturn s[:end]"), ruleUTF8BackoffLoop},
+		{"rune lengths added up to a budget", cut("used := 0\n\tfor _, r := range s {\n\t\tif used+utf8.RuneLen(r) > n {\n\t\t\tbreak\n\t\t}\n" +
+			"\t\tused += utf8.RuneLen(r)\n\t}\n\treturn s[:used]"), ruleUTF8BackoffLoop},
+		{"a cut cleaned up by validation", cut("return strings.ToValidUTF8(s[:n], \"\")"), ruleUTF8CutByValidation},
+		{"a cut held in a name, then validated", cut("s, n = s[:n], 0\n\treturn strings.ToValidUTF8(s, \"\")"), ruleUTF8CutByValidation},
+		{"invalid bytes replaced", cut("return strings.ToValidUTF8(s[:n], \"?\")"), ""},
+		{"a whole string validated", cut("return strings.ToValidUTF8(s, \"\")"), ""},
+		{"ranged up to a rune count", cut("c := 0\n\tfor i := range s {\n\t\tif c == n {\n\t\t\treturn s[:i]\n\t\t}\n\t\tc++\n\t}\n\treturn s"), ""},
+		{"numbers ranged up to a bound", cut("for i := range 10 {\n\t\tif i > n {\n\t\t\tbreak\n\t\t}\n\t}\n\treturn s"), ""},
+		{"a wide rune looked for", cut("for i := 0; i < n; {\n\t\t_, size := utf8.DecodeRuneInString(s[i:])\n" +
+			"\t\tif size > 1 {\n\t\t\treturn s[i:]\n\t\t}\n\t\ti += size\n\t}\n\treturn s"), ""},
+		{"a decoder that stops at the end", cut("for i := 0; ; {\n\t\t_, size := utf8.DecodeRuneInString(s[i:])\n" +
+			"\t\tif i+size >= len(s) {\n\t\t\treturn s\n\t\t}\n\t\ti += size\n\t}"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var rules, want []string
+			for _, f := range measureFixtures(t, map[string]string{"internal/p/a.go": head + tc.src + "\n"}) {
+				if f.Rule == ruleUTF8BackoffLoop || f.Rule == ruleUTF8CutByValidation {
+					rules = append(rules, f.Rule)
+				}
+			}
+			if tc.rule != "" {
+				want = []string{tc.rule}
+			}
+			if !slices.Equal(rules, want) {
+				t.Fatalf("rules = %q, want %q", rules, want)
 			}
 		})
 	}

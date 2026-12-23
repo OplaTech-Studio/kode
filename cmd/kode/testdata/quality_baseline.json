@@ -2609,6 +2609,27 @@
       "value": 1,
       "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
       "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-cut-by-validation",
+      "key": "internal/agent:capPinnedMemory",
+      "value": 1,
+      "reason": "existing cut cleaned up by validation when this rule was added: use textutil.TruncateUTF8",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-cut-by-validation",
+      "key": "internal/codeindex:embeddingInput",
+      "value": 1,
+      "reason": "existing cut cleaned up by validation when this rule was added: use textutil.TruncateUTF8",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "utf8-cut-by-validation",
+      "key": "internal/tools:HTMLToMarkdown",
+      "value": 1,
+      "reason": "existing cut cleaned up by validation when this rule was added: use textutil.TruncateUTF8",
+      "review_by": "2027-03-31"
     }
   ],
   "allow": [

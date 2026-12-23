@@ -57,14 +57,15 @@ const (
 )
 
 const (
-	ruleFileLines       = "file-lines"
-	ruleFuncLines       = "func-lines"
-	ruleCyclomatic      = "cyclomatic"
-	ruleCognitive       = "cognitive"
-	ruleClone           = "clone"
-	rulePathByString    = "path-containment-by-string"
-	ruleUTF8BackoffLoop = "utf8-backoff-loop"
-	ruleLintSuppression = "lint-suppression"
+	ruleFileLines           = "file-lines"
+	ruleFuncLines           = "func-lines"
+	ruleCyclomatic          = "cyclomatic"
+	ruleCognitive           = "cognitive"
+	ruleClone               = "clone"
+	rulePathByString        = "path-containment-by-string"
+	ruleUTF8BackoffLoop     = "utf8-backoff-loop"
+	ruleUTF8CutByValidation = "utf8-cut-by-validation"
+	ruleLintSuppression     = "lint-suppression"
 )
 
 const (
@@ -194,6 +195,9 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 	byName, _ := fileImports(s.file)
 	prefixes, searches := prefixRules(s.file, byName), boundarySearches(s.file, byName)
 	return countByFunc(fset, s, func(n ast.Node) string {
+		if rule := searches[n]; rule != "" && s.dir() != utf8TruncationOwner {
+			return rule
+		}
 		switch n := n.(type) {
 		case *ast.BinaryExpr:
 			if (n.Op == token.EQL || n.Op == token.NEQ) && (isDotDotLiteral(n.X) || isDotDotLiteral(n.Y)) &&
@@ -203,10 +207,6 @@ func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFindin
 		case *ast.CallExpr:
 			if s.dir() != pathContainmentOwner {
 				return prefixes[n]
-			}
-		case *ast.ForStmt, *ast.RangeStmt:
-			if s.dir() != utf8TruncationOwner && searches[n] {
-				return ruleUTF8BackoffLoop
 			}
 		}
 		return ""
@@ -888,7 +888,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 
 	known := map[string]bool{
 		ruleFileLines: true, ruleFuncLines: true, ruleCyclomatic: true, ruleCognitive: true,
-		ruleClone: true, rulePathByString: true, ruleUTF8BackoffLoop: true,
+		ruleClone: true, rulePathByString: true, ruleUTF8BackoffLoop: true, ruleUTF8CutByValidation: true,
 		ruleLintSuppression: true, "ratchet": true, "review-date": true, "tree-unchanged": true,
 		"deadcode": true, "unparam": true,
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
