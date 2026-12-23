@@ -109,6 +109,20 @@ func TestRouterRoleFallbackAndRuntimeModelSwitch(t *testing.T) {
 	}
 }
 
+func TestCachedTokensWithoutAPriceCostAsInput(t *testing.T) {
+	t.Parallel()
+
+	spec := config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: 2, OutputPer1M: 8}}
+	r, err := llm.NewRouter(map[string]llm.Client{"default": &fakeClient{}}, config.ModelsConfig{Main: spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.RecordUsage(spec, llm.TokenUsage{InputTokens: 100_000, CachedInputTokens: 90_000})
+	if got := r.Summary().TotalCostUSD; math.Abs(got-0.2) > 1e-9 {
+		t.Errorf("cost $%v, want $0.2", got)
+	}
+}
+
 type usageEmbedClient struct {
 	fakeClient
 	usage llm.TokenUsage

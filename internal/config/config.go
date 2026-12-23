@@ -250,7 +250,9 @@ func (m ModelsConfig) FindChoice(model string) (ModelSpec, bool) {
 
 // ModelPricing defines optional USD rates per 1M tokens for /cost accounting.
 type ModelPricing struct {
-	InputPer1M  float64 `yaml:"input_per_1m"`
+	InputPer1M float64 `yaml:"input_per_1m"`
+	// CachedPer1M is what input read from the prompt cache costs; without it
+	// that input counts at the full price.
 	CachedPer1M float64 `yaml:"cached_per_1m"`
 	OutputPer1M float64 `yaml:"output_per_1m"`
 }

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -307,7 +308,7 @@ func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 	if p.InputPer1M > 0 || p.CachedPer1M > 0 || p.OutputPer1M > 0 {
 		uncached := in - cached
 		turnCost := (float64(uncached)*p.InputPer1M +
-			float64(cached)*p.CachedPer1M +
+			float64(cached)*cmp.Or(p.CachedPer1M, p.InputPer1M) +
 			float64(out)*p.OutputPer1M) / 1_000_000.0
 		r.summary.TotalCostUSD += turnCost
 		r.summary.HasCostUSD = true
