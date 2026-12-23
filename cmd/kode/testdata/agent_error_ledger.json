@@ -86,6 +86,16 @@
         "a bare nolint comment let internal/textutil read the environment with no reason recorded (reproduced on main @ 9c12baf)"
       ],
       "checks": ["ratchet", "review-date", "tree-unchanged", "lint-suppression"]
+    },
+    {
+      "id": "L12",
+      "class": "A test that drives the developer's own machine when the code it tests is wrong",
+      "examples": [
+        "browser tests written while reviewing the browser tool navigated a real Chrome to mailto: and opened the developer's mail application"
+      ],
+      "checks": [
+        "browser-test-schemes"
+      ]
     }
   ],
   "unchecked": [

@@ -937,7 +937,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		ruleClone: true, rulePathByString: true, ruleUTF8BackoffLoop: true,
 		ruleLintSuppression: true, "ratchet": true, "review-date": true, "tree-unchanged": true,
 		"deadcode": true, "unparam": true,
-		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
+		"prompt-budget": true, "binary-budget": true, "touched-coverage": true, "browser-test-schemes": true,
 	}
 	traced := map[string]bool{}
 	for _, e := range ledger.Entries {
