@@ -2033,7 +2033,7 @@
     {
       "rule": "file-lines",
       "key": "internal/mcp/manager.go",
-      "value": 1552,
+      "value": 1547,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

@@ -60,6 +60,12 @@ func (m *Manager) updateServerTrust(srv *managedServer, edit func(rec *config.MC
 	})
 }
 
+func (m *Manager) logPersistErr(err error) {
+	if err != nil {
+		m.emitNoticeOnce("saving MCP trust failed: " + err.Error())
+	}
+}
+
 // persistServerTrust records the user's decision about srv.
 func (m *Manager) persistServerTrust(srv *managedServer, trusted bool, toolsDigest string) error {
 	return m.updateServerTrust(srv, func(rec *config.MCPServerTrust, _ bool) {

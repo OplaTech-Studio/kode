@@ -507,3 +507,32 @@ func TestFolderTrustIsSavedWithTheServer(t *testing.T) {
 		t.Fatalf("the trusted server is off after a restart: %s\nnotices: %v", content, next.Notices())
 	}
 }
+
+// A revoked global server is missing its tools in every later session, also
+// after its definition was edited: startup says so.
+func TestRevokedGlobalServerIsAnnouncedAtStartup(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	configureLookup(t, env, "srv")
+	revokeLookup(t, env)
+	env.cfg.MCP.Servers["srv"] = config.MCPServerConfig{Command: "fake", Args: []string{"--verbose"}}
+	var mu sync.Mutex
+	var told []string
+	mgr := newManager(t, env, mcp.ManagerOptions{StdioStarter: lookupStarter(t), OnNotice: func(msg string) {
+		mu.Lock()
+		defer mu.Unlock()
+		told = append(told, msg)
+	}})
+	if err := mgr.DiscoverStartup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, notices := range [][]string{told, mgr.Notices()} {
+		if !slices.ContainsFunc(notices, func(n string) bool {
+			return strings.Contains(n, `"srv" skipped (untrusted; run /mcp trust srv)`)
+		}) {
+			t.Fatalf("no notice says that srv is off, got %q", notices)
+		}
+	}
+}

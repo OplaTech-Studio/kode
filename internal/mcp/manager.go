@@ -408,6 +408,7 @@ func (m *Manager) DiscoverStartup(ctx context.Context) error {
 				continue
 			}
 		} else if trust != TrustTrusted {
+			m.emitNoticeOnce(fmt.Sprintf("global MCP server %q skipped (%s; run /mcp trust %s)", srv.name, trust, srv.name))
 			continue
 		}
 		toConnect = append(toConnect, srv)
@@ -531,12 +532,6 @@ func (m *Manager) recordDeclinedProjectServers() {
 		if !skip {
 			m.logPersistErr(m.persistServerTrust(s, false, ""))
 		}
-	}
-}
-
-func (m *Manager) logPersistErr(err error) {
-	if err != nil {
-		m.emitNoticeOnce("saving MCP trust failed: " + err.Error())
 	}
 }
 
