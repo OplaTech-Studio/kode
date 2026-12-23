@@ -422,6 +422,22 @@ func (a *Activity) Info(text string) {
 	a.drawLocked()
 }
 
+// Address prints hint as Info does and address below it as it is: a line break of
+// ours would break the copy of one that is wider than the terminal. Where the
+// terminal has links, it is one.
+func (a *Activity) Address(hint, address string) {
+	line := TermSafe(address)
+	if target, ok := safeLinkURL(address); ok && a.r.links.linksOn() {
+		line = osc8Open(target) + line + osc8Close
+	}
+	a.Info(hint)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.clearLocked()
+	_, _ = io.WriteString(a.r.out, line+"\n")
+	a.drawLocked()
+}
+
 // Finish ends a turn: it clears the spinner line and prints done lines still
 // waiting on a call that never finished (an error or a rejection stopped it).
 func (a *Activity) Finish() {

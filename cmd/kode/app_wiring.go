@@ -269,7 +269,7 @@ func (a *app) openSignIn(ctx context.Context, address string) {
 	if err := a.openWithSystem(ctx, address); err != nil {
 		hint = "Open this address in a browser on this machine to sign in; Ctrl+C gives up:"
 	}
-	a.activity.Info(hint + "\n" + address)
+	a.activity.Address(hint, address)
 }
 
 func (a *app) lspHintCallback() func(string) {

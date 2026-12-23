@@ -118,6 +118,30 @@ func TestActivitySpinnerLineIsTransient(t *testing.T) {
 	}
 }
 
+// An address can be copied and clicked however narrow the terminal is.
+func TestActivityAddressIsOneLine(t *testing.T) {
+	t.Parallel()
+	address := "https://login.example/authorize?state=" + strings.Repeat("a-b", 40)
+	for name, links := range map[string]bool{"with links": true, "without": false} {
+		t.Run(name, func(t *testing.T) {
+			var out lockedBuffer
+			r := NewRenderer(&out, NewStyles(true))
+			r.SetLinks(LinkOptions{Enabled: links})
+			a := NewActivity(r, true, func() int { return 40 })
+			a.Address("Open this address:", address)
+			a.Address("Not this one:", "https://login.example/\x1b[2J")
+			want := "\n" + address + "\n"
+			if links {
+				want = "\n" + osc8Open(address) + address + osc8Close + "\n"
+			}
+			got := out.String()
+			if !strings.Contains(got, "Open this address:") || !strings.Contains(got, want) || !strings.Contains(got, "\nhttps://login.example/\\x1b[2J\n") {
+				t.Errorf("printed %q, want it to hold %q", got, want)
+			}
+		})
+	}
+}
+
 func TestActivityHoldClearsSpinnerUntilReleased(t *testing.T) {
 	t.Parallel()
 

@@ -350,3 +350,16 @@ func TestFrozenPrefixIsDeterministicWithAllToolFamilies(t *testing.T) {
 		}
 	}
 }
+
+// Without a program that opens it, the address of the sign-in page is still
+// there to copy.
+func TestSignInAddressIsShownWithoutABrowser(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var out bytes.Buffer
+	a := &app{activity: ui.NewActivity(ui.NewRenderer(&out, ui.NewStyles(false)), false, nil)}
+	address := "https://login.example/authorize?state=" + strings.Repeat("x", 200)
+	a.openSignIn(t.Context(), address)
+	if got := out.String(); !strings.Contains(got, "Open this address in a browser on this machine") || !strings.Contains(got, "\n"+address+"\n") {
+		t.Errorf("shown: %q", got)
+	}
+}
