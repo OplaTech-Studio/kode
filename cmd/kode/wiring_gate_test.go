@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -55,27 +56,59 @@ func checkCheckTarget(makefile string) []string {
 	return nil
 }
 
-// checkGatingSteps requires the CI job and its gating steps to be
-// unconditional and unable to pass when they fail.
-func checkGatingSteps(ci string) []string {
-	var workflow struct {
-		Jobs map[string]map[string]any `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal([]byte(ci), &workflow); err != nil {
-		return []string{ciWorkflowPath + ": " + err.Error()}
+// ciTriggers is when CI runs: every pull request, and every push to main.
+var ciTriggers = map[string]any{"push": map[string]any{"branches": []any{"main"}}, "pull_request": nil}
+
+// ciRunners are the systems the check job runs on, each through the matrix.
+var ciRunners = map[string]any{"os": []any{"macos-latest", "ubuntu-latest"}}
+
+type ciWorkflow struct {
+	On       map[string]any            `yaml:"on"`
+	Env      any                       `yaml:"env"`
+	Defaults any                       `yaml:"defaults"`
+	Jobs     map[string]map[string]any `yaml:"jobs"`
+}
+
+// checkCIRuns requires the workflow to run on every change and on both
+// systems, and nothing outside a step to change what its commands do.
+func checkCIRuns(workflow ciWorkflow) []string {
+	var out []string
+	if !reflect.DeepEqual(workflow.On, ciTriggers) {
+		out = append(out, ciWorkflowPath+": run on every pull_request and on a push to main, unfiltered")
 	}
 	job := workflow.Jobs["check"]
-	var out []string
-	for _, key := range []string{"if", "continue-on-error"} {
+	strategy, _ := job["strategy"].(map[string]any)
+	if !reflect.DeepEqual(strategy["matrix"], ciRunners) || job["runs-on"] != "${{ matrix.os }}" {
+		out = append(out, ciWorkflowPath+": the check job runs on each of macos-latest and ubuntu-latest, through the matrix")
+	}
+	// MAKEFLAGS=-i or a shell that runs nothing would pass every step.
+	if workflow.Env != nil || workflow.Defaults != nil {
+		out = append(out, ciWorkflowPath+": the workflow must not set env or defaults")
+	}
+	for _, key := range []string{"if", "continue-on-error", "env", "defaults"} {
 		if _, set := job[key]; set {
 			out = append(out, ciWorkflowPath+": the check job must not set "+key)
 		}
 	}
-	steps, _ := job["steps"].([]any)
+	return out
+}
+
+// checkGatingSteps requires the CI job and its gating steps to be
+// unconditional and unable to pass when they fail.
+func checkGatingSteps(ci string) []string {
+	var workflow ciWorkflow
+	if err := yaml.Unmarshal([]byte(ci), &workflow); err != nil {
+		return []string{ciWorkflowPath + ": " + err.Error()}
+	}
+	out := checkCIRuns(workflow)
+	steps, _ := workflow.Jobs["check"]["steps"].([]any)
 	found := map[string]bool{}
 	for _, s := range steps {
 		step, _ := s.(map[string]any)
 		run, _ := step["run"].(string)
+		if strings.Contains(run, "GITHUB_ENV") {
+			out = append(out, ciWorkflowPath+": no step may set the environment of the later ones (GITHUB_ENV)")
+		}
 		for line := range strings.SplitSeq(run, "\n") {
 			if f := strings.Fields(line); len(f) > 1 && f[0] == "make" && !strings.HasPrefix(line, "make -f Makefile ") {
 				out = append(out, ciWorkflowPath+": name the file, make -f Makefile: "+line)
@@ -195,6 +228,17 @@ func TestGateWiringRejectsEdits(t *testing.T) {
 		{"check step removed", inCI, checkStep, "        run: echo skipped\n", structural},
 		{"a push compared with its last commit", inCI, checkStep, "        run: make -f Makefile check BASE=HEAD^1\n", structural},
 		{"make found by name", inCI, "make -f Makefile touched-coverage", "make touched-coverage", structural},
+		{"pull requests not checked", inCI, "  pull_request:\n", "", structural},
+		{"pull requests filtered", inCI, "  pull_request:\n", "  pull_request:\n    paths: [docs/**]\n", structural},
+		{"main not checked after a push", inCI, "branches: [main]", "branches: [release]", structural},
+		{"one runner left", inCI, "os: [macos-latest, ubuntu-latest]", "os: [ubuntu-latest]", structural},
+		{"a runner excluded", inCI, "      matrix:\n", "      matrix:\n        exclude: [{os: macos-latest}]\n", structural},
+		{"matrix left unused", inCI, "runs-on: ${{ matrix.os }}", "runs-on: ubuntu-latest", structural},
+		{"make told to ignore errors", inCI, "\njobs:\n", "\nenv:\n  MAKEFLAGS: -i\njobs:\n", structural},
+		{"a shell for every step", inCI, "\njobs:\n", "\ndefaults:\n  run:\n    shell: true {0}\njobs:\n", structural},
+		{"job environment", inCI, "    runs-on:", "    env:\n      MAKEFLAGS: -i\n    runs-on:", structural},
+		{"job shell", inCI, "    runs-on:", "    defaults:\n      run:\n        shell: true {0}\n    runs-on:", structural},
+		{"environment set by a step", inCI, ">> \"$GITHUB_PATH\"", ">> \"$GITHUB_PATH\"\n          echo MAKEFLAGS=-i >> \"$GITHUB_ENV\"", structural},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
