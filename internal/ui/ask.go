@@ -162,6 +162,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 	}
 	s.redraw()
 	e.dialogShownLocked()
+	e.waitForQuiet(true)
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -169,7 +170,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 			return AskResult{Cancelled: true}, err
 		}
 
-		ev, readErr := e.readInputEvent()
+		ev, readErr := e.readAnswer(e.readInputEvent, func(int) {})
 		if readErr != nil {
 			s.erase()
 			if errors.Is(readErr, io.EOF) {
