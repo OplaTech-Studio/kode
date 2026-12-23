@@ -13,6 +13,7 @@ import (
 	"go/token"
 	"hash/fnv"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -56,14 +57,15 @@ const (
 )
 
 const (
-	ruleFileLines       = "file-lines"
-	ruleFuncLines       = "func-lines"
-	ruleCyclomatic      = "cyclomatic"
-	ruleCognitive       = "cognitive"
-	ruleClone           = "clone"
-	rulePathByString    = "path-containment-by-string"
-	ruleUTF8BackoffLoop = "utf8-backoff-loop"
-	ruleLintSuppression = "lint-suppression"
+	ruleFileLines           = "file-lines"
+	ruleFuncLines           = "func-lines"
+	ruleCyclomatic          = "cyclomatic"
+	ruleCognitive           = "cognitive"
+	ruleClone               = "clone"
+	rulePathByString        = "path-containment-by-string"
+	ruleUTF8BackoffLoop     = "utf8-backoff-loop"
+	ruleUTF8CutByValidation = "utf8-cut-by-validation"
+	ruleLintSuppression     = "lint-suppression"
 )
 
 const (
@@ -73,13 +75,14 @@ const (
 
 var (
 	updateQualityBaseline = flag.Bool("update-quality-baseline", false,
-		"lower recorded debt to the measured values and drop paid entries; never adds or raises an entry")
+		"lower recorded debt and allowances to the measured values and drop paid entries; never adds or raises one")
 	bootstrapQualityBaseline = flag.String("bootstrap-quality-baseline", "",
 		"review date (YYYY-MM-DD) for a first baseline of every current violation; refused when the baseline exists")
 )
 
 // qualityEntry is one baselined violation or allowed exception. Value is the
-// measured size, complexity or occurrence count; clone pairs record none.
+// measured size, complexity or occurrence count, the ceiling of an exception;
+// clone pairs record none.
 type qualityEntry struct {
 	Rule     string `json:"rule"`
 	Key      string `json:"key"`
@@ -144,29 +147,21 @@ func checkQualitySizes(fset *token.FileSet, s qualitySource) []qualityFinding {
 	if n := strings.Count(string(s.src), "\n"); n > maxFileLines {
 		out = append(out, qualityFinding{ruleFileLines, s.rel, n, s.rel})
 	}
-	cyclo := map[int]int{}
-	for _, st := range gocyclo.AnalyzeASTFile(s.file, fset, nil) {
-		cyclo[st.Pos.Offset] = st.Complexity
-	}
-	cognit := map[int]int{}
-	for _, st := range gocognit.ComplexityStats(s.file, fset, nil) {
-		cognit[st.Pos.Offset] = st.Complexity
-	}
-	for _, d := range s.file.Decls {
-		fd, ok := d.(*ast.FuncDecl)
-		if !ok || fd.Body == nil {
-			continue
-		}
+	// Scored per function: the file-level analysers leave out any function
+	// whose doc comment asks them to.
+	recursive := gocognit.RecursiveFuncs([]*ast.File{s.file}, nil)
+	for _, fd := range qualityFuncs(s.file) {
 		key := funcKey(s.dir(), fd)
-		start := fset.Position(fd.Pos())
+		// Unadjusted positions: a //line directive must not shorten a function.
+		start := fset.PositionFor(fd.Pos(), false)
 		where := fmt.Sprintf("%s:%d", s.rel, start.Line)
-		if n := fset.Position(fd.End()).Line - start.Line + 1; n > maxFuncLines {
+		if n := fset.PositionFor(fd.End(), false).Line - start.Line + 1; n > maxFuncLines {
 			out = append(out, qualityFinding{ruleFuncLines, key, n, where})
 		}
-		if c := cyclo[start.Offset]; c > maxCyclomatic {
+		if c := gocyclo.Complexity(fd); c > maxCyclomatic {
 			out = append(out, qualityFinding{ruleCyclomatic, key, c, where})
 		}
-		if c := cognit[start.Offset]; c > maxCognitive {
+		if c := gocognit.ScanComplexityWithRecursion(fd, recursive[fd], false).Complexity; c > maxCognitive {
 			out = append(out, qualityFinding{ruleCognitive, key, c, where})
 		}
 	}
@@ -191,100 +186,52 @@ func startsWithDotDot(e ast.Expr) bool {
 
 // checkQualityOwnership finds logic that has an owning package written
 // somewhere else: deciding whether a path escapes a directory by comparing
-// its spelling with "..", and the loop that moves a byte offset to a rune
-// start to cut a string without splitting a UTF-8 sequence.
+// its spelling, and the loop that moves a byte offset to a rune boundary to
+// cut a string without splitting a UTF-8 sequence.
 func checkQualityOwnership(fset *token.FileSet, s qualitySource) []qualityFinding {
 	if s.isTest() {
 		return nil
 	}
 	byName, _ := fileImports(s.file)
-	counts := map[[2]string]int{}
-	where := map[[2]string]string{}
-	note := func(rule, key string, pos token.Pos) {
-		k := [2]string{rule, key}
-		if counts[k] == 0 {
-			where[k] = fmt.Sprintf("%s:%d", s.rel, fset.Position(pos).Line)
+	spelled, searches := containmentRules(s.file, byName), boundarySearches(s.file, byName)
+	return countByFunc(fset, s, func(n ast.Node) string {
+		if rule := searches[n]; rule != "" && s.dir() != utf8TruncationOwner {
+			return rule
 		}
-		counts[k]++
-	}
-	scan := func(key string, root ast.Node) {
-		ast.Inspect(root, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.BinaryExpr:
-				if (n.Op == token.EQL || n.Op == token.NEQ) && (isDotDotLiteral(n.X) || isDotDotLiteral(n.Y)) &&
-					s.dir() != pathContainmentOwner {
-					note(rulePathByString, key, n.Pos())
-				}
-			case *ast.CallExpr:
-				if pkg, name, ok := importedRef(n.Fun, byName); ok && pkg == "strings" &&
-					(name == "HasPrefix" || name == "CutPrefix") && len(n.Args) == 2 && startsWithDotDot(n.Args[1]) &&
-					s.dir() != pathContainmentOwner {
-					note(rulePathByString, key, n.Pos())
-				}
-			case *ast.ForStmt:
-				if isRuneStartBackoff(n.Cond, byName) && s.dir() != utf8TruncationOwner {
-					note(ruleUTF8BackoffLoop, key, n.Pos())
-				}
+		if s.dir() == pathContainmentOwner {
+			return ""
+		}
+		return spelled[n]
+	})
+}
+
+// countByFunc counts, per rule and enclosing function, the nodes that match
+// names a rule for. What sits outside a function is counted for the package.
+func countByFunc(fset *token.FileSet, s qualitySource, match func(ast.Node) string) []qualityFinding {
+	found := map[[2]string]qualityFinding{}
+	for _, d := range s.file.Decls {
+		key := s.dir() + ":(package scope)"
+		if fd, ok := d.(*ast.FuncDecl); ok {
+			key = funcKey(s.dir(), fd)
+		}
+		ast.Inspect(d, func(n ast.Node) bool {
+			if n == nil {
+				return true
 			}
+			rule := match(n)
+			if rule == "" {
+				return true
+			}
+			f, seen := found[[2]string{rule, key}]
+			if !seen {
+				f = qualityFinding{Rule: rule, Key: key, Where: fmt.Sprintf("%s:%d", s.rel, fset.PositionFor(n.Pos(), false).Line)}
+			}
+			f.Value++
+			found[[2]string{rule, key}] = f
 			return true
 		})
 	}
-	for _, d := range s.file.Decls {
-		if fd, ok := d.(*ast.FuncDecl); ok {
-			scan(funcKey(s.dir(), fd), fd)
-			continue
-		}
-		scan(s.dir()+":(package scope)", d)
-	}
-	var out []qualityFinding
-	for k, n := range counts {
-		out = append(out, qualityFinding{k[0], k[1], n, where[k]})
-	}
-	return out
-}
-
-// checkQualitySuppressions counts the comments that switch a linter off, in
-// tests too. Each file that has one needs an allow entry with a reason.
-func checkQualitySuppressions(fset *token.FileSet, s qualitySource) []qualityFinding {
-	n, where := 0, ""
-	for _, g := range s.file.Comments {
-		for _, c := range g.List {
-			// golangci-lint accepts "//nolint" and "// nolint" alike.
-			if !strings.HasPrefix(strings.TrimLeft(c.Text, "/ "), "nolint") {
-				continue
-			}
-			if n++; n == 1 {
-				where = fmt.Sprintf("%s:%d", s.rel, fset.Position(c.Pos()).Line)
-			}
-		}
-	}
-	if n == 0 {
-		return nil
-	}
-	return []qualityFinding{{ruleLintSuppression, s.rel, n, where}}
-}
-
-// isRuneStartBackoff matches a loop condition that moves a byte offset until
-// it reaches a rune start, "i > 0 && !utf8.RuneStart(...)" to cut a head or
-// "i < len(s) && !utf8.RuneStart(...)" to cut a tail, in either operand order.
-func isRuneStartBackoff(cond ast.Expr, byName map[string]string) bool {
-	and, ok := cond.(*ast.BinaryExpr)
-	if !ok || and.Op != token.LAND {
-		return false
-	}
-	isNotRuneStart := func(e ast.Expr) bool {
-		u, ok := e.(*ast.UnaryExpr)
-		if !ok || u.Op != token.NOT {
-			return false
-		}
-		call, ok := u.X.(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		pkg, name, ok := importedRef(call.Fun, byName)
-		return ok && pkg == "unicode/utf8" && name == "RuneStart"
-	}
-	return isNotRuneStart(and.X) || isNotRuneStart(and.Y)
+	return slices.Collect(maps.Values(found))
 }
 
 // cloneFunc is one function prepared for clone comparison.
@@ -339,8 +286,8 @@ func cloneTokens(fset *token.FileSet, src []byte, fd *ast.FuncDecl) []string {
 	if !branches {
 		return nil
 	}
-	from := fset.Position(fd.Type.Params.Pos()).Offset
-	to := fset.Position(fd.End()).Offset
+	from := fset.PositionFor(fd.Type.Params.Pos(), false).Offset
+	to := fset.PositionFor(fd.End(), false).Offset
 	body := src[from:to]
 	var sc scanner.Scanner
 	tf := token.NewFileSet().AddFile("", -1, len(body))
@@ -410,16 +357,12 @@ func collectCloneFuncs(fset *token.FileSet, s qualitySource) []cloneFunc {
 		return nil
 	}
 	var out []cloneFunc
-	for _, d := range s.file.Decls {
-		fd, ok := d.(*ast.FuncDecl)
-		if !ok || fd.Body == nil {
-			continue
-		}
+	for _, fd := range qualityFuncs(s.file) {
 		toks := cloneTokens(fset, s.src, fd)
 		if len(toks) < cloneMinTokens {
 			continue
 		}
-		where := fmt.Sprintf("%s:%d", s.rel, fset.Position(fd.Pos()).Line)
+		where := fmt.Sprintf("%s:%d", s.rel, fset.PositionFor(fd.Pos(), false).Line)
 		out = append(out, newCloneFunc(funcKey(s.dir(), fd), where, toks))
 	}
 	return out
@@ -457,9 +400,13 @@ func measureQuality(fset *token.FileSet, sources []qualitySource) []qualityFindi
 		out = append(out, checkQualitySizes(fset, s)...)
 		out = append(out, checkQualityOwnership(fset, s)...)
 		out = append(out, checkQualitySuppressions(fset, s)...)
+		out = append(out, checkTestCode(fset, s)...)
+		out = append(out, checkExitBeforeTests(fset, s)...)
+		out = append(out, checkBlankedParams(fset, s)...)
 		clones = append(clones, collectCloneFuncs(fset, s)...)
 	}
 	out = append(out, findClones(clones)...)
+	out = append(out, findDeadDeclarations(fset, sources)...)
 	return mergeQualityFindings(out)
 }
 
@@ -503,13 +450,17 @@ func judgeQuality(findings []qualityFinding, base qualityBaseline) qualityVerdic
 	}
 	var v qualityVerdict
 	measured := map[[2]string]int{}
-	used := map[[2]string]bool{}
+	used := map[[2]string]int{} // the value measured for an allowed finding
 	for _, f := range findings {
 		k := [2]string{f.Rule, f.Key}
 		if e, ok := allowed[k]; ok {
-			used[k] = true
-			if e.Value > 0 && f.Value > e.Value {
+			used[k] = f.Value
+			// An entry without a value covers a clone pair and nothing counted.
+			switch {
+			case f.Value > e.Value:
 				v.failures = append(v.failures, fmt.Sprintf("[%s] allowed exception %s grew from %d to %d (%s)", f.Rule, f.Key, e.Value, f.Value, f.Where))
+			case f.Value < e.Value:
+				v.stale = append(v.stale, fmt.Sprintf("[%s] the exception for %s allows %d, %d measured: lower it", f.Rule, f.Key, e.Value, f.Value))
 			}
 			continue
 		}
@@ -539,14 +490,24 @@ func judgeQuality(findings []qualityFinding, base qualityBaseline) qualityVerdic
 		}
 	}
 	for _, e := range base.Allow {
-		// Linter exclusions live in .golangci.yml; make ratchet checks them.
-		if !used[[2]string{e.Rule, e.Key}] && e.Rule != ruleLintExclusion {
+		// Linter settings live in .golangci.yml; make ratchet checks them.
+		n, found := used[[2]string{e.Rule, e.Key}]
+		if !found && e.Rule != ruleLintConfig {
 			v.stale = append(v.stale, fmt.Sprintf("[%s] the exception for %s matches nothing: remove it", e.Rule, e.Key))
 			continue
+		}
+		if found {
+			e.Value = min(e.Value, n)
 		}
 		v.updated.Allow = append(v.updated.Allow, e)
 	}
 	return v
+}
+
+// ruleHints says what to do about a finding of a rule that honest code matches
+// too.
+var ruleHints = map[string]string{
+	rulePathPrefix: "; if the text is no file path (a URL, a git ref, a model or MIME name), add an allow entry saying so",
 }
 
 func valueNote(f qualityFinding) string {
@@ -555,13 +516,22 @@ func valueNote(f qualityFinding) string {
 		return fmt.Sprintf(": %d, ceiling %d", f.Value, limit)
 	}
 	if f.Value > 0 {
-		return fmt.Sprintf(": %d occurrence(s)", f.Value)
+		return fmt.Sprintf(": %d occurrence(s)%s", f.Value, ruleHints[f.Rule])
 	}
 	return ""
 }
 
 func loadQualitySources(t *testing.T, root string, fset *token.FileSet) []qualitySource {
 	t.Helper()
+	sources, err := readGoSources(root, fset)
+	if err != nil {
+		t.Fatalf("walk repository: %v", err)
+	}
+	return sources
+}
+
+// readGoSources parses every Go file the repository gates look at.
+func readGoSources(root string, fset *token.FileSet) ([]qualitySource, error) {
 	var out []qualitySource
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -573,7 +543,7 @@ func loadQualitySources(t *testing.T, root string, fset *token.FileSet) []qualit
 			}
 			return nil
 		}
-		if filepath.Ext(p) != ".go" {
+		if filepath.Ext(p) != ".go" || !isRegularFile(p) {
 			return nil
 		}
 		rel, err := filepath.Rel(root, p)
@@ -591,10 +561,7 @@ func loadQualitySources(t *testing.T, root string, fset *token.FileSet) []qualit
 		out = append(out, qualitySource{rel: filepath.ToSlash(rel), src: src, file: f})
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("walk repository: %v", err)
-	}
-	return out
+	return out, err
 }
 
 func readQualityBaseline(t *testing.T) qualityBaseline {
@@ -664,8 +631,12 @@ func TestQualityGatesOnRepository(t *testing.T) {
 	}
 	base := readQualityBaseline(t)
 	v := judgeQuality(findings, base)
-	if n := overdue(base.Allow, time.Now()); n > 0 {
-		t.Errorf("%d allow entries in %s are past review_by: remove each exception, or renew its reason and date", n, qualityBaselinePath)
+	dated, err := dateProblems(base, deadcodeDebtPath, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range dated {
+		t.Error(problem)
 	}
 
 	if *updateQualityBaseline && len(v.stale) > 0 {
@@ -687,24 +658,55 @@ func TestQualityGatesOnRepository(t *testing.T) {
 
 var errNoViolation = errors.New("gate reported nothing")
 
+// ifChainSource is a package with one function f holding n branches.
+func ifChainSource(n int) string {
+	var b strings.Builder
+	b.WriteString("package p\n\nfunc f(x int) int {\n")
+	for i := range n {
+		fmt.Fprintf(&b, "\tif x == %d {\n\t\treturn %d\n\t}\n", i, i)
+	}
+	b.WriteString("\treturn 0\n}\n")
+	return b.String()
+}
+
+// nestedSource is a package with one function g nested depth deep.
+func nestedSource(depth int) string {
+	var b strings.Builder
+	b.WriteString("package p\n\nfunc g(x int) int {\n")
+	for range depth {
+		b.WriteString("if x > 0 {\n")
+	}
+	b.WriteString("return x\n")
+	for range depth {
+		b.WriteString("}\n")
+	}
+	b.WriteString("return 0\n}\n")
+	return b.String()
+}
+
+// clipSource is the signature and body of a function worth not copying.
+const clipSource = `(s string, n int) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\n' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out := strings.TrimSpace(b.String())
+	if runes := []rune(out); len(runes) > n {
+		return string(runes[:n-1]) + "..."
+	}
+	return out
+}
+`
+
 // TestQualityGatesRejectViolations proves each rule fires on a synthetic
 // violation and stays quiet on the compliant form.
 func TestQualityGatesRejectViolations(t *testing.T) {
 	t.Parallel()
 
-	run := func(t *testing.T, files map[string]string) []qualityFinding {
-		t.Helper()
-		fset := token.NewFileSet()
-		var sources []qualitySource
-		for rel, src := range files {
-			f, err := parser.ParseFile(fset, rel, src, parser.ParseComments)
-			if err != nil {
-				t.Fatal(err)
-			}
-			sources = append(sources, qualitySource{rel: rel, src: []byte(src), file: f})
-		}
-		return measureQuality(fset, sources)
-	}
 	has := func(fs []qualityFinding, rule, key string) error {
 		for _, f := range fs {
 			if f.Rule == rule && (key == "" || f.Key == key) {
@@ -722,45 +724,6 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 		return nil
 	}
 
-	ifChain := func(n int) string {
-		var b strings.Builder
-		b.WriteString("package p\n\nfunc f(x int) int {\n")
-		for i := range n {
-			fmt.Fprintf(&b, "\tif x == %d {\n\t\treturn %d\n\t}\n", i, i)
-		}
-		b.WriteString("\treturn 0\n}\n")
-		return b.String()
-	}
-	nested := func(depth int) string {
-		var b strings.Builder
-		b.WriteString("package p\n\nfunc g(x int) int {\n")
-		for range depth {
-			b.WriteString("if x > 0 {\n")
-		}
-		b.WriteString("return x\n")
-		for range depth {
-			b.WriteString("}\n")
-		}
-		b.WriteString("return 0\n}\n")
-		return b.String()
-	}
-
-	const clip = `(s string, n int) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r == '\n' || r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		b.WriteRune(r)
-	}
-	out := strings.TrimSpace(b.String())
-	if runes := []rune(out); len(runes) > n {
-		return string(runes[:n-1]) + "..."
-	}
-	return out
-}
-`
 	cases := []struct {
 		name  string
 		files map[string]string
@@ -770,17 +733,17 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 			func(fs []qualityFinding) error { return has(fs, ruleFileLines, "internal/p/big.go") }},
 		{"function over the line ceiling", map[string]string{"internal/p/long.go": "package p\n\nfunc long() {\n" + strings.Repeat("\t_ = 0\n", maxFuncLines) + "}\n"},
 			func(fs []qualityFinding) error { return has(fs, ruleFuncLines, "internal/p:long") }},
-		{"cyclomatic complexity over the ceiling", map[string]string{"internal/p/c.go": ifChain(maxCyclomatic)},
+		{"cyclomatic complexity over the ceiling", map[string]string{"internal/p/c.go": ifChainSource(maxCyclomatic)},
 			func(fs []qualityFinding) error { return has(fs, ruleCyclomatic, "internal/p:f") }},
-		{"cognitive complexity over the ceiling", map[string]string{"internal/p/n.go": nested(8)},
+		{"cognitive complexity over the ceiling", map[string]string{"internal/p/n.go": nestedSource(8)},
 			func(fs []qualityFinding) error { return has(fs, ruleCognitive, "internal/p:g") }},
-		{"small simple code passes the size rules", map[string]string{"internal/p/ok.go": ifChain(3)},
+		{"small simple code passes the size rules", map[string]string{"internal/p/ok.go": ifChainSource(3)},
 			func(fs []qualityFinding) error {
 				return errors.Join(lacks(fs, ruleFileLines), lacks(fs, ruleFuncLines), lacks(fs, ruleCyclomatic), lacks(fs, ruleCognitive))
 			}},
 		{"clone across packages with renamed locals", map[string]string{
-			"internal/a/a.go": "package a\n\nimport \"strings\"\n\nfunc clip" + clip,
-			"internal/b/b.go": "package b\n\nimport \"strings\"\n\nfunc cut" + strings.NewReplacer("b.", "sb.", "var b", "var sb", "out", "res", "runes", "rs").Replace(clip),
+			"internal/a/a.go": "package a\n\nimport \"strings\"\n\nfunc clip" + clipSource,
+			"internal/b/b.go": "package b\n\nimport \"strings\"\n\nfunc cut" + strings.NewReplacer("b.", "sb.", "var b", "var sb", "out", "res", "runes", "rs").Replace(clipSource),
 		}, func(fs []qualityFinding) error { return has(fs, ruleClone, "internal/a:clip ~ internal/b:cut") }},
 		{"repeated shape without a branch is not a clone", map[string]string{
 			"internal/a/a.go": "package a\n\ntype T struct{ mu interface{ Lock(); Unlock() }; xs []int }\n\nfunc (t *T) All() []int {\n\tt.mu.Lock()\n\tdefer t.mu.Unlock()\n\tout := make([]int, len(t.xs))\n\tcopy(out, t.xs)\n\treturn out\n}\n",
@@ -801,24 +764,13 @@ func TestQualityGatesRejectViolations(t *testing.T) {
 		{"utf8 back-off loop inside textutil is its home", map[string]string{
 			"internal/textutil/t.go": "package textutil\n\nimport \"unicode/utf8\"\n\nfunc Trunc(s string, n int) string {\n\tfor n > 0 && !utf8.RuneStart(s[n]) {\n\t\tn--\n\t}\n\treturn s[:n]\n}\n",
 		}, func(fs []qualityFinding) error { return lacks(fs, ruleUTF8BackoffLoop) }},
-		{"linter switched off in a comment", map[string]string{
-			"internal/p/p_test.go": "package p\n\nvar a = 1 //nolint:all // quicker\n\n// nolint\nvar b = 2\n",
-		}, func(fs []qualityFinding) error {
-			if len(fs) != 1 || fs[0].Rule != ruleLintSuppression || fs[0].Value != 2 {
-				return fmt.Errorf("want 2 suppressions, got %v", fs)
-			}
-			return nil
-		}},
-		{"a comment that mentions nolint is not a suppression", map[string]string{
-			"internal/p/p.go": "package p\n\n// The word nolint in a sentence.\nvar a = 1\n",
-		}, func(fs []qualityFinding) error { return lacks(fs, ruleLintSuppression) }},
 		{"ownership rules skip tests", map[string]string{
 			"internal/p/p_test.go": "package p\n\nfunc bad(rel string) bool { return rel == \"..\" }\n",
 		}, func(fs []qualityFinding) error { return lacks(fs, rulePathByString) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.check(run(t, tc.files)); err != nil {
+			if err := tc.check(measureFixtures(t, tc.files)); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -866,6 +818,17 @@ func TestQualityBaselineJudge(t *testing.T) {
 	}
 	if !slices.Equal(v.updated.Debt, want) {
 		t.Fatalf("updated debt = %+v, want %+v", v.updated.Debt, want)
+	}
+}
+
+// A prefix test with a slash is not always about a path, and the rule cannot
+// tell, so its failure says what to do then.
+func TestPrefixFindingSaysHowToAcceptTextThatIsNoPath(t *testing.T) {
+	t.Parallel()
+
+	v := judgeQuality([]qualityFinding{{rulePathPrefix, "internal/p:f", 1, "p.go:1"}}, qualityBaseline{})
+	if len(v.failures) != 1 || !strings.Contains(v.failures[0], "no file path") || !strings.Contains(v.failures[0], "allow entry") {
+		t.Fatalf("failures = %q, want the way out named", v.failures)
 	}
 }
 
@@ -922,8 +885,8 @@ func readErrorLedger(path string) (errorLedger, error) {
 
 // TestQualityRulesTraceToLedger keeps checks and the error ledger in step:
 // every check answers a recorded error class with real examples, every check
-// the ledger names exists, and the checks that run outside this file are
-// still wired into make check.
+// the ledger names exists, and the checks that run outside this file still
+// exist there (make check and CI themselves: see the gate wiring).
 func TestQualityRulesTraceToLedger(t *testing.T) {
 	t.Parallel()
 
@@ -934,10 +897,14 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 
 	known := map[string]bool{
 		ruleFileLines: true, ruleFuncLines: true, ruleCyclomatic: true, ruleCognitive: true,
-		ruleClone: true, rulePathByString: true, ruleUTF8BackoffLoop: true,
+		ruleClone: true, rulePathByString: true, ruleUTF8BackoffLoop: true, ruleUTF8CutByValidation: true,
 		ruleLintSuppression: true, "ratchet": true, "review-date": true, "tree-unchanged": true,
 		"deadcode": true, "unparam": true,
 		"prompt-budget": true, "binary-budget": true, "touched-coverage": true, "browser-test-schemes": true,
+		"hidden-package": true, "build-tag": true, "gate-wiring": true, "no-cgo": true,
+		"forbidigo": true, "depguard": true, rulePathPrefix: true,
+		ruleBlankedParam: true, ruleDeadDeclaration: true,
+		ruleTestSkip: true, ruleTestExternalBinary: true, ruleExitBeforeTests: true,
 	}
 	traced := map[string]bool{}
 	for _, e := range ledger.Entries {
@@ -970,22 +937,11 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		}
 		return string(b)
 	}
-	var checkTargets []string
-	for line := range strings.SplitSeq(read("Makefile"), "\n") {
-		if deps, ok := strings.CutPrefix(line, "check:"); ok {
-			checkTargets = strings.Fields(deps)
-		}
-	}
-	for _, target := range []string{"deadcode", "binary-budget", "ratchet"} {
-		if !slices.Contains(checkTargets, target) {
-			t.Errorf("Makefile: check %q is in the ledger but make check no longer runs it (check: %v)", target, checkTargets)
-		}
-	}
 	wired := []struct{ file, want, check string }{
 		{".golangci.yml", "\n    - unparam\n", "unparam"},
-		{".github/workflows/ci.yml", "make touched-coverage", "touched-coverage"},
-		{".github/workflows/ci.yml", "make check BASE=HEAD^1", "ratchet"},
-		{".github/workflows/ci.yml", "run: git diff --exit-code", "tree-unchanged"},
+		{".golangci.yml", "\n    - forbidigo\n", "forbidigo"},
+		{".golangci.yml", "\n    - depguard\n", "depguard"},
+		{".github/workflows/ci.yml", "make -f Makefile touched-coverage", "touched-coverage"},
 		{"cmd/kode/budget_gate_test.go", "func TestPromptSurfaceBudget(", "prompt-budget"},
 	}
 	for _, w := range wired {

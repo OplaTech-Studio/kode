@@ -77,6 +77,10 @@ type SubagentOptions struct {
 	WorktreeFactory    WorktreeFactory
 	Hooks              TurnHooks
 	LifecycleHooks     LifecycleHooks
+	// ConfirmHookAsk asks the person about a task or explore_codebase call a
+	// PreToolUse hook answered "ask" for. It returns the refusal, or nil when
+	// the call may run; without it the call is refused.
+	ConfirmHookAsk func(ctx context.Context, name, label, reason string) (*ToolResult, error)
 }
 
 type exploreArgs struct {
@@ -378,6 +382,15 @@ func (s *SubagentExecutor) executeSubagentTool(
 	if len(dec.UpdatedInput) > 0 {
 		args = dec.UpdatedInput
 	}
+	if dec.ForceAsk != "" {
+		refused, askErr := s.confirmHookAsk(ctx, name, args, dec.ForceAsk)
+		if askErr != nil {
+			return ToolResult{}, askErr
+		}
+		if refused != nil {
+			return *refused, nil
+		}
+	}
 	res, err := run(ctx, args)
 	if err != nil || res.UserRejected {
 		return res, err
@@ -397,6 +410,20 @@ func (s *SubagentExecutor) executeSubagentTool(
 		res.Content = strings.TrimRight(res.Content, "\n") + "\n\n" + strings.Join(extras, "\n\n")
 	}
 	return res, nil
+}
+
+// confirmHookAsk puts a PreToolUse "ask" about a sub-agent call, shown as it
+// will run, to the person. It returns nil when the call may run.
+func (s *SubagentExecutor) confirmHookAsk(ctx context.Context, name string, args json.RawMessage, reason string) (*ToolResult, error) {
+	if s.opts.ConfirmHookAsk == nil {
+		return &ToolResult{
+			Content: fmt.Sprintf("%s requires interactive approval (PreToolUse hook: %s)", name, ui.ClipOneLine(reason, 200)),
+			Summary: "approval required",
+			IsError: true,
+		}, nil
+	}
+	_, label := s.Risk(name, args)
+	return s.opts.ConfirmHookAsk(ctx, name, label, reason)
 }
 
 // runExplore reads through base, which is the worktree's executor when the
@@ -466,18 +493,12 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, wo
 		return ToolResult{}, err
 	}
 
-	summary := strings.TrimSpace(out.FinalMessage.Content)
-	if summary == "" {
-		summary = "(explore_codebase produced no output)"
-	}
-	if len(summary) > maxExploreSummaryBytes {
-		summary = truncateStringBytes(summary, maxExploreSummaryBytes) +
+	// Cut the reply here so childResult's notice after it is never cut off.
+	if reply := strings.TrimSpace(out.FinalMessage.Content); len(reply) > maxExploreSummaryBytes {
+		out.FinalMessage.Content = truncateStringBytes(reply, maxExploreSummaryBytes) +
 			fmt.Sprintf("\n[explore_codebase summary truncated to %d KiB]", maxExploreSummaryBytes>>10)
 	}
-	return ToolResult{
-		Content: summary,
-		Summary: fmt.Sprintf("%d steps", out.Steps),
-	}, nil
+	return childResult(agentName, out, fmt.Sprintf("%d steps", out.Steps)), nil
 }
 
 func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (res ToolResult, err error) {
@@ -647,23 +668,34 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		return ToolResult{}, err
 	}
 
+	res = childResult(agentName, out, fmt.Sprintf("%s (%d steps)", agentName, out.Steps))
+	res.Content = worktreeNote + res.Content
+	return res, nil
+}
+
+// childResult turns a sub-agent's outcome into the result its parent gets. A
+// sub-agent that did not finish says so in Content, the only part of a result
+// a provider receives.
+func childResult(agentName string, out TurnOutcome, summary string) ToolResult {
 	if out.StoppedByUser {
 		return ToolResult{
-			Content:      worktreeNote + fmt.Sprintf("[%s stopped: user declined action]", agentName),
+			Content:      fmt.Sprintf("[%s stopped: user declined action]", agentName),
 			Summary:      "stopped by user",
 			IsError:      true,
 			UserRejected: true,
-		}, nil
+		}
 	}
-
 	reply := strings.TrimSpace(out.FinalMessage.Content)
-	if reply == "" {
-		reply = "(task completed with no summary text)"
+	if !out.Incomplete && reply != "" {
+		return ToolResult{Content: reply, Summary: summary}
 	}
-	return ToolResult{
-		Content: worktreeNote + reply,
-		Summary: fmt.Sprintf("%s (%d steps)", agentName, out.Steps),
-	}, nil
+	reason := cmp.Or(out.Notice, "[the reply was empty]")
+	lines := []string{reason, fmt.Sprintf("[%s did not finish; check what it did before relying on it]", agentName)}
+	// A step without text already carries the notice as its reply.
+	if reply != "" && reply != reason {
+		lines = append([]string{reply}, lines...)
+	}
+	return ToolResult{Content: strings.Join(lines, "\n"), Summary: summary + ", did not finish", IsError: true}
 }
 
 // runChild runs a sub-agent's turn with the parent's progress hooks and

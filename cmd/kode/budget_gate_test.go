@@ -78,9 +78,14 @@ type promptSurface struct {
 	SystemBytes, ToolSchemaBytes, Tools int
 }
 
+// typedPrompt is what the measured session is asked.
+const typedPrompt = "hi"
+
 // measurePromptSurface decodes a captured chat request. replace lists the
-// machine-specific strings to neutralize, longest first.
-func measurePromptSurface(body []byte, replace []string) (promptSurface, error) {
+// machine-specific strings to neutralize, longest first. system_bytes counts
+// every message but the one that is exactly the typed prompt, so text moved
+// into a user or developer message is measured like the rest.
+func measurePromptSurface(body []byte, replace []string, prompt string) (promptSurface, error) {
 	var req struct {
 		Messages []struct {
 			Role    string          `json:"role"`
@@ -92,13 +97,15 @@ func measurePromptSurface(body []byte, replace []string) (promptSurface, error) 
 		return promptSurface{}, fmt.Errorf("decode request: %w", err)
 	}
 	var s promptSurface
+	typed := false
 	for _, m := range req.Messages {
-		if m.Role != "system" {
-			continue
-		}
 		var text string
 		if err := json.Unmarshal(m.Content, &text); err != nil {
 			text = string(m.Content)
+		}
+		if !typed && text == prompt {
+			typed = true
+			continue
 		}
 		for _, r := range replace {
 			if r != "" {
@@ -171,9 +178,9 @@ func captureFirstRequest(t *testing.T, printMode bool) ([]byte, []string) {
 	writeTestProviderConfig(t, kodeHome, srv.URL)
 
 	opts := cliOptions{CWD: repo, HomeDir: kodeHome}
-	stdin := "hi\n"
+	stdin := typedPrompt + "\n"
 	if printMode {
-		opts.PrintPrompt, stdin = "hi", ""
+		opts.PrintPrompt, stdin = typedPrompt, ""
 	}
 	if err := runApp(context.Background(), opts, strings.NewReader(stdin), &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
 		t.Fatalf("runApp: %v", err)
@@ -203,7 +210,7 @@ func TestPromptSurfaceBudget(t *testing.T) {
 	var stale []string
 	for _, mode := range []string{"print", "interactive"} {
 		body, machine := captureFirstRequest(t, mode == "print")
-		got, err := measurePromptSurface(body, machine)
+		got, err := measurePromptSurface(body, machine, typedPrompt)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -267,8 +274,6 @@ func judgeBinaryBudget(size int64, b binaryBudget) error {
 
 const binaryBudgetSubcommand = "binary-budget"
 
-func init() { testSubcommands[binaryBudgetSubcommand] = runBinaryBudget }
-
 // runBinaryBudget checks the stripped binary named by the argument against
 // the budget for this platform. `make binary-budget` builds and passes it.
 func runBinaryBudget() {
@@ -321,11 +326,11 @@ func TestResourceBudgetJudges(t *testing.T) {
 		body := func(dir string) []byte {
 			return []byte(`{"messages":[{"role":"system","content":"Working directory: ` + dir + `/repo\nPlatform: plan9/mips"}],"tools":[{"a":1}]}`)
 		}
-		short, err := measurePromptSurface(body("/t/1"), []string{"/t/1", "plan9/mips"})
+		short, err := measurePromptSurface(body("/t/1"), []string{"/t/1", "plan9/mips"}, typedPrompt)
 		if err != nil {
 			t.Fatal(err)
 		}
-		long, err := measurePromptSurface(body("/private/var/folders/x/T/Test123456789/001"), []string{"/private/var/folders/x/T/Test123456789/001", "plan9/mips"})
+		long, err := measurePromptSurface(body("/private/var/folders/x/T/Test123456789/001"), []string{"/private/var/folders/x/T/Test123456789/001", "plan9/mips"}, typedPrompt)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -342,4 +347,41 @@ func TestResourceBudgetJudges(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Text moved from the system message into another message is still sent with
+// every session, so it still counts.
+func TestPromptBytesOutsideTheSystemMessageCount(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name     string
+		messages [][2]string // role and content
+		want     int
+	}{
+		{"system and the typed prompt", [][2]string{{"system", "abc"}, {"user", "hi"}}, 3},
+		{"a second user message", [][2]string{{"system", "abc"}, {"user", "rules"}, {"user", "hi"}}, 8},
+		{"a developer message", [][2]string{{"system", "abc"}, {"developer", "rules"}, {"user", "hi"}}, 8},
+		{"text in front of the prompt", [][2]string{{"system", "abc"}, {"user", "rules hi"}}, 11},
+		{"the prompt sent twice", [][2]string{{"user", "hi"}, {"user", "hi"}}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var messages []map[string]string
+			for _, m := range tc.messages {
+				messages = append(messages, map[string]string{"role": m[0], "content": m[1]})
+			}
+			body, err := json.Marshal(map[string]any{"messages": messages})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := measurePromptSurface(body, nil, "hi")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.SystemBytes != tc.want {
+				t.Fatalf("bytes = %d, want %d", got.SystemBytes, tc.want)
+			}
+		})
+	}
 }

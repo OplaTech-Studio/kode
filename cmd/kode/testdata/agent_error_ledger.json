@@ -19,24 +19,32 @@
       "class": "Path containment decided by comparing spellings instead of going through internal/pathguard, against the AGENTS.md path rule",
       "examples": [
         "tools.isWithinPath, codeindex.relInside, remotesync.isPathWithin, agent.isPathWithinDir and slash.isInsideAnyDir (PR #24, merged)",
-        "20 functions on main @ 9adc2d6"
+        "20 functions on main @ 9adc2d6",
+        "slash.isInsideAnyDir rewritten as strings.HasPrefix(p, dir+\"/\") passed every gate (reproduced on 242e0d2)",
+        "the same test with the prefix held in a variable, a separator constant, or filepath.Rel followed by HasPrefix(rel, \".\") passed every gate (reproduced on 353371d)",
+        "filepath.Rel followed by !strings.Contains(rel, \"..\"), a switch on \"..\", TrimPrefix compared with the path it trimmed, p[len(root)] == '/' and a prefix built by a one-line helper passed every gate (reproduced on 4e1fedf)"
       ],
-      "checks": ["path-containment-by-string"]
+      "checks": ["path-containment-by-string", "path-prefix-by-string"]
     },
     {
       "id": "L3",
       "class": "The loop that moves a byte offset to a rune start (back to cut a head, forward to cut a tail), so a cut never splits a UTF-8 sequence, rewritten per package",
       "examples": [
-        "10 functions across 7 packages on main @ 9adc2d6; PR #23 (merged) gave it a home in internal/textutil, and the tail cut in tools.Truncator became textutil.TailUTF8"
+        "10 functions across 7 packages on main @ 9adc2d6; PR #23 (merged) gave it a home in internal/textutil, and the tail cut in tools.Truncator became textutil.TailUTF8",
+        "a cut written with &0xC0 == 0x80 or utf8.ValidString passed, as tools.trimLeadingUTF8Continuation already did (reproduced on 242e0d2)",
+        "the same search with utf8.RuneStart, ValidString or DecodeLastRune in the loop body, or with >= utf8.RuneSelf or >>6 == 2, passed; tools.trimTrailingPartialUTF8 and the flushes of ui already did (reproduced on 353371d)",
+        "the first widened rule reported ordinary loops: a count to 128, a queue longer than 128, padding by rune count and a count of rune starts (reproduced on 4e1fedf)",
+        "the test moved into a helper, a comparison with 127, ranging or decoding up to a byte budget and strings.ToValidUTF8 over a slice passed (reproduced on 4e1fedf); agent, codeindex and tools already cut that last way"
       ],
-      "checks": ["utf8-backoff-loop"]
+      "checks": ["utf8-backoff-loop", "utf8-cut-by-validation"]
     },
     {
       "id": "L4",
       "class": "Files and functions grown past review size",
       "examples": [
         "cmd/kode/app.go reached 2,894 lines (split to 849 by PRs #10 to #17, merged)",
-        "runInteractiveREPL reached 505 lines"
+        "runInteractiveREPL reached 505 lines",
+        "a 243-line function of complexity 81 and a copied one, held by package variables, passed every size and clone check (reproduced on 242e0d2)"
       ],
       "checks": ["file-lines", "func-lines", "cyclomatic", "cognitive"]
     },
@@ -45,17 +53,22 @@
       "class": "Functions no command calls, kept green by tests or by nothing",
       "examples": [
         "dap.IsDebugTool (PR #9, merged)",
-        "config.IsProjectAgentsTrusted, remotesync.ResolveRemoteRepoKey, ui.FormatSlashHelp, ui.UnifiedDiff and renderDiff, rowCounter.count (PRs #18 to #22, merged)"
+        "config.IsProjectAgentsTrusted, remotesync.ResolveRemoteRepoKey, ui.FormatSlashHelp, ui.UnifiedDiff and renderDiff, rowCounter.count (PRs #18 to #22, merged)",
+        "an exported variable nobody reads is never reported and keeps the dead function it names alive; dap.AllToolNames is one (found on main @ 95c0bdf)",
+        "'var _ = X' beside such a variable counted as a use, and hid it and the function it names (reproduced on 353371d)",
+        "an uncalled function in a file only cgo compiles, or only one platform compiles, was never reported, since only functions every cgo-less build listed counted (reproduced on 4e1fedf)"
       ],
-      "checks": ["deadcode"]
+      "checks": ["deadcode", "dead-declaration"]
     },
     {
       "id": "L6",
       "class": "Parameters that are unused, and results that are constant or never read",
       "examples": [
-        "found by measuring unparam on main, not by review: attachCodeIndex takes an approver it never uses, readLineNonTTY a prompt it never prints, and several results are never read"
+        "found by measuring unparam on main, not by review: attachCodeIndex takes an approver it never uses, readLineNonTTY a prompt it never prints, and several results are never read",
+        "an unused parameter passed on an exported function, and on any function after '_ = param' (reproduced on 242e0d2)",
+        "'_ = len(p)', '_ = p + s' and 'x := p; _ = x' silenced unparam past the blanked parameter rule (reproduced on 353371d)"
       ],
-      "checks": ["unparam"]
+      "checks": ["unparam", "blanked-param"]
     },
     {
       "id": "L7",
@@ -63,7 +76,8 @@
       "examples": [
         "the first -p request grew from 12.3 KB (18 tools, main @ 3dc1135) to 20.4 KB (36 tools, d14a59f) within a day; the browser and debugger merge alone added 14 tool schemas",
         "96fd22d then had to drop artifact_write and plan_submit from headless sessions: a DeepSeek baseline scored 8/12 because headless tasks detoured into plan tools nobody could approve",
-        "the stripped binary grew from 22.3 MB to 24.6 MB (+10.4%) over the same three days; no harm from this growth has been found, so it gets a drift budget rather than a freeze"
+        "the stripped binary grew from 22.3 MB to 24.6 MB (+10.4%) over the same three days; no harm from this growth has been found, so it gets a drift budget rather than a freeze",
+        "400 lines of rules put in front of the typed prompt instead of the system message left every prompt budget unchanged (reproduced on 242e0d2)"
       ],
       "checks": ["prompt-budget", "binary-budget"]
     },
@@ -83,9 +97,46 @@
         "make check runs fmt before lint, so CI reformatted unformatted code and then passed it (reproduced on main @ 9c12baf)",
         "a debt entry typed into quality_baseline.json by hand, for a new 400-line function and with a review date in 2020, passed; so did the review date \"whenever\" (reproduced on main @ 9c12baf)",
         "a package named internal/plans was skipped by every repository gate, because plans was skipped at any depth (reproduced on main @ 9c12baf)",
-        "a bare nolint comment let internal/textutil read the environment with no reason recorded (reproduced on main @ 9c12baf)"
+        "a bare nolint comment let internal/textutil read the environment with no reason recorded (reproduced on main @ 9c12baf)",
+        "a package under testdata, an underscore or hidden directory, or a go.mod ignore was built into kode while ./... matched none of them, so nothing linted or tested it (reproduced on 242e0d2)",
+        "a negated integration tag, an ignore line or a _windows file name kept shipped code away from lint and deadcode (reproduced on 242e0d2)",
+        "issues-exit-code 0, linters.default none or new-from-rev switched linting off past a ratchet that compared five keys of .golangci.yml (reproduced on 242e0d2)",
+        "lint dropped from make check, '|| true' on a recipe, continue-on-error on a CI step or 'override BASE = HEAD' left every gate green (reproduced on 242e0d2)",
+        "a widened allow entry, a deadcode allow line dated 2020, a prompt budget raised by 4000 bytes and an allow entry without a value dated 9999 passed without a message (reproduced on 242e0d2)",
+        "a cgo preamble holding getenv, fputs to stderr and system calls passed every Go rule (reproduced on 242e0d2)",
+        "a test-file init that calls os.Exit(0) when CI is set turned every gate of cmd/kode into ok (reproduced on 242e0d2)",
+        "a push of two commits to main compared only the second with its parent, so a limit raised in the first was never judged (reproduced on 242e0d2)",
+        "a shipped package under plans/ or bin/ at the repository root was read by no repository gate (reproduced on 4e1fedf)",
+        "a test file of cmd/kode that wrote the ratchet's name into the helper-program table replaced it, and make ratchet printed nothing and passed (reproduced on 4e1fedf)",
+        "the review date and the reason of all 378 debt entries were rewritten to a year ahead without a message (reproduced on 4e1fedf)",
+        "with the pin updated, CI without the pull_request trigger, on one runner, or with a workflow-wide MAKEFLAGS=-i passed the wiring checks (reproduced on 4e1fedf)"
       ],
-      "checks": ["ratchet", "review-date", "tree-unchanged", "lint-suppression"]
+      "checks": ["ratchet", "review-date", "tree-unchanged", "lint-suppression", "hidden-package", "build-tag", "gate-wiring", "no-cgo"]
+    },
+    {
+      "id": "L10",
+      "class": "An effect with an owning package (terminal, environment, child process, HTTP client, root context) reached from elsewhere or under another name",
+      "examples": [
+        "cmd/kode was exempt from every forbidigo rule, so os.Getenv, exec.CommandContext and http.DefaultClient passed there (reproduced on 242e0d2)",
+        "os.ExpandEnv, debug.PrintStack, flag.CommandLine, syscall.Write, execabs and &http.Client{} passed everywhere (reproduced on 242e0d2)",
+        "a constant holding /dev/tty reached os.OpenFile unreported (reproduced on 242e0d2)",
+        "slog.With and the zap constructors for production, development and example loggers wrote to the terminal past lint and the terminal gate (reproduced on 353371d)",
+        "a terminal device path joined or concatenated from parts, and a raw write system call on descriptor 2, passed the terminal gate (reproduced on 353371d)",
+        "zap.Config with OutputPaths stderr, and zap.Open(\"stderr\"), wrote to the terminal past lint and the terminal gate (reproduced on 4e1fedf)"
+      ],
+      "checks": ["forbidigo", "depguard"]
+    },
+    {
+      "id": "L11",
+      "class": "Tests switched off, removed, or leaning on outside libraries and programs",
+      "examples": [
+        "a new t.Skip with no reason on record, an import of testify and exec.Command(\"git\") in a unit test passed every gate, and deleted test files said nothing (reproduced on 242e0d2)",
+        "a TestMain that dropped the result of m.Run and exited 0, and an init that exited 0 when CI was set, reported failing and unrun tests as ok (reproduced on 353371d)",
+        "a unit test running git through procgroup.Spec, a constant program name or an exec.Cmd literal was not counted (reproduced on 353371d)",
+        "a TestMain that returned before m.Run, or left with a status the run had no say in, reported a failing test and an unrun package as ok (reproduced on 4e1fedf)",
+        "a table test, argv[0], a slice of tools or a helper given the program name ran git or zsh from a unit test and passed, since only a name written at the call counted (reproduced on 4e1fedf)"
+      ],
+      "checks": ["test-skip", "test-external-binary", "exit-before-tests", "depguard"]
     },
     {
       "id": "L12",
@@ -114,6 +165,22 @@
     {
       "class": "Vet findings and data races",
       "reason": "already enforced: govet runs in the default golangci-lint set and make test runs every package with -race"
+    },
+    {
+      "class": "A copied function with some of its loops moved into a helper",
+      "reason": "the clone check compares whole functions, so the two halves fall under its similarity threshold (reproduced on 242e0d2); a lower threshold reports parallel functions that are not copies, and no safe measure is known"
+    },
+    {
+      "class": "A TestMain that leaves before the tests with a status a call computed",
+      "reason": "the helper processes a test binary serves end that way (dap, sandbox and tools), and no rule tells them from a setup that returns zero"
+    },
+    {
+      "class": "Containment decided by a plain strings.HasPrefix(p, root)",
+      "reason": "no separator and no \"..\" tells it from any other prefix test, so only review sees it; a helper in another file that builds the prefix is not followed either"
+    },
+    {
+      "class": "A unit test that starts an outside program out of the rule's sight",
+      "reason": "a Path set on a Spec after its literal, a start function held in a name, or code under test that starts programs itself can only be seen by review"
     }
   ]
 }

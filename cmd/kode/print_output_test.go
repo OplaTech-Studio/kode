@@ -1069,3 +1069,64 @@ func TestStructuredPrintKeepsOrdinaryModelTextAndRedactsRealKeys(t *testing.T) {
 		}
 	}
 }
+
+// Nobody said no when -p refuses a read outside the workspace, so the run goes
+// on to its answer, whichever agent asked.
+func TestPrintRunAnswersAfterAutomaticExternalReadDenial(t *testing.T) {
+	t.Parallel()
+
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	if err := os.WriteFile(outside, []byte("outside the workspace\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	toolCall := func(name string, args map[string]string) []string {
+		encoded, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		quoted, err := json.Marshal(string(encoded))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []string{
+			`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"` +
+				name + `","arguments":` + string(quoted) + `}}]}}]}`,
+			`data: [DONE]`,
+		}
+	}
+	read := toolCall("read_file", map[string]string{"path": outside})
+
+	for _, tc := range []struct {
+		name  string
+		turns [][]string
+	}{
+		{"main agent", [][]string{read}},
+		{"explore_codebase", [][]string{toolCall("explore_codebase", map[string]string{"query": "q"}), read}},
+		{"task", [][]string{toolCall("task", map[string]string{"description": "d", "prompt": "p"}), read}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := newFakeSSEServer(t, func(turn int, _ int) []string {
+				if turn <= len(tc.turns) {
+					return tc.turns[turn-1]
+				}
+				return []string{`data: {"choices":[{"delta":{"content":"FINAL ANSWER"}}]}`, `data: [DONE]`}
+			})
+			homeDir, repoDir := newBashModeRepo(t, srv.URL)
+
+			var stdout, stderr bytes.Buffer
+			err := runApp(context.Background(), cliOptions{
+				CWD:          repoDir,
+				HomeDir:      homeDir,
+				PrintPrompt:  "hi",
+				OutputFormat: "text",
+			}, strings.NewReader(""), &stdout, &stderr)
+			if err != nil || strings.TrimSpace(stdout.String()) != "FINAL ANSWER" {
+				t.Fatalf("runApp = %v, stdout %q, stderr:\n%s", err, stdout.String(), stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "denied reading") {
+				t.Errorf("the refusal is not reported on stderr:\n%s", stderr.String())
+			}
+		})
+	}
+}

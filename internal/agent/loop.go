@@ -30,6 +30,9 @@ const (
 	interruptedNote           = "[interrupted]"
 	declinedNote              = "[stopped: a tool action was not approved]"
 	cutOffNote                = "[reply cut off: output token limit reached]"
+	// stopFeedbackHeader starts the user message that carries a Stop hook's
+	// feedback. Saved sessions hold it, so its bytes must not change.
+	stopFeedbackHeader = "[hook blocked stop; address the feedback below before finishing]\n"
 )
 
 var errTruncatedArguments = errors.New("arguments are not a valid JSON object, likely truncated because the reply hit " +
@@ -610,9 +613,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			Images:  slices.Clone(images),
 		})
 	}
-	if dropped := ageOutImages(workHistory, imageKeepUserTurns); dropped > 0 {
-		l.session.budget.forgetTokens(dropped * imageTokenEstimate)
-	}
+	l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
 
 	// workHistory only ever grows by whole steps (an assistant message with all
 	// of its tool results), so it is valid to commit at any return.
@@ -735,7 +736,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 				if stopDec.Blocked && stopBlocks < maxStopHookBlocksPerTurn && step < l.maxSteps {
 					stopBlocks++
 					stopHookActive = true
-					feedback := "[hook blocked stop; address the feedback below before finishing]\n" + stopDec.Reason
+					feedback := stopFeedbackHeader + stopDec.Reason
 					workHistory = append(workHistory, finalMsg, llm.Message{Role: llm.RoleUser, Content: feedback})
 					continue
 				}
@@ -783,10 +784,30 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 				Images:  attachImages,
 			})
 			if len(attachImages) > 0 {
-				ageOutImages(workHistory, imageKeepUserTurns)
+				l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
 			}
 		}
 	}
+}
+
+// opensTurn reports whether history[i] is the message a user turn starts with.
+// The loop adds user messages inside a turn too: text sent mid-turn and tool
+// images follow a tool result, and Stop-hook feedback carries its header. A
+// finished or failed turn always ends on an assistant message.
+func opensTurn(history []llm.Message, i int) bool {
+	return history[i].Role == llm.RoleUser &&
+		(i == 0 || history[i-1].Role != llm.RoleTool) &&
+		!strings.HasPrefix(history[i].Content, stopFeedbackHeader)
+}
+
+// currentTurnStart returns the index where the newest turn starts, or -1.
+func currentTurnStart(history []llm.Message) int {
+	for i := len(history) - 1; i >= 0; i-- {
+		if opensTurn(history, i) {
+			return i
+		}
+	}
+	return -1
 }
 
 // checkImages refuses images the model cannot take or that break the
@@ -814,27 +835,33 @@ func (l *Loop) checkImages(images []llm.Image) error {
 	return nil
 }
 
-// imageKeepUserTurns is how many of the newest user messages keep their
-// images; older ones lose them when a new turn starts.
-const imageKeepUserTurns = 2
+// imageKeep is how many of the newest turns keep their prompt's images, and
+// how many of the newest images added inside those turns (by tools) stay.
+const imageKeep = 2
 
 // AgedImagesNote is appended to a user message whose images were dropped, so
 // the model knows its [Image #N] placeholders no longer come with a picture.
 const AgedImagesNote = "\n[images no longer attached]"
 
-// ageOutImages drops the images of every user message older than the newest
-// keep user messages, in place, and returns how many it dropped. It runs once
-// per turn, when the new user message is added, so a message's images leave
-// the prompt exactly once: the prompt cache from that message on is lost at
-// that one step instead of every image staying in every later request.
-// Stored sessions save the history without them too.
-func ageOutImages(history []llm.Message, keep int) int {
-	dropped, seen := 0, 0
+// ageOutImages drops, in place, the images that are no longer kept and returns
+// how many it dropped. It runs when a turn starts and when a tool adds an
+// image. A message's images leave the prompt exactly once: the prompt cache
+// from that message on is lost at that one step instead of every image staying
+// in every later request. Stored sessions save the history without them too.
+func ageOutImages(history []llm.Message) int {
+	dropped, turns, shots := 0, 0, 0
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != llm.RoleUser {
 			continue
 		}
-		if seen++; seen <= keep || len(history[i].Images) == 0 {
+		newer := turns
+		if opensTurn(history, i) {
+			turns++
+		} else if len(history[i].Images) > 0 {
+			newer = max(newer, shots)
+			shots++
+		}
+		if newer < imageKeep || len(history[i].Images) == 0 {
 			continue
 		}
 		dropped += len(history[i].Images)
@@ -1061,6 +1088,16 @@ func (l *Loop) runParallelSlice(
 	sem := make(chan struct{}, max(1, concurrency))
 	var wg sync.WaitGroup
 	var mu sync.Mutex
+	// Every call leaves a result or an error behind: one with neither would be
+	// committed to the session as an empty message.
+	giveUp := func(cause error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err == nil {
+			err = cause
+			cancel()
+		}
+	}
 
 	for slot := start; slot < end; slot++ {
 		wg.Go(func() {
@@ -1069,6 +1106,7 @@ func (l *Loop) runParallelSlice(
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-groupCtx.Done():
+				giveUp(groupCtx.Err())
 				return
 			}
 
@@ -1082,15 +1120,12 @@ func (l *Loop) runParallelSlice(
 			}
 
 			res, runErr := l.runTool(groupCtx, tc, events[slot], hooks)
-			mu.Lock()
-			defer mu.Unlock()
 			if runErr != nil {
-				if err == nil {
-					err = runErr
-					cancel()
-				}
+				giveUp(runErr)
 				return
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			// Each goroutine writes only its own slot, so results keep the
 			// original tool_call_id order.
 			results[slot] = toolMessage(tc.ID, res)

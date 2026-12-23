@@ -9,14 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -32,7 +34,15 @@ const (
 
 	maxCapturedOutputLines = 64
 	maxCapturedOutputBytes = 16 << 10
+	maxCapturedLineBytes   = 512
+
+	// exitProbeInterval is how often a wait for the target asks whether it
+	// has exited without the adapter saying so.
+	exitProbeInterval = 200 * time.Millisecond
 )
+
+// exitedRefusal is how Delve refuses a request about a process that has exited.
+var exitedRefusal = regexp.MustCompile(`has exited with status (-?\d+)`)
 
 var errClientClosed = errors.New("dap client is closed")
 
@@ -183,6 +193,10 @@ type Client struct {
 	outMu      sync.Mutex
 	outputTail []string
 	outputSize int
+	// outputOpen says that no newline has ended the last line yet.
+	outputOpen     bool
+	outputCategory string
+	outputDropped  int
 
 	closeOnce sync.Once
 	done      chan struct{}
@@ -222,12 +236,32 @@ func (c *Client) State() RuntimeState {
 	return c.state
 }
 
-// OutputTail returns recent adapter/target output lines captured from output events.
-func (c *Client) OutputTail() string {
+// takeOutput returns the lines printed since it was last called, the recent ones
+// with long ones cut, after a note of how many older ones were dropped.
+func (c *Client) takeOutput() string {
 	c.outMu.Lock()
-	lines := slices.Clone(c.outputTail)
+	lines := c.outputTail
+	dropped := c.outputDropped
+	c.outputTail, c.outputSize, c.outputDropped, c.outputOpen = nil, 0, 0, false
 	c.outMu.Unlock()
-	return strings.TrimSpace(strings.Join(lines, "\n"))
+	for i, line := range lines {
+		if len(line) > maxCapturedLineBytes {
+			lines[i] = textutil.TruncateUTF8(line, maxCapturedLineBytes) + "..."
+		}
+	}
+	tail := strings.TrimSpace(strings.Join(lines, "\n"))
+	if dropped > 0 {
+		tail = fmt.Sprintf("[%d earlier line(s) dropped]\n%s", dropped, tail)
+	}
+	return tail
+}
+
+// withOutput appends the output no result has shown yet, if any, to body.
+func (c *Client) withOutput(body string) string {
+	if tail := c.takeOutput(); tail != "" {
+		return body + "\nrecent output:\n" + tail
+	}
+	return body
 }
 
 // MarkRunning clears Paused before sending a resume/step/configurationDone
@@ -245,6 +279,9 @@ func (c *Client) MarkRunning() uint64 {
 // WaitStateSince blocks until a stopped, terminated, or exited event arrives
 // with Seq > sinceSeq, or until ctx expires or the adapter disconnects.
 func (c *Client) WaitStateSince(ctx context.Context, sinceSeq uint64) (RuntimeState, error) {
+	probe := time.NewTicker(exitProbeInterval)
+	defer probe.Stop()
+	sawExit := false
 	for {
 		c.stateMu.Lock()
 		st := c.state
@@ -260,6 +297,15 @@ func (c *Client) WaitStateSince(ctx context.Context, sinceSeq uint64) (RuntimeSt
 
 		select {
 		case <-ch:
+		case <-probe.C:
+			if code, exited := c.heldBackExit(ctx); exited {
+				// Recorded on the second sighting, which leaves the last
+				// output time to arrive.
+				if sawExit {
+					c.noteExit(code)
+				}
+				sawExit = true
+			}
 		case <-c.done:
 			c.stateMu.Lock()
 			final := c.state
@@ -272,6 +318,55 @@ func (c *Client) WaitStateSince(ctx context.Context, sinceSeq uint64) (RuntimeSt
 			return st, ctx.Err()
 		}
 	}
+}
+
+// heldBackExit asks for a stack to learn whether the target has exited while
+// the adapter still holds its exited event back: Delve sends that event only
+// once every process holding the target's output, a child of it for one, has
+// closed it.
+func (c *Client) heldBackExit(ctx context.Context) (int, bool) {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, _, err := c.StackTrace(ctx, 1, 1)
+	if err == nil {
+		return 0, false
+	}
+	match := exitedRefusal.FindStringSubmatch(err.Error())
+	if match == nil {
+		return 0, false
+	}
+	code, err := strconv.Atoi(match[1])
+	return code, err == nil
+}
+
+// settledState is State, asking the adapter about a program that looks running:
+// when a held back exit comes after the last wait, nothing else records it.
+func (c *Client) settledState(ctx context.Context) RuntimeState {
+	st := c.State()
+	if st.Paused || st.Terminated || st.Exited {
+		return st
+	}
+	if _, exited := c.heldBackExit(ctx); !exited {
+		return st
+	}
+	// The wait records it, once the last output had time to arrive.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	st, _ = c.WaitStateSince(ctx, st.Seq)
+	return st
+}
+
+// noteExit records that the target exited with code and wakes the waiters.
+func (c *Client) noteExit(code int) {
+	c.stateMu.Lock()
+	c.state.Seq++
+	c.state.Paused = false
+	c.state.Exited = true
+	c.state.ExitCode = code
+	oldCh := c.stateNotify
+	c.stateNotify = make(chan struct{})
+	c.stateMu.Unlock()
+	close(oldCh)
 }
 
 // Initialize sends the DAP initialize request and waits for capabilities.
@@ -694,16 +789,7 @@ func (c *Client) dispatchEvent(msg Message) {
 			ExitCode int `json:"exitCode"`
 		}
 		_ = json.Unmarshal(msg.Body, &body)
-
-		c.stateMu.Lock()
-		c.state.Seq++
-		c.state.Paused = false
-		c.state.Exited = true
-		c.state.ExitCode = body.ExitCode
-		oldCh := c.stateNotify
-		c.stateNotify = make(chan struct{})
-		c.stateMu.Unlock()
-		close(oldCh)
+		c.noteExit(body.ExitCode)
 
 	case "output":
 		var body struct {
@@ -711,28 +797,40 @@ func (c *Client) dispatchEvent(msg Message) {
 			Output   string `json:"output"`
 		}
 		if json.Unmarshal(msg.Body, &body) == nil && body.Output != "" && body.Category != "telemetry" {
-			c.recordOutput(body.Output)
+			c.recordOutput(body.Category, body.Output)
 		}
 	}
 }
 
-func (c *Client) recordOutput(raw string) {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	norm = strings.TrimRight(norm, "\n")
-	if strings.TrimSpace(norm) == "" {
-		return
-	}
+// recordOutput keeps the tail of the output. A line may arrive in several
+// events, so text goes on with the last line of its category until a newline
+// ends it.
+func (c *Client) recordOutput(category, raw string) {
 	c.outMu.Lock()
 	defer c.outMu.Unlock()
-	for line := range strings.SplitSeq(norm, "\n") {
-		if len(line) > 512 {
-			line = line[:512] + "..."
+	for piece := range strings.SplitAfterSeq(raw, "\n") {
+		if piece == "" {
+			continue
 		}
+		line, ended := strings.CutSuffix(piece, "\n")
+		if c.outputOpen && c.outputCategory == category {
+			last := len(c.outputTail) - 1
+			line = c.outputTail[last] + line
+			c.outputSize -= len(c.outputTail[last])
+			c.outputTail = c.outputTail[:last]
+		}
+		if ended {
+			line = strings.TrimSuffix(line, "\r")
+		}
+		// Room to spare, so takeOutput still sees that a long line was cut.
+		line = textutil.TruncateUTF8(line, maxCapturedLineBytes+utf8.UTFMax)
 		c.outputTail = append(c.outputTail, line)
 		c.outputSize += len(line)
+		c.outputOpen, c.outputCategory = !ended, category
 		for len(c.outputTail) > maxCapturedOutputLines || (c.outputSize > maxCapturedOutputBytes && len(c.outputTail) > 1) {
 			c.outputSize -= len(c.outputTail[0])
 			c.outputTail = c.outputTail[1:]
+			c.outputDropped++
 		}
 	}
 }

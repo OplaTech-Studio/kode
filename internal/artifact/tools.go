@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -164,7 +165,7 @@ func (t *writeTool) importMedia(a writeArgs) (Meta, error) {
 	if rel == "." || filepath.IsAbs(rel) {
 		return Meta{}, errors.New("media needs a workspace-relative path")
 	}
-	f, err := t.opts.WorkspaceRoot.Open(rel)
+	f, err := t.opts.WorkspaceRoot.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0) // a FIFO must not block
 	if err != nil {
 		return Meta{}, fmt.Errorf("open %s: %w", rel, err)
 	}

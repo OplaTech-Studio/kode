@@ -1,0 +1,140 @@
+package dap
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// StopTool handles the debug_stop tool call.
+func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
+	if m == nil {
+		return errorOutput("debugger manager is not initialized"), nil
+	}
+	if denied := m.checkModeAllowed(ctx, "debug_stop"); denied != nil {
+		return *denied, nil
+	}
+	if m.disabled != "" {
+		return errorOutput(m.disabled), nil
+	}
+
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+
+	// How the target ended is read before the teardown, which ends it itself.
+	var rt RuntimeState
+	m.mu.Lock()
+	cur := m.session
+	m.mu.Unlock()
+	if cur != nil {
+		rt = cur.client.settledState(ctx)
+	}
+
+	sess := m.stopCurrent()
+	if sess == nil {
+		return tools.CallOutput{
+			Content: "no active debug session",
+			Summary: "already stopped",
+		}, nil
+	}
+	body := "debug session stopped and debuggee process group terminated"
+	if rt.Terminated || rt.Exited {
+		body = "debug session stopped: " + howItEnded(rt)
+	}
+	content := sess.client.withOutput(body)
+	if content != body {
+		content = wrapUntrustedDebuggerOutput("stopped_session", content)
+	}
+	return tools.CallOutput{Content: content, Summary: "stopped"}, nil
+}
+
+// Stop disconnects and kills the active debug session (if any) and clears the
+// UI pause block. It returns true when an active session was stopped.
+func (m *Manager) Stop(_ context.Context) (bool, error) {
+	if m == nil {
+		return false, nil
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	return m.stopCurrent() != nil, nil
+}
+
+// stopCurrent tears down the active session, if any, and returns it. The caller
+// holds opMu.
+func (m *Manager) stopCurrent() *activeSession {
+	m.mu.Lock()
+	sess := m.detachSessionLocked()
+	m.mu.Unlock()
+
+	m.publishPause(ui.DebugPauseState{})
+	m.teardownSession(sess)
+	return sess
+}
+
+func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int, *tools.CallOutput) {
+	m.mu.Lock()
+	sess := m.session
+	m.mu.Unlock()
+	var rt RuntimeState
+	if sess != nil {
+		rt = sess.client.settledState(ctx)
+		// An ended target is reported also when the adapter is gone with it.
+		if rt.Terminated || rt.Exited {
+			out := m.finishSession(sess, rt, "debug session has already exited")
+			out.IsError = true
+			return nil, 0, &out
+		}
+	}
+	if sess == nil || sess.client.Dead() {
+		out := errorOutput("no active debug session (call debug_start first)")
+		return nil, 0, &out
+	}
+	if !rt.Paused {
+		out := errorOutput("debug target is not paused at a breakpoint or step")
+		return nil, 0, &out
+	}
+	threadID := rt.ThreadID
+	if threadID <= 0 {
+		tCtx, cancel := context.WithTimeout(ctx, m.callWait)
+		threads, err := sess.client.Threads(tCtx)
+		cancel()
+		if err == nil && len(threads) > 0 {
+			threadID = threads[0].ID
+		} else {
+			threadID = 1
+		}
+	}
+	return sess, threadID, nil
+}
+
+// finishSession tears down a session whose target has ended and returns how it
+// ended, after label, with the output it printed.
+func (m *Manager) finishSession(sess *activeSession, rt RuntimeState, label string) tools.CallOutput {
+	m.cleanupFinishedSession(sess)
+	return tools.CallOutput{
+		Content: wrapUntrustedDebuggerOutput("exited", sess.client.withOutput(label+": "+howItEnded(rt))),
+		Summary: fmt.Sprintf("exited (%d)", rt.ExitCode),
+	}
+}
+
+func howItEnded(rt RuntimeState) string {
+	if rt.Exited {
+		return fmt.Sprintf("target exited with code %d", rt.ExitCode)
+	}
+	return "target exited"
+}
+
+func (m *Manager) cleanupFinishedSession(sess *activeSession) {
+	m.mu.Lock()
+	current := m.session == sess
+	if current {
+		_ = m.detachSessionLocked()
+	}
+	m.mu.Unlock()
+	if current {
+		m.publishPause(ui.DebugPauseState{})
+	}
+	m.teardownSession(sess)
+}

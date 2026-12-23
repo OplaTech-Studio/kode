@@ -238,37 +238,45 @@ func TestStreamOutputHookRunsBeforeFirstPrintedRow(t *testing.T) {
 	}
 }
 
-func TestMarkdownLongLinesRenderInLinearTime(t *testing.T) {
-	t.Parallel()
-
-	// Generous bounds: the old renderer took seconds on these inputs; this
-	// also holds under -race on a loaded machine.
-	const limit = 2 * time.Second
-	render := func(src string) time.Duration {
+// assertLinearTime fails when one large input costs far more than the same
+// bytes in sixteen parts, as work that grows faster than the input does. Both
+// sides are equal work, so a slow or busy machine slows them alike, which a
+// time limit or one short run cannot promise. Callers run alone, not parallel.
+func assertLinearTime(t *testing.T, name string, input func(scale int) string, render func(src string)) {
+	t.Helper()
+	small, large := input(1), input(16)
+	timed := func(src string, times int) time.Duration {
 		start := time.Now()
-		_ = renderMD(src, false, 80, 4)
+		for range times {
+			render(src)
+		}
 		return time.Since(start)
 	}
-	var mixed strings.Builder
-	for _, unit := range []string{" _a", "*a ", "[a", "``a", "~~a ", "\\*", "a**"} {
-		mixed.WriteString(strings.Repeat(unit, (15<<10)/len(unit)) + "\n")
-	}
-	cases := map[string]string{
-		"single word":         strings.Repeat("Zm9v", 32<<10),
-		"underscore line":     strings.Repeat(" _a", (128<<10)/3),
-		"markdown-size lines": mixed.String(),
-	}
-	for name, src := range cases {
-		if d := render(src); d > limit {
-			t.Errorf("%s: %v for %d KiB, want under %v", name, d, len(src)>>10, limit)
+	var parts, whole time.Duration
+	for range 3 { // a busy machine may spoil one measurement, hardly all three
+		parts, whole = timed(small, 16), timed(large, 1)
+		if whole <= 3*parts {
+			return
 		}
 	}
+	t.Errorf("%s: render time grows faster than linear: %v for %d KiB in sixteen parts, %v in one", name, parts, len(large)>>10, whole)
+}
 
-	// Four times the input takes roughly four times as long, not sixteen.
-	small, large := strings.Repeat("Zm9v _a ", 4<<10), strings.Repeat("Zm9v _a ", 16<<10)
-	ts, tl := render(small), render(large)
-	if tl > 10*ts+50*time.Millisecond {
-		t.Errorf("render time grows faster than linear: %v for 32 KiB, %v for 128 KiB", ts, tl)
+func TestMarkdownLongLinesRenderInLinearTime(t *testing.T) {
+	render := func(src string) { _ = renderMD(src, false, 80, 4) }
+	for name, input := range map[string]func(scale int) string{
+		"single word":     func(scale int) string { return strings.Repeat("Zm9v", scale*(2<<10)) },
+		"underscore line": func(scale int) string { return strings.Repeat(" _a", scale*(8<<10)/3) },
+		"short words":     func(scale int) string { return strings.Repeat("Zm9v _a ", scale*(1<<10)) },
+		"markdown-size lines": func(scale int) string {
+			var mixed strings.Builder
+			for _, unit := range []string{" _a", "*a ", "[a", "``a", "~~a ", "\\*", "a**"} {
+				mixed.WriteString(strings.Repeat(unit, scale*(1<<10)/len(unit)) + "\n")
+			}
+			return mixed.String()
+		},
+	} {
+		assertLinearTime(t, name, input, render)
 	}
 }
 

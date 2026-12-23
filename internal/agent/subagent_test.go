@@ -1028,3 +1028,218 @@ func TestSubagentTokensSumEveryRequestOfTheSubagent(t *testing.T) {
 		t.Fatalf("progress and finished tokens = %v, want the running total %v", tokens, want)
 	}
 }
+
+// askHooks answers PreToolUse for the named tools with "ask", as a user hook
+// that prints {"decision":"ask"} does. Only the methods a sub-agent call
+// reaches are implemented.
+type askHooks struct {
+	agent.LifecycleHooks
+	asks    []string
+	updated json.RawMessage
+	posted  []string
+}
+
+func (h *askHooks) PreToolUse(_ context.Context, _, tool, _ string, _ json.RawMessage) (agent.HookDecision, error) {
+	if !slices.Contains(h.asks, tool) {
+		return agent.HookDecision{}, nil
+	}
+	return agent.HookDecision{ForceAsk: "sub-agents need my ok", UpdatedInput: h.updated}, nil
+}
+
+func (h *askHooks) PostToolUse(_ context.Context, _, tool, _ string, _ json.RawMessage, _ string, _ bool) (string, error) {
+	h.posted = append(h.posted, tool)
+	return "", nil
+}
+
+func (*askHooks) SubagentStop(context.Context, string, bool, string) (agent.HookDecision, error) {
+	return agent.HookDecision{}, nil
+}
+
+const askedSubagentArgs = `{"description":"old label","prompt":"p","query":"old query"}`
+
+type askedCall struct {
+	name      string
+	confirm   bool
+	answer    *agent.ToolResult
+	updated   string
+	wantRuns  int
+	wantLabel string
+}
+
+func TestPreToolUseAskHoldsForSubagentTools(t *testing.T) {
+	t.Parallel()
+
+	for _, tool := range []string{"task", "explore_codebase"} {
+		for _, tc := range []askedCall{
+			{name: "nobody to ask"},
+			{name: "declined", confirm: true, answer: &agent.ToolResult{Content: "not approved", IsError: true, UserRejected: true}, wantLabel: "old"},
+			{name: "approved", confirm: true, wantRuns: 1, wantLabel: "old"},
+			{
+				name: "approved rewritten call", confirm: true, wantRuns: 1, wantLabel: "new",
+				updated: `{"description":"new label","prompt":"p","query":"new query"}`,
+			},
+		} {
+			t.Run(tool+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				checkAskedSubagentCall(t, tool, tc)
+			})
+		}
+	}
+}
+
+func checkAskedSubagentCall(t *testing.T, tool string, tc askedCall) {
+	t.Helper()
+	child := &scriptedLoopClient{steps: []scriptedStep{textResp("child ran")}}
+	hooks := &askHooks{asks: []string{tool}, updated: json.RawMessage(tc.updated)}
+	var asked []string
+	opts := agent.SubagentOptions{Router: newFakeModelRouter(child, nil, 100000), LifecycleHooks: hooks}
+	if tc.confirm {
+		opts.ConfirmHookAsk = func(_ context.Context, name, label, reason string) (*agent.ToolResult, error) {
+			asked = append(asked, name+"|"+label+"|"+reason)
+			return tc.answer, nil
+		}
+	}
+	exec := agent.NewExecutorWithSubagents(&fakeToolExecutor{}, opts)
+
+	res, err := exec.Execute(context.Background(), tool, json.RawMessage(askedSubagentArgs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(child.reqs) != tc.wantRuns || len(hooks.posted) != tc.wantRuns {
+		t.Fatalf("sub-agent made %d requests and PostToolUse ran for %v, want %d of each; result %+v", len(child.reqs), hooks.posted, tc.wantRuns, res)
+	}
+	if rejected := tc.answer != nil; res.UserRejected != rejected {
+		t.Errorf("result = %+v, want UserRejected %v", res, rejected)
+	}
+	if !tc.confirm {
+		if !res.IsError || !strings.Contains(res.Content, "requires interactive approval") || !strings.Contains(res.Content, "sub-agents need my ok") {
+			t.Fatalf("result = %+v, want a refusal naming the hook's reason", res)
+		}
+		return
+	}
+	if len(asked) != 1 || !strings.HasPrefix(asked[0], tool+"|") || !strings.Contains(asked[0], tc.wantLabel) ||
+		!strings.HasSuffix(asked[0], "|sub-agents need my ok") {
+		t.Fatalf("asked = %q, want one question about the %s call as it will run (%q)", asked, tool, tc.wantLabel)
+	}
+}
+
+func TestPreToolUseAskHoldsForExploreInsideATask(t *testing.T) {
+	t.Parallel()
+
+	taskClient := &scriptedLoopClient{steps: []scriptedStep{
+		toolResp(llm.ToolCall{ID: "x", Name: "explore_codebase", Arguments: `{"query":"q"}`}),
+		textResp("could not explore"),
+	}}
+	explorer := &scriptedLoopClient{}
+	exec := agent.NewExecutorWithSubagents(&fakeToolExecutor{}, agent.SubagentOptions{
+		Router:         newFakeModelRouter(taskClient, explorer, 100000),
+		LifecycleHooks: &askHooks{asks: []string{"explore_codebase"}},
+	})
+	if _, err := exec.Execute(context.Background(), "task", json.RawMessage(askedSubagentArgs)); err != nil {
+		t.Fatal(err)
+	}
+	if len(explorer.reqs) != 0 || len(taskClient.reqs) != 2 {
+		t.Fatalf("explorer made %d requests and the task %d, want 0 and 2", len(explorer.reqs), len(taskClient.reqs))
+	}
+	last := taskClient.reqs[1].Messages
+	if got := last[len(last)-1]; !strings.Contains(got.Content, "requires interactive approval") {
+		t.Fatalf("the task was told %q, want the refusal", got.Content)
+	}
+}
+
+// runChildScript runs a sub-agent tool whose child model follows steps and
+// whose read_file answers with read, with a cap of two steps.
+func runChildScript(t *testing.T, tool, args string, read agent.ToolResult, steps ...scriptedStep) agent.ToolResult {
+	t.Helper()
+	newExec := func() *fakeToolExecutor {
+		return &fakeToolExecutor{tools: map[string]fakeTool{"read_file": simpleTool("read_file", agent.ToolRiskReadOnly,
+			func(context.Context, json.RawMessage) (agent.ToolResult, error) { return read, nil })}}
+	}
+	exec := agent.NewExecutorWithSubagents(newExec(), agent.SubagentOptions{
+		Router:          newFakeModelRouter(&scriptedLoopClient{steps: steps}, nil, 100000),
+		TaskMaxSteps:    2,
+		ExploreMaxSteps: 2,
+		WorktreeFactory: func(context.Context, string, *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
+			return newExec(), "/wt", nil, nil
+		},
+	})
+	res, err := exec.Execute(context.Background(), tool, json.RawMessage(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+// A sub-agent that ends without a final answer must say so to its parent, in
+// the content too: a provider never receives IsError.
+func TestSubagentThatDidNotFinishSaysSo(t *testing.T) {
+	t.Parallel()
+
+	call := llm.ToolCall{ID: "a", Name: "read_file", Arguments: `{}`}
+	capped := func(text string) []scriptedStep {
+		last := toolResp(call)
+		last.resp.Message.Content = text
+		return []scriptedStep{toolResp(call), last}
+	}
+	cut := textResp("Half of the answ")
+	cut.resp.FinishReason = "length"
+
+	for _, tool := range []string{"task", "explore_codebase"} {
+		for _, tc := range []struct {
+			name  string
+			steps []scriptedStep
+			want  []string
+		}{
+			{"step cap with text", capped("Now I will update the callers."), []string{"Now I will update the callers.", "maximum 2 steps"}},
+			{"step cap without text", capped(""), []string{"maximum 2 steps"}},
+			{"long reply at the step cap", capped(strings.Repeat("x", 20<<10)), []string{"maximum 2 steps"}},
+			{"reply cut off", []scriptedStep{cut}, []string{"Half of the answ", "cut off"}},
+			{"empty reply", []scriptedStep{textResp("")}, []string{"the reply was empty"}},
+		} {
+			t.Run(tool+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				res := runChildScript(t, tool, `{"description":"d","prompt":"migrate","query":"q"}`, agent.ToolResult{Content: "body"}, tc.steps...)
+				if !res.IsError || res.UserRejected || !strings.HasSuffix(res.Summary, ", did not finish") {
+					t.Fatalf("result = IsError %v UserRejected %v Summary %q, want an unfinished sub-agent", res.IsError, res.UserRejected, res.Summary)
+				}
+				for _, want := range append(tc.want, "did not finish") {
+					if strings.Count(res.Content, want) != 1 {
+						t.Errorf("content should say %q exactly once:\n%.300s", want, res.Content)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestSubagentResultFollowsHowTheChildEnded(t *testing.T) {
+	t.Parallel()
+
+	const args = `{"description":"d","prompt":"p","query":"q"}`
+	read := llm.ToolCall{ID: "a", Name: "read_file", Arguments: `{}`}
+
+	for _, tool := range []string{"task", "explore_codebase"} {
+		t.Run(tool+"/normal answer", func(t *testing.T) {
+			t.Parallel()
+			res := runChildScript(t, tool, args, agent.ToolResult{}, textResp("the answer"))
+			if res.IsError || res.Content != "the answer" || strings.Contains(res.Summary, "did not finish") {
+				t.Fatalf("result = %+v, want the reply as it is", res)
+			}
+		})
+		t.Run(tool+"/declined action", func(t *testing.T) {
+			t.Parallel()
+			declined := agent.ToolResult{Content: "not approved", IsError: true, UserRejected: true}
+			res := runChildScript(t, tool, args, declined, toolResp(read))
+			if !res.UserRejected || !res.IsError || !strings.Contains(res.Content, "stopped: user declined action]") {
+				t.Fatalf("result = %+v, want the refusal to reach the parent", res)
+			}
+		})
+	}
+	t.Run("task in a worktree", func(t *testing.T) {
+		t.Parallel()
+		res := runChildScript(t, "task", `{"description":"d","prompt":"p","worktree":true}`, agent.ToolResult{}, textResp(""))
+		if !res.IsError || !strings.HasPrefix(res.Content, "[worktree: /wt]\n[the reply was empty]\n") {
+			t.Fatalf("result = %+v, want the worktree line first", res)
+		}
+	})
+}

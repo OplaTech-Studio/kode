@@ -2,6 +2,7 @@ package tools_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -120,5 +121,36 @@ func TestRunUserCommandReturnsWhatItPrintedWhenInterrupted(t *testing.T) {
 	res, err := reg.RunUserCommand(ctx, "sleep 60")
 	if !errors.Is(err, context.Canceled) || res.Stdout != "partial" {
 		t.Fatalf("interrupted run = %+v, %v; want context.Canceled and the partial output", res, err)
+	}
+}
+
+// The policy judges the model's command as written, so the shell that runs it
+// must not rewrite words: no startup files and no "=cmd" expansion.
+func TestBashRunsModelCommandsWithoutStartupFilesOrEqualsExpansion(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	var got []string
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        env.cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: env.wsRoot,
+		Authorizer:    env.authorizer,
+		ReadTracker:   env.tracker,
+		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+		Runner: func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			got = spec.Args
+			return procgroup.Result{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	ctx := tools.WithAgentContext(context.Background(), tools.AgentContext{Name: "main", Authorizer: env.authorizer, ReadTracker: env.tracker})
+	if _, err := reg.Execute(ctx, "bash", json.RawMessage(`{"command":"ls | head"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"-f", "-o", "NO_EQUALS", "-c", "ls | head"}; !slices.Equal(got, want) {
+		t.Fatalf("zsh args = %q, want %q", got, want)
 	}
 }

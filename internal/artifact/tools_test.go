@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -125,6 +128,29 @@ func TestArtifactWriteImportsWorkspaceMediaOnly(t *testing.T) {
 		if out := r.call(t, "artifact_write", map[string]any{"name": "x.png", "kind": "media", "path": p}); !out.IsError {
 			t.Errorf("imported %s from outside the workspace: %+v", p, out)
 		}
+	}
+}
+
+// Opening a FIFO for reading waits for a writer, ignoring cancellation.
+func TestArtifactWriteRefusesAFIFOWithoutBlocking(t *testing.T) {
+	t.Parallel()
+	r := newToolRig(t, "default", nil)
+	root := r.tools["artifact_write"].(*writeTool).opts.WorkspaceRoot
+	if err := syscall.Mkfifo(filepath.Join(root.Name(), "shot.png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan tools.CallOutput, 1)
+	go func() {
+		out, _ := r.tools["artifact_write"].Execute(r.ctx, json.RawMessage(`{"name":"shot.png","kind":"media","path":"shot.png"}`))
+		done <- out
+	}()
+	select {
+	case out := <-done:
+		if !out.IsError {
+			t.Errorf("imported a FIFO: %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("artifact_write is blocked on the FIFO")
 	}
 }
 
