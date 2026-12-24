@@ -69,7 +69,9 @@ func (s *tokenSource) get(ctx context.Context) (config.Secret, error) {
 	if err != nil {
 		return config.Secret{}, err
 	}
-	s.token, s.renew = config.NewSecret(token), time.Now().Add(life-renewalMargin)
+	// Round(0) leaves the wall clock only: the other one stands still while the
+	// computer sleeps, and the token does not.
+	s.token, s.renew = config.NewSecret(token), time.Now().Round(0).Add(life-renewalMargin)
 	return s.token, nil
 }
 
