@@ -944,21 +944,13 @@ func (r *Renderer) Transcript(history []llm.Message, label func(name, args strin
 	var b strings.Builder
 	// One image budget for the whole transcript bounds what a resume draws.
 	imgBudget := maxImageBytesPerStream
-	const (
-		noBlock = iota
-		promptBlock
-		answerBlock
-		toolBlock
-	)
-	last := noBlock
-	begin := func(kind int) {
-		if last != noBlock && (kind != toolBlock || last != toolBlock) {
+	begin := func() { // one blank line between two entries
+		if b.Len() > 0 {
 			b.WriteString("\n")
 		}
-		last = kind
 	}
 	if start > 0 {
-		begin(answerBlock)
+		begin()
 		b.WriteString("  " + r.styles.Dim(fmt.Sprintf("… %d earlier messages", start)) + "\n")
 	}
 	for _, m := range history[start:] {
@@ -966,17 +958,17 @@ func (r *Renderer) Transcript(history []llm.Message, label func(name, args strin
 		case llm.RoleUser:
 			runs, rest := SplitBashContext(m.Content)
 			for _, run := range runs {
-				begin(promptBlock)
+				begin()
 				r.transcriptPrompt(&b, "!", strings.TrimSpace(run.Command), 0)
 				r.writeBashOutput(&b, run, transcriptMaxLines)
 			}
 			if text, more := capLines(TypedText(rest)); text != "" {
-				begin(promptBlock)
+				begin()
 				r.transcriptPrompt(&b, ">", text, more)
 			}
 		case llm.RoleAssistant:
 			if text, more := capLines(m.Content); text != "" {
-				begin(answerBlock)
+				begin()
 				md := newMarkdownStream(&b, r.styles, r.widthFn, r.links, &imgBudget)
 				md.onImageRows = r.rows.add
 				_ = md.Write(TermSafe(text))
@@ -996,7 +988,7 @@ func (r *Renderer) Transcript(history []llm.Message, label func(name, args strin
 				if failed {
 					reason = ellipsize(flatten(firstLine(res.Content)), 80)
 				}
-				begin(toolBlock)
+				begin()
 				outcome := toolOK
 				if failed {
 					outcome = toolFailed
@@ -1207,6 +1199,7 @@ type StreamSession struct {
 	textBuf       utf8StreamSanitizer
 	reasoningBuf  utf8StreamSanitizer
 	thought       foldedThought
+	afterThought  bool // the answer still needs a blank line before it
 	inReasoning   bool
 	wroteAnything bool
 	endedNewline  bool
@@ -1261,6 +1254,12 @@ func (s *StreamSession) WriteText(delta string) error {
 	safe := s.textBuf.Feed(delta, false)
 	if safe == "" {
 		return nil
+	}
+	if s.afterThought {
+		s.afterThought = false
+		if _, err := io.WriteString(s.out, "\n"); err != nil {
+			return err
+		}
 	}
 	s.wroteAnything = true
 	if s.md != nil {

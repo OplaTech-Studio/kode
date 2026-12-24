@@ -55,10 +55,12 @@ type Activity struct {
 	turnStart time.Time
 	step      int
 	toolsDone int
-	detail    string        // replaces the running label while set (Detail)
-	shownRows int           // rows of the status zone on screen
-	stop      chan struct{} // non-nil while the ticker runs
-	frame     int
+	detail    string // replaces the running label while set (Detail)
+	// afterEntry is set while the last thing printed is a finished tool call.
+	afterEntry bool
+	shownRows  int           // rows of the status zone on screen
+	stop       chan struct{} // non-nil while the ticker runs
+	frame      int
 
 	// Sub-agents running now, by agent name and by the call that started
 	// them, in start order in live; expanded shows all their calls (ctrl+o).
@@ -196,6 +198,7 @@ func (a *Activity) Thinking(step int) {
 func (a *Activity) Streaming() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.afterEntry = false
 	if a.phase == phaseStreaming {
 		return
 	}
@@ -333,7 +336,7 @@ func (a *Activity) Done(c ToolCall, result string, isError bool) {
 		markBlock(a.r.statusOut(), true)
 	}
 	for _, line := range ready {
-		_, _ = io.WriteString(a.r.out, line)
+		a.writeEntryLocked(line)
 	}
 	if len(ready) > 0 && a.pendingTodoText != "" {
 		_, _ = io.WriteString(a.r.out, a.pendingTodoText)
@@ -409,12 +412,22 @@ func (a *Activity) endRunLocked(run *subRun) string {
 	return a.subEntry(run, a.expanded)
 }
 
+// writeEntryLocked prints a finished tool call, one blank line after another.
+func (a *Activity) writeEntryLocked(entry string) {
+	if a.afterEntry {
+		entry = "\n" + entry
+	}
+	a.afterEntry = true
+	_, _ = io.WriteString(a.r.out, entry)
+}
+
 // UserMessage prints a message the user sent during the turn at the point
 // it joined the conversation: as a sent prompt, shown as the input box
 // showed it, with a dim note saying when it was sent.
 func (a *Activity) UserMessage(shown string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.afterEntry = false
 	a.clearLocked()
 	markBlock(a.r.statusOut(), false)
 	var b strings.Builder
@@ -435,6 +448,7 @@ func (a *Activity) Info(text string) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.afterEntry = false
 	a.clearLocked()
 	if strings.TrimSpace(text) != "" {
 		markBlock(a.r.statusOut(), false)
@@ -480,13 +494,13 @@ func (a *Activity) Finish() {
 		}
 		slices.Sort(idx)
 		for _, i := range idx {
-			_, _ = io.WriteString(a.r.out, done[i])
+			a.writeEntryLocked(done[i])
 		}
 	}
 	// A sub-agent whose call never finished (an error or Ctrl+C) still
 	// prints its entry.
 	for len(a.live) > 0 {
-		_, _ = io.WriteString(a.r.out, a.endRunLocked(a.live[0]))
+		a.writeEntryLocked(a.endRunLocked(a.live[0]))
 	}
 	clear(a.steps)
 	clear(a.running)
@@ -498,7 +512,7 @@ func (a *Activity) Finish() {
 		_, _ = io.WriteString(a.r.out, a.pendingDebugText)
 		a.pendingDebugText = ""
 	}
-	a.detail = ""
+	a.detail, a.afterEntry = "", false
 	a.setPhaseLocked(phaseIdle)
 	if s, ok := a.r.statusOut().(*Screen); ok {
 		s.SetTurnRunning(false)

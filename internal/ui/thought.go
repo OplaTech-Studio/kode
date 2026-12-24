@@ -25,8 +25,8 @@ func (t *foldedThought) add(text string) {
 	t.text.WriteString(text)
 }
 
-// closeThought prints the line for the thinking collected so far, if any. The
-// answer that follows starts after a blank line.
+// closeThought prints the line for the thinking collected so far, but for a
+// thought of less than a second, which is not worth one.
 func (s *StreamSession) closeThought() error {
 	t := &s.thought
 	if t.text.Len() == 0 {
@@ -34,10 +34,12 @@ func (s *StreamSession) closeThought() error {
 	}
 	t.keep(t.text.String())
 	t.text.Reset()
-	s.inReasoning = false
-	s.wroteAnything, s.endedNewline = true, true
-	line := "  thought for " + formatDuration(time.Since(t.since)) + " (ctrl+o to show)"
-	_, err := io.WriteString(s.out, s.styles.Dim(line)+"\n\n")
+	took := time.Since(t.since)
+	if took < time.Second {
+		return nil
+	}
+	s.wroteAnything, s.endedNewline, s.afterThought = true, true, true
+	_, err := io.WriteString(s.out, s.styles.Dim("  thought for "+formatDuration(took)+" (ctrl+o to show)")+"\n")
 	return err
 }
 

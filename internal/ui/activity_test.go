@@ -67,7 +67,7 @@ func TestActivityPrintsDoneLinesInCallOrder(t *testing.T) {
 	a.Done(call("main", 1, 0, 3), "", false)
 	a.Done(call("main", 1, 1, 3), "", false)
 
-	want := "⏺ task-1 · Read(task-1-0.go)\n⏺ Read(main-0.go)\n⏺ Read(main-1.go)\n⏺ Read(main-2.go)\n"
+	want := "⏺ task-1 · Read(task-1-0.go)\n\n⏺ Read(main-0.go)\n\n⏺ Read(main-1.go)\n\n⏺ Read(main-2.go)\n"
 	if out.String() != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out.String(), want)
 	}
@@ -77,7 +77,7 @@ func TestActivityPrintsDoneLinesInCallOrder(t *testing.T) {
 	out.Reset()
 	a.Done(call("main", 2, 1, 2), "", false)
 	a.Finish()
-	if out.String() != "⏺ Read(main-1.go)\n" {
+	if out.String() != "\n⏺ Read(main-1.go)\n" {
 		t.Fatalf("Finish left buffered lines unprinted: %q", out.String())
 	}
 	if strings.Contains(out.String(), "\r") {
@@ -113,7 +113,7 @@ func TestActivitySpinnerLineIsTransient(t *testing.T) {
 	a.Done(ToolCall{Agent: "task-1", Label: "read_file a.go", Step: 1, Index: 0, Count: 1}, "", false)
 	a.Finish()
 
-	want := "  note between lines\n⏺ Bash(go test ./...)\n  ⎿  exit 0 (3.0s)\n⏺ task-1 · Read(a.go)\n  ⎿  Done (0.0s)\n"
+	want := "  note between lines\n⏺ Bash(go test ./...)\n  ⎿  exit 0 (3.0s)\n\n⏺ task-1 · Read(a.go)\n  ⎿  Done (0.0s)\n"
 	got := screenText(out.String())
 	if got != want {
 		t.Fatalf("scrollback = %q, want %q (no spinner remnants)", got, want)

@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// Thinking shows as one line per try, a failed one included, and ctrl+o brings
-// back the text of both.
+// Thinking is not printed; ctrl+o brings back its text, that of a failed try
+// included.
 func TestThinkingIsFoldedUntilCtrlO(t *testing.T) {
 	t.Parallel()
 	srv := newFakeSSEServer(t, func(turn, _ int) []string {
@@ -20,8 +20,8 @@ func TestThinkingIsFoldedUntilCtrlO(t *testing.T) {
 	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
 	send("go\r")
 	waitForOutput(t, out, "the answer")
-	if got := out.String(); strings.Count(got, "thought for 0s (ctrl+o to show)") != 2 || strings.Contains(got, "let me see") {
-		t.Errorf("output = %q, want two lines about the thinking and not its text", got)
+	if got := out.String(); strings.Contains(got, "let me see") {
+		t.Errorf("output = %q, want it without the thinking", got)
 	}
 	send("\x0f")
 	waitForOutput(t, out, "let me see")
