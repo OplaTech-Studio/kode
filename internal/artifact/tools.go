@@ -122,19 +122,48 @@ func (*writeTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskEditFile, "artifact_write: " + labelName(a.Name)
 }
 
+func (t *writeTool) check(ctx context.Context, raw json.RawMessage) (a writeArgs, kind Kind, denied *tools.CallOutput) {
+	refuse := func(prefix string, err error) (writeArgs, Kind, *tools.CallOutput) {
+		out := failErr(prefix, err)
+		return a, kind, &out
+	}
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return refuse("invalid artifact_write arguments", err)
+	}
+	kind, err := ParseKind(a.Kind)
+	if err != nil {
+		return refuse("artifact_write", err)
+	}
+	// The import copies the file, so it takes the right to read it.
+	auth := tools.AgentFromContext(ctx, t.opts.Authorizer, nil).Authorizer
+	if kind == KindMedia && auth != nil && t.opts.WorkspaceRoot != nil {
+		root, err := filepath.EvalSymlinks(t.opts.WorkspaceRoot.Name())
+		if err != nil {
+			return refuse("artifact_write", err)
+		}
+		if dec, reason := auth.CheckReadThroughLinks(root, filepath.ToSlash(filepath.Clean(strings.TrimSpace(a.Path)))); dec == agent.DecisionDeny {
+			return refuse("artifact_write", errors.New(reason))
+		}
+	}
+	return a, kind, nil
+}
+
+// Deny implements tools.Denier.
+func (t *writeTool) Deny(ctx context.Context, raw json.RawMessage) *tools.CallOutput {
+	_, _, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *writeTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
 	}
-	var a writeArgs
-	if err := json.Unmarshal(raw, &a); err != nil {
-		return failErr("invalid artifact_write arguments", err), nil
-	}
-	kind, err := ParseKind(a.Kind)
-	if err != nil {
-		return failErr("artifact_write", err), nil
+	a, kind, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
 	var m Meta
+	var err error
 	if kind == KindMedia {
 		m, err = t.importMedia(a)
 	} else {
@@ -298,18 +327,27 @@ func (*submitTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskEditFile, "plan_submit: " + labelName(a.Name)
 }
 
+// Deny implements tools.Denier.
+func (t *submitTool) Deny(ctx context.Context, _ json.RawMessage) *tools.CallOutput {
+	if !tools.AgentFromContext(ctx, t.opts.Authorizer, nil).IsSubagent {
+		return nil
+	}
+	out := failure("plan_submit is for the main agent; return the plan in your answer instead")
+	return &out
+}
+
 func (t *submitTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
+	}
+	if denied := t.Deny(ctx, raw); denied != nil {
+		return *denied, nil
 	}
 	var a submitArgs
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return failErr("invalid plan_submit arguments", err), nil
 	}
 	ac := tools.AgentFromContext(ctx, t.opts.Authorizer, nil)
-	if ac.IsSubagent {
-		return failure("plan_submit is for the main agent; return the plan in your answer instead"), nil
-	}
 	st := t.opts.Store
 	m, err := st.Find(ctx, strings.TrimSpace(a.Name))
 	if err != nil {

@@ -2,6 +2,7 @@ package artifact
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -348,5 +349,44 @@ func TestLongArtifactsAreReadInParts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An import copies the file, so it takes the right to read it, also through a
+// link.
+func TestMediaImportHonorsDenyPaths(t *testing.T) {
+	t.Parallel()
+	worktree := t.TempDir()
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(worktree, "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"secrets/scan.png", "logo.png"} {
+		if err := os.WriteFile(filepath.Join(worktree, name), png, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join("secrets", "scan.png"), filepath.Join(worktree, "link.png")); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Config: config.PermissionsConfig{DenyPaths: []string{"secrets/"}}, WorktreeRoot: worktree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	tool := &writeTool{ProviderOptions{Store: newTestStore(t, "s1"), Authorizer: auth, WorkspaceRoot: root}}
+	for path, denied := range map[string]bool{"logo.png": false, "secrets/scan.png": true, "link.png": true} {
+		raw, _ := json.Marshal(map[string]any{"name": "copy.png", "kind": "media", "path": path})
+		out, err := tool.Execute(context.Background(), raw)
+		if err != nil || out.IsError != denied {
+			t.Errorf("import of %s: refused %v, want %v: %s %v", path, out.IsError, denied, out.Content, err)
+		}
 	}
 }
