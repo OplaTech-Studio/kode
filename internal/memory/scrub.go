@@ -4,11 +4,22 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
 
 const redacted = "[redacted]"
+
+// lazyRegexp is compiled when it is first used. There are so many of them here
+// that compiling them took most of the time that kode needs to start.
+type lazyRegexp struct {
+	get func() *regexp.Regexp
+}
+
+func lazily(pattern string) *lazyRegexp {
+	return &lazyRegexp{sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(pattern) })}
+}
 
 // Pieces of the credential patterns. secretWord is the part of a name that says
 // it holds a secret; vagueWord also takes "key" and "auth", which count only
@@ -40,53 +51,53 @@ const (
 // privateKeyRe matches a PEM or PGP private key block; without its END line it
 // runs to the end of the text.
 var (
-	privateKeyRe = regexp.MustCompile(`(?s)` + keyBegin + `.*?(?:` + keyEnd + `|\z)`)
-	keyBeginRe   = regexp.MustCompile(keyBegin)
-	keyEndRe     = regexp.MustCompile(keyEnd)
+	privateKeyRe = lazily(`(?s)` + keyBegin + `.*?(?:` + keyEnd + `|\z)`)
+	keyBeginRe   = lazily(keyBegin)
+	keyEndRe     = lazily(keyEnd)
 	// keyMaterialRe matches a line, or a line of an escaped string, that
 	// starts with a long run of base64, as the body of a key does whatever
 	// quotes, list marker or comment sign surround it.
-	keyMaterialRe = regexp.MustCompile(`(?m)(?:^|\\[rn])[^A-Za-z0-9\n]*[A-Za-z0-9+/]{32}`)
+	keyMaterialRe = lazily(`(?m)(?:^|\\[rn])[^A-Za-z0-9\n]*[A-Za-z0-9+/]{32}`)
 )
 
 // authSchemeRe matches the credentials of an Authorization header; group 1
 // stays. It runs before the pair rules, which would take "Basic" or "Token" for
 // the value.
-var authSchemeRe = regexp.MustCompile("(?i)(authorization[\"'`]?(?:[ \t]*[:=,][ \t]*[\"'`]?|[ \t]+[\"'`])(?:basic|token|apikey|api-key)[ \t]+)[a-z0-9+/_.~-]{8,}={0,2}")
+var authSchemeRe = lazily("(?i)(authorization[\"'`]?(?:[ \t]*[:=,][ \t]*[\"'`]?|[ \t]+[\"'`])(?:basic|token|apikey|api-key)[ \t]+)[a-z0-9+/_.~-]{8,}={0,2}")
 
 // assignRe and colonPairRe match NAME=value and NAME: value (env files, YAML,
 // JSON and prose), pairBelowRe the same with the value on a later line. Group
 // 1, the name and separator, stays, so the text still says what was there.
 var (
-	assignRe    = regexp.MustCompile(`(?i)(` + vagueWord + `[ \t]*=[ \t]*)(?:` + quoted + `|` + bare + `)`)
-	colonPairRe = regexp.MustCompile(`(?i)(` + secretWord + `["']?[ \t]*:[ \t]*)(?:` + quoted + `|` + bare + `)`)
-	pairBelowRe = regexp.MustCompile(`(?im)((?:` + vagueWord + `[ \t]*=|` + secretWord + `["']?[ \t]*:)[ \t\r]*\n\s*)` + belowValue + endsLine)
+	assignRe    = lazily(`(?i)(` + vagueWord + `[ \t]*=[ \t]*)(?:` + quoted + `|` + bare + `)`)
+	colonPairRe = lazily(`(?i)(` + secretWord + `["']?[ \t]*:[ \t]*)(?:` + quoted + `|` + bare + `)`)
+	pairBelowRe = lazily(`(?im)((?:` + vagueWord + `[ \t]*=|` + secretWord + `["']?[ \t]*:)[ \t\r]*\n\s*)` + belowValue + endsLine)
 	// plainWordRe matches a word, a number or a duration such as 30-day.
-	plainWordRe = regexp.MustCompile(`^(?:[A-Za-z]+|[0-9]+(?:-[a-z]+|[a-z])?)$`)
+	plainWordRe = lazily(`^(?:[A-Za-z]+|[0-9]+(?:-[a-z]+|[a-z])?)$`)
 	// isPairRe matches "password is value" and "with password value": group 1
 	// stays, group 2 is a quoted value, group 3 a bare one that ends its
 	// clause.
-	isPairRe = regexp.MustCompile(`(?im)((?:` + secretWord + `[ \t]+(?:is|was)|\b(?:with|using|via)[ \t]+(?:(?:the|a)[ \t]+)?(?:` + secretWord +
+	isPairRe = lazily(`(?im)((?:` + secretWord + `[ \t]+(?:is|was)|\b(?:with|using|via)[ \t]+(?:(?:the|a)[ \t]+)?(?:` + secretWord +
 		`|api[ \t]key))[ \t]+)(?:(` + quoted + `)|(` + bare + `)([ \t]*(?:$|[.,;)\]}"'])))`)
 	// secretShapeRe matches what a password holds and an identifier does not.
-	secretShapeRe = regexp.MustCompile(`[-0-9!@#$%^&*+~]`)
+	secretShapeRe = lazily(`[-0-9!@#$%^&*+~]`)
 	// describesRe matches a value that holds a digit or a hyphen and still
 	// says something about a secret: a duration, an algorithm or a compound
 	// such as short-lived.
-	describesRe = regexp.MustCompile(`(?i)^(?:[0-9]+-?(?:ms|[smhdwy]|mo|sec|second|min|minute|hour|day|week|month|year)s?|` +
+	describesRe = lazily(`(?i)^(?:[0-9]+-?(?:ms|[smhdwy]|mo|sec|second|min|minute|hour|day|week|month|year)s?|` +
 		`(?:aes|rsa|sha|hs|rs|es|ps|md|pbkdf|hmac)-?[0-9]+(?:-?(?:gcm|cbc))?|argon2(?:id?|d)?|bcrypt|scrypt|ed25519|x509|oauth2|` +
 		`(?:auto|self|per|non|pre|post|short|long|single|multi|one|read|write|case)-[a-z]+|` +
 		`[a-z]+-(?:lived|generated|based|only|side|time|specific|bound|encoded|signed|managed|protected|encrypted|rotated|issued|` +
 		`scoped|wide|safe|like|style|level|free|ready|aware|backed|sensitive|dependent|independent|defined|provided|configured|` +
 		`derived|prefixed|enabled|disabled|optional|required))$`)
 	// pluralNameRe matches the name of a kind of secret, as in "secrets:".
-	pluralNameRe = regexp.MustCompile(`(?i)(?:secrets|credentials|passwords|tokens|keys)["']?[ \t]*:`)
+	pluralNameRe = lazily(`(?i)(?:secrets|credentials|passwords|tokens|keys)["']?[ \t]*:`)
 )
 
 // describes reports that value, quoted or with the punctuation that ends a
 // sentence, says something about a secret instead of being one.
 func describes(value string) bool {
-	return describesRe.MatchString(strings.Trim(value, "\"'`.,;:!?()[]{}"))
+	return describesRe.get().MatchString(strings.Trim(value, "\"'`.,;:!?()[]{}"))
 }
 
 var (
@@ -94,19 +105,19 @@ var (
 	// itself, as in "has_password", "api keys" or "password_for_admin"; group
 	// 1 is set for a plural, which can also name a kind of thing, as in
 	// "manages_secrets Vault".
-	namedValueRe = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|pwd|secret|credential|token|` +
+	namedValueRe = lazily(`(?i)(?:passw(?:or)?d|passphrase|pwd|secret|credential|token|` +
 		`(?:api|access|secret|private|signing|encryption|master|auth|session|license|client|service|account|shared|storage)[_ .-]?key|` +
 		`(?:\b|[_ .-])pass)(s)?(?:[_ -](?:is|value))?(?:[_ -](?:for|of|on|at|to)(?:[_ -].*)?)?$`)
-	copulaRe = regexp.MustCompile(`(?i)^(?:is|equals|=|value|set[_ ]to)$`)
+	copulaRe = lazily(`(?i)^(?:is|equals|=|value|set[_ ]to)$`)
 	// handlingRe starts a relation whose object says where or how a secret is
 	// handled, as in "stores_secret Vault".
-	handlingRe = regexp.MustCompile(`(?i)^(?:stores|mounts|hashes|reads|manages|rotates|encrypts|validates|requires|needs|generates|` +
+	handlingRe = lazily(`(?i)^(?:stores|mounts|hashes|reads|manages|rotates|encrypts|validates|requires|needs|generates|` +
 		`issues|signs|checks|verifies|loads|fetches|protects|supports)(?:[_ -]|$)`)
 	// mentioningRe starts one whose object can be the secret or a kind of it,
 	// as in "uses_token JWT", so only the shape of the value tells.
-	mentioningRe = regexp.MustCompile(`(?i)^(?:uses|accepts|expects|sends|takes|returns|provides)(?:[_ -]|$)`)
+	mentioningRe = lazily(`(?i)^(?:uses|accepts|expects|sends|takes|returns|provides)(?:[_ -]|$)`)
 	// statesRe matches an object that names a state or a variable.
-	statesRe = regexp.MustCompile(`^(?:\$.*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?i:optional|required|none|no|yes|true|false|` +
+	statesRe = lazily(`^(?:\$.*|[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|(?i:optional|required|none|no|yes|true|false|` +
 		`disabled|enabled|unset|empty|missing|rotated|expired|unused|random|temporary))$`)
 )
 
@@ -117,17 +128,17 @@ var (
 // word shaped like a secret is one; the rest describes it.
 func ScrubFactObject(subject, relation, object string) string {
 	name := strings.TrimSpace(relation)
-	if copulaRe.MatchString(name) {
+	if copulaRe.get().MatchString(name) {
 		name = strings.TrimSpace(subject)
 	}
-	m := namedValueRe.FindStringSubmatch(name)
+	m := namedValueRe.get().FindStringSubmatch(name)
 	words := strings.Fields(object)
-	if m == nil || len(words) == 0 || handlingRe.MatchString(name) {
+	if m == nil || len(words) == 0 || handlingRe.get().MatchString(name) {
 		return object
 	}
 	value := strings.TrimRight(words[0], ".,;:)")
-	wordCanBeKind := len(words) > 1 || m[1] != "" || mentioningRe.MatchString(name)
-	if statesRe.MatchString(value) || wordCanBeKind && !shapedLikeSecret(value) {
+	wordCanBeKind := len(words) > 1 || m[1] != "" || mentioningRe.get().MatchString(name)
+	if statesRe.get().MatchString(value) || wordCanBeKind && !shapedLikeSecret(value) {
 		return object
 	}
 	return strings.Replace(object, value, redacted, 1)
@@ -136,21 +147,21 @@ func ScrubFactObject(subject, relation, object string) string {
 // shapedLikeSecret reports that value holds what a password does and a word, a
 // number or a duration does not.
 func shapedLikeSecret(value string) bool {
-	return secretShapeRe.MatchString(value) && !plainWordRe.MatchString(value) && !describes(value)
+	return secretShapeRe.get().MatchString(value) && !plainWordRe.get().MatchString(value) && !describes(value)
 }
 
 func redactPairs(s string) string {
-	s = keepingGroups([]*regexp.Regexp{assignRe})(s)
+	s = keepingGroups([]*lazyRegexp{assignRe})(s)
 	s = replaceValues(colonPairRe, s, saysAbout)
-	s = keepingGroups([]*regexp.Regexp{pairBelowRe})(s)
-	return isPairRe.ReplaceAllStringFunc(s, redactStatedValue)
+	s = keepingGroups([]*lazyRegexp{pairBelowRe})(s)
+	return isPairRe.get().ReplaceAllStringFunc(s, redactStatedValue)
 }
 
 // redactStatedValue redacts the value of an isPairRe match when it is quoted
 // or shaped like a secret, not like the next word of a sentence or a name in
 // code.
 func redactStatedValue(match string) string {
-	m := isPairRe.FindStringSubmatch(match)
+	m := isPairRe.get().FindStringSubmatch(match)
 	if m[2] != "" && !describes(m[2]) {
 		return m[1] + redacted
 	}
@@ -170,7 +181,7 @@ func saysAbout(name, value, rest string) bool {
 	if describes(value) {
 		return true
 	}
-	if !plainWordRe.MatchString(value) {
+	if !plainWordRe.get().MatchString(value) {
 		return false
 	}
 	next := strings.TrimLeft(rest, " \t")
@@ -178,7 +189,7 @@ func saysAbout(name, value, rest string) bool {
 	if next != rest && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '`') {
 		return true
 	}
-	return strings.HasPrefix(rest, ",") && pluralNameRe.MatchString(name)
+	return strings.HasPrefix(rest, ",") && pluralNameRe.get().MatchString(name)
 }
 
 // mappingKey starts a line that gives a YAML or JSON key; "case x.Token:" and
@@ -190,15 +201,15 @@ const mappingKey = `^[ \t]*(?:-[ \t]+)?["']?[a-z0-9_.-]*`
 // which is far cheaper than running the pattern.
 type gatedRe struct {
 	words []string
-	re    *regexp.Regexp
+	re    *lazyRegexp
 }
 
 var squeezer = strings.NewReplacer(" ", "", "\t", "", "\r", "", `\`, "", `"`, "", "'", "")
 
 // applicable returns the patterns of rules that could match s.
-func applicable(rules []gatedRe, s string) []*regexp.Regexp {
+func applicable(rules []gatedRe, s string) []*lazyRegexp {
 	text := squeezer.Replace(strings.ToLower(s))
-	var res []*regexp.Regexp
+	var res []*lazyRegexp
 	for _, r := range rules {
 		if containsAny(text, r.words) {
 			res = append(res, r.re)
@@ -216,49 +227,49 @@ func containsAny(s string, words []string) bool {
 // local index, so each asks for more than a secret's name at the end of a line.
 var valueBelowRes = []gatedRe{
 	// Kubernetes env: name: DB_PASSWORD, then value: on the next line.
-	{[]string{"value:"}, regexp.MustCompile(`(?i)((?:name|key)["']?[ \t]*:[ \t]*["']?[a-z0-9_.-]*?` + secretWord + `["']?,?[ \t]*(?:#[^\n]*)?\n(?:[ \t]*#[^\n]*\n)*[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`)},
+	{[]string{"value:"}, lazily(`(?i)((?:name|key)["']?[ \t]*:[ \t]*["']?[a-z0-9_.-]*?` + secretWord + `["']?,?[ \t]*(?:#[^\n]*)?\n(?:[ \t]*#[^\n]*\n)*[ \t]*["']?value["']?[ \t]*:[ \t]*)[^\n]+`)},
 	// key =, or key: Type =, then the quoted value.
-	{[]string{"=\n", "=>\n"}, regexp.MustCompile("(?i)(" + vagueWord + "[\"']?[ \t]*(?::[^=\n\"'`]*)?(?::=|=>|=)[ \t]*\\\\?\n\\s*)" + quoted)},
+	{[]string{"=\n", "=>\n"}, lazily("(?i)(" + vagueWord + "[\"']?[ \t]*(?::[^=\n\"'`]*)?(?::=|=>|=)[ \t]*\\\\?\n\\s*)" + quoted)},
 	// secret || or secret ??, then the quoted fallback alone on its line.
-	{[]string{"||\n", "??\n"}, regexp.MustCompile("(?im)(" + secretWord + "[\"'\\]]*[^\"'`\n]*(?:\\|\\||\\?\\?)[ \t\r]*\n\\s*)" + quoted + "([ \t\r]*(?:$|[;,)\\]}]))")},
+	{[]string{"||\n", "??\n"}, lazily("(?im)(" + secretWord + "[\"'\\]]*[^\"'`\n]*(?:\\|\\||\\?\\?)[ \t\r]*\n\\s*)" + quoted + "([ \t\r]*(?:$|[;,)\\]}]))")},
 	// INSERT ... (password), then the VALUES.
-	{[]string{"values"}, regexp.MustCompile("(?i)(" + secretWord + "[^\n]*\\)[ \t\r]*\n[ \t]*values\\b[^\"'\n]*\n?[^\"'\n]*)" + quotedSpan)},
+	{[]string{"values"}, lazily("(?i)(" + secretWord + "[^\n]*\\)[ \t\r]*\n[ \t]*values\\b[^\"'\n]*\n?[^\"'\n]*)" + quotedSpan)},
 	// key:, then the quoted value.
-	{[]string{":\n"}, regexp.MustCompile(`(?im)(` + mappingKey + vagueWord + `["']?[ \t]*:[ \t]*\n\s*)` + quoted)},
+	{[]string{":\n"}, lazily(`(?im)(` + mappingKey + vagueWord + `["']?[ \t]*:[ \t]*\n\s*)` + quoted)},
 	// Setenv("DB_PASSWORD", then the value.
-	{[]string{",\n"}, regexp.MustCompile("(?i)(\\(\\s*[\"'`][a-z0-9_.-]*?" + secretWord + "[\"'`][ \t]*,[ \t]*\n\\s*)" + quoted)},
+	{[]string{",\n"}, lazily("(?i)(\\(\\s*[\"'`][a-z0-9_.-]*?" + secretWord + "[\"'`][ \t]*,[ \t]*\n\\s*)" + quoted)},
 	// WithPassword(, then the value as the only argument.
-	{[]string{"(\n"}, regexp.MustCompile(`(?i)(` + secretWord + `[ \t]*\([ \t]*\n\s*)` + quoted + `([ \t]*,?\s*\))`)},
+	{[]string{"(\n"}, lazily(`(?i)(` + secretWord + `[ \t]*\([ \t]*\n\s*)` + quoted + `([ \t]*,?\s*\))`)},
 	// password:, then a YAML scalar alone on its line.
-	{[]string{":\n", ":#"}, regexp.MustCompile(`(?im)(` + mappingKey + secretWord + `["']?[ \t]*:[ \t]*(?:#[^\n]*)?\n[ \t]+)[^\s"'\[\]{}#|>&*!<-][^\s:(]*([ \t]*)$`)},
+	{[]string{":\n", ":#"}, lazily(`(?im)(` + mappingKey + secretWord + `["']?[ \t]*:[ \t]*(?:#[^\n]*)?\n[ \t]+)[^\s"'\[\]{}#|>&*!<-][^\s:(]*([ \t]*)$`)},
 }
 
 // terraformDefaultRe matches the default of a Terraform variable named for a
 // secret, any number of lines below the name; group 1 stays.
-var terraformDefaultRe = regexp.MustCompile(`(?i)(variable[ \t]+"[a-z0-9_.-]*` + secretWord + `"[ \t]*\{[^}]*?\bdefault[ \t]*=[ \t]*)` + quoted)
+var terraformDefaultRe = lazily(`(?i)(variable[ \t]+"[a-z0-9_.-]*` + secretWord + `"[ \t]*\{[^}]*?\bdefault[ \t]*=[ \t]*)` + quoted)
 
 // blockHeaderRe matches the line that gives a secret a YAML block value; group
 // 1 is what comes before the name, which the block is indented beyond.
-var blockHeaderRe = regexp.MustCompile(`(?i)^([ \t]*(?:-[ \t]+)?)["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*:[ \t]*[|>][0-9+-]*[ \t]*(?:#.*)?$`)
+var blockHeaderRe = lazily(`(?i)^([ \t]*(?:-[ \t]+)?)["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*:[ \t]*[|>][0-9+-]*[ \t]*(?:#.*)?$`)
 
 // codeSecretRes match the other ways source code and config files give a
 // secret its value; group 1 stays.
-var codeSecretRes = []*regexp.Regexp{
+var codeSecretRes = []*lazyRegexp{
 	// Everything quoted after the name on its line: a type before the value, a
 	// call and its arguments, a comparison, SQL, a JSON name and value.
-	regexp.MustCompile("(?i)(" + secretWord + "[\"'`]?[^\"'`\n]*)" + quotedSpan),
+	lazily("(?i)(" + secretWord + "[\"'`]?[^\"'`\n]*)" + quotedSpan),
 	// The same after a vaguer name that is given a value.
-	regexp.MustCompile("(?i)(" + vagueWord + "[\"']?[ \t]*(?::=|=>|[:=])[^\"'`\n]*)" + quotedSpan),
+	lazily("(?i)(" + vagueWord + "[\"']?[ \t]*(?::=|=>|[:=])[^\"'`\n]*)" + quotedSpan),
 	// A whole line NAME: value or NAME=value, whatever the value holds.
-	regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]+|export[ \t]+)?["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*[:=][ \t]*)(?:[^\s=>\[{(#<]|<[^<\n]|#[^ \t\n])[^\n]*$`),
+	lazily(`(?im)^([ \t]*(?:-[ \t]+|export[ \t]+)?["']?[a-z0-9_.-]*` + secretWord + `["']?[ \t]*[:=][ \t]*)(?:[^\s=>\[{(#<]|<[^<\n]|#[^ \t\n])[^\n]*$`),
 	// key := value, "auth" => value, <token>value</token>, and the value on a
 	// later line.
-	regexp.MustCompile(`(?i)(` + vagueWord + `(?:["']?[ \t]*(?::=|=>|[:=])[ \t]*|>))(?:` + quoted + `|` + bare + `)`),
-	regexp.MustCompile(`(?im)(` + vagueWord + `["']?[ \t]*(?::=|=>|[:=])[ \t\r]*\\?\n\s*)` + belowValue + endsLine),
+	lazily(`(?i)(` + vagueWord + `(?:["']?[ \t]*(?::=|=>|[:=])[ \t]*|>))(?:` + quoted + `|` + bare + `)`),
+	lazily(`(?im)(` + vagueWord + `["']?[ \t]*(?::=|=>|[:=])[ \t\r]*\\?\n\s*)` + belowValue + endsLine),
 	// Dockerfile: ENV DB_PASSWORD value
-	regexp.MustCompile(`(?im)^([ \t]*(?:ENV|ARG)[ \t]+[a-z0-9_.-]*` + secretWord + `[ \t]+)[^\s=][^\n]*`),
+	lazily(`(?im)^([ \t]*(?:ENV|ARG)[ \t]+[a-z0-9_.-]*` + secretWord + `[ \t]+)[^\s=][^\n]*`),
 	// --password value
-	regexp.MustCompile(`(?i)(--[a-z0-9-]*` + secretWord + `[ \t]+)[^\s"'-][^\s"']*`),
+	lazily(`(?i)(--[a-z0-9-]*` + secretWord + `[ \t]+)[^\s"'-][^\s"']*`),
 }
 
 // secretHints are the words of which every secret name holds one.
@@ -270,13 +281,13 @@ func namesSecret(line string) bool {
 
 // opensBlockRe matches what stands where a value would but only opens one: a
 // YAML "|", or the bracket of a list, map, type or call.
-var opensBlockRe = regexp.MustCompile(`^(?:[|>][0-9+-]*|(?:&|new )?(?:[A-Za-z_][\w.]*)?(?:\[[^\]\n]*\][\w.*\[\]]*|<[^\n]*>)?[\[({]+)[ \t\r]*$`)
+var opensBlockRe = lazily(`^(?:[|>][0-9+-]*|(?:&|new )?(?:[A-Za-z_][\w.]*)?(?:\[[^\]\n]*\][\w.*\[\]]*|<[^\n]*>)?[\[({]+)[ \t\r]*$`)
 
 // opensBlock reports that value, followed by rest, is no value: it opens a
 // block, or a list or map that closes on the same line, whose entries are
 // redacted one by one.
 func opensBlock(value, rest string) bool {
-	if opensBlockRe.MatchString(value) {
+	if opensBlockRe.get().MatchString(value) {
 		return true
 	}
 	line, _, _ := strings.Cut(rest, "\n")
@@ -286,10 +297,10 @@ func opensBlock(value, rest string) bool {
 // replaceValues redacts, in each match of re, what is between group 1, which
 // starts it, and group 2 or else its end. It leaves what only opens a block and
 // what keep, when given, reports.
-func replaceValues(re *regexp.Regexp, s string, keep func(name, value, rest string) bool) string {
+func replaceValues(re *lazyRegexp, s string, keep func(name, value, rest string) bool) string {
 	var out strings.Builder
 	done := 0
-	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+	for _, m := range re.get().FindAllStringSubmatchIndex(s, -1) {
 		end := m[1]
 		if len(m) > 4 && m[4] >= 0 {
 			end = m[4]
@@ -306,7 +317,7 @@ func replaceValues(re *regexp.Regexp, s string, keep func(name, value, rest stri
 }
 
 // keepingGroups applies res in turn, each keeping its groups.
-func keepingGroups(res []*regexp.Regexp) func(string) string {
+func keepingGroups(res []*lazyRegexp) func(string) string {
 	return func(s string) string {
 		for _, re := range res {
 			s = replaceValues(re, s, nil)
@@ -341,24 +352,24 @@ func redactNearNames(s string, redact func(string) string) string {
 }
 
 // urlPasswordRe matches the password of scheme://user:password@host.
-var urlPasswordRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/?#:@"'<>\\]*:)[^\s/?#"'<>\\]+@`)
+var urlPasswordRe = lazily(`([a-zA-Z][a-zA-Z0-9+.-]*://[^\s/?#:@"'<>\\]*:)[^\s/?#"'<>\\]+@`)
 
 // secretTokenRes match well-known credential shapes anywhere in the text.
-var secretTokenRes = []*regexp.Regexp{
+var secretTokenRes = []*lazyRegexp{
 	privateKeyRe,
-	regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`),
-	regexp.MustCompile(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}`),
-	regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}`),
-	regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}`),
-	regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`),
-	regexp.MustCompile(`\bnpm_[A-Za-z0-9]{36}`),
-	regexp.MustCompile(`\bAIza[A-Za-z0-9_-]{35}`),
-	regexp.MustCompile(`\bA(?:KI|SI)A[0-9A-Z]{16}\b`),
-	regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`),
-	regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`),
-	regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}`),
-	regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*`),
-	regexp.MustCompile(`\bhooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{20,}`),
+	lazily(`\bsk-[A-Za-z0-9_-]{16,}`),
+	lazily(`\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}`),
+	lazily(`\bgh[pousr]_[A-Za-z0-9]{20,}`),
+	lazily(`\bgithub_pat_[A-Za-z0-9_]{20,}`),
+	lazily(`\bglpat-[A-Za-z0-9_-]{20,}`),
+	lazily(`\bnpm_[A-Za-z0-9]{36}`),
+	lazily(`\bAIza[A-Za-z0-9_-]{35}`),
+	lazily(`\bA(?:KI|SI)A[0-9A-Z]{16}\b`),
+	lazily(`\bxox[abprs]-[A-Za-z0-9-]{10,}`),
+	lazily(`\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}`),
+	lazily(`\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}`),
+	lazily(`(?i)\bbearer\s+[A-Za-z0-9._~+/-]{16,}=*`),
+	lazily(`\bhooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_-]{20,}`),
 }
 
 // RedactAcrossLines redacts, in a whole file, the secrets that take more than
@@ -368,7 +379,7 @@ var secretTokenRes = []*regexp.Regexp{
 func RedactAcrossLines(s string) string {
 	// Blocks first: the other rules would take a header's "|" for the value.
 	s = redactMarkup(redactBlocks(redactPrivateKeys(s)))
-	s = terraformDefaultRe.ReplaceAllString(s, "${1}"+redacted)
+	s = terraformDefaultRe.get().ReplaceAllString(s, "${1}"+redacted)
 	return redactNearNames(redactNearNames(redactCommands(s), redactFlow), func(near string) string {
 		return keepingGroups(applicable(valueBelowRes, near))(near)
 	})
@@ -379,9 +390,9 @@ func RedactAcrossLines(s string) string {
 // documentation or a parser: it stays, so the text after it can still be found,
 // and whatever scrubs one of the pieces takes it from there.
 func redactPrivateKeys(s string) string {
-	return privateKeyRe.ReplaceAllStringFunc(s, func(block string) string {
-		body := block[len(keyBeginRe.FindString(block)):]
-		if !keyEndRe.MatchString(body) && !keyMaterialRe.MatchString(body) {
+	return privateKeyRe.get().ReplaceAllStringFunc(s, func(block string) string {
+		body := block[len(keyBeginRe.get().FindString(block)):]
+		if !keyEndRe.get().MatchString(body) && !keyMaterialRe.get().MatchString(body) {
 			return block
 		}
 		// The marker goes after the block's newlines, so that a key at the end
@@ -397,7 +408,7 @@ func redactPrivateKeys(s string) string {
 // output, where API_KEY=$TOKEN is an example, not a secret.
 func ScrubSecretTokens(s string) string {
 	for _, re := range secretTokenRes {
-		s = re.ReplaceAllString(s, redacted)
+		s = re.get().ReplaceAllString(s, redacted)
 	}
 	return s
 }
@@ -411,8 +422,8 @@ func ScrubSecrets(s string) string {
 	// Shapes first, key blocks among them: a pair rule would take the word
 	// "Bearer" for the value and leave the token after it.
 	s = ScrubSecretTokens(s)
-	s = urlPasswordRe.ReplaceAllString(s, "${1}"+redacted+"@")
-	s = authSchemeRe.ReplaceAllString(s, "${1}"+redacted)
+	s = urlPasswordRe.get().ReplaceAllString(s, "${1}"+redacted+"@")
+	s = authSchemeRe.get().ReplaceAllString(s, "${1}"+redacted)
 	return redactNearNames(redactCommands(s), redactPairs)
 }
 
@@ -421,6 +432,6 @@ func ScrubSecrets(s string) string {
 // It redacts more than prose could lose.
 func ScrubCode(s string) string {
 	s = ScrubSecretTokens(s)
-	s = authSchemeRe.ReplaceAllString(RedactAcrossLines(s), "${1}"+redacted)
+	s = authSchemeRe.get().ReplaceAllString(RedactAcrossLines(s), "${1}"+redacted)
 	return ScrubSecrets(redactNearNames(s, keepingGroups(codeSecretRes)))
 }
