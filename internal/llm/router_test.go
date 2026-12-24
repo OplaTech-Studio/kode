@@ -14,7 +14,7 @@ type fakeClient struct {
 }
 
 func (f *fakeClient) StreamChat(_ context.Context, _ llm.ChatRequest, _ func(llm.StreamEvent) error) (llm.ChatResponse, error) {
-	return llm.ChatResponse{}, nil
+	return llm.ChatResponse{Message: llm.Message{Content: f.name}}, nil
 }
 
 func (f *fakeClient) Embed(_ context.Context, _ string, _ []string) ([][]float32, error) {
@@ -253,8 +253,8 @@ func TestRouterReconfigureSwapsClientsAndPreservesSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Main: %v", err)
 	}
-	if fc, ok := gotClient.(*fakeClient); !ok || fc.name != "new" {
-		t.Fatalf("client = %v, want new", gotClient)
+	if resp, err := gotClient.StreamChat(context.Background(), llm.ChatRequest{}, nil); err != nil || resp.Message.Content != "new" {
+		t.Fatalf("answer of client %q, %v; want new", resp.Message.Content, err)
 	}
 	if gotSpec.Model != "new-model" || gotSpec.ContextWindow != 128000 {
 		t.Fatalf("spec = %+v", gotSpec)

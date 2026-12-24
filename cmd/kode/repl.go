@@ -650,13 +650,6 @@ func executeInteractiveChatTurn(
 ) (endBlank bool) {
 	turnCtx, stopTurn := withInterruptCancel(ctx, interruptCh)
 	defer stopTurn()
-	turnCtx = llm.WithRetryNotice(turnCtx, func(attempt, maxAttempts int, delay time.Duration, _ error) {
-		rounded := delay.Round(100 * time.Millisecond)
-		if rounded <= 0 {
-			rounded = 100 * time.Millisecond
-		}
-		activity.Detail(fmt.Sprintf("retrying in %s (%d/%d)", rounded, attempt, maxAttempts))
-	})
 
 	var streamMu sync.Mutex
 	var activeStream *ui.StreamSession
@@ -678,6 +671,14 @@ func executeInteractiveChatTurn(
 		}
 		return s.Finish()
 	}
+	turnCtx = llm.WithRetryNotice(turnCtx, func(attempt, maxAttempts int, delay time.Duration, _ error) {
+		_ = flushStream() // what the model thought on the failed try
+		rounded := delay.Round(100 * time.Millisecond)
+		if rounded <= 0 {
+			rounded = 100 * time.Millisecond
+		}
+		activity.Detail(fmt.Sprintf("retrying in %s (%d/%d)", rounded, attempt, maxAttempts))
+	})
 
 	hooks := activityHooks(activity, "")
 	startTool := hooks.OnToolStart

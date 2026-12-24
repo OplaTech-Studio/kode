@@ -34,7 +34,8 @@ type Reply struct {
 	toolCalls toolCallAssembler
 	received  int
 	// begun is set once a part of the answer was seen, or it failed in a way
-	// that another try does not mend. There is no retry from then on.
+	// that another try does not mend. There is no retry from then on. Reasoning
+	// is no such part: nothing acts on it, and many models show it each time.
 	begun bool
 }
 
@@ -46,7 +47,7 @@ func (r *Reply) Emit(ev llm.StreamEvent) error {
 	if err := r.Grow(len(ev.TextDelta) + len(ev.ReasoningDelta)); err != nil {
 		return err
 	}
-	r.begun = true
+	r.begun = r.begun || ev.TextDelta != ""
 	r.text.WriteString(ev.TextDelta)
 	r.reasoning.WriteString(ev.ReasoningDelta)
 	if r.onEvent == nil {

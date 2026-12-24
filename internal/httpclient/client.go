@@ -54,10 +54,16 @@ func RetryAfter(h http.Header) time.Duration {
 }
 
 // IsRetryableStatus reports whether statusCode is a transient upstream status:
+// 408 and 424, with which Amazon Bedrock says that its model timed out or failed,
 // 429, or any 5xx but 501, which stays what it is.
 func IsRetryableStatus(statusCode int) bool {
-	return statusCode == http.StatusTooManyRequests ||
-		statusCode >= http.StatusInternalServerError && statusCode != http.StatusNotImplemented
+	switch statusCode {
+	case http.StatusRequestTimeout, http.StatusFailedDependency, http.StatusTooManyRequests:
+		return true
+	case http.StatusNotImplemented:
+		return false
+	}
+	return statusCode >= http.StatusInternalServerError
 }
 
 // IsRetryableError reports whether err represents a transient HTTP or transport failure

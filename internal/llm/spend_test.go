@@ -14,6 +14,7 @@ import (
 type answeringClient struct {
 	fakeClient
 	usage    *llm.TokenUsage
+	finish   string
 	requests int
 }
 
@@ -22,7 +23,7 @@ func (c *answeringClient) StreamChat(context.Context, llm.ChatRequest, func(llm.
 	if c.usage == nil {
 		return llm.ChatResponse{}, nil
 	}
-	return llm.ChatResponse{HasUsage: true, Usage: *c.usage}, nil
+	return llm.ChatResponse{HasUsage: true, Usage: *c.usage, FinishReason: c.finish}, nil
 }
 
 func TestSpendCapStopsEveryChatRole(t *testing.T) {
@@ -95,16 +96,19 @@ func TestSpendCapNeedsPricesAndUsage(t *testing.T) {
 
 	for _, tc := range []struct {
 		usage   *llm.TokenUsage
+		finish  string
 		counted bool
 	}{
-		{nil, false},
-		{&llm.TokenUsage{}, false},
-		{&llm.TokenUsage{InputTokens: 10}, false},
-		{&llm.TokenUsage{HasReportedCost: true}, false},
-		{&llm.TokenUsage{HasReportedCost: true, ReportedCostUSD: 0.1}, true},
-		{&llm.TokenUsage{InputTokens: 10, OutputTokens: 1}, true},
+		{nil, "stop", false},
+		{&llm.TokenUsage{}, "stop", false},
+		{&llm.TokenUsage{}, "content_filter", false},
+		{&llm.TokenUsage{InputTokens: 10}, "stop", false},
+		{&llm.TokenUsage{InputTokens: 10}, "content_filter", true},
+		{&llm.TokenUsage{HasReportedCost: true}, "stop", false},
+		{&llm.TokenUsage{HasReportedCost: true, ReportedCostUSD: 0.1}, "stop", true},
+		{&llm.TokenUsage{InputTokens: 10, OutputTokens: 1}, "stop", true},
 	} {
-		r, err := llm.NewRouter(map[string]llm.Client{"default": &answeringClient{usage: tc.usage}}, config.ModelsConfig{Main: config.ModelSpec{Model: "m", Pricing: priced}})
+		r, err := llm.NewRouter(map[string]llm.Client{"default": &answeringClient{usage: tc.usage, finish: tc.finish}}, config.ModelsConfig{Main: config.ModelSpec{Model: "m", Pricing: priced}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,7 +123,7 @@ func TestSpendCapNeedsPricesAndUsage(t *testing.T) {
 			t.Errorf("the first answer with usage %+v: %v", tc.usage, err)
 		}
 		if _, err := c.StreamChat(context.Background(), llm.ChatRequest{}, nil); errors.Is(err, llm.ErrSpendCap) == tc.counted {
-			t.Errorf("a request after an answer with usage %+v: %v", tc.usage, err)
+			t.Errorf("a request after a %s answer with usage %+v: %v", tc.finish, tc.usage, err)
 		}
 	}
 }

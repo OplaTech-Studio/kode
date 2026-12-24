@@ -31,38 +31,62 @@ func (r *Router) SetSpendCap(usd float64) error {
 	return nil
 }
 
-// cappedLocked is client, checking the spend cap when one is set.
-func (r *Router) cappedLocked(client Client, spec config.ModelSpec) (Client, config.ModelSpec, error) {
-	if r.spendCap <= 0 {
-		return client, spec, nil
-	}
-	if !(spec.Pricing.InputPer1M > 0 && spec.Pricing.OutputPer1M > 0) { // NaN too
+// meteredLocked is client, counting its failed answers and checking the spend cap
+// when one is set.
+func (r *Router) meteredLocked(client Client, spec config.ModelSpec) (Client, config.ModelSpec, error) {
+	if r.spendCap > 0 && !(spec.Pricing.InputPer1M > 0 && spec.Pricing.OutputPer1M > 0) { // NaN too
 		return nil, config.ModelSpec{}, fmt.Errorf("%w: %s has no input and output pricing in ~/.kode/config.yaml, so its cost cannot be counted", ErrSpendCap, spec.Model)
 	}
-	return &cappedClient{Client: client, router: r}, spec, nil
+	return &meteredClient{Client: client, router: r, spec: spec}, spec, nil
 }
 
-// cappedClient checks the cap before each request. The cost of a request is
+// meteredClient checks the cap before each request. The cost of a request is
 // known only after it, so the last one, and any that run beside it, may go
-// over.
-type cappedClient struct {
+// over. The caller records the usage of an answer, and this client that of the
+// tries that failed before it, which their provider counted all the same.
+type meteredClient struct {
 	Client
 	router *Router
+	spec   config.ModelSpec
 }
 
-func (c *cappedClient) StreamChat(ctx context.Context, req ChatRequest, onEvent func(StreamEvent) error) (ChatResponse, error) {
-	r := c.router
-	r.mu.RLock()
-	spent, limit, unmetered := r.summary.TotalCostUSD, r.spendCap, r.unmetered
-	r.mu.RUnlock()
-	switch {
-	case unmetered:
-		return ChatResponse{}, fmt.Errorf("%w: the provider reports no token usage, so the cost cannot be counted", ErrSpendCap)
-	case spent >= limit:
-		return ChatResponse{}, fmt.Errorf("%w: $%.4f spent of $%g", ErrSpendCap, spent, limit)
+type failedUsageKey struct{}
+
+// CountFailedAnswer records what a provider reported for an answer that then
+// failed. An error is why there may be no other try.
+func CountFailedAnswer(ctx context.Context, usage TokenUsage) error {
+	if count, ok := ctx.Value(failedUsageKey{}).(func(TokenUsage) error); ok {
+		return count(usage)
 	}
+	return nil
+}
+
+// checkCap returns an error when no request may be sent any more.
+func (r *Router) checkCap() error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	switch spent := r.summary.TotalCostUSD; {
+	case r.spendCap <= 0:
+	case r.unmetered:
+		return fmt.Errorf("%w: the provider reports no token usage, so the cost cannot be counted", ErrSpendCap)
+	case spent >= r.spendCap:
+		return fmt.Errorf("%w: $%.4f spent of $%g", ErrSpendCap, spent, r.spendCap)
+	}
+	return nil
+}
+
+func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent func(StreamEvent) error) (ChatResponse, error) {
+	r := c.router
+	if err := r.checkCap(); err != nil {
+		return ChatResponse{}, err
+	}
+	ctx = context.WithValue(ctx, failedUsageKey{}, func(usage TokenUsage) error {
+		r.RecordUsage(c.spec, usage)
+		return r.checkCap()
+	})
 	resp, err := c.Client.StreamChat(ctx, req, onEvent)
-	counted := resp.HasUsage && resp.Usage.InputTokens > 0 && resp.Usage.OutputTokens > 0
+	// A withheld answer may have no output at all.
+	counted := resp.HasUsage && resp.Usage.InputTokens > 0 && (resp.Usage.OutputTokens > 0 || resp.FinishReason == "content_filter")
 	if err == nil && !counted && resp.Usage.ReportedCostUSD <= 0 {
 		r.mu.Lock()
 		r.unmetered = true

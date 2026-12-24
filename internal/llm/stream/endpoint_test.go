@@ -133,6 +133,19 @@ func TestFailureInTheStream(t *testing.T) {
 			wantErr:   "upstream stream error: Overloaded, key [REDACTED]",
 		},
 		{
+			name: "reasoning may be shown once more",
+			decode: func(attempt int32, reply *stream.Reply) error {
+				if err := reply.Emit(llm.StreamEvent{ReasoningDelta: "hm"}); err != nil {
+					return err
+				}
+				if attempt == 1 {
+					return reply.Fail(529, overloaded)
+				}
+				return reply.Emit(llm.StreamEvent{TextDelta: "ok"})
+			},
+			wantCalls: 2,
+		},
+		{
 			name:      "an error without a status is final",
 			decode:    func(_ int32, reply *stream.Reply) error { return reply.Fail(0, []byte("broken")) },
 			wantCalls: 1,
@@ -159,6 +172,73 @@ func TestFailureInTheStream(t *testing.T) {
 			}
 			if calls.Load() != tc.wantCalls {
 				t.Errorf("requests = %d, want %d", calls.Load(), tc.wantCalls)
+			}
+		})
+	}
+}
+
+// failingClient answers twice with an error, each time after its usage.
+type failingClient struct {
+	*stream.Endpoint
+	build    func(context.Context, llm.ChatRequest) (*http.Request, error)
+	requests *atomic.Int32
+}
+
+func (c failingClient) Embed(context.Context, string, []string) ([][]float32, error) { return nil, nil }
+
+func (c failingClient) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	return c.Chat(ctx, req, onEvent, c.build, func(_ io.Reader, reply *stream.Reply) error {
+		reply.Usage = &llm.TokenUsage{InputTokens: 100_000, OutputTokens: 10_000}
+		if c.requests.Load() < 3 {
+			return reply.Fail(http.StatusBadGateway, []byte("a call nobody can read"))
+		}
+		return reply.Emit(llm.StreamEvent{TextDelta: "ok"})
+	})
+}
+
+// A provider bills an answer that kode cannot use like any other.
+func TestFailedAnswersAreSpent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		limit        float64
+		wantRequests int32
+		wantTokens   int // of the failed answers: the caller records the good one
+		wantErr      string
+	}{
+		{"no limit", 0, 3, 200_000, ""},
+		{"room for all", 1, 3, 200_000, ""},
+		{"room for one", 0.1, 1, 100_000, "stopped by the spend cap: $0.2000 spent of $0.1 (the last answer failed: API 502: a call nobody can read)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := failingClient{requests: new(atomic.Int32)}
+			client.Endpoint, client.build = endpointFor(t, func(w http.ResponseWriter, _ *http.Request) {
+				client.requests.Add(1)
+				w.Header().Set("Content-Type", testType)
+			})
+			router, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{
+				Main: config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: 1, OutputPer1M: 10}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := router.SetSpendCap(tc.limit); err != nil {
+				t.Fatal(err)
+			}
+			metered, _, err := router.Main()
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := metered.StreamChat(context.Background(), llm.ChatRequest{Model: "m"}, nil)
+			if tc.wantErr == "" && (err != nil || resp.Message.Content != "ok") || tc.wantErr != "" && fmt.Sprint(err) != tc.wantErr {
+				t.Errorf("content = %q, err = %v", resp.Message.Content, err)
+			}
+			if errors.Is(err, llm.ErrSpendCap) != (tc.wantErr != "") {
+				t.Errorf("err = %v", err)
+			}
+			if got := router.Summary().InputTokens; client.requests.Load() != tc.wantRequests || got != tc.wantTokens {
+				t.Errorf("%d requests and %d tokens of failed answers", client.requests.Load(), got)
 			}
 		})
 	}

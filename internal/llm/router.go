@@ -354,7 +354,7 @@ func (r *Router) chatLocked(spec config.ModelSpec) (Client, config.ModelSpec, er
 	if err != nil {
 		return nil, config.ModelSpec{}, err
 	}
-	return r.cappedLocked(client, spec)
+	return r.meteredLocked(client, spec)
 }
 
 func resolveFrom(clients map[string]Client, spec config.ModelSpec) (Client, config.ModelSpec, error) {
