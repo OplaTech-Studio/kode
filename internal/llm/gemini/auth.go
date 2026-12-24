@@ -77,8 +77,8 @@ func (s *tokenSource) get(ctx context.Context) (config.Secret, error) {
 
 func (s *tokenSource) fetch(ctx context.Context) (token string, life time.Duration, err error) {
 	if s.credentials.IsEmpty() {
-		return "", 0, fmt.Errorf("%w: Vertex AI signs in with the key file of a service account, or the one of gcloud auth application-default login; "+
-			"set credentials_file of the provider or GOOGLE_APPLICATION_CREDENTIALS to its path", llm.ErrNoAPIKey)
+		return "", 0, fmt.Errorf("%w: kode read no credentials file for Vertex AI; set credentials_file of the provider or GOOGLE_APPLICATION_CREDENTIALS "+
+			"to the path of a service account's key file, or of the one of gcloud auth application-default login", llm.ErrNoAPIKey)
 	}
 	var c credentials
 	if json.Unmarshal([]byte(s.credentials.Value()), &c) != nil {

@@ -168,8 +168,10 @@ func (p ProviderConfig) KeySource() string {
 	return p.APIKeyEnv
 }
 
-// readCredentials reads the credentials file of each Vertex AI provider.
-func (c *Config) readCredentials(getEnv func(string) (string, bool)) error {
+// readCredentials reads the credentials file of each Vertex AI provider. One it
+// cannot read is a notice: as with a missing key, only requests to that provider
+// fail.
+func (c *Config) readCredentials(getEnv func(string) (string, bool)) {
 	const variable = "GOOGLE_APPLICATION_CREDENTIALS"
 	for _, name := range slices.Sorted(maps.Keys(c.Providers)) {
 		p := c.Providers[name]
@@ -184,20 +186,18 @@ func (c *Config) readCredentials(getEnv func(string) (string, bool)) error {
 		if p.CredentialsFile == "" {
 			continue // an error once the provider is used, like a missing key
 		}
-		if rest, ok := strings.CutPrefix(p.CredentialsFile, "~/"); ok {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return fmt.Errorf("%s: %w", field, err)
-			}
-			p.CredentialsFile = filepath.Join(home, rest)
+		if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(p.CredentialsFile, "~/") {
+			p.CredentialsFile = filepath.Join(home, p.CredentialsFile[2:])
 		}
 		// Relative to the workspace it could be a file of the repository.
 		if !filepath.IsAbs(p.CredentialsFile) {
-			return fmt.Errorf("%s: %q must be an absolute path or start with ~/", field, p.CredentialsFile)
+			c.Notices = append(c.Notices, fmt.Sprintf("%s: %q must be an absolute path or start with ~/", field, p.CredentialsFile))
+			continue
 		}
 		raw, err := readConfigFile(p.CredentialsFile)
 		if err != nil {
-			return fmt.Errorf("%s: %w", field, err)
+			c.Notices = append(c.Notices, field+": "+err.Error())
+			continue
 		}
 		if info, err := os.Stat(p.CredentialsFile); err == nil && info.Mode().Perm()&0o077 != 0 {
 			c.Notices = append(c.Notices, fmt.Sprintf("%s holds a secret and other users may read it (mode %04o); run chmod 600 on it", p.CredentialsFile, info.Mode().Perm()))
@@ -205,7 +205,6 @@ func (c *Config) readCredentials(getEnv func(string) (string, bool)) error {
 		p.APIKey = NewSecret(string(raw))
 		c.Providers[name] = p
 	}
-	return nil
 }
 
 // defaultBaseURL is the vendor's own endpoint for a protocol that has one, ""

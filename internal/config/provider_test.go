@@ -83,8 +83,8 @@ func TestVertexCredentials(t *testing.T) {
 	mine, shared := filepath.Join(home, "mine.json"), filepath.Join(home, "shared.json")
 	const vertex = "protocol: vertex, project: p, location: global, api_key_env: OTHER_KEY"
 	for _, tc := range []struct {
-		name, provider, env                  string
-		wantKey, wantSource, notice, wantErr string
+		name, provider, env         string
+		wantKey, wantSource, notice string
 	}{
 		{name: "a file", provider: vertex + ", credentials_file: " + mine, env: shared, wantKey: `{"file":"mine.json"}`, wantSource: mine},
 		{name: "under the home directory", provider: vertex + ", credentials_file: ~/mine.json", wantKey: `{"file":"mine.json"}`, wantSource: mine},
@@ -94,10 +94,10 @@ func TestVertexCredentials(t *testing.T) {
 		},
 		// The key of another vendor must not go to Google.
 		{name: "none", provider: vertex, wantSource: "credentials_file"},
-		{name: "missing", provider: vertex + ", credentials_file: ~/no.json", wantErr: "providers.v.credentials_file: open " + home + "/no.json"},
-		{name: "a directory", provider: vertex, env: home, wantErr: "GOOGLE_APPLICATION_CREDENTIALS: " + home + " is not a regular file"},
+		{name: "missing", provider: vertex + ", credentials_file: ~/no.json", wantSource: "~/no.json", notice: "providers.v.credentials_file: open " + home + "/no.json: no such file or directory"},
+		{name: "a directory", provider: vertex, env: home, wantSource: "credentials_file", notice: "GOOGLE_APPLICATION_CREDENTIALS: " + home + " is not a regular file"},
 		// A file next to a repository's code is not the user's.
-		{name: "relative", provider: vertex + ", credentials_file: mine.json", wantErr: "providers.v.credentials_file: \"mine.json\" must be an absolute path"},
+		{name: "relative", provider: vertex + ", credentials_file: mine.json", wantSource: "mine.json", notice: "providers.v.credentials_file: \"mine.json\" must be an absolute path or start with ~/"},
 		{name: "only for vertex", provider: "base_url: 'https://x.example', api_key_env: OTHER_KEY", env: shared, wantKey: "sk-other", wantSource: "OTHER_KEY"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,12 +110,6 @@ func TestVertexCredentials(t *testing.T) {
 				env["GOOGLE_APPLICATION_CREDENTIALS"] = tc.env
 			}
 			cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(k string) (string, bool) { v, ok := env[k]; return v, ok }))
-			if tc.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("err = %v, want %q", err, tc.wantErr)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -659,9 +659,7 @@ func Load(opts ...Option) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if err := cfg.readCredentials(getEnv); err != nil {
-		return Config{}, err
-	}
+	cfg.readCredentials(getEnv)
 	for name, p := range cfg.Providers {
 		if _, ok := o.lookupEnv(p.APIKeyEnv); ok && p.APIKeyEnv != "" {
 			p.KeyFromEnv = true
