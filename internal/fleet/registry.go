@@ -258,6 +258,10 @@ func (s *Store) forgetProcess(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	var socket string
+	if err := db.QueryRowContext(ctx, `SELECT socket FROM sessions WHERE id = ?;`, id).Scan(&socket); err == nil {
+		removeSocket(socket)
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE sessions SET pid = 0, birth = '', socket = '', key = '', attached_by = '',
 		slot = 0, queued_at = 0 WHERE id = ?;`, id); err != nil {
 		return fmt.Errorf("take over background session %s: %w", id, err)
@@ -493,6 +497,11 @@ func (s *Store) SetLaunch(ctx context.Context, id string, launch json.RawMessage
 // Launched notes that a process is being started for the session.
 func (s *Store) Launched(ctx context.Context, id string) error {
 	return s.set(ctx, id, `started = ?`, toMillis(s.now()))
+}
+
+// NotLaunched notes that the process could not be started after all.
+func (s *Store) NotLaunched(ctx context.Context, id string) error {
+	return s.set(ctx, id, `started = 0`)
 }
 
 // Remove takes a session off the list. Its transcript is not touched. The caller

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -82,7 +83,7 @@ var ErrLost = errors.New("the process of the session has ended")
 // it said then. The session goes on either way.
 func Attach(ctx context.Context, s Session, t Screen) (why string, err error) {
 	cols, rows := t.Size()
-	conn, err := ask(ctx, s, hello{Ask: askAttach, Name: t.Name, size: size{cols, rows}})
+	conn, err := ask(ctx, s, hello{Ask: askAttach, Name: t.Name, PID: os.Getpid(), size: size{cols, rows}})
 	if err != nil {
 		return "", err
 	}

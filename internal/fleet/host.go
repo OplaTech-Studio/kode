@@ -20,7 +20,8 @@ import (
 const (
 	helloTimeout = 5 * time.Second
 	// maxSocketPath is what macOS takes, less the terminating zero.
-	maxSocketPath = 103
+	maxSocketPath   = 103
+	socketDirPrefix = "kfl-"
 	// maxUnsent is how far an attached terminal may fall behind.
 	maxUnsent = 8 << 20
 )
@@ -48,7 +49,8 @@ type Host struct {
 
 	mu    sync.Mutex
 	shown *outbox // of the attached terminal
-	by    string
+	by    string  // that terminal and pid, the process that shows it
+	pid   int
 	calls sync.Mutex // held while an event runs
 }
 
@@ -58,7 +60,7 @@ type Host struct {
 func Listen(ctx context.Context, dir string, term *Terminal, events HostEvents) (*Host, error) {
 	h := &Host{Path: filepath.Join(dir, "s"), Key: rand.Text(), term: term, events: events}
 	if len(h.Path) > maxSocketPath {
-		temp, err := os.MkdirTemp("", "kfl-*") // 0700
+		temp, err := os.MkdirTemp("", socketDirPrefix+"*") // 0700
 		if err != nil {
 			return nil, fmt.Errorf("create socket directory: %w", err)
 		}
@@ -77,6 +79,15 @@ func Listen(ctx context.Context, dir string, term *Terminal, events HostEvents) 
 		return nil, fmt.Errorf("protect session socket: %w", err)
 	}
 	return h, nil
+}
+
+// removeSocket removes the socket of a process that was killed, if it had to make a
+// directory for it. The others are where the next one is.
+func removeSocket(path string) {
+	if dir := filepath.Dir(path); strings.HasPrefix(filepath.Base(dir), socketDirPrefix) {
+		_ = os.Remove(path)
+		_ = os.Remove(dir)
+	}
 }
 
 // Close lets the attached terminal go and removes the socket.
@@ -172,19 +183,20 @@ func (h *Host) attach(conn net.Conn, hi hello, refuse func(string)) {
 	out := newOutbox(conn)
 	h.mu.Lock()
 	if h.shown != nil {
-		by := h.by
+		by, pid := h.by, h.pid
 		h.mu.Unlock()
-		refuse("it is open in " + by)
+		refuse(fmt.Sprintf("it is open in %s: press ← in its empty input box there, or kill %d if that terminal hangs or is gone; the session goes on either way", by, pid))
 		return
 	}
-	h.shown, h.by = out, hi.Name
+	by := fmt.Sprintf("%s (process %d)", hi.Name, hi.PID)
+	h.shown, h.by, h.pid = out, by, hi.PID
 	h.mu.Unlock()
 	_ = conn.SetDeadline(time.Time{})
 	out.add(frameReply, []byte(encode(reply{Version: protocolVersion})))
 	h.term.resize(hi.size)
 	h.term.show(out)
 	go out.send()
-	h.run(func() { h.events.Attached(hi.Name) })
+	h.run(func() { h.events.Attached(by) })
 
 	for {
 		kind, body, err := readFrame(conn)
@@ -205,7 +217,7 @@ func (h *Host) attach(conn net.Conn, hi hello, refuse func(string)) {
 	h.term.show(nil)
 	out.stop()
 	h.mu.Lock()
-	h.shown, h.by = nil, ""
+	h.shown, h.by, h.pid = nil, "", 0
 	h.mu.Unlock()
 	h.run(h.events.Detached)
 }

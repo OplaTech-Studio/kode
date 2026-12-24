@@ -40,6 +40,7 @@ type hello struct {
 	Key     string `json:"key"`
 	Ask     string `json:"ask"`
 	Name    string `json:"name,omitempty"` // of the terminal, for others that try
+	PID     int    `json:"pid,omitempty"`  // of the process that shows the session there
 	size
 }
 

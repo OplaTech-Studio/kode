@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -25,7 +26,11 @@ func newRig(t *testing.T) *rig {
 	r := &rig{term: NewTerminal(), events: make(chan string, 20)}
 	tell := func(what string) func() { return func() { r.events <- what } }
 	h, err := Listen(t.Context(), t.TempDir(), r.term, HostEvents{
-		Attached: func(by string) { _, _ = io.WriteString(r.term, "[all of it]"); r.events <- "attached " + by },
+		Attached: func(by string) {
+			_, _ = io.WriteString(r.term, "[all of it]")
+			name, _, _ := strings.Cut(by, " (process ")
+			r.events <- "attached " + name
+		},
 		Resized:  tell("resized"), Detached: tell("detached"), Stop: tell("stop"), Look: tell("look"), Yield: tell("yield"),
 	})
 	if err != nil {
@@ -141,7 +146,7 @@ func TestATerminalAttachesAndLeaves(t *testing.T) {
 
 	second := r.visit(t.Context(), "ttys002")
 	<-second.left
-	if refused, ok := errors.AsType[*RefusedError](second.err); !ok || refused.Why != "it is open in ttys001" {
+	if refused, ok := errors.AsType[*RefusedError](second.err); !ok || !strings.HasPrefix(refused.Why, fmt.Sprintf("it is open in ttys001 (process %d): ", os.Getpid())) || !strings.Contains(refused.Why, fmt.Sprint("kill ", os.Getpid())) {
 		t.Errorf("a second terminal: %v", second.err)
 	}
 
@@ -310,5 +315,34 @@ func TestFramesAreBounded(t *testing.T) {
 	}
 	if _, _, err := readFrame(strings.NewReader("O\xff\xff\xff\xff")); err == nil {
 		t.Error("a frame of 4 GiB was read")
+	}
+}
+
+// A process that was killed could not remove the directory it made for its socket.
+func TestTheNextProcessRemovesTheSocketOfTheOneBefore(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	addSession(t, s, "a1", "one", "do it")
+	killed := hold(t, s, "a1")
+	h, err := Listen(t.Context(), filepath.Join(t.TempDir(), strings.Repeat("deep", 30)), NewTerminal(), HostEvents{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Up(t.Context(), "a1", Process{PID: 42, Socket: h.Path, Key: h.Key}); err != nil {
+		t.Fatal(err)
+	}
+	killed()
+	hold(t, s, "a1")
+	if _, err := os.Stat(filepath.Dir(h.Path)); !os.IsNotExist(err) {
+		t.Errorf("%s is left: %v", h.Path, err)
+	}
+	// Any other path is not one that a session made.
+	other := filepath.Join(t.TempDir(), "mine")
+	if err := os.WriteFile(other, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	removeSocket(other)
+	if _, err := os.Stat(other); err != nil {
+		t.Error("a file of somebody else is gone")
 	}
 }

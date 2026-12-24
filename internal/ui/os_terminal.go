@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"io"
 
 	"golang.org/x/sys/unix"
@@ -29,6 +30,22 @@ func NewOSTerminal(in io.Reader, out io.Writer) *OSTerminal {
 
 func (t *OSTerminal) IsTerminal() bool {
 	return t.hasInFD && term.IsTerminal(t.inFD)
+}
+
+// Name is the path of the terminal, or "another terminal" where the system does
+// not tell.
+func (t *OSTerminal) Name() string {
+	var st unix.Stat_t
+	if t.inFD >= 0 && unix.Fstat(t.inFD, &st) == nil {
+		n := unix.Minor(uint64(st.Rdev))
+		for _, path := range []string{fmt.Sprintf("/dev/ttys%03d", n), fmt.Sprintf("/dev/pts/%d", n)} {
+			var at unix.Stat_t
+			if unix.Stat(path, &at) == nil && at.Rdev == st.Rdev {
+				return path
+			}
+		}
+	}
+	return "another terminal"
 }
 
 func (t *OSTerminal) MakeRaw() (func(), error) {
