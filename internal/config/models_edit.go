@@ -225,6 +225,9 @@ func setModelFields(n *yaml.Node, spec ModelSpec, vision bool) {
 		if p.CachedPer1M > 0 {
 			setScalar(pricing, "cached_per_1m", "!!float", formatRate(p.CachedPer1M))
 		}
+		if p.CacheWritePer1M > 0 {
+			setScalar(pricing, "cache_write_per_1m", "!!float", formatRate(p.CacheWritePer1M))
+		}
 		setScalar(pricing, "output_per_1m", "!!float", formatRate(p.OutputPer1M))
 		*mappingValue(n, "pricing", yaml.MappingNode) = *pricing
 	} else {

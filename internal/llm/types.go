@@ -113,11 +113,16 @@ type StreamEvent struct {
 
 // TokenUsage holds normalized token and optional gateway-reported cost metrics.
 type TokenUsage struct {
-	InputTokens       int
+	// InputTokens is all that was sent; the two after it are parts of it. Some
+	// providers (Anthropic, Bedrock) report the three side by side: add them up.
+	InputTokens int
+	// CachedInputTokens were read from the prompt cache.
 	CachedInputTokens int
-	OutputTokens      int
-	ReportedCostUSD   float64
-	HasReportedCost   bool
+	// CacheWriteTokens were written to it, which some providers bill higher.
+	CacheWriteTokens int
+	OutputTokens     int
+	ReportedCostUSD  float64
+	HasReportedCost  bool
 }
 
 // ChatRequest contains all inputs for a single chat completion call.

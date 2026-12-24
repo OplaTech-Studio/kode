@@ -225,7 +225,10 @@ type ModelPricing struct {
 	// CachedPer1M is what input read from the prompt cache costs; without it
 	// that input counts at the full price.
 	CachedPer1M float64 `yaml:"cached_per_1m"`
-	OutputPer1M float64 `yaml:"output_per_1m"`
+	// CacheWritePer1M is what input written to the prompt cache costs, where
+	// that is not the input price.
+	CacheWritePer1M float64 `yaml:"cache_write_per_1m"`
+	OutputPer1M     float64 `yaml:"output_per_1m"`
 }
 
 // RemoteConfig configures the optional kode server that holds memory facts and

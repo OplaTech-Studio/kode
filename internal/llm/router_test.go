@@ -136,6 +136,32 @@ func (u *usageEmbedClient) EmbedWithUsage(_ context.Context, _ string, inputs []
 	return out, u.usage, nil
 }
 
+func TestCostOfInputWrittenToTheCache(t *testing.T) {
+	t.Parallel()
+	usage := llm.TokenUsage{InputTokens: 100_000, CachedInputTokens: 60_000, CacheWriteTokens: 30_000}
+	pricing := config.ModelPricing{InputPer1M: 3, CachedPer1M: 0.3, CacheWritePer1M: 3.75, OutputPer1M: 15}
+	for _, tc := range []struct {
+		name    string
+		usage   llm.TokenUsage
+		pricing config.ModelPricing
+		want    float64
+	}{
+		// 10k at 3, 60k at 0.3, 30k at 3.75
+		{"its own price", usage, pricing, 0.03 + 0.018 + 0.1125},
+		{"without a price it is input", usage, config.ModelPricing{InputPer1M: 3, CachedPer1M: 0.3, OutputPer1M: 15}, 0.09 + 0.018 + 0.03},
+		{"never more than the input holds", llm.TokenUsage{InputTokens: 100_000, CachedInputTokens: 60_000, CacheWriteTokens: 70_000}, pricing, 0.018 + 0.15},
+	} {
+		r, err := llm.NewRouter(map[string]llm.Client{"default": nil}, config.ModelsConfig{Main: config.ModelSpec{Model: "m"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.RecordUsage(config.ModelSpec{Model: "m", Pricing: tc.pricing}, tc.usage)
+		if sum := r.Summary(); math.Abs(sum.TotalCostUSD-tc.want) > 1e-9 || sum.InputTokens != 100_000 {
+			t.Errorf("%s: $%v for %d tokens, want $%v", tc.name, sum.TotalCostUSD, sum.InputTokens, tc.want)
+		}
+	}
+}
+
 func TestRouterEmbedRecordsEmbeddingUsage(t *testing.T) {
 	t.Parallel()
 

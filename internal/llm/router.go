@@ -309,6 +309,7 @@ func (u TokenUsage) costIsReported(p config.ModelPricing) bool {
 func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 	in := max(0, usage.InputTokens)
 	cached := min(max(0, usage.CachedInputTokens), in)
+	written := min(max(0, usage.CacheWriteTokens), in-cached)
 	out := max(0, usage.OutputTokens)
 
 	r.mu.Lock()
@@ -330,9 +331,10 @@ func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 
 	p := spec.Pricing
 	if p.InputPer1M > 0 || p.CachedPer1M > 0 || p.OutputPer1M > 0 {
-		uncached := in - cached
+		uncached := in - cached - written
 		turnCost := (float64(uncached)*p.InputPer1M +
 			float64(cached)*cmp.Or(p.CachedPer1M, p.InputPer1M) +
+			float64(written)*cmp.Or(p.CacheWritePer1M, p.InputPer1M) +
 			float64(out)*p.OutputPer1M) / 1_000_000.0
 		r.summary.TotalCostUSD += turnCost
 		r.summary.HasCostUSD = true

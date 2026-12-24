@@ -127,7 +127,7 @@ func TestSaveMainModelKeepsThePreviousMainSelectable(t *testing.T) {
 	path := writeConfig(t, modelsSrc)
 	spec := config.ModelSpec{
 		Provider: "default", Model: "m2", ContextWindow: 1000000,
-		Pricing: config.ModelPricing{InputPer1M: 1, CachedPer1M: 0.1, OutputPer1M: 4}, ReasoningEffort: "high",
+		Pricing: config.ModelPricing{InputPer1M: 1, CachedPer1M: 0.1, CacheWritePer1M: 1.25, OutputPer1M: 4}, ReasoningEffort: "high",
 		Efforts: []string{"low", "high"},
 	}
 	if saved, err := config.SaveMainModel(path, spec); err != nil || !saved {
@@ -135,7 +135,7 @@ func TestSaveMainModelKeepsThePreviousMainSelectable(t *testing.T) {
 	}
 	models := loadModels(t, path)
 	main := models.Main
-	if main.Model != "m2" || main.ContextWindow != 1000000 || main.Pricing.CachedPer1M != 0.1 || main.ReasoningEffort != "high" {
+	if main.Model != "m2" || main.ContextWindow != 1000000 || main.Pricing.CachedPer1M != 0.1 || main.Pricing.CacheWritePer1M != 1.25 || main.ReasoningEffort != "high" {
 		t.Fatalf("main = %+v", main)
 	}
 	prev, ok := models.FindChoice("m1")
