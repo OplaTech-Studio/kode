@@ -1,0 +1,417 @@
+package team
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// desk is where one agent of the crew uses the tools of the team.
+type desk struct {
+	crew *Crew
+	name string
+}
+
+// tool is one of the tools of the team.
+type tool struct {
+	spec llm.ToolSpec
+	run  func(ctx context.Context, d desk, args json.RawMessage) (string, error)
+}
+
+func newTool[T any](name, description, properties, required string, run func(ctx context.Context, d desk, args T) (string, error)) tool {
+	return tool{
+		spec: llm.ToolSpec{
+			Name: name, Description: description,
+			Parameters: json.RawMessage(`{"type":"object","properties":{` + properties + `},"required":[` + required + `]}`),
+		},
+		run: func(ctx context.Context, d desk, raw json.RawMessage) (string, error) {
+			var args T
+			if err := json.Unmarshal(raw, &args); err != nil {
+				return "", fmt.Errorf("the arguments are not as the schema says: %w", err)
+			}
+			return run(ctx, d, args)
+		},
+	}
+}
+
+type messageArgs struct {
+	To      string `json:"to"`
+	Kind    string `json:"kind"`
+	Message string `json:"message"`
+}
+
+type taskArgs struct {
+	ID int `json:"id"`
+}
+
+type updateArgs struct {
+	ID    int       `json:"id"`
+	State TaskState `json:"state"`
+	Note  string    `json:"note"`
+	Owner *string   `json:"owner"`
+}
+
+type completeArgs struct {
+	ID         int      `json:"id"`
+	Evidence   []string `json:"evidence"`
+	NoEvidence string   `json:"no_evidence"`
+}
+
+type createArgs struct {
+	Tasks []struct {
+		Title       string   `json:"title"`
+		Description string   `json:"description"`
+		Owner       string   `json:"owner"`
+		DependsOn   []int    `json:"depends_on"`
+		Accept      []string `json:"accept"`
+	} `json:"tasks"`
+}
+
+type spawnArgs struct {
+	Members []struct {
+		Name  string    `json:"name"`
+		Role  string    `json:"role"`
+		Agent string    `json:"agent"`
+		Model string    `json:"model"`
+		Owns  *[]string `json:"owns"`
+	} `json:"members"`
+}
+
+type shutdownArgs struct {
+	Name string `json:"name"`
+}
+
+var (
+	toolMessage = newTool("team_message",
+		"Send a message to one member of the team, or to lead. It arrives after the current step of the other, or wakes it. Nobody else sees it. Write only what the other needs to act: every message costs a request.",
+		`"to":{"type":"string"},"kind":{"type":"string","enum":["message","finding","question"],"description":"question wakes the lead at once"},"message":{"type":"string"}`,
+		`"to","message"`,
+		func(ctx context.Context, d desk, a messageArgs) (string, error) {
+			kind := MsgText
+			if k := MessageKind(a.Kind); k == MsgFinding || k == MsgQuestion {
+				kind = k
+			}
+			ev, _ := agent.ToolEventFromContext(ctx)
+			err := d.crew.Send(ctx, Message{From: d.name, To: strings.TrimPrefix(a.To, "@"), Kind: kind, Body: a.Message, Key: d.name + "/" + ev.CallID})
+			return "sent", err
+		})
+	toolTaskList = newTool("task_list", "The board of the team: every task with its state, owner and what it waits for.", ``, ``,
+		func(ctx context.Context, d desk, _ struct{}) (string, error) { return d.crew.Board(ctx) })
+	toolTaskGet = newTool("task_get", "One task of the board with its description, conditions, evidence and notes.", `"id":{"type":"integer"}`, `"id"`,
+		func(ctx context.Context, d desk, a taskArgs) (string, error) {
+			t, err := d.crew.task(ctx, a.ID)
+			if err != nil {
+				return "", err
+			}
+			raw, err := json.MarshalIndent(t, "", " ")
+			return string(raw), err
+		})
+	toolTaskClaim = newTool("task_claim", "Take a ready task that nobody owns. You get tasks by yourself too when you have nothing to do.", `"id":{"type":"integer"}`, `"id"`,
+		func(ctx context.Context, d desk, a taskArgs) (string, error) {
+			if err := d.crew.store.Claim(ctx, d.crew.run.ID, a.ID, d.name); err != nil {
+				return "", err
+			}
+			t, err := d.crew.task(ctx, a.ID)
+			if err == nil {
+				err = d.crew.store.UpdateTask(ctx, d.crew.run.ID, a.ID, d.name, TaskChange{State: TaskInProgress})
+			}
+			return taskPrompt(t), err
+		})
+	toolTaskReport = newTool("task_update", "Say how your task goes: blocked (note what you need; the lead reads it at once), failed, or in_progress again.",
+		`"id":{"type":"integer"},"state":{"type":"string","enum":["in_progress","blocked","failed"]},"note":{"type":"string"}`, `"id","state","note"`,
+		func(ctx context.Context, d desk, a updateArgs) (string, error) {
+			if err := d.crew.store.UpdateTask(ctx, d.crew.run.ID, a.ID, d.name, TaskChange{State: a.State, Note: a.Note}); err != nil {
+				return "", err
+			}
+			if a.State != TaskInProgress {
+				d.crew.toLead(ctx, d.name, MsgTask, fmt.Sprintf("Task %d is %s: %s", a.ID, a.State, a.Note))
+				d.crew.wakeLead()
+			}
+			return "noted", nil
+		})
+	toolTaskComplete = newTool("task_complete",
+		"Complete your task and hand in what you changed in your worktree. evidence is what shows that it is done: files, commands with their exit codes, findings with file and line. Only without any, say why in no_evidence.",
+		`"id":{"type":"integer"},"evidence":{"type":"array","items":{"type":"string"}},"no_evidence":{"type":"string"}`, `"id"`,
+		func(ctx context.Context, d desk, a completeArgs) (string, error) {
+			return d.crew.complete(ctx, d.name, a)
+		})
+
+	toolSpawn = newTool("team_spawn",
+		"Start members of the team. Each works on its own, beside you and the others, with a conversation that begins with its role: it knows nothing of this one, so put in what it needs. "+
+			"It takes tasks from the board by itself and answers your messages.",
+		`"members":{"type":"array","items":{"type":"object","properties":{`+
+			`"name":{"type":"string","description":"short, lower case, such as security"},`+
+			`"role":{"type":"string","description":"what it does and how, what to look at, what to leave to others"},`+
+			`"agent":{"type":"string","description":"a custom agent whose instructions, tools and model it has besides"},`+
+			`"model":{"type":"string","description":"one of the user's models; the session's without it"},`+
+			`"owns":{"type":"array","items":{"type":"string"},"description":"Gives it a git worktree of its own, where it can run commands and change only these files or directories; [] lets it only run commands. No two members own the same. Without owns it only reads the user's checkout."}`+
+			`},"required":["name","role"]}}`, `"members"`,
+		func(ctx context.Context, d desk, a spawnArgs) (string, error) { return d.crew.spawnAll(ctx, a) })
+	toolCreate = newTool("task_create",
+		"Put tasks on the board. Each should be worth handing out and end with something to check. They are numbered in this order after the last one there; depends_on takes such numbers. A task whose dependencies are completed is ready and is taken by its owner, or by any member that has nothing to do.",
+		`"tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"owner":{"type":"string"},`+
+			`"depends_on":{"type":"array","items":{"type":"integer"}},"accept":{"type":"array","items":{"type":"string"},"description":"when it counts as done"}},"required":["title","description"]}}`, `"tasks"`,
+		func(ctx context.Context, d desk, a createArgs) (string, error) { return d.crew.createAll(ctx, a) })
+	toolTaskManage = newTool("task_update", "Change a task: hand it to another owner (\"\" frees it for anybody), or set it to cancelled, failed or blocked. A note says why.",
+		`"id":{"type":"integer"},"state":{"type":"string","enum":["cancelled","failed","blocked"]},"owner":{"type":"string"},"note":{"type":"string"}`, `"id"`,
+		func(ctx context.Context, d desk, a updateArgs) (string, error) {
+			change := TaskChange{State: a.State, Note: a.Note}
+			if a.Owner != nil {
+				change.Owner, change.Free = *a.Owner, *a.Owner == ""
+			}
+			err := d.crew.store.UpdateTask(ctx, d.crew.run.ID, a.ID, Lead, change)
+			d.crew.boardChanged()
+			return "changed", err
+		})
+	toolStatus = newTool("team_status", "The members with what they do and what they used, and the board. You need not ask while they work: their mail comes to you by itself.", ``, ``,
+		func(ctx context.Context, d desk, _ struct{}) (string, error) { return d.crew.Status(ctx) })
+	toolShutdown = newTool("team_shutdown", "End one member, or without a name the whole team once all is done or the user wants it. What was handed in stays.", `"name":{"type":"string"}`, ``,
+		func(ctx context.Context, d desk, a shutdownArgs) (string, error) { return d.crew.shutdown(ctx, a.Name) })
+)
+
+var (
+	leadToolset   = []tool{toolSpawn, toolMessage, toolStatus, toolShutdown, toolCreate, toolTaskList, toolTaskGet, toolTaskManage, toolTaskComplete}
+	memberToolset = []tool{toolMessage, toolTaskList, toolTaskGet, toolTaskClaim, toolTaskReport, toolTaskComplete}
+)
+
+func specsOf(set []tool, base []llm.ToolSpec) []llm.ToolSpec {
+	out := append([]llm.ToolSpec(nil), base...)
+	for _, t := range set {
+		out = append(out, t.spec)
+	}
+	return out
+}
+
+func toolCalled(set []tool, name string) (tool, bool) {
+	for _, t := range set {
+		if t.spec.Name == name {
+			return t, true
+		}
+	}
+	return tool{}, false
+}
+
+// use runs a tool of the team for the agent at d.
+func (d desk) use(ctx context.Context, t tool, args json.RawMessage) (agent.ToolResult, error) {
+	var text string
+	err := errEnded
+	if !d.crew.Ended() {
+		text, err = t.run(ctx, d, args)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return agent.ToolResult{}, ctx.Err()
+		}
+		return agent.ToolResult{Content: err.Error(), Summary: ui.ClipOneLine(err.Error(), 120), IsError: true}, nil
+	}
+	return agent.ToolResult{Content: text, Summary: ui.ClipOneLine(text, 80)}, nil
+}
+
+// Label is a call to a tool of the team in one line, for a conversation that is
+// shown again; ok is false for any other tool.
+func Label(name string, args json.RawMessage) (label string, ok bool) {
+	if _, ok := toolCalled(leadToolset, name); !ok {
+		return "", false
+	}
+	return labelOf(name, args), true
+}
+
+// labelOf is a call in one line, such as "team_message: security".
+func labelOf(name string, args json.RawMessage) string {
+	var a struct {
+		To, Name string
+		ID       int
+		Tasks    []struct{ Title string }
+		Members  []struct{ Name string }
+	}
+	_ = json.Unmarshal(args, &a)
+	about := []string{}
+	for _, m := range a.Members {
+		about = append(about, m.Name)
+	}
+	for _, t := range a.Tasks {
+		about = append(about, t.Title)
+	}
+	if a.To+a.Name != "" {
+		about = append(about, a.To+a.Name)
+	}
+	if a.ID > 0 {
+		about = append(about, fmt.Sprintf("task %d", a.ID))
+	}
+	return strings.TrimSuffix(name+": "+ui.ClipOneLine(strings.Join(about, ", "), 80), ": ")
+}
+
+// memberTools adds the tools of a member to those it works with.
+type memberTools struct {
+	agent.ToolExecutor
+	desk desk
+}
+
+func (m *memberTools) Specs() []llm.ToolSpec { return specsOf(memberToolset, m.ToolExecutor.Specs()) }
+
+// Risk keeps the calls to the board in the order the model made them.
+func (m *memberTools) Risk(name string, args json.RawMessage) (agent.ToolRisk, string) {
+	if _, ok := toolCalled(memberToolset, name); ok {
+		return agent.ToolRiskEditFile, labelOf(name, args)
+	}
+	return m.ToolExecutor.Risk(name, args)
+}
+
+func (m *memberTools) Execute(ctx context.Context, name string, args json.RawMessage) (agent.ToolResult, error) {
+	if t, ok := toolCalled(memberToolset, name); ok {
+		return m.desk.use(ctx, t, args)
+	}
+	return m.ToolExecutor.Execute(ctx, name, args)
+}
+
+// LeadTools adds the tools of the lead to those of a session while crew returns
+// one; without a crew they are neither offered nor there.
+type LeadTools struct {
+	agent.ToolExecutor
+	Crew func() *Crew
+}
+
+// DeferredSpecs passes on what the wrapped executor defers.
+func (l *LeadTools) DeferredSpecs() []llm.ToolSpec {
+	if d, ok := l.ToolExecutor.(interface{ DeferredSpecs() []llm.ToolSpec }); ok {
+		return d.DeferredSpecs()
+	}
+	return nil
+}
+
+// Specs lists the tools of the session and, with a crew, of its lead.
+func (l *LeadTools) Specs() []llm.ToolSpec {
+	if l.Crew() == nil {
+		return l.ToolExecutor.Specs()
+	}
+	return specsOf(leadToolset, l.ToolExecutor.Specs())
+}
+
+// Risk keeps the calls to the team in the order the model made them.
+func (l *LeadTools) Risk(name string, args json.RawMessage) (agent.ToolRisk, string) {
+	if _, ok := toolCalled(leadToolset, name); ok && l.Crew() != nil {
+		return agent.ToolRiskEditFile, labelOf(name, args)
+	}
+	return l.ToolExecutor.Risk(name, args)
+}
+
+// Execute runs a tool of the lead or of the session.
+func (l *LeadTools) Execute(ctx context.Context, name string, args json.RawMessage) (agent.ToolResult, error) {
+	if t, ok := toolCalled(leadToolset, name); ok {
+		if crew := l.Crew(); crew != nil {
+			return desk{crew, Lead}.use(ctx, t, args)
+		}
+		return agent.ToolResult{Content: "there is no team; the user starts one with /swarm", IsError: true}, nil
+	}
+	return l.ToolExecutor.Execute(ctx, name, args)
+}
+
+func (c *Crew) task(ctx context.Context, id int) (Task, error) {
+	tasks, err := c.store.Tasks(ctx, c.run.ID)
+	if err != nil {
+		return Task{}, err
+	}
+	for _, t := range tasks {
+		if t.ID == id {
+			return t, nil
+		}
+	}
+	return Task{}, fmt.Errorf("no task %d: %w", id, ErrNotFound)
+}
+
+func (c *Crew) boardChanged() {
+	c.wakeAll()
+	c.host.Changed()
+}
+
+// complete hands in the work of the task's owner before the task counts as
+// done, so that those who wait for it find it.
+func (c *Crew) complete(ctx context.Context, by string, a completeArgs) (string, error) {
+	t, err := c.task(ctx, a.ID)
+	if err != nil {
+		return "", err
+	}
+	var files []string
+	if by != Lead && t.Owner == by {
+		m, err := c.member(by)
+		if err != nil {
+			return "", err
+		}
+		if files, err = c.host.HandIn(ctx, m); err != nil {
+			return "", fmt.Errorf("nothing was handed in and the task is still yours: %w", err)
+		}
+	}
+	if len(files) > 0 {
+		a.Evidence = append(a.Evidence, "changed "+strings.Join(files, ", "))
+	}
+	if err := c.store.CompleteTask(ctx, c.run.ID, a.ID, by, a.Evidence, a.NoEvidence); err != nil {
+		return "", err
+	}
+	c.boardChanged()
+	if len(files) > 0 {
+		return fmt.Sprintf("task %d is completed; handed in %s", a.ID, strings.Join(files, ", ")), nil
+	}
+	return fmt.Sprintf("task %d is completed", a.ID), nil
+}
+
+func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
+	var started []string
+	for _, m := range a.Members {
+		spec := MemberSpec{Role: m.Role, Agent: m.Agent, Model: m.Model, Transcript: c.run.ID + "-" + m.Name}
+		if m.Owns != nil {
+			spec.Worktree, spec.Owns = true, *m.Owns
+		}
+		name := strings.TrimPrefix(m.Name, "@")
+		if err := c.Spawn(ctx, name, spec); err != nil {
+			return "", errors.Join(fmt.Errorf("%s was not started: %w", name, err), startedNote(started))
+		}
+		started = append(started, name)
+	}
+	if len(started) == 0 {
+		return "", errors.New("name at least one member")
+	}
+	return "started " + strings.Join(started, ", ") + ". They take ready tasks from the board now; end your turn when you have nothing else to do, and their mail wakes you.", nil
+}
+
+func startedNote(started []string) error {
+	if len(started) == 0 {
+		return nil
+	}
+	return fmt.Errorf("started before it: %s", strings.Join(started, ", "))
+}
+
+func (c *Crew) createAll(ctx context.Context, a createArgs) (string, error) {
+	var ids []string
+	for _, t := range a.Tasks {
+		id, err := c.store.CreateTask(ctx, c.run.ID, Lead, NewTask{
+			Title: t.Title, Description: t.Description, Owner: strings.TrimPrefix(t.Owner, "@"), DependsOn: t.DependsOn, Accept: t.Accept,
+		})
+		if err != nil {
+			c.boardChanged()
+			return "", fmt.Errorf("%q and those after it were not created: %w (created: %s)", t.Title, err, strings.Join(ids, ", "))
+		}
+		ids = append(ids, fmt.Sprint(id))
+	}
+	c.boardChanged()
+	return "created tasks " + strings.Join(ids, ", "), nil
+}
+
+func (c *Crew) shutdown(ctx context.Context, name string) (string, error) {
+	if name = strings.TrimPrefix(name, "@"); name != "" {
+		if !c.Stop(name) {
+			return "", fmt.Errorf("%s is not at work", name)
+		}
+		return name + " ends after its current step", nil
+	}
+	result, err := c.End(ctx, "the lead ended it")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace("the team has ended. " + result), nil
+}
