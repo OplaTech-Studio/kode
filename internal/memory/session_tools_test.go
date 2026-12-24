@@ -588,6 +588,21 @@ func TestMemoryUpsertStatusSaysQueuedForSyncAndKicksTheBackgroundSync(t *testing
 	}
 }
 
+// Where nothing can sync, such as a folder that is no git repository, the
+// result must not promise it.
+func TestMemoryUpsertSaysWhenAFactStaysOnThisMachine(t *testing.T) {
+	t.Parallel()
+	f := newMemoryToolsFixture(t, &fakeApprover{}, &fakeRemote{confirmErr: errors.New("repository has no origin URL")})
+	raw, _ := json.Marshal(map[string]any{"subject": "Api", "relation": "uses", "object": "Redis"})
+	out, err := f.upsert.Execute(modeContext(t, f.ws, "default"), raw)
+	if err != nil || out.IsError {
+		t.Fatalf("memory_upsert = (%+v, %v)", out, err)
+	}
+	if !strings.Contains(out.Summary, "on this machine only") || strings.Contains(out.Summary+out.Content, "queued") {
+		t.Errorf("summary %q, content %q, want them to say that nothing is synced", out.Summary, out.Content)
+	}
+}
+
 func TestMemoryUpsertBlockedInPlanMode(t *testing.T) {
 	t.Parallel()
 

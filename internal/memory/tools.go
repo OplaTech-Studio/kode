@@ -298,7 +298,7 @@ func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (to
 	}
 	rs := t.opts.remoteSync()
 	if rs != nil {
-		status = append(status, "queued for sync")
+		status = append(status, syncStatus(syncNote))
 		rs.Kick()
 	}
 	if syncNote != "" {
@@ -313,7 +313,7 @@ func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (to
 	if strings.TrimSpace(args.SupersedesID) != "" {
 		_, _ = fmt.Fprintf(&b, "\nsuperseded prior fact %s", strings.TrimSpace(args.SupersedesID))
 	}
-	if rs != nil {
+	if rs != nil && !strings.HasPrefix(syncNote, syncOff) {
 		b.WriteString("\nqueued in the local outbox for kode server")
 	}
 	for _, n := range notes {
@@ -342,7 +342,7 @@ func (t *memoryUpsertTool) executeInvalidate(ctx context.Context, factID, reason
 		msg = fmt.Sprintf("queued invalidation of server fact %s; it disappears from memory_search once kode server confirms it", factID)
 		summary += ", queued for sync"
 	case rs != nil:
-		summary += ", queued for sync"
+		summary += ", " + syncStatus(syncNote)
 	}
 	if rs != nil {
 		rs.Kick()
@@ -445,6 +445,18 @@ func pinnedLineFor(rec FactRecord) string {
 	return pinnedFenceRe.ReplaceAllString(oneLineField(ScrubSecrets(line)), "&lt;${1}pinned_memory&gt;")
 }
 
+// syncOff starts the note about a project that does not sync, such as a folder
+// that is no git repository.
+const syncOff = "remote sync off: "
+
+// syncStatus says in a tool's one-line result where a change to memory went.
+func syncStatus(note string) string {
+	if strings.HasPrefix(note, syncOff) {
+		return "on this machine only: sync is off here"
+	}
+	return "queued for sync"
+}
+
 // remoteNote runs the local-only remote_repo_key confirmation and reports
 // sync trouble as a one-line note. Only an interrupted prompt is an error.
 func remoteNote(ctx context.Context, opts ProviderOptions) (string, error) {
@@ -457,7 +469,7 @@ func remoteNote(ctx context.Context, opts ProviderOptions) (string, error) {
 		if ctx.Err() != nil || errors.Is(err, ui.ErrInputInterrupted) {
 			return "", err
 		}
-		msg = "remote sync off: " + err.Error()
+		msg = syncOff + err.Error()
 	} else if lastErr := rs.LastError(); lastErr != nil {
 		msg = "remote sync failing, retrying in the background: " + lastErr.Error()
 	}
