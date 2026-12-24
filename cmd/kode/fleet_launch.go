@@ -1,0 +1,465 @@
+package main
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const (
+	startTimeout = 30 * time.Second // until a session can be reached
+	stopTimeout  = 10 * time.Second // for a session to save and end
+	maxNameRunes = 32
+	// maxSessionLog is when the log of a session process starts anew.
+	maxSessionLog = 1 << 20
+)
+
+// notTrustedError begins with the words that scripts look for.
+type notTrustedError struct{}
+
+func (notTrustedError) Error() string {
+	return "Workspace not trusted: run kode agents in it on a terminal and say yes"
+}
+
+// launchSettings are the flags of a session that its next process needs again.
+// The model, the permission mode and the limits are in the registry themselves.
+type launchSettings struct {
+	AddDirs            []string `json:"add_dirs,omitempty"`
+	Allow              []string `json:"allow,omitempty"`
+	AllowedTools       []string `json:"allowed_tools,omitempty"`
+	DisallowedTools    []string `json:"disallowed_tools,omitempty"`
+	SystemPrompt       string   `json:"system_prompt,omitempty"`
+	AppendSystemPrompt string   `json:"append_system_prompt,omitempty"`
+	// Mode is the permission mode the session was started with. Its next process
+	// never begins in a more permissive one.
+	Mode agent.Mode `json:"mode"`
+}
+
+// sessionOptions are the options that a process of session row runs with.
+func sessionOptions(row fleet.Session) (cliOptions, error) {
+	var l launchSettings
+	if err := json.Unmarshal(row.Launch, &l); err != nil {
+		return cliOptions{}, fmt.Errorf("read the launch settings: %w", err)
+	}
+	return cliOptions{
+		CWD: cmp.Or(row.CWD, row.Origin), SessionID: row.SessionID,
+		ModelOverride: row.Model, EffortOverride: row.Effort,
+		PermissionMode: string(stricterMode(l.Mode, agent.Mode(row.Mode))),
+		AddDirs:        l.AddDirs, Allow: l.Allow, AllowedTools: l.AllowedTools, DisallowedTools: l.DisallowedTools,
+		SystemPrompt: l.SystemPrompt, AppendSystemPrompt: l.AppendSystemPrompt,
+		DialogQuiet: dialogQuiet,
+	}, nil
+}
+
+// modesByPower lists the permission modes, the least permissive first.
+var modesByPower = []agent.Mode{agent.ModePlan, agent.ModeDefault, agent.ModeAcceptEdits, agent.ModeAuto}
+
+func stricterMode(a, b agent.Mode) agent.Mode {
+	for _, m := range modesByPower {
+		if m == a || m == b {
+			return m
+		}
+	}
+	return agent.ModeDefault
+}
+
+// supervisor starts, stops and removes background sessions. It is not a process:
+// every kode that is asked to does it.
+type supervisor struct {
+	store *fleet.Store
+	// confirm asks the user, or is nil when nobody can answer.
+	confirm func(ctx context.Context, title, question string, notes ...string) (bool, error)
+	// launch starts the process of a session.
+	launch func(ctx context.Context, row fleet.Session) error
+}
+
+func newSupervisor(home string) *supervisor {
+	s := &supervisor{store: fleet.Open(home)}
+	s.launch = s.startProcess
+	return s
+}
+
+func (s *supervisor) Close() { _ = s.store.Close() }
+
+// startProcess starts `kode __session` for row. The secrets of the environment go
+// through a descriptor, so that no other process can read them.
+func (s *supervisor) startProcess(ctx context.Context, row fleet.Session) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locate own executable: %w", err)
+	}
+	env, err := config.PlanSessionEnv()
+	if err != nil {
+		return err
+	}
+	log, err := s.openLog(row.ID)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = log.Close() }()
+	if err := s.store.Launched(ctx, row.ID); err != nil {
+		return err
+	}
+	dir := cmp.Or(row.CWD, row.Origin)
+	if _, err := os.Stat(dir); err != nil {
+		dir = s.store.Dir(row.ID) // it says itself what is missing
+	}
+	_, err = procgroup.StartDetached(ctx, procgroup.Spec{
+		Path: exe, Args: []string{sessionCommand, row.ID}, Dir: dir, Env: env.Keep,
+	}, log, config.SecretsFDEnv, env.Payload)
+	return err
+}
+
+func (s *supervisor) logPath(id string) string { return filepath.Join(s.store.Dir(id), "log") }
+
+func (s *supervisor) openLog(id string) (*os.File, error) {
+	if err := os.MkdirAll(s.store.Dir(id), 0o700); err != nil {
+		return nil, fmt.Errorf("create directory of session %s: %w", id, err)
+	}
+	flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+	if info, err := os.Stat(s.logPath(id)); err == nil && info.Size() > maxSessionLog {
+		flags |= os.O_TRUNC
+	}
+	return os.OpenFile(s.logPath(id), flags, 0o600)
+}
+
+// run makes sure that a process has the session and can be reached.
+func (s *supervisor) run(ctx context.Context, id string) (fleet.Session, error) {
+	ctx, cancel := context.WithTimeout(ctx, startTimeout)
+	defer cancel()
+	started := false
+	for {
+		row, err := s.store.Find(ctx, id)
+		if err != nil {
+			return row, err
+		}
+		if row.Alive {
+			err := fleet.AskToLook(ctx, row)
+			if _, refused := errors.AsType[*fleet.RefusedError](err); err == nil || refused {
+				return row, nil
+			}
+			if openElsewhere(row) {
+				return row, fmt.Errorf("session %s is open in another terminal", id)
+			}
+		}
+		switch {
+		case row.Alive, row.Starting(time.Now()):
+		case started:
+			return row, fmt.Errorf("session %s did not start: %s; kode logs %s says more", id, row.Summary, id)
+		default:
+			started = true
+			if err := s.launch(ctx, row); err != nil {
+				return row, err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return row, fmt.Errorf("session %s cannot be reached; kode logs %s says more", id, id)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+}
+
+// openElsewhere reports whether an interactive kode has the session, as after
+// kode --resume, and not a process of its own.
+func openElsewhere(row fleet.Session) bool { return row.Alive && row.PID == 0 && row.Started.IsZero() }
+
+// send gives a session a message and starts it when it has no process. Once the
+// message is kept, it arrives exactly once: the error then says so.
+func (s *supervisor) send(ctx context.Context, row fleet.Session, m fleet.Message) error {
+	if err := s.store.Send(ctx, row.ID, m); err != nil {
+		return fmt.Errorf("not sent: %w", err)
+	}
+	if _, err := s.run(ctx, row.ID); err != nil {
+		return fmt.Errorf("kept for the next start of the session: %w", err)
+	}
+	return nil
+}
+
+// stop ends the process of a session, which saves first.
+func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error) {
+	if row.Starting(time.Now()) {
+		var err error
+		if row, err = s.run(ctx, row.ID); err != nil {
+			return "", err
+		}
+	}
+	if !row.Alive {
+		return fmt.Sprintf("%s does not run; it is %s", row.Name, strings.ReplaceAll(string(row.State), "_", " ")), nil
+	}
+	if openElsewhere(row) {
+		return "", fmt.Errorf("%s is open in another terminal", row.Name)
+	}
+	_ = fleet.AskToStop(ctx, row) // a process that does not answer is ended below
+	for _, sig := range []syscall.Signal{0, syscall.SIGTERM, syscall.SIGKILL} {
+		if sig != 0 {
+			// The process that has the lease wrote its id, so it is no other one.
+			_ = syscall.Kill(row.PID, sig)
+		}
+		release, err := s.waitForLease(ctx, row.ID, stopTimeout)
+		if err == nil {
+			release()
+			return "stopped " + row.Name, nil
+		}
+		if !errors.Is(err, config.ErrLocked) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("%s does not end", row.Name)
+}
+
+func (s *supervisor) waitForLease(ctx context.Context, id string, limit time.Duration) (release func(), err error) {
+	for deadline := time.Now().Add(limit); ; {
+		if release, err = s.store.Hold(ctx, id); err == nil || !errors.Is(err, config.ErrLocked) || time.Now().After(deadline) {
+			return release, err
+		}
+	}
+}
+
+// remove takes a session off the list. Its worktree goes only when nothing would
+// be lost with it, and its transcript never does.
+func (s *supervisor) remove(ctx context.Context, row fleet.Session) (string, error) {
+	release, err := s.store.Hold(ctx, row.ID)
+	if errors.Is(err, config.ErrLocked) {
+		return "", fmt.Errorf("%s still runs; stop it first", row.Name)
+	}
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	said := "took " + row.Name + " off the list"
+	if row.Worktree != "" {
+		kept, err := s.putAway(ctx, row)
+		if err != nil {
+			kept = err.Error()
+		}
+		if kept != "" {
+			said += fmt.Sprintf("; its worktree stays at %s: %s", row.Worktree, kept)
+		}
+	}
+	if err := s.store.Remove(ctx, row.ID); err != nil {
+		return "", err
+	}
+	return said + " · kode --resume " + memory.ShortSessionID(row.SessionID) + " still opens its conversation", nil
+}
+
+// putAway removes the worktree of a session, or says why it stays. The
+// conversation then belongs to the directory the session was started for.
+func (s *supervisor) putAway(ctx context.Context, row fleet.Session) (kept string, err error) {
+	if _, err := os.Stat(row.Worktree); errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	a, err := newApp(cliOptions{CWD: row.Origin})
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = a.Close() }()
+	wt, err := a.openTaskWorktree(ctx, row.Worktree)
+	if err != nil {
+		return "", err
+	}
+	wt.branch = row.Branch
+	if kept, err = a.removeUnused(ctx, wt); kept != "" || err != nil {
+		return kept, err
+	}
+	if err := a.Sessions.Move(ctx, row.SessionID, a.Workspace.CWD, a.Workspace.WorktreeRoot); err != nil && !errors.Is(err, memory.ErrSessionNotFound) {
+		return "", err
+	}
+	return "", nil
+}
+
+// respawn starts the process of a session anew, which goes on with a turn that
+// was cut short.
+func (s *supervisor) respawn(ctx context.Context, row fleet.Session) error {
+	cut := row.InTurn && !row.Alive
+	if row.Alive {
+		if _, err := s.stop(ctx, row); err != nil {
+			return err
+		}
+	}
+	if cut {
+		if err := s.store.Send(ctx, row.ID, fleet.Message{Resume: true}); err != nil {
+			return err
+		}
+	}
+	_, err := s.run(ctx, row.ID)
+	return err
+}
+
+// dispatch is what a new background session begins with.
+type dispatch struct {
+	opts   cliOptions
+	limits fleet.Limits
+	name   string
+	prompt string
+	images []llm.Image
+}
+
+// start makes a session for d and starts it. Nothing is left when it fails.
+func (s *supervisor) start(ctx context.Context, d dispatch) (fleet.Session, error) {
+	a, err := newApp(d.opts)
+	if err != nil {
+		return fleet.Session{}, err
+	}
+	defer func() { _ = a.Close() }()
+	if err := a.LLMRouter.SetSpendCap(d.limits.CostUSD); err != nil {
+		return fleet.Session{}, err
+	}
+	if err := s.trust(ctx, a); err != nil {
+		return fleet.Session{}, err
+	}
+	row, err := s.newRow(ctx, a, d.opts)
+	if err != nil {
+		return row, err
+	}
+	row.SessionID, row.Limits = memory.NewUUIDv7(), d.limits
+	row.Prompt = memory.SessionName(d.prompt)
+	row.Name = cmp.Or(d.name, nameFromPrompt(d.prompt))
+	row.State, row.Summary = fleet.Queued, "starts"
+	if a.checkGitRepository() != nil || a.Config.Agents.WorksInPlace(a.Workspace.WorktreeRoot, a.Workspace.UserHomeDir) {
+		row.CWD = row.Origin
+	}
+	return row, s.add(ctx, row, &fleet.Message{Text: d.prompt, Images: d.images})
+}
+
+// add puts row into the registry and starts it.
+func (s *supervisor) add(ctx context.Context, row fleet.Session, first *fleet.Message) error {
+	if err := s.store.Create(ctx, row, first); err != nil {
+		return err
+	}
+	if err := s.launch(ctx, row); err != nil {
+		return errors.Join(err, s.store.Remove(ctx, row.ID))
+	}
+	return nil
+}
+
+// newRow is a session that works for a with what a was started with.
+func (s *supervisor) newRow(ctx context.Context, a *app, opts cliOptions) (fleet.Session, error) {
+	mode := a.Authorizer.Mode()
+	// The user names auto mode for this session, or is asked: a default that suits
+	// a session in front of them is not enough.
+	if mode == agent.ModeAuto && opts.PermissionMode != string(agent.ModeAuto) {
+		if s.confirm == nil {
+			return fleet.Session{}, errors.New("auto mode runs commands without asking, and nobody watches a background session: name it with --permission-mode auto, or pick another mode")
+		}
+		ok, err := s.confirm(ctx, "Auto mode in the background", "Let this session work without asking you?",
+			"It approves its own edits and every command that the sandbox can contain, also while nobody looks.")
+		if err != nil {
+			return fleet.Session{}, err
+		}
+		if !ok {
+			return fleet.Session{}, errors.New("not started: auto mode was not confirmed")
+		}
+	}
+	main := a.LLMRouter.ModelsSnapshot().Main
+	launch, err := json.Marshal(launchSettings{
+		AddDirs: opts.AddDirs, Allow: opts.Allow, AllowedTools: opts.AllowedTools, DisallowedTools: opts.DisallowedTools,
+		SystemPrompt: opts.SystemPrompt, AppendSystemPrompt: opts.AppendSystemPrompt, Mode: mode,
+	})
+	if err != nil {
+		return fleet.Session{}, err
+	}
+	id := make([]byte, 3)
+	_, _ = rand.Read(id) // never fails
+	return fleet.Session{
+		ID: hex.EncodeToString(id), Origin: a.Workspace.CWD, Launch: launch,
+		Provider: main.Provider, Model: main.Model, Effort: main.ReasoningEffort,
+		Mode: string(mode), Unwatched: mode == agent.ModeAuto,
+	}, nil
+}
+
+// trust makes sure that the user lets background sessions work in the workspace
+// of a.
+func (s *supervisor) trust(ctx context.Context, a *app) error {
+	trusted, err := config.IsWorkspaceTrusted(a.Workspace)
+	if err != nil || trusted {
+		return err
+	}
+	if s.confirm == nil {
+		return notTrustedError{}
+	}
+	ok, err := s.confirm(ctx, "Background sessions in "+ui.ShortenPath(a.Workspace.ProjectRoot, a.Workspace.UserHomeDir, 0),
+		"Do you trust the files in this folder?",
+		"Sessions work in it while nobody watches: what its files say can steer them. They ask before edits and commands as your permission mode says.")
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return notTrustedError{}
+	}
+	return config.SaveWorkspaceTrust(a.Workspace)
+}
+
+// fillerWords say nothing about a task when they begin its prompt.
+var fillerWords = map[string]bool{
+	"a": true, "an": true, "the": true, "please": true, "can": true, "could": true, "would": true, "you": true, "i": true, "we": true,
+	"want": true, "need": true, "to": true, "let's": true, "lets": true, "us": true, "me": true, "should": true, "kindly": true,
+}
+
+// nameFromPrompt names a session after its first message: the words with which
+// it says something.
+func nameFromPrompt(prompt string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(prompt), "\n")
+	words := strings.Fields(line)
+	for len(words) > 1 && fillerWords[strings.ToLower(strings.Trim(words[0], ",.:;!?"))] {
+		words = words[1:]
+	}
+	name := ""
+	for _, w := range words {
+		next := strings.TrimSpace(name + " " + w)
+		if utf8.RuneCountInString(next) > maxNameRunes {
+			break
+		}
+		name = next
+	}
+	if name == "" && len(words) > 0 {
+		name = string([]rune(words[0])[:maxNameRunes])
+	}
+	return cmp.Or(strings.TrimRight(name, ",.:;!?"), "session")
+}
+
+func toFleetLimits(l config.AgentLimits) fleet.Limits {
+	return fleet.Limits{Steps: l.Steps, InputTokens: l.InputTokens, OutputTokens: l.OutputTokens, CostUSD: l.CostUSD, Time: l.Time.Std()}
+}
+
+func toConfigLimits(l fleet.Limits) config.AgentLimits {
+	return config.AgentLimits{Steps: l.Steps, InputTokens: l.InputTokens, OutputTokens: l.OutputTokens, CostUSD: l.CostUSD, Time: config.Duration(l.Time)}
+}
+
+func limitsText(l fleet.Limits) string {
+	var parts []string
+	if l.Steps > 0 {
+		parts = append(parts, fmt.Sprintf("%d steps a turn", l.Steps))
+	}
+	if l.Time > 0 {
+		parts = append(parts, l.Time.String()+" a turn")
+	}
+	if l.InputTokens > 0 {
+		parts = append(parts, ui.FormatInt(l.InputTokens)+" input tokens")
+	}
+	if l.OutputTokens > 0 {
+		parts = append(parts, ui.FormatInt(l.OutputTokens)+" output tokens")
+	}
+	if l.CostUSD > 0 {
+		parts = append(parts, fmt.Sprintf("$%g", l.CostUSD))
+	}
+	return cmp.Or(strings.Join(parts, " · "), "none")
+}

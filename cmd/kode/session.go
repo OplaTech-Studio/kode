@@ -206,6 +206,7 @@ type replSessionController struct {
 	browser   *browser.Manager
 	activity  *ui.Activity
 	warn      func(string)
+	left      func() // the conversation is not this session's any more
 }
 
 func (c *replSessionController) ClearHistory(ctx context.Context) {
@@ -253,6 +254,9 @@ func (c *replSessionController) ClearHistory(ctx context.Context) {
 	if c.active != nil {
 		c.active.reset()
 	}
+	if c.left != nil {
+		c.left()
+	}
 }
 
 type appSessionResumer struct {
@@ -286,7 +290,14 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if r.app == nil || r.app.Sessions == nil || r.session == nil {
 		return "", errors.New("session store is not initialized")
 	}
-	res, err := r.app.Sessions.Resume(ctx, r.app.Workspace.CWD, selector, r.session.PrefixOptionsSnapshot())
+	found, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, selector)
+	if err != nil {
+		return "", err
+	}
+	if err := r.app.holdTranscript(ctx, found.ID); err != nil {
+		return "", err
+	}
+	res, err := r.app.Sessions.Resume(ctx, r.app.Workspace.CWD, found.ID, r.session.PrefixOptionsSnapshot())
 	if err != nil {
 		return "", err
 	}

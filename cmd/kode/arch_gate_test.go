@@ -21,6 +21,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
@@ -65,6 +66,11 @@ var (
 		9:  "69a2a50850d1c83192a7d3f7d9cff5ed2d47e3efeeb249e8ece630e8e8f21918",
 		10: "d0e8c5ee1f806997b5956075c53df77a579251507a7ad4c6b1b91a57c05b5be6",
 		11: "fc0b47dd5df8a233589ba38005083ea135a6b8641c6afa03659964bb0f3448e5",
+	}
+
+	// releasedFleetMigrationSums does the same for fleet.db.
+	releasedFleetMigrationSums = map[int]string{
+		1: "4a50073cef263a92d0f4c2d4c23db767d16c5131b5ec3fa0a01daf29f53dd45b",
 	}
 
 	// wallClockAllowedAgentFiles lists internal/agent files that may read the
@@ -702,6 +708,10 @@ func TestArchitectureGatesOnRepository(t *testing.T) {
 	}
 
 	violations := append(scan.violations, checkMigrationSetIntegrity(allStateMigrations(), releasedMigrationSums)...)
+	for _, v := range checkMigrationSetIntegrity(fleet.Migrations(), releasedFleetMigrationSums) {
+		v.Path = "fleet.db"
+		violations = append(violations, v)
+	}
 
 	for _, v := range violations {
 		t.Errorf("[%s] %s:%d: %s", v.Gate, v.Path, v.Line, v.Detail)

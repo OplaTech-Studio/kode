@@ -25,6 +25,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/dap"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/logging"
@@ -98,6 +99,15 @@ type cliOptions struct {
 	// SecretEnv is what startup did with the secrets in kode's environment,
 	// for /doctor; nil leaves the line out.
 	SecretEnv *config.SecretEnvStatus
+	// EffortOverride is the reasoning effort of the main model.
+	EffortOverride string
+	// SessionID is the id of a conversation that begins now.
+	SessionID string
+	// Background is set in the process of a background session.
+	Background    *bgSession
+	Fleet         fleetOptions
+	GitWritePaths []string // see config.WorkspacePaths
+	after         *afterwards
 }
 
 // app owns the hand-wired dependencies for a CLI invocation.
@@ -167,6 +177,15 @@ type app struct {
 	chatGPT   *signin.ChatGPT
 	StateDB   *sqlite.LazyDB
 	logCloser io.Closer
+	// background is cliOptions.Background, fleet the registry of all background
+	// sessions, and heldTranscript gives back the lease of the one that is
+	// resumed here.
+	background     *bgSession
+	fleet          *fleet.Store
+	heldTranscript func()
+	agentsWaiting  atomic.Int32
+	// handOver is agent.TurnHooks.BeforeStep of a session on a terminal.
+	handOver func() bool
 }
 
 func newApp(opts cliOptions) (*app, error) {
@@ -193,6 +212,7 @@ func newApp(opts cliOptions) (*app, error) {
 		return nil, err
 	}
 	ws.AddedDirs, cfg.Notices = dirs, append(cfg.Notices, notices...)
+	ws.GitWritePaths = opts.GitWritePaths
 
 	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
 	if err != nil {
@@ -299,6 +319,8 @@ func newApp(opts cliOptions) (*app, error) {
 		pinMemory:         opts.PinMemory,
 		userPrompt:        agent.UserPrompt{Replace: opts.SystemPrompt, Append: opts.AppendSystemPrompt},
 		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, disallowed),
+		background:        opts.Background,
+		fleet:             fleet.Open(ws.HomeDir),
 	}, nil
 }
 
@@ -422,6 +444,10 @@ func (a *app) Close() error {
 	}
 	if a.StateDB != nil {
 		errs = append(errs, a.StateDB.Close())
+	}
+	a.releaseTranscript()
+	if a.fleet != nil {
+		errs = append(errs, a.fleet.Close())
 	}
 	if a.WorkspaceRoot != nil {
 		errs = append(errs, a.WorkspaceRoot.Close())
@@ -711,6 +737,9 @@ func modelErrorHint(err error) string {
 }
 
 func isTerminalWriter(w io.Writer) bool {
+	if t, ok := w.(interface{ IsTerminal() bool }); ok {
+		return t.IsTerminal() // that of a background session
+	}
 	f, ok := w.(interface{ Fd() uintptr })
 	if !ok {
 		return false
@@ -793,6 +822,7 @@ func (a *app) footerDetail() string {
 	if loop := a.loopStatus.Load(); loop != nil {
 		parts = append(parts, *loop)
 	}
+	parts = append(parts, a.waitingDetail())
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
 }
 

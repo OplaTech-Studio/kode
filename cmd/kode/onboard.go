@@ -29,6 +29,14 @@ func applySessionOverrides(cfg *config.Config, opts cliOptions) error {
 			return fmt.Errorf("validate model override: %w", err)
 		}
 	}
+	if opts.EffortOverride != "" {
+		cfg.Models.Main.ReasoningEffort = opts.EffortOverride
+	}
+	if opts.Background != nil {
+		// A terminal that attaches gets the whole screen drawn, which the classic
+		// renderer cannot do, and nobody may be there to take a suggestion.
+		cfg.UI.TUI, cfg.UI.PromptSuggestions = config.TUIFullscreen, config.SuggestionsOff
+	}
 	if opts.PermissionMode != "" {
 		cfg.Permissions.DefaultMode = opts.PermissionMode
 	}

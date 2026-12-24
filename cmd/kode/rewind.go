@@ -513,7 +513,7 @@ func (s *activeSession) rewindToBeforeTurn(turn int) {
 
 // beginTurn allocates the 1-based turn number, snapshots ReadTracker and Todos,
 // and activates file checkpointing on a.Tools until the returned closure runs.
-func (s *activeSession) beginTurn(a *app, sess *agent.Session) func() {
+func (s *activeSession) beginTurn(a *app, sess *agent.Session, goesOn bool) func() {
 	if s == nil || a == nil || sess == nil {
 		return func() {}
 	}
@@ -538,6 +538,9 @@ func (s *activeSession) beginTurn(a *app, sess *agent.Session) func() {
 	}
 	s.turnCount = max(s.turnCount, histTurns, diskMax)
 	nextTurn := s.turnCount + 1
+	if goesOn && s.turnCount > 0 {
+		nextTurn-- // it is the last one still
+	}
 	s.turnCount = nextTurn
 	if s.turnSnaps == nil {
 		s.turnSnaps = make(map[int]turnStateSnapshot)
@@ -552,7 +555,7 @@ func (s *activeSession) beginTurn(a *app, sess *agent.Session) func() {
 		if a.Tools != nil {
 			a.Tools.EndTurn()
 		}
-		if len(sess.History()) == preHistLen && (a.Checkpoints == nil || a.Checkpoints.TurnFileCount(sessID, nextTurn) == 0) {
+		if !goesOn && len(sess.History()) == preHistLen && (a.Checkpoints == nil || a.Checkpoints.TurnFileCount(sessID, nextTurn) == 0) {
 			s.mu.Lock()
 			if s.turnCount == nextTurn {
 				s.turnCount = nextTurn - 1

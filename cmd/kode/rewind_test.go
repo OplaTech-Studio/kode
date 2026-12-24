@@ -110,7 +110,7 @@ func TestRewindModesConversationPersistenceTodosAndPrefixInvariance(t *testing.T
 
 	runTurn := func(prompt string) {
 		t.Helper()
-		end := active.beginTurn(inst, sess)
+		end := active.beginTurn(inst, sess, false)
 		_, runErr := loop.RunTurn(context.Background(), prompt, agent.TurnHooks{})
 		end()
 		if runErr != nil {
