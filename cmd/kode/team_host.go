@@ -163,8 +163,11 @@ func (h *teamHost) Save(ctx context.Context, m team.Member, am *agent.Member) er
 		return fmt.Errorf("the conversation of %s was not saved: %w", m.Name, err)
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.saved[m.Name] = res.Revision
+	h.mu.Unlock()
+	if tree := h.treeOf(m); tree != nil {
+		return tree.Note(m.Name, am.Changed())
+	}
 	return nil
 }
 

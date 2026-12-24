@@ -109,6 +109,9 @@ func (m *Member) Run(ctx context.Context, prompt string, take func() []string) (
 // History is its conversation, for it to be saved.
 func (m *Member) History() []llm.Message { return m.session.History() }
 
+// Changed are the files that it changed with its file tools.
+func (m *Member) Changed() []string { return m.changed.list() }
+
 // Prefix is the frozen part of its requests, for it to be saved.
 func (m *Member) Prefix() PrefixSnapshot { return m.session.Prefix() }
 

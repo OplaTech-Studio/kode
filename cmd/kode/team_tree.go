@@ -42,6 +42,8 @@ type treePlace struct {
 	Branch    string `json:"branch"`
 	StartHead string `json:"start_head"`
 	Tree      string `json:"tree"`
+	// Wrote are the files that its agent wrote with its tools, see Note.
+	Wrote []string `json:"wrote,omitempty"`
 }
 
 // openTeamTree makes the result worktree at the last commit of the checkout, or
@@ -137,12 +139,32 @@ func (t *teamTree) Place(ctx context.Context, agentName string) (dir string, err
 	return p.Dir, t.updateLocked(ctx, agentName)
 }
 
-// mergeConflict names the files that an agent and others changed in the same
-// lines.
+// mergeConflict says what an agent has to decide, because others changed the
+// same files.
 type mergeConflict []string
 
 func (c mergeConflict) Error() string {
-	return ui.TermSafe(strings.Join(c, ", ")) + " was changed by others too: the file in your worktree now has both versions between <<<<<<< and >>>>>>>. Put them together, then try again"
+	return ui.TermSafe(strings.Join(c, "; ")) + ". Settle this, then try again"
+}
+
+// bothVersions is the entry of a mergeConflict for a file with marks.
+func bothVersions(file string) string {
+	return file + " was changed by others too: the file in your worktree now has both versions between <<<<<<< and >>>>>>>, put them together"
+}
+
+// Note records the files that an agent wrote with its tools. Git does not say
+// which of the files that it ignores are work and which are only left over.
+func (t *teamTree) Note(agentName string, wrote []string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p, ok := t.record.Places[agentName]
+	all := slices.Compact(slices.Sorted(slices.Values(slices.Concat(p.Wrote, wrote))))
+	if !ok || slices.Equal(all, p.Wrote) {
+		return nil
+	}
+	p.Wrote = all
+	t.record.Places[agentName] = p
+	return t.save()
 }
 
 // Update brings the worktree of an agent to the state of the result and keeps
@@ -170,23 +192,33 @@ func (t *teamTree) updateLocked(ctx context.Context, agentName string) error {
 	if err != nil {
 		return err
 	}
-	mine, err := t.changed(ctx, p.Tree, own)
+	changes, err := t.changed(ctx, p.Tree, own)
 	if err != nil {
 		return err
 	}
+	mine := map[string]treeChange{}
+	for _, c := range changes {
+		mine[c.path] = c
+	}
+	// An agent that is stopped meanwhile must not leave half of it behind.
+	ctx = context.WithoutCancel(ctx)
 	var take []treeChange
 	var conflicts mergeConflict
 	for _, c := range theirs {
-		if !slices.Contains(pathsOf(mine), c.path) {
+		m, both := mine[c.path]
+		if !both {
 			take = append(take, c)
 			continue
 		}
-		clean, err := t.merge(ctx, wt, c.path, p.Tree, own, t.record.Result.Tree)
+		why, taken, err := t.settle(ctx, wt, p.Tree, m, c)
 		if err != nil {
 			return err
 		}
-		if !clean {
-			conflicts = append(conflicts, c.path)
+		if taken {
+			take = append(take, c)
+		}
+		if why != "" {
+			conflicts = append(conflicts, why)
 		}
 	}
 	if err := t.put(ctx, wt, t.record.Result.Tree, take); err != nil {
@@ -223,16 +255,19 @@ func (t *teamTree) Submit(ctx context.Context, agentName string, may func(path s
 	if err != nil {
 		return nil, err
 	}
+	changes, err := t.changed(ctx, p.Tree, own)
+	if err != nil || len(changes) == 0 {
+		return nil, err
+	}
+	if i := slices.IndexFunc(changes, func(c treeChange) bool { return c.mode == gitlinkMode }); i >= 0 {
+		return nil, fmt.Errorf("%s is a git repository of its own, and what is in it cannot be handed in; remove its git directory, or all of it", ui.TermSafe(changes[i].path))
+	}
 	if may == nil {
 		back, err := t.changed(ctx, own, p.Tree)
 		if err != nil {
 			return nil, err
 		}
 		return nil, t.put(ctx, wt, p.Tree, back)
-	}
-	changes, err := t.changed(ctx, p.Tree, own)
-	if err != nil || len(changes) == 0 {
-		return nil, err
 	}
 	files = pathsOf(changes)
 	if foreign := slices.DeleteFunc(slices.Clone(files), may); len(foreign) > 0 {
@@ -245,6 +280,9 @@ func (t *teamTree) Submit(ctx context.Context, agentName string, may func(path s
 	if err != nil {
 		return nil, err
 	}
+	// The user gets the files that are in the result, whatever is recorded, so
+	// an agent that is stopped now has handed in all or nothing.
+	ctx = context.WithoutCancel(ctx)
 	if err := t.put(ctx, result, own, changes); err != nil {
 		return nil, err
 	}
@@ -253,12 +291,12 @@ func (t *teamTree) Submit(ctx context.Context, agentName string, may func(path s
 	return files, t.save()
 }
 
-// unmerged lists the files that still have the marks of a merge.
+// unmerged says which files still have the marks of a merge.
 func (t *teamTree) unmerged(dir string, files []string) (open []string) {
 	for _, file := range files {
 		raw, err := config.ReadRegularFile(filepath.Join(dir, filepath.FromSlash(file)))
 		if err == nil && (bytes.HasPrefix(raw, []byte("<<<<<<< ")) || bytes.Contains(raw, []byte("\n<<<<<<< "))) {
-			open = append(open, file)
+			open = append(open, bothVersions(file))
 		}
 	}
 	return open
@@ -287,6 +325,16 @@ func (t *teamTree) Drop(ctx context.Context, agentName string) error {
 	}
 	if left, err := t.changed(ctx, p.Tree, own); err != nil || len(left) > 0 {
 		return errors.Join(err, fmt.Errorf("%s did not hand in all it changed; its worktree is kept at %s", agentName, p.Dir))
+	}
+	ignored, err := t.app.ignoredAmong(ctx, wt, p.Wrote)
+	if err != nil {
+		return err
+	}
+	if ignored != "" {
+		return fmt.Errorf("git ignores files that %s wrote, so they are not in the result: %s; its worktree is kept at %s", agentName, ignored, p.Dir)
+	}
+	if filled, err := t.app.filledSubmodules(ctx, wt); err != nil || filled > 0 {
+		return errors.Join(err, fmt.Errorf("%s worked with submodules; its worktree is kept at %s", agentName, p.Dir))
 	}
 	if err := t.app.removeWorktree(ctx, p.Dir, p.Branch); err != nil {
 		return err
@@ -337,12 +385,18 @@ func (t *teamTree) snapshot(ctx context.Context, wt taskWorktree) (tree string, 
 	return strings.TrimSpace(string(res.Stdout)), err
 }
 
-// treeChange is a path that differs between two trees; gone says that the
-// second one does not have it.
+// treeChange is a path that differs between two trees, with the mode and the
+// object that it has in the second one; gone says that it is not there.
 type treeChange struct {
-	path string
-	gone bool
+	path, mode, blob string
+	gone             bool
 }
+
+// gitlinkMode is the mode of a commit of another repository in a tree.
+const gitlinkMode = "160000"
+
+// isFile reports whether the path is a file, and no link.
+func (c treeChange) isFile() bool { return strings.HasPrefix(c.mode, "100") }
 
 func pathsOf(changes []treeChange) []string {
 	paths := make([]string, len(changes))
@@ -357,17 +411,21 @@ func (t *teamTree) changed(ctx context.Context, from, to string) ([]treeChange, 
 	if from == to {
 		return nil, nil
 	}
-	res, err := t.app.rawGit(ctx, t.app.Workspace.WorktreeRoot, []string{"diff-tree", "-r", "-z", "--no-renames", "--name-status", from, to}, nil)
+	res, err := t.app.rawGit(ctx, t.app.Workspace.WorktreeRoot, []string{"diff-tree", "-r", "-z", "--no-renames", "--no-abbrev", "--raw", from, to}, nil)
 	if err != nil {
 		return nil, err
 	}
 	if res.Truncated {
 		return nil, errors.New("the changes touch too many files")
 	}
-	fields := strings.Split(string(res.Stdout), "\x00") // a letter, then its path
+	fields := strings.Split(string(res.Stdout), "\x00") // modes, objects and a letter, then the path
 	var out []treeChange
 	for i := 0; i+1 < len(fields); i += 2 {
-		out = append(out, treeChange{path: fields[i+1], gone: fields[i] == "D"})
+		about := strings.Fields(fields[i])
+		if len(about) != 5 {
+			return nil, fmt.Errorf("git diff-tree says %q", fields[i])
+		}
+		out = append(out, treeChange{path: fields[i+1], mode: about[1], blob: about[3], gone: about[4] == "D"})
 	}
 	return out, nil
 }
@@ -403,46 +461,65 @@ func (t *teamTree) put(ctx context.Context, wt taskWorktree, tree string, change
 	return err
 }
 
+// settle brings together what the agent (mine) and others (theirs) made of one
+// path since base. why is what the agent has to decide on, "" when nothing is
+// left to; take says that the worktree is to get what the others made of it. An
+// agent that does not decide must not undo what others have handed in.
+func (t *teamTree) settle(ctx context.Context, wt taskWorktree, base string, mine, theirs treeChange) (why string, take bool, err error) {
+	switch {
+	case mine == theirs:
+		return "", false, nil
+	case mine.gone:
+		return mine.path + ", which you removed, was changed by others: it is back in your worktree with their change, remove it again only if that is to go too", true, nil
+	case theirs.gone:
+		return mine.path + ", which you changed, was removed by others: your worktree still has it, remove it unless it is needed after all", false, nil
+	}
+	clean, text, err := false, mine.isFile() && theirs.isFile(), error(nil)
+	if text {
+		clean, text, err = t.merge(ctx, wt, base, mine, theirs)
+	}
+	switch {
+	case err != nil || clean:
+		return "", false, err
+	case !text:
+		return fmt.Sprintf("%s was changed by others too and cannot be merged by lines: your worktree now has theirs, and git cat-file -p %s prints yours", mine.path, mine.blob), true, nil
+	}
+	return bothVersions(mine.path), false, nil
+}
+
 // merge puts what others did to a file into the one in wt, which the agent
-// changed too. It reports false when both changed the same lines; the file then
-// has both versions between marks, or the agent's alone where marks make no
-// sense.
-func (t *teamTree) merge(ctx context.Context, wt taskWorktree, path string, base, own, theirs string) (clean bool, err error) {
+// changed too. clean is false when both changed the same lines; the file then
+// has both versions between marks. text is false, and the file as it was, when
+// it has no lines to merge.
+func (t *teamTree) merge(ctx context.Context, wt taskWorktree, base string, mine, theirs treeChange) (clean, text bool, err error) {
 	dir, err := os.MkdirTemp("", "kode-merge-")
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	names := []string{"yours", "before", "others"}
-	content := map[string][]byte{}
-	for i, tree := range []string{own, base, theirs} {
-		res, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("cat-file", "blob", tree+":"+path), nil)
-		if err != nil && names[i] != "before" {
-			return false, nil // one of them removed it
+	for name, object := range map[string]string{"yours": mine.blob, "before": base + ":" + mine.path, "others": theirs.blob} {
+		res, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("cat-file", "blob", object), nil)
+		if err != nil && name != "before" { // which both may have made
+			return false, false, err
 		}
 		if res.Truncated {
-			return false, nil
+			return false, false, nil
 		}
-		content[names[i]] = res.Stdout
-		if err := os.WriteFile(filepath.Join(dir, names[i]), res.Stdout, 0o600); err != nil {
-			return false, err
+		if err := os.WriteFile(filepath.Join(dir, name), res.Stdout, 0o600); err != nil {
+			return false, false, err
 		}
 	}
-	if bytes.Equal(content["yours"], content["others"]) {
-		return true, nil
-	}
-	args := []string{"merge-file", "-p", "-L", "yours", "-L", "before", "-L", "others", names[0], names[1], names[2]}
-	res, err := t.app.spawnGit(ctx, dir, args, nil)
+	res, err := t.app.spawnGit(ctx, dir, []string{"merge-file", "-p", "-L", "yours", "-L", "before", "-L", "others", "yours", "before", "others"}, nil)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	if res.ExitCode < 0 || res.ExitCode > 127 || res.Truncated { // it is no text
-		return false, nil
+	if res.ExitCode < 0 || res.ExitCode > 127 || res.Truncated {
+		return false, false, nil
 	}
 	root, err := os.OpenRoot(wt.dir)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer func() { _ = root.Close() }()
-	return res.ExitCode == 0, root.WriteFile(filepath.FromSlash(path), res.Stdout, 0o600)
+	return res.ExitCode == 0, true, root.WriteFile(filepath.FromSlash(mine.path), res.Stdout, 0o600)
 }

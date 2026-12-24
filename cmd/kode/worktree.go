@@ -277,8 +277,17 @@ func (a *app) workLeftIn(ctx context.Context, wt taskWorktree, changed []string)
 			return "it has uncommitted changes or new commits", nil
 		}
 	}
-	args := []string{"--literal-pathspecs", "ls-files", "--others", "-z", "--"}
-	for _, p := range changed {
+	ignored, err := a.ignoredAmong(ctx, wt, changed)
+	if err != nil || ignored == "" {
+		return "", err
+	}
+	return "it has files that git ignores: " + ignored, nil
+}
+
+// ignoredAmong names those of files that git ignores in wt, or returns "".
+func (a *app) ignoredAmong(ctx context.Context, wt taskWorktree, files []string) (string, error) {
+	args := []string{"--literal-pathspecs", "ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--"}
+	for _, p := range files {
 		if filepath.IsLocal(p) { // not in a directory the user added
 			args = append(args, p)
 		}
@@ -286,11 +295,8 @@ func (a *app) workLeftIn(ctx context.Context, wt taskWorktree, changed []string)
 	if args[len(args)-1] == "--" {
 		return "", nil
 	}
-	ignored, err := a.runGitIn(ctx, wt, args...)
-	if ignored = strings.Trim(ignored, "\x00"); err != nil || ignored == "" {
-		return "", err
-	}
-	return "it has files that git ignores: " + ui.TermSafe(strings.ReplaceAll(ignored, "\x00", ", ")), nil
+	found, err := a.runGitIn(ctx, wt, args...)
+	return ui.TermSafe(strings.ReplaceAll(strings.Trim(found, "\x00"), "\x00", ", ")), err
 }
 
 // openFilesIn counts what is not committed in wt, whatever the user's git
