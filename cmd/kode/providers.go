@@ -10,6 +10,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/anthropic"
+	"github.com/OplaTech-Studio/kode/internal/llm/bedrock"
 	"github.com/OplaTech-Studio/kode/internal/llm/gemini"
 	"github.com/OplaTech-Studio/kode/internal/llm/openai"
 	"github.com/OplaTech-Studio/kode/internal/llm/responses"
@@ -25,6 +26,7 @@ var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) ll
 	config.ProtocolAnthropic: newAnthropicClient,
 	config.ProtocolGemini:    newGeminiClient,
 	config.ProtocolVertex:    newGeminiClient,
+	config.ProtocolBedrock:   newBedrockClient,
 }
 
 func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
@@ -46,6 +48,10 @@ func newAnthropicClient(e stream.Endpoint, _ config.ProviderConfig) llm.Client {
 
 func newGeminiClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
 	return gemini.NewClient(gemini.Options{Endpoint: e, Project: p.Project, Location: p.Location})
+}
+
+func newBedrockClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
+	return bedrock.NewClient(bedrock.Options{Endpoint: e, AWS: p.AWS, Region: p.Region, CacheMode: llm.CacheMode(p.CacheMode)})
 }
 
 // buildProviderClients makes the clients of all configured providers. One whose

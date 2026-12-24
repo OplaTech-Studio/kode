@@ -41,6 +41,14 @@ providers:
   #   project: "my-project"
   #   location: "global" # or a region such as europe-west1
   #   credentials_file: "~/.kode/vertex.json"
+  # Amazon Bedrock. Without a Bedrock API key requests are signed with
+  # AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN. A model is a
+  # model ID, an inference profile (us.anthropic.claude-opus-5-6) or an ARN.
+  # aws:
+  #   protocol: "bedrock"
+  #   region: "us-east-1"
+  #   api_key_env: "AWS_BEARER_TOKEN_BEDROCK" # when left out
+  #   cache_mode: "ephemeral_blocks"
 
 models:
   main:

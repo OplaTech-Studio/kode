@@ -330,6 +330,23 @@ models:
     pricing: { input_per_1m: 4, cached_per_1m: 0.2, cache_write_per_1m: 5, output_per_1m: 20 }
 ```
 
+For Amazon Bedrock, set `protocol: bedrock` and a `region`:
+
+```yaml
+providers:
+  aws:
+    protocol: bedrock
+    region: us-east-1
+    cache_mode: ephemeral_blocks # Claude, Nova and Ergo take cache points
+models:
+  main:
+    provider: aws
+    model: us.anthropic.claude-opus-5-6 # a model ID, an inference profile or its ARN
+    context_window: 1000000
+```
+
+The key is a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`, or else `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`, in the environment or `~/.kode/.env`. kode does not read AWS profiles or SSO sessions itself: `eval "$(aws configure export-credentials --format env)"` before you start it.
+
 Environment overrides:
 
 | Variable | Effect |

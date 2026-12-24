@@ -214,6 +214,8 @@ func newEventScrubber(cfg config.Config) *eventScrubber {
 
 	for _, prov := range cfg.Providers {
 		add(prov.APIKey.Value())
+		add(prov.AWS.SecretAccessKey.Value())
+		add(prov.AWS.SessionToken.Value())
 		collectURL(prov.BaseURL)
 	}
 	add(cfg.Remote.APIKey.Value())
