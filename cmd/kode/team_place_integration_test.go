@@ -14,10 +14,18 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/team"
 	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // notices has the app print to the returned buffer what it tells the user.
+func (r *treeRig) notices() *lockedTestBuf {
+	var out lockedTestBuf
+	r.app.activity = ui.NewActivity(ui.NewRenderer(&out, ui.NewStyles(true)), false, nil)
+	return &out
+}
+
 // nextProcess opens the tree again as a kode does that begins.
 func (r *treeRig) nextProcess(agents ...string) {
 	r.t.Helper()
@@ -213,6 +221,50 @@ func TestAnIndexThatIsALinkIsNotWrittenThrough(t *testing.T) {
 	}
 }
 
+func TestFilesThatNobodyHandedInAreTakenBack(t *testing.T) {
+	r := newTreeRig(t, "a")
+	put(t, r.dirs["a"], "api/a.txt", "good\n", 0o644)
+	r.submit("a", anything, "api/a.txt")
+	result := r.tree.record.Result.Dir
+
+	// Kode is killed after it put a hand-in there and before it was recorded.
+	// The repository in it is the user's.
+	put(t, result, "mine/x.txt", "x\n", 0o644)
+	r.git(filepath.Join(result, "mine"), "init")
+	r.git(filepath.Join(result, "mine"), "add", "-A")
+	r.git(filepath.Join(result, "mine"), "commit", "-m", "mine")
+	put(t, result, "api/a.txt", "nobody looked at it\n", 0o644)
+	put(t, result, "new.txt", "nor at this\n", 0o644)
+	if err := os.Remove(filepath.Join(result, "old.txt")); err != nil {
+		t.Fatal(err)
+	}
+	out := r.notices()
+	r.nextProcess("a")
+	if got := r.result("api/a.txt") + r.result("new.txt") + r.result("old.txt") + r.result("mine/x.txt"); got != "good\n(none)old\nx\n" {
+		t.Errorf("the result has %q", got)
+	}
+	said := out.String()
+	_, after, _ := strings.Cut(said, "git restore --source=")
+	state, _, ok := strings.Cut(after, " ")
+	if !ok || !strings.Contains(said, "api/a.txt, new.txt, old.txt") {
+		t.Fatalf("the user is told %q", said)
+	}
+	r.git(r.repo, "gc", "--prune=now", "-q")
+	r.git(result, "restore", "--source="+state, "--", "new.txt")
+	if got := r.result("new.txt"); got != "nor at this\n" {
+		t.Errorf("it came back as %q", got)
+	}
+
+	if err := os.Remove(filepath.Join(result, "new.txt")); err != nil {
+		t.Fatal(err)
+	}
+	out = r.notices()
+	r.nextProcess("a")
+	if out.String() != "" {
+		t.Errorf("nothing was there to take back, and the user is told %q", out.String())
+	}
+}
+
 // must ends the test at an error.
 // The ways in which a worktree of an agent stops being one that git can use.
 // A directory that its command made read-only or closed keeps no worktree.
@@ -285,3 +337,70 @@ func TestPruningKeepsWhatATeamHas(t *testing.T) {
 }
 
 // host is the teamHost of a run, as every process that runs it has one.
+func (r *treeRig) host() *teamHost {
+	r.t.Helper()
+	r.app.taskWorktrees.Clear()
+	dir := filepath.Join(r.app.Workspace.ProjectStateDir, "teams", "x1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+	return &teamHost{app: r.app, run: team.Run{ID: "x1"}, dir: dir, wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+}
+
+func TestATeamGoesOnInTheNextProcess(t *testing.T) {
+	r := newTreeRig(t)
+	out := r.notices()
+	owner := func(name string) team.Member {
+		return team.Member{Name: name, Spec: team.MemberSpec{Role: "x", Worktree: true, Owns: []string{"api"}, Transcript: "x1-" + name}}
+	}
+	keep := func(tools agent.ToolExecutor) agent.ToolExecutor { return tools }
+	h := r.host()
+	for _, name := range []string{"a", "b"} {
+		am, err := h.Open(t.Context(), owner(name), keep, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer am.Close(false)
+	}
+	put(t, h.tree.record.Places["a"].Dir, "api/a.txt", "by a\n", 0o644)
+	put(t, h.tree.record.Places["b"].Dir, "api/a.txt", "by b\n", 0o644)
+	if files, err := h.HandIn(t.Context(), owner("b")); err != nil || len(files) != 1 {
+		t.Fatalf("handed in %q, %v", files, err)
+	}
+	h.suspend()
+
+	// a starts all the same, and is told that both changed the file.
+	h = r.host()
+	am, err := h.Open(t.Context(), owner("a"), keep, nil)
+	if am == nil || err == nil || !strings.Contains(err.Error(), "api/a.txt was changed by others too") {
+		t.Fatalf("a starts with %v, %v", am, err)
+	}
+	put(t, h.tree.record.Places["a"].Dir, "api/a.txt", "by both\n", 0o644)
+	if files, err := h.HandIn(t.Context(), owner("a")); err != nil || len(files) != 1 {
+		t.Fatalf("handed in %q, %v", files, err)
+	}
+	am.Close(false)
+	result := h.tree.record.Result.Dir
+	h.suspend()
+
+	// The user ends the team before any member begins again.
+	put(t, result, "stray.txt", "x\n", 0o644)
+	h = r.host()
+	for _, name := range []string{"a", "b"} {
+		if err := h.Leave(t.Context(), owner(name), nil, true); err != nil {
+			t.Errorf("%s leaves: %v", name, err)
+		}
+	}
+	if said := h.Over(t.Context()); !strings.Contains(said, "what the team changed is in the worktree team-x1-result") {
+		t.Errorf("at the end the user is told %q", said)
+	}
+	if got := r.read(result, "api/a.txt") + r.read(result, "stray.txt"); got != "by both\n(none)" || !strings.Contains(out.String(), "stray.txt") {
+		t.Errorf("the result has %q, and the user is told %q", got, out.String())
+	}
+	if list := r.git(r.repo, "worktree", "list"); strings.Contains(list, "team-x1-a") || strings.Contains(list, "team-x1-b") {
+		t.Errorf("worktrees of members are left:\n%s", list)
+	}
+	if said := r.host().Over(t.Context()); said != "" {
+		t.Errorf("it ends twice: %q", said)
+	}
+}

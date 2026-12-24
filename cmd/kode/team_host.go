@@ -104,17 +104,25 @@ func (h *teamHost) Open(ctx context.Context, m team.Member, tools func(agent.Too
 	if spec.History, err = h.load(ctx, m); err != nil {
 		return nil, err
 	}
+	var conflict error
 	if m.Spec.Worktree {
 		tree, err := h.openTree(ctx)
 		if err != nil {
 			return nil, err
 		}
 		if spec.Reopen, err = tree.Place(ctx, m.Name); err != nil {
-			return nil, err
+			if _, ok := errors.AsType[mergeConflict](err); !ok {
+				return nil, err
+			}
+			conflict = err
 		}
 		spec.Worktree, spec.Bounds.Owns = true, append([]string{}, m.Spec.Owns...)
 	}
-	return h.app.Subagents.OpenMember(ctx, spec)
+	am, err := h.app.Subagents.OpenMember(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	return am, conflict
 }
 
 func (h *teamHost) openTree(ctx context.Context) (*teamTree, error) {
@@ -123,15 +131,25 @@ func (h *teamHost) openTree(ctx context.Context) (*teamTree, error) {
 	if h.tree != nil {
 		return h.tree, nil
 	}
-	tree, err := h.app.openTeamTree(ctx, "team-"+h.run.ID, filepath.Join(h.dir, treeRecordName))
+	begins := !h.hasTree()
+	tree, err := h.app.openTeamTree(ctx, "team-"+h.run.ID, h.treeFile())
 	if err != nil {
 		return nil, err
 	}
 	h.tree = tree
-	if st, ok, err := h.app.gitStatus(ctx); ok && err == nil && st.Changed > 0 {
+	if st, ok, err := h.app.gitStatus(ctx); begins && ok && err == nil && st.Changed > 0 {
 		h.Say(fmt.Sprintf("the team starts from the last commit; %d changed %s of your checkout %s not in it", st.Changed, plural(st.Changed, "file", "files"), plural(st.Changed, "is", "are")))
 	}
 	return tree, nil
+}
+
+func (h *teamHost) treeFile() string { return filepath.Join(h.dir, treeRecordName) }
+
+// hasTree reports whether the team has worktrees, of this process or an earlier
+// one.
+func (h *teamHost) hasTree() bool {
+	_, err := os.Lstat(h.treeFile())
+	return err == nil
 }
 
 // conversations is the place the store files the members' conversations under,
@@ -208,21 +226,29 @@ func (h *teamHost) Leave(ctx context.Context, m team.Member, am *agent.Member, o
 	if am != nil {
 		am.Close(over)
 	}
-	if tree := h.treeOf(m); tree != nil && over {
-		return tree.Drop(ctx, m.Name)
+	if !over || !m.Spec.Worktree || !h.hasTree() {
+		return nil
 	}
-	return nil
+	tree, err := h.openTree(ctx) // this process may not have needed it yet
+	if err != nil {
+		return err
+	}
+	return tree.Drop(ctx, m.Name)
 }
 
 // Over implements team.Host.
 func (h *teamHost) Over(ctx context.Context) string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.tree == nil {
+	if !h.hasTree() {
 		return ""
 	}
-	dir, err := h.tree.Close(ctx)
+	dir := ""
+	tree, err := h.openTree(ctx) // this process may not have needed it yet
+	if err == nil {
+		dir, err = tree.Close(ctx)
+	}
+	h.mu.Lock()
 	h.tree = nil
+	h.mu.Unlock()
 	switch {
 	case err != nil:
 		return "the worktree with the team's result: " + err.Error()

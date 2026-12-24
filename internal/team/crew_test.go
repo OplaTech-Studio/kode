@@ -36,6 +36,7 @@ type crewRig struct {
 	said     []string
 	handIn   func(m team.Member) ([]string, error)
 	open     func(name string) error                      // refuses to start a member
+	settle   error                                        // what a member that starts has to know
 	catchUp  func(ctx context.Context, name string) error // runs before its next piece of work
 	left     []string
 	overs    int // how often the team was put away
@@ -116,9 +117,10 @@ func (r *crewRig) Open(ctx context.Context, m team.Member, tools func(agent.Tool
 			return nil, err
 		}
 	}
-	return exec.OpenMember(ctx, agent.MemberSpec{
+	am, err := exec.OpenMember(ctx, agent.MemberSpec{
 		Name: m.Name, Def: agent.CustomAgent{Name: m.Name, Body: m.Spec.Role}, Tools: tools, History: r.saved[m.Name], OnUsage: onUsage,
 	})
+	return am, cmp.Or(err, r.settle)
 }
 
 func (r *crewRig) Save(_ context.Context, m team.Member, am *agent.Member) error {

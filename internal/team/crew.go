@@ -23,7 +23,8 @@ import (
 // Host is what the program around a crew does for it.
 type Host interface {
 	// Open starts the agent of a member, or goes on with its saved
-	// conversation. tools adds those of the team.
+	// conversation. tools adds those of the team. An error beside an agent is
+	// for that agent to know.
 	Open(ctx context.Context, m Member, tools func(agent.ToolExecutor) agent.ToolExecutor, onUsage func(llm.TokenUsage, float64)) (*agent.Member, error)
 	// Save keeps the conversation of a member under its Transcript.
 	Save(ctx context.Context, m Member, am *agent.Member) error
@@ -499,16 +500,20 @@ func (c *Crew) answer(ctx context.Context, s *seat, am **agent.Member, w work) e
 		return err
 	}
 	if *am == nil {
-		if *am, err = c.host.Open(ctx, m, func(base agent.ToolExecutor) agent.ToolExecutor {
+		*am, err = c.host.Open(ctx, m, func(base agent.ToolExecutor) agent.ToolExecutor {
 			return &memberTools{ToolExecutor: base, desk: desk{c, s.name}}
-		}, func(u llm.TokenUsage, costUSD float64) { c.count(s.name, u, costUSD) }); err != nil {
+		}, func(u llm.TokenUsage, costUSD float64) { c.count(s.name, u, costUSD) })
+		if *am == nil {
 			return fmt.Errorf("start %s: %w", s.name, err)
 		}
 		had := LastLetter((*am).History())
 		c.mu.Lock()
 		s.seen = max(s.seen, had)
 		c.mu.Unlock()
-	} else if err := c.host.CatchUp(ctx, m); err != nil {
+	} else {
+		err = c.host.CatchUp(ctx, m)
+	}
+	if err != nil {
 		w.prompt += "\n\n[" + err.Error() + "]"
 	}
 	c.keep(c.store.SetMember(ctx, c.run.ID, s.name, MemberWorking, ""))

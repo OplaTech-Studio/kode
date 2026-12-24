@@ -375,3 +375,15 @@ func TestSeveralMembersWaitAfterARestart(t *testing.T) {
 		}
 	}
 }
+
+func TestAMemberThatStartsIsToldWhatToSettle(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, dutiful)
+	r.settle = errors.New("api/a.txt was changed by others too")
+	r.spawn("a")
+	r.crew.Tell("a", "go on")
+	r.atRest("a", 1)
+	if got := r.read("a"); !strings.Contains(got, "go on") || !strings.Contains(got, "[api/a.txt was changed by others too]") {
+		t.Errorf("a is told %q", got)
+	}
+}

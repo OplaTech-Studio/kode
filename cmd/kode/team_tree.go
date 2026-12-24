@@ -65,6 +65,10 @@ func (a *app) openTeamTree(ctx context.Context, name, file string) (*teamTree, e
 		if err := t.adopt(ctx, t.record.Result); err != nil {
 			return nil, fmt.Errorf("the worktree with the team's result: %w", err)
 		}
+		if err := t.takeBack(ctx); err != nil {
+			t.Suspend()
+			return nil, fmt.Errorf("the worktree with the team's result: %w", err)
+		}
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, err
 	default:
@@ -90,6 +94,52 @@ func readTreeRecord(file string) (r treeRecord, err error) {
 		return r, fmt.Errorf("the record of the team's worktrees in %s cannot be read: %w", file, cmp.Or(err, errors.New("it is empty")))
 	}
 	return r, nil
+}
+
+// takeBack makes the files of the result those that the record says. Kode may
+// have been killed right after it put some there, and nobody has looked at
+// them. The user can have changed them too, and gets to know how they come back.
+func (t *teamTree) takeBack(ctx context.Context) error {
+	p := t.record.Result
+	wt, err := t.worktree(p.Dir)
+	if err != nil {
+		return err
+	}
+	found, err := t.snapshot(ctx, wt)
+	if err != nil {
+		return err
+	}
+	made, err := t.changed(ctx, p.Tree, found)
+	if err != nil {
+		return err
+	}
+	back, err := t.changed(ctx, found, p.Tree)
+	if err != nil {
+		return err
+	}
+	back = slices.DeleteFunc(back, func(c treeChange) bool { // a repository in it is the user's, and its files are not in found
+		return slices.ContainsFunc(made, func(m treeChange) bool { return m.path == c.path && m.mode == gitlinkMode })
+	})
+	if len(back) == 0 {
+		return nil
+	}
+	if err := t.hold(ctx, found); err != nil {
+		return err
+	}
+	if err := t.put(ctx, wt, p.Tree, back); err != nil {
+		return err
+	}
+	t.say(fmt.Sprintf("the result of the team had changes that nobody handed in, as when kode is killed, and they were taken back: %s; git restore --source=%s -- <file> in %s brings one back",
+		ui.ClipOneLine(strings.Join(pathsOf(back), ", "), 300), found, p.Dir))
+	return nil
+}
+
+// say shows the user a line. It waits while a dialog is open, so nobody holds
+// t.mu for it.
+func (t *teamTree) say(text string) {
+	if t.app.activity != nil {
+		t.app.activity.Info(oneLineMax(text, maxWarningRunes))
+	}
 }
 
 // take locks a worktree for this process and lets its agents work in it.
