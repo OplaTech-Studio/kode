@@ -290,7 +290,7 @@ func runInteractiveREPL(
 	}
 	startSource := "startup"
 	if strings.TrimSpace(opts.ResumeSession) != "" {
-		if _, rErr := resumer.Resume(ctx, opts.ResumeSession); rErr != nil {
+		if rErr := resumer.resumeAtStart(ctx, opts); rErr != nil {
 			return rErr
 		}
 		startSource = "resume"

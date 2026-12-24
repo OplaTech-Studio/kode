@@ -150,6 +150,7 @@ git diff | kode -p "review this"   # piped text is attached as data
 | `ctrl+v` | paste an image from the clipboard |
 | `esc` | close the command menu, or leave bash mode |
 | `esc esc` | rewind code and/or conversation (`/rewind`) |
+| `ctrl+o` | show the model's last thinking, which is folded to one line, and what the last sub-agents did |
 | `ctrl+c` | clear the input, or stop the running turn |
 | `wheel`, `pgup` / `pgdn` | scroll the conversation (fullscreen) |
 | `ctrl+home` / `ctrl+end` | jump to the top or the bottom (fullscreen) |
@@ -222,7 +223,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 
 ### Memory
 
-- Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it. `/rename` gives the session a name that both take instead of the id. `/resume search <words>` finds sessions by what you and the model wrote in them (not by tool output), and `/resume delete` removes one for good, with its checkpoints. The text of a removed session is taken out of the database; the prompts you typed stay in the input history, which all sessions share. Do not delete a session while another kode has it open: its file snapshots for `/rewind` go too.
+- Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it. `--resume` goes on in the permission mode the session was in, unless `--permission-mode` names one. `/rename` gives the session a name that both take instead of the id. `/resume search <words>` finds sessions by what you and the model wrote in them (not by tool output), and `/resume delete` removes one for good, with its checkpoints. The text of a removed session is taken out of the database; the prompts you typed stay in the input history, which all sessions share. Do not delete a session while another kode has it open: its file snapshots for `/rewind` go too.
 - `/fork` goes on in a new session, from here or from before a turn you pick; the session you leave stays as it was, and so do the files.
 - `/export` writes the conversation to a new Markdown file, or to JSON with `/export talk.json`. The keys kode holds and other text that looks like a secret are left out.
 - Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, deletes and moves, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring. Checkpoints are capped at 200 MiB per session and, per project, at the 20 most recent sessions, 30 days and 1 GiB.

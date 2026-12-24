@@ -145,6 +145,7 @@ func (s *activeSession) save(parentCtx context.Context, a *app, sess *agent.Sess
 		Prefix:       sess.Prefix(),
 		History:      hist,
 		Todos:        a.Todos.MainItems(),
+		Mode:         a.Authorizer.Mode(),
 		Usage: memory.SessionUsage{
 			InputTokens:       s.usageBase.InputTokens + now.InputTokens - s.routerBase.InputTokens,
 			CachedInputTokens: s.usageBase.CachedInputTokens + now.CachedInputTokens - s.routerBase.CachedInputTokens,
@@ -261,6 +262,17 @@ type appSessionResumer struct {
 	// transcript reprints the restored conversation; nil with -p, whose
 	// stdout carries only the answer.
 	transcript *ui.Renderer
+	// keepsMode puts the user back in the permission mode of the session.
+	keepsMode bool
+}
+
+// resumeAtStart answers --resume. It goes on in the mode of the session unless
+// the command line names one; /resume stays in the mode the user is in.
+func (r *appSessionResumer) resumeAtStart(ctx context.Context, opts cliOptions) error {
+	r.keepsMode = opts.PermissionMode == ""
+	_, err := r.Resume(ctx, opts.ResumeSession)
+	r.keepsMode = false
+	return err
 }
 
 func (r *appSessionResumer) List(ctx context.Context) ([]memory.SessionSummary, error) {
@@ -284,6 +296,13 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 		prefix = r.session.Prefix() // the saved one lacks this command line's text
 	}
 	r.session.Restore(prefix, res.Session.History)
+	for _, turn := range extractHistoryTurns(res.Session.History) {
+		r.app.Authorizer.UserSaid(turn.typed)
+	}
+	// An error is a mode this version does not know: the current one stays.
+	if r.keepsMode && res.Session.Mode != "" {
+		_ = r.app.Authorizer.SetMode(res.Session.Mode)
+	}
 	if r.app.Todos != nil {
 		_ = r.app.Todos.SetMainItems(res.Session.Todos)
 	}

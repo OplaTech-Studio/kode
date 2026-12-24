@@ -353,6 +353,12 @@ const migrationV7SessionTodosSQL = `
 ALTER TABLE sessions ADD COLUMN todos_json TEXT NOT NULL DEFAULT '[]';
 `
 
+// migrationV11SessionPermissionModeSQL keeps the permission mode a session was
+// in, for kode --resume; it is empty for one saved before.
+const migrationV11SessionPermissionModeSQL = `
+ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT '';
+`
+
 // migrationV9MemoryDiacriticsSQL rebuilds mem_relations_fts so that a search
 // without accents finds accented words: the default removes only one mark from
 // a letter, and a Vietnamese one often carries two. The triggers stay.
@@ -443,6 +449,11 @@ func Migrations() []sqlite.Migration {
 			Version: 10,
 			Name:    "memory_session_names_and_search",
 			SQL:     migrationV10SessionNamesAndSearchSQL,
+		},
+		{
+			Version: 11,
+			Name:    "memory_session_permission_mode",
+			SQL:     migrationV11SessionPermissionModeSQL,
 		},
 	}
 }
