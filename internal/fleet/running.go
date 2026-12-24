@@ -64,6 +64,23 @@ func (s *Store) Up(ctx context.Context, id string, pid int, socket, key string) 
 	})
 }
 
+// Rest closes the session to messages from outside, for a process that ends as
+// there is nothing to do, unless one has come. Whoever sends one later sees that
+// it cannot be reached and waits to start the next process.
+func (s *Store) Rest(ctx context.Context, id string) (ok bool, err error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	res, err := db.ExecContext(ctx, `UPDATE sessions SET socket = '', key = '' WHERE id = ? AND pinned = 0
+		AND NOT EXISTS (SELECT 1 FROM inbox WHERE session = ? AND taken = 0);`, id, id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // Down notes that the process ends in good order.
 func (s *Store) Down(ctx context.Context, id string) error {
 	return s.change(ctx, func(tx *sql.Tx) error {

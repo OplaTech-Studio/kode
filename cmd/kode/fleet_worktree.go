@@ -10,12 +10,14 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 )
 
+func sessionWorktreeName(sessionID string) string { return "session-" + sessionID }
+
 // sessionWorktree returns the worktree of a background session, which it makes
 // from the current commit when there is none. Its name comes from the session, so
 // that every process of the session finds the same place, and it is next to the
 // other worktrees of kode, never inside a checkout.
 func (a *app) sessionWorktree(ctx context.Context, sessionID string) (taskWorktree, error) {
-	name := "session-" + sessionID
+	name := sessionWorktreeName(sessionID)
 	base, err := a.worktreesDir()
 	if err != nil {
 		return taskWorktree{}, err
@@ -43,16 +45,19 @@ func (wt taskWorktree) cwdFor(ws config.WorkspacePaths) string {
 	return dir
 }
 
-// changesIn counts the files with changes that are not committed in wt and the
-// commits that only it has.
-func (a *app) changesIn(ctx context.Context, wt taskWorktree) (open, commits int, err error) {
+// changesIn returns the branch that wt is on, and counts the files with changes
+// that are not committed there and the commits that only it has.
+func (a *app) changesIn(ctx context.Context, wt taskWorktree) (branch string, open, commits int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
 	defer cancel()
+	if branch, err = a.runGitIn(ctx, wt, "rev-parse", "--abbrev-ref", "HEAD"); err != nil {
+		return "", 0, 0, err
+	}
 	if open, _, err = a.openFilesIn(ctx, wt); err != nil {
-		return 0, 0, err
+		return "", 0, 0, err
 	}
 	commits, err = a.commitsOnlyIn(ctx, wt)
-	return open, commits, err
+	return branch, open, commits, err
 }
 
 // holdTranscript keeps a background session from being resumed while its own

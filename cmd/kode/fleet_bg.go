@@ -144,7 +144,11 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 		return "", err
 	} else if ok { // it was in the background before
 		r.app.releaseTranscript()
-		return old.ID, m.goOn(ctx, s, old, instruction)
+		if err := errors.Join(s.store.SetLaunch(ctx, old.ID, row.Launch, row.Unwatched),
+			s.store.SetSettings(ctx, old.ID, row.Provider, row.Model, row.Effort, row.Mode)); err != nil {
+			return "", err
+		}
+		return old.ID, m.goOn(ctx, s, old.ID, instruction)
 	}
 	title := instruction
 	if turns := extractHistoryTurns(r.session.History()); len(turns) > 0 {
@@ -186,11 +190,15 @@ func (m *mover) message(instruction string) *fleet.Message {
 	return nil
 }
 
-func (m *mover) goOn(ctx context.Context, s *supervisor, row fleet.Session, instruction string) error {
+func (m *mover) goOn(ctx context.Context, s *supervisor, id, instruction string) error {
 	if first := m.message(instruction); first != nil {
-		if err := s.store.Send(ctx, row.ID, *first); err != nil {
+		if err := s.store.Send(ctx, id, *first); err != nil {
 			return err
 		}
+	}
+	row, err := s.store.Find(ctx, id)
+	if err != nil {
+		return err
 	}
 	return s.launch(ctx, row)
 }

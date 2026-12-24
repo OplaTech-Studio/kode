@@ -129,13 +129,13 @@ func TestBgTakesTheConversationAlong(t *testing.T) {
 	if _, err := r.s.stop(t.Context(), row); err != nil {
 		t.Fatal(err)
 	}
-	s = r.open(func(o *cliOptions) { o.ResumeSession = row.SessionID })
+	s = r.open(func(o *cliOptions) { o.ResumeSession, o.PermissionMode = row.SessionID, "acceptEdits" })
 	waitForOutput(t, s.out, "resumed session")
 	s.send("/bg and once more\r")
 	s.ends()
-	r.wait(row.ID, "done again", func(row fleet.Session) bool { return row.Summary == "Did: and once more" })
-	if s.onlyRow().ID != row.ID {
-		t.Error("it became another session")
+	now := r.wait(row.ID, "done again", func(row fleet.Session) bool { return row.Summary == "Did: and once more" })
+	if s.onlyRow().ID != row.ID || now.Mode != "acceptEdits" {
+		t.Errorf("it became session %s in mode %s", s.onlyRow().ID, now.Mode)
 	}
 }
 

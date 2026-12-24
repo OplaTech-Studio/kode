@@ -209,8 +209,11 @@ func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error
 	if openElsewhere(row) {
 		return "", fmt.Errorf("%s is open in another terminal", row.Name)
 	}
-	_ = fleet.AskToStop(ctx, row) // a process that does not answer is ended below
-	for _, sig := range []syscall.Signal{0, syscall.SIGTERM, syscall.SIGKILL} {
+	signals := []syscall.Signal{0, syscall.SIGTERM, syscall.SIGKILL}
+	if fleet.AskToStop(ctx, row) != nil {
+		signals = signals[1:] // it does not answer, or is of another version
+	}
+	for _, sig := range signals {
 		if sig != 0 {
 			// The process that has the lease wrote its id, so it is no other one.
 			_ = syscall.Kill(row.PID, sig)
@@ -294,7 +297,7 @@ func (s *supervisor) putAway(ctx context.Context, row fleet.Session) (kept strin
 	if err != nil {
 		return "", err
 	}
-	wt.branch = row.Branch
+	wt.branch = "worktree-" + sessionWorktreeName(row.ID) // it may be on another one
 	if kept, err = a.removeUnused(ctx, wt); kept != "" || err != nil {
 		return kept, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -324,6 +325,52 @@ func TestAMessageSurvivesTheProcessThatTookIt(t *testing.T) {
 				t.Errorf("its image came as %v", last.Images)
 			}
 		})
+	}
+}
+
+// A process that wants to end and a message that comes at the same time: either the
+// process stays, or whoever sent the message sees that nobody will read it.
+func TestNoMessageGoesToAProcessThatEnds(t *testing.T) {
+	t.Parallel()
+	stores := openStores(t, 2)
+	for i := range 30 {
+		id := fmt.Sprint("s", i)
+		if err := stores[0].Create(t.Context(), Session{ID: id, Launch: json.RawMessage(`{}`)}, nil); err != nil {
+			t.Fatal(err)
+		}
+		defer hold(t, stores[0], id)()
+		if err := stores[0].Up(t.Context(), id, 1, "socket", "key"); err != nil {
+			t.Fatal(err)
+		}
+		var both sync.WaitGroup
+		var rests, reachable bool
+		both.Go(func() {
+			var err error
+			if rests, err = stores[0].Rest(t.Context(), id); err != nil {
+				t.Error(err)
+			}
+		})
+		both.Go(func() {
+			if err := stores[1].Send(t.Context(), id, Message{Text: "hello"}); err != nil {
+				t.Error(err)
+			}
+			n, err := stores[1].Find(t.Context(), id)
+			if err != nil {
+				t.Error(err)
+			}
+			reachable = n.socket != ""
+		})
+		both.Wait()
+		if rests == reachable {
+			t.Fatalf("the process ends: %v, and the sender reaches it: %v", rests, reachable)
+		}
+	}
+	if err := stores[0].Pin(t.Context(), "s0", true); err != nil {
+		t.Fatal(err)
+	}
+	takeAll(t, stores[0], "s0", 0)
+	if ok, err := stores[0].Rest(t.Context(), "s0"); ok || err != nil {
+		t.Errorf("a pinned session rests: %v, %v", ok, err)
 	}
 }
 

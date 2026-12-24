@@ -573,16 +573,19 @@ func (b *bgSession) tellPlace(ctx context.Context) {
 	if wt.dir == "" {
 		return
 	}
-	open, commits, err := b.repl.app.changesIn(ctx, wt)
+	branch, open, commits, err := b.repl.app.changesIn(ctx, wt)
 	if err != nil {
 		b.log("look at the worktree", err)
 		return
 	}
+	b.write("note the branch", func(ctx context.Context, id string) error {
+		return b.store.SetPlace(ctx, id, b.repl.app.Workspace.CWD, wt.dir, branch)
+	})
 	if open+commits == 0 {
 		return
 	}
 	b.repl.activity.Info(fmt.Sprintf("its changes are on branch %s in %s: %d uncommitted %s, %d %s on no other branch · /diff shows them, and /worktrees in the repository applies them",
-		wt.branch, ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), open, plural(open, "file", "files"), commits, plural(commits, "commit", "commits")))
+		termSafe(branch), ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), open, plural(open, "file", "files"), commits, plural(commits, "commit", "commits")))
 }
 
 // onWait publishes what the agent waits for. An answer to its questions may come
@@ -730,10 +733,11 @@ func (b *bgSession) leaveWhenIdle(ctx context.Context) {
 		if !rests || len(b.repl.app.staysHere()) > 0 {
 			continue
 		}
-		if row, err := b.store.Find(ctx, b.id); err != nil || row.Pinned {
-			continue
+		ok, err := b.store.Rest(ctx, b.id)
+		if err != nil {
+			b.log("end while idle", err)
 		}
-		if n, err := b.store.Waiting(ctx, b.id); err == nil && n == 0 {
+		if ok {
 			b.end(errIdle)
 			return
 		}

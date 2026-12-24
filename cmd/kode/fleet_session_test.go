@@ -504,6 +504,27 @@ func TestRespawnCarriesTheTurnOver(t *testing.T) {
 	}
 }
 
+func TestAnIdleProcessEndsAndTheSessionStays(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "agents:\n  idle_exit: 400ms\n")
+	id := r.start("a short one")
+	row := r.wait(id, "without a process", func(row fleet.Session) bool { return row.State == fleet.Completed && !row.Alive })
+	if row.Summary != "Did: a short one" || row.InTurn {
+		t.Errorf("it is %+v", row)
+	}
+	a := r.attach(id) // which starts it, and keeps it
+	waitForOutput(t, a.seen, "Did: a short one")
+	time.Sleep(time.Second)
+	if !r.row(id).Alive {
+		t.Error("it ended although a terminal shows it")
+	}
+	a.typed <- pressLeft
+	a.leaves()
+	r.wait(id, "without a process", func(row fleet.Session) bool { return !row.Alive })
+	r.send(id, "one more")
+	r.wait(id, "done", func(row fleet.Session) bool { return row.Summary == "Did: one more" })
+}
+
 func TestAnUntrustedWorkspaceStartsNothing(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
@@ -556,6 +577,24 @@ func TestAutoModeIsNamedOrConfirmed(t *testing.T) {
 	id = r.start("only look", func(d *dispatch) { d.opts.PermissionMode = "plan" })
 	if row := r.waitState(id, fleet.Completed); row.Mode != "plan" || row.Unwatched {
 		t.Errorf("mode %s, unwatched %v", row.Mode, row.Unwatched)
+	}
+}
+
+// What a repository asks for in its own settings starts nothing.
+func TestAProjectCannotRaiseItsSessions(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.waitState(r.start("trusted now"), fleet.Completed)
+	for _, settings := range []string{"permissions:\n  default_mode: auto\n", "agents:\n  max_running: 99\n"} {
+		if err := os.WriteFile(filepath.Join(r.repo, ".kode.yaml"), []byte(settings), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.s.start(t.Context(), dispatch{opts: cliOptions{CWD: r.repo}, prompt: "do it"}); err == nil || !strings.Contains(err.Error(), "project config") {
+			t.Errorf("with %q: %v", settings, err)
+		}
+	}
+	if rows, err := r.s.store.List(t.Context()); len(rows) != 1 || err != nil {
+		t.Errorf("%d sessions, %v", len(rows), err)
 	}
 }
 

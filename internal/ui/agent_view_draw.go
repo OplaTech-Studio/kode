@@ -309,6 +309,9 @@ func (v *agentView) listLines(st Styles, width int) (lines []string, at int) {
 // the session has used, its model and where it works.
 func (v *agentView) rowTail(r SessionRow, more int) string {
 	tail := shortAge(v.now().Sub(r.Since))
+	if !r.Running {
+		tail = "ended · " + tail
+	}
 	if r.Pinned {
 		tail = "pinned · " + tail
 	}
@@ -393,7 +396,7 @@ func (v *agentView) panelLines(st Styles, r SessionRow, width, room int) []strin
 		state = strings.ReplaceAll(r.State, "_", " ") + " since just now"
 	}
 	if !r.Running {
-		state += " · its process has ended and starts again when you reply or open it"
+		state += " · its process has ended; a reply starts it again"
 	}
 	head := []string{"", st.Dim(strings.Repeat("─", width)), clipStyled("  "+st.Bold(oneLine(r.Name))+st.Dim(" · "+state), width)}
 	var foot []string
@@ -405,7 +408,7 @@ func (v *agentView) panelLines(st Styles, r SessionRow, width, room int) []strin
 	switch {
 	case len(r.Questions) > 0:
 		body = v.questionLines(st, r, wrap)
-	case r.State == "needs_input":
+	case r.OnlyInside:
 		body = append(wrap(r.Summary), st.Dim("  open the session to answer: enter"))
 	case r.State == "completed" && strings.TrimSpace(r.Result) != "":
 		body = wrap(r.Result)

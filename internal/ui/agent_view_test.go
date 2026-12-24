@@ -322,7 +322,7 @@ func TestSeveralQuestionsAreAnsweredOneAfterTheOther(t *testing.T) {
 func TestThePanelLeavesPermissionsToTheSession(t *testing.T) {
 	t.Parallel()
 	b := openBoard(t, 100, 24, nil, SessionRow{ID: "p1", Name: "deploy", State: "needs_input", Since: time.Now().Add(-5 * time.Minute),
-		Summary: "asks for permission: Bash command", Running: true})
+		Summary: "asks for permission: Bash command", Running: true, OnlyInside: true})
 	b.typeKeys(t, " ")
 	got := b.waitScreen(t, "the panel", shows("needs input for 5m"))
 	at(t, got, "asks for permission: Bash command")

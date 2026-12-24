@@ -155,6 +155,7 @@ func (v *fleetView) row(row fleet.Session) ui.SessionRow {
 		ID: row.ID, Name: row.Name, State: string(row.State), Since: row.Since, Summary: row.Summary,
 		Dir: ui.ShortenPath(row.Origin, home, 0), Model: row.Model, Usage: usageText(row, true),
 		Pinned: row.Pinned, Running: processState(row) == "alive", Prompt: row.Prompt, Result: row.Result,
+		OnlyInside: row.Waiting == fleet.WaitPermission,
 	}
 	if row.Question != nil {
 		out.QuestionID = row.Question.ID

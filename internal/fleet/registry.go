@@ -463,6 +463,11 @@ func (s *Store) SetSettings(ctx context.Context, id, provider, model, effort, mo
 	return s.set(ctx, id, `provider = ?, model = ?, effort = ?, mode = ?`, provider, model, effort, mode)
 }
 
+// SetLaunch changes what the next process of the session is started with.
+func (s *Store) SetLaunch(ctx context.Context, id string, launch json.RawMessage, unwatched bool) error {
+	return s.set(ctx, id, `launch = ?, unwatched = ?`, string(launch), unwatched)
+}
+
 // Launched notes that a process is being started for the session.
 func (s *Store) Launched(ctx context.Context, id string) error {
 	return s.set(ctx, id, `started = ?`, toMillis(s.now()))

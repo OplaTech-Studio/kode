@@ -34,9 +34,11 @@ type SessionRow struct {
 
 	Prompt, Result string
 	// Questions are what it asked, for QuestionID, when that is what it waits
-	// for. Anything else that it waits for can only be answered in the session.
+	// for.
 	QuestionID string
 	Questions  []AskQuestion
+	// OnlyInside marks what can only be answered in the session, as a permission.
+	OnlyInside bool
 	Facts      []string // the rest of what the panel says about it
 }
 
