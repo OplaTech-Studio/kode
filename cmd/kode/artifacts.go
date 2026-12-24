@@ -28,15 +28,43 @@ type planReviewer struct {
 	prompter *ui.Prompter
 	store    *artifact.Store
 	notify   func(context.Context, string)
+	teamwork func() *teamworkUI // takes the plans that are specifications
 }
 
 func (r planReviewer) CanAnswer() bool { return r.prompter.CanAnswer() }
 
 func (r planReviewer) ReviewPlan(ctx context.Context, m artifact.Meta) (artifact.Decision, error) {
+	ask := func(approving string) (artifact.Decision, error) { return r.ask(ctx, m, approving) }
+	if r.teamwork == nil {
+		return ask("")
+	}
+	text, err := r.store.Content(m.ID)
+	if err != nil {
+		return artifact.Decision{}, err
+	}
+	if dec, ok, err := r.teamwork().reviewSpec(m.Name, text, ask); ok {
+		return dec, err
+	}
+	return ask("")
+}
+
+// approvedPlan is a plan whose approval does more than usual.
+type approvedPlan struct {
+	ui.ArtifactSource
+	approving string
+}
+
+func (p approvedPlan) Info() (ui.ArtifactInfo, error) {
+	info, err := p.ArtifactSource.Info()
+	info.Approving = p.approving
+	return info, err
+}
+
+func (r planReviewer) ask(ctx context.Context, m artifact.Meta, approving string) (artifact.Decision, error) {
 	if r.notify != nil {
 		r.notify(ctx, "plan_submit requires approval: "+m.Name)
 	}
-	dec, err := r.prompter.ViewArtifact(ctx, r.store.Source(m.ID), true)
+	dec, err := r.prompter.ViewArtifact(ctx, approvedPlan{r.store.Source(m.ID), approving}, true)
 	if err != nil {
 		return artifact.Decision{}, err
 	}

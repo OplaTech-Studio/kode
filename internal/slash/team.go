@@ -15,6 +15,13 @@ func (r *Router) registerTeams() {
 	}, func(ctx context.Context, args string) (Result, error) {
 		return runTeam(ctx, r.opts.Conversation.Swarm, args)
 	})
+	r.registerTurn(CommandSpec{
+		Name:        "teamwork",
+		ArgHint:     "<goal>|status|pause|resume|raise|accept|revise|cancel",
+		Description: "run a long project from an approved specification",
+	}, func(ctx context.Context, args string) (Result, error) {
+		return runTeam(ctx, r.opts.Conversation.Teamwork, args)
+	})
 }
 
 func runTeam(ctx context.Context, run func(context.Context, string) (Result, error), args string) (Result, error) {

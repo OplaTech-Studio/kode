@@ -332,6 +332,9 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 	if crew := s.Crew(); crew != nil && !crew.Ended() {
 		return slash.Result{}, errors.New("this session has a team already · /swarm status · /swarm stop")
 	}
+	if run := s.app.teamwork().at(); run != nil {
+		return slash.Result{}, fmt.Errorf("%s is at work in this session: /teamwork pause, or start the team in another one", run.id)
+	}
 	limits, goal, err := parseTeamLimits(args, s.app.Config.Team)
 	if err != nil {
 		return slash.Result{}, err
@@ -424,7 +427,7 @@ Every message and every member costs tokens.`, goal, l.Members)
 // it.
 func (a *app) tellAgent(name, text string) bool {
 	crew := a.swarm().Crew()
-	told := crew != nil && crew.Tell(name, text) || a.Subagents.TellSubagent(name, text)
+	told := crew != nil && crew.Tell(name, text) || a.teamwork().tell(name, text) || a.Subagents.TellSubagent(name, text)
 	if told {
 		a.Authorizer.UserSaid(text)
 	}
@@ -434,5 +437,5 @@ func (a *app) tellAgent(name, text string) bool {
 // stopAgent ends the sub-agent or member called name.
 func (a *app) stopAgent(name string) bool {
 	crew := a.swarm().Crew()
-	return crew != nil && crew.Stop(name) || a.Subagents.StopSubagent(name)
+	return crew != nil && crew.Stop(name) || a.teamwork().stop(name) || a.Subagents.StopSubagent(name)
 }

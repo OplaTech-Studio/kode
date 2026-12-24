@@ -503,7 +503,7 @@ func (a *app) attachArtifactTools(ctx context.Context, reg *tools.Registry, appr
 	}
 	var reviewer artifact.PlanReviewer
 	if p, ok := approver.(*ui.Prompter); ok {
-		reviewer = planReviewer{prompter: p, store: a.Artifacts, notify: reg.NotifyApprovalNeeded}
+		reviewer = planReviewer{prompter: p, store: a.Artifacts, notify: reg.NotifyApprovalNeeded, teamwork: a.teamwork}
 	}
 	headless := a.isHeadless(approver)
 	return reg.RegisterProvider(ctx, artifact.NewProvider(artifact.ProviderOptions{

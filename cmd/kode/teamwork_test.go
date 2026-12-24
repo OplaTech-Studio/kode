@@ -1,0 +1,300 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/artifact"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/teamwork"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const smallSpec = `---
+goal: Build a shop
+workspace: this repository
+in_scope: [cart, checkout]
+requirements:
+  - {id: R1, text: The cart is there, command: test -s cart.txt}
+budget: {usd: 3, tokens: 1000, minutes: 60}
+---
+A shop.
+`
+
+func newTeamworkForTest(t *testing.T) *teamworkUI {
+	t.Helper()
+	homeDir, repoDir := newTUITestRepo(t, "http://127.0.0.1:1/v1", "")
+	a, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	a.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
+	var out lockedTestBuf
+	a.activity = ui.NewActivity(ui.NewRenderer(&out, ui.NewStyles(true)), false, nil)
+	return newTeamworkUI(t.Context(), a, func(string) bool { return false })
+}
+
+func TestOnlyTheVerbsOfTeamworkAreNoGoals(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	for _, tc := range []struct{ args, prompt, err string }{
+		{"a shop with a cart", "The goal: a shop with a cart", ""},
+		{"pause the billing job at night", "The goal: pause the billing job at night", ""},
+		{"", "", "no teamwork run in this repository"},
+		{"status", "", "no teamwork run in this repository"},
+		{"cancel it", "", "no teamwork run in this repository"},
+		{"raise usd=5", "", "no teamwork run in this repository"},
+		{"revise the goal", "", "no teamwork run in this repository"},
+	} {
+		res, err := tw.command(t.Context(), tc.args)
+		if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) || !strings.Contains(res.AgentPrompt, tc.prompt) {
+			t.Errorf("%q: %q, %v", tc.args, res.AgentPrompt, err)
+		}
+	}
+	tw.app.SandboxStatus.Available = false
+	if _, err := tw.command(t.Context(), "a shop"); err == nil || !strings.Contains(err.Error(), "needs the OS sandbox") {
+		t.Errorf("without a sandbox: %v", err)
+	}
+}
+
+func TestTheUserIsAskedAboutASpecificationThatCanRun(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	var asked []string
+	ask := func(answer artifact.Outcome) func(string) (artifact.Decision, error) {
+		return func(approving string) (artifact.Decision, error) {
+			asked = append(asked, approving)
+			return artifact.Decision{Outcome: answer}, nil
+		}
+	}
+	if _, ok, err := tw.reviewSpec("teamwork shop", smallSpec, ask(artifact.OutcomeApproved)); ok || err != nil {
+		t.Errorf("a plan that nobody asked to be a specification is taken for one: %v", err)
+	}
+	if _, err := tw.command(t.Context(), "a shop"); err != nil {
+		t.Fatal(err)
+	}
+	dec, ok, err := tw.reviewSpec("Teamwork shop", "# a plan", ask(artifact.OutcomeApproved))
+	if !ok || err != nil || dec.Outcome != artifact.OutcomeChangesRequested || !strings.Contains(dec.Reason, "must start with YAML") || len(asked) > 0 {
+		t.Errorf("a plan without a specification: %+v, %v, %v, asked %q", dec, ok, err, asked)
+	}
+	for _, answer := range []artifact.Outcome{artifact.OutcomeChangesRequested, artifact.OutcomeRejected} {
+		if dec, ok, err = tw.reviewSpec("teamwork shop", smallSpec, ask(answer)); !ok || err != nil || dec.Outcome != answer {
+			t.Errorf("answer %v: %+v, %v, %v", answer, dec, ok, err)
+		}
+	}
+	if len(asked) != 2 {
+		t.Fatalf("asked %d times", len(asked))
+	}
+	for _, want := range []string{"up to $3.00, 60 minutes", "The price of test-main is not known", "only 1 requirements", "/swarm"} {
+		if !strings.Contains(asked[0], want) {
+			t.Errorf("the user is not told %q: %s", want, asked[0])
+		}
+	}
+	if _, ok, err := tw.reviewSpec("cache plan", "# a plan", ask(artifact.OutcomeApproved)); ok || err != nil {
+		t.Errorf("the plan for something else is taken for a specification: %v", err)
+	}
+	if ids, err := tw.engine.Runs(t.Context()); err != nil || len(ids) > 0 {
+		t.Errorf("there are the runs %q, %v", ids, err)
+	}
+}
+
+func TestTheLimitsOfARunAreRaised(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	id, err := tw.engine.Create(t.Context(), smallSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.engine.Approve(t.Context(), id, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"raise", "raise usd", "raise usd=-1", "raise usd=many", "raise minutes=NaN", "raise minutes=1.5", "raise colour=5", "raise usd=1"} {
+		if _, err := tw.command(t.Context(), bad); err == nil {
+			t.Errorf("%q is accepted", bad)
+		}
+	}
+	if _, err := tw.command(t.Context(), "raise usd=9 minutes=90"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := tw.command(t.Context(), "status")
+	if err != nil || !strings.Contains(res.Output, "of $9.00") || !strings.Contains(res.Output, "of 90 minutes") || !strings.Contains(res.Output, "Build a shop") {
+		t.Errorf("%v\n%s", err, res.Output)
+	}
+	if _, err := tw.command(context.Background(), "cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.command(t.Context(), "resume"); err == nil || !strings.Contains(err.Error(), "is cancelled") {
+		t.Errorf("a cancelled run goes on: %v", err)
+	}
+}
+
+func TestMilestonesArePinnedByTheirState(t *testing.T) {
+	t.Parallel()
+	var got []ui.TodoStatus
+	for _, state := range []teamwork.MilestoneState{teamwork.MilestonePassed, teamwork.MilestoneReady, teamwork.MilestoneInReview, teamwork.MilestoneBlocked} {
+		got = append(got, milestoneItems(teamwork.Status{Milestones: []teamwork.MilestoneStatus{{ID: "M1", State: state}}})[0].Status)
+	}
+	if want := []ui.TodoStatus{ui.TodoCompleted, ui.TodoPending, ui.TodoInProgress, ui.TodoInProgress}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestNamesAndPathsFitTheRestOfKode(t *testing.T) {
+	t.Parallel()
+	if got := agentLabel("M1.T2.r1.Worker"); got != "m1-t2-r1-worker" {
+		t.Errorf("the label is %q", got)
+	}
+}
+
+func TestCommandsTakeTheIDOfARun(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	var ids []string
+	for _, goal := range []string{"Build a shop", "Build a bank"} {
+		id, err := tw.engine.Create(t.Context(), strings.Replace(smallSpec, "Build a shop", goal, 1))
+		if err == nil {
+			err = tw.engine.Approve(t.Context(), id, 1)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	older, newer := ids[0], ids[1]
+	for _, tc := range []struct{ args, want, err string }{
+		{"status", newer + " is ready: Build a bank", ""},
+		{"status", "also not finished: " + older, ""},
+		{"status " + older, older + " is ready: Build a shop", ""},
+		{"status tw-unknown", "", "tw-unknown"},
+		{"raise " + older + " usd=8", "raised", ""},
+		{"status " + older, "of $8.00", ""},
+		{"a third goal", newer + " is not finished and stays as it is", ""},
+		{"cancel " + older + " no time", older + " is cancelled", ""},
+		{"resume " + older, "", "is cancelled"},
+	} {
+		res, err := tw.command(t.Context(), tc.args)
+		if tc.err == "" && (err != nil || !strings.Contains(res.Output, tc.want)) || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+			t.Errorf("%q: %v\n%s", tc.args, err, res.Output)
+		}
+	}
+	if err := tw.app.Authorizer.SetMode(agent.ModePlan); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.command(t.Context(), "resume"); err == nil || !strings.Contains(err.Error(), "plan mode") {
+		t.Errorf("it goes on in plan mode: %v", err)
+	}
+	release, err := config.TryLockDir(filepath.Join(tw.app.Workspace.ProjectStateDir, "teamwork", newer, ".lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if _, err := tw.command(t.Context(), "resume"); err == nil || !strings.Contains(err.Error(), "another kode works on") {
+		t.Errorf("two work on it: %v", err)
+	}
+}
+
+func TestACommandUsesWhatItNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		command, name string
+		want          bool
+	}{
+		{"./secret/check.sh --all", "secret", true}, {"cat secret.txt", "secret.txt", true}, {"sh -c 'cat secret.txt'", "secret.txt", true},
+		{"python check_data.py", "data", false}, {"make test", "secret", false}, {"", "secret", false},
+	} {
+		if got := namesPath(commandWords(tc.command), tc.name); got != tc.want {
+			t.Errorf("%q names %q: %v", tc.command, tc.name, got)
+		}
+	}
+	patterns := []string{"**/testdata", "keys/*.pem"}
+	for file, want := range map[string]string{"a/testdata/x/y": "a/testdata", "a/TestData/x": "a/TestData", "keys/a.pem": "keys/a.pem", "keys/b.pem/x": "keys/b.pem"} {
+		if got := matchedPart(file, patterns); got != want {
+			t.Errorf("%s is hidden by %s, want %s", file, got, want)
+		}
+	}
+}
+
+func TestTheClockStandsStillWhenAllAtWorkWait(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	asking := map[string]bool{}
+	tw.asks = func(name string) bool { return asking[name] }
+	crew := newTeamworkCrew(tw.app, nil, nil, func() {})
+	if tw.waits() {
+		t.Error("nothing is at work")
+	}
+	tw.run = &teamworkRun{id: "tw-1", crew: crew}
+	_, _, leave := crew.enter(t.Context(), "m1-t1-worker")
+	_, _, leaveToo := crew.enter(t.Context(), checksName)
+	asking["main"], asking["m1-t1-worker"] = true, true
+	if tw.waits() {
+		t.Error("a check still runs")
+	}
+	asking[checksName] = true
+	if !tw.waits() {
+		t.Error("both wait for the user")
+	}
+	leaveToo()
+	leave()
+	if tw.waits() {
+		t.Error("nothing is at work any more")
+	}
+}
+
+func TestErrorsThatTryingAgainDoesNotMend(t *testing.T) {
+	t.Parallel()
+	api := func(code int) error {
+		return fmt.Errorf("ask: %w", llm.NewAPIError(&httpclient.StatusError{StatusCode: code}, "m"))
+	}
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{api(http.StatusUnauthorized), true}, {api(http.StatusNotFound), true}, {fmt.Errorf("%w: $5", llm.ErrSpendCap), true},
+		{api(http.StatusTooManyRequests), false}, {api(http.StatusServiceUnavailable), false}, {io.ErrUnexpectedEOF, false}, {nil, false},
+	} {
+		if _, got := errors.AsType[teamwork.LastingError](lasting(tc.err)); got != tc.want {
+			t.Errorf("%v lasts: %v", tc.err, got)
+		}
+	}
+}
+
+func TestACommandThatCanNeverRunIsNoPlan(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	files := &teamworkFiles{app: tw.app, tree: &teamTree{app: tw.app, record: treeRecord{Result: treePlace{Dir: tw.app.Workspace.WorktreeRoot}}}, crew: newTeamworkCrew(tw.app, nil, agent.NewOwnMode(agent.ModeAuto), func() {})}
+	for _, tc := range []struct {
+		check teamwork.Check
+		err   string
+	}{
+		{teamwork.Check{Command: "go test ./..."}, ""},
+		{teamwork.Check{Command: "curl -f http://localhost:8080/health"}, "no network access"},
+		{teamwork.Check{Command: "curl -f http://localhost:8080/health", Network: true}, ""},
+		{teamwork.Check{Command: "cat secret.txt", Forbidden: []string{"secret.txt"}}, "forbidden"},
+		{teamwork.Check{Command: "cat secret.txt", Forbidden: []string{"secret.txt"}, Approved: true}, ""},
+	} {
+		if err := files.MayRun(tc.check); (err == nil) != (tc.err == "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+			t.Errorf("%+v: %v", tc.check, err)
+		}
+	}
+}
+
+func TestABareRepositoryIsNoCheckout(t *testing.T) {
+	t.Parallel()
+	list := parseWorktreeList("worktree /r/shop.git\nbare\n\nworktree /r/main\nHEAD 1234\nbranch refs/heads/main\n")
+	if want := []listedWorktree{{path: "/r/shop.git", bare: true}, {path: "/r/main", branch: "refs/heads/main"}}; !slices.Equal(list, want) {
+		t.Errorf("got %+v, want %+v", list, want)
+	}
+}

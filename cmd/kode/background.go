@@ -171,6 +171,6 @@ func (a *app) footerDetail() string {
 	if loop := a.loopStatus.Load(); loop != nil {
 		parts = append(parts, *loop)
 	}
-	parts = append(parts, a.swarm().footer())
+	parts = append(parts, a.swarm().footer(), a.teamwork().footer())
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
 }

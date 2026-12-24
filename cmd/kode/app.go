@@ -40,6 +40,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 	"github.com/OplaTech-Studio/kode/internal/team"
+	"github.com/OplaTech-Studio/kode/internal/teamwork"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -135,9 +136,10 @@ type app struct {
 	Skills       *slash.Catalog
 	Agents       *agent.CustomAgentsCatalog
 	Subagents    *agent.SubagentExecutor
-	swarmRef     atomic.Pointer[swarm]  // see swarm()
-	tasksRunning atomic.Int32           // the tasks in the background
-	loopStatus   atomic.Pointer[string] // the running /loop; nil without one
+	swarmRef     atomic.Pointer[swarm]      // see swarm()
+	teamworkRef  atomic.Pointer[teamworkUI] // see teamwork()
+	tasksRunning atomic.Int32               // the tasks in the background
+	loopStatus   atomic.Pointer[string]     // the running /loop; nil without one
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()
 	SubdirRules   *memory.SubdirTracker
@@ -306,7 +308,7 @@ func newApp(opts cliOptions) (*app, error) {
 }
 
 func allStateMigrations() []sqlite.Migration {
-	return slices.Concat(codeindex.Migrations(), memory.Migrations(), team.Migrations())
+	return slices.Concat(codeindex.Migrations(), memory.Migrations(), team.Migrations(), teamwork.Migrations())
 }
 
 // isHeadless reports whether nobody is at the terminal to approve plans

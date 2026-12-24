@@ -46,7 +46,10 @@ func runInteractiveREPL(
 		return err
 	}
 	r.greet()
-	defer func() { instance.leaveConversation(ctx) }()
+	defer func() {
+		instance.leaveConversation(ctx)
+		instance.teamwork().leave()
+	}()
 	if err := r.openSession(ctx); err != nil {
 		return err
 	}
@@ -57,6 +60,7 @@ func runInteractiveREPL(
 	r.renderer.BlankLine()
 	if r.tty.IsTerminal() {
 		instance.Files.WarmAsync()
+		instance.teamwork().mention()
 	}
 	return r.run(ctx)
 }

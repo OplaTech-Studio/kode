@@ -292,6 +292,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	r.active = newActiveSession()
 	instance.swarmRef.Store(newSwarm(ctx, instance, r.session, r.active))
+	instance.teamworkRef.Store(newTeamworkUI(ctx, instance, r.prompter.Waits))
 	r.editor.SetAgentControl(instance.tellAgent, instance.stopAgent)
 	instance.Artifacts.SetSession(r.active.currentID)
 	instance.Tools.SetSession(r.active.currentID)
@@ -390,7 +391,7 @@ func (r *repl) newRouter() *slash.Router {
 		Conversation: slash.ConversationCommands{
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command,
-			Swarm: instance.swarm().command,
+			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command,
 		},
 	})
 }

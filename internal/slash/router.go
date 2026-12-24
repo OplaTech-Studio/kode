@@ -213,7 +213,7 @@ type Options struct {
 // interval and a prompt. One that is nil is not available.
 type ConversationCommands struct {
 	Rewind, Rename, Fork, Export, Worktrees, Diff, Loop func(ctx context.Context, arg string) (string, error)
-	Swarm                                               func(ctx context.Context, arg string) (Result, error)
+	Swarm, Teamwork                                     func(ctx context.Context, arg string) (Result, error)
 }
 
 // artifactAlias is the second name of /artifacts.

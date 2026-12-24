@@ -10,6 +10,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/teamwork"
 )
 
 // treeRig is a team's tree in a real repository with a few files.
@@ -46,9 +49,9 @@ func (r *treeRig) open(agents ...string) {
 	}
 }
 
-func (r *treeRig) submit(agent string, may func(string) bool, want ...string) {
+func (r *treeRig) submit(agent string, refuse func(string) string, want ...string) {
 	r.t.Helper()
-	files, err := r.tree.Submit(r.t.Context(), agent, may)
+	files, err := r.tree.Submit(r.t.Context(), agent, refuse)
 	if err != nil || !slices.Equal(files, want) {
 		r.t.Fatalf("%s handed in %q, %v; want %q", agent, files, err, want)
 	}
@@ -65,11 +68,9 @@ func (r *treeRig) read(dir, name string) string {
 	return string(raw)
 }
 
-func below(dir string) func(string) bool {
-	return func(path string) bool { return strings.HasPrefix(path, dir+"/") }
-}
+func below(dir string) func(string) string { return agent.OwnedOnly([]string{dir}) }
 
-func anything(string) bool { return true }
+func anything(string) string { return "" }
 
 func TestWhatOneAgentHandsInReachesTheOthers(t *testing.T) {
 	r := newTreeRig(t, "api", "ui")
@@ -116,7 +117,7 @@ func TestAnAgentHandsInOnlyItsOwnFiles(t *testing.T) {
 	r := newTreeRig(t, "api", "tests")
 	put(t, r.dirs["api"], "api/a.txt", "mine\n", 0o644)
 	put(t, r.dirs["api"], "ui/b.txt", "not mine\n", 0o644) // as a command could
-	if files, err := r.tree.Submit(t.Context(), "api", below("api")); err == nil || !strings.Contains(err.Error(), "ui/b.txt: changed in your worktree and not yours") {
+	if files, err := r.tree.Submit(t.Context(), "api", below("api")); err == nil || !strings.Contains(err.Error(), "ui/b.txt is not among the paths it owns (api)") {
 		t.Fatalf("handed in %q, %v", files, err)
 	}
 	if got := r.read(r.tree.record.Result.Dir, "api/a.txt"); !strings.HasPrefix(got, "one") {
@@ -206,6 +207,51 @@ func TestAWorktreeThatWasNotWrittenDownIsFound(t *testing.T) {
 	}
 	put(t, was, "api/a.txt", "x\n", 0o644)
 	r.submit("api", below("api"), "api/a.txt")
+}
+
+func TestARunTakesBackWhatAWorkerMayNotChange(t *testing.T) {
+	r := newTreeRig(t, "worker")
+	dir := r.dirs["worker"]
+	put(t, dir, "api/a.txt", "done\n", 0o644)
+	put(t, dir, "ui/b.txt", "mine\n", 0o644)
+	put(t, dir, "new.txt", "x\n", 0o644)
+	if err := os.Remove(filepath.Join(dir, "old.txt")); err != nil {
+		t.Fatal(err)
+	}
+	files := &teamworkFiles{app: r.app, tree: r.tree}
+	access := teamwork.Access{Owned: []string{"api"}}
+	got, refused, err := files.Submit(t.Context(), teamwork.Place{Name: "worker"}, access)
+	if err != nil || len(got) > 0 || !strings.Contains(refused, "ui/b.txt is outside of the owned paths") || !strings.Contains(refused, "as it was") {
+		t.Fatalf("got %q, %q, %v", got, refused, err)
+	}
+	if held := r.read(dir, "api/a.txt") + r.read(dir, "ui/b.txt") + r.read(dir, "new.txt") + r.read(dir, "old.txt"); held != "done\nb\n(none)old\n" {
+		t.Errorf("its worktree holds %q", held)
+	}
+	if got, refused, err = files.Submit(t.Context(), teamwork.Place{Name: "worker"}, access); err != nil || refused != "" || !slices.Equal(got, []string{"api/a.txt"}) {
+		t.Errorf("then: %q, %q, %v", got, refused, err)
+	}
+}
+
+func TestAFreshPlaceHoldsTheResultAndNothingElse(t *testing.T) {
+	r := newTreeRig(t, "worker", "checks")
+	put(t, r.dirs["worker"], "api/a.txt", "done\n", 0o644)
+	r.submit("worker", below("api"), "api/a.txt")
+	put(t, r.dirs["checks"], "api/a.txt", "in the way\n", 0o644)
+	put(t, r.dirs["checks"], "left.txt", "x\n", 0o644)
+	dir, err := r.tree.Fresh(t.Context(), "checks")
+	if err != nil || dir != r.dirs["checks"] {
+		t.Fatalf("got %q, %v", dir, err)
+	}
+	if got := r.read(dir, "api/a.txt") + r.read(dir, "left.txt"); got != "done\n(none)" {
+		t.Errorf("it holds %q", got)
+	}
+	put(t, dir, "left.txt", "x\n", 0o644)
+	if err := r.tree.Discard(t.Context(), "checks"); err != nil {
+		t.Error(err)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("it is still there: %v", err)
+	}
 }
 
 func TestATeamThatChangesNothingLeavesNothing(t *testing.T) {

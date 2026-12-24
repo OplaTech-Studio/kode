@@ -1090,7 +1090,7 @@
     {
       "rule": "cognitive",
       "key": "internal/ui:artifactView.renderPanel",
-      "value": 54,
+      "value": 48,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1958,13 +1958,6 @@
     {
       "rule": "path-prefix-by-string",
       "key": "internal/memory:unseenCandidateAncestors",
-      "value": 1,
-      "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-prefix-by-string",
-      "key": "internal/sandbox:addWritablePath",
       "value": 1,
       "reason": "existing containment by string when this rule was added: move it to internal/pathguard",
       "review_by": "2027-03-31"
