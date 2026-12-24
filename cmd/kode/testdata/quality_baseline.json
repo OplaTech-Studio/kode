@@ -700,13 +700,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/llm/openai:Client.streamOnce",
-      "value": 60,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/lsp:TestEditHookReformatThenLSPSyncPipelineAndLSPQueryTool",
       "value": 46,
       "reason": "existing debt when the quality gates were added",
@@ -1899,13 +1892,6 @@
       "rule": "func-lines",
       "key": "internal/dap:TestIntegrationRealDelveDAPProgramAndTestInsideSandbox",
       "value": 227,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/llm/openai:Client.streamOnce",
-      "value": 155,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

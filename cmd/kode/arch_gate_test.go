@@ -38,7 +38,12 @@ var (
 	// allowedNestedInternalDirs are the only Go package directories below
 	// internal/<pkg>/; a new nested package is added here first.
 	allowedNestedInternalDirs = map[string]bool{
+		"internal/llm/anthropic":      true,
+		"internal/llm/bedrock":        true,
+		"internal/llm/gemini":         true,
 		"internal/llm/openai":         true,
+		"internal/llm/responses":      true,
+		"internal/llm/stream":         true,
 		"internal/memory/remotesync":  true,
 		"internal/memory/sqlitegraph": true,
 	}

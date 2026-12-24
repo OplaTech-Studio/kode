@@ -29,7 +29,8 @@ internal/
   sqlite/                       lazy modernc.org/sqlite WAL opener + schema migration runner
   pathguard/                    identity-based path checks (worktree, ~/.kode, .git) shared by tools, agent, sandbox
   textutil/                     stdlib-only string helpers shared across packages (UTF-8-safe byte truncation)
-  llm/                          OpenAI-compatible HTTP/SSE client, cache modes, dual-model router
+  llm/                          provider-neutral chat and embedding contracts, model router, spend and failover
+    stream/                     what every model protocol shares: retry, idle watchdog, size limits, provider errors
     openai/                     llm.Client over OpenAI-compatible HTTP/SSE endpoints
   ui/                           ONLY internal package permitted to write to terminal output
   tools/                        *os.Root workspace tools, multi-agent write locks, native YAML hooks
@@ -46,7 +47,7 @@ internal/
   slash/                        built-in / commands (/doctor, /cost, /compact, /setup...) and standalone SKILL.md
 ```
 
-`llm/openai`, `memory/remotesync` and `memory/sqlitegraph` are the only nested packages; a new one is added to the allowlist in `cmd/kode/arch_gate_test.go` first.
+The only nested packages are one per model protocol below `llm`, `llm/stream`, which they share, `memory/remotesync` and `memory/sqlitegraph`; a new one is added to the allowlist in `cmd/kode/arch_gate_test.go` first.
 
 ## Non-Negotiable Rules (enforced by `golangci-lint`)
 

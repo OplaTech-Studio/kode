@@ -16,7 +16,7 @@ import (
 // Sentinel errors returned by streaming LLM clients.
 var (
 	ErrStreamIdleTimeout        = errors.New("llm stream exceeded idle timeout without receiving data")
-	ErrInvalidStreamContentType = errors.New("llm stream response must have Content-Type text/event-stream")
+	ErrInvalidStreamContentType = errors.New("llm stream response must have Content-Type")
 )
 
 // Role identifies the author of a conversation message.

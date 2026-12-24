@@ -1,4 +1,4 @@
-package openai
+package stream
 
 import (
 	"cmp"
@@ -13,10 +13,14 @@ import (
 
 const maxToolCallsPerTurn = 128
 
-type wireToolCallDelta struct {
-	Index    int                  `json:"index"`
-	ID       string               `json:"id"`
-	Function wireToolCallFunction `json:"function"`
+// ToolCallDelta is a part of a tool call. Parts with the same Index are joined:
+// the arguments add up, the first name and the last ID count. A call without an
+// ID gets one.
+type ToolCallDelta struct {
+	Index     int
+	ID        string
+	Name      string
+	Arguments string
 }
 
 type toolCallBuilder struct {
@@ -29,8 +33,8 @@ type toolCallBuilder struct {
 // startsAnother reports whether d opens a new call although it carries b's
 // index: some endpoints send every parallel call whole, all with index 0 or
 // none. A new id alone does not say so while b's arguments are incomplete.
-func (b *toolCallBuilder) startsAnother(d wireToolCallDelta) bool {
-	return b.id != "" && d.ID != "" && d.ID != b.id && d.Function.Name != "" &&
+func (b *toolCallBuilder) startsAnother(d ToolCallDelta) bool {
+	return b.id != "" && d.ID != "" && d.ID != b.id && d.Name != "" &&
 		(b.args.Len() == 0 || json.Valid([]byte(b.args.String())))
 }
 
@@ -40,7 +44,7 @@ type toolCallAssembler struct {
 	latest map[int]*toolCallBuilder // the call each index adds to
 }
 
-func (a *toolCallAssembler) add(d wireToolCallDelta) error {
+func (a *toolCallAssembler) add(d ToolCallDelta) error {
 	if d.Index < 0 || d.Index >= maxToolCallsPerTurn {
 		return fmt.Errorf("tool call index %d out of bounds [0, %d)", d.Index, maxToolCallsPerTurn)
 	}
@@ -62,9 +66,9 @@ func (a *toolCallAssembler) add(d wireToolCallDelta) error {
 	// OpenAI sends the name once; some compatible proxies repeat it in every
 	// delta, so keep the first instead of concatenating.
 	if b.name == "" {
-		b.name = d.Function.Name
+		b.name = d.Name
 	}
-	b.args.WriteString(d.Function.Arguments)
+	b.args.WriteString(d.Arguments)
 	return nil
 }
 

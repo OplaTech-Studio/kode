@@ -4,35 +4,23 @@ package openai
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
-
-	"go.uber.org/zap"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
-	"github.com/OplaTech-Studio/kode/internal/logging"
+	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 )
 
-const (
-	defaultIdleTimeout     = 300 * time.Second
-	maxErrorBodyBytes      = 64 * 1024
-	maxErrorSnippetRunes   = 256
-	maxSSEFrameBytes       = 4 << 20  // 4 MiB
-	maxResponseBytes       = 16 << 20 // text + reasoning + tool arguments of one turn
-	maxEphemeralCacheHints = 4
-)
+const maxEphemeralCacheHints = 4
 
 // Options configures an OpenAI-compatible Client.
 type Options struct {
@@ -42,7 +30,6 @@ type Options struct {
 	CacheMode      llm.CacheMode
 	HTTPClient     *httpclient.Client
 	IdleTimeout    time.Duration
-	MaxRetries     int
 	RetryBaseDelay time.Duration
 	RetryMaxDelay  time.Duration
 	// SendReasoning replays reasoning_content on every assistant message when
@@ -52,280 +39,105 @@ type Options struct {
 
 // Client speaks /chat/completions (streaming SSE) and /embeddings over httpclient.
 type Client struct {
-	baseURL        string
-	apiKey         config.Secret
-	apiKeyEnv      string
-	cacheMode      llm.CacheMode
-	httpClient     *httpclient.Client
-	idleTimeout    time.Duration
-	maxRetries     int
-	retryBaseDelay time.Duration
-	retryMaxDelay  time.Duration
-	sendReasoning  bool
+	endpoint      *stream.Endpoint
+	cacheMode     llm.CacheMode
+	sendReasoning bool
 }
 
 // NewClient constructs an OpenAI-compatible Client.
 func NewClient(opts Options) *Client {
-	hc := opts.HTTPClient
-	if hc == nil {
-		hc = httpclient.New()
-	}
-	idle := opts.IdleTimeout
-	if idle <= 0 {
-		idle = defaultIdleTimeout
-	}
-	maxRetries := opts.MaxRetries
-	if maxRetries <= 0 {
-		maxRetries = 3
-	}
-	cacheMode := opts.CacheMode
-	if cacheMode == "" {
-		cacheMode = llm.CacheModeNone
-	}
 	return &Client{
-		baseURL:        strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
-		apiKey:         opts.APIKey,
-		apiKeyEnv:      opts.APIKeyEnv,
-		cacheMode:      cacheMode,
-		httpClient:     hc,
-		idleTimeout:    idle,
-		maxRetries:     maxRetries,
-		retryBaseDelay: opts.RetryBaseDelay,
-		retryMaxDelay:  opts.RetryMaxDelay,
-		sendReasoning:  opts.SendReasoning,
-	}
-}
-
-// StreamChat streams an assistant turn over SSE, enforcing strict [DONE] termination,
-// Content-Type verification, mid-stream error detection, idle watchdog cancellation,
-// and pre-first-event-only retries.
-func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
-	if err := c.checkAPIKey(); err != nil {
-		return llm.ChatResponse{}, err
-	}
-	payloadBytes, err := c.encodeChatRequest(req)
-	if err != nil {
-		return llm.ChatResponse{}, err
-	}
-
-	var finalResp llm.ChatResponse
-	emittedAny := false
-
-	retryOpts := []httpclient.RetryOption{
-		httpclient.WithMaxAttempts(c.maxRetries),
-		httpclient.WithRetryIf(func(err error) bool {
-			if emittedAny {
-				return false
-			}
-			return httpclient.IsRetryableError(err)
+		endpoint: stream.New(stream.Endpoint{
+			BaseURL:        opts.BaseURL,
+			APIKey:         opts.APIKey,
+			APIKeyEnv:      opts.APIKeyEnv,
+			HTTPClient:     opts.HTTPClient,
+			IdleTimeout:    opts.IdleTimeout,
+			RetryBaseDelay: opts.RetryBaseDelay,
+			RetryMaxDelay:  opts.RetryMaxDelay,
 		}),
+		cacheMode:     opts.CacheMode,
+		sendReasoning: opts.SendReasoning,
 	}
-	if c.retryBaseDelay > 0 {
-		retryOpts = append(retryOpts, httpclient.WithBaseDelay(c.retryBaseDelay))
-	}
-	if c.retryMaxDelay > 0 {
-		retryOpts = append(retryOpts, httpclient.WithMaxDelay(c.retryMaxDelay))
-	}
-	if notify := llm.RetryNoticeFromContext(ctx); notify != nil {
-		retryOpts = append(retryOpts, httpclient.WithOnRetry(notify))
-	}
-
-	err = httpclient.Retry(ctx, func(attemptCtx context.Context) error {
-		resp, attemptErr := c.streamOnce(attemptCtx, payloadBytes, func(ev llm.StreamEvent) error {
-			if ev.TextDelta != "" || ev.ReasoningDelta != "" {
-				emittedAny = true
-			}
-			if onEvent != nil {
-				return onEvent(ev)
-			}
-			return nil
-		}, &emittedAny)
-		if attemptErr != nil {
-			return attemptErr
-		}
-		finalResp = resp
-		return nil
-	}, retryOpts...)
-	if err != nil {
-		err = apiError(ctx, err, req.Model)
-		if len(req.ResponseSchema) > 0 && refusesResponseFormat(err) {
-			req.ResponseSchema = nil
-			return c.StreamChat(ctx, req, onEvent)
-		}
-		return llm.ChatResponse{}, err
-	}
-	return finalResp, nil
 }
 
-// apiError turns a non-2xx answer into an *llm.APIError that prints only the
-// provider's message, and writes the full body to the log file.
-func apiError(ctx context.Context, err error, model string) error {
-	status, ok := errors.AsType[*httpclient.StatusError](err)
-	if !ok {
-		return err
+// header holds the key as the endpoint takes it.
+func (c *Client) header() http.Header {
+	h := http.Header{}
+	if key := c.endpoint.APIKey; !key.IsEmpty() {
+		h.Set("Authorization", "Bearer "+key.Value())
 	}
-	logging.FromContext(ctx).Warn("model API error",
-		zap.Int("status", status.StatusCode),
-		zap.String("model", model),
-		zap.String("body", status.Body),
-	)
-	return llm.NewAPIError(status, model)
+	return h
 }
 
-func (c *Client) streamOnce(
-	ctx context.Context,
-	payloadBytes []byte,
-	emit func(llm.StreamEvent) error,
-	emittedAny *bool,
-) (llm.ChatResponse, error) {
-	reqCtx, cancelReq := context.WithCancelCause(ctx)
-	defer cancelReq(nil)
+// StreamChat streams an assistant turn over SSE, which must end with [DONE].
+func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	return c.endpoint.Chat(ctx, req, onEvent, c.chatRequest, decodeChat)
+}
 
-	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+"/chat/completions", bytes.NewReader(payloadBytes))
+func (c *Client) chatRequest(ctx context.Context, req llm.ChatRequest) (*http.Request, error) {
+	payload, err := c.encodeChatRequest(req)
 	if err != nil {
-		return llm.ChatResponse{}, fmt.Errorf("build chat request: %w", err)
+		return nil, err
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	if !c.apiKey.IsEmpty() {
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey.Value())
-	}
-
-	resp, err := c.httpClient.Do(httpReq)
+	httpReq, err := stream.Post(ctx, c.endpoint.BaseURL+"/chat/completions", "text/event-stream", c.header(), payload)
 	if err != nil {
-		return llm.ChatResponse{}, err
+		return nil, fmt.Errorf("build chat request: %w", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	return httpReq, nil
+}
 
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		// The whole bounded body: StreamChat parses the message out of it
-		// and logs it; a cut body is no longer valid JSON.
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-		return llm.ChatResponse{}, &httpclient.StatusError{
-			StatusCode: resp.StatusCode,
-			Body:       strings.TrimSpace(string(body)),
-			RetryAfter: httpclient.RetryAfter(resp.Header),
-		}
-	}
-
-	if err := verifyEventStreamContentType(resp.Header.Get("Content-Type")); err != nil {
-		return llm.ChatResponse{}, err
-	}
-
-	watchdog := newIdleWatchdogReader(resp.Body, c.idleTimeout, func() {
-		cancelReq(llm.ErrStreamIdleTimeout)
-	})
-	defer watchdog.Stop()
-
-	scanner := httpclient.NewSSEScanner(watchdog, maxSSEFrameBytes)
-
-	var textBuf strings.Builder
-	var reasoningBuf strings.Builder
-	var finishReason string
-	var usage llm.TokenUsage
-	hasUsage := false
-	var toolCalls toolCallAssembler
-	// Each frame is capped by the scanner; this caps the whole turn so a server
-	// that never stops cannot grow the answer without bound.
-	received := 0
-	grow := func(n int) error {
-		received += n
-		if received > maxResponseBytes {
-			return fmt.Errorf("assistant response exceeds %d bytes", maxResponseBytes)
-		}
-		return nil
-	}
-
+func decodeChat(body io.Reader, reply *stream.Reply) error {
+	scanner := httpclient.NewSSEScanner(body, stream.MaxFrameBytes)
 	for scanner.Next() {
 		rawFrame := strings.TrimSpace(scanner.Event().Data)
 		if rawFrame == "" {
 			continue
 		}
-
 		var chunk wireStreamChunk
 		if err := json.Unmarshal([]byte(rawFrame), &chunk); err != nil {
-			return llm.ChatResponse{}, fmt.Errorf("decode sse json chunk: %w", err)
+			return fmt.Errorf("decode sse json chunk: %w", err)
 		}
-
-		if streamErr := extractMidStreamError(chunk.Error, emittedAny); streamErr != nil {
-			return llm.ChatResponse{}, streamErr
-		}
-
-		if chunk.Usage != nil {
-			usage = normalizeWireUsage(*chunk.Usage)
-			hasUsage = true
-		}
-
-		for _, choice := range chunk.Choices {
-			if choice.FinishReason != "" {
-				finishReason = choice.FinishReason
-			}
-			reasoningDelta := choice.Delta.ReasoningContent
-			if reasoningDelta == "" {
-				reasoningDelta = choice.Delta.Reasoning
-			}
-			textDelta := choice.Delta.Content
-			if err := grow(len(textDelta) + len(reasoningDelta)); err != nil {
-				return llm.ChatResponse{}, err
-			}
-
-			if textDelta != "" {
-				textBuf.WriteString(textDelta)
-			}
-			if reasoningDelta != "" {
-				reasoningBuf.WriteString(reasoningDelta)
-			}
-
-			for _, tc := range choice.Delta.ToolCalls {
-				*emittedAny = true
-				if err := grow(len(tc.Function.Arguments)); err != nil {
-					return llm.ChatResponse{}, err
-				}
-				if err := toolCalls.add(tc); err != nil {
-					return llm.ChatResponse{}, err
-				}
-			}
-
-			if textDelta != "" || reasoningDelta != "" {
-				if err := emit(llm.StreamEvent{
-					TextDelta:      textDelta,
-					ReasoningDelta: reasoningDelta,
-				}); err != nil {
-					return llm.ChatResponse{}, err
-				}
-			}
+		if err := chunk.addTo(reply); err != nil {
+			return err
 		}
 	}
-
-	if scanErr := scanner.Err(); scanErr != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return llm.ChatResponse{}, ctxErr
-		}
-		if errors.Is(context.Cause(reqCtx), llm.ErrStreamIdleTimeout) {
-			return llm.ChatResponse{}, llm.ErrStreamIdleTimeout
-		}
-		return llm.ChatResponse{}, scanErr
+	if err := scanner.Err(); err != nil {
+		return err
 	}
 	if !scanner.Done() {
-		return llm.ChatResponse{}, io.ErrUnexpectedEOF
+		return io.ErrUnexpectedEOF
 	}
+	return nil
+}
 
-	assembledCalls, err := toolCalls.finish()
-	if err != nil {
-		return llm.ChatResponse{}, err
+func (chunk wireStreamChunk) addTo(reply *stream.Reply) error {
+	if raw := bytes.TrimSpace(chunk.Error); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+		return reply.Fail(stream.StatusCode(raw), raw)
 	}
-
-	return llm.ChatResponse{
-		Message: llm.Message{
-			Role:             llm.RoleAssistant,
-			Content:          textBuf.String(),
-			ReasoningContent: reasoningBuf.String(),
-			ToolCalls:        assembledCalls,
-		},
-		FinishReason: finishReason,
-		Usage:        usage,
-		HasUsage:     hasUsage,
-	}, nil
+	if chunk.Usage != nil {
+		usage := normalizeWireUsage(*chunk.Usage)
+		reply.Usage = &usage
+	}
+	for _, choice := range chunk.Choices {
+		if choice.FinishReason != "" {
+			reply.FinishReason = choice.FinishReason
+		}
+		for _, tc := range choice.Delta.ToolCalls {
+			if err := reply.AddToolCall(stream.ToolCallDelta{
+				Index: tc.Index, ID: tc.ID, Name: tc.Function.Name, Arguments: tc.Function.Arguments,
+			}); err != nil {
+				return err
+			}
+		}
+		if err := reply.Emit(llm.StreamEvent{
+			TextDelta:      choice.Delta.Content,
+			ReasoningDelta: cmp.Or(choice.Delta.ReasoningContent, choice.Delta.Reasoning),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Embed requests vector embeddings for inputs from POST /embeddings.
@@ -336,19 +148,18 @@ func (c *Client) Embed(ctx context.Context, model string, inputs []string) ([][]
 
 // EmbedWithUsage is Embed that also returns the usage object of the response.
 func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []string) ([][]float32, llm.TokenUsage, error) {
-	if err := c.checkAPIKey(); err != nil {
-		return nil, llm.TokenUsage{}, err
-	}
 	if len(inputs) == 0 {
 		return [][]float32{}, llm.TokenUsage{}, nil
 	}
-
-	reqPayload := struct {
+	encoded, err := json.Marshal(struct {
 		Model string   `json:"model"`
 		Input []string `json:"input"`
 	}{
 		Model: model,
 		Input: inputs,
+	})
+	if err != nil {
+		return nil, llm.TokenUsage{}, fmt.Errorf("marshal embeddings request: %w", err)
 	}
 
 	var respPayload struct {
@@ -358,57 +169,15 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 		} `json:"data"`
 		Usage *wireUsage `json:"usage"`
 	}
-
-	retryOpts := []httpclient.RetryOption{
-		httpclient.WithMaxAttempts(c.maxRetries),
-		httpclient.WithRetryIf(httpclient.IsRetryableError),
-	}
-	if c.retryBaseDelay > 0 {
-		retryOpts = append(retryOpts, httpclient.WithBaseDelay(c.retryBaseDelay))
-	}
-	if c.retryMaxDelay > 0 {
-		retryOpts = append(retryOpts, httpclient.WithMaxDelay(c.retryMaxDelay))
-	}
-
-	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
-		encoded, marshalErr := json.Marshal(reqPayload)
-		if marshalErr != nil {
-			return fmt.Errorf("marshal embeddings request: %w", marshalErr)
+	err = c.endpoint.Embed(ctx, model, &respPayload, func(ctx context.Context) (*http.Request, error) {
+		req, err := stream.Post(ctx, c.endpoint.BaseURL+"/embeddings", "application/json", c.header(), encoded)
+		if err != nil {
+			return nil, fmt.Errorf("build embeddings request: %w", err)
 		}
-		httpReq, buildErr := http.NewRequestWithContext(attemptCtx, http.MethodPost, c.baseURL+"/embeddings", bytes.NewReader(encoded))
-		if buildErr != nil {
-			return fmt.Errorf("build embeddings request: %w", buildErr)
-		}
-		httpReq.Header.Set("Content-Type", "application/json")
-		httpReq.Header.Set("Accept", "application/json")
-		if !c.apiKey.IsEmpty() {
-			httpReq.Header.Set("Authorization", "Bearer "+c.apiKey.Value())
-		}
-
-		resp, doErr := c.httpClient.Do(httpReq)
-		if doErr != nil {
-			return doErr
-		}
-		defer func() { _ = resp.Body.Close() }()
-
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-		if readErr != nil {
-			return fmt.Errorf("read embeddings response: %w", readErr)
-		}
-		if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-			return &httpclient.StatusError{
-				StatusCode: resp.StatusCode,
-				Body:       strings.TrimSpace(string(data[:min(len(data), maxErrorBodyBytes)])),
-				RetryAfter: httpclient.RetryAfter(resp.Header),
-			}
-		}
-		if unmarshalErr := json.Unmarshal(data, &respPayload); unmarshalErr != nil {
-			return fmt.Errorf("decode embeddings response: %w", unmarshalErr)
-		}
-		return nil
-	}, retryOpts...)
+		return req, nil
+	})
 	if err != nil {
-		return nil, llm.TokenUsage{}, apiError(ctx, err, model)
+		return nil, llm.TokenUsage{}, err
 	}
 
 	var usage llm.TokenUsage
@@ -515,21 +284,6 @@ func responseFormat(schema json.RawMessage) *wireResponseFormat {
 		return nil
 	}
 	return &wireResponseFormat{Type: "json_schema", JSONSchema: wireJSONSchema{Name: "answer", Schema: schema}}
-}
-
-// refusesResponseFormat reports whether err may be a provider's refusal of the
-// response format, which not every provider or model knows. Each words it its
-// own way, so any refusal of the request is worth one more without it.
-func refusesResponseFormat(err error) bool {
-	api, ok := errors.AsType[*llm.APIError](err)
-	if !ok {
-		return false
-	}
-	switch api.StatusCode {
-	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotImplemented:
-		return true
-	}
-	return false
 }
 
 func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
@@ -658,6 +412,12 @@ func contentWithImages(m llm.Message, breakpoint bool) []any {
 	return parts
 }
 
+type wireToolCallDelta struct {
+	Index    int                  `json:"index"`
+	ID       string               `json:"id"`
+	Function wireToolCallFunction `json:"function"`
+}
+
 type wireStreamChunk struct {
 	Error   json.RawMessage `json:"error"`
 	Choices []struct {
@@ -702,50 +462,6 @@ func normalizeWireUsage(u wireUsage) llm.TokenUsage {
 	return out
 }
 
-func verifyEventStreamContentType(rawHeader string) error {
-	mediaType, _, err := mime.ParseMediaType(rawHeader)
-	if err != nil || !strings.EqualFold(mediaType, "text/event-stream") {
-		return fmt.Errorf("%w: got %q", llm.ErrInvalidStreamContentType, rawHeader)
-	}
-	return nil
-}
-
-// statusInStream returns the HTTP status that a gateway, having answered 200
-// already, sends as the code of an error in the stream, or 0.
-func statusInStream(raw json.RawMessage) int {
-	var parsed struct {
-		Code json.RawMessage `json:"code"`
-	}
-	_ = json.Unmarshal(raw, &parsed) // an error that is no object has no code
-	code, _ := strconv.Atoi(strings.Trim(string(parsed.Code), `"`))
-	if code < http.StatusBadRequest || code > 599 {
-		return 0
-	}
-	return code
-}
-
-// extractMidStreamError returns the error of a stream chunk. One with a status
-// is as good as an answer with that status while nothing was emitted; any other
-// is not worth a retry, so it counts as emitted.
-func extractMidStreamError(raw json.RawMessage, emittedAny *bool) error {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil
-	}
-	if status := statusInStream(trimmed); status != 0 && !*emittedAny {
-		return &httpclient.StatusError{StatusCode: status, Body: string(trimmed)}
-	}
-	*emittedAny = true
-	var parsed struct {
-		Message string `json:"message"`
-		Type    string `json:"type"`
-	}
-	if err := json.Unmarshal(trimmed, &parsed); err == nil && parsed.Message != "" {
-		return fmt.Errorf("upstream stream error: %s", truncateRunes(parsed.Message, maxErrorSnippetRunes))
-	}
-	return fmt.Errorf("upstream stream error: %s", truncateRunes(string(trimmed), maxErrorSnippetRunes))
-}
-
 // replayArguments sends invalid arguments back as {}: the call was answered
 // with an error, and some providers reject a request whose history holds
 // arguments that are not a JSON object.
@@ -754,71 +470,4 @@ func replayArguments(raw string) string {
 		return raw
 	}
 	return "{}"
-}
-
-type idleWatchdogReader struct {
-	body    io.Reader
-	timeout time.Duration
-	mu      sync.Mutex
-	timer   *time.Timer
-	stopped bool
-}
-
-func newIdleWatchdogReader(body io.Reader, timeout time.Duration, onTimeout func()) *idleWatchdogReader {
-	r := &idleWatchdogReader{
-		body:    body,
-		timeout: timeout,
-		timer:   time.AfterFunc(timeout, onTimeout),
-	}
-	return r
-}
-
-func (r *idleWatchdogReader) Read(p []byte) (int, error) {
-	r.touch()
-	n, err := r.body.Read(p)
-	if n > 0 {
-		r.touch()
-	}
-	return n, err
-}
-
-func (r *idleWatchdogReader) touch() {
-	r.mu.Lock()
-	if !r.stopped && r.timer != nil {
-		r.timer.Reset(r.timeout)
-	}
-	r.mu.Unlock()
-}
-
-func (r *idleWatchdogReader) Stop() {
-	r.mu.Lock()
-	if !r.stopped {
-		r.stopped = true
-		if r.timer != nil {
-			r.timer.Stop()
-		}
-	}
-	r.mu.Unlock()
-}
-
-// checkAPIKey refuses to call a remote provider without a key: it would answer
-// 401 anyway, after the prompt (and the code in it) has already been sent.
-// Local servers such as Ollama on localhost need no key.
-func (c *Client) checkAPIKey() error {
-	if !c.apiKey.IsEmpty() || config.IsLoopbackURL(c.baseURL) {
-		return nil
-	}
-	env := c.apiKeyEnv
-	if env == "" {
-		env = "the provider's api_key_env"
-	}
-	return fmt.Errorf("%w: run kode init (or /setup), or set %s in your environment or ~/.kode/.env (run /doctor to check)", llm.ErrNoAPIKey, env)
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	return string(runes[:maxRunes])
 }
