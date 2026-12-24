@@ -217,3 +217,31 @@ func TestSaveOnboardingOptionalRemote(t *testing.T) {
 		t.Fatalf("expected remote disabled, got %+v", loaded.Remote)
 	}
 }
+
+// A memory key typed for a variable that a provider reads goes to one of its
+// own; the provider keeps its key.
+func TestSaveRemoteDoesNotReplaceTheKeyOfAProvider(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	yaml := "providers:\n  default:\n    base_url: https://llm.example/v1\n    api_key_env: SHARED_KEY\nmodels:\n  main:\n    provider: default\n    model: m\nremote:\n  mode: sync\n  url: https://zone.example\n  api_key_env: SHARED_KEY\n"
+	for name, text := range map[string]string{"config.yaml": yaml, ".env": "SHARED_KEY=provider-secret\n"} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env, err := config.SaveRemote(home, config.RemoteInput{Mode: "sync", URL: "https://zone.example", APIKeyEnv: "SHARED_KEY", SetKey: true, APIKey: config.NewSecret("zone-secret")})
+	if err != nil || env != config.DefaultRemoteAPIKeyEnv {
+		t.Fatalf("SaveRemote = %q, %v, want the key in %s", env, err, config.DefaultRemoteAPIKeyEnv)
+	}
+	cfg, err := config.Load(config.WithGlobalConfigPath(filepath.Join(home, "config.yaml")), config.WithDotEnvPath(filepath.Join(home, ".env")),
+		config.WithEnvLookup(func(string) (string, bool) { return "", false }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Providers["default"].APIKey.Value(); got != "provider-secret" {
+		t.Errorf("the provider's key is now %q", got)
+	}
+	if got := cfg.Remote.APIKey.Value(); got != "zone-secret" {
+		t.Errorf("the memory key is %q", got)
+	}
+}

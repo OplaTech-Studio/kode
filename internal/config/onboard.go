@@ -109,6 +109,10 @@ func SaveOnboarding(homeDir string, in OnboardingInput) ([]string, error) {
 	if err := overlayYAML(raw, &old, cfgPath); err != nil {
 		return nil, err
 	}
+	if in.Remote != nil {
+		own := in.Remote.withOwnKeyEnv(old)
+		in.Remote = &own
+	}
 	data, editNotes, err := editOnboardingYAML(raw, old, in, cfgPath)
 	if err != nil {
 		return nil, err

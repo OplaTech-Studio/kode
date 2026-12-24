@@ -54,6 +54,15 @@ func (in RemoteInput) normalized() (RemoteInput, error) {
 	return in, nil
 }
 
+// withOwnKeyEnv moves a new key to a variable of its own when a provider or web
+// search reads the configured one, whose key it would replace.
+func (in RemoteInput) withOwnKeyEnv(old Config) RemoteInput {
+	if in.SetKey && !in.APIKey.IsEmpty() && RemoteKeyEnvUser(old, in.APIKeyEnv) != "" {
+		in.APIKeyEnv = DefaultRemoteAPIKeyEnv
+	}
+	return in
+}
+
 // applyRemoteYAML writes normalized in into the remote mapping of root.
 func applyRemoteYAML(root *yaml.Node, in RemoteInput, path string) error {
 	remote, err := mappingSection(root, "remote", path)
@@ -84,6 +93,7 @@ func SaveRemote(homeDir string, in RemoteInput) (keyEnv string, err error) {
 	path := filepath.Join(homeDir, "config.yaml")
 	change := &envChange{}
 	saved, err := editConfigRoot(path, "remote config", func(root *yaml.Node, old Config) error {
+		in = in.withOwnKeyEnv(old)
 		if in.SetKey {
 			envName := in.APIKeyEnv
 			if envName == "" {

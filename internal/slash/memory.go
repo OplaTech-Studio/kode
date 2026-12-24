@@ -446,6 +446,22 @@ func remoteAPIKeyEnv(rem config.RemoteConfig) string {
 	return config.DefaultRemoteAPIKeyEnv
 }
 
+// checkUnaskedZone judges the server of a /memory connect where nobody can
+// type its key: the saved key is only for the server it was saved for.
+func checkUnaskedZone(cur config.RemoteConfig, remoteURL string) error {
+	if remoteURL == "" {
+		return errors.New("usage: /memory connect <url> (or run /memory connect in an interactive session)")
+	}
+	if err := config.CheckBaseURL(remoteURL); err != nil {
+		return err
+	}
+	if !cur.APIKey.IsEmpty() && !config.SameOrigin(cur.URL, remoteURL) {
+		return fmt.Errorf("%s holds the key of another server; run /memory connect in an interactive session to enter the one of %s",
+			remoteAPIKeyEnv(cur), ui.TermSafe(providerHost(remoteURL)))
+	}
+	return nil
+}
+
 // connectMemoryZone configures remote.mode=sync, remote.url and its API key in
 // ~/.kode/config.yaml + ~/.kode/.env, then hot-reloads the live remote syncer.
 func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, error) {
@@ -462,10 +478,7 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 		notes  []string
 	)
 	if !r.canAsk() {
-		if remoteURL == "" {
-			return "", errors.New("usage: /memory connect <url> (or run /memory connect in an interactive session)")
-		}
-		if err := config.CheckBaseURL(remoteURL); err != nil {
+		if err := checkUnaskedZone(cur, remoteURL); err != nil {
 			return "", err
 		}
 	} else {

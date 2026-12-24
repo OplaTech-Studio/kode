@@ -453,6 +453,20 @@ func TestMemoryConnectShortcutsAndNonInteractive(t *testing.T) {
 		t.Fatalf("non-interactive connect = (%+v, %v)", res, err)
 	}
 
+	// Nobody can type the key of another server here, and the saved one is not
+	// for it.
+	withKey := cfg
+	withKey.Remote = config.RemoteConfig{Mode: "sync", URL: "https://old.example", APIKey: config.NewSecret("rk-old")}
+	moved := slash.NewRouter(slash.Options{
+		PinnedMemory: memory.NewPinnedStore(t.TempDir()),
+		Workspace:    config.WorkspacePaths{CWD: "/repo", HomeDir: homeDir},
+		Config:       withKey,
+		Reload:       loadCfg,
+	})
+	if res, err := moved.Dispatch(context.Background(), "/memory connect https://new.example"); err == nil || !strings.Contains(err.Error(), "key of another server") {
+		t.Fatalf("connect to another server with the saved key = (%+v, %v), want a refusal", res, err)
+	}
+
 	picker := &scriptPicker{secrets: []string{"rk-1"}}
 	shadowed := slash.NewRouter(slash.Options{
 		PinnedMemory: memory.NewPinnedStore(t.TempDir()),
