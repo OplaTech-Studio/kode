@@ -782,3 +782,82 @@ func TestBackgroundPromptOffersNoSavedRule(t *testing.T) {
 		})
 	}
 }
+
+// One call that waits takes the place of many that ask again.
+func TestBashOutputWaits(t *testing.T) {
+	t.Parallel()
+	start := func(t *testing.T, command string) (*tools.Registry, context.Context) {
+		t.Helper()
+		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, &fakeApprover{interactive: true})
+		out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": command, "run_in_background": true}))
+		if err != nil || out.IsError {
+			t.Fatalf("%+v, %v", out, err)
+		}
+		return reg, ctx
+	}
+	read := func(t *testing.T, reg *tools.Registry, ctx context.Context, args map[string]any) (string, time.Duration) {
+		t.Helper()
+		args["id"] = "bg_1"
+		began := time.Now()
+		out, err := reg.Execute(ctx, "bash_output", mustJSON(t, args))
+		if err != nil || out.IsError {
+			t.Fatalf("%+v, %v", out, err)
+		}
+		return out.Content, time.Since(began)
+	}
+
+	t.Run("for the end", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "go test ./...")
+		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60}); !strings.Contains(got, "exited (exit code 3)") || !strings.Contains(got, "BOOT ready") {
+			t.Errorf("want the exit and all output:\n%s", got)
+		}
+	})
+	t.Run("for a line", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "go test ./...")
+		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60, "filter": "^WARN"}); !strings.Contains(got, "WARN slow query") {
+			t.Errorf("want the line that matches:\n%s", got)
+		}
+	})
+	t.Run("for a line that never comes", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "go test ./...")
+		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60, "filter": "listening on"}); !strings.Contains(got, "exited (exit code 3)") || !strings.Contains(got, "call without it") {
+			t.Errorf("want the exit:\n%s", got)
+		}
+		// What the filter left out says why.
+		if got, _ := read(t, reg, ctx, map[string]any{}); !strings.Contains(got, "ERROR connection reset") {
+			t.Errorf("the reason is lost:\n%s", got)
+		}
+	})
+	t.Run("two at a time", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "go test ./...")
+		var wg sync.WaitGroup
+		for _, line := range []string{"BOOT ready", "WARN slow query", "ERROR connection reset"} {
+			wg.Go(func() {
+				if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60, "filter": line}); !strings.Contains(got, line) {
+					t.Errorf("%q was taken by another wait:\n%s", line, got)
+				}
+			})
+		}
+		wg.Wait()
+	})
+	t.Run("no longer than asked", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "helper-sleep")
+		if got, took := read(t, reg, ctx, map[string]any{"wait_seconds": 1, "filter": "never"}); !strings.Contains(got, "status: running") || took < time.Second || took > 20*time.Second {
+			t.Errorf("after %v:\n%s", took, got)
+		}
+	})
+	t.Run("until the user stops it", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "helper-sleep")
+		ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		if _, err := reg.Execute(ctx, "bash_output", mustJSON(t, map[string]any{"id": "bg_1", "wait_seconds": 60})); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v, want the end of the context", err)
+		}
+	})
+}

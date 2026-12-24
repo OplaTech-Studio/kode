@@ -3,14 +3,14 @@
     {
       "mode": "print",
       "system_bytes": 1134,
-      "tool_schema_bytes": 13032,
+      "tool_schema_bytes": 13002,
       "tools": 22,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     },
     {
       "mode": "interactive",
       "system_bytes": 1336,
-      "tool_schema_bytes": 15286,
+      "tool_schema_bytes": 15232,
       "tools": 25,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     }
@@ -18,7 +18,7 @@
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 13339,
+      "tool_schema_bytes": 13258,
       "tools": 21,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     },
@@ -42,9 +42,9 @@
     },
     {
       "pack": "artifacts",
-      "tool_schema_bytes": 1379,
+      "tool_schema_bytes": 1406,
       "tools": 3,
-      "reason": "measured when tools were split into packs"
+      "reason": "measured when tools were split into packs, plus 27 bytes for reading a long artifact in parts"
     }
   ],
   "binary": [

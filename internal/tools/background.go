@@ -347,6 +347,42 @@ func (m *backgroundManager) Close() error {
 	return nil
 }
 
+// await reads the new output of a process once the process has ended, a new line
+// matches filter, or wait is over.
+func (m *backgroundManager) await(ctx context.Context, id string, filter *regexp.Regexp, wait time.Duration) (incrementalRead, bool, error) {
+	e, ok := m.lookup(id)
+	if !ok {
+		return incrementalRead{}, false, nil
+	}
+	// Each wait looks at all that was new when it began, also when another one
+	// for the same process reads some of it meanwhile.
+	e.readMu.Lock()
+	from := e.cursor
+	e.readMu.Unlock()
+	timeUp := time.NewTimer(wait)
+	defer timeUp.Stop()
+	look := time.NewTicker(100 * time.Millisecond)
+	defer look.Stop()
+	for waiting := wait > 0; ; {
+		if ended := !e.proc.State().Running; ended || !waiting {
+			return e.read(from, filter), true, nil
+		}
+		if filter != nil {
+			if read := e.read(from, filter); read.matchedLines > 0 {
+				return read, true, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return incrementalRead{}, false, ctx.Err()
+		case <-timeUp.C:
+			waiting = false
+		case <-e.proc.Done():
+		case <-look.C:
+		}
+	}
+}
+
 type incrementalRead struct {
 	state        procgroup.BackgroundState
 	text         string
@@ -355,19 +391,16 @@ type incrementalRead struct {
 	matchedLines int
 }
 
-func (m *backgroundManager) ReadOutput(id string, filter *regexp.Regexp) (incrementalRead, bool) {
-	e, ok := m.lookup(id)
-	if !ok {
-		return incrementalRead{}, false
-	}
-
-	e.readMu.Lock()
+// read returns what the process printed since from, and moves the cursor past it.
+// Output in which no line matches filter stays unread: it may say why the line
+// that was waited for did not come.
+func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRead {
 	st := e.proc.State()
-	data, nextCursor, dropped := e.proc.ReadSince(e.cursor)
+	data, nextCursor, dropped := e.proc.ReadSince(from)
 	if st.Running {
 		if after := e.proc.State(); !after.Running {
 			st = after
-			data, nextCursor, dropped = e.proc.ReadSince(e.cursor)
+			data, nextCursor, dropped = e.proc.ReadSince(from)
 		}
 	}
 
@@ -388,29 +421,24 @@ func (m *backgroundManager) ReadOutput(id string, filter *regexp.Regexp) (increm
 			data = data[:len(data)-hold]
 		}
 	}
-	e.cursor = nextCursor
-	e.readMu.Unlock()
-
 	if dropped > 0 {
 		data = trimLeadingUTF8Continuation(data)
 	}
 	if len(data) == 0 {
-		return incrementalRead{
-			state:        st,
-			droppedBytes: dropped,
-		}, true
+		return incrementalRead{state: st, droppedBytes: dropped}
 	}
 
 	norm := plainOutput(string(data))
 	if filter == nil {
 		safe := ui.TermSafe(norm)
 		safe = textutil.EscapeTag(safe, "untrusted_process_output")
+		e.advance(nextCursor)
 		return incrementalRead{
 			state:        st,
 			text:         strings.TrimRight(safe, "\n"),
 			droppedBytes: dropped,
 			hadRawBytes:  true,
-		}, true
+		}
 	}
 
 	trimmed := strings.TrimSuffix(norm, "\n")
@@ -421,13 +449,23 @@ func (m *backgroundManager) ReadOutput(id string, filter *regexp.Regexp) (increm
 			kept = append(kept, safeLine)
 		}
 	}
+	if len(kept) > 0 {
+		e.advance(nextCursor)
+	}
 	return incrementalRead{
 		state:        st,
 		text:         strings.Join(kept, "\n"),
 		droppedBytes: dropped,
 		hadRawBytes:  true,
 		matchedLines: len(kept),
-	}, true
+	}
+}
+
+// advance marks what comes before cursor as read.
+func (e *backgroundEntry) advance(cursor int64) {
+	e.readMu.Lock()
+	e.cursor = max(e.cursor, cursor)
+	e.readMu.Unlock()
 }
 
 func trimLeadingUTF8Continuation(b []byte) []byte {
@@ -490,9 +528,13 @@ func formatBackgroundShortStatus(st procgroup.BackgroundState) string {
 }
 
 type bashOutputArgs struct {
-	ID     string `json:"id"`
-	Filter string `json:"filter,omitempty"`
+	ID          string `json:"id"`
+	Filter      string `json:"filter,omitempty"`
+	WaitSeconds int    `json:"wait_seconds,omitempty"`
 }
+
+// maxOutputWait bounds one bash_output call that waits.
+const maxOutputWait = 5 * time.Minute
 
 type bashOutputTool struct {
 	state *sharedFSState
@@ -505,17 +547,21 @@ func newBashOutputTool(st *sharedFSState) Tool {
 func (*bashOutputTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "bash_output",
-		Description: "Read incremental stdout/stderr output from a session background process since the last bash_output call, optionally filtered by a Go regular expression, plus its current status.",
+		Description: "Read what a background process printed since the last bash_output call, and its status. To wait, set wait_seconds rather than call again.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
     "id": {
       "type": "string",
-      "description": "Background process identifier returned by bash with run_in_background=true (for example 'bg_1')."
+      "description": "Process id from bash, such as 'bg_1'."
     },
     "filter": {
       "type": "string",
-      "description": "Optional Go RE2 regular expression; only matching new output lines are returned while advancing the read cursor."
+      "description": "Go RE2 expression; only new lines that match are returned."
+    },
+    "wait_seconds": {
+      "type": "integer",
+      "description": "Wait up to this long (at most 300) for the process to end, or for a line that matches filter."
     }
   },
   "required": ["id"]
@@ -581,7 +627,11 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		re = compiled
 	}
 
-	snap, ok := t.state.bg.ReadOutput(id, re)
+	wait := min(time.Duration(max(0, args.WaitSeconds))*time.Second, maxOutputWait)
+	snap, ok, err := t.state.bg.await(ctx, id, re, wait)
+	if err != nil {
+		return CallOutput{}, err
+	}
 	if !ok {
 		return CallOutput{
 			Content: fmt.Sprintf("bash_output: unknown background process %q (expected a session process id such as bg_1)", ui.ClipOneLine(id, 64)),
@@ -603,7 +653,7 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		b.WriteString("(no new output)")
 		summary += ", no new output"
 	case re != nil && snap.matchedLines == 0:
-		b.WriteString("(no new lines matched filter)")
+		b.WriteString("(no new line matches filter; call without it to see what is new)")
 		summary += ", 0 matches"
 	default:
 		_, _ = fmt.Fprintf(&b, "<untrusted_process_output id=%q>\n", id)
