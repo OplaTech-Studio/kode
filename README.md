@@ -347,6 +347,8 @@ models:
 
 The key is a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`, or else `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`, in the environment or `~/.kode/.env`. kode does not read AWS profiles or SSO sessions itself: `eval "$(aws configure export-credentials --format env)"` before you start it.
 
+All of these but the chat completions API were written from the vendors' documentation and tested against local servers, not yet with a real account. If one fails for you, please open an issue.
+
 Environment overrides:
 
 | Variable | Effect |
