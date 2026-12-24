@@ -1,6 +1,9 @@
 package textutil
 
-import "strings"
+import (
+	"path"
+	"strings"
+)
 
 // PathSegments splits a slash path, leaving out empty and "." segments.
 func PathSegments(p string) []string {
@@ -43,4 +46,14 @@ func MatchSegments(pat, cand []string, match func(pat, name string) bool) bool {
 		return ok
 	}
 	return from(0, 0)
+}
+
+// CoversPath reports whether pattern names the slash path file or a directory
+// above it. In a pattern * and ? stand for parts of a name, and ** for any
+// directories. Nothing else is special: some frameworks have names like [id].
+func CoversPath(pattern, file string) bool {
+	return MatchSegments(append(PathSegments(path.Clean(pattern)), "**"), PathSegments(path.Clean(file)), func(pat, name string) bool {
+		ok, err := path.Match(strings.ReplaceAll(pat, "[", `\[`), name)
+		return ok && err == nil
+	})
 }

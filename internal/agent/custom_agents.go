@@ -21,6 +21,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -293,43 +294,27 @@ func ParseCustomAgentMarkdown(raw, fallbackName string, models config.ModelsConf
 }
 
 func splitStrictAgentMarkdown(raw string) (customAgentFrontmatter, string, error) {
-	text := strings.ReplaceAll(strings.TrimPrefix(raw, "\ufeff"), "\r\n", "\n")
-	lines := strings.SplitAfter(text, "\n")
-	start := 0
-	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
-		start++
+	yamlBlock, body, err := textutil.CutFrontmatter(raw)
+	if err != nil {
+		return customAgentFrontmatter{}, "", err
 	}
-	if start == len(lines) || !isAgentFenceLine(lines[start]) {
-		return customAgentFrontmatter{}, "", errors.New("missing opening --- YAML frontmatter fence")
+	if strings.TrimSpace(yamlBlock) == "" {
+		return customAgentFrontmatter{}, "", errors.New("empty YAML frontmatter; description is required")
 	}
-	for i := start + 1; i < len(lines); i++ {
-		if !isAgentFenceLine(lines[i]) {
-			continue
-		}
-		yamlBlock := strings.Join(lines[start+1:i], "")
-		if strings.TrimSpace(yamlBlock) == "" {
-			return customAgentFrontmatter{}, "", errors.New("empty YAML frontmatter; description is required")
-		}
-		var fm customAgentFrontmatter
-		dec := yaml.NewDecoder(strings.NewReader(yamlBlock))
-		dec.KnownFields(true)
-		if err := dec.Decode(&fm); err != nil {
-			return customAgentFrontmatter{}, "", fmt.Errorf("frontmatter: %w", err)
-		}
-		var trailing any
-		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-			if err != nil {
-				return customAgentFrontmatter{}, "", fmt.Errorf("frontmatter trailing content: %w", err)
-			}
-			return customAgentFrontmatter{}, "", errors.New("frontmatter must contain a single YAML document")
-		}
-		return fm, strings.Join(lines[i+1:], ""), nil
+	var fm customAgentFrontmatter
+	dec := yaml.NewDecoder(strings.NewReader(yamlBlock))
+	dec.KnownFields(true)
+	if err := dec.Decode(&fm); err != nil {
+		return customAgentFrontmatter{}, "", fmt.Errorf("frontmatter: %w", err)
 	}
-	return customAgentFrontmatter{}, "", errors.New("frontmatter opens with --- but has no closing --- line")
-}
-
-func isAgentFenceLine(line string) bool {
-	return strings.TrimRight(line, " \t\r\n") == "---"
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err != nil {
+			return customAgentFrontmatter{}, "", fmt.Errorf("frontmatter trailing content: %w", err)
+		}
+		return customAgentFrontmatter{}, "", errors.New("frontmatter must contain a single YAML document")
+	}
+	return fm, body, nil
 }
 
 // ValidateAgentModel returns the name of the model an agent asks for: "" and

@@ -25,6 +25,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -53,7 +54,6 @@ const (
 var skillArgumentsPattern = regexp.MustCompile(`\$ARGUMENTS\b`)
 
 var (
-	errNoClosingFence  = errors.New("frontmatter opens with --- but has no closing --- line")
 	errTooManyEntries  = fmt.Errorf("more than %d entries", maxSkillEntriesPerDir)
 	errManualOnlySkill = errors.New("manual-only skill")
 )
@@ -663,7 +663,7 @@ func fillSkillEntry(entry *skillEntry, head string, truncated bool, fallbackName
 		head = head[:strings.LastIndexByte(head, '\n')+1]
 	}
 	fm, body, err := parseSkillMarkdown(head)
-	if errors.Is(err, errNoClosingFence) && truncated {
+	if errors.Is(err, textutil.ErrFrontmatterNotEnded) && truncated {
 		return fmt.Errorf("frontmatter does not close within the first %d KiB", skillHeadBytes>>10)
 	}
 	if err != nil {
@@ -711,30 +711,18 @@ func fillSkillEntry(entry *skillEntry, head string, truncated bool, fallbackName
 // (and its disable-model-invocation flag) into body text. A leading UTF-8 BOM
 // and trailing whitespace or CR on fence lines are ignored.
 func parseSkillMarkdown(raw string) (skillFrontmatter, string, error) {
-	text := strings.ReplaceAll(strings.TrimPrefix(raw, "\ufeff"), "\r\n", "\n")
-	lines := strings.SplitAfter(text, "\n")
-	start := 0
-	for start < len(lines) && strings.TrimSpace(lines[start]) == "" {
-		start++
+	block, body, err := textutil.CutFrontmatter(raw)
+	switch {
+	case errors.Is(err, textutil.ErrNoFrontmatter):
+		return skillFrontmatter{}, strings.TrimSpace(body), nil
+	case err != nil:
+		return skillFrontmatter{}, "", err
 	}
-	if start == len(lines) || !isFenceLine(lines[start]) {
-		return skillFrontmatter{}, strings.TrimSpace(text), nil
+	var fm skillFrontmatter
+	if err := yaml.Unmarshal([]byte(block), &fm); err != nil {
+		return skillFrontmatter{}, "", fmt.Errorf("frontmatter: %w", err)
 	}
-	for i := start + 1; i < len(lines); i++ {
-		if !isFenceLine(lines[i]) {
-			continue
-		}
-		var fm skillFrontmatter
-		if err := yaml.Unmarshal([]byte(strings.Join(lines[start+1:i], "")), &fm); err != nil {
-			return skillFrontmatter{}, "", fmt.Errorf("frontmatter: %w", err)
-		}
-		return fm, strings.TrimSpace(strings.Join(lines[i+1:], "")), nil
-	}
-	return skillFrontmatter{}, "", errNoClosingFence
-}
-
-func isFenceLine(line string) bool {
-	return strings.TrimRight(line, " \t\r\n") == "---"
+	return fm, strings.TrimSpace(body), nil
 }
 
 // expandSkillArguments substitutes only $ARGUMENTS (never ${CLAUDE_PLUGIN_ROOT} or OS env vars).
