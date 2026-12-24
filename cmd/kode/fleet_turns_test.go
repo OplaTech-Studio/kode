@@ -1,0 +1,349 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// lockDB keeps every other writer out of a database until the func it returns
+// runs, as a slow disk or a long transaction does.
+func lockDB(t *testing.T, path string, migrations []sqlite.Migration) (unlock func()) {
+	t.Helper()
+	lazy := sqlite.NewLazy(path, migrations)
+	db, err := lazy.DB(t.Context())
+	var tx *sql.Tx
+	if err == nil {
+		tx, err = db.BeginTx(t.Context(), nil)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock = sync.OnceFunc(func() { _, _ = tx.Rollback(), lazy.Close() })
+	t.Cleanup(unlock)
+	return unlock
+}
+
+func answerTo(row fleet.Session, choice string) fleet.Message {
+	part := row.Question.Parts[0]
+	raw, _ := json.Marshal([]ui.AskAnswer{{Header: part.Header, Question: part.Text, Selected: []string{choice}}})
+	return fleet.Message{Text: string(raw), QuestionID: row.Question.ID}
+}
+
+// Whatever a session is at, its next process goes on with the turn. One that
+// waits for the user does not have to be waited for.
+func TestRespawnInAnyStepGoesOnWithTheTurn(t *testing.T) {
+	t.Parallel()
+	t.Run("at a dialog", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, "")
+		id := r.start("WRITE a file")
+		r.waitState(id, fleet.NeedsInput)
+		began := time.Now()
+		if err := r.s.respawn(t.Context(), r.row(id)); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(began); took > stopTimeout {
+			t.Errorf("it took %s", took)
+		}
+		row := r.wait(id, "asked again", func(row fleet.Session) bool {
+			return row.State == fleet.NeedsInput && len(r.model.requests("WRITE")) == 2
+		})
+		if row.Waiting != fleet.WaitPermission || !row.Alive {
+			t.Errorf("it is %+v", row)
+		}
+	})
+	t.Run("in a step that takes long", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, "")
+		r.s.patience = 300 * time.Millisecond
+		release := r.model.holdAnswers()
+		id := r.start("walk steps=3")
+		r.waitAsked("walk")
+		if err := r.s.respawn(t.Context(), r.row(id)); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		r.waitState(id, fleet.Completed)
+		var results []int
+		for _, ask := range r.model.requests("walk") {
+			results = append(results, ask.results)
+			if len(ask.users) != 1 {
+				t.Errorf("the model got the messages %q", ask.users)
+			}
+		}
+		if !slices.Equal(results, []int{0, 0, 1, 2, 3}) {
+			t.Errorf("requests after %v results", results)
+		}
+	})
+}
+
+// Between the last save of a turn and the word that it is over a process can die.
+func TestATurnThatWasOverIsNotAtWorkForEver(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "agents:\n  idle_exit: 1s\n")
+	id := r.start("begin")
+	row := r.wait(id, "without a process", func(row fleet.Session) bool { return row.State == fleet.Completed && !row.Alive })
+	if err := r.s.store.Publish(t.Context(), id, fleet.Report{State: fleet.Working, InTurn: true, Summary: "Thinking", Usage: row.Usage}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.respawn(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	if row := r.waitState(id, fleet.Completed); row.InTurn || row.Summary != "Did: begin" {
+		t.Errorf("it is %+v", row)
+	}
+	r.wait(id, "without a process", func(row fleet.Session) bool { return !row.Alive })
+}
+
+// /bg in a session that is in the background already leaves it there.
+func TestBgInABackgroundSessionLeavesIt(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	r.waitState(id, fleet.Completed)
+	for line, want := range map[string]string{"/bg\r": "", "/background do the second thing\r": "Did: do the second thing"} {
+		a := r.attach(id)
+		waitForOutput(t, a.seen, "Did: begin")
+		a.typed <- line
+		a.leaves()
+		row := r.row(id)
+		if want != "" {
+			row = r.wait(id, "done", func(row fleet.Session) bool { return row.Summary == want })
+		}
+		if !row.Alive {
+			t.Errorf("%q ended the session", line)
+		}
+	}
+	if n := len(r.model.requests("second thing")); n != 1 {
+		t.Errorf("%d requests for the instruction", n)
+	}
+}
+
+// A message counts as arrived once the transcript that holds it is saved, and not
+// before.
+func TestAMessageArrivesWithTheSaveThatHoldsIt(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	row := r.waitState(id, fleet.Completed)
+	ws, err := config.ResolveWorkspace(row.CWD, r.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := func() int {
+		t.Helper()
+		// What a process that starts now would find.
+		if err := r.s.store.Recover(t.Context(), id, 1); err != nil {
+			t.Fatal(err)
+		}
+		n, err := r.s.store.Waiting(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	unlock := lockDB(t, ws.StateDBPath, allStateMigrations())
+	defer r.model.holdAnswers()()
+	r.send(id, "the reply that matters")
+	r.waitAsked("the reply that matters")
+	if n := waits(); n != 1 {
+		t.Errorf("%d messages would arrive after a crash, want the one that is not saved", n)
+	}
+	unlock()
+}
+
+// A registry that is busy for a while does not leave a question without answer.
+func TestAnAnswerArrivesAfterTheRegistryWasBusy(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("ASK the user")
+	row := r.waitState(id, fleet.NeedsInput)
+	unlock := lockDB(t, filepath.Join(r.home, "fleet.db"), fleet.Migrations())
+	time.Sleep(6 * time.Second) // longer than SQLite waits for the lock
+	unlock()
+	if err := r.s.send(t.Context(), row, answerTo(row, "No")); err != nil {
+		t.Fatal(err)
+	}
+	if row := r.waitState(id, fleet.Completed); !strings.Contains(row.Result, `"No"`) {
+		t.Errorf("it went on with %q", row.Result)
+	}
+}
+
+// The user answers at the terminal while somebody's answer from outside is on its
+// way: one counts, and the other one is told so.
+func TestOneOfTwoAnswersCounts(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("ASK the user")
+	row := r.waitState(id, fleet.NeedsInput)
+	a := r.attach(id)
+	waitForOutput(t, a.seen, "Retry on 429?")
+	time.Sleep(dialogQuiet + 200*time.Millisecond)
+	a.typed <- "1"
+	if err := r.s.store.Send(t.Context(), id, answerTo(row, "No")); err == nil {
+		err = r.s.awaitArrival(t.Context(), id, row.Question.ID)
+		result := r.waitState(id, fleet.Completed).Result
+		if took := strings.Contains(result, `"No"`); took != (err == nil) || err != nil && !errors.Is(err, fleet.ErrAnswered) {
+			t.Errorf("it went on with %q, and the one who said No was told: %v", result, err)
+		}
+	} else if !errors.Is(err, fleet.ErrAnswered) {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if n := len(r.model.requests("You asked")); n != 0 {
+		t.Errorf("the other answer began %d turns", n)
+	}
+}
+
+// However many report at once, the last word of the registry is the last one.
+func TestAnOpenDialogShowsWhateverElseReports(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	if _, err := r.s.stop(t.Context(), r.waitState(id, fleet.Completed)); err != nil {
+		t.Fatal(err)
+	}
+	a, err := newApp(cliOptions{HomeDir: r.home, CWD: r.repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	free, err := r.s.store.Hold(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer free()
+	b := &bgSession{id: id, store: r.s.store, ctx: t.Context(), life: t.Context(), errs: io.Discard, repl: &repl{app: a, active: newActiveSession()}}
+	for i := range 60 {
+		var all sync.WaitGroup
+		for n := range 12 {
+			all.Go(func() { b.working(fleet.Working, fmt.Sprint("sub-agent ", n)) })
+		}
+		var done func()
+		all.Go(func() { _, done = b.onWait(ui.Wait{Title: "a command"}) })
+		all.Wait()
+		if row := r.row(id); row.State != fleet.NeedsInput || row.Summary != "asks for permission: a command" {
+			t.Fatalf("round %d: a dialog is open and the session is %s: %s", i, row.State, row.Summary)
+		}
+		done()
+	}
+}
+
+// A sub-agent that goes on after the turn is work of the session.
+func TestWorkBesideTheConversationCounts(t *testing.T) {
+	t.Parallel()
+	const settings = "agents:\n  max_running: 1\nagent:\n  background_tasks: true\n"
+	delegate := func(d *dispatch) { d.opts.PermissionMode = "plan" } // where a sub-agent needs no worktree
+	t.Run("until it is done", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, settings)
+		id := r.start("DELEGATE it", delegate)
+		row := r.wait(id, "at work beside", func(row fleet.Session) bool { return strings.HasPrefix(row.Summary, "at work: task-1") })
+		if row.State != fleet.Working || row.InTurn || row.Result != "Did: DELEGATE it" {
+			t.Errorf("it is %+v", row)
+		}
+		other := r.start("the other one")
+		r.wait(other, "in the queue", func(row fleet.Session) bool { return strings.HasPrefix(row.Summary, "waits") })
+		r.wait(id, "counting", func(now fleet.Session) bool { return now.Usage.InputTokens > row.Usage.InputTokens })
+		r.send(id, "/bashes kill task-1")
+		if row := r.waitState(id, fleet.Completed); row.Summary != "Did: DELEGATE it" {
+			t.Errorf("then it says %q", row.Summary)
+		}
+		r.waitState(other, fleet.Completed)
+	})
+	t.Run("as long as it may", func(t *testing.T) {
+		t.Parallel()
+		r := newFleetRig(t, settings)
+		id := r.start("DELEGATE it", delegate, func(d *dispatch) { d.limits.Time = 2 * time.Second })
+		row := r.waitState(id, fleet.NeedsInput)
+		if row.Waiting != fleet.WaitLimit || !strings.Contains(row.Summary, "for as long as it may") {
+			t.Errorf("it waits for %q: %q", row.Waiting, row.Summary)
+		}
+		before := len(r.model.requests("digging"))
+		time.Sleep(time.Second)
+		if after := len(r.model.requests("digging")); before == 0 || after != before {
+			t.Errorf("%d requests, and %d a second later", before, after)
+		}
+	})
+}
+
+// The user goes on with the conversation in an ordinary kode while a message
+// waits that a process took and never saved.
+func TestAMessageOutlivesAConversationThatWentOnElsewhere(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	row := r.waitState(id, fleet.Completed)
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	a, err := newApp(cliOptions{HomeDir: r.home, CWD: r.repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	saved, err := a.Sessions.Revision(t.Context(), row.SessionID)
+	if err == nil {
+		err = r.s.store.Send(t.Context(), id, fleet.Message{Text: "the reply that matters"})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := r.s.store.Take(t.Context(), id, "", saved); !ok || err != nil { // and the process dies
+		t.Fatal(ok, err)
+	}
+	var out, errOut strings.Builder
+	resume := cliOptions{HomeDir: r.home, CWD: r.repo, ResumeSession: row.SessionID, PrintPrompt: "hello in between"}
+	if err := runApp(t.Context(), resume, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatal(err, errOut.String())
+	}
+	if _, err := r.s.run(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	r.wait(id, "done", func(row fleet.Session) bool { return row.Summary == "Did: the reply that matters" })
+	if got := r.model.requests("the reply that matters"); len(got) != 1 || !slices.Equal(got[0].users, []string{"begin", "hello in between", "the reply that matters"}) {
+		t.Errorf("the model got %+v", got)
+	}
+}
+
+// After a crash the number of the process in the registry may be that of a
+// stranger, and the user may have the conversation open in an ordinary kode.
+func TestAConversationThatIsOpenElsewhereGetsNoSignal(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "") // a signal fails the test
+	id := r.start("begin")
+	row := r.waitState(id, fleet.Completed)
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.store.Up(t.Context(), id, fleet.Process{PID: os.Getpid(), Birth: "long ago", Socket: "gone", Key: "key"}); err != nil {
+		t.Fatal(err)
+	}
+	_, screen, end := openSession(t, cliOptions{HomeDir: r.home, CWD: r.repo, ResumeSession: row.SessionID})
+	waitForOutput(t, screen, "resumed session")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := r.s.stop(ctx, r.row(id)); err == nil || !strings.Contains(err.Error(), "open in another terminal") {
+		t.Errorf("stop: %v", err)
+	}
+	if err := r.s.send(ctx, r.row(id), fleet.Message{Text: "hello"}); err == nil || !strings.Contains(err.Error(), "open in another terminal") {
+		t.Errorf("a reply: %v", err)
+	}
+	end()
+}

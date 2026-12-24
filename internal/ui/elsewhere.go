@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // This file is for a session whose user may be somewhere else than at its
@@ -58,15 +59,18 @@ func (e *Editor) askElsewhereToo(ctx context.Context, req AskPrompt) (AskResult,
 	asking, stop := context.WithCancel(ctx)
 	defer stop()
 	from := make(chan AskResult, 1)
-	go func() {
+	var looking sync.WaitGroup
+	looking.Go(func() {
 		select {
 		case res := <-answers:
 			from <- res
 			stop()
 		case <-asking.Done():
 		}
-	}()
+	})
 	res, err := e.runAskSession(asking, req)
+	stop()
+	looking.Wait() // an answer that was taken counts
 	select {
 	case res = <-from:
 		(&askSession{editor: e}).printFinalSummary(res)

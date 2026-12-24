@@ -34,6 +34,7 @@ type activeSession struct {
 	lastCheckpoint string
 	turnCount      int
 	turnSnaps      map[int]turnStateSnapshot
+	unsaved        bool // the last save failed
 }
 
 func newActiveSession() *activeSession {
@@ -108,15 +109,27 @@ func (s *activeSession) resumed(a *app, stored memory.StoredSession) {
 }
 
 // saveBestEffort persists the session after a turn or /compact and records a
-// new compaction summary as a memory episode. Failures never stop the REPL;
-// they are logged and shown once.
-func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *agent.Session) {
+// new compaction summary as a memory episode, and reports whether it did.
+// Failures never stop the REPL; they are logged and shown once.
+func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *agent.Session) bool {
 	if s == nil || a == nil || sess == nil {
-		return
+		return false
 	}
-	if err := s.save(parentCtx, a, sess); err != nil {
+	err := s.save(parentCtx, a, sess)
+	if err != nil {
 		a.warnOnce("session not saved: " + err.Error())
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsaved = err != nil
+	return err == nil
+}
+
+// isSaved reports whether the last save worked.
+func (s *activeSession) isSaved() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.unsaved
 }
 
 func (s *activeSession) save(parentCtx context.Context, a *app, sess *agent.Session) error {

@@ -51,9 +51,14 @@ type bgSession struct {
 	cfg   config.AgentsConfig
 	clean *eventScrubber
 	ctx   context.Context // outlives the session, for what it writes at its end
+	life  context.Context // ends with the session, and says why
 	errs  io.Writer       // the log of the process
 	end   context.CancelCauseFunc
 	ready chan struct{} // see wakeSource
+
+	// telling is held from looking at what goes on until the registry has it, so
+	// that of several that report the last one is right. It is taken before mu.
+	telling sync.Mutex
 
 	mu   sync.Mutex
 	repl *repl
@@ -62,12 +67,18 @@ type bgSession struct {
 	free func()       // lets go of wt
 	now  fleet.Report // what was published last
 	// asking is set while a dialog is open, and under is what goes on behind it.
-	asking   bool
-	under    fleet.Report
-	limits   fleet.Limits
-	outcome  agent.TurnOutcome
-	err      error
-	needSlot bool // the session has to take a slot before it asks the model
+	asking bool
+	under  fleet.Report
+	limits fleet.Limits
+	// The last turn: how it ended, what was published then, and how long the
+	// session has been at work since it began.
+	outcome agent.TurnOutcome
+	err     error
+	ended   fleet.Report
+	worked  time.Duration
+	cutTurn context.CancelCauseFunc // ends the one that runs
+
+	slot     bool // the session may ask the model
 	yields   bool // the turn ends before its next step
 	attached bool
 	away     awayWork
@@ -113,7 +124,7 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	defer end(nil)
 	b := &bgSession{
 		id: row.ID, store: store, term: fleet.NewTerminal(), limits: row.Limits,
-		ctx: context.WithoutCancel(ctx), errs: log, end: end, ready: make(chan struct{}, 1), free: func() {},
+		ctx: context.WithoutCancel(ctx), life: ctx, errs: log, end: end, ready: make(chan struct{}, 1), free: func() {},
 	}
 	defer func() { b.free() }()
 	b.now = fleet.Report{State: row.State, Waiting: row.Waiting, Summary: row.Summary, InTurn: row.InTurn, Usage: row.Usage}
@@ -138,6 +149,7 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	if err == nil {
 		opts.SecretEnv = secretEnv
 		go b.leaveWhenIdle(ctx)
+		go b.follow(ctx)
 		err = runApp(ctx, opts, b.term, b.term, log)
 	}
 	b.over(ctx, err)
@@ -198,24 +210,35 @@ func (b *bgSession) prepare(ctx context.Context, home string, row fleet.Session)
 
 // over publishes how the session ended.
 func (b *bgSession) over(ctx context.Context, err error) {
+	b.telling.Lock()
+	defer b.telling.Unlock()
 	why := context.Cause(ctx)
 	b.mu.Lock()
 	r := b.now
 	b.mu.Unlock()
+	inTurn := false
 	switch {
 	case errors.Is(why, errIdle), errors.Is(why, errYields):
 		return // it is what it was, and goes on when it is needed
 	case errors.Is(why, errStopped):
 		r.State, r.Summary = fleet.Stopped, "stopped by you"
 	case why != nil && r.InTurn:
-		r.State, r.Summary = fleet.Stopped, "its process was ended in the middle of a turn"
+		// The user did not ask for that: the next process can go on with it.
+		r.State, r.Summary, inTurn = fleet.Stopped, "its process was ended in the middle of a turn", true
 	case err != nil && why == nil:
 		r.State, r.Summary = fleet.Failed, b.line(err.Error())
 	default:
 		return
 	}
-	r.InTurn, r.Waiting, r.Question = false, "", nil
+	r.InTurn, r.Waiting, r.Question = inTurn, "", nil
 	b.publish(r)
+}
+
+// goesOn reports whether the process of the session ends and the session does not:
+// whatever turn it is in goes on in the next one. Only the user stops a turn.
+func (b *bgSession) goesOn() bool {
+	why := context.Cause(b.life)
+	return why != nil && !errors.Is(why, errStopped)
 }
 
 // drawnBy is called once r can draw: a terminal may attach from then on.
@@ -233,6 +256,8 @@ func (b *bgSession) opened(r *repl) {
 	if b == nil {
 		return
 	}
+	b.telling.Lock()
+	defer b.telling.Unlock()
 	b.mu.Lock()
 	b.open = true
 	limits, last := b.limits, b.now
@@ -244,11 +269,30 @@ func (b *bgSession) opened(r *repl) {
 		r.renderer.Warn(err.Error())
 	}
 	waiting, err := b.store.Waiting(b.ctx, b.id)
-	if err == nil && waiting == 0 && last.InTurn {
+	hist := r.session.History()
+	switch {
+	case !last.InTurn && last.State != fleet.Working:
+		b.mu.Lock()
+		b.ended = last
+		b.mu.Unlock()
+	case len(hist) > 0 && !r.session.InTurn():
+		// The turn was saved to its end. Its process died before it said so, or
+		// with work beside the conversation.
+		b.rest(b.completed(hist[len(hist)-1].Content, last.Usage))
+	case err == nil && waiting == 0:
 		last.State, last.Waiting, last.InTurn = fleet.Stopped, "", false
 		last.Summary = "its turn was cut short; a message goes on from there"
-		b.publish(last)
+		b.rest(last)
 	}
+}
+
+// completed is the report of a turn that ended with answer.
+func (b *bgSession) completed(answer string, used fleet.Usage) fleet.Report {
+	r := fleet.Report{State: fleet.Completed, Usage: used, Result: b.clean.CleanModelText(answer), Summary: b.line(ui.PlainMarkdownLine(answer))}
+	if len(r.Result) > maxResultBytes {
+		r.Result = textutil.TruncateUTF8(r.Result, maxResultBytes) + "…"
+	}
+	return r
 }
 
 // apply puts limits in force.
@@ -281,18 +325,36 @@ func (b *bgSession) limitsCommand(ctx context.Context, args string) (string, err
 		if err := b.store.SetLimits(ctx, b.id, limits); err != nil {
 			return "", err
 		}
+		b.limitRaised(limits)
 	}
 	return "limits: " + limitsText(limits) + "\n/limits steps=80 cost=2 time=30m changes them, and 0 takes one away", nil
 }
 
-// yield ends the process for another one: at once at the prompt, and in a turn
-// before the next step.
+// limitRaised takes the session off the list of those that need the user, unless
+// what it has used is still over a limit.
+func (b *bgSession) limitRaised(l fleet.Limits) {
+	b.telling.Lock()
+	defer b.telling.Unlock()
+	b.mu.Lock()
+	r := b.now
+	b.mu.Unlock()
+	u := r.Usage
+	over := l.CostUSD > 0 && u.CostUSD >= l.CostUSD || l.InputTokens > 0 && u.InputTokens >= l.InputTokens ||
+		l.OutputTokens > 0 && u.OutputTokens >= l.OutputTokens
+	if r.Waiting == fleet.WaitLimit && !over {
+		b.rest(fleet.Report{State: fleet.Idle, Usage: u, Summary: "the limit is raised; a message goes on from there"})
+	}
+}
+
+// yield ends the process for another one: in a turn before the next step, and at
+// once at the prompt, while it waits for the user, or when it is asked again. The
+// step it is in is then done anew.
 func (b *bgSession) yield() {
 	b.mu.Lock()
+	now := b.yields || b.asking || !b.now.InTurn
 	b.yields = true
-	inTurn := b.now.InTurn
 	b.mu.Unlock()
-	if !inTurn {
+	if now {
 		b.end(errYields)
 	}
 }
@@ -306,6 +368,18 @@ func (b *bgSession) isYielding() bool {
 func (b *bgSession) stopCommand(context.Context, string) (string, error) {
 	b.end(errStopped)
 	return "stopping; kode attach " + b.id + " starts the session again", nil
+}
+
+// background is /bg in a session that is in the background: it lets the terminal
+// go. An instruction is the next message.
+func (b *bgSession) background(ctx context.Context, instruction string) (string, error) {
+	if instruction != "" {
+		if err := b.store.Send(ctx, b.id, fleet.Message{Text: instruction, Images: b.repl.loopCmd.lineImages}); err != nil {
+			return "", err
+		}
+		b.look()
+	}
+	return b.leave(), nil
 }
 
 // Ready and Take make the inbox a source of lines for the prompt.
@@ -362,12 +436,14 @@ func (b *bgSession) savedRevision() int64 {
 func (b *bgSession) settle() { b.write("settle messages", b.store.Settle) }
 
 // atPrompt is called before the session reads its next line, so everything it
-// was sent before is dealt with.
+// was sent before is dealt with. What is not saved has not arrived.
 func (b *bgSession) atPrompt(ctx context.Context) {
 	if b == nil || ctx.Err() != nil {
 		return
 	}
-	b.settle()
+	if b.repl.active.isSaved() {
+		b.settle()
+	}
 	b.mu.Lock()
 	b.restedAt = time.Now()
 	b.mu.Unlock()
@@ -397,6 +473,7 @@ func (b *bgSession) log(what string, err error) {
 	_, _ = fmt.Fprintf(b.errs, "%s %s: %s\n", time.Now().Format(time.DateTime), what, b.line(err.Error()))
 }
 
+// publish writes r to the registry. The caller holds telling.
 func (b *bgSession) publish(r fleet.Report) {
 	b.mu.Lock()
 	b.now = r
@@ -414,9 +491,9 @@ func (b *bgSession) line(text string) string {
 func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string, images []llm.Image, hooks agent.TurnHooks) (agent.TurnOutcome, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	go b.limitTime(ctx, cancel)
 	b.mu.Lock()
 	b.away.turns++
+	b.worked, b.cutTurn = 0, cancel
 	b.mu.Unlock()
 
 	startTool := hooks.OnToolStart
@@ -428,8 +505,9 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 		startTool(ev)
 	}
 	hooks.BeforeStep = func() bool {
-		b.repl.active.saveBestEffort(ctx, b.repl.app, b.repl.session)
-		b.settle()
+		if b.repl.active.saveBestEffort(ctx, b.repl.app, b.repl.session) {
+			b.settle()
+		}
 		b.takeSlot(ctx)
 		if b.isYielding() {
 			b.end(errYields)
@@ -438,14 +516,12 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 		b.working(fleet.Working, "")
 		return false
 	}
-	b.mu.Lock()
-	b.needSlot = true
-	b.mu.Unlock()
+	hooks.GoesOn = b.goesOn
 	out, err := loop.RunTurnWithImages(ctx, prompt, images, hooks)
 	if err != nil && errors.Is(context.Cause(ctx), errTimeLimit) {
 		err = errTimeLimit
 	}
-	b.write("give the slot back", b.store.GiveSlot)
+	b.giveSlot()
 	b.mu.Lock()
 	b.outcome, b.err = out, err
 	b.mu.Unlock()
@@ -455,9 +531,9 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 // takeSlot waits until the session may ask the model, or the turn ends.
 func (b *bgSession) takeSlot(ctx context.Context) {
 	b.mu.Lock()
-	need := b.needSlot
+	has := b.slot
 	b.mu.Unlock()
-	if !need {
+	if has {
 		return
 	}
 	for told := false; !b.isYielding(); told = true {
@@ -468,7 +544,7 @@ func (b *bgSession) takeSlot(ctx context.Context) {
 		}
 		if ok {
 			b.mu.Lock()
-			b.needSlot = false
+			b.slot = true
 			b.mu.Unlock()
 			return
 		}
@@ -483,8 +559,23 @@ func (b *bgSession) takeSlot(ctx context.Context) {
 	}
 }
 
+// giveSlot lets another session work, unless sub-agents of this one still ask the
+// model.
+func (b *bgSession) giveSlot() {
+	tasks, _ := b.repl.app.atWork()
+	b.mu.Lock()
+	keeps := b.slot && len(tasks) > 0
+	b.slot = keeps
+	b.mu.Unlock()
+	if !keeps {
+		b.write("give the slot back", b.store.GiveSlot)
+	}
+}
+
 // working publishes what the turn does; without doing it still does the same.
 func (b *bgSession) working(state fleet.State, doing string) {
+	b.telling.Lock()
+	defer b.telling.Unlock()
 	b.mu.Lock()
 	last := b.now
 	if b.asking {
@@ -513,28 +604,45 @@ func (b *bgSession) usage() fleet.Usage {
 		OutputTokens: s.OutputTokens, CostUSD: s.TotalCostUSD, HasCost: s.HasCostUSD}
 }
 
-// limitTime ends the turn once it has worked for as long as it may. The time it
-// waits for a slot or for the user does not count, and neither does sleep.
-func (b *bgSession) limitTime(ctx context.Context, cancel context.CancelCauseFunc) {
+// follow keeps the time limit, and the row up to date while something goes on
+// beside the conversation. The time that the session waits for a slot or for the
+// user does not count, and neither does sleep.
+func (b *bgSession) follow(ctx context.Context) {
 	defer crash.Recover()
 	const every = time.Second
 	tick := time.NewTicker(every)
 	defer tick.Stop()
-	for worked := time.Duration(0); ; {
+	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
 		}
 		b.mu.Lock()
-		if b.now.State == fleet.Working {
-			worked += every
+		if !b.open {
+			b.mu.Unlock()
+			continue
 		}
-		over := b.limits.Time > 0 && worked >= b.limits.Time
+		atWork := b.now.State == fleet.Working
+		if atWork {
+			b.worked += every
+		}
+		over := b.limits.Time > 0 && b.worked >= b.limits.Time
+		inTurn, cut, last, slot := b.now.InTurn, b.cutTurn, b.ended.Summary, b.slot
 		b.mu.Unlock()
-		if over {
-			cancel(errTimeLimit)
-			return
+		tasks, commands := b.repl.app.atWork()
+		beside := len(tasks)+len(commands) > 0
+		switch {
+		case inTurn && over:
+			cut(errTimeLimit)
+		case inTurn:
+		case beside && over:
+			b.stopBeside(ctx, append(tasks, commands...))
+		case beside, atWork:
+			b.teamsChanged(last)
+			if slot && len(tasks) == 0 {
+				b.giveSlot()
+			}
 		}
 	}
 }
@@ -544,15 +652,13 @@ func (b *bgSession) turnOver(ctx context.Context) {
 	if b == nil {
 		return
 	}
+	b.telling.Lock()
+	defer b.telling.Unlock()
 	b.mu.Lock()
 	out, err := b.outcome, b.err
 	limits := b.limits
 	b.mu.Unlock()
-	r := fleet.Report{State: fleet.Completed, Usage: b.usage(), Result: b.clean.CleanModelText(out.FinalMessage.Content)}
-	if len(r.Result) > maxResultBytes {
-		r.Result = textutil.TruncateUTF8(r.Result, maxResultBytes) + "…"
-	}
-	r.Summary = b.line(ui.PlainMarkdownLine(out.FinalMessage.Content))
+	r := b.completed(out.FinalMessage.Content, b.usage())
 	switch {
 	case ctx.Err() != nil: // over() says why
 		return
@@ -567,8 +673,66 @@ func (b *bgSession) turnOver(ctx context.Context) {
 	case out.Incomplete:
 		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line(strings.Trim(out.Notice, "[]"))
 	}
-	b.publish(r)
+	b.rest(r)
 	b.tellPlace(ctx)
+}
+
+// beside is r, unless sub-agents or commands go on beside the conversation: a
+// session whose turn is over is not done then.
+func (b *bgSession) beside(r fleet.Report) fleet.Report {
+	if r.State != fleet.Completed && r.State != fleet.Idle {
+		return r
+	}
+	if tasks, commands := b.repl.app.atWork(); len(tasks)+len(commands) > 0 {
+		r.State, r.Summary = fleet.Working, b.line("at work: "+strings.Join(append(tasks, commands...), ", "))
+	}
+	return r
+}
+
+// teamsChanged publishes how the work beside the conversation stands. summary is
+// for a session that is done.
+func (b *bgSession) teamsChanged(summary string) {
+	b.telling.Lock()
+	defer b.telling.Unlock()
+	b.mu.Lock()
+	now, r, waits := b.now, b.ended, b.open && !b.now.InTurn && !b.asking
+	b.restedAt = time.Now()
+	b.mu.Unlock()
+	if !waits { // or else the end of the turn publishes it
+		return
+	}
+	r.Summary, r.Usage = b.line(summary), b.usage()
+	if r = b.beside(r); r != now {
+		b.publish(r)
+	}
+}
+
+// stopBeside ends what goes on beside the conversation, as the session has worked
+// for as long as it may.
+func (b *bgSession) stopBeside(ctx context.Context, work []string) {
+	for _, what := range work {
+		id, _, _ := strings.Cut(what, " ")
+		if _, err := (appBackgroundAdapter{app: b.repl.app}).KillBackground(ctx, id); err != nil {
+			b.log("stop "+id, err)
+		}
+	}
+	b.telling.Lock()
+	defer b.telling.Unlock()
+	b.mu.Lock()
+	r, waits := b.ended, !b.now.InTurn && !b.asking
+	b.mu.Unlock()
+	if waits {
+		r.State, r.Waiting, r.Summary, r.Usage = fleet.NeedsInput, fleet.WaitLimit, limitReached(errTimeLimit), b.usage()
+		b.rest(r)
+	}
+}
+
+// rest publishes how the session stands until its next turn.
+func (b *bgSession) rest(r fleet.Report) {
+	b.mu.Lock()
+	b.ended = r
+	b.mu.Unlock()
+	b.publish(b.beside(r))
 }
 
 func limitReached(err error) string {
@@ -599,31 +763,43 @@ func (b *bgSession) tellPlace(ctx context.Context) {
 // onWait publishes what the agent waits for. An answer to its questions may come
 // through the inbox.
 func (b *bgSession) onWait(w ui.Wait) (<-chan ui.AskResult, func()) {
+	b.telling.Lock()
+	defer b.telling.Unlock()
 	b.mu.Lock()
 	b.asking, b.under = true, b.now
 	r := fleet.Report{State: fleet.NeedsInput, Waiting: fleet.WaitPermission, InTurn: b.now.InTurn, Usage: b.now.Usage,
 		Summary: "asks for permission: " + b.line(w.Title)}
-	// Others may work while the user thinks.
-	b.needSlot = b.needSlot || r.InTurn
 	b.mu.Unlock()
 	answers := make(chan ui.AskResult, 1)
 	closed := make(chan struct{})
+	var looking sync.WaitGroup
+	var came bool // an answer from outside
 	if w.Ask != nil {
 		r.Waiting, r.Summary = fleet.WaitQuestion, b.line(w.Ask.Questions[0].Question)
 		r.Question = b.question(*w.Ask)
-		go b.awaitAnswer(r.Question.ID, answers, closed)
+		looking.Go(func() { came = b.awaitAnswer(r.Question.ID, answers, closed) })
 	}
 	b.publish(r)
 	if r.InTurn {
-		b.write("give the slot back", b.store.GiveSlot)
+		b.giveSlot() // others may work while the user thinks
 	}
 	return answers, func() {
 		close(closed)
+		looking.Wait()
+		b.telling.Lock()
+		defer b.telling.Unlock()
 		b.mu.Lock()
 		b.asking = false
 		next := b.under
 		b.mu.Unlock()
 		b.publish(next)
+		// From here on nobody can answer it. What came too late is dropped, unless
+		// the process ends: then it is for the next one.
+		if used := came && len(answers) == 0; r.Question != nil && !used && b.life.Err() == nil {
+			b.write("drop an answer that came too late", func(ctx context.Context, id string) error {
+				return b.store.DropAnswer(ctx, id, r.Question.ID)
+			})
+		}
 	}
 }
 
@@ -639,29 +815,30 @@ func (b *bgSession) question(p ui.AskPrompt) *fleet.Question {
 	return q
 }
 
-func (b *bgSession) awaitAnswer(questionID string, answers chan<- ui.AskResult, closed <-chan struct{}) {
+// awaitAnswer looks for an answer in the inbox until the question is closed, and
+// reports whether there was one.
+func (b *bgSession) awaitAnswer(questionID string, answers chan<- ui.AskResult, closed <-chan struct{}) (came bool) {
 	defer crash.Recover()
 	tick := time.NewTicker(answerPoll)
 	defer tick.Stop()
 	for {
 		select {
 		case <-closed:
-			return
+			return false
 		case <-tick.C:
 		}
 		m, ok, err := b.store.Take(b.ctx, b.id, questionID, b.savedRevision())
 		if err != nil {
 			b.log("take an answer", err)
-			return
 		}
-		if !ok {
+		if err != nil || !ok {
 			continue
 		}
 		var res ui.AskResult
 		if json.Unmarshal([]byte(m.Text), &res.Answers) == nil {
 			answers <- res
 		}
-		return
+		return true
 	}
 }
 
@@ -754,14 +931,8 @@ func (b *bgSession) leaveWhenIdle(ctx context.Context) {
 
 // staysHere lists what runs in this process and could not go on in another one.
 func (a *app) staysHere() []string {
-	var out []string
-	if a.Tools != nil && a.Subagents != nil {
-		for _, p := range (appBackgroundAdapter{app: a}).ListBackground() {
-			if p.Running {
-				out = append(out, p.ID+" "+oneLine(p.Command))
-			}
-		}
-	}
+	tasks, commands := a.atWork()
+	out := append(commands, tasks...)
 	if loop := a.loopStatus.Load(); loop != nil {
 		out = append(out, *loop)
 	}
@@ -769,4 +940,23 @@ func (a *app) staysHere() []string {
 		out = append(out, "the debugger")
 	}
 	return slices.Clip(out)
+}
+
+// atWork lists the sub-agents and the shell commands that go on beside the
+// conversation, each beginning with its id.
+func (a *app) atWork() (tasks, commands []string) {
+	if a.Tools == nil || a.Subagents == nil {
+		return nil, nil
+	}
+	for _, t := range a.Subagents.BackgroundTasks() {
+		if t.Running {
+			tasks = append(tasks, t.Name+" "+oneLine(t.Description))
+		}
+	}
+	for _, c := range a.Tools.ListBackground() {
+		if c.Running {
+			commands = append(commands, c.ID+" "+oneLine(c.Command))
+		}
+	}
+	return tasks, commands
 }

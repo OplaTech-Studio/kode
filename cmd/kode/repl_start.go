@@ -373,9 +373,10 @@ func (r *repl) showRewound(prompt string) {
 
 func (r *repl) newRouter() *slash.Router {
 	instance, sbStatus := r.app, r.app.SandboxStatus
+	background := r.mover.command
 	var stop, limits func(context.Context, string) (string, error)
 	if b := r.opts.Background; b != nil {
-		stop, limits = b.stopCommand, b.limitsCommand
+		background, stop, limits = b.background, b.stopCommand, b.limitsCommand
 	}
 	var tui slash.TUIController // stays a nil interface without a screen
 	if r.tui != nil && r.opts.Background == nil {
@@ -428,7 +429,7 @@ func (r *repl) newRouter() *slash.Router {
 		Conversation: slash.ConversationCommands{
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command,
-			Background: r.mover.command, Stop: stop, Limits: limits,
+			Background: background, Stop: stop, Limits: limits,
 		},
 	})
 }

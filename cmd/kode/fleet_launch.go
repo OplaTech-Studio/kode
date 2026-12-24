@@ -93,10 +93,12 @@ type supervisor struct {
 	// launch starts the process of a session.
 	launch func(ctx context.Context, row fleet.Session) error
 	kill   func(pid int, sig syscall.Signal) error
+	// patience is how long a session gets to save and end.
+	patience time.Duration
 }
 
 func newSupervisor(home string) *supervisor {
-	s := &supervisor{home: home, store: fleet.Open(home), kill: syscall.Kill}
+	s := &supervisor{home: home, store: fleet.Open(home), kill: syscall.Kill, patience: stopTimeout}
 	s.launch = s.startProcess
 	return s
 }
@@ -231,8 +233,30 @@ func (s *supervisor) send(ctx context.Context, row fleet.Session, m fleet.Messag
 	return nil
 }
 
-// stop ends the process of a session, which saves first.
+// awaitArrival waits for a moment until the session has taken the answer to a
+// question. The error is fleet.ErrAnswered when it has another one.
+func (s *supervisor) awaitArrival(ctx context.Context, id, questionID string) error {
+	for deadline := time.Now().Add(s.patience); time.Now().Before(deadline); {
+		if arrived, err := s.store.AnswerArrived(ctx, id, questionID); arrived || err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(answerPoll / 2):
+		}
+	}
+	return nil // it is kept
+}
+
+// stop ends the process of a session, which saves first, and the turn it is in.
 func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error) {
+	return s.end(ctx, row, fleet.AskToStop)
+}
+
+// end ends the process of a session: it is asked to first, and gets a signal when
+// that does not help.
+func (s *supervisor) end(ctx context.Context, row fleet.Session, ask func(context.Context, fleet.Session) error) (string, error) {
 	row, err := s.settled(ctx, row)
 	if err != nil {
 		return "", err
@@ -243,14 +267,14 @@ func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error
 	if openElsewhere(row) {
 		return "", fmt.Errorf("%s is open in another terminal", row.Name)
 	}
-	limit := stopTimeout
-	if fleet.AskToStop(ctx, row) != nil {
+	limit := s.patience
+	if ask(ctx, row) != nil {
 		limit = time.Second // it ends already, is of another version, or hangs
 	}
 	for _, sig := range []syscall.Signal{0, syscall.SIGTERM, syscall.SIGKILL} {
 		if sig != 0 {
 			s.signal(ctx, row.ID, sig)
-			limit = stopTimeout
+			limit = s.patience
 		}
 		release, err := s.waitForLease(ctx, row.ID, limit)
 		if err == nil {
@@ -272,20 +296,20 @@ func (s *supervisor) signal(ctx context.Context, id string, sig syscall.Signal) 
 	}
 }
 
-// yield has the process of a session end between two steps, or stops it when it
-// does not get there, as while it waits for the user.
+// yield has the process of a session end so that another one goes on with its
+// turn: between two steps, or in the middle of one that takes too long.
 func (s *supervisor) yield(ctx context.Context, row fleet.Session) error {
 	row, err := s.run(ctx, row.ID)
 	if err != nil {
 		return err
 	}
 	if fleet.AskToYield(ctx, row) == nil {
-		if release, err := s.waitForLease(ctx, row.ID, stopTimeout); err == nil {
+		if release, err := s.waitForLease(ctx, row.ID, s.patience); err == nil {
 			release()
 			return nil
 		}
 	}
-	_, err = s.stop(ctx, row)
+	_, err = s.end(ctx, row, fleet.AskToYield) // the second time it is at once
 	return err
 }
 
@@ -363,6 +387,7 @@ func (s *supervisor) putAway(ctx context.Context, row fleet.Session) (kept strin
 // respawn starts the process of a session anew, which goes on with the turn it
 // was in.
 func (s *supervisor) respawn(ctx context.Context, row fleet.Session) error {
+	inTurn := row.InTurn
 	if row.Alive || row.Starting(time.Now()) {
 		if err := s.yield(ctx, row); err != nil {
 			return err
@@ -372,7 +397,7 @@ func (s *supervisor) respawn(ctx context.Context, row fleet.Session) error {
 			return err
 		}
 	}
-	if row.InTurn {
+	if inTurn || row.InTurn { // nothing happens when that is over by now
 		if err := s.store.Send(ctx, row.ID, fleet.Message{Resume: true}); err != nil {
 			return err
 		}

@@ -77,6 +77,42 @@ func (s *Store) Take(ctx context.Context, id, questionID string, revision int64)
 	return m, true, nil
 }
 
+// AnswerArrived reports whether the session has taken the answer to a question.
+// The error is ErrAnswered when it came too late: the session has another one.
+func (s *Store) AnswerArrived(ctx context.Context, id, questionID string) (arrived bool, err error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT taken > 0 FROM inbox WHERE session = ? AND question_id = ?;`, id, questionID).Scan(&arrived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrAnswered
+	}
+	return arrived, err
+}
+
+// DropAnswer removes an answer from outside that the session did not use, as the
+// question was answered in the session itself.
+func (s *Store) DropAnswer(ctx context.Context, id, questionID string) error {
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM inbox WHERE session = ? AND question_id = ? AND done = 0;`, id, questionID)
+	return err
+}
+
+// TakeBack removes a message that was sent last and that no process has taken.
+func (s *Store) TakeBack(ctx context.Context, id string, m Message) error {
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM inbox WHERE id = (SELECT MAX(id) FROM inbox
+		WHERE session = ? AND taken = 0 AND resume = ? AND text = ?);`, id, m.Resume, m.Text)
+	return err
+}
+
 // Settle marks what was taken as arrived.
 func (s *Store) Settle(ctx context.Context, id string) error {
 	return s.settle(ctx, id, `taken > 0`)

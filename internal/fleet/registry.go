@@ -158,10 +158,13 @@ func (s Session) Starting(now time.Time) bool {
 // honest is s as it is: one that was in a turn when its process ended does not
 // work or wait any more, whatever that process wrote last.
 func (s Session) honest(now time.Time) Session {
-	if s.Alive || !s.InTurn && s.State != Queued || s.Starting(now) {
+	if s.Alive || !s.InTurn && s.State != Queued && s.State != Working || s.Starting(now) {
 		return s
 	}
 	doing := map[State]string{Queued: "before it could begin", NeedsInput: "while it waited for you"}[s.State]
+	if s.State == Working && !s.InTurn {
+		doing = "and what still worked beside the conversation with it"
+	}
 	s.State, s.Waiting, s.Question = Stopped, "", nil
 	s.Summary = "its process ended " + cmp.Or(doing, "in the middle of a turn")
 	return s

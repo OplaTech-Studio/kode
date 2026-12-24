@@ -28,8 +28,9 @@ import (
 )
 
 // taskModel does what the first message of a turn says: "steps=3" reads a file
-// so many times, ASK asks the user, WRITE writes out.txt; then it answers
-// "Did: " and the message, or what the tool returned.
+// so many times, ASK asks the user, WRITE writes out.txt, DELEGATE starts a
+// sub-agent in the background; then it answers "Did: " and the message, or what
+// the tool returned.
 type taskModel struct {
 	*httptest.Server
 	mu   sync.Mutex
@@ -75,6 +76,9 @@ func newTaskModel(t *testing.T) *taskModel {
 		case <-r.Context().Done():
 			return
 		}
+		if strings.Contains(ask.task, "digging") { // a sub-agent, for longer than the turn
+			time.Sleep(200 * time.Millisecond)
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		delta := map[string]any{"content": "Did: " + ask.task}
 		if tool, args := toolFor(ask); tool != "" {
@@ -101,6 +105,8 @@ func toolFor(ask modelAsk) (name, args string) {
 	case ask.results > 0:
 	case strings.Contains(ask.task, "ASK"):
 		return "ask_user", `{"questions":[{"header":"Retry","question":"Retry on 429?","options":[{"label":"Yes, retry"},{"label":"No"}]}]}`
+	case strings.Contains(ask.task, "DELEGATE"):
+		return "task", `{"description":"dig deep","prompt":"digging steps=1000","background":true}`
 	case strings.Contains(ask.task, "WRITE"):
 		return "write_file", `{"path":"out.txt","content":"written\n"}`
 	}
@@ -427,6 +433,9 @@ func TestLimitsOfASession(t *testing.T) {
 				t.Errorf("%d requests, want %d", n, tc.requests)
 			}
 			r.send(id, tc.raise)
+			if row := r.waitState(id, fleet.Idle); row.Waiting != "" || row.Summary != "the limit is raised; a message goes on from there" {
+				t.Errorf("with a higher limit it waits for %q: %q", row.Waiting, row.Summary)
+			}
 			r.send(id, "now steps=5")
 			r.waitState(id, fleet.Completed)
 			if n := len(r.model.requests("now steps=5")); n != 6 {

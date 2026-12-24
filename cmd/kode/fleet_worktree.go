@@ -85,7 +85,13 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 	}
 	a.releaseTranscript()
 	a.heldTranscript = release
-	return nil
+	// A message that a dead process took and did not save waits for the next one.
+	// Once this kode saves, nothing would tell it from one that arrived.
+	saved, err := a.Sessions.Revision(ctx, transcriptID)
+	if err != nil {
+		return err
+	}
+	return store.Recover(ctx, row.ID, saved)
 }
 
 // releaseTranscript gives back what holdTranscript took.

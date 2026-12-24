@@ -192,6 +192,31 @@ func TestIntegrationAKilledSessionGoesOnFromItsTranscript(t *testing.T) {
 	}
 }
 
+// A logout or a shutdown ends every process with a signal. Nobody asked for the end
+// of the turn, so the next process goes on with it.
+func TestIntegrationASignalDoesNotEndTheTurn(t *testing.T) {
+	r := newProcessRig(t, "")
+	release := r.model.holdAnswers()
+	id := r.start("walk steps=3")
+	r.waitAsked("walk")
+	if err := syscall.Kill(r.row(id).PID, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	r.wait(id, "ended", func(row fleet.Session) bool { return !row.Alive })
+	if row := r.row(id); row.State != fleet.Stopped || !row.InTurn {
+		t.Errorf("it is %s, in a turn %v: %s", row.State, row.InTurn, row.Summary)
+	}
+	release()
+	if err := r.s.respawn(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(id, fleet.Completed)
+	asks := r.model.requests("walk")
+	if last := asks[len(asks)-1]; last.results != 3 || len(last.users) != 1 || len(asks) != 5 {
+		t.Errorf("%d requests, the last with %d results and the messages %q", len(asks), last.results, last.users)
+	}
+}
+
 // A reply is taken by a process that dies before it saved, and one more waits.
 func TestIntegrationNoReplyIsLostOrRepeated(t *testing.T) {
 	r := newProcessRig(t, "")

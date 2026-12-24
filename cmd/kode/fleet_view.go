@@ -300,6 +300,9 @@ func (v *fleetView) answer(ctx context.Context, id, questionID string, answers [
 	if err := v.send(ctx, row, fleet.Message{Text: string(raw), QuestionID: questionID}); err != nil {
 		return "", err
 	}
+	if err := v.awaitArrival(ctx, id, questionID); err != nil {
+		return "", err
+	}
 	return "answered " + row.Name, nil
 }
 

@@ -572,3 +572,21 @@ func TestEventsTellOnlyChanges(t *testing.T) {
 		t.Errorf("%d events are kept, %v", len(events), err)
 	}
 }
+
+// Work that went on beside the conversation ends with the process, too.
+func TestADeadProcessHasNoWorkBeside(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	addSession(t, s, "a1", "one", "do it")
+	release := hold(t, s, "a1")
+	if err := s.Publish(t.Context(), "a1", Report{State: Working, Summary: "at work: task-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := find(t, s, "a1"); n.State != Working {
+		t.Errorf("alive it is %s", n.State)
+	}
+	release()
+	if n := find(t, s, "a1"); n.State != Stopped || !strings.HasPrefix(n.Summary, "its process ended") {
+		t.Errorf("dead it is %s: %s", n.State, n.Summary)
+	}
+}
