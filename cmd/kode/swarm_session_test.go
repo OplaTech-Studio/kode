@@ -197,7 +197,7 @@ func TestALimitWakesTheLeadToSumUp(t *testing.T) {
 	before := len(r.model.requests("one")) + len(r.model.requests("two"))
 	send("/swarm status\r")
 	waitForPlain(t, out, "1. Look one [ready]")
-	if after := len(r.model.requests("one")) + len(r.model.requests("two")); after != before || after > 7 {
+	if after := len(r.model.requests("one")) + len(r.model.requests("two")); after != before || after > 8 { // one of the lead has counted by then at least, and each has one under way
 		t.Errorf("the members made %d requests, %d after the end", after, after-before)
 	}
 	end()

@@ -724,6 +724,7 @@ func (t *teamTree) ownIndex(dir string) string {
 // what is in a directory that it cannot open, and does not fail.
 func (t *teamTree) writeTree(ctx context.Context, wt taskWorktree) (tree string, all bool, err error) {
 	index := t.ownIndex(wt.dir)
+	_ = os.Remove(index + ".lock") // of a git that was killed, as nobody else uses it
 	git := func(args ...string) (procgroup.Result, error) {
 		return t.app.rawGit(ctx, wt.dir, wt.gitArgs(args...), nil, "GIT_INDEX_FILE="+index)
 	}
