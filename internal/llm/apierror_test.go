@@ -40,6 +40,8 @@ func TestParseAPIErrorBody(t *testing.T) {
 		{name: "error string", body: `{"error":"bad key"}`, wantMsg: "bad key"},
 		{name: "top-level message", body: `{"message":"quota exhausted"}`, wantMsg: "quota exhausted"},
 		{name: "detail", body: `{"detail":"Not Found"}`, wantMsg: "Not Found"},
+		{name: "a list of one, from Google", body: "[{\n  \"error\": {\"code\": 429, \"message\": \"Quota exceeded\"}\n}\n]", wantMsg: "Quota exceeded", wantCode: "429"},
+		{name: "a text in brackets", body: "[proxy] no route [eu]", wantMsg: "[proxy] no route [eu]"},
 		{name: "whitespace collapsed", body: "{\"error\":{\"message\":\"line one\\n\\n  line\\ttwo\"}}", wantMsg: "line one line two"},
 		{name: "not json", body: "  <html>\n<body>502 Bad Gateway</body>\n</html>\n", wantMsg: "<html> <body>502 Bad Gateway</body> </html>"},
 		{name: "cut json", body: `{"error":{"message":"retired","co`, wantMsg: `{"error":{"message":"retired","co`},

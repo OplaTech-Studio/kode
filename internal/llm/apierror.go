@@ -60,6 +60,10 @@ func NewAPIError(status *httpclient.StatusError, model string) *APIError {
 // the message.
 func ParseAPIErrorBody(body string) (message, param, code string) {
 	body = strings.TrimSpace(body)
+	var list []json.RawMessage // Google may answer a streaming call with a list of one error
+	if json.Unmarshal([]byte(body), &list) == nil && len(list) == 1 {
+		body = string(list[0])
+	}
 	var parsed struct {
 		Error   json.RawMessage `json:"error"`
 		Message json.RawMessage `json:"message"`
