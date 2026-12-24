@@ -332,6 +332,10 @@ type Editor struct {
 	rawRestore func()
 
 	agents agentPanel
+	// asking counts the questions that need the input, and stepAside has the
+	// prompt that waits for the user let go of it.
+	asking    int
+	stepAside func()
 	// activity answers ctrl+o with sub-agent details; set by NewPrompter.
 	activity *Activity
 
@@ -645,21 +649,6 @@ func (e *Editor) SetFullscreen(ctx context.Context, on bool) error {
 	e.pumpMu.Unlock()
 	e.startPump()
 	return nil
-}
-
-// lockInput takes the input for a prompt, stopping the fullscreen pump first.
-// pumpMu stays held until inputMu is taken, so no new pump can slip in.
-func (e *Editor) lockInput() {
-	e.pumpMu.Lock()
-	e.stopPumpLocked()
-	e.inputMu.Lock()
-	e.pumpMu.Unlock()
-}
-
-// unlockInput releases the input and, in fullscreen, hands it to the pump.
-func (e *Editor) unlockInput() {
-	e.inputMu.Unlock()
-	e.startPump()
 }
 
 func (e *Editor) stopPumpLocked() {
@@ -988,12 +977,6 @@ func (t *OSTerminal) Size() (cols, rows int, err error) {
 	return w, h, nil
 }
 
-// ReadLine reads one user submission (single-line or multi-line via bracketed paste).
-// Images attached to it are collected with TakeImages.
-func (e *Editor) ReadLine(ctx context.Context, prompt string) (string, error) {
-	return e.readLine(ctx, prompt, false)
-}
-
 // TakeImages returns the images whose "[Image #N]" placeholders are still in
 // the line the last ReadLine returned, in placeholder order, and forgets them.
 // Images whose placeholder was deleted are dropped.
@@ -1022,8 +1005,8 @@ func (e *Editor) TakeBash() bool {
 var promptSGR = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
 func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (string, error) {
-	e.lockInput()
-	defer e.unlockInput()
+	e.takeInput()
+	defer e.giveInput()
 
 	e.src.ctx = ctx
 	e.mu.Lock()
