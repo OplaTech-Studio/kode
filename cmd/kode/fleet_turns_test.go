@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -411,4 +413,51 @@ func TestAPasteEndsWithTheTerminalItCameFrom(t *testing.T) {
 	r.waitAsked("half a paste\nand more typed later")
 	a.typed <- pressLeft
 	a.leaves()
+}
+
+// A message for a session that a replaced kode still runs is not read before the
+// next start, and whoever sent it is told how to get there.
+func TestAMessageForAnotherVersionIsKeptAndSaysSo(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	row, release := r.comingUp(0)
+	self, err := procgroup.Inspect(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp("", "kv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Read(make([]byte, 1<<10))
+			_, _ = conn.Write(append([]byte{'R', 0, 0, 0, 13}, `{"version":0}`...))
+			_ = conn.Close()
+		}
+	}()
+	if err := r.s.store.Up(t.Context(), row.ID, fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: ln.Addr().String(), Key: "key"}); err != nil {
+		t.Fatal(err)
+	}
+	err = r.s.send(t.Context(), r.row(row.ID), fleet.Message{Text: "hello"})
+	if err == nil || !strings.Contains(err.Error(), "kept for the next start") || !strings.Contains(err.Error(), "kode respawn "+row.ID) {
+		t.Errorf("sent: %v", err)
+	}
+	if n, err := r.s.store.Waiting(t.Context(), row.ID); n != 2 || err != nil { // with its first one
+		t.Errorf("%d messages wait, %v", n, err)
+	}
+	release()
+	if err := r.s.store.Down(t.Context(), row.ID); err != nil {
+		t.Fatal(err)
+	}
 }

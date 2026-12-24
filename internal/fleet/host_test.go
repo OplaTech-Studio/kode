@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -344,5 +345,62 @@ func TestTheNextProcessRemovesTheSocketOfTheOneBefore(t *testing.T) {
 	removeSocket(other)
 	if _, err := os.Stat(other); err != nil {
 		t.Error("a file of somebody else is gone")
+	}
+}
+
+// Two versions of kode can meet when it is replaced while sessions run. Each
+// client says what helps, whatever the other side knows about it.
+func TestAnotherVersionIsNamed(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		theirs int
+		says   string
+	}{
+		"older": {protocolVersion - 1, "kode respawn a1"},
+		"newer": {protocolVersion + 1, "start this one again"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir, err := os.MkdirTemp("", "kv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = ln.Close() }()
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					var hi hello
+					_ = readFirst(conn, frameHello, &hi)
+					_ = writeJSONFrame(conn, frameReply, reply{Version: tc.theirs, Error: "something it says"})
+					_ = conn.Close()
+				}
+			}()
+			err = AskToLook(t.Context(), Session{ID: "a1", socket: ln.Addr().String(), key: "key"})
+			if _, ok := errors.AsType[*OtherVersionError](err); !ok || !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("it says %v, want %q", err, tc.says)
+			}
+		})
+	}
+	// The session refuses, too, as an old client would not know better.
+	r := newRig(t)
+	conn, err := net.Dial("unix", r.host.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	var re reply
+	if err := errors.Join(writeJSONFrame(conn, frameHello, hello{Version: protocolVersion + 1, Key: r.host.Key, Ask: askStop}), readFirst(conn, frameReply, &re)); err != nil {
+		t.Fatal(err)
+	}
+	if re.Version != protocolVersion || !strings.Contains(re.Error, "kode respawn") {
+		t.Errorf("it answers %+v", re)
 	}
 }

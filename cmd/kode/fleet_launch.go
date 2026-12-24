@@ -131,6 +131,9 @@ func (s *supervisor) startProcess(ctx context.Context, row fleet.Session) error 
 	_, err = procgroup.StartDetached(ctx, procgroup.Spec{
 		Path: exe, Args: []string{sessionCommand, row.ID}, Dir: dir, Env: env.Keep,
 	}, log, config.SecretsFDEnv, env.Payload)
+	if errors.Is(err, os.ErrNotExist) {
+		err = fmt.Errorf("this kode was moved or removed while it ran, start it again: %w", err)
+	}
 	if err != nil {
 		return errors.Join(err, s.store.NotLaunched(ctx, row.ID))
 	}
@@ -150,7 +153,8 @@ func (s *supervisor) openLog(id string) (*os.File, error) {
 	return os.OpenFile(s.logPath(id), flags, 0o600)
 }
 
-// run makes sure that a process has the session and can be reached.
+// run makes sure that a process has the session and can be reached. With a
+// fleet.OtherVersionError one has it, and only its end can be asked for.
 func (s *supervisor) run(ctx context.Context, id string) (fleet.Session, error) {
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
@@ -162,6 +166,9 @@ func (s *supervisor) run(ctx context.Context, id string) (fleet.Session, error) 
 		}
 		if row.Alive {
 			err := fleet.AskToLook(ctx, row)
+			if _, other := errors.AsType[*fleet.OtherVersionError](err); other {
+				return row, err
+			}
 			if _, refused := errors.AsType[*fleet.RefusedError](err); err == nil || refused {
 				return row, nil
 			}
@@ -307,7 +314,7 @@ func (s *supervisor) signal(ctx context.Context, id string, sig syscall.Signal) 
 // turn: between two steps, or in the middle of one that takes too long.
 func (s *supervisor) yield(ctx context.Context, row fleet.Session) error {
 	row, err := s.run(ctx, row.ID)
-	if err != nil {
+	if _, other := errors.AsType[*fleet.OtherVersionError](err); err != nil && !other {
 		return err
 	}
 	if fleet.AskToYield(ctx, row) == nil {

@@ -21,6 +21,20 @@ type RefusedError struct{ Why string }
 
 func (e *RefusedError) Error() string { return e.Why }
 
+// OtherVersionError is returned for a session that runs in a kode which speaks
+// another protocol, as after kode was replaced while the session ran.
+type OtherVersionError struct {
+	ID    string
+	Newer bool // than this one
+}
+
+func (e *OtherVersionError) Error() string {
+	if e.Newer {
+		return "session " + e.ID + " runs in a newer kode than this one: leave and start this one again"
+	}
+	return "session " + e.ID + " runs in an older kode: kode respawn " + e.ID + " starts it in this one, and it goes on with what it does"
+}
+
 // ask connects to a session and asks one thing of it.
 func ask(ctx context.Context, s Session, hi hello) (net.Conn, error) {
 	if s.socket == "" {
@@ -37,6 +51,10 @@ func ask(ctx context.Context, s Session, hi hello) (net.Conn, error) {
 	if err := errors.Join(writeJSONFrame(conn, frameHello, hi), readFirst(conn, frameReply, &re)); err != nil {
 		_ = conn.Close()
 		return nil, fmt.Errorf("%w: %w", ErrNotRunning, err)
+	}
+	if re.Version != protocolVersion {
+		_ = conn.Close()
+		return nil, &OtherVersionError{ID: s.ID, Newer: re.Version > protocolVersion}
 	}
 	if re.Error != "" {
 		_ = conn.Close()
