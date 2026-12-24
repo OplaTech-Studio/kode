@@ -11,6 +11,7 @@ import (
 
 	"mvdan.cc/sh/v3/syntax"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
@@ -185,10 +186,28 @@ func (c *pathChecker) grantableReadDir(p string) (string, bool) {
 			return "", false
 		}
 	}
-	if hasHiddenSegment(unp) {
+	if hasHiddenSegment(unp) || c.touchesSecrets(canon) {
 		return "", false
 	}
 	return canon, true
+}
+
+// touchesSecrets reports whether dir holds, or lies in, a place under the home
+// directory that the sandbox hides. read_file runs outside the sandbox, so a
+// grant of such a directory would open it.
+func (c *pathChecker) touchesSecrets(dir string) bool {
+	within := func(outer, p string) bool {
+		g, err := pathguard.New(outer, "")
+		if err != nil {
+			return false // not there
+		}
+		loc, err := g.Locate(p)
+		return err != nil || loc.InWorktree
+	}
+	return slices.ContainsFunc(config.HomeSecrets, func(rel string) bool {
+		secret := filepath.Join(c.home, filepath.FromSlash(rel))
+		return within(secret, dir) || within(dir, secret)
+	})
 }
 
 func hasHiddenSubpath(root, abs string) bool {

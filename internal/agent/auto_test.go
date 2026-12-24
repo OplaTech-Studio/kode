@@ -141,7 +141,7 @@ func TestAutoModeAllowReadDirSharesSessionGrantAndBlocksSecrets(t *testing.T) {
 	worktree := filepath.Join(base, "repo")
 	notes := filepath.Join(base, "notes")
 	hidden := filepath.Join(notes, ".secret")
-	for _, dir := range []string{worktree, hidden} {
+	for _, dir := range []string{filepath.Join(worktree, "sub"), hidden, filepath.Join(base, "Library", "Keychains")} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -178,8 +178,33 @@ func TestAutoModeAllowReadDirSharesSessionGrantAndBlocksSecrets(t *testing.T) {
 	if plan := auth.EvaluateShell("cat " + hiddenFile); plan.Decision == agent.DecisionAllow {
 		t.Errorf("hidden file inside granted dir was allowed: %+v", plan)
 	}
-	// Sensitive/root directories cannot be granted.
-	for _, bad := range []string{"/", base, filepath.Join(base, ".kode"), hidden} {
+	// The offer names the directory the command reads, or there is none.
+	auth.UserSaid("notes, and my Library")
+	for cmd, want := range map[string]string{
+		"cat ~/notes/.secret/token.txt":               "",
+		"ls ~/Library":                                "",
+		"cat " + base + "/Library/Keychains/login.db": "",
+		"cd sub && cat ../../notes/design.md":         "",
+	} {
+		if plan := auth.EvaluateShell(cmd); plan.AllowReadDir != want {
+			t.Errorf("%q offers %q, want %q", cmd, plan.AllowReadDir, want)
+		}
+	}
+	fresh, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell: "zsh", Config: config.PermissionsConfig{DefaultMode: "auto"}, WorktreeRoot: worktree,
+		HomeKodeDir: filepath.Join(base, ".kode"), SandboxAvailable: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.UserSaid("notes")
+	if plan := fresh.EvaluateShell("cat ~/notes/design.md"); plan.AllowReadDir != notes {
+		t.Errorf("cat ~/notes/design.md offers %q, want %q", plan.AllowReadDir, notes)
+	}
+	// Sensitive/root directories cannot be granted, nor one that holds what the
+	// sandbox hides: read_file runs outside the sandbox.
+	library := filepath.Join(base, "Library")
+	for _, bad := range []string{"/", base, filepath.Join(base, ".kode"), hidden, library, filepath.Join(library, "Keychains")} {
 		if err := auth.AllowReadDir(bad); err == nil {
 			t.Errorf("AllowReadDir(%q) succeeded, want error", bad)
 		}

@@ -63,29 +63,13 @@ type Status struct {
 	Coverage string
 }
 
-// homeSecrets are credential stores, shell and REPL histories, and other
-// tools' state under the user's home that a sandboxed command never needs to
-// read. Paths that do not exist cost one inert rule. Each entry is matched as a
-// subpath, so a file name such as .netrc covers that file only.
-var homeSecrets = []string{
-	".kode", ".ssh", ".aws", ".gnupg", ".netrc", ".git-credentials",
-	".docker", ".kube", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pypirc",
-	".gem/credentials", ".m2/settings.xml", ".cargo/credentials", ".cargo/credentials.toml",
-	".terraform.d", ".vault-token", ".pgpass", ".my.cnf", ".azure",
-	".config/gh", ".config/op", ".config/gcloud",
-	".codex", ".claude", ".gemini",
-	".zsh_history", ".bash_history", ".local/share/fish/fish_history", ".python_history",
-	".node_repl_history", ".psql_history", ".mysql_history", ".lesshst",
-	"Library/Application Support", "Library/Cookies", "Library/Keychains", "Library/Mail", "Library/Messages",
-}
-
-// homeReadOnly are paths inside homeSecrets that toolchains read: Go keeps
+// homeReadOnly are paths inside config.HomeSecrets that toolchains read: Go keeps
 // `go env -w` settings (GOPRIVATE, GOFLAGS, GOTOOLCHAIN) there.
 var homeReadOnly = []string{"Library/Application Support/go/env"}
 
 // DefaultPolicy constructs the baseline sandbox policy for ws: writes confined to
 // WorktreeRoot and ws.SandboxTmpDir, kode's logs (ws.TmpDir) read-only,
-// credential stores and histories under the home directory (homeSecrets)
+// credential stores and histories under the home directory (config.HomeSecrets)
 // unreadable and unwritable, and network disabled unless allowNetwork is true.
 func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
 	var deny []string
@@ -102,7 +86,7 @@ func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
 		readOnly = append(readOnly, ws.TmpDir)
 	}
 	if ws.UserHomeDir != "" {
-		for _, rel := range homeSecrets {
+		for _, rel := range config.HomeSecrets {
 			addUnique(filepath.Join(ws.UserHomeDir, filepath.FromSlash(rel)))
 		}
 		for _, rel := range homeReadOnly {

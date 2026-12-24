@@ -622,7 +622,12 @@ func (e *evaluation) recordReadDir(p string, partial bool, through string) {
 	if e.refuse || partial || through != "" {
 		return
 	}
-	if dir, ok := e.paths.grantableReadDir(p); ok {
+	// After a cd a relative path may be one of several files; offer none then.
+	from := e.paths.from(p)
+	if len(from) != 1 {
+		return
+	}
+	if dir, ok := e.paths.grantableReadDir(from[0]); ok {
 		e.readDir = dir
 	}
 }
