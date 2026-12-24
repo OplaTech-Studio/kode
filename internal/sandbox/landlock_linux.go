@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
+	llsyscall "github.com/landlock-lsm/go-landlock/landlock/syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
@@ -108,11 +109,13 @@ func applyLandlock(policy Policy) error {
 	}
 	// Read-only paths inside a denied dir (kode's logs), and a task worktree
 	// under ~/.kode whose root directory would otherwise not be listable.
-	readBack := slices.Clone(policy.ReadOnlyPaths)
+	var rules []landlock.Rule
 	if wt, err := CanonicalPath(policy.WorktreeRoot); err == nil && underAny(wt, canonDenies) {
-		readBack = append(readBack, wt)
+		dirs, files := readableBelow(wt, canonDenies)
+		roDirs, roFiles = append(roDirs, dirs...), append(roFiles, files...)
+		rules = append(rules, landlock.PathAccess(landlock.AccessFSSet(llsyscall.AccessFSReadDir), wt).IgnoreIfMissing())
 	}
-	for _, p := range readBack {
+	for _, p := range policy.ReadOnlyPaths {
 		cp, err := CanonicalPath(p)
 		if err != nil {
 			continue
@@ -124,7 +127,6 @@ func applyLandlock(policy Policy) error {
 		}
 	}
 
-	var rules []landlock.Rule
 	if len(roDirs) > 0 {
 		rules = append(rules, landlock.RODirs(roDirs...).IgnoreIfMissing())
 	}
@@ -164,6 +166,15 @@ func applyLandlock(policy Policy) error {
 		cfg.HandledAccessNet = 0
 	}
 	return cfg.BestEffort().Restrict(rules...)
+}
+
+// readableBelow grants the reading of dir where part of it is denied. dir is
+// itself in a denied directory, as a task worktree is below ~/.kode. Links are
+// left out: they may lead out of dir.
+func readableBelow(dir string, canonDenies []string) (dirs, files []string) {
+	inside := slices.DeleteFunc(slices.Clone(canonDenies), func(d string) bool { return !underAny(d, []string{dir}) || d == dir })
+	addGrants(dir, true, inside, &dirs, &files)
+	return dirs, files
 }
 
 // collectAllowedReadPaths expands directory trees that contain a denied descendant

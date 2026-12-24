@@ -70,6 +70,25 @@ type CompactionModelProvider interface {
 	RecordUsage(spec config.ModelSpec, usage llm.TokenUsage)
 }
 
+// countingProvider tells count too what the requests of a compaction used.
+type countingProvider struct {
+	CompactionModelProvider
+	count func(usage llm.TokenUsage, costUSD float64)
+}
+
+func (p countingProvider) RecordUsage(spec config.ModelSpec, usage llm.TokenUsage) {
+	p.CompactionModelProvider.RecordUsage(spec, usage)
+	if p.count != nil {
+		p.count(usage, llm.CostUSD(spec, usage))
+	}
+}
+
+// FailOver implements FailoverRouter for a provider that does.
+func (p countingProvider) FailOver(failed config.ModelSpec, err error, images bool) bool {
+	fr, ok := p.CompactionModelProvider.(FailoverRouter)
+	return ok && fr.FailOver(failed, err, images)
+}
+
 // BudgetActionKind classifies what maintenance (if any) ran on conversation history.
 type BudgetActionKind uint8
 

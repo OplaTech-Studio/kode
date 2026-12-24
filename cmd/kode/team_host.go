@@ -116,7 +116,7 @@ func (h *teamHost) Open(ctx context.Context, m team.Member, tools func(agent.Too
 			}
 			conflict = err
 		}
-		spec.Worktree, spec.Bounds.Owns = true, append([]string{}, m.Spec.Owns...)
+		spec.Worktree, spec.Bounds.Refuse = true, agent.OwnedOnly(m.Spec.Owns)
 	}
 	am, err := h.app.Subagents.OpenMember(ctx, spec)
 	if err != nil {
@@ -206,11 +206,10 @@ func (h *teamHost) HandIn(ctx context.Context, m team.Member) ([]string, error) 
 	if tree == nil {
 		return nil, nil
 	}
-	var may func(string) bool
-	if len(m.Spec.Owns) > 0 {
-		may = agent.Bounds{Owns: m.Spec.Owns}.MayChange
+	if len(m.Spec.Owns) == 0 {
+		return tree.Submit(ctx, m.Name, nil)
 	}
-	return tree.Submit(ctx, m.Name, may)
+	return tree.Submit(ctx, m.Name, agent.OwnedOnly(m.Spec.Owns))
 }
 
 // CatchUp implements team.Host.

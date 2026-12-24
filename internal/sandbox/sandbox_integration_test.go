@@ -142,3 +142,56 @@ func TestOSSandboxBlocksOutsideWritesSecretReadsAndNetwork(t *testing.T) {
 		t.Errorf("expected outbound TCP connect to 127.0.0.1:%d to be blocked when AllowNetwork=false", port)
 	}
 }
+
+// A worktree of a sub-agent is below ~/.kode, which is hidden as a whole, and
+// what is forbidden to the agent is hidden in the worktree again.
+func TestOSSandboxHidesPartsOfAWorktreeInAHiddenDirectory(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	kodeHome := filepath.Join(base, ".kode")
+	worktree := filepath.Join(kodeHome, "worktrees", "w")
+	for file, text := range map[string]string{
+		filepath.Join(kodeHome, ".env"): "TOP", filepath.Join(worktree, "secret.txt"): "TOP", filepath.Join(worktree, "src", "deep", "answer.txt"): "TOP",
+		filepath.Join(worktree, "a.txt"): "a", filepath.Join(worktree, "src", "deep", "b.txt"): "b", filepath.Join(worktree, "src", "c.txt"): "c",
+	} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(kodeHome, filepath.Join(worktree, "up")); err != nil {
+		t.Fatal(err)
+	}
+	policy := sandbox.DefaultPolicy(config.WorkspacePaths{
+		UserHomeDir: base, HomeDir: kodeHome, WorktreeRoot: worktree,
+		HiddenPaths: []string{filepath.Join(worktree, "secret.txt"), filepath.Join(worktree, "src", "deep", "answer.txt")},
+	}, false)
+	run := func(command string) string {
+		spec, err := sandbox.Wrap(self, procgroup.Spec{Path: "zsh", Args: []string{"-c", command}, Dir: worktree, Env: []string{"PATH=/usr/bin:/bin"}}, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := procgroup.Run(context.Background(), spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(res.Stdout)
+	}
+	if got := run("cat a.txt src/c.txt src/deep/b.txt; ls | head -1; echo new >> src/c.txt; tail -1 src/c.txt"); got != "a\nc\nb\na.txt\nnew\n" {
+		t.Errorf("the rest of the worktree: %q", got)
+	}
+	for _, command := range []string{"cat secret.txt", "cat src/deep/answer.txt", "cat up/.env", "cat up/worktrees/w/secret.txt", "grep -rh TOP .", "echo x > secret.txt; cat secret.txt"} {
+		if got := run(command + " 2>/dev/null"); strings.Contains(got, "TOP") || strings.Contains(got, "x") {
+			t.Errorf("%s: %q", command, got)
+		}
+	}
+}

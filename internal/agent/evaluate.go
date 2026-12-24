@@ -20,6 +20,7 @@ type evaluation struct {
 	paths *pathChecker
 
 	denyPaths  []string
+	forbids    bool                     // the bounds of the agent forbid paths
 	readDenial func(path string) string // why reading path is blocked, or ""
 	// moved is set once the deny scan is past a cd.
 	moved bool
@@ -58,15 +59,15 @@ func unsafeVerdict(reason string) leafVerdict {
 // EvaluateShell parses cmd with mvdan.cc/sh/v3/syntax, enforces deny rules on
 // every call in the AST, splits compound commands and judges each simple
 // command against the ask and allow rules and the built-in allowlists.
-func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
+func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
+	defer a.keepInBounds(&decided)
 	if a.readOnly {
 		return ShellPlan{Decision: DecisionDeny, Reason: "shell execution is disabled for read-only sub-agent"}
 	}
 	a.session.mu.RLock()
-	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, shell: a.shell}
+	e := &evaluation{mode: a.modeLocked(), deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, forbids: len(a.bounds.Forbidden) > 0, shell: a.shell}
 	said := a.session.said
 	a.session.mu.RUnlock()
-	e.denyPaths = slices.Concat(e.denyPaths, a.bounds.Forbidden)
 	if len(a.extraDeny) > 0 {
 		e.deny = slices.Concat(e.deny, a.extraDeny)
 	}
@@ -80,11 +81,11 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		return ShellPlan{Decision: DecisionAsk, Reason: "shell syntax requires manual review"}
 	}
 
-	e.readDenial = func(p string) string { return a.readDenial(p, e.denyPaths, e.deny) }
+	e.readDenial = func(p string) string { return cmp.Or(a.forbidden(p), a.readDenial(p, e.denyPaths, e.deny)) }
 	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
-	deniedReason, nearDeny := e.scanDeny(prog, 0)
+	deniedReason, nearDeny := e.scanRules(prog)
 	if deniedReason != "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
 	}

@@ -11,6 +11,8 @@ import (
 // of a team.
 type MemberSpec struct {
 	Name string
+	// Once says that it is asked one thing only and then has ended.
+	Once bool
 	// Def is how it works: a definition of the user's or one made for it.
 	Def    CustomAgent
 	Bounds Bounds
@@ -42,7 +44,7 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 	var auth *Authorizer
 	readOnly := spec.Def.ReadOnly
 	if parent := s.opts.ParentAuthorizer; parent != nil {
-		readOnly = readOnly || parent.Mode() == ModePlan
+		readOnly = readOnly || parent.WithBounds(spec.Bounds).Mode() == ModePlan
 		auth = parent.NarrowChild(readOnly, nil).WithBounds(spec.Bounds)
 	}
 	place, refused := s.openTaskPlace(ctx, &taskRun{name: spec.Name, isolated: spec.Worktree, worktree: spec.Reopen}, auth)
@@ -102,7 +104,7 @@ func (m *Member) Run(ctx context.Context, prompt string, take func() []string) (
 		}
 	}
 	out, err := m.loop.RunTurn(ctx, prompt, hooks)
-	r.finish(childOutcome{TurnOutcome: out}, err, true)
+	r.finish(childOutcome{TurnOutcome: out}, err, !m.spec.Once)
 	return out, err
 }
 

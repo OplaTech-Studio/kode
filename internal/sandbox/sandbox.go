@@ -85,6 +85,9 @@ func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
 	}
 
 	addUnique(ws.HomeDir)
+	for _, p := range ws.HiddenPaths {
+		addUnique(p)
+	}
 	var readOnly []string
 	if strings.TrimSpace(ws.TmpDir) != "" {
 		readOnly = append(readOnly, ws.TmpDir)
@@ -345,7 +348,7 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 	if err := writeSBPLRule(&b, "allow file-read* file-write*", "subpath", tmpDirs); err != nil {
 		return "", err
 	}
-	if err := writeSeatbeltEntries(&b, slices.Concat(writable, tmpDirs), policy.GitIndexDir); err != nil {
+	if err := writeSeatbeltEntries(&b, slices.Concat(writable, tmpDirs, above(canonDenies, writable)), policy.GitIndexDir); err != nil {
 		return "", err
 	}
 
@@ -355,8 +358,20 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 	return b.String(), nil
 }
 
+// above are the directories between the writable roots and what is denied in them.
+// Rules name paths, so what is denied has to stay at its own.
+func above(denies, writable []string) (dirs []string) {
+	for _, d := range denies {
+		for dir := filepath.Dir(d); underAny(dir, writable) && !slices.Contains(writable, dir) && !slices.Contains(dirs, dir); dir = filepath.Dir(dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
 // writeSeatbeltEntries says which entries themselves a command may replace: none
-// of the writable roots, and the index in gitIndexDir.
+// of the writable roots or of the directories above something denied, and the
+// index in gitIndexDir.
 //
 // A subpath grant covers the directory itself. The next profile names it by
 // path again, so a command that put a link in its place would open what the

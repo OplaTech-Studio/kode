@@ -45,6 +45,9 @@ type WorkspacePaths struct {
 	// outside WorktreeRoot (shared objects and refs, and its own gitdir), which a
 	// sandboxed command needs to write for git add and git commit.
 	GitWritePaths []string
+	// HiddenPaths are files and directories of the worktree that sandboxed
+	// commands can neither read nor write: those forbidden to an agent.
+	HiddenPaths []string
 	// GitIndexDir is the admin directory of a linked worktree in which sandboxed
 	// commands may write the index and nothing else, so that git can take back
 	// a change to a file but not commit or move a ref. "" for none.

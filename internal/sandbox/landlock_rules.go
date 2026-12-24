@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 )
 
 // The Landlock rule builders live in a file without a build tag so they can be
@@ -83,33 +82,29 @@ func landlockWritablePaths(worktree string, canonDenies []string) (dirs, files [
 				addGitDirWritePaths(p, &dirs, &files)
 			}
 		default:
-			addWritablePath(p, e.IsDir(), canonDenies, &dirs, &files)
+			addGrants(p, e.IsDir(), canonDenies, &dirs, &files)
 		}
 	}
 	return dirs, files
 }
 
-func addWritablePath(p string, isDir bool, canonDenies []string, dirs, files *[]string) {
-	if slices.Contains(canonDenies, p) {
-		return
-	}
-	for _, d := range canonDenies {
-		if strings.HasPrefix(d, p+string(filepath.Separator)) {
-			entries, err := os.ReadDir(p)
-			if err != nil {
-				return
-			}
-			for _, e := range entries {
-				if e.Type()&fs.ModeSymlink == 0 {
-					addWritablePath(filepath.Join(p, e.Name()), e.IsDir(), canonDenies, dirs, files)
-				}
-			}
+// addGrants grants p, or what is below it when something there is denied.
+func addGrants(p string, isDir bool, canonDenies []string, dirs, files *[]string) {
+	switch {
+	case slices.Contains(canonDenies, p):
+	case slices.ContainsFunc(canonDenies, func(d string) bool { return underAny(d, []string{p}) }):
+		entries, err := os.ReadDir(p)
+		if err != nil {
 			return
 		}
-	}
-	if isDir {
+		for _, e := range entries {
+			if e.Type()&fs.ModeSymlink == 0 {
+				addGrants(filepath.Join(p, e.Name()), e.IsDir(), canonDenies, dirs, files)
+			}
+		}
+	case isDir:
 		*dirs = append(*dirs, p)
-	} else {
+	default:
 		*files = append(*files, p)
 	}
 }

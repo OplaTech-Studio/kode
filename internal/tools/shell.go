@@ -170,17 +170,17 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		}
 	}
 
-	childEnv := withChildTmpDir(config.ChildEnv(t.state.cfg), t.state.ws.SandboxTmpDir)
+	env := childEnv(t.state.cfg, t.state.ws)
 	var spec procgroup.Spec
 	if useDirectArgv {
 		spec = procgroup.Spec{
 			Path: plan.DirectArgv[0],
 			Args: plan.DirectArgv[1:],
 			Dir:  t.state.ws.WorktreeRoot,
-			Env:  childEnv,
+			Env:  env,
 		}
 	} else {
-		spec = procgroup.DefaultShell().Spec(cmdStr, t.state.ws.WorktreeRoot, childEnv)
+		spec = procgroup.DefaultShell().Spec(cmdStr, t.state.ws.WorktreeRoot, env)
 	}
 
 	var policy *sandbox.Policy
@@ -293,6 +293,55 @@ func (r *Registry) RunUserCommand(ctx context.Context, cmd string) (UserCommand,
 	// Not the registered tool: taking bash away from the model leaves the
 	// user's own commands alone.
 	return (&shellTool{state: r.fsState}).runUser(ctx, cmd, r.truncator)
+}
+
+// CheckCommand is a command that kode runs for itself, to see whether what its
+// agents did is right.
+type CheckCommand struct {
+	Command string
+	// Workspace is where it runs: a worktree of the session's repository.
+	Workspace config.WorkspacePaths
+	// Asker is on whose behalf the user is asked, where its mode makes it ask.
+	// Without one the user has agreed to the command already.
+	Asker   *AgentContext
+	Network bool
+	Timeout time.Duration
+}
+
+// RunCheck runs a command, never outside the OS sandbox. A command that fails or
+// takes too long is a result and no error.
+func (r *Registry) RunCheck(ctx context.Context, c CheckCommand) (exitCode int, output string, err error) {
+	st := r.fsState
+	if !st.sandboxStatus.Available {
+		return 0, "", errors.New("there is no OS sandbox to run commands in")
+	}
+	if c.Asker != nil {
+		plan := c.Asker.Authorizer.EvaluateShell(c.Command)
+		if plan.Decision == agent.DecisionDeny {
+			return 0, "", errors.New("command denied by policy: " + plan.Reason)
+		}
+		if c.Network = false; plan.Decision == agent.DecisionAsk {
+			denied, err := (&shellTool{state: st}).approveShellCommand(ctx, *c.Asker, c.Command, plan, false, false)
+			if denied != nil {
+				err = errors.New(denied.Content)
+			}
+			if err != nil {
+				return 0, "", err
+			}
+			c.Network = plan.NeedsNetwork
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+	spec := procgroup.DefaultShell().Spec(c.Command, c.Workspace.WorktreeRoot, childEnv(st.cfg, c.Workspace))
+	spec.KeepEnds = true
+	policy := sandbox.DefaultPolicy(c.Workspace, c.Network)
+	res, err := st.runner(ctx, spec, &policy)
+	output = strings.TrimSpace(string(res.Stdout) + "\n" + string(res.Stderr))
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return -1, output + fmt.Sprintf("\n[stopped after %s]", c.Timeout), nil
+	}
+	return res.ExitCode, output, err
 }
 
 // outputCutNote follows output that was too long to keep in memory.

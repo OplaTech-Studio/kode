@@ -117,8 +117,8 @@ type TurnHooks struct {
 	OnToolStart    func(ev ToolEvent)
 	OnToolDone     func(ev ToolEvent, res ToolResult)
 	OnBudgetAction func(action BudgetAction)
-	// OnUsage reports what each model request of the turn used, and its cost
-	// where the price is known.
+	// OnUsage reports what each model request of the turn used, those that shorten
+	// the conversation included, and its cost where the price is known.
 	OnUsage func(usage llm.TokenUsage, costUSD float64)
 	// OnReply reports the text of each reply of a sub-agent once it is whole.
 	OnReply func(text string)
@@ -998,7 +998,7 @@ func (l *Loop) shrink(ctx context.Context, prefix PrefixSnapshot, history []llm.
 	if l.session.disableAutoBudget {
 		return history, false, nil
 	}
-	shorter, action, err := l.session.budget.maybeMaintain(ctx, prefix, history, spec.ContextWindow, l.router, l.lifecycle)
+	shorter, action, err := l.session.budget.maybeMaintain(ctx, prefix, history, spec.ContextWindow, countingProvider{l.router, hooks.OnUsage}, l.lifecycle)
 	if err != nil {
 		return history, false, err
 	}

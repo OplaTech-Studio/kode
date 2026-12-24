@@ -88,12 +88,18 @@ func TestFailoverCompactsForTheSmallerModel(t *testing.T) {
 	}
 	client.asked, client.down = nil, []string{"main"}
 	var actions []agent.BudgetAction
-	out, err := loop.RunTurn(context.Background(), "go on", agent.TurnHooks{OnBudgetAction: func(a agent.BudgetAction) { actions = append(actions, a) }})
+	counted := 0
+	out, err := loop.RunTurn(context.Background(), "go on", agent.TurnHooks{
+		OnBudgetAction: func(a agent.BudgetAction) { actions = append(actions, a) }, OnUsage: func(llm.TokenUsage, float64) { counted++ },
+	})
 	if err != nil || out.FinalMessage.Content != "answer from small" {
 		t.Fatalf("%+v, %v", out, err)
 	}
 	if want := []string{"main", "small", "small"}; !slices.Equal(client.asked, want) || len(actions) == 0 {
 		t.Errorf("asked %v with budget actions %+v, want %v with a compaction", client.asked, actions, want)
+	}
+	if counted != 2 {
+		t.Errorf("the usage of %d requests was reported, want that of the compaction and of the answer", counted)
 	}
 }
 

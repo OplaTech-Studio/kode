@@ -322,6 +322,13 @@ func (a *Authorizer) Mode() Mode {
 	}
 	a.session.mu.RLock()
 	defer a.session.mu.RUnlock()
+	return a.modeLocked()
+}
+
+func (a *Authorizer) modeLocked() Mode {
+	if a.bounds.Mode != nil {
+		return a.bounds.Mode.get()
+	}
 	return a.session.mode
 }
 
@@ -353,6 +360,10 @@ func (a *Authorizer) CycleMode() Mode {
 func (a *Authorizer) EnableAcceptEdits() error {
 	if a.readOnly {
 		return ErrSubagentCannotWidenPolicy
+	}
+	if a.bounds.Mode != nil {
+		a.bounds.Mode.acceptEdits()
+		return nil
 	}
 	a.session.mu.Lock()
 	defer a.session.mu.Unlock()
@@ -397,12 +408,11 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 	denyPaths := a.session.denyPaths
 	denyRules := a.session.denyRules
 	a.session.mu.RUnlock()
-	denyPaths = slices.Concat(denyPaths, a.bounds.Forbidden)
 	if len(a.extraDeny) > 0 {
 		denyRules = slices.Concat(denyRules, a.extraDeny)
 	}
 
-	if reason := a.readDenial(targetPath, denyPaths, denyRules); reason != "" {
+	if reason := cmp.Or(a.forbidden(targetPath), a.readDenial(targetPath, denyPaths, denyRules)); reason != "" {
 		return DecisionDeny, reason
 	}
 	return DecisionAllow, ""
@@ -605,8 +615,8 @@ func (a *Authorizer) SetMode(mode Mode) error {
 		return ErrSubagentCannotWidenPolicy
 	}
 	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
 	a.session.mode = mode
-	a.session.mu.Unlock()
 	return nil
 }
 
@@ -698,6 +708,9 @@ func (a *Authorizer) CanPersistDomain() bool {
 // always win, and auto mode still asks unless the domain is explicitly in
 // allow_domains.
 func (a *Authorizer) EvaluateDomain(rawDomain string) (Decision, string) {
+	if a != nil && a.offline() != "" {
+		return DecisionDeny, a.offline()
+	}
 	if a.readOnly {
 		return DecisionDeny, "network access is disabled for read-only sub-agent"
 	}
@@ -822,6 +835,9 @@ func (a *Authorizer) CanPersistMCPTool() bool {
 // deny rules and plan/read-only mode always deny, and default, acceptEdits, and
 // auto modes all ask unless the tool is explicitly in allow_mcp_tools.
 func (a *Authorizer) EvaluateMCPTool(rawTool string) (Decision, string) {
+	if a != nil && a.offline() != "" {
+		return DecisionDeny, a.offline()
+	}
 	if a == nil {
 		return DecisionDeny, "permission authorizer is not configured"
 	}
@@ -834,7 +850,7 @@ func (a *Authorizer) EvaluateMCPTool(rawTool string) (Decision, string) {
 	}
 
 	a.session.mu.RLock()
-	mode := a.session.mode
+	mode := a.modeLocked()
 	allow := a.session.allowMCPTools
 	deny := a.session.denyMCPTools
 	a.session.mu.RUnlock()

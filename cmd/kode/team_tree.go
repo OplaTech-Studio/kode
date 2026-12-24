@@ -370,6 +370,85 @@ func (t *teamTree) Note(agentName string, wrote []string) error {
 	return t.save()
 }
 
+// ResultDir is the worktree with the result, and ResultTree its state.
+func (t *teamTree) ResultDir() string { return t.record.Result.Dir }
+
+// ResultTree names the state of the result; the name stays good.
+func (t *teamTree) ResultTree() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.record.Result.Tree
+}
+
+// Dir is the worktree of an agent, or "" when it has none.
+func (t *teamTree) Dir(agentName string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.record.Places[agentName].Dir
+}
+
+// diffText shows what changed in the result since a state of it.
+func (t *teamTree) diffText(ctx context.Context, since string) (string, error) {
+	res, err := t.app.rawGit(ctx, t.app.Workspace.WorktreeRoot,
+		[]string{"diff-tree", "-r", "-p", "--find-renames", "--no-color", "--no-ext-diff", "--no-textconv", since, t.ResultTree()}, nil)
+	return string(res.Stdout), err
+}
+
+// Fresh is Place with nothing in it but the state of the result.
+func (t *teamTree) Fresh(ctx context.Context, agentName string) (dir string, err error) {
+	if dir, err = t.Place(ctx, agentName); err != nil {
+		if _, conflict := errors.AsType[mergeConflict](err); !conflict {
+			return "", err
+		}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.resetLocked(ctx, agentName, true); err != nil {
+		return "", err
+	}
+	// Files that git ignores are in no state of the tree, and nothing may count
+	// on what another one left.
+	wt, err := t.worktree(dir)
+	if err == nil {
+		_, err = t.app.runGitIn(ctx, wt, "clean", "-ffdXq")
+	}
+	return dir, err
+}
+
+// resetLocked takes back what the agent has not handed in. A git repository that
+// it made may hold more than git shows here, and goes only with all.
+func (t *teamTree) resetLocked(ctx context.Context, agentName string, all bool) error {
+	p := t.record.Places[agentName]
+	wt, err := t.worktree(p.Dir)
+	if err != nil {
+		return err
+	}
+	own, err := t.snapshot(ctx, wt)
+	if err != nil {
+		return err
+	}
+	made, err := t.changed(ctx, p.Tree, own)
+	if err != nil {
+		return err
+	}
+	for _, c := range made {
+		if c.mode != gitlinkMode {
+			continue
+		}
+		if !all {
+			return fmt.Errorf("%s is a git repository of its own; it stays", ui.TermSafe(c.path))
+		}
+		if err := os.RemoveAll(filepath.Join(wt.dir, filepath.FromSlash(c.path))); err != nil {
+			return err
+		}
+	}
+	back, err := t.changed(ctx, own, p.Tree)
+	if err != nil {
+		return err
+	}
+	return t.put(ctx, wt, p.Tree, back)
+}
+
 // Update brings the worktree of an agent to the state of the result and keeps
 // what the agent has not handed in.
 func (t *teamTree) Update(ctx context.Context, agentName string) error {
@@ -441,20 +520,29 @@ func (t *teamTree) updateLocked(ctx context.Context, agentName string) error {
 	return nil
 }
 
-// Submit hands in what the agent changed. may says which paths are its own; an
-// agent without any (nil) hands in nothing, and what its commands left behind
-// is taken back.
-func (t *teamTree) Submit(ctx context.Context, agentName string, may func(path string) bool) (files []string, err error) {
+// notHandedIn is why a submission does not fit the bounds of its agent.
+type notHandedIn []string
+
+func (n notHandedIn) Error() string {
+	return ui.TermSafe(strings.Join(n, "; ")) + ". Put it back with git checkout -- <file>, or remove it when it is new, and hand in the rest"
+}
+
+// Submit hands in what the agent changed. refuse says why a path is not its
+// own; an agent that owns nothing (nil) hands in nothing, and what its commands
+// left behind is taken back. A mergeConflict or notHandedIn is for the agent to
+// resolve, and nothing was handed in then.
+func (t *teamTree) Submit(ctx context.Context, agentName string, refuse func(path string) string) (files []string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	wt, err := t.worktree(t.record.Places[agentName].Dir)
 	if err != nil {
 		return nil, err
 	}
-	if may != nil {
-		if err := t.updateLocked(ctx, agentName); err != nil {
-			return nil, err
-		}
+	if refuse == nil {
+		return nil, t.resetLocked(ctx, agentName, false)
+	}
+	if err := t.updateLocked(ctx, agentName); err != nil {
+		return nil, err
 	}
 	p := t.record.Places[agentName]
 	own, err := t.snapshot(ctx, wt)
@@ -465,19 +553,17 @@ func (t *teamTree) Submit(ctx context.Context, agentName string, may func(path s
 	if err != nil || len(changes) == 0 {
 		return nil, err
 	}
-	if i := slices.IndexFunc(changes, func(c treeChange) bool { return c.mode == gitlinkMode }); i >= 0 {
-		return nil, fmt.Errorf("%s is a git repository of its own, and what is in it cannot be handed in; remove its git directory, or all of it", ui.TermSafe(changes[i].path))
-	}
-	if may == nil {
-		back, err := t.changed(ctx, own, p.Tree)
-		if err != nil {
-			return nil, err
-		}
-		return nil, t.put(ctx, wt, p.Tree, back)
-	}
 	files = pathsOf(changes)
-	if foreign := slices.DeleteFunc(slices.Clone(files), may); len(foreign) > 0 {
-		return nil, fmt.Errorf("%s: changed in your worktree and not yours to change; put them back with git checkout -- <file>, or remove them, or ask the lead for them", ui.TermSafe(strings.Join(foreign, ", ")))
+	var foreign notHandedIn
+	for _, c := range changes {
+		if why := refuse(c.path); why != "" {
+			foreign = append(foreign, why)
+		} else if c.mode == gitlinkMode {
+			foreign = append(foreign, c.path+" is a git repository of its own, and what is in it cannot be handed in: remove its git directory, or all of it")
+		}
+	}
+	if len(foreign) > 0 {
+		return nil, foreign
 	}
 	if open := t.unmerged(wt.dir, files); len(open) > 0 {
 		return nil, mergeConflict(open)
@@ -499,6 +585,26 @@ func (t *teamTree) Submit(ctx context.Context, agentName string, may func(path s
 	t.record.Places[agentName] = p
 	_ = t.setIndex(ctx, wt, own) // it is handed in, whatever git shows the agent
 	return files, t.save()
+}
+
+// PutBack undoes what the agent has done to some files.
+func (t *teamTree) PutBack(ctx context.Context, agentName string, which func(path string) bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p := t.record.Places[agentName]
+	wt, err := t.worktree(p.Dir)
+	if err != nil {
+		return err
+	}
+	own, err := t.snapshot(ctx, wt)
+	if err != nil {
+		return err
+	}
+	back, err := t.changed(ctx, own, p.Tree)
+	if err != nil {
+		return err
+	}
+	return t.put(ctx, wt, p.Tree, slices.DeleteFunc(back, func(c treeChange) bool { return !which(c.path) }))
 }
 
 // unmerged says which files still have the marks of a merge.
@@ -531,6 +637,36 @@ func (t *teamTree) Drop(ctx context.Context, agentName string) error {
 	return t.removeLocked(ctx, agentName)
 }
 
+// Ignored names files that git ignores and that the agent wrote with its tools,
+// or is "".
+func (t *teamTree) Ignored(ctx context.Context, agentName string) (string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p := t.record.Places[agentName]
+	wt, err := t.worktree(p.Dir)
+	if err != nil {
+		return "", err
+	}
+	return t.app.ignoredAmong(ctx, wt, p.Wrote)
+}
+
+// IgnoredBelow is Ignored for all that is in some paths, whoever made it.
+func (t *teamTree) IgnoredBelow(ctx context.Context, agentName string, owned []string) (string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	wt, err := t.worktree(t.record.Places[agentName].Dir)
+	if err != nil || len(owned) == 0 {
+		return "", err
+	}
+	args := []string{"ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z", "--"}
+	for _, p := range owned {
+		p = ":(top,glob)" + strings.ReplaceAll(p, "[", `\[`)
+		args = append(args, p, p+"/**")
+	}
+	found, err := t.app.runGitIn(ctx, wt, args...)
+	return ui.TermSafe(strings.ReplaceAll(strings.Trim(found, "\x00"), "\x00", ", ")), err
+}
+
 // nothingLeft is why the worktree of an agent has to stay, or nil.
 func (t *teamTree) nothingLeft(ctx context.Context, agentName string, p treePlace) error {
 	if err := t.adopt(ctx, p); err != nil { // its agent may not have begun again since kode did
@@ -558,6 +694,16 @@ func (t *teamTree) nothingLeft(ctx context.Context, agentName string, p treePlac
 		return errors.Join(err, fmt.Errorf("%s worked with submodules; its worktree is kept at %s", agentName, p.Dir))
 	}
 	return nil
+}
+
+// Discard removes the worktree of an agent with all that was not handed in.
+func (t *teamTree) Discard(ctx context.Context, agentName string) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if _, ok := t.record.Places[agentName]; !ok {
+		return nil
+	}
+	return t.removeLocked(ctx, agentName)
 }
 
 func (t *teamTree) removeLocked(ctx context.Context, agentName string) error {

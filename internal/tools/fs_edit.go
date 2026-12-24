@@ -297,7 +297,7 @@ func (s *sharedFSState) resolveChange(ctx context.Context, ac AgentContext, rawP
 	if denied != nil {
 		return changeTarget{}, denied
 	}
-	if why := ac.Authorizer.OutOfBounds(filepath.ToSlash(relPath)); why != "" {
+	if why := ac.Authorizer.ChangeOutOfBounds(filepath.ToSlash(relPath)); why != "" {
 		return changeTarget{}, &CallOutput{Content: why, IsError: true}
 	}
 	decision := agent.DecisionAsk

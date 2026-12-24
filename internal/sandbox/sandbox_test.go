@@ -377,6 +377,33 @@ func TestSeatbeltProfileGrantsOnlyTheIndexOfAGitDirectory(t *testing.T) {
 	}
 }
 
+// Rules name paths: what is denied must not get another one with the directory
+// that it is in.
+func TestSeatbeltProfileKeepsDirectoriesOfDeniedPathsInPlace(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(base, "wt")
+	profile, err := sandbox.BuildSeatbeltProfile(sandbox.DefaultPolicy(config.WorkspacePaths{
+		WorktreeRoot: wt, HiddenPaths: []string{filepath.Join(wt, "tests", "deep", "hidden"), filepath.Join(base, "else", "where")},
+	}, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := strings.LastIndex(profile, "(deny file-write-create file-write-unlink")
+	if at < 0 {
+		t.Fatalf("nothing is kept in place:\n%s", profile)
+	}
+	rule, _, _ := strings.Cut(profile[at:], "\n")
+	for dir, want := range map[string]bool{"wt": true, "wt/tests": true, "wt/tests/deep": true, "else": false} {
+		if got := strings.Contains(rule, `(literal "`+filepath.Join(base, dir)+`")`); got != want {
+			t.Errorf("%s stays in place: %v, want %v\n%s", dir, got, want, rule)
+		}
+	}
+}
+
 // The seatbelt reaper ends every command with kill(-1, SIGKILL) from inside
 // the sandbox. That is only safe while the profile limits signals to the
 // command's own sandbox instance; a broader signal grant would make it kill

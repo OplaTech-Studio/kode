@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
@@ -18,6 +19,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -74,24 +76,11 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 		}
 		opened = append(opened, wtRoot)
 
-		wtWS := a.Workspace
-		wtWS.WorktreeRoot, wtWS.CWD = wt.dir, wt.dir
-		wtWS.GitWritePaths, wtWS.GitIndexDir = wt.gitAccess(wtWS.AddedDirs)
-
-		wtSubdir, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{
-			Workspace:     wtWS,
-			WorkspaceRoot: wtRoot,
-			Authorizer:    childAuth.WithWorktreeRoot(wtWS.WorktreeRoot),
-		})
+		wtWS, err := a.worktreeSpace(ctx, wt, childAuth.ForbiddenPaths())
 		if err != nil {
 			return fail(err)
 		}
-
-		wtSkills, err := slash.LoadSkillsCatalog(slash.SkillsOptions{
-			Config:        a.Config,
-			Workspace:     wtWS,
-			WorkspaceRoot: wtRoot,
-		})
+		wtSubdir, wtSkills, err := a.worktreeRules(wt, wtWS, wtRoot, childAuth)
 		if err != nil {
 			return fail(err)
 		}
@@ -174,6 +163,32 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 	}
 }
 
+// worktreeSpace are the paths of an agent that works in wt.
+func (a *app) worktreeSpace(ctx context.Context, wt taskWorktree, forbidden []string) (config.WorkspacePaths, error) {
+	ws := a.Workspace
+	ws.WorktreeRoot, ws.CWD = wt.dir, wt.dir
+	ws.GitWritePaths, ws.GitIndexDir = wt.gitAccess(ws.AddedDirs)
+	var err error
+	ws.HiddenPaths, err = a.hiddenPaths(ctx, wt, forbidden, "")
+	return ws, err
+}
+
+// worktreeRules are the rules of directories and the skills for an agent in wt.
+// What the agents of a team or a run have changed there gives no orders to the
+// others: they get those of the user's checkout.
+func (a *app) worktreeRules(wt taskWorktree, ws config.WorkspacePaths, root *os.Root, auth *agent.Authorizer) (*memory.SubdirTracker, *slash.Catalog, error) {
+	auth = auth.WithWorktreeRoot(wt.dir)
+	if wt.managed {
+		ws, root = a.Workspace, a.WorkspaceRoot
+	}
+	rules, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{Workspace: ws, WorkspaceRoot: root, Authorizer: auth})
+	if err != nil {
+		return nil, nil, err
+	}
+	skills, err := slash.LoadSkillsCatalog(slash.SkillsOptions{Config: a.Config, Workspace: ws, WorkspaceRoot: root})
+	return rules, skills, err
+}
+
 // takeTaskWorktree returns a new worktree, or the one in reopen, that no other
 // task and no other kode process uses until release.
 func (a *app) takeTaskWorktree(ctx context.Context, agentName, reopen string) (wt taskWorktree, release func(), err error) {
@@ -246,6 +261,145 @@ func (a *app) reopenTaskWorktree(ctx context.Context, dir string) (taskWorktree,
 	}
 	wt.branch, wt.startHead, wt.managed = made.branch, made.startHead, made.managed
 	return wt, nil
+}
+
+// maxHidden bounds how many places patterns may stand for in one checkout, and
+// maxHiddenInAll how many the sandbox gets.
+const (
+	maxHidden      = 2000
+	maxHiddenInAll = 5 * maxHidden
+)
+
+// hiddenPaths is where the sandbox has to hide what is forbidden: in the
+// worktree, in every checkout of the repository, and all that git has stored,
+// since any commit may hold it too. What the user has a command use, which names
+// it, is not hidden from that command.
+func (a *app) hiddenPaths(ctx context.Context, wt taskWorktree, forbidden []string, command string) (paths []string, err error) {
+	if len(forbidden) == 0 {
+		return nil, nil
+	}
+	words := commandWords(command)
+	used := func(p string) bool { return namesPath(words, p) }
+	roots, err := a.checkouts(ctx, wt)
+	if err != nil {
+		return nil, err
+	}
+	var plain, patterns []string
+	for _, p := range forbidden {
+		p = strings.TrimSuffix(p, "/**")
+		if rest, ok := strings.CutPrefix(p, "~/"); ok {
+			p = filepath.Join(a.Workspace.UserHomeDir, rest)
+		}
+		pattern := strings.ContainsAny(p, "*?")
+		switch {
+		case used(p):
+		case filepath.IsAbs(p) && !pattern:
+			paths = append(paths, p)
+		case !filepath.IsLocal(p):
+		case pattern:
+			patterns = append(patterns, p)
+		default:
+			plain = append(plain, p)
+		}
+		if !strings.Contains(p, "/") && !used(p) { // a bare name counts in every directory
+			patterns = append(patterns, "**/"+p)
+		}
+	}
+	for _, root := range roots {
+		for _, p := range plain {
+			paths = append(paths, filepath.Join(root, p))
+		}
+		found, err := a.placesOf(ctx, root, patterns)
+		if err != nil {
+			return nil, err
+		}
+		paths = append(paths, found...)
+		if len(found) > maxHidden || len(paths) > maxHiddenInAll {
+			return nil, fmt.Errorf("the forbidden paths %s stand for too many places, counting all %d checkouts of the repository: name directories", strings.Join(forbidden, ", "), len(roots))
+		}
+	}
+	if len(paths) > 0 && !slices.Contains(words, "git") {
+		// Those of submodules are in modules.
+		paths = append(paths, filepath.Join(wt.common, "objects"), filepath.Join(wt.common, "modules"))
+	}
+	return paths, nil
+}
+
+// checkouts are wt and all worktrees that git has of the repository.
+func (a *app) checkouts(ctx context.Context, wt taskWorktree) ([]string, error) {
+	out, err := a.runGit(ctx, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, fmt.Errorf("look for the checkouts of the repository: %w", err)
+	}
+	roots := []string{wt.dir, a.Workspace.WorktreeRoot}
+	for _, w := range parseWorktreeList(out) {
+		// Those below ~/.kode are hidden as a whole.
+		if _, err := os.Stat(w.path); err == nil && !w.bare && !slices.Contains(roots, w.path) && !pathguard.LexicallyWithin(a.Workspace.HomeDir, w.path) {
+			roots = append(roots, w.path)
+		}
+	}
+	return roots, nil
+}
+
+// placesOf returns what is in root and matches patterns: files, and directories
+// in place of all that is in them.
+func (a *app) placesOf(ctx context.Context, root string, patterns []string) (places []string, err error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	args := []string{"ls-files", "-z", "--cached", "--others", "--"}
+	for _, p := range patterns {
+		p = ":(top,icase,glob)" + strings.ReplaceAll(p, "[", `\[`)
+		args = append(args, p, p+"/**")
+	}
+	res, err := a.rawGit(ctx, root, args, nil)
+	if err != nil {
+		return nil, fmt.Errorf("look for forbidden files: %w", err)
+	}
+	if res.Truncated {
+		return nil, fmt.Errorf("too many files are forbidden by %s: name their directory", strings.Join(patterns, ", "))
+	}
+	seen := map[string]bool{}
+	for file := range strings.SplitSeq(string(res.Stdout), "\x00") {
+		if file == "" {
+			continue
+		}
+		place := matchedPart(strings.TrimSuffix(file, "/"), patterns)
+		if !seen[place] {
+			seen[place] = true
+			places = append(places, filepath.Join(root, filepath.FromSlash(place)))
+		}
+	}
+	return places, nil
+}
+
+// matchedPart is the first directory on the way to file that a pattern stands
+// for, or file.
+func matchedPart(file string, patterns []string) string {
+	for i := range len(file) {
+		if file[i] != '/' {
+			continue
+		}
+		dir := strings.ToLower(file[:i]) // on macOS two spellings can be one file
+		if slices.ContainsFunc(patterns, func(p string) bool { return textutil.CoversPath(strings.ToLower(p), dir) }) {
+			return file[:i]
+		}
+	}
+	return file
+}
+
+// commandWords are the words of a shell command, also those inside of quotes.
+func commandWords(command string) []string {
+	return strings.FieldsFunc(command, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune("'\"`;|&()<>=$", r) })
+}
+
+// namesPath reports whether one of words is path or leads into it, with "./" or
+// without.
+func namesPath(words []string, path string) bool {
+	return slices.ContainsFunc(words, func(word string) bool {
+		_, below := pathguard.LexicalRel(path, strings.TrimPrefix(word, "./"))
+		return below
+	})
 }
 
 // finishTaskWorktree removes a task's worktree unless it holds work: changes,
@@ -416,6 +570,7 @@ func (wt taskWorktree) gitWritePaths(addedDirs []string) []string {
 type listedWorktree struct {
 	path   string
 	branch string
+	bare   bool // the repository itself, without files
 }
 
 func parseWorktreeList(out string) []listedWorktree {
@@ -425,6 +580,8 @@ func parseWorktreeList(out string) []listedWorktree {
 			list = append(list, listedWorktree{path: p})
 		} else if b, ok := strings.CutPrefix(line, "branch "); ok && len(list) > 0 {
 			list[len(list)-1].branch = b
+		} else if line == "bare" && len(list) > 0 {
+			list[len(list)-1].bare = true
 		}
 	}
 	return list

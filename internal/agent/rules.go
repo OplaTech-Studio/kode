@@ -250,7 +250,7 @@ const maxShellDepth = 3
 // cannot read may complete one, a word names a denied path, or a shell string
 // cannot be read, parsed, or is nested deeper than maxShellDepth.
 func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string) {
-	if !e.hasDeny() {
+	if !e.hasDeny() && !e.forbids {
 		return "", ""
 	}
 	data := map[*syntax.Word]bool{} // here-document bodies and patterns, not operands
@@ -290,13 +290,23 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 	return reason, near
 }
 
+// scanRules is scanDeny of a whole command. What it cannot follow need not ask
+// for the sake of forbidden paths alone: the sandbox hides those.
+func (e *evaluation) scanRules(prog *syntax.File) (reason, near string) {
+	reason, near = e.scanDeny(prog, 0)
+	if !e.hasDeny() && !strings.Contains(near, OutOfBounds) {
+		near = ""
+	}
+	return reason, near
+}
+
 func (e *evaluation) hasDeny() bool {
 	return len(e.deny) > 0 || len(e.denyPaths) > 0
 }
 
 // guardsReads reports whether any rule can deny the read of a path.
 func (e *evaluation) guardsReads() bool {
-	return len(e.denyPaths) > 0 || slices.ContainsFunc(e.deny, func(rule []string) bool {
+	return e.forbids || len(e.denyPaths) > 0 || slices.ContainsFunc(e.deny, func(rule []string) bool {
 		_, _, paren := cutParenRule(rule[0])
 		return paren || readDenyCommands[normCmd(rule[0])]
 	})

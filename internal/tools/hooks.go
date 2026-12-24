@@ -741,7 +741,7 @@ func (h *hookExecutor) executeLifecycleHook(
 	runCtx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
 
-	env := withChildTmpDir(config.ChildEnv(h.state.cfg), h.state.ws.SandboxTmpDir)
+	env := childEnv(h.state.cfg, h.state.ws)
 	spec := procgroup.Spec{
 		Path:  item.Command[0],
 		Args:  item.Command[1:],
@@ -1015,7 +1015,7 @@ func (h *hookExecutor) executeSingleHook(
 	hookCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	env := withChildTmpDir(config.ChildEnv(h.state.cfg), h.state.ws.SandboxTmpDir)
+	env := childEnv(h.state.cfg, h.state.ws)
 	spec := procgroup.Spec{
 		Path: argv[0],
 		Args: argv[1:],
@@ -1102,6 +1102,50 @@ func expandHookCommand(cmd []string, relPath string) ([]string, error) {
 		argv = append(argv, safeFile)
 	}
 	return argv, nil
+}
+
+// childEnv is the environment of commands in ws. Where files are hidden, git has
+// no history, and go would fail as it cannot ask for the version.
+func childEnv(cfg config.Config, ws config.WorkspacePaths) []string {
+	env := withChildTmpDir(config.ChildEnv(cfg), ws.SandboxTmpDir)
+	if len(ws.HiddenPaths) == 0 {
+		return env
+	}
+	const name = "GOFLAGS"
+	flags, set := lookupEnv(env, name)
+	if !set {
+		flags = storedGoSetting(env, name)
+	}
+	env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
+	return append(env, name+"="+strings.TrimSpace(flags+" -buildvcs=false"))
+}
+
+func lookupEnv(env []string, name string) (value string, ok bool) {
+	for _, kv := range env {
+		if v, found := strings.CutPrefix(kv, name+"="); found {
+			value, ok = v, true // the last one counts
+		}
+	}
+	return value, ok
+}
+
+// storedGoSetting is what the user has set with "go env -w", which a variable of
+// the environment replaces.
+func storedGoSetting(env []string, name string) string {
+	file, _ := lookupEnv(env, "GOENV")
+	if file == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return ""
+		}
+		file = filepath.Join(dir, "go", "env")
+	}
+	raw, err := config.ReadRegularFile(file) // GOENV=off names none
+	if err != nil {
+		return ""
+	}
+	value, _ := lookupEnv(strings.Split(string(raw), "\n"), name)
+	return value
 }
 
 func withChildTmpDir(baseEnv []string, tmpDir string) []string {
