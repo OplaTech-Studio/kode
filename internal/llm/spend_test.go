@@ -152,3 +152,44 @@ func TestAPriceBeatsAReportedCostOfNothing(t *testing.T) {
 		}
 	}
 }
+
+func TestTokenCapsCountTheWholeSession(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		input, output, answered int
+		want                    string
+	}{
+		"no cap":        {0, 0, 5, ""},
+		"input tokens":  {1035, 0, 4, "stopped by the spend cap: 1040 input tokens of 1035"},
+		"output tokens": {0, 53, 3, "stopped by the spend cap: 53 output tokens of 53"},
+		"used up":       {1000, 0, 0, "stopped by the spend cap: 1000 input tokens of 1000"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client := &answeringClient{usage: &llm.TokenUsage{InputTokens: 10, OutputTokens: 1}}
+			r, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{Main: config.ModelSpec{Model: "main"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.CountFrom(llm.UsageSummary{Turns: 7, InputTokens: 1000, OutputTokens: 50})
+			r.SetTokenCaps(tc.input, tc.output)
+			for range 5 {
+				var c llm.Client
+				var spec config.ModelSpec
+				if c, spec, err = r.Main(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = c.StreamChat(t.Context(), llm.ChatRequest{Model: "main"}, nil); err != nil {
+					break
+				}
+				r.RecordUsage(spec, *client.usage)
+			}
+			if tc.want == "" && err != nil || tc.want != "" && (!errors.Is(err, llm.ErrSpendCap) || err.Error() != tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+			if client.requests != tc.answered {
+				t.Errorf("%d requests went out, want %d", client.requests, tc.answered)
+			}
+		})
+	}
+}

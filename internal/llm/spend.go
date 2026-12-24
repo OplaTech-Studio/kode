@@ -31,6 +31,22 @@ func (r *Router) SetSpendCap(usd float64) error {
 	return nil
 }
 
+// SetTokenCaps stops chat requests once the usage recorded so far has that many
+// input or output tokens; 0 is no cap.
+func (r *Router) SetTokenCaps(input, output int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inputCap, r.outputCap = input, output
+}
+
+// CountFrom has the usage go on from what earlier processes of the session used,
+// so that the caps are those of the session.
+func (r *Router) CountFrom(used UsageSummary) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.summary = used
+}
+
 // meteredLocked is client, counting its failed answers and checking the spend cap
 // when one is set.
 func (r *Router) meteredLocked(client Client, spec config.ModelSpec) (Client, config.ModelSpec, error) {
@@ -65,6 +81,12 @@ func CountFailedAnswer(ctx context.Context, usage TokenUsage) error {
 func (r *Router) checkCap() error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	switch in, out := r.summary.InputTokens, r.summary.OutputTokens; {
+	case r.inputCap > 0 && in >= r.inputCap:
+		return fmt.Errorf("%w: %d input tokens of %d", ErrSpendCap, in, r.inputCap)
+	case r.outputCap > 0 && out >= r.outputCap:
+		return fmt.Errorf("%w: %d output tokens of %d", ErrSpendCap, out, r.outputCap)
+	}
 	switch spent := r.summary.TotalCostUSD; {
 	case r.spendCap <= 0:
 	case r.unmetered:
