@@ -30,13 +30,13 @@ func (s *Store) CreateTask(ctx context.Context, runID, by string, in NewTask) (i
 			return err
 		}
 		if in.Owner != "" {
-			if err := c.checkMember(in.Owner); err != nil {
+			if err := c.checkOwner(in.Owner); err != nil {
 				return err
 			}
 		}
 		if _, err := c.exec(`INSERT INTO team_tasks (run_id, id, title, description, state, owner, accept_json, created_by, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			runID, id, c.scrub(in.Title), c.scrub(in.Description), TaskPending, in.Owner, c.scrub(toJSON(in.Accept)), by, c.at, c.at); err != nil {
+			runID, id, c.scrub(in.Title), c.scrub(in.Description), TaskPending, in.Owner, c.scrubbed(in.Accept), by, c.at, c.at); err != nil {
 			return err
 		}
 		for _, dep := range in.DependsOn {
@@ -69,14 +69,21 @@ func (c *change) openReady() error {
 	return err
 }
 
-func (c *change) checkMember(name string) error {
-	if name == Lead {
-		return nil
-	}
-	var state MemberState
-	err := c.QueryRowContext(c.ctx, `SELECT state FROM team_members WHERE run_id = ? AND name = ?`, c.runID, name).Scan(&state)
+// member returns what the member, or the lead, is doing.
+func (c *change) member(name string) (state MemberState, err error) {
+	err = c.QueryRowContext(c.ctx, `SELECT state FROM team_members WHERE run_id = ? AND name = ?`, c.runID, name).Scan(&state)
 	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("no member %q in the team: %w", name, ErrNotFound)
+		return "", fmt.Errorf("no member %q in the team: %w", name, ErrNotFound)
+	}
+	return state, err
+}
+
+// checkOwner says why name cannot be given a task. Nobody would take it up from
+// a member that has ended.
+func (c *change) checkOwner(name string) error {
+	state, err := c.member(name)
+	if err == nil && state.Ended() {
+		return fmt.Errorf("%s has ended; send it a message, which starts it again, or give the task to another member", name)
 	}
 	return err
 }
@@ -199,7 +206,7 @@ func (s *Store) UpdateTask(ctx context.Context, runID string, id int, by string,
 		case in.Free:
 			owner, state = "", TaskPending
 		case in.Owner != "" && in.Owner != t.Owner:
-			if err := c.checkMember(in.Owner); err != nil {
+			if err := c.checkOwner(in.Owner); err != nil {
 				return err
 			}
 			owner, state = in.Owner, TaskPending
@@ -229,6 +236,23 @@ func mayUpdate(t Task, by string, in TaskChange) error {
 		return fmt.Errorf("task %d belongs to %s; only its owner or the lead may change it", t.ID, orNobody(t.Owner))
 	case in.Owner != "" || in.Free || in.State == TaskCancelled:
 		return errors.New("only the lead hands out and cancels tasks")
+	case t.State == TaskPending:
+		return fmt.Errorf("task %d waits for %s", t.ID, waitsFor(t))
+	case t.State.Over():
+		return fmt.Errorf("task %d is %s; only the lead opens it again", t.ID, t.State)
+	}
+	return nil
+}
+
+// mayComplete says why by cannot complete t.
+func mayComplete(t Task, by string) error {
+	switch {
+	case t.Owner != by && by != Lead:
+		return fmt.Errorf("task %d belongs to %s; only its owner or the lead may complete it", t.ID, orNobody(t.Owner))
+	case t.State == TaskPending:
+		return fmt.Errorf("task %d still waits for %s", t.ID, waitsFor(t))
+	case t.State.Over():
+		return fmt.Errorf("task %d is %s already", t.ID, t.State)
 	}
 	return nil
 }
@@ -241,18 +265,14 @@ func (s *Store) CompleteTask(ctx context.Context, runID string, id int, by strin
 	}
 	return s.change(ctx, runID, func(c *change) error {
 		t, err := c.task(id)
-		switch {
-		case err != nil:
+		if err != nil {
 			return err
-		case t.Owner != by && by != Lead:
-			return fmt.Errorf("task %d belongs to %s; only its owner or the lead may complete it", id, orNobody(t.Owner))
-		case t.State == TaskPending:
-			return fmt.Errorf("task %d still waits for %s", id, waitsFor(t))
-		case t.State.Over():
-			return fmt.Errorf("task %d is %s already", id, t.State)
+		}
+		if err := mayComplete(t, by); err != nil {
+			return err
 		}
 		if _, err := c.exec(`UPDATE team_tasks SET state = ?, evidence_json = ?, note = ?, updated_at = ? WHERE run_id = ? AND id = ?`,
-			TaskCompleted, c.scrub(toJSON(evidence)), c.scrub(why), c.at, runID, id); err != nil {
+			TaskCompleted, c.scrubbed(evidence), c.scrub(why), c.at, runID, id); err != nil {
 			return err
 		}
 		if err := c.log("task_completed", by, id, strings.Join(evidence, "; ")+why); err != nil {
@@ -262,19 +282,17 @@ func (s *Store) CompleteTask(ctx context.Context, runID string, id int, by strin
 	})
 }
 
-// Release puts the open tasks of a member back on the board, because it does
-// not go on with them.
-func (s *Store) Release(ctx context.Context, runID, member, why string) error {
-	return s.change(ctx, runID, func(c *change) error {
-		released, err := c.exec(`UPDATE team_tasks SET state = ?, owner = '', note = ?, updated_at = ?
-			WHERE run_id = ? AND owner = ? AND state IN (?, ?, ?, ?)`,
-			TaskPending, c.scrub(why), c.at, runID, member, TaskPending, TaskClaimed, TaskInProgress, TaskBlocked)
-		if err != nil || !released {
-			return err
-		}
-		if err := c.log("tasks_released", member, 0, why); err != nil {
-			return err
-		}
-		return c.openReady()
-	})
+// release puts the open tasks of a member back on the board, because it does not
+// go on with them.
+func (c *change) release(member, why string) error {
+	released, err := c.exec(`UPDATE team_tasks SET state = ?, owner = '', note = ?, updated_at = ?
+		WHERE run_id = ? AND owner = ? AND state IN (?, ?, ?, ?)`,
+		TaskPending, c.scrub(why), c.at, c.runID, member, TaskPending, TaskClaimed, TaskInProgress, TaskBlocked)
+	if err != nil || !released {
+		return err
+	}
+	if err := c.log("tasks_released", member, 0, why); err != nil {
+		return err
+	}
+	return c.openReady()
 }

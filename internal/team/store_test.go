@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -218,7 +219,7 @@ func TestTasksOfAMemberThatEndsGoBackToTheBoard(t *testing.T) {
 	addTask(t, s, team.NewTask{Title: "one", Owner: "a"})
 	addTask(t, s, team.NewTask{Title: "two", Owner: "a", DependsOn: []int{1}})
 	addTask(t, s, team.NewTask{Title: "three", Owner: "b"})
-	must(t, s.Release(t.Context(), runID, "a", "it was stopped"))
+	must(t, s.EndMember(t.Context(), runID, "a", team.MemberStopped, "it was stopped"))
 	wantStates(t, s, "1:ready/ 2:pending/ 3:claimed/b")
 	tasks, err := s.Tasks(t.Context(), runID)
 	must(t, err)
@@ -342,4 +343,48 @@ func TestARunIsThereForTheNextProcess(t *testing.T) {
 		t.Errorf("a session without a team: %v", err)
 	}
 	must(t, s.CreateRun(ctx, team.Run{ID: "run2", SessionID: "s1"})) // the first one is over
+}
+
+func TestWhatLooksLikeASecretDoesNotBreakTheBoard(t *testing.T) {
+	t.Parallel()
+	db := sqlite.NewLazy(filepath.Join(t.TempDir(), "state.db"), team.Migrations())
+	t.Cleanup(func() { _ = db.Close() })
+	secret := regexp.MustCompile(`token = \S*`)
+	s := team.NewStore(db, time.Now, func(s string) string { return secret.ReplaceAllString(s, "[redacted]") })
+	must(t, s.CreateRun(t.Context(), team.Run{ID: runID, SessionID: "s1"}))
+	addTask(t, s, team.NewTask{Title: "one", Accept: []string{`no token = "abc" is left`, "tests pass"}})
+	must(t, s.CompleteTask(t.Context(), runID, 1, team.Lead, []string{`auth.go:12 has token = "abc"`, "go test exit 0"}, ""))
+	tasks, err := s.Tasks(t.Context(), runID)
+	must(t, err)
+	if got := tasks[0]; !slices.Equal(got.Accept, []string{"no [redacted] is left", "tests pass"}) || !slices.Equal(got.Evidence, []string{"auth.go:12 has [redacted]", "go test exit 0"}) {
+		t.Errorf("task %+v", got)
+	}
+}
+
+func TestAnOwnerOnlyReportsOnWhatItMayWorkOn(t *testing.T) {
+	t.Parallel()
+	s, _ := newBoard(t, team.Limits{})
+	ctx := t.Context()
+	addTask(t, s, team.NewTask{Title: "A"})
+	addTask(t, s, team.NewTask{Title: "B", Owner: "b", DependsOn: []int{1}})
+	addTask(t, s, team.NewTask{Title: "C", Owner: "b"})
+	begin := team.TaskChange{State: team.TaskInProgress}
+	wantErr(t, s.UpdateTask(ctx, runID, 2, "b", begin), "task 2 waits for 1")
+	must(t, s.UpdateTask(ctx, runID, 3, team.Lead, team.TaskChange{State: team.TaskCancelled}))
+	wantErr(t, s.UpdateTask(ctx, runID, 3, "b", begin), "task 3 is cancelled")
+	wantStates(t, s, "1:ready/ 2:pending/b 3:cancelled/b")
+}
+
+func TestAnEndedMemberGetsNoTasks(t *testing.T) {
+	t.Parallel()
+	s, _ := newBoard(t, team.Limits{})
+	ctx := t.Context()
+	addTask(t, s, team.NewTask{Title: "A"})
+	must(t, s.SetMember(ctx, runID, "a", team.MemberStopped, ""))
+	_, err := s.CreateTask(ctx, runID, team.Lead, team.NewTask{Title: "B", Owner: "a"})
+	wantErr(t, err, "a has ended")
+	wantErr(t, s.UpdateTask(ctx, runID, 1, team.Lead, team.TaskChange{Owner: "a"}), "a has ended")
+	must(t, s.PutMember(ctx, runID, "a", team.MemberSpec{Role: "again"})) // the lead starts one with this name again
+	must(t, s.UpdateTask(ctx, runID, 1, team.Lead, team.TaskChange{Owner: "a"}))
+	wantStates(t, s, "1:claimed/a")
 }

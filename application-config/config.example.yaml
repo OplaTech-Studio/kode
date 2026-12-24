@@ -173,7 +173,7 @@ team:
   max_messages: 200 # that members write to each other and to the lead
   max_input_tokens: 10000000
   max_cost_usd: 0 # needs prices for the models
-  max_minutes: 240
+  max_minutes: 240 # in which kode has the team at work
 
 tools:
   # Groups of tools offered to the model besides core. Every offered tool's

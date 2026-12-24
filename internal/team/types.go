@@ -1,9 +1,20 @@
 package team
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
 
-// Lead is the name of the agent that the user talks to, in every run.
-const Lead = "lead"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const (
+	// Lead is the name of the agent that the user talks to, in every run.
+	Lead = "lead"
+	// User is who a message is from that the user typed to a member. No agent
+	// can have the name.
+	User = "user"
+)
 
 // RunState is what a run is at.
 type RunState string
@@ -20,7 +31,23 @@ type Limits struct {
 	Messages    int     `json:"messages,omitempty"`
 	InputTokens int     `json:"input_tokens,omitempty"`
 	CostUSD     float64 `json:"cost_usd,omitempty"`
-	Minutes     int     `json:"minutes,omitempty"`
+	// Minutes are those in which a kode process drove the run.
+	Minutes int `json:"minutes,omitempty"`
+}
+
+// Ends says what ends a run, or returns "" when nothing does.
+func (l Limits) Ends() string {
+	var parts []string
+	if l.CostUSD > 0 {
+		parts = append(parts, fmt.Sprintf("$%.2f", l.CostUSD))
+	}
+	if l.InputTokens > 0 {
+		parts = append(parts, ui.FormatTokens(l.InputTokens)+" input tokens")
+	}
+	if l.Minutes > 0 {
+		parts = append(parts, fmt.Sprintf("%d minutes of work", l.Minutes))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // Run is one team at work for the session that started it.
@@ -30,7 +57,6 @@ type Run struct {
 	Goal          string
 	State         RunState
 	Limits        Limits
-	CreatedAt     time.Time
 }
 
 // MemberState is what a member is doing.

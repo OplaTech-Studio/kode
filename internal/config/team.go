@@ -11,7 +11,8 @@ type TeamConfig struct {
 	MaxMessages    int     `yaml:"max_messages"`
 	MaxInputTokens int     `yaml:"max_input_tokens"`
 	MaxCostUSD     float64 `yaml:"max_cost_usd"`
-	MaxMinutes     int     `yaml:"max_minutes"`
+	// MaxMinutes counts while a kode process has the team at work.
+	MaxMinutes int `yaml:"max_minutes"`
 }
 
 func defaultTeamConfig() TeamConfig {

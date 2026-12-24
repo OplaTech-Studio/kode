@@ -45,13 +45,16 @@ type teamHost struct {
 }
 
 // Check says why a member cannot be started like that, before it is.
-func (h *teamHost) Check(spec team.MemberSpec) error {
+func (h *teamHost) Check(ctx context.Context, spec team.MemberSpec) error {
 	if _, err := h.definition(team.Member{Spec: spec}); err != nil {
 		return err
 	}
 	if spec.Worktree {
 		if _, err := os.Lstat(filepath.Join(h.app.Workspace.WorktreeRoot, ".git")); err != nil {
 			return errors.New("this is no git repository, so nobody can have a worktree; start the member without owns")
+		}
+		if _, err := h.app.runGit(ctx, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
+			return errors.New("this repository has no commit yet that a worktree could start from; have the user make the first commit, or start the member without owns")
 		}
 	}
 	for _, p := range spec.Owns {

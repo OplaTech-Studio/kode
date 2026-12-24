@@ -12,24 +12,29 @@ import (
 // maxMessageBytes keeps one agent from filling the context of another.
 const maxMessageBytes = 16 << 10
 
+// byKode reports whether kode writes such messages, to tell the lead what
+// happened. They are not what the limit on messages is for, and must arrive.
+func (k MessageKind) byKode() bool { return k == MsgIdle || k == MsgTask }
+
 // Send puts a message into the mailbox of its recipient; it is there when Send
 // returns. One with a key that was used before is not sent again.
 func (s *Store) Send(ctx context.Context, run Run, m Message) error {
 	switch {
 	case strings.TrimSpace(m.Body) == "":
 		return errors.New("the message is empty")
-	case len(m.Body) > maxMessageBytes:
+	case len(m.Body) > maxMessageBytes && m.From != User:
 		return fmt.Errorf("the message has %d bytes, over the limit of %d; put the rest where the other can read it", len(m.Body), maxMessageBytes)
 	case m.From == m.To:
 		return errors.New("a message to yourself")
 	}
 	return s.change(ctx, run.ID, func(c *change) error {
-		if err := c.checkMember(m.To); err != nil {
+		if _, err := c.member(m.To); err != nil {
 			return err
 		}
-		if limit := run.Limits.Messages; limit > 0 && m.Kind != MsgIdle {
+		if limit := run.Limits.Messages; limit > 0 && m.From != User && !m.Kind.byKode() {
 			var sent int
-			if err := c.QueryRowContext(ctx, `SELECT count(*) FROM team_messages WHERE run_id = ? AND kind <> ?`, run.ID, MsgIdle).Scan(&sent); err != nil {
+			if err := c.QueryRowContext(ctx, `SELECT count(*) FROM team_messages WHERE run_id = ? AND sender <> ? AND kind NOT IN (?, ?)`,
+				run.ID, User, MsgIdle, MsgTask).Scan(&sent); err != nil {
 				return err
 			}
 			if sent >= limit {

@@ -334,7 +334,7 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 		s.active.mu.Unlock()
 	}
 	s.leave()
-	run := team.Run{ID: strings.ToLower(rand.Text()[:10]), Kind: "swarm", SessionID: s.active.currentID(), Goal: goal, State: team.RunActive, Limits: limits, CreatedAt: time.Now()}
+	run := team.Run{ID: strings.ToLower(rand.Text()[:10]), Kind: "swarm", SessionID: s.active.currentID(), Goal: goal, State: team.RunActive, Limits: limits}
 	if err := s.store.CreateRun(ctx, run); err != nil {
 		return slash.Result{}, err
 	}

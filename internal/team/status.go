@@ -49,6 +49,10 @@ func (c *Crew) Status(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	worked, err := c.store.Worked(ctx, c.run.ID)
+	if err != nil {
+		return "", err
+	}
 	var b strings.Builder
 	for _, m := range members {
 		fmt.Fprintf(&b, "%s [%s] %s", m.Name, m.State, usageLine(m.Usage))
@@ -60,7 +64,10 @@ func (c *Crew) Status(ctx context.Context) (string, error) {
 	if len(members) == 0 {
 		b.WriteString("no members yet\n")
 	}
-	fmt.Fprintf(&b, "\n%s\n\nall together, with the lead: %s%s", board, usageLine(used), c.limitsLine())
+	fmt.Fprintf(&b, "\n%s\n\nall together, with the lead: %s, %d minutes of work", board, usageLine(used), int(worked.Minutes()))
+	if ends := c.run.Limits.Ends(); ends != "" {
+		b.WriteString("; the team ends at " + ends)
+	}
 	return b.String(), nil
 }
 
@@ -70,22 +77,4 @@ func usageLine(u Usage) string {
 		line += fmt.Sprintf(", $%.4f", u.CostUSD)
 	}
 	return line
-}
-
-func (c *Crew) limitsLine() string {
-	l := c.run.Limits
-	var parts []string
-	if l.CostUSD > 0 {
-		parts = append(parts, fmt.Sprintf("$%.2f", l.CostUSD))
-	}
-	if l.InputTokens > 0 {
-		parts = append(parts, ui.FormatTokens(l.InputTokens)+" input tokens")
-	}
-	if l.Minutes > 0 {
-		parts = append(parts, fmt.Sprintf("%d minutes", l.Minutes))
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return "; the team ends at " + strings.Join(parts, ", ")
 }

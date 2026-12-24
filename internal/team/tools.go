@@ -2,9 +2,11 @@ package team
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -97,8 +99,8 @@ var (
 			if k := MessageKind(a.Kind); k == MsgFinding || k == MsgQuestion {
 				kind = k
 			}
-			ev, _ := agent.ToolEventFromContext(ctx)
-			err := d.crew.Send(ctx, Message{From: d.name, To: strings.TrimPrefix(a.To, "@"), Kind: kind, Body: a.Message, Key: d.name + "/" + ev.CallID})
+			// Not the id of the call: some servers use the same ones in every reply.
+			err := d.crew.Send(ctx, Message{From: d.name, To: strings.TrimPrefix(a.To, "@"), Kind: kind, Body: a.Message, Key: rand.Text()})
 			return "sent", err
 		})
 	toolTaskList = newTool("task_list", "The board of the team: every task with its state, owner and what it waits for.", ``, ``,
@@ -197,11 +199,17 @@ func toolCalled(set []tool, name string) (tool, bool) {
 	return tool{}, false
 }
 
+// reads reports whether the tool only looks at the team. The lead may do that
+// after the end too, to say what came of it.
+func (t tool) reads() bool {
+	return slices.Contains([]string{"team_status", "task_list", "task_get"}, t.spec.Name)
+}
+
 // use runs a tool of the team for the agent at d.
 func (d desk) use(ctx context.Context, t tool, args json.RawMessage) (agent.ToolResult, error) {
 	var text string
 	err := errEnded
-	if !d.crew.Ended() {
+	if t.reads() || !d.crew.Ended() {
 		text, err = t.run(ctx, d, args)
 	}
 	if err != nil {
@@ -334,6 +342,9 @@ func (c *Crew) boardChanged() {
 // done, so that those who wait for it find it.
 func (c *Crew) complete(ctx context.Context, by string, a completeArgs) (string, error) {
 	t, err := c.task(ctx, a.ID)
+	if err == nil {
+		err = mayComplete(t, by) // before anything of it gets into the result
+	}
 	if err != nil {
 		return "", err
 	}
@@ -350,7 +361,8 @@ func (c *Crew) complete(ctx context.Context, by string, a completeArgs) (string,
 	if len(files) > 0 {
 		a.Evidence = append(a.Evidence, "changed "+strings.Join(files, ", "))
 	}
-	if err := c.store.CompleteTask(ctx, c.run.ID, a.ID, by, a.Evidence, a.NoEvidence); err != nil {
+	// A member that is stopped now has handed in all the same.
+	if err := c.store.CompleteTask(context.WithoutCancel(ctx), c.run.ID, a.ID, by, a.Evidence, a.NoEvidence); err != nil {
 		return "", err
 	}
 	c.boardChanged()

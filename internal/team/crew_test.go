@@ -35,7 +35,10 @@ type crewRig struct {
 	saved    map[string][]llm.Message
 	said     []string
 	handIn   func(m team.Member) ([]string, error)
+	open     func(name string) error                      // refuses to start a member
+	catchUp  func(ctx context.Context, name string) error // runs before its next piece of work
 	left     []string
+	overs    int // how often the team was put away
 	wake     chan struct{}
 }
 
@@ -108,6 +111,11 @@ func (r *crewRig) Open(ctx context.Context, m team.Member, tools func(agent.Tool
 	exec := agent.NewExecutorWithSubagents(noTools{}, agent.SubagentOptions{Router: oneModel{r}, WorktreeRoot: filepath.Dir(r.path)})
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.open != nil {
+		if err := r.open(m.Name); err != nil {
+			return nil, err
+		}
+	}
 	return exec.OpenMember(ctx, agent.MemberSpec{
 		Name: m.Name, Def: agent.CustomAgent{Name: m.Name, Body: m.Spec.Role}, Tools: tools, History: r.saved[m.Name], OnUsage: onUsage,
 	})
@@ -129,7 +137,15 @@ func (r *crewRig) HandIn(_ context.Context, m team.Member) ([]string, error) {
 	return r.handIn(m)
 }
 
-func (r *crewRig) CatchUp(context.Context, team.Member) error { return nil }
+func (r *crewRig) CatchUp(ctx context.Context, m team.Member) error {
+	r.mu.Lock()
+	catchUp := r.catchUp
+	r.mu.Unlock()
+	if catchUp == nil {
+		return nil
+	}
+	return catchUp(ctx, m.Name)
+}
 
 func (r *crewRig) Leave(_ context.Context, m team.Member, _ *agent.Member, over bool) error {
 	r.mu.Lock()
@@ -145,10 +161,15 @@ func (r *crewRig) Say(text string) {
 	defer r.mu.Unlock()
 	r.said = append(r.said, text)
 }
-func (r *crewRig) Joined(string)               {}
-func (r *crewRig) Changed()                    {}
-func (r *crewRig) Check(team.MemberSpec) error { return nil }
-func (r *crewRig) Over(context.Context) string { return "the result" }
+func (r *crewRig) Joined(string)                                {}
+func (r *crewRig) Changed()                                     {}
+func (r *crewRig) Check(context.Context, team.MemberSpec) error { return nil }
+func (r *crewRig) Over(context.Context) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.overs++
+	return "the result"
+}
 func (r *crewRig) WakeLead() {
 	select {
 	case r.wake <- struct{}{}:
@@ -346,11 +367,7 @@ func TestStoppingAMemberLeavesItsTaskToTheOthers(t *testing.T) {
 	if !r.crew.Tell("a", "are you there?") {
 		t.Fatal("a is gone for good")
 	}
-	r.waitFor("answer", func() bool {
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		return strings.Contains(fmt.Sprint(r.saved["a"]), "a heard: \n\nare you there?")
-	})
+	r.waitFor("answer", func() bool { return strings.HasSuffix(r.read("a"), "are you there?") })
 }
 
 func TestAMemberThatLeavesItsTaskOpenIsRemindedOnce(t *testing.T) {

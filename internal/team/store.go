@@ -77,6 +77,16 @@ func toJSON(v any) string {
 	return string(raw)
 }
 
+// scrubbed encodes texts without the secrets in them. Each is scrubbed before
+// it is encoded: in the JSON, a secret can take the quote behind it along.
+func (c *change) scrubbed(texts []string) string {
+	clean := make([]string, len(texts))
+	for i, text := range texts {
+		clean[i] = c.scrub(text)
+	}
+	return toJSON(clean)
+}
+
 // CreateRun starts a run. A session has one active run at most.
 func (s *Store) CreateRun(ctx context.Context, run Run) error {
 	return s.change(ctx, run.ID, func(c *change) error {
@@ -107,17 +117,15 @@ func (s *Store) LatestRun(ctx context.Context, sessionID string) (Run, error) {
 	}
 	var run Run
 	var limits string
-	var created int64
-	err = db.QueryRowContext(ctx, `SELECT id, kind, session_id, goal, state, limits_json, created_at FROM team_runs
+	err = db.QueryRowContext(ctx, `SELECT id, kind, session_id, goal, state, limits_json FROM team_runs
 		WHERE session_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, sessionID).
-		Scan(&run.ID, &run.Kind, &run.SessionID, &run.Goal, &run.State, &limits, &created)
+		Scan(&run.ID, &run.Kind, &run.SessionID, &run.Goal, &run.State, &limits)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, ErrNotFound
 	}
 	if err != nil {
 		return Run{}, err
 	}
-	run.CreatedAt = time.UnixMilli(created)
 	return run, json.Unmarshal([]byte(limits), &run.Limits)
 }
 
@@ -132,11 +140,11 @@ func (s *Store) EndRun(ctx context.Context, runID string, state RunState, why st
 	})
 }
 
-// PutMember adds a member, or changes what it was started with.
+// PutMember adds a member, or starts one that has ended with something else.
 func (s *Store) PutMember(ctx context.Context, runID, name string, spec MemberSpec) error {
 	return s.change(ctx, runID, func(c *change) error {
 		if _, err := c.exec(`INSERT INTO team_members (run_id, name, spec_json, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (run_id, name) DO UPDATE SET spec_json = excluded.spec_json, updated_at = excluded.updated_at`,
+			ON CONFLICT (run_id, name) DO UPDATE SET spec_json = excluded.spec_json, state = excluded.state, detail = '', updated_at = excluded.updated_at`,
 			runID, name, toJSON(spec), MemberStarting, c.at, c.at); err != nil {
 			return err
 		}
@@ -146,14 +154,27 @@ func (s *Store) PutMember(ctx context.Context, runID, name string, spec MemberSp
 
 // SetMember records what the member is doing.
 func (s *Store) SetMember(ctx context.Context, runID, name string, state MemberState, detail string) error {
+	return s.change(ctx, runID, func(c *change) error { return c.setMember(name, state, detail) })
+}
+
+func (c *change) setMember(name string, state MemberState, detail string) error {
+	changed, err := c.exec(`UPDATE team_members SET state = ?, detail = ?, updated_at = ?
+		WHERE run_id = ? AND name = ? AND (state <> ? OR detail <> ?)`,
+		state, c.scrub(detail), c.at, c.runID, name, state, c.scrub(detail))
+	if err != nil || !changed {
+		return err
+	}
+	return c.log("member_"+string(state), name, 0, detail)
+}
+
+// EndMember records that the member has ended, and why, and puts its open tasks
+// back on the board. No task can be given to it from then on.
+func (s *Store) EndMember(ctx context.Context, runID, name string, state MemberState, why string) error {
 	return s.change(ctx, runID, func(c *change) error {
-		changed, err := c.exec(`UPDATE team_members SET state = ?, detail = ?, updated_at = ?
-			WHERE run_id = ? AND name = ? AND (state <> ? OR detail <> ?)`,
-			state, c.scrub(detail), c.at, runID, name, state, c.scrub(detail))
-		if err != nil || !changed {
+		if err := c.setMember(name, state, why); err != nil {
 			return err
 		}
-		return c.log("member_"+string(state), name, 0, detail)
+		return c.release(name, why)
 	})
 }
 
@@ -165,6 +186,25 @@ func (s *Store) AddUsage(ctx context.Context, runID, name string, u Usage) error
 			u.InputTokens, u.CachedTokens, u.OutputTokens, u.CostUSD, runID, name)
 		return err
 	})
+}
+
+// AddTime counts time in which a kode process drove the run.
+func (s *Store) AddTime(ctx context.Context, runID string, d time.Duration) error {
+	return s.change(ctx, runID, func(c *change) error {
+		_, err := c.exec(`UPDATE team_runs SET worked_ms = worked_ms + ? WHERE id = ?`, d.Milliseconds(), runID)
+		return err
+	})
+}
+
+// Worked is the time that AddTime counted.
+func (s *Store) Worked(ctx context.Context, runID string) (time.Duration, error) {
+	db, err := s.db.DB(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var ms int64
+	err = db.QueryRowContext(ctx, `SELECT worked_ms FROM team_runs WHERE id = ?`, runID).Scan(&ms)
+	return time.Duration(ms) * time.Millisecond, err
 }
 
 // Members lists the members in the order they joined, the lead left out.
@@ -210,7 +250,11 @@ func (s *Store) OverLimit(ctx context.Context, run Run) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	l, minutes := run.Limits, int(s.now().Sub(run.CreatedAt).Minutes())
+	worked, err := s.Worked(ctx, run.ID)
+	if err != nil {
+		return "", err
+	}
+	l, minutes := run.Limits, int(worked.Minutes())
 	switch {
 	case l.CostUSD > 0 && used.CostUSD >= l.CostUSD:
 		return fmt.Sprintf("the team spent $%.2f of $%.2f", used.CostUSD, l.CostUSD), nil
