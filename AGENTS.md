@@ -50,6 +50,7 @@ internal/
   dap/                          Debug Adapter Protocol client (Delve over a 0700 unix socket), sandboxed adapter launch, debug_* tools
   mcp/                          MCP client (stdio + Streamable HTTP JSON-RPC), server trust, tool-list digest pinning, mcp__<server>__<tool> tools
   signin/                       browser sign-in shared by MCP and model providers: PKCE, the loopback page that takes the answer, tokens and their renewal, ChatGPT
+  team/                         agents that work together (/swarm): runs, task board, mailbox and event log in state.db; the crew that runs the members; their tools
   slash/                        built-in / commands (/doctor, /cost, /compact, /setup...) and standalone SKILL.md
 ```
 

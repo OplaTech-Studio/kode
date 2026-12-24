@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,20 +85,26 @@ func (a *app) onBackgroundTask(t agent.BackgroundTask) {
 	}
 }
 
-// deliverTaskResults puts the results of background tasks before the next
-// message of the user.
-func (a *app) deliverTaskResults(session *agent.Session) {
-	for _, result := range a.Subagents.TakeBackgroundResults() {
-		session.AddUserContext(result)
+// takeAgentMail returns what background tasks and the members of the team have
+// for the main agent.
+func (a *app) takeAgentMail() []string {
+	return append(a.Subagents.TakeBackgroundResults(), a.swarm().takeMail()...)
+}
+
+// deliverAgentMail puts it before the next message of the user.
+func (a *app) deliverAgentMail(session *agent.Session) {
+	for _, text := range a.takeAgentMail() {
+		session.AddUserContext(text)
 	}
 }
 
-// forgetBackgroundTasks stops the background tasks of a conversation that ends,
-// also when ctx is what ended it.
-func forgetBackgroundTasks(ctx context.Context, subagents *agent.SubagentExecutor) {
+// leaveConversation stops the background tasks of a conversation that ends, also
+// when ctx is what ended it, and lets go of its team.
+func (a *app) leaveConversation(ctx context.Context) {
+	a.swarm().leave()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskStopTimeout)
 	defer cancel()
-	subagents.ForgetTasks(ctx)
+	a.Subagents.ForgetTasks(ctx)
 }
 
 func (b appBackgroundAdapter) ListBackground() []slash.BackgroundProcessInfo {
@@ -145,4 +152,25 @@ func (b appBackgroundAdapter) KillBackground(ctx context.Context, id string) (sl
 		return slash.BackgroundProcessInfo{}, err
 	}
 	return toSlashBackgroundInfo(s), nil
+}
+
+// footerDetail is the model and what goes on beside the conversation.
+func (a *app) footerDetail() string {
+	var parts []string
+	if a.LLMRouter != nil {
+		main := a.LLMRouter.ModelsSnapshot().Main
+		parts = append(parts, main.Model, main.ReasoningEffort)
+	}
+	running := int(a.tasksRunning.Load())
+	if reg := a.toolsRef.Load(); reg != nil {
+		running += reg.RunningBackgroundCount()
+	}
+	if running > 0 {
+		parts = append(parts, fmt.Sprintf("%d bg", running))
+	}
+	if loop := a.loopStatus.Load(); loop != nil {
+		parts = append(parts, *loop)
+	}
+	parts = append(parts, a.swarm().footer())
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
 }

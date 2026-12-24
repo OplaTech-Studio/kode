@@ -165,6 +165,16 @@ agent:
   # default branch, else HEAD) or head (the current local HEAD).
   worktree_base_ref: "default"
 
+# What a team of agents (/swarm) may use together, its lead included. The team
+# stops when it reaches one; 0 is no limit. /swarm members=2 usd=1 minutes=30
+# <goal> sets some for one team.
+team:
+  max_members: 5
+  max_messages: 200 # that members write to each other and to the lead
+  max_input_tokens: 10000000
+  max_cost_usd: 0 # needs prices for the models
+  max_minutes: 240
+
 tools:
   # Groups of tools offered to the model besides core. Every offered tool's
   # schema goes with every request, so browser (about 2.3 KB) and debug (about

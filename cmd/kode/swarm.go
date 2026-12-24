@@ -1,0 +1,414 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/team"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const swarmUsage = "usage: /swarm [members=<n>] [usd=<amount>] [minutes=<n>] <goal> · /swarm status · /swarm stop [member] · /swarm resume"
+
+// swarm is /swarm: a team whose lead is this session. The members work beside
+// it; what they write to the lead wakes the session when it waits for the user.
+type swarm struct {
+	ctx     context.Context // of the session
+	app     *app
+	store   *team.Store
+	session *agent.Session
+	active  *activeSession
+
+	mail    chan struct{} // see Ready
+	changed chan struct{}
+
+	mu   sync.Mutex
+	crew *team.Crew // nil without a team
+	host *teamHost
+	end  func()
+	// seen is the last message that the conversation of the lead has, and read
+	// the last one that was saved with it.
+	seen, read int64
+}
+
+func newSwarm(ctx context.Context, a *app, session *agent.Session, active *activeSession) *swarm {
+	return &swarm{
+		ctx: ctx, app: a, session: session, active: active,
+		store: team.NewStore(a.StateDB, time.Now, scrubSecretsOnly),
+		mail:  make(chan struct{}, 1), changed: make(chan struct{}, 1),
+	}
+}
+
+// swarm is nil with -p, and until the session is open. All its methods take
+// that for a session without a team.
+func (a *app) swarm() *swarm { return a.swarmRef.Load() }
+
+// Crew returns the team of the session, or nil.
+func (s *swarm) Crew() *team.Crew {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.crew
+}
+
+func signalOn(ch chan struct{}) func() {
+	return func() {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// open makes run the team of the session.
+func (s *swarm) open(run team.Run) error {
+	dir, unlock, err := s.app.teamDir(run.ID)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	host := &teamHost{app: s.app, run: run, dir: dir, wake: signalOn(s.mail), refresh: signalOn(s.changed), saved: map[string]int64{}}
+	crew, err := team.NewCrew(ctx, s.store, host, run)
+	if err != nil {
+		cancel()
+		unlock()
+		return err
+	}
+	var showing sync.WaitGroup
+	showing.Go(func() {
+		defer crash.Recover()
+		s.showBoard(ctx, crew)
+	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.crew, s.host = crew, host
+	s.end = func() {
+		cancel()
+		wait, stop := context.WithTimeout(context.WithoutCancel(s.ctx), taskStopTimeout)
+		defer stop()
+		if err := crew.Wait(wait); err != nil {
+			s.app.warnOnce("a member of the team is still stopping")
+		}
+		showing.Wait()
+		host.suspend()
+		unlock()
+	}
+	return nil
+}
+
+// leave lets go of the team, which waits for the next time the session is
+// opened, unless it has ended.
+func (s *swarm) leave() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	end := s.end
+	s.crew, s.host, s.end, s.seen, s.read = nil, nil, nil, 0, 0
+	s.mu.Unlock()
+	if end != nil {
+		end()
+	}
+}
+
+// restore opens the team that a saved session has, for the session to be
+// resumed with the tools of its lead. Its members wait for the user.
+func (s *swarm) restore(ctx context.Context, sessionID string) error {
+	if s == nil {
+		return nil
+	}
+	s.leave()
+	run, err := s.store.LatestRun(ctx, sessionID)
+	if errors.Is(err, team.ErrNotFound) || err == nil && run.State != team.RunActive {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.open(run)
+}
+
+// restored is called once the conversation of the lead is back.
+func (s *swarm) restored() {
+	if crew := s.Crew(); crew != nil {
+		s.mu.Lock()
+		s.seen = team.LastLetter(s.session.History())
+		s.mu.Unlock()
+		if crew.Paused() {
+			s.app.notice("the team of this session waits: /swarm resume lets it go on, /swarm status shows it")
+		}
+	}
+}
+
+// showBoard keeps the pinned list and the footer at the state of the board. It
+// has a goroutine of its own, as the output may be held by a dialog.
+func (s *swarm) showBoard(ctx context.Context, crew *team.Crew) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.changed:
+		}
+		tasks, err := crew.Tasks(ctx)
+		if err != nil {
+			continue
+		}
+		s.app.activity.SetBoard(boardItems(tasks), crew.Working() > 0)
+		if s.app.footerChanged != nil {
+			s.app.footerChanged()
+		}
+	}
+}
+
+func boardItems(tasks []team.Task) []ui.TodoItem {
+	items := make([]ui.TodoItem, 0, len(tasks))
+	for _, t := range tasks {
+		it := ui.TodoItem{ID: strconv.Itoa(t.ID), Content: fmt.Sprintf("%d. %s", t.ID, t.Title), Status: ui.TodoPending}
+		switch t.State {
+		case team.TaskCompleted:
+			it.Status = ui.TodoCompleted
+		case team.TaskInProgress, team.TaskClaimed:
+			it.Status = ui.TodoInProgress
+		case team.TaskBlocked, team.TaskFailed, team.TaskCancelled:
+			it.Content += " (" + string(t.State) + ")"
+		}
+		if t.Owner != "" {
+			it.Content += " · " + t.Owner
+		}
+		items = append(items, it)
+	}
+	return items
+}
+
+// Ready implements wakeSource.
+func (s *swarm) Ready() <-chan struct{} { return s.mail }
+
+// Take implements wakeSource: the mail for the lead, as a turn of its own. After
+// a restart nothing begins by itself, so it waits for the user too.
+func (s *swarm) Take() (sentLine, bool) {
+	if crew := s.Crew(); crew == nil || crew.Paused() {
+		return sentLine{}, false
+	}
+	mail := s.takeMail()
+	return sentLine{text: strings.Join(mail, "\n\n"), fromTeam: true}, len(mail) > 0
+}
+
+// takeMail returns the messages to the lead that its conversation does not have
+// yet, and shows who they are from.
+func (s *swarm) takeMail() []string {
+	crew := s.Crew()
+	if crew == nil {
+		return nil
+	}
+	s.mu.Lock()
+	mail, err := crew.LeadMail(s.ctx, s.seen)
+	if len(mail) > 0 {
+		s.seen = mail[len(mail)-1].ID
+	}
+	s.mu.Unlock() // the line under the input box, drawn with the notice, asks for the team
+	if err != nil {
+		s.app.warnOnce("the mail of the team: " + err.Error())
+	}
+	var letters, from []string
+	for _, m := range mail {
+		letters = append(letters, team.Letter(m))
+		if who := m.From + " (" + string(m.Kind) + ")"; !slices.Contains(from, who) {
+			from = append(from, who)
+		}
+	}
+	if len(from) > 0 {
+		s.app.notice("mail from " + strings.Join(from, ", "))
+	}
+	return letters
+}
+
+// turnSaved records that the mail the lead has read is in its saved
+// conversation.
+func (s *swarm) turnSaved(ctx context.Context) {
+	crew := s.Crew()
+	if crew == nil {
+		return
+	}
+	s.mu.Lock()
+	seen, news := s.seen, s.seen != s.read
+	s.read = seen
+	s.mu.Unlock()
+	if !news {
+		return
+	}
+	if err := crew.LeadRead(context.WithoutCancel(ctx), seen); err != nil {
+		s.app.warnOnce("the mail of the team: " + err.Error())
+	}
+}
+
+// used counts a request of the lead against the limits of the team.
+func (s *swarm) used(u llm.TokenUsage, costUSD float64) {
+	if crew := s.Crew(); crew != nil {
+		crew.LeadUsed(u, costUSD)
+	}
+}
+
+// footer says how many members are at work, or "".
+func (s *swarm) footer() string {
+	crew := s.Crew()
+	if crew == nil {
+		return ""
+	}
+	if at, all := crew.Working(), crew.Size(); all > 0 {
+		return fmt.Sprintf("team %d/%d", at, all)
+	}
+	return ""
+}
+
+// command is /swarm.
+func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) {
+	verb, rest, _ := strings.Cut(args, " ")
+	crew := s.Crew()
+	switch verb {
+	case "", "status":
+		if crew == nil {
+			return slash.Result{Output: "no team in this session · " + swarmUsage}, nil
+		}
+		out, err := crew.Status(ctx)
+		return slash.Result{Output: out}, err
+	case "stop":
+		return s.stop(ctx, strings.TrimPrefix(strings.TrimSpace(rest), "@"))
+	case "resume":
+		if crew == nil || !crew.Paused() {
+			return slash.Result{}, errors.New("no team waits in this session")
+		}
+		crew.Resume()
+		return slash.Result{Output: "the team goes on"}, nil
+	}
+	return s.start(ctx, args)
+}
+
+func (s *swarm) stop(ctx context.Context, name string) (slash.Result, error) {
+	crew := s.Crew()
+	switch {
+	case crew == nil || crew.Ended():
+		return slash.Result{}, errors.New("no team is at work")
+	case name == "":
+		out, err := crew.End(ctx, "the user stopped it")
+		return slash.Result{Output: strings.TrimSpace("the team has ended\n" + out)}, err
+	case !crew.Stop(name):
+		return slash.Result{}, fmt.Errorf("no member %q is at work", ui.TermSafe(name))
+	}
+	return slash.Result{Output: name + " stops; its tasks go back to the board"}, nil
+}
+
+// start begins a session with a team, which goes on with this conversation. The
+// tools of the lead are part of what every request begins with, and that never
+// changes within a session.
+func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
+	if crew := s.Crew(); crew != nil && !crew.Ended() {
+		return slash.Result{}, errors.New("this session has a team already · /swarm status · /swarm stop")
+	}
+	limits, goal, err := parseTeamLimits(args, s.app.Config.Team)
+	if err != nil {
+		return slash.Result{}, err
+	}
+	note := ""
+	if len(s.session.History()) > 0 {
+		if err := s.active.save(ctx, s.app, s.session); err != nil {
+			return slash.Result{}, fmt.Errorf("no team, because this session could not be saved: %w", err)
+		}
+		note = "; /resume " + memory.ShortSessionID(s.active.currentID()) + " goes back to the one without a team"
+		s.active.mu.Lock()
+		s.active.startNew("team: "+ui.ClipOneLine(goal, 60), s.session.History())
+		s.active.mu.Unlock()
+	}
+	s.leave()
+	run := team.Run{ID: strings.ToLower(rand.Text()[:10]), Kind: "swarm", SessionID: s.active.currentID(), Goal: goal, State: team.RunActive, Limits: limits, CreatedAt: time.Now()}
+	if err := s.store.CreateRun(ctx, run); err != nil {
+		return slash.Result{}, err
+	}
+	if err := s.open(run); err != nil {
+		return slash.Result{}, err
+	}
+	prefix, err := agent.CapturePrefixSnapshot(s.session.PrefixOptionsSnapshot())
+	if err != nil {
+		return slash.Result{}, err
+	}
+	s.session.Restore(prefix, s.session.History())
+	return slash.Result{Output: "a team in a new session" + note, AgentPrompt: leadPrompt(goal, limits)}, nil
+}
+
+// parseTeamLimits takes name=value words from the front of args.
+func parseTeamLimits(args string, cfg config.TeamConfig) (l team.Limits, goal string, err error) {
+	l = team.Limits{Members: cfg.MaxMembers, Messages: cfg.MaxMessages, InputTokens: cfg.MaxInputTokens, CostUSD: cfg.MaxCostUSD, Minutes: cfg.MaxMinutes}
+	goal = strings.TrimSpace(args)
+	for {
+		word, rest, _ := strings.Cut(goal, " ")
+		name, value, ok := strings.Cut(word, "=")
+		if !ok || !slices.Contains([]string{"members", "usd", "minutes"}, name) {
+			break
+		}
+		n, err := strconv.ParseFloat(value, 64)
+		if err != nil || !(n > 0) || n > 1e6 {
+			return l, "", fmt.Errorf("%s: want a number above 0 · %s", ui.TermSafe(word), swarmUsage)
+		}
+		switch name {
+		case "members":
+			l.Members = int(n)
+		case "minutes":
+			l.Minutes = int(n)
+		case "usd":
+			l.CostUSD = n
+		}
+		goal = strings.TrimSpace(rest)
+	}
+	if goal == "" {
+		return l, "", errors.New(swarmUsage)
+	}
+	return l, goal, nil
+}
+
+// leadPrompt is the message that makes the session the lead of a team.
+func leadPrompt(goal string, l team.Limits) string {
+	return fmt.Sprintf(`I want a team for this, and you are its lead:
+
+%s
+
+How to lead it:
+1. Look around first, only as far as you need to split the work. If it is small, or each step needs the one before, say so and do it yourself without a team.
+2. Say in a few lines who will do what. Then put the tasks on the board (task_create) and start the members (team_spawn): three unless there is a reason for another number, and never more than %d. Name each for what it does.
+3. A member knows only its role and its tasks. Put in the paths, the question, what to leave out and what the result has to look like. A member that changes files needs owns; no two own the same file. When one task needs the files of another, use depends_on.
+4. Do not do the work of a member yourself. When there is nothing to do for you, end your turn: their mail wakes you when they are done, or at once when one asks or is stuck. Do not ask how it goes.
+5. When a task is blocked or failed, change it, hand it to another member, or cancel it and say why.
+6. At the end check what they say against its evidence, look into what matters yourself, and end the team (team_shutdown). Report: what is found or done, with the evidence; what is only an opinion; where members disagree; what is not done; what it used (team_status).
+
+Every message and every member costs tokens.`, goal, l.Members)
+}
+
+// tellAgent sends what the user typed in the view of a sub-agent or a member to
+// it.
+func (a *app) tellAgent(name, text string) bool {
+	crew := a.swarm().Crew()
+	told := crew != nil && crew.Tell(name, text) || a.Subagents.TellSubagent(name, text)
+	if told {
+		a.Authorizer.UserSaid(text)
+	}
+	return told
+}
+
+// stopAgent ends the sub-agent or member called name.
+func (a *app) stopAgent(name string) bool {
+	crew := a.swarm().Crew()
+	return crew != nil && crew.Stop(name) || a.Subagents.StopSubagent(name)
+}

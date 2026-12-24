@@ -46,7 +46,7 @@ func runInteractiveREPL(
 		return err
 	}
 	r.greet()
-	defer func() { forgetBackgroundTasks(ctx, instance.Subagents) }()
+	defer func() { instance.leaveConversation(ctx) }()
 	if err := r.openSession(ctx); err != nil {
 		return err
 	}
@@ -80,6 +80,10 @@ func (r *repl) run(ctx context.Context) error {
 
 		// A line sent from bash mode runs as a shell command; its output
 		// sits right under its line, like a slash command's result.
+		if line.fromTeam {
+			r.turn(ctx, line.text, nil)
+			continue
+		}
 		if line.bash {
 			runBashMode(ctx, r.app, r.session, r.active, r.renderer, r.activity, line.text, r.opts.InterruptCh)
 			r.app.Files.Invalidate()
@@ -108,6 +112,8 @@ type sentLine struct {
 	text   string
 	images []llm.Image
 	bash   bool // sent from bash mode
+	// fromTeam marks mail of the members of a team, which is no line of the user.
+	fromTeam bool
 }
 
 // next waits for a line. ok is false when a key did something else than send one,
@@ -119,11 +125,9 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 		r.editor.Submit(prompt, line.text)
 		return line, true, nil
 	}
-	line.text, err = r.loopCmd.readLine(ctx, prompt)
+	line, err = r.loopCmd.readLine(ctx, prompt)
 	switch {
 	case err == nil:
-		line.images = r.loopCmd.takeImages()
-		line.bash = r.editor.TakeBash()
 		return line, true, nil
 	case errors.Is(err, context.Canceled):
 		return line, false, io.EOF
@@ -455,13 +459,13 @@ func executeInteractiveChatTurn(
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return flushStream()
 	}
-	instance.deliverTaskResults(session)
-	hooks.TakeUserMessages = instance.Subagents.TakeBackgroundResults
+	instance.deliverAgentMail(session)
+	hooks.TakeUserMessages, hooks.OnUsage = instance.takeAgentMail, instance.swarm().used
 	if sendNow != nil {
 		// Each message shows where it joins the conversation: after the
 		// step's tool lines, before the model's next reply.
 		hooks.TakeUserMessages = func() []string {
-			texts := instance.Subagents.TakeBackgroundResults()
+			texts := instance.takeAgentMail()
 			for _, m := range sendNow() {
 				if blocks.enter(blockPrompt) {
 					activity.Info("")
@@ -492,6 +496,7 @@ func executeInteractiveChatTurn(
 	activity.Finish()
 	_ = flushStream()
 	activeSess.saveBestEffort(ctx, instance, session)
+	instance.swarm().turnSaved(ctx)
 	// Interrupted and Error print their own blank line after them; every
 	// other ending leaves it to the caller.
 	if err != nil {

@@ -213,6 +213,7 @@ type Options struct {
 // interval and a prompt. One that is nil is not available.
 type ConversationCommands struct {
 	Rewind, Rename, Fork, Export, Worktrees, Diff, Loop func(ctx context.Context, arg string) (string, error)
+	Swarm                                               func(ctx context.Context, arg string) (Result, error)
 }
 
 // artifactAlias is the second name of /artifacts.
@@ -431,6 +432,7 @@ func (r *Router) registerBuiltins() {
 		Description: "show, trust, reconnect or toggle MCP servers",
 	}, r.handleMCP)
 	r.registerSettings()
+	r.registerTeams()
 	r.register(CommandSpec{
 		Name:        "quit",
 		Description: "exit kode (also /exit)",

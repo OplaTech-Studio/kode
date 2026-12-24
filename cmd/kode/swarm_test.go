@@ -1,0 +1,191 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/team"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+func TestTheWordsBeforeTheGoalLimitTheTeam(t *testing.T) {
+	t.Parallel()
+	cfg := config.DefaultConfig().Team
+	for _, tc := range []struct {
+		args, goal string
+		want       func(l *team.Limits)
+		err        string
+	}{
+		{"review the code", "review the code", func(*team.Limits) {}, ""},
+		{"members=2 usd=1.5 minutes=30 review x=1", "review x=1", func(l *team.Limits) { l.Members, l.CostUSD, l.Minutes = 2, 1.5, 30 }, ""},
+		{"members=none review", "", nil, "want a number above 0"},
+		{"usd=-1 review", "", nil, "want a number above 0"},
+		{"members=2", "", nil, "usage: /swarm"},
+	} {
+		want := team.Limits{Members: cfg.MaxMembers, Messages: cfg.MaxMessages, InputTokens: cfg.MaxInputTokens, Minutes: cfg.MaxMinutes}
+		got, goal, err := parseTeamLimits(tc.args, cfg)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%q: %v, want %q", tc.args, err, tc.err)
+			}
+			continue
+		}
+		tc.want(&want)
+		if err != nil || got != want || goal != tc.goal {
+			t.Errorf("%q: %+v, %q, %v; want %+v", tc.args, got, goal, err, want)
+		}
+	}
+}
+
+// teamModel plays a lead that starts two readers, each with a task, and the
+// readers, who complete it.
+type teamModel struct {
+	mu    sync.Mutex
+	asked map[string][]modelRequest // by member; "lead" is the session
+}
+
+type modelRequest struct {
+	last  string
+	tools []string
+}
+
+var memberName = regexp.MustCompile(`custom_agent_instructions name="([^"]+)"`)
+
+func toolCallJSON(index int, name string, args any) string {
+	raw, _ := json.Marshal(args)
+	quoted, _ := json.Marshal(string(raw))
+	return fmt.Sprintf(`{"index":%d,"id":"c%d-%d","type":"function","function":{"name":%q,"arguments":%s}}`, index, time.Now().UnixNano(), index, name, quoted)
+}
+
+func (m *teamModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Messages []struct{ Role, Content string }
+		Tools    []struct{ Function struct{ Name string } }
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	last := req.Messages[len(req.Messages)-1]
+	who := "lead"
+	if found := memberName.FindStringSubmatch(req.Messages[0].Content); found != nil {
+		who = found[1]
+	}
+	seen := modelRequest{last: last.Content}
+	for _, tool := range req.Tools {
+		seen.tools = append(seen.tools, tool.Function.Name)
+	}
+	m.mu.Lock()
+	m.asked[who] = append(m.asked[who], seen)
+	m.mu.Unlock()
+	calls, text := "", who+" heard: "+last.Content[max(0, len(last.Content)-60):]
+	switch {
+	case last.Role == "tool":
+		text = who + " ends its turn"
+	case strings.Contains(last.Content, "I want a team"):
+		calls = toolCallJSON(0, "task_create", map[string]any{"tasks": []map[string]any{{"title": "Look one", "description": "x"}, {"title": "Look two", "description": "y"}}}) + "," +
+			toolCallJSON(1, "team_spawn", map[string]any{"members": []map[string]any{{"name": "one", "role": "You look."}, {"name": "two", "role": "You look."}}})
+	case who != "lead" && strings.Contains(last.Content, "of the team's board is yours"):
+		var id int
+		_, _ = fmt.Sscanf(last.Content[strings.LastIndex(last.Content, "Task ")+5:], "%d", &id)
+		calls = toolCallJSON(0, "task_complete", map[string]any{"id": id, "evidence": []string{"a.go:1"}})
+	}
+	delta := `{"content":` + quoteJSON(text) + `}`
+	if calls != "" {
+		delta = `{"tool_calls":[` + calls + `]}`
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	_, _ = io.WriteString(w, `data: {"choices":[{"delta":`+delta+`,"finish_reason":"stop"}]}`+"\n\n"+
+		`data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":5}}`+"\n\ndata: [DONE]\n\n")
+}
+
+func quoteJSON(s string) string {
+	raw, _ := json.Marshal(s)
+	return string(raw)
+}
+
+func (m *teamModel) requests(who string) []modelRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.asked[who])
+}
+
+// wait returns the requests of who once there are n.
+func (m *teamModel) wait(t *testing.T, who string, n int) []modelRequest {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if got := m.requests(who); len(got) >= n {
+			return got
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s made %d requests, want %d: %+v", who, len(m.requests(who)), n, m.requests(who))
+		}
+	}
+}
+
+func TestATeamWorksBesideTheSessionAndWakesIt(t *testing.T) {
+	t.Parallel()
+	model := &teamModel{asked: map[string][]modelRequest{}}
+	srv := httptest.NewServer(model)
+	t.Cleanup(srv.Close)
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: fullscreen\n  prompt_suggestions: off\n")
+	inR, inW := io.Pipe()
+	var out lockedTestBuf
+	done := make(chan error, 1)
+	go func() {
+		done <- runApp(context.Background(), cliOptions{CWD: repoDir, HomeDir: homeDir, Terminal: ui.Terminal(fakeAppTTY{}), OutputTerminal: true}, inR, &out, &bytes.Buffer{})
+	}()
+	send := func(line string) { _, _ = io.WriteString(inW, line+"\r") }
+
+	send("hello")
+	first := model.wait(t, "lead", 1)[0]
+	if slices.Contains(first.tools, "team_spawn") {
+		t.Error("a session without a team pays for its tools")
+	}
+	waitForLockedBuf(t, &out, "lead heard: hello")
+	send("/swarm look at this")
+	lead := model.wait(t, "lead", 4) // hello, the goal, after the tools, and the mail
+	if !slices.Contains(lead[1].tools, "team_spawn") || slices.Contains(lead[1].tools, "task_claim") {
+		t.Errorf("the lead is offered %q", lead[1].tools)
+	}
+	if mail := lead[3].last; strings.Count(mail, "<team_message>") != 2 || !strings.Contains(mail, "worked on task 1") || !strings.Contains(mail, "worked on task 2") {
+		t.Errorf("the lead is woken with\n%s", mail)
+	}
+	members := append(model.requests("one"), model.requests("two")...)
+	for _, r := range members {
+		if !slices.Contains(r.tools, "task_complete") || slices.Contains(r.tools, "team_spawn") || slices.Contains(r.tools, "task") || slices.Contains(r.tools, "write_file") {
+			t.Errorf("a member is offered %q", r.tools)
+		}
+	}
+	if len(members) != 4 {
+		t.Errorf("the members made %d requests, want 2 for each task", len(members))
+	}
+
+	// What the user types in the view of a member goes to that one alone.
+	_, _ = io.WriteString(inW, "\x1b[B\r")
+	waitForLockedBuf(t, &out, "Message one")
+	send("and the tests?")
+	if got := model.wait(t, "one", 3); !strings.HasSuffix(got[2].last, "and the tests?") {
+		t.Errorf("one is asked %q", got[2].last)
+	}
+	if n := len(model.requests("two")); n != 2 {
+		t.Errorf("two made %d requests", n)
+	}
+	model.wait(t, "lead", 5) // one has answered
+	_, _ = io.WriteString(inW, "\x1b\x1b[99~")
+	send("/swarm stop")
+	waitForLockedBuf(t, &out, "the team has ended")
+	send("/quit")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

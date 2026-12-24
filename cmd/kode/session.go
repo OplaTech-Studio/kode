@@ -193,19 +193,19 @@ func (s *activeSession) recordCheckpoint(ctx context.Context, a *app, hist []llm
 }
 
 type replSessionController struct {
-	session   *agent.Session
-	active    *activeSession
-	skills    *slash.Catalog
-	agents    *agent.CustomAgentsCatalog
-	subagents *agent.SubagentExecutor
-	mcp       *mcp.Manager
-	tools     *tools.Registry
-	todos     *tools.TodoStore
-	reads     *tools.ReadTracker
-	dap       *dap.Manager
-	browser   *browser.Manager
-	activity  *ui.Activity
-	warn      func(string)
+	session  *agent.Session
+	active   *activeSession
+	skills   *slash.Catalog
+	agents   *agent.CustomAgentsCatalog
+	app      *app
+	mcp      *mcp.Manager
+	tools    *tools.Registry
+	todos    *tools.TodoStore
+	reads    *tools.ReadTracker
+	dap      *dap.Manager
+	browser  *browser.Manager
+	activity *ui.Activity
+	warn     func(string)
 }
 
 func (c *replSessionController) ClearHistory(ctx context.Context) {
@@ -219,9 +219,9 @@ func (c *replSessionController) ClearHistory(ctx context.Context) {
 			c.warn("agents reload failed, keeping the previous list: " + err.Error())
 		}
 	}
-	if c.subagents != nil {
-		forgetBackgroundTasks(ctx, c.subagents)
-		c.subagents.ReloadCustomAgents()
+	if c.app != nil {
+		c.app.leaveConversation(ctx)
+		c.app.Subagents.ReloadCustomAgents()
 	}
 	// A new session takes the MCP tools connected now (servers trusted,
 	// enabled or reconnected during the last one); the old session never saw
@@ -286,11 +286,20 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if r.app == nil || r.app.Sessions == nil || r.session == nil {
 		return "", errors.New("session store is not initialized")
 	}
-	res, err := r.app.Sessions.Resume(ctx, r.app.Workspace.CWD, selector, r.session.PrefixOptionsSnapshot())
+	found, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, selector)
 	if err != nil {
 		return "", err
 	}
-	forgetBackgroundTasks(ctx, r.app.Subagents)
+	// The session is resumed with the tools it had, which may be those of the
+	// lead of a team.
+	r.app.leaveConversation(ctx)
+	if err := r.app.swarm().restore(ctx, found.ID); err != nil {
+		r.app.warnOnce("the team of the session: " + err.Error())
+	}
+	res, err := r.app.Sessions.Resume(ctx, r.app.Workspace.CWD, found.ID, r.session.PrefixOptionsSnapshot())
+	if err != nil {
+		return "", err
+	}
 	prefix := res.ActivePrefix
 	if r.app.userPrompt != (agent.UserPrompt{}) {
 		prefix = r.session.Prefix() // the saved one lacks this command line's text
@@ -312,6 +321,7 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if r.active != nil {
 		r.active.resumed(r.app, res.Session)
 	}
+	defer r.app.swarm().restored()
 	if r.transcript != nil {
 		// The notice heads the reprinted conversation, as the result of the
 		// command, instead of trailing it.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,6 +26,18 @@ const (
 	maxLoopEvery    = 24 * time.Hour
 )
 
+// wakeSource has lines for the session that nobody typed in it, such as a reply
+// given in the list of sessions. They are read as a run of /loop is: once the
+// turn before is over, and after what the user typed.
+type wakeSource interface {
+	// Ready gets a value when Take may have a line that it did not have before.
+	// It is never closed, and one value may stand for several lines.
+	Ready() <-chan struct{}
+	// Take returns the next line, or ok false when there is none. Only the
+	// goroutine of the REPL calls it.
+	Take() (line sentLine, ok bool)
+}
+
 // promptLoop is /loop: a prompt that is sent again and again while the session
 // is open. A run is a line like one the user typed, read when the turn before
 // it is over, so runs never overlap and what the user typed goes first. Only
@@ -38,6 +51,9 @@ type promptLoop struct {
 	terminal bool             // whether the user can stop a loop with ctrl+c
 	signals  <-chan os.Signal // each Ctrl+C during a turn or a command
 	pressed  *atomic.Bool     // set when one was taken, see interruptNote
+	sources  []wakeSource
+	// woken: a source was ready, and since then not all of them came up empty.
+	woken bool
 
 	prompt     string // "" when there is no loop
 	images     []llm.Image
@@ -46,7 +62,8 @@ type promptLoop struct {
 	next       time.Time // zero until the run before is over
 	sessionID  string
 
-	// The line at work: whether it is a run of the loop, and its images.
+	// The line at work: whether it is a run of the loop, and its images, which
+	// /loop sends with every run.
 	isRun      bool
 	lineImages []llm.Image
 }
@@ -102,42 +119,96 @@ func parseLoop(args string) (every time.Duration, runs int, prompt string, err e
 	return every, runs, prompt, nil
 }
 
-// readLine reads the next line for the REPL: what the user sends, or the
-// prompt of the loop when its time has come. What is in the input box then
-// stays in it.
-func (l *promptLoop) readLine(ctx context.Context, prompt string) (string, error) {
+// readLine reads the next line for the REPL: what the user sends, the line of a
+// source, or the prompt of the loop when its time has come. What is in the input
+// box then stays in it.
+func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, error) {
 	l.isRun = false
 	for {
+		wait, stop := ctx, func() {}
 		switch {
 		case l.prompt == "":
-			return l.editor.ReadLine(ctx, prompt)
 		case l.sessionID != l.active.currentID():
 			l.say(l.end("stopped, as its conversation is closed"))
 			continue
 		case l.done == l.runs:
 			l.say(l.end("finished"))
 			continue
-		case l.next.IsZero():
-			l.next = l.now().Add(l.every)
+		default:
+			if l.next.IsZero() {
+				l.next = l.now().Add(l.every)
+			}
+			l.showStatus(", next " + l.next.Format("15:04"))
+			wait, stop = l.untilDue(ctx)
 		}
-		l.showStatus(", next " + l.next.Format("15:04"))
-		wait, stop := l.untilDue(ctx)
-		line, err := l.editor.ReadLine(wait, prompt)
+		wait, stopWaking := l.untilWoken(wait)
+		text, err := l.editor.ReadLine(wait, prompt)
+		stopWaking()
 		stop()
+		cut := ctx.Err() == nil && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled))
 		switch {
-		case errors.Is(err, ui.ErrInputInterrupted):
+		case l.prompt != "" && (errors.Is(err, ui.ErrInputInterrupted) || cut && l.interrupted()):
 			l.say(l.end("stopped"))
-		case ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled):
-			return line, err
-		case l.interrupted():
-			l.say(l.end("stopped"))
+		case !cut:
+			return l.send(sentLine{text: text, images: l.editor.TakeImages(), bash: l.editor.TakeBash()}), err
+		case l.woken:
+			if line, ok := l.takeWoken(); ok {
+				if !line.fromTeam {
+					l.editor.Submit(prompt, line.text)
+				}
+				return l.send(line), nil
+			}
 		default:
 			l.done, l.next, l.isRun = l.done+1, time.Time{}, true
 			l.showStatus("")
 			l.editor.Submit(prompt, l.prompt)
-			return l.prompt, nil
+			return l.send(sentLine{text: l.prompt, images: l.images}), nil
 		}
 	}
+}
+
+// send notes what belongs to the line at work, for /loop.
+func (l *promptLoop) send(line sentLine) sentLine {
+	l.lineImages = line.images
+	return line
+}
+
+// untilWoken returns a context that ends when a source may have a line, which
+// l.woken says once stop has run. It has ended already while there may be more
+// from the last time: the editor returns what the user typed even so.
+func (l *promptLoop) untilWoken(ctx context.Context) (wait context.Context, stop func()) {
+	wait, cancel := context.WithCancel(ctx)
+	if l.woken {
+		cancel()
+	}
+	var ready atomic.Bool
+	var watching sync.WaitGroup
+	for _, src := range l.sources {
+		watching.Go(func() {
+			defer crash.Recover()
+			select {
+			case <-src.Ready():
+				ready.Store(true)
+				cancel()
+			case <-wait.Done():
+			}
+		})
+	}
+	return wait, func() {
+		cancel()
+		watching.Wait()
+		l.woken = l.woken || ready.Load()
+	}
+}
+
+func (l *promptLoop) takeWoken() (sentLine, bool) {
+	for _, src := range l.sources {
+		if line, ok := src.Take(); ok {
+			return line, true
+		}
+	}
+	l.woken = false
+	return sentLine{}, false
 }
 
 // untilDue returns a context that ends when the next run is due or a Ctrl+C
@@ -164,16 +235,6 @@ func (l *promptLoop) untilDue(ctx context.Context) (context.Context, func()) {
 		cancel()
 		stop()
 	}
-}
-
-// takeImages returns the images of the line that readLine returned: a run has
-// those that came with /loop.
-func (l *promptLoop) takeImages() []llm.Image {
-	l.lineImages = l.editor.TakeImages()
-	if l.isRun {
-		l.lineImages = l.images
-	}
-	return l.lineImages
 }
 
 // dispatch runs line if it is a command. Some call the model, so Ctrl+C cancels

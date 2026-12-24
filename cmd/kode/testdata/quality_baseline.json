@@ -1580,7 +1580,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3113,
+      "value": 3096,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

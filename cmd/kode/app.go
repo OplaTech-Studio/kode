@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/signin"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
+	"github.com/OplaTech-Studio/kode/internal/team"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -79,6 +81,7 @@ type cliOptions struct {
 	ShowVersion                   bool
 	RunInit                       bool
 	InterruptCh                   <-chan os.Signal
+	WakeSources                   []wakeSource
 	DialogQuiet                   time.Duration // see ui.EditorOptions
 	Terminal                      ui.Terminal
 	// OutputTerminal treats stdout as a terminal, for tests that pass a fake
@@ -132,6 +135,7 @@ type app struct {
 	Skills       *slash.Catalog
 	Agents       *agent.CustomAgentsCatalog
 	Subagents    *agent.SubagentExecutor
+	swarmRef     atomic.Pointer[swarm]  // see swarm()
 	tasksRunning atomic.Int32           // the tasks in the background
 	loopStatus   atomic.Pointer[string] // the running /loop; nil without one
 	// footerChanged redraws the line under the input box; nil without one.
@@ -302,9 +306,7 @@ func newApp(opts cliOptions) (*app, error) {
 }
 
 func allStateMigrations() []sqlite.Migration {
-	out := slices.Clone(codeindex.Migrations())
-	out = append(out, memory.Migrations()...)
-	return out
+	return slices.Concat(codeindex.Migrations(), memory.Migrations(), team.Migrations())
 }
 
 // isHeadless reports whether nobody is at the terminal to approve plans
@@ -559,6 +561,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		a.warnOnce(fmt.Sprintf("--allowed-tools %s: this session has no such tool; it may need a setting in ~/.kode/config.yaml", entry))
 	}
 
+	withLead := &team.LeadTools{ToolExecutor: fullExec, Crew: func() *team.Crew { return a.swarm().Crew() }}
 	sess, err := agent.NewSession(agent.SessionOptions{
 		Prefix: agent.PrefixOptions{
 			BaseSystemPrompt: a.basePrompt(approver, fullExec.Specs()),
@@ -569,7 +572,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 			ReadRules:        a.Authorizer,
 			ProjectStateDir:  a.Workspace.ProjectStateDir,
 			Tools:            fullExec.Specs(),
-			ToolsLoader:      fullExec.Specs,
+			ToolsLoader:      withLead.Specs,
 			SkillsLoader:     skillsLoader,
 		},
 		LifecycleHooks: lifecycle,
@@ -586,7 +589,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		DisableAutoRecall:  !a.Config.Memory.AutoRecall,
 		Session:            sess,
 		Router:             a.LLMRouter,
-		Executor:           fullExec,
+		Executor:           withLead,
 		LifecycleHooks:     lifecycle,
 		ScopeContext: func(parentCtx context.Context) context.Context {
 			return tools.WithAgentContext(parentCtx, tools.AgentContext{
@@ -657,6 +660,10 @@ func activityHooks(activity *ui.Activity, budgetTag string) agent.TurnHooks {
 			case agent.SubagentFinished:
 				if ev.Tokens > 0 {
 					activity.SubagentTokens(ev.Name, ev.Tokens)
+				}
+				if ev.Idle {
+					activity.SubagentIdle(ev.Name)
+					return
 				}
 				activity.SubagentEnd(ev.Name, ev.Text, subagentFailure(ev))
 			}
@@ -769,30 +776,11 @@ func (a *app) runAsUser(ctx context.Context, command string) (tools.UserCommand,
 // toolCallLabel is the one-line label the live status line shows for a tool
 // call; tools outside the registry (sub-agents) show their name.
 func (a *app) toolCallLabel(name, args string) string {
-	if a.Tools == nil {
-		return name
+	if label, ok := team.Label(name, json.RawMessage(args)); ok || a.Tools == nil {
+		return cmp.Or(label, name)
 	}
 	_, label := a.Tools.Risk(name, json.RawMessage(args))
 	return label
-}
-
-func (a *app) footerDetail() string {
-	var parts []string
-	if a.LLMRouter != nil {
-		main := a.LLMRouter.ModelsSnapshot().Main
-		parts = append(parts, main.Model, main.ReasoningEffort)
-	}
-	running := int(a.tasksRunning.Load())
-	if reg := a.toolsRef.Load(); reg != nil {
-		running += reg.RunningBackgroundCount()
-	}
-	if running > 0 {
-		parts = append(parts, fmt.Sprintf("%d bg", running))
-	}
-	if loop := a.loopStatus.Load(); loop != nil {
-		parts = append(parts, *loop)
-	}
-	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
 }
 
 type remoteRepoApprover interface {

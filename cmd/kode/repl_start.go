@@ -290,14 +290,9 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	if r.session, r.loop, err = instance.newAgentLoop(r.prompter, activityHooks(r.activity, "[sub-agent] ")); err != nil {
 		return err
 	}
-	r.editor.SetAgentControl(func(name, text string) bool {
-		told := instance.Subagents.TellSubagent(name, text)
-		if told {
-			instance.Authorizer.UserSaid(text)
-		}
-		return told
-	}, instance.Subagents.StopSubagent)
 	r.active = newActiveSession()
+	instance.swarmRef.Store(newSwarm(ctx, instance, r.session, r.active))
+	r.editor.SetAgentControl(instance.tellAgent, instance.stopAgent)
 	instance.Artifacts.SetSession(r.active.currentID)
 	instance.Tools.SetSession(r.active.currentID)
 	r.resumer = &appSessionResumer{app: instance, session: r.session, active: r.active, transcript: r.renderer}
@@ -311,6 +306,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
+		sources: append([]wakeSource{instance.swarm()}, r.opts.WakeSources...),
 	}
 	r.rewind = &rewindUI{app: instance, prompter: r.prompter, session: r.session, active: r.active, onConversationRewound: r.showRewound}
 	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal(), mode: instance.Config.UI.PromptSuggestions}
@@ -349,7 +345,7 @@ func (r *repl) newRouter() *slash.Router {
 	}
 	return slash.NewRouter(slash.Options{
 		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: r.session, active: r.active, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, mcp: instance.MCP, tools: instance.Tools, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, browser: instance.Browser, activity: r.activity, warn: instance.warnOnce},
+		Session:       &replSessionController{session: r.session, active: r.active, skills: instance.Skills, agents: instance.Agents, app: instance, mcp: instance.MCP, tools: instance.Tools, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, browser: instance.Browser, activity: r.activity, warn: instance.warnOnce},
 		Compactor:     sessionCompactorAdapter{app: instance, session: r.session, router: instance.LLMRouter, active: r.active},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
@@ -394,6 +390,7 @@ func (r *repl) newRouter() *slash.Router {
 		Conversation: slash.ConversationCommands{
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command,
+			Swarm: instance.swarm().command,
 		},
 	})
 }
