@@ -266,8 +266,118 @@ func TestFilesThatNobodyHandedInAreTakenBack(t *testing.T) {
 }
 
 // must ends the test at an error.
+func (r *treeRig) must(err error) {
+	r.t.Helper()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 // The ways in which a worktree of an agent stops being one that git can use.
+var brokenPlaces = []struct {
+	name  string
+	spoil func(r *treeRig, dir string)
+	lost  bool // what the agent had not handed in
+}{
+	{"removed by hand", func(r *treeRig, dir string) { r.must(os.RemoveAll(dir)) }, true},
+	{"removed half way", func(r *treeRig, dir string) {
+		put(r.t, dir, "locked/x.txt", "x\n", 0o644)
+		r.must(os.Chmod(filepath.Join(dir, "locked"), 0o500))
+		if err := r.app.removeWorktree(r.t.Context(), dir, r.tree.record.Places["a"].Branch); err == nil {
+			r.t.Error("git removed it all")
+		}
+	}, true},
+	{"another directory", func(r *treeRig, dir string) {
+		r.must(os.RemoveAll(dir))
+		put(r.t, dir, "x.txt", "x\n", 0o644)
+	}, true},
+	{"files closed", func(r *treeRig, dir string) {
+		put(r.t, dir, "secret.txt", "s\n", 0o000)
+		r.must(os.Chmod(filepath.Join(dir, "api/a.txt"), 0))
+	}, false},
+	{"directories closed", func(r *treeRig, dir string) {
+		put(r.t, dir, "closed/x.txt", "x\n", 0o644)
+		r.must(os.Chmod(filepath.Join(dir, "closed"), 0))
+		r.must(os.Chmod(filepath.Join(dir, "ui"), 0)) // with what a changed
+	}, false},
+	{"all closed", func(r *treeRig, dir string) { r.must(os.Chmod(dir, 0)) }, false},
+	{"broken index", func(r *treeRig, dir string) {
+		wt, err := r.app.openTaskWorktree(r.t.Context(), dir)
+		r.must(err)
+		put(r.t, wt.gitDir, "index", "no index\n", 0o644)
+		put(r.t, wt.gitDir, "index.lock", "", 0o644)
+	}, false},
+}
+
+func TestABrokenPlaceIsMadeAnew(t *testing.T) {
+	for _, tc := range brokenPlaces {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newTreeRig(t, "a", "b")
+			dir := r.dirs["a"]
+			put(t, dir, "ui/b.txt", "mine\n", 0o644)
+			put(t, r.dirs["b"], "old.txt", "by b\n", 0o644)
+			r.submit("b", anything, "old.txt")
+			tc.spoil(r, dir)
+			out := r.notices()
+			r.nextProcess("a")
+			if got := r.read(dir, "old.txt"); r.dirs["a"] != dir || got != "by b\n" {
+				t.Errorf("a works in %q now, not in %q, and has %q of b", r.dirs["a"], dir, got)
+			}
+			want := map[bool]string{true: "b\n", false: "mine\n"}[tc.lost]
+			if got := r.read(dir, "ui/b.txt"); got != want {
+				t.Errorf("ui/b.txt has %q, want %q", got, want)
+			}
+			if said := out.String(); strings.Contains(said, "what a had not handed in is lost") != tc.lost {
+				t.Errorf("the user is told %q", said)
+			}
+			put(t, dir, "ui/b.txt", "done\n", 0o644)
+			files, err := r.tree.Submit(t.Context(), "a", anything)
+			if err != nil || !strings.Contains(strings.Join(files, " "), "ui/b.txt") || r.result("ui/b.txt") != "done\n" {
+				t.Errorf("handed in %q, %v", files, err)
+			}
+			if err := r.tree.Drop(t.Context(), "a"); err != nil || r.read(dir, "old.txt") != "(none)" {
+				t.Errorf("a's worktree is not removed: %v", err)
+			}
+		})
+	}
+}
+
 // A directory that its command made read-only or closed keeps no worktree.
+func TestNothingOfAnAgentIsLeftBehind(t *testing.T) {
+	r := newTreeRig(t, "a", "b")
+	dir := r.dirs["a"]
+	outside := t.TempDir()
+	put(t, outside, "kept.txt", "x\n", 0o444)
+	put(t, dir, "out.log", "x\n", 0o444) // git ignores it
+	if err := os.Symlink(outside, filepath.Join(dir, "link.log")); err != nil {
+		t.Fatal(err)
+	}
+	put(t, dir, "deep.log/deeper/x", "x\n", 0o400)
+	for _, name := range []string{"deep.log/deeper", "deep.log"} {
+		if err := os.Chmod(filepath.Join(dir, name), 0o500); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.tree.Drop(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		t.Error("the worktree is still there")
+	}
+	if err := os.RemoveAll(r.dirs["b"]); err != nil { // the user did it
+		t.Fatal(err)
+	}
+	if err := r.tree.Drop(t.Context(), "b"); err != nil {
+		t.Errorf("one that is gone: %v", err)
+	}
+	if list := r.git(r.repo, "worktree", "list") + r.git(r.repo, "branch"); strings.Contains(list, "run1-a") || strings.Contains(list, "run1-b") {
+		t.Errorf("git still knows it:\n%s", list)
+	}
+	if info, err := os.Stat(filepath.Join(outside, "kept.txt")); err != nil || info.Mode().Perm() != 0o444 {
+		t.Errorf("a link was followed: %v, %v", info, err)
+	}
+}
+
 func TestAPlaceInUseIsNotTakenAway(t *testing.T) {
 	r := newTreeRig(t, "a")
 	put(t, r.dirs["a"], "ui/b.txt", "mine\n", 0o644)
@@ -283,6 +393,71 @@ func TestAPlaceInUseIsNotTakenAway(t *testing.T) {
 	}
 	if _, err := r.tree.Place(t.Context(), "result"); err == nil {
 		t.Error("an agent works in the result itself")
+	}
+}
+
+func TestOldWorktreesOfAnUnfinishedTeamStay(t *testing.T) {
+	r := newTreeRig(t)
+	old := func(dirs ...string) {
+		long := time.Now().Add(-2 * worktreeSweepAge)
+		for _, dir := range dirs {
+			if err := os.Chtimes(dir, long, long); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	there := func(dir string) bool {
+		_, err := os.Lstat(dir)
+		return err == nil
+	}
+	sweep := func() { r.app.sweepWorktrees(t.Context(), r.app.Workspace.WorktreesDir) }
+
+	r.file = filepath.Join(r.app.Workspace.ProjectStateDir, "teams", "run2", "worktrees.json")
+	if err := os.MkdirAll(filepath.Dir(r.file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := r.app.openTeamTree(t.Context(), "run2", r.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := tree.Place(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := tree.record.Result.Dir
+	_, task := r.task()
+	tree.Suspend()
+	old(dir, result, task)
+	sweep()
+	if !there(dir) || !there(result) || there(task) {
+		t.Errorf("after the sweep: the agent's %v, the result %v, that of an old task %v", there(dir), there(result), there(task))
+	}
+	raw, err := os.ReadFile(r.file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Dir(r.file), "worktrees.json", "{", 0o600)
+	sweep()
+	if !there(dir) || !there(result) {
+		t.Error("a record that cannot be read protects nothing")
+	}
+	put(t, filepath.Dir(r.file), "worktrees.json", string(raw), 0o600)
+
+	r.app.taskWorktrees.Clear()
+	if tree, err = r.app.openTeamTree(t.Context(), "run2", r.file); err != nil {
+		t.Fatal(err)
+	}
+	put(t, result, "ignored by the test", "", 0o644)
+	if err := os.Remove(filepath.Join(result, "ignored by the test")); err != nil {
+		t.Fatal(err)
+	}
+	if left, err := tree.Close(t.Context()); left != "" || err != nil {
+		t.Fatalf("closed: %q, %v", left, err)
+	}
+	old(dir)
+	sweep()
+	if there(dir) {
+		t.Error("the worktree of a team that is over is never swept")
 	}
 }
 

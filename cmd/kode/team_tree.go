@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,6 +97,31 @@ func readTreeRecord(file string) (r treeRecord, err error) {
 	return r, nil
 }
 
+// worktreesOfTeams are the worktrees that the teams of this project have, which
+// go on with them however long they waited.
+func (a *app) worktreesOfTeams() (map[string]bool, error) {
+	teams := filepath.Join(a.Workspace.ProjectStateDir, "teams")
+	dirs, err := os.ReadDir(teams)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	had := map[string]bool{}
+	for _, d := range dirs {
+		record, err := readTreeRecord(filepath.Join(teams, d.Name(), treeRecordName))
+		if errors.Is(err, os.ErrNotExist) {
+			continue // the team is over, or no member needed a worktree
+		}
+		if err != nil {
+			return nil, err
+		}
+		had[record.Result.Dir] = true
+		for _, p := range record.Places {
+			had[p.Dir] = true
+		}
+	}
+	return had, nil
+}
+
 // takeBack makes the files of the result those that the record says. Kode may
 // have been killed right after it put some there, and nobody has looked at
 // them. The user can have changed them too, and gets to know how they come back.
@@ -173,13 +199,19 @@ func (t *teamTree) release(dir string) {
 }
 
 // add makes a worktree at the last commit of the checkout. One that is there was
-// made right before kode ended, and nobody has worked in it; a result with
-// something in it is that of a team that is over.
+// made right before kode ended, and nobody has worked in it. That of an agent is
+// made anew, as git may not have been done with it; a result with something in
+// it is that of a team that is over.
 func (t *teamTree) add(ctx context.Context, agentName string) (treePlace, error) {
 	name := t.name + "-" + agentName
 	dir := filepath.Join(t.app.Workspace.WorktreesDir, name)
 	_, lErr := os.Lstat(dir)
 	found := lErr == nil
+	if found && agentName != resultPlace {
+		if err := t.clear(ctx, treePlace{Dir: dir, Branch: "worktree-" + name}); err != nil {
+			return treePlace{}, err
+		}
+	}
 	wt, err := t.app.openTaskWorktree(ctx, dir)
 	if err == nil {
 		wt.branch = "worktree-" + name
@@ -207,6 +239,9 @@ func (t *teamTree) add(ctx context.Context, agentName string) (treePlace, error)
 // adopt lets the session use a worktree that an earlier one made.
 func (t *teamTree) adopt(ctx context.Context, p treePlace) error {
 	wt, err := t.app.openTaskWorktree(ctx, p.Dir)
+	if err != nil && t.openModes(p.Dir) == nil {
+		wt, err = t.app.openTaskWorktree(ctx, p.Dir)
+	}
 	if err != nil {
 		return err
 	}
@@ -249,28 +284,60 @@ func (t *teamTree) letGo(ctx context.Context) error {
 }
 
 // Place returns the worktree of an agent, made on its first call, with what
-// the others have handed in so far.
+// the others have handed in so far. One that is gone or that git cannot use any
+// more is made anew.
 func (t *teamTree) Place(ctx context.Context, agentName string) (dir string, err error) {
 	if agentName == resultPlace {
 		return "", fmt.Errorf("no agent can be called %s, as the worktree with the result is", resultPlace)
 	}
+	dir, lost, err := t.place(ctx, agentName)
+	if lost != "" {
+		t.say(lost)
+	}
+	return dir, err
+}
+
+func (t *teamTree) place(ctx context.Context, agentName string) (dir, lost string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	p, ok := t.record.Places[agentName]
-	if ok {
-		if err := t.adopt(ctx, p); err != nil {
-			return "", err
+	if p, ok := t.record.Places[agentName]; ok {
+		err := t.adopt(ctx, p)
+		if err == nil {
+			err = t.updateLocked(ctx, agentName)
 		}
-	} else {
-		if p, err = t.add(ctx, agentName); err != nil {
-			return "", err
+		if _, conflict := errors.AsType[mergeConflict](err); err == nil || conflict {
+			return p.Dir, "", err
 		}
-		t.record.Places[agentName] = p
-		if err := t.save(); err != nil {
-			return "", err
+		if !t.isAtFault(ctx, err) {
+			return "", "", err
 		}
+		if rErr := t.removeLocked(ctx, agentName); rErr != nil {
+			return "", "", errors.Join(err, rErr)
+		}
+		lost = fmt.Sprintf("the worktree of %s could not be used any more and was made anew; what %s had not handed in is lost (%v)", agentName, agentName, err)
 	}
-	return p.Dir, t.updateLocked(ctx, agentName)
+	p, err := t.add(ctx, agentName)
+	if err != nil {
+		return "", lost, err
+	}
+	t.record.Places[agentName] = p
+	if err := t.save(); err != nil {
+		return "", lost, err
+	}
+	return p.Dir, lost, t.updateLocked(ctx, agentName)
+}
+
+// isAtFault reports whether err is due to the worktree of one agent: git and the
+// disk do for the result, and no other kode has the worktree.
+func (t *teamTree) isAtFault(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, config.ErrLocked) {
+		return false
+	}
+	wt, err := t.worktree(t.record.Result.Dir)
+	if err == nil {
+		_, err = t.snapshot(ctx, wt)
+	}
+	return err == nil
 }
 
 // mergeConflict says what an agent has to decide, because others changed the
@@ -494,12 +561,68 @@ func (t *teamTree) nothingLeft(ctx context.Context, agentName string, p treePlac
 func (t *teamTree) removeLocked(ctx context.Context, agentName string) error {
 	p := t.record.Places[agentName]
 	t.release(p.Dir)
-	if err := t.app.removeWorktree(ctx, p.Dir, p.Branch); err != nil {
+	if err := t.clear(ctx, p); err != nil {
 		return err
 	}
 	t.app.purgeWorktreeIndexIfInitialized(ctx, p.Dir)
 	delete(t.record.Places, agentName)
 	return t.save()
+}
+
+// clear removes a worktree in whatever state it is, and its branch. Git gives up
+// half way at a directory that a command made read-only, and then does not know
+// the rest for a worktree. So the files go first, and what git has of it after.
+func (t *teamTree) clear(ctx context.Context, p treePlace) error {
+	mErr := t.openModes(p.Dir)
+	root, err := os.OpenRoot(filepath.Dir(p.Dir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.RemoveAll(filepath.Base(p.Dir)); err != nil {
+		return fmt.Errorf("remove worktree %s: %w", p.Dir, errors.Join(err, mErr))
+	}
+	if _, err := t.app.runGit(ctx, "worktree", "remove", "--force", p.Dir); err != nil {
+		list, lErr := t.app.runGit(ctx, "worktree", "list", "--porcelain")
+		if lErr != nil || slices.ContainsFunc(parseWorktreeList(list), func(l listedWorktree) bool { return filepath.Base(l.path) == filepath.Base(p.Dir) }) {
+			return err
+		}
+	}
+	if _, err := t.app.runGit(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+p.Branch); err != nil {
+		return ctx.Err() // it is gone as well
+	}
+	_, err = t.app.runGit(ctx, "branch", "-D", p.Branch)
+	return err
+}
+
+// openModes lets kode read and remove dir and all below it, whatever a command
+// did to the modes. It follows no link.
+func (t *teamTree) openModes(dir string) error {
+	root, err := os.OpenRoot(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return fs.WalkDir(root.FS(), filepath.Base(dir), func(path string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		need := fs.FileMode(0o600)
+		switch {
+		case d.IsDir():
+			need = 0o700
+		case !d.Type().IsRegular():
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Mode().Perm()&need == need {
+			return err
+		}
+		return root.Chmod(path, info.Mode().Perm()|need)
+	})
 }
 
 // Close lets go of the result, and of the record. It returns the directory of
@@ -514,7 +637,7 @@ func (t *teamTree) Close(ctx context.Context) (dir string, err error) {
 		return p.Dir, err
 	}
 	if dir = p.Dir; base == p.Tree {
-		dir, err = "", t.app.removeWorktree(ctx, p.Dir, p.Branch)
+		dir, err = "", t.clear(ctx, p)
 	}
 	// The record goes first: one that names what git has pruned opens no more.
 	file := t.file
@@ -532,21 +655,32 @@ func (t *teamTree) worktree(dir string) (taskWorktree, error) {
 }
 
 // snapshot writes the files of wt as a tree object, new ones included and those
-// that git ignores left out. Its index stays as it is.
+// that git ignores left out. Its index stays as it is. What a command did to it
+// so that git cannot read it all is undone first.
 func (t *teamTree) snapshot(ctx context.Context, wt taskWorktree) (tree string, err error) {
-	index, err := t.app.copyIndex(ctx, wt)
+	tree, all, err := t.writeTree(ctx, wt)
+	if err == nil && all || ctx.Err() != nil {
+		return tree, err
+	}
+	broken := err
+	if err = t.openModes(wt.dir); err == nil && broken != nil {
+		err = t.newIndex(ctx, wt, t.stateAt(wt.dir))
+	}
 	if err != nil {
-		return "", err
+		return "", errors.Join(broken, err)
 	}
-	defer index.drop()
-	if index.cut || index.unread > 0 {
-		return "", errors.New("the worktree has too many new files, or some that cannot be read")
+	tree, _, err = t.writeTree(ctx, wt)
+	return tree, err
+}
+
+// stateAt is the state of the result that the worktree in dir has.
+func (t *teamTree) stateAt(dir string) string {
+	for _, p := range t.record.Places {
+		if p.Dir == dir {
+			return p.Tree
+		}
 	}
-	if _, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("add", "--all", "--", "."), nil, index.env); err != nil {
-		return "", err
-	}
-	res, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("write-tree"), nil, index.env)
-	return strings.TrimSpace(string(res.Stdout)), err
+	return "HEAD"
 }
 
 // setIndex makes tree the index of an agent's worktree. By it git shows the
@@ -571,6 +705,25 @@ func (t *teamTree) newIndex(ctx context.Context, wt taskWorktree, tree string) e
 	}
 	_, err := t.app.runGitIn(ctx, wt, "read-tree", tree)
 	return err
+}
+
+// writeTree is one try of snapshot. all is false when git warns: it leaves out
+// what is in a directory that it cannot open, and does not fail.
+func (t *teamTree) writeTree(ctx context.Context, wt taskWorktree) (tree string, all bool, err error) {
+	index, err := t.app.copyIndex(ctx, wt)
+	if err != nil {
+		return "", false, err
+	}
+	defer index.drop()
+	if index.cut || index.unread > 0 {
+		return "", false, errors.New("the worktree has too many new files, or some that cannot be read")
+	}
+	added, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("add", "--all", "--", "."), nil, index.env)
+	if err != nil {
+		return "", false, err
+	}
+	res, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("write-tree"), nil, index.env)
+	return strings.TrimSpace(string(res.Stdout)), len(added.Stderr) == 0, err
 }
 
 // treeChange is a path that differs between two trees, with the mode and the

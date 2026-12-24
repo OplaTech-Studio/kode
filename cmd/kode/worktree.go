@@ -435,7 +435,7 @@ func parseWorktreeList(out string) []listedWorktree {
 // git ignores and no commit that is not also on another branch or a remote. It only considers those of
 // keptWorktrees that are on their own worktree-<name> branch; a directory
 // merely found on disk is never entered. Worktrees an older kode left in
-// <repo>/.kode/worktrees are not swept.
+// <repo>/.kode/worktrees are not swept, nor those that a team still has.
 func (a *app) sweepWorktrees(ctx context.Context, wtBase string) {
 	base, err := filepath.EvalSymlinks(wtBase)
 	if err != nil {
@@ -445,8 +445,12 @@ func (a *app) sweepWorktrees(ctx context.Context, wtBase string) {
 	if err != nil {
 		return
 	}
+	needed, err := a.worktreesOfTeams()
+	if err != nil {
+		return
+	}
 	for _, wt := range kept {
-		if !wt.onBranch || time.Since(wt.changed) < worktreeSweepAge {
+		if !wt.onBranch || time.Since(wt.changed) < worktreeSweepAge || needed[wt.dir] {
 			continue
 		}
 		a.sweepWorktree(ctx, wt.taskWorktree)
