@@ -9,6 +9,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/gemini"
 	"github.com/OplaTech-Studio/kode/internal/llm/openai"
 	"github.com/OplaTech-Studio/kode/internal/llm/responses"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
@@ -20,6 +21,8 @@ var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) ll
 	config.ProtocolOpenAI:    newOpenAIClient,
 	config.ProtocolAzure:     newOpenAIClient,
 	config.ProtocolResponses: newResponsesClient,
+	config.ProtocolGemini:    newGeminiClient,
+	config.ProtocolVertex:    newGeminiClient,
 }
 
 func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
@@ -33,6 +36,10 @@ func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
 
 func newResponsesClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
 	return responses.NewClient(responses.Options{Endpoint: e, CacheMode: llm.CacheMode(p.CacheMode)})
+}
+
+func newGeminiClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
+	return gemini.NewClient(gemini.Options{Endpoint: e, Project: p.Project, Location: p.Location})
 }
 
 // buildProviderClients makes the clients of all configured providers. One whose

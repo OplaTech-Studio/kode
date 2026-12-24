@@ -30,6 +30,17 @@ providers:
   # chatgpt:
   #   protocol: "openai-responses"
   #   sign_in: "chatgpt"
+  # Google's models, on the Gemini API and on Vertex AI. Vertex AI takes no key:
+  # credentials_file is that of a service account or of gcloud auth
+  # application-default login, and GOOGLE_APPLICATION_CREDENTIALS when left out.
+  # gemini:
+  #   protocol: "gemini"
+  #   api_key_env: "KODE_GEMINI_API_KEY"
+  # vertex:
+  #   protocol: "vertex"
+  #   project: "my-project"
+  #   location: "global" # or a region such as europe-west1
+  #   credentials_file: "~/.kode/vertex.json"
 
 models:
   main:

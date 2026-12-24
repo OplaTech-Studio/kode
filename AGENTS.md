@@ -33,6 +33,7 @@ internal/
     stream/                     what every model protocol shares: retry, idle watchdog, size limits, provider errors
     openai/                     llm.Client over OpenAI-compatible HTTP/SSE endpoints and Azure OpenAI
     responses/                  llm.Client over the OpenAI Responses API, which gets its reasoning items back with the history
+    gemini/                     llm.Client over Google's generateContent, on the Gemini API and Vertex AI (service account or gcloud login)
   ui/                           ONLY internal package permitted to write to terminal output
   tools/                        *os.Root workspace tools, multi-agent write locks, native YAML hooks
   agent/                        frozen prefix snapshot, ReAct loop, shell AST permissions, 60%/80% budget
