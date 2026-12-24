@@ -140,8 +140,13 @@ func (s *SubagentExecutor) runInBackground(turn context.Context, job *taskJob) T
 		return refuse(refused)
 	}
 	s.background.update(func() { t.Worktree = place.dir })
+	shown := s.opts.Hooks
 	hooks := TurnHooks{
+		OnToolDone: shown.OnToolDone,
 		OnToolStart: func(ev ToolEvent) {
+			if shown.OnToolStart != nil {
+				shown.OnToolStart(ev)
+			}
 			call := ev.Summary
 			if strings.TrimSpace(call) == "" {
 				call = ev.ToolName
@@ -153,6 +158,9 @@ func (s *SubagentExecutor) runInBackground(turn context.Context, job *taskJob) T
 		},
 		OnSubagent: func(ev SubagentEvent) {
 			s.background.update(func() { t.Tokens = max(t.Tokens, ev.Tokens) })
+			if shown.OnSubagent != nil {
+				shown.OnSubagent(ev)
+			}
 		},
 	}
 	attached()
@@ -185,6 +193,8 @@ func (s *SubagentExecutor) endBackgroundLocked(ctx context.Context, t *backgroun
 		}
 	case err != nil:
 		text, outcome = "It failed: "+err.Error(), "failed"
+	case res.IsError && t.killed:
+		outcome = "killed"
 	case res.IsError:
 		outcome = "failed"
 	}

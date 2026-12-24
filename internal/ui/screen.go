@@ -71,24 +71,23 @@ type Screen struct {
 	on bool
 	// onFlag mirrors on for restore, which may run without the lock.
 	onFlag atomic.Bool
-	vt     *vt
-	live   int // rows at the bottom of the vt that belong to the live region
+	// page is the one that is drawn. While paged, other is a second one, and
+	// flipped says that the conversation is that one.
+	page
+	other    page
+	paged    bool
+	flipped  bool
+	pageText string // what the page over the conversation holds
 	// dock holds the input box frame, drawn under the live region in
 	// dockRows rows, the box itself from row dockBoxTop (the pet is above).
 	dock       *vt
 	dockRows   int
 	dockBoxTop int
-	// follow keeps the view at the bottom; otherwise topAbs (counting
-	// dropped lines) is the first conversation line shown.
-	follow    bool
-	topAbs    int
-	newBlocks int
-	lastTool  bool
-	cols      int
-	rows      int
-	prev      []string // the rows the last frame drew
-	pill      pillRect
-	timer     *time.Timer
+	cols       int
+	rows       int
+	prev       []string // the rows the last frame drew
+	pill       pillRect
+	timer      *time.Timer
 	// restoreIO puts back the terminal mode fullscreen found; it is atomic
 	// so restore can run it without the lock.
 	restoreIO   atomic.Pointer[func()]
@@ -175,6 +174,7 @@ func (s *Screen) Write(p []byte) (int, error) {
 		s.passLocked(p)
 		return len(p), nil
 	}
+	defer s.onConversationLocked()()
 	s.feedLocked(p)
 	return len(p), nil
 }
@@ -192,6 +192,7 @@ func (s *Screen) ClearConversation() bool {
 	if !s.on {
 		return false
 	}
+	defer s.onConversationLocked()()
 	s.syncSizeLocked()
 	s.vt = newVT(s.cols, s.rows, maxScreenLines)
 	s.vt.passthrough = func(seq []byte) { _, _ = s.out.Write(seq) }
@@ -212,6 +213,7 @@ func (s *Screen) writeLive(p []byte, rows int) {
 		s.passLocked(p)
 		return
 	}
+	defer s.onConversationLocked()()
 	s.feedLocked(p)
 	s.live = rows
 	s.scheduleLocked()
@@ -246,6 +248,7 @@ func (s *Screen) writeDock(p []byte, rows, boxTop int) bool {
 		s.dock.write(p)
 	}
 	s.dockRows, s.dockBoxTop = max(0, rows), boxTop
+	s.placePageLocked()
 	s.scheduleLocked()
 	return true
 }
@@ -275,6 +278,7 @@ func markBlock(w io.Writer, tool bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.onConversationLocked()()
 	if !s.on || (tool && s.lastTool) {
 		return
 	}
@@ -437,7 +441,7 @@ func (s *Screen) pinnedDebugRowsLocked(avail int) []string {
 }
 
 func (s *Screen) pinnedRowsLocked(avail int) []string {
-	if avail < 2 {
+	if avail < 2 || s.flipped {
 		return nil
 	}
 	debugRows := s.pinnedDebugRowsLocked(avail)
@@ -500,6 +504,7 @@ func (s *Screen) exitLocked() {
 		return
 	}
 	s.dropIntroLocked()
+	s.closePageLocked()
 	s.on = false
 	s.onFlag.Store(false)
 	if s.timer != nil {
@@ -746,18 +751,12 @@ func (s *Screen) syncSizeLocked() {
 	if cols == s.cols && rows == s.rows {
 		return
 	}
-	t := s.vt
-	t.height = rows
 	if cols != s.cols {
-		// The selection's cells move in a reflow.
-		s.sel = selection{}
-		t.width = cols
-		mark := s.topAbs - t.dropped
-		top := t.reflow(len(t.lines)-min(s.live, len(t.lines)), mark)
-		if !s.follow {
-			s.topAbs = top + t.dropped
-		}
-		t.col = min(t.col, cols-1)
+		s.sel = selection{} // its cells move in a reflow
+	}
+	s.resize(cols, rows)
+	if s.paged && s.other.vt != nil {
+		s.other.resize(cols, rows)
 	}
 	s.dock.width, s.dock.height = cols, rows
 	s.cols, s.rows = cols, rows
@@ -871,8 +870,8 @@ func (s *Screen) scrollByLocked(n int) {
 	s.scheduleLocked()
 }
 
-// page scrolls half a screen up (dir < 0) or down.
-func (s *Screen) page(dir int) {
+// scrollPage scrolls half a screen up (dir < 0) or down.
+func (s *Screen) scrollPage(dir int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.on {

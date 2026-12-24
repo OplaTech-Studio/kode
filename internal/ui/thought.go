@@ -45,8 +45,8 @@ func (s *StreamSession) closeThought() error {
 
 // keepThought remembers a passage of thinking for ctrl+o.
 func (a *Activity) keepThought(text string) {
-	a.histMu.Lock()
-	defer a.histMu.Unlock()
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
 	a.thoughts = append(a.thoughts, text)
 	if n := len(a.thoughts) - maxThoughts; n > 0 {
 		a.thoughts = slices.Delete(a.thoughts, 0, n)

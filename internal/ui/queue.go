@@ -275,6 +275,8 @@ func (s *editSession) placeholderText() string {
 	case len(s.clusters) > 0 || s.transient || s.done || s.taken.seq != 0:
 	case s.bash:
 		return bashPlaceholder
+	case s.editor.agents.view != "":
+		return "Message " + s.editor.agents.view
 	case s.background && slices.ContainsFunc(s.editor.queue, func(q queuedLine) bool { return !q.eof }):
 		return editQueuedHint
 	case s.editor.suggested.text != "":
@@ -299,10 +301,10 @@ func (s *editSession) hintText(mode string) string {
 		return "editing a queued message · enter puts it back · esc cancels"
 	case s.bash:
 		return BashPrefix + " bash mode · esc to exit"
-	case len(s.clusters) > 0:
+	case len(s.clusters) > 0 && s.editor.agents.view == "":
 		return ""
 	}
-	return mode
+	return s.agentHint(mode)
 }
 
 // writeQueueLocked draws the queued messages under the box, whose last frame

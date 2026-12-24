@@ -72,6 +72,7 @@ func (s *Screen) markBannerArt(a bannerArt) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.onConversationLocked()()
 	s.stopIntroLocked()
 	cols, rows := s.size()
 	if s.on {

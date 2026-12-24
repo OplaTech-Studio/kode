@@ -649,14 +649,16 @@ func activityHooks(activity *ui.Activity, budgetTag string) agent.TurnHooks {
 		OnSubagent: func(ev agent.SubagentEvent) {
 			switch ev.Kind {
 			case agent.SubagentStarted:
-				activity.SubagentStart(call(ev.Parent), ev.Name)
+				activity.SubagentStart(call(ev.Parent), ev.Name, ev.Text, ev.Background)
+			case agent.SubagentSaid:
+				activity.SubagentSaid(ev.Name, ev.Text)
 			case agent.SubagentProgress:
 				activity.SubagentTokens(ev.Name, ev.Tokens)
 			case agent.SubagentFinished:
 				if ev.Tokens > 0 {
 					activity.SubagentTokens(ev.Name, ev.Tokens)
 				}
-				activity.SubagentEnd(ev.Name, ev.Final, subagentFailure(ev))
+				activity.SubagentEnd(ev.Name, ev.Text, subagentFailure(ev))
 			}
 		},
 	}
@@ -671,6 +673,8 @@ func subagentFailure(ev agent.SubagentEvent) string {
 	case ev.Err != nil:
 		return "Error: " + firstLineSummary(ev.Err.Error(), 120)
 	case ev.StoppedByUser:
+		return "Stopped by you"
+	case ev.Declined:
 		return "Stopped: an action was declined"
 	}
 	return ""

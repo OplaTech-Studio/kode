@@ -119,16 +119,18 @@ type TurnHooks struct {
 	OnBudgetAction func(action BudgetAction)
 	// OnUsage reports the token usage of each model request of the turn.
 	OnUsage func(usage llm.TokenUsage)
+	// OnReply reports the text of each reply of a sub-agent once it is whole.
+	OnReply func(text string)
 	// OnSubagent reports the life of each explore_codebase or task sub-agent:
-	// started, its running token total after each request, finished. Parallel
-	// sub-agents call it concurrently.
+	// started, what it says, its running token total after each request,
+	// finished. Parallel sub-agents call it concurrently.
 	OnSubagent func(ev SubagentEvent)
 	// TakeUserMessages returns the messages the user chose to send into the
 	// running turn, taking them from wherever they waited. The loop calls it
 	// only between steps, once every tool call of the step has its result
 	// and before the next model request, and adds each as a user message to
 	// the turn. A turn that ends first never calls it, so the messages wait
-	// for the next turn; sub-agents never call it.
+	// for the next turn.
 	TakeUserMessages func() []string
 }
 
@@ -137,6 +139,7 @@ type SubagentEventKind uint8
 
 const (
 	SubagentStarted SubagentEventKind = iota
+	SubagentSaid
 	SubagentProgress
 	SubagentFinished
 )
@@ -148,15 +151,19 @@ type SubagentEvent struct {
 	Kind   SubagentEventKind
 	Name   string
 	Parent ToolEvent
+	// Background marks one that goes on after the turn that started it.
+	Background bool
+	// Text is its instructions when it starts, a reply, or its answer once it
+	// finished normally.
+	Text string
 	// Tokens is the total over all of its model requests so far: input
 	// (cached input included, as the session's usage summary counts it) plus
 	// output tokens.
 	Tokens int
-	// Final is its answer once it finished normally.
-	Final string
-	// Err is why it ended without an answer; StoppedByUser marks a declined action.
-	Err           error
-	StoppedByUser bool
+	// Err is why it ended without an answer; StoppedByUser marks one the user
+	// stopped, Declined one that ended with an action the user declined.
+	Err                     error
+	StoppedByUser, Declined bool
 }
 
 type toolEventKey struct{}
@@ -706,15 +713,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			return fail(err)
 		}
 
-		if resp.HasUsage {
-			l.router.RecordUsage(spec, resp.Usage)
-			out.LastUsage = resp.Usage
-			out.HasUsage = true
-			spend.add(resp.Usage)
-			if hooks.OnUsage != nil {
-				hooks.OnUsage(resp.Usage)
-			}
-		}
+		l.count(resp, spec, spend, &out, hooks)
 
 		hasTools := l.runsCalls(resp, step, spend)
 		if hooks.OnStepComplete != nil {
@@ -785,6 +784,21 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 				l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
 			}
 		}
+	}
+}
+
+// count books the usage of resp and tells hooks about it and its text.
+func (l *Loop) count(resp llm.ChatResponse, spec config.ModelSpec, spend *turnSpend, out *TurnOutcome, hooks TurnHooks) {
+	if resp.HasUsage {
+		l.router.RecordUsage(spec, resp.Usage)
+		out.LastUsage, out.HasUsage = resp.Usage, true
+		spend.add(resp.Usage)
+		if hooks.OnUsage != nil {
+			hooks.OnUsage(resp.Usage)
+		}
+	}
+	if hooks.OnReply != nil && strings.TrimSpace(resp.Message.Content) != "" {
+		hooks.OnReply(strings.TrimSpace(resp.Message.Content))
 	}
 }
 

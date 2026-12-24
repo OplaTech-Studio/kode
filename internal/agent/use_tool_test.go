@@ -136,7 +136,7 @@ func TestUseToolInSubagents(t *testing.T) {
 		},
 		{
 			name: "a task cannot start a task", call: llm.ToolCall{Name: "task", Arguments: `{"description":"d","prompt":"p"}`},
-			wrapped: "task", offered: []string{agent.UseToolName}, resultMention: "nested task sub-agents are disabled",
+			wrapped: "task", offered: []string{agent.UseToolName}, resultMention: "a sub-agent cannot start another",
 		},
 		{
 			name: "an agent that names a deferred tool has it directly", call: llm.ToolCall{Name: "task", Arguments: `{"agent":"named","description":"d","prompt":"p"}`},

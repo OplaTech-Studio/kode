@@ -77,7 +77,7 @@ func (a *Activity) blockLocked(run *subRun, k, cols int, now time.Time) []string
 			pfx = toolResultIndent
 		}
 		text := ellipsize(toolHead("", c.label), max(4, width-toolResultCols))
-		if c.failed {
+		if c.outcome != toolOK {
 			text = a.r.styles.DiffDel(text)
 		} else {
 			text = a.r.styles.Plain(text)
@@ -162,7 +162,7 @@ func (a *Activity) subEntry(run *subRun, expanded bool) string {
 	if expanded {
 		for _, c := range run.calls {
 			text := ellipsize(toolHead("", c.label), max(4, width-toolResultCols))
-			if c.failed {
+			if c.outcome != toolOK {
 				row(styles.DiffDel(text))
 				continue
 			}
@@ -196,10 +196,10 @@ func (a *Activity) subEntry(run *subRun, expanded bool) string {
 // detailsText is what ctrl+o prints when no sub-agent runs: what the model
 // thought last, and every call and the answer of the sub-agents that ended last.
 func (a *Activity) detailsText() string {
-	a.histMu.Lock()
-	runs := append([]*subRun(nil), a.finished...)
+	runs := a.endedRuns()
+	a.runsMu.Lock()
 	thoughts := slices.Clone(a.thoughts)
-	a.histMu.Unlock()
+	a.runsMu.Unlock()
 	if len(runs)+len(thoughts) == 0 {
 		return a.r.styles.Dim("  no thinking and no sub-agent in this session yet") + "\n"
 	}

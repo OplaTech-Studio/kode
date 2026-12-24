@@ -290,6 +290,13 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	if r.session, r.loop, err = instance.newAgentLoop(r.prompter, activityHooks(r.activity, "[sub-agent] ")); err != nil {
 		return err
 	}
+	r.editor.SetAgentControl(func(name, text string) bool {
+		told := instance.Subagents.TellSubagent(name, text)
+		if told {
+			instance.Authorizer.UserSaid(text)
+		}
+		return told
+	}, instance.Subagents.StopSubagent)
 	r.active = newActiveSession()
 	instance.Artifacts.SetSession(r.active.currentID)
 	instance.Tools.SetSession(r.active.currentID)

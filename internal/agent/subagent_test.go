@@ -565,7 +565,7 @@ func (*dynamicTurnClient) Embed(context.Context, string, []string) ([][]float32,
 	return nil, nil
 }
 
-func TestWorktreeTaskExploreReadsWorktreeCapsSummaryAndReportsKeptWorktree(t *testing.T) {
+func TestWorktreeTaskReadsItsWorktreeAndReportsThatItIsKept(t *testing.T) {
 	t.Parallel()
 
 	ws, auth, reg := setupRealWorkspaceTools(t, "acceptEdits", nil, nil)
@@ -590,13 +590,9 @@ func TestWorktreeTaskExploreReadsWorktreeCapsSummaryAndReportsKeptWorktree(t *te
 			}
 			switch {
 			case last.Role == llm.RoleUser && strings.Contains(last.Content, "start"):
-				return call("t_wt", "task", `{"description":"explore wt","prompt":"explore the worktree","worktree":true}`)
+				return call("t_wt", "task", `{"description":"look around","prompt":"explore the worktree","worktree":true}`)
 			case last.Role == llm.RoleUser && strings.Contains(last.Content, "explore the worktree"):
-				return call("task_exp", "explore_codebase", `{"query":"read wt marker"}`)
-			case last.Role == llm.RoleUser && strings.Contains(last.Content, "read wt marker"):
-				return call("exp_read", "read_file", `{"path":"wt_marker.txt"}`)
-			case last.ToolCallID == "exp_read":
-				return reply("explore saw: " + last.Content + strings.Repeat("z", 40<<10))
+				return call("wt_read", "read_file", `{"path":"wt_marker.txt"}`)
 			default:
 				return reply(last.Content)
 			}
@@ -642,10 +638,7 @@ func TestWorktreeTaskExploreReadsWorktreeCapsSummaryAndReportsKeptWorktree(t *te
 	}
 	got := out.FinalMessage.Content
 	if !strings.Contains(got, "WT-ONLY-MARKER") {
-		t.Fatalf("explore inside a worktree task did not read the worktree:\n%.600s", got)
-	}
-	if len(got) > 20<<10 || !strings.Contains(got, "summary truncated") {
-		t.Fatalf("explore summary not capped (len %d)", len(got))
+		t.Fatalf("the task did not read its worktree:\n%.600s", got)
 	}
 	if !strings.Contains(got, "[worktree kept at "+wtDir) {
 		t.Fatalf("kept worktree path not reported in the task result:\n%s", got[max(0, len(got)-400):])
@@ -653,8 +646,8 @@ func TestWorktreeTaskExploreReadsWorktreeCapsSummaryAndReportsKeptWorktree(t *te
 }
 
 // A worktree task lists the skills its executor carries (WithSkills), not the
-// main checkout's, and an explore sub-agent gets no skill tool because its
-// prompt has no <available_skills>.
+// main checkout's. An explorer gets no skill tool because its prompt has no
+// <available_skills>, and a task cannot start one.
 func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 	t.Parallel()
 
@@ -680,7 +673,7 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 	var mu sync.Mutex
 	var taskSystem string
 	var exploreTools []string
-	var exploreSkillResult, exploreSystem string
+	var exploreSkillResult, nestedResult string
 	client := &dynamicTurnClient{handler: func(req llm.ChatRequest) llm.ChatResponse {
 		sys := req.Messages[0].Content
 		last := req.Messages[len(req.Messages)-1]
@@ -695,7 +688,6 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 		switch {
 		case strings.Contains(sys, "read-only codebase explorer"):
 			if last.Role == llm.RoleUser {
-				exploreSystem = sys
 				for _, tl := range req.Tools {
 					exploreTools = append(exploreTools, tl.Name)
 				}
@@ -706,9 +698,15 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 		case strings.Contains(sys, "focused kode task sub-agent"):
 			if last.Role == llm.RoleUser {
 				taskSystem = sys
+				if slices.ContainsFunc(req.Tools, func(tl llm.ToolSpec) bool { return tl.Name == "explore_codebase" || tl.Name == "task" }) {
+					t.Error("a task is offered to start another sub-agent")
+				}
 				return call("task_exp", "explore_codebase", `{"query":"probe"}`)
 			}
+			nestedResult = last.Content
 			return reply("task done")
+		case last.ToolCallID == "main_task":
+			return call("main_exp", "explore_codebase", `{"query":"probe"}`)
 		default:
 			if last.Role == llm.RoleUser {
 				return call("main_task", "task", `{"description":"wt","prompt":"work","worktree":true}`)
@@ -747,11 +745,8 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 	if !strings.Contains(taskSystem, "- wt-only: from the worktree") || strings.Contains(taskSystem, "main-only") {
 		t.Fatalf("worktree task prompt must list the worktree's skills only:\n%s", taskSystem)
 	}
-	for name, sys := range map[string]string{"task": taskSystem, "explore": exploreSystem} {
-		if !strings.Contains(sys, "Working directory: /wt\n") {
-			t.Errorf("%s sub-agent in a worktree must name it as its working directory:\n%s", name, sys)
-		}
-	}
+	mustContain(t, taskSystem, "Working directory: /wt\n")
+	mustContain(t, nestedResult, "a sub-agent cannot start another")
 	if len(exploreTools) == 0 || slices.Contains(exploreTools, "skill") {
 		t.Fatalf("explore tools = %v, want read-only tools without skill", exploreTools)
 	}
@@ -900,11 +895,11 @@ func TestSubagentEventsNameTheirCallAndReportTokensAndAnswer(t *testing.T) {
 			t.Errorf("event %+v does not name task-1 and the main agent's task call", ev)
 		}
 	}
-	want := []agent.SubagentEventKind{agent.SubagentStarted, agent.SubagentProgress, agent.SubagentProgress, agent.SubagentFinished}
+	want := []agent.SubagentEventKind{agent.SubagentStarted, agent.SubagentProgress, agent.SubagentProgress, agent.SubagentSaid, agent.SubagentFinished}
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("event kinds = %v, want %v", kinds, want)
 	}
-	if last := events[len(events)-1]; last.Final != "memory is fine" || last.Err != nil || last.Tokens != events[2].Tokens || last.Tokens <= events[1].Tokens {
+	if last := events[len(events)-1]; last.Text != "memory is fine" || last.Err != nil || last.Tokens != events[2].Tokens || last.Tokens <= events[1].Tokens {
 		t.Errorf("finished event = %+v, want the answer and a growing token count", last)
 	}
 	if len(childTools) != 1 || childTools[0].AgentName != "task-1" || childTools[0].ToolName != "glob" {
@@ -1005,7 +1000,7 @@ func TestSubagentTokensSumEveryRequestOfTheSubagent(t *testing.T) {
 	hooks := agent.TurnHooks{OnSubagent: func(ev agent.SubagentEvent) {
 		mu.Lock()
 		defer mu.Unlock()
-		if ev.Kind != agent.SubagentStarted {
+		if ev.Kind == agent.SubagentProgress || ev.Kind == agent.SubagentFinished {
 			tokens = append(tokens, ev.Tokens)
 		}
 	}}
@@ -1121,30 +1116,6 @@ func checkAskedSubagentCall(t *testing.T, tool string, tc askedCall) {
 	if len(asked) != 1 || !strings.HasPrefix(asked[0], tool+"|") || !strings.Contains(asked[0], tc.wantLabel) ||
 		!strings.HasSuffix(asked[0], "|sub-agents need my ok") {
 		t.Fatalf("asked = %q, want one question about the %s call as it will run (%q)", asked, tool, tc.wantLabel)
-	}
-}
-
-func TestPreToolUseAskHoldsForExploreInsideATask(t *testing.T) {
-	t.Parallel()
-
-	taskClient := &scriptedLoopClient{steps: []scriptedStep{
-		toolResp(llm.ToolCall{ID: "x", Name: "explore_codebase", Arguments: `{"query":"q"}`}),
-		textResp("could not explore"),
-	}}
-	explorer := &scriptedLoopClient{}
-	exec := agent.NewExecutorWithSubagents(&fakeToolExecutor{}, agent.SubagentOptions{
-		Router:         newFakeModelRouter(taskClient, explorer, 100000),
-		LifecycleHooks: &askHooks{asks: []string{"explore_codebase"}},
-	})
-	if _, err := exec.Execute(context.Background(), "task", json.RawMessage(askedSubagentArgs)); err != nil {
-		t.Fatal(err)
-	}
-	if len(explorer.reqs) != 0 || len(taskClient.reqs) != 2 {
-		t.Fatalf("explorer made %d requests and the task %d, want 0 and 2", len(explorer.reqs), len(taskClient.reqs))
-	}
-	last := taskClient.reqs[1].Messages
-	if got := last[len(last)-1]; !strings.Contains(got.Content, "requires interactive approval") {
-		t.Fatalf("the task was told %q, want the refusal", got.Content)
 	}
 }
 

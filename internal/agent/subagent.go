@@ -20,6 +20,7 @@ const (
 	defaultExploreMaxSteps = 10
 	defaultTaskMaxSteps    = 25
 	maxExploreSummaryBytes = 16 << 10
+	maxToldBytes           = 2 << 10
 
 	exploreSystemPrompt = `You are kode's read-only codebase explorer running in an isolated sub-agent context.
 Investigate the user's query using read-only search and file tools, then return a concise, high-density technical summary citing exact file paths, line numbers, and symbol names.
@@ -136,6 +137,7 @@ type SubagentExecutor struct {
 	kept    keptTasks
 
 	background backgroundTasks
+	running    runningAgents
 
 	agentsMu     sync.RWMutex
 	frozenAgents []CustomAgent
@@ -369,7 +371,7 @@ func (s *SubagentExecutor) Execute(ctx context.Context, name string, args json.R
 	switch name {
 	case "explore_codebase":
 		return s.executeSubagentTool(ctx, name, args, func(c context.Context, a json.RawMessage) (ToolResult, error) {
-			return s.runExplore(c, s.base, "", a)
+			return s.runExplore(c, a)
 		})
 	case "task":
 		return s.executeSubagentTool(ctx, name, args, s.runTask)
@@ -456,10 +458,7 @@ func (s *SubagentExecutor) confirmHookAsk(ctx context.Context, name string, args
 	return s.opts.ConfirmHookAsk(ctx, name, label, reason)
 }
 
-// runExplore reads through base, which is the worktree's executor when the
-// caller is a task running in an isolated worktree; workDir is then that
-// worktree, else "".
-func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, workDir string, raw json.RawMessage) (ToolResult, error) {
+func (s *SubagentExecutor) runExplore(ctx context.Context, raw json.RawMessage) (ToolResult, error) {
 	var args exploreArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return InvalidToolArguments("explore_codebase", err), nil
@@ -470,9 +469,9 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, wo
 	}
 
 	agentName := fmt.Sprintf("explore-%d", s.expSeq.Add(1))
-	roExec := &readOnlyExecutor{base: base}
+	roExec := &readOnlyExecutor{base: s.base}
 
-	snap, err := s.getOrCaptureExploreSnapshot(roExec, workDir)
+	snap, err := s.getOrCaptureExploreSnapshot(roExec)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -509,7 +508,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, wo
 		prompt += "\nFocus paths: " + strings.Join(args.Paths, ", ")
 	}
 
-	out, err := s.runChild(ctx, loop, agentName, prompt, s.opts.Hooks)
+	out, err := s.runChild(ctx, loop, childStart{name: agentName, prompt: prompt}, s.opts.Hooks)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -532,8 +531,23 @@ func (s *SubagentExecutor) bindScope(scope SubagentScope) func(context.Context) 
 
 // childResult turns a sub-agent's outcome into the result its parent gets. A
 // sub-agent that did not finish says so in Content, the only part of a result
-// a provider receives.
-func childResult(agentName string, out TurnOutcome, summary string) ToolResult {
+// a provider receives, and so does one the user spoke to.
+func childResult(agentName string, out childOutcome, summary string) ToolResult {
+	res := childAnswer(agentName, out, summary)
+	if len(out.told) > 0 && !res.UserRejected {
+		res.Content += fmt.Sprintf("\n[while it worked, the user told %s: %s]", agentName, truncateStringBytes(strings.Join(out.told, " / "), maxToldBytes))
+	}
+	return res
+}
+
+func childAnswer(agentName string, out childOutcome, summary string) ToolResult {
+	if out.stopped {
+		content := fmt.Sprintf("[The user stopped %s before it was done. Do not start it again unless the user asks.]", agentName)
+		if out.lastSaid != "" {
+			content += "\nThe last thing it said:\n" + truncateStringBytes(out.lastSaid, maxExploreSummaryBytes)
+		}
+		return ToolResult{Content: content, Summary: summary + ", stopped by you", IsError: true}
+	}
 	if out.StoppedByUser {
 		return ToolResult{
 			Content:      fmt.Sprintf("[%s stopped: user declined action]", agentName),
@@ -554,59 +568,72 @@ func childResult(agentName string, out TurnOutcome, summary string) ToolResult {
 	return ToolResult{Content: strings.Join(lines, "\n"), Summary: summary + ", did not finish", IsError: true}
 }
 
-// runChild runs a sub-agent's turn with the progress hooks of progress and
-// reports its start, running token total and end through its OnSubagent, naming
-// the tool call that started it.
-func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, name, prompt string, progress TurnHooks) (TurnOutcome, error) {
+// childStart is what a sub-agent starts with.
+type childStart struct {
+	name, prompt string
+	background   bool
+}
+
+// runChild runs a sub-agent with the progress hooks of progress and reports its
+// start, what it says, its running token total and its end through its
+// OnSubagent, naming the tool call that started it.
+func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, start childStart, progress TurnHooks) (childOutcome, error) {
 	report := progress.OnSubagent
+	if report == nil {
+		report = func(SubagentEvent) {}
+	}
 	parent, _ := toolEventFrom(ctx)
-	hooks := TurnHooks{
+	event := func(kind SubagentEventKind) SubagentEvent {
+		return SubagentEvent{Kind: kind, Name: start.name, Parent: parent, Background: start.background}
+	}
+	ev := event(SubagentStarted)
+	ev.Text = start.prompt
+	report(ev)
+	// The loop calls OnUsage and OnReply on its own goroutine before RunTurn
+	// returns, so total needs no lock.
+	total, said := 0, ""
+	out, err := s.runTurns(ctx, loop, start.name, start.prompt, TurnHooks{
 		OnToolStart:    progress.OnToolStart,
 		OnToolDone:     progress.OnToolDone,
 		OnBudgetAction: progress.OnBudgetAction,
-	}
-	if report == nil {
-		return loop.RunTurn(ctx, prompt, hooks)
-	}
-	report(SubagentEvent{Kind: SubagentStarted, Name: name, Parent: parent})
-	// The loop calls OnUsage on its own goroutine before RunTurn returns, so
-	// total needs no lock.
-	total := 0
-	hooks.OnUsage = func(u llm.TokenUsage) {
-		total += max(0, u.InputTokens) + max(0, u.OutputTokens)
-		report(SubagentEvent{Kind: SubagentProgress, Name: name, Parent: parent, Tokens: total})
-	}
-	out, err := loop.RunTurn(ctx, prompt, hooks)
-	ev := SubagentEvent{Kind: SubagentFinished, Name: name, Parent: parent, Err: err, StoppedByUser: out.StoppedByUser, Tokens: total}
-	if err == nil && !out.StoppedByUser {
-		ev.Final = strings.TrimSpace(out.FinalMessage.Content)
+		OnUsage: func(u llm.TokenUsage) {
+			total += max(0, u.InputTokens) + max(0, u.OutputTokens)
+			ev := event(SubagentProgress)
+			ev.Tokens = total
+			report(ev)
+		},
+		OnReply: func(text string) {
+			said = text
+			ev := event(SubagentSaid)
+			ev.Text = text
+			report(ev)
+		},
+	})
+	out.lastSaid = said
+	ev = event(SubagentFinished)
+	ev.Err, ev.Tokens, ev.StoppedByUser, ev.Declined = err, total, out.stopped, out.StoppedByUser
+	if err == nil && !out.stopped && !out.StoppedByUser {
+		ev.Text = strings.TrimSpace(out.FinalMessage.Content)
 	}
 	report(ev)
 	return out, err
 }
 
-// getOrCaptureExploreSnapshot shares one snapshot between explorers of the
-// main workspace; one in a task's worktree (workDir set) gets its own, which
-// names that worktree.
-func (s *SubagentExecutor) getOrCaptureExploreSnapshot(roExec ToolExecutor, workDir string) (PrefixSnapshot, error) {
-	opts := PrefixOptions{
-		BaseSystemPrompt: exploreSystemPrompt,
-		HomeKodeDir:      s.opts.HomeKodeDir,
-		UserHomeDir:      s.opts.UserHomeDir,
-		WorktreeRoot:     s.opts.WorktreeRoot,
-		ReadRules:        s.opts.ParentAuthorizer,
-		WorkingDir:       workDir,
-		Tools:            roExec.Specs(),
-	}
-	if workDir != "" {
-		return CapturePrefixSnapshot(opts)
-	}
+// getOrCaptureExploreSnapshot shares one snapshot between explorers.
+func (s *SubagentExecutor) getOrCaptureExploreSnapshot(roExec ToolExecutor) (PrefixSnapshot, error) {
 	s.snapMu.Lock()
 	defer s.snapMu.Unlock()
 	if s.exploreSnap != nil {
 		return *s.exploreSnap, nil
 	}
-	snap, err := CapturePrefixSnapshot(opts)
+	snap, err := CapturePrefixSnapshot(PrefixOptions{
+		BaseSystemPrompt: exploreSystemPrompt,
+		HomeKodeDir:      s.opts.HomeKodeDir,
+		UserHomeDir:      s.opts.UserHomeDir,
+		WorktreeRoot:     s.opts.WorktreeRoot,
+		ReadRules:        s.opts.ParentAuthorizer,
+		Tools:            roExec.Specs(),
+	})
 	if err != nil {
 		return PrefixSnapshot{}, err
 	}
@@ -865,48 +892,25 @@ func (r *readOnlyExecutor) Execute(ctx context.Context, name string, args json.R
 	return r.base.Execute(ctx, name, args)
 }
 
+// taskScopedExecutor is what the default task sub-agent works with: all but
+// what asks the person and what starts another sub-agent. It has a context of
+// its own already, so handing its work on would only double the cost, and the
+// user gets as many sub-agents as were asked for.
 type taskScopedExecutor struct {
-	base    ToolExecutor
-	parent  *SubagentExecutor
-	workDir string // the task's own worktree, or ""
+	ToolExecutor
 }
 
-func (t *taskScopedExecutor) Specs() []llm.ToolSpec {
-	baseSpecs := t.base.Specs()
-	out := make([]llm.ToolSpec, 0, len(baseSpecs)+1)
-	for _, sp := range baseSpecs {
-		if isForbiddenCustomSubagentTool(sp.Name) {
-			continue
-		}
-		out = append(out, sp)
-	}
-	if t.parent.opts.offers("explore_codebase") {
-		out = append(out, exploreToolSpec())
-	}
-	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
-	return out
+func (t taskScopedExecutor) Specs() []llm.ToolSpec {
+	specs := slices.Clone(t.ToolExecutor.Specs())
+	return slices.DeleteFunc(specs, func(sp llm.ToolSpec) bool { return isForbiddenCustomSubagentTool(sp.Name) })
 }
 
-func (t *taskScopedExecutor) Risk(name string, args json.RawMessage) (ToolRisk, string) {
-	if name == "explore_codebase" {
-		return t.parent.Risk(name, args)
-	}
-	return t.base.Risk(name, args)
-}
-
-func (t *taskScopedExecutor) Execute(ctx context.Context, name string, args json.RawMessage) (ToolResult, error) {
-	if name == "task" {
+func (t taskScopedExecutor) Execute(ctx context.Context, name string, args json.RawMessage) (ToolResult, error) {
+	if name == "task" || name == "explore_codebase" {
 		return ToolResult{
-			Content: "nested task sub-agents are disabled; execute the task directly with available tools",
+			Content: "a sub-agent cannot start another; do it directly with the available tools",
 			IsError: true,
 		}, nil
 	}
-	if name == "explore_codebase" {
-		return t.parent.executeSubagentTool(ctx, name, args, func(c context.Context, a json.RawMessage) (ToolResult, error) {
-			return t.parent.runExplore(c, t.base, t.workDir, a)
-		})
-	}
-	return t.base.Execute(ctx, name, args)
+	return t.ToolExecutor.Execute(ctx, name, args)
 }

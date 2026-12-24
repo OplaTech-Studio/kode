@@ -387,7 +387,7 @@ func subagentTurn(t *testing.T, out *lockedBuffer, width int) (*Activity, ToolCa
 	advance := func(d time.Duration) { nowMu.Lock(); now = now.Add(d); nowMu.Unlock() }
 	parent := ToolCall{Agent: "main", Label: "task: Inspect memory usage", Step: 1, Index: 0, Count: 1}
 	a.Start(parent)
-	a.SubagentStart(parent, "task-1")
+	a.SubagentStart(parent, "task-1", "look", false)
 	return a, parent, advance
 }
 
@@ -455,7 +455,7 @@ func TestParallelSubagentsStackAndFailuresShow(t *testing.T) {
 	first.Count = 2
 	second := ToolCall{Agent: "main", Label: "task: List big processes", Step: 1, Index: 1, Count: 2}
 	a.Start(second)
-	a.SubagentStart(second, "task-2")
+	a.SubagentStart(second, "task-2", "look", false)
 	if got := zone(a); strings.Count(got, "⠋ Task(") != 2 || !strings.Contains(got, "waiting for 2 sub-agents…") {
 		t.Fatalf("two sub-agents should stack:\n%s", got)
 	}
@@ -485,7 +485,7 @@ func TestSubagentBlocksFitTheTerminalHeight(t *testing.T) {
 	for i := 2; i <= 4; i++ {
 		c := ToolCall{Agent: "main", Label: "task: job", Step: 1, Index: i, Count: 5}
 		a.Start(c)
-		a.SubagentStart(c, "task-"+string(rune('0'+i)))
+		a.SubagentStart(c, "task-"+string(rune('0'+i)), "look", false)
 	}
 	for i := range 6 {
 		subTool(a, i+1, "bash: step", "")
@@ -561,33 +561,6 @@ func TestCtrlOAtTheClassicPromptPrintsDetailsAboveTheBox(t *testing.T) {
 	details := strings.Index(screen, "  ⎿  Bash(free -m)")
 	if details < 0 || !strings.Contains(screen, "     Memory is fine.") || strings.Index(screen, "> hi") < details {
 		t.Fatalf("details should print above the input box:\n%s", screen)
-	}
-}
-
-func TestNestedExplorerClosesWithItsCallInTheTasksBlock(t *testing.T) {
-	t.Parallel()
-
-	var out lockedBuffer
-	a, parent, _ := subagentTurn(t, &out, 80)
-	explore := ToolCall{Agent: "task-1", Label: "explore_codebase: where is retry", Step: 1, Index: 0, Count: 1}
-	a.Start(explore)
-	a.SubagentStart(explore, "explore-1")
-	read := ToolCall{Agent: "explore-1", Label: "read_file retry.go", Step: 1, Index: 0, Count: 1}
-	a.Start(read)
-	a.Done(read, "", false)
-	if got := zone(a); !strings.Contains(got, "⠋ Explore(where is retry)") || !strings.Contains(got, "  ⎿  Read(retry.go)") {
-		t.Fatalf("the explorer should have its own block:\n%s", got)
-	}
-	a.SubagentEnd("explore-1", "in retry.go", "")
-	a.Done(explore, "1 steps", false)
-	if got := zone(a); strings.Contains(got, "⠋ Explore(") || !strings.Contains(got, "  ⎿  Explore(where is retry)") {
-		t.Fatalf("the explorer's block should close, its call staying in the task's block:\n%s", got)
-	}
-	a.SubagentEnd("task-1", "done", "")
-	a.Done(parent, "", false)
-	a.Finish()
-	if got := scrollback(&out); strings.Count(got, "⏺") != 1 || !strings.Contains(got, "Done (1 tool use") {
-		t.Fatalf("only the task prints an entry:\n%s", got)
 	}
 }
 

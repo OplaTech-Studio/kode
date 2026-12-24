@@ -201,8 +201,7 @@ type taskSetup struct {
 func (s *SubagentExecutor) setUpTask(def *CustomAgent, place taskPlace, readOnly bool, auth *Authorizer) (setup taskSetup, refused string) {
 	setup.steps = s.opts.TaskMaxSteps
 	if def == nil {
-		// It may explore, but not start tasks of its own.
-		exec := &taskScopedExecutor{base: place.tools, parent: s, workDir: place.dir}
+		exec := taskScopedExecutor{place.tools}
 		setup.exec = exec
 		setup.prefix = func() (PrefixSnapshot, error) {
 			return s.getOrCaptureTaskSnapshot(exec, place.dir != "", place.dir, place.skills)
@@ -243,13 +242,14 @@ type taskJob struct {
 	auth        *Authorizer
 	description string
 	prompt      string
+	background  bool
 	// drop puts back the task that was to be resumed when the job will not run.
 	drop func()
 }
 
 // newTaskJob checks args and says why there is nothing to run.
 func (s *SubagentExecutor) newTaskJob(args taskArgs) (job *taskJob, refused string) {
-	job = &taskJob{description: strings.TrimSpace(args.Description), prompt: strings.TrimSpace(args.Prompt)}
+	job = &taskJob{description: strings.TrimSpace(args.Description), prompt: strings.TrimSpace(args.Prompt), background: args.Background}
 	if job.prompt == "" {
 		return nil, "prompt is required"
 	}
@@ -264,7 +264,7 @@ func (s *SubagentExecutor) newTaskJob(args taskArgs) (job *taskJob, refused stri
 			s.kept.put(job.run)
 		}
 	}
-	if refused = s.checkTaskJob(job, args.Background); refused != "" {
+	if refused = s.checkTaskJob(job); refused != "" {
 		job.drop()
 		return nil, refused
 	}
@@ -279,7 +279,7 @@ func (s *SubagentExecutor) newTaskJob(args taskArgs) (job *taskJob, refused stri
 
 // checkTaskJob settles whether the job is read-only and whether it may run
 // where it is to.
-func (s *SubagentExecutor) checkTaskJob(job *taskJob, background bool) (refused string) {
+func (s *SubagentExecutor) checkTaskJob(job *taskJob) (refused string) {
 	parentPlans := s.opts.ParentAuthorizer != nil && s.opts.ParentAuthorizer.Mode() == ModePlan
 	job.readOnly = parentPlans || (job.def != nil && job.def.ReadOnly)
 	switch {
@@ -289,7 +289,7 @@ func (s *SubagentExecutor) checkTaskJob(job *taskJob, background bool) (refused 
 			who = fmt.Sprintf("read-only custom agent %q", job.def.Name)
 		}
 		return who + " cannot run with worktree=true"
-	case background && !job.readOnly && !job.run.isolated:
+	case job.background && !job.readOnly && !job.run.isolated:
 		// Its edits would mix with those of the main agent and of the user, and
 		// /rewind would take them for part of another turn.
 		return "a background task that may change files needs worktree=true"
@@ -369,7 +369,7 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 			Carry:        &run.carry,
 		}),
 	})
-	out, err := s.runChild(ctx, loop, run.name, prompt, hooks)
+	out, err := s.runChild(ctx, loop, childStart{run.name, prompt, job.background}, hooks)
 	if err != nil {
 		return ToolResult{}, err
 	}

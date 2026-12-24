@@ -759,12 +759,12 @@ func TestScrollOffsetsClamp(t *testing.T) {
 	if got := frame(s, buf); got[0] != "line 18" {
 		t.Errorf("one notch up: top %q, want 3 lines up", got[0])
 	}
-	s.page(-1) // half the screen: 5 lines
+	s.scrollPage(-1) // half the screen: 5 lines
 	if got := frame(s, buf); got[0] != "line 13" {
 		t.Errorf("page up: top %q", got[0])
 	}
 	for range 10 {
-		s.page(-1)
+		s.scrollPage(-1)
 	}
 	if got := frame(s, buf); got[0] != "line 01" {
 		t.Errorf("page up past the start: top %q, want line 01", got[0])
@@ -779,7 +779,7 @@ func TestScrollOffsetsClamp(t *testing.T) {
 		t.Errorf("scroll to top: top %q, follow %v", got[0], s.follow)
 	}
 	for range 10 {
-		s.page(1)
+		s.scrollPage(1)
 	}
 	if !s.follow {
 		t.Error("paging past the end did not resume following")

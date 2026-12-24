@@ -293,7 +293,7 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 	}
 	if opts.Activity != nil {
 		ed.activity = opts.Activity
-		opts.Activity.setAboveInput(ed.printAbove)
+		opts.Activity.setInput(ed)
 	}
 	return &Prompter{
 		editor:         ed,

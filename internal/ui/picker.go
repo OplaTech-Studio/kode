@@ -109,8 +109,8 @@ func (e *Editor) enterDialogLocked(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, fmt.Errorf("enable raw terminal: %w", err)
 	}
-	e.screen.jumpToBottom()
 	e.hideDock()
+	e.screen.jumpToBottom()
 	return restore, nil
 }
 

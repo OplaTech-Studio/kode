@@ -133,6 +133,7 @@ var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: expand running ones, or show the last"},
 	{Keys: "ctrl+t", Does: "todo list: toggle the pinned task list"},
 	{Keys: "↑/↓", Does: "move in the command menu, edit queued messages, or browse input history"},
+	{Keys: "↓ in an empty box", Does: "sub-agents: enter opens one to read and message it, x stops it"},
 	{Keys: "ctrl+x", Does: "send the oldest queued message into the running turn (or click send now)"},
 	{Keys: "wheel · pgup/pgdn", Does: "scroll the conversation"},
 	{Keys: "ctrl+home / ctrl+end", Does: "jump to the top or the bottom"},
@@ -330,6 +331,7 @@ type Editor struct {
 	termMu     sync.Mutex
 	rawRestore func()
 
+	agents agentPanel
 	// activity answers ctrl+o with sub-agent details; set by NewPrompter.
 	activity *Activity
 
@@ -629,10 +631,11 @@ func (e *Editor) SetFullscreen(ctx context.Context, on bool) error {
 		e.stopPumpLocked()
 		e.pumpCtx = nil
 		e.pumpMu.Unlock()
+		e.closeAgents()
 		e.screen.exit()
 		return nil
 	}
-	e.screen.setOnResize(e.redrawActive)
+	e.screen.setOnResize(e.RefreshFooter)
 	e.screen.setOnDockPress(e.dockPressed)
 	if err := e.screen.enter(); err != nil {
 		return err
@@ -749,15 +752,6 @@ func (e *Editor) draftLocked() *editSession {
 	return e.draft
 }
 
-// redrawActive draws the input box on screen again, after a resize.
-func (e *Editor) redrawActive() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if st := e.active; st != nil && !st.done {
-		st.redrawLocked(true)
-	}
-}
-
 // hideDock takes the input box off a fullscreen screen while a question or
 // dialog has the input; the pump draws it again afterwards.
 func (e *Editor) hideDock() {
@@ -774,9 +768,9 @@ func (e *Editor) screenEvent(ev inputEvent) bool {
 	case keyMouse:
 		e.screen.mouse(ev.mouse)
 	case keyPageUp:
-		e.screen.page(-1)
+		e.screen.scrollPage(-1)
 	case keyPageDown:
-		e.screen.page(1)
+		e.screen.scrollPage(1)
 	case keyCtrlEnd:
 		e.screen.jumpToBottom()
 	case keyCtrlHome:
@@ -1149,7 +1143,7 @@ func (e *Editor) readLineNonTTY(ctx context.Context, prompt string) (string, err
 }
 
 // startResizeWatcher redraws the input after a resize in classic mode; in
-// fullscreen the Screen owns SIGWINCH and redraws it through redrawActive.
+// fullscreen the Screen owns SIGWINCH and redraws it through RefreshFooter.
 func (e *Editor) startResizeWatcher(ctx context.Context, st *editSession) func() {
 	_, isOSFile := e.in.(*os.File)
 	if !isOSFile || e.screen.Active() {
@@ -1747,7 +1741,7 @@ type editSession struct {
 
 func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, err error) {
 	s.editor.pet.keyPressed()
-	if s.suggestionKeyLocked(ev) {
+	if s.suggestionKeyLocked(ev) || s.agentKeyLocked(ev) {
 		return false, "", nil
 	}
 	if ev.kind != keyEscape {
@@ -2058,7 +2052,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 	case keyEnter:
 		// "\" right before the cursor turns Enter into a line break, which
 		// works in every terminal, tmux included.
-		if !s.transient && s.cursor > 0 && s.clusters[s.cursor-1] == "\\" {
+		if s.continuesLocked() {
 			s.clusters[s.cursor-1] = "\n"
 			s.recombineAroundCursor()
 			s.redrawLocked(true)
@@ -2923,16 +2917,10 @@ func (s *editSession) redrawLocked(showMenu bool) {
 
 	menuShown := false
 	if showMenu {
-		lines := s.menuLinesLocked(cols)
-		if len(lines) == 0 {
-			lines = s.fileMenuLinesLocked(cols)
-		}
-		if len(lines) > 0 {
+		for _, ln := range s.listLinesLocked(cols) {
 			menuShown = true
-			for _, ln := range lines {
-				frame.WriteString("\r\n" + ln)
-				row++
-			}
+			frame.WriteString("\r\n" + ln)
+			row++
 		}
 	}
 
@@ -3077,7 +3065,7 @@ func (s *editSession) footerLine(left string, width int) string {
 		detail, rightText = "", mode
 		rw = uniseg.StringWidth(rightText)
 	}
-	if lw+rw+2 > width && s.taken.seq == 0 {
+	if lw+rw+2 > width && s.taken.seq == 0 && s.editor.agents.view == "" {
 		left, lw = "", 0
 	}
 	if mode == "" || rw >= width || (lw > 0 && lw+rw+2 > width) {
