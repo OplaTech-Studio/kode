@@ -306,7 +306,7 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 69,
+      "value": 65,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1622,7 +1622,7 @@
     {
       "rule": "func-lines",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 153,
+      "value": 152,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

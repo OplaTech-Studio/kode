@@ -680,12 +680,9 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 		return out, err
 	}
-	// whole is the history without the step under way, whose results may only say
-	// that it was cut off.
-	whole := workHistory
-	goesOn := func() bool { return execCtx.Err() != nil && hooks.GoesOn != nil && hooks.GoesOn() }
+	whole := workHistory // without the step under way, whose results may say that it was cut off
 	fail := func(err error) (TurnOutcome, error) {
-		if goesOn() {
+		if hooks.goesOn(execCtx) {
 			l.session.setHistory(whole)
 			out.HandedOver = true
 			return out, nil
@@ -742,13 +739,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			notice := l.cutShortNote(resp, spend)
 			finalMsg := withoutCalls(resp.Message, notice)
 			if notice == "" && l.lifecycle != nil {
-				var stopDec HookDecision
-				var stopErr error
-				if l.isSubagent {
-					stopDec, stopErr = l.lifecycle.SubagentStop(execCtx, l.agentName, stopHookActive, finalMsg.Content)
-				} else {
-					stopDec, stopErr = l.lifecycle.Stop(execCtx, stopHookActive, finalMsg.Content)
-				}
+				stopDec, stopErr := l.askStopHooks(execCtx, stopHookActive, finalMsg.Content)
 				if stopErr != nil {
 					return fail(stopErr)
 				}
@@ -772,7 +763,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		toolImages := takeImages(toolMsgs)
 		workHistory = append(workHistory, assistantMsg)
 		workHistory = append(workHistory, toolMsgs...)
-		if batchErr != nil || goesOn() {
+		if batchErr != nil || hooks.goesOn(execCtx) {
 			return fail(batchErr)
 		}
 		if action == batchContinue { // after the appends: the provider's token count includes the reply
@@ -787,11 +778,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		if execCtx.Err() != nil {
 			continue
 		}
-		var said []string
-		if hooks.TakeUserMessages != nil {
-			said = hooks.TakeUserMessages()
-		}
-		if msg, ok := messageBetweenSteps(said, toolImages, spec); ok {
+		if msg, ok := messageBetweenSteps(hooks.userMessages(), toolImages, spec); ok {
 			workHistory = append(workHistory, msg)
 			if len(msg.Images) > 0 {
 				l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
@@ -799,6 +786,26 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 		whole = workHistory
 	}
+}
+
+// askStopHooks asks the hooks whether the agent may end its turn with answer.
+func (l *Loop) askStopHooks(ctx context.Context, active bool, answer string) (HookDecision, error) {
+	if l.isSubagent {
+		return l.lifecycle.SubagentStop(ctx, l.agentName, active, answer)
+	}
+	return l.lifecycle.Stop(ctx, active, answer)
+}
+
+// goesOn reports whether a turn that was cut off with ctx goes on later.
+func (h TurnHooks) goesOn(ctx context.Context) bool {
+	return ctx.Err() != nil && h.GoesOn != nil && h.GoesOn()
+}
+
+func (h TurnHooks) userMessages() []string {
+	if h.TakeUserMessages == nil {
+		return nil
+	}
+	return h.TakeUserMessages()
 }
 
 // openTurn returns the history with the user's message at its end, or why a hook

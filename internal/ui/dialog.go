@@ -274,7 +274,7 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 			f.erase()
 			return no, "", err
 		}
-		ev, readErr := e.readAnswer(e.readInputEvent, func(keys int) { st.ignored += keys; draw() })
+		ev, readErr := e.readAnswer(e.readInputEvent, func() bool { return len(st.typed) == 0 }, func(keys int) { st.ignored += keys; draw() })
 		if readErr != nil {
 			f.erase()
 			if errors.Is(readErr, io.EOF) {
@@ -285,9 +285,6 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 		if ev.kind == keyCtrlC {
 			f.erase()
 			return no, "", ErrInputInterrupted
-		}
-		if e.leaves(ev, len(st.typed) == 0) {
-			continue
 		}
 		if st.typing {
 			switch ev.kind {
@@ -402,10 +399,9 @@ func (e *Editor) isQuiet() bool {
 
 // tooEarly returns how many keys ev has that cannot be meant for the open
 // dialog, as the keyboard has not been quiet for long enough since it appeared.
-// Each of them starts the wait again. Ctrl+C always counts, and so does what
-// leaves a dialog open.
+// Each of them starts the wait again. Ctrl+C always counts.
 func (e *Editor) tooEarly(ev inputEvent) int {
-	if e.isQuiet() || ev.kind == keyCtrlC || e.canLeave() && (ev.kind == keyLeft || ev.kind == keyCtrlD) || ev.kind == keyMouse || (ev.kind == keyText && ev.text == "") {
+	if e.isQuiet() || ev.kind == keyCtrlC || ev.kind == keyMouse || (ev.kind == keyText && ev.text == "") {
 		return 0
 	}
 	e.waitForQuiet(true)
@@ -413,12 +409,17 @@ func (e *Editor) tooEarly(ev inputEvent) int {
 }
 
 // readAnswer returns the next key from read that can answer the open dialog;
-// early is told about those that cannot.
-func (e *Editor) readAnswer(read func() (inputEvent, error), early func(keys int)) (inputEvent, error) {
+// early is told about those that cannot. leftIsFree says that ← does nothing in
+// the dialog at the moment, so that the user can go with it. It is nil for what
+// is closed instead.
+func (e *Editor) readAnswer(read func() (inputEvent, error), leftIsFree func() bool, early func(keys int)) (inputEvent, error) {
 	for {
 		ev, err := read()
 		if err != nil {
 			return ev, err
+		}
+		if leftIsFree != nil && e.leaves(ev, leftIsFree()) {
+			continue
 		}
 		n := e.tooEarly(ev)
 		if n == 0 {

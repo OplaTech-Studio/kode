@@ -173,7 +173,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 			return AskResult{Cancelled: true}, err
 		}
 
-		ev, readErr := e.readAnswer(e.readInputEvent, func(int) {})
+		ev, readErr := e.readAnswer(e.readInputEvent, s.leftIsFree, func(int) {})
 		if readErr != nil {
 			s.erase()
 			if errors.Is(readErr, io.EOF) {
@@ -182,9 +182,6 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 			return AskResult{Cancelled: true}, readErr
 		}
 
-		if e.leaves(ev, s.leftIsFree()) {
-			continue
-		}
 		done, res, actErr := s.handleEvent(ev)
 		if done {
 			s.erase()

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -208,7 +209,7 @@ type artifactView struct {
 	st     Styles
 	src    ArtifactSource
 	review bool // plan_submit waits: closing needs a decision
-	// canLeave says that the user can go without one, and the review stays open.
+	// canLeave says that the user can go without one, and a review stays open.
 	canLeave bool
 
 	info     ArtifactInfo
@@ -876,15 +877,25 @@ func (v *artifactView) render() []string {
 	}
 	out = append(out, panel...)
 
-	hint := v.notice
-	if hint == "" {
-		hint = "↑/↓ line · shift+↑/↓ or drag select · ]/[ comments · enter thread · pgup/pgdn · g/G"
-		if v.canLeave {
-			hint = "← leaves it open · " + hint
-		}
-	}
-	out = append(out, st.Dim(" "+ellipsize(oneLine(hint), w-1)))
+	out = append(out, st.Dim(" "+ellipsize(oneLine(v.hint()), w-1)))
 	return append(out, " "+v.actionBar(w-1))
+}
+
+// leftIsFree is that of readAnswer. ← has no other use here, also in a comment,
+// which stays as it is.
+func (v *artifactView) leftIsFree() func() bool {
+	if !v.review {
+		return nil
+	}
+	return func() bool { return true }
+}
+
+func (v *artifactView) hint() string {
+	keys := "↑/↓ line · shift+↑/↓ or drag select · ]/[ comments · enter thread · pgup/pgdn · g/G"
+	if v.review && v.canLeave {
+		keys = "← leaves it open · " + keys
+	}
+	return cmp.Or(v.notice, keys)
 }
 
 func countMark(n int) string {
@@ -1085,7 +1096,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		defer close(readerDone)
 		defer crash.Recover()
 		for {
-			ev, err := e.readAnswer(e.readKey, func(int) {})
+			ev, err := e.readAnswer(e.readKey, v.leftIsFree(), func(int) {})
 			if err != nil {
 				readErr <- err
 				return
@@ -1110,9 +1121,6 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 			}
 			return ArtifactDecision{}, err
 		case ev := <-keys:
-			if v.review && e.leaves(ev, len(v.input) == 0) {
-				continue
-			}
 			done, err := v.handle(ev)
 			if err != nil {
 				return ArtifactDecision{}, err

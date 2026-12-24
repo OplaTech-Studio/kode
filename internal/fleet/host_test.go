@@ -366,7 +366,7 @@ func TestAnotherVersionIsNamed(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.RemoveAll(dir) })
-			ln, err := net.Listen("unix", filepath.Join(dir, "s"))
+			ln, err := new(net.ListenConfig).Listen(t.Context(), "unix", filepath.Join(dir, "s"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -391,7 +391,7 @@ func TestAnotherVersionIsNamed(t *testing.T) {
 	}
 	// The session refuses, too, as an old client would not know better.
 	r := newRig(t)
-	conn, err := net.Dial("unix", r.host.Path)
+	conn, err := new(net.Dialer).DialContext(t.Context(), "unix", r.host.Path)
 	if err != nil {
 		t.Fatal(err)
 	}
