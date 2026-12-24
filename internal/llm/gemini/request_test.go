@@ -212,8 +212,15 @@ func TestOptions(t *testing.T) {
 	}{
 		{"nothing set", llm.ChatRequest{Model: model}, `"generationConfig":{"thinkingConfig":{"includeThoughts":true}}}`},
 		{"all set", llm.ChatRequest{Model: model, Temperature: &temperature, MaxTokens: 64, ReasoningEffort: "high", ResponseSchema: json.RawMessage(schema)},
-			`"generationConfig":{"temperature":0,"maxOutputTokens":24640,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"HIGH"},` +
+			`"generationConfig":{"temperature":0,"maxOutputTokens":32768,"thinkingConfig":{"includeThoughts":true,"thinkingLevel":"HIGH"},` +
 				`"responseMimeType":"application/json","responseJsonSchema":` + schema + `}}`},
+		{"room to think and answer", llm.ChatRequest{Model: model, MaxTokens: 10_000}, `"generationConfig":{"maxOutputTokens":34576,"thinkingConfig":{"includeThoughts":true}}}`},
+		{"minimal", llm.ChatRequest{Model: "gemini-3.6-flash", ReasoningEffort: "minimal"}, `"thinkingLevel":"MINIMAL"}}}`},
+		{"4 knows no minimal", llm.ChatRequest{Model: "gemini-4-carbon", ReasoningEffort: "minimal"}, `"thinkingLevel":"LOW"}}}`},
+		{"3.8 knows no minimal", llm.ChatRequest{Model: "gemini-3.8-flash", ReasoningEffort: "minimal"}, `"thinkingLevel":"LOW"}}}`},
+		{"pro knows no minimal", llm.ChatRequest{Model: "gemini-3.1-pro-preview", ReasoningEffort: "minimal"}, `"thinkingLevel":"LOW"}}}`},
+		{"the first 3 knows no medium", llm.ChatRequest{Model: "gemini-3-pro-preview", ReasoningEffort: "medium"}, `"thinkingLevel":"HIGH"}}}`},
+		{"medium", llm.ChatRequest{Model: "gemini-3.1-pro-preview", ReasoningEffort: "medium"}, `"thinkingLevel":"MEDIUM"}}}`},
 		{"2.5 has budgets", llm.ChatRequest{Model: "gemini-2.5-pro", ReasoningEffort: "medium"}, `"thinkingConfig":{"includeThoughts":true,"thinkingBudget":8192}}}`},
 		{"2.5 as it likes", llm.ChatRequest{Model: "gemini-2.5-pro"}, `"thinkingConfig":{"includeThoughts":true}}}`},
 		{"may not think", llm.ChatRequest{Model: "gemma-4-31b-it", MaxTokens: 64}, `"generationConfig":{"maxOutputTokens":64}}`},

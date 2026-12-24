@@ -17,6 +17,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 )
@@ -196,6 +197,28 @@ func TestFinishReasons(t *testing.T) {
 		if _, _, err := ask(t, text, event("messageStop", `{"stopReason":"`+reason+`"}`), ok[1]); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Errorf("%s: err = %v", reason, err)
 		}
+	}
+}
+
+// The usage comes after the reason of the end, and counts for a failed answer.
+func TestAMalformedAnswerIsReadToItsUsage(t *testing.T) {
+	t.Parallel()
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		respond(w, event("messageStop", `{"stopReason":"malformed_tool_use"}`), event("metadata", `{"usage":{"inputTokens":10,"outputTokens":3}}`))
+	}, nil)
+	router, err := llm.NewRouter(map[string]llm.Client{"default": client}, config.ModelsConfig{Main: config.ModelSpec{Model: opus}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	main, _, err := router.Main()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := main.StreamChat(context.Background(), llm.ChatRequest{Model: opus}, nil); err == nil || !strings.Contains(err.Error(), "malformed_tool_use") {
+		t.Errorf("err = %v", err)
+	}
+	if got := router.Summary(); got.InputTokens != 30 || got.OutputTokens != 9 {
+		t.Errorf("counted %+v for three tries", got)
 	}
 }
 

@@ -66,7 +66,7 @@ func settingsFor(req llm.ChatRequest) (maxTokens int, think *wireThinking, out *
 		think = &wireThinking{Type: "enabled", BudgetTokens: room}
 	}
 	if len(req.ResponseSchema) > 0 {
-		config.Format = &outputFormat{Type: "json_schema", Schema: closeObjects(req.ResponseSchema)}
+		config.Format = &outputFormat{Type: "json_schema", Schema: CloseObjects(req.ResponseSchema)}
 	}
 	if config != (outputConfig{}) {
 		out = &config

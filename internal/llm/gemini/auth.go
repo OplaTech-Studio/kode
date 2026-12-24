@@ -47,6 +47,9 @@ type credentials struct {
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"`
 	RefreshToken string `json:"refresh_token"`
+	// QuotaProject is the project a login counts against. A service account
+	// has its own.
+	QuotaProject string `json:"quota_project_id"`
 }
 
 // tokenSource makes the tokens of Vertex AI from a credentials file.
@@ -57,22 +60,24 @@ type tokenSource struct {
 	mu    sync.Mutex // held during a refresh too, so that there is one at a time
 	token config.Secret
 	renew time.Time
+	// quotaProject goes with the token of a login.
+	quotaProject string
 }
 
-func (s *tokenSource) get(ctx context.Context) (config.Secret, error) {
+func (s *tokenSource) get(ctx context.Context) (token config.Secret, quotaProject string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Now().Before(s.renew) {
-		return s.token, nil
+		return s.token, s.quotaProject, nil
 	}
-	token, life, err := s.fetch(ctx)
+	fresh, life, err := s.fetch(ctx)
 	if err != nil {
-		return config.Secret{}, err
+		return config.Secret{}, "", err
 	}
 	// Round(0) leaves the wall clock only: the other one stands still while the
 	// computer sleeps, and the token does not.
-	s.token, s.renew = config.NewSecret(token), time.Now().Round(0).Add(life-renewalMargin)
-	return s.token, nil
+	s.token, s.renew = config.NewSecret(fresh), time.Now().Round(0).Add(life-renewalMargin)
+	return s.token, s.quotaProject, nil
 }
 
 func (s *tokenSource) fetch(ctx context.Context) (token string, life time.Duration, err error) {
@@ -90,6 +95,7 @@ func (s *tokenSource) fetch(ctx context.Context) (token string, life time.Durati
 		life = tokenLife
 	case "authorized_user":
 		token, life, err = c.refresh(ctx, s.client)
+		s.quotaProject = c.QuotaProject
 	default:
 		err = fmt.Errorf("credentials of type %q are not supported: use the key file of a service account, or the one of gcloud auth application-default login", c.Type)
 	}

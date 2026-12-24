@@ -147,7 +147,7 @@ func TestGcloudLoginIsRefreshed(t *testing.T) {
 			var refreshes, running atomic.Int32
 			client := vertexClient(userFile, func(r *http.Request) (int, string) {
 				if r.URL.Host != "oauth2.googleapis.com" {
-					if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ya29.") {
+					if got := r.Header.Get("X-Goog-User-Project") + " " + r.Header.Get("Authorization"); !strings.HasPrefix(got, "q Bearer ya29.") {
 						t.Errorf("%s with headers %v", r.URL, r.Header)
 					}
 					return http.StatusOK, okBody

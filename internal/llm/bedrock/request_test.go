@@ -207,10 +207,28 @@ func TestSettingsOfEachFamily(t *testing.T) {
 	}
 }
 
+// One picture too large would fail every request of the session.
+func TestAPictureAboveTheLimitIsLeftOut(t *testing.T) {
+	t.Parallel()
+	picture := func(size int) llm.Image { return llm.Image{MediaType: "image/png", Data: make([]byte, size)} }
+	got := requestOf(t, llm.ChatRequest{Model: "m", Messages: []llm.Message{
+		{Role: llm.RoleUser, Content: "Look", Images: []llm.Image{picture(maxImageBytes), picture(maxImageBytes + 1)}},
+	}}, nil)
+	var parsed struct{ Messages []message }
+	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	blocks := parsed.Messages[0].Content
+	if len(blocks) != 3 || blocks[1].Image == nil || blocks[2].Image != nil || !strings.Contains(blocks[2].Text, "left out") {
+		t.Errorf("%d blocks, the last one %q", len(blocks), blocks[len(blocks)-1].Text)
+	}
+}
+
 func TestResponseSchema(t *testing.T) {
 	t.Parallel()
 	schema := `{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}`
-	got := requestOf(t, llm.ChatRequest{Model: "m", ResponseSchema: json.RawMessage(schema)}, nil)
+	open := strings.Replace(schema, `,"additionalProperties":false`, "", 1) // Bedrock refuses it
+	got := requestOf(t, llm.ChatRequest{Model: "m", ResponseSchema: json.RawMessage(open)}, nil)
 	quoted, _ := json.Marshal(schema)
 	sameJSON(t, got, `{"messages":[],"outputConfig":{"textFormat":{"type":"json_schema","structure":{"jsonSchema":{"name":"answer","schema":`+string(quoted)+`}}}}}`)
 }

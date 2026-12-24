@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/anthropic"
 )
 
 // request is the body of ConverseStream:
@@ -102,6 +103,12 @@ func (r request) hasReasoning() bool {
 	})
 }
 
+// maxImageBytes is the limit of
+// https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html,
+// below llm.MaxImageBytes. A picture above it would fail every request while it
+// stays in the history.
+const maxImageBytes = 3_750_000
+
 // converse returns the body for req.
 func (c *Client) converse(req llm.ChatRequest) request {
 	var out request
@@ -113,7 +120,7 @@ func (c *Client) converse(req llm.ChatRequest) request {
 	if len(req.ResponseSchema) > 0 {
 		out.Output = map[string]any{"textFormat": map[string]any{
 			"type":      "json_schema",
-			"structure": map[string]any{"jsonSchema": map[string]string{"name": "answer", "schema": string(req.ResponseSchema)}},
+			"structure": map[string]any{"jsonSchema": map[string]string{"name": "answer", "schema": string(anthropic.CloseObjects(req.ResponseSchema))}},
 		}}
 	}
 	if c.cacheMode == llm.CacheModeEphemeralBlocks {
@@ -140,6 +147,10 @@ func conversation(req llm.ChatRequest) (system []block, out []message) {
 			blocks = []block{resultBlock(m, req.Model)}
 		}
 		for _, img := range m.Images {
+			if len(img.Data) > maxImageBytes {
+				blocks = append(blocks, textBlock("[an image is left out: it has more than the 3.75 MB that Amazon Bedrock takes]")...)
+				continue
+			}
 			picture := &image{Format: strings.TrimPrefix(img.MediaType, "image/")}
 			picture.Source.Bytes = img.Data
 			blocks = append(blocks, block{Image: picture})

@@ -127,7 +127,7 @@ func mergeProvider(base, over ProviderConfig) ProviderConfig {
 		over.BaseURL = cmp.Or(over.BaseURL, base.BaseURL)
 		over.CacheMode = cmp.Or(over.CacheMode, base.CacheMode)
 	}
-	if over.SignIn == "" {
+	if over.SignIn == "" && (over.Protocol != ProtocolBedrock || base.Protocol == ProtocolBedrock) { // AWS has its own names
 		over.APIKeyEnv = cmp.Or(over.APIKeyEnv, base.APIKeyEnv)
 	}
 	over.Timeout = cmp.Or(over.Timeout, base.Timeout)
@@ -191,12 +191,12 @@ func (c *Config) readCredentials(getEnv func(string) (string, bool)) {
 		}
 		// Relative to the workspace it could be a file of the repository.
 		if !filepath.IsAbs(p.CredentialsFile) {
-			c.Notices = append(c.Notices, fmt.Sprintf("%s: %q must be an absolute path or start with ~/", field, p.CredentialsFile))
+			c.Notices = append(c.Notices, fmt.Sprintf("Vertex AI (%s): %q must be an absolute path or start with ~/", field, p.CredentialsFile))
 			continue
 		}
 		raw, err := readConfigFile(p.CredentialsFile)
 		if err != nil {
-			c.Notices = append(c.Notices, field+": "+err.Error())
+			c.Notices = append(c.Notices, fmt.Sprintf("Vertex AI (%s): %v", field, err)) // "credentials_file: path" would be redacted
 			continue
 		}
 		if info, err := os.Stat(p.CredentialsFile); err == nil && info.Mode().Perm()&0o077 != 0 {

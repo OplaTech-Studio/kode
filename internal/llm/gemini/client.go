@@ -36,6 +36,9 @@ type Client struct {
 	endpoint *stream.Endpoint
 	models   string       // the URL of the models
 	tokens   *tokenSource // nil where the key itself is sent
+	// quotaProject goes with the token of a login: Google's libraries send it,
+	// and some services refuse a login without one.
+	quotaProject string
 }
 
 // NewClient constructs a Client.
@@ -61,13 +64,13 @@ func (c *Client) signedIn(ctx context.Context) (*Client, error) {
 	if c.tokens == nil {
 		return c, nil
 	}
-	token, err := c.tokens.get(ctx)
+	token, quotaProject, err := c.tokens.get(ctx)
 	if err != nil {
 		return nil, err
 	}
 	e := *c.endpoint
 	e.APIKey = token
-	return &Client{endpoint: &e, models: c.models}, nil
+	return &Client{endpoint: &e, models: c.models, quotaProject: quotaProject}, nil
 }
 
 func (c *Client) header() http.Header {
@@ -75,6 +78,8 @@ func (c *Client) header() http.Header {
 	switch {
 	case key == "":
 		return nil
+	case c.quotaProject != "":
+		return http.Header{"Authorization": {"Bearer " + key}, "X-Goog-User-Project": {c.quotaProject}}
 	case c.isVertex():
 		return http.Header{"Authorization": {"Bearer " + key}}
 	}

@@ -18,8 +18,13 @@ const foreignSignature = "skip_thought_signature_validator"
 var thinkingBudgets = map[string]int{"minimal": 1024, "low": 1024, "medium": 8192, "high": 24576}
 
 // thinkingRoom is added to a limit on the answer. Google counts the thoughts
-// too, and a summary of 4,096 tokens would often end before its first word.
-const thinkingRoom = 24576
+// too, and a summary of 4,096 tokens would often end before its first word. For
+// Gemini 4 it asks for a limit of minOutputTokens at least:
+// https://ai.google.dev/gemini-api/docs/long-decode.
+const (
+	thinkingRoom    = 24576
+	minOutputTokens = 32768
+)
 
 type chatRequest struct {
 	SystemInstruction *content         `json:"systemInstruction,omitempty"`
@@ -92,7 +97,7 @@ func (c *Client) chatRequest(ctx context.Context, req llm.ChatRequest) (*http.Re
 		ResponseSchema:  req.ResponseSchema,
 	}}
 	if req.MaxTokens > 0 && wire.GenerationConfig.ThinkingConfig != nil {
-		wire.GenerationConfig.MaxOutputTokens += thinkingRoom
+		wire.GenerationConfig.MaxOutputTokens = max(req.MaxTokens+thinkingRoom, minOutputTokens)
 	}
 	if len(req.ResponseSchema) > 0 {
 		wire.GenerationConfig.ResponseMIMEType = "application/json"
@@ -118,9 +123,21 @@ func thinking(model, effort string) *thinkingConfig {
 	case isGemini25(model):
 		return &thinkingConfig{IncludeThoughts: true, Budget: thinkingBudgets[effort]}
 	case effort != "" || strings.HasPrefix(model, "gemini-"):
-		return &thinkingConfig{IncludeThoughts: true, Level: strings.ToUpper(effort)}
+		return &thinkingConfig{IncludeThoughts: true, Level: level(model, effort)}
 	}
 	return nil
+}
+
+// level is the effort, or the next one that the model takes:
+// https://ai.google.dev/gemini-api/docs/thinking#thinking-levels.
+func level(model, effort string) string {
+	switch {
+	case effort == "minimal" && (strings.HasPrefix(model, "gemini-4-") || strings.HasPrefix(model, "gemini-3.8-") || strings.Contains(model, "-pro-")):
+		effort = "low"
+	case effort == "medium" && strings.HasPrefix(model, "gemini-3-pro-"):
+		effort = "high"
+	}
+	return strings.ToUpper(effort)
 }
 
 // history returns the system instruction and the turns. Messages of one side

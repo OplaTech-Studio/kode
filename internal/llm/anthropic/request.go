@@ -327,10 +327,10 @@ func encodeTool(t llm.ToolSpec) wireTool {
 	return out
 }
 
-// closeObjects returns the schema with every object that lists its properties
+// CloseObjects returns the schema with every object that lists its properties
 // closed to others, which the API demands. The properties keep their order,
 // because the answer follows it.
-func closeObjects(schema json.RawMessage) json.RawMessage {
+func CloseObjects(schema json.RawMessage) json.RawMessage {
 	schema = bytes.TrimSpace(schema)
 	dec := json.NewDecoder(bytes.NewReader(schema))
 	if open, err := dec.Token(); err != nil || open != json.Delim('{') && open != json.Delim('[') {
@@ -355,7 +355,7 @@ func closeObjects(schema json.RawMessage) json.RawMessage {
 		if err := dec.Decode(&value); err != nil {
 			return schema
 		}
-		out = append(out, closeObjects(value)...)
+		out = append(out, CloseObjects(value)...)
 	}
 	if string(object["type"]) == `"object"` && object["properties"] != nil && object["additionalProperties"] == nil {
 		out = append(out, `,"additionalProperties":false`...)

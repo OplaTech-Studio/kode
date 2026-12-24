@@ -26,7 +26,7 @@ func TestTokenEndsByTheWallClock(t *testing.T) {
 		credentials: config.NewSecret(`{"type":"authorized_user"}`),
 		client:      httpclient.New(httpclient.WithTransport(tokenServer{})),
 	}
-	if _, err := s.get(context.Background()); err != nil {
+	if _, _, err := s.get(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if s.renew.IsZero() || strings.Contains(s.renew.String(), " m=") {

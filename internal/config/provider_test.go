@@ -94,10 +94,10 @@ func TestVertexCredentials(t *testing.T) {
 		},
 		// The key of another vendor must not go to Google.
 		{name: "none", provider: vertex, wantSource: "credentials_file"},
-		{name: "missing", provider: vertex + ", credentials_file: ~/no.json", wantSource: "~/no.json", notice: "providers.v.credentials_file: open " + home + "/no.json: no such file or directory"},
-		{name: "a directory", provider: vertex, env: home, wantSource: "credentials_file", notice: "GOOGLE_APPLICATION_CREDENTIALS: " + home + " is not a regular file"},
+		{name: "missing", provider: vertex + ", credentials_file: ~/no.json", wantSource: "~/no.json", notice: "Vertex AI (providers.v.credentials_file): open " + home + "/no.json: no such file or directory"},
+		{name: "a directory", provider: vertex, env: home, wantSource: "credentials_file", notice: "Vertex AI (GOOGLE_APPLICATION_CREDENTIALS): " + home + " is not a regular file"},
 		// A file next to a repository's code is not the user's.
-		{name: "relative", provider: vertex + ", credentials_file: mine.json", wantSource: "mine.json", notice: "providers.v.credentials_file: \"mine.json\" must be an absolute path or start with ~/"},
+		{name: "relative", provider: vertex + ", credentials_file: mine.json", wantSource: "mine.json", notice: "Vertex AI (providers.v.credentials_file): \"mine.json\" must be an absolute path or start with ~/"},
 		{name: "only for vertex", provider: "base_url: 'https://x.example', api_key_env: OTHER_KEY", env: shared, wantKey: "sk-other", wantSource: "OTHER_KEY"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -228,6 +228,23 @@ func TestASignInNeedsNoOnboarding(t *testing.T) {
 	}}
 	if config.NeedsOnboarding(t.TempDir(), cfg) {
 		t.Error("a provider with a sign-in asks for a key")
+	}
+}
+
+// KODE_API_KEY may hold the key of another vendor.
+func TestADefaultProviderOfBedrockReadsTheNamesOfAWS(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("providers: {default: {protocol: bedrock, region: r}}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"KODE_API_KEY": "other-vendor", "AWS_BEARER_TOKEN_BEDROCK": "bedrock-key"}
+	cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(k string) (string, bool) { v, ok := env[k]; return v, ok }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := cfg.Providers["default"]; p.APIKey.Value() != "bedrock-key" || p.APIKeyEnv != "AWS_BEARER_TOKEN_BEDROCK" {
+		t.Errorf("key %q from %s", p.APIKey.Value(), p.APIKeyEnv)
 	}
 }
 

@@ -73,6 +73,7 @@ type answer struct {
 	reasoning map[int]*answerPart // by the index of the block
 	calls     map[int]int         // the number of each tool call, by the index of the block
 	textBlock int                 // the index of the last part, when that is text
+	malformed string              // why the model stopped, when it failed
 
 	stopped, measured bool
 }
@@ -110,6 +111,10 @@ func readAnswer(body io.Reader, reply *stream.Reply, restart bool) error {
 			return err
 		}
 	}
+	if a.malformed != "" {
+		// The model failed, not the request, so it is worth another try.
+		return reply.Fail(http.StatusBadGateway, []byte("the model gave an answer that Bedrock could not read: "+a.malformed))
+	}
 	state, err := a.state(restart)
 	reply.State = state
 	return err
@@ -131,7 +136,8 @@ func (a *answer) add(kind string, payload []byte) error {
 	case "contentBlockDelta":
 		return a.delta(ev)
 	case "messageStop":
-		return a.stop(ev.StopReason)
+		a.stop(ev.StopReason)
+		return nil
 	}
 	a.measured = true
 	if u := ev.Usage; u != nil {
@@ -146,18 +152,16 @@ func (a *answer) add(kind string, payload []byte) error {
 	return nil
 }
 
-func (a *answer) stop(reason string) error {
+func (a *answer) stop(reason string) {
 	switch reason {
 	case "malformed_model_output", "malformed_tool_use":
-		// The model failed, not the request, so it is worth another try.
-		return a.reply.Fail(http.StatusBadGateway, []byte("the model gave an answer that Bedrock could not read: "+reason))
+		a.malformed = reason
 	}
 	a.stopped = true
 	a.reply.FinishReason = reason
 	if known, ok := finishReasons[reason]; ok {
 		a.reply.FinishReason = known
 	}
-	return nil
 }
 
 func (a *answer) start(ev streamEvent) error {
