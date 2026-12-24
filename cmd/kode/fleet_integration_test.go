@@ -286,3 +286,107 @@ func TestIntegrationSecretsReachTheSessionAndNothingElse(t *testing.T) {
 		}
 	}
 }
+
+// Whoever cleans up by hand deletes directories. The commits of the session are
+// on its branch then, and the next start works on from there.
+func TestIntegrationADeletedWorktreeComesBackWithItsCommits(t *testing.T) {
+	r := newProcessRig(t, "")
+	id := r.start("WRITE as one", acceptEdits)
+	row := r.waitState(id, fleet.Completed)
+	r.gitIn(row.Worktree, "add", "-A")
+	r.gitIn(row.Worktree, "commit", "-qm", "the work of an hour")
+	commit := r.gitIn(row.Worktree, "rev-parse", "HEAD")
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(row.Worktree); err != nil {
+		t.Fatal(err)
+	}
+	r.send(id, "look again")
+	r.wait(id, "at work again", func(row fleet.Session) bool {
+		return row.Summary == "Did: look again" || row.State == fleet.Failed
+	})
+	if now := r.row(id); now.State != fleet.Completed || r.gitIn(row.Worktree, "rev-parse", "HEAD") != commit {
+		t.Errorf("it is %s: %s", now.State, now.Summary)
+	}
+	if on := r.git("branch", "--format=%(refname:short)", "--contains", commit); on != row.Branch {
+		t.Errorf("the commit is on %q, want %s", on, row.Branch)
+	}
+}
+
+// A branch that is in use elsewhere, or a directory in the way, stops the session
+// and stays as it is.
+func TestIntegrationNothingThatWasThereIsRemoved(t *testing.T) {
+	r := newProcessRig(t, "")
+	a, err := newApp(cliOptions{HomeDir: r.home, CWD: r.repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	r.git("switch", "-qc", "worktree-taken")
+	r.git("commit", "-q", "--allow-empty", "-m", "elsewhere")
+	if wt, err := a.addWorktree(t.Context(), "taken", "HEAD"); err == nil {
+		t.Errorf("a branch is checked out twice, also in %s", wt.dir)
+	}
+	r.git("switch", "-q", "main")
+	if on := r.git("log", "-1", "--format=%s", "worktree-taken"); on != "elsewhere" {
+		t.Errorf("the branch has %q", on)
+	}
+	base, err := a.worktreesDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine := filepath.Join(base, "full", "mine")
+	if err := os.MkdirAll(mine, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.addWorktree(t.Context(), "full", "HEAD"); err == nil {
+		t.Error("a worktree was made over a directory")
+	}
+	if _, err := os.Stat(mine); err != nil || strings.Contains(r.git("branch"), "worktree-full") {
+		t.Errorf("the directory: %v, branches %s", err, r.git("branch"))
+	}
+}
+
+// What stays after a session left the list is resumed as the message says, from
+// wherever the user is.
+func TestIntegrationTheConversationIsResumedAsItIsSaid(t *testing.T) {
+	r := newProcessRig(t, "")
+	for name, tc := range map[string]struct {
+		prompt string
+		before func(row fleet.Session)
+		where  func(row fleet.Session) string
+	}{
+		"with work in its worktree": {"WRITE it", func(fleet.Session) {}, func(row fleet.Session) string { return " --cwd " + row.CWD }},
+		"without its worktree": {"look at it", func(row fleet.Session) {
+			if err := os.RemoveAll(row.Worktree); err != nil {
+				t.Fatal(err)
+			}
+		}, func(fleet.Session) string { return "" }},
+	} {
+		id := r.start(tc.prompt, acceptEdits)
+		row := r.waitState(id, fleet.Completed)
+		if _, err := r.s.stop(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+		tc.before(row)
+		said, err := r.s.remove(t.Context(), r.row(id))
+		want := "kode" + tc.where(row) + " --resume " + memory.ShortSessionID(row.SessionID) + " "
+		if err != nil || !strings.Contains(said, want) {
+			t.Errorf("%s: %q, %v; want %q", name, said, err, want)
+			continue
+		}
+		opts, err := parseFlags(strings.Fields(want)[1:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		opts.HomeDir, opts.PrintPrompt = r.home, "hello again"
+		if opts.CWD == "" {
+			opts.CWD = r.repo
+		}
+		var out, errOut strings.Builder
+		if err := runApp(t.Context(), opts, strings.NewReader(""), &out, &errOut); err != nil {
+			t.Errorf("%s: %q does not work: %v", name, want, err)
+		}
+	}
+}

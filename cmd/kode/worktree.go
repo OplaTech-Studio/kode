@@ -195,7 +195,9 @@ func (a *app) addTaskWorktree(ctx context.Context, agentName string) (taskWorktr
 	return wt, err
 }
 
-// addWorktree makes a worktree called name, on a branch of its own at base.
+// addWorktree makes a worktree called name, on a branch of its own at base. When
+// that branch is there already, as after its worktree was deleted by hand, the
+// worktree has what is on it. What was there before stays, also when this fails.
 func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree, error) {
 	wtBase, err := a.worktreesDir()
 	if err != nil {
@@ -205,11 +207,29 @@ func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree,
 
 	wtDir := filepath.Join(wtBase, name)
 	branch := "worktree-" + name
-	fail := func(err error) (taskWorktree, error) {
-		a.bestEffortRemoveWorktree(ctx, wtDir, branch)
+	ref, err := a.runGit(ctx, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch)
+	if err != nil {
 		return taskWorktree{}, err
 	}
-	if _, err := a.runGit(ctx, "worktree", "add", "-b", branch, wtDir, base); err != nil {
+	_, err = os.Lstat(wtDir)
+	dirIsNew, branchIsNew := errors.Is(err, os.ErrNotExist), ref == ""
+	add := []string{"worktree", "add", "-b", branch, wtDir, base}
+	if !branchIsNew {
+		if dirIsNew { // git may still have the directory in its list
+			_, _ = a.runGit(ctx, "worktree", "remove", "--force", wtDir)
+		}
+		add = []string{"worktree", "add", wtDir, branch}
+	}
+	fail := func(err error) (taskWorktree, error) {
+		if dirIsNew {
+			a.bestEffortRemoveWorktree(ctx, wtDir, "")
+		}
+		if branchIsNew {
+			a.bestEffortRemoveWorktree(ctx, "", branch)
+		}
+		return taskWorktree{}, err
+	}
+	if _, err := a.runGit(ctx, add...); err != nil {
 		return fail(err)
 	}
 	wt, err := a.openTaskWorktree(ctx, wtDir)
@@ -553,12 +573,17 @@ func (a *app) execGit(ctx context.Context, dir string, args []string) (string, e
 	return strings.TrimSpace(string(res.Stdout)), err
 }
 
-// bestEffortRemoveWorktree runs on failure paths, often after ctx was cancelled.
+// bestEffortRemoveWorktree removes the worktree and the branch, "" for none, that
+// something made which failed, often after ctx was cancelled.
 func (a *app) bestEffortRemoveWorktree(ctx context.Context, wtDir, branch string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
 	defer cancel()
-	_, _ = a.runGit(cctx, "worktree", "remove", "--force", wtDir)
-	_, _ = a.runGit(cctx, "branch", "-D", branch)
+	if wtDir != "" {
+		_, _ = a.runGit(cctx, "worktree", "remove", "--force", wtDir)
+	}
+	if branch != "" {
+		_, _ = a.runGit(cctx, "branch", "-D", branch)
+	}
 }
 
 // cwdGitTimeout bounds the one git status /cwd runs.

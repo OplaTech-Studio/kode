@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"mvdan.cc/sh/v3/syntax"
+
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
@@ -309,7 +311,7 @@ func (s *supervisor) remove(ctx context.Context, row fleet.Session) (string, err
 		return "", err
 	}
 	defer release()
-	said := "took " + row.Name + " off the list"
+	said, open := "took "+row.Name+" off the list", "kode --resume "
 	if row.Worktree != "" {
 		kept, err := s.putAway(ctx, row)
 		if err != nil {
@@ -317,32 +319,40 @@ func (s *supervisor) remove(ctx context.Context, row fleet.Session) (string, err
 		}
 		if kept != "" {
 			said += fmt.Sprintf("; its worktree stays, with %s: %s", kept, row.Worktree)
+			open = "kode --cwd " + shellQuoted(row.CWD) + " --resume " // it belongs to that directory
 		}
 	}
 	if err := s.store.Remove(ctx, row.ID); err != nil {
 		return "", err
 	}
-	return said + " · kode --resume " + memory.ShortSessionID(row.SessionID) + " still opens its conversation", nil
+	return said + " · " + open + memory.ShortSessionID(row.SessionID) + " still opens its conversation", nil
+}
+
+// shellQuoted is a path as the user can paste it into a shell.
+func shellQuoted(path string) string {
+	if quoted, err := syntax.Quote(path, syntax.LangBash); err == nil {
+		return quoted
+	}
+	return path
 }
 
 // putAway removes the worktree of a session, or says why it stays. The
 // conversation then belongs to the directory the session was started for.
 func (s *supervisor) putAway(ctx context.Context, row fleet.Session) (kept string, err error) {
-	if _, err := os.Stat(row.Worktree); errors.Is(err, os.ErrNotExist) {
-		return "", nil
-	}
 	a, err := newApp(cliOptions{HomeDir: s.home, CWD: row.Origin})
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = a.Close() }()
-	wt, err := a.openTaskWorktree(ctx, row.Worktree)
-	if err != nil {
-		return "", err
-	}
-	wt.branch = "worktree-" + sessionWorktreeName(row.ID) // it may be on another one
-	if kept, err = a.removeUnused(ctx, wt); kept != "" || err != nil {
-		return kept, err
+	if _, err := os.Stat(row.Worktree); !errors.Is(err, os.ErrNotExist) {
+		wt, err := a.openTaskWorktree(ctx, row.Worktree)
+		if err != nil {
+			return "", err
+		}
+		wt.branch = "worktree-" + sessionWorktreeName(row.ID) // it may be on another one
+		if kept, err = a.removeUnused(ctx, wt); kept != "" || err != nil {
+			return kept, err
+		}
 	}
 	if err := a.Sessions.Move(ctx, row.SessionID, a.Workspace.CWD, a.Workspace.WorktreeRoot); err != nil && !errors.Is(err, memory.ErrSessionNotFound) {
 		return "", err
