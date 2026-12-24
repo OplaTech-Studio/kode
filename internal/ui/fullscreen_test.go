@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rivo/uniseg"
@@ -156,34 +157,32 @@ func TestX10MouseReportsAreNotKeys(t *testing.T) {
 func TestEscapeSplitFromAMouseReportIsNotEsc(t *testing.T) {
 	t.Parallel()
 
-	pr, pw := io.Pipe()
-	defer func() { _ = pw.Close() }()
-	ed := NewEditor(EditorOptions{In: pr, Out: io.Discard, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
-	done := make(chan bool, 1)
-	go func() {
-		yes, _ := NewPrompter(PrompterOptions{Editor: ed}).Confirm(context.Background(), "go?")
-		done <- yes
-	}()
-	go func() {
-		// Writes block once the prompt stops reading.
-		_, _ = io.WriteString(pw, "\x1b")
-		time.Sleep(10 * time.Millisecond)
-		_, _ = io.WriteString(pw, "[<64;5;5M")
-		_, _ = io.WriteString(pw, "y")
-	}()
-	select {
-	case yes := <-done:
-		if !yes {
-			t.Error("the ESC of a split mouse report answered no")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("prompt did not return")
-	}
-
-	// A lone Esc still answers, after the short wait.
-	lone := NewEditor(EditorOptions{In: strings.NewReader("\x1b"), Out: io.Discard, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
-	if yes, err := NewPrompter(PrompterOptions{Editor: lone}).Confirm(context.Background(), "go?"); yes || err != nil {
-		t.Errorf("lone Esc = %v, %v", yes, err)
+	for name, tc := range map[string]struct {
+		rest string // comes 10 ms after the ESC
+		yes  bool
+	}{
+		"split mouse report":            {"[<64;5;5My", true},
+		"a lone Esc after a short wait": {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				pr, pw := io.Pipe()
+				go func() {
+					_, _ = io.WriteString(pw, "\x1b")
+					time.Sleep(10 * time.Millisecond)
+					_, _ = io.WriteString(pw, tc.rest)
+				}()
+				ed := NewEditor(EditorOptions{In: pr, Out: io.Discard, Styles: NewStyles(true), Terminal: screenTTY{80, 24}, Now: time.Now})
+				start := time.Now()
+				yes, err := NewPrompter(PrompterOptions{Editor: ed}).Confirm(t.Context(), "go?")
+				if yes != tc.yes || err != nil || !yes && time.Since(start) < escTimeout {
+					t.Errorf("answered %v, %v after %s", yes, err, time.Since(start))
+				}
+				_ = pw.Close()
+				close(ed.src.reqs)
+			})
+		})
 	}
 }
 
