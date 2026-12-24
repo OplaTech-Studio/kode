@@ -170,7 +170,7 @@ func TestBackgroundTaskIsRefusedWhereItMayNotRun(t *testing.T) {
 	}
 
 	r := newBackgroundRig(t, func(o *agent.SubagentOptions) {
-		o.WorktreeFactory = func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func() error, error) {
+		o.WorktreeFactory = func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func([]string) error, error) {
 			return nil, "", nil, errors.New("disk full")
 		}
 	})
@@ -212,8 +212,8 @@ func TestStoppedBackgroundTaskSaysSoAndCanGoOn(t *testing.T) {
 	t.Parallel()
 	closed := make(chan struct{}, 2)
 	r := newBackgroundRig(t, func(o *agent.SubagentOptions) {
-		o.WorktreeFactory = func(_ context.Context, name string, _ *agent.Authorizer, _ string) (agent.ToolExecutor, string, func() error, error) {
-			return &fakeToolExecutor{}, "/wt/" + name, func() error { closed <- struct{}{}; return errors.New("worktree kept") }, nil
+		o.WorktreeFactory = func(_ context.Context, name string, _ *agent.Authorizer, _ string) (agent.ToolExecutor, string, func([]string) error, error) {
+			return &fakeToolExecutor{}, "/wt/" + name, func([]string) error { closed <- struct{}{}; return errors.New("worktree kept") }, nil
 		}
 	})
 	r.start(t, map[string]any{"prompt": "p", "worktree": true})
@@ -283,7 +283,7 @@ func TestBackgroundTaskAsksNobody(t *testing.T) {
 	_, auth, reg := setupRealWorkspaceTools(t, "default", nil, rec)
 	r := newBackgroundRig(t, func(o *agent.SubagentOptions) {
 		o.ParentAuthorizer = auth
-		o.WorktreeFactory = func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func() error, error) {
+		o.WorktreeFactory = func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func([]string) error, error) {
 			return tools.AsAgentExecutor(reg), t.TempDir(), nil, nil
 		}
 	})
@@ -356,7 +356,7 @@ func TestInterruptedTurnDoesNotWaitForAWorktree(t *testing.T) {
 	t.Parallel()
 	opening := make(chan struct{})
 	r := newBackgroundRig(t, func(o *agent.SubagentOptions) {
-		o.WorktreeFactory = func(ctx context.Context, _ string, _ *agent.Authorizer, _ string) (agent.ToolExecutor, string, func() error, error) {
+		o.WorktreeFactory = func(ctx context.Context, _ string, _ *agent.Authorizer, _ string) (agent.ToolExecutor, string, func([]string) error, error) {
 			close(opening)
 			select {
 			case <-ctx.Done():
@@ -397,8 +397,8 @@ func TestForgottenTaskThatEndsLateLeavesNothing(t *testing.T) {
 	t.Parallel()
 	closing := make(chan struct{})
 	r := newBackgroundRig(t, func(o *agent.SubagentOptions) {
-		o.WorktreeFactory = func(_ context.Context, name string, _ *agent.Authorizer, _ string) (agent.ToolExecutor, string, func() error, error) {
-			return &fakeToolExecutor{}, "/wt/" + name, func() error { <-closing; return nil }, nil
+		o.WorktreeFactory = func(_ context.Context, name string, _ *agent.Authorizer, _ string) (agent.ToolExecutor, string, func([]string) error, error) {
+			return &fakeToolExecutor{}, "/wt/" + name, func([]string) error { <-closing; return nil }, nil
 		}
 	})
 	r.start(t, map[string]any{"prompt": "p", "worktree": true})

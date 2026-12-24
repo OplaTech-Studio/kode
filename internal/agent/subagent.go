@@ -46,10 +46,11 @@ type SubagentScope struct {
 // WorktreeFactory provisions an isolated workspace ToolExecutor (e.g. a detached
 // git worktree with its own *os.Root and ReadTracker) when task is called with worktree=true.
 // reopen is "", or the worktreePath of a finished task that is resumed.
-// cleanup runs when the task ends; a non-nil error (for example a worktree kept
+// cleanup runs when the task ends, with the files its file tools changed there
+// in all its turns; a non-nil error (for example a worktree kept
 // because it has uncommitted changes) is appended to the task result.
 // Wrap the executor with WithSkills so the task lists the worktree's own skills.
-type WorktreeFactory func(ctx context.Context, agentName string, childAuth *Authorizer, reopen string) (executor ToolExecutor, worktreePath string, cleanup func() error, err error)
+type WorktreeFactory func(ctx context.Context, agentName string, childAuth *Authorizer, reopen string) (executor ToolExecutor, worktreePath string, cleanup func(changed []string) error, err error)
 
 // WithSkills attaches the skill summaries of a worktree to its executor. A
 // task running there lists these in <available_skills> instead of

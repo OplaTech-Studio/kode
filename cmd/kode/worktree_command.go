@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -78,6 +79,9 @@ func (u *changesUI) worktrees(ctx context.Context, args string) (string, error) 
 		if wt.busy != "" {
 			return "", fmt.Errorf("%s (/bashes kill %s stops it)", wt.detail(u.now()), wt.busy)
 		}
+		if wt.locked {
+			return "", errors.New(wt.detail(u.now()))
+		}
 		return act(ctx, wt)
 	}
 	return "", errors.New(worktreesUsage)
@@ -101,23 +105,49 @@ type workedWorktree struct {
 	keptWorktree
 	start   string
 	commits int
-	// open counts the files with changes that are not committed.
-	open int
+	// open counts the files with changes that are not committed, ignored the
+	// paths that git ignores, and aside the commits of its branch that its
+	// files are not at.
+	open, ignored, aside int
 	// broken is why git could not say what it holds; it can still be removed.
 	broken error
-	// busy is the background task that works in it, or "".
-	busy string
+	// busy is the background task that works in it, or "". locked says that it
+	// is one of another kode session.
+	busy   string
+	locked bool
+}
+
+func (wt workedWorktree) inUse() bool { return wt.busy != "" || wt.locked }
+
+// hold runs do while no task can work in wt.
+func (wt workedWorktree) hold(do func() (string, error)) (string, error) {
+	release, err := config.TryLockDir(wt.dir)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", ui.TermSafe(wt.name), err)
+	}
+	defer release()
+	return do()
 }
 
 func (wt workedWorktree) detail(now time.Time) string {
 	if wt.busy != "" {
 		return wt.busy + " is still working in it"
 	}
+	if wt.locked {
+		return "a task of another kode session is still working in it"
+	}
 	if wt.broken != nil {
 		return "cannot be read: " + ui.TermSafe(wt.broken.Error())
 	}
-	return fmt.Sprintf("%d %s · %d uncommitted %s · %s", wt.commits, plural(wt.commits, "commit", "commits"),
-		wt.open, plural(wt.open, "file", "files"), ago(wt.changed, now))
+	s := fmt.Sprintf("%d %s · %d uncommitted %s", wt.commits, plural(wt.commits, "commit", "commits"),
+		wt.open, plural(wt.open, "file", "files"))
+	if wt.aside > 0 {
+		s += fmt.Sprintf(" · %d on its branch only", wt.aside)
+	}
+	if wt.ignored > 0 {
+		s += fmt.Sprintf(" · %d ignored by git", wt.ignored)
+	}
+	return s + " · " + ago(wt.changed, now)
 }
 
 // worktreesWithWork lists the task worktrees of this repository.
@@ -145,6 +175,10 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 				out[i].busy = t.Name
 			}
 		}
+		release, err := config.TryLockDir(wt.dir)
+		if out[i].locked = errors.Is(err, config.ErrLocked); err == nil {
+			release()
+		}
 	}
 	return out, nil
 }
@@ -171,8 +205,10 @@ func (a *app) workIn(ctx context.Context, wt keptWorktree) (workedWorktree, erro
 	if w.commits, err = strconv.Atoi(count); err != nil {
 		return w, err
 	}
-	status, err := a.runGitIn(ctx, wt.taskWorktree, "status", "--porcelain")
-	w.open = parseGitStatus(status).Changed
+	if count, err := a.runGitIn(ctx, wt.taskWorktree, "rev-list", "--count", "HEAD..refs/heads/"+wt.branch); err == nil { // the task may have renamed it
+		w.aside, _ = strconv.Atoi(count)
+	}
+	w.open, w.ignored, err = a.openFilesIn(ctx, wt.taskWorktree)
 	return w, err
 }
 
@@ -235,13 +271,16 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 	if len(changes.files) == 0 && !u.prompter.CanAnswer() {
 		return ui.TermSafe(wt.name) + " changes nothing", nil
 	}
-	var said string
+	said := ""
+	if wt.ignored > 0 && len(changes.files) == 0 {
+		said = "what git ignores is not shown; it is in " + ui.TermSafe(wt.dir)
+	}
 	if len(changes.files) > 0 {
 		if said, err = u.show(ctx, "worktree "+wt.name, changes); err != nil || !u.prompter.CanAnswer() {
 			return said, err
 		}
 	}
-	if wt.busy != "" {
+	if wt.inUse() {
 		return strings.TrimPrefix(said+"\n"+wt.detail(u.now())+"; it can be applied when the task is done", "\n"), nil
 	}
 	type action struct {
@@ -252,13 +291,13 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 	if len(changes.files) > 0 {
 		actions = append(actions, action{
 			ui.PickItem{Label: "Apply it to the checkout", Note: "as uncommitted changes"},
-			func() (string, error) { return u.apply(ctx, wt, changes) },
+			func() (string, error) { return wt.hold(func() (string, error) { return u.apply(ctx, wt, changes) }) },
 		})
 	}
-	if wt.commits > 0 && wt.open == 0 {
+	if wt.commits > 0 && wt.open == 0 && wt.aside == 0 {
 		actions = append(actions, action{
 			ui.PickItem{Label: fmt.Sprintf("Take its %d %s", wt.commits, plural(wt.commits, "commit", "commits")), Note: "git cherry-pick on the checkout's branch"},
-			func() (string, error) { return u.cherryPick(ctx, wt) },
+			func() (string, error) { return wt.hold(func() (string, error) { return u.cherryPick(ctx, wt) }) },
 		})
 	}
 	actions = append(actions,
@@ -316,13 +355,13 @@ func (u *changesUI) tell(ctx context.Context, tag, text string) {
 	u.active.saveBestEffort(ctx, u.app, u.session)
 }
 
-// confirmed asks before doing something typed as a command.
-func (u *changesUI) confirmed(ctx context.Context, question string, do func() (string, error)) (string, error) {
+// confirmed asks before doing something with wt.
+func (u *changesUI) confirmed(ctx context.Context, question string, wt workedWorktree, do func() (string, error)) (string, error) {
 	yes, err := u.prompter.Confirm(ctx, question)
 	if err != nil || !yes {
 		return "cancelled", ignoreInterrupt(err)
 	}
-	return do()
+	return wt.hold(do)
 }
 
 func (u *changesUI) applyWorktree(ctx context.Context, wt workedWorktree) (string, error) {
@@ -337,24 +376,30 @@ func (u *changesUI) applyWorktree(ctx context.Context, wt workedWorktree) (strin
 		return "", fmt.Errorf("%s changes nothing", ui.TermSafe(wt.name))
 	}
 	question := fmt.Sprintf("Apply %s (%s) to the checkout, uncommitted?", ui.TermSafe(wt.name), changes.summary())
-	return u.confirmed(ctx, question, func() (string, error) { return u.apply(ctx, wt, changes) })
+	return u.confirmed(ctx, question, wt, func() (string, error) { return u.apply(ctx, wt, changes) })
 }
 
-// apply puts changes into the files of the checkout, all of them or none.
 func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitChanges) (string, error) {
 	if changes.cut {
 		return "", errors.New("the changes are too large to apply as one patch; commit them in the worktree and take the commits")
 	}
-	if _, err := u.app.rawGit(ctx, u.app.Workspace.WorktreeRoot, []string{"apply", "--whitespace=nowarn", "-"}, changes.patch); err != nil {
-		return "", fmt.Errorf("the changes do not fit the files of the checkout, which are as they were: %w", err)
+	if err := u.app.applyPatch(ctx, changes.patch); err != nil {
+		return "", err
 	}
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user applied the changes of task worktree %s to the checkout, uncommitted.", wt.name))
-	return fmt.Sprintf("✓ applied %s · /worktrees remove %s when you are done with it", changes.summary(), ui.TermSafe(wt.name)), nil
+	left := ""
+	if wt.ignored > 0 {
+		left = fmt.Sprintf("\nnot applied: %d %s that git ignores, in %s", wt.ignored, plural(wt.ignored, "path", "paths"), ui.TermSafe(wt.dir))
+	}
+	return fmt.Sprintf("✓ applied %s · /worktrees remove %s when you are done with it%s", changes.summary(), ui.TermSafe(wt.name), left), nil
 }
 
 func (u *changesUI) takeCommits(ctx context.Context, wt workedWorktree) (string, error) {
 	if wt.broken != nil {
 		return "", wt.broken
+	}
+	if wt.aside > 0 {
+		return "", fmt.Errorf("the files of %s are not at the last commit of its branch; put them there with git -C '%s' switch %s", ui.TermSafe(wt.name), ui.TermSafe(wt.dir), ui.TermSafe(wt.branch))
 	}
 	if wt.commits == 0 {
 		return "", fmt.Errorf("%s has no commits of its own; apply takes its changes", ui.TermSafe(wt.name))
@@ -363,48 +408,24 @@ func (u *changesUI) takeCommits(ctx context.Context, wt workedWorktree) (string,
 		return "", fmt.Errorf("%s has uncommitted changes, which commits would leave behind; apply takes everything", ui.TermSafe(wt.name))
 	}
 	question := fmt.Sprintf("Take the %d %s of %s onto the checkout's branch?", wt.commits, plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.name))
-	return u.confirmed(ctx, question, func() (string, error) { return u.cherryPick(ctx, wt) })
+	return u.confirmed(ctx, question, wt, func() (string, error) { return u.cherryPick(ctx, wt) })
 }
 
-// cherryPick puts the commits of wt on the branch of the checkout, all of
-// them or none. It needs a checkout without changes, which going back after a
-// conflict could lose.
 func (u *changesUI) cherryPick(ctx context.Context, wt workedWorktree) (string, error) {
-	a := u.app
-	head, err := a.runGitIn(ctx, wt.taskWorktree, "rev-parse", "HEAD")
+	head, err := u.app.runGitIn(ctx, wt.taskWorktree, "rev-parse", "HEAD")
 	if err != nil {
 		return "", err
 	}
-	status, err := a.runGit(ctx, "status", "--porcelain", "--untracked-files=no")
-	if err != nil {
+	if err := u.app.pickCommits(ctx, wt.start+".."+head); err != nil {
 		return "", err
-	}
-	if status != "" || a.pickUnderWay(ctx) {
-		return "", errors.New("the checkout has uncommitted changes; commit them first, or apply the worktree instead")
-	}
-	if _, err := a.runGit(ctx, "cherry-pick", "--ff", wt.start+".."+head); err != nil {
-		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
-		defer cancel()
-		if a.pickUnderWay(stop) {
-			if _, abortErr := a.runGit(stop, "cherry-pick", "--abort"); abortErr != nil {
-				return "", errors.Join(err, fmt.Errorf("going back failed: %w", abortErr))
-			}
-		}
-		return "", fmt.Errorf("the commits do not fit the checkout's branch, which is as it was: %w", err)
 	}
 	u.tell(ctx, "worktree_update", fmt.Sprintf("The user put the commits of task worktree %s on the branch of the checkout.", wt.name))
 	return fmt.Sprintf("✓ took %d %s · /worktrees remove %s when you are done with it", wt.commits, plural(wt.commits, "commit", "commits"), ui.TermSafe(wt.name)), nil
 }
 
-// pickUnderWay reports a cherry-pick in the checkout that is not finished.
-func (a *app) pickUnderWay(ctx context.Context) bool {
-	_, err := a.runGit(ctx, "rev-parse", "--quiet", "--verify", "CHERRY_PICK_HEAD")
-	return err == nil
-}
-
 func (u *changesUI) removeWorktree(ctx context.Context, wt workedWorktree) (string, error) {
 	question := fmt.Sprintf("Remove %s for good, with its branch (%s)?", ui.TermSafe(wt.name), wt.detail(u.now()))
-	return u.confirmed(ctx, question, func() (string, error) {
+	return u.confirmed(ctx, question, wt, func() (string, error) {
 		if err := u.app.removeWorktree(ctx, wt.dir, wt.branch); err != nil {
 			return "", err
 		}

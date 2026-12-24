@@ -26,9 +26,10 @@ const (
 // turn ended, what it needs to take another message.
 type taskRun struct {
 	name     string
-	agent    string // the custom agent it runs as, or ""
-	isolated bool   // it runs in a git worktree of its own
-	worktree string // where that is
+	agent    string       // the custom agent it runs as, or ""
+	isolated bool         // it runs in a git worktree of its own
+	worktree string       // where that is
+	changed  changedFiles // by all its turns
 	session  *Session
 	carry    any // see SubagentScope.Carry
 }
@@ -127,12 +128,16 @@ func (c *changedFiles) add(path string) {
 	c.paths[path] = true
 }
 
+func (c *changedFiles) list() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Sorted(maps.Keys(c.paths))
+}
+
 // taskFooter tells the parent what the task changed, whatever its answer
 // claims, and how to send it another message.
 func (c *changedFiles) taskFooter(name string, readOnly bool) string {
-	c.mu.Lock()
-	paths := slices.Sorted(maps.Keys(c.paths))
-	c.mu.Unlock()
+	paths := c.list()
 	changes := "changed no files with its file tools"
 	switch n := len(paths); {
 	case readOnly && n == 0:
@@ -151,14 +156,14 @@ type taskPlace struct {
 	tools  ToolExecutor
 	skills func() []SkillSummary
 	dir    string // its git worktree, or "" for the workspace of the session
-	close  func() error
+	close  func(changed []string) error
 }
 
 // openTaskPlace opens the place of run: a new worktree, the one it had, or the
 // workspace of the session.
 func (s *SubagentExecutor) openTaskPlace(ctx context.Context, run *taskRun, auth *Authorizer) (place taskPlace, refused string) {
 	if !run.isolated {
-		return taskPlace{tools: s.base, skills: s.opts.SkillsLoader, close: func() error { return nil }}, ""
+		return taskPlace{tools: s.base, skills: s.opts.SkillsLoader, close: func([]string) error { return nil }}, ""
 	}
 	if s.opts.WorktreeFactory == nil {
 		return taskPlace{}, "worktree isolation is unavailable in this workspace (not a git repository or worktree spawner unconfigured)"
@@ -173,7 +178,7 @@ func (s *SubagentExecutor) openTaskPlace(ctx context.Context, run *taskRun, auth
 	run.worktree = dir
 	place = taskPlace{tools: exec, skills: s.opts.SkillsLoader, dir: dir, close: closePlace}
 	if place.close == nil {
-		place.close = func() error { return nil }
+		place.close = func([]string) error { return nil }
 	}
 	if se, ok := exec.(skillsExecutor); ok {
 		place.skills = se.loader
@@ -318,7 +323,7 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 	run, prompt := job.run, job.prompt
 	defer job.drop()
 	defer func() {
-		switch cErr := place.close(); {
+		switch cErr := place.close(run.changed.list()); {
 		case cErr == nil:
 		case err != nil:
 			err = errors.Join(err, cErr)
@@ -360,7 +365,7 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 			IsSubagent:   true,
 			ReadOnly:     job.readOnly,
 			Authorizer:   job.auth,
-			OnFileChange: changed.add,
+			OnFileChange: func(path string) { changed.add(path); run.changed.add(path) },
 			Carry:        &run.carry,
 		}),
 	})

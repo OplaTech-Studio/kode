@@ -193,7 +193,7 @@ func TestUseToolInSubagents(t *testing.T) {
 				Router:           newFakeModelRouter(client, client, 128000),
 				ParentAuthorizer: auth,
 				WorktreeRoot:     dir,
-				WorktreeFactory: func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func() error, error) {
+				WorktreeFactory: func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func([]string) error, error) {
 					return agent.WithSkills(base, nil), dir, nil, nil
 				},
 				CustomAgents: []agent.CustomAgent{

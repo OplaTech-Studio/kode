@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -198,12 +199,12 @@ func TestResumedTaskReturnsToItsWorktree(t *testing.T) {
 	var gone error
 	r := newTaskRunner(t, func(o *agent.SubagentOptions) {
 		o.CustomAgents = []agent.CustomAgent{{Name: "reviewer", Description: "Reviews", Body: "Review it.", ReadOnly: true}}
-		o.WorktreeFactory = func(_ context.Context, name string, _ *agent.Authorizer, reopen string) (agent.ToolExecutor, string, func() error, error) {
+		o.WorktreeFactory = func(_ context.Context, name string, _ *agent.Authorizer, reopen string) (agent.ToolExecutor, string, func([]string) error, error) {
 			opened = append(opened, name+" "+reopen)
 			if gone != nil {
 				return nil, "", nil, gone
 			}
-			return &fakeToolExecutor{}, "/wt/" + name, func() error { return errors.New("worktree kept") }, nil
+			return &fakeToolExecutor{}, "/wt/" + name, func([]string) error { return errors.New("worktree kept") }, nil
 		}
 	})
 	for i, args := range []map[string]any{
@@ -260,6 +261,28 @@ func TestTaskResultNamesTheFilesItChanged(t *testing.T) {
 	res = r.run(t, map[string]any{"prompt": "p"}, append(steps, textResp("done"))...)
 	if !strings.Contains(res.Content, "many/19.txt and 2 more files;") || strings.Contains(res.Content, "many/20.txt") {
 		t.Errorf("result = %q", res.Content)
+	}
+}
+
+// Whoever cleans up after a task has to know all it did there, also in the turns
+// before.
+func TestCleanUpOfAWorktreeKnowsTheChangesOfEveryTurn(t *testing.T) {
+	t.Parallel()
+	var told [][]string
+	r := newTaskRunner(t, func(o *agent.SubagentOptions) {
+		_, _, reg := setupRealWorkspaceTools(t, "acceptEdits", nil, nil)
+		o.WorktreeFactory = func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func([]string) error, error) {
+			return tools.AsAgentExecutor(reg), "/wt", func(changed []string) error { told = append(told, changed); return nil }, nil
+		}
+	})
+	r.run(t, map[string]any{"prompt": "p", "worktree": true}, callStep("write_file", `{"path":"b.txt","content":"x\n"}`), textResp("done"))
+	res := r.run(t, map[string]any{"prompt": "p", "resume": "task-1"}, callStep("write_file", `{"path":"a.txt","content":"x\n"}`), textResp("done"))
+	r.run(t, map[string]any{"prompt": "p", "resume": "task-1"}, textResp("done"))
+	if want := [][]string{{"b.txt"}, {"a.txt", "b.txt"}, {"a.txt", "b.txt"}}; !reflect.DeepEqual(told, want) {
+		t.Errorf("told %q, want %q", told, want)
+	}
+	if !strings.Contains(res.Content, "[task-1 changed a.txt;") {
+		t.Errorf("the second result = %q", res.Content)
 	}
 }
 
