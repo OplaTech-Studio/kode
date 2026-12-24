@@ -36,6 +36,8 @@ func TestProviderProtocols(t *testing.T) {
 		{"a URL of the user wins", "{protocol: gemini, base_url: 'https://gw.example/g'}", "https://gw.example/g", ""},
 		{"vertex", "{protocol: vertex, project: p, location: europe-west1}", "https://europe-west1-aiplatform.googleapis.com", ""},
 		{"vertex global", "{protocol: vertex, project: p, location: global}", "https://aiplatform.googleapis.com", ""},
+		{"vertex in two regions", "{protocol: vertex, project: p, location: eu}", "https://aiplatform.eu.rep.googleapis.com", ""},
+		{"credentials_file elsewhere", "{protocol: gemini, credentials_file: /k.json}", "", "providers.default.credentials_file is only for protocol vertex"},
 		{"vertex without a project", "{protocol: vertex, location: global}", "", "providers.default.project is required for protocol vertex"},
 		{"bedrock", "{protocol: bedrock, region: us-east-1}", "https://bedrock-runtime.us-east-1.amazonaws.com", ""},
 		{"bedrock without a region", "{protocol: bedrock}", "", "providers.default.region is required for protocol bedrock"},
@@ -62,6 +64,69 @@ func TestProviderProtocols(t *testing.T) {
 	}
 	if _, err := loadWith(t, "", "providers: {default: {protocol: anthropic}}\n"); err == nil {
 		t.Error("a project .kode.yaml set a provider's protocol")
+	}
+}
+
+// Vertex AI signs in with a file, whose content is the provider's key.
+func TestVertexCredentials(t *testing.T) {
+	home := privateTempDir(t)
+	t.Setenv("HOME", home)
+	for name, perm := range map[string]os.FileMode{"mine.json": 0o600, "shared.json": 0o644} {
+		path := filepath.Join(home, name)
+		if err := os.WriteFile(path, []byte(`{"file":"`+name+`"}`), perm); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mine, shared := filepath.Join(home, "mine.json"), filepath.Join(home, "shared.json")
+	const vertex = "protocol: vertex, project: p, location: global, api_key_env: OTHER_KEY"
+	for _, tc := range []struct {
+		name, provider, env                  string
+		wantKey, wantSource, notice, wantErr string
+	}{
+		{name: "a file", provider: vertex + ", credentials_file: " + mine, env: shared, wantKey: `{"file":"mine.json"}`, wantSource: mine},
+		{name: "under the home directory", provider: vertex + ", credentials_file: ~/mine.json", wantKey: `{"file":"mine.json"}`, wantSource: mine},
+		{
+			name: "the variable of Google, for others to read", provider: vertex, env: shared, wantKey: `{"file":"shared.json"}`, wantSource: shared,
+			notice: shared + " holds a secret and other users may read it (mode 0644); run chmod 600 on it",
+		},
+		// The key of another vendor must not go to Google.
+		{name: "none", provider: vertex, wantSource: "credentials_file"},
+		{name: "missing", provider: vertex + ", credentials_file: ~/no.json", wantErr: "providers.v.credentials_file: open " + home + "/no.json"},
+		{name: "a directory", provider: vertex, env: home, wantErr: "GOOGLE_APPLICATION_CREDENTIALS: " + home + " is not a regular file"},
+		// A file next to a repository's code is not the user's.
+		{name: "relative", provider: vertex + ", credentials_file: mine.json", wantErr: "providers.v.credentials_file: \"mine.json\" must be an absolute path"},
+		{name: "only for vertex", provider: "base_url: 'https://x.example', api_key_env: OTHER_KEY", env: shared, wantKey: "sk-other", wantSource: "OTHER_KEY"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("providers: {v: {"+tc.provider+"}}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env := map[string]string{"OTHER_KEY": "sk-other"}
+			if tc.env != "" {
+				env["GOOGLE_APPLICATION_CREDENTIALS"] = tc.env
+			}
+			cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(k string) (string, bool) { v, ok := env[k]; return v, ok }))
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := cfg.Providers["v"]
+			if p.APIKey.Value() != tc.wantKey || p.KeySource() != tc.wantSource {
+				t.Errorf("key %q from %q", p.APIKey.Value(), p.KeySource())
+			}
+			if got := strings.Join(cfg.Notices, "\n"); got != tc.notice {
+				t.Errorf("notices = %q, want %q", got, tc.notice)
+			}
+		})
 	}
 }
 

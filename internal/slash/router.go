@@ -752,9 +752,9 @@ func (r *Router) providerDoctorLines() []string {
 			}
 			lines = append(lines, fmt.Sprintf("  %s provider %s: %s, %s", mark, name, redactURL(p.BaseURL), r.signInStatus()))
 		case p.APIKey.IsEmpty():
-			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set", name, redactURL(p.BaseURL), p.APIKeyEnv))
+			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set", name, redactURL(p.BaseURL), p.KeySource()))
 		default:
-			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.APIKeyEnv, p.CacheMode))
+			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.KeySource(), p.CacheMode))
 		}
 	}
 	if ws := r.opts.Config.Web.Search; ws.Enabled() {

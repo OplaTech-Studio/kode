@@ -317,7 +317,7 @@ func setOnboardingProvider(n *yaml.Node, in OnboardingInput, baseChanged bool) {
 	setScalar(n, "cache_mode", "!!str", in.CacheMode)
 	removeKey(n, "sign_in") // the wizard asks for a key
 	if baseChanged {
-		for _, k := range []string{"protocol", "api_version", "region", "project", "location"} {
+		for _, k := range []string{"protocol", "api_version", "region", "project", "location", "credentials_file"} {
 			removeKey(n, k)
 		}
 	}

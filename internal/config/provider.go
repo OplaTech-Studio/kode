@@ -4,6 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -60,8 +63,14 @@ type ProviderConfig struct {
 	Region string `yaml:"region"`
 	// Project and Location are the Google Cloud project and the location
 	// (such as europe-west1 or global) of Vertex AI.
-	Project     string   `yaml:"project"`
-	Location    string   `yaml:"location"`
+	Project  string `yaml:"project"`
+	Location string `yaml:"location"`
+	// CredentialsFile is what Vertex AI signs in with, in place of a key: the
+	// key file of a service account or the one that gcloud auth
+	// application-default login writes. GOOGLE_APPLICATION_CREDENTIALS names it
+	// when it is left out. Its content becomes the APIKey.
+	CredentialsFile string `yaml:"credentials_file"`
+
 	CacheMode   string   `yaml:"cache_mode"`
 	Timeout     Duration `yaml:"timeout"`
 	IdleTimeout Duration `yaml:"idle_timeout"`
@@ -102,7 +111,59 @@ func (p ProviderConfig) withDefaults() ProviderConfig {
 	p.Timeout = cmp.Or(p.Timeout, defaultProviderTimeout)
 	p.IdleTimeout = cmp.Or(p.IdleTimeout, defaultIdleTimeout)
 	p.SendReasoning = cmp.Or(p.SendReasoning, "never")
+	if p.Protocol == ProtocolVertex {
+		p.APIKeyEnv = "" // the default provider has the variable of another vendor's key
+	}
 	return p
+}
+
+// KeySource names what holds the provider's key: a variable, or for Vertex AI a
+// file.
+func (p ProviderConfig) KeySource() string {
+	if p.Protocol == ProtocolVertex {
+		return cmp.Or(p.CredentialsFile, "credentials_file")
+	}
+	return p.APIKeyEnv
+}
+
+// readCredentials reads the credentials file of each Vertex AI provider.
+func (c *Config) readCredentials(getEnv func(string) (string, bool)) error {
+	const variable = "GOOGLE_APPLICATION_CREDENTIALS"
+	for _, name := range slices.Sorted(maps.Keys(c.Providers)) {
+		p := c.Providers[name]
+		if p.Protocol != ProtocolVertex {
+			continue
+		}
+		field := "providers." + name + ".credentials_file"
+		if p.CredentialsFile == "" {
+			p.CredentialsFile, _ = getEnv(variable)
+			field = variable
+		}
+		if p.CredentialsFile == "" {
+			continue // an error once the provider is used, like a missing key
+		}
+		if rest, ok := strings.CutPrefix(p.CredentialsFile, "~/"); ok {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return fmt.Errorf("%s: %w", field, err)
+			}
+			p.CredentialsFile = filepath.Join(home, rest)
+		}
+		// Relative to the workspace it could be a file of the repository.
+		if !filepath.IsAbs(p.CredentialsFile) {
+			return fmt.Errorf("%s: %q must be an absolute path or start with ~/", field, p.CredentialsFile)
+		}
+		raw, err := readConfigFile(p.CredentialsFile)
+		if err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+		if info, err := os.Stat(p.CredentialsFile); err == nil && info.Mode().Perm()&0o077 != 0 {
+			c.Notices = append(c.Notices, fmt.Sprintf("%s holds a secret and other users may read it (mode %04o); run chmod 600 on it", p.CredentialsFile, info.Mode().Perm()))
+		}
+		p.APIKey = NewSecret(string(raw))
+		c.Providers[name] = p
+	}
+	return nil
 }
 
 // defaultBaseURL is the vendor's own endpoint for a protocol that has one, ""
@@ -117,8 +178,11 @@ func (p ProviderConfig) defaultBaseURL() string {
 	case ProtocolGemini:
 		return "https://generativelanguage.googleapis.com"
 	case ProtocolVertex:
-		if p.Location == "global" {
+		switch p.Location {
+		case "global":
 			return "https://aiplatform.googleapis.com"
+		case "us", "eu":
+			return "https://aiplatform." + p.Location + ".rep.googleapis.com"
 		}
 		return "https://" + p.Location + "-aiplatform.googleapis.com"
 	case ProtocolBedrock:
@@ -166,6 +230,7 @@ func (p ProviderConfig) validateProtocolSettings(field string) []error {
 		{"project", p.Project, ProtocolVertex, true},
 		{"location", p.Location, ProtocolVertex, true},
 		{"sign_in", p.SignIn, ProtocolResponses, false},
+		{"credentials_file", p.CredentialsFile, ProtocolVertex, false},
 	} {
 		switch {
 		case s.value != "" && s.protocol != p.Protocol:
