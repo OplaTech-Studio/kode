@@ -187,20 +187,28 @@ func (a *app) takeTaskWorktree(ctx context.Context, agentName, reopen string) (w
 
 // addTaskWorktree makes the worktree of a new task.
 func (a *app) addTaskWorktree(ctx context.Context, agentName string) (taskWorktree, error) {
+	return a.addWorktree(ctx, fmt.Sprintf("%s-%d", agentName, time.Now().UnixMilli()), a.worktreeBaseRef(ctx))
+}
+
+// addWorktree makes the worktree called name on a branch of its own that
+// starts at base.
+func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree, error) {
 	wtBase, err := a.worktreesDir()
 	if err != nil {
 		return taskWorktree{}, err
 	}
 	a.worktreeSweep.Do(func() { a.sweepWorktrees(ctx, wtBase) })
 
-	name := fmt.Sprintf("%s-%d", agentName, time.Now().UnixMilli())
 	wtDir := filepath.Join(wtBase, name)
 	branch := "worktree-" + name
 	fail := func(err error) (taskWorktree, error) {
 		a.bestEffortRemoveWorktree(ctx, wtDir, branch)
 		return taskWorktree{}, err
 	}
-	if _, err := a.runGit(ctx, "worktree", "add", "-b", branch, wtDir, a.worktreeBaseRef(ctx)); err != nil {
+	if _, err := os.Lstat(wtDir); err == nil {
+		return taskWorktree{}, fmt.Errorf("%s is there already", wtDir)
+	}
+	if _, err := a.runGit(ctx, "worktree", "add", "-B", branch, wtDir, base); err != nil {
 		return fail(err)
 	}
 	wt, err := a.openTaskWorktree(ctx, wtDir)
