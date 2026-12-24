@@ -66,7 +66,7 @@ func (s *sharedFSState) pdfText(ctx context.Context, data []byte) (string, error
 	runCtx, cancel := context.WithTimeout(ctx, pdfTimeout)
 	defer cancel()
 	policy := sandbox.DefaultPolicy(s.ws, false)
-	policy.WorktreeRoot, policy.GitWritePaths = policy.ProjectTmpDir, nil
+	policy.WorktreeRoot, policy.GitWritePaths, policy.GitIndexDir = policy.ProjectTmpDir, nil, ""
 	res, err := s.runner(runCtx, procgroup.Spec{
 		Path:  "pdftotext",
 		Args:  []string{"-layout", "-enc", "UTF-8", "-", "-"},

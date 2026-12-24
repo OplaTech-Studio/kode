@@ -33,6 +33,10 @@ type Policy struct {
 	// read-only still applies inside them; Landlock cannot carve those out, so
 	// on Linux they stay read-only and commits fail, as in the main worktree.
 	GitWritePaths []string `json:"git_write_paths,omitempty"`
+	// GitIndexDir is a git admin directory in which only the index may be
+	// written (see config.WorkspacePaths.GitIndexDir). Landlock cannot grant a
+	// file that git replaces, so on Linux it stays read-only.
+	GitIndexDir   string   `json:"git_index_dir,omitempty"`
 	DenyReadPaths []string `json:"deny_read_paths,omitempty"`
 	// ReadOnlyPaths stay readable (never writable) even inside DenyReadPaths:
 	// kode's own logs in the project state dir, and Go's `go env -w` file.
@@ -98,6 +102,7 @@ func DefaultPolicy(ws config.WorkspacePaths, allowNetwork bool) Policy {
 		WorktreeRoot:  ws.WorktreeRoot,
 		ProjectTmpDir: ws.SandboxTmpDir,
 		GitWritePaths: ws.GitWritePaths,
+		GitIndexDir:   ws.GitIndexDir,
 		DenyReadPaths: deny,
 		ReadOnlyPaths: readOnly,
 		AllowNetwork:  allowNetwork,
@@ -340,11 +345,7 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 	if err := writeSBPLRule(&b, "allow file-read* file-write*", "subpath", tmpDirs); err != nil {
 		return "", err
 	}
-	// A subpath grant covers the directory itself. The next profile names it by
-	// path again, so a command that put a link in its place would open what the
-	// link leads to. Landlock needs no such rule: removing or creating an entry
-	// takes a right on the directory above it.
-	if err := writeSBPLRule(&b, "deny file-write-create file-write-unlink", "literal", slices.Concat(writable, tmpDirs)); err != nil {
+	if err := writeSeatbeltEntries(&b, slices.Concat(writable, tmpDirs), policy.GitIndexDir); err != nil {
 		return "", err
 	}
 
@@ -352,6 +353,32 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 		return "", err
 	}
 	return b.String(), nil
+}
+
+// writeSeatbeltEntries says which entries themselves a command may replace: none
+// of the writable roots, and the index in gitIndexDir.
+//
+// A subpath grant covers the directory itself. The next profile names it by
+// path again, so a command that put a link in its place would open what the
+// link leads to. Landlock needs no such rule: removing or creating an entry
+// takes a right on the directory above it.
+//
+// Git replaces an index by a new one. That has to be a plain file: git outside
+// of the sandbox would write through a link in its place.
+func writeSeatbeltEntries(b *strings.Builder, roots []string, gitIndexDir string) error {
+	if err := writeSBPLRule(b, "deny file-write-create file-write-unlink", "literal", roots); err != nil || gitIndexDir == "" {
+		return err
+	}
+	dir, err := CanonicalPath(gitIndexDir)
+	if err != nil {
+		return err
+	}
+	index, err := escapeSBPLString(filepath.Join(dir, "index"))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(b, "(allow file-write* (require-all (vnode-type REGULAR-FILE) (require-any (literal \"%s\") (literal \"%s.lock\"))))\n", index, index)
+	return nil
 }
 
 func writeSeatbeltDebugAndNetwork(b *strings.Builder, policy Policy) error {

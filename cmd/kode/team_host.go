@@ -24,6 +24,7 @@ const memberRules = `You are a member of a team that works on one goal. The lead
 - Write to others (team_message) only when they need it to go on. Ask the lead (kind question) when you cannot decide something yourself.
 - Report only what you have seen: a file and line, a command with its exit code. Say plainly what you did not check.
 - Complete a task with task_complete and its evidence, then end your turn with a short answer. The lead reads that answer.
+- Do not commit, stash or switch branches, which fails here: task_complete hands in the files of your worktree as they are.
 
 Your role: `
 
@@ -122,7 +123,7 @@ func (h *teamHost) openTree(ctx context.Context) (*teamTree, error) {
 	if h.tree != nil {
 		return h.tree, nil
 	}
-	tree, err := h.app.openTeamTree(ctx, "team-"+h.run.ID, filepath.Join(h.dir, "worktrees.json"))
+	tree, err := h.app.openTeamTree(ctx, "team-"+h.run.ID, filepath.Join(h.dir, treeRecordName))
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +238,7 @@ func (h *teamHost) Over(ctx context.Context) string {
 func (h *teamHost) suspend() {
 	h.mu.Lock()
 	if h.tree != nil {
-		h.tree.unlock()
+		h.tree.Suspend()
 		h.tree = nil
 	}
 	members := h.joined

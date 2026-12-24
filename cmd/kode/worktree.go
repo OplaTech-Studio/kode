@@ -39,6 +39,9 @@ type taskWorktree struct {
 	common string
 	// branch was made for it at the commit startHead.
 	branch, startHead string
+	// managed marks one of a teamTree, which holds the lock on it and says when
+	// it goes. Several agents may read in one.
+	managed bool
 }
 
 // newGitWorktreeFactory gives each task sub-agent its own git worktree, the
@@ -73,7 +76,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 
 		wtWS := a.Workspace
 		wtWS.WorktreeRoot, wtWS.CWD = wt.dir, wt.dir
-		wtWS.GitWritePaths = wt.gitWritePaths(wtWS.AddedDirs)
+		wtWS.GitWritePaths, wtWS.GitIndexDir = wt.gitAccess(wtWS.AddedDirs)
 
 		wtSubdir, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{
 			Workspace:     wtWS,
@@ -162,6 +165,9 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 
 		cleanup := func(changed []string) error {
 			defer release()
+			if wt.managed {
+				return opened.Close()
+			}
 			return a.finishTaskWorktree(ctx, wt, changed, opened.Close())
 		}
 		return agent.WithSkills(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries), wt.dir, cleanup, nil
@@ -176,8 +182,8 @@ func (a *app) takeTaskWorktree(ctx context.Context, agentName, reopen string) (w
 	} else {
 		wt, err = a.reopenTaskWorktree(ctx, reopen)
 	}
-	if err != nil {
-		return wt, nil, err
+	if err != nil || wt.managed {
+		return wt, func() {}, err
 	}
 	if release, err = config.TryLockDir(wt.dir); err != nil {
 		return wt, nil, fmt.Errorf("its worktree: %w", err)
@@ -238,7 +244,7 @@ func (a *app) reopenTaskWorktree(ctx context.Context, dir string) (taskWorktree,
 	if err != nil {
 		return taskWorktree{}, err
 	}
-	wt.branch, wt.startHead = made.branch, made.startHead
+	wt.branch, wt.startHead, wt.managed = made.branch, made.startHead, made.managed
 	return wt, nil
 }
 
@@ -372,6 +378,17 @@ func (a *app) openTaskWorktree(ctx context.Context, dir string) (taskWorktree, e
 		return taskWorktree{}, fmt.Errorf("%s is not a linked worktree of %s", dir, a.Workspace.WorktreeRoot)
 	}
 	return taskWorktree{dir: resolved, gitDir: gitDir, common: common}, nil
+}
+
+// gitAccess is what a command in the worktree may write of git: what a commit
+// needs, or for an agent of a teamTree only the index in the directory index. It
+// hands in its files and commits nothing, and with the shared refs its commands
+// could move the branches of the user.
+func (wt taskWorktree) gitAccess(addedDirs []string) (paths []string, index string) {
+	if wt.managed {
+		return nil, wt.gitDir
+	}
+	return wt.gitWritePaths(addedDirs), ""
 }
 
 // gitWritePaths lists the shared git metadata a commit in the worktree writes

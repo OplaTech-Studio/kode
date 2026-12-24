@@ -265,6 +265,51 @@ func TestSandboxedGitAndDevToolsWorkButGitMetadataThatRunsCodeIsReadOnly(t *test
 	}
 }
 
+// Git replaces the index, so a command that may write it could put anything
+// there. What git outside of the sandbox would follow is refused.
+func TestSandboxedCommandWritesOnlyAPlainIndex(t *testing.T) {
+	t.Parallel()
+	f := newDarwinFixture(t)
+	admin, victim := filepath.Join(f.base, "admin"), filepath.Join(f.base, "victim")
+	for dir, file := range map[string]string{admin: "HEAD", victim: "f"} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, file), []byte("was\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.policy.GitIndexDir = admin
+	index := filepath.Join(admin, "index")
+	if res := f.sh(t, "echo one > "+index+".lock && mv "+index+".lock "+index+" && echo two >> "+index+" && rm "+index+" && echo three > "+index); res.ExitCode != 0 {
+		t.Fatalf("git cannot write its index: %s", res.Stderr)
+	}
+	for _, command := range []string{
+		"ln -s " + victim + "/f " + index + ".lock",
+		"ln " + victim + "/f " + index + ".lock",
+		"rm " + index + " && ln -s " + victim + "/f " + index,
+		"ln -s " + victim + "/f link && mv -f link " + index,
+		"mkfifo " + index + ".lock",
+		"mkdir " + index + ".lock",
+		"echo x > " + admin + "/HEAD",
+		"echo x > " + admin + "/config.worktree",
+		"mv " + admin + " " + admin + "2",
+		"rm " + admin + "/HEAD",
+	} {
+		if res := f.sh(t, command); res.ExitCode == 0 {
+			t.Errorf("%q succeeded", command)
+		}
+		if info, err := os.Lstat(index); err == nil && !info.Mode().IsRegular() {
+			t.Errorf("%q made the index %s", command, info.Mode())
+		}
+	}
+	for _, file := range []string{filepath.Join(admin, "HEAD"), filepath.Join(victim, "f")} {
+		if raw, err := os.ReadFile(file); err != nil || string(raw) != "was\n" {
+			t.Errorf("%s has %q, %v", file, raw, err)
+		}
+	}
+}
+
 // Shell histories, other agents' auth files and app data hold secrets that
 // must not reach the model through a sandboxed cat; ordinary builds in the
 // same fake home still work.

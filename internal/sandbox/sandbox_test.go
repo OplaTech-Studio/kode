@@ -354,6 +354,29 @@ func TestSeatbeltProfileGrantsTaskWorktreeInsideKodeHomeButKeepsGitMetadataAndLo
 	}
 }
 
+func TestSeatbeltProfileGrantsOnlyTheIndexOfAGitDirectory(t *testing.T) {
+	t.Parallel()
+
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	admin := filepath.Join(base, "repo", "worktrees", `a "b"`)
+	ws := config.WorkspacePaths{WorktreeRoot: filepath.Join(base, "wt"), GitIndexDir: admin}
+	profile, err := sandbox.BuildSeatbeltProfile(sandbox.DefaultPolicy(ws, false))
+	if err != nil {
+		t.Fatalf("BuildSeatbeltProfile: %v", err)
+	}
+	escaped := strings.ReplaceAll(admin, `"`, `\"`)
+	rule := `(allow file-write* (require-all (vnode-type REGULAR-FILE) (require-any (literal "` + escaped + `/index") (literal "` + escaped + `/index.lock"))))`
+	if at := strings.Index(profile, rule); at < 0 || at < strings.LastIndex(profile, "(deny file-write") {
+		t.Errorf("no later rule may take the index away again:\n%s", profile)
+	}
+	if strings.Count(profile, escaped) != 2 {
+		t.Errorf("more than the index is granted:\n%s", profile)
+	}
+}
+
 // The seatbelt reaper ends every command with kill(-1, SIGKILL) from inside
 // the sandbox. That is only safe while the profile limits signals to the
 // command's own sandbox instance; a broader signal grant would make it kill

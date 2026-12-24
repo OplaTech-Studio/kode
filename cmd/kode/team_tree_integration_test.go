@@ -166,7 +166,7 @@ func TestATeamGoesOnAfterARestart(t *testing.T) {
 	put(t, r.dirs["api"], "api/a.txt", "first\n", 0o644)
 	r.submit("api", below("api"), "api/a.txt")
 	put(t, r.dirs["ui"], "ui/b.txt", "half done\n", 0o644)
-	r.tree.unlock() // as when the process ends
+	r.tree.Suspend() // as when the process ends
 	r.app.taskWorktrees.Clear()
 
 	r.open("api", "ui")

@@ -122,7 +122,7 @@ func TestWorkThatGitDoesNotSeeIsKept(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.submit("a", anything, "api/new.txt")
-	r.tree.unlock() // the next process knows it too
+	r.tree.Suspend() // the next process knows it too
 	r.app.taskWorktrees.Clear()
 	r.open("a", "b", "c")
 	if err := r.tree.Drop(t.Context(), "a"); err == nil || !strings.Contains(err.Error(), "git ignores files that a wrote, so they are not in the result: api/report.log; its worktree is kept at") {

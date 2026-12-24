@@ -39,8 +39,11 @@ const (
 )
 
 // gitSafetyEnv keeps git from the network too: it fetches an object that it
-// misses with a program that the repository can name.
+// misses with a program that the repository can name. And a command that only
+// looks writes nothing: a sandboxed one can put a link in the place of an index,
+// and git status would bring up to date whatever file that leads to.
 var gitSafetyEnv = []string{
+	"GIT_OPTIONAL_LOCKS=0",
 	"GIT_NO_LAZY_FETCH=1", // git 2.45 and later; the next one does for the others
 	"GIT_ALLOW_PROTOCOL=none",
 	gitEmptyEnv + "=",

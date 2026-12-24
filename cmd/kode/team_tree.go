@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,8 +28,15 @@ type teamTree struct {
 
 	mu     sync.Mutex
 	record treeRecord
-	unlock func() // of the result
+	locks  map[string]func() // of the worktrees that are open, by directory
 }
+
+// resultPlace ends the name of the worktree with the result. No agent can have
+// it for a name.
+const resultPlace = "result"
+
+// treeRecordName is the name of the record in the directory of a team.
+const treeRecordName = "worktrees.json"
 
 // treeRecord is what a teamTree has to know after a restart.
 type treeRecord struct {
@@ -49,43 +57,85 @@ type treePlace struct {
 // openTeamTree makes the result worktree at the last commit of the checkout, or
 // opens the one that file tells of.
 func (a *app) openTeamTree(ctx context.Context, name, file string) (*teamTree, error) {
-	t := &teamTree{app: a, name: name, file: file, record: treeRecord{Places: map[string]treePlace{}}}
-	raw, err := config.ReadRegularFile(file)
+	t := &teamTree{app: a, name: name, file: file, record: treeRecord{Places: map[string]treePlace{}}, locks: map[string]func(){}}
+	record, err := readTreeRecord(file)
 	switch {
 	case err == nil:
-		if err := json.Unmarshal(raw, &t.record); err != nil {
-			return nil, fmt.Errorf("the record of the team's worktrees: %w", err)
-		}
+		t.record = record
 		if err := t.adopt(ctx, t.record.Result); err != nil {
 			return nil, fmt.Errorf("the worktree with the team's result: %w", err)
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, err
 	default:
-		if t.record.Result, err = t.add(ctx, "result"); err != nil {
+		if t.record.Result, err = t.add(ctx, resultPlace); err != nil {
 			return nil, err
 		}
 		if err := t.save(); err != nil {
 			return nil, err
 		}
 	}
-	if t.unlock, err = config.TryLockDir(t.record.Result.Dir); err != nil {
-		return nil, err
-	}
 	return t, nil
+}
+
+// maxTreeRecord bounds a record, which names every file that an agent wrote.
+const maxTreeRecord = 64 << 20
+
+func readTreeRecord(file string) (r treeRecord, err error) {
+	raw, err := config.ReadRegularFileMax(file, maxTreeRecord)
+	if err != nil {
+		return r, err
+	}
+	if err := json.Unmarshal(raw, &r); err != nil || r.Places == nil {
+		return r, fmt.Errorf("the record of the team's worktrees in %s cannot be read: %w", file, cmp.Or(err, errors.New("it is empty")))
+	}
+	return r, nil
+}
+
+// take locks a worktree for this process and lets its agents work in it.
+func (t *teamTree) take(wt taskWorktree) error {
+	if t.locks[wt.dir] == nil {
+		unlock, err := config.TryLockDir(wt.dir)
+		if err != nil {
+			return err
+		}
+		t.locks[wt.dir] = unlock
+	}
+	wt.managed = true
+	t.app.taskWorktrees.Store(wt.dir, wt)
+	return nil
+}
+
+// Suspend lets go of all worktrees, for the next process to go on.
+func (t *teamTree) Suspend() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for dir := range t.locks {
+		t.release(dir)
+	}
+}
+
+func (t *teamTree) release(dir string) {
+	if unlock := t.locks[dir]; unlock != nil {
+		unlock()
+		delete(t.locks, dir)
+	}
 }
 
 // add makes a worktree at the last commit of the checkout. One that is there was
 // made right before kode ended, and nobody has worked in it.
 func (t *teamTree) add(ctx context.Context, agentName string) (treePlace, error) {
 	name := t.name + "-" + agentName
-	wt, err := t.app.openTaskWorktree(ctx, filepath.Join(t.app.Workspace.WorktreesDir, name))
+	dir := filepath.Join(t.app.Workspace.WorktreesDir, name)
+	wt, err := t.app.openTaskWorktree(ctx, dir)
 	if err == nil {
 		wt.branch = "worktree-" + name
 		wt.startHead, err = t.app.runGitIn(ctx, wt, "rev-parse", "HEAD")
-		t.app.taskWorktrees.Store(wt.dir, wt)
 	} else {
 		wt, err = t.app.addWorktree(ctx, name, "HEAD")
+	}
+	if err == nil {
+		err = t.take(wt)
 	}
 	if err != nil {
 		return treePlace{}, err
@@ -102,8 +152,7 @@ func (t *teamTree) adopt(ctx context.Context, p treePlace) error {
 		return err
 	}
 	wt.branch, wt.startHead = p.Branch, p.StartHead
-	t.app.taskWorktrees.Store(wt.dir, wt)
-	return nil
+	return t.take(wt)
 }
 
 func (t *teamTree) save() error {
@@ -117,12 +166,12 @@ func (t *teamTree) save() error {
 // Place returns the worktree of an agent, made on its first call, with what
 // the others have handed in so far.
 func (t *teamTree) Place(ctx context.Context, agentName string) (dir string, err error) {
+	if agentName == resultPlace {
+		return "", fmt.Errorf("no agent can be called %s, as the worktree with the result is", resultPlace)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	p, ok := t.record.Places[agentName]
-	if _, err := os.Lstat(p.Dir); ok && errors.Is(err, os.ErrNotExist) {
-		ok = false // it held nothing when kode ended, so it was removed
-	}
 	if ok {
 		if err := t.adopt(ctx, p); err != nil {
 			return "", err
@@ -224,6 +273,9 @@ func (t *teamTree) updateLocked(ctx context.Context, agentName string) error {
 	if err := t.put(ctx, wt, t.record.Result.Tree, take); err != nil {
 		return err
 	}
+	if err := t.setIndex(ctx, wt, t.record.Result.Tree); err != nil {
+		return err
+	}
 	p.Tree = t.record.Result.Tree
 	t.record.Places[agentName] = p
 	if err := t.save(); err != nil {
@@ -288,6 +340,7 @@ func (t *teamTree) Submit(ctx context.Context, agentName string, may func(path s
 	}
 	t.record.Result.Tree, p.Tree = own, own
 	t.record.Places[agentName] = p
+	_ = t.setIndex(ctx, wt, own) // it is handed in, whatever git shows the agent
 	return files, t.save()
 }
 
@@ -312,8 +365,19 @@ func (t *teamTree) Drop(ctx context.Context, agentName string) error {
 		return nil
 	}
 	if _, err := os.Lstat(p.Dir); errors.Is(err, os.ErrNotExist) {
-		delete(t.record.Places, agentName)
-		return t.save()
+		return t.removeLocked(ctx, agentName)
+	}
+	if err := t.nothingLeft(ctx, agentName, p); err != nil {
+		t.release(p.Dir)
+		return err
+	}
+	return t.removeLocked(ctx, agentName)
+}
+
+// nothingLeft is why the worktree of an agent has to stay, or nil.
+func (t *teamTree) nothingLeft(ctx context.Context, agentName string, p treePlace) error {
+	if err := t.adopt(ctx, p); err != nil { // its agent may not have begun again since kode did
+		return fmt.Errorf("the worktree of %s at %s: %w", agentName, p.Dir, err)
 	}
 	wt, err := t.worktree(p.Dir)
 	if err != nil {
@@ -336,6 +400,12 @@ func (t *teamTree) Drop(ctx context.Context, agentName string) error {
 	if filled, err := t.app.filledSubmodules(ctx, wt); err != nil || filled > 0 {
 		return errors.Join(err, fmt.Errorf("%s worked with submodules; its worktree is kept at %s", agentName, p.Dir))
 	}
+	return nil
+}
+
+func (t *teamTree) removeLocked(ctx context.Context, agentName string) error {
+	p := t.record.Places[agentName]
+	t.release(p.Dir)
 	if err := t.app.removeWorktree(ctx, p.Dir, p.Branch); err != nil {
 		return err
 	}
@@ -349,8 +419,8 @@ func (t *teamTree) Drop(ctx context.Context, agentName string) error {
 func (t *teamTree) Close(ctx context.Context) (dir string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.unlock()
 	p := t.record.Result
+	t.release(p.Dir)
 	base, err := t.app.runGit(ctx, "rev-parse", p.StartHead+"^{tree}")
 	if err != nil || base != p.Tree {
 		return p.Dir, err
@@ -383,6 +453,30 @@ func (t *teamTree) snapshot(ctx context.Context, wt taskWorktree) (tree string, 
 	}
 	res, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("write-tree"), nil, index.env)
 	return strings.TrimSpace(string(res.Stdout)), err
+}
+
+// setIndex makes tree the index of an agent's worktree. By it git shows the
+// agent what it changed itself, and takes back that alone: with the index of the
+// first commit, it would undo what others have handed in.
+func (t *teamTree) setIndex(ctx context.Context, wt taskWorktree, tree string) error {
+	if info, err := os.Lstat(filepath.Join(wt.gitDir, "index")); err == nil && info.Mode().IsRegular() {
+		if _, err := t.app.runGitIn(ctx, wt, "read-tree", "--reset", tree); err == nil {
+			return nil
+		}
+	}
+	return t.newIndex(ctx, wt, tree)
+}
+
+// newIndex is setIndex where git cannot use what is there, or it is a link,
+// through which git would write.
+func (t *teamTree) newIndex(ctx context.Context, wt taskWorktree, tree string) error {
+	for _, name := range []string{"index", "index.lock"} {
+		if err := os.Remove(filepath.Join(wt.gitDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	_, err := t.app.runGitIn(ctx, wt, "read-tree", tree)
+	return err
 }
 
 // treeChange is a path that differs between two trees, with the mode and the

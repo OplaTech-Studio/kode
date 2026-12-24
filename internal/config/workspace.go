@@ -45,6 +45,10 @@ type WorkspacePaths struct {
 	// outside WorktreeRoot (shared objects and refs, and its own gitdir), which a
 	// sandboxed command needs to write for git add and git commit.
 	GitWritePaths []string
+	// GitIndexDir is the admin directory of a linked worktree in which sandboxed
+	// commands may write the index and nothing else, so that git can take back
+	// a change to a file but not commit or move a ref. "" for none.
+	GitIndexDir string
 	// AddedDirs are the canonical paths of the directories the user works on
 	// next to the worktree (--add-dir and permissions.add_dirs). None of them
 	// holds or lies inside the worktree, another one, or anything private: a
