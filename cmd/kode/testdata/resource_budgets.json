@@ -3,14 +3,14 @@
     {
       "mode": "print",
       "system_bytes": 1260,
-      "tool_schema_bytes": 14209,
+      "tool_schema_bytes": 14195,
       "tools": 23,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     },
     {
       "mode": "interactive",
       "system_bytes": 1336,
-      "tool_schema_bytes": 15300,
+      "tool_schema_bytes": 15286,
       "tools": 25,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     }
@@ -18,7 +18,7 @@
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 13353,
+      "tool_schema_bytes": 13339,
       "tools": 21,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     },

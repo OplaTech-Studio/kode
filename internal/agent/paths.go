@@ -14,6 +14,7 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // pathChecker answers where shell operands land, by file identity through
@@ -469,7 +470,7 @@ func (c *pathChecker) descend(pattern string) (matches []string, all bool) {
 	}
 	literal, rest := c.literalDir(pattern)
 	root := cmp.Or(literal, "/")
-	segments := splitRuleSegments(classBracket.ReplaceAllString(rest, "?"))
+	segments := textutil.PathSegments(classBracket.ReplaceAllString(rest, "?"))
 	for len(segments) > 0 && !strings.ContainsAny(segments[0], `*?[\`) {
 		root, segments = filepath.Join(root, segments[0]), segments[1:]
 	}

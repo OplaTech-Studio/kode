@@ -11,6 +11,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
@@ -219,14 +220,7 @@ func (f *FileList) scanOnce() ([]string, bool) {
 		return nil, false
 	}
 
-	var stack []gitignoreLayer
-	if baseRules := gitExcludeRules(f.ws); len(baseRules) > 0 {
-		stack = append(stack, gitignoreLayer{baseDir: "", rules: baseRules})
-	}
-	if rootRules := loadGitignoreRules(f.wsRoot, ".gitignore"); len(rootRules) > 0 {
-		stack = append(stack, gitignoreLayer{baseDir: "", rules: rootRules})
-	}
-
+	rules := gitignore.New(f.wsRoot, config.GitExcludeRules(f.ws))
 	var entries []string
 	visited := 0
 	walkErr := fs.WalkDir(f.wsRoot.FS(), ".", func(slashPath string, d fs.DirEntry, err error) error {
@@ -249,15 +243,6 @@ func (f *FileList) scanOnce() ([]string, bool) {
 			return fs.SkipAll
 		}
 
-		for len(stack) > 0 && stack[len(stack)-1].baseDir != "" {
-			layerDir := stack[len(stack)-1].baseDir
-			if slashPath != layerDir && !strings.HasPrefix(slashPath, layerDir+"/") {
-				stack = stack[:len(stack)-1]
-				continue
-			}
-			break
-		}
-
 		isDir := d.IsDir()
 		name := d.Name()
 		if strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir) {
@@ -277,16 +262,14 @@ func (f *FileList) scanOnce() ([]string, bool) {
 		}
 
 		if isDir {
-			if isIgnoredByStack(stack, slashPath, true) {
+			if rules.Ignored(slashPath, true) {
 				return fs.SkipDir
 			}
 			if len(entries) >= f.maxEntries {
 				return fs.SkipAll
 			}
 			entries = append(entries, slashPath+"/")
-			if rules := loadGitignoreRules(f.wsRoot, filepath.Join(relOS, ".gitignore")); len(rules) > 0 {
-				stack = append(stack, gitignoreLayer{baseDir: slashPath, rules: rules})
-			}
+			rules.Enter(slashPath)
 			return nil
 		}
 
@@ -296,7 +279,7 @@ func (f *FileList) scanOnce() ([]string, bool) {
 				return nil
 			}
 			if symDir {
-				if isIgnoredByStack(stack, slashPath, true) {
+				if rules.Ignored(slashPath, true) {
 					return nil
 				}
 				if len(entries) >= f.maxEntries {
@@ -305,7 +288,7 @@ func (f *FileList) scanOnce() ([]string, bool) {
 				entries = append(entries, slashPath+"/")
 				return nil
 			}
-			if isSecretFile(name) || isIgnoredByStack(stack, slashPath, false) {
+			if isSecretFile(name) || rules.Ignored(slashPath, false) {
 				return nil
 			}
 			if len(entries) >= f.maxEntries {
@@ -315,7 +298,7 @@ func (f *FileList) scanOnce() ([]string, bool) {
 			return nil
 		}
 
-		if isSecretFile(name) || isIgnoredByStack(stack, slashPath, false) {
+		if isSecretFile(name) || rules.Ignored(slashPath, false) {
 			return nil
 		}
 		typ := d.Type()

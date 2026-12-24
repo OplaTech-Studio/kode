@@ -22,6 +22,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
@@ -225,7 +226,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	if err != nil {
 		return SyncStats{}, err
 	}
-	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, gitExcludeRules(idx.ws), idx.denied(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
+	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, gitignore.New(idx.wsRoot, config.GitExcludeRules(idx.ws)), idx.denied(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return SyncStats{}, err
 	}
@@ -1085,14 +1086,4 @@ func (idx *Indexer) Status(ctx context.Context) (IndexStatus, error) {
 		st.RemoteUpload = idx.remote.uploadProblem()
 	}
 	return st, nil
-}
-
-// gitExcludeRules parses the ignore files git applies besides .gitignore
-// (.git/info/exclude and core.excludesFile).
-func gitExcludeRules(ws config.WorkspacePaths) []gitignoreRule {
-	var rules []gitignoreRule
-	for _, text := range config.GitExcludeRules(ws) {
-		rules = append(rules, parseGitignore(text)...)
-	}
-	return rules
 }

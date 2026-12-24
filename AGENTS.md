@@ -28,6 +28,7 @@ internal/
   sandbox/                      OS-level sandbox profiles (macOS Seatbelt / Linux Landlock) for shell and hooks
   sqlite/                       lazy modernc.org/sqlite WAL opener + schema migration runner
   pathguard/                    identity-based path checks (worktree, ~/.kode, .git) shared by tools, agent, sandbox
+  gitignore/                    which files git ignores, for the code index and the search tools
   textutil/                     stdlib-only string helpers shared across packages (UTF-8-safe byte truncation)
   llm/                          provider-neutral chat and embedding contracts, model router, spend and failover
     stream/                     what every model protocol shares: retry, idle watchdog, size limits, provider errors

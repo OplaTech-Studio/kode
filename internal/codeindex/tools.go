@@ -15,6 +15,8 @@ import (
 	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
@@ -183,7 +185,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 	if guardOut != nil {
 		return *guardOut, nil
 	}
-	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitExcludeRules(t.idx.ws), t.idx.toolDenied(ctx), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
+	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitignore.New(t.idx.wsRoot, config.GitExcludeRules(t.idx.ws)), t.idx.toolDenied(ctx), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return tools.CallOutput{}, err
 	}

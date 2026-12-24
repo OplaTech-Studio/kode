@@ -21,12 +21,10 @@ import (
 	"sync"
 	"syscall"
 	"unicode"
-	"unicode/utf8"
-
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
@@ -34,7 +32,6 @@ import (
 const (
 	defaultMaxIndexedFileBytes = 1 << 20 // 1 MiB per source file
 	defaultMaxIndexedFiles     = 25_000
-	maxGitignoreBytes          = 256 * 1024
 	binaryCheckBytes           = 8192
 )
 
@@ -131,25 +128,17 @@ func neverIndexed(slashPath string, d fs.DirEntry, denied func(slashRel string) 
 }
 
 // walkCandidates walks root and returns the files to index, sorted by path.
-// baseRules (git's exclude files) apply below every .gitignore. When more than
-// maxFiles files qualify, the walk stops and truncatedAt is maxFiles.
+// When more than maxFiles files qualify, the walk stops and truncatedAt is
+// maxFiles.
 func walkCandidates(
 	ctx context.Context,
 	root *os.Root,
 	guards []*pathguard.Guard,
-	baseRules []gitignoreRule,
+	rules *gitignore.Stack,
 	denied func(slashRel string) bool,
 	maxFiles int,
 	maxFileBytes int64,
 ) (files []candidateFile, truncatedAt int, err error) {
-	var stack []gitignoreLayer
-	if len(baseRules) > 0 {
-		stack = append(stack, gitignoreLayer{baseDir: "", rules: baseRules})
-	}
-	if rootRules := loadGitignoreRules(root, ".gitignore"); len(rootRules) > 0 {
-		stack = append(stack, gitignoreLayer{baseDir: "", rules: rootRules})
-	}
-
 	err = fs.WalkDir(root.FS(), ".", func(slashPath string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -162,16 +151,6 @@ func walkCandidates(
 		}
 		if slashPath == "." {
 			return nil
-		}
-
-		// Pop any nested .gitignore layers whose directory we have exited.
-		for len(stack) > 0 && stack[len(stack)-1].baseDir != "" {
-			layerDir := stack[len(stack)-1].baseDir
-			if slashPath != layerDir && !strings.HasPrefix(slashPath, layerDir+"/") {
-				stack = stack[:len(stack)-1]
-				continue
-			}
-			break
 		}
 
 		isDir := d.IsDir()
@@ -187,7 +166,7 @@ func walkCandidates(
 			return fs.SkipDir
 		}
 
-		if isIgnoredByStack(stack, slashPath, isDir) {
+		if rules.Ignored(slashPath, isDir) {
 			if isDir {
 				return fs.SkipDir
 			}
@@ -195,9 +174,7 @@ func walkCandidates(
 		}
 
 		if isDir {
-			if rules := loadGitignoreRules(root, filepath.Join(relOS, ".gitignore")); len(rules) > 0 {
-				stack = append(stack, gitignoreLayer{baseDir: slashPath, rules: rules})
-			}
+			rules.Enter(slashPath)
 			return nil
 		}
 
@@ -231,7 +208,7 @@ func SourceStamps(ctx context.Context, ws config.WorkspacePaths, root *os.Root, 
 	if err != nil {
 		return nil, err
 	}
-	files, _, err := walkCandidates(ctx, root, guards, gitExcludeRules(ws), func(string) bool { return false }, math.MaxInt, math.MaxInt64)
+	files, _, err := walkCandidates(ctx, root, guards, gitignore.New(root, config.GitExcludeRules(ws)), func(string) bool { return false }, math.MaxInt, math.MaxInt64)
 	if err != nil {
 		return nil, err
 	}
@@ -411,330 +388,4 @@ func DetectLanguage(slashPath string) string {
 	default:
 		return "text"
 	}
-}
-
-type gitignoreRule struct {
-	negated  bool
-	dirOnly  bool
-	anchored bool
-	pattern  string
-	segments []string
-}
-
-type gitignoreLayer struct {
-	baseDir string
-	rules   []gitignoreRule
-}
-
-func loadGitignoreRules(root *os.Root, relOS string) []gitignoreRule {
-	f, err := root.OpenFile(relOS, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = f.Close() }()
-
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxGitignoreBytes {
-		return nil
-	}
-
-	raw, err := io.ReadAll(io.LimitReader(f, maxGitignoreBytes))
-	if err != nil {
-		return nil
-	}
-	return parseGitignore(string(raw))
-}
-
-// gitCharClasses are the named classes of a bracket expression, as pairs of
-// range ends.
-var gitCharClasses = map[string]string{
-	"alnum": "azAZ09", "alpha": "azAZ", "blank": "  \t\t", "cntrl": "\x00\x1f\x7f\x7f",
-	"digit": "09", "graph": "!~", "lower": "az", "print": " ~", "punct": "!/:@[`{~",
-	"space": "\t\r  ", "upper": "AZ", "xdigit": "09afAF",
-}
-
-// gitClasses rewrites the bracket expressions of a pattern, which git reads by
-// its own rules ("!" negation, "]" first, "-" first or last, named classes),
-// into ones path.Match reads the same way. ok is false for a pattern that git
-// matches nothing with: an unfinished class or an unknown name.
-func gitClasses(line string) (pattern string, ok bool) {
-	var b strings.Builder
-	for i := 0; i < len(line); i++ {
-		switch {
-		case line[i] == '\\' && i+1 < len(line):
-			b.WriteString(line[i : i+2])
-			i++
-		case line[i] == '[':
-			n := writeGitClass(&b, line[i:])
-			if n == 0 {
-				return "", false
-			}
-			i += n - 1
-		default:
-			b.WriteByte(line[i])
-		}
-	}
-	return b.String(), true
-}
-
-// writeGitClass writes the class that starts s and returns how many bytes of s
-// it took, or 0 when it can match nothing. A negated class of "/" alone is any
-// character: segments never hold one.
-func writeGitClass(b *strings.Builder, s string) int {
-	i := 1
-	b.WriteByte('[')
-	if i < len(s) && (s[i] == '!' || s[i] == '^') {
-		b.WriteByte('^')
-		i++
-	}
-	var prev rune // the character a "-" would start a range at, or 0
-	for first := true; i < len(s); first = false {
-		switch {
-		case s[i] == ']' && !first:
-			closeGitClass(b)
-			return i + 1
-		case s[i] == '-' && prev != 0 && i+1 < len(s) && s[i+1] != ']':
-			hi, n := classChar(s[i+1:])
-			writeClassRange(b, prev, hi)
-			prev, i = 0, i+1+n
-		case strings.HasPrefix(s[i:], "[:") && namedClassEnd(s[i:]) > 0:
-			end := namedClassEnd(s[i:])
-			ranges, known := gitCharClasses[s[i+2:i+end-2]]
-			if !known {
-				return 0
-			}
-			for r := 0; r < len(ranges); r += 2 {
-				writeClassRange(b, rune(ranges[r]), rune(ranges[r+1]))
-			}
-			prev, i = 0, i+end
-		default:
-			c, n := classChar(s[i:])
-			writeClassRange(b, c, c)
-			prev, i = c, i+n
-		}
-	}
-	return 0
-}
-
-// closeGitClass ends the class being written.
-func closeGitClass(b *strings.Builder) {
-	open, any := strings.CutSuffix(b.String(), "[^")
-	if !any {
-		b.WriteByte(']')
-		return
-	}
-	b.Reset()
-	b.WriteString(open + "?")
-}
-
-// namedClassEnd returns the length of the "[:name:]" that starts s, or 0 when
-// s has no ":]" and its "[" is an ordinary member.
-func namedClassEnd(s string) int {
-	closing := strings.IndexByte(s[2:], ']')
-	if closing < 1 || s[2+closing-1] != ':' {
-		return 0
-	}
-	return 2 + closing + 1
-}
-
-// classChar reads one member of a class, which may be escaped.
-func classChar(s string) (rune, int) {
-	skip := 0
-	if s[0] == '\\' && len(s) > 1 {
-		skip = 1
-	}
-	c, n := utf8.DecodeRuneInString(s[skip:])
-	return c, skip + n
-}
-
-// writeClassRange adds lo to hi to a class, leaving out "/": git never matches
-// it with a class, and it would cut the pattern into segments. A reversed range
-// adds nothing.
-func writeClassRange(b *strings.Builder, lo, hi rune) {
-	switch {
-	case lo <= '/' && '/' <= hi:
-		writeClassRange(b, lo, '/'-1)
-		writeClassRange(b, '/'+1, hi)
-	case lo == hi:
-		b.WriteString(`\` + string(lo))
-	case lo < hi:
-		b.WriteString(`\` + string(lo) + `-\` + string(hi))
-	}
-}
-
-// trimTrailingSpaces drops the spaces that end a line, as git does: tabs and an
-// escaped space stay.
-func trimTrailingSpaces(line string) string {
-	end := 0
-	for i := 0; i < len(line); i++ {
-		switch {
-		case line[i] == '\\':
-			i++
-			end = min(i+1, len(line))
-		case line[i] != ' ':
-			end = i + 1
-		}
-	}
-	return line[:end]
-}
-
-// foldPathCase lowers patterns and paths on macOS, where git sets
-// core.ignorecase for the case-insensitive file system.
-// ponytail: decided by platform; read core.ignorecase if a case-sensitive
-// volume or a Windows port needs it.
-func foldPathCase(s string) string {
-	if runtime.GOOS == "darwin" {
-		return strings.ToLower(s)
-	}
-	return s
-}
-
-// gitPath is a walked path as git matches it: on macOS it composes accented
-// names (core.precomposeunicode) and ignores case. Patterns are only folded.
-func gitPath(slashRel string) string {
-	if runtime.GOOS == "darwin" {
-		slashRel = norm.NFC.String(slashRel)
-	}
-	return foldPathCase(slashRel)
-}
-
-func parseGitignore(text string) []gitignoreRule {
-	var rules []gitignoreRule
-	for rawLine := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-		line := trimTrailingSpaces(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		negated := false
-		if strings.HasPrefix(line, "!") {
-			negated = true
-			line = line[1:]
-		}
-		// git anchors a pattern that holds a "/" anywhere, inside a class too.
-		slashed := strings.Contains(strings.TrimRight(line, "/"), "/")
-		line, ok := gitClasses(line)
-		// git matches nothing with a doubled slash.
-		if !ok || strings.Contains(line, "//") {
-			continue
-		}
-		line = foldPathCase(line)
-
-		dirOnly := false
-		if strings.HasSuffix(line, "/") {
-			dirOnly = true
-			line = strings.TrimRight(line, "/")
-		}
-		if line == "" {
-			continue
-		}
-
-		anchored := slashed
-		line = strings.TrimLeft(line, "/")
-
-		// "." stays: no walked segment is one, so such a pattern matches
-		// nothing, as in git.
-		segs := strings.Split(line, "/")
-		// "***" and longer, alone in a segment, spans directories as "**" does.
-		for i, seg := range segs {
-			if len(seg) > 2 && strings.Trim(seg, "*") == "" {
-				segs[i] = "**"
-			}
-		}
-		rules = append(rules, gitignoreRule{
-			negated:  negated,
-			dirOnly:  dirOnly,
-			anchored: anchored,
-			pattern:  line,
-			segments: segs,
-		})
-	}
-	return rules
-}
-
-func isIgnoredByStack(stack []gitignoreLayer, slashPath string, isDir bool) bool {
-	ignored := false
-	for _, layer := range stack {
-		rel := slashPath
-		if layer.baseDir != "" {
-			if rel == layer.baseDir {
-				continue
-			}
-			prefix := layer.baseDir + "/"
-			if !strings.HasPrefix(rel, prefix) {
-				continue
-			}
-			rel = strings.TrimPrefix(rel, prefix)
-		}
-		rel = gitPath(rel)
-		for _, r := range layer.rules {
-			if r.matches(rel, isDir) {
-				ignored = !r.negated
-			}
-		}
-	}
-	return ignored
-}
-
-func (r gitignoreRule) matches(relSlash string, isDir bool) bool {
-	if r.dirOnly && !isDir {
-		return false
-	}
-	candSegs := splitCleanSegments(relSlash)
-	if len(candSegs) == 0 {
-		return false
-	}
-	if !r.anchored {
-		base := candSegs[len(candSegs)-1]
-		ok, err := path.Match(r.pattern, base)
-		return err == nil && ok
-	}
-	return matchMemoizedSegments(r.segments, candSegs)
-}
-
-func splitCleanSegments(p string) []string {
-	if p == "" || p == "." {
-		return nil
-	}
-	parts := strings.Split(p, "/")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part != "" && part != "." {
-			out = append(out, part)
-		}
-	}
-	return out
-}
-
-// matchMemoizedSegments matches gitignore path segments with O(P * C^2) dynamic
-// programming so adversarial "**/**/**/**" patterns never blow up exponentially.
-func matchMemoizedSegments(pat, cand []string) bool {
-	memo := make([]int8, (len(pat)+1)*(len(cand)+1))
-	var dp func(i, j int) bool
-	dp = func(i, j int) bool {
-		idx := i*(len(cand)+1) + j
-		if memo[idx] != 0 {
-			return memo[idx] > 0
-		}
-		var ok bool
-		switch {
-		case i == len(pat):
-			ok = j == len(cand)
-		case pat[i] == "**" && i == len(pat)-1:
-			ok = j < len(cand) // "gen/**" is what is inside gen, not gen itself
-		case pat[i] == "**":
-			for k := j; k <= len(cand) && !ok; k++ {
-				ok = dp(i+1, k)
-			}
-		case j < len(cand):
-			m, err := path.Match(pat[i], cand[j])
-			ok = err == nil && m && dp(i+1, j+1)
-		}
-		if ok {
-			memo[idx] = 1
-		} else {
-			memo[idx] = -1
-		}
-		return ok
-	}
-	return dp(0, 0)
 }

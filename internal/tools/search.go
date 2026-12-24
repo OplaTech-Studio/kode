@@ -17,6 +17,8 @@ import (
 	"syscall"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
@@ -60,7 +62,7 @@ func newGrepTool(st *sharedFSState) Tool { return &grepTool{state: st} }
 func (t *globTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "glob",
-		Description: "Find regular files inside the workspace matching a glob pattern (supports **, *, ?).",
+		Description: "Find workspace files matching a glob pattern (**, *, ?). Files git ignores are listed only if nothing else matches.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -70,7 +72,7 @@ func (t *globTool) Spec() llm.ToolSpec {
     },
     "path": {
       "type": "string",
-      "description": "Optional relative subdirectory within workspace to restrict the search."
+      "description": "Optional directory to search, relative to the workspace."
     }
   },
   "required": ["pattern"]
@@ -105,32 +107,20 @@ func (t *globTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 		return *pathErr, nil
 	}
 
-	walked, walkFailure := t.state.listWorkspaceFiles(ctx, startDir, "glob")
+	// Files git ignores, such as installed packages, would push the rest out of
+	// the list, so they are searched only when nothing else matches.
+	walked, matches, walkFailure := t.matching(ctx, startDir, pattern, false)
+	if walkFailure == nil && len(matches) == 0 && len(walked.ignored) > 0 {
+		walked, matches, walkFailure = t.matching(ctx, startDir, pattern, true)
+	}
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
 	if walkFailure != nil {
 		return *walkFailure, nil
 	}
-
-	matches := make([]string, 0, min(len(walked.files), maxGlobMatches))
-	totalMatched := 0
-	for _, relSlash := range walked.files {
-		if err := ctx.Err(); err != nil {
-			return CallOutput{}, err
-		}
-		relToStart := relSlash
-		if startDir != "." {
-			prefix := filepath.ToSlash(startDir) + "/"
-			relToStart = strings.TrimPrefix(relSlash, prefix)
-		}
-		if matchDoublestar(pattern, relToStart) || matchDoublestar(pattern, relSlash) {
-			totalMatched++
-			if len(matches) < maxGlobMatches {
-				matches = append(matches, relSlash)
-			}
-		}
-	}
+	totalMatched := len(matches)
+	matches = matches[:min(totalMatched, maxGlobMatches)]
 
 	if totalMatched == 0 {
 		if hint, ok := bracesMatchedNothing("glob pattern", args.Pattern, walked); ok {
@@ -158,16 +148,33 @@ func (t *globTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 	}, nil
 }
 
+// matching walks startDir and returns the files the pattern fits, seen from
+// there or from the workspace root.
+func (t *globTool) matching(ctx context.Context, startDir, pattern string, withIgnored bool) (walkedFiles, []string, *CallOutput) {
+	walked, failure := t.state.listWorkspaceFiles(ctx, startDir, "glob", withIgnored)
+	var matches []string
+	for _, name := range walked.files {
+		if ctx.Err() != nil {
+			break
+		}
+		fromStart := strings.TrimPrefix(name, filepath.ToSlash(startDir)+"/")
+		if matchDoublestar(pattern, fromStart) || matchDoublestar(pattern, name) {
+			matches = append(matches, name)
+		}
+	}
+	return walked, matches, failure
+}
+
 func (t *grepTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "grep",
-		Description: "Search regular workspace files for lines matching a regular expression, strictly confined to *os.Root.",
+		Description: "Search workspace files for lines matching a regular expression. Files git ignores are skipped unless path names them.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
     "pattern": {
       "type": "string",
-      "description": "Go/RE2 regular expression pattern to search for."
+      "description": "Go/RE2 regular expression."
     },
     "path": {
       "type": "string",
@@ -179,7 +186,7 @@ func (t *grepTool) Spec() llm.ToolSpec {
     },
     "case_insensitive": {
       "type": "boolean",
-      "description": "Match case-insensitively when true."
+      "description": "Ignore case."
     }
   },
   "required": ["pattern"]
@@ -255,7 +262,7 @@ func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput
 			}
 			content = "no files to search matching include " + args.Include
 		}
-		return CallOutput{Content: content + walked.note(), Summary: "0 matches"}, nil
+		return CallOutput{Content: content + walked.note() + walked.ignoredNote(), Summary: "0 matches"}, nil
 	}
 
 	var b strings.Builder
@@ -281,7 +288,7 @@ func (t *grepTool) grepTargets(ctx context.Context, subPath string) (walked walk
 	if !info.IsDir() {
 		return walkedFiles{files: []string{filepath.ToSlash(subPath)}}, true, nil
 	}
-	walked, failure = t.state.listWorkspaceFiles(ctx, subPath, "grep")
+	walked, failure = t.state.listWorkspaceFiles(ctx, subPath, "grep", false)
 	return walked, false, failure
 }
 
@@ -428,6 +435,7 @@ type walkedFiles struct {
 	files      []string
 	unsearched []string // "path (why)"
 	denied     int      // files and directories the read rules refuse
+	ignored    []string // files and directories git ignores
 }
 
 // note tells the model what a search left out, so that an empty result is not
@@ -436,11 +444,7 @@ type walkedFiles struct {
 func (w walkedFiles) note() string {
 	note := ""
 	if n := len(w.unsearched); n > 0 {
-		list := strings.Join(w.unsearched[:min(n, maxUnsearchedShown)], ", ")
-		if n > maxUnsearchedShown {
-			list += fmt.Sprintf(" and %d more", n-maxUnsearchedShown)
-		}
-		note = "\n(not searched: " + list + ")"
+		note = "\n(not searched: " + firstNames(w.unsearched) + ")"
 	}
 	if w.denied > 0 {
 		note += fmt.Sprintf("\n(left out by deny rules: %d paths)", w.denied)
@@ -448,19 +452,56 @@ func (w walkedFiles) note() string {
 	return note
 }
 
-func (s *sharedFSState) listWorkspaceFiles(ctx context.Context, startRel, toolName string) (walkedFiles, *CallOutput) {
-	walked, err := s.walkWorkspaceFiles(ctx, startRel)
+// ignoredNote names what a search without a match skipped because git ignores it.
+func (w walkedFiles) ignoredNote() string {
+	if len(w.ignored) == 0 {
+		return ""
+	}
+	return "\n(skipped, as git ignores them: " + firstNames(w.ignored) + "; to search one, give it as path)"
+}
+
+func firstNames(names []string) string {
+	list := strings.Join(names[:min(len(names), maxUnsearchedShown)], ", ")
+	if more := len(names) - maxUnsearchedShown; more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return list
+}
+
+// ignoreRules returns what git ignores below startRel of root, or nil where a
+// search leaves nothing out: startRel is itself ignored, so it was asked for.
+func (s *sharedFSState) ignoreRules(root *os.Root, startRel string) *gitignore.Stack {
+	ws := s.ws
+	if root != s.wsRoot {
+		ws.ProjectRoot = "" // an added directory has its own .git/info/exclude
+	}
+	rules := gitignore.New(root, config.GitExcludeRules(ws))
+	if rules.EnterBelow(filepath.ToSlash(startRel)) {
+		return nil
+	}
+	return rules
+}
+
+func (s *sharedFSState) listWorkspaceFiles(ctx context.Context, startRel, toolName string, withIgnored bool) (walkedFiles, *CallOutput) {
+	walked, err := s.walkWorkspaceFiles(ctx, startRel, withIgnored)
 	if err != nil {
 		return walkedFiles{}, &CallOutput{Content: toolName + ": " + err.Error(), IsError: true}
 	}
 	return walked, nil
 }
 
-func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string) (walkedFiles, error) {
+// walkWorkspaceFiles lists the files below startRel. Those git ignores are left
+// out unless withIgnored is set or startRel is ignored itself.
+func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string, withIgnored bool) (walkedFiles, error) {
 	root, walkRoot := s.at(startRel)
 	added := ""
 	if d := s.addedDirOf(startRel); d != nil {
 		added = d.dir
+	}
+
+	var rules *gitignore.Stack
+	if !withIgnored {
+		rules = s.ignoreRules(root, walkRoot)
 	}
 
 	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer
@@ -469,7 +510,7 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		relOS, isTop := filepath.FromSlash(p), p == "."
+		inRoot, relOS, isTop := p, filepath.FromSlash(p), p == "."
 		if added != "" {
 			p = path.Join(filepath.ToSlash(added), p)
 		}
@@ -484,6 +525,12 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string)
 			return nil
 		}
 		if s.skipEntry(auth, p, d, &out) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if inRoot != filepath.ToSlash(walkRoot) && out.skipIgnored(rules, inRoot, p, d.IsDir()) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -504,6 +551,24 @@ func (s *sharedFSState) walkWorkspaceFiles(ctx context.Context, startRel string)
 	}
 	slices.Sort(out.files)
 	return out, nil
+}
+
+// skipIgnored reports whether git ignores the path inRoot, and notes it under
+// its name in the workspace. It enters a directory that is not ignored.
+func (w *walkedFiles) skipIgnored(rules *gitignore.Stack, inRoot, name string, isDir bool) bool {
+	switch {
+	case rules == nil:
+		return false
+	case !rules.Ignored(inRoot, isDir):
+		if isDir {
+			rules.Enter(inRoot)
+		}
+		return false
+	case isDir:
+		name += "/"
+	}
+	w.ignored = append(w.ignored, name)
+	return true
 }
 
 // skipEntry reports entries grep and glob must leave out: the ones no search
@@ -598,7 +663,7 @@ func (s *sharedFSState) searchGlob(label, raw string) (string, *CallOutput) {
 		}
 	}
 	pattern = normalizeSlashGlob(pattern)
-	segs := splitPathSegments(pattern)
+	segs := textutil.PathSegments(pattern)
 	for _, seg := range segs {
 		// Brackets that pair up can be a name, as in "[user-]".
 		if _, err := path.Match(seg, ""); err != nil && strings.Count(seg, "[") != strings.Count(seg, "]") {
@@ -615,7 +680,7 @@ func (s *sharedFSState) searchGlob(label, raw string) (string, *CallOutput) {
 // rootedAtWorkspace reports a pattern such as /src/*.go, whose leading slash
 // means the workspace root: it starts with a wildcard or a workspace entry.
 func (s *sharedFSState) rootedAtWorkspace(pattern string) bool {
-	segs := splitPathSegments(filepath.ToSlash(pattern))
+	segs := textutil.PathSegments(filepath.ToSlash(pattern))
 	if len(segs) == 0 {
 		return false
 	}
@@ -637,55 +702,7 @@ func bracesMatchedNothing(label, raw string, walked walkedFiles) (CallOutput, bo
 }
 
 func matchDoublestar(pattern, candidate string) bool {
-	patSegs := splitPathSegments(pattern)
-	candSegs := splitPathSegments(candidate)
-	return matchSegments(patSegs, candSegs)
-}
-
-func splitPathSegments(p string) []string {
-	if p == "" || p == "." {
-		return nil
-	}
-	raw := strings.Split(p, "/")
-	out := make([]string, 0, len(raw))
-	for _, s := range raw {
-		if s != "" && s != "." {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// matchSegments matches path segments against pattern segments, where "**"
-// spans zero or more segments. Results are memoized per (pattern, candidate)
-// offset pair, so many "**" cost O(len(pat) * len(cand)^2) instead of
-// exponential time.
-func matchSegments(pat, cand []string) bool {
-	memo := make([]int8, (len(pat)+1)*(len(cand)+1)) // 0 unknown, 1 match, -1 no match
-	var match func(i, j int) bool
-	match = func(i, j int) bool {
-		key := i*(len(cand)+1) + j
-		if memo[key] != 0 {
-			return memo[key] > 0
-		}
-		var ok bool
-		switch {
-		case i == len(pat):
-			ok = j == len(cand)
-		case pat[i] == "**":
-			for k := j; k <= len(cand) && !ok; k++ {
-				ok = match(i+1, k)
-			}
-		case j < len(cand):
-			ok = matchSegment(pat[i], cand[j]) && match(i+1, j+1)
-		}
-		memo[key] = -1
-		if ok {
-			memo[key] = 1
-		}
-		return ok
-	}
-	return match(0, 0)
+	return textutil.MatchSegments(textutil.PathSegments(pattern), textutil.PathSegments(candidate), matchSegment)
 }
 
 // matchSegment matches one path segment against one pattern segment, whose

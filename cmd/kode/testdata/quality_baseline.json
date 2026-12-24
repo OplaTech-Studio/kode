@@ -26,31 +26,7 @@
     },
     {
       "rule": "clone",
-      "key": "internal/agent:matchRuleSegments ~ internal/codeindex:matchMemoizedSegments",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/agent:splitRuleSegments ~ internal/codeindex:splitCleanSegments",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/agent:splitRuleSegments ~ internal/tools:splitPathSegments",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/codeindex:decodeToolJSON ~ internal/memory:decodeMemoryJSON",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/codeindex:splitCleanSegments ~ internal/tools:splitPathSegments",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -449,7 +425,7 @@
     {
       "rule": "cognitive",
       "key": "internal/codeindex:FileList.scanOnce",
-      "value": 84,
+      "value": 72,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -547,7 +523,7 @@
     {
       "rule": "cognitive",
       "key": "internal/codeindex:walkCandidates",
-      "value": 43,
+      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -596,7 +572,7 @@
     {
       "rule": "cognitive",
       "key": "internal/config:applyEnvOverrides",
-      "value": 35,
+      "value": 33,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1352,7 +1328,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/codeindex:FileList.scanOnce",
-      "value": 41,
+      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1381,13 +1357,6 @@
       "rule": "cyclomatic",
       "key": "internal/config:TestResolveWorkspace",
       "value": 42,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/config:applyEnvOverrides",
-      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2217,20 +2186,6 @@
     },
     {
       "rule": "path-prefix-by-string",
-      "key": "internal/codeindex:FileList.scanOnce",
-      "value": 1,
-      "reason": "not a containment decision: it pops the .gitignore layers of directories its own walk has left",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-prefix-by-string",
-      "key": "internal/codeindex:isIgnoredByStack",
-      "value": 1,
-      "reason": "not a containment decision: it matches names the walk produced against the directory of a .gitignore layer",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-prefix-by-string",
       "key": "internal/codeindex:readOutlineTool.outlineDirectory",
       "value": 1,
       "reason": "not a containment decision: it picks, from the files the walk of the worktree returned, those under the requested directory",
@@ -2238,9 +2193,9 @@
     },
     {
       "rule": "path-prefix-by-string",
-      "key": "internal/codeindex:walkCandidates",
+      "key": "internal/gitignore:Stack.Ignored",
       "value": 1,
-      "reason": "not a containment decision: it pops the .gitignore layers of directories its own walk has left",
+      "reason": "not a containment decision: it matches names the walk produced against the directory of a .gitignore layer",
       "review_by": "2027-03-31"
     },
     {

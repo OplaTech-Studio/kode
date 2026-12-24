@@ -14,6 +14,7 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 func compilePrefixRules(raw []string) [][]string {
@@ -835,49 +836,12 @@ func matchesReadPattern(rel, rawPat string) bool {
 	if relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/") {
 		return true
 	}
-	return matchRuleSegments(splitRuleSegments(patCmp), splitRuleSegments(relCmp))
-}
-
-func splitRuleSegments(p string) []string {
-	if p == "" || p == "." {
-		return nil
-	}
-	parts := strings.Split(p, "/")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part != "" && part != "." {
-			out = append(out, part)
-		}
-	}
-	return out
+	return matchRuleSegments(textutil.PathSegments(patCmp), textutil.PathSegments(relCmp))
 }
 
 func matchRuleSegments(pat, cand []string) bool {
-	memo := make([]int8, (len(pat)+1)*(len(cand)+1))
-	var dp func(i, j int) bool
-	dp = func(i, j int) bool {
-		idx := i*(len(cand)+1) + j
-		if memo[idx] != 0 {
-			return memo[idx] > 0
-		}
-		var ok bool
-		switch {
-		case i == len(pat):
-			ok = j == len(cand)
-		case pat[i] == "**":
-			for k := j; k <= len(cand) && !ok; k++ {
-				ok = dp(i+1, k)
-			}
-		case j < len(cand):
-			m, err := path.Match(pat[i], cand[j])
-			ok = (pat[i] == cand[j] || (err == nil && m)) && dp(i+1, j+1)
-		}
-		if ok {
-			memo[idx] = 1
-		} else {
-			memo[idx] = -1
-		}
-		return ok
-	}
-	return dp(0, 0)
+	return textutil.MatchSegments(pat, cand, func(pat, name string) bool {
+		ok, err := path.Match(pat, name)
+		return pat == name || err == nil && ok
+	})
 }
