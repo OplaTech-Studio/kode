@@ -139,6 +139,30 @@ func TestOnlyOneProcessHoldsASession(t *testing.T) {
 	hold(t, stores[3], "a1")()
 }
 
+// Many views and sessions look at the list at once. None of them may take
+// another one that looks for the process of a session.
+func TestLookingAtASessionIsNoSignOfLife(t *testing.T) {
+	t.Parallel()
+	stores := openStores(t, 6)
+	addSession(t, stores[0], "a1", "one", "do it")
+	hold(t, stores[0], "a1")() // so that its directory is there
+	var looking sync.WaitGroup
+	for _, s := range stores {
+		looking.Go(func() {
+			for range 300 {
+				if s.held("a1") {
+					t.Error("a session without a process looks alive")
+					return
+				}
+			}
+		})
+	}
+	for range 20 {
+		hold(t, stores[0], "a1")() // which works all the same
+	}
+	looking.Wait()
+}
+
 func TestADeadProcessDoesNotLeaveAWorkingSession(t *testing.T) {
 	t.Parallel()
 	question := &Question{ID: "q1", Parts: []QuestionPart{{Text: "Which one?"}}}

@@ -237,13 +237,7 @@ func (s *Store) Hold(ctx context.Context, id string) (release func(), err error)
 	return nil, err
 }
 
-func (s *Store) held(id string) bool {
-	release, err := config.TryLockDir(s.Dir(id))
-	if err == nil {
-		release()
-	}
-	return errors.Is(err, config.ErrLocked)
-}
+func (s *Store) held(id string) bool { return config.IsDirLocked(s.Dir(id)) }
 
 const columns = `id, session_id, name, prompt, origin, cwd, worktree, branch,
 	state, waiting, in_turn, summary, result, question, since,

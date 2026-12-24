@@ -504,6 +504,24 @@ func TestRespawnCarriesTheTurnOver(t *testing.T) {
 	}
 }
 
+func TestAWaitingSessionIsRespawnedWithItsTurn(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "agents:\n  max_running: 1\n")
+	release := r.model.holdAnswers()
+	r.start("the first")
+	r.waitAsked("the first")
+	id := r.start("the second")
+	r.wait(id, "in the queue", func(row fleet.Session) bool { return strings.HasPrefix(row.Summary, "waits") })
+	if err := r.s.respawn(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	r.waitState(id, fleet.Completed)
+	if got := r.model.requests("the second"); len(got) != 1 || len(got[0].users) != 1 {
+		t.Errorf("the model got %+v", got)
+	}
+}
+
 func TestAnIdleProcessEndsAndTheSessionStays(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "agents:\n  idle_exit: 400ms\n")

@@ -103,6 +103,9 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 		return err
 	}
 	defer release()
+	if row, err = store.Find(ctx, row.ID); err != nil { // as the process before left it
+		return err
+	}
 	defer func() { _ = store.Down(context.WithoutCancel(ctx), row.ID) }()
 
 	ctx, end := context.WithCancelCause(ctx)
@@ -292,6 +295,12 @@ func (b *bgSession) yield() {
 	}
 }
 
+func (b *bgSession) isYielding() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.yields
+}
+
 func (b *bgSession) stopCommand(context.Context, string) (string, error) {
 	b.end(errStopped)
 	return "stopping; kode attach " + b.id + " starts the session again", nil
@@ -419,14 +428,11 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 	hooks.BeforeStep = func() bool {
 		b.repl.active.saveBestEffort(ctx, b.repl.app, b.repl.session)
 		b.settle()
-		b.mu.Lock()
-		yields := b.yields
-		b.mu.Unlock()
-		if yields {
+		b.takeSlot(ctx)
+		if b.isYielding() {
 			b.end(errYields)
 			return true
 		}
-		b.takeSlot(ctx)
 		b.working(fleet.Working, "")
 		return false
 	}
@@ -452,7 +458,7 @@ func (b *bgSession) takeSlot(ctx context.Context) {
 	if !need {
 		return
 	}
-	for told := false; ; told = true {
+	for told := false; !b.isYielding(); told = true {
 		ok, err := b.store.TakeSlot(ctx, b.id, b.cfg.MaxRunning)
 		if err != nil && ctx.Err() == nil {
 			b.log("wait for a slot", err)

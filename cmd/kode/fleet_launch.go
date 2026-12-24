@@ -361,6 +361,8 @@ func (s *supervisor) start(ctx context.Context, d dispatch) (fleet.Session, erro
 	row.State, row.Summary = fleet.Queued, "starts"
 	if a.checkGitRepository() != nil || a.Config.Agents.WorksInPlace(a.Workspace.WorktreeRoot, a.Workspace.UserHomeDir) {
 		row.CWD = row.Origin
+	} else if _, err := a.runGit(ctx, "rev-parse", "--quiet", "--verify", "HEAD^{commit}"); err != nil {
+		return row, errors.New("this repository has no commit that a worktree could start from: commit first, or list the repository in agents.in_place")
 	}
 	return row, s.add(ctx, row, &fleet.Message{Text: d.prompt, Images: d.images})
 }

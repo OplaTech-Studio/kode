@@ -30,6 +30,18 @@ func LockFile(path string) (unlock func(), err error) {
 // ErrLocked is returned for what is locked already.
 var ErrLocked = errors.New("another kode session is using it")
 
+// IsDirLocked reports whether somebody has the lock of TryLockDir. Any number of
+// processes can ask at the same time, and none of them looks like a holder to
+// another; only TryLockDir can fail for that moment.
+func IsDirLocked(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+}
+
 // TryLockDir locks a directory itself, without waiting and without a file in
 // it. The end of the process drops the lock too.
 func TryLockDir(dir string) (unlock func(), err error) {

@@ -138,6 +138,19 @@ func TestIntegrationACleanWorktreeGoesAndTheConversationStays(t *testing.T) {
 	}
 }
 
+func TestIntegrationARepositoryWithoutACommitStartsNothing(t *testing.T) {
+	r := newProcessRig(t, "")
+	empty := filepath.Join(filepath.Dir(r.repo), "empty")
+	if err := os.Mkdir(empty, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.gitIn(empty, "init", "-q")
+	d := dispatch{opts: cliOptions{CWD: empty}, prompt: "do it"}
+	if _, err := r.s.start(t.Context(), d); err == nil || !strings.Contains(err.Error(), "no commit") || !r.s.store.Empty() {
+		t.Errorf("started: %v", err)
+	}
+}
+
 func (r *fleetRig) killAt(id, task string, requests int) {
 	r.t.Helper()
 	r.wait(id, "at work", func(fleet.Session) bool { return len(r.model.requests(task)) >= requests })

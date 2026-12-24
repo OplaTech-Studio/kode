@@ -245,9 +245,9 @@ func (v *fleetView) dispatch(ctx context.Context, prompt string, images []llm.Im
 		return "", "", err
 	}
 	v.agreed = false
-	notice = "started " + row.Name
+	notice = "started " + row.Name + " in a worktree of the current commit"
 	if row.CWD != "" {
-		notice += " in the directory itself: without a worktree its edits and yours can collide"
+		notice = "started " + row.Name + " in the directory itself: without a worktree its edits and yours can collide"
 	}
 	if n := v.working(ctx); n >= v.app.Config.Agents.MaxRunning {
 		notice += fmt.Sprintf("; it waits, as %d work already", n)
