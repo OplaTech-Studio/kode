@@ -146,6 +146,9 @@ func tellAt(t *testing.T, during string, texts ...string) (res agent.ToolResult,
 			}
 		}
 		tell("answer")
+		if len(read) == 0 {
+			return "the report"
+		}
 		return "answer after " + strings.Join(read, " + ")
 	}, func(context.Context, *agent.SubagentExecutor) error {
 		tell("tool")
@@ -174,6 +177,40 @@ func TestTheUserTellsARunningSubagent(t *testing.T) {
 				t.Errorf("the sub-agent read %q, want %q", read, tc.want)
 			}
 			mustContain(t, res.Content, "answer after only the tests", "the user told task-1: only the tests")
+			if tc.during == "answer" {
+				mustContain(t, res.Content, "the report") // what it was started for
+			}
+		})
+	}
+}
+
+// What the user says on top must not cost the agent that waits for it the
+// answer it asked for.
+func TestAnAnswerOutlivesAFailedFollowUp(t *testing.T) {
+	t.Parallel()
+	for _, how := range []string{"stop", "fail"} {
+		t.Run(how, func(t *testing.T) {
+			t.Parallel()
+			var exec *agent.SubagentExecutor
+			exec, _ = reachRig(t, func(req llm.ChatRequest) string {
+				if len(req.Messages) == 2 {
+					exec.TellSubagent("task-1", "and the rest")
+					return "the report"
+				}
+				return ""
+			}, func(ctx context.Context, exec *agent.SubagentExecutor) error {
+				if how == "fail" {
+					return errors.New("the provider is down")
+				}
+				exec.StopSubagent("task-1")
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			res, err := exec.Execute(t.Context(), "task", json.RawMessage(lookTask))
+			if err != nil || res.IsError {
+				t.Fatalf("got %+v, %v", res, err)
+			}
+			mustContain(t, res.Content, "the report", "did not get to answer")
 		})
 	}
 }

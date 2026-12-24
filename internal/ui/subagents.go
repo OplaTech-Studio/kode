@@ -25,6 +25,8 @@ func (a *Activity) blockRowsLocked(cols, zoneRows int, now time.Time) []string {
 	if len(a.live) == 0 {
 		return nil
 	}
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
 	rows := defaultTermRows
 	if a.height != nil {
 		if h := a.height(); h > 0 {

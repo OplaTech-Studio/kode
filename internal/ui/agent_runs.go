@@ -16,7 +16,7 @@ const (
 )
 
 // subRun is one sub-agent: the call that started it, its conversation and its
-// totals. It changes only with both mu and runsMu held.
+// totals. It changes only with runsMu held.
 type subRun struct {
 	name    string
 	label   string // the parent call's label: "task: Inspect memory usage"
@@ -82,33 +82,61 @@ func inCallOrder(runs []*subRun, run *subRun) []*subRun {
 }
 
 // SubagentStart opens a block for the sub-agent name, which parent runs with
-// prompt. One in the background has no block, as nothing waits for it.
+// prompt. One in the background has no block, as nothing waits for it; it must
+// not wait for mu either, which a dialog holds until the user has answered.
 func (a *Activity) SubagentStart(parent ToolCall, name, prompt string, background bool) {
 	defer a.tellInput() // without mu, as the box may wait for it
+	run := &subRun{
+		name: name, label: parent.Label, at: callKey{stepKey{parent.Agent, parent.Step}, parent.Index},
+		started: a.now(), open: map[callKey]int{}, background: background,
+	}
+	if background {
+		a.keepRun(run, prompt)
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.subs[name] != nil {
 		return
 	}
-	run := &subRun{
-		name: name, label: parent.Label, at: callKey{stepKey{parent.Agent, parent.Step}, parent.Index},
-		started: a.now(), open: map[callKey]int{}, background: background,
-	}
+	a.keepRun(run, prompt)
 	a.subs[name] = run
+	a.byParent[run.at] = run
+	a.live = inCallOrder(a.live, run)
+	a.clearLocked()
+	a.drawLocked()
+}
+
+// keepRun lists run, whose conversation goes on when it was resumed.
+func (a *Activity) keepRun(run *subRun, prompt string) {
 	a.runsMu.Lock()
-	if i := slices.IndexFunc(a.runs, func(r *subRun) bool { return r.name == name }); i >= 0 {
-		// It was resumed: the conversation goes on.
+	defer a.runsMu.Unlock()
+	if i := slices.IndexFunc(a.runs, func(r *subRun) bool { return r.name == run.name }); i >= 0 {
 		run.items, run.cutItems = a.runs[i].items, a.runs[i].cutItems
 		a.runs = slices.Delete(a.runs, i, i+1)
 	}
 	run.add(runItem{kind: runTold, text: prompt})
 	a.runs = inCallOrder(a.runs, run)
-	a.runsMu.Unlock()
-	if background {
-		return
+}
+
+// inBackground calls change with the running background sub-agent called name
+// and reports whether there is one.
+func (a *Activity) inBackground(name string, change func(run *subRun)) bool {
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	run := a.runLocked(name)
+	if run == nil || !run.background || !run.ended.IsZero() {
+		return false
 	}
-	a.byParent[run.at] = run
-	a.live = inCallOrder(a.live, run)
+	change(run)
+	return true
+}
+
+// changeRunLocked changes a sub-agent that has a block, and draws it.
+func (a *Activity) changeRunLocked(change func()) {
+	a.runsMu.Lock()
+	change()
+	a.runsMu.Unlock()
 	a.clearLocked()
 	a.drawLocked()
 }
@@ -148,59 +176,43 @@ func (a *Activity) SubagentTokens(name string, tokens int) {
 // why it has none. Its block stays until the call that ran it is done.
 func (a *Activity) SubagentEnd(name, final, failure string) {
 	defer a.tellInput()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	run := a.subs[name]
-	if run == nil {
+	end := func(run *subRun) { run.ended, run.final, run.failure = a.now(), final, failure }
+	if a.inBackground(name, func(run *subRun) { end(run); a.dropOldRunsLocked() }) {
 		return
 	}
-	a.runsMu.Lock()
-	run.ended, run.final, run.failure = a.now(), final, failure
-	a.runsMu.Unlock()
-	if run.background {
-		a.endRunLocked(run)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if run := a.subs[name]; run != nil {
+		a.runsMu.Lock()
+		defer a.runsMu.Unlock()
+		end(run)
 	}
 }
 
 func (a *Activity) tellInput() {
-	a.mu.Lock()
+	a.runsMu.Lock()
 	changed := a.agentsChanged
-	a.mu.Unlock()
+	a.runsMu.Unlock()
 	if changed != nil {
 		changed()
 	}
 }
 
-// startRunCallLocked and endRunCallLocked follow a tool call of a sub-agent.
-func (a *Activity) startRunCallLocked(run *subRun, key callKey, label string) {
-	a.runsMu.Lock()
-	call := &subCall{label: label, started: a.now()}
+func (run *subRun) startCall(key callKey, label string, now time.Time) {
+	call := &subCall{label: label, started: now}
 	run.open[key] = len(run.calls)
 	run.calls = append(run.calls, call)
 	run.add(runItem{kind: runCall, call: call})
-	a.runsMu.Unlock()
-	a.redrawRunLocked(run)
 }
 
-func (a *Activity) endRunCallLocked(run *subRun, key callKey, c ToolCall, result string, isError bool) {
-	a.runsMu.Lock()
+func (run *subRun) endCall(key callKey, c ToolCall, result string, isError bool, now time.Time) {
 	if i, ok := run.open[key]; ok {
 		delete(run.open, key)
 		call := run.calls[i]
 		call.label, call.done, call.result = c.Label, true, result
-		call.took = a.now().Sub(call.started)
+		call.took = now.Sub(call.started)
 		call.outcome = outcomeOf(c, isError)
 	}
-	a.runsMu.Unlock()
-	a.redrawRunLocked(run)
-}
-
-func (a *Activity) redrawRunLocked(run *subRun) {
-	if run.background {
-		return
-	}
-	a.clearLocked()
-	a.drawLocked()
 }
 
 func outcomeOf(c ToolCall, isError bool) toolOutcome {
@@ -224,6 +236,18 @@ func (a *Activity) endRunLocked(run *subRun) string {
 		}
 	}
 	clear(run.open)
+	a.dropOldRunsLocked()
+	a.runsMu.Unlock()
+	delete(a.subs, run.name)
+	if a.byParent[run.at] == run {
+		delete(a.byParent, run.at)
+	}
+	a.live = slices.DeleteFunc(a.live, func(r *subRun) bool { return r == run })
+	return a.subEntry(run, a.expanded)
+}
+
+// dropOldRunsLocked needs runsMu.
+func (a *Activity) dropOldRunsLocked() {
 	over := -maxEndedRuns
 	for _, r := range a.runs {
 		if !r.ended.IsZero() {
@@ -237,13 +261,6 @@ func (a *Activity) endRunLocked(run *subRun) string {
 		}
 		return drop
 	})
-	a.runsMu.Unlock()
-	delete(a.subs, run.name)
-	if a.byParent[run.at] == run {
-		delete(a.byParent, run.at)
-	}
-	a.live = slices.DeleteFunc(a.live, func(r *subRun) bool { return r == run })
-	return a.subEntry(run, a.expanded)
 }
 
 // agentRow is a sub-agent in the list under the input box.

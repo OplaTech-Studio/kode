@@ -349,6 +349,7 @@ func TestAFinishedChecklistStaysAwayFromTheNextTurn(t *testing.T) {
 	r.typeKeys(t, "\x14")
 	r.waitScreen(t, "and hides it", hidden)
 	r.typeKeys(t, "\x14")
+	r.waitScreen(t, "ctrl+t shows it again", shows("Todos (2/2)"))
 	a.Finish()
 
 	a.Thinking(1)

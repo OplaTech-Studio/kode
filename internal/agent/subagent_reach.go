@@ -116,7 +116,8 @@ type childOutcome struct {
 }
 
 // runTurns runs the turn of a sub-agent and then one for each message the user
-// sent it too late for the turn before.
+// sent it too late for the turn before. The agent that started it gets the
+// answers of all of them: the first is the one it asked for.
 func (s *SubagentExecutor) runTurns(parent context.Context, loop *Loop, name, prompt string, hooks TurnHooks) (out childOutcome, err error) {
 	ctx := s.running.start(parent, name)
 	defer s.running.end(name)
@@ -125,14 +126,26 @@ func (s *SubagentExecutor) runTurns(parent context.Context, loop *Loop, name, pr
 		out.told = append(out.told, said...)
 		return said
 	}
+	answers := "" // of the turns before this one
 	for steps := 0; ; {
-		out.TurnOutcome, err = loop.RunTurn(ctx, prompt, hooks)
-		steps += out.Steps
-		out.Steps = steps
-		if err != nil && parent.Err() == nil && errors.Is(context.Cause(ctx), errStoppedByUser) {
-			out.stopped = true
+		var turn TurnOutcome
+		turn, err = loop.RunTurn(ctx, prompt, hooks)
+		steps += turn.Steps
+		out.stopped = err != nil && parent.Err() == nil && errors.Is(context.Cause(ctx), errStoppedByUser)
+		switch {
+		case answers != "" && (out.stopped || err != nil && parent.Err() == nil):
+			// It had answered; only what the user asked on top is missing.
+			out.stopped = false
+			answers += "[it did not get to answer what the user told it last]"
+			out.FinalMessage.Content, out.Steps = answers, steps
+			return out, nil
+		case out.stopped:
+			out.TurnOutcome = turn
+			out.Steps = steps
 			return out, nil
 		}
+		out.TurnOutcome = turn
+		out.FinalMessage.Content, out.Steps = answers+turn.FinalMessage.Content, steps
 		if err != nil || out.StoppedByUser {
 			return out, err
 		}
@@ -141,6 +154,7 @@ func (s *SubagentExecutor) runTurns(parent context.Context, loop *Loop, name, pr
 			return out, nil
 		}
 		out.told = append(out.told, said...)
+		answers = strings.TrimSpace(out.FinalMessage.Content) + "\n\n"
 		prompt = strings.Join(said, "\n\n")
 	}
 }

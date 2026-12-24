@@ -36,6 +36,9 @@ func newAgentRig(t *testing.T) *agentRig {
 		r.acts = append(r.acts, what)
 		return name != r.gone
 	}
+	r.ed.mu.Lock()
+	r.ed.commands = func() []SlashItem { return []SlashItem{{Name: "help"}} }
+	r.ed.mu.Unlock()
 	r.ed.SetAgentControl(
 		func(name, text string) bool { return act("tell "+name+": "+text, name) },
 		func(name string) bool { return act("stop "+name, name) },
@@ -143,11 +146,46 @@ func TestMessageToAnEndedSubagentStaysInTheBox(t *testing.T) {
 	r.typeKeys(t, "and then?\r")
 	r.waitText(t, "kode, which can follow up with it")
 	r.waitText(t, "> and then?")
-	r.typeKeys(t, "\x15/help\r") // a command is for kode, not for a sub-agent
-	r.waitText(t, "only text can go to a sub-agent")
-	if r.queued() != 0 {
-		t.Error("the command was queued")
+	r.typeKeys(t, "\x15/help\r") // a command is for kode, where its output shows
+	r.waitText(t, "what kode said")
+	if r.queued() != 1 {
+		t.Error("the command was not queued")
 	}
+}
+
+// A dialog holds the output lock until the user answers it; a task in the
+// background has to go on meanwhile.
+func TestABackgroundSubagentDoesNotWaitForADialog(t *testing.T) {
+	t.Parallel()
+	a := NewActivity(NewRenderer(io.Discard, NewStyles(true)), false, nil)
+	release := a.hold()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		a.SubagentStart(taskCall(0, "Slow check"), "task-1", "look", true)
+		call := ToolCall{Agent: "task-1", Label: "read_file a.go", Step: 1, Count: 1}
+		a.Start(call)
+		a.SubagentTokens("task-1", 10)
+		a.SubagentSaid("task-1", "reading")
+		a.Done(call, "", false)
+		a.SubagentEnd("task-1", "fine", "")
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Error("it waits for the dialog")
+	}
+	release()
+}
+
+func TestTokensOfARunningSubagentAreCountedWhileItIsDrawn(t *testing.T) {
+	t.Parallel()
+	r := newAgentRig(t)
+	for i := range 60 { // the spinner draws meanwhile, and the race detector watches
+		r.a.SubagentTokens("task-1", i)
+		time.Sleep(5 * time.Millisecond)
+	}
+	r.waitText(t, "59 tokens")
 }
 
 // The question of an agent must be read and answered wherever the user looks.

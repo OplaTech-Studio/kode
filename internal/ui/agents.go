@@ -99,7 +99,16 @@ func (e *Editor) closeAgents() {
 // agentKeyLocked handles the keys of the panel and reports whether ev was one.
 func (s *editSession) agentKeyLocked(ev inputEvent) bool {
 	p := &s.editor.agents
-	if s.transient || s.search != nil || s.showKeys || s.menuOpen() {
+	if s.transient || s.search != nil || s.showKeys {
+		return false
+	}
+	if p.view != "" && s.forKodeLocked(ev) {
+		// What it does shows in kode's conversation.
+		p.view = ""
+		s.editor.showAgentsLocked()
+		return false
+	}
+	if s.menuOpen() {
 		return false
 	}
 	empty := len(s.clusters) == 0 && !s.bash && s.taken.seq == 0
@@ -124,6 +133,15 @@ func (s *editSession) agentKeyLocked(ev inputEvent) bool {
 	}
 	s.editor.showAgentsLocked()
 	return true
+}
+
+// forKodeLocked reports whether ev acts on kode whatever is shown: sending a
+// command or a bash line, and the keys that print or pin something there.
+func (s *editSession) forKodeLocked(ev inputEvent) bool {
+	if ev.kind == keyEnter {
+		return s.bash && !s.blankLocked() || strings.HasPrefix(strings.Join(s.clusters, ""), "/")
+	}
+	return ev.kind == keyCtrlO || ev.kind == keyCtrlT
 }
 
 func (s *editSession) agentListKeyLocked(ev inputEvent) bool {

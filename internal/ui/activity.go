@@ -75,6 +75,8 @@ type Activity struct {
 	runsMu   sync.Mutex
 	runs     []*subRun
 	thoughts []string
+	// agentsChanged tells the input box that a sub-agent started or ended.
+	agentsChanged func()
 
 	// todos holds the main agent's current checklist; pendingTodoText queues
 	// a changed classic checklist to print right under the active tool entry.
@@ -89,8 +91,6 @@ type Activity struct {
 	// aboveInput prints a line above the input box, if kode waits there for
 	// the user; set by setInput.
 	aboveInput func(text string) bool
-	// agentsChanged tells the input box that a sub-agent started or ended.
-	agentsChanged func()
 }
 
 // activityPhase is what the turn is doing, for the status zone.
@@ -153,7 +153,10 @@ func (a *Activity) SetHeight(height func() int) {
 func (a *Activity) setInput(e *Editor) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.aboveInput, a.agentsChanged = e.printAbove, e.RefreshFooter
+	a.aboveInput = e.printAbove
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	a.agentsChanged = e.RefreshFooter
 }
 
 // AttachPet shows p beside the status line. A nil pet shows the line alone.
@@ -191,11 +194,14 @@ func (a *Activity) Streaming() {
 
 // Start marks c as running. A call of a running sub-agent joins its block.
 func (a *Activity) Start(c ToolCall) {
+	key := callKey{stepKey{c.Agent, c.Step}, c.Index}
+	if a.inBackground(c.Agent, func(run *subRun) { run.startCall(key, c.Label, a.now()) }) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	key := callKey{stepKey{c.Agent, c.Step}, c.Index}
 	if run := a.subs[c.Agent]; run != nil {
-		a.startRunCallLocked(run, key, c.Label)
+		a.changeRunLocked(func() { run.startCall(key, c.Label, a.now()) })
 		return
 	}
 	a.beginLocked()
@@ -252,12 +258,15 @@ func (a *Activity) Detail(text string) {
 // the same step have finished too. A sub-agent's call only updates its block;
 // the call that ran a sub-agent prints the sub-agent's totals.
 func (a *Activity) Done(c ToolCall, result string, isError bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	sk := stepKey{c.Agent, c.Step}
 	key := callKey{sk, c.Index}
+	if a.inBackground(c.Agent, func(run *subRun) { run.endCall(key, c, result, isError, a.now()) }) {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if run := a.subs[c.Agent]; run != nil {
-		a.endRunCallLocked(run, key, c, result, isError)
+		a.changeRunLocked(func() { run.endCall(key, c, result, isError, a.now()) })
 		return
 	}
 	elapsed := time.Duration(-1)
