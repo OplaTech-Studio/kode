@@ -387,3 +387,28 @@ func TestAConversationThatIsOpenStaysWhereItIs(t *testing.T) {
 		t.Errorf("%d marks are left, %v", len(left), err)
 	}
 }
+
+// A terminal can go away in the middle of a paste. What the next one types is not
+// the rest of it.
+func TestAPasteEndsWithTheTerminalItCameFrom(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	r.waitState(id, fleet.Completed)
+	a := r.attach(id)
+	waitForOutput(t, a.seen, "Did: begin")
+	a.typed <- "\x1b[200~half a paste\nand more"
+	time.Sleep(300 * time.Millisecond)
+	if row := r.row(id); row.State != fleet.Completed {
+		t.Errorf("a paste was sent: %s", row.Summary)
+	}
+	a.goes()
+	a.leaves()
+	r.wait(id, "left alone", func(row fleet.Session) bool { return row.AttachedBy == "" })
+	a = r.attach(id)
+	waitForOutput(t, a.seen, "half a paste")
+	a.typed <- " typed later\r"
+	r.waitAsked("half a paste\nand more typed later")
+	a.typed <- pressLeft
+	a.leaves()
+}

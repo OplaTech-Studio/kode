@@ -314,6 +314,7 @@ func TestALateAnswerNamesItsQuestion(t *testing.T) {
 // attached is a user at a terminal that shows a session.
 type attached struct {
 	t     *testing.T
+	goes  context.CancelFunc // the terminal is closed
 	typed chan string
 	seen  *lockedTestBuf
 	left  chan error
@@ -325,9 +326,10 @@ func (r *fleetRig) attach(id string) *attached {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	a := &attached{t: r.t, typed: make(chan string), seen: &lockedTestBuf{}, left: make(chan error, 1)}
+	ctx, goes := context.WithCancel(r.t.Context())
+	a := &attached{t: r.t, goes: goes, typed: make(chan string), seen: &lockedTestBuf{}, left: make(chan error, 1)}
 	go func() {
-		_, err := fleet.Attach(r.t.Context(), row, fleet.Screen{
+		_, err := fleet.Attach(ctx, row, fleet.Screen{
 			Name: "a test", Out: a.seen, Size: func() (int, int) { return 100, 30 },
 			Read: func(ctx context.Context, p []byte) (int, error) {
 				select {

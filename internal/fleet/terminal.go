@@ -123,6 +123,10 @@ func (t *Terminal) feed(p []byte) {
 // size of the terminal when it gets a key, whatever it is.
 func (t *Terminal) Nudge() { t.feed([]byte("\x1b[99~")) }
 
+// EndPaste ends a paste that the terminal before may have left open when it went
+// away. Otherwise it is no key.
+func (t *Terminal) EndPaste() { t.feed([]byte("\x1b[201~")) }
+
 func (t *Terminal) resize(to size) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

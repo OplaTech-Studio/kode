@@ -852,6 +852,7 @@ func (b *bgSession) onAttached(by string) {
 		return // it is not drawn yet
 	}
 	r.editor.Redraw()
+	b.term.EndPaste()
 	b.term.Nudge()
 	if work.turns > 0 {
 		recap := fmt.Sprintf("while you were away, for %s: %d %s, %d tool %s · ← goes back", time.Since(work.since).Round(time.Second),
