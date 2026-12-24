@@ -283,6 +283,22 @@ Start from [`application-config/config.example.yaml`](application-config/config.
 
 A cloned repository therefore cannot change your provider, read your API key, widen your allow rules or turn on remote sync.
 
+A provider speaks the OpenAI chat completions API unless `protocol` says otherwise. For Azure OpenAI, add this to `~/.kode/config.yaml` and put the key in `~/.kode/.env` as `KODE_AZURE_API_KEY`:
+
+```yaml
+providers:
+  azure:
+    protocol: azure
+    base_url: "https://my-resource.openai.azure.com"
+    api_key_env: "KODE_AZURE_API_KEY"
+    # api_version: "2024-10-21" # only for the older API; without it kode uses the v1 API
+models:
+  main:
+    provider: azure
+    model: my-gpt-deployment # the name of your deployment
+    context_window: 128000
+```
+
 Environment overrides:
 
 | Variable | Effect |

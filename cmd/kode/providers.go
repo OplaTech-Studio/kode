@@ -16,6 +16,7 @@ import (
 // protocolClients makes the model client of each protocol kode speaks.
 var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) llm.Client{
 	config.ProtocolOpenAI: newOpenAIClient,
+	config.ProtocolAzure:  newOpenAIClient,
 }
 
 func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
@@ -23,6 +24,7 @@ func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
 		Endpoint:      e,
 		SendReasoning: p.SendReasoning == "always",
 		CacheMode:     llm.CacheMode(p.CacheMode),
+		APIVersion:    p.APIVersion,
 	})
 }
 

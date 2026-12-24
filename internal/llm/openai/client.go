@@ -1,5 +1,5 @@
 // Package openai implements llm.Client over standard OpenAI-compatible HTTP/SSE
-// endpoints without external vendor SDK dependencies.
+// endpoints, Azure OpenAI included, without external vendor SDK dependencies.
 package openai
 
 import (
@@ -11,8 +11,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
@@ -27,6 +29,8 @@ type Options struct {
 	// SendReasoning replays reasoning_content on every assistant message when
 	// true and never when false, so a sent message never changes bytes later.
 	SendReasoning bool
+	// APIVersion picks the older API of Azure; see config.ProviderConfig.
+	APIVersion string
 }
 
 // Client speaks /chat/completions (streaming SSE) and /embeddings over httpclient.
@@ -34,6 +38,7 @@ type Client struct {
 	endpoint      *stream.Endpoint
 	cacheMode     llm.CacheMode
 	sendReasoning bool
+	apiVersion    string
 }
 
 // NewClient constructs an OpenAI-compatible Client.
@@ -42,13 +47,35 @@ func NewClient(opts Options) *Client {
 		endpoint:      stream.New(opts.Endpoint),
 		cacheMode:     opts.CacheMode,
 		sendReasoning: opts.SendReasoning,
+		apiVersion:    opts.APIVersion,
 	}
+}
+
+func (c *Client) isAzure() bool { return c.endpoint.Protocol == config.ProtocolAzure }
+
+// url is where path, such as /chat/completions, is for model. On Azure the
+// model is the name of a deployment. The v1 API takes it in the body, as OpenAI
+// does, and the older one in the URL, next to a version of the API.
+func (c *Client) url(path, model string) string {
+	base := c.endpoint.BaseURL
+	if !c.isAzure() {
+		return base + path
+	}
+	base = strings.TrimSuffix(base, "/openai/v1") // the URL that Azure shows ends in it
+	if c.apiVersion == "" {
+		return base + "/openai/v1" + path
+	}
+	return base + "/openai/deployments/" + url.PathEscape(model) + path + "?api-version=" + url.QueryEscape(c.apiVersion)
 }
 
 // header holds the key as the endpoint takes it.
 func (c *Client) header() http.Header {
 	h := http.Header{}
-	if key := c.endpoint.APIKey; !key.IsEmpty() {
+	switch key := c.endpoint.APIKey; {
+	case key.IsEmpty():
+	case c.isAzure():
+		h.Set("Api-Key", key.Value())
+	default:
 		h.Set("Authorization", "Bearer "+key.Value())
 	}
 	return h
@@ -64,7 +91,7 @@ func (c *Client) chatRequest(ctx context.Context, req llm.ChatRequest) (*http.Re
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := stream.Post(ctx, c.endpoint.BaseURL+"/chat/completions", "text/event-stream", c.header(), payload)
+	httpReq, err := stream.Post(ctx, c.url("/chat/completions", req.Model), "text/event-stream", c.header(), payload)
 	if err != nil {
 		return nil, fmt.Errorf("build chat request: %w", err)
 	}
@@ -154,7 +181,7 @@ func (c *Client) EmbedWithUsage(ctx context.Context, model string, inputs []stri
 		Usage *wireUsage `json:"usage"`
 	}
 	err = c.endpoint.Embed(ctx, model, &respPayload, func(ctx context.Context) (*http.Request, error) {
-		req, err := stream.Post(ctx, c.endpoint.BaseURL+"/embeddings", "application/json", c.header(), encoded)
+		req, err := stream.Post(ctx, c.url("/embeddings", model), "application/json", c.header(), encoded)
 		if err != nil {
 			return nil, fmt.Errorf("build embeddings request: %w", err)
 		}

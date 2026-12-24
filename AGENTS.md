@@ -31,7 +31,7 @@ internal/
   textutil/                     stdlib-only string helpers shared across packages (UTF-8-safe byte truncation)
   llm/                          provider-neutral chat and embedding contracts, model router, spend and failover
     stream/                     what every model protocol shares: retry, idle watchdog, size limits, provider errors
-    openai/                     llm.Client over OpenAI-compatible HTTP/SSE endpoints
+    openai/                     llm.Client over OpenAI-compatible HTTP/SSE endpoints and Azure OpenAI
   ui/                           ONLY internal package permitted to write to terminal output
   tools/                        *os.Root workspace tools, multi-agent write locks, native YAML hooks
   agent/                        frozen prefix snapshot, ReAct loop, shell AST permissions, 60%/80% budget

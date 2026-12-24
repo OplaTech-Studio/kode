@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -24,6 +25,9 @@ const (
 // provider adds (context length, prices, image input) is used only when it
 // parses to a sane value.
 func (c *Client) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
+	if c.isAzure() {
+		return nil, errors.New("deployments are not listed by Azure; the model is the name of yours")
+	}
 	data, err := c.endpoint.ListModels(ctx, c.endpoint.BaseURL+"/models", c.header())
 	if err != nil {
 		return nil, err
