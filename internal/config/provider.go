@@ -84,6 +84,38 @@ type ProviderConfig struct {
 	// KeyFromEnv is set when APIKey came from the process environment rather
 	// than ~/.kode/.env, which /provider reports and cannot change.
 	KeyFromEnv bool `yaml:"-"`
+	// AWS signs the requests of a Bedrock provider that has no APIKey.
+	AWS AWSCredentials `yaml:"-"`
+}
+
+// AWSCredentials are an access key of AWS. The session token is there only when
+// the key is temporary.
+type AWSCredentials struct {
+	AccessKeyID, SecretAccessKey, SessionToken Secret
+}
+
+var awsCredentialEnvs = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}
+
+// awsCredentials returns those of the first source that has a whole key. They
+// are never put together from two: AWS refuses a session token next to the key
+// of another session.
+func awsCredentials(sources ...EnvLookupFunc) AWSCredentials {
+	for _, lookup := range sources {
+		var found [3]Secret
+		for i, name := range awsCredentialEnvs {
+			v, _ := lookup(name)
+			found[i] = NewSecret(v)
+		}
+		if !found[0].IsEmpty() && !found[1].IsEmpty() {
+			return AWSCredentials{AccessKeyID: found[0], SecretAccessKey: found[1], SessionToken: found[2]}
+		}
+	}
+	return AWSCredentials{}
+}
+
+// Secrets returns what the requests of p are authorized with.
+func (p ProviderConfig) Secrets() []Secret {
+	return slices.DeleteFunc([]Secret{p.APIKey, p.AWS.AccessKeyID, p.AWS.SecretAccessKey, p.AWS.SessionToken}, Secret.IsEmpty)
 }
 
 // mergeProvider returns over with what it leaves out taken from base. The base
@@ -107,6 +139,9 @@ func mergeProvider(base, over ProviderConfig) ProviderConfig {
 func (p ProviderConfig) withDefaults() ProviderConfig {
 	p.Protocol = cmp.Or(p.Protocol, ProtocolOpenAI)
 	p.BaseURL = cmp.Or(p.BaseURL, p.defaultBaseURL())
+	if p.Protocol == ProtocolBedrock {
+		p.APIKeyEnv = cmp.Or(p.APIKeyEnv, "AWS_BEARER_TOKEN_BEDROCK") // the name AWS gives it
+	}
 	p.CacheMode = cmp.Or(p.CacheMode, "none")
 	p.Timeout = cmp.Or(p.Timeout, defaultProviderTimeout)
 	p.IdleTimeout = cmp.Or(p.IdleTimeout, defaultIdleTimeout)

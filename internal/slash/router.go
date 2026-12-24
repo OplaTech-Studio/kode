@@ -751,6 +751,8 @@ func (r *Router) providerDoctorLines() []string {
 				mark = "[warn]"
 			}
 			lines = append(lines, fmt.Sprintf("  %s provider %s: %s, %s", mark, name, redactURL(p.BaseURL), r.signInStatus()))
+		case !p.AWS.AccessKeyID.IsEmpty():
+			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, AWS access key, cache %s", name, redactURL(p.BaseURL), p.CacheMode))
 		case p.APIKey.IsEmpty():
 			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set", name, redactURL(p.BaseURL), p.KeySource()))
 		default:

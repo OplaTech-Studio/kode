@@ -200,3 +200,59 @@ func TestASignInNeedsNoOnboarding(t *testing.T) {
 		t.Error("a provider with a sign-in asks for a key")
 	}
 }
+
+// The three AWS variables belong together: a session token next to the key of
+// another source is refused by AWS in a way that says nothing about the cause.
+func TestBedrockCredentials(t *testing.T) {
+	t.Parallel()
+	long := map[string]string{"AWS_ACCESS_KEY_ID": "AKIALONG", "AWS_SECRET_ACCESS_KEY": "long-secret"}
+	temporary := map[string]string{"AWS_ACCESS_KEY_ID": "ASIATEMP", "AWS_SECRET_ACCESS_KEY": "temp-secret", "AWS_SESSION_TOKEN": "temp-token"}
+	bearer := map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "bedrock-key"}
+	for _, tc := range []struct {
+		name, provider string
+		dotEnv, env    map[string]string
+		wantKey        string
+		wantAWS        []string // access key ID, secret access key, session token
+	}{
+		{name: "nothing", provider: "protocol: bedrock, region: r"},
+		{name: "a Bedrock API key wins", provider: "protocol: bedrock, region: r", dotEnv: bearer, env: temporary, wantKey: "bedrock-key"},
+		{name: "a key of its own", provider: "protocol: bedrock, region: r, api_key_env: K", env: map[string]string{"K": "own"}, wantKey: "own"},
+		{name: "temporary", provider: "protocol: bedrock, region: r", env: temporary, wantAWS: []string{"ASIATEMP", "temp-secret", "temp-token"}},
+		{name: "from ~/.kode/.env", provider: "protocol: bedrock, region: r", dotEnv: long, wantAWS: []string{"AKIALONG", "long-secret", ""}},
+		{name: "never mixed", provider: "protocol: bedrock, region: r", dotEnv: temporary, env: long, wantAWS: []string{"AKIALONG", "long-secret", ""}},
+		{name: "half a key is none", provider: "protocol: bedrock, region: r", env: map[string]string{"AWS_ACCESS_KEY_ID": "AKIALONG", "AWS_SESSION_TOKEN": "t"}},
+		{name: "another protocol", provider: "protocol: anthropic", env: temporary},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			var dotEnv strings.Builder
+			for k, v := range tc.dotEnv {
+				dotEnv.WriteString("export " + k + "=" + v + "\n") // as aws configure export-credentials prints it
+			}
+			for name, body := range map[string]string{"config.yaml": "providers: {other: {" + tc.provider + "}}\n", ".env": dotEnv.String()} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, err := config.Load(
+				config.WithGlobalConfigPath(filepath.Join(dir, "config.yaml")),
+				config.WithDotEnvPath(filepath.Join(dir, ".env")),
+				config.WithEnvLookup(func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := config.ProviderConfig{APIKey: config.NewSecret(tc.wantKey)}
+			if tc.wantAWS != nil {
+				want.AWS = config.AWSCredentials{
+					AccessKeyID: config.NewSecret(tc.wantAWS[0]), SecretAccessKey: config.NewSecret(tc.wantAWS[1]), SessionToken: config.NewSecret(tc.wantAWS[2]),
+				}
+			}
+			got := cfg.Providers["other"]
+			if got.APIKey != want.APIKey || got.AWS != want.AWS {
+				t.Errorf("key = %q, AWS = %q %q %q", got.APIKey.Value(), got.AWS.AccessKeyID.Value(), got.AWS.SecretAccessKey.Value(), got.AWS.SessionToken.Value())
+			}
+		})
+	}
+}

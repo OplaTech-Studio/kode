@@ -665,8 +665,11 @@ func Load(opts ...Option) (Config, error) {
 	for name, p := range cfg.Providers {
 		if _, ok := o.lookupEnv(p.APIKeyEnv); ok && p.APIKeyEnv != "" {
 			p.KeyFromEnv = true
-			cfg.Providers[name] = p
 		}
+		if p.Protocol == ProtocolBedrock && p.APIKey.IsEmpty() {
+			p.AWS = awsCredentials(o.lookupEnv, func(k string) (string, bool) { v, ok := dotEnv[k]; return v, ok })
+		}
+		cfg.Providers[name] = p
 	}
 	return cfg, nil
 }

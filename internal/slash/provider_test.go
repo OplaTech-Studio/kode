@@ -746,3 +746,36 @@ func TestSlashProviderOffersNoKeyForVertex(t *testing.T) {
 		}
 	}
 }
+
+func TestProviderSignedWithAnAWSAccessKeyIsNotMissingAKey(t *testing.T) {
+	t.Parallel()
+	bedrock := config.ProviderConfig{
+		Protocol: config.ProtocolBedrock, BaseURL: "https://bedrock-runtime.us-east-1.amazonaws.com", APIKeyEnv: "AWS_BEARER_TOKEN_BEDROCK", CacheMode: "none",
+	}
+	signed := bedrock
+	signed.AWS = config.AWSCredentials{AccessKeyID: config.NewSecret("ASIAX"), SecretAccessKey: config.NewSecret("aws-secret")}
+	router := slash.NewRouter(slash.Options{
+		Models: newTestLLMRouter(t, true), Session: &fakeSession{},
+		Config: config.Config{Providers: map[string]config.ProviderConfig{"missing": bedrock, "signed": signed}},
+	})
+	for command, want := range map[string][]string{
+		"/doctor": {
+			"[warn] provider missing: https://bedrock-runtime.us-east-1.amazonaws.com, api key AWS_BEARER_TOKEN_BEDROCK is not set",
+			"[ok] provider signed: https://bedrock-runtime.us-east-1.amazonaws.com, AWS access key, cache none",
+		},
+		"/provider": {"· no key", "· AWS access key"},
+	} {
+		res, err := router.Dispatch(context.Background(), command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, line := range want {
+			if !strings.Contains(res.Output, line) {
+				t.Errorf("%s is without %q:\n%s", command, line, res.Output)
+			}
+		}
+		if strings.Contains(res.Output, "ASIAX") || strings.Contains(res.Output, "aws-secret") {
+			t.Errorf("%s shows a credential:\n%s", command, res.Output)
+		}
+	}
+}

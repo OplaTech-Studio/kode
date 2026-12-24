@@ -87,6 +87,8 @@ func (r *Router) keyStatus(p config.ProviderConfig) string {
 		return "no credentials file"
 	case p.Protocol == config.ProtocolVertex:
 		return "credentials file"
+	case !p.AWS.AccessKeyID.IsEmpty():
+		return "AWS access key"
 	case p.APIKey.IsEmpty():
 		return "no key"
 	case p.KeyFromEnv:
