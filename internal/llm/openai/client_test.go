@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -398,6 +399,36 @@ func TestEphemeralBlocksCacheModeCapsAtFourBreakpoints(t *testing.T) {
 	}
 }
 
+// A step of many parallel calls adds more blocks than a provider looks back, so
+// the place where the last request ended is marked next to the newest message.
+func TestEphemeralBlocksMarkWhereTheLastRequestEnded(t *testing.T) {
+	t.Parallel()
+	srv, bodies := sseServer(t, `{"choices":[{"delta":{"content":"ok"}}]}`)
+	calls := llm.Message{Role: llm.RoleAssistant, Content: "reading"}
+	history := []llm.Message{{Role: llm.RoleSystem, Content: "sys"}, {Role: llm.RoleUser, Content: "question"}}
+	var results []llm.Message
+	for i := range 25 {
+		id := fmt.Sprint("c", i)
+		calls.ToolCalls = append(calls.ToolCalls, llm.ToolCall{ID: id, Name: "t1", Arguments: "{}"})
+		results = append(results, llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: fmt.Sprint("result ", i)})
+	}
+	history = append(append(history, calls), results...)
+	_, err := openai.NewClient(openai.Options{BaseURL: srv.URL, CacheMode: llm.CacheModeEphemeralBlocks}).StreamChat(context.Background(),
+		llm.ChatRequest{Model: "m", Messages: history, Tools: []llm.ToolSpec{{Name: "t1", Parameters: json.RawMessage(`{"type":"object"}`)}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := (*bodies)[0]
+	for _, want := range []string{"sys", "question", "result 24"} {
+		if !strings.Contains(body, `"text":"`+want+`","cache_control":{"type":"ephemeral"}`) {
+			t.Errorf("%q is not marked: %s", want, body)
+		}
+	}
+	if n := strings.Count(body, `"cache_control"`); n != 4 {
+		t.Errorf("%d marks, want 4", n)
+	}
+}
+
 // sseServer answers every chat request with frames and records each request body.
 func sseServer(t *testing.T, frames ...string) (*httptest.Server, *[]string) {
 	t.Helper()
@@ -638,7 +669,7 @@ func TestStreamChatToolCallIDsAreUniqueAcrossResponses(t *testing.T) {
 	}
 }
 
-func TestEphemeralRollingBreakpointLandsOnLatestToolResult(t *testing.T) {
+func TestEphemeralRollingBreakpointsFollowTheToolResults(t *testing.T) {
 	t.Parallel()
 
 	srv, bodies := sseServer(t, `{"choices":[{"delta":{"content":"ok"}}]}`)
@@ -648,16 +679,17 @@ func TestEphemeralRollingBreakpointLandsOnLatestToolResult(t *testing.T) {
 		{Role: llm.RoleUser, Content: "u1"},
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "read_file", Arguments: "{}"}}},
 		{Role: llm.RoleTool, ToolCallID: "c1", Content: "file body"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c2", Name: "read_file", Arguments: "{}"}}},
+		{Role: llm.RoleTool, ToolCallID: "c2", Content: "other body"},
 	}
 	if _, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: "m", Messages: msgs}, nil); err != nil {
 		t.Fatalf("StreamChat: %v", err)
 	}
-	wire := wireMessages(t, (*bodies)[0])
-	if !strings.Contains(string(wire[3]), `"cache_control"`) {
-		t.Errorf("tool message = %s, want the rolling cache breakpoint on it", wire[3])
-	}
-	if strings.Contains(string(wire[1]), `"cache_control"`) {
-		t.Errorf("user message = %s, want no breakpoint once a later tool result exists", wire[1])
+	for i, m := range wireMessages(t, (*bodies)[0]) {
+		// The system prompt, the end of the last request and the newest result.
+		if got, want := strings.Contains(string(m), `"cache_control"`), i == 0 || i == 3 || i == 5; got != want {
+			t.Errorf("message %d has a breakpoint: %v, want %v: %s", i, got, want, m)
+		}
 	}
 }
 

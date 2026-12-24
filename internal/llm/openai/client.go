@@ -322,24 +322,9 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 		tools[i] = wt
 	}
 
-	breakpointIdx := make(map[int]bool)
+	var breakpointIdx map[int]bool
 	if ephemeral {
-		for i, m := range req.Messages {
-			if m.Role == llm.RoleSystem && m.Content != "" && usedHints < maxEphemeralCacheHints-1 {
-				breakpointIdx[i] = true
-				usedHints++
-			}
-		}
-		// Place one rolling breakpoint on the last non-system message with non-empty
-		// text, tool results included (their content takes text blocks too), so a
-		// long tool loop caches up to its latest step and not only to the prompt.
-		for i := len(req.Messages) - 1; i >= 0 && usedHints < maxEphemeralCacheHints; i-- {
-			m := req.Messages[i]
-			if m.Role != llm.RoleSystem && m.Content != "" {
-				breakpointIdx[i] = true
-				break
-			}
-		}
+		breakpointIdx = cacheBreakpoints(req.Messages, maxEphemeralCacheHints-usedHints)
 	}
 
 	msgs := make([]wireMessage, len(req.Messages))
@@ -399,6 +384,33 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 		return nil, fmt.Errorf("marshal chat request: %w", err)
 	}
 	return encoded, nil
+}
+
+// cacheBreakpoints picks the messages after which the provider caches, at most
+// left of them: the system messages, the last message, so that a long tool loop
+// caches up to its latest step, and the one where the last request ended. A
+// provider looks only some 20 blocks back from a breakpoint for what it has
+// cached, and a step may add more.
+func cacheBreakpoints(messages []llm.Message, left int) map[int]bool {
+	picked := make(map[int]bool)
+	for i, m := range messages {
+		if m.Role == llm.RoleSystem && m.Content != "" && left > 1 {
+			picked[i] = true
+			left--
+		}
+	}
+	rolling, answered := 0, false
+	for i := len(messages) - 1; i >= 0 && rolling < min(2, left); i-- {
+		switch m := messages[i]; {
+		case rolling == 1 && m.Role == llm.RoleAssistant:
+			answered = true // the last request ended before this
+		case m.Role == llm.RoleSystem || m.Content == "" || rolling == 1 && !answered:
+		default:
+			picked[i] = true
+			rolling++
+		}
+	}
+	return picked
 }
 
 // contentWithImages builds the content array of a message with images: its

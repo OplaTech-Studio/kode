@@ -364,7 +364,7 @@ func TestSlashProviderAdd(t *testing.T) {
 			t.Errorf("checked = %q", env.checked)
 		}
 		saved := env.saved(t)
-		if p := saved.Providers["openrouter-2"]; p.APIKey.Value() != "sk-good" || p.CacheMode != "none" {
+		if p := saved.Providers["openrouter-2"]; p.APIKey.Value() != "sk-good" || p.CacheMode != "ephemeral_blocks" {
 			t.Errorf("saved = %+v", p)
 		}
 		if saved.Providers["openrouter"].APIKey.Value() != "sk-or-secret" {

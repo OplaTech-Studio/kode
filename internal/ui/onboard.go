@@ -77,7 +77,7 @@ var providerPresets = []ProviderPreset{
 	},
 	{
 		Label: "OpenRouter", Description: "openrouter.ai/api/v1 · Claude / GPT / Gemini", Name: "openrouter",
-		BaseURL: "https://openrouter.ai/api/v1", CacheMode: "none", Model: "anthropic/claude-sonnet-4", FastModel: "anthropic/claude-3.5-haiku", ContextWindow: 200000,
+		BaseURL: "https://openrouter.ai/api/v1", CacheMode: "ephemeral_blocks", Model: "anthropic/claude-sonnet-4", FastModel: "anthropic/claude-3.5-haiku", ContextWindow: 200000,
 	},
 	{
 		Label: "NanoGPT", Description: "api.nano-gpt.com/api/v1 · many open and closed models", Name: "nanogpt",

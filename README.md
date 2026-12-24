@@ -316,7 +316,7 @@ providers:
     credentials_file: "~/.config/gcloud/application_default_credentials.json" # GOOGLE_APPLICATION_CREDENTIALS when left out
 ```
 
-For Claude, use `protocol: anthropic` with an API key of the Claude Console. Prompt caching is on unless you set `cache_mode: none`, so `/cost` needs the price of cache writes too:
+For Claude, use `protocol: anthropic` with an API key of the Claude Console. Prompt caching is on unless you set `cache_mode: none`, as it is for a provider at openrouter.ai, so `/cost` needs the price of cache writes too:
 
 ```yaml
 providers:

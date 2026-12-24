@@ -609,10 +609,10 @@ func WithEnvLookup(fn EnvLookupFunc) Option {
 
 // DefaultConfig returns baseline configuration values before YAML and env overlays.
 func DefaultConfig() Config {
+	provider := ProviderConfig{BaseURL: OpenAIBaseURL, APIKeyEnv: "KODE_API_KEY"}.withDefaults()
+	provider.CacheMode = "" // decided when the address of the provider is known
 	return Config{
-		Providers: map[string]ProviderConfig{
-			"default": ProviderConfig{BaseURL: OpenAIBaseURL, APIKeyEnv: "KODE_API_KEY"}.withDefaults(),
-		},
+		Providers: map[string]ProviderConfig{"default": provider},
 		Models: ModelsConfig{
 			Main: ModelSpec{
 				Provider:      "default",

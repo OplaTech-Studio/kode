@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,14 +137,20 @@ func mergeProvider(base, over ProviderConfig) ProviderConfig {
 	return over
 }
 
+func isOpenRouter(baseURL string) bool {
+	u, err := url.Parse(baseURL)
+	return err == nil && strings.EqualFold(u.Hostname(), "openrouter.ai")
+}
+
 func (p ProviderConfig) withDefaults() ProviderConfig {
 	p.Protocol = cmp.Or(p.Protocol, ProtocolOpenAI)
 	p.BaseURL = cmp.Or(p.BaseURL, p.defaultBaseURL())
 	if p.Protocol == ProtocolBedrock {
 		p.APIKeyEnv = cmp.Or(p.APIKeyEnv, "AWS_BEARER_TOKEN_BEDROCK") // the name AWS gives it
 	}
-	if p.Protocol == ProtocolAnthropic || p.Protocol == ProtocolBedrock {
-		// Nothing is cached there unasked, and every step sends the whole history.
+	if p.Protocol == ProtocolAnthropic || p.Protocol == ProtocolBedrock || p.Protocol == ProtocolOpenAI && isOpenRouter(p.BaseURL) {
+		// Nothing of Claude is cached there unasked, and every step sends the
+		// whole history. OpenRouter translates the marks for its other models.
 		p.CacheMode = cmp.Or(p.CacheMode, "ephemeral_blocks")
 	}
 	p.CacheMode = cmp.Or(p.CacheMode, "none")

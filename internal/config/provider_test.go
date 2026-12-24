@@ -154,6 +154,8 @@ func TestCacheModeOfEachProtocol(t *testing.T) {
 	for _, tc := range []struct{ provider, want string }{
 		{"base_url: 'https://p.example/v1'", "none"},
 		{"base_url: 'https://p.example/v1', cache_mode: ephemeral_blocks", "ephemeral_blocks"},
+		{"base_url: 'https://openrouter.ai/api/v1'", "ephemeral_blocks"},
+		{"base_url: 'https://openrouter.ai/api/v1', cache_mode: none", "none"},
 		{"protocol: anthropic", "ephemeral_blocks"},
 		{"protocol: bedrock, region: r", "ephemeral_blocks"},
 		{"protocol: anthropic, cache_mode: none", "none"},

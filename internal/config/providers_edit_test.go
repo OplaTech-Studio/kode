@@ -122,7 +122,7 @@ func TestAddProvider(t *testing.T) {
 		}
 		cfg := loadHome(t, home)
 		p := cfg.Providers["openrouter"]
-		if p.BaseURL != "https://openrouter.ai/api/v1" || p.APIKey.Value() != "sk-or#1" || p.CacheMode != "none" {
+		if p.BaseURL != "https://openrouter.ai/api/v1" || p.APIKey.Value() != "sk-or#1" || p.CacheMode != "ephemeral_blocks" {
 			t.Errorf("openrouter = %+v (key %q)", p, p.APIKey.Value())
 		}
 		if cfg.Providers["default"].APIKey.Value() != "sk-default" || cfg.Providers["spare"].APIKey.Value() != "sk-spare" {
