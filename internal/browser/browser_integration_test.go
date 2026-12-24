@@ -6,8 +6,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -34,10 +38,40 @@ type integrationBrowser struct {
 	worktree string
 }
 
-// newIntegrationBrowser locates a real Chrome (skipping with a reason when
-// none is installed) and wires a Manager whose only allowed domain is
-// 127.0.0.1, the address of the local test server.
+// newIntegrationBrowser is a real browser that may open the local test server
+// on 127.0.0.1 and nothing else.
 func newIntegrationBrowser(t *testing.T) *integrationBrowser {
+	t.Helper()
+	return startIntegrationBrowser(t, localServerOnly)
+}
+
+func localServerOnly(cfg *config.Config, _ *browser.ManagerOptions) {
+	cfg.Web.AllowPrivate = true
+	cfg.Permissions.AllowDomains = []string{"127.0.0.1"}
+}
+
+// shortLimits is localServerOnly with time limits a test can wait out.
+func shortLimits(cfg *config.Config, opts *browser.ManagerOptions) {
+	localServerOnly(cfg, opts)
+	opts.LoadTimeout, opts.CallTimeout = 2*time.Second, 5*time.Second
+}
+
+// run executes one browser tool and fails the test on anything but a result.
+func (ib *integrationBrowser) run(t *testing.T, name string, args map[string]any) tools.CallOutput {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	out, err := ib.reg.Execute(ctx, name, mustRawJSON(t, args))
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return out
+}
+
+// startIntegrationBrowser locates a real Chrome (skipping with a reason when
+// none is installed) and wires a Manager from config.DefaultConfig() and what
+// setup changes.
+func startIntegrationBrowser(t *testing.T, setup func(*config.Config, *browser.ManagerOptions)) *integrationBrowser {
 	t.Helper()
 	base := t.TempDir()
 	worktree := filepath.Join(base, "repo")
@@ -58,8 +92,8 @@ func newIntegrationBrowser(t *testing.T) *integrationBrowser {
 	}
 
 	cfg := config.DefaultConfig()
-	cfg.Web.AllowPrivate = true
-	cfg.Permissions.AllowDomains = []string{"127.0.0.1"}
+	var opts browser.ManagerOptions
+	setup(&cfg, &opts)
 
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
 		Config:              cfg.Permissions,
@@ -79,12 +113,8 @@ func newIntegrationBrowser(t *testing.T) *integrationBrowser {
 	t.Cleanup(func() { _ = wsRoot.Close() })
 
 	artStore := artifact.NewStore(filepath.Join(ws.ProjectStateDir, "artifacts"))
-	mgr := browser.NewManager(browser.ManagerOptions{
-		Config:     cfg,
-		Workspace:  ws,
-		Artifacts:  artStore,
-		Authorizer: auth,
-	})
+	opts.Config, opts.Workspace, opts.Artifacts, opts.Authorizer = cfg, ws, artStore, auth
+	mgr := browser.NewManager(opts)
 	t.Cleanup(func() { _ = mgr.Close() })
 
 	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
@@ -280,6 +310,502 @@ func TestIntegrationBrowserEndToEndIsolationAndProcessGroupReaping(t *testing.T)
 	waitProcessGroupGone(t, pid2)
 	if _, err := os.Lstat(profileDir2); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("profileDir2 %q still exists after Manager.Close", profileDir2)
+	}
+}
+
+// Under the default configuration (web.allow_private off) a public https page
+// opens, although Chrome reports the egress proxy's 127.0.0.1 as the address of
+// every response, and its requests for loopback and private hosts are never
+// dialed.
+func TestIntegrationBrowserPublicPageOpensUnderDefaultConfig(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Public Page</title><p>hello</p>
+<img src="https://127.0.0.1/loopback.png"><img src="https://private.example/private.png">`))
+	}))
+	defer srv.Close()
+
+	var mu sync.Mutex
+	var dialed []string
+	ib := startIntegrationBrowser(t, func(cfg *config.Config, opts *browser.ManagerOptions) {
+		cfg.Permissions.AllowDomains = []string{"site.example", "private.example", "127.0.0.1"}
+		opts.LookupAddr = func(_ context.Context, host string) ([]netip.Addr, error) {
+			if host == "private.example" {
+				return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+			}
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+		}
+		opts.DialContext = func(ctx context.Context, network, ipPort string) (net.Conn, error) {
+			mu.Lock()
+			dialed = append(dialed, ipPort)
+			mu.Unlock()
+			var d net.Dialer
+			return d.DialContext(ctx, network, srv.Listener.Addr().String())
+		}
+		opts.Starter = func(ctx context.Context, spec procgroup.Spec, bg procgroup.BackgroundOptions) (*procgroup.Background, error) {
+			spec.Args = append([]string{"--ignore-certificate-errors"}, spec.Args...)
+			return procgroup.StartBackground(ctx, spec, bg)
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	open, err := ib.reg.Execute(ctx, "browser_open", mustRawJSON(t, map[string]any{"url": "https://site.example/"}))
+	if err != nil || open.IsError || !strings.Contains(open.Content, "Public Page") {
+		t.Fatalf("browser_open of a public page: err=%v out=%+v", err, open)
+	}
+	snap, err := ib.reg.Execute(ctx, "browser_snapshot", mustRawJSON(t, map[string]any{}))
+	if err != nil || !strings.Contains(snap.Content, "hello") {
+		t.Fatalf("browser_snapshot: err=%v out=%+v", err, snap)
+	}
+	con, err := ib.reg.Execute(ctx, "browser_console", mustRawJSON(t, map[string]any{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, blocked := range []string{"https://127.0.0.1/loopback.png", "https://private.example/private.png"} {
+		if !strings.Contains(con.Content, "[network blocked] "+blocked) {
+			t.Errorf("request for %s was not blocked:\n%s", blocked, con.Content)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, addr := range dialed {
+		if addr != "93.184.216.34:443" {
+			t.Errorf("egress proxy dialed %s; only the public page may be dialed", addr)
+		}
+	}
+}
+
+// The address reported after browser_open is the one Chrome is on: also when
+// the load limit ends the wait, and when the page has left for about:blank.
+func TestIntegrationBrowserSlowPageIsReportedUnderItsOwnAddress(t *testing.T) {
+	release := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("/start", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/landed", http.StatusFound)
+	})
+	mux.HandleFunc("/landed", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Landed</title><p>text</p><img src="/hang.png">`))
+	})
+	mux.HandleFunc("/hang.png", func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	mux.HandleFunc("/leaves", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Leaving</title><script>location.replace("about:blank")</script>`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	defer close(release)
+	ib := startIntegrationBrowser(t, shortLimits)
+
+	slow := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/start"})
+	for _, want := range []string{"which is still loading", `url="` + srv.URL + `/landed"`, `title="Landed"`} {
+		if !strings.Contains(slow.Content, want) {
+			t.Errorf("browser_open of a slow redirect lacks %q:\n%s", want, slow.Content)
+		}
+	}
+
+	left := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/leaves"})
+	if !strings.Contains(left.Content, `url="about:blank"`) || strings.Contains(left.Content, "/leaves") {
+		t.Errorf("browser_open of a page that left for about:blank:\n%s", left.Content)
+	}
+}
+
+// Reopening the open document with another #fragment answers at once, and
+// without the fragment it is a real load again.
+func TestIntegrationBrowserFragmentOpenDoesNotWaitForALoad(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<title>Docs</title><h1 id="a">A</h1><h1 id="b">B</h1>`))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	for n, path := range []string{"/#a", "/#b", "/#b", "/"} {
+		out := ib.run(t, "browser_open", map[string]any{"url": srv.URL + path})
+		// Chrome gives the frame's address without its fragment.
+		if strings.Contains(out.Content, "still loading") || !strings.Contains(out.Content, `url="`+srv.URL+`/" title="Docs"`) {
+			t.Fatalf("browser_open %s:\n%s", path, out.Content)
+		}
+		if stayed := n == 1 || n == 2; strings.Contains(out.Content, "not reloaded") != stayed {
+			t.Fatalf("browser_open %s, not reloaded = %v:\n%s", path, stayed, out.Content)
+		}
+	}
+}
+
+// A dialog never wedges the page, and the result of an action that raised one
+// says so: a dismissed confirm means the page did not do what was asked.
+func TestIntegrationBrowserJavaScriptDialogsAreAnswered(t *testing.T) {
+	pages := map[string]string{
+		"/": `<title>Alerting</title><h1>Body</h1><script>alert("cookies!")</script>
+<button onclick="document.title = confirm('delete?') ? 'deleted' : 'kept'">Delete</button>
+<form onsubmit="document.title = confirm('send?') ? 'sent' : 'not sent'; return false"><input aria-label="Name"></form>`,
+		"/guarded": `<title>Guarded</title><button onclick="window.onbeforeunload = e => e.preventDefault()">Arm</button>`,
+		"/next":    `<title>Next</title>`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(pages[r.URL.Path]))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	const note = "opened a JavaScript dialog"
+	expect := func(out tools.CallOutput, wants ...string) {
+		t.Helper()
+		for _, want := range wants {
+			if !strings.Contains(out.Content, want) {
+				t.Fatalf("result lacks %q:\n%s", want, out.Content)
+			}
+		}
+	}
+	ref := func(role, label string) string {
+		t.Helper()
+		return findRefForLabel(t, ib.run(t, "browser_snapshot", map[string]any{}).Content, role, label)
+	}
+
+	expect(ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"}), "Opened the page;", note, `title="Alerting"`)
+	expect(ib.run(t, "browser_click", map[string]any{"ref": ref("button", "Delete")}), note, `title="kept"`)
+	expect(ib.run(t, "browser_type", map[string]any{"ref": ref("textbox", "Name"), "text": "a", "submit": true}), note)
+	expect(ib.run(t, "browser_snapshot", map[string]any{}), `title="not sent"`)
+
+	expect(ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/guarded"}), `title="Guarded"`)
+	ib.run(t, "browser_click", map[string]any{"ref": ref("button", "Arm")})
+	expect(ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/next"}), "Opened the page;", `title="Next"`)
+	expect(ib.run(t, "browser_console", map[string]any{}), "[dialog.beforeunload]", "(accepted by kode)")
+}
+
+// Leaving a page must work whatever it does on the way out. Chrome refuses to
+// answer a dialog raised while the next document is taking the page over, so
+// kode launches it so that none of these leaves a dialog open.
+func TestIntegrationBrowserLeavingAPageWithADialogDoesNotWedge(t *testing.T) {
+	for name, script := range map[string]string{
+		"alert in pagehide":         `onpagehide = () => alert("x")`,
+		"confirm in pagehide":       `onpagehide = () => confirm("x")`,
+		"alert in visibilitychange": `document.onvisibilitychange = () => alert("x")`,
+		"alert in an interval":      `setInterval(() => alert("x"), 0)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				if r.URL.Path == "/next" {
+					_, _ = w.Write([]byte(`<title>Next</title><h1>next page</h1>`))
+					return
+				}
+				_, _ = w.Write([]byte(`<title>Start</title><script>` + script + `</script>`))
+			}))
+			defer srv.Close()
+			ib := startIntegrationBrowser(t, shortLimits)
+			for round := range 3 {
+				ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+				next := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/next"})
+				snap := ib.run(t, "browser_snapshot", map[string]any{})
+				if next.IsError || !strings.Contains(next.Content, `title="Next"`) || !strings.Contains(snap.Content, "next page") {
+					t.Fatalf("round %d, leaving the page:\n%s\n%s", round, next.Content, snap.Content)
+				}
+			}
+		})
+	}
+}
+
+// A frame from another site that keeps showing dialogs shares the process the
+// page is about to move into. A dialog raised there could not be answered and
+// stopped the new page for good.
+func TestIntegrationBrowserDialogsOfAForeignFrameDoNotWedgeANavigation(t *testing.T) {
+	var port string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/next":
+			time.Sleep(150 * time.Millisecond)
+			_, _ = w.Write([]byte(`<title>Next</title><h1>next page</h1>`))
+		case "/noisy":
+			_, _ = w.Write([]byte(`<script>setInterval(() => alert("n"), 1)</script>`))
+		default:
+			_, _ = fmt.Fprintf(w, `<title>Start</title><iframe src="http://localhost:%[1]s/noisy"></iframe>
+<button onclick="location.href='http://localhost:%[1]s/next'">Go</button>`, port)
+		}
+	}))
+	defer srv.Close()
+	port = srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	ib := startIntegrationBrowser(t, func(cfg *config.Config, opts *browser.ManagerOptions) {
+		shortLimits(cfg, opts)
+		cfg.Permissions.AllowDomains = []string{"127.0.0.1", "localhost"}
+	})
+	for round := range 4 {
+		ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+		ref := findRefForLabel(t, ib.run(t, "browser_snapshot", map[string]any{}).Content, "button", "Go")
+		ib.run(t, "browser_click", map[string]any{"ref": ref})
+		time.Sleep(500 * time.Millisecond) // the server answers after 150 ms
+		if snap := ib.run(t, "browser_snapshot", map[string]any{}); !strings.Contains(snap.Content, "next page") {
+			t.Fatalf("round %d, after leaving for the frame's site:\n%s", round, snap.Content)
+		}
+	}
+}
+
+// A click that took effect is not reported as a failure when the page is too
+// busy to answer afterwards, or while still inside the click handler.
+func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
+	const busy = `const end = Date.now() + 3500; while (Date.now() < end);`
+	// A posted message runs right after the handler; a zero timeout can be held
+	// back long enough for the page to answer first.
+	for name, handler := range map[string]string{
+		"busy after the handler": `fetch('/paid', {method: 'POST'}); const c = new MessageChannel(); c.port1.onmessage = () => { ` + busy + ` }; c.port2.postMessage(0)`,
+		"busy in the handler":    `fetch('/paid', {method: 'POST'}); ` + busy,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var paid atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					paid.Add(1)
+					return
+				}
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<title>Shop</title><button onclick="` + handler + `">Pay</button>`))
+			}))
+			defer srv.Close()
+			ib := startIntegrationBrowser(t, func(cfg *config.Config, opts *browser.ManagerOptions) {
+				localServerOnly(cfg, opts)
+				opts.CallTimeout = 2 * time.Second
+			})
+			ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+			ref := findRefForLabel(t, ib.run(t, "browser_snapshot", map[string]any{}).Content, "button", "Pay")
+
+			out := ib.run(t, "browser_click", map[string]any{"ref": ref})
+			if out.IsError || !strings.Contains(out.Content, "The click was sent") {
+				t.Errorf("click on a busy page = %+v", out)
+			}
+			time.Sleep(2 * time.Second) // the page is free again
+			if n := paid.Load(); n != 1 {
+				t.Errorf("the server saw %d payments, want 1", n)
+			}
+		})
+	}
+}
+
+// A popup is closed and leaves the page that opened it usable, on load or on a
+// click, and also when the popup shows a dialog of its own.
+func TestIntegrationBrowserPopupDoesNotStopItsOpener(t *testing.T) {
+	pages := map[string]string{
+		"/on-load":       `<title>Start</title><script>window.open("/popup")</script>`,
+		"/on-load-alert": `<title>Start</title><script>window.open("/alerting")</script>`,
+		"/on-click":      `<title>Start</title><button onclick="window.open('/popup')">Go</button>`,
+		"/popup":         `<title>Popup</title>`,
+		"/alerting":      `<title>Popup</title><script>alert("from the popup")</script>`,
+		"/next":          `<title>Next</title><h1>next page</h1>`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(pages[r.URL.Path]))
+	}))
+	defer srv.Close()
+	for _, start := range []string{"/on-load", "/on-load-alert", "/on-click"} {
+		t.Run(start[1:], func(t *testing.T) {
+			ib := startIntegrationBrowser(t, shortLimits)
+			ib.run(t, "browser_open", map[string]any{"url": srv.URL + start})
+			if start == "/on-click" {
+				snap := ib.run(t, "browser_snapshot", map[string]any{})
+				ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, "button", "Go")})
+			}
+			for range 2 {
+				next := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/next"})
+				snap := ib.run(t, "browser_snapshot", map[string]any{})
+				if strings.Contains(next.Content, "still loading") || !strings.Contains(next.Content, `title="Next"`) || !strings.Contains(snap.Content, "next page") {
+					t.Fatalf("after a popup:\n%s\n%s", next.Content, snap.Content)
+				}
+			}
+		})
+	}
+}
+
+// Chrome names the frame each document request is for: a refused frame does not
+// fail the click that was accepted, a refused page does.
+func TestIntegrationBrowserRefusedFrameDoesNotFailTheClick(t *testing.T) {
+	var port string
+	var paid atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/pay":
+			paid.Add(1)
+			_, _ = fmt.Fprintf(w, `<title>Thanks</title><h1>paid</h1><iframe src="http://localhost:%s/ad"></iframe>`, port)
+		case "/moved":
+			http.Redirect(w, r, "http://localhost:"+port+"/elsewhere", http.StatusSeeOther)
+		default:
+			_, _ = w.Write([]byte(`<title>Shop</title><form action="/pay" method="post"><button>Pay</button></form><a href="/moved">Leave</a>`))
+		}
+	}))
+	defer srv.Close()
+	port = srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	ib := startIntegrationBrowser(t, shortLimits)
+	click := func(role, label string) tools.CallOutput {
+		t.Helper()
+		ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+		snap := ib.run(t, "browser_snapshot", map[string]any{})
+		return ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, role, label)})
+	}
+	for round := range 3 {
+		out := click("button", "Pay")
+		if out.IsError {
+			t.Fatalf("click on a page with a refused frame = %+v", out)
+		}
+		// A click can be reported before the page its form leads to is shown.
+		for start := time.Now(); !strings.Contains(out.Content, "Thanks"); {
+			if time.Since(start) > 5*time.Second {
+				t.Fatalf("round %d: %d forms posted, the page shows %+v", round, paid.Load(), out)
+			}
+			time.Sleep(50 * time.Millisecond)
+			out = ib.run(t, "browser_snapshot", map[string]any{})
+		}
+		if out := click("link", "Leave"); !out.IsError || !strings.Contains(out.Content, "localhost") {
+			t.Fatalf("click to a refused page = %+v", out)
+		}
+	}
+}
+
+// A script redirect to a server that is slower than the time limits leaves
+// Chrome silent about the page, which is not a failure to open it.
+func TestIntegrationBrowserRedirectToASlowServerIsNotAFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/slow" {
+			select {
+			case <-time.After(6 * time.Second):
+			case <-r.Context().Done():
+			}
+			_, _ = w.Write([]byte(`<title>Slow</title><h1>slow page</h1>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<title>Start</title><script>location.href = "/slow"</script>`))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, func(cfg *config.Config, opts *browser.ManagerOptions) {
+		localServerOnly(cfg, opts)
+		opts.LoadTimeout, opts.CallTimeout = 2*time.Second, 2*time.Second
+	})
+	out := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+	if out.IsError || !strings.Contains(out.Content, "navigating on") || !strings.Contains(out.Content, `url="`+srv.URL+`/"`) {
+		t.Fatalf("browser_open = %+v", out)
+	}
+	time.Sleep(4 * time.Second)
+	if snap := ib.run(t, "browser_snapshot", map[string]any{}); !strings.Contains(snap.Content, "slow page") {
+		t.Fatalf("the slow page a moment later:\n%s", snap.Content)
+	}
+}
+
+// A new tab that is still waiting for its server is closed too. Left open it
+// stays in front, and later pages get no animation frames.
+func TestIntegrationBrowserSlowNewTabIsClosed(t *testing.T) {
+	pages := map[string]string{
+		"/link": `<title>Start</title><a href="/slow" target="_blank">Go</a>`,
+		"/form": `<title>Start</title><form action="/slow" target="_blank" rel="noopener"><button>Go</button></form>`,
+		"/app": `<title>App</title><div id="r">loading</div>
+<script>requestAnimationFrame(() => { r.textContent = "rendered" })</script>`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/slow" {
+			select {
+			case <-time.After(10 * time.Second):
+			case <-r.Context().Done():
+			}
+		}
+		_, _ = w.Write([]byte(pages[r.URL.Path]))
+	}))
+	defer srv.Close()
+	for start, role := range map[string]string{"/link": "link", "/form": "button"} {
+		t.Run(start[1:], func(t *testing.T) {
+			ib := startIntegrationBrowser(t, shortLimits)
+			ib.run(t, "browser_open", map[string]any{"url": srv.URL + start})
+			snap := ib.run(t, "browser_snapshot", map[string]any{})
+			ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap.Content, role, "Go")})
+			time.Sleep(3 * time.Second)
+			ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/app"})
+			time.Sleep(500 * time.Millisecond)
+			if snap := ib.run(t, "browser_snapshot", map[string]any{}); !strings.Contains(snap.Content, "rendered") {
+				t.Fatalf("a page opened after the new tab does not render:\n%s", snap.Content)
+			}
+		})
+	}
+}
+
+// The page being left finishing its load while the next one is requested does
+// not end browser_open's wait for the next one.
+func TestIntegrationBrowserOpenIgnoresTheLoadOfThePageBeingLeft(t *testing.T) {
+	finishA, finishB, askedB := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/a":
+			_, _ = w.Write([]byte(`<title>Page A</title><img src="/a.png">`))
+		case "/a.png":
+			<-finishA
+			w.WriteHeader(http.StatusNotFound)
+		case "/b":
+			close(askedB)
+			<-finishB
+			_, _ = w.Write([]byte(`<p>early</p>`))
+			_ = http.NewResponseController(w).Flush()
+			time.Sleep(700 * time.Millisecond)
+			_, _ = w.Write([]byte(`<title>Page B</title>`))
+		}
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/a"})
+	go func() {
+		<-askedB
+		close(finishA) // page A loads while page B is on its way
+		time.Sleep(300 * time.Millisecond)
+		close(finishB)
+	}()
+	out := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/b"})
+	if !strings.Contains(out.Content, `title="Page B"`) {
+		t.Fatalf("browser_open returned before page B loaded:\n%s", out.Content)
+	}
+}
+
+// WebRTC can send UDP straight from the browser, past the egress proxy and its
+// address and domain checks. No datagram may leave that way.
+func TestIntegrationBrowserWebRTCSendsNoUDPAroundTheEgressProxy(t *testing.T) {
+	var lc net.ListenConfig
+	udp, err := lc.ListenPacket(context.Background(), "udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = udp.Close() }()
+	var datagrams atomic.Int32
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			if _, _, err := udp.ReadFrom(buf); err != nil {
+				return
+			}
+			datagrams.Add(1)
+		}
+	}()
+	page := strings.ReplaceAll(`<title>P</title><script>
+const pc = new RTCPeerConnection({iceServers: [{urls: "stun:ADDR"}, {urls: "turn:ADDR?transport=udp", username: "u", credential: "c"}]});
+pc.createDataChannel("x");
+pc.createOffer().then(offer => pc.setLocalDescription(offer));
+</script>`, "ADDR", udp.LocalAddr().String())
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer srv.Close()
+
+	ib := newIntegrationBrowser(t)
+	if out := ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"}); out.IsError {
+		t.Fatalf("browser_open = %+v", out)
+	}
+	time.Sleep(1500 * time.Millisecond) // ICE gathering starts at once
+	if n := datagrams.Load(); n != 0 {
+		t.Errorf("%d UDP datagrams left the browser around the egress proxy", n)
 	}
 }
 

@@ -481,21 +481,14 @@
     {
       "rule": "cognitive",
       "key": "internal/browser:Manager.Click",
-      "value": 48,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/browser:Manager.Type",
-      "value": 33,
+      "value": 44,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 82,
+      "value": 64,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -544,7 +537,7 @@
     {
       "rule": "cognitive",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 52,
+      "value": 44,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1545,14 +1538,14 @@
     {
       "rule": "cyclomatic",
       "key": "internal/browser:Manager.Click",
-      "value": 34,
+      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cyclomatic",
       "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 50,
+      "value": 39,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1594,7 +1587,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 45,
+      "value": 36,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1979,7 +1972,7 @@
     {
       "rule": "file-lines",
       "key": "internal/browser/manager.go",
-      "value": 1883,
+      "value": 1614,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2140,21 +2133,14 @@
     {
       "rule": "func-lines",
       "key": "internal/browser:Manager.Click",
-      "value": 174,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/browser:Manager.Type",
-      "value": 153,
+      "value": 158,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 217,
+      "value": 170,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2175,7 +2161,7 @@
     {
       "rule": "func-lines",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 226,
+      "value": 212,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2725,7 +2711,7 @@
     },
     {
       "rule": "test-skip",
-      "key": "internal/browser:newIntegrationBrowser",
+      "key": "internal/browser:startIntegrationBrowser",
       "value": 1,
       "reason": "no Chrome or Chromium is installed on the machine running the integration suite",
       "review_by": "2027-03-31"

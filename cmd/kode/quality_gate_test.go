@@ -900,7 +900,7 @@ func TestQualityRulesTraceToLedger(t *testing.T) {
 		ruleClone: true, rulePathByString: true, ruleUTF8BackoffLoop: true, ruleUTF8CutByValidation: true,
 		ruleLintSuppression: true, "ratchet": true, "review-date": true, "tree-unchanged": true,
 		"deadcode": true, "unparam": true,
-		"prompt-budget": true, "binary-budget": true, "touched-coverage": true,
+		"prompt-budget": true, "binary-budget": true, "touched-coverage": true, "browser-test-schemes": true,
 		"hidden-package": true, "build-tag": true, "gate-wiring": true, "no-cgo": true,
 		"forbidigo": true, "depguard": true, rulePathPrefix: true,
 		ruleBlankedParam: true, ruleDeadDeclaration: true,

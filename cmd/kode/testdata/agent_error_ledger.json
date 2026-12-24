@@ -137,6 +137,16 @@
         "a table test, argv[0], a slice of tools or a helper given the program name ran git or zsh from a unit test and passed, since only a name written at the call counted (reproduced on 4e1fedf)"
       ],
       "checks": ["test-skip", "test-external-binary", "exit-before-tests", "depguard"]
+    },
+    {
+      "id": "L12",
+      "class": "A test that drives the developer's own machine when the code it tests is wrong",
+      "examples": [
+        "browser tests written while reviewing the browser tool navigated a real Chrome to mailto: and opened the developer's mail application"
+      ],
+      "checks": [
+        "browser-test-schemes"
+      ]
     }
   ],
   "unchecked": [

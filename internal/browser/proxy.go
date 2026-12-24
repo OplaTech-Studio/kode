@@ -215,6 +215,9 @@ func (p *egressProxy) dial(host, addr string) (net.Conn, error) {
 	defer cancel()
 	conn, err := p.dialer.DialGuarded(ctx, addr)
 	if err != nil {
+		conn, err = p.dialOtherLoopback(ctx, host, addr, err)
+	}
+	if err != nil {
 		p.blocked(host, err)
 		return nil, err
 	}
@@ -229,6 +232,23 @@ func (p *egressProxy) dial(host, addr string) (net.Conn, error) {
 		return nil, net.ErrClosed
 	}
 	return conn, nil
+}
+
+// dialOtherLoopback retries a localhost name on each loopback address, under
+// the same guard: the guarded dialer tries only the first one the resolver
+// names, and a local server often listens on one family. It returns cause when
+// host is no such name or neither address answers.
+func (p *egressProxy) dialOtherLoopback(ctx context.Context, host, addr string, cause error) (net.Conn, error) {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil || net.ParseIP(host) != nil || !httpclient.IsLoopbackHost(host) {
+		return nil, cause
+	}
+	for _, ip := range []string{"127.0.0.1", "::1"} {
+		if conn, dialErr := p.dialer.DialGuarded(ctx, net.JoinHostPort(ip, port)); dialErr == nil {
+			return conn, nil
+		}
+	}
+	return nil, cause
 }
 
 func (p *egressProxy) blocked(host string, err error) {

@@ -66,8 +66,8 @@ func (p *cdpPipe) ReadMessage() ([]byte, error) {
 
 // WriteMessage sends payload plus its NUL terminator, bounded by ctx.
 func (p *cdpPipe) WriteMessage(ctx context.Context, payload []byte) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	if len(payload) > p.maxBytes {
 		return fmt.Errorf("%w: outgoing %d bytes", errCDPMessageTooLarge, len(payload))
@@ -82,8 +82,8 @@ func (p *cdpPipe) WriteMessage(ctx context.Context, payload []byte) error {
 
 	if _, err := p.w.Write(append(payload, 0)); err != nil {
 		_ = p.Close()
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
+		if ctx.Err() != nil {
+			return context.Cause(ctx)
 		}
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			// The file deadline is ctx's deadline and can fire just before ctx does.
