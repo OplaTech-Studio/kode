@@ -923,10 +923,12 @@ func ageOutImages(history []llm.Message) int {
 	return dropped
 }
 
-// historyForModel drops the images from history for a model without vision,
-// as after /model switches away from one; their placeholders stay in the
-// text. History is returned as is otherwise, so sent bytes never change.
+// historyForModel leaves out the notes of stopped turns and, for a model
+// without vision, as after /model switches away from one, the images; their
+// placeholders stay in the text. History is returned as is otherwise, so sent
+// bytes never change.
 func historyForModel(history []llm.Message, vision bool) []llm.Message {
+	history = withoutStopNotes(history)
 	if vision || !hasImages(history) {
 		return history
 	}

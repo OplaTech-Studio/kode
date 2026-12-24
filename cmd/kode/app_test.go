@@ -214,8 +214,8 @@ func TestRunInteractiveREPLSlashCommandsAndCtrlCStreamInterrupt(t *testing.T) {
 	writeTestProviderConfig(t, homeDir, srv.URL)
 
 	// Session script:
-	// 1. "first question" -> interrupted mid-stream via interruptCh -> must NOT stay in history!
-	// 2. "second question" -> completes cleanly (history has only system + "second question" = 2 messages).
+	// 1. "first question" -> interrupted mid-stream via interruptCh.
+	// 2. "second question" -> completes cleanly.
 	// 3. "/cost" -> reports 1 completed turn.
 	// 4. "/doctor" -> reports diagnostics.
 	// 5. "/clear" -> resets history.
@@ -243,10 +243,10 @@ func TestRunInteractiveREPLSlashCommandsAndCtrlCStreamInterrupt(t *testing.T) {
 		}
 	}
 
-	// The interrupted turn stays in history, closed by an assistant note, so
-	// turn 2 also sees turn 1's prompt and that note.
-	if len(seenMessageCounts) != 2 || seenMessageCounts[1] != seenMessageCounts[0]+2 {
-		t.Errorf("seenMessageCounts = %v, want turn 2 to carry the interrupted turn's prompt and closing note", seenMessageCounts)
+	// The interrupted turn got no answer, so turn 2 sends its prompt, that it
+	// was stopped, and the new prompt in one message.
+	if len(seenMessageCounts) != 2 || seenMessageCounts[1] != seenMessageCounts[0] {
+		t.Errorf("seenMessageCounts = %v, want turn 2 to carry turn 1's prompt in its own message", seenMessageCounts)
 	}
 }
 
