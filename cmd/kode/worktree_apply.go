@@ -169,7 +169,7 @@ func (s *savedFiles) drop() { _ = s.root.RemoveAll(s.dir) }
 // them or none. It needs a checkout without changes, which going back could
 // lose.
 func (a *app) pickCommits(ctx context.Context, commits string) error {
-	status, err := a.runGit(ctx, "status", "--porcelain", "--untracked-files=no")
+	status, err := a.runGit(ctx, "status", "--porcelain", "--untracked-files=no", ignoreSubmoduleFiles)
 	if err != nil {
 		return err
 	}

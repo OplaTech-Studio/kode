@@ -17,7 +17,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/lsp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
-	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -31,19 +30,6 @@ const (
 	// considers it (Claude Code's cleanupPeriodDays default).
 	worktreeSweepAge = 30 * 24 * time.Hour
 )
-
-// gitSafetyArgs go before every git command kode runs outside the sandbox. A
-// repository's hooks and fsmonitor must not run, and git must not adopt a bare
-// repository it discovers from the working directory: a directory shaped like
-// one can set core.worktree and a filter.<name>.clean command, which git status
-// would run. Names of files come as they are, not in escapes, unless they hold
-// control characters.
-var gitSafetyArgs = []string{
-	"-c", "safe.bareRepository=explicit",
-	"-c", "core.hooksPath=/dev/null",
-	"-c", "core.fsmonitor=false",
-	"-c", "core.quotePath=false",
-}
 
 // taskWorktree is a linked worktree of the main repository, with the admin
 // dir git keeps for it (<common>/worktrees/<name>) and the common git dir.
@@ -302,7 +288,10 @@ func (a *app) workLeftIn(ctx context.Context, wt taskWorktree, changed []string)
 // openFilesIn counts what is not committed in wt, whatever the user's git
 // settings hide, and the paths that git ignores.
 func (a *app) openFilesIn(ctx context.Context, wt taskWorktree) (open, ignored int, err error) {
-	status, err := a.runGitIn(ctx, wt, "status", "--porcelain", "--untracked-files=normal", "--ignored=traditional", "--ignore-submodules=none")
+	status, err := a.runGitIn(ctx, wt, "status", "--porcelain", "--untracked-files=normal", "--ignored=traditional", ignoreSubmoduleFiles)
+	if err != nil {
+		return 0, 0, err
+	}
 	for line := range strings.Lines(status) {
 		if strings.HasPrefix(line, "!! ") {
 			ignored++
@@ -310,7 +299,8 @@ func (a *app) openFilesIn(ctx context.Context, wt taskWorktree) (open, ignored i
 			open++
 		}
 	}
-	return open, ignored, err
+	filled, err := a.filledSubmodules(ctx, wt)
+	return open + filled, ignored, err
 }
 
 // worktreesDir returns ~/.kode/projects/<repo-id>/worktrees, created 0700.
@@ -533,36 +523,6 @@ func (a *app) execGit(ctx context.Context, dir string, args []string) (string, e
 	return strings.TrimSpace(string(res.Stdout)), err
 }
 
-// rawGit runs git with stdin and more environment, and returns its output as
-// it is.
-func (a *app) rawGit(ctx context.Context, dir string, args []string, stdin []byte, env ...string) (procgroup.Result, error) {
-	res, err := procgroup.Run(ctx, procgroup.Spec{
-		Path:  "git",
-		Args:  append(append([]string{}, gitSafetyArgs...), args...),
-		Dir:   dir,
-		Env:   append(config.ChildEnv(a.Config), env...),
-		Stdin: stdin,
-	})
-	if err != nil {
-		return procgroup.Result{}, err
-	}
-	if res.ExitCode != 0 {
-		msg := strings.TrimSpace(string(res.Stderr))
-		if msg == "" {
-			msg = strings.TrimSpace(string(res.Stdout))
-		}
-		sub := args[0]
-		for _, arg := range args {
-			if !strings.HasPrefix(arg, "-") {
-				sub = arg
-				break
-			}
-		}
-		return procgroup.Result{}, fmt.Errorf("git %s exited %d: %s", sub, res.ExitCode, msg)
-	}
-	return res, nil
-}
-
 // bestEffortRemoveWorktree runs on failure paths, often after ctx was cancelled.
 func (a *app) bestEffortRemoveWorktree(ctx context.Context, wtDir, branch string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
@@ -583,7 +543,7 @@ func (a *app) gitStatus(ctx context.Context) (slash.GitStatus, bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
 	defer cancel()
-	out, err := a.runGit(ctx, "status", "--porcelain", "--branch")
+	out, err := a.runGit(ctx, "status", "--porcelain", "--branch", ignoreSubmoduleFiles)
 	if err != nil {
 		return slash.GitStatus{}, false, err
 	}
