@@ -269,7 +269,7 @@ func runInteractiveREPL(
 	}
 	changes := newChangesUI(artifacts)
 	changes.prompter = loopPrompter{prompter, pressed}
-	loopCmd := &promptLoop{app: instance, editor: editor, renderer: renderer, active: activeSess, terminal: tty.IsTerminal(), signals: opts.InterruptCh, pressed: pressed}
+	loopCmd := &promptLoop{app: instance, editor: editor, renderer: renderer, active: activeSess, now: nowFn, terminal: tty.IsTerminal(), signals: opts.InterruptCh, pressed: pressed}
 	rewind := &rewindUI{
 		app: instance, prompter: prompter, session: session, active: activeSess,
 		onConversationRewound: func(prompt string) {

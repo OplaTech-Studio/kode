@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -33,6 +34,7 @@ type promptLoop struct {
 	editor   *ui.Editor
 	renderer *ui.Renderer
 	active   *activeSession
+	now      func() time.Time
 	terminal bool             // whether the user can stop a loop with ctrl+c
 	signals  <-chan os.Signal // each Ctrl+C during a turn or a command
 	pressed  *atomic.Bool     // set when one was taken, see interruptNote
@@ -67,7 +69,7 @@ func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 		return "", errors.New("/loop needs a terminal, where ctrl+c can stop it")
 	}
 	l.prompt, l.images, l.every, l.runs, l.done = prompt, l.lineImages, every, runs, 0
-	l.next, l.sessionID = time.Now(), l.active.currentID()
+	l.next, l.sessionID = l.now(), l.active.currentID()
 	return fmt.Sprintf("%d runs, %s apart · ctrl+c stops the loop", runs, every), nil
 }
 
@@ -116,7 +118,7 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (string, error
 			l.say(l.end("finished"))
 			continue
 		case l.next.IsZero():
-			l.next = time.Now().Add(l.every)
+			l.next = l.now().Add(l.every)
 		}
 		l.showStatus(", next " + l.next.Format("15:04"))
 		wait, stop := l.untilDue(ctx)
@@ -139,10 +141,25 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (string, error
 }
 
 // untilDue returns a context that ends when the next run is due or a Ctrl+C
-// comes.
+// comes. The timer of a deadline stands still while the computer sleeps, so
+// the clock is looked at too; one that is set back changes nothing.
 func (l *promptLoop) untilDue(ctx context.Context) (context.Context, func()) {
 	ctx, stop := withInterruptCancel(ctx, l.signals)
 	ctx, cancel := context.WithDeadline(ctx, l.next)
+	due := l.next.Round(0) // without the reading of the clock that sleeps
+	go func() {
+		defer crash.Recover()
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for l.now().Round(0).Before(due) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+		cancel()
+	}()
 	return ctx, func() {
 		cancel()
 		stop()

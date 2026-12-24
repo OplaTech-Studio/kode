@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -316,6 +317,54 @@ func TestLoopSendsItsImageWithEveryRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The timer behind a deadline stands still while the computer sleeps, so the
+// loop looks at the clock too.
+func TestLoopIsDueByTheClock(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ jump, want time.Duration }{
+		"a clock that just runs":   {0, time.Hour},
+		"asleep for a while":       {20 * time.Minute, 40 * time.Minute},
+		"asleep past the run":      {3 * time.Hour, time.Second},
+		"a clock that is set back": {-3 * time.Hour, time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var jump atomic.Int64
+				l := &promptLoop{now: func() time.Time { return time.Now().Add(time.Duration(jump.Load())) }}
+				start := time.Now()
+				l.next = l.now().Add(time.Hour)
+				due, stop := l.untilDue(t.Context())
+				defer stop()
+				synctest.Wait()
+				jump.Store(int64(tc.jump))
+				<-due.Done()
+				if got := time.Since(start); got != tc.want {
+					t.Errorf("due after %s, want %s", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestLoopRunsOnceAfterASleep(t *testing.T) {
+	t.Parallel()
+	srv := newLoopServer(t, 0)
+	homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n")
+	var slept atomic.Int64
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir, Now: func() time.Time {
+		return time.Now().Round(0).Add(time.Duration(slept.Load()))
+	}})
+	send("/loop 1h x9 check\r")
+	waitForOutput(t, out, "loop 1/9, next ")
+	slept.Store(int64(5 * time.Hour))
+	waitForOutput(t, out, "loop 2/9, next ")
+	end()
+	if got := srv.requests(); len(got) != 2 {
+		t.Errorf("the model was sent %q, want one run after the sleep", got)
 	}
 }
 
