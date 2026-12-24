@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
-	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // A protocol either has a client or is refused at start, never at the first
@@ -59,15 +57,18 @@ func TestEveryProtocolHasAClientOrIsRefusedAtStart(t *testing.T) {
 	}
 }
 
-func TestSetupChecksOnlyKeysOfTheOpenAIProtocol(t *testing.T) {
+// The key typed in /setup is checked with the protocol it will be used with.
+func TestSetupProvider(t *testing.T) {
 	t.Parallel()
-	current := config.ProviderConfig{Protocol: config.ProtocolAzure, BaseURL: "https://r.openai.azure.com/"}
-	models := &fakeModelsEndpoint{accept: "sk-good"}
+	current := config.ProviderConfig{Protocol: config.ProtocolAzure, BaseURL: "https://r.openai.azure.com/", APIVersion: "2024-10-21"}
 	key := config.NewSecret("sk-other")
-	if got := checkSetupKey(context.Background(), current, models, "https://r.openai.azure.com", key); got.Rejected || got.Detail == "" || len(models.calls()) != 0 {
-		t.Errorf("the current Azure provider: %+v after %q", got, models.calls())
+	kept := current
+	kept.APIKey = key
+	if got := setupProvider(current, "https://r.openai.azure.com", key); got != kept {
+		t.Errorf("the current Azure provider: %+v", got)
 	}
-	if got := checkSetupKey(context.Background(), current, models, "https://api.openai.com/v1", key); got != (ui.KeyCheck{Rejected: true, Detail: "HTTP 401"}) {
+	want := config.ProviderConfig{Protocol: config.ProtocolOpenAI, BaseURL: "https://api.openai.com/v1", APIKey: key}
+	if got := setupProvider(current, "https://api.openai.com/v1", key); got != want {
 		t.Errorf("a new provider: %+v", got)
 	}
 }

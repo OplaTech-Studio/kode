@@ -45,28 +45,6 @@ func (r *Router) signInStatus() string {
 	return "not signed in"
 }
 
-// pickSignInAction is what Enter offers on a provider that has a sign-in in
-// place of a key.
-func (r *Router) pickSignInAction(ctx context.Context, name string) (string, error) {
-	idx, ok, err := r.pick(ctx, "Provider "+name, []ui.PickItem{
-		{Label: "Add a model from " + name},
-		{Label: "Sign in with ChatGPT", Note: r.signInStatus()},
-		{Label: "Sign out", Note: "also to use another account"},
-		{Label: "Delete"},
-	})
-	switch {
-	case err != nil || !ok:
-		return pickCancelled, err
-	case idx == 0:
-		return r.addModel(ctx, name, "", "")
-	case idx == 1:
-		return r.signIn(ctx)
-	case idx == 2:
-		return r.signOut(ctx)
-	}
-	return r.deleteProvider(ctx, name)
-}
-
 // signOutOfUnused ends the sign-in when no provider in the config uses it now.
 func (r *Router) signOutOfUnused(ctx context.Context) []string {
 	for _, p := range r.opts.Config.Providers {

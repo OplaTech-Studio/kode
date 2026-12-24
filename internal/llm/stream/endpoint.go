@@ -14,6 +14,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -209,16 +210,23 @@ func (e *Endpoint) Embed(ctx context.Context, model string, out any, build func(
 	return apiError(ctx, err, model)
 }
 
+// ModelsStatusError is the HTTP status of an answer that is no model list.
+type ModelsStatusError int
+
+func (e ModelsStatusError) Error() string {
+	return fmt.Sprintf("GET /models answered HTTP %d", int(e))
+}
+
 // ListModels returns the body of the provider's model list, which header (the
 // key) is sent for only where config.CheckBaseURL lets kode send it (https, or
 // http to this machine). Redirects are never followed and the body is bounded.
-func (e *Endpoint) ListModels(ctx context.Context, url string, header http.Header) ([]byte, error) {
-	if err := config.CheckBaseURL(url); err != nil {
+func (e *Endpoint) ListModels(ctx context.Context, address string, header http.Header) ([]byte, error) {
+	if err := config.CheckBaseURL(address); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, listModelsTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build models request: %w", err)
 	}
@@ -229,12 +237,15 @@ func (e *Endpoint) ListModels(ctx context.Context, url string, header http.Heade
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, errors.New("GET /models timed out")
 		}
+		if at, ok := errors.AsType[*url.Error](err); ok {
+			err = at.Err // without the method and the address again
+		}
 		return nil, fmt.Errorf("GET /models: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if !isSuccess(resp) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("GET /models answered HTTP %d", resp.StatusCode)
+		return nil, ModelsStatusError(resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes+1))
 	if err != nil {

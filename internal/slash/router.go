@@ -165,9 +165,9 @@ type Options struct {
 	// ToolPacks says which tools the session offers; empty leaves the line out.
 	ToolPacks string
 	Setup     func(context.Context) (string, error)
-	// CheckKey asks a provider once, with GET {baseURL}/models, whether it
-	// accepts key; nil skips the check.
-	CheckKey func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck
+	// CheckKey asks a provider for its models once, to see whether it accepts
+	// its key; nil skips the check.
+	CheckKey func(ctx context.Context, p config.ProviderConfig) ui.KeyCheck
 	// ChatGPT is the sign-in with ChatGPT, whose page OpenSignIn shows; nil where
 	// nobody can sign in.
 	ChatGPT    ChatGPTSignIn

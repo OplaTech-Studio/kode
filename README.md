@@ -303,7 +303,7 @@ models:
 
 With a ChatGPT plan you need no API key: `/provider`, "Add provider", "ChatGPT plan" opens OpenAI's sign-in page in your browser, and requests then count on the limits of the plan. The sign-in is kept in `~/.kode/chatgpt.yaml`, where neither the model nor its commands can read it; `/provider` also signs you out. In `~/.kode/config.yaml` such a provider has `protocol: openai-responses` and `sign_in: chatgpt`. The sign-in needs a browser on the same computer and a direct connection to `auth.openai.com`, not one through an HTTP proxy.
 
-Google's models work with `protocol: gemini`, which needs only an `api_key_env`, or on Vertex AI, which signs in with a file instead of a key: that of a service account, or the one `gcloud auth application-default login` writes. Commands that kode runs cannot read `~/.kode` and `~/.config/gcloud`, so keep it there:
+`/provider` adds Google's Gemini API (`protocol: gemini`) and Claude (`protocol: anthropic`) with an API key. Google's models also work on Vertex AI, which signs in with a file instead of a key: that of a service account, or the one `gcloud auth application-default login` writes. Commands that kode runs cannot read `~/.kode` and `~/.config/gcloud`, so keep it there:
 
 ```yaml
 providers:
@@ -312,6 +312,7 @@ providers:
     project: my-project
     location: global # or a region such as europe-west1
     credentials_file: "~/.config/gcloud/application_default_credentials.json" # GOOGLE_APPLICATION_CREDENTIALS when left out
+```
 
 For Claude, use `protocol: anthropic` with an API key of the Claude Console. kode always turns on prompt caching there, so `/cost` needs the price of cache writes too:
 

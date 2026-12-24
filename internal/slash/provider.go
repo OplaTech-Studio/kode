@@ -83,6 +83,10 @@ func (r *Router) keyStatus(p config.ProviderConfig) string {
 	switch {
 	case p.SignIn != "":
 		return r.signInStatus()
+	case p.Protocol == config.ProtocolVertex && p.APIKey.IsEmpty():
+		return "no credentials file"
+	case p.Protocol == config.ProtocolVertex:
+		return "credentials file"
 	case p.APIKey.IsEmpty():
 		return "no key"
 	case p.KeyFromEnv:
@@ -129,8 +133,8 @@ func (r *Router) pickProvider(ctx context.Context) (string, error) {
 	items := make([]ui.PickItem, 0, len(names)+1)
 	for _, n := range names {
 		keys := providerKeys
-		if r.opts.Config.Providers[n].SignIn != "" {
-			keys = providerKeys[2:] // it has neither a key nor a URL of its own
+		if !r.opts.Config.Providers[n].TakesKey() {
+			keys = providerKeys[2:]
 		}
 		items = append(items, ui.PickItem{Label: n, Note: r.providerNote(n), Current: n == cur, Keys: keys})
 	}
@@ -143,24 +147,8 @@ func (r *Router) pickProvider(ctx context.Context) (string, error) {
 		return r.addProvider(ctx)
 	}
 	name := names[idx]
-	if key == 0 && r.opts.Config.Providers[name].SignIn != "" {
-		return r.pickSignInAction(ctx, name)
-	}
 	if key == 0 {
-		actions := []ui.PickItem{
-			{Label: "Add a model from " + name},
-			{Label: "Edit base URL", Note: providerHost(r.opts.Config.Providers[name].BaseURL)},
-			{Label: "Replace API key", Note: r.keyStatus(r.opts.Config.Providers[name])},
-			{Label: "Delete"},
-		}
-		ai, ok, err := r.pick(ctx, "Provider "+name, actions)
-		if err != nil || !ok {
-			return pickCancelled, err
-		}
-		if ai == 0 {
-			return r.addModel(ctx, name, "", "")
-		}
-		key = []rune{0, 'e', 'k', 'd'}[ai]
+		return r.pickProviderAction(ctx, name)
 	}
 	switch key {
 	case 'e':
@@ -170,6 +158,39 @@ func (r *Router) pickProvider(ctx context.Context) (string, error) {
 	default:
 		return r.deleteProvider(ctx, name)
 	}
+}
+
+type providerAction struct {
+	ui.PickItem
+	run func(ctx context.Context, name string) (string, error)
+}
+
+// pickProviderAction asks what to do with a provider.
+func (r *Router) pickProviderAction(ctx context.Context, name string) (string, error) {
+	p := r.opts.Config.Providers[name]
+	actions := []providerAction{{ui.PickItem{Label: "Add a model from " + name}, func(ctx context.Context, name string) (string, error) {
+		return r.addModel(ctx, name, "", "")
+	}}}
+	switch {
+	case p.SignIn != "":
+		actions = append(actions,
+			providerAction{ui.PickItem{Label: "Sign in with ChatGPT", Note: r.signInStatus()}, func(ctx context.Context, _ string) (string, error) { return r.signIn(ctx) }},
+			providerAction{ui.PickItem{Label: "Sign out", Note: "also to use another account"}, func(ctx context.Context, _ string) (string, error) { return r.signOut(ctx) }})
+	case p.TakesKey():
+		actions = append(actions,
+			providerAction{ui.PickItem{Label: "Edit base URL", Note: providerHost(p.BaseURL)}, r.editProviderURL},
+			providerAction{ui.PickItem{Label: "Replace API key", Note: r.keyStatus(p)}, r.replaceProviderKey})
+	}
+	actions = append(actions, providerAction{ui.PickItem{Label: "Delete"}, r.deleteProvider})
+	items := make([]ui.PickItem, len(actions))
+	for i, a := range actions {
+		items[i] = a.PickItem
+	}
+	idx, ok, err := r.pick(ctx, "Provider "+name, items)
+	if err != nil || !ok {
+		return pickCancelled, err
+	}
+	return actions[idx].run(ctx, name)
 }
 
 // userConfigReady is nil when ~/.kode/config.yaml exists, which every
@@ -232,7 +253,7 @@ func (r *Router) addProvider(ctx context.Context) (string, error) {
 			return note, err
 		}
 		notes = []string{note}
-	} else if in.APIKey, notes, ok, err = r.askProviderKey(ctx, in.BaseURL, cmp.Or(in.Protocol, config.ProtocolOpenAI)); err != nil || !ok {
+	} else if in.APIKey, notes, ok, err = r.askProviderKey(ctx, config.ProviderConfig{Protocol: cmp.Or(in.Protocol, config.ProtocolOpenAI), BaseURL: in.BaseURL}); err != nil || !ok {
 		return pickCancelled, err
 	}
 	keyEnv, err := config.AddProvider(r.opts.Workspace.HomeDir, name, in)
@@ -276,9 +297,10 @@ func (r *Router) editProviderURL(ctx context.Context, name string) (string, erro
 		return "base URL of " + safe + " unchanged", nil
 	}
 	in := config.ProviderInput{BaseURL: baseURL}
+	prov.BaseURL = baseURL
 	var notes []string
 	if !config.SameOrigin(old, baseURL) {
-		if in.APIKey, notes, ok, err = r.askProviderKey(ctx, baseURL, prov.Protocol); err != nil || !ok {
+		if in.APIKey, notes, ok, err = r.askProviderKey(ctx, prov); err != nil || !ok {
 			return pickCancelled, err
 		}
 		in.SetKey = true
@@ -301,8 +323,7 @@ func (r *Router) replaceProviderKey(ctx context.Context, name string) (string, e
 	if err := r.userConfigReady(); err != nil {
 		return "", err
 	}
-	prov := r.opts.Config.Providers[name]
-	key, notes, ok, err := r.askProviderKey(ctx, prov.BaseURL, prov.Protocol)
+	key, notes, ok, err := r.askProviderKey(ctx, r.opts.Config.Providers[name])
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
@@ -503,13 +524,13 @@ func nameFromURL(raw string) string {
 	return name
 }
 
-// askProviderKey reads an API key for baseURL, masked, and checks it with
-// the provider once. A rejected key can be typed again or kept with Enter;
-// a check that could not run only adds a note, and only the OpenAI protocol has
-// one. A provider on this machine may go without a key.
-func (r *Router) askProviderKey(ctx context.Context, baseURL, protocol string) (config.Secret, []string, bool, error) {
-	host := ui.TermSafe(providerHost(baseURL))
-	optional := config.IsLoopbackURL(baseURL)
+// askProviderKey reads an API key for p, masked, and checks it with the
+// provider once. A rejected key can be typed again or kept with Enter; a check
+// that could not run only adds a note. A provider on this machine may go
+// without a key.
+func (r *Router) askProviderKey(ctx context.Context, p config.ProviderConfig) (config.Secret, []string, bool, error) {
+	host := ui.TermSafe(providerHost(p.BaseURL))
+	optional := config.IsLoopbackURL(p.BaseURL)
 	label := "API key for " + host
 	if optional {
 		label += " (enter for none)"
@@ -537,10 +558,11 @@ func (r *Router) askProviderKey(ctx context.Context, baseURL, protocol string) (
 			prompt = label + " (" + err.Error() + ")"
 			continue
 		}
-		if r.opts.CheckKey == nil || protocol != config.ProtocolOpenAI {
+		if r.opts.CheckKey == nil {
 			return key, nil, true, nil
 		}
-		res := r.opts.CheckKey(ctx, baseURL, key)
+		p.APIKey = key
+		res := r.opts.CheckKey(ctx, p)
 		if err := ctx.Err(); err != nil {
 			return config.Secret{}, nil, false, err
 		}

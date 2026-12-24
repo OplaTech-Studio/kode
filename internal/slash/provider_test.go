@@ -59,7 +59,7 @@ type providerEnv struct {
 	models *llm.Router
 	router *slash.Router
 	dlg    *scriptDialogs
-	// checked records the base URLs the key check was asked about.
+	// checked records the protocols and base URLs the key check was asked about.
 	checked []string
 }
 
@@ -86,12 +86,12 @@ func newProviderEnv(t *testing.T, dlg *scriptDialogs, more ...func(*slash.Option
 		Models:    e.models,
 		Config:    cfg,
 		Workspace: config.WorkspacePaths{HomeDir: home, UserHomeDir: home},
-		CheckKey: func(_ context.Context, baseURL string, key config.Secret) ui.KeyCheck {
-			e.checked = append(e.checked, baseURL)
+		CheckKey: func(_ context.Context, p config.ProviderConfig) ui.KeyCheck {
+			e.checked = append(e.checked, p.Protocol+" "+p.BaseURL)
 			switch {
-			case key.Value() == "sk-bad":
+			case p.APIKey.Value() == "sk-bad":
 				return ui.KeyCheck{Rejected: true, Detail: "HTTP 401"}
-			case strings.Contains(baseURL, ".invalid"):
+			case strings.Contains(p.BaseURL, ".invalid"):
 				return ui.KeyCheck{Detail: "no such host"}
 			}
 			return ui.KeyCheck{}
@@ -360,7 +360,7 @@ func TestSlashProviderAdd(t *testing.T) {
 		if l := env.dlg.secretLabels; len(l) != 2 || l[1] != "openrouter.ai rejected this key (HTTP 401); type it again, or enter to keep it" {
 			t.Errorf("secret labels = %q", l)
 		}
-		if len(env.checked) != 2 || env.checked[0] != "https://openrouter.ai/api/v1" {
+		if len(env.checked) != 2 || env.checked[0] != "openai https://openrouter.ai/api/v1" {
 			t.Errorf("checked = %q", env.checked)
 		}
 		saved := env.saved(t)
@@ -465,13 +465,12 @@ func TestSlashProviderAdd(t *testing.T) {
 	})
 }
 
-// kode only knows how to check a key with the OpenAI protocol.
-func TestSlashProviderDoesNotCheckTheKeyOfAnotherProtocol(t *testing.T) {
+func TestSlashProviderChecksAKeyWithItsProtocol(t *testing.T) {
 	t.Parallel()
 	env := newProviderEnv(t, &scriptDialogs{
 		picks:   []pickAnswer{{idx: 2, key: 'e'}},
 		lines:   []string{"https://r.openai.azure.com"},
-		secrets: []string{"sk-bad"},
+		secrets: []string{"sk-new"},
 	})
 	path := filepath.Join(env.home, "config.yaml")
 	src := strings.Replace(providersConfig, "  openrouter:\n", "  openrouter:\n    protocol: azure\n", 1)
@@ -484,7 +483,7 @@ func TestSlashProviderDoesNotCheckTheKeyOfAnotherProtocol(t *testing.T) {
 	}
 	env.router.SetConfig(cfg)
 	env.run(t, "/provider")
-	if p := env.saved(t).Providers["openrouter"]; p.APIKey.Value() != "sk-bad" || len(env.checked) != 0 {
+	if p := env.saved(t).Providers["openrouter"]; p.APIKey.Value() != "sk-new" || !slices.Equal(env.checked, []string{"azure https://r.openai.azure.com"}) {
 		t.Errorf("saved = %+v, checked = %q", p, env.checked)
 	}
 }
@@ -564,7 +563,7 @@ func TestSlashProviderReplaceKey(t *testing.T) {
 	if got := env.file(t, ".env"); got != "KODE_OPENROUTER_API_KEY=sk-or-secret\nKODE_SPARE_API_KEY=sk-spare-2\n" {
 		t.Errorf(".env = %q", got)
 	}
-	if env.checked[0] != "https://spare.example.com/v1" {
+	if env.checked[0] != "openai https://spare.example.com/v1" {
 		t.Errorf("checked = %q", env.checked)
 	}
 
@@ -709,4 +708,41 @@ func TestSlashModelWithSeveralProviders(t *testing.T) {
 			t.Errorf("saved = %+v", c)
 		}
 	})
+}
+
+// Vertex AI signs in with a file, so there is no key to replace, and a new URL
+// would send its tokens somewhere else.
+func TestSlashProviderOffersNoKeyForVertex(t *testing.T) {
+	t.Parallel()
+	const row = 4 // "vertex" sorts last
+	for _, status := range []string{"no credentials file", "credentials file"} {
+		env := newProviderEnv(t, &scriptDialogs{picks: []pickAnswer{{idx: row}, {idx: 1}}, confirms: []bool{true}})
+		vertex := "protocol: vertex, project: p, location: global"
+		if status == "credentials file" {
+			path := filepath.Join(env.home, "vertex.json")
+			if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			vertex += ", credentials_file: '" + path + "'"
+		}
+		src := strings.Replace(providersConfig, "  openrouter:\n", "  vertex: {"+vertex+"}\n  openrouter:\n", 1)
+		if err := os.WriteFile(filepath.Join(env.home, "config.yaml"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := env.reload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.router.SetConfig(cfg)
+		if out := env.run(t, "/provider"); !strings.HasPrefix(out, "deleted provider vertex") {
+			t.Fatalf("/provider = %q", out)
+		}
+		got := env.dlg.items[0][row]
+		if got.Note != "aiplatform.googleapis.com · unused · "+status || len(got.Keys) != 1 || got.Keys[0].Key != 'd' {
+			t.Errorf("row = %+v", got)
+		}
+		if actions := env.dlg.items[1]; len(actions) != 2 || actions[1].Label != "Delete" {
+			t.Errorf("actions = %+v", actions)
+		}
+	}
 }

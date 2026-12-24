@@ -119,6 +119,22 @@ type ProviderPreset struct {
 	Protocol, SignIn string
 }
 
+// ownProtocolPresets are the providers that speak a protocol of their own.
+var ownProtocolPresets = []ProviderPreset{
+	{
+		Label: "Anthropic", Description: "api.anthropic.com · Claude, with an API key", Name: "anthropic",
+		BaseURL: "https://api.anthropic.com", Protocol: config.ProtocolAnthropic,
+	},
+	{
+		Label: "Google Gemini", Description: "generativelanguage.googleapis.com · Gemini, with an API key", Name: "gemini",
+		BaseURL: "https://generativelanguage.googleapis.com", Protocol: config.ProtocolGemini,
+	},
+	{
+		Label: "ChatGPT plan", Description: "sign in with ChatGPT · Plus, Pro and other plans, no API key", Name: "chatgpt",
+		BaseURL: config.OpenAIBaseURL, Protocol: config.ProtocolResponses, SignIn: config.SignInChatGPT,
+	},
+}
+
 // ProviderPresets lists the providers /provider offers: the presets of setup
 // that have a base URL, with NanoGPT after OpenRouter, and those that speak a
 // protocol of their own. Setup keeps its list.
@@ -139,10 +155,7 @@ func ProviderPresets() []ProviderPreset {
 			})
 		}
 	}
-	return append(out, ProviderPreset{
-		Label: "ChatGPT plan", Description: "sign in with ChatGPT · Plus, Pro and other plans, no API key", Name: "chatgpt",
-		BaseURL: config.OpenAIBaseURL, Protocol: config.ProtocolResponses, SignIn: config.SignInChatGPT,
-	})
+	return append(out, ownProtocolPresets...)
 }
 
 // ReadSecretLine reads a single line of sensitive input (such as an API key) in

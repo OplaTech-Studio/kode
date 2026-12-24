@@ -153,6 +153,25 @@ func TestSetupEndsTheProtocolOfTheURLItReplaces(t *testing.T) {
 	}
 }
 
+func TestSetupReplacesVertexByAKey(t *testing.T) {
+	t.Parallel()
+	home := privateTempDir(t)
+	credentials := filepath.Join(home, "vertex.json")
+	src := "providers:\n  default: {protocol: vertex, project: p, location: global, credentials_file: '" + credentials + "'}\n"
+	for path, content := range map[string]string{credentials: "{}", filepath.Join(home, "config.yaml"): src} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := config.OnboardingInput{BaseURL: config.OpenAIBaseURL, Model: "m", ContextWindow: 128000, APIKey: config.NewSecret("sk-new")}
+	if _, err := config.SaveOnboarding(home, in); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadHome(t, home).Providers["default"]; got.Protocol != config.ProtocolOpenAI || got.APIKey.Value() != "sk-new" {
+		t.Errorf("after setup: protocol = %s, key set = %v", got.Protocol, !got.APIKey.IsEmpty())
+	}
+}
+
 func TestSetupReplacesASignInByAKey(t *testing.T) {
 	t.Parallel()
 	home := privateTempDir(t)

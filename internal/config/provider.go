@@ -117,6 +117,9 @@ func (p ProviderConfig) withDefaults() ProviderConfig {
 	return p
 }
 
+// TakesKey reports whether requests carry an API key that the user can type.
+func (p ProviderConfig) TakesKey() bool { return p.SignIn == "" && p.Protocol != ProtocolVertex }
+
 // KeySource names what holds the provider's key: a variable, or for Vertex AI a
 // file.
 func (p ProviderConfig) KeySource() string {
