@@ -97,7 +97,7 @@ type encoder struct {
 
 // encodeRequest returns the body for req and what the answer to it has to
 // remember. Thinking of earlier answers is in it only if withThinking.
-func encodeRequest(req llm.ChatRequest, withThinking bool) ([]byte, sentPrefix, error) {
+func (c *Client) encodeRequest(req llm.ChatRequest, withThinking bool) ([]byte, sentPrefix, error) {
 	out := wireRequest{Model: req.Model, Stream: true}
 	out.MaxTokens, out.Thinking, out.OutputConfig = settingsFor(req)
 	for _, t := range req.Tools {
@@ -135,7 +135,7 @@ func encodeRequest(req llm.ChatRequest, withThinking bool) ([]byte, sentPrefix, 
 	out.Messages = e.messages
 	// A request without tools, such as one for a summary, is asked once and never
 	// built upon: writing the cache would cost more and save nothing.
-	if len(out.Tools) > 0 {
+	if len(out.Tools) > 0 && c.cacheMode == llm.CacheModeEphemeralBlocks {
 		out.markCache()
 	}
 	payload, err := json.Marshal(out)

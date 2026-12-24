@@ -20,13 +20,14 @@ const apiVersion = "2026-10-21"
 
 // Client speaks /v1/messages (streaming SSE) and /v1/models.
 type Client struct {
-	endpoint *stream.Endpoint
+	endpoint  *stream.Endpoint
+	cacheMode llm.CacheMode
 }
 
 // NewClient returns a client of the endpoint, whose base URL may be that of a
 // gateway, with a path, and with or without the /v1 at its end.
-func NewClient(e stream.Endpoint) *Client {
-	c := &Client{endpoint: stream.New(e)}
+func NewClient(e stream.Endpoint, cacheMode llm.CacheMode) *Client {
+	c := &Client{endpoint: stream.New(e), cacheMode: cacheMode}
 	c.endpoint.BaseURL = strings.TrimSuffix(c.endpoint.BaseURL, "/v1")
 	return c
 }
@@ -57,7 +58,7 @@ func (c *Client) ask(ctx context.Context, req llm.ChatRequest, onEvent func(llm.
 	var sent sentPrefix
 	resp, err := c.endpoint.Chat(ctx, req, onEvent,
 		func(ctx context.Context, req llm.ChatRequest) (*http.Request, error) {
-			payload, prefix, err := encodeRequest(req, withThinking)
+			payload, prefix, err := c.encodeRequest(req, withThinking)
 			if err != nil {
 				return nil, fmt.Errorf("marshal messages request: %w", err)
 			}

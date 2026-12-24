@@ -125,11 +125,11 @@ func mergeProvider(base, over ProviderConfig) ProviderConfig {
 	over.Protocol = cmp.Or(over.Protocol, base.Protocol)
 	if over.Protocol == base.Protocol {
 		over.BaseURL = cmp.Or(over.BaseURL, base.BaseURL)
+		over.CacheMode = cmp.Or(over.CacheMode, base.CacheMode)
 	}
 	if over.SignIn == "" {
 		over.APIKeyEnv = cmp.Or(over.APIKeyEnv, base.APIKeyEnv)
 	}
-	over.CacheMode = cmp.Or(over.CacheMode, base.CacheMode)
 	over.Timeout = cmp.Or(over.Timeout, base.Timeout)
 	over.IdleTimeout = cmp.Or(over.IdleTimeout, base.IdleTimeout)
 	over.SendReasoning = cmp.Or(over.SendReasoning, base.SendReasoning)
@@ -141,6 +141,10 @@ func (p ProviderConfig) withDefaults() ProviderConfig {
 	p.BaseURL = cmp.Or(p.BaseURL, p.defaultBaseURL())
 	if p.Protocol == ProtocolBedrock {
 		p.APIKeyEnv = cmp.Or(p.APIKeyEnv, "AWS_BEARER_TOKEN_BEDROCK") // the name AWS gives it
+	}
+	if p.Protocol == ProtocolAnthropic || p.Protocol == ProtocolBedrock {
+		// Nothing is cached there unasked, and every step sends the whole history.
+		p.CacheMode = cmp.Or(p.CacheMode, "ephemeral_blocks")
 	}
 	p.CacheMode = cmp.Or(p.CacheMode, "none")
 	p.Timeout = cmp.Or(p.Timeout, defaultProviderTimeout)

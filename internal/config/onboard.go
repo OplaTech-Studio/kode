@@ -208,7 +208,7 @@ func editOnboardingYAML(raw []byte, old Config, in OnboardingInput, path string)
 	if err != nil {
 		return nil, nil, err
 	}
-	baseChanged := !SameBaseURL(old.Providers["default"].BaseURL, in.BaseURL)
+	baseChanged := !SameBaseURL(old.Providers["default"].withDefaults().BaseURL, in.BaseURL)
 	setOnboardingProvider(def, in, baseChanged)
 
 	models, err := mappingSection(root, "models", path)
@@ -314,9 +314,9 @@ func onDefaultProvider(spec ModelSpec) bool {
 func setOnboardingProvider(n *yaml.Node, in OnboardingInput, baseChanged bool) {
 	setScalar(n, "base_url", "!!str", in.BaseURL)
 	setScalar(n, "api_key_env", "!!str", in.APIKeyEnv)
-	setScalar(n, "cache_mode", "!!str", in.CacheMode)
 	removeKey(n, "sign_in") // the wizard asks for a key
 	if baseChanged {
+		setScalar(n, "cache_mode", "!!str", in.CacheMode)
 		for _, k := range []string{"protocol", "api_version", "region", "project", "location", "credentials_file"} {
 			removeKey(n, k)
 		}

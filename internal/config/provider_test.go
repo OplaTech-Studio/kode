@@ -153,6 +153,42 @@ func TestSetupEndsTheProtocolOfTheURLItReplaces(t *testing.T) {
 	}
 }
 
+// Claude reads the whole history again at every step, so an agent without the
+// cache pays for it many times over. Only the user turns it off, not /setup.
+func TestCacheModeOfEachProtocol(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ provider, want string }{
+		{"base_url: 'https://p.example/v1'", "none"},
+		{"base_url: 'https://p.example/v1', cache_mode: ephemeral_blocks", "ephemeral_blocks"},
+		{"protocol: anthropic", "ephemeral_blocks"},
+		{"protocol: bedrock, region: r", "ephemeral_blocks"},
+		{"protocol: anthropic, cache_mode: none", "none"},
+		{"protocol: bedrock, region: r, cache_mode: none", "none"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			t.Parallel()
+			home := privateTempDir(t)
+			src := "providers:\n  default: {" + tc.provider + "}\n  other: {" + tc.provider + "}\n"
+			if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			providers := loadHome(t, home).Providers
+			for name, p := range providers {
+				if p.CacheMode != tc.want {
+					t.Errorf("%s: cache_mode = %s, want %s", name, p.CacheMode, tc.want)
+				}
+			}
+			in := config.OnboardingInput{BaseURL: providers["default"].BaseURL, Model: "m", ContextWindow: 128000, APIKey: config.NewSecret("sk-new"), CacheMode: "none"}
+			if _, err := config.SaveOnboarding(home, in); err != nil {
+				t.Fatal(err)
+			}
+			if got := loadHome(t, home).Providers["default"]; got.CacheMode != tc.want || got.Protocol != providers["default"].Protocol {
+				t.Errorf("after a new key: protocol = %s, cache_mode = %s, want %s", got.Protocol, got.CacheMode, tc.want)
+			}
+		})
+	}
+}
+
 func TestSetupReplacesVertexByAKey(t *testing.T) {
 	t.Parallel()
 	home := privateTempDir(t)

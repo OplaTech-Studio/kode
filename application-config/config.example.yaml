@@ -48,7 +48,6 @@ providers:
   #   protocol: "bedrock"
   #   region: "us-east-1"
   #   api_key_env: "AWS_BEARER_TOKEN_BEDROCK" # when left out
-  #   cache_mode: "ephemeral_blocks"
 
 models:
   main:

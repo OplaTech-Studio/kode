@@ -314,7 +314,7 @@ providers:
     credentials_file: "~/.config/gcloud/application_default_credentials.json" # GOOGLE_APPLICATION_CREDENTIALS when left out
 ```
 
-For Claude, use `protocol: anthropic` with an API key of the Claude Console. kode always turns on prompt caching there, so `/cost` needs the price of cache writes too:
+For Claude, use `protocol: anthropic` with an API key of the Claude Console. Prompt caching is on unless you set `cache_mode: none`, so `/cost` needs the price of cache writes too:
 
 ```yaml
 providers:
@@ -337,7 +337,6 @@ providers:
   aws:
     protocol: bedrock
     region: us-east-1
-    cache_mode: ephemeral_blocks # Claude, Nova and Ergo take cache points
 models:
   main:
     provider: aws
@@ -345,7 +344,7 @@ models:
     context_window: 1000000
 ```
 
-The key is a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`, or else `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`, in the environment or `~/.kode/.env`. kode does not read AWS profiles or SSO sessions itself: `eval "$(aws configure export-credentials --format env)"` before you start it.
+For Claude, Nova and Ergo kode marks what Bedrock may cache. An application inference profile does not say which model it is for: set `cache_mode: none` if it is for another one. The key is a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`, or else `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`, in the environment or `~/.kode/.env`. kode does not read AWS profiles or SSO sessions itself: `eval "$(aws configure export-credentials --format env)"` before you start it.
 
 All of these but the chat completions API were written from the vendors' documentation and tested against local servers, not yet with a real account. If one fails for you, please open an issue.
 

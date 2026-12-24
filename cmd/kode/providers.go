@@ -42,8 +42,8 @@ func newResponsesClient(e stream.Endpoint, p config.ProviderConfig) providerClie
 	return responses.NewClient(responses.Options{Endpoint: e, CacheMode: llm.CacheMode(p.CacheMode)})
 }
 
-func newAnthropicClient(e stream.Endpoint, _ config.ProviderConfig) providerClient {
-	return anthropic.NewClient(e)
+func newAnthropicClient(e stream.Endpoint, p config.ProviderConfig) providerClient {
+	return anthropic.NewClient(e, llm.CacheMode(p.CacheMode))
 }
 
 func newGeminiClient(e stream.Endpoint, p config.ProviderConfig) providerClient {

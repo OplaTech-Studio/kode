@@ -314,6 +314,20 @@ func TestARequestWithoutToolsIsNotCached(t *testing.T) {
 	}
 }
 
+func TestCacheModeNoneWritesNoCache(t *testing.T) {
+	t.Parallel()
+	client := clientWith(t, llm.CacheModeNone, "", func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); bytes.Contains(body, []byte("cache_control")) {
+			t.Errorf("sent %s", body)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, fixture(t, "text"))
+	})
+	req := hi(opus)
+	req.Tools = []llm.ToolSpec{{Name: "a"}}
+	ask(t, client, req)
+}
+
 func TestCacheWithoutASystemPrompt(t *testing.T) {
 	t.Parallel()
 	client, sent := answering(t, fixture(t, "text"))

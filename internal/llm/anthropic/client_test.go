@@ -31,12 +31,17 @@ const (
 // clientFor returns a client of handler, with path behind the server's URL.
 func clientFor(t *testing.T, path string, handler http.HandlerFunc) *anthropic.Client {
 	t.Helper()
+	return clientWith(t, llm.CacheModeEphemeralBlocks, path, handler)
+}
+
+func clientWith(t *testing.T, mode llm.CacheMode, path string, handler http.HandlerFunc) *anthropic.Client {
+	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return anthropic.NewClient(stream.Endpoint{
 		Protocol: config.ProtocolAnthropic, BaseURL: srv.URL + path, APIKey: config.NewSecret(testKey),
 		IdleTimeout: 5 * time.Second, RetryBaseDelay: time.Millisecond, RetryMaxDelay: time.Millisecond,
-	})
+	}, mode)
 }
 
 // answering returns a client whose requests get answers in turn, the last one

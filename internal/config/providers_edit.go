@@ -1,7 +1,6 @@
 package config
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -128,7 +127,6 @@ func AddProvider(homeDir, name string, in ProviderInput) (keyEnv string, err err
 	if err := CheckBaseURL(in.BaseURL); err != nil {
 		return "", fmt.Errorf("base_url: %w", err)
 	}
-	in.CacheMode = cmp.Or(in.CacheMode, "none")
 	if err := CheckAPIKeyValue(in.APIKey.Value()); err != nil {
 		return "", err
 	}
