@@ -94,6 +94,34 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 	return store.Recover(ctx, row.ID, saved)
 }
 
+// openMark is the file that an interactive kode locks while it has a transcript
+// open.
+func (a *app) openMark(transcriptID string) string {
+	return filepath.Join(a.Workspace.ProjectStateDir, "open", transcriptID)
+}
+
+// markOpen has the list of sessions see that this kode has the transcript open,
+// "" for none, and warns when another one has. Whatever goes wrong with the mark
+// is no reason not to work.
+func (a *app) markOpen(transcriptID string) (warning string) {
+	if a.marked == transcriptID {
+		return ""
+	}
+	if a.unmark != nil {
+		a.unmark()
+	}
+	a.marked, a.unmark = transcriptID, nil
+	if transcriptID == "" {
+		return ""
+	}
+	unmark, err := config.TryLockFile(a.openMark(transcriptID))
+	if errors.Is(err, config.ErrLocked) {
+		return "this conversation is open in another terminal, too: what you do here is saved as one of its own"
+	}
+	a.unmark = unmark
+	return ""
+}
+
 // releaseTranscript gives back what holdTranscript took.
 func (a *app) releaseTranscript() {
 	if a.heldTranscript != nil {

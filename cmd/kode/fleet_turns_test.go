@@ -347,3 +347,43 @@ func TestAConversationThatIsOpenElsewhereGetsNoSignal(t *testing.T) {
 	}
 	end()
 }
+
+// A conversation that is open in an ordinary kode is not taken from it by the list
+// of sessions. A second kode may open it as before, and says what that means.
+func TestAConversationThatIsOpenStaysWhereItIs(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	first := r.open()
+	first.send("remember 7\r")
+	waitForOutput(t, first.out, "Did: remember 7")
+
+	a, err := newApp(cliOptions{HomeDir: r.home, CWD: r.repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	saved, err := a.Sessions.ListByCWD(t.Context(), r.repo, 5)
+	if err != nil || len(saved) != 1 {
+		t.Fatal(saved, err)
+	}
+	v := &fleetView{supervisor: r.s, app: a}
+	if said, err := v.bring(t.Context(), saved[0]); err == nil || !strings.Contains(err.Error(), "/bg there") || !r.s.store.Empty() {
+		t.Errorf("brought back: %q, %v", said, err)
+	}
+
+	second := r.open(func(o *cliOptions) { o.ResumeSession = saved[0].ID })
+	waitForOutput(t, second.out, "open in another terminal, too")
+	second.send("add 1\r")
+	waitForOutput(t, second.out, "Did: add 1")
+	for _, s := range []*leavingSession{second, first} {
+		s.send("\x04")
+		s.ends()
+	}
+	if said, err := v.bring(t.Context(), saved[0]); err != nil || r.s.store.Empty() {
+		t.Errorf("closed, and not brought back: %q, %v", said, err)
+	}
+	if left, err := os.ReadDir(filepath.Dir(a.openMark("x"))); err != nil || len(left) != 0 {
+		t.Errorf("%d marks are left, %v", len(left), err)
+	}
+}

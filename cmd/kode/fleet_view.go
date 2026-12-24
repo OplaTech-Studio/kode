@@ -404,11 +404,18 @@ func (v *fleetView) bringBack(ctx context.Context) (string, error) {
 	if err != nil || !ok {
 		return "", ignoreInterrupt(err)
 	}
+	return v.bring(ctx, found[i])
+}
+
+// bring puts a saved conversation on the list.
+func (v *fleetView) bring(ctx context.Context, sum memory.SessionSummary) (string, error) {
+	if config.IsLocked(v.app.openMark(sum.ID)) {
+		return "", errors.New("that conversation is open in another terminal: /bg there brings it here")
+	}
 	row, err := v.newRow(ctx, v.app, v.opts)
 	if err != nil {
 		return "", err
 	}
-	sum := found[i]
 	title := newEventScrubber(v.app.Config).Clean(ui.TypedText(sum.Title))
 	row.SessionID, row.Name, row.Prompt = sum.ID, cmp.Or(sum.Name, nameFromPrompt(title)), title
 	row.CWD, row.State, row.Limits = row.Origin, fleet.Idle, v.limits

@@ -186,6 +186,8 @@ type app struct {
 	background     *bgSession
 	fleet          *fleet.Store
 	heldTranscript func()
+	marked         string // see markOpen
+	unmark         func()
 	agentsWaiting  atomic.Int32
 	// handOver is agent.TurnHooks.BeforeStep of a session on a terminal.
 	handOver func() bool
@@ -449,6 +451,7 @@ func (a *app) Close() error {
 		errs = append(errs, a.StateDB.Close())
 	}
 	a.releaseTranscript()
+	a.markOpen("")
 	if a.fleet != nil {
 		errs = append(errs, a.fleet.Close())
 	}

@@ -30,11 +30,11 @@ func LockFile(path string) (unlock func(), err error) {
 // ErrLocked is returned for what is locked already.
 var ErrLocked = errors.New("another kode session is using it")
 
-// IsDirLocked reports whether somebody has the lock of TryLockDir. Any number of
-// processes can ask at the same time, and none of them looks like a holder to
-// another; only TryLockDir can fail for that moment.
-func IsDirLocked(dir string) bool {
-	f, err := os.Open(dir)
+// IsLocked reports whether somebody has the lock of TryLockDir or TryLockFile on
+// path. Any number of processes can ask at the same time, and none of them looks
+// like a holder to another; only taking the lock can fail for that moment.
+func IsLocked(path string) bool {
+	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
@@ -49,12 +49,50 @@ func TryLockDir(dir string) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		_ = f.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, ErrLocked
-		}
-		return nil, fmt.Errorf("lock %s: %w", dir, err)
+	if err := tryLock(f); err != nil {
+		return nil, err
 	}
 	return func() { _ = f.Close() }, nil
+}
+
+// tryLock locks f, or closes it.
+func tryLock(f *os.File) error {
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == nil {
+		return nil
+	}
+	_ = f.Close()
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return ErrLocked
+	}
+	return fmt.Errorf("lock %s: %w", f.Name(), err)
+}
+
+// TryLockFile is TryLockDir with a file of its own, which it makes, together with
+// its directory, and unlock removes. One that a crash leaves is empty and locked
+// by nobody.
+func TryLockFile(path string) (unlock func(), err error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	for range 10 {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if err := tryLock(f); err != nil {
+			return nil, err
+		}
+		// The one before may have removed the file in between: then nobody else
+		// would see this lock.
+		mine, err := f.Stat()
+		if now, statErr := os.Lstat(path); err == nil && statErr == nil && os.SameFile(mine, now) {
+			return func() {
+				_ = os.Remove(path)
+				_ = f.Close()
+			}, nil
+		}
+		_ = f.Close()
+	}
+	return nil, ErrLocked
 }

@@ -269,7 +269,7 @@ func (s *Store) forgetProcess(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *Store) held(id string) bool { return config.IsDirLocked(s.Dir(id)) }
+func (s *Store) held(id string) bool { return config.IsLocked(s.Dir(id)) }
 
 const columns = `id, session_id, name, prompt, origin, cwd, worktree, branch,
 	state, waiting, in_turn, summary, result, question, since,

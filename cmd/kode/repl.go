@@ -66,6 +66,12 @@ func (r *repl) run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		r.loopCmd.lineDone()
 		r.opts.Background.atPrompt(ctx)
+		if id, saved := r.active.savedID(); saved && r.opts.Background == nil {
+			if warning := r.app.markOpen(id); warning != "" {
+				r.renderer.Warn(warning)
+				r.renderer.BlankLine()
+			}
+		}
 		line, ok, err := r.next(ctx)
 		if errors.Is(err, io.EOF) {
 			if r.opts.Background.stays(ctx) {
