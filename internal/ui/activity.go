@@ -81,6 +81,10 @@ type Activity struct {
 	// a classic pause summary to print right under the active tool entry.
 	debugPause       DebugPauseState
 	pendingDebugText string
+
+	// aboveInput prints a line above the input box, if kode waits there for
+	// the user; set by NewPrompter.
+	aboveInput func(text string) bool
 }
 
 // maxFinishedSubagents is how many ended sub-agents ctrl+o can still show.
@@ -156,6 +160,12 @@ func (a *Activity) SetHeight(height func() int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.height = height
+}
+
+func (a *Activity) setAboveInput(printAbove func(text string) bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.aboveInput = printAbove
 }
 
 // AttachPet shows p beside the status line. A nil pet shows the line alone.
@@ -412,6 +422,13 @@ func (a *Activity) UserMessage(shown string) {
 
 // Info prints a dim notice between status lines, laid out like Renderer.Info.
 func (a *Activity) Info(text string) {
+	a.mu.Lock()
+	above := a.aboveInput
+	a.mu.Unlock()
+	// Without mu: the editor may hold its own lock while it waits for mu.
+	if above != nil && above(a.r.notice(text, a.r.styles.Dim)) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.clearLocked()

@@ -121,7 +121,7 @@ func (m *Manager) authorizeDomain(
 		return &approvalRequiredError{domain: domain, reason: tools.HookAskReason(hookAsk, reason)}
 	}
 	wa, ok := m.opts.Approver.(tools.WebApprover)
-	if !ok || wa == nil || !wa.CanAnswer() {
+	if !ok || !ui.CanAsk(ctx, wa) {
 		return &approvalRequiredError{domain: domain, reason: tools.HookAskReason(hookAsk, reason)}
 	}
 

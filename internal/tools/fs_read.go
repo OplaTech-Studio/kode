@@ -179,7 +179,7 @@ func (t *readFileTool) resolveReadRoot(
 	ac AgentContext,
 	rawPath string,
 ) (resolvedReadTarget, error) {
-	localTarget, displayAbs, resolvedAbs, needsPrompt := t.resolveReadRootLocal(rawPath)
+	localTarget, displayAbs, resolvedAbs, needsPrompt := t.resolveReadRootLocal(ctx, rawPath)
 	if !needsPrompt {
 		return localTarget, nil
 	}
@@ -247,7 +247,7 @@ func (s *sharedFSState) workspaceTarget(name, display string) resolvedReadTarget
 	}
 }
 
-func (t *readFileTool) resolveReadRootLocal(rawPath string) (target resolvedReadTarget, displayAbs, resolvedAbs string, needsPrompt bool) {
+func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string) (target resolvedReadTarget, displayAbs, resolvedAbs string, needsPrompt bool) {
 	st := t.state
 
 	// 1. Relative path without leading "../": confined to the workspace root.
@@ -297,7 +297,7 @@ func (t *readFileTool) resolveReadRootLocal(rawPath string) (target resolvedRead
 		}, "", "", false
 	}
 
-	if st.approver == nil || !st.approver.CanAnswer() {
+	if !ui.CanAsk(ctx, st.approver) {
 		return deniedTarget(&CallOutput{
 			Content: fmt.Sprintf("reading external file %s requires interactive approval", displayAbs),
 			IsError: true,

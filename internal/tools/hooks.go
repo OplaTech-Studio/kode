@@ -101,7 +101,7 @@ type HookAskConfirmer interface {
 // before the question. It returns nil when the call may run.
 func ConfirmHookAsk(ctx context.Context, confirmer HookAskConfirmer, notify func(string), name, label, reason string) (*CallOutput, error) {
 	safeReason := ui.ClipOneLine(reason, 200)
-	if confirmer == nil || !confirmer.CanAnswer() {
+	if !ui.CanAsk(ctx, confirmer) {
 		return &CallOutput{
 			Content: fmt.Sprintf("%s requires interactive approval (PreToolUse hook: %s)", name, safeReason),
 			Summary: "approval required",
@@ -357,7 +357,7 @@ func (h *hookExecutor) ensureProjectHooksTrusted(ctx context.Context, allProject
 		h.mu.Unlock()
 		return false, "", nil
 	}
-	if h.state.approver == nil || !h.state.approver.CanAnswer() {
+	if !ui.CanAsk(ctx, h.state.approver) {
 		warn := ""
 		if !h.nonTTYWarnedOnce {
 			h.nonTTYWarnedOnce = true
@@ -1085,7 +1085,7 @@ func checkPreHookDeny(ctx context.Context, st *sharedFSState, toolName string, r
 			}
 		}
 		rf := &readFileTool{state: st}
-		target, _, _, needsPrompt := rf.resolveReadRootLocal(rawPath)
+		target, _, _, needsPrompt := rf.resolveReadRootLocal(ctx, rawPath)
 		if !needsPrompt {
 			if target.denied != nil {
 				return target.denied

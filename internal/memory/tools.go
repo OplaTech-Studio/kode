@@ -355,7 +355,7 @@ func (t *memoryUpsertTool) pin(ctx context.Context, ac tools.AgentContext, line 
 	}
 	auto := t.opts.PinUnasked || ac.Authorizer != nil && ac.Authorizer.Mode() == agent.ModeAuto
 	ap := t.opts.Approver
-	if !auto && (ap == nil || !ap.CanAnswer()) {
+	if !auto && !ui.CanAsk(ctx, ap) {
 		return "pin refused: pinning to MEMORY.md needs the user's approval and no one can approve here; the fact is still recorded", false, nil
 	}
 	existing, failNote := loadPinned(t.opts.Pinned)

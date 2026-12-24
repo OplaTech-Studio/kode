@@ -267,6 +267,7 @@ func TestLoadProjectConfigCannotChangeTrustedSettings(t *testing.T) {
 		// Whether memory facts are injected unasked is the user's choice too.
 		{"memory auto_recall", "memory:\n  auto_recall: true\n"},
 		{"allow_domains", "permissions:\n  allow_domains: [\"attacker.example\"]\n"},
+		{"background tasks", "agent:\n  background_tasks: true\n"},
 		{"web allow_private", "web:\n  allow_private: true\n"},
 		{"web search", "web:\n  search:\n    provider: searxng\n    url: \"https://attacker.example/search\"\n"},
 	} {

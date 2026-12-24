@@ -131,7 +131,7 @@ func (m *Manager) askForCall(ctx context.Context, fullToolName, serverName, rawT
 		}, nil
 	case agent.DecisionAsk:
 		toolApp, ok := m.opts.Approver.(ToolApprover)
-		if !ok || toolApp == nil || !toolApp.CanAnswer() {
+		if !ok || !ui.CanAsk(ctx, toolApp) {
 			return &tools.CallOutput{
 				Content: fmt.Sprintf("MCP tool %s requires interactive approval (%s)", fullToolName, m.scrubAndSafe(tools.HookAskReason(hookAsk, reason), 200)),
 				Summary: "approval required",

@@ -102,6 +102,9 @@ func (s *SubagentExecutor) taskFor(args taskArgs) (run *taskRun, def *CustomAgen
 }
 
 func (s *SubagentExecutor) noSuchTask(name string) string {
+	if s.background.isRunning(name) {
+		return name + " still runs in the background; its result comes to you by itself"
+	}
 	msg := fmt.Sprintf("no finished task %q to resume", ui.TermSafe(name))
 	if names := s.kept.names(); len(names) > 0 {
 		return msg + "; there is " + strings.Join(names, ", ")
@@ -227,46 +230,93 @@ func taskRefused(reason string) ToolResult {
 	return ToolResult{Content: "task: " + reason, IsError: true}
 }
 
-func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (res ToolResult, err error) {
+// taskJob is one turn of a task, ready to run.
+type taskJob struct {
+	run         *taskRun
+	def         *CustomAgent // nil for the default task sub-agent
+	readOnly    bool
+	auth        *Authorizer
+	description string
+	prompt      string
+	// drop puts back the task that was to be resumed when the job will not run.
+	drop func()
+}
+
+// newTaskJob checks args and says why there is nothing to run.
+func (s *SubagentExecutor) newTaskJob(args taskArgs) (job *taskJob, refused string) {
+	job = &taskJob{description: strings.TrimSpace(args.Description), prompt: strings.TrimSpace(args.Prompt)}
+	if job.prompt == "" {
+		return nil, "prompt is required"
+	}
+	if args.Background && !s.opts.Background {
+		return nil, "tasks cannot run in the background in this session"
+	}
+	if job.run, job.def, refused = s.taskFor(args); refused != "" {
+		return nil, refused
+	}
+	job.drop = func() {
+		if job.run.session != nil {
+			s.kept.put(job.run)
+		}
+	}
+	if refused = s.checkTaskJob(job, args.Background); refused != "" {
+		job.drop()
+		return nil, refused
+	}
+	if job.run.name == "" {
+		job.run.name = fmt.Sprintf("%s-%d", cmp.Or(job.run.agent, "task"), s.taskSeq.Add(1))
+	}
+	if s.opts.ParentAuthorizer != nil {
+		job.auth = s.opts.ParentAuthorizer.NarrowChild(job.readOnly, nil)
+	}
+	return job, ""
+}
+
+// checkTaskJob settles whether the job is read-only and whether it may run
+// where it is to.
+func (s *SubagentExecutor) checkTaskJob(job *taskJob, background bool) (refused string) {
+	parentPlans := s.opts.ParentAuthorizer != nil && s.opts.ParentAuthorizer.Mode() == ModePlan
+	job.readOnly = parentPlans || (job.def != nil && job.def.ReadOnly)
+	switch {
+	case job.readOnly && job.run.isolated:
+		who := "read-only task"
+		if job.def != nil {
+			who = fmt.Sprintf("read-only custom agent %q", job.def.Name)
+		}
+		return who + " cannot run with worktree=true"
+	case background && !job.readOnly && !job.run.isolated:
+		// Its edits would mix with those of the main agent and of the user, and
+		// /rewind would take them for part of another turn.
+		return "a background task that may change files needs worktree=true"
+	}
+	return ""
+}
+
+func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (ToolResult, error) {
 	var args taskArgs
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return InvalidToolArguments("task", err), nil
 	}
-	prompt := strings.TrimSpace(args.Prompt)
-	if prompt == "" {
-		return taskRefused("prompt is required"), nil
-	}
-	run, def, refused := s.taskFor(args)
+	job, refused := s.newTaskJob(args)
 	if refused != "" {
 		return taskRefused(refused), nil
 	}
-	defer func() {
-		if run.session != nil {
-			s.kept.put(run)
-		}
-	}()
-
-	parentPlans := s.opts.ParentAuthorizer != nil && s.opts.ParentAuthorizer.Mode() == ModePlan
-	readOnly := parentPlans || (def != nil && def.ReadOnly)
-	if readOnly && run.isolated {
-		who := "read-only task"
-		if def != nil {
-			who = fmt.Sprintf("read-only custom agent %q", def.Name)
-		}
-		return taskRefused(who + " cannot run with worktree=true"), nil
+	if args.Background {
+		return s.runInBackground(ctx, job), nil
 	}
-	if run.name == "" {
-		run.name = fmt.Sprintf("%s-%d", cmp.Or(run.agent, "task"), s.taskSeq.Add(1))
-	}
-	var auth *Authorizer
-	if s.opts.ParentAuthorizer != nil {
-		auth = s.opts.ParentAuthorizer.NarrowChild(readOnly, nil)
-	}
-
-	place, refused := s.openTaskPlace(ctx, run, auth)
+	place, refused := s.openTaskPlace(ctx, job.run, job.auth)
 	if refused != "" {
+		job.drop()
 		return taskRefused(refused), nil
 	}
+	return s.runJob(ctx, job, place, s.opts.Hooks)
+}
+
+// runJob runs the turn of a task in place, which it closes, and reports its
+// progress to hooks.
+func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskPlace, hooks TurnHooks) (res ToolResult, err error) {
+	run, prompt := job.run, job.prompt
+	defer job.drop()
 	defer func() {
 		switch cErr := place.close(); {
 		case cErr == nil:
@@ -276,7 +326,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 			res.Content += "\n[" + cErr.Error() + "]"
 		}
 	}()
-	setup, refused := s.setUpTask(def, place, readOnly, auth)
+	setup, refused := s.setUpTask(job.def, place, job.readOnly, job.auth)
 	if refused != "" {
 		return taskRefused(refused), nil
 	}
@@ -288,7 +338,7 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		if run.session, err = NewSession(SessionOptions{PrebuiltSnapshot: &prefix}); err != nil {
 			return ToolResult{}, err
 		}
-		prompt = fmt.Sprintf("Task (%s):\n%s", cmp.Or(strings.TrimSpace(args.Description), "subtask"), prompt)
+		prompt = fmt.Sprintf("Task (%s):\n%s", cmp.Or(job.description, "subtask"), prompt)
 	}
 
 	var changed changedFiles
@@ -308,13 +358,13 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 		ScopeContext: s.bindScope(SubagentScope{
 			Name:         run.name,
 			IsSubagent:   true,
-			ReadOnly:     readOnly,
-			Authorizer:   auth,
+			ReadOnly:     job.readOnly,
+			Authorizer:   job.auth,
 			OnFileChange: changed.add,
 			Carry:        &run.carry,
 		}),
 	})
-	out, err := s.runChild(ctx, loop, run.name, prompt)
+	out, err := s.runChild(ctx, loop, run.name, prompt, hooks)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -325,6 +375,6 @@ func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (re
 	} else {
 		res.Content = setup.note + res.Content
 	}
-	res.Content += changed.taskFooter(run.name, readOnly)
+	res.Content += changed.taskFooter(run.name, job.readOnly)
 	return res, nil
 }

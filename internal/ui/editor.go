@@ -2650,52 +2650,6 @@ func (s *editSession) abandonLocked() {
 	s.renderedCursorRow, s.frameRows = 0, 0
 }
 
-// showSubagentDetailsLocked answers ctrl+o. In fullscreen, or while a turn
-// runs, the Activity owns the output and does it on its own goroutine, since
-// it takes the output lock a waiting dialog may hold. At a classic prompt the
-// input box gives way to the details printed above it, then comes back.
-func (s *editSession) showSubagentDetailsLocked() {
-	a := s.editor.activity
-	if a == nil || s.transient {
-		return
-	}
-	if s.background || s.editor.screen.Active() {
-		go a.toggleDetails()
-		return
-	}
-	var frame bytes.Buffer
-	s.moveToTopLocked(&frame, s.cols())
-	frame.WriteString("\r\x1b[J")
-	frame.WriteString(strings.ReplaceAll(a.detailsText()+"\n", "\n", "\r\n"))
-	s.emitLocked(frame.Bytes(), frame.Len(), 0, 0)
-	s.renderedCursorRow, s.frameRows = 0, 0
-	s.redrawLocked(true)
-}
-
-// toggleTodosLocked answers ctrl+t: in fullscreen it toggles the pinned
-// checklist above the input box; at a classic prompt it prints the checklist
-// above the box and redraws it.
-func (s *editSession) toggleTodosLocked() {
-	if s.transient {
-		return
-	}
-	if s.editor.screen.Active() {
-		go s.editor.screen.ToggleTodos()
-		return
-	}
-	a := s.editor.activity
-	if a == nil || s.background {
-		return
-	}
-	var frame bytes.Buffer
-	s.moveToTopLocked(&frame, s.cols())
-	frame.WriteString("\r\x1b[J")
-	frame.WriteString(strings.ReplaceAll(a.todosText()+"\n", "\n", "\r\n"))
-	s.emitLocked(frame.Bytes(), frame.Len(), 0, 0)
-	s.renderedCursorRow, s.frameRows = 0, 0
-	s.redrawLocked(true)
-}
-
 // emitLocked writes a frame of the input: in classic mode where it is, in
 // fullscreen into the dock under the live region. A final frame (rows 0,
 // the box gone) is written as conversation there, without its first

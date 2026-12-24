@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -77,6 +78,11 @@ type changesRig struct {
 
 func newChangesRig(t *testing.T) *changesRig {
 	t.Helper()
+	return newChangesRigWith(t, "http://127.0.0.1:1/v1", "")
+}
+
+func newChangesRigWith(t *testing.T, modelURL, settings string) *changesRig {
+	t.Helper()
 	base := t.TempDir()
 	redirectUserCacheDir(t, base)
 	for k, v := range map[string]string{
@@ -87,7 +93,8 @@ func newChangesRig(t *testing.T) *changesRig {
 	}
 	homeDir, repoDir := filepath.Join(base, "home"), filepath.Join(base, "repo")
 	git := initWorktreeTestRepo(t, repoDir)
-	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1/v1")
+	writeTestProviderConfig(t, homeDir, modelURL)
+	appendConfig(t, homeDir, settings)
 	inst, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
 	if err != nil {
 		t.Fatal(err)
@@ -514,5 +521,45 @@ func TestIntegrationWorktreesReadLargeAndNestedRepositories(t *testing.T) {
 	r.refused("apply "+name, "too large to apply")
 	if asked := r.term.asked[len(r.term.asked)-1]; !strings.Contains(asked, "· and more)") {
 		t.Errorf("asked %q", asked)
+	}
+}
+
+func TestIntegrationWorktreeOfARunningTaskIsLeftAlone(t *testing.T) {
+	srv := newTaskServer(t)
+	r := newChangesRigWith(t, srv.URL, "agent:\n  background_tasks: true\n")
+	res, err := r.app.Subagents.Execute(t.Context(), "task", json.RawMessage(`{"description":"d","prompt":"p","worktree":true,"background":true}`))
+	if err != nil || res.IsError {
+		t.Fatalf("task = %+v, %v", res, err)
+	}
+	dir := r.app.Subagents.BackgroundTasks()[0].Worktree
+	name := filepath.Base(dir)
+	put(t, dir, "half.txt", "half\n", 0o644)
+
+	for _, verb := range []string{"apply", "commits", "remove"} {
+		r.refused(verb+" "+name, "task-1 is still working in it (/bashes kill task-1 stops it)")
+	}
+	if out := r.run(name); !strings.Contains(r.term.shown, "+half") || !strings.Contains(out, "task-1 is still working in it") || len(r.term.asked) != 0 {
+		t.Errorf("shown %q, answered %q, asked %q", r.term.shown, out, r.term.asked)
+	}
+	r.term.absent = true
+	if out := r.run(""); !strings.Contains(out, name+"  task-1 is still working in it") {
+		t.Errorf("list = %q", out)
+	}
+	r.term.absent = false
+
+	if _, err := (appBackgroundAdapter{app: r.app}).KillBackground(t.Context(), "task-1"); err != nil {
+		t.Fatal(err)
+	}
+	// What it did so far is kept, and is the user's to take or remove.
+	if results := r.app.Subagents.TakeBackgroundResults(); len(results) != 1 || !strings.Contains(results[0], "worktree kept at "+dir) {
+		t.Errorf("results = %q", results)
+	}
+	r.run("apply " + name)
+	if raw, err := os.ReadFile(filepath.Join(r.repo, "half.txt")); err != nil || string(raw) != "half\n" {
+		t.Errorf("half.txt = %q, %v", raw, err)
+	}
+	r.run("remove " + name)
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the worktree is still there: %v", err)
 	}
 }

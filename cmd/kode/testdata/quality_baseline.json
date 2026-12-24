@@ -302,7 +302,7 @@
     {
       "rule": "cognitive",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 151,
+      "value": 148,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1044,7 +1044,7 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:shellTool.Execute",
-      "value": 55,
+      "value": 54,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1296,7 +1296,7 @@
     {
       "rule": "cyclomatic",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 79,
+      "value": 78,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1590,7 +1590,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:shellTool.Execute",
-      "value": 42,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1709,7 +1709,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3198,
+      "value": 3152,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1751,7 +1751,7 @@
     {
       "rule": "func-lines",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 499,
+      "value": 497,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

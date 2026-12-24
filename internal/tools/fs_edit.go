@@ -290,7 +290,7 @@ func (s *sharedFSState) resolveChange(ctx context.Context, ac AgentContext, rawP
 // promptEditApproval asks about the change in req, whose paths are as resolved.
 func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext, req ui.EditPrompt) (*CallOutput, error) {
 	op, relPath := req.Operation, req.Path
-	if s.approver == nil || !s.approver.CanAnswer() {
+	if !ui.CanAsk(ctx, s.approver) {
 		return &CallOutput{
 			Content: fmt.Sprintf("%s %s requires interactive approval", op, relPath),
 			IsError: true,

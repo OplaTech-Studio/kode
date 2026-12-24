@@ -640,6 +640,21 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
+// A background task may ask nobody, and does not decide for the session.
+func TestBackgroundTaskLeavesTrustToTheSession(t *testing.T) {
+	t.Parallel()
+	appr := &fakeLSPApprover{canAnswer: true, answer: true}
+	env := newLSPTestEnv(t, lspEnvOptions{approver: appr})
+	_ = env.postEdit(t, ui.WithoutUser(t.Context()), "src/lib.rs", "fn main() {}\n")
+	if asks, spawns := appr.calls.Load(), env.spawns.Load(); asks != 0 || spawns != 0 {
+		t.Fatalf("in the background: asks=%d spawns=%d", asks, spawns)
+	}
+	_ = env.postEdit(t, t.Context(), "src/lib.rs", "fn main() { }\n")
+	if asks, spawns := appr.calls.Load(), env.spawns.Load(); asks != 1 || spawns != 1 {
+		t.Fatalf("then: asks=%d spawns=%d, want 1 and 1", asks, spawns)
+	}
+}
+
 func TestOnlyTrustedProjectsStartServersThatRunRepositoryCode(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

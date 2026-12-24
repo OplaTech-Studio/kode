@@ -46,7 +46,7 @@ type ModelController interface {
 
 // SessionController manages conversation history mutations from slash commands.
 type SessionController interface {
-	ClearHistory()
+	ClearHistory(ctx context.Context)
 }
 
 // Compactor triggers an immediate structured checkpoint compaction (for /compact).
@@ -580,9 +580,9 @@ func (r *Router) shortPath(p string) string {
 	return ui.TermSafe(ui.ShortenPath(p, r.opts.Workspace.UserHomeDir, 0))
 }
 
-func (r *Router) handleClear(_ context.Context, _ string) (string, error) {
+func (r *Router) handleClear(ctx context.Context, _ string) (string, error) {
 	if r.opts.Session != nil {
-		r.opts.Session.ClearHistory()
+		r.opts.Session.ClearHistory(ctx)
 	}
 	return "conversation history cleared", nil
 }

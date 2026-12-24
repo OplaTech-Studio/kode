@@ -2,7 +2,9 @@ package ui
 
 import (
 	"bytes"
+	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -607,5 +609,93 @@ func TestSubagentBlockAndDoneShowTheRunningTokenTotal(t *testing.T) {
 	a.Finish()
 	if got := scrollback(&out); !strings.Contains(got, "Done (0 tool uses · 37.3k tokens · 0s)") {
 		t.Fatalf("done entry does not show the running total: %q", got)
+	}
+}
+
+// A notice can come from a goroutine while the user types at a classic prompt.
+func TestNoticePrintsAboveTheOpenInputBox(t *testing.T) {
+	t.Parallel()
+	inR, inW := io.Pipe()
+	var term lockedBuffer
+	styles := NewStyles(true)
+	a := NewActivity(NewRenderer(&term, styles), false, func() int { return 80 })
+	ed := NewEditor(EditorOptions{In: inR, Out: &term, Styles: styles, Terminal: screenTTY{80, 24}})
+	NewPrompter(PrompterOptions{Editor: ed, Activity: a})
+	read := make(chan string, 1)
+	go func() {
+		line, _ := ed.ReadLine(t.Context(), "> ")
+		read <- line
+	}()
+	typed := func(s, shown string) {
+		_, _ = io.WriteString(inW, s)
+		for range 1000 {
+			if strings.Contains(term.String(), shown) {
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		t.Fatalf("%q never showed:\n%s", shown, term.String())
+	}
+	typed("half a mess", "half a mess")
+	a.Info("task-1 is done")
+	typed("age", "half a message")
+	rows := replayTerminal(term.String())
+	i := slices.IndexFunc(rows, func(r string) bool { return strings.Contains(r, "task-1 is done") })
+	if i < 0 || strings.TrimSpace(rows[i]) != "task-1 is done" || i+3 >= len(rows) || rows[i+1] != "" || !strings.HasPrefix(rows[i+2], "──") || rows[i+3] != "> half a message" {
+		t.Errorf("screen:\n%s", strings.Join(rows, "\n"))
+	}
+	if got := strings.Count(strings.Join(rows, "\n"), "half a mess"); got != 1 {
+		t.Errorf("the input shows %d times:\n%s", got, strings.Join(rows, "\n"))
+	}
+	typed("\r", "\r\n")
+	if line := <-read; line != "half a message" {
+		t.Errorf("read %q", line)
+	}
+	a.Info("later")
+	if !strings.HasSuffix(term.String(), "  later\n") {
+		t.Errorf("without a box: %q", term.String())
+	}
+}
+
+// A tool that forgets to look would open a dialog in the middle of what the
+// user types, so no question gets through.
+func TestWorkWithoutTheUserOpensNoDialog(t *testing.T) {
+	t.Parallel()
+	var term lockedBuffer
+	ed := NewEditor(EditorOptions{In: strings.NewReader(strings.Repeat("y\r", 20)), Out: &term, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
+	p := NewPrompter(PrompterOptions{Editor: ed})
+	ctx := WithoutUser(t.Context())
+	yes := map[string]bool{}
+	edit, _ := p.ApproveEdit(ctx, EditPrompt{Path: "a.txt"})
+	yes["edit"] = edit.Approved
+	shell, _ := p.ApproveShell(ctx, ShellPrompt{Command: "ls"})
+	yes["shell"] = shell.Approved
+	read, _ := p.ApproveExternalRead(ctx, ExternalReadPrompt{TargetPath: "/etc/hosts"})
+	yes["read"] = read != ReadDenied
+	web, _ := p.ApproveWeb(ctx, WebPrompt{Domain: "example.com"})
+	yes["web"] = web.Approved
+	mcp, _ := p.ApproveMCPTool(ctx, MCPToolPrompt{Server: "s", Tool: "t"})
+	yes["mcp"] = mcp.Approved
+	start, _ := p.ApproveDebugStart(ctx, DebugStartPrompt{Target: "t"})
+	yes["debug start"] = start.Approved
+	eval, _ := p.ApproveDebugEval(ctx, DebugEvalPrompt{Expression: "f()"})
+	yes["debug eval"] = eval.Approved
+	yes["confirm"], _ = p.Confirm(ctx, "Sure?")
+	yes["hooks"], _ = p.ApproveProjectHooks(ctx, ProjectHooksPrompt{})
+	asked, _ := p.AskUser(ctx, AskPrompt{Questions: []AskQuestion{{Question: "Which?", Options: []AskOption{{Label: "a"}, {Label: "b"}}}}})
+	yes["ask"] = !asked.Cancelled
+	for what, got := range yes {
+		if got {
+			t.Errorf("%s was approved by nobody", what)
+		}
+	}
+	if term.String() != "" {
+		t.Errorf("the terminal shows %q", term.String())
+	}
+	if ok, err := p.Confirm(t.Context(), "Sure?"); err != nil || !ok || !strings.Contains(term.String(), "Sure?") {
+		t.Errorf("with the user: %v, %v", ok, err)
+	}
+	if CanAsk(ctx, p) || CanAsk(t.Context(), nil) || !CanAsk(t.Context(), p) {
+		t.Error("CanAsk is wrong about who can be asked")
 	}
 }

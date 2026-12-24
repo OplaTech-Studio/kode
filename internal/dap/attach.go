@@ -139,7 +139,7 @@ func (m *Manager) authorizeAttach(ctx context.Context, ac tools.AgentContext, re
 // askToStart asks the user whether a debugger may start or attach. It returns
 // nil when it may.
 func (m *Manager) askToStart(ctx context.Context, tool string, req ui.DebugStartPrompt) (*tools.CallOutput, error) {
-	if m.approver == nil || !m.approver.CanAnswer() {
+	if !ui.CanAsk(ctx, m.approver) {
 		return &tools.CallOutput{
 			Content: fmt.Sprintf("%s requires interactive approval (%s)", tool, ui.TermSafe(req.Reason)),
 			Summary: "approval required",

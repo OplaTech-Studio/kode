@@ -893,7 +893,7 @@ func (m *Manager) ensureDebugTrusted(ctx context.Context, tool string, resolved 
 			IsError: true,
 		}
 	}
-	if m.approver == nil || !m.approver.CanAnswer() {
+	if !ui.CanAsk(ctx, m.approver) {
 		return untrustedOut("trust it once from an interactive session"), nil
 	}
 	m.notifyApproval(ctx, fmt.Sprintf("Trust debugger %s (%s) in %s", resolved.Spec.Name, resolved.BinaryPath, m.trustRoot))
@@ -994,7 +994,7 @@ func (m *Manager) authorizeEvalExpr(
 	}
 	reason = tools.HookAskReason(hookAsk, reason)
 
-	if m.approver == nil || !m.approver.CanAnswer() {
+	if !ui.CanAsk(ctx, m.approver) {
 		return &tools.CallOutput{
 			Content: fmt.Sprintf("%s requires interactive approval (%s)", toolName, ui.TermSafe(reason)),
 			Summary: "approval required",

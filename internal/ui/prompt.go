@@ -290,6 +290,7 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 	}
 	if opts.Activity != nil {
 		ed.activity = opts.Activity
+		opts.Activity.setAboveInput(ed.printAbove)
 	}
 	return &Prompter{
 		editor:         ed,
@@ -307,6 +308,20 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 // CanAnswer reports whether a person at a terminal can answer approval prompts.
 func (p *Prompter) CanAnswer() bool {
 	return p != nil && !p.nonInteractive && p.editor != nil && p.editor.tty.IsTerminal()
+}
+
+type withoutUserKey struct{}
+
+// WithoutUser marks work that goes on while the user does something else, such
+// as a background task: it may not ask them anything.
+func WithoutUser(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutUserKey{}, true)
+}
+
+// CanAsk reports whether who can answer a question of the work that ctx
+// belongs to. Tools ask it before they ask the user.
+func CanAsk(ctx context.Context, who interface{ CanAnswer() bool }) bool {
+	return who != nil && ctx.Value(withoutUserKey{}) == nil && who.CanAnswer()
 }
 
 // begin takes the dialog queue, so dialogs from parallel agents show one at
@@ -377,7 +392,7 @@ func askingBecause(reason string) []string {
 // comes, it is approved without asking. Ctrl+C rejects and returns
 // ErrInputInterrupted.
 func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -448,7 +463,7 @@ func changeRows(path, before, after string, width int, styles Styles) []string {
 // all of it. When req.Recheck says the policy allows the command by the time
 // the dialog's turn comes, it is approved without asking.
 func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -513,7 +528,7 @@ func (p *Prompter) shellGrantScope(req ShellPrompt) string {
 // ApproveExternalRead asks whether a file outside the workspace may be read:
 // once, or with its directory readable for the session, or not at all.
 func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadPrompt) (ReadScope, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ReadDenied, nil
 	}
 	defer p.begin()()
@@ -540,7 +555,7 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 // ApproveWeb shows the target domain and redacted URL of an outbound web call
 // and offers allow once, don't ask again for <domain> in this project, or deny.
 func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -594,7 +609,7 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 // trust shows a yes/no dialog and reports a yes. No one to answer, Esc, Ctrl+D
 // or the end of the input mean no; Ctrl+C returns ErrInputInterrupted.
 func (p *Prompter) trust(ctx context.Context, d *approvalDialog) (bool, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return false, nil
 	}
 	defer p.begin()()
@@ -698,7 +713,7 @@ func (p *Prompter) ApproveDebug(ctx context.Context, req DebugTrustPrompt) (bool
 // ApproveDebugStart shows the debug target, arguments, and resolved adapter
 // binary path and asks for execution approval.
 func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -734,7 +749,7 @@ func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) 
 // ApproveDebugEval shows a debugger expression (from debug_eval or a
 // breakpoint) and asks for explicit approval before evaluation.
 func (p *Prompter) ApproveDebugEval(ctx context.Context, req DebugEvalPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -874,7 +889,7 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (b
 // ApproveMCPTool shows the MCP server, tool name, and arguments and offers allow
 // once, don't ask again for mcp__<server>__<tool> in this project, or refuse.
 func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -999,7 +1014,7 @@ func (p *Prompter) Confirm(ctx context.Context, question string) (bool, error) {
 // false when the user cancelled with Esc or Ctrl+D or no one can answer;
 // Ctrl+C returns ErrInputInterrupted. The caller escapes label.
 func (p *Prompter) AskLine(ctx context.Context, label, def string) (val string, ok bool, err error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return "", false, nil
 	}
 	p.queueMu.Lock()
@@ -1012,7 +1027,7 @@ func (p *Prompter) AskLine(ctx context.Context, label, def string) (val string, 
 // is false when the user cancelled with Esc or Ctrl+D or no one can answer;
 // Ctrl+C returns ErrInputInterrupted. The caller escapes label.
 func (p *Prompter) AskSecret(ctx context.Context, label string) (key config.Secret, ok bool, err error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return config.Secret{}, false, nil
 	}
 	p.queueMu.Lock()

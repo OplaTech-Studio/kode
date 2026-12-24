@@ -131,10 +131,13 @@ type app struct {
 	Skills       *slash.Catalog
 	Agents       *agent.CustomAgentsCatalog
 	Subagents    *agent.SubagentExecutor
-	SubdirRules  *memory.SubdirTracker
-	PinnedMemory *memory.PinnedStore
-	Sessions     *memory.SessionStore
-	MemoryGraph  *sqlitegraph.Graph
+	tasksRunning atomic.Int32 // the tasks in the background
+	// footerChanged redraws the line under the input box; nil without one.
+	footerChanged func()
+	SubdirRules   *memory.SubdirTracker
+	PinnedMemory  *memory.PinnedStore
+	Sessions      *memory.SessionStore
+	MemoryGraph   *sqlitegraph.Graph
 	// Artifacts keeps the plans and documents the agent writes for the user.
 	Artifacts  *artifact.Store
 	Browser    *browser.Manager
@@ -510,6 +513,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	if a.Tools != nil {
 		lifecycle = a.Tools.LifecycleHooks()
 	}
+	_, headless := approver.(*headlessApprover)
 	fullExec := agent.NewExecutorWithSubagents(tools.AsAgentExecutor(a.Tools), agent.SubagentOptions{
 		Router:             a.LLMRouter,
 		ParentAuthorizer:   a.Authorizer,
@@ -526,6 +530,10 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		LifecycleHooks:     lifecycle,
 		ConfirmHookAsk:     a.confirmSubagentHookAsk(approver),
 		Offers:             a.toolSelection.Offers,
+		// A session with -p ends with its turn.
+		Background:       a.Config.Agent.BackgroundTasks && !headless,
+		Now:              time.Now,
+		OnBackgroundTask: a.onBackgroundTask,
 	})
 	a.Subagents = fullExec
 	a.LLMRouter.OnFailOver(a.tellFailOver)
@@ -750,13 +758,15 @@ func (a *app) footerDetail() string {
 			detail += " · " + main.ReasoningEffort
 		}
 	}
+	running := int(a.tasksRunning.Load())
 	if reg := a.toolsRef.Load(); reg != nil {
-		if n := reg.RunningBackgroundCount(); n > 0 {
-			if detail != "" {
-				detail += fmt.Sprintf(" · %d bg", n)
-			} else {
-				detail = fmt.Sprintf("%d bg", n)
-			}
+		running += reg.RunningBackgroundCount()
+	}
+	if running > 0 {
+		if detail != "" {
+			detail += fmt.Sprintf(" · %d bg", running)
+		} else {
+			detail = fmt.Sprintf("%d bg", running)
 		}
 	}
 	return detail

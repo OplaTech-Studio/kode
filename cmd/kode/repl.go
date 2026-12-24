@@ -260,18 +260,16 @@ func runInteractiveREPL(
 	if err := instance.attachTools(ctx, prompter, activity); err != nil {
 		return err
 	}
+	instance.footerChanged = editor.RefreshFooter
 	if instance.Tools != nil {
-		instance.Tools.SetOnBackgroundChange(func() {
-			if editor != nil {
-				editor.RefreshFooter()
-			}
-		})
+		instance.Tools.SetOnBackgroundChange(instance.footerChanged)
 	}
 
 	session, loop, err := instance.newAgentLoop(prompter, activityHooks(activity, "[sub-agent] "))
 	if err != nil {
 		return err
 	}
+	defer forgetBackgroundTasks(ctx, instance.Subagents)
 	activeSess := newActiveSession()
 	instance.Artifacts.SetSession(activeSess.currentID)
 	instance.Tools.SetSession(activeSess.currentID)
@@ -697,13 +695,14 @@ func executeInteractiveChatTurn(
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return flushStream()
 	}
+	instance.deliverTaskResults(session)
+	hooks.TakeUserMessages = instance.Subagents.TakeBackgroundResults
 	if sendNow != nil {
 		// Each message shows where it joins the conversation: after the
 		// step's tool lines, before the model's next reply.
 		hooks.TakeUserMessages = func() []string {
-			msgs := sendNow()
-			texts := make([]string, 0, len(msgs))
-			for _, m := range msgs {
+			texts := instance.Subagents.TakeBackgroundResults()
+			for _, m := range sendNow() {
 				if blocks.enter(blockPrompt) {
 					activity.Info("")
 				}

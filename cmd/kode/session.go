@@ -207,7 +207,7 @@ type replSessionController struct {
 	warn      func(string)
 }
 
-func (c *replSessionController) ClearHistory() {
+func (c *replSessionController) ClearHistory(ctx context.Context) {
 	if c.skills != nil {
 		if err := c.skills.Reload(); err != nil && c.warn != nil {
 			c.warn("skills reload failed, keeping the previous list: " + err.Error())
@@ -219,6 +219,7 @@ func (c *replSessionController) ClearHistory() {
 		}
 	}
 	if c.subagents != nil {
+		forgetBackgroundTasks(ctx, c.subagents)
 		c.subagents.ReloadCustomAgents()
 	}
 	// A new session takes the MCP tools connected now (servers trusted,
@@ -277,6 +278,7 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if err != nil {
 		return "", err
 	}
+	forgetBackgroundTasks(ctx, r.app.Subagents)
 	prefix := res.ActivePrefix
 	if r.app.userPrompt != (agent.UserPrompt{}) {
 		prefix = r.session.Prefix() // the saved one lacks this command line's text

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -94,6 +95,12 @@ type SubagentOptions struct {
 	// PreToolUse hook answered "ask" for. It returns the refusal, or nil when
 	// the call may run; without it the call is refused.
 	ConfirmHookAsk func(ctx context.Context, name, label, reason string) (*ToolResult, error)
+	// Background lets task start work that goes on while the main agent does
+	// other things. Now stamps when it did, and OnBackgroundTask, when set,
+	// is told that a background task started or ended.
+	Background       bool
+	Now              func() time.Time
+	OnBackgroundTask func(BackgroundTask)
 	// Offers reports whether the session has explore_codebase or task; nil
 	// offers both.
 	Offers func(name string) bool
@@ -114,6 +121,7 @@ type taskArgs struct {
 	Prompt      string `json:"prompt"`
 	Worktree    bool   `json:"worktree,omitempty"`
 	Resume      string `json:"resume,omitempty"`
+	Background  bool   `json:"background,omitempty"`
 }
 
 // SubagentExecutor wraps a base ToolExecutor, adding explore_codebase (read-only,
@@ -125,6 +133,8 @@ type SubagentExecutor struct {
 	expSeq  atomic.Uint64
 	taskSeq atomic.Uint64
 	kept    keptTasks
+
+	background backgroundTasks
 
 	agentsMu     sync.RWMutex
 	frozenAgents []CustomAgent
@@ -262,11 +272,11 @@ func exploreToolSpec() llm.ToolSpec {
 	}
 }
 
-func taskToolSpec(agents []CustomAgent) llm.ToolSpec {
+func taskToolSpec(agents []CustomAgent, background bool) llm.ToolSpec {
 	var desc strings.Builder
 	desc.WriteString("Delegate a self-contained coding or verification sub-task to an isolated sub-agent with narrowed permissions. " +
 		"Delegate only when you would have to read many files and still have several steps left; do small lookups yourself.")
-	agentParam := ""
+	extraParams := ""
 	if len(agents) > 0 {
 		names := make([]string, len(agents))
 		desc.WriteString("\nAvailable custom agents (omit agent for the default general task sub-agent):")
@@ -278,19 +288,22 @@ func taskToolSpec(agents []CustomAgent) llm.ToolSpec {
 			desc.WriteString(ui.TermSafe(a.Description))
 		}
 		enumJSON, _ := json.Marshal(names)
-		agentParam = fmt.Sprintf(`
+		extraParams = fmt.Sprintf(`
     "agent": {
       "type": "string",
       "enum": %s,
       "description": "Optional custom sub-agent name; omit to run the default general task sub-agent."
     },`, enumJSON)
 	}
+	if background {
+		extraParams += backgroundParam
+	}
 	return llm.ToolSpec{
 		Name:        "task",
 		Description: desc.String(),
 		Parameters: json.RawMessage(`{
   "type": "object",
-  "properties": {` + agentParam + `
+  "properties": {` + extraParams + `
     "description": {
       "type": "string",
       "description": "Short 3-6 word label shown in UI prompts and status lines."
@@ -322,7 +335,7 @@ func (s *SubagentExecutor) Specs() []llm.ToolSpec {
 		out = append(out, exploreToolSpec())
 	}
 	if s.opts.offers("task") {
-		out = append(out, taskToolSpec(s.snapshotCustomAgents()))
+		out = append(out, taskToolSpec(s.snapshotCustomAgents(), s.opts.Background))
 	}
 	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
 		return cmp.Compare(a.Name, b.Name)
@@ -496,7 +509,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, wo
 		prompt += "\nFocus paths: " + strings.Join(args.Paths, ", ")
 	}
 
-	out, err := s.runChild(ctx, loop, agentName, prompt)
+	out, err := s.runChild(ctx, loop, agentName, prompt, s.opts.Hooks)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -541,16 +554,16 @@ func childResult(agentName string, out TurnOutcome, summary string) ToolResult {
 	return ToolResult{Content: strings.Join(lines, "\n"), Summary: summary + ", did not finish", IsError: true}
 }
 
-// runChild runs a sub-agent's turn with the parent's progress hooks and
-// reports its start, running token total and end through OnSubagent, naming the
-// tool call that started it.
-func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, name, prompt string) (TurnOutcome, error) {
-	report := s.opts.Hooks.OnSubagent
+// runChild runs a sub-agent's turn with the progress hooks of progress and
+// reports its start, running token total and end through its OnSubagent, naming
+// the tool call that started it.
+func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, name, prompt string, progress TurnHooks) (TurnOutcome, error) {
+	report := progress.OnSubagent
 	parent, _ := toolEventFrom(ctx)
 	hooks := TurnHooks{
-		OnToolStart:    s.opts.Hooks.OnToolStart,
-		OnToolDone:     s.opts.Hooks.OnToolDone,
-		OnBudgetAction: s.opts.Hooks.OnBudgetAction,
+		OnToolStart:    progress.OnToolStart,
+		OnToolDone:     progress.OnToolDone,
+		OnBudgetAction: progress.OnBudgetAction,
 	}
 	if report == nil {
 		return loop.RunTurn(ctx, prompt, hooks)

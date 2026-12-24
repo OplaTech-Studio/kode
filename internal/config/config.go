@@ -196,6 +196,9 @@ type AgentConfig struct {
 	// "default" (the remote's default branch, falling back to HEAD) or "head"
 	// (the current local HEAD). Empty means "default".
 	WorktreeBaseRef string `yaml:"worktree_base_ref"`
+	// BackgroundTasks lets the model start tasks that go on in the background
+	// of an interactive session, which spends tokens nobody waits for.
+	BackgroundTasks bool `yaml:"background_tasks"`
 }
 
 // ModelsConfig binds logical agent roles to concrete provider models.

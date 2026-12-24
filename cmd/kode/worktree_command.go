@@ -74,6 +74,9 @@ func (u *changesUI) worktrees(ctx context.Context, args string) (string, error) 
 		if !u.prompter.CanAnswer() {
 			return "", errors.New("changing the checkout or a worktree needs a terminal to confirm it")
 		}
+		if wt.busy != "" {
+			return "", fmt.Errorf("%s (/bashes kill %s stops it)", wt.detail(u.now()), wt.busy)
+		}
 		return act(ctx, wt)
 	}
 	return "", errors.New(worktreesUsage)
@@ -101,9 +104,14 @@ type workedWorktree struct {
 	open int
 	// broken is why git could not say what it holds; it can still be removed.
 	broken error
+	// busy is the background task that works in it, or "".
+	busy string
 }
 
 func (wt workedWorktree) detail(now time.Time) string {
+	if wt.busy != "" {
+		return wt.busy + " is still working in it"
+	}
 	if wt.broken != nil {
 		return "cannot be read: " + ui.TermSafe(wt.broken.Error())
 	}
@@ -131,6 +139,11 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 	for i, wt := range kept {
 		out[i], err = a.workIn(ctx, wt)
 		out[i].broken = err
+		for _, t := range a.Subagents.BackgroundTasks() {
+			if t.Running && filepath.Base(t.Worktree) == wt.name {
+				out[i].busy = t.Name
+			}
+		}
 	}
 	return out, nil
 }
@@ -226,6 +239,9 @@ func (u *changesUI) openWorktree(ctx context.Context, wt workedWorktree) (string
 		if said, err = u.show(ctx, "worktree "+wt.name, changes); err != nil || !u.prompter.CanAnswer() {
 			return said, err
 		}
+	}
+	if wt.busy != "" {
+		return strings.TrimPrefix(said+"\n"+wt.detail(u.now())+"; it can be applied when the task is done", "\n"), nil
 	}
 	type action struct {
 		item ui.PickItem

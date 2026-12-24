@@ -688,7 +688,10 @@ func (m *Manager) ensureTrusted(ctx context.Context, lang string, found binaryLo
 			return nil
 		}
 	}
-	if m.approver == nil || !m.approver.CanAnswer() {
+	if !ui.CanAsk(ctx, m.approver) {
+		if m.approver != nil && m.approver.CanAnswer() {
+			return untrusted // for a background task; the main agent can still ask
+		}
 		m.trust = trustRefused
 		m.hintOnce("untrusted/"+lang, "hint: "+untrusted.msg+" (trust it once from an interactive session)")
 		return untrusted

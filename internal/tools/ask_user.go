@@ -142,7 +142,7 @@ func (t *askUserTool) Execute(ctx context.Context, raw json.RawMessage) (CallOut
 	}
 
 	asker, ok := t.st.approver.(UserAsker)
-	if !ok || asker == nil || !asker.CanAnswer() {
+	if !ok || !ui.CanAsk(ctx, asker) {
 		return CallOutput{
 			Content: "cannot ask interactive questions in non-interactive mode; state your assumptions concisely and proceed or report the ambiguity in your final reply",
 			Summary: "non-interactive",

@@ -259,7 +259,7 @@ func authorizeWebTarget(
 	}
 
 	wa, ok := approver.(WebApprover)
-	if !ok || wa == nil || !wa.CanAnswer() {
+	if !ok || !ui.CanAsk(ctx, wa) {
 		return &webApprovalRequiredError{domain: domain, reason: HookAskReason(hookAsk, reason)}
 	}
 
