@@ -30,6 +30,9 @@ type OnboardingOptions struct {
 	// CheckKey asks the provider at baseURL once whether it accepts key; nil
 	// skips the check.
 	CheckKey func(ctx context.Context, baseURL string, key config.Secret) KeyCheck
+	// CheckRemote probes an optional Memory Zone server at baseURL once with
+	// key; nil skips the check.
+	CheckRemote func(ctx context.Context, baseURL string, key config.Secret) KeyCheck
 }
 
 // KeyCheck is what the provider said about an API key.
@@ -473,19 +476,7 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 		model = val
 	}
 
-	// The context window comes from what is known about the model; a typed
-	// one gets the preset's, and the user is told where to change it.
-	ctxWindow := preset.ContextWindow
-	switch choice, inChoices := current.Models.FindChoice(model); {
-	case model == current.Models.Main.Model && current.Models.Main.ContextWindow > 0:
-		ctxWindow = current.Models.Main.ContextWindow
-	case model == preset.DefaultModel:
-	case inChoices && choice.ContextWindow > 0:
-		ctxWindow = choice.ContextWindow
-	default:
-		p.setupLine(p.styles.Dim, fmt.Sprintf("assuming a %d-token context window for %s; set models.main.context_window in %s/config.yaml if it differs",
-			ctxWindow, model, home))
-	}
+	ctxWindow := p.setupContextWindow(current, preset, model, home)
 
 	fastModel := ""
 	if preset.FastModel != "" && model == preset.DefaultModel {
@@ -502,6 +493,11 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 		return cancelled(readErr)
 	}
 
+	remoteIn, remoteOK, remoteErr := p.runOnboardingRemote(ctx, current.Remote, home, opts.CheckRemote)
+	if !remoteOK {
+		return cancelled(remoteErr)
+	}
+
 	return OnboardingResult{
 		Input: config.OnboardingInput{
 			BaseURL:       baseURL,
@@ -511,9 +507,38 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 			CacheMode:     preset.CacheMode,
 			APIKeyEnv:     apiKeyEnv,
 			APIKey:        apiKey,
+			Remote:        remoteIn,
 		},
 		ProviderLabel: preset.ShortName,
 	}, nil
+}
+
+func (p *Prompter) setupContextWindow(current config.Config, preset onboardingPreset, model, home string) int {
+	ctxWindow := preset.ContextWindow
+	switch choice, inChoices := current.Models.FindChoice(model); {
+	case model == current.Models.Main.Model && current.Models.Main.ContextWindow > 0:
+		return current.Models.Main.ContextWindow
+	case model == preset.DefaultModel:
+		return ctxWindow
+	case inChoices && choice.ContextWindow > 0:
+		return choice.ContextWindow
+	default:
+		p.setupLine(p.styles.Dim, fmt.Sprintf("assuming a %d-token context window for %s; set models.main.context_window in %s/config.yaml if it differs",
+			ctxWindow, model, home))
+		return ctxWindow
+	}
+}
+
+type setupSecretOpts struct {
+	label       string
+	baseURL     string
+	keyEnv      string
+	home        string
+	canKeep     bool
+	keepHint    string
+	allowEmpty  bool
+	requiredMsg string
+	check       func(context.Context, string, config.Secret) KeyCheck
 }
 
 // askSetupKey asks for the key of the provider at baseURL. The key is empty when
@@ -536,44 +561,147 @@ func (p *Prompter) askSetupKey(
 	canKeep := !current.APIKey.IsEmpty() &&
 		(current.APIKeyEnv == "" || current.APIKeyEnv == keyEnv) &&
 		config.SameOrigin(current.BaseURL, baseURL)
-	rejected := "" // a key the provider refused, kept if the user insists
-	hint, short := fmt.Sprintf("(%s, saved to %s/.env)", keyEnv, home), "("+keyEnv+")"
-	if canKeep {
-		hint, short = fmt.Sprintf("(%s, enter to keep the current key)", keyEnv), "(enter keeps current)"
+	key, _, done, err = p.readSetupSecret(ctx, setupSecretOpts{
+		label:       "API key for " + host,
+		baseURL:     baseURL,
+		keyEnv:      keyEnv,
+		home:        home,
+		canKeep:     canKeep,
+		keepHint:    "enter to keep the current key",
+		requiredMsg: "API key is required (or press esc to cancel)",
+		check:       check,
+	})
+	return key, done, err
+}
+
+func (p *Prompter) readSetupSecret(ctx context.Context, cfg setupSecretOpts) (key config.Secret, kept, done bool, err error) {
+	rejected := ""
+	hint, short := fmt.Sprintf("(%s, saved to %s/.env)", cfg.keyEnv, cfg.home), "("+cfg.keyEnv+")"
+	switch {
+	case cfg.canKeep:
+		hint, short = fmt.Sprintf("(%s, %s)", cfg.keyEnv, cfg.keepHint), "(enter keeps current)"
+	case cfg.allowEmpty:
+		hint, short = fmt.Sprintf("(%s, enter for no key)", cfg.keyEnv), "(enter for no key)"
 	}
 	for {
-		prompt := "  " + p.styles.Bold("API key for "+host) + " " + p.styles.Dim(hint) + ": "
+		prompt := "  " + p.styles.Bold(cfg.label) + " " + p.styles.Dim(hint) + ": "
 		if visibleWidth(prompt)+minOnboardingInputCols > p.termCols()-1 {
-			prompt = "  " + p.styles.Bold("API key for "+host) + " " + p.styles.Dim(short) + ": "
+			prompt = "  " + p.styles.Bold(cfg.label) + " " + p.styles.Dim(short) + ": "
 		}
 		val, cancelledRead, readErr := p.editor.ReadSecretLine(ctx, prompt)
 		if readErr != nil || cancelledRead {
-			return config.Secret{}, false, readErr
+			return config.Secret{}, false, false, readErr
 		}
 		val = strings.TrimSpace(val)
-		if val == "" && rejected != "" {
-			return config.NewSecret(rejected), true, nil
-		}
-		if val == "" && canKeep {
-			return config.Secret{}, true, nil
-		}
 		if val == "" {
-			p.setupLine(p.styles.DiffDel, "API key is required (or press esc to cancel)")
-			continue
+			switch {
+			case rejected != "":
+				return config.NewSecret(rejected), false, true, nil
+			case cfg.canKeep:
+				return config.Secret{}, true, true, nil
+			case cfg.allowEmpty:
+				return config.Secret{}, false, true, nil
+			default:
+				p.setupLine(p.styles.DiffDel, cfg.requiredMsg)
+				continue
+			}
 		}
 		if keyErr := config.CheckAPIKeyValue(val); keyErr != nil {
 			p.setupLine(p.styles.DiffDel, keyErr.Error())
 			continue
 		}
-		refused := p.checkSetupKey(ctx, baseURL, config.NewSecret(val), check)
+		refused := p.checkSetupKey(ctx, cfg.baseURL, config.NewSecret(val), cfg.check)
 		if err := ctx.Err(); err != nil {
-			return config.Secret{}, false, err
+			return config.Secret{}, false, false, err
 		}
 		if !refused {
-			return config.NewSecret(val), true, nil
+			return config.NewSecret(val), false, true, nil
 		}
 		rejected = val
 		hint, short = "(enter to keep the rejected key)", "(enter keeps it)"
+	}
+}
+
+// runOnboardingRemote asks an optional, Enter-skippable Memory Zone step at
+// the end of onboarding / /setup. Returning (nil, true, nil) leaves remote untouched.
+func (p *Prompter) runOnboardingRemote(
+	ctx context.Context,
+	existing config.RemoteConfig,
+	home string,
+	checkRemote func(context.Context, string, config.Secret) KeyCheck,
+) (*config.RemoteInput, bool, error) {
+	existingURL := ""
+	if existing.Mode == "sync" {
+		existingURL = strings.TrimSpace(existing.URL)
+	}
+	remoteURL, keepExisting, disableRemote, ok, err := p.readOnboardingRemoteURL(ctx, existingURL)
+	if !ok {
+		return nil, false, err
+	}
+	if keepExisting {
+		return nil, true, nil
+	}
+	if disableRemote {
+		return &config.RemoteInput{Mode: "local"}, true, nil
+	}
+
+	apiKeyEnv := strings.TrimSpace(existing.APIKeyEnv)
+	if apiKeyEnv == "" {
+		apiKeyEnv = config.DefaultRemoteAPIKeyEnv
+	}
+	host := TermSafe(urlHost(remoteURL))
+	canKeep := !existing.APIKey.IsEmpty() && config.SameOrigin(existing.URL, remoteURL)
+	isLoopback := config.IsLoopbackURL(remoteURL)
+	key, kept, done, err := p.readSetupSecret(ctx, setupSecretOpts{
+		label:       "Memory Zone API key for " + host,
+		baseURL:     remoteURL,
+		keyEnv:      apiKeyEnv,
+		home:        home,
+		canKeep:     canKeep,
+		keepHint:    "enter to keep current",
+		allowEmpty:  isLoopback,
+		requiredMsg: "API key is required for non-local Memory Zone (or press esc to cancel)",
+		check:       checkRemote,
+	})
+	if !done {
+		return nil, false, err
+	}
+	setKey := !kept && (!key.IsEmpty() || (!canKeep && isLoopback && !existing.APIKey.IsEmpty()))
+	return &config.RemoteInput{
+		Mode:      "sync",
+		URL:       remoteURL,
+		APIKeyEnv: apiKeyEnv,
+		SetKey:    setKey,
+		APIKey:    key,
+	}, true, nil
+}
+
+func (p *Prompter) readOnboardingRemoteURL(
+	ctx context.Context,
+	existingURL string,
+) (remoteURL string, keepExisting, disableRemote, ok bool, err error) {
+	hint := "(optional, enter to skip)"
+	if existingURL != "" {
+		hint = fmt.Sprintf("[%s] (enter to keep, 'off' to disable)", TermSafe(existingURL))
+	}
+	prompt := "  " + p.styles.Bold("Memory Zone URL") + " " + p.styles.Dim(hint) + ": "
+	for {
+		val, cancelled, readErr := p.editor.readOnboardingLine(ctx, prompt, false)
+		if readErr != nil || cancelled {
+			return "", false, false, false, readErr
+		}
+		val = strings.TrimSpace(val)
+		if val == "" {
+			return "", true, false, true, nil
+		}
+		if existingURL != "" && (strings.EqualFold(val, "off") || strings.EqualFold(val, "local")) {
+			return "", false, true, true, nil
+		}
+		if valErr := validateOnboardingURL(val); valErr != nil {
+			p.setupLine(p.styles.DiffDel, valErr.Error())
+			continue
+		}
+		return val, false, false, true, nil
 	}
 }
 

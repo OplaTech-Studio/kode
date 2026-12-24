@@ -58,6 +58,7 @@ func TestShellAutoModeTakesNoPatternForAPath(t *testing.T) {
 	auth, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
 	for _, cmd := range []string{
 		"grep -rn '/api/v1' .", "grep -rn -A 3 /api .", "grep -rnA 3 /api .", "grep -rne /api .", "grep -e /api -r .", "grep -e/api x", "grep -- /api x", "git grep '/api/v1'",
+		"git log --grep=/api/v1 -n 5", "git log -S /api/v1 --oneline", "git log -S/api/v1 --oneline", "git log -G '/etc/foo' -n 3",
 		"rg '/api' -g '*.go'", "rg -g '/x/**' /api", "awk '/foo/{print}' x", "awk -F: '/x/{print $1}' x", "awk -F/ '{print $1}' x",
 		"sed -n '/bar/p' x", "sed -e '/a/d' -e '/b/d' x", "go test -run '/Sub' ./...", "go test -run=/Sub ./...", "go test '-run=/Sub' ./...",
 		"tr '/' '_' < x", "cut -d/ -f1 x", "cut -d / -f1 x", "sort -t/ -k2 x", "basename /a/b/c", "dirname /a/b",
@@ -128,5 +129,59 @@ func TestAutoModeReadsTheSourceOfDependencies(t *testing.T) {
 	auth.UserSaid("read my .netrc")
 	if allow, refusal := auth.AutoRead(filepath.Join(base, ".netrc")); allow || refusal != "" {
 		t.Errorf("a file the user named = %v, %q, want a question", allow, refusal)
+	}
+}
+
+func TestAutoModeAllowReadDirSharesSessionGrantAndBlocksSecrets(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", base)
+	worktree := filepath.Join(base, "repo")
+	notes := filepath.Join(base, "notes")
+	hidden := filepath.Join(notes, ".secret")
+	for _, dir := range []string{worktree, hidden} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noteFile := filepath.Join(notes, "design.md")
+	hiddenFile := filepath.Join(hidden, "token.txt")
+	for _, f := range []string{noteFile, hiddenFile} {
+		if err := os.WriteFile(f, []byte("hi"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell: "zsh", Config: config.PermissionsConfig{DefaultMode: "auto"}, WorktreeRoot: worktree,
+		HomeKodeDir: filepath.Join(base, ".kode"), SandboxAvailable: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth.UserSaid("read " + noteFile)
+	plan := auth.EvaluateShell("cat " + noteFile)
+	if plan.Decision != agent.DecisionAsk || plan.AllowReadDir != notes {
+		t.Fatalf("EvaluateShell before grant = %+v, want ask with AllowReadDir=%q", plan, notes)
+	}
+	if err := auth.AllowReadDir(notes); err != nil {
+		t.Fatalf("AllowReadDir(%s): %v", notes, err)
+	}
+	if plan := auth.EvaluateShell("cat " + noteFile); plan.Decision != agent.DecisionAllow {
+		t.Errorf("EvaluateShell after grant = %+v, want allow", plan)
+	}
+	if allow, refusal := auth.AutoRead(noteFile); !allow || refusal != "" {
+		t.Errorf("AutoRead after grant = (%v, %q), want (true, \"\")", allow, refusal)
+	}
+	// Hidden dot subpaths inside an approved directory stay blocked.
+	if plan := auth.EvaluateShell("cat " + hiddenFile); plan.Decision == agent.DecisionAllow {
+		t.Errorf("hidden file inside granted dir was allowed: %+v", plan)
+	}
+	// Sensitive/root directories cannot be granted.
+	for _, bad := range []string{"/", base, filepath.Join(base, ".kode"), hidden} {
+		if err := auth.AllowReadDir(bad); err == nil {
+			t.Errorf("AllowReadDir(%q) succeeded, want error", bad)
+		}
 	}
 }

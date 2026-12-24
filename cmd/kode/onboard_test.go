@@ -74,6 +74,8 @@ func TestFirstRunAutoOnboardingPersistsAndChatsInSameSession(t *testing.T) {
 		_, _ = io.WriteString(inW, srv.URL+"\r")
 		waitForLockedBuf(t, &outBuf, "Main model")
 		_, _ = io.WriteString(inW, "local-onboard-model\r")
+		waitForLockedBuf(t, &outBuf, "Memory Zone URL")
+		_, _ = io.WriteString(inW, "\r")
 		// Wait for banner showing the freshly configured model, then chat immediately without restart!
 		waitForLockedBuf(t, &outBuf, "local-onboard-model")
 		waitForLockedBuf(t, &outBuf, "? for shortcuts")
@@ -127,6 +129,8 @@ func TestInitCommandSavesSecretAndEscCancelsWithoutFiles(t *testing.T) {
 			_, _ = io.WriteString(inW, "sk-init-rejected\r")
 			waitForLockedBuf(t, &outBuf, "rejected this key (HTTP 401)")
 			_, _ = io.WriteString(inW, "sk-init-secret-777\r")
+			waitForLockedBuf(t, &outBuf, "Memory Zone URL")
+			_, _ = io.WriteString(inW, "\r")
 		}()
 
 		keys := &fakeModelsEndpoint{accept: "sk-init-secret-777"}
@@ -266,6 +270,8 @@ func TestSlashSetupLiveSwitchesProviderMidSession(t *testing.T) {
 		_, _ = io.WriteString(inW, srvB.URL+"\r")
 		waitForLockedBuf(t, &outBuf, "Main model")
 		_, _ = io.WriteString(inW, "model-b\r")
+		waitForLockedBuf(t, &outBuf, "Memory Zone URL")
+		_, _ = io.WriteString(inW, "\r")
 		waitForLockedBuf(t, &outBuf, "--model overrides the saved model; this session uses flag-model")
 		_, _ = io.WriteString(inW, "hello after setup\r")
 		waitForLockedBuf(t, &outBuf, "from-B-live")
@@ -416,6 +422,8 @@ func TestSetupWarnsWhenTheEnvironmentShadowsTheChoice(t *testing.T) {
 		_, _ = io.WriteString(inW, "http://127.0.0.1:9/v1\r")
 		waitForLockedBuf(t, &outBuf, "Main model")
 		_, _ = io.WriteString(inW, "picked-model\r")
+		waitForLockedBuf(t, &outBuf, "Memory Zone URL")
+		_, _ = io.WriteString(inW, "\r")
 	}()
 	if err := runApp(context.Background(), cliOptions{
 		CWD: repoDir, HomeDir: homeDir, RunInit: true, Terminal: ui.Terminal(fakeAppTTY{}),
@@ -451,6 +459,8 @@ func TestFirstRunSetupRunsInsideFullscreen(t *testing.T) {
 		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
 		_, _ = io.WriteString(inW, "4") // Ollama: no key, no network
 		waitForLockedBuf(t, &outBuf, "Main model")
+		_, _ = io.WriteString(inW, "\r")
+		waitForLockedBuf(t, &outBuf, "Memory Zone URL")
 		_, _ = io.WriteString(inW, "\r")
 		waitForLockedBuf(t, &outBuf, "? for shortcuts")
 		_, _ = io.WriteString(inW, "\x04")
@@ -584,5 +594,157 @@ func TestSlashProviderAddsAProviderTheSessionUsesAtOnce(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(homeDir, "config.yaml"))
 	if err != nil || !strings.Contains(string(raw), "local:") || !strings.Contains(string(raw), "provider: local") {
 		t.Errorf("config.yaml =\n%s", raw)
+	}
+}
+
+func TestCheckRemoteServer(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/health" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") == "Bearer rk-good" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+
+	if got := (cliOptions{}).checkRemote(context.Background(), srv.URL, config.NewSecret("rk-good")); got != (ui.KeyCheck{}) {
+		t.Errorf("checkRemote accepted = %+v, want empty", got)
+	}
+	if got := (cliOptions{}).checkRemote(context.Background(), srv.URL, config.NewSecret("rk-bad")); !got.Rejected || got.Detail != "HTTP 401" {
+		t.Errorf("checkRemote rejected = %+v", got)
+	}
+	if got := (cliOptions{}).checkRemote(context.Background(), "http://evil.example", config.NewSecret("rk-good")); got.Rejected || !strings.Contains(got.Detail, "must use https") {
+		t.Errorf("checkRemote plain http = %+v", got)
+	}
+}
+
+func TestInitCommandWithOptionalMemoryZone(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	t.Setenv("KODE_BASE_URL", "")
+	t.Setenv("KODE_REMOTE_MODE", "")
+	t.Setenv("KODE_REMOTE_URL", "")
+	t.Setenv("KODE_REMOTE_API_KEY", "")
+
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	inR, inW := io.Pipe()
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
+		_, _ = io.WriteString(inW, "4") // Ollama (local)
+		waitForLockedBuf(t, &outBuf, "Main model")
+		_, _ = io.WriteString(inW, "\r")
+		waitForLockedBuf(t, &outBuf, "Memory Zone URL")
+		_, _ = io.WriteString(inW, "https://zone.example\r")
+		waitForLockedBuf(t, &outBuf, "Memory Zone API key for zone.example")
+		_, _ = io.WriteString(inW, "rk-onboard-secret\r")
+	}()
+
+	keys := &fakeModelsEndpoint{accept: "rk-onboard-secret"}
+	err := runApp(context.Background(), cliOptions{
+		CWD:               repoDir,
+		HomeDir:           homeDir,
+		RunInit:           true,
+		Terminal:          ui.Terminal(fakeAppTTY{}),
+		KeyCheckTransport: keys,
+	}, inR, &outBuf, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("runApp kode init with memory-zone: %v", err)
+	}
+	if strings.Contains(outBuf.String(), "rk-onboard-secret") {
+		t.Fatalf("terminal output leaked Memory Zone API key")
+	}
+	if !strings.Contains(outBuf.String(), "memory-zone: zone.example") {
+		t.Errorf("summary missing memory-zone host:\n%s", outBuf.String())
+	}
+	if got := keys.calls(); len(got) != 1 || got[0] != "https://zone.example/health" {
+		t.Errorf("remote health check calls = %q, want [https://zone.example/health]", got)
+	}
+	cfgBytes, err := os.ReadFile(filepath.Join(homeDir, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(cfgBytes), "mode: sync") || !strings.Contains(string(cfgBytes), "https://zone.example") || strings.Contains(string(cfgBytes), "rk-onboard-secret") {
+		t.Errorf("unexpected config.yaml:\n%s", cfgBytes)
+	}
+	envBytes, err := os.ReadFile(filepath.Join(homeDir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(envBytes), "KODE_REMOTE_API_KEY=rk-onboard-secret") {
+		t.Errorf(".env missing KODE_REMOTE_API_KEY:\n%s", envBytes)
+	}
+}
+
+func TestSlashMemoryConnectAndDisconnectLiveReload(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	t.Setenv("KODE_BASE_URL", "")
+	t.Setenv("KODE_REMOTE_MODE", "")
+	t.Setenv("KODE_REMOTE_URL", "")
+	t.Setenv("KODE_REMOTE_API_KEY", "")
+
+	zone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			if r.Header.Get("Authorization") != "Bearer rk-live" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(zone.Close)
+
+	base := t.TempDir()
+	homeDir := filepath.Join(base, "home")
+	repoDir := filepath.Join(base, "repo")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestProviderConfig(t, homeDir, "http://127.0.0.1:1/v1")
+
+	inR, inW := io.Pipe()
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		steps := []struct{ wait, send string }{
+			{"? for shortcuts", "/memory connect " + zone.URL + "\r"},
+			{"API key for 127.0.0.1", "rk-live\r"},
+			{"memory graph sync is now active", "/memory sync\r"},
+			{"memory sync: memory-zone at " + zone.URL, "/memory disconnect\r"},
+			{"disconnect from memory-zone", "y"},
+			{"Remove the key too", "\r"},
+			{"memory graph sync stopped", "/memory sync\r"},
+			{"memory sync: local only", "/quit\r"},
+		}
+		for _, s := range steps {
+			waitForLockedBuf(t, &outBuf, s.wait)
+			_, _ = io.WriteString(inW, s.send)
+		}
+	}()
+
+	err := runApp(context.Background(), cliOptions{
+		CWD:      repoDir,
+		HomeDir:  homeDir,
+		Terminal: ui.Terminal(fakeAppTTY{}),
+	}, inR, &outBuf, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("runApp /memory connect/disconnect: %v", err)
+	}
+	if strings.Contains(outBuf.String(), "rk-live") {
+		t.Fatalf("REPL output leaked Memory Zone API key")
 	}
 }

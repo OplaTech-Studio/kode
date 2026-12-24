@@ -302,7 +302,7 @@
     {
       "rule": "cognitive",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 140,
+      "value": 138,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -597,13 +597,6 @@
       "rule": "cognitive",
       "key": "internal/config:applyEnvOverrides",
       "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/config:editOnboardingYAML",
-      "value": 38,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1030,7 +1023,7 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:shellTool.Execute",
-      "value": 54,
+      "value": 42,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1093,7 +1086,7 @@
     {
       "rule": "cognitive",
       "key": "internal/ui:Prompter.RunOnboarding",
-      "value": 35,
+      "value": 33,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1282,7 +1275,7 @@
     {
       "rule": "cyclomatic",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 74,
+      "value": 73,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1576,7 +1569,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:shellTool.Execute",
-      "value": 41,
+      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1730,7 +1723,7 @@
     {
       "rule": "func-lines",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 479,
+      "value": 475,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1969,13 +1962,6 @@
       "rule": "func-lines",
       "key": "internal/tools:sharedFSState.resolveSingleMention",
       "value": 182,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/tools:shellTool.Execute",
-      "value": 193,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

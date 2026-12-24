@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -46,7 +47,7 @@ type Options struct {
 // Graph implements memory.Engine and memory.MirrorStore over state.db.
 type Graph struct {
 	dbProv       memory.DBProvider
-	enableOutbox bool
+	enableOutbox atomic.Bool
 	outboxKey    func(ctx context.Context) string
 	nowFn        func() time.Time
 }
@@ -64,18 +65,24 @@ func New(opts Options) *Graph {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &Graph{
-		dbProv:       opts.DB,
-		enableOutbox: opts.EnableOutbox,
-		outboxKey:    opts.OutboxKey,
-		nowFn:        nowFn,
+	g := &Graph{
+		dbProv:    opts.DB,
+		outboxKey: opts.OutboxKey,
+		nowFn:     nowFn,
 	}
+	g.enableOutbox.Store(opts.EnableOutbox)
+	return g
+}
+
+// SetOutboxEnabled toggles transactional outbox queueing after a live config reload.
+func (g *Graph) SetOutboxEnabled(enabled bool) {
+	g.enableOutbox.Store(enabled)
 }
 
 // currentOutboxKey resolves the key before a write transaction starts, so file
 // reads never happen while the SQLite write lock is held.
 func (g *Graph) currentOutboxKey(ctx context.Context) string {
-	if !g.enableOutbox || g.outboxKey == nil {
+	if !g.enableOutbox.Load() || g.outboxKey == nil {
 		return ""
 	}
 	return g.outboxKey(ctx)
@@ -154,7 +161,7 @@ func (g *Graph) UpsertFact(ctx context.Context, in memory.FactInput) (memory.Fac
 		return memory.FactRecord{}, fmt.Errorf("insert mem_relations: %w", err)
 	}
 
-	if g.enableOutbox {
+	if g.enableOutbox.Load() {
 		msg := formatFactEpisode(subject, relation, object, detail) + supersededSummary
 		if err := enqueueTx(ctx, tx, key, memory.OutboxOpAddEpisode, outboxPayload{Message: msg}, nowText); err != nil {
 			return memory.FactRecord{}, err
@@ -216,7 +223,7 @@ func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (b
 		return false, nil
 	}
 	if memory.FactOrigin(origin) == memory.OriginServer {
-		if !g.enableOutbox {
+		if !g.enableOutbox.Load() {
 			return false, memory.ErrReadOnlyFact
 		}
 		if err := enqueueTx(ctx, tx, key, memory.OutboxOpInvalidateEdge, outboxPayload{EdgeUUID: id, Reason: cleanReason}, nowText); err != nil {
@@ -235,7 +242,7 @@ func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (b
 		return false, fmt.Errorf("invalidate mem_relations %s: %w", id, err)
 	}
 
-	if g.enableOutbox {
+	if g.enableOutbox.Load() {
 		msg := "[kode fact invalidated] " + factSentence(subject, relation, object) + " is no longer valid"
 		if cleanReason != "" {
 			msg += ": " + cleanReason
@@ -284,7 +291,7 @@ func (g *Graph) RecordEpisode(ctx context.Context, in memory.EpisodeInput) error
 	); err != nil {
 		return fmt.Errorf("insert mem_episodes: %w", err)
 	}
-	if g.enableOutbox {
+	if g.enableOutbox.Load() {
 		if err := enqueueTx(ctx, tx, key, memory.OutboxOpAddEpisode, outboxPayload{Message: content, SessionID: sessID}, nowText); err != nil {
 			return err
 		}

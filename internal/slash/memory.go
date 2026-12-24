@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -15,7 +17,7 @@ import (
 // maxFactListLines bounds the facts /memory facts prints without a picker.
 const maxFactListLines = 50
 
-const memoryUsage = "usage: /memory, /memory graph [entity], /memory facts [query], /memory sync, /memory add <note>, or /memory clear"
+const memoryUsage = "usage: /memory, /memory graph [entity], /memory facts [query], /memory sync, /memory connect [url], /memory disconnect, /memory add <note>, or /memory clear"
 
 // errNoMemoryGraph is returned by the graph commands when the memory graph is off.
 var errNoMemoryGraph = errors.New("the memory graph is not available in this session")
@@ -46,6 +48,10 @@ func (r *Router) handleMemory(ctx context.Context, args string) (string, error) 
 		return r.memoryFacts(ctx, rest)
 	case strings.EqualFold(trimmed, "sync"):
 		return r.memorySync(ctx)
+	case strings.EqualFold(sub, "connect"):
+		return r.connectMemoryZone(ctx, rest)
+	case strings.EqualFold(trimmed, "disconnect"):
+		return r.disconnectMemoryZone(ctx)
 	}
 	return "", errors.New(memoryUsage)
 }
@@ -146,7 +152,7 @@ func (r *Router) memoryHub(ctx context.Context) (string, error) {
 	case 2:
 		return r.memoryGraph(ctx, ui.MemoryGraphQuery{})
 	}
-	return r.syncStatus(ctx, st.Graph)
+	return r.syncMenu(ctx, st.Graph)
 }
 
 func memoryHubItems(st memory.MenuStats, syncNote string) []ui.PickItem {
@@ -355,7 +361,7 @@ func (r *Router) memorySync(ctx context.Context) (string, error) {
 func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats) (string, error) {
 	if r.opts.Config.Remote.Mode != "sync" {
 		return "memory sync: local only (remote.mode is local); facts stay on this machine\n" +
-			"set remote.mode to sync in ~/.kode/config.yaml to share them through memory-zone; /doctor shows the memory setup", nil
+			"run /memory connect (or set remote.mode to sync in ~/.kode/config.yaml) to share them through memory-zone; /doctor shows the memory setup", nil
 	}
 	now := time.Now()
 	pulled := "never"
@@ -382,4 +388,243 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats) (string, 
 	}
 	b.WriteString("/doctor checks the connection to the server")
 	return b.String(), nil
+}
+
+// syncMenu is the interactive /memory -> Sync submenu.
+func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, error) {
+	rem := r.opts.Config.Remote
+	if rem.Mode != "sync" {
+		items := []ui.PickItem{
+			{Label: "Connect to memory-zone", Note: "save remote URL and API key"},
+			{Label: "Show sync status"},
+		}
+		idx, ok, err := r.pick(ctx, "Memory sync · local only", items)
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		if idx == 0 {
+			return r.connectMemoryZone(ctx, "")
+		}
+		return r.syncStatus(ctx, st)
+	}
+	items := []ui.PickItem{
+		{Label: "Show sync status", Note: r.syncNote(st, time.Now())},
+		{Label: "Edit URL", Note: providerHost(rem.URL)},
+		{Label: "Replace API key", Note: remoteKeyStatus(rem)},
+		{Label: "Disconnect (local only)"},
+	}
+	idx, ok, err := r.pick(ctx, "Memory sync · "+ui.TermSafe(providerHost(rem.URL)), items)
+	if err != nil || !ok {
+		return pickCancelled, err
+	}
+	switch idx {
+	case 0:
+		return r.syncStatus(ctx, st)
+	case 1:
+		return r.connectMemoryZone(ctx, "")
+	case 2:
+		return r.replaceRemoteKey(ctx)
+	default:
+		return r.disconnectMemoryZone(ctx)
+	}
+}
+
+func remoteKeyStatus(rem config.RemoteConfig) string {
+	switch {
+	case rem.APIKey.IsEmpty():
+		return "no key"
+	case strings.TrimSpace(rem.APIKeyEnv) != "":
+		return "key from " + ui.TermSafe(rem.APIKeyEnv)
+	}
+	return "key set"
+}
+
+func remoteAPIKeyEnv(rem config.RemoteConfig) string {
+	if env := strings.TrimSpace(rem.APIKeyEnv); env != "" {
+		return env
+	}
+	return config.DefaultRemoteAPIKeyEnv
+}
+
+// connectMemoryZone configures remote.mode=sync, remote.url and its API key in
+// ~/.kode/config.yaml + ~/.kode/.env, then hot-reloads the live remote syncer.
+func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, error) {
+	if err := r.userConfigReady(); err != nil {
+		return "", err
+	}
+	cur := r.opts.Config.Remote
+	envName := remoteAPIKeyEnv(cur)
+	remoteURL := strings.TrimSpace(rawURL)
+
+	var (
+		key    config.Secret
+		setKey bool
+		notes  []string
+	)
+	if !r.canAsk() {
+		if remoteURL == "" {
+			return "", errors.New("usage: /memory connect <url> (or run /memory connect in an interactive session)")
+		}
+		if err := config.CheckBaseURL(remoteURL); err != nil {
+			return "", err
+		}
+	} else {
+		if remoteURL == "" {
+			def := ""
+			if cur.Mode == "sync" {
+				def = cur.URL
+			}
+			var ok bool
+			var err error
+			remoteURL, ok, err = r.askBaseURL(ctx, "memory-zone URL", def)
+			if err != nil || !ok {
+				return pickCancelled, err
+			}
+		} else if err := config.CheckBaseURL(remoteURL); err != nil {
+			return "", err
+		}
+		canKeep := !cur.APIKey.IsEmpty() && config.SameOrigin(cur.URL, remoteURL)
+		var kept, ok bool
+		var err error
+		key, kept, notes, ok, err = r.askEndpointKey(ctx, remoteURL, canKeep, r.opts.CheckRemote)
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		setKey = !kept && (!key.IsEmpty() || (!canKeep && config.IsLoopbackURL(remoteURL) && !cur.APIKey.IsEmpty()))
+	}
+
+	in := config.RemoteInput{
+		Mode:      "sync",
+		URL:       remoteURL,
+		APIKeyEnv: envName,
+		SetKey:    setKey,
+		APIKey:    key,
+	}
+	savedKeyEnv, err := config.SaveRemote(r.opts.Workspace.HomeDir, in)
+	if err != nil {
+		return "", err
+	}
+	note := r.savedNote("")
+	if setKey {
+		note = r.keyNote(savedKeyEnv, key)
+	}
+	lines := append([]string{"connected to memory-zone at " + ui.TermSafe(redactURL(remoteURL)) + note}, notes...)
+	reloadNotes, err := r.reloadRemote(in, cur.Mode, savedKeyEnv)
+	if err != nil {
+		return strings.Join(lines, "\n"), err
+	}
+	lines = append(lines, reloadNotes...)
+	if !r.canAsk() && r.opts.Config.Remote.APIKey.IsEmpty() && !config.IsLoopbackURL(remoteURL) {
+		lines = append(lines, fmt.Sprintf("set %s in %s (or run /memory connect interactively) to authenticate",
+			envName, r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))))
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// replaceRemoteKey replaces the stored API key for the connected memory-zone server.
+func (r *Router) replaceRemoteKey(ctx context.Context) (string, error) {
+	if err := r.userConfigReady(); err != nil {
+		return "", err
+	}
+	cur := r.opts.Config.Remote
+	if cur.Mode != "sync" || strings.TrimSpace(cur.URL) == "" {
+		return "memory sync is local only; run /memory connect first", nil
+	}
+	key, _, notes, ok, err := r.askEndpointKey(ctx, cur.URL, false, r.opts.CheckRemote)
+	if err != nil || !ok {
+		return pickCancelled, err
+	}
+	in := config.RemoteInput{
+		Mode:      "sync",
+		URL:       cur.URL,
+		APIKeyEnv: remoteAPIKeyEnv(cur),
+		SetKey:    true,
+		APIKey:    key,
+	}
+	savedKeyEnv, err := config.SaveRemote(r.opts.Workspace.HomeDir, in)
+	if err != nil {
+		return "", err
+	}
+	what := "replaced memory-zone API key"
+	if key.IsEmpty() {
+		what = "removed memory-zone API key"
+	}
+	lines := append([]string{what + r.keyNote(savedKeyEnv, key)}, notes...)
+	reloadNotes, err := r.reloadRemote(in, cur.Mode, savedKeyEnv)
+	return strings.Join(append(lines, reloadNotes...), "\n"), err
+}
+
+// disconnectMemoryZone switches remote.mode back to local and optionally removes
+// the remote API key from ~/.kode/.env when nothing else reads it.
+func (r *Router) disconnectMemoryZone(ctx context.Context) (string, error) {
+	if err := r.userConfigReady(); err != nil {
+		return "", err
+	}
+	cur := r.opts.Config.Remote
+	if cur.Mode != "sync" {
+		return "memory sync is already local only", nil
+	}
+	dropKey := false
+	shared := ""
+	envName := remoteAPIKeyEnv(cur)
+	if r.canAsk() {
+		yes, err := r.confirm(ctx, "disconnect from memory-zone ("+ui.TermSafe(providerHost(cur.URL))+") and switch to local only?")
+		if err != nil || !yes {
+			return pickCancelled, err
+		}
+		if slices.Contains(r.opts.Config.DotEnvKeys, envName) {
+			if shared = config.RemoteKeyEnvUser(r.opts.Config, envName); shared == "" {
+				home := r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))
+				idx, ok, err := r.pick(ctx, "Its key "+ui.TermSafe(envName)+" in "+home, []ui.PickItem{{Label: "Remove the key too"}, {Label: "Keep the key"}})
+				if err != nil || !ok {
+					return pickCancelled, err
+				}
+				dropKey = idx == 0
+			}
+		}
+	}
+	in := config.RemoteInput{Mode: "local", APIKeyEnv: envName, SetKey: dropKey}
+	dropped, err := config.SaveRemote(r.opts.Workspace.HomeDir, in)
+	if err != nil {
+		return "", err
+	}
+	lines := []string{"disconnected from memory-zone (local only)" + r.savedNote("")}
+	switch {
+	case dropKey && dropped != "":
+		lines = append(lines, "removed "+dropped+" from "+r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env")))
+	case shared != "":
+		lines = append(lines, "kept "+ui.TermSafe(envName)+": "+ui.TermSafe(shared)+" reads it too")
+	}
+	reloadNotes, err := r.reloadRemote(in, cur.Mode, "")
+	return strings.Join(append(lines, reloadNotes...), "\n"), err
+}
+
+func (r *Router) reloadRemote(in config.RemoteInput, prevMode, keyEnv string) ([]string, error) {
+	if r.opts.Reload == nil {
+		return []string{"the change applies from the next start"}, nil
+	}
+	cfg, err := r.opts.Reload()
+	if err != nil {
+		return nil, fmt.Errorf("saved, but reloading the config failed: %w", err)
+	}
+	r.opts.Config = cfg
+	dotEnv := r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))
+	var notes []string
+	if cfg.Remote.Mode != in.Mode {
+		notes = append(notes, "KODE_REMOTE_MODE (environment or "+dotEnv+") overrides the saved remote.mode; this session uses "+ui.TermSafe(cfg.Remote.Mode))
+	}
+	if in.Mode == "sync" && !config.SameBaseURL(cfg.Remote.URL, in.URL) {
+		notes = append(notes, "KODE_REMOTE_URL (environment or "+dotEnv+") overrides the saved remote.url; this session uses "+ui.TermSafe(redactURL(cfg.Remote.URL)))
+	}
+	if in.Mode == "sync" && in.SetKey && !in.APIKey.IsEmpty() && cfg.Remote.APIKey.Value() != in.APIKey.Value() {
+		notes = append(notes, keyEnv+" is set in the environment and overrides the key saved in "+dotEnv)
+	}
+	if prevMode != cfg.Remote.Mode {
+		if cfg.Remote.Mode == "sync" {
+			notes = append(notes, "memory graph sync is now active; remote code search starts on the next session")
+		} else {
+			notes = append(notes, "memory graph sync stopped; facts stay on this machine")
+		}
+	}
+	return notes, nil
 }

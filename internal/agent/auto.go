@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -99,19 +101,132 @@ func (c *pathChecker) inPackages(s string) bool {
 	})
 }
 
+// AllowReadDir grants read-only access to dir outside the workspace for the
+// rest of this session (never persisted to disk). It refuses read-only
+// sub-agents, filesystem roots, the home root itself, ~/.kode, hidden dot
+// directories, and sensitive system directories.
+func (a *Authorizer) AllowReadDir(dir string) error {
+	if a == nil || a.readOnly {
+		return ErrSubagentCannotWidenPolicy
+	}
+	canon, ok := newPathChecker(a).grantableReadDir(dir)
+	if !ok {
+		return fmt.Errorf("directory %q cannot be granted for session-wide reading", dir)
+	}
+	a.session.mu.Lock()
+	defer a.session.mu.Unlock()
+	if !slices.Contains(a.session.allowReadDirs, canon) {
+		a.session.allowReadDirs = append(slices.Clip(a.session.allowReadDirs), canon)
+	}
+	return nil
+}
+
+func (c *pathChecker) inAllowedReadDir(s string) bool {
+	if c == nil || len(c.allowReadDirs) == 0 {
+		return false
+	}
+	at, err := c.guard.Locate(s)
+	if err != nil {
+		return false
+	}
+	for _, dir := range c.allowReadDirs {
+		g, err := pathguard.New(dir, c.homeKodeDir)
+		if err != nil {
+			continue
+		}
+		loc, err := g.Locate(at.Abs)
+		if err == nil && loc.InWorktree && !loc.InKodeHome && !hasHiddenSubpath(dir, loc.Abs) {
+			return true
+		}
+	}
+	return false
+}
+
+// grantableReadDir returns the canonical directory for a non-secret external
+// read path p (using p's parent when p is a file), or ("", false) when p is
+// a root, the home directory itself, ~/.kode, a hidden dot path, or a system
+// tree that must not be granted wholesale.
+func (c *pathChecker) grantableReadDir(p string) (string, bool) {
+	if c == nil || c.guard == nil || strings.TrimSpace(p) == "" {
+		return "", false
+	}
+	at, err := c.guard.Locate(p)
+	if err != nil || at.InKodeHome {
+		return "", false
+	}
+	dir := at.Abs
+	if info, statErr := os.Stat(dir); statErr == nil && !info.IsDir() {
+		dir = filepath.Dir(dir)
+	} else if statErr != nil {
+		dir = filepath.Dir(dir)
+	}
+	canon, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false
+	}
+	if !isDir(canon) || filepath.Dir(canon) == canon {
+		return "", false
+	}
+	if c.home != "" {
+		if homeCanon, err := filepath.EvalSymlinks(c.home); err == nil && canon == homeCanon {
+			return "", false
+		}
+	}
+	if c.homeKodeDir != "" {
+		if g, err := pathguard.New(c.homeKodeDir, ""); err == nil {
+			if loc, err := g.Locate(canon); err == nil && loc.InWorktree {
+				return "", false
+			}
+		}
+	}
+	unp := unprivate(canon)
+	for _, blocked := range []string{"/etc", "/proc", "/sys", "/dev", "/var/root", "/root", "/Users", "/home"} {
+		if unp == blocked || (blocked != "/Users" && blocked != "/home" && within(unp, blocked)) {
+			return "", false
+		}
+	}
+	if hasHiddenSegment(unp) {
+		return "", false
+	}
+	return canon, true
+}
+
+func hasHiddenSubpath(root, abs string) bool {
+	rel, ok := pathguard.LexicalRel(root, abs)
+	if !ok {
+		return true
+	}
+	return hasHiddenSegment(filepath.ToSlash(rel))
+}
+
+func hasHiddenSegment(p string) bool {
+	for seg := range strings.SplitSeq(filepath.ToSlash(p), "/") {
+		if len(seg) > 1 && seg[0] == '.' && (len(seg) > 2 || seg[1] != '.') {
+			return true
+		}
+	}
+	return false
+}
+
 // autoPlan decides about a command that the sandbox contains. plan is nil when
-// a person has to: why says what for, and network whether it needs that.
-func (e *evaluation) autoPlan(prog *syntax.File, nearDeny string, direct []string) (plan *ShellPlan, why string, network bool) {
+// a person has to: why says what for, allowReadDir names a grantable external
+// directory when asking solely for a user-named read, and network whether it
+// needs that.
+func (e *evaluation) autoPlan(prog *syntax.File, nearDeny string, direct []string) (plan *ShellPlan, why, allowReadDir string, network bool) {
 	e.created = false // review reads the command from the start again
+	e.readDir = ""
 	why, network = e.review(prog, 0)
 	switch {
 	case nearDeny != "":
 	case why == "":
-		return &ShellPlan{Decision: DecisionAllow, DirectArgv: direct}, "", false
+		return &ShellPlan{Decision: DecisionAllow, DirectArgv: direct}, "", "", false
 	case e.refuse:
-		return &ShellPlan{Decision: DecisionDeny, Reason: why + notNamed}, why, false
+		return &ShellPlan{Decision: DecisionDeny, Reason: why + notNamed}, why, "", false
 	}
-	return nil, why, network
+	if nearDeny == "" && !network {
+		allowReadDir = e.readDir
+	}
+	return nil, why, allowReadDir, network
 }
 
 // hasRules reports whether the user or the project set rules, which a command
@@ -173,18 +288,10 @@ var textCmds = map[string]bool{"tr": true, "basename": true, "dirname": true}
 func skipPattern(call *syntax.CallExpr, skip map[*syntax.Word]bool) {
 	args := call.Args
 	name, _ := literalText(args[0])
-	if normCmd(name) == "git" && len(args) > 1 && args[1].Lit() == "grep" {
-		name, args = "grep", args[1:]
-	}
-	if normCmd(name) == "go" && len(args) > 1 && args[1].Lit() == "test" {
-		skipValues(args[2:], skip, "-run -skip -bench -fuzz")
+	if handled, nextName, nextArgs := skipSpecialPattern(normCmd(name), args, skip); handled {
 		return
-	}
-	if textCmds[normCmd(name)] {
-		for _, w := range args[1:] {
-			skip[w] = true
-		}
-		return
+	} else if nextArgs != nil {
+		name, args = nextName, nextArgs
 	}
 	cmd, ok := patternCmds[normCmd(name)]
 	if !ok {
@@ -229,14 +336,38 @@ func skipPattern(call *syntax.CallExpr, skip map[*syntax.Word]bool) {
 	}
 }
 
+func skipSpecialPattern(cmd string, args []*syntax.Word, skip map[*syntax.Word]bool) (handled bool, nextName string, nextArgs []*syntax.Word) {
+	switch {
+	case cmd == "git" && len(args) > 1:
+		switch args[1].Lit() {
+		case "grep":
+			return false, "grep", args[1:]
+		case "log", "show", "rev-list":
+			skipValues(args[2:], skip, "--grep -S -G")
+			return true, "", nil
+		}
+	case cmd == "go" && len(args) > 1 && args[1].Lit() == "test":
+		skipValues(args[2:], skip, "-run -skip -bench -fuzz")
+		return true, "", nil
+	case textCmds[cmd]:
+		for _, w := range args[1:] {
+			skip[w] = true
+		}
+		return true, "", nil
+	}
+	return false, "", nil
+}
+
 func skipValues(args []*syntax.Word, skip map[*syntax.Word]bool, options string) {
 	for i, w := range args {
-		name, _, attached := strings.Cut(w.Lit(), "=")
-		if name == "" { // quoted: the option is the first part
-			text, _ := literalText(w)
-			name, _, attached = strings.Cut(text, "=")
+		text := w.Lit()
+		if text == "" { // quoted: the option is the first part
+			text, _ = literalText(w)
 		}
+		name, _, attached := strings.Cut(text, "=")
 		switch {
+		case !attached && len(text) > 2 && text[0] == '-' && text[1] != '-' && isOption(options, text[:2]):
+			skip[w] = true
 		case !isOption(options, name):
 		case attached:
 			skip[w] = true

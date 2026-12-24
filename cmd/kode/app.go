@@ -141,10 +141,14 @@ type app struct {
 	Sessions      *memory.SessionStore
 	MemoryGraph   *sqlitegraph.Graph
 	// Artifacts keeps the plans and documents the agent writes for the user.
-	Artifacts  *artifact.Store
-	Browser    *browser.Manager
-	RemoteSync *remotesync.Syncer
-	RepoKeys   *remotesync.KeyResolver
+	Artifacts      *artifact.Store
+	Browser        *browser.Manager
+	remoteMu       sync.RWMutex
+	RemoteSync     *remotesync.Syncer
+	remoteApprover remoteRepoApprover
+	remoteCtx      context.Context
+	remoteReady    bool
+	RepoKeys       *remotesync.KeyResolver
 	// commandRunner is cliOptions.CommandRunner.
 	commandRunner tools.CommandRunner
 	// backgroundStarter is cliOptions.BackgroundStarter.
@@ -404,8 +408,12 @@ func (a *app) Close() error {
 	if a.Index != nil {
 		errs = append(errs, a.Index.Close())
 	}
-	if a.RemoteSync != nil {
-		errs = append(errs, a.RemoteSync.Close())
+	a.remoteMu.Lock()
+	rs := a.RemoteSync
+	a.RemoteSync = nil
+	a.remoteMu.Unlock()
+	if rs != nil {
+		errs = append(errs, rs.Close())
 	}
 	if a.StateDB != nil {
 		errs = append(errs, a.StateDB.Close())

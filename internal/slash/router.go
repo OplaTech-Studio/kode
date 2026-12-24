@@ -168,6 +168,8 @@ type Options struct {
 	// CheckKey asks a provider for its models once, to see whether it accepts
 	// its key; nil skips the check.
 	CheckKey func(ctx context.Context, p config.ProviderConfig) ui.KeyCheck
+	// CheckRemote probes a memory-zone server once with key; nil skips the check.
+	CheckRemote func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck
 	// ChatGPT is the sign-in with ChatGPT, whose page OpenSignIn shows; nil where
 	// nobody can sign in.
 	ChatGPT    ChatGPTSignIn
@@ -341,8 +343,8 @@ func (r *Router) registerBuiltins() {
 	}, r.handleInit)
 	r.register(CommandSpec{
 		Name:        "memory",
-		ArgHint:     "[graph [entity]|facts [query]|sync|add <note>|clear]",
-		Description: "pinned notes, facts, the memory graph and sync",
+		ArgHint:     "[graph [entity]|facts [query]|sync|connect [url]|disconnect|add <note>|clear]",
+		Description: "pinned notes, facts, memory graph and memory-zone sync",
 	}, r.handleMemory)
 	r.register(CommandSpec{
 		Name:        "artifacts",

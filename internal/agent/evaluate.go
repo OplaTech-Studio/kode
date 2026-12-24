@@ -32,7 +32,8 @@ type evaluation struct {
 	separators string
 	userNamed  func(path string) bool
 	// refuse is set with a review reason that the model can avoid by itself.
-	refuse bool
+	refuse  bool
+	readDir string
 }
 
 // leafVerdict is the decision for one simple command of a chain.
@@ -132,14 +133,16 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	// asks, and approving it once is not offered as a [p] prefix. So does a
 	// path outside the worktree that the user named; one that only the model
 	// thought of is refused with the reason.
+	allowReadDir := ""
 	if !allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !needsReview {
 		if len(leaves) != 1 || complexControl {
 			direct = nil
 		}
-		plan, why, network := e.autoPlan(prog, nearDeny, direct)
+		plan, why, dir, network := e.autoPlan(prog, nearDeny, direct)
 		if plan != nil {
 			return *plan
 		}
+		allowReadDir = dir
 		reasons = append([]string{why}, reasons...)
 		anyUnsafe = true
 		needsNetwork = needsNetwork || network
@@ -163,6 +166,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		Reason:           reasons[0],
 		PersistPrefixes:  persist,
 		CanPersistPrefix: !anyUnsafe && len(persist) > 0 && len(persist) <= maxPersistableSubcommands,
+		AllowReadDir:     allowReadDir,
 		NeedsNetwork:     needsNetwork,
 	}
 }
@@ -606,11 +610,21 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 			case useChdir:
 				return "changes to " + p + " outside the workspace" + through
 			default:
+				e.recordReadDir(p, partial, through)
 				return "reads " + p + " outside the workspace" + through
 			}
 		}
 	}
 	return ""
+}
+
+func (e *evaluation) recordReadDir(p string, partial bool, through string) {
+	if e.refuse || partial || through != "" {
+		return
+	}
+	if dir, ok := e.paths.grantableReadDir(p); ok {
+		e.readDir = dir
+	}
 }
 
 // separators returns the characters at which a value may come apart into

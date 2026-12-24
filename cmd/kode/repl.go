@@ -342,18 +342,14 @@ func runInteractiveREPL(
 			}
 			return setupOutcome(summary, notes, completed), nil
 		},
-		CheckKey:    opts.checkKey,
-		ChatGPT:     instance.chatGPT,
-		OpenSignIn:  instance.openSignIn,
-		Reload:      func() (config.Config, error) { return instance.reloadProviders(opts) },
-		TUI:         tuiCtl,
-		MemoryGraph: instance.memoryGraphReader(),
-		MemoryKey: func(keyCtx context.Context) string {
-			if instance.RepoKeys == nil {
-				return ""
-			}
-			return instance.RepoKeys.KeyOrEmpty(keyCtx)
-		},
+		CheckKey:     opts.checkKey,
+		CheckRemote:  opts.checkRemote,
+		ChatGPT:      instance.chatGPT,
+		OpenSignIn:   instance.openSignIn,
+		Reload:       func() (config.Config, error) { return instance.reloadProviders(opts) },
+		TUI:          tuiCtl,
+		MemoryGraph:  instance.memoryGraphReader(),
+		MemoryKey:    instance.memoryRepoKey,
 		GraphView:    prompter,
 		Artifacts:    artifacts.command,
 		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export, Worktrees: changes.worktrees, Diff: changes.diff, Loop: loopCmd.command},

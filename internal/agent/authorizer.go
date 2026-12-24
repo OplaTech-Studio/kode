@@ -71,7 +71,11 @@ type ShellPlan struct {
 	DirectArgv       []string // non-nil only when a single simple CallExpr was auto-approved
 	PersistPrefixes  []string // candidate argv prefixes when [p] is offered
 	CanPersistPrefix bool
-	NeedsNetwork     bool
+	// AllowReadDir is a non-secret directory outside the workspace that the
+	// user may grant read-only access to for this session when auto mode asks
+	// for an external read the user named.
+	AllowReadDir string
+	NeedsNetwork bool
 }
 
 // AuthorizerOptions configures a frozen session Authorizer.
@@ -141,7 +145,8 @@ type sessionPolicy struct {
 	allowMCPTools []string
 	denyMCPTools  []string
 	denyPaths     []string
-	said          string // what the user typed, in lower case
+	allowReadDirs []string // session-only external directories approved for reading
+	said          string   // what the user typed, in lower case
 
 	root     os.FileInfo // the workspace root; nil when there is none
 	anchored sync.Map    // absolute read rule -> its form relative to root, "" when outside

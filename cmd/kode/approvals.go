@@ -32,8 +32,14 @@ func (g approvalGrants) authorizer(ctx context.Context) *agent.Authorizer {
 // grantShell and grantEdits record the answer the way the tools do; a
 // read-only sub-agent cannot widen the policy, and its error changes nothing.
 func (g approvalGrants) grantShell(ctx context.Context, req ui.ShellPrompt) {
-	if auth := g.authorizer(ctx); auth != nil {
+	auth := g.authorizer(ctx)
+	if auth == nil {
+		return
+	}
+	if req.CanPersistPrefix && len(req.PersistPrefixes) > 0 {
 		_ = auth.PersistShellPrefixes(req.PersistPrefixes)
+	} else if req.AllowReadDir != "" {
+		_ = auth.AllowReadDir(req.AllowReadDir)
 	}
 }
 

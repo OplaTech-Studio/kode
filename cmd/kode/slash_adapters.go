@@ -23,6 +23,13 @@ func (a *app) memoryGraphReader() memory.GraphReader {
 	return a.MemoryGraph
 }
 
+func (a *app) memoryRepoKey(ctx context.Context) string {
+	if a.RepoKeys == nil {
+		return ""
+	}
+	return a.RepoKeys.KeyOrEmpty(ctx)
+}
+
 func (a *app) memoryDoctorStatus(ctx context.Context) (string, error) {
 	_, pinnedLines, err := a.PinnedMemory.Load()
 	if err != nil {
@@ -149,8 +156,8 @@ func (t appRemoteTrust) RemoteTrust() (slash.RemoteTrust, error) {
 }
 
 func (t appRemoteTrust) RevokeRemoteTrust() error {
-	if t.app.RemoteSync != nil {
-		return t.app.RemoteSync.RevokeTrust()
+	if rs := t.app.currentRemoteSync(); rs != nil {
+		return rs.RevokeTrust()
 	}
 	return remotesync.RevokeRemoteTrust(t.app.Workspace.ProjectStateDir)
 }

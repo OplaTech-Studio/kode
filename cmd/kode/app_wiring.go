@@ -316,16 +316,18 @@ func (a *app) attachCodeIndex(
 			// Trust and code-upload consent live in the memory syncer, which
 			// attachMemoryTools creates before any search can run.
 			RepoKey: func(ctx context.Context, ask bool) (string, error) {
-				if a.RemoteSync == nil {
+				rs := a.currentRemoteSync()
+				if rs == nil {
 					return "", remotesync.ErrRemoteRepoNotTrusted
 				}
-				return a.RemoteSync.CodeRepoKey(ctx, ask)
+				return rs.CodeRepoKey(ctx, ask)
 			},
 			EnsureProject: func(ctx context.Context) error {
-				if a.RemoteSync == nil {
+				rs := a.currentRemoteSync()
+				if rs == nil {
 					return remotesync.ErrRemoteRepoNotTrusted
 				}
-				return a.RemoteSync.EnsureCodeProject(ctx)
+				return rs.EnsureCodeProject(ctx)
 			},
 			Scrub: memory.ScrubCode,
 			OnError: func(err error) {
@@ -384,33 +386,19 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 		a.MemoryGraph = graph
 	}
 
-	var remote memory.RemoteSync
-	if a.Config.Remote.Mode == "sync" && graph != nil {
-		if a.RemoteSync == nil {
-			ra, _ := approver.(remoteRepoApprover)
-			confirmer := remoteConfirmerAdapter{approver: ra, auto: a.autoMode, notify: a.notice}
-			hc := httpclient.New(
-				httpclient.WithTransport(httpclient.DefaultTransport(a.Config.Remote.SyncTimeout.Std())),
-			)
-			a.RemoteSync = remotesync.New(remotesync.Options{
-				Workspace:  a.Workspace,
-				Keys:       a.RepoKeys,
-				Remote:     a.Config.Remote,
-				HTTPClient: hc,
-				Store:      graph,
-				Confirmer:  confirmer,
-				// Background failures go to the log only: the goroutine must
-				// not write under the prompt. Memory tools surface them.
-				OnError: func(err error) {
-					if a.Logger != nil {
-						a.Logger.Warn("memory sync failed", zap.Error(err))
-					}
-				},
-			})
-		}
-		remote = a.RemoteSync
-		// Session-start sync; Close stops it.
-		a.RemoteSync.Start(ctx)
+	ra, _ := approver.(remoteRepoApprover)
+	a.remoteMu.Lock()
+	a.remoteApprover = ra
+	a.remoteCtx = ctx
+	a.remoteReady = true
+	if a.Config.Remote.Mode == "sync" && graph != nil && a.RemoteSync == nil {
+		a.RemoteSync = a.newRemoteSyncLocked(a.Config.Remote)
+	}
+	rs := a.RemoteSync
+	a.remoteMu.Unlock()
+	if rs != nil {
+		// Session-start sync; Close or reconfigureRemote stops it.
+		rs.Start(ctx)
 	}
 
 	var onSyncWarn func(string)
@@ -421,15 +409,89 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 	}
 
 	return reg.RegisterProvider(ctx, memory.NewProvider(memory.ProviderOptions{
-		Engine:           graph,
-		Pinned:           a.PinnedMemory,
-		Approver:         approver,
-		PinUnasked:       a.pinMemory,
-		Remote:           remote,
+		Engine:     graph,
+		Pinned:     a.PinnedMemory,
+		Approver:   approver,
+		PinUnasked: a.pinMemory,
+		RemoteProvider: func() memory.RemoteSync {
+			if cur := a.currentRemoteSync(); cur != nil {
+				return cur
+			}
+			return nil
+		},
 		OnSyncWarning:    onSyncWarn,
 		OnAutoPin:        func(line string) { a.notice("pinned to MEMORY.md: " + line) },
 		OnApprovalNeeded: reg.NotifyApprovalNeeded,
 	}))
+}
+
+func (a *app) currentRemoteSync() *remotesync.Syncer {
+	a.remoteMu.RLock()
+	defer a.remoteMu.RUnlock()
+	return a.RemoteSync
+}
+
+// newRemoteSyncLocked builds a remotesync.Syncer; caller holds a.remoteMu.
+func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
+	confirmer := remoteConfirmerAdapter{approver: a.remoteApprover, auto: a.autoMode, notify: a.notice}
+	hc := httpclient.New(
+		httpclient.WithTransport(httpclient.DefaultTransport(rem.SyncTimeout.Std())),
+	)
+	return remotesync.New(remotesync.Options{
+		Workspace:  a.Workspace,
+		Keys:       a.RepoKeys,
+		Remote:     rem,
+		HTTPClient: hc,
+		Store:      a.MemoryGraph,
+		Confirmer:  confirmer,
+		// Background failures go to the log only: the goroutine must
+		// not write under the prompt. Memory tools surface them.
+		OnError: func(err error) {
+			if a.Logger != nil {
+				a.Logger.Warn("memory sync failed", zap.Error(err))
+			}
+		},
+	})
+}
+
+// reconfigureRemote applies updated RemoteConfig to the live memory graph
+// outbox and background syncer after /memory connect, /memory disconnect, or
+// /setup without requiring a restart.
+func (a *app) reconfigureRemote(prev config.RemoteConfig) {
+	cur := a.Config.Remote
+	if a.MemoryGraph != nil {
+		a.MemoryGraph.SetOutboxEnabled(cur.Mode == "sync")
+	}
+	same := prev.Mode == cur.Mode &&
+		config.SameBaseURL(prev.URL, cur.URL) &&
+		prev.APIKey.Value() == cur.APIKey.Value() &&
+		prev.APIKeyEnv == cur.APIKeyEnv &&
+		prev.SyncTimeout == cur.SyncTimeout
+
+	a.remoteMu.Lock()
+	if !a.remoteReady {
+		a.remoteMu.Unlock()
+		return
+	}
+	if same && (cur.Mode != "sync" || a.RemoteSync != nil) {
+		a.remoteMu.Unlock()
+		return
+	}
+	old := a.RemoteSync
+	var next *remotesync.Syncer
+	if cur.Mode == "sync" && a.MemoryGraph != nil {
+		next = a.newRemoteSyncLocked(cur)
+	}
+	a.RemoteSync = next
+	startCtx := a.remoteCtx
+	a.remoteMu.Unlock()
+
+	if old != nil {
+		_ = old.Close()
+	}
+	if next != nil && startCtx != nil {
+		next.Start(startCtx)
+	}
 }
 
 // attachArtifactTools registers artifact_write, artifact_read and

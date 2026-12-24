@@ -532,52 +532,76 @@ func nameFromURL(raw string) string {
 // that could not run only adds a note. A provider on this machine may go
 // without a key.
 func (r *Router) askProviderKey(ctx context.Context, p config.ProviderConfig) (config.Secret, []string, bool, error) {
-	host := ui.TermSafe(providerHost(p.BaseURL))
-	optional := config.IsLoopbackURL(p.BaseURL)
+	var check func(context.Context, string, config.Secret) ui.KeyCheck
+	if r.opts.CheckKey != nil {
+		check = func(ctx context.Context, _ string, key config.Secret) ui.KeyCheck {
+			p.APIKey = key
+			return r.opts.CheckKey(ctx, p)
+		}
+	}
+	key, _, notes, ok, err := r.askEndpointKey(ctx, p.BaseURL, false, check)
+	return key, notes, ok, err
+}
+
+// askEndpointKey reads a masked API key for baseURL, optionally allowing Enter
+// to keep an existing key (canKeep) or skip a key on loopback hosts, and
+// verifies it once with check when non-nil.
+func (r *Router) askEndpointKey(
+	ctx context.Context,
+	baseURL string,
+	canKeep bool,
+	check func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck,
+) (key config.Secret, kept bool, notes []string, ok bool, err error) {
+	host := ui.TermSafe(providerHost(baseURL))
+	optional := config.IsLoopbackURL(baseURL)
 	label := "API key for " + host
-	if optional {
+	switch {
+	case canKeep:
+		label += " (enter to keep current)"
+	case optional:
 		label += " (enter for none)"
 	}
 	prompt := label
 	var rejected config.Secret
 	for {
-		key, ok, err := r.opts.Picker.AskSecret(ctx, prompt)
-		if cancelledByUser(err) || (err == nil && !ok) {
-			return config.Secret{}, nil, false, nil
+		val, answered, askErr := r.opts.Picker.AskSecret(ctx, prompt)
+		if cancelledByUser(askErr) || (askErr == nil && !answered) {
+			return config.Secret{}, false, nil, false, nil
 		}
-		if err != nil {
-			return config.Secret{}, nil, false, err
+		if askErr != nil {
+			return config.Secret{}, false, nil, false, askErr
 		}
 		switch {
-		case key.IsEmpty() && !rejected.IsEmpty():
-			return rejected, []string{"kept a key " + host + " rejected"}, true, nil
-		case key.IsEmpty() && optional:
-			return config.Secret{}, nil, true, nil
-		case key.IsEmpty():
+		case val.IsEmpty() && !rejected.IsEmpty():
+			return rejected, false, []string{"kept a key " + host + " rejected"}, true, nil
+		case val.IsEmpty() && canKeep:
+			return config.Secret{}, true, nil, true, nil
+		case val.IsEmpty() && optional:
+			return config.Secret{}, false, nil, true, nil
+		case val.IsEmpty():
 			prompt = label + " (required; esc to cancel)"
 			continue
 		}
-		if err := config.CheckAPIKeyValue(key.Value()); err != nil {
-			prompt = label + " (" + err.Error() + ")"
+		if keyErr := config.CheckAPIKeyValue(val.Value()); keyErr != nil {
+			prompt = label + " (" + keyErr.Error() + ")"
 			continue
 		}
-		if r.opts.CheckKey == nil {
-			return key, nil, true, nil
+		if check == nil {
+			return val, false, nil, true, nil
 		}
-		p.APIKey = key
-		res := r.opts.CheckKey(ctx, p)
+		res := check(ctx, baseURL, val)
 		if err := ctx.Err(); err != nil {
-			return config.Secret{}, nil, false, err
+			return config.Secret{}, false, nil, false, err
 		}
 		if res.Rejected {
-			rejected = key
+			rejected = val
 			prompt = fmt.Sprintf("%s rejected this key (%s); type it again, or enter to keep it", host, ui.TermSafe(res.Detail))
 			continue
 		}
-		var notes []string
+		var outNotes []string
 		if res.Detail != "" {
-			notes = append(notes, "could not check the key: "+ui.TermSafe(res.Detail)+"; saved it anyway")
+			outNotes = append(outNotes, "could not check the key: "+ui.TermSafe(res.Detail)+"; saved it anyway")
 		}
-		return key, notes, true, nil
+		return val, false, outNotes, true, nil
 	}
 }

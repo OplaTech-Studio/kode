@@ -25,6 +25,9 @@ type OnboardingInput struct {
 	CacheMode     string
 	APIKeyEnv     string
 	APIKey        Secret
+	// Remote is an optional memory-zone configuration gathered during
+	// onboarding; nil leaves existing remote settings untouched.
+	Remote *RemoteInput
 }
 
 // NeedsOnboarding reports whether kode has not been configured yet on this machine:
@@ -117,20 +120,46 @@ func SaveOnboarding(homeDir string, in OnboardingInput) ([]string, error) {
 	notes = append(notes, editNotes...)
 
 	undoEnv := func() error { return nil }
+	envPath := filepath.Join(homeDir, ".env")
 	if !in.APIKey.IsEmpty() {
-		envPath := filepath.Join(homeDir, ".env")
 		if undoEnv, err = upsertDotEnvKey(envPath, in.APIKeyEnv, in.APIKey.Value()); err != nil {
 			return nil, fmt.Errorf("write %s: %w", envPath, err)
 		}
 	}
+	undoRemoteEnv, err := applyOnboardingRemoteEnv(homeDir, old, in.Remote)
+	if err != nil {
+		_ = undoEnv()
+		return nil, err
+	}
 	if err := atomicWriteFile(target, data, perm); err != nil {
 		err = fmt.Errorf("write %s: %w", target, err)
+		if undoErr := undoRemoteEnv(); undoErr != nil {
+			err = errors.Join(err, fmt.Errorf("restore .env: %w", undoErr))
+		}
 		if undoErr := undoEnv(); undoErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore .env: %w", undoErr))
 		}
 		return nil, err
 	}
 	return notes, nil
+}
+
+func applyOnboardingRemoteEnv(homeDir string, old Config, rem *RemoteInput) (func() error, error) {
+	if rem == nil || !rem.SetKey {
+		return func() error { return nil }, nil
+	}
+	remEnv := rem.APIKeyEnv
+	if remEnv == "" {
+		remEnv = strings.TrimSpace(old.Remote.APIKeyEnv)
+	}
+	if remEnv == "" {
+		remEnv = DefaultRemoteAPIKeyEnv
+	}
+	if !rem.APIKey.IsEmpty() || RemoteKeyEnvUser(old, remEnv) == "" {
+		remChange := &envChange{key: remEnv, value: rem.APIKey, remove: rem.APIKey.IsEmpty()}
+		return applyEnvChange(homeDir, remChange)
+	}
+	return func() error { return nil }, nil
 }
 
 func (in OnboardingInput) normalized() (OnboardingInput, error) {
@@ -162,6 +191,13 @@ func (in OnboardingInput) normalized() (OnboardingInput, error) {
 	}
 	if err := CheckAPIKeyValue(in.APIKey.Value()); err != nil {
 		return in, fmt.Errorf("onboarding: %w", err)
+	}
+	if in.Remote != nil {
+		normRemote, err := in.Remote.normalized()
+		if err != nil {
+			return in, fmt.Errorf("onboarding: %w", err)
+		}
+		in.Remote = &normRemote
 	}
 	return in, nil
 }
@@ -241,32 +277,11 @@ func editOnboardingYAML(raw []byte, old Config, in OnboardingInput, path string)
 		fastTouched = true
 	}
 
-	var notes []string
-	if baseChanged {
-		var stale []string
-		if !fastTouched && oldFast.Model != "" && onDefaultProvider(oldFast) {
-			stale = append(stale, "models.fast")
-		}
-		for _, r := range []struct {
-			name string
-			spec ModelSpec
-		}{{"models.compact", old.Models.Compact}, {"models.embedding", old.Models.Embedding}} {
-			if r.spec.Model != "" && onDefaultProvider(r.spec) {
-				stale = append(stale, r.name)
-			}
-		}
-		n := 0
-		for _, c := range old.Models.Choices {
-			if onDefaultProvider(c) {
-				n++
-			}
-		}
-		if n > 0 {
-			stale = append(stale, fmt.Sprintf("%d of models.choices", n))
-		}
-		if len(stale) > 0 {
-			notes = append(notes, fmt.Sprintf("%s still use provider default, now %s; check those model names in %s",
-				strings.Join(stale, ", "), in.BaseURL, path))
+	notes := staleDefaultProviderNotes(old, in.BaseURL, path, baseChanged, fastTouched)
+
+	if in.Remote != nil {
+		if err := applyRemoteYAML(root, *in.Remote, path); err != nil {
+			return nil, nil, err
 		}
 	}
 
@@ -275,6 +290,38 @@ func editOnboardingYAML(raw []byte, old Config, in OnboardingInput, path string)
 		return nil, nil, err
 	}
 	return data, notes, nil
+}
+
+func staleDefaultProviderNotes(old Config, newBaseURL, path string, baseChanged, fastTouched bool) []string {
+	if !baseChanged {
+		return nil
+	}
+	var stale []string
+	if !fastTouched && old.Models.Fast.Model != "" && onDefaultProvider(old.Models.Fast) {
+		stale = append(stale, "models.fast")
+	}
+	for _, r := range []struct {
+		name string
+		spec ModelSpec
+	}{{"models.compact", old.Models.Compact}, {"models.embedding", old.Models.Embedding}} {
+		if r.spec.Model != "" && onDefaultProvider(r.spec) {
+			stale = append(stale, r.name)
+		}
+	}
+	n := 0
+	for _, c := range old.Models.Choices {
+		if onDefaultProvider(c) {
+			n++
+		}
+	}
+	if n > 0 {
+		stale = append(stale, fmt.Sprintf("%d of models.choices", n))
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("%s still use provider default, now %s; check those model names in %s",
+		strings.Join(stale, ", "), newBaseURL, path)}
 }
 
 // setModelRole points a models.<role> mapping at provider default and model.

@@ -154,61 +154,11 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	}
 
 	if plan.Decision == agent.DecisionAsk {
-		if !ui.CanAsk(ctx, t.state.approver) {
-			return CallOutput{
-				Content: fmt.Sprintf("command requires interactive approval (%s) and no one can approve it here. "+
-					"Retry with a form that runs without approval: commands already run in the workspace root, "+
-					"so run verification directly (for example `go test ./...`); `cd <dir-inside-workspace> && ...`, "+
-					"pipes to head/tail and `2>&1` are allowed. Avoid redirection to files, background operators, "+
-					"command substitution, inline environment assignments and paths outside the workspace.",
-					plan.Reason),
-				Summary: "approval required",
-				IsError: true,
-			}, nil
-		}
-
-		preview := persistOffer(ac.Authorizer, plan, args.RunInBackground)
-		sandboxed := t.state.sandboxStatus.Available
-		reason := plan.Reason
-		if args.RunInBackground && !strings.Contains(reason, backgroundReason) {
-			reason += "; " + backgroundReason
-		}
-		if ac.Authorizer.Mode() == agent.ModeAuto {
-			// Auto mode asks only for what the sandbox cannot contain or a rule
-			// asks for; the dialog says so.
-			reason = "critical in auto mode: " + reason
-		}
-		t.state.hooks.NotifyApprovalNeeded(ctx, "bash requires approval: "+cmdStr)
-		res, err := t.state.approver.ApproveShell(ctx, ui.ShellPrompt{
-			AgentName:        ac.Name,
-			IsSubagent:       ac.IsSubagent,
-			Command:          cmdStr,
-			Reason:           reason,
-			PersistPrefixes:  preview,
-			CanPersistPrefix: len(preview) > 0,
-			// Without the OS sandbox every command is asked for, whatever the policy says.
-			Recheck: func() bool {
-				return sandboxed && !forcedAsk && !args.RunInBackground && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
-			},
-		})
-		if err != nil {
-			return CallOutput{}, fmt.Errorf("bash: approval: %w", err)
-		}
-		if !res.Approved {
-			msg := "command was not approved"
-			if res.Feedback != "" {
-				msg += "; feedback: " + res.Feedback
+		if denied, err := t.approveShellCommand(ctx, ac, cmdStr, plan, args.RunInBackground, forcedAsk); err != nil || denied != nil {
+			if err != nil {
+				return CallOutput{}, err
 			}
-			return CallOutput{
-				Content:      msg,
-				Summary:      "rejected",
-				IsError:      true,
-				UserRejected: true,
-				Feedback:     res.Feedback,
-			}, nil
-		}
-		if res.Choice == ui.ChoicePersist && len(preview) > 0 {
-			_ = ac.Authorizer.PersistShellPrefixes(plan.PersistPrefixes)
+			return *denied, nil
 		}
 	}
 
@@ -371,6 +321,81 @@ func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator
 		Stderr:   trunc.Truncate("bash", stderr),
 		ExitCode: res.ExitCode,
 	}, err
+}
+
+func (t *shellTool) approveShellCommand(
+	ctx context.Context,
+	ac AgentContext,
+	cmdStr string,
+	plan agent.ShellPlan,
+	runInBackground, forcedAsk bool,
+) (*CallOutput, error) {
+	if !ui.CanAsk(ctx, t.state.approver) {
+		return &CallOutput{
+			Content: fmt.Sprintf("command requires interactive approval (%s) and no one can approve it here. "+
+				"Retry with a form that runs without approval: commands already run in the workspace root, "+
+				"so run verification directly (for example `go test ./...`); `cd <dir-inside-workspace> && ...`, "+
+				"pipes to head/tail and `2>&1` are allowed. Avoid redirection to files, background operators, "+
+				"command substitution, inline environment assignments and paths outside the workspace.",
+				plan.Reason),
+			Summary: "approval required",
+			IsError: true,
+		}, nil
+	}
+
+	preview := persistOffer(ac.Authorizer, plan, runInBackground)
+	sandboxed := t.state.sandboxStatus.Available
+	allowReadDir := ""
+	if sandboxed && !forcedAsk && !runInBackground && len(preview) == 0 {
+		allowReadDir = plan.AllowReadDir
+	}
+	reason := plan.Reason
+	if runInBackground && !strings.Contains(reason, backgroundReason) {
+		reason += "; " + backgroundReason
+	}
+	if ac.Authorizer.Mode() == agent.ModeAuto {
+		// Auto mode asks only for what the sandbox cannot contain or a rule
+		// asks for; the dialog says so.
+		reason = "critical in auto mode: " + reason
+	}
+	t.state.hooks.NotifyApprovalNeeded(ctx, "bash requires approval: "+cmdStr)
+	res, err := t.state.approver.ApproveShell(ctx, ui.ShellPrompt{
+		AgentName:        ac.Name,
+		IsSubagent:       ac.IsSubagent,
+		Command:          cmdStr,
+		Reason:           reason,
+		PersistPrefixes:  preview,
+		CanPersistPrefix: len(preview) > 0,
+		AllowReadDir:     allowReadDir,
+		// Without the OS sandbox every command is asked for, whatever the policy says.
+		Recheck: func() bool {
+			return sandboxed && !forcedAsk && !runInBackground && ac.Authorizer.Reevaluate(cmdStr).Decision == agent.DecisionAllow
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("bash: approval: %w", err)
+	}
+	if !res.Approved {
+		msg := "command was not approved"
+		if res.Feedback != "" {
+			msg += "; feedback: " + res.Feedback
+		}
+		return &CallOutput{
+			Content:      msg,
+			Summary:      "rejected",
+			IsError:      true,
+			UserRejected: true,
+			Feedback:     res.Feedback,
+		}, nil
+	}
+	if res.Choice == ui.ChoicePersist {
+		if len(preview) > 0 {
+			_ = ac.Authorizer.PersistShellPrefixes(plan.PersistPrefixes)
+		} else if allowReadDir != "" {
+			_ = ac.Authorizer.AllowReadDir(allowReadDir)
+		}
+	}
+	return nil, nil
 }
 
 func executeShellSpec(

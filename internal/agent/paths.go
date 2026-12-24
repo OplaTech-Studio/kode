@@ -19,12 +19,14 @@ import (
 // pathChecker answers where shell operands land, by file identity through
 // pathguard. A nil checker (no worktree) rejects every path.
 type pathChecker struct {
-	guard    *pathguard.Guard
-	added    []*pathguard.Guard // of the directories added to the worktree
-	roots    []os.FileInfo      // the worktree and the added directories
-	worktree string
-	home     string
-	tmp      *pathguard.Guard // project tmp dir; nil while it does not exist
+	guard         *pathguard.Guard
+	added         []*pathguard.Guard // of the directories added to the worktree
+	roots         []os.FileInfo      // the worktree and the added directories
+	worktree      string
+	home          string
+	homeKodeDir   string
+	allowReadDirs []string
+	tmp           *pathguard.Guard // project tmp dir; nil while it does not exist
 	// dirs are the other directories a cd in the command may lead to, and lost
 	// is set when one of them is unknown: relative paths are then unknown too.
 	dirs []string
@@ -270,7 +272,15 @@ func hiddenMatch(pattern, match string) bool {
 // newPathChecker is built per evaluation so that ~/.kode, .git or the project
 // tmp dir created during the session is still recognised by identity.
 func newPathChecker(a *Authorizer) *pathChecker {
-	c := &pathChecker{worktree: a.worktreeRoot, home: a.userHome}
+	a.session.mu.RLock()
+	readDirs := a.session.allowReadDirs
+	a.session.mu.RUnlock()
+	c := &pathChecker{
+		worktree:      a.worktreeRoot,
+		home:          a.userHome,
+		homeKodeDir:   a.homeKodeDir,
+		allowReadDirs: readDirs,
+	}
 	if c.guard = c.addRoot(a.worktreeRoot, a.homeKodeDir); c.guard == nil {
 		return nil
 	}

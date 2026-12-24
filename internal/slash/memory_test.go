@@ -2,6 +2,8 @@ package slash_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -52,10 +54,12 @@ func memoryTestGraph() memory.Graph {
 
 // scriptPicker answers picks in order and records what each one showed.
 type scriptPicker struct {
-	picks  []int // -1 cancels
-	titles []string
-	items  [][]ui.PickItem
-	line   string
+	picks   []int // -1 cancels
+	titles  []string
+	items   [][]ui.PickItem
+	line    string
+	lines   []string
+	secrets []string
 }
 
 func (s *scriptPicker) CanAnswer() bool { return true }
@@ -78,10 +82,20 @@ func (s *scriptPicker) PickKey(_ context.Context, title string, items []ui.PickI
 func (s *scriptPicker) Confirm(context.Context, string) (bool, error) { return true, nil }
 
 func (s *scriptPicker) AskLine(context.Context, string, string) (string, bool, error) {
+	if len(s.lines) > 0 {
+		v := s.lines[0]
+		s.lines = s.lines[1:]
+		return v, true, nil
+	}
 	return s.line, s.line != "", nil
 }
 
 func (s *scriptPicker) AskSecret(context.Context, string) (config.Secret, bool, error) {
+	if len(s.secrets) > 0 {
+		v := s.secrets[0]
+		s.secrets = s.secrets[1:]
+		return config.NewSecret(v), true, nil
+	}
 	return config.Secret{}, false, nil
 }
 
@@ -327,5 +341,132 @@ func TestHelpListsTheMemoryGraphKeys(t *testing.T) {
 	res, err := sr.Dispatch(context.Background(), "/help")
 	if err != nil || !strings.Contains(res.Output, "memory graph keys (/memory graph):") || !strings.Contains(res.Output, "timeline: every fact") {
 		t.Errorf("/help = (%q, %v)", res.Output, err)
+	}
+}
+
+func TestMemorySyncMenuConnectReplaceAndDisconnect(t *testing.T) {
+	t.Parallel()
+
+	homeDir := t.TempDir()
+	cfgPath := filepath.Join(homeDir, "config.yaml")
+	envPath := filepath.Join(homeDir, ".env")
+	baseYAML := "providers:\n  default:\n    base_url: http://127.0.0.1:11434/v1\nmodels:\n  main:\n    provider: default\n    model: m\n"
+	if err := os.WriteFile(cfgPath, []byte(baseYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadCfg := func() (config.Config, error) {
+		return config.Load(
+			config.WithGlobalConfigPath(cfgPath),
+			config.WithDotEnvPath(envPath),
+			config.WithEnvLookup(func(string) (string, bool) { return "", false }),
+		)
+	}
+	cfg, err := loadCfg()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	picker := &scriptPicker{
+		// Hub: 3 (Sync) -> Sync menu (local): 0 (Connect to memory-zone)
+		picks:   []int{3, 0},
+		lines:   []string{"https://zone.example"},
+		secrets: []string{"rk-bad", "rk-good"},
+	}
+	sr := slash.NewRouter(slash.Options{
+		PinnedMemory: memory.NewPinnedStore(t.TempDir()),
+		Workspace:    config.WorkspacePaths{CWD: "/repo", HomeDir: homeDir},
+		Config:       cfg,
+		Picker:       picker,
+		MemoryGraph:  &fakeGraphReader{},
+		Reload:       loadCfg,
+		CheckRemote: func(_ context.Context, _ string, key config.Secret) ui.KeyCheck {
+			if key.Value() == "rk-good" {
+				return ui.KeyCheck{}
+			}
+			return ui.KeyCheck{Rejected: true, Detail: "HTTP 401"}
+		},
+	})
+
+	res, err := sr.Dispatch(context.Background(), "/memory")
+	if err != nil {
+		t.Fatalf("/memory sync connect: %v", err)
+	}
+	if !strings.Contains(res.Output, "connected to memory-zone at https://zone.example") ||
+		!strings.Contains(res.Output, "memory graph sync is now active") {
+		t.Fatalf("connect output = %q", res.Output)
+	}
+	if strings.Contains(res.Output, "rk-good") || strings.Contains(res.Output, "rk-bad") {
+		t.Fatalf("connect output leaked secret: %q", res.Output)
+	}
+
+	// Connected Sync menu -> Replace API key (2).
+	picker.picks = []int{3, 2}
+	picker.secrets = []string{"rk-good"}
+	res, err = sr.Dispatch(context.Background(), "/memory")
+	if err != nil || !strings.Contains(res.Output, "replaced memory-zone API key") {
+		t.Fatalf("replace key = (%+v, %v)", res, err)
+	}
+
+	// Connected Sync menu -> Disconnect (3) -> Remove the key too (0).
+	picker.picks = []int{3, 3, 0}
+	res, err = sr.Dispatch(context.Background(), "/memory")
+	if err != nil || !strings.Contains(res.Output, "disconnected from memory-zone (local only)") ||
+		!strings.Contains(res.Output, "removed KODE_REMOTE_API_KEY") {
+		t.Fatalf("disconnect = (%+v, %v)", res, err)
+	}
+	if res, err := sr.Dispatch(context.Background(), "/memory disconnect"); err != nil || !strings.Contains(res.Output, "already local only") {
+		t.Fatalf("second disconnect = (%+v, %v)", res, err)
+	}
+}
+
+func TestMemoryConnectShortcutsAndNonInteractive(t *testing.T) {
+	t.Parallel()
+
+	homeDir := t.TempDir()
+	cfgPath := filepath.Join(homeDir, "config.yaml")
+	envPath := filepath.Join(homeDir, ".env")
+	baseYAML := "providers:\n  default:\n    base_url: http://127.0.0.1:11434/v1\nmodels:\n  main:\n    provider: default\n    model: m\n"
+	if err := os.WriteFile(cfgPath, []byte(baseYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loadCfg := func() (config.Config, error) {
+		return config.Load(
+			config.WithGlobalConfigPath(cfgPath),
+			config.WithDotEnvPath(envPath),
+			config.WithEnvLookup(func(string) (string, bool) { return "", false }),
+		)
+	}
+	cfg, _ := loadCfg()
+
+	plain := slash.NewRouter(slash.Options{
+		PinnedMemory: memory.NewPinnedStore(t.TempDir()),
+		Workspace:    config.WorkspacePaths{CWD: "/repo", HomeDir: homeDir},
+		Config:       cfg,
+		Reload:       loadCfg,
+	})
+	if _, err := plain.Dispatch(context.Background(), "/memory connect"); err == nil {
+		t.Fatal("expected error for non-interactive /memory connect without URL")
+	}
+	res, err := plain.Dispatch(context.Background(), "/memory connect https://zone.example")
+	if err != nil || !strings.Contains(res.Output, "connected to memory-zone at https://zone.example") ||
+		!strings.Contains(res.Output, "KODE_REMOTE_API_KEY") {
+		t.Fatalf("non-interactive connect = (%+v, %v)", res, err)
+	}
+
+	picker := &scriptPicker{secrets: []string{"rk-1"}}
+	shadowed := slash.NewRouter(slash.Options{
+		PinnedMemory: memory.NewPinnedStore(t.TempDir()),
+		Workspace:    config.WorkspacePaths{CWD: "/repo", HomeDir: homeDir},
+		Config:       cfg,
+		Picker:       picker,
+		Reload: func() (config.Config, error) {
+			c, err := loadCfg()
+			c.Remote.URL = "https://env-override.example"
+			return c, err
+		},
+	})
+	res, err = shadowed.Dispatch(context.Background(), "/memory connect https://zone.example")
+	if err != nil || !strings.Contains(res.Output, "KODE_REMOTE_URL") {
+		t.Fatalf("shadowed connect = (%+v, %v)", res, err)
 	}
 }

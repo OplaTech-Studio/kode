@@ -77,6 +77,9 @@ type ShellPrompt struct {
 	// GrantScope is what "Yes, and don't ask again for …" covers, worded by the
 	// permission policy; empty derives it from PersistPrefixes.
 	GrantScope string
+	// AllowReadDir is a non-secret external directory that the user may allow
+	// reading for this session when auto mode asks for a user-named outside read.
+	AllowReadDir string
 	// Recheck, when set, asks the permission policy again once the dialog's
 	// turn comes: true means an answer given meanwhile ("don't ask again" in a
 	// parallel agent's dialog) now allows the command, so it runs without asking.
@@ -474,6 +477,8 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 	options := []dialogOption{{label: "Yes", choice: ChoiceYes}}
 	if scope := p.shellGrantScope(req); scope != "" {
 		options = appendGrant(options, "Yes, and don't ask again for "+scope)
+	} else if dir := strings.TrimSpace(req.AllowReadDir); dir != "" {
+		options = appendGrant(options, "Yes, and allow reading "+dir+" for this session")
 	}
 	res, err := p.decide(ctx, &approvalDialog{
 		title: dialogTitle(req.AgentName, "Bash command"),

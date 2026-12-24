@@ -156,7 +156,7 @@ func plainGlob(pattern string) ([]string, bool) {
 
 // pathReadOK is systemReadOK for a path without wildcards.
 func (c *pathChecker) pathReadOK(s string, use wordUse, partial bool) bool {
-	if !partial && c.inPackages(s) {
+	if !partial && (c.inPackages(s) || c.inAllowedReadDir(s)) {
 		return true
 	}
 	listing := use == useList && !partial

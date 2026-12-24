@@ -37,6 +37,7 @@ func runBashMode(
 		renderer.Error("bash mode is unavailable: the workspace tools are not set up")
 		return
 	}
+	drainSignals(interruptCh)
 	runCtx, stop := withInterruptCancel(ctx, interruptCh)
 	defer stop()
 	activity.Start(ui.ToolCall{Label: ui.BashPrefix + " " + oneLine(command), Step: 1, Count: 1})

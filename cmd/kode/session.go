@@ -186,8 +186,8 @@ func (s *activeSession) recordCheckpoint(ctx context.Context, a *app, hist []llm
 		a.warnOnce("compaction summary not saved to memory: " + err.Error())
 		return
 	}
-	if a.RemoteSync != nil {
-		a.RemoteSync.Kick()
+	if rs := a.currentRemoteSync(); rs != nil {
+		rs.Kick()
 	}
 }
 

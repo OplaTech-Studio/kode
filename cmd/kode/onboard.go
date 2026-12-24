@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -87,8 +89,10 @@ func (a *app) reload(opts cliOptions, live *config.ModelsConfig) error {
 	if err := a.LLMRouter.Reconfigure(llmClients, models); err != nil {
 		return err
 	}
+	prevRemote := a.Config.Remote
 	a.Config = cfg
 	a.HTTPClients = httpClients
+	a.reconfigureRemote(prevRemote)
 	return nil
 }
 
@@ -106,6 +110,7 @@ func (a *app) runInteractiveOnboarding(
 		CheckKey: func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
 			return opts.checkKey(ctx, setupProvider(a.Config.Providers[config.DefaultProvider], baseURL, key))
 		},
+		CheckRemote: opts.checkRemote,
 	})
 	if errors.Is(err, ui.ErrInputInterrupted) {
 		return "", nil, false, nil
@@ -130,10 +135,19 @@ func (a *app) runInteractiveOnboarding(
 		label = "default"
 	}
 	files := home + "/config.yaml"
-	if !res.Input.APIKey.IsEmpty() {
+	wroteEnv := !res.Input.APIKey.IsEmpty() || (res.Input.Remote != nil && res.Input.Remote.SetKey && !res.Input.Remote.APIKey.IsEmpty())
+	if wroteEnv {
 		files += " and " + home + "/.env"
 	}
-	return fmt.Sprintf("saved %s (%s · %s)", files, label, ui.TermSafe(res.Input.Model)), notes, true, nil
+	detail := fmt.Sprintf("%s · %s", label, ui.TermSafe(res.Input.Model))
+	if res.Input.Remote != nil {
+		if res.Input.Remote.Mode == "sync" {
+			detail += " · memory-zone: " + ui.TermSafe(serverHost(res.Input.Remote.URL))
+		} else {
+			detail += " · memory-zone: off"
+		}
+	}
+	return fmt.Sprintf("saved %s (%s)", files, detail), notes, true, nil
 }
 
 // shadowedChoices names what the reloaded session uses instead of what the
@@ -153,6 +167,21 @@ func shadowedChoices(cfg config.Config, in config.OnboardingInput, opts cliOptio
 	}
 	if !in.APIKey.IsEmpty() && cfg.Providers["default"].APIKey.Value() != in.APIKey.Value() {
 		notes = append(notes, fmt.Sprintf("%s is set in the environment and overrides the key saved in %s/.env", in.APIKeyEnv, home))
+	}
+	if in.Remote != nil {
+		if cfg.Remote.Mode != in.Remote.Mode {
+			notes = append(notes, fmt.Sprintf("KODE_REMOTE_MODE (environment or %s/.env) overrides the saved remote.mode; this session uses %s", home, cfg.Remote.Mode))
+		}
+		if in.Remote.Mode == "sync" && !config.SameBaseURL(cfg.Remote.URL, in.Remote.URL) {
+			notes = append(notes, fmt.Sprintf("KODE_REMOTE_URL (environment or %s/.env) overrides the saved remote.url; this session uses %s", home, cfg.Remote.URL))
+		}
+		if in.Remote.Mode == "sync" && in.Remote.SetKey && !in.Remote.APIKey.IsEmpty() && cfg.Remote.APIKey.Value() != in.Remote.APIKey.Value() {
+			envName := in.Remote.APIKeyEnv
+			if envName == "" {
+				envName = config.DefaultRemoteAPIKeyEnv
+			}
+			notes = append(notes, fmt.Sprintf("%s is set in the environment and overrides the key saved in %s/.env", envName, home))
+		}
 	}
 	return notes
 }
@@ -188,6 +217,48 @@ func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.Ke
 		}
 	}
 	return ui.KeyCheck{Detail: err.Error()}
+}
+
+const remoteCheckTimeout = 5 * time.Second
+
+// checkRemote probes a memory-zone server once with GET {baseURL}/health.
+func (o cliOptions) checkRemote(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
+	if err := config.CheckBaseURL(baseURL); err != nil {
+		return ui.KeyCheck{Detail: err.Error()}
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(baseURL), "/")+"/health", nil)
+	if err != nil {
+		return ui.KeyCheck{Detail: err.Error()}
+	}
+	if !key.IsEmpty() {
+		req.Header.Set("Authorization", "Bearer "+key.Value())
+	}
+	req.Header.Set("Accept", "application/json")
+	rt := o.KeyCheckTransport
+	if rt == nil {
+		rt = httpclient.DefaultTransport(remoteCheckTimeout)
+	}
+	resp, err := httpclient.New(httpclient.WithTransport(rt)).Do(req)
+	if err != nil {
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			err = urlErr.Err
+		}
+		return ui.KeyCheck{Detail: err.Error()}
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
+	switch code := resp.StatusCode; {
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+		return ui.KeyCheck{Rejected: true, Detail: fmt.Sprintf("HTTP %d", code)}
+	case code >= 200 && code < 300:
+		return ui.KeyCheck{}
+	default:
+		return ui.KeyCheck{Detail: fmt.Sprintf("GET /health answered HTTP %d", code)}
+	}
 }
 
 func runInitCommand(

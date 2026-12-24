@@ -282,24 +282,7 @@ func editProviders(homeDir, what string, edit func(providers *yaml.Node, old Con
 		}
 		return edit(providers, old)
 	}, func() (func() error, error) {
-		if change.key == "" {
-			return func() error { return nil }, nil
-		}
-		if !isValidEnvKeyName(change.key) {
-			return nil, fmt.Errorf("invalid api_key_env %q", change.key)
-		}
-		envPath := filepath.Join(homeDir, ".env")
-		var undo func() error
-		var err error
-		if change.remove || change.value.IsEmpty() {
-			undo, err = removeDotEnvKey(envPath, change.key)
-		} else {
-			undo, err = upsertDotEnvKey(envPath, change.key, change.value.Value())
-		}
-		if err != nil {
-			return nil, fmt.Errorf("write %s: %w", envPath, err)
-		}
-		return undo, nil
+		return applyEnvChange(homeDir, change)
 	})
 	if err != nil {
 		return err
@@ -308,6 +291,29 @@ func editProviders(homeDir, what string, edit func(providers *yaml.Node, old Con
 		return fmt.Errorf("%s does not exist; /setup creates it", path)
 	}
 	return nil
+}
+
+// applyEnvChange updates or removes change.key in <homeDir>/.env and returns
+// an undo function that restores the previous file contents.
+func applyEnvChange(homeDir string, change *envChange) (func() error, error) {
+	if change == nil || change.key == "" {
+		return func() error { return nil }, nil
+	}
+	if !isValidEnvKeyName(change.key) {
+		return nil, fmt.Errorf("invalid api_key_env %q", change.key)
+	}
+	envPath := filepath.Join(homeDir, ".env")
+	var undo func() error
+	var err error
+	if change.remove || change.value.IsEmpty() {
+		undo, err = removeDotEnvKey(envPath, change.key)
+	} else {
+		undo, err = upsertDotEnvKey(envPath, change.key, change.value.Value())
+	}
+	if err != nil {
+		return nil, fmt.Errorf("write %s: %w", envPath, err)
+	}
+	return undo, nil
 }
 
 // removeDotEnvKey drops every line that sets key from the .env file at path

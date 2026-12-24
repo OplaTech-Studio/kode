@@ -208,6 +208,9 @@ func (t *readFileTool) resolveReadRoot(
 	case ui.ReadFileOnly:
 		return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
 	case ui.ReadDirectory:
+		if ac.Authorizer != nil {
+			_ = ac.Authorizer.AllowReadDir(extDir)
+		}
 		return st.openExternalReadTarget(extDir, filepath.Base(resolvedAbs), resolvedAbs), nil
 	}
 	return deniedTarget(externalReadRefusal(st.approver)), nil

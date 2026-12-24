@@ -46,9 +46,18 @@ type ProviderOptions struct {
 	OnAutoPin func(line string)
 	// OnApprovalNeeded fires Notification(approval_needed) before interactive pin approval.
 	OnApprovalNeeded func(ctx context.Context, message string)
-	// Remote is set only when remote.mode is "sync".
-	Remote        RemoteSync
-	OnSyncWarning func(string)
+	// Remote is set only when remote.mode is "sync". When RemoteProvider is
+	// set it is queried dynamically on each call, taking precedence over Remote.
+	Remote         RemoteSync
+	RemoteProvider func() RemoteSync
+	OnSyncWarning  func(string)
+}
+
+func (o ProviderOptions) remoteSync() RemoteSync {
+	if o.RemoteProvider != nil {
+		return o.RemoteProvider()
+	}
+	return o.Remote
 }
 
 // Provider supplies memory_search and memory_upsert for tools.Registry.RegisterProvider.
@@ -287,9 +296,10 @@ func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (to
 		}
 		notes = append(notes, note)
 	}
-	if t.opts.Remote != nil {
+	rs := t.opts.remoteSync()
+	if rs != nil {
 		status = append(status, "queued for sync")
-		t.opts.Remote.Kick()
+		rs.Kick()
 	}
 	if syncNote != "" {
 		notes = append(notes, syncNote)
@@ -303,7 +313,7 @@ func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (to
 	if strings.TrimSpace(args.SupersedesID) != "" {
 		_, _ = fmt.Fprintf(&b, "\nsuperseded prior fact %s", strings.TrimSpace(args.SupersedesID))
 	}
-	if t.opts.Remote != nil {
+	if rs != nil {
 		b.WriteString("\nqueued in the local outbox for kode server")
 	}
 	for _, n := range notes {
@@ -326,15 +336,16 @@ func (t *memoryUpsertTool) executeInvalidate(ctx context.Context, factID, reason
 	}
 	msg := fmt.Sprintf("invalidated fact %s", factID)
 	summary := "invalidated " + ShortSessionID(factID)
+	rs := t.opts.remoteSync()
 	switch {
 	case serverQueued:
 		msg = fmt.Sprintf("queued invalidation of server fact %s; it disappears from memory_search once kode server confirms it", factID)
 		summary += ", queued for sync"
-	case t.opts.Remote != nil:
+	case rs != nil:
 		summary += ", queued for sync"
 	}
-	if t.opts.Remote != nil {
-		t.opts.Remote.Kick()
+	if rs != nil {
+		rs.Kick()
 	}
 	if syncNote != "" {
 		msg += "\n[note: " + syncNote + "]"
@@ -437,16 +448,17 @@ func pinnedLineFor(rec FactRecord) string {
 // remoteNote runs the local-only remote_repo_key confirmation and reports
 // sync trouble as a one-line note. Only an interrupted prompt is an error.
 func remoteNote(ctx context.Context, opts ProviderOptions) (string, error) {
-	if opts.Remote == nil {
+	rs := opts.remoteSync()
+	if rs == nil {
 		return "", nil
 	}
 	var msg string
-	if err := opts.Remote.Confirm(ctx); err != nil {
+	if err := rs.Confirm(ctx); err != nil {
 		if ctx.Err() != nil || errors.Is(err, ui.ErrInputInterrupted) {
 			return "", err
 		}
 		msg = "remote sync off: " + err.Error()
-	} else if lastErr := opts.Remote.LastError(); lastErr != nil {
+	} else if lastErr := rs.LastError(); lastErr != nil {
 		msg = "remote sync failing, retrying in the background: " + lastErr.Error()
 	}
 	if msg == "" {
