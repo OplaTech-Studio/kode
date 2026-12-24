@@ -21,13 +21,16 @@ func dialogFrame(t *testing.T, cols, rows int, ask func(ctx context.Context, p *
 		close(done)
 	}()
 	got := r.waitScreen(t, "the dialog", shows("1. Yes"))
-	r.typeKeys(t, "\x04")
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the dialog did not close")
+	for range 25 {
+		r.typeKeys(t, "\x04") // again if it was dropped as typed ahead of the dialog
+		select {
+		case <-done:
+			return strings.Join(got, "\n")
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
-	return strings.Join(got, "\n")
+	t.Fatal("the dialog did not close")
+	return ""
 }
 
 func TestTermSafeShowsTextHiddenInZeroWidthRunes(t *testing.T) {
