@@ -168,6 +168,23 @@ func TestBashContextBlockRoundTripsAndCannotBeClosedFromOutput(t *testing.T) {
 	}
 }
 
+// What kode tells the model along with a message is not the user's text.
+func TestTypedTextLeavesOutWhatKodeAdded(t *testing.T) {
+	t.Parallel()
+	for _, tag := range []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task"} {
+		block := "<" + tag + ">\nadded\n</" + tag + ">"
+		if got := ui.TypedText(block + "\n" + block + "\nfix it"); got != "fix it" {
+			t.Errorf("%s: TypedText = %q", tag, got)
+		}
+		if got := ui.TypedText(block); got != "" {
+			t.Errorf("%s alone: TypedText = %q", tag, got)
+		}
+		if open := "what is <" + tag + ">?"; ui.TypedText(open) != open {
+			t.Errorf("%s: TypedText = %q", tag, ui.TypedText(open))
+		}
+	}
+}
+
 func TestBashOutputShowsStreamsExitCodeAndEscapesControlSequences(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer

@@ -652,7 +652,7 @@ func deriveSessionTitle(history []llm.Message) string {
 		if m.Role != llm.RoleUser {
 			continue
 		}
-		text := strings.TrimSpace(strings.TrimSuffix(m.Content, agent.AgedImagesNote))
+		text := strings.TrimSpace(ui.TypedText(strings.TrimSuffix(m.Content, agent.AgedImagesNote)))
 		if text == "" || strings.HasPrefix(text, checkpointHeader) {
 			continue
 		}

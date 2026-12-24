@@ -1058,12 +1058,31 @@ func firstLine(s string) string {
 	return s
 }
 
+// contextTags name the blocks kode itself puts into user messages to tell the
+// model something the user did not type.
+var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task"}
+
+func stripContextBlocks(content string) string {
+	for _, tag := range contextTags {
+		for {
+			before, block, found := strings.Cut(content, "<"+tag+">")
+			_, after, closed := strings.Cut(block, "</"+tag+">")
+			if !found || !closed {
+				break
+			}
+			content = strings.TrimSpace(before + "\n" + after)
+		}
+	}
+	return content
+}
+
 // TypedText is how a stored user message reads as what the user typed: a
 // /<skill> line was sent to the model as the expanded <skill name="...">
 // block, so it shows as "/name" instead of the skill body, and bash-mode
-// blocks show as their "! command" lines.
+// blocks show as their "! command" lines. What kode told the model with the
+// message is left out.
 func TypedText(content string) string {
-	content = StripAttachedFiles(content)
+	content = StripAttachedFiles(stripContextBlocks(content))
 	if runs, rest := SplitBashContext(content); len(runs) > 0 {
 		cmds := make([]string, 0, len(runs)+1)
 		for _, run := range runs {

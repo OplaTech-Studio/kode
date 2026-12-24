@@ -82,6 +82,17 @@ func TestSessionNameOutlivesLaterSaves(t *testing.T) {
 	}
 }
 
+func TestSessionTitleIsWhatTheUserTyped(t *testing.T) {
+	s := newInternalSessionStore(t)
+	note := "<worktree_update>\nThe user applied changes.\n</worktree_update>"
+	saveMessages(t, s, SaveSessionInput{ID: "a"},
+		llm.Message{Role: llm.RoleUser, Content: note + "\nrun the tests"}, llm.Message{Role: llm.RoleAssistant, Content: "ok"})
+	list, err := s.ListByCWD(context.Background(), "/w", 10)
+	if err != nil || len(list) != 1 || list[0].Title != "run the tests" {
+		t.Errorf("sessions = %+v, %v", list, err)
+	}
+}
+
 func TestRemoveLeavesNothingOfTheSession(t *testing.T) {
 	s := newInternalSessionStore(t)
 	ctx := context.Background()
