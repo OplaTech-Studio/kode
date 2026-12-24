@@ -20,6 +20,9 @@ const (
 	ProtocolBedrock   = "bedrock"
 )
 
+// OpenAIBaseURL is where OpenAI serves its API.
+const OpenAIBaseURL = "https://api.openai.com/v1"
+
 const (
 	defaultProviderTimeout = Duration(120 * time.Second)
 	// defaultIdleTimeout is how long a stream may stay silent. Reasoning models
@@ -103,7 +106,7 @@ func (p ProviderConfig) defaultBaseURL() string {
 	case ProtocolAnthropic:
 		return "https://api.anthropic.com"
 	case ProtocolResponses:
-		return "https://api.openai.com/v1"
+		return OpenAIBaseURL
 	case ProtocolGemini:
 		return "https://generativelanguage.googleapis.com"
 	case ProtocolVertex:

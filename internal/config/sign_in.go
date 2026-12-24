@@ -22,6 +22,8 @@ type SignIn struct {
 	ClientID         string    `yaml:"client_id"`
 	ClientAuth       string    `yaml:"client_auth,omitempty"` // how ClientSecret is sent
 	RenewAt          time.Time `yaml:"renew_at,omitempty"`    // a while before AccessToken ends; zero for never
+	// HostID is what OpenAI tells the computers of a user apart by.
+	HostID string `yaml:"host_id,omitempty"`
 
 	ClientSecret Secret `yaml:"-"`
 	AccessToken  Secret `yaml:"-"`

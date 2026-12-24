@@ -564,7 +564,7 @@ func WithEnvLookup(fn EnvLookupFunc) Option {
 func DefaultConfig() Config {
 	return Config{
 		Providers: map[string]ProviderConfig{
-			"default": ProviderConfig{BaseURL: "https://api.openai.com/v1", APIKeyEnv: "KODE_API_KEY"}.withDefaults(),
+			"default": ProviderConfig{BaseURL: OpenAIBaseURL, APIKeyEnv: "KODE_API_KEY"}.withDefaults(),
 		},
 		Models: ModelsConfig{
 			Main: ModelSpec{
