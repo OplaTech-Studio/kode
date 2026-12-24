@@ -44,7 +44,10 @@ func (r *appSessionResumer) Remove(ctx context.Context, id string) error {
 // rename names the session the user is in; before its first turn the name
 // waits for the session to be saved.
 func (r *appSessionResumer) rename(ctx context.Context, name string) (string, error) {
-	name = memory.SessionName(name)
+	name, err := memory.NewSessionName(name)
+	if err != nil {
+		return "", err
+	}
 	r.active.mu.Lock()
 	r.active.name = name
 	r.active.mu.Unlock()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -48,15 +47,17 @@ func (s *SessionStore) Find(ctx context.Context, cwd, selector string) (SessionS
 
 // Rename gives the stored session id of cwd a name, which later saves keep.
 func (s *SessionStore) Rename(ctx context.Context, cwd, id, name string) error {
-	name = SessionName(name)
-	if name == "" {
-		return errors.New("a session name cannot be empty")
+	name, err := NewSessionName(name)
+	if err != nil {
+		return err
 	}
 	return s.changeOne(ctx, `UPDATE sessions SET name = ? WHERE id = ? AND cwd = ?;`, name, id, cleanCWD(cwd))
 }
 
 // Remove deletes the stored session id of cwd for good: its messages and the
-// summaries its compactions left in this database. Facts learned in it stay.
+// summaries its compactions left in this database, also those still waiting to
+// be sent to a server. Facts learned in it stay. The database is then rewritten,
+// so that its files keep none of that text.
 func (s *SessionStore) Remove(ctx context.Context, cwd, id string) error {
 	if err := s.changeOne(ctx, `DELETE FROM sessions WHERE id = ? AND cwd = ?;`, id, cleanCWD(cwd)); err != nil {
 		return err
@@ -68,7 +69,28 @@ func (s *SessionStore) Remove(ctx context.Context, cwd, id string) error {
 	if _, err := db.ExecContext(ctx, `DELETE FROM mem_episodes WHERE session_id = ?;`, id); err != nil {
 		return fmt.Errorf("delete the summaries of session %s: %w", id, err)
 	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM mem_sync_outbox WHERE op = ? AND json_extract(payload_json, '$.session_id') = ?;`,
+		OutboxOpAddEpisode, id); err != nil {
+		return fmt.Errorf("delete the unsent summaries of session %s: %w", id, err)
+	}
+	scrubDeleted(ctx, db)
 	return nil
+}
+
+// scrubDeleted takes deleted text out of the database files. The search index
+// only marks a row as gone until its segments are merged, VACUUM leaves out the
+// free space where deleted and replaced rows still are, and the checkpoint
+// empties the log of earlier page versions. The session is already deleted, so
+// none of this may fail the deletion: while another process uses the database,
+// old text can stay in the files until SQLite reuses the space.
+func scrubDeleted(ctx context.Context, db *sql.DB) {
+	for _, stmt := range []string{
+		`INSERT INTO session_messages_fts(session_messages_fts) VALUES ('optimize');`,
+		`VACUUM;`,
+		`PRAGMA wal_checkpoint(TRUNCATE);`,
+	} {
+		_, _ = db.ExecContext(ctx, stmt)
+	}
 }
 
 // changeOne runs a statement about one stored session.

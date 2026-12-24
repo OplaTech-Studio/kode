@@ -360,3 +360,26 @@ func TestExportLeavesSecretsOut(t *testing.T) {
 		t.Error("exporting changed the conversation")
 	}
 }
+
+// A name is refused before the session is saved too, when nothing is stored yet
+// that would refuse it.
+func TestRefusedNameBeforeTheFirstTurnIsNotKept(t *testing.T) {
+	t.Parallel()
+	r, _ := savedConversation(t, nil)
+	ctx := context.Background()
+	if _, err := r.rename(ctx, "kept"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"1", " Latest ", "delete x"} {
+		if _, err := r.rename(ctx, name); err == nil {
+			t.Errorf("/rename %q was accepted", name)
+		}
+	}
+	r.session.Restore(r.session.Prefix(), threeTurns())
+	if err := r.active.save(ctx, r.app, r.session); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.Find(ctx, "kept"); err != nil || got.ID != r.active.currentID() {
+		t.Errorf("Find(kept) = %+v, %v", got, err)
+	}
+}

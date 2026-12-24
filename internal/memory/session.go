@@ -524,13 +524,16 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 		}
 	}
 
-	escaped := EscapeLike(sel)
+	// A name is looked up as SessionName stored it, which cuts a long one. An
+	// exact name (rank 1) wins over one that differs only in case (rank 2).
+	name := SessionName(sel)
 	rows, err := db.QueryContext(ctx, `
-		SELECT id FROM sessions
+		SELECT id, CASE WHEN id = ? THEN 0 WHEN name = ? OR id LIKE ? ESCAPE '\' THEN 1 ELSE 2 END AS rank
+		FROM sessions
 		WHERE cwd = ? AND (id = ? OR id LIKE ? ESCAPE '\' OR name = ? COLLATE NOCASE)
-		ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, updated_at DESC
+		ORDER BY rank, updated_at DESC
 		LIMIT 2;`,
-		cwd, sel, escaped+"%", sel, sel,
+		sel, name, EscapeLike(sel)+"%", cwd, sel, EscapeLike(sel)+"%", name,
 	)
 	if err != nil {
 		return "", fmt.Errorf("resolve session %q: %w", sel, err)
@@ -538,12 +541,14 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 	defer func() { _ = rows.Close() }()
 
 	var matches []string
+	var ranks []int
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var rank int
+		if err := rows.Scan(&id, &rank); err != nil {
 			return "", err
 		}
-		matches = append(matches, id)
+		matches, ranks = append(matches, id), append(ranks, rank)
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
@@ -551,7 +556,7 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 	if len(matches) == 0 {
 		return "", ErrSessionNotFound
 	}
-	if matches[0] == sel || len(matches) == 1 {
+	if len(matches) == 1 || ranks[0] < ranks[1] {
 		return matches[0], nil
 	}
 	return "", fmt.Errorf("%w: %q", ErrAmbiguousSessionPrefix, sel)
@@ -669,6 +674,22 @@ func SessionName(text string) string {
 		return string(runes[:maxSessionTitleRunes]) + "..."
 	}
 	return collapsed
+}
+
+// NewSessionName is text as the name the user gives a session, and refuses
+// what /resume would read as something else than a name.
+func NewSessionName(text string) (string, error) {
+	name := SessionName(text)
+	if name == "" {
+		return "", errors.New("a session name cannot be empty")
+	}
+	if _, err := strconv.Atoi(name); err == nil || strings.EqualFold(name, "latest") {
+		return "", errors.New(`a session name cannot be a number or "latest": /resume reads those as a place in the list`)
+	}
+	if verb, _, _ := strings.Cut(name, " "); strings.EqualFold(verb, "search") || strings.EqualFold(verb, "delete") {
+		return "", errors.New(`a session name cannot begin with "search" or "delete": /resume reads those as commands`)
+	}
+	return name, nil
 }
 
 const checkpointHeader = "[Session Compaction Checkpoint]"

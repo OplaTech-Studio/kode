@@ -1,9 +1,12 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -77,7 +80,7 @@ func TestSessionNameOutlivesLaterSaves(t *testing.T) {
 	if err := s.Rename(ctx, "/w", "b", "The Login Bug"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Find(ctx, "/w", "the login bug"); !errors.Is(err, ErrAmbiguousSessionPrefix) {
+	if _, err := s.Find(ctx, "/w", "THE LOGIN BUG"); !errors.Is(err, ErrAmbiguousSessionPrefix) {
 		t.Errorf("two sessions of one name: %v", err)
 	}
 }
@@ -278,5 +281,142 @@ func execAll(t *testing.T, db *sql.DB, stmts ...string) {
 		if _, err := db.ExecContext(context.Background(), stmt); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSessionNamesThatResumeCannotFindAreRefused(t *testing.T) {
+	s := newInternalSessionStore(t)
+	ctx := context.Background()
+	saveMessages(t, s, SaveSessionInput{ID: "a", Name: "kept"}, llm.Message{Role: llm.RoleUser, Content: "hello"})
+	for _, name := range []string{
+		"", " \n ", "1", " 2 ", "0", "-1", "+1", "007", "1000", "latest", "LATEST", " Latest\t",
+		"delete", "Delete old logs", "search", "SEARCH  the bug",
+	} {
+		if err := s.Rename(ctx, "/w", "a", name); err == nil {
+			t.Errorf("the name %q was accepted", name)
+		}
+	}
+	if got, err := s.Find(ctx, "/w", "a"); err != nil || got.Name != "kept" {
+		t.Errorf("after refused names the session is %+v, %v", got, err)
+	}
+	for _, name := range []string{"1 more", "v2", "1.5", "latest fix", "deleted files", "research", "fork: 1", "１"} {
+		if err := s.Rename(ctx, "/w", "a", name); err != nil {
+			t.Errorf("the name %q: %v", name, err)
+		}
+		if got, err := s.Find(ctx, "/w", name); err != nil || got.ID != "a" {
+			t.Errorf("resume %q found %+v, %v", name, got, err)
+		}
+	}
+}
+
+func TestSessionIsFoundByItsName(t *testing.T) {
+	s := newInternalSessionStore(t)
+	long := strings.Repeat("đăng nhập ", 20)
+	for _, x := range []struct{ id, name string }{
+		{"aaa", "Foo"}, {"bbb", "foo"}, {"ccc", "Twin"}, {"ddd", "Twin"}, {"eee", "twin"},
+		{"fff", long}, {"ggg", "aaa"}, {"hhh", "Solo"},
+	} {
+		saveMessages(t, s, SaveSessionInput{ID: x.id, Name: x.name}, llm.Message{Role: llm.RoleUser, Content: "hello"})
+	}
+	for _, tc := range []struct {
+		selector, want string
+		err            error
+	}{
+		{selector: "Foo", want: "aaa"},
+		{selector: "  foo ", want: "bbb"},
+		{selector: "FOO", err: ErrAmbiguousSessionPrefix},
+		{selector: "Twin", err: ErrAmbiguousSessionPrefix},
+		{selector: "twin", want: "eee"},
+		{selector: "solo", want: "hhh"},
+		{selector: long, want: "fff"},
+		{selector: SessionName(long), want: "fff"},
+		{selector: "aaa", want: "aaa"}, // an id wins over a name
+		{selector: "fo", err: ErrSessionNotFound},
+	} {
+		got, err := s.Find(context.Background(), "/w", tc.selector)
+		if got.ID != tc.want || !errors.Is(err, tc.err) {
+			t.Errorf("%q found %q, %v; want %q, %v", tc.selector, got.ID, err, tc.want, tc.err)
+		}
+	}
+}
+
+func TestRemoveLeavesNoTextInTheDatabaseFiles(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	lazy := sqlite.NewLazy(path, Migrations())
+	t.Cleanup(func() { _ = lazy.Close() })
+	s := NewSessionStore(lazy)
+	ctx := context.Background()
+	said := func(role llm.Role, text string) llm.Message { return llm.Message{Role: role, Content: text} }
+	saveMessages(t, s, SaveSessionInput{ID: "stays"}, said(llm.RoleUser, "keepsake"))
+
+	// The first history is replaced by a shorter one, as a compaction does, so
+	// some of the text was freed long before the session is removed.
+	long := strings.Repeat("filler ", 2000)
+	first := saveMessages(t, s, SaveSessionInput{ID: "gone", Name: "qqname"},
+		said(llm.RoleUser, "qqtitle "+long), said(llm.RoleAssistant, long+" qqcompacted"))
+	saveMessages(t, s, SaveSessionInput{ID: "gone", Revision: first.Revision},
+		said(llm.RoleUser, "qqtitle qqmessage"), said(llm.RoleAssistant, "qqanswer"), said(llm.RoleTool, "qqoutput"))
+	db, err := lazy.DB(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, db, "PRAGMA foreign_keys = ON;",
+		`INSERT INTO mem_episodes (id, session_id, content, created_at) VALUES ('e', 'gone', 'qqsummary', '');`,
+		`INSERT INTO mem_sync_outbox (job_id, op, payload_json, created_at) VALUES
+			('j', 'add_episode', '{"message":"qqqueued","session_id":"gone"}', ''),
+			('k', 'add_episode', '{"message":"otherqueued","session_id":"stays"}', '');`)
+	if err := s.Remove(ctx, "/w", "gone"); err != nil {
+		t.Fatal(err)
+	}
+
+	var raw []byte
+	for _, file := range []string{path, path + "-wal"} {
+		data, err := os.ReadFile(file)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		raw = append(raw, bytes.ToLower(data)...)
+	}
+	for _, word := range []string{"qqname", "qqtitle", "qqcompacted", "qqmessage", "qqanswer", "qqoutput", "qqsummary", "qqqueued"} {
+		if bytes.Contains(raw, []byte(word)) {
+			t.Errorf("the database files still hold %q", word)
+		}
+	}
+	for _, word := range []string{"keepsake", "otherqueued"} {
+		if !bytes.Contains(raw, []byte(word)) {
+			t.Errorf("the database files lost %q of another session", word)
+		}
+	}
+	if found, err := s.Search(ctx, "/w", "keepsake", 10); err != nil || len(found) != 1 {
+		t.Errorf("the other session is found as %+v, %v", found, err)
+	}
+}
+
+// Another process reading the database keeps it from being rewritten. The
+// session is removed all the same.
+func TestRemoveWhileTheDatabaseIsRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.db")
+	mine, other := sqlite.NewLazy(path, Migrations()), sqlite.NewLazy(path, Migrations())
+	t.Cleanup(func() { _, _ = mine.Close(), other.Close() })
+	s := NewSessionStore(mine)
+	ctx := context.Background()
+	saveMessages(t, s, SaveSessionInput{ID: "gone"}, llm.Message{Role: llm.RoleUser, Content: "hello"})
+	db, err := other.DB(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id FROM sessions;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		t.Fatal("no session to read", rows.Err())
+	}
+	if err := s.Remove(ctx, "/w", "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Find(ctx, "/w", "gone"); !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("the session is still there: %v", err)
 	}
 }
