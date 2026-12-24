@@ -260,6 +260,7 @@ func (r *Router) addProvider(ctx context.Context) (string, error) {
 	}
 	keyEnv, err := config.AddProvider(r.opts.Workspace.HomeDir, name, in)
 	if err != nil {
+		r.signOutOfUnused(ctx)
 		return "", err
 	}
 	safe := ui.TermSafe(name)

@@ -1048,5 +1048,9 @@ func (r *Router) handleSetup(ctx context.Context, _ string) (string, error) {
 	if r.opts.Setup == nil {
 		return "", errors.New("/setup is not available in this session")
 	}
-	return r.opts.Setup(ctx)
+	out, err := r.opts.Setup(ctx)
+	if err != nil {
+		return out, err
+	}
+	return strings.Join(append([]string{out}, r.signOutOfUnused(ctx)...), "\n"), nil
 }

@@ -1093,7 +1093,7 @@
     {
       "rule": "cognitive",
       "key": "internal/ui:Prompter.RunOnboarding",
-      "value": 81,
+      "value": 35,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1603,13 +1603,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/ui:Prompter.RunOnboarding",
-      "value": 49,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:Screen.renderLocked",
       "value": 42,
       "reason": "existing debt when the quality gates were added",
@@ -1695,7 +1688,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3139,
+      "value": 3136,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1990,13 +1983,6 @@
       "rule": "func-lines",
       "key": "internal/tools:webSearchTool.Execute",
       "value": 158,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/ui:Prompter.RunOnboarding",
-      "value": 188,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

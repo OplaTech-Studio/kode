@@ -397,15 +397,6 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 		return OnboardingResult{Cancelled: true}, nil
 	}
 	cancelled := func(err error) (OnboardingResult, error) { return OnboardingResult{Cancelled: true}, err }
-	say := func(style func(string) string, msg string) {
-		var b strings.Builder
-		for ln := range strings.SplitSeq(WrapPlainWords(TermSafe(msg), max(10, p.termCols()-3)), "\n") {
-			b.WriteString("  " + style(ln) + "\n")
-		}
-		_, _ = io.WriteString(p.out, b.String())
-	}
-	errLine := func(msg string) { say(p.styles.DiffDel, msg) }
-	noteLine := func(msg string) { say(p.styles.Dim, msg) }
 	home := opts.HomeLabel
 	if home == "" {
 		home = "~/.kode"
@@ -438,7 +429,7 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 	defaultURL := strings.TrimSpace(existingProv.BaseURL)
 	if custom := strings.TrimSpace(ans.Custom); custom != "" {
 		if valErr := validateOnboardingURL(custom); valErr != nil {
-			errLine(valErr.Error())
+			p.setupLine(p.styles.DiffDel, valErr.Error())
 			defaultURL = custom
 		} else {
 			baseURL = custom
@@ -459,7 +450,7 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 			return cancelled(readErr)
 		}
 		if valErr := validateOnboardingURL(val); valErr != nil {
-			errLine(valErr.Error())
+			p.setupLine(p.styles.DiffDel, valErr.Error())
 			continue
 		}
 		baseURL = val
@@ -476,7 +467,7 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 			return cancelled(readErr)
 		}
 		if val == "" {
-			errLine("model name is required")
+			p.setupLine(p.styles.DiffDel, "model name is required")
 			continue
 		}
 		model = val
@@ -492,7 +483,7 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 	case inChoices && choice.ContextWindow > 0:
 		ctxWindow = choice.ContextWindow
 	default:
-		noteLine(fmt.Sprintf("assuming a %d-token context window for %s; set models.main.context_window in %s/config.yaml if it differs",
+		p.setupLine(p.styles.Dim, fmt.Sprintf("assuming a %d-token context window for %s; set models.main.context_window in %s/config.yaml if it differs",
 			ctxWindow, model, home))
 	}
 
@@ -506,65 +497,9 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 		apiKeyEnv = "KODE_API_KEY"
 	}
 
-	var apiKey config.Secret
-	if !config.IsLoopbackURL(baseURL) {
-		host := TermSafe(urlHost(baseURL))
-		// The current key belongs to the current host: sent to another one it
-		// would hand that host a credential it never issued.
-		canKeep := !existingProv.APIKey.IsEmpty() &&
-			(existingProv.APIKeyEnv == "" || existingProv.APIKeyEnv == apiKeyEnv) &&
-			config.SameOrigin(existingProv.BaseURL, baseURL)
-		rejected := "" // a key the provider refused, kept if the user insists
-		for {
-			hint, short := fmt.Sprintf("(%s, saved to %s/.env)", apiKeyEnv, home), "("+apiKeyEnv+")"
-			switch {
-			case rejected != "":
-				hint, short = "(enter to keep the rejected key)", "(enter keeps it)"
-			case canKeep:
-				hint, short = fmt.Sprintf("(%s, enter to keep the current key)", apiKeyEnv), "(enter keeps current)"
-			}
-			prompt := "  " + p.styles.Bold("API key for "+host) + " " + p.styles.Dim(hint) + ": "
-			if visibleWidth(prompt)+minOnboardingInputCols > p.termCols()-1 {
-				prompt = "  " + p.styles.Bold("API key for "+host) + " " + p.styles.Dim(short) + ": "
-			}
-			val, cancelledRead, readErr := p.editor.ReadSecretLine(ctx, prompt)
-			if readErr != nil || cancelledRead {
-				return cancelled(readErr)
-			}
-			val = strings.TrimSpace(val)
-			if val == "" && rejected != "" {
-				apiKey = config.NewSecret(rejected)
-				break
-			}
-			if val == "" && canKeep {
-				break
-			}
-			if val == "" {
-				errLine("API key is required (or press esc to cancel)")
-				continue
-			}
-			if keyErr := config.CheckAPIKeyValue(val); keyErr != nil {
-				errLine(keyErr.Error())
-				continue
-			}
-			if opts.CheckKey != nil {
-				noteLine("checking the key with " + host + "…")
-				res := opts.CheckKey(ctx, baseURL, config.NewSecret(val))
-				if err := ctx.Err(); err != nil {
-					return cancelled(err)
-				}
-				if res.Rejected {
-					errLine(fmt.Sprintf("%s rejected this key (%s); type it again, or press enter to keep it", host, res.Detail))
-					rejected = val
-					continue
-				}
-				if res.Detail != "" {
-					noteLine("could not check the key: " + res.Detail + "; saving it anyway")
-				}
-			}
-			apiKey = config.NewSecret(val)
-			break
-		}
+	apiKey, done, readErr := p.askSetupKey(ctx, existingProv, baseURL, apiKeyEnv, home, opts.CheckKey)
+	if !done {
+		return cancelled(readErr)
 	}
 
 	return OnboardingResult{
@@ -579,6 +514,95 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 		},
 		ProviderLabel: preset.ShortName,
 	}, nil
+}
+
+// askSetupKey asks for the key of the provider at baseURL. The key is empty when
+// the current one stays or none is needed, and done is false when the user
+// cancelled.
+func (p *Prompter) askSetupKey(
+	ctx context.Context,
+	current config.ProviderConfig,
+	baseURL, keyEnv, home string,
+	check func(context.Context, string, config.Secret) KeyCheck,
+) (key config.Secret, done bool, err error) {
+	// Vertex AI takes no key, only a credentials file that config.yaml names.
+	keepsFile := current.Protocol == config.ProtocolVertex && config.SameBaseURL(current.BaseURL, baseURL)
+	if config.IsLoopbackURL(baseURL) || keepsFile {
+		return config.Secret{}, true, nil
+	}
+	host := TermSafe(urlHost(baseURL))
+	// The current key belongs to the current host: sent to another one it
+	// would hand that host a credential it never issued.
+	canKeep := !current.APIKey.IsEmpty() &&
+		(current.APIKeyEnv == "" || current.APIKeyEnv == keyEnv) &&
+		config.SameOrigin(current.BaseURL, baseURL)
+	rejected := "" // a key the provider refused, kept if the user insists
+	hint, short := fmt.Sprintf("(%s, saved to %s/.env)", keyEnv, home), "("+keyEnv+")"
+	if canKeep {
+		hint, short = fmt.Sprintf("(%s, enter to keep the current key)", keyEnv), "(enter keeps current)"
+	}
+	for {
+		prompt := "  " + p.styles.Bold("API key for "+host) + " " + p.styles.Dim(hint) + ": "
+		if visibleWidth(prompt)+minOnboardingInputCols > p.termCols()-1 {
+			prompt = "  " + p.styles.Bold("API key for "+host) + " " + p.styles.Dim(short) + ": "
+		}
+		val, cancelledRead, readErr := p.editor.ReadSecretLine(ctx, prompt)
+		if readErr != nil || cancelledRead {
+			return config.Secret{}, false, readErr
+		}
+		val = strings.TrimSpace(val)
+		if val == "" && rejected != "" {
+			return config.NewSecret(rejected), true, nil
+		}
+		if val == "" && canKeep {
+			return config.Secret{}, true, nil
+		}
+		if val == "" {
+			p.setupLine(p.styles.DiffDel, "API key is required (or press esc to cancel)")
+			continue
+		}
+		if keyErr := config.CheckAPIKeyValue(val); keyErr != nil {
+			p.setupLine(p.styles.DiffDel, keyErr.Error())
+			continue
+		}
+		refused := p.checkSetupKey(ctx, baseURL, config.NewSecret(val), check)
+		if err := ctx.Err(); err != nil {
+			return config.Secret{}, false, err
+		}
+		if !refused {
+			return config.NewSecret(val), true, nil
+		}
+		rejected = val
+		hint, short = "(enter to keep the rejected key)", "(enter keeps it)"
+	}
+}
+
+// checkSetupKey tells the user what the provider says to key, and reports
+// whether it refuses it.
+func (p *Prompter) checkSetupKey(ctx context.Context, baseURL string, key config.Secret, check func(context.Context, string, config.Secret) KeyCheck) bool {
+	if check == nil {
+		return false
+	}
+	host := TermSafe(urlHost(baseURL))
+	p.setupLine(p.styles.Dim, "checking the key with "+host+"…")
+	res := check(ctx, baseURL, key)
+	switch {
+	case ctx.Err() != nil:
+	case res.Rejected:
+		p.setupLine(p.styles.DiffDel, fmt.Sprintf("%s rejected this key (%s); type it again, or press enter to keep it", host, res.Detail))
+	case res.Detail != "":
+		p.setupLine(p.styles.Dim, "could not check the key: "+res.Detail+"; saving it anyway")
+	}
+	return res.Rejected
+}
+
+// setupLine says msg on lines of its own in the wizard.
+func (p *Prompter) setupLine(style func(string) string, msg string) {
+	var b strings.Builder
+	for ln := range strings.SplitSeq(WrapPlainWords(TermSafe(msg), max(10, p.termCols()-3)), "\n") {
+		b.WriteString("  " + style(ln) + "\n")
+	}
+	_, _ = io.WriteString(p.out, b.String())
 }
 
 // termCols is the width the wizard lays its lines out for.

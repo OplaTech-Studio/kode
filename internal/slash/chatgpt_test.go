@@ -3,6 +3,9 @@ package slash_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -56,6 +59,7 @@ func newSignInEnv(t *testing.T, account *fakeChatGPT, dlg *scriptDialogs) (signI
 	var opened []string
 	env := newProviderEnv(t, dlg, func(o *slash.Options) {
 		o.ChatGPT = account
+		o.Setup = func(context.Context) (string, error) { return "saved", nil }
 		o.OpenSignIn = func(_ context.Context, address string) { opened = append(opened, address) }
 	})
 	return signInEnv{env, &opened}, account
@@ -113,6 +117,33 @@ func TestAddChatGPTPlan(t *testing.T) {
 			}
 			if env.file(t, "config.yaml") != providersConfig {
 				t.Error("a provider was saved without a sign-in")
+			}
+		})
+	}
+}
+
+// A sign-in that no provider uses would be one that nothing in kode ends.
+func TestNoSignInIsLeftBehind(t *testing.T) {
+	t.Parallel()
+	t.Run("the provider cannot be added", func(t *testing.T) {
+		t.Parallel()
+		env, account := newSignInEnv(t, &fakeChatGPT{}, &scriptDialogs{picks: []pickAnswer{{idx: 4}, {idx: chatGPTRow(t)}}, lines: []string{""}})
+		if err := os.WriteFile(filepath.Join(env.home, "config.yaml"), []byte("providers: ["), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.router.Dispatch(context.Background(), "/provider"); err == nil || !slices.Equal(account.calls, []string{"in", "out"}) {
+			t.Errorf("err = %v, calls = %q", err, account.calls)
+		}
+	})
+	for _, inUse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("setup, still in use: %v", inUse), func(t *testing.T) {
+			t.Parallel()
+			env, account := newSignInEnv(t, &fakeChatGPT{signedIn: true}, &scriptDialogs{})
+			if inUse {
+				env.addResponses(t, "chatgpt", config.SignInChatGPT)
+			}
+			if out := env.run(t, "/setup"); !strings.HasPrefix(out, "saved") || strings.Contains(out, "signed out of ChatGPT") == inUse || account.signedIn != inUse {
+				t.Errorf("/setup = %q, calls = %q", out, account.calls)
 			}
 		})
 	}
