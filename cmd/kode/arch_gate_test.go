@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1078,6 +1079,37 @@ var nowFn = time.Now`},
 			t.Fatalf("expected no violation, got %+v", got)
 		}
 	})
+}
+
+// maxPackageInitBytes is what one package of kode may allocate before main. The
+// patterns of internal/memory alone once took 2 MB and half of the start.
+const maxPackageInitBytes = 512 << 10
+
+// TestPackagesInitializeLittle counts what the time of a start hides on a busy
+// machine: regular expressions and tables that are made in every process, and
+// that few of them use.
+func TestPackagesInitializeLittle(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), self, "--version")
+	cmd.Env = append(os.Environ(), execMainEnv+"=1", "GORACE=atexit_sleep_ms=0", "GODEBUG=inittrace=1")
+	var trace bytes.Buffer
+	cmd.Stderr = &trace
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("exec kode --version = %v, %s", err, trace.String())
+	}
+	packages := regexp.MustCompile(`(?m)^init (\S+/kode/\S+) .* clock, (\d+) bytes`).FindAllStringSubmatch(trace.String(), -1)
+	if len(packages) == 0 {
+		t.Fatalf("no package of kode in the trace:\n%s", trace.String())
+	}
+	for _, p := range packages {
+		if size, err := strconv.Atoi(p[2]); err != nil || size > maxPackageInitBytes {
+			t.Errorf("%s allocates %s bytes before main, more than %d; make it on first use", p[1], p[2], maxPackageInitBytes)
+		}
+	}
 }
 
 // TestStartupLatencyAndLazyInitGate keeps startup lazy and fast. It checks

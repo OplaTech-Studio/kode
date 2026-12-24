@@ -34,7 +34,7 @@ func TestNoPatternIsSkippedForTextItMatches(t *testing.T) {
 		for _, example := range examples {
 			for _, text := range []string{example, strings.ReplaceAll(example, "\n", " \t\r\n")} {
 				for i, r := range rules {
-					if !r.re.MatchString(text) {
+					if !r.re.get().MatchString(text) {
 						continue
 					}
 					matched[i] = true
