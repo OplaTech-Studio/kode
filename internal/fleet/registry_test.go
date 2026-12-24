@@ -1,0 +1,434 @@
+package fleet
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+)
+
+// openStores returns n registries of one home directory, each with connections
+// of its own as other processes have them.
+func openStores(t *testing.T, n int) []*Store {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "home")
+	out := make([]*Store, n)
+	for i := range out {
+		out[i] = Open(home)
+		t.Cleanup(func() { _ = out[i].Close() })
+	}
+	return out
+}
+
+func addSession(t *testing.T, s *Store, id, name, prompt string) {
+	t.Helper()
+	err := s.Create(t.Context(), Session{
+		ID: id, SessionID: "transcript-" + id, Name: name, Prompt: prompt, State: Queued,
+		Mode: "default", Launch: json.RawMessage(`{}`),
+	}, &Message{Text: prompt})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func hold(t *testing.T, s *Store, id string) (release func()) {
+	t.Helper()
+	release, err := s.Hold(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return release
+}
+
+func takeAll(t *testing.T, s *Store, id string, revision int64) (out []Message) {
+	t.Helper()
+	for {
+		m, ok, err := s.Take(t.Context(), id, "", revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			return out
+		}
+		out = append(out, m)
+	}
+}
+
+func find(t *testing.T, s *Store, selector string) Session {
+	t.Helper()
+	n, err := s.Find(t.Context(), selector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestARegistryNobodyUsedIsNotCreated(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	if list, err := s.List(t.Context()); len(list) != 0 || err != nil || !s.Empty() {
+		t.Errorf("list %v, err %v, empty %v", list, err, s.Empty())
+	}
+	if _, err := s.Find(t.Context(), "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestOnlyOneProcessHoldsASession(t *testing.T) {
+	t.Parallel()
+	stores := openStores(t, 8)
+	addSession(t, stores[0], "a1", "one", "do it")
+	var holders sync.Map
+	var tries sync.WaitGroup
+	for i, s := range stores {
+		tries.Go(func() {
+			switch release, err := s.Hold(t.Context(), "a1"); {
+			case err == nil:
+				holders.Store(i, release)
+			case !errors.Is(err, config.ErrLocked):
+				t.Errorf("store %d: %v", i, err)
+			}
+		})
+	}
+	tries.Wait()
+	held := 0
+	holders.Range(func(_, release any) bool {
+		held++
+		if !find(t, stores[0], "a1").Alive {
+			t.Error("a held session is shown as not alive")
+		}
+		release.(func())()
+		return true
+	})
+	if held != 1 {
+		t.Errorf("%d processes held the session", held)
+	}
+	if find(t, stores[0], "a1").Alive {
+		t.Error("alive after its process let go")
+	}
+	hold(t, stores[3], "a1")()
+}
+
+func TestADeadProcessDoesNotLeaveAWorkingSession(t *testing.T) {
+	t.Parallel()
+	question := &Question{ID: "q1", Parts: []QuestionPart{{Text: "Which one?"}}}
+	for name, tc := range map[string]struct {
+		last Report
+		want State
+		says string
+	}{
+		"in a turn":             {Report{State: Working, InTurn: true, Summary: "Editing a.go"}, Stopped, "its process ended in the middle of a turn"},
+		"waiting for an answer": {Report{State: NeedsInput, Waiting: WaitQuestion, InTurn: true, Question: question}, Stopped, "its process ended while it waited for you"},
+		"in the queue":          {Report{State: Queued, InTurn: true}, Stopped, "its process ended before it could begin"},
+		"done":                  {Report{State: Completed, Summary: "All fine"}, Completed, "All fine"},
+		"at a limit":            {Report{State: NeedsInput, Waiting: WaitLimit, Summary: "limit reached"}, NeedsInput, "limit reached"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := openStores(t, 1)[0]
+			addSession(t, s, "a1", "one", "do it")
+			release := hold(t, s, "a1")
+			if err := s.Publish(t.Context(), "a1", tc.last); err != nil {
+				t.Fatal(err)
+			}
+			if got := find(t, s, "a1"); got.State != tc.last.State || !got.Alive {
+				t.Errorf("with its process it is %s, alive %v", got.State, got.Alive)
+			}
+			release()
+			got := find(t, s, "a1")
+			if got.State != tc.want || got.Summary != tc.says || got.Alive || got.Question != nil {
+				t.Errorf("without its process it is %s: %q, alive %v, question %v", got.State, got.Summary, got.Alive, got.Question)
+			}
+			if err := s.Launched(t.Context(), "a1"); err != nil {
+				t.Fatal(err)
+			}
+			if got := find(t, s, "a1"); !got.Starting(time.Now()) || got.State != tc.last.State {
+				t.Errorf("while a process starts it is %s, starting %v", got.State, got.Starting(time.Now()))
+			}
+		})
+	}
+}
+
+func TestFindTakesAnIdANameOrTheStartOfAnId(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	addSession(t, s, "abc111", "fix login", "x")
+	addSession(t, s, "abd222", "abc111", "x")
+	addSession(t, s, "eee333", "Docs", "x")
+	addSession(t, s, "fff444", "docs", "x")
+	for selector, want := range map[string]string{
+		"abc111": "abc111", "FIX LOGIN": "abc111", "abd": "abd222", " eee333 ": "eee333",
+		"ab": "several", "docs": "several", "": "no such", "zzz": "no such", "../abc111": "no such",
+	} {
+		n, err := s.Find(t.Context(), selector)
+		if err != nil {
+			n.ID = err.Error()
+		}
+		if !strings.HasPrefix(n.ID, want) {
+			t.Errorf("%q finds %q, want %q", selector, n.ID, want)
+		}
+	}
+}
+
+func TestTheUserOrdersTheList(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	clock := time.Now()
+	s.now = func() time.Time { clock = clock.Add(time.Second); return clock }
+	for _, id := range []string{"a", "b", "c", "d"} {
+		addSession(t, s, id, id, "x")
+	}
+	order := func() string {
+		t.Helper()
+		all, err := s.List(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := ""
+		for _, n := range all {
+			ids += n.ID
+		}
+		return ids
+	}
+	if got := order(); got != "dcba" {
+		t.Errorf("the newest is not first: %s", got)
+	}
+	if err := errors.Join(s.Swap(t.Context(), "d", "a"), s.Pin(t.Context(), "b", true), s.Rename(t.Context(), "c", "new")); err != nil {
+		t.Fatal(err)
+	}
+	if got := order(); got != "bacd" || find(t, s, "new").ID != "c" {
+		t.Errorf("order %s", got)
+	}
+	if err := s.Remove(t.Context(), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := order(); got != "bcd" {
+		t.Errorf("order after removal %s", got)
+	}
+	if err := s.Rename(t.Context(), "a", "x"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("renaming a removed session: %v", err)
+	}
+}
+
+// Each message arrives once, whoever asks for it.
+func TestOneMessageGoesToOneTaker(t *testing.T) {
+	t.Parallel()
+	stores := openStores(t, 6)
+	addSession(t, stores[0], "a1", "one", "message 0")
+	want := []string{"message 0"}
+	for i := range 40 {
+		text := "message " + string(rune('A'+i))
+		want = append(want, text)
+		if err := stores[i%3].Send(t.Context(), "a1", Message{Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	var got []string
+	var takers sync.WaitGroup
+	for _, s := range stores {
+		takers.Go(func() {
+			for {
+				m, ok, err := s.Take(t.Context(), "a1", "", 0)
+				if err != nil {
+					t.Error(err)
+				}
+				if !ok || err != nil {
+					return
+				}
+				mu.Lock()
+				got = append(got, m.Text)
+				mu.Unlock()
+			}
+		})
+	}
+	takers.Wait()
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("took %d messages %q, want %d", len(got), got, len(want))
+	}
+}
+
+// A process died after it took a message: whether the message is sent again
+// depends on whether the transcript was saved with it.
+func TestAMessageSurvivesTheProcessThatTookIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		saved   int64
+		settled bool
+		want    string
+	}{
+		"before the transcript was saved": {7, false, "do it, next"},
+		"after it was saved":              {8, false, "next"},
+		"after it was settled":            {7, true, "next"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := openStores(t, 1)[0]
+			addSession(t, s, "a1", "one", "do it")
+			if m, ok, err := s.Take(t.Context(), "a1", "", 7); !ok || err != nil || m.Text != "do it" {
+				t.Fatalf("took %v %v %v", m, ok, err)
+			}
+			if tc.settled {
+				if err := s.Settle(t.Context(), "a1"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			image := llm.Image{MediaType: "image/png", Data: []byte{1, 2, 3}}
+			if err := s.Send(t.Context(), "a1", Message{Text: "next", Images: []llm.Image{image}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Recover(t.Context(), "a1", tc.saved); err != nil {
+				t.Fatal(err)
+			}
+			taken := takeAll(t, s, "a1", tc.saved)
+			var got []string
+			for _, m := range taken {
+				got = append(got, m.Text)
+			}
+			if strings.Join(got, ", ") != tc.want {
+				t.Fatalf("sent again: %q, want %q", got, tc.want)
+			}
+			last := taken[len(taken)-1]
+			if len(last.Images) != 1 || !slices.Equal(last.Images[0].Data, image.Data) {
+				t.Errorf("its image came as %v", last.Images)
+			}
+		})
+	}
+}
+
+func TestAQuestionIsAnsweredOnce(t *testing.T) {
+	t.Parallel()
+	stores := openStores(t, 4)
+	s := stores[0]
+	addSession(t, s, "a1", "one", "do it")
+	if _, ok, err := s.Take(t.Context(), "a1", "", 0); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	asks := func(id string) {
+		t.Helper()
+		r := Report{State: NeedsInput, Waiting: WaitQuestion, InTurn: true, Question: &Question{ID: id, Parts: []QuestionPart{{Text: "Which?"}}}}
+		if err := s.Publish(t.Context(), "a1", r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	asks("q1")
+	var mu sync.Mutex
+	kept := 0
+	var users sync.WaitGroup
+	for _, s := range stores {
+		users.Go(func() {
+			err := s.Send(t.Context(), "a1", Message{Text: "2", QuestionID: "q1"})
+			if err != nil && !errors.Is(err, ErrAnswered) {
+				t.Error(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if err == nil {
+				kept++
+			}
+		})
+	}
+	users.Wait()
+	if kept != 1 {
+		t.Errorf("%d answers were kept", kept)
+	}
+	if err := s.Send(t.Context(), "a1", Message{Text: "and then this"}); err != nil {
+		t.Fatal(err)
+	}
+	if m, ok, err := s.Take(t.Context(), "a1", "q0", 1); ok || err != nil {
+		t.Errorf("another question took %v, %v", m, err)
+	}
+	if m, ok, err := s.Take(t.Context(), "a1", "q1", 1); !ok || m.Text != "2" || err != nil {
+		t.Errorf("the question took %v %v %v", m, ok, err)
+	}
+	if m, ok, err := s.Take(t.Context(), "a1", "q1", 1); ok || err != nil {
+		t.Errorf("the question took a second answer %v, %v", m, err)
+	}
+	asks("q2")
+	if err := s.Send(t.Context(), "a1", Message{Text: "3", QuestionID: "q1"}); !errors.Is(err, ErrAnswered) {
+		t.Errorf("an answer to an old question: %v", err)
+	}
+}
+
+func TestTurnsShareTheSlots(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	leases := map[string]func(){}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		addSession(t, s, id, id, "x")
+		leases[id] = hold(t, s, id)
+	}
+	take := func(id string, want bool) {
+		t.Helper()
+		if ok, err := s.TakeSlot(t.Context(), id, 2); ok != want || err != nil {
+			t.Errorf("%s got a slot: %v, %v; want %v", id, ok, err, want)
+		}
+	}
+	take("a", true)
+	take("b", true)
+	take("c", false)
+	take("d", false)
+	leases["a"]() // its process died and could not give the slot back
+	take("d", false)
+	take("c", true)
+	take("d", false)
+	if err := s.GiveSlot(t.Context(), "b"); err != nil {
+		t.Fatal(err)
+	}
+	take("b", false) // d asked before it
+	take("d", true)
+}
+
+func TestEventsTellOnlyChanges(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	addSession(t, s, "a1", "one", "do it")
+	ctx := context.WithoutCancel(t.Context())
+	err := errors.Join(
+		s.Up(ctx, "a1", 42, "sock", "key"),
+		s.Publish(ctx, "a1", Report{State: Working, InTurn: true, Summary: "a"}),
+		s.Publish(ctx, "a1", Report{State: Working, InTurn: true, Summary: "b"}),
+		s.Attached(ctx, "a1", "ttys001"),
+		s.Attached(ctx, "a1", ""),
+		s.Publish(ctx, "a1", Report{State: NeedsInput, Waiting: WaitPermission, InTurn: true}),
+		s.Publish(ctx, "a1", Report{State: Completed, Result: "done"}),
+		s.Publish(ctx, "a1", Report{State: Completed}),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.Events(ctx, "a1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range events {
+		got = append(got, strings.TrimSpace(e.Kind+" "+e.Detail))
+	}
+	want := []string{"created mode default", "started process 42", "state queued to working", "attached ttys001", "detached",
+		"state working to needs_input, waits for permission", "state needs_input to completed"}
+	if !slices.Equal(got, want) {
+		t.Errorf("events %q, want %q", got, want)
+	}
+	if n := find(t, s, "a1"); n.Result != "done" {
+		t.Errorf("the last result is %q", n.Result)
+	}
+	for range maxEvents + 20 {
+		if err := s.Attached(ctx, "a1", "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if events, err = s.Events(ctx, "a1"); len(events) != maxEvents || err != nil {
+		t.Errorf("%d events are kept, %v", len(events), err)
+	}
+}
