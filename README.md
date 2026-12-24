@@ -299,6 +299,8 @@ models:
     context_window: 128000
 ```
 
+`protocol: openai-responses` speaks the OpenAI Responses API, where a reasoning model keeps its reasoning from one tool call to the next. Without a `base_url` it goes to `https://api.openai.com/v1`; any other endpoint that has `/responses` and takes the key as a bearer token works by its `base_url`, Azure by `https://my-resource.openai.azure.com/openai/v1`. With `cache_mode: ephemeral_blocks`, for GPT-5.6 and later, sessions share the cached system prompt and tools.
+
 Environment overrides:
 
 | Variable | Effect |

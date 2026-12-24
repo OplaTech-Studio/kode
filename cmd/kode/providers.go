@@ -10,13 +10,15 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/openai"
+	"github.com/OplaTech-Studio/kode/internal/llm/responses"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 )
 
 // protocolClients makes the model client of each protocol kode speaks.
 var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) llm.Client{
-	config.ProtocolOpenAI: newOpenAIClient,
-	config.ProtocolAzure:  newOpenAIClient,
+	config.ProtocolOpenAI:    newOpenAIClient,
+	config.ProtocolAzure:     newOpenAIClient,
+	config.ProtocolResponses: newResponsesClient,
 }
 
 func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
@@ -26,6 +28,10 @@ func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
 		CacheMode:     llm.CacheMode(p.CacheMode),
 		APIVersion:    p.APIVersion,
 	})
+}
+
+func newResponsesClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
+	return responses.NewClient(responses.Options{Endpoint: e, CacheMode: llm.CacheMode(p.CacheMode)})
 }
 
 // buildProviderClients makes the clients of all configured providers. One whose
