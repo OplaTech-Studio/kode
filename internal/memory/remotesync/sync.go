@@ -349,7 +349,7 @@ func (c *Client) DoJSON(ctx context.Context, method, route string, reqBody, resp
 		if runes := []rune(snippet); len(runes) > 256 {
 			snippet = string(runes[:256])
 		}
-		return &httpclient.StatusError{StatusCode: resp.StatusCode, Body: snippet, RetryAfter: httpclient.RetryAfter(resp.Header)}
+		return httpclient.NewStatusError(resp, snippet)
 	}
 	if respOut != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, respOut); err != nil {

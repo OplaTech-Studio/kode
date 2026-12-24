@@ -292,11 +292,7 @@ func (e *Endpoint) redact(s string) string {
 }
 
 func (e *Endpoint) statusError(resp *http.Response, body []byte) error {
-	return &httpclient.StatusError{
-		StatusCode: resp.StatusCode,
-		Body:       e.redact(strings.TrimSpace(string(body))),
-		RetryAfter: httpclient.RetryAfter(resp.Header),
-	}
+	return httpclient.NewStatusError(resp, e.redact(strings.TrimSpace(string(body))))
 }
 
 func isSuccess(resp *http.Response) bool {

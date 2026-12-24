@@ -32,6 +32,18 @@ type StatusError struct {
 	// RetryAfter is how long the server asked callers to wait, 0 when it did
 	// not say.
 	RetryAfter time.Duration
+	// ShouldRetry is what the server says of another try, nil when it does not.
+	// It knows better than the status: a quota that is used up is a 429 too.
+	ShouldRetry *bool
+}
+
+// NewStatusError returns the error for resp, whose body starts with body.
+func NewStatusError(resp *http.Response, body string) *StatusError {
+	e := &StatusError{StatusCode: resp.StatusCode, Body: body, RetryAfter: retryAfter(resp.Header)}
+	if again, err := strconv.ParseBool(resp.Header.Get("X-Should-Retry")); err == nil {
+		e.ShouldRetry = &again
+	}
+	return e
 }
 
 func (e *StatusError) Error() string {
@@ -41,8 +53,12 @@ func (e *StatusError) Error() string {
 	return fmt.Sprintf("upstream http status %d: %s", e.StatusCode, e.Body)
 }
 
-// RetryAfter reads the Retry-After header, which holds seconds or a date.
-func RetryAfter(h http.Header) time.Duration {
+// retryAfter reads the Retry-After header, which holds seconds or a date, and
+// before it the exact one of OpenAI.
+func retryAfter(h http.Header) time.Duration {
+	if ms, err := strconv.ParseInt(h.Get("Retry-After-Ms"), 10, 32); err == nil {
+		return max(0, time.Duration(ms)*time.Millisecond)
+	}
 	raw := strings.TrimSpace(h.Get("Retry-After"))
 	if secs, err := strconv.ParseInt(raw, 10, 32); err == nil {
 		return max(0, time.Duration(secs)*time.Second)
@@ -53,10 +69,10 @@ func RetryAfter(h http.Header) time.Duration {
 	return 0
 }
 
-// IsRetryableStatus reports whether statusCode is a transient upstream status:
+// isRetryableStatus reports whether statusCode is a transient upstream status:
 // 408 and 424, with which Amazon Bedrock says that its model timed out or failed,
 // 429, or any 5xx but 501, which stays what it is.
-func IsRetryableStatus(statusCode int) bool {
+func isRetryableStatus(statusCode int) bool {
 	switch statusCode {
 	case http.StatusRequestTimeout, http.StatusFailedDependency, http.StatusTooManyRequests:
 		return true
@@ -79,7 +95,10 @@ func IsRetryableError(err error) bool {
 	}
 
 	if err, ok := errors.AsType[*StatusError](err); ok {
-		return IsRetryableStatus(err.StatusCode)
+		if err.ShouldRetry != nil {
+			return *err.ShouldRetry
+		}
+		return isRetryableStatus(err.StatusCode)
 	}
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true // server closed the connection mid-response
@@ -198,7 +217,7 @@ func (c *Client) DoJSON(ctx context.Context, method, url string, reqBody, respOu
 		if runes := []rune(snippet); len(runes) > 256 {
 			snippet = string(runes[:256])
 		}
-		return &StatusError{StatusCode: resp.StatusCode, Body: snippet, RetryAfter: RetryAfter(resp.Header)}
+		return NewStatusError(resp, snippet)
 	}
 	if respOut != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, respOut); err != nil {

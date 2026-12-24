@@ -194,14 +194,16 @@ func NewWebClient(opts WebOptions) *WebClient {
 	tr := &http.Transport{
 		// Never route untrusted web fetches through environment proxies, which
 		// could reach internal hosts behind the proxy and bypass DialContext IP checks.
-		Proxy:                 nil,
-		DialContext:           c.guardedDialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   min(timeout, 5*time.Second),
-		ResponseHeaderTimeout: min(timeout, headerTimeout),
+		Proxy:               nil,
+		DialContext:         c.guardedDialContext,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+		// A shorter timeout of the whole hop ends these waits itself, always with
+		// the same error.
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: headerTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	if opts.TLSConfig != nil {
