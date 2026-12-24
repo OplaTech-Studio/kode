@@ -6,24 +6,27 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 // Provider exposes lsp_query as a tools.Provider.
 type Provider struct {
-	manager *Manager
+	manager    *Manager
+	authorizer *agent.Authorizer
 }
 
 // NewProvider wraps mgr as a tools.Provider for Registry.RegisterProvider.
-func NewProvider(mgr *Manager) *Provider {
-	return &Provider{manager: mgr}
+// lsp_query refuses the files auth's read rules deny, or the calling agent's.
+func NewProvider(mgr *Manager, auth *agent.Authorizer) *Provider {
+	return &Provider{manager: mgr, authorizer: auth}
 }
 
 // Tools returns the lsp_query tool.
 func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 	return []tools.Tool{
-		&lspQueryTool{mgr: p.manager},
+		&lspQueryTool{mgr: p.manager, authorizer: p.authorizer},
 	}, nil
 }
 
@@ -35,7 +38,8 @@ type lspQueryArgs struct {
 }
 
 type lspQueryTool struct {
-	mgr *Manager
+	mgr        *Manager
+	authorizer *agent.Authorizer
 }
 
 func (t *lspQueryTool) Spec() llm.ToolSpec {
@@ -87,6 +91,10 @@ func (t *lspQueryTool) Execute(ctx context.Context, raw json.RawMessage) (tools.
 	if badOut != nil {
 		return *badOut, nil
 	}
+	auth := tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer
+	if reason := t.mgr.readDeny(auth, args.Path); reason != "" {
+		return tools.CallOutput{Content: "lsp_query: " + reason, IsError: true}, nil
+	}
 
 	out, err := t.mgr.Query(ctx, QueryRequest{
 		Action: QueryAction(strings.ToLower(strings.TrimSpace(args.Action))),
@@ -104,6 +112,19 @@ func (t *lspQueryTool) Execute(ctx context.Context, raw json.RawMessage) (tools.
 		Content: out,
 		Summary: strings.ToLower(strings.TrimSpace(args.Action)),
 	}, nil
+}
+
+// readDeny applies auth's read rules to rawPath, as typed and where its links
+// lead: diagnostics quote the file. It returns the deny reason or "".
+func (m *Manager) readDeny(auth *agent.Authorizer, rawPath string) string {
+	_, slashRel, err := m.resolveConfinedPath(rawPath)
+	if err != nil {
+		return "" // Query refuses the path with its own reason
+	}
+	if dec, reason := auth.CheckReadThroughLinks(m.canonWorktree, slashRel); dec == agent.DecisionDeny {
+		return reason
+	}
+	return ""
 }
 
 func decodeLSPArgs(raw json.RawMessage) (lspQueryArgs, *tools.CallOutput) {

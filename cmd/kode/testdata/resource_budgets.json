@@ -18,15 +18,15 @@
   "binary": [
     {
       "platform": "darwin/arm64",
-      "stripped_bytes": 24580562,
+      "stripped_bytes": 25308354,
       "max_drift_percent": 2,
-      "reason": "measured on main @ 1f8c3ef (go1.27.5, -trimpath -ldflags '-s -w') when the budget gate was added"
+      "reason": "measured on this change merged with main @ f01f073 (go1.27.5, -trimpath -ldflags '-s -w'): 0.3 MB came with main since 1f8c3ef, 0.4 MB with this change, which brings golang.org/x/text case folding and normalization so deny_paths compares names as a macOS volume does"
     },
     {
       "platform": "linux/amd64",
-      "stripped_bytes": 26210064,
+      "stripped_bytes": 26795984,
       "max_drift_percent": 2,
-      "reason": "measured on ubuntu-latest in CI run 50594342055 (go1.27.5, -trimpath -ldflags '-s -w') when the budget gate was added"
+      "reason": "measured on ubuntu-latest in CI run 51373757472 (go1.27.5, -trimpath -ldflags '-s -w'): the growth came with main since 1f8c3ef and with golang.org/x/text case folding and normalization, which deny_paths needs to compare names as the volume does"
     }
   ]
 }

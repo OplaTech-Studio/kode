@@ -91,13 +91,13 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 		}
 
 		wtWS := a.Workspace
-		wtWS.WorktreeRoot = wt.dir
-		wtWS.CWD = wt.dir
+		wtWS.WorktreeRoot, wtWS.CWD = wt.dir, wt.dir
 		wtWS.GitWritePaths = wt.gitWritePaths()
 
 		wtSubdir, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{
 			Workspace:     wtWS,
 			WorkspaceRoot: wtRoot,
+			Authorizer:    childAuth.WithWorktreeRoot(wtWS.WorktreeRoot),
 		})
 		if err != nil {
 			_ = wtRoot.Close()
@@ -160,7 +160,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			_ = wtRoot.Close()
 			return fail(err)
 		}
-		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP)); err != nil {
+		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP, a.Authorizer)); err != nil {
 			_ = wtDAP.Close()
 			_ = wtLSP.Close()
 			_ = wtReg.Close()

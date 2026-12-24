@@ -260,6 +260,24 @@ func LexicalRel(dir, target string) (string, bool) {
 	return rel, true
 }
 
+// BelowByIdentity returns what follows, in the absolute path p, the ancestor
+// that is the directory dir itself, so it finds dir under any spelling: a link,
+// another letter case. The rest of p is taken as written and need not exist,
+// which lets p be a pattern.
+func BelowByIdentity(dir os.FileInfo, p string) (string, bool) {
+	if dir == nil || !filepath.IsAbs(p) {
+		return "", false
+	}
+	for anc := filepath.Dir(filepath.Clean(p)); ; anc = filepath.Dir(anc) {
+		if info, err := os.Stat(anc); err == nil && os.SameFile(info, dir) {
+			return LexicalRel(anc, filepath.Clean(p))
+		}
+		if filepath.Dir(anc) == anc {
+			return "", false
+		}
+	}
+}
+
 // LexicallyWithin reports whether target is dir or lies below it by spelling
 // alone. It has LexicalRel's limits: never use it for a trust decision.
 func LexicallyWithin(dir, target string) bool {

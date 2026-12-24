@@ -227,3 +227,17 @@ func TestRulesRecordedInOneSessionReachTheNextSessionsFirstRequest(t *testing.T)
 		t.Fatalf("resumed history lost the recall: %+v", h)
 	}
 }
+
+// Clipping a detail must not cut a credential into a piece too short to be
+// recognized as one.
+func TestAutoRecallLeavesNoPartOfASecretItClips(t *testing.T) {
+	t.Parallel()
+	f := newMemoryToolsFixture(t, nil, nil)
+	upsertFact(t, f.graph, memory.FactInput{Subject: "payments", Relation: "requires_rule", Object: "a gateway token",
+		Detail: strings.Repeat("x ", 145) + "sk-zebra0123456789abcdefghij"})
+
+	out, n := recallSearch(t, f, "payments")
+	if n != 1 || strings.Contains(out.Content, "sk-zebra") {
+		t.Fatalf("recalled %d facts:\n%s", n, out.Content)
+	}
+}

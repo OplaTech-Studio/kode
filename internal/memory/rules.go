@@ -23,6 +23,8 @@ var subdirFenceCloseRe = regexp.MustCompile(`(?i)<\s*/\s*subdir_rules\s*>`)
 type SubdirTrackerOptions struct {
 	Workspace     config.WorkspacePaths
 	WorkspaceRoot *os.Root
+	// Authorizer holds the read rules of a caller that ctx names no agent for.
+	Authorizer *agent.Authorizer
 }
 
 // SubdirTracker attaches <subdir>/AGENTS.md (or CLAUDE.md) to read_file and
@@ -31,7 +33,8 @@ type SubdirTrackerOptions struct {
 // agent's Session (agent.DeliveredRules, carried in ctx), so each agent gets a
 // directory's rules once per stretch of history that still holds them.
 type SubdirTracker struct {
-	rules *agent.WorkspaceRules
+	rules      *agent.WorkspaceRules
+	authorizer *agent.Authorizer
 }
 
 // NewSubdirTracker creates a SubdirTracker confined to opts.WorkspaceRoot.
@@ -44,7 +47,7 @@ func NewSubdirTracker(opts SubdirTrackerOptions) (*SubdirTracker, error) {
 	if err != nil {
 		return nil, fmt.Errorf("memory: %w", err)
 	}
-	return &SubdirTracker{rules: rules}, nil
+	return &SubdirTracker{rules: rules, authorizer: opts.Authorizer}, nil
 }
 
 // LoadOnce inspects the ancestor directories of relDir, from outermost to
@@ -55,9 +58,10 @@ func (t *SubdirTracker) LoadOnce(ctx context.Context, relDir string) string {
 		return ""
 	}
 	toLoad := agent.DeliveredRulesFromContext(ctx).Claim(unseenCandidateAncestors(relDir))
+	auth := tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer
 	var sections []string
 	for _, slashDir := range toLoad {
-		if text, sourceRel := t.rules.Read(slashDir, agent.MaxSubdirRulesBytes); text != "" {
+		if text, sourceRel := t.rules.Read(slashDir, agent.MaxSubdirRulesBytes, auth); text != "" {
 			safe := subdirFenceCloseRe.ReplaceAllString(text, "&lt;/subdir_rules&gt;")
 			sections = append(sections, "["+sourceRel+"]\n"+safe)
 		}

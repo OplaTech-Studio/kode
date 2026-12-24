@@ -178,15 +178,6 @@ func newApp(opts cliOptions) (*app, error) {
 
 	stateDB := sqlite.NewLazy(ws.StateDBPath, allStateMigrations())
 
-	subdirRules, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{
-		Workspace:     ws,
-		WorkspaceRoot: wsRoot,
-	})
-	if err != nil {
-		_ = logCloser.Close()
-		_ = wsRoot.Close()
-		return nil, err
-	}
 	pinnedMem := memory.NewPinnedStore(ws.ProjectStateDir)
 	sessionStore := memory.NewSessionStore(stateDB)
 	// One cached resolver for the process: the outbox stamps rows with the key and the syncer
@@ -216,7 +207,18 @@ func newApp(opts cliOptions) (*app, error) {
 		_ = wsRoot.Close()
 		return nil, err
 	}
+	cfg.Notices = append(cfg.Notices, authorizer.RuleWarnings()...)
 
+	subdirRules, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{
+		Workspace:     ws,
+		WorkspaceRoot: wsRoot,
+		Authorizer:    authorizer,
+	})
+	if err != nil {
+		_ = logCloser.Close()
+		_ = wsRoot.Close()
+		return nil, err
+	}
 	return &app{
 		Config:            cfg,
 		Workspace:         ws,
@@ -479,6 +481,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 			HomeKodeDir:      a.Workspace.HomeDir,
 			UserHomeDir:      a.Workspace.UserHomeDir,
 			WorktreeRoot:     a.Workspace.WorktreeRoot,
+			ReadRules:        a.Authorizer,
 			ProjectStateDir:  a.Workspace.ProjectStateDir,
 			Tools:            fullExec.Specs(),
 			ToolsLoader:      fullExec.Specs,

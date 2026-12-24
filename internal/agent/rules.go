@@ -8,7 +8,9 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
@@ -32,6 +34,17 @@ func foldName(s string) string {
 		return strings.ToLower(s)
 	}
 	return s
+}
+
+// foldPath is the form read rules compare paths in. A composed and a
+// decomposed accented name look the same and, on macOS, open the same file.
+func foldPath(s string) string {
+	// Nearly every path is ASCII, which the Unicode tables leave as foldName
+	// does, many times more slowly; a search folds paths for every file.
+	if !strings.ContainsFunc(s, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		return foldName(s)
+	}
+	return norm.NFC.String(foldVolumeName(s))
 }
 
 // normCmd is the command name deny and ask rules compare: basename, folded.
@@ -724,7 +737,7 @@ var readDenyCommands = map[string]bool{
 	"more":      true,
 }
 
-func matchReadDenyCommandRules(rel string, rules [][]string) string {
+func matchReadDenyCommandRules(rel string, rules [][]string, covers func(pat string) bool) string {
 	for _, rule := range rules {
 		if len(rule) == 0 {
 			continue
@@ -732,7 +745,7 @@ func matchReadDenyCommandRules(rel string, rules [][]string) string {
 		if len(rule) == 1 {
 			if fn, arg, ok := cutParenRule(rule[0]); ok &&
 				(strings.EqualFold(fn, "read") || strings.EqualFold(fn, "read_file")) {
-				if arg == "" || matchesReadPathRule(rel, arg) {
+				if arg == "" || covers(arg) {
 					return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, rule[0])
 				}
 				continue
@@ -747,7 +760,7 @@ func matchReadDenyCommandRules(rel string, rules [][]string) string {
 			return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, strings.Join(rule, " "))
 		}
 		for _, op := range ops {
-			if matchesReadPathRule(rel, op) {
+			if covers(op) {
 				return fmt.Sprintf("reading %q is blocked by deny rule %q", rel, strings.Join(rule, " "))
 			}
 		}
@@ -763,19 +776,46 @@ func cutParenRule(tok string) (fn, arg string, ok bool) {
 	return tok[:open], strings.Trim(strings.TrimSpace(tok[open+1:len(tok)-1]), `"'`), true
 }
 
+// matchesReadPathRule reports whether rawPat covers rel or a directory above
+// it: as in .gitignore, a rule that matches a directory covers its contents,
+// and a rule that is a single name or glob covers it in every directory. Only a
+// plain name written "./name" stays at the root.
+// The directories above a file outside the workspace are not looked at, so that
+// a rule such as ".*" does not refuse kode's own logs under ~/.kode; a rule
+// that names an absolute path still is.
 func matchesReadPathRule(rel, rawPat string) bool {
+	p := path.Clean(rel)
+	if matchesReadPath(p, rawPat) {
+		return true
+	}
+	if !filepath.IsLocal(p) && !path.IsAbs(strings.Trim(strings.TrimSpace(rawPat), `"'`)) {
+		return false
+	}
+	for dir := path.Dir(p); dir != "." && dir != "/"; dir = path.Dir(dir) {
+		if matchesReadPath(dir, rawPat) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesReadPath(rel, rawPat string) bool {
+	return slices.ContainsFunc(readPatterns(rawPat), func(p string) bool { return matchesReadPattern(rel, p) })
+}
+
+func matchesReadPattern(rel, rawPat string) bool {
 	pat := filepath.ToSlash(strings.Trim(strings.TrimSpace(rawPat), `"'`))
+	rootOnly := strings.HasPrefix(pat, "./") && !strings.ContainsAny(pat, "*?[")
 	for strings.HasPrefix(pat, "./") {
 		pat = strings.TrimPrefix(pat, "./")
 	}
-	dirPrefix := strings.HasSuffix(pat, "/")
 	pat = strings.TrimRight(pat, "/")
 	if pat == "" {
 		return false
 	}
 
-	relCmp := foldName(path.Clean(rel))
-	patCmp := foldName(pat)
+	relCmp := foldPath(path.Clean(rel))
+	patCmp := foldPath(pat)
 
 	if strings.HasSuffix(patCmp, "/**") {
 		base := strings.TrimSuffix(patCmp, "/**")
@@ -783,20 +823,10 @@ func matchesReadPathRule(rel, rawPat string) bool {
 			return true
 		}
 	}
-	if dirPrefix {
-		if relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/") {
-			return true
-		}
-	}
-	if !strings.Contains(patCmp, "/") {
-		if strings.ContainsAny(patCmp, "*?[") {
-			if ok, err := path.Match(patCmp, path.Base(relCmp)); err == nil && ok {
-				return true
-			}
-			ok, err := path.Match(patCmp, relCmp)
-			return err == nil && ok
-		}
-		return relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/")
+	if !rootOnly && !strings.Contains(patCmp, "/") {
+		base := path.Base(relCmp)
+		ok, err := path.Match(patCmp, base)
+		return base == patCmp || (err == nil && ok)
 	}
 	if relCmp == patCmp || strings.HasPrefix(relCmp, patCmp+"/") {
 		return true
@@ -836,7 +866,7 @@ func matchRuleSegments(pat, cand []string) bool {
 			}
 		case j < len(cand):
 			m, err := path.Match(pat[i], cand[j])
-			ok = err == nil && m && dp(i+1, j+1)
+			ok = (pat[i] == cand[j] || (err == nil && m)) && dp(i+1, j+1)
 		}
 		if ok {
 			memo[idx] = 1

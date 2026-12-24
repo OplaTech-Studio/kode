@@ -44,3 +44,10 @@ func SetRemoteUploadTimeout(idx *Indexer, d time.Duration) {
 func RemoteUploadCause(err error) string {
 	return (&RemoteSyncer{apiKeyEnv: "KODE_REMOTE_API_KEY"}).uploadCause(err)
 }
+
+// EmbeddingIdle reports that no background embedding pass is running.
+func EmbeddingIdle(idx *Indexer) bool {
+	idx.embedMu.Lock()
+	defer idx.embedMu.Unlock()
+	return !idx.embedBusy
+}

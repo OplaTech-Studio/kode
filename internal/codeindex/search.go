@@ -19,8 +19,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 )
 
@@ -72,6 +74,9 @@ type SearchRequest struct {
 	Query      string
 	PathPrefix string
 	Limit      int
+	// Exclude reports the paths the caller may not read; nil excludes none.
+	// They are left out before the best Limit hits are picked.
+	Exclude func(relPath string) bool
 }
 
 // SearchHit represents one ranked AST chunk returned by Hybrid RRF Search.
@@ -96,6 +101,8 @@ type SearchResponse struct {
 	Warning      string
 	// TruncatedAt is SyncStats.TruncatedAt of the sync behind this search.
 	TruncatedAt int
+	// LeftOut counts the indexed files SearchRequest.Exclude refused.
+	LeftOut int
 }
 
 // IndexerOptions configures a worktree-scoped Indexer.
@@ -107,6 +114,10 @@ type IndexerOptions struct {
 	Remote        *RemoteSyncer
 	OnFileParsed  func(relPath string)
 	SubdirRules   func(ctx context.Context, relDir string) string
+	// Authorizer holds the session's deny_paths and read deny rules: denied
+	// files are neither indexed, embedded nor uploaded, and leave the index at
+	// the next sync. Tools also apply the calling agent's narrower rules.
+	Authorizer *agent.Authorizer
 	// OnProgress reports parsing progress during a sync: done of total
 	// changed files. It may be called often; keep it cheap.
 	OnProgress func(done, total int)
@@ -125,6 +136,7 @@ type Indexer struct {
 	remote           *RemoteSyncer
 	onFileParsed     func(relPath string)
 	subdirRules      func(ctx context.Context, relDir string) string
+	authorizer       *agent.Authorizer
 	onProgress       func(done, total int)
 	onEmbeddingStart func(model string)
 	maxFiles         int
@@ -147,6 +159,7 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 	if opts.Remote != nil {
 		opts.Remote.store = opts.Store
 		opts.Remote.worktreeRoot = opts.Workspace.WorktreeRoot
+		opts.Remote.authorizer = opts.Authorizer
 	}
 	return &Indexer{
 		ws:               opts.Workspace,
@@ -156,6 +169,7 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 		remote:           opts.Remote,
 		onFileParsed:     opts.OnFileParsed,
 		subdirRules:      opts.SubdirRules,
+		authorizer:       opts.Authorizer,
 		onProgress:       opts.OnProgress,
 		onEmbeddingStart: opts.OnEmbeddingStart,
 		maxFiles:         defaultMaxIndexedFiles,
@@ -196,7 +210,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	if err != nil {
 		return SyncStats{}, err
 	}
-	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, idx.gitExcludeRules(), idx.maxFiles, defaultMaxIndexedFileBytes)
+	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, idx.gitExcludeRules(), denyFunc(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return SyncStats{}, err
 	}
@@ -364,7 +378,7 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 		return ""
 	}
 	for ctx.Err() == nil {
-		pending, err := idx.store.PendingEmbeddingChunks(ctx, idx.ws.WorktreeRoot, model, embeddingBatchSize)
+		pending, err := idx.nextPending(ctx, model)
 		if err != nil {
 			return "query pending embeddings: " + err.Error()
 		}
@@ -404,6 +418,18 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 	return ""
 }
 
+// nextPending loads the next batch to embed. When a read rule added since the
+// last sync denies one of its files it returns none, which ends the pass
+// before denied text goes out; the next sync drops the file and starts again.
+func (idx *Indexer) nextPending(ctx context.Context, model string) ([]PendingChunk, error) {
+	pending, err := idx.store.PendingEmbeddingChunks(ctx, idx.ws.WorktreeRoot, model, embeddingBatchSize)
+	denied := denyFunc(idx.authorizer)
+	if slices.ContainsFunc(pending, func(p PendingChunk) bool { return denied(p.RelPath) }) {
+		return nil, err
+	}
+	return pending, err
+}
+
 // embedChunks sends one request for pending and pairs the vectors with chunk ids.
 func (idx *Indexer) embedChunks(ctx context.Context, pending []PendingChunk) ([]ChunkEmbedding, error) {
 	inputs := make([]string, len(pending))
@@ -430,9 +456,9 @@ func (idx *Indexer) embedChunks(ctx context.Context, pending []PendingChunk) ([]
 func embeddingInput(p PendingChunk) string {
 	header := p.RelPath
 	if p.SymbolName != "" {
-		header += " " + p.SymbolName
+		header += " " + memory.ScrubCode(p.SymbolName)
 	}
-	in := header + "\n" + p.Content
+	in := header + "\n" + memory.ScrubCode(p.Content)
 	if len(in) > maxEmbedInputBytes {
 		in = strings.ToValidUTF8(in[:maxEmbedInputBytes], "")
 	}
@@ -461,15 +487,16 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 		limit = defaultSearchLimit
 	}
 	limit = min(limit, maxSearchLimit)
-	candidateCap := max(32, limit*4)
-
 	pathPrefix := normalizePathPrefix(req.PathPrefix)
 
 	var remoteWarn string
 	if idx.remote != nil {
 		hits, remoteErr := idx.remote.search(ctx, query, pathPrefix, limit)
 		notice := idx.remote.takeNotice()
-		if remoteErr == nil {
+		// The server does not replace a hit the caller may not read, so the
+		// local index, which can rank without those files, answers instead.
+		refused := req.Exclude != nil && slices.ContainsFunc(hits, func(h SearchHit) bool { return req.Exclude(h.RelPath) })
+		if remoteErr == nil && !refused {
 			return SearchResponse{
 				Hits:         hits,
 				IndexedFiles: syncStats.TotalFiles,
@@ -481,6 +508,7 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 			return SearchResponse{}, ctx.Err()
 		}
 		switch problem := idx.remote.uploadProblem(); {
+		case remoteErr == nil:
 		case !errors.Is(remoteErr, errRemoteCatchingUp):
 			remoteWarn = "remote code search unavailable (" + remoteErr.Error() + "); using local index"
 		case problem != "":
@@ -490,7 +518,7 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 			remoteWarn = "remote code index is uploading in the background; using local index"
 		}
 		if notice != "" {
-			remoteWarn += "; " + notice
+			remoteWarn = strings.TrimPrefix(remoteWarn+"; "+notice, "; ")
 		}
 	}
 
@@ -499,8 +527,14 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 		return SearchResponse{}, err
 	}
 
+	leftOut, err := idx.leftOut(ctx, pathPrefix, req.Exclude)
+	if err != nil {
+		return SearchResponse{}, err
+	}
+	pick := candidatePick{limit: max(32, limit*4), exclude: req.Exclude, unbounded: leftOut > 0}
+
 	tokens := extractSearchTokens(query)
-	symHits, err := querySymbolCandidates(ctx, db, idx.ws.WorktreeRoot, pathPrefix, tokens, candidateCap)
+	symHits, err := querySymbolCandidates(ctx, db, idx.ws.WorktreeRoot, pathPrefix, tokens, pick)
 	if err != nil {
 		return SearchResponse{}, err
 	}
@@ -508,13 +542,13 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 	ftsQuery := buildSafeFTS5Query(tokens)
 	var bm25Hits []SearchHit
 	if ftsQuery != "" {
-		bm25Hits, err = queryBM25Candidates(ctx, db, idx.ws.WorktreeRoot, pathPrefix, ftsQuery, candidateCap)
+		bm25Hits, err = queryBM25Candidates(ctx, db, idx.ws.WorktreeRoot, pathPrefix, ftsQuery, pick)
 		if err != nil {
 			return SearchResponse{}, err
 		}
 	}
 
-	vecHits, vecWarn := idx.queryVectorCandidatesBestEffort(ctx, db, pathPrefix, query, candidateCap)
+	vecHits, vecWarn := idx.queryVectorCandidatesBestEffort(ctx, db, pathPrefix, query, pick)
 	if err := ctx.Err(); err != nil {
 		return SearchResponse{}, err
 	}
@@ -538,6 +572,7 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 		IndexedFiles: syncStats.TotalFiles,
 		Warning:      warning,
 		TruncatedAt:  syncStats.TruncatedAt,
+		LeftOut:      leftOut,
 	}, nil
 }
 
@@ -597,6 +632,63 @@ func fuseRRF(limit int, channels ...rankedChannel) []SearchHit {
 	return merged
 }
 
+// candidatePick says how many of a channel's ranked chunks to take, and which
+// paths not to count among them.
+type candidatePick struct {
+	limit     int
+	exclude   func(relPath string) bool // nil excludes none
+	unbounded bool                      // some indexed files are excluded
+}
+
+// sqlLimit is the LIMIT of a candidate query: none when rows are to be skipped.
+func (p candidatePick) sqlLimit() int {
+	if p.unbounded {
+		return -1
+	}
+	return p.limit
+}
+
+func (p candidatePick) allows(relPath string) bool {
+	return p.exclude == nil || !p.exclude(relPath)
+}
+
+// leftOut counts the indexed files under pathPrefix that exclude refuses. It
+// does not depend on the query, so it says nothing about what those files hold.
+func (idx *Indexer) leftOut(ctx context.Context, pathPrefix string, exclude func(string) bool) (int, error) {
+	if exclude == nil {
+		return 0, nil
+	}
+	files, err := idx.store.FileHashes(ctx, idx.ws.WorktreeRoot)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for rel := range files {
+		if (pathPrefix == "" || pathguard.LexicallyWithin(pathPrefix, rel)) && exclude(rel) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// collect reads ranked chunk rows until it has as many as p takes.
+func (p candidatePick) collect(rows *sql.Rows, channel string) ([]SearchHit, error) {
+	var hits []SearchHit
+	for len(hits) < p.limit && rows.Next() {
+		var h SearchHit
+		if err := rows.Scan(&h.ChunkID, &h.RelPath, &h.SymbolName, &h.SymbolKind, &h.StartLine, &h.EndLine, &h.Content); err != nil {
+			return nil, fmt.Errorf("scan %s candidate: %w", channel, err)
+		}
+		if p.allows(h.RelPath) {
+			hits = append(hits, h)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate %s candidates: %w", channel, err)
+	}
+	return hits, nil
+}
+
 // querySymbolCandidates ranks chunks by the symbols they overlap: first by how
 // many distinct query tokens a symbol name contains, then exact names, then
 // shorter names.
@@ -605,7 +697,7 @@ func querySymbolCandidates(
 	db *sql.DB,
 	worktreeRoot, pathPrefix string,
 	tokens []string,
-	limit int,
+	pick candidatePick,
 ) ([]SearchHit, error) {
 	picked := pickSymbolTokens(tokens)
 	if len(picked) == 0 {
@@ -636,7 +728,7 @@ func querySymbolCandidates(
 		pathFilterSQL = ` AND (rel_path = ? OR rel_path LIKE ? ESCAPE '\')`
 		args = append(args, pathPrefix, escapeLike(pathPrefix)+"/%")
 	}
-	args = append(args, limit)
+	args = append(args, pick.sqlLimit())
 
 	querySQL := fmt.Sprintf(`
 		SELECT c.id, c.rel_path, c.symbol_name, c.symbol_kind, c.start_line, c.end_line, c.content
@@ -665,19 +757,7 @@ func querySymbolCandidates(
 		return nil, fmt.Errorf("query symbol candidates: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-
-	var hits []SearchHit
-	for rows.Next() {
-		var h SearchHit
-		if err := rows.Scan(&h.ChunkID, &h.RelPath, &h.SymbolName, &h.SymbolKind, &h.StartLine, &h.EndLine, &h.Content); err != nil {
-			return nil, fmt.Errorf("scan symbol candidate: %w", err)
-		}
-		hits = append(hits, h)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate symbol candidates: %w", err)
-	}
-	return hits, nil
+	return pick.collect(rows, "symbol")
 }
 
 // maxSymbolTokens bounds the LIKE terms of one symbol query.
@@ -713,7 +793,7 @@ func queryBM25Candidates(
 	ctx context.Context,
 	db *sql.DB,
 	worktreeRoot, pathPrefix, ftsQuery string,
-	limit int,
+	pick candidatePick,
 ) ([]SearchHit, error) {
 	args := []any{ftsQuery, worktreeRoot}
 	pathSQL := ""
@@ -721,7 +801,7 @@ func queryBM25Candidates(
 		pathSQL = ` AND (c.rel_path = ? OR c.rel_path LIKE ? ESCAPE '\')`
 		args = append(args, pathPrefix, escapeLike(pathPrefix)+"/%")
 	}
-	args = append(args, limit)
+	args = append(args, pick.sqlLimit())
 
 	querySQL := fmt.Sprintf(`
 		SELECT c.id, c.rel_path, c.symbol_name, c.symbol_kind, c.start_line, c.end_line, c.content
@@ -738,26 +818,14 @@ func queryBM25Candidates(
 		return nil, fmt.Errorf("query FTS5 BM25 candidates: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-
-	var hits []SearchHit
-	for rows.Next() {
-		var h SearchHit
-		if err := rows.Scan(&h.ChunkID, &h.RelPath, &h.SymbolName, &h.SymbolKind, &h.StartLine, &h.EndLine, &h.Content); err != nil {
-			return nil, fmt.Errorf("scan BM25 candidate: %w", err)
-		}
-		hits = append(hits, h)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate BM25 candidates: %w", err)
-	}
-	return hits, nil
+	return pick.collect(rows, "BM25")
 }
 
 func (idx *Indexer) queryVectorCandidatesBestEffort(
 	ctx context.Context,
 	db *sql.DB,
 	pathPrefix, queryText string,
-	limit int,
+	pick candidatePick,
 ) ([]SearchHit, string) {
 	if idx.embedder == nil {
 		return nil, ""
@@ -782,19 +850,19 @@ func (idx *Indexer) queryVectorCandidatesBestEffort(
 		return nil, ""
 	}
 
-	hits, scanWarn := scanVectorChunks(ctx, db, idx.ws.WorktreeRoot, pathPrefix, model, qDim, normQuery, limit)
+	hits, scanWarn := scanVectorChunks(ctx, db, idx.ws.WorktreeRoot, pathPrefix, model, qDim, normQuery, pick)
 	return hits, scanWarn
 }
 
 // scanVectorChunks scores every stored vector of model against normQuery,
-// reading only ids and vectors, then loads the rows of the best limit chunks.
+// reading only ids and vectors, then loads the rows of the best chunks pick takes.
 func scanVectorChunks(
 	ctx context.Context,
 	db *sql.DB,
 	worktreeRoot, pathPrefix, model string,
 	dim int,
 	normQuery []float32,
-	limit int,
+	pick candidatePick,
 ) ([]SearchHit, string) {
 	args := []any{worktreeRoot, model, dim}
 	pathSQL := ""
@@ -839,19 +907,22 @@ func scanVectorChunks(
 		}
 		return cmp.Compare(a.ChunkID, b.ChunkID)
 	})
-	if len(scored) > limit {
-		scored = scored[:limit]
-	}
-	for i := range scored {
-		h := &scored[i]
+	hits := scored[:0]
+	for _, h := range scored {
+		if len(hits) == pick.limit {
+			break
+		}
 		if err := db.QueryRowContext(ctx,
 			`SELECT rel_path, symbol_name, symbol_kind, start_line, end_line, content FROM ast_chunks WHERE id = ?;`,
 			h.ChunkID,
 		).Scan(&h.RelPath, &h.SymbolName, &h.SymbolKind, &h.StartLine, &h.EndLine, &h.Content); err != nil {
 			return nil, "vector row load failed: " + err.Error()
 		}
+		if pick.allows(h.RelPath) {
+			hits = append(hits, h)
+		}
 	}
-	return scored, ""
+	return hits, ""
 }
 
 var ftsReservedUpper = map[string]bool{

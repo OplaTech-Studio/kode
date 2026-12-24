@@ -478,7 +478,12 @@ func TestShellPlanKeepsTheNetworkWhenADenyRuleNearlyMatches(t *testing.T) {
 // workspace.
 func envFixture(t *testing.T, mode string) fixture {
 	t.Helper()
-	f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyPaths: []string{".env"}}, true)
+	return envFixtureDenying(t, mode, ".env")
+}
+
+func envFixtureDenying(t *testing.T, mode, rule string) fixture {
+	t.Helper()
+	f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, DenyPaths: []string{rule}}, true)
 	for _, link := range []string{"-", "o", "k", "g"} {
 		if err := os.Remove(filepath.Join(f.worktree, link)); err != nil {
 			t.Fatal(err)
@@ -520,7 +525,9 @@ func TestShellDenyPathsDoNotCountDotFilesZshSkips(t *testing.T) {
 func TestShellDenyPathsAskForAFileCoveredOnlyWithoutTheCd(t *testing.T) {
 	t.Parallel()
 	for _, mode := range shellModes {
-		f := envFixture(t, mode)
+		// "./.env" names the file at the root alone; ".env" would cover it in
+		// every directory.
+		f := envFixtureDenying(t, mode, "./.env")
 		runShellCases(t, f, ask(
 			"cd linkdir-target && cat .env",
 			"cd linkdir-target; cat .env",
@@ -912,4 +919,34 @@ func TestShellAsksBeforeAwkProgramsThatOpenFilesThemselves(t *testing.T) {
 	// Without a rule about reads there is no file to keep from it.
 	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"rm -rf"}}, true)
 	runShellCases(t, f, allow(opens...))
+}
+
+// A rule written as an absolute path inside the workspace binds the shell as it
+// binds the file tools.
+func TestShellDenyPathsReadAnAbsoluteRuleInTheWorkspace(t *testing.T) {
+	t.Parallel()
+	probe := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	mustWrite(t, filepath.Join(probe.worktree, "linkdir-target", "key.txt"), "x\n")
+	for _, rule := range []string{
+		filepath.Join(probe.worktree, "linkdir-target"),
+		filepath.Join(probe.worktree, "linkdir-target", "**"),
+	} {
+		auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+			Config:           config.PermissionsConfig{DefaultMode: "auto", DenyPaths: []string{rule}},
+			WorktreeRoot:     probe.worktree,
+			HomeKodeDir:      probe.kodeHome,
+			SandboxAvailable: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dec, _ := auth.CheckRead("linkdir-target/key.txt"); dec != agent.DecisionDeny {
+			t.Errorf("file tools, rule %s: %v", rule, dec)
+		}
+		for _, cmd := range []string{"cat linkdir-target/key.txt", "cat linkdir-target/*"} {
+			if plan := auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+				t.Errorf("shell %q, rule %s: allowed", cmd, rule)
+			}
+		}
+	}
 }

@@ -111,7 +111,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		_ = lspMgr.Close()
 		return err
 	}
-	if err := reg.RegisterProvider(ctx, lsp.NewProvider(lspMgr)); err != nil {
+	if err := reg.RegisterProvider(ctx, lsp.NewProvider(lspMgr, a.Authorizer)); err != nil {
 		_ = lspMgr.Close()
 		_ = reg.Close()
 		return err
@@ -303,7 +303,7 @@ func (a *app) attachCodeIndex(
 				}
 				return a.RemoteSync.EnsureCodeProject(ctx)
 			},
-			Scrub: memory.ScrubSecrets,
+			Scrub: memory.ScrubCode,
 			OnError: func(err error) {
 				if a.Logger != nil {
 					a.Logger.Warn("code index upload failed", zap.Error(err))
@@ -318,6 +318,7 @@ func (a *app) attachCodeIndex(
 		Embedder:      embedder,
 		Remote:        remoteSync,
 		SubdirRules:   subdirFn,
+		Authorizer:    a.Authorizer,
 	}
 	var onWarning func(string)
 	if act := a.activity; act != nil {

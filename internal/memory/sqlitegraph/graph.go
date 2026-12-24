@@ -133,7 +133,7 @@ func (g *Graph) UpsertFact(ctx context.Context, in memory.FactInput) (memory.Fac
 		if sErr != nil {
 			return memory.FactRecord{}, sErr
 		}
-		supersededSummary = fmt.Sprintf(" (supersedes prior fact: %s %s %s)", oldSub, oldRel, oldObj)
+		supersededSummary = " (supersedes prior fact: " + factSentence(oldSub, oldRel, oldObj) + ")"
 	}
 
 	subID, err := ensureEntityTx(ctx, tx, subject, nowText)
@@ -236,7 +236,7 @@ func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (b
 	}
 
 	if g.enableOutbox {
-		msg := fmt.Sprintf("[kode fact invalidated] %s %s %s is no longer valid", subject, relation, object)
+		msg := "[kode fact invalidated] " + factSentence(subject, relation, object) + " is no longer valid"
 		if cleanReason != "" {
 			msg += ": " + cleanReason
 		}
@@ -1212,8 +1212,13 @@ func makePlaceholders(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
 }
 
+// factSentence is a fact as one sentence bound for kode server.
+func factSentence(subject, relation, object string) string {
+	return subject + " " + relation + " " + memory.ScrubFactObject(subject, relation, object)
+}
+
 func formatFactEpisode(subject, relation, object, detail string) string {
-	msg := fmt.Sprintf("[kode fact] %s %s %s", subject, relation, object)
+	msg := "[kode fact] " + factSentence(subject, relation, object)
 	if detail != "" {
 		msg += ": " + detail
 	}

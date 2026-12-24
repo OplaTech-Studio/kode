@@ -26,6 +26,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -130,6 +131,8 @@ type strictCodeServer struct {
 	// then answers only after the client gave up, like a server still
 	// embedding when kode's request timeout fires.
 	hangAfterCommit int
+	// syncFailures is how many /code/sync requests fail with 503 first.
+	syncFailures int
 }
 
 var treeIDRe = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -278,6 +281,15 @@ func (f *strictCodeServer) checkTree(w http.ResponseWriter, route, repoKey, tree
 	return true
 }
 
+// nextSyncStatusLocked is the status this /code/sync request fails with, or 0.
+func (f *strictCodeServer) nextSyncStatusLocked() int {
+	if f.syncFailures > 0 {
+		f.syncFailures--
+		return http.StatusServiceUnavailable
+	}
+	return f.syncStatus
+}
+
 func (f *strictCodeServer) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Authorization") != "Bearer "+testBearer {
 		http.Error(w, `{"detail":"unauthorized"}`, http.StatusUnauthorized)
@@ -297,7 +309,7 @@ func (f *strictCodeServer) handle(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/code/sync":
 		f.mu.Lock()
-		status := f.syncStatus
+		status := f.nextSyncStatusLocked()
 		f.mu.Unlock()
 		if status != 0 {
 			http.Error(w, `{"detail":"rejected `+r.Header.Get("Authorization")+`"}`, status)
@@ -487,6 +499,11 @@ type remoteFixtureOptions struct {
 	keyErr        error
 	embedder      codeindex.Embedder
 	ensureProject func(context.Context) error
+	authorizer    *agent.Authorizer
+	// scrub defaults to memory.ScrubCode.
+	scrub func(string) string
+	// migrations defaults to codeindex.Migrations; older schemas are a prefix.
+	migrations []sqlite.Migration
 }
 
 func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptions) *remoteFixture {
@@ -506,7 +523,10 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = wsRoot.Close() })
-	db := sqlite.NewLazy(ws.StateDBPath, codeindex.Migrations())
+	if o.migrations == nil {
+		o.migrations = codeindex.Migrations()
+	}
+	db := sqlite.NewLazy(ws.StateDBPath, o.migrations)
 	t.Cleanup(func() { _ = db.Close() })
 
 	if o.timeout == 0 {
@@ -517,6 +537,9 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 	}
 	if o.repoKey == "" {
 		o.repoKey = "kode-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	}
+	if o.scrub == nil {
+		o.scrub = memory.ScrubCode
 	}
 	f := &remoteFixture{ws: ws, db: db}
 	remote := codeindex.NewRemoteSyncer(codeindex.RemoteOptions{
@@ -529,7 +552,7 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 		},
 		Client:  remotesync.NewClient(remotesync.ClientOptions{BaseURL: srvURL, APIKey: config.NewSecret(testBearer)}),
 		RepoKey: func(context.Context, bool) (string, error) { return o.repoKey, o.keyErr },
-		Scrub:   memory.ScrubSecrets,
+		Scrub:   o.scrub,
 		OnError: func(err error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -543,6 +566,7 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 		Store:         codeindex.NewStore(db),
 		Embedder:      o.embedder,
 		Remote:        remote,
+		Authorizer:    o.authorizer,
 	})
 	codeindex.SetRemoteRetryBase(f.idx, time.Millisecond)
 	t.Cleanup(func() { _ = f.idx.Close() })

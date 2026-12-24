@@ -32,12 +32,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/agent:matchRuleSegments ~ internal/tools:matchSegments",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/agent:splitRuleSegments ~ internal/codeindex:splitCleanSegments",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -69,12 +63,6 @@
     {
       "rule": "clone",
       "key": "internal/codeindex:decodeToolJSON ~ internal/memory:decodeMemoryJSON",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/codeindex:matchMemoizedSegments ~ internal/tools:matchSegments",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -675,7 +663,7 @@
     {
       "rule": "cognitive",
       "key": "internal/codeindex:walkCandidates",
-      "value": 49,
+      "value": 43,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2639,6 +2627,20 @@
     },
     {
       "rule": "path-containment-by-string",
+      "key": "internal/agent:cdTarget",
+      "value": 1,
+      "reason": "not a containment decision: it refuses to follow a cd whose text has \"..\" after a name, which the shell resolves by name; where an accepted target lands is checked by pathguard",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-containment-by-string",
+      "key": "internal/agent:pathChecker.descend",
+      "value": 1,
+      "reason": "not a containment decision: a glob with \"..\" in it is not expanded and counts as leading out of the workspace",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-containment-by-string",
       "key": "internal/agent:pathChecker.pathReadOK",
       "value": 1,
       "reason": "the kernel makes the links under /proc and /sys, so pathguard cannot judge them by identity: such a path is judged as written and any \"..\" in it is refused",
@@ -2653,9 +2655,16 @@
     },
     {
       "rule": "path-prefix-by-string",
-      "key": "internal/agent:matchesReadPathRule",
-      "value": 4,
+      "key": "internal/agent:matchesReadPattern",
+      "value": 2,
       "reason": "not a containment decision: it matches a relative name against the text of a permission rule pattern",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
+      "key": "internal/agent:pathChecker.literalDir",
+      "value": 1,
+      "reason": "not a containment decision: it splits the text of a glob into the directory the command is in, whose name may hold wildcard characters, and the pattern after it",
       "review_by": "2027-03-31"
     },
     {
@@ -2730,6 +2739,13 @@
     },
     {
       "rule": "test-skip",
+      "key": "internal/dap:TestIntegrationRealDelveReportsProgramOutput",
+      "value": 1,
+      "reason": "dlv is not on PATH; the integration suite skips debuggers that are not installed",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
       "key": "internal/lsp:TestIntegrationRealGoplsDiagnosticsAndDefinition",
       "value": 1,
       "reason": "gopls is not on PATH; CI installs it",
@@ -2761,6 +2777,13 @@
       "key": "internal/tools:TestIntegrationSandboxedProjectHookReceivesStdinBlocksOutsideWriteAndReapsGrandchildren",
       "value": 1,
       "reason": "the machine offers no OS sandbox to run the hook in",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/tools:searchEnv.noRead",
+      "value": 1,
+      "reason": "root reads files of any mode, so a file it may not read cannot be made",
       "review_by": "2027-03-31"
     },
     {

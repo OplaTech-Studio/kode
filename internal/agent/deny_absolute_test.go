@@ -1,0 +1,57 @@
+package agent_test
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+)
+
+// A rule naming an absolute path inside the workspace refuses the files its
+// relative form would, however the rule spells the root.
+func TestReadRuleWrittenAsAnAbsolutePathInTheWorkspace(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "secrets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(canonical, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, spelled := range []string{root, canonical, link} {
+		for _, perms := range []config.PermissionsConfig{
+			{DenyPaths: []string{spelled + "/secrets/"}},
+			{DenyPaths: []string{spelled + "/secrets/**"}},
+			{DenyPaths: []string{spelled + "/*/db.txt"}},
+			{DenyCommands: []string{"Read(" + spelled + "/secrets/**)"}},
+		} {
+			perms.DefaultMode = "auto"
+			auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+				Config: perms, WorktreeRoot: root, HomeKodeDir: filepath.Join(root, "home"), SandboxAvailable: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			taskWorktree := auth.NarrowChild(false, nil).WithWorktreeRoot(t.TempDir())
+			for name, dec := range map[string]func() (agent.Decision, string){
+				"relative":      func() (agent.Decision, string) { return auth.CheckRead("secrets/db.txt") },
+				"absolute":      func() (agent.Decision, string) { return auth.CheckRead(filepath.Join(root, "secrets", "db.txt")) },
+				"task worktree": func() (agent.Decision, string) { return taskWorktree.CheckRead("secrets/db.txt") },
+			} {
+				if got, _ := dec(); got != agent.DecisionDeny {
+					t.Errorf("rules %v %v, %s target: not denied", perms.DenyPaths, perms.DenyCommands, name)
+				}
+			}
+			if got, reason := auth.CheckRead("docs/readme.md"); got == agent.DecisionDeny {
+				t.Errorf("rules %v %v refuse docs/readme.md: %s", perms.DenyPaths, perms.DenyCommands, reason)
+			}
+		}
+	}
+}

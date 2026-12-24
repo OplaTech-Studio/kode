@@ -328,7 +328,7 @@ func (f *FileList) scanOnce() ([]string, bool) {
 			if typ != fs.ModeIrregular {
 				return nil
 			}
-			if _, ok := regularFileInfo(f.wsRoot, relOS, d, false); !ok {
+			if _, ok := regularFileInfo(d); !ok {
 				return nil
 			}
 		}

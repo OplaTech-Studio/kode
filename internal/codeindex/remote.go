@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -23,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -90,7 +90,7 @@ type RemoteOptions struct {
 	Client  RemoteClient
 	RepoKey RemoteKeyProvider
 	// Scrub redacts credentials in chunk text before upload
-	// (memory.ScrubSecrets). Required: without it nothing is uploaded.
+	// (memory.ScrubCode). Required: without it nothing is uploaded.
 	Scrub func(string) string
 	// OnError receives background upload failures, once per distinct
 	// message, for the log. It runs on the background goroutine and must not
@@ -128,6 +128,7 @@ type RemoteSyncer struct {
 	// store and worktreeRoot are bound by NewIndexer.
 	store        *Store
 	worktreeRoot string
+	authorizer   *agent.Authorizer
 
 	// localGen counts local index changes; a cached client root holds only
 	// for the generation it was computed at.
@@ -195,6 +196,18 @@ func NewRemoteSyncer(opts RemoteOptions) *RemoteSyncer {
 		cachedGen:     -1,
 		diffedPairs:   make(map[string]bool),
 	}
+}
+
+// redactionRules names the rules chunk text is redacted with before upload.
+// The server compares file hashes, not chunk text, so this is part of every
+// hash it is sent: changing it is what makes the server take each file again,
+// however many requests fail on the way. Bump it when redaction takes out more.
+const redactionRules = "redaction 2"
+
+// remoteHash is the file hash kode server holds for a file with fileSHA256.
+func remoteHash(fileSHA256 string) string {
+	sum := sha256.Sum256([]byte(redactionRules + "\x00" + fileSHA256))
+	return hex.EncodeToString(sum[:])
 }
 
 // ComputeRootHash computes the canonical SHA-256 hex digest over sorted (rel_path, sha256)
@@ -309,9 +322,12 @@ func (r *RemoteSyncer) search(ctx context.Context, query, pathPrefix string, lim
 	// The budgets start after any prompt above.
 	syncCtx, cancelSync := context.WithTimeout(ctx, r.syncTimeout)
 	treeID, err := r.syncForSearch(syncCtx, repoKey)
+	// What did not fit in a search's budget goes to the background upload,
+	// which has its own: otherwise every later search would fail on it again.
+	outOfTime := errors.Is(syncCtx.Err(), context.DeadlineExceeded)
 	cancelSync()
 	r.mu.Unlock()
-	if errors.Is(err, errRemoteCatchingUp) {
+	if errors.Is(err, errRemoteCatchingUp) || err != nil && outOfTime {
 		r.kick(ctx)
 	}
 	if err != nil {
@@ -335,7 +351,7 @@ func (r *RemoteSyncer) search(ctx context.Context, query, pathPrefix string, lim
 		if len(hits) == limit {
 			break
 		}
-		if !remotePathOK(h.RelPath) || isSecretFile(path.Base(h.RelPath)) || h.StartLine < 1 || h.EndLine < h.StartLine {
+		if !remotePathOK(h.RelPath) || r.excluded(h.RelPath) || h.StartLine < 1 || h.EndLine < h.StartLine {
 			continue
 		}
 		channels := make([]string, 0, min(len(h.Channels), maxRemoteChannels))
@@ -416,11 +432,15 @@ func (r *RemoteSyncer) syncForSearch(ctx context.Context, repoKey string) (strin
 			size += wireSize(f)
 			chunks += len(f.Chunks)
 		}
+		// Scrubbing is slow: stop as soon as this is too much for a search.
+		if size > maxRemoteForegroundBytes || chunks > r.batchChunks {
+			return "", errRemoteCatchingUp
+		}
 	}
 	for _, rel := range deleted {
 		size += len(rel) + 8
 	}
-	if size > maxRemoteForegroundBytes || chunks > r.batchChunks {
+	if size > maxRemoteForegroundBytes {
 		return "", errRemoteCatchingUp
 	}
 	resp, err := p.sendBatch(ctx, upserts, deleted)
@@ -517,8 +537,14 @@ type remotePass struct {
 	rerooted bool
 }
 
-// newPass loads the local files that may be uploaded: secret names, names the
-// server's path rules reject, and paths it rejected at their current hash
+// excluded reports paths that must not be on kode server, whatever the local
+// index still holds: credential files and files the read rules deny.
+func (r *RemoteSyncer) excluded(rel string) bool {
+	return isSecretFile(path.Base(rel)) || denyFunc(r.authorizer)(rel)
+}
+
+// newPass loads the local files that may be uploaded: excluded files, names
+// the server's path rules reject, and paths it rejected at their current hash
 // are left out of the upload and the root hash.
 func (r *RemoteSyncer) newPass(ctx context.Context, repoKey, treeID string, reqTimeout time.Duration) (*remotePass, error) {
 	raw, err := r.store.FileHashes(ctx, r.worktreeRoot)
@@ -530,8 +556,9 @@ func (r *RemoteSyncer) newPass(ctx context.Context, repoKey, treeID string, reqT
 		return nil, err
 	}
 	local := make(map[string]string, len(raw))
-	for rel, sha := range raw {
-		if !remotePathOK(rel) || isSecretFile(path.Base(rel)) || rejected[rel] == sha {
+	for rel, fileSHA := range raw {
+		sha := remoteHash(fileSHA)
+		if !remotePathOK(rel) || r.excluded(rel) || rejected[rel] == sha {
 			continue
 		}
 		local[rel] = sha
@@ -944,23 +971,11 @@ func oneLineField(s string, maxBytes int) string {
 	return textutil.TruncateUTF8(strings.Join(strings.Fields(s), " "), maxBytes)
 }
 
-// secretColonRe catches name: value secrets (db_password: hunter2,
-// "api_key": "x") in YAML, JSON and code, which the injected scrubber, written
-// for NAME=value text, leaves alone.
-// ponytail: also redacts type annotations such as token: string; the name
-// stays, so search still finds it.
-var secretColonRe = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:key|token|secret|passw(?:or)?d|pwd|credentials?|auth)[a-z0-9_.-]*)("?\s*:\s*)("[^"\n]*"|'[^'\n]*'|[^\s"'&;,]+)`)
-
-// scrubChunk redacts credentials in chunk text bound for kode server.
-func (r *RemoteSyncer) scrubChunk(s string) string {
-	return secretColonRe.ReplaceAllString(r.scrub(s), "${1}${2}[redacted]")
-}
-
-// loadUpsert builds the upload of one indexed file: chunk text is scrubbed of
-// credentials and cut to the server's limits, and content_sha256 hashes the
+// loadUpsert builds the upload of one indexed file: chunk text and symbol names
+// are scrubbed of credentials and cut to the server's limits, and content_sha256 hashes the
 // text actually sent. ok is false for files no longer indexed or not uploadable.
 func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWire, bool, error) {
-	if !remotePathOK(rel) || isSecretFile(path.Base(rel)) {
+	if !remotePathOK(rel) || r.excluded(rel) {
 		return remoteFileWire{}, false, nil
 	}
 	db, err := r.store.dbProv.DB(ctx)
@@ -997,9 +1012,9 @@ func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWi
 		if err := rows.Scan(&c.ChunkIndex, &c.SymbolName, &c.SymbolKind, &c.StartLine, &c.EndLine, &c.Content); err != nil {
 			return remoteFileWire{}, false, fmt.Errorf("scan ast_chunks %s: %w", rel, err)
 		}
-		c.SymbolName = textutil.TruncateUTF8(strings.ToValidUTF8(c.SymbolName, "�"), maxRemoteSymbolBytes)
+		c.SymbolName = textutil.TruncateUTF8(r.scrub(strings.ToValidUTF8(c.SymbolName, "�")), maxRemoteSymbolBytes)
 		c.SymbolKind = textutil.TruncateUTF8(strings.ToValidUTF8(c.SymbolKind, "�"), maxRemoteSymbolBytes)
-		c.Content = textutil.TruncateUTF8(r.scrubChunk(strings.ToValidUTF8(c.Content, "�")), maxRemoteChunkBytes)
+		c.Content = textutil.TruncateUTF8(r.scrub(strings.ToValidUTF8(c.Content, "�")), maxRemoteChunkBytes)
 		sum := sha256.Sum256([]byte(c.Content))
 		c.ContentSHA256 = hex.EncodeToString(sum[:])
 		c.StartLine = max(c.StartLine, 1)
@@ -1009,7 +1024,7 @@ func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWi
 	if err := rows.Err(); err != nil {
 		return remoteFileWire{}, false, fmt.Errorf("iterate ast_chunks %s: %w", rel, err)
 	}
-	return remoteFileWire{RelPath: rel, SHA256: sha, Language: lang, Chunks: chunks}, true, nil
+	return remoteFileWire{RelPath: rel, SHA256: remoteHash(sha), Language: lang, Chunks: chunks}, true, nil
 }
 
 // remoteTree is this checkout's identity on one server for one repo_key.

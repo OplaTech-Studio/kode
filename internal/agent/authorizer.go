@@ -135,6 +135,9 @@ type sessionPolicy struct {
 	allowMCPTools []string
 	denyMCPTools  []string
 	denyPaths     []string
+
+	root     os.FileInfo // the workspace root; nil when there is none
+	anchored sync.Map    // absolute read rule -> its form relative to root, "" when outside
 }
 
 // ruleSources holds the rule lists by where they are kept.
@@ -255,6 +258,8 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 		},
 	}
 	session.compileLocked()
+	// A root that cannot be read leaves absolute rules matching as written.
+	session.root, _ = os.Stat(opts.WorktreeRoot)
 
 	return &Authorizer{
 		worktreeRoot:     absOrEmpty(opts.WorktreeRoot),
@@ -385,12 +390,54 @@ func (a *Authorizer) readDenial(targetPath string, denyPaths []string, denyRules
 	if rel == "" {
 		return ""
 	}
-	for _, pat := range denyPaths {
+	covers := func(pat string) bool {
+		pat = a.expandHome(pat)
 		if matchesReadPathRule(rel, pat) {
+			return true
+		}
+		inside := a.session.anchor(pat)
+		return inside != "" && matchesReadPathRule(rel, inside)
+	}
+	for _, pat := range denyPaths {
+		if covers(pat) {
 			return fmt.Sprintf("reading %q is blocked by deny_paths rule %q", rel, pat)
 		}
 	}
-	return matchReadDenyCommandRules(rel, denyRules)
+	return matchReadDenyCommandRules(rel, denyRules, covers)
+}
+
+// anchor returns a read rule that names an absolute path inside the workspace
+// in its form relative to the root, "./...", and "" for any other rule.
+func (s *sessionPolicy) anchor(rule string) string {
+	p := strings.Trim(strings.TrimSpace(rule), `"'`)
+	if !filepath.IsAbs(p) {
+		return ""
+	}
+	if inside, ok := s.anchored.Load(p); ok {
+		return inside.(string)
+	}
+	inside := ""
+	if rel, ok := pathguard.BelowByIdentity(s.root, p); ok {
+		inside = "./" + filepath.ToSlash(rel)
+	}
+	s.anchored.Store(p, inside)
+	return inside
+}
+
+// CheckReadThroughLinks is CheckRead for slashRel below root, a canonical
+// directory, both as named and where its links lead.
+func (a *Authorizer) CheckReadThroughLinks(root, slashRel string) (Decision, string) {
+	if dec, reason := a.CheckRead(slashRel); dec == DecisionDeny {
+		return dec, reason
+	}
+	target, err := filepath.EvalSymlinks(filepath.Join(root, slashRel))
+	if err != nil {
+		return DecisionAllow, "" // nothing there to read
+	}
+	if rel, ok := pathguard.LexicalRel(root, target); ok {
+		return a.CheckRead(filepath.ToSlash(rel))
+	}
+	return DecisionAllow, ""
 }
 
 func (a *Authorizer) normalizeReadTarget(raw string) string {
