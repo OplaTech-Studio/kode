@@ -311,6 +311,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
+		sources: r.opts.WakeSources,
 	}
 	r.rewind = &rewindUI{app: instance, prompter: r.prompter, session: r.session, active: r.active, onConversationRewound: r.showRewound}
 	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal(), mode: instance.Config.UI.PromptSuggestions}

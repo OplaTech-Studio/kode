@@ -119,11 +119,9 @@ func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
 		r.editor.Submit(prompt, line.text)
 		return line, true, nil
 	}
-	line.text, err = r.loopCmd.readLine(ctx, prompt)
+	line, err = r.loopCmd.readLine(ctx, prompt)
 	switch {
 	case err == nil:
-		line.images = r.loopCmd.takeImages()
-		line.bash = r.editor.TakeBash()
 		return line, true, nil
 	case errors.Is(err, context.Canceled):
 		return line, false, io.EOF

@@ -79,6 +79,7 @@ type cliOptions struct {
 	ShowVersion                   bool
 	RunInit                       bool
 	InterruptCh                   <-chan os.Signal
+	WakeSources                   []wakeSource
 	DialogQuiet                   time.Duration // see ui.EditorOptions
 	Terminal                      ui.Terminal
 	// OutputTerminal treats stdout as a terminal, for tests that pass a fake
