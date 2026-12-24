@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -79,6 +80,26 @@ func TestARegistryNobodyUsedIsNotCreated(t *testing.T) {
 	}
 	if _, err := s.Find(t.Context(), "x"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestOnlyTheUserReadsTheRegistry(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	if err := os.Chmod(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := Open(home)
+	defer func() { _ = s.Close() }()
+	addSession(t, s, "a1", "one", "do it")
+	files, err := filepath.Glob(filepath.Join(home, "fleet.db*"))
+	if err != nil || len(files) < 2 {
+		t.Fatalf("files %q, %v", files, err)
+	}
+	for _, path := range files {
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s has mode %v, %v", path, info.Mode(), err)
+		}
 	}
 }
 

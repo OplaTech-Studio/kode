@@ -125,6 +125,9 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	s := newSupervisor(r.app.Workspace.HomeDir)
 	defer s.Close()
 	s.confirm = r.prompter.ConfirmStart
+	if r.opts.LaunchSession != nil {
+		s.launch = r.opts.LaunchSession
+	}
 	if len(r.session.History()) > 0 {
 		if err := r.active.save(ctx, r.app, r.session); err != nil {
 			return "", err

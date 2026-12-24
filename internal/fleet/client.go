@@ -51,6 +51,10 @@ func AskToStop(ctx context.Context, s Session) error { return askOnce(ctx, s, as
 // AskToLook tells the process of s that its inbox has something.
 func AskToLook(ctx context.Context, s Session) error { return askOnce(ctx, s, askLook) }
 
+// AskToYield asks the process of s to end between two steps of its turn, which
+// another process then goes on with.
+func AskToYield(ctx context.Context, s Session) error { return askOnce(ctx, s, askYield) }
+
 func askOnce(ctx context.Context, s Session, what string) error {
 	conn, err := ask(ctx, s, hello{Ask: what})
 	if err != nil {

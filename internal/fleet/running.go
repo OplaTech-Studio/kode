@@ -29,7 +29,7 @@ func (s *Store) note(ctx context.Context, tx *sql.Tx, id, kind, detail string) e
 
 // Events returns what happened to a session, the oldest first.
 func (s *Store) Events(ctx context.Context, id string) ([]Event, error) {
-	db, err := s.db.DB(ctx)
+	db, err := s.open(ctx)
 	if err != nil {
 		return nil, err
 	}

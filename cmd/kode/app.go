@@ -104,8 +104,11 @@ type cliOptions struct {
 	// SessionID is the id of a conversation that begins now.
 	SessionID string
 	// Background is set in the process of a background session.
-	Background    *bgSession
-	Fleet         fleetOptions
+	Background *bgSession
+	Fleet      fleetOptions
+	// LaunchSession replaces how the process of a background session is started,
+	// for tests; nil starts it.
+	LaunchSession func(ctx context.Context, row fleet.Session) error
 	GitWritePaths []string // see config.WorkspacePaths
 	after         *afterwards
 }

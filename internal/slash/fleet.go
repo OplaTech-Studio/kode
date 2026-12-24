@@ -10,7 +10,7 @@ func (r *Router) registerFleet() {
 	r.register(CommandSpec{
 		Name:        "bg",
 		ArgHint:     "[instruction]",
-		Description: "go on in the background and leave (also ← twice in an empty box)",
+		Description: "go on in the background and leave (also ← twice)",
 	}, func(ctx context.Context, args string) (string, error) {
 		return runOnSession(ctx, r.opts.Conversation.Background, args)
 	})

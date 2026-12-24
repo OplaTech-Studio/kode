@@ -54,13 +54,13 @@ type launchSettings struct {
 }
 
 // sessionOptions are the options that a process of session row runs with.
-func sessionOptions(row fleet.Session) (cliOptions, error) {
+func sessionOptions(home string, row fleet.Session) (cliOptions, error) {
 	var l launchSettings
 	if err := json.Unmarshal(row.Launch, &l); err != nil {
 		return cliOptions{}, fmt.Errorf("read the launch settings: %w", err)
 	}
 	return cliOptions{
-		CWD: cmp.Or(row.CWD, row.Origin), SessionID: row.SessionID,
+		HomeDir: home, CWD: cmp.Or(row.CWD, row.Origin), SessionID: row.SessionID,
 		ModelOverride: row.Model, EffortOverride: row.Effort,
 		PermissionMode: string(stricterMode(l.Mode, agent.Mode(row.Mode))),
 		AddDirs:        l.AddDirs, Allow: l.Allow, AllowedTools: l.AllowedTools, DisallowedTools: l.DisallowedTools,
@@ -84,6 +84,7 @@ func stricterMode(a, b agent.Mode) agent.Mode {
 // supervisor starts, stops and removes background sessions. It is not a process:
 // every kode that is asked to does it.
 type supervisor struct {
+	home  string
 	store *fleet.Store
 	// confirm asks the user, or is nil when nobody can answer.
 	confirm func(ctx context.Context, title, question string, notes ...string) (bool, error)
@@ -92,7 +93,7 @@ type supervisor struct {
 }
 
 func newSupervisor(home string) *supervisor {
-	s := &supervisor{store: fleet.Open(home)}
+	s := &supervisor{home: home, store: fleet.Open(home)}
 	s.launch = s.startProcess
 	return s
 }
@@ -226,6 +227,23 @@ func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error
 	return "", fmt.Errorf("%s does not end", row.Name)
 }
 
+// yield has the process of a session end between two steps, or stops it when it
+// does not get there, as while it waits for the user.
+func (s *supervisor) yield(ctx context.Context, row fleet.Session) error {
+	row, err := s.run(ctx, row.ID)
+	if err != nil {
+		return err
+	}
+	if fleet.AskToYield(ctx, row) == nil {
+		if release, err := s.waitForLease(ctx, row.ID, stopTimeout); err == nil {
+			release()
+			return nil
+		}
+	}
+	_, err = s.stop(ctx, row)
+	return err
+}
+
 func (s *supervisor) waitForLease(ctx context.Context, id string, limit time.Duration) (release func(), err error) {
 	for deadline := time.Now().Add(limit); ; {
 		if release, err = s.store.Hold(ctx, id); err == nil || !errors.Is(err, config.ErrLocked) || time.Now().After(deadline) {
@@ -267,7 +285,7 @@ func (s *supervisor) putAway(ctx context.Context, row fleet.Session) (kept strin
 	if _, err := os.Stat(row.Worktree); errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
-	a, err := newApp(cliOptions{CWD: row.Origin})
+	a, err := newApp(cliOptions{HomeDir: s.home, CWD: row.Origin})
 	if err != nil {
 		return "", err
 	}
@@ -286,16 +304,19 @@ func (s *supervisor) putAway(ctx context.Context, row fleet.Session) (kept strin
 	return "", nil
 }
 
-// respawn starts the process of a session anew, which goes on with a turn that
-// was cut short.
+// respawn starts the process of a session anew, which goes on with the turn it
+// was in.
 func (s *supervisor) respawn(ctx context.Context, row fleet.Session) error {
-	cut := row.InTurn && !row.Alive
-	if row.Alive {
-		if _, err := s.stop(ctx, row); err != nil {
+	if row.Alive || row.Starting(time.Now()) {
+		if err := s.yield(ctx, row); err != nil {
+			return err
+		}
+		var err error
+		if row, err = s.store.Find(ctx, row.ID); err != nil {
 			return err
 		}
 	}
-	if cut {
+	if row.InTurn {
 		if err := s.store.Send(ctx, row.ID, fleet.Message{Resume: true}); err != nil {
 			return err
 		}
@@ -315,6 +336,7 @@ type dispatch struct {
 
 // start makes a session for d and starts it. Nothing is left when it fails.
 func (s *supervisor) start(ctx context.Context, d dispatch) (fleet.Session, error) {
+	d.opts.HomeDir = s.home
 	a, err := newApp(d.opts)
 	if err != nil {
 		return fleet.Session{}, err

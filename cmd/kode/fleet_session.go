@@ -67,6 +67,7 @@ type bgSession struct {
 	outcome  agent.TurnOutcome
 	err      error
 	needSlot bool // the session has to take a slot before it asks the model
+	yields   bool // the turn ends before its next step
 	attached bool
 	away     awayWork
 	restedAt time.Time // when it began to wait at the prompt
@@ -81,16 +82,13 @@ type awayWork struct {
 // Why a session ends its process.
 var (
 	errStopped = errors.New("stopped by the user")
+	errYields  = errors.New("another process goes on")
 	errIdle    = errors.New("nothing to do for a while")
 )
 
 // runBackgroundSession is `kode __session <id>`, the process of a background
 // session. It ends at once when another process has the session.
-func runBackgroundSession(ctx context.Context, id string, secretEnv *config.SecretEnvStatus, log io.Writer) error {
-	home, err := config.DefaultHomeDir()
-	if err != nil {
-		return err
-	}
+func runBackgroundSession(ctx context.Context, home, id string, secretEnv *config.SecretEnvStatus, log io.Writer) error {
 	store := fleet.Open(home)
 	defer func() { _ = store.Close() }()
 	row, err := store.Find(ctx, id)
@@ -120,7 +118,7 @@ func runBackgroundSession(ctx context.Context, id string, secretEnv *config.Secr
 	defer b.term.Close()
 	b.host, err = fleet.Listen(ctx, store.Dir(row.ID), b.term, fleet.HostEvents{
 		Attached: b.onAttached, Resized: b.onResized, Detached: b.onDetached,
-		Stop: func() { end(errStopped) }, Look: b.look,
+		Stop: func() { end(errStopped) }, Look: b.look, Yield: b.yield,
 	})
 	if err != nil {
 		return err
@@ -131,7 +129,7 @@ func runBackgroundSession(ctx context.Context, id string, secretEnv *config.Secr
 	}
 	go b.host.Serve()
 
-	opts, err := b.prepare(ctx, row)
+	opts, err := b.prepare(ctx, home, row)
 	if err == nil {
 		opts.SecretEnv = secretEnv
 		go b.leaveWhenIdle(ctx)
@@ -143,8 +141,8 @@ func runBackgroundSession(ctx context.Context, id string, secretEnv *config.Secr
 
 // prepare finds or makes the place where the session works, and returns the
 // options it runs with.
-func (b *bgSession) prepare(ctx context.Context, row fleet.Session) (cliOptions, error) {
-	opts, err := sessionOptions(row)
+func (b *bgSession) prepare(ctx context.Context, home string, row fleet.Session) (cliOptions, error) {
+	opts, err := sessionOptions(home, row)
 	if err != nil {
 		return opts, err
 	}
@@ -200,7 +198,7 @@ func (b *bgSession) over(ctx context.Context, err error) {
 	r := b.now
 	b.mu.Unlock()
 	switch {
-	case errors.Is(why, errIdle) && !r.InTurn:
+	case errors.Is(why, errIdle), errors.Is(why, errYields):
 		return // it is what it was, and goes on when it is needed
 	case errors.Is(why, errStopped):
 		r.State, r.Summary = fleet.Stopped, "stopped by you"
@@ -280,6 +278,18 @@ func (b *bgSession) limitsCommand(ctx context.Context, args string) (string, err
 		}
 	}
 	return "limits: " + limitsText(limits) + "\n/limits steps=80 cost=2 time=30m changes them, and 0 takes one away", nil
+}
+
+// yield ends the process for another one: at once at the prompt, and in a turn
+// before the next step.
+func (b *bgSession) yield() {
+	b.mu.Lock()
+	b.yields = true
+	inTurn := b.now.InTurn
+	b.mu.Unlock()
+	if !inTurn {
+		b.end(errYields)
+	}
 }
 
 func (b *bgSession) stopCommand(context.Context, string) (string, error) {
@@ -409,6 +419,13 @@ func (b *bgSession) runTurn(ctx context.Context, loop *agent.Loop, prompt string
 	hooks.BeforeStep = func() bool {
 		b.repl.active.saveBestEffort(ctx, b.repl.app, b.repl.session)
 		b.settle()
+		b.mu.Lock()
+		yields := b.yields
+		b.mu.Unlock()
+		if yields {
+			b.end(errYields)
+			return true
+		}
 		b.takeSlot(ctx)
 		b.working(fleet.Working, "")
 		return false

@@ -40,6 +40,7 @@ type fleetView struct {
 // view shows the agent view until the user leaves it. back is where it was opened
 // from.
 func (s *supervisor) view(ctx context.Context, opts cliOptions, back afterwards, stdin io.Reader, stdout io.Writer) error {
+	opts.HomeDir = s.home
 	a, err := newApp(opts)
 	if err != nil {
 		return err
@@ -49,7 +50,7 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, back afterwards,
 	if !tty.IsTerminal() || !isTerminalWriter(stdout) {
 		return errors.New("kode agents needs a terminal; kode agents --json prints the sessions")
 	}
-	limits, err := startLimits(opts)
+	limits, err := s.startLimits(opts)
 	if err != nil {
 		return err
 	}

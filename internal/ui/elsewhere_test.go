@@ -1,0 +1,186 @@
+package ui
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// The reader of an editor that is done still waits for a key. That key belongs
+// to the editor after it.
+func TestTheNextEditorGetsTheFirstKey(t *testing.T) {
+	t.Parallel()
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	in := NewInput(pr)
+	open := func() *Editor {
+		return NewEditor(EditorOptions{In: in, Out: io.Discard, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	first := make(chan error, 1)
+	go func() { _, err := open().ReadLine(ctx, "> "); first <- err }()
+	time.Sleep(50 * time.Millisecond) // until it reads
+	cancel()
+	if err := <-first; !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	second := make(chan string, 1)
+	go func() { line, _ := open().ReadLine(t.Context(), "> "); second <- line }()
+	for _, key := range []string{"x", "yz\r"} {
+		if _, err := io.WriteString(pw, key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case line := <-second:
+		if line != "xyz" {
+			t.Errorf("read %q", line)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the line did not arrive")
+	}
+}
+
+func TestATerminalThatShowedASessionIsPutBack(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		shown  []string
+		resets bool
+	}{
+		"left while it is drawn": {[]string{enterAltScreen, "text"}, true},
+		"the session ended":      {[]string{enterAltScreen, "text", leaveAltScreen + "its conversation"}, false},
+		"never drawn":            {nil, false},
+		"entered again":          {[]string{enterAltScreen, leaveAltScreen + "x" + enterAltScreen}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var out bytes.Buffer
+			s := &SessionScreen{Out: &out}
+			for _, text := range tc.shown {
+				_, _ = io.WriteString(s, text)
+			}
+			before := out.Len()
+			s.Leave()
+			if got := out.String()[before:]; (got == disableKeysANSI+leaveAltScreen) != tc.resets || !tc.resets && got != "" {
+				t.Errorf("wrote %q", got)
+			}
+		})
+	}
+}
+
+// waits records what a session waits for, and can answer.
+type waits struct {
+	mu      sync.Mutex
+	seen    []string
+	answers chan AskResult
+}
+
+func (w *waits) onWait(what Wait) (<-chan AskResult, func()) {
+	w.note("waits " + what.Title)
+	return w.answers, func() { w.note("done") }
+}
+
+func (w *waits) note(what string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.seen = append(w.seen, what)
+}
+
+func (w *waits) want(t *testing.T, want string) {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if got := strings.Join(w.seen, ", "); got != want {
+		t.Errorf("told %q, want %q", got, want)
+	}
+}
+
+func TestAQuestionTakesAnAnswerFromElsewhere(t *testing.T) {
+	t.Parallel()
+	ask := AskPrompt{Questions: []AskQuestion{{Header: "Color", Question: "Which color?", Options: []AskOption{{Label: "Red"}, {Label: "Blue"}}}}}
+	for name, answer := range map[string]func(r *fullscreenRig, w *waits){
+		"from elsewhere": func(_ *fullscreenRig, w *waits) {
+			w.answers <- AskResult{Answers: []AskAnswer{{Header: "Color", Selected: []string{"Blue"}}}}
+		},
+		"in the dialog": func(r *fullscreenRig, _ *waits) { r.typeKeys(t, "2") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, w := newFullscreenRig(t, 80, 20), &waits{answers: make(chan AskResult, 1)}
+			r.ed.onWait = w.onWait
+			done := make(chan AskResult, 1)
+			go func() { res, _ := r.p.AskUser(r.ctx, ask); done <- res }()
+			r.waitScreen(t, "the question", shows("Which color?"))
+			w.want(t, "waits ")
+			answer(r, w)
+			select {
+			case res := <-done:
+				if res.Cancelled || len(res.Answers) != 1 || res.Answers[0].Selected[0] != "Blue" {
+					t.Errorf("answered %+v", res)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the question is still open")
+			}
+			r.waitScreen(t, "the answer", func(rows []string) bool { return shows("Color: Blue")(rows) && !shows("Type something else")(rows) })
+			w.want(t, "waits , done")
+		})
+	}
+}
+
+func TestAnApprovalIsTold(t *testing.T) {
+	t.Parallel()
+	r, w := newFullscreenRig(t, 80, 20), &waits{}
+	r.ed.onWait = w.onWait
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"}) }()
+	r.waitScreen(t, "the dialog", shows("Do you want to proceed?"))
+	w.want(t, "waits Bash command")
+	r.typeKeys(t, "n")
+	r.typeKeys(t, "\r")
+	<-done
+	w.want(t, "waits Bash command, done")
+}
+
+func TestLeavingIsLeftToTheCaller(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 80, 14)
+	presses := 0
+	r.ed.onLeave = func() string { presses++; return "one more" }
+	line := make(chan string, 1)
+	go func() { text, _ := r.ed.ReadLine(r.ctx, "> "); line <- text }()
+	r.waitScreen(t, "the box", shows(">"))
+	r.typeKeys(t, "ab\x1b[D\x1b[Dx") // it moves the cursor while there is text
+	r.settle(t)
+	r.typeKeys(t, "\x15\x1b[C\x1b[C\x15")
+	r.settle(t)
+	r.typeKeys(t, "\x1b[D")
+	r.waitScreen(t, "the notice", shows("one more"))
+	r.typeKeys(t, "go\r")
+	if got := <-line; got != "go" || presses != 1 {
+		t.Errorf("sent %q after %d presses", got, presses)
+	}
+}
+
+func TestSummariesOfToolsAndAnswers(t *testing.T) {
+	t.Parallel()
+	for label, want := range map[string]string{
+		"edit_file src/Settings.tsx": "Editing src/Settings.tsx", "bash: go test ./...": "Running go test ./...",
+		"ask_user": toolDisplayName("ask_user"), "mcp__x__y z": toolDisplayName("mcp__x__y") + " z",
+	} {
+		if got := ToolSummary(label); got != want {
+			t.Errorf("%q: %q, want %q", label, got, want)
+		}
+	}
+	for text, want := range map[string]string{
+		"\n\n## **Done**: `a.go`\nmore": "Done: a.go", "- one\n- two": "one", "": "", "***": "", "plain": "plain",
+	} {
+		if got := PlainMarkdownLine(text); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}

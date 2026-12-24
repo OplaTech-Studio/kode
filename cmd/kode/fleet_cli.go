@@ -71,6 +71,17 @@ func parseFleetCommand(args []string) (opts cliOptions, ok bool, err error) {
 	return opts, true, checkMode(opts.PermissionMode)
 }
 
+// opensAgents reports whether kode without arguments opens the agent view, which
+// the user has to want.
+func opensAgents(stdin io.Reader, stdout io.Writer) bool {
+	home, err := config.DefaultHomeDir()
+	if err != nil || !ui.NewOSTerminal(stdin, stdout).IsTerminal() || !isTerminalWriter(stdout) {
+		return false
+	}
+	cfg, err := config.UserAgents(home)
+	return err == nil && cfg.OpenByDefault // an ordinary start says what is wrong with the config
+}
+
 // addSessionFlags adds the flags of a session that kode agents takes too, for the
 // sessions that are started in it.
 func addSessionFlags(fs *flag.FlagSet, opts *cliOptions) {
@@ -152,7 +163,7 @@ func runFleet(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, std
 	case f.command == "agents":
 		return s.view(ctx, opts, afterwards{}, stdin, stdout)
 	case f.command == sessionCommand:
-		return runBackgroundSession(ctx, f.target, opts.SecretEnv, stderr)
+		return runBackgroundSession(ctx, home, f.target, opts.SecretEnv, stderr)
 	}
 	row, err := s.store.Find(ctx, f.target)
 	if err != nil {
@@ -200,7 +211,7 @@ func (s *supervisor) startFromShell(ctx context.Context, opts cliOptions, stdin 
 		p := ui.NewPrompter(ui.PrompterOptions{In: stdin, Out: stdout, Terminal: tty, Styles: ui.NewStyles(false)})
 		s.confirm = p.ConfirmStart
 	}
-	limits, err := startLimits(opts)
+	limits, err := s.startLimits(opts)
 	if err != nil {
 		return err
 	}
@@ -222,8 +233,8 @@ func placeNote(row fleet.Session) string {
 
 // startLimits are the limits of the user's config with those of the flags over
 // them.
-func startLimits(opts cliOptions) (fleet.Limits, error) {
-	cfg, err := config.UserAgents()
+func (s *supervisor) startLimits(opts cliOptions) (fleet.Limits, error) {
+	cfg, err := config.UserAgents(s.home)
 	if err != nil {
 		return fleet.Limits{}, err
 	}
@@ -343,7 +354,7 @@ func (s *supervisor) startedIn(ctx context.Context, dir string) ([]fleet.Session
 	if err != nil || dir == "" {
 		return rows, err
 	}
-	ws, err := config.ResolveWorkspace(dir, "")
+	ws, err := config.ResolveWorkspace(dir, s.home)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +368,7 @@ const maxLoggedBytes = 64 << 10
 // printLogs prints the end of the conversation, what happened to the session, and
 // what its process said about itself.
 func (s *supervisor) printLogs(ctx context.Context, row fleet.Session, stdout io.Writer) error {
-	a, err := newApp(cliOptions{CWD: row.Origin})
+	a, err := newApp(cliOptions{HomeDir: s.home, CWD: row.Origin})
 	if err != nil {
 		return err
 	}

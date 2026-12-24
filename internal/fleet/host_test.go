@@ -26,7 +26,7 @@ func newRig(t *testing.T) *rig {
 	tell := func(what string) func() { return func() { r.events <- what } }
 	h, err := Listen(t.Context(), t.TempDir(), r.term, HostEvents{
 		Attached: func(by string) { _, _ = io.WriteString(r.term, "[all of it]"); r.events <- "attached " + by },
-		Resized:  tell("resized"), Detached: tell("detached"), Stop: tell("stop"), Look: tell("look"),
+		Resized:  tell("resized"), Detached: tell("detached"), Stop: tell("stop"), Look: tell("look"), Yield: tell("yield"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -196,11 +196,12 @@ func TestOnlyWhoKnowsTheKeyIsServed(t *testing.T) {
 	if err := AskToStop(t.Context(), stranger); err == nil || err.Error() != "wrong key" {
 		t.Errorf("a stranger: %v", err)
 	}
-	if err := errors.Join(AskToLook(t.Context(), r.session()), AskToStop(t.Context(), r.session())); err != nil {
-		t.Fatal(err)
+	for what, ask := range map[string]func(context.Context, Session) error{"look": AskToLook, "stop": AskToStop, "yield": AskToYield} {
+		if err := ask(t.Context(), r.session()); err != nil {
+			t.Error(err)
+		}
+		r.want(t, what)
 	}
-	r.want(t, "look")
-	r.want(t, "stop")
 	select {
 	case got := <-r.events:
 		t.Errorf("the stranger caused %q", got)

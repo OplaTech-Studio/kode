@@ -32,6 +32,7 @@ const (
 	askAttach = "attach"
 	askStop   = "stop"
 	askLook   = "look" // there is something new in the inbox
+	askYield  = "yield"
 )
 
 type hello struct {

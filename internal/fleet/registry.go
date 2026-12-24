@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -178,6 +179,8 @@ type Store struct {
 	dir  string // of the files that belong to one session each
 	path string
 	now  func() time.Time
+
+	protect sync.Once
 }
 
 // Open returns the registry of the kode home directory.
@@ -187,6 +190,19 @@ func Open(homeDir string) *Store {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// open returns the database. Only the user may read it, whatever the mode of the
+// directory it is in: who knows the key of a session can type into it.
+func (s *Store) open(ctx context.Context) (*sql.DB, error) {
+	s.protect.Do(func() {
+		_ = os.MkdirAll(filepath.Dir(s.path), 0o700)
+		if f, err := os.OpenFile(s.path, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+			_ = f.Chmod(0o600) // its log files get the same mode
+			_ = f.Close()
+		} // SQLite says what is wrong
+	})
+	return s.db.DB(ctx)
+}
 
 // Empty reports whether no session was ever in the background, without creating
 // the registry.
@@ -306,7 +322,7 @@ func (s *Store) Create(ctx context.Context, n Session, first *Message) error {
 
 // change runs do in a transaction.
 func (s *Store) change(ctx context.Context, do func(tx *sql.Tx) error) error {
-	db, err := s.db.DB(ctx)
+	db, err := s.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -331,7 +347,7 @@ func (s *Store) query(ctx context.Context, stmt string, args ...any) ([]Session,
 	if s.Empty() {
 		return nil, nil
 	}
-	db, err := s.db.DB(ctx)
+	db, err := s.open(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +408,7 @@ func (s *Store) OfTranscript(ctx context.Context, sessionID string) (Session, bo
 
 // set changes columns of one session; assign is written in the code.
 func (s *Store) set(ctx context.Context, id, assign string, args ...any) error {
-	db, err := s.db.DB(ctx)
+	db, err := s.open(ctx)
 	if err != nil {
 		return err
 	}

@@ -54,7 +54,7 @@ func (s *Store) enqueue(ctx context.Context, tx *sql.Tx, id string, m Message) e
 // Take takes the next message for the prompt, or with questionID the answer to
 // that question. revision is that of the saved transcript.
 func (s *Store) Take(ctx context.Context, id, questionID string, revision int64) (Message, bool, error) {
-	db, err := s.db.DB(ctx)
+	db, err := s.open(ctx)
 	if err != nil {
 		return Message{}, false, err
 	}
@@ -88,7 +88,7 @@ func (s *Store) Recover(ctx context.Context, id string, revision int64) error {
 	if err := s.settle(ctx, id, `taken > 0 AND taken_rev < ?`, revision); err != nil {
 		return err
 	}
-	db, err := s.db.DB(ctx)
+	db, err := s.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -97,7 +97,7 @@ func (s *Store) Recover(ctx context.Context, id string, revision int64) error {
 }
 
 func (s *Store) settle(ctx context.Context, id, which string, args ...any) error {
-	db, err := s.db.DB(ctx)
+	db, err := s.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -109,7 +109,7 @@ func (s *Store) settle(ctx context.Context, id, which string, args ...any) error
 
 // Waiting counts the messages that no process has taken yet.
 func (s *Store) Waiting(ctx context.Context, id string) (n int, err error) {
-	db, err := s.db.DB(ctx)
+	db, err := s.open(ctx)
 	if err != nil {
 		return 0, err
 	}

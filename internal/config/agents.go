@@ -56,13 +56,9 @@ func defaultAgentsConfig() AgentsConfig {
 	return AgentsConfig{MaxRunning: 4, IdleExit: Duration(time.Hour), Bell: true, GroupBy: GroupByState}
 }
 
-// UserAgents reads the agents section of the user's config.yaml alone, for what
-// is not about one project.
-func UserAgents() (AgentsConfig, error) {
-	home, err := DefaultHomeDir()
-	if err != nil {
-		return AgentsConfig{}, err
-	}
+// UserAgents reads the agents section of the config.yaml in the kode home alone,
+// for what is not about one project.
+func UserAgents(home string) (AgentsConfig, error) {
 	cfg, err := Load(WithGlobalConfigPath(filepath.Join(home, "config.yaml")))
 	return cfg.Agents, err
 }

@@ -165,6 +165,34 @@ agent:
   # default branch, else HEAD) or head (the current local HEAD).
   worktree_base_ref: "default"
 
+agents:
+  # Background sessions: kode agents, kode --bg "<prompt>" and /bg. Only this file
+  # can set this section, never a project's .kode.yaml.
+  # How many sessions may be in a turn at the same time. The others wait in a
+  # queue; one that waits for you does not count.
+  max_running: 4
+  # What a session may use when it is started without limits of its own; 0 is no
+  # limit. steps and time are for one turn, the others for the whole session.
+  # /limits in a session changes its own. cost_usd needs pricing for every model.
+  limits:
+    steps: 0
+    input_tokens: 0
+    output_tokens: 0
+    cost_usd: 0
+    time: 0s
+  # Repositories whose sessions edit the checkout itself instead of a git worktree
+  # of their own, for example ["~/notes"].
+  in_place: []
+  # How long the process of a session that waits for a message stays (0 for ever).
+  # The next message, or opening it, starts it again. Pinned ones stay.
+  idle_exit: "1h"
+  # Ring the terminal of the agent view when a session needs you, is done or
+  # failed. Notification hooks run either way.
+  bell: true
+  group_by: "state" # state | directory; ctrl+s in the view switches and saves it
+  # Open the agent view when kode is started without any argument.
+  open_by_default: false
+
 tools:
   # Groups of tools offered to the model besides core. Every offered tool's
   # schema goes with every request, so browser (about 2.3 KB) and debug (about

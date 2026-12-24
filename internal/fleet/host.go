@@ -32,8 +32,9 @@ type HostEvents struct {
 	Attached func(by string)
 	Resized  func()
 	Detached func()
-	// Stop is the wish that the session ends, Look that it reads its inbox.
-	Stop, Look func()
+	// Stop is the wish that the session ends, Look that it reads its inbox, and
+	// Yield that its process ends between two steps for another one to go on.
+	Stop, Look, Yield func()
 }
 
 // Host is the socket of a running session.
@@ -156,6 +157,8 @@ func (h *Host) answer(conn net.Conn) {
 		return
 	case askStop:
 		event = h.events.Stop
+	case askYield:
+		event = h.events.Yield
 	case askLook:
 	default:
 		refuse("unknown request " + strings.ToValidUTF8(hi.Ask, "?"))
