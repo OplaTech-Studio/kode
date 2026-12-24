@@ -2,6 +2,7 @@ package ui_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -170,9 +172,9 @@ func TestRunOnboardingPresetsCustomAndOllama(t *testing.T) {
 	t.Run("OpenAI preset with default model and masked API key", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{HomeLabel: "/tmp/khome"})
-		w.send(t, "Custom OpenAI-compatible", "\r") // OpenAI
-		w.send(t, "Main model", "\r")               // default gpt-4.1
+		w.send(t, "Custom base URL", "\r") // OpenAI
 		w.send(t, "API key for api.openai.com", "sk-live-secret-12345\r")
+		w.send(t, "Main model", "\r") // default gpt-4.1
 		w.send(t, "Memory Zone URL", "\r")
 		res := w.wait(t)
 
@@ -197,7 +199,7 @@ func TestRunOnboardingPresetsCustomAndOllama(t *testing.T) {
 	t.Run("Ollama local skips API key step", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
-		w.send(t, "Ollama (local)", "\x1b[B\x1b[B\x1b[B\r")
+		w.send(t, "Ollama (local)", "ollama\r")
 		w.send(t, "Main model", "qwen2.5-coder:32b\r")
 		w.send(t, "Memory Zone URL", "\r")
 		res := w.wait(t)
@@ -216,10 +218,10 @@ func TestRunOnboardingPresetsCustomAndOllama(t *testing.T) {
 	t.Run("Custom provider prompts for Base URL, model, and API key", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
-		w.send(t, "Custom OpenAI-compatible", "\x1b[B\x1b[B\x1b[B\x1b[B\r")
+		w.send(t, "Custom base URL", "custom\r")
 		w.send(t, "Base URL", "https://llm.corp.example/v1\r")
-		w.send(t, "Main model", "corp-coder-v1\r")
 		w.send(t, "API key for llm.corp.example", "corp-secret-999\r")
+		w.send(t, "Main model", "corp-coder-v1\r")
 		w.send(t, "Memory Zone URL", "\r")
 		res := w.wait(t)
 
@@ -234,14 +236,14 @@ func TestRunOnboardingPresetsCustomAndOllama(t *testing.T) {
 	t.Run("Esc cancels onboarding cleanly", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
-		w.send(t, "Custom OpenAI-compatible", "\x1b")
+		w.send(t, "Custom base URL", "\x1b")
 		if res := w.wait(t); !res.Cancelled {
 			t.Fatalf("expected Cancelled=true")
 		}
 	})
 }
 
-func TestRunOnboardingTypedAnswerFollowsTheURLRule(t *testing.T) {
+func TestRunOnboardingTypedURLFollowsTheURLRule(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
@@ -254,14 +256,14 @@ func TestRunOnboardingTypedAnswerFollowsTheURLRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
-			w.send(t, "Custom OpenAI-compatible", "6")
-			w.send(t, "type your answer", tc.typed+"\r")
-			// The rejected text is offered again as the Base URL default.
+			w.send(t, "Custom base URL", "custom\r")
+			w.send(t, "Base URL [", tc.typed+"\r")
+			// The rejected text is offered again as the default.
 			w.send(t, "Base URL ["+tc.typed+"]", "\r")
 			waitForCount(t, w.out, tc.wantErr, 2)
 			w.send(t, "Base URL", "\x15https://llm.corp.example/v1\r")
-			w.send(t, "Main model", "corp\r")
 			w.send(t, "API key", "sk-corp-1\r")
+			w.send(t, "Main model", "corp\r")
 			w.send(t, "Memory Zone URL", "\r")
 			res := w.wait(t)
 			if res.Input.BaseURL != "https://llm.corp.example/v1" {
@@ -269,17 +271,67 @@ func TestRunOnboardingTypedAnswerFollowsTheURLRule(t *testing.T) {
 			}
 		})
 	}
+}
 
-	t.Run("a valid typed URL is used as is", func(t *testing.T) {
+// Setup and /provider offer the same providers. Those that speak a protocol of
+// their own are saved with it, and the model comes from what they list.
+func TestRunOnboardingOffersEveryPreset(t *testing.T) {
+	t.Parallel()
+	listed := func(_ context.Context, p config.ProviderConfig) ([]llm.ModelInfo, error) {
+		if p.SignIn == "" && p.APIKey.Value() != "sk-typed" && !config.IsLoopbackURL(p.BaseURL) {
+			return nil, errors.New("asked without the typed key")
+		}
+		return []llm.ModelInfo{{ID: "first-model"}, {ID: "second-model", ContextWindow: 400000}}, nil
+	}
+	for _, preset := range ui.ProviderPresets() {
+		t.Run(preset.Label, func(t *testing.T) {
+			t.Parallel()
+			signedIn := false
+			w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{
+				CheckKey: func(_ context.Context, p config.ProviderConfig) ui.KeyCheck {
+					if p.Protocol != cmp.Or(preset.Protocol, config.ProtocolOpenAI) || p.BaseURL != preset.BaseURL {
+						t.Errorf("the key is checked with %+v", p)
+					}
+					return ui.KeyCheck{}
+				},
+				ListModels: listed,
+				SignIn:     func(context.Context) error { signedIn = true; return nil },
+			})
+			w.send(t, "Custom base URL", preset.Label+"\r")
+			if preset.SignIn == "" && !config.IsLoopbackURL(preset.BaseURL) {
+				w.send(t, "API key for", "sk-typed\r")
+			}
+			w.send(t, "Choose the main model", "second\r")
+			w.send(t, "Memory Zone URL", "\r")
+			in := w.wait(t).Input
+			if in.BaseURL != preset.BaseURL || in.Protocol != cmp.Or(preset.Protocol, config.ProtocolOpenAI) || in.SignIn != preset.SignIn || signedIn != (preset.SignIn != "") {
+				t.Errorf("provider = %+v, signed in %v", in, signedIn)
+			}
+			if in.Model != "second-model" || in.ContextWindow != 400000 || in.FastModel != "" {
+				t.Errorf("model = %q, %d tokens, fast %q", in.Model, in.ContextWindow, in.FastModel)
+			}
+		})
+	}
+
+	t.Run("no plan without a way to sign in", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
-		w.send(t, "Custom OpenAI-compatible", "6")
-		w.send(t, "type your answer", "http://127.0.0.1:8000/v1\r")
-		w.send(t, "Main model", "local\r")
+		w.send(t, "Custom base URL", "\x1b")
+		w.wait(t)
+		if strings.Contains(stripANSI(w.out.String()), "ChatGPT plan") {
+			t.Error("the plan is offered")
+		}
+	})
+
+	t.Run("a model that is not listed", func(t *testing.T) {
+		t.Parallel()
+		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{ListModels: listed})
+		w.send(t, "Custom base URL", "ollama\r")
+		w.send(t, "Choose the main model", "type a\r")
+		w.send(t, "Main model", "\x15my-own\r")
 		w.send(t, "Memory Zone URL", "\r")
-		res := w.wait(t)
-		if res.Input.BaseURL != "http://127.0.0.1:8000/v1" || strings.Contains(stripANSI(w.out.String()), "Base URL") {
-			t.Fatalf("result = %+v; output:\n%s", res.Input, stripANSI(w.out.String()))
+		if in := w.wait(t).Input; in.Model != "my-own" || in.ContextWindow != 32768 {
+			t.Errorf("model = %q, %d tokens", in.Model, in.ContextWindow)
 		}
 	})
 }
@@ -295,9 +347,9 @@ func TestRunOnboardingKeepsTheKeyOnlyForTheSameHost(t *testing.T) {
 	t.Run("same host offers to keep the key", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, current, ui.OnboardingOptions{})
-		w.send(t, "Custom OpenAI-compatible", "1")
-		w.send(t, "Main model", "\r")
+		w.send(t, "Custom base URL", "\r")
 		w.send(t, "enter to keep the current key", "\r")
+		w.send(t, "Main model", "\r")
 		w.send(t, "Memory Zone URL", "\r")
 		if res := w.wait(t); !res.Input.APIKey.IsEmpty() {
 			t.Fatalf("APIKey = %q, want empty (keep the current key)", res.Input.APIKey.Value())
@@ -309,7 +361,7 @@ func TestRunOnboardingKeepsTheKeyOnlyForTheSameHost(t *testing.T) {
 		vertex := config.DefaultConfig()
 		vertex.Providers = map[string]config.ProviderConfig{"default": {Protocol: config.ProtocolVertex, BaseURL: "https://aiplatform.googleapis.com"}}
 		w := startWizard(t, vertex, ui.OnboardingOptions{})
-		w.send(t, "Custom OpenAI-compatible", "\x1b[B\x1b[B\x1b[B\x1b[B\r")
+		w.send(t, "Custom base URL", "custom\r")
 		w.send(t, "Base URL", "\r")
 		w.send(t, "Main model", "gemini-4-pro\r")
 		w.send(t, "Memory Zone URL", "\r")
@@ -321,10 +373,10 @@ func TestRunOnboardingKeepsTheKeyOnlyForTheSameHost(t *testing.T) {
 	t.Run("another host needs a new key", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, current, ui.OnboardingOptions{})
-		w.send(t, "Custom OpenAI-compatible", "2")
-		w.send(t, "Main model", "\r")
+		w.send(t, "Custom base URL", "openrouter\r")
 		w.send(t, "API key for openrouter.ai", "\r")
 		w.send(t, "API key is required", "sk-or-new\r")
+		w.send(t, "Main model", "\r")
 		w.send(t, "Memory Zone URL", "\r")
 		res := w.wait(t)
 		if res.Input.APIKey.Value() != "sk-or-new" {
@@ -341,10 +393,11 @@ func TestRunOnboardingRejectedKeyCanBeRetypedOrKept(t *testing.T) {
 
 	var mu sync.Mutex
 	var checked []string
-	check := func(_ context.Context, baseURL string, key config.Secret) ui.KeyCheck {
+	check := func(_ context.Context, p config.ProviderConfig) ui.KeyCheck {
 		mu.Lock()
 		defer mu.Unlock()
-		checked = append(checked, baseURL+" "+key.Value())
+		key := p.APIKey
+		checked = append(checked, p.BaseURL+" "+key.Value())
 		if key.Value() == "sk-good" {
 			return ui.KeyCheck{}
 		}
@@ -357,10 +410,10 @@ func TestRunOnboardingRejectedKeyCanBeRetypedOrKept(t *testing.T) {
 	t.Run("retype", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{CheckKey: check})
-		w.send(t, "Custom OpenAI-compatible", "1")
-		w.send(t, "Main model", "\r")
+		w.send(t, "Custom base URL", "\r")
 		w.send(t, "API key for api.openai.com", "sk-bad\r")
 		w.send(t, "api.openai.com rejected this key (HTTP 401)", "sk-good\r")
+		w.send(t, "Main model", "\r")
 		w.send(t, "Memory Zone URL", "\r")
 		if res := w.wait(t); res.Input.APIKey.Value() != "sk-good" {
 			t.Fatalf("APIKey = %q, want sk-good", res.Input.APIKey.Value())
@@ -370,10 +423,10 @@ func TestRunOnboardingRejectedKeyCanBeRetypedOrKept(t *testing.T) {
 	t.Run("keep the rejected key", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{CheckKey: check})
-		w.send(t, "Custom OpenAI-compatible", "1")
-		w.send(t, "Main model", "\r")
+		w.send(t, "Custom base URL", "\r")
 		w.send(t, "API key for api.openai.com", "sk-bad\r")
 		w.send(t, "enter to keep the rejected key", "\r")
+		w.send(t, "Main model", "\r")
 		w.send(t, "Memory Zone URL", "\r")
 		if res := w.wait(t); res.Input.APIKey.Value() != "sk-bad" {
 			t.Fatalf("APIKey = %q, want the kept sk-bad", res.Input.APIKey.Value())
@@ -383,9 +436,9 @@ func TestRunOnboardingRejectedKeyCanBeRetypedOrKept(t *testing.T) {
 	t.Run("an unreachable provider only warns", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{CheckKey: check})
-		w.send(t, "Custom OpenAI-compatible", "1")
-		w.send(t, "Main model", "\r")
+		w.send(t, "Custom base URL", "\r")
 		w.send(t, "API key for api.openai.com", "sk-offline\r")
+		w.send(t, "Main model", "\r")
 		w.send(t, "Memory Zone URL", "\r")
 		res := w.wait(t)
 		if res.Input.APIKey.Value() != "sk-offline" || !strings.Contains(stripANSI(w.out.String()), "could not check the key: no such host") {
@@ -396,10 +449,10 @@ func TestRunOnboardingRejectedKeyCanBeRetypedOrKept(t *testing.T) {
 	t.Run("a key .env cannot hold is refused before any check", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{CheckKey: check})
-		w.send(t, "Custom OpenAI-compatible", "1")
-		w.send(t, "Main model", "\r")
+		w.send(t, "Custom base URL", "\r")
 		w.send(t, "API key for api.openai.com", `sk-"x"`+"\r")
 		w.send(t, "check what was pasted", "sk-good\r")
+		w.send(t, "Main model", "\r")
 		w.send(t, "Memory Zone URL", "\r")
 		if res := w.wait(t); res.Input.APIKey.Value() != "sk-good" {
 			t.Fatalf("APIKey = %q, want sk-good", res.Input.APIKey.Value())
@@ -418,9 +471,9 @@ func TestRunOnboardingShortensTheKeyHintOnNarrowTerminals(t *testing.T) {
 	t.Parallel()
 
 	w := startWizardAt(t, 52, config.DefaultConfig(), ui.OnboardingOptions{HomeLabel: "/Users/someone/.config/kode-home"})
-	w.send(t, "Custom OpenAI-compatible", "1")
-	w.send(t, "Main model", "\r")
+	w.send(t, "Custom base URL", "\r")
 	w.send(t, "API key for api.openai.com (KODE_API_KEY):", "sk-narrow-1\r")
+	w.send(t, "Main model", "\r")
 	w.send(t, "Memory Zone URL", "\r")
 	if res := w.wait(t); res.Input.APIKey.Value() != "sk-narrow-1" {
 		t.Fatalf("APIKey = %q", res.Input.APIKey.Value())
@@ -442,7 +495,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 			return ui.KeyCheck{Rejected: true, Detail: "HTTP 401"}
 		}
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{CheckRemote: checkRemote})
-		w.send(t, "Ollama (local)", "4")
+		w.send(t, "Custom base URL", "ollama\r")
 		w.send(t, "Main model", "\r")
 		w.send(t, "Memory Zone URL (optional, enter to skip)", "http://insecure.example\r")
 		w.send(t, "must use https", "https://zone.example\r")
@@ -466,7 +519,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 	t.Run("loopback Memory Zone allows empty key", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, config.DefaultConfig(), ui.OnboardingOptions{})
-		w.send(t, "Ollama (local)", "4")
+		w.send(t, "Custom base URL", "ollama\r")
 		w.send(t, "Main model", "\r")
 		w.send(t, "Memory Zone URL (optional, enter to skip)", "http://127.0.0.1:8080\r")
 		w.send(t, "enter for no key", "\r")
@@ -486,7 +539,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 		cur.Remote.APIKey = config.NewSecret("rk-existing")
 
 		wKeep := startWizard(t, cur, ui.OnboardingOptions{})
-		wKeep.send(t, "Ollama (local)", "4")
+		wKeep.send(t, "Custom base URL", "ollama\r")
 		wKeep.send(t, "Main model", "\r")
 		wKeep.send(t, "[https://zone.example] (enter to keep, 'off' to disable)", "\r")
 		if res := wKeep.wait(t); res.Input.Remote != nil {
@@ -494,7 +547,7 @@ func TestRunOnboardingOptionalMemoryZone(t *testing.T) {
 		}
 
 		wOff := startWizard(t, cur, ui.OnboardingOptions{})
-		wOff.send(t, "Ollama (local)", "4")
+		wOff.send(t, "Custom base URL", "ollama\r")
 		wOff.send(t, "Main model", "\r")
 		wOff.send(t, "[https://zone.example] (enter to keep, 'off' to disable)", "off\r")
 		if res := wOff.wait(t); res.Input.Remote == nil || res.Input.Remote.Mode != "local" {

@@ -2,16 +2,19 @@ package ui
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/rivo/uniseg"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // OnboardingResult captures the provider, model, and API key gathered by the
@@ -27,9 +30,14 @@ type OnboardingOptions struct {
 	// HomeLabel is the kode home as the user should read it (for example
 	// ~/.kode), already safe to print.
 	HomeLabel string
-	// CheckKey asks the provider at baseURL once whether it accepts key; nil
-	// skips the check.
-	CheckKey func(ctx context.Context, baseURL string, key config.Secret) KeyCheck
+	// CheckKey asks the provider once whether it accepts its key; nil skips the
+	// check.
+	CheckKey func(ctx context.Context, p config.ProviderConfig) KeyCheck
+	// ListModels returns the models of the provider, to pick one from. Without
+	// it, or with an error, the user types a name.
+	ListModels func(ctx context.Context, p config.ProviderConfig) ([]llm.ModelInfo, error)
+	// SignIn signs the user in with ChatGPT; nil leaves that provider out.
+	SignIn func(ctx context.Context) error
 	// CheckRemote probes an optional Memory Zone server at baseURL once with
 	// key; nil skips the check.
 	CheckRemote func(ctx context.Context, baseURL string, key config.Secret) KeyCheck
@@ -44,122 +52,64 @@ type KeyCheck struct {
 	Detail string
 }
 
-type onboardingPreset struct {
-	Label         string
-	ShortName     string
-	Description   string
-	BaseURL       string
-	DefaultModel  string
-	FastModel     string
-	ContextWindow int
-	CacheMode     string
-	APIKeyEnv     string
-}
-
-var onboardingPresets = []onboardingPreset{
-	{
-		Label:         "OpenAI",
-		ShortName:     "OpenAI",
-		Description:   "api.openai.com/v1 · gpt-4.1",
-		BaseURL:       "https://api.openai.com/v1",
-		DefaultModel:  "gpt-4.1",
-		FastModel:     "gpt-4.1-mini",
-		ContextWindow: 128000,
-		CacheMode:     "none",
-		APIKeyEnv:     "KODE_API_KEY",
-	},
-	{
-		Label:         "OpenRouter",
-		ShortName:     "OpenRouter",
-		Description:   "openrouter.ai/api/v1 · Claude / GPT / Gemini",
-		BaseURL:       "https://openrouter.ai/api/v1",
-		DefaultModel:  "anthropic/claude-sonnet-4",
-		FastModel:     "anthropic/claude-3.5-haiku",
-		ContextWindow: 200000,
-		CacheMode:     "none",
-		APIKeyEnv:     "KODE_API_KEY",
-	},
-	{
-		Label:         "DeepSeek",
-		ShortName:     "DeepSeek",
-		Description:   "api.deepseek.com/v1 · deepseek-chat",
-		BaseURL:       "https://api.deepseek.com/v1",
-		DefaultModel:  "deepseek-chat",
-		ContextWindow: 64000,
-		CacheMode:     "none",
-		APIKeyEnv:     "KODE_API_KEY",
-	},
-	{
-		Label:         "Ollama (local)",
-		ShortName:     "Ollama",
-		Description:   "localhost:11434/v1 · local model, no API key needed",
-		BaseURL:       "http://localhost:11434/v1",
-		DefaultModel:  "qwen2.5-coder:14b",
-		ContextWindow: 32768,
-		CacheMode:     "none",
-		APIKeyEnv:     "KODE_API_KEY",
-	},
-	{
-		Label:         "Custom OpenAI-compatible",
-		ShortName:     "Custom",
-		Description:   "Enter your own base URL (vLLM, LiteLLM, corporate proxy)",
-		ContextWindow: 128000,
-		CacheMode:     "none",
-		APIKeyEnv:     "KODE_API_KEY",
-	},
-}
-
-// ProviderPreset is a known provider /provider offers to add.
+// ProviderPreset is a known provider that setup and /provider offer.
 type ProviderPreset struct {
 	Label       string
 	Description string
-	// Name is the provider name it is saved under unless the user types another.
+	// Name is the provider name /provider saves it under unless the user types
+	// another; setup configures the default one.
 	Name      string
 	BaseURL   string
 	CacheMode string
 	// Protocol is what the provider speaks, "" for OpenAI chat completions, and
 	// SignIn what it takes in place of a key.
 	Protocol, SignIn string
+	// Model is what setup suggests, with FastModel next to it, and
+	// ContextWindow that of a model whose own is not known.
+	Model, FastModel string
+	ContextWindow    int
 }
 
-// ownProtocolPresets are the providers that speak a protocol of their own.
-var ownProtocolPresets = []ProviderPreset{
+var providerPresets = []ProviderPreset{
+	{
+		Label: "OpenAI", Description: "api.openai.com/v1 · GPT, with an API key", Name: "openai",
+		BaseURL: config.OpenAIBaseURL, CacheMode: "none", Model: "gpt-4.1", FastModel: "gpt-4.1-mini", ContextWindow: 128000,
+	},
+	{
+		Label: "OpenRouter", Description: "openrouter.ai/api/v1 · Claude / GPT / Gemini", Name: "openrouter",
+		BaseURL: "https://openrouter.ai/api/v1", CacheMode: "none", Model: "anthropic/claude-sonnet-4", FastModel: "anthropic/claude-3.5-haiku", ContextWindow: 200000,
+	},
+	{
+		Label: "NanoGPT", Description: "api.nano-gpt.com/api/v1 · many open and closed models", Name: "nanogpt",
+		BaseURL: "https://api.nano-gpt.com/api/v1", CacheMode: "none", ContextWindow: 128000,
+	},
+	{
+		Label: "DeepSeek", Description: "api.deepseek.com/v1 · DeepSeek, with an API key", Name: "deepseek",
+		BaseURL: "https://api.deepseek.com/v1", CacheMode: "none", Model: "deepseek-chat", ContextWindow: 64000,
+	},
+	{
+		Label: "Ollama (local)", Description: "localhost:11434/v1 · local model, no API key needed", Name: "ollama",
+		BaseURL: "http://localhost:11434/v1", CacheMode: "none", Model: "qwen2.5-coder:14b", ContextWindow: 32768,
+	},
 	{
 		Label: "Anthropic", Description: "api.anthropic.com · Claude, with an API key", Name: "anthropic",
-		BaseURL: "https://api.anthropic.com", Protocol: config.ProtocolAnthropic,
+		BaseURL: "https://api.anthropic.com", Protocol: config.ProtocolAnthropic, ContextWindow: 200000,
 	},
 	{
 		Label: "Google Gemini", Description: "generativelanguage.googleapis.com · Gemini, with an API key", Name: "gemini",
-		BaseURL: "https://generativelanguage.googleapis.com", Protocol: config.ProtocolGemini,
+		BaseURL: "https://generativelanguage.googleapis.com", Protocol: config.ProtocolGemini, ContextWindow: 1048576,
 	},
 	{
 		Label: "ChatGPT plan", Description: "sign in with ChatGPT · Plus, Pro and other plans, no API key", Name: "chatgpt",
-		BaseURL: config.OpenAIBaseURL, Protocol: config.ProtocolResponses, SignIn: config.SignInChatGPT,
+		BaseURL: config.OpenAIBaseURL, Protocol: config.ProtocolResponses, SignIn: config.SignInChatGPT, ContextWindow: 128000,
 	},
 }
 
-// ProviderPresets lists the providers /provider offers: the presets of setup
-// that have a base URL, with NanoGPT after OpenRouter, and those that speak a
-// protocol of their own. Setup keeps its list.
-func ProviderPresets() []ProviderPreset {
-	var out []ProviderPreset
-	for _, p := range onboardingPresets {
-		if p.BaseURL == "" {
-			continue
-		}
-		out = append(out, ProviderPreset{
-			Label: p.Label, Description: p.Description, Name: strings.ToLower(p.ShortName),
-			BaseURL: p.BaseURL, CacheMode: p.CacheMode,
-		})
-		if p.ShortName == "OpenRouter" {
-			out = append(out, ProviderPreset{
-				Label: "NanoGPT", Description: "api.nano-gpt.com/api/v1 · many open and closed models", Name: "nanogpt",
-				BaseURL: "https://api.nano-gpt.com/api/v1", CacheMode: "none",
-			})
-		}
-	}
-	return append(out, ownProtocolPresets...)
-}
+// ProviderPresets lists the known providers, for setup and /provider alike.
+func ProviderPresets() []ProviderPreset { return slices.Clone(providerPresets) }
+
+// CustomProviderItem is the row after the presets, for any other endpoint.
+var CustomProviderItem = PickItem{Label: "Custom base URL…", Note: "any OpenAI-compatible endpoint, such as vLLM, LiteLLM or a proxy"}
 
 // ReadSecretLine reads a single line of sensitive input (such as an API key) in
 // raw TTY mode without echoing the typed or pasted characters, displaying masked
@@ -407,90 +357,33 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 
 	_, _ = io.WriteString(p.out, "\n"+p.styles.Accent("kode setup")+" "+p.styles.Dim("— configure your default AI provider; /provider adds more (esc to cancel)")+"\n")
 
-	choices := make([]AskOption, len(onboardingPresets))
-	for i, preset := range onboardingPresets {
-		choices[i] = AskOption{Label: preset.Label, Description: preset.Description}
-	}
-	askRes, err := p.AskUser(ctx, AskPrompt{
-		Questions: []AskQuestion{{
-			Header:   "Provider",
-			Question: "Choose an OpenAI-compatible provider, or type its base URL:",
-			Options:  choices,
-		}},
-	})
-	if err != nil {
+	preset, prov, ok, err := p.pickSetupProvider(ctx, current.Providers[config.DefaultProvider], opts.SignIn != nil)
+	if err != nil || !ok {
 		return cancelled(err)
 	}
-	if askRes.Cancelled || len(askRes.Answers) == 0 {
-		return cancelled(nil)
-	}
-
-	preset := onboardingPresets[len(onboardingPresets)-1] // Custom
-	ans := askRes.Answers[0]
-	existingProv := current.Providers["default"]
-	baseURL := ""
-	defaultURL := strings.TrimSpace(existingProv.BaseURL)
-	if custom := strings.TrimSpace(ans.Custom); custom != "" {
-		if valErr := validateOnboardingURL(custom); valErr != nil {
-			p.setupLine(p.styles.DiffDel, valErr.Error())
-			defaultURL = custom
-		} else {
-			baseURL = custom
+	p.setupLine(p.styles.Dim, "Provider: "+preset.Label)
+	apiKeyEnv := "KODE_API_KEY"
+	var apiKey config.Secret
+	if prov.SignIn != "" {
+		if err := opts.SignIn(ctx); err != nil {
+			return cancelled(err)
 		}
-	} else if len(ans.Selected) > 0 {
-		for _, candidate := range onboardingPresets {
-			if candidate.Label == ans.Selected[0] {
-				preset = candidate
-				baseURL = candidate.BaseURL
-				break
-			}
+	} else {
+		var kept bool
+		if apiKey, kept, ok, err = p.askSetupKey(ctx, current.Providers[config.DefaultProvider], prov, apiKeyEnv, home, opts.CheckKey); err != nil || !ok {
+			return cancelled(err)
+		}
+		if prov.APIKey = apiKey; kept {
+			prov.APIKey = current.Providers[config.DefaultProvider].APIKey
 		}
 	}
-
-	for baseURL == "" {
-		val, done, readErr := p.readWithDefault(ctx, "Base URL", defaultURL)
-		if !done {
-			return cancelled(readErr)
-		}
-		if valErr := validateOnboardingURL(val); valErr != nil {
-			p.setupLine(p.styles.DiffDel, valErr.Error())
-			continue
-		}
-		baseURL = val
+	model, ctxWindow, ok, err := p.pickSetupModel(ctx, current, preset, prov, home, opts.ListModels)
+	if err != nil || !ok {
+		return cancelled(err)
 	}
-
-	defaultModel := preset.DefaultModel
-	if config.SameBaseURL(existingProv.BaseURL, baseURL) && strings.TrimSpace(current.Models.Main.Model) != "" {
-		defaultModel = strings.TrimSpace(current.Models.Main.Model)
-	}
-	var model string
-	for model == "" {
-		val, done, readErr := p.readWithDefault(ctx, "Main model", defaultModel)
-		if !done {
-			return cancelled(readErr)
-		}
-		if val == "" {
-			p.setupLine(p.styles.DiffDel, "model name is required")
-			continue
-		}
-		model = val
-	}
-
-	ctxWindow := p.setupContextWindow(current, preset, model, home)
-
 	fastModel := ""
-	if preset.FastModel != "" && model == preset.DefaultModel {
+	if model == preset.Model {
 		fastModel = preset.FastModel
-	}
-
-	apiKeyEnv := preset.APIKeyEnv
-	if apiKeyEnv == "" {
-		apiKeyEnv = "KODE_API_KEY"
-	}
-
-	apiKey, done, readErr := p.askSetupKey(ctx, existingProv, baseURL, apiKeyEnv, home, opts.CheckKey)
-	if !done {
-		return cancelled(readErr)
 	}
 
 	remoteIn, remoteOK, remoteErr := p.runOnboardingRemote(ctx, current.Remote, home, opts.CheckRemote)
@@ -500,7 +393,9 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 
 	return OnboardingResult{
 		Input: config.OnboardingInput{
-			BaseURL:       baseURL,
+			BaseURL:       prov.BaseURL,
+			Protocol:      prov.Protocol,
+			SignIn:        prov.SignIn,
 			Model:         model,
 			FastModel:     fastModel,
 			ContextWindow: ctxWindow,
@@ -509,16 +404,106 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 			APIKey:        apiKey,
 			Remote:        remoteIn,
 		},
-		ProviderLabel: preset.ShortName,
+		ProviderLabel: preset.Label,
 	}, nil
 }
 
-func (p *Prompter) setupContextWindow(current config.Config, preset onboardingPreset, model, home string) int {
+// pickSetupProvider asks for the provider and, for a custom one, its base URL.
+// A custom one at the URL of the current provider is that one.
+func (p *Prompter) pickSetupProvider(ctx context.Context, current config.ProviderConfig, signIn bool) (ProviderPreset, config.ProviderConfig, bool, error) {
+	var presets []ProviderPreset
+	var items []PickItem
+	for _, preset := range providerPresets {
+		if preset.SignIn == "" || signIn {
+			presets = append(presets, preset)
+			items = append(items, PickItem{Label: preset.Label, Note: preset.Description})
+		}
+	}
+	idx, ok, err := p.Pick(ctx, "Choose a provider", append(items, CustomProviderItem))
+	if err != nil || !ok {
+		return ProviderPreset{}, config.ProviderConfig{}, false, err
+	}
+	if idx < len(presets) {
+		preset := presets[idx]
+		return preset, config.ProviderConfig{Protocol: cmp.Or(preset.Protocol, config.ProtocolOpenAI), BaseURL: preset.BaseURL, SignIn: preset.SignIn}, true, nil
+	}
+	custom := ProviderPreset{Label: "Custom", CacheMode: "none", ContextWindow: 128000}
+	baseURL := strings.TrimSpace(current.BaseURL)
+	for {
+		if baseURL, ok, err = p.readWithDefault(ctx, "Base URL", baseURL); err != nil || !ok {
+			return custom, config.ProviderConfig{}, false, err
+		}
+		if err := validateOnboardingURL(baseURL); err != nil {
+			p.setupLine(p.styles.DiffDel, err.Error())
+			continue
+		}
+		if config.SameBaseURL(current.BaseURL, baseURL) {
+			current.SignIn = "" // the URL of the plan with a key
+			return custom, current, true, nil
+		}
+		return custom, config.ProviderConfig{Protocol: config.ProtocolOpenAI, BaseURL: baseURL}, true, nil
+	}
+}
+
+// pickSetupModel asks for the main model: from what the provider lists, or by
+// name when it lists nothing.
+func (p *Prompter) pickSetupModel(
+	ctx context.Context,
+	current config.Config,
+	preset ProviderPreset,
+	prov config.ProviderConfig,
+	home string,
+	list func(context.Context, config.ProviderConfig) ([]llm.ModelInfo, error),
+) (model string, contextWindow int, ok bool, err error) {
+	suggested := preset.Model
+	if old := current.Providers[config.DefaultProvider]; config.SameBaseURL(old.BaseURL, prov.BaseURL) && cmp.Or(old.Protocol, config.ProtocolOpenAI) == prov.Protocol {
+		suggested = cmp.Or(strings.TrimSpace(current.Models.Main.Model), suggested)
+	}
+	var models []llm.ModelInfo
+	if list != nil {
+		models, _ = list(ctx, prov) // without a list the user types the name
+		if err := ctx.Err(); err != nil {
+			return "", 0, false, err
+		}
+	}
+	if len(models) > 0 {
+		items := make([]PickItem, len(models), len(models)+1)
+		for i, m := range models {
+			items[i] = PickItem{Label: m.ID, Current: strings.EqualFold(m.ID, suggested)}
+			if m.ContextWindow > 0 {
+				items[i].Note = FormatTokens(m.ContextWindow) + " context"
+			}
+		}
+		idx, picked, err := p.Pick(ctx, "Choose the main model", append(items, PickItem{Label: "Type a model name…"}))
+		if err != nil || !picked {
+			return "", 0, false, err
+		}
+		if idx < len(models) {
+			m := models[idx]
+			if m.ContextWindow == 0 {
+				m.ContextWindow = p.setupContextWindow(current, preset, m.ID, home)
+			}
+			p.setupLine(p.styles.Dim, "Main model: "+m.ID)
+			return m.ID, m.ContextWindow, true, nil
+		}
+	}
+	for {
+		if model, ok, err = p.readWithDefault(ctx, "Main model", suggested); err != nil || !ok {
+			return "", 0, false, err
+		}
+		if model != "" {
+			return model, p.setupContextWindow(current, preset, model, home), true, nil
+		}
+		p.setupLine(p.styles.DiffDel, "model name is required")
+	}
+}
+
+func (p *Prompter) setupContextWindow(current config.Config, preset ProviderPreset, model, home string) int {
 	ctxWindow := preset.ContextWindow
 	switch choice, inChoices := current.Models.FindChoice(model); {
 	case model == current.Models.Main.Model && current.Models.Main.ContextWindow > 0:
 		return current.Models.Main.ContextWindow
-	case model == preset.DefaultModel:
+	case model == preset.Model:
 		return ctxWindow
 	case inChoices && choice.ContextWindow > 0:
 		return choice.ContextWindow
@@ -541,37 +526,41 @@ type setupSecretOpts struct {
 	check       func(context.Context, string, config.Secret) KeyCheck
 }
 
-// askSetupKey asks for the key of the provider at baseURL. The key is empty when
-// the current one stays or none is needed, and done is false when the user
-// cancelled.
+// askSetupKey asks for the key of prov. The key is empty when the current one is
+// kept or none is needed, and done is false when the user cancelled.
 func (p *Prompter) askSetupKey(
 	ctx context.Context,
-	current config.ProviderConfig,
-	baseURL, keyEnv, home string,
-	check func(context.Context, string, config.Secret) KeyCheck,
-) (key config.Secret, done bool, err error) {
+	current, prov config.ProviderConfig,
+	keyEnv, home string,
+	check func(context.Context, config.ProviderConfig) KeyCheck,
+) (key config.Secret, kept, done bool, err error) {
 	// Vertex AI takes no key, only a credentials file that config.yaml names.
-	keepsFile := current.Protocol == config.ProtocolVertex && config.SameBaseURL(current.BaseURL, baseURL)
-	if config.IsLoopbackURL(baseURL) || keepsFile {
-		return config.Secret{}, true, nil
+	if config.IsLoopbackURL(prov.BaseURL) || prov.Protocol == config.ProtocolVertex {
+		return config.Secret{}, false, true, nil
 	}
-	host := TermSafe(urlHost(baseURL))
+	var checkKey func(context.Context, string, config.Secret) KeyCheck
+	if check != nil {
+		checkKey = func(ctx context.Context, _ string, key config.Secret) KeyCheck {
+			prov.APIKey = key
+			return check(ctx, prov)
+		}
+	}
+	host := TermSafe(urlHost(prov.BaseURL))
 	// The current key belongs to the current host: sent to another one it
 	// would hand that host a credential it never issued.
 	canKeep := !current.APIKey.IsEmpty() &&
 		(current.APIKeyEnv == "" || current.APIKeyEnv == keyEnv) &&
-		config.SameOrigin(current.BaseURL, baseURL)
-	key, _, done, err = p.readSetupSecret(ctx, setupSecretOpts{
+		config.SameOrigin(current.BaseURL, prov.BaseURL)
+	return p.readSetupSecret(ctx, setupSecretOpts{
 		label:       "API key for " + host,
-		baseURL:     baseURL,
+		baseURL:     prov.BaseURL,
 		keyEnv:      keyEnv,
 		home:        home,
 		canKeep:     canKeep,
 		keepHint:    "enter to keep the current key",
 		requiredMsg: "API key is required (or press esc to cancel)",
-		check:       check,
+		check:       checkKey,
 	})
-	return key, done, err
 }
 
 func (p *Prompter) readSetupSecret(ctx context.Context, cfg setupSecretOpts) (key config.Secret, kept, done bool, err error) {

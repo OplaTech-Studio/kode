@@ -132,7 +132,7 @@ kode -p "summarize internal/agent" # answer once and exit
 git diff | kode -p "review this"   # piped text is attached as data
 ```
 
-`kode init` writes `~/.kode/config.yaml` and keeps the key in `~/.kode/.env`. Inside a session, `/setup` runs the same wizard and `/doctor` checks the provider, the sandbox and the tools. When you quit, kode prints `kode --resume <id>` to pick the session up again.
+`kode init` offers the providers of `/provider`, lists the models of the one you pick, writes `~/.kode/config.yaml` and keeps the key in `~/.kode/.env`. Inside a session, `/setup` runs the same wizard and `/doctor` checks the provider, the sandbox and the tools. When you quit, kode prints `kode --resume <id>` to pick the session up again.
 
 | Key | Does |
 | --- | --- |
@@ -303,7 +303,7 @@ models:
 
 `protocol: openai-responses` speaks the OpenAI Responses API, where a reasoning model keeps its reasoning from one tool call to the next. Without a `base_url` it goes to `https://api.openai.com/v1`; any other endpoint that has `/responses` and takes the key as a bearer token works by its `base_url`, Azure by `https://my-resource.openai.azure.com/openai/v1`. With `cache_mode: ephemeral_blocks`, for GPT-5.6 and later, sessions share the cached system prompt and tools.
 
-With a ChatGPT plan you need no API key: `/provider`, "Add provider", "ChatGPT plan" opens OpenAI's sign-in page in your browser, and requests then count on the limits of the plan. The sign-in is kept in `~/.kode/chatgpt.yaml`, where neither the model nor its commands can read it; `/provider` also signs you out. In `~/.kode/config.yaml` such a provider has `protocol: openai-responses` and `sign_in: chatgpt`. The sign-in needs a browser on the same computer and a direct connection to `auth.openai.com`, not one through an HTTP proxy.
+With a ChatGPT plan you need no API key: "ChatGPT plan" in the first setup, `/setup` or `/provider` opens OpenAI's sign-in page in your browser, and requests then count on the limits of the plan. The sign-in is kept in `~/.kode/chatgpt.yaml`, where neither the model nor its commands can read it; `/provider` also signs you out. In `~/.kode/config.yaml` such a provider has `protocol: openai-responses` and `sign_in: chatgpt`. The sign-in needs a browser on the same computer and a direct connection to `auth.openai.com`, not one through an HTTP proxy.
 
 `/provider` adds Google's Gemini API (`protocol: gemini`) and Claude (`protocol: anthropic`) with an API key. Google's models also work on Vertex AI, which signs in with a file instead of a key: that of a service account, or the one `gcloud auth application-default login` writes. Commands that kode runs cannot read `~/.kode` and `~/.config/gcloud`, so keep it there:
 

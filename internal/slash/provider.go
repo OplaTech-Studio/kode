@@ -229,7 +229,7 @@ func (r *Router) addProvider(ctx context.Context) (string, error) {
 		}
 		items = append(items, ui.PickItem{Label: p.Label, Note: note})
 	}
-	items = append(items, ui.PickItem{Label: "Custom base URL…", Note: "any OpenAI-compatible endpoint"})
+	items = append(items, ui.CustomProviderItem)
 	idx, ok, err := r.pick(ctx, "Add a provider", items)
 	if err != nil || !ok {
 		return pickCancelled, err

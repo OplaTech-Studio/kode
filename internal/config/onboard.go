@@ -16,7 +16,12 @@ import (
 // OnboardingInput holds the provider and model choices collected by first-run onboarding
 // or `kode init` / `/setup`.
 type OnboardingInput struct {
-	BaseURL   string
+	BaseURL string
+	// Protocol is what the provider speaks; "" keeps that of the provider while
+	// its base URL stays, and is OpenAI chat completions for a new one. SignIn
+	// is what it takes in place of a key.
+	Protocol, SignIn string
+
 	Model     string
 	FastModel string
 	// ContextWindow is written for a main or fast model that changed; a model
@@ -183,6 +188,9 @@ func (in OnboardingInput) normalized() (OnboardingInput, error) {
 	if in.APIKeyEnv == "" {
 		in.APIKeyEnv = "KODE_API_KEY"
 	}
+	if in.SignIn != "" && !in.APIKey.IsEmpty() {
+		return in, errors.New("onboarding: a provider with a sign-in takes no API key")
+	}
 	if !isValidEnvKeyName(in.APIKeyEnv) {
 		return in, fmt.Errorf("onboarding: invalid api_key_env %q", in.APIKeyEnv)
 	}
@@ -248,8 +256,9 @@ func editOnboardingYAML(raw []byte, old Config, in OnboardingInput, path string)
 	if err != nil {
 		return nil, nil, err
 	}
-	baseChanged := !SameBaseURL(old.Providers["default"].withDefaults().BaseURL, in.BaseURL)
-	setOnboardingProvider(def, in, baseChanged)
+	oldDefault := old.Providers["default"].withDefaults()
+	changed := !SameBaseURL(oldDefault.BaseURL, in.BaseURL) || in.Protocol != "" && in.Protocol != oldDefault.Protocol
+	setOnboardingProvider(def, in, changed)
 
 	models, err := mappingSection(root, "models", path)
 	if err != nil {
@@ -264,7 +273,7 @@ func editOnboardingYAML(raw []byte, old Config, in OnboardingInput, path string)
 	oldFast := old.Models.Fast
 	fastOnDefault := oldFast.Model == "" || onDefaultProvider(oldFast)
 	fastTouched := false
-	if fastOnDefault && (in.FastModel != "" || (oldFast.Model != "" && baseChanged)) {
+	if fastOnDefault && (in.FastModel != "" || (oldFast.Model != "" && changed)) {
 		// A fast model on another provider is the user's own setup and stays.
 		fastNode, err := mappingSection(models, "fast", path)
 		if err != nil {
@@ -281,7 +290,7 @@ func editOnboardingYAML(raw []byte, old Config, in OnboardingInput, path string)
 		fastTouched = true
 	}
 
-	notes := staleDefaultProviderNotes(old, in.BaseURL, path, baseChanged, fastTouched)
+	notes := staleDefaultProviderNotes(old, in.BaseURL, path, changed, fastTouched)
 
 	if in.Remote != nil {
 		if err := applyRemoteYAML(root, *in.Remote, path); err != nil {
@@ -296,8 +305,8 @@ func editOnboardingYAML(raw []byte, old Config, in OnboardingInput, path string)
 	return data, notes, nil
 }
 
-func staleDefaultProviderNotes(old Config, newBaseURL, path string, baseChanged, fastTouched bool) []string {
-	if !baseChanged {
+func staleDefaultProviderNotes(old Config, newBaseURL, path string, changed, fastTouched bool) []string {
+	if !changed {
 		return nil
 	}
 	var stale []string
@@ -360,16 +369,26 @@ func onDefaultProvider(spec ModelSpec) bool {
 	return spec.Provider == "" || spec.Provider == "default"
 }
 
-// setOnboardingProvider writes the provider the wizard asked for. The wizard
-// offers OpenAI-compatible ones, so a new base URL ends the old one's protocol.
-func setOnboardingProvider(n *yaml.Node, in OnboardingInput, baseChanged bool) {
+// setOnboardingProvider writes the provider the wizard asked for. changed says
+// that it is another one, which ends the settings of the old one's protocol.
+func setOnboardingProvider(n *yaml.Node, in OnboardingInput, changed bool) {
 	setScalar(n, "base_url", "!!str", in.BaseURL)
-	setScalar(n, "api_key_env", "!!str", in.APIKeyEnv)
-	removeKey(n, "sign_in") // the wizard asks for a key
-	if baseChanged {
-		setScalar(n, "cache_mode", "!!str", in.CacheMode)
+	if in.SignIn != "" {
+		setScalar(n, "sign_in", "!!str", in.SignIn)
+		removeKey(n, "api_key_env")
+	} else {
+		setScalar(n, "api_key_env", "!!str", in.APIKeyEnv)
+		removeKey(n, "sign_in")
+	}
+	if changed {
 		for _, k := range []string{"protocol", "api_version", "region", "project", "location", "credentials_file"} {
 			removeKey(n, k)
+		}
+		if in.Protocol != "" && in.Protocol != ProtocolOpenAI {
+			setScalar(n, "protocol", "!!str", in.Protocol)
+			removeKey(n, "cache_mode") // the protocol has its own default
+		} else {
+			setScalar(n, "cache_mode", "!!str", in.CacheMode)
 		}
 	}
 }

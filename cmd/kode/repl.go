@@ -149,6 +149,7 @@ func runInteractiveREPL(
 	// The spinner runs only on a color terminal: styles are colorless for
 	// pipes and NO_COLOR.
 	activity := ui.NewActivity(renderer, !styles.NoColor(), termWidth)
+	instance.activity = activity // the first setup shows the address of a sign-in
 	// The spinner keeps running until the first row of an answer is printed;
 	// a long paragraph can stream for a while before its first row is final.
 	// That row starts a new block, one blank line after tool lines.
@@ -215,10 +216,7 @@ func runInteractiveREPL(
 			renderer.Info("setup cancelled — run kode again or kode init when ready")
 			return nil
 		}
-		renderer.Info("✓ " + summary)
-		for _, n := range notes {
-			renderer.Info(n)
-		}
+		showSetup(renderer, summary, notes)
 		renderer.BlankLine()
 	}
 

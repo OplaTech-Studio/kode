@@ -30,22 +30,6 @@ func TestEveryProtocolHasAClient(t *testing.T) {
 	}
 }
 
-// The key typed in /setup is checked with the protocol it will be used with.
-func TestSetupProvider(t *testing.T) {
-	t.Parallel()
-	current := config.ProviderConfig{Protocol: config.ProtocolAzure, BaseURL: "https://r.openai.azure.com/", APIVersion: "2024-10-21"}
-	key := config.NewSecret("sk-other")
-	kept := current
-	kept.APIKey = key
-	if got := setupProvider(current, "https://r.openai.azure.com", key); got != kept {
-		t.Errorf("the current Azure provider: %+v", got)
-	}
-	want := config.ProviderConfig{Protocol: config.ProtocolOpenAI, BaseURL: "https://api.openai.com/v1", APIKey: key}
-	if got := setupProvider(current, "https://api.openai.com/v1", key); got != want {
-		t.Errorf("a new provider: %+v", got)
-	}
-}
-
 // The endpoint marks the state of its answers with the protocol, so that a
 // provider never gets that of another.
 func TestProviderEndpointKnowsItsProtocol(t *testing.T) {

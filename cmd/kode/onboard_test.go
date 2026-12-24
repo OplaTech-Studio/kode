@@ -67,9 +67,8 @@ func TestFirstRunAutoOnboardingPersistsAndChatsInSameSession(t *testing.T) {
 	var outBuf lockedTestBuf
 	go func() {
 		defer func() { _ = inW.Close() }()
-		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
-		// Choose option 5 (Custom OpenAI-compatible): 4x Down + Enter
-		_, _ = io.WriteString(inW, "\x1b[B\x1b[B\x1b[B\x1b[B\r")
+		waitForLockedBuf(t, &outBuf, "Custom base URL")
+		_, _ = io.WriteString(inW, "custom\r")
 		waitForLockedBuf(t, &outBuf, "Base URL")
 		_, _ = io.WriteString(inW, srv.URL+"\r")
 		waitForLockedBuf(t, &outBuf, "Main model")
@@ -121,14 +120,14 @@ func TestInitCommandSavesSecretAndEscCancelsWithoutFiles(t *testing.T) {
 		var outBuf lockedTestBuf
 		go func() {
 			defer func() { _ = inW.Close() }()
-			waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
+			waitForLockedBuf(t, &outBuf, "Custom base URL")
 			_, _ = io.WriteString(inW, "\r") // OpenAI
-			waitForLockedBuf(t, &outBuf, "Main model")
-			_, _ = io.WriteString(inW, "\r") // default gpt-4.1
 			waitForLockedBuf(t, &outBuf, "API key for api.openai.com")
 			_, _ = io.WriteString(inW, "sk-init-rejected\r")
 			waitForLockedBuf(t, &outBuf, "rejected this key (HTTP 401)")
 			_, _ = io.WriteString(inW, "sk-init-secret-777\r")
+			waitForLockedBuf(t, &outBuf, "Main model")
+			_, _ = io.WriteString(inW, "\r") // default gpt-4.1
 			waitForLockedBuf(t, &outBuf, "Memory Zone URL")
 			_, _ = io.WriteString(inW, "\r")
 		}()
@@ -148,8 +147,8 @@ func TestInitCommandSavesSecretAndEscCancelsWithoutFiles(t *testing.T) {
 		if strings.Contains(outBuf.String(), "sk-init-secret-777") || strings.Contains(outBuf.String(), "sk-init-rejected") {
 			t.Fatalf("kode init echoed raw API key to terminal")
 		}
-		if got := keys.calls(); len(got) != 2 || got[0] != "https://api.openai.com/v1/models" {
-			t.Fatalf("key checks = %q, want two GET https://api.openai.com/v1/models", got)
+		if got := keys.calls(); len(got) != 3 || got[0] != "https://api.openai.com/v1/models" || got[2] != got[0] {
+			t.Fatalf("requests = %q, want GET https://api.openai.com/v1/models for each key and the list", got)
 		}
 		if !strings.Contains(outBuf.String(), "saved "+homeDir+"/config.yaml and "+homeDir+"/.env") {
 			t.Errorf("summary should name the real kode home:\n%s", outBuf.String())
@@ -186,7 +185,7 @@ func TestInitCommandSavesSecretAndEscCancelsWithoutFiles(t *testing.T) {
 		var outBuf lockedTestBuf
 		go func() {
 			defer func() { _ = inW.Close() }()
-			waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
+			waitForLockedBuf(t, &outBuf, "Custom base URL")
 			_, _ = io.WriteString(inW, "\x1b")
 		}()
 
@@ -239,6 +238,10 @@ func TestSlashSetupLiveSwitchesProviderMidSession(t *testing.T) {
 	t.Cleanup(srvA.Close)
 
 	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // lists no models
+			http.NotFound(w, r)
+			return
+		}
 		var body struct {
 			Model string `json:"model"`
 		}
@@ -264,8 +267,8 @@ func TestSlashSetupLiveSwitchesProviderMidSession(t *testing.T) {
 		defer func() { _ = inW.Close() }()
 		waitForLockedBuf(t, &outBuf, "? for shortcuts")
 		_, _ = io.WriteString(inW, "/setup\r")
-		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
-		_, _ = io.WriteString(inW, "\x1b[B\x1b[B\x1b[B\x1b[B\r")
+		waitForLockedBuf(t, &outBuf, "Custom base URL")
+		_, _ = io.WriteString(inW, "custom\r")
 		waitForLockedBuf(t, &outBuf, "Base URL")
 		_, _ = io.WriteString(inW, srvB.URL+"\r")
 		waitForLockedBuf(t, &outBuf, "Main model")
@@ -416,9 +419,9 @@ func TestSetupWarnsWhenTheEnvironmentShadowsTheChoice(t *testing.T) {
 	var outBuf lockedTestBuf
 	go func() {
 		defer func() { _ = inW.Close() }()
-		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
-		_, _ = io.WriteString(inW, "6")
-		waitForLockedBuf(t, &outBuf, "type your answer")
+		waitForLockedBuf(t, &outBuf, "Custom base URL")
+		_, _ = io.WriteString(inW, "custom\r")
+		waitForLockedBuf(t, &outBuf, "Base URL [")
 		_, _ = io.WriteString(inW, "http://127.0.0.1:9/v1\r")
 		waitForLockedBuf(t, &outBuf, "Main model")
 		_, _ = io.WriteString(inW, "picked-model\r")
@@ -456,8 +459,8 @@ func TestFirstRunSetupRunsInsideFullscreen(t *testing.T) {
 	var outBuf lockedTestBuf
 	go func() {
 		defer func() { _ = inW.Close() }()
-		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
-		_, _ = io.WriteString(inW, "4") // Ollama: no key, no network
+		waitForLockedBuf(t, &outBuf, "Custom base URL")
+		_, _ = io.WriteString(inW, "ollama\r")
 		waitForLockedBuf(t, &outBuf, "Main model")
 		_, _ = io.WriteString(inW, "\r")
 		waitForLockedBuf(t, &outBuf, "Memory Zone URL")
@@ -466,7 +469,7 @@ func TestFirstRunSetupRunsInsideFullscreen(t *testing.T) {
 		_, _ = io.WriteString(inW, "\x04")
 	}()
 	if err := runApp(context.Background(), cliOptions{
-		CWD: repoDir, HomeDir: homeDir, Terminal: smallTTY{80, 30}, OutputTerminal: true,
+		CWD: repoDir, HomeDir: homeDir, Terminal: smallTTY{80, 30}, OutputTerminal: true, KeyCheckTransport: &fakeModelsEndpoint{},
 	}, inR, &outBuf, &bytes.Buffer{}); err != nil {
 		t.Fatalf("runApp first run: %v", err)
 	}
@@ -480,7 +483,7 @@ func TestFirstRunSetupRunsInsideFullscreen(t *testing.T) {
 	// lands, so the comparison ignores whitespace and line breaks.
 	transcript := out[strings.LastIndex(out, "\x1b[?1049l"):]
 	flat := strings.Join(strings.Fields(transcript), "")
-	for _, want := range []string{"kode setup", "Provider: Ollama (local)", "Main model", "✓ saved", "fresh-home/config.yaml (Ollama ·"} {
+	for _, want := range []string{"kode setup", "Provider: Ollama (local)", "Main model", "✓ saved", "fresh-home/config.yaml (Ollama (local) ·"} {
 		if !strings.Contains(flat, strings.Join(strings.Fields(want), "")) {
 			t.Errorf("conversation after fullscreen misses %q:\n%s", want, transcript)
 		}
@@ -642,8 +645,8 @@ func TestInitCommandWithOptionalMemoryZone(t *testing.T) {
 	var outBuf lockedTestBuf
 	go func() {
 		defer func() { _ = inW.Close() }()
-		waitForLockedBuf(t, &outBuf, "Custom OpenAI-compatible")
-		_, _ = io.WriteString(inW, "4") // Ollama (local)
+		waitForLockedBuf(t, &outBuf, "Custom base URL")
+		_, _ = io.WriteString(inW, "ollama\r")
 		waitForLockedBuf(t, &outBuf, "Main model")
 		_, _ = io.WriteString(inW, "\r")
 		waitForLockedBuf(t, &outBuf, "Memory Zone URL")
@@ -669,7 +672,7 @@ func TestInitCommandWithOptionalMemoryZone(t *testing.T) {
 	if !strings.Contains(outBuf.String(), "memory-zone: zone.example") {
 		t.Errorf("summary missing memory-zone host:\n%s", outBuf.String())
 	}
-	if got := keys.calls(); len(got) != 1 || got[0] != "https://zone.example/health" {
+	if got := keys.calls(); len(got) != 2 || got[1] != "https://zone.example/health" {
 		t.Errorf("remote health check calls = %q, want [https://zone.example/health]", got)
 	}
 	cfgBytes, err := os.ReadFile(filepath.Join(homeDir, "config.yaml"))
@@ -746,5 +749,91 @@ func TestSlashMemoryConnectAndDisconnectLiveReload(t *testing.T) {
 	}
 	if strings.Contains(outBuf.String(), "rk-live") {
 		t.Fatalf("REPL output leaked Memory Zone API key")
+	}
+}
+
+// Setup offers what /provider offers: a provider with a protocol of its own is
+// saved with it, and with a model it lists.
+func TestSetupOfAProviderWithItsOwnProtocol(t *testing.T) {
+	for _, name := range []string{"KODE_API_KEY", "KODE_BASE_URL", "KODE_MAIN_MODEL"} {
+		t.Setenv(name, "")
+	}
+	homeDir, repoDir := newTUITestRepo(t, "http://127.0.0.1:1", "")
+	claude := &fakeClaude{t: t}
+	inR, inW := io.Pipe()
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		for _, s := range []struct{ wait, send string }{
+			{"Custom base URL", "anthropic\r"},
+			{"API key for api.anthropic.com", "sk-ant-typed\r"},
+			{"Choose the main model", "two\r"},
+			{"Memory Zone URL", "\r"},
+		} {
+			waitForLockedBuf(t, &outBuf, s.wait)
+			_, _ = io.WriteString(inW, s.send)
+		}
+	}()
+	if err := runApp(context.Background(), cliOptions{
+		CWD: repoDir, HomeDir: homeDir, RunInit: true, Terminal: ui.Terminal(fakeAppTTY{}), KeyCheckTransport: claude,
+	}, inR, &outBuf, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.WithGlobalConfigPath(filepath.Join(homeDir, "config.yaml")), config.WithDotEnvPath(filepath.Join(homeDir, ".env")),
+		config.WithEnvLookup(func(string) (string, bool) { return "", false }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.Providers["default"]
+	if p.Protocol != config.ProtocolAnthropic || p.BaseURL != "https://api.anthropic.com" || p.APIKey.Value() != "sk-ant-typed" {
+		t.Errorf("provider = %s %s, key set %v", p.Protocol, p.BaseURL, !p.APIKey.IsEmpty())
+	}
+	if cfg.Models.Main.Model != "claude-two" {
+		t.Errorf("model = %q", cfg.Models.Main.Model)
+	}
+	if strings.Contains(outBuf.String(), "sk-ant-typed") {
+		t.Error("the key is on the screen")
+	}
+}
+
+// fakeClaude lists two models to the holder of the key.
+type fakeClaude struct{ t *testing.T }
+
+func (f *fakeClaude) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host != "api.anthropic.com" || r.URL.Path != "/v1/models" || r.Header.Get("X-Api-Key") != "sk-ant-typed" {
+		f.t.Errorf("asked %s", r.URL)
+	}
+	body := `{"data":[{"id":"claude-one","type":"model"},{"id":"claude-two","type":"model"}]}`
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
+}
+
+// The first run can start with a ChatGPT plan: it shows the address of the
+// sign-in, and Ctrl+C there leaves nothing behind.
+func TestFirstRunSignInCanBeGivenUp(t *testing.T) {
+	for _, name := range []string{"KODE_API_KEY", "KODE_BASE_URL", "KODE_MAIN_MODEL", "PATH"} {
+		t.Setenv(name, "") // without PATH no browser opens
+	}
+	_, repoDir := newTUITestRepo(t, "http://127.0.0.1:1", "")
+	homeDir := filepath.Join(t.TempDir(), "fresh")
+	inR, inW := io.Pipe()
+	interrupt := make(chan os.Signal, 1)
+	var outBuf lockedTestBuf
+	go func() {
+		defer func() { _ = inW.Close() }()
+		waitForLockedBuf(t, &outBuf, "Custom base URL")
+		_, _ = io.WriteString(inW, "chatgpt\r")
+		waitForLockedBuf(t, &outBuf, "https://auth.openai.com/")
+		interrupt <- os.Interrupt
+	}()
+	if err := runApp(context.Background(), cliOptions{
+		CWD: repoDir, HomeDir: homeDir, Terminal: ui.Terminal(fakeAppTTY{}), InterruptCh: interrupt,
+	}, inR, &outBuf, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(outBuf.String(), "setup cancelled") {
+		t.Errorf("output:\n%s", outBuf.String())
+	}
+	if _, err := os.Stat(filepath.Join(homeDir, "config.yaml")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("config.yaml: %v, want none", err)
 	}
 }

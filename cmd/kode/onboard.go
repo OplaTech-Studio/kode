@@ -14,7 +14,9 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
+	"github.com/OplaTech-Studio/kode/internal/signin"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -107,12 +109,19 @@ func (a *app) runInteractiveOnboarding(
 	home := ui.TermSafe(ui.ShortenPath(a.Workspace.HomeDir, a.Workspace.UserHomeDir, 0))
 	res, err := prompter.RunOnboarding(ctx, a.Config, ui.OnboardingOptions{
 		HomeLabel: home,
-		CheckKey: func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
-			return opts.checkKey(ctx, setupProvider(a.Config.Providers[config.DefaultProvider], baseURL, key))
+		CheckKey:  opts.checkKey,
+		ListModels: func(ctx context.Context, p config.ProviderConfig) ([]llm.ModelInfo, error) {
+			return opts.providerModels(ctx, p, a.chatGPT)
+		},
+		SignIn: func(ctx context.Context) error {
+			ctx, stop := withInterruptCancel(ctx, opts.InterruptCh)
+			defer stop()
+			return a.chatGPT.SignIn(ctx, a.openSignIn)
 		},
 		CheckRemote: opts.checkRemote,
 	})
-	if errors.Is(err, ui.ErrInputInterrupted) {
+	defer a.dropUnusedSignIn(ctx)
+	if errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, context.Canceled) {
 		return "", nil, false, nil
 	}
 	if err != nil {
@@ -186,26 +195,33 @@ func shadowedChoices(cfg config.Config, in config.OnboardingInput, opts cliOptio
 	return notes
 }
 
-// setupProvider is the provider that /setup asks a key for: the current default
-// one, which may speak another protocol, while the user keeps its URL.
-func setupProvider(current config.ProviderConfig, baseURL string, key config.Secret) config.ProviderConfig {
-	if !config.SameBaseURL(current.BaseURL, baseURL) {
-		current = config.ProviderConfig{Protocol: config.ProtocolOpenAI, BaseURL: baseURL}
+// providerModels asks a provider that is not in use yet for its models.
+func (o cliOptions) providerModels(ctx context.Context, p config.ProviderConfig, chatGPT *signin.ChatGPT) ([]llm.ModelInfo, error) {
+	rt := o.KeyCheckTransport
+	if rt == nil {
+		rt = httpclient.DefaultTransport(p.Timeout.Std())
 	}
-	current.APIKey = key
-	return current
+	return newProviderClient(p, httpclient.New(httpclient.WithTransport(rt)), chatGPT).ListModels(ctx)
+}
+
+// dropUnusedSignIn ends a sign-in with ChatGPT that no provider in the config
+// uses, as after a setup that was cancelled or left it for a key.
+func (a *app) dropUnusedSignIn(ctx context.Context) {
+	for _, p := range a.Config.Providers {
+		if p.SignIn != "" {
+			return
+		}
+	}
+	if a.chatGPT.SignedIn() {
+		_ = a.chatGPT.SignOut(ctx)
+	}
 }
 
 // checkKey asks the provider for its models once, to see whether it accepts the
 // key. The key is sent only where config.Validate lets kode send it (https, or
 // http to this machine), and redirects are not followed.
 func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.KeyCheck {
-	rt := o.KeyCheckTransport
-	if rt == nil {
-		rt = httpclient.DefaultTransport(p.Timeout.Std())
-	}
-	hc := httpclient.New(httpclient.WithTransport(rt))
-	_, err := protocolClients[p.Protocol](providerEndpoint(p, hc), p).ListModels(ctx)
+	_, err := o.providerModels(ctx, p, nil)
 	if err == nil {
 		return ui.KeyCheck{}
 	}
@@ -296,6 +312,7 @@ func runInitCommand(
 		Out:    stdout,
 		Styles: styles,
 	})
+	instance.activity = ui.NewActivity(renderer, false, nil) // shows the address of a sign-in
 	summary, notes, completed, err := instance.runInteractiveOnboarding(ctx, prompter, opts)
 	if err != nil {
 		return err
@@ -304,9 +321,13 @@ func runInitCommand(
 		renderer.Info("setup cancelled (no files changed)")
 		return nil
 	}
+	showSetup(renderer, summary, notes)
+	return nil
+}
+
+func showSetup(renderer *ui.Renderer, summary string, notes []string) {
 	renderer.Info("✓ " + summary)
 	for _, n := range notes {
 		renderer.Info(n)
 	}
-	return nil
 }

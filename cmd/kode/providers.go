@@ -63,14 +63,18 @@ func buildProviderClients(cfg config.Config, chatGPT *signin.ChatGPT) (map[strin
 			httpclient.WithTransport(httpclient.DefaultTransport(prov.Timeout.Std())),
 		)
 		httpClients[name] = hc
-		endpoint := providerEndpoint(prov, hc)
-		if prov.SignIn == config.SignInChatGPT {
-			llmClients[name] = responses.NewClient(responses.Options{Endpoint: endpoint, CacheMode: llm.CacheMode(prov.CacheMode), SubscriptionToken: chatGPT.Token})
-			continue
-		}
-		llmClients[name] = protocolClients[prov.Protocol](endpoint, prov)
+		llmClients[name] = newProviderClient(prov, hc, chatGPT)
 	}
 	return httpClients, llmClients
+}
+
+// newProviderClient makes the client that speaks the protocol of p.
+func newProviderClient(p config.ProviderConfig, hc *httpclient.Client, chatGPT *signin.ChatGPT) providerClient {
+	endpoint := providerEndpoint(p, hc)
+	if p.SignIn == config.SignInChatGPT {
+		return responses.NewClient(responses.Options{Endpoint: endpoint, CacheMode: llm.CacheMode(p.CacheMode), SubscriptionToken: chatGPT.Token})
+	}
+	return protocolClients[p.Protocol](endpoint, p)
 }
 
 func providerEndpoint(p config.ProviderConfig, hc *httpclient.Client) stream.Endpoint {

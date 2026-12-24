@@ -302,7 +302,7 @@
     {
       "rule": "cognitive",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 138,
+      "value": 136,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1085,13 +1085,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:Prompter.RunOnboarding",
-      "value": 33,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:Prompter.classicArtifact",
       "value": 40,
       "reason": "existing debt when the quality gates were added",
@@ -1275,7 +1268,7 @@
     {
       "rule": "cyclomatic",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 73,
+      "value": 72,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1723,7 +1716,7 @@
     {
       "rule": "func-lines",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 475,
+      "value": 473,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
