@@ -196,6 +196,53 @@ models:
 	}
 }
 
+func TestAModelNamedByTheEnvironmentRunsWithItsOwnSettings(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(`
+providers:
+  default: {base_url: "https://a.example/v1", api_key_env: A_KEY}
+  other: {base_url: "https://b.example/v1", api_key_env: B_KEY}
+models:
+  main: {provider: default, model: main-a, context_window: 128000, vision: true, pricing: {input_per_1m: 3}, fallbacks: [big-b]}
+  fast: {provider: default, model: fast-a, context_window: 64000}
+  choices:
+    - {provider: other, model: big-b, context_window: 1000000, vision: true, pricing: {input_per_1m: 7}}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, env  string
+		wantMain   string
+		wantWindow int
+		wantPrice  float64
+	}{
+		{"a listed model, any case", " Big-B ", "other/big-b", 1_000_000, 7},
+		{"an unlisted model stays with the provider, unpriced", "new", "default/new", 128_000, 0},
+		{"the configured model", "main-a", "default/main-a", 128_000, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(k string) (string, bool) {
+				return tc.env, k == "KODE_MAIN_MODEL" || k == "KODE_FAST_MODEL"
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			main, fast := cfg.Models.Main, cfg.Models.Fast
+			if got := main.Provider + "/" + main.Model; got != tc.wantMain || main.ContextWindow != tc.wantWindow || main.Pricing.InputPer1M != tc.wantPrice {
+				t.Errorf("main = %+v, want %s with %d tokens at $%g", main, tc.wantMain, tc.wantWindow, tc.wantPrice)
+			}
+			if !main.Vision || len(main.Fallbacks) != 1 {
+				t.Errorf("main lost its vision or its fallbacks: %+v", main)
+			}
+			if fast.Model != main.Model || fast.Provider != main.Provider || fast.Vision {
+				t.Errorf("fast = %+v, want the same model without vision", fast)
+			}
+		})
+	}
+}
+
 func TestConfigValidationFailures(t *testing.T) {
 	t.Parallel()
 

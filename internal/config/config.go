@@ -220,6 +220,34 @@ func (m ModelsConfig) FindChoice(model string) (ModelSpec, bool) {
 	return ModelSpec{}, false
 }
 
+// pick gives role the choice named model with all of that choice's settings
+// (provider, context window, pricing, efforts, vision), and reports whether
+// there is one. The fallbacks of the role stay.
+func (m ModelsConfig) pick(role string, spec *ModelSpec, model string) bool {
+	choice, ok := m.FindChoice(model)
+	if !ok {
+		return false
+	}
+	if role != "main" {
+		choice.Vision = false // only models.main may accept images
+	}
+	choice.Fallbacks = spec.Fallbacks
+	*spec = choice
+	return true
+}
+
+// Override gives role the model that --model or an environment variable names.
+// One outside models.choices goes to the provider of the configured model, and
+// has no known price.
+func (m ModelsConfig) Override(role string, spec *ModelSpec, model string) {
+	model = strings.TrimSpace(model)
+	if model == "" || model == spec.Model || m.pick(role, spec, model) {
+		return
+	}
+	spec.Model = model
+	spec.Pricing = ModelPricing{}
+}
+
 // ModelPricing defines optional USD rates per 1M tokens for /cost accounting.
 type ModelPricing struct {
 	InputPer1M float64 `yaml:"input_per_1m"`
@@ -802,15 +830,9 @@ func (p projectModel) apply(role string, spec *ModelSpec, models ModelsConfig) s
 	if strings.TrimSpace(spec.Model) == "" || name == "" || name == spec.Model {
 		return ""
 	}
-	choice, ok := models.FindChoice(name)
-	if !ok {
+	if !models.pick(role, spec, name) {
 		return fmt.Sprintf("project .kode.yaml: ignored models.%s.model %q; a project may only pick a model listed in models.choices of ~/.kode/config.yaml", role, name)
 	}
-	if role != "main" {
-		choice.Vision = false // only models.main may accept images
-	}
-	choice.Fallbacks = spec.Fallbacks
-	*spec = choice
 	return ""
 }
 
@@ -880,11 +902,11 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 		def.BaseURL = strings.TrimSpace(v)
 		cfg.Providers["default"] = def
 	}
-	if v, ok := getEnv("KODE_MAIN_MODEL"); ok && strings.TrimSpace(v) != "" {
-		cfg.Models.Main.Model = strings.TrimSpace(v)
+	if v, ok := getEnv("KODE_MAIN_MODEL"); ok {
+		cfg.Models.Override("main", &cfg.Models.Main, v)
 	}
-	if v, ok := getEnv("KODE_FAST_MODEL"); ok && strings.TrimSpace(v) != "" {
-		cfg.Models.Fast.Model = strings.TrimSpace(v)
+	if v, ok := getEnv("KODE_FAST_MODEL"); ok {
+		cfg.Models.Override("fast", &cfg.Models.Fast, v)
 	}
 	if v, ok := getEnv("KODE_LOG_LEVEL"); ok && strings.TrimSpace(v) != "" {
 		cfg.Log.Level = strings.TrimSpace(v)

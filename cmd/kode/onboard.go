@@ -23,11 +23,8 @@ import (
 // applySessionOverrides applies the command-line flags that change the
 // loaded config for this session only: --model, --permission-mode, --allow.
 func applySessionOverrides(cfg *config.Config, opts cliOptions) error {
-	if model := strings.TrimSpace(opts.ModelOverride); model != "" {
-		if model != cfg.Models.Main.Model {
-			cfg.Models.Main.Model = model
-			cfg.Models.Main.Pricing = config.ModelPricing{}
-		}
+	if strings.TrimSpace(opts.ModelOverride) != "" {
+		cfg.Models.Override("main", &cfg.Models.Main, opts.ModelOverride)
 		if err := cfg.Validate(); err != nil {
 			return fmt.Errorf("validate model override: %w", err)
 		}
