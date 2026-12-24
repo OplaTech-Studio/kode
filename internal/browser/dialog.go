@@ -126,20 +126,19 @@ func (m *Manager) answerDialog(connCtx context.Context, ev cdpEvent) {
 	if op != nil {
 		op.dialogs.Add(1)
 	}
-	go func() { // the CDP read loop, which calls this, must not wait for a reply
+	// The CDP read loop, which calls this, must not wait for a reply.
+	call := func(method string, params map[string]any) {
 		defer crash.Recover()
 		ctx, cancel := context.WithTimeout(connCtx, 3*time.Second)
 		defer cancel()
-		if silence {
-			// The page runs this once its dialog is closed, so it must not hold
-			// up the answer that closes it.
-			go func() {
-				defer crash.Recover()
-				_ = cdp.Call(ctx, ev.SessionID, "Runtime.evaluate", map[string]any{"expression": silenceDialogs}, nil)
-			}()
-		}
-		_ = cdp.Call(ctx, ev.SessionID, "Page.handleJavaScriptDialog", map[string]any{"accept": accept}, nil)
-	}()
+		_ = cdp.Call(ctx, ev.SessionID, method, params, nil)
+	}
+	if silence {
+		// The page runs this once its dialog is closed, so it must not hold up
+		// the answer that closes it, and must not end with that either.
+		go call("Runtime.evaluate", map[string]any{"expression": silenceDialogs})
+	}
+	go call("Page.handleJavaScriptDialog", map[string]any{"accept": accept})
 }
 
 // note tells the model what else happened during its call: a dialog was
