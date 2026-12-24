@@ -51,7 +51,7 @@ func WithMaxDelay(d time.Duration) RetryOption {
 }
 
 // WithRetryIf filters which errors are retryable (default IsRetryableError:
-// 429/502/503/504 and transport errors, never caller cancellation).
+// 429, 5xx and transport errors, never caller cancellation).
 func WithRetryIf(fn func(error) bool) RetryOption {
 	return func(c *retryConfig) {
 		if fn != nil {

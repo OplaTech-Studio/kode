@@ -318,19 +318,23 @@ func (f *fakeModelsEndpoint) calls() []string {
 	return slices.Clone(f.urls)
 }
 
-func TestCheckProviderKey(t *testing.T) {
+func TestCheckKey(t *testing.T) {
 	t.Parallel()
 
 	var otherHits atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { otherHits.Add(1) }))
 	t.Cleanup(other.Close)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/models" {
+		if r.URL.Path == "/v1beta/models" && r.Header.Get("X-Goog-Api-Key") != "goog-good" {
+			http.Error(w, `{"error":{"code":400,"message":"API key not valid."}}`, http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path != "/v1/models" && r.URL.Path != "/v1beta/models" {
 			http.NotFound(w, r)
 			return
 		}
-		switch r.Header.Get("Authorization") {
-		case "Bearer sk-good":
+		switch r.Header.Get("Authorization") + r.Header.Get("X-Api-Key") + r.Header.Get("X-Goog-Api-Key") {
+		case "Bearer sk-good", "sk-ant-good", "goog-good":
 			_, _ = io.WriteString(w, `{"data":[]}`)
 		case "Bearer sk-redirect":
 			http.Redirect(w, r, other.URL+"/steal", http.StatusFound)
@@ -342,20 +346,28 @@ func TestCheckProviderKey(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
+	checkKey := func(protocol, baseURL, key string, rt http.RoundTripper) ui.KeyCheck {
+		return cliOptions{KeyCheckTransport: rt}.checkKey(context.Background(), config.ProviderConfig{Protocol: protocol, BaseURL: baseURL, APIKey: config.NewSecret(key)})
+	}
 	for _, tc := range []struct {
-		name, base, key string
-		want            ui.KeyCheck
+		name, protocol, base, key string
+		want                      ui.KeyCheck
 	}{
-		{"accepted", srv.URL + "/v1/", "sk-good", ui.KeyCheck{}},
-		{"401 rejects", srv.URL + "/v1", "sk-bad", ui.KeyCheck{Rejected: true, Detail: "HTTP 401"}},
-		{"403 rejects", srv.URL + "/v1", "sk-forbidden", ui.KeyCheck{Rejected: true, Detail: "HTTP 403"}},
-		{"404 only warns", srv.URL + "/nope", "sk-good", ui.KeyCheck{Detail: "GET /models answered HTTP 404"}},
-		{"redirect is not followed", srv.URL + "/v1", "sk-redirect", ui.KeyCheck{Detail: "GET /models answered HTTP 302"}},
+		{"accepted", config.ProtocolOpenAI, "/v1/", "sk-good", ui.KeyCheck{}},
+		{"401 rejects", config.ProtocolOpenAI, "/v1", "sk-bad", ui.KeyCheck{Rejected: true, Detail: "HTTP 401"}},
+		{"403 rejects", config.ProtocolOpenAI, "/v1", "sk-forbidden", ui.KeyCheck{Rejected: true, Detail: "HTTP 403"}},
+		{"404 only warns", config.ProtocolOpenAI, "/nope", "sk-good", ui.KeyCheck{Detail: "GET /models answered HTTP 404"}},
+		{"redirect is not followed", config.ProtocolOpenAI, "/v1", "sk-redirect", ui.KeyCheck{Detail: "GET /models answered HTTP 302"}},
+		{"Anthropic accepts", config.ProtocolAnthropic, "", "sk-ant-good", ui.KeyCheck{}},
+		{"Anthropic rejects", config.ProtocolAnthropic, "", "sk-bad", ui.KeyCheck{Rejected: true, Detail: "HTTP 401"}},
+		{"Gemini accepts", config.ProtocolGemini, "", "goog-good", ui.KeyCheck{}},
+		{"Gemini rejects", config.ProtocolGemini, "", "sk-bad", ui.KeyCheck{Rejected: true, Detail: "HTTP 400"}},
+		{"Vertex AI has no list", config.ProtocolVertex, "", "x", ui.KeyCheck{Detail: "models are not listed by Vertex AI; give the name of one, such as gemini-3.8-flash"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := checkProviderKey(context.Background(), nil, tc.base, config.NewSecret(tc.key)); got != tc.want {
-				t.Errorf("checkProviderKey = %+v, want %+v", got, tc.want)
+			if got := checkKey(tc.protocol, srv.URL+tc.base, tc.key, nil); got != tc.want {
+				t.Errorf("checkKey = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
@@ -366,9 +378,9 @@ func TestCheckProviderKey(t *testing.T) {
 	t.Run("never sent over plain http to another host", func(t *testing.T) {
 		t.Parallel()
 		rec := &fakeModelsEndpoint{accept: "sk-good"}
-		got := checkProviderKey(context.Background(), rec, "http://evil.example/v1", config.NewSecret("sk-good"))
+		got := checkKey(config.ProtocolOpenAI, "http://evil.example/v1", "sk-good", rec)
 		if got.Rejected || !strings.Contains(got.Detail, "must use https") || len(rec.calls()) != 0 {
-			t.Errorf("checkProviderKey = %+v, requests %q; want no request", got, rec.calls())
+			t.Errorf("checkKey = %+v, requests %q; want no request", got, rec.calls())
 		}
 	})
 
@@ -376,9 +388,9 @@ func TestCheckProviderKey(t *testing.T) {
 		t.Parallel()
 		dead := httptest.NewServer(http.NotFoundHandler())
 		dead.Close()
-		got := checkProviderKey(context.Background(), nil, dead.URL+"/v1", config.NewSecret("sk-good"))
+		got := checkKey(config.ProtocolOpenAI, dead.URL+"/v1", "sk-good", nil)
 		if got.Rejected || got.Detail == "" {
-			t.Errorf("checkProviderKey = %+v, want a warning", got)
+			t.Errorf("checkKey = %+v, want a warning", got)
 		}
 	})
 }

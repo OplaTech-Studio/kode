@@ -14,7 +14,7 @@ type fakeClient struct {
 }
 
 func (f *fakeClient) StreamChat(_ context.Context, _ llm.ChatRequest, _ func(llm.StreamEvent) error) (llm.ChatResponse, error) {
-	return llm.ChatResponse{}, nil
+	return llm.ChatResponse{Message: llm.Message{Content: f.name}}, nil
 }
 
 func (f *fakeClient) Embed(_ context.Context, _ string, _ []string) ([][]float32, error) {
@@ -109,6 +109,20 @@ func TestRouterRoleFallbackAndRuntimeModelSwitch(t *testing.T) {
 	}
 }
 
+func TestCachedTokensWithoutAPriceCostAsInput(t *testing.T) {
+	t.Parallel()
+
+	spec := config.ModelSpec{Model: "m", Pricing: config.ModelPricing{InputPer1M: 2, OutputPer1M: 8}}
+	r, err := llm.NewRouter(map[string]llm.Client{"default": &fakeClient{}}, config.ModelsConfig{Main: spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.RecordUsage(spec, llm.TokenUsage{InputTokens: 100_000, CachedInputTokens: 90_000})
+	if got := r.Summary().TotalCostUSD; math.Abs(got-0.2) > 1e-9 {
+		t.Errorf("cost $%v, want $0.2", got)
+	}
+}
+
 type usageEmbedClient struct {
 	fakeClient
 	usage llm.TokenUsage
@@ -120,6 +134,39 @@ func (u *usageEmbedClient) EmbedWithUsage(_ context.Context, _ string, inputs []
 		out[i] = []float32{1}
 	}
 	return out, u.usage, nil
+}
+
+func TestCostOfInputWrittenToTheCache(t *testing.T) {
+	t.Parallel()
+	usage := llm.TokenUsage{InputTokens: 100_000, CachedInputTokens: 60_000, CacheWriteTokens: 30_000}
+	pricing := config.ModelPricing{InputPer1M: 3, CachedPer1M: 0.3, CacheWritePer1M: 3.75, OutputPer1M: 15}
+	tiered := func(above int) config.ModelPricing {
+		p := pricing
+		p.LongPrompt = &config.LongPromptPricing{AboveTokens: above, ModelPricing: config.ModelPricing{InputPer1M: 6, CachedPer1M: 0.6, CacheWritePer1M: 7.5, OutputPer1M: 30}}
+		return p
+	}
+	for _, tc := range []struct {
+		name    string
+		usage   llm.TokenUsage
+		pricing config.ModelPricing
+		want    float64
+	}{
+		// 10k at 3, 60k at 0.3, 30k at 3.75
+		{"its own price", usage, pricing, 0.03 + 0.018 + 0.1125},
+		{"without a price it is input", usage, config.ModelPricing{InputPer1M: 3, CachedPer1M: 0.3, OutputPer1M: 15}, 0.09 + 0.018 + 0.03},
+		{"a prompt at the limit of the short ones", usage, tiered(100_000), 0.03 + 0.018 + 0.1125},
+		{"a longer one costs more as a whole", usage, tiered(99_999), 2 * (0.03 + 0.018 + 0.1125)},
+		{"never more than the input holds", llm.TokenUsage{InputTokens: 100_000, CachedInputTokens: 60_000, CacheWriteTokens: 70_000}, pricing, 0.018 + 0.15},
+	} {
+		r, err := llm.NewRouter(map[string]llm.Client{"default": nil}, config.ModelsConfig{Main: config.ModelSpec{Model: "m"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.RecordUsage(config.ModelSpec{Model: "m", Pricing: tc.pricing}, tc.usage)
+		if sum := r.Summary(); math.Abs(sum.TotalCostUSD-tc.want) > 1e-9 || sum.InputTokens != 100_000 {
+			t.Errorf("%s: $%v for %d tokens, want $%v", tc.name, sum.TotalCostUSD, sum.InputTokens, tc.want)
+		}
+	}
 }
 
 func TestRouterEmbedRecordsEmbeddingUsage(t *testing.T) {
@@ -213,8 +260,8 @@ func TestRouterReconfigureSwapsClientsAndPreservesSummary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Main: %v", err)
 	}
-	if fc, ok := gotClient.(*fakeClient); !ok || fc.name != "new" {
-		t.Fatalf("client = %v, want new", gotClient)
+	if resp, err := gotClient.StreamChat(context.Background(), llm.ChatRequest{}, nil); err != nil || resp.Message.Content != "new" {
+		t.Fatalf("answer of client %q, %v; want new", resp.Message.Content, err)
 	}
 	if gotSpec.Model != "new-model" || gotSpec.ContextWindow != 128000 {
 		t.Fatalf("spec = %+v", gotSpec)

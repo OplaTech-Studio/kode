@@ -59,6 +59,22 @@ func New(worktreeRoot, kodeHome string) (*Guard, error) {
 	return g, nil
 }
 
+// NewEach builds a guard with that kodeHome for every one of dirs that is set.
+func NewEach(kodeHome string, dirs ...string) ([]*Guard, error) {
+	var guards []*Guard
+	for _, dir := range dirs {
+		if dir == "" {
+			continue
+		}
+		g, err := New(dir, kodeHome)
+		if err != nil {
+			return nil, err
+		}
+		guards = append(guards, g)
+	}
+	return guards, nil
+}
+
 // NewGuards builds the guards for worktreeRoot, one per kode home: kodeHome
 // first, then userHome/.kode when userHome is set and that is another existing
 // directory (a custom kode home leaves the default ~/.kode just as private).

@@ -371,6 +371,50 @@ INSERT INTO mem_relations_fts(rowid, subject, relation, object, detail)
 	SELECT rowid_pk, subject, relation, object, detail FROM mem_relations;
 `
 
+// migrationV10SessionNamesAndSearchSQL lets the user name a session and search
+// what was said in it. The messages get a key of their own, since the row ids
+// the search table refers to may change without one (VACUUM). The search
+// table keeps no second copy of the text, and leaves out what tools returned.
+// The tokenizer takes marks off letters, but the Vietnamese đ is one letter.
+const migrationV10SessionNamesAndSearchSQL = `
+ALTER TABLE sessions ADD COLUMN name TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE session_messages_keyed (
+	id           INTEGER PRIMARY KEY,
+	session_id   TEXT NOT NULL,
+	seq          INTEGER NOT NULL,
+	message_json TEXT NOT NULL,
+	created_at   TEXT NOT NULL,
+	UNIQUE (session_id, seq),
+	FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+);
+INSERT INTO session_messages_keyed (session_id, seq, message_json, created_at)
+	SELECT session_id, seq, message_json, created_at FROM session_messages
+	WHERE session_id IN (SELECT id FROM sessions) ORDER BY session_id, seq;
+DROP TABLE session_messages;
+ALTER TABLE session_messages_keyed RENAME TO session_messages;
+
+CREATE VIRTUAL TABLE session_messages_fts USING fts5(
+	content,
+	content = '',
+	contentless_delete = 1,
+	tokenize = 'unicode61 remove_diacritics 2'
+);
+INSERT INTO session_messages_fts(rowid, content)
+	SELECT id, replace(replace(json_extract(message_json, '$.content'), 'đ', 'd'), 'Đ', 'D') FROM session_messages
+	WHERE CASE WHEN json_valid(message_json) THEN json_extract(message_json, '$.role') IN ('user', 'assistant') END;
+
+CREATE TRIGGER trg_session_messages_ai AFTER INSERT ON session_messages
+WHEN json_extract(new.message_json, '$.role') IN ('user', 'assistant') BEGIN
+	INSERT INTO session_messages_fts(rowid, content)
+	VALUES (new.id, replace(replace(json_extract(new.message_json, '$.content'), 'đ', 'd'), 'Đ', 'D'));
+END;
+
+CREATE TRIGGER trg_session_messages_ad AFTER DELETE ON session_messages BEGIN
+	DELETE FROM session_messages_fts WHERE rowid = old.id;
+END;
+`
+
 // Migrations returns the immutable SQLite schema migrations owned by package memory
 // (starting at Version 3 after codeindex's Versions 1 and 2).
 func Migrations() []sqlite.Migration {
@@ -394,6 +438,11 @@ func Migrations() []sqlite.Migration {
 			Version: 9,
 			Name:    "memory_fts_all_diacritics",
 			SQL:     migrationV9MemoryDiacriticsSQL,
+		},
+		{
+			Version: 10,
+			Name:    "memory_session_names_and_search",
+			SQL:     migrationV10SessionNamesAndSearchSQL,
 		},
 	}
 }

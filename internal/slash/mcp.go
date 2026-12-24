@@ -19,10 +19,40 @@ type MCPController interface {
 	SetEnabled(ctx context.Context, name string, enabled bool) (string, error)
 	TrustServer(ctx context.Context, name string) (string, error)
 	UntrustServer(name string) (string, error)
+	Login(ctx context.Context, name string) (string, error)
+	Logout(name string) (string, error)
 	Notices() []string
+	Prompts() []mcp.PromptInfo
+	Prompt(ctx context.Context, command, args string) (string, error)
 }
 
-const mcpUsage = "usage: /mcp [tools <server> | reconnect [server] | enable <server> | disable <server> | trust <server> | untrust <server>]"
+// mcpPromptPrefix begins the command of every prompt of an MCP server.
+const mcpPromptPrefix = "mcp__"
+
+func (r *Router) mcpPromptSpecs() []CommandSpec {
+	if r.opts.MCP == nil {
+		return nil
+	}
+	var specs []CommandSpec
+	for _, p := range r.opts.MCP.Prompts() {
+		desc := p.Description
+		if desc == "" {
+			desc = "prompt of the MCP server " + p.Server
+		}
+		specs = append(specs, CommandSpec{Name: p.Command, ArgHint: p.Usage(), Description: desc, Project: p.Project})
+	}
+	return specs
+}
+
+func (r *Router) runMCPPrompt(ctx context.Context, name, args string) (Result, error) {
+	text, err := r.opts.MCP.Prompt(ctx, name, args)
+	if err != nil {
+		return Result{Handled: true}, err
+	}
+	return Result{Handled: true, Output: "prompt loaded from its MCP server", AgentPrompt: text}, nil
+}
+
+const mcpUsage = "usage: /mcp [tools <server> | reconnect [server] | enable <server> | disable <server> | trust <server> | untrust <server> | login <server> | logout <server>]"
 
 func (r *Router) handleMCP(ctx context.Context, args string) (string, error) {
 	if r.opts.MCP == nil {
@@ -39,46 +69,23 @@ func (r *Router) handleMCP(ctx context.Context, args string) (string, error) {
 
 	sub := strings.ToLower(fields[0])
 	rest := fields[1:]
+	if run := r.mcpServerCommand(ctx, sub); run != nil {
+		if len(rest) != 1 {
+			return "", fmt.Errorf("usage: /mcp %s <server>", sub)
+		}
+		return run(rest[0])
+	}
 	switch sub {
 	case "list", "status":
 		if len(rest) != 0 {
 			return "", errors.New(mcpUsage)
 		}
 		return r.mcpStatusText(), nil
-	case "tools":
-		if len(rest) != 1 {
-			return "", errors.New("usage: /mcp tools <server>")
-		}
-		return r.mcpServerToolsText(ctx, rest[0])
 	case "reconnect", "restart":
 		if len(rest) > 1 {
 			return "", errors.New("usage: /mcp reconnect [server]")
 		}
-		target := ""
-		if len(rest) == 1 {
-			target = rest[0]
-		}
-		return r.opts.MCP.Reconnect(ctx, target)
-	case "enable":
-		if len(rest) != 1 {
-			return "", errors.New("usage: /mcp enable <server>")
-		}
-		return r.opts.MCP.SetEnabled(ctx, rest[0], true)
-	case "disable":
-		if len(rest) != 1 {
-			return "", errors.New("usage: /mcp disable <server>")
-		}
-		return r.opts.MCP.SetEnabled(ctx, rest[0], false)
-	case "trust":
-		if len(rest) != 1 {
-			return "", errors.New("usage: /mcp trust <server>")
-		}
-		return r.opts.MCP.TrustServer(ctx, rest[0])
-	case "untrust", "revoke":
-		if len(rest) != 1 {
-			return "", errors.New("usage: /mcp untrust <server>")
-		}
-		return r.opts.MCP.UntrustServer(rest[0])
+		return r.opts.MCP.Reconnect(ctx, strings.Join(rest, ""))
 	default:
 		if len(fields) == 1 {
 			for _, st := range r.opts.MCP.Status() {
@@ -89,6 +96,27 @@ func (r *Router) handleMCP(ctx context.Context, args string) (string, error) {
 		}
 		return "", errors.New(mcpUsage)
 	}
+}
+
+// mcpServerCommand returns what the subcommand sub does to one named server, or
+// nil when it is not such a one.
+func (r *Router) mcpServerCommand(ctx context.Context, sub string) func(server string) (string, error) {
+	c := r.opts.MCP
+	switch sub {
+	case "tools":
+		return func(server string) (string, error) { return r.mcpServerToolsText(ctx, server) }
+	case "enable", "disable":
+		return func(server string) (string, error) { return c.SetEnabled(ctx, server, sub == "enable") }
+	case "trust":
+		return func(server string) (string, error) { return c.TrustServer(ctx, server) }
+	case "untrust", "revoke":
+		return c.UntrustServer
+	case "login", "auth":
+		return func(server string) (string, error) { return c.Login(ctx, server) }
+	case "logout":
+		return c.Logout
+	}
+	return nil
 }
 
 func (r *Router) mcpStatusText() string {
@@ -129,6 +157,9 @@ func (r *Router) mcpStatusText() string {
 			} else {
 				b.WriteString("\n    tools: 0")
 			}
+			if len(st.Prompts) > 0 {
+				_, _ = fmt.Fprintf(&b, "\n    prompts (%d): %s", len(st.Prompts), strings.Join(promptCommands(st.Prompts), ", "))
+			}
 			if st.Error != "" {
 				_, _ = fmt.Fprintf(&b, "\n    error: %s", ui.TermSafe(st.Error))
 			}
@@ -137,8 +168,16 @@ func (r *Router) mcpStatusText() string {
 	for _, n := range notices {
 		b.WriteString("\n  [warn] " + ui.TermSafe(n))
 	}
-	b.WriteString("\n(/mcp tools <server> · /mcp reconnect [server] · /mcp enable|disable <server> · /mcp trust|untrust <server>)")
+	b.WriteString("\n(/mcp tools <server> · /mcp reconnect [server] · /mcp enable|disable <server> · /mcp trust|untrust <server> · /mcp login|logout <server>)")
 	return b.String()
+}
+
+func promptCommands(prompts []mcp.PromptInfo) []string {
+	names := make([]string, len(prompts))
+	for i, p := range prompts {
+		names[i] = "/" + ui.TermSafe(p.Command)
+	}
+	return names
 }
 
 func (r *Router) mcpServerToolsText(ctx context.Context, serverName string) (string, error) {
@@ -167,11 +206,17 @@ func (r *Router) mcpServerToolsText(ctx context.Context, serverName string) (str
 	}
 	if len(toolList) == 0 {
 		b.WriteString("\n  tools:    none")
-		return b.String(), nil
+	} else {
+		_, _ = fmt.Fprintf(&b, "\n  tools (%d):", len(toolList))
 	}
-	_, _ = fmt.Fprintf(&b, "\n  tools (%d):", len(toolList))
 	for _, tl := range toolList {
 		_, _ = fmt.Fprintf(&b, "\n    %-28s  %s", ui.TermSafe(tl.ExposedName), ui.TermSafe(tl.Description))
+	}
+	if len(st.Prompts) > 0 {
+		_, _ = fmt.Fprintf(&b, "\n  prompts (%d):", len(st.Prompts))
+	}
+	for _, p := range st.Prompts {
+		_, _ = fmt.Fprintf(&b, "\n    %-28s  %s", ui.TermSafe(strings.TrimSpace("/"+p.Command+" "+p.Usage())), ui.TermSafe(p.Description))
 	}
 	return b.String(), nil
 }
@@ -251,6 +296,8 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 		actDisable
 		actTrust
 		actUntrust
+		actLogin
+		actLogout
 	)
 	type actionItem struct {
 		kind  actionKind
@@ -266,7 +313,7 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 	if st.Trust != mcp.TrustTrusted {
 		label := "Trust server"
 		if st.Trust == mcp.TrustToolsModified {
-			label = "Review and re-trust modified tool list"
+			label = "Review and re-trust the modified tools and prompts"
 		}
 		actions = append(actions, actionItem{kind: actTrust, label: label, note: ui.TermSafe(string(st.Trust))})
 	}
@@ -280,6 +327,15 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 	}
 	if st.Trust == mcp.TrustTrusted {
 		actions = append(actions, actionItem{kind: actUntrust, label: "Revoke trust", note: "disconnects and blocks calls"})
+	}
+
+	switch {
+	case !st.TakesSignIn || !st.Enabled || st.Trust != mcp.TrustTrusted:
+	case st.AuthSummary != "":
+		actions = append(actions, actionItem{kind: actLogin, label: "Sign in again", note: "with another account or for more access"},
+			actionItem{kind: actLogout, label: "Sign out", note: "deletes the tokens and disconnects"})
+	default:
+		actions = append(actions, actionItem{kind: actLogin, label: "Sign in", note: "opens the server's sign-in page in your browser"})
 	}
 
 	pickItems := make([]ui.PickItem, len(actions))
@@ -303,6 +359,10 @@ func (r *Router) pickMCPServerAction(ctx context.Context, st mcp.ServerStatus) (
 		return r.opts.MCP.TrustServer(ctx, st.Name)
 	case actUntrust:
 		return r.opts.MCP.UntrustServer(st.Name)
+	case actLogin:
+		return r.opts.MCP.Login(ctx, st.Name)
+	case actLogout:
+		return r.opts.MCP.Logout(st.Name)
 	default:
 		return r.mcpServerToolsText(ctx, st.Name)
 	}

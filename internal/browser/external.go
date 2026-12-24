@@ -66,7 +66,8 @@ type pausedRequest struct {
 	ResourceType string `json:"resourceType"`
 	FrameID      string `json:"frameId"`
 	Request      struct {
-		URL string `json:"url"`
+		URL    string `json:"url"`
+		Method string `json:"method"`
 	} `json:"request"`
 	ResponseStatusCode  int              `json:"responseStatusCode"`
 	ResponseStatusText  string           `json:"responseStatusText"`

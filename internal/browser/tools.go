@@ -26,8 +26,7 @@ func NewProvider(mgr *Manager) *Provider {
 	return &Provider{mgr: mgr}
 }
 
-// Tools returns browser_open, browser_snapshot, browser_click, browser_type,
-// browser_screenshot, browser_console, and browser_close.
+// Tools returns the browser_* tools.
 func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 	if p == nil || p.mgr == nil {
 		return nil, errors.New("browser tools require a manager")
@@ -37,6 +36,7 @@ func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 		&snapshotTool{mgr: p.mgr},
 		&clickTool{mgr: p.mgr},
 		&typeTool{mgr: p.mgr},
+		&actTool{mgr: p.mgr},
 		&screenshotTool{mgr: p.mgr},
 		&consoleTool{mgr: p.mgr},
 		&closeTool{mgr: p.mgr},
@@ -44,7 +44,8 @@ func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 }
 
 type openArgs struct {
-	URL string `json:"url"`
+	URL    string `json:"url"`
+	NewTab bool   `json:"new_tab,omitempty"`
 }
 
 type openTool struct{ mgr *Manager }
@@ -59,7 +60,8 @@ func (*openTool) Spec() llm.ToolSpec {
     "url": {
       "type": "string",
       "description": "Absolute HTTPS URL to open (HTTP is allowed only for loopback targets when allow_private is enabled)."
-    }
+    },
+    "new_tab": {"type": "boolean", "description": "Keep the current page open and use a new tab."}
   },
   "required": ["url"]
 }`),
@@ -86,7 +88,7 @@ func (t *openTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Call
 		return tools.CallOutput{Content: "browser_open: url is required", Summary: "missing url", IsError: true}, nil
 	}
 	ac := tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil)
-	return t.mgr.Open(ctx, ac, urlStr)
+	return t.mgr.Open(ctx, ac, urlStr, args.NewTab)
 }
 
 type snapshotTool struct{ mgr *Manager }
@@ -206,6 +208,49 @@ func (t *typeTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Call
 	return t.mgr.Type(ctx, ac, args.Ref, args.Text, args.Submit)
 }
 
+type actTool struct{ mgr *Manager }
+
+func (*actTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "browser_act",
+		Description: "Scroll, press a key, pick an option of a select list, hover, wait for text, go back or forward, reload, or resize the viewport on the open page, or change or close a tab.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "action": {"type": "string", "enum": ["scroll", "press_key", "select", "hover", "wait_for", "back", "forward", "reload", "resize", "tab", "close_tab"]},
+    "ref": {
+      "type": "string",
+      "description": "Element reference from the latest browser_snapshot: required for select and hover; scroll and press_key act on the page without it."
+    },
+    "value": {
+      "type": "string",
+      "description": "scroll: down (default), up, top or bottom. press_key: a key such as Escape or Control+a. select: the option's text. wait_for: the text. resize: such as 390x844. tab, close_tab: the tab number; tab without one lists the tabs."
+    }
+  },
+  "required": ["action"]
+}`),
+	}
+}
+
+func (*actTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a actArgs
+	_ = json.Unmarshal(raw, &a)
+	// Never include the value: a key or an option may be part of a secret.
+	what := strings.TrimSpace(ui.ClipOneLine(a.Action, 24) + " " + ui.ClipOneLine(a.Ref, 24))
+	if what == "" {
+		return tools.RiskExecShell, "browser_act"
+	}
+	return tools.RiskExecShell, "browser_act: " + what
+}
+
+func (t *actTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	args, argErr := decodeStrictArgs[actArgs](raw, "browser_act")
+	if argErr != nil {
+		return *argErr, nil
+	}
+	return t.mgr.Act(ctx, tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil), args)
+}
+
 type screenshotTool struct{ mgr *Manager }
 
 func (*screenshotTool) Spec() llm.ToolSpec {
@@ -233,8 +278,8 @@ type consoleTool struct{ mgr *Manager }
 func (*consoleTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "browser_console",
-		Description: "Read recent browser console messages, JavaScript exceptions, and failed network requests, tagged as untrusted external content.",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+		Description: "Read recent browser console messages, JavaScript exceptions, and failed network requests, or the requests of the page with their headers and bodies, tagged as untrusted external content.",
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"request":{"type":"string","description":"list, or the number of one in that list for its details"}}}`),
 	}
 }
 
@@ -243,11 +288,13 @@ func (*consoleTool) Risk(json.RawMessage) (tools.RiskLevel, string) {
 }
 
 func (t *consoleTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
-	if argErr := verifyEmptyArgs(raw, "browser_console"); argErr != nil {
+	args, argErr := decodeStrictArgs[struct {
+		Request string `json:"request"`
+	}](raw, "browser_console")
+	if argErr != nil {
 		return *argErr, nil
 	}
-	ac := tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil)
-	return t.mgr.Console(ctx, ac)
+	return t.mgr.Console(ctx, tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil), args.Request)
 }
 
 type closeTool struct{ mgr *Manager }
@@ -274,6 +321,9 @@ func (t *closeTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Cal
 
 func decodeStrictArgs[T any](raw json.RawMessage, toolName string) (T, *tools.CallOutput) {
 	var parsed T
+	if len(bytes.TrimSpace(raw)) == 0 {
+		raw = json.RawMessage("{}")
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&parsed); err != nil {
@@ -295,9 +345,6 @@ func decodeStrictArgs[T any](raw json.RawMessage, toolName string) (T, *tools.Ca
 }
 
 func verifyEmptyArgs(raw json.RawMessage, toolName string) *tools.CallOutput {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
 	_, errOut := decodeStrictArgs[struct{}](raw, toolName)
 	return errOut
 }

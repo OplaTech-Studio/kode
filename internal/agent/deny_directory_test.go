@@ -46,6 +46,7 @@ func TestReadRuleMatchingADirectoryCoversItsFiles(t *testing.T) {
 			perms = config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{tc.rule}}
 		}
 		auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+			Shell:  "zsh",
 			Config: perms, WorktreeRoot: root, HomeKodeDir: filepath.Join(root, "home"), SandboxAvailable: true,
 		})
 		if err != nil {

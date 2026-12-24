@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -36,6 +37,8 @@ func runInteractiveREPL(
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	pressed := new(atomic.Bool)
+	ctx = context.WithValue(ctx, interruptNote{}, pressed)
 
 	mascot := fileMascot{path: filepath.Join(instance.Workspace.HomeDir, "mascot.txt")}
 	tty := opts.Terminal
@@ -118,22 +121,7 @@ func runInteractiveREPL(
 		Placeholder: func() string {
 			return modeView(instance.Authorizer.Mode(), instance.Authorizer.SandboxAvailable()).placeholder
 		},
-		Commands: func() []ui.SlashItem {
-			if slashRouter == nil {
-				return nil
-			}
-			specs := slashRouter.Commands()
-			items := make([]ui.SlashItem, len(specs))
-			for i, s := range specs {
-				items[i] = ui.SlashItem{
-					Name:        s.Name,
-					ArgHint:     s.ArgHint,
-					Description: s.Description,
-					Project:     s.Project,
-				}
-			}
-			return items
-		},
+		Commands: func() []ui.SlashItem { return slashMenu(slashRouter) },
 	})
 
 	// A panic on any goroutine leaves the terminal as an open prompt or
@@ -260,18 +248,16 @@ func runInteractiveREPL(
 	if err := instance.attachTools(ctx, prompter, activity); err != nil {
 		return err
 	}
+	instance.footerChanged = editor.RefreshFooter
 	if instance.Tools != nil {
-		instance.Tools.SetOnBackgroundChange(func() {
-			if editor != nil {
-				editor.RefreshFooter()
-			}
-		})
+		instance.Tools.SetOnBackgroundChange(instance.footerChanged)
 	}
 
 	session, loop, err := instance.newAgentLoop(prompter, activityHooks(activity, "[sub-agent] "))
 	if err != nil {
 		return err
 	}
+	defer forgetBackgroundTasks(ctx, instance.Subagents)
 	activeSess := newActiveSession()
 	instance.Artifacts.SetSession(activeSess.currentID)
 	instance.Tools.SetSession(activeSess.currentID)
@@ -281,6 +267,9 @@ func runInteractiveREPL(
 		session: session, active: activeSess, now: nowFn,
 		runTerminal: runOnTerminal, openFile: instance.openWithSystem,
 	}
+	changes := newChangesUI(artifacts)
+	changes.prompter = loopPrompter{prompter, pressed}
+	loopCmd := &promptLoop{app: instance, editor: editor, renderer: renderer, active: activeSess, now: nowFn, terminal: tty.IsTerminal(), signals: opts.InterruptCh, pressed: pressed}
 	rewind := &rewindUI{
 		app: instance, prompter: prompter, session: session, active: activeSess,
 		onConversationRewound: func(prompt string) {
@@ -324,7 +313,7 @@ func runInteractiveREPL(
 		CopyText:      screenCopier(screen),
 		PinnedMemory:  instance.PinnedMemory,
 		Resumer:       resumer,
-		Picker:        prompter,
+		Picker:        loopPrompter{prompter, pressed},
 		TermWidth:     termWidth,
 		LSP:           instance.LSP,
 		Debug:         instance.DAP,
@@ -336,6 +325,7 @@ func runInteractiveREPL(
 		EditAgentFile: newAgentEditorRunner(instance, prompter, runOnTerminal, nil),
 		SandboxStatus: &sbStatus,
 		SecretEnv:     opts.SecretEnv,
+		ToolPacks:     instance.toolSelection.Summary(),
 		CheckSQLite: func(checkCtx context.Context) error {
 			_, err := instance.StateDB.DB(checkCtx)
 			return err
@@ -347,21 +337,14 @@ func runInteractiveREPL(
 			if setupErr != nil {
 				return "", setupErr
 			}
-			if !completed {
-				return "setup cancelled (no files changed)", nil
-			}
-			if slashRouter != nil {
+			if completed && slashRouter != nil {
 				slashRouter.SetConfig(instance.Config)
 			}
-			out := "✓ " + summary
-			for _, n := range notes {
-				out += "\n  [info] " + n
-			}
-			return out, nil
+			return setupOutcome(summary, notes, completed), nil
 		},
-		CheckKey: func(checkCtx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
-			return checkProviderKey(checkCtx, opts.KeyCheckTransport, baseURL, key)
-		},
+		CheckKey:    opts.checkKey,
+		ChatGPT:     instance.chatGPT,
+		OpenSignIn:  instance.openSignIn,
 		Reload:      func() (config.Config, error) { return instance.reloadProviders(opts) },
 		TUI:         tuiCtl,
 		MemoryGraph: instance.memoryGraphReader(),
@@ -371,28 +354,23 @@ func runInteractiveREPL(
 			}
 			return instance.RepoKeys.KeyOrEmpty(keyCtx)
 		},
-		GraphView: prompter,
-		Artifacts: artifacts.command,
-		Rewind:    rewind.command,
+		GraphView:    prompter,
+		Artifacts:    artifacts.command,
+		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export, Worktrees: changes.worktrees, Diff: changes.diff, Loop: loopCmd.command},
 	})
 
 	var lastEmptyCtrlC time.Time
 	ctxWarn := &contextWarning{}
 	turn := func(prompt string, images []llm.Image) {
-		// In classic mode the terminal stays in its normal mode during a
-		// turn, where ctrl+t would make the macOS kernel print its status
-		// line into the transcript; the key waits for the prompt instead.
-		if q, ok := tty.(interface{ QuietStatusKey() (func(), error) }); ok {
-			if restore, err := q.QuietStatusKey(); err == nil {
-				defer restore()
-			}
-		}
+		defer quietStatusKey(tty)()
 		blocks.reset()
 		if n := artifacts.deliverComments(ctx); n > 0 {
 			activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
 		}
 		if executeInteractiveChatTurn(ctx, instance, session, activeSess, loop, renderer, activity, blocks, ctxWarn, prompt, images, editor.TakeSendNow, opts.InterruptCh) {
 			renderer.BlankLine()
+		} else {
+			loopCmd.turnFailed()
 		}
 	}
 
@@ -410,7 +388,7 @@ func runInteractiveREPL(
 			return nil
 		default:
 		}
-		drainSignals(opts.InterruptCh)
+		loopCmd.lineDone()
 
 		var line string
 		var images []llm.Image
@@ -420,7 +398,7 @@ func runInteractiveREPL(
 			editor.Submit(promptForMode(instance.Authorizer.Mode()), line)
 		} else {
 			var readErr error
-			line, readErr = editor.ReadLine(ctx, promptForMode(instance.Authorizer.Mode()))
+			line, readErr = loopCmd.readLine(ctx, promptForMode(instance.Authorizer.Mode()))
 			if readErr != nil {
 				if errors.Is(readErr, io.EOF) || errors.Is(readErr, context.Canceled) {
 					return nil
@@ -451,7 +429,7 @@ func runInteractiveREPL(
 				}
 				return readErr
 			}
-			images = editor.TakeImages()
+			images = loopCmd.takeImages()
 			bash = editor.TakeBash()
 		}
 
@@ -470,10 +448,7 @@ func runInteractiveREPL(
 			continue
 		}
 
-		// Commands such as /mascot call the model, so Ctrl+C cancels them too.
-		slashCtx, stopSlash := withInterruptCancel(ctx, opts.InterruptCh)
-		slashRes, slashErr := slashRouter.Dispatch(slashCtx, trimmed)
-		stopSlash()
+		slashRes, slashErr := loopCmd.dispatch(ctx, slashRouter, trimmed)
 		if !slashRes.Handled {
 			expandedPrompt := line
 			var notices []tools.MentionNotice
@@ -496,7 +471,7 @@ func runInteractiveREPL(
 		// A command's result or error sits right under its line; Error
 		// keeps its own blank lines.
 		if slashErr != nil {
-			renderer.ErrorWithHint(slashErr.Error(), modelErrorHint(slashErr))
+			loopCmd.commandFailed(ctx, slashErr)
 			continue
 		}
 		out := slashRes.Output
@@ -527,6 +502,33 @@ func runInteractiveREPL(
 			instance.Files.Invalidate()
 		}
 	}
+}
+
+// quietStatusKey keeps ctrl+t for the next prompt and returns what undoes that.
+// In classic mode the terminal stays in its normal mode during a turn, where
+// the key would make the macOS kernel print its status line into the
+// transcript.
+func quietStatusKey(tty ui.Terminal) (restore func()) {
+	if q, ok := tty.(interface{ QuietStatusKey() (func(), error) }); ok {
+		if restore, err := q.QuietStatusKey(); err == nil {
+			return restore
+		}
+	}
+	return func() {}
+}
+
+// slashMenu lists the commands for the input box; router is nil until the
+// session is set up.
+func slashMenu(router *slash.Router) []ui.SlashItem {
+	if router == nil {
+		return nil
+	}
+	specs := router.Commands()
+	items := make([]ui.SlashItem, len(specs))
+	for i, s := range specs {
+		items[i] = ui.SlashItem{Name: s.Name, ArgHint: s.ArgHint, Description: s.Description, Project: s.Project}
+	}
+	return items
 }
 
 // startFullscreen reports whether an interactive session starts in the
@@ -648,13 +650,6 @@ func executeInteractiveChatTurn(
 ) (endBlank bool) {
 	turnCtx, stopTurn := withInterruptCancel(ctx, interruptCh)
 	defer stopTurn()
-	turnCtx = llm.WithRetryNotice(turnCtx, func(attempt, maxAttempts int, delay time.Duration, _ error) {
-		rounded := delay.Round(100 * time.Millisecond)
-		if rounded <= 0 {
-			rounded = 100 * time.Millisecond
-		}
-		activity.Detail(fmt.Sprintf("retrying in %s (%d/%d)", rounded, attempt, maxAttempts))
-	})
 
 	var streamMu sync.Mutex
 	var activeStream *ui.StreamSession
@@ -676,6 +671,14 @@ func executeInteractiveChatTurn(
 		}
 		return s.Finish()
 	}
+	turnCtx = llm.WithRetryNotice(turnCtx, func(attempt, maxAttempts int, delay time.Duration, _ error) {
+		_ = flushStream() // what the model thought on the failed try
+		rounded := delay.Round(100 * time.Millisecond)
+		if rounded <= 0 {
+			rounded = 100 * time.Millisecond
+		}
+		activity.Detail(fmt.Sprintf("retrying in %s (%d/%d)", rounded, attempt, maxAttempts))
+	})
 
 	hooks := activityHooks(activity, "")
 	startTool := hooks.OnToolStart
@@ -703,18 +706,20 @@ func executeInteractiveChatTurn(
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return flushStream()
 	}
+	instance.deliverTaskResults(session)
+	hooks.TakeUserMessages = instance.Subagents.TakeBackgroundResults
 	if sendNow != nil {
 		// Each message shows where it joins the conversation: after the
 		// step's tool lines, before the model's next reply.
 		hooks.TakeUserMessages = func() []string {
-			msgs := sendNow()
-			texts := make([]string, 0, len(msgs))
-			for _, m := range msgs {
+			texts := instance.Subagents.TakeBackgroundResults()
+			for _, m := range sendNow() {
 				if blocks.enter(blockPrompt) {
 					activity.Info("")
 				}
 				activity.UserMessage(m.Shown)
 				text := m.Text
+				instance.Authorizer.UserSaid(text)
 				if instance.Tools != nil {
 					exp := instance.Tools.ExpandMentions(turnCtx, text)
 					text = exp.Prompt
@@ -732,6 +737,7 @@ func executeInteractiveChatTurn(
 		}
 	}
 	endTurn := activeSess.beginTurn(instance, session)
+	instance.Authorizer.UserSaid(ui.TypedText(prompt))
 	outcome, err := loop.RunTurnWithImages(turnCtx, prompt, images, hooks)
 	endTurn()
 	activity.Finish()
@@ -804,6 +810,10 @@ func (w *contextWarning) check(pct int) string {
 	}
 }
 
+// interruptNote is the context key of an *atomic.Bool that withInterruptCancel
+// sets when it takes a signal, for a Ctrl+C that came too late to cancel.
+type interruptNote struct{}
+
 func withInterruptCancel(parent context.Context, interruptCh <-chan os.Signal) (context.Context, func()) {
 	turnCtx, cancel := context.WithCancel(parent)
 	if interruptCh == nil {
@@ -821,6 +831,9 @@ func withInterruptCancel(parent context.Context, interruptCh <-chan os.Signal) (
 		case <-turnCtx.Done():
 			return
 		case <-interruptCh:
+			if pressed, ok := parent.Value(interruptNote{}).(*atomic.Bool); ok {
+				pressed.Store(true)
+			}
 			cancel()
 		}
 	}()
@@ -832,15 +845,23 @@ func withInterruptCancel(parent context.Context, interruptCh <-chan os.Signal) (
 	}
 }
 
-func drainSignals(ch <-chan os.Signal) {
-	if ch == nil {
-		return
-	}
+// drainSignals drops the signals that wait in ch and reports whether there were
+// any.
+func drainSignals(ch <-chan os.Signal) (waited bool) {
 	for {
 		select {
 		case <-ch:
+			waited = true
 		default:
-			return
+			return waited
 		}
 	}
+}
+
+// setupOutcome is what /setup prints when it ends.
+func setupOutcome(summary string, notes []string, completed bool) string {
+	if !completed {
+		return "setup cancelled (no files changed)"
+	}
+	return strings.Join(append([]string{"✓ " + summary}, notes...), "\n  [info] ")
 }

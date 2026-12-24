@@ -126,7 +126,7 @@ func TestAllEightHookEventsFireOnceWithExpectedStdinPayloadsAndPreserveFrozenPre
 	}
 
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
-		Config:              cfg.Permissions,
+		Shell: "zsh", Config: cfg.Permissions,
 		WorktreeRoot:        ws.WorktreeRoot,
 		HomeKodeDir:         ws.HomeDir,
 		PermissionsFilePath: ws.PermissionsFilePath,
@@ -350,7 +350,7 @@ func TestBlockingSemanticsForUserPromptSubmitStopSubagentStopAndPreCompact(t *te
 		cfg := config.DefaultConfig()
 		cfg.Hooks = hooksCfg
 		auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
-			Config:              cfg.Permissions,
+			Shell: "zsh", Config: cfg.Permissions,
 			WorktreeRoot:        ws.WorktreeRoot,
 			HomeKodeDir:         ws.HomeDir,
 			PermissionsFilePath: ws.PermissionsFilePath,

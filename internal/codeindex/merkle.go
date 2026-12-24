@@ -369,7 +369,8 @@ func countLinesBytes(data []byte) int {
 	return n
 }
 
-// DetectLanguage classifies a file path into kode's Tree-sitter grammar names.
+// DetectLanguage names the language of a file by its extension: "text" when
+// kode extracts no declarations from it.
 func DetectLanguage(slashPath string) string {
 	ext := strings.ToLower(path.Ext(slashPath))
 	switch ext {
@@ -389,6 +390,24 @@ func DetectLanguage(slashPath string) string {
 		return "sql"
 	case ".sh", ".bash", ".zsh":
 		return "bash"
+	case ".java":
+		return "java"
+	case ".c", ".h":
+		return "c"
+	case ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx":
+		return "cpp"
+	case ".cs":
+		return "csharp"
+	case ".kt", ".kts":
+		return "kotlin"
+	case ".swift":
+		return "swift"
+	case ".php":
+		return "php"
+	case ".rb", ".rake":
+		return "ruby"
+	case ".tf", ".hcl":
+		return "hcl"
 	default:
 		return "text"
 	}

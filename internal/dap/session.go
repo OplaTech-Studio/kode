@@ -3,6 +3,7 @@ package dap
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -10,14 +11,8 @@ import (
 
 // StopTool handles the debug_stop tool call.
 func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
-	if m == nil {
-		return errorOutput("debugger manager is not initialized"), nil
-	}
-	if denied := m.checkModeAllowed(ctx, "debug_stop"); denied != nil {
+	if denied := m.refusal(ctx, "debug_stop"); denied != nil {
 		return *denied, nil
-	}
-	if m.disabled != "" {
-		return errorOutput(m.disabled), nil
 	}
 
 	m.opMu.Lock()
@@ -32,7 +27,7 @@ func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
 		rt = cur.client.settledState(ctx)
 	}
 
-	sess := m.stopCurrent()
+	sess, err := m.stopCurrent()
 	if sess == nil {
 		return tools.CallOutput{
 			Content: "no active debug session",
@@ -40,6 +35,12 @@ func (m *Manager) StopTool(ctx context.Context) (tools.CallOutput, error) {
 		}, nil
 	}
 	body := "debug session stopped and debuggee process group terminated"
+	if sess.adapter.Attach {
+		body = "detached from process " + sess.target
+		if err != nil {
+			body = fmt.Sprintf("debugger stopped, but it did not confirm that it let go of process %s, which may have ended: %s", sess.target, sanitizeInline(err.Error(), 200))
+		}
+	}
 	if rt.Terminated || rt.Exited {
 		body = "debug session stopped: " + howItEnded(rt)
 	}
@@ -58,19 +59,19 @@ func (m *Manager) Stop(_ context.Context) (bool, error) {
 	}
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	return m.stopCurrent() != nil, nil
+	sess, _ := m.stopCurrent()
+	return sess != nil, nil
 }
 
-// stopCurrent tears down the active session, if any, and returns it. The caller
-// holds opMu.
-func (m *Manager) stopCurrent() *activeSession {
+// stopCurrent tears down the active session, if any, and returns it with the
+// error of teardownSession. The caller holds opMu.
+func (m *Manager) stopCurrent() (*activeSession, error) {
 	m.mu.Lock()
 	sess := m.detachSessionLocked()
 	m.mu.Unlock()
 
 	m.publishPause(ui.DebugPauseState{})
-	m.teardownSession(sess)
-	return sess
+	return sess, m.teardownSession(sess)
 }
 
 func (m *Manager) requirePausedSession(ctx context.Context) (*activeSession, int, *tools.CallOutput) {
@@ -134,6 +135,12 @@ func (m *Manager) resume(ctx context.Context, sess *activeSession, tool, action 
 // finishSession tears down a session whose target has ended and returns how it
 // ended, after label, with the output it printed.
 func (m *Manager) finishSession(sess *activeSession, rt RuntimeState, label string) tools.CallOutput {
+	if sess.root != nil {
+		// The first session ends last, after the rest of the output.
+		waitCtx, cancel := context.WithTimeout(sess.procCtx, time.Second)
+		_, _ = sess.root.WaitStateSince(waitCtx, 0)
+		cancel()
+	}
 	m.cleanupFinishedSession(sess)
 	summary := "exited"
 	if rt.Exited {
@@ -162,5 +169,5 @@ func (m *Manager) cleanupFinishedSession(sess *activeSession) {
 	if current {
 		m.publishPause(ui.DebugPauseState{})
 	}
-	m.teardownSession(sess)
+	_ = m.teardownSession(sess)
 }

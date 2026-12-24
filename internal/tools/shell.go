@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -60,13 +61,6 @@ func (t *shellTool) Spec() llm.ToolSpec {
   "required": ["command"]
 }`),
 	}
-}
-
-// modelShellArgs runs the model's command in zsh. The policy judged it as
-// written, so zsh reads no startup files and no "=cmd" turns a word into a
-// program path.
-func modelShellArgs(cmd string) []string {
-	return []string{"-f", "-o", "NO_EQUALS", "-c", cmd}
 }
 
 // backgroundReason is the approval reason for run_in_background, worded as
@@ -160,9 +154,9 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	}
 
 	if plan.Decision == agent.DecisionAsk {
-		if t.state.approver == nil || !t.state.approver.CanAnswer() {
+		if !ui.CanAsk(ctx, t.state.approver) {
 			return CallOutput{
-				Content: fmt.Sprintf("command requires interactive approval (%s) and no one can approve in -p mode. "+
+				Content: fmt.Sprintf("command requires interactive approval (%s) and no one can approve it here. "+
 					"Retry with a form that runs without approval: commands already run in the workspace root, "+
 					"so run verification directly (for example `go test ./...`); `cd <dir-inside-workspace> && ...`, "+
 					"pipes to head/tail and `2>&1` are allowed. Avoid redirection to files, background operators, "+
@@ -228,18 +222,12 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 			Env:  childEnv,
 		}
 	} else {
-		spec = procgroup.Spec{
-			Path: "zsh",
-			Args: modelShellArgs(cmdStr),
-			Dir:  t.state.ws.WorktreeRoot,
-			Env:  childEnv,
-		}
+		spec = procgroup.DefaultShell().Spec(cmdStr, t.state.ws.WorktreeRoot, childEnv)
 	}
 
 	var policy *sandbox.Policy
 	if t.state.sandboxStatus.Available {
-		p := sandbox.DefaultPolicy(t.state.ws, plan.NeedsNetwork)
-		policy = &p
+		policy = t.state.sandboxPolicy(plan.NeedsNetwork)
 	}
 
 	if args.RunInBackground {
@@ -283,7 +271,26 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	return out, nil
+	return explainSignIn(out, cmdStr, policy), nil
+}
+
+// signInCommand matches commands that use a sign-in of the user, which the
+// sandbox hides (DefaultPolicy), and signInFailure what they print without one:
+// the exit code is that of the last command, such as the tail in "git push 2>&1
+// | tail". They only choose when to add signInNote.
+var (
+	signInCommand = regexp.MustCompile(`\b(gh|glab|ssh|scp|sftp)\s|\bgit\b(?:[^|;&\n]|\\\n)*\s(push|pull|fetch|clone|ls-remote|(?:remote|submodule)\b[^|;&\n]*\supdate)\b`)
+	signInFailure = regexp.MustCompile(`(?i)permission denied \(|host key verification failed|could not read (?:username|password)|authentication failed|\b(?:gh|glab) auth login\b`)
+)
+
+const signInNote = "[Your commands cannot read the user's SSH keys and GitHub or git sign-ins. If the command failed for that, " +
+	"do not try again: ask the user to send it as a command of their own, on a line that starts with \"!\".]"
+
+func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
+	if policy != nil && signInCommand.MatchString(command) && (out.IsError || signInFailure.MatchString(out.Content)) {
+		out.Content += "\n" + signInNote
+	}
+	return out
 }
 
 // persistOffer is the prefixes an approval dialog offers to stop asking about.
@@ -319,17 +326,14 @@ type UserCommand struct {
 // keystrokes reach it, never the model, so it runs as their own shell would:
 // no permission rules, no prompt, no OS sandbox, and the environment kode was
 // started with minus kode's own API keys (config.UserShellEnv). It keeps the
-// bash tool's process handling: zsh in its own process group in the
+// bash tool's process handling: the same shell in its own process group in the
 // session's worktree, stdin from /dev/null, the default timeout, the output
 // caps and truncation. When ctx ends first, the process group is killed and
 // ctx's error comes back with what it printed so far.
 func (r *Registry) RunUserCommand(ctx context.Context, cmd string) (UserCommand, error) {
-	t, _ := r.Get("bash")
-	sh, ok := t.(*shellTool)
-	if !ok {
-		return UserCommand{}, errors.New("bash mode needs the bash tool")
-	}
-	return sh.runUser(ctx, cmd, r.truncator)
+	// Not the registered tool: taking bash away from the model leaves the
+	// user's own commands alone.
+	return (&shellTool{state: r.fsState}).runUser(ctx, cmd, r.truncator)
 }
 
 func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator) (UserCommand, error) {
@@ -340,7 +344,7 @@ func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator
 	runCtx, cancel := context.WithTimeout(ctx, defaultShellTimeout)
 	defer cancel()
 	res, err := t.state.runner(runCtx, procgroup.Spec{
-		Path: "zsh",
+		Path: procgroup.DefaultShell().Name,
 		Args: []string{"-c", cmdStr},
 		Dir:  t.state.ws.WorktreeRoot,
 		Env:  config.UserShellEnv(t.state.cfg),

@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -40,6 +41,15 @@ type Router struct {
 	mu      sync.RWMutex
 	models  config.ModelsConfig
 	summary UsageSummary
+	// spendCap is the most to spend in USD, 0 for no cap; unmetered is set once
+	// a response under a cap came without usage.
+	spendCap  float64
+	unmetered bool
+	// failed are the main models FailOver replaced since the user last chose
+	// one, which is first.
+	failed     map[string]bool
+	first      config.ModelSpec
+	onFailOver func(from, to config.ModelSpec, why error)
 }
 
 // NewRouter constructs a Router from named provider clients and model bindings.
@@ -61,7 +71,7 @@ func NewRouter(clients map[string]Client, models config.ModelsConfig) (*Router, 
 func (r *Router) Main() (Client, config.ModelSpec, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.resolveLocked(r.models.Main, true)
+	return r.chatLocked(r.models.Main)
 }
 
 // Fast returns the fast/cheap sub-agent client and model spec, falling back to Main when unset.
@@ -72,7 +82,7 @@ func (r *Router) Fast() (Client, config.ModelSpec, error) {
 	if strings.TrimSpace(spec.Model) == "" {
 		spec = r.models.Main
 	}
-	return r.resolveLocked(spec, true)
+	return r.chatLocked(spec)
 }
 
 // Compact returns the compaction client and model spec, defaulting to Main when unset.
@@ -83,7 +93,7 @@ func (r *Router) Compact() (Client, config.ModelSpec, error) {
 	if strings.TrimSpace(spec.Model) == "" {
 		spec = r.models.Main
 	}
-	return r.resolveLocked(spec, true)
+	return r.chatLocked(spec)
 }
 
 // Choice resolves a model name listed in models.choices to its configured
@@ -96,7 +106,7 @@ func (r *Router) Choice(modelName string) (Client, config.ModelSpec, error) {
 		return nil, config.ModelSpec{}, fmt.Errorf("model %q is not listed in models.choices", modelName)
 	}
 	choice.Vision = false
-	return r.resolveLocked(choice, true)
+	return r.chatLocked(choice)
 }
 
 // Embedding returns the optional embedding client and model spec.
@@ -108,7 +118,7 @@ func (r *Router) Embedding() (client Client, spec config.ModelSpec, configured b
 	if strings.TrimSpace(spec.Model) == "" {
 		return nil, config.ModelSpec{}, false, nil
 	}
-	c, resolved, err := r.resolveLocked(spec, true)
+	c, resolved, err := resolveFrom(r.clients, spec)
 	if err != nil {
 		return nil, config.ModelSpec{}, false, err
 	}
@@ -122,7 +132,7 @@ func (r *Router) Reconfigure(clients map[string]Client, models config.ModelsConf
 		return errors.New("llm router requires at least one provider client")
 	}
 	nextClients := maps.Clone(clients)
-	if _, _, err := resolveFrom(nextClients, models.Main, true); err != nil {
+	if _, _, err := resolveFrom(nextClients, models.Main); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -161,7 +171,7 @@ func (r *Router) recordEmbeddingUsage(spec config.ModelSpec, usage TokenUsage) {
 	defer r.mu.Unlock()
 	r.summary.EmbeddingTokens += in
 	switch {
-	case usage.HasReportedCost:
+	case usage.costIsReported(spec.Pricing):
 		r.summary.TotalCostUSD += usage.ReportedCostUSD
 		r.summary.HasCostUSD = true
 	case spec.Pricing.InputPer1M > 0:
@@ -212,8 +222,16 @@ func (r *Router) SelectMain(modelName, effort string) (spec config.ModelSpec, li
 	if _, ok := r.clients[providerOrDefault(next.Provider)]; !ok {
 		return config.ModelSpec{}, listed, fmt.Errorf("provider %q for %s is not configured", providerOrDefault(next.Provider), next.Model)
 	}
-	r.models.Main = next
+	r.chooseMainLocked(next)
 	return next, listed, nil
+}
+
+// chooseMainLocked makes the user's choice the main model. The fallbacks stay,
+// and those that failed before may be tried again.
+func (r *Router) chooseMainLocked(spec config.ModelSpec) {
+	spec.Fallbacks = r.models.Main.Fallbacks
+	r.models.Main = spec
+	r.failed = nil
 }
 
 // SetMain switches the main model to spec, a model the caller already knows
@@ -231,7 +249,7 @@ func (r *Router) SetMain(spec config.ModelSpec) error {
 	if _, ok := r.clients[providerOrDefault(spec.Provider)]; !ok {
 		return fmt.Errorf("provider %q for %s is not configured", providerOrDefault(spec.Provider), spec.Model)
 	}
-	r.models.Main = spec
+	r.chooseMainLocked(spec)
 	return nil
 }
 
@@ -280,10 +298,18 @@ func (r *Router) ModelsSnapshot() config.ModelsConfig {
 	return r.models
 }
 
+// costIsReported reports whether to count the cost the provider names. A cost
+// of 0 for a model the user has a price for only says that the provider does
+// not bill it itself, as with a key of the user's own behind a gateway.
+func (u TokenUsage) costIsReported(p config.ModelPricing) bool {
+	return u.HasReportedCost && (u.ReportedCostUSD > 0 || p.InputPer1M <= 0 && p.OutputPer1M <= 0)
+}
+
 // RecordUsage updates cumulative session token and cost counters.
 func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 	in := max(0, usage.InputTokens)
 	cached := min(max(0, usage.CachedInputTokens), in)
+	written := min(max(0, usage.CacheWriteTokens), in-cached)
 	out := max(0, usage.OutputTokens)
 
 	r.mu.Lock()
@@ -297,17 +323,18 @@ func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 	r.summary.CachedInputTokens += cached
 	r.summary.OutputTokens += out
 
-	if usage.HasReportedCost {
+	if usage.costIsReported(spec.Pricing) {
 		r.summary.TotalCostUSD += usage.ReportedCostUSD
 		r.summary.HasCostUSD = true
 		return
 	}
 
-	p := spec.Pricing
+	p := spec.Pricing.For(in)
 	if p.InputPer1M > 0 || p.CachedPer1M > 0 || p.OutputPer1M > 0 {
-		uncached := in - cached
+		uncached := in - cached - written
 		turnCost := (float64(uncached)*p.InputPer1M +
-			float64(cached)*p.CachedPer1M +
+			float64(cached)*cmp.Or(p.CachedPer1M, p.InputPer1M) +
+			float64(written)*cmp.Or(p.CacheWritePer1M, p.InputPer1M) +
 			float64(out)*p.OutputPer1M) / 1_000_000.0
 		r.summary.TotalCostUSD += turnCost
 		r.summary.HasCostUSD = true
@@ -321,12 +348,17 @@ func (r *Router) Summary() UsageSummary {
 	return r.summary
 }
 
-func (r *Router) resolveLocked(spec config.ModelSpec, requireModel bool) (Client, config.ModelSpec, error) {
-	return resolveFrom(r.clients, spec, requireModel)
+// chatLocked resolves a model for chat requests, which the spend cap covers.
+func (r *Router) chatLocked(spec config.ModelSpec) (Client, config.ModelSpec, error) {
+	client, spec, err := resolveFrom(r.clients, spec)
+	if err != nil {
+		return nil, config.ModelSpec{}, err
+	}
+	return r.meteredLocked(client, spec)
 }
 
-func resolveFrom(clients map[string]Client, spec config.ModelSpec, requireModel bool) (Client, config.ModelSpec, error) {
-	if requireModel && strings.TrimSpace(spec.Model) == "" {
+func resolveFrom(clients map[string]Client, spec config.ModelSpec) (Client, config.ModelSpec, error) {
+	if strings.TrimSpace(spec.Model) == "" {
 		return nil, config.ModelSpec{}, errors.New("model name is empty")
 	}
 	prov := spec.Provider

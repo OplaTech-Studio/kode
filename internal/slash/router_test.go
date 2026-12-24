@@ -23,7 +23,7 @@ type fakeSession struct {
 	cleared int
 }
 
-func (f *fakeSession) ClearHistory() { f.cleared++ }
+func (f *fakeSession) ClearHistory(context.Context) { f.cleared++ }
 
 func newTestLLMRouter(t *testing.T, withPricing bool) *llm.Router {
 	t.Helper()
@@ -241,7 +241,7 @@ func TestDoctorDiagnosticsWithoutExternalBinaries(t *testing.T) {
 		"[warn] home permissions", // 0755 on kode-home should warn to tighten to 0700
 		"[ok] provider default",
 		"[ok] sqlite",
-		"[ok] tool zsh",
+		"[ok] shell zsh: /usr/bin/zsh",
 		"[ok] lsp gopls: /usr/bin/gopls",
 		"[info] lsp rust-analyzer: not found in PATH",
 		"rg",
@@ -432,6 +432,29 @@ func TestDoctorSandboxReportAndPermissionsCommand(t *testing.T) {
 	}
 }
 
+func TestDoctorShowsToolPacks(t *testing.T) {
+	t.Parallel()
+
+	for packs, want := range map[string]string{
+		"core, web; off: browser": "[ok] tool packs: core, web; off: browser",
+		"":                        "",
+	} {
+		sr := slash.NewRouter(slash.Options{
+			Models:    newTestLLMRouter(t, false),
+			Session:   &fakeSession{},
+			ToolPacks: packs,
+			LookPath:  func(string) (string, error) { return "", errors.New("not found") },
+		})
+		res, err := sr.Dispatch(context.Background(), "/doctor")
+		if err != nil {
+			t.Fatalf("/doctor: %v", err)
+		}
+		if want == "" && strings.Contains(res.Output, "tool packs") || !strings.Contains(res.Output, want) {
+			t.Errorf("packs %q: want %q in:\n%s", packs, want, res.Output)
+		}
+	}
+}
+
 func TestDoctorReportsSecretsInKodesEnvironment(t *testing.T) {
 	t.Parallel()
 
@@ -603,8 +626,30 @@ func TestDoctorReportsCodeIndexStatus(t *testing.T) {
 }
 
 type fakeResumer struct {
-	list   []memory.SessionSummary
-	lastID string
+	list    []memory.SessionSummary
+	found   []memory.SessionMatch
+	words   string
+	lastID  string
+	removed string
+}
+
+func (f *fakeResumer) Search(_ context.Context, words string) ([]memory.SessionMatch, error) {
+	f.words = words
+	return f.found, nil
+}
+
+func (f *fakeResumer) Find(_ context.Context, selector string) (memory.SessionSummary, error) {
+	for _, s := range f.list {
+		if s.ID == selector {
+			return s, nil
+		}
+	}
+	return memory.SessionSummary{}, memory.ErrSessionNotFound
+}
+
+func (f *fakeResumer) Remove(_ context.Context, id string) error {
+	f.removed = id
+	return nil
 }
 
 func (f *fakeResumer) List(_ context.Context) ([]memory.SessionSummary, error) {
@@ -674,6 +719,9 @@ type fakePicker struct {
 	err       error
 	title     string
 	items     []ui.PickItem
+	yes       bool   // the answer to Confirm
+	line      string // the answer to AskLine
+	question  string
 }
 
 func (f *fakePicker) CanAnswer() bool { return f.canAnswer }
@@ -688,10 +736,13 @@ func (f *fakePicker) PickKey(_ context.Context, title string, items []ui.PickIte
 	return f.idx, 0, f.ok, f.err
 }
 
-func (f *fakePicker) Confirm(context.Context, string) (bool, error) { return false, f.err }
+func (f *fakePicker) Confirm(_ context.Context, question string) (bool, error) {
+	f.question = question
+	return f.yes, f.err
+}
 
 func (f *fakePicker) AskLine(context.Context, string, string) (string, bool, error) {
-	return "", false, f.err
+	return f.line, f.line != "", f.err
 }
 
 func (f *fakePicker) AskSecret(context.Context, string) (config.Secret, bool, error) {
@@ -802,7 +853,7 @@ func TestSlashHelpWrapsDescriptionsToTheTerminal(t *testing.T) {
 			t.Errorf("line longer than 55 columns: %q", ln)
 		}
 	}
-	if !strings.Contains(res.Output, "\n  /resume [id|#|latest]") {
+	if !strings.Contains(res.Output, "\n  /rewind [turn]") {
 		t.Errorf("/help rows changed shape:\n%s", res.Output)
 	}
 }
@@ -1039,10 +1090,10 @@ func TestSlashRouterRewindCommand(t *testing.T) {
 	sr := slash.NewRouter(slash.Options{
 		Models:  newTestLLMRouter(t, true),
 		Session: &fakeSession{},
-		Rewind: func(_ context.Context, args string) (string, error) {
+		Conversation: slash.ConversationCommands{Rewind: func(_ context.Context, args string) (string, error) {
 			gotArgs = args
 			return "rewound turn " + args, nil
-		},
+		}},
 	})
 	help, err := sr.Dispatch(context.Background(), "/help")
 	if err != nil || !strings.Contains(help.Output, "/rewind") || !strings.Contains(help.Output, "esc esc") {

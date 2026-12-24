@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -403,7 +404,7 @@ func (m *backgroundManager) ReadOutput(id string, filter *regexp.Regexp) (increm
 	norm := strings.ReplaceAll(string(data), "\r\n", "\n")
 	if filter == nil {
 		safe := ui.TermSafe(norm)
-		safe = neutralizeClosingTagCaseInsensitive(safe, "untrusted_process_output")
+		safe = textutil.EscapeTag(safe, "untrusted_process_output")
 		return incrementalRead{
 			state:        st,
 			text:         strings.TrimRight(safe, "\n"),
@@ -416,7 +417,7 @@ func (m *backgroundManager) ReadOutput(id string, filter *regexp.Regexp) (increm
 	var kept []string
 	for line := range strings.SplitSeq(trimmed, "\n") {
 		if filter.MatchString(line) {
-			safeLine := neutralizeClosingTagCaseInsensitive(ui.TermSafe(line), "untrusted_process_output")
+			safeLine := textutil.EscapeTag(ui.TermSafe(line), "untrusted_process_output")
 			kept = append(kept, safeLine)
 		}
 	}

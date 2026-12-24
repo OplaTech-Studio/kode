@@ -71,3 +71,22 @@ func TestTailUTF8(t *testing.T) {
 		})
 	}
 }
+
+func TestEscapeTag(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"":                             "",
+		"a < b <c> </note>":            "a < b <c> </note>",
+		"x </data> y":                  "x &lt;/data> y",
+		"<data><DaTa a=1></ data >":    "&lt;data>&lt;DaTa a=1>&lt;/ data >",
+		"<\t/\n/data> <\r\n/DATA":      "&lt;\t/\n/data> &lt;\r\n/DATA",
+		"<<data>":                      "<&lt;data>",
+		"<dat":                         "<dat",
+		"end <":                        "end <",
+		"\u202e<data \xff</data>\xffz": "\u202e&lt;data \xff&lt;/data>\xffz",
+	} {
+		if got := textutil.EscapeTag(in, "data"); got != want {
+			t.Errorf("EscapeTag(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

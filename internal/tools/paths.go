@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 )
 
 const kodeHomeBlockedMsg = "access to kode configuration directory (~/.kode) is blocked"
@@ -28,11 +30,128 @@ func newPathGuards(ws config.WorkspacePaths) ([]*pathguard.Guard, error) {
 	return guards, nil
 }
 
+// addedDir is a directory the user added to the worktree. The tools name its
+// files by their absolute path, and those of the worktree relative to it.
+type addedDir struct {
+	dir    string // canonical
+	root   *os.Root
+	guards []*pathguard.Guard
+}
+
+func openAddedDirs(ws config.WorkspacePaths) (added []addedDir, err error) {
+	defer func() {
+		if err != nil {
+			for _, d := range added {
+				_ = d.root.Close()
+			}
+		}
+	}()
+	for _, dir := range ws.AddedDirs {
+		guards, err := pathguard.NewGuards(dir, ws.HomeDir, ws.UserHomeDir)
+		if err != nil {
+			return added, fmt.Errorf("tools: %w", err)
+		}
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return added, fmt.Errorf("tools: open added directory: %w", err)
+		}
+		added = append(added, addedDir{dir, root, guards})
+	}
+	return added, nil
+}
+
+// sandboxPolicy is the policy of the model's commands and of hooks on the files
+// it edits, which may write in the added directories too.
+func (s *sharedFSState) sandboxPolicy(allowNetwork bool) *sandbox.Policy {
+	p := sandbox.DefaultPolicy(s.ws, allowNetwork)
+	p.AddedDirs = s.ws.AddedDirs
+	return &p
+}
+
+// AddedRoots returns the open added directories by their canonical path. They
+// are closed with the registry.
+func (r *Registry) AddedRoots() map[string]*os.Root {
+	roots := make(map[string]*os.Root)
+	for _, d := range r.fsState.added {
+		roots[d.dir] = d.root
+	}
+	return roots
+}
+
+// addedDirOf returns the added directory that a file name belongs to, or nil.
+func (s *sharedFSState) addedDirOf(name string) *addedDir {
+	for i, d := range s.added {
+		if _, ok := pathguard.LexicalRel(d.dir, name); ok {
+			return &s.added[i]
+		}
+	}
+	return nil
+}
+
+// at returns the open directory that holds the file called name, and its path
+// there. A name outside of every one is refused by the *os.Root it is used on.
+func (s *sharedFSState) at(name string) (root *os.Root, rel string) {
+	if d := s.addedDirOf(name); d != nil {
+		rel, _ = pathguard.LexicalRel(d.dir, name)
+		return d.root, rel
+	}
+	return s.wsRoot, name
+}
+
+// fileName returns the name of the file at p, which is relative to the
+// worktree unless absolute. It is false for one outside the workspace. The
+// cleaned path counts, since that is what *os.Root opens; a check of where it
+// lands has to follow.
+func (s *sharedFSState) fileName(p string) (string, bool) {
+	p = filepath.Clean(p)
+	if filepath.IsLocal(p) {
+		return p, true
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(s.ws.WorktreeRoot, p)
+	}
+	if rel, ok := s.worktreeRel(p); ok {
+		return rel, true
+	}
+	if len(s.added) == 0 {
+		return "", false
+	}
+	for _, spelled := range append([]string{p}, canonicalNames(p)...) {
+		if s.addedDirOf(spelled) != nil {
+			return spelled, true
+		}
+	}
+	return "", false
+}
+
+// canonicalNames returns the absolute path p with the links above its last
+// component followed, so that a link still is one, and with all of them.
+func canonicalNames(p string) []string {
+	return []string{filepath.Join(canonicalOrClean(filepath.Dir(p)), filepath.Base(p)), canonicalOrClean(p)}
+}
+
+func (s *sharedFSState) lstat(name string) (os.FileInfo, error) {
+	root, rel := s.at(name)
+	return root.Lstat(rel)
+}
+
+// isWholeDir reports whether name is the worktree or an added directory.
+func (s *sharedFSState) isWholeDir(name string) bool {
+	_, rel := s.at(name)
+	return rel == "."
+}
+
 // locate classifies p (relative to the worktree unless absolute) by file
-// identity, counting it as kode home when any guarded home contains it.
+// identity, from the added directory it names or else the worktree: that one
+// is the InWorktree of the result. It counts as kode home when any guarded
+// home contains it.
 func (s *sharedFSState) locate(p string) (pathguard.Location, error) {
+	guards := s.guards
+	if d := s.addedDirOf(p); d != nil {
+		guards = d.guards
+	}
 	var loc pathguard.Location
-	for i, g := range s.guards {
+	for i, g := range guards {
 		l, err := g.Locate(p)
 		if err != nil {
 			return pathguard.Location{}, err
@@ -75,18 +194,50 @@ func (s *sharedFSState) checkReadable(p string) (pathguard.Location, *CallOutput
 // checkWritable refuses rel (relative to the worktree) when it lands in kode
 // home, in the worktree's git metadata, or outside the worktree.
 func (s *sharedFSState) checkWritable(rel string) *CallOutput {
+	if _, err := s.locateWritable(rel); err != nil {
+		return &CallOutput{Content: err.Error(), IsError: true}
+	}
+	return nil
+}
+
+func (s *sharedFSState) locateWritable(rel string) (pathguard.Location, error) {
 	loc, err := s.locate(rel)
 	switch {
 	case err != nil:
-		return &CallOutput{Content: fmt.Sprintf("%s: %v", rel, err), IsError: true}
+		return loc, fmt.Errorf("%s: %w", rel, err)
 	case loc.InKodeHome:
-		return &CallOutput{Content: "writes to ~/.kode are blocked", IsError: true}
+		return loc, errors.New("writes to ~/.kode are blocked")
 	case loc.InGitMetadata || hasGitComponent(rel):
-		return &CallOutput{Content: "writes inside .git metadata are blocked", IsError: true}
+		return loc, errors.New("writes inside .git metadata are blocked")
 	case !loc.InWorktree:
-		return &CallOutput{Content: fmt.Sprintf("path %s is outside workspace root %s", rel, s.ws.WorktreeRoot), IsError: true}
+		return loc, fmt.Errorf("path %s is outside workspace root %s", rel, s.ws.WorktreeRoot)
 	}
-	return nil
+	return loc, nil
+}
+
+// openWritableDir opens a workspace directory to change a file in it. The path
+// was checked before, but a command left running can put a symlink in its place
+// while a dialog is open: what counts is that the directory now open is the one
+// a check allows.
+func (s *sharedFSState) openWritableDir(relDir string) (*os.Root, error) {
+	root, below := s.at(relDir)
+	dir, err := root.OpenRoot(below)
+	if err != nil {
+		return nil, err
+	}
+	loc, err := s.locateWritable(relDir)
+	if err == nil {
+		opened, openedErr := dir.Stat(".")
+		checked, checkedErr := os.Lstat(loc.Abs)
+		if err = errors.Join(openedErr, checkedErr); err == nil && !os.SameFile(opened, checked) {
+			err = fmt.Errorf("directory %s changed while it was opened", relDir)
+		}
+	}
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
 }
 
 // hasGitComponent reports a ".git" component in any letter case. Identity
@@ -107,7 +258,12 @@ func (s *sharedFSState) worktreeRel(abs string) (string, bool) {
 	if rel, ok := pathguard.LexicalRel(filepath.Clean(s.ws.WorktreeRoot), clean); ok {
 		return rel, true
 	}
-	return pathguard.LexicalRel(s.canonWorktree, canonicalOrClean(clean))
+	for _, name := range canonicalNames(clean) {
+		if rel, ok := pathguard.LexicalRel(s.canonWorktree, name); ok {
+			return rel, true
+		}
+	}
+	return "", false
 }
 
 // resolvedReadDeny applies deny_paths and read deny rules to where an
@@ -117,7 +273,7 @@ func (s *sharedFSState) resolvedReadDeny(auth *agent.Authorizer, loc pathguard.L
 	if auth == nil || !loc.InWorktree {
 		return ""
 	}
-	rel, ok := s.worktreeRel(loc.Abs)
+	rel, ok := s.fileName(loc.Abs)
 	if !ok {
 		return ""
 	}

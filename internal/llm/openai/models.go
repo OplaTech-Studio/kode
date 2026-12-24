@@ -5,65 +5,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
-	"net/http"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 const (
-	listModelsTimeout = 5 * time.Second
-	// OpenRouter's full list, descriptions included, is a few MiB.
-	maxModelListBytes = 16 << 20
-	minContextWindow  = 1_000
-	maxContextWindow  = 100_000_000
+	minContextWindow = 1_000
+	maxContextWindow = 100_000_000
 	// A rate above this per 1M tokens is a misread unit, not a real price.
 	maxPricePer1M = 10_000
 )
 
-// ListModels asks GET {base_url}/models for the provider's models. The key is
-// sent only where config.CheckBaseURL lets kode send it (https, or http to
-// this machine), redirects are never followed and the body is bounded.
-// Metadata the provider adds (context length, prices, image input) is used
-// only when it parses to a sane value.
+// ListModels asks GET {base_url}/models for the provider's models. Metadata the
+// provider adds (context length, prices, image input) is used only when it
+// parses to a sane value.
 func (c *Client) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
-	if err := config.CheckBaseURL(c.baseURL); err != nil {
+	if c.isAzure() {
+		return nil, errors.New("deployments are not listed by Azure; the model is the name of yours")
+	}
+	data, err := c.endpoint.ListModels(ctx, c.endpoint.BaseURL+"/models", c.header())
+	if err != nil {
 		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, listModelsTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+"/models", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build models request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-	if !c.apiKey.IsEmpty() {
-		req.Header.Set("Authorization", "Bearer "+c.apiKey.Value())
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, errors.New("GET /models timed out")
-		}
-		return nil, fmt.Errorf("GET /models: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("GET /models answered HTTP %d", resp.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("read GET /models: %w", err)
-	}
-	if len(data) > maxModelListBytes {
-		return nil, fmt.Errorf("GET /models answered more than %d MiB", maxModelListBytes>>20)
 	}
 	return parseModelList(data)
 }
@@ -155,14 +122,14 @@ func visionOf(raw json.RawMessage) (vision, known bool) {
 	return slices.Contains(arch.InputModalities, "image"), true
 }
 
-// effortsOf offers every reasoning level when the provider says the model
+// effortsOf offers the common reasoning levels when the provider says the model
 // takes the reasoning_effort parameter.
 func effortsOf(raw json.RawMessage) []string {
 	var params []string
 	if json.Unmarshal(raw, &params) != nil || !slices.Contains(params, "reasoning_effort") {
 		return nil
 	}
-	return slices.Clone(config.ReasoningEfforts)
+	return []string{"minimal", "low", "medium", "high"}
 }
 
 // number reads a JSON number or a numeric string; NaN and infinities are not numbers.

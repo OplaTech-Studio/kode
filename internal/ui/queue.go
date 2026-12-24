@@ -344,3 +344,31 @@ func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int 
 	}
 	return row
 }
+
+// abandonLocked ends an edit that sends nothing (Ctrl+C or Ctrl+D on an empty
+// input) and erases the input box, so no bare prompt row stays behind. A
+// transient prompt keeps its row, as its question stays meaningful.
+func (s *editSession) abandonLocked() {
+	if s.transient {
+		s.clearMenuAndNewlineLocked()
+		return
+	}
+	s.done = true
+	var frame bytes.Buffer
+	s.moveToTopLocked(&frame, s.cols())
+	frame.WriteString("\r\x1b[J")
+	s.emitLocked(frame.Bytes(), frame.Len(), 0, 0)
+	s.renderedCursorRow, s.frameRows = 0, 0
+}
+
+// park takes the input box away because kode does something else now. What is
+// in the box comes back with the next one.
+func (s *editSession) park() {
+	s.editor.mu.Lock()
+	defer s.editor.mu.Unlock()
+	if s.transient {
+		return
+	}
+	s.abandonLocked()
+	s.editor.draft = s
+}

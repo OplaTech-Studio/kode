@@ -245,7 +245,7 @@ func TestMultiply(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, ent := range entries {
-		if strings.HasPrefix(ent.Name(), "__debug_bin") || strings.HasPrefix(ent.Name(), "__kode_debug_bin") {
+		if strings.HasPrefix(ent.Name(), "__debug_bin") || strings.HasPrefix(ent.Name(), "__kode_debug_") {
 			t.Errorf("leftover compiled debug binary in workspace: %s", ent.Name())
 		}
 	}

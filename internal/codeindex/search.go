@@ -124,6 +124,10 @@ type IndexerOptions struct {
 	// OnEmbeddingStart is called once per Indexer, just before file content is
 	// first sent to the embeddings endpoint, so the user can be told.
 	OnEmbeddingStart func(model string)
+	SelfExecutable   string // see ParseFile
+	// Added index the directories added to the worktree. The tools use them for
+	// the paths there, and Close closes them.
+	Added []*Indexer
 }
 
 // Indexer coordinates incremental file syncing, AST parsing, background vector
@@ -140,6 +144,9 @@ type Indexer struct {
 	onProgress       func(done, total int)
 	onEmbeddingStart func(model string)
 	maxFiles         int
+	selfExecutable   string
+	added            []*Indexer
+	absoluteNames    bool // of an added directory, whose files are named so
 
 	syncMu    sync.Mutex
 	hasSynced atomic.Bool
@@ -161,7 +168,11 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 		opts.Remote.worktreeRoot = opts.Workspace.WorktreeRoot
 		opts.Remote.authorizer = opts.Authorizer
 	}
+	for _, a := range opts.Added {
+		a.absoluteNames = true
+	}
 	return &Indexer{
+		added:            opts.Added,
 		ws:               opts.Workspace,
 		wsRoot:           opts.WorkspaceRoot,
 		store:            opts.Store,
@@ -172,6 +183,7 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 		authorizer:       opts.Authorizer,
 		onProgress:       opts.OnProgress,
 		onEmbeddingStart: opts.OnEmbeddingStart,
+		selfExecutable:   opts.SelfExecutable,
 		maxFiles:         defaultMaxIndexedFiles,
 	}
 }
@@ -188,6 +200,9 @@ func (idx *Indexer) Close() error {
 	idx.embedWG.Wait()
 	if idx.remote != nil {
 		idx.remote.close()
+	}
+	for _, a := range idx.added {
+		_ = a.Close() // always nil
 	}
 	return nil
 }
@@ -210,7 +225,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	if err != nil {
 		return SyncStats{}, err
 	}
-	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, gitExcludeRules(idx.ws), denyFunc(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
+	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, gitExcludeRules(idx.ws), idx.denied(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
 		return SyncStats{}, err
 	}
@@ -227,7 +242,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	present := make(map[string]bool, len(files))
 	for _, f := range files {
 		present[f.rel] = true
-		if prev, ok := stored[f.rel]; !ok || prev.stat != f.stat {
+		if prev, ok := stored[f.rel]; !ok || !prev.unchanged(f.rel, f.stat) {
 			toRead = append(toRead, f.rel)
 		}
 	}
@@ -257,11 +272,11 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 			if hf.file.ModTimeNs > racyAfter {
 				hf.file.ModTimeNs = 0
 			}
-			if prev, ok := stored[hf.file.RelPath]; ok && prev.sha == hf.file.SHA256 {
+			if prev, ok := stored[hf.file.RelPath]; ok && prev.sha == hf.file.SHA256 && prev.lang == hf.file.Language {
 				batch.Touched = append(batch.Touched, hf.file)
 				continue
 			}
-			parsed, pErr := ParseFile(ctx, hf.file.RelPath, hf.data)
+			parsed, pErr := ParseFile(ctx, idx.selfExecutable, hf.file.RelPath, hf.data)
 			if pErr != nil {
 				return SyncStats{}, pErr
 			}
@@ -423,7 +438,7 @@ func (idx *Indexer) embedPending(ctx context.Context) (warning string) {
 // before denied text goes out; the next sync drops the file and starts again.
 func (idx *Indexer) nextPending(ctx context.Context, model string) ([]PendingChunk, error) {
 	pending, err := idx.store.PendingEmbeddingChunks(ctx, idx.ws.WorktreeRoot, model, embeddingBatchSize)
-	denied := denyFunc(idx.authorizer)
+	denied := idx.denied(idx.authorizer)
 	if slices.ContainsFunc(pending, func(p PendingChunk) bool { return denied(p.RelPath) }) {
 		return nil, err
 	}

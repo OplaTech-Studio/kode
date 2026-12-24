@@ -44,24 +44,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/browser:neutralizeClosingTag ~ internal/dap:neutralizeClosingTag",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/browser:neutralizeClosingTag ~ internal/mcp:neutralizeTagCaseInsensitive",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/browser:neutralizeClosingTag ~ internal/tools:neutralizeClosingTagCaseInsensitive",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/codeindex:decodeToolJSON ~ internal/memory:decodeMemoryJSON",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -116,18 +98,6 @@
     },
     {
       "rule": "clone",
-      "key": "internal/dap:neutralizeClosingTag ~ internal/mcp:neutralizeTagCaseInsensitive",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/dap:neutralizeClosingTag ~ internal/tools:neutralizeClosingTagCaseInsensitive",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
       "key": "internal/llm:Router.Compact ~ internal/llm:Router.Fast",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -147,36 +117,6 @@
     {
       "rule": "clone",
       "key": "internal/lsp:Client.writeLoop ~ internal/mcp:stdioClient.writeLoop",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/lsp:sanitizeOneLine ~ internal/memory/sqlitegraph:singleLineClean",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/mcp:httpClient.CallTool ~ internal/mcp:stdioClient.CallTool",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/mcp:httpClient.Initialize ~ internal/mcp:stdioClient.Initialize",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/mcp:httpClient.ListTools ~ internal/mcp:stdioClient.ListTools",
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "clone",
-      "key": "internal/mcp:neutralizeTagCaseInsensitive ~ internal/tools:neutralizeClosingTagCaseInsensitive",
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -319,13 +259,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "cmd/kode:app.newGitWorktreeFactory",
-      "value": 43,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "cmd/kode:artifactUI.command",
       "value": 35,
       "reason": "existing debt when the quality gates were added",
@@ -368,29 +301,22 @@
     },
     {
       "rule": "cognitive",
-      "key": "cmd/kode:rewindUI.rewindConversation",
-      "value": 32,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 154,
+      "value": 140,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "cmd/kode:runStructuredOneShotPrint",
-      "value": 45,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/agent:Authorizer.EvaluateShell",
-      "value": 38,
+      "value": 37,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -411,21 +337,14 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 118,
+      "value": 84,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.executeToolBatch",
-      "value": 53,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/agent:SubagentExecutor.runTask",
-      "value": 44,
+      "value": 50,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -480,20 +399,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/browser:Manager.Click",
-      "value": 44,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 64,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/browser:TestBrowserInteractiveDomainPersistFullWorkflowAndRendererLabels",
       "value": 35,
       "reason": "existing debt when the quality gates were added",
@@ -523,7 +428,7 @@
     {
       "rule": "cognitive",
       "key": "internal/browser:TestRedTeamBrowserNeutralizesPromptInjectionEscapesAndProtectsLogsAndModes",
-      "value": 34,
+      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -531,20 +436,6 @@
       "rule": "cognitive",
       "key": "internal/browser:TestRedTeamBrowserProfileIsolationWorktreeBinarySkipAndCleanup",
       "value": 39,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 44,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/browser:formatAXSnapshot",
-      "value": 45,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -614,21 +505,21 @@
     {
       "rule": "cognitive",
       "key": "internal/codeindex:extractGoAST",
-      "value": 44,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/codeindex:extractJSTSAST",
-      "value": 67,
+      "value": 64,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/codeindex:extractRustAST",
-      "value": 47,
+      "value": 45,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -657,13 +548,6 @@
       "rule": "cognitive",
       "key": "internal/codeindex:walkCandidates",
       "value": 43,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/config:Config.Validate",
-      "value": 38,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -712,7 +596,7 @@
     {
       "rule": "cognitive",
       "key": "internal/config:applyEnvOverrides",
-      "value": 43,
+      "value": 35,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -732,36 +616,8 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/config:validateMCPServerConfig",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/dap:Manager.Break",
-      "value": 37,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/dap:Manager.Eval",
-      "value": 36,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/dap:Manager.Start",
-      "value": 46,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/dap:Manager.inspectThreadState",
-      "value": 54,
+      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -837,13 +693,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/llm/openai:Client.streamOnce",
-      "value": 60,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/lsp:TestEditHookReformatThenLSPSyncPipelineAndLSPQueryTool",
       "value": 46,
       "reason": "existing debt when the quality gates were added",
@@ -858,22 +707,8 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/mcp:Manager.CallTool",
-      "value": 41,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/mcp:Manager.DiscoverStartup",
       "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/mcp:NewManager",
-      "value": 39,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -922,7 +757,7 @@
     {
       "rule": "cognitive",
       "key": "internal/sandbox:BuildSeatbeltProfile",
-      "value": 50,
+      "value": 36,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -936,20 +771,6 @@
     {
       "rule": "cognitive",
       "key": "internal/slash:Router.formatDebugStatus",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/slash:Router.handleDoctor",
-      "value": 49,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/slash:Router.handleMCP",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
@@ -1166,15 +987,8 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:checkPreHookBrowserDeny",
-      "value": 45,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 160,
+      "value": 142,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1209,14 +1023,14 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 54,
+      "value": 50,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/tools:shellTool.Execute",
-      "value": 55,
+      "value": 54,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1279,7 +1093,7 @@
     {
       "rule": "cognitive",
       "key": "internal/ui:Prompter.RunOnboarding",
-      "value": 81,
+      "value": 35,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1468,7 +1282,7 @@
     {
       "rule": "cyclomatic",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 80,
+      "value": 74,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1489,14 +1303,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 65,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/agent:SubagentExecutor.runTask",
-      "value": 31,
+      "value": 47,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1518,20 +1325,6 @@
       "rule": "cyclomatic",
       "key": "internal/agent:evaluation.sedDialectOK",
       "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/browser:Manager.Click",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 39,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1559,7 +1352,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/browser:TestRedTeamBrowserNeutralizesPromptInjectionEscapesAndProtectsLogsAndModes",
-      "value": 37,
+      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1567,13 +1360,6 @@
       "rule": "cyclomatic",
       "key": "internal/browser:TestRedTeamBrowserProfileIsolationWorktreeBinarySkipAndCleanup",
       "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 36,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1615,14 +1401,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/config:applyEnvOverrides",
-      "value": 36,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/dap:Manager.Start",
-      "value": 37,
+      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1663,13 +1442,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/mcp:Manager.CallTool",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/mcp:TestMCPToolHookAskSharesOneDialogWithToolPolicy",
       "value": 40,
       "reason": "existing debt when the quality gates were added",
@@ -1693,20 +1465,6 @@
       "rule": "cyclomatic",
       "key": "internal/memory/remotesync:newFakeKodeServer",
       "value": 39,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/sandbox:BuildSeatbeltProfile",
-      "value": 33,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/slash:Router.handleDoctor",
-      "value": 38,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1783,7 +1541,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 94,
+      "value": 86,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1811,14 +1569,14 @@
     {
       "rule": "cyclomatic",
       "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 44,
+      "value": 42,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cyclomatic",
       "key": "internal/tools:shellTool.Execute",
-      "value": 42,
+      "value": 41,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1840,13 +1598,6 @@
       "rule": "cyclomatic",
       "key": "internal/ui:Editor.runArtifactList",
       "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/ui:Prompter.RunOnboarding",
-      "value": 49,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1901,13 +1652,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/ui:toolDisplayName",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:vt.reflow",
       "value": 33,
       "reason": "existing debt when the quality gates were added",
@@ -1935,51 +1679,16 @@
       "review_by": "2027-03-31"
     },
     {
-      "rule": "dead-declaration",
-      "key": "internal/dap:AllToolNames",
-      "value": 1,
-      "reason": "existing unused variable when this rule was added: delete it",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
-      "key": "internal/browser/manager.go",
-      "value": 1614,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
-      "key": "internal/config/config.go",
-      "value": 1539,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
-      "key": "internal/dap/manager.go",
-      "value": 1840,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
-      "key": "internal/mcp/manager.go",
-      "value": 1501,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
       "rule": "file-lines",
       "key": "internal/tools/hooks.go",
-      "value": 1577,
+      "value": 1522,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3195,
+      "value": 3136,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2020,43 +1729,22 @@
     },
     {
       "rule": "func-lines",
-      "key": "cmd/kode:app.attachTools",
-      "value": 168,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "cmd/kode:app.newGitWorktreeFactory",
-      "value": 172,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "cmd/kode:runInteractiveREPL",
-      "value": 505,
+      "value": 479,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "cmd/kode:runStructuredOneShotPrint",
-      "value": 177,
+      "value": 166,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 232,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/agent:SubagentExecutor.runTask",
-      "value": 171,
+      "value": 184,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2104,20 +1792,6 @@
     },
     {
       "rule": "func-lines",
-      "key": "internal/browser:Manager.Click",
-      "value": 158,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/browser:Manager.handleCDPEvent",
-      "value": 170,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "internal/browser:TestIntegrationBrowserEndToEndIsolationAndProcessGroupReaping",
       "value": 179,
       "reason": "existing debt when the quality gates were added",
@@ -2126,14 +1800,14 @@
     {
       "rule": "func-lines",
       "key": "internal/browser:TestRedTeamBrowserNeutralizesPromptInjectionEscapesAndProtectsLogsAndModes",
-      "value": 175,
+      "value": 174,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/browser:fakeCDPServer.dispatchCommand",
-      "value": 212,
+      "value": 179,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2181,13 +1855,6 @@
     },
     {
       "rule": "func-lines",
-      "key": "internal/dap:Manager.Start",
-      "value": 207,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "internal/dap:TestDAPFullSessionLifecycleBreakpointsSteppingEvalAndPauseUI",
       "value": 166,
       "reason": "existing debt when the quality gates were added",
@@ -2216,13 +1883,6 @@
     },
     {
       "rule": "func-lines",
-      "key": "internal/llm/openai:Client.streamOnce",
-      "value": 156,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "internal/llm/openai:TestStreamChatProtocolAndSecurityGuards",
       "value": 154,
       "reason": "existing debt when the quality gates were added",
@@ -2232,20 +1892,6 @@
       "rule": "func-lines",
       "key": "internal/lsp:TestEditHookReformatThenLSPSyncPipelineAndLSPQueryTool",
       "value": 216,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/lsp:fakeLSPServer.serveLoop",
-      "value": 158,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/mcp:Manager.CallTool",
-      "value": 184,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2315,21 +1961,21 @@
     {
       "rule": "func-lines",
       "key": "internal/tools:checkPreHookDeny",
-      "value": 288,
+      "value": 269,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 189,
+      "value": 182,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "func-lines",
       "key": "internal/tools:shellTool.Execute",
-      "value": 199,
+      "value": 193,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2337,13 +1983,6 @@
       "rule": "func-lines",
       "key": "internal/tools:webSearchTool.Execute",
       "value": 158,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/ui:Prompter.RunOnboarding",
-      "value": 188,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2428,34 +2067,6 @@
       "rule": "path-containment-by-string",
       "key": "internal/tools:readFileTool.resolveReadRootLocal",
       "value": 3,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-containment-by-string",
-      "key": "internal/tools:sharedFSState.checkRestoreTargetSafety",
-      "value": 2,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-containment-by-string",
-      "key": "internal/tools:sharedFSState.resolveSearchSubpath",
-      "value": 2,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-containment-by-string",
-      "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 2,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-containment-by-string",
-      "key": "internal/tools:sharedFSState.resolveWritableRelPath",
-      "value": 2,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -2655,6 +2266,13 @@
     },
     {
       "rule": "path-prefix-by-string",
+      "key": "internal/mcp:oauthWeb.isPartOf",
+      "value": 1,
+      "reason": "compares the paths of two URLs of one origin, no files",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "path-prefix-by-string",
       "key": "internal/ui:ShortenPath",
       "value": 1,
       "reason": "not a containment decision: it shortens the home directory to ~ for display",
@@ -2683,6 +2301,13 @@
     },
     {
       "rule": "test-skip",
+      "key": "cmd/kode:needWorktreeTool",
+      "value": 1,
+      "reason": "gopls or dlv is not installed on the machine running the integration suite",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
       "key": "internal/browser:startIntegrationBrowser",
       "value": 1,
       "reason": "no Chrome or Chromium is installed on the machine running the integration suite",
@@ -2704,16 +2329,16 @@
     },
     {
       "rule": "test-skip",
-      "key": "internal/lsp:TestIntegrationTrustedRustAnalyzerNeverRunsBuildScripts",
+      "key": "internal/dap:needDebugger",
       "value": 1,
-      "reason": "rust-analyzer is not on PATH; CI does not install it",
+      "reason": "the debug adapter is not installed on the machine running the integration suite",
       "review_by": "2027-03-31"
     },
     {
       "rule": "test-skip",
-      "key": "internal/lsp:needGopls",
+      "key": "internal/lsp:needServer",
       "value": 1,
-      "reason": "gopls is not on PATH; CI installs it",
+      "reason": "the language server is not on PATH; CI installs gopls",
       "review_by": "2027-03-31"
     },
     {
@@ -2728,6 +2353,13 @@
       "key": "internal/tools:TestExternalKodeHomeReadRefusedWithoutPrompt",
       "value": 1,
       "reason": "a case-sensitive filesystem has no second spelling of the kode home to refuse",
+      "review_by": "2027-03-31"
+    },
+    {
+      "rule": "test-skip",
+      "key": "internal/tools:TestIntegrationReadFileRunsPDFToTextInTheSandbox",
+      "value": 1,
+      "reason": "pdftotext is not on PATH; CI installs it on Linux",
       "review_by": "2027-03-31"
     },
     {

@@ -54,7 +54,7 @@ func (m *Manager) heedRevocation(srv *managedServer) error {
 		return nil
 	}
 	srv.mu.Lock()
-	srv.trust, srv.tools, srv.pinnedToolsDigest = TrustUntrusted, nil, ""
+	srv.trust, srv.offer, srv.pin = TrustUntrusted, offer{}, ""
 	srv.mu.Unlock()
 	m.disconnectServer(srv, ConnDisconnected, "")
 	msg := fmt.Sprintf("mcp server %q is off: %s; run /mcp trust %s", srv.name, why, srv.name)
@@ -138,33 +138,41 @@ func (m *Manager) recordDeclinedProjectServers() {
 }
 
 // persistServerTrust records the user's decision about srv.
-func (m *Manager) persistServerTrust(srv *managedServer, trusted bool, toolsDigest string) error {
+func (m *Manager) persistServerTrust(srv *managedServer, trusted bool, pin string) error {
 	return m.updateServerTrust(srv, func(rec *config.MCPServerTrust, _ bool) {
-		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = trusted, srv.defDigest, toolsDigest
+		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = trusted, srv.defDigest, pin
 	})
 }
 
-// pinInForce returns the digest that the tool list srv offers has to match: the
-// pin of this session or, on first use, offered itself, which is then saved. A
-// pin that another session saved meanwhile for this definition stays and is the
-// one returned. A revocation stays too.
-func (m *Manager) pinInForce(srv *managedServer, offered string) string {
+// checkPin reports whether offered is what the user trusts srv with, and returns
+// the pin that says so: that of this session or, on first use, one for offered
+// itself, which is then saved. A pin that another session saved meanwhile for
+// this definition stays, and offered has to match that one. A revocation stays
+// too. What a pin does not cover yet is added to it.
+func (m *Manager) checkPin(srv *managedServer, offered offer) (pin string, holds bool) {
 	srv.mu.Lock()
-	pin := srv.pinnedToolsDigest
+	pin = srv.pin
 	srv.mu.Unlock()
-	if pin != "" {
-		return pin
+	switch {
+	case pin == "":
+	case !offered.matches(pin):
+		return pin, false
+	case offered.pin(pin) == pin:
+		return pin, true
 	}
-	pin = offered
+	pin, holds = offered.pin(pin), true
 	m.logPersistErr(m.updateServerTrust(srv, func(rec *config.MCPServerTrust, recorded bool) {
 		if recorded && !rec.Trusted {
 			return
 		}
 		if recorded && rec.DefinitionSHA256 == srv.defDigest && rec.ToolsSHA256 != "" {
-			pin = rec.ToolsSHA256
-			return
+			if !offered.matches(rec.ToolsSHA256) {
+				pin, holds = rec.ToolsSHA256, false
+				return
+			}
+			pin = offered.pin(rec.ToolsSHA256)
 		}
-		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = true, srv.defDigest, offered
+		rec.Trusted, rec.DefinitionSHA256, rec.ToolsSHA256 = true, srv.defDigest, pin
 	}))
-	return pin
+	return pin, holds
 }

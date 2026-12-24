@@ -35,6 +35,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/signin"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -47,7 +48,12 @@ type cliOptions struct {
 	HomeDir       string
 	ModelOverride string
 	PrintPrompt   string
-	OutputFormat  string // --output-format: text (default), json or stream-json
+	Images        []string      // --image paths, attached to the -p prompt
+	AnswerSchema  *answerSchema // --json-schema
+	// ReadStdin (a lone - at the end of a -p command) reads standard input to
+	// its end, however long that takes.
+	ReadStdin    bool
+	OutputFormat string // --output-format: text (default), json or stream-json
 	// InitialPrompt, given as a plain argument, is sent as the first message
 	// of the interactive session.
 	InitialPrompt  string
@@ -56,12 +62,25 @@ type cliOptions struct {
 	Allow          []string // --allow prefixes; this session only, never persisted
 	// MaxSteps (--max-steps) caps the steps of one turn of the main agent;
 	// 0 keeps the default.
-	MaxSteps    int
-	ShowVersion bool
-	RunInit     bool
-	InterruptCh <-chan os.Signal
-	DialogQuiet time.Duration // see ui.EditorOptions
-	Terminal    ui.Terminal
+	MaxSteps int
+	// SystemPrompt replaces kode's own instructions and AppendSystemPrompt
+	// follows them; rules, memory and skills come after either way.
+	SystemPrompt, AppendSystemPrompt string
+	// MaxBudgetUSD stops model requests once this run has cost so much; 0 is
+	// no cap.
+	MaxBudgetUSD float64
+	// PinMemory (--pin-memory) lets the model pin facts to MEMORY.md with -p,
+	// where nobody can approve them.
+	PinMemory bool
+	// AllowedTools and DisallowedTools narrow the tools the session offers;
+	// see tools.ParseToolNames.
+	AllowedTools, DisallowedTools []string
+	AddDirs                       []string // --add-dir
+	ShowVersion                   bool
+	RunInit                       bool
+	InterruptCh                   <-chan os.Signal
+	DialogQuiet                   time.Duration // see ui.EditorOptions
+	Terminal                      ui.Terminal
 	// OutputTerminal treats stdout as a terminal, for tests that pass a fake
 	// Terminal and capture the output.
 	OutputTerminal bool
@@ -87,6 +106,7 @@ type app struct {
 	// worktreeSweep runs the leftover-worktree sweep once, on the first task
 	// that asks for a worktree, to keep it off the startup path.
 	worktreeSweep  sync.Once
+	taskWorktrees  sync.Map // the taskWorktree made in this session for each directory
 	WorkspaceRoot  *os.Root
 	SelfExecutable string
 	SandboxStatus  sandbox.Status
@@ -95,9 +115,13 @@ type app struct {
 	Todos          *tools.TodoStore
 	Checkpoints    *tools.CheckpointStore
 	// maxSteps comes from --max-steps.
-	maxSteps int
-	Tools    *tools.Registry
-	toolsRef atomic.Pointer[tools.Registry]
+	maxSteps   int
+	pinMemory  bool             // --pin-memory
+	userPrompt agent.UserPrompt // --system-prompt and --append-system-prompt
+	// toolSelection is which tools the session offers the model.
+	toolSelection *tools.Selection
+	Tools         *tools.Registry
+	toolsRef      atomic.Pointer[tools.Registry]
 	// Files is the lazy workspace path cache backing the "@" mention menu.
 	Files *codeindex.FileList
 	// Index is the code index of the main worktree, for /doctor.
@@ -108,10 +132,14 @@ type app struct {
 	Skills       *slash.Catalog
 	Agents       *agent.CustomAgentsCatalog
 	Subagents    *agent.SubagentExecutor
-	SubdirRules  *memory.SubdirTracker
-	PinnedMemory *memory.PinnedStore
-	Sessions     *memory.SessionStore
-	MemoryGraph  *sqlitegraph.Graph
+	tasksRunning atomic.Int32           // the tasks in the background
+	loopStatus   atomic.Pointer[string] // the running /loop; nil without one
+	// footerChanged redraws the line under the input box; nil without one.
+	footerChanged func()
+	SubdirRules   *memory.SubdirTracker
+	PinnedMemory  *memory.PinnedStore
+	Sessions      *memory.SessionStore
+	MemoryGraph   *sqlitegraph.Graph
 	// Artifacts keeps the plans and documents the agent writes for the user.
 	Artifacts  *artifact.Store
 	Browser    *browser.Manager
@@ -129,8 +157,11 @@ type app struct {
 	Logger      *zap.Logger
 	HTTPClients map[string]*httpclient.Client
 	LLMRouter   *llm.Router
-	StateDB     *sqlite.LazyDB
-	logCloser   io.Closer
+	// chatGPT is the sign-in with ChatGPT; it does nothing until a provider
+	// uses it.
+	chatGPT   *signin.ChatGPT
+	StateDB   *sqlite.LazyDB
+	logCloser io.Closer
 }
 
 func newApp(opts cliOptions) (*app, error) {
@@ -152,6 +183,12 @@ func newApp(opts cliOptions) (*app, error) {
 		return nil, err
 	}
 
+	dirs, notices, err := addedDirs(ws, opts.AddDirs, cfg.Permissions.AddDirs)
+	if err != nil {
+		return nil, err
+	}
+	ws.AddedDirs, cfg.Notices = dirs, append(cfg.Notices, notices...)
+
 	wsRoot, err := os.OpenRoot(ws.WorktreeRoot)
 	if err != nil {
 		return nil, fmt.Errorf("open workspace root %s: %w", ws.WorktreeRoot, err)
@@ -167,9 +204,15 @@ func newApp(opts cliOptions) (*app, error) {
 		return nil, err
 	}
 
-	httpClients, llmClients := buildProviderClients(cfg)
-
+	chatGPT := signin.NewChatGPT(ws.HomeDir, httpclient.WebOptions{})
+	httpClients, llmClients := buildProviderClients(cfg, chatGPT)
 	llmRouter, err := llm.NewRouter(llmClients, cfg.Models)
+	if err == nil && opts.MaxBudgetUSD > 0 {
+		if emb := cfg.Models.Embedding; emb.Model != "" && emb.Pricing.InputPer1M <= 0 {
+			cfg.Notices = append(cfg.Notices, "models.embedding has no pricing: --max-budget-usd does not count "+emb.Model)
+		}
+		err = llmRouter.SetSpendCap(opts.MaxBudgetUSD)
+	}
 	if err != nil {
 		_ = logCloser.Close()
 		_ = wsRoot.Close()
@@ -195,6 +238,7 @@ func newApp(opts cliOptions) (*app, error) {
 	authorizer, err := agent.NewAuthorizer(agent.AuthorizerOptions{
 		Config:              cfg.Permissions,
 		WorktreeRoot:        ws.WorktreeRoot,
+		AddedDirs:           ws.AddedDirs,
 		HomeKodeDir:         ws.HomeDir,
 		PermissionsFilePath: ws.PermissionsFilePath,
 		SandboxAvailable:    sbStatus.Available,
@@ -237,11 +281,15 @@ func newApp(opts cliOptions) (*app, error) {
 		Logger:            logger,
 		HTTPClients:       httpClients,
 		LLMRouter:         llmRouter,
+		chatGPT:           chatGPT,
 		StateDB:           stateDB,
 		logCloser:         logCloser,
 		commandRunner:     opts.CommandRunner,
 		backgroundStarter: opts.BackgroundStarter,
 		maxSteps:          opts.MaxSteps,
+		pinMemory:         opts.PinMemory,
+		userPrompt:        agent.UserPrompt{Replace: opts.SystemPrompt, Append: opts.AppendSystemPrompt},
+		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, opts.DisallowedTools),
 	}, nil
 }
 
@@ -259,6 +307,16 @@ func (a *app) isHeadless(approver tools.Approver) bool {
 		return false
 	}
 	return a.Authorizer == nil || a.Authorizer.Mode() != agent.ModePlan
+}
+
+// basePrompt is what the system message starts with unless --system-prompt
+// replaces it.
+func (a *app) basePrompt(approver tools.Approver, offered []llm.ToolSpec) string {
+	base := agent.DefaultSystemPrompt
+	if a.isHeadless(approver) {
+		base = agent.HeadlessSystemPrompt
+	}
+	return tools.PromptFor(base, offered)
 }
 
 // autoMode reports whether the session is in auto mode now.
@@ -414,14 +472,21 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 		for _, n := range instance.Config.Notices {
 			status.Warn(n)
 		}
+		in, err := readPrintInput(ctx, opts, stdin, status, instance.Workspace.UserHomeDir)
+		if err != nil {
+			if jsonMode {
+				writeStartupErrorJSON(stdout, startedAt, nowFn, err)
+			}
+			return err
+		}
 		activity := ui.NewActivity(status, false, nil)
 		if jsonMode {
-			return runStructuredOneShotPrint(ctx, instance, approver, status, activity, stdout, outputFormat, opts.ResumeSession, opts.PrintPrompt, startedAt, nowFn)
+			return runStructuredOneShotPrint(ctx, instance, approver, status, activity, stdout, outputFormat, opts.ResumeSession, in, startedAt, nowFn)
 		}
 		if err := instance.attachTools(ctx, approver, activity); err != nil {
 			return err
 		}
-		return runOneShotPrint(ctx, instance, approver, renderer, status, activity, opts.ResumeSession, opts.PrintPrompt)
+		return runOneShotPrint(ctx, instance, approver, renderer, status, activity, opts.ResumeSession, in)
 	}
 
 	return runInteractiveREPL(ctx, instance, renderer, styles, stdin, stdout, opts)
@@ -454,6 +519,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 	if a.Tools != nil {
 		lifecycle = a.Tools.LifecycleHooks()
 	}
+	_, headless := approver.(*headlessApprover)
 	fullExec := agent.NewExecutorWithSubagents(tools.AsAgentExecutor(a.Tools), agent.SubagentOptions{
 		Router:             a.LLMRouter,
 		ParentAuthorizer:   a.Authorizer,
@@ -463,21 +529,28 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		ProjectStateDir:    a.Workspace.ProjectStateDir,
 		SkillsLoader:       skillsLoader,
 		CustomAgentsLoader: agentsLoader,
+		MaxTurnInputTokens: a.Config.Agent.MaxTurnInputTokens,
 		ScopeBinder:        tools.BindSubagentScope,
 		WorktreeFactory:    a.newGitWorktreeFactory(approver),
 		Hooks:              subHooks,
 		LifecycleHooks:     lifecycle,
 		ConfirmHookAsk:     a.confirmSubagentHookAsk(approver),
+		Offers:             a.toolSelection.Offers,
+		// A session with -p ends with its turn.
+		Background:       a.Config.Agent.BackgroundTasks && !headless,
+		Now:              time.Now,
+		OnBackgroundTask: a.onBackgroundTask,
 	})
 	a.Subagents = fullExec
-
-	basePrompt := agent.DefaultSystemPrompt
-	if a.isHeadless(approver) {
-		basePrompt = agent.HeadlessSystemPrompt
+	a.LLMRouter.OnFailOver(a.tellFailOver)
+	for _, entry := range a.toolSelection.Unmatched(slices.Concat(fullExec.Specs(), a.Tools.DeferredSpecs())) {
+		a.warnOnce(fmt.Sprintf("--allowed-tools %s: this session has no such tool; it may need a setting in ~/.kode/config.yaml", entry))
 	}
+
 	sess, err := agent.NewSession(agent.SessionOptions{
 		Prefix: agent.PrefixOptions{
-			BaseSystemPrompt: basePrompt,
+			BaseSystemPrompt: a.basePrompt(approver, fullExec.Specs()),
+			UserPrompt:       a.userPrompt,
 			HomeKodeDir:      a.Workspace.HomeDir,
 			UserHomeDir:      a.Workspace.UserHomeDir,
 			WorktreeRoot:     a.Workspace.WorktreeRoot,
@@ -646,7 +719,7 @@ func renderMentionNotices(r *ui.Renderer, notices []tools.MentionNotice) {
 // For /init, guard (when set) asks before the turn replaces the root
 // AGENTS.md.
 // Any other prompt is returned unchanged with matched == false.
-func expandLeadingSlash(cat *slash.Catalog, guard *tools.Registry, worktreeRoot, prompt string) (expanded, notice string, matched bool, err error) {
+func expandLeadingSlash(ctx context.Context, cat *slash.Catalog, guard *tools.Registry, worktreeRoot, prompt string) (expanded, notice string, matched bool, err error) {
 	name, args, ok := slash.ParseSlash(prompt)
 	if !ok || name == "" {
 		return prompt, "", false, nil
@@ -662,7 +735,7 @@ func expandLeadingSlash(cat *slash.Catalog, guard *tools.Registry, worktreeRoot,
 	if cat == nil {
 		return prompt, "", false, nil
 	}
-	expanded, matched, err = cat.InvokeSlash(name, args)
+	expanded, matched, err = cat.InvokeSlash(ctx, name, args)
 	if !matched {
 		return prompt, "", false, nil
 	}
@@ -670,6 +743,11 @@ func expandLeadingSlash(cat *slash.Catalog, guard *tools.Registry, worktreeRoot,
 		return "", "", true, err
 	}
 	return expanded, "", true, nil
+}
+
+// runAsUser runs a command for one of the user's, as in bash mode.
+func (a *app) runAsUser(ctx context.Context, command string) (tools.UserCommand, error) {
+	return a.Tools.RunUserCommand(ctx, command)
 }
 
 // toolCallLabel is the one-line label the live status line shows for a tool
@@ -683,24 +761,22 @@ func (a *app) toolCallLabel(name, args string) string {
 }
 
 func (a *app) footerDetail() string {
-	var detail string
+	var parts []string
 	if a.LLMRouter != nil {
 		main := a.LLMRouter.ModelsSnapshot().Main
-		detail = main.Model
-		if main.ReasoningEffort != "" {
-			detail += " · " + main.ReasoningEffort
-		}
+		parts = append(parts, main.Model, main.ReasoningEffort)
 	}
+	running := int(a.tasksRunning.Load())
 	if reg := a.toolsRef.Load(); reg != nil {
-		if n := reg.RunningBackgroundCount(); n > 0 {
-			if detail != "" {
-				detail += fmt.Sprintf(" · %d bg", n)
-			} else {
-				detail = fmt.Sprintf("%d bg", n)
-			}
-		}
+		running += reg.RunningBackgroundCount()
 	}
-	return detail
+	if running > 0 {
+		parts = append(parts, fmt.Sprintf("%d bg", running))
+	}
+	if loop := a.loopStatus.Load(); loop != nil {
+		parts = append(parts, *loop)
+	}
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
 }
 
 type remoteRepoApprover interface {

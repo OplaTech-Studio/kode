@@ -116,6 +116,7 @@ func TestShellDenyPathsHoldWhenTheWorktreeIsOpenedThroughASymlink(t *testing.T) 
 	deniedFiles(t, worktree)
 	mustSymlink(t, worktree, link)
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell:        "zsh",
 		Config:       config.PermissionsConfig{DefaultMode: "auto", DenyPaths: denyPathsConfig},
 		WorktreeRoot: link, HomeKodeDir: filepath.Join(base, ".kode"), SandboxAvailable: true,
 	})
@@ -373,7 +374,7 @@ func TestShellReadingMoreFilesThanCanBeCheckedAsks(t *testing.T) {
 		{DefaultMode: "auto", DenyCommands: []string{"read(secrets/**)"}},
 		{DefaultMode: "auto", DenyCommands: []string{"cat secrets/"}},
 	} {
-		auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Config: perm, WorktreeRoot: worktree, SandboxAvailable: true})
+		auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Shell: "zsh", Config: perm, WorktreeRoot: worktree, SandboxAvailable: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -881,7 +882,7 @@ func TestShellAutoModeReadsSystemLinksThroughAWildcard(t *testing.T) {
 		for _, cmd := range cmds {
 			plan := f.auth.EvaluateShell(cmd)
 			// "ls" lists /etc by name too.
-			if plan.Decision != agent.DecisionAsk || !strings.Contains(plan.Reason, "result") {
+			if stopped(plan) != agent.DecisionAsk || !strings.Contains(plan.Reason, "result") {
 				t.Errorf("link to %s: %q = %v (%q), want Ask naming the link", target, cmd, plan.Decision, plan.Reason)
 			}
 		}
@@ -932,6 +933,7 @@ func TestShellDenyPathsReadAnAbsoluteRuleInTheWorkspace(t *testing.T) {
 		filepath.Join(probe.worktree, "linkdir-target", "**"),
 	} {
 		auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+			Shell:            "zsh",
 			Config:           config.PermissionsConfig{DefaultMode: "auto", DenyPaths: []string{rule}},
 			WorktreeRoot:     probe.worktree,
 			HomeKodeDir:      probe.kodeHome,

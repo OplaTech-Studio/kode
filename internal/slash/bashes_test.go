@@ -31,7 +31,7 @@ func (f *fakeBgController) GetBackground(id string) (slash.BackgroundProcessInfo
 	return slash.BackgroundProcessInfo{}, false
 }
 
-func (f *fakeBgController) KillBackground(id string) (slash.BackgroundProcessInfo, error) {
+func (f *fakeBgController) KillBackground(_ context.Context, id string) (slash.BackgroundProcessInfo, error) {
 	for i := range f.items {
 		if f.items[i].ID == id {
 			f.killed = append(f.killed, id)

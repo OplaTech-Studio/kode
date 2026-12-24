@@ -274,6 +274,9 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 		case *syntax.Word:
 			if !data[n] {
 				why = cmp.Or(e.deniedWord(n, pathCandidates))
+				if hidesSubscriptCode(n) {
+					why = cmp.Or(why, hiddenSubscript)
+				}
 			}
 		}
 		near = cmp.Or(near, why)
@@ -504,10 +507,11 @@ func (e *evaluation) covered(name string) string {
 	if why := e.readDenial(name); why != "" {
 		return why
 	}
-	if rel, ok := pathguard.LexicalRel(e.paths.landsAt("."), e.paths.landsAt(name)); ok {
-		return e.readDenial(rel)
+	lands := e.paths.landsAt(name)
+	if rel, ok := pathguard.LexicalRel(e.paths.landsAt("."), lands); ok {
+		lands = rel
 	}
-	return ""
+	return e.readDenial(lands)
 }
 
 // gitPaths returns the path in a git operand: "HEAD:.env", ":0:.env" and the

@@ -6,29 +6,48 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == sandbox.HelperSubcommand {
-		code, err := sandbox.RunHelper(os.Args[2:])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
-		}
-		os.Exit(code)
+	if len(os.Args) > 1 {
+		runHelper(os.Args[1], os.Args[2:])
 	}
 	// First, before anything reads the environment, starts a goroutine or
 	// touches the terminal: this may re-execute kode.
 	secretEnv := scrubSecretEnv()
 	os.Exit(runCLI(os.Args[1:], secretEnv, os.Stdin, os.Stdout, os.Stderr))
+}
+
+// runHelper ends the process when kode was started as one of its own helpers.
+func runHelper(name string, args []string) {
+	code, err := 0, error(nil)
+	switch {
+	case name == sandbox.HelperSubcommand:
+		code, err = sandbox.RunHelper(args)
+	case name == codeindex.OutlineSubcommand && len(args) == 1:
+		err = codeindex.RunOutlineHelper(context.Background(), args[0], os.Stdin, os.Stdout)
+	default:
+		return
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "kode: %s\n", termSafe(err.Error()))
+		code = max(code, 1)
+	}
+	os.Exit(code)
 }
 
 func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -86,16 +105,38 @@ func printUsage(w io.Writer) {
 		"answers once and exits.\n\nFlags:\n"+
 		"  -p, --print <prompt>          Answer one prompt without a session and exit\n"+
 		"      --output-format <format>  Format -p output as text (default), json or stream-json\n"+
+		"      --json-schema <schema>    Make the -p answer one line of JSON that matches this\n"+
+		"                                JSON Schema; exit 1 when it still does not after one\n"+
+		"                                correction\n"+
+		"      --image <file>            Attach a PNG, JPEG, GIF or WebP image to the -p prompt;\n"+
+		"                                repeatable, needs a model with vision: true\n"+
 		"      --resume [id|latest]      Resume a saved session for the current directory\n"+
 		"      --model <name>            Override the main model for this session\n"+
 		"      --cwd <dir>               Override the working directory\n"+
+		"      --add-dir <dir>           Work in this directory too; repeatable\n"+
 		"      --permission-mode <mode>  Start in default, acceptEdits, auto or plan mode\n"+
 		"      --allow <prefix>          Allow commands starting with prefix without asking,\n"+
 		"                                e.g. --allow \"go test\"; repeatable, never saved\n"+
+		"      --allowed-tools <names>   Offer the model only these tools, comma-separated:\n"+
+		"                                tools, packs (core, web, browser, debug, artifacts),\n"+
+		"                                mcp, mcp__<server> or a prefix such as \"bash*\"\n"+
+		"      --disallowed-tools <names> Take these tools away, named the same way\n"+
+		"      --system-prompt <text>    Replace kode's own instructions to the model; rule\n"+
+		"                                files, memory and skills still follow\n"+
+		"      --append-system-prompt <text> Add text after those instructions (not for sub-agents)\n"+
+		"      --pin-memory              With -p, let the model pin facts to MEMORY.md, which every\n"+
+		"                                later session in the project starts with\n"+
 		"      --max-steps <n>           Cap the steps of one turn (default 40)\n"+
+		"      --max-budget-usd <amount> Stop once this run has cost so much; needs pricing\n"+
+		"                                for every chat model, and the last request may go over\n"+
 		"      --version                 Print the kode version and exit\n"+
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
 		"denied and reported on stderr. Use --allow or --permission-mode to permit it.\n"+
+		"Text piped or redirected into kode -p is attached to the prompt as data, up to\n"+
+		"256 KiB: git diff | kode -p \"review this\". An open pipe that stays silent for\n"+
+		"3 seconds is ignored; end the command with - to wait for slow input instead, and\n"+
+		"give kode < /dev/null in a loop that reads its own list from stdin. kode -p -\n"+
+		"takes the prompt itself from stdin.\n"+
 		"A -p prompt starting with ! goes to the model as text; bash mode (! on an\n"+
 		"empty input) is for interactive sessions only.\n"+
 		"\nExit codes:\n"+
@@ -123,6 +164,30 @@ func (l *allowList) Set(v string) error {
 	return nil
 }
 
+// toolList collects the names of --allowed-tools and --disallowed-tools.
+type toolList []string
+
+func (l *toolList) String() string {
+	return (*allowList)(l).String()
+}
+
+func (l *toolList) Set(v string) error {
+	names, err := tools.ParseToolNames(v)
+	*l = append(*l, names...)
+	return err
+}
+
+// textFlag sets dst to the value of a flag that makes no sense empty, as when
+// a script passes a variable it never set.
+func textFlag(dst *string) func(string) error {
+	return func(v string) error {
+		if *dst = strings.TrimSpace(v); *dst == "" {
+			return errors.New("must not be empty")
+		}
+		return nil
+	}
+}
+
 func parseFlags(args []string) (cliOptions, error) {
 	var opts cliOptions
 	if len(args) > 0 && args[0] == "init" {
@@ -136,12 +201,37 @@ func parseFlags(args []string) (cliOptions, error) {
 	fs.StringVar(&opts.PrintPrompt, "p", "", "execute a one-shot non-interactive prompt and exit")
 	fs.StringVar(&opts.PrintPrompt, "print", "", "execute a one-shot non-interactive prompt and exit")
 	fs.StringVar(&opts.OutputFormat, "output-format", "", "output format for -p: text, json or stream-json")
+	fs.Func("image", "attach an image file to the -p prompt (repeatable)", func(v string) error {
+		opts.Images = append(opts.Images, v)
+		return nil
+	})
+	fs.Func("json-schema", "make the -p answer JSON that matches this schema", func(v string) (err error) {
+		opts.AnswerSchema, err = parseAnswerSchema(v)
+		return err
+	})
 	fs.StringVar(&opts.ResumeSession, "resume", "", "resume a saved session for cwd")
 	fs.StringVar(&opts.ModelOverride, "model", "", "override main model name for this session")
 	fs.StringVar(&opts.CWD, "cwd", "", "override working directory")
+	fs.Func("add-dir", "work in this directory too (repeatable)", func(v string) error {
+		opts.AddDirs = append(opts.AddDirs, v)
+		return nil
+	})
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print kode version and exit")
 	fs.StringVar(&opts.PermissionMode, "permission-mode", "", "start in default, acceptEdits, auto or plan mode")
 	fs.Var((*allowList)(&opts.Allow), "allow", "allow commands starting with this prefix (repeatable)")
+	fs.Var((*toolList)(&opts.AllowedTools), "allowed-tools", "offer only these tools or packs (repeatable)")
+	fs.Var((*toolList)(&opts.DisallowedTools), "disallowed-tools", "take these tools or packs away (repeatable)")
+	fs.Func("system-prompt", "replace kode's own instructions", textFlag(&opts.SystemPrompt))
+	fs.Func("append-system-prompt", "add text after kode's own instructions", textFlag(&opts.AppendSystemPrompt))
+	fs.Func("max-budget-usd", "stop model requests once this run has cost so much", func(v string) error {
+		usd, err := strconv.ParseFloat(v, 64)
+		if err != nil || !(usd > 0) || math.IsInf(usd, 0) {
+			return errors.New("want an amount in US dollars above 0")
+		}
+		opts.MaxBudgetUSD = usd
+		return nil
+	})
+	fs.BoolVar(&opts.PinMemory, "pin-memory", false, "with -p, let the model pin facts to MEMORY.md")
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "cap the steps of one turn (0 keeps the default)")
 	if err := fs.Parse(normalizeResumeFlagArgs(args)); err != nil {
 		return cliOptions{}, err
@@ -154,17 +244,27 @@ func parseFlags(args []string) (cliOptions, error) {
 	default:
 		return cliOptions{}, fmt.Errorf("--permission-mode %q: want default, acceptEdits, auto or plan", opts.PermissionMode)
 	}
+	if err := checkPrintPrompt(fs, opts.PrintPrompt, args); err != nil {
+		return cliOptions{}, err
+	}
 	if opts.RunInit && opts.PrintPrompt != "" {
 		return cliOptions{}, errors.New("kode init cannot be combined with -p/--print")
 	}
+	if len(opts.Images) > 0 && opts.PrintPrompt == "" {
+		return cliOptions{}, errors.New("--image needs -p/--print; in a session, paste the image or its path")
+	}
+	if opts.PinMemory && opts.PrintPrompt == "" {
+		return cliOptions{}, errors.New("--pin-memory needs -p/--print; in a session, kode asks you about each line")
+	}
+	if opts.AnswerSchema != nil && opts.PrintPrompt == "" {
+		return cliOptions{}, errors.New("--json-schema needs -p/--print")
+	}
 	// A plain argument opens the session with it as the first message; after
 	// -p the words that follow belong to the one-shot prompt.
-	if rest := strings.Join(fs.Args(), " "); rest != "" {
-		if opts.PrintPrompt != "" {
-			opts.PrintPrompt += " " + rest
-		} else {
-			opts.InitialPrompt = rest
-		}
+	if opts.PrintPrompt != "" {
+		opts.PrintPrompt, opts.ReadStdin = printPromptArg(opts.PrintPrompt, fs.Args())
+	} else {
+		opts.InitialPrompt = strings.Join(fs.Args(), " ")
 	}
 	format, err := normalizeOutputFormat(opts.OutputFormat)
 	if err != nil {
@@ -174,6 +274,32 @@ func parseFlags(args []string) (cliOptions, error) {
 		return cliOptions{}, errors.New("--output-format json and stream-json require -p/--print")
 	}
 	return opts, nil
+}
+
+// checkPrintPrompt refuses an empty -p, as from a variable a script never set:
+// without a prompt kode would open a session and take what is piped to it for
+// one message a line. It also refuses a flag among the words of the prompt,
+// where it would be read to the model instead of applied.
+func checkPrintPrompt(fs *flag.FlagSet, prompt string, args []string) error {
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "p" || f.Name == "print" })
+	if !given {
+		return nil
+	}
+	if strings.TrimSpace(prompt) == "" {
+		return errors.New("-p/--print needs a prompt; -p - reads it from standard input")
+	}
+	if slices.Contains(args, "--") {
+		return nil
+	}
+	for _, word := range fs.Args() {
+		name, isFlag := strings.CutPrefix(word, "--")
+		name, _, _ = strings.Cut(name, "=")
+		if isFlag && fs.Lookup(name) != nil {
+			return fmt.Errorf("--%s stands after the prompt, which would make it part of the prompt; put it before -p, or quote the prompt", name)
+		}
+	}
+	return nil
 }
 
 func normalizeResumeFlagArgs(args []string) []string {

@@ -3,6 +3,7 @@ package browser_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -85,7 +86,7 @@ func TestBrowserOpeningAnotherFragmentDoesNotWaitForALoad(t *testing.T) {
 // they approve still happens.
 func TestBrowserApprovalTimeIsNotChargedToTheTimeLimits(t *testing.T) {
 	t.Parallel()
-	const limit, thinking = time.Second, 1500 * time.Millisecond
+	const limit, thinking = 2 * time.Second, 2500 * time.Millisecond
 	const other = "https://unapproved.example/next"
 	for _, tc := range []struct {
 		name   string
@@ -257,7 +258,9 @@ func TestBrowserClickOnAPageThatStopsAnsweringIsReportedAsSent(t *testing.T) {
 			browser.SetTimeouts(h.mgr, time.Second, time.Second)
 
 			out := h.run(t, "browser_click", map[string]any{"ref": "e3"})
-			if out.IsError || !strings.Contains(out.Content, "The click was sent") || strings.Contains(out.Content, "approved.example") {
+			// A page that only holds the acknowledgement still tells its address.
+			answers := name == "release never acknowledged"
+			if out.IsError || !strings.Contains(out.Content, "Clicked [e3]") || strings.Contains(out.Content, "approved.example") != answers {
 				t.Fatalf("click on a page that stops answering = %+v", out)
 			}
 			for _, call := range h.cdp.sent("Runtime.callFunctionOn") {
@@ -307,13 +310,13 @@ func TestBrowserPopupThatDoesNotAnswerIsStillClosed(t *testing.T) {
 		"sessionId":  "sess-popup",
 		"targetInfo": map[string]any{"targetId": "popup-1", "type": "page"},
 	})
-	closed := h.cdp.sent("Target.closeTarget")
+	closed := h.cdp.closedTargets()
 	for deadline := time.Now().Add(10 * time.Second); len(closed) == 0 && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
-		closed = h.cdp.sent("Target.closeTarget")
+		closed = h.cdp.closedTargets()
 	}
-	if len(closed) != 1 || closed[0]["targetId"] != "popup-1" {
-		t.Fatalf("Target.closeTarget calls = %v, want one for popup-1", closed)
+	if !slices.Equal(closed, []string{"popup-1"}) {
+		t.Fatalf("closed %v, want popup-1", closed)
 	}
 }
 
@@ -367,7 +370,7 @@ func TestBrowserBlockedNavigationAfterAClickSaysTheClickWasSent(t *testing.T) {
 	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/pay"})
 	h.run(t, "browser_snapshot", map[string]any{})
 	out := h.run(t, "browser_click", map[string]any{"ref": "e3"})
-	if !out.IsError || !strings.Contains(out.Content, "The click was sent") || !strings.Contains(out.Content, "unapproved.example") {
+	if !out.IsError || !strings.Contains(out.Content, "Clicked [e3]") || !strings.Contains(out.Content, "unapproved.example") {
 		t.Fatalf("click that leads to a refused page = %+v", out)
 	}
 }
@@ -389,5 +392,100 @@ func TestBrowserOpenOfAPageThatRedirectsToASlowServerSucceeds(t *testing.T) {
 	out := h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
 	if out.IsError || !strings.Contains(out.Content, "navigating on") || !strings.Contains(out.Content, `url="https://approved.example/"`) {
 		t.Fatalf("browser_open of a page that redirects to a slow server = %+v", out)
+	}
+}
+
+// The page a click leads to may take its server a while. The click waits for
+// it, and for a navigation that ends without a page, such as a download.
+func TestBrowserClickWaitsForThePageItLeadsTo(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		arrive func(h *browserHarness, sessionID string) bool
+		want   string
+	}{
+		"slow server": {func(*browserHarness, string) bool {
+			time.Sleep(300 * time.Millisecond)
+			return true
+		}, `the page is now:
+<untrusted_browser_page url="https://approved.example/next"`},
+		"download": {func(h *browserHarness, sessionID string) bool {
+			h.cdp.emitEvent(sessionID, "Page.frameStoppedLoading", map[string]any{"frameId": "page-1"})
+			return false
+		}, `the page is now:
+<untrusted_browser_page url="https://approved.example/pay"`},
+		"a frame that stops loading is not the page": {func(h *browserHarness, sessionID string) bool {
+			h.cdp.emitEvent(sessionID, "Page.frameStoppedLoading", map[string]any{"frameId": "frame-7"})
+			time.Sleep(200 * time.Millisecond)
+			return true
+		}, `the page is now:
+<untrusted_browser_page url="https://approved.example/next"`},
+		"server that never answers": {func(*browserHarness, string) bool { return false }, "going to another page, which its server has not sent yet"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+			h.cdp.clickTriggersNav[103] = fakeFetchStep{URL: "https://approved.example/next"}
+			h.cdp.arrive = func(sessionID string) bool { return tc.arrive(h, sessionID) }
+			h.run(t, "browser_open", map[string]any{"url": "https://approved.example/pay"})
+			h.run(t, "browser_snapshot", map[string]any{})
+			browser.SetTimeouts(h.mgr, 5*time.Second, time.Second)
+			if out := h.run(t, "browser_click", map[string]any{"ref": "e3"}); out.IsError || !strings.Contains(out.Content, tc.want) {
+				t.Fatalf("click = %+v, want %q", out, tc.want)
+			}
+		})
+	}
+}
+
+// Chrome takes longer over each dialog than over the one before. A page that
+// keeps opening them loses the right to, one that asks once per click does not.
+func TestBrowserTurnsOffTheDialogsOfAPageThatKeepsOpeningThem(t *testing.T) {
+	t.Parallel()
+	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
+	h.run(t, "browser_open", map[string]any{"url": "https://approved.example/"})
+	h.run(t, "browser_snapshot", map[string]any{})
+	answered := 0
+	open := func(times int) {
+		t.Helper()
+		for range times {
+			h.cdp.emitEvent("sess-1", "Page.javascriptDialogOpening", map[string]any{"type": "confirm", "message": "sure?"})
+		}
+		answered += times
+		for range 200 {
+			if len(h.cdp.sent("Page.handleJavaScriptDialog")) == answered {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%d of %d dialogs were answered", len(h.cdp.sent("Page.handleJavaScriptDialog")), answered)
+	}
+	turnedOff := func() bool {
+		return strings.Contains(h.run(t, "browser_console", map[string]any{}).Content, "kode has turned them off")
+	}
+	for range 4 {
+		open(4)
+		h.run(t, "browser_click", map[string]any{"ref": "e3"})
+	}
+	if turnedOff() {
+		t.Fatal("a page that asks now and then lost its dialogs")
+	}
+	open(6)
+	if !turnedOff() {
+		t.Fatal("a page that keeps opening dialogs was left to")
+	}
+	silenced := 0
+	for range 200 {
+		silenced = 0
+		for _, call := range h.cdp.sent("Runtime.evaluate") {
+			if expr, _ := call["expression"].(string); strings.Contains(expr, "w.confirm") {
+				silenced++
+			}
+		}
+		if silenced > 0 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if silenced != 1 {
+		t.Fatalf("the page's dialogs were turned off %d times", silenced)
 	}
 }

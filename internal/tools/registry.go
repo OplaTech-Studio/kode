@@ -1,12 +1,12 @@
 package tools
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -214,6 +214,8 @@ type Registry struct {
 	mu        sync.RWMutex
 	tools     map[string]Tool
 	truncator *Truncator
+	selection *Selection
+	leftOut   []string // MCP tools the selection turned away
 	fsState   *sharedFSState
 	closers   []func() error
 }
@@ -244,12 +246,15 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 	}
 	reg := NewRegistry(NewTruncator(truncOpts))
 	reg.fsState = st
+	reg.selection = opts.Selection
 	reg.closers = append(reg.closers, st.Close)
 
 	coreTools := []Tool{
 		newReadFileTool(st),
 		newEditFileTool(st),
 		newWriteFileTool(st),
+		newDeleteFileTool(st),
+		newMoveFileTool(st),
 		newGlobTool(st),
 		newGrepTool(st),
 		newShellTool(st),
@@ -268,10 +273,14 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 			return nil, regErr
 		}
 	}
+	// Not through Register: the flags choose what can be found, not the finder.
+	reg.tools[agent.ToolSearchName] = &toolSearchTool{reg}
+	reg.tools[agent.UseToolName] = &useToolTool{reg}
 	return reg, nil
 }
 
-// Register adds t to the registry, rejecting duplicate or empty names.
+// Register adds t to the registry, rejecting duplicate or empty names. A tool
+// the session does not offer is left out: calling it is an unknown tool.
 func (r *Registry) Register(t Tool) error {
 	if t == nil {
 		return errors.New("tools: cannot register nil tool")
@@ -283,6 +292,12 @@ func (r *Registry) Register(t Tool) error {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !r.selection.Offers(name) {
+		if PackOf(name) == config.PackMCP {
+			r.leftOut = append(r.leftOut, name)
+		}
+		return nil
+	}
 	if _, exists := r.tools[name]; exists {
 		return fmt.Errorf("tools: duplicate tool registration %q", name)
 	}
@@ -339,10 +354,26 @@ func (r *Registry) ReplaceToolsByPrefix(prefix string, list []Tool) error {
 		}
 	}
 	for _, t := range list {
-		name := strings.TrimSpace(t.Spec().Name)
-		r.tools[name] = t
+		if name := strings.TrimSpace(t.Spec().Name); r.selection.Offers(name) {
+			r.tools[name] = t
+		}
 	}
 	return nil
+}
+
+// UnmatchedMCPEntries returns the MCP entries of --allowed-tools and
+// --disallowed-tools that matched no tool of a connected server.
+func (r *Registry) UnmatchedMCPEntries() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.selection == nil {
+		return nil
+	}
+	names := slices.AppendSeq(slices.Clone(r.leftOut), maps.Keys(r.tools))
+	return slices.DeleteFunc(slices.Concat(r.selection.allowed, r.selection.disallowed), func(e string) bool {
+		return !strings.HasPrefix(e, mcpToolPrefix) ||
+			slices.ContainsFunc(names, func(name string) bool { return entryMatches(e, name) })
+	})
 }
 
 // AddHookSecrets registers additional secret literals (for example from
@@ -360,21 +391,6 @@ func (r *Registry) Get(name string) (Tool, bool) {
 	defer r.mu.RUnlock()
 	t, ok := r.tools[name]
 	return t, ok
-}
-
-// Specs returns all registered tool specifications sorted strictly by Name.
-func (r *Registry) Specs() []llm.ToolSpec {
-	r.mu.RLock()
-	out := make([]llm.ToolSpec, 0, len(r.tools))
-	for _, t := range r.tools {
-		out = append(out, t.Spec())
-	}
-	r.mu.RUnlock()
-
-	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
-		return cmp.Compare(a.Name, b.Name)
-	})
-	return out
 }
 
 // SetSession binds the active session ID lookup used in lifecycle hook stdin payloads.
@@ -410,10 +426,17 @@ func (r *Registry) NotifyApprovalNeeded(ctx context.Context, message string) {
 	r.fsState.hooks.NotifyApprovalNeeded(ctx, message)
 }
 
+// callable is Get for a call: tool_search and use_tool are unknown tools while
+// nothing is deferred, as Specs has it.
+func (r *Registry) callable(name string) (Tool, bool) {
+	t, ok := r.Get(name)
+	return t, ok && (!isFinder(t) || len(r.DeferredSpecs()) > 0)
+}
+
 // Execute invokes the named tool with PreToolUse / PostToolUse lifecycle hooks,
 // strict pre-hook deny ordering, updated_input re-authorization, and Smart Output Truncation.
 func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessage) (CallOutput, error) {
-	t, ok := r.Get(name)
+	t, ok := r.callable(name)
 	if !ok {
 		return CallOutput{
 			Content: fmt.Sprintf("unknown tool %q", name),
@@ -533,8 +556,8 @@ const maxRewrittenArgsNote = 1024
 // in confirmHookAsk.
 func handlesHookAsk(name string) bool {
 	switch name {
-	case "bash", "edit_file", "write_file", "web_fetch", "web_search",
-		"browser_open", "browser_click", "debug_start", "debug_break", "debug_eval":
+	case "bash", "edit_file", "write_file", "delete_file", "move_file", "lsp_edit", "web_fetch", "web_search",
+		"browser_open", "browser_click", "debug_start", "debug_attach", "debug_break", "debug_eval":
 		return true
 	}
 	return strings.HasPrefix(name, "mcp__")
@@ -578,13 +601,13 @@ func (r *Registry) runPostToolUse(
 	defer unlock()
 	// Only what the hook changes is kode's own. Bytes saved while the lock was
 	// free (by the user or another agent) stay unread and unrecorded.
-	before, _, _, _ := readWorkspaceFileForWrite(st.wsRoot, relPath)
+	before, _, _, _ := st.readForWrite(relPath)
 	ours := ac.ReadTracker.Matches(trackerKey, sha256Bytes(before))
 	extra, err := run()
 	if !ours {
 		return extra, err
 	}
-	if after, _, exists, rErr := readWorkspaceFileForWrite(st.wsRoot, relPath); rErr == nil && exists {
+	if after, _, exists, rErr := st.readForWrite(relPath); rErr == nil && exists {
 		// Also after Ctrl+C: the hook may have rewritten the file, and rewind
 		// must still know those bytes. Only a delivered result counts as read.
 		st.checkpoints.recordPostWrite(relPath, after)
@@ -634,6 +657,11 @@ func (a agentExecutorAdapter) Specs() []llm.ToolSpec {
 	return a.reg.Specs()
 }
 
+// DeferredSpecs lists what Specs leaves out, for a sub-agent that names its tools.
+func (a agentExecutorAdapter) DeferredSpecs() []llm.ToolSpec {
+	return a.reg.DeferredSpecs()
+}
+
 func (a agentExecutorAdapter) Risk(name string, args json.RawMessage) (agent.ToolRisk, string) {
 	lvl, sum := a.reg.Risk(name, args)
 	switch lvl {
@@ -667,12 +695,21 @@ func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args jso
 }
 
 // BindSubagentScope attaches an isolated ReadTracker and narrowed Authorizer to ctx
-// for each spawned sub-agent (explore_codebase or task).
+// for each spawned sub-agent (explore_codebase or task). A resumed one still
+// knows the files it has read.
 func BindSubagentScope(ctx context.Context, scope agent.SubagentScope) context.Context {
+	reads := NewReadTracker()
+	if scope.Carry != nil {
+		if kept, ok := (*scope.Carry).(*ReadTracker); ok {
+			reads = kept
+		}
+		*scope.Carry = reads
+	}
 	return WithAgentContext(ctx, AgentContext{
-		Name:        scope.Name,
-		IsSubagent:  scope.IsSubagent,
-		Authorizer:  scope.Authorizer,
-		ReadTracker: NewReadTracker(),
+		Name:         scope.Name,
+		IsSubagent:   scope.IsSubagent,
+		Authorizer:   scope.Authorizer,
+		ReadTracker:  reads,
+		OnFileChange: scope.OnFileChange,
 	})
 }

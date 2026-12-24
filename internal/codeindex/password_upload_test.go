@@ -96,7 +96,7 @@ func TestPasswordSplitFromItsNameByAChunkBorderIsRedacted(t *testing.T) {
 			t.Parallel()
 			for before := 56; before <= 72; before++ {
 				src := strings.Repeat("option: value\n", before) + tc.src + strings.Repeat("after: value\n", 40)
-				parsed, err := codeindex.ParseFile(context.Background(), "deploy.yaml", []byte(src))
+				parsed, err := codeindex.ParseFile(context.Background(), "", "deploy.yaml", []byte(src))
 				if err != nil {
 					t.Fatal(err)
 				}

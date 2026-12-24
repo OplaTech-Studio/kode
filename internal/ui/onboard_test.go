@@ -298,6 +298,19 @@ func TestRunOnboardingKeepsTheKeyOnlyForTheSameHost(t *testing.T) {
 		}
 	})
 
+	t.Run("Vertex AI signs in with a file, not a key", func(t *testing.T) {
+		t.Parallel()
+		vertex := config.DefaultConfig()
+		vertex.Providers = map[string]config.ProviderConfig{"default": {Protocol: config.ProtocolVertex, BaseURL: "https://aiplatform.googleapis.com"}}
+		w := startWizard(t, vertex, ui.OnboardingOptions{})
+		w.send(t, "Custom OpenAI-compatible", "\x1b[B\x1b[B\x1b[B\x1b[B\r")
+		w.send(t, "Base URL", "\r")
+		w.send(t, "Main model", "gemini-4-pro\r")
+		if res := w.wait(t); !res.Input.APIKey.IsEmpty() || res.Input.Model != "gemini-4-pro" {
+			t.Fatalf("saved %+v", res.Input)
+		}
+	})
+
 	t.Run("another host needs a new key", func(t *testing.T) {
 		t.Parallel()
 		w := startWizard(t, current, ui.OnboardingOptions{})

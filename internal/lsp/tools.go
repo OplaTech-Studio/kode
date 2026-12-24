@@ -11,22 +11,28 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
-// Provider exposes lsp_query as a tools.Provider.
+// ChangeFiles writes the files a language server changed: a Registry's method of
+// that name.
+type ChangeFiles func(ctx context.Context, op, named string, changes []tools.FileChange) (tools.CallOutput, error)
+
+// Provider exposes lsp_query and lsp_edit as a tools.Provider.
 type Provider struct {
 	manager    *Manager
 	authorizer *agent.Authorizer
+	change     ChangeFiles
 }
 
 // NewProvider wraps mgr as a tools.Provider for Registry.RegisterProvider.
-// lsp_query refuses the files auth's read rules deny, or the calling agent's.
-func NewProvider(mgr *Manager, auth *agent.Authorizer) *Provider {
-	return &Provider{manager: mgr, authorizer: auth}
+// The tools refuse the files auth's read rules deny, or the calling agent's.
+func NewProvider(mgr *Manager, auth *agent.Authorizer, change ChangeFiles) *Provider {
+	return &Provider{manager: mgr, authorizer: auth, change: change}
 }
 
-// Tools returns the lsp_query tool.
+// Tools returns lsp_query and lsp_edit.
 func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 	return []tools.Tool{
 		&lspQueryTool{mgr: p.manager, authorizer: p.authorizer},
+		&lspEditTool{mgr: p.manager, authorizer: p.authorizer, change: p.change},
 	}, nil
 }
 
@@ -35,6 +41,7 @@ type lspQueryArgs struct {
 	Path   string `json:"path"`
 	Line   int    `json:"line,omitempty"`
 	Column int    `json:"column,omitempty"`
+	Query  string `json:"query,omitempty"`
 }
 
 type lspQueryTool struct {
@@ -45,27 +52,15 @@ type lspQueryTool struct {
 func (t *lspQueryTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "lsp_query",
-		Description: "Query an attached language server (gopls, vtsls/typescript-language-server, pyright-langserver, rust-analyzer) for symbol definition, references, or current diagnostics on a workspace file.",
+		Description: "Ask the language server of a workspace file. definition, references, implementation, hover and call_hierarchy are about the symbol at line and column; workspace_symbol finds query in the project, with path any file of the language; code_action lists the fixes and refactorings lsp_edit can apply at line.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "action": {
-      "type": "string",
-      "enum": ["definition", "references", "diagnostics"],
-      "description": "LSP query operation to run."
-    },
-    "path": {
-      "type": "string",
-      "description": "Relative file path inside the workspace."
-    },
-    "line": {
-      "type": "integer",
-      "description": "1-based line number (required for definition and references)."
-    },
-    "column": {
-      "type": "integer",
-      "description": "1-based character column on line (required for definition and references)."
-    }
+    "action": {"type": "string", "enum": ["` + strings.Join(queryActionNames(), `", "`) + `"]},
+    "path": {"type": "string"},
+    "line": {"type": "integer", "description": "1-based."},
+    "column": {"type": "integer", "description": "1-based, in characters."},
+    "query": {"type": "string"}
   },
   "required": ["action", "path"]
 }`),
@@ -91,16 +86,14 @@ func (t *lspQueryTool) Execute(ctx context.Context, raw json.RawMessage) (tools.
 	if badOut != nil {
 		return *badOut, nil
 	}
-	auth := tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer
-	if reason := t.mgr.readDeny(auth, args.Path); reason != "" {
-		return tools.CallOutput{Content: "lsp_query: " + reason, IsError: true}, nil
-	}
-
+	action := strings.ToLower(strings.TrimSpace(args.Action))
 	out, err := t.mgr.Query(ctx, QueryRequest{
-		Action: QueryAction(strings.ToLower(strings.TrimSpace(args.Action))),
-		Path:   args.Path,
-		Line:   args.Line,
-		Column: args.Column,
+		Action:     QueryAction(action),
+		Path:       args.Path,
+		Line:       args.Line,
+		Column:     args.Column,
+		Name:       args.Query,
+		Authorizer: tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -110,21 +103,74 @@ func (t *lspQueryTool) Execute(ctx context.Context, raw json.RawMessage) (tools.
 	}
 	return tools.CallOutput{
 		Content: out,
-		Summary: strings.ToLower(strings.TrimSpace(args.Action)),
+		Summary: action,
 	}, nil
 }
 
-// readDeny applies auth's read rules to rawPath, as typed and where its links
-// lead: diagnostics quote the file. It returns the deny reason or "".
-func (m *Manager) readDeny(auth *agent.Authorizer, rawPath string) string {
-	_, slashRel, err := m.resolveConfinedPath(rawPath)
+type lspEditArgs struct {
+	lspQueryArgs
+	NewName string `json:"new_name"`
+	Title   string `json:"title"`
+}
+
+type lspEditTool struct {
+	mgr        *Manager
+	authorizer *agent.Authorizer
+	change     ChangeFiles
+}
+
+const lspEditName = "lsp_edit"
+
+func (t *lspEditTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        lspEditName,
+		Description: "Change code with the language server, in every file concerned. rename: the symbol at line and column becomes new_name. code_action: apply title, as lsp_query code_action lists it. Read the file first.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "action": {"type": "string", "enum": ["rename", "code_action"]},
+    "path": {"type": "string"},
+    "line": {"type": "integer"},
+    "column": {"type": "integer"},
+    "new_name": {"type": "string"},
+    "title": {"type": "string"}
+  },
+  "required": ["action", "path", "line"]
+}`),
+	}
+}
+
+func (t *lspEditTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a lspEditArgs
+	_ = json.Unmarshal(raw, &a)
+	return tools.RiskEditFile, strings.TrimSpace(fmt.Sprintf("%s %s %s:%d %s%s", lspEditName, a.Action, a.Path, a.Line, a.NewName, a.Title))
+}
+
+func (t *lspEditTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	var args lspEditArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return tools.CallOutput{Content: fmt.Sprintf("invalid %s arguments: %v", lspEditName, err), IsError: true}, nil
+	}
+	auth := tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer
+	if auth != nil && auth.CheckEdit(args.Path) == agent.DecisionDeny {
+		return tools.CallOutput{Content: "file changes are blocked in plan/read-only mode", IsError: true}, nil
+	}
+	changes, err := t.mgr.Edits(ctx, EditRequest{
+		QueryRequest: QueryRequest{
+			Action: QueryAction(args.Action), Path: args.Path, Line: args.Line, Column: args.Column, Authorizer: auth,
+		},
+		NewName: args.NewName, Title: args.Title,
+	})
 	if err != nil {
-		return "" // Query refuses the path with its own reason
+		if ctx.Err() != nil {
+			return tools.CallOutput{}, ctx.Err()
+		}
+		return tools.CallOutput{Content: lspEditName + " failed: " + err.Error(), IsError: true}, nil
 	}
-	if dec, reason := auth.CheckReadThroughLinks(m.canonWorktree, slashRel); dec == agent.DecisionDeny {
-		return reason
-	}
-	return ""
+	return t.change(ctx, lspEditName, args.Path, changes)
 }
 
 func decodeLSPArgs(raw json.RawMessage) (lspQueryArgs, *tools.CallOutput) {

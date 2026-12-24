@@ -21,7 +21,7 @@ func symbolByName(parsed codeindex.ParsedFile, name string) (codeindex.SymbolOut
 func TestFallbackGoKeepsSymbolsBeforeSyntaxError(t *testing.T) {
 	t.Parallel()
 	src := "package p\n\nfunc Good() int {\n\treturn 1\n}\n\ntype Kept struct{}\n\nfunc Broken( {\n"
-	parsed, err := codeindex.ParseFile(context.Background(), "p/broken.go", []byte(src))
+	parsed, err := codeindex.ParseFile(context.Background(), "", "p/broken.go", []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestFallbackRegexSymbolsSpanToNextSymbol(t *testing.T) {
 		"def helper():\n" + // 10
 		"    x = 1\n" + // 11
 		"    return x\n" // 12
-	parsed, err := codeindex.ParseFile(context.Background(), "pkg/store.py", []byte(src))
+	parsed, err := codeindex.ParseFile(context.Background(), "", "pkg/store.py", []byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,4 +71,29 @@ func TestFallbackRegexSymbolsSpanToNextSymbol(t *testing.T) {
 	if got, _ := symbolByName(parsed, "load"); got.Receiver != "Store" {
 		t.Errorf("load receiver = %q, want Store", got.Receiver)
 	}
+}
+
+func TestFallbackOutlines(t *testing.T) {
+	t.Parallel()
+
+	checkOutlines(t, map[string]string{
+		"OrderService.java": `outline: OrderService.java (java, 42 lines, 9 symbols)
+  L8-36     public class OrderService<T extends Order> extends Base implements Closeable
+    L12-14    public OrderService(Repo repo)
+    L18-25    public List<Order> find( String id, int limit) throws IOException
+    L27       abstract int total()
+    L29-33    enum State
+    L32       boolean done()
+    L35       interface Listener
+  L38-40    record Point(int x, int y)
+  L42       @interface Audited`,
+		"shapes.h": `outline: shapes.h (c, 36 lines, 7 symbols)
+  L11-13    struct point
+  L19       typedef int (*visitor)(shape_t *)
+  L21       enum color
+  L23       struct point origin(void)
+  L24       extern int (*on_change)(int)
+  L25       int area(const shape_t *s, int scale)
+  L27-30    static inline char *name(struct point *p)`,
+	})
 }

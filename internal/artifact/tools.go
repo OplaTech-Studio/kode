@@ -100,7 +100,7 @@ type writeTool struct{ opts ProviderOptions }
 func (*writeTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "artifact_write",
-		Description: "Save a Markdown plan or document as an artifact the user reads, comments on and approves (/artifacts); the same name again adds a revision. kind=media imports a workspace image (path). Allowed in plan mode.",
+		Description: "Save a Markdown plan or document as an artifact (not a file) the user reads, comments on, approves; the same name again adds a revision. kind=media imports a workspace image (path). Allowed in plan mode.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {

@@ -57,14 +57,8 @@ func (r *Router) formatDebugStatus(st dap.SessionStatus) string {
 	}
 	row("status", ui.TermSafe(stateLabel))
 
-	adapterName := cmpFirst(strings.TrimSpace(st.Adapter), "dlv")
-	switch {
-	case strings.TrimSpace(st.AdapterPath) != "":
-		row("adapter", fmt.Sprintf("%s (%s)", ui.TermSafe(adapterName), r.shortPath(st.AdapterPath)))
-	case st.Installed:
-		row("adapter", ui.TermSafe(adapterName))
-	default:
-		row("adapter", fmt.Sprintf("%s (not found in PATH)", ui.TermSafe(adapterName)))
+	for i, adapter := range r.adapterRows(st.Adapters) {
+		row([]string{"adapter", ""}[min(i, 1)], adapter)
 	}
 
 	if st.Active {
@@ -112,11 +106,7 @@ func (r *Router) formatDebugStatus(st dap.SessionStatus) string {
 			if bp.Verified {
 				badge = "verified"
 			}
-			line := fmt.Sprintf("[%s] %s:%d", badge, oneLineSafe(bp.File, 100), bp.Line)
-			if cond := oneLineSafe(bp.Condition, 80); cond != "" {
-				line += " if " + cond
-			}
-			b.WriteString("\n    " + line)
+			_, _ = fmt.Fprintf(&b, "\n    [%s] %s", badge, oneLineSafe(bp.String(), 240))
 		}
 	}
 
@@ -126,9 +116,14 @@ func (r *Router) formatDebugStatus(st dap.SessionStatus) string {
 	return b.String()
 }
 
-func cmpFirst(a, b string) string {
-	if a != "" {
-		return a
+func (r *Router) adapterRows(adapters []dap.AdapterInfo) []string {
+	rows := make([]string, len(adapters))
+	for i, adapter := range adapters {
+		where := "not found in PATH"
+		if adapter.Path != "" {
+			where = r.shortPath(adapter.Path)
+		}
+		rows[i] = fmt.Sprintf("%s (%s)", ui.TermSafe(adapter.Name), where)
 	}
-	return b
+	return rows
 }

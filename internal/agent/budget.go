@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -108,6 +109,13 @@ func (b *BudgetTracker) Reset() {
 	b.mu.Unlock()
 }
 
+// overflowed notes that the provider refused the history as too long, whatever
+// was counted: it fills the window, and all that makes it shorter may be tried.
+func (b *BudgetTracker) overflowed(historyLen, contextWindow int) {
+	b.Reset()
+	b.RecordTurnUsage(historyLen, llm.TokenUsage{InputTokens: contextWindow}, true)
+}
+
 // RecordTurnUsage anchors future prompt token estimation to the prompt_tokens
 // reported by the LLM provider plus the reply's output tokens: historyLen counts
 // the non-system messages including that assistant reply.
@@ -202,6 +210,7 @@ func (b *BudgetTracker) maybeMaintain(
 
 	var preCompactBlockedReason string
 	var preCompactContext string
+	var compactErr error
 	allowCompact := provider != nil && !compactDisarmed && worthCompacting(prefix, history, turnStart, contextWindow)
 	if allowCompact && hooks != nil {
 		dec, hErr := hooks.PreCompact(ctx, "auto")
@@ -219,8 +228,9 @@ func (b *BudgetTracker) maybeMaintain(
 	}
 
 	if allowCompact {
-		compacted, _, err := compactConversation(ctx, history[:turnStart], history[turnStart:], provider)
-		if err == nil {
+		var compacted []llm.Message
+		compacted, _, compactErr = compactConversation(ctx, history[:turnStart], history[turnStart:], provider)
+		if compactErr == nil {
 			if preCompactContext != "" && len(compacted) > 0 && compacted[0].Role == llm.RoleUser {
 				compacted[0].Content += "\n\n" + preCompactContext
 			}
@@ -233,7 +243,7 @@ func (b *BudgetTracker) maybeMaintain(
 			}, nil
 		}
 		if ctx.Err() != nil {
-			return history, BudgetAction{}, err
+			return history, BudgetAction{}, compactErr
 		}
 		b.mu.Lock()
 		b.compactDisarmed = true
@@ -242,6 +252,9 @@ func (b *BudgetTracker) maybeMaintain(
 	// Tool results after the last assistant message are the ones the model has
 	// not seen yet; everything before it may go.
 	out, action := b.prune(history, lastIndexOfRole(history, llm.RoleAssistant), ratio)
+	if compactErr != nil {
+		action.Summary = strings.TrimPrefix(action.Summary+"\n[context: could not compact the conversation: "+compactErr.Error()+"]", "\n")
+	}
 	if preCompactBlockedReason != "" {
 		cloned := make([]llm.Message, len(out))
 		for i, m := range out {
@@ -409,6 +422,38 @@ func truncateStringBytes(s string, maxLen int) string {
 	return textutil.TruncateUTF8(s, maxLen) + "..."
 }
 
+// askForSummary asks for the summary of older, and again where that request could
+// not get one: with half of the transcript while it is too long for the model,
+// and without the limit on the answer when that cut it off, as many providers
+// count the reasoning too, or when the model takes none.
+func askForSummary(ctx context.Context, client llm.Client, spec config.ModelSpec, older []llm.Message, provider CompactionModelProvider) (llm.ChatResponse, error) {
+	size, limit := compactionTranscriptBytes(spec.ContextWindow), compactionMaxOutputTokens
+	for {
+		transcript := renderTranscriptForCompaction(older, size)
+		resp, err := client.StreamChat(ctx, llm.ChatRequest{
+			Model: spec.Model,
+			Messages: []llm.Message{
+				{Role: llm.RoleSystem, Content: compactionSystemPrompt},
+				{Role: llm.RoleUser, Content: "Summarize this coding session transcript into the structured checkpoint:\n\n" + transcript},
+			},
+			MaxTokens:       limit,
+			ReasoningEffort: spec.ReasoningEffort,
+		}, nil)
+		if resp.HasUsage {
+			provider.RecordUsage(spec, resp.Usage)
+		}
+		api, refused := errors.AsType[*llm.APIError](err)
+		switch {
+		case llm.IsTooLong(err) && size > minCompactionTranscriptBytes:
+			size = max(minCompactionTranscriptBytes, min(size, len(transcript))/2)
+		case limit > 0 && (resp.FinishReason == "length" || refused && api.StatusCode == http.StatusBadRequest):
+			limit = 0
+		default:
+			return resp, err
+		}
+	}
+}
+
 // compactConversation summarizes older into a fenced checkpoint and keeps
 // retainedTail (the current turn, starting at its user message) verbatim.
 func compactConversation(
@@ -421,23 +466,12 @@ func compactConversation(
 		return nil, "", fmt.Errorf("resolve compact model: %w", err)
 	}
 
-	transcript := renderTranscriptForCompaction(older, compactionTranscriptBytes(spec.ContextWindow))
-	req := llm.ChatRequest{
-		Model: spec.Model,
-		Messages: []llm.Message{
-			{Role: llm.RoleSystem, Content: compactionSystemPrompt},
-			{Role: llm.RoleUser, Content: "Summarize this coding session transcript into the structured checkpoint:\n\n" + transcript},
-		},
-		MaxTokens:       compactionMaxOutputTokens,
-		ReasoningEffort: spec.ReasoningEffort,
+	resp, err := askForSummary(ctx, client, spec, older, provider)
+	if err != nil && failedOver(provider, provider.Compact, spec, err, false) {
+		return compactConversation(ctx, older, retainedTail, provider)
 	}
-
-	resp, err := client.StreamChat(ctx, req, nil)
 	if err != nil {
 		return nil, "", fmt.Errorf("compact conversation stream: %w", err)
-	}
-	if resp.HasUsage {
-		provider.RecordUsage(spec, resp.Usage)
 	}
 
 	// The checkpoint replaces the older messages, so an empty or cut-off
@@ -531,7 +565,11 @@ const imageTokenEstimate = 1600
 func EstimateMessagesTokens(messages []llm.Message) int {
 	total := 0
 	for _, m := range messages {
-		bytesCount := len(m.Content) + len(m.ReasoningContent) + len(m.ToolCallID)
+		reasoning := len(m.ReasoningContent)
+		if m.State != nil {
+			reasoning = max(reasoning, len(m.State.Data)) // the same in the provider's form
+		}
+		bytesCount := len(m.Content) + reasoning + len(m.ToolCallID)
 		for _, tc := range m.ToolCalls {
 			bytesCount += len(tc.ID) + len(tc.Name) + len(tc.Arguments) + 12
 		}

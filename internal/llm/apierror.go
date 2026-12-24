@@ -2,8 +2,10 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -39,6 +41,16 @@ func (e *APIError) Error() string {
 
 func (e *APIError) Unwrap() error { return e.Status }
 
+// tooLong matches how the providers say that a request exceeds the context
+// window of the model. Each has its own words, and few have a code for it.
+var tooLong = regexp.MustCompile(`(?i)(?:prompt|input) is too long|context_length_exceeded|context (?:length|window|size)|input token count`)
+
+// IsTooLong reports whether a provider refused a request for its length.
+func IsTooLong(err error) bool {
+	api, ok := errors.AsType[*APIError](err)
+	return ok && (api.StatusCode == http.StatusBadRequest || api.StatusCode == http.StatusRequestEntityTooLarge) && tooLong.MatchString(api.Status.Body)
+}
+
 // NewAPIError builds an APIError from a non-2xx status and its body for a
 // request that named model.
 func NewAPIError(status *httpclient.StatusError, model string) *APIError {
@@ -60,6 +72,10 @@ func NewAPIError(status *httpclient.StatusError, model string) *APIError {
 // the message.
 func ParseAPIErrorBody(body string) (message, param, code string) {
 	body = strings.TrimSpace(body)
+	var list []json.RawMessage // Google may answer a streaming call with a list of one error
+	if json.Unmarshal([]byte(body), &list) == nil && len(list) == 1 {
+		body = string(list[0])
+	}
 	var parsed struct {
 		Error   json.RawMessage `json:"error"`
 		Message json.RawMessage `json:"message"`

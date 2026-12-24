@@ -55,9 +55,12 @@ type ParsedFile struct {
 }
 
 // ParseFile parses src according to relPath's language grammar (native C go-tree-sitter
-// when built with CGo, pure-Go fallback when CGO_ENABLED=0) and produces both a
+// when built with CGo, pure-Go fallback when CGO_ENABLED=0 or the language has no
+// grammar here) and produces both a
 // token-minimal SymbolOutline list and syntax-aligned ASTChunks.
-func ParseFile(ctx context.Context, relPath string, src []byte) (ParsedFile, error) {
+// selfExecutable is the kode that parses a large file with OutlineSubcommand,
+// within limits; without one the file is parsed here.
+func ParseFile(ctx context.Context, selfExecutable, relPath string, src []byte) (ParsedFile, error) {
 	if err := ctx.Err(); err != nil {
 		return ParsedFile{}, err
 	}
@@ -71,7 +74,7 @@ func ParseFile(ctx context.Context, relPath string, src []byte) (ParsedFile, err
 	case lang == "sql" && len(lines) > 0:
 		symbols = normalizeSymbols(extractSQLStatements(lines), len(lines))
 	case lang != "text" && len(lines) > 0:
-		extracted, err := extractLanguageSymbols(ctx, lang, []byte(normText))
+		extracted, err := extractWithinLimits(ctx, selfExecutable, lang, []byte(normText))
 		if err != nil {
 			return ParsedFile{}, err
 		}
@@ -408,11 +411,15 @@ func buildChunksFromSymbols(lines []string, symbols []SymbolOutline) []ASTChunk 
 }
 
 // membersWithin returns the non-overlapping member symbols (those with a
-// receiver) inside the top-level span sp, in line order.
+// receiver) inside the top-level span sp. Symbols and result are in line order.
 func membersWithin(symbols []SymbolOutline, sp SymbolOutline) []SymbolOutline {
 	var out []SymbolOutline
 	next := sp.StartLine
-	for _, s := range symbols {
+	first, _ := slices.BinarySearchFunc(symbols, next, func(s SymbolOutline, line int) int { return cmp.Compare(s.StartLine, line) })
+	for _, s := range symbols[first:] {
+		if s.StartLine > sp.EndLine {
+			break
+		}
 		if s.TopLevel || s.Receiver == "" || s.StartLine < next || s.EndLine > sp.EndLine {
 			continue
 		}

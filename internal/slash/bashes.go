@@ -15,11 +15,13 @@ const (
 	bashesDetailTailLines = 20
 )
 
-// BackgroundProcessInfo summarizes one session background process for /bashes.
+// BackgroundProcessInfo summarizes one session background process, or a task
+// that runs in the background, for /bashes.
 type BackgroundProcessInfo struct {
 	ID        string
 	Command   string
 	Running   bool
+	Outcome   string // how a task ended; a process has the fields below
 	ExitCode  int
 	Killed    bool
 	TimedOut  bool
@@ -33,7 +35,7 @@ type BackgroundProcessInfo struct {
 type BackgroundController interface {
 	ListBackground() []BackgroundProcessInfo
 	GetBackground(id string) (BackgroundProcessInfo, bool)
-	KillBackground(id string) (BackgroundProcessInfo, error)
+	KillBackground(ctx context.Context, id string) (BackgroundProcessInfo, error)
 }
 
 var killPickKeys = []ui.PickKey{{Key: 'k', Label: "kill"}}
@@ -63,7 +65,7 @@ func (r *Router) handleBashes(ctx context.Context, args string) (string, error) 
 		return formatBashesList(list, time.Now()), nil
 
 	case len(fields) == 2 && (strings.EqualFold(fields[0], "kill") || strings.EqualFold(fields[0], "stop")):
-		return r.killBashByID(fields[1])
+		return r.killBashByID(ctx, fields[1])
 
 	case len(fields) == 1 && !strings.EqualFold(fields[0], "kill") && !strings.EqualFold(fields[0], "stop"):
 		info, ok := r.opts.Background.GetBackground(fields[0])
@@ -77,12 +79,12 @@ func (r *Router) handleBashes(ctx context.Context, args string) (string, error) 
 	}
 }
 
-func (r *Router) killBashByID(id string) (string, error) {
+func (r *Router) killBashByID(ctx context.Context, id string) (string, error) {
 	before, ok := r.opts.Background.GetBackground(id)
 	if !ok {
 		return "", fmt.Errorf("unknown background process %q (/bashes lists them)", ui.TermSafe(id))
 	}
-	after, err := r.opts.Background.KillBackground(id)
+	after, err := r.opts.Background.KillBackground(ctx, id)
 	if err != nil {
 		return "", err
 	}
@@ -124,7 +126,7 @@ func (r *Router) pickBashes(ctx context.Context, list []BackgroundProcessInfo) (
 	}
 	chosen := list[idx]
 	if key == 'k' {
-		return r.killBashByID(chosen.ID)
+		return r.killBashByID(ctx, chosen.ID)
 	}
 	if refreshed, exists := r.opts.Background.GetBackground(chosen.ID); exists {
 		chosen = refreshed
@@ -199,6 +201,8 @@ func bashStatusBadge(p BackgroundProcessInfo) string {
 	switch {
 	case p.Running:
 		return "running"
+	case p.Outcome != "":
+		return p.Outcome
 	case p.Killed:
 		return "killed"
 	case p.TimedOut:

@@ -19,6 +19,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
@@ -348,7 +349,7 @@ func (c *Client) DoJSON(ctx context.Context, method, route string, reqBody, resp
 		if runes := []rune(snippet); len(runes) > 256 {
 			snippet = string(runes[:256])
 		}
-		return &httpclient.StatusError{StatusCode: resp.StatusCode, Body: snippet, RetryAfter: httpclient.RetryAfter(resp.Header)}
+		return httpclient.NewStatusError(resp, snippet)
 	}
 	if respOut != nil && len(data) > 0 {
 		if err := json.Unmarshal(data, respOut); err != nil {
@@ -651,7 +652,7 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 		return false, s.store.ClaimUnkeyedOutbox(ctx, key)
 	}
 
-	if s.deniedRepoKey == key || !ask || s.confirmer == nil || !s.confirmer.CanAnswer() {
+	if s.deniedRepoKey == key || !ask || !ui.CanAsk(ctx, s.confirmer) {
 		return false, ErrRemoteRepoNotTrusted
 	}
 	if prevKey != "" && prevKey != key {
@@ -749,7 +750,7 @@ func (s *Syncer) codeConsent(ctx context.Context, key string, ask bool) error {
 	if rec.Code && rec.ServerURL == s.remote.URL {
 		return nil
 	}
-	if s.deniedCodeKey == key || !ask || s.confirmer == nil || !s.confirmer.CanAnswer() {
+	if s.deniedCodeKey == key || !ask || !ui.CanAsk(ctx, s.confirmer) {
 		return ErrCodeUploadNotConsented
 	}
 	ok, err := s.confirmer.ConfirmCodeUpload(ctx, CodeUploadRequest{

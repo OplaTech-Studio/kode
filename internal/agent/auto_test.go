@@ -1,0 +1,132 @@
+package agent_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+)
+
+func TestShellAutoModeAsksOnlyForPlacesTheUserNamed(t *testing.T) {
+	t.Parallel()
+	auth, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	auth.UserSaid("Tóm tắt file trong ~/Downloads, rồi xem /srv/Data-Lake nhé. Memory zone là gì?")
+	for cmd, want := range map[string]agent.Decision{
+		"cat ~/Downloads/x.csv":        agent.DecisionAsk,
+		"cd ~/downloads && ls":         agent.DecisionAsk,
+		"cp x /srv/data-lake/x":        agent.DecisionAsk,
+		"ls ~":                         agent.DecisionDeny,
+		"grep -rl zone ~ | head":       agent.DecisionDeny,
+		"ls -la ~/kode-memory-demo/a":  agent.DecisionDeny, // "memory" is one word of the name, not the name
+		"find / -name artifacts":       agent.DecisionDeny,
+		"mkdir -p /artifacts":          agent.DecisionDeny,
+		"echo hi > /tmp/x":             agent.DecisionDeny,
+		"cat ~/.ssh/id_rsa":            agent.DecisionDeny,
+		"cat ~/Downloads-old/x":        agent.DecisionDeny,
+		"echo hi > $TMPDIR/x":          agent.DecisionAllow,
+		"git push":                     agent.DecisionAsk,
+		"npm run dev &":                agent.DecisionAsk,
+		"cd ~ && npm install":          agent.DecisionAsk,
+		"find . -name '*.tmp' -delete": agent.DecisionAsk,
+	} {
+		plan := auth.EvaluateShell(cmd)
+		if plan.Decision != want {
+			t.Errorf("%q = %v (%s), want %v", cmd, plan.Decision, plan.Reason, want)
+		}
+		if want == agent.DecisionDeny && !strings.Contains(plan.Reason, "outside the workspace; auto mode does not ask") {
+			t.Errorf("%q refused with %q, want the place and what to do instead", cmd, plan.Reason)
+		}
+	}
+	// A rule, and no sandbox, still ask or deny as before.
+	if err := auth.SetMode(agent.ModeDefault); err != nil {
+		t.Fatal(err)
+	}
+	if plan := auth.EvaluateShell("ls ~"); plan.Decision != agent.DecisionAsk {
+		t.Errorf("ls ~ in default mode = %v, want ask", plan.Decision)
+	}
+	bare, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto"}, false)
+	if plan := bare.EvaluateShell("ls ~"); plan.Decision != agent.DecisionAsk {
+		t.Errorf("ls ~ without a sandbox = %v, want ask", plan.Decision)
+	}
+}
+
+func TestShellAutoModeTakesNoPatternForAPath(t *testing.T) {
+	t.Parallel()
+	auth, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	for _, cmd := range []string{
+		"grep -rn '/api/v1' .", "grep -rn -A 3 /api .", "grep -rnA 3 /api .", "grep -rne /api .", "grep -e /api -r .", "grep -e/api x", "grep -- /api x", "git grep '/api/v1'",
+		"rg '/api' -g '*.go'", "rg -g '/x/**' /api", "awk '/foo/{print}' x", "awk -F: '/x/{print $1}' x", "awk -F/ '{print $1}' x",
+		"sed -n '/bar/p' x", "sed -e '/a/d' -e '/b/d' x", "go test -run '/Sub' ./...", "go test -run=/Sub ./...", "go test '-run=/Sub' ./...",
+		"tr '/' '_' < x", "cut -d/ -f1 x", "cut -d / -f1 x", "sort -t/ -k2 x", "basename /a/b/c", "dirname /a/b",
+		"find . -name '*.go' -exec grep -l foo {} \\;", "git ls-files | xargs wc -l", "git ls-files -z | xargs -0 -n1 cat",
+	} {
+		if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow {
+			t.Errorf("%q = %v (%s), want allow", cmd, plan.Decision, plan.Reason)
+		}
+	}
+	for _, cmd := range []string{
+		"grep x /etc/shadow", "grep -e x /etc/shadow", "grep -f /etc/shadow x", "grep -rf /etc/shadow x", "rg -nf /etc/shadow x", "sed -nf /etc/shadow x", "grep -A 3 x /etc/shadow", "grep x x /etc/shadow",
+		"rg --file=/etc/shadow x", "awk '/x/' /etc/shadow", "awk -f /etc/shadow x", "sed -e p /etc/shadow", "sed -n p /etc/shadow",
+		"tr a b < /etc/shadow", "cut -d/ -f1 /etc/shadow", "sort /etc/shadow", "go test -run X /etc/shadow",
+		"basename x > /etc/x", "grep /api $(cat /etc/shadow)", "xargs cat < /etc/shadow",
+		"git ls-files | xargs rm", "git ls-files | xargs curl", "git ls-files | xargs sudo ls", "find . -exec rm {} +", "find . -exec sh -c 'cat /etc/shadow' \\;", "git ls-files | xargs sh -c 'cat /etc/shadow'",
+	} {
+		if plan := auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+			t.Errorf("%q is allowed", cmd)
+		}
+	}
+}
+
+// A rule about a command must not be avoided by running it through another.
+func TestShellAutoModeAsksForXargsAndFindWhenThereAreRules(t *testing.T) {
+	t.Parallel()
+	auth, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"git push"}}, true)
+	for _, cmd := range []string{"git ls-files | xargs wc -l", "find . -exec grep x {} +"} {
+		if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk {
+			t.Errorf("%q = %v, want ask", cmd, plan.Decision)
+		}
+	}
+}
+
+func TestAutoModeReadsTheSourceOfDependencies(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", base)
+	module := filepath.Join(base, "go", "pkg", "mod", "example.com", "x@v1")
+	worktree := filepath.Join(base, "repo")
+	for _, dir := range []string{module, worktree} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustSymlink(t, base, filepath.Join(module, "out"))
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell: "zsh", Config: config.PermissionsConfig{DefaultMode: "auto"}, WorktreeRoot: worktree,
+		HomeKodeDir: filepath.Join(base, ".kode"), SandboxAvailable: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		module + "/a.go": true, "~/go/pkg/mod/example.com/x@v1/a.go": true,
+		module + "/../../../../../.netrc": false, module + "/out/.netrc": false, "~/go/bin/x": false, "../notes": false,
+	} {
+		if got := auth.EvaluateShell("cat "+path).Decision == agent.DecisionAllow; got != want {
+			t.Errorf("cat %s allowed = %v, want %v", path, got, want)
+		}
+		if strings.HasPrefix(path, "/") {
+			if allow, refusal := auth.AutoRead(path); allow != want || (refusal == "") != want {
+				t.Errorf("AutoRead(%s) = %v, %q, want %v", path, allow, refusal, want)
+			}
+		}
+	}
+	auth.UserSaid("read my .netrc")
+	if allow, refusal := auth.AutoRead(filepath.Join(base, ".netrc")); allow || refusal != "" {
+		t.Errorf("a file the user named = %v, %q, want a question", allow, refusal)
+	}
+}

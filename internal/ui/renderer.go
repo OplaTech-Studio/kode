@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"io"
 	"math"
@@ -17,6 +18,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // Renderer formats inline terminal messages, streaming assistant tokens, and turn footers.
@@ -758,71 +760,47 @@ func splitToolLabel(label string) (name, target string) {
 	return label, ""
 }
 
-// toolDisplayName is the name Claude Code gives a tool kode also has.
+// toolDisplayNames holds the names Claude Code gives the tools kode also has.
+var toolDisplayNames = map[string]string{
+	"bash":               "Bash",
+	"bash_output":        "BashOutput",
+	"bash_kill":          "BashKill",
+	"read_file":          "Read",
+	"edit_file":          "Update",
+	"write_file":         "Write",
+	"delete_file":        "Delete",
+	"move_file":          "Move",
+	"lsp_edit":           "Refactor",
+	"grep":               "Search",
+	"glob":               "Glob",
+	"explore_codebase":   "Explore",
+	"task":               "Task",
+	"artifact_write":     "Artifact",
+	"artifact_read":      "ReadArtifact",
+	"plan_submit":        "SubmitPlan",
+	"todo_write":         "TodoWrite",
+	"web_fetch":          "WebFetch",
+	"web_search":         "WebSearch",
+	"debug_start":        "DebugStart",
+	"debug_attach":       "DebugAttach",
+	"debug_break":        "DebugBreak",
+	"debug_continue":     "DebugContinue",
+	"debug_step":         "DebugStep",
+	"debug_stack":        "DebugStack",
+	"debug_eval":         "DebugEval",
+	"debug_stop":         "DebugStop",
+	"browser_open":       "BrowserOpen",
+	"browser_snapshot":   "BrowserSnapshot",
+	"browser_click":      "BrowserClick",
+	"browser_type":       "BrowserType",
+	"browser_act":        "BrowserAct",
+	"browser_screenshot": "BrowserScreenshot",
+	"browser_console":    "BrowserConsole",
+	"browser_close":      "BrowserClose",
+}
+
 func toolDisplayName(raw string) string {
-	switch raw {
-	case "bash":
-		return "Bash"
-	case "bash_output":
-		return "BashOutput"
-	case "bash_kill":
-		return "BashKill"
-	case "read_file":
-		return "Read"
-	case "edit_file":
-		return "Update"
-	case "write_file":
-		return "Write"
-	case "grep":
-		return "Search"
-	case "glob":
-		return "Glob"
-	case "explore_codebase":
-		return "Explore"
-	case "task":
-		return "Task"
-	case "artifact_write":
-		return "Artifact"
-	case "artifact_read":
-		return "ReadArtifact"
-	case "plan_submit":
-		return "SubmitPlan"
-	case "todo_write":
-		return "TodoWrite"
-	case "web_fetch":
-		return "WebFetch"
-	case "web_search":
-		return "WebSearch"
-	case "debug_start":
-		return "DebugStart"
-	case "debug_break":
-		return "DebugBreak"
-	case "debug_continue":
-		return "DebugContinue"
-	case "debug_step":
-		return "DebugStep"
-	case "debug_stack":
-		return "DebugStack"
-	case "debug_eval":
-		return "DebugEval"
-	case "debug_stop":
-		return "DebugStop"
-	case "browser_open":
-		return "BrowserOpen"
-	case "browser_snapshot":
-		return "BrowserSnapshot"
-	case "browser_click":
-		return "BrowserClick"
-	case "browser_type":
-		return "BrowserType"
-	case "browser_screenshot":
-		return "BrowserScreenshot"
-	case "browser_console":
-		return "BrowserConsole"
-	case "browser_close":
-		return "BrowserClose"
-	}
-	return raw
+	return cmp.Or(toolDisplayNames[raw], raw)
 }
 
 // toolResultText words a tool's result summary like Claude Code: "Read 120
@@ -1081,12 +1059,41 @@ func firstLine(s string) string {
 	return s
 }
 
+// contextTags name the blocks kode itself puts into user messages to tell the
+// model something the user did not type.
+var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task"}
+
+// ContextBlock is a block with something for the model that the user did not
+// type. The text may quote files and other people, so it cannot end the block or
+// begin another one.
+func ContextBlock(tag, text string) string {
+	for _, name := range contextTags {
+		text = textutil.EscapeTag(text, name)
+	}
+	return "<" + tag + ">\n" + text + "\n</" + tag + ">"
+}
+
+func stripContextBlocks(content string) string {
+	for _, tag := range contextTags {
+		for {
+			before, block, found := strings.Cut(content, "<"+tag+">")
+			_, after, closed := strings.Cut(block, "</"+tag+">")
+			if !found || !closed {
+				break
+			}
+			content = strings.TrimSpace(before + "\n" + after)
+		}
+	}
+	return content
+}
+
 // TypedText is how a stored user message reads as what the user typed: a
 // /<skill> line was sent to the model as the expanded <skill name="...">
 // block, so it shows as "/name" instead of the skill body, and bash-mode
-// blocks show as their "! command" lines.
+// blocks show as their "! command" lines. What kode told the model with the
+// message is left out.
 func TypedText(content string) string {
-	content = StripAttachedFiles(content)
+	content = StripAttachedFiles(stripContextBlocks(content))
 	if runs, rest := SplitBashContext(content); len(runs) > 0 {
 		cmds := make([]string, 0, len(runs)+1)
 		for _, run := range runs {

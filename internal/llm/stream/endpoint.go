@@ -1,0 +1,389 @@
+// Package stream is what every model protocol shares: it sends the request,
+// tries again while nothing of the answer was seen, watches and bounds the
+// stream, and turns a refusal into an *llm.APIError. A protocol's package adds
+// how its requests are built and how its answers are read.
+package stream
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"mime"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/logging"
+)
+
+const (
+	// MaxFrameBytes is the most one event of a stream may hold.
+	MaxFrameBytes = 4 << 20
+
+	maxAttempts        = 3
+	defaultIdleTimeout = 300 * time.Second
+	maxErrorBodyBytes  = 64 * 1024
+	maxEmbeddingBytes  = 32 << 20
+	// minRedactedKey keeps a placeholder key such as "x", as local servers
+	// take, from cutting every message to pieces.
+	minRedactedKey = 8
+
+	listModelsTimeout = 5 * time.Second
+	// OpenRouter's full list, descriptions included, is a few MiB.
+	maxModelListBytes = 16 << 20
+)
+
+// Endpoint is one provider's HTTP endpoint. Make it with New.
+type Endpoint struct {
+	Protocol       string // as in the config; marks the state of its answers
+	BaseURL        string
+	APIKey         config.Secret
+	APIKeyEnv      string // named in the error when the key is missing
+	HTTPClient     *httpclient.Client
+	IdleTimeout    time.Duration
+	RetryBaseDelay time.Duration
+	RetryMaxDelay  time.Duration
+}
+
+// New returns e with the defaults for what it leaves out.
+func New(e Endpoint) *Endpoint {
+	e.BaseURL = strings.TrimRight(strings.TrimSpace(e.BaseURL), "/")
+	if e.HTTPClient == nil {
+		e.HTTPClient = httpclient.New()
+	}
+	if e.IdleTimeout <= 0 {
+		e.IdleTimeout = defaultIdleTimeout
+	}
+	return &e
+}
+
+// Post returns a request with a JSON body. accept is the media type of the
+// answer. The key goes into header, never into url, which errors print.
+func Post(ctx context.Context, url, accept string, header http.Header, payload []byte) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(req.Header, header)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", accept)
+	return req, nil
+}
+
+// Chat streams one answer. build makes the request of each attempt, and the
+// answer must have the media type it accepts. decode reads the stream into the
+// reply and returns nil only when it came to its proper end. A message has a
+// State in build only when this protocol and model made it. A provider that
+// refuses the response schema is asked again without it.
+func (e *Endpoint) Chat(
+	ctx context.Context,
+	req llm.ChatRequest,
+	onEvent func(llm.StreamEvent) error,
+	build func(context.Context, llm.ChatRequest) (*http.Request, error),
+	decode func(io.Reader, *Reply) error,
+) (llm.ChatResponse, error) {
+	if err := e.checkAPIKey(); err != nil {
+		return llm.ChatResponse{}, err
+	}
+	req.Messages = e.ownState(req.Messages, req.Model)
+	var resp llm.ChatResponse
+	var reply *Reply
+	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
+		reply = &Reply{onEvent: onEvent, redact: e.redact}
+		err := e.streamOnce(attemptCtx, req, reply, build, decode)
+		if err == nil {
+			resp, err = reply.response(e.Protocol, req.Model)
+		}
+		if err != nil && reply.Usage != nil {
+			if stop := llm.CountFailedAnswer(ctx, *reply.Usage); stop != nil && ctx.Err() == nil {
+				return fmt.Errorf("%w (the last answer failed: %s)", stop, apiError(ctx, err, req.Model).Error())
+			}
+		}
+		return err
+	}, append(e.retryOptions(),
+		httpclient.WithRetryIf(func(err error) bool { return !reply.begun && httpclient.IsRetryableError(err) }),
+		httpclient.WithOnRetry(llm.RetryNoticeFromContext(ctx)),
+	)...)
+	if err != nil {
+		err = apiError(ctx, err, req.Model)
+		if len(req.ResponseSchema) > 0 && refusesRequest(err) {
+			req.ResponseSchema = nil
+			return e.Chat(ctx, req, onEvent, build, decode)
+		}
+		return llm.ChatResponse{}, err
+	}
+	return resp, nil
+}
+
+// ownState returns messages without the state that another protocol or model
+// made.
+func (e *Endpoint) ownState(messages []llm.Message, model string) []llm.Message {
+	out := slices.Clone(messages)
+	for i, m := range out {
+		if s := m.State; s != nil && (s.Protocol != e.Protocol || s.Model != model) {
+			out[i].State = nil
+		}
+	}
+	return out
+}
+
+func (e *Endpoint) streamOnce(
+	ctx context.Context,
+	req llm.ChatRequest,
+	reply *Reply,
+	build func(context.Context, llm.ChatRequest) (*http.Request, error),
+	decode func(io.Reader, *Reply) error,
+) error {
+	reqCtx, cancelReq := context.WithCancelCause(ctx)
+	defer cancelReq(nil)
+
+	httpReq, err := build(reqCtx, req)
+	if err != nil {
+		return err
+	}
+	resp, err := e.HTTPClient.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if !isSuccess(resp) {
+		// The whole bounded body: apiError parses the message out of it and
+		// logs it; a cut body is no longer valid JSON.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+		return e.statusError(resp, body)
+	}
+	if err := verifyContentType(resp, httpReq.Header.Get("Accept")); err != nil {
+		return err
+	}
+
+	watchdog := newIdleWatchdogReader(resp.Body, e.IdleTimeout, func() {
+		cancelReq(llm.ErrStreamIdleTimeout)
+	})
+	defer watchdog.Stop()
+	watchdog.explain = func(readErr error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		if errors.Is(context.Cause(reqCtx), llm.ErrStreamIdleTimeout) {
+			return llm.ErrStreamIdleTimeout
+		}
+		return readErr
+	}
+	return decode(watchdog, reply)
+}
+
+// Embed sends an embeddings request and decodes the JSON answer into out.
+func (e *Endpoint) Embed(ctx context.Context, model string, out any, build func(context.Context) (*http.Request, error)) error {
+	if err := e.checkAPIKey(); err != nil {
+		return err
+	}
+	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
+		req, err := build(attemptCtx)
+		if err != nil {
+			return err
+		}
+		resp, err := e.HTTPClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxEmbeddingBytes))
+		if err != nil {
+			return fmt.Errorf("read embeddings response: %w", err)
+		}
+		if !isSuccess(resp) {
+			return e.statusError(resp, data[:min(len(data), maxErrorBodyBytes)])
+		}
+		if err := json.Unmarshal(data, out); err != nil {
+			return fmt.Errorf("decode embeddings response: %w", err)
+		}
+		return nil
+	}, e.retryOptions()...)
+	return apiError(ctx, err, model)
+}
+
+// ModelsStatusError is the HTTP status of an answer that is no model list.
+type ModelsStatusError int
+
+func (e ModelsStatusError) Error() string {
+	return fmt.Sprintf("GET /models answered HTTP %d", int(e))
+}
+
+// ListModels returns the body of the provider's model list, which header (the
+// key) is sent for only where config.CheckBaseURL lets kode send it (https, or
+// http to this machine). Redirects are never followed and the body is bounded.
+func (e *Endpoint) ListModels(ctx context.Context, address string, header http.Header) ([]byte, error) {
+	if err := config.CheckBaseURL(address); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, listModelsTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build models request: %w", err)
+	}
+	maps.Copy(req.Header, header)
+	req.Header.Set("Accept", "application/json")
+	resp, err := e.HTTPClient.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.New("GET /models timed out")
+		}
+		if at, ok := errors.AsType[*url.Error](err); ok {
+			err = at.Err // without the method and the address again
+		}
+		return nil, fmt.Errorf("GET /models: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if !isSuccess(resp) {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, ModelsStatusError(resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read GET /models: %w", err)
+	}
+	if len(data) > maxModelListBytes {
+		return nil, fmt.Errorf("GET /models answered more than %d MiB", maxModelListBytes>>20)
+	}
+	return data, nil
+}
+
+func (e *Endpoint) retryOptions() []httpclient.RetryOption {
+	return []httpclient.RetryOption{
+		httpclient.WithMaxAttempts(maxAttempts),
+		httpclient.WithBaseDelay(e.RetryBaseDelay),
+		httpclient.WithMaxDelay(e.RetryMaxDelay),
+	}
+}
+
+// checkAPIKey refuses to call a remote provider without a key: it would answer
+// 401 anyway, after the prompt (and the code in it) has already been sent.
+// Local servers such as Ollama on localhost need no key.
+func (e *Endpoint) checkAPIKey() error {
+	if !e.APIKey.IsEmpty() || config.IsLoopbackURL(e.BaseURL) {
+		return nil
+	}
+	env := e.APIKeyEnv
+	if env == "" {
+		env = "the provider's api_key_env"
+	}
+	return fmt.Errorf("%w: run kode init (or /setup), or set %s in your environment or ~/.kode/.env (run /doctor to check)", llm.ErrNoAPIKey, env)
+}
+
+// redact takes the key out of a text of the provider, which may repeat it.
+func (e *Endpoint) redact(s string) string {
+	if key := e.APIKey.Value(); len(key) >= minRedactedKey {
+		return strings.ReplaceAll(s, key, e.APIKey.String())
+	}
+	return s
+}
+
+func (e *Endpoint) statusError(resp *http.Response, body []byte) error {
+	return httpclient.NewStatusError(resp, e.redact(strings.TrimSpace(string(body))))
+}
+
+func isSuccess(resp *http.Response) bool {
+	return resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
+}
+
+// apiError turns a non-2xx answer into an *llm.APIError that prints only the
+// provider's message, and writes the full body to the log file.
+func apiError(ctx context.Context, err error, model string) error {
+	status, ok := errors.AsType[*httpclient.StatusError](err)
+	if !ok {
+		return err
+	}
+	logging.FromContext(ctx).Warn("model API error",
+		zap.Int("status", status.StatusCode),
+		zap.String("model", model),
+		zap.String("body", status.Body),
+	)
+	return llm.NewAPIError(status, model)
+}
+
+// refusesRequest reports whether err may be a provider's refusal of the
+// response schema, which not every provider or model knows. Each words it its
+// own way, so any refusal of the request is worth one more without it.
+func refusesRequest(err error) bool {
+	api, ok := errors.AsType[*llm.APIError](err)
+	if !ok {
+		return false
+	}
+	switch api.StatusCode {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotImplemented:
+		return true
+	}
+	return false
+}
+
+func verifyContentType(resp *http.Response, want string) error {
+	rawHeader := resp.Header.Get("Content-Type")
+	mediaType, _, err := mime.ParseMediaType(rawHeader)
+	if err != nil || !strings.EqualFold(mediaType, want) {
+		return fmt.Errorf("%w %s: got %q", llm.ErrInvalidStreamContentType, want, rawHeader)
+	}
+	return nil
+}
+
+type idleWatchdogReader struct {
+	body    io.Reader
+	timeout time.Duration
+	// explain finds what a read error came from.
+	explain func(error) error
+	mu      sync.Mutex
+	timer   *time.Timer
+	stopped bool
+}
+
+func newIdleWatchdogReader(body io.Reader, timeout time.Duration, onTimeout func()) *idleWatchdogReader {
+	r := &idleWatchdogReader{
+		body:    body,
+		timeout: timeout,
+		timer:   time.AfterFunc(timeout, onTimeout),
+	}
+	return r
+}
+
+func (r *idleWatchdogReader) Read(p []byte) (int, error) {
+	r.touch()
+	n, err := r.body.Read(p)
+	if n > 0 {
+		r.touch()
+	}
+	if err != nil {
+		err = r.explain(err)
+	}
+	return n, err
+}
+
+func (r *idleWatchdogReader) touch() {
+	r.mu.Lock()
+	if !r.stopped && r.timer != nil {
+		r.timer.Reset(r.timeout)
+	}
+	r.mu.Unlock()
+}
+
+func (r *idleWatchdogReader) Stop() {
+	r.mu.Lock()
+	if !r.stopped {
+		r.stopped = true
+		if r.timer != nil {
+			r.timer.Stop()
+		}
+	}
+	r.mu.Unlock()
+}

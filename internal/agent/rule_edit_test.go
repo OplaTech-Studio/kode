@@ -30,6 +30,7 @@ func ruleAuthorizer(t *testing.T) (auth *agent.Authorizer, globalPath, permFile 
 	}
 	repo := config.PermissionsConfig{AskCommands: []string{"git push"}}
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell: "zsh",
 		Config: config.PermissionsConfig{
 			DefaultMode:   "default",
 			AllowCommands: []string{"go test", "make"},
@@ -118,7 +119,7 @@ func TestEditRuleSavesWithCommentsAndAppliesAtOnce(t *testing.T) {
 	}
 
 	// The next session reads the saved project rules.
-	next, err := agent.NewAuthorizer(agent.AuthorizerOptions{Config: config.PermissionsConfig{DefaultMode: "default"}, PermissionsFilePath: permFile, SandboxAvailable: true})
+	next, err := agent.NewAuthorizer(agent.AuthorizerOptions{Shell: "zsh", Config: config.PermissionsConfig{DefaultMode: "default"}, PermissionsFilePath: permFile, SandboxAvailable: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,6 +224,7 @@ func TestWebDomainPermissionsAskInAutoModeAndPersistAcrossSessions(t *testing.T)
 		t.Fatalf("config.yaml invalid after domain edits: %v", err)
 	}
 	reloaded, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell:               "zsh",
 		Config:              config.PermissionsConfig{DefaultMode: "default"},
 		PermissionsFilePath: permFile,
 		SandboxAvailable:    true,

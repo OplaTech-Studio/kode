@@ -27,6 +27,7 @@ func TestDirectoryRulesStopAtTheWorkspaceRoot(t *testing.T) {
 		{"/srv/*/private", "/srv/a/private/b/key", true},
 	} {
 		auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+			Shell:        "zsh",
 			Config:       config.PermissionsConfig{DefaultMode: "auto", DenyPaths: []string{tc.rule}},
 			WorktreeRoot: root, HomeKodeDir: filepath.Join(root, "home"), SandboxAvailable: true,
 		})

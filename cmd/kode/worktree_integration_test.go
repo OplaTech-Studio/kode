@@ -203,7 +203,7 @@ func TestIntegrationGitWorktreeFactorySkipsRepoHooksAndCleansUp(t *testing.T) {
 
 	t.Run("clean worktree is removed after cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
-		_, wtPath, cleanup, err := factory(ctx, "task-1", nil)
+		_, wtPath, cleanup, err := factory(ctx, "task-1", nil, "")
 		if err != nil {
 			cancel()
 			t.Fatalf("factory: %v", err)
@@ -218,7 +218,7 @@ func TestIntegrationGitWorktreeFactorySkipsRepoHooksAndCleansUp(t *testing.T) {
 			t.Fatalf("repository post-checkout hook ran during git worktree add")
 		}
 		cancel()
-		if err := cleanup(); err != nil {
+		if err := cleanup(nil); err != nil {
 			t.Fatalf("cleanup of a clean worktree: %v", err)
 		}
 		if _, err := os.Stat(wtPath); err == nil {
@@ -233,7 +233,7 @@ func TestIntegrationGitWorktreeFactorySkipsRepoHooksAndCleansUp(t *testing.T) {
 	})
 
 	t.Run("dirty worktree is kept and reported", func(t *testing.T) {
-		_, wtPath, cleanup, err := factory(context.Background(), "task-2", nil)
+		_, wtPath, cleanup, err := factory(context.Background(), "task-2", nil, "")
 		if err != nil {
 			t.Fatalf("factory: %v", err)
 		}
@@ -244,7 +244,7 @@ func TestIntegrationGitWorktreeFactorySkipsRepoHooksAndCleansUp(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(wtPath, "wip.txt"), []byte("wip\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		err = cleanup()
+		err = cleanup(nil)
 		if err == nil || !strings.Contains(err.Error(), wtPath) {
 			t.Fatalf("cleanup of a dirty worktree = %v, want an error naming %s", err, wtPath)
 		}
@@ -261,6 +261,119 @@ func TestIntegrationGitWorktreeFactorySkipsRepoHooksAndCleansUp(t *testing.T) {
 			t.Fatalf("repository post-checkout hook ran during git worktree add")
 		}
 	})
+}
+
+func TestIntegrationResumedTaskGetsItsWorktreeBack(t *testing.T) {
+	base := t.TempDir()
+	redirectUserCacheDir(t, base)
+	repoDir := filepath.Join(base, "repo")
+	runGit := initWorktreeTestRepo(t, repoDir)
+	ws, err := config.ResolveWorkspace(repoDir, filepath.Join(base, "home"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory := (&app{Workspace: ws}).newGitWorktreeFactory(nil)
+	ctx := context.Background()
+
+	_, wtPath, cleanup, err := factory(ctx, "task-1", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, "wip.txt"), []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanup(nil); err == nil {
+		t.Fatal("a worktree with work in it was not kept")
+	}
+
+	_, again, cleanup, err := factory(ctx, "task-1", nil, wtPath)
+	if err != nil || again != wtPath {
+		t.Fatalf("reopened %q, %v, want %q", again, err, wtPath)
+	}
+	// Committed, the work no longer shows as changes; it is still work.
+	runGit(wtPath, "add", "wip.txt")
+	runGit(wtPath, "commit", "-m", "wip")
+	if err := cleanup(nil); err == nil || !strings.Contains(err.Error(), "on branch worktree-task-1-") {
+		t.Fatalf("cleanup with a commit = %v, want the worktree kept", err)
+	}
+
+	// Something else in its place is not the worktree, and stays as it is.
+	aside := wtPath + ".aside"
+	if err := os.Rename(wtPath, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(wtPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, "mine.txt"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := factory(ctx, "task-1", nil, wtPath); err == nil {
+		t.Error("another directory was taken for the worktree")
+	}
+	if _, err := os.Stat(filepath.Join(wtPath, "mine.txt")); err != nil {
+		t.Errorf("a failed resume removed what it found: %v", err)
+	}
+	if err := os.RemoveAll(wtPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := factory(ctx, "task-1", nil, wtPath); err == nil || !strings.Contains(err.Error(), "its worktree is gone") {
+		t.Errorf("without the worktree: %v", err)
+	}
+	if err := os.Rename(aside, wtPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := factory(ctx, "task-1", nil, repoDir); err == nil || !strings.Contains(err.Error(), "no task worktree") {
+		t.Errorf("the repository itself as a task worktree: %v", err)
+	}
+	if branches := runGit(repoDir, "branch", "--list", "worktree-task-1-*"); strings.TrimSpace(branches) == "" {
+		t.Error("the branch with the work is gone")
+	}
+
+	// Its work undone, the worktree has no more reason to stay.
+	runGit(wtPath, "reset", "--hard", "HEAD~1")
+	_, _, cleanup, err = factory(ctx, "task-1", nil, wtPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanup(nil); err != nil {
+		t.Errorf("cleanup without work: %v", err)
+	}
+	if _, err := os.Stat(wtPath); err == nil {
+		t.Error("the empty worktree is still there")
+	}
+}
+
+// Work kept from an earlier turn outlives a follow-up that cannot start.
+func TestIntegrationFailedResumeKeepsTheWorktree(t *testing.T) {
+	base := t.TempDir()
+	redirectUserCacheDir(t, base)
+	repoDir := filepath.Join(base, "repo")
+	initWorktreeTestRepo(t, repoDir)
+	ws, err := config.ResolveWorkspace(repoDir, filepath.Join(base, "home"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{Workspace: ws}
+	factory := a.newGitWorktreeFactory(nil)
+	_, wtPath, cleanup, err := factory(context.Background(), "task-1", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(wtPath, "wip.txt")
+	if err := os.WriteFile(work, []byte("wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cleanup(nil); err == nil {
+		t.Fatal("a worktree with work in it was not kept")
+	}
+	a.Workspace.AddedDirs = []string{filepath.Join(base, "gone")} // the tools of the task cannot start
+	if _, _, _, err := factory(context.Background(), "task-1", nil, wtPath); err == nil {
+		t.Fatal("the task started")
+	}
+	if _, err := os.Stat(work); err != nil {
+		t.Errorf("the work of the task is gone: %v", err)
+	}
 }
 
 func TestIntegrationWorktreeBranchesFromTheDefaultBranchUnlessConfiguredForHead(t *testing.T) {
@@ -282,14 +395,14 @@ func TestIntegrationWorktreeBranchesFromTheDefaultBranchUnlessConfiguredForHead(
 	for _, tc := range []struct{ baseRef, want string }{{"", first}, {"head", second}} {
 		a := &app{Workspace: ws}
 		a.Config.Agent.WorktreeBaseRef = tc.baseRef
-		_, wtPath, cleanup, err := a.newGitWorktreeFactory(nil)(context.Background(), "task-1", nil)
+		_, wtPath, cleanup, err := a.newGitWorktreeFactory(nil)(context.Background(), "task-1", nil, "")
 		if err != nil {
 			t.Fatalf("factory (base ref %q): %v", tc.baseRef, err)
 		}
 		if got := strings.TrimSpace(runGit(wtPath, "rev-parse", "HEAD")); got != tc.want {
 			t.Errorf("base ref %q: worktree HEAD = %s, want %s", tc.baseRef, got, tc.want)
 		}
-		if err := cleanup(); err != nil {
+		if err := cleanup(nil); err != nil {
 			t.Fatalf("cleanup: %v", err)
 		}
 	}
@@ -307,7 +420,7 @@ func TestIntegrationWorktreeSweepRemovesOldEmptyLeftoversOnly(t *testing.T) {
 
 	// Leftovers as a crash would leave them: worktrees whose cleanup never ran.
 	leftover := func(name string) string {
-		_, wtPath, _, err := (&app{Workspace: ws}).newGitWorktreeFactory(nil)(context.Background(), name, nil)
+		_, wtPath, _, err := (&app{Workspace: ws}).newGitWorktreeFactory(nil)(context.Background(), name, nil, "")
 		if err != nil {
 			t.Fatalf("factory: %v", err)
 		}
@@ -315,22 +428,24 @@ func TestIntegrationWorktreeSweepRemovesOldEmptyLeftoversOnly(t *testing.T) {
 	}
 	old := time.Now().Add(-worktreeSweepAge - time.Hour)
 	emptyOld, dirtyOld, committedOld, recent := leftover("a"), leftover("b"), leftover("c"), leftover("d")
+	switched := leftover("f")
+	runGit(switched, "switch", "-c", "the-users-branch")
 	if err := os.WriteFile(filepath.Join(dirtyOld, "wip.txt"), []byte("wip\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGit(committedOld, "commit", "--allow-empty", "-m", "unpushed")
-	for _, p := range []string{emptyOld, dirtyOld, committedOld} {
+	for _, p := range []string{emptyOld, dirtyOld, committedOld, switched} {
 		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	// A fresh session sweeps once, on its first worktree.
-	_, wtPath, cleanup, err := (&app{Workspace: ws}).newGitWorktreeFactory(nil)(context.Background(), "e", nil)
+	_, wtPath, cleanup, err := (&app{Workspace: ws}).newGitWorktreeFactory(nil)(context.Background(), "e", nil, "")
 	if err != nil {
 		t.Fatalf("factory: %v", err)
 	}
-	if err := cleanup(); err != nil {
+	if err := cleanup(nil); err != nil {
 		t.Fatalf("cleanup %s: %v", wtPath, err)
 	}
 
@@ -340,9 +455,9 @@ func TestIntegrationWorktreeSweepRemovesOldEmptyLeftoversOnly(t *testing.T) {
 	if b := runGit(repoDir, "branch", "--list", "worktree-"+filepath.Base(emptyOld)); strings.TrimSpace(b) != "" {
 		t.Errorf("swept worktree's branch remains: %q", b)
 	}
-	for _, kept := range []string{dirtyOld, committedOld, recent} {
+	for _, kept := range []string{dirtyOld, committedOld, recent, switched} {
 		if _, err := os.Stat(kept); err != nil {
-			t.Errorf("sweep removed %s, which has work in it or is recent", kept)
+			t.Errorf("sweep removed %s, which has work in it, is recent or is on a branch of its own", kept)
 		}
 	}
 }
@@ -416,11 +531,11 @@ func TestIntegrationWorktreeSweepNeverRunsGitInPlantedRepositories(t *testing.T)
 	} {
 		plantFilterRepo(t, dir, marker, runGit)
 	}
-	_, wtPath, cleanup, err := (&app{Workspace: ws}).newGitWorktreeFactory(nil)(context.Background(), "e", nil)
+	_, wtPath, cleanup, err := (&app{Workspace: ws}).newGitWorktreeFactory(nil)(context.Background(), "e", nil, "")
 	if err != nil {
 		t.Fatalf("factory: %v", err)
 	}
-	if err := cleanup(); err != nil {
+	if err := cleanup(nil); err != nil {
 		t.Fatalf("cleanup %s: %v", wtPath, err)
 	}
 	if _, err := os.Stat(marker); err == nil {

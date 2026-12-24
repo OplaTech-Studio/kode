@@ -53,10 +53,20 @@ type MCPServerConfig struct {
 	EnvKeys   []string          `yaml:"env_keys,omitempty"`
 	URL       string            `yaml:"url,omitempty"`
 	APIKeyEnv string            `yaml:"api_key_env,omitempty"`
+	OAuth     MCPOAuthConfig    `yaml:"oauth,omitempty"`
 	Enabled   *bool             `yaml:"enabled,omitempty"`
 	Timeout   Duration          `yaml:"timeout,omitempty"`
 	APIKey    Secret            `yaml:"-"`
 	Env       map[string]Secret `yaml:"-"`
+}
+
+// MCPOAuthConfig is the application that kode signs in as, for a sign-in server
+// that lets no client register itself.
+type MCPOAuthConfig struct {
+	ClientID string `yaml:"client_id,omitempty" json:"clientId,omitempty"`
+	// CallbackPort is the port of the redirect address http://127.0.0.1:PORT/callback;
+	// 0 takes any free one.
+	CallbackPort int `yaml:"callback_port,omitempty" json:"callbackPort,omitempty"`
 }
 
 // IsEnabled reports whether the server is enabled (true when Enabled is nil).
@@ -275,6 +285,9 @@ func validateMCPServerConfig(field string, srv MCPServerConfig, isProject bool, 
 		if strings.TrimSpace(srv.APIKeyEnv) != "" {
 			errs = append(errs, fmt.Errorf("%s.api_key_env is only valid for HTTP MCP servers (use env_keys for stdio)", field))
 		}
+		if srv.OAuth != (MCPOAuthConfig{}) {
+			errs = append(errs, fmt.Errorf("%s.oauth is only valid for HTTP MCP servers", field))
+		}
 		if len(srv.Args) > maxMCPArgs {
 			errs = append(errs, fmt.Errorf("%s.args exceeds maximum of %d arguments", field, maxMCPArgs))
 		}
@@ -301,12 +314,22 @@ func validateMCPServerConfig(field string, srv MCPServerConfig, isProject bool, 
 		return errs
 	}
 
-	// HTTP transport validation.
+	return append(errs, validateMCPHTTPServer(field, srv, isProject, forbiddenKeys)...)
+}
+
+func validateMCPHTTPServer(field string, srv MCPServerConfig, isProject bool, forbiddenKeys map[string]bool) []error {
+	var errs []error
 	if len(srv.Args) > 0 {
 		errs = append(errs, fmt.Errorf("%s.args is only valid for stdio MCP servers", field))
 	}
 	if len(srv.EnvKeys) > 0 {
 		errs = append(errs, fmt.Errorf("%s.env_keys is only valid for stdio MCP servers (use api_key_env for HTTP)", field))
+	}
+	if srv.OAuth != (MCPOAuthConfig{}) && strings.TrimSpace(srv.APIKeyEnv) != "" {
+		errs = append(errs, fmt.Errorf("%s: set either api_key_env or oauth, never both", field))
+	}
+	if srv.OAuth.CallbackPort < 0 || srv.OAuth.CallbackPort > 65535 {
+		errs = append(errs, fmt.Errorf("%s.oauth.callback_port must be between 0 and 65535", field))
 	}
 	rawURL := strings.TrimSpace(srv.URL)
 	if err := CheckBaseURL(rawURL); err != nil {
@@ -367,8 +390,10 @@ type mcpJSONWireServer struct {
 	EnvKeys   []string `json:"env_keys,omitempty"`
 	URL       string   `json:"url,omitempty"`
 	APIKeyEnv string   `json:"api_key_env,omitempty"`
-	Enabled   *bool    `json:"enabled,omitempty"`
-	Timeout   string   `json:"timeout,omitempty"`
+	// OAuth has the names other clients use for its members.
+	OAuth   MCPOAuthConfig `json:"oauth,omitzero"`
+	Enabled *bool          `json:"enabled,omitempty"`
+	Timeout string         `json:"timeout,omitempty"`
 }
 
 type mcpJSONWireDoc struct {
@@ -430,6 +455,7 @@ func ParseAndResolveProjectMCPJSON(raw []byte, cfg Config) (map[string]MCPServer
 			EnvKeys:   slices.Clone(ws.EnvKeys),
 			URL:       ws.URL,
 			APIKeyEnv: ws.APIKeyEnv,
+			OAuth:     ws.OAuth,
 			Enabled:   ws.Enabled,
 			Timeout:   dur,
 		}
@@ -506,16 +532,17 @@ func MCPServerEnv(srv MCPServerConfig, sandboxTmpDir string) []string {
 }
 
 type mcpServerDigestDoc struct {
-	Name      string   `json:"name"`
-	Command   string   `json:"command,omitempty"`
-	Args      []string `json:"args,omitempty"`
-	EnvKeys   []string `json:"env_keys,omitempty"`
-	URL       string   `json:"url,omitempty"`
-	APIKeyEnv string   `json:"api_key_env,omitempty"`
+	Name      string         `json:"name"`
+	Command   string         `json:"command,omitempty"`
+	Args      []string       `json:"args,omitempty"`
+	EnvKeys   []string       `json:"env_keys,omitempty"`
+	URL       string         `json:"url,omitempty"`
+	APIKeyEnv string         `json:"api_key_env,omitempty"`
+	OAuth     MCPOAuthConfig `json:"oauth,omitzero"`
 }
 
 // MCPServerDefinitionDigest computes a canonical SHA-256 hex digest of a server's
-// definition so any change to command, args, env_keys, url, or api_key_env
+// definition so any change to command, args, env_keys, url, api_key_env, or oauth
 // invalidates prior trust.
 func MCPServerDefinitionDigest(name string, srv MCPServerConfig) string {
 	envKeys := make([]string, 0, len(srv.EnvKeys))
@@ -532,6 +559,7 @@ func MCPServerDefinitionDigest(name string, srv MCPServerConfig) string {
 		EnvKeys:   envKeys,
 		URL:       strings.TrimSpace(srv.URL),
 		APIKeyEnv: strings.TrimSpace(srv.APIKeyEnv),
+		OAuth:     srv.OAuth,
 	}
 	encoded, err := json.Marshal(doc)
 	if err != nil {

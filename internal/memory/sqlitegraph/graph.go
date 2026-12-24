@@ -339,7 +339,7 @@ func (g *Graph) Search(ctx context.Context, query string, limit int) ([]memory.F
 		}
 		appendUnique(direct)
 	}
-	if unspaced := unspacedTokens(tokens); len(unspaced) > 0 {
+	if unspaced := memory.UnspacedTokens(tokens); len(unspaced) > 0 {
 		inside, qErr := queryFactsContaining(ctx, db, unspaced, limit*2)
 		if qErr != nil {
 			return nil, qErr
@@ -989,20 +989,6 @@ func queryFTSActiveFacts(ctx context.Context, db *sql.DB, ftsQuery string, limit
 	}
 	defer func() { _ = rows.Close() }()
 	return scanFactRows(rows)
-}
-
-// unspacedTokens returns the tokens in scripts that put no space between words.
-// FTS5 indexes a run of them as one word, of which it finds only the start.
-func unspacedTokens(tokens []string) []string {
-	var out []string
-	for _, tok := range tokens {
-		if strings.ContainsFunc(tok, func(r rune) bool {
-			return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
-		}) {
-			out = append(out, tok)
-		}
-	}
-	return out
 }
 
 // factContains is a condition on mem_relations with its arguments: the text of

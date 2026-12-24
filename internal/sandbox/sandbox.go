@@ -25,6 +25,8 @@ type Policy struct {
 	WorktreeRoot    string   `json:"worktree_root"`
 	ProjectTmpDir   string   `json:"project_tmp_dir"`
 	ExtraWritePaths []string `json:"extra_write_paths,omitempty"`
+	// AddedDirs are writable like the worktree, git metadata excepted.
+	AddedDirs []string `json:"added_dirs,omitempty"`
 	// GitWritePaths are git metadata directories outside the worktree that
 	// commits need (see config.WorkspacePaths.GitWritePaths). Only Seatbelt
 	// honors them, because its rule that keeps hooks, config and commondir
@@ -41,8 +43,12 @@ type Policy struct {
 	// task ports, and loopback-only sockets for Apple's debugserver stub) while
 	// keeping external network off and workspace write confinement intact.
 	AllowLocalDebug bool `json:"allow_local_debug,omitempty"`
-	// LocalUnixSockets grants outbound AF_UNIX connection to specific local
-	// socket directories owned by kode (for example a 0700 DAP transport dir).
+	// AllowAttach also lets the debugger trace processes outside the sandbox.
+	// Only the adapter of a debug_attach the user agreed to gets it, and nothing
+	// of the repository runs beside that one.
+	AllowAttach bool `json:"allow_attach,omitempty"`
+	// LocalUnixSockets lets commands connect to and listen at AF_UNIX sockets in
+	// directories owned by kode (for example a 0700 DAP transport dir).
 	LocalUnixSockets []string `json:"local_unix_sockets,omitempty"`
 }
 
@@ -202,6 +208,8 @@ const seatbeltBase = `(version 1)
 (allow ipc-posix-sem)
 (allow ipc-posix-shm-read* (ipc-posix-name "apple.shm.notification_center"))
 (allow file-read*)
+; what is typed into the user's terminals, the one kode runs in included
+(deny file-read-data (regex #"^/dev/ttys[0-9]+$"))
 (allow file-read* file-write-data file-ioctl
   (literal "/dev/null")
   (literal "/dev/zero")
@@ -243,10 +251,23 @@ const seatbeltNetwork = `(allow network*)
 // debugserver reads machdep.virtual_address_size to strip pointer
 // authentication bits from thread registers; without it every PC it reports
 // still carries the PAC signature and no frame resolves to a function.
+// LLDB reads the program's output from a pseudo-terminal; the extension limits
+// the terminals to those a process in the sandbox made itself. file-read-data is
+// named because the base profile denies it by name, which beats a wildcard.
 const seatbeltLocalDebug = `(allow system-debug)
 (allow mach-priv-task-port (target same-sandbox))
 (allow mach-task-name (target same-sandbox))
 (allow sysctl-read (sysctl-name "machdep.virtual_address_size"))
+(allow pseudo-tty)
+(allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
+(allow file-read* file-read-data file-write* file-ioctl (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))
+`
+
+const seatbeltAttach = `(allow mach-priv-task-port)
+(allow mach-task-name)
+(allow process-info*)
+; to let go of a process the debugger stops it first; refused that, macOS kills it
+(allow signal (signal-number SIGSTOP))
 `
 
 const seatbeltLocalLoopback = `(allow system-socket)
@@ -263,7 +284,7 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("canonicalize worktree: %w", err)
 	}
-	extras, err := canonicalPaths(slices.Concat(policy.ExtraWritePaths, policy.GitWritePaths))
+	extras, err := canonicalPaths(slices.Concat(policy.AddedDirs, policy.ExtraWritePaths, policy.GitWritePaths))
 	if err != nil {
 		return "", err
 	}
@@ -343,32 +364,42 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 		return "", err
 	}
 
+	if err := writeSeatbeltDebugAndNetwork(&b, policy); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func writeSeatbeltDebugAndNetwork(b *strings.Builder, policy Policy) error {
 	if policy.AllowLocalDebug {
 		b.WriteString(seatbeltLocalDebug)
+		if policy.AllowAttach {
+			b.WriteString(seatbeltAttach)
+		}
 		if !policy.AllowNetwork {
 			b.WriteString(seatbeltLocalLoopback)
 		}
 	}
-	if !policy.AllowNetwork && len(policy.LocalUnixSockets) > 0 {
-		canonSocks, sockErr := canonicalPaths(policy.LocalUnixSockets)
-		if sockErr != nil {
-			return "", sockErr
-		}
-		if !policy.AllowLocalDebug {
-			b.WriteString("(allow system-socket)\n")
-		}
-		for _, sp := range canonSocks {
-			esc, escErr := escapeSBPLString(sp)
-			if escErr != nil {
-				return "", escErr
-			}
-			b.WriteString("(allow network-outbound (remote unix-socket (subpath \"" + esc + "\")))\n")
-		}
-	}
 	if policy.AllowNetwork {
 		b.WriteString(seatbeltNetwork)
+		return nil
 	}
-	return b.String(), nil
+	sockets, err := canonicalPaths(policy.LocalUnixSockets)
+	if err != nil {
+		return err
+	}
+	if len(sockets) > 0 && !policy.AllowLocalDebug {
+		b.WriteString("(allow system-socket)\n")
+	}
+	for _, dir := range sockets {
+		esc, err := escapeSBPLString(dir)
+		if err != nil {
+			return err
+		}
+		socket := "unix-socket (subpath \"" + esc + "\")"
+		b.WriteString("(allow network-outbound (remote " + socket + "))\n(allow network-bind network-inbound (local " + socket + "))\n")
+	}
+	return nil
 }
 
 func canonicalPaths(paths []string) ([]string, error) {
@@ -448,9 +479,13 @@ func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy)
 		return procgroup.Spec{}, err
 	}
 
-	args := make([]string, 0, 7+len(spec.Args))
-	args = append(args, "-p", profile, "--", "/bin/sh", "-c", seatbeltReaper, "kode-sandbox", spec.Path)
-	args = append(args, spec.Args...)
+	args := []string{"-p", profile, "--"}
+	// macOS kills a traced process along with its tracer. The debugger lets go
+	// of it when its connection closes, so an attached one is not reaped.
+	if !policy.AllowAttach {
+		args = append(args, "/bin/sh", "-c", seatbeltReaper, "kode-sandbox")
+	}
+	args = append(append(args, spec.Path), spec.Args...)
 
 	return procgroup.Spec{
 		Path:     sandboxExecPath,
@@ -458,7 +493,7 @@ func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy)
 		Dir:      spec.Dir,
 		Env:      env,
 		Stdin:    spec.Stdin,
-		StatusFD: true,
+		StatusFD: !policy.AllowAttach,
 	}, nil
 }
 

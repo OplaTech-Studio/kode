@@ -3,7 +3,10 @@
 // low or high level, can use it without an import cycle.
 package textutil
 
-import "unicode/utf8"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // TruncateUTF8 cuts s to at most maxBytes bytes without splitting a UTF-8
 // sequence, so the result may be a few bytes shorter than maxBytes. It adds
@@ -39,4 +42,40 @@ func TailUTF8(s string, maxBytes int) string {
 		start++
 	}
 	return s[start:]
+}
+
+// EscapeTag replaces the "<" of every opening or closing tag called name in s,
+// so that s cannot end, or seem to begin, a block that is marked with that tag.
+func EscapeTag(s, name string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for {
+		before, rest, found := strings.Cut(s, "<")
+		b.WriteString(before)
+		if !found {
+			return b.String()
+		}
+		tag := strings.TrimLeft(rest, " \t\r\n/")
+		if len(tag) >= len(name) && strings.EqualFold(tag[:len(name)], name) {
+			b.WriteString("&lt;")
+		} else {
+			b.WriteByte('<')
+		}
+		s = rest
+	}
+}
+
+// CodeFence is the line of backticks that opens and closes a Markdown code
+// block around code: longer than any run of backticks in it.
+func CodeFence(code string) string {
+	longest, run := 2, 0
+	for i := range len(code) {
+		if code[i] == '`' {
+			run++
+			longest = max(longest, run)
+		} else {
+			run = 0
+		}
+	}
+	return strings.Repeat("`", longest+1)
 }

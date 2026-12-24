@@ -1,0 +1,112 @@
+package tools_test
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+type edits = []map[string]any
+
+func TestEditFileMakesSeveralReplacements(t *testing.T) {
+	t.Parallel()
+
+	const goFile = "package p\n\nfunc a() {\n\tif x {\n\t\treturn\n\t}\n}\n"
+	for _, tc := range []struct {
+		name, content string
+		args          map[string]any
+		want          string // "" for a refusal, which leaves the file alone
+		says          string
+	}{
+		{"every occurrence", "a b a\na\n", map[string]any{"old_text": "a", "new_text": "aa", "replace_all": true}, "aa b aa\naa\n", "replaced 3 occurrences"},
+		{"every occurrence of one", "a b\n", map[string]any{"old_text": "b", "new_text": "", "replace_all": true}, "a \n", "replaced 1 occurrence"},
+		{"none of all", "a b\n", map[string]any{"old_text": "c", "new_text": "d", "replace_all": true}, "", "old_text not found"},
+		{"overlapping occurrences go left to right", "aaa\n", map[string]any{"old_text": "aa", "new_text": "b", "replace_all": true}, "ba\n", "replaced 1 occurrence"},
+		{"every occurrence keeps its line end", "x\r\ny\nx\r\nz\r\n", map[string]any{"old_text": "x\n", "new_text": "1\n2\n", "replace_all": true}, "1\r\n2\r\ny\n1\r\n2\r\nz\r\n", "replaced 2"},
+		{"several edits in order", "one two\n", map[string]any{"edits": edits{{"old_text": "one", "new_text": "two"}, {"old_text": "two two", "new_text": "done"}}}, "done\n", "updated"},
+		{"edits that each replace all", "a b a b\n", map[string]any{"edits": edits{{"old_text": "a", "new_text": "c", "replace_all": true}, {"old_text": "b", "new_text": "d", "replace_all": true}}}, "c d c d\n", "edit 2 of 2: replaced 2"},
+		{"one bad edit undoes the others", "one two\n", map[string]any{"edits": edits{{"old_text": "one", "new_text": "1"}, {"old_text": "three", "new_text": "3"}}}, "", "edit 2 of 2: old_text not found in file; no edit was made"},
+		{"an ambiguous edit among others", "a a b\n", map[string]any{"edits": edits{{"old_text": "b", "new_text": "c"}, {"old_text": "a", "new_text": "d"}}}, "", "edit 2 of 2: old_text matched 2 locations"},
+		{"both forms", "a b\n", map[string]any{"old_text": "a", "new_text": "c", "edits": edits{{"old_text": "b", "new_text": "d"}}}, "", "not both"},
+		{"neither form", "a b\n", map[string]any{}, "", "old_text must not be empty"},
+		{"an edit without old text", "a b\n", map[string]any{"edits": edits{{"old_text": "a", "new_text": "c"}, {"new_text": "d"}}}, "", "edit 2 of 2: old_text must not be empty"},
+		{"an edit that changes nothing", "a b\n", map[string]any{"edits": edits{{"old_text": "a", "new_text": "a"}}}, "", "identical"},
+		{"a result too large to read back", strings.Repeat("a", 2000), map[string]any{"old_text": "a", "new_text": strings.Repeat("b", 6000), "replace_all": true}, "", "over the 10 MiB"},
+
+		{"the tab of read_file in both texts", goFile, map[string]any{"old_text": "if x {\n\t\t\treturn\n\t\t}", "new_text": "if y {\n\t\t\tpanic(1)\n\t\t}"},
+			"package p\n\nfunc a() {\n\tif y {\n\t\tpanic(1)\n\t}\n}\n", "without the tab that read_file puts"},
+		{"an exact match keeps its tabs", "a\n\tb\n\t\tb\n", map[string]any{"old_text": "a\n\tb", "new_text": "a\n\tc"}, "a\n\tc\n\t\tb\n", "updated"},
+		{"a new text without the tab is not guessed at", goFile, map[string]any{"old_text": "if x {\n\t\t\treturn\n\t\t}", "new_text": "if y {\n\t}"}, "", "old_text not found"},
+		{"an old text with it on one line only", goFile, map[string]any{"old_text": "func a() {\n\t\tif x {\n}", "new_text": "x"}, "", "old_text not found"},
+		{"the tab does not make a match unique", "a\nb\na\nb\n", map[string]any{"old_text": "a\n\tb", "new_text": "c"}, "", "matched 2 locations"},
+		{"the tab in one of several edits", goFile, map[string]any{"edits": edits{{"old_text": "package p", "new_text": "package q"}, {"old_text": "\t}\n\t}", "new_text": "\t}\n\t\t// end\n\t}"}}},
+			"package q\n\nfunc a() {\n\tif x {\n\t\treturn\n\t}\n\t// end\n}\n", "edit 2 of 2: matched without the tab"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "f", tc.content)
+			execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
+			tc.args["path"] = "f"
+			out, err := reg.Execute(context.Background(), "edit_file", mustJSON(t, tc.args))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.want
+			if want == "" {
+				want = tc.content
+			}
+			got, err := os.ReadFile(filepath.Join(env.ws.WorktreeRoot, "f"))
+			if err != nil || string(got) != want {
+				t.Errorf("the file is %q (err %v), want %q", got, err, want)
+			}
+			if out.IsError != (tc.want == "") || !strings.Contains(out.Content, tc.says) {
+				t.Errorf("edit_file said %q (error %v), want %q", out.Content, out.IsError, tc.says)
+			}
+		})
+	}
+}
+
+// The person sees the result of every edit in one dialog, and a file that
+// changed while it was open is not touched.
+func TestSeveralEditsAreApprovedAsOne(t *testing.T) {
+	t.Parallel()
+
+	env := setupTestSuiteEnv(t, "default")
+	path := filepath.Join(env.ws.WorktreeRoot, "f")
+	var shown []string
+	meanwhile := func() {}
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Approver = &fakeApprover{interactive: true, onEdit: func(p ui.EditPrompt) (ui.ApprovalResult, error) {
+			shown = append(shown, p.OldContent+">"+p.NewContent)
+			meanwhile()
+			return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, nil
+		}}
+	})
+	call := mustJSON(t, map[string]any{"path": "f", "edits": edits{{"old_text": "a", "new_text": "b"}, {"old_text": "c", "new_text": "d"}}})
+
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "f", "a c")
+	execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
+	if out, err := reg.Execute(context.Background(), "edit_file", call); err != nil || out.IsError {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "f", "a c")
+	execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
+	meanwhile = func() { writeWorktreeFile(t, env.ws.WorktreeRoot, "f", "a c, and more") }
+	out, err := reg.Execute(context.Background(), "edit_file", call)
+	if err != nil || !out.IsError || !strings.Contains(out.Content, "changed since last read") {
+		t.Errorf("a file changed under the dialog: %+v, %v", out, err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "a c, and more" {
+		t.Errorf("the file is %q", got)
+	}
+	if len(shown) != 2 || shown[0] != "a c>b d" {
+		t.Errorf("dialogs %q", shown)
+	}
+}

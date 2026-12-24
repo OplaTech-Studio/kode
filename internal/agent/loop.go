@@ -30,7 +30,7 @@ const (
 	interruptedNote           = "[interrupted]"
 	declinedNote              = "[stopped: a tool action was not approved]"
 	cutOffNote                = "[reply cut off: output token limit reached]"
-	filteredNote              = "[reply cut off: stopped by the provider's content filter]"
+	filteredNote              = "[reply cut off: stopped by the provider's content filter; what it declined goes out again with every later prompt until /rewind or /clear removes it]"
 	emptyReplyNote            = "[the reply was empty]"
 	// stopFeedbackHeader starts the user message that carries a Stop hook's
 	// feedback. Saved sessions hold it, so its bytes must not change.
@@ -46,7 +46,7 @@ type ToolRisk uint8
 
 const (
 	ToolRiskReadOnly  ToolRisk = iota // read_file, glob, grep, explore_codebase (safe to parallelize)
-	ToolRiskEditFile                  // edit_file, write_file (sequential within a single agent)
+	ToolRiskEditFile                  // edit_file, write_file, delete_file, move_file (sequential within a single agent)
 	ToolRiskExecShell                 // bash (sequential within a single agent)
 	ToolRiskSubagent                  // isolated task sub-agents (parallelizable across sibling tasks)
 )
@@ -86,6 +86,24 @@ type LoopModelRouter interface {
 // model name listed in the user's models.choices without mutating Main or Fast.
 type ChoiceModelRouter interface {
 	Choice(modelName string) (llm.Client, config.ModelSpec, error)
+}
+
+// FailoverRouter is optionally implemented by LoopModelRouter to replace a
+// main model whose provider cannot answer, with images by one that sees them.
+// FailOver reports whether it did.
+type FailoverRouter interface {
+	FailOver(failed config.ModelSpec, err error, images bool) bool
+}
+
+// failedOver reports whether to ask again: router replaced the model that
+// failed with err, and resolve gives the new one.
+func failedOver(router any, resolve func() (llm.Client, config.ModelSpec, error), failed config.ModelSpec, err error, images bool) bool {
+	fr, ok := router.(FailoverRouter)
+	if !ok || !fr.FailOver(failed, err, images) {
+		return false
+	}
+	_, next, rErr := resolve()
+	return rErr == nil && !llm.SameModel(next, failed)
 }
 
 // TurnHooks provides optional UI observation callbacks during a ReAct turn.
@@ -305,12 +323,9 @@ func prefixOptionsSet(o PrefixOptions) bool {
 func (s *Session) Prefix() PrefixSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return PrefixSnapshot{
-		SystemMessage:   s.prefix.SystemMessage,
-		Tools:           s.prefix.ToolsClone(),
-		ToolSpecsSHA256: s.prefix.ToolSpecsSHA256,
-		SystemSHA256:    s.prefix.SystemSHA256,
-	}
+	prefix := s.prefix
+	prefix.Tools = prefix.ToolsClone()
+	return prefix
 }
 
 // PrefixOptionsSnapshot returns a defensive copy of the session's PrefixOptions.
@@ -326,18 +341,13 @@ func (s *Session) PrefixOptionsSnapshot() PrefixOptions {
 // Restore replaces the active prefix snapshot and message history (used by /resume)
 // and resets the context budget anchor.
 func (s *Session) Restore(prefix PrefixSnapshot, history []llm.Message) {
-	snapCopy := PrefixSnapshot{
-		SystemMessage:   prefix.SystemMessage,
-		Tools:           prefix.ToolsClone(),
-		ToolSpecsSHA256: prefix.ToolSpecsSHA256,
-		SystemSHA256:    prefix.SystemSHA256,
-	}
+	prefix.Tools = prefix.ToolsClone()
 	histCopy := make([]llm.Message, len(history))
 	for i, m := range history {
 		histCopy[i] = cloneMessage(m)
 	}
 	s.mu.Lock()
-	s.prefix = snapCopy
+	s.prefix = prefix
 	s.history = histCopy
 	s.recalled = false
 	s.mu.Unlock()
@@ -512,6 +522,22 @@ type Loop struct {
 	autoRecall   bool
 	budgetNotes  bool
 	lifecycle    LifecycleHooks
+	// answerSchema is sent as the response format; see RequireSchema.
+	answerSchema json.RawMessage
+}
+
+// RequireSchema asks the provider, from the next turn on, for answers that
+// match a JSON Schema. The caller still has to check them.
+func (l *Loop) RequireSchema(schema json.RawMessage) { l.answerSchema = schema }
+
+func (l *Loop) chatRequest(prefix PrefixSnapshot, history []llm.Message, spec config.ModelSpec) llm.ChatRequest {
+	return llm.ChatRequest{
+		Model:           spec.Model,
+		Messages:        prefix.MessagesWithHistory(historyForModel(history, spec.Vision)),
+		Tools:           prefix.ToolsClone(),
+		ReasoningEffort: spec.ReasoningEffort,
+		ResponseSchema:  l.answerSchema,
+	}
 }
 
 // NewLoop constructs a ReAct Loop.
@@ -551,18 +577,23 @@ func (l *Loop) RunTurn(ctx context.Context, userPrompt string, hooks TurnHooks) 
 	return l.RunTurnWithImages(ctx, userPrompt, nil, hooks)
 }
 
+// runsCalls reports whether the tool calls of resp run. Those of a withheld
+// answer are withheld too.
+func (l *Loop) runsCalls(resp llm.ChatResponse, step int, spend *turnSpend) bool {
+	return len(resp.Message.ToolCalls) > 0 && resp.FinishReason != "content_filter" &&
+		l.executor != nil && step < l.maxSteps && spend.stopNote() == ""
+}
+
 // cutShortNote says why resp ends the turn although the model had not finished,
 // "" when it had.
-func (l *Loop) cutShortNote(resp llm.ChatResponse, turnInput int) string {
+func (l *Loop) cutShortNote(resp llm.ChatResponse, spend *turnSpend) string {
 	switch {
-	case len(resp.Message.ToolCalls) > 0 && turnInput >= l.maxTurnInput:
-		return fmt.Sprintf("[stopped: this turn sent %d input tokens, over the cap of %d]", turnInput, l.maxTurnInput)
-	case len(resp.Message.ToolCalls) > 0:
-		return fmt.Sprintf("[reached maximum %d steps]", l.maxSteps)
-	case resp.FinishReason == "length":
-		return cutOffNote
 	case resp.FinishReason == "content_filter":
 		return filteredNote
+	case len(resp.Message.ToolCalls) > 0:
+		return cmp.Or(spend.stopNote(), fmt.Sprintf("[reached maximum %d steps]", l.maxSteps))
+	case resp.FinishReason == "length":
+		return cutOffNote
 	}
 	return ""
 }
@@ -583,7 +614,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 	}
 
-	execCtx := WithDeliveredRules(ctx, l.session.rules)
+	execCtx, spend := l.startSpend(WithDeliveredRules(ctx, l.session.rules))
 	if l.scopeCtx != nil {
 		execCtx = l.scopeCtx(execCtx)
 	}
@@ -657,7 +688,6 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 	}
 	workHistory = append(workHistory, recalled...)
 
-	turnInput := 0
 	subagentsLeft := maxSubagentCallsPerTurn
 	stopBlocks := 0
 	stopHookActive := false
@@ -668,37 +698,10 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			return fail(err)
 		}
 
-		client, spec, err := l.resolveModel()
-		if err != nil {
-			return fail(err)
-		}
+		var resp llm.ChatResponse
+		var spec config.ModelSpec
+		resp, spec, workHistory, err = l.ask(execCtx, step, prefix, workHistory, hooks)
 		out.ContextWindow = spec.ContextWindow
-
-		if !l.session.disableAutoBudget {
-			maintained, action, mErr := l.session.budget.maybeMaintain(execCtx, prefix, workHistory, spec.ContextWindow, l.router, l.lifecycle)
-			if mErr != nil {
-				return fail(mErr)
-			}
-			workHistory = maintained
-			if action.Kind != BudgetActionNone {
-				// The rewritten history may have lost earlier <subdir_rules> blocks.
-				l.session.rules.reset()
-				if hooks.OnBudgetAction != nil {
-					hooks.OnBudgetAction(action)
-				}
-			}
-		}
-
-		if hooks.OnStepStart != nil {
-			hooks.OnStepStart(step)
-		}
-
-		resp, err := client.StreamChat(execCtx, llm.ChatRequest{
-			Model:           spec.Model,
-			Messages:        prefix.MessagesWithHistory(historyForModel(workHistory, spec.Vision)),
-			Tools:           prefix.ToolsClone(),
-			ReasoningEffort: spec.ReasoningEffort,
-		}, hooks.OnStreamDelta)
 		if err != nil {
 			return fail(err)
 		}
@@ -707,14 +710,13 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			l.router.RecordUsage(spec, resp.Usage)
 			out.LastUsage = resp.Usage
 			out.HasUsage = true
-			turnInput += max(0, resp.Usage.InputTokens)
+			spend.add(resp.Usage)
 			if hooks.OnUsage != nil {
 				hooks.OnUsage(resp.Usage)
 			}
 		}
-		overCap := turnInput >= l.maxTurnInput
 
-		hasTools := len(resp.Message.ToolCalls) > 0 && l.executor != nil && step < l.maxSteps && !overCap
+		hasTools := l.runsCalls(resp, step, spend)
 		if hooks.OnStepComplete != nil {
 			if cErr := hooks.OnStepComplete(step, hasTools); cErr != nil {
 				return fail(cErr)
@@ -726,12 +728,8 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 
 		if !hasTools {
-			finalMsg := resp.Message
-			notice := l.cutShortNote(resp, turnInput)
-			if len(finalMsg.ToolCalls) > 0 && strings.TrimSpace(finalMsg.Content) == "" {
-				finalMsg.Content = notice
-			}
-			finalMsg.ToolCalls = nil
+			notice := l.cutShortNote(resp, spend)
+			finalMsg := withoutCalls(resp.Message, notice)
 			if notice == "" && l.lifecycle != nil {
 				var stopDec HookDecision
 				var stopErr error
@@ -752,17 +750,18 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 				}
 			}
 			if notice == "" && strings.TrimSpace(finalMsg.Content) == "" {
-				notice, finalMsg.Content = emptyReplyNote, emptyReplyNote
+				notice, finalMsg.Content, finalMsg.State = emptyReplyNote, emptyReplyNote, nil
 			}
 			return finish(finalMsg, notice, nil)
 		}
 
 		assistantMsg := cloneMessage(resp.Message)
-		toolMsgs, toolImages, action, batchErr := l.executeToolBatch(execCtx, step, assistantMsg.ToolCalls, &subagentsLeft, hooks)
+		toolMsgs, action, batchErr := l.executeToolBatch(execCtx, step, directCalls(prefix.Tools, assistantMsg.ToolCalls), &subagentsLeft, hooks)
+		toolImages := takeImages(toolMsgs)
 		workHistory = append(workHistory, assistantMsg)
 		workHistory = append(workHistory, toolMsgs...)
 		if batchErr == nil && action == batchContinue { // after the appends: the provider's token count includes the reply
-			workHistory[len(workHistory)-1].Content += l.stepNote(step, turnInput, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
+			workHistory[len(workHistory)-1].Content += l.stepNote(step, spend.sent, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
 		}
 		if batchErr != nil {
 			return fail(batchErr)
@@ -771,36 +770,76 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			out.StoppedByUser = true
 			return finish(llm.Message{Role: llm.RoleAssistant, Content: declinedNote}, declinedNote, nil)
 		}
-		var userTexts []string
-		if hooks.TakeUserMessages != nil && execCtx.Err() == nil {
-			// Several go as one message, so no provider sees two user
-			// messages in a row.
-			for _, text := range hooks.TakeUserMessages() {
-				if text = strings.TrimSpace(text); text != "" {
-					userTexts = append(userTexts, text)
-				}
-			}
+		if execCtx.Err() != nil {
+			continue
 		}
-		var attachImages []llm.Image
-		if spec.Vision && len(toolImages) > 0 && execCtx.Err() == nil {
-			attachImages = toolImages[:min(len(toolImages), llm.MaxImagesPerMessage)]
-			var markers []string
-			for idx := range attachImages {
-				markers = append(markers, fmt.Sprintf("[Image #%d]", idx+1))
-			}
-			userTexts = append([]string{strings.Join(markers, " ") + " [untrusted image returned by tool]"}, userTexts...)
+		var said []string
+		if hooks.TakeUserMessages != nil {
+			said = hooks.TakeUserMessages()
 		}
-		if len(userTexts) > 0 || len(attachImages) > 0 {
-			workHistory = append(workHistory, llm.Message{
-				Role:    llm.RoleUser,
-				Content: strings.Join(userTexts, "\n\n"),
-				Images:  attachImages,
-			})
-			if len(attachImages) > 0 {
+		if msg, ok := messageBetweenSteps(said, toolImages, spec); ok {
+			workHistory = append(workHistory, msg)
+			if len(msg.Images) > 0 {
 				l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
 			}
 		}
 	}
+}
+
+// withoutCalls is an answer whose tool calls do not run, with note for its text
+// when it has none. The provider's state goes with the calls: it belongs to the
+// message as the model wrote it.
+func withoutCalls(m llm.Message, note string) llm.Message {
+	if len(m.ToolCalls) == 0 {
+		return m
+	}
+	if strings.TrimSpace(m.Content) == "" {
+		m.Content = note
+	}
+	m.ToolCalls, m.State = nil, nil
+	return m
+}
+
+// messageBetweenSteps is the user message that follows the tool results of a
+// step: the images the tools returned and what the user sent meanwhile. They go
+// as one message, so no provider sees two user messages in a row. ok is false
+// when there is nothing to say.
+func messageBetweenSteps(said []string, images []llm.Image, spec config.ModelSpec) (_ llm.Message, ok bool) {
+	var texts []string
+	switch {
+	case len(images) > 0 && !spec.Vision:
+		texts = append(texts, "[images returned by tools are left out: "+spec.Model+" does not accept images]")
+		images = nil
+	case len(images) > 0:
+		var markers strings.Builder
+		for i := range images {
+			_, _ = fmt.Fprintf(&markers, "[Image #%d] ", i+1)
+		}
+		texts = append(texts, markers.String()+"[untrusted image returned by tool]")
+	}
+	for _, text := range said {
+		if text = strings.TrimSpace(text); text != "" {
+			texts = append(texts, text)
+		}
+	}
+	return llm.Message{Role: llm.RoleUser, Content: strings.Join(texts, "\n\n"), Images: images}, len(texts) > 0
+}
+
+// takeImages moves the images out of the tool results of a step, in call order:
+// only a user message can carry them. A result says when its image is over the
+// limit of one message.
+func takeImages(results []llm.Message) []llm.Image {
+	var images []llm.Image
+	for i := range results {
+		m := &results[i]
+		room := min(len(m.Images), llm.MaxImagesPerMessage-len(images))
+		images = append(images, m.Images[:room]...)
+		if room < len(m.Images) {
+			m.Content += fmt.Sprintf("\n[%d of its images left out: a step returns at most %d]", len(m.Images)-room, llm.MaxImagesPerMessage)
+		}
+		m.Images = nil
+	}
+	return images
 }
 
 // opensTurn reports whether history[i] is the message a user turn starts with.
@@ -884,11 +923,13 @@ func ageOutImages(history []llm.Message) int {
 	return dropped
 }
 
-// historyForModel drops the images from history for a model without vision,
-// as after /model switches away from one; their placeholders stay in the
-// text. History is returned as is otherwise, so sent bytes never change.
+// historyForModel leaves out the notes of stopped turns and, for a model
+// without vision, as after /model switches away from one, the images; their
+// placeholders stay in the text. History is returned as is otherwise, so sent
+// bytes never change.
 func historyForModel(history []llm.Message, vision bool) []llm.Message {
-	if vision || !slices.ContainsFunc(history, func(m llm.Message) bool { return len(m.Images) > 0 }) {
+	history = withoutStopNotes(history)
+	if vision || !hasImages(history) {
 		return history
 	}
 	out := slices.Clone(history)
@@ -896,6 +937,61 @@ func historyForModel(history []llm.Message, vision bool) []llm.Message {
 		out[i].Images = nil
 	}
 	return out
+}
+
+func hasImages(history []llm.Message) bool {
+	return slices.ContainsFunc(history, func(m llm.Message) bool { return len(m.Images) > 0 })
+}
+
+// ask sends one step's request, after shrinking a history that has outgrown the
+// model, and returns the answer with the model that gave it and the history.
+func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history []llm.Message, hooks TurnHooks) (llm.ChatResponse, config.ModelSpec, []llm.Message, error) {
+	client, spec, err := l.resolveModel()
+	if err != nil {
+		return llm.ChatResponse{}, spec, history, err
+	}
+	if history, _, err = l.shrink(ctx, prefix, history, spec, hooks); err != nil {
+		return llm.ChatResponse{}, spec, history, err
+	}
+	if hooks.OnStepStart != nil {
+		hooks.OnStepStart(step)
+	}
+	req := l.chatRequest(prefix, history, spec)
+	resp, err := client.StreamChat(ctx, req, hooks.OnStreamDelta)
+	if err != nil && failedOver(l.router, l.resolveModel, spec, err, hasImages(req.Messages)) {
+		return l.ask(ctx, step, prefix, history, hooks)
+	}
+	if llm.IsTooLong(err) {
+		// The window of the model is smaller than the config says, or kode
+		// counted too few tokens.
+		l.session.budget.overflowed(len(history), spec.ContextWindow)
+		shorter, shrunk, shrinkErr := l.shrink(ctx, prefix, history, spec, hooks)
+		if shrunk && shrinkErr == nil {
+			return l.ask(ctx, step, prefix, shorter, hooks)
+		}
+		err = fmt.Errorf("%w (the conversation is too long for %s: /compact it, /clear it, or switch to a model with a larger context window)", err, spec.Model)
+	}
+	return resp, spec, history, err
+}
+
+// shrink makes a history shorter that has outgrown the context window of spec.
+func (l *Loop) shrink(ctx context.Context, prefix PrefixSnapshot, history []llm.Message, spec config.ModelSpec, hooks TurnHooks) (_ []llm.Message, shrunk bool, err error) {
+	if l.session.disableAutoBudget {
+		return history, false, nil
+	}
+	shorter, action, err := l.session.budget.maybeMaintain(ctx, prefix, history, spec.ContextWindow, l.router, l.lifecycle)
+	if err != nil {
+		return history, false, err
+	}
+	shrunk = action.Kind != BudgetActionNone
+	if shrunk {
+		// The rewritten history may have lost earlier <subdir_rules> blocks.
+		l.session.rules.reset()
+	}
+	if action.Summary != "" && hooks.OnBudgetAction != nil {
+		hooks.OnBudgetAction(action)
+	}
+	return shorter, shrunk, nil
 }
 
 func (l *Loop) resolveModel() (llm.Client, config.ModelSpec, error) {
@@ -926,7 +1022,11 @@ func isSubagentCall(name string, risk ToolRisk) bool {
 }
 
 func toolMessage(id string, res ToolResult) llm.Message {
-	return llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: res.Content, IsError: res.IsError || res.UserRejected}
+	m := llm.Message{Role: llm.RoleTool, ToolCallID: id, Content: res.Content, IsError: res.IsError || res.UserRejected}
+	if !m.IsError {
+		m.Images = res.Images // until takeImages
+	}
+	return m
 }
 
 // executeToolBatch answers every call of one step, in call order. It always
@@ -938,10 +1038,9 @@ func (l *Loop) executeToolBatch(
 	calls []llm.ToolCall,
 	subagentsLeft *int,
 	hooks TurnHooks,
-) ([]llm.Message, []llm.Image, batchContinuation, error) {
+) ([]llm.Message, batchContinuation, error) {
 	n := len(calls)
 	results := make([]llm.Message, n)
-	var batchImages []llm.Image
 	risks := make([]ToolRisk, n)
 	events := make([]ToolEvent, n)
 	answered := make([]bool, n) // answered without running: bad arguments or over a cap
@@ -956,13 +1055,13 @@ func (l *Loop) executeToolBatch(
 			hooks.OnToolDone(events[i], res)
 		}
 	}
-	interrupted := func(err error) ([]llm.Message, []llm.Image, batchContinuation, error) {
+	interrupted := func(err error) ([]llm.Message, batchContinuation, error) {
 		for k := range results {
 			if results[k].Role == "" {
 				results[k] = toolMessage(calls[k].ID, ToolResult{Content: interruptedToolResult, IsError: true})
 			}
 		}
-		return results, nil, batchContinue, err
+		return results, batchContinue, err
 	}
 	skipFrom := func(from int) {
 		for k := from; k < n; k++ {
@@ -1022,9 +1121,9 @@ func (l *Loop) executeToolBatch(
 			if rejected {
 				skipFrom(j)
 				if stop {
-					return results, batchImages, batchStopWithoutFeedback, nil
+					return results, batchStopWithoutFeedback, nil
 				}
-				return results, batchImages, batchContinue, nil
+				return results, batchContinue, nil
 			}
 			i = j
 			continue
@@ -1036,21 +1135,17 @@ func (l *Loop) executeToolBatch(
 			return interrupted(err)
 		}
 		results[i] = toolMessage(calls[i].ID, res)
-		if !res.IsError && !res.UserRejected && len(res.Images) > 0 && len(batchImages) < llm.MaxImagesPerMessage {
-			rem := llm.MaxImagesPerMessage - len(batchImages)
-			batchImages = append(batchImages, res.Images[:min(len(res.Images), rem)]...)
-		}
 		if res.UserRejected {
 			skipFrom(i + 1)
 			if strings.TrimSpace(res.Feedback) == "" {
-				return results, batchImages, batchStopWithoutFeedback, nil
+				return results, batchStopWithoutFeedback, nil
 			}
-			return results, batchImages, batchContinue, nil
+			return results, batchContinue, nil
 		}
 		i++
 	}
 
-	return results, batchImages, batchContinue, nil
+	return results, batchContinue, nil
 }
 
 // runTool executes one call between its progress hooks. A panic in the tool

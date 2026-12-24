@@ -346,6 +346,16 @@ func TestArtifactViewPlanDecisions(t *testing.T) {
 			t.Fatal("q did not close")
 		}
 	})
+	t.Run("only ctrl+c leaves a document as interrupted", func(t *testing.T) {
+		t.Parallel()
+		for _, ev := range []inputEvent{text("q"), key(keyEscape), key(keyCtrlC)} {
+			v := newTestView(t, newFakeArtifact("doc", samplePlan), false, 80, 30)
+			want := ArtifactDecision{Action: ArtifactClosed, Interrupted: ev.kind == keyCtrlC}
+			if done, err := keys(v, ev); !done || err != nil || v.decision != want {
+				t.Errorf("%+v: done %v, err %v, decision %+v, want %+v", ev, done, err, v.decision, want)
+			}
+		}
+	})
 }
 
 func TestArtifactViewSwitchesRevisions(t *testing.T) {
@@ -435,6 +445,19 @@ func TestViewArtifactClassicRejectsWithFeedback(t *testing.T) {
 	dec, err := p.ViewArtifact(context.Background(), newFakeArtifact("plan", samplePlan), true)
 	if err != nil || dec != (ArtifactDecision{Action: ArtifactReject, Reason: "not now"}) {
 		t.Fatalf("ViewArtifact = %+v, %v", dec, err)
+	}
+}
+
+func TestViewArtifactClassicSaysThatCtrlCClosedIt(t *testing.T) {
+	t.Parallel()
+	for key, interrupted := range map[string]bool{"2": false, "\x03": true} {
+		var out bytes.Buffer
+		ed := NewEditor(EditorOptions{In: &chunks{parts: []string{key}}, Out: &out, Styles: NewStyles(true), Terminal: screenTTY{cols: 80, rows: 40}})
+		p := NewPrompter(PrompterOptions{Editor: ed, Out: &out, Styles: NewStyles(true)})
+		dec, err := p.ViewArtifact(context.Background(), newFakeArtifact("doc", samplePlan), false)
+		if want := (ArtifactDecision{Action: ArtifactClosed, Interrupted: interrupted}); err != nil || dec != want {
+			t.Errorf("%q: ViewArtifact = %+v, %v, want %+v", key, dec, err, want)
+		}
 	}
 }
 

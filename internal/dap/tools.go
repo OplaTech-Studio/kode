@@ -12,17 +12,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// AllToolNames lists every built-in debugger tool in deterministic order.
-var AllToolNames = []string{
-	"debug_break",
-	"debug_continue",
-	"debug_eval",
-	"debug_stack",
-	"debug_start",
-	"debug_step",
-	"debug_stop",
-}
-
 // Provider exposes kode's DAP debugger tools as a tools.Provider.
 type Provider struct {
 	manager *Manager
@@ -33,10 +22,11 @@ func NewProvider(mgr *Manager) *Provider {
 	return &Provider{manager: mgr}
 }
 
-// Tools returns all seven debug_* tools.
+// Tools returns the debug_* tools.
 func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 	return []tools.Tool{
 		&debugStartTool{mgr: p.manager},
+		&debugAttachTool{mgr: p.manager},
 		&debugBreakTool{mgr: p.manager},
 		&debugContinueTool{mgr: p.manager},
 		&debugStepTool{mgr: p.manager},
@@ -53,9 +43,12 @@ type debugStartArgs struct {
 }
 
 type debugBreakArgs struct {
-	File      string `json:"file"`
-	Line      int    `json:"line"`
-	Condition string `json:"condition,omitempty"`
+	Action     string   `json:"action,omitempty"`
+	File       string   `json:"file,omitempty"`
+	Line       int      `json:"line,omitempty"`
+	Condition  string   `json:"condition,omitempty"`
+	Log        string   `json:"log,omitempty"`
+	Exceptions []string `json:"exceptions,omitempty"`
 }
 
 type debugContinueArgs struct{}
@@ -113,22 +106,22 @@ type debugStartTool struct{ mgr *Manager }
 func (t *debugStartTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "debug_start",
-		Description: "Launch a workspace program or test package under the Debug Adapter Protocol (Delve for Go) and run until the first breakpoint or exit.",
+		Description: "Run a workspace program or test under its debugger (Go, Python, JavaScript/TypeScript, native binary) until the first breakpoint, uncaught exception or exit.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
     "program": {
       "type": "string",
-      "description": "Relative workspace package directory or source file to debug (mutually exclusive with test; use \".\" for workspace root)."
+      "description": "Go package directory, .py, .js or .ts file, or compiled binary with debug information."
     },
     "test": {
       "type": "string",
-      "description": "Relative workspace package directory whose tests to debug (mutually exclusive with program; pass \"-test.run\" in args to select tests)."
+      "description": "Instead of program: Go package directory (select with -test.run in args), pytest path, or node:test file."
     },
     "args": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Optional arguments passed to the target program or test binary."
+      "description": "Arguments of the program or test run."
     }
   },
   "additionalProperties": false
@@ -164,29 +157,66 @@ func (t *debugStartTool) Execute(ctx context.Context, raw json.RawMessage) (tool
 	return t.mgr.Start(ctx, StartRequest(args))
 }
 
+type debugAttachTool struct{ mgr *Manager }
+
+type debugAttachArgs struct {
+	PID int `json:"pid"`
+}
+
+func (t *debugAttachTool) Spec() llm.ToolSpec {
+	return llm.ToolSpec{
+		Name:        "debug_attach",
+		Description: "Debug a running Go or native process of the user and pause it at once. The user is asked every time. debug_stop lets it go on.",
+		Parameters: json.RawMessage(`{
+  "type": "object",
+  "properties": { "pid": { "type": "integer" } },
+  "required": ["pid"],
+  "additionalProperties": false
+}`),
+	}
+}
+
+func (t *debugAttachTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
+	var a debugAttachArgs
+	_ = json.Unmarshal(raw, &a)
+	return tools.RiskExecShell, fmt.Sprintf("debug_attach: %d", a.PID)
+}
+
+func (t *debugAttachTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return tools.CallOutput{}, err
+	}
+	args, bad := decodeStrictArgs[debugAttachArgs](raw, "debug_attach")
+	if bad != nil {
+		return *bad, nil
+	}
+	return t.mgr.Attach(ctx, args.PID)
+}
+
 type debugBreakTool struct{ mgr *Manager }
 
 func (t *debugBreakTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "debug_break",
-		Description: "Set or update a line breakpoint in a workspace file (works before debug_start by queueing, or live on an active debug session).",
+		Description: "Set, remove or list breakpoints, or choose the exceptions that pause. Works before debug_start (queued) and during a session.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "file": {
+    "action": {
       "type": "string",
-      "description": "Relative file path inside the workspace."
+      "enum": ["set", "remove", "list", "exceptions"],
+      "description": "Default set. remove without line takes all of file, without file all."
     },
-    "line": {
-      "type": "integer",
-      "description": "1-based line number for the breakpoint."
-    },
-    "condition": {
-      "type": "string",
-      "description": "Optional boolean breakpoint condition expression."
+    "file": { "type": "string", "description": "Workspace file." },
+    "line": { "type": "integer", "description": "1-based." },
+    "condition": { "type": "string", "description": "Pause only when true." },
+    "log": { "type": "string", "description": "Print this instead of pausing; {expr} is evaluated." },
+    "exceptions": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "For action exceptions: the adapter's filter names, as list shows them."
     }
   },
-  "required": ["file", "line"],
   "additionalProperties": false
 }`),
 	}
@@ -195,9 +225,19 @@ func (t *debugBreakTool) Spec() llm.ToolSpec {
 func (t *debugBreakTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	var a debugBreakArgs
 	_ = json.Unmarshal(raw, &a)
-	label := fmt.Sprintf("%s:%d", compactLabelTarget(a.File, 56), a.Line)
-	if cond := compactLabelTarget(a.Condition, 32); cond != "" {
-		label += " if " + cond
+	bp := BreakpointInfo{File: compactLabelTarget(a.File, 56), Line: a.Line, Condition: compactLabelTarget(a.Condition, 32), Log: compactLabelTarget(a.Log, 32)}
+	label := bp.String()
+	switch {
+	case a.Action == "exceptions":
+		label = compactLabelTarget("exceptions "+strings.Join(a.Exceptions, ", "), 72)
+	case a.Action != "" && a.Action != "set":
+		label = compactLabelTarget(a.Action, 16)
+		if a.File != "" {
+			label += " " + bp.File
+		}
+		if a.Line != 0 {
+			label += fmt.Sprintf(":%d", a.Line)
+		}
 	}
 	return tools.RiskExecShell, "debug_break: " + label
 }

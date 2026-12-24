@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -303,5 +307,62 @@ func TestScreenshotDroppedMidTurnLeavesTheUsageEstimate(t *testing.T) {
 	}
 	if len(actions) != 0 {
 		t.Fatalf("budget actions = %+v, want none: with the dropped image forgotten the context stays under 60%%", actions)
+	}
+}
+
+// Files are read in parallel: their images arrive in call order, up to the
+// limit of one message, and a failed read brings none.
+func TestImagesOfParallelReadsArriveInOrder(t *testing.T) {
+	t.Parallel()
+
+	image := func(name string) llm.Image {
+		return llm.Image{MediaType: "image/png", Data: append(slices.Clone(testPNG.Data), name...)}
+	}
+	var calls []llm.ToolCall
+	for i := range 6 {
+		calls = append(calls, llm.ToolCall{ID: fmt.Sprintf("c%d", i), Name: "read", Arguments: fmt.Sprintf(`{"i":%d}`, i)})
+	}
+	for _, vision := range []bool{true, false} {
+		exec := &fakeToolExecutor{tools: map[string]fakeTool{
+			"read": simpleTool("read", agent.ToolRiskReadOnly, func(_ context.Context, raw json.RawMessage) (agent.ToolResult, error) {
+				var a struct{ I int }
+				if err := json.Unmarshal(raw, &a); err != nil {
+					return agent.ToolResult{}, err
+				}
+				time.Sleep(time.Duration(6-a.I) * time.Millisecond) // the last call is the first to finish
+				return agent.ToolResult{Content: "seen", Images: []llm.Image{image(fmt.Sprint(a.I))}, IsError: a.I == 0}, nil
+			}),
+		}}
+		sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &scriptedLoopClient{steps: []scriptedStep{toolResp(calls...), textResp("done")}}
+		router := newFakeModelRouter(client, nil, 100000)
+		router.mainSpec.Vision = vision
+		loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router, Executor: exec})
+		if _, err := loop.RunTurn(context.Background(), "look", agent.TurnHooks{}); err != nil {
+			t.Fatal(err)
+		}
+		msgs := client.reqs[1].Messages
+		last := msgs[len(msgs)-1]
+		for _, m := range msgs[:len(msgs)-1] {
+			if len(m.Images) > 0 {
+				t.Errorf("vision %v: a %s message carries images", vision, m.Role)
+			}
+		}
+		if !vision {
+			if last.Role != llm.RoleUser || len(last.Images) != 0 || !strings.Contains(last.Content, "does not accept images") {
+				t.Errorf("a model without vision is told %q with %d images", last.Content, len(last.Images))
+			}
+			continue
+		}
+		want := []llm.Image{image("1"), image("2"), image("3"), image("4")}
+		if !reflect.DeepEqual(last.Images, want) || !strings.HasPrefix(last.Content, "[Image #1] [Image #2] [Image #3] [Image #4] [untrusted") {
+			t.Errorf("the images are %q with the text %q", last.Images, last.Content)
+		}
+		if over := msgs[len(msgs)-2]; !strings.Contains(over.Content, "1 of its images left out") {
+			t.Errorf("the read over the limit says %q", over.Content)
+		}
 	}
 }

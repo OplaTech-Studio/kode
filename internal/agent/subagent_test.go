@@ -106,6 +106,7 @@ func setupRealWorkspaceTools(
 		},
 	}
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell:               "zsh",
 		Config:              cfg.Permissions,
 		WorktreeRoot:        ws.WorktreeRoot,
 		HomeKodeDir:         ws.HomeDir,
@@ -335,7 +336,7 @@ func TestSubagentTaskCannotBypassParentDenyPolicyAndSupportsWorktreeIsolation(t 
 		ParentAuthorizer: auth,
 		WorktreeRoot:     ws.WorktreeRoot,
 		ScopeBinder:      tools.BindSubagentScope,
-		WorktreeFactory: func(_ context.Context, _ string, childAuth *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
+		WorktreeFactory: func(_ context.Context, _ string, childAuth *agent.Authorizer, _ string) (agent.ToolExecutor, string, func([]string) error, error) {
 			wtWS := ws
 			wtWS.WorktreeRoot = wtDir
 			wtReg, rErr := tools.NewCoreRegistry(tools.CoreOptions{
@@ -348,7 +349,7 @@ func TestSubagentTaskCannotBypassParentDenyPolicyAndSupportsWorktreeIsolation(t 
 			if rErr != nil {
 				return nil, "", nil, rErr
 			}
-			return tools.AsAgentExecutor(wtReg), wtDir, wtReg.Close, nil
+			return tools.AsAgentExecutor(wtReg), wtDir, func([]string) error { return wtReg.Close() }, nil
 		},
 	})
 
@@ -607,7 +608,7 @@ func TestWorktreeTaskExploreReadsWorktreeCapsSummaryAndReportsKeptWorktree(t *te
 		ParentAuthorizer: auth,
 		WorktreeRoot:     ws.WorktreeRoot,
 		ScopeBinder:      tools.BindSubagentScope,
-		WorktreeFactory: func(_ context.Context, _ string, childAuth *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
+		WorktreeFactory: func(_ context.Context, _ string, childAuth *agent.Authorizer, _ string) (agent.ToolExecutor, string, func([]string) error, error) {
 			wtWS := ws
 			wtWS.WorktreeRoot = wtDir
 			wtReg, rErr := tools.NewCoreRegistry(tools.CoreOptions{
@@ -620,7 +621,7 @@ func TestWorktreeTaskExploreReadsWorktreeCapsSummaryAndReportsKeptWorktree(t *te
 			if rErr != nil {
 				return nil, "", nil, rErr
 			}
-			cleanup := func() error {
+			cleanup := func([]string) error {
 				_ = wtReg.Close()
 				return errors.New("worktree kept at " + wtDir + ": it has uncommitted changes")
 			}
@@ -723,7 +724,7 @@ func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
 		SkillsLoader: func() []agent.SkillSummary {
 			return []agent.SkillSummary{{Name: "main-only", Description: "from the main checkout"}}
 		},
-		WorktreeFactory: func(context.Context, string, *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
+		WorktreeFactory: func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func([]string) error, error) {
 			wtExec := agent.WithSkills(newExec(), func() []agent.SkillSummary {
 				return []agent.SkillSummary{{Name: "wt-only", Description: "from the worktree"}}
 			})
@@ -1159,7 +1160,7 @@ func runChildScript(t *testing.T, tool, args string, read agent.ToolResult, step
 		Router:          newFakeModelRouter(&scriptedLoopClient{steps: steps}, nil, 100000),
 		TaskMaxSteps:    2,
 		ExploreMaxSteps: 2,
-		WorktreeFactory: func(context.Context, string, *agent.Authorizer) (agent.ToolExecutor, string, func() error, error) {
+		WorktreeFactory: func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func([]string) error, error) {
 			return newExec(), "/wt", nil, nil
 		},
 	})
@@ -1222,7 +1223,8 @@ func TestSubagentResultFollowsHowTheChildEnded(t *testing.T) {
 		t.Run(tool+"/normal answer", func(t *testing.T) {
 			t.Parallel()
 			res := runChildScript(t, tool, args, agent.ToolResult{}, textResp("the answer"))
-			if res.IsError || res.Content != "the answer" || strings.Contains(res.Summary, "did not finish") {
+			reply, _, _ := strings.Cut(res.Content, "\n[task-1 changed no files")
+			if res.IsError || reply != "the answer" || strings.Contains(res.Summary, "did not finish") {
 				t.Fatalf("result = %+v, want the reply as it is", res)
 			}
 		})

@@ -26,6 +26,13 @@ type evaluation struct {
 	// created is set once a scan is past a command that may create files, or
 	// from the start when source order says nothing (see reorders).
 	created bool
+	shell   string // what runs the command
+	// separators split a value that the program being reviewed uses unquoted,
+	// "" when it uses none.
+	separators string
+	userNamed  func(path string) bool
+	// refuse is set with a review reason that the model can avoid by itself.
+	refuse bool
 }
 
 // leafVerdict is the decision for one simple command of a chain.
@@ -55,7 +62,8 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 		return ShellPlan{Decision: DecisionDeny, Reason: "shell execution is disabled for read-only sub-agent"}
 	}
 	a.session.mu.RLock()
-	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths}
+	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, shell: a.shell}
+	said := a.session.said
 	a.session.mu.RUnlock()
 	if len(a.extraDeny) > 0 {
 		e.deny = slices.Concat(e.deny, a.extraDeny)
@@ -65,13 +73,14 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	if trimmed == "" {
 		return ShellPlan{Decision: DecisionDeny, Reason: "shell command is empty"}
 	}
-	prog, err := parseShell(trimmed)
+	prog, err := parseCommand(e.shell, trimmed)
 	if err != nil {
 		return ShellPlan{Decision: DecisionAsk, Reason: "shell syntax requires manual review"}
 	}
 
 	e.readDenial = func(p string) string { return a.readDenial(p, e.denyPaths, e.deny) }
-	e.paths = newPathChecker(a.worktreeRoot, a.homeKodeDir, a.projectTmp, a.userHome)
+	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
+	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
 	deniedReason, nearDeny := e.scanDeny(prog, 0)
 	if deniedReason != "" {
@@ -119,17 +128,17 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	// Auto mode lets the sandbox contain whatever the allowlists cannot
 	// prove safe: unknown programs, interpreters, pipes and redirections run
 	// with writes confined to the worktree and no network. What the sandbox
-	// does not stop (reads of secrets outside the worktree, processes left
-	// running, code the rules cannot see) still asks, and approving it once is
-	// not offered as a [p] prefix.
+	// does not stop (processes left running, code the rules cannot see) still
+	// asks, and approving it once is not offered as a [p] prefix. So does a
+	// path outside the worktree that the user named; one that only the model
+	// thought of is refused with the reason.
 	if !allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !needsReview {
-		e.created = false // review reads the command from the start again
-		why, network := e.review(prog, 0)
-		if cmp.Or(nearDeny, why) == "" {
-			if len(leaves) != 1 || complexControl {
-				direct = nil
-			}
-			return ShellPlan{Decision: DecisionAllow, DirectArgv: direct}
+		if len(leaves) != 1 || complexControl {
+			direct = nil
+		}
+		plan, why, network := e.autoPlan(prog, nearDeny, direct)
+		if plan != nil {
+			return *plan
 		}
 		reasons = append([]string{why}, reasons...)
 		anyUnsafe = true
@@ -227,6 +236,11 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	if why != "" {
 		v := unsafeVerdict(why)
 		v.review = true
+		if rest, ok := xargsCommand(argv); ok && !e.hasRules() && !startsRisk(rest[0]) {
+			if v = e.judge(rest); v.allow {
+				v = unsafeVerdict(why) // its arguments are not known
+			}
+		}
 		return v
 	}
 	name := inner[0]
@@ -236,7 +250,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	}
 	network := isNetworkCommand(cmd, inner)
 	if risk := dangerousUse(cmd, inner); risk != "" {
-		return leafVerdict{reason: risk, unsafe: true, network: network, review: true}
+		return leafVerdict{reason: risk, unsafe: true, network: network, review: cmd != "find" || e.hasRules() || findRisks(inner)}
 	}
 	if exact, _ := matchRules(argv, e.ask); exact {
 		return leafVerdict{reason: fmt.Sprintf("%q matches ask rule", strings.Join(argv, " ")),
@@ -298,6 +312,9 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 	skip := map[*syntax.Word]bool{} // words that are not operands
 	uses := map[*syntax.Word]wordUse{}
 	e.created = e.created || reorders(prog)
+	outer := e.separators
+	defer func() { e.separators = outer }()
+	e.separators = separators(prog, depth > 0 || e.shell != "zsh")
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
@@ -320,6 +337,9 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 		case *syntax.Word:
 			if !skip[n] {
 				reason = e.outsidePath(n, uses[n])
+				if len(e.ask) > 0 && hidesSubscriptCode(n) {
+					reason = cmp.Or(reason, hiddenSubscript)
+				}
 			}
 		case *syntax.ExtGlob:
 			if runsQualifier(n.Pattern.Value) {
@@ -333,6 +353,9 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 	}
 	return reason, network
 }
+
+// hiddenSubscript is why a command with subscriptCode asks once there are rules.
+const hiddenSubscript = "holds a subscript that may run a command the rules cannot see"
 
 // changedPatterns is why a command that sets its own shell options asks.
 const changedPatterns = "changes how the shell matches file names"
@@ -352,6 +375,7 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 		return "", false
 	}
 	skip[call.Args[0]] = true
+	skipPattern(call, skip)
 	markOperandUses(call, uses)
 	script, word, found, readable := shellString(st)
 	if !found {
@@ -398,7 +422,7 @@ func runsQualifier(inside string) bool {
 // substitution), so ask rules, network use and risky options are seen there
 // too. codeRunner is false for a shell whose string was already checked.
 func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
-	rules := e.hasDeny() || len(e.ask) > 0
+	rules := e.hasRules()
 	words := readCall(call.Args)
 	argv := words.known
 	// Without rules a variable may still name the program: build tools are often
@@ -551,6 +575,12 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 	}
 	partial := !renderPath(&strings.Builder{}, w.Parts, plainPath)
 	_, pattern := zshExpands(w)
+	if e.separators != "" {
+		for _, text := range texts {
+			texts = append(texts, strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(e.separators, r) })...)
+			pattern = pattern || strings.ContainsAny(text, "*?[")
+		}
+	}
 	for _, text := range texts {
 		for _, p := range pathCandidates(e.paths.named(text)) {
 			through := ""
@@ -569,6 +599,7 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 			}) {
 				continue
 			}
+			e.refuse = !e.userNamed(p)
 			switch use {
 			case useWrite:
 				return "writes " + p + " outside the workspace" + through
@@ -580,6 +611,40 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 		}
 	}
 	return ""
+}
+
+// separators returns the characters at which a value may come apart into
+// several words, or "" when prog uses every value in quotes. zsh splits only
+// what "$(...)" prints, other shells (vars) also "$x", whose words they then
+// match against file names.
+func separators(prog *syntax.File, vars bool) string {
+	unquoted, chars := false, " \t\n"
+	whole := map[*syntax.Word]bool{} // assigned as it is
+	syntax.Walk(prog, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.Assign:
+			whole[n.Value] = true
+			if n.Name != nil && n.Name.Value == "IFS" && n.Value != nil {
+				text, _ := literalText(n.Value)
+				chars += text
+			}
+		case *syntax.Word:
+			unquoted = unquoted || !whole[n] && slices.ContainsFunc(n.Parts, func(part syntax.WordPart) bool {
+				switch part.(type) {
+				case *syntax.CmdSubst:
+					return true
+				case *syntax.ParamExp:
+					return vars
+				}
+				return false
+			})
+		}
+		return true
+	})
+	if !unquoted {
+		return ""
+	}
+	return chars
 }
 
 // listsVariables reports whether an export, declare or typeset clause names

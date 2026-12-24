@@ -3,14 +3,15 @@ package browser
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"slices"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
-// loadWatch follows the documents the page commits and loads while
-// browser_open waits for its own. A load event names no document, so it counts
+// loadWatch follows the documents the page commits and loads while a call waits
+// for one. A load event names no document, so it counts
 // only once that document has committed: the page being left may still finish.
 type loadWatch struct {
 	signal    chan struct{} // told of each load, closed with the browser
@@ -19,16 +20,17 @@ type loadWatch struct {
 }
 
 // watchLoad starts following documents; call it before Page.navigate.
-func (m *Manager) watchLoad() *loadWatch {
+func (m *Manager) watchLoad(t *tab) *loadWatch {
 	w := &loadWatch{signal: make(chan struct{}, 1)}
 	m.stateMu.Lock()
-	m.load = w
+	t.load = w
+	t.dialogs = 0
 	m.stateMu.Unlock()
 	return w
 }
 
 // noteNavigated records a document the main frame committed.
-func (m *Manager) noteNavigated(params json.RawMessage) {
+func (m *Manager) noteNavigated(sessionID string, params json.RawMessage) {
 	var p struct {
 		Frame struct {
 			ParentID string `json:"parentId"`
@@ -39,43 +41,87 @@ func (m *Manager) noteNavigated(params json.RawMessage) {
 	if json.Unmarshal(params, &p) != nil || p.Frame.ParentID != "" || p.Frame.URL == "" {
 		return
 	}
-	m.stateMu.Lock()
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
 	defer m.stateMu.Unlock()
-	m.currentURL = p.Frame.URL
-	m.leaving = false
-	if m.load != nil {
-		m.load.committed = append(m.load.committed, p.Frame.LoaderID)
+	t.currentURL = p.Frame.URL
+	t.leaving = false
+	t.posted = t.posting
+	t.dialogs = 0
+	if t.load != nil {
+		t.load.committed = append(t.load.committed, p.Frame.LoaderID)
 	}
 }
 
-func (m *Manager) noteLoad() {
-	m.stateMu.Lock()
-	defer m.stateMu.Unlock()
-	if m.load == nil {
+// noteStopped records that a frame loads nothing any more. For the page itself
+// that ends a navigation that came to nothing too: a download, or an answer
+// without a page.
+func (m *Manager) noteStopped(sessionID string, params json.RawMessage) {
+	var p struct {
+		FrameID string `json:"frameId"`
+	}
+	t := m.lockTab(sessionID)
+	if t == nil {
 		return
 	}
-	m.load.loaded = len(m.load.committed)
+	defer m.stateMu.Unlock()
+	if json.Unmarshal(params, &p) == nil && p.FrameID == t.targetID {
+		t.leaving = false
+		t.load.settle()
+	}
+}
+
+func (m *Manager) noteLoad(sessionID string) {
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
+	defer m.stateMu.Unlock()
+	t.load.settle()
+}
+
+// settle notes that every document committed so far has loaded.
+func (w *loadWatch) settle() {
+	if w == nil {
+		return
+	}
+	w.loaded = len(w.committed)
 	select {
-	case m.load.signal <- struct{}{}:
+	case w.signal <- struct{}{}:
 	default:
 	}
 }
 
 // awaitLoad waits until the document of loaderID, or one that replaced it, has
-// loaded, or the browser is closed, and ends the watch. It reports false when
-// ctx ended first.
-func (m *Manager) awaitLoad(ctx context.Context, w *loadWatch, loaderID string) bool {
+// loaded. It reports false when ctx ended first.
+func (m *Manager) awaitLoad(ctx context.Context, t *tab, w *loadWatch, loaderID string) bool {
+	return m.await(ctx, t, w, func() bool {
+		at := slices.Index(w.committed, loaderID)
+		return at >= 0 && w.loaded > at
+	})
+}
+
+// awaitArrival waits until the page, if it is going to another one, has got
+// there and loaded it. It reports false when ctx ended first.
+func (m *Manager) awaitArrival(ctx context.Context, t *tab, w *loadWatch) bool {
+	return m.await(ctx, t, w, func() bool { return !t.leaving && w.loaded == len(w.committed) })
+}
+
+// await waits for done, which stateMu guards, or until the browser is closed,
+// and ends the watch.
+func (m *Manager) await(ctx context.Context, t *tab, w *loadWatch, done func() bool) bool {
 	defer func() {
 		m.stateMu.Lock()
-		m.load = nil
+		t.load = nil
 		m.stateMu.Unlock()
 	}()
 	for {
 		m.stateMu.Lock()
-		at := slices.Index(w.committed, loaderID)
-		done := at >= 0 && w.loaded > at
+		reached := done()
 		m.stateMu.Unlock()
-		if done {
+		if reached {
 			return true
 		}
 		select {
@@ -89,24 +135,55 @@ func (m *Manager) awaitLoad(ctx context.Context, w *loadWatch, loaderID string) 
 	}
 }
 
+// noteWithinDocument records that the page changed its address without loading,
+// as a step in the history of a single-page application does.
+func (m *Manager) noteWithinDocument(sessionID string, params json.RawMessage) {
+	var p struct {
+		FrameID string `json:"frameId"`
+		URL     string `json:"url"`
+	}
+	t := m.lockTab(sessionID)
+	if t == nil {
+		return
+	}
+	defer m.stateMu.Unlock()
+	if json.Unmarshal(params, &p) == nil && p.FrameID == t.targetID {
+		t.currentURL = p.URL
+		t.leaving = false
+		t.load.settle()
+	}
+}
+
+func (m *Manager) setLeaving(t *tab, leaving bool) {
+	m.stateMu.Lock()
+	t.leaving = leaving
+	m.stateMu.Unlock()
+}
+
+func (m *Manager) isLeaving(t *tab) bool {
+	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
+	return t.leaving
+}
+
 // awaitOpened waits for the page browser_open navigated to and says how that
 // went. A same-document navigation (a #fragment of the open page) names no
 // loader and fires no load event.
-func (m *Manager) awaitOpened(ctx context.Context, w *loadWatch, loaderID string) string {
+func (m *Manager) awaitOpened(ctx context.Context, t *tab, w *loadWatch, loaderID string) string {
 	switch {
 	case loaderID == "":
 		return "Moved to that #fragment of the page already open, which was not reloaded (open the address without the fragment to reload it)"
-	case !m.awaitLoad(ctx, w, loaderID):
+	case !m.awaitLoad(ctx, t, w, loaderID):
 		return "Opened the page, which is still loading"
 	}
 	return "Opened the page"
 }
 
-// letThrough notes that a navigation of the page, not of a frame, goes ahead.
-func (m *Manager) letThrough(isDoc, inFrame bool) {
-	if isDoc && !inFrame {
-		m.stateMu.Lock()
-		m.leaving = true
+// letThrough notes that a navigation of the page, not of a frame, goes ahead
+// with a request of that method.
+func (m *Manager) letThrough(sessionID, method string) {
+	if t := m.lockTab(sessionID); t != nil {
+		t.leaving, t.posting = true, method != "" && method != http.MethodGet
 		m.stateMu.Unlock()
 	}
 }
@@ -115,9 +192,9 @@ func (m *Manager) letThrough(isDoc, inFrame bool) {
 // because it has redirected itself to a server that has not replied yet: Chrome
 // says nothing about a page until then. The address is the one Chrome reported
 // committing, checked like any other.
-func (m *Manager) openedAndLeaving(ctx context.Context, ac tools.AgentContext, op *activeBrowserOp, failed *tools.CallOutput) (tools.CallOutput, bool) {
+func (m *Manager) openedAndLeaving(ctx context.Context, ac tools.AgentContext, t *tab, op *activeBrowserOp, failed *tools.CallOutput) (tools.CallOutput, bool) {
 	m.stateMu.Lock()
-	pageURL, leaving := m.currentURL, m.leaving
+	pageURL, leaving := t.currentURL, t.leaving
 	m.stateMu.Unlock()
 	if failed.Summary != pageNotResponding || !leaving || ctx.Err() != nil {
 		return tools.CallOutput{}, false

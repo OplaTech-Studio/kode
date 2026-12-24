@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 const maxPersistableSubcommands = 5
@@ -76,9 +78,11 @@ type ShellPlan struct {
 type AuthorizerOptions struct {
 	Config              config.PermissionsConfig
 	WorktreeRoot        string
+	AddedDirs           []string // config.WorkspacePaths.AddedDirs
 	HomeKodeDir         string
 	PermissionsFilePath string
 	SandboxAvailable    bool
+	Shell               string // what runs the commands; "" is procgroup.DefaultShell
 	// GlobalConfigPath is ~/.kode/config.yaml, where /permissions saves rules
 	// for every project; empty leaves those rules read-only.
 	GlobalConfigPath string
@@ -101,12 +105,14 @@ type AuthorizerOptions struct {
 // worktree root, read-only narrowing, and a child's extra deny rules.
 type Authorizer struct {
 	worktreeRoot     string
+	addedDirs        []string // inside the workspace like the worktree
 	homeKodeDir      string
 	userHome         string // what "~" and $HOME expand to
 	projectTmp       string // ~/.kode/projects/<id>/tmp, the sandbox's TMPDIR
 	sandboxAvailable bool
 	isSubagent       bool
 	readOnly         bool
+	shell            string
 	extraDeny        [][]string // a sub-agent's own deny rules
 	session          *sessionPolicy
 }
@@ -135,6 +141,7 @@ type sessionPolicy struct {
 	allowMCPTools []string
 	denyMCPTools  []string
 	denyPaths     []string
+	said          string // what the user typed, in lower case
 
 	root     os.FileInfo // the workspace root; nil when there is none
 	anchored sync.Map    // absolute read rule -> its form relative to root, "" when outside
@@ -263,10 +270,12 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 
 	return &Authorizer{
 		worktreeRoot:     absOrEmpty(opts.WorktreeRoot),
+		addedDirs:        slices.Clone(opts.AddedDirs),
 		homeKodeDir:      absOrEmpty(opts.HomeKodeDir),
 		userHome:         userHome,
 		projectTmp:       projectTmpDir(opts.PermissionsFilePath),
 		sandboxAvailable: opts.SandboxAvailable,
+		shell:            cmp.Or(opts.Shell, procgroup.DefaultShell().Name),
 		session:          session,
 	}, nil
 }
@@ -288,6 +297,15 @@ func absOrEmpty(p string) string {
 		return abs
 	}
 	return p
+}
+
+// AddedDirs are the directories that belong to the workspace next to the
+// worktree.
+func (a *Authorizer) AddedDirs() []string {
+	if a == nil {
+		return nil
+	}
+	return slices.Clone(a.addedDirs)
 }
 
 // Mode returns the mode this agent runs under: the session's current mode,
@@ -384,12 +402,25 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 }
 
 // readDenial returns why reading targetPath is blocked, or "". File tools and
-// the shell policy share it.
+// the shell policy share it. A relative rule also counts from each added
+// directory.
 func (a *Authorizer) readDenial(targetPath string, denyPaths []string, denyRules [][]string) string {
 	rel := a.normalizeReadTarget(targetPath)
 	if rel == "" {
 		return ""
 	}
+	if why := a.readDenialOf(rel, denyPaths, denyRules); why != "" || !filepath.IsAbs(rel) {
+		return why
+	}
+	for _, dir := range a.addedDirs {
+		if below, ok := pathguard.LexicalRel(dir, rel); ok {
+			return a.readDenialOf(filepath.ToSlash(below), denyPaths, denyRules)
+		}
+	}
+	return ""
+}
+
+func (a *Authorizer) readDenialOf(rel string, denyPaths []string, denyRules [][]string) string {
 	covers := func(pat string) bool {
 		pat = a.expandHome(pat)
 		if matchesReadPathRule(rel, pat) {
@@ -461,7 +492,7 @@ func (a *Authorizer) normalizeReadTarget(raw string) string {
 	return slash
 }
 
-// CheckEdit evaluates whether edit_file / write_file may proceed under the
+// CheckEdit evaluates whether a file tool may change a file under the
 // current mode. It reads the live session state, so calling it again right
 // before showing a queued edit prompt tells whether that prompt is still
 // needed.

@@ -1,10 +1,14 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +31,30 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
+
+// openedClosers is what a setup of several steps has opened so far.
+type openedClosers []io.Closer
+
+// Close closes everything, newest first.
+func (o openedClosers) Close() error {
+	var errs []error
+	for _, c := range slices.Backward(o) {
+		errs = append(errs, c.Close())
+	}
+	return errors.Join(errs...)
+}
+
+func (a *app) tellFailOver(from, to config.ModelSpec, why error) {
+	if a.activity == nil {
+		return
+	}
+	failed, next := from.Model, to.Model
+	if failed == next {
+		failed, next = failed+" of "+cmp.Or(from.Provider, "default"), next+" of "+cmp.Or(to.Provider, "default")
+	}
+	a.activity.Info(fmt.Sprintf("%s is unavailable (%s); %s takes over until /model picks another, and the prompt cache starts anew",
+		failed, oneLine(scrubSecretsOnly(why.Error())), next))
+}
 
 // attachTools builds the tool registry, once per run, with the approver that
 // fits how kode runs: the terminal Prompter in the REPL, headlessApprover with -p.
@@ -57,9 +85,8 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		subdirFn = a.SubdirRules.LoadOnce
 	}
 	skillsCat, err := slash.LoadSkillsCatalog(slash.SkillsOptions{
-		Config:        a.Config,
-		Workspace:     a.Workspace,
-		WorkspaceRoot: a.WorkspaceRoot,
+		Config: a.Config, Workspace: a.Workspace, WorkspaceRoot: a.WorkspaceRoot,
+		RunAsUser: a.runAsUser,
 	})
 	if err != nil {
 		return err
@@ -77,6 +104,11 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	if err != nil {
 		return err
 	}
+	var opened openedClosers
+	fail := func(err error) error {
+		_ = opened.Close()
+		return err
+	}
 	// The REPL prompter can trust a project for language servers; headless runs
 	// pass nil, so servers that can run repository code are skipped with a hint.
 	lspApprover, _ := approver.(lsp.Approver)
@@ -88,8 +120,9 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		Approver:      lspApprover,
 	})
 	if err != nil {
-		return err
+		return fail(err)
 	}
+	opened = append(opened, lspMgr)
 	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
 		Config:              a.Config,
 		Workspace:           a.Workspace,
@@ -98,6 +131,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		ReadTracker:         a.ReadTracker,
 		Todos:               a.Todos,
 		Checkpoints:         a.Checkpoints,
+		Selection:           a.toolSelection,
 		Approver:            approver,
 		SandboxStatus:       a.SandboxStatus,
 		SelfExecutable:      a.SelfExecutable,
@@ -108,13 +142,11 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		PostEditDiagnostics: lspMgr.PostEditDiagnostics,
 	})
 	if err != nil {
-		_ = lspMgr.Close()
-		return err
+		return fail(err)
 	}
-	if err := reg.RegisterProvider(ctx, lsp.NewProvider(lspMgr, a.Authorizer)); err != nil {
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+	opened = append(opened, reg)
+	if err := reg.RegisterProvider(ctx, lsp.NewProvider(lspMgr, a.Authorizer, reg.ChangeFiles)); err != nil {
+		return fail(err)
 	}
 	dapApprover, _ := approver.(dap.Approver)
 	var onDebugPause func(ui.DebugPauseState)
@@ -133,55 +165,32 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		OnApprovalNeeded: reg.NotifyApprovalNeeded,
 	})
 	if err != nil {
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
+	opened = append(opened, dapMgr)
 	if err := reg.RegisterProvider(ctx, dap.NewProvider(dapMgr)); err != nil {
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	if err := reg.Register(skillsCat.NewTool()); err != nil {
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	idx, err := a.attachCodeIndex(ctx, reg, a.Workspace, a.WorkspaceRoot, subdirFn, approver, true)
 	if err != nil {
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
+	opened = append(opened, idx)
 	if err := a.attachMemoryTools(ctx, reg, approver); err != nil {
-		_ = idx.Close()
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	if err := a.attachArtifactTools(ctx, reg, approver); err != nil {
-		_ = idx.Close()
-		_ = dapMgr.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	if err := a.attachBrowserTools(ctx, reg, approver); err != nil {
-		_ = idx.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	mcpMgr, err := a.attachMCP(ctx, reg, approver)
 	if err != nil {
-		_ = idx.Close()
-		_ = lspMgr.Close()
-		_ = reg.Close()
-		return err
+		return fail(err)
 	}
 	a.MCP = mcpMgr
 	a.Tools = reg
@@ -227,6 +236,8 @@ func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools
 		GlobalConfigPath: filepath.Join(a.Workspace.HomeDir, "config.yaml"),
 		OnNotice:         a.warnOnce,
 		OnApprovalNeeded: reg.NotifyApprovalNeeded,
+		OnSecret:         reg.AddHookSecrets,
+		OpenSignIn:       a.openSignIn,
 		PromptOnStartup:  interactive,
 	})
 	if err != nil {
@@ -239,12 +250,25 @@ func (a *app) attachMCP(ctx context.Context, reg *tools.Registry, approver tools
 	for _, n := range mgr.Notices() {
 		a.warnOnce("mcp: " + n)
 	}
-	reg.AddHookSecrets(mgr.Secrets()...)
 	if err := reg.RegisterProvider(ctx, mgr.NewProvider()); err != nil {
 		_ = mgr.Close()
 		return nil, err
 	}
+	for _, entry := range reg.UnmatchedMCPEntries() {
+		a.warnOnce(fmt.Sprintf("%s names no tool of a connected MCP server", entry))
+	}
 	return mgr, nil
+}
+
+// openSignIn opens a sign-in page in the browser. Its address is also shown,
+// for a browser that does not come up, but never logged: it is good for one
+// sign-in.
+func (a *app) openSignIn(ctx context.Context, address string) {
+	hint := "Waiting for the sign-in in your browser; Ctrl+C gives up. If no page opened, open this address:"
+	if err := a.openWithSystem(ctx, address); err != nil {
+		hint = "Open this address in a browser on this machine to sign in; Ctrl+C gives up:"
+	}
+	a.activity.Address(hint, address)
 }
 
 func (a *app) lspHintCallback() func(string) {
@@ -312,13 +336,14 @@ func (a *app) attachCodeIndex(
 		})
 	}
 	opts := codeindex.IndexerOptions{
-		Workspace:     ws,
-		WorkspaceRoot: wsRoot,
-		Store:         store,
-		Embedder:      embedder,
-		Remote:        remoteSync,
-		SubdirRules:   subdirFn,
-		Authorizer:    a.Authorizer,
+		Workspace:      ws,
+		WorkspaceRoot:  wsRoot,
+		Store:          store,
+		Embedder:       embedder,
+		Remote:         remoteSync,
+		SubdirRules:    subdirFn,
+		Authorizer:     a.Authorizer,
+		SelfExecutable: a.SelfExecutable,
 	}
 	var onWarning func(string)
 	if act := a.activity; act != nil {
@@ -331,6 +356,12 @@ func (a *app) attachCodeIndex(
 		onWarning = func(warning string) {
 			a.notices.show(act, "semantic_search: "+oneLine(warning))
 		}
+	}
+	for dir, root := range reg.AddedRoots() {
+		added := opts
+		added.Workspace.WorktreeRoot, added.Workspace.ProjectRoot, added.WorkspaceRoot = dir, dir, root
+		added.Remote, added.SubdirRules, added.Added = nil, nil, nil // of this repository
+		opts.Added = append(opts.Added, codeindex.NewIndexer(added))
 	}
 	idx := codeindex.NewIndexer(opts)
 	if err := reg.RegisterProvider(ctx, codeindex.NewProvider(idx, onWarning)); err != nil {
@@ -393,6 +424,7 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 		Engine:           graph,
 		Pinned:           a.PinnedMemory,
 		Approver:         approver,
+		PinUnasked:       a.pinMemory,
 		Remote:           remote,
 		OnSyncWarning:    onSyncWarn,
 		OnAutoPin:        func(line string) { a.notice("pinned to MEMORY.md: " + line) },

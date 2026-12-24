@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -73,6 +75,22 @@ func TestHelperProcess(t *testing.T) {
 		sid, err := unix.Getsid(0)
 		_, _ = fmt.Fprintf(os.Stdout, "%d %d %v", sid, os.Getpid(), err)
 		os.Exit(0)
+	case "listen", "listen_from_child":
+		if mode == "listen_from_child" {
+			child := exec.CommandContext(context.Background(), os.Args[0], "-test.run=^TestHelperProcess$")
+			child.Env = append(os.Environ(), "KODE_TEST_HELPER_MODE=listen")
+			child.Stdout = os.Stdout
+			_ = child.Run()
+			os.Exit(0)
+		}
+		if _, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", os.Getenv("KODE_TEST_SOCKET")); err != nil {
+			_, _ = fmt.Fprintln(os.Stdout, err)
+			os.Exit(1)
+		}
+		_, _ = fmt.Fprintln(os.Stdout, "ready")
+		for {
+			time.Sleep(time.Hour)
+		}
 	case "ignore_term":
 		signal.Ignore(syscall.SIGTERM)
 		_, _ = fmt.Fprintln(os.Stdout, "ready")
@@ -358,6 +376,54 @@ func TestStartReportsTheStatusAWrapperWroteBeforeKillingItself(t *testing.T) {
 		go func() { _, _ = io.Copy(io.Discard, proc.Stderr()) }()
 		if code, err := proc.Wait(); err != nil || code != tc.want {
 			t.Fatalf("Start(StatusFD=%v) Wait = %d, %v; want %d", tc.statusFD, code, err, tc.want)
+		}
+	}
+}
+
+// The program decides what its socket path leads to, so only the process at the
+// other end tells whether it is the one that was started.
+func TestIsPeerOf(t *testing.T) {
+	t.Parallel()
+	dir, err := os.MkdirTemp("", "peer") // t.TempDir is too long for a socket
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dial := func(path string) net.Conn {
+		conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		return conn
+	}
+	other, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(dir, "other"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = other.Close() })
+	for _, mode := range []string{"listen", "listen_from_child"} {
+		path := filepath.Join(dir, mode)
+		ctx, stop := context.WithCancel(context.Background())
+		proc, err := procgroup.Start(ctx, procgroup.Spec{
+			Path: os.Args[0], Args: []string{"-test.run=^TestHelperProcess$"},
+			Env: append(os.Environ(), "KODE_TEST_HELPER_MODE="+mode, "KODE_TEST_SOCKET="+path),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			stop()
+			_, _ = proc.Wait()
+		})
+		if line, _ := bufio.NewReader(proc.Stdout()).ReadString('\n'); line != "ready\n" {
+			t.Fatalf("helper said %q", line)
+		}
+		if !proc.IsPeerOf(dial(path)) {
+			t.Errorf("%s: its own socket is not taken for its own", mode)
+		}
+		if proc.IsPeerOf(dial(other.Addr().String())) {
+			t.Errorf("%s: another program's socket is taken for its own", mode)
 		}
 	}
 }

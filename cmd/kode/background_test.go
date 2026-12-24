@@ -145,7 +145,7 @@ ui:
 	if len(listed) != 1 || listed[0].ID != "bg_1" || !listed[0].Running {
 		t.Fatalf("unexpected ListBackground: %+v", listed)
 	}
-	killedInfo, err := bgAdapter.KillBackground("bg_1")
+	killedInfo, err := bgAdapter.KillBackground(t.Context(), "bg_1")
 	if err != nil || killedInfo.Running || !killedInfo.Killed {
 		t.Fatalf("KillBackground(bg_1): info=%+v err=%v", killedInfo, err)
 	}

@@ -1,0 +1,566 @@
+//go:build integration
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// scriptedChanges answers the questions of /worktrees the way a user would:
+// it chooses the rows whose labels start with picks, in turn, and comments on
+// the first line of the diff that holds commentOn.
+type scriptedChanges struct {
+	absent    bool // no terminal
+	picks     []string
+	yes       bool
+	commentOn string
+	asked     []string
+	shown     string
+}
+
+func (s *scriptedChanges) CanAnswer() bool { return !s.absent }
+
+func (s *scriptedChanges) Pick(_ context.Context, title string, items []ui.PickItem) (int, bool, error) {
+	var labels []string
+	for i, it := range items {
+		labels = append(labels, it.Label)
+		if len(s.picks) > 0 && strings.HasPrefix(it.Label, s.picks[0]) {
+			s.picks = s.picks[1:]
+			s.asked = append(s.asked, title)
+			return i, true, nil
+		}
+	}
+	s.asked = append(s.asked, title+": "+strings.Join(labels, " | "))
+	return 0, false, nil
+}
+
+func (s *scriptedChanges) Confirm(_ context.Context, question string) (bool, error) {
+	s.asked = append(s.asked, question)
+	return s.yes, nil
+}
+
+func (s *scriptedChanges) ViewArtifact(_ context.Context, src ui.ArtifactSource, _ bool) (ui.ArtifactDecision, error) {
+	text, err := src.Content(0)
+	s.shown = text
+	if s.commentOn != "" {
+		for i, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, s.commentOn) {
+				err = errors.Join(err, src.AddComment(ui.ArtifactComment{LineStart: i + 1, LineEnd: i + 1, Body: "why this?"}))
+				break
+			}
+		}
+	}
+	return ui.ArtifactDecision{}, err
+}
+
+// changesRig is an app in a real repository with the /worktrees command.
+type changesRig struct {
+	*changesUI
+	t    *testing.T
+	term *scriptedChanges
+	repo string
+	git  func(dir string, args ...string) string
+}
+
+func newChangesRig(t *testing.T) *changesRig {
+	t.Helper()
+	return newChangesRigWith(t, "http://127.0.0.1:1/v1", "")
+}
+
+func newChangesRigWith(t *testing.T, modelURL, settings string) *changesRig {
+	t.Helper()
+	base := t.TempDir()
+	redirectUserCacheDir(t, base)
+	for k, v := range map[string]string{
+		"GIT_AUTHOR_NAME": "test", "GIT_AUTHOR_EMAIL": "test@example.com",
+		"GIT_COMMITTER_NAME": "test", "GIT_COMMITTER_EMAIL": "test@example.com",
+	} {
+		t.Setenv(k, v)
+	}
+	homeDir, repoDir := filepath.Join(base, "home"), filepath.Join(base, "repo")
+	git := initWorktreeTestRepo(t, repoDir)
+	writeTestProviderConfig(t, homeDir, modelURL)
+	appendConfig(t, homeDir, settings)
+	inst, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	if err := inst.attachTools(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	sess, _, err := inst.newAgentLoop(nil, agent.TurnHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	term := &scriptedChanges{yes: true}
+	return &changesRig{
+		changesUI: &changesUI{app: inst, prompter: term, session: sess, active: newActiveSession(), now: time.Now},
+		t:         t, term: term, repo: repoDir, git: git,
+	}
+}
+
+// task makes a worktree the way a task gets one, and returns its name.
+func (r *changesRig) task() (name, dir string) {
+	r.t.Helper()
+	time.Sleep(2 * time.Millisecond) // the names are times in milliseconds
+	wt, err := r.app.addTaskWorktree(context.Background(), "general")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return filepath.Base(wt.dir), wt.dir
+}
+
+func (r *changesRig) run(args string) string {
+	r.t.Helper()
+	out, err := r.worktrees(context.Background(), args)
+	if err != nil {
+		r.t.Fatalf("/worktrees %s: %v", args, err)
+	}
+	return out
+}
+
+func (r *changesRig) refused(args, want string) {
+	r.t.Helper()
+	out, err := r.worktrees(context.Background(), args)
+	if err == nil || !strings.Contains(err.Error(), want) {
+		r.t.Fatalf("/worktrees %s = %q, %v; want an error with %q", args, out, err, want)
+	}
+}
+
+func put(t *testing.T, dir, name, text string, mode os.FileMode) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// filesOf reads every file under dir but git's own, with whether it can be
+// run.
+func filesOf(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.Name() == ".git" && d.IsDir():
+			return filepath.SkipDir
+		case d.Name() == ".git" || d.IsDir():
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		var text []byte
+		if d.Type()&fs.ModeSymlink != 0 {
+			var target string
+			target, err = os.Readlink(path)
+			text = []byte("-> " + target)
+		} else {
+			text, err = os.ReadFile(path)
+		}
+		rel, _ := filepath.Rel(dir, path)
+		got[rel] = fmt.Sprintf("%v %q", info.Mode()&0o111 != 0, text)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func sameFiles(t *testing.T, got, want map[string]string) {
+	t.Helper()
+	for name := range want {
+		if got[name] != want[name] {
+			t.Errorf("%s = %.80s, want %.80s", name, got[name], want[name])
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			t.Errorf("%s is extra", name)
+		}
+	}
+}
+
+// Everything a task did to files, in whatever state it left them, is in the
+// diff and arrives in the checkout; what git ignores is in neither.
+func TestIntegrationWorktreesApplyBringsEveryChange(t *testing.T) {
+	r := newChangesRig(t)
+	put(t, r.repo, ".gitignore", "*.log\n", 0o644)
+	put(t, r.repo, "old name.txt", strings.Repeat("a line that stays\n", 20), 0o644)
+	put(t, r.repo, "gone.txt", "bye\n", 0o644)
+	put(t, r.repo, "run.sh", "#!/bin/sh\n", 0o644)
+	put(t, r.repo, "crlf.txt", "one\r\ntwo\r\n", 0o644)
+	r.git(r.repo, "add", "-A")
+	r.git(r.repo, "commit", "-m", "more files")
+	r.git(r.repo, "config", "diff.renames", "copies") // a user may have set it
+	name, dir := r.task()
+
+	put(t, dir, "crlf copy.txt", "one\r\ntwo\r\n", 0o644)
+	put(t, dir, "committed.txt", "in a commit\n", 0o644)
+	r.git(dir, "add", "-A")
+	r.git(dir, "commit", "-m", "part one")
+	put(t, dir, "staged.txt", "staged\n", 0o644)
+	r.git(dir, "add", "staged.txt")
+	put(t, dir, "staged.txt", "staged, then edited", 0o644) // no newline at the end
+	put(t, dir, "new dir/tệp b/mới.txt", "tiếng Việt\n  \n\n", 0o644)
+	put(t, dir, ":!odd.txt", "a name git could read as a rule\n", 0o644)
+	put(t, dir, "with\ttab.txt", "tab\n", 0o644)
+	put(t, dir, "empty.txt", "", 0o644)
+	put(t, dir, "image.bin", "\x00\x01\x02\nnot text\xff", 0o644)
+	put(t, dir, "tool.sh", "#!/bin/sh\necho hi\n", 0o755)
+	put(t, dir, "run.sh", "#!/bin/sh\n", 0o755)
+	put(t, dir, "crlf.txt", "one\r\n2\r\n", 0o644)
+	put(t, dir, "debug.log", "ignored\n", 0o644)
+	if err := errors.Join(os.Remove(filepath.Join(dir, "gone.txt")),
+		os.Rename(filepath.Join(dir, "old name.txt"), filepath.Join(dir, "new name.txt")),
+		os.Symlink("README.md", filepath.Join(dir, "link"))); err != nil {
+		t.Fatal(err)
+	}
+	statusBefore := r.git(dir, "status", "--porcelain")
+	objectsBefore := filesOf(t, filepath.Join(r.repo, ".git", "objects"))
+
+	r.term.picks = []string{name, "Apply it"}
+	out := r.run("")
+
+	if !strings.Contains(out, "✓ applied 14 files") {
+		t.Errorf("answer = %q", out)
+	}
+	for _, want := range []string{
+		"committed.txt · new file · +1 -0", "staged.txt · new file", "new dir/tệp b/mới.txt · new file · +3 -0",
+		`with\ttab.txt`, "empty.txt · new file\n", "image.bin · new file · binary", "tool.sh · new executable file",
+		"run.sh · was file, now executable file", "gone.txt · deleted · +0 -1", "link · new symbolic link",
+		"new name.txt", "+tiếng Việt", ":!odd.txt · new file · +1 -0", "crlf copy.txt · new file",
+	} {
+		if !strings.Contains(r.term.shown, want) {
+			t.Errorf("the diff lacks %q", want)
+		}
+	}
+	if strings.Contains(r.term.shown, "debug.log") || strings.Contains(r.term.shown, "literal ") {
+		t.Errorf("the diff shows an ignored file or binary data:\n%s", r.term.shown)
+	}
+	want := filesOf(t, dir)
+	delete(want, "debug.log")
+	sameFiles(t, filesOf(t, r.repo), want)
+	if after := r.git(dir, "status", "--porcelain"); after != statusBefore {
+		t.Errorf("looking at the worktree changed its index:\n%s\nwas\n%s", after, statusBefore)
+	}
+	objects := filesOf(t, filepath.Join(r.repo, ".git", "objects"))
+	delete(objects, "e6/9de29bb2d1d6434b8b29ae775ad8c2e48c5391") // the empty file
+	sameFiles(t, objects, objectsBefore)
+	if log := r.git(r.repo, "log", "--oneline"); strings.Contains(log, "part one") {
+		t.Error("applying made a commit")
+	}
+	if told := lastUserMessage(r.session); !strings.Contains(told, "applied the changes of task worktree "+name) {
+		t.Errorf("the agent was told %q", told)
+	}
+}
+
+func TestIntegrationWorktreesApplyChangesNothingWhenItDoesNotFit(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "README.md", "from the task\n", 0o644)
+	put(t, dir, "a-new-file.txt", "new\n", 0o644)
+	put(t, r.repo, "README.md", "the user's own edit\n", 0o644)
+	before := filesOf(t, r.repo)
+
+	r.refused("apply "+name, "do not fit the files of the checkout")
+	sameFiles(t, filesOf(t, r.repo), before)
+
+	put(t, r.repo, "README.md", "base\n", 0o644)
+	put(t, r.repo, "a-new-file.txt", "the user has one too\n", 0o644)
+	before = filesOf(t, r.repo)
+	r.refused("apply "+name, "do not fit the files of the checkout")
+	sameFiles(t, filesOf(t, r.repo), before)
+}
+
+func TestIntegrationWorktreesTakeCommits(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	r.refused("commits "+name, "no commits of its own")
+	put(t, dir, "one.txt", "1\n", 0o644)
+	r.git(dir, "add", "-A")
+	r.git(dir, "commit", "-m", "task commit one")
+	put(t, dir, "two.txt", "2\n", 0o644)
+	r.refused("commits "+name, "uncommitted changes")
+	r.run(name)
+	if asked := r.term.asked[len(r.term.asked)-1]; !strings.Contains(asked, "Apply it") || strings.Contains(asked, "Take its") {
+		t.Errorf("with uncommitted changes in it the user is asked %q", asked)
+	}
+	r.git(dir, "add", "-A")
+	r.git(dir, "commit", "-m", "task commit two")
+	put(t, r.repo, "mine.txt", "user\n", 0o644)
+	r.git(r.repo, "add", "-A")
+	r.refused("commits "+name, "commit them first")
+	r.git(r.repo, "commit", "-m", "user commit")
+	put(t, r.repo, "untracked.txt", "stays\n", 0o644)
+
+	r.term.yes = false
+	if out := r.run("commits " + name); out != "cancelled" {
+		t.Errorf("answered no: %q", out)
+	}
+	if log := r.git(r.repo, "log", "--format=%s"); strings.Contains(log, "task commit") {
+		t.Fatalf("answering no took the commits:\n%s", log)
+	}
+	r.term.yes = true
+	r.term.picks = []string{"Take its 2 commits"}
+	if out := r.run(name[:len(name)-1]); !strings.Contains(out, "✓ took 2 commits") {
+		t.Errorf("answer = %q", out)
+	}
+	if log := r.git(r.repo, "log", "--format=%s"); log != "task commit two\ntask commit one\nuser commit\ninit\n" {
+		t.Errorf("history:\n%s", log)
+	}
+	if got := filesOf(t, r.repo); got["one.txt"] == "" || got["two.txt"] == "" || got["untracked.txt"] == "" {
+		t.Errorf("files = %v", got)
+	}
+}
+
+// A conflict puts the branch back as it was, and never touches a cherry-pick
+// the user has under way.
+func TestIntegrationWorktreesTakeCommitsGoesBackOnConflict(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "fits.txt", "fits\n", 0o644)
+	r.git(dir, "add", "-A")
+	r.git(dir, "commit", "-m", "fits")
+	put(t, dir, "README.md", "from the task\n", 0o644)
+	r.git(dir, "commit", "-am", "does not fit")
+	put(t, r.repo, "README.md", "from the user\n", 0o644)
+	r.git(r.repo, "commit", "-am", "user commit")
+	head, files := r.git(r.repo, "rev-parse", "HEAD"), filesOf(t, r.repo)
+
+	r.refused("commits "+name, "which is as it was")
+	if now := r.git(r.repo, "rev-parse", "HEAD"); now != head {
+		t.Errorf("HEAD moved from %s to %s", head, now)
+	}
+	if status := r.git(r.repo, "status", "--porcelain"); status != "" {
+		t.Errorf("left behind:\n%s", status)
+	}
+	sameFiles(t, filesOf(t, r.repo), files)
+
+	// The user stands in a cherry-pick of their own that turned out empty: git
+	// status is clean and only CHERRY_PICK_HEAD tells.
+	if _, err := r.app.runGit(context.Background(), "cherry-pick", "HEAD"); err == nil {
+		t.Fatal("the repeated commit was picked; the test needs one that stops")
+	}
+	picked := r.git(r.repo, "rev-parse", "CHERRY_PICK_HEAD")
+	r.refused("commits "+name, "commit them first")
+	if now := r.git(r.repo, "rev-parse", "CHERRY_PICK_HEAD"); now != picked {
+		t.Errorf("the user's cherry-pick is now %s, was %s", now, picked)
+	}
+}
+
+// A task starts from the default branch of the remote, which can be ahead of
+// the branch the user is on. What others did there is not the task's work.
+func TestIntegrationWorktreesShowOnlyTheTasksWork(t *testing.T) {
+	r := newChangesRig(t)
+	main := strings.TrimSpace(r.git(r.repo, "branch", "--show-current"))
+	r.git(r.repo, "branch", "feature")
+	put(t, r.repo, "colleague.txt", "theirs\n", 0o644)
+	r.git(r.repo, "add", "-A")
+	r.git(r.repo, "commit", "-m", "colleague")
+	r.git(r.repo, "update-ref", "refs/remotes/origin/"+main, "HEAD")
+	r.git(r.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/"+main)
+	r.git(r.repo, "switch", "feature")
+	name, dir := r.task()
+	put(t, dir, "task.txt", "mine\n", 0o644)
+	r.git(dir, "add", "-A")
+	r.git(dir, "commit", "-m", "task commit")
+
+	r.term.picks = []string{"Take its 1 commit"}
+	r.run(name)
+	if strings.Contains(r.term.shown, "colleague") || !strings.Contains(r.term.shown, "task.txt") {
+		t.Errorf("diff:\n%s", r.term.shown)
+	}
+	if log := r.git(r.repo, "log", "--format=%s"); log != "task commit\ninit\n" {
+		t.Errorf("history:\n%s", log)
+	}
+}
+
+func TestIntegrationWorktreesRemoveAsks(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "work.txt", "work\n", 0o644)
+	r.term.yes = false
+	r.run("remove " + name)
+	if len(r.term.asked) != 1 || !strings.Contains(r.term.asked[0], "0 commits · 1 uncommitted file · just now") {
+		t.Errorf("asked %q", r.term.asked)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "work.txt")); err != nil {
+		t.Fatalf("answering no removed the worktree: %v", err)
+	}
+	r.term.yes = true
+	r.run("remove " + name)
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the worktree is still there: %v", err)
+	}
+	if got := r.git(r.repo, "branch", "--list", "worktree-*"); got != "" {
+		t.Errorf("branches left: %s", got)
+	}
+	if out := r.run(""); !strings.Contains(out, "no task worktrees") {
+		t.Errorf("after removing: %q", out)
+	}
+}
+
+// Without a terminal the command prints and changes nothing.
+func TestIntegrationWorktreesWithoutATerminal(t *testing.T) {
+	r := newChangesRig(t)
+	r.term.absent = true
+	first, dir := r.task()
+	put(t, dir, "first.txt", "\x1b]0;title\a evil\n", 0o644)
+	second, _ := r.task()
+	r.git(r.repo, "worktree", "add", filepath.Join(filepath.Dir(r.repo), "the-users-own"))
+
+	list := r.run("")
+	if !strings.Contains(list, first+"  0 commits · 1 uncommitted file") || !strings.Contains(list, second) || strings.Contains(list, "the-users-own") {
+		t.Errorf("list:\n%s", list)
+	}
+	if out := r.run(first); !strings.Contains(out, "first.txt · new file · +1 -0") || strings.ContainsRune(out, '\x1b') {
+		t.Errorf("diff: %q", out)
+	}
+	if out := r.run(second); !strings.Contains(out, "changes nothing") {
+		t.Errorf("clean worktree: %q", out)
+	}
+	r.refused("general-", "2 task worktrees")
+	r.refused("the-users-own", "0 task worktrees")
+	for _, verb := range []string{"apply ", "commits ", "remove "} {
+		r.refused(verb+first, "needs a terminal")
+	}
+	r.refused("merge "+first, "usage")
+	if _, err := os.Stat(filepath.Join(r.repo, "first.txt")); err == nil {
+		t.Error("a file was applied without asking")
+	}
+}
+
+func TestIntegrationWorktreesCommentsReachTheAgent(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "README.md", "base\nadded line\n", 0o644)
+	put(t, dir, "z.txt", "last\n", 0o644)
+	r.term.commentOn = "added line"
+	if out := r.run(name); !strings.Contains(out, "1 comment for kode with your next message") {
+		t.Errorf("answer = %q", out)
+	}
+	told := lastUserMessage(r.session)
+	for _, want := range []string{"<diff_comments>", "worktree " + name, "- README.md\n  > +added line\n  why this?"} {
+		if !strings.Contains(told, want) {
+			t.Errorf("the agent reads %q, without %q", told, want)
+		}
+	}
+	if !slices.ContainsFunc(r.term.asked, func(q string) bool { return strings.Contains(q, "Apply it") && !strings.Contains(q, "Take its") }) {
+		t.Errorf("asked %q", r.term.asked)
+	}
+}
+
+// The programs a diff can start are set in git's config; reading a diff for
+// the user starts none of them.
+func TestIntegrationWorktreesRunNoDiffPrograms(t *testing.T) {
+	r := newChangesRig(t)
+	scripts := t.TempDir()
+	mark := filepath.Join(scripts, "ran")
+	put(t, scripts, "conv.sh", "#!/bin/sh\ntouch '"+mark+"'\necho converted\n", 0o755)
+	r.git(r.repo, "config", "diff.evil.textconv", filepath.Join(scripts, "conv.sh"))
+	r.git(r.repo, "config", "diff.external", filepath.Join(scripts, "conv.sh"))
+	name, dir := r.task()
+	put(t, dir, ".gitattributes", "* diff=evil\n", 0o644)
+	put(t, dir, "README.md", "changed\n", 0o644)
+	r.term.absent = true
+	if out := r.run(name); !strings.Contains(out, "+changed") {
+		t.Errorf("diff:\n%s", out)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Error("a program from the git config ran")
+	}
+}
+
+func TestIntegrationWorktreesReadLargeAndNestedRepositories(t *testing.T) {
+	r := newChangesRig(t)
+	name, dir := r.task()
+	put(t, dir, "a.txt", "small\n", 0o644)
+	put(t, dir, "big.txt", strings.Repeat("0123456789abcdef\n", 100_000), 0o644)
+	put(t, dir, "z.txt", "after it\n", 0o644)
+	nested := filepath.Join(dir, "nested")
+	put(t, nested, "inner.txt", "x\n", 0o644)
+	r.git(nested, "init")
+	r.run(name)
+	for _, want := range []string{"+small", "big.txt · new file · +100000 -0\n (too long to show here)", "+after it"} {
+		if !strings.Contains(r.term.shown, want) {
+			t.Errorf("the diff lacks %q", want)
+		}
+	}
+	r.run("apply " + name)
+	if raw, err := os.ReadFile(filepath.Join(r.repo, "big.txt")); err != nil || !bytes.HasSuffix(raw, []byte("abcdef\n")) || len(raw) != 1_700_000 {
+		t.Errorf("big.txt = %d bytes, %v", len(raw), err)
+	}
+
+	put(t, dir, "huge.txt", strings.Repeat("0123456789abcdef\n", 700_000), 0o644)
+	asked := len(r.term.asked)
+	r.refused("apply "+name, "too large to apply")
+	if len(r.term.asked) != asked {
+		t.Errorf("asked %q for what it cannot do", r.term.asked[asked:])
+	}
+}
+
+func TestIntegrationWorktreeOfARunningTaskIsLeftAlone(t *testing.T) {
+	srv := newTaskServer(t)
+	r := newChangesRigWith(t, srv.URL, "agent:\n  background_tasks: true\n")
+	res, err := r.app.Subagents.Execute(t.Context(), "task", json.RawMessage(`{"description":"d","prompt":"p","worktree":true,"background":true}`))
+	if err != nil || res.IsError {
+		t.Fatalf("task = %+v, %v", res, err)
+	}
+	dir := r.app.Subagents.BackgroundTasks()[0].Worktree
+	name := filepath.Base(dir)
+	put(t, dir, "half.txt", "half\n", 0o644)
+
+	for _, verb := range []string{"apply", "commits", "remove"} {
+		r.refused(verb+" "+name, "task-1 is still working in it (/bashes kill task-1 stops it)")
+	}
+	if out := r.run(name); !strings.Contains(r.term.shown, "+half") || !strings.Contains(out, "task-1 is still working in it") || len(r.term.asked) != 0 {
+		t.Errorf("shown %q, answered %q, asked %q", r.term.shown, out, r.term.asked)
+	}
+	r.term.absent = true
+	if out := r.run(""); !strings.Contains(out, name+"  task-1 is still working in it") {
+		t.Errorf("list = %q", out)
+	}
+	r.term.absent = false
+
+	if _, err := (appBackgroundAdapter{app: r.app}).KillBackground(t.Context(), "task-1"); err != nil {
+		t.Fatal(err)
+	}
+	// What it did so far is kept, and is the user's to take or remove.
+	if results := r.app.Subagents.TakeBackgroundResults(); len(results) != 1 || !strings.Contains(results[0], "worktree kept at "+dir) {
+		t.Errorf("results = %q", results)
+	}
+	r.run("apply " + name)
+	if raw, err := os.ReadFile(filepath.Join(r.repo, "half.txt")); err != nil || string(raw) != "half\n" {
+		t.Errorf("half.txt = %q, %v", raw, err)
+	}
+	r.run("remove " + name)
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the worktree is still there: %v", err)
+	}
+}

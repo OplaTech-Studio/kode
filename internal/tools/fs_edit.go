@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,12 +23,6 @@ import (
 )
 
 var atomicTmpSeq atomic.Uint64
-
-type editFileArgs struct {
-	Path    string `json:"path"`
-	OldText string `json:"old_text"`
-	NewText string `json:"new_text"`
-}
 
 type writeFileArgs struct {
 	Path    string `json:"path"`
@@ -47,7 +43,7 @@ func newWriteFileTool(st *sharedFSState) Tool { return &writeFileTool{state: st}
 func (t *editFileTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "edit_file",
-		Description: "Replace a unique exact text block in an existing workspace file (requires reading the file first with read_file).",
+		Description: "Replace exact text in an existing workspace file (requires reading the file first with read_file). Several changes to one file go in one call as edits.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -57,14 +53,31 @@ func (t *editFileTool) Spec() llm.ToolSpec {
     },
     "old_text": {
       "type": "string",
-      "description": "Exact existing text to replace (must appear exactly once in the file)."
+      "description": "Exact existing text to replace (must appear exactly once in the file, unless replace_all is set)."
     },
     "new_text": {
       "type": "string",
       "description": "Replacement text."
+    },
+    "replace_all": {
+      "type": "boolean",
+      "description": "Replace every occurrence."
+    },
+    "edits": {
+      "type": "array",
+      "description": "Instead of old_text and new_text: replacements made in order, all or none.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "old_text": {"type": "string"},
+          "new_text": {"type": "string"},
+          "replace_all": {"type": "boolean"}
+        },
+        "required": ["old_text", "new_text"]
+      }
     }
   },
-  "required": ["path", "old_text", "new_text"]
+  "required": ["path"]
 }`),
 	}
 }
@@ -79,36 +92,17 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-	args, argErr := decodeToolArgs[editFileArgs](raw, "edit_file")
+	args, argErr := decodeEditFileArgs(raw)
 	if argErr != nil {
 		return *argErr, nil
 	}
-	if args.OldText == "" {
-		return CallOutput{Content: "edit_file: old_text must not be empty", IsError: true}, nil
-	}
-	if args.OldText == args.NewText {
-		return CallOutput{Content: "edit_file: old_text and new_text are identical", IsError: true}, nil
-	}
-
-	relPath, trackerKey, pathErr := t.state.resolveWritableRelPath(args.Path)
-	if pathErr != nil {
-		return *pathErr, nil
-	}
 
 	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	decision := agent.DecisionAsk
-	if ac.Authorizer != nil {
-		decision = ac.Authorizer.CheckEdit(relPath)
+	target, denied := t.state.resolveChange(ctx, ac, args.Path)
+	if denied != nil {
+		return *denied, nil
 	}
-	if decision == agent.DecisionDeny {
-		return CallOutput{
-			Content: "file edits are blocked in plan/read-only mode",
-			IsError: true,
-		}, nil
-	}
-	if decision == agent.DecisionAllow && t.state.forcedEditAsk(ctx, relPath) {
-		decision = agent.DecisionAsk
-	}
+	relPath, trackerKey := target.relPath, target.trackerKey
 
 	// Pre-validate read-before-edit hash and unique old_text before showing any prompt.
 	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)
@@ -128,13 +122,13 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}, nil
 	}
 	preStr := string(preBytes)
-	previewNew, matchErr := replaceUniqueText(relPath, preStr, args.OldText, args.NewText)
+	previewNew, note, matchErr := applyEdits(relPath, preStr, args.Edits)
 	if matchErr != nil {
 		return *matchErr, nil
 	}
 
-	if decision == agent.DecisionAsk {
-		denyOut, err := t.state.promptEditApproval(ctx, ac, "edit_file", relPath, preStr, previewNew)
+	if target.ask {
+		denyOut, err := t.state.promptEditApproval(ctx, ac, ui.EditPrompt{Operation: "edit_file", Path: relPath, OldContent: preStr, NewContent: previewNew})
 		if err != nil {
 			return CallOutput{}, err
 		}
@@ -143,7 +137,7 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}
 	}
 
-	return t.state.commitLockedWrite(ctx, ac, "edit_file", relPath, trackerKey, func(diskBytes []byte, _ os.FileMode, diskExists bool) (string, os.FileMode, *CallOutput) {
+	out, err := t.state.commitLockedWrite(ctx, ac, "edit_file", relPath, trackerKey, func(diskBytes []byte, _ os.FileMode, diskExists bool) (string, os.FileMode, *CallOutput) {
 		if !diskExists {
 			return "", 0, &CallOutput{
 				Content: staleReadMessage("edit_file", relPath, ac.ReadTracker, trackerKey),
@@ -156,9 +150,13 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 				IsError: true,
 			}
 		}
-		edited, out := replaceUniqueText(relPath, string(diskBytes), args.OldText, args.NewText)
+		edited, _, out := applyEdits(relPath, string(diskBytes), args.Edits)
 		return edited, 0, out
 	})
+	if err == nil && !out.IsError && note != "" {
+		out.Content += "\n" + note
+	}
+	return out, err
 }
 
 func (t *writeFileTool) Spec() llm.ToolSpec {
@@ -197,25 +195,12 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		return *argErr, nil
 	}
 
-	relPath, trackerKey, pathErr := t.state.resolveWritableRelPath(args.Path)
-	if pathErr != nil {
-		return *pathErr, nil
-	}
-
 	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	decision := agent.DecisionAsk
-	if ac.Authorizer != nil {
-		decision = ac.Authorizer.CheckEdit(relPath)
+	target, denied := t.state.resolveChange(ctx, ac, args.Path)
+	if denied != nil {
+		return *denied, nil
 	}
-	if decision == agent.DecisionDeny {
-		return CallOutput{
-			Content: "file writes are blocked in plan/read-only mode",
-			IsError: true,
-		}, nil
-	}
-	if decision == agent.DecisionAllow && t.state.forcedEditAsk(ctx, relPath) {
-		decision = agent.DecisionAsk
-	}
+	relPath, trackerKey := target.relPath, target.trackerKey
 
 	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)
 	if preErr != nil {
@@ -228,8 +213,8 @@ func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 		}, nil
 	}
 
-	if decision == agent.DecisionAsk {
-		denyOut, err := t.state.promptEditApproval(ctx, ac, "write_file", relPath, string(preBytes), args.Content)
+	if target.ask {
+		denyOut, err := t.state.promptEditApproval(ctx, ac, ui.EditPrompt{Operation: "write_file", Path: relPath, OldContent: string(preBytes), NewContent: args.Content})
 		if err != nil {
 			return CallOutput{}, err
 		}
@@ -258,18 +243,14 @@ func (s *sharedFSState) resolveWritableRelPath(rawPath string) (relPath string, 
 		return "", "", &CallOutput{Content: "path is required", IsError: true}
 	}
 
-	rel := filepath.Clean(p)
-	if filepath.IsAbs(p) {
-		r, ok := s.worktreeRel(p)
-		if !ok {
-			return "", "", &CallOutput{
-				Content: fmt.Sprintf("path %s is outside workspace root %s", p, s.ws.WorktreeRoot),
-				IsError: true,
-			}
+	rel, ok := s.fileName(p)
+	if !ok && filepath.IsAbs(p) {
+		return "", "", &CallOutput{
+			Content: fmt.Sprintf("path %s is outside workspace root %s", p, s.ws.WorktreeRoot),
+			IsError: true,
 		}
-		rel = r
 	}
-	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !ok || s.isWholeDir(rel) {
 		return "", "", &CallOutput{
 			Content: fmt.Sprintf("path %s escapes workspace root", p),
 			IsError: true,
@@ -282,12 +263,34 @@ func (s *sharedFSState) resolveWritableRelPath(rawPath string) (relPath string, 
 	return rel, s.trackerKeyForRel(rel), nil
 }
 
-func (s *sharedFSState) promptEditApproval(
-	ctx context.Context,
-	ac AgentContext,
-	op, relPath, oldStr, newStr string,
-) (*CallOutput, error) {
-	if s.approver == nil || !s.approver.CanAnswer() {
+// changeTarget is a workspace file that a tool may change, or may after asking.
+type changeTarget struct {
+	relPath    string
+	trackerKey string
+	ask        bool
+}
+
+// resolveChange applies the path checks and the permission mode to a file that
+// is about to change.
+func (s *sharedFSState) resolveChange(ctx context.Context, ac AgentContext, rawPath string) (changeTarget, *CallOutput) {
+	relPath, trackerKey, denied := s.resolveWritableRelPath(rawPath)
+	if denied != nil {
+		return changeTarget{}, denied
+	}
+	decision := agent.DecisionAsk
+	if ac.Authorizer != nil {
+		decision = ac.Authorizer.CheckEdit(relPath)
+	}
+	if decision == agent.DecisionDeny {
+		return changeTarget{}, &CallOutput{Content: "file changes are blocked in plan/read-only mode", IsError: true}
+	}
+	return changeTarget{relPath, trackerKey, decision == agent.DecisionAsk || s.forcedEditAsk(ctx, relPath)}, nil
+}
+
+// promptEditApproval asks about the change in req, whose paths are as resolved.
+func (s *sharedFSState) promptEditApproval(ctx context.Context, ac AgentContext, req ui.EditPrompt) (*CallOutput, error) {
+	op, relPath := req.Operation, req.Path
+	if !ui.CanAsk(ctx, s.approver) {
 		return &CallOutput{
 			Content: fmt.Sprintf("%s %s requires interactive approval", op, relPath),
 			IsError: true,
@@ -295,18 +298,18 @@ func (s *sharedFSState) promptEditApproval(
 	}
 
 	s.hooks.NotifyApprovalNeeded(ctx, op+" requires approval: "+filepath.ToSlash(relPath))
-	res, err := s.approver.ApproveEdit(ctx, ui.EditPrompt{
-		AgentName:  ac.Name,
-		IsSubagent: ac.IsSubagent,
-		Operation:  op,
-		Path:       filepath.ToSlash(relPath),
-		OldContent: oldStr,
-		NewContent: newStr,
-		// A forced ask holds even when the policy allows the edit.
-		Recheck: func() bool {
-			return !s.forcedEditAsk(ctx, relPath) && ac.Authorizer != nil && ac.Authorizer.CheckEdit(relPath) == agent.DecisionAllow
-		},
-	})
+	req.AgentName, req.IsSubagent, req.Path = ac.Name, ac.IsSubagent, filepath.ToSlash(relPath)
+	paths := []string{relPath}
+	for _, other := range req.Also {
+		paths = append(paths, other.Path)
+	}
+	// A forced ask holds even when the policy allows the edit.
+	req.Recheck = func() bool {
+		return !slices.ContainsFunc(paths, func(p string) bool {
+			return s.forcedEditAsk(ctx, p) || ac.Authorizer == nil || ac.Authorizer.CheckEdit(p) != agent.DecisionAllow
+		})
+	}
+	res, err := s.approver.ApproveEdit(ctx, req)
 	if err != nil {
 		// Ctrl+C (ui.ErrInputInterrupted) cancels the turn; only 'n'/Esc is a rejection.
 		return nil, fmt.Errorf("%s %s: approval: %w", op, relPath, err)
@@ -335,7 +338,7 @@ func (s *sharedFSState) promptEditApproval(
 func (s *sharedFSState) readUnderPathLock(relPath, trackerKey string) ([]byte, os.FileMode, bool, *CallOutput) {
 	unlock := s.pathLocks.Lock(trackerKey)
 	defer unlock()
-	return readWorkspaceFileForWrite(s.wsRoot, relPath)
+	return s.readForWrite(relPath)
 }
 
 // commitLockedWrite runs the fixed pipeline: under both the in-process per-path
@@ -370,10 +373,7 @@ func (s *sharedFSState) commitLockedWrite(
 	}
 	parts := append([]string{done}, res.hook.notices...)
 	if res.contentB != res.contentA {
-		hookLabel := strings.Join(res.hook.ranNames, ", ")
-		if hookLabel == "" {
-			hookLabel = "post_edit"
-		}
+		hookLabel := res.hook.label()
 		parts = append(parts,
 			fmt.Sprintf("file reformatted by hook (%s); updated region:\n%s",
 				hookLabel,
@@ -383,7 +383,7 @@ func (s *sharedFSState) commitLockedWrite(
 		notes = append(notes, "reformatted by "+hookLabel)
 	}
 
-	if s.postEditDiagnostics != nil {
+	if s.postEditDiagnostics != nil && !filepath.IsAbs(relPath) { // language servers know the worktree only
 		diagText, errCount := runDiagnosticsNotice(ctx, s.postEditDiagnostics, slashRel, res.contentB)
 		if diagText != "" {
 			parts = append(parts, diagText)
@@ -420,16 +420,13 @@ func (s *sharedFSState) writeLocked(
 	op, relPath, trackerKey string,
 	compute func(diskBytes []byte, perm os.FileMode, exists bool) (string, os.FileMode, *CallOutput),
 ) (lockedWriteResult, error) {
-	unlockPath := s.pathLocks.Lock(trackerKey)
-	defer unlockPath()
-
-	unlockFlock, flockErr := acquireRepoFlock(ctx, s.ws.WriteLockPath)
-	if flockErr != nil {
-		return lockedWriteResult{}, flockErr
+	unlock, lockErr := s.lockForChange(ctx, trackerKey)
+	if lockErr != nil {
+		return lockedWriteResult{}, lockErr
 	}
-	defer unlockFlock()
+	defer unlock()
 
-	diskBytes, existingPerm, exists, readErr := readWorkspaceFileForWrite(s.wsRoot, relPath)
+	diskBytes, existingPerm, exists, readErr := s.readForWrite(relPath)
 	if readErr != nil {
 		return lockedWriteResult{failed: readErr}, nil
 	}
@@ -451,19 +448,7 @@ func (s *sharedFSState) writeLocked(
 		undoCheckpoint = s.checkpoints.recordPreWrite(relPath, diskBytes, existingPerm, exists)
 	}
 
-	if !exists {
-		if mkErr := mkdirAllViaRoot(s.wsRoot, filepath.Dir(relPath)); mkErr != nil {
-			if undoCheckpoint != nil {
-				undoCheckpoint()
-			}
-			return lockedWriteResult{failed: &CallOutput{
-				Content: fmt.Sprintf("%s %s: create parent directory: %v", op, relPath, mkErr),
-				IsError: true,
-			}}, nil
-		}
-	}
-
-	if wErr := atomicWriteViaRoot(s.wsRoot, relPath, []byte(contentA), desiredPerm); wErr != nil {
+	if wErr := s.putFile(relPath, []byte(contentA), desiredPerm); wErr != nil {
 		if undoCheckpoint != nil {
 			undoCheckpoint()
 		}
@@ -476,25 +461,70 @@ func (s *sharedFSState) writeLocked(
 	if s.checkpoints != nil {
 		s.checkpoints.recordPostWrite(relPath, []byte(contentA))
 	}
+	ac.changedFile(relPath)
 
-	// An interrupted hook may already have rewritten the file: record what is
-	// on disk for rewind before giving up. The agent gets no result, so its
-	// read of the file is left stale.
-	hookOutcome, hookErr := s.hooks.RunPostEdit(ctx, relPath)
-	bytesB, _, existsAfter, afterErr := readWorkspaceFileForWrite(s.wsRoot, relPath)
-	if afterErr != nil || !existsAfter {
-		bytesB = []byte(contentA)
-	}
-	if s.checkpoints != nil {
-		s.checkpoints.recordPostWrite(relPath, bytesB)
-	}
+	hookOutcome, contentB, hookErr := s.runPostEdit(ctx, relPath, contentA)
 	if hookErr != nil {
 		return lockedWriteResult{}, hookErr
 	}
 	if ac.ReadTracker != nil {
-		ac.ReadTracker.Record(trackerKey, sha256Bytes(bytesB))
+		ac.ReadTracker.Record(trackerKey, sha256Bytes([]byte(contentB)))
 	}
-	return lockedWriteResult{hook: hookOutcome, oldContent: string(diskBytes), contentA: contentA, contentB: string(bytesB)}, nil
+	return lockedWriteResult{hook: hookOutcome, oldContent: string(diskBytes), contentA: contentA, contentB: contentB}, nil
+}
+
+// runPostEdit runs the post-edit hooks on a file that now holds written and
+// returns what it holds after them. An interrupted hook may already have
+// rewritten the file, so rewind learns what is on disk in every case; the agent
+// then gets no result, and its read of the file is left stale.
+func (s *sharedFSState) runPostEdit(ctx context.Context, relPath, written string) (hookRunOutcome, string, error) {
+	outcome, err := s.hooks.RunPostEdit(ctx, relPath)
+	after, _, exists, readErr := s.readForWrite(relPath)
+	if readErr != nil || !exists {
+		after = []byte(written)
+	}
+	s.checkpoints.recordPostWrite(relPath, after)
+	return outcome, string(after), err
+}
+
+func (o hookRunOutcome) label() string {
+	return cmp.Or(strings.Join(o.ranNames, ", "), "post_edit")
+}
+
+// lockForChange takes the per-path locks of keys, in the same order for every
+// caller, and then the lock shared with other kode processes.
+func (s *sharedFSState) lockForChange(ctx context.Context, keys ...string) (unlock func(), err error) {
+	keys = slices.Compact(slices.Sorted(slices.Values(keys)))
+	var held []func()
+	unlock = func() {
+		for _, u := range slices.Backward(held) {
+			u()
+		}
+	}
+	for _, key := range keys {
+		held = append(held, s.pathLocks.Lock(key))
+	}
+	unlockFlock, err := acquireRepoFlock(ctx, s.ws.WriteLockPath)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	held = append(held, unlockFlock)
+	return unlock, nil
+}
+
+// putFile writes a workspace file whole, creating its directory if needed.
+func (s *sharedFSState) putFile(relPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(relPath)
+	if err := mkdirAllViaRoot(s.at(dir)); err != nil {
+		return fmt.Errorf("create parent directory: %w", err)
+	}
+	parent, err := s.openWritableDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = parent.Close() }()
+	return atomicWriteViaRoot(parent, filepath.Base(relPath), data, perm)
 }
 
 // maxDiffLines bounds the line diff behind the "+A -D" summary: when the
@@ -502,7 +532,6 @@ func (s *sharedFSState) writeLocked(
 // side, every line in it counts as changed.
 const maxDiffLines = 5000
 
-// formatLineDelta summarizes changed lines as "+A -D" for the edit_file/write_file status line.
 // staleReadMessage tells the model why an edit needs a fresh read: it never
 // read the file, or the file changed after it did.
 func staleReadMessage(op, relPath string, tracker *ReadTracker, key string) string {
@@ -540,6 +569,7 @@ func countLineDelta(before, after string) (added, removed int) {
 	return added, removed
 }
 
+// formatLineDelta summarizes changed lines as "+A -D" for the edit_file/write_file status line.
 func formatLineDelta(before, after string) string {
 	added, removed := countLineDelta(before, after)
 	switch {
@@ -618,75 +648,15 @@ func pluralWord(n int, one, many string) string {
 	return many
 }
 
-// replaceUniqueText replaces the only occurrence of oldText. The preview shown
-// for approval and the write both go through it, so they cannot differ.
-//
-// A file with CRLF line ends is matched the way read_file shows it, with LF,
-// and newText takes the line end used at the edited place; bytes outside the
-// match never change. An oldText that spells out a carriage return is matched,
-// and newText written, byte for byte.
-func replaceUniqueText(relPath, content, oldText, newText string) (string, *CallOutput) {
-	view := content
-	if !strings.Contains(oldText, "\r") {
-		view = strings.ReplaceAll(content, "\r\n", "\n")
-	}
-	start := strings.Index(view, oldText)
-	if start < 0 {
-		return "", &CallOutput{
-			Content: fmt.Sprintf("edit_file %s: old_text not found in file", relPath),
-			IsError: true,
-		}
-	}
-	// Search again from the next byte: strings.Count skips matches that overlap.
-	if strings.Contains(view[start+1:], oldText) {
-		return "", &CallOutput{
-			Content: fmt.Sprintf("edit_file %s: old_text matched %d locations; include more surrounding lines to make old_text unique", relPath, max(2, strings.Count(view, oldText))),
-			IsError: true,
-		}
-	}
-	end := start + len(oldText)
-	if len(view) != len(content) {
-		start, end = crlfOffset(content, start), crlfOffset(content, end)
-		if usesCRLFAt(content, start) {
-			newText = strings.ReplaceAll(strings.ReplaceAll(newText, "\r\n", "\n"), "\n", "\r\n")
-		}
-	}
-	return content[:start] + newText + content[end:], nil
-}
-
-// crlfOffset maps offset n of content read with CRLF as LF to the offset in
-// content itself.
-func crlfOffset(content string, n int) int {
-	off := 0
-	for range n {
-		if strings.HasPrefix(content[off:], "\r\n") {
-			off++
-		}
-		off++
-	}
-	return off
-}
-
-// usesCRLFAt reports whether the line holding offset off ends in CRLF. The last
-// line, which has no end, takes the one of the line before it.
-func usesCRLFAt(content string, off int) bool {
-	nl := strings.IndexByte(content[off:], '\n')
-	if nl >= 0 {
-		nl += off
-	} else {
-		nl = strings.LastIndexByte(content, '\n')
-	}
-	return nl > 0 && content[nl-1] == '\r'
-}
-
-func readWorkspaceFileForWrite(root *os.Root, relPath string) ([]byte, os.FileMode, bool, *CallOutput) {
-	if linfo, lerr := root.Lstat(relPath); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+func (s *sharedFSState) readForWrite(relPath string) ([]byte, os.FileMode, bool, *CallOutput) {
+	root, below := s.at(relPath)
+	if linfo, lerr := root.Lstat(below); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
 		return nil, 0, false, &CallOutput{
 			Content: fmt.Sprintf("%s: refusing to overwrite symbolic link", relPath),
 			IsError: true,
 		}
 	}
-	f, err := root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := root.OpenFile(below, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, 0, false, nil
@@ -741,7 +711,8 @@ func (s *sharedFSState) forcedEditAsk(ctx context.Context, relPath string) bool 
 	if len(protected) == 0 {
 		return false
 	}
-	info, err := s.wsRoot.Stat(relPath)
+	root, below := s.at(relPath)
+	info, err := root.Stat(below)
 	if err != nil {
 		return false // a new file replaces nothing
 	}

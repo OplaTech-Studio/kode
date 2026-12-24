@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"context"
+	"fmt"
 	"path"
 	"path/filepath"
 	"slices"
@@ -23,10 +24,10 @@ const (
 // languageFiles stamps the files whose content decides what lang's server
 // reports: its sources and its project files.
 func (m *Manager) languageFiles(ctx context.Context, lang string) (map[string]codeindex.FileStamp, error) {
-	i := slices.IndexFunc(languageCatalog, func(e languageEntry) bool { return e.language == lang })
+	projectFiles := m.entry(lang).projectFiles
 	return codeindex.SourceStamps(ctx, m.ws, m.wsRoot, func(slashRel string) bool {
-		of, _, _ := classifyExtension(slashRel)
-		return of == lang || slices.Contains(languageCatalog[i].projectFiles, path.Base(slashRel))
+		of, _, _ := m.classify(slashRel)
+		return of == lang || slices.Contains(projectFiles, path.Base(slashRel))
 	})
 }
 
@@ -87,6 +88,30 @@ func (m *Manager) syncDisk(ctx context.Context, client *Client, lang, target str
 	return nil
 }
 
+// sameOnDisk fails when one of the files is no longer as the server last heard
+// of it: what the server worked out would then land in the wrong places.
+func (m *Manager) sameOnDisk(ctx context.Context, f openFile, rels []string) error {
+	unlock, err := m.lockDoc(ctx, "files on disk for "+f.lang)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	now, err := m.languageFiles(ctx, f.lang)
+	if err != nil {
+		return err
+	}
+	for _, rel := range rels {
+		stamp, watched := now[rel]
+		if !watched {
+			return fmt.Errorf("the server wants to change %s, which kode does not watch: it is ignored by git or no source file of the language", rel)
+		}
+		if f.client.disk[rel] != stamp {
+			return fmt.Errorf("%s changed meanwhile; try again", rel)
+		}
+	}
+	return nil
+}
+
 // resyncOpen sends an open document as it is on disk now, or closes it when it
 // is gone or no longer a text file kode sends.
 func (m *Manager) resyncOpen(ctx context.Context, client *Client, slashRel string) error {
@@ -100,7 +125,7 @@ func (m *Manager) resyncOpen(ctx context.Context, client *Client, slashRel strin
 	if err != nil {
 		return client.closeDocument(ctx, uri)
 	}
-	_, langID, _ := classifyExtension(slashRel)
+	_, langID, _ := m.classify(slashRel)
 	_, _, err = client.syncDocument(ctx, uri, langID, content)
 	return err
 }

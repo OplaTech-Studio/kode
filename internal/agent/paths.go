@@ -2,6 +2,7 @@ package agent
 
 import (
 	"cmp"
+	"errors"
 	"io/fs"
 	"os"
 	"path"
@@ -19,7 +20,8 @@ import (
 // pathguard. A nil checker (no worktree) rejects every path.
 type pathChecker struct {
 	guard    *pathguard.Guard
-	root     os.FileInfo
+	added    []*pathguard.Guard // of the directories added to the worktree
+	roots    []os.FileInfo      // the worktree and the added directories
 	worktree string
 	home     string
 	tmp      *pathguard.Guard // project tmp dir; nil while it does not exist
@@ -267,25 +269,38 @@ func hiddenMatch(pattern, match string) bool {
 
 // newPathChecker is built per evaluation so that ~/.kode, .git or the project
 // tmp dir created during the session is still recognised by identity.
-func newPathChecker(worktreeRoot, kodeHome, projectTmp, home string) *pathChecker {
-	if worktreeRoot == "" {
+func newPathChecker(a *Authorizer) *pathChecker {
+	c := &pathChecker{worktree: a.worktreeRoot, home: a.userHome}
+	if c.guard = c.addRoot(a.worktreeRoot, a.homeKodeDir); c.guard == nil {
 		return nil
 	}
-	g, err := pathguard.New(worktreeRoot, kodeHome)
-	if err != nil {
-		return nil
+	for _, dir := range a.addedDirs {
+		if g := c.addRoot(dir, a.homeKodeDir); g != nil { // one that is gone is outside
+			c.added = append(c.added, g)
+		}
 	}
-	root, err := os.Stat(worktreeRoot)
-	if err != nil {
-		return nil
-	}
-	c := &pathChecker{guard: g, root: root, worktree: worktreeRoot, home: home}
-	if projectTmp != "" {
-		if t, err := pathguard.New(projectTmp, ""); err == nil {
+	if a.projectTmp != "" {
+		if t, err := pathguard.New(a.projectTmp, ""); err == nil {
 			c.tmp = t
 		}
 	}
 	return c
+}
+
+func (c *pathChecker) addRoot(dir, kodeHome string) *pathguard.Guard {
+	if dir == "" {
+		return nil
+	}
+	g, err := pathguard.New(dir, kodeHome)
+	if err != nil {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return nil
+	}
+	c.roots = append(c.roots, info)
+	return g
 }
 
 // deviceFiles hold no data, so naming them never reads outside the worktree.
@@ -295,7 +310,7 @@ var deviceFiles = map[string]bool{
 }
 
 // outside reports whether s, as returned by from, names a path outside the
-// worktree and the project tmp dir. s counts as a path when it is absolute, starts with "~",
+// worktree, the added directories and the project tmp dir. s counts as a path when it is absolute, starts with "~",
 // contains "/", or names an existing entry of the worktree (such as "..").
 // Without a worktree every such path is outside.
 func (c *pathChecker) outside(s string) bool {
@@ -319,21 +334,32 @@ func (c *pathChecker) outside(s string) bool {
 	return !c.inside(s)
 }
 
-// inside reports whether p resolves into the worktree (but not ~/.kode) or
-// into the project tmp dir.
+// inside reports whether p resolves into the worktree or an added directory
+// (but not ~/.kode), or into the project tmp dir.
 func (c *pathChecker) inside(p string) bool {
-	loc, err := c.guard.Locate(p)
-	if err != nil {
-		return false
-	}
-	if loc.InWorktree && !loc.InKodeHome {
+	if c.passes(p, (*pathguard.Guard).CheckRead) {
 		return true
 	}
 	if c.tmp == nil {
 		return false
 	}
+	loc, err := c.guard.Locate(p)
+	if err != nil {
+		return false
+	}
 	t, err := c.tmp.Locate(loc.Abs)
 	return err == nil && t.InWorktree
+}
+
+// passes reports whether check lets p through for the worktree or, when it
+// only finds p outside of that, for an added directory.
+func (c *pathChecker) passes(p string, check func(*pathguard.Guard, string) error) bool {
+	err := check(c.guard, p)
+	if !errors.Is(err, pathguard.ErrOutsideWorktree) {
+		return err == nil
+	}
+	abs := c.landsAt(p)
+	return slices.ContainsFunc(c.added, func(g *pathguard.Guard) bool { return check(g, abs) == nil })
 }
 
 // expandTilde replaces a leading "~" the way the shell does. "~user" and "~-"
@@ -584,16 +610,17 @@ func (c *pathChecker) list(pattern string) (names []string, ok bool) {
 	return names, true
 }
 
-// readable reports whether p lies inside the worktree and outside ~/.kode.
+// readable reports whether p lies inside the worktree or an added directory
+// and outside ~/.kode.
 func (c *pathChecker) readable(p string) bool {
-	return c.everywhere(p, func(q string) bool { return c.guard.CheckRead(q) == nil })
+	return c.everywhere(p, func(q string) bool { return c.passes(q, (*pathguard.Guard).CheckRead) })
 }
 
-// writable also keeps p out of the worktree's git metadata. Besides identity,
+// writable also keeps p out of git metadata. Besides identity,
 // any component spelled ".git" in any case counts, which covers a .git that
 // does not exist yet.
 func (c *pathChecker) writable(p string) bool {
-	if !c.everywhere(p, func(q string) bool { return c.guard.CheckWrite(q) == nil }) {
+	if !c.everywhere(p, func(q string) bool { return c.passes(q, (*pathguard.Guard).CheckWrite) }) {
 		return false
 	}
 	for _, part := range strings.Split(filepath.ToSlash(p), "/") {
@@ -604,11 +631,12 @@ func (c *pathChecker) writable(p string) bool {
 	return true
 }
 
-// isRoot reports whether p resolves to the worktree root itself.
+// isRoot reports whether p resolves to the worktree root itself, or to an
+// added directory.
 func (c *pathChecker) isRoot(p string) bool {
 	return !c.everywhere(p, func(q string) bool {
 		info, err := os.Stat(c.landsAt(q))
-		return err != nil || !os.SameFile(info, c.root)
+		return err != nil || !slices.ContainsFunc(c.roots, func(r os.FileInfo) bool { return os.SameFile(info, r) })
 	})
 }
 

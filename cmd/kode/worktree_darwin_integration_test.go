@@ -26,7 +26,7 @@ func TestIntegrationSandboxedSubagentCanCommitInItsWorktreeButNotTouchTheMainChe
 		t.Fatal(err)
 	}
 	a := &app{Workspace: ws}
-	_, wtPath, _, err := a.newGitWorktreeFactory(nil)(context.Background(), "task-1", nil)
+	_, wtPath, _, err := a.newGitWorktreeFactory(nil)(context.Background(), "task-1", nil, "")
 	if err != nil {
 		t.Fatalf("factory: %v", err)
 	}
@@ -41,7 +41,7 @@ func TestIntegrationSandboxedSubagentCanCommitInItsWorktreeButNotTouchTheMainChe
 	// The worktree lives under kode home, which the sandbox denies as a whole;
 	// the policy must grant this one worktree back.
 	wtWS := ws
-	wtWS.WorktreeRoot, wtWS.CWD, wtWS.GitWritePaths = wtPath, wtPath, wt.gitWritePaths()
+	wtWS.WorktreeRoot, wtWS.CWD, wtWS.GitWritePaths = wtPath, wtPath, wt.gitWritePaths(nil)
 
 	sh := func(script string) procgroup.Result {
 		t.Helper()

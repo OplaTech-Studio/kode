@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -735,6 +736,48 @@ func TestLoopParallelRejectionSkipsLaterCallsAndStops(t *testing.T) {
 	}
 }
 
+// A provider refuses its own state next to a message that is no longer the one
+// it wrote, so the state goes when the loop takes the calls out.
+func TestProviderStateStaysOnlyWithTheMessageAsWritten(t *testing.T) {
+	t.Parallel()
+	withState := func(s scriptedStep, data string) scriptedStep {
+		s.resp.Message.State = &llm.ProviderState{Protocol: "p", Model: "main-model", Data: []byte(data)}
+		return s
+	}
+	call := func(id string) llm.ToolCall { return llm.ToolCall{ID: id, Name: "read_file", Arguments: `{}`} }
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"read_file": simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+			return agent.ToolResult{Content: "body"}, nil
+		}),
+	}}
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		withState(toolResp(call("a")), "one"),
+		withState(textResp("done"), "two"),
+		withState(toolResp(call("b")), "three"),
+		withState(toolResp(call("c")), "four"), // over the step limit
+	}}
+	sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{MaxSteps: 2})
+	for range 2 {
+		if _, err := loop.RunTurn(context.Background(), "go", agent.TurnHooks{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	states := func(messages []llm.Message) (got []string) {
+		for _, m := range messages {
+			if m.State != nil {
+				got = append(got, string(m.State.Data))
+			}
+		}
+		return got
+	}
+	if got := states(client.reqs[3].Messages); !slices.Equal(got, []string{"one", "two", "three"}) {
+		t.Errorf("sent states = %q", got)
+	}
+	if got := states(sess.History()); !slices.Equal(got, []string{"one", "two", "three"}) {
+		t.Errorf("states in history = %q, want none on the answer without its calls", got)
+	}
+}
+
 func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
 	t.Parallel()
 
@@ -752,6 +795,8 @@ func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
 	}
 	cutOff := textResp("partial answer")
 	cutOff.resp.FinishReason = "length"
+	withheld := toolResp(call("w", "read_file"))
+	withheld.resp.FinishReason = "content_filter"
 
 	for _, tc := range []struct {
 		name       string
@@ -771,6 +816,12 @@ func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
 			name:       "reply cut off",
 			steps:      []scriptedStep{cutOff},
 			wantNotice: "cut off",
+			wantLen:    2,
+		},
+		{
+			name:       "the calls of a withheld reply do not run",
+			steps:      []scriptedStep{withheld},
+			wantNotice: "filter",
 			wantLen:    2,
 		},
 		{

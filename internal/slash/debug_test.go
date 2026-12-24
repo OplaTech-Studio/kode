@@ -35,9 +35,7 @@ func TestSlashDebugStatusStopAndSanitization(t *testing.T) {
 		status: dap.SessionStatus{
 			Active:       true,
 			State:        "paused",
-			Adapter:      "dlv",
-			AdapterPath:  "/Users/alice/go/bin/dlv",
-			Installed:    true,
+			Adapters:     []dap.AdapterInfo{{Name: "dlv", Path: "/Users/alice/go/bin/dlv"}},
 			Mode:         "debug",
 			Target:       ".",
 			Args:         []string{"--port", "8080"},

@@ -92,7 +92,9 @@ func (t *readOutlineTool) Execute(ctx context.Context, raw json.RawMessage) (too
 		return *argOut, nil
 	}
 
-	relOS, slashRel, denyOut := t.idx.resolveSafeWorkspaceRel(ctx, args.Path)
+	idx, path := t.idx.owner(args.Path)
+	t = &readOutlineTool{idx: idx}
+	relOS, slashRel, denyOut := idx.resolveSafeWorkspaceRel(ctx, path)
 	if denyOut != nil {
 		return *denyOut, nil
 	}
@@ -132,7 +134,7 @@ func (t *readOutlineTool) outlineSingleFile(ctx context.Context, relOS, slashRel
 		return tools.CallOutput{}, err
 	}
 
-	body := capOutput(FormatOutline(quotePath(slashRel), parsed))
+	body := capOutput(FormatOutline(quotePath(t.idx.name(slashRel)), parsed))
 	if t.idx.subdirRules != nil {
 		relDir := filepath.ToSlash(filepath.Dir(relOS))
 		if relDir == "." {
@@ -161,7 +163,7 @@ func (t *readOutlineTool) outline(ctx context.Context, slashRel string, data []b
 			return cached, nil
 		}
 	}
-	return ParseFile(ctx, slashRel, data)
+	return ParseFile(ctx, t.idx.selfExecutable, slashRel, data)
 }
 
 // capOutput keeps a tool result under maxToolOutputBytes, cutting at a line end.
@@ -203,7 +205,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 	}
 	if len(matched) == 0 {
 		return tools.CallOutput{
-			Content: "no indexable source files in " + slashDir,
+			Content: "no indexable source files in " + t.idx.name(slashDir),
 			Summary: "0 files",
 		}, nil
 	}
@@ -214,7 +216,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 	if len(matched) == 1 {
 		fileUnit = "file"
 	}
-	_, _ = fmt.Fprintf(&b, "directory outline: %s (%d %s)", quotePath(slashDir), len(matched), fileUnit)
+	_, _ = fmt.Fprintf(&b, "directory outline: %s (%d %s)", quotePath(t.idx.name(slashDir)), len(matched), fileUnit)
 
 	totalSyms := 0
 	for _, rel := range shown {
@@ -251,7 +253,7 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 				symSummary += fmt.Sprintf(" (+%d more)", len(parsed.Symbols)-len(names))
 			}
 		}
-		_, _ = fmt.Fprintf(&b, "\n  %s (%d lines, %d symbols%s)", quotePath(rel), parsed.LineCount, len(parsed.Symbols), symSummary)
+		_, _ = fmt.Fprintf(&b, "\n  %s (%d lines, %d symbols%s)", quotePath(t.idx.name(rel)), parsed.LineCount, len(parsed.Symbols), symSummary)
 	}
 	if len(matched) > len(shown) {
 		_, _ = fmt.Fprintf(&b, "\n  ... (%d more files omitted; pass a narrower subdirectory)", len(matched)-len(shown))
@@ -331,8 +333,9 @@ func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (
 	}
 
 	pathPrefix := ""
-	if strings.TrimSpace(args.Path) != "" {
-		_, slashRel, denyOut := t.idx.resolveSafeWorkspaceRel(ctx, args.Path)
+	idx, path := t.idx.owner(args.Path)
+	if strings.TrimSpace(path) != "" {
+		_, slashRel, denyOut := idx.resolveSafeWorkspaceRel(ctx, path)
 		if denyOut != nil {
 			return *denyOut, nil
 		}
@@ -341,11 +344,11 @@ func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (
 		}
 	}
 
-	resp, err := t.idx.Search(ctx, SearchRequest{
+	resp, err := idx.Search(ctx, SearchRequest{
 		Query:      query,
 		PathPrefix: pathPrefix,
 		Limit:      args.Limit,
-		Exclude:    t.idx.toolDenied(ctx),
+		Exclude:    idx.toolDenied(ctx),
 	})
 	if err != nil {
 		if ctx.Err() != nil {
@@ -354,6 +357,9 @@ func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (
 		return searchFailureOutput(err), nil
 	}
 
+	for i := range resp.Hits {
+		resp.Hits[i].RelPath = idx.name(resp.Hits[i].RelPath)
+	}
 	if resp.Warning != "" && t.onWarning != nil {
 		t.onWarning(resp.Warning)
 	}
@@ -371,10 +377,46 @@ func denyFunc(auth *agent.Authorizer) func(slashRel string) bool {
 	}
 }
 
-// toolDenied is denyFunc for the agent making the call, whose rules can be
+// denied is denyFunc for what this index calls slashRel.
+func (idx *Indexer) denied(auth *agent.Authorizer) func(slashRel string) bool {
+	deny := denyFunc(auth)
+	return func(slashRel string) bool { return deny(idx.name(slashRel)) }
+}
+
+// name is what the tools call the file slashRel.
+func (idx *Indexer) name(slashRel string) string {
+	if !idx.absoluteNames {
+		return slashRel
+	}
+	return filepath.ToSlash(filepath.Join(idx.ws.WorktreeRoot, slashRel))
+}
+
+// owner returns the index that rawPath belongs to, and rawPath for it: one that
+// leads to an added directory from the worktree becomes absolute.
+func (idx *Indexer) owner(rawPath string) (*Indexer, string) {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || filepath.IsLocal(p) {
+		return idx, rawPath
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(idx.ws.WorktreeRoot, p)
+	}
+	for _, a := range idx.added {
+		_, ok := pathguard.LexicalRel(a.ws.WorktreeRoot, filepath.Clean(p))
+		if !ok {
+			_, ok = a.canonicalRel(p)
+		}
+		if ok {
+			return a, p
+		}
+	}
+	return idx, rawPath
+}
+
+// toolDenied is denied for the agent making the call, whose rules can be
 // narrower than the session's.
 func (idx *Indexer) toolDenied(ctx context.Context) func(slashRel string) bool {
-	return denyFunc(tools.AgentFromContext(ctx, idx.authorizer, nil).Authorizer)
+	return idx.denied(tools.AgentFromContext(ctx, idx.authorizer, nil).Authorizer)
 }
 
 func (idx *Indexer) resolveSafeWorkspaceRel(ctx context.Context, rawPath string) (relOS string, slashRel string, denied *tools.CallOutput) {
@@ -429,7 +471,7 @@ func (idx *Indexer) resolveSafeWorkspaceRel(ctx context.Context, rawPath string)
 	// The path is checked as typed and where its links lead, as read_file does.
 	auth := tools.AgentFromContext(ctx, idx.authorizer, nil).Authorizer
 	for _, p := range []string{slash, idx.resolveDirSymlink(cleaned, slash)} {
-		if dec, reason := auth.CheckRead(p); dec == agent.DecisionDeny {
+		if dec, reason := auth.CheckRead(idx.name(p)); dec == agent.DecisionDeny {
 			return "", "", &tools.CallOutput{Content: reason, IsError: true}
 		}
 	}

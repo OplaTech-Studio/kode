@@ -4,6 +4,7 @@ package dap
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,8 +100,29 @@ func (e *AdapterError) Error() string {
 
 // SourceBreakpoint is one 1-based line breakpoint sent in setBreakpoints.
 type SourceBreakpoint struct {
-	Line      int    `json:"line"`
-	Condition string `json:"condition,omitempty"`
+	Line       int    `json:"line"`
+	Condition  string `json:"condition,omitempty"`
+	LogMessage string `json:"logMessage,omitempty"`
+}
+
+// ExceptionFilter is one kind of exception the adapter can pause at.
+type ExceptionFilter struct {
+	Filter  string `json:"filter"`
+	Default bool   `json:"default"`
+}
+
+// Capabilities is what kode uses of an adapter's answer to initialize.
+type Capabilities struct {
+	LogPoints        bool              `json:"supportsLogPoints"`
+	ExceptionFilters []ExceptionFilter `json:"exceptionBreakpointFilters"`
+}
+
+func (c Capabilities) filterNames() string {
+	names := make([]string, len(c.ExceptionFilters))
+	for i, f := range c.ExceptionFilters {
+		names[i] = f.Filter
+	}
+	return cmp.Or(strings.Join(names, ", "), "none")
 }
 
 // BreakpointResult is one verified/unverified breakpoint returned by the adapter.
@@ -168,6 +190,23 @@ type RuntimeState struct {
 	ExitCode    int
 }
 
+// childSession is what an adapter wants the client to start with startDebugging.
+type childSession struct {
+	Request       string         `json:"request"`
+	Configuration map[string]any `json:"configuration"`
+}
+
+// outputTail is the recent output of the target.
+type outputTail struct {
+	mu    sync.Mutex
+	lines []string
+	size  int
+	// open says that no newline has ended the last line yet.
+	open     bool
+	category string
+	dropped  int
+}
+
 // Client multiplexes Debug Adapter Protocol requests, responses, and lifecycle
 // events over a single framed byte stream.
 type Client struct {
@@ -177,6 +216,7 @@ type Client struct {
 	writeCh    chan []byte
 	writerDone chan struct{}
 	nextSeq    atomic.Int64
+	caps       Capabilities // set by Initialize, before the client is shared
 
 	pendingMu sync.Mutex
 	pending   map[int64]chan dapReply
@@ -189,21 +229,27 @@ type Client struct {
 	stateMu     sync.Mutex
 	state       RuntimeState
 	stateNotify chan struct{}
+	// placed is what the adapter said about breakpoints after it answered.
+	placed map[int]bool
 
-	outMu      sync.Mutex
-	outputTail []string
-	outputSize int
-	// outputOpen says that no newline has ended the last line yet.
-	outputOpen     bool
-	outputCategory string
-	outputDropped  int
+	out *outputTail
+	// evalContext and holdsExitBack come from the adapter's spec.
+	evalContext   string
+	holdsExitBack bool
+	// attachedTo is the language of the running process the session is attached
+	// to, "" when it started its program itself, in the sandbox.
+	attachedTo string
+	// children gets the session an adapter asks for; nil refuses all.
+	children chan childSession
 
 	closeOnce sync.Once
 	done      chan struct{}
 }
 
 // NewClient wraps transport and starts its DAP frame reader and writer goroutines.
-func NewClient(transport io.ReadWriteCloser) *Client {
+// parent is the client whose adapter asked for this session, or nil; the output
+// of the two is one.
+func NewClient(transport io.ReadWriteCloser, spec AdapterSpec, parent *Client) *Client {
 	c := &Client{
 		transport:     transport,
 		reader:        bufio.NewReaderSize(transport, 32*1024),
@@ -213,6 +259,16 @@ func NewClient(transport io.ReadWriteCloser) *Client {
 		initializedCh: make(chan struct{}),
 		stateNotify:   make(chan struct{}),
 		done:          make(chan struct{}),
+		out:           &outputTail{},
+		placed:        make(map[int]bool),
+		evalContext:   spec.EvalContext,
+		holdsExitBack: spec.HoldsExitBack,
+	}
+	switch {
+	case parent != nil:
+		c.out = parent.out
+	case spec.ChildSession:
+		c.children = make(chan childSession, 1)
 	}
 	go c.readLoop()
 	go c.writeLoop()
@@ -239,11 +295,11 @@ func (c *Client) State() RuntimeState {
 // takeOutput returns the lines printed since it was last called, the recent ones
 // with long ones cut, after a note of how many older ones were dropped.
 func (c *Client) takeOutput() string {
-	c.outMu.Lock()
-	lines := c.outputTail
-	dropped := c.outputDropped
-	c.outputTail, c.outputSize, c.outputDropped, c.outputOpen = nil, 0, 0, false
-	c.outMu.Unlock()
+	c.out.mu.Lock()
+	lines := c.out.lines
+	dropped := c.out.dropped
+	c.out.lines, c.out.size, c.out.dropped, c.out.open = nil, 0, 0, false
+	c.out.mu.Unlock()
 	for i, line := range lines {
 		if len(line) > maxCapturedLineBytes {
 			lines[i] = textutil.TruncateUTF8(line, maxCapturedLineBytes) + "..."
@@ -342,6 +398,9 @@ func (c *Client) WaitStateSince(ctx context.Context, sinceSeq uint64) (RuntimeSt
 // once every process holding the target's output, a child of it for one, has
 // closed it.
 func (c *Client) heldBackExit(ctx context.Context) (int, bool) {
+	if !c.holdsExitBack {
+		return 0, false
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	_, _, err := c.StackTrace(ctx, 1, 1)
@@ -399,8 +458,7 @@ func (c *Client) Initialize(ctx context.Context, adapterID string) error {
 		"linesStartAt1":   true,
 		"columnsStartAt1": true,
 	}
-	var caps json.RawMessage
-	if err := c.Call(ctx, "initialize", args, &caps); err != nil {
+	if err := c.Call(ctx, "initialize", args, &c.caps); err != nil {
 		return fmt.Errorf("initialize: %w", err)
 	}
 	return nil
@@ -488,6 +546,11 @@ func (c *Client) SetBreakpoints(ctx context.Context, absFilePath string, bps []S
 	return resp.Breakpoints, nil
 }
 
+// SetExceptionBreakpoints replaces the exception filters that pause the target.
+func (c *Client) SetExceptionBreakpoints(ctx context.Context, filters []string) error {
+	return c.Call(ctx, "setExceptionBreakpoints", map[string]any{"filters": append([]string{}, filters...)}, nil)
+}
+
 // ConfigurationDone signals the end of initial breakpoint configuration.
 func (c *Client) ConfigurationDone(ctx context.Context) error {
 	return c.Call(ctx, "configurationDone", map[string]any{}, nil)
@@ -571,11 +634,11 @@ func (c *Client) Step(ctx context.Context, kind string, threadID int) error {
 	return c.Call(ctx, cmd, map[string]any{"threadId": threadID}, nil)
 }
 
-// Evaluate evaluates expr in frameID using REPL context.
+// Evaluate evaluates expr in frameID.
 func (c *Client) Evaluate(ctx context.Context, expr string, frameID int) (EvaluateResult, error) {
 	args := map[string]any{
 		"expression": expr,
-		"context":    "repl",
+		"context":    cmp.Or(c.evalContext, "repl"),
 	}
 	if frameID >= 0 {
 		args["frameId"] = frameID
@@ -710,9 +773,7 @@ func (c *Client) readLoop() {
 		case "event":
 			c.dispatchEvent(msg)
 		case "request":
-			// Fail closed on reverse adapter requests such as runInTerminal so
-			// a hostile adapter can neither stall nor trigger host commands.
-			go c.rejectAdapterRequest(msg)
+			go c.answerAdapterRequest(msg)
 		}
 	}
 }
@@ -811,59 +872,82 @@ func (c *Client) dispatchEvent(msg Message) {
 		_ = json.Unmarshal(msg.Body, &body)
 		c.noteExit(body.ExitCode)
 
+	case "breakpoint":
+		var body struct {
+			Breakpoint BreakpointResult `json:"breakpoint"`
+		}
+		c.stateMu.Lock()
+		if json.Unmarshal(msg.Body, &body) == nil && len(c.placed) < 4*maxBreakpoints {
+			c.placed[body.Breakpoint.ID] = body.Breakpoint.Verified
+		}
+		c.stateMu.Unlock()
+
 	case "output":
 		var body struct {
 			Category string `json:"category"`
 			Output   string `json:"output"`
 		}
 		if json.Unmarshal(msg.Body, &body) == nil && body.Output != "" && body.Category != "telemetry" {
-			c.recordOutput(body.Category, body.Output)
+			c.out.record(body.Category, body.Output)
 		}
 	}
 }
 
-// recordOutput keeps the tail of the output. A line may arrive in several
-// events, so text goes on with the last line of its category until a newline
-// ends it.
-func (c *Client) recordOutput(category, raw string) {
-	c.outMu.Lock()
-	defer c.outMu.Unlock()
+// record keeps the tail of the output. A line may arrive in several events, so
+// text goes on with the last line of its category until a newline ends it.
+func (o *outputTail) record(category, raw string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	for piece := range strings.SplitAfterSeq(raw, "\n") {
 		if piece == "" {
 			continue
 		}
 		line, ended := strings.CutSuffix(piece, "\n")
-		if c.outputOpen && c.outputCategory == category {
-			last := len(c.outputTail) - 1
-			line = c.outputTail[last] + line
-			c.outputSize -= len(c.outputTail[last])
-			c.outputTail = c.outputTail[:last]
+		if o.open && o.category == category {
+			last := len(o.lines) - 1
+			line = o.lines[last] + line
+			o.size -= len(o.lines[last])
+			o.lines = o.lines[:last]
 		}
 		if ended {
 			line = strings.TrimSuffix(line, "\r")
 		}
 		// Room to spare, so takeOutput still sees that a long line was cut.
 		line = textutil.TruncateUTF8(line, maxCapturedLineBytes+utf8.UTFMax)
-		c.outputTail = append(c.outputTail, line)
-		c.outputSize += len(line)
-		c.outputOpen, c.outputCategory = !ended, category
-		for len(c.outputTail) > maxCapturedOutputLines || (c.outputSize > maxCapturedOutputBytes && len(c.outputTail) > 1) {
-			c.outputSize -= len(c.outputTail[0])
-			c.outputTail = c.outputTail[1:]
-			c.outputDropped++
+		o.lines = append(o.lines, line)
+		o.size += len(line)
+		o.open, o.category = !ended, category
+		for len(o.lines) > maxCapturedOutputLines || (o.size > maxCapturedOutputBytes && len(o.lines) > 1) {
+			o.size -= len(o.lines[0])
+			o.lines = o.lines[1:]
+			o.dropped++
 		}
 	}
 }
 
-func (c *Client) rejectAdapterRequest(msg Message) {
+// answerAdapterRequest takes the one child session an adapter with such sessions
+// asks for. It fails closed on every other reverse request, such as
+// runInTerminal, so a hostile adapter can neither stall nor trigger host commands.
+func (c *Client) answerAdapterRequest(msg Message) {
 	defer crash.Recover()
+	accepted := false
+	var child childSession
+	if msg.Command == "startDebugging" && json.Unmarshal(msg.Arguments, &child) == nil && (child.Request == "launch" || child.Request == "attach") {
+		select {
+		case c.children <- child:
+			accepted = true
+		default: // nil, or full
+		}
+	}
 	resp := outgoingMessage{
 		Seq:        c.nextSeq.Add(1),
 		Type:       "response",
 		Command:    msg.Command,
 		RequestSeq: msg.Seq,
-		Success:    false,
-		Message:    "reverse request not supported by kode client",
+		Success:    accepted,
+	}
+	if !accepted {
+		resp.Message = "reverse request not supported by kode client"
 	}
 	frame, err := encodeDAPFrame(resp)
 	if err != nil {

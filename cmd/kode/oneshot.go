@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -16,25 +17,32 @@ import (
 // errTurnIncomplete makes -p exit non-zero when the turn has no normal answer.
 var errTurnIncomplete = errors.New("turn ended without a final answer")
 
-func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver, renderer, status *ui.Renderer, activity *ui.Activity, resumeSelector, prompt string) error {
+// openPrintSession starts the session of a -p run, or resumes the one
+// resumeSelector names.
+func openPrintSession(ctx context.Context, instance *app, approver tools.Approver, activity *ui.Activity, active *activeSession, resumeSelector string) (*agent.Session, *agent.Loop, error) {
 	sess, loop, err := instance.newAgentLoop(approver, activityHooks(activity, "[sub-agent] "))
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	activeSess := newActiveSession()
-	instance.Artifacts.SetSession(activeSess.currentID)
-	instance.Tools.SetSession(activeSess.currentID)
-	resumer := &appSessionResumer{app: instance, session: sess, active: activeSess}
+	instance.Artifacts.SetSession(active.currentID)
+	instance.Tools.SetSession(active.currentID)
 	startSource := "startup"
 	if strings.TrimSpace(resumeSelector) != "" {
-		notice, rErr := resumer.Resume(ctx, resumeSelector)
-		if rErr != nil {
-			return rErr
+		resumer := &appSessionResumer{app: instance, session: sess, active: active}
+		notice, err := resumer.Resume(ctx, resumeSelector)
+		if err != nil {
+			return nil, nil, err
 		}
 		activity.Info(notice)
 		startSource = "resume"
 	}
-	if err := instance.fireSessionStart(ctx, sess, startSource); err != nil {
+	return sess, loop, instance.fireSessionStart(ctx, sess, startSource)
+}
+
+func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver, renderer, status *ui.Renderer, activity *ui.Activity, resumeSelector string, in printInput) error {
+	activeSess := newActiveSession()
+	sess, loop, err := openPrintSession(ctx, instance, approver, activity, activeSess, resumeSelector)
+	if err != nil {
 		return err
 	}
 
@@ -56,7 +64,7 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 
 	hooks := activityHooks(activity, "")
 	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
-		if ev.TextDelta == "" {
+		if ev.TextDelta == "" || in.schema != nil {
 			return nil
 		}
 		return ensureStream().WriteText(ev.TextDelta)
@@ -64,12 +72,12 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return flushStream()
 	}
-	resolvedPrompt, err := expandOneShotPrompt(ctx, instance, status, activity, prompt)
+	resolvedPrompt, err := in.expand(ctx, instance, status, activity)
 	if err != nil {
 		return err
 	}
 	endTurn := activeSess.beginTurn(instance, sess)
-	outcome, err := loop.RunTurn(ctx, resolvedPrompt, hooks)
+	outcome, err := in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()
 	activity.Finish()
 	activeSess.saveBestEffort(ctx, instance, sess)
@@ -82,6 +90,9 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 	notice, err := oneShotResult(outcome)
 	if notice != "" {
 		activity.Info(notice)
+	}
+	if err == nil && in.schema != nil { // nothing else may stand on stdout
+		_, err = io.WriteString(renderer.Out(), outcome.FinalMessage.Content+"\n")
 	}
 	return err
 }
@@ -107,7 +118,7 @@ func expandOneShotPrompt(
 	activity *ui.Activity,
 	prompt string,
 ) (string, error) {
-	resolvedPrompt, initNotice, slashMatched, err := expandLeadingSlash(instance.Skills, instance.Tools, instance.Workspace.WorktreeRoot, prompt)
+	resolvedPrompt, initNotice, slashMatched, err := expandLeadingSlash(ctx, instance.Skills, instance.Tools, instance.Workspace.WorktreeRoot, prompt)
 	if err != nil {
 		return "", err
 	}

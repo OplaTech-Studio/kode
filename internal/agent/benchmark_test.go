@@ -216,6 +216,7 @@ func runSteadyStatePromptCacheSession(tb testing.TB, freezePrefix bool) (totalPr
 	tb.Cleanup(func() { _ = wsRoot.Close() })
 
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell:            "zsh",
 		Config:           config.PermissionsConfig{DefaultMode: "acceptEdits"},
 		WorktreeRoot:     ws.WorktreeRoot,
 		HomeKodeDir:      ws.HomeDir,
@@ -399,6 +400,7 @@ func newBenchmarkEnv(tb testing.TB, trunc tools.TruncatorOptions) benchmarkEnv {
 	tb.Cleanup(func() { _ = wsRoot.Close() })
 
 	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell:            "zsh",
 		Config:           config.PermissionsConfig{DefaultMode: "acceptEdits", AllowCommands: []string{"go test"}},
 		WorktreeRoot:     ws.WorktreeRoot,
 		HomeKodeDir:      ws.HomeDir,

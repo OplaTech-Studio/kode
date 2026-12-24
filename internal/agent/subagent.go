@@ -4,13 +4,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -36,14 +36,21 @@ type SubagentScope struct {
 	IsSubagent bool
 	ReadOnly   bool
 	Authorizer *Authorizer
+	// OnFileChange is told each file its file tools changed; it may be nil.
+	OnFileChange func(path string)
+	// Carry keeps what ScopeBinder wants back when the same sub-agent is
+	// resumed; nil when it cannot be.
+	Carry *any
 }
 
 // WorktreeFactory provisions an isolated workspace ToolExecutor (e.g. a detached
 // git worktree with its own *os.Root and ReadTracker) when task is called with worktree=true.
-// cleanup runs when the task ends; a non-nil error (for example a worktree kept
+// reopen is "", or the worktreePath of a finished task that is resumed.
+// cleanup runs when the task ends, with the files its file tools changed there
+// in all its turns; a non-nil error (for example a worktree kept
 // because it has uncommitted changes) is appended to the task result.
 // Wrap the executor with WithSkills so the task lists the worktree's own skills.
-type WorktreeFactory func(ctx context.Context, agentName string, childAuth *Authorizer) (executor ToolExecutor, worktreePath string, cleanup func() error, err error)
+type WorktreeFactory func(ctx context.Context, agentName string, childAuth *Authorizer, reopen string) (executor ToolExecutor, worktreePath string, cleanup func(changed []string) error, err error)
 
 // WithSkills attaches the skill summaries of a worktree to its executor. A
 // task running there lists these in <available_skills> instead of
@@ -55,6 +62,11 @@ func WithSkills(exec ToolExecutor, loader func() []SkillSummary) ToolExecutor {
 type skillsExecutor struct {
 	ToolExecutor
 	loader func() []SkillSummary
+}
+
+// DeferredSpecs passes on what the wrapped executor defers.
+func (e skillsExecutor) DeferredSpecs() []llm.ToolSpec {
+	return deferredSpecs(e.ToolExecutor)
 }
 
 // skillToolName is the tool that loads a skill's instructions; explore sub-agents do not get it.
@@ -73,6 +85,9 @@ type SubagentOptions struct {
 	CustomAgentsLoader func() []CustomAgent
 	ExploreMaxSteps    int
 	TaskMaxSteps       int
+	// MaxTurnInputTokens caps the input tokens of one sub-agent, as
+	// LoopOptions.MaxTurnInputTokens does.
+	MaxTurnInputTokens int
 	ScopeBinder        func(ctx context.Context, scope SubagentScope) context.Context
 	WorktreeFactory    WorktreeFactory
 	Hooks              TurnHooks
@@ -81,6 +96,19 @@ type SubagentOptions struct {
 	// PreToolUse hook answered "ask" for. It returns the refusal, or nil when
 	// the call may run; without it the call is refused.
 	ConfirmHookAsk func(ctx context.Context, name, label, reason string) (*ToolResult, error)
+	// Background lets task start work that goes on while the main agent does
+	// other things. Now stamps when it did, and OnBackgroundTask, when set,
+	// is told that a background task started or ended.
+	Background       bool
+	Now              func() time.Time
+	OnBackgroundTask func(BackgroundTask)
+	// Offers reports whether the session has explore_codebase or task; nil
+	// offers both.
+	Offers func(name string) bool
+}
+
+func (o SubagentOptions) offers(name string) bool {
+	return o.Offers == nil || o.Offers(name)
 }
 
 type exploreArgs struct {
@@ -93,6 +121,8 @@ type taskArgs struct {
 	Description string `json:"description"`
 	Prompt      string `json:"prompt"`
 	Worktree    bool   `json:"worktree,omitempty"`
+	Resume      string `json:"resume,omitempty"`
+	Background  bool   `json:"background,omitempty"`
 }
 
 // SubagentExecutor wraps a base ToolExecutor, adding explore_codebase (read-only,
@@ -103,6 +133,9 @@ type SubagentExecutor struct {
 	opts    SubagentOptions
 	expSeq  atomic.Uint64
 	taskSeq atomic.Uint64
+	kept    keptTasks
+
+	background backgroundTasks
 
 	agentsMu     sync.RWMutex
 	frozenAgents []CustomAgent
@@ -239,15 +272,38 @@ func exploreToolSpec() llm.ToolSpec {
 	}
 }
 
-func taskToolSpec(agents []CustomAgent) llm.ToolSpec {
-	const baseDesc = "Delegate a self-contained coding or verification sub-task to an isolated sub-agent with its own read-hash table and narrowed permissions."
-	if len(agents) == 0 {
-		return llm.ToolSpec{
-			Name:        "task",
-			Description: baseDesc,
-			Parameters: json.RawMessage(`{
+func taskToolSpec(agents []CustomAgent, background bool) llm.ToolSpec {
+	var desc strings.Builder
+	desc.WriteString("Delegate a self-contained coding or verification sub-task to an isolated sub-agent with narrowed permissions. " +
+		"Delegate only when you would have to read many files and still have several steps left; do small lookups yourself.")
+	extraParams := ""
+	if len(agents) > 0 {
+		names := make([]string, len(agents))
+		desc.WriteString("\nAvailable custom agents (omit agent for the default general task sub-agent):")
+		for i, a := range agents {
+			names[i] = a.Name
+			desc.WriteString("\n- ")
+			desc.WriteString(a.Name)
+			desc.WriteString(": ")
+			desc.WriteString(ui.TermSafe(a.Description))
+		}
+		enumJSON, _ := json.Marshal(names)
+		extraParams = fmt.Sprintf(`
+    "agent": {
+      "type": "string",
+      "enum": %s,
+      "description": "Optional custom sub-agent name; omit to run the default general task sub-agent."
+    },`, enumJSON)
+	}
+	if background {
+		extraParams += backgroundParam
+	}
+	return llm.ToolSpec{
+		Name:        "task",
+		Description: desc.String(),
+		Parameters: json.RawMessage(`{
   "type": "object",
-  "properties": {
+  "properties": {` + extraParams + `
     "description": {
       "type": "string",
       "description": "Short 3-6 word label shown in UI prompts and status lines."
@@ -255,6 +311,10 @@ func taskToolSpec(agents []CustomAgent) llm.ToolSpec {
     "prompt": {
       "type": "string",
       "description": "Complete task instructions, target files, and verification criteria."
+    },
+    "resume": {
+      "type": "string",
+      "description": "Name of a finished task, such as task-3, to send this prompt to; it remembers its work."
     },
     "worktree": {
       "type": "boolean",
@@ -263,47 +323,6 @@ func taskToolSpec(agents []CustomAgent) llm.ToolSpec {
   },
   "required": ["description", "prompt"]
 }`),
-		}
-	}
-
-	names := make([]string, len(agents))
-	var desc strings.Builder
-	desc.WriteString(baseDesc)
-	desc.WriteString("\nAvailable custom agents (omit agent for the default general task sub-agent):")
-	for i, a := range agents {
-		names[i] = a.Name
-		desc.WriteString("\n- ")
-		desc.WriteString(a.Name)
-		desc.WriteString(": ")
-		desc.WriteString(ui.TermSafe(a.Description))
-	}
-	enumJSON, _ := json.Marshal(names)
-	return llm.ToolSpec{
-		Name:        "task",
-		Description: desc.String(),
-		Parameters: json.RawMessage(fmt.Sprintf(`{
-  "type": "object",
-  "properties": {
-    "agent": {
-      "type": "string",
-      "enum": %s,
-      "description": "Optional custom sub-agent name; omit to run the default general task sub-agent."
-    },
-    "description": {
-      "type": "string",
-      "description": "Short 3-6 word label shown in UI prompts and status lines."
-    },
-    "prompt": {
-      "type": "string",
-      "description": "Complete task instructions, target files, and verification criteria."
-    },
-    "worktree": {
-      "type": "boolean",
-      "description": "When true, execute inside an isolated git worktree so parallel tasks do not collide logically."
-    }
-  },
-  "required": ["description", "prompt"]
-}`, string(enumJSON))),
 	}
 }
 
@@ -312,7 +331,12 @@ func (s *SubagentExecutor) Specs() []llm.ToolSpec {
 	baseSpecs := s.base.Specs()
 	out := make([]llm.ToolSpec, 0, len(baseSpecs)+2)
 	out = append(out, baseSpecs...)
-	out = append(out, exploreToolSpec(), taskToolSpec(s.snapshotCustomAgents()))
+	if s.opts.offers("explore_codebase") {
+		out = append(out, exploreToolSpec())
+	}
+	if s.opts.offers("task") {
+		out = append(out, taskToolSpec(s.snapshotCustomAgents(), s.opts.Background))
+	}
 	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
@@ -331,7 +355,7 @@ func (s *SubagentExecutor) Risk(name string, args json.RawMessage) (ToolRisk, st
 		var a taskArgs
 		_ = json.Unmarshal(args, &a)
 		desc := truncateStringBytes(strings.TrimSpace(a.Description), 72)
-		if ag := strings.TrimSpace(a.Agent); ag != "" {
+		if ag := cmp.Or(strings.TrimSpace(a.Resume), strings.TrimSpace(a.Agent)); ag != "" {
 			return ToolRiskSubagent, fmt.Sprintf("task(%s): %s", ui.TermSafe(truncateStringBytes(ag, 32)), desc)
 		}
 		return ToolRiskSubagent, "task: " + desc
@@ -360,6 +384,12 @@ func (s *SubagentExecutor) executeSubagentTool(
 	args json.RawMessage,
 	run func(context.Context, json.RawMessage) (ToolResult, error),
 ) (ToolResult, error) {
+	if !s.opts.offers(name) {
+		return ToolResult{Content: fmt.Sprintf("unknown tool %q", name), IsError: true}, nil
+	}
+	if note := sharedSpend(ctx).stopNote(); note != "" {
+		return ToolResult{Content: name + ": " + note + " Do the rest yourself.", Summary: "over the token cap", IsError: true}, nil
+	}
 	if s.opts.LifecycleHooks == nil {
 		return run(ctx, args)
 	}
@@ -460,27 +490,18 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, wo
 	}
 
 	loop := NewLoop(LoopOptions{
-		AgentName:    agentName,
-		IsSubagent:   true,
-		UseFastModel: true,
-		MaxSteps:     s.opts.ExploreMaxSteps,
-		Session:      sess,
+		AgentName:          agentName,
+		IsSubagent:         true,
+		UseFastModel:       true,
+		MaxSteps:           s.opts.ExploreMaxSteps,
+		MaxTurnInputTokens: s.opts.MaxTurnInputTokens,
+		Session:            sess,
 		// Sub-agents get their context from the parent's request.
 		DisableAutoRecall: true,
 		Router:            s.opts.Router,
 		Executor:          roExec,
 		LifecycleHooks:    s.opts.LifecycleHooks,
-		ScopeContext: func(parentCtx context.Context) context.Context {
-			if s.opts.ScopeBinder == nil {
-				return parentCtx
-			}
-			return s.opts.ScopeBinder(parentCtx, SubagentScope{
-				Name:       agentName,
-				IsSubagent: true,
-				ReadOnly:   true,
-				Authorizer: childAuth,
-			})
-		},
+		ScopeContext:      s.bindScope(SubagentScope{Name: agentName, IsSubagent: true, ReadOnly: true, Authorizer: childAuth}),
 	})
 
 	prompt := query
@@ -488,7 +509,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, wo
 		prompt += "\nFocus paths: " + strings.Join(args.Paths, ", ")
 	}
 
-	out, err := s.runChild(ctx, loop, agentName, prompt)
+	out, err := s.runChild(ctx, loop, agentName, prompt, s.opts.Hooks)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -501,176 +522,12 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, base ToolExecutor, wo
 	return childResult(agentName, out, fmt.Sprintf("%d steps", out.Steps)), nil
 }
 
-func (s *SubagentExecutor) runTask(ctx context.Context, raw json.RawMessage) (res ToolResult, err error) {
-	var args taskArgs
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return InvalidToolArguments("task", err), nil
+// bindScope gives the loop of a sub-agent the scope its tools run in.
+func (s *SubagentExecutor) bindScope(scope SubagentScope) func(context.Context) context.Context {
+	if s.opts.ScopeBinder == nil {
+		return nil
 	}
-	desc := strings.TrimSpace(args.Description)
-	prompt := strings.TrimSpace(args.Prompt)
-	if prompt == "" {
-		return ToolResult{Content: "task: prompt is required", IsError: true}, nil
-	}
-	if desc == "" {
-		desc = "subtask"
-	}
-
-	customKey := strings.TrimSpace(args.Agent)
-	var customDef *CustomAgent
-	if customKey != "" {
-		def, ok := s.lookupCustomAgent(customKey)
-		if !ok {
-			return ToolResult{
-				Content: fmt.Sprintf("task: unknown or unavailable custom agent %q", ui.TermSafe(customKey)),
-				IsError: true,
-			}, nil
-		}
-		customDef = &def
-	}
-
-	parentPlanOrRO := s.opts.ParentAuthorizer != nil && s.opts.ParentAuthorizer.Mode() == ModePlan
-	effectiveReadOnly := parentPlanOrRO || (customDef != nil && customDef.ReadOnly)
-	if effectiveReadOnly && args.Worktree {
-		label := "read-only task"
-		if customDef != nil {
-			label = fmt.Sprintf("read-only custom agent %q", customDef.Name)
-		}
-		return ToolResult{
-			Content: fmt.Sprintf("task: %s cannot run with worktree=true", label),
-			IsError: true,
-		}, nil
-	}
-
-	seq := s.taskSeq.Add(1)
-	agentName := fmt.Sprintf("task-%d", seq)
-	if customDef != nil {
-		agentName = fmt.Sprintf("%s-%d", customDef.Name, seq)
-	}
-
-	var childAuth *Authorizer
-	if s.opts.ParentAuthorizer != nil {
-		childAuth = s.opts.ParentAuthorizer.NarrowChild(effectiveReadOnly, nil)
-	}
-
-	targetBase := s.base
-	skillsLoader := s.opts.SkillsLoader
-	worktreeNote, workDir := "", ""
-	if args.Worktree {
-		if s.opts.WorktreeFactory == nil {
-			return ToolResult{
-				Content: "task worktree isolation is unavailable in this workspace (not a git repository or worktree spawner unconfigured)",
-				IsError: true,
-			}, nil
-		}
-		wtExec, wtPath, cleanup, wtErr := s.opts.WorktreeFactory(ctx, agentName, childAuth)
-		if wtErr != nil {
-			return ToolResult{
-				Content: fmt.Sprintf("create isolated git worktree failed: %v", wtErr),
-				IsError: true,
-			}, nil
-		}
-		if cleanup != nil {
-			defer func() {
-				cErr := cleanup()
-				switch {
-				case cErr == nil:
-				case err != nil:
-					err = errors.Join(err, cErr)
-				default:
-					res.Content += "\n[" + cErr.Error() + "]"
-				}
-			}()
-		}
-		targetBase = wtExec
-		if se, ok := wtExec.(skillsExecutor); ok {
-			skillsLoader = se.loader
-		}
-		worktreeNote, workDir = "[worktree: "+wtPath+"]\n", wtPath
-	}
-
-	var childExec ToolExecutor
-	var snap PrefixSnapshot
-	useFast := false
-	modelChoice := ""
-	maxSteps := s.opts.TaskMaxSteps
-
-	if customDef != nil {
-		cExec := newCustomAgentExecutor(targetBase, *customDef, effectiveReadOnly, childAuth)
-		childExec = cExec
-		childSkills := skillsLoader
-		if !cExec.allowsToolSpec(skillToolName) {
-			childSkills = nil
-		}
-		snap, err = s.getOrCaptureCustomSnapshot(*customDef, cExec, effectiveReadOnly, args.Worktree, workDir, childSkills)
-		if err != nil {
-			return ToolResult{}, err
-		}
-		if customDef.MaxSteps > 0 {
-			maxSteps = min(customDef.MaxSteps, MaxCustomAgentSteps)
-		}
-		switch strings.ToLower(strings.TrimSpace(customDef.Model)) {
-		case "", "main":
-			useFast = false
-		case "fast":
-			useFast = true
-		default:
-			modelChoice = customDef.Model
-		}
-	} else {
-		// Allow explore_codebase inside default task, while disallowing nested recursive task spawning.
-		taskExec := &taskScopedExecutor{
-			base:    targetBase,
-			parent:  s,
-			workDir: workDir,
-		}
-		childExec = taskExec
-		snap, err = s.getOrCaptureTaskSnapshot(taskExec, args.Worktree, workDir, skillsLoader)
-		if err != nil {
-			return ToolResult{}, err
-		}
-	}
-
-	sess, err := NewSession(SessionOptions{
-		PrebuiltSnapshot: &snap,
-	})
-	if err != nil {
-		return ToolResult{}, err
-	}
-
-	loop := NewLoop(LoopOptions{
-		AgentName:    agentName,
-		IsSubagent:   true,
-		UseFastModel: useFast,
-		ModelChoice:  modelChoice,
-		MaxSteps:     maxSteps,
-		Session:      sess,
-		// Sub-agents get their context from the parent's request.
-		DisableAutoRecall: true,
-		Router:            s.opts.Router,
-		Executor:          childExec,
-		LifecycleHooks:    s.opts.LifecycleHooks,
-		ScopeContext: func(parentCtx context.Context) context.Context {
-			if s.opts.ScopeBinder == nil {
-				return parentCtx
-			}
-			return s.opts.ScopeBinder(parentCtx, SubagentScope{
-				Name:       agentName,
-				IsSubagent: true,
-				ReadOnly:   effectiveReadOnly,
-				Authorizer: childAuth,
-			})
-		},
-	})
-
-	fullPrompt := fmt.Sprintf("Task (%s):\n%s", desc, prompt)
-	out, err := s.runChild(ctx, loop, agentName, fullPrompt)
-	if err != nil {
-		return ToolResult{}, err
-	}
-
-	res = childResult(agentName, out, fmt.Sprintf("%s (%d steps)", agentName, out.Steps))
-	res.Content = worktreeNote + res.Content
-	return res, nil
+	return func(ctx context.Context) context.Context { return s.opts.ScopeBinder(ctx, scope) }
 }
 
 // childResult turns a sub-agent's outcome into the result its parent gets. A
@@ -697,16 +554,16 @@ func childResult(agentName string, out TurnOutcome, summary string) ToolResult {
 	return ToolResult{Content: strings.Join(lines, "\n"), Summary: summary + ", did not finish", IsError: true}
 }
 
-// runChild runs a sub-agent's turn with the parent's progress hooks and
-// reports its start, running token total and end through OnSubagent, naming the
-// tool call that started it.
-func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, name, prompt string) (TurnOutcome, error) {
-	report := s.opts.Hooks.OnSubagent
+// runChild runs a sub-agent's turn with the progress hooks of progress and
+// reports its start, running token total and end through its OnSubagent, naming
+// the tool call that started it.
+func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, name, prompt string, progress TurnHooks) (TurnOutcome, error) {
+	report := progress.OnSubagent
 	parent, _ := toolEventFrom(ctx)
 	hooks := TurnHooks{
-		OnToolStart:    s.opts.Hooks.OnToolStart,
-		OnToolDone:     s.opts.Hooks.OnToolDone,
-		OnBudgetAction: s.opts.Hooks.OnBudgetAction,
+		OnToolStart:    progress.OnToolStart,
+		OnToolDone:     progress.OnToolDone,
+		OnBudgetAction: progress.OnBudgetAction,
 	}
 	if report == nil {
 		return loop.RunTurn(ctx, prompt, hooks)
@@ -853,7 +710,7 @@ type customAgentExecutor struct {
 func newCustomAgentExecutor(base ToolExecutor, def CustomAgent, effectiveReadOnly bool, childAuth *Authorizer) *customAgentExecutor {
 	baseSpecs := base.Specs()
 	baseSet := make(map[string]bool, len(baseSpecs))
-	for _, sp := range baseSpecs {
+	for _, sp := range slices.Concat(baseSpecs, deferredSpecs(base)) {
 		baseSet[sp.Name] = true
 	}
 	var allowSet map[string]bool
@@ -862,6 +719,9 @@ func newCustomAgentExecutor(base ToolExecutor, def CustomAgent, effectiveReadOnl
 		for _, tName := range def.Tools {
 			allowSet[tName] = true
 		}
+		// It gets every tool it may call, so there is nothing to find.
+		delete(allowSet, ToolSearchName)
+		delete(allowSet, UseToolName)
 	}
 	return &customAgentExecutor{
 		base:      base,
@@ -892,8 +752,23 @@ func (c *customAgentExecutor) allowsToolSpec(name string) bool {
 	return true
 }
 
+// missingTools says which tools of the definition the session does not have,
+// and whether the agent has any left.
+func (c *customAgentExecutor) missingTools() (note string, usable bool) {
+	missing := slices.DeleteFunc(slices.Clone(c.def.Tools), func(name string) bool { return c.baseSet[name] })
+	if len(missing) == 0 {
+		return "", true
+	}
+	return fmt.Sprintf("[this session does not offer %s, which custom agent %q names]\n", ui.TermSafe(strings.Join(missing, ", ")), c.def.Name), len(c.Specs()) > 0
+}
+
+// Specs lists what the definition names. Deferred tools are among them only
+// when named: there are few then, and the agent should not have to search.
 func (c *customAgentExecutor) Specs() []llm.ToolSpec {
 	baseSpecs := c.base.Specs()
+	if c.def.HasTools {
+		baseSpecs = slices.Concat(baseSpecs, deferredSpecs(c.base))
+	}
 	out := make([]llm.ToolSpec, 0, len(baseSpecs))
 	for _, sp := range baseSpecs {
 		if c.allowsToolSpec(sp.Name) {
@@ -950,14 +825,19 @@ func (r *readOnlyExecutor) Specs() []llm.ToolSpec {
 	return out
 }
 
+// actsOutside reports whether a tool acts through another program: an MCP
+// server, a debugger or a browser. No read-only agent gets one.
+func actsOutside(name string) bool {
+	name = strings.TrimSpace(name)
+	return strings.HasPrefix(name, "mcp__") || strings.HasPrefix(name, "debug_") || strings.HasPrefix(name, "browser_")
+}
+
 func readOnlyExcludedTool(name string) bool {
-	if strings.HasPrefix(strings.TrimSpace(name), "mcp__") {
+	if actsOutside(name) {
 		return true
 	}
 	switch name {
-	case "explore_codebase", "task", skillToolName, "ask_user", "web_fetch", "web_search", "bash_output", "bash_kill",
-		"debug_start", "debug_break", "debug_continue", "debug_step", "debug_stack", "debug_eval", "debug_stop",
-		"browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_screenshot", "browser_console", "browser_close":
+	case "explore_codebase", "task", ToolSearchName, UseToolName, skillToolName, "ask_user", "web_fetch", "web_search", "bash_output", "bash_kill":
 		return true
 	default:
 		return false
@@ -1000,7 +880,9 @@ func (t *taskScopedExecutor) Specs() []llm.ToolSpec {
 		}
 		out = append(out, sp)
 	}
-	out = append(out, exploreToolSpec())
+	if t.parent.opts.offers("explore_codebase") {
+		out = append(out, exploreToolSpec())
+	}
 	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
 		return cmp.Compare(a.Name, b.Name)
 	})

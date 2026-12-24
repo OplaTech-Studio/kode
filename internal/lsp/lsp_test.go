@@ -56,6 +56,9 @@ type fakeOpts struct {
 	stopReadingAfterInit bool
 	// ignoreDefinition never answers textDocument/definition.
 	ignoreDefinition bool
+	// replies answers these methods with what the function returns: a result,
+	// or an error sent as JSON-RPC error -32601.
+	replies map[string]func(params json.RawMessage) any
 }
 
 type fakeLSPServer struct {
@@ -234,37 +237,13 @@ func (s *fakeLSPServer) serveLoop() {
 			continue
 		}
 
+		if s.answerScripted(method, rawID, msg["params"]) {
+			continue
+		}
+
 		switch method {
 		case "initialize":
-			s.recordEvent("initialize")
-			var params struct {
-				InitializationOptions json.RawMessage `json:"initializationOptions"`
-			}
-			_ = json.Unmarshal(msg["params"], &params)
-			s.mu.Lock()
-			s.initOptions = params.InitializationOptions
-			s.mu.Unlock()
-			// Send a server->client request before replying to initialize to ensure
-			// the client multiplexes bidirectional requests without deadlocking.
-			s.writeFrame(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      9001,
-				"method":  "workspace/configuration",
-				"params": map[string]any{
-					"items": []map[string]any{{"section": "gopls"}},
-				},
-			})
-			s.writeFrame(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      rawID,
-				"result": map[string]any{
-					"capabilities": map[string]any{
-						"textDocumentSync":   1,
-						"definitionProvider": true,
-						"referencesProvider": true,
-					},
-				},
-			})
+			s.initialize(rawID, msg["params"])
 
 		case "initialized":
 			s.recordEvent("initialized")
@@ -375,6 +354,58 @@ func (s *fakeLSPServer) serveLoop() {
 	}
 }
 
+// answerScripted answers a method of opts.replies.
+func (s *fakeLSPServer) answerScripted(method string, id, params json.RawMessage) bool {
+	reply := s.opts.replies[method]
+	if reply == nil {
+		return false
+	}
+	s.recordEvent(method)
+	answer := map[string]any{"jsonrpc": "2.0", "id": id, "result": nil}
+	switch result := reply(params).(type) {
+	case nil:
+	case error:
+		delete(answer, "result")
+		answer["error"] = map[string]any{"code": -32601, "message": result.Error()}
+	default:
+		answer["result"] = result
+	}
+	s.writeFrame(answer)
+	return true
+}
+
+func (s *fakeLSPServer) initialize(rawID, raw json.RawMessage) {
+	s.recordEvent("initialize")
+	var params struct {
+		InitializationOptions json.RawMessage `json:"initializationOptions"`
+	}
+	_ = json.Unmarshal(raw, &params)
+	s.mu.Lock()
+	s.initOptions = params.InitializationOptions
+	s.mu.Unlock()
+	// Send a server->client request before replying to initialize to ensure
+	// the client multiplexes bidirectional requests without deadlocking.
+	s.writeFrame(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      9001,
+		"method":  "workspace/configuration",
+		"params": map[string]any{
+			"items": []map[string]any{{"section": "gopls"}},
+		},
+	})
+	s.writeFrame(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      rawID,
+		"result": map[string]any{
+			"capabilities": map[string]any{
+				"textDocumentSync":   1,
+				"definitionProvider": true,
+				"referencesProvider": true,
+			},
+		},
+	})
+}
+
 func (s *fakeLSPServer) handleDocSync(uri string, version int, text string) {
 	s.mu.Lock()
 	s.docContents[uri] = text
@@ -436,15 +467,15 @@ type lspTestEnv struct {
 }
 
 type lspEnvOptions struct {
-	cfg      *config.Config
-	fake     fakeOpts
-	approver lsp.Approver
-	diagWait time.Duration
-	callWait time.Duration
-	starter  lsp.Starter
-	lookPath func(string) (string, error)
-	ws       *config.WorkspacePaths
-	disabled string
+	cfg          *config.Config
+	fake         fakeOpts
+	approver     lsp.Approver
+	diagWait     time.Duration
+	callWait     time.Duration
+	starter      lsp.Starter
+	lookPath     func(string) (string, error)
+	ws           *config.WorkspacePaths
+	mainWorktree string
 }
 
 func newLSPWorkspace(t *testing.T) config.WorkspacePaths {
@@ -505,15 +536,15 @@ func newLSPTestEnv(t *testing.T, o lspEnvOptions) *lspTestEnv {
 		lookPath = fakeLookPath
 	}
 	mgr, err := lsp.NewManager(lsp.ManagerOptions{
-		Config:         cfg,
-		Workspace:      env.ws,
-		WorkspaceRoot:  wsRoot,
-		LookPath:       lookPath,
-		Starter:        starter,
-		DiagWait:       o.diagWait,
-		CallWait:       o.callWait,
-		Approver:       o.approver,
-		DisabledReason: o.disabled,
+		Config:        cfg,
+		Workspace:     env.ws,
+		WorkspaceRoot: wsRoot,
+		LookPath:      lookPath,
+		MainWorktree:  o.mainWorktree,
+		Starter:       starter,
+		DiagWait:      o.diagWait,
+		CallWait:      o.callWait,
+		Approver:      o.approver,
 		OnHint: func(h string) {
 			env.hintsMu.Lock()
 			env.hints = append(env.hints, h)
@@ -606,6 +637,21 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A background task may ask nobody, and does not decide for the session.
+func TestBackgroundTaskLeavesTrustToTheSession(t *testing.T) {
+	t.Parallel()
+	appr := &fakeLSPApprover{canAnswer: true, answer: true}
+	env := newLSPTestEnv(t, lspEnvOptions{approver: appr})
+	_ = env.postEdit(t, ui.WithoutUser(t.Context()), "src/lib.rs", "fn main() {}\n")
+	if asks, spawns := appr.calls.Load(), env.spawns.Load(); asks != 0 || spawns != 0 {
+		t.Fatalf("in the background: asks=%d spawns=%d", asks, spawns)
+	}
+	_ = env.postEdit(t, t.Context(), "src/lib.rs", "fn main() { }\n")
+	if asks, spawns := appr.calls.Load(), env.spawns.Load(); asks != 1 || spawns != 1 {
+		t.Fatalf("then: asks=%d spawns=%d, want 1 and 1", asks, spawns)
 	}
 }
 
@@ -734,26 +780,9 @@ func TestDisabledLanguageServersNeverSpawnAndKeepTheToolList(t *testing.T) {
 	if n := env.spawns.Load(); n != 0 {
 		t.Fatalf("disabled lsp spawned %d servers", n)
 	}
-	toolList, err := lsp.NewProvider(env.mgr, nil).Tools(ctx)
-	if err != nil || len(toolList) != 1 || toolList[0].Spec().Name != "lsp_query" {
+	toolList, err := lsp.NewProvider(env.mgr, nil, nil).Tools(ctx)
+	if err != nil || len(toolList) != 2 || toolList[0].Spec().Name != "lsp_query" || toolList[1].Spec().Name != "lsp_edit" {
 		t.Fatalf("tool list must not depend on lsp.enabled: %v %v", toolList, err)
-	}
-}
-
-func TestDisabledReasonKeepsServersOffAndIsWhatQueriesReport(t *testing.T) {
-	t.Parallel()
-	env := newLSPTestEnv(t, lspEnvOptions{disabled: "language servers do not run inside task worktrees"})
-	ctx := context.Background()
-
-	if out := env.postEdit(t, ctx, "main.go", "package main\n"); out != "" {
-		t.Fatalf("disabled manager produced diagnostics output %q", out)
-	}
-	out, err := env.mgr.Query(ctx, lsp.QueryRequest{Action: lsp.QueryDiagnostics, Path: "main.go"})
-	if err != nil || !strings.Contains(out, "do not run inside task worktrees") {
-		t.Fatalf("Query on a disabled manager = (%q, %v)", out, err)
-	}
-	if n := env.spawns.Load(); n != 0 {
-		t.Fatalf("disabled manager spawned %d servers", n)
 	}
 }
 
@@ -1258,7 +1287,7 @@ func TestEditHookReformatThenLSPSyncPipelineAndLSPQueryTool(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = reg.Close() })
 
-	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr, nil)); err != nil {
+	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr, nil, reg.ChangeFiles)); err != nil {
 		t.Fatalf("RegisterProvider(lsp): %v", err)
 	}
 

@@ -121,7 +121,7 @@ func (m *Manager) authorizeDomain(
 		return &approvalRequiredError{domain: domain, reason: tools.HookAskReason(hookAsk, reason)}
 	}
 	wa, ok := m.opts.Approver.(tools.WebApprover)
-	if !ok || wa == nil || !wa.CanAnswer() {
+	if !ok || !ui.CanAsk(ctx, wa) {
 		return &approvalRequiredError{domain: domain, reason: tools.HookAskReason(hookAsk, reason)}
 	}
 
@@ -223,9 +223,10 @@ func (m *Manager) sessionApproved(domain string) bool {
 }
 
 func (m *Manager) proxyBlocked(host string, err error) {
-	m.stateMu.Lock()
-	m.console.add(fmt.Sprintf("[network blocked] %s: %s", host, err.Error()))
-	m.stateMu.Unlock()
+	if t := m.lockTab(""); t != nil {
+		t.console.add(fmt.Sprintf("[network blocked] %s: %s", host, err.Error()))
+		m.stateMu.Unlock()
+	}
 }
 
 func classifyBrowserPolicyError(toolName string, err error, callerCtx context.Context) (out tools.CallOutput, abortErr error, handled bool) {

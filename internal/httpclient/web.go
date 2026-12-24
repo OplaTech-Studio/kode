@@ -81,7 +81,8 @@ type WebOptions struct {
 	MaxRedirects  int
 	NoRedirects   bool
 	AllowLoopback bool
-	AllowPrivate  bool
+	AllowPrivate  bool // and loopback, unless NoLoopback
+	NoLoopback    bool
 	TLSConfig     *tls.Config
 	LookupAddr    func(ctx context.Context, host string) ([]netip.Addr, error)
 	DialContext   func(ctx context.Context, network, ipPort string) (net.Conn, error)
@@ -113,7 +114,7 @@ type WebResponse struct {
 type webReqCtxKey struct{}
 
 type pinnedEntry struct {
-	addr            netip.Addr
+	addrs           []netip.Addr // all checked, in the resolver's order
 	requireLoopback bool
 	forbidLoopback  bool
 }
@@ -136,6 +137,7 @@ type WebClient struct {
 	noRedirects   bool
 	allowLoopback bool
 	allowPrivate  bool
+	noLoopback    bool
 	lookupAddr    func(ctx context.Context, host string) ([]netip.Addr, error)
 	rawDial       func(ctx context.Context, network, ipPort string) (net.Conn, error)
 	hc            *http.Client
@@ -179,6 +181,7 @@ func NewWebClient(opts WebOptions) *WebClient {
 		noRedirects:   opts.NoRedirects,
 		allowLoopback: opts.AllowLoopback,
 		allowPrivate:  opts.AllowPrivate,
+		noLoopback:    opts.NoLoopback,
 		lookupAddr:    lookup,
 		rawDial:       rawDial,
 	}
@@ -191,14 +194,16 @@ func NewWebClient(opts WebOptions) *WebClient {
 	tr := &http.Transport{
 		// Never route untrusted web fetches through environment proxies, which
 		// could reach internal hosts behind the proxy and bypass DialContext IP checks.
-		Proxy:                 nil,
-		DialContext:           c.guardedDialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       60 * time.Second,
-		TLSHandshakeTimeout:   min(timeout, 5*time.Second),
-		ResponseHeaderTimeout: min(timeout, headerTimeout),
+		Proxy:               nil,
+		DialContext:         c.guardedDialContext,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     60 * time.Second,
+		// A shorter timeout of the whole hop ends these waits itself, always with
+		// the same error.
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: headerTimeout,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	if opts.TLSConfig != nil {
@@ -440,7 +445,7 @@ func (c *WebClient) checkRedirect(nextReq *http.Request, via []*http.Request) er
 }
 
 func (c *WebClient) loopbackPermitted() bool {
-	return c.allowLoopback || c.allowPrivate
+	return !c.noLoopback && (c.allowLoopback || c.allowPrivate)
 }
 
 // DialGuarded opens a TCP connection to addr (host:port) under the same
@@ -465,11 +470,29 @@ func (c *WebClient) guardedDialContext(ctx context.Context, network, addr string
 	if err != nil {
 		return nil, err
 	}
-	// Re-verify the exact pinned IP immediately before opening the socket.
-	if err := c.checkAddr(pinned.addr, pinned.requireLoopback, pinned.forbidLoopback); err != nil {
+	// Re-verify the exact pinned IPs immediately before opening the socket.
+	if err := c.checkAddrs(pinned.addrs, pinned.requireLoopback, pinned.forbidLoopback); err != nil {
 		return nil, err
 	}
-	return c.rawDial(ctx, network, net.JoinHostPort(pinned.addr.Unmap().String(), port))
+	var firstErr error
+	for _, ip := range pinned.addrs {
+		conn, err := c.rawDial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		firstErr = cmp.Or(firstErr, err)
+	}
+	return nil, firstErr
+}
+
+// checkAddrs applies checkAddr to all of addrs.
+func (c *WebClient) checkAddrs(addrs []netip.Addr, requireLoopback, forbidLoopback bool) error {
+	for _, ip := range addrs {
+		if err := c.checkAddr(ip, requireLoopback, forbidLoopback); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *WebClient) pinAndCheckHost(
@@ -493,10 +516,10 @@ func (c *WebClient) pinAndCheckHost(
 	if ok {
 		reqLoop := existing.requireLoopback || requireLoopback
 		forbidLoop := existing.forbidLoopback || forbidLoopback
-		if err := c.checkAddr(existing.addr, reqLoop, forbidLoop); err != nil {
+		if err := c.checkAddrs(existing.addrs, reqLoop, forbidLoop); err != nil {
 			return pinnedEntry{}, err
 		}
-		updated := pinnedEntry{addr: existing.addr, requireLoopback: reqLoop, forbidLoopback: forbidLoop}
+		updated := pinnedEntry{addrs: existing.addrs, requireLoopback: reqLoop, forbidLoopback: forbidLoop}
 		st.mu.Lock()
 		st.pinned[hostKey] = updated
 		st.mu.Unlock()
@@ -527,13 +550,13 @@ func (c *WebClient) pinAndCheckHost(
 		if !syntacticLoopback && ip.Is4In6() {
 			return pinnedEntry{}, fmt.Errorf("%w: IPv4-mapped IPv6 record for %s is refused", ErrDisallowedAddress, hostKey)
 		}
-		if err := c.checkAddr(ip, requireLoopback, forbidLoopback); err != nil {
-			return pinnedEntry{}, err
-		}
+	}
+	if err := c.checkAddrs(addrs, requireLoopback, forbidLoopback); err != nil {
+		return pinnedEntry{}, err
 	}
 
 	entry := pinnedEntry{
-		addr:            addrs[0],
+		addrs:           addrs,
 		requireLoopback: requireLoopback,
 		forbidLoopback:  forbidLoopback,
 	}
@@ -717,13 +740,6 @@ func ValidateWebTargetURL(
 	allowPrivate bool,
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error),
 ) (*url.URL, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	u, err := parseStrictWebURL(rawURL)
-	if err != nil {
-		return nil, err
-	}
 	wc := &WebClient{
 		allowLoopback: allowLoopback,
 		allowPrivate:  allowPrivate,
@@ -734,8 +750,20 @@ func ValidateWebTargetURL(
 			return net.DefaultResolver.LookupNetIP(c, "ip", host)
 		}
 	}
+	return wc.CheckURL(ctx, rawURL)
+}
+
+// CheckURL applies the checks that Fetch makes before it connects to rawURL.
+func (c *WebClient) CheckURL(ctx context.Context, rawURL string) (*url.URL, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	u, err := parseStrictWebURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
 	firstLoopback := isSyntacticLoopbackHost(u.Hostname())
-	reqLoopback, err := wc.validateHopURL(u, nil, firstLoopback)
+	reqLoopback, err := c.validateHopURL(u, nil, firstLoopback)
 	if err != nil {
 		return nil, err
 	}
@@ -743,8 +771,8 @@ func ValidateWebTargetURL(
 		firstWasLoopback: firstLoopback,
 		pinned:           make(map[string]pinnedEntry, 1),
 	}
-	forbidLoopback := !firstLoopback && !allowPrivate
-	if _, err := wc.pinAndCheckHost(ctx, st, u.Hostname(), reqLoopback, forbidLoopback); err != nil {
+	forbidLoopback := !firstLoopback && !c.allowPrivate
+	if _, err := c.pinAndCheckHost(ctx, st, u.Hostname(), reqLoopback, forbidLoopback); err != nil {
 		return nil, err
 	}
 	return u, nil

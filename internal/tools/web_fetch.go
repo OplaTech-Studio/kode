@@ -22,6 +22,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/logging"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -140,7 +141,7 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	mediaType := parseMediaTypeLower(resp.ContentType)
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		preview := neutralizeClosingTagCaseInsensitive(
+		preview := textutil.EscapeTag(
 			ui.ClipOneLine(string(resp.Body[:min(len(resp.Body), 512)]), maxWebErrorBodyPreview),
 			"untrusted_web_content")
 		msg := fmt.Sprintf("web_fetch: HTTP %d from %s", resp.StatusCode, safeFinalURL)
@@ -258,7 +259,7 @@ func authorizeWebTarget(
 	}
 
 	wa, ok := approver.(WebApprover)
-	if !ok || wa == nil || !wa.CanAnswer() {
+	if !ok || !ui.CanAsk(ctx, wa) {
 		return &webApprovalRequiredError{domain: domain, reason: HookAskReason(hookAsk, reason)}
 	}
 
@@ -455,30 +456,5 @@ func sanitizeUntrustedTagBlock(raw, tagName string) string {
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "\n")
 	safe := ui.TermSafe(norm)
-	return neutralizeClosingTagCaseInsensitive(safe, tagName)
-}
-
-func neutralizeClosingTagCaseInsensitive(s, tagName string) string {
-	lowerTag := strings.ToLower(tagName)
-	var b strings.Builder
-	b.Grow(len(s))
-	i := 0
-	for i < len(s) {
-		lt := strings.IndexByte(s[i:], '<')
-		if lt < 0 {
-			b.WriteString(s[i:])
-			break
-		}
-		b.WriteString(s[i : i+lt])
-		pos := i + lt
-		rest := s[pos+1:]
-		trimmed := strings.TrimLeft(rest, " \t/")
-		if len(trimmed) >= len(lowerTag) && strings.EqualFold(trimmed[:len(lowerTag)], lowerTag) {
-			b.WriteString("&lt;")
-		} else {
-			b.WriteByte('<')
-		}
-		i = pos + 1
-	}
-	return b.String()
+	return textutil.EscapeTag(safe, tagName)
 }

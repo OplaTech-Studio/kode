@@ -20,6 +20,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 const (
@@ -58,9 +59,16 @@ type SkillSummary struct {
 	Description string `json:"description"`
 }
 
+// UserPrompt is what the user's command line says about the system message.
+type UserPrompt struct {
+	Replace string `json:"replace,omitempty"` // in place of BaseSystemPrompt
+	Append  string `json:"append,omitempty"`
+}
+
 // PrefixOptions configures a one-time Frozen Session Prefix Snapshot capture.
 type PrefixOptions struct {
 	BaseSystemPrompt string
+	UserPrompt       UserPrompt
 	HomeKodeDir      string
 	// UserHomeDir locates the default ~/.kode, which stays protected when
 	// KODE_HOME moves the active kode home elsewhere.
@@ -75,7 +83,8 @@ type PrefixOptions struct {
 	ToolsLoader     func() []llm.ToolSpec `json:"-"`
 	Skills          []SkillSummary
 	SkillsLoader    func() []SkillSummary `json:"-"`
-	// ReadRules keeps out a rule file they deny; nil denies none.
+	// ReadRules keeps out a rule file they deny, and knows the added
+	// directories; nil denies none.
 	ReadRules *Authorizer `json:"-"`
 }
 
@@ -86,14 +95,18 @@ type PrefixSnapshot struct {
 	Tools           []llm.ToolSpec `json:"tools"`
 	ToolSpecsSHA256 string         `json:"tool_specs_sha256"`
 	SystemSHA256    string         `json:"system_sha256"`
+	// UserPrompt is in SystemMessage; it is kept for a rebuild.
+	UserPrompt UserPrompt `json:"user_prompt,omitzero"`
+	// AddedDirs are named in SystemMessage.
+	AddedDirs []string `json:"added_dirs,omitempty"`
 }
 
 // CapturePrefixSnapshot reads global/root rules and pinned MEMORY.md once, sorts tools
 // and auto-skills deterministically by name, and freezes the resulting prefix in memory.
 func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
-	base := strings.TrimSpace(opts.BaseSystemPrompt)
-	if base == "" {
-		base = DefaultSystemPrompt
+	base := cmp.Or(opts.UserPrompt.Replace, strings.TrimSpace(opts.BaseSystemPrompt), DefaultSystemPrompt)
+	if opts.UserPrompt.Append != "" {
+		base += "\n\n" + opts.UserPrompt.Append
 	}
 
 	tools := opts.Tools
@@ -110,11 +123,15 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 	if opts.SkillsLoader != nil {
 		skills = opts.SkillsLoader()
 	}
+	if !hasTool(sortedTools, skillToolName) {
+		skills = nil // nothing could load them
+	}
 	sortedSkills := cloneAndSortSkills(skills)
 
 	var sections []string
 	sections = append(sections, base)
-	if env := environmentSection(cmp.Or(opts.WorkingDir, opts.WorktreeRoot), opts.UserHomeDir); env != "" {
+	addedDirs := opts.ReadRules.AddedDirs()
+	if env := environmentSection(cmp.Or(opts.WorkingDir, opts.WorktreeRoot), opts.UserHomeDir, addedDirs); env != "" {
 		sections = append(sections, env)
 	}
 
@@ -172,6 +189,8 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 	sysSum := sha256.Sum256([]byte(sysContent))
 
 	return PrefixSnapshot{
+		UserPrompt: opts.UserPrompt,
+		AddedDirs:  addedDirs,
 		SystemMessage: llm.Message{
 			Role:    llm.RoleSystem,
 			Content: sysContent,
@@ -184,9 +203,9 @@ func CapturePrefixSnapshot(opts PrefixOptions) (PrefixSnapshot, error) {
 
 // environmentSection tells the model where it runs, so it does not guess
 // paths. It holds only what is fixed for the session (no clock, no git state),
-// keeping the prefix byte-identical across turns. Commands run with zsh
-// whatever the user's login shell is, so that is the shell named.
-func environmentSection(workDir, home string) string {
+// keeping the prefix byte-identical across turns. The shell is the one that
+// runs commands, whatever the user's login shell is.
+func environmentSection(workDir, home string, addedDirs []string) string {
 	if workDir == "" {
 		return ""
 	}
@@ -198,8 +217,13 @@ func environmentSection(workDir, home string) string {
 	if home != "" {
 		b.WriteString("\nHome directory: " + home + " (~)")
 	}
-	b.WriteString("\nPlatform: " + runtime.GOOS + "/" + runtime.GOARCH + "\nShell: zsh\n")
-	b.WriteString("Tool paths are relative to the working directory; the workspace is confined to it (access outside may need approval).\n</environment>")
+	b.WriteString("\nPlatform: " + runtime.GOOS + "/" + runtime.GOARCH + "\nShell: " + procgroup.DefaultShell().Name + "\n")
+	b.WriteString("Tool paths are relative to the working directory; the workspace is confined to it (access outside may need approval).\n")
+	if len(addedDirs) > 0 {
+		b.WriteString("The user added these directories to it: " + strings.Join(addedDirs, ", ") +
+			". Name their files by absolute path, and pass one as path to search it.\n")
+	}
+	b.WriteString("</environment>")
 	return b.String()
 }
 

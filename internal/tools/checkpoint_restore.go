@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,12 +33,12 @@ type RestoreFilePlan struct {
 	Restorable bool
 	Reason     string
 
-	cleanRel           string
-	trackerKey         string
-	preBytes           []byte
-	preMode            os.FileMode
-	expectedDiskExists bool
-	expectedDiskSHA256 string
+	cleanRel     string
+	trackerKey   string
+	preBytes     []byte
+	preMode      os.FileMode
+	expectedDisk string // the fileState the plan was made for
+	movedGroup   string // the same for files that moves connect, see blockMovedTogether
 }
 
 // RestorePlan holds the computed file restoration plan back to before FromTurn.
@@ -206,7 +207,46 @@ func (r *Registry) PlanRestore(sessionID string, fromTurn int) (RestorePlan, err
 			plan.Files = append(plan.Files, fp)
 		}
 	}
+	blockMovedTogether(plan.Files, chains)
 	return plan, nil
+}
+
+// blockMovedTogether keeps a rewind from losing a moved file: it removes the
+// file from where it went only if it can put it back where it was. Files that
+// moves connect are restored together or not at all.
+func blockMovedTogether(files []RestoreFilePlan, chains map[string][]loadedChainEntry) {
+	joined := make(map[string]string)
+	group := func(p string) string {
+		for joined[p] != "" {
+			p = joined[p]
+		}
+		return p
+	}
+	for to, chain := range chains {
+		for _, link := range chain {
+			for _, from := range link.entry.MovedFrom {
+				if a, b := group(from), group(to); a != b {
+					joined[a] = b
+				}
+			}
+		}
+	}
+	lost := make(map[string]string)
+	for i := range files {
+		files[i].movedGroup = group(files[i].RelPath)
+		if !files[i].Restorable {
+			lost[files[i].movedGroup] = files[i].RelPath
+		}
+	}
+	for i := range files {
+		if first := lost[files[i].movedGroup]; files[i].Restorable && first != "" {
+			files[i].Restorable, files[i].Reason = false, movedTogetherReason(first)
+		}
+	}
+}
+
+func movedTogetherReason(other string) string {
+	return "moved from or to " + other + ", which is not restorable"
 }
 
 func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedChainEntry) (RestoreFilePlan, bool) {
@@ -231,21 +271,7 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 	latest := chain[len(chain)-1]
 
 	// 2. Check whether the earliest pre-image is available.
-	switch earliest.entry.PreState {
-	case CheckpointPreEvicted:
-		fp.Reason = "checkpoint evicted (session size limit)"
-		return fp, true
-	case CheckpointPreSkippedLarge:
-		fp.Reason = "file exceeded checkpoint size limit"
-		return fp, true
-	case CheckpointPrePresent:
-		if earliest.blobErr != "" {
-			fp.Reason = earliest.blobErr
-			return fp, true
-		}
-	case CheckpointPreAbsent:
-	default:
-		fp.Reason = "unknown checkpoint state"
+	if fp.Reason = earliest.missing(); fp.Reason != "" {
 		return fp, true
 	}
 
@@ -256,31 +282,23 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 	}
 
 	// 4. Read current workspace file and compare against kode's last recorded PostSHA256.
-	diskBytes, diskPerm, diskExists, readOut := readWorkspaceFileForWrite(s.wsRoot, cleanRel)
+	diskBytes, diskPerm, diskExists, readOut := s.readForWrite(cleanRel)
 	if readOut != nil {
 		fp.Reason = readOut.Content
 		return fp, true
 	}
-	diskSHA := ""
-	if diskExists {
-		diskSHA = sha256Hex(diskBytes)
-	}
-
 	if earliest.entry.PreState == CheckpointPreAbsent && !diskExists {
 		// Already absent on disk; nothing to remove.
 		return fp, false
 	}
-	if !diskExists {
-		fp.Reason = "deleted outside kode's file tools"
-		return fp, true
-	}
-	if latest.entry.PostSHA256 == "" || diskSHA != latest.entry.PostSHA256 {
+	fp.expectedDisk = fileState(diskBytes, diskExists)
+	if fp.expectedDisk != latest.entry.PostSHA256 {
 		fp.Reason = "modified outside kode's file tools"
+		if !diskExists {
+			fp.Reason = "deleted outside kode's file tools"
+		}
 		return fp, true
 	}
-
-	fp.expectedDiskExists = true
-	fp.expectedDiskSHA256 = diskSHA
 
 	if earliest.entry.PreState == CheckpointPreAbsent {
 		fp.Action = RestoreActionDelete
@@ -293,13 +311,15 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 	if wantPerm == 0 {
 		wantPerm = 0o644
 	}
-	sameBytes := bytes.Equal(diskBytes, earliest.preBytes)
-	sameMode := diskPerm.Perm() == wantPerm
-	if sameBytes && sameMode {
+	sameMode := !diskExists || diskPerm.Perm() == wantPerm
+	if diskExists && sameMode && bytes.Equal(diskBytes, earliest.preBytes) {
 		return fp, false
 	}
 
 	fp.Action = RestoreActionUpdate
+	if !diskExists {
+		fp.Action = RestoreActionCreate
+	}
 	fp.Added, fp.Removed = countLineDelta(string(diskBytes), string(earliest.preBytes))
 	if !sameMode {
 		fp.ModeChange = fmt.Sprintf("%04o -> %04o", diskPerm.Perm(), wantPerm)
@@ -308,6 +328,21 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 	fp.preMode = wantPerm
 	fp.Restorable = true
 	return fp, true
+}
+
+// missing says why the content before the change is not known, or "".
+func (e loadedChainEntry) missing() string {
+	switch e.entry.PreState {
+	case CheckpointPreEvicted:
+		return "checkpoint evicted (session size limit)"
+	case CheckpointPreSkippedLarge:
+		return "file exceeded checkpoint size limit"
+	case CheckpointPrePresent:
+		return e.blobErr
+	case CheckpointPreAbsent:
+		return ""
+	}
+	return "unknown checkpoint state"
 }
 
 // chainBroken reports whether anything but kode's file tools changed the file
@@ -321,7 +356,8 @@ func chainBroken(chain []loadedChainEntry) bool {
 			continue
 		}
 		prev := chain[k-1].entry
-		if prev.PostSHA256 == "" || link.entry.PreState == CheckpointPreAbsent ||
+		if prev.PostSHA256 == "" ||
+			(link.entry.PreState == CheckpointPreAbsent) != (prev.PostSHA256 == fileAbsent) ||
 			(link.entry.PreSHA256 != "" && link.entry.PreSHA256 != prev.PostSHA256) {
 			return true
 		}
@@ -330,13 +366,18 @@ func chainBroken(chain []loadedChainEntry) bool {
 }
 
 func (s *sharedFSState) checkRestoreTargetSafety(cleanRel string) string {
-	if cleanRel == "" || cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
+	name, ok := s.fileName(cleanRel)
+	if !ok && filepath.IsAbs(cleanRel) {
+		return "its directory is not added to this session (--add-dir)"
+	}
+	if !ok || name != cleanRel || s.isWholeDir(name) {
 		return "path escapes workspace root"
 	}
 	if denied := s.checkWritable(cleanRel); denied != nil {
 		return denied.Content
 	}
-	segments := strings.Split(cleanRel, string(filepath.Separator))
+	root, below := s.at(cleanRel)
+	segments := strings.Split(below, string(filepath.Separator))
 	cur := ""
 	for i, seg := range segments {
 		if seg == "" || seg == "." {
@@ -348,7 +389,7 @@ func (s *sharedFSState) checkRestoreTargetSafety(cleanRel string) string {
 			cur = cur + string(filepath.Separator) + seg
 		}
 		isLast := i == len(segments)-1
-		linfo, err := s.wsRoot.Lstat(cur)
+		linfo, err := root.Lstat(cur)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -382,7 +423,13 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 	st := r.fsState
 	var appliedPaths []string
 
-	for _, fp := range plan.Files {
+	// A moved file is put back before it is removed from where it went.
+	files := slices.Clone(plan.Files)
+	slices.SortStableFunc(files, func(a, b RestoreFilePlan) int {
+		return cmp.Compare(removalLast(a), removalLast(b))
+	})
+	skippedGroups := make(map[string]string)
+	for _, fp := range files {
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
@@ -390,15 +437,21 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 			out.Skipped = append(out.Skipped, fp)
 			continue
 		}
-		skipReason, err := st.applySingleFileRestore(ctx, fp)
-		if err != nil {
-			return out, err
+		var skipReason string
+		if first := skippedGroups[fp.movedGroup]; first != "" {
+			skipReason = movedTogetherReason(first)
+		} else {
+			var err error
+			if skipReason, err = st.applySingleFileRestore(ctx, fp); err != nil {
+				return out, err
+			}
 		}
 		if skipReason != "" {
 			skipped := fp
 			skipped.Restorable = false
 			skipped.Reason = skipReason
 			out.Skipped = append(out.Skipped, skipped)
+			skippedGroups[fp.movedGroup] = fp.RelPath
 			continue
 		}
 		if st.defaultTracker != nil {
@@ -422,28 +475,29 @@ func (r *Registry) ExecuteRestore(ctx context.Context, plan RestorePlan, clearTu
 	return out, nil
 }
 
-func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFilePlan) (skipReason string, err error) {
-	unlockPath := s.pathLocks.Lock(fp.trackerKey)
-	defer unlockPath()
-
-	unlockFlock, flockErr := acquireRepoFlock(ctx, s.ws.WriteLockPath)
-	if flockErr != nil {
-		return "", flockErr
+func removalLast(fp RestoreFilePlan) int {
+	if fp.Action == RestoreActionDelete {
+		return 1
 	}
-	defer unlockFlock()
+	return 0
+}
+
+func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFilePlan) (skipReason string, err error) {
+	unlock, lockErr := s.lockForChange(ctx, fp.trackerKey)
+	if lockErr != nil {
+		return "", lockErr
+	}
+	defer unlock()
 
 	if reason := s.checkRestoreTargetSafety(fp.cleanRel); reason != "" {
 		return reason, nil
 	}
 
-	diskBytes, _, diskExists, readOut := readWorkspaceFileForWrite(s.wsRoot, fp.cleanRel)
+	diskBytes, _, diskExists, readOut := s.readForWrite(fp.cleanRel)
 	if readOut != nil {
 		return readOut.Content, nil
 	}
-	if diskExists != fp.expectedDiskExists {
-		return "modified outside kode's file tools", nil
-	}
-	if diskExists && sha256Hex(diskBytes) != fp.expectedDiskSHA256 {
+	if fileState(diskBytes, diskExists) != fp.expectedDisk {
 		return "modified outside kode's file tools", nil
 	}
 
@@ -451,7 +505,8 @@ func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFi
 	// write, so a parent swapped for a symlink after the checks above is
 	// refused instead of redirecting the write.
 	create := fp.Action != RestoreActionDelete && !diskExists
-	parent, pErr := openRestoreParent(s.wsRoot, filepath.Dir(fp.cleanRel), create)
+	root, below := s.at(fp.cleanRel)
+	parent, pErr := openRestoreParent(root, filepath.Dir(below), create)
 	if pErr != nil {
 		if fp.Action == RestoreActionDelete && errors.Is(pErr, fs.ErrNotExist) {
 			return "", nil

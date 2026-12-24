@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -88,23 +89,6 @@ type ServerStatus struct {
 	Error string
 }
 
-// QueryAction identifies an lsp_query operation.
-type QueryAction string
-
-const (
-	QueryDefinition  QueryAction = "definition"
-	QueryReferences  QueryAction = "references"
-	QueryDiagnostics QueryAction = "diagnostics"
-)
-
-// QueryRequest specifies a 1-based workspace LSP query.
-type QueryRequest struct {
-	Action QueryAction
-	Path   string
-	Line   int
-	Column int
-}
-
 // ManagerOptions configures an opportunistic workspace LSP Manager.
 type ManagerOptions struct {
 	Config        config.Config
@@ -120,9 +104,9 @@ type ManagerOptions struct {
 	// repository code. Nil means no one can answer: such servers are skipped
 	// with one hint per language.
 	Approver Approver
-	// DisabledReason, when set, keeps every server off for this manager and is
-	// what lsp_query reports (for example inside a task worktree).
-	DisabledReason string
+	// MainWorktree is the checkout Workspace is a task worktree of. No server is
+	// taken from it either. Empty: Workspace's own.
+	MainWorktree string
 }
 
 type serverState uint8
@@ -175,6 +159,8 @@ type Manager struct {
 	wsRoot        *os.Root
 	canonWorktree string
 	guards        []*pathguard.Guard
+	untrusted     []*pathguard.Guard // of the directories no server is taken from
+	catalog       []languageEntry
 	lookPath      func(string) (string, error)
 	starter       Starter
 	diagWait      time.Duration
@@ -249,12 +235,53 @@ var languageCatalog = []languageEntry{
 	},
 }
 
+// catalogFor returns the built-in languages and the user's servers. A server
+// of the user's needs trust whatever it is: kode does not know what it runs.
+func catalogFor(servers map[string]config.LSPServerConfig) []languageEntry {
+	var out []languageEntry
+	taken := map[string]bool{}
+	for _, name := range slices.Sorted(maps.Keys(servers)) {
+		s := servers[name]
+		spec := ServerSpec{Language: name, LanguageID: cmp.Or(s.LanguageID, name), Binary: s.Command, Args: s.Args}
+		if s.InitOptions != nil {
+			spec.InitOptions = s.InitOptions
+		}
+		for _, ext := range s.Extensions {
+			taken[ext] = true
+		}
+		out = append(out, languageEntry{
+			language: name, extensions: s.Extensions, projectFiles: s.ProjectFiles,
+			needsTrust: true, candidates: []ServerSpec{spec},
+		})
+	}
+	for _, entry := range languageCatalog {
+		if _, replaced := servers[entry.language]; replaced {
+			continue
+		}
+		entry.extensions = slices.DeleteFunc(slices.Clone(entry.extensions), func(ext string) bool { return taken[ext] })
+		if len(entry.extensions) > 0 {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// entry returns the language named lang, which came from m.classify.
+func (m *Manager) entry(lang string) languageEntry {
+	i := slices.IndexFunc(m.catalog, func(e languageEntry) bool { return e.language == lang })
+	return m.catalog[i]
+}
+
 // NewManager constructs an opportunistic LSP Manager without spawning subprocesses at startup.
 func NewManager(opts ManagerOptions) (*Manager, error) {
 	if opts.WorkspaceRoot == nil {
 		return nil, errors.New("lsp: WorkspaceRoot (*os.Root) is required")
 	}
 	guards, err := pathguard.NewGuards(opts.Workspace.WorktreeRoot, opts.Workspace.HomeDir, opts.Workspace.UserHomeDir)
+	if err != nil {
+		return nil, fmt.Errorf("lsp: %w", err)
+	}
+	untrusted, err := pathguard.NewEach(opts.Workspace.HomeDir, append(slices.Clone(opts.Workspace.AddedDirs), opts.Workspace.WorktreeRoot, opts.MainWorktree)...)
 	if err != nil {
 		return nil, fmt.Errorf("lsp: %w", err)
 	}
@@ -274,8 +301,8 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		canonWT = resolved
 	}
 
-	disabled := opts.DisabledReason
-	if disabled == "" && !opts.Config.LSP.Enabled {
+	disabled := ""
+	if !opts.Config.LSP.Enabled {
 		disabled = "language servers are disabled (lsp.enabled is false in ~/.kode/config.yaml)"
 	}
 	return &Manager{
@@ -285,6 +312,8 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 		wsRoot:        opts.WorkspaceRoot,
 		canonWorktree: canonWT,
 		guards:        guards,
+		untrusted:     untrusted,
+		catalog:       catalogFor(opts.Config.LSP.Servers),
 		lookPath:      lookFn,
 		starter:       startFn,
 		diagWait:      waitDur,
@@ -309,7 +338,7 @@ func (m *Manager) PostEditDiagnostics(ctx context.Context, relPath string, forma
 		return "", 0, nil
 	}
 	slashRel := filepath.ToSlash(filepath.Clean(relPath))
-	lang, langID, ok := classifyExtension(slashRel)
+	lang, langID, ok := m.classify(slashRel)
 	if !ok {
 		return "", 0, nil
 	}
@@ -355,98 +384,6 @@ func (m *Manager) pendingNote(binName string) string {
 	return fmt.Sprintf("lsp diagnostics pending (%s slower than %s)", binName, m.diagWait)
 }
 
-// Query executes definition, references, or diagnostics on a confined workspace file.
-func (m *Manager) Query(ctx context.Context, req QueryRequest) (string, error) {
-	if m == nil {
-		return "", errors.New("lsp manager is not initialized")
-	}
-	relOS, slashRel, err := m.resolveConfinedPath(req.Path)
-	if err != nil {
-		return "", err
-	}
-	lang, langID, ok := classifyExtension(slashRel)
-	if !ok {
-		return "", fmt.Errorf("no LSP support registered for %s", slashRel)
-	}
-	initial, err := readTextViaRoot(m.wsRoot, relOS, slashRel)
-	if err != nil {
-		return "", err
-	}
-	// Bad arguments fail before a server is started for them.
-	switch req.Action {
-	case QueryDiagnostics:
-	case QueryDefinition, QueryReferences:
-		if _, err := toLSPPosition(initial, req.Line, req.Column); err != nil {
-			return "", err
-		}
-	default:
-		return "", fmt.Errorf("unknown lsp_query action %q (want definition, references, or diagnostics)", req.Action)
-	}
-
-	client, binName, err := m.getOrStart(ctx, lang)
-	if err != nil {
-		if ue, ok := errors.AsType[*unavailableError](err); ok {
-			return ue.msg, nil
-		}
-		return "", err
-	}
-
-	opCtx, cancel := context.WithTimeout(ctx, m.callWait)
-	defer cancel()
-	uri := m.fileURI(slashRel)
-	if err := m.syncDisk(opCtx, client, lang, uri); err != nil {
-		return "", fmt.Errorf("lsp: tell %s which files changed on disk: %w", binName, err)
-	}
-	// Read and send under the document lock, so the server never receives
-	// older content than a concurrent post-edit sync already sent.
-	unlock, err := m.lockDoc(opCtx, uri)
-	if err != nil {
-		return "", err
-	}
-	content, err := readTextViaRoot(m.wsRoot, relOS, slashRel)
-	if err != nil {
-		unlock()
-		return "", err
-	}
-	ticket, _, err := client.syncDocument(opCtx, uri, langID, content)
-	unlock()
-	if err != nil {
-		return "", fmt.Errorf("lsp sync %s: %w", slashRel, err)
-	}
-
-	if req.Action == QueryDiagnostics {
-		// Unchanged content was not resent, but its diagnostics may still be
-		// on the way (a post-edit wait that timed out); waitDiagnostics returns
-		// at once when they are already here.
-		diags, have := client.waitDiagnostics(opCtx, uri, ticket, m.diagWait)
-		if !have {
-			return m.pendingNote(binName), nil
-		}
-		if formatted, _ := formatPostEditDiagnostics(binName, slashRel, diags); formatted != "" {
-			return formatted, nil
-		}
-		return fmt.Sprintf("lsp (%s): 0 diagnostics in %s", binName, slashRel), nil
-	}
-
-	pos, err := toLSPPosition(content, req.Line, req.Column)
-	if err != nil {
-		return "", err
-	}
-	var locs []Location
-	if req.Action == QueryDefinition {
-		locs, err = client.Definition(opCtx, uri, pos)
-	} else {
-		locs, err = client.References(opCtx, uri, pos)
-	}
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			return "", fmt.Errorf("%s did not answer %s within %s", binName, req.Action, m.callWait)
-		}
-		return "", err
-	}
-	return m.formatLocations(string(req.Action), slashRel, req.Line, req.Column, locs), nil
-}
-
 // Status reports installed and currently running language servers for /lsp.
 // It never waits for a server that is starting.
 func (m *Manager) Status() []ServerStatus {
@@ -467,8 +404,8 @@ func (m *Manager) Status() []ServerStatus {
 	}
 	m.mu.Unlock()
 
-	out := make([]ServerStatus, 0, len(languageCatalog))
-	for _, entry := range languageCatalog {
+	out := make([]ServerStatus, 0, len(m.catalog))
+	for _, entry := range m.catalog {
 		st := ServerStatus{
 			Language: entry.language,
 			Binary:   entry.candidates[0].Binary,
@@ -643,13 +580,18 @@ func (m *Manager) getOrStart(ctx context.Context, lang string) (*Client, string,
 // returns nil once the slot is no longer empty (claimed here or elsewhere).
 func (m *Manager) startServer(ctx context.Context, lang string) error {
 	found := m.findSafeBinary(lang)
+	entry := m.entry(lang)
 	if !found.found {
+		var names []string
+		for _, cand := range entry.candidates {
+			names = append(names, cand.Binary)
+		}
 		m.hintOnce("missing/"+lang, fmt.Sprintf("hint: no %s language server in PATH (%s); proceeding without LSP diagnostics",
-			lang, strings.Join(candidateNames(lang), "/")))
+			lang, strings.Join(names, "/")))
 		return &unavailableError{fmt.Sprintf("no language server installed in PATH for %s (expected one of: %s)",
-			lang, strings.Join(candidateNames(lang), ", "))}
+			lang, strings.Join(names, ", "))}
 	}
-	if needsTrust(lang) {
+	if entry.needsTrust {
 		if err := m.ensureTrusted(ctx, lang, found); err != nil {
 			return err
 		}
@@ -746,7 +688,10 @@ func (m *Manager) ensureTrusted(ctx context.Context, lang string, found binaryLo
 			return nil
 		}
 	}
-	if m.approver == nil || !m.approver.CanAnswer() {
+	if !ui.CanAsk(ctx, m.approver) {
+		if m.approver != nil && m.approver.CanAnswer() {
+			return untrusted // for a background task; the main agent can still ask
+		}
 		m.trust = trustRefused
 		m.hintOnce("untrusted/"+lang, "hint: "+untrusted.msg+" (trust it once from an interactive session)")
 		return untrusted
@@ -802,15 +747,6 @@ func (m *Manager) lockDoc(ctx context.Context, uri string) (func(), error) {
 	}
 }
 
-func needsTrust(lang string) bool {
-	for _, entry := range languageCatalog {
-		if entry.language == lang {
-			return entry.needsTrust
-		}
-	}
-	return true
-}
-
 // findSafeBinary resolves the first installed server for lang that lies
 // outside the untrusted worktree (defeating '.' in PATH trojans), caching the
 // answer, found or not, until Restart. It returns the path LookPath gave, so
@@ -825,25 +761,19 @@ func (m *Manager) findSafeBinary(lang string) binaryLookup {
 	}
 
 	var result binaryLookup
-	for _, entry := range languageCatalog {
-		if entry.language != lang {
+	for _, cand := range m.entry(lang).candidates {
+		resolved, err := m.lookPath(cand.Binary)
+		if err != nil || strings.TrimSpace(resolved) == "" {
 			continue
 		}
-		for _, cand := range entry.candidates {
-			resolved, err := m.lookPath(cand.Binary)
-			if err != nil || strings.TrimSpace(resolved) == "" {
-				continue
-			}
-			absBin, absErr := filepath.Abs(resolved)
-			if absErr != nil {
-				continue
-			}
-			if m.insideWorktree(filepath.Dir(absBin)) || m.insideWorktree(absBin) {
-				continue
-			}
-			result = binaryLookup{spec: cand, path: absBin, found: true}
-			break
+		absBin, absErr := filepath.Abs(resolved)
+		if absErr != nil {
+			continue
 		}
+		if m.insideWorktree(filepath.Dir(absBin)) || m.insideWorktree(absBin) {
+			continue
+		}
+		result = binaryLookup{spec: cand, path: absBin, found: true}
 		break
 	}
 
@@ -853,12 +783,17 @@ func (m *Manager) findSafeBinary(lang string) binaryLookup {
 	return result
 }
 
-// insideWorktree reports whether p resolves inside the worktree by file
-// identity; an unresolvable path counts as inside, failing closed.
+// insideWorktree reports whether p resolves, by file identity, inside a
+// directory that agents or the repository write: the worktree, the checkout it
+// is a task worktree of, or an added one. An unresolvable path counts as inside,
+// failing closed.
 func (m *Manager) insideWorktree(p string) bool {
-	loc, err := m.guards[0].Locate(p)
-	return err != nil || loc.InWorktree
+	return slices.ContainsFunc(m.untrusted, func(g *pathguard.Guard) bool {
+		loc, err := g.Locate(p)
+		return err != nil || loc.InWorktree
+	})
 }
+
 func (m *Manager) resolveConfinedPath(rawPath string) (relOS string, slashRel string, err error) {
 	trimmed := strings.TrimSpace(rawPath)
 	if trimmed == "" {
@@ -893,38 +828,6 @@ func (m *Manager) resolveConfinedPath(rawPath string) (relOS string, slashRel st
 		return "", "", errors.New("access to protected path (~/.kode or outside workspace) is blocked")
 	}
 	return cleaned, slash, nil
-}
-
-func (m *Manager) formatLocations(kind, slashRel string, line, col int, locs []Location) string {
-	if len(locs) == 0 {
-		return fmt.Sprintf("lsp %s for %s:%d:%d: no locations found", kind, slashRel, line, col)
-	}
-	shown := locs[:min(len(locs), maxLocationsShown)]
-	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "lsp %s for %s:%d:%d (%d results):", kind, slashRel, line, col, len(locs))
-	for _, loc := range shown {
-		displayPath := loc.URI
-		if fsPath, ok := URIToPath(loc.URI); ok {
-			canon := filepath.Clean(fsPath)
-			if eval, err := filepath.EvalSymlinks(canon); err == nil {
-				canon = eval
-			}
-			if rel, ok := pathguard.LexicalRel(m.canonWorktree, canon); ok {
-				displayPath = filepath.ToSlash(rel)
-			} else {
-				displayPath = filepath.ToSlash(fsPath)
-			}
-		}
-		_, _ = fmt.Fprintf(&b, "\n  %s:%d:%d",
-			sanitizeOneLine(displayPath),
-			loc.Range.Start.Line+1,
-			loc.Range.Start.Character+1,
-		)
-	}
-	if len(locs) > len(shown) {
-		_, _ = fmt.Fprintf(&b, "\n  ... (%d more locations omitted)", len(locs)-len(shown))
-	}
-	return b.String()
 }
 
 // formatPostEditDiagnostics lists error and warning diagnostics and returns
@@ -1007,11 +910,15 @@ func toLSPPosition(content string, line1, col1 int) (Position, error) {
 	}, nil
 }
 
-func classifyExtension(slashPath string) (language string, languageID string, ok bool) {
+// classify returns the language of a file and the languageId to open it with.
+func (m *Manager) classify(slashPath string) (language string, languageID string, ok bool) {
 	ext := strings.ToLower(path.Ext(slashPath))
-	for _, entry := range languageCatalog {
+	for _, entry := range m.catalog {
 		if slices.Contains(entry.extensions, ext) {
 			langID := entry.candidates[0].LanguageID
+			if langID != "typescript" {
+				return entry.language, langID, true
+			}
 			switch ext {
 			case ".tsx":
 				langID = "typescriptreact"
@@ -1024,19 +931,6 @@ func classifyExtension(slashPath string) (language string, languageID string, ok
 		}
 	}
 	return "", "", false
-}
-
-func candidateNames(lang string) []string {
-	for _, entry := range languageCatalog {
-		if entry.language == lang {
-			names := make([]string, len(entry.candidates))
-			for i, c := range entry.candidates {
-				names[i] = c.Binary
-			}
-			return names
-		}
-	}
-	return nil
 }
 
 func readTextViaRoot(root *os.Root, relOS, display string) (string, error) {
@@ -1071,16 +965,17 @@ func readTextViaRoot(root *os.Root, relOS, display string) (string, error) {
 }
 
 func sanitizeOneLine(s string) string {
-	mapped := strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' || r == '\t' {
-			return ' '
-		}
-		if unicode.IsControl(r) {
+	return strings.Join(strings.Fields(printable(s)), " ")
+}
+
+// printable drops the control characters of s but line breaks and tabs.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return -1
 		}
 		return r
-	}, s)
-	return strings.Join(strings.Fields(mapped), " ")
+	}, strings.ReplaceAll(s, "\r", "\n"))
 }
 
 type procTransport struct {

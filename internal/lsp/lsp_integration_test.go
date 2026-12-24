@@ -21,15 +21,15 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-func needGopls(t *testing.T) {
+func needServer(t *testing.T, binary string) {
 	t.Helper()
-	if _, err := exec.LookPath("gopls"); err != nil {
-		t.Skip("gopls not found in PATH")
+	if _, err := exec.LookPath(binary); err != nil {
+		t.Skip(binary + " not found in PATH")
 	}
 }
 
 func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
-	needGopls(t)
+	needServer(t, "gopls")
 
 	base := t.TempDir()
 	repoDir := filepath.Join(base, "repo")
@@ -104,7 +104,7 @@ func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = reg.Close() })
-	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr, nil)); err != nil {
+	if err := reg.RegisterProvider(context.Background(), lsp.NewProvider(mgr, nil, reg.ChangeFiles)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -175,9 +175,7 @@ func TestIntegrationRealGoplsDiagnosticsAndDefinition(t *testing.T) {
 // a repository rust-analyzer.toml must not turn build scripts, proc macros or
 // cargo check back on.
 func TestIntegrationTrustedRustAnalyzerNeverRunsBuildScripts(t *testing.T) {
-	if _, err := exec.LookPath("rust-analyzer"); err != nil {
-		t.Skip("rust-analyzer not found in PATH")
-	}
+	needServer(t, "rust-analyzer")
 	const enableAll = "checkOnSave = true\n\n[cargo.buildScripts]\nenable = true\n\n[procMacro]\nenable = true\n"
 	for name, extra := range map[string]map[string]string{
 		"plain crate":                   nil,
@@ -266,6 +264,157 @@ func runTrustedRustAnalyzer(t *testing.T, base string, files map[string]string) 
 	time.Sleep(10 * time.Second)
 }
 
+// realServers is a trusted workspace of files and the tools of its real
+// language servers.
+func realServers(t *testing.T, cfg config.Config, files map[string]string) (*lspTestEnv, *tools.Registry) {
+	t.Helper()
+	env := &lspTestEnv{ws: newLSPWorkspace(t)}
+	for rel, content := range files {
+		env.writeFile(t, rel, content)
+	}
+	root, err := os.OpenRoot(env.ws.WorktreeRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	env.mgr, err = lsp.NewManager(lsp.ManagerOptions{
+		Config: cfg, Workspace: env.ws, WorkspaceRoot: root,
+		DiagWait: 10 * time.Second, CallWait: 30 * time.Second, Approver: trustingApprover{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.mgr.Close() })
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Config: cfg.Permissions, WorktreeRoot: env.ws.WorktreeRoot, HomeKodeDir: env.ws.HomeDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{Config: cfg, Workspace: env.ws, WorkspaceRoot: root, Authorizer: auth})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	if err := reg.RegisterProvider(t.Context(), lsp.NewProvider(env.mgr, auth, reg.ChangeFiles)); err != nil {
+		t.Fatal(err)
+	}
+	return env, reg
+}
+
+func TestIntegrationRealGoplsAnswersEveryQuery(t *testing.T) {
+	needServer(t, "gopls")
+	cfg := config.DefaultConfig()
+	cfg.Permissions.DenyPaths = []string{"secret/"}
+	_, reg := realServers(t, cfg, map[string]string{
+		"go.mod":           "module example.com/demo\n\ngo 1.24\n",
+		"secret/secret.go": "package secret\n\n// Key opens the door.\nconst Key = \"hunter2\"\n",
+		"shape.go": `package demo
+
+import "example.com/demo/secret"
+
+// Shape has an area.
+type Shape interface {
+	Area() float64
+}
+
+// Square is a Shape.
+type Square struct{ side float64 }
+
+func (s Square) Area() float64 { return mul(s.side, s.side) }
+
+func mul(a, b float64) float64 { return a * b }
+
+const door = secret.Key
+`,
+	})
+	for _, tc := range []struct {
+		query  string
+		want   []string
+		absent string
+	}{
+		{`"action":"definition","line":13,"column":41`, []string{"shape.go:15:6"}, ""},
+		{`"action":"references","line":15,"column":6`, []string{"(2 results)", "shape.go:13:41", "shape.go:15:6"}, ""},
+		{`"action":"implementation","line":6,"column":6`, []string{"shape.go:11:6"}, ""},
+		{`"action":"hover","line":13,"column":9`, []string{"type Square struct", "Square is a Shape."}, ""},
+		{`"action":"hover","line":17,"column":21`, []string{"the permission rules hide"}, "hunter2"},
+		{`"action":"call_hierarchy","line":15,"column":6`, []string{"mul is called by (1)", "shape.go:13:41", "Area", "mul calls nothing"}, ""},
+		{`"action":"document_symbol"`, []string{"6:6 interface Shape", "11:6 struct Square", "13:17 method (Square).Area", "15:6 function mul"}, ""},
+		{`"action":"workspace_symbol","query":"Square"`, []string{"shape.go:11:6 struct Square"}, ""},
+		{`"action":"workspace_symbol","query":"Key"`, []string{"no symbol matches"}, "secret.go"},
+	} {
+		out, err := reg.Execute(t.Context(), "lsp_query", json.RawMessage(`{"path":"shape.go",`+tc.query+`}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(out.Content, want) {
+				t.Errorf("%s: no %q in:\n%s", tc.query, want, out.Content)
+			}
+		}
+		if tc.absent != "" && strings.Contains(out.Content, tc.absent) {
+			t.Errorf("%s shows %q:\n%s", tc.query, tc.absent, out.Content)
+		}
+	}
+}
+
+func TestIntegrationRealGoplsRenamesAndFixes(t *testing.T) {
+	needServer(t, "gopls")
+	cfg := config.DefaultConfig()
+	cfg.Permissions.DefaultMode = "acceptEdits"
+	env, reg := realServers(t, cfg, map[string]string{
+		"go.mod":    "module example.com/demo\n\ngo 1.24\n",
+		"a.go":      "package demo\n\nfunc Helper(x int) int { return x }\n\ntype T struct{ A int }\n\nvar v = T{}\n\nfunc g() { println(\"é𝄞\", Helper(1)); /* 𝄞 */ Helper(2) }\n",
+		"b/b.go":    "package b\n\nimport \"example.com/demo\"\n\nvar X = demo.Helper(3)\n",
+		"a_test.go": "package demo\n\nimport \"testing\"\n\nfunc TestHelper(t *testing.T) { Helper(4) }\n",
+	})
+	callTool(t, reg, "read_file", map[string]any{"path": "a.go"})
+	// The second call on the line, after characters of two and four bytes.
+	if out := callTool(t, reg, "lsp_edit", map[string]any{"action": "rename", "path": "a.go", "line": 9, "column": 48, "new_name": "Assist"}); out.IsError {
+		t.Fatal(out.Content)
+	}
+	for rel, want := range map[string]string{
+		"a.go":      "func g() { println(\"é𝄞\", Assist(1)); /* 𝄞 */ Assist(2) }",
+		"b/b.go":    "demo.Assist(3)",
+		"a_test.go": "Assist(4)",
+	} {
+		if got := env.readFile(t, rel); !strings.Contains(got, want) || strings.Contains(got, "Helper(") && rel != "a_test.go" {
+			t.Errorf("%s after the rename:\n%s", rel, got)
+		}
+	}
+	if out := callTool(t, reg, "lsp_query", map[string]any{"action": "code_action", "path": "a.go", "line": 7, "column": 10}); !strings.Contains(out.Content, `"Fill T"`) {
+		t.Errorf("code actions: %s", out.Content)
+	}
+	if out := callTool(t, reg, "lsp_edit", map[string]any{"action": "code_action", "path": "a.go", "line": 7, "column": 10, "title": "Fill T"}); out.IsError {
+		t.Error(out.Content)
+	}
+	if got := env.readFile(t, "a.go"); !strings.Contains(got, "var v = T{\n\tA: 0,\n}\n") {
+		t.Errorf("a.go after the action:\n%s", got)
+	}
+	if out := callTool(t, reg, "lsp_edit", map[string]any{"action": "rename", "path": "a.go", "line": 3, "column": 6, "new_name": "1st"}); !out.IsError || !strings.Contains(out.Content, "1st") {
+		t.Errorf("a name that is none: %+v", out)
+	}
+}
+
+func TestIntegrationClangdFromTheUsersConfig(t *testing.T) {
+	needServer(t, "clangd")
+	cfg := config.DefaultConfig()
+	cfg.LSP.Servers = map[string]config.LSPServerConfig{"c": {Command: "clangd", Extensions: []string{".c", ".h"}}}
+	env, reg := realServers(t, cfg, map[string]string{
+		"add.h":  "int add(int a, int b);\n",
+		"main.c": "#include \"add.h\"\n\nint main(void) {\n  return add(1, 2);\n}\n",
+	})
+	out, err := reg.Execute(t.Context(), "lsp_query", json.RawMessage(`{"action":"definition","path":"main.c","line":4,"column":10}`))
+	if err != nil || !strings.Contains(out.Content, "add.h:1:5") {
+		t.Errorf("definition of add = (%q, %v), want add.h:1:5", out.Content, err)
+	}
+	broken := "int main(void) {\n  return undeclared;\n}\n"
+	env.writeFile(t, "main.c", broken)
+	if diag, n, err := env.mgr.PostEditDiagnostics(t.Context(), "main.c", broken); err != nil || n != 1 {
+		t.Errorf("diagnostics = (%q, %d, %v), want the undeclared name", diag, n, err)
+	}
+}
+
 type trustingApprover struct{}
 
 func (trustingApprover) CanAnswer() bool { return true }
@@ -275,7 +424,7 @@ func (trustingApprover) ApproveLanguageServers(context.Context, ui.LanguageServe
 
 // b.go breaks because a.go changed outside edit_file.
 func TestIntegrationRealGoplsSeesFilesChangedOnDisk(t *testing.T) {
-	needGopls(t)
+	needServer(t, "gopls")
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	const bSrc = "package demo\n\nfunc Caller() { Helper(21) }\n"

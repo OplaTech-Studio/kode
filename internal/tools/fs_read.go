@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -44,7 +43,7 @@ func newReadFileTool(st *sharedFSState) Tool {
 func (t *readFileTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "read_file",
-		Description: "Read numbered lines from a file inside the workspace (or an approved external file / tool tmp log). Output is capped at 64 KiB per call and 2000 bytes per line; continue with start_line.",
+		Description: "Read numbered lines from a file inside the workspace (or an approved external file / tool tmp log), or an image, a PDF's text or a notebook's cells. Output is capped at 64 KiB per call and 2000 bytes per line; continue with start_line.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -129,24 +128,24 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		return *readOut, nil
 	}
 
+	out := t.state.showFile(ctx, rawPath, data, args)
+	if err := ctx.Err(); err != nil || out.IsError {
+		return out, err
+	}
 	if target.trackerKey != "" && ac.ReadTracker != nil {
 		ac.ReadTracker.Record(target.trackerKey, sha256Bytes(data))
 	}
-
-	formatted, summary := formatNumberedSlice(rawPath, string(data), args.StartLine, args.EndLine)
 	if target.workspaceRelDir != "" && t.state.subdirRules != nil {
 		if extra := strings.TrimSpace(t.state.subdirRules(ctx, target.workspaceRelDir)); extra != "" {
-			formatted += "\n\n<subdir_rules path=\"" + target.workspaceRelDir + "\">\n" + extra + "\n</subdir_rules>"
+			out.Content += "\n\n<subdir_rules path=\"" + target.workspaceRelDir + "\">\n" + extra + "\n</subdir_rules>"
 		}
 	}
 
-	return CallOutput{
-		Content: formatted,
-		Summary: summary,
-	}, nil
+	return out, nil
 }
 
 type resolvedReadTarget struct {
+	name            string // of a workspace file, "" for any other
 	root            *os.Root
 	relInRoot       string
 	resolved        pathguard.Location // where relInRoot lands in the workspace, symlinks followed
@@ -159,10 +158,10 @@ type resolvedReadTarget struct {
 // workspaceReadDeny applies deny rules to a workspace read target, both as
 // typed and as resolved through symlinks.
 func (s *sharedFSState) workspaceReadDeny(ac AgentContext, target resolvedReadTarget) *CallOutput {
-	if ac.Authorizer == nil || target.root != s.wsRoot {
+	if ac.Authorizer == nil || target.name == "" {
 		return nil
 	}
-	if dec, reason := ac.Authorizer.CheckRead(target.relInRoot); dec == agent.DecisionDeny {
+	if dec, reason := ac.Authorizer.CheckRead(target.name); dec == agent.DecisionDeny {
 		return &CallOutput{Content: "read_file: " + reason, IsError: true}
 	}
 	if reason := s.resolvedReadDeny(ac.Authorizer, target.resolved); reason != "" {
@@ -180,13 +179,22 @@ func (t *readFileTool) resolveReadRoot(
 	ac AgentContext,
 	rawPath string,
 ) (resolvedReadTarget, error) {
-	localTarget, displayAbs, resolvedAbs, needsPrompt := t.resolveReadRootLocal(rawPath)
+	localTarget, displayAbs, resolvedAbs, needsPrompt := t.resolveReadRootLocal(ctx, rawPath)
 	if !needsPrompt {
 		return localTarget, nil
 	}
 
 	st := t.state
 	extDir := filepath.Dir(resolvedAbs)
+	if ac.Authorizer != nil {
+		allow, refusal := ac.Authorizer.AutoRead(resolvedAbs)
+		if refusal != "" {
+			return deniedTarget(&CallOutput{Content: "read_file: " + refusal, Summary: "denied", IsError: true}), nil
+		}
+		if allow {
+			return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
+		}
+	}
 	st.hooks.NotifyApprovalNeeded(ctx, "read_file outside workspace requires approval: "+displayAbs)
 	scope, promptErr := st.approver.ApproveExternalRead(ctx, ui.ExternalReadPrompt{
 		AgentName:  ac.Name,
@@ -219,30 +227,36 @@ func externalReadRefusal(approver Approver) *CallOutput {
 	return out
 }
 
-// workspaceTarget opens rel through the workspace root after checking the
-// cleaned path, which is what *os.Root opens.
-func (s *sharedFSState) workspaceTarget(rel, display string) resolvedReadTarget {
-	loc, denied := s.checkReadable(rel)
+// workspaceTarget opens the file called name through the root that holds it,
+// after checking the cleaned path, which is what *os.Root opens.
+func (s *sharedFSState) workspaceTarget(name, display string) resolvedReadTarget {
+	loc, denied := s.checkReadable(name)
 	if denied != nil {
 		return deniedTarget(denied)
 	}
 	if !loc.InWorktree {
+		// A link from the worktree may lead to an added directory, or back.
+		if other, ok := s.fileName(loc.Abs); ok && other != name {
+			return s.workspaceTarget(other, display)
+		}
 		return deniedTarget(&CallOutput{Content: fmt.Sprintf("read_file %s: path escapes the workspace", display), IsError: true})
 	}
-	relDir := filepath.ToSlash(filepath.Dir(rel))
-	if relDir == "." {
+	relDir := filepath.ToSlash(filepath.Dir(name))
+	if relDir == "." || filepath.IsAbs(name) { // the rule files of an added directory are data
 		relDir = ""
 	}
+	root, rel := s.at(name)
 	return resolvedReadTarget{
-		root:            s.wsRoot,
+		name:            name,
+		root:            root,
 		relInRoot:       rel,
 		resolved:        loc,
-		trackerKey:      s.trackerKeyForRel(rel),
+		trackerKey:      s.trackerKeyForRel(name),
 		workspaceRelDir: relDir,
 	}
 }
 
-func (t *readFileTool) resolveReadRootLocal(rawPath string) (target resolvedReadTarget, displayAbs, resolvedAbs string, needsPrompt bool) {
+func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string) (target resolvedReadTarget, displayAbs, resolvedAbs string, needsPrompt bool) {
 	st := t.state
 
 	// 1. Relative path without leading "../": confined to the workspace root.
@@ -273,9 +287,9 @@ func (t *readFileTool) resolveReadRootLocal(rawPath string) (target resolvedRead
 		return resolvedReadTarget{root: tmpRoot, relInRoot: rel}, "", "", false
 	}
 
-	// 3. Absolute path inside the workspace goes through the workspace root.
-	if loc.InWorktree {
-		rel, ok := st.worktreeRel(displayAbs)
+	// 3. Absolute path inside the workspace goes through the root that holds it.
+	if loc.InWorktree || st.addedDirOf(loc.Abs) != nil {
+		rel, ok := st.fileName(displayAbs)
 		if !ok {
 			return deniedTarget(&CallOutput{Content: "invalid workspace path", IsError: true}), "", "", false
 		}
@@ -292,7 +306,7 @@ func (t *readFileTool) resolveReadRootLocal(rawPath string) (target resolvedRead
 		}, "", "", false
 	}
 
-	if st.approver == nil || !st.approver.CanAnswer() {
+	if !ui.CanAsk(ctx, st.approver) {
 		return deniedTarget(&CallOutput{
 			Content: fmt.Sprintf("reading external file %s requires interactive approval", displayAbs),
 			IsError: true,
@@ -406,13 +420,6 @@ func readRegularFileViaRoot(root *os.Root, relPath, displayPath string) ([]byte,
 	if int64(len(data)) > maxReadableFileBytes {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: file exceeds %d MiB limit", displayPath, maxReadableFileBytes>>20),
-			IsError: true,
-		}
-	}
-	sniff := data[:min(len(data), binarySniffBytes)]
-	if bytes.IndexByte(sniff, 0) >= 0 {
-		return nil, &CallOutput{
-			Content: fmt.Sprintf("read_file %s: binary file (%d bytes)", displayPath, len(data)),
 			IsError: true,
 		}
 	}

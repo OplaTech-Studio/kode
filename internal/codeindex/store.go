@@ -233,7 +233,14 @@ type cachedEmbeddingBlob struct {
 // storedFile is the merkle_files row a sync compares against.
 type storedFile struct {
 	sha  string
+	lang string
 	stat fileStat
+}
+
+// unchanged reports whether what the index holds of the file rel still stands.
+// One made before kode knew the language of the file has no symbols of it.
+func (f storedFile) unchanged(rel string, now fileStat) bool {
+	return f.stat == now && f.lang == DetectLanguage(rel)
 }
 
 // SyncBatch is one transaction of a sync. Deletions run after the upserts, so
@@ -281,7 +288,7 @@ func (s *Store) storedFiles(ctx context.Context, worktreeRoot string) (map[strin
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx,
-		`SELECT rel_path, sha256, byte_size, mtime_ns, inode FROM merkle_files WHERE worktree_root = ?;`,
+		`SELECT rel_path, sha256, language, byte_size, mtime_ns, inode FROM merkle_files WHERE worktree_root = ?;`,
 		worktreeRoot,
 	)
 	if err != nil {
@@ -294,7 +301,7 @@ func (s *Store) storedFiles(ctx context.Context, worktreeRoot string) (map[strin
 		var rel string
 		var f storedFile
 		var inode int64
-		if err := rows.Scan(&rel, &f.sha, &f.stat.size, &f.stat.modTimeNs, &inode); err != nil {
+		if err := rows.Scan(&rel, &f.sha, &f.lang, &f.stat.size, &f.stat.modTimeNs, &inode); err != nil {
 			return nil, fmt.Errorf("scan merkle_files: %w", err)
 		}
 		f.stat.inode = uint64(inode)
@@ -329,7 +336,7 @@ func (s *Store) LookupCachedOutline(
 	if rowErr != nil {
 		return ParsedFile{}, false, fmt.Errorf("lookup merkle_files %s: %w", relPath, rowErr)
 	}
-	if storedSHA != wantSHA256 {
+	if storedSHA != wantSHA256 || lang != DetectLanguage(relPath) {
 		return ParsedFile{}, false, nil
 	}
 

@@ -103,8 +103,9 @@ func KeyEnvUser(cfg Config, env, except string) string {
 type ProviderInput struct {
 	// BaseURL is the provider's endpoint; for an update "" keeps it.
 	BaseURL string
-	// CacheMode applies when the provider is added; "" is none.
-	CacheMode string
+	// Protocol, SignIn and CacheMode apply when the provider is added; "" is the
+	// default.
+	Protocol, SignIn, CacheMode string
 	// SetKey stores APIKey in ~/.kode/.env, or drops the provider's key when
 	// APIKey is empty. An added provider takes a key only when one is given.
 	SetKey bool
@@ -126,9 +127,6 @@ func AddProvider(homeDir, name string, in ProviderInput) (keyEnv string, err err
 	if err := CheckBaseURL(in.BaseURL); err != nil {
 		return "", fmt.Errorf("base_url: %w", err)
 	}
-	if in.CacheMode == "" {
-		in.CacheMode = "none"
-	}
 	if err := CheckAPIKeyValue(in.APIKey.Value()); err != nil {
 		return "", err
 	}
@@ -145,11 +143,13 @@ func AddProvider(homeDir, name string, in ProviderInput) (keyEnv string, err err
 			return fmt.Errorf("%s already reads %s; pick another name", user, ProviderKeyEnv(name))
 		}
 		p := &yaml.Node{Kind: yaml.MappingNode}
-		setScalar(p, "base_url", "!!str", in.BaseURL)
-		if keyEnv != "" {
-			setScalar(p, "api_key_env", "!!str", keyEnv)
+		for _, field := range [][2]string{
+			{"protocol", in.Protocol}, {"base_url", in.BaseURL}, {"api_key_env", keyEnv}, {"sign_in", in.SignIn}, {"cache_mode", in.CacheMode},
+		} {
+			if field[1] != "" {
+				setScalar(p, field[0], "!!str", field[1])
+			}
 		}
-		setScalar(p, "cache_mode", "!!str", in.CacheMode)
 		providers.Content = append(providers.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name}, p)
 		return nil
 	}, &envChange{key: keyEnv, value: in.APIKey})

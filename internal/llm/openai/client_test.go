@@ -771,3 +771,22 @@ func TestNonSuccessStatusBecomesAPIErrorAndLogsTheFullBody(t *testing.T) {
 		t.Fatalf("the log must keep the whole body, got %+v", entries)
 	}
 }
+
+func TestStatusInTheStreamBeforeAnyTextIsThatOfTheAnswer(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"", `data: {"choices":[{"delta":{"content":"Hel"}}]}` + "\n\n"} {
+		calls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, text+`data: {"error":{"message":"overloaded","code":503}}`+"\n\n")
+		}))
+		client := openai.NewClient(openai.Options{BaseURL: srv.URL, HTTPClient: httpclient.New(), RetryBaseDelay: time.Millisecond, RetryMaxDelay: time.Millisecond})
+		_, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: "m"}, nil)
+		srv.Close()
+		api, isAPI := errors.AsType[*llm.APIError](err)
+		if fresh := text == ""; isAPI != fresh || fresh && (api.StatusCode != 503 || api.Message != "overloaded") || (calls > 1) != fresh {
+			t.Errorf("after %q: %d requests, %v", text, calls, err)
+		}
+	}
+}

@@ -23,17 +23,7 @@ import (
 
 const redactedPlaceholder = "[REDACTED]"
 
-const (
-	defaultProviderTimeout = Duration(120 * time.Second)
-	// defaultIdleTimeout is how long a stream may stay silent. Reasoning models
-	// served without keepalive comments (OpenAI reasoning models at high effort)
-	// can think for minutes before the first byte; Ctrl+C still ends a stuck
-	// stream at once, so a long default costs little.
-	defaultIdleTimeout = Duration(300 * time.Second)
-
-	defaultSendReasoning      = "never"
-	defaultMaxTurnInputTokens = 2_000_000
-)
+const defaultMaxTurnInputTokens = 2_000_000
 
 // Secret holds sensitive credentials so string formatting, JSON, and YAML
 // serialization never expose the underlying value.
@@ -94,6 +84,7 @@ type Config struct {
 	ProjectSkills   SkillsConfig      `yaml:"-"`
 	Log             LogConfig         `yaml:"log"`
 	Agent           AgentConfig       `yaml:"agent"`
+	Tools           ToolsConfig       `yaml:"tools"`
 	LSP             LSPConfig         `yaml:"lsp"`
 	Memory          MemoryConfig      `yaml:"memory"`
 	Web             WebConfig         `yaml:"web"`
@@ -109,13 +100,6 @@ type Config struct {
 	DotEnvKeys   []string          `yaml:"-"`
 	dotEnvValues map[string]Secret `yaml:"-"`
 	envLookup    EnvLookupFunc     `yaml:"-"`
-}
-
-// LSPConfig switches language servers on or off. It comes only from the global
-// config: a project .kode.yaml cannot set it.
-type LSPConfig struct {
-	// Enabled (default true) lets kode start language servers on demand.
-	Enabled bool `yaml:"enabled"`
 }
 
 // MemoryConfig controls how kode uses its memory graph. It comes only from the
@@ -174,25 +158,6 @@ func DefaultWebSearchURL(provider string) string {
 	}
 }
 
-// ProviderConfig configures an OpenAI-compatible HTTP endpoint.
-type ProviderConfig struct {
-	BaseURL     string   `yaml:"base_url"`
-	APIKeyEnv   string   `yaml:"api_key_env"`
-	CacheMode   string   `yaml:"cache_mode"`
-	Timeout     Duration `yaml:"timeout"`
-	IdleTimeout Duration `yaml:"idle_timeout"`
-	// SendReasoning is "never" (default) or "always": whether reasoning_content
-	// is sent back on assistant messages. Never is safe for providers that
-	// reject it in input (DeepSeek in some modes); thinking models that need
-	// it within a tool loop (Kimi, Qwen3-Thinking) take always. A fixed choice
-	// keeps every sent message byte-stable for the prompt cache.
-	SendReasoning string `yaml:"send_reasoning"`
-	APIKey        Secret `yaml:"-"`
-	// KeyFromEnv is set when APIKey came from the process environment rather
-	// than ~/.kode/.env, which /provider reports and cannot change.
-	KeyFromEnv bool `yaml:"-"`
-}
-
 // AgentConfig holds limits of the agent loop.
 type AgentConfig struct {
 	// MaxTurnInputTokens ends a turn once its steps have sent this many input
@@ -202,6 +167,9 @@ type AgentConfig struct {
 	// "default" (the remote's default branch, falling back to HEAD) or "head"
 	// (the current local HEAD). Empty means "default".
 	WorktreeBaseRef string `yaml:"worktree_base_ref"`
+	// BackgroundTasks lets the model start tasks that go on in the background
+	// of an interactive session, which spends tokens nobody waits for.
+	BackgroundTasks bool `yaml:"background_tasks"`
 }
 
 // ModelsConfig binds logical agent roles to concrete provider models.
@@ -232,10 +200,15 @@ type ModelSpec struct {
 	// models.main and models.choices may set it; kode refuses to send an
 	// image to a model without it.
 	Vision bool `yaml:"vision"`
+	// Fallbacks name the models.choices that take over, in order, when the
+	// provider of models.main, the only one to set it, stays overloaded or
+	// broken. One without vision is passed over while there are images.
+	Fallbacks []string `yaml:"fallbacks"`
 }
 
-// ReasoningEfforts are the reasoning_effort values kode sends.
-var ReasoningEfforts = []string{"minimal", "low", "medium", "high"}
+// ReasoningEfforts are the reasoning_effort values kode sends. Those above high
+// are known to few models.
+var ReasoningEfforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
 // FindChoice returns the configured choice named model (any case).
 func (m ModelsConfig) FindChoice(model string) (ModelSpec, bool) {
@@ -249,9 +222,32 @@ func (m ModelsConfig) FindChoice(model string) (ModelSpec, bool) {
 
 // ModelPricing defines optional USD rates per 1M tokens for /cost accounting.
 type ModelPricing struct {
-	InputPer1M  float64 `yaml:"input_per_1m"`
+	InputPer1M float64 `yaml:"input_per_1m"`
+	// CachedPer1M is what input read from the prompt cache costs; without it
+	// that input counts at the full price.
 	CachedPer1M float64 `yaml:"cached_per_1m"`
-	OutputPer1M float64 `yaml:"output_per_1m"`
+	// CacheWritePer1M is what input written to the prompt cache costs, where
+	// that is not the input price.
+	CacheWritePer1M float64 `yaml:"cache_write_per_1m"`
+	OutputPer1M     float64 `yaml:"output_per_1m"`
+	// LongPrompt has the rates of a request with a longer prompt, for a model
+	// that is priced by the length.
+	LongPrompt *LongPromptPricing `yaml:"long_prompt"`
+}
+
+// LongPromptPricing replaces all rates once the prompt has more tokens than
+// AboveTokens.
+type LongPromptPricing struct {
+	AboveTokens  int `yaml:"above_tokens"`
+	ModelPricing `yaml:",inline"`
+}
+
+// For returns the rates of a request with so many input tokens.
+func (p ModelPricing) For(inputTokens int) ModelPricing {
+	if p.LongPrompt != nil && inputTokens > p.LongPrompt.AboveTokens {
+		return p.LongPrompt.ModelPricing
+	}
+	return p
 }
 
 // RemoteConfig configures the optional kode server that holds memory facts and
@@ -280,6 +276,8 @@ type PermissionsConfig struct {
 	AllowMCPTools []string `yaml:"allow_mcp_tools,omitempty"`
 	DenyMCPTools  []string `yaml:"deny_mcp_tools,omitempty"`
 	DenyPaths     []string `yaml:"deny_paths,omitempty"`
+	// AddDirs are directories every session may use next to its worktree.
+	AddDirs []string `yaml:"add_dirs,omitempty"`
 }
 
 // HookEvent names one lifecycle hook event.
@@ -585,14 +583,7 @@ func WithEnvLookup(fn EnvLookupFunc) Option {
 func DefaultConfig() Config {
 	return Config{
 		Providers: map[string]ProviderConfig{
-			"default": {
-				BaseURL:       "https://api.openai.com/v1",
-				APIKeyEnv:     "KODE_API_KEY",
-				CacheMode:     "none",
-				Timeout:       defaultProviderTimeout,
-				IdleTimeout:   defaultIdleTimeout,
-				SendReasoning: defaultSendReasoning,
-			},
+			"default": ProviderConfig{BaseURL: OpenAIBaseURL, APIKeyEnv: "KODE_API_KEY"}.withDefaults(),
 		},
 		Models: ModelsConfig{
 			Main: ModelSpec{
@@ -626,6 +617,7 @@ func DefaultConfig() Config {
 		Agent: AgentConfig{
 			MaxTurnInputTokens: defaultMaxTurnInputTokens,
 		},
+		Tools:  ToolsConfig{Packs: []string{PackWeb, PackArtifacts}},
 		LSP:    LSPConfig{Enabled: true},
 		Memory: MemoryConfig{AutoRecall: true},
 		UI:     UIConfig{TUI: TUIFullscreen},
@@ -686,11 +678,15 @@ func Load(opts ...Option) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	cfg.readCredentials(getEnv)
 	for name, p := range cfg.Providers {
 		if _, ok := o.lookupEnv(p.APIKeyEnv); ok && p.APIKeyEnv != "" {
 			p.KeyFromEnv = true
-			cfg.Providers[name] = p
 		}
+		if p.Protocol == ProtocolBedrock && p.APIKey.IsEmpty() {
+			p.AWS = awsCredentials(o.lookupEnv, func(k string) (string, bool) { v, ok := dotEnv[k]; return v, ok })
+		}
+		cfg.Providers[name] = p
 	}
 	return cfg, nil
 }
@@ -765,7 +761,8 @@ func overlayYAML(raw []byte, dst *Config, path string) error {
 // allow list. For models it may only pick one of the user's models.choices by
 // name, so provider, context window and pricing always come from the user's
 // config: a repository cannot stop compaction or hide what a session costs.
-// Its ask and deny rules are added to the user's.
+// Its ask and deny rules are added to the user's, and it can only leave tool
+// packs out.
 type projectConfig struct {
 	Models struct {
 		Main      projectModel `yaml:"main"`
@@ -782,6 +779,9 @@ type projectConfig struct {
 	Hooks  HooksConfig  `yaml:"hooks"`
 	Skills SkillsConfig `yaml:"skills"`
 	MCP    MCPConfig    `yaml:"mcp"`
+	Tools  struct {
+		Packs []string `yaml:"packs"`
+	} `yaml:"tools"`
 }
 
 type projectModel struct {
@@ -809,6 +809,7 @@ func (p projectModel) apply(role string, spec *ModelSpec, models ModelsConfig) s
 	if role != "main" {
 		choice.Vision = false // only models.main may accept images
 	}
+	choice.Fallbacks = spec.Fallbacks
 	*spec = choice
 	return ""
 }
@@ -830,7 +831,7 @@ func overlayProjectFile(path string, dst *Config) error {
 	dec.KnownFields(true)
 	if err := dec.Decode(&proj); err != nil {
 		return fmt.Errorf("decode project config %s (a project .kode.yaml may only set models.<role>.model, "+
-			"permissions.ask_commands, permissions.deny_commands, permissions.deny_paths, permissions.deny_mcp_tools, hooks, skills.dirs and mcp; "+
+			"permissions.ask_commands, permissions.deny_commands, permissions.deny_paths, permissions.deny_mcp_tools, hooks, skills.dirs, tools.packs and mcp; "+
 			"put other settings in ~/.kode/config.yaml): %w", path, err)
 	}
 	for _, r := range []struct {
@@ -847,6 +848,7 @@ func overlayProjectFile(path string, dst *Config) error {
 			dst.Notices = append(dst.Notices, notice)
 		}
 	}
+	dst.Notices = append(dst.Notices, dst.Tools.keepOnly(proj.Tools.Packs)...)
 	dst.Permissions.AskCommands = append(dst.Permissions.AskCommands, proj.Permissions.AskCommands...)
 	dst.Permissions.DenyCommands = append(dst.Permissions.DenyCommands, proj.Permissions.DenyCommands...)
 	dst.Permissions.DenyPaths = append(dst.Permissions.DenyPaths, proj.Permissions.DenyPaths...)
@@ -870,28 +872,6 @@ func overlayProjectFile(path string, dst *Config) error {
 		}
 	}
 	return nil
-}
-
-func mergeProvider(base, over ProviderConfig) ProviderConfig {
-	if over.BaseURL == "" {
-		over.BaseURL = base.BaseURL
-	}
-	if over.APIKeyEnv == "" {
-		over.APIKeyEnv = base.APIKeyEnv
-	}
-	if over.CacheMode == "" {
-		over.CacheMode = base.CacheMode
-	}
-	if over.Timeout == 0 {
-		over.Timeout = base.Timeout
-	}
-	if over.IdleTimeout == 0 {
-		over.IdleTimeout = base.IdleTimeout
-	}
-	if over.SendReasoning == "" {
-		over.SendReasoning = base.SendReasoning
-	}
-	return over
 }
 
 func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
@@ -941,18 +921,7 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 	}
 
 	for name, p := range cfg.Providers {
-		if p.CacheMode == "" {
-			p.CacheMode = "none"
-		}
-		if p.Timeout == 0 {
-			p.Timeout = defaultProviderTimeout
-		}
-		if p.IdleTimeout == 0 {
-			p.IdleTimeout = defaultIdleTimeout
-		}
-		if p.SendReasoning == "" {
-			p.SendReasoning = defaultSendReasoning
-		}
+		p = p.withDefaults()
 		if val, ok := getEnv(p.APIKeyEnv); ok {
 			p.APIKey = NewSecret(val)
 		}
@@ -1007,8 +976,6 @@ func applyHookDurationDefaults(h *HooksConfig) {
 }
 
 var (
-	validCacheModes         = []string{"none", "ephemeral_blocks"}
-	validSendReasoning      = []string{"never", "always"}
 	validRemoteModes        = []string{"local", "sync"}
 	validPermissionModes    = []string{"default", "acceptEdits", "auto", "plan"}
 	validWebSearchProviders = []string{"searxng", "brave", "tavily"}
@@ -1022,39 +989,14 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("providers must define at least one entry"))
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Providers)) {
-		p := c.Providers[name]
-		if strings.TrimSpace(p.BaseURL) == "" {
-			errs = append(errs, fmt.Errorf("providers.%s.base_url is required", name))
-		} else if err := CheckBaseURL(p.BaseURL); err != nil {
-			// The API key goes with every request to the provider.
-			errs = append(errs, fmt.Errorf("providers.%s.base_url: %w", name, err))
-		}
-		if !slices.Contains(validCacheModes, p.CacheMode) {
-			errs = append(errs, fmt.Errorf("providers.%s.cache_mode %q must be one of %v", name, p.CacheMode, validCacheModes))
-		}
-		if !slices.Contains(validSendReasoning, p.SendReasoning) {
-			errs = append(errs, fmt.Errorf("providers.%s.send_reasoning %q must be one of %v", name, p.SendReasoning, validSendReasoning))
-		}
-		if p.Timeout <= 0 {
-			errs = append(errs, fmt.Errorf("providers.%s.timeout must be > 0", name))
-		}
-		if p.IdleTimeout <= 0 {
-			errs = append(errs, fmt.Errorf("providers.%s.idle_timeout must be > 0", name))
-		}
+		errs = append(errs, c.Providers[name].validate("providers."+name)...)
 	}
 
 	errs = append(errs, c.validateModelSpec("models.main", c.Models.Main, true, true)...)
 	errs = append(errs, c.validateModelSpec("models.fast", c.Models.Fast, false, true)...)
 	errs = append(errs, c.validateModelSpec("models.compact", c.Models.Compact, false, true)...)
 	errs = append(errs, c.validateModelSpec("models.embedding", c.Models.Embedding, false, false)...)
-	for _, role := range []struct {
-		field string
-		spec  ModelSpec
-	}{{"models.fast", c.Models.Fast}, {"models.compact", c.Models.Compact}, {"models.embedding", c.Models.Embedding}} {
-		if role.spec.Vision {
-			errs = append(errs, fmt.Errorf("%s.vision: only models.main and models.choices may set vision", role.field))
-		}
-	}
+	errs = append(errs, c.Models.validateMainOnly()...)
 	seen := map[string]bool{}
 	for i, ch := range c.Models.Choices {
 		field := fmt.Sprintf("models.choices[%d]", i)
@@ -1068,6 +1010,8 @@ func (c Config) Validate() error {
 
 	errs = append(errs, c.Remote.validate()...)
 	errs = append(errs, c.Web.Search.validate()...)
+	errs = append(errs, c.Tools.validate()...)
+	errs = append(errs, c.LSP.validate()...)
 
 	if !slices.Contains(validPermissionModes, c.Permissions.DefaultMode) {
 		errs = append(errs, fmt.Errorf("permissions.default_mode %q must be one of %v", c.Permissions.DefaultMode, validPermissionModes))
@@ -1198,6 +1142,32 @@ func CheckHookCommand(cmd []string) error {
 	return nil
 }
 
+// validateMainOnly checks the settings that only models.main, or it and
+// models.choices, may have.
+func (m ModelsConfig) validateMainOnly() []error {
+	var errs []error
+	roles := map[string]ModelSpec{"models.fast": m.Fast, "models.compact": m.Compact, "models.embedding": m.Embedding}
+	for _, field := range slices.Sorted(maps.Keys(roles)) {
+		if roles[field].Vision {
+			errs = append(errs, fmt.Errorf("%s.vision: only models.main and models.choices may set vision", field))
+		}
+	}
+	for i, ch := range m.Choices {
+		roles[fmt.Sprintf("models.choices[%d]", i)] = ch
+	}
+	for _, field := range slices.Sorted(maps.Keys(roles)) {
+		if len(roles[field].Fallbacks) > 0 {
+			errs = append(errs, fmt.Errorf("%s.fallbacks: only models.main may set fallbacks", field))
+		}
+	}
+	for i, name := range m.Main.Fallbacks {
+		if _, ok := m.FindChoice(name); !ok {
+			errs = append(errs, fmt.Errorf("models.main.fallbacks[%d] %q is not listed in models.choices", i, name))
+		}
+	}
+	return errs
+}
+
 func (c Config) validateModelSpec(field string, spec ModelSpec, required bool, needContextWindow bool) []error {
 	var errs []error
 	hasModel := strings.TrimSpace(spec.Model) != ""
@@ -1216,6 +1186,9 @@ func (c Config) validateModelSpec(field string, spec ModelSpec, required bool, n
 	}
 	if needContextWindow && spec.ContextWindow <= 0 {
 		errs = append(errs, fmt.Errorf("%s.context_window must be > 0", field))
+	}
+	if long := spec.Pricing.LongPrompt; long != nil && (long.AboveTokens <= 0 || long.InputPer1M <= 0 || long.OutputPer1M <= 0 || long.LongPrompt != nil) {
+		errs = append(errs, fmt.Errorf("%s.pricing.long_prompt needs above_tokens, input_per_1m and output_per_1m, and no long_prompt of its own", field))
 	}
 	for _, e := range spec.Efforts {
 		if !slices.Contains(ReasoningEfforts, e) {
@@ -1397,143 +1370,4 @@ func IsLoopbackURL(raw string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
-}
-
-// SaveTUI sets ui.tui in the user's config.yaml at path, keeping the rest of
-// the file and its comments. It never creates the file, since a missing
-// config.yaml is what starts first-run setup; saved is false then. A
-// symlinked config.yaml stays a symlink: the file it points at is rewritten
-// and keeps its permission bits.
-func SaveTUI(path, tui string) (saved bool, err error) {
-	if tui != TUIFullscreen && tui != TUIClassic {
-		return false, fmt.Errorf("ui.tui %q: want fullscreen or classic", tui)
-	}
-	return editConfigRoot(path, "setting ui.tui", func(root *yaml.Node, _ Config) error {
-		ui, err := mappingSection(root, "ui", path)
-		if err != nil {
-			return err
-		}
-		setScalar(ui, "tui", "!!str", tui)
-		return nil
-	}, nil)
-}
-
-// parseConfigDoc decodes config source raw into a YAML node tree for an
-// edit that keeps comments; empty source yields an empty mapping.
-func parseConfigDoc(raw []byte, path string) (*yaml.Node, *yaml.Node, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, nil, fmt.Errorf("decode config %s: %w", path, err)
-	}
-	if doc.Kind == 0 {
-		doc = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode}}}
-	}
-	root := doc.Content[0]
-	if doc.Kind != yaml.DocumentNode || root.Kind != yaml.MappingNode {
-		return nil, nil, fmt.Errorf("config %s: top level is not a mapping", path)
-	}
-	return &doc, root, nil
-}
-
-// encodeConfigDoc encodes an edited node tree parsed from raw, keeping the
-// blank lines between top-level sections.
-func encodeConfigDoc(doc, root *yaml.Node, raw []byte, path string) ([]byte, error) {
-	var out bytes.Buffer
-	enc := yaml.NewEncoder(&out)
-	enc.SetIndent(2)
-	if err := enc.Encode(doc); err != nil {
-		return nil, fmt.Errorf("encode config %s: %w", path, err)
-	}
-	if err := enc.Close(); err != nil {
-		return nil, fmt.Errorf("encode config %s: %w", path, err)
-	}
-	data, err := restoreSectionBlankLines(raw, root, out.Bytes())
-	if err != nil {
-		return nil, fmt.Errorf("encode config %s: %w", path, err)
-	}
-	return data, nil
-}
-
-// mappingSection returns the mapping under key in m, adding an empty one when
-// key is missing; "key:" with nothing after it (or "key: ~") counts as empty.
-func mappingSection(m *yaml.Node, key, path string) (*yaml.Node, error) {
-	v := mappingValue(m, key, yaml.MappingNode)
-	if v.Kind == yaml.ScalarNode && v.Tag == "!!null" {
-		v.Kind, v.Tag, v.Value, v.Style = yaml.MappingNode, "", "", 0
-	}
-	if v.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("config %s: %s is not a mapping", path, key)
-	}
-	return v, nil
-}
-
-// setScalar sets key in mapping m to a scalar, keeping the comment after it.
-func setScalar(m *yaml.Node, key, tag, value string) {
-	val := mappingValue(m, key, yaml.ScalarNode)
-	*val = yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: value, LineComment: val.LineComment}
-}
-
-// removeKey deletes key and its value from mapping m.
-func removeKey(m *yaml.Node, key string) {
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			m.Content = slices.Delete(m.Content, i, i+2)
-			return
-		}
-	}
-}
-
-// restoreSectionBlankLines puts back the blank line before each top-level
-// section that had one in src; yaml.v3 drops blank lines when it re-encodes.
-// orig is the top-level mapping decoded from src, out the re-encoded file.
-func restoreSectionBlankLines(src []byte, orig *yaml.Node, out []byte) ([]byte, error) {
-	srcLines := strings.Split(string(src), "\n")
-	blankBefore := make(map[string]bool)
-	for i := 2; i < len(orig.Content); i += 2 {
-		key := orig.Content[i]
-		if n := sectionStartLine(key) - 1; n >= 1 && n <= len(srcLines) && strings.TrimSpace(srcLines[n-1]) == "" {
-			blankBefore[key.Value] = true
-		}
-	}
-	if len(blankBefore) == 0 {
-		return out, nil
-	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(out, &doc); err != nil {
-		return nil, err
-	}
-	root := doc.Content[0]
-	outLines := strings.Split(string(out), "\n")
-	// Bottom-up, so inserting a line keeps the earlier line numbers valid.
-	for i := len(root.Content) - 2; i >= 2; i -= 2 {
-		key := root.Content[i]
-		start := sectionStartLine(key)
-		if !blankBefore[key.Value] || start < 2 || start > len(outLines) || strings.TrimSpace(outLines[start-2]) == "" {
-			continue
-		}
-		outLines = slices.Insert(outLines, start-1, "")
-	}
-	return []byte(strings.Join(outLines, "\n")), nil
-}
-
-// sectionStartLine is the 1-based line where a top-level key begins,
-// counting its head comment.
-func sectionStartLine(key *yaml.Node) int {
-	if key.HeadComment == "" {
-		return key.Line
-	}
-	return key.Line - strings.Count(key.HeadComment, "\n") - 1
-}
-
-// mappingValue returns the value node of key in mapping m, adding an empty
-// one of kind when the key is missing.
-func mappingValue(m *yaml.Node, key string, kind yaml.Kind) *yaml.Node {
-	for i := 0; i+1 < len(m.Content); i += 2 {
-		if m.Content[i].Value == key {
-			return m.Content[i+1]
-		}
-	}
-	v := &yaml.Node{Kind: kind}
-	m.Content = append(m.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, v)
-	return v
 }

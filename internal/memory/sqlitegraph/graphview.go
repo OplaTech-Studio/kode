@@ -351,7 +351,7 @@ func (sc *factScan) searchSeeds(ctx context.Context, tx *sql.Tx, search string) 
 		args = append(args, "%"+memory.EscapeLike(tok)+"%")
 	}
 	args = append(args, "{relation detail} : ("+buildMemoryFTS5Query(tokens)+")")
-	contains, containsArgs := factContains(unspacedTokens(tokens))
+	contains, containsArgs := factContains(memory.UnspacedTokens(tokens))
 	rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
 		SELECT 0, id FROM mem_entities WHERE %s
 		UNION ALL

@@ -1,0 +1,280 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const (
+	loopUsage = "usage: /loop <interval> [x<runs>] <prompt>, for example /loop 10m x6 is the build green? · /loop stop"
+	// Every run costs money and nobody may be watching, so a loop always ends.
+	defaultLoopRuns = 10
+	maxLoopRuns     = 1000
+	minLoopEvery    = time.Second
+	maxLoopEvery    = 24 * time.Hour
+)
+
+// promptLoop is /loop: a prompt that is sent again and again while the session
+// is open. A run is a line like one the user typed, read when the turn before
+// it is over, so runs never overlap and what the user typed goes first. Only
+// the goroutine of the REPL uses it.
+type promptLoop struct {
+	app      *app
+	editor   *ui.Editor
+	renderer *ui.Renderer
+	active   *activeSession
+	now      func() time.Time
+	terminal bool             // whether the user can stop a loop with ctrl+c
+	signals  <-chan os.Signal // each Ctrl+C during a turn or a command
+	pressed  *atomic.Bool     // set when one was taken, see interruptNote
+
+	prompt     string // "" when there is no loop
+	images     []llm.Image
+	every      time.Duration
+	runs, done int
+	next       time.Time // zero until the run before is over
+	sessionID  string
+
+	// The line at work: whether it is a run of the loop, and its images.
+	isRun      bool
+	lineImages []llm.Image
+}
+
+func (l *promptLoop) command(_ context.Context, args string) (string, error) {
+	if args == "" || args == "stop" {
+		switch {
+		case l.prompt == "":
+			return "", errors.New("no loop is running · " + loopUsage)
+		case args == "":
+			return fmt.Sprintf("run %d of %d is next, every %s: %s", l.done+1, l.runs, l.every, ui.TermSafe(l.prompt)), nil
+		}
+		return l.end("stopped"), nil
+	}
+	every, runs, prompt, err := parseLoop(args)
+	if err != nil {
+		return "", err
+	}
+	if !l.terminal {
+		return "", errors.New("/loop needs a terminal, where ctrl+c can stop it")
+	}
+	l.prompt, l.images, l.every, l.runs, l.done = prompt, l.lineImages, every, runs, 0
+	l.next, l.sessionID = l.now(), l.active.currentID()
+	return fmt.Sprintf("%d runs, %s apart · ctrl+c stops the loop", runs, every), nil
+}
+
+func parseLoop(args string) (every time.Duration, runs int, prompt string, err error) {
+	first, prompt, _ := strings.Cut(args, " ")
+	if every, err = time.ParseDuration(first); err != nil {
+		return 0, 0, "", errors.New(loopUsage)
+	}
+	if every < minLoopEvery || every > maxLoopEvery {
+		return 0, 0, "", fmt.Errorf("the interval has to be between %s and %s", minLoopEvery, maxLoopEvery)
+	}
+	prompt, runs = strings.TrimSpace(prompt), defaultLoopRuns
+	if word, rest, _ := strings.Cut(prompt, " "); strings.HasPrefix(word, "x") {
+		if n, notRuns := strconv.Atoi(word[1:]); notRuns == nil {
+			if n < 1 || n > maxLoopRuns {
+				return 0, 0, "", fmt.Errorf("a loop has between 1 and %d runs", maxLoopRuns)
+			}
+			prompt, runs = strings.TrimSpace(rest), n
+		}
+	}
+	if prompt == "" {
+		return 0, 0, "", errors.New(loopUsage)
+	}
+	if name, _, ok := slash.ParseSlash(prompt); ok && name == "loop" {
+		return 0, 0, "", errors.New("a loop cannot start another one")
+	}
+	if strings.HasPrefix(prompt, ui.BashPrefix) {
+		return 0, 0, "", errors.New("a loop sends messages and / commands; it does not run ! commands")
+	}
+	return every, runs, prompt, nil
+}
+
+// readLine reads the next line for the REPL: what the user sends, or the
+// prompt of the loop when its time has come. What is in the input box then
+// stays in it.
+func (l *promptLoop) readLine(ctx context.Context, prompt string) (string, error) {
+	l.isRun = false
+	for {
+		switch {
+		case l.prompt == "":
+			return l.editor.ReadLine(ctx, prompt)
+		case l.sessionID != l.active.currentID():
+			l.say(l.end("stopped, as its conversation is closed"))
+			continue
+		case l.done == l.runs:
+			l.say(l.end("finished"))
+			continue
+		case l.next.IsZero():
+			l.next = l.now().Add(l.every)
+		}
+		l.showStatus(", next " + l.next.Format("15:04"))
+		wait, stop := l.untilDue(ctx)
+		line, err := l.editor.ReadLine(wait, prompt)
+		stop()
+		switch {
+		case errors.Is(err, ui.ErrInputInterrupted):
+			l.say(l.end("stopped"))
+		case ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled):
+			return line, err
+		case l.interrupted():
+			l.say(l.end("stopped"))
+		default:
+			l.done, l.next, l.isRun = l.done+1, time.Time{}, true
+			l.showStatus("")
+			l.editor.Submit(prompt, l.prompt)
+			return l.prompt, nil
+		}
+	}
+}
+
+// untilDue returns a context that ends when the next run is due or a Ctrl+C
+// comes. The timer of a deadline stands still while the computer sleeps, so
+// the clock is looked at too; one that is set back changes nothing.
+func (l *promptLoop) untilDue(ctx context.Context) (context.Context, func()) {
+	ctx, stop := withInterruptCancel(ctx, l.signals)
+	ctx, cancel := context.WithDeadline(ctx, l.next)
+	due := l.next.Round(0) // without the reading of the clock that sleeps
+	go func() {
+		defer crash.Recover()
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for l.now().Round(0).Before(due) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+		cancel()
+	}()
+	return ctx, func() {
+		cancel()
+		stop()
+	}
+}
+
+// takeImages returns the images of the line that readLine returned: a run has
+// those that came with /loop.
+func (l *promptLoop) takeImages() []llm.Image {
+	l.lineImages = l.editor.TakeImages()
+	if l.isRun {
+		l.lineImages = l.images
+	}
+	return l.lineImages
+}
+
+// dispatch runs line if it is a command. Some call the model, so Ctrl+C cancels
+// them too. The router only says that it does not know a command; a run that
+// is one has failed.
+func (l *promptLoop) dispatch(ctx context.Context, router *slash.Router, line string) (slash.Result, error) {
+	ctx, stop := withInterruptCancel(ctx, l.signals)
+	defer stop()
+	res, err := router.Dispatch(ctx, line)
+	if l.isRun && err == nil && strings.HasPrefix(res.Output, "unknown command /") {
+		err = errors.New(res.Output)
+	}
+	return res, err
+}
+
+// commandFailed shows why a command failed and stops the loop when the command
+// was its run. A mistake in what the user typed in between does not stop it.
+func (l *promptLoop) commandFailed(ctx context.Context, err error) {
+	if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+		l.renderer.Interrupted()
+	} else {
+		l.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
+	}
+	if l.isRun {
+		l.turnFailed()
+	}
+}
+
+// turnFailed stops the loop after a turn that the user interrupted or that
+// ended in an error, such as a spent budget.
+func (l *promptLoop) turnFailed() {
+	if l.prompt != "" {
+		l.say(l.end("stopped"))
+	}
+}
+
+// lineDone stops the loop when the user pressed Ctrl+C during the line before
+// and that line did not end as interrupted: its work was just done, or it took
+// the key as leaving a dialog.
+func (l *promptLoop) lineDone() {
+	if l.interrupted() {
+		l.turnFailed()
+	}
+}
+
+// interrupted reports whether the user pressed Ctrl+C since it was last asked.
+func (l *promptLoop) interrupted() bool {
+	left := drainSignals(l.signals)
+	return l.pressed.Swap(false) || left
+}
+
+// loopPrompter notes a Ctrl+C in a dialog or a viewer: commands take it as
+// leaving that, and a loop would open it again.
+type loopPrompter struct {
+	*ui.Prompter
+	pressed *atomic.Bool
+}
+
+func (p loopPrompter) note(err error) error {
+	if errors.Is(err, ui.ErrInputInterrupted) {
+		p.pressed.Store(true)
+	}
+	return err
+}
+
+func (p loopPrompter) Pick(ctx context.Context, title string, items []ui.PickItem) (int, bool, error) {
+	idx, ok, err := p.Prompter.Pick(ctx, title, items)
+	return idx, ok, p.note(err)
+}
+
+func (p loopPrompter) PickKey(ctx context.Context, title string, items []ui.PickItem) (int, rune, bool, error) {
+	idx, key, ok, err := p.Prompter.PickKey(ctx, title, items)
+	return idx, key, ok, p.note(err)
+}
+
+func (p loopPrompter) Confirm(ctx context.Context, question string) (bool, error) {
+	yes, err := p.Prompter.Confirm(ctx, question)
+	return yes, p.note(err)
+}
+
+func (p loopPrompter) ViewArtifact(ctx context.Context, src ui.ArtifactSource, review bool) (ui.ArtifactDecision, error) {
+	dec, err := p.Prompter.ViewArtifact(ctx, src, review)
+	if dec.Interrupted {
+		p.pressed.Store(true)
+	}
+	return dec, p.note(err)
+}
+
+func (l *promptLoop) end(how string) string {
+	l.prompt, l.images = "", nil
+	l.app.loopStatus.Store(nil)
+	return fmt.Sprintf("loop %s after %d of %d runs", how, l.done, l.runs)
+}
+
+func (l *promptLoop) say(text string) {
+	l.renderer.Info(text)
+	l.renderer.BlankLine()
+}
+
+// showStatus puts the loop in the footer.
+func (l *promptLoop) showStatus(more string) {
+	status := fmt.Sprintf("loop %d/%d%s", l.done, l.runs, more)
+	l.app.loopStatus.Store(&status)
+}

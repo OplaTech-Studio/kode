@@ -567,9 +567,10 @@ func partitionChildEnv(cfg Config, env []string) (kept, secret []string) {
 // user typed in bash mode, which runs as their own shell would: only kode's
 // own secrets are taken out, by name (KODE_API_KEY, KODE_REMOTE_API_KEY,
 // every provider or remote api_key_env, and every name ~/.kode/.env
-// defines) and by value (any variable holding one of the API keys kode
-// uses), so "! env" cannot put them into the model's context. GH_TOKEN,
-// SSH_AUTH_SOCK, AWS_PROFILE and the rest stay.
+// defines) and by value (any variable holding one of the API keys kode uses,
+// or a part of the AWS access key it signs with), so "! env" cannot put them
+// into the model's context. GH_TOKEN, SSH_AUTH_SOCK, AWS_PROFILE and the rest
+// stay.
 func UserShellEnv(cfg Config) []string {
 	return filterOwnSecrets(cfg, os.Environ())
 }
@@ -579,8 +580,8 @@ func filterOwnSecrets(cfg Config, env []string) []string {
 	values := map[string]bool{}
 	for _, p := range cfg.Providers {
 		blocked[strings.TrimSpace(p.APIKeyEnv)] = true
-		if !p.APIKey.IsEmpty() {
-			values[p.APIKey.Value()] = true
+		for _, s := range p.Secrets() {
+			values[s.Value()] = true
 		}
 	}
 	blocked[strings.TrimSpace(cfg.Remote.APIKeyEnv)] = true

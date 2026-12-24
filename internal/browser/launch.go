@@ -47,7 +47,7 @@ func chromeLaunchArgs(profileDir, proxyAddr string) []string {
 		// Such a frame gets no dialog at all, the same answer kode would give.
 		"--enable-features=SuppressDifferentOriginSubframeJSDialogs",
 		"--incognito",
-		"about:blank",
+		blankPage,
 	}
 }
 

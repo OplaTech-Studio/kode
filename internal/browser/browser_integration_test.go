@@ -7,6 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -547,6 +550,113 @@ func TestIntegrationBrowserDialogsOfAForeignFrameDoNotWedgeANavigation(t *testin
 	}
 }
 
+// What a click or Enter leads to is reported once it is there, however long the
+// server takes, and a click that leads to no page does not wait for one.
+func TestIntegrationBrowserReportsThePageAnInputLeadsTo(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/none":
+			w.WriteHeader(http.StatusNoContent)
+			return
+		case "/file":
+			w.Header().Set("Content-Disposition", "attachment; filename=a.txt")
+			_, _ = w.Write([]byte("x"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/found" {
+			time.Sleep(600 * time.Millisecond)
+			_, _ = fmt.Fprintf(w, `<title>Found %s</title>`, r.URL.Query().Get("q"))
+			return
+		}
+		_, _ = w.Write([]byte(`<title>Start</title><form action="/found"><input name="q" aria-label="Query"><button>Search</button></form>
+<a href="/none">None</a> <a href="/file">File</a> <a href="#part">Part</a>`))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, localServerOnly)
+	for _, tc := range []struct{ role, label, tool, want string }{
+		{"textbox", "Query", "browser_type", `title="Found shoes"`},
+		{"button", "Search", "browser_click", `title="Found"`},
+		{"link", "None", "browser_click", `title="Start"`},
+		{"link", "File", "browser_click", `title="Start"`},
+		{"link", "Part", "browser_click", `title="Start"`},
+	} {
+		ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+		args := map[string]any{"ref": findRefForLabel(t, ib.run(t, "browser_snapshot", map[string]any{}).Content, tc.role, tc.label)}
+		if tc.tool == "browser_type" {
+			args["text"], args["submit"] = "shoes", true
+		}
+		began := time.Now()
+		out := ib.run(t, tc.tool, args)
+		if out.IsError || !strings.Contains(out.Content, tc.want) {
+			t.Errorf("%s: %+v, want %q", tc.label, out, tc.want)
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Errorf("%s took %s", tc.label, took)
+		}
+	}
+}
+
+// Everything browser_act does, against a real page.
+func TestIntegrationBrowserAct(t *testing.T) {
+	const page = `<title>Start</title><style>#box{height:100px;overflow:auto}#box p,main p{height:900px}</style>
+<select aria-label="Size" onchange="document.title='size '+this.value"><option value="s">Small</option><option value="l">Very
+ large</option><option disabled>None</option></select>
+<button onmouseover="document.title='hovered'">Menu</button>
+<input aria-label="Field" value="old" onkeydown="if (event.key === 'Escape') document.title='escaped'">
+<button onclick="setTimeout(() => document.body.append('all done'), 500)">Work</button>
+<button onclick="history.pushState({}, '', '/step')">Step</button>
+<div id="box"><button>Inner</button><p>long</p></div><main><p>tall</p><p>tall</p></main>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/next" {
+			_, _ = w.Write([]byte(`<title>Next</title>`))
+			return
+		}
+		_, _ = w.Write([]byte(page))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, localServerOnly)
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+	snap := ib.run(t, "browser_snapshot", map[string]any{}).Content
+	do := func(action, ref, value, want string) {
+		t.Helper()
+		out := ib.run(t, "browser_act", map[string]any{"action": action, "ref": ref, "value": value})
+		if !strings.Contains(out.Content, want) {
+			t.Errorf("%s %s %q = %+v, want %q", action, ref, value, out, want)
+		}
+	}
+	size, menu, field := findRefForLabel(t, snap, "combobox", "Size"), findRefForLabel(t, snap, "button", "Menu"), findRefForLabel(t, snap, "textbox", "Field")
+	do("select", size, "Very large", `title="size l"`)
+	do("select", size, "s", `title="size s"`)
+	do("select", size, "None", "disabled")
+	do("select", size, "Huge", "no such option")
+	do("select", menu, "x", "not a select list")
+	do("hover", menu, "", `title="hovered"`)
+	do("press_key", field, "Escape", `title="escaped"`)
+	do("press_key", field, "Control+a", "Pressed")
+	do("press_key", "", "Z", "Pressed")
+	if after := ib.run(t, "browser_snapshot", map[string]any{}).Content; !strings.Contains(after, `value="Z"`) {
+		t.Errorf("typing over the selected text left:\n%s", after)
+	}
+	do("scroll", findRefForLabel(t, snap, "button", "Inner"), "", "Scrolled down, now 80 of 8")
+	do("scroll", "", "bottom", "Scrolled bottom")
+	do("scroll", "", "up", "Scrolled up")
+	do("scroll", "", "top", "now 0 of")
+	ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap, "button", "Work")})
+	do("wait_for", "", "all done", "is on the page")
+	do("resize", "", "390x844", "390x844")
+	do("back", "", "", "no page to go back to")
+
+	ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap, "button", "Step")})
+	do("back", "", "", srv.URL+`/" title="`)
+	do("forward", "", "", srv.URL+"/step")
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/next"})
+	do("back", "", "", srv.URL+`/step" title="Start"`)
+	do("forward", "", "", `/next" title="Next"`)
+	do("reload", "", "", `/next" title="Next"`)
+}
+
 // A click that took effect is not reported as a failure when the page is too
 // busy to answer afterwards, or while still inside the click handler.
 func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
@@ -577,7 +687,7 @@ func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {
 
 			out := ib.run(t, "browser_click", map[string]any{"ref": ref})
 			answered := name == "busy after the handler" && strings.Contains(out.Content, "the page is now")
-			if out.IsError || !strings.Contains(out.Content, "The click was sent") && !answered {
+			if out.IsError || !strings.Contains(out.Content, "Clicked [") && !answered {
 				t.Errorf("click on a busy page = %+v", out)
 			}
 			time.Sleep(2 * time.Second) // the page is free again
@@ -696,6 +806,67 @@ func TestIntegrationBrowserRedirectToASlowServerIsNotAFailure(t *testing.T) {
 	if snap := ib.run(t, "browser_snapshot", map[string]any{}); !strings.Contains(snap.Content, "slow page") {
 		t.Fatalf("the slow page a moment later:\n%s", snap.Content)
 	}
+}
+
+// The tabs share their cookies, and each draws and logs for itself.
+func TestIntegrationBrowserTabs(t *testing.T) {
+	var posts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+		}
+		w.Header().Set("Content-Type", "text/html")
+		seen, _ := r.Cookie("login")
+		http.SetCookie(w, &http.Cookie{Name: "login", Value: "me"})
+		_, _ = fmt.Fprintf(w, `<title>%s</title><h1>%s, signed in %t</h1><p id="r">loading</p>
+<script>console.log("log of", location.pathname); requestAnimationFrame(() => { r.textContent = "rendered" })</script>
+<a href="/linked" target="_blank" rel="noopener">Link</a><button onclick="window.open('/scripted')">Script</button>
+<form method="post" action="/posted" target="_blank"><button>Send</button></form>`, r.URL.Path, r.URL.Path, seen != nil)
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/first"})
+	if out := ib.run(t, "browser_open", openInNewTab(srv.URL+"/second")); out.IsError {
+		t.Fatalf("a second tab = %+v", out)
+	}
+	shows := func(page string) string {
+		t.Helper()
+		if out := ib.run(t, "browser_act", act("wait_for", "", "rendered")); out.IsError {
+			t.Fatalf("%s does not draw: %+v", page, out)
+		}
+		if out := ib.run(t, "browser_screenshot", map[string]any{}); out.IsError {
+			t.Fatalf("screenshot of %s = %+v", page, out)
+		}
+		if out := ib.run(t, "browser_console", map[string]any{}); strings.Count(out.Content, "log of") != 1 || !strings.Contains(out.Content, "log of "+page) {
+			t.Fatalf("console of %s:\n%s", page, out.Content)
+		}
+		snap := ib.run(t, "browser_snapshot", map[string]any{})
+		if !strings.Contains(snap.Content, page+", signed in "+strconv.FormatBool(page != "/first")) {
+			t.Fatalf("snapshot of %s:\n%s", page, snap.Content)
+		}
+		return snap.Content
+	}
+	shows("/second")
+	click := func(role, label string) tools.CallOutput {
+		t.Helper()
+		ib.run(t, "browser_act", act("tab", "", "1"))
+		return ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, shows("/first"), role, label)})
+	}
+	for page, label := range map[string][2]string{"/linked": {"link", "Link"}, "/scripted": {"button", "Script"}} {
+		if out := click(label[0], label[1]); out.IsError || !strings.Contains(out.Content, "opened a new tab") {
+			t.Fatalf("click on %s = %+v", label[1], out)
+		}
+		shows(page)
+	}
+	if out := click("button", "Send"); !out.IsError || !strings.Contains(out.Content, "nothing was sent") || posts.Load() != 0 {
+		t.Fatalf("a form for a new window = %+v, %d sent", out, posts.Load())
+	}
+	for _, tab := range []string{"3", "1"} {
+		if out := ib.run(t, "browser_act", act("close_tab", "", tab)); out.IsError {
+			t.Fatalf("close tab %s = %+v", tab, out)
+		}
+	}
+	shows("/second")
 }
 
 // A new tab that is still waiting for its server is closed too. Left open it
@@ -889,19 +1060,6 @@ fetch("/worker-hit").catch(() => {});`))
 	assertChromeHasNoDevToolsListener(t, ib.mgr.PID(), ib.mgr.ProfileDir())
 }
 
-var refLinePattern = regexp.MustCompile(`\[(e\d+)\]\s+([A-Za-z]+)\s+"([^"]*)"`)
-
-func findRefForLabel(t *testing.T, snapshot, wantRole, wantLabel string) string {
-	t.Helper()
-	for _, m := range refLinePattern.FindAllStringSubmatch(snapshot, -1) {
-		if strings.EqualFold(m[2], wantRole) && strings.Contains(m[3], wantLabel) {
-			return m[1]
-		}
-	}
-	t.Fatalf("could not find [%s %q] ref in snapshot:\n%s", wantRole, wantLabel, snapshot)
-	return ""
-}
-
 // assertChromeHasNoDevToolsListener proves no other local process can drive
 // kode's Chrome: CDP runs over the inherited pipe, so Chrome writes no
 // DevToolsActivePort and no process in its group listens on a TCP port.
@@ -940,4 +1098,75 @@ func waitProcessGroupGone(t *testing.T, pgid int) {
 	}
 	t.Fatalf("Chrome process or group %d still alive after close (leader=%v group=%v)",
 		pgid, syscall.Kill(pgid, 0), syscall.Kill(-pgid, 0))
+}
+
+func TestIntegrationBrowserShowsRequests(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<title>page</title><img src="/pic"><script>(async () => {
+	await fetch("/api?token=hunter2", {method: "POST", headers: {Authorization: "Bearer hunter2", "Content-Type": "application/json"}, body: '{"password":"hunter2","city":"Hue"}'});
+	await fetch("/big");
+	await fetch("/big", {method: "POST", body: "z".repeat(70000)});
+	await fetch("/moved");
+	document.body.append("all done");
+})()</script>`))
+		case "/api":
+			w.Header().Set("Set-Cookie", "sid=hunter2")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusTeapot)
+			_, _ = w.Write([]byte(`{"refresh_token":"hunter2","reason":"short and stout"}`))
+		case "/pic":
+			w.Header().Set("Content-Type", "image/png")
+			_ = png.Encode(w, image.NewGray(image.Rect(0, 0, 2, 2)))
+		case "/big":
+			// A server that answers before it has read the request may close the
+			// connection while Chrome still receives.
+			_, _ = io.Copy(io.Discard, r.Body)
+			// More than Chrome keeps, and more than one message to kode may be.
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write(bytes.Repeat([]byte("0123456789abcdef"), 20<<16))
+		case "/moved":
+			http.Redirect(w, r, "/there", http.StatusFound)
+		default:
+			_, _ = w.Write([]byte("made it"))
+		}
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, shortLimits)
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+	if out := ib.run(t, "browser_act", act("wait_for", "", "all done")); out.IsError {
+		t.Fatal(out.Content)
+	}
+	list := ib.run(t, "browser_console", map[string]any{"request": "list"}).Content
+	details := func(line string) string {
+		t.Helper()
+		m := regexp.MustCompile(`(?m)^(\d+) ` + line).FindStringSubmatch(list)
+		if m == nil {
+			t.Fatalf("no request like %q in\n%s", line, list)
+		}
+		return ib.run(t, "browser_console", map[string]any{"request": m[1]}).Content
+	}
+	for line, want := range map[string][]string{
+		`POST 418 fetch application/json .* ms .* bytes .*/api\?token=\[redacted\]$`: {
+			"\nAuthorization: [redacted]\n", `"city":"Hue"}`, `"reason":"short and stout"}`,
+		},
+		`GET 200 image image/png .*/pic$`:              {"response body: not shown, as image/png is no text"},
+		`GET 200 fetch text/plain .*/big$`:             {"response body: Chrome does not have it"},
+		`POST 200 fetch text/plain .*/big$`:            {"request body: not shown"},
+		`GET 302 fetch .*/moved$`:                      {"\nLocation: /there\n"},
+		`GET 200 fetch text/plain .*/there$`:           {"response body:\nmade it\n"},
+		`GET 200 document text/html .* http://[^/]+/$`: {"<title>page</title>"},
+	} {
+		got := details(line)
+		for _, part := range want {
+			if !strings.Contains(got, part) {
+				t.Errorf("%s lacks %q:\n%.1500s", line, part, got)
+			}
+		}
+		if strings.Contains(got, "refresh_token\":\"hunter2") || strings.Contains(line, "418") && strings.Contains(got, "hunter2") {
+			t.Errorf("%s shows a secret:\n%s", line, got)
+		}
+	}
 }

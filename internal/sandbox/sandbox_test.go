@@ -382,6 +382,47 @@ func TestSeatbeltProfileLimitsSignalsToTheSandboxThatTheReaperKills(t *testing.T
 // A debugger in the sandbox may trace only processes of the same sandbox and
 // talk only over loopback and kode's own socket directory; nothing of that is
 // granted to ordinary commands.
+// A debugger attached to a process outside the sandbox may stop that process,
+// which letting go of it takes, and send no other signal: the reaper's kill(-1)
+// would otherwise reach every program of the user. It does not run there either.
+func TestSeatbeltForAnAttachedDebugger(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := sandbox.Policy{WorktreeRoot: base, AllowLocalDebug: true}
+	const taskPorts, stop = "(allow mach-priv-task-port)\n", "(allow signal (signal-number SIGSTOP))\n"
+	launched, err := sandbox.BuildSeatbeltProfile(pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(launched, taskPorts) || strings.Contains(launched, stop) {
+		t.Error("a debugger that starts its program must not reach others")
+	}
+	pol.AllowAttach = true
+	spec, err := sandbox.WrapForSeatbelt("/usr/bin/sandbox-exec", procgroup.Spec{Path: "/bin/dlv", Args: []string{"dap"}}, pol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := spec.Args[1]
+	if !strings.Contains(profile, taskPorts) || !strings.Contains(profile, stop) {
+		t.Errorf("profile cannot attach:\n%s", profile)
+	}
+	for line := range strings.Lines(profile) {
+		if strings.HasPrefix(line, "(allow signal") && line != stop && line != "(allow signal (target same-sandbox))\n" {
+			t.Errorf("the profile allows signals to others: %s", line)
+		}
+	}
+	if want := []string{"-p", profile, "--", "/bin/dlv", "dap"}; !slices.Equal(spec.Args, want) || spec.StatusFD {
+		t.Errorf("command = %q, status %v", spec.Args[2:], spec.StatusFD)
+	}
+	pol.AllowLocalDebug = false
+	if plain, err := sandbox.BuildSeatbeltProfile(pol); err != nil || strings.Contains(plain, taskPorts) {
+		t.Errorf("AllowAttach works without AllowLocalDebug (%v)", err)
+	}
+}
+
 func TestSeatbeltProfileLocalDebugStaysInsideTheSandbox(t *testing.T) {
 	t.Parallel()
 
@@ -404,6 +445,8 @@ func TestSeatbeltProfileLocalDebugStaysInsideTheSandbox(t *testing.T) {
 		`(allow sysctl-read (sysctl-name "machdep.virtual_address_size"))`,
 		`(allow network-outbound (remote ip "localhost:*"))`,
 		"unix-socket",
+		"pseudo-tty",
+		`(require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty"))`,
 	}
 	for _, rule := range debugRules {
 		if strings.Contains(plain, rule) {

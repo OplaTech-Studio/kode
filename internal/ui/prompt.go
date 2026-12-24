@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -50,12 +51,19 @@ type EditPrompt struct {
 	Path       string
 	OldContent string
 	NewContent string
+	// NewPath is where move_file puts the file; its content stays the same.
+	NewPath string
+	// Also are the other files the same change touches, as a rename does.
+	Also []FileDiff
 	// Recheck, when set, asks the permission policy again once the dialog's
 	// turn comes (it may wait behind other agents' dialogs): true means an
 	// answer given meanwhile ("allow all edits") now allows the edit, so it is
 	// approved without asking.
 	Recheck func() bool
 }
+
+// FileDiff is the change of one file.
+type FileDiff struct{ Path, OldContent, NewContent string }
 
 // ShellPrompt describes a pending shell command requiring user review.
 type ShellPrompt struct {
@@ -145,12 +153,15 @@ type DebugTrustPrompt struct {
 type DebugStartPrompt struct {
 	AgentName  string
 	IsSubagent bool
+	PID        int // of the running process to attach to; 0 starts one
 	Mode       string
 	Target     string
 	Args       string // quoted as a shell command line, empty without any
 	Adapter    string
 	Binary     string
 	Reason     string
+	// Breakpoints are those that run code in the process to attach to.
+	Breakpoints []string
 }
 
 // DebugEvalPrompt describes a debug_eval (or conditional breakpoint) expression
@@ -174,7 +185,7 @@ type MCPProjectPrompt struct {
 }
 
 // MCPServerPrompt asks whether a specific MCP server may be trusted (or
-// re-trusted after its definition or tool list changed).
+// re-trusted after its definition, tools or prompts changed).
 type MCPServerPrompt struct {
 	Server             string
 	Source             string
@@ -279,6 +290,7 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 	}
 	if opts.Activity != nil {
 		ed.activity = opts.Activity
+		opts.Activity.setAboveInput(ed.printAbove)
 	}
 	return &Prompter{
 		editor:         ed,
@@ -296,6 +308,20 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 // CanAnswer reports whether a person at a terminal can answer approval prompts.
 func (p *Prompter) CanAnswer() bool {
 	return p != nil && !p.nonInteractive && p.editor != nil && p.editor.tty.IsTerminal()
+}
+
+type withoutUserKey struct{}
+
+// WithoutUser marks work that goes on while the user does something else, such
+// as a background task: it may not ask them anything.
+func WithoutUser(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutUserKey{}, true)
+}
+
+// CanAsk reports whether who can answer a question of the work that ctx
+// belongs to. Tools ask it before they ask the user.
+func CanAsk(ctx context.Context, who interface{ CanAnswer() bool }) bool {
+	return who != nil && ctx.Value(withoutUserKey{}) == nil && who.CanAnswer()
 }
 
 // begin takes the dialog queue, so dialogs from parallel agents show one at
@@ -366,7 +392,7 @@ func askingBecause(reason string) []string {
 // comes, it is approved without asking. Ctrl+C rejects and returns
 // ErrInputInterrupted.
 func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -382,17 +408,34 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 		if req.OldContent == "" {
 			what, question = "Create file", "Do you want to create "+base+"?"
 		}
+	case "delete_file":
+		what, question = "Delete file", "Do you want to delete "+base+"?"
+	case "move_file":
+		what, question = "Move file", "Do you want to move "+base+"?"
 	case "pin to":
 		what, question = "Pin to memory", "Do you want to pin this line?"
+	}
+	where := req.Path
+	if n := len(req.Also); n > 0 {
+		what, question = "Edit files", fmt.Sprintf("Do you want to make these edits to %d files?", n+1)
+		where += fmt.Sprintf(" and %d more", n)
 	}
 	options := []dialogOption{{label: "Yes", choice: ChoiceYes}}
 	if !req.NoAutoEdit {
 		options = append(options, dialogOption{label: "Yes, allow all edits this session", choice: ChoiceAutoEdit})
 	}
 	res, err := p.decide(ctx, &approvalDialog{
-		title: dialogTitle(req.AgentName, what+" · "+req.Path),
+		title: dialogTitle(req.AgentName, what+" · "+where),
 		body: indented(func(w int) []string {
-			return diffRows(req.Path, req.OldContent, req.NewContent, w, p.styles)
+			if req.NewPath != "" {
+				return textRows(w, "to "+req.NewPath)
+			}
+			rows := changeRows(req.Path, req.OldContent, req.NewContent, w, p.styles)
+			for _, f := range req.Also {
+				rows = append(append(rows, ""), textRows(w, f.Path)...)
+				rows = append(rows, changeRows(f.Path, f.OldContent, f.NewContent, w, p.styles)...)
+			}
+			return rows
 		}),
 		question: question,
 		options:  append(options, refuseOption),
@@ -401,6 +444,14 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 		p.onEditGrant(ctx, req)
 	}
 	return res, err
+}
+
+// changeRows shows the diff of one file, or that a binary file is replaced.
+func changeRows(path, before, after string, width int, styles Styles) []string {
+	if strings.ContainsRune(before, 0) || strings.ContainsRune(after, 0) {
+		return []string{fmt.Sprintf("binary file, %d bytes, %d after", len(before), len(after))}
+	}
+	return diffRows(path, before, after, width, styles)
 }
 
 // ApproveShell shows the whole command, wrapped and lightly highlighted, with
@@ -412,7 +463,7 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 // all of it. When req.Recheck says the policy allows the command by the time
 // the dialog's turn comes, it is approved without asking.
 func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -477,7 +528,7 @@ func (p *Prompter) shellGrantScope(req ShellPrompt) string {
 // ApproveExternalRead asks whether a file outside the workspace may be read:
 // once, or with its directory readable for the session, or not at all.
 func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadPrompt) (ReadScope, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ReadDenied, nil
 	}
 	defer p.begin()()
@@ -504,7 +555,7 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 // ApproveWeb shows the target domain and redacted URL of an outbound web call
 // and offers allow once, don't ask again for <domain> in this project, or deny.
 func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -558,7 +609,7 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 // trust shows a yes/no dialog and reports a yes. No one to answer, Esc, Ctrl+D
 // or the end of the input mean no; Ctrl+C returns ErrInputInterrupted.
 func (p *Prompter) trust(ctx context.Context, d *approvalDialog) (bool, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return false, nil
 	}
 	defer p.begin()()
@@ -662,29 +713,32 @@ func (p *Prompter) ApproveDebug(ctx context.Context, req DebugTrustPrompt) (bool
 // ApproveDebugStart shows the debug target, arguments, and resolved adapter
 // binary path and asks for execution approval.
 func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
 
-	mode := strings.TrimSpace(req.Mode)
-	if mode == "" {
-		mode = "debug"
-	}
-	rows := []string{
-		"target:  " + mode + " " + strings.TrimSpace(req.Target),
-	}
+	what, question := "Start debugger", "Do you want to launch this debug target?"
+	rows := []string{"target:  " + cmp.Or(strings.TrimSpace(req.Mode), "debug") + " " + strings.TrimSpace(req.Target)}
 	if req.Args != "" {
 		rows = append(rows, "args:    "+req.Args)
+	}
+	if req.PID != 0 {
+		what = "Attach debugger"
+		question = "Do you want to let the debugger pause, read and change this running process?"
+		rows = []string{fmt.Sprintf("process: %d %s", req.PID, req.Args), "program: " + req.Target}
 	}
 	if bin := strings.TrimSpace(req.Binary); bin != "" {
 		rows = append(rows, "adapter: "+bin)
 	}
+	for _, b := range req.Breakpoints {
+		rows = append(rows, "runs code in the process at breakpoint "+b)
+	}
 	return p.decide(ctx, &approvalDialog{
-		title:    dialogTitle(req.AgentName, "Start debugger"),
+		title:    dialogTitle(req.AgentName, what),
 		body:     indented(func(w int) []string { return textRows(w, rows...) }),
 		notes:    askingBecause(req.Reason),
-		question: "Do you want to launch this debug target?",
+		question: question,
 		options: []dialogOption{
 			{label: "Yes", choice: ChoiceYes},
 			refuseOption,
@@ -693,9 +747,9 @@ func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) 
 }
 
 // ApproveDebugEval shows a debugger expression (from debug_eval or a
-// conditional breakpoint) and asks for explicit approval before evaluation.
+// breakpoint) and asks for explicit approval before evaluation.
 func (p *Prompter) ApproveDebugEval(ctx context.Context, req DebugEvalPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -703,8 +757,8 @@ func (p *Prompter) ApproveDebugEval(ctx context.Context, req DebugEvalPrompt) (A
 	what := "Evaluate in debugger"
 	question := "Do you want to evaluate this expression in the debugged process?"
 	if strings.TrimSpace(req.Tool) == "debug_break" {
-		what = "Conditional breakpoint"
-		question = "Do you want to evaluate this breakpoint condition in the debugged process?"
+		what = "Breakpoint expression"
+		question = "Do you want this breakpoint to evaluate the expression in the debugged process?"
 	}
 	rows := []string{"expr:  " + req.Expression}
 	if loc := strings.TrimSpace(req.Location); loc != "" {
@@ -739,6 +793,42 @@ func (p *Prompter) ApproveMCPProject(ctx context.Context, req MCPProjectPrompt) 
 	})
 }
 
+// MCPSignInPrompt describes a sign-in page that kode is about to open.
+type MCPSignInPrompt struct {
+	Server   string
+	Project  bool   // the repository defines the server
+	Page     string // address of the sign-in page, without its parameters
+	Others   string // other hosts that take part, if any
+	TokenFor string // the MCP server that will get the token
+	Scope    string // what the token is asked for
+	ClientID string // of a configured application
+}
+
+// ApproveMCPSignIn asks before the browser opens. Whoever runs the MCP server
+// chooses the page, so the dialog names both.
+func (p *Prompter) ApproveMCPSignIn(ctx context.Context, req MCPSignInPrompt) (bool, error) {
+	rows := []string{"sign-in page:   " + req.Page, "token goes to:  " + req.TokenFor}
+	if req.Others != "" {
+		rows = append(rows, "also involved:  "+ClipOneLine(req.Others, 300))
+	}
+	if req.Scope != "" {
+		rows = append(rows, "asks for:       "+ClipOneLine(req.Scope, 300))
+	}
+	if req.ClientID != "" {
+		rows = append(rows, "application id: "+ClipOneLine(req.ClientID, 120))
+	}
+	notes := []string{"The MCP server will act with what you grant on that page. kode keeps the token in ~/.kode, readable by you only."}
+	if req.Project {
+		notes = append(notes, "This repository defines the server: sign in only if you know both addresses.")
+	}
+	return p.trust(ctx, &approvalDialog{
+		title:    "Sign in to MCP server " + TermSafe(req.Server),
+		body:     indented(func(w int) []string { return textRows(w, rows...) }),
+		notes:    notes,
+		question: "Open the sign-in page in your browser?",
+	})
+}
+
 // ApproveMCPServer asks whether to trust (or re-trust) a specific MCP server.
 func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (bool, error) {
 	var rows []string
@@ -761,12 +851,12 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (b
 		rows = append(rows, "api_key:   "+req.APIKeyEnv+" (Bearer header to exact origin only)")
 	}
 	for _, tl := range req.Tools {
-		rows = append(rows, "tool:      "+tl)
+		rows = append(rows, "offers:    "+tl)
 	}
 
 	var notes []string
 	if req.ToolsModified {
-		notes = append(notes, "WARNING: This server's tool list, descriptions, or schemas changed since prior approval (possible tool poisoning).")
+		notes = append(notes, "WARNING: This server's tools, their descriptions or schemas, or its prompts changed since prior approval (possible tool poisoning).")
 	}
 	if req.DefinitionModified {
 		notes = append(notes, "This server's configuration changed since prior approval.")
@@ -799,7 +889,7 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (b
 // ApproveMCPTool shows the MCP server, tool name, and arguments and offers allow
 // once, don't ask again for mcp__<server>__<tool> in this project, or refuse.
 func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (ApprovalResult, error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
 	defer p.begin()()
@@ -924,7 +1014,7 @@ func (p *Prompter) Confirm(ctx context.Context, question string) (bool, error) {
 // false when the user cancelled with Esc or Ctrl+D or no one can answer;
 // Ctrl+C returns ErrInputInterrupted. The caller escapes label.
 func (p *Prompter) AskLine(ctx context.Context, label, def string) (val string, ok bool, err error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return "", false, nil
 	}
 	p.queueMu.Lock()
@@ -937,7 +1027,7 @@ func (p *Prompter) AskLine(ctx context.Context, label, def string) (val string, 
 // is false when the user cancelled with Esc or Ctrl+D or no one can answer;
 // Ctrl+C returns ErrInputInterrupted. The caller escapes label.
 func (p *Prompter) AskSecret(ctx context.Context, label string) (key config.Secret, ok bool, err error) {
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return config.Secret{}, false, nil
 	}
 	p.queueMu.Lock()

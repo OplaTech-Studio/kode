@@ -2,12 +2,15 @@ package browser_test
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +30,9 @@ var tinyPNG = []byte{
 	0x42, 0x60, 0x82,
 }
 
+// fakeBox is where every element of the fake page is, as a DOM quad.
+var fakeBox = []float64{10, 10, 50, 10, 50, 30, 10, 30}
+
 type cdpCallRecord struct {
 	ID        int64
 	SessionID string
@@ -35,6 +41,7 @@ type cdpCallRecord struct {
 }
 
 type fakeFetchStep struct {
+	Method       string
 	URL          string
 	ResourceType string
 	FrameID      string // set for a document of a frame inside the page
@@ -71,7 +78,7 @@ type fakeCDPServer struct {
 	calls            []cdpCallRecord
 	downloadBehavior string
 	fetchEnabled     bool
-	currentURL       string
+	urls             map[string]string // of the page of each session
 	currentTitle     string
 	axNodes          []map[string]any
 	boxHrefByNode    map[int64]string
@@ -88,6 +95,12 @@ type fakeCDPServer struct {
 	// events replaces what follows the reply to a navigation; nil commits the
 	// new document and loads it.
 	events []fakeDocEvent
+	// arrive runs before the page a click leads to replaces the one clicked on,
+	// which it does not when arrive returns false.
+	arrive func(sessionID string) bool
+	// answer replaces the reply to a call when it returns one. The parameters
+	// have the session of the call added as "session".
+	answer func(method string, params map[string]any) map[string]any
 
 	writeMu sync.Mutex
 	activeW io.Writer
@@ -96,7 +109,7 @@ type fakeCDPServer struct {
 func newFakeCDPServer(t *testing.T) *fakeCDPServer {
 	t.Helper()
 	s := &fakeCDPServer{
-		currentURL:       "about:blank",
+		urls:             make(map[string]string),
 		currentTitle:     "",
 		boxHrefByNode:    make(map[int64]string),
 		clickTriggersNav: make(map[int64]fakeFetchStep),
@@ -184,6 +197,17 @@ func (s *fakeCDPServer) sent(method string) []map[string]any {
 		}
 	}
 	return params
+}
+
+// closedTargets names the pages kode closed since Chrome started.
+func (s *fakeCDPServer) closedTargets() []string {
+	var ids []string
+	for _, call := range s.sent("Target.closeTarget") {
+		if id, _ := call["targetId"].(string); id != "startup" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // countCalls reports how many times the client sent method.
@@ -304,6 +328,17 @@ func (s *fakeCDPServer) handlePipe(r, w *os.File) {
 					s.pauseAndAwaitFetch(msg.SessionID, step, &fetchMu, pendingFetches, &reqSeq)
 				})
 			}
+			if s.answer != nil {
+				params := maps.Clone(msg.Params)
+				if params == nil {
+					params = make(map[string]any)
+				}
+				params["session"] = msg.SessionID
+				if res := s.answer(msg.Method, params); res != nil {
+					_ = s.sendJSON(map[string]any{"id": msg.ID, "sessionId": msg.SessionID, "result": res})
+					return
+				}
+			}
 			s.dispatchCommand(msg.ID, msg.SessionID, msg.Method, msg.Params, &fetchMu, pendingFetches, &reqSeq)
 		}()
 	}
@@ -340,7 +375,7 @@ func (s *fakeCDPServer) pauseAndAwaitFetch(
 		"frameId":      step.FrameID,
 		"request": map[string]any{
 			"url":    step.URL,
-			"method": "GET",
+			"method": cmp.Or(step.Method, "GET"),
 		},
 	})
 	return <-ch
@@ -352,8 +387,8 @@ func (s *fakeCDPServer) pauseAndAwaitFetch(
 // the proxy's address, 127.0.0.1, whatever the site's is.
 func (s *fakeCDPServer) finishNavigation(sessionID, url string, reply func(map[string]any)) {
 	s.mu.Lock()
-	document, _, _ := strings.Cut(s.currentURL, "#")
-	s.currentURL = url
+	document, _, _ := strings.Cut(s.urls[sessionID], "#")
+	s.urls[sessionID] = url
 	if s.currentTitle == "" && url != "about:blank" {
 		s.currentTitle = "Welcome Page"
 	}
@@ -376,6 +411,42 @@ func (s *fakeCDPServer) finishNavigation(sessionID, url string, reply func(map[s
 		s.emitEvent(sessionID, "Page.javascriptDialogOpening", dialog)
 	}
 	s.emitDocEvents(sessionID, url, events)
+}
+
+// navigateItself is what a click on a link does: the page asks for step and,
+// when it may, goes there.
+func (s *fakeCDPServer) navigateItself(sessionID string, step fakeFetchStep, fetchMu *sync.Mutex, pending map[string]chan bool, reqSeq *int) {
+	if !s.pauseAndAwaitFetch(sessionID, step, fetchMu, pending, reqSeq) || !step.pageDocument() {
+		return
+	}
+	if s.arrive != nil && !s.arrive(sessionID) {
+		return
+	}
+	s.mu.Lock()
+	s.urls[sessionID] = step.URL
+	s.mu.Unlock()
+	s.emitDocEvents(sessionID, step.URL, nil)
+}
+
+// targetAnswer is the reply about the tabs: the Nth one kode makes is page-N with
+// session sess-N.
+func (s *fakeCDPServer) targetAnswer(method string, params map[string]any) map[string]any {
+	switch method {
+	case "Target.getTargets":
+		return map[string]any{"targetInfos": []map[string]any{{"targetId": "startup", "type": "page", "url": "about:blank"}}}
+	case "Target.createBrowserContext":
+		return map[string]any{"browserContextId": "profile-1"}
+	case "Target.createTarget":
+		id := s.countCalls(method)
+		target := fmt.Sprintf("page-%d", id)
+		// Chrome attaches kode to every new page and says so first.
+		s.emitEvent("", "Target.attachedToTarget", map[string]any{
+			"sessionId": fmt.Sprintf("auto-%d", id), "targetInfo": map[string]any{"targetId": target, "type": "page"},
+		})
+		return map[string]any{"targetId": target}
+	}
+	target, _ := params["targetId"].(string)
+	return map[string]any{"sessionId": strings.Replace(target, "page-", "sess-", 1)}
 }
 
 func (s *fakeCDPServer) dispatchCommand(
@@ -403,25 +474,8 @@ func (s *fakeCDPServer) dispatchCommand(
 		s.mu.Unlock()
 		reply(map[string]any{})
 
-	case "Target.getTargets":
-		reply(map[string]any{
-			"targetInfos": []map[string]any{
-				{
-					"targetId":         "page-1",
-					"type":             "page",
-					"title":            "",
-					"url":              "about:blank",
-					"attached":         false,
-					"browserContextId": "ctx-incog",
-				},
-			},
-		})
-
-	case "Target.createTarget":
-		reply(map[string]any{"targetId": "page-1"})
-
-	case "Target.attachToTarget":
-		reply(map[string]any{"sessionId": "sess-1"})
+	case "Target.getTargets", "Target.createBrowserContext", "Target.createTarget", "Target.attachToTarget":
+		reply(s.targetAnswer(method, params))
 
 	case "Target.setAutoAttach":
 		reply(map[string]any{})
@@ -461,7 +515,7 @@ func (s *fakeCDPServer) dispatchCommand(
 
 	case "Page.getFrameTree":
 		s.mu.Lock()
-		u := s.currentURL
+		u := cmp.Or(s.urls[sessionID], "about:blank")
 		s.mu.Unlock()
 		reply(map[string]any{
 			"frameTree": map[string]any{
@@ -528,13 +582,7 @@ func (s *fakeCDPServer) dispatchCommand(
 			return
 		}
 		if hasNav {
-			if s.pauseAndAwaitFetch(sessionID, navStep, fetchMu, pending, reqSeq) {
-				s.mu.Lock()
-				if navStep.pageDocument() {
-					s.currentURL = navStep.URL
-				}
-				s.mu.Unlock()
-			}
+			s.navigateItself(sessionID, navStep, fetchMu, pending, reqSeq)
 		}
 		reply(map[string]any{
 			"result": map[string]any{"type": "undefined"},
@@ -549,20 +597,10 @@ func (s *fakeCDPServer) dispatchCommand(
 		navStep, hasNav := s.clickTriggersNav[backendID]
 		s.mu.Unlock()
 		reply(map[string]any{
-			"model": map[string]any{
-				"border": []float64{10, 10, 50, 10, 50, 30, 10, 30},
-			},
+			"model": map[string]any{"border": fakeBox, "content": fakeBox},
 		})
 		if hasNav {
-			go func() {
-				if s.pauseAndAwaitFetch(sessionID, navStep, fetchMu, pending, reqSeq) {
-					s.mu.Lock()
-					if navStep.pageDocument() {
-						s.currentURL = navStep.URL
-					}
-					s.mu.Unlock()
-				}
-			}()
+			go s.navigateItself(sessionID, navStep, fetchMu, pending, reqSeq)
 		}
 
 	case "Input.dispatchMouseEvent", "Input.dispatchKeyEvent":
@@ -589,4 +627,17 @@ func (s *fakeCDPServer) dispatchCommand(
 	default:
 		reply(map[string]any{})
 	}
+}
+
+var refLinePattern = regexp.MustCompile(`\[(e\d+)\]\s+([A-Za-z]+)\s+"([^"]*)"`)
+
+func findRefForLabel(t *testing.T, snapshot, wantRole, wantLabel string) string {
+	t.Helper()
+	for _, m := range refLinePattern.FindAllStringSubmatch(snapshot, -1) {
+		if strings.EqualFold(m[2], wantRole) && strings.Contains(m[3], wantLabel) {
+			return m[1]
+		}
+	}
+	t.Fatalf("could not find [%s %q] ref in snapshot:\n%s", wantRole, wantLabel, snapshot)
+	return ""
 }

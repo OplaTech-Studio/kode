@@ -60,13 +60,13 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 			opts = append(opts, dialogOption{label: "Done", choice: ChoiceNo})
 		}
 		choice, feedback, err := p.editor.runDialog(ctx, &approvalDialog{
-			title:    "Artifact · " + info.Name + " · " + info.Kind + " · revision " + strconv.Itoa(info.Revision),
+			title:    "Artifact · " + info.Name + " · " + info.facts(info.Revision),
 			question: question,
 			options:  opts,
 		})
 		if err != nil {
 			if !review && errors.Is(err, ErrInputInterrupted) {
-				return ArtifactDecision{Action: ArtifactClosed}, nil
+				return ArtifactDecision{Action: ArtifactClosed, Interrupted: true}, nil
 			}
 			return ArtifactDecision{}, err
 		}
@@ -154,8 +154,8 @@ func (p *Prompter) printArtifact(info ArtifactInfo, text string, comments []Arti
 	}
 	st := p.styles
 	var b strings.Builder
-	b.WriteString("  " + st.Bold(oneLine(info.Name)) + st.Dim(fmt.Sprintf(" · %s · revision %d · %s", info.Kind, info.Revision, statusLabel(info.Status))) + "\n\n")
-	b.WriteString(strings.Join(artifactPrintRows(st, text, comments, info.Revision, cols-1), "\n"))
+	b.WriteString("  " + st.Bold(oneLine(info.Name)) + st.Dim(" · "+info.facts(info.Revision)) + "\n\n")
+	b.WriteString(strings.Join(artifactPrintRows(st, info.Kind, text, comments, info.Revision, cols-1), "\n"))
 	b.WriteString("\n")
 	var open []string
 	for _, c := range comments {
@@ -171,8 +171,8 @@ func (p *Prompter) printArtifact(info ArtifactInfo, text string, comments []Arti
 
 // artifactPrintRows lays text out with the viewer's gutter (comment count,
 // line number) for classic output.
-func artifactPrintRows(st Styles, text string, comments []ArtifactComment, rev, width int) []string {
-	body, rowUnit, units := layoutArtifact(st, text, width-artifactGutter)
+func artifactPrintRows(st Styles, kind, text string, comments []ArtifactComment, rev, width int) []string {
+	body, rowUnit, units := layoutOf(st, kind, text, width-artifactGutter)
 	out := make([]string, len(body))
 	for r, row := range body {
 		u := units[rowUnit[r]]

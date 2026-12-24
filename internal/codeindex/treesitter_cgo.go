@@ -4,12 +4,16 @@ package codeindex
 
 import (
 	"context"
+	"iter"
 	"strings"
 	"sync"
 
+	tree_sitter_hcl "github.com/tree-sitter-grammars/tree-sitter-hcl/bindings/go"
 	tree_sitter "github.com/tree-sitter/go-tree-sitter"
 	tree_sitter_bash "github.com/tree-sitter/tree-sitter-bash/bindings/go"
+	tree_sitter_c "github.com/tree-sitter/tree-sitter-c/bindings/go"
 	tree_sitter_go "github.com/tree-sitter/tree-sitter-go/bindings/go"
+	tree_sitter_java "github.com/tree-sitter/tree-sitter-java/bindings/go"
 	tree_sitter_javascript "github.com/tree-sitter/tree-sitter-javascript/bindings/go"
 	tree_sitter_python "github.com/tree-sitter/tree-sitter-python/bindings/go"
 	tree_sitter_rust "github.com/tree-sitter/tree-sitter-rust/bindings/go"
@@ -31,15 +35,24 @@ func loadLanguages() map[string]*tree_sitter.Language {
 			"python":     tree_sitter.NewLanguage(tree_sitter_python.Language()),
 			"rust":       tree_sitter.NewLanguage(tree_sitter_rust.Language()),
 			"bash":       tree_sitter.NewLanguage(tree_sitter_bash.Language()),
+			"java":       tree_sitter.NewLanguage(tree_sitter_java.Language()),
+			"c":          tree_sitter.NewLanguage(tree_sitter_c.Language()),
+			"hcl":        tree_sitter.NewLanguage(tree_sitter_hcl.Language()),
 		}
 	})
 	return languages
 }
 
+func hasGrammar(lang string) bool { return loadLanguages()[lang] != nil }
+
 func extractLanguageSymbols(ctx context.Context, lang string, src []byte) ([]SymbolOutline, error) {
+	if lang == "c" && cppInHeader.Match(src) {
+		lang = "cpp"
+	}
 	tsLang, ok := loadLanguages()[lang]
 	if !ok || tsLang == nil {
-		return nil, nil
+		out, _ := regexOutline(lang, src)
+		return out, nil
 	}
 
 	parser := tree_sitter.NewParser()
@@ -87,8 +100,32 @@ func extractLanguageSymbols(ctx context.Context, lang string, src []byte) ([]Sym
 		return extractRustAST(root, src, "", true), nil
 	case "bash":
 		return extractBashAST(root, src), nil
+	case "java":
+		return extractJavaAST(root, src, ""), nil
+	case "c":
+		return extractCAST(root, src), nil
+	case "hcl":
+		return extractHCLAST(root, src), nil
 	default:
 		return nil, nil
+	}
+}
+
+// namedChildren steps from child to child. NamedChild(i) counts from the first
+// one each time, which took seconds for a file with 40,000 of them.
+func namedChildren(n *tree_sitter.Node) iter.Seq2[int, *tree_sitter.Node] {
+	return func(yield func(int, *tree_sitter.Node) bool) {
+		cursor := n.Walk()
+		defer cursor.Close()
+		i := 0
+		for more := cursor.GotoFirstChild(); more; more = cursor.GotoNextSibling() {
+			if child := cursor.Node(); child.IsNamed() {
+				if !yield(i, child) {
+					return
+				}
+				i++
+			}
+		}
 	}
 }
 
@@ -121,12 +158,7 @@ func headerBeforeBody(outer, decl *tree_sitter.Node, bodyField string, src []byt
 
 func extractGoAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 	var out []SymbolOutline
-	count := root.NamedChildCount()
-	for i := uint(0); i < count; i++ {
-		child := root.NamedChild(i)
-		if child == nil {
-			continue
-		}
+	for _, child := range namedChildren(root) {
 		startLine, endLine := nodeLines(child)
 		switch child.Kind() {
 		case "function_declaration":
@@ -164,10 +196,8 @@ func extractGoAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 				TopLevel:  true,
 			})
 		case "type_declaration":
-			subCount := child.NamedChildCount()
-			for j := uint(0); j < subCount; j++ {
-				spec := child.NamedChild(j)
-				if spec == nil || (spec.Kind() != "type_spec" && spec.Kind() != "type_alias") {
+			for _, spec := range namedChildren(child) {
+				if spec.Kind() != "type_spec" && spec.Kind() != "type_alias" {
 					continue
 				}
 				nameNode := spec.ChildByFieldName("name")
@@ -190,7 +220,7 @@ func extractGoAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 					}
 				}
 				sLine, eLine := nodeLines(spec)
-				if subCount == 1 {
+				if child.NamedChildCount() == 1 {
 					sLine, eLine = startLine, endLine
 				}
 				out = append(out, SymbolOutline{
@@ -209,12 +239,7 @@ func extractGoAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 
 func extractJSTSAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 	var out []SymbolOutline
-	count := root.NamedChildCount()
-	for i := uint(0); i < count; i++ {
-		outer := root.NamedChild(i)
-		if outer == nil {
-			continue
-		}
+	for _, outer := range namedChildren(root) {
 		decl := outer
 		if outer.Kind() == "export_statement" {
 			if inner := outer.ChildByFieldName("declaration"); inner != nil {
@@ -283,12 +308,7 @@ func extractJSTSAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 				TopLevel:  true,
 			})
 			if body := decl.ChildByFieldName("body"); body != nil {
-				mCount := body.NamedChildCount()
-				for j := uint(0); j < mCount; j++ {
-					mem := body.NamedChild(j)
-					if mem == nil {
-						continue
-					}
+				for _, mem := range namedChildren(body) {
 					switch mem.Kind() {
 					case "method_definition", "abstract_method_signature":
 						if mName := mem.ChildByFieldName("name"); mName != nil {
@@ -307,10 +327,9 @@ func extractJSTSAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 				}
 			}
 		case "lexical_declaration", "variable_declaration":
-			dCount := decl.NamedChildCount()
-			for j := uint(0); j < dCount; j++ {
-				vd := decl.NamedChild(j)
-				if vd == nil || vd.Kind() != "variable_declarator" {
+			whole := cleanOneLineSignature(outer.Utf8Text(src))
+			for i, vd := range namedChildren(decl) {
+				if vd.Kind() != "variable_declarator" {
 					continue
 				}
 				nameNode := vd.ChildByFieldName("name")
@@ -318,11 +337,14 @@ func extractJSTSAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 					continue
 				}
 				val := vd.ChildByFieldName("value")
-				kind := "const"
-				sig := cleanOneLineSignature(outer.Utf8Text(src))
+				kind, sig := "const", whole
 				if val != nil && (val.Kind() == "arrow_function" || val.Kind() == "function_expression") {
 					kind = "func"
-					sig = headerBeforeBody(outer, val, "body", src)
+					from := vd
+					if i == 0 {
+						from = outer // with const or export
+					}
+					sig = headerBeforeBody(from, val, "body", src)
 				}
 				out = append(out, SymbolOutline{
 					Name:      nameNode.Utf8Text(src),
@@ -340,12 +362,7 @@ func extractJSTSAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 
 func extractPythonAST(container *tree_sitter.Node, src []byte, parentClass string, topLevel bool) []SymbolOutline {
 	var out []SymbolOutline
-	count := container.NamedChildCount()
-	for i := uint(0); i < count; i++ {
-		outer := container.NamedChild(i)
-		if outer == nil {
-			continue
-		}
+	for _, outer := range namedChildren(container) {
 		decl := outer
 		if outer.Kind() == "decorated_definition" {
 			if inner := outer.ChildByFieldName("definition"); inner != nil {
@@ -399,12 +416,7 @@ func extractPythonAST(container *tree_sitter.Node, src []byte, parentClass strin
 
 func extractRustAST(container *tree_sitter.Node, src []byte, implTarget string, topLevel bool) []SymbolOutline {
 	var out []SymbolOutline
-	count := container.NamedChildCount()
-	for i := uint(0); i < count; i++ {
-		child := container.NamedChild(i)
-		if child == nil {
-			continue
-		}
+	for _, child := range namedChildren(container) {
 		startLine, endLine := nodeLines(child)
 
 		switch child.Kind() {
@@ -503,10 +515,8 @@ func extractRustAST(container *tree_sitter.Node, src []byte, implTarget string, 
 
 func extractBashAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 	var out []SymbolOutline
-	count := root.NamedChildCount()
-	for i := uint(0); i < count; i++ {
-		child := root.NamedChild(i)
-		if child == nil || child.Kind() != "function_definition" {
+	for _, child := range namedChildren(root) {
+		if child.Kind() != "function_definition" {
 			continue
 		}
 		nameNode := child.ChildByFieldName("name")

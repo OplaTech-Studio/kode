@@ -63,7 +63,9 @@ func TestSaveModelChoiceAppendsAndKeepsComments(t *testing.T) {
 	path := writeConfig(t, modelsSrc)
 	spec := config.ModelSpec{
 		Provider: "default", Model: "deepseek/r1", ContextWindow: 163840,
-		Pricing: config.ModelPricing{InputPer1M: 0.5, OutputPer1M: 2.15},
+		Pricing: config.ModelPricing{InputPer1M: 0.5, OutputPer1M: 2.15, LongPrompt: &config.LongPromptPricing{
+			AboveTokens: 100_000, ModelPricing: config.ModelPricing{InputPer1M: 1, CachedPer1M: 0.1, OutputPer1M: 4.3},
+		}},
 		Efforts: []string{"low", "high"}, Vision: true,
 	}
 	if saved, err := config.SaveModelChoice(path, spec); err != nil || !saved {
@@ -73,9 +75,10 @@ func TestSaveModelChoiceAppendsAndKeepsComments(t *testing.T) {
 	mustContain(t, raw,
 		"# my settings\n\nproviders:", "# gateway", "# daily driver", "# what /model offers", "# long context",
 		"\n\nmodels:", "\n\nlog:",
-		"model: deepseek/r1", "pricing: {input_per_1m: 0.5, output_per_1m: 2.15}", "efforts: [low, high]", "vision: true")
+		"model: deepseek/r1", "pricing: {input_per_1m: 0.5, output_per_1m: 2.15, long_prompt: {input_per_1m: 1.0, cached_per_1m: 0.1, output_per_1m: 4.3, above_tokens: 100000}}", "efforts: [low, high]", "vision: true")
 	got, ok := loadModels(t, path).FindChoice("DeepSeek/R1")
-	if !ok || got.ContextWindow != 163840 || got.Pricing.OutputPer1M != 2.15 || !got.Vision || len(got.Efforts) != 2 {
+	if !ok || got.ContextWindow != 163840 || got.Pricing.OutputPer1M != 2.15 || !got.Vision || len(got.Efforts) != 2 ||
+		got.Pricing.LongPrompt == nil || *got.Pricing.LongPrompt != *spec.Pricing.LongPrompt {
 		t.Fatalf("reloaded choice = %+v, %v", got, ok)
 	}
 
@@ -127,7 +130,7 @@ func TestSaveMainModelKeepsThePreviousMainSelectable(t *testing.T) {
 	path := writeConfig(t, modelsSrc)
 	spec := config.ModelSpec{
 		Provider: "default", Model: "m2", ContextWindow: 1000000,
-		Pricing: config.ModelPricing{InputPer1M: 1, CachedPer1M: 0.1, OutputPer1M: 4}, ReasoningEffort: "high",
+		Pricing: config.ModelPricing{InputPer1M: 1, CachedPer1M: 0.1, CacheWritePer1M: 1.25, OutputPer1M: 4}, ReasoningEffort: "high",
 		Efforts: []string{"low", "high"},
 	}
 	if saved, err := config.SaveMainModel(path, spec); err != nil || !saved {
@@ -135,7 +138,7 @@ func TestSaveMainModelKeepsThePreviousMainSelectable(t *testing.T) {
 	}
 	models := loadModels(t, path)
 	main := models.Main
-	if main.Model != "m2" || main.ContextWindow != 1000000 || main.Pricing.CachedPer1M != 0.1 || main.ReasoningEffort != "high" {
+	if main.Model != "m2" || main.ContextWindow != 1000000 || main.Pricing.CachedPer1M != 0.1 || main.Pricing.CacheWritePer1M != 1.25 || main.ReasoningEffort != "high" {
 		t.Fatalf("main = %+v", main)
 	}
 	prev, ok := models.FindChoice("m1")

@@ -12,6 +12,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 func TestCapturePrefixSnapshotSortsToolsAndSkillsDeterministically(t *testing.T) {
@@ -20,9 +21,10 @@ func TestCapturePrefixSnapshotSortsToolsAndSkillsDeterministically(t *testing.T)
 	toolsA := []llm.ToolSpec{
 		{Name: "write_file", Description: "Write", Parameters: json.RawMessage(`{"type":"object"}`)},
 		{Name: "bash", Description: "Shell", Parameters: json.RawMessage(`{"type":"object"}`)},
+		{Name: "skill", Description: "Skill", Parameters: json.RawMessage(`{"type":"object"}`)},
 		{Name: "read_file", Description: "Read", Parameters: json.RawMessage(`{"type":"object"}`)},
 	}
-	toolsB := []llm.ToolSpec{toolsA[2], toolsA[1], toolsA[0]}
+	toolsB := []llm.ToolSpec{toolsA[2], toolsA[3], toolsA[1], toolsA[0]}
 
 	skillsA := []agent.SkillSummary{
 		{Name: "review", Description: "Review code changes"},
@@ -56,7 +58,7 @@ func TestCapturePrefixSnapshotSortsToolsAndSkillsDeterministically(t *testing.T)
 	}
 
 	gotTools := snapA.ToolsClone()
-	wantToolOrder := []string{"bash", "read_file", "write_file"}
+	wantToolOrder := []string{"bash", "read_file", "skill", "write_file"}
 	for i, want := range wantToolOrder {
 		if gotTools[i].Name != want {
 			t.Fatalf("Tools[%d].Name = %q, want %q", i, gotTools[i].Name, want)
@@ -402,7 +404,7 @@ func TestPrefixNamesTheEnvironmentOnceAndOnlyThere(t *testing.T) {
 		"Working directory: " + repoA + " (~" + string(filepath.Separator) + filepath.Join("src", "a") + ")\n",
 		"Home directory: " + home + " (~)\n",
 		"Platform: " + runtime.GOOS + "/" + runtime.GOARCH + "\n",
-		"Shell: zsh\n",
+		"Shell: " + procgroup.DefaultShell().Name + "\n",
 		"Tool paths are relative to the working directory; the workspace is confined to it",
 	} {
 		if !strings.Contains(a, want) {
@@ -459,5 +461,22 @@ func TestHeadlessSystemPromptOmitsArtifactTools(t *testing.T) {
 	}
 	if !strings.Contains(p, "headless") || !strings.Contains(p, "todo_write") {
 		t.Fatalf("HeadlessSystemPrompt lost the headless rule or other guidance:\n%s", p)
+	}
+}
+
+func TestSkillsAreListedOnlyWithTheSkillTool(t *testing.T) {
+	t.Parallel()
+
+	for tool, listed := range map[string]bool{"skill": true, "read_file": false} {
+		snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{
+			Tools:  []llm.ToolSpec{{Name: tool}},
+			Skills: []agent.SkillSummary{{Name: "demo", Description: "a demo"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(snap.SystemMessage.Content, "demo"); got != listed {
+			t.Errorf("with only %s offered, the prompt lists skills: %v", tool, got)
+		}
 	}
 }

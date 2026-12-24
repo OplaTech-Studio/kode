@@ -82,6 +82,8 @@ type printResultEvent struct {
 	NumTurns   int             `json:"num_turns"`
 	IsError    bool            `json:"is_error"`
 	DurationMS int64           `json:"duration_ms"`
+	// StructuredOutput is Result as JSON, with --json-schema.
+	StructuredOutput json.RawMessage `json:"structured_output,omitempty"`
 }
 
 func normalizeOutputFormat(raw string) (string, error) {
@@ -212,6 +214,8 @@ func newEventScrubber(cfg config.Config) *eventScrubber {
 
 	for _, prov := range cfg.Providers {
 		add(prov.APIKey.Value())
+		add(prov.AWS.SecretAccessKey.Value())
+		add(prov.AWS.SessionToken.Value())
 		collectURL(prov.BaseURL)
 	}
 	add(cfg.Remote.APIKey.Value())
@@ -651,6 +655,9 @@ func resultSubtypeForError(err error) string {
 	if errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted) {
 		return "error_interrupted"
 	}
+	if errors.Is(err, llm.ErrSpendCap) {
+		return "error_max_budget_usd"
+	}
 	return "error_during_execution"
 }
 
@@ -658,6 +665,8 @@ func resultSubtypeForIncomplete(outcome agent.TurnOutcome) string {
 	switch {
 	case outcome.StoppedByUser:
 		return "error_declined"
+	case strings.HasPrefix(outcome.Notice, schemaMismatchNote):
+		return "error_max_structured_output_retries"
 	case strings.Contains(outcome.Notice, "maximum") && strings.Contains(outcome.Notice, "steps"):
 		return "error_max_turns"
 	default:
@@ -689,11 +698,12 @@ func runStructuredOneShotPrint(
 	stdout io.Writer,
 	format string,
 	resumeSelector string,
-	prompt string,
+	in printInput,
 	startedAt time.Time,
 	nowFn func() time.Time,
 ) error {
 	scrubber := newEventScrubber(instance.Config)
+	in.schema.redactWith(scrubber.CleanModelText)
 	enc := newJSONLineWriter(stdout)
 	activeSess := newActiveSession()
 
@@ -709,6 +719,7 @@ func runStructuredOneShotPrint(
 		if instance.LLMRouter != nil {
 			sum = instance.LLMRouter.Summary()
 		}
+		clean, structured := in.schema.output(clean, resultText, isErr)
 		return enc.Write(printResultEvent{
 			Type:      "result",
 			Subtype:   subtype,
@@ -723,6 +734,8 @@ func runStructuredOneShotPrint(
 			NumTurns:   steps,
 			IsError:    isErr,
 			DurationMS: max(0, nowFn().Sub(startedAt).Milliseconds()),
+
+			StructuredOutput: structured,
 		})
 	}
 	failWith := func(subtype, msg string, steps int, origErr error) error {
@@ -733,26 +746,11 @@ func runStructuredOneShotPrint(
 	if err := instance.attachTools(ctx, approver, activity); err != nil {
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
-	sess, loop, err := instance.newAgentLoop(approver, activityHooks(activity, "[sub-agent] "))
+	sess, loop, err := openPrintSession(ctx, instance, approver, activity, activeSess, resumeSelector)
 	if err != nil {
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
-	instance.Artifacts.SetSession(activeSess.currentID)
-	instance.Tools.SetSession(activeSess.currentID)
-	resumer := &appSessionResumer{app: instance, session: sess, active: activeSess}
-	startSource := "startup"
-	if strings.TrimSpace(resumeSelector) != "" {
-		notice, rErr := resumer.Resume(ctx, resumeSelector)
-		if rErr != nil {
-			return failWith(resultSubtypeForError(rErr), rErr.Error(), 0, rErr)
-		}
-		activity.Info(notice)
-		startSource = "resume"
-	}
-	if err := instance.fireSessionStart(ctx, sess, startSource); err != nil {
-		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
-	}
-	resolvedPrompt, err := expandOneShotPrompt(ctx, instance, status, activity, prompt)
+	resolvedPrompt, err := in.expand(ctx, instance, status, activity)
 	if err != nil {
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
@@ -820,7 +818,7 @@ func runStructuredOneShotPrint(
 	}
 
 	endTurn := activeSess.beginTurn(instance, sess)
-	outcome, runErr := loop.RunTurn(ctx, resolvedPrompt, hooks)
+	outcome, runErr := in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()
 	activity.Finish()
 	if deltas != nil {

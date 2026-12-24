@@ -6,39 +6,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
-	"github.com/OplaTech-Studio/kode/internal/llm"
-	"github.com/OplaTech-Studio/kode/internal/llm/openai"
+	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
-
-func buildProviderClients(cfg config.Config) (map[string]*httpclient.Client, map[string]llm.Client) {
-	httpClients := make(map[string]*httpclient.Client, len(cfg.Providers))
-	llmClients := make(map[string]llm.Client, len(cfg.Providers))
-	for name, prov := range cfg.Providers {
-		hc := httpclient.New(
-			httpclient.WithTransport(httpclient.DefaultTransport(prov.Timeout.Std())),
-		)
-		httpClients[name] = hc
-		llmClients[name] = openai.NewClient(openai.Options{
-			BaseURL:       prov.BaseURL,
-			APIKey:        prov.APIKey,
-			APIKeyEnv:     prov.APIKeyEnv,
-			SendReasoning: prov.SendReasoning == "always",
-			CacheMode:     llm.CacheMode(prov.CacheMode),
-			HTTPClient:    hc,
-			IdleTimeout:   prov.IdleTimeout.Std(),
-		})
-	}
-	return httpClients, llmClients
-}
 
 // applySessionOverrides applies the command-line flags that change the
 // loaded config for this session only: --model, --permission-mode, --allow.
@@ -107,7 +83,7 @@ func (a *app) reload(opts cliOptions, live *config.ModelsConfig) error {
 			}
 		}
 	}
-	httpClients, llmClients := buildProviderClients(cfg)
+	httpClients, llmClients := buildProviderClients(cfg, a.chatGPT)
 	if err := a.LLMRouter.Reconfigure(llmClients, models); err != nil {
 		return err
 	}
@@ -128,7 +104,7 @@ func (a *app) runInteractiveOnboarding(
 	res, err := prompter.RunOnboarding(ctx, a.Config, ui.OnboardingOptions{
 		HomeLabel: home,
 		CheckKey: func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
-			return checkProviderKey(ctx, opts.KeyCheckTransport, baseURL, key)
+			return opts.checkKey(ctx, setupProvider(a.Config.Providers[config.DefaultProvider], baseURL, key))
 		},
 	})
 	if errors.Is(err, ui.ErrInputInterrupted) {
@@ -181,45 +157,37 @@ func shadowedChoices(cfg config.Config, in config.OnboardingInput, opts cliOptio
 	return notes
 }
 
-const keyCheckTimeout = 5 * time.Second
+// setupProvider is the provider that /setup asks a key for: the current default
+// one, which may speak another protocol, while the user keeps its URL.
+func setupProvider(current config.ProviderConfig, baseURL string, key config.Secret) config.ProviderConfig {
+	if !config.SameBaseURL(current.BaseURL, baseURL) {
+		current = config.ProviderConfig{Protocol: config.ProtocolOpenAI, BaseURL: baseURL}
+	}
+	current.APIKey = key
+	return current
+}
 
-// checkProviderKey asks the provider once, with GET {baseURL}/models, whether
-// it accepts key. The key is sent only where config.Validate lets kode send
-// it (https, or http to this machine), and redirects are not followed.
-func checkProviderKey(ctx context.Context, rt http.RoundTripper, baseURL string, key config.Secret) ui.KeyCheck {
-	if err := config.CheckBaseURL(baseURL); err != nil {
-		return ui.KeyCheck{Detail: err.Error()}
-	}
-	ctx, cancel := context.WithTimeout(ctx, keyCheckTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(baseURL), "/")+"/models", nil)
-	if err != nil {
-		return ui.KeyCheck{Detail: err.Error()}
-	}
-	req.Header.Set("Authorization", "Bearer "+key.Value())
-	req.Header.Set("Accept", "application/json")
+// checkKey asks the provider for its models once, to see whether it accepts the
+// key. The key is sent only where config.Validate lets kode send it (https, or
+// http to this machine), and redirects are not followed.
+func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.KeyCheck {
+	rt := o.KeyCheckTransport
 	if rt == nil {
-		rt = httpclient.DefaultTransport(keyCheckTimeout)
+		rt = httpclient.DefaultTransport(p.Timeout.Std())
 	}
-	resp, err := httpclient.New(httpclient.WithTransport(rt)).Do(req)
-	if err != nil {
-		if urlErr, ok := errors.AsType[*url.Error](err); ok {
-			err = urlErr.Err
-		}
-		return ui.KeyCheck{Detail: err.Error()}
-	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-	}()
-	switch code := resp.StatusCode; {
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		return ui.KeyCheck{Rejected: true, Detail: fmt.Sprintf("HTTP %d", code)}
-	case code >= 200 && code < 300:
+	hc := httpclient.New(httpclient.WithTransport(rt))
+	_, err := protocolClients[p.Protocol](providerEndpoint(p, hc), p).ListModels(ctx)
+	if err == nil {
 		return ui.KeyCheck{}
-	default:
-		return ui.KeyCheck{Detail: fmt.Sprintf("GET /models answered HTTP %d", code)}
 	}
+	if status, ok := errors.AsType[stream.ModelsStatusError](err); ok {
+		switch {
+		case status == http.StatusUnauthorized, status == http.StatusForbidden,
+			status == http.StatusBadRequest && p.Protocol == config.ProtocolGemini: // what Google says to a wrong key
+			return ui.KeyCheck{Rejected: true, Detail: fmt.Sprintf("HTTP %d", int(status))}
+		}
+	}
+	return ui.KeyCheck{Detail: err.Error()}
 }
 
 func runInitCommand(

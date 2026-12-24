@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,8 +29,8 @@ const (
 var (
 	// ErrSessionNotFound is returned when /resume or --resume finds no matching session for cwd.
 	ErrSessionNotFound = errors.New("no saved session found for current working directory")
-	// ErrAmbiguousSessionPrefix is returned when an ID prefix matches multiple sessions in cwd.
-	ErrAmbiguousSessionPrefix = errors.New("session id prefix matches multiple saved sessions")
+	// ErrAmbiguousSessionPrefix is returned when an ID prefix or a name matches multiple sessions in cwd.
+	ErrAmbiguousSessionPrefix = errors.New("session id prefix or name matches multiple saved sessions")
 )
 
 // SessionUsage records cumulative token counts stored with a persisted session.
@@ -38,11 +40,13 @@ type SessionUsage struct {
 	OutputTokens      int
 }
 
-// SessionSummary describes a persisted session row listed by /resume.
+// SessionSummary describes a persisted session row listed by /resume. Title is
+// the Name the user gave, or else the beginning of the conversation.
 type SessionSummary struct {
 	ID           string
 	CWD          string
 	Title        string
+	Name         string
 	MessageCount int
 	Usage        SessionUsage
 	CreatedAt    time.Time
@@ -68,10 +72,12 @@ type SaveSessionInput struct {
 	Revision     int64
 	CWD          string
 	WorktreeRoot string
-	Prefix       agent.PrefixSnapshot
-	History      []llm.Message
-	Todos        []ui.TodoItem
-	Usage        SessionUsage
+	// Name is given to a session that is not stored yet; Rename changes it later.
+	Name    string
+	Prefix  agent.PrefixSnapshot
+	History []llm.Message
+	Todos   []ui.TodoItem
+	Usage   SessionUsage
 }
 
 // SaveResult identifies what Save wrote. When another process advanced the
@@ -236,7 +242,8 @@ func (s *SessionStore) Save(ctx context.Context, in SaveSessionInput) (SaveResul
 }
 
 // Delete removes a stored session and its messages when revision still matches
-// (used when /rewind truncates a previously saved session back before turn 1).
+// (used when /rewind truncates a previously saved session back before turn 1);
+// one that another process owns or advanced stays.
 func (s *SessionStore) Delete(ctx context.Context, cwd, id string, revision int64) error {
 	id = strings.TrimSpace(id)
 	cleanedCWD := cleanCWD(cwd)
@@ -247,35 +254,11 @@ func (s *SessionStore) Delete(ctx context.Context, cwd, id string, revision int6
 	if err != nil {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin delete session tx: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var storedCWD string
-	var storedRev int64
-	err = tx.QueryRowContext(ctx, `SELECT cwd, revision FROM sessions WHERE id = ?;`, id).Scan(&storedCWD, &storedRev)
-	if errors.Is(err, sql.ErrNoRows) {
-		s.forget(id)
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("load session %s for delete: %w", id, err)
-	}
-	if storedCWD != cleanedCWD || storedRev != revision {
-		// Another process owns or advanced this session; leave its rows intact.
-		s.forget(id)
-		return nil
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM session_messages WHERE session_id = ?;`, id); err != nil {
-		return fmt.Errorf("delete session_messages %s: %w", id, err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ?;`, id); err != nil {
-		return fmt.Errorf("delete sessions %s: %w", id, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit delete session tx: %w", err)
+	// The messages go with their session (ON DELETE CASCADE).
+	if _, err := db.ExecContext(ctx,
+		`DELETE FROM sessions WHERE id = ? AND cwd = ? AND revision = ?;`, id, cleanedCWD, revision,
+	); err != nil {
+		return fmt.Errorf("delete session %s: %w", id, err)
 	}
 	s.forget(id)
 	return nil
@@ -317,10 +300,10 @@ func saveSessionTx(ctx context.Context, db *sql.DB, id string, row sessionRow) (
 		storedRev = 0
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO sessions (
-				id, cwd, worktree_root, title, prefix_json, tool_specs_sha256, todos_json,
+				id, cwd, worktree_root, name, title, prefix_json, tool_specs_sha256, todos_json,
 				message_count, input_tokens, cached_tokens, output_tokens, revision, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?);`,
-			id, row.cwd, row.worktree, row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, row.todos,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?);`,
+			id, row.cwd, row.worktree, SessionName(row.in.Name), row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, row.todos,
 			len(row.in.History), row.in.Usage.InputTokens, row.in.Usage.CachedInputTokens, row.in.Usage.OutputTokens,
 			row.nowText, row.nowText,
 		); err != nil {
@@ -394,7 +377,7 @@ func (s *SessionStore) ListByCWD(ctx context.Context, cwd string, limit int) ([]
 	}
 
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, cwd, title, message_count, input_tokens, cached_tokens, output_tokens, created_at, updated_at
+		SELECT `+summaryColumns+`
 		FROM sessions
 		WHERE cwd = ?
 		ORDER BY updated_at DESC, id DESC
@@ -408,23 +391,10 @@ func (s *SessionStore) ListByCWD(ctx context.Context, cwd string, limit int) ([]
 
 	var out []SessionSummary
 	for rows.Next() {
-		var sum SessionSummary
-		var createdRaw, updatedRaw string
-		if err := rows.Scan(
-			&sum.ID,
-			&sum.CWD,
-			&sum.Title,
-			&sum.MessageCount,
-			&sum.Usage.InputTokens,
-			&sum.Usage.CachedInputTokens,
-			&sum.Usage.OutputTokens,
-			&createdRaw,
-			&updatedRaw,
-		); err != nil {
-			return nil, fmt.Errorf("scan sessions row: %w", err)
+		sum, err := scanSummary(rows)
+		if err != nil {
+			return nil, err
 		}
-		sum.CreatedAt = ParseStoredTime(createdRaw)
-		sum.UpdatedAt = ParseStoredTime(updatedRaw)
 		out = append(out, sum)
 	}
 	if err := rows.Err(); err != nil {
@@ -433,8 +403,35 @@ func (s *SessionStore) ListByCWD(ctx context.Context, cwd string, limit int) ([]
 	return out, nil
 }
 
+// summaryColumns are the columns of sessions that scanSummary reads.
+const summaryColumns = `id, cwd, name, title, message_count, input_tokens, cached_tokens, output_tokens, created_at, updated_at`
+
+// scanSummary reads summaryColumns, and into extra what was selected after them.
+func scanSummary(rows *sql.Rows, extra ...any) (SessionSummary, error) {
+	var sum SessionSummary
+	var createdRaw, updatedRaw string
+	if err := rows.Scan(append([]any{
+		&sum.ID,
+		&sum.CWD,
+		&sum.Name,
+		&sum.Title,
+		&sum.MessageCount,
+		&sum.Usage.InputTokens,
+		&sum.Usage.CachedInputTokens,
+		&sum.Usage.OutputTokens,
+		&createdRaw,
+		&updatedRaw,
+	}, extra...)...); err != nil {
+		return SessionSummary{}, fmt.Errorf("scan sessions row: %w", err)
+	}
+	sum.Title = cmp.Or(sum.Name, sum.Title)
+	sum.CreatedAt = ParseStoredTime(createdRaw)
+	sum.UpdatedAt = ParseStoredTime(updatedRaw)
+	return sum, nil
+}
+
 // Resume loads a cwd-scoped session by selector ("", "latest", 1-based list
-// index, exact UUID, or unique UUID prefix) and verifies ToolSpecsSHA256.
+// index, exact UUID, unique UUID prefix, or name) and verifies ToolSpecsSHA256.
 // When ToolSpecs changed since the snapshot was captured, the prefix is rebuilt
 // and a single-line notice reports the rebuild.
 func (s *SessionStore) Resume(
@@ -473,7 +470,8 @@ func (s *SessionStore) Resume(
 	}
 
 	short := ShortSessionID(stored.Summary.ID)
-	if stored.Prefix.ToolSpecsSHA256 != "" && stored.Prefix.ToolSpecsSHA256 == currentToolsHash {
+	sameTools := stored.Prefix.ToolSpecsSHA256 != "" && stored.Prefix.ToolSpecsSHA256 == currentToolsHash
+	if sameTools && slices.Equal(stored.Prefix.AddedDirs, currentPrefixOpts.ReadRules.AddedDirs()) {
 		return ResumeResult{
 			Session:       stored,
 			ActivePrefix:  stored.Prefix,
@@ -482,15 +480,22 @@ func (s *SessionStore) Resume(
 		}, nil
 	}
 
+	if currentPrefixOpts.UserPrompt == (agent.UserPrompt{}) {
+		currentPrefixOpts.UserPrompt = stored.Prefix.UserPrompt
+	}
 	rebuilt, err := agent.CapturePrefixSnapshot(currentPrefixOpts)
 	if err != nil {
 		return ResumeResult{}, fmt.Errorf("rebuild prefix snapshot on resume: %w", err)
+	}
+	changed := "tool definitions"
+	if sameTools {
+		changed = "added directories"
 	}
 	return ResumeResult{
 		Session:       stored,
 		ActivePrefix:  rebuilt,
 		PrefixRebuilt: true,
-		Notice:        fmt.Sprintf("resumed session %s (%d messages; rebuilt system prefix because tool definitions changed)", short, len(stored.History)),
+		Notice:        fmt.Sprintf("resumed session %s (%d messages; rebuilt system prefix because %s changed)", short, len(stored.History), changed),
 	}, nil
 }
 
@@ -519,13 +524,16 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 		}
 	}
 
-	escaped := EscapeLike(sel)
+	// A name is looked up as SessionName stored it, which cuts a long one. An
+	// exact name (rank 1) wins over one that differs only in case (rank 2).
+	name := SessionName(sel)
 	rows, err := db.QueryContext(ctx, `
-		SELECT id FROM sessions
-		WHERE cwd = ? AND (id = ? OR id LIKE ? ESCAPE '\')
-		ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, updated_at DESC
+		SELECT id, CASE WHEN id = ? THEN 0 WHEN name = ? OR id LIKE ? ESCAPE '\' THEN 1 ELSE 2 END AS rank
+		FROM sessions
+		WHERE cwd = ? AND (id = ? OR id LIKE ? ESCAPE '\' OR name = ? COLLATE NOCASE)
+		ORDER BY rank, updated_at DESC
 		LIMIT 2;`,
-		cwd, sel, escaped+"%", sel,
+		sel, name, EscapeLike(sel)+"%", cwd, sel, EscapeLike(sel)+"%", name,
 	)
 	if err != nil {
 		return "", fmt.Errorf("resolve session %q: %w", sel, err)
@@ -533,12 +541,14 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 	defer func() { _ = rows.Close() }()
 
 	var matches []string
+	var ranks []int
 	for rows.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		var rank int
+		if err := rows.Scan(&id, &rank); err != nil {
 			return "", err
 		}
-		matches = append(matches, id)
+		matches, ranks = append(matches, id), append(ranks, rank)
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
@@ -546,7 +556,7 @@ func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, ra
 	if len(matches) == 0 {
 		return "", ErrSessionNotFound
 	}
-	if matches[0] == sel || len(matches) == 1 {
+	if len(matches) == 1 || ranks[0] < ranks[1] {
 		return matches[0], nil
 	}
 	return "", fmt.Errorf("%w: %q", ErrAmbiguousSessionPrefix, sel)
@@ -558,7 +568,7 @@ func loadStoredSession(ctx context.Context, db *sql.DB, cwd, id string) (StoredS
 	var hashes [][sha256.Size]byte
 	var prefixRaw, toolsHash, todosRaw, createdRaw, updatedRaw string
 	err := db.QueryRowContext(ctx, `
-		SELECT id, cwd, worktree_root, title, prefix_json, tool_specs_sha256, todos_json, revision,
+		SELECT id, cwd, worktree_root, name, title, prefix_json, tool_specs_sha256, todos_json, revision,
 		       message_count, input_tokens, cached_tokens, output_tokens, created_at, updated_at
 		FROM sessions
 		WHERE id = ? AND cwd = ?;`,
@@ -567,6 +577,7 @@ func loadStoredSession(ctx context.Context, db *sql.DB, cwd, id string) (StoredS
 		&out.Summary.ID,
 		&out.Summary.CWD,
 		&out.WorktreeRoot,
+		&out.Summary.Name,
 		&out.Summary.Title,
 		&prefixRaw,
 		&toolsHash,
@@ -602,6 +613,7 @@ func loadStoredSession(ctx context.Context, db *sql.DB, cwd, id string) (StoredS
 	if out.Prefix.ToolSpecsSHA256 == "" {
 		out.Prefix.ToolSpecsSHA256 = toolsHash
 	}
+	out.Summary.Title = cmp.Or(out.Summary.Name, out.Summary.Title)
 	out.Summary.CreatedAt = ParseStoredTime(createdRaw)
 	out.Summary.UpdatedAt = ParseStoredTime(updatedRaw)
 
@@ -645,18 +657,39 @@ func deriveSessionTitle(history []llm.Message) string {
 		if m.Role != llm.RoleUser {
 			continue
 		}
-		text := strings.TrimSpace(strings.TrimSuffix(m.Content, agent.AgedImagesNote))
+		text := strings.TrimSpace(ui.TypedText(strings.TrimSuffix(m.Content, agent.AgedImagesNote)))
 		if text == "" || strings.HasPrefix(text, checkpointHeader) {
 			continue
 		}
-		collapsed := strings.Join(strings.Fields(text), " ")
-		runes := []rune(collapsed)
-		if len(runes) > maxSessionTitleRunes {
-			return string(runes[:maxSessionTitleRunes]) + "..."
-		}
-		return collapsed
+		return SessionName(text)
 	}
 	return "(compacted session)"
+}
+
+// SessionName is text as the one line, of limited length, that names a session.
+func SessionName(text string) string {
+	collapsed := strings.Join(strings.Fields(text), " ")
+	runes := []rune(collapsed)
+	if len(runes) > maxSessionTitleRunes {
+		return string(runes[:maxSessionTitleRunes]) + "..."
+	}
+	return collapsed
+}
+
+// NewSessionName is text as the name the user gives a session, and refuses
+// what /resume would read as something else than a name.
+func NewSessionName(text string) (string, error) {
+	name := SessionName(text)
+	if name == "" {
+		return "", errors.New("a session name cannot be empty")
+	}
+	if _, err := strconv.Atoi(name); err == nil || strings.EqualFold(name, "latest") {
+		return "", errors.New(`a session name cannot be a number or "latest": /resume reads those as a place in the list`)
+	}
+	if verb, _, _ := strings.Cut(name, " "); strings.EqualFold(verb, "search") || strings.EqualFold(verb, "delete") {
+		return "", errors.New(`a session name cannot begin with "search" or "delete": /resume reads those as commands`)
+	}
+	return name, nil
 }
 
 const checkpointHeader = "[Session Compaction Checkpoint]"

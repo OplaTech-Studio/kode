@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"strconv"
@@ -20,6 +21,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const defaultWaitDelay = 200 * time.Millisecond
@@ -252,6 +255,26 @@ func Start(ctx context.Context, spec Spec) (*Process, error) {
 func (p *Process) Stdin() io.WriteCloser { return p.stdin }
 func (p *Process) Stdout() io.ReadCloser { return p.stdout }
 func (p *Process) Stderr() io.ReadCloser { return p.stderr }
+
+// IsPeerOf reports whether the other end of a Unix socket is a process of p's
+// group. A path does not tell: p may have put a link there.
+func (p *Process) IsPeerOf(conn net.Conn) bool {
+	c, ok := conn.(*net.UnixConn)
+	if !ok {
+		return false
+	}
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return false
+	}
+	var pid int
+	var peerErr error
+	if err := raw.Control(func(fd uintptr) { pid, peerErr = peerPID(int(fd)) }); err != nil || peerErr != nil || pid <= 0 {
+		return false
+	}
+	group, err := unix.Getpgid(pid)
+	return err == nil && group == p.cmd.Process.Pid
+}
 
 // Wait waits for the process to exit and ensures its process group is cleaned up.
 func (p *Process) Wait() (int, error) {

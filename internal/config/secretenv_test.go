@@ -222,3 +222,42 @@ func TestRestoreSecretEnvRejectsMalformedPayload(t *testing.T) {
 		})
 	}
 }
+
+// The AWS variables that Bedrock requests are signed with are kode's own
+// secrets then, as an API key is. A user who has them for other work keeps
+// them in bash mode; what the model runs never gets them.
+func TestAWSCredentialsStayOutOfWhatKodeRuns(t *testing.T) {
+	home := isolateSecretEnv(t, "providers:\n  aws: {protocol: bedrock, region: us-east-1}\n")
+	secret := []string{"AWS_ACCESS_KEY_ID=ASIAX", "AWS_SECRET_ACCESS_KEY=aws-secret", "AWS_SESSION_TOKEN=aws-token"}
+	for _, kv := range append(secret, "AWS_BEARER_TOKEN_BEDROCK=", "AWS_REGION=us-east-1") {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	plan, err := config.PlanSecretEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.WithGlobalConfigPath(filepath.Join(home, "config.yaml")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unused := cfg
+	unused.Providers = map[string]config.ProviderConfig{}
+	for _, kv := range secret {
+		if !slices.Contains(payloadEntries(plan), kv) || slices.Contains(plan.Keep, kv) {
+			t.Errorf("%s stays in the environment kode is started with", kv)
+		}
+		if slices.Contains(config.ChildEnv(unused), kv) {
+			t.Errorf("ChildEnv passes %s on", kv)
+		}
+		if slices.Contains(config.UserShellEnv(cfg), kv) {
+			t.Errorf("UserShellEnv passes %s on although kode signs with it", kv)
+		}
+		if !slices.Contains(config.UserShellEnv(unused), kv) {
+			t.Errorf("UserShellEnv drops %s although kode has no use for it", kv)
+		}
+	}
+	if !slices.Contains(config.UserShellEnv(cfg), "AWS_REGION=us-east-1") {
+		t.Error("UserShellEnv drops AWS_REGION")
+	}
+}

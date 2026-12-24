@@ -19,7 +19,7 @@ import (
 func TestSandboxedCommandCannotReplaceAWritableDirectory(t *testing.T) {
 	t.Parallel()
 
-	for _, root := range []string{"repo", "tmp", "cache", "objects"} {
+	for _, root := range []string{"repo", "lib", "tmp", "cache", "objects"} {
 		if root == "objects" && sandbox.Detect("").Backend != "seatbelt" {
 			continue // only Seatbelt reads GitWritePaths
 		}
@@ -43,7 +43,7 @@ func testSwappedDirectory(t *testing.T, root, swap string) {
 		t.Fatal(err)
 	}
 	dir := func(name string) string { return filepath.Join(base, name) }
-	for _, name := range []string{"repo", "tmp", "cache", "objects", "victim"} {
+	for _, name := range []string{"repo", "lib", "tmp", "cache", "objects", "victim"} {
 		if err := os.Mkdir(dir(name), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +53,7 @@ func testSwappedDirectory(t *testing.T, root, swap string) {
 		t.Fatal(err)
 	}
 	policy := sandbox.Policy{
-		WorktreeRoot: dir("repo"), ProjectTmpDir: dir("tmp"),
+		WorktreeRoot: dir("repo"), AddedDirs: []string{dir("lib")}, ProjectTmpDir: dir("tmp"),
 		ExtraWritePaths: []string{dir("cache")}, GitWritePaths: []string{dir("objects")},
 	}
 	other := map[bool]string{true: "cache", false: "repo"}[root == "repo"]

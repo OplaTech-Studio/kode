@@ -236,7 +236,7 @@ func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.Artifact
 	if _, err := u.store.SetStatus(m.ID, status, dec.Reason); err != nil {
 		return "", err
 	}
-	u.session.AddUserContext("<artifact_decision>\n" + note + "\n</artifact_decision>")
+	u.session.AddUserContext(ui.ContextBlock("artifact_decision", note))
 	u.active.saveBestEffort(ctx, u.app, u.session)
 	return shown + " (kode reads it with your next message)", nil
 }
@@ -376,7 +376,7 @@ func (u *artifactUI) edit(ctx context.Context, m artifact.Meta) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	u.session.AddUserContext(fmt.Sprintf("<artifact_decision>\nThe user edited %s %q in their editor; it is now revision %d (artifact_read shows it).\n</artifact_decision>", m.Kind, m.Name, next.Revision))
+	u.session.AddUserContext(ui.ContextBlock("artifact_decision", fmt.Sprintf("The user edited %s %q in their editor; it is now revision %d (artifact_read shows it).", m.Kind, m.Name, next.Revision)))
 	return fmt.Sprintf("saved your edit as revision %d of %s", next.Revision, ui.TermSafe(m.Name)), nil
 }
 

@@ -39,7 +39,12 @@ var (
 	// allowedNestedInternalDirs are the only Go package directories below
 	// internal/<pkg>/; a new nested package is added here first.
 	allowedNestedInternalDirs = map[string]bool{
+		"internal/llm/anthropic":      true,
+		"internal/llm/bedrock":        true,
+		"internal/llm/gemini":         true,
 		"internal/llm/openai":         true,
+		"internal/llm/responses":      true,
+		"internal/llm/stream":         true,
 		"internal/memory/remotesync":  true,
 		"internal/memory/sqlitegraph": true,
 	}
@@ -49,15 +54,16 @@ var (
 	// Editing a released migration breaks every existing state.db, so a
 	// changed sum fails here; a new migration adds its own entry.
 	releasedMigrationSums = map[int]string{
-		1: "4e228ff8cbef0f6130158afe7a4abd2503cdbf3a796600403f06f27193587700",
-		2: "9c71cabb639ae0b163139ae4d0f5da9774a0d5029bc1a613c6df4d45dc53093c",
-		3: "26b1d7a9df752fc4367f360ebde0259bfdfba36faa6d785535fae98ac9900e0f",
-		4: "9b8a31810a1d75d0428272f15b6c43e314130be808916b3eae4457967dd548eb",
-		5: "e1e7048bac309688d7f95d25917a2bf4f2d206e885ef126b172033f7439ce3f9",
-		6: "8c99e62b7e5fdd7fa3fdfc18c678c2408bda3d9c6c4a980e5244fd91c95a9960",
-		7: "1d4b7c7ecded8404bddbb7de1433d6d5dd1dd3bdda0e3874acdb739681ed8da5",
-		8: "0a68fbde738d921b0855e7337776b513e9acb826a6c59355a3f11005b0e27d3e",
-		9: "69a2a50850d1c83192a7d3f7d9cff5ed2d47e3efeeb249e8ece630e8e8f21918",
+		1:  "4e228ff8cbef0f6130158afe7a4abd2503cdbf3a796600403f06f27193587700",
+		2:  "9c71cabb639ae0b163139ae4d0f5da9774a0d5029bc1a613c6df4d45dc53093c",
+		3:  "26b1d7a9df752fc4367f360ebde0259bfdfba36faa6d785535fae98ac9900e0f",
+		4:  "9b8a31810a1d75d0428272f15b6c43e314130be808916b3eae4457967dd548eb",
+		5:  "e1e7048bac309688d7f95d25917a2bf4f2d206e885ef126b172033f7439ce3f9",
+		6:  "8c99e62b7e5fdd7fa3fdfc18c678c2408bda3d9c6c4a980e5244fd91c95a9960",
+		7:  "1d4b7c7ecded8404bddbb7de1433d6d5dd1dd3bdda0e3874acdb739681ed8da5",
+		8:  "0a68fbde738d921b0855e7337776b513e9acb826a6c59355a3f11005b0e27d3e",
+		9:  "69a2a50850d1c83192a7d3f7d9cff5ed2d47e3efeeb249e8ece630e8e8f21918",
+		10: "d0e8c5ee1f806997b5956075c53df77a579251507a7ad4c6b1b91a57c05b5be6",
 	}
 
 	// wallClockAllowedAgentFiles lists internal/agent files that may read the
@@ -103,6 +109,7 @@ func TestMain(m *testing.M) {
 			run()
 			os.Exit(0)
 		}
+		runHelper(os.Args[1], os.Args[2:])
 	}
 	if os.Getenv(execMainEnv) == "1" {
 		main()
@@ -258,8 +265,11 @@ func spelledString(e ast.Expr, byName map[string]string) (string, bool) {
 }
 
 // terminalPathAllowedFiles may spell a terminal device path: they classify
-// paths found in shell commands and open nothing.
-var terminalPathAllowedFiles = map[string]bool{"internal/agent/paths.go": true}
+// paths found in shell commands, or deny them to a sandbox, and open nothing.
+var terminalPathAllowedFiles = map[string]bool{
+	"internal/agent/paths.go":            true,
+	"internal/sandbox/landlock_linux.go": true,
+}
 
 func isTerminalDevicePath(p string) bool {
 	switch p {

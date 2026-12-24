@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -75,7 +76,7 @@ func TestListModelsReadsWhatTheProviderSays(t *testing.T) {
 	}
 	glm := byID["z-ai/glm-4.6"]
 	if glm.ContextWindow != 202752 || !glm.HasPricing || glm.Pricing != (config.ModelPricing{InputPer1M: 0.4, CachedPer1M: 0.11, OutputPer1M: 1.75}) ||
-		!glm.VisionKnown || glm.Vision || len(glm.Efforts) != len(config.ReasoningEfforts) {
+		!glm.VisionKnown || glm.Vision || !slices.Equal(glm.Efforts, []string{"minimal", "low", "medium", "high"}) {
 		t.Errorf("glm = %+v", glm)
 	}
 	if v := byID["a/vision"]; v.ContextWindow != 131072 || v.Pricing.InputPer1M != 3 || v.Pricing.OutputPer1M != 15 || !v.Vision || !v.VisionKnown || v.Efforts != nil {

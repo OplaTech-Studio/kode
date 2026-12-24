@@ -209,7 +209,18 @@ func (u *rewindUI) rewindConversation(
 	if !selected.hasConversation {
 		return false
 	}
+	u.cutConversation(selected, skippedFiles)
+	u.active.rewindToBeforeTurn(selected.turn)
+	u.active.saveAfterRewind(ctx, u.app, u.session)
+	if u.onConversationRewound != nil {
+		u.onConversationRewound(selected.typed)
+	}
+	return true
+}
 
+// cutConversation takes the history, the todo list and the record of files
+// read back to what they were before the selected turn.
+func (u *rewindUI) cutConversation(selected rewindTurnEntry, skippedFiles []tools.RestoreFilePlan) {
 	prevHist := u.session.History()
 	keep := min(max(0, selected.historyKeep), len(prevHist))
 	u.session.TruncateHistory(keep)
@@ -247,13 +258,6 @@ func (u *rewindUI) rewindConversation(
 			u.app.ReadTracker.Reset()
 		}
 	}
-
-	u.active.rewindToBeforeTurn(selected.turn)
-	u.active.saveAfterRewind(ctx, u.app, u.session)
-	if u.onConversationRewound != nil {
-		u.onConversationRewound(selected.typed)
-	}
-	return true
 }
 
 func (u *rewindUI) turns() []rewindTurnEntry {
@@ -338,29 +342,10 @@ func extractHistoryTurns(hist []llm.Message) []historyTurn {
 	return out
 }
 
-// typedTurnPrompt is a turn's user message as the user typed it: without
-// attached files, artifact comments and the aged-images note.
+// typedTurnPrompt is a turn's user message as the user typed it: without what
+// kode added to it.
 func typedTurnPrompt(content string) string {
-	text := strings.TrimSuffix(content, agent.AgedImagesNote)
-	text = stripXMLContextTag(text, "artifact_comments")
-	text = stripXMLContextTag(text, "artifact_decision")
-	return strings.TrimSpace(ui.TypedText(text))
-}
-
-func stripXMLContextTag(s, tag string) string {
-	openTag := "<" + tag + ">"
-	closeTag := "</" + tag + ">"
-	for {
-		start := strings.Index(s, openTag)
-		if start < 0 {
-			return s
-		}
-		end := strings.Index(s[start:], closeTag)
-		if end < 0 {
-			return s
-		}
-		s = strings.TrimSpace(s[:start] + "\n" + s[start+end+len(closeTag):])
-	}
+	return strings.TrimSpace(ui.TypedText(strings.TrimSuffix(content, agent.AgedImagesNote)))
 }
 
 // reconstructTodosAt recovers the main agent's todo list as of hist[:keep] when

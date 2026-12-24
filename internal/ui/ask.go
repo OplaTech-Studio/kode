@@ -57,7 +57,7 @@ func (p *Prompter) AskUser(ctx context.Context, req AskPrompt) (AskResult, error
 	if len(req.Questions) == 0 {
 		return AskResult{Cancelled: true}, nil
 	}
-	if !p.CanAnswer() {
+	if !CanAsk(ctx, p) {
 		return AskResult{Cancelled: true, Headless: true}, nil
 	}
 

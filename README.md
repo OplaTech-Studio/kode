@@ -38,7 +38,7 @@ OpenCode               ███████████████████
 | Cost per solved task | **$0.014** | $0.021 | $0.022 | $0.035 | $0.045 |
 | First request (system prompt and tools) | **2.8k tokens** | 8.2k | 7.5k | 15.6k | 12.3k |
 
-<sub>Preliminary: one run per task (two for go-bug), 2026-12-17. Long sessions are not measured yet, and recall across sessions is where kode is behind today; see the <a href="#benchmark-against-other-coding-agents">full benchmark</a>. Claude Code ran through CCS (Claude Code Switch) on DeepSeek, not on Claude models.</sub>
+<sub>Preliminary: one run per task (two for go-bug), 2026-12-17. Long sessions are not measured yet, and in this run recall across sessions is where kode was behind; see the <a href="#benchmark-against-other-coding-agents">full benchmark</a>. Claude Code ran through CCS (Claude Code Switch) on DeepSeek, not on Claude models.</sub>
 
 ## Why kode
 
@@ -129,6 +129,7 @@ cd your-project
 kode             # interactive session
 kode "why does TestRetry flake?"   # start a session with a first message
 kode -p "summarize internal/agent" # answer once and exit
+git diff | kode -p "review this"   # piped text is attached as data
 ```
 
 `kode init` writes `~/.kode/config.yaml` and keeps the key in `~/.kode/.env`. Inside a session, `/setup` runs the same wizard and `/doctor` checks the provider, the sandbox and the tools. When you quit, kode prints `kode --resume <id>` to pick the session up again.
@@ -155,7 +156,7 @@ kode -p "summarize internal/agent" # answer once and exit
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/resume`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/tui`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/diff`, `/loop`, `/worktrees`, `/resume`, `/rename`, `/fork`, `/export`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/tui`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 
@@ -176,11 +177,13 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
   | --- | --- | --- |
   | default | ask | ask |
   | accept edits | run | ask |
-  | auto | run | run inside the OS sandbox; ask for network, risky options and anything the sandbox cannot contain |
+  | auto | run | run inside the OS sandbox; ask for network, risky options and anything the sandbox cannot contain; refuse paths outside the workspace that you did not name |
   | plan | no edits | ask |
 
+- `--add-dir ../lib` (repeatable; `permissions.add_dirs` in `~/.kode/config.yaml` for every session, never a project's `.kode.yaml`) opens a directory outside the worktree to the same tools under the same modes, deny rules, checkpoints and sandbox. kode refuses one that holds the workspace, such as your home directory, or anything the sandbox hides, such as `~/.ssh`. A session resumed without the flag no longer has the directory, its `AGENTS.md` files are not loaded, and a sub-agent in a worktree of its own still edits the added directory itself.
 - `deny_commands`, `ask_commands` and `allow_commands` rules match command prefixes after the shell command is parsed. `--allow "go test"` adds a rule for one run. With a deny or ask rule or `deny_paths` set, auto mode also asks before code the rules cannot read (interpreters, `make`, scripts, `sed` and `awk` programs that can run a command). That list cannot be complete: test runners, package scripts and options such as `tar --to-command` run commands the rules never see, and only the sandbox contains them.
 - Model-run shell commands and project hooks run in Seatbelt (macOS) or Landlock (Linux): writes only inside the worktree and a project tmp dir, no network unless you approve it, and credential stores and shell histories under your home directory unreadable.
+- Commands run in `zsh` without startup files; on a machine without it kode uses `bash`, then `sh`, and `/doctor` names the one in use.
 - `!` bash mode is for you: the command runs unsandboxed as you, and its output joins your next message.
 
 ### Context and caching
@@ -188,22 +191,47 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - ReAct loop over a frozen prompt prefix (system prompt, sorted tools, skills summary, root `AGENTS.md`, `MEMORY.md`) captured once per session, so every turn can hit the provider's prompt cache.
 - Old tool output is pruned in batches at budget thresholds rather than every turn, so a prune costs one cache miss.
 - `/compact` summarizes the conversation with the compact model when the window fills; `/cost` shows tokens and cost so far.
-- Sub-agents: `explore_codebase` searches in a read-only sub-agent with its own context; `task` delegates work and can run in its own git worktree.
-- A main model and a fast model, with `/model` to switch between the choices you list in config.
+- Sub-agents: `explore_codebase` searches in a read-only sub-agent with its own context; `task` delegates work and can run in its own git worktree, with language servers and the debugger as in your checkout (servers that can run repository code start there only if you trusted the project for them before). Its result names the files the task changed with its file tools, whatever its answer claims, and the model can send a finished task a follow-up (`resume`): it still has its conversation and its worktree, until `/clear`, `/resume` or the end of the session. With `agent.background_tasks: true` the model may let a read-only task, or one in its own worktree, go on in the background, at most three at a time: `/bashes` lists and stops them, the result reaches kode with its next request, and a call that would need your approval is refused instead of asked. `/clear`, `/resume` and leaving kode stop them; `/rewind` and `/fork` let them go on. Every sub-agent is held to `agent.max_turn_input_tokens`, and all sub-agents of one turn together to three times that. A worktree with changes, commits, or files that git ignores among those the task wrote is kept: `/worktrees` shows its diff, where you can comment on lines for kode to read, and then applies it to your checkout as uncommitted changes, takes its commits (`git cherry-pick`) or removes it. What does not fit changes nothing.
+- A main model and a fast model, with `/model` to switch between the choices you list in config, and `models.main.fallbacks` for the ones that take over when its provider stays overloaded or broken (while the conversation holds images, only those with `vision: true`).
+
+### Files
+
+- `edit_file` changes several places of a file in one call, all or none, or every occurrence with `replace_all`, in one approval dialog.
+- `delete_file` and `move_file` go through the same permissions as an edit, and `/rewind` brings the file back, which it cannot do after a shell `rm` or `mv`.
+- `read_file` also shows images (to a model with `vision: true`), the cells and outputs of Jupyter notebooks, and the text of PDFs. PDFs need `pdftotext` (poppler) and are parsed inside the OS sandbox.
 
 ### Code intelligence
 
 - Worktree change scan: `stat` first, SHA-256 only for files whose metadata changed.
-- Tree-sitter outlines and chunks for Go, Rust, Python, JavaScript, TypeScript and Bash.
+- Tree-sitter outlines and chunks for Go, Rust, Python, JavaScript, TypeScript, Bash, Java, C and HCL (Terraform). C++, C#, Kotlin, Swift, PHP and Ruby are outlined by patterns instead, because their grammars would add up to 5.5 MB each to the binary.
 - Search with SQLite FTS5 (BM25) and optional embeddings, fused with reciprocal rank fusion.
-- Language servers after each edit: `gopls` starts automatically; `vtsls` or `typescript-language-server`, `pyright-langserver` and `rust-analyzer` start after you trust the project.
-- Debug Adapter Protocol (`debug_start`, `debug_break`, `debug_continue`, `debug_step`, `debug_stack`, `debug_eval`, `debug_stop`) with Delve (`dlv dap`) for Go: runs inside the OS sandbox after project and adapter trust, pins the stop location and top locals above the input box while paused, and inspects or stops sessions from `/debug`.
+- Language servers after each edit: `gopls` starts automatically; `vtsls` or `typescript-language-server`, `pyright-langserver` and `rust-analyzer` start after you trust the project. `lsp.servers` in `~/.kode/config.yaml` adds a server for another language, or replaces a built-in one of the same name; it also needs a trusted project, and a project's `.kode.yaml` cannot name one:
+
+  ```yaml
+  lsp:
+    servers:
+      c:
+        command: clangd
+        args: ["--log=error"]            # optional
+        extensions: [".c", ".h"]
+        project_files: ["compile_commands.json"]  # optional: changes to them reach the server
+        # also optional: language_id, init_options
+  ```
+- `lsp_query` asks them for definitions, references, implementations, types and documentation, callers and callees, the symbols of a file or of the project, and diagnostics. `lsp_edit` lets them rename a symbol in every file that uses it, or apply one of their fixes and refactorings, as one change: one approval with the diff of every file, all files or none, undone by `/rewind`.
+- Debug Adapter Protocol, with the `debug` tool pack on (`debug_start`, `debug_attach`, `debug_break`, `debug_continue`, `debug_step`, `debug_stack`, `debug_eval`, `debug_stop`) for Go (Delve), Python ([debugpy](https://github.com/microsoft/debugpy)), JavaScript and TypeScript ([js-debug](https://github.com/microsoft/vscode-js-debug)) and native binaries from C, C++, Rust or Swift (`lldb-dap`). kode uses the debugger you have installed: `dlv`, `debugpy-adapter` (`pipx install debugpy`) or `python3` with debugpy, `js-debug-adapter` or `js-debug` (a script on `PATH` with `exec node /path/to/js-debug/src/dapDebugServer.js "$@"` does), and `lldb-dap` from Xcode or LLVM. It runs inside the OS sandbox after project and adapter trust, has conditional breakpoints, logpoints (a message printed instead of a pause) and exception breakpoints, pins the stop location and top locals above the input box while paused, and inspects or stops sessions from `/debug`. `debug_attach` debugs a Go or native process of yours that is already running, and lets it go on when the session ends.
 
 ### Memory
 
-- Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it.
-- Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring. Checkpoints are capped at 200 MiB per session and, per project, at the 20 most recent sessions, 30 days and 1 GiB.
-- `AGENTS.md` at the root is part of the prefix; nested `AGENTS.md` files are attached when the agent works in that directory, without touching the prefix. `/memory` shows, adds to or clears the notes pinned in `MEMORY.md`.
+- Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it. `/rename` gives the session a name that both take instead of the id. `/resume search <words>` finds sessions by what you and the model wrote in them (not by tool output), and `/resume delete` removes one for good, with its checkpoints. The text of a removed session is taken out of the database; the prompts you typed stay in the input history, which all sessions share. Do not delete a session while another kode has it open: its file snapshots for `/rewind` go too.
+- `/fork` goes on in a new session, from here or from before a turn you pick; the session you leave stays as it was, and so do the files.
+- `/export` writes the conversation to a new Markdown file, or to JSON with `/export talk.json`. The keys kode holds and other text that looks like a secret are left out.
+- Turn checkpoints and `/rewind` (or `esc esc` on an empty input): undo file edits, deletes and moves, rewind the conversation, or both, with a diff summary and shell-modification detection before restoring. Checkpoints are capped at 200 MiB per session and, per project, at the 20 most recent sessions, 30 days and 1 GiB.
+- `AGENTS.md` at the root is part of the prefix; nested `AGENTS.md` files are attached when the agent works in that directory, without touching the prefix. `/memory` shows, adds to or clears the notes pinned in `MEMORY.md`; what the model wants to pin there, you approve line by line, and with `kode -p` it takes `--pin-memory`.
+- `/diff` shows the uncommitted changes of the checkout, new files included, and `/diff session` what kode's file tools changed in this session (also outside a git repository; what a shell command changed is only in `/diff`). The git commands that kode runs for this and for the worktrees of tasks (git 2.31 or later) never fetch, and run no hook, filter, merge driver or signing program that the repository's own git config names; those in your own settings, such as Git LFS, do run. Comment on lines there, and kode gets the comments with your next message.
+- `/review` reviews the staged changes, a branch, or a pull request (`/review 47`, or its address) and changes nothing; it also works in plan mode and as `kode -p "/review 47"`. kode reads the pull request with your `gh`, which has to be installed and signed in.
+- `/commit` commits the current changes with a message like those before it. `/pr` prepares the branch, title and text of a pull request and ends with one `!` command for you to send: commands of the model run in the sandbox, which hides your SSH keys and your GitHub sign-in, so they can neither push nor open a pull request.
+- These three are skills that come with kode. A skill of yours or of the repository with the same name takes their place, and the model does not see them unless you run them.
+- `/loop 10m x6 is the build green?` sends a prompt, or a command such as `/review 47`, again and again while the session is open: at once, then 10 minutes after each run is over, six times in all (10 when you give no number). Runs never overlap, what you type goes first and stays in the box while a run is on, and Ctrl+C, `/loop stop`, a failed run, `/clear` or `/resume` ends it. Images in the prompt go with every run, and `!` commands are refused. A run that was due while the computer slept comes once, when it wakes. Every run costs like a message you type; start kode with `--max-budget-usd` to put a ceiling on that.
 - `/init` surveys the repository to create or improve `AGENTS.md` (and `CLAUDE.md` pointing to `@AGENTS.md` when absent) through normal diff review and approval.
 - A local temporal memory graph in SQLite keeps the facts the agent records; a fact is superseded or invalidated, not silently overwritten.
 - Optional sync with a self-hosted server (`remote.mode: sync`). Local state stays the source of truth, so kode keeps working offline.
@@ -220,12 +248,14 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - Custom sub-agents: Markdown definitions in `~/.kode/agents/*.md` and trusted `.kode/agents/*.md` expose narrowed `task` sub-agents (tool allowlist, model role or configured choice, `read_only`, `max_steps`), managed and edited via `/agents`.
 - Web fetching (`web_fetch`): reads documentation and API pages over HTTPS, converts HTML to Markdown, refuses private-network redirects and DNS rebinding, tags content as untrusted, and asks per domain (listed in `/permissions`).
 - Opt-in web search (`web_search`): queries SearXNG, Brave Search, or Tavily when `web.search` is set in `~/.kode/config.yaml`, under the same per-domain permissions.
-- Built-in headless browser (`browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_screenshot`, `browser_console`, `browser_close`): drives local Chrome or Chromium over CDP on a private pipe (`--remote-debugging-pipe`, so no DevTools TCP port another local process could use) with a fresh `0700` temporary profile, sends every request (WebSockets and workers included) through a loopback egress proxy with the `web_fetch` domain permissions and SSRF/DNS-pinning guards, blocks downloads and `file://`/`chrome://` navigation, keeps pages from opening other applications (a `mailto:` link or script reaches no mail client), returns untrusted accessibility snapshots, saves `0600` screenshot media artifacts (`/artifacts`), and kills Chrome on exit. The price of the application guard: a page gets no popup or new tab, a frame cannot navigate the whole page, service workers are bypassed, and a document larger than 8 MiB is refused.
-- MCP servers (stdio and Streamable HTTP) from `mcp.servers` in `~/.kode/config.yaml`, or from a project `.mcp.json` / `.kode.yaml` after folder trust and a per-server trust prompt keyed to the exact definition: tools appear as `mcp__<server>__<tool>` with sanitized, size-capped descriptions and schemas frozen at session start; a changed tool list is blocked until re-trusted; every call asks per tool (with "don't ask again") unless granted in `permissions.allow_mcp_tools`, also in auto mode; project stdio servers run in the OS sandbox with only their `env_keys`; results are tagged untrusted. `/mcp` lists servers, status and tools, and trusts, reconnects, enables or disables them.
+- Tool packs: `tools.packs` in `~/.kode/config.yaml` chooses the groups of tools the model is offered besides `core`: `web` and `artifacts` are on by default, `browser` and `debug` are off, because every offered tool's schema goes with every request. `packs: ["web", "artifacts", "browser", "debug"]` turns all of them on, a project's `.kode.yaml` can only leave packs out, and `/doctor` shows what is on. `tools.deferred: ["mcp"]` (also `browser`, `debug`) keeps even the schemas of offered tools out of the requests: the model finds them with `tool_search` and calls them with `use_tool`, under the permissions of the tool that runs. A 64-tool MCP server then adds 0.7 KB to every request instead of 13.6 KB, at the price of a search before the first call of a tool. For one session, `--allowed-tools` offers only the named tools, packs or MCP servers (`--allowed-tools read_file,grep,mcp__github`) and `--disallowed-tools` takes tools away; sub-agents get the same narrowed set. Neither approves anything: that is `--allow`.
+- Built-in headless browser, with the `browser` tool pack on (`browser_open`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_act` for scrolling, keys, select lists, hovering, waiting, history, the viewport size and tabs, `browser_screenshot`, `browser_console`, `browser_close`): drives local Chrome or Chromium over CDP on a private pipe (`--remote-debugging-pipe`, so no DevTools TCP port another local process could use) with a fresh `0700` temporary profile, sends every request (WebSockets and workers included) through a loopback egress proxy with the `web_fetch` domain permissions and SSRF/DNS-pinning guards, blocks downloads and `file://`/`chrome://` navigation, keeps pages from opening other applications (a `mailto:` link or script reaches no mail client), returns untrusted accessibility snapshots with the frames of the page in them (clicking and typing work there too, on whatever site a frame is), shows the console and the requests of a page with their headers and bodies, credentials left out, saves `0600` screenshot media artifacts (`/artifacts`), and kills Chrome on exit. The price of the application guard: a page gets no window of its own (what a click wants one for opens in a tab of kode's, up to eight, but a form is not sent to one), a frame cannot navigate the whole page, service workers are bypassed, and a document larger than 8 MiB is refused.
+- MCP servers (stdio and Streamable HTTP) from `mcp.servers` in `~/.kode/config.yaml`, or from a project `.mcp.json` / `.kode.yaml` after folder trust and a per-server trust prompt keyed to the exact definition: tools appear as `mcp__<server>__<tool>` with sanitized, size-capped descriptions and schemas frozen at session start; a server's prompts are slash commands, `/mcp__<server>__<prompt> [arguments]`, whose text the model gets marked as the server's words; the tool `mcp__<server>__mcp_resource` lists and reads its resources; a server whose tools or prompts changed is blocked until re-trusted; every call asks per tool (with "don't ask again") unless granted in `permissions.allow_mcp_tools`, also in auto mode; project stdio servers run in the OS sandbox with only their `env_keys`; results are tagged untrusted. `/mcp` lists servers, status, tools and prompts, and trusts, reconnects, enables or disables them.
+- Signing in to MCP servers over HTTP (OAuth 2.1 with PKCE): a server without `api_key_env` that wants a sign-in is off until you run `/mcp login <server>`. kode shows the address of the sign-in page and of the server that will get the token, opens the page in your browser after you agree, and takes the answer on a port of `127.0.0.1` that is open only for that long. The tokens are kept in `~/.kode` (mode 0600, out of reach of the sandbox), renewed when they expire, and deleted by `/mcp logout`, by `/mcp untrust` and when the sign-in server no longer accepts them; they do not count for a changed server definition. For a sign-in server that lets no client register itself, register an application with the redirect address `http://127.0.0.1:PORT/callback` and set `oauth: {client_id: ..., callback_port: PORT}` for the server (`"oauth": {"clientId": ..., "callbackPort": PORT}` in `.mcp.json`); a client secret is not supported there.
 - Background processes (`bash` with `run_in_background`, `bash_output`, `bash_kill`): run up to 8 long-lived commands in their own process group inside the OS sandbox under the same permission rules (starting one always asks, so `-p` refuses it), inspect or stop them from `/bashes`, and reap the whole group on exit.
 - Post-edit hooks in YAML (for example `gofmt -w {file}` on `*.go`), run inside the sandbox.
 - Lifecycle hooks on `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStop`, `PreCompact` and `Notification`: JSON event payload on stdin, exit `2` to block, `PreToolUse` `updated_input` re-evaluated by permissions and shown on the tool line, project hooks gated by folder trust inside the OS sandbox, and project hooks run before your global hooks so your own hooks judge the final input. A `PreToolUse` `ask` always reaches you: tools without their own dialog (`mcp__*`, `browser_*`, `debug_*` included) show a confirmation naming the call, and `-p` refuses the call.
-- `kode -p` for scripts: approvals cannot be answered there, so anything that needs one is denied and reported on stderr unless `--allow` or `--permission-mode` permits it.
+- `kode -p` for scripts: approvals cannot be answered there, so anything that needs one is denied and reported on stderr unless `--allow` or `--permission-mode` permits it. Text piped or redirected into it (up to 256 KiB) is attached to the prompt as untrusted data; a pipe that stays silent for 3 seconds is ignored with a notice, a trailing `-` waits for slow input (`go test ./... | kode -p "why does it fail" -`), and `kode -p -` reads the prompt itself from stdin. `--image shot.png` (repeatable) attaches a picture for a model with `vision: true`. `--append-system-prompt` adds instructions for this session after kode's own (sub-agents do not get them) and `--system-prompt` replaces them (rule files, memory and skills still follow); a repository cannot set either. `--json-schema '{...}'` prints one line of JSON that matches the schema (also `structured_output` in the JSON formats); an answer that does not match goes back once, and the run exits 1 if the second does not match either. `--max-budget-usd` stops the run (and its sub-agents) before the first request after that much was spent; every chat model needs `pricing` for it.
 - Structured `-p` output with `--output-format text|json|stream-json`: `json` writes one result object (session ID, token usage, cost, turn count, duration) and `stream-json` writes NDJSON `system/init`, `assistant`, `tool_use`, `tool_result` and `result` events on stdout with notices on stderr; exits `0` on success, `1` on runtime or incomplete-turn errors and `2` on invalid flags.
 
 ## Architecture
@@ -248,10 +278,81 @@ Start from [`application-config/config.example.yaml`](application-config/config.
 | --- | --- | --- |
 | `~/.kode/config.yaml` | you | everything: providers, models and pricing, permissions, hooks, skills, LSP, MCP servers, remote sync, UI, logging |
 | `~/.kode/.env` | you | API keys such as `KODE_API_KEY`; a project's own `.env` is never read |
-| `.kode.yaml` in a project | the repository | only a model already listed in your `models.choices`, extra ask and deny rules, skill directories, project hooks (after the folder-trust prompt), and MCP servers (after the folder-trust prompt and a trust prompt per server) |
+| `.kode.yaml` in a project | the repository | only a model already listed in your `models.choices`, extra ask and deny rules, fewer tool packs (`tools.packs`), skill directories, project hooks (after the folder-trust prompt), and MCP servers (after the folder-trust prompt and a trust prompt per server) |
 | `.mcp.json` in a project | the repository | MCP servers, under the same two trust prompts; a server name already in `~/.kode/config.yaml` is ignored |
 
 A cloned repository therefore cannot change your provider, read your API key, widen your allow rules or turn on remote sync.
+
+A provider speaks the OpenAI chat completions API unless `protocol` says otherwise. For Azure OpenAI, add this to `~/.kode/config.yaml` and put the key in `~/.kode/.env` as `KODE_AZURE_API_KEY`:
+
+```yaml
+providers:
+  azure:
+    protocol: azure
+    base_url: "https://my-resource.openai.azure.com"
+    api_key_env: "KODE_AZURE_API_KEY"
+    # api_version: "2024-10-21" # only for the older API; without it kode uses the v1 API
+models:
+  main:
+    provider: azure
+    model: my-gpt-deployment # the name of your deployment
+    context_window: 128000
+```
+
+`protocol: openai-responses` speaks the OpenAI Responses API, where a reasoning model keeps its reasoning from one tool call to the next. Without a `base_url` it goes to `https://api.openai.com/v1`; any other endpoint that has `/responses` and takes the key as a bearer token works by its `base_url`, Azure by `https://my-resource.openai.azure.com/openai/v1`. With `cache_mode: ephemeral_blocks`, for GPT-5.6 and later, sessions share the cached system prompt and tools.
+
+With a ChatGPT plan you need no API key: `/provider`, "Add provider", "ChatGPT plan" opens OpenAI's sign-in page in your browser, and requests then count on the limits of the plan. The sign-in is kept in `~/.kode/chatgpt.yaml`, where neither the model nor its commands can read it; `/provider` also signs you out. In `~/.kode/config.yaml` such a provider has `protocol: openai-responses` and `sign_in: chatgpt`. The sign-in needs a browser on the same computer and a direct connection to `auth.openai.com`, not one through an HTTP proxy.
+
+`/provider` adds Google's Gemini API (`protocol: gemini`) and Claude (`protocol: anthropic`) with an API key. Google's models also work on Vertex AI, which signs in with a file instead of a key: that of a service account, or the one `gcloud auth application-default login` writes. Commands that kode runs cannot read `~/.kode` and `~/.config/gcloud`, so keep it there:
+
+```yaml
+providers:
+  vertex:
+    protocol: vertex
+    project: my-project
+    location: global # or a region such as europe-west1
+    credentials_file: "~/.config/gcloud/application_default_credentials.json" # GOOGLE_APPLICATION_CREDENTIALS when left out
+```
+
+For Claude, use `protocol: anthropic` with an API key of the Claude Console. Prompt caching is on unless you set `cache_mode: none`, so `/cost` needs the price of cache writes too:
+
+```yaml
+providers:
+  anthropic:
+    protocol: anthropic
+    api_key_env: "KODE_ANTHROPIC_API_KEY"
+models:
+  main:
+    provider: anthropic
+    model: claude-opus-5-6
+    context_window: 1000000
+    vision: true
+    pricing: { input_per_1m: 4, cached_per_1m: 0.2, cache_write_per_1m: 5, output_per_1m: 20 }
+```
+
+Some models cost more for a long prompt. `long_prompt` has all rates of a request whose prompt is longer than `above_tokens`, for any provider:
+
+```yaml
+    pricing: { input_per_1m: 1, output_per_1m: 5, long_prompt: { above_tokens: 100000, input_per_1m: 2, output_per_1m: 10 } }
+```
+
+For Amazon Bedrock, set `protocol: bedrock` and a `region`:
+
+```yaml
+providers:
+  aws:
+    protocol: bedrock
+    region: us-east-1
+models:
+  main:
+    provider: aws
+    model: us.anthropic.claude-opus-5-6 # a model ID, an inference profile or its ARN
+    context_window: 1000000
+```
+
+For Claude, Nova and Ergo kode marks what Bedrock may cache. An application inference profile does not say which model it is for: set `cache_mode: none` if it is for another one. The key is a Bedrock API key in `AWS_BEARER_TOKEN_BEDROCK`, or else `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, for temporary credentials, `AWS_SESSION_TOKEN`, in the environment or `~/.kode/.env`. kode does not read AWS profiles or SSO sessions itself: `eval "$(aws configure export-credentials --format env)"` before you start it.
+
+All of these but the chat completions API were written from the vendors' documentation and tested against local servers, not yet with a real account. If one fails for you, please open an issue.
 
 Environment overrides:
 
@@ -270,8 +371,8 @@ Environment overrides:
 
 ## Security model
 
-- **What runs sandboxed:** every shell command the model runs, every project hook, the debug adapter (`dlv`) and project stdio MCP servers, in Seatbelt on macOS or Landlock on Linux. Writes are limited to the worktree and the project tmp dir; network is off unless you approve a command that needs it. If the OS offers no sandbox (for example a Linux kernel without Landlock; `/doctor` reports it), commands not covered by an allow rule still ask, and auto mode falls back to accept edits.
-- **What asks:** file edits (outside accept edits, auto and plan), commands not covered by an allow rule, anything matching an ask rule, web and browser domains not yet allowed, MCP tool calls not granted in `permissions.allow_mcp_tools` (auto mode included), debug launches outside auto mode, side-effecting debugger expressions, any call a `PreToolUse` hook asks about, and in auto mode anything the sandbox cannot contain. Deny rules always win. When a hook and the tool's own permission both ask about one shell, edit, web, browser, MCP or debugger call, a single dialog names both reasons; "don't ask again" saves only the permission part, never the hook's ask. Launching the headless Chrome itself does not ask, in auto mode too: `browser_open` asks for the domain instead.
+- **What runs sandboxed:** every shell command the model runs, every project hook, the debug adapter and project stdio MCP servers, in Seatbelt on macOS or Landlock on Linux. Writes are limited to the worktree, the directories you added with `--add-dir` (commands and post-edit hooks only) and the project tmp dir; network is off unless you approve a command that needs it. If the OS offers no sandbox (for example a Linux kernel without Landlock; `/doctor` reports it), commands not covered by an allow rule still ask, and auto mode falls back to accept edits.
+- **What asks:** file edits (outside accept edits, auto and plan), commands not covered by an allow rule, anything matching an ask rule, web and browser domains not yet allowed, MCP tool calls not granted in `permissions.allow_mcp_tools` (auto mode included), debug launches outside auto mode, side-effecting debugger expressions, attaching the debugger to a running process (every time, in every mode: that process is outside the sandbox, what the debugger reads from it goes to the model, and on Linux the debugger itself then runs outside the sandbox too, because Landlock lets nothing trace a process beyond it), any call a `PreToolUse` hook asks about, and in auto mode what the sandbox cannot contain: network use, background processes, deleting whatever `find` or `xargs` finds, and a path outside the workspace that you named in the conversation. A path outside the workspace that only the model thought of is refused in auto mode without a question, and the model is told why. Deny rules always win. When a hook and the tool's own permission both ask about one shell, edit, web, browser, MCP or debugger call, a single dialog names both reasons; "don't ask again" saves only the permission part, never the hook's ask. Launching the headless Chrome itself does not ask, in auto mode too: `browser_open` asks for the domain instead.
 - **What does not ask:** your own `!` commands, which run unsandboxed because you typed them.
 - **`deny_paths` in shell commands:** `cat`, `head`, `tail`, `less` and `more` are refused a covered file, and any other command that names one asks. A command that reads it without naming it (`grep -r`, `tar`, `git diff`, a script or test run) is not stopped, so keep secrets that matter outside the worktree.
 - **API keys exported in your shell** are removed from kode's own environment at startup, so commands kode runs cannot read them back, even on a Mac with SIP disabled.
@@ -366,7 +467,7 @@ Session 1 asked each agent to learn and remember five project rules (where files
 
 What the numbers say:
 
-- Recall is kode's weak spot today. Its facts are stored and synced correctly, including into a fresh clone through the server, but the model has to choose to search memory, and in non-interactive mode it cannot pin rules into `MEMORY.md`.
+- Recall was kode's weak spot in this run. Its facts were stored and synced correctly, including into a fresh clone through the server, but the model had to choose to search memory, and in non-interactive mode it could not pin rules into `MEMORY.md`. Since then kode searches memory by itself on the first message of a session, and `--pin-memory` allows that pin; the table has not been measured again with that.
 - kode's first session was the cheapest by a wide margin (14k to 27k tokens against 98k to 978k).
 - Codex CLI and Claude Code recovered the rules in the fresh clone because both clones shared one home directory. A second machine with its own home directory is the case a memory server is built for; that run is still to come.
 
@@ -389,7 +490,7 @@ What the numbers say:
 
 ```sh
 make check             # fmt, lint (host and GOOS=linux), race tests with architecture gates, govulncheck
-make test-integration  # real git, gofmt, zsh, the OS sandbox; gopls and rust-analyzer cases skip if absent
+make test-integration  # real git, gofmt, zsh and bash, the OS sandbox; gopls and rust-analyzer cases skip if absent
 make bench             # change-scan and prompt-token benchmarks
 make build             # ./bin/kode, stamped with git describe
 ```

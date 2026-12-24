@@ -25,6 +25,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/lsp"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -45,7 +46,7 @@ type ModelController interface {
 
 // SessionController manages conversation history mutations from slash commands.
 type SessionController interface {
-	ClearHistory()
+	ClearHistory(ctx context.Context)
 }
 
 // Compactor triggers an immediate structured checkpoint compaction (for /compact).
@@ -69,10 +70,14 @@ type PinnedMemoryStore interface {
 	Clear() error
 }
 
-// SessionResumer lists and restores cwd-scoped conversation sessions (/resume).
+// SessionResumer lists, searches, restores and deletes cwd-scoped conversation
+// sessions (/resume).
 type SessionResumer interface {
 	List(ctx context.Context) ([]memory.SessionSummary, error)
+	Search(ctx context.Context, words string) ([]memory.SessionMatch, error)
 	Resume(ctx context.Context, selector string) (string, error)
+	Find(ctx context.Context, selector string) (memory.SessionSummary, error)
+	Remove(ctx context.Context, id string) error
 }
 
 // SessionPicker asks the user through the terminal: arrow-key lists for
@@ -157,10 +162,16 @@ type Options struct {
 	// SecretEnv is what startup did with the secrets exported in kode's
 	// environment; nil leaves the line out.
 	SecretEnv *config.SecretEnvStatus
+	// ToolPacks says which tools the session offers; empty leaves the line out.
+	ToolPacks string
 	Setup     func(context.Context) (string, error)
-	// CheckKey asks a provider once, with GET {baseURL}/models, whether it
-	// accepts key; nil skips the check.
-	CheckKey func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck
+	// CheckKey asks a provider for its models once, to see whether it accepts
+	// its key; nil skips the check.
+	CheckKey func(ctx context.Context, p config.ProviderConfig) ui.KeyCheck
+	// ChatGPT is the sign-in with ChatGPT, whose page OpenSignIn shows; nil where
+	// nobody can sign in.
+	ChatGPT    ChatGPTSignIn
+	OpenSignIn func(ctx context.Context, address string)
 	// Reload re-reads ~/.kode/config.yaml and ~/.kode/.env after /provider
 	// saved a change and rebuilds the provider clients behind Models, keeping
 	// the session's model choices; nil leaves the change to the next start.
@@ -185,9 +196,17 @@ type Options struct {
 	// Artifacts runs /artifacts with its argument (an artifact name or "");
 	// nil when artifacts are not set up.
 	Artifacts func(ctx context.Context, name string) (string, error)
-	// Rewind runs /rewind with an optional turn selector ("", "1", ...);
-	// nil when rewind is not set up.
-	Rewind func(ctx context.Context, args string) (string, error)
+	// Conversation acts on the session the user is in.
+	Conversation ConversationCommands
+}
+
+// ConversationCommands run the commands that need the session the user is in,
+// each with the argument typed after it: /rewind and /fork with an optional
+// turn, /rename with the new name, /export with an optional file, /worktrees
+// with what to do to which, /diff with "session" or nothing, /loop with an
+// interval and a prompt. One that is nil is not available.
+type ConversationCommands struct {
+	Rewind, Rename, Fork, Export, Worktrees, Diff, Loop func(ctx context.Context, arg string) (string, error)
 }
 
 // artifactAlias is the second name of /artifacts.
@@ -201,10 +220,15 @@ func (r *Router) handleArtifacts(ctx context.Context, args string) (string, erro
 }
 
 func (r *Router) handleRewind(ctx context.Context, args string) (string, error) {
-	if r.opts.Rewind == nil {
-		return "", errors.New("/rewind is not available in this session")
+	return runOnSession(ctx, r.opts.Conversation.Rewind, args)
+}
+
+// runOnSession runs a command that needs the session of the REPL.
+func runOnSession(ctx context.Context, run func(context.Context, string) (string, error), args string) (string, error) {
+	if run == nil {
+		return "", errors.New("not available in this session")
 	}
-	return r.opts.Rewind(ctx, strings.TrimSpace(args))
+	return run(ctx, strings.TrimSpace(args))
 }
 
 // MemoryGraphViewer shows the memory graph: the interactive view in the
@@ -332,14 +356,54 @@ func (r *Router) registerBuiltins() {
 	}, r.handleAgents)
 	r.register(CommandSpec{
 		Name:        "resume",
-		ArgHint:     "[id|#|latest]",
-		Description: "pick a saved session to continue",
+		ArgHint:     "[id|name|latest|search <words>|delete]",
+		Description: "continue a saved session, or find or delete one",
 	}, r.handleResume)
+	r.register(CommandSpec{
+		Name:        "rename",
+		ArgHint:     "<name>",
+		Description: "name this session for /resume",
+	}, r.handleRename)
+	r.register(CommandSpec{
+		Name:        "fork",
+		ArgHint:     "[turn]",
+		Description: "go on in a new session, from here or from before a turn",
+	}, func(ctx context.Context, args string) (string, error) {
+		return runOnSession(ctx, r.opts.Conversation.Fork, args)
+	})
+	r.register(CommandSpec{
+		Name:        "export",
+		ArgHint:     "[file.md|file.json]",
+		Description: "write this conversation to a file, secrets left out",
+	}, func(ctx context.Context, args string) (string, error) {
+		return runOnSession(ctx, r.opts.Conversation.Export, args)
+	})
 	r.register(CommandSpec{
 		Name:        "bashes",
 		ArgHint:     "[id|kill <id>]",
 		Description: "list, inspect or kill background shell processes",
 	}, r.handleBashes)
+	r.register(CommandSpec{
+		Name:        "diff",
+		ArgHint:     "[session]",
+		Description: "see the uncommitted changes, or this session's, and comment",
+	}, func(ctx context.Context, args string) (string, error) {
+		return runOnSession(ctx, r.opts.Conversation.Diff, args)
+	})
+	r.register(CommandSpec{
+		Name:        "loop",
+		ArgHint:     "<interval> [x<runs>] <prompt>|stop",
+		Description: "send a prompt again and again while this session is open",
+	}, func(ctx context.Context, args string) (string, error) {
+		return runOnSession(ctx, r.opts.Conversation.Loop, args)
+	})
+	r.register(CommandSpec{
+		Name:        "worktrees",
+		ArgHint:     "[name|apply <name>|commits <name>|remove <name>]",
+		Description: "see what tasks changed in their worktrees, and apply it",
+	}, func(ctx context.Context, args string) (string, error) {
+		return runOnSession(ctx, r.opts.Conversation.Worktrees, args)
+	})
 	r.register(CommandSpec{
 		Name:        "rewind",
 		ArgHint:     "[turn]",
@@ -357,7 +421,7 @@ func (r *Router) registerBuiltins() {
 	}, r.handleDebug)
 	r.register(CommandSpec{
 		Name:        "mcp",
-		ArgHint:     "[tools|reconnect|enable|disable|trust|untrust]",
+		ArgHint:     "[tools|reconnect|enable|disable|trust|untrust|login|logout]",
 		Description: "show, trust, reconnect or toggle MCP servers",
 	}, r.handleMCP)
 	r.register(CommandSpec{
@@ -387,12 +451,12 @@ func (r *Router) registerTurn(spec CommandSpec, fn turnHandlerFunc) {
 	r.commands[spec.Name] = commandEntry{spec: spec, turn: fn}
 }
 
-// Commands returns all registered built-in commands and discovered SKILL.md commands
-// sorted deterministically by name.
+// Commands returns all registered built-in commands, discovered SKILL.md commands
+// and prompts of MCP servers, sorted deterministically by name.
 func (r *Router) Commands() []CommandSpec {
-	var skillSpecs []CommandSpec
+	skillSpecs := r.mcpPromptSpecs()
 	if r.opts.Skills != nil {
-		skillSpecs = r.opts.Skills.SlashSpecs()
+		skillSpecs = append(skillSpecs, r.opts.Skills.SlashSpecs()...)
 	}
 	out := make([]CommandSpec, 0, len(r.commands)+len(skillSpecs))
 	for _, entry := range r.commands {
@@ -456,8 +520,11 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 
 	entry, ok := r.commands[name]
 	if !ok {
+		if r.opts.MCP != nil && strings.HasPrefix(name, mcpPromptPrefix) {
+			return r.runMCPPrompt(ctx, name, args)
+		}
 		if r.opts.Skills != nil {
-			prompt, matched, err := r.opts.Skills.InvokeSlash(name, args)
+			prompt, matched, err := r.opts.Skills.InvokeSlash(ctx, name, args)
 			if matched {
 				if err != nil {
 					return Result{Handled: true}, err
@@ -532,9 +599,9 @@ func (r *Router) shortPath(p string) string {
 	return ui.TermSafe(ui.ShortenPath(p, r.opts.Workspace.UserHomeDir, 0))
 }
 
-func (r *Router) handleClear(_ context.Context, _ string) (string, error) {
+func (r *Router) handleClear(ctx context.Context, _ string) (string, error) {
 	if r.opts.Session != nil {
-		r.opts.Session.ClearHistory()
+		r.opts.Session.ClearHistory(ctx)
 	}
 	return "conversation history cleared", nil
 }
@@ -616,24 +683,7 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 		}
 	}
 
-	for _, name := range slices.Sorted(maps.Keys(r.opts.Config.Providers)) {
-		p := r.opts.Config.Providers[name]
-		if p.APIKey.IsEmpty() {
-			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set", name, redactURL(p.BaseURL), p.APIKeyEnv))
-		} else {
-			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.APIKeyEnv, p.CacheMode))
-		}
-	}
-	if ws := r.opts.Config.Web.Search; ws.Enabled() {
-		switch {
-		case ws.Provider != "searxng" && ws.APIKey.IsEmpty():
-			lines = append(lines, fmt.Sprintf("  [warn] web search %s: %s, api key %s is not set", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
-		case ws.APIKeyEnv != "" && !ws.APIKey.IsEmpty():
-			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s, api key from %s", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
-		default:
-			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s", ws.Provider, redactURL(ws.URL)))
-		}
-	}
+	lines = append(lines, r.providerDoctorLines()...)
 
 	if r.opts.CheckSQLite != nil {
 		shortDB := r.shortPath(r.opts.Workspace.StateDBPath)
@@ -677,7 +727,66 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 		lines = append(lines, line)
 	}
 
-	for _, bin := range []string{"zsh", "rg", "gofmt"} {
+	lines = append(lines, r.toolDoctorLines()...)
+	for _, notice := range r.opts.Skills.Notices() {
+		lines = append(lines, "  [warn] skills: "+ui.TermSafe(notice))
+	}
+	for _, notice := range r.opts.Agents.Notices() {
+		lines = append(lines, "  [warn] agents: "+ui.TermSafe(notice))
+	}
+	lines = append(lines, r.mcpDoctorLines()...)
+
+	return strings.Join(lines, "\n"), nil
+}
+
+// providerDoctorLines reports each model provider and the search provider.
+func (r *Router) providerDoctorLines() []string {
+	var lines []string
+	for _, name := range slices.Sorted(maps.Keys(r.opts.Config.Providers)) {
+		p := r.opts.Config.Providers[name]
+		switch {
+		case p.SignIn != "":
+			mark := "[ok]"
+			if r.opts.ChatGPT == nil || !r.opts.ChatGPT.SignedIn() {
+				mark = "[warn]"
+			}
+			lines = append(lines, fmt.Sprintf("  %s provider %s: %s, %s", mark, name, redactURL(p.BaseURL), r.signInStatus()))
+		case !p.AWS.AccessKeyID.IsEmpty():
+			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, AWS access key, cache %s", name, redactURL(p.BaseURL), p.CacheMode))
+		case p.APIKey.IsEmpty():
+			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set", name, redactURL(p.BaseURL), p.KeySource()))
+		default:
+			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.KeySource(), p.CacheMode))
+		}
+	}
+	if ws := r.opts.Config.Web.Search; ws.Enabled() {
+		switch {
+		case ws.Provider != "searxng" && ws.APIKey.IsEmpty():
+			lines = append(lines, fmt.Sprintf("  [warn] web search %s: %s, api key %s is not set", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
+		case ws.APIKeyEnv != "" && !ws.APIKey.IsEmpty():
+			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s, api key from %s", ws.Provider, redactURL(ws.URL), ws.APIKeyEnv))
+		default:
+			lines = append(lines, fmt.Sprintf("  [ok] web search %s: %s", ws.Provider, redactURL(ws.URL)))
+		}
+	}
+	return lines
+}
+
+// toolDoctorLines reports the tools offered to the model and the programs they use.
+func (r *Router) toolDoctorLines() []string {
+	var lines []string
+	if r.opts.ToolPacks != "" {
+		lines = append(lines, "  [ok] tool packs: "+r.opts.ToolPacks)
+	}
+	switch sh := procgroup.FindShell(r.opts.LookPath); {
+	case sh.Path == "":
+		lines = append(lines, "  [warn] shell: none of zsh, bash and sh found in PATH; commands cannot run")
+	case sh.Name == "zsh":
+		lines = append(lines, "  [ok] shell zsh: "+r.shortPath(sh.Path))
+	default:
+		lines = append(lines, fmt.Sprintf("  [info] shell %s: %s (zsh not found in PATH)", sh.Name, r.shortPath(sh.Path)))
+	}
+	for _, bin := range []string{"rg", "gofmt"} {
 		if path, err := r.opts.LookPath(bin); err == nil {
 			lines = append(lines, fmt.Sprintf("  [ok] tool %s: %s", bin, r.shortPath(path)))
 		} else {
@@ -693,12 +802,12 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 			}
 		}
 	}
-	for _, notice := range r.opts.Skills.Notices() {
-		lines = append(lines, "  [warn] skills: "+ui.TermSafe(notice))
-	}
-	for _, notice := range r.opts.Agents.Notices() {
-		lines = append(lines, "  [warn] agents: "+ui.TermSafe(notice))
-	}
+	return lines
+}
+
+// mcpDoctorLines reports every configured MCP server.
+func (r *Router) mcpDoctorLines() []string {
+	var lines []string
 	if r.opts.MCP != nil {
 		for _, st := range r.opts.MCP.Status() {
 			switch {
@@ -715,11 +824,10 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 			}
 		}
 	}
-
-	return strings.Join(lines, "\n"), nil
+	return lines
 }
 
-// indexDoctorLine summarizes the code index of the current worktree.
+// secretEnvDoctorLine says whether API keys are still in kode's environment.
 func secretEnvDoctorLine(st *config.SecretEnvStatus) string {
 	switch {
 	case st == nil:
@@ -737,6 +845,7 @@ func secretEnvDoctorLine(st *config.SecretEnvStatus) string {
 	}
 }
 
+// indexDoctorLine summarizes the code index of the current worktree.
 func indexDoctorLine(ctx context.Context, status func(context.Context) (codeindex.IndexStatus, error)) string {
 	st, err := status(ctx)
 	if err != nil {
@@ -866,64 +975,6 @@ func (r *Router) drawMascot(ctx context.Context, description string) (string, er
 	return "", fmt.Errorf("the model could not draw a valid mascot: %w", lastErr)
 }
 
-func (r *Router) handleResume(ctx context.Context, args string) (string, error) {
-	if r.opts.Resumer == nil {
-		return "", errors.New("session persistence is not initialized")
-	}
-	sel := strings.TrimSpace(args)
-	if sel != "" {
-		return r.opts.Resumer.Resume(ctx, sel)
-	}
-
-	list, err := r.opts.Resumer.List(ctx)
-	if err != nil {
-		return "", err
-	}
-	cwdLabel := r.shortPath(r.opts.Workspace.CWD)
-	if len(list) == 0 {
-		return "no saved sessions for " + cwdLabel, nil
-	}
-	if p := r.opts.Picker; p != nil && p.CanAnswer() {
-		return r.pickSession(ctx, list)
-	}
-
-	var b strings.Builder
-	_, _ = fmt.Fprintf(&b, "saved sessions for %s:", cwdLabel)
-	for i, s := range list {
-		stamp := "unknown"
-		if !s.UpdatedAt.IsZero() {
-			stamp = s.UpdatedAt.Local().Format(time.DateTime)
-		}
-		_, _ = fmt.Fprintf(&b, "\n  %2d. %-13s  %s  (%d msgs)  %s",
-			i+1,
-			memory.ShortSessionID(s.ID),
-			stamp,
-			s.MessageCount,
-			ui.TermSafe(s.Title),
-		)
-	}
-	b.WriteString("\nuse /resume <id|#|latest> to restore a session")
-	return b.String(), nil
-}
-
-// pickSession lets the user choose one of list and restores it the way
-// "/resume <id>" does. Esc or ctrl+c leaves the session as it is.
-func (r *Router) pickSession(ctx context.Context, list []memory.SessionSummary) (string, error) {
-	now := time.Now()
-	items := make([]ui.PickItem, len(list))
-	for i, s := range list {
-		items[i] = ui.PickItem{
-			Detail: fmt.Sprintf("%-9s %3d %s", relativeTime(s.UpdatedAt, now), s.MessageCount, pluralWord(s.MessageCount, "msg", "msgs")),
-			Label:  ui.TypedText(s.Title),
-		}
-	}
-	idx, ok, err := r.pick(ctx, "Resume a session", items)
-	if err != nil || !ok {
-		return pickCancelled, err
-	}
-	return r.opts.Resumer.Resume(ctx, list[idx].ID)
-}
-
 // relativeTime says how long ago t was: "just now", "5m ago", "3h ago",
 // "yesterday", then the date.
 func relativeTime(t, now time.Time) string {
@@ -997,5 +1048,9 @@ func (r *Router) handleSetup(ctx context.Context, _ string) (string, error) {
 	if r.opts.Setup == nil {
 		return "", errors.New("/setup is not available in this session")
 	}
-	return r.opts.Setup(ctx)
+	out, err := r.opts.Setup(ctx)
+	if err != nil {
+		return out, err
+	}
+	return strings.Join(append([]string{out}, r.signOutOfUnused(ctx)...), "\n"), nil
 }
