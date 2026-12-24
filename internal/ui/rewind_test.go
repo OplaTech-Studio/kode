@@ -7,8 +7,8 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -34,59 +34,32 @@ func TestEditorDoubleEscRequestsRewindWithoutBreakingSingleEsc(t *testing.T) {
 
 	t.Run("double Esc outside window re-arms instead of rewinding", func(t *testing.T) {
 		t.Parallel()
-		var mu sync.Mutex
-		cur := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
-		nowFn := func() time.Time {
-			mu.Lock()
-			defer mu.Unlock()
-			return cur
-		}
-		advance := func(d time.Duration) {
-			mu.Lock()
-			cur = cur.Add(d)
-			mu.Unlock()
-		}
-
-		pr, pw := io.Pipe()
-		t.Cleanup(func() { _ = pw.Close() })
-		var out bytes.Buffer
-		ed := ui.NewEditor(ui.EditorOptions{
-			In:       pr,
-			Out:      &out,
-			Styles:   ui.NewStyles(true),
-			Terminal: newFakeTTY(80, 24),
-			Now:      nowFn,
-		})
-
-		done := make(chan error, 1)
-		go func() {
-			_, err := ed.ReadLine(context.Background(), "> ")
-			done <- err
-		}()
-
-		_, _ = io.WriteString(pw, "\x1b")
-		time.Sleep(80 * time.Millisecond) // let escTimeout (50ms) settle
-		advance(2 * time.Second)          // past doubleEscRewindWindow
-
-		_, _ = io.WriteString(pw, "\x1b")
-		time.Sleep(80 * time.Millisecond)
-		select {
-		case err := <-done:
-			t.Fatalf("expired second Esc triggered ReadLine return: %v", err)
-		default:
-		}
-
-		// Third Esc arrives within window of the second Esc -> triggers rewind.
-		advance(100 * time.Millisecond)
-		_, _ = io.WriteString(pw, "\x1b")
-		select {
-		case err := <-done:
-			if !errors.Is(err, ui.ErrRewindRequested) {
-				t.Fatalf("ReadLine err = %v, want ErrRewindRequested", err)
+		synctest.Test(t, func(t *testing.T) {
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			ed := ui.NewEditor(ui.EditorOptions{In: pr, Out: io.Discard, Styles: ui.NewStyles(true), Terminal: newFakeTTY(80, 24), Now: time.Now})
+			var got error
+			done := false
+			go func() {
+				_, got = ed.ReadLine(t.Context(), "> ")
+				done = true
+			}()
+			esc := func(after time.Duration) {
+				time.Sleep(after)
+				_, _ = io.WriteString(pw, "\x1b")
+				time.Sleep(80 * time.Millisecond) // the editor waits 50 ms for the rest of a sequence
+				synctest.Wait()
 			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("timed out waiting for third Esc to trigger rewind")
-		}
+			esc(0)
+			esc(2 * time.Second)
+			if done {
+				t.Fatalf("a second Esc after the window ended ReadLine: %v", got)
+			}
+			esc(100 * time.Millisecond)
+			if !done || !errors.Is(got, ui.ErrRewindRequested) {
+				t.Fatalf("after a third Esc within the window: ended %v, err = %v; want ErrRewindRequested", done, got)
+			}
+		})
 	})
 
 	t.Run("Esc closes menus help and bash mode without falsely triggering rewind", func(t *testing.T) {
