@@ -142,10 +142,10 @@ func (v *agentView) selected() (SessionRow, bool) {
 }
 
 // keepSelection moves the highlight to the first session when what it was on is
-// not shown any more.
+// not shown any more. The panel stays: what is typed in it is for that session.
 func (v *agentView) keepSelection() {
 	stops := v.stops()
-	if slices.Contains(stops, v.sel) {
+	if slices.Contains(stops, v.sel) || v.peek && v.sel != "" {
 		return
 	}
 	v.sel = ""
@@ -206,7 +206,10 @@ func (v *agentView) text(st Styles, cols, height int) string {
 	width := cols - 1
 	var panel []string
 	if row, ok := v.selected(); ok && v.peek {
+		v.about = row.Name
 		panel = v.panelLines(st, row, width, max(4, height/2))
+	} else if v.peek {
+		panel = []string{"", st.Dim(strings.Repeat("─", width)), ellipsize("  "+oneLine(v.about)+" is not on the list any more", width)}
 	}
 	head := []string{v.headLine(st, width), ""}
 	lines, at := v.listLines(st, width)

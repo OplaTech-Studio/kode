@@ -110,6 +110,7 @@ type agentView struct {
 	folded map[string]bool
 
 	peek     bool
+	about    string // the name of the session that the panel is about
 	renaming string // the session whose new name is in the box
 	// given are the answers so far to the questions with the id givenFor.
 	given    []AskAnswer
@@ -287,10 +288,12 @@ func (v *agentView) submit(ctx context.Context, e *Editor, line string, images [
 	text := strings.TrimSpace(line)
 	e.mu.Lock()
 	row, selected := v.selected()
-	renaming, peek := v.renaming, v.peek && selected
+	renaming, peek := v.renaming, v.peek
 	v.renaming, v.notice = "", ""
 	e.mu.Unlock()
 	switch {
+	case peek && !selected: // it was for a session that is gone
+		e.SetDraft(line)
 	case renaming != "":
 		v.act(e, func(ctx context.Context) (string, error) { return "", v.opts.Rename(ctx, renaming, text) })
 	case peek:
@@ -413,8 +416,8 @@ func (v *agentView) keyLocked(s *editSession, ev inputEvent) bool {
 		v.enter()
 	case ev.kind == keyLeft && empty, ev.kind == keyShiftTab, ev.kind == keyCtrlO:
 	case ev.kind == keyText && empty && strings.HasPrefix(ev.text, " "):
-		if _, ok := v.selected(); ok {
-			v.peek = !v.peek
+		if row, ok := v.selected(); ok || v.peek {
+			v.peek, v.about = !v.peek, row.Name
 		}
 		s.insertText(strings.TrimLeft(ev.text, " ")) // typed right after it
 	case (ev.kind == keyText || ev.kind == keyPaste) && empty && strings.HasPrefix(ev.text, BashPrefix):
@@ -506,7 +509,9 @@ func (v *agentView) placeholder() string {
 	switch {
 	case v.renaming != "":
 		return "a new name"
-	case !v.peek || !ok:
+	case v.peek && !ok:
+		return ""
+	case !v.peek:
 		return "describe a task for a new session"
 	case row.QuestionID != "":
 		return "a number, or an answer in your own words"
@@ -533,6 +538,8 @@ func (v *agentView) hintLocked(s *editSession) string {
 		return "enter to rename · esc to cancel"
 	case v.filter.active():
 		return v.filter.hint()
+	case v.peek && !ok:
+		return "esc clears the box, then closes the panel · ↑/↓ for another session"
 	case v.peek && ok && !empty:
 		return "enter to send · esc to clear"
 	case v.peek && ok:

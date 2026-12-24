@@ -491,3 +491,31 @@ func TestAFailedStartKeepsTheText(t *testing.T) {
 	b.waitScreen(t, "why", shows("the disk is full"))
 	b.waitScreen(t, "the text", shows("› a long task"))
 }
+
+// The panel is about one session. When that leaves the list, what the user typed
+// for it goes nowhere else.
+func TestAReplyGoesToNoOtherSession(t *testing.T) {
+	t.Parallel()
+	b := openBoard(t, 100, 30, nil, boardRows()...)
+	b.change("q1", func(r *SessionRow) { r.QuestionID, r.Questions, r.Summary = "", nil, "limit reached" })
+	b.waitScreen(t, "the change", shows("limit reached"))
+	b.typeKeys(t, " yes, delete the old table")
+	b.waitScreen(t, "the reply", shows("yes, delete the old table"))
+	b.mu.Lock()
+	b.rows = slices.DeleteFunc(b.rows, func(r SessionRow) bool { return r.ID == "q1" })
+	b.mu.Unlock()
+	b.waitScreen(t, "the word that it is gone", shows("api client retries is not on the list any more"))
+	b.typeKeys(t, "\r")
+	b.settle(t)
+	time.Sleep(100 * time.Millisecond)
+	b.mu.Lock()
+	if len(b.did) != 0 {
+		t.Errorf("it did %q", b.did)
+	}
+	b.mu.Unlock()
+	b.waitScreen(t, "the text", shows("yes, delete the old table"))
+	b.typeKeys(t, "\x15\x1b")
+	b.waitScreen(t, "the list", func(rows []string) bool {
+		return !shows("not on the list any more")(rows) && shows("› * dark mode toggle")(rows)
+	})
+}
