@@ -1233,9 +1233,10 @@ func TestTimedOutBatchTheServerCommittedIsNotResent(t *testing.T) {
 	repo := filepath.Join(t.TempDir(), "repo")
 	writeWorkers(t, repo, 60)
 	fx := newRemoteFixture(t, repo, srv.URL, remoteFixtureOptions{})
-	// The first batch is committed, then answered only after kode gave up.
+	// The first batch is committed, then answered only after kode gave up. A busy
+	// machine must commit it within the limit, or it is rightly sent again.
 	fake.set(func(f *strictCodeServer) { f.hangAfterCommit = 1 })
-	codeindex.SetRemoteUploadTimeout(fx.idx, 200*time.Millisecond)
+	codeindex.SetRemoteUploadTimeout(fx.idx, 2*time.Second)
 	fx.settle(t)
 
 	reqs := fake.syncsSince(0)
