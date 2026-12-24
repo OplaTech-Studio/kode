@@ -111,16 +111,26 @@ func TestDiffSourceComments(t *testing.T) {
 }
 
 // Resizing lays the diff out again, so the largest one shown must not make
-// the terminal wait.
+// the terminal wait. That it takes no more for a line of a long diff than for one
+// of a short diff says so on a busy machine too.
 func TestLayoutDiffOfTheLargestDiffIsQuick(t *testing.T) {
-	t.Parallel()
-	text := strings.Repeat("+\tsome code of a usual width { return x }\n", 1<<20/42)
-	start := time.Now()
-	layoutDiff(NewStyles(false), text, 120)
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("laying out %d bytes took %s", len(text), took)
+	// Not in parallel, as it takes the time.
+	const line = "+\tsome code of a usual width { return x }\n"
+	perLine := func(lines int) time.Duration {
+		text := strings.Repeat(line, lines)
+		best := time.Hour
+		for range 3 {
+			start := time.Now()
+			layoutDiff(NewStyles(false), text, 120)
+			best = min(best, time.Since(start)/time.Duration(lines))
+		}
+		return best
 	}
-	t.Logf("%d bytes in %s", len(text), time.Since(start))
+	short, long := perLine(1<<10), perLine(1<<20/len(line))
+	if long > 8*short+20*time.Microsecond {
+		t.Errorf("a line takes %s in the largest diff and %s in a short one", long, short)
+	}
+	t.Logf("%s and %s for a line", long, short)
 }
 
 func TestDiffTextHasHunksWithoutFileNames(t *testing.T) {
