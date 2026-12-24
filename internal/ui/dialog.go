@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -47,6 +48,8 @@ type dialogState struct {
 	typed   []string // its grapheme clusters
 	full    bool     // the end of what was typed or pasted last did not fit in it
 	ignored int      // keys dropped because they were typed before the dialog showed
+	// canLeave says that the user can go and the dialog stays open.
+	canLeave bool
 }
 
 const (
@@ -168,6 +171,9 @@ func (d *approvalDialog) answerRows(styles Styles, inner int, st *dialogState) [
 			}
 			rows = append(rows, optionRows(o.label, i+1, i == st.cursor, inner, styles)...)
 		}
+		if st.canLeave {
+			rows = append(rows, styledRows("← leaves it open and goes back", inner, styles.Dim)...)
+		}
 	}
 	if st.ignored > 0 {
 		rows = append(rows, styles.Dim(fmt.Sprintf("(ignored %d %s typed too early)", st.ignored, plural(st.ignored, "key", "keys"))))
@@ -243,7 +249,7 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 	defer e.waitsForApproval(d.title)()
 
 	no := d.options[d.noOption()].choice
-	st := &dialogState{}
+	st := &dialogState{canLeave: e.canLeave()}
 	f := &inlineFrame{out: e.out}
 	var hidden int
 	var all []string
@@ -279,6 +285,9 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 		if ev.kind == keyCtrlC {
 			f.erase()
 			return no, "", ErrInputInterrupted
+		}
+		if e.leaves(ev, len(st.typed) == 0) {
+			continue
 		}
 		if st.typing {
 			switch ev.kind {
@@ -366,20 +375,37 @@ func (e *Editor) dialogShownLocked() {
 	_ = e.discardTypeaheadLocked()
 }
 
-// waitForQuiet starts the time an open dialog takes no answer when the agent
-// opened it: the user may have been typing something else as it appeared.
-func (e *Editor) waitForQuiet(agentOpened bool) {
-	e.quietUntil = time.Time{}
-	if agentOpened {
-		e.quietUntil = e.now().Add(e.dialogQuiet)
+// quietTime is until when keys are no answer to the open dialog. The dialog sets
+// it, and so does a terminal that attaches to it.
+type quietTime struct {
+	mu    sync.Mutex
+	until time.Time
+}
+
+// waitForQuiet starts the time an open dialog takes no answer when the user did
+// not open it here and now: they may have been typing something else as it
+// appeared.
+func (e *Editor) waitForQuiet(appeared bool) {
+	e.quiet.mu.Lock()
+	defer e.quiet.mu.Unlock()
+	e.quiet.until = time.Time{}
+	if appeared {
+		e.quiet.until = e.now().Add(e.dialogQuiet)
 	}
+}
+
+func (e *Editor) isQuiet() bool {
+	e.quiet.mu.Lock()
+	defer e.quiet.mu.Unlock()
+	return !e.now().Before(e.quiet.until)
 }
 
 // tooEarly returns how many keys ev has that cannot be meant for the open
 // dialog, as the keyboard has not been quiet for long enough since it appeared.
-// Each of them starts the wait again. Ctrl+C always counts.
+// Each of them starts the wait again. Ctrl+C always counts, and so does what
+// leaves a dialog open.
 func (e *Editor) tooEarly(ev inputEvent) int {
-	if !e.now().Before(e.quietUntil) || ev.kind == keyCtrlC || ev.kind == keyMouse || (ev.kind == keyText && ev.text == "") {
+	if e.isQuiet() || ev.kind == keyCtrlC || e.canLeave() && (ev.kind == keyLeft || ev.kind == keyCtrlD) || ev.kind == keyMouse || (ev.kind == keyText && ev.text == "") {
 		return 0
 	}
 	e.waitForQuiet(true)

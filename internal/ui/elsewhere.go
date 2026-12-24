@@ -93,9 +93,25 @@ func (e *Editor) reportKeys() (stop func()) {
 	return func() { set(false, disableKeysANSI) }
 }
 
+// canLeave reports whether the user can go while a dialog is open, as the session
+// is in the background.
+func (e *Editor) canLeave() bool { return e.onWait != nil && e.onLeave != nil }
+
+// leaves lets the user go when ev is the key for that. The dialog stays open.
+// left says that ← does nothing else at the moment.
+func (e *Editor) leaves(ev inputEvent, left bool) bool {
+	if !e.canLeave() || ev.kind != keyCtrlD && !(left && ev.kind == keyLeft) {
+		return false
+	}
+	_ = e.onLeave() // there is no box for a notice
+	return true
+}
+
 // Redraw draws everything on a terminal that has taken the place of the one
-// before, in fullscreen.
+// before, in fullscreen. What was typed before the user can see it answers no
+// dialog.
 func (e *Editor) Redraw() {
+	e.waitForQuiet(true)
 	e.screen.reenter()
 	e.termMu.Lock()
 	if e.keysOn {

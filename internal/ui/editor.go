@@ -302,7 +302,7 @@ type Editor struct {
 	resizeCh    <-chan struct{}
 	now         func() time.Time
 	dialogQuiet time.Duration
-	quietUntil  time.Time // keys before it are no answer to the open dialog
+	quiet       quietTime
 
 	src *ctxReader
 	// escWait is escTimeout, but for tests on a busy machine.

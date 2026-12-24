@@ -184,3 +184,126 @@ func TestSummariesOfToolsAndAnswers(t *testing.T) {
 		}
 	}
 }
+
+// openDialogs are the dialogs that wait for the user of a session.
+var openDialogs = map[string]struct {
+	open func(r *fullscreenRig) error
+	yes  string // answers it
+	says string // how to leave it
+}{
+	"command": {func(r *fullscreenRig) error {
+		_, err := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+		return err
+	}, "\r", "← leaves it open"},
+	"question": {func(r *fullscreenRig) error {
+		_, err := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{{Question: "Which one?", Options: []AskOption{{Label: "a"}, {Label: "b"}}}}})
+		return err
+	}, "\r", "← to leave it open"},
+	"plan review": {func(r *fullscreenRig) error {
+		_, err := r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), true)
+		return err
+	}, "a\r", "← leaves it open"},
+}
+
+// A terminal that attaches shows a dialog that was open for long. The keys that
+// were on their way then were not meant for it, either.
+func TestAnOpenDialogWaitsForQuietWhenATerminalAttaches(t *testing.T) {
+	t.Parallel()
+	for name, d := range openDialogs {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, pass := quietRig(t)
+			before := r.buf.String()
+			done := make(chan error, 1)
+			go func() { done <- d.open(r) }()
+			for r.buf.String() == before {
+				time.Sleep(time.Millisecond)
+			}
+			r.settle(t)
+			pass(time.Hour)
+			r.ed.Redraw()
+			r.typeKeys(t, d.yes)
+			r.settle(t)
+			select {
+			case err := <-done:
+				t.Fatalf("a key from before answered it (%v)", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			pass(testQuiet)
+			r.typeKeys(t, d.yes)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("it takes no answer")
+			}
+		})
+	}
+}
+
+// Who only wanted to look can go without deciding anything.
+func TestADialogIsLeftOpen(t *testing.T) {
+	t.Parallel()
+	for name, d := range openDialogs {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, w := newFullscreenRig(t, 100, 24), &waits{}
+			r.ed.onWait = w.onWait
+			left := make(chan struct{}, 4)
+			r.ed.onLeave = func() string { left <- struct{}{}; return "" }
+			done := make(chan error, 1)
+			go func() { done <- d.open(r) }()
+			r.waitScreen(t, "how to leave it", shows(d.says))
+			for _, key := range []string{"\x1b[D", "\x04"} {
+				r.typeKeys(t, key)
+				select {
+				case <-left:
+				case <-time.After(3 * time.Second):
+					t.Fatalf("%q does not leave it", key)
+				}
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("leaving answered it (%v)", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			r.typeKeys(t, d.yes)
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// In what the user types ← moves the cursor, and with several questions it goes
+// back to the one before.
+func TestLeavingADialogKeepsWhatElseTheKeyDoes(t *testing.T) {
+	t.Parallel()
+	r, w := newFullscreenRig(t, 100, 24), &waits{}
+	r.ed.onWait = w.onWait
+	r.ed.onLeave = func() string { w.note("left"); return "" }
+	done := make(chan AskResult, 1)
+	go func() {
+		res, _ := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{
+			{Header: "One", Question: "First?", Options: []AskOption{{Label: "a"}, {Label: "b"}}},
+			{Header: "Two", Question: "Second?", Options: []AskOption{{Label: "c"}, {Label: "d"}}},
+		}})
+		done <- res
+	}()
+	r.waitScreen(t, "the question", shows("First?"))
+	r.typeKeys(t, "1")
+	r.waitScreen(t, "the next one", shows("Second?"))
+	r.typeKeys(t, "\x1b[D")
+	r.waitScreen(t, "the first one", shows("First?"))
+	r.typeKeys(t, "3") // a text of their own
+	r.settle(t)
+	r.typeKeys(t, "xy\x1b[Dz\r")
+	r.waitScreen(t, "the next one", shows("Second?"))
+	r.typeKeys(t, "2\r")
+	if res := <-done; len(res.Answers) != 2 || res.Answers[0].Custom != "xzy" || res.Answers[1].Selected[0] != "d" {
+		t.Errorf("answered %+v", res)
+	}
+	w.want(t, "waits , done")
+}

@@ -31,7 +31,7 @@ func newRig(t *testing.T) *rig {
 			name, _, _ := strings.Cut(by, " (process ")
 			r.events <- "attached " + name
 		},
-		Resized:  tell("resized"), Detached: tell("detached"), Stop: tell("stop"), Look: tell("look"), Yield: tell("yield"),
+		Resized: tell("resized"), Detached: tell("detached"), Stop: tell("stop"), Look: tell("look"), Yield: tell("yield"),
 	})
 	if err != nil {
 		t.Fatal(err)

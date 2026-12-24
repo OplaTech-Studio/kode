@@ -208,6 +208,8 @@ type artifactView struct {
 	st     Styles
 	src    ArtifactSource
 	review bool // plan_submit waits: closing needs a decision
+	// canLeave says that the user can go without one, and the review stays open.
+	canLeave bool
 
 	info     ArtifactInfo
 	rev      int
@@ -877,6 +879,9 @@ func (v *artifactView) render() []string {
 	hint := v.notice
 	if hint == "" {
 		hint = "↑/↓ line · shift+↑/↓ or drag select · ]/[ comments · enter thread · pgup/pgdn · g/G"
+		if v.canLeave {
+			hint = "← leaves it open · " + hint
+		}
 	}
 	out = append(out, st.Dim(" "+ellipsize(oneLine(hint), w-1)))
 	return append(out, " "+v.actionBar(w-1))
@@ -1070,6 +1075,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		v.resize(e.screen.size())
 		e.screen.showOverlay(v.render())
 	}
+	v.canLeave = e.canLeave()
 	paint()
 	e.dialogShownLocked()
 	e.waitForQuiet(v.review)
@@ -1104,6 +1110,9 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 			}
 			return ArtifactDecision{}, err
 		case ev := <-keys:
+			if v.review && e.leaves(ev, len(v.input) == 0) {
+				continue
+			}
 			done, err := v.handle(ev)
 			if err != nil {
 				return ArtifactDecision{}, err
