@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
@@ -71,6 +72,9 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 	row, ok, err := store.OfTranscript(ctx, transcriptID)
 	if err != nil || !ok || row.ID == a.ownFleetID() {
 		return err
+	}
+	if row.Starting(time.Now()) {
+		return errHeld{row}
 	}
 	release, err := store.Hold(ctx, row.ID)
 	if errors.Is(err, config.ErrLocked) {

@@ -33,7 +33,7 @@ func newProcessRig(t *testing.T, extra string) *fleetRig {
 	t.Setenv("KODE_HOME", r.home)
 	t.Setenv("KODE_API_KEY", fleetSecret)
 	t.Setenv("GORACE", "atexit_sleep_ms=0")
-	r.s.launch = r.s.startProcess
+	r.s.launch, r.s.kill = r.s.startProcess, syscall.Kill
 	r.git("init", "-q", "-b", "main")
 	r.git("add", "-A")
 	r.git("commit", "-qm", "one")
@@ -155,6 +155,9 @@ func (r *fleetRig) killAt(id, task string, requests int) {
 	r.t.Helper()
 	r.wait(id, "at work", func(fleet.Session) bool { return len(r.model.requests(task)) >= requests })
 	row := r.row(id)
+	if !isUp(row) {
+		r.t.Fatalf("no process to kill: %+v", row)
+	}
 	if err := syscall.Kill(row.PID, syscall.SIGKILL); err != nil {
 		r.t.Fatal(err)
 	}

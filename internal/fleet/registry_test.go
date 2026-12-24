@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,6 +48,7 @@ func hold(t *testing.T, s *Store, id string) (release func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(release) // which also keeps the lock from being collected
 	return release
 }
 
@@ -140,25 +142,34 @@ func TestOnlyOneProcessHoldsASession(t *testing.T) {
 }
 
 // Many views and sessions look at the list at once. None of them may take
-// another one that looks for the process of a session.
+// another one that looks for the process of a session, nor keep one from
+// starting.
 func TestLookingAtASessionIsNoSignOfLife(t *testing.T) {
 	t.Parallel()
 	stores := openStores(t, 6)
 	addSession(t, stores[0], "a1", "one", "do it")
 	hold(t, stores[0], "a1")() // so that its directory is there
-	var looking sync.WaitGroup
-	for _, s := range stores {
-		looking.Go(func() {
-			for range 300 {
-				if s.held("a1") {
-					t.Error("a session without a process looks alive")
-					return
+	look := func(looks int, saw func()) (all *sync.WaitGroup) {
+		all = &sync.WaitGroup{}
+		for _, s := range stores {
+			all.Go(func() {
+				for range looks {
+					if s.held("a1") {
+						saw()
+					}
 				}
-			}
-		})
+			})
+		}
+		return all
 	}
+	var alive atomic.Int32
+	look(300, func() { alive.Add(1) }).Wait()
+	if n := alive.Load(); n > 0 {
+		t.Errorf("a session without a process looked alive %d times", n)
+	}
+	looking := look(2000, func() {})
 	for range 20 {
-		hold(t, stores[0], "a1")() // which works all the same
+		hold(t, stores[0], "a1")()
 	}
 	looking.Wait()
 }
@@ -200,6 +211,43 @@ func TestADeadProcessDoesNotLeaveAWorkingSession(t *testing.T) {
 				t.Errorf("while a process starts it is %s, starting %v", got.State, got.Starting(time.Now()))
 			}
 		})
+	}
+}
+
+// A process has the lease before it is up, also where one crashed before it.
+func TestWhoTakesTheLeaseIsStartingUntilItIsUp(t *testing.T) {
+	t.Parallel()
+	s := openStores(t, 1)[0]
+	ctx := t.Context()
+	addSession(t, s, "a1", "one", "do it")
+	crash := hold(t, s, "a1")
+	if err := errors.Join(s.Up(ctx, "a1", Process{PID: 42, Birth: "then", Socket: "old", Key: "old"}), s.Attached(ctx, "a1", "somewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.TakeSlot(ctx, "a1", 1); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	crash() // without a word
+	if err := s.Launched(ctx, "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if n := find(t, s, "a1"); !n.Starting(time.Now()) || n.Alive {
+		t.Errorf("launched: alive %v, starting %v", n.Alive, n.Starting(time.Now()))
+	}
+	hold(t, s, "a1")
+	if n := find(t, s, "a1"); !n.Starting(time.Now()) || !n.Alive || n.PID != 0 || n.Birth != "" || n.socket != "" || n.AttachedBy != "" {
+		t.Errorf("with the lease: %+v", n)
+	}
+	addSession(t, s, "b1", "two", "do it")
+	hold(t, s, "b1")
+	if ok, err := s.TakeSlot(ctx, "b1", 1); !ok || err != nil {
+		t.Errorf("the slot of the crashed process is still taken: %v, %v", ok, err)
+	}
+	if err := s.Up(ctx, "a1", Process{PID: 43, Birth: "now", Socket: "new", Key: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := find(t, s, "a1"); n.Starting(time.Now()) || n.PID != 43 || n.Birth != "now" {
+		t.Errorf("up: %+v", n)
 	}
 }
 
@@ -363,7 +411,7 @@ func TestNoMessageGoesToAProcessThatEnds(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer hold(t, stores[0], id)()
-		if err := stores[0].Up(t.Context(), id, 1, "socket", "key"); err != nil {
+		if err := stores[0].Up(t.Context(), id, Process{PID: 1, Socket: "socket", Key: "key"}); err != nil {
 			t.Fatal(err)
 		}
 		var both sync.WaitGroup
@@ -487,7 +535,7 @@ func TestEventsTellOnlyChanges(t *testing.T) {
 	addSession(t, s, "a1", "one", "do it")
 	ctx := context.WithoutCancel(t.Context())
 	err := errors.Join(
-		s.Up(ctx, "a1", 42, "sock", "key"),
+		s.Up(ctx, "a1", Process{PID: 42, Socket: "sock", Key: "key"}),
 		s.Publish(ctx, "a1", Report{State: Working, InTurn: true, Summary: "a"}),
 		s.Publish(ctx, "a1", Report{State: Working, InTurn: true, Summary: "b"}),
 		s.Attached(ctx, "a1", "ttys001"),

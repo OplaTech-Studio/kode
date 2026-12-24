@@ -20,6 +20,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -127,7 +128,8 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 		return err
 	}
 	defer b.host.Close()
-	if err := store.Up(ctx, row.ID, os.Getpid(), b.host.Path, b.host.Key); err != nil {
+	self, _ := procgroup.Inspect(os.Getpid()) // without it nobody sends this process a signal
+	if err := store.Up(ctx, row.ID, fleet.Process{PID: os.Getpid(), Birth: self.Started, Socket: b.host.Path, Key: b.host.Key}); err != nil {
 		return err
 	}
 	go b.host.Serve()

@@ -128,16 +128,19 @@ type Session struct {
 	// cmd/kode reads it.
 	Launch json.RawMessage
 
-	Pinned     bool
-	Position   int64
-	Created    time.Time
-	Updated    time.Time
+	Pinned   bool
+	Position int64
+	Created  time.Time
+	Updated  time.Time
+	// PID and Birth name the process that was up last, and only together: Birth
+	// is when it began, as its number may belong to another one by now.
 	PID        int
+	Birth      string
 	Started    time.Time // when a process was started that is not up yet
 	AttachedBy string    // the terminal that shows it, "" for none
 
 	// Alive is whether a process has the lease. It is asked for with every read
-	// and not stored.
+	// and not stored. The process may not be up yet, see Starting.
 	Alive bool
 
 	socket, key string
@@ -146,9 +149,10 @@ type Session struct {
 // startGrace is how long a process that was started may take to get the lease.
 const startGrace = 20 * time.Second
 
-// Starting reports whether a process was started that has not come up yet.
+// Starting reports whether a process was started that is not up yet, whether or
+// not it has the lease already. Nobody knows until then which process it is.
 func (s Session) Starting(now time.Time) bool {
-	return !s.Alive && !s.Started.IsZero() && now.Sub(s.Started) < startGrace
+	return (!s.Alive || s.PID == 0) && !s.Started.IsZero() && now.Sub(s.Started) < startGrace
 }
 
 // honest is s as it is: one that was in a turn when its process ended does not
@@ -217,7 +221,8 @@ func (s *Store) Dir(id string) string { return filepath.Join(s.dir, id) }
 
 // Hold takes the lease of session id, which the end of the process gives back
 // too. A process that has it may write the transcript. config.ErrLocked means
-// that another one does.
+// that another one does. Whatever the registry says of the process before is
+// forgotten.
 func (s *Store) Hold(ctx context.Context, id string) (release func(), err error) {
 	dir := s.Dir(id)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -225,8 +230,16 @@ func (s *Store) Hold(ctx context.Context, id string) (release func(), err error)
 	}
 	// Whoever asks whether the lease is free has it for a moment.
 	for range 50 {
-		if release, err = config.TryLockDir(dir); !errors.Is(err, config.ErrLocked) {
-			return release, err
+		release, err = config.TryLockDir(dir)
+		if err == nil {
+			if err = s.forgetProcess(ctx, id); err != nil {
+				release()
+				return nil, err
+			}
+			return release, nil
+		}
+		if !errors.Is(err, config.ErrLocked) {
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
@@ -237,12 +250,24 @@ func (s *Store) Hold(ctx context.Context, id string) (release func(), err error)
 	return nil, err
 }
 
+func (s *Store) forgetProcess(ctx context.Context, id string) error {
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE sessions SET pid = 0, birth = '', socket = '', key = '', attached_by = '',
+		slot = 0, queued_at = 0 WHERE id = ?;`, id); err != nil {
+		return fmt.Errorf("take over background session %s: %w", id, err)
+	}
+	return nil
+}
+
 func (s *Store) held(id string) bool { return config.IsDirLocked(s.Dir(id)) }
 
 const columns = `id, session_id, name, prompt, origin, cwd, worktree, branch,
 	state, waiting, in_turn, summary, result, question, since,
 	model, provider, effort, mode, unwatched, usage, limits, launch,
-	pinned, position, created, updated, pid, started, attached_by, socket, key`
+	pinned, position, created, updated, pid, birth, started, attached_by, socket, key`
 
 func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	var s Session
@@ -251,7 +276,7 @@ func scanSession(row interface{ Scan(dest ...any) error }) (Session, error) {
 	err := row.Scan(&s.ID, &s.SessionID, &s.Name, &s.Prompt, &s.Origin, &s.CWD, &s.Worktree, &s.Branch,
 		&s.State, &s.Waiting, &s.InTurn, &s.Summary, &s.Result, &question, &since,
 		&s.Model, &s.Provider, &s.Effort, &s.Mode, &s.Unwatched, &usage, &limits, &launch,
-		&s.Pinned, &s.Position, &created, &updated, &s.PID, &started, &s.AttachedBy, &s.socket, &s.key)
+		&s.Pinned, &s.Position, &created, &updated, &s.PID, &s.Birth, &started, &s.AttachedBy, &s.socket, &s.key)
 	if err != nil {
 		return Session{}, err
 	}

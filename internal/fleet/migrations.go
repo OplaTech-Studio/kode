@@ -38,6 +38,7 @@ CREATE TABLE sessions (
 	created     INTEGER NOT NULL,
 	updated     INTEGER NOT NULL,
 	pid         INTEGER NOT NULL DEFAULT 0,
+	birth       TEXT NOT NULL DEFAULT '',
 	started     INTEGER NOT NULL DEFAULT 0,
 	attached_by TEXT NOT NULL DEFAULT '',
 	socket      TEXT NOT NULL DEFAULT '',

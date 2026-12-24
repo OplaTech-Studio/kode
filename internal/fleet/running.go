@@ -53,14 +53,21 @@ func (s *Store) Events(ctx context.Context, id string) ([]Event, error) {
 
 // The methods below are for the process that has the lease of the session.
 
-// Up notes the process that runs the session now and where it can be reached.
-func (s *Store) Up(ctx context.Context, id string, pid int, socket, key string) error {
+// Process is how a running session is known and reached.
+type Process struct {
+	PID         int
+	Birth       string
+	Socket, Key string
+}
+
+// Up notes the process that runs the session now.
+func (s *Store) Up(ctx context.Context, id string, p Process) error {
 	return s.change(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET pid = ?, socket = ?, key = ?, started = 0, attached_by = '',
-			slot = 0, queued_at = 0, updated = ? WHERE id = ?;`, pid, socket, key, toMillis(s.now()), id); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET pid = ?, birth = ?, socket = ?, key = ?, started = 0, updated = ?
+			WHERE id = ?;`, p.PID, p.Birth, p.Socket, p.Key, toMillis(s.now()), id); err != nil {
 			return err
 		}
-		return s.note(ctx, tx, id, "started", fmt.Sprintf("process %d", pid))
+		return s.note(ctx, tx, id, "started", fmt.Sprintf("process %d", p.PID))
 	})
 }
 
@@ -81,10 +88,11 @@ func (s *Store) Rest(ctx context.Context, id string) (ok bool, err error) {
 	return n == 1, err
 }
 
-// Down notes that the process ends in good order.
+// Down notes that the process ends in good order. It has the lease yet, so its
+// number stays until somebody else takes that.
 func (s *Store) Down(ctx context.Context, id string) error {
 	return s.change(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET pid = 0, socket = '', key = '', started = 0, attached_by = '',
+		if _, err := tx.ExecContext(ctx, `UPDATE sessions SET socket = '', key = '', started = 0, attached_by = '',
 			slot = 0, queued_at = 0 WHERE id = ?;`, id); err != nil {
 			return err
 		}

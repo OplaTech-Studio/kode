@@ -90,10 +90,11 @@ type supervisor struct {
 	confirm func(ctx context.Context, title, question string, notes ...string) (bool, error)
 	// launch starts the process of a session.
 	launch func(ctx context.Context, row fleet.Session) error
+	kill   func(pid int, sig syscall.Signal) error
 }
 
 func newSupervisor(home string) *supervisor {
-	s := &supervisor{home: home, store: fleet.Open(home)}
+	s := &supervisor{home: home, store: fleet.Open(home), kill: syscall.Kill}
 	s.launch = s.startProcess
 	return s
 }
@@ -181,7 +182,40 @@ func (s *supervisor) run(ctx context.Context, id string) (fleet.Session, error) 
 
 // openElsewhere reports whether an interactive kode has the session, as after
 // kode --resume, and not a process of its own.
-func openElsewhere(row fleet.Session) bool { return row.Alive && row.PID == 0 && row.Started.IsZero() }
+func openElsewhere(row fleet.Session) bool {
+	return row.Alive && row.PID == 0 && !row.Starting(time.Now())
+}
+
+// isUp reports whether the process that row names is the one that has the
+// session. While the lease changes hands the row names none, or the one before,
+// whose number a stranger may have by now.
+func isUp(row fleet.Session) bool {
+	if !row.Alive || row.PID <= 0 {
+		return false
+	}
+	p, err := procgroup.Inspect(row.PID)
+	return err == nil && p.Started == row.Birth
+}
+
+// settled waits until it is known which process has the session, or that none
+// has.
+func (s *supervisor) settled(ctx context.Context, row fleet.Session) (fleet.Session, error) {
+	for deadline := time.Now().Add(startTimeout); row.Starting(time.Now()) || row.Alive && !isUp(row) && !openElsewhere(row); {
+		if time.Now().After(deadline) {
+			return row, fmt.Errorf("%s does not come up; kode logs %s says more", row.Name, row.ID)
+		}
+		select {
+		case <-ctx.Done():
+			return row, ctx.Err()
+		case <-time.After(30 * time.Millisecond):
+		}
+		var err error
+		if row, err = s.store.Find(ctx, row.ID); err != nil {
+			return row, err
+		}
+	}
+	return row, nil
+}
 
 // send gives a session a message and starts it when it has no process. Once the
 // message is kept, it arrives exactly once: the error then says so.
@@ -197,11 +231,9 @@ func (s *supervisor) send(ctx context.Context, row fleet.Session, m fleet.Messag
 
 // stop ends the process of a session, which saves first.
 func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error) {
-	if row.Starting(time.Now()) {
-		var err error
-		if row, err = s.run(ctx, row.ID); err != nil {
-			return "", err
-		}
+	row, err := s.settled(ctx, row)
+	if err != nil {
+		return "", err
 	}
 	if !row.Alive {
 		return fmt.Sprintf("%s does not run; it is %s", row.Name, strings.ReplaceAll(string(row.State), "_", " ")), nil
@@ -209,16 +241,16 @@ func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error
 	if openElsewhere(row) {
 		return "", fmt.Errorf("%s is open in another terminal", row.Name)
 	}
-	signals := []syscall.Signal{0, syscall.SIGTERM, syscall.SIGKILL}
+	limit := stopTimeout
 	if fleet.AskToStop(ctx, row) != nil {
-		signals = signals[1:] // it does not answer, or is of another version
+		limit = time.Second // it ends already, is of another version, or hangs
 	}
-	for _, sig := range signals {
+	for _, sig := range []syscall.Signal{0, syscall.SIGTERM, syscall.SIGKILL} {
 		if sig != 0 {
-			// The process that has the lease wrote its id, so it is no other one.
-			_ = syscall.Kill(row.PID, sig)
+			s.signal(ctx, row.ID, sig)
+			limit = stopTimeout
 		}
-		release, err := s.waitForLease(ctx, row.ID, stopTimeout)
+		release, err := s.waitForLease(ctx, row.ID, limit)
 		if err == nil {
 			release()
 			return "stopped " + row.Name, nil
@@ -228,6 +260,14 @@ func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error
 		}
 	}
 	return "", fmt.Errorf("%s does not end", row.Name)
+}
+
+// signal sends sig to the process of a session if that is known for certain at
+// this moment.
+func (s *supervisor) signal(ctx context.Context, id string, sig syscall.Signal) {
+	if row, err := s.store.Find(ctx, id); err == nil && isUp(row) {
+		_ = s.kill(row.PID, sig)
+	}
 }
 
 // yield has the process of a session end between two steps, or stops it when it
@@ -258,6 +298,9 @@ func (s *supervisor) waitForLease(ctx context.Context, id string, limit time.Dur
 // remove takes a session off the list. Its worktree goes only when nothing would
 // be lost with it, and its transcript never does.
 func (s *supervisor) remove(ctx context.Context, row fleet.Session) (string, error) {
+	if row.Starting(time.Now()) {
+		return "", fmt.Errorf("%s is starting; stop it first", row.Name)
+	}
 	release, err := s.store.Hold(ctx, row.ID)
 	if errors.Is(err, config.ErrLocked) {
 		return "", fmt.Errorf("%s still runs; stop it first", row.Name)

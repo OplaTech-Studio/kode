@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -162,6 +163,11 @@ func newFleetRig(t *testing.T, extra string) *fleetRig {
 	appendConfig(t, r.home, extra)
 	r.s = newSupervisor(r.home)
 	r.s.launch = r.launch
+	// The process of a session is the one of the test.
+	r.s.kill = func(pid int, sig syscall.Signal) error {
+		t.Errorf("signal %v to process %d", sig, pid)
+		return nil
+	}
 	r.s.confirm = func(context.Context, string, string, ...string) (bool, error) { return true, nil }
 	t.Cleanup(func() {
 		rows, _ := r.s.store.List(context.Background())
@@ -543,6 +549,66 @@ func TestAnIdleProcessEndsAndTheSessionStays(t *testing.T) {
 	r.wait(id, "done", func(row fleet.Session) bool { return row.Summary == "Did: one more" })
 }
 
+// comingUp adds a session whose process has the lease and is not up. earlier is
+// the process that crashed before it, or 0.
+func (r *fleetRig) comingUp(earlier int) (row fleet.Session, release func()) {
+	r.t.Helper()
+	row = fleet.Session{ID: "aa11", SessionID: "x", Name: "coming up", Origin: r.repo, CWD: r.repo, State: fleet.Queued, Mode: "default",
+		Launch: json.RawMessage(`{"mode":"default"}`)}
+	err := r.s.store.Create(r.t.Context(), row, &fleet.Message{Text: "do it"})
+	if err == nil && earlier != 0 {
+		err = r.s.store.Up(r.t.Context(), row.ID, fleet.Process{PID: earlier, Birth: "long ago", Socket: "gone", Key: "key"})
+	}
+	dir := r.s.store.Dir(row.ID)
+	if err = errors.Join(err, r.s.store.Launched(r.t.Context(), row.ID), os.MkdirAll(dir, 0o700)); err != nil {
+		r.t.Fatal(err)
+	}
+	// The lock alone, as at the moment the lease changes hands.
+	if release, err = config.TryLockDir(dir); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(release)
+	return row, release
+}
+
+// Between taking the lease and saying where it can be reached, a process is not
+// known. A signal then would go to the process group of whoever asks (0), or to
+// a stranger that has the number of the process before.
+func TestNoSignalGoesToAProcessThatIsNotUp(t *testing.T) {
+	t.Parallel()
+	for name, earlier := range map[string]int{"never up before": 0, "after a crash": os.Getpid()} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "") // a signal fails the test
+			row, release := r.comingUp(earlier)
+			stopped := make(chan string, 1)
+			go func() {
+				said, err := r.s.stop(t.Context(), r.row(row.ID))
+				stopped <- fmt.Sprint(said, err)
+			}()
+			if _, err := r.s.remove(t.Context(), r.row(row.ID)); err == nil {
+				t.Error("a session that comes up was removed")
+			}
+			resumer := &app{fleet: r.s.store}
+			if held, ok := errors.AsType[errHeld](resumer.holdTranscript(t.Context(), row.SessionID)); !ok || !strings.Contains(held.Error(), "kode attach aa11") {
+				t.Errorf("a session that comes up could be resumed: %v", held)
+			}
+			select {
+			case got := <-stopped:
+				t.Fatalf("it was not up, and: %s", got)
+			case <-time.After(time.Second):
+			}
+			release()
+			if err := r.launch(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-stopped; got != "stopped coming up<nil>" || r.row(row.ID).Alive {
+				t.Errorf("%s, alive %v", got, r.row(row.ID).Alive)
+			}
+		})
+	}
+}
+
 func TestAnUntrustedWorkspaceStartsNothing(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
@@ -673,6 +739,16 @@ func TestATranscriptHasOneWriter(t *testing.T) {
 		t.Errorf("resumed: %v", err)
 	}
 	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	// A process that was started for it and does not have the lease yet counts.
+	if err := r.s.store.Launched(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := errors.AsType[errHeld]((&app{fleet: r.s.store}).holdTranscript(t.Context(), row.SessionID)); !ok {
+		t.Error("it was taken from the process that starts")
+	}
+	if err := r.s.store.Down(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	send, screen, end := openSession(t, cliOptions{HomeDir: r.home, CWD: r.repo, ResumeSession: row.SessionID})

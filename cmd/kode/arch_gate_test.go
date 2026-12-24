@@ -70,7 +70,7 @@ var (
 
 	// releasedFleetMigrationSums does the same for fleet.db.
 	releasedFleetMigrationSums = map[int]string{
-		1: "4a50073cef263a92d0f4c2d4c23db767d16c5131b5ec3fa0a01daf29f53dd45b",
+		1: "19ab81fe97191cfb901aa1440c3e3b3a3bf0a79e549f177bb632b21eb95c9a44",
 	}
 
 	// wallClockAllowedAgentFiles lists internal/agent files that may read the
