@@ -795,6 +795,8 @@ func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
 	}
 	cutOff := textResp("partial answer")
 	cutOff.resp.FinishReason = "length"
+	withheld := toolResp(call("w", "read_file"))
+	withheld.resp.FinishReason = "content_filter"
 
 	for _, tc := range []struct {
 		name       string
@@ -814,6 +816,12 @@ func TestLoopReportsNoticeWhenTurnEndsWithoutNormalAnswer(t *testing.T) {
 			name:       "reply cut off",
 			steps:      []scriptedStep{cutOff},
 			wantNotice: "cut off",
+			wantLen:    2,
+		},
+		{
+			name:       "the calls of a withheld reply do not run",
+			steps:      []scriptedStep{withheld},
+			wantNotice: "filter",
 			wantLen:    2,
 		},
 		{

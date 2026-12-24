@@ -577,16 +577,23 @@ func (l *Loop) RunTurn(ctx context.Context, userPrompt string, hooks TurnHooks) 
 	return l.RunTurnWithImages(ctx, userPrompt, nil, hooks)
 }
 
+// runsCalls reports whether the tool calls of resp run. Those of a withheld
+// answer are withheld too.
+func (l *Loop) runsCalls(resp llm.ChatResponse, step int, spend *turnSpend) bool {
+	return len(resp.Message.ToolCalls) > 0 && resp.FinishReason != "content_filter" &&
+		l.executor != nil && step < l.maxSteps && spend.stopNote() == ""
+}
+
 // cutShortNote says why resp ends the turn although the model had not finished,
 // "" when it had.
 func (l *Loop) cutShortNote(resp llm.ChatResponse, spend *turnSpend) string {
 	switch {
+	case resp.FinishReason == "content_filter":
+		return filteredNote
 	case len(resp.Message.ToolCalls) > 0:
 		return cmp.Or(spend.stopNote(), fmt.Sprintf("[reached maximum %d steps]", l.maxSteps))
 	case resp.FinishReason == "length":
 		return cutOffNote
-	case resp.FinishReason == "content_filter":
-		return filteredNote
 	}
 	return ""
 }
@@ -709,7 +716,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			}
 		}
 
-		hasTools := len(resp.Message.ToolCalls) > 0 && l.executor != nil && step < l.maxSteps && spend.stopNote() == ""
+		hasTools := l.runsCalls(resp, step, spend)
 		if hooks.OnStepComplete != nil {
 			if cErr := hooks.OnStepComplete(step, hasTools); cErr != nil {
 				return fail(cErr)
@@ -950,9 +957,9 @@ func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history
 		if action.Kind != BudgetActionNone {
 			// The rewritten history may have lost earlier <subdir_rules> blocks.
 			l.session.rules.reset()
-			if hooks.OnBudgetAction != nil {
-				hooks.OnBudgetAction(action)
-			}
+		}
+		if action.Summary != "" && hooks.OnBudgetAction != nil {
+			hooks.OnBudgetAction(action)
 		}
 	}
 	if hooks.OnStepStart != nil {

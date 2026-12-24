@@ -202,6 +202,7 @@ func (b *BudgetTracker) maybeMaintain(
 
 	var preCompactBlockedReason string
 	var preCompactContext string
+	var compactErr error
 	allowCompact := provider != nil && !compactDisarmed && worthCompacting(prefix, history, turnStart, contextWindow)
 	if allowCompact && hooks != nil {
 		dec, hErr := hooks.PreCompact(ctx, "auto")
@@ -219,8 +220,9 @@ func (b *BudgetTracker) maybeMaintain(
 	}
 
 	if allowCompact {
-		compacted, _, err := compactConversation(ctx, history[:turnStart], history[turnStart:], provider)
-		if err == nil {
+		var compacted []llm.Message
+		compacted, _, compactErr = compactConversation(ctx, history[:turnStart], history[turnStart:], provider)
+		if compactErr == nil {
 			if preCompactContext != "" && len(compacted) > 0 && compacted[0].Role == llm.RoleUser {
 				compacted[0].Content += "\n\n" + preCompactContext
 			}
@@ -233,7 +235,7 @@ func (b *BudgetTracker) maybeMaintain(
 			}, nil
 		}
 		if ctx.Err() != nil {
-			return history, BudgetAction{}, err
+			return history, BudgetAction{}, compactErr
 		}
 		b.mu.Lock()
 		b.compactDisarmed = true
@@ -242,6 +244,9 @@ func (b *BudgetTracker) maybeMaintain(
 	// Tool results after the last assistant message are the ones the model has
 	// not seen yet; everything before it may go.
 	out, action := b.prune(history, lastIndexOfRole(history, llm.RoleAssistant), ratio)
+	if compactErr != nil {
+		action.Summary = strings.TrimPrefix(action.Summary+"\n[context: could not compact the conversation: "+compactErr.Error()+"]", "\n")
+	}
 	if preCompactBlockedReason != "" {
 		cloned := make([]llm.Message, len(out))
 		for i, m := range out {

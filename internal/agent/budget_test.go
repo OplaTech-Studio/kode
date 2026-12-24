@@ -628,8 +628,18 @@ func assertAutomaticCompactionOnlyPrunes(t *testing.T, reply, finish string) {
 	if out[0].Content != history[0].Content || action.Kind != agent.BudgetActionPruned || !isPrunedStub(out[2].Content) {
 		t.Fatalf("want the history kept and its old tool result pruned, got %+v: %q", action, out[0].Content)
 	}
-	if _, _, err := bt.MaybeMaintain(context.Background(), snap, out, 10000, provider); err != nil || len(client.reqs) != 1 {
-		t.Fatalf("compactor asked %d times (err %v), want once", len(client.reqs), err)
+	if !strings.Contains(action.Summary, "pruned 1 old") || !strings.Contains(action.Summary, "\n[context: could not compact the conversation: the compact model returned no complete summary") {
+		t.Errorf("summary = %q, want both notices", action.Summary)
+	}
+	if _, again, err := bt.MaybeMaintain(context.Background(), snap, out, 10000, provider); err != nil || len(client.reqs) != 1 || again.Summary != "" {
+		t.Fatalf("compactor asked %d times (err %v, %q), want once", len(client.reqs), err, again.Summary)
+	}
+	bare := []llm.Message{history[0], history[3], history[4]} // nothing to prune
+	alone := agent.NewBudgetTracker()
+	alone.RecordTurnUsage(len(bare), llm.TokenUsage{InputTokens: 8500}, true)
+	_, action, err = alone.MaybeMaintain(context.Background(), snap, bare, 10000, provider)
+	if err != nil || action.Kind != agent.BudgetActionNone || !strings.HasPrefix(action.Summary, "[context: could not compact") {
+		t.Errorf("with nothing to prune: %+v, %v", action, err)
 	}
 }
 
