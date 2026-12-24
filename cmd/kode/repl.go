@@ -429,7 +429,7 @@ func runInteractiveREPL(
 				}
 				return readErr
 			}
-			images = editor.TakeImages()
+			images = loopCmd.takeImages()
 			bash = editor.TakeBash()
 		}
 

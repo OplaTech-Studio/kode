@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -37,12 +38,15 @@ type promptLoop struct {
 	pressed  *atomic.Bool     // set when one was taken, see interruptNote
 
 	prompt     string // "" when there is no loop
+	images     []llm.Image
 	every      time.Duration
 	runs, done int
 	next       time.Time // zero until the run before is over
 	sessionID  string
 
-	isRun bool // whether the line at work is a run of the loop
+	// The line at work: whether it is a run of the loop, and its images.
+	isRun      bool
+	lineImages []llm.Image
 }
 
 func (l *promptLoop) command(_ context.Context, args string) (string, error) {
@@ -62,7 +66,7 @@ func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 	if !l.terminal {
 		return "", errors.New("/loop needs a terminal, where ctrl+c can stop it")
 	}
-	l.prompt, l.every, l.runs, l.done = prompt, every, runs, 0
+	l.prompt, l.images, l.every, l.runs, l.done = prompt, l.lineImages, every, runs, 0
 	l.next, l.sessionID = time.Now(), l.active.currentID()
 	return fmt.Sprintf("%d runs, %s apart · ctrl+c stops the loop", runs, every), nil
 }
@@ -140,6 +144,16 @@ func (l *promptLoop) untilDue(ctx context.Context) (context.Context, func()) {
 		cancel()
 		stop()
 	}
+}
+
+// takeImages returns the images of the line that readLine returned: a run has
+// those that came with /loop.
+func (l *promptLoop) takeImages() []llm.Image {
+	l.lineImages = l.editor.TakeImages()
+	if l.isRun {
+		l.lineImages = l.images
+	}
+	return l.lineImages
 }
 
 // dispatch runs line if it is a command. Some call the model, so Ctrl+C cancels
@@ -229,7 +243,7 @@ func (p loopPrompter) ViewArtifact(ctx context.Context, src ui.ArtifactSource, r
 }
 
 func (l *promptLoop) end(how string) string {
-	l.prompt = ""
+	l.prompt, l.images = "", nil
 	l.app.loopStatus.Store(nil)
 	return fmt.Sprintf("loop %s after %d of %d runs", how, l.done, l.runs)
 }

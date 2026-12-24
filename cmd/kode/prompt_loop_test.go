@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -275,6 +277,45 @@ func TestLoopHearsEveryInterrupt(t *testing.T) {
 	}
 	if l.interrupted() {
 		t.Error("the same signals count twice")
+	}
+}
+
+func TestLoopSendsItsImageWithEveryRun(t *testing.T) {
+	t.Parallel()
+	shot := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(shot, pngHeader, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		config string // continues models.main
+		runs   int
+		want   []string
+	}{
+		"a model with vision":    {"    vision: true\n", 2, []string{"loop finished after 2 of 2 runs"}},
+		"a model without vision": {"", 0, []string{"does not accept images", "loop stopped after 1 of 2 runs"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := newLoopServer(t, 0)
+			homeDir, repoDir := newTUITestRepo(t, srv.URL, tc.config+"ui:\n  tui: classic\n")
+			send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+			send("/loop 1s x2 describe ")
+			send("\x1b[200~" + shot + "\x1b[201~")
+			send("\r")
+			for _, want := range tc.want {
+				waitForOutput(t, out, want)
+			}
+			end()
+			if len(srv.bodies) != tc.runs {
+				t.Fatalf("the model got %d requests, want %d", len(srv.bodies), tc.runs)
+			}
+			for i, body := range srv.bodies {
+				sent := body[strings.LastIndex(body, `"role":"user"`):]
+				if !strings.Contains(sent, base64.StdEncoding.EncodeToString(pngHeader)) || !strings.Contains(sent, "describe [Image #1]") {
+					t.Errorf("run %d lacks the image or its text: %s", i+1, sent)
+				}
+			}
+		})
 	}
 }
 
