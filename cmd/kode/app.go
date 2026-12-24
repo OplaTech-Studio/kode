@@ -267,6 +267,10 @@ func newApp(opts cliOptions) (*app, error) {
 		_ = wsRoot.Close()
 		return nil, err
 	}
+	disallowed := opts.DisallowedTools
+	if strings.TrimSpace(opts.PrintPrompt) != "" {
+		disallowed = append(slices.Clone(disallowed), "ask_user") // nobody is there to answer
+	}
 	return &app{
 		Config:            cfg,
 		Workspace:         ws,
@@ -293,7 +297,7 @@ func newApp(opts cliOptions) (*app, error) {
 		maxSteps:          opts.MaxSteps,
 		pinMemory:         opts.PinMemory,
 		userPrompt:        agent.UserPrompt{Replace: opts.SystemPrompt, Append: opts.AppendSystemPrompt},
-		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, opts.DisallowedTools),
+		toolSelection:     tools.NewSelection(cfg.Tools, opts.AllowedTools, disallowed),
 	}, nil
 }
 

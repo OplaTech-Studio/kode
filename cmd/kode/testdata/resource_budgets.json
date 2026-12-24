@@ -2,9 +2,9 @@
   "prompt": [
     {
       "mode": "print",
-      "system_bytes": 1260,
-      "tool_schema_bytes": 14195,
-      "tools": 23,
+      "system_bytes": 1134,
+      "tool_schema_bytes": 13032,
+      "tools": 22,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
     },
     {

@@ -313,7 +313,7 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 84,
+      "value": 83,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -655,13 +655,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/llm/openai:Client.encodeChatRequest",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/lsp:TestEditHookReformatThenLSPSyncPipelineAndLSPQueryTool",
       "value": 46,
       "reason": "existing debt when the quality gates were added",
@@ -859,7 +852,7 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:Registry.Execute",
-      "value": 34,
+      "value": 33,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1265,7 +1258,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 47,
+      "value": 46,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1455,13 +1448,6 @@
       "rule": "cyclomatic",
       "key": "internal/tools:HTMLToMarkdown",
       "value": 110,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/tools:Registry.Execute",
-      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1699,7 +1685,7 @@
     {
       "rule": "func-lines",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 184,
+      "value": 182,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

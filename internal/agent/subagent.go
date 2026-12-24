@@ -875,7 +875,7 @@ func (t *taskScopedExecutor) Specs() []llm.ToolSpec {
 	baseSpecs := t.base.Specs()
 	out := make([]llm.ToolSpec, 0, len(baseSpecs)+1)
 	for _, sp := range baseSpecs {
-		if sp.Name == "task" || sp.Name == "ask_user" {
+		if isForbiddenCustomSubagentTool(sp.Name) {
 			continue
 		}
 		out = append(out, sp)
