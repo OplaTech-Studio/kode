@@ -168,6 +168,10 @@ type Options struct {
 	// CheckKey asks a provider once, with GET {baseURL}/models, whether it
 	// accepts key; nil skips the check.
 	CheckKey func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck
+	// ChatGPT is the sign-in with ChatGPT, whose page OpenSignIn shows; nil where
+	// nobody can sign in.
+	ChatGPT    ChatGPTSignIn
+	OpenSignIn func(ctx context.Context, address string)
 	// Reload re-reads ~/.kode/config.yaml and ~/.kode/.env after /provider
 	// saved a change and rebuilds the provider clients behind Models, keeping
 	// the session's model choices; nil leaves the change to the next start.
@@ -740,9 +744,16 @@ func (r *Router) providerDoctorLines() []string {
 	var lines []string
 	for _, name := range slices.Sorted(maps.Keys(r.opts.Config.Providers)) {
 		p := r.opts.Config.Providers[name]
-		if p.APIKey.IsEmpty() {
+		switch {
+		case p.SignIn != "":
+			mark := "[ok]"
+			if r.opts.ChatGPT == nil || !r.opts.ChatGPT.SignedIn() {
+				mark = "[warn]"
+			}
+			lines = append(lines, fmt.Sprintf("  %s provider %s: %s, %s", mark, name, redactURL(p.BaseURL), r.signInStatus()))
+		case p.APIKey.IsEmpty():
 			lines = append(lines, fmt.Sprintf("  [warn] provider %s: %s, api key %s is not set", name, redactURL(p.BaseURL), p.APIKeyEnv))
-		} else {
+		default:
 			lines = append(lines, fmt.Sprintf("  [ok] provider %s: %s, api key from %s, cache %s", name, redactURL(p.BaseURL), p.APIKeyEnv, p.CacheMode))
 		}
 	}

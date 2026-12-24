@@ -12,6 +12,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm/openai"
 	"github.com/OplaTech-Studio/kode/internal/llm/responses"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
+	"github.com/OplaTech-Studio/kode/internal/signin"
 )
 
 // protocolClients makes the model client of each protocol kode speaks.
@@ -37,7 +38,7 @@ func newResponsesClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
 // buildProviderClients makes the clients of all configured providers. One whose
 // protocol has no client yet is an error, so that kode says so when it loads
 // the config and not in the middle of a session.
-func buildProviderClients(cfg config.Config) (map[string]*httpclient.Client, map[string]llm.Client, error) {
+func buildProviderClients(cfg config.Config, chatGPT *signin.ChatGPT) (map[string]*httpclient.Client, map[string]llm.Client, error) {
 	httpClients := make(map[string]*httpclient.Client, len(cfg.Providers))
 	llmClients := make(map[string]llm.Client, len(cfg.Providers))
 	for name, prov := range cfg.Providers {
@@ -50,7 +51,12 @@ func buildProviderClients(cfg config.Config) (map[string]*httpclient.Client, map
 			httpclient.WithTransport(httpclient.DefaultTransport(prov.Timeout.Std())),
 		)
 		httpClients[name] = hc
-		llmClients[name] = newClient(providerEndpoint(prov, hc), prov)
+		endpoint := providerEndpoint(prov, hc)
+		if prov.SignIn == config.SignInChatGPT {
+			llmClients[name] = responses.NewClient(responses.Options{Endpoint: endpoint, CacheMode: llm.CacheMode(prov.CacheMode), SubscriptionToken: chatGPT.Token})
+			continue
+		}
+		llmClients[name] = newClient(endpoint, prov)
 	}
 	return httpClients, llmClients, nil
 }

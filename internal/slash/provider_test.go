@@ -65,7 +65,7 @@ type providerEnv struct {
 
 // newProviderEnv starts a session on providersConfig with dlg answering; a
 // key check rejects sk-bad and cannot reach hosts ending in .invalid.
-func newProviderEnv(t *testing.T, dlg *scriptDialogs) *providerEnv {
+func newProviderEnv(t *testing.T, dlg *scriptDialogs, more ...func(*slash.Options)) *providerEnv {
 	t.Helper()
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(providersConfig), 0o600); err != nil {
@@ -100,6 +100,9 @@ func newProviderEnv(t *testing.T, dlg *scriptDialogs) *providerEnv {
 	}
 	if dlg != nil {
 		opts.Picker = dlg
+	}
+	for _, set := range more {
+		set(&opts)
 	}
 	e.router = slash.NewRouter(opts)
 	return e

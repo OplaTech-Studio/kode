@@ -35,6 +35,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/memory/sqlitegraph"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/signin"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -156,8 +157,11 @@ type app struct {
 	Logger      *zap.Logger
 	HTTPClients map[string]*httpclient.Client
 	LLMRouter   *llm.Router
-	StateDB     *sqlite.LazyDB
-	logCloser   io.Closer
+	// chatGPT is the sign-in with ChatGPT; it does nothing until a provider
+	// uses it.
+	chatGPT   *signin.ChatGPT
+	StateDB   *sqlite.LazyDB
+	logCloser io.Closer
 }
 
 func newApp(opts cliOptions) (*app, error) {
@@ -200,7 +204,8 @@ func newApp(opts cliOptions) (*app, error) {
 		return nil, err
 	}
 
-	httpClients, llmClients, err := buildProviderClients(cfg)
+	chatGPT := signin.NewChatGPT(ws.HomeDir, httpclient.WebOptions{})
+	httpClients, llmClients, err := buildProviderClients(cfg, chatGPT)
 	var llmRouter *llm.Router
 	if err == nil {
 		llmRouter, err = llm.NewRouter(llmClients, cfg.Models)
@@ -279,6 +284,7 @@ func newApp(opts cliOptions) (*app, error) {
 		Logger:            logger,
 		HTTPClients:       httpClients,
 		LLMRouter:         llmRouter,
+		chatGPT:           chatGPT,
 		StateDB:           stateDB,
 		logCloser:         logCloser,
 		commandRunner:     opts.CommandRunner,

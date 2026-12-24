@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,5 +82,41 @@ func TestProviderEndpointKnowsItsProtocol(t *testing.T) {
 	want := stream.Endpoint{Protocol: config.ProtocolGemini, BaseURL: "https://x.example", APIKey: config.NewSecret("k"), APIKeyEnv: "K", IdleTimeout: time.Second}
 	if got := providerEndpoint(p, nil); got != want {
 		t.Errorf("endpoint = %+v, want %+v", got, want)
+	}
+}
+
+// A provider with a sign-in sends the access token of the plan, and nothing at
+// all while the user is not signed in.
+func TestChatGPTPlanServesARequest(t *testing.T) {
+	t.Parallel()
+	var auth []string // one request at a time
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = append(auth, r.URL.Path+" "+r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"type":"response.output_text.delta","delta":"from the plan"}`+"\n\n"+
+			`data: {"type":"response.completed","response":{"status":"completed"}}`+"\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	e := &printEnv{}
+	e.homeDir, e.repoDir = newTUITestRepo(t, srv.URL, "")
+	path := filepath.Join(e.homeDir, "config.yaml")
+	src := "providers:\n  default: {protocol: openai-responses, sign_in: chatgpt, base_url: '" + srv.URL + "/v1'}\nmodels:\n  main: {model: gpt-6.2-sol, context_window: 128000}\n"
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := e.run(t, nil, "-p", "hello")
+	if got.err == nil || !strings.Contains(got.err.Error(), "not signed in with ChatGPT; /provider signs you in") || len(auth) != 0 {
+		t.Fatalf("signed out: err = %v, requests = %d", got.err, len(auth))
+	}
+	if err := config.SaveSignIn(filepath.Join(e.homeDir, "chatgpt.yaml"), config.SignIn{
+		TokenURL: "https://auth.openai.com/t", Resource: config.OpenAIBaseURL, ClientID: "c",
+		AccessToken: config.NewSecret("plan-access-token"), RefreshToken: config.NewSecret("r"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got = e.run(t, nil, "-p", "hello")
+	if got.err != nil || strings.TrimSpace(got.stdout) != "from the plan" || !slices.Equal(auth, []string{"/v1/responses Bearer plan-access-token"}) {
+		t.Fatalf("stdout = %q, err = %v, requests = %q", got.stdout, got.err, auth)
 	}
 }

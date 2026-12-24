@@ -342,9 +342,9 @@ func runInteractiveREPL(
 			}
 			return setupOutcome(summary, notes, completed), nil
 		},
-		CheckKey: func(checkCtx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
-			return checkProviderKey(checkCtx, opts.KeyCheckTransport, baseURL, key)
-		},
+		CheckKey:    opts.checkKey,
+		ChatGPT:     instance.chatGPT,
+		OpenSignIn:  instance.openSignIn,
 		Reload:      func() (config.Config, error) { return instance.reloadProviders(opts) },
 		TUI:         tuiCtl,
 		MemoryGraph: instance.memoryGraphReader(),

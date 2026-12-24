@@ -26,6 +26,12 @@ func TestProviderProtocols(t *testing.T) {
 		{"api_version elsewhere", "{api_version: 2024-10-21}", "", "providers.default.api_version is only for protocol azure"},
 		{"anthropic", "{protocol: anthropic}", "https://api.anthropic.com", ""},
 		{"responses", "{protocol: openai-responses}", "https://api.openai.com/v1", ""},
+		{"ChatGPT", "{protocol: openai-responses, sign_in: chatgpt}", "https://api.openai.com/v1", ""},
+		{"ChatGPT behind a local test server", "{protocol: openai-responses, sign_in: chatgpt, base_url: 'http://127.0.0.1:1/v1'}", "http://127.0.0.1:1/v1", ""},
+		{"another sign-in", "{protocol: openai-responses, sign_in: claude}", "", `providers.default.sign_in "claude" must be chatgpt`},
+		{"a sign-in with another protocol", "{sign_in: chatgpt}", "", "providers.default.sign_in is only for protocol openai-responses"},
+		{"a sign-in and a key", "{protocol: openai-responses, sign_in: chatgpt, api_key_env: K}", "", "providers.default has both api_key_env and sign_in"},
+		{"a sign-in for another host", "{protocol: openai-responses, sign_in: chatgpt, base_url: 'https://gw.example/v1'}", "", "a sign-in with ChatGPT is for https://api.openai.com/v1 only"},
 		{"gemini", "{protocol: gemini}", "https://generativelanguage.googleapis.com", ""},
 		{"a URL of the user wins", "{protocol: gemini, base_url: 'https://gw.example/g'}", "https://gw.example/g", ""},
 		{"vertex", "{protocol: vertex, project: p, location: europe-west1}", "https://europe-west1-aiplatform.googleapis.com", ""},
@@ -79,5 +85,34 @@ func TestSetupEndsTheProtocolOfTheURLItReplaces(t *testing.T) {
 		if got := loadHome(t, home).Providers["default"]; got.Protocol != want || (got.APIVersion != "") != (want == config.ProtocolAzure) {
 			t.Errorf("%s: protocol = %q, api_version = %q, want %s", url, got.Protocol, got.APIVersion, want)
 		}
+	}
+}
+
+func TestSetupReplacesASignInByAKey(t *testing.T) {
+	t.Parallel()
+	home := privateTempDir(t)
+	src := "providers:\n  default:\n    protocol: openai-responses\n    sign_in: chatgpt\n"
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadHome(t, home).Providers["default"]; got.APIKeyEnv != "" || !got.APIKey.IsEmpty() {
+		t.Errorf("a provider with a sign-in reads the key %q", got.APIKeyEnv)
+	}
+	in := config.OnboardingInput{BaseURL: config.OpenAIBaseURL, Model: "m", ContextWindow: 128000, APIKey: config.NewSecret("sk-new")}
+	if _, err := config.SaveOnboarding(home, in); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadHome(t, home).Providers["default"]; got.SignIn != "" || got.APIKey.Value() != "sk-new" {
+		t.Errorf("after setup: sign_in = %q, key set = %v", got.SignIn, !got.APIKey.IsEmpty())
+	}
+}
+
+func TestASignInNeedsNoOnboarding(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{Providers: map[string]config.ProviderConfig{
+		"default": {BaseURL: config.OpenAIBaseURL, SignIn: config.SignInChatGPT},
+	}}
+	if config.NeedsOnboarding(t.TempDir(), cfg) {
+		t.Error("a provider with a sign-in asks for a key")
 	}
 }

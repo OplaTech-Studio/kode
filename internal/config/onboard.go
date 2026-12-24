@@ -44,7 +44,7 @@ func NeedsOnboarding(homeDir string, cfg Config) bool {
 	if !ok {
 		return true
 	}
-	return prov.APIKey.IsEmpty() && !IsLoopbackURL(prov.BaseURL)
+	return prov.APIKey.IsEmpty() && prov.SignIn == "" && !IsLoopbackURL(prov.BaseURL)
 }
 
 // CheckAPIKeyValue rejects a key that ~/.kode/.env cannot hold as typed:
@@ -315,6 +315,7 @@ func setOnboardingProvider(n *yaml.Node, in OnboardingInput, baseChanged bool) {
 	setScalar(n, "base_url", "!!str", in.BaseURL)
 	setScalar(n, "api_key_env", "!!str", in.APIKeyEnv)
 	setScalar(n, "cache_mode", "!!str", in.CacheMode)
+	removeKey(n, "sign_in") // the wizard asks for a key
 	if baseChanged {
 		for _, k := range []string{"protocol", "api_version", "region", "project", "location"} {
 			removeKey(n, k)

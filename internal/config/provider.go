@@ -20,6 +20,9 @@ const (
 	ProtocolBedrock   = "bedrock"
 )
 
+// SignInChatGPT is the sign_in of a provider that uses the user's ChatGPT plan.
+const SignInChatGPT = "chatgpt"
+
 // OpenAIBaseURL is where OpenAI serves its API.
 const OpenAIBaseURL = "https://api.openai.com/v1"
 
@@ -47,6 +50,8 @@ type ProviderConfig struct {
 	// BaseURL may be left out where the protocol implies it: see defaultBaseURL.
 	BaseURL   string `yaml:"base_url"`
 	APIKeyEnv string `yaml:"api_key_env"`
+	// SignIn takes the place of a key: see SignInChatGPT.
+	SignIn string `yaml:"sign_in"`
 	// APIVersion, a date, picks Azure's older API with a deployment in the URL.
 	// Without it kode uses the v1 API. Either way the model is the name of the
 	// deployment.
@@ -80,7 +85,9 @@ func mergeProvider(base, over ProviderConfig) ProviderConfig {
 	if over.Protocol == base.Protocol {
 		over.BaseURL = cmp.Or(over.BaseURL, base.BaseURL)
 	}
-	over.APIKeyEnv = cmp.Or(over.APIKeyEnv, base.APIKeyEnv)
+	if over.SignIn == "" {
+		over.APIKeyEnv = cmp.Or(over.APIKeyEnv, base.APIKeyEnv)
+	}
 	over.CacheMode = cmp.Or(over.CacheMode, base.CacheMode)
 	over.Timeout = cmp.Or(over.Timeout, base.Timeout)
 	over.IdleTimeout = cmp.Or(over.IdleTimeout, base.IdleTimeout)
@@ -158,6 +165,7 @@ func (p ProviderConfig) validateProtocolSettings(field string) []error {
 		{"region", p.Region, ProtocolBedrock, true},
 		{"project", p.Project, ProtocolVertex, true},
 		{"location", p.Location, ProtocolVertex, true},
+		{"sign_in", p.SignIn, ProtocolResponses, false},
 	} {
 		switch {
 		case s.value != "" && s.protocol != p.Protocol:
@@ -165,6 +173,15 @@ func (p ProviderConfig) validateProtocolSettings(field string) []error {
 		case s.value == "" && s.protocol == p.Protocol && s.required:
 			errs = append(errs, fmt.Errorf("%s.%s is required for protocol %s", field, s.name, s.protocol))
 		}
+	}
+	switch {
+	case p.SignIn == "":
+	case p.SignIn != SignInChatGPT:
+		errs = append(errs, fmt.Errorf("%s.sign_in %q must be %s", field, p.SignIn, SignInChatGPT))
+	case p.APIKeyEnv != "":
+		errs = append(errs, fmt.Errorf("%s has both api_key_env and sign_in; leave one out", field))
+	case !SameBaseURL(p.BaseURL, OpenAIBaseURL) && !IsLoopbackURL(p.BaseURL):
+		errs = append(errs, fmt.Errorf("%s.base_url: a sign-in with ChatGPT is for %s only", field, OpenAIBaseURL))
 	}
 	if p.APIVersion != "" {
 		if _, err := time.Parse(time.DateOnly, strings.TrimSuffix(p.APIVersion, "-preview")); err != nil {

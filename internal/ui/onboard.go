@@ -114,10 +114,14 @@ type ProviderPreset struct {
 	Name      string
 	BaseURL   string
 	CacheMode string
+	// Protocol is what the provider speaks, "" for OpenAI chat completions, and
+	// SignIn what it takes in place of a key.
+	Protocol, SignIn string
 }
 
 // ProviderPresets lists the providers /provider offers: the presets of setup
-// that have a base URL, with NanoGPT after OpenRouter. Setup keeps its list.
+// that have a base URL, with NanoGPT after OpenRouter, and those that speak a
+// protocol of their own. Setup keeps its list.
 func ProviderPresets() []ProviderPreset {
 	var out []ProviderPreset
 	for _, p := range onboardingPresets {
@@ -135,7 +139,10 @@ func ProviderPresets() []ProviderPreset {
 			})
 		}
 	}
-	return out
+	return append(out, ProviderPreset{
+		Label: "ChatGPT plan", Description: "sign in with ChatGPT · Plus, Pro and other plans, no API key", Name: "chatgpt",
+		BaseURL: config.OpenAIBaseURL, Protocol: config.ProtocolResponses, SignIn: config.SignInChatGPT,
+	})
 }
 
 // ReadSecretLine reads a single line of sensitive input (such as an API key) in

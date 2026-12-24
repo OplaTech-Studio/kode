@@ -301,6 +301,8 @@ models:
 
 `protocol: openai-responses` speaks the OpenAI Responses API, where a reasoning model keeps its reasoning from one tool call to the next. Without a `base_url` it goes to `https://api.openai.com/v1`; any other endpoint that has `/responses` and takes the key as a bearer token works by its `base_url`, Azure by `https://my-resource.openai.azure.com/openai/v1`. With `cache_mode: ephemeral_blocks`, for GPT-5.6 and later, sessions share the cached system prompt and tools.
 
+With a ChatGPT plan you need no API key: `/provider`, "Add provider", "ChatGPT plan" opens OpenAI's sign-in page in your browser, and requests then count on the limits of the plan. The sign-in is kept in `~/.kode/chatgpt.yaml`, where neither the model nor its commands can read it; `/provider` also signs you out. In `~/.kode/config.yaml` such a provider has `protocol: openai-responses` and `sign_in: chatgpt`. The sign-in needs a browser on the same computer and a direct connection to `auth.openai.com`, not one through an HTTP proxy.
+
 Environment overrides:
 
 | Variable | Effect |

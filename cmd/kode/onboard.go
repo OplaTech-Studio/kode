@@ -84,7 +84,7 @@ func (a *app) reload(opts cliOptions, live *config.ModelsConfig) error {
 			}
 		}
 	}
-	httpClients, llmClients, err := buildProviderClients(cfg)
+	httpClients, llmClients, err := buildProviderClients(cfg, a.chatGPT)
 	if err != nil {
 		return err
 	}
@@ -171,6 +171,11 @@ func checkSetupKey(ctx context.Context, current config.ProviderConfig, rt http.R
 		return ui.KeyCheck{Detail: "kode cannot do that with protocol " + current.Protocol}
 	}
 	return checkProviderKey(ctx, rt, baseURL, key)
+}
+
+// checkKey is checkProviderKey for a provider that /provider adds or changes.
+func (o cliOptions) checkKey(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
+	return checkProviderKey(ctx, o.KeyCheckTransport, baseURL, key)
 }
 
 // checkProviderKey asks the provider once, with GET {baseURL}/models, whether
