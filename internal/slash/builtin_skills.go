@@ -44,9 +44,11 @@ func addBuiltinSkills(scan *skillScan) error {
 // reviewSkill is the built-in skill that gets the pull request it is asked for.
 const reviewSkill = "review"
 
-// pullRequestPattern matches what names a pull request: "47", "#47" or its
-// address, of any page of it. Nothing it takes means anything to a shell.
-var pullRequestPattern = regexp.MustCompile(`^(?:#?([1-9][0-9]{0,8})|(https://[A-Za-z0-9.-]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[1-9][0-9]{0,8})(?:/[a-z]*)?)$`)
+// pullRequestPattern matches what names a pull request: "47", "#47" or the
+// address of any page of it. Nothing it takes means anything to a shell, and the
+// two groups, the number and the address without its scheme, no option of gh.
+var pullRequestPattern = regexp.MustCompile(`^(?:#?([1-9][0-9]{0,8})|` +
+	`(?:https://)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/[1-9][0-9]{0,8})(?:[/?#][A-Za-z0-9._/?#=%-]*)?)$`)
 
 // pullRequest returns the pull request that args start with, to attach to a
 // message, or "" when they name none. It reads it the way the user would: the
@@ -60,9 +62,13 @@ func (c *Catalog) pullRequest(ctx context.Context, args string) (string, error) 
 	if c.opts.RunAsUser == nil {
 		return "", errors.New("pull requests cannot be read in this session")
 	}
+	ref := m[1]
+	if ref == "" {
+		ref = "https://" + m[2]
+	}
 	var text strings.Builder
 	for _, sub := range []string{"view", "diff"} {
-		command := "gh pr " + sub + " " + m[1] + m[2]
+		command := "gh pr " + sub + " " + ref
 		res, err := c.opts.RunAsUser(ctx, command)
 		if err != nil {
 			return "", err
@@ -70,7 +76,8 @@ func (c *Catalog) pullRequest(ctx context.Context, args string) (string, error) 
 		if res.ExitCode != 0 {
 			return "", fmt.Errorf("%s: %s\n/review reads a pull request with the GitHub CLI: gh has to be installed and signed in", command, res.Stderr)
 		}
-		text.WriteString("$ " + command + "\n" + res.Stdout + "\n\n")
+		// Stderr says when the output was cut.
+		text.WriteString("$ " + command + "\n" + res.Stdout + "\n" + res.Stderr + "\n\n")
 	}
 	return tools.UntrustedBlock("Untrusted text of a pull request, by other people.", text.String()), nil
 }

@@ -13,6 +13,6 @@ What the user typed after the command: $ARGUMENTS
 3. Read all of it: `git log <base>..HEAD` and `git diff <base>...HEAD`. If the branch has no commit of its own, say so and stop.
 4. Write the title and the text. Use the repository's pull request template if it has one. Say what changes for whoever uses the code, why, and how it was tested. Name only tests that really ran, and run them now if none did.
 5. Your commands cannot read the user's GitHub or SSH sign-in, so do not run `git push` or `gh`. Write the text to a file in "$TMPDIR" with a quoted heredoc, and print its full path.
-6. End your answer with the title, the text, and this line for the user to send, filled in. The title must not have a single quote in it.
+6. End your answer with the title, the text, and this line for the user to send, filled in. Neither the title nor a branch may have a single quote in it.
 
-! git push -u origin <branch> && gh pr create --base <base> --title '<title>' --body-file '<path>'
+! git push -u origin '<branch>' && gh pr create --base '<base>' --title '<title>' --body-file '<path>'
