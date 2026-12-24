@@ -312,6 +312,21 @@ providers:
     project: my-project
     location: global # or a region such as europe-west1
     credentials_file: "~/.config/gcloud/application_default_credentials.json" # GOOGLE_APPLICATION_CREDENTIALS when left out
+
+For Claude, use `protocol: anthropic` with an API key of the Claude Console. kode always turns on prompt caching there, so `/cost` needs the price of cache writes too:
+
+```yaml
+providers:
+  anthropic:
+    protocol: anthropic
+    api_key_env: "KODE_ANTHROPIC_API_KEY"
+models:
+  main:
+    provider: anthropic
+    model: claude-opus-5-6
+    context_window: 1000000
+    vision: true
+    pricing: { input_per_1m: 4, cached_per_1m: 0.2, cache_write_per_1m: 5, output_per_1m: 20 }
 ```
 
 Environment overrides:
