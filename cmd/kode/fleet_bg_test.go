@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/fleet"
 )
 
@@ -18,6 +21,18 @@ type leavingSession struct {
 	out   *lockedTestBuf
 	after afterwards
 	done  chan error
+}
+
+// trusts records that the user lets sessions work in the repository.
+func (r *fleetRig) trusts() {
+	r.t.Helper()
+	ws, err := config.ResolveWorkspace(r.repo, r.home)
+	if err == nil {
+		err = config.SaveWorkspaceTrust(ws)
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *fleetRig) open(change ...func(o *cliOptions)) *leavingSession {
@@ -82,6 +97,7 @@ func TestBgMovesARunningTurn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newFleetRig(t, "")
+			r.trusts()
 			s := r.open(func(o *cliOptions) { o.MaxSteps, o.PermissionMode = 30, "acceptEdits" })
 			release := r.model.holdAnswers()
 			s.send("walk steps=6\r")
@@ -115,6 +131,7 @@ func TestBgMovesARunningTurn(t *testing.T) {
 func TestBgTakesTheConversationAlong(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
+	r.trusts()
 	s := r.open()
 	s.send("remember 7\r")
 	waitForOutput(t, s.out, "Did: remember 7")
@@ -158,6 +175,7 @@ func TestLeavingAnEmptySessionStartsNone(t *testing.T) {
 func TestBgAsksBeforeItStopsWhatCannotMove(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
+	r.trusts()
 	s := r.open()
 	release := r.model.holdAnswers()
 	s.send("/loop 1h x3 walk steps=4\r")
@@ -175,6 +193,57 @@ func TestBgAsksBeforeItStopsWhatCannotMove(t *testing.T) {
 	waitForOutput(t, s.out, "Did: walk steps=4")
 	if n := len(r.model.requests("walk")); n != 5 || !r.s.store.Empty() {
 		t.Errorf("%d requests for the turn, sessions: %v", n, !r.s.store.Empty())
+	}
+	s.send("\x04")
+	s.ends()
+}
+
+// The first session that goes to the background in a folder asks whether the user
+// trusts it, whichever way it goes there.
+func TestBgAsksForTrustInTheFolder(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	for _, answer := range []string{"n", "y"} {
+		s := r.open()
+		s.send("/bg do it for me\r")
+		waitForOutput(t, s.out, "Do you trust the files in this folder?")
+		s.send(answer)
+		if answer == "n" {
+			waitForOutput(t, s.out, "Workspace not trusted")
+			if !r.s.store.Empty() {
+				t.Error("it moved all the same")
+			}
+			s.send("\x04")
+		}
+		s.ends()
+		if answer == "y" {
+			r.waitState(s.onlyRow().ID, fleet.Completed)
+		}
+	}
+}
+
+// A move that fails leaves nothing behind that would happen later, and the
+// conversation belongs to this terminal as before.
+func TestBgThatFailsLeavesNoMessage(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	row := r.waitState(id, fleet.Completed)
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	s := r.open(func(o *cliOptions) {
+		o.ResumeSession = row.SessionID
+		o.LaunchSession = func(context.Context, fleet.Session) error { return errors.New("no more processes") }
+	})
+	waitForOutput(t, s.out, "resumed session")
+	s.send("/bg and deploy it\r")
+	waitForOutput(t, s.out, "not moved: no more processes")
+	if n, err := r.s.store.Waiting(t.Context(), id); n != 0 || err != nil {
+		t.Errorf("%d messages wait, %v", n, err)
+	}
+	if !openElsewhere(r.row(id)) {
+		t.Error("another process could take the conversation")
 	}
 	s.send("\x04")
 	s.ends()

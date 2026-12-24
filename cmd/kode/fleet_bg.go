@@ -133,6 +133,9 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 			return "", err
 		}
 	}
+	if err := s.trust(ctx, r.app); err != nil {
+		return "", err
+	}
 	row, err := s.newRow(ctx, r.app, r.opts)
 	if err != nil {
 		return "", err
@@ -143,17 +146,18 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 	if old, ok, err := s.store.OfTranscript(ctx, row.SessionID); err != nil {
 		return "", err
 	} else if ok { // it was in the background before
-		r.app.releaseTranscript()
 		if err := errors.Join(s.store.SetLaunch(ctx, old.ID, row.Launch, row.Unwatched),
 			s.store.SetSettings(ctx, old.ID, row.Provider, row.Model, row.Effort, row.Mode)); err != nil {
 			return "", err
 		}
-		return old.ID, m.goOn(ctx, s, old.ID, instruction)
+		return old.ID, m.goOn(ctx, s, old, instruction)
 	}
+	clean := newEventScrubber(r.app.Config)
 	title := instruction
 	if turns := extractHistoryTurns(r.session.History()); len(turns) > 0 {
 		title = turns[0].typed
 	}
+	title = clean.Clean(title)
 	if row.Name == "" {
 		row.Name = nameFromPrompt(title)
 	}
@@ -170,7 +174,7 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 		OutputTokens: used.OutputTokens, CostUSD: used.TotalCostUSD, HasCost: used.HasCostUSD}
 	row.State = fleet.Idle
 	if hist := r.session.History(); len(hist) > 0 && !r.session.InTurn() {
-		row.State, row.Summary = fleet.Completed, firstLineSummary(newEventScrubber(r.app.Config).CleanModelText(ui.PlainMarkdownLine(hist[len(hist)-1].Content)), 300)
+		row.State, row.Summary = fleet.Completed, firstLineSummary(clean.CleanModelText(ui.PlainMarkdownLine(hist[len(hist)-1].Content)), 300)
 	}
 	first := m.message(instruction)
 	if first != nil {
@@ -183,24 +187,31 @@ func (m *mover) move(ctx context.Context, instruction string) (id string, err er
 func (m *mover) message(instruction string) *fleet.Message {
 	switch {
 	case instruction != "":
-		return &fleet.Message{Text: instruction}
+		return &fleet.Message{Text: instruction, Images: m.repl.loopCmd.lineImages}
 	case m.cut:
 		return &fleet.Message{Resume: true}
 	}
 	return nil
 }
 
-func (m *mover) goOn(ctx context.Context, s *supervisor, id, instruction string) error {
-	if first := m.message(instruction); first != nil {
-		if err := s.store.Send(ctx, id, *first); err != nil {
+// goOn starts a session again that was in the background before. When that fails,
+// everything is as it was.
+func (m *mover) goOn(ctx context.Context, s *supervisor, row fleet.Session, instruction string) error {
+	first := m.message(instruction)
+	if first != nil {
+		if err := s.store.Send(ctx, row.ID, *first); err != nil {
 			return err
 		}
 	}
-	row, err := s.store.Find(ctx, id)
+	m.repl.app.releaseTranscript()
+	err := s.launch(ctx, row)
 	if err != nil {
-		return err
+		err = errors.Join(err, m.repl.app.holdTranscript(ctx, row.SessionID))
+		if first != nil {
+			err = errors.Join(err, s.store.TakeBack(ctx, row.ID, *first))
+		}
 	}
-	return s.launch(ctx, row)
+	return err
 }
 
 // stayed goes on with a turn that was cut for a move that did not happen.

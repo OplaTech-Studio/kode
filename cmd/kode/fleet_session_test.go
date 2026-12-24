@@ -372,7 +372,7 @@ func TestAPermissionIsGivenInTheSession(t *testing.T) {
 		t.Errorf("the file has %q, %v", raw, err)
 	}
 	waitForOutput(t, a.seen, "Did: WRITE a file")
-	if r.row(id).AttachedBy != "a test" {
+	if r.row(id).AttachedBy != fmt.Sprintf("a test (process %d)", os.Getpid()) {
 		t.Errorf("it is shown by %q", r.row(id).AttachedBy)
 	}
 	for _, leave := range []string{"\x1b[D", "/exit\r", "\x04"} {
@@ -663,6 +663,22 @@ func TestAnUntrustedWorkspaceStartsNothing(t *testing.T) {
 	}
 }
 
+// Without a provider a session would show the setup to nobody.
+func TestNothingStartsBeforeTheSetup(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	r := newFleetRig(t, "")
+	r.trusts()
+	if err := os.Remove(filepath.Join(r.home, "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.start(t.Context(), dispatch{opts: cliOptions{CWD: r.repo}, prompt: "do it"}); err == nil || !strings.Contains(err.Error(), "kode init") {
+		t.Errorf("started: %v", err)
+	}
+	if !r.s.store.Empty() {
+		t.Error("something was started")
+	}
+}
+
 func TestAutoModeIsNamedOrConfirmed(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "permissions:\n  default_mode: auto\n")
@@ -912,6 +928,36 @@ func TestTheJSONOfSessions(t *testing.T) {
 	for _, secret := range []string{"socket", "launch", "\"key\""} {
 		if strings.Contains(raw, secret) {
 			t.Errorf("the output has %s", secret)
+		}
+	}
+}
+
+// What the user pastes into a prompt by mistake is in the transcript, and not on a
+// list that scripts read.
+func TestTheListHasNoSecretOfThePrompt(t *testing.T) {
+	t.Parallel()
+	const key = "sk-0123456789abcdef0123"
+	r := newFleetRig(t, "")
+	path := filepath.Join(r.home, "config.yaml")
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(r.home, ".env"), []byte("KODE_API_KEY="+key+"\n"), 0o600)
+	}
+	if err != nil || !strings.Contains(string(raw), "KODE_API_KEY") {
+		t.Fatalf("%v in\n%s", err, raw)
+	}
+	r.waitState(r.start("use "+key+" there"), fleet.Completed)
+	r.trusts()
+	s := r.open()
+	s.send("/bg try " + key + " here\r")
+	s.ends()
+	rows, err := r.s.store.List(t.Context())
+	if err != nil || len(rows) != 2 {
+		t.Fatal(len(rows), err)
+	}
+	for _, row := range rows {
+		if row = r.waitState(row.ID, fleet.Completed); strings.Contains(row.Name+row.Prompt+row.Summary, key) || row.Name == "" {
+			t.Errorf("the list has %q, %q and %q", row.Name, row.Prompt, row.Summary)
 		}
 	}
 }

@@ -161,7 +161,7 @@ func runFleet(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, std
 	case f.command == "agents" && f.json:
 		return s.printJSON(ctx, opts, stdout)
 	case f.command == "agents":
-		return s.view(ctx, opts, afterwards{}, stdin, stdout)
+		return s.view(ctx, opts, opts.CWD, afterwards{}, stdin, stdout)
 	case f.command == sessionCommand:
 		return runBackgroundSession(ctx, home, f.target, opts.SecretEnv, stderr)
 	}
@@ -201,7 +201,8 @@ func viewAfterwards(ctx context.Context, opts cliOptions, stdin io.Reader, stdou
 	}
 	s := newSupervisor(home)
 	defer s.Close()
-	return s.view(ctx, cliOptions{ModelOverride: opts.ModelOverride}, *opts.after, stdin, stdout)
+	// It shows every session, and starts new ones where the user was.
+	return s.view(ctx, cliOptions{CWD: opts.CWD, ModelOverride: opts.ModelOverride}, "", *opts.after, stdin, stdout)
 }
 
 // startFromShell is kode --bg.
@@ -429,7 +430,7 @@ func (t *attacher) attach(ctx context.Context, s *supervisor, id string) (said s
 		defer screen.Leave()
 		var err error
 		said, err = fleet.Attach(ctx, row, fleet.Screen{
-			Name: fmt.Sprintf("another terminal (process %d)", os.Getpid()),
+			Name: t.tty.Name(),
 			Read: read, Out: screen, Resized: resized,
 			Size: func() (int, int) { cols, rows, _ := t.tty.Size(); return cols, rows },
 		})

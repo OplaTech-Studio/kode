@@ -37,9 +37,9 @@ type fleetView struct {
 	agreed   bool // to auto mode
 }
 
-// view shows the agent view until the user leaves it. back is where it was opened
-// from.
-func (s *supervisor) view(ctx context.Context, opts cliOptions, back afterwards, stdin io.Reader, stdout io.Writer) error {
+// view shows the agent view until the user leaves it, with the sessions under a
+// directory or, for "", all of them. back is where it was opened from.
+func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, back afterwards, stdin io.Reader, stdout io.Writer) error {
 	opts.HomeDir = s.home
 	a, err := newApp(opts)
 	if err != nil {
@@ -68,7 +68,7 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, back afterwards,
 		AttachPath: func(path string) (llm.Image, bool) { return readImageFile(path, a.Workspace.UserHomeDir) },
 	})
 	v := &fleetView{
-		supervisor: s, app: a, opts: opts, limits: limits, under: opts.CWD,
+		supervisor: s, app: a, opts: opts, limits: limits, under: under,
 		prompter: ui.NewPrompter(ui.PrompterOptions{Editor: editor, Out: screen, Styles: styles}),
 		term:     &attacher{editor: editor, tty: tty, out: stdout},
 	}
@@ -409,7 +409,8 @@ func (v *fleetView) bringBack(ctx context.Context) (string, error) {
 		return "", err
 	}
 	sum := found[i]
-	row.SessionID, row.Name, row.Prompt = sum.ID, cmp.Or(sum.Name, nameFromPrompt(ui.TypedText(sum.Title))), ui.TypedText(sum.Title)
+	title := newEventScrubber(v.app.Config).Clean(ui.TypedText(sum.Title))
+	row.SessionID, row.Name, row.Prompt = sum.ID, cmp.Or(sum.Name, nameFromPrompt(title)), title
 	row.CWD, row.State, row.Limits = row.Origin, fleet.Idle, v.limits
 	row.Summary = "an earlier conversation; reply to go on with it"
 	row.Usage = fleet.Usage{InputTokens: sum.Usage.InputTokens, CachedInputTokens: sum.Usage.CachedInputTokens, OutputTokens: sum.Usage.OutputTokens}

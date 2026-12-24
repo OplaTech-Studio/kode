@@ -131,7 +131,10 @@ func (s *supervisor) startProcess(ctx context.Context, row fleet.Session) error 
 	_, err = procgroup.StartDetached(ctx, procgroup.Spec{
 		Path: exe, Args: []string{sessionCommand, row.ID}, Dir: dir, Env: env.Keep,
 	}, log, config.SecretsFDEnv, env.Payload)
-	return err
+	if err != nil {
+		return errors.Join(err, s.store.NotLaunched(ctx, row.ID))
+	}
+	return nil
 }
 
 func (s *supervisor) logPath(id string) string { return filepath.Join(s.store.Dir(id), "log") }
@@ -151,7 +154,7 @@ func (s *supervisor) openLog(id string) (*os.File, error) {
 func (s *supervisor) run(ctx context.Context, id string) (fleet.Session, error) {
 	ctx, cancel := context.WithTimeout(ctx, startTimeout)
 	defer cancel()
-	started := false
+	started, elsewhere := false, 0
 	for {
 		row, err := s.store.Find(ctx, id)
 		if err != nil {
@@ -162,7 +165,11 @@ func (s *supervisor) run(ctx context.Context, id string) (fleet.Session, error) 
 			if _, refused := errors.AsType[*fleet.RefusedError](err); err == nil || refused {
 				return row, nil
 			}
-			if openElsewhere(row) {
+			// Whoever stops or removes a session has it for a moment, too.
+			if elsewhere++; !openElsewhere(row) {
+				elsewhere = 0
+			}
+			if elsewhere > 5 {
 				return row, fmt.Errorf("session %s is open in another terminal", id)
 			}
 		}
@@ -423,6 +430,9 @@ func (s *supervisor) start(ctx context.Context, d dispatch) (fleet.Session, erro
 		return fleet.Session{}, err
 	}
 	defer func() { _ = a.Close() }()
+	if config.NeedsOnboarding(s.home, a.Config) {
+		return fleet.Session{}, errors.New("kode is not set up yet: run kode init")
+	}
 	if err := a.LLMRouter.SetSpendCap(d.limits.CostUSD); err != nil {
 		return fleet.Session{}, err
 	}
@@ -434,8 +444,10 @@ func (s *supervisor) start(ctx context.Context, d dispatch) (fleet.Session, erro
 		return row, err
 	}
 	row.SessionID, row.Limits = memory.NewUUIDv7(), d.limits
-	row.Prompt = memory.SessionName(d.prompt)
-	row.Name = cmp.Or(d.name, nameFromPrompt(d.prompt))
+	// The list and its JSON are no place for a key that was pasted by mistake.
+	clean := newEventScrubber(a.Config)
+	said := clean.Clean(d.prompt)
+	row.Prompt, row.Name = memory.SessionName(said), cmp.Or(clean.Clean(d.name), nameFromPrompt(said))
 	row.State, row.Summary = fleet.Queued, "starts"
 	if a.checkGitRepository() != nil || a.Config.Agents.WorksInPlace(a.Workspace.WorktreeRoot, a.Workspace.UserHomeDir) {
 		row.CWD = row.Origin
