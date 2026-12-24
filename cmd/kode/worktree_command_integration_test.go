@@ -518,9 +518,10 @@ func TestIntegrationWorktreesReadLargeAndNestedRepositories(t *testing.T) {
 	}
 
 	put(t, dir, "huge.txt", strings.Repeat("0123456789abcdef\n", 700_000), 0o644)
+	asked := len(r.term.asked)
 	r.refused("apply "+name, "too large to apply")
-	if asked := r.term.asked[len(r.term.asked)-1]; !strings.Contains(asked, "· and more)") {
-		t.Errorf("asked %q", asked)
+	if len(r.term.asked) != asked {
+		t.Errorf("asked %q for what it cannot do", r.term.asked[asked:])
 	}
 }
 

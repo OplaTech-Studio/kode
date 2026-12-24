@@ -30,7 +30,7 @@ func (u *changesUI) diff(ctx context.Context, args string) (string, error) {
 		return "", err
 	}
 	if len(changes.files) == 0 {
-		return none, nil
+		return none + changes.leftOut(), nil
 	}
 	return u.show(ctx, name, changes)
 }

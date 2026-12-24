@@ -5,6 +5,12 @@ import (
 	"testing"
 )
 
+func readPatch(patch string, limit int) gitChanges {
+	d := diffLayout{limit: limit}
+	d.layOut(splitPatch(patch))
+	return d.changes()
+}
+
 func TestReadPatch(t *testing.T) {
 	t.Parallel()
 	const patch = `diff --git a/dir/a b/file b/dir/a b/file
@@ -70,9 +76,6 @@ sub · new submodule · +1 -0
 `
 	if c.text != want {
 		t.Errorf("shown:\n%s\nwant:\n%s", c.text, want)
-	}
-	if string(c.patch) != patch {
-		t.Error("the patch to apply is not the one read")
 	}
 	if got := c.summary(); got != "6 files · +3 -1" {
 		t.Errorf("summary = %q", got)

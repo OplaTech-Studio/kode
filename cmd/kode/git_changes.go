@@ -2,15 +2,20 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 )
 
 const (
@@ -24,15 +29,17 @@ const (
 
 // gitChanges is what a worktree holds beyond a commit, new files included.
 type gitChanges struct {
-	// patch is as `git apply` takes it. text shows the same patch: a heading
-	// for each file, then its hunks.
+	// patch is as `git apply` takes it, or nil when it was too large to read to
+	// its end. text shows the same changes: a heading for each file, then its
+	// hunks.
 	patch []byte
 	text  string
 	files []changedFile
-	// cut means that the patch was too large to read to its end.
+	// cut means that there are more files than text names.
 	cut bool
-	// unshown counts the files that text only names.
-	unshown int
+	// unshown counts the files that text only names, and unread the new files
+	// that it leaves out because kode may not read them.
+	unshown, unread int
 }
 
 // changedFile is a file of a patch and the line of the shown text that is its
@@ -58,7 +65,23 @@ func (c gitChanges) summary() string {
 	if c.cut {
 		s += " · and more"
 	}
-	return s
+	return s + c.leftOut()
+}
+
+// leftOut says how many new files kode could not read, or returns "".
+func (c gitChanges) leftOut() string {
+	if c.unread == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" · %d %s that cannot be read", c.unread, plural(c.unread, "file", "files"))
+}
+
+// checkPatch returns an error when there is no patch with all changes.
+func (c gitChanges) checkPatch() error {
+	if c.cut || c.patch == nil {
+		return errors.New("the changes are too large to apply as one patch; commit them in the worktree and take the commits")
+	}
+	return nil
 }
 
 // fileAt is the file whose lines line belongs to in the shown text.
@@ -73,60 +96,125 @@ func (c gitChanges) fileAt(line int) string {
 	return path
 }
 
-// changesSince reads what wt holds beyond the commit base. It works on a copy
-// of the index, where it can name the new files without touching what the
-// user has staged; the one object git may store for that is the empty file.
+// changesSince reads what wt holds beyond the commit base.
 func (a *app) changesSince(ctx context.Context, wt taskWorktree, base string) (gitChanges, error) {
-	dir, err := os.MkdirTemp("", "kode-diff-")
+	copied, err := a.copyIndex(ctx, wt)
 	if err != nil {
 		return gitChanges{}, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	index := filepath.Join(dir, "index")
-	raw, err := config.ReadRegularFileMax(filepath.Join(wt.gitDir, "index"), maxGitIndexBytes)
-	if err != nil && !errors.Is(err, os.ErrNotExist) { // a repository without a commit may have none
-		return gitChanges{}, fmt.Errorf("read the git index: %w", err)
+	defer copied.drop()
+	diff := func(how ...string) (procgroup.Result, error) {
+		args := append([]string{"diff", "--find-renames", "--no-color", "--no-ext-diff", "--no-textconv",
+			"--submodule=short", ignoreSubmoduleFiles, "--src-prefix=a/", "--dst-prefix=b/"}, how...)
+		return a.rawGit(ctx, wt.dir, wt.gitArgs(append(args, base, "--")...), nil, copied.env)
 	}
-	if err == nil {
-		if err := os.WriteFile(index, raw, 0o600); err != nil {
-			return gitChanges{}, err
-		}
-	}
-	env := "GIT_INDEX_FILE=" + index
-	listed, err := a.rawGit(ctx, wt.dir, wt.gitArgs("ls-files", "--others", "--exclude-standard", "-z"), nil, env)
+	res, err := diff("--binary")
 	if err != nil {
 		return gitChanges{}, err
 	}
-	// A name with a slash at its end is another repository inside this one.
-	added := slices.DeleteFunc(bytes.SplitAfter(listed.Stdout, []byte{0}), func(name []byte) bool {
-		return !bytes.HasSuffix(name, []byte{0}) || bytes.HasSuffix(name, []byte("/\x00"))
-	})
-	if len(added) > 0 {
-		args := wt.gitArgs("--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul")
-		if _, err := a.rawGit(ctx, wt.dir, args, bytes.Join(added, nil), env); err != nil {
-			return gitChanges{}, err
-		}
+	d := diffLayout{limit: maxShownDiffBytes}
+	if !res.Truncated {
+		d.layOut(splitPatch(string(res.Stdout)))
+		c := d.changes()
+		c.patch, c.cut, c.unread = res.Stdout, copied.cut, copied.unread
+		return c, nil
 	}
-	res, err := a.rawGit(ctx, wt.dir, wt.gitArgs("diff", "--binary", "--find-renames", "--no-color", "--no-ext-diff", "--no-textconv",
-		"--submodule=short", "--ignore-submodules=dirty", "--src-prefix=a/", "--dst-prefix=b/", base, "--"), nil, env)
-	if err != nil {
+	// It is too large to apply. Without the data of binary files, which nobody
+	// reads, there is more room for the lines of the others.
+	if res, err = diff(); err != nil {
 		return gitChanges{}, err
 	}
-	c := readPatch(string(res.Stdout), maxShownDiffBytes)
-	c.cut = res.Truncated || listed.Truncated
+	sections := splitPatch(string(res.Stdout))
+	if res.Truncated {
+		sections = sections[:len(sections)-1]
+	}
+	d.layOut(sections)
+	if res, err = diff("--numstat", "-z"); err != nil {
+		return gitChanges{}, err
+	}
+	d.nameOthers(string(res.Stdout))
+	c := d.changes()
+	c.cut, c.unread = copied.cut || res.Truncated, copied.unread
 	return c, nil
 }
 
-// readPatch makes a patch of git readable, with at most about limit bytes of
-// its lines.
-func readPatch(patch string, limit int) gitChanges {
-	d := diffLayout{limit: limit}
-	for _, section := range splitPatch(patch) {
-		d.add(readFilePatch(section))
+// copiedIndex is a copy of the index of a worktree that names the new files as
+// well.
+type copiedIndex struct {
+	dir, env string
+	// cut means that there were too many new files to name all.
+	cut bool
+	// unread counts the new files that kode may not read.
+	unread int
+}
+
+func (c copiedIndex) drop() { _ = os.RemoveAll(c.dir) }
+
+// copyIndex leaves what the user has staged alone; the one object git may store
+// for it is the empty file.
+func (a *app) copyIndex(ctx context.Context, wt taskWorktree) (c copiedIndex, err error) {
+	if c.dir, err = os.MkdirTemp("", "kode-diff-"); err != nil {
+		return c, err
 	}
-	c := d.changes()
-	c.patch = []byte(patch)
-	return c
+	defer func() {
+		if err != nil {
+			c.drop()
+		}
+	}()
+	index, own := filepath.Join(c.dir, "index"), filepath.Join(wt.gitDir, "index")
+	c.env = "GIT_INDEX_FILE=" + index
+	info, statErr := os.Stat(own)
+	raw, err := config.ReadRegularFileMax(own, maxGitIndexBytes)
+	if err != nil && !errors.Is(err, os.ErrNotExist) { // a repository without a commit may have none
+		return c, fmt.Errorf("read the git index: %w", err)
+	}
+	if err == nil {
+		if statErr != nil {
+			return c, statErr
+		}
+		// Git looks into a file that changed as late as the index did, because
+		// its time and size may be the same as before. So the time counts.
+		if err := cmp.Or(os.WriteFile(index, raw, 0o600), os.Chtimes(index, time.Time{}, info.ModTime())); err != nil {
+			return c, err
+		}
+	}
+	listed, err := a.rawGit(ctx, wt.dir, wt.gitArgs("ls-files", "--others", "--exclude-standard", "-z"), nil, c.env)
+	if err != nil {
+		return c, err
+	}
+	c.cut = listed.Truncated
+	added := slices.DeleteFunc(bytes.SplitAfter(listed.Stdout, []byte{0}), func(name []byte) bool {
+		path, whole := bytes.CutSuffix(name, []byte{0})
+		if !whole || bytes.HasSuffix(path, []byte("/")) { // another repository inside this one
+			return true
+		}
+		if canRead(filepath.Join(wt.dir, string(path))) {
+			return false
+		}
+		c.unread++
+		return true
+	})
+	if len(added) == 0 {
+		return c, nil
+	}
+	// A split index would leave a part of the copy in the user's git directory.
+	args := wt.gitArgs("--config-env=core.splitIndex="+gitFalseEnv, "--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul")
+	_, err = a.rawGit(ctx, wt.dir, args, bytes.Join(added, nil), c.env)
+	return c, err
+}
+
+// canRead reports whether git can read the new file at path; it gives up on all
+// files for one that it cannot.
+func canRead(path string) bool {
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return true
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
 }
 
 // diffLayout lays the changes of files out as one text to read.
@@ -161,6 +249,57 @@ func (d *diffLayout) add(f changedFile, notes []string, hunks string) {
 		d.put(" (too long to show here)")
 	default:
 		d.put(strings.TrimSuffix(hunks, "\n"))
+	}
+}
+
+// nameOthers names the files of stat that come after those of d. stat is what
+// git diff --numstat -z prints for the same changes: the lines added and deleted
+// and the path of each file, or, when it was renamed, an empty path and both
+// names after it.
+func (d *diffLayout) nameOthers(stat string) {
+	fields, known := strings.Split(stat, "\x00"), len(d.files)
+	for n := 0; len(fields) > 1; n++ { // what comes after the last NUL is cut off or empty
+		counts := strings.SplitN(fields[0], "\t", 3)
+		fields = fields[1:]
+		if len(counts) < 3 {
+			return
+		}
+		f, notes := changedFile{path: counts[2]}, []string{}
+		if f.path == "" {
+			if len(fields) < 3 {
+				return
+			}
+			f.path, notes = fields[1], append(notes, "renamed from "+quoteControls(fields[0]))
+			fields = fields[2:]
+		}
+		if n < known {
+			continue
+		}
+		f.path = quoteControls(f.path)
+		f.added, _ = strconv.Atoi(counts[0])
+		f.deleted, _ = strconv.Atoi(counts[1])
+		if counts[0] == "-" {
+			notes = append(notes, "binary")
+		} else if f.added+f.deleted > 0 {
+			notes = append(notes, fmt.Sprintf("+%d -%d", f.added, f.deleted))
+		}
+		d.add(f, notes, "")
+		d.unshown++
+	}
+}
+
+// quoteControls writes a path the way git does in a patch.
+func quoteControls(path string) string {
+	if strings.ContainsFunc(path, unicode.IsControl) {
+		return strconv.Quote(path)
+	}
+	return path
+}
+
+// layOut adds the files of a patch, each cut out of it by splitPatch.
+func (d *diffLayout) layOut(sections []string) {
+	for _, section := range sections {
+		d.add(readFilePatch(section))
 	}
 }
 

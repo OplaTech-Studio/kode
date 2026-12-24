@@ -375,13 +375,16 @@ func (u *changesUI) applyWorktree(ctx context.Context, wt workedWorktree) (strin
 	if len(changes.files) == 0 {
 		return "", fmt.Errorf("%s changes nothing", ui.TermSafe(wt.name))
 	}
+	if err := changes.checkPatch(); err != nil {
+		return "", err
+	}
 	question := fmt.Sprintf("Apply %s (%s) to the checkout, uncommitted?", ui.TermSafe(wt.name), changes.summary())
 	return u.confirmed(ctx, question, wt, func() (string, error) { return u.apply(ctx, wt, changes) })
 }
 
 func (u *changesUI) apply(ctx context.Context, wt workedWorktree, changes gitChanges) (string, error) {
-	if changes.cut {
-		return "", errors.New("the changes are too large to apply as one patch; commit them in the worktree and take the commits")
+	if err := changes.checkPatch(); err != nil {
+		return "", err
 	}
 	if err := u.app.applyPatch(ctx, changes.patch); err != nil {
 		return "", err
