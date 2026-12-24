@@ -229,6 +229,24 @@ type ModelPricing struct {
 	// that is not the input price.
 	CacheWritePer1M float64 `yaml:"cache_write_per_1m"`
 	OutputPer1M     float64 `yaml:"output_per_1m"`
+	// LongPrompt has the rates of a request with a longer prompt, for a model
+	// that is priced by the length.
+	LongPrompt *LongPromptPricing `yaml:"long_prompt"`
+}
+
+// LongPromptPricing replaces all rates once the prompt has more tokens than
+// AboveTokens.
+type LongPromptPricing struct {
+	AboveTokens  int `yaml:"above_tokens"`
+	ModelPricing `yaml:",inline"`
+}
+
+// For returns the rates of a request with so many input tokens.
+func (p ModelPricing) For(inputTokens int) ModelPricing {
+	if p.LongPrompt != nil && inputTokens > p.LongPrompt.AboveTokens {
+		return p.LongPrompt.ModelPricing
+	}
+	return p
 }
 
 // RemoteConfig configures the optional kode server that holds memory facts and
@@ -1167,6 +1185,9 @@ func (c Config) validateModelSpec(field string, spec ModelSpec, required bool, n
 	}
 	if needContextWindow && spec.ContextWindow <= 0 {
 		errs = append(errs, fmt.Errorf("%s.context_window must be > 0", field))
+	}
+	if long := spec.Pricing.LongPrompt; long != nil && (long.AboveTokens <= 0 || long.InputPer1M <= 0 || long.OutputPer1M <= 0 || long.LongPrompt != nil) {
+		errs = append(errs, fmt.Errorf("%s.pricing.long_prompt needs above_tokens, input_per_1m and output_per_1m, and no long_prompt of its own", field))
 	}
 	for _, e := range spec.Efforts {
 		if !slices.Contains(ReasoningEfforts, e) {

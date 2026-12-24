@@ -329,7 +329,7 @@ func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 		return
 	}
 
-	p := spec.Pricing
+	p := spec.Pricing.For(in)
 	if p.InputPer1M > 0 || p.CachedPer1M > 0 || p.OutputPer1M > 0 {
 		uncached := in - cached - written
 		turnCost := (float64(uncached)*p.InputPer1M +

@@ -140,6 +140,11 @@ func TestCostOfInputWrittenToTheCache(t *testing.T) {
 	t.Parallel()
 	usage := llm.TokenUsage{InputTokens: 100_000, CachedInputTokens: 60_000, CacheWriteTokens: 30_000}
 	pricing := config.ModelPricing{InputPer1M: 3, CachedPer1M: 0.3, CacheWritePer1M: 3.75, OutputPer1M: 15}
+	tiered := func(above int) config.ModelPricing {
+		p := pricing
+		p.LongPrompt = &config.LongPromptPricing{AboveTokens: above, ModelPricing: config.ModelPricing{InputPer1M: 6, CachedPer1M: 0.6, CacheWritePer1M: 7.5, OutputPer1M: 30}}
+		return p
+	}
 	for _, tc := range []struct {
 		name    string
 		usage   llm.TokenUsage
@@ -149,6 +154,8 @@ func TestCostOfInputWrittenToTheCache(t *testing.T) {
 		// 10k at 3, 60k at 0.3, 30k at 3.75
 		{"its own price", usage, pricing, 0.03 + 0.018 + 0.1125},
 		{"without a price it is input", usage, config.ModelPricing{InputPer1M: 3, CachedPer1M: 0.3, OutputPer1M: 15}, 0.09 + 0.018 + 0.03},
+		{"a prompt at the limit of the short ones", usage, tiered(100_000), 0.03 + 0.018 + 0.1125},
+		{"a longer one costs more as a whole", usage, tiered(99_999), 2 * (0.03 + 0.018 + 0.1125)},
 		{"never more than the input holds", llm.TokenUsage{InputTokens: 100_000, CachedInputTokens: 60_000, CacheWriteTokens: 70_000}, pricing, 0.018 + 0.15},
 	} {
 		r, err := llm.NewRouter(map[string]llm.Client{"default": nil}, config.ModelsConfig{Main: config.ModelSpec{Model: "m"}})

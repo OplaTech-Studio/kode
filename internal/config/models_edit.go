@@ -220,16 +220,7 @@ func setModelFields(n *yaml.Node, spec ModelSpec, vision bool) {
 	setScalar(n, "model", "!!str", spec.Model)
 	setScalar(n, "context_window", "!!int", strconv.Itoa(spec.ContextWindow))
 	if p := spec.Pricing; p != (ModelPricing{}) {
-		pricing := &yaml.Node{Kind: yaml.MappingNode, Style: yaml.FlowStyle}
-		setScalar(pricing, "input_per_1m", "!!float", formatRate(p.InputPer1M))
-		if p.CachedPer1M > 0 {
-			setScalar(pricing, "cached_per_1m", "!!float", formatRate(p.CachedPer1M))
-		}
-		if p.CacheWritePer1M > 0 {
-			setScalar(pricing, "cache_write_per_1m", "!!float", formatRate(p.CacheWritePer1M))
-		}
-		setScalar(pricing, "output_per_1m", "!!float", formatRate(p.OutputPer1M))
-		*mappingValue(n, "pricing", yaml.MappingNode) = *pricing
+		*mappingValue(n, "pricing", yaml.MappingNode) = *pricingNode(p)
 	} else {
 		removeKey(n, "pricing")
 	}
@@ -252,6 +243,24 @@ func setModelFields(n *yaml.Node, spec ModelSpec, vision bool) {
 	} else {
 		removeKey(n, "vision")
 	}
+}
+
+func pricingNode(p ModelPricing) *yaml.Node {
+	n := &yaml.Node{Kind: yaml.MappingNode, Style: yaml.FlowStyle}
+	setScalar(n, "input_per_1m", "!!float", formatRate(p.InputPer1M))
+	if p.CachedPer1M > 0 {
+		setScalar(n, "cached_per_1m", "!!float", formatRate(p.CachedPer1M))
+	}
+	if p.CacheWritePer1M > 0 {
+		setScalar(n, "cache_write_per_1m", "!!float", formatRate(p.CacheWritePer1M))
+	}
+	setScalar(n, "output_per_1m", "!!float", formatRate(p.OutputPer1M))
+	if long := p.LongPrompt; long != nil {
+		rates := pricingNode(long.ModelPricing)
+		setScalar(rates, "above_tokens", "!!int", strconv.Itoa(long.AboveTokens))
+		*mappingValue(n, "long_prompt", yaml.MappingNode) = *rates
+	}
+	return n
 }
 
 // formatRate writes a rate as a YAML float that reads back unchanged.

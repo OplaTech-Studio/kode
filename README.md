@@ -330,6 +330,12 @@ models:
     pricing: { input_per_1m: 4, cached_per_1m: 0.2, cache_write_per_1m: 5, output_per_1m: 20 }
 ```
 
+Some models cost more for a long prompt. `long_prompt` has all rates of a request whose prompt is longer than `above_tokens`, for any provider:
+
+```yaml
+    pricing: { input_per_1m: 1, output_per_1m: 5, long_prompt: { above_tokens: 100000, input_per_1m: 2, output_per_1m: 10 } }
+```
+
 For Amazon Bedrock, set `protocol: bedrock` and a `region`:
 
 ```yaml

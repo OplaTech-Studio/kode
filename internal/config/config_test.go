@@ -785,13 +785,15 @@ models:
 		t.Fatalf("valid choices rejected: %v", err)
 	}
 	for name, body := range map[string]string{
-		"unknown level":         "models:\n  main: {model: m, context_window: 1, reasoning_effort: extreme}\n",
-		"level not offered":     "models:\n  choices:\n    - {model: x, context_window: 1, reasoning_effort: high, efforts: [low]}\n",
-		"choice without window": "models:\n  choices:\n    - {model: x}\n",
-		"choice listed twice":   "models:\n  choices:\n    - {model: x, context_window: 1}\n    - {model: X, context_window: 2}\n",
-		"unlisted fallback":     "models:\n  main: {model: m, context_window: 1, fallbacks: [y]}\n  choices:\n    - {model: x, context_window: 1}\n",
-		"fallback of fast":      "models:\n  fast: {model: m, context_window: 1, fallbacks: [x]}\n  choices:\n    - {model: x, context_window: 1}\n",
-		"fallback of a choice":  "models:\n  choices:\n    - {model: x, context_window: 1, fallbacks: [x]}\n",
+		"unknown level":          "models:\n  main: {model: m, context_window: 1, reasoning_effort: extreme}\n",
+		"long prompt, no length": "models:\n  main: {pricing: {input_per_1m: 1, output_per_1m: 2, long_prompt: {input_per_1m: 2, output_per_1m: 4}}}\n",
+		"long prompt, no price":  "models:\n  main: {pricing: {input_per_1m: 1, output_per_1m: 2, long_prompt: {above_tokens: 100000, input_per_1m: 2}}}\n",
+		"level not offered":      "models:\n  choices:\n    - {model: x, context_window: 1, reasoning_effort: high, efforts: [low]}\n",
+		"choice without window":  "models:\n  choices:\n    - {model: x}\n",
+		"choice listed twice":    "models:\n  choices:\n    - {model: x, context_window: 1}\n    - {model: X, context_window: 2}\n",
+		"unlisted fallback":      "models:\n  main: {model: m, context_window: 1, fallbacks: [y]}\n  choices:\n    - {model: x, context_window: 1}\n",
+		"fallback of fast":       "models:\n  fast: {model: m, context_window: 1, fallbacks: [x]}\n  choices:\n    - {model: x, context_window: 1}\n",
+		"fallback of a choice":   "models:\n  choices:\n    - {model: x, context_window: 1, fallbacks: [x]}\n",
 	} {
 		if err := load(t, body); err == nil {
 			t.Errorf("%s: expected a validation error", name)
