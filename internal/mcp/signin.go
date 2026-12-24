@@ -3,35 +3,29 @@ package mcp
 import (
 	"cmp"
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/signin"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 const (
 	// signInPatience is how long the user may take on the sign-in page.
 	signInPatience = 5 * time.Minute
-	callbackPath   = "/callback"
 	// renewalPatience is how long the end of a session waits for a renewal.
 	renewalPatience = 5 * time.Second
-	answerPage      = `<!doctype html><meta charset="utf-8"><title>kode</title><p>kode has the answer. You can close this page and go back to the terminal.`
 )
 
 // SignInApprover asks the user before kode opens a sign-in page.
@@ -371,29 +365,29 @@ func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignI
 
 	ctx, cancel := context.WithTimeoutCause(ctx, signInPatience, fmt.Errorf("no answer from the sign-in page within %s", signInPatience))
 	defer cancel()
-	answers, err := awaitAnswer(ctx, srv.cfg.OAuth.CallbackPort)
+	answers, err := signin.Listen(ctx, srv.cfg.OAuth.CallbackPort)
 	if err != nil {
 		return none, err
 	}
-	defer answers.close(ctx)
-	t, err := web.register(ctx, place, srv.cfg.OAuth.ClientID, answers.redirect())
+	defer answers.Close(ctx)
+	t, err := web.register(ctx, place, srv.cfg.OAuth.ClientID, answers.Redirect())
 	if err != nil {
 		return none, err
 	}
 	srv.hide(t)
 	t.DefinitionSHA256 = srv.defDigest
-	attempt := newSignInAttempt(answers.redirect())
-	address, err := attempt.page(place, t.ClientID)
+	attempt := signin.NewAttempt(answers.Redirect())
+	address, err := attempt.Page(place.AuthorizeURL, t.ClientID, map[string]string{"resource": place.resource, "scope": place.scope})
 	if err != nil {
 		return none, err
 	}
-	answers.expect(attempt.state)
+	answers.Expect(attempt.State)
 	m.opts.OpenSignIn(ctx, address)
 
 	select {
 	case <-ctx.Done():
 		return none, context.Cause(ctx)
-	case got := <-answers.got:
+	case got := <-answers.Got:
 		code, err := codeIn(got, place.signInServer)
 		if err != nil {
 			return none, err
@@ -433,82 +427,6 @@ func codeIn(answer url.Values, from signInServer) (string, error) {
 		return "", errors.New("the sign-in page answers without a code")
 	}
 	return code, nil
-}
-
-// answerListener waits on this machine for the browser to come back from the
-// sign-in page.
-type answerListener struct {
-	server *http.Server
-	host   string
-	got    chan url.Values
-
-	mu    sync.Mutex
-	state string // that the answer must have; empty when none is awaited
-}
-
-func awaitAnswer(ctx context.Context, port int) (*answerListener, error) {
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-	if err != nil {
-		return nil, fmt.Errorf("wait for the browser: %w", err)
-	}
-	l := &answerListener{host: ln.Addr().String(), got: make(chan url.Values, 1)}
-	l.server = &http.Server{Handler: l, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, MaxHeaderBytes: 32 << 10}
-	go func() {
-		defer crash.Recover()
-		_ = l.server.Serve(ln) // always ErrServerClosed
-	}()
-	return l, nil
-}
-
-func (l *answerListener) redirect() string { return "http://" + l.host + callbackPath }
-
-func (l *answerListener) expect(state string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.state = state
-}
-
-// accept reports whether state is the awaited one, and awaits no other then.
-func (l *answerListener) accept(state string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.state == "" || subtle.ConstantTimeCompare([]byte(state), []byte(l.state)) != 1 {
-		return false
-	}
-	l.state = ""
-	return true
-}
-
-// close lets a browser that is being answered finish first.
-func (l *answerListener) close(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	defer cancel()
-	_ = l.server.Shutdown(ctx)
-	_ = l.server.Close()
-}
-
-// ServeHTTP takes the first answer that has the state of the attempt. Any page
-// the user has open can send requests here, so all others change nothing.
-func (l *answerListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	h := w.Header()
-	h.Set("Cache-Control", "no-store")
-	h.Set("Referrer-Policy", "no-referrer")
-	h.Set("Content-Security-Policy", "default-src 'none'")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Connection", "close")
-	if r.Method != http.MethodGet || r.Host != l.host || r.URL.Path != callbackPath {
-		http.NotFound(w, r)
-		return
-	}
-	q := r.URL.Query()
-	if !l.accept(q.Get("state")) {
-		http.Error(w, "kode is not waiting for this answer", http.StatusBadRequest)
-		return
-	}
-	h.Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, answerPage)
-	l.got <- q
 }
 
 // signInSummary is what /mcp says about the sign-in to srv.

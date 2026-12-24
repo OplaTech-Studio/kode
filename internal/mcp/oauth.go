@@ -7,8 +7,6 @@ package mcp
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -22,6 +20,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/signin"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -323,40 +322,10 @@ func (w oauthWeb) register(ctx context.Context, at signInPlace, clientID, redire
 	return t, nil
 }
 
-// signInAttempt is one trip of the user to the sign-in page.
-type signInAttempt struct {
-	state, verifier, redirect string
-}
-
-func newSignInAttempt(redirect string) signInAttempt {
-	return signInAttempt{state: rand.Text(), verifier: rand.Text() + rand.Text(), redirect: redirect}
-}
-
-// page is the address of the sign-in page for the attempt.
-func (a signInAttempt) page(at signInPlace, clientID string) (string, error) {
-	u, err := url.Parse(at.AuthorizeURL)
-	if err != nil {
-		return "", err
-	}
-	hash := sha256.Sum256([]byte(a.verifier))
-	q := u.Query()
-	for k, v := range map[string]string{
-		"response_type": "code", "client_id": clientID, "redirect_uri": a.redirect, "state": a.state, "resource": at.resource,
-		"code_challenge": base64.RawURLEncoding.EncodeToString(hash[:]), "code_challenge_method": "S256",
-	} {
-		q.Set(k, v)
-	}
-	if at.scope != "" {
-		q.Set("scope", at.scope)
-	}
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
-
 // redeem trades the code of an attempt for tokens.
-func (w oauthWeb) redeem(ctx context.Context, t config.MCPTokens, a signInAttempt, code string) (config.MCPTokens, error) {
+func (w oauthWeb) redeem(ctx context.Context, t config.MCPTokens, a signin.Attempt, code string) (config.MCPTokens, error) {
 	return w.fetchTokens(ctx, t, url.Values{
-		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {a.redirect}, "code_verifier": {a.verifier},
+		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {a.Redirect}, "code_verifier": {a.Verifier},
 	})
 }
 
