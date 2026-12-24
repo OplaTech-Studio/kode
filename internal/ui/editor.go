@@ -300,6 +300,8 @@ type Editor struct {
 	quietUntil  time.Time // keys before it are no answer to the open dialog
 
 	src *ctxReader
+	// escWait is escTimeout, but for tests on a busy machine.
+	escWait time.Duration
 
 	inputMu    sync.Mutex
 	mu         sync.Mutex
@@ -541,6 +543,7 @@ func NewEditor(opts EditorOptions) *Editor {
 	e := &Editor{
 		in:          in,
 		src:         src,
+		escWait:     escTimeout,
 		bufIn:       bufio.NewReaderSize(src, 8192),
 		out:         out,
 		styles:      opts.Styles,
@@ -1434,12 +1437,6 @@ func (e *Editor) readUTF8Text(first byte) inputEvent {
 	}
 
 	return inputEvent{kind: keyText, text: sanitizeInputText(sb.String(), false)}
-}
-
-// moreArrives reports whether more input is buffered or arrives within
-// escTimeout. A lone Esc key has nothing after it.
-func (e *Editor) moreArrives() bool {
-	return e.bufIn.Buffered() > 0 || e.src.waitMore(escTimeout)
 }
 
 // applicationKeys are the keys a terminal in application mode sends as ESC O and

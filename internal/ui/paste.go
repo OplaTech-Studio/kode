@@ -333,3 +333,9 @@ func (s *editSession) newPlaceholder(count *int, name func(n int) string) string
 		}
 	}
 }
+
+// moreArrives reports whether more input is buffered or arrives within
+// escWait. A lone Esc key has nothing after it.
+func (e *Editor) moreArrives() bool {
+	return e.bufIn.Buffered() > 0 || e.src.waitMore(e.escWait)
+}

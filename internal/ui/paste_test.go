@@ -107,6 +107,7 @@ func TestDialogOpenedInsideAPasteIsNotAnsweredByIt(t *testing.T) {
 		t.Run(strconv.Itoa(cut), func(t *testing.T) {
 			t.Parallel()
 			r := newFullscreenRig(t, 80, 24)
+			r.ed.escWait = time.Minute // the first cut leaves the ESC alone, which is no Esc key
 			r.waitScreen(t, "the box", shows("────"))
 			r.typeKeys(t, marked[:cut])
 			done := make(chan ApprovalResult, 1)
