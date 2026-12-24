@@ -2,6 +2,7 @@ package procgroup_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -71,6 +72,15 @@ func TestHelperProcess(t *testing.T) {
 		}
 		_, _ = fmt.Fprint(os.Stderr, "done")
 		os.Exit(0)
+	case "build":
+		// A long log with the reason for the failure at its end.
+		_, _ = fmt.Fprintln(os.Stdout, "first line")
+		for range procgroup.MaxOutputBytes>>20 + 2 {
+			_, _ = os.Stdout.Write(bytes.Repeat([]byte("log\n"), 1<<18))
+		}
+		_, _ = fmt.Fprintln(os.Stdout, "error: last line")
+		_, _ = fmt.Fprint(os.Stderr, "short")
+		os.Exit(1)
 	case "session":
 		sid, err := unix.Getsid(0)
 		_, _ = fmt.Fprintf(os.Stdout, "%d %d %v", sid, os.Getpid(), err)
@@ -291,6 +301,36 @@ func TestRunCapsCapturedOutput(t *testing.T) {
 	}
 	if string(res.Stderr) != "done" || res.ExitCode != 0 {
 		t.Errorf("Stderr = %q, ExitCode = %d; want the child to run to completion", res.Stderr, res.ExitCode)
+	}
+}
+
+// The end of a long build log says why it failed.
+func TestRunKeepsBothEndsOfLongOutput(t *testing.T) {
+	t.Parallel()
+	res, err := procgroup.Run(context.Background(), procgroup.Spec{
+		Path:     os.Args[0],
+		Args:     []string{"-test.run=^TestHelperProcess$"},
+		Env:      append(os.Environ(), "KODE_TEST_HELPER_MODE=build"),
+		KeepEnds: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(res.Stdout)
+	if !strings.HasPrefix(out, "first line\nlog\n") || !strings.HasSuffix(out, "log\nerror: last line\n") {
+		t.Errorf("output starts %.20q and ends %q", out, out[len(out)-20:])
+	}
+	written := len("first line\n") + (procgroup.MaxOutputBytes>>20+2)<<20 + len("error: last line\n")
+	var leftOut int
+	_, note, _ := strings.Cut(out, "\n[")
+	if _, err := fmt.Sscanf(note, "%d bytes left out]\n", &leftOut); err != nil || !res.Truncated {
+		t.Fatalf("no note of what is missing: %v, truncated %v", err, res.Truncated)
+	}
+	if kept := len(out) - len(fmt.Sprintf("\n[%d bytes left out]\n", leftOut)); kept+leftOut != written || len(out) >= procgroup.MaxOutputBytes || kept < 9<<20 {
+		t.Errorf("%d bytes kept and %d left out of %d", kept, leftOut, written)
+	}
+	if string(res.Stderr) != "short" || res.ExitCode != 1 {
+		t.Errorf("stderr %q, exit %d", res.Stderr, res.ExitCode)
 	}
 }
 

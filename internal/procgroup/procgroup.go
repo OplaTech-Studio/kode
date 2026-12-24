@@ -28,8 +28,15 @@ import (
 const defaultWaitDelay = 200 * time.Millisecond
 
 // MaxOutputBytes caps how much of each output stream Run keeps in memory.
-// ponytail: keeps the head only; keep a tail as well if build errors at the end get cut off.
 const MaxOutputBytes = 10 << 20
+
+// headOfEnds and tailOfEnds are how much Spec.KeepEnds keeps of the start and of
+// the end. With notes around them they stay below MaxOutputBytes, the size up to
+// which read_file opens the log they are saved to.
+const (
+	headOfEnds = 1 << 20
+	tailOfEnds = MaxOutputBytes - headOfEnds - 64<<10
+)
 
 // Spec describes a subprocess invocation. Stdin of a one-shot Run is /dev/null
 // unless Spec.Stdin is non-nil.
@@ -44,6 +51,10 @@ type Spec struct {
 	// sandbox, the sender included) writes the wrapped command's decimal exit
 	// status there first, and Run reports that status instead of the kill.
 	StatusFD bool
+	// KeepEnds keeps the start and the end of a stream of some MaxOutputBytes and
+	// more, with a line between them that says how much is missing, where
+	// otherwise the start alone stays: a failing build says why at the end.
+	KeepEnds bool
 	// ExtraFiles become the child's descriptors from fd 3 on (exec.Cmd
 	// semantics). procgroup owns them: the parent's copies are closed once the
 	// child has started or the launch failed. They cannot be combined with
@@ -60,21 +71,48 @@ type Result struct {
 	Truncated bool
 }
 
-// cappedBuffer keeps the first MaxOutputBytes written to it and drops the rest
-// while still accepting writes, so the child never blocks on a full pipe.
+// cappedBuffer keeps the first bytes written to it, up to limit, and with rest
+// the last ones after those. It drops the others while still accepting writes,
+// so the child never blocks on a full pipe.
 type cappedBuffer struct {
-	buf       bytes.Buffer
-	truncated bool
+	buf   bytes.Buffer
+	limit int
+	rest  *ringBuffer // nil keeps the start only
+	lost  bool
+}
+
+func newCappedBuffer(keepEnds bool) *cappedBuffer {
+	if keepEnds {
+		return &cappedBuffer{limit: headOfEnds, rest: newRingBuffer(tailOfEnds)}
+	}
+	return &cappedBuffer{limit: MaxOutputBytes}
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
 	n := len(p)
-	if room := MaxOutputBytes - c.buf.Len(); n > room {
-		c.truncated = true
-		p = p[:room]
+	room := min(n, c.limit-c.buf.Len())
+	c.buf.Write(p[:room])
+	switch {
+	case room == n:
+	case c.rest == nil:
+		c.lost = true
+	default:
+		_, _ = c.rest.Write(p[room:])
 	}
-	c.buf.Write(p)
 	return n, nil
+}
+
+// output returns what was kept, and whether some was dropped.
+func (c *cappedBuffer) output() ([]byte, bool) {
+	if c.rest == nil {
+		return c.buf.Bytes(), c.lost
+	}
+	end, _, dropped := c.rest.ReadSince(0)
+	if dropped > 0 {
+		_, _ = fmt.Fprintf(&c.buf, "\n[%d bytes left out]\n", dropped)
+	}
+	c.buf.Write(end)
+	return c.buf.Bytes(), dropped > 0
 }
 
 // Run executes spec to completion, capturing stdout, stderr, and exit status.
@@ -94,16 +132,12 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 		cmd.Stdin = bytes.NewReader(spec.Stdin)
 	}
 
-	var stdout, stderr cappedBuffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr := newCappedBuffer(spec.KeepEnds), newCappedBuffer(spec.KeepEnds)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
 	result := func(code int) Result {
-		return Result{
-			Stdout:    stdout.buf.Bytes(),
-			Stderr:    stderr.buf.Bytes(),
-			ExitCode:  code,
-			Truncated: stdout.truncated || stderr.truncated,
-		}
+		out, outCut := stdout.output()
+		errOut, errCut := stderr.output()
+		return Result{Stdout: out, Stderr: errOut, ExitCode: code, Truncated: outCut || errCut}
 	}
 
 	setGroupCancel(cmd)

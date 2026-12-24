@@ -477,6 +477,7 @@ func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy)
 		Dir:      spec.Dir,
 		Env:      env,
 		Stdin:    spec.Stdin,
+		KeepEnds: spec.KeepEnds,
 		StatusFD: !policy.AllowAttach,
 	}, nil
 }

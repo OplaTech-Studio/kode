@@ -55,7 +55,7 @@ func (t *shellTool) Spec() llm.ToolSpec {
     },
     "run_in_background": {
       "type": "boolean",
-      "description": "When true, start the command asynchronously in its own sandboxed process group and return its process id (for example 'bg_1') immediately; inspect output with bash_output and terminate with bash_kill."
+      "description": "Start it in the background and return its process id, such as 'bg_1', at once; read it with bash_output, stop it with bash_kill."
     }
   },
   "required": ["command"]
@@ -217,6 +217,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
+	spec.KeepEnds = true
 	out := executeShellSpec(runCtx, timeout, t.state.runner, spec, policy)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
@@ -286,6 +287,9 @@ func (r *Registry) RunUserCommand(ctx context.Context, cmd string) (UserCommand,
 	return (&shellTool{state: r.fsState}).runUser(ctx, cmd, r.truncator)
 }
 
+// outputCutNote follows output that was too long to keep in memory.
+var outputCutNote = fmt.Sprintf("over %d MiB of output: the middle is left out", procgroup.MaxOutputBytes>>20)
+
 func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator) (UserCommand, error) {
 	cmdStr = strings.TrimSpace(cmdStr)
 	if cmdStr == "" {
@@ -294,10 +298,11 @@ func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator
 	runCtx, cancel := context.WithTimeout(ctx, defaultShellTimeout)
 	defer cancel()
 	res, err := t.state.runner(runCtx, procgroup.Spec{
-		Path: procgroup.DefaultShell().Name,
-		Args: []string{"-c", cmdStr},
-		Dir:  t.state.ws.WorktreeRoot,
-		Env:  config.UserShellEnv(t.state.cfg),
+		Path:     procgroup.DefaultShell().Name,
+		Args:     []string{"-c", cmdStr},
+		Dir:      t.state.ws.WorktreeRoot,
+		Env:      config.UserShellEnv(t.state.cfg),
+		KeepEnds: true,
 	}, nil)
 
 	var notes []string
@@ -310,7 +315,7 @@ func (t *shellTool) runUser(ctx context.Context, cmdStr string, trunc *Truncator
 		return UserCommand{}, fmt.Errorf("run command: %w", err)
 	}
 	if res.Truncated {
-		notes = append(notes, fmt.Sprintf("stream capped at %d MiB by procgroup", procgroup.MaxOutputBytes>>20))
+		notes = append(notes, outputCutNote)
 	}
 	stderr := strings.TrimRight(string(res.Stderr), "\n")
 	for _, n := range notes {
@@ -426,7 +431,7 @@ func executeShellSpec(
 
 	statusNote := ""
 	if res.Truncated {
-		statusNote = fmt.Sprintf("stream capped at %d MiB by procgroup", procgroup.MaxOutputBytes>>20)
+		statusNote = outputCutNote
 	}
 	body := combineProcessStreams(res, statusNote)
 	if res.ExitCode != 0 {

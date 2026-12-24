@@ -148,14 +148,16 @@ func TestWrapSetsProjectTmpDirAsTMPDIR(t *testing.T) {
 		Path: "/bin/echo",
 		Args: []string{"ok"},
 		Env:  []string{"PATH=/usr/bin:/bin", "TMPDIR=/old/tmp"},
+
+		KeepEnds: true,
 	}
 
 	wrapped, err := sandbox.WrapForSeatbelt("/usr/bin/sandbox-exec", spec, pol)
 	if err != nil {
 		t.Fatalf("WrapForSeatbelt: %v", err)
 	}
-	if wrapped.Path != "/usr/bin/sandbox-exec" {
-		t.Errorf("wrapped.Path = %q", wrapped.Path)
+	if wrapped.Path != "/usr/bin/sandbox-exec" || !wrapped.KeepEnds {
+		t.Errorf("wrapped = %+v", wrapped)
 	}
 
 	foundTmp := false
