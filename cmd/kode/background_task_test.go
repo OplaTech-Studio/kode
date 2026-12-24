@@ -203,7 +203,7 @@ func TestBackgroundResultReachesTheRunningTurn(t *testing.T) {
 	send("start\r")
 	waitForAnswer(t, out, 1)
 	send("work on\r")
-	waitForOutput(t, out, "> work on")
+	waitForOutput(t, out, "Glob(") // the turn is past its first request
 	srv.release <- "the answer is 42"
 	waitForAnswer(t, out, 2)
 	end()
