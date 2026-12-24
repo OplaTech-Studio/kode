@@ -119,7 +119,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "esc", Does: "close the command menu, or leave bash mode"},
 	{Keys: "esc esc", Does: "rewind code and/or conversation (/rewind)"},
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
-	{Keys: "ctrl+o", Does: "sub-agent details: every tool call and the answer of the last sub-agents"},
+	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: their tool calls and answers"},
 	{Keys: "ctrl+t", Does: "todo list: show the session's tasks"},
 	{Keys: "/artifacts", Does: "plans and documents: c comment, a approve, ctrl+g open in $EDITOR (keys in /help)"},
 	{Keys: "ctrl+c", Does: "clear the input, or stop the running turn"},
@@ -130,7 +130,7 @@ var HelpKeys = []HelpKey{
 // row for a key HelpKeys already lists replaces that row.
 var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+l", Does: "redraw the screen"},
-	{Keys: "ctrl+o", Does: "sub-agent details: expand running sub-agents, or show the last ones"},
+	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: expand running ones, or show the last"},
 	{Keys: "ctrl+t", Does: "todo list: toggle the pinned task list"},
 	{Keys: "↑/↓", Does: "move in the command menu, edit queued messages, or browse input history"},
 	{Keys: "ctrl+x", Does: "send the oldest queued message into the running turn (or click send now)"},

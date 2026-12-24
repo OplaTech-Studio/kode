@@ -67,10 +67,12 @@ type Activity struct {
 	live     []*subRun
 	expanded bool
 
-	// histMu guards finished, the latest sub-agents that ended, which ctrl+o
-	// at the prompt prints without taking mu. A run is not changed once in it.
+	// histMu guards finished, the latest sub-agents that ended, and thoughts,
+	// what the model thought last, which ctrl+o at the prompt prints without
+	// taking mu. A run is not changed once in it.
 	histMu   sync.Mutex
 	finished []*subRun
+	thoughts []string
 
 	// todos holds the main agent's current checklist; pendingTodoText queues
 	// a changed classic checklist to print right under the active tool entry.
@@ -142,7 +144,7 @@ type stepLines struct {
 // when the output is not a terminal or colors are off. width reports the
 // terminal width (nil means 80 columns).
 func NewActivity(r *Renderer, animate bool, width func() int) *Activity {
-	return &Activity{
+	a := &Activity{
 		r:        r,
 		animate:  animate,
 		width:    width,
@@ -152,6 +154,8 @@ func NewActivity(r *Renderer, animate bool, width func() int) *Activity {
 		subs:     map[string]*subRun{},
 		byParent: map[callKey]*subRun{},
 	}
+	r.keepThought = a.keepThought
+	return a
 }
 
 // SetHeight tells the status zone the terminal height, so sub-agent blocks

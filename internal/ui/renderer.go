@@ -32,6 +32,9 @@ type Renderer struct {
 	links       *linker
 	// onStreamOutput runs right before a stream session writes its first bytes.
 	onStreamOutput func()
+	// keepThought takes the thinking a session shows only on ctrl+o; set by
+	// NewActivity.
+	keepThought func(text string)
 }
 
 // rowCounter counts the line breaks written through it. It also notes
@@ -1174,6 +1177,7 @@ func (r *Renderer) BeginStream() *StreamSession {
 	if r.interactive {
 		s.md = newMarkdownStream(out, r.styles, r.widthFn, r.links, nil)
 		s.md.onImageRows = r.rows.add
+		s.thought.keep = r.keepThought
 	}
 	return s
 }
@@ -1202,18 +1206,24 @@ type StreamSession struct {
 	md            *markdownStream
 	textBuf       utf8StreamSanitizer
 	reasoningBuf  utf8StreamSanitizer
+	thought       foldedThought
 	inReasoning   bool
 	wroteAnything bool
 	endedNewline  bool
 }
 
-// WriteReasoning streams incremental thinking/reasoning deltas in dim text.
+// WriteReasoning streams incremental thinking/reasoning deltas in dim text, or
+// collects them where ctrl+o can show them.
 func (s *StreamSession) WriteReasoning(delta string) error {
 	if delta == "" {
 		return nil
 	}
 	safe := s.reasoningBuf.Feed(delta, false)
 	if safe == "" {
+		return nil
+	}
+	if s.thought.keep != nil {
+		s.thought.add(safe)
 		return nil
 	}
 	s.inReasoning = true
@@ -1227,6 +1237,9 @@ func (s *StreamSession) WriteReasoning(delta string) error {
 func (s *StreamSession) WriteText(delta string) error {
 	if delta == "" {
 		return nil
+	}
+	if err := s.closeThought(); err != nil {
+		return err
 	}
 	if s.inReasoning {
 		if tail := s.reasoningBuf.Feed("", true); tail != "" {
@@ -1261,6 +1274,9 @@ func (s *StreamSession) WriteText(delta string) error {
 
 // Finish flushes any remaining buffered bytes and ensures a trailing newline.
 func (s *StreamSession) Finish() error {
+	if err := s.closeThought(); err != nil {
+		return err
+	}
 	if remReason := s.reasoningBuf.Feed("", true); remReason != "" {
 		s.wroteAnything = true
 		s.endedNewline = strings.HasSuffix(remReason, "\n")

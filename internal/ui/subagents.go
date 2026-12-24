@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -192,16 +193,18 @@ func (a *Activity) subEntry(run *subRun, expanded bool) string {
 	return b.String()
 }
 
-// detailsText is what ctrl+o prints when no sub-agent runs: every call and
-// the answer of the sub-agents that ended last.
+// detailsText is what ctrl+o prints when no sub-agent runs: what the model
+// thought last, and every call and the answer of the sub-agents that ended last.
 func (a *Activity) detailsText() string {
 	a.histMu.Lock()
 	runs := append([]*subRun(nil), a.finished...)
+	thoughts := slices.Clone(a.thoughts)
 	a.histMu.Unlock()
-	if len(runs) == 0 {
-		return a.r.styles.Dim("  no sub-agent has run in this session yet") + "\n"
+	if len(runs)+len(thoughts) == 0 {
+		return a.r.styles.Dim("  no thinking and no sub-agent in this session yet") + "\n"
 	}
 	var b strings.Builder
+	b.WriteString(a.thoughtText(thoughts))
 	for _, run := range runs {
 		b.WriteString(a.subEntry(run, true))
 	}

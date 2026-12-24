@@ -5,8 +5,9 @@ import (
 	"testing"
 )
 
-// A model that failed while it was thinking thinks again, on a line of its own.
-func TestThoughtsOfAFailedTryEndTheirLine(t *testing.T) {
+// Thinking shows as one line per try, a failed one included, and ctrl+o brings
+// back the text of both.
+func TestThinkingIsFoldedUntilCtrlO(t *testing.T) {
 	t.Parallel()
 	srv := newFakeSSEServer(t, func(turn, _ int) []string {
 		thought := `data: {"choices":[{"delta":{"reasoning_content":"let me see"}}]}`
@@ -19,8 +20,13 @@ func TestThoughtsOfAFailedTryEndTheirLine(t *testing.T) {
 	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
 	send("go\r")
 	waitForOutput(t, out, "the answer")
+	if got := out.String(); strings.Count(got, "thought for 0s (ctrl+o to show)") != 2 || strings.Contains(got, "let me see") {
+		t.Errorf("output = %q, want two lines about the thinking and not its text", got)
+	}
+	send("\x0f")
+	waitForOutput(t, out, "let me see")
 	end()
-	if got := out.String(); !strings.Contains(got, "\nlet me see\nlet me see\n") {
-		t.Errorf("output = %q", got)
+	if got := out.String(); strings.Count(got, "let me see") < 2 {
+		t.Errorf("output = %q, want the thinking of both tries", got)
 	}
 }
