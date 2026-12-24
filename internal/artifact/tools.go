@@ -1,6 +1,7 @@
 package artifact
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,8 +33,11 @@ const (
 // the session continues in; for a rejection, the reason.
 type Decision struct {
 	Outcome Outcome
-	Mode    agent.Mode
-	Reason  string
+	// Next tells the agent what to do about an approved plan when that is not to
+	// implement it.
+	Next   string
+	Mode   agent.Mode
+	Reason string
 }
 
 // PlanReviewer shows a submitted plan to the user and waits for a decision.
@@ -420,7 +424,7 @@ func (t *submitTool) decide(m Meta, dec Decision, open []Comment, auth *agent.Au
 			}
 		}
 		return tools.CallOutput{
-			Content: fmt.Sprintf("The user approved plan %q (revision %d). Permission mode is now %s. Implement the plan now.%s", m.Name, m.Revision, ModeLabel(mode), notes),
+			Content: fmt.Sprintf("The user approved plan %q (revision %d). Permission mode is now %s. %s%s", m.Name, m.Revision, ModeLabel(mode), cmp.Or(dec.Next, "Implement the plan now."), notes),
 			Summary: "approved · " + ModeLabel(mode),
 		}, StatusApproved
 	case OutcomeRejected:
@@ -434,13 +438,12 @@ func (t *submitTool) decide(m Meta, dec Decision, open []Comment, auth *agent.Au
 		return tools.CallOutput{Content: text + notes, Summary: sum}, StatusRejected
 	case OutcomeChangesRequested:
 		text := fmt.Sprintf("The user requested changes to plan %q (revision %d). Revise it with artifact_write (same name, a new revision) and call plan_submit again; stay in plan mode.", m.Name, m.Revision)
-		if strings.TrimSpace(dec.Reason) != "" {
-			text += " Note: " + strings.TrimSpace(dec.Reason)
+		sum := countComments(len(open))
+		if reason := strings.TrimSpace(dec.Reason); reason != "" {
+			text += " Note: " + reason
+			sum = ui.ClipOneLine(reason, 200)
 		}
-		return tools.CallOutput{
-			Content: text + notes,
-			Summary: "changes requested · " + countComments(len(open)),
-		}, StatusChangesRequested
+		return tools.CallOutput{Content: text + notes, Summary: "changes requested · " + sum}, StatusChangesRequested
 	}
 	return failure("plan_submit: the review ended without a decision"), ""
 }

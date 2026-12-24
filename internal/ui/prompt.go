@@ -273,6 +273,7 @@ type Prompter struct {
 	onWebGrant     func(ctx context.Context, req WebPrompt)
 	onMCPGrant     func(ctx context.Context, req MCPToolPrompt)
 	queueMu        sync.Mutex
+	asking         askingAgents
 }
 
 // NewPrompter constructs a Prompter sharing opts.Editor's input buffer when provided.
@@ -329,13 +330,38 @@ func CanAsk(ctx context.Context, who interface{ CanAnswer() bool }) bool {
 
 // begin takes the dialog queue, so dialogs from parallel agents show one at
 // a time and never interleave with status lines. The returned func gives it back.
-func (p *Prompter) begin() (release func()) {
+func (p *Prompter) begin(agentName string) (release func()) {
+	p.asking.add(agentName, 1)
 	p.queueMu.Lock()
 	hold := p.activity.hold()
 	return func() {
 		hold()
 		p.queueMu.Unlock()
+		p.asking.add(agentName, -1)
 	}
+}
+
+// askingAgents counts the permissions that agents have asked for and that the user
+// has not decided on, the one on the screen and those behind it.
+type askingAgents struct {
+	mu   sync.Mutex
+	open map[string]int
+}
+
+func (a *askingAgents) add(name string, n int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.open == nil {
+		a.open = map[string]int{}
+	}
+	a.open[name] += n
+}
+
+// Waits reports whether an agent waits for a permission.
+func (p *Prompter) Waits(agentName string) bool {
+	p.asking.mu.Lock()
+	defer p.asking.mu.Unlock()
+	return p.asking.open[agentName] > 0
 }
 
 // decide shows d and turns the answer into an ApprovalResult; the refusal
@@ -398,7 +424,7 @@ func (p *Prompter) ApproveEdit(ctx context.Context, req EditPrompt) (ApprovalRes
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	defer p.begin()()
+	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
 		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
 	}
@@ -469,7 +495,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	defer p.begin()()
+	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
 		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
 	}
@@ -536,7 +562,7 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 	if !CanAsk(ctx, p) {
 		return ReadDenied, nil
 	}
-	defer p.begin()()
+	defer p.begin(req.AgentName)()
 
 	options := appendGrant([]dialogOption{{label: "Yes, this file once", choice: ChoiceYes}},
 		"Yes, and allow reading "+req.Directory+" for this session")
@@ -563,7 +589,7 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	defer p.begin()()
+	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
 		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
 	}
@@ -617,7 +643,7 @@ func (p *Prompter) trust(ctx context.Context, d *approvalDialog) (bool, error) {
 	if !CanAsk(ctx, p) {
 		return false, nil
 	}
-	defer p.begin()()
+	defer p.begin("")()
 	if d.options == nil {
 		d.options = yesNoOptions()
 	}
@@ -721,7 +747,7 @@ func (p *Prompter) ApproveDebugStart(ctx context.Context, req DebugStartPrompt) 
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	defer p.begin()()
+	defer p.begin(req.AgentName)()
 
 	what, question := "Start debugger", "Do you want to launch this debug target?"
 	rows := []string{"target:  " + cmp.Or(strings.TrimSpace(req.Mode), "debug") + " " + strings.TrimSpace(req.Target)}
@@ -757,7 +783,7 @@ func (p *Prompter) ApproveDebugEval(ctx context.Context, req DebugEvalPrompt) (A
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	defer p.begin()()
+	defer p.begin(req.AgentName)()
 
 	what := "Evaluate in debugger"
 	question := "Do you want to evaluate this expression in the debugged process?"
@@ -897,7 +923,7 @@ func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (Appro
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	defer p.begin()()
+	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
 		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
 	}

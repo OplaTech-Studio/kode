@@ -46,7 +46,7 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 		var opts []dialogOption
 		question := "Comment on this document?"
 		if isPlan {
-			question = "Approve this plan?"
+			question = strings.TrimSpace("Approve this plan? " + info.Approving)
 			for i, c := range PlanModeChoices {
 				opts = append(opts, dialogOption{label: c.Label, choice: choicePlanMode + Choice(i)})
 			}
@@ -202,7 +202,7 @@ func (p *Prompter) ChoosePlanMode(ctx context.Context, name string) (mode string
 	if !p.CanAnswer() {
 		return "", false, nil
 	}
-	release := p.begin()
+	release := p.begin("")
 	defer release()
 	opts := make([]dialogOption, 0, len(PlanModeChoices)+1)
 	for i, c := range PlanModeChoices {

@@ -211,7 +211,7 @@ func (p *Prompter) ArtifactList(ctx context.Context, opts ArtifactListOptions) (
 	if !p.CanAnswer() {
 		return 0, 0, false, nil
 	}
-	release := p.begin()
+	release := p.begin("")
 	defer release()
 	return p.editor.runArtifactList(ctx, &artifactList{st: p.styles, opts: opts, cursor: max(0, opts.Cursor)})
 }
@@ -333,7 +333,7 @@ func (p *Prompter) HandOverTerminal(ctx context.Context, run func() error) error
 	if !p.CanAnswer() {
 		return errors.New("interactive terminal is unavailable")
 	}
-	release := p.begin()
+	release := p.begin("")
 	defer release()
 	return p.editor.runExternal(ctx, run)
 }

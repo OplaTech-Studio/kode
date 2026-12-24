@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // ArtifactInfo describes the artifact a viewer shows.
@@ -20,6 +21,8 @@ type ArtifactInfo struct {
 	Kind   string // plan, doc, media or ArtifactDiff
 	Status string // draft, submitted, approved, rejected, changes_requested
 	Reason string
+	// Approving tells what approving it does, when that is more than usual.
+	Approving string
 	// Revision is the latest revision.
 	Revision  int
 	UpdatedAt time.Time
@@ -134,7 +137,12 @@ func layoutArtifact(st Styles, text string, width int) (rows []string, rowUnit [
 		units = append(units, u)
 	}
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	for i := 0; i < len(lines); {
+	meta := textutil.FrontmatterLines(lines)
+	for i := range meta {
+		// As it is: as Markdown "*_test.go" would lose characters.
+		add(i+1, i+1, render("~~~~~~yaml\n"+lines[i]+"\n~~~~~~"), strings.TrimSpace(lines[i]) == "")
+	}
+	for i := meta; i < len(lines); {
 		line := lines[i]
 		trimmed := strings.TrimSpace(line)
 		switch {
@@ -907,6 +915,27 @@ func (v *artifactView) actionBar(w int) string {
 	return clipStyled(strings.Join(parts, st.Dim(" · ")), w)
 }
 
+// renderApprove offers the modes to continue in, below what approving does.
+func (v *artifactView) renderApprove(rule string, w int) []string {
+	st := v.st
+	rows := []string{rule}
+	if v.info.Approving != "" {
+		for _, ln := range wrapWords(TermSafe(v.info.Approving), max(10, w-2)) {
+			rows = append(rows, " "+ln)
+		}
+	}
+	rows = append(rows, " "+st.Bold("Approve this plan and continue with:"))
+	for i, c := range PlanModeChoices {
+		label := fmt.Sprintf("%d. %s", i+1, c.Label)
+		if i == v.pick {
+			rows = append(rows, "  "+st.Accent(dialogCursor(st)+label))
+		} else {
+			rows = append(rows, "    "+label)
+		}
+	}
+	return append(rows, st.Dim("  enter choose · esc back"))
+}
+
 func (v *artifactView) renderPanel(w int) []string {
 	st := v.st
 	rule := st.Dim(strings.Repeat("─", w))
@@ -970,16 +999,7 @@ func (v *artifactView) renderPanel(w int) []string {
 		}
 		return append(rows, st.Dim("  ↑/↓ choose · r resolve · e edit · d delete · esc close"))
 	case panelApprove:
-		rows := []string{rule, " " + st.Bold("Approve this plan and continue with:")}
-		for i, c := range PlanModeChoices {
-			label := fmt.Sprintf("%d. %s", i+1, c.Label)
-			if i == v.pick {
-				rows = append(rows, "  "+st.Accent(dialogCursor(st)+label))
-			} else {
-				rows = append(rows, "    "+label)
-			}
-		}
-		return append(rows, st.Dim("  enter choose · esc back"))
+		return v.renderApprove(rule, w)
 	case panelRevisions:
 		rows := []string{rule, " " + st.Bold("Revisions")}
 		n := v.info.Revision

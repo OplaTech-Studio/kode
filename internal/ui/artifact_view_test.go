@@ -383,6 +383,7 @@ func TestPlanSubmitOpensTheViewerInFullscreen(t *testing.T) {
 	r := newFullscreenRig(t, 90, 30)
 	_, _ = r.scr.Write([]byte("conversation so far\r\n"))
 	src := newFakeArtifact("plan", samplePlan)
+	src.info.Approving = "It starts a run."
 	type result struct {
 		dec ArtifactDecision
 		err error
@@ -402,6 +403,7 @@ func TestPlanSubmitOpensTheViewerInFullscreen(t *testing.T) {
 	r.waitScreen(t, "the marker", shows("[1]   3 "))
 	r.typeKeys(t, "a")
 	r.waitScreen(t, "the mode choice", shows("Yes, and run in auto mode"))
+	r.waitScreen(t, "what approving does", shows("It starts a run."))
 	r.typeKeys(t, "3")
 	select {
 	case res := <-done:
@@ -417,6 +419,7 @@ func TestPlanSubmitOpensTheViewerInFullscreen(t *testing.T) {
 func TestViewArtifactClassicPrintsLineNumbersAndAsks(t *testing.T) {
 	t.Parallel()
 	src := newFakeArtifact("plan", samplePlan)
+	src.info.Approving = "It starts a run."
 	// 4: add a comment on lines 5-6, then 2: approve in auto mode.
 	var out bytes.Buffer
 	ed := NewEditor(EditorOptions{In: &chunks{parts: []string{"4", "5-6\r", "keep it short\r", "2"}}, Out: &out, Styles: NewStyles(true), Terminal: screenTTY{cols: 80, rows: 40}})
@@ -430,7 +433,7 @@ func TestViewArtifactClassicPrintsLineNumbersAndAsks(t *testing.T) {
 		t.Fatalf("comments = %+v", got)
 	}
 	printed := out.String()
-	for _, want := range []string{"      5 • step one", "4. Add a comment (by line number)", "comment saved on lines 5-6", "Request changes (1 comment)"} {
+	for _, want := range []string{"      5 • step one", "Approve this plan? It starts a run.", "4. Add a comment (by line number)", "comment saved on lines 5-6", "Request changes (1 comment)"} {
 		if !strings.Contains(printed, want) {
 			t.Errorf("classic output lacks %q:\n%s", want, printed)
 		}
@@ -617,5 +620,30 @@ func TestArtifactListRowsActionsMediaAndPreview(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What the user approves is what kode reads: commands with stars and
+// underscores must not turn into Markdown.
+func TestFrontmatterIsShownAsItIs(t *testing.T) {
+	t.Parallel()
+	doc := "--- \ngoal: shop\ncommand: go vet *_test.go && ls __init__.py [a](b)\n\ntext: `x` ```\n---\n\n# Shop\n*so*\n"
+	rows, rowUnit, units := layoutArtifact(NewStyles(false), doc, 100)
+	for i, row := range rows {
+		rows[i] = promptSGR.ReplaceAllString(row, "")
+	}
+	want := []string{"---", "goal: shop", "command: go vet *_test.go && ls __init__.py [a](b)", "", "text: `x` ```", "---"}
+	for i, line := range want {
+		if got := strings.TrimSpace(rows[i]); got != line || units[rowUnit[i]].start != i+1 {
+			t.Errorf("row %d is %q from line %d, want %q", i, got, units[rowUnit[i]].start, line)
+		}
+	}
+	if last := strings.TrimSpace(rows[len(rows)-1]); last != "so" {
+		t.Errorf("the rest is no Markdown: %q", last)
+	}
+	for _, plain := range []string{"---\n\n*so*\n", "---", ""} {
+		if _, _, units := layoutArtifact(NewStyles(false), plain, 100); len(units) != len(strings.Split(strings.TrimSuffix(plain, "\n"), "\n")) {
+			t.Errorf("%q has %d units", plain, len(units))
+		}
 	}
 }

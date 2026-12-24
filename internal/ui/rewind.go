@@ -78,7 +78,7 @@ func (p *Prompter) PickRewindMode(ctx context.Context, turn RewindTurnSummary, t
 	if !p.CanAnswer() {
 		return RewindCancel, nil
 	}
-	defer p.begin()()
+	defer p.begin("")()
 
 	scopeParts := []string{}
 	if turnsRemoved > 0 {
@@ -124,7 +124,7 @@ func (p *Prompter) ConfirmRewind(ctx context.Context, req RewindConfirmPrompt) (
 	if !p.CanAnswer() {
 		return false, nil
 	}
-	defer p.begin()()
+	defer p.begin("")()
 
 	restorable, skipped := 0, 0
 	for _, f := range req.Files {
