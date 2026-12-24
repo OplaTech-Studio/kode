@@ -276,11 +276,9 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var canonTmp string
-	if strings.TrimSpace(policy.ProjectTmpDir) != "" {
-		if canonTmp, err = CanonicalPath(policy.ProjectTmpDir); err != nil {
-			return "", err
-		}
+	tmpDirs, err := canonicalPaths([]string{policy.ProjectTmpDir}) // none when it is not set
+	if err != nil {
+		return "", err
 	}
 
 	var b strings.Builder
@@ -304,10 +302,7 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 		}
 	}
 	var ancestors []string
-	for _, p := range slices.Concat(reWritable, readOnly, []string{canonTmp}) {
-		if p == "" {
-			continue
-		}
+	for _, p := range slices.Concat(reWritable, readOnly, tmpDirs) {
 		for _, a := range collectDeniedAncestors(p, canonDenies) {
 			if !slices.Contains(ancestors, a) {
 				ancestors = append(ancestors, a)
@@ -337,10 +332,15 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 			return "", err
 		}
 	}
-	if canonTmp != "" {
-		if err := writeSBPLRule(&b, "allow file-read* file-write*", "subpath", []string{canonTmp}); err != nil {
-			return "", err
-		}
+	if err := writeSBPLRule(&b, "allow file-read* file-write*", "subpath", tmpDirs); err != nil {
+		return "", err
+	}
+	// A subpath grant covers the directory itself. The next profile names it by
+	// path again, so a command that put a link in its place would open what the
+	// link leads to. Landlock needs no such rule: removing or creating an entry
+	// takes a right on the directory above it.
+	if err := writeSBPLRule(&b, "deny file-write-create file-write-unlink", "literal", slices.Concat(writable, tmpDirs)); err != nil {
+		return "", err
 	}
 
 	if policy.AllowLocalDebug {
