@@ -48,5 +48,5 @@ func withoutStopNotes(history []llm.Message) []llm.Message {
 
 func isStopNote(m llm.Message) bool {
 	text := strings.TrimSpace(m.Content)
-	return m.Role == llm.RoleAssistant && m.State == nil && (text == interruptedNote || text == declinedNote)
+	return m.Role == llm.RoleAssistant && m.State == nil && (text == interruptedNote || text == declinedNote || text == repeatedStepsNote)
 }

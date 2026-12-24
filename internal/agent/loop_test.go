@@ -1084,7 +1084,7 @@ func TestLoopTellsTheModelItsRealBudgetAtMilestones(t *testing.T) {
 			t.Parallel()
 			steps := make([]scriptedStep, tc.maxSteps)
 			for i := range steps {
-				steps[i] = toolResp(llm.ToolCall{ID: fmt.Sprintf("c%d", i+1), Name: "read_file", Arguments: `{}`})
+				steps[i] = toolResp(llm.ToolCall{ID: fmt.Sprintf("c%d", i+1), Name: "read_file", Arguments: fmt.Sprintf(`{"start_line":%d}`, i+1)})
 			}
 			exec := &fakeToolExecutor{tools: map[string]fakeTool{"read_file": okTool}}
 			sess, loop := newTestLoop(t, &scriptedLoopClient{steps: steps}, exec,
@@ -1262,4 +1262,53 @@ func TestBudgetNoteStatesTheProvidersContextUse(t *testing.T) {
 		}
 	}
 	t.Fatal("step 5 left no tool result")
+}
+
+// A model that repeats a call without getting anywhere is told so, and stopped
+// before it spends a fortune. Changing results, as of a poll, are progress.
+func TestRepeatedStepsAreNotedAndStopped(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, tool string
+		result     func(n int) string
+		asked      int // requests until the turn ends
+		noted      bool
+		end        string
+	}{
+		{"the same result", "read_file", func(int) string { return "same" }, 10, true, "gave the same result 10 times"},
+		{"new results", "read_file", func(n int) string { return fmt.Sprint(n) }, 15, false, "done"},
+		{"waiting for a command", "bash_output", func(int) string { return "still running" }, 15, true, "done"},
+		{"asking a server again", "bash", func(int) string { return "in_progress" }, 15, true, "done"},
+		{"pressing a key again", "browser_act", func(int) string { return "same page" }, 15, false, "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			n := 0
+			exec := &fakeToolExecutor{tools: map[string]fakeTool{tc.tool: {
+				spec: llm.ToolSpec{Name: tc.tool, Parameters: json.RawMessage(`{"type":"object"}`)},
+				fn: func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+					n++
+					return agent.ToolResult{Content: tc.result(n)}, nil
+				},
+			}}}
+			client := &scriptedLoopClient{}
+			for i := range 14 {
+				client.steps = append(client.steps, toolResp(llm.ToolCall{ID: fmt.Sprint("c", i), Name: tc.tool, Arguments: `{"path":"a"}`}))
+			}
+			client.steps = append(client.steps, textResp("done"))
+			sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{MaxSteps: 40})
+			out, err := loop.RunTurn(context.Background(), "go", agent.TurnHooks{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(client.reqs) != tc.asked || !strings.Contains(out.FinalMessage.Content, tc.end) {
+				t.Errorf("%d requests, ended with %q; want %d and %q", len(client.reqs), out.FinalMessage.Content, tc.asked, tc.end)
+			}
+			hist := sess.History()
+			assertValidHistory(t, hist)
+			if strings.Contains(hist[4].Content, "times in a row") || strings.Contains(hist[6].Content, "3 times in a row") != tc.noted {
+				t.Errorf("notes after the second and third call: %q, %q", hist[4].Content, hist[6].Content)
+			}
+		})
+	}
 }

@@ -660,11 +660,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		last.Content += "\n\n" + effectivePrompt
 		last.Images = append(last.Images, images...)
 	} else {
-		workHistory = append(workHistory, llm.Message{
-			Role:    llm.RoleUser,
-			Content: effectivePrompt,
-			Images:  slices.Clone(images),
-		})
+		workHistory = append(workHistory, llm.Message{Role: llm.RoleUser, Content: effectivePrompt, Images: slices.Clone(images)})
 	}
 	l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
 
@@ -764,15 +760,17 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		toolImages := takeImages(toolMsgs)
 		workHistory = append(workHistory, assistantMsg)
 		workHistory = append(workHistory, toolMsgs...)
-		if batchErr == nil && action == batchContinue { // after the appends: the provider's token count includes the reply
-			workHistory[len(workHistory)-1].Content += l.stepNote(step, spend.sent, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
-		}
 		if batchErr != nil {
 			return fail(batchErr)
 		}
-		if action == batchStopWithoutFeedback {
-			out.StoppedByUser = true
-			return finish(llm.Message{Role: llm.RoleAssistant, Content: declinedNote}, declinedNote, nil)
+		if action == batchContinue { // after the appends: the provider's token count includes the reply
+			note, stuck := spend.repeated.add(assistantMsg.ToolCalls, toolMsgs)
+			workHistory[len(workHistory)-1].Content += note + l.stepNote(step, spend.sent, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
+			action = stuck
+		}
+		if note := action.endNote(); note != "" {
+			out.StoppedByUser = action == batchStopWithoutFeedback
+			return finish(llm.Message{Role: llm.RoleAssistant, Content: note}, note, nil)
 		}
 		if execCtx.Err() != nil {
 			continue
@@ -1017,7 +1015,21 @@ type batchContinuation uint8
 const (
 	batchContinue batchContinuation = iota
 	batchStopWithoutFeedback
+	batchRepeated
 )
+
+// endNote closes a turn that a batch of calls ended, and is "" for one that
+// goes on.
+func (b batchContinuation) endNote() string {
+	switch b {
+	case batchStopWithoutFeedback:
+		return declinedNote
+	case batchRepeated:
+		return repeatedStepsNote
+	default:
+		return ""
+	}
+}
 
 // isSubagentCall reports whether a call starts a sub-agent: task, and
 // explore_codebase, which is read-only but still runs a model loop.
