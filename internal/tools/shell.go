@@ -80,43 +80,51 @@ func (t *shellTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskExecShell, "bash: " + cmd
 }
 
+// shellCall is a bash call the rules do not refuse. Its plan may still ask.
+type shellCall struct {
+	args shellArgs
+	ac   AgentContext
+	plan agent.ShellPlan
+}
+
+func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellCall, denied *CallOutput) {
+	if call.args, denied = decodeStrictToolArgs[shellArgs](raw, "bash"); denied != nil {
+		return call, denied
+	}
+	call.args.Command = strings.TrimSpace(call.args.Command)
+	call.ac = AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	switch {
+	case call.args.TimeoutMs < 0:
+		return call, &CallOutput{Content: "bash: timeout_ms must not be negative", Summary: "invalid timeout", IsError: true}
+	case call.args.Command == "":
+		return call, &CallOutput{Content: "bash: command is required", IsError: true}
+	case call.ac.Authorizer == nil:
+		return call, &CallOutput{Content: "bash: permission authorizer is not configured", IsError: true}
+	case call.args.RunInBackground && call.ac.Authorizer.Mode() == agent.ModePlan:
+		return call, &CallOutput{Content: "background processes are blocked in plan/read-only mode", Summary: "denied", IsError: true}
+	}
+	if call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command); call.plan.Decision == agent.DecisionDeny {
+		return call, &CallOutput{Content: "command denied by policy: " + call.plan.Reason, Summary: "denied", IsError: true}
+	}
+	return call, nil
+}
+
+// Deny implements Denier.
+func (t *shellTool) Deny(ctx context.Context, raw json.RawMessage) *CallOutput {
+	_, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-
-	args, argErr := decodeStrictToolArgs[shellArgs](raw, "bash")
-	if argErr != nil {
-		return *argErr, nil
+	call, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
-	if args.TimeoutMs < 0 {
-		return CallOutput{Content: "bash: timeout_ms must not be negative", Summary: "invalid timeout", IsError: true}, nil
-	}
-	cmdStr := strings.TrimSpace(args.Command)
-	if cmdStr == "" {
-		return CallOutput{Content: "bash: command is required", IsError: true}, nil
-	}
-
-	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	if ac.Authorizer == nil {
-		return CallOutput{Content: "bash: permission authorizer is not configured", IsError: true}, nil
-	}
-	if args.RunInBackground && ac.Authorizer.Mode() == agent.ModePlan {
-		return CallOutput{
-			Content: "background processes are blocked in plan/read-only mode",
-			Summary: "denied",
-			IsError: true,
-		}, nil
-	}
-
-	plan := ac.Authorizer.EvaluateShell(cmdStr)
-	if plan.Decision == agent.DecisionDeny {
-		return CallOutput{
-			Content: "command denied by policy: " + plan.Reason,
-			Summary: "denied",
-			IsError: true,
-		}, nil
-	}
+	args, ac, plan := call.args, call.ac, call.plan
+	cmdStr := args.Command
 	if args.RunInBackground && t.state.bg.AtCapacity() {
 		return backgroundCapacityError(), nil
 	}

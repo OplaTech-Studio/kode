@@ -75,6 +75,41 @@ func (m *Manager) validateTargetURL(ctx context.Context, rawURL string) (*url.UR
 	return httpclient.ValidateWebTargetURL(ctx, rawURL, allowPriv, allowPriv, m.opts.LookupAddr)
 }
 
+// refusedAddress says why an address may not be opened, whatever the user would
+// answer, or nil. It looks nothing up, so no request leaves for a denied domain.
+func (m *Manager) refusedAddress(ac tools.AgentContext, toolName, rawURL string) error {
+	allowPriv := m.opts.Config.Web.AllowPrivate
+	target, err := httpclient.ParseWebTargetURL(rawURL, allowPriv, allowPriv)
+	if err != nil {
+		return err
+	}
+	_, _, _, err = judgeDomain(ac, toolName, target)
+	return err
+}
+
+// judgeDomain is what the mode and the rules say about the domain of target. A
+// denied one is an error.
+func judgeDomain(ac tools.AgentContext, toolName string, target *url.URL) (domain string, dec agent.Decision, reason string, err error) {
+	refuse := func(reason string) (string, agent.Decision, string, error) {
+		return "", agent.DecisionDeny, "", &policyDeniedError{reason: reason}
+	}
+	switch {
+	case target == nil:
+		return refuse("missing target URL")
+	case ac.Authorizer == nil:
+		return refuse("permission authorizer is not configured")
+	case ac.Authorizer.Mode() == agent.ModePlan:
+		return refuse(toolName + " is blocked in plan/read-only mode")
+	}
+	if domain, err = config.NormalizeDomain(target.Hostname()); err != nil {
+		return refuse(err.Error())
+	}
+	if dec, reason = ac.Authorizer.EvaluateDomain(domain); dec == agent.DecisionDeny {
+		return refuse(reason)
+	}
+	return domain, dec, reason, nil
+}
+
 func (m *Manager) authorizeDomain(
 	ctx context.Context,
 	ac tools.AgentContext,
@@ -84,21 +119,10 @@ func (m *Manager) authorizeDomain(
 	interactive bool,
 	hookAsk string,
 ) error {
-	if target == nil {
-		return &policyDeniedError{reason: "missing target URL"}
-	}
-	if ac.Authorizer == nil {
-		return &policyDeniedError{reason: "permission authorizer is not configured"}
-	}
-	if ac.Authorizer.Mode() == agent.ModePlan {
-		return &policyDeniedError{reason: toolName + " is blocked in plan/read-only mode"}
-	}
-
-	domain, err := config.NormalizeDomain(target.Hostname())
+	domain, dec, reason, err := judgeDomain(ac, toolName, target)
 	if err != nil {
-		return &policyDeniedError{reason: err.Error()}
+		return err
 	}
-	dec, reason := ac.Authorizer.EvaluateDomain(domain)
 	if dec == agent.DecisionAsk && m.sessionApproved(domain) {
 		// One approval covers the page's later requests to the same domain
 		// until browser_close, instead of a prompt per subresource.
@@ -109,8 +133,6 @@ func (m *Manager) authorizeDomain(
 	// domain; a Recheck never approves it and only the policy part persists.
 	policyAsks := dec == agent.DecisionAsk
 	switch {
-	case dec == agent.DecisionDeny:
-		return &policyDeniedError{reason: reason}
 	case dec == agent.DecisionAllow && hookAsk == "":
 		return nil
 	case dec == agent.DecisionAllow:

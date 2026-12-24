@@ -32,15 +32,26 @@ func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 		return nil, errors.New("browser tools require a manager")
 	}
 	return []tools.Tool{
-		&openTool{mgr: p.mgr},
-		&snapshotTool{mgr: p.mgr},
-		&clickTool{mgr: p.mgr},
-		&typeTool{mgr: p.mgr},
-		&actTool{mgr: p.mgr},
-		&screenshotTool{mgr: p.mgr},
-		&consoleTool{mgr: p.mgr},
-		&closeTool{mgr: p.mgr},
+		&openTool{gate{p.mgr, "browser_open"}},
+		&snapshotTool{gate{p.mgr, "browser_snapshot"}},
+		&clickTool{gate{p.mgr, "browser_click"}},
+		&typeTool{gate{p.mgr, "browser_type"}},
+		&actTool{gate{p.mgr, "browser_act"}},
+		&screenshotTool{gate{p.mgr, "browser_screenshot"}},
+		&consoleTool{gate{p.mgr, "browser_console"}},
+		&closeTool{gate{p.mgr, "browser_close"}},
 	}, nil
+}
+
+// gate refuses a tool in the modes that have no browser.
+type gate struct {
+	mgr  *Manager
+	name string
+}
+
+// Deny implements tools.Denier.
+func (g gate) Deny(ctx context.Context, _ json.RawMessage) *tools.CallOutput {
+	return g.mgr.checkModeAllowed(tools.AgentFromContext(ctx, g.mgr.opts.Authorizer, nil), g.name)
 }
 
 type openArgs struct {
@@ -48,7 +59,7 @@ type openArgs struct {
 	NewTab bool   `json:"new_tab,omitempty"`
 }
 
-type openTool struct{ mgr *Manager }
+type openTool struct{ gate }
 
 func (*openTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -78,20 +89,39 @@ func (*openTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskExecShell, "browser_open: " + safe
 }
 
-func (t *openTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
-	args, argErr := decodeStrictArgs[openArgs](raw, "browser_open")
-	if argErr != nil {
-		return *argErr, nil
+func (t *openTool) check(ctx context.Context, raw json.RawMessage) (args openArgs, ac tools.AgentContext, denied *tools.CallOutput) {
+	ac = tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil)
+	if denied = t.gate.Deny(ctx, raw); denied != nil {
+		return args, ac, denied
 	}
-	urlStr := strings.TrimSpace(args.URL)
-	if urlStr == "" {
-		return tools.CallOutput{Content: "browser_open: url is required", Summary: "missing url", IsError: true}, nil
+	if args, denied = decodeStrictArgs[openArgs](raw, t.name); denied != nil {
+		return args, ac, denied
 	}
-	ac := tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil)
-	return t.mgr.Open(ctx, ac, urlStr, args.NewTab)
+	if args.URL = strings.TrimSpace(args.URL); args.URL == "" {
+		return args, ac, &tools.CallOutput{Content: "browser_open: url is required", Summary: "missing url", IsError: true}
+	}
+	if err := t.mgr.refusedAddress(ac, t.name, args.URL); err != nil {
+		out, _ := blockedResult(ctx, t.name, "browser_open blocked", err)
+		return args, ac, &out
+	}
+	return args, ac, nil
 }
 
-type snapshotTool struct{ mgr *Manager }
+// Deny implements tools.Denier.
+func (t *openTool) Deny(ctx context.Context, raw json.RawMessage) *tools.CallOutput {
+	_, _, denied := t.check(ctx, raw)
+	return denied
+}
+
+func (t *openTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
+	args, ac, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
+	}
+	return t.mgr.Open(ctx, ac, args.URL, args.NewTab)
+}
+
+type snapshotTool struct{ gate }
 
 func (*snapshotTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -117,7 +147,7 @@ type clickArgs struct {
 	Ref string `json:"ref"`
 }
 
-type clickTool struct{ mgr *Manager }
+type clickTool struct{ gate }
 
 func (*clickTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -161,7 +191,7 @@ type typeArgs struct {
 	Submit bool   `json:"submit,omitempty"`
 }
 
-type typeTool struct{ mgr *Manager }
+type typeTool struct{ gate }
 
 func (*typeTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -208,7 +238,7 @@ func (t *typeTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Call
 	return t.mgr.Type(ctx, ac, args.Ref, args.Text, args.Submit)
 }
 
-type actTool struct{ mgr *Manager }
+type actTool struct{ gate }
 
 func (*actTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -251,7 +281,7 @@ func (t *actTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallO
 	return t.mgr.Act(ctx, tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil), args)
 }
 
-type screenshotTool struct{ mgr *Manager }
+type screenshotTool struct{ gate }
 
 func (*screenshotTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -273,7 +303,7 @@ func (t *screenshotTool) Execute(ctx context.Context, raw json.RawMessage) (tool
 	return t.mgr.Screenshot(ctx, ac)
 }
 
-type consoleTool struct{ mgr *Manager }
+type consoleTool struct{ gate }
 
 func (*consoleTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -297,7 +327,7 @@ func (t *consoleTool) Execute(ctx context.Context, raw json.RawMessage) (tools.C
 	return t.mgr.Console(ctx, tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil), args.Request)
 }
 
-type closeTool struct{ mgr *Manager }
+type closeTool struct{ gate }
 
 func (*closeTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{

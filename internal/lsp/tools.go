@@ -78,6 +78,19 @@ func (t *lspQueryTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskReadOnly, fmt.Sprintf("lsp_query %s %s", action, target)
 }
 
+// Deny implements tools.Denier.
+func (t *lspQueryTool) Deny(ctx context.Context, raw json.RawMessage) *tools.CallOutput {
+	args, denied := decodeLSPArgs(raw)
+	if denied != nil || t.mgr == nil {
+		return denied
+	}
+	if _, _, err := t.mgr.readable(args.Path, tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer); err != nil {
+		out := formatLSPError(err)
+		return &out
+	}
+	return nil
+}
+
 func (t *lspQueryTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
@@ -146,17 +159,35 @@ func (t *lspEditTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskEditFile, strings.TrimSpace(fmt.Sprintf("%s %s %s:%d %s%s", lspEditName, a.Action, a.Path, a.Line, a.NewName, a.Title))
 }
 
+func (t *lspEditTool) check(ctx context.Context, raw json.RawMessage) (args lspEditArgs, auth *agent.Authorizer, denied *tools.CallOutput) {
+	auth = tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return args, auth, &tools.CallOutput{Content: fmt.Sprintf("invalid %s arguments: %v", lspEditName, err), IsError: true}
+	}
+	if auth != nil && auth.CheckEdit(args.Path) == agent.DecisionDeny {
+		return args, auth, &tools.CallOutput{Content: "file changes are blocked in plan/read-only mode", IsError: true}
+	}
+	if t.mgr != nil {
+		if _, _, err := t.mgr.readable(args.Path, auth); err != nil {
+			return args, auth, &tools.CallOutput{Content: lspEditName + " failed: " + err.Error(), IsError: true}
+		}
+	}
+	return args, auth, nil
+}
+
+// Deny implements tools.Denier.
+func (t *lspEditTool) Deny(ctx context.Context, raw json.RawMessage) *tools.CallOutput {
+	_, _, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *lspEditTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
 	}
-	var args lspEditArgs
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return tools.CallOutput{Content: fmt.Sprintf("invalid %s arguments: %v", lspEditName, err), IsError: true}, nil
-	}
-	auth := tools.AgentFromContext(ctx, t.authorizer, nil).Authorizer
-	if auth != nil && auth.CheckEdit(args.Path) == agent.DecisionDeny {
-		return tools.CallOutput{Content: "file changes are blocked in plan/read-only mode", IsError: true}, nil
+	args, auth, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
 	changes, err := t.mgr.Edits(ctx, EditRequest{
 		QueryRequest: QueryRequest{

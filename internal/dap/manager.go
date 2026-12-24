@@ -1245,14 +1245,13 @@ func (m *Manager) resolveTargetPath(ctx context.Context, rawTarget string) (relO
 		return "", "", errors.New("access to protected path (~/.kode or outside workspace) is blocked")
 	}
 
-	if _, statErr := m.wsRoot.Stat(cleaned); statErr != nil {
-		return "", "", fmt.Errorf("workspace target %s: %w", ui.TermSafe(slash), statErr)
-	}
-	ac := m.agentContext(ctx)
-	if ac.Authorizer != nil {
-		if dec, reason := ac.Authorizer.CheckRead(slash); dec == agent.DecisionDeny {
+	if ac := m.agentContext(ctx); ac.Authorizer != nil {
+		if dec, reason := ac.Authorizer.CheckReadThroughLinks(m.canonWorktree, slash); dec == agent.DecisionDeny {
 			return "", "", errors.New(ui.TermSafe(reason))
 		}
+	}
+	if _, statErr := m.wsRoot.Stat(cleaned); statErr != nil {
+		return "", "", fmt.Errorf("workspace target %s: %w", ui.TermSafe(slash), statErr)
 	}
 	return cleaned, slash, nil
 }

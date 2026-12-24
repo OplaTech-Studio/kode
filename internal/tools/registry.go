@@ -467,7 +467,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 
 	// 1. Evaluate non-interactive deny rules BEFORE PreToolUse: a hook can never
 	// widen permissions or override a deny rule.
-	if denied := checkPreHookDeny(ctx, r.fsState, name, args); denied != nil {
+	if denied := denial(ctx, t, args); denied != nil {
 		return *denied, nil
 	}
 
@@ -503,7 +503,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 		// Re-validate and re-check deny rules on updated_input immediately;
 		// t.Execute will also re-evaluate Authorizer and show the updated
 		// arguments in any approval dialog.
-		if denied := checkPreHookDeny(ctx, r.fsState, name, args); denied != nil {
+		if denied := denial(ctx, t, args); denied != nil {
 			return markRewritten(*denied), nil
 		}
 	}

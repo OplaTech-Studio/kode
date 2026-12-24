@@ -85,25 +85,60 @@ func (*webFetchTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskReadOnly, "web_fetch: " + safeURL
 }
 
+func (t *webFetchTool) check(ctx context.Context, raw json.RawMessage) (args webFetchArgs, ac AgentContext, denied *CallOutput) {
+	ac = AgentFromContext(ctx, t.st.defaultAuth, t.st.defaultTracker)
+	if args, denied = decodeStrictToolArgs[webFetchArgs](raw, "web_fetch"); denied != nil {
+		denied.Summary = "invalid arguments"
+		return args, ac, denied
+	}
+	if args.URL = strings.TrimSpace(args.URL); args.URL == "" {
+		return args, ac, &CallOutput{Content: "web_fetch: url is required", Summary: "missing url", IsError: true}
+	}
+	return args, ac, deniedAddress(ac, "web_fetch", args.URL)
+}
+
+// Deny implements Denier.
+func (t *webFetchTool) Deny(ctx context.Context, raw json.RawMessage) *CallOutput {
+	_, _, denied := t.check(ctx, raw)
+	return denied
+}
+
+// deniedAddress refuses an address by the rules for its domain, without looking
+// it up. What else is wrong with it shows when it is fetched.
+func deniedAddress(ac AgentContext, toolName, rawURL string) *CallOutput {
+	if ac.Authorizer == nil {
+		return &CallOutput{Content: toolName + ": permission authorizer is not configured", Summary: "no authorizer", IsError: true}
+	}
+	u, err := url.Parse(rawURL)
+	switch {
+	case err != nil:
+		return nil
+	case u.User != nil:
+		return &CallOutput{Content: toolName + ": credentials in URL are not allowed", Summary: "credentials refused", IsError: true}
+	case u.Hostname() == "":
+		return nil
+	}
+	domain, err := config.NormalizeDomain(u.Hostname())
+	reason := ""
+	if err != nil {
+		reason = err.Error()
+	} else if dec, why := ac.Authorizer.EvaluateDomain(domain); dec == agent.DecisionDeny {
+		reason = why
+	} else {
+		return nil
+	}
+	return &CallOutput{Content: toolName + " denied by policy: " + ui.ClipOneLine(reason, 200), Summary: "denied", IsError: true}
+}
+
 func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-
-	args, argErr := decodeStrictToolArgs[webFetchArgs](raw, "web_fetch")
-	if argErr != nil {
-		argErr.Summary = "invalid arguments"
-		return *argErr, nil
+	args, ac, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
-	rawURL := strings.TrimSpace(args.URL)
-	if rawURL == "" {
-		return CallOutput{Content: "web_fetch: url is required", Summary: "missing url", IsError: true}, nil
-	}
-
-	ac := AgentFromContext(ctx, t.st.defaultAuth, t.st.defaultTracker)
-	if ac.Authorizer == nil {
-		return CallOutput{Content: "web_fetch: permission authorizer is not configured", Summary: "no authorizer", IsError: true}, nil
-	}
+	rawURL := args.URL
 
 	safeInputURL := httpclient.RedactURL(rawURL)
 	log := logging.FromContext(ctx)

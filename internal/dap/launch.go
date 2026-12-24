@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -32,27 +33,16 @@ type opening struct {
 // syncs queued breakpoints, sends configurationDone, and waits for the first
 // breakpoint stop or program exit.
 func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput, error) {
-	if denied := m.refusal(ctx, "debug_start"); denied != nil {
+	plan, denied, err := m.planStart(ctx, req)
+	if err != nil {
+		return startRefused(err)
+	}
+	if denied != nil {
 		return *denied, nil
 	}
-	mode, rawTarget, err := validateStartTargetFields(req)
-	if err != nil {
-		return startRefused(err)
-	}
-	relOS, slashRel, err := m.resolveTargetPath(ctx, rawTarget)
-	if err != nil {
-		return startRefused(err)
-	}
-	specs, err := m.adaptersFor(relOS, slashRel)
-	if err != nil {
-		return startRefused(err)
-	}
+	mode, slashRel, shellPlan := plan.mode, plan.target, plan.shell
 	ac := m.agentContext(ctx)
-	shellPlan, denyOut := evaluateStartPolicy("debug_start", ac.Authorizer, specs[0], mode, slashRel, req.Args)
-	if denyOut != nil {
-		return *denyOut, nil
-	}
-	resolved, err := m.installedAdapter(specs)
+	resolved, err := m.installedAdapter(plan.adapters)
 	if err != nil {
 		return startRefused(err)
 	}
@@ -84,6 +74,46 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (tools.CallOutput
 		label: fmt.Sprintf("launched %s %s", mode, slashRel),
 		mode:  mode, target: slashRel, targetArgs: slices.Clone(req.Args), binary: binary,
 	})
+}
+
+// startPlan is a debug_start that no rule refuses. Its shell plan may still ask.
+type startPlan struct {
+	mode, target string
+	adapters     []AdapterSpec
+	shell        agent.ShellPlan
+}
+
+// planStart returns the refusal of a rule in denied, and in err what else is
+// wrong with the call.
+func (m *Manager) planStart(ctx context.Context, req StartRequest) (plan startPlan, denied *tools.CallOutput, err error) {
+	if denied = m.refusal(ctx, "debug_start"); denied != nil {
+		return plan, denied, nil
+	}
+	mode, rawTarget, err := validateStartTargetFields(req)
+	if err != nil {
+		return plan, nil, err
+	}
+	// A rule for the debugger covers every language, and a target may be written
+	// in it as it is in the call.
+	auth := m.agentContext(ctx).Authorizer
+	typed, err := tools.ShellCommandLine([]string{"dlv", mode, rawTarget})
+	if err != nil {
+		return plan, nil, err
+	}
+	if judged := auth.EvaluateShell(typed); judged.Decision == agent.DecisionDeny {
+		return plan, refusedByPolicy("debug_start", judged), nil
+	}
+	plan.mode = mode
+	relOS, slashRel, err := m.resolveTargetPath(ctx, rawTarget)
+	if err != nil {
+		return plan, nil, err
+	}
+	plan.target = slashRel
+	if plan.adapters, err = m.adaptersFor(relOS, slashRel); err != nil {
+		return plan, nil, err
+	}
+	plan.shell, denied = evaluateStartPolicy("debug_start", auth, plan.adapters[0], mode, slashRel, req.Args)
+	return plan, denied, nil
 }
 
 func startRefused(err error) (tools.CallOutput, error) {

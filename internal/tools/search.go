@@ -86,25 +86,33 @@ func (t *globTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskReadOnly, "glob " + strings.TrimSpace(a.Pattern)
 }
 
+func (t *globTool) check(ctx context.Context, raw json.RawMessage) (args globArgs, pattern, startDir string, denied *CallOutput) {
+	if args, denied = decodeToolArgs[globArgs](raw, "glob"); denied != nil {
+		return args, "", "", denied
+	}
+	if pattern, denied = t.state.searchGlob("glob pattern", args.Pattern); denied != nil {
+		return args, "", "", denied
+	}
+	if pattern == "" {
+		return args, "", "", &CallOutput{Content: "glob: pattern is required", IsError: true}
+	}
+	startDir, denied = t.state.searchStart(ctx, "glob", args.Path)
+	return args, pattern, startDir, denied
+}
+
+// Deny implements Denier.
+func (t *globTool) Deny(ctx context.Context, raw json.RawMessage) *CallOutput {
+	_, _, _, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *globTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-	args, argErr := decodeToolArgs[globArgs](raw, "glob")
-	if argErr != nil {
-		return *argErr, nil
-	}
-	pattern, refused := t.state.searchGlob("glob pattern", args.Pattern)
-	if refused != nil {
-		return *refused, nil
-	}
-	if pattern == "" {
-		return CallOutput{Content: "glob: pattern is required", IsError: true}, nil
-	}
-
-	startDir, pathErr := t.state.searchStart(ctx, "glob", args.Path)
-	if pathErr != nil {
-		return *pathErr, nil
+	args, pattern, startDir, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
 
 	// Files git ignores, such as installed packages, would push the rest out of
@@ -200,31 +208,37 @@ func (t *grepTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskReadOnly, "grep " + strings.TrimSpace(a.Pattern)
 }
 
+func (t *grepTool) check(ctx context.Context, raw json.RawMessage) (args grepArgs, includeGlob, subPath string, denied *CallOutput) {
+	if args, denied = decodeToolArgs[grepArgs](raw, "grep"); denied != nil {
+		return args, "", "", denied
+	}
+	if args.Pattern == "" {
+		return args, "", "", &CallOutput{Content: "grep: pattern is required", IsError: true}
+	}
+	if includeGlob, denied = t.state.searchGlob("grep include", args.Include); denied != nil {
+		return args, "", "", denied
+	}
+	subPath, denied = t.state.searchStart(ctx, "grep", args.Path)
+	return args, includeGlob, subPath, denied
+}
+
+// Deny implements Denier.
+func (t *grepTool) Deny(ctx context.Context, raw json.RawMessage) *CallOutput {
+	_, _, _, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *grepTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-	args, argErr := decodeToolArgs[grepArgs](raw, "grep")
-	if argErr != nil {
-		return *argErr, nil
+	args, includeGlob, subPath, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
-	if args.Pattern == "" {
-		return CallOutput{Content: "grep: pattern is required", IsError: true}, nil
-	}
-
 	re, reErr := compileGrepRegex(args.Pattern, args.CaseInsensitive)
 	if reErr != nil {
 		return *reErr, nil
-	}
-
-	includeGlob, refused := t.state.searchGlob("grep include", args.Include)
-	if refused != nil {
-		return *refused, nil
-	}
-
-	subPath, pathErr := t.state.searchStart(ctx, "grep", args.Path)
-	if pathErr != nil {
-		return *pathErr, nil
 	}
 
 	walked, named, failure := t.grepTargets(ctx, subPath)
@@ -378,12 +392,15 @@ func (s *sharedFSState) searchStart(ctx context.Context, toolName, raw string) (
 	if denied != nil {
 		return "", denied
 	}
+	named := start
 	if target, ok := s.fileName(loc.Abs); ok {
 		start = target
 	}
 	auth := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker).Authorizer
-	if dec, reason := auth.CheckRead(filepath.ToSlash(start)); dec == agent.DecisionDeny {
-		return "", &CallOutput{Content: toolName + ": " + reason, IsError: true}
+	for _, name := range []string{named, start} { // a rule may name the link or where it leads
+		if dec, reason := auth.CheckRead(filepath.ToSlash(name)); dec == agent.DecisionDeny {
+			return "", &CallOutput{Content: toolName + ": " + reason, IsError: true}
+		}
 	}
 	return start, nil
 }

@@ -81,26 +81,49 @@ func (t *readFileTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskReadOnly, "read_file " + label
 }
 
+// check refuses a call by its arguments alone, before the path is resolved.
+func (t *readFileTool) check(ctx context.Context, raw json.RawMessage) (args readFileArgs, ac AgentContext, denied *CallOutput) {
+	ac = AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	if args, denied = decodeToolArgs[readFileArgs](raw, "read_file"); denied != nil {
+		return args, ac, denied
+	}
+	if args.Path = strings.TrimSpace(args.Path); args.Path == "" {
+		return args, ac, &CallOutput{Content: "read_file: path is required", IsError: true}
+	}
+	if ac.Authorizer != nil {
+		if dec, reason := ac.Authorizer.CheckRead(args.Path); dec == agent.DecisionDeny {
+			return args, ac, &CallOutput{Content: "read_file: " + reason, IsError: true}
+		}
+	}
+	return args, ac, nil
+}
+
+// Deny implements Denier. A path outside the workspace that the user may be
+// asked about is not refused yet.
+func (t *readFileTool) Deny(ctx context.Context, raw json.RawMessage) *CallOutput {
+	args, ac, denied := t.check(ctx, raw)
+	if denied != nil {
+		return denied
+	}
+	target, _, _, needsPrompt := t.resolveReadRootLocal(ctx, args.Path)
+	switch {
+	case needsPrompt:
+		return nil
+	case target.denied != nil:
+		return target.denied
+	}
+	return t.state.workspaceReadDeny(ac, target)
+}
+
 func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-
-	args, argErr := decodeToolArgs[readFileArgs](raw, "read_file")
-	if argErr != nil {
-		return *argErr, nil
+	args, ac, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
-	rawPath := strings.TrimSpace(args.Path)
-	if rawPath == "" {
-		return CallOutput{Content: "read_file: path is required", IsError: true}, nil
-	}
-
-	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	if ac.Authorizer != nil {
-		if dec, reason := ac.Authorizer.CheckRead(rawPath); dec == agent.DecisionDeny {
-			return CallOutput{Content: "read_file: " + reason, IsError: true}, nil
-		}
-	}
+	rawPath := args.Path
 
 	target, err := t.resolveReadRoot(ctx, ac, rawPath)
 	if err != nil {

@@ -78,30 +78,40 @@ func (t *webSearchTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskReadOnly, "web_search: " + q
 }
 
+func (t *webSearchTool) check(ctx context.Context, raw json.RawMessage) (args webSearchArgs, ac AgentContext, denied *CallOutput) {
+	cfg := t.st.cfg.Web.Search
+	ac = AgentFromContext(ctx, t.st.defaultAuth, t.st.defaultTracker)
+	if !cfg.Enabled() {
+		return args, ac, &CallOutput{Content: "web_search: search provider is not configured", Summary: "not configured", IsError: true}
+	}
+	if args, denied = decodeStrictToolArgs[webSearchArgs](raw, "web_search"); denied != nil {
+		denied.Summary = "invalid arguments"
+	} else if args.Query = strings.TrimSpace(args.Query); args.Query == "" {
+		denied = &CallOutput{Content: "web_search: query is required", Summary: "missing query", IsError: true}
+	} else {
+		denied = deniedAddress(ac, "web_search", cmp.Or(strings.TrimSpace(cfg.URL), config.DefaultWebSearchURL(cfg.Provider)))
+	}
+	if denied != nil {
+		denied.Content = scrubSearchSecret(denied.Content, cfg.APIKey)
+	}
+	return args, ac, denied
+}
+
+// Deny implements Denier.
+func (t *webSearchTool) Deny(ctx context.Context, raw json.RawMessage) *CallOutput {
+	_, _, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *webSearchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-
-	searchCfg := t.st.cfg.Web.Search
-	if !searchCfg.Enabled() {
-		return CallOutput{
-			Content: "web_search: search provider is not configured",
-			Summary: "not configured",
-			IsError: true,
-		}, nil
+	args, ac, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
-
-	args, argErr := decodeStrictToolArgs[webSearchArgs](raw, "web_search")
-	if argErr != nil {
-		argErr.Content = scrubSearchSecret(argErr.Content, searchCfg.APIKey)
-		argErr.Summary = "invalid arguments"
-		return *argErr, nil
-	}
-	query := strings.TrimSpace(args.Query)
-	if query == "" {
-		return CallOutput{Content: "web_search: query is required", Summary: "missing query", IsError: true}, nil
-	}
+	searchCfg, query := t.st.cfg.Web.Search, args.Query
 	if len([]rune(query)) > maxWebSearchQueryRunes {
 		return CallOutput{
 			Content: fmt.Sprintf("web_search: query exceeds %d characters", maxWebSearchQueryRunes),
@@ -120,11 +130,6 @@ func (t *webSearchTool) Execute(ctx context.Context, raw json.RawMessage) (CallO
 			Summary: "invalid max_results",
 			IsError: true,
 		}, nil
-	}
-
-	ac := AgentFromContext(ctx, t.st.defaultAuth, t.st.defaultTracker)
-	if ac.Authorizer == nil {
-		return CallOutput{Content: "web_search: permission authorizer is not configured", Summary: "no authorizer", IsError: true}, nil
 	}
 
 	method, reqURL, headers, reqBody, buildErr := buildSearchHTTPRequest(searchCfg, query, limit)

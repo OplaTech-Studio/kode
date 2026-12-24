@@ -527,6 +527,16 @@ func formatBackgroundShortStatus(st procgroup.BackgroundState) string {
 	}
 }
 
+// processesDenied keeps the background processes of the session from a
+// sub-agent that may only read.
+func (s *sharedFSState) processesDenied(ctx context.Context, toolName string) *CallOutput {
+	ac := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker)
+	if !ac.IsSubagent || ac.Authorizer == nil || ac.Authorizer.CanPersistDomain() {
+		return nil
+	}
+	return &CallOutput{Content: fmt.Sprintf("tool %q is forbidden in read-only explore_codebase sub-agent", toolName), Summary: "forbidden", IsError: true}
+}
+
 type bashOutputArgs struct {
 	ID          string `json:"id"`
 	Filter      string `json:"filter,omitempty"`
@@ -579,18 +589,18 @@ func (*bashOutputTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskReadOnly, "bash_output: " + id
 }
 
+// Deny implements Denier.
+func (t *bashOutputTool) Deny(ctx context.Context, _ json.RawMessage) *CallOutput {
+	return t.state.processesDenied(ctx, "bash_output")
+}
+
 func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
 
-	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	if ac.IsSubagent && ac.Authorizer != nil && !ac.Authorizer.CanPersistDomain() {
-		return CallOutput{
-			Content: "tool \"bash_output\" is forbidden in read-only explore_codebase sub-agent",
-			Summary: "forbidden",
-			IsError: true,
-		}, nil
+	if denied := t.Deny(ctx, raw); denied != nil {
+		return *denied, nil
 	}
 
 	args, argErr := decodeStrictToolArgs[bashOutputArgs](raw, "bash_output")
@@ -709,18 +719,18 @@ func (*bashKillTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskExecShell, "bash_kill: " + id
 }
 
+// Deny implements Denier.
+func (t *bashKillTool) Deny(ctx context.Context, _ json.RawMessage) *CallOutput {
+	return t.state.processesDenied(ctx, "bash_kill")
+}
+
 func (t *bashKillTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
 
-	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	if ac.IsSubagent && ac.Authorizer != nil && !ac.Authorizer.CanPersistDomain() {
-		return CallOutput{
-			Content: "tool \"bash_kill\" is forbidden in read-only explore_codebase sub-agent",
-			Summary: "forbidden",
-			IsError: true,
-		}, nil
+	if denied := t.Deny(ctx, raw); denied != nil {
+		return *denied, nil
 	}
 
 	args, argErr := decodeStrictToolArgs[bashKillArgs](raw, "bash_kill")

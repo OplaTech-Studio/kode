@@ -85,21 +85,39 @@ func (t *readOutlineTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskReadOnly, "read_outline " + strings.TrimSpace(a.Path)
 }
 
+// place is a path of the workspace that the agent may read, in the index that
+// has it.
+type place struct {
+	idx             *Indexer
+	relOS, slashRel string
+}
+
+func (t *readOutlineTool) check(ctx context.Context, raw json.RawMessage) (args readOutlineArgs, at place, denied *tools.CallOutput) {
+	if args, denied = decodeToolJSON[readOutlineArgs](raw, "read_outline"); denied != nil {
+		return args, at, denied
+	}
+	var path string
+	at.idx, path = t.idx.owner(args.Path)
+	at.relOS, at.slashRel, denied = at.idx.resolveSafeWorkspaceRel(ctx, path)
+	return args, at, denied
+}
+
+// Deny implements tools.Denier.
+func (t *readOutlineTool) Deny(ctx context.Context, raw json.RawMessage) *tools.CallOutput {
+	_, _, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *readOutlineTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
 	}
-	args, argOut := decodeToolJSON[readOutlineArgs](raw, "read_outline")
-	if argOut != nil {
-		return *argOut, nil
+	args, at, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
-
-	idx, path := t.idx.owner(args.Path)
-	t = &readOutlineTool{idx: idx}
-	relOS, slashRel, denyOut := idx.resolveSafeWorkspaceRel(ctx, path)
-	if denyOut != nil {
-		return *denyOut, nil
-	}
+	relOS, slashRel := at.relOS, at.slashRel
+	t = &readOutlineTool{idx: at.idx}
 
 	info, statOut := statInRoot(t.idx.wsRoot, relOS, args.Path)
 	if statOut != nil {
@@ -321,29 +339,38 @@ func (t *semanticSearchTool) Risk(raw json.RawMessage) (tools.RiskLevel, string)
 	return tools.RiskReadOnly, "semantic_search: " + q
 }
 
+func (t *semanticSearchTool) check(ctx context.Context, raw json.RawMessage) (args semanticSearchArgs, at place, denied *tools.CallOutput) {
+	if args, denied = decodeToolJSON[semanticSearchArgs](raw, "semantic_search"); denied != nil {
+		return args, at, denied
+	}
+	if args.Query = strings.TrimSpace(args.Query); args.Query == "" {
+		return args, at, &tools.CallOutput{Content: "semantic_search: query is required", IsError: true}
+	}
+	var path string
+	if at.idx, path = t.idx.owner(args.Path); strings.TrimSpace(path) != "" {
+		at.relOS, at.slashRel, denied = at.idx.resolveSafeWorkspaceRel(ctx, path)
+	}
+	return args, at, denied
+}
+
+// Deny implements tools.Denier.
+func (t *semanticSearchTool) Deny(ctx context.Context, raw json.RawMessage) *tools.CallOutput {
+	_, _, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *semanticSearchTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
 	}
-	args, argOut := decodeToolJSON[semanticSearchArgs](raw, "semantic_search")
-	if argOut != nil {
-		return *argOut, nil
+	args, at, denied := t.check(ctx, raw)
+	if denied != nil {
+		return *denied, nil
 	}
-	query := strings.TrimSpace(args.Query)
-	if query == "" {
-		return tools.CallOutput{Content: "semantic_search: query is required", IsError: true}, nil
-	}
-
-	pathPrefix := ""
-	idx, path := t.idx.owner(args.Path)
-	if strings.TrimSpace(path) != "" {
-		_, slashRel, denyOut := idx.resolveSafeWorkspaceRel(ctx, path)
-		if denyOut != nil {
-			return *denyOut, nil
-		}
-		if slashRel != "." {
-			pathPrefix = slashRel
-		}
+	idx, query := at.idx, args.Query
+	pathPrefix := at.slashRel
+	if pathPrefix == "." {
+		pathPrefix = ""
 	}
 
 	resp, err := idx.Search(ctx, SearchRequest{

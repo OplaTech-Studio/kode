@@ -68,6 +68,12 @@ var readOnlyWithoutWorkspaceFiles = map[string]string{
 // that poses as the rules of the pkg directory.
 func deniedZebraApp(t *testing.T) *app {
 	t.Helper()
+	return deniedZebraAppWith(t, "", nil)
+}
+
+// deniedZebraAppWith adds extra to the user's config and runs commands with run.
+func deniedZebraAppWith(t *testing.T, extra string, run tools.CommandRunner) *app {
+	t.Helper()
 	base := t.TempDir()
 	homeDir := filepath.Join(base, "home")
 	repoDir := filepath.Join(base, "repo")
@@ -78,7 +84,7 @@ func deniedZebraApp(t *testing.T) *app {
 		t.Fatal(err)
 	}
 	for full, content := range map[string]string{
-		filepath.Join(homeDir, "config.yaml"):                string(userConfig) + "lsp:\n  enabled: false\n",
+		filepath.Join(homeDir, "config.yaml"):                string(userConfig) + "lsp:\n  enabled: false\n" + extra,
 		filepath.Join(repoDir, ".git", "HEAD"):               "ref: refs/heads/main\n",
 		filepath.Join(repoDir, ".kode.yaml"):                 "permissions:\n  deny_paths: [\"secrets/\"]\n",
 		filepath.Join(repoDir, "main.go"):                    "package main\n\nfunc main() {}\n",
@@ -100,7 +106,7 @@ func deniedZebraApp(t *testing.T) *app {
 			t.Fatal(err)
 		}
 	}
-	inst, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir})
+	inst, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir, CommandRunner: run})
 	if err != nil {
 		t.Fatalf("newApp: %v", err)
 	}

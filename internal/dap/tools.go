@@ -2,9 +2,12 @@ package dap
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -25,15 +28,26 @@ func NewProvider(mgr *Manager) *Provider {
 // Tools returns the debug_* tools.
 func (p *Provider) Tools(_ context.Context) ([]tools.Tool, error) {
 	return []tools.Tool{
-		&debugStartTool{mgr: p.manager},
-		&debugAttachTool{mgr: p.manager},
-		&debugBreakTool{mgr: p.manager},
-		&debugContinueTool{mgr: p.manager},
-		&debugStepTool{mgr: p.manager},
-		&debugStackTool{mgr: p.manager},
-		&debugEvalTool{mgr: p.manager},
-		&debugStopTool{mgr: p.manager},
+		&debugStartTool{gate{p.manager, "debug_start"}},
+		&debugAttachTool{gate{p.manager, "debug_attach"}},
+		&debugBreakTool{gate{p.manager, "debug_break"}},
+		&debugContinueTool{gate{p.manager, "debug_continue"}},
+		&debugStepTool{gate{p.manager, "debug_step"}},
+		&debugStackTool{gate{p.manager, "debug_stack"}},
+		&debugEvalTool{gate{p.manager, "debug_eval"}},
+		&debugStopTool{gate{p.manager, "debug_stop"}},
 	}, nil
+}
+
+// gate refuses a tool in the modes that have no debugger.
+type gate struct {
+	mgr  *Manager
+	name string
+}
+
+// Deny implements tools.Denier.
+func (g gate) Deny(ctx context.Context, _ json.RawMessage) *tools.CallOutput {
+	return g.mgr.refusal(ctx, g.name)
 }
 
 type debugStartArgs struct {
@@ -101,7 +115,7 @@ func compactLabelTarget(s string, maxLen int) string {
 	return s
 }
 
-type debugStartTool struct{ mgr *Manager }
+type debugStartTool struct{ gate }
 
 func (t *debugStartTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -146,6 +160,26 @@ func (t *debugStartTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskExecShell, "debug_start: " + target
 }
 
+// Deny implements tools.Denier.
+func (t *debugStartTool) Deny(ctx context.Context, raw json.RawMessage) *tools.CallOutput {
+	args, denied := decodeStrictArgs[debugStartArgs](raw, t.name)
+	if denied != nil {
+		return denied
+	}
+	_, denied, err := t.mgr.planStart(ctx, StartRequest(args))
+	return cmp.Or(denied, refusedTarget(t.name, err))
+}
+
+// refusedTarget is the refusal for err, a problem with the target of a call. A
+// file that is not there is none yet: a hook may be what builds it.
+func refusedTarget(toolName string, err error) *tools.CallOutput {
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	out := errorOutput(toolName + ": " + ui.TermSafe(err.Error()))
+	return &out
+}
+
 func (t *debugStartTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
@@ -157,7 +191,7 @@ func (t *debugStartTool) Execute(ctx context.Context, raw json.RawMessage) (tool
 	return t.mgr.Start(ctx, StartRequest(args))
 }
 
-type debugAttachTool struct{ mgr *Manager }
+type debugAttachTool struct{ gate }
 
 type debugAttachArgs struct {
 	PID int `json:"pid"`
@@ -193,7 +227,7 @@ func (t *debugAttachTool) Execute(ctx context.Context, raw json.RawMessage) (too
 	return t.mgr.Attach(ctx, args.PID)
 }
 
-type debugBreakTool struct{ mgr *Manager }
+type debugBreakTool struct{ gate }
 
 func (t *debugBreakTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -242,6 +276,19 @@ func (t *debugBreakTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskExecShell, "debug_break: " + label
 }
 
+// Deny implements tools.Denier.
+func (t *debugBreakTool) Deny(ctx context.Context, raw json.RawMessage) *tools.CallOutput {
+	if denied := t.gate.Deny(ctx, raw); denied != nil {
+		return denied
+	}
+	args, denied := decodeStrictArgs[debugBreakArgs](raw, t.name)
+	if denied != nil || args.File == "" || args.Action == "remove" {
+		return denied
+	}
+	_, _, err := t.mgr.resolveTargetPath(ctx, args.File)
+	return refusedTarget(t.name, err)
+}
+
 func (t *debugBreakTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
@@ -253,7 +300,7 @@ func (t *debugBreakTool) Execute(ctx context.Context, raw json.RawMessage) (tool
 	return t.mgr.Break(ctx, BreakRequest(args))
 }
 
-type debugContinueTool struct{ mgr *Manager }
+type debugContinueTool struct{ gate }
 
 func (t *debugContinueTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -281,7 +328,7 @@ func (t *debugContinueTool) Execute(ctx context.Context, raw json.RawMessage) (t
 	return t.mgr.Continue(ctx)
 }
 
-type debugStepTool struct{ mgr *Manager }
+type debugStepTool struct{ gate }
 
 func (t *debugStepTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -323,7 +370,7 @@ func (t *debugStepTool) Execute(ctx context.Context, raw json.RawMessage) (tools
 	return t.mgr.Step(ctx, args.Kind)
 }
 
-type debugStackTool struct{ mgr *Manager }
+type debugStackTool struct{ gate }
 
 func (t *debugStackTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -351,7 +398,7 @@ func (t *debugStackTool) Execute(ctx context.Context, raw json.RawMessage) (tool
 	return t.mgr.Stack(ctx)
 }
 
-type debugEvalTool struct{ mgr *Manager }
+type debugEvalTool struct{ gate }
 
 func (t *debugEvalTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
@@ -396,7 +443,7 @@ func (t *debugEvalTool) Execute(ctx context.Context, raw json.RawMessage) (tools
 	return t.mgr.Eval(ctx, EvalRequest(args))
 }
 
-type debugStopTool struct{ mgr *Manager }
+type debugStopTool struct{ gate }
 
 func (t *debugStopTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{

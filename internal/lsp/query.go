@@ -128,15 +128,23 @@ func (m *Manager) Query(ctx context.Context, req QueryRequest) (string, error) {
 	return out, err
 }
 
+// readable resolves a path of the workspace that auth lets the agent read.
+func (m *Manager) readable(path string, auth *agent.Authorizer) (relOS, slashRel string, err error) {
+	if relOS, slashRel, err = m.resolveConfinedPath(path); err != nil {
+		return "", "", err
+	}
+	if reason := m.hidden(auth, filepath.Join(m.canonWorktree, relOS)); reason != "" {
+		return "", "", errors.New(reason)
+	}
+	return relOS, slashRel, nil
+}
+
 // onFile calls do once the language server of the file in req runs and has the
 // file as it is on disk. The context of do ends after callWait.
 func (m *Manager) onFile(ctx context.Context, req QueryRequest, do func(context.Context, openFile) error) error {
-	relOS, slashRel, err := m.resolveConfinedPath(req.Path)
+	relOS, slashRel, err := m.readable(req.Path, req.Authorizer)
 	if err != nil {
 		return err
-	}
-	if reason := m.hidden(req.Authorizer, filepath.Join(m.canonWorktree, relOS)); reason != "" {
-		return errors.New(reason)
 	}
 	lang, langID, ok := m.classify(slashRel)
 	if !ok {

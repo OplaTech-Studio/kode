@@ -110,33 +110,36 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 	), nil
 }
 
+// evaluateCall is what the permission rules say about a tool. A tool they deny
+// comes with its refusal.
+func (m *Manager) evaluateCall(ctx context.Context, fullToolName string) (dec agent.Decision, reason string, denied *tools.CallOutput) {
+	ac := tools.AgentFromContext(ctx, m.opts.Authorizer, nil)
+	if ac.Authorizer == nil {
+		return agent.DecisionDeny, "", &tools.CallOutput{Content: fullToolName + ": permission authorizer is not configured", Summary: "no authorizer", IsError: true}
+	}
+	if dec, reason = ac.Authorizer.EvaluateMCPTool(fullToolName); dec == agent.DecisionDeny {
+		denied = &tools.CallOutput{Content: "MCP tool denied by policy: " + m.scrubAndSafe(reason, 200), Summary: "denied", IsError: true}
+	}
+	return dec, reason, denied
+}
+
 // askForCall has the permission rules, and the user where they say so, decide on
 // a call. It returns nil when the call may go on.
 func (m *Manager) askForCall(ctx context.Context, fullToolName, serverName, rawToolName string, args json.RawMessage) (*tools.CallOutput, error) {
 	ac := tools.AgentFromContext(ctx, m.opts.Authorizer, nil)
-	if ac.Authorizer == nil {
-		return &tools.CallOutput{
-			Content: fullToolName + ": permission authorizer is not configured",
-			Summary: "no authorizer",
-			IsError: true,
-		}, nil
+	dec, reason, denied := m.evaluateCall(ctx, fullToolName)
+	if denied != nil {
+		return denied, nil
 	}
 
 	// A PreToolUse "ask" shares the policy's dialog: one answer covers both,
 	// a Recheck never approves it, and only the policy part can be persisted.
-	dec, reason := ac.Authorizer.EvaluateMCPTool(fullToolName)
 	hookAsk := tools.HookForceAskFromContext(ctx)
 	policyAsks := dec == agent.DecisionAsk
 	if dec == agent.DecisionAllow && hookAsk != "" {
 		dec, reason = agent.DecisionAsk, ""
 	}
 	switch dec {
-	case agent.DecisionDeny:
-		return &tools.CallOutput{
-			Content: "MCP tool denied by policy: " + m.scrubAndSafe(reason, 200),
-			Summary: "denied",
-			IsError: true,
-		}, nil
 	case agent.DecisionAsk:
 		toolApp, ok := m.opts.Approver.(ToolApprover)
 		if !ok || !ui.CanAsk(ctx, toolApp) {

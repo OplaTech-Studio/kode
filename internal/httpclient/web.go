@@ -693,6 +693,9 @@ func parseStrictWebURL(raw string) (*url.URL, error) {
 	if u.User != nil {
 		return nil, ErrCredentialsInURL
 	}
+	if s := strings.ToLower(u.Scheme); s != "" && s != "https" && s != "http" {
+		return nil, fmt.Errorf("%w: %q (only https is allowed)", ErrDisallowedScheme, s)
+	}
 	if u.Scheme == "" || u.Host == "" || u.Hostname() == "" {
 		return nil, fmt.Errorf("URL %q must be an absolute URL with a host", RedactURL(trimmed))
 	}
@@ -753,20 +756,33 @@ func ValidateWebTargetURL(
 	return wc.CheckURL(ctx, rawURL)
 }
 
+// ParseWebTargetURL makes those checks of ValidateWebTargetURL that need no DNS:
+// the scheme, credentials, and an IP address given as the host.
+func ParseWebTargetURL(rawURL string, allowLoopback, allowPrivate bool) (*url.URL, error) {
+	u, _, err := (&WebClient{allowLoopback: allowLoopback, allowPrivate: allowPrivate}).parseTarget(rawURL)
+	return u, err
+}
+
+func (c *WebClient) parseTarget(rawURL string) (u *url.URL, requireLoopback bool, err error) {
+	if u, err = parseStrictWebURL(rawURL); err != nil {
+		return nil, false, err
+	}
+	if requireLoopback, err = c.validateHopURL(u, nil, isSyntacticLoopbackHost(u.Hostname())); err != nil {
+		return nil, false, err
+	}
+	return u, requireLoopback, nil
+}
+
 // CheckURL applies the checks that Fetch makes before it connects to rawURL.
 func (c *WebClient) CheckURL(ctx context.Context, rawURL string) (*url.URL, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	u, err := parseStrictWebURL(rawURL)
+	u, reqLoopback, err := c.parseTarget(rawURL)
 	if err != nil {
 		return nil, err
 	}
 	firstLoopback := isSyntacticLoopbackHost(u.Hostname())
-	reqLoopback, err := c.validateHopURL(u, nil, firstLoopback)
-	if err != nil {
-		return nil, err
-	}
 	st := &webReqState{
 		firstWasLoopback: firstLoopback,
 		pinned:           make(map[string]pinnedEntry, 1),

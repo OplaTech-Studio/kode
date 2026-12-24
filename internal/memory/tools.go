@@ -237,6 +237,14 @@ func (t *memoryUpsertTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskEditFile, "memory_upsert: " + label
 }
 
+// Deny implements tools.Denier.
+func (*memoryUpsertTool) Deny(ctx context.Context, _ json.RawMessage) *tools.CallOutput {
+	if auth := tools.AgentFromContext(ctx, nil, nil).Authorizer; auth != nil && auth.Mode() == agent.ModePlan {
+		return &tools.CallOutput{Content: "memory_upsert is blocked in plan mode", IsError: true}
+	}
+	return nil
+}
+
 func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
@@ -245,13 +253,10 @@ func (t *memoryUpsertTool) Execute(ctx context.Context, raw json.RawMessage) (to
 		return tools.CallOutput{Content: "memory_upsert: memory engine is not configured", IsError: true}, nil
 	}
 
-	ac := tools.AgentFromContext(ctx, nil, nil)
-	if ac.Authorizer != nil && ac.Authorizer.Mode() == agent.ModePlan {
-		return tools.CallOutput{
-			Content: "memory_upsert is blocked in plan mode",
-			IsError: true,
-		}, nil
+	if denied := t.Deny(ctx, raw); denied != nil {
+		return *denied, nil
 	}
+	ac := tools.AgentFromContext(ctx, nil, nil)
 
 	args, argOut := decodeMemoryJSON[memoryUpsertArgs](raw, "memory_upsert")
 	if argOut != nil {

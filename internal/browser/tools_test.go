@@ -286,13 +286,13 @@ func TestBrowserExcludedFromExploreAndReadOnlyCustomAgentAndPreHookDenyBlocksRew
 		t.Fatalf("denied domain should fail before PreToolUse hook (hookCalled=%d err=%v out=%+v)", hookCalled, err, deniedOut)
 	}
 
-	// 2. PreToolUse updated_input rewriting approved URL to file:///etc/passwd is caught and denied by checkPreHookDeny.
+	// 2. PreToolUse updated_input rewriting approved URL to file:///etc/passwd is caught before the tool runs.
 	out, err := regWithHooks.Execute(context.Background(), "browser_open", mustRawJSON(t, map[string]any{"url": "https://approved.example/"}))
 	if err != nil {
 		t.Fatalf("Execute error: %v", err)
 	}
 	if !out.IsError || !strings.Contains(out.Content, "disallowed URL scheme") {
-		t.Fatalf("expected rewritten file:// URL to be denied by checkPreHookDeny, got %+v", out)
+		t.Fatalf("expected rewritten file:// URL to be denied, got %+v", out)
 	}
 
 	// 3. Both explore_codebase and read-only custom sub-agent exclude every browser_* tool from Specs().

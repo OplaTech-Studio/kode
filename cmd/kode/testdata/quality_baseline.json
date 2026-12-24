@@ -949,13 +949,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:checkPreHookDeny",
-      "value": 142,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/tools:hookExecutor.runEventWithMutableInput",
       "value": 60,
       "reason": "existing debt when the quality gates were added",
@@ -992,7 +985,7 @@
     {
       "rule": "cognitive",
       "key": "internal/tools:shellTool.Execute",
-      "value": 42,
+      "value": 36,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1481,13 +1474,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/tools:checkPreHookDeny",
-      "value": 86,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/tools:hookExecutor.runEventWithMutableInput",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -1511,13 +1497,6 @@
       "rule": "cyclomatic",
       "key": "internal/tools:sharedFSState.resolveSingleMention",
       "value": 42,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/tools:shellTool.Execute",
-      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1616,13 +1595,6 @@
       "rule": "cyclomatic",
       "key": "internal/ui:wrapStyledWords",
       "value": 33,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
-      "key": "internal/tools/hooks.go",
-      "value": 1522,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1901,22 +1873,8 @@
     },
     {
       "rule": "func-lines",
-      "key": "internal/tools:checkPreHookDeny",
-      "value": 269,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "internal/tools:sharedFSState.resolveSingleMention",
       "value": 182,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/tools:webSearchTool.Execute",
-      "value": 158,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

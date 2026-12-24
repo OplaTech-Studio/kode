@@ -101,6 +101,13 @@ func (s *sharedFSState) hiddenFrom(ac AgentContext, relPath string) string {
 	return s.resolvedReadDeny(ac.Authorizer, loc)
 }
 
+// Deny implements Denier.
+func (t *removeFileTool) Deny(ctx context.Context, raw json.RawMessage) *CallOutput {
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	_, denied := t.state.resolveRemoval(ctx, ac, t.name, raw)
+	return denied
+}
+
 func (t *removeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err

@@ -66,6 +66,24 @@ type Tool interface {
 	Execute(ctx context.Context, args json.RawMessage) (CallOutput, error)
 }
 
+// Denier is a tool with rules that refuse a call outright: the policy, the mode,
+// who calls, or arguments it cannot work with. The Registry asks it before any
+// PreToolUse hook sees the call, so that no hook runs for a call that is refused
+// anyway, and again once a hook rewrote the arguments, so that none gets past a
+// rule. Execute makes the same checks, as time has passed since.
+type Denier interface {
+	// Deny returns the refusal, or nil. It asks nobody and changes nothing.
+	Deny(ctx context.Context, args json.RawMessage) *CallOutput
+}
+
+// denial is what t itself says against a call before it runs.
+func denial(ctx context.Context, t Tool, args json.RawMessage) *CallOutput {
+	if d, ok := t.(Denier); ok {
+		return d.Deny(ctx, args)
+	}
+	return nil
+}
+
 // Provider supplies a group of tools (used for modular registration and future MCP adapters).
 type Provider interface {
 	Tools(ctx context.Context) ([]Tool, error)

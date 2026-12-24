@@ -52,6 +52,12 @@ func (t *mcpTool) Risk(args json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskExecShell, t.info.ExposedName + ": " + ui.ClipOneLine(preview, 72)
 }
 
+// Deny implements tools.Denier.
+func (t *mcpTool) Deny(ctx context.Context, _ json.RawMessage) *tools.CallOutput {
+	_, _, denied := t.mgr.evaluateCall(ctx, t.info.ExposedName)
+	return denied
+}
+
 func (t *mcpTool) Execute(ctx context.Context, args json.RawMessage) (tools.CallOutput, error) {
 	return t.mgr.CallTool(ctx, t.server, t.info.RawName, args)
 }

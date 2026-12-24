@@ -88,20 +88,30 @@ func (t *editFileTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskEditFile, "edit_file " + strings.TrimSpace(a.Path)
 }
 
+func (t *editFileTool) check(ctx context.Context, raw json.RawMessage) (args editFileArgs, target changeTarget, denied *CallOutput) {
+	if args, denied = decodeEditFileArgs(raw); denied != nil {
+		return args, target, denied
+	}
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	target, denied = t.state.resolveChange(ctx, ac, args.Path)
+	return args, target, denied
+}
+
+// Deny implements Denier.
+func (t *editFileTool) Deny(ctx context.Context, raw json.RawMessage) *CallOutput {
+	_, _, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-	args, argErr := decodeEditFileArgs(raw)
-	if argErr != nil {
-		return *argErr, nil
-	}
-
-	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	target, denied := t.state.resolveChange(ctx, ac, args.Path)
+	args, target, denied := t.check(ctx, raw)
 	if denied != nil {
 		return *denied, nil
 	}
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
 	relPath, trackerKey := target.relPath, target.trackerKey
 
 	// Pre-validate read-before-edit hash and unique old_text before showing any prompt.
@@ -186,20 +196,30 @@ func (t *writeFileTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	return RiskEditFile, "write_file " + strings.TrimSpace(a.Path)
 }
 
+func (t *writeFileTool) check(ctx context.Context, raw json.RawMessage) (args writeFileArgs, target changeTarget, denied *CallOutput) {
+	if args, denied = decodeToolArgs[writeFileArgs](raw, "write_file"); denied != nil {
+		return args, target, denied
+	}
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
+	target, denied = t.state.resolveChange(ctx, ac, args.Path)
+	return args, target, denied
+}
+
+// Deny implements Denier.
+func (t *writeFileTool) Deny(ctx context.Context, raw json.RawMessage) *CallOutput {
+	_, _, denied := t.check(ctx, raw)
+	return denied
+}
+
 func (t *writeFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return CallOutput{}, err
 	}
-	args, argErr := decodeToolArgs[writeFileArgs](raw, "write_file")
-	if argErr != nil {
-		return *argErr, nil
-	}
-
-	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
-	target, denied := t.state.resolveChange(ctx, ac, args.Path)
+	args, target, denied := t.check(ctx, raw)
 	if denied != nil {
 		return *denied, nil
 	}
+	ac := AgentFromContext(ctx, t.state.defaultAuth, t.state.defaultTracker)
 	relPath, trackerKey := target.relPath, target.trackerKey
 
 	preBytes, _, exists, preErr := t.state.readUnderPathLock(relPath, trackerKey)

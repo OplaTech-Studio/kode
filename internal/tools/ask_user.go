@@ -117,14 +117,21 @@ func (*askUserTool) Risk(json.RawMessage) (RiskLevel, string) {
 	return RiskReadOnly, "ask_user"
 }
 
+// Deny implements Denier.
+func (t *askUserTool) Deny(ctx context.Context, _ json.RawMessage) *CallOutput {
+	if !AgentFromContext(ctx, t.st.defaultAuth, t.st.defaultTracker).IsSubagent {
+		return nil
+	}
+	return &CallOutput{
+		Content: "ask_user is only available to the main agent; return any open questions in your summary for the main agent to ask the user",
+		Summary: "sub-agent blocked",
+		IsError: true,
+	}
+}
+
 func (t *askUserTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutput, error) {
-	ac := AgentFromContext(ctx, t.st.defaultAuth, t.st.defaultTracker)
-	if ac.IsSubagent {
-		return CallOutput{
-			Content: "ask_user is only available to the main agent; return any open questions in your summary for the main agent to ask the user",
-			Summary: "sub-agent blocked",
-			IsError: true,
-		}, nil
+	if denied := t.Deny(ctx, raw); denied != nil {
+		return *denied, nil
 	}
 
 	in, decodeFail := decodeToolArgs[askUserArgs](raw, "ask_user")
