@@ -9,6 +9,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/anthropic"
 	"github.com/OplaTech-Studio/kode/internal/llm/gemini"
 	"github.com/OplaTech-Studio/kode/internal/llm/openai"
 	"github.com/OplaTech-Studio/kode/internal/llm/responses"
@@ -21,6 +22,7 @@ var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) ll
 	config.ProtocolOpenAI:    newOpenAIClient,
 	config.ProtocolAzure:     newOpenAIClient,
 	config.ProtocolResponses: newResponsesClient,
+	config.ProtocolAnthropic: newAnthropicClient,
 	config.ProtocolGemini:    newGeminiClient,
 	config.ProtocolVertex:    newGeminiClient,
 }
@@ -36,6 +38,10 @@ func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
 
 func newResponsesClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
 	return responses.NewClient(responses.Options{Endpoint: e, CacheMode: llm.CacheMode(p.CacheMode)})
+}
+
+func newAnthropicClient(e stream.Endpoint, _ config.ProviderConfig) llm.Client {
+	return anthropic.NewClient(e)
 }
 
 func newGeminiClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {

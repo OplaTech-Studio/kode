@@ -31,6 +31,7 @@ internal/
   textutil/                     stdlib-only string helpers shared across packages (UTF-8-safe byte truncation)
   llm/                          provider-neutral chat and embedding contracts, model router, spend and failover
     stream/                     what every model protocol shares: retry, idle watchdog, size limits, provider errors
+    anthropic/                  llm.Client over the Anthropic Messages API
     openai/                     llm.Client over OpenAI-compatible HTTP/SSE endpoints and Azure OpenAI
     responses/                  llm.Client over the OpenAI Responses API, which gets its reasoning items back with the history
     gemini/                     llm.Client over Google's generateContent, on the Gemini API and Vertex AI (service account or gcloud login)
