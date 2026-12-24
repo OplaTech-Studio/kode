@@ -26,6 +26,9 @@ type historyTurn struct {
 	historyIdx int
 	prompt     string
 	typed      string // the prompt as the user typed it, line breaks kept
+	// begun means that a checkpoint before it holds its first steps, so the
+	// conversation cannot go back to where it started.
+	begun bool
 }
 
 type rewindTurnEntry struct {
@@ -301,7 +304,7 @@ func (u *rewindUI) turns() []rewindTurnEntry {
 			prompt:          ht.prompt,
 			typed:           ht.typed,
 			changedFiles:    counts[turnNum],
-			hasConversation: true,
+			hasConversation: !ht.begun,
 			historyKeep:     ht.historyIdx,
 		})
 	}
@@ -337,6 +340,7 @@ func extractHistoryTurns(hist []llm.Message) []historyTurn {
 			historyIdx: i,
 			prompt:     strings.Join(strings.Fields(typed), " "),
 			typed:      typed,
+			begun:      len(out) == 0 && strings.Contains(hist[0].Content, agent.RunningTurnNote),
 		})
 	}
 	return out

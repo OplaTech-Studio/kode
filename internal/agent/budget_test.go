@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -387,14 +388,13 @@ func TestBudgetCompactionOnFirstTurnKeepsThePromptAndPrunesInstead(t *testing.T)
 		toolCallMsg("a1"), toolResultMsg("a1"),
 		toolCallMsg("a2"), toolResultMsg("a2"),
 	}
-	bt := agent.NewBudgetTracker()
-	bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 8500}, true)
-	out, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, provider)
+	window := agent.EstimateMessagesTokens(history) * 100 / 85
+	out, action, err := agent.NewBudgetTracker().MaybeMaintain(context.Background(), snap, history, window, provider)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(compactClient.reqs) != 0 {
-		t.Fatalf("compactor called with no earlier turn to summarize")
+		t.Fatalf("compactor called although pruning frees enough")
 	}
 	if out[0].Role != llm.RoleUser || out[0].Content != prompt {
 		t.Fatalf("current turn prompt not kept word for word: %+v", out[0])
@@ -404,6 +404,111 @@ func TestBudgetCompactionOnFirstTurnKeepsThePromptAndPrunesInstead(t *testing.T)
 	}
 	if out[4].Content != bigToolOutput("a2") {
 		t.Fatalf("tool result the model has not seen yet was pruned")
+	}
+	assertToolPairsIntact(t, out)
+}
+
+// Files the model writes stay in its calls, which pruning leaves alone, so a
+// long turn has its earlier steps summarized.
+func TestBudgetSummarizesTheEarlierStepsOfATurnThatFillsTheWindow(t *testing.T) {
+	t.Parallel()
+	const window = 20_000
+	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Prefix."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		earlier []llm.Message
+	}{
+		{"the first turn", nil},
+		{"after another turn", []llm.Message{{Role: llm.RoleUser, Content: "old turn"}, {Role: llm.RoleAssistant, Content: "ok"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, provider := compactorProvider("## Completed\n- wrote the first files", "stop")
+			history := append(slices.Clone(tc.earlier), llm.Message{Role: llm.RoleUser, Content: "write forty files"})
+			bt := agent.NewBudgetTracker()
+			for step := range 40 {
+				call := toolCallMsg(fmt.Sprint("w", step))
+				call.ToolCalls[0].Arguments = `{"path":"a.go","content":"` + strings.Repeat("x := 1; ", 500) + `"}`
+				history = append(history, call, llm.Message{Role: llm.RoleTool, ToolCallID: call.ToolCalls[0].ID, Content: "wrote a.go"})
+				var err error
+				if history, _, err = bt.MaybeMaintain(context.Background(), snap, history, window, provider); err != nil {
+					t.Fatal(err)
+				}
+				if used := bt.UsageRatio(snap, history, window); used >= agent.CompactionThreshold {
+					t.Fatalf("step %d: %.0f%% of the window is still used", step, used*100)
+				}
+				assertToolPairsIntact(t, history)
+			}
+			if n := len(client.reqs); n < 2 || n > 5 {
+				t.Errorf("%d summaries for 40 steps, want a few", n)
+			}
+			if !strings.Contains(history[0].Content, "wrote the first files") || !strings.Contains(history[0].Content, "do not start over") ||
+				history[2].Content != "write forty files" {
+				t.Errorf("want the summary, then the running turn's request: %+v", history[:3])
+			}
+		})
+	}
+}
+
+// A summary costs a request and the prompt cache, so it has to free something:
+// a prompt that nearly fills the window by itself is not worth one per step.
+func TestBudgetDoesNotSummarizeATurnForNothing(t *testing.T) {
+	t.Parallel()
+	const window = 128_000
+	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Prefix."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, provider := compactorProvider("## Completed\n- some files", "stop")
+	history := []llm.Message{{Role: llm.RoleUser, Content: strings.Repeat("a long text ", 17_000)}}
+	bt := agent.NewBudgetTracker()
+	for step := range 40 {
+		call := toolCallMsg(fmt.Sprint("w", step))
+		call.ToolCalls[0].Arguments = `{"content":"` + strings.Repeat("x := 1; ", 500) + `"}`
+		history = append(history, call, llm.Message{Role: llm.RoleTool, ToolCallID: call.ToolCalls[0].ID, Content: "wrote it"})
+		// The provider counts more tokens than the estimate from bytes.
+		bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: agent.EstimateMessagesTokens(history) * 17 / 10}, true)
+		if history, _, err = bt.MaybeMaintain(context.Background(), snap, history, window, provider); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(client.reqs); n > 2 {
+		t.Errorf("%d summaries in 40 steps", n)
+	}
+}
+
+// What the user says while a turn runs must outlive the steps around it in
+// their own words, not as a compactor retells it.
+func TestBudgetKeepsWhatTheUserSaidDuringTheTurn(t *testing.T) {
+	t.Parallel()
+	snap, err := agent.CapturePrefixSnapshot(agent.PrefixOptions{BaseSystemPrompt: "Prefix."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, provider := compactorProvider("## Completed\n- some files", "stop")
+	big := func(id string) []llm.Message {
+		call := toolCallMsg(id)
+		call.ToolCalls[0].Arguments = `{"content":"` + strings.Repeat("x := 1; ", 1000) + `"}`
+		return []llm.Message{call, {Role: llm.RoleTool, ToolCallID: id, Content: "wrote it"}}
+	}
+	history := slices.Concat([]llm.Message{{Role: llm.RoleUser, Content: "port the parser"}}, big("a"),
+		[]llm.Message{{Role: llm.RoleUser, Content: "do not touch the migrations"}}, big("b"),
+		[]llm.Message{{Role: llm.RoleUser, Content: "see this", Images: []llm.Image{testPNG}}}, big("c"), big("d"))
+	window := agent.EstimateMessagesTokens(history) * 100 / 90
+	out, action, err := agent.NewBudgetTracker().MaybeMaintain(context.Background(), snap, history, window, provider)
+	if err != nil || action.Kind != agent.BudgetActionCompacted || len(out) != 5 {
+		t.Fatalf("%+v, %v, %d messages", action, err, len(out))
+	}
+	for _, want := range []string{"port the parser", "do not touch the migrations", "see this" + agent.AgedImagesNote} {
+		if !strings.Contains(out[2].Content, want) {
+			t.Errorf("the request lacks %q: %q", want, out[2].Content)
+		}
+	}
+	if history[0].Content != "port the parser" {
+		t.Error("the history it was given changed")
 	}
 	assertToolPairsIntact(t, out)
 }

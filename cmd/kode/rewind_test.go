@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -442,5 +443,24 @@ func TestInteractiveREPLDoubleEscAndSlashRewindFlow(t *testing.T) {
 	send("\x04")
 	if err := <-done; err != nil {
 		t.Fatalf("runApp exit: %v", err)
+	}
+}
+
+// A checkpoint made while a turn ran holds the turn's first steps. Cutting the
+// conversation before that turn would leave a model that believes its files are
+// written, so only the files can go back.
+func TestRewindCannotCutATurnItsCheckpointHasBegun(t *testing.T) {
+	t.Parallel()
+	msg := func(role llm.Role, text string) llm.Message { return llm.Message{Role: role, Content: text} }
+	for note, want := range map[string]bool{"": true, agent.RunningTurnNote: false} {
+		hist := []llm.Message{
+			msg(llm.RoleUser, sessionCompactionPrefix+"\nsummary"+note), msg(llm.RoleAssistant, "Checkpoint loaded."),
+			msg(llm.RoleUser, "write the files"), msg(llm.RoleAssistant, "written"),
+			msg(llm.RoleUser, "test them"), msg(llm.RoleAssistant, "tested"),
+		}
+		turns := extractHistoryTurns(hist)
+		if len(turns) != 2 || turns[0].begun == want || turns[1].begun {
+			t.Errorf("note %q: %+v", note, turns)
+		}
 	}
 }
