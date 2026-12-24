@@ -205,11 +205,8 @@ func newApp(opts cliOptions) (*app, error) {
 	}
 
 	chatGPT := signin.NewChatGPT(ws.HomeDir, httpclient.WebOptions{})
-	httpClients, llmClients, err := buildProviderClients(cfg, chatGPT)
-	var llmRouter *llm.Router
-	if err == nil {
-		llmRouter, err = llm.NewRouter(llmClients, cfg.Models)
-	}
+	httpClients, llmClients := buildProviderClients(cfg, chatGPT)
+	llmRouter, err := llm.NewRouter(llmClients, cfg.Models)
 	if err == nil && opts.MaxBudgetUSD > 0 {
 		if emb := cfg.Models.Embedding; emb.Model != "" && emb.Pricing.InputPer1M <= 0 {
 			cfg.Notices = append(cfg.Notices, "models.embedding has no pricing: --max-budget-usd does not count "+emb.Model)

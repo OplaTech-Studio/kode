@@ -12,7 +12,6 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
-	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -84,10 +83,7 @@ func (a *app) reload(opts cliOptions, live *config.ModelsConfig) error {
 			}
 		}
 	}
-	httpClients, llmClients, err := buildProviderClients(cfg, a.chatGPT)
-	if err != nil {
-		return err
-	}
+	httpClients, llmClients := buildProviderClients(cfg, a.chatGPT)
 	if err := a.LLMRouter.Reconfigure(llmClients, models); err != nil {
 		return err
 	}
@@ -180,11 +176,7 @@ func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.Ke
 		rt = httpclient.DefaultTransport(p.Timeout.Std())
 	}
 	hc := httpclient.New(httpclient.WithTransport(rt))
-	lister, ok := protocolClients[p.Protocol](providerEndpoint(p, hc), p).(llm.ModelLister)
-	if !ok {
-		return ui.KeyCheck{Detail: "kode cannot do that with protocol " + p.Protocol}
-	}
-	_, err := lister.ListModels(ctx)
+	_, err := protocolClients[p.Protocol](providerEndpoint(p, hc), p).ListModels(ctx)
 	if err == nil {
 		return ui.KeyCheck{}
 	}

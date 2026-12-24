@@ -27,8 +27,8 @@ type wireThinking struct {
 	Display      string `json:"display,omitempty"`
 }
 
-// versionOf returns 506 for Claude 5.6 and 0 for a name without a version.
-func versionOf(model string) int {
+// ClaudeVersion returns 506 for Claude 5.6 and 0 for a name without a version.
+func ClaudeVersion(model string) int {
 	m := modelVersion.FindStringSubmatch(model)
 	if m == nil {
 		return 0
@@ -41,7 +41,7 @@ func versionOf(model string) int {
 // settingsFor returns the settings that the model of req takes. The output
 // limit is the most it can write, so that no long edit is cut short.
 func settingsFor(req llm.ChatRequest) (maxTokens int, think *wireThinking, out *outputConfig) {
-	version, effort := versionOf(req.Model), req.ReasoningEffort
+	version, effort := ClaudeVersion(req.Model), req.ReasoningEffort
 	limit := 32_000 // Claude 4.1, and what models of other makers take
 	switch {
 	case version >= 406:

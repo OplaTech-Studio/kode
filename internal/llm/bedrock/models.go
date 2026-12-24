@@ -6,13 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/anthropic"
 )
 
 const (
@@ -25,21 +24,7 @@ const (
 	reasoningRoom = 16_000
 )
 
-var claudeID = regexp.MustCompile(`anthropic\.claude-[a-z]+-(\d{1,2})(?:-(\d{1,2}))?(?:\D|$)`)
-
 func isClaude(model string) bool { return strings.Contains(model, "anthropic.claude") }
-
-// claudeVersion returns 506 for Claude Opus 5.6, 400 for Claude Sonnet 4, and 0
-// for Claude 3, whose IDs are built in another way, and for other models.
-func claudeVersion(model string) int {
-	m := claudeID.FindStringSubmatch(model)
-	if m == nil {
-		return 0
-	}
-	major, _ := strconv.Atoi(m[1])
-	minor, _ := strconv.Atoi(m[2]) // none is 0
-	return major*100 + minor
-}
 
 // settings returns the limits of the answer, and how the family of the model
 // takes a reasoning effort. One whose documentation names no field for it in
@@ -50,7 +35,7 @@ func settings(req llm.ChatRequest) (inferenceConfig, map[string]any) {
 	if effort == "minimal" { // known to none of them
 		effort = "low"
 	}
-	if version := claudeVersion(model); version >= 400 {
+	if version := anthropic.ClaudeVersion(model); isClaude(model) && version >= 400 {
 		return claudeSettings(version, limits, effort)
 	}
 	switch {

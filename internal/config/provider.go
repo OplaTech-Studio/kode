@@ -39,7 +39,7 @@ const (
 )
 
 var (
-	validProtocols = []string{
+	Protocols = []string{
 		ProtocolOpenAI, ProtocolAzure, ProtocolAnthropic, ProtocolResponses, ProtocolGemini, ProtocolVertex, ProtocolBedrock,
 	}
 	validCacheModes    = []string{"none", "ephemeral_blocks"}
@@ -231,8 +231,8 @@ func (p ProviderConfig) defaultBaseURL() string {
 
 // validate checks a provider; field is its place in the config.
 func (p ProviderConfig) validate(field string) []error {
-	if !slices.Contains(validProtocols, p.Protocol) {
-		return []error{fmt.Errorf("%s.protocol %q must be one of %v", field, p.Protocol, validProtocols)}
+	if !slices.Contains(Protocols, p.Protocol) {
+		return []error{fmt.Errorf("%s.protocol %q must be one of %v", field, p.Protocol, Protocols)}
 	}
 	errs := p.validateProtocolSettings(field)
 	if strings.TrimSpace(p.BaseURL) == "" {

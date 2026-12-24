@@ -1,11 +1,6 @@
 package main
 
 import (
-	"fmt"
-	"maps"
-	"slices"
-	"strings"
-
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -18,8 +13,13 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/signin"
 )
 
-// protocolClients makes the model client of each protocol kode speaks.
-var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) llm.Client{
+type providerClient interface {
+	llm.Client
+	llm.ModelLister
+}
+
+// protocolClients makes the model client of each protocol the config takes.
+var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) providerClient{
 	config.ProtocolOpenAI:    newOpenAIClient,
 	config.ProtocolAzure:     newOpenAIClient,
 	config.ProtocolResponses: newResponsesClient,
@@ -29,7 +29,7 @@ var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) ll
 	config.ProtocolBedrock:   newBedrockClient,
 }
 
-func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
+func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) providerClient {
 	return openai.NewClient(openai.Options{
 		Endpoint:      e,
 		SendReasoning: p.SendReasoning == "always",
@@ -38,34 +38,27 @@ func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
 	})
 }
 
-func newResponsesClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
+func newResponsesClient(e stream.Endpoint, p config.ProviderConfig) providerClient {
 	return responses.NewClient(responses.Options{Endpoint: e, CacheMode: llm.CacheMode(p.CacheMode)})
 }
 
-func newAnthropicClient(e stream.Endpoint, _ config.ProviderConfig) llm.Client {
+func newAnthropicClient(e stream.Endpoint, _ config.ProviderConfig) providerClient {
 	return anthropic.NewClient(e)
 }
 
-func newGeminiClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
+func newGeminiClient(e stream.Endpoint, p config.ProviderConfig) providerClient {
 	return gemini.NewClient(gemini.Options{Endpoint: e, Project: p.Project, Location: p.Location})
 }
 
-func newBedrockClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
+func newBedrockClient(e stream.Endpoint, p config.ProviderConfig) providerClient {
 	return bedrock.NewClient(bedrock.Options{Endpoint: e, AWS: p.AWS, Region: p.Region, CacheMode: llm.CacheMode(p.CacheMode)})
 }
 
-// buildProviderClients makes the clients of all configured providers. One whose
-// protocol has no client yet is an error, so that kode says so when it loads
-// the config and not in the middle of a session.
-func buildProviderClients(cfg config.Config, chatGPT *signin.ChatGPT) (map[string]*httpclient.Client, map[string]llm.Client, error) {
+// buildProviderClients makes the clients of all configured providers.
+func buildProviderClients(cfg config.Config, chatGPT *signin.ChatGPT) (map[string]*httpclient.Client, map[string]llm.Client) {
 	httpClients := make(map[string]*httpclient.Client, len(cfg.Providers))
 	llmClients := make(map[string]llm.Client, len(cfg.Providers))
 	for name, prov := range cfg.Providers {
-		newClient, ok := protocolClients[prov.Protocol]
-		if !ok {
-			return nil, nil, fmt.Errorf("invalid config: providers.%s.protocol: this version of kode does not speak %s yet, only %s",
-				name, prov.Protocol, strings.Join(slices.Sorted(maps.Keys(protocolClients)), ", "))
-		}
 		hc := httpclient.New(
 			httpclient.WithTransport(httpclient.DefaultTransport(prov.Timeout.Std())),
 		)
@@ -75,9 +68,9 @@ func buildProviderClients(cfg config.Config, chatGPT *signin.ChatGPT) (map[strin
 			llmClients[name] = responses.NewClient(responses.Options{Endpoint: endpoint, CacheMode: llm.CacheMode(prov.CacheMode), SubscriptionToken: chatGPT.Token})
 			continue
 		}
-		llmClients[name] = newClient(endpoint, prov)
+		llmClients[name] = protocolClients[prov.Protocol](endpoint, prov)
 	}
-	return httpClients, llmClients, nil
+	return httpClients, llmClients
 }
 
 func providerEndpoint(p config.ProviderConfig, hc *httpclient.Client) stream.Endpoint {

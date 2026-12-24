@@ -21,45 +21,12 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 )
 
-// A protocol either has a client or is refused at start, never at the first
-// request.
-func TestEveryProtocolHasAClientOrIsRefusedAtStart(t *testing.T) {
+func TestEveryProtocolHasAClient(t *testing.T) {
 	t.Parallel()
-	for protocol, settings := range map[string]string{
-		config.ProtocolOpenAI:    "",
-		config.ProtocolAzure:     "",
-		config.ProtocolAnthropic: "",
-		config.ProtocolResponses: "",
-		config.ProtocolGemini:    "",
-		config.ProtocolVertex:    ", project: p, location: global",
-		config.ProtocolBedrock:   ", region: us-east-1",
-	} {
-		t.Run(protocol, func(t *testing.T) {
-			t.Parallel()
-			repoDir, homeDir := newSpacingRepo(t, "http://127.0.0.1:1")
-			path := filepath.Join(homeDir, "config.yaml")
-			src, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			other := "providers:\n  other: {protocol: " + protocol + ", base_url: 'https://x.example', api_key_env: K" + settings + "}\n"
-			if err := os.WriteFile(path, []byte(strings.Replace(string(src), "providers:\n", other, 1)), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			a, err := newApp(cliOptions{HomeDir: homeDir, CWD: repoDir})
-			if _, spoken := protocolClients[protocol]; !spoken {
-				if err == nil || !strings.Contains(err.Error(), "providers.other.protocol: this version of kode does not speak "+protocol+" yet, only ") {
-					t.Fatalf("err = %v", err)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := a.Close(); err != nil {
-				t.Error(err)
-			}
-		})
+	for _, protocol := range config.Protocols {
+		if protocolClients[protocol] == nil {
+			t.Errorf("no client speaks %s", protocol)
+		}
 	}
 }
 
