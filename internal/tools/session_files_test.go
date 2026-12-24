@@ -22,7 +22,7 @@ func TestSessionFilesCompareWithBeforeTheSession(t *testing.T) {
 		execToolOK(t, reg, "read_file", map[string]any{"path": name})
 		execToolOK(t, reg, "edit_file", map[string]any{"path": name, "old_text": from, "new_text": to})
 	}
-	for _, name := range []string{"twice.txt", "undone.txt", "gone.txt", "shell.txt", "link.txt", "before.txt"} {
+	for _, name := range []string{"twice.txt", "undone.txt", "gone.txt", "shell.txt", "link.txt", "before.txt", "between.txt"} {
 		put(name, "one\n")
 	}
 	put("large.txt", "start\n"+strings.Repeat("0123456789abcdef\n", 100))
@@ -35,13 +35,16 @@ func TestSessionFilesCompareWithBeforeTheSession(t *testing.T) {
 	edit("undone.txt", "one", "two")
 	edit("shell.txt", "one", "two")
 	edit("link.txt", "one", "two")
+	edit("between.txt", "one", "two")
 	edit("large.txt", "start", "begin")
 	execToolOK(t, reg, "read_file", map[string]any{"path": "gone.txt"})
 	execToolOK(t, reg, "delete_file", map[string]any{"path": "gone.txt"})
 	execToolOK(t, reg, "write_file", map[string]any{"path": "new.txt", "content": "made\n"})
 	execToolOK(t, reg, "write_file", map[string]any{"path": "passing.txt", "content": "made\n"})
 	reg.EndTurn()
+	put("between.txt", "a shell command wrote this\n")
 	reg.BeginTurn(session, 2)
+	edit("between.txt", "a shell command", "kode")
 	edit("twice.txt", "two", "three")
 	edit("undone.txt", "two", "one")
 	execToolOK(t, reg, "delete_file", map[string]any{"path": "passing.txt"})
@@ -61,6 +64,7 @@ func TestSessionFilesCompareWithBeforeTheSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []tools.SessionFile{
+		{Path: "between.txt", Before: "one\n", After: "kode wrote this\n", OthersToo: true},
 		{Path: "gone.txt", Before: "one\n", Deleted: true},
 		{Path: "large.txt", Unknown: "file exceeded checkpoint size limit"},
 		{Path: "link.txt", Unknown: "path is a symbolic link"},

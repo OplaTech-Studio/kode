@@ -109,6 +109,9 @@ func TestLoopSendsThePromptAgainAndKeepsWhatIsTyped(t *testing.T) {
 					t.Errorf("message %d is %q, want %q", i, got[i], want[i])
 				}
 			}
+			if tui == "classic" && strings.Count(out.String(), "J> check it") != 3 {
+				t.Errorf("the conversation does not show each run:\n%s", out.String())
+			}
 			if srv.overlapped {
 				t.Error("two turns ran at once")
 			}
@@ -165,6 +168,9 @@ func TestLoopStops(t *testing.T) {
 			}
 			waitForOutput(t, r.out, tc.want)
 			time.Sleep(1300 * time.Millisecond)
+			if _, after, _ := strings.Cut(r.out.String(), tc.want); strings.Contains(after, " · loop ") {
+				t.Errorf("the footer still has the loop:\n%s", after)
+			}
 			if got := r.srv.requests(); len(got) != 1 {
 				t.Errorf("the model was sent %q, want one run", got)
 			}

@@ -123,6 +123,11 @@ func TestReviewRunsNothingForOtherArguments(t *testing.T) {
 			t.Errorf("/review %q = %q, %v", args, prompt, err)
 		}
 	}
+	for _, other := range []string{"commit", "pr"} {
+		if prompt, _, err := cat.InvokeSlash(t.Context(), other, "47"); err != nil || strings.Contains(prompt, "<attached_files") {
+			t.Errorf("/%s 47 = %q, %v", other, prompt, err)
+		}
+	}
 	if len(*commands) != 0 {
 		t.Errorf("ran %q", *commands)
 	}

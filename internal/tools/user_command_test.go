@@ -159,7 +159,7 @@ func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "default")
 	exit := 1
-	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+	opts := tools.CoreOptions{
 		Config: env.cfg, Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: env.authorizer, ReadTracker: env.tracker,
 		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
 		Approver: &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
@@ -168,7 +168,8 @@ func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
 		Runner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
 			return procgroup.Result{Stderr: []byte("denied\n"), ExitCode: exit}, nil
 		},
-	})
+	}
+	reg, err := tools.NewCoreRegistry(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,5 +192,13 @@ func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
 	exit = 0
 	if noted("git push") {
 		t.Error("a push that worked got the note")
+	}
+	exit, opts.SandboxStatus = 1, sandbox.Status{}
+	if reg, err = tools.NewCoreRegistry(opts); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	if noted("git push") {
+		t.Error("without a sandbox, which hides the sign-ins, there is nothing to explain")
 	}
 }

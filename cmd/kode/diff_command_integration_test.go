@@ -90,6 +90,7 @@ func TestIntegrationDiffOfTheSession(t *testing.T) {
 		{"read_file", `{"path":"README.md"}`},
 		{"edit_file", `{"path":"README.md","old_text":"base","new_text":"edited"}`},
 		{"write_file", `{"path":"made.txt","content":"m\n"}`},
+		{"write_file", `{"path":"image.png","content":"p\n"}`},
 	} {
 		if err := r.app.Authorizer.SetMode("acceptEdits"); err != nil {
 			t.Fatal(err)
@@ -100,7 +101,9 @@ func TestIntegrationDiffOfTheSession(t *testing.T) {
 	}
 	done()
 	put(t, r.repo, "made.txt", "m\nby hand\n", 0o644)
+	put(t, r.repo, "image.png", "p\x00", 0o644)
 	want := "README.md · +1 -1\n@@ -1,1 +1,1 @@\n-base\n+edited\n\n" +
+		"image.png · new file · not only by kode's file tools · binary\n\n" +
 		"made.txt · new file · not only by kode's file tools · +2 -0\n@@ -0,0 +1,2 @@\n+m\n+by hand\n"
 	if shown := r.showDiff("session"); shown != want {
 		t.Errorf("shown:\n%s\nwant:\n%s", shown, want)

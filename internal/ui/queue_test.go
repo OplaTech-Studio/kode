@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"io"
 	"slices"
 	"strings"
@@ -111,6 +113,34 @@ func TestAPasteStaysWithItsQueuedMessage(t *testing.T) {
 	r.waitScreen(t, "the short form of the paste", shows("queued: see [Pasted text"))
 	wantLine(t, r.readLine(), "see "+long+" now")
 	wantLine(t, r.readLine(), "two")
+}
+
+// kode may take the box away at any time, even before the first key.
+func TestTheBoxKeepsItsTextWhenReadingIsCalledOff(t *testing.T) {
+	t.Parallel()
+
+	in, typed := io.Pipe()
+	var out lockedBuffer
+	ed := NewEditor(EditorOptions{In: in, Out: &out, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
+	ed.SetDraft("half a ")
+	over, cancel := context.WithCancel(t.Context())
+	cancel()
+	if line, err := ed.ReadLine(over, "> "); line != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a call that is over = %q, %v", line, err)
+	}
+	soon, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	go func() { _, _ = io.WriteString(typed, "mess") }()
+	if line, err := ed.ReadLine(soon, "> "); line != "" || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a call that ends = %q, %v", line, err)
+	}
+	if shown := replayTerminal(out.String()); strings.Contains(strings.Join(shown, "\n"), "half") {
+		t.Errorf("the box is still there: %q", shown)
+	}
+	go func() { _, _ = io.WriteString(typed, "age\r") }()
+	if line, err := ed.ReadLine(t.Context(), "> "); line != "half a message" || err != nil {
+		t.Errorf("then the user sent %q, %v", line, err)
+	}
 }
 
 func TestSendNowMarkEndsWithTheTurn(t *testing.T) {

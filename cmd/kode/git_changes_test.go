@@ -77,7 +77,7 @@ sub · new submodule · +1 -0
 	if got := c.summary(); got != "6 files · +3 -1" {
 		t.Errorf("summary = %q", got)
 	}
-	for line, path := range map[int]string{1: "dir/a b/file", 5: "dir/a b/file", 7: `"tab\tname"`, 9: `"tab\tname"`, 11: "now b/is.txt", 19: "sub"} {
+	for line, path := range map[int]string{1: "dir/a b/file", 5: "dir/a b/file", 6: "dir/a b/file", 7: `"tab\tname"`, 9: `"tab\tname"`, 11: "now b/is.txt", 19: "sub"} {
 		if got := c.fileAt(line); got != path {
 			t.Errorf("line %d is in %q, want %q", line, got, path)
 		}
