@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // Kind is what an artifact holds.
@@ -610,12 +611,11 @@ func (s *Store) TakeContextBlock(ctx context.Context) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	b.WriteString("<artifact_comments>\nThe user commented on artifacts (artifact_read shows them in full):")
+	b.WriteString("The user commented on artifacts (artifact_read shows them in full):")
 	for _, p := range pending {
 		b.WriteString("\n")
 		b.WriteString(FormatComments(p.Meta, p.Comments))
 	}
-	b.WriteString("\n</artifact_comments>")
 	for _, p := range pending {
 		ids := make([]string, len(p.Comments))
 		for i, c := range p.Comments {
@@ -625,7 +625,7 @@ func (s *Store) TakeContextBlock(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	return b.String(), nil
+	return ui.ContextBlock("artifact_comments", b.String()), nil
 }
 
 // FormatComments lists comments for the agent: line refs, the quoted

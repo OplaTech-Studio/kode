@@ -18,6 +18,7 @@ import (
 	"github.com/rivo/uniseg"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // Renderer formats inline terminal messages, streaming assistant tokens, and turn footers.
@@ -1061,6 +1062,16 @@ func firstLine(s string) string {
 // contextTags name the blocks kode itself puts into user messages to tell the
 // model something the user did not type.
 var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task"}
+
+// ContextBlock is a block with something for the model that the user did not
+// type. The text may quote files and other people, so it cannot end the block or
+// begin another one.
+func ContextBlock(tag, text string) string {
+	for _, name := range contextTags {
+		text = textutil.EscapeTag(text, name)
+	}
+	return "<" + tag + ">\n" + text + "\n</" + tag + ">"
+}
 
 func stripContextBlocks(content string) string {
 	for _, tag := range contextTags {

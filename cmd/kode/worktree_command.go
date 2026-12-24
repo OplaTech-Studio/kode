@@ -312,7 +312,7 @@ func indentLines(s, indent string) string {
 
 // tell gives the agent text with the next message.
 func (u *changesUI) tell(ctx context.Context, tag, text string) {
-	u.session.AddUserContext("<" + tag + ">\n" + text + "\n</" + tag + ">")
+	u.session.AddUserContext(ui.ContextBlock(tag, text))
 	u.active.saveBestEffort(ctx, u.app, u.session)
 }
 
