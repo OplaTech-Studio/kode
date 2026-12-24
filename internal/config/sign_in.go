@@ -11,10 +11,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// MCPTokens is what a sign-in to an MCP server leaves behind. It is worth
-// nothing for another definition of the server, whose URL may be another one.
-type MCPTokens struct {
-	DefinitionSHA256 string    `yaml:"definition_sha256"`
+// SignIn is what a sign-in in the browser leaves behind.
+type SignIn struct {
+	// DefinitionSHA256 is that of the MCP server, if it is for one: the sign-in
+	// is worth nothing for another definition, whose URL may be another one.
+	DefinitionSHA256 string    `yaml:"definition_sha256,omitempty"`
 	TokenURL         string    `yaml:"token_url"`
 	Resource         string    `yaml:"resource"`
 	Scope            string    `yaml:"scope,omitempty"`
@@ -27,9 +28,9 @@ type MCPTokens struct {
 	RefreshToken Secret `yaml:"-"`
 }
 
-// mcpTokensFile spells out the secrets, which hide themselves everywhere else.
-type mcpTokensFile struct {
-	MCPTokens    `yaml:",inline"`
+// signInFile spells out the secrets, which hide themselves everywhere else.
+type signInFile struct {
+	SignIn       `yaml:",inline"`
 	ClientSecret string `yaml:"client_secret,omitempty"`
 	AccessToken  string `yaml:"access_token"`
 	RefreshToken string `yaml:"refresh_token,omitempty"`
@@ -44,45 +45,45 @@ func MCPTokensPath(trustPath, server string) string {
 	return filepath.Join(filepath.Dir(trustPath), "mcp-oauth", server+".yaml")
 }
 
-// LoadMCPTokens reads the tokens at path. They are empty when there are none for
-// this definition of the server.
-func LoadMCPTokens(path, definition string) (MCPTokens, error) {
+// LoadSignIn reads the sign-in at path. It is empty when there is none for this
+// definition of an MCP server, "" for what is not one.
+func LoadSignIn(path, definition string) (SignIn, error) {
 	if path == "" {
-		return MCPTokens{}, nil
+		return SignIn{}, nil
 	}
 	raw, err := readConfigFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return MCPTokens{}, nil
+		return SignIn{}, nil
 	}
 	if err != nil {
-		return MCPTokens{}, fmt.Errorf("read MCP sign-in: %w", err)
+		return SignIn{}, fmt.Errorf("read the saved sign-in: %w", err)
 	}
-	var f mcpTokensFile
+	var f signInFile
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil {
 		// The YAML error may quote a token.
-		return MCPTokens{}, fmt.Errorf("the MCP sign-in saved in %s is damaged; delete the file", path)
+		return SignIn{}, fmt.Errorf("the sign-in saved in %s is damaged; delete the file", path)
 	}
 	if f.DefinitionSHA256 != definition {
-		return MCPTokens{}, nil
+		return SignIn{}, nil
 	}
-	t := f.MCPTokens
+	t := f.SignIn
 	t.ClientSecret, t.AccessToken, t.RefreshToken = NewSecret(f.ClientSecret), NewSecret(f.AccessToken), NewSecret(f.RefreshToken)
 	return t, nil
 }
 
-// SaveMCPTokens writes t to path, readable by the user alone. The caller holds
-// the lock of path.
-func SaveMCPTokens(path string, t MCPTokens) error {
-	encoded, err := yaml.Marshal(mcpTokensFile{
-		MCPTokens: t, ClientSecret: t.ClientSecret.Value(), AccessToken: t.AccessToken.Value(), RefreshToken: t.RefreshToken.Value(),
+// SaveSignIn writes t to path, readable by the user alone. The caller holds the
+// lock of path.
+func SaveSignIn(path string, t SignIn) error {
+	encoded, err := yaml.Marshal(signInFile{
+		SignIn: t, ClientSecret: t.ClientSecret.Value(), AccessToken: t.AccessToken.Value(), RefreshToken: t.RefreshToken.Value(),
 	})
 	if err != nil {
-		return fmt.Errorf("encode MCP sign-in: %w", err)
+		return fmt.Errorf("encode the sign-in: %w", err)
 	}
 	if err := atomicWriteFile(path, encoded, 0o600); err != nil {
-		return fmt.Errorf("save MCP sign-in: %w", err)
+		return fmt.Errorf("save the sign-in: %w", err)
 	}
 	return nil
 }

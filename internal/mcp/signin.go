@@ -5,11 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -22,8 +19,6 @@ import (
 )
 
 const (
-	// signInPatience is how long the user may take on the sign-in page.
-	signInPatience = 5 * time.Minute
 	// renewalPatience is how long the end of a session waits for a renewal.
 	renewalPatience = 5 * time.Second
 )
@@ -66,18 +61,24 @@ func (m *Manager) oauthWeb(ctx context.Context, srv *managedServer) (oauthWeb, e
 		web := httpclient.NewWebClient(opts)
 		var server *url.URL
 		if server, err = web.CheckURL(ctx, srv.cfg.URL); err == nil {
-			return oauthWeb{web: web, server: server}, nil
+			return oauthWeb{signin.Web{Client: web, UserAgent: mcpHTTPUserAgent}, server}, nil
 		}
 	}
 	return oauthWeb{}, err
 }
 
-// endOfSignIn are the refusals of a refresh token that no later try changes. The
-// last one is GitHub's.
-var endOfSignIn = []string{"invalid_grant", "invalid_client", "bad_refresh_token"}
+// signInOf is where the sign-in to srv is kept.
+func (m *Manager) signInOf(srv *managedServer) signin.Store {
+	return signin.Store{
+		Path: m.tokensPath(srv), Definition: srv.defDigest, Saw: srv.hide,
+		Web: func(ctx context.Context) (signin.Web, error) {
+			web, err := m.oauthWeb(ctx, srv)
+			return web.Web, err
+		},
+	}
+}
 
 // tokenSource gives the requests to a server the token of the user's sign-in.
-// The file is read each time, so what another session does to it counts here.
 type tokenSource struct {
 	m   *Manager
 	srv *managedServer
@@ -86,13 +87,10 @@ type tokenSource struct {
 // token returns the access token to send, or "" when there is none. refused is
 // one that the server did not take.
 func (s tokenSource) token(ctx context.Context, refused string) (string, error) {
-	path := s.m.tokensPath(s.srv)
-	t, err := config.LoadMCPTokens(path, s.srv.defDigest)
-	if err != nil || t.AccessToken.IsEmpty() {
-		return "", err
-	}
-	if fresh(t, refused) {
-		return s.use(t), nil
+	store := s.m.signInOf(s.srv)
+	token, ok, err := store.Token(refused)
+	if ok || err != nil {
+		return token, err
 	}
 	// The caller may give up while another session has the lock, or while the
 	// sign-in server takes its time. What that answers has to be kept even then.
@@ -102,7 +100,7 @@ func (s tokenSource) token(ctx context.Context, refused string) (string, error) 
 	}
 	done := make(chan outcome, 1)
 	if !s.m.keepRunning(func() {
-		token, err := s.renew(ctx, path, refused)
+		token, err := store.Renew(ctx, refused)
 		done <- outcome{token, err}
 	}) {
 		return "", errClientClosed
@@ -115,58 +113,9 @@ func (s tokenSource) token(ctx context.Context, refused string) (string, error) 
 	}
 }
 
-// renew trades the refresh token at path for new tokens. Once it is sent, ctx
-// does not stop it: the server may have used it up already.
-func (s tokenSource) renew(ctx context.Context, path, refused string) (string, error) {
-	// One refresh at a time: a refresh token often works only once.
-	unlock, err := config.LockFile(path)
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-	t, err := config.LoadMCPTokens(path, s.srv.defDigest)
-	if err != nil || t.AccessToken.IsEmpty() || ctx.Err() != nil {
-		return "", errors.Join(err, ctx.Err())
-	}
-	if fresh(t, refused) {
-		return s.use(t), nil
-	}
-	s.use(t) // what follows may quote it
-	if !t.RefreshToken.IsEmpty() {
-		web, err := s.m.oauthWeb(ctx, s.srv)
-		if err != nil {
-			return "", err
-		}
-		next, err := web.refresh(context.WithoutCancel(ctx), t)
-		if err == nil {
-			token := s.use(next)
-			return token, config.SaveMCPTokens(path, next)
-		}
-		var refusal *oauthRefusal
-		if !errors.As(err, &refusal) || !slices.Contains(endOfSignIn, refusal.Code) {
-			return "", fmt.Errorf("renew the sign-in: %w", err)
-		}
-	}
-	if err := os.Remove(path); err != nil {
-		return "", fmt.Errorf("delete the MCP sign-in: %w", err)
-	}
-	return "", nil
-}
-
-func fresh(t config.MCPTokens, refused string) bool {
-	return t.AccessToken.Value() != refused && (t.RenewAt.IsZero() || time.Now().Before(t.RenewAt))
-}
-
-// use returns the access token of t after making sure that what the server says
-// never shows it or its like.
-func (s tokenSource) use(t config.MCPTokens) string {
-	s.srv.hide(t)
-	return t.AccessToken.Value()
-}
-
 // hide keeps the secrets of t, as they are and as they are sent, out of what srv
 // says from now on.
-func (srv *managedServer) hide(t config.MCPTokens) {
+func (srv *managedServer) hide(t config.SignIn) {
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
 	given := slices.Clone(srv.given) // others read the old one
@@ -178,7 +127,7 @@ func (srv *managedServer) hide(t config.MCPTokens) {
 		}
 	}
 	if !t.ClientSecret.IsEmpty() {
-		given = append(given, basicAuth(t))
+		given = append(given, signin.BasicAuth(t))
 	}
 	slices.SortFunc(given, func(a, b string) int { return cmp.Compare(len(b), len(a)) }) // one may be part of another
 	srv.given = slices.Compact(given)
@@ -194,7 +143,7 @@ func (s tokenSource) refusedFor(status int, h http.Header) error {
 	why := "the MCP server wants a sign-in"
 	if c.missing {
 		why = "the sign-in to the MCP server does not cover this"
-		if t, err := config.LoadMCPTokens(s.m.tokensPath(s.srv), s.srv.defDigest); err == nil {
+		if t, err := config.LoadSignIn(s.m.tokensPath(s.srv), s.srv.defDigest); err == nil {
 			c.scope = mergeScopes(c.scope, t.Scope)
 		}
 	}
@@ -268,7 +217,7 @@ func (m *Manager) awaitRenewals() {
 	}
 }
 
-func (m *Manager) saveTokens(srv *managedServer, t config.MCPTokens) error {
+func (m *Manager) saveTokens(srv *managedServer, t config.SignIn) error {
 	path := m.tokensPath(srv)
 	unlock, err := config.LockFile(path)
 	if err != nil {
@@ -280,7 +229,7 @@ func (m *Manager) saveTokens(srv *managedServer, t config.MCPTokens) error {
 	if err := m.heedRevocation(srv); err != nil {
 		return err
 	}
-	return config.SaveMCPTokens(path, t)
+	return config.SaveSignIn(path, t)
 }
 
 // Logout forgets the sign-in to server name.
@@ -295,7 +244,7 @@ func (m *Manager) Logout(name string) (string, error) {
 	}
 	had := false
 	for _, path := range paths {
-		deleted, err := deleteTokens(path)
+		_, deleted, err := signin.Forget(path)
 		if err != nil {
 			return "", err
 		}
@@ -313,29 +262,9 @@ func (m *Manager) Logout(name string) (string, error) {
 	return fmt.Sprintf("signed out of MCP server %s (its tokens are deleted here; the sign-in server may still list kode among your applications)", name), nil
 }
 
-// deleteTokens reports whether there were any at path.
-func deleteTokens(path string) (bool, error) {
-	if _, err := os.Lstat(filepath.Dir(path)); path == "" || errors.Is(err, fs.ErrNotExist) {
-		return false, nil // nobody ever signed in
-	}
-	unlock, err := config.LockFile(path) // a refresh in flight would write them again
-	if err != nil {
-		return false, err
-	}
-	defer unlock()
-	err = os.Remove(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("delete the MCP sign-in: %w", err)
-	}
-	return true, nil
-}
-
 // signIn returns empty tokens when the user does not want to.
-func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignInApprover) (config.MCPTokens, error) {
-	none := config.MCPTokens{}
+func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignInApprover) (config.SignIn, error) {
+	none := config.SignIn{}
 	web, err := m.oauthWeb(ctx, srv)
 	if err != nil {
 		return none, err
@@ -347,7 +276,7 @@ func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignI
 	if err != nil {
 		return none, err
 	}
-	page, err := plainURL(place.AuthorizeURL)
+	page, err := signin.PlainURL(place.AuthorizeURL)
 	if err != nil {
 		return none, err
 	}
@@ -363,41 +292,28 @@ func (m *Manager) signIn(ctx context.Context, srv *managedServer, approver SignI
 		return none, err
 	}
 
-	ctx, cancel := context.WithTimeoutCause(ctx, signInPatience, fmt.Errorf("no answer from the sign-in page within %s", signInPatience))
-	defer cancel()
-	answers, err := signin.Listen(ctx, srv.cfg.OAuth.CallbackPort)
+	var t config.SignIn
+	attempt, answer, err := signin.Visit(ctx, srv.cfg.OAuth.CallbackPort, func(a signin.Attempt) (string, error) {
+		var err error
+		if t, err = web.register(ctx, place, srv.cfg.OAuth.ClientID, a.Redirect); err != nil {
+			return "", err
+		}
+		srv.hide(t)
+		t.DefinitionSHA256 = srv.defDigest
+		return a.Page(place.AuthorizeURL, t.ClientID, map[string]string{"resource": place.resource, "scope": place.scope})
+	}, m.opts.OpenSignIn)
 	if err != nil {
 		return none, err
 	}
-	defer answers.Close(ctx)
-	t, err := web.register(ctx, place, srv.cfg.OAuth.ClientID, answers.Redirect())
+	code, err := codeIn(answer, place.signInServer)
 	if err != nil {
+		return none, err
+	}
+	if t, err = web.Redeem(ctx, t, attempt, code); err != nil {
 		return none, err
 	}
 	srv.hide(t)
-	t.DefinitionSHA256 = srv.defDigest
-	attempt := signin.NewAttempt(answers.Redirect())
-	address, err := attempt.Page(place.AuthorizeURL, t.ClientID, map[string]string{"resource": place.resource, "scope": place.scope})
-	if err != nil {
-		return none, err
-	}
-	answers.Expect(attempt.State)
-	m.opts.OpenSignIn(ctx, address)
-
-	select {
-	case <-ctx.Done():
-		return none, context.Cause(ctx)
-	case got := <-answers.Got:
-		code, err := codeIn(got, place.signInServer)
-		if err != nil {
-			return none, err
-		}
-		if t, err = web.redeem(ctx, t, attempt, code); err != nil {
-			return none, err
-		}
-		tokenSource{m, srv}.use(t)
-		return t, nil
-	}
+	return t, nil
 }
 
 // otherOrigins lists where addresses are, apart from page.
@@ -419,14 +335,7 @@ func codeIn(answer url.Values, from signInServer) (string, error) {
 	if iss := answer.Get("iss"); iss != from.Issuer && (iss != "" || from.SendsIssuer) {
 		return "", fmt.Errorf("the answer is from %q, not from the sign-in server %q", ui.ClipOneLine(iss, 160), ui.ClipOneLine(from.Issuer, 160))
 	}
-	if code := answer.Get("error"); code != "" {
-		return "", fmt.Errorf("the sign-in page answers %s %s", code, answer.Get("error_description"))
-	}
-	code := answer.Get("code")
-	if code == "" {
-		return "", errors.New("the sign-in page answers without a code")
-	}
-	return code, nil
+	return signin.Code(answer)
 }
 
 // signInSummary is what /mcp says about the sign-in to srv.
@@ -434,7 +343,7 @@ func (m *Manager) signInSummary(srv *managedServer) string {
 	if !m.takesSignIn(srv) {
 		return ""
 	}
-	t, err := config.LoadMCPTokens(m.tokensPath(srv), srv.defDigest)
+	t, err := config.LoadSignIn(m.tokensPath(srv), srv.defDigest)
 	if err != nil || t.AccessToken.IsEmpty() {
 		return ""
 	}

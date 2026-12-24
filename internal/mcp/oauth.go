@@ -1,13 +1,11 @@
 package mcp
 
 // Signing in to an MCP server over HTTP with OAuth 2.1: finding the sign-in
-// server, registering kode there and trading codes and refresh tokens for access
-// tokens. Everything read here comes from servers kode does not trust.
+// server and registering kode there. Everything read here comes from servers kode does not trust.
 
 import (
 	"cmp"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +14,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -26,18 +23,6 @@ import (
 
 const (
 	maxOAuthReplyBytes = 1 << 20
-	maxTokenLifetime   = 10 * 365 * 24 * time.Hour
-	// renewalMargin is how long before its end a token is renewed, or half of
-	// its life when that is shorter.
-	renewalMargin   = 30 * time.Second
-	formContentType = "application/x-www-form-urlencoded"
-)
-
-// How a client that has a secret sends it.
-const (
-	clientAuthNone  = "none"
-	clientAuthPost  = "client_secret_post"
-	clientAuthBasic = "client_secret_basic"
 )
 
 // challenge is what a server says about signing in when it refuses a request.
@@ -95,32 +80,18 @@ type signInPlace struct {
 
 // oauthWeb sends the requests of a sign-in to one MCP server.
 type oauthWeb struct {
-	web    *httpclient.WebClient
+	signin.Web
 	server *url.URL
 }
 
-// plainURL refuses an address that would send a secret in the clear or whose
-// host is not what it looks like.
-func plainURL(raw string) (*url.URL, error) {
-	err := config.CheckBaseURL(raw)
-	u, parseErr := url.Parse(raw)
-	switch {
-	case err != nil || parseErr != nil:
-		return nil, fmt.Errorf("the sign-in address %s is not https", ui.ClipOneLine(raw, 160))
-	case u.User != nil || u.Fragment != "" || strings.ContainsFunc(u.Host, func(r rune) bool { return r > '~' }):
-		return nil, fmt.Errorf("the sign-in address %s is not a plain one", ui.ClipOneLine(raw, 160))
-	}
-	return u, nil
-}
-
-// checkURL is plainURL and refuses an address that kode may not send requests to
+// checkURL is signin.PlainURL and refuses an address that kode may not send requests to
 // for this server. The browser is not sent there either.
 func (w oauthWeb) checkURL(ctx context.Context, raw string) (*url.URL, error) {
-	u, err := plainURL(raw)
+	u, err := signin.PlainURL(raw)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := w.web.CheckURL(ctx, raw); err != nil {
+	if _, err := w.Client.CheckURL(ctx, raw); err != nil {
 		return nil, fmt.Errorf("the sign-in address %s is not for this MCP server: %w", ui.ClipOneLine(raw, 160), err)
 	}
 	return u, nil
@@ -128,56 +99,12 @@ func (w oauthWeb) checkURL(ctx context.Context, raw string) (*url.URL, error) {
 
 func origin(u *url.URL) string { return strings.ToLower(u.Scheme + "://" + u.Host) }
 
-// oauthRefusal is an error that a sign-in server reports in its own words.
-type oauthRefusal struct {
-	Code        string `json:"error"`
-	Description string `json:"error_description"`
-	status      int
-}
-
-func (e *oauthRefusal) Error() string {
-	msg := fmt.Sprintf("the sign-in server answers HTTP %d", e.status)
-	if e.Code != "" {
-		msg += ": " + e.Code
-	}
-	if e.Description != "" {
-		msg += " (" + e.Description + ")"
-	}
-	return msg
-}
-
-// ask sends one request and decodes the JSON object that answers it. It follows
-// no redirect.
-func (w oauthWeb) ask(ctx context.Context, req httpclient.WebRequest, out any) error {
-	if _, err := plainURL(req.URL); err != nil {
-		return err
-	}
-	if req.Headers == nil {
-		req.Headers = make(map[string]string)
-	}
-	req.Headers["Accept"], req.Headers["User-Agent"] = "application/json", mcpHTTPUserAgent
-	resp, err := w.web.Fetch(ctx, req)
-	if err != nil {
-		return err
-	}
-	refusal := &oauthRefusal{status: resp.StatusCode}
-	_ = json.Unmarshal(resp.Body, refusal) // often a page of text
-	// Some refuse with 200.
-	if refusal.Code != "" || resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		return refusal
-	}
-	if err := json.Unmarshal(resp.Body, out); err != nil {
-		return fmt.Errorf("%s does not answer with JSON", httpclient.RedactURL(req.URL))
-	}
-	return nil
-}
-
 // firstOf returns the first JSON document there is at addresses.
 func firstOf[T any](ctx context.Context, w oauthWeb, addresses ...string) (T, error) {
 	var last error
 	for _, address := range slices.Compact(addresses) {
 		var doc T
-		err := w.ask(ctx, httpclient.WebRequest{URL: address}, &doc)
+		err := w.Ask(ctx, httpclient.WebRequest{URL: address}, &doc)
 		if err == nil || ctx.Err() != nil {
 			return doc, err
 		}
@@ -255,7 +182,7 @@ func (w oauthWeb) legacyServer(ctx context.Context) (signInServer, error) {
 }
 
 func (w oauthWeb) issuedBy(ctx context.Context, issuer string) (signInServer, error) {
-	u, err := plainURL(issuer)
+	u, err := signin.PlainURL(issuer)
 	if err != nil {
 		return signInServer{}, err
 	}
@@ -280,18 +207,18 @@ func (w oauthWeb) issuedBy(ctx context.Context, issuer string) (signInServer, er
 }
 
 // register makes kode known to the sign-in server, unless the user has.
-func (w oauthWeb) register(ctx context.Context, at signInPlace, clientID, redirect string) (config.MCPTokens, error) {
-	t := config.MCPTokens{TokenURL: at.TokenURL, Resource: at.resource, Scope: at.scope, ClientID: clientID, ClientAuth: clientAuthNone}
+func (w oauthWeb) register(ctx context.Context, at signInPlace, clientID, redirect string) (config.SignIn, error) {
+	t := config.SignIn{TokenURL: at.TokenURL, Resource: at.resource, Scope: at.scope, ClientID: clientID, ClientAuth: signin.ClientAuthNone}
 	if clientID != "" {
 		return t, nil
 	}
 	if at.RegisterURL == "" {
 		return t, errors.New("the sign-in server lets no client register itself: register an application there and set its id as oauth.client_id of the server")
 	}
-	if len(at.ClientAuths) > 0 && !slices.Contains(at.ClientAuths, clientAuthNone) {
-		t.ClientAuth = clientAuthBasic
-		if !slices.Contains(at.ClientAuths, clientAuthBasic) {
-			t.ClientAuth = clientAuthPost
+	if len(at.ClientAuths) > 0 && !slices.Contains(at.ClientAuths, signin.ClientAuthNone) {
+		t.ClientAuth = signin.ClientAuthBasic
+		if !slices.Contains(at.ClientAuths, signin.ClientAuthBasic) {
+			t.ClientAuth = signin.ClientAuthPost
 		}
 	}
 	body, err := json.Marshal(map[string]any{
@@ -307,7 +234,7 @@ func (w oauthWeb) register(ctx context.Context, at signInPlace, clientID, redire
 		Secret string `json:"client_secret"`
 		Auth   string `json:"token_endpoint_auth_method"`
 	}
-	if err := w.ask(ctx, httpclient.WebRequest{
+	if err := w.Ask(ctx, httpclient.WebRequest{
 		Method: http.MethodPost, URL: at.RegisterURL, Body: body, Headers: map[string]string{"Content-Type": "application/json"},
 	}, &got); err != nil {
 		return t, fmt.Errorf("register kode: %w", err)
@@ -318,61 +245,6 @@ func (w oauthWeb) register(ctx context.Context, at signInPlace, clientID, redire
 	t.ClientID, t.ClientSecret = got.ID, config.NewSecret(got.Secret)
 	if got.Auth != "" {
 		t.ClientAuth = got.Auth
-	}
-	return t, nil
-}
-
-// redeem trades the code of an attempt for tokens.
-func (w oauthWeb) redeem(ctx context.Context, t config.MCPTokens, a signin.Attempt, code string) (config.MCPTokens, error) {
-	return w.fetchTokens(ctx, t, url.Values{
-		"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {a.Redirect}, "code_verifier": {a.Verifier},
-	})
-}
-
-func (w oauthWeb) refresh(ctx context.Context, t config.MCPTokens) (config.MCPTokens, error) {
-	return w.fetchTokens(ctx, t, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {t.RefreshToken.Value()}})
-}
-
-// basicAuth is the client of t and its secret for an Authorization header.
-func basicAuth(t config.MCPTokens) string {
-	return base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(t.ClientID) + ":" + url.QueryEscape(t.ClientSecret.Value())))
-}
-
-func (w oauthWeb) fetchTokens(ctx context.Context, t config.MCPTokens, form url.Values) (config.MCPTokens, error) {
-	headers := map[string]string{"Content-Type": formContentType}
-	form.Set("resource", t.Resource)
-	secret := t.ClientSecret.Value()
-	if secret != "" && t.ClientAuth == clientAuthBasic {
-		headers["Authorization"] = "Basic " + basicAuth(t)
-	} else {
-		form.Set("client_id", t.ClientID)
-		if secret != "" {
-			form.Set("client_secret", secret)
-		}
-	}
-	var got struct {
-		AccessToken  string      `json:"access_token"`
-		TokenType    string      `json:"token_type"`
-		ExpiresIn    json.Number `json:"expires_in"`
-		RefreshToken string      `json:"refresh_token"`
-		Scope        string      `json:"scope"`
-	}
-	if err := w.ask(ctx, httpclient.WebRequest{Method: http.MethodPost, URL: t.TokenURL, Headers: headers, Body: []byte(form.Encode())}, &got); err != nil {
-		return t, err
-	}
-	if got.AccessToken == "" || !strings.EqualFold(got.TokenType, "bearer") {
-		return t, fmt.Errorf("the sign-in server gives no bearer token (type %q)", ui.ClipOneLine(got.TokenType, 40))
-	}
-	if got.RefreshToken != "" {
-		t.RefreshToken = config.NewSecret(got.RefreshToken)
-	}
-	t.AccessToken, t.RenewAt = config.NewSecret(got.AccessToken), time.Time{}
-	if s, err := got.ExpiresIn.Float64(); err == nil && s > 0 && !t.RefreshToken.IsEmpty() {
-		life := time.Duration(min(s, maxTokenLifetime.Seconds()) * float64(time.Second))
-		t.RenewAt = time.Now().Add(life - min(renewalMargin, life/2))
-	}
-	if got.Scope != "" {
-		t.Scope = got.Scope
 	}
 	return t, nil
 }

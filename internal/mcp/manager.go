@@ -30,6 +30,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/logging"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
+	"github.com/OplaTech-Studio/kode/internal/signin"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -873,7 +874,7 @@ func (m *Manager) UntrustServer(name string) (string, error) {
 	// The "no" first: a sign-in about to end looks for it. The tokens go even
 	// when it cannot be saved.
 	saveErr := m.persistServerTrust(srv, false, "")
-	if _, err := deleteTokens(m.tokensPath(srv)); err != nil || saveErr != nil {
+	if _, _, err := signin.Forget(m.tokensPath(srv)); err != nil || saveErr != nil {
 		return "", errors.Join(saveErr, err)
 	}
 	return fmt.Sprintf("revoked trust for MCP server %s (disconnected; tool calls blocked immediately)", srv.name), nil
