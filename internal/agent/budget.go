@@ -477,7 +477,7 @@ func compactConversation(
 	// The checkpoint replaces the older messages, so an empty or cut-off
 	// summary would destroy them.
 	summaryText = strings.TrimSpace(resp.Message.Content)
-	if summaryText == "" || resp.FinishReason == "length" || resp.FinishReason == "content_filter" {
+	if summaryText == "" || slices.Contains([]string{"length", "content_filter", llm.FinishRepeated}, resp.FinishReason) {
 		return nil, "", fmt.Errorf("the compact model returned no complete summary (finish reason %q); the conversation is unchanged", resp.FinishReason)
 	}
 

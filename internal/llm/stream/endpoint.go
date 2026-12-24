@@ -103,7 +103,7 @@ func (e *Endpoint) Chat(
 	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
 		reply = &Reply{onEvent: onEvent, redact: e.redact}
 		err := e.streamOnce(attemptCtx, req, reply, build, decode)
-		if err == nil {
+		if err == nil || errors.Is(err, errLoops) {
 			resp, err = reply.response(e.Protocol, req.Model)
 		}
 		if err != nil && reply.Usage != nil {

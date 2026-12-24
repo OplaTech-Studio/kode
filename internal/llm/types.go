@@ -139,6 +139,10 @@ type ChatRequest struct {
 	ResponseSchema json.RawMessage
 }
 
+// FinishRepeated is the finish reason of an answer that kode stopped because
+// the model had come to say the same thing over and over.
+const FinishRepeated = "repeated"
+
 // ChatResponse holds the complete validated assistant message and final usage metrics
 // once the stream has come to its proper end.
 type ChatResponse struct {

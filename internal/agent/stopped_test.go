@@ -109,3 +109,30 @@ func roleTexts(messages []llm.Message) string {
 	}
 	return sb.String()
 }
+
+// An answer cut for repeating itself ends the turn with a note, runs none of
+// its calls, and leaves the user free to go on.
+func TestLoopEndsTheTurnOfAModelThatRepeatsItself(t *testing.T) {
+	t.Parallel()
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"bash": simpleTool("bash", agent.ToolRiskExecShell, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+			t.Error("a call next to the loop ran")
+			return agent.ToolResult{}, nil
+		}),
+	}}
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		{resp: llm.ChatResponse{FinishReason: llm.FinishRepeated, Message: llm.Message{
+			Role: llm.RoleAssistant, Content: "I'll output.", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "bash", Arguments: "{}"}},
+		}}},
+		textResp("ok"),
+	}}
+	sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
+	out, err := loop.RunTurn(context.Background(), "save two facts", agent.TurnHooks{})
+	if err != nil || !out.Incomplete || !strings.Contains(out.Notice, "kept repeating itself") {
+		t.Fatalf("turn = %+v, %v, want an incomplete one that says why", out, err)
+	}
+	if _, err := loop.RunTurn(context.Background(), "go on", agent.TurnHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	assertValidHistory(t, sess.History())
+}

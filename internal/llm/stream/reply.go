@@ -2,6 +2,7 @@ package stream
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -33,6 +34,8 @@ type Reply struct {
 	reasoning strings.Builder
 	toolCalls toolCallAssembler
 	received  int
+	// textLoop and reasoningLoop hold the shortened text once it repeats itself.
+	textLoop, reasoningLoop watched
 	// begun is set once a part of the answer was seen, or it failed in a way
 	// that another try does not mend. There is no retry from then on. Reasoning
 	// is no such part: nothing acts on it, and many models show it each time.
@@ -50,10 +53,12 @@ func (r *Reply) Emit(ev llm.StreamEvent) error {
 	r.begun = r.begun || ev.TextDelta != ""
 	r.text.WriteString(ev.TextDelta)
 	r.reasoning.WriteString(ev.ReasoningDelta)
-	if r.onEvent == nil {
-		return nil
+	if r.onEvent != nil {
+		if err := r.onEvent(ev); err != nil {
+			return err
+		}
 	}
-	return r.onEvent(ev)
+	return r.checkLoop(ev)
 }
 
 // AddToolCall adds a part of a tool call to the answer.
@@ -111,15 +116,15 @@ func StatusCode(raw []byte) int {
 }
 
 func (r *Reply) response(protocol, model string) (llm.ChatResponse, error) {
-	calls, err := r.toolCalls.finish(r.FinishReason == "length" || r.FinishReason == "content_filter")
+	calls, err := r.toolCalls.finish(r.FinishReason == "length" || r.FinishReason == "content_filter" || r.FinishReason == llm.FinishRepeated)
 	if err != nil {
 		return llm.ChatResponse{}, err
 	}
 	resp := llm.ChatResponse{
 		Message: llm.Message{
 			Role:             llm.RoleAssistant,
-			Content:          r.text.String(),
-			ReasoningContent: r.reasoning.String(),
+			Content:          cmp.Or(r.textLoop.text, r.text.String()),
+			ReasoningContent: cmp.Or(r.reasoningLoop.text, r.reasoning.String()),
 			ToolCalls:        calls,
 		},
 		FinishReason: r.FinishReason,

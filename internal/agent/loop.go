@@ -30,6 +30,7 @@ const (
 	interruptedNote           = "[interrupted]"
 	declinedNote              = "[stopped: a tool action was not approved]"
 	cutOffNote                = "[reply cut off: output token limit reached]"
+	repeatedNote              = "[reply cut off: the model kept repeating itself; ask again, or pick another one with /model]"
 	filteredNote              = "[reply cut off: stopped by the provider's content filter; what it declined goes out again with every later prompt until /rewind or /clear removes it]"
 	emptyReplyNote            = "[the reply was empty]"
 	// stopFeedbackHeader starts the user message that carries a Stop hook's
@@ -578,9 +579,9 @@ func (l *Loop) RunTurn(ctx context.Context, userPrompt string, hooks TurnHooks) 
 }
 
 // runsCalls reports whether the tool calls of resp run. Those of a withheld
-// answer are withheld too.
+// answer are withheld too, and those next to a loop are not trusted.
 func (l *Loop) runsCalls(resp llm.ChatResponse, step int, spend *turnSpend) bool {
-	return len(resp.Message.ToolCalls) > 0 && resp.FinishReason != "content_filter" &&
+	return len(resp.Message.ToolCalls) > 0 && resp.FinishReason != "content_filter" && resp.FinishReason != llm.FinishRepeated &&
 		l.executor != nil && step < l.maxSteps && spend.stopNote() == ""
 }
 
@@ -590,6 +591,8 @@ func (l *Loop) cutShortNote(resp llm.ChatResponse, spend *turnSpend) string {
 	switch {
 	case resp.FinishReason == "content_filter":
 		return filteredNote
+	case resp.FinishReason == llm.FinishRepeated:
+		return repeatedNote
 	case len(resp.Message.ToolCalls) > 0:
 		return cmp.Or(spend.stopNote(), fmt.Sprintf("[reached maximum %d steps]", l.maxSteps))
 	case resp.FinishReason == "length":
