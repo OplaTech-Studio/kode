@@ -152,7 +152,9 @@ func at(t *testing.T, rows []string, text string) int {
 func TestAgentViewPutsWhatNeedsTheUserFirst(t *testing.T) {
 	t.Parallel()
 	b := openBoard(t, 100, 24, nil, boardRows()...)
-	got := b.waitScreen(t, "the rows", shows("api client retries"))
+	got := b.waitScreen(t, "the rows and the box", func(rows []string) bool {
+		return shows("api client retries")(rows) && shows("› describe a task")(rows)
+	})
 	order := []string{
 		"1 awaiting input · 1 working · 1 completed · 1 failed", "Needs input", "api client retries", "Working", "dark mode toggle",
 		"Completed", "cli flag docs", "flaky test", "› describe a task", "enter to open · space to reply",
