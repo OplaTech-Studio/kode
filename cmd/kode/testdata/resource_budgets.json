@@ -50,15 +50,15 @@
   "binary": [
     {
       "platform": "darwin/arm64",
-      "stripped_bytes": 29028770,
+      "stripped_bytes": 29773154,
       "max_drift_percent": 2,
-      "reason": "measured with the Tree-sitter grammars of C (0.63 MB), Java (0.41 MB) and HCL (0.10 MB) (go1.27.5, -trimpath -ldflags '-s -w'). Left out for their size: PHP and Ruby (2 MB each), Kotlin and C++ (3.5 MB each), C# (5.5 MB). Since then 0.5 MB for language servers from the config and the adapters of debugpy, js-debug and lldb-dap, and 0.65 MB for browser tabs and dialogs, MCP prompts and resources, and signing in to MCP servers, of which about 0.3 MB is the HTTP server of net/http that waits for the browser. Then 0.31 MB for sessions, sub-agents, /worktrees, /diff and /loop, and 0.35 MB for the protocols of Anthropic, OpenAI Responses, Gemini, Vertex AI and Bedrock and the ChatGPT sign-in, all without an SDK"
+      "reason": "measured with the Tree-sitter grammars of C (0.63 MB), Java (0.41 MB) and HCL (0.10 MB) (go1.27.5, -trimpath -ldflags '-s -w'). Left out for their size: PHP and Ruby (2 MB each), Kotlin and C++ (3.5 MB each), C# (5.5 MB). Since then 0.5 MB for language servers from the config and the adapters of debugpy, js-debug and lldb-dap, and 0.65 MB for browser tabs and dialogs, MCP prompts and resources, and signing in to MCP servers, of which about 0.3 MB is the HTTP server of net/http that waits for the browser. Then 0.31 MB for sessions, sub-agents, /worktrees, /diff and /loop, and 0.35 MB for the protocols of Anthropic, OpenAI Responses, Gemini, Vertex AI and Bedrock and the ChatGPT sign-in, all without an SDK. Then 0.3 MB up to the panel of running sub-agents and 0.45 MB for background sessions (kode agents: registry, socket, virtual terminal, view), without a new dependency"
     },
     {
       "platform": "linux/amd64",
-      "stripped_bytes": 30384144,
+      "stripped_bytes": 31128528,
       "max_drift_percent": 2,
-      "reason": "the ubuntu-latest measurement of CI run 51373757472 plus what was added since on darwin/arm64: 0.6 MB for jsonschema-go, tool packs and -p flags, 1.2 MB for the grammars of C, Java and HCL, 1.2 MB for the debug adapters, browser tabs and MCP sign-ins, 0.66 MB for sessions, git commands and the provider protocols; not yet measured on Linux itself"
+      "reason": "the ubuntu-latest measurement of CI run 51373757472 plus what was added since on darwin/arm64: 0.6 MB for jsonschema-go, tool packs and -p flags, 1.2 MB for the grammars of C, Java and HCL, 1.2 MB for the debug adapters, browser tabs and MCP sign-ins, 0.66 MB for sessions, git commands and the provider protocols, 0.74 MB for the panel of sub-agents and background sessions; not yet measured on Linux itself"
     }
   ]
 }
