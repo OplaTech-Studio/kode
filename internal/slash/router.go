@@ -199,10 +199,10 @@ type Options struct {
 // ConversationCommands run the commands that need the session the user is in,
 // each with the argument typed after it: /rewind and /fork with an optional
 // turn, /rename with the new name, /export with an optional file, /worktrees
-// with what to do to which, /diff with "session" or nothing. One that is nil
-// is not available.
+// with what to do to which, /diff with "session" or nothing, /loop with an
+// interval and a prompt. One that is nil is not available.
 type ConversationCommands struct {
-	Rewind, Rename, Fork, Export, Worktrees, Diff func(ctx context.Context, arg string) (string, error)
+	Rewind, Rename, Fork, Export, Worktrees, Diff, Loop func(ctx context.Context, arg string) (string, error)
 }
 
 // artifactAlias is the second name of /artifacts.
@@ -385,6 +385,13 @@ func (r *Router) registerBuiltins() {
 		Description: "see the uncommitted changes, or this session's, and comment",
 	}, func(ctx context.Context, args string) (string, error) {
 		return runOnSession(ctx, r.opts.Conversation.Diff, args)
+	})
+	r.register(CommandSpec{
+		Name:        "loop",
+		ArgHint:     "<interval> [x<runs>] <prompt>|stop",
+		Description: "send a prompt again and again while this session is open",
+	}, func(ctx context.Context, args string) (string, error) {
+		return runOnSession(ctx, r.opts.Conversation.Loop, args)
 	})
 	r.register(CommandSpec{
 		Name:        "worktrees",

@@ -131,7 +131,8 @@ type app struct {
 	Skills       *slash.Catalog
 	Agents       *agent.CustomAgentsCatalog
 	Subagents    *agent.SubagentExecutor
-	tasksRunning atomic.Int32 // the tasks in the background
+	tasksRunning atomic.Int32           // the tasks in the background
+	loopStatus   atomic.Pointer[string] // the running /loop; nil without one
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()
 	SubdirRules   *memory.SubdirTracker
@@ -755,26 +756,22 @@ func (a *app) toolCallLabel(name, args string) string {
 }
 
 func (a *app) footerDetail() string {
-	var detail string
+	var parts []string
 	if a.LLMRouter != nil {
 		main := a.LLMRouter.ModelsSnapshot().Main
-		detail = main.Model
-		if main.ReasoningEffort != "" {
-			detail += " · " + main.ReasoningEffort
-		}
+		parts = append(parts, main.Model, main.ReasoningEffort)
 	}
 	running := int(a.tasksRunning.Load())
 	if reg := a.toolsRef.Load(); reg != nil {
 		running += reg.RunningBackgroundCount()
 	}
 	if running > 0 {
-		if detail != "" {
-			detail += fmt.Sprintf(" · %d bg", running)
-		} else {
-			detail = fmt.Sprintf("%d bg", running)
-		}
+		parts = append(parts, fmt.Sprintf("%d bg", running))
 	}
-	return detail
+	if loop := a.loopStatus.Load(); loop != nil {
+		parts = append(parts, *loop)
+	}
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
 }
 
 type remoteRepoApprover interface {

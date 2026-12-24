@@ -265,6 +265,7 @@ func runInteractiveREPL(
 		runTerminal: runOnTerminal, openFile: instance.openWithSystem,
 	}
 	changes := newChangesUI(artifacts)
+	loopCmd := &promptLoop{app: instance, editor: editor, renderer: renderer, active: activeSess, terminal: tty.IsTerminal()}
 	rewind := &rewindUI{
 		app: instance, prompter: prompter, session: session, active: activeSess,
 		onConversationRewound: func(prompt string) {
@@ -351,26 +352,21 @@ func runInteractiveREPL(
 		},
 		GraphView:    prompter,
 		Artifacts:    artifacts.command,
-		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export, Worktrees: changes.worktrees, Diff: changes.diff},
+		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export, Worktrees: changes.worktrees, Diff: changes.diff, Loop: loopCmd.command},
 	})
 
 	var lastEmptyCtrlC time.Time
 	ctxWarn := &contextWarning{}
 	turn := func(prompt string, images []llm.Image) {
-		// In classic mode the terminal stays in its normal mode during a
-		// turn, where ctrl+t would make the macOS kernel print its status
-		// line into the transcript; the key waits for the prompt instead.
-		if q, ok := tty.(interface{ QuietStatusKey() (func(), error) }); ok {
-			if restore, err := q.QuietStatusKey(); err == nil {
-				defer restore()
-			}
-		}
+		defer quietStatusKey(tty)()
 		blocks.reset()
 		if n := artifacts.deliverComments(ctx); n > 0 {
 			activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
 		}
 		if executeInteractiveChatTurn(ctx, instance, session, activeSess, loop, renderer, activity, blocks, ctxWarn, prompt, images, editor.TakeSendNow, opts.InterruptCh) {
 			renderer.BlankLine()
+		} else {
+			loopCmd.turnFailed()
 		}
 	}
 
@@ -398,7 +394,7 @@ func runInteractiveREPL(
 			editor.Submit(promptForMode(instance.Authorizer.Mode()), line)
 		} else {
 			var readErr error
-			line, readErr = editor.ReadLine(ctx, promptForMode(instance.Authorizer.Mode()))
+			line, readErr = loopCmd.readLine(ctx, promptForMode(instance.Authorizer.Mode()))
 			if readErr != nil {
 				if errors.Is(readErr, io.EOF) || errors.Is(readErr, context.Canceled) {
 					return nil
@@ -505,6 +501,19 @@ func runInteractiveREPL(
 			instance.Files.Invalidate()
 		}
 	}
+}
+
+// quietStatusKey keeps ctrl+t for the next prompt and returns what undoes that.
+// In classic mode the terminal stays in its normal mode during a turn, where
+// the key would make the macOS kernel print its status line into the
+// transcript.
+func quietStatusKey(tty ui.Terminal) (restore func()) {
+	if q, ok := tty.(interface{ QuietStatusKey() (func(), error) }); ok {
+		if restore, err := q.QuietStatusKey(); err == nil {
+			return restore
+		}
+	}
+	return func() {}
 }
 
 // slashMenu lists the commands for the input box; router is nil until the

@@ -741,6 +741,7 @@ func (e *Editor) draftLocked() *editSession {
 		}
 		e.draft = &editSession{editor: e, prompt: prompt, historyCursor: len(e.history)}
 	}
+	e.draft.done = false
 	return e.draft
 }
 
@@ -1075,7 +1076,7 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 	if !transient {
 		// The box keeps what was typed into it during the turn.
 		if e.draft != nil {
-			st, e.draft = e.draft, nil
+			st, e.draft = e.draftLocked(), nil
 			st.promptLocked(prompt)
 		}
 		e.active = st
@@ -1102,6 +1103,7 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 	ahead := !transient && e.typedAhead()
 	for {
 		if err := ctx.Err(); err != nil {
+			st.park()
 			return "", err
 		}
 		e.drainPendingResize(st)
@@ -1120,6 +1122,7 @@ func (e *Editor) readLine(ctx context.Context, prompt string, transient bool) (s
 				e.mu.Unlock()
 				return "", io.EOF
 			}
+			st.park()
 			return "", err
 		}
 		if !transient {
@@ -2632,22 +2635,6 @@ func (s *editSession) clearMenuAndNewlineLocked() {
 	s.done = true
 	s.redrawLocked(false)
 	_, _ = io.WriteString(s.editor.out, "\r\n")
-}
-
-// abandonLocked ends an edit that sends nothing (Ctrl+C or Ctrl+D on an empty
-// input) and erases the input box, so no bare prompt row stays behind. A
-// transient prompt keeps its row, as its question stays meaningful.
-func (s *editSession) abandonLocked() {
-	if s.transient {
-		s.clearMenuAndNewlineLocked()
-		return
-	}
-	s.done = true
-	var frame bytes.Buffer
-	s.moveToTopLocked(&frame, s.cols())
-	frame.WriteString("\r\x1b[J")
-	s.emitLocked(frame.Bytes(), frame.Len(), 0, 0)
-	s.renderedCursorRow, s.frameRows = 0, 0
 }
 
 // emitLocked writes a frame of the input: in classic mode where it is, in
