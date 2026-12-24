@@ -273,6 +273,8 @@ func (s *editSession) takeQueuedLocked(from, delta int) bool {
 func (s *editSession) placeholderText() string {
 	switch {
 	case len(s.clusters) > 0 || s.transient || s.done || s.taken.seq != 0:
+	case s.editor.view != nil:
+		return s.editor.view.placeholder()
 	case s.bash:
 		return bashPlaceholder
 	case s.editor.agents.view != "":
@@ -291,6 +293,8 @@ func (s *editSession) placeholderText() string {
 // empty box the hint of the mode.
 func (s *editSession) hintText(mode string) string {
 	switch {
+	case s.editor.view != nil && !s.transient:
+		return s.editor.view.hintLocked(s)
 	case s.notice != "":
 		return s.notice
 	case s.taken.seq != 0 && s.blankLocked():

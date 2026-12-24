@@ -73,14 +73,14 @@ func (s *Screen) closePageLocked() {
 	if !s.paged {
 		return
 	}
-	s.paged = false
+	s.paged, s.pagePinned = false, false
 	s.placePageLocked()
 	s.other, s.pageText = page{}, ""
 }
 
 // placePageLocked puts in front what is to be drawn now.
 func (s *Screen) placePageLocked() {
-	if want := s.paged && s.dockRows > 0; want != s.flipped {
+	if want := s.paged && (s.dockRows > 0 || s.pagePinned); want != s.flipped {
 		s.flipLocked()
 		s.sel = selection{}
 		s.scheduleLocked()

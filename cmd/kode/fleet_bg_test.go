@@ -1,0 +1,262 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+)
+
+// leavingSession is an interactive session that ends by moving away.
+type leavingSession struct {
+	*fleetRig
+	in    *io.PipeWriter
+	out   *lockedTestBuf
+	after afterwards
+	done  chan error
+}
+
+// trusts records that the user lets sessions work in the repository.
+func (r *fleetRig) trusts() {
+	r.t.Helper()
+	ws, err := config.ResolveWorkspace(r.repo, r.home)
+	if err == nil {
+		err = config.SaveWorkspaceTrust(ws)
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *fleetRig) open(change ...func(o *cliOptions)) *leavingSession {
+	r.t.Helper()
+	inR, inW := io.Pipe()
+	s := &leavingSession{fleetRig: r, in: inW, out: &lockedTestBuf{}, done: make(chan error, 1)}
+	opts := cliOptions{HomeDir: r.home, CWD: r.repo, LaunchSession: r.launch, Terminal: smallTTY{100, 30}, OutputTerminal: true, after: &s.after}
+	for _, c := range change {
+		c(&opts)
+	}
+	go func() { s.done <- runApp(r.t.Context(), opts, inR, s.out, &bytes.Buffer{}) }()
+	r.t.Cleanup(func() { _ = inW.Close() })
+	return s
+}
+
+func (s *leavingSession) send(text string) {
+	s.t.Helper()
+	if _, err := io.WriteString(s.in, text); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s *leavingSession) ends() {
+	s.t.Helper()
+	select {
+	case err := <-s.done:
+		if err != nil {
+			s.t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		s.t.Fatalf("the session is still open:\n%s", s.out.String())
+	}
+}
+
+func (s *leavingSession) onlyRow() fleet.Session {
+	s.t.Helper()
+	rows, err := s.s.store.List(s.t.Context())
+	if err != nil || len(rows) != 1 {
+		s.t.Fatalf("%d background sessions, %v", len(rows), err)
+	}
+	return rows[0]
+}
+
+const pressLeft = "\x1b[D"
+
+// A turn that is moved goes on from the step it is at: every request is made
+// once, and nobody adds a message.
+func TestBgMovesARunningTurn(t *testing.T) {
+	t.Parallel()
+	for name, move := range map[string]func(s *leavingSession){
+		"/bg": func(s *leavingSession) {
+			s.send("/bg\r")
+			waitForOutput(t, s.out, "queued: /bg")
+		},
+		"← twice": func(s *leavingSession) {
+			s.send(pressLeft)
+			waitForOutput(t, s.out, "← again moves this session")
+			s.send(pressLeft)
+			waitForOutput(t, s.out, "after this step")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			r.trusts()
+			s := r.open(func(o *cliOptions) { o.MaxSteps, o.PermissionMode = 30, "acceptEdits" })
+			release := r.model.holdAnswers()
+			s.send("walk steps=6\r")
+			r.waitAsked("walk")
+			move(s)
+			release()
+			s.ends()
+			row := s.onlyRow()
+			waitForOutput(t, s.out, "kode attach "+row.ID)
+			row = r.waitState(row.ID, fleet.Completed)
+			var results []int
+			for _, ask := range r.model.requests("walk") {
+				results = append(results, ask.results)
+				if len(ask.users) != 1 {
+					t.Errorf("the model got the messages %q", ask.users)
+				}
+			}
+			if !slices.Equal(results, []int{0, 1, 2, 3, 4, 5, 6}) {
+				t.Errorf("requests after %v results", results)
+			}
+			if row.Name != "walk steps=6" || row.CWD != r.repo || row.Mode != "acceptEdits" || row.Limits.Steps != 30 || row.Usage.Steps != 7 {
+				t.Errorf("it became %+v", row)
+			}
+			if want := (afterwards{view: name != "/bg", session: row.ID}); s.after != want {
+				t.Errorf("afterwards %+v, want %+v", s.after, want)
+			}
+		})
+	}
+}
+
+func TestBgTakesTheConversationAlong(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	s := r.open()
+	s.send("remember 7\r")
+	waitForOutput(t, s.out, "Did: remember 7")
+	s.send("/background and now double it\r")
+	s.ends()
+	row := r.wait(s.onlyRow().ID, "done", func(row fleet.Session) bool { return row.Summary == "Did: and now double it" })
+	if got := r.model.requests("double it"); len(got) != 1 || !slices.Equal(got[0].users, []string{"remember 7", "and now double it"}) {
+		t.Errorf("the model got %+v", got)
+	}
+
+	// From the conversation resumed here it goes back to the same session.
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	s = r.open(func(o *cliOptions) { o.ResumeSession, o.PermissionMode = row.SessionID, "acceptEdits" })
+	waitForOutput(t, s.out, "resumed session")
+	s.send("/bg and once more\r")
+	s.ends()
+	now := r.wait(row.ID, "done again", func(row fleet.Session) bool { return row.Summary == "Did: and once more" })
+	if s.onlyRow().ID != row.ID || now.Mode != "acceptEdits" {
+		t.Errorf("it became session %s in mode %s", s.onlyRow().ID, now.Mode)
+	}
+}
+
+func TestLeavingAnEmptySessionStartsNone(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	s := r.open()
+	waitForOutput(t, s.out, "for shortcuts")
+	s.send("/bg\r")
+	waitForOutput(t, s.out, "there is nothing to move yet")
+	s.send(pressLeft + pressLeft)
+	s.ends()
+	if !r.s.store.Empty() || s.after != (afterwards{view: true}) {
+		t.Errorf("a session was started, or no view opens: %+v", s.after)
+	}
+}
+
+// What runs in this process is named before it is stopped, and a no goes on
+// with the turn that was cut for the move.
+func TestBgAsksBeforeItStopsWhatCannotMove(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.trusts()
+	s := r.open()
+	release := r.model.holdAnswers()
+	s.send("/loop 1h x3 walk steps=4\r")
+	waitForOutput(t, s.out, "loop 1/3")
+	r.waitAsked("walk")
+	s.send("/bg\r")
+	waitForOutput(t, s.out, "queued: /bg")
+	release()
+	waitForOutput(t, s.out, "Stop these and move the session?")
+	if !strings.Contains(s.out.String(), "loop 1/3") {
+		t.Error("the loop is not named")
+	}
+	s.send("n")
+	waitForOutput(t, s.out, "not moved")
+	waitForOutput(t, s.out, "Did: walk steps=4")
+	if n := len(r.model.requests("walk")); n != 5 || !r.s.store.Empty() {
+		t.Errorf("%d requests for the turn, sessions: %v", n, !r.s.store.Empty())
+	}
+	s.send("\x04")
+	s.ends()
+}
+
+// The first session that goes to the background in a folder asks whether the user
+// trusts it, whichever way it goes there.
+func TestBgAsksForTrustInTheFolder(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	for _, answer := range []string{"n", "y"} {
+		s := r.open()
+		s.send("/bg do it for me\r")
+		waitForOutput(t, s.out, "Do you trust the files in this folder?")
+		s.send(answer)
+		if answer == "n" {
+			waitForOutput(t, s.out, "Workspace not trusted")
+			if !r.s.store.Empty() {
+				t.Error("it moved all the same")
+			}
+			s.send("\x04")
+		}
+		s.ends()
+		if answer == "y" {
+			r.waitState(s.onlyRow().ID, fleet.Completed)
+		}
+	}
+}
+
+// A move that fails leaves nothing behind that would happen later, and the
+// conversation belongs to this terminal as before.
+func TestBgThatFailsLeavesNoMessage(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("begin")
+	row := r.waitState(id, fleet.Completed)
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	s := r.open(func(o *cliOptions) {
+		o.ResumeSession = row.SessionID
+		o.LaunchSession = func(context.Context, fleet.Session) error { return errors.New("no more processes") }
+	})
+	waitForOutput(t, s.out, "resumed session")
+	s.send("/bg and deploy it\r")
+	waitForOutput(t, s.out, "not moved: no more processes")
+	if n, err := r.s.store.Waiting(t.Context(), id); n != 0 || err != nil {
+		t.Errorf("%d messages wait, %v", n, err)
+	}
+	if !openElsewhere(r.row(id)) {
+		t.Error("another process could take the conversation")
+	}
+	s.send("\x04")
+	s.ends()
+}
+
+func TestTheFooterCountsWhoWaits(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.waitState(r.start("ASK me"), fleet.NeedsInput)
+	s := r.open()
+	waitForOutput(t, s.out, "← 1 agent waits")
+	r.waitState(r.start("ASK me too"), fleet.NeedsInput)
+	waitForOutput(t, s.out, "← 2 agents wait")
+	s.send("\x04")
+	s.ends()
+}

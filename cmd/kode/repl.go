@@ -69,12 +69,26 @@ func runInteractiveREPL(
 func (r *repl) run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		r.loopCmd.lineDone()
+		r.opts.Background.atPrompt(ctx)
+		if id, saved := r.active.savedID(); saved && r.opts.Background == nil {
+			if warning := r.app.markOpen(id); warning != "" {
+				r.renderer.Warn(warning)
+				r.renderer.BlankLine()
+			}
+		}
 		line, ok, err := r.next(ctx)
 		if errors.Is(err, io.EOF) {
+			if r.opts.Background.stays(ctx) {
+				continue
+			}
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if line.resume {
+			r.turn(ctx, "", nil)
+			continue
 		}
 		trimmed := strings.TrimSpace(line.text)
 		if !ok || trimmed == "" {
@@ -99,7 +113,9 @@ func (r *repl) run(ctx context.Context) error {
 		case !res.Handled:
 			r.sendMessage(ctx, line)
 		case res.Quit:
-			return nil
+			if !r.opts.Background.stays(ctx) {
+				return nil
+			}
 		case err != nil:
 			// A command's result or error sits right under its line; Error
 			// keeps its own blank lines.
@@ -107,6 +123,10 @@ func (r *repl) run(ctx context.Context) error {
 		default:
 			r.finishCommand(ctx, trimmed, res, line.images)
 		}
+		if r.mover.moved {
+			return nil
+		}
+		r.mover.stayed(ctx)
 	}
 	return nil
 }
@@ -118,6 +138,8 @@ type sentLine struct {
 	bash   bool // sent from bash mode
 	// fromTeam marks mail of the members of a team, which is no line of the user.
 	fromTeam bool
+	// resume stands for no line: the turn that the conversation ends in goes on.
+	resume bool
 }
 
 // next waits for a line. ok is false when a key did something else than send one,
@@ -221,6 +243,7 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
 	}
 	outcome, ok := executeInteractiveChatTurn(ctx, r.app, r.session, r.active, r.loop, r.renderer, r.activity, r.blocks, r.ctxWarn, prompt, images, r.editor.TakeSendNow, r.opts.InterruptCh)
+	r.opts.Background.turnOver(ctx)
 	if !ok {
 		r.loopCmd.turnFailed()
 		return
@@ -493,9 +516,9 @@ func executeInteractiveChatTurn(
 			return texts
 		}
 	}
-	endTurn := activeSess.beginTurn(instance, session)
+	endTurn := activeSess.beginTurn(instance, session, prompt == "")
 	instance.Authorizer.UserSaid(ui.TypedText(prompt))
-	outcome, err := loop.RunTurnWithImages(turnCtx, prompt, images, hooks)
+	outcome, err := instance.runTurn(turnCtx, loop, prompt, images, hooks)
 	endTurn()
 	activity.Finish()
 	_ = flushStream()

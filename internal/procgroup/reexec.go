@@ -59,37 +59,40 @@ func payloadFD(payload []byte) (int, error) {
 		return r, nil
 	}
 	_ = syscall.Close(r)
-	return payloadFile(payload)
-}
-
-func payloadFile(payload []byte) (int, error) {
-	dir, err := os.MkdirTemp("", "kode-reexec-")
+	f, err := payloadFile(payload)
 	if err != nil {
-		return -1, fmt.Errorf("private temp dir: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	path := filepath.Join(dir, "payload")
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return -1, fmt.Errorf("payload file: %w", err)
+		return -1, err
 	}
 	defer func() { _ = f.Close() }()
-	if err := os.Remove(path); err != nil {
-		return -1, fmt.Errorf("unlink payload file: %w", err)
-	}
-	if _, err := f.Write(payload); err != nil {
-		return -1, fmt.Errorf("write payload file: %w", err)
-	}
-	fd, err := syscall.Dup(int(f.Fd()))
+	fd, err := syscall.Dup(int(f.Fd())) // it shares the offset
 	if err != nil {
 		return -1, fmt.Errorf("dup payload file: %w", err)
 	}
-	// The duplicate shares the file offset, now at the end.
-	if _, err := syscall.Seek(fd, 0, 0); err != nil {
-		_ = syscall.Close(fd)
-		return -1, fmt.Errorf("rewind payload file: %w", err)
-	}
 	return fd, nil
+}
+
+// payloadFile is an unlinked file that reads payload from its start.
+func payloadFile(payload []byte) (f *os.File, err error) {
+	dir, err := os.MkdirTemp("", "kode-reexec-")
+	if err != nil {
+		return nil, fmt.Errorf("private temp dir: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "payload")
+	f, err = os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("payload file: %w", err)
+	}
+	if err = os.Remove(path); err == nil {
+		if _, err = f.Write(payload); err == nil {
+			_, err = f.Seek(0, 0)
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("write payload file: %w", err)
+	}
+	return f, nil
 }
 
 // ReadInheritedFD reads at most maxBytes from descriptor fd, which ReexecSelf

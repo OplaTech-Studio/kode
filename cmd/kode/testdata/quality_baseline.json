@@ -306,7 +306,7 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 78,
+      "value": 65,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1096,13 +1096,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:decodeModifiedKey",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:editSession.activeFileMention",
       "value": 47,
       "reason": "existing debt when the quality gates were added",
@@ -1230,7 +1223,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 44,
+      "value": 39,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1517,7 +1510,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/ui:decodeModifiedKey",
-      "value": 34,
+      "value": 33,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1580,7 +1573,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3096,
+      "value": 2845,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1629,7 +1622,7 @@
     {
       "rule": "func-lines",
       "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 174,
+      "value": 152,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

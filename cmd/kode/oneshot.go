@@ -69,7 +69,7 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 	if err != nil {
 		return err
 	}
-	endTurn := activeSess.beginTurn(instance, sess)
+	endTurn := activeSess.beginTurn(instance, sess, false)
 	outcome, err := in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()
 	activity.Finish()

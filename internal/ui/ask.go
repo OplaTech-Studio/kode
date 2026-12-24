@@ -65,6 +65,9 @@ func (p *Prompter) AskUser(ctx context.Context, req AskPrompt) (AskResult, error
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
 
+	if p.editor.onWait != nil {
+		return p.editor.askElsewhereToo(ctx, req)
+	}
 	return p.editor.runAskSession(ctx, req)
 }
 
@@ -170,7 +173,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 			return AskResult{Cancelled: true}, err
 		}
 
-		ev, readErr := e.readAnswer(e.readInputEvent, func(int) {})
+		ev, readErr := e.readAnswer(e.readInputEvent, s.leftIsFree, func(int) {})
 		if readErr != nil {
 			s.erase()
 			if errors.Is(readErr, io.EOF) {
@@ -730,23 +733,38 @@ func (s *askSession) renderSubmitBody(cols int) []string {
 	return lines
 }
 
+// leftIsFree reports that ← neither moves the cursor in a text nor goes back to
+// the question before.
+func (s *askSession) leftIsFree() bool {
+	if s.typing {
+		return len(s.tabs[s.activeTab].customClusters) == 0
+	}
+	return s.activeTab == 0
+}
+
 // footerHint lists the keys that work now within width; "↑/↓ to navigate"
 // is left out first when they do not fit.
 func (s *askSession) footerHint(width int) string {
 	const nav = "↑/↓ to navigate"
+	hint := func(drop string, parts ...string) string {
+		if s.editor.canLeave() && s.leftIsFree() {
+			parts = append(parts, "← to leave it open")
+		}
+		return fitHint(width, drop, parts...)
+	}
 	switch {
 	case s.typing:
-		return fitHint(width, "", "type your answer", "enter to confirm", "esc to go back")
+		return hint("", "type your answer", "enter to confirm", "esc to go back")
 	case s.isSubmitTab():
-		return fitHint(width, "", "enter to submit", "←/→ to edit", "esc to cancel")
+		return hint("", "enter to submit", "←/→ to edit", "esc to cancel")
 	case s.tabs[s.activeTab].q.MultiSelect && s.multiTab:
-		return fitHint(width, nav, nav, "space to toggle", "←/→ to switch", "enter to confirm", "esc to cancel")
+		return hint(nav, nav, "space to toggle", "←/→ to switch", "enter to confirm", "esc to cancel")
 	case s.tabs[s.activeTab].q.MultiSelect:
-		return fitHint(width, nav, nav, "space to toggle", "enter to confirm", "esc to cancel")
+		return hint(nav, nav, "space to toggle", "enter to confirm", "esc to cancel")
 	case s.multiTab:
-		return fitHint(width, nav, nav, "←/→ to switch", "enter to select", "esc to cancel")
+		return hint(nav, nav, "←/→ to switch", "enter to select", "esc to cancel")
 	default:
-		return fitHint(width, nav, nav, "enter to select", "esc to cancel")
+		return hint(nav, nav, "enter to select", "esc to cancel")
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -208,11 +209,16 @@ func (a *app) takeTaskWorktree(ctx context.Context, agentName, reopen string) (w
 
 // addTaskWorktree makes the worktree of a new task.
 func (a *app) addTaskWorktree(ctx context.Context, agentName string) (taskWorktree, error) {
-	return a.addWorktree(ctx, fmt.Sprintf("%s-%d", agentName, time.Now().UnixMilli()), a.worktreeBaseRef(ctx))
+	wt, err := a.addWorktree(ctx, fmt.Sprintf("%s-%d", agentName, time.Now().UnixMilli()), a.worktreeBaseRef(ctx))
+	if err == nil {
+		a.taskWorktrees.Store(wt.dir, wt)
+	}
+	return wt, err
 }
 
-// addWorktree makes the worktree called name on a branch of its own that
-// starts at base.
+// addWorktree makes a worktree called name, on a branch of its own at base. When
+// that branch is there already, as after its worktree was deleted by hand, the
+// worktree has what is on it. What was there before stays, also when this fails.
 func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree, error) {
 	wtBase, err := a.worktreesDir()
 	if err != nil {
@@ -222,14 +228,29 @@ func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree,
 
 	wtDir := filepath.Join(wtBase, name)
 	branch := "worktree-" + name
-	fail := func(err error) (taskWorktree, error) {
-		a.bestEffortRemoveWorktree(ctx, wtDir, branch)
+	ref, err := a.runGit(ctx, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch)
+	if err != nil {
 		return taskWorktree{}, err
 	}
-	if _, err := os.Lstat(wtDir); err == nil {
-		return taskWorktree{}, fmt.Errorf("%s is there already", wtDir)
+	_, err = os.Lstat(wtDir)
+	dirIsNew, branchIsNew := errors.Is(err, os.ErrNotExist), ref == ""
+	add := []string{"worktree", "add", "-b", branch, wtDir, base}
+	if !branchIsNew {
+		if dirIsNew { // git may still have the directory in its list
+			_, _ = a.runGit(ctx, "worktree", "remove", "--force", wtDir)
+		}
+		add = []string{"worktree", "add", wtDir, branch}
 	}
-	if _, err := a.runGit(ctx, "worktree", "add", "-B", branch, wtDir, base); err != nil {
+	fail := func(err error) (taskWorktree, error) {
+		if dirIsNew {
+			a.bestEffortRemoveWorktree(ctx, wtDir, "")
+		}
+		if branchIsNew {
+			a.bestEffortRemoveWorktree(ctx, "", branch)
+		}
+		return taskWorktree{}, err
+	}
+	if _, err := a.runGit(ctx, add...); err != nil {
 		return fail(err)
 	}
 	wt, err := a.openTaskWorktree(ctx, wtDir)
@@ -240,7 +261,6 @@ func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree,
 	if wt.startHead, err = a.runGitIn(ctx, wt, "rev-parse", "HEAD"); err != nil {
 		return fail(err)
 	}
-	a.taskWorktrees.Store(wt.dir, wt)
 	return wt, nil
 }
 
@@ -620,17 +640,39 @@ func (a *app) sweepWorktree(ctx context.Context, wt taskWorktree) {
 		return
 	}
 	defer release()
-	if open, ignored, err := a.openFilesIn(ctx, wt); err != nil || open > 0 || ignored > 0 {
-		return
+	_, _ = a.removeUnused(ctx, wt)
+}
+
+// removeUnused removes a worktree in which nothing is that is not elsewhere too,
+// or says why it stays.
+func (a *app) removeUnused(ctx context.Context, wt taskWorktree) (kept string, err error) {
+	open, ignored, err := a.openFilesIn(ctx, wt)
+	if err != nil {
+		return "", err
 	}
-	unique, err := a.runGitIn(ctx, wt, "rev-list", "--count", "HEAD", "refs/heads/"+wt.branch, "--not",
+	commits, err := a.commitsOnlyIn(ctx, wt)
+	if err != nil {
+		return "", err
+	}
+	if open+ignored+commits > 0 {
+		return fmt.Sprintf("%d uncommitted %s, %d %s on no other branch, %d ignored by git", open, plural(open, "file", "files"),
+			commits, plural(commits, "commit", "commits"), ignored), nil
+	}
+	if err := a.removeWorktree(ctx, wt.dir, wt.branch); err != nil {
+		return "", err
+	}
+	a.purgeWorktreeIndexIfInitialized(ctx, wt.dir)
+	return "", nil
+}
+
+// commitsOnlyIn counts the commits of wt that no other branch and no remote has.
+func (a *app) commitsOnlyIn(ctx context.Context, wt taskWorktree) (int, error) {
+	out, err := a.runGitIn(ctx, wt, "rev-list", "--count", "HEAD", "refs/heads/"+wt.branch, "--not",
 		"--exclude="+wt.branch, "--branches", "--remotes")
-	if err != nil || unique != "0" {
-		return
+	if err != nil {
+		return 0, err
 	}
-	if err := a.removeWorktree(ctx, wt.dir, wt.branch); err == nil {
-		a.purgeWorktreeIndexIfInitialized(ctx, wt.dir)
-	}
+	return strconv.Atoi(out)
 }
 
 // keptWorktree is a task worktree found on disk.
@@ -715,12 +757,17 @@ func (a *app) execGit(ctx context.Context, dir string, args []string) (string, e
 	return strings.TrimSpace(string(res.Stdout)), err
 }
 
-// bestEffortRemoveWorktree runs on failure paths, often after ctx was cancelled.
+// bestEffortRemoveWorktree removes the worktree and the branch, "" for none, that
+// something made which failed, often after ctx was cancelled.
 func (a *app) bestEffortRemoveWorktree(ctx context.Context, wtDir, branch string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
 	defer cancel()
-	_, _ = a.runGit(cctx, "worktree", "remove", "--force", wtDir)
-	_, _ = a.runGit(cctx, "branch", "-D", branch)
+	if wtDir != "" {
+		_, _ = a.runGit(cctx, "worktree", "remove", "--force", wtDir)
+	}
+	if branch != "" {
+		_, _ = a.runGit(cctx, "branch", "-D", branch)
+	}
 }
 
 // cwdGitTimeout bounds the one git status /cwd runs.

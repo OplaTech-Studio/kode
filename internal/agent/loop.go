@@ -133,6 +133,15 @@ type TurnHooks struct {
 	// the turn. A turn that ends first never calls it, so the messages wait
 	// for the next turn.
 	TakeUserMessages func() []string
+	// BeforeStep runs before each model request of a turn, with the history so
+	// far in the Session: the prompt, and every step with all of its results. A
+	// caller can save it. When it returns true the turn ends right there, without
+	// a closing message: an empty prompt goes on with it, in another process too.
+	BeforeStep func() (handOver bool)
+	// GoesOn reports, when a turn is cut off, that somebody goes on with it. It
+	// ends after its last whole step then, as if BeforeStep had ended it, and the
+	// step under way is done anew.
+	GoesOn func() bool
 }
 
 // SubagentEventKind is what a SubagentEvent reports.
@@ -212,6 +221,9 @@ type TurnOutcome struct {
 	// Incomplete reports that the turn ended without a normal final answer;
 	// -p mode exits non-zero.
 	Incomplete bool
+	// HandedOver reports that BeforeStep or GoesOn ended the turn, which is not
+	// over.
+	HandedOver bool
 }
 
 // SessionOptions configures a stateful conversation Session with an immutable frozen prefix.
@@ -375,6 +387,15 @@ func (s *Session) History() []llm.Message {
 		out[i] = cloneMessage(m)
 	}
 	return out
+}
+
+// InTurn reports whether the history ends inside a turn, which an empty prompt
+// goes on with.
+func (s *Session) InTurn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := len(s.history)
+	return n > 0 && s.history[n-1].Role != llm.RoleAssistant
 }
 
 // Messages returns [FrozenSystemMessage, History...].
@@ -541,6 +562,10 @@ type Loop struct {
 // match a JSON Schema. The caller still has to check them.
 func (l *Loop) RequireSchema(schema json.RawMessage) { l.answerSchema = schema }
 
+// SetMaxSteps changes the cap on the steps of a turn from the next one on; 0 is
+// the default.
+func (l *Loop) SetMaxSteps(n int) { l.maxSteps = cmp.Or(max(0, n), defaultMaxLoopSteps) }
+
 func (l *Loop) chatRequest(prefix PrefixSnapshot, history []llm.Message, spec config.ModelSpec) llm.ChatRequest {
 	return llm.ChatRequest{
 		Model:           spec.Model,
@@ -558,16 +583,11 @@ func NewLoop(opts LoopOptions) *Loop {
 	if name == "" {
 		name = "main"
 	}
-	maxSteps := opts.MaxSteps
-	if maxSteps <= 0 {
-		maxSteps = defaultMaxLoopSteps
-	}
-	return &Loop{
+	l := &Loop{
 		agentName:    name,
 		isSubagent:   opts.IsSubagent,
 		useFastModel: opts.UseFastModel,
 		modelChoice:  strings.TrimSpace(opts.ModelChoice),
-		maxSteps:     maxSteps,
 		session:      opts.Session,
 		router:       opts.Router,
 		executor:     opts.Executor,
@@ -577,6 +597,8 @@ func NewLoop(opts LoopOptions) *Loop {
 		budgetNotes:  opts.BudgetNotices,
 		lifecycle:    opts.LifecycleHooks,
 	}
+	l.SetMaxSteps(opts.MaxSteps)
+	return l
 }
 
 // RunTurn executes one user request through 1..MaxSteps LLM + tool iterations.
@@ -614,7 +636,8 @@ func (l *Loop) cutShortNote(resp llm.ChatResponse, spend *turnSpend) string {
 
 // RunTurnWithImages is RunTurn with images attached to the user message. When
 // the model does not accept images, or they break the per-message limits, it
-// fails before anything is sent or added to history.
+// fails before anything is sent or added to history. An empty prompt goes on with
+// a turn that BeforeStep ended or a dead process left.
 func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images []llm.Image, hooks TurnHooks) (TurnOutcome, error) {
 	if l.session == nil || l.router == nil {
 		return TurnOutcome{}, errors.New("agent loop requires Session and Router")
@@ -633,46 +656,18 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		execCtx = l.scopeCtx(execCtx)
 	}
 
-	var promptHookCtx string
-	if !l.isSubagent && l.lifecycle != nil {
-		dec, hErr := l.lifecycle.UserPromptSubmit(execCtx, userPrompt)
-		if hErr != nil {
-			return TurnOutcome{}, hErr
-		}
-		if dec.Blocked {
-			notice := strings.TrimSpace(dec.Summary)
-			if notice == "" {
-				notice = strings.TrimSpace(dec.Reason)
-			}
-			if notice == "" {
-				notice = "[blocked by UserPromptSubmit hook]"
-			}
-			return TurnOutcome{
-				FinalMessage: llm.Message{Role: llm.RoleAssistant, Content: notice},
-				Notice:       notice,
-				Incomplete:   true,
-			}, nil
-		}
-		promptHookCtx = dec.Context
-	}
-
-	effectivePrompt := userPrompt
-	if promptHookCtx != "" {
-		effectivePrompt += "\n\n" + promptHookCtx
-	}
-
 	prefix := l.session.Prefix()
-	workHistory := l.session.History()
-	if n := len(workHistory); n > 0 && workHistory[n-1].Role == llm.RoleUser {
-		// Context added between turns (AddUserContext) was never sent; the
-		// prompt follows it in the same message.
-		last := &workHistory[n-1]
-		last.Content += "\n\n" + effectivePrompt
-		last.Images = append(last.Images, images...)
-	} else {
-		workHistory = append(workHistory, llm.Message{Role: llm.RoleUser, Content: effectivePrompt, Images: slices.Clone(images)})
+	workHistory, blocked, err := l.openTurn(execCtx, userPrompt, images)
+	if err != nil {
+		return TurnOutcome{}, err
 	}
-	l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
+	if blocked != "" {
+		return TurnOutcome{
+			FinalMessage: llm.Message{Role: llm.RoleAssistant, Content: blocked},
+			Notice:       blocked,
+			Incomplete:   true,
+		}, nil
+	}
 
 	// workHistory only ever grows by whole steps (an assistant message with all
 	// of its tool results), so it is valid to commit at any return.
@@ -688,7 +683,13 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 		return out, err
 	}
+	whole := workHistory // without the step under way, whose results may say that it was cut off
 	fail := func(err error) (TurnOutcome, error) {
+		if hooks.goesOn(execCtx) {
+			l.session.setHistory(whole)
+			out.HandedOver = true
+			return out, nil
+		}
 		return finish(llm.Message{Role: llm.RoleAssistant, Content: interruptedNote}, interruptedNote, err)
 	}
 
@@ -697,6 +698,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		return fail(err)
 	}
 	workHistory = append(workHistory, recalled...)
+	whole = workHistory
 
 	subagentsLeft := maxSubagentCallsPerTurn
 	stopBlocks := 0
@@ -706,6 +708,13 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		out.Steps = step
 		if err := execCtx.Err(); err != nil {
 			return fail(err)
+		}
+		if hooks.BeforeStep != nil {
+			l.session.setHistory(workHistory)
+			if hooks.BeforeStep() {
+				out.HandedOver = true
+				return out, nil
+			}
 		}
 
 		var resp llm.ChatResponse
@@ -733,13 +742,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			notice := l.cutShortNote(resp, spend)
 			finalMsg := withoutCalls(resp.Message, notice)
 			if notice == "" && l.lifecycle != nil {
-				var stopDec HookDecision
-				var stopErr error
-				if l.isSubagent {
-					stopDec, stopErr = l.lifecycle.SubagentStop(execCtx, l.agentName, stopHookActive, finalMsg.Content)
-				} else {
-					stopDec, stopErr = l.lifecycle.Stop(execCtx, stopHookActive, finalMsg.Content)
-				}
+				stopDec, stopErr := l.askStopHooks(execCtx, stopHookActive, finalMsg.Content)
 				if stopErr != nil {
 					return fail(stopErr)
 				}
@@ -748,6 +751,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 					stopHookActive = true
 					feedback := stopFeedbackHeader + stopDec.Reason
 					workHistory = append(workHistory, finalMsg, llm.Message{Role: llm.RoleUser, Content: feedback})
+					whole = workHistory
 					continue
 				}
 			}
@@ -762,7 +766,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		toolImages := takeImages(toolMsgs)
 		workHistory = append(workHistory, assistantMsg)
 		workHistory = append(workHistory, toolMsgs...)
-		if batchErr != nil {
+		if batchErr != nil || hooks.goesOn(execCtx) {
 			return fail(batchErr)
 		}
 		if action == batchContinue { // after the appends: the provider's token count includes the reply
@@ -777,17 +781,70 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		if execCtx.Err() != nil {
 			continue
 		}
-		var said []string
-		if hooks.TakeUserMessages != nil {
-			said = hooks.TakeUserMessages()
-		}
-		if msg, ok := messageBetweenSteps(said, toolImages, spec); ok {
+		if msg, ok := messageBetweenSteps(hooks.userMessages(), toolImages, spec); ok {
 			workHistory = append(workHistory, msg)
 			if len(msg.Images) > 0 {
 				l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
 			}
 		}
+		whole = workHistory
 	}
+}
+
+// askStopHooks asks the hooks whether the agent may end its turn with answer.
+func (l *Loop) askStopHooks(ctx context.Context, active bool, answer string) (HookDecision, error) {
+	if l.isSubagent {
+		return l.lifecycle.SubagentStop(ctx, l.agentName, active, answer)
+	}
+	return l.lifecycle.Stop(ctx, active, answer)
+}
+
+// goesOn reports whether a turn that was cut off with ctx goes on later.
+func (h TurnHooks) goesOn(ctx context.Context) bool {
+	return ctx.Err() != nil && h.GoesOn != nil && h.GoesOn()
+}
+
+func (h TurnHooks) userMessages() []string {
+	if h.TakeUserMessages == nil {
+		return nil
+	}
+	return h.TakeUserMessages()
+}
+
+// openTurn returns the history with the user's message at its end, or why a hook
+// blocked it. Without a message the history has to end inside a turn.
+func (l *Loop) openTurn(ctx context.Context, userPrompt string, images []llm.Image) (history []llm.Message, blocked string, err error) {
+	history = l.session.History()
+	n := len(history)
+	if userPrompt == "" && len(images) == 0 {
+		if !l.session.InTurn() {
+			return nil, "", errors.New("there is no turn to go on with")
+		}
+		return history, "", nil
+	}
+	if !l.isSubagent && l.lifecycle != nil {
+		dec, err := l.lifecycle.UserPromptSubmit(ctx, userPrompt)
+		if err != nil {
+			return nil, "", err
+		}
+		if dec.Blocked {
+			return nil, cmp.Or(strings.TrimSpace(dec.Summary), strings.TrimSpace(dec.Reason), "[blocked by UserPromptSubmit hook]"), nil
+		}
+		if dec.Context != "" {
+			userPrompt += "\n\n" + dec.Context
+		}
+	}
+	if n > 0 && history[n-1].Role == llm.RoleUser {
+		// Context added between turns (AddUserContext) was never sent; the
+		// prompt follows it in the same message.
+		last := &history[n-1]
+		last.Content += "\n\n" + userPrompt
+		last.Images = append(last.Images, images...)
+	} else {
+		history = append(history, llm.Message{Role: llm.RoleUser, Content: userPrompt, Images: slices.Clone(images)})
+	}
+	l.session.budget.forgetTokens(ageOutImages(history) * imageTokenEstimate)
+	return history, "", nil
 }
 
 // count books the usage of resp and tells hooks about it and its text.

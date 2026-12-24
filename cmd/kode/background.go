@@ -171,6 +171,31 @@ func (a *app) footerDetail() string {
 	if loop := a.loopStatus.Load(); loop != nil {
 		parts = append(parts, *loop)
 	}
-	parts = append(parts, a.swarm().footer(), a.teamwork().footer())
+	parts = append(parts, a.swarm().footer(), a.teamwork().footer(), a.waitingDetail())
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " · ")
+}
+
+// teamsAtWork says which agents work beside the conversation, or with idle also
+// a team that waits to be told more.
+func (a *app) teamsAtWork(idle bool) (out []string) {
+	if crew := a.swarm().Crew(); crew != nil && !crew.Ended() && !crew.Paused() && (idle || crew.Working() > 0) {
+		out = append(out, a.swarm().footer())
+	}
+	if run := a.teamwork().footer(); run != "" {
+		out = append(out, run)
+	}
+	return out
+}
+
+// stopTeams has the agents beside the conversation wait for the user, who can
+// resume them.
+func (a *app) stopTeams(ctx context.Context) error {
+	if run := a.teamwork().at(); run != nil {
+		run.cancel()
+	}
+	if s := a.swarm(); len(a.teamsAtWork(true)) > 0 && s.Crew() != nil && !s.Crew().Ended() {
+		s.leave()
+		return s.restore(ctx, s.active.currentID())
+	}
+	return nil
 }

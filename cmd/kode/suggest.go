@@ -71,7 +71,7 @@ func (s *suggester) wanted(outcome agent.TurnOutcome) bool {
 	switch {
 	case s.mode == config.SuggestionsOff, !s.screen, s.misses.Load() >= maxSuggestMisses:
 		return false
-	case outcome.Incomplete, outcome.StoppedByUser, s.app.Authorizer.Mode() == agent.ModePlan, s.loopCmd.prompt != "":
+	case outcome.Incomplete, outcome.HandedOver, outcome.StoppedByUser, s.app.Authorizer.Mode() == agent.ModePlan, s.loopCmd.prompt != "":
 		return false
 	}
 	return s.mode == config.SuggestionsOn || outcome.HasUsage && 2*outcome.LastUsage.CachedInputTokens > outcome.LastUsage.InputTokens

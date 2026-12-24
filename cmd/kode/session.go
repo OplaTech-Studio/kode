@@ -34,6 +34,7 @@ type activeSession struct {
 	lastCheckpoint string
 	turnCount      int
 	turnSnaps      map[int]turnStateSnapshot
+	unsaved        bool // the last save failed
 }
 
 func newActiveSession() *activeSession {
@@ -118,7 +119,17 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 	if err != nil {
 		a.warnOnce("session not saved: " + err.Error())
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsaved = err != nil
 	return err == nil
+}
+
+// isSaved reports whether the last save worked.
+func (s *activeSession) isSaved() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.unsaved
 }
 
 func (s *activeSession) save(parentCtx context.Context, a *app, sess *agent.Session) error {
@@ -199,19 +210,21 @@ func (s *activeSession) recordCheckpoint(ctx context.Context, a *app, hist []llm
 }
 
 type replSessionController struct {
-	session  *agent.Session
-	active   *activeSession
-	skills   *slash.Catalog
-	agents   *agent.CustomAgentsCatalog
-	app      *app
-	mcp      *mcp.Manager
-	tools    *tools.Registry
-	todos    *tools.TodoStore
-	reads    *tools.ReadTracker
-	dap      *dap.Manager
-	browser  *browser.Manager
-	activity *ui.Activity
-	warn     func(string)
+	session   *agent.Session
+	active    *activeSession
+	skills    *slash.Catalog
+	agents    *agent.CustomAgentsCatalog
+	subagents *agent.SubagentExecutor
+	app       *app
+	mcp       *mcp.Manager
+	tools     *tools.Registry
+	todos     *tools.TodoStore
+	reads     *tools.ReadTracker
+	dap       *dap.Manager
+	browser   *browser.Manager
+	activity  *ui.Activity
+	warn      func(string)
+	left      func() // the conversation is not this session's any more
 }
 
 func (c *replSessionController) ClearHistory(ctx context.Context) {
@@ -259,6 +272,9 @@ func (c *replSessionController) ClearHistory(ctx context.Context) {
 	if c.active != nil {
 		c.active.reset()
 	}
+	if c.left != nil {
+		c.left()
+	}
 }
 
 type appSessionResumer struct {
@@ -294,6 +310,9 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	}
 	found, err := r.app.Sessions.Find(ctx, r.app.Workspace.CWD, selector)
 	if err != nil {
+		return "", err
+	}
+	if err := r.app.holdTranscript(ctx, found.ID); err != nil {
 		return "", err
 	}
 	// The session is resumed with the tools it had, which may be those of the

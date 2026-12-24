@@ -1,0 +1,1005 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// taskModel does what the first message of a turn says: "steps=3" reads a file
+// so many times, ASK asks the user, WRITE writes out.txt, DELEGATE starts a
+// sub-agent in the background; then it answers "Did: " and the message, or what
+// the tool returned.
+type taskModel struct {
+	*httptest.Server
+	mu   sync.Mutex
+	asks []modelAsk
+	keys map[string]bool // the API keys it was given
+	hold chan struct{}   // closed once answers may go out
+}
+
+type modelAsk struct {
+	task    string // the message that began the turn
+	results int    // of tools in the turn
+	users   []string
+}
+
+var stepsWord = regexp.MustCompile(`steps=(\d+)`)
+
+func newTaskModel(t *testing.T) *taskModel {
+	t.Helper()
+	m := &taskModel{keys: map[string]bool{}, hold: make(chan struct{})}
+	close(m.hold)
+	m.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []llm.Message `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		ask, last := modelAsk{}, body.Messages[len(body.Messages)-1]
+		for _, msg := range body.Messages {
+			switch msg.Role {
+			case llm.RoleTool:
+				ask.results++
+			case llm.RoleUser:
+				ask.users = append(ask.users, msg.Content)
+				ask.task, ask.results = msg.Content, 0
+			}
+		}
+		m.mu.Lock()
+		m.asks = append(m.asks, ask)
+		m.keys[r.Header.Get("Authorization")] = true
+		hold := m.hold
+		m.mu.Unlock()
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+			return
+		}
+		if strings.Contains(ask.task, "digging") { // a sub-agent, for longer than the turn
+			time.Sleep(200 * time.Millisecond)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		delta := map[string]any{"content": "Did: " + ask.task}
+		if tool, args := toolFor(ask); tool != "" {
+			delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": fmt.Sprint("c", ask.results), "type": "function",
+				"function": map[string]any{"name": tool, "arguments": args}}}}
+		} else if last.Role == llm.RoleTool && strings.Contains(ask.task, "ASK") {
+			delta["content"] = "It said: " + last.Content
+		}
+		frame, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": delta}}})
+		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", frame,
+			`{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":100}}`)
+	}))
+	t.Cleanup(m.Close)
+	return m
+}
+
+func toolFor(ask modelAsk) (name, args string) {
+	if n := stepsWord.FindStringSubmatch(ask.task); n != nil {
+		if want, _ := strconv.Atoi(n[1]); ask.results < want {
+			return "read_file", fmt.Sprintf(`{"path":"a.txt","offset":%d,"limit":1}`, ask.results+1)
+		}
+	}
+	switch {
+	case ask.results > 0:
+	case strings.Contains(ask.task, "ASK"):
+		return "ask_user", `{"questions":[{"header":"Retry","question":"Retry on 429?","options":[{"label":"Yes, retry"},{"label":"No"}]}]}`
+	case strings.Contains(ask.task, "DELEGATE"):
+		return "task", `{"description":"dig deep","prompt":"digging steps=1000","background":true}`
+	case strings.Contains(ask.task, "WRITE"):
+		return "write_file", `{"path":"out.txt","content":"written\n"}`
+	}
+	return "", ""
+}
+
+func (m *taskModel) requests(task string) (out []modelAsk) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, a := range m.asks {
+		if strings.Contains(a.task, task) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// waitAsked waits for a request about task.
+func (r *fleetRig) waitAsked(task string) {
+	r.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); len(r.model.requests(task)) == 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			r.t.Fatalf("the model was not asked about %q", task)
+		}
+	}
+}
+
+// holdAnswers keeps the model from answering until the func it returns runs.
+func (m *taskModel) holdAnswers() (release func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	hold := make(chan struct{})
+	m.hold = hold
+	return func() { close(hold) }
+}
+
+// fleetRig has background sessions that run inside the test.
+type fleetRig struct {
+	t          *testing.T
+	home, repo string
+	model      *taskModel
+	s          *supervisor
+	running    sync.WaitGroup
+}
+
+func newFleetRig(t *testing.T, extra string) *fleetRig {
+	t.Helper()
+	r := &fleetRig{t: t, model: newTaskModel(t)}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.home, r.repo = filepath.Join(base, "home"), filepath.Join(base, "notes")
+	if err := os.MkdirAll(r.repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.repo, "a.txt"), []byte(strings.Repeat("line\n", 50)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writePricedProviderConfig(t, r.home, r.model.URL) // $0.003 a request
+	appendConfig(t, r.home, extra)
+	r.s = newSupervisor(r.home)
+	r.s.launch = r.launch
+	// The process of a session is the one of the test.
+	r.s.kill = func(pid int, sig syscall.Signal) error {
+		t.Errorf("signal %v to process %d", sig, pid)
+		return nil
+	}
+	r.s.confirm = func(context.Context, string, string, ...string) (bool, error) { return true, nil }
+	t.Cleanup(func() {
+		rows, _ := r.s.store.List(context.Background())
+		for _, row := range rows {
+			_, _ = r.s.stop(context.Background(), row)
+		}
+		r.running.Wait()
+		r.s.Close()
+	})
+	return r
+}
+
+// launch runs the process of a session as a goroutine.
+func (r *fleetRig) launch(ctx context.Context, row fleet.Session) error {
+	if err := r.s.store.Launched(ctx, row.ID); err != nil {
+		return err
+	}
+	r.running.Go(func() { _ = runBackgroundSession(context.WithoutCancel(ctx), r.home, row.ID, nil, io.Discard) })
+	return nil
+}
+
+func (r *fleetRig) start(prompt string, change ...func(d *dispatch)) string {
+	r.t.Helper()
+	d := dispatch{opts: cliOptions{CWD: r.repo}, prompt: prompt}
+	for _, c := range change {
+		c(&d)
+	}
+	row, err := r.s.start(r.t.Context(), d)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return row.ID
+}
+
+func (r *fleetRig) row(id string) fleet.Session {
+	r.t.Helper()
+	row, err := r.s.store.Find(r.t.Context(), id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return row
+}
+
+func (r *fleetRig) wait(id, what string, ok func(row fleet.Session) bool) fleet.Session {
+	r.t.Helper()
+	var row fleet.Session
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if row = r.row(id); ok(row) {
+			return row
+		}
+	}
+	r.t.Fatalf("session %s is not %s: %s, waits for %q: %s", id, what, row.State, row.Waiting, row.Summary)
+	return row
+}
+
+func (r *fleetRig) waitState(id string, state fleet.State) fleet.Session {
+	r.t.Helper()
+	return r.wait(id, string(state), func(row fleet.Session) bool { return row.State == state })
+}
+
+func (r *fleetRig) send(id, text string) {
+	r.t.Helper()
+	if err := r.s.send(r.t.Context(), r.row(id), fleet.Message{Text: text}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// A background session that a test starts by accident is this binary with other
+// arguments, and it must not run the tests.
+func TestTheTestBinaryIsNoSession(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, os.Args[0], sessionCommand, "ab12").CombinedOutput()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 3 || !strings.Contains(string(out), execMainEnv) {
+		t.Errorf("it ended with %v:\n%s", err, out)
+	}
+}
+
+func TestEveryPromptIsASessionOfItsOwn(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	one, two := r.start("the first task steps=2"), r.start("the second task")
+	a, b := r.waitState(one, fleet.Completed), r.waitState(two, fleet.Completed)
+	if a.SessionID == b.SessionID || one == two {
+		t.Errorf("sessions %s/%s and %s/%s", one, a.SessionID, two, b.SessionID)
+	}
+	if a.Name != "first task steps=2" || a.Summary != "Did: the first task steps=2" || a.Result != a.Summary || a.InTurn || !a.Alive {
+		t.Errorf("the first is %+v", a)
+	}
+	if u := a.Usage; u.Steps != 3 || u.InputTokens != 3000 || u.OutputTokens != 300 || !u.HasCost {
+		t.Errorf("its usage is %+v", u)
+	}
+	for _, task := range []string{"first task", "second task"} {
+		for _, ask := range r.model.requests(task) {
+			if len(ask.users) != 1 || !strings.Contains(ask.users[0], task) {
+				t.Errorf("the model got %q for the %s", ask.users, task)
+			}
+		}
+	}
+}
+
+func TestAQuestionIsAnsweredFromOutsideOnce(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("ASK the user")
+	row := r.waitState(id, fleet.NeedsInput)
+	if row.Waiting != fleet.WaitQuestion || row.Summary != "Retry on 429?" || row.Question == nil || len(row.Question.Parts[0].Options) != 2 {
+		t.Fatalf("it waits for %q: %q, %+v", row.Waiting, row.Summary, row.Question)
+	}
+	raw, _ := json.Marshal([]ui.AskAnswer{{Header: "Retry", Question: "Retry on 429?", Selected: []string{"No"}}})
+	answer := fleet.Message{Text: string(raw), QuestionID: row.Question.ID}
+	if err := r.s.send(t.Context(), row, answer); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.send(t.Context(), row, answer); !errors.Is(err, fleet.ErrAnswered) {
+		t.Errorf("a second answer: %v", err)
+	}
+	if row = r.waitState(id, fleet.Completed); !strings.Contains(row.Result, `"No"`) || row.Question != nil {
+		t.Errorf("it went on with %q", row.Result)
+	}
+	if n := len(r.model.requests("ASK")); n != 2 {
+		t.Errorf("%d requests", n)
+	}
+}
+
+// An answer that arrives when the question is gone still says what it is about.
+func TestALateAnswerNamesItsQuestion(t *testing.T) {
+	t.Parallel()
+	raw, _ := json.Marshal([]ui.AskAnswer{{Question: "Which one?", Selected: []string{"A", "B"}}, {Question: "Why?", Custom: "because"}})
+	want := "You asked: Which one?\nMy answer: A, B\n\nYou asked: Why?\nMy answer: because"
+	if got := lateAnswer(string(raw)); got != want {
+		t.Errorf("late answer %q", got)
+	}
+}
+
+// attached is a user at a terminal that shows a session.
+type attached struct {
+	t     *testing.T
+	goes  context.CancelFunc // the terminal is closed
+	typed chan string
+	seen  *lockedTestBuf
+	left  chan error
+}
+
+func (r *fleetRig) attach(id string) *attached {
+	r.t.Helper()
+	row, err := r.s.run(r.t.Context(), id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	ctx, goes := context.WithCancel(r.t.Context())
+	a := &attached{t: r.t, goes: goes, typed: make(chan string), seen: &lockedTestBuf{}, left: make(chan error, 1)}
+	go func() {
+		_, err := fleet.Attach(ctx, row, fleet.Screen{
+			Name: "a test", Out: a.seen, Size: func() (int, int) { return 100, 30 },
+			Read: func(ctx context.Context, p []byte) (int, error) {
+				select {
+				case s := <-a.typed:
+					return copy(p, s), nil
+				case <-ctx.Done():
+					return 0, ctx.Err()
+				}
+			},
+		})
+		a.left <- err
+	}()
+	return a
+}
+
+func (a *attached) leaves() {
+	a.t.Helper()
+	select {
+	case err := <-a.left:
+		if err != nil {
+			a.t.Error(err)
+		}
+	case <-time.After(10 * time.Second):
+		a.t.Fatalf("still attached; it shows\n%s", a.seen.String())
+	}
+}
+
+func TestAPermissionIsGivenInTheSession(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("WRITE a file")
+	row := r.waitState(id, fleet.NeedsInput)
+	if row.Waiting != fleet.WaitPermission || !strings.Contains(row.Summary, "Create file · out.txt") || row.Question != nil {
+		t.Fatalf("it waits for %q: %q", row.Waiting, row.Summary)
+	}
+	a := r.attach(id)
+	waitForOutput(t, a.seen, "Do you want to create out.txt?")
+	time.Sleep(dialogQuiet + 200*time.Millisecond) // a key that comes earlier is not meant for it
+	a.typed <- "1"
+	r.waitState(id, fleet.Completed)
+	if raw, err := os.ReadFile(filepath.Join(r.repo, "out.txt")); string(raw) != "written\n" {
+		t.Errorf("the file has %q, %v", raw, err)
+	}
+	waitForOutput(t, a.seen, "Did: WRITE a file")
+	if r.row(id).AttachedBy != fmt.Sprintf("a test (process %d)", os.Getpid()) {
+		t.Errorf("it is shown by %q", r.row(id).AttachedBy)
+	}
+	for _, leave := range []string{"\x1b[D", "/exit\r", "\x04"} {
+		a.typed <- leave
+		a.leaves()
+		if row := r.wait(id, "left alone", func(row fleet.Session) bool { return row.AttachedBy == "" }); !row.Alive {
+			t.Fatalf("%q ended the session", leave)
+		}
+		a = r.attach(id)
+		waitForOutput(t, a.seen, "Did: WRITE a file")
+	}
+	a.typed <- "/stop\r"
+	a.leaves()
+	if row := r.waitState(id, fleet.Stopped); row.Summary != "stopped by you" {
+		t.Errorf("it says %q", row.Summary)
+	}
+}
+
+func TestCtrlCInTheAttachedTerminalInterruptsTheTurn(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	defer release()
+	id := r.start("take your time")
+	r.waitAsked("take your time")
+	a := r.attach(id)
+	waitForOutput(t, a.seen, "take your time")
+	a.typed <- "\x03"
+	if row := r.waitState(id, fleet.Idle); row.Summary != "interrupted by you" || !row.Alive {
+		t.Errorf("it is %+v", row)
+	}
+}
+
+func TestLimitsOfASession(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		limits   fleet.Limits
+		requests int
+		says     string
+		raise    string
+	}{
+		"steps":         {fleet.Limits{Steps: 3}, 3, "the turn made 3 steps", "/limits steps=20"},
+		"input tokens":  {fleet.Limits{InputTokens: 2500}, 3, "3000 input tokens of 2500", "/limits input=0"},
+		"output tokens": {fleet.Limits{OutputTokens: 200}, 2, "200 output tokens of 200", "/limits output=5000"},
+		"cost":          {fleet.Limits{CostUSD: 0.005}, 2, "spent of $0.005", "/limits cost=1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "")
+			id := r.start("walk steps=9", func(d *dispatch) { d.limits = tc.limits })
+			other := r.start("another one steps=4")
+			row := r.waitState(id, fleet.NeedsInput)
+			if row.Waiting != fleet.WaitLimit || !strings.HasPrefix(row.Summary, "limit reached: ") || !strings.Contains(row.Summary, tc.says) {
+				t.Errorf("it waits for %q: %q", row.Waiting, row.Summary)
+			}
+			r.waitState(other, fleet.Completed)
+			if n := len(r.model.requests("walk")); n != tc.requests {
+				t.Errorf("%d requests, want %d", n, tc.requests)
+			}
+			r.send(id, tc.raise)
+			if row := r.waitState(id, fleet.Idle); row.Waiting != "" || row.Summary != "the limit is raised; a message goes on from there" {
+				t.Errorf("with a higher limit it waits for %q: %q", row.Waiting, row.Summary)
+			}
+			r.send(id, "now steps=5")
+			r.waitState(id, fleet.Completed)
+			if n := len(r.model.requests("now steps=5")); n != 6 {
+				t.Errorf("%d requests after the limit was raised, want 6", n)
+			}
+		})
+	}
+}
+
+func TestASpentBudgetTakesNoNewMessage(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("walk steps=9", func(d *dispatch) { d.limits.CostUSD = 0.005 })
+	r.waitState(id, fleet.NeedsInput)
+	r.send(id, "go on")
+	r.wait(id, "asked again", func(fleet.Session) bool { n, _ := r.s.store.Waiting(t.Context(), id); return n == 0 })
+	r.waitState(id, fleet.NeedsInput)
+	if n := len(r.model.requests("go on")); n != 0 {
+		t.Errorf("%d requests went out over the budget", n)
+	}
+}
+
+func TestSessionsWaitForASlot(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "agents:\n  max_running: 1\n")
+	release := r.model.holdAnswers()
+	r.start("the first")
+	r.waitAsked("the first")
+	second := r.start("ASK as the second")
+	if row := r.waitState(second, fleet.Queued); row.Summary != "starts" {
+		t.Errorf("it says %q", row.Summary)
+	}
+	r.wait(second, "in the queue", func(row fleet.Session) bool { return row.Summary == "waits: 1 sessions work already" })
+	if n := len(r.model.requests("the second")); n != 0 {
+		t.Errorf("%d requests while it waits", n)
+	}
+	release()
+	// One that waits for the user does not keep the others from working.
+	r.waitState(second, fleet.NeedsInput)
+	r.waitState(r.start("the third"), fleet.Completed)
+}
+
+func TestAMessageStartsASessionThatEnded(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("remember the number 7")
+	row := r.waitState(id, fleet.Completed)
+	if said, err := r.s.stop(t.Context(), row); err != nil || !strings.HasPrefix(said, "stopped") {
+		t.Fatal(said, err)
+	}
+	if said, err := r.s.stop(t.Context(), r.row(id)); err != nil || !strings.Contains(said, "does not run") {
+		t.Errorf("stopped again: %q, %v", said, err)
+	}
+	before := r.row(id).Usage
+	r.send(id, "which number?")
+	r.wait(id, "done again", func(row fleet.Session) bool { return row.Summary == "Did: which number?" })
+	got := r.model.requests("which number?")
+	if len(got) != 1 || !slices.Equal(got[0].users, []string{"remember the number 7", "which number?"}) {
+		t.Errorf("the model got %+v", got)
+	}
+	if now := r.row(id).Usage; now.InputTokens != before.InputTokens+1000 || now.CostUSD <= before.CostUSD {
+		t.Errorf("usage %+v after %+v", now, before)
+	}
+}
+
+// A session that works is started anew without losing or repeating a step.
+func TestRespawnCarriesTheTurnOver(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	release := r.model.holdAnswers()
+	id := r.start("walk steps=5")
+	r.waitAsked("walk")
+	first := r.row(id)
+	respawned := make(chan error, 1)
+	go func() { respawned <- r.s.respawn(t.Context(), first) }()
+	time.Sleep(100 * time.Millisecond) // it waits for the step that is under way
+	release()
+	if err := <-respawned; err != nil {
+		t.Fatal(err)
+	}
+	r.waitState(id, fleet.Completed)
+	var results []int
+	for _, ask := range r.model.requests("walk") {
+		results = append(results, ask.results)
+	}
+	if !slices.Equal(results, []int{0, 1, 2, 3, 4, 5}) {
+		t.Errorf("requests after %v results", results)
+	}
+	if err := r.s.respawn(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	if row := r.row(id); row.State != fleet.Completed || !row.Alive || len(r.model.requests("walk")) != 6 {
+		t.Errorf("a session at rest became %s, alive %v", row.State, row.Alive)
+	}
+}
+
+func TestAWaitingSessionIsRespawnedWithItsTurn(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "agents:\n  max_running: 1\n")
+	release := r.model.holdAnswers()
+	r.start("the first")
+	r.waitAsked("the first")
+	id := r.start("the second")
+	r.wait(id, "in the queue", func(row fleet.Session) bool { return strings.HasPrefix(row.Summary, "waits") })
+	if err := r.s.respawn(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	r.waitState(id, fleet.Completed)
+	if got := r.model.requests("the second"); len(got) != 1 || len(got[0].users) != 1 {
+		t.Errorf("the model got %+v", got)
+	}
+}
+
+func TestAnIdleProcessEndsAndTheSessionStays(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "agents:\n  idle_exit: 400ms\n")
+	id := r.start("a short one")
+	row := r.wait(id, "without a process", func(row fleet.Session) bool { return row.State == fleet.Completed && !row.Alive })
+	if row.Summary != "Did: a short one" || row.InTurn {
+		t.Errorf("it is %+v", row)
+	}
+	a := r.attach(id) // which starts it, and keeps it
+	waitForOutput(t, a.seen, "Did: a short one")
+	time.Sleep(time.Second)
+	if !r.row(id).Alive {
+		t.Error("it ended although a terminal shows it")
+	}
+	a.typed <- pressLeft
+	a.leaves()
+	r.wait(id, "without a process", func(row fleet.Session) bool { return !row.Alive })
+	r.send(id, "one more")
+	r.wait(id, "done", func(row fleet.Session) bool { return row.Summary == "Did: one more" })
+}
+
+// comingUp adds a session whose process has the lease and is not up. earlier is
+// the process that crashed before it, or 0.
+func (r *fleetRig) comingUp(earlier int) (row fleet.Session, release func()) {
+	r.t.Helper()
+	row = fleet.Session{ID: "aa11", SessionID: "x", Name: "coming up", Origin: r.repo, CWD: r.repo, State: fleet.Queued, Mode: "default",
+		Launch: json.RawMessage(`{"mode":"default"}`)}
+	err := r.s.store.Create(r.t.Context(), row, &fleet.Message{Text: "do it"})
+	if err == nil && earlier != 0 {
+		err = r.s.store.Up(r.t.Context(), row.ID, fleet.Process{PID: earlier, Birth: "long ago", Socket: "gone", Key: "key"})
+	}
+	dir := r.s.store.Dir(row.ID)
+	if err = errors.Join(err, r.s.store.Launched(r.t.Context(), row.ID), os.MkdirAll(dir, 0o700)); err != nil {
+		r.t.Fatal(err)
+	}
+	// The lock alone, as at the moment the lease changes hands.
+	if release, err = config.TryLockDir(dir); err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(release)
+	return row, release
+}
+
+// Between taking the lease and saying where it can be reached, a process is not
+// known. A signal then would go to the process group of whoever asks (0), or to
+// a stranger that has the number of the process before.
+func TestNoSignalGoesToAProcessThatIsNotUp(t *testing.T) {
+	t.Parallel()
+	for name, earlier := range map[string]int{"never up before": 0, "after a crash": os.Getpid()} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newFleetRig(t, "") // a signal fails the test
+			row, release := r.comingUp(earlier)
+			stopped := make(chan string, 1)
+			go func() {
+				said, err := r.s.stop(t.Context(), r.row(row.ID))
+				stopped <- fmt.Sprint(said, err)
+			}()
+			if _, err := r.s.remove(t.Context(), r.row(row.ID)); err == nil {
+				t.Error("a session that comes up was removed")
+			}
+			resumer := &app{fleet: r.s.store}
+			if held, ok := errors.AsType[errHeld](resumer.holdTranscript(t.Context(), row.SessionID)); !ok || !strings.Contains(held.Error(), "kode attach aa11") {
+				t.Errorf("a session that comes up could be resumed: %v", held)
+			}
+			select {
+			case got := <-stopped:
+				t.Fatalf("it was not up, and: %s", got)
+			case <-time.After(time.Second):
+			}
+			release()
+			if err := r.launch(t.Context(), row); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-stopped; got != "stopped coming up<nil>" || r.row(row.ID).Alive {
+				t.Errorf("%s, alive %v", got, r.row(row.ID).Alive)
+			}
+		})
+	}
+}
+
+func TestAnUntrustedWorkspaceStartsNothing(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	d := dispatch{opts: cliOptions{CWD: r.repo}, prompt: "do it"}
+	asked := 0
+	r.s.confirm = nil
+	if _, err := r.s.start(t.Context(), d); err == nil || !strings.HasPrefix(err.Error(), "Workspace not trusted") {
+		t.Errorf("without a terminal: %v", err)
+	}
+	answer := false
+	r.s.confirm = func(_ context.Context, _, question string, _ ...string) (bool, error) {
+		asked++
+		if !strings.Contains(question, "trust") {
+			t.Errorf("asked %q", question)
+		}
+		return answer, nil
+	}
+	if _, err := r.s.start(t.Context(), d); !errors.Is(err, notTrustedError{}) {
+		t.Errorf("after a no: %v", err)
+	}
+	if !r.s.store.Empty() || len(r.model.requests("")) != 0 {
+		t.Error("something was started")
+	}
+	answer = true
+	r.waitState(r.start("do it"), fleet.Completed)
+	r.s.confirm = nil // the answer is kept
+	r.waitState(r.start("do it again"), fleet.Completed)
+	if asked != 2 {
+		t.Errorf("asked %d times", asked)
+	}
+}
+
+// Without a provider a session would show the setup to nobody.
+func TestNothingStartsBeforeTheSetup(t *testing.T) {
+	t.Setenv("KODE_API_KEY", "")
+	r := newFleetRig(t, "")
+	r.trusts()
+	if err := os.Remove(filepath.Join(r.home, "config.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.start(t.Context(), dispatch{opts: cliOptions{CWD: r.repo}, prompt: "do it"}); err == nil || !strings.Contains(err.Error(), "kode init") {
+		t.Errorf("started: %v", err)
+	}
+	if !r.s.store.Empty() {
+		t.Error("something was started")
+	}
+}
+
+func TestAutoModeIsNamedOrConfirmed(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "permissions:\n  default_mode: auto\n")
+	r.waitState(r.start("trusted now"), fleet.Completed)
+	r.s.confirm = nil
+	d := dispatch{opts: cliOptions{CWD: r.repo}, prompt: "do it"}
+	if _, err := r.s.start(t.Context(), d); err == nil || !strings.Contains(err.Error(), "--permission-mode auto") {
+		t.Errorf("auto by default: %v", err)
+	}
+	id := r.start("do it", func(d *dispatch) { d.opts.PermissionMode = "auto" })
+	if row := r.waitState(id, fleet.Completed); row.Mode != "auto" || !row.Unwatched {
+		t.Errorf("mode %s, unwatched %v", row.Mode, row.Unwatched)
+	}
+	events, err := r.s.store.Events(t.Context(), id)
+	if err != nil || !strings.Contains(events[0].Detail, "agreed to without watching") {
+		t.Errorf("events %+v, %v", events, err)
+	}
+	id = r.start("only look", func(d *dispatch) { d.opts.PermissionMode = "plan" })
+	if row := r.waitState(id, fleet.Completed); row.Mode != "plan" || row.Unwatched {
+		t.Errorf("mode %s, unwatched %v", row.Mode, row.Unwatched)
+	}
+}
+
+// What a repository asks for in its own settings starts nothing.
+func TestAProjectCannotRaiseItsSessions(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	r.waitState(r.start("trusted now"), fleet.Completed)
+	for _, settings := range []string{"permissions:\n  default_mode: auto\n", "agents:\n  max_running: 99\n"} {
+		if err := os.WriteFile(filepath.Join(r.repo, ".kode.yaml"), []byte(settings), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.s.start(t.Context(), dispatch{opts: cliOptions{CWD: r.repo}, prompt: "do it"}); err == nil || !strings.Contains(err.Error(), "project config") {
+			t.Errorf("with %q: %v", settings, err)
+		}
+	}
+	if rows, err := r.s.store.List(t.Context()); len(rows) != 1 || err != nil {
+		t.Errorf("%d sessions, %v", len(rows), err)
+	}
+}
+
+func TestTheNextProcessIsNeverMorePermissive(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ launched, last, want string }{
+		{"default", "default", "default"}, {"default", "auto", "default"}, {"plan", "acceptEdits", "plan"},
+		{"auto", "plan", "plan"}, {"auto", "auto", "auto"}, {"acceptEdits", "auto", "acceptEdits"}, {"acceptEdits", "default", "default"},
+	} {
+		opts, err := sessionOptions("", fleet.Session{Launch: json.RawMessage(`{"mode":"` + tc.launched + `"}`), Mode: tc.last})
+		if err != nil || opts.PermissionMode != tc.want {
+			t.Errorf("launched in %s and last in %s: %s, %v; want %s", tc.launched, tc.last, opts.PermissionMode, err, tc.want)
+		}
+	}
+}
+
+func TestLaunchSettingsReachTheNextProcess(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	path := filepath.Join(r.home, "config.yaml")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const choice = "models:\n  choices:\n    - {model: other, provider: default, context_window: 64000, pricing: {input_per_1m: 1, output_per_1m: 1}, efforts: [low, high]}\n"
+	if err := os.WriteFile(path, []byte(strings.Replace(string(raw), "models:\n", choice, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extra := filepath.Join(filepath.Dir(r.repo), "extra")
+	if err := os.Mkdir(extra, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := r.start("begin", func(d *dispatch) {
+		d.opts.ModelOverride, d.opts.EffortOverride, d.opts.AddDirs = "other", "low", []string{extra}
+		d.opts.DisallowedTools, d.opts.AppendSystemPrompt = []string{"web"}, "Be brief."
+		d.name = "mine"
+	})
+	row := r.waitState(id, fleet.Completed)
+	if row.Name != "mine" || row.Model != "other" || row.Effort != "low" {
+		t.Errorf("started as %+v", row)
+	}
+	opts, err := sessionOptions(r.home, row)
+	if err != nil || opts.ModelOverride != "other" || opts.EffortOverride != "low" || !slices.Equal(opts.AddDirs, []string{extra}) ||
+		!slices.Equal(opts.DisallowedTools, []string{"web"}) || opts.AppendSystemPrompt != "Be brief." {
+		t.Errorf("the next process gets %+v, %v", opts, err)
+	}
+}
+
+func TestATranscriptHasOneWriter(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	id := r.start("in the background")
+	row := r.waitState(id, fleet.Completed)
+	var out, errOut bytes.Buffer
+	resume := cliOptions{HomeDir: r.home, CWD: r.repo, ResumeSession: row.SessionID, PrintPrompt: "hi"}
+	err := runApp(t.Context(), resume, strings.NewReader(""), &out, &errOut)
+	if held, ok := errors.AsType[errHeld](err); !ok || !strings.Contains(held.Error(), "kode attach "+id) {
+		t.Errorf("resumed: %v", err)
+	}
+	if _, err := r.s.stop(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+	// A process that was started for it and does not have the lease yet counts.
+	if err := r.s.store.Launched(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := errors.AsType[errHeld]((&app{fleet: r.s.store}).holdTranscript(t.Context(), row.SessionID)); !ok {
+		t.Error("it was taken from the process that starts")
+	}
+	if err := r.s.store.Down(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	send, screen, end := openSession(t, cliOptions{HomeDir: r.home, CWD: r.repo, ResumeSession: row.SessionID})
+	waitForOutput(t, screen, "resumed session")
+	if _, err := r.s.run(t.Context(), id); err == nil || !strings.Contains(err.Error(), "open in another terminal") {
+		t.Errorf("its process started beside: %v", err)
+	}
+	send("/clear\r") // from here on it is another conversation
+	waitForOutput(t, screen, "conversation history cleared")
+	if _, err := r.s.run(t.Context(), id); err != nil {
+		t.Errorf("after /clear: %v", err)
+	}
+	end()
+}
+
+func TestFlagsOfBackgroundSessions(t *testing.T) {
+	t.Parallel()
+	for line, want := range map[string]string{
+		"--bg|fix the test":               "start fix the test",
+		"--background|fix":                "start fix",
+		"--bg|fix|--name|x|--max-steps|3": "start fix name=x steps=3",
+		"--name|x|--bg|--model|m|fix it":  "start fix it name=x model=m",
+		"--bg|--|--bg is a flag|--name":   "start --bg is a flag --name",
+		"explain what --bg does":          "prompt explain what --bg does",
+		"--bg|explain --bg":               "start explain --bg",
+		"--bg|-p|x":                       "--bg cannot be combined with -p/--print",
+		"-p|x|--bg":                       "--bg cannot be combined with -p/--print",
+		"--bg":                            "--bg needs a prompt: kode --bg \"fix the login test\"",
+		"--bg|--resume|abc|x":             "--bg starts a new session; to move one there, open it and type /bg",
+		"--name|x|hello":                  "--name, --max-input-tokens, --max-output-tokens and --max-time need --bg",
+		"--bg|--max-time|30m|--max-input-tokens|5000|x": "start x input=5000 time=30m0s",
+		"--bg|--max-time|soon|x":                        `invalid value "soon" for flag -max-time: time=soon: want a duration such as 30m, or 0 for no limit`,
+		"agents":                                        "agents",
+		"agents|--json|--all|--cwd|/x":                  "agents json all cwd=/x",
+		"agents|--all":                                  "--all needs --json; the view shows every session",
+		"agents|fix it":                                 "usage: kode agents [--cwd <dir>] [--json] [--all]; kode --bg \"<prompt>\" starts a session",
+		"agents|--permission-mode|god":                  `--permission-mode "god": want default, acceptEdits, auto or plan`,
+		"attach|ab12":                                   "attach ab12",
+		"stop|ab12":                                     "stop ab12",
+		"stop|the|server":                               "usage: kode stop <id or name>; quote a prompt that begins so",
+		"rm":                                            "usage: kode rm <id or name>; quote a prompt that begins so",
+		"stop the server":                               "prompt stop the server",
+	} {
+		opts, isFleet, err := parseFleetCommand(strings.Split(line, "|"))
+		if !isFleet {
+			opts, err = parseFlags(strings.Split(line, "|"))
+		}
+		if got := describeFleetFlags(opts, err); got != want {
+			t.Errorf("kode %s:\n got %s\nwant %s", line, got, want)
+		}
+	}
+}
+
+func describeFleetFlags(opts cliOptions, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	f := opts.Fleet
+	parts := []string{f.command, f.target, opts.InitialPrompt}
+	switch {
+	case f.start:
+		parts[0] = "start"
+	case f.command == "" || !slices.Contains(append(fleetCommands, "agents"), f.command):
+		parts[0] = "prompt"
+	}
+	add := func(ok bool, text string) {
+		if ok {
+			parts = append(parts, text)
+		}
+	}
+	add(f.json, "json")
+	add(f.all, "all")
+	add(opts.CWD != "", "cwd="+opts.CWD)
+	add(f.name != "", "name="+f.name)
+	add(opts.ModelOverride != "", "model="+opts.ModelOverride)
+	add(opts.MaxSteps > 0, fmt.Sprint("steps=", opts.MaxSteps))
+	add(f.limits.InputTokens > 0, fmt.Sprint("input=", f.limits.InputTokens))
+	add(f.limits.Time > 0, "time="+time.Duration(f.limits.Time).String())
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), " ")
+}
+
+func TestNamesComeFromThePrompt(t *testing.T) {
+	t.Parallel()
+	for prompt, want := range map[string]string{
+		"Please fix the login test\nIt fails since Monday": "fix the login test",
+		"can you add a dark mode toggle to the settings?":  "add a dark mode toggle to the",
+		"the":                   "the",
+		"sửa lỗi đăng nhập":     "sửa lỗi đăng nhập",
+		strings.Repeat("x", 90): strings.Repeat("x", maxNameRunes),
+		"/review the code.":     "/review the code",
+		"  ":                    "session",
+	} {
+		if got := nameFromPrompt(prompt); got != want {
+			t.Errorf("%q is called %q, want %q", prompt, got, want)
+		}
+	}
+}
+
+func TestTheJSONOfSessions(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	done := r.start("done soon", func(d *dispatch) { d.limits = fleet.Limits{Steps: 60, CostUSD: 1, Time: time.Minute} })
+	r.waitState(done, fleet.Completed)
+	asks := r.start("ASK it")
+	r.waitState(asks, fleet.NeedsInput)
+	list := func(all bool) (out []map[string]any, raw string) {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := r.s.printJSON(t.Context(), cliOptions{Fleet: fleetOptions{all: all}}, &buf); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+			t.Fatalf("%v:\n%s", err, buf.String())
+		}
+		return out, buf.String()
+	}
+	if open, _ := list(false); len(open) != 1 || open[0]["id"] != asks || open[0]["waitingFor"] != "question" || open[0]["summary"] != "Retry on 429?" {
+		t.Errorf("without --all: %v", open)
+	}
+	all, raw := list(true)
+	if len(all) != 2 {
+		t.Fatalf("%d sessions", len(all))
+	}
+	got := all[1]
+	for key, want := range map[string]any{
+		"id": done, "name": "done soon", "cwd": r.repo, "worktree": nil, "kind": "background", "state": "completed", "process": "alive",
+		"waitingFor": nil, "model": "default/test-main", "permissionMode": "default",
+	} {
+		if got[key] != want {
+			t.Errorf("%s is %v, want %v", key, got[key], want)
+		}
+	}
+	if u := got["usage"].(map[string]any); u["inputTokens"] != 1000.0 || u["outputTokens"] != 100.0 || u["estimatedCostUsd"] == nil {
+		t.Errorf("usage %v", u)
+	}
+	if b := got["budget"].(map[string]any); b["maxCostUsd"] != 1.0 || b["maxSteps"] != 60.0 || b["maxSeconds"] != 60.0 {
+		t.Errorf("budget %v", b)
+	}
+	for _, secret := range []string{"socket", "launch", "\"key\""} {
+		if strings.Contains(raw, secret) {
+			t.Errorf("the output has %s", secret)
+		}
+	}
+}
+
+// What the user pastes into a prompt by mistake is in the transcript, and not on a
+// list that scripts read.
+func TestTheListHasNoSecretOfThePrompt(t *testing.T) {
+	t.Parallel()
+	const key = "sk-0123456789abcdef0123"
+	r := newFleetRig(t, "")
+	path := filepath.Join(r.home, "config.yaml")
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(r.home, ".env"), []byte("KODE_API_KEY="+key+"\n"), 0o600)
+	}
+	if err != nil || !strings.Contains(string(raw), "KODE_API_KEY") {
+		t.Fatalf("%v in\n%s", err, raw)
+	}
+	r.waitState(r.start("use "+key+" there"), fleet.Completed)
+	r.trusts()
+	s := r.open()
+	s.send("/bg try " + key + " here\r")
+	s.ends()
+	rows, err := r.s.store.List(t.Context())
+	if err != nil || len(rows) != 2 {
+		t.Fatal(len(rows), err)
+	}
+	for _, row := range rows {
+		if row = r.waitState(row.ID, fleet.Completed); strings.Contains(row.Name+row.Prompt+row.Summary, key) || row.Name == "" {
+			t.Errorf("the list has %q, %q and %q", row.Name, row.Prompt, row.Summary)
+		}
+	}
+}
+
+func TestSessionsUnderADirectory(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	below := filepath.Join(r.repo, "sub")
+	if err := os.Mkdir(below, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	top := r.start("at the top")
+	sub := r.start("below it", func(d *dispatch) { d.opts.CWD = below })
+	for dir, want := range map[string][]string{"": {sub, top}, r.repo: {sub, top}, below: {sub}} {
+		rows, err := r.s.startedIn(t.Context(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		if !slices.Equal(ids, want) {
+			t.Errorf("under %q: %q, want %q", dir, ids, want)
+		}
+	}
+}
+
+func TestLimitsComeFromTheFlagsOrTheConfig(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "agents:\n  limits: {steps: 9, cost_usd: 2, time: 1h}\n")
+	opts, err := parseFlags([]string{"--bg", "x", "--max-budget-usd", "0.5", "--max-time", "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.s.startLimits(opts)
+	if want := (fleet.Limits{Steps: 9, CostUSD: 0.5}); err != nil || got != want {
+		t.Errorf("limits %+v, %v; want %+v", got, err, want)
+	}
+	if text := limitsText(toFleetLimits(config.AgentLimits{Steps: 9, InputTokens: 120000, CostUSD: 0.5})); text != "9 steps a turn · 120,000 input tokens · $0.5" {
+		t.Errorf("limits read %q", text)
+	}
+}

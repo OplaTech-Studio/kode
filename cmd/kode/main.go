@@ -51,7 +51,13 @@ func runHelper(name string, args []string) {
 }
 
 func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, stdout, stderr io.Writer) int {
-	opts, err := parseFlags(args)
+	opts, isFleet, err := parseFleetCommand(args)
+	if !isFleet {
+		opts, err = parseFlags(args)
+	}
+	if len(args) == 0 && opensAgents(stdin, stdout) {
+		opts.Fleet.command, isFleet = "agents", true
+	}
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			printUsage(stdout)
@@ -62,11 +68,15 @@ func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, s
 	}
 	opts.SecretEnv = secretEnv
 
-	if opts.PrintPrompt != "" || opts.ShowVersion {
+	run := runApp
+	if isFleet || opts.Fleet.start {
+		run = runFleet
+	}
+	if opts.PrintPrompt != "" || opts.ShowVersion || isFleet || opts.Fleet.start {
 		ctx, stop := signal.NotifyContext(context.Background(), append([]os.Signal{os.Interrupt}, endSignals...)...)
 		defer stop()
 
-		if err := runApp(ctx, opts, stdin, stdout, stderr); err != nil {
+		if err := run(ctx, opts, stdin, stdout, stderr); err != nil {
 			_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(err.Error())))
 			if hint := modelErrorHint(err); hint != "" {
 				_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(hint)))
@@ -83,22 +93,31 @@ func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, s
 	signal.Notify(sigIntCh, os.Interrupt)
 	defer signal.Stop(sigIntCh)
 	opts.InterruptCh = sigIntCh
-	// Long enough to notice a dialog, short enough not to wait for it.
-	opts.DialogQuiet = 500 * time.Millisecond
+	opts.DialogQuiet = dialogQuiet
 
-	if err := runApp(ctx, opts, stdin, stdout, stderr); err != nil {
+	opts.after = &afterwards{}
+	stdin = ui.NewInput(stdin) // the list of sessions may follow
+	err = runApp(ctx, opts, stdin, stdout, stderr)
+	if err == nil && opts.after.view {
+		err = viewAfterwards(ctx, opts, stdin, stdout)
+	}
+	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "kode: %s\n", termSafe(scrubSecretsOnly(err.Error())))
 		return 1
 	}
 	return 0
 }
 
+// dialogQuiet is long enough to notice a dialog, and short enough not to wait for
+// it.
+const dialogQuiet = 500 * time.Millisecond
+
 // endSignals end kode the way Ctrl+D does: the session is saved and the
 // terminal put back. SIGHUP comes when the terminal itself goes away.
 var endSignals = []os.Signal{syscall.SIGTERM, syscall.SIGHUP}
 
 func printUsage(w io.Writer) {
-	_, _ = io.WriteString(w, "Usage: kode [init] [flags] [prompt]\n\n"+
+	_, _ = io.WriteString(w, "Usage: kode [init] [flags] [prompt]\n       kode agents | attach | logs | stop | respawn | rm\n\n"+
 		"kode starts an interactive session; a prompt given as an argument is sent as\n"+
 		"its first message. First-time setup runs automatically if not configured yet;\n"+
 		"run `kode init` (or `/setup` inside a session) to reconfigure. kode -p <prompt>\n"+
@@ -130,6 +149,16 @@ func printUsage(w io.Writer) {
 		"      --max-budget-usd <amount> Stop once this run has cost so much; needs pricing\n"+
 		"                                for every chat model, and the last request may go over\n"+
 		"      --version                 Print the kode version and exit\n"+
+		"\nBackground sessions go on without a terminal; those in a git repository work in\n"+
+		"a worktree of their own:\n"+
+		"  kode agents [--cwd <dir>]     See, start, answer and open them (← ← in a session\n"+
+		"                                and /bg move that session there)\n"+
+		"  kode agents --json [--all]    Print those that work or wait, or all of them\n"+
+		"  kode --bg \"<prompt>\"         Start one; also takes --name, --max-input-tokens,\n"+
+		"                                --max-output-tokens and --max-time\n"+
+		"  kode attach|logs|stop|respawn|rm <id or name>\n"+
+		"                                Open one, read it, end its process, start that again,\n"+
+		"                                take it off the list (its conversation stays)\n"+
 		"\nWith -p nobody can answer approval prompts: each action that needs one is\n"+
 		"denied and reported on stderr. Use --allow or --permission-mode to permit it.\n"+
 		"Text piped or redirected into kode -p is attached to the prompt as data, up to\n"+
@@ -210,14 +239,13 @@ func parseFlags(args []string) (cliOptions, error) {
 		return err
 	})
 	fs.StringVar(&opts.ResumeSession, "resume", "", "resume a saved session for cwd")
-	fs.StringVar(&opts.ModelOverride, "model", "", "override main model name for this session")
-	fs.StringVar(&opts.CWD, "cwd", "", "override working directory")
+	addSessionFlags(fs, &opts)
+	addBackgroundFlags(fs, &opts.Fleet)
 	fs.Func("add-dir", "work in this directory too (repeatable)", func(v string) error {
 		opts.AddDirs = append(opts.AddDirs, v)
 		return nil
 	})
 	fs.BoolVar(&opts.ShowVersion, "version", false, "print kode version and exit")
-	fs.StringVar(&opts.PermissionMode, "permission-mode", "", "start in default, acceptEdits, auto or plan mode")
 	fs.Var((*allowList)(&opts.Allow), "allow", "allow commands starting with this prefix (repeatable)")
 	fs.Var((*toolList)(&opts.AllowedTools), "allowed-tools", "offer only these tools or packs (repeatable)")
 	fs.Var((*toolList)(&opts.DisallowedTools), "disallowed-tools", "take these tools or packs away (repeatable)")
@@ -233,16 +261,22 @@ func parseFlags(args []string) (cliOptions, error) {
 	})
 	fs.BoolVar(&opts.PinMemory, "pin-memory", false, "with -p, let the model pin facts to MEMORY.md")
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "cap the steps of one turn (0 keeps the default)")
-	if err := fs.Parse(normalizeResumeFlagArgs(args)); err != nil {
+	args = normalizeResumeFlagArgs(args)
+	if err := fs.Parse(args); err != nil {
 		return cliOptions{}, err
+	}
+	words := fs.Args()
+	if opts.Fleet.start {
+		var err error
+		if words, err = parseAroundPrompt(fs, args); err != nil {
+			return cliOptions{}, err
+		}
 	}
 	if opts.MaxSteps < 0 {
 		return cliOptions{}, fmt.Errorf("--max-steps %d: want 0 (default) or more", opts.MaxSteps)
 	}
-	switch opts.PermissionMode {
-	case "", "default", "acceptEdits", "auto", "plan":
-	default:
-		return cliOptions{}, fmt.Errorf("--permission-mode %q: want default, acceptEdits, auto or plan", opts.PermissionMode)
+	if err := checkMode(opts.PermissionMode); err != nil {
+		return cliOptions{}, err
 	}
 	if err := checkPrintPrompt(fs, opts.PrintPrompt, args); err != nil {
 		return cliOptions{}, err
@@ -264,7 +298,10 @@ func parseFlags(args []string) (cliOptions, error) {
 	if opts.PrintPrompt != "" {
 		opts.PrintPrompt, opts.ReadStdin = printPromptArg(opts.PrintPrompt, fs.Args())
 	} else {
-		opts.InitialPrompt = strings.Join(fs.Args(), " ")
+		opts.InitialPrompt = strings.Join(words, " ")
+	}
+	if err := opts.Fleet.check(opts, opts.PrintPrompt != ""); err != nil {
+		return cliOptions{}, err
 	}
 	format, err := normalizeOutputFormat(opts.OutputFormat)
 	if err != nil {

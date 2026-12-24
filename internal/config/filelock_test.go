@@ -1,12 +1,15 @@
 package config_test
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -75,5 +78,58 @@ func TestConcurrentTrustWritesSucceed(t *testing.T) {
 		if err != nil {
 			t.Errorf("save %d: %v", i, err)
 		}
+	}
+}
+
+func TestAFileLockIsSeenUntilItIsReleased(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "open", "one")
+	if config.IsLocked(path) {
+		t.Error("what does not exist is locked")
+	}
+	for range 3 {
+		unlock, err := config.TryLockFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !config.IsLocked(path) {
+			t.Error("nobody sees the lock")
+		}
+		if _, err := config.TryLockFile(path); !errors.Is(err, config.ErrLocked) {
+			t.Errorf("locked twice: %v", err)
+		}
+		unlock()
+		if _, err := os.Stat(path); config.IsLocked(path) || !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("after the end: locked %v, %v", config.IsLocked(path), err)
+		}
+	}
+}
+
+// Whoever has the lock removes the file with it. One of several that come at that
+// moment gets the lock on the file that the others see, too.
+func TestAFileLockHasOneOwnerAtATime(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "one")
+	var owners, had atomic.Int32
+	var all sync.WaitGroup
+	for range 8 {
+		all.Go(func() {
+			for range 300 {
+				unlock, err := config.TryLockFile(path)
+				if err != nil {
+					continue
+				}
+				had.Add(1)
+				if n := owners.Add(1); n != 1 {
+					t.Errorf("%d owners", n)
+				}
+				owners.Add(-1)
+				unlock()
+			}
+		})
+	}
+	all.Wait()
+	if had.Load() == 0 {
+		t.Error("nobody got it")
 	}
 }

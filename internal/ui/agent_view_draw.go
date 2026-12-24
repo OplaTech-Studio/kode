@@ -1,0 +1,525 @@
+package ui
+
+import (
+	"cmp"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/rivo/uniseg"
+)
+
+const (
+	saveTitleANSI    = "\x1b[22;2t"
+	restoreTitleANSI = "\x1b[23;2t"
+
+	// minSummaryCols is what stays for the summary of a row before it also says
+	// what the session has used, its model and where it works.
+	minSummaryCols = 44
+	maxPlaceCols   = 28
+
+	groupPrefix = "group:"
+
+	ctrlF = 0x06
+	ctrlS = 0x13
+)
+
+func titleANSI(title string) string { return "\x1b]2;" + TermSafe(title) + "\x07" }
+
+// signal sends the terminal something that draws nothing.
+func (s *Screen) signal(seq string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = io.WriteString(s.out, seq)
+}
+
+// pinPage keeps the page in front also while there is no input box.
+func (s *Screen) pinPage(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pagePinned = on
+	if s.on {
+		s.placePageLocked()
+	}
+}
+
+type stateGroup struct {
+	title  string
+	states []string
+}
+
+// viewGroups are the groups by state, in the order in which they matter.
+var viewGroups = []stateGroup{
+	{"Needs input", []string{"needs_input"}},
+	{"Working", []string{"working"}},
+	{"Queued", []string{"queued"}},
+	{"Completed", []string{"completed", "idle", "failed", "stopped"}},
+}
+
+func stateRank(state string) int {
+	return max(0, slices.IndexFunc(viewGroups, func(g stateGroup) bool { return slices.Contains(g.states, state) }))
+}
+
+// viewGroup is a heading and its sessions.
+type viewGroup struct {
+	title string
+	rows  []SessionRow
+}
+
+// groups are the sessions that the filter lets through, by state or directory.
+func (v *agentView) groups() []viewGroup {
+	var out []viewGroup
+	put := func(title string, r SessionRow) {
+		i := slices.IndexFunc(out, func(g viewGroup) bool { return g.title == title })
+		if i < 0 {
+			i, out = len(out), append(out, viewGroup{title: title})
+		}
+		out[i].rows = append(out[i].rows, r)
+	}
+	rows := slices.Clone(v.rows)
+	if !v.opts.ByDir {
+		slices.SortStableFunc(rows, func(a, b SessionRow) int { return cmp.Compare(stateRank(a.State), stateRank(b.State)) })
+	}
+	for _, r := range rows {
+		if !v.filter.matches(r) {
+			continue
+		}
+		title := viewGroups[stateRank(r.State)].title
+		if v.opts.ByDir {
+			title = r.Dir
+		}
+		put(title, r)
+	}
+	if v.opts.ByDir {
+		slices.SortStableFunc(out, func(a, b viewGroup) int { return cmp.Compare(a.title, b.title) })
+		for _, g := range out {
+			slices.SortStableFunc(g.rows, func(a, b SessionRow) int {
+				return cmp.Or(cmpTrueFirst(a.Pinned, b.Pinned), cmp.Compare(stateRank(a.State), stateRank(b.State)))
+			})
+		}
+	}
+	return out
+}
+
+func cmpTrueFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	}
+	return 1
+}
+
+func (v *agentView) isFolded(g viewGroup) bool { return v.folded[g.title] && !v.filter.active() }
+
+// stops are what the highlight can be on: the headings and the sessions of the
+// groups that are not folded, or with the panel open the sessions alone.
+func (v *agentView) stops() []string {
+	var out []string
+	for _, g := range v.groups() {
+		if !v.peek {
+			out = append(out, groupPrefix+g.title)
+		}
+		if v.isFolded(g) {
+			continue
+		}
+		for _, r := range g.rows {
+			out = append(out, r.ID)
+		}
+	}
+	return out
+}
+
+func (v *agentView) selected() (SessionRow, bool) {
+	i := slices.IndexFunc(v.rows, func(r SessionRow) bool { return r.ID == v.sel })
+	if i < 0 {
+		return SessionRow{}, false
+	}
+	return v.rows[i], true
+}
+
+// keepSelection moves the highlight to the first session when what it was on is
+// not shown any more. The panel stays: what is typed in it is for that session.
+func (v *agentView) keepSelection() {
+	stops := v.stops()
+	if slices.Contains(stops, v.sel) || v.peek && v.sel != "" {
+		return
+	}
+	v.sel = ""
+	for _, stop := range stops {
+		if v.sel = stop; !strings.HasPrefix(stop, groupPrefix) {
+			return
+		}
+	}
+}
+
+// moveKey moves the highlight.
+func (v *agentView) moveKey(ev inputEvent, empty bool) bool {
+	stops := v.stops()
+	at, last := slices.Index(stops, v.sel), len(stops)-1
+	switch {
+	case ev.kind == keyUp:
+		at--
+	case ev.kind == keyDown:
+		at++
+	case ev.kind == keyPageUp:
+		at -= 10
+	case ev.kind == keyPageDown:
+		at += 10
+	case ev.kind == keyHome && empty, ev.kind == keyCtrlHome:
+		at = min(1, last) // the first session, under its heading
+	case ev.kind == keyEnd && empty, ev.kind == keyCtrlEnd:
+		at = last
+	default:
+		return false
+	}
+	if last >= 0 {
+		v.sel = stops[max(0, min(at, last))]
+	}
+	return true
+}
+
+// neighbour is the session next to row that it can change places with.
+func (v *agentView) neighbour(row SessionRow, up bool) (id string, ok bool) {
+	for _, g := range v.groups() {
+		at := slices.IndexFunc(g.rows, func(r SessionRow) bool { return r.ID == row.ID })
+		if at < 0 {
+			continue
+		}
+		if up {
+			at--
+		} else {
+			at++
+		}
+		if at >= 0 && at < len(g.rows) && g.rows[at].Pinned == row.Pinned {
+			return g.rows[at].ID, true
+		}
+	}
+	return "", false
+}
+
+// text draws the list, and the panel under it, in at most height rows.
+func (v *agentView) text(st Styles, cols, height int) string {
+	width := cols - 1
+	var panel []string
+	if row, ok := v.selected(); ok && v.peek {
+		v.about = row.Name
+		panel = v.panelLines(st, row, width, max(4, height/2))
+	} else if v.peek {
+		panel = []string{"", st.Dim(strings.Repeat("─", width)), ellipsize("  "+oneLine(v.about)+" is not on the list any more", width)}
+	}
+	head := []string{v.headLine(st, width), ""}
+	lines, at := v.listLines(st, width)
+	if room := height - len(head) - len(panel); len(lines) > room {
+		lines = window(st, lines, at, max(1, room))
+	}
+	return strings.Join(slices.Concat(head, lines, panel), "\r\n") + "\r\n"
+}
+
+// window cuts lines to room, with the one at in view, and says how many are
+// left out.
+func window(st Styles, lines []string, at, room int) []string {
+	if room < 3 {
+		return lines[at : at+1]
+	}
+	top := max(0, min(at-room/2, len(lines)-room))
+	if at < room-1 {
+		top = 0 // what matters most is first
+	}
+	out := slices.Clone(lines[top : top+room])
+	if top > 0 {
+		out[0] = st.Dim(fmt.Sprintf("  … %d above", top+1))
+	}
+	if below := len(lines) - top - room; below > 0 {
+		out[room-1] = st.Dim(fmt.Sprintf("  … %d more", below+1))
+	}
+	return out
+}
+
+func (v *agentView) headLine(st Styles, width int) string {
+	count := map[string]int{}
+	for _, r := range v.rows {
+		count[r.State]++
+	}
+	var parts []string
+	for _, p := range []struct{ state, text string }{
+		{"needs_input", "awaiting input"}, {"working", "working"}, {"queued", "queued"}, {"completed", "completed"},
+		{"failed", "failed"}, {"stopped", "stopped"}, {"idle", "idle"},
+	} {
+		if n := count[p.state]; n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", n, p.text))
+		}
+	}
+	left := strings.Join(parts, " · ")
+	if left == "" {
+		left = "no background sessions"
+	}
+	right := ellipsize("new: "+oneLine(v.opts.Next()), max(10, width-uniseg.StringWidth(left)-2))
+	pad := width - uniseg.StringWidth(left) - uniseg.StringWidth(right)
+	if pad < 2 {
+		return st.Bold(ellipsize(left, width))
+	}
+	return st.Bold(left) + strings.Repeat(" ", pad) + st.Dim(right)
+}
+
+// listLines draws every group and returns the line of the highlight.
+func (v *agentView) listLines(st Styles, width int) (lines []string, at int) {
+	groups := v.groups()
+	if len(groups) == 0 {
+		text := "  Each line you send below starts a session that works in the background."
+		if len(v.rows) > 0 {
+			text = "  no session matches · esc clears the filter"
+		}
+		return []string{st.Dim(ellipsize(text, width))}, 0
+	}
+	nameW := 0
+	for _, r := range v.rows {
+		nameW = max(nameW, uniseg.StringWidth(oneLine(r.Name)))
+	}
+	nameW = min(nameW, max(12, width/3))
+	more := v.moreColumns(width - 4 - nameW - 4 - minSummaryCols)
+	for i, g := range groups {
+		if i > 0 {
+			lines = append(lines, "")
+		}
+		title := oneLine(g.title)
+		if v.isFolded(g) {
+			title += fmt.Sprintf(" · %d folded", len(g.rows))
+		}
+		if v.sel == groupPrefix+g.title {
+			at = len(lines)
+			lines = append(lines, st.Accent("› "+title))
+		} else {
+			lines = append(lines, "  "+st.Bold(title))
+		}
+		if v.isFolded(g) {
+			continue
+		}
+		for _, r := range g.rows {
+			if v.sel == r.ID {
+				at = len(lines)
+			}
+			lines = append(lines, v.rowLine(st, r, more, nameW, width))
+		}
+	}
+	return lines, at
+}
+
+// rowTail is the end of a row: its age, and before that as many as more of what
+// the session has used, its model and where it works.
+func (v *agentView) rowTail(r SessionRow, more int) string {
+	tail := shortAge(v.now().Sub(r.Since))
+	if !r.Running {
+		tail = "ended · " + tail
+	}
+	if r.Pinned {
+		tail = "pinned · " + tail
+	}
+	for _, text := range []string{r.Usage, r.Model, ShortenPath(r.Dir, "", maxPlaceCols)}[:more] {
+		tail = oneLine(text) + " · " + tail
+	}
+	return tail
+}
+
+// moreColumns is how many of them fit into free columns in every row, so that all
+// rows show the same.
+func (v *agentView) moreColumns(free int) int {
+	for more := 3; more > 0; more-- {
+		if !slices.ContainsFunc(v.rows, func(r SessionRow) bool { return uniseg.StringWidth(v.rowTail(r, more)) > free }) {
+			return more
+		}
+	}
+	return 0
+}
+
+func (v *agentView) rowLine(st Styles, r SessionRow, more, nameW, width int) string {
+	name := ellipsize(oneLine(r.Name), nameW)
+	name += strings.Repeat(" ", nameW-uniseg.StringWidth(name))
+	tail := v.rowTail(r, more)
+
+	summary := oneLine(r.Summary)
+	switch r.State {
+	case "failed", "stopped":
+		if !strings.HasPrefix(summary, r.State) {
+			summary = r.State + ": " + summary
+		}
+	}
+	room := width - 4 - nameW - 2 - uniseg.StringWidth(tail) - 2
+	summary = ellipsize(summary, max(1, room))
+	pad := strings.Repeat(" ", max(2, room+2-uniseg.StringWidth(summary)))
+
+	mark := "·"
+	if r.State == "needs_input" || r.State == "working" {
+		mark = "*"
+	}
+	if v.sel == r.ID {
+		return clipStyled(st.Accent("› "+mark+" "+name)+"  "+summary+pad+st.Dim(tail), width)
+	}
+	switch r.State {
+	case "needs_input":
+		mark = st.Warn(mark)
+	case "working":
+		mark = st.Accent(mark)
+	case "failed":
+		mark = st.DiffDel(mark)
+	}
+	return clipStyled("  "+mark+" "+name+"  "+st.Dim(summary+pad+tail), width)
+}
+
+// shortAge is how long ago something was, in the largest unit that fits.
+func shortAge(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", d/time.Minute)
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", d/time.Hour)
+	}
+	return fmt.Sprintf("%dd", d/(24*time.Hour))
+}
+
+// panelLines is what the user sees of a session without opening it, in at most
+// room rows.
+func (v *agentView) panelLines(st Styles, r SessionRow, width, room int) []string {
+	wrap := func(text string) []string {
+		var out []string
+		for line := range strings.Lines(TermSafe(text)) {
+			for _, row := range wrapWords(strings.TrimRight(line, "\r\n"), max(10, width-4)) {
+				out = append(out, "  "+row)
+			}
+		}
+		return out
+	}
+	state := strings.ReplaceAll(r.State, "_", " ") + " for " + shortAge(v.now().Sub(r.Since))
+	if age := shortAge(v.now().Sub(r.Since)); age == "now" {
+		state = strings.ReplaceAll(r.State, "_", " ") + " since just now"
+	}
+	if !r.Running {
+		state += " · its process has ended; a reply starts it again"
+	}
+	head := []string{"", st.Dim(strings.Repeat("─", width)), clipStyled("  "+st.Bold(oneLine(r.Name))+st.Dim(" · "+state), width)}
+	var foot []string
+	for _, fact := range r.Facts {
+		foot = append(foot, st.Dim(ellipsize("  "+oneLine(fact), width)))
+	}
+
+	var body []string
+	switch {
+	case len(r.Questions) > 0:
+		body = v.questionLines(st, r, wrap)
+	case r.OnlyInside:
+		body = append(wrap(r.Summary), st.Dim("  open the session to answer: enter"))
+	case r.State == "completed" && strings.TrimSpace(r.Result) != "":
+		body = wrap(r.Result)
+	default:
+		body = wrap(r.Summary)
+	}
+	if left := max(1, room-len(head)-len(foot)); len(body) > left {
+		more := len(body) - left + 1
+		body = append(body[:left-1:left-1], st.Dim(fmt.Sprintf("  … %d more lines; enter opens the session", more)))
+	}
+	return slices.Concat(head, body, foot)
+}
+
+// questionLines draws the first question that has no answer yet.
+func (v *agentView) questionLines(st Styles, r SessionRow, wrap func(string) []string) []string {
+	n := 0
+	if v.givenFor == r.QuestionID {
+		n = len(v.given)
+	}
+	if n >= len(r.Questions) {
+		return []string{st.Dim("  your answer is on its way")}
+	}
+	q := r.Questions[n]
+	var out []string
+	if len(r.Questions) > 1 {
+		out = append(out, st.Dim(fmt.Sprintf("  question %d of %d", n+1, len(r.Questions))))
+	}
+	out = append(out, wrap(q.Question)...)
+	for i, o := range q.Options {
+		text := fmt.Sprintf("  %d. %s", i+1, oneLine(o.Label))
+		if o.Description != "" {
+			text += " — " + oneLine(o.Description)
+		}
+		out = append(out, wrap(text)...)
+	}
+	if q.MultiSelect {
+		out = append(out, st.Dim("  several numbers are fine, as in 1,3"))
+	}
+	return out
+}
+
+// viewFilter is what the box narrows the list to.
+type viewFilter struct {
+	parts []filterPart
+	bad   string // a state that does not exist
+}
+
+type filterPart struct{ key, text string }
+
+// stateWords are other words for the states.
+var stateWords = map[string]string{
+	"blocked": "needs_input", "waiting": "needs_input", "input": "needs_input", "needs-input": "needs_input",
+	"done": "completed", "running": "working", "error": "failed",
+}
+
+// parseViewFilter reads a line that begins with s:, n: or o:. Every part has to
+// match; words after one belong to it.
+func parseViewFilter(line string) viewFilter {
+	var f viewFilter
+	for i, word := range strings.Fields(line) {
+		key, text, ok := strings.Cut(word, ":")
+		if ok && (key == "s" || key == "n" || key == "o") {
+			f.parts = append(f.parts, filterPart{key, strings.ToLower(text)})
+			continue
+		}
+		if i == 0 {
+			return viewFilter{}
+		}
+		last := &f.parts[len(f.parts)-1]
+		last.text = strings.TrimSpace(last.text + " " + strings.ToLower(word))
+	}
+	for i, p := range f.parts {
+		if p.key != "s" {
+			continue
+		}
+		f.parts[i].text = cmp.Or(stateWords[p.text], p.text)
+		if known := slices.ContainsFunc(viewGroups, func(g stateGroup) bool {
+			return slices.ContainsFunc(g.states, func(s string) bool { return strings.HasPrefix(s, f.parts[i].text) })
+		}); !known {
+			f.bad = p.text
+		}
+	}
+	return f
+}
+
+func (f viewFilter) active() bool { return len(f.parts) > 0 }
+
+func (f viewFilter) hint() string {
+	if f.bad != "" {
+		return "no state " + TermSafe(f.bad) + ": needs_input, working, queued, completed, idle, failed or stopped"
+	}
+	return "n: name · s: state · o: answer · enter to open · esc to clear"
+}
+
+func (f viewFilter) matches(r SessionRow) bool {
+	for _, p := range f.parts {
+		var ok bool
+		switch p.key {
+		case "s":
+			ok = strings.HasPrefix(r.State, p.text)
+		case "n":
+			ok = strings.Contains(strings.ToLower(r.Name+"\n"+r.Prompt), p.text)
+		case "o":
+			ok = strings.Contains(strings.ToLower(r.Result+"\n"+r.Summary), p.text)
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}

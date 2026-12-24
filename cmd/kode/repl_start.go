@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -49,6 +50,7 @@ type repl struct {
 	suggest   *suggester
 	router    *slash.Router // nil until every part it needs is there
 
+	mover          *mover
 	ctxWarn        *contextWarning
 	pending        string // the first message, given on the command line
 	lastEmptyCtrlC time.Time
@@ -102,7 +104,12 @@ func newREPL(ctx context.Context, instance *app, renderer *ui.Renderer, styles u
 			}
 		},
 	})
+	if r.opts.after == nil {
+		r.opts.after = &afterwards{}
+	}
+	r.mover = &mover{repl: r, ready: make(chan struct{}, 1)}
 	r.editor = r.newEditor(stdin)
+	opts.Background.drawnBy(r)
 	return r
 }
 
@@ -112,6 +119,10 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		return modeView(instance.Authorizer.Mode(), instance.Authorizer.SandboxAvailable())
 	}
 	history := newPromptHistory(instance.Workspace.ProjectStateDir)
+	leave := r.mover.leaveKey
+	if r.opts.Background != nil {
+		leave = r.opts.Background.leave
+	}
 	return ui.NewEditor(ui.EditorOptions{
 		History:   history.Load(),
 		OnHistory: history.Append,
@@ -133,6 +144,7 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		Footer:      func() (string, ui.Tone, string) { v := view(); return v.label, v.tone, instance.footerDetail() },
 		Placeholder: func() string { return view().placeholder },
 		Commands:    func() []ui.SlashItem { return slashMenu(r.router) },
+		OnLeave:     leave,
 	})
 }
 
@@ -168,7 +180,9 @@ func (r *repl) printResumeHint() {
 	if r.active == nil {
 		return
 	}
-	if id, ok := r.active.savedID(); ok {
+	if id := r.mover.id; id != "" {
+		_, _ = io.WriteString(r.stdout, r.styles.Dim("This session goes on in the background. Open it with: kode attach "+id)+"\n")
+	} else if id, ok := r.active.savedID(); ok {
 		_, _ = io.WriteString(r.stdout, r.styles.Dim("Resume this session with: kode --resume "+ui.TermSafe(id))+"\n")
 	}
 }
@@ -191,7 +205,12 @@ func (r *repl) openPrompts() {
 	r.activity.AttachPet(r.app.Pet)
 	r.activity.SetHeight(r.termHeight)
 	grants := r.app.approvalGrants()
+	var onWait func(ui.Wait) (<-chan ui.AskResult, func())
+	if r.opts.Background != nil {
+		onWait = r.opts.Background.onWait
+	}
 	r.prompter = ui.NewPrompter(ui.PrompterOptions{
+		OnWait:       onWait,
 		Editor:       r.editor,
 		Out:          r.out,
 		Styles:       r.styles,
@@ -294,6 +313,9 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	instance.swarmRef.Store(newSwarm(ctx, instance, r.session, r.active))
 	instance.teamworkRef.Store(newTeamworkUI(ctx, instance, r.prompter.Waits))
 	r.editor.SetAgentControl(instance.tellAgent, instance.stopAgent)
+	if r.opts.SessionID != "" {
+		r.active.id = r.opts.SessionID
+	}
 	instance.Artifacts.SetSession(r.active.currentID)
 	instance.Tools.SetSession(r.active.currentID)
 	r.resumer = &appSessionResumer{app: instance, session: r.session, active: r.active, transcript: r.renderer}
@@ -307,10 +329,13 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
-		sources: append([]wakeSource{instance.swarm()}, r.opts.WakeSources...),
+		sources: append([]wakeSource{instance.swarm()}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
+	}
+	if r.tty.IsTerminal() && r.opts.Background == nil {
+		instance.handOver = r.mover.handOver
 	}
 	r.rewind = &rewindUI{app: instance, prompter: r.prompter, session: r.session, active: r.active, onConversationRewound: r.showRewound}
-	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal(), mode: instance.Config.UI.PromptSuggestions}
+	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal() && r.opts.Background == nil, mode: instance.Config.UI.PromptSuggestions}
 	if r.tui != nil {
 		r.tui.history, r.tui.label = r.session.History, instance.toolCallLabel
 	}
@@ -325,6 +350,10 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 		return err
 	}
 	r.router = r.newRouter()
+	r.opts.Background.opened(r)
+	if r.tty.IsTerminal() {
+		go instance.countWaiting(ctx)
+	}
 	return nil
 }
 
@@ -340,13 +369,18 @@ func (r *repl) showRewound(prompt string) {
 
 func (r *repl) newRouter() *slash.Router {
 	instance, sbStatus := r.app, r.app.SandboxStatus
+	background := r.mover.command
+	var stop, limits func(context.Context, string) (string, error)
+	if b := r.opts.Background; b != nil {
+		background, stop, limits = b.background, b.stopCommand, b.limitsCommand
+	}
 	var tui slash.TUIController // stays a nil interface without a screen
-	if r.tui != nil {
+	if r.tui != nil && r.opts.Background == nil {
 		tui = r.tui
 	}
 	return slash.NewRouter(slash.Options{
 		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: r.session, active: r.active, skills: instance.Skills, agents: instance.Agents, app: instance, mcp: instance.MCP, tools: instance.Tools, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, browser: instance.Browser, activity: r.activity, warn: instance.warnOnce},
+		Session:       &replSessionController{session: r.session, active: r.active, skills: instance.Skills, agents: instance.Agents, app: instance, subagents: instance.Subagents, mcp: instance.MCP, tools: instance.Tools, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, browser: instance.Browser, activity: r.activity, warn: instance.warnOnce, left: instance.releaseTranscript},
 		Compactor:     sessionCompactorAdapter{app: instance, session: r.session, router: instance.LLMRouter, active: r.active},
 		Config:        instance.Config,
 		Workspace:     instance.Workspace,
@@ -392,13 +426,14 @@ func (r *repl) newRouter() *slash.Router {
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command,
 			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command,
+			Background: background, Stop: stop, Limits: limits,
 		},
 	})
 }
 
 // settings are the rows of /config.
 func (r *repl) settings() []slash.Setting {
-	if r.tui == nil {
+	if r.tui == nil || r.opts.Background != nil {
 		return nil
 	}
 	return []slash.Setting{r.tui.setting(), r.suggest.setting()}

@@ -817,7 +817,7 @@ func runStructuredOneShotPrint(
 		}
 	}
 
-	endTurn := activeSess.beginTurn(instance, sess)
+	endTurn := activeSess.beginTurn(instance, sess, false)
 	outcome, runErr := in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()
 	activity.Finish()

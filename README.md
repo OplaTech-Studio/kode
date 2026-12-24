@@ -130,6 +130,7 @@ kode             # interactive session
 kode "why does TestRetry flake?"   # start a session with a first message
 kode -p "summarize internal/agent" # answer once and exit
 git diff | kode -p "review this"   # piped text is attached as data
+kode agents      # several sessions in the background, on one screen
 ```
 
 `kode init` offers the providers of `/provider`, lists the models of the one you pick, writes `~/.kode/config.yaml` and keeps the key in `~/.kode/.env`. Inside a session, `/setup` runs the same wizard and `/doctor` checks the provider, the sandbox and the tools. When you quit, kode prints `kode --resume <id>` to pick the session up again.
@@ -152,13 +153,14 @@ git diff | kode -p "review this"   # piped text is attached as data
 | `esc esc` | rewind code and/or conversation (`/rewind`) |
 | `↓` in the empty box | the sub-agents (fullscreen): `enter` opens one to read and message it, `x` stops it |
 | `ctrl+o` | show the model's last thinking, which is folded to one line, and what the last sub-agents did |
+| `←` `←` in the empty box | move the session to the background and list every background session |
 | `ctrl+c` | clear the input, or stop the running turn |
 | `wheel`, `pgup` / `pgdn` | scroll the conversation (fullscreen) |
 | `ctrl+home` / `ctrl+end` | jump to the top or the bottom (fullscreen) |
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/diff`, `/loop`, `/worktrees`, `/resume`, `/rename`, `/fork`, `/export`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/config`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/swarm`, `/teamwork`, `/bashes`, `/bg`, `/diff`, `/loop`, `/worktrees`, `/resume`, `/rename`, `/fork`, `/export`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/config`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 
@@ -196,6 +198,37 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 - `/compact` summarizes the conversation with the compact model when the window fills; `/cost` shows tokens and cost so far.
 - Sub-agents: `explore_codebase` searches in a read-only sub-agent with its own context; `task` delegates work and can run in its own git worktree, with language servers and the debugger as in your checkout (servers that can run repository code start there only if you trusted the project for them before). Its result names the files the task changed with its file tools, whatever its answer claims, and the model can send a finished task a follow-up (`resume`): it still has its conversation and its worktree, until `/clear`, `/resume` or the end of the session. With `agent.background_tasks: true` the model may let a read-only task, or one in its own worktree, go on in the background, at most three at a time: `/bashes` lists and stops them, the result reaches kode with its next request, and a call that would need your approval is refused instead of asked. `/clear`, `/resume` and leaving kode stop them; `/rewind` and `/fork` let them go on. A sub-agent cannot start another. In fullscreen, `↓` in the empty input box lists the sub-agents that run and the latest that ended: `enter` opens the conversation of one, where what you type goes to it after its current step, `x` stops it and nothing else, and `esc` goes back. kode is told what you said to it, or that you stopped it. Every sub-agent is held to `agent.max_turn_input_tokens`, and all sub-agents of one turn together to three times that. A worktree with changes, commits, or files that git ignores among those the task wrote is kept: `/worktrees` shows its diff, where you can comment on lines for kode to read, and then applies it to your checkout as uncommitted changes, takes its commits (`git cherry-pick`) or removes it. What does not fit changes nothing.
 - A main model and a fast model, with `/model` to switch between the choices you list in config, and `models.main.fallbacks` for the ones that take over when its provider stays overloaded or broken (while the conversation holds images, only those with `vision: true`).
+
+### Background sessions
+
+`kode agents` shows independent sessions that go on without a terminal. Each line you send there starts one; those that need you are on top.
+
+```text
+1 awaiting input · 1 working · 2 completed                        new: gpt-5 · default mode
+
+  Needs input
+› * api client retries   Should the API client retry on 429, or surface the error to the calle…  12m
+
+  Working
+  * dark mode toggle     Editing src/components/Settings.tsx                                       3m
+
+  Completed
+  · flaky checkout test  The test waited for a timer; it uses a fake clock now                    40m
+  · cli flag docs        Updated 4 docs pages with the new CLI flags                               1h
+──────────────────────────────────────────────
+› describe a task for a new session
+──────────────────────────────────────────────
+enter to open · space to reply · ctrl+x to stop · ? for shortcuts
+```
+
+- `space` shows what a session asks, says or uses, and takes a reply: the number of an answer, or text. What asks for permission is only answered in the session itself, which `enter` opens and `←` in its empty input box leaves again. `←` or `ctrl+d` in an open question or permission leaves it open, for later. `?` lists the other keys: pin, rename, reorder, group by directory, and filters (`s:working n:login o:fixed`).
+- A session started in a git repository works from the start in a worktree of its own, made from the current commit, so sessions never overwrite each other's files or yours. It says after a turn where its changes are; `/worktrees` in the repository shows and applies them. Outside git, and for the repositories in `agents.in_place`, it works in the directory itself and says so.
+- `kode --bg "<prompt>"` starts one from the shell (`--name`, `--model`, `--permission-mode` and the limits `--max-steps`, `--max-budget-usd`, `--max-input-tokens`, `--max-output-tokens`, `--max-time`), and `kode attach`, `logs`, `stop`, `respawn` and `rm` take its id or name. `kode agents --json [--all]` is for scripts and status bars.
+- `/bg [instruction]` moves the session you are in to the background, also in the middle of a turn: it goes on from the step it is at. Background commands, tasks, a `/loop`, a team and a teamwork run cannot move, so kode names them and asks first. In a session that is there already, `/bg` goes back to where you came from, and an instruction is its next message.
+- There is no daemon. Every session is a process of its own, so one that crashes takes no other with it, and it shows as stopped instead of working. Opening it or a reply starts it again from its transcript, and each reply arrives exactly once. `kode respawn <id>` also goes on with the turn it was in, and does the step under way anew; it is what you need after you replaced kode with another version, too. Only `/stop`, `kode stop` and `ctrl+x` end a turn, a logout does not. After a `kill -9`, a command that the session ran goes on by itself, as in any kode, so it can be there twice when its step is done anew. The process of a session that has waited for an hour ends by itself (`agents.idle_exit`), and comes back the same way.
+- At most `agents.max_running` sessions (4) are in a turn at once, and the others wait in a queue. Sub-agents and commands that go on after a turn are work of the session: it is not done before they are, its limits end them, and it keeps its place while sub-agents ask the model. A session that reaches one of its limits asks the model nothing more, says which one, and `/limits cost=2` raises it.
+- The first session in a project asks whether you trust its files, and without a terminal `kode --bg` fails with `Workspace not trusted`. A session starts in the permission mode you would get there, and never comes back in a more permissive one; auto mode has to be named or confirmed for it.
+- `ctrl+x` stops a session and, pressed again, takes it off the list. Its conversation stays for `kode --resume`, and so does its worktree while there is work in it.
 
 ### Files
 
@@ -383,7 +416,8 @@ Environment overrides:
 - **What asks:** file edits (outside accept edits, auto and plan), commands not covered by an allow rule, anything matching an ask rule, web and browser domains not yet allowed, MCP tool calls not granted in `permissions.allow_mcp_tools` (auto mode included), debug launches outside auto mode, side-effecting debugger expressions, attaching the debugger to a running process (every time, in every mode: that process is outside the sandbox, what the debugger reads from it goes to the model, and on Linux the debugger itself then runs outside the sandbox too, because Landlock lets nothing trace a process beyond it), any call a `PreToolUse` hook asks about, and in auto mode what the sandbox cannot contain: network use, background processes, deleting whatever `find` or `xargs` finds, and a path outside the workspace that you named in the conversation. A path outside the workspace that only the model thought of is refused in auto mode without a question, and the model is told why. Deny rules always win. When a hook and the tool's own permission both ask about one shell, edit, web, browser, MCP or debugger call, a single dialog names both reasons; "don't ask again" saves only the permission part, never the hook's ask. Launching the headless Chrome itself does not ask, in auto mode too: `browser_open` asks for the domain instead.
 - **What does not ask:** your own `!` commands, which run unsandboxed because you typed them.
 - **`deny_paths` in shell commands:** `cat`, `head`, `tail`, `less` and `more` are refused a covered file, and any other command that names one asks. A command that reads it without naming it (`grep -r`, `tar`, `git diff`, a script or test run) is not stopped, so keep secrets that matter outside the worktree.
-- **API keys exported in your shell** are removed from kode's own environment at startup, so commands kode runs cannot read them back, even on a Mac with SIP disabled.
+- **API keys exported in your shell** are removed from kode's own environment at startup, so commands kode runs cannot read them back, even on a Mac with SIP disabled. The process of a background session gets them through an inherited descriptor, never in its arguments, its environment block or a file.
+- **Background sessions** can only be reached by who knows a key that changes with every start and is kept in `~/.kode/fleet.db` (mode 0600), so a sandboxed command cannot type into one and approve something.
 - **What leaves the machine:** model requests (and embedding requests, if configured) to the provider you chose. Provider URLs must be `https`, except `http` on `localhost`.
 - **What stays local:** sessions, artifacts, the code index, memory, logs and configuration, all under `~/.kode`.
 - **Remote sync is opt-in:** `remote.mode` defaults to `local`, which never contacts a server. Uploading source code for the remote code index asks separately.

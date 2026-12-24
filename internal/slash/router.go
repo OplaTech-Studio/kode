@@ -214,6 +214,9 @@ type Options struct {
 type ConversationCommands struct {
 	Rewind, Rename, Fork, Export, Worktrees, Diff, Loop func(ctx context.Context, arg string) (string, error)
 	Swarm, Teamwork                                     func(ctx context.Context, arg string) (Result, error)
+	// Background moves the session to the background, with an optional
+	// instruction. Stop and Limits are for a session that is there.
+	Background, Stop, Limits func(ctx context.Context, arg string) (string, error)
 }
 
 // artifactAlias is the second name of /artifacts.
@@ -281,7 +284,7 @@ const exitAlias = "exit"
 var builtinNames = sync.OnceValue(func() map[string]bool {
 	r := &Router{}
 	r.registerBuiltins()
-	names := map[string]bool{exitAlias: true, permissionAlias: true, artifactAlias: true, agentAlias: true}
+	names := map[string]bool{exitAlias: true, permissionAlias: true, artifactAlias: true, agentAlias: true, backgroundAlias: true}
 	for name := range r.commands {
 		names[name] = true
 	}
@@ -433,6 +436,7 @@ func (r *Router) registerBuiltins() {
 	}, r.handleMCP)
 	r.registerSettings()
 	r.registerTeams()
+	r.registerFleet()
 	r.register(CommandSpec{
 		Name:        "quit",
 		Description: "exit kode (also /exit)",
@@ -479,7 +483,7 @@ func (r *Router) Commands() []CommandSpec {
 	}
 	out := make([]CommandSpec, 0, len(r.commands)+len(skillSpecs))
 	for _, entry := range r.commands {
-		if !entry.spec.InConfig {
+		if !entry.spec.InConfig && r.available(entry.spec.Name) {
 			out = append(out, entry.spec)
 		}
 	}
@@ -537,6 +541,9 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 	}
 	if name == agentAlias {
 		name = "agents"
+	}
+	if name == backgroundAlias {
+		name = "bg"
 	}
 
 	entry, ok := r.commands[name]

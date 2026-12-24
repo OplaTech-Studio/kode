@@ -1,0 +1,152 @@
+package ui
+
+import (
+	"fmt"
+	"io"
+
+	"golang.org/x/sys/unix"
+	"golang.org/x/term"
+)
+
+// OSTerminal implements Terminal against real OS file descriptors using golang.org/x/term.
+type OSTerminal struct {
+	inFD    int
+	outFD   int
+	hasInFD bool
+}
+
+// NewOSTerminal inspects in and out for OS file descriptors.
+func NewOSTerminal(in io.Reader, out io.Writer) *OSTerminal {
+	t := &OSTerminal{inFD: -1, outFD: -1}
+	if f, ok := in.(interface{ Fd() uintptr }); ok {
+		t.inFD = int(f.Fd())
+		t.hasInFD = true
+	}
+	if f, ok := out.(interface{ Fd() uintptr }); ok {
+		t.outFD = int(f.Fd())
+	}
+	return t
+}
+
+func (t *OSTerminal) IsTerminal() bool {
+	return t.hasInFD && term.IsTerminal(t.inFD)
+}
+
+// Name is the path of the terminal, or "another terminal" where the system does
+// not tell.
+func (t *OSTerminal) Name() string {
+	var st unix.Stat_t
+	if t.inFD >= 0 && unix.Fstat(t.inFD, &st) == nil {
+		n := unix.Minor(uint64(st.Rdev))
+		for _, path := range []string{fmt.Sprintf("/dev/ttys%03d", n), fmt.Sprintf("/dev/pts/%d", n)} {
+			var at unix.Stat_t
+			if unix.Stat(path, &at) == nil && at.Rdev == st.Rdev {
+				return path
+			}
+		}
+	}
+	return "another terminal"
+}
+
+func (t *OSTerminal) MakeRaw() (func(), error) {
+	if !t.hasInFD {
+		return func() {}, nil
+	}
+	state, err := term.MakeRaw(t.inFD)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = term.Restore(t.inFD, state) }, nil
+}
+
+// MakeCbreak turns off line buffering, echo and extended input processing but
+// keeps signals, so Ctrl+C still interrupts a turn while fullscreen reads the
+// mouse in the background.
+func (t *OSTerminal) MakeCbreak() (func(), error) {
+	if !t.IsTerminal() {
+		return func() {}, nil
+	}
+	old, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
+	if err != nil {
+		return nil, err
+	}
+	st := *old
+	st.Lflag &^= unix.ECHO | unix.ICANON | unix.IEXTEN
+	st.Cc[unix.VMIN], st.Cc[unix.VTIME] = 1, 0
+	// Ctrl+\ arrives as a key that does nothing instead of SIGQUIT, which
+	// would end kode with the terminal left in this mode.
+	st.Cc[unix.VQUIT] = posixVDisable
+	// A paste can hold these bytes too. Ctrl+Z is read as a key outside one,
+	// and Ctrl+C interrupts without dropping the paste's start from the queue.
+	st.Cc[unix.VSUSP] = posixVDisable
+	st.Lflag |= unix.NOFLSH
+	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, &st); err != nil {
+		return nil, err
+	}
+	return func() { _ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, old) }, nil
+}
+
+// QuietStatusKey stops the terminal's status character (ctrl+t on macOS) from
+// making the kernel print a "load: ..." line into the output while a turn runs
+// with the terminal in its normal mode (classic renderer). The returned func
+// puts the character back. It does nothing where there is no status
+// character (Linux).
+func (t *OSTerminal) QuietStatusKey() (func(), error) {
+	if !t.IsTerminal() {
+		return func() {}, nil
+	}
+	st, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
+	if err != nil {
+		return nil, err
+	}
+	putBack, changed := quietStatusChar(st)
+	if !changed {
+		return func() {}, nil
+	}
+	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, st); err != nil {
+		return nil, err
+	}
+	return func() {
+		// Put back only what was changed: a dialog may have changed the
+		// mode in between and restored it already.
+		if cur, gErr := unix.IoctlGetTermios(t.inFD, ioctlGetTermios); gErr == nil {
+			putBack(cur)
+			_ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, cur)
+		}
+	}, nil
+}
+
+// SaveState records the terminal's current mode and returns what puts it back.
+func (t *OSTerminal) SaveState() (func(), error) {
+	if !t.IsTerminal() {
+		return func() {}, nil
+	}
+	old, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, old) }, nil
+}
+
+// FlushInput discards unread terminal input (TIOCFLUSH on darwin, TCFLSH on linux).
+func (t *OSTerminal) FlushInput() int {
+	if !t.IsTerminal() {
+		return 0
+	}
+	return flushTTYInput(t.inFD)
+}
+
+func (t *OSTerminal) Size() (cols, rows int, err error) {
+	fd := t.outFD
+	if fd < 0 {
+		fd = t.inFD
+	}
+	if fd < 0 {
+		return defaultTermWidth, 24, nil
+	}
+	w, h, err := term.GetSize(fd)
+	if err != nil || w <= 0 {
+		return defaultTermWidth, 24, err
+	}
+	return w, h, nil
+}

@@ -43,6 +43,7 @@ type teamworkUI struct {
 	scoping  bool
 	revising string
 	run      *teamworkRun // nil while none works in this process
+	blocked  string       // why the last run of this process waits for the user
 }
 
 // teamworkRun is a run at work.
@@ -156,6 +157,9 @@ func (t *teamworkUI) draw(run *teamworkRun) {
 // drawn pins items above the prompt while the run works.
 func (t *teamworkUI) drawn(items []ui.TodoItem, working bool) {
 	t.app.activity.SetBoard(items, working)
+	if working {
+		t.app.background.teamsChanged("")
+	}
 	if t.app.footerChanged != nil {
 		t.app.footerChanged()
 	}
@@ -210,6 +214,16 @@ func (t *teamworkUI) crew() *teamworkCrew {
 	return t.run.crew
 }
 
+// blockedBy is why a run waits for the user, or "".
+func (t *teamworkUI) blockedBy() string {
+	if t == nil {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.blocked
+}
+
 // waits reports that all agents at work wait for an answer of the user.
 func (t *teamworkUI) waits() bool {
 	crew := t.crew()
@@ -243,7 +257,7 @@ func (t *teamworkUI) drive(id string, mode agent.Mode) error {
 		cancel()
 		return fmt.Errorf("%s is at work already", t.run.id)
 	}
-	t.run = run
+	t.run, t.blocked = run, ""
 	go t.draw(run)
 	go func() {
 		defer crash.Recover()
@@ -265,7 +279,11 @@ func (t *teamworkUI) ended(run *teamworkRun, st teamwork.Status, err error) {
 	}
 	t.mu.Lock()
 	t.run = nil // not before the worktrees are free for the next one
+	if st.State == teamwork.RunBlocked {
+		t.blocked = st.Reason
+	}
 	t.mu.Unlock()
+	defer t.app.background.teamsChanged(fmt.Sprintf("teamwork %s is %s", run.id, cmp.Or(string(st.State), "stopped")))
 	switch {
 	case t.ctx.Err() != nil: // kode ends
 		return

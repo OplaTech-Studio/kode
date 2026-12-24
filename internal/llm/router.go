@@ -43,8 +43,10 @@ type Router struct {
 	summary UsageSummary
 	// spendCap is the most to spend in USD, 0 for no cap; unmetered is set once
 	// a response under a cap came without usage.
-	spendCap  float64
-	unmetered bool
+	spendCap float64
+	// inputCap and outputCap are SetTokenCaps; 0 is no cap.
+	inputCap, outputCap int
+	unmetered           bool
 	// failed are the main models FailOver replaced since the user last chose
 	// one, which is first.
 	failed     map[string]bool

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -43,6 +44,35 @@ func (s *SessionStore) Find(ctx context.Context, cwd, selector string) (SessionS
 		return SessionSummary{}, ErrSessionNotFound
 	}
 	return found[0].SessionSummary, nil
+}
+
+// Revision returns how often the stored session id was saved.
+func (s *SessionStore) Revision(ctx context.Context, id string) (rev int64, err error) {
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return 0, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT revision FROM sessions WHERE id = ?;`, id).Scan(&rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrSessionNotFound
+	}
+	return rev, err
+}
+
+// History returns the messages of the stored session id of cwd.
+func (s *SessionStore) History(ctx context.Context, cwd, id string) ([]llm.Message, error) {
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return nil, err
+	}
+	stored, _, err := loadStoredSession(ctx, db, cleanCWD(cwd), id)
+	return stored.History, err
+}
+
+// Move makes the stored session id one of another working directory, where it
+// can be resumed when its own is gone.
+func (s *SessionStore) Move(ctx context.Context, id, cwd, worktreeRoot string) error {
+	return s.changeOne(ctx, `UPDATE sessions SET cwd = ?, worktree_root = ? WHERE id = ?;`, cleanCWD(cwd), worktreeRoot, id)
 }
 
 // Rename gives the stored session id of cwd a name, which later saves keep.

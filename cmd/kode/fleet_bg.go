@@ -1,0 +1,262 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/fleet"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const (
+	// leaveWindow is how long a second ← moves the session to the background.
+	leaveWindow   = 3 * time.Second
+	fleetCountGap = 2 * time.Second
+)
+
+// afterwards is what kode does once an interactive session is over.
+type afterwards struct {
+	// view opens the list of background sessions, with session highlighted. When
+	// the user leaves the list, they are back in session.
+	view    bool
+	session string
+}
+
+// runTurn has the model answer prompt. An empty one goes on with the turn that
+// the conversation ends in.
+func (a *app) runTurn(ctx context.Context, loop *agent.Loop, prompt string, images []llm.Image, hooks agent.TurnHooks) (agent.TurnOutcome, error) {
+	if a.background != nil {
+		return a.background.runTurn(ctx, loop, prompt, images, hooks)
+	}
+	hooks.BeforeStep = a.handOver
+	return loop.RunTurnWithImages(ctx, prompt, images, hooks)
+}
+
+// mover moves the session of the REPL to the background.
+type mover struct {
+	repl  *repl
+	ready chan struct{} // see wakeSource
+	// firstLeft is when ← was pressed once. The input box calls leaveKey with its
+	// lock held, so that is one call at a time.
+	firstLeft time.Time
+	asked     atomic.Bool // ← was pressed twice
+
+	cut   bool   // the turn was ended between two steps for this
+	moved bool   // the session is over here
+	id    string // of the background session, "" when there was nothing to move
+}
+
+// leaveKey is ← in the empty input box.
+func (m *mover) leaveKey() string {
+	now := m.repl.now()
+	if now.Sub(m.firstLeft) > leaveWindow {
+		m.firstLeft = now
+		return "← again moves this session to the background and lists them all"
+	}
+	m.asked.Store(true)
+	select {
+	case m.ready <- struct{}{}:
+	default:
+	}
+	return "moving to the background after this step"
+}
+
+func (m *mover) Ready() <-chan struct{} { return m.ready }
+
+func (m *mover) Take() (sentLine, bool) {
+	if !m.asked.Swap(false) {
+		return sentLine{}, false
+	}
+	m.repl.opts.after.view = true
+	return sentLine{text: "/bg"}, true
+}
+
+// handOver ends the running turn between two steps when the user wants to move
+// the session. /bg is the next line then.
+func (m *mover) handOver() bool {
+	m.cut = m.asked.Load() || m.repl.editor.Queued(isBackgroundCommand)
+	return m.cut
+}
+
+func isBackgroundCommand(line string) bool {
+	name, _, ok := slash.ParseSlash(line)
+	return ok && (name == "bg" || name == "background")
+}
+
+// command is /bg: the session goes on in a process of its own, from where it is,
+// and this one ends. With an instruction it gets that first.
+func (m *mover) command(ctx context.Context, instruction string) (string, error) {
+	r := m.repl
+	switch {
+	case !r.tty.IsTerminal():
+		return "", errors.New("/bg needs a terminal; kode --bg starts a session from a script")
+	case len(r.session.History()) == 0 && instruction == "":
+		if r.opts.after.view {
+			m.moved = true
+			return "", nil
+		}
+		return "", errors.New("there is nothing to move yet; /bg <task> starts with one")
+	}
+	if stays := r.app.staysHere(); len(stays) > 0 {
+		ok, err := r.prompter.ConfirmList(ctx, "Move to the background", "Stop these and move the session?", stays,
+			"They run in this process and end with it.")
+		if err != nil || !ok {
+			return "not moved", err
+		}
+	}
+	id, err := m.move(ctx, instruction)
+	if err != nil {
+		return "", fmt.Errorf("not moved: %w", err)
+	}
+	m.moved, m.id, r.opts.after.session = true, id, id
+	return "goes on in the background as " + id + "\nkode attach " + id + " opens it, and kode agents lists every one", nil
+}
+
+func (m *mover) move(ctx context.Context, instruction string) (id string, err error) {
+	r := m.repl
+	s := newSupervisor(r.app.Workspace.HomeDir)
+	defer s.Close()
+	s.confirm = r.prompter.ConfirmStart
+	if r.opts.LaunchSession != nil {
+		s.launch = r.opts.LaunchSession
+	}
+	if len(r.session.History()) > 0 {
+		if err := r.active.save(ctx, r.app, r.session); err != nil {
+			return "", err
+		}
+	}
+	if err := s.trust(ctx, r.app); err != nil {
+		return "", err
+	}
+	row, err := s.newRow(ctx, r.app, r.opts)
+	if err != nil {
+		return "", err
+	}
+	r.active.mu.Lock()
+	row.SessionID, row.Name = r.active.id, r.active.name
+	r.active.mu.Unlock()
+	if old, ok, err := s.store.OfTranscript(ctx, row.SessionID); err != nil {
+		return "", err
+	} else if ok { // it was in the background before
+		if err := errors.Join(s.store.SetLaunch(ctx, old.ID, row.Launch, row.Unwatched),
+			s.store.SetSettings(ctx, old.ID, row.Provider, row.Model, row.Effort, row.Mode)); err != nil {
+			return "", err
+		}
+		return old.ID, m.goOn(ctx, s, old, instruction)
+	}
+	clean := newEventScrubber(r.app.Config)
+	title := instruction
+	if turns := extractHistoryTurns(r.session.History()); len(turns) > 0 {
+		title = turns[0].typed
+	}
+	title = clean.Clean(title)
+	if row.Name == "" {
+		row.Name = nameFromPrompt(title)
+	}
+	row.Prompt, row.CWD = firstLineSummary(title, 200), row.Origin
+	row.Limits = toFleetLimits(r.app.Config.Agents.Limits)
+	if r.opts.MaxSteps > 0 {
+		row.Limits.Steps = r.opts.MaxSteps
+	}
+	if r.opts.MaxBudgetUSD > 0 {
+		row.Limits.CostUSD = r.opts.MaxBudgetUSD
+	}
+	used := r.app.LLMRouter.Summary()
+	row.Usage = fleet.Usage{Steps: used.Turns, InputTokens: used.InputTokens, CachedInputTokens: used.CachedInputTokens,
+		OutputTokens: used.OutputTokens, CostUSD: used.TotalCostUSD, HasCost: used.HasCostUSD}
+	row.State = fleet.Idle
+	if hist := r.session.History(); len(hist) > 0 && !r.session.InTurn() {
+		row.State, row.Summary = fleet.Completed, firstLineSummary(clean.CleanModelText(ui.PlainMarkdownLine(hist[len(hist)-1].Content)), 300)
+	}
+	first := m.message(instruction)
+	if first != nil {
+		row.State, row.Summary = fleet.Queued, "starts"
+	}
+	return row.ID, s.add(ctx, row, first)
+}
+
+// message is what the session begins with in the background, nil for nothing.
+func (m *mover) message(instruction string) *fleet.Message {
+	switch {
+	case instruction != "":
+		return &fleet.Message{Text: instruction, Images: m.repl.loopCmd.lineImages}
+	case m.cut:
+		return &fleet.Message{Resume: true}
+	}
+	return nil
+}
+
+// goOn starts a session again that was in the background before. When that fails,
+// everything is as it was.
+func (m *mover) goOn(ctx context.Context, s *supervisor, row fleet.Session, instruction string) error {
+	first := m.message(instruction)
+	if first != nil {
+		if err := s.store.Send(ctx, row.ID, *first); err != nil {
+			return err
+		}
+	}
+	m.repl.app.releaseTranscript()
+	err := s.launch(ctx, row)
+	if err != nil {
+		err = errors.Join(err, m.repl.app.holdTranscript(ctx, row.SessionID))
+		if first != nil {
+			err = errors.Join(err, s.store.TakeBack(ctx, row.ID, *first))
+		}
+	}
+	return err
+}
+
+// stayed goes on with a turn that was cut for a move that did not happen.
+func (m *mover) stayed(ctx context.Context) {
+	cut := m.cut
+	m.cut, m.repl.opts.after.view = false, false
+	if cut && m.repl.session.InTurn() {
+		m.repl.turn(ctx, "", nil)
+	}
+}
+
+// countWaiting keeps the number of background sessions that wait for the user in
+// the footer.
+func (a *app) countWaiting(ctx context.Context) {
+	defer crash.Recover()
+	tick := time.NewTicker(fleetCountGap)
+	defer tick.Stop()
+	for {
+		n := int32(0)
+		if !a.fleet.Empty() {
+			rows, err := a.fleet.List(ctx)
+			if err != nil {
+				return // the footer is the last place to tell it
+			}
+			for _, row := range rows {
+				if row.State == fleet.NeedsInput && row.ID != a.ownFleetID() {
+					n++
+				}
+			}
+		}
+		if a.agentsWaiting.Swap(n) != n && a.footerChanged != nil {
+			a.footerChanged()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
+}
+
+func (a *app) waitingDetail() string {
+	n := a.agentsWaiting.Load()
+	if n == 0 {
+		return ""
+	}
+	return strings.TrimSpace(fmt.Sprintf("← %d %s", n, plural(int(n), "agent waits", "agents wait")))
+}

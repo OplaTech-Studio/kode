@@ -1,0 +1,154 @@
+package fleet
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+// A message goes from the inbox into the transcript exactly once. The two are in
+// different databases, so a message that is taken stays until it is settled,
+// together with the revision that the saved transcript had. The first save after
+// that holds the message: when a process died in between, a higher revision says
+// that the message arrived, and the same one that it has to be sent again.
+
+// Send puts a message into the inbox of session id, where it waits for the
+// process of the session, also for one that starts later.
+func (s *Store) Send(ctx context.Context, id string, m Message) error {
+	return s.change(ctx, func(tx *sql.Tx) error {
+		var open string
+		if err := tx.QueryRowContext(ctx, `SELECT question_id FROM sessions WHERE id = ?;`, id).Scan(&open); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("%w: %q", ErrNotFound, id)
+			}
+			return err
+		}
+		if m.QuestionID != "" {
+			var answers int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox WHERE session = ? AND question_id = ?;`,
+				id, m.QuestionID).Scan(&answers); err != nil {
+				return err
+			}
+			if open != m.QuestionID || answers > 0 {
+				return ErrAnswered
+			}
+		}
+		return s.enqueue(ctx, tx, id, m)
+	})
+}
+
+func (s *Store) enqueue(ctx context.Context, tx *sql.Tx, id string, m Message) error {
+	images := ""
+	if len(m.Images) > 0 {
+		images = encode(m.Images)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO inbox (session, resume, text, images, question_id, sent)
+		VALUES (?, ?, ?, ?, ?, ?);`, id, m.Resume, m.Text, images, m.QuestionID, toMillis(s.now())); err != nil {
+		return fmt.Errorf("keep message for background session %s: %w", id, err)
+	}
+	return nil
+}
+
+// Take takes the next message for the prompt, or with questionID the answer to
+// that question. revision is that of the saved transcript.
+func (s *Store) Take(ctx context.Context, id, questionID string, revision int64) (Message, bool, error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return Message{}, false, err
+	}
+	var m Message
+	var images string
+	err = db.QueryRowContext(ctx, `UPDATE inbox SET taken = ?, taken_rev = ? WHERE id =
+		(SELECT id FROM inbox WHERE session = ? AND taken = 0 AND (? = '' OR question_id = ?) ORDER BY id LIMIT 1)
+		RETURNING resume, text, images, question_id;`,
+		toMillis(s.now()), revision, id, questionID, questionID,
+	).Scan(&m.Resume, &m.Text, &images, &m.QuestionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Message{}, false, nil
+	}
+	if err == nil && images != "" {
+		err = json.Unmarshal([]byte(images), &m.Images)
+	}
+	if err != nil {
+		return Message{}, false, fmt.Errorf("take message for background session %s: %w", id, err)
+	}
+	return m, true, nil
+}
+
+// AnswerArrived reports whether the session has taken the answer to a question.
+// The error is ErrAnswered when it came too late: the session has another one.
+func (s *Store) AnswerArrived(ctx context.Context, id, questionID string) (arrived bool, err error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT taken > 0 FROM inbox WHERE session = ? AND question_id = ?;`, id, questionID).Scan(&arrived)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, ErrAnswered
+	}
+	return arrived, err
+}
+
+// DropAnswer removes an answer from outside that the session did not use, as the
+// question was answered in the session itself.
+func (s *Store) DropAnswer(ctx context.Context, id, questionID string) error {
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM inbox WHERE session = ? AND question_id = ? AND done = 0;`, id, questionID)
+	return err
+}
+
+// TakeBack removes a message that was sent last and that no process has taken.
+func (s *Store) TakeBack(ctx context.Context, id string, m Message) error {
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `DELETE FROM inbox WHERE id = (SELECT MAX(id) FROM inbox
+		WHERE session = ? AND taken = 0 AND resume = ? AND text = ?);`, id, m.Resume, m.Text)
+	return err
+}
+
+// Settle marks what was taken as arrived.
+func (s *Store) Settle(ctx context.Context, id string) error {
+	return s.settle(ctx, id, `taken > 0`)
+}
+
+// Recover puts back what an earlier process took and did not save, given the
+// revision of the saved transcript.
+func (s *Store) Recover(ctx context.Context, id string, revision int64) error {
+	if err := s.settle(ctx, id, `taken > 0 AND taken_rev < ?`, revision); err != nil {
+		return err
+	}
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `UPDATE inbox SET taken = 0 WHERE session = ? AND done = 0;`, id)
+	return err
+}
+
+func (s *Store) settle(ctx context.Context, id, which string, args ...any) error {
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	// The text has served its purpose: the transcript has it now.
+	_, err = db.ExecContext(ctx, `UPDATE inbox SET done = ?, text = '', images = '' WHERE session = ? AND done = 0 AND `+which+`;`,
+		append([]any{toMillis(s.now()), id}, args...)...)
+	return err
+}
+
+// Waiting counts the messages that no process has taken yet.
+func (s *Store) Waiting(ctx context.Context, id string) (n int, err error) {
+	db, err := s.open(ctx)
+	if err != nil {
+		return 0, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM inbox WHERE session = ? AND taken = 0;`, id).Scan(&n)
+	return n, err
+}

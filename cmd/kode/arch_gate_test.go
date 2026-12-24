@@ -21,6 +21,7 @@ import (
 
 	"github.com/rivo/uniseg"
 
+	"github.com/OplaTech-Studio/kode/internal/fleet"
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
@@ -67,6 +68,11 @@ var (
 		11: "fc0b47dd5df8a233589ba38005083ea135a6b8641c6afa03659964bb0f3448e5",
 		12: "45d8c7f405b85e65c01dbdfd38b84153e98c8f53c3e3926d87241fde5e3a5a0f",
 		13: "4f6f36899bc5b40c0af8d380029ae55a4c9e62d1d0028aa6845908591053f7eb",
+	}
+
+	// releasedFleetMigrationSums does the same for fleet.db.
+	releasedFleetMigrationSums = map[int]string{
+		1: "19ab81fe97191cfb901aa1440c3e3b3a3bf0a79e549f177bb632b21eb95c9a44",
 	}
 
 	// wallClockAllowedAgentFiles lists internal/agent files that may read the
@@ -117,6 +123,12 @@ func TestMain(m *testing.M) {
 	if os.Getenv(execMainEnv) == "1" {
 		main()
 		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == sessionCommand {
+		// A test started a real session process without meaning to. The tests
+		// would run here, detached, and start the next one.
+		_, _ = os.Stderr.WriteString("the test binary is not kode without " + execMainEnv + "\n")
+		os.Exit(3)
 	}
 	os.Exit(m.Run())
 }
@@ -704,6 +716,10 @@ func TestArchitectureGatesOnRepository(t *testing.T) {
 	}
 
 	violations := append(scan.violations, checkMigrationSetIntegrity(allStateMigrations(), releasedMigrationSums)...)
+	for _, v := range checkMigrationSetIntegrity(fleet.Migrations(), releasedFleetMigrationSums) {
+		v.Path = "fleet.db"
+		violations = append(violations, v)
+	}
 
 	for _, v := range violations {
 		t.Errorf("[%s] %s:%d: %s", v.Gate, v.Path, v.Line, v.Detail)
