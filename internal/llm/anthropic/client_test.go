@@ -387,25 +387,22 @@ func TestStreamsThatAreHardToRead(t *testing.T) {
 	}
 }
 
+// Ten MiB of each: only both together are more than an answer may have.
 func TestAnswerIsBounded(t *testing.T) {
 	t.Parallel()
-	for name, delta := range map[string]string{
-		"tool input": `{"type":"input_json_delta","partial_json":"%"}`,
-		"signature":  `{"type":"signature_delta","signature":"%"}`,
-	} {
-		chunk := `{"type":"content_block_delta","index":1,"delta":` + strings.Replace(delta, "%", strings.Repeat("a", 1<<20), 1) + `}`
-		client := clientFor(t, "", func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, sse(started(`{}`), textStart, helloText, toolStart))
-			for range 64 {
-				if _, err := io.WriteString(w, sse(chunk)); err != nil {
-					return
-				}
-			}
-		})
-		if _, err := client.StreamChat(context.Background(), hi(opus), nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
-			t.Errorf("%s without end: %v", name, err)
+	big := strings.Repeat("a", 1<<20)
+	client := clientFor(t, "", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, sse(started(`{}`), textStart, helloText, toolStart))
+		for range 10 {
+			_, _ = io.WriteString(w, sse(
+				`{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"`+big+`"}}`,
+				`{"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"`+big+`"}}`,
+			))
 		}
+	})
+	if _, err := client.StreamChat(context.Background(), hi(opus), nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("an answer of 20 MiB: %v", err)
 	}
 }
 
