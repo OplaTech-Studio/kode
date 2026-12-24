@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -232,6 +233,18 @@ func (r *fleetRig) send(id, text string) {
 	r.t.Helper()
 	if err := r.s.send(r.t.Context(), r.row(id), fleet.Message{Text: text}); err != nil {
 		r.t.Fatal(err)
+	}
+}
+
+// A background session that a test starts by accident is this binary with other
+// arguments, and it must not run the tests.
+func TestTheTestBinaryIsNoSession(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, os.Args[0], sessionCommand, "ab12").CombinedOutput()
+	if exit, ok := errors.AsType[*exec.ExitError](err); !ok || exit.ExitCode() != 3 || !strings.Contains(string(out), execMainEnv) {
+		t.Errorf("it ended with %v:\n%s", err, out)
 	}
 }
 

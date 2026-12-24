@@ -122,6 +122,12 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
+	if len(os.Args) > 1 && os.Args[1] == sessionCommand {
+		// A test started a real session process without meaning to. The tests
+		// would run here, detached, and start the next one.
+		_, _ = os.Stderr.WriteString("the test binary is not kode without " + execMainEnv + "\n")
+		os.Exit(3)
+	}
 	os.Exit(m.Run())
 }
 
