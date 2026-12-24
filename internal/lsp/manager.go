@@ -29,6 +29,7 @@ import (
 const (
 	maxLSPDocumentBytes = 1 << 20 // 1 MiB max source file sent to LSP
 	maxDiagnosticsShown = 20
+	maxDiagnosticRunes  = 500
 	maxLocationsShown   = 40
 	lspBinarySniffBytes = 8192
 	// maxAutoRestarts is how many times a crashed server is started again
@@ -873,7 +874,7 @@ func formatPostEditDiagnostics(binName, slashRel string, diags []Diagnostic) (st
 			d.Range.Start.Line+1,
 			d.Range.Start.Character+1,
 			sev,
-			sanitizeOneLine(d.Message),
+			ui.ClipOneLine(printable(d.Message), maxDiagnosticRunes),
 		)
 	}
 	if len(relevant) > len(shown) {

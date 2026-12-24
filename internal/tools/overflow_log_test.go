@@ -1,6 +1,7 @@
 package tools_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -86,6 +89,27 @@ func TestTruncatedOutputStaysWithinTheLimit(t *testing.T) {
 		}
 		if !strings.Contains(out, "full log saved to") || !utf8.ValidString(out) {
 			t.Errorf("%s: no path to the whole output, or cut inside a character:\n%.300s", name, out)
+		}
+	}
+}
+
+// Colors and the redrawn states of a progress bar cost tokens and say nothing.
+func TestCommandOutputIsPlainText(t *testing.T) {
+	t.Parallel()
+	for raw, want := range map[string]string{
+		"\x1b[1;32mok\x1b[0m\tpkg\r\n 10%\r 50%\r100% done\n\x1b]0;title\x07last\r\n": "ok\tpkg\n100% done\nlast",
+		"name,age\ran,3\rbo,4\r":  "name,age\nan,3\nbo,4",    // a file with the line ends of old Macs
+		"\x1b]0;open\nkept\n\x07": "\x1b]0;open\nkept\n\x07", // a title that never ends hides nothing
+	} {
+		env := setupTestSuiteEnv(t, "acceptEdits")
+		reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+			o.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
+			o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+				return procgroup.Result{Stdout: []byte(raw)}, nil
+			}
+		})
+		if got := execToolOK(t, reg, "bash", map[string]any{"command": "go test ./..."}).Content; got != want {
+			t.Errorf("%q shows as %q, want %q", raw, got, want)
 		}
 	}
 }

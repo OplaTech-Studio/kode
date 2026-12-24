@@ -169,7 +169,7 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 
 	bodyText := decodeWebText(resp.Body, resp.ContentType)
 	if isHTMLPayload(mediaType, resp.Body) {
-		md, convErr := HTMLToMarkdown(ctx, bodyText, resp.FinalURL)
+		md, convErr := PageToMarkdown(ctx, bodyText, resp.FinalURL)
 		if convErr != nil {
 			return CallOutput{}, convErr
 		}

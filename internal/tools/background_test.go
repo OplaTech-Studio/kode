@@ -336,7 +336,7 @@ func TestBackgroundRedTeamFloodBoundsMemoryAndSanitizesEscapesAndTagBreakout(t *
 	if strings.ContainsRune(pollOut.Content, '\x1b') || strings.ContainsRune(pollOut.Content, '\x07') || strings.ContainsRune(pollOut.Content, '\u202e') {
 		t.Fatalf("raw terminal control or bidi rune leaked into bash_output:\n%q", pollOut.Content)
 	}
-	if !strings.Contains(pollOut.Content, `\x1b`) || !strings.Contains(pollOut.Content, `\u202e`) {
+	if !strings.Contains(pollOut.Content, `\u202e`) {
 		t.Errorf("expected TermSafe hex escapes for ANSI/OSC and bidi sequences:\n%s", pollOut.Content)
 	}
 	// Hostile closing tag inside process output must be neutralized so only one real closing tag exists.

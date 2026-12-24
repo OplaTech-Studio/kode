@@ -469,6 +469,45 @@ func writeCollapsedText(dst *strings.Builder, decoded string) {
 	dst.WriteString(chunk)
 }
 
+// minMainText is how much text the main part of a page has at least. With less
+// the page fills it with a script, or marks another part.
+const minMainText = 200
+
+// PageToMarkdown converts the part a page marks as its main content, and all of
+// a page that marks none. Menus and footers would come first, and take the room
+// of the text.
+func PageToMarkdown(ctx context.Context, page, baseURL string) (string, error) {
+	if part := mainPart(page); part != "" {
+		md, err := HTMLToMarkdown(ctx, part, baseURL)
+		if err != nil || len(md) >= minMainText {
+			return md + "\n\n[only the main part of the page: its menus, header and footer are left out]", err
+		}
+	}
+	return HTMLToMarkdown(ctx, page, baseURL)
+}
+
+// mainPart returns what is inside the first <main> of a page or its first
+// element with role="main", or "".
+func mainPart(page string) string {
+	tag, start, depth := "", 0, 0
+	for pos := 0; pos < len(page); {
+		tok, next := nextHTMLToken(page, pos)
+		switch {
+		case tag == "" && tok.kind == htmlTokOpen && !tok.selfClosing && (tok.tag == "main" || strings.EqualFold(tok.attrs["role"], "main")):
+			tag, start, depth = tok.tag, next, 1
+		case tag == "" || tok.tag != tag:
+		case tok.kind == htmlTokOpen && !tok.selfClosing:
+			depth++
+		case tok.kind == htmlTokClose:
+			if depth--; depth == 0 {
+				return page[start:pos]
+			}
+		}
+		pos = next
+	}
+	return ""
+}
+
 func nextHTMLToken(src string, pos int) (htmlToken, int) {
 	if src[pos] != '<' {
 		next := strings.IndexByte(src[pos:], '<')
@@ -630,7 +669,7 @@ func parseTagAttributes(src string, i int) (attrs map[string]string, selfClosing
 			}
 		}
 		switch key {
-		case "href", "class", "alt":
+		case "href", "class", "alt", "role":
 			if attrs == nil {
 				attrs = make(map[string]string, 2)
 			}

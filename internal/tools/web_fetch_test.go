@@ -659,3 +659,31 @@ func TestWebFetchDecodesSingleByteCharsets(t *testing.T) {
 		}
 	}
 }
+
+// A page's menus come first and would take the room of its text.
+func TestWebFetchReadsTheMainPartOfAPage(t *testing.T) {
+	t.Parallel()
+	text := strings.Repeat("The text of the article. ", 20)
+	menu := "<nav><a href='/a'>Menu entry</a></nav>"
+	for _, tc := range []struct {
+		name, body string
+		menu, note bool
+	}{
+		{"main", menu + "<main><h1>Title</h1>" + text + "</main><footer>Imprint</footer>", false, true},
+		{"role", menu + "<div role='main'><div>" + text + "</div>Title</div><div>Imprint</div>", false, true},
+		{"filled by a script", menu + "<main id='app'></main>Title " + text, true, false},
+		{"none marked", menu + "Title " + text, true, false},
+		{"never closed", menu + "<main>Title " + text, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := tools.PageToMarkdown(context.Background(), "<html><body>"+tc.body+"</body></html>", "https://x.example/")
+			if err != nil || !strings.Contains(got, "Title") || !strings.Contains(got, "The text of the article. The") {
+				t.Fatalf("the text is missing: %v\n%s", err, got)
+			}
+			if strings.Contains(got, "Menu entry") != tc.menu || strings.Contains(got, "only the main part") != tc.note || !tc.menu && strings.Contains(got, "Imprint") {
+				t.Errorf("menu wanted: %v, note wanted: %v\n%s", tc.menu, tc.note, got)
+			}
+		})
+	}
+}

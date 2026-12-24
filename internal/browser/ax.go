@@ -265,7 +265,7 @@ func isInteractiveAXRole(lowerRole string) bool {
 	switch lowerRole {
 	case "button", "link", "textbox", "searchbox", "combobox", "listbox",
 		"option", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox",
-		"menuitemradio", "tab", "slider", "spinbutton", "treeitem", " summary", "disclosuretriangle":
+		"menuitemradio", "tab", "slider", "spinbutton", "treeitem", "disclosuretriangle":
 		return true
 	default:
 		return false

@@ -446,8 +446,8 @@ func executeShellSpec(
 }
 
 func combineProcessStreams(res procgroup.Result, note string) string {
-	stdout := strings.TrimRight(string(res.Stdout), "\n")
-	stderr := strings.TrimRight(string(res.Stderr), "\n")
+	stdout := strings.TrimRight(plainOutput(string(res.Stdout)), "\n")
+	stderr := strings.TrimRight(plainOutput(string(res.Stderr)), "\n")
 
 	var parts []string
 	if stdout != "" {
@@ -464,4 +464,28 @@ func combineProcessStreams(res procgroup.Result, note string) string {
 		parts = append(parts, "["+note+"]")
 	}
 	return strings.Join(parts, "\n")
+}
+
+// terminalSequence matches what colors text, moves the cursor or sets a title.
+var terminalSequence = regexp.MustCompile("\x1b(?:\\[[0-?]*[ -/]*[@-~]|\\][^\x07\x1b\n]*(?:\x07|\x1b\\\\)|[@-Z\\\\^_])")
+
+// plainOutput is program output as it would be left on a screen: without
+// colors, and with only the last state of a line that a progress bar redrew.
+// Text with no other line ends than CR is a file of that kind.
+func plainOutput(s string) string {
+	if strings.IndexByte(s, 0x1b) >= 0 {
+		s = terminalSequence.ReplaceAllString(s, "")
+	}
+	switch {
+	case strings.IndexByte(s, '\r') < 0:
+		return s
+	case strings.IndexByte(s, '\n') < 0:
+		return strings.ReplaceAll(s, "\r", "\n")
+	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		lines[i] = line[strings.LastIndexByte(line, '\r')+1:]
+	}
+	return strings.Join(lines, "\n")
 }

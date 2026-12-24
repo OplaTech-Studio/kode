@@ -401,7 +401,7 @@ func (m *backgroundManager) ReadOutput(id string, filter *regexp.Regexp) (increm
 		}, true
 	}
 
-	norm := strings.ReplaceAll(string(data), "\r\n", "\n")
+	norm := plainOutput(string(data))
 	if filter == nil {
 		safe := ui.TermSafe(norm)
 		safe = textutil.EscapeTag(safe, "untrusted_process_output")
