@@ -19,6 +19,13 @@ import (
 
 // notices has the app print to the returned buffer what it tells the user.
 // nextProcess opens the tree again as a kode does that begins.
+func (r *treeRig) nextProcess(agents ...string) {
+	r.t.Helper()
+	r.tree.Suspend()
+	r.app.taskWorktrees.Clear()
+	r.open(agents...)
+}
+
 // shell runs commands in the worktree of an agent as its bash tool does, in
 // auto mode and in the sandbox of this host.
 func (r *treeRig) shell(name string) (run func(command string) agent.ToolResult) {
@@ -224,6 +231,56 @@ func TestAPlaceInUseIsNotTakenAway(t *testing.T) {
 	}
 	if _, err := r.tree.Place(t.Context(), "result"); err == nil {
 		t.Error("an agent works in the result itself")
+	}
+}
+
+func TestPruningKeepsWhatATeamHas(t *testing.T) {
+	r := newTreeRig(t, "a", "b", "c")
+	seen := func() string {
+		return r.git(r.repo, "branch", "--all") + r.git(r.repo, "tag") + r.git(r.repo, "log", "--all", "--oneline", "--decorate")
+	}
+	before := seen()
+	put(t, r.dirs["a"], "api/a.txt", "one\n", 0o644)
+	r.submit("a", anything, "api/a.txt")
+	if err := r.tree.Update(t.Context(), "b"); err != nil { // b has this state from now on
+		t.Fatal(err)
+	}
+	put(t, r.dirs["a"], "ui/b.txt", "two\n", 0o644)
+	r.submit("a", anything, "ui/b.txt")
+	if after := seen(); after != before {
+		t.Errorf("the user sees\n%s\ninstead of\n%s", after, before)
+	}
+	r.git(r.repo, "gc", "--prune=now", "-q")
+
+	r.nextProcess("a", "b", "c")
+	put(t, r.dirs["b"], "old.txt", "three\n", 0o644)
+	r.submit("b", anything, "old.txt")
+	if got := r.result("api/a.txt") + r.result("ui/b.txt") + r.result("old.txt"); got != "one\ntwo\nthree\n" {
+		t.Errorf("the result has %q", got)
+	}
+	for _, name := range []string{"a", "b", "c"} {
+		if err := r.tree.Drop(t.Context(), name); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	dir, err := r.tree.Close(t.Context())
+	if err != nil || dir == "" {
+		t.Fatalf("closed: %q, %v", dir, err)
+	}
+	if refs := r.git(r.repo, "for-each-ref", "refs/kode"); refs != "" {
+		t.Errorf("left behind:\n%s", refs)
+	}
+	if _, err := os.Lstat(r.file); err == nil {
+		t.Error("the record of a team that is over is still there")
+	}
+	if got := r.read(dir, "old.txt"); got != "three\n" {
+		t.Errorf("the result has %q", got)
+	}
+	r.git(r.repo, "gc", "--prune=now", "-q")
+	r.term.picks = []string{"Apply"}
+	r.run("apply " + filepath.Base(dir))
+	if got := r.read(r.repo, "api/a.txt") + r.read(r.repo, "old.txt"); got != "one\nthree\n" {
+		t.Errorf("applied to the checkout: %q", got)
 	}
 }
 

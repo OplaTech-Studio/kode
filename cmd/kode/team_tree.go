@@ -24,7 +24,7 @@ import (
 type teamTree struct {
 	app  *app
 	name string // the first part of the names of its worktrees
-	file string // where its record is kept for the next process
+	file string // where its record is kept for the next process, "" once closed
 
 	mu     sync.Mutex
 	record treeRecord
@@ -123,10 +123,13 @@ func (t *teamTree) release(dir string) {
 }
 
 // add makes a worktree at the last commit of the checkout. One that is there was
-// made right before kode ended, and nobody has worked in it.
+// made right before kode ended, and nobody has worked in it; a result with
+// something in it is that of a team that is over.
 func (t *teamTree) add(ctx context.Context, agentName string) (treePlace, error) {
 	name := t.name + "-" + agentName
 	dir := filepath.Join(t.app.Workspace.WorktreesDir, name)
+	_, lErr := os.Lstat(dir)
+	found := lErr == nil
 	wt, err := t.app.openTaskWorktree(ctx, dir)
 	if err == nil {
 		wt.branch = "worktree-" + name
@@ -142,6 +145,12 @@ func (t *teamTree) add(ctx context.Context, agentName string) (treePlace, error)
 	}
 	p := treePlace{Dir: wt.dir, Branch: wt.branch, StartHead: wt.startHead}
 	p.Tree, err = t.app.runGitIn(ctx, wt, "rev-parse", "HEAD^{tree}")
+	if err == nil && found && agentName == resultPlace {
+		tree, sErr := t.snapshot(ctx, wt)
+		if err = sErr; err == nil && tree != p.Tree {
+			err = fmt.Errorf("%s has the result of a team already", dir)
+		}
+	}
 	return p, err
 }
 
@@ -156,11 +165,37 @@ func (t *teamTree) adopt(ctx context.Context, p treePlace) error {
 }
 
 func (t *teamTree) save() error {
+	if t.file == "" { // an agent is put away after the result
+		return nil
+	}
 	raw, err := json.Marshal(t.record)
 	if err != nil {
 		return err
 	}
 	return config.AtomicWriteFile(t.file, raw, 0o600)
+}
+
+// hold keeps a state from being pruned by git for as long as there is a record,
+// in which an agent or a caller can still name it. A ref does that. This one is
+// neither a branch nor a tag, and shows in no log, as it names a tree. The index
+// or the HEAD of a worktree would hold one state only, and agents write the
+// index.
+func (t *teamTree) hold(ctx context.Context, tree string) error {
+	_, err := t.app.runGit(ctx, "update-ref", t.refs()+tree, tree)
+	return err
+}
+
+// refs is what the names of the refs begin with that hold the states.
+func (t *teamTree) refs() string { return "refs/kode/" + t.name + "/" }
+
+// letGo removes them.
+func (t *teamTree) letGo(ctx context.Context) error {
+	refs, err := t.app.runGit(ctx, "for-each-ref", "--format=delete %(refname)", t.refs())
+	if err != nil || refs == "" {
+		return err
+	}
+	_, err = t.app.rawGit(ctx, t.app.Workspace.WorktreeRoot, []string{"update-ref", "--stdin"}, []byte(refs+"\n"))
+	return err
 }
 
 // Place returns the worktree of an agent, made on its first call, with what
@@ -335,6 +370,9 @@ func (t *teamTree) Submit(ctx context.Context, agentName string, may func(path s
 	// The user gets the files that are in the result, whatever is recorded, so
 	// an agent that is stopped now has handed in all or nothing.
 	ctx = context.WithoutCancel(ctx)
+	if err := t.hold(ctx, own); err != nil {
+		return nil, err
+	}
 	if err := t.put(ctx, result, own, changes); err != nil {
 		return nil, err
 	}
@@ -414,18 +452,24 @@ func (t *teamTree) removeLocked(ctx context.Context, agentName string) error {
 	return t.save()
 }
 
-// Close lets go of the result. It returns its directory when there is anything
-// in it, and removes it otherwise.
+// Close lets go of the result, and of the record. It returns the directory of
+// the result when there is anything in it, and removes it otherwise.
 func (t *teamTree) Close(ctx context.Context) (dir string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	p := t.record.Result
 	t.release(p.Dir)
 	base, err := t.app.runGit(ctx, "rev-parse", p.StartHead+"^{tree}")
-	if err != nil || base != p.Tree {
+	if err != nil {
 		return p.Dir, err
 	}
-	return "", errors.Join(t.app.removeWorktree(ctx, p.Dir, p.Branch), os.Remove(t.file))
+	if dir = p.Dir; base == p.Tree {
+		dir, err = "", t.app.removeWorktree(ctx, p.Dir, p.Branch)
+	}
+	// The record goes first: one that names what git has pruned opens no more.
+	file := t.file
+	t.file = ""
+	return dir, errors.Join(err, os.Remove(file), t.letGo(ctx))
 }
 
 func (t *teamTree) worktree(dir string) (taskWorktree, error) {
