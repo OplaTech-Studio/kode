@@ -1,0 +1,54 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/openai"
+	"github.com/OplaTech-Studio/kode/internal/llm/stream"
+)
+
+// protocolClients makes the model client of each protocol kode speaks.
+var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) llm.Client{
+	config.ProtocolOpenAI: newOpenAIClient,
+}
+
+func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) llm.Client {
+	return openai.NewClient(openai.Options{
+		Endpoint:      e,
+		SendReasoning: p.SendReasoning == "always",
+		CacheMode:     llm.CacheMode(p.CacheMode),
+	})
+}
+
+// buildProviderClients makes the clients of all configured providers. One whose
+// protocol has no client yet is an error, so that kode says so when it loads
+// the config and not in the middle of a session.
+func buildProviderClients(cfg config.Config) (map[string]*httpclient.Client, map[string]llm.Client, error) {
+	httpClients := make(map[string]*httpclient.Client, len(cfg.Providers))
+	llmClients := make(map[string]llm.Client, len(cfg.Providers))
+	for name, prov := range cfg.Providers {
+		newClient, ok := protocolClients[prov.Protocol]
+		if !ok {
+			return nil, nil, fmt.Errorf("invalid config: providers.%s.protocol: this version of kode does not speak %s yet, only %s",
+				name, prov.Protocol, strings.Join(slices.Sorted(maps.Keys(protocolClients)), ", "))
+		}
+		hc := httpclient.New(
+			httpclient.WithTransport(httpclient.DefaultTransport(prov.Timeout.Std())),
+		)
+		httpClients[name] = hc
+		llmClients[name] = newClient(stream.Endpoint{
+			BaseURL:     prov.BaseURL,
+			APIKey:      prov.APIKey,
+			APIKeyEnv:   prov.APIKeyEnv,
+			HTTPClient:  hc,
+			IdleTimeout: prov.IdleTimeout.Std(),
+		}, prov)
+	}
+	return httpClients, llmClients, nil
+}

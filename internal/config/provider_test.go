@@ -1,0 +1,83 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+)
+
+func TestProviderProtocols(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, provider string
+		wantURL        string
+		wantErr        string
+	}{
+		{"none is openai", "{api_key_env: K}", "https://api.openai.com/v1", ""},
+		{"openai", "{protocol: openai}", "https://api.openai.com/v1", ""},
+		{"unknown", "{protocol: grpc}", "", `providers.default.protocol "grpc" must be one of [openai azure anthropic openai-responses gemini vertex bedrock]`},
+		// The key of another vendor must not go to OpenAI because the URL is missing.
+		{"azure has no URL of its own", "{protocol: azure}", "", "providers.default.base_url is required"},
+		{"azure", "{protocol: azure, base_url: 'https://r.openai.azure.com', api_version: 2024-12-01-preview}", "https://r.openai.azure.com", ""},
+		{"azure v1", "{protocol: azure, base_url: 'https://r.openai.azure.com', api_version: v1}", "", "leave it out for the v1 API"},
+		{"api_version elsewhere", "{api_version: 2024-10-21}", "", "providers.default.api_version is only for protocol azure"},
+		{"anthropic", "{protocol: anthropic}", "https://api.anthropic.com", ""},
+		{"responses", "{protocol: openai-responses}", "https://api.openai.com/v1", ""},
+		{"gemini", "{protocol: gemini}", "https://generativelanguage.googleapis.com", ""},
+		{"a URL of the user wins", "{protocol: gemini, base_url: 'https://gw.example/g'}", "https://gw.example/g", ""},
+		{"vertex", "{protocol: vertex, project: p, location: europe-west1}", "https://europe-west1-aiplatform.googleapis.com", ""},
+		{"vertex global", "{protocol: vertex, project: p, location: global}", "https://aiplatform.googleapis.com", ""},
+		{"vertex without a project", "{protocol: vertex, location: global}", "", "providers.default.project is required for protocol vertex"},
+		{"bedrock", "{protocol: bedrock, region: us-east-1}", "https://bedrock-runtime.us-east-1.amazonaws.com", ""},
+		{"bedrock without a region", "{protocol: bedrock}", "", "providers.default.region is required for protocol bedrock"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := loadWith(t, "providers: {default: "+tc.provider+"}\n", "")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := cfg.Providers["default"].BaseURL; got != tc.wantURL {
+				t.Errorf("base URL = %q, want %q", got, tc.wantURL)
+			}
+		})
+	}
+	if _, err := loadWith(t, "providers: {other: {api_key_env: K}}\n", ""); err == nil || !strings.Contains(err.Error(), "providers.other.base_url is required") {
+		t.Errorf("a named provider without a URL: err = %v", err)
+	}
+	if _, err := loadWith(t, "", "providers: {default: {protocol: anthropic}}\n"); err == nil {
+		t.Error("a project .kode.yaml set a provider's protocol")
+	}
+}
+
+// /setup offers OpenAI-compatible providers, so what it saves must speak that,
+// while the Azure resource a user keeps stays an Azure one.
+func TestSetupEndsTheProtocolOfTheURLItReplaces(t *testing.T) {
+	t.Parallel()
+	for url, want := range map[string]string{
+		"https://r.openai.azure.com/": config.ProtocolAzure,
+		"https://api.openai.com/v1":   config.ProtocolOpenAI,
+	} {
+		home := privateTempDir(t)
+		path := filepath.Join(home, "config.yaml")
+		src := "providers:\n  default:\n    protocol: azure\n    base_url: https://r.openai.azure.com\n    api_version: 2024-10-21\n"
+		if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.SaveOnboarding(home, config.OnboardingInput{BaseURL: url, Model: "m", ContextWindow: 128000}); err != nil {
+			t.Fatalf("%s: %v", url, err)
+		}
+		if got := loadHome(t, home).Providers["default"]; got.Protocol != want || (got.APIVersion != "") != (want == config.ProtocolAzure) {
+			t.Errorf("%s: protocol = %q, api_version = %q, want %s", url, got.Protocol, got.APIVersion, want)
+		}
+	}
+}

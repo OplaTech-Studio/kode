@@ -213,7 +213,7 @@ func (r *Router) addProvider(ctx context.Context) (string, error) {
 	if name, ok, err = r.askProviderName(ctx, r.uniqueProviderName(name)); err != nil || !ok {
 		return pickCancelled, err
 	}
-	key, notes, ok, err := r.askProviderKey(ctx, baseURL)
+	key, notes, ok, err := r.askProviderKey(ctx, baseURL, config.ProtocolOpenAI)
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
@@ -248,7 +248,8 @@ func (r *Router) editProviderURL(ctx context.Context, name string) (string, erro
 		return "", err
 	}
 	safe := ui.TermSafe(name)
-	old := r.opts.Config.Providers[name].BaseURL
+	prov := r.opts.Config.Providers[name]
+	old := prov.BaseURL
 	baseURL, ok, err := r.askBaseURL(ctx, "base URL of "+safe, old)
 	if err != nil || !ok {
 		return pickCancelled, err
@@ -259,7 +260,7 @@ func (r *Router) editProviderURL(ctx context.Context, name string) (string, erro
 	in := config.ProviderInput{BaseURL: baseURL}
 	var notes []string
 	if !config.SameOrigin(old, baseURL) {
-		if in.APIKey, notes, ok, err = r.askProviderKey(ctx, baseURL); err != nil || !ok {
+		if in.APIKey, notes, ok, err = r.askProviderKey(ctx, baseURL, prov.Protocol); err != nil || !ok {
 			return pickCancelled, err
 		}
 		in.SetKey = true
@@ -282,8 +283,8 @@ func (r *Router) replaceProviderKey(ctx context.Context, name string) (string, e
 	if err := r.userConfigReady(); err != nil {
 		return "", err
 	}
-	baseURL := r.opts.Config.Providers[name].BaseURL
-	key, notes, ok, err := r.askProviderKey(ctx, baseURL)
+	prov := r.opts.Config.Providers[name]
+	key, notes, ok, err := r.askProviderKey(ctx, prov.BaseURL, prov.Protocol)
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
@@ -483,9 +484,9 @@ func nameFromURL(raw string) string {
 
 // askProviderKey reads an API key for baseURL, masked, and checks it with
 // the provider once. A rejected key can be typed again or kept with Enter;
-// a check that could not run only adds a note. A provider on this machine
-// may go without a key.
-func (r *Router) askProviderKey(ctx context.Context, baseURL string) (config.Secret, []string, bool, error) {
+// a check that could not run only adds a note, and only the OpenAI protocol has
+// one. A provider on this machine may go without a key.
+func (r *Router) askProviderKey(ctx context.Context, baseURL, protocol string) (config.Secret, []string, bool, error) {
 	host := ui.TermSafe(providerHost(baseURL))
 	optional := config.IsLoopbackURL(baseURL)
 	label := "API key for " + host
@@ -515,7 +516,7 @@ func (r *Router) askProviderKey(ctx context.Context, baseURL string) (config.Sec
 			prompt = label + " (" + err.Error() + ")"
 			continue
 		}
-		if r.opts.CheckKey == nil {
+		if r.opts.CheckKey == nil || protocol != config.ProtocolOpenAI {
 			return key, nil, true, nil
 		}
 		res := r.opts.CheckKey(ctx, baseURL, key)

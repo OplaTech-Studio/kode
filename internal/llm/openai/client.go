@@ -12,9 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
-	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
@@ -24,14 +22,8 @@ const maxEphemeralCacheHints = 4
 
 // Options configures an OpenAI-compatible Client.
 type Options struct {
-	BaseURL        string
-	APIKey         config.Secret
-	APIKeyEnv      string // named in the error when the key is missing
-	CacheMode      llm.CacheMode
-	HTTPClient     *httpclient.Client
-	IdleTimeout    time.Duration
-	RetryBaseDelay time.Duration
-	RetryMaxDelay  time.Duration
+	stream.Endpoint
+	CacheMode llm.CacheMode
 	// SendReasoning replays reasoning_content on every assistant message when
 	// true and never when false, so a sent message never changes bytes later.
 	SendReasoning bool
@@ -47,15 +39,7 @@ type Client struct {
 // NewClient constructs an OpenAI-compatible Client.
 func NewClient(opts Options) *Client {
 	return &Client{
-		endpoint: stream.New(stream.Endpoint{
-			BaseURL:        opts.BaseURL,
-			APIKey:         opts.APIKey,
-			APIKeyEnv:      opts.APIKeyEnv,
-			HTTPClient:     opts.HTTPClient,
-			IdleTimeout:    opts.IdleTimeout,
-			RetryBaseDelay: opts.RetryBaseDelay,
-			RetryMaxDelay:  opts.RetryMaxDelay,
-		}),
+		endpoint:      stream.New(opts.Endpoint),
 		cacheMode:     opts.CacheMode,
 		sendReasoning: opts.SendReasoning,
 	}

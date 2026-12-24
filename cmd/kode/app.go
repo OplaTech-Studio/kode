@@ -200,9 +200,11 @@ func newApp(opts cliOptions) (*app, error) {
 		return nil, err
 	}
 
-	httpClients, llmClients := buildProviderClients(cfg)
-
-	llmRouter, err := llm.NewRouter(llmClients, cfg.Models)
+	httpClients, llmClients, err := buildProviderClients(cfg)
+	var llmRouter *llm.Router
+	if err == nil {
+		llmRouter, err = llm.NewRouter(llmClients, cfg.Models)
+	}
 	if err == nil && opts.MaxBudgetUSD > 0 {
 		if emb := cfg.Models.Embedding; emb.Model != "" && emb.Pricing.InputPer1M <= 0 {
 			cfg.Notices = append(cfg.Notices, "models.embedding has no pricing: --max-budget-usd does not count "+emb.Model)

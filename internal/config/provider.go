@@ -1,0 +1,172 @@
+package config
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+// The protocols a provider may speak (providers.<name>.protocol).
+const (
+	ProtocolOpenAI    = "openai" // chat completions, which most providers offer
+	ProtocolAzure     = "azure"  // the same on Azure OpenAI
+	ProtocolAnthropic = "anthropic"
+	ProtocolResponses = "openai-responses"
+	ProtocolGemini    = "gemini"
+	ProtocolVertex    = "vertex"
+	ProtocolBedrock   = "bedrock"
+)
+
+const (
+	defaultProviderTimeout = Duration(120 * time.Second)
+	// defaultIdleTimeout is how long a stream may stay silent. Reasoning models
+	// served without keepalive comments (OpenAI reasoning models at high effort)
+	// can think for minutes before the first byte; Ctrl+C still ends a stuck
+	// stream at once, so a long default costs little.
+	defaultIdleTimeout = Duration(300 * time.Second)
+)
+
+var (
+	validProtocols = []string{
+		ProtocolOpenAI, ProtocolAzure, ProtocolAnthropic, ProtocolResponses, ProtocolGemini, ProtocolVertex, ProtocolBedrock,
+	}
+	validCacheModes    = []string{"none", "ephemeral_blocks"}
+	validSendReasoning = []string{"never", "always"}
+)
+
+// ProviderConfig configures the HTTP endpoint of a model provider.
+type ProviderConfig struct {
+	// Protocol is the API the endpoint speaks; empty means ProtocolOpenAI.
+	Protocol string `yaml:"protocol"`
+	// BaseURL may be left out where the protocol implies it: see defaultBaseURL.
+	BaseURL   string `yaml:"base_url"`
+	APIKeyEnv string `yaml:"api_key_env"`
+	// APIVersion, a date, picks Azure's older API with a deployment in the URL.
+	// Without it kode uses the v1 API. Either way the model is the name of the
+	// deployment.
+	APIVersion string `yaml:"api_version"`
+	// Region is the AWS region of Bedrock.
+	Region string `yaml:"region"`
+	// Project and Location are the Google Cloud project and the location
+	// (such as europe-west1 or global) of Vertex AI.
+	Project     string   `yaml:"project"`
+	Location    string   `yaml:"location"`
+	CacheMode   string   `yaml:"cache_mode"`
+	Timeout     Duration `yaml:"timeout"`
+	IdleTimeout Duration `yaml:"idle_timeout"`
+	// SendReasoning is "never" (default) or "always": whether reasoning_content
+	// is sent back on assistant messages. Never is safe for providers that
+	// reject it in input (DeepSeek in some modes); thinking models that need
+	// it within a tool loop (Kimi, Qwen3-Thinking) take always. A fixed choice
+	// keeps every sent message byte-stable for the prompt cache.
+	SendReasoning string `yaml:"send_reasoning"`
+	APIKey        Secret `yaml:"-"`
+	// KeyFromEnv is set when APIKey came from the process environment rather
+	// than ~/.kode/.env, which /provider reports and cannot change.
+	KeyFromEnv bool `yaml:"-"`
+}
+
+// mergeProvider returns over with what it leaves out taken from base. The base
+// URL is that of base's protocol, so another protocol does not get it: its key
+// would go to a host that never issued it.
+func mergeProvider(base, over ProviderConfig) ProviderConfig {
+	over.Protocol = cmp.Or(over.Protocol, base.Protocol)
+	if over.Protocol == base.Protocol {
+		over.BaseURL = cmp.Or(over.BaseURL, base.BaseURL)
+	}
+	over.APIKeyEnv = cmp.Or(over.APIKeyEnv, base.APIKeyEnv)
+	over.CacheMode = cmp.Or(over.CacheMode, base.CacheMode)
+	over.Timeout = cmp.Or(over.Timeout, base.Timeout)
+	over.IdleTimeout = cmp.Or(over.IdleTimeout, base.IdleTimeout)
+	over.SendReasoning = cmp.Or(over.SendReasoning, base.SendReasoning)
+	return over
+}
+
+func (p ProviderConfig) withDefaults() ProviderConfig {
+	p.Protocol = cmp.Or(p.Protocol, ProtocolOpenAI)
+	p.BaseURL = cmp.Or(p.BaseURL, p.defaultBaseURL())
+	p.CacheMode = cmp.Or(p.CacheMode, "none")
+	p.Timeout = cmp.Or(p.Timeout, defaultProviderTimeout)
+	p.IdleTimeout = cmp.Or(p.IdleTimeout, defaultIdleTimeout)
+	p.SendReasoning = cmp.Or(p.SendReasoning, "never")
+	return p
+}
+
+// defaultBaseURL is the vendor's own endpoint for a protocol that has one, ""
+// for the rest: many vendors speak ProtocolOpenAI, and an Azure resource has
+// its own host.
+func (p ProviderConfig) defaultBaseURL() string {
+	switch p.Protocol {
+	case ProtocolAnthropic:
+		return "https://api.anthropic.com"
+	case ProtocolResponses:
+		return "https://api.openai.com/v1"
+	case ProtocolGemini:
+		return "https://generativelanguage.googleapis.com"
+	case ProtocolVertex:
+		if p.Location == "global" {
+			return "https://aiplatform.googleapis.com"
+		}
+		return "https://" + p.Location + "-aiplatform.googleapis.com"
+	case ProtocolBedrock:
+		return "https://bedrock-runtime." + p.Region + ".amazonaws.com"
+	}
+	return ""
+}
+
+// validate checks a provider; field is its place in the config.
+func (p ProviderConfig) validate(field string) []error {
+	if !slices.Contains(validProtocols, p.Protocol) {
+		return []error{fmt.Errorf("%s.protocol %q must be one of %v", field, p.Protocol, validProtocols)}
+	}
+	errs := p.validateProtocolSettings(field)
+	if strings.TrimSpace(p.BaseURL) == "" {
+		errs = append(errs, fmt.Errorf("%s.base_url is required", field))
+	} else if err := CheckBaseURL(p.BaseURL); err != nil {
+		// The API key goes with every request to the provider.
+		errs = append(errs, fmt.Errorf("%s.base_url: %w", field, err))
+	}
+	if !slices.Contains(validCacheModes, p.CacheMode) {
+		errs = append(errs, fmt.Errorf("%s.cache_mode %q must be one of %v", field, p.CacheMode, validCacheModes))
+	}
+	if !slices.Contains(validSendReasoning, p.SendReasoning) {
+		errs = append(errs, fmt.Errorf("%s.send_reasoning %q must be one of %v", field, p.SendReasoning, validSendReasoning))
+	}
+	if p.Timeout <= 0 {
+		errs = append(errs, fmt.Errorf("%s.timeout must be > 0", field))
+	}
+	if p.IdleTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("%s.idle_timeout must be > 0", field))
+	}
+	return errs
+}
+
+// validateProtocolSettings checks the settings that only one protocol reads.
+func (p ProviderConfig) validateProtocolSettings(field string) []error {
+	var errs []error
+	for _, s := range []struct {
+		name, value, protocol string
+		required              bool
+	}{
+		{"api_version", p.APIVersion, ProtocolAzure, false},
+		{"region", p.Region, ProtocolBedrock, true},
+		{"project", p.Project, ProtocolVertex, true},
+		{"location", p.Location, ProtocolVertex, true},
+	} {
+		switch {
+		case s.value != "" && s.protocol != p.Protocol:
+			errs = append(errs, fmt.Errorf("%s.%s is only for protocol %s", field, s.name, s.protocol))
+		case s.value == "" && s.protocol == p.Protocol && s.required:
+			errs = append(errs, fmt.Errorf("%s.%s is required for protocol %s", field, s.name, s.protocol))
+		}
+	}
+	if p.APIVersion != "" {
+		if _, err := time.Parse(time.DateOnly, strings.TrimSuffix(p.APIVersion, "-preview")); err != nil {
+			errs = append(errs, errors.New(field+".api_version must be a date such as 2024-10-21; leave it out for the v1 API"))
+		}
+	}
+	return errs
+}

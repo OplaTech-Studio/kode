@@ -462,6 +462,30 @@ func TestSlashProviderAdd(t *testing.T) {
 	})
 }
 
+// kode only knows how to check a key with the OpenAI protocol.
+func TestSlashProviderDoesNotCheckTheKeyOfAnotherProtocol(t *testing.T) {
+	t.Parallel()
+	env := newProviderEnv(t, &scriptDialogs{
+		picks:   []pickAnswer{{idx: 2, key: 'e'}},
+		lines:   []string{"https://r.openai.azure.com"},
+		secrets: []string{"sk-bad"},
+	})
+	path := filepath.Join(env.home, "config.yaml")
+	src := strings.Replace(providersConfig, "  openrouter:\n", "  openrouter:\n    protocol: azure\n", 1)
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := env.reload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.router.SetConfig(cfg)
+	env.run(t, "/provider")
+	if p := env.saved(t).Providers["openrouter"]; p.APIKey.Value() != "sk-bad" || len(env.checked) != 0 {
+		t.Errorf("saved = %+v, checked = %q", p, env.checked)
+	}
+}
+
 func TestSlashProviderEditURL(t *testing.T) {
 	t.Parallel()
 

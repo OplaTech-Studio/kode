@@ -14,31 +14,8 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
-	"github.com/OplaTech-Studio/kode/internal/llm"
-	"github.com/OplaTech-Studio/kode/internal/llm/openai"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
-
-func buildProviderClients(cfg config.Config) (map[string]*httpclient.Client, map[string]llm.Client) {
-	httpClients := make(map[string]*httpclient.Client, len(cfg.Providers))
-	llmClients := make(map[string]llm.Client, len(cfg.Providers))
-	for name, prov := range cfg.Providers {
-		hc := httpclient.New(
-			httpclient.WithTransport(httpclient.DefaultTransport(prov.Timeout.Std())),
-		)
-		httpClients[name] = hc
-		llmClients[name] = openai.NewClient(openai.Options{
-			BaseURL:       prov.BaseURL,
-			APIKey:        prov.APIKey,
-			APIKeyEnv:     prov.APIKeyEnv,
-			SendReasoning: prov.SendReasoning == "always",
-			CacheMode:     llm.CacheMode(prov.CacheMode),
-			HTTPClient:    hc,
-			IdleTimeout:   prov.IdleTimeout.Std(),
-		})
-	}
-	return httpClients, llmClients
-}
 
 // applySessionOverrides applies the command-line flags that change the
 // loaded config for this session only: --model, --permission-mode, --allow.
@@ -107,7 +84,10 @@ func (a *app) reload(opts cliOptions, live *config.ModelsConfig) error {
 			}
 		}
 	}
-	httpClients, llmClients := buildProviderClients(cfg)
+	httpClients, llmClients, err := buildProviderClients(cfg)
+	if err != nil {
+		return err
+	}
 	if err := a.LLMRouter.Reconfigure(llmClients, models); err != nil {
 		return err
 	}
@@ -128,7 +108,7 @@ func (a *app) runInteractiveOnboarding(
 	res, err := prompter.RunOnboarding(ctx, a.Config, ui.OnboardingOptions{
 		HomeLabel: home,
 		CheckKey: func(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
-			return checkProviderKey(ctx, opts.KeyCheckTransport, baseURL, key)
+			return checkSetupKey(ctx, a.Config.Providers[config.DefaultProvider], opts.KeyCheckTransport, baseURL, key)
 		},
 	})
 	if errors.Is(err, ui.ErrInputInterrupted) {
@@ -182,6 +162,16 @@ func shadowedChoices(cfg config.Config, in config.OnboardingInput, opts cliOptio
 }
 
 const keyCheckTimeout = 5 * time.Second
+
+// checkSetupKey is checkProviderKey for /setup, where the user may keep the
+// URL of the current default provider. That one may speak another protocol,
+// which takes the key in its own way.
+func checkSetupKey(ctx context.Context, current config.ProviderConfig, rt http.RoundTripper, baseURL string, key config.Secret) ui.KeyCheck {
+	if current.Protocol != config.ProtocolOpenAI && config.SameBaseURL(current.BaseURL, baseURL) {
+		return ui.KeyCheck{Detail: "kode cannot do that with protocol " + current.Protocol}
+	}
+	return checkProviderKey(ctx, rt, baseURL, key)
+}
 
 // checkProviderKey asks the provider once, with GET {baseURL}/models, whether
 // it accepts key. The key is sent only where config.Validate lets kode send

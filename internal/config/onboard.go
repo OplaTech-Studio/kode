@@ -208,9 +208,8 @@ func editOnboardingYAML(raw []byte, old Config, in OnboardingInput, path string)
 	if err != nil {
 		return nil, nil, err
 	}
-	setScalar(def, "base_url", "!!str", in.BaseURL)
-	setScalar(def, "api_key_env", "!!str", in.APIKeyEnv)
-	setScalar(def, "cache_mode", "!!str", in.CacheMode)
+	baseChanged := !SameBaseURL(old.Providers["default"].BaseURL, in.BaseURL)
+	setOnboardingProvider(def, in, baseChanged)
 
 	models, err := mappingSection(root, "models", path)
 	if err != nil {
@@ -222,7 +221,6 @@ func editOnboardingYAML(raw []byte, old Config, in OnboardingInput, path string)
 	}
 	setModelRole(mainNode, old.Models.Main, in.Model, in.ContextWindow)
 
-	baseChanged := !SameBaseURL(old.Providers["default"].BaseURL, in.BaseURL)
 	oldFast := old.Models.Fast
 	fastOnDefault := oldFast.Model == "" || onDefaultProvider(oldFast)
 	fastTouched := false
@@ -309,6 +307,19 @@ func hasKey(m *yaml.Node, key string) bool {
 
 func onDefaultProvider(spec ModelSpec) bool {
 	return spec.Provider == "" || spec.Provider == "default"
+}
+
+// setOnboardingProvider writes the provider the wizard asked for. The wizard
+// offers OpenAI-compatible ones, so a new base URL ends the old one's protocol.
+func setOnboardingProvider(n *yaml.Node, in OnboardingInput, baseChanged bool) {
+	setScalar(n, "base_url", "!!str", in.BaseURL)
+	setScalar(n, "api_key_env", "!!str", in.APIKeyEnv)
+	setScalar(n, "cache_mode", "!!str", in.CacheMode)
+	if baseChanged {
+		for _, k := range []string{"protocol", "api_version", "region", "project", "location"} {
+			removeKey(n, k)
+		}
+	}
 }
 
 // SameBaseURL reports whether a and b name the same endpoint, ignoring case

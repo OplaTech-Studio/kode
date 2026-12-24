@@ -553,13 +553,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/config:Config.Validate",
-      "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/config:TestAddProvider",
       "value": 48,
       "reason": "existing debt when the quality gates were added",
@@ -603,7 +596,7 @@
     {
       "rule": "cognitive",
       "key": "internal/config:applyEnvOverrides",
-      "value": 43,
+      "value": 35,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1408,7 +1401,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/config:applyEnvOverrides",
-      "value": 36,
+      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

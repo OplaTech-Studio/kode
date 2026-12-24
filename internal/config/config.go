@@ -23,17 +23,7 @@ import (
 
 const redactedPlaceholder = "[REDACTED]"
 
-const (
-	defaultProviderTimeout = Duration(120 * time.Second)
-	// defaultIdleTimeout is how long a stream may stay silent. Reasoning models
-	// served without keepalive comments (OpenAI reasoning models at high effort)
-	// can think for minutes before the first byte; Ctrl+C still ends a stuck
-	// stream at once, so a long default costs little.
-	defaultIdleTimeout = Duration(300 * time.Second)
-
-	defaultSendReasoning      = "never"
-	defaultMaxTurnInputTokens = 2_000_000
-)
+const defaultMaxTurnInputTokens = 2_000_000
 
 // Secret holds sensitive credentials so string formatting, JSON, and YAML
 // serialization never expose the underlying value.
@@ -166,25 +156,6 @@ func DefaultWebSearchURL(provider string) string {
 	default:
 		return ""
 	}
-}
-
-// ProviderConfig configures an OpenAI-compatible HTTP endpoint.
-type ProviderConfig struct {
-	BaseURL     string   `yaml:"base_url"`
-	APIKeyEnv   string   `yaml:"api_key_env"`
-	CacheMode   string   `yaml:"cache_mode"`
-	Timeout     Duration `yaml:"timeout"`
-	IdleTimeout Duration `yaml:"idle_timeout"`
-	// SendReasoning is "never" (default) or "always": whether reasoning_content
-	// is sent back on assistant messages. Never is safe for providers that
-	// reject it in input (DeepSeek in some modes); thinking models that need
-	// it within a tool loop (Kimi, Qwen3-Thinking) take always. A fixed choice
-	// keeps every sent message byte-stable for the prompt cache.
-	SendReasoning string `yaml:"send_reasoning"`
-	APIKey        Secret `yaml:"-"`
-	// KeyFromEnv is set when APIKey came from the process environment rather
-	// than ~/.kode/.env, which /provider reports and cannot change.
-	KeyFromEnv bool `yaml:"-"`
 }
 
 // AgentConfig holds limits of the agent loop.
@@ -590,14 +561,7 @@ func WithEnvLookup(fn EnvLookupFunc) Option {
 func DefaultConfig() Config {
 	return Config{
 		Providers: map[string]ProviderConfig{
-			"default": {
-				BaseURL:       "https://api.openai.com/v1",
-				APIKeyEnv:     "KODE_API_KEY",
-				CacheMode:     "none",
-				Timeout:       defaultProviderTimeout,
-				IdleTimeout:   defaultIdleTimeout,
-				SendReasoning: defaultSendReasoning,
-			},
+			"default": ProviderConfig{BaseURL: "https://api.openai.com/v1", APIKeyEnv: "KODE_API_KEY"}.withDefaults(),
 		},
 		Models: ModelsConfig{
 			Main: ModelSpec{
@@ -884,28 +848,6 @@ func overlayProjectFile(path string, dst *Config) error {
 	return nil
 }
 
-func mergeProvider(base, over ProviderConfig) ProviderConfig {
-	if over.BaseURL == "" {
-		over.BaseURL = base.BaseURL
-	}
-	if over.APIKeyEnv == "" {
-		over.APIKeyEnv = base.APIKeyEnv
-	}
-	if over.CacheMode == "" {
-		over.CacheMode = base.CacheMode
-	}
-	if over.Timeout == 0 {
-		over.Timeout = base.Timeout
-	}
-	if over.IdleTimeout == 0 {
-		over.IdleTimeout = base.IdleTimeout
-	}
-	if over.SendReasoning == "" {
-		over.SendReasoning = base.SendReasoning
-	}
-	return over
-}
-
 func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 	if v, ok := getEnv("KODE_BASE_URL"); ok && strings.TrimSpace(v) != "" {
 		def := cfg.Providers["default"]
@@ -953,18 +895,7 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 	}
 
 	for name, p := range cfg.Providers {
-		if p.CacheMode == "" {
-			p.CacheMode = "none"
-		}
-		if p.Timeout == 0 {
-			p.Timeout = defaultProviderTimeout
-		}
-		if p.IdleTimeout == 0 {
-			p.IdleTimeout = defaultIdleTimeout
-		}
-		if p.SendReasoning == "" {
-			p.SendReasoning = defaultSendReasoning
-		}
+		p = p.withDefaults()
 		if val, ok := getEnv(p.APIKeyEnv); ok {
 			p.APIKey = NewSecret(val)
 		}
@@ -1019,8 +950,6 @@ func applyHookDurationDefaults(h *HooksConfig) {
 }
 
 var (
-	validCacheModes         = []string{"none", "ephemeral_blocks"}
-	validSendReasoning      = []string{"never", "always"}
 	validRemoteModes        = []string{"local", "sync"}
 	validPermissionModes    = []string{"default", "acceptEdits", "auto", "plan"}
 	validWebSearchProviders = []string{"searxng", "brave", "tavily"}
@@ -1034,25 +963,7 @@ func (c Config) Validate() error {
 		errs = append(errs, errors.New("providers must define at least one entry"))
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Providers)) {
-		p := c.Providers[name]
-		if strings.TrimSpace(p.BaseURL) == "" {
-			errs = append(errs, fmt.Errorf("providers.%s.base_url is required", name))
-		} else if err := CheckBaseURL(p.BaseURL); err != nil {
-			// The API key goes with every request to the provider.
-			errs = append(errs, fmt.Errorf("providers.%s.base_url: %w", name, err))
-		}
-		if !slices.Contains(validCacheModes, p.CacheMode) {
-			errs = append(errs, fmt.Errorf("providers.%s.cache_mode %q must be one of %v", name, p.CacheMode, validCacheModes))
-		}
-		if !slices.Contains(validSendReasoning, p.SendReasoning) {
-			errs = append(errs, fmt.Errorf("providers.%s.send_reasoning %q must be one of %v", name, p.SendReasoning, validSendReasoning))
-		}
-		if p.Timeout <= 0 {
-			errs = append(errs, fmt.Errorf("providers.%s.timeout must be > 0", name))
-		}
-		if p.IdleTimeout <= 0 {
-			errs = append(errs, fmt.Errorf("providers.%s.idle_timeout must be > 0", name))
-		}
+		errs = append(errs, c.Providers[name].validate("providers."+name)...)
 	}
 
 	errs = append(errs, c.validateModelSpec("models.main", c.Models.Main, true, true)...)
