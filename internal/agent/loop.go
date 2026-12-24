@@ -30,7 +30,7 @@ const (
 	interruptedNote           = "[interrupted]"
 	declinedNote              = "[stopped: a tool action was not approved]"
 	cutOffNote                = "[reply cut off: output token limit reached]"
-	filteredNote              = "[reply cut off: stopped by the provider's content filter]"
+	filteredNote              = "[reply cut off: stopped by the provider's content filter; what it declined goes out again with every later prompt until /rewind or /clear removes it]"
 	emptyReplyNote            = "[the reply was empty]"
 	// stopFeedbackHeader starts the user message that carries a Stop hook's
 	// feedback. Saved sessions hold it, so its bytes must not change.
