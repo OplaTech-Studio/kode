@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -107,7 +109,7 @@ func (*writeTool) Spec() llm.ToolSpec {
     "name": {"type": "string", "description": "File-like name, e.g. auth-refactor-plan.md."},
     "content": {"type": "string", "description": "Markdown text (not for media)."},
     "kind": {"type": "string", "enum": ["doc", "plan", "media"], "description": "plan for a plan to submit with plan_submit; default doc."},
-    "path": {"type": "string", "description": "Workspace-relative file to import, only for kind=media."}
+    "path": {"type": "string", "description": "Workspace file, for kind=media."}
   },
   "required": ["name"]
 }`),
@@ -184,8 +186,29 @@ func (t *writeTool) importMedia(a writeArgs) (Meta, error) {
 	return t.opts.Store.ImportMedia(name, f)
 }
 
+// commentsOn lists the comments on the lines from first to last. Those on lines
+// that an earlier revision had after them belong to the last line.
+func commentsOn(m Meta, open []Comment, first, last, total int) string {
+	if len(open) == 0 {
+		return "(no open comments)"
+	}
+	here := slices.DeleteFunc(slices.Clone(open), func(c Comment) bool {
+		return max(c.LineStart, c.LineEnd) < first || c.LineStart > last && last < total
+	})
+	text, n := firstComments(m, here, maxContextBlockBytes, true)
+	if more := len(here) - n; more > 0 {
+		text += fmt.Sprintf("\n(%d more comments on these lines; read fewer lines to see them)", more)
+	}
+	if elsewhere := len(open) - len(here); elsewhere > 0 {
+		text = strings.TrimPrefix(fmt.Sprintf("%s\n(%s on other lines)", text, countComments(elsewhere)), "\n")
+	}
+	return text
+}
+
 type readArgs struct {
-	Name string `json:"name"`
+	Name      string `json:"name"`
+	StartLine int    `json:"start_line,omitempty"`
+	EndLine   int    `json:"end_line,omitempty"`
 }
 
 type readTool struct{ opts ProviderOptions }
@@ -193,10 +216,10 @@ type readTool struct{ opts ProviderOptions }
 func (*readTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "artifact_read",
-		Description: "Read an artifact's latest revision with numbered lines, its status and the user's open comments.",
+		Description: "Read an artifact's latest revision, up to 500 numbered lines per call, with its status and the user's open comments.",
 		Parameters: json.RawMessage(`{
   "type": "object",
-  "properties": {"name": {"type": "string", "description": "Artifact name."}},
+  "properties": {"name": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}},
   "required": ["name"]
 }`),
 	}
@@ -239,15 +262,12 @@ func (t *readTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Call
 	if m.Reason != "" {
 		fmt.Fprintf(&b, " (reason: %s)", m.Reason)
 	}
-	b.WriteString("\n")
-	for i, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
-		fmt.Fprintf(&b, "%5d\t%s\n", i+1, line)
+	end := a.EndLine
+	if end <= 0 {
+		end = math.MaxInt / 2 // as many as one call shows
 	}
-	if len(open) > 0 {
-		b.WriteString(FormatComments(m, open))
-	} else {
-		b.WriteString("(no open comments)")
-	}
+	lines, first, last, total := tools.NumberedLines(m.Name, text, a.StartLine, end, 0)
+	b.WriteString("\n" + lines + "\n" + commentsOn(m, open, first, last, total))
 	return tools.CallOutput{
 		Content: b.String(),
 		Summary: fmt.Sprintf("revision %d · %d lines · %s open", m.Revision, m.Lines, countComments(len(open))),

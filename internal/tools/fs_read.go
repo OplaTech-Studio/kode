@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -429,20 +430,35 @@ func readRegularFileViaRoot(root *os.Root, relPath, displayPath string) ([]byte,
 	return data, nil
 }
 
-func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (string, string) {
+func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (text, summary string) {
+	text, first, last, _ := NumberedLines(displayPath, content, reqStart, reqEnd, maxReadLineBytes)
+	switch {
+	case content == "":
+		return text, displayPath + " (0 lines)"
+	case last == 0:
+		return text, displayPath + " (past EOF)"
+	}
+	return text, fmt.Sprintf("%s:%d-%d", displayPath, first, last)
+}
+
+// NumberedLines shows the lines of content from reqStart to reqEnd as read_file
+// does, within its limits, and says how to read on. Lines over lineBytes are cut,
+// where 0 leaves them whole up to the limit of one call. first and last are the
+// lines shown, 0 for none, of total.
+func NumberedLines(displayPath, content string, reqStart, reqEnd, lineBytes int) (text string, first, last, total int) {
+	lineBytes = cmp.Or(lineBytes, maxReadOutputBytes)
 	if content == "" {
-		return fmt.Sprintf("file: %s (empty, 0 lines)", displayPath), fmt.Sprintf("%s (0 lines)", displayPath)
+		return fmt.Sprintf("file: %s (empty, 0 lines)", displayPath), 0, 0, 0
 	}
 
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	normalized = strings.TrimSuffix(normalized, "\n")
 	lines := strings.Split(normalized, "\n")
-	total := len(lines)
+	total = len(lines)
 
 	start := max(1, reqStart)
 	if start > total {
-		return fmt.Sprintf("file: %s (total %d lines; start_line %d is past EOF)", displayPath, total, start),
-			fmt.Sprintf("%s (past EOF)", displayPath)
+		return fmt.Sprintf("file: %s (total %d lines; start_line %d is past EOF)", displayPath, total, start), 0, 0, total
 	}
 
 	end := reqEnd
@@ -459,11 +475,11 @@ func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (str
 
 	var body strings.Builder
 	cutLines, budgetHit := false, false
-	last := start - 1
+	last = start - 1
 	for lineNo := start; lineNo <= end; lineNo++ {
 		line := lines[lineNo-1]
-		if len(line) > maxReadLineBytes {
-			line = fmt.Sprintf("%s ... [line truncated: %d of %d bytes shown]", textutil.TruncateUTF8(line, maxReadLineBytes), maxReadLineBytes, len(line))
+		if len(line) > lineBytes {
+			line = fmt.Sprintf("%s ... [line truncated: %d of %d bytes shown]", textutil.TruncateUTF8(line, lineBytes), lineBytes, len(line))
 			cutLines = true
 		}
 		entry := fmt.Sprintf("%6d\t%s", lineNo, line)
@@ -488,7 +504,7 @@ func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (str
 		_, _ = fmt.Fprintf(&b, "\n... [%d more lines; pass start_line=%d to continue]", total-last, last+1)
 	}
 	if cutLines {
-		_, _ = fmt.Fprintf(&b, "\n[lines longer than %d bytes were cut; use grep with a narrower pattern to see the rest of such a line]", maxReadLineBytes)
+		_, _ = fmt.Fprintf(&b, "\n[lines longer than %d bytes were cut; use grep with a narrower pattern to see the rest of such a line]", lineBytes)
 	}
-	return b.String(), fmt.Sprintf("%s:%d-%d", displayPath, start, last)
+	return b.String(), start, last, total
 }

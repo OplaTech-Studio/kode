@@ -618,14 +618,7 @@ func (s *Store) TakeContextBlock(ctx context.Context) (block string, taken int, 
 	b.WriteString("The user commented on artifacts (artifact_read shows them in full):")
 	waiting := 0
 	for _, p := range pending {
-		text, n := "", 0
-		for n < len(p.Comments) {
-			longer := FormatComments(p.Meta, p.Comments[:n+1])
-			if taken+n > 0 && b.Len()+len(longer) > maxContextBlockBytes {
-				break
-			}
-			text, n = longer, n+1
-		}
+		text, n := firstComments(p.Meta, p.Comments, maxContextBlockBytes-b.Len(), taken == 0)
 		waiting += len(p.Comments) - n
 		if n == 0 {
 			continue
@@ -644,6 +637,19 @@ func (s *Store) TakeContextBlock(ctx context.Context) (block string, taken int, 
 		fmt.Fprintf(&b, "\n(%d more comments come with the next messages)", waiting)
 	}
 	return ui.ContextBlock("artifact_comments", b.String()), taken, nil
+}
+
+// firstComments formats as many comments as fit into maxBytes, and with atLeastOne
+// the first in any case, and returns how many.
+func firstComments(m Meta, comments []Comment, maxBytes int, atLeastOne bool) (text string, n int) {
+	for n < len(comments) {
+		longer := FormatComments(m, comments[:n+1])
+		if len(longer) > maxBytes && (n > 0 || !atLeastOne) {
+			break
+		}
+		text, n = longer, n+1
+	}
+	return text, n
 }
 
 // FormatComments lists comments for the agent: line refs, the quoted

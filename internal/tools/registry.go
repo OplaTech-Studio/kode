@@ -557,7 +557,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 // boundsOwnOutput names the tools whose output has a limit of its own, and is as
 // useful in the middle as at its ends.
 func boundsOwnOutput(name string) bool {
-	return name == "read_file" || name == "read_outline" || name == "semantic_search"
+	return name == "read_file" || name == "read_outline" || name == "semantic_search" || name == "artifact_read"
 }
 
 // maxRewrittenArgsNote bounds the rewritten arguments quoted in a tool result.

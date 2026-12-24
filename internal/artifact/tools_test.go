@@ -3,6 +3,8 @@ package artifact
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -288,5 +290,63 @@ func TestHeadlessProviderOmitsPlanTools(t *testing.T) {
 	}
 	if len(full) != 3 {
 		t.Fatalf("interactive tools = %d, want 3", len(full))
+	}
+}
+
+// Nothing else can read an artifact, so a paragraph on one long line is whole.
+func TestLongLinesOfAnArtifactAreWhole(t *testing.T) {
+	t.Parallel()
+	r := newToolRig(t, "plan", nil)
+	paragraph := strings.Repeat("a sentence of the plan. ", 400) + "THE END"
+	r.call(t, "artifact_write", map[string]any{"name": "prose.md", "content": "# Plan\n" + paragraph + "\nlast\n"})
+	if got := r.call(t, "artifact_read", map[string]any{"name": "prose.md"}).Content; !strings.Contains(got, paragraph) || !strings.Contains(got, "\tlast") {
+		t.Errorf("%d bytes without the whole paragraph", len(got))
+	}
+}
+
+// A long plan is read in parts, each with the comments on its lines, where
+// before its middle was cut out.
+func TestLongArtifactsAreReadInParts(t *testing.T) {
+	t.Parallel()
+	r := newToolRig(t, "plan", nil)
+	var text strings.Builder
+	for i := range 800 {
+		fmt.Fprintf(&text, "step %d\n", i+1)
+	}
+	r.call(t, "artifact_write", map[string]any{"name": "long.md", "kind": "plan", "content": text.String()})
+	m, err := r.store.Find(context.Background(), "long.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []int{10, 700, 800} {
+		if _, err := r.store.Comment(m.ID, Comment{LineStart: line, LineEnd: line, Body: fmt.Sprintf("about step %d", line)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		args        map[string]any
+		want, avoid []string
+	}{
+		{"the start", nil, []string{"\tstep 1\n", "\tstep 500\n", "pass start_line=501", "about step 10\n", "(2 comments on other lines)"}, []string{"step 501\n", "about step 700"}},
+		{"the rest", map[string]any{"start_line": 501}, []string{"\tstep 501\n", "\tstep 800\n", "about step 700", "about step 800", "(1 comment on other lines)"}, []string{"about step 10\n"}},
+		{"a few lines", map[string]any{"start_line": 20, "end_line": 22}, []string{"\tstep 22\n", "(3 comments on other lines)"}, []string{"step 23", "about step"}},
+		{"past the end", map[string]any{"start_line": 900}, []string{"past EOF", "(3 comments on other lines)"}, []string{"about step"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{"name": "long.md"}
+			maps.Copy(args, tc.args)
+			got := r.call(t, "artifact_read", args).Content
+			for _, want := range tc.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("lacks %q", want)
+				}
+			}
+			for _, avoid := range tc.avoid {
+				if strings.Contains(got, avoid) {
+					t.Errorf("has %q", avoid)
+				}
+			}
+		})
 	}
 }
