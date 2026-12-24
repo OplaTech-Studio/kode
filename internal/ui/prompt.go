@@ -257,6 +257,10 @@ type PrompterOptions struct {
 	OnEditGrant  func(ctx context.Context, req EditPrompt)
 	OnWebGrant   func(ctx context.Context, req WebPrompt)
 	OnMCPGrant   func(ctx context.Context, req MCPToolPrompt)
+	// OnWait is told what the agent cannot go on without, for a caller that shows
+	// it somewhere else too, until done runs. A value of answers answers
+	// questions in place of the dialog; an approval has to be given in it.
+	OnWait func(w Wait) (answers <-chan AskResult, done func())
 }
 
 // Prompter serializes permission dialogs across concurrent agents onto a single
@@ -295,6 +299,7 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 		ed.activity = opts.Activity
 		opts.Activity.setInput(ed)
 	}
+	ed.onWait = opts.OnWait
 	return &Prompter{
 		editor:         ed,
 		out:            out,

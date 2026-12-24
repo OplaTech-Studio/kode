@@ -1021,6 +1021,9 @@ func (p *Prompter) ViewArtifact(ctx context.Context, src ArtifactSource, review 
 	p.queueMu.Lock()
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
+	if review {
+		defer p.editor.waitsForApproval("Review the plan")()
+	}
 	if p.editor.screen.Active() {
 		v, err := newArtifactView(p.styles, src, review)
 		if err != nil {

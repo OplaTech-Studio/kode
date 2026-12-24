@@ -35,8 +35,10 @@ const (
 	// Mouse reports: clicks and the wheel (1000), motion while a button is
 	// held, for selecting (1002), in the SGR encoding (1006). Pastes are
 	// marked (2004) all the time, as the input box takes keys during a turn.
-	enterAltScreen = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?1002h\x1b[?7l\x1b[H\x1b[2J" + enablePasteANSI
-	leaveAltScreen = disablePasteANSI + "\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l"
+	altScreenOn    = "\x1b[?1049h"
+	altScreenOff   = "\x1b[?1049l"
+	enterAltScreen = altScreenOn + "\x1b[?1000h\x1b[?1006h\x1b[?1002h\x1b[?7l\x1b[H\x1b[2J" + enablePasteANSI
+	leaveAltScreen = disablePasteANSI + "\x1b[?1002l\x1b[?1006l\x1b[?1000l\x1b[?2026l\x1b[0m\x1b[?7h\x1b[?25h" + altScreenOff
 	syncStart      = "\x1b[?2026h"
 	syncEnd        = "\x1b[?2026l"
 	sgrPill        = "\x1b[0;30;48;2;94;219;184m"
@@ -78,6 +80,8 @@ type Screen struct {
 	paged    bool
 	flipped  bool
 	pageText string // what the page over the conversation holds
+	// pagePinned keeps the second page in front without an input box too.
+	pagePinned bool
 	// dock holds the input box frame, drawn under the live region in
 	// dockRows rows, the box itself from row dockBoxTop (the pet is above).
 	dock       *vt

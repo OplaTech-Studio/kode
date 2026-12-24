@@ -240,6 +240,7 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 	}
 	defer restore()
 	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
+	defer e.waitsForApproval(d.title)()
 
 	no := d.options[d.noOption()].choice
 	st := &dialogState{}

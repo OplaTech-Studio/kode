@@ -99,6 +99,9 @@ func (e *Editor) closeAgents() {
 // agentKeyLocked handles the keys of the panel and reports whether ev was one.
 func (s *editSession) agentKeyLocked(ev inputEvent) bool {
 	p := &s.editor.agents
+	if v := s.editor.view; v != nil && !s.transient {
+		return v.keyLocked(s, ev)
+	}
 	if s.transient || s.search != nil || s.showKeys {
 		return false
 	}
@@ -115,6 +118,10 @@ func (s *editSession) agentKeyLocked(ev inputEvent) bool {
 	switch {
 	case p.list:
 		return s.agentListKeyLocked(ev)
+	case ev.kind == keyLeft && empty && p.view == "" && s.editor.onLeave != nil:
+		s.notice = s.editor.onLeave()
+		s.redrawLocked(true)
+		return true
 	case ev.kind == keyDown && empty && s.historyCursor == len(s.editor.history):
 		rows := s.editor.agentRowsLocked()
 		if len(rows) == 0 {
