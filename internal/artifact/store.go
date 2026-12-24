@@ -713,7 +713,7 @@ func checkName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	switch {
 	case name == "":
-		return "", errors.New("artifact name is empty")
+		return "", errors.New("artifact name is empty: pass name, for example \"notes.md\"")
 	case len(name) > MaxNameBytes:
 		return "", fmt.Errorf("artifact name is longer than %d bytes", MaxNameBytes)
 	case !utf8.ValidString(name):
