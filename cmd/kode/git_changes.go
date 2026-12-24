@@ -120,34 +120,52 @@ func (a *app) changesSince(ctx context.Context, wt taskWorktree, base string) (g
 // readPatch makes a patch of git readable, with at most about limit bytes of
 // its lines.
 func readPatch(patch string, limit int) gitChanges {
-	c := gitChanges{patch: []byte(patch)}
-	var text strings.Builder
-	line := 0
-	put := func(s string) {
-		text.WriteString(s + "\n")
-		line++
-	}
+	d := diffLayout{limit: limit}
 	for _, section := range splitPatch(patch) {
-		f, notes, hunks := readFilePatch(section)
-		if line > 0 {
-			put("")
-		}
-		f.line = line + 1
-		put(strings.Join(append([]string{f.path}, notes...), " · "))
-		c.files = append(c.files, f)
-		switch {
-		case len(hunks) == 0:
-		case text.Len()+len(hunks) > limit:
-			c.unshown++
-			put(" (too long to show here)")
-		default:
-			for l := range strings.SplitSeq(strings.TrimSuffix(hunks, "\n"), "\n") {
-				put(l)
-			}
-		}
+		d.add(readFilePatch(section))
 	}
-	c.text = text.String()
+	c := d.changes()
+	c.patch = []byte(patch)
 	return c
+}
+
+// diffLayout lays the changes of files out as one text to read.
+type diffLayout struct {
+	limit   int // about how many bytes of hunks the text may have
+	text    strings.Builder
+	line    int
+	files   []changedFile
+	unshown int
+}
+
+func (d *diffLayout) put(lines string) {
+	d.text.WriteString(lines + "\n")
+	d.line += strings.Count(lines, "\n") + 1
+}
+
+// add puts a file under the others: a heading with notes, then its hunks.
+func (d *diffLayout) add(f changedFile, notes []string, hunks string) {
+	if hunks != "" {
+		notes = append(notes, fmt.Sprintf("+%d -%d", f.added, f.deleted))
+	}
+	if d.line > 0 {
+		d.put("")
+	}
+	f.line = d.line + 1
+	d.files = append(d.files, f)
+	d.put(strings.Join(append([]string{f.path}, notes...), " · "))
+	switch {
+	case hunks == "":
+	case d.text.Len()+len(hunks) > d.limit:
+		d.unshown++
+		d.put(" (too long to show here)")
+	default:
+		d.put(strings.TrimSuffix(hunks, "\n"))
+	}
+}
+
+func (d *diffLayout) changes() gitChanges {
+	return gitChanges{text: d.text.String(), files: d.files, unshown: d.unshown}
 }
 
 const patchFileStart = "diff --git "
@@ -206,9 +224,6 @@ func readFilePatch(section string) (f changedFile, notes []string, hunks string)
 		case strings.HasPrefix(line, "-"):
 			f.deleted++
 		}
-	}
-	if header != "" {
-		notes = append(notes, fmt.Sprintf("+%d -%d", f.added, f.deleted))
 	}
 	return f, notes, header
 }

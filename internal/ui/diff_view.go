@@ -67,6 +67,25 @@ func NewDiffSource(name, summary, text string) *DiffSource {
 	return &DiffSource{name: name, summary: summary, text: text}
 }
 
+// DiffText is the hunks between two versions of a file as a DiffSource shows
+// them, and how many lines they add and remove.
+func DiffText(before, after string) (hunks string, added, deleted int) {
+	lines, _ := diffLines("", before, after, -1)
+	var b strings.Builder
+	for _, l := range lines {
+		switch {
+		case l.kind == diffInsert:
+			added++
+		case l.kind == diffDelete:
+			deleted++
+		case l.kind == diffMeta && (strings.HasPrefix(l.text, "--- ") || strings.HasPrefix(l.text, "+++ ")):
+			continue // the heading of the file names it
+		}
+		b.WriteString(l.text + "\n")
+	}
+	return b.String(), added, deleted
+}
+
 func (d *DiffSource) Info() (ArtifactInfo, error) {
 	return ArtifactInfo{Name: d.name, Kind: ArtifactDiff, Status: d.summary}, nil
 }

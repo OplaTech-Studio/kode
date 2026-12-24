@@ -122,3 +122,14 @@ func TestLayoutDiffOfTheLargestDiffIsQuick(t *testing.T) {
 	}
 	t.Logf("%d bytes in %s", len(text), time.Since(start))
 }
+
+func TestDiffTextHasHunksWithoutFileNames(t *testing.T) {
+	t.Parallel()
+	hunks, added, deleted := DiffText("a\nb\n--- c\n", "a\nB\nnew\n--- c\n")
+	if want := "@@ -1,3 +1,4 @@\n a\n-b\n+B\n+new\n --- c\n"; hunks != want || added != 2 || deleted != 1 {
+		t.Errorf("DiffText = %q, +%d -%d, want %q", hunks, added, deleted, want)
+	}
+	if hunks, added, deleted = DiffText("", "x\n"); hunks != "@@ -0,0 +1,1 @@\n+x\n" || added != 1 || deleted != 0 {
+		t.Errorf("a new file: %q, +%d -%d", hunks, added, deleted)
+	}
+}

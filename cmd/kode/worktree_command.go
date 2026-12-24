@@ -23,8 +23,9 @@ type changesPrompter interface {
 	ViewArtifact(ctx context.Context, src ui.ArtifactSource, review bool) (ui.ArtifactDecision, error)
 }
 
-// changesUI shows changes in git to the user, /worktrees those a task left in
-// its worktree, and gives the agent the user's comments on them.
+// changesUI shows changes to the user, /diff those of the checkout and
+// /worktrees those a task left in its worktree, and gives the agent the
+// user's comments on them.
 type changesUI struct {
 	app      *app
 	prompter changesPrompter
@@ -121,8 +122,8 @@ func (wt workedWorktree) detail(now time.Time) string {
 
 // worktreesWithWork lists the task worktrees of this repository.
 func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
-	if _, err := os.Lstat(filepath.Join(a.Workspace.WorktreeRoot, ".git")); err != nil {
-		return nil, errors.New("this is not a git repository")
+	if err := a.checkGitRepository(); err != nil {
+		return nil, err
 	}
 	base, err := filepath.EvalSymlinks(a.Workspace.WorktreesDir)
 	if errors.Is(err, os.ErrNotExist) {

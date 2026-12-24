@@ -118,22 +118,7 @@ func runInteractiveREPL(
 		Placeholder: func() string {
 			return modeView(instance.Authorizer.Mode(), instance.Authorizer.SandboxAvailable()).placeholder
 		},
-		Commands: func() []ui.SlashItem {
-			if slashRouter == nil {
-				return nil
-			}
-			specs := slashRouter.Commands()
-			items := make([]ui.SlashItem, len(specs))
-			for i, s := range specs {
-				items[i] = ui.SlashItem{
-					Name:        s.Name,
-					ArgHint:     s.ArgHint,
-					Description: s.Description,
-					Project:     s.Project,
-				}
-			}
-			return items
-		},
+		Commands: func() []ui.SlashItem { return slashMenu(slashRouter) },
 	})
 
 	// A panic on any goroutine leaves the terminal as an open prompt or
@@ -279,6 +264,7 @@ func runInteractiveREPL(
 		session: session, active: activeSess, now: nowFn,
 		runTerminal: runOnTerminal, openFile: instance.openWithSystem,
 	}
+	changes := newChangesUI(artifacts)
 	rewind := &rewindUI{
 		app: instance, prompter: prompter, session: session, active: activeSess,
 		onConversationRewound: func(prompt string) {
@@ -365,7 +351,7 @@ func runInteractiveREPL(
 		},
 		GraphView:    prompter,
 		Artifacts:    artifacts.command,
-		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export, Worktrees: newChangesUI(artifacts).worktrees},
+		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export, Worktrees: changes.worktrees, Diff: changes.diff},
 	})
 
 	var lastEmptyCtrlC time.Time
@@ -519,6 +505,20 @@ func runInteractiveREPL(
 			instance.Files.Invalidate()
 		}
 	}
+}
+
+// slashMenu lists the commands for the input box; router is nil until the
+// session is set up.
+func slashMenu(router *slash.Router) []ui.SlashItem {
+	if router == nil {
+		return nil
+	}
+	specs := router.Commands()
+	items := make([]ui.SlashItem, len(specs))
+	for i, s := range specs {
+		items[i] = ui.SlashItem{Name: s.Name, ArgHint: s.ArgHint, Description: s.Description, Project: s.Project}
+	}
+	return items
 }
 
 // startFullscreen reports whether an interactive session starts in the

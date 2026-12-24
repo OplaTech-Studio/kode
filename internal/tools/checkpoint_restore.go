@@ -271,21 +271,7 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 	latest := chain[len(chain)-1]
 
 	// 2. Check whether the earliest pre-image is available.
-	switch earliest.entry.PreState {
-	case CheckpointPreEvicted:
-		fp.Reason = "checkpoint evicted (session size limit)"
-		return fp, true
-	case CheckpointPreSkippedLarge:
-		fp.Reason = "file exceeded checkpoint size limit"
-		return fp, true
-	case CheckpointPrePresent:
-		if earliest.blobErr != "" {
-			fp.Reason = earliest.blobErr
-			return fp, true
-		}
-	case CheckpointPreAbsent:
-	default:
-		fp.Reason = "unknown checkpoint state"
+	if fp.Reason = earliest.missing(); fp.Reason != "" {
 		return fp, true
 	}
 
@@ -342,6 +328,21 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 	fp.preMode = wantPerm
 	fp.Restorable = true
 	return fp, true
+}
+
+// missing says why the content before the change is not known, or "".
+func (e loadedChainEntry) missing() string {
+	switch e.entry.PreState {
+	case CheckpointPreEvicted:
+		return "checkpoint evicted (session size limit)"
+	case CheckpointPreSkippedLarge:
+		return "file exceeded checkpoint size limit"
+	case CheckpointPrePresent:
+		return e.blobErr
+	case CheckpointPreAbsent:
+		return ""
+	}
+	return "unknown checkpoint state"
 }
 
 // chainBroken reports whether anything but kode's file tools changed the file
