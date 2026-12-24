@@ -105,8 +105,7 @@ func (r request) hasReasoning() bool {
 
 // maxImageBytes is the limit of
 // https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Message.html,
-// below llm.MaxImageBytes. A picture above it would fail every request while it
-// stays in the history.
+// below llm.MaxImageBytes.
 const maxImageBytes = 3_750_000
 
 // converse returns the body for req.
@@ -133,7 +132,7 @@ func (c *Client) converse(req llm.ChatRequest) request {
 // all results of a turn in the one user message after it, and no block without
 // text.
 func conversation(req llm.ChatRequest) (system []block, out []message) {
-	states := loadStates(req.Messages)
+	states, leftOut := loadStates(req.Messages), anthropic.LeftOut(req.Messages, maxImageBytes)
 	out = []message{}
 	for i, m := range req.Messages {
 		role, blocks := llm.RoleUser, textBlock(m.Content)
@@ -147,8 +146,8 @@ func conversation(req llm.ChatRequest) (system []block, out []message) {
 			blocks = []block{resultBlock(m, req.Model)}
 		}
 		for _, img := range m.Images {
-			if len(img.Data) > maxImageBytes {
-				blocks = append(blocks, textBlock("[an image is left out: it has more than the 3.75 MB that Amazon Bedrock takes]")...)
+			if note := leftOut(img); note != "" {
+				blocks = append(blocks, textBlock(note)...)
 				continue
 			}
 			picture := &image{Format: strings.TrimPrefix(img.MediaType, "image/")}

@@ -116,10 +116,11 @@ func (c *Client) encodeRequest(req llm.ChatRequest, withThinking bool) ([]byte, 
 	if withThinking {
 		firstThinking = firstWithThinking(req.Messages)
 	}
+	leftOut := LeftOut(req.Messages, llm.MaxImageBytes)
 	for i, m := range req.Messages {
 		switch m.Role {
 		case llm.RoleUser:
-			e.user(userBlocks(m)...)
+			e.user(userBlocks(m, leftOut)...)
 		case llm.RoleTool:
 			e.user(toolResult(m, e.callIDs.latest(m.ToolCallID)))
 		case llm.RoleAssistant:
@@ -238,9 +239,13 @@ func appendText(content []block, text string) []block {
 	return append(content, block{Type: "text", Text: text})
 }
 
-func userBlocks(m llm.Message) []block {
+func userBlocks(m llm.Message, leftOut func(llm.Image) string) []block {
 	var content []block
 	for _, img := range m.Images {
+		if note := leftOut(img); note != "" {
+			content = append(content, block{Type: "text", Text: note})
+			continue
+		}
 		content = append(content, block{Type: "image", Source: &imageSource{Type: "base64", MediaType: img.MediaType, Data: img.Data}})
 	}
 	return appendText(content, m.Content)
