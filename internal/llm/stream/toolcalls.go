@@ -72,8 +72,9 @@ func (a *toolCallAssembler) add(d ToolCallDelta) error {
 	return nil
 }
 
-// finish returns the calls by index, those that share one as they arrived.
-func (a *toolCallAssembler) finish() ([]llm.ToolCall, error) {
+// finish returns the calls by index, those that share one as they arrived. cut
+// says that the answer broke off.
+func (a *toolCallAssembler) finish(cut bool) ([]llm.ToolCall, error) {
 	if len(a.calls) == 0 {
 		return nil, nil
 	}
@@ -90,9 +91,14 @@ func (a *toolCallAssembler) finish() ([]llm.ToolCall, error) {
 		}
 		// Invalid arguments (a reply cut at the token limit) are kept as sent:
 		// the agent loop answers the call with an error so the model can retry.
+		// So it is with one that was cut before any arrived: it is not a call
+		// without arguments.
 		rawArgs := strings.TrimSpace(b.args.String())
 		if rawArgs == "" {
 			rawArgs = "{}"
+			if cut {
+				rawArgs = "{"
+			}
 		}
 		// A missing or repeated id would pair results with the wrong call, and
 		// some proxies reject ids seen earlier in the conversation, so generate

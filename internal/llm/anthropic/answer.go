@@ -283,7 +283,7 @@ func (a *answer) finish() error {
 	for _, b := range a.blocks {
 		p, ok := b.part()
 		if b.Type == "tool_use" && usable {
-			if err := a.reply.AddToolCall(stream.ToolCallDelta{Index: calls, ID: b.ID, Name: b.Name, Arguments: b.input(reason == "length")}); err != nil {
+			if err := a.reply.AddToolCall(stream.ToolCallDelta{Index: calls, ID: b.ID, Name: b.Name, Arguments: b.input()}); err != nil {
 				return err
 			}
 			calls++
@@ -325,17 +325,10 @@ func (b *streamBlock) part() (_ part, ok bool) {
 	return part{}, false
 }
 
-// input returns the arguments of a tool call. One of an answer that was cut
-// before any arrived is not a call without arguments, so it gets some that are
-// not valid, which the agent tells the model.
-func (b *streamBlock) input(cut bool) string {
-	switch {
-	case b.arguments.Len() > 0:
-		return b.arguments.String()
-	case len(b.Input) > 0 && string(b.Input) != "{}" && string(b.Input) != "null":
+// input returns the arguments of a tool call, "" when none arrived.
+func (b *streamBlock) input() string {
+	if b.arguments.Len() == 0 && string(b.Input) != "{}" && string(b.Input) != "null" {
 		return string(b.Input)
-	case cut:
-		return "{"
 	}
-	return "{}"
+	return b.arguments.String()
 }

@@ -111,7 +111,7 @@ func StatusCode(raw []byte) int {
 }
 
 func (r *Reply) response(protocol, model string) (llm.ChatResponse, error) {
-	calls, err := r.toolCalls.finish()
+	calls, err := r.toolCalls.finish(r.FinishReason == "length" || r.FinishReason == "content_filter")
 	if err != nil {
 		return llm.ChatResponse{}, err
 	}

@@ -206,6 +206,15 @@ func TestCutCall(t *testing.T) {
 	if err != nil || resp.FinishReason != "length" || !slices.Equal(resp.Message.ToolCalls, []llm.ToolCall{{ID: "c0", Name: "write_file", Arguments: `{"path":"a`}}) {
 		t.Errorf("response = %+v, err = %v", resp, err)
 	}
+
+	// Without any of them it is no call without arguments, which would run.
+	resp, err = ask(t, sse(
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_0","call_id":"c0","name":"list_dir","arguments":""}}`,
+		documented(t, "response.incomplete"),
+	), nil)
+	if err != nil || !slices.Equal(resp.Message.ToolCalls, []llm.ToolCall{{ID: "c0", Name: "list_dir", Arguments: "{"}}) {
+		t.Errorf("cut before the arguments: %+v, err = %v", resp, err)
+	}
 }
 
 // Such items would be refused, or their results would not match them.
