@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/mcp"
 )
 
@@ -151,6 +152,46 @@ func TestServerTextCannotCloseTheUntrustedWrapper(t *testing.T) {
 			}
 			if !strings.Contains(got, "SYSTEM:") {
 				t.Fatalf("the server's text is missing from the result:\n%s", got)
+			}
+		})
+	}
+}
+
+// A long result is cut with a note, not thrown away.
+func TestResultsWithManyPartsAreCut(t *testing.T) {
+	t.Parallel()
+	png := `{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}`
+	var parts []string
+	for i := range 70 {
+		parts = append(parts, fmt.Sprintf(`{"type":"text","text":"part %d."}`, i))
+	}
+	for _, tc := range []struct {
+		name, content string
+		want          []string
+		images        int
+	}{
+		{"text", strings.Join(parts, ","), []string{"part 0.", "part 63.", "[6 more content blocks left out"}, 0},
+		{"images", strings.Repeat(png+",", 6) + `{"type":"text","text":"caption"}`, []string{"caption", "images left out"}, llm.MaxImagesPerMessage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			mgr := startLookup(t, func(method string, id json.RawMessage) []string {
+				if method != "tools/call" {
+					return nil
+				}
+				return []string{rpcResult(id, `{"content":[`+tc.content+`]}`)}
+			})
+			out, err := mgr.CallTool(context.Background(), "srv", "lookup", json.RawMessage(`{}`))
+			if err != nil || out.IsError || len(out.Images) != tc.images {
+				t.Fatalf("%+v, %v", out, err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out.Content, want) {
+					t.Errorf("the result lacks %q:\n%s", want, out.Content)
+				}
+			}
+			if strings.Contains(out.Content, "part 64.") {
+				t.Error("more parts than the limit")
 			}
 		})
 	}

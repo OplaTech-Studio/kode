@@ -187,9 +187,10 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 		return httpclient.WebResponse{}, fmt.Errorf("HTTP %d redirect from %s is refused", resp.StatusCode, httpclient.RedactURL(c.endpointURL))
 	}
 	if resp.StatusCode == http.StatusNotFound && sid != "" {
-		// The server forgot this session: the next call reconnects and
-		// initializes a new one.
+		// The server forgot this session, so it did not act on the request
+		// either: CallTool connects anew and asks again.
 		_ = c.Close()
+		return httpclient.WebResponse{}, errSessionGone
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		preview := c.cleanPreview(string(resp.Body))

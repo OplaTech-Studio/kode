@@ -201,15 +201,24 @@ func TestStdioServerProcessListCallErrorsTimeoutAndScrubbedEnv(t *testing.T) {
 	}
 }
 
+// mustFind calls the search tool of the docs server.
+func mustFind(t *testing.T, mgr *mcp.Manager) {
+	t.Helper()
+	out, err := mgr.CallTool(context.Background(), "docs", "search", json.RawMessage(`{"q":"x"}`))
+	if err != nil || out.IsError || !strings.Contains(out.Content, "found it") {
+		t.Fatalf("search = (%+v, %v)", out, err)
+	}
+}
+
 // The Streamable HTTP transport: the bearer key goes to the configured origin,
 // the session id is kept and sent back, SSE and JSON replies both work, a
 // notification inside the SSE stream marks the tool list for re-checking, and
-// an expired session (404) reconnects on the next call.
+// an expired session (404) reconnects and asks again.
 func TestStreamableHTTPSessionSSEAndReconnect(t *testing.T) {
 	t.Parallel()
 	const key = "http-bearer-key-4242"
 	var sessions atomic.Int32
-	var expired atomic.Bool
+	var expired, expiresAtCall atomic.Bool
 	var badAuth atomic.Int32
 	var mu sync.Mutex
 	current := ""
@@ -237,6 +246,9 @@ func TestStreamableHTTPSessionSSEAndReconnect(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}`, msg.ID)
 			return
+		}
+		if msg.Method == "tools/call" && expiresAtCall.CompareAndSwap(true, false) {
+			expired.Store(true)
 		}
 		if r.Header.Get("Mcp-Session-Id") != current || expired.Load() {
 			w.WriteHeader(http.StatusNotFound)
@@ -284,29 +296,17 @@ func TestStreamableHTTPSessionSSEAndReconnect(t *testing.T) {
 		t.Fatalf("status = %+v, want docs connected with one tool", st)
 	}
 
-	ctx := context.Background()
-	out, err := mgr.CallTool(ctx, "docs", "search", json.RawMessage(`{"q":"x"}`))
-	if err != nil || out.IsError || !strings.Contains(out.Content, "found it") {
-		t.Fatalf("SSE call = (%+v, %v)", out, err)
-	}
+	mustFind(t, mgr)
 	// The list_changed notification makes the next call re-list and compare
 	// with the pinned digest; the list is unchanged, so it still succeeds.
-	out, err = mgr.CallTool(ctx, "docs", "search", json.RawMessage(`{}`))
-	if err != nil || out.IsError {
-		t.Fatalf("call after list_changed = (%+v, %v)", out, err)
-	}
+	mustFind(t, mgr)
 
-	expired.Store(true)
-	out, err = mgr.CallTool(ctx, "docs", "search", json.RawMessage(`{}`))
-	if err != nil || !out.IsError {
-		t.Fatalf("call on an expired session = (%+v, %v), want an error", out, err)
+	for _, at := range []*atomic.Bool{&expired, &expiresAtCall} {
+		at.Store(true)
+		mustFind(t, mgr)
 	}
-	out, err = mgr.CallTool(ctx, "docs", "search", json.RawMessage(`{}`))
-	if err != nil || out.IsError || !strings.Contains(out.Content, "found it") {
-		t.Fatalf("call after session expiry must reconnect: (%+v, %v)", out, err)
-	}
-	if sessions.Load() != 2 {
-		t.Errorf("sessions = %d, want 2 (initial plus one reconnect)", sessions.Load())
+	if sessions.Load() != 3 {
+		t.Errorf("sessions = %d, want 3 (initial plus one for each that expired)", sessions.Load())
 	}
 	if badAuth.Load() != 0 {
 		t.Errorf("%d requests arrived without the bearer key", badAuth.Load())

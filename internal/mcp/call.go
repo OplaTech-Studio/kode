@@ -45,6 +45,9 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 	}
 
 	client, connErr := m.ensureConnected(ctx, srv)
+	if errors.Is(connErr, errSessionGone) { // while it listed the tools again
+		client, connErr = m.ensureConnected(ctx, srv)
+	}
 	if connErr != nil {
 		sentence := fmt.Sprintf("MCP server %q is unavailable or blocked:", srv.name)
 		return failedMCPCall(sentence, serverName, rawToolName, m.scrubAndSafe(connErr.Error(), 220), "unavailable"), nil
@@ -72,6 +75,11 @@ func (m *Manager) CallTool(ctx context.Context, serverName, rawToolName string, 
 	defer cancel()
 
 	wireRes, callErr := run(callCtx, client, rawToolName, args)
+	if errors.Is(callErr, errSessionGone) {
+		if client, callErr = m.ensureConnected(ctx, srv); callErr == nil {
+			wireRes, callErr = run(callCtx, client, rawToolName, args)
+		}
+	}
 	if callErr != nil {
 		if ctx.Err() != nil && (errors.Is(callErr, context.Canceled) || errors.Is(callErr, ui.ErrInputInterrupted)) {
 			return tools.CallOutput{}, ctx.Err()

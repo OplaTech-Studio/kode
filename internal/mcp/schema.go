@@ -271,29 +271,20 @@ func formatMCPResultOutput(
 	artifacts *artifact.Store,
 	scrub func(string) string,
 ) tools.CallOutput {
-	if len(res.Content) > maxMCPContentItems {
-		return tools.CallOutput{
-			Content: fmt.Sprintf("MCP tool %s returned %d content blocks (maximum is %d)", fullToolName, len(res.Content), maxMCPContentItems),
-			Summary: "too many blocks",
-			IsError: true,
-		}
-	}
-
+	content := res.Content[:min(len(res.Content), maxMCPContentItems)]
 	var parts []string
 	var images []llm.Image
 	imageCount := 0
 
-	for idx, item := range res.Content {
+	imagesLeftOut := 0
+	for idx, item := range content {
 		switch strings.ToLower(strings.TrimSpace(item.Type)) {
 		case "text", "":
 			parts = append(parts, sanitizeUntrustedMCPBody(item.Text, scrub))
 		case "image":
 			if len(images) >= llm.MaxImagesPerMessage {
-				return tools.CallOutput{
-					Content: fmt.Sprintf("MCP tool %s returned more than %d images", fullToolName, llm.MaxImagesPerMessage),
-					Summary: "too many images",
-					IsError: true,
-				}
+				imagesLeftOut++
+				continue
 			}
 			img, line, err := decodeAndSaveMCPImage(serverName, rawToolName, idx+1, item.MimeType, item.Data, artifacts)
 			if err != nil {
@@ -321,6 +312,12 @@ func formatMCPResultOutput(
 		}
 	}
 
+	if imagesLeftOut > 0 {
+		parts = append(parts, fmt.Sprintf("[%d images left out: a result shows at most %d]", imagesLeftOut, llm.MaxImagesPerMessage))
+	}
+	if n := len(res.Content) - len(content); n > 0 {
+		parts = append(parts, fmt.Sprintf("[%d more content blocks left out: a result shows at most %d]", n, maxMCPContentItems))
+	}
 	body := strings.TrimSpace(strings.Join(parts, "\n"))
 	if body == "" {
 		body = "(empty result)"

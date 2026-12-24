@@ -31,6 +31,7 @@ const (
 
 var (
 	errClientClosed  = errors.New("mcp client is closed")
+	errSessionGone   = errors.New("the MCP server ended this session")
 	errFrameTooLarge = fmt.Errorf("mcp frame exceeds %d MiB limit", MaxMCPFrameBytes>>20)
 )
 
