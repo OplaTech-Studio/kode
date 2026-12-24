@@ -92,6 +92,8 @@ func (s *sharedFSState) expandMentions(ctx context.Context, prompt string) Menti
 	}
 
 	ac := AgentFromContext(ctx, s.defaultAuth, s.defaultTracker)
+	// Files of one directory bring its rules once.
+	ctx = agent.WithDeliveredRules(ctx, agent.NewDeliveredRules())
 	seen := make(map[mentionKey]bool, len(tokens))
 	var blocks []string
 	var notices []MentionNotice

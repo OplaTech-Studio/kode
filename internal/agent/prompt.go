@@ -450,8 +450,12 @@ func readBoundedRuleText(root *os.Root, relOS string, maxBytes int64) string {
 	defer func() { _ = f.Close() }()
 
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > maxBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		return ""
+	}
+	if info.Size() > maxBytes {
+		return fmt.Sprintf("(This file has %d KiB of rules, over the limit of %d KiB, so they are left out. Read it with read_file, and tell the user to shorten it.)",
+			info.Size()>>10, maxBytes>>10)
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil || int64(len(raw)) > maxBytes {

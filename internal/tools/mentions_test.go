@@ -411,3 +411,23 @@ func TestRedTeamSymlinkToDeniedPathRefusedByReadFileAndMentions(t *testing.T) {
 		t.Fatalf("refused notices = %d, want 2 (%+v)", refused, res.Notices)
 	}
 }
+
+// Two files of one directory bring the rules of the directory once.
+func TestMentionsBringADirectorysRulesOnce(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.SubdirRules = func(ctx context.Context, dir string) string {
+			return strings.Join(agent.DeliveredRulesFromContext(ctx).Claim([]string{dir}), "")
+		}
+	})
+	for _, name := range []string{"pkg/a.go", "pkg/b.go", "lib/c.go"} {
+		writeWorktreeFile(t, env.ws.WorktreeRoot, name, "package x\n")
+	}
+	for range 2 { // each message brings them again, as the last one may be gone
+		got := reg.ExpandMentions(context.Background(), "compare @pkg/a.go @pkg/b.go @lib/c.go").Prompt
+		if n := strings.Count(got, "<subdir_rules path=\"pkg\">"); n != 1 || !strings.Contains(got, "<subdir_rules path=\"lib\">") {
+			t.Errorf("rules of pkg attached %d times, want once, and those of lib:\n%s", n, got)
+		}
+	}
+}

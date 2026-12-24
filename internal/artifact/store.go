@@ -603,29 +603,47 @@ func (s *Store) Undelivered(ctx context.Context) ([]Pending, error) {
 	return out, nil
 }
 
-// TakeContextBlock returns the block that gives the agent every comment it
-// has not seen, and marks them delivered; "" when there are none.
-func (s *Store) TakeContextBlock(ctx context.Context) (string, error) {
+// maxContextBlockBytes bounds the comments one message carries.
+const maxContextBlockBytes = 16 << 10
+
+// TakeContextBlock returns the block that gives the agent the comments it has
+// not seen, and how many it holds, and marks them delivered. It is "" when
+// there are none. Comments beyond the size of one message wait for the next.
+func (s *Store) TakeContextBlock(ctx context.Context) (block string, taken int, err error) {
 	pending, err := s.Undelivered(ctx)
 	if err != nil || len(pending) == 0 {
-		return "", err
+		return "", 0, err
 	}
 	var b strings.Builder
 	b.WriteString("The user commented on artifacts (artifact_read shows them in full):")
+	waiting := 0
 	for _, p := range pending {
-		b.WriteString("\n")
-		b.WriteString(FormatComments(p.Meta, p.Comments))
-	}
-	for _, p := range pending {
-		ids := make([]string, len(p.Comments))
-		for i, c := range p.Comments {
+		text, n := "", 0
+		for n < len(p.Comments) {
+			longer := FormatComments(p.Meta, p.Comments[:n+1])
+			if taken+n > 0 && b.Len()+len(longer) > maxContextBlockBytes {
+				break
+			}
+			text, n = longer, n+1
+		}
+		waiting += len(p.Comments) - n
+		if n == 0 {
+			continue
+		}
+		b.WriteString("\n" + text)
+		taken += n
+		ids := make([]string, n)
+		for i, c := range p.Comments[:n] {
 			ids[i] = c.ID
 		}
 		if err := s.MarkDelivered(p.Meta.ID, ids); err != nil {
-			return "", err
+			return "", 0, err
 		}
 	}
-	return ui.ContextBlock("artifact_comments", b.String()), nil
+	if waiting > 0 {
+		fmt.Fprintf(&b, "\n(%d more comments come with the next messages)", waiting)
+	}
+	return ui.ContextBlock("artifact_comments", b.String()), taken, nil
 }
 
 // FormatComments lists comments for the agent: line refs, the quoted

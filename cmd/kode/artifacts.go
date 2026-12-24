@@ -241,18 +241,10 @@ func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.Artifact
 	return shown + " (kode reads it with your next message)", nil
 }
 
-// deliverComments puts every comment the agent has not seen into the next
-// user message.
+// deliverComments puts comments the agent has not seen into the next user
+// message, and returns how many.
 func (u *artifactUI) deliverComments(ctx context.Context) int {
-	pending, err := u.store.Undelivered(ctx)
-	if err != nil || len(pending) == 0 {
-		return 0
-	}
-	n := 0
-	for _, p := range pending {
-		n += len(p.Comments)
-	}
-	block, err := u.store.TakeContextBlock(ctx)
+	block, n, err := u.store.TakeContextBlock(ctx)
 	if err != nil {
 		u.app.warnOnce("artifact comments not sent: " + err.Error())
 		return 0

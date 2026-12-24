@@ -104,13 +104,24 @@ func (t *Truncator) Truncate(toolName, content string) string {
 			}
 		}
 	}
+	trailer := formatTruncationTrailer(len(middle), len(content), savedPath)
+	out := joinTruncated(head, tail, salient, len(middle), 512) + trailer
+	// Long lines are cut shorter until what is left fits too.
+	for lineBytes := 256; len(out) > t.maxBytes && lineBytes >= 64; lineBytes /= 2 {
+		out = joinTruncated(head, tail, salient, len(middle), lineBytes) + trailer
+	}
+	return out
+}
 
+// joinTruncated puts the parts of a long output together, with each line of
+// head and tail cut to lineBytes.
+func joinTruncated(head, tail, salient []string, omitted, lineBytes int) string {
 	var b strings.Builder
 	for _, l := range head {
-		b.WriteString(truncateSingleLine(l, 512))
+		b.WriteString(truncateSingleLine(l, lineBytes))
 		b.WriteByte('\n')
 	}
-	_, _ = fmt.Fprintf(&b, "\n... [%d lines omitted] ...\n", len(middle))
+	_, _ = fmt.Fprintf(&b, "\n... [%d lines omitted] ...\n", omitted)
 	if len(salient) > 0 {
 		b.WriteString("salient diagnostics from omitted region:\n")
 		for _, s := range salient {
@@ -123,9 +134,8 @@ func (t *Truncator) Truncate(toolName, content string) string {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		b.WriteString(truncateSingleLine(l, 512))
+		b.WriteString(truncateSingleLine(l, lineBytes))
 	}
-	b.WriteString(formatTruncationTrailer(len(middle), len(content), savedPath))
 	return b.String()
 }
 
@@ -517,8 +527,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	if err != nil {
 		return out, err
 	}
-	// read_file already bounds line ranges; avoid re-truncating read_file slices into tmp logs.
-	if name != "read_file" && r.truncator != nil {
+	if !boundsOwnOutput(name) {
 		out.Content = r.truncator.Truncate(name, out.Content)
 	}
 	if out.UserRejected || out.Summary == "denied" || out.Summary == "approval required" {
@@ -543,6 +552,12 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 		out.Content = strings.TrimRight(out.Content, "\n") + "\n\n" + strings.Join(extras, "\n\n")
 	}
 	return markRewritten(out), nil
+}
+
+// boundsOwnOutput names the tools whose output has a limit of its own, and is as
+// useful in the middle as at its ends.
+func boundsOwnOutput(name string) bool {
+	return name == "read_file" || name == "read_outline" || name == "semantic_search"
 }
 
 // maxRewrittenArgsNote bounds the rewritten arguments quoted in a tool result.

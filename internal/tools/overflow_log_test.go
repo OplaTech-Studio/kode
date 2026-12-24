@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
@@ -66,5 +67,25 @@ func TestOverflowLogNeverFollowsPlantedSymlinks(t *testing.T) {
 		Truncate("bash", strings.Repeat("line\n", 50))
 	if strings.Contains(out, linked) {
 		t.Fatalf("overflow log written through a symlinked logs dir:\n%s", out)
+	}
+}
+
+// Long lines count too: what is left of an output stays within the limit.
+func TestTruncatedOutputStaysWithinTheLimit(t *testing.T) {
+	t.Parallel()
+	const limit = 32 << 10
+	tr := tools.NewTruncator(tools.TruncatorOptions{TmpDir: filepath.Join(t.TempDir(), "logs")})
+	for name, line := range map[string]string{
+		"long errors": "error: " + strings.Repeat("\u1ebf", 400),
+		"long lines":  strings.Repeat("a", 900),
+		"short lines": "ok",
+	} {
+		out := tr.Truncate("bash", strings.Repeat(line+"\n", 5000))
+		if len(out) > limit {
+			t.Errorf("%s: %d bytes are left, over the limit of %d", name, len(out), limit)
+		}
+		if !strings.Contains(out, "full log saved to") || !utf8.ValidString(out) {
+			t.Errorf("%s: no path to the whole output, or cut inside a character:\n%.300s", name, out)
+		}
 	}
 }

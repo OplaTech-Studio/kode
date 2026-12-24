@@ -164,3 +164,23 @@ func TestPinnedMemoryEnforces150LineCapAndAtomicConcurrentAppends(t *testing.T) 
 		t.Fatalf("concurrent Append lines = %d (err=%v), want 10:\n%s", finalLines, err, finalText)
 	}
 }
+
+// Rules over the limit are left out, which the model and the user must learn.
+func TestSubdirRulesOverTheLimitSaySo(t *testing.T) {
+	t.Parallel()
+	ws, root := setupMemoryWorkspace(t)
+	if err := os.Mkdir(filepath.Join(ws.WorktreeRoot, "big"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws.WorktreeRoot, "big", "AGENTS.md"), []byte(strings.Repeat("a rule\n", 20_000)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tracker, err := memory.NewSubdirTracker(memory.SubdirTrackerOptions{Workspace: ws, WorkspaceRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := tracker.LoadOnce(context.Background(), "big")
+	if len(got) > 400 || !strings.Contains(got, "big/AGENTS.md") || !strings.Contains(got, "136 KiB of rules, over the limit of 64 KiB") {
+		t.Errorf("got %d bytes: %.400s", len(got), got)
+	}
+}

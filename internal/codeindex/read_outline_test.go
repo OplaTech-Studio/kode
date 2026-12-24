@@ -118,8 +118,8 @@ func TestReadOutlineCapsLargeOutline(t *testing.T) {
 	if out.IsError {
 		t.Fatalf("read_outline: %+v", out)
 	}
-	if len(out.Content) > 64*1024+256 {
-		t.Fatalf("outline is %d bytes, want it capped near 64 KB", len(out.Content))
+	if len(out.Content) > 32*1024+256 {
+		t.Fatalf("outline is %d bytes, want it capped near 32 KB", len(out.Content))
 	}
 	if !strings.Contains(out.Content, "truncated") {
 		t.Fatalf("capped outline has no truncation note:\n...%s", out.Content[max(0, len(out.Content)-300):])

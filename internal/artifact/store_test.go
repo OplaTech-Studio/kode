@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -204,6 +205,49 @@ func TestStoreCommentsCRUDAndBounds(t *testing.T) {
 	}
 }
 
+// Hundreds of comments must not fill the context at once: the rest waits for
+// the next messages, and none is lost.
+func TestTakeContextBlockSpreadsManyCommentsOverMessages(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t, "a")
+	want := map[string]bool{}
+	for _, name := range []string{"one.md", "two.md"} {
+		m, err := s.Write(KindDoc, name, "alpha\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 15 {
+			body := fmt.Sprintf("%s-%02d %s", name, i, strings.Repeat("x", 3000))
+			if _, err := s.Comment(m.ID, Comment{LineStart: 1, LineEnd: 1, Body: body}); err != nil {
+				t.Fatal(err)
+			}
+			want[body[:9]] = true
+		}
+	}
+	total := 0
+	for total < 30 {
+		block, n, err := s.TakeContextBlock(context.Background())
+		if err != nil || n == 0 {
+			t.Fatalf("after %d comments: %d more, %v", total, n, err)
+		}
+		if len(block) > maxContextBlockBytes+512 {
+			t.Fatalf("one message carries %d bytes of comments", len(block))
+		}
+		total += n
+		if left := strings.Contains(block, fmt.Sprintf("(%d more comments", 30-total)); left != (total < 30) {
+			t.Errorf("after %d of 30 the block says: %s", total, block[len(block)-120:])
+		}
+		for id := range want {
+			if strings.Contains(block, id) {
+				delete(want, id)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("comments never sent: %v", want)
+	}
+}
+
 func TestTakeContextBlockDeliversEachCommentOnce(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t, "a")
@@ -215,7 +259,7 @@ func TestTakeContextBlockDeliversEachCommentOnce(t *testing.T) {
 	yes := true
 	_ = s.UpdateComment(m.ID, resolved.ID, nil, &yes)
 
-	block, err := s.TakeContextBlock(context.Background())
+	block, _, err := s.TakeContextBlock(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,14 +271,14 @@ func TestTakeContextBlockDeliversEachCommentOnce(t *testing.T) {
 	if strings.Contains(block, "done already") {
 		t.Errorf("a resolved comment was sent:\n%s", block)
 	}
-	if again, _ := s.TakeContextBlock(context.Background()); again != "" {
+	if again, _, _ := s.TakeContextBlock(context.Background()); again != "" {
 		t.Fatalf("comments sent twice:\n%s", again)
 	}
 	// An edit sends the comment again.
 	all, _ := s.Comments(m.ID)
 	body := "say why, with numbers"
 	_ = s.UpdateComment(m.ID, all[0].ID, &body, nil)
-	if again, _ := s.TakeContextBlock(context.Background()); !strings.Contains(again, "with numbers") {
+	if again, _, _ := s.TakeContextBlock(context.Background()); !strings.Contains(again, "with numbers") {
 		t.Fatalf("edited comment not sent again: %q", again)
 	}
 }

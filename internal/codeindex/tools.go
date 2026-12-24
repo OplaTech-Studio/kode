@@ -30,7 +30,7 @@ const (
 	maxSnippetLineBytes   = 200
 	// maxToolOutputBytes bounds one read_outline or semantic_search result,
 	// as read_file bounds its own.
-	maxToolOutputBytes = 64 * 1024
+	maxToolOutputBytes = 32 * 1024
 )
 
 // Provider supplies the Phase 5 code-indexing tools (read_outline, semantic_search).
@@ -177,7 +177,7 @@ func capOutput(body string) string {
 	if cut < 0 {
 		cut = len(textutil.TruncateUTF8(body, maxToolOutputBytes))
 	}
-	return body[:cut] + "\n  ... (outline truncated at 64 KB; pass a narrower path or use read_file with start_line/end_line)"
+	return body[:cut] + "\n  ... (outline truncated at 32 KB; pass a narrower path or use read_file with start_line/end_line)"
 }
 
 func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string) (tools.CallOutput, error) {
