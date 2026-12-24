@@ -586,6 +586,7 @@ func TestQueuedMessageBeingEditedWaitsForEnter(t *testing.T) {
 
 	r := newFullscreenRig(t, 70, 16)
 	r.typeKeys(t, "one\rtwo\r\x18\x18\x1b[A")
+	r.settle(t) // the box shows "two" while it is typed, too
 	r.waitScreen(t, "the message in the box", shows("> two"))
 
 	// Neither the running turn nor its end takes the message being edited.
