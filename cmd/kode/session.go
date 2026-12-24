@@ -108,19 +108,25 @@ func (s *activeSession) resumed(a *app, stored memory.StoredSession) {
 }
 
 // saveBestEffort persists the session after a turn or /compact and records a
-// new compaction summary as a memory episode. Failures never stop the REPL;
-// they are logged and shown once.
-func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *agent.Session) {
+// new compaction summary as a memory episode, and reports whether it did.
+// Failures never stop the REPL; they are logged and shown once.
+func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *agent.Session) bool {
 	if s == nil || a == nil || sess == nil {
-		return
+		return false
 	}
-	if err := s.save(parentCtx, a, sess); err != nil {
+	err := s.save(parentCtx, a, sess)
+	if err != nil {
 		a.warnOnce("session not saved: " + err.Error())
 	}
+	return err == nil
 }
 
 func (s *activeSession) save(parentCtx context.Context, a *app, sess *agent.Session) error {
-	hist := sess.History()
+	return s.saveAs(parentCtx, a, sess, sess.History())
+}
+
+// saveAs saves the session with hist for its conversation.
+func (s *activeSession) saveAs(parentCtx context.Context, a *app, sess *agent.Session, hist []llm.Message) error {
 	if len(hist) == 0 {
 		return nil
 	}
@@ -296,7 +302,11 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if err := r.app.swarm().restore(ctx, found.ID); err != nil {
 		r.app.warnOnce("the team of the session: " + err.Error())
 	}
-	res, err := r.app.Sessions.Resume(ctx, r.app.Workspace.CWD, found.ID, r.session.PrefixOptionsSnapshot())
+	opts := r.session.PrefixOptionsSnapshot()
+	if r.app.swarm().Crew() != nil {
+		opts.Tools = opts.ToolsLoader() // those of a lead are more than this session began with
+	}
+	res, err := r.app.Sessions.Resume(ctx, r.app.Workspace.CWD, found.ID, opts)
 	if err != nil {
 		return "", err
 	}

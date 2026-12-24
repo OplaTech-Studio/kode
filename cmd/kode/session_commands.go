@@ -69,6 +69,10 @@ const forkPrefix = "fork: "
 // in a new session. The session it leaves stays saved as it is, and so do the
 // files of the worktree.
 func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
+	if crew := u.app.swarm().Crew(); crew != nil && !crew.Ended() {
+		// Its mail and its tools belong to the session that would be left.
+		return "", errors.New("this session has a team; end it with /swarm stop first")
+	}
 	turns := slices.DeleteFunc(u.turns(), func(t rewindTurnEntry) bool { return !t.hasConversation })
 	if len(turns) == 0 {
 		return "nothing to fork yet", nil

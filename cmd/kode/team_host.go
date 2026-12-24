@@ -39,9 +39,10 @@ type teamHost struct {
 	// board or a member changed.
 	wake, refresh func()
 
-	mu    sync.Mutex
-	tree  *teamTree        // nil until a member needs a worktree
-	saved map[string]int64 // the revisions of the saved conversations
+	mu     sync.Mutex
+	tree   *teamTree        // nil until a member needs a worktree
+	saved  map[string]int64 // the revisions of the saved conversations
+	joined []string         // the names of all members
 }
 
 // Check says why a member cannot be started like that, before it is.
@@ -231,21 +232,29 @@ func (h *teamHost) Over(ctx context.Context) string {
 	return fmt.Sprintf("what the team changed is in the worktree %s, not committed: /worktrees %s shows it, /worktrees apply %s puts it into your checkout", name, name, name)
 }
 
-// suspend lets go of the worktrees for the next process.
+// suspend lets go of the worktrees for the next process, and takes the members
+// from the list of sub-agents: the conversation they belong to is left.
 func (h *teamHost) suspend() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.tree != nil {
 		h.tree.unlock()
 		h.tree = nil
 	}
+	members := h.joined
+	h.mu.Unlock()
+	h.app.activity.ForgetSubagents(members)
 }
 
 // Say implements team.Host.
 func (h *teamHost) Say(text string) { h.app.activity.Info(oneLineMax(text, maxWarningRunes)) }
 
 // Joined implements team.Host.
-func (h *teamHost) Joined(name string) { h.app.activity.SubagentWaits(name) }
+func (h *teamHost) Joined(name string) {
+	h.mu.Lock()
+	h.joined = append(h.joined, name)
+	h.mu.Unlock()
+	h.app.activity.SubagentWaits(name)
+}
 
 // Changed implements team.Host.
 func (h *teamHost) Changed() { h.refresh() }

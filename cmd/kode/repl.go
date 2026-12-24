@@ -495,8 +495,8 @@ func executeInteractiveChatTurn(
 	endTurn()
 	activity.Finish()
 	_ = flushStream()
-	activeSess.saveBestEffort(ctx, instance, session)
-	instance.swarm().turnSaved(ctx)
+	saved := activeSess.saveBestEffort(ctx, instance, session)
+	instance.swarm().turnEnded(ctx, saved)
 	// Interrupted and Error print their own blank line after them; every
 	// other ending leaves it to the caller.
 	if err != nil {

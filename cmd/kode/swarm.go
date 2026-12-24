@@ -237,11 +237,11 @@ func (s *swarm) takeMail() []string {
 	return letters
 }
 
-// turnSaved records that the mail the lead has read is in its saved
+// turnEnded records which mail the lead has read, once that is in its saved
 // conversation.
-func (s *swarm) turnSaved(ctx context.Context) {
+func (s *swarm) turnEnded(ctx context.Context, saved bool) {
 	crew := s.Crew()
-	if crew == nil {
+	if crew == nil || !saved {
 		return
 	}
 	s.mu.Lock()
@@ -312,6 +312,19 @@ func (s *swarm) stop(ctx context.Context, name string) (slash.Result, error) {
 	return slash.Result{Output: name + " stops; its tasks go back to the board"}, nil
 }
 
+// startNote says what ends the team, and what is not known about that.
+func (s *swarm) startNote(l team.Limits) string {
+	note := fmt.Sprintf("at most %d members", l.Members)
+	if ends := l.Ends(); ends != "" {
+		note += "; it ends at " + ends
+	}
+	main := s.app.LLMRouter.ModelsSnapshot().Main
+	if l.CostUSD > 0 && main.Pricing.InputPer1M <= 0 && main.Pricing.OutputPer1M <= 0 {
+		note += fmt.Sprintf("\nthe price of %s is not known: its requests count for the $%.2f only if the provider says what they cost", main.Model, l.CostUSD)
+	}
+	return note
+}
+
 // start begins a session with a team, which goes on with this conversation. The
 // tools of the lead are part of what every request begins with, and that never
 // changes within a session.
@@ -346,7 +359,14 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 		return slash.Result{}, err
 	}
 	s.session.Restore(prefix, s.session.History())
-	return slash.Result{Output: "a team in a new session" + note, AgentPrompt: leadPrompt(goal, limits)}, nil
+	prompt := leadPrompt(goal, limits)
+	// The members begin while the first turn of the lead still runs. If kode is
+	// killed in it, the team can only be found through the session.
+	asked := append(s.session.History(), llm.Message{Role: llm.RoleUser, Content: prompt})
+	if err := s.active.saveAs(ctx, s.app, s.session, asked); err != nil {
+		s.app.warnOnce("session not saved: " + err.Error())
+	}
+	return slash.Result{Output: "a team in a new session" + note + "\n" + s.startNote(limits), AgentPrompt: prompt}, nil
 }
 
 // parseTeamLimits takes name=value words from the front of args.
@@ -359,17 +379,21 @@ func parseTeamLimits(args string, cfg config.TeamConfig) (l team.Limits, goal st
 		if !ok || !slices.Contains([]string{"members", "usd", "minutes"}, name) {
 			break
 		}
-		n, err := strconv.ParseFloat(value, 64)
-		if err != nil || !(n > 0) || n > 1e6 {
-			return l, "", fmt.Errorf("%s: want a number above 0 · %s", ui.TermSafe(word), swarmUsage)
-		}
+		want := "a whole number of at least 1"
+		n, err := strconv.Atoi(value)
+		bad := err != nil || n < 1 || n > 1e6
 		switch name {
 		case "members":
-			l.Members = int(n)
+			l.Members = n
 		case "minutes":
-			l.Minutes = int(n)
+			l.Minutes = n
 		case "usd":
-			l.CostUSD = n
+			want = "a number above 0"
+			l.CostUSD, err = strconv.ParseFloat(value, 64)
+			bad = err != nil || !(l.CostUSD > 0) || l.CostUSD > 1e6
+		}
+		if bad {
+			return l, "", fmt.Errorf("%s: want %s · %s", ui.TermSafe(word), want, swarmUsage)
 		}
 		goal = strings.TrimSpace(rest)
 	}

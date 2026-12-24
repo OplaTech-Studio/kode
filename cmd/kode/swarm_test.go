@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,7 +31,12 @@ func TestTheWordsBeforeTheGoalLimitTheTeam(t *testing.T) {
 	}{
 		{"review the code", "review the code", func(*team.Limits) {}, ""},
 		{"members=2 usd=1.5 minutes=30 review x=1", "review x=1", func(l *team.Limits) { l.Members, l.CostUSD, l.Minutes = 2, 1.5, 30 }, ""},
-		{"members=none review", "", nil, "want a number above 0"},
+		{"members=none review", "", nil, "want a whole number of at least 1"},
+		{"members=0.5 review", "", nil, "want a whole number of at least 1"},
+		{"minutes=0.5 review", "", nil, "want a whole number of at least 1"},
+		{"minutes=0 review", "", nil, "want a whole number of at least 1"},
+		{"usd=NaN review", "", nil, "want a number above 0"},
+		{"usd=0.25 review", "review", func(l *team.Limits) { l.CostUSD = 0.25 }, ""},
 		{"usd=-1 review", "", nil, "want a number above 0"},
 		{"members=2", "", nil, "usage: /swarm"},
 	} {
@@ -54,6 +60,8 @@ func TestTheWordsBeforeTheGoalLimitTheTeam(t *testing.T) {
 type teamModel struct {
 	mu    sync.Mutex
 	asked map[string][]modelRequest // by member; "lead" is the session
+	// play answers instead when it returns calls or a text.
+	play func(who string, last string) (calls, text string)
 }
 
 type modelRequest struct {
@@ -88,7 +96,13 @@ func (m *teamModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.asked[who] = append(m.asked[who], seen)
 	m.mu.Unlock()
 	calls, text := "", who+" heard: "+last.Content[max(0, len(last.Content)-60):]
+	if m.play != nil {
+		if c, said := m.play(who, last.Content); c+said != "" {
+			calls, text, last.Role = c, cmp.Or(said, text), "played"
+		}
+	}
 	switch {
+	case last.Role == "played":
 	case last.Role == "tool":
 		text = who + " ends its turn"
 	case strings.Contains(last.Content, "I want a team"):

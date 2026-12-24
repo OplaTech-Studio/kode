@@ -210,6 +210,14 @@ func (a *Activity) SubagentIdle(name string) {
 	a.inBackground(name, func(run *subRun) { run.idle = true })
 }
 
+// ForgetSubagents takes the sub-agents called names from the list.
+func (a *Activity) ForgetSubagents(names []string) {
+	defer a.tellInput()
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	a.runs = slices.DeleteFunc(a.runs, func(r *subRun) bool { return slices.Contains(names, r.name) })
+}
+
 func (a *Activity) tellInput() {
 	a.runsMu.Lock()
 	changed := a.agentsChanged

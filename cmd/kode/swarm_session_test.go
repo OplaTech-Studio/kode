@@ -1,0 +1,249 @@
+package main
+
+import (
+	"database/sql"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/sqlite"
+)
+
+// swarmRig is a project and a model for sessions with a team.
+type swarmRig struct {
+	t         *testing.T
+	model     *teamModel
+	home, dir string
+}
+
+func newSwarmRig(t *testing.T, tui string, play func(who, last string) (calls, text string)) *swarmRig {
+	t.Helper()
+	model := &teamModel{asked: map[string][]modelRequest{}, play: play}
+	srv := httptest.NewServer(model)
+	t.Cleanup(srv.Close)
+	r := &swarmRig{t: t, model: model}
+	r.home, r.dir = newTUITestRepo(t, srv.URL, "ui:\n  tui: "+tui+"\n  prompt_suggestions: off\n")
+	return r
+}
+
+func (r *swarmRig) open(resume string) (send func(string), out *lockedTestBuf, end func()) {
+	r.t.Helper()
+	return openSession(r.t, cliOptions{CWD: r.dir, HomeDir: r.home, ResumeSession: resume})
+}
+
+// stateDB is the path of the database of the project.
+func (r *swarmRig) stateDB() string {
+	r.t.Helper()
+	found, err := filepath.Glob(filepath.Join(r.home, "projects", "*", "state.db"))
+	if err != nil || len(found) != 1 {
+		r.t.Fatalf("state.db: %q, %v", found, err)
+	}
+	return found[0]
+}
+
+func (r *swarmRig) query(ask func(db *sql.DB) error) {
+	r.t.Helper()
+	lazy := sqlite.NewLazy(r.stateDB(), allStateMigrations())
+	defer func() { _ = lazy.Close() }()
+	db, err := lazy.DB(r.t.Context())
+	if err == nil {
+		err = ask(db)
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+var ansiSequence = regexp.MustCompile(`\x1b\[[0-9;?>]*[a-zA-Z]`)
+
+// plainOutput is what out shows, on one line.
+func plainOutput(s string) string {
+	return strings.Join(strings.Fields(ansiSequence.ReplaceAllString(s, " ")), " ")
+}
+
+func waitForPlain(t *testing.T, out *lockedTestBuf, want string) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); !strings.Contains(plainOutput(out.String()), want); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			got := plainOutput(out.String())
+			t.Fatalf("no %q in\n%s", want, got[max(0, len(got)-1500):])
+		}
+	}
+}
+
+// What a member found often looks like a secret itself.
+func TestEvidenceWithASecretLeavesTheBoardReadable(t *testing.T) {
+	t.Parallel()
+	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
+		if who != "lead" && strings.Contains(last, "Task 1 of the team's board") {
+			return toolCallJSON(0, "task_complete", map[string]any{"id": 1, "evidence": []string{`auth.go:12 has a hard-coded token = "abcdefghijk1234567"`}}), ""
+		}
+		return "", ""
+	})
+	send, out, end := r.open("")
+	send("/swarm look at this\r")
+	r.model.wait(t, "lead", 3) // woken by the mail
+	send("/swarm status\r")
+	waitForPlain(t, out, "1. Look one [completed")
+	waitForPlain(t, out, "2. Look two [completed")
+	end()
+}
+
+func TestATeamIsFoundAfterKodeWasKilledInTheFirstTurn(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
+		if who == "lead" && strings.HasPrefix(last, "started one") {
+			<-release // the lead still thinks
+			return "", "fine"
+		}
+		return "", ""
+	})
+	send, _, end := r.open("")
+	send("/swarm look at this\r")
+	r.model.wait(t, "one", 2)
+	r.model.wait(t, "two", 2)
+	// What is on the disk now is all that a killed kode leaves behind.
+	killed := *r
+	killed.home = filepath.Join(t.TempDir(), "home")
+	if err := os.CopyFS(killed.home, os.DirFS(r.home)); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	end()
+
+	send, out, end := killed.open("latest")
+	waitForPlain(t, out, "the team of this session waits")
+	waitForPlain(t, out, "look at this")
+	send("/swarm status\r")
+	waitForPlain(t, out, "2. Look two [completed")
+	end()
+}
+
+func TestASessionWithATeamKeepsItsPrefix(t *testing.T) {
+	t.Parallel()
+	r := newSwarmRig(t, "classic", nil)
+	send, _, end := r.open("")
+	send("/swarm look at this\r")
+	r.model.wait(t, "lead", 3)
+	end()
+	_, out, end := r.open("latest")
+	waitForPlain(t, out, "the team of this session waits")
+	if got := plainOutput(out.String()); !strings.Contains(got, "resumed session") || strings.Contains(got, "rebuilt") {
+		t.Errorf("resumed with\n%s", got)
+	}
+	end()
+}
+
+func TestATeamStaysWithItsSession(t *testing.T) {
+	t.Parallel()
+	r := newSwarmRig(t, "fullscreen", nil)
+	send, out, end := r.open("")
+	send("/swarm look at this\r")
+	r.model.wait(t, "lead", 3)
+	send("/fork\r")
+	waitForPlain(t, out, "end it with /swarm stop first")
+
+	send("\x1b[B")
+	waitForPlain(t, out, "two idle")
+	send("\x1b")
+	send("/clear\r")
+	waitForPlain(t, out, "conversation history cleared")
+	cleared := len(out.String())
+	// ↓ opens the list of sub-agents when there are any. The box may not take
+	// keys yet, so it is pressed more than once.
+	for range 10 {
+		send("\x1b[B")
+		time.Sleep(20 * time.Millisecond)
+	}
+	send("still there?\r")
+	r.model.wait(t, "lead", 4)
+	if got := plainOutput(out.String()[cleared:]); strings.Contains(got, "enter to open") {
+		t.Errorf("the members are still listed:\n%s", got)
+	}
+	end()
+}
+
+func TestTheLimitsAreShownAtTheStart(t *testing.T) {
+	t.Parallel()
+	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) { return "", who + " is done" })
+	send, out, end := r.open("")
+	send("/swarm members=2 usd=1.5 minutes=30 look at this\r")
+	waitForPlain(t, out, "at most 2 members; it ends at $1.50, 10M input tokens, 30 minutes of work")
+	waitForPlain(t, out, "the price of test-main is not known")
+	end()
+}
+
+func TestALimitWakesTheLeadToSumUp(t *testing.T) {
+	t.Parallel()
+	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
+		if who != "lead" {
+			return toolCallJSON(0, "task_list", map[string]any{}), "" // on and on
+		}
+		return "", ""
+	})
+	appendConfig(t, r.home, "team:\n  max_input_tokens: 8000\n") // 1000 for each request
+	send, out, end := r.open("")
+	send("/swarm look at this\r")
+	waitForPlain(t, out, "of 8000 input tokens; it cut off one at task ")
+	waitForPlain(t, out, ", two at task ")
+	if mail := r.model.wait(t, "lead", 3)[2].last; !strings.Contains(mail, "one has ended at task ") || !strings.Contains(mail, "two has ended at task ") {
+		t.Errorf("the lead is woken with\n%s", mail)
+	}
+	before := len(r.model.requests("one")) + len(r.model.requests("two"))
+	send("/swarm status\r")
+	waitForPlain(t, out, "1. Look one [ready]")
+	if after := len(r.model.requests("one")) + len(r.model.requests("two")); after != before || after > 7 {
+		t.Errorf("the members made %d requests, %d after the end", after, after-before)
+	}
+	end()
+}
+
+// Mail that is in no saved conversation has to be there after a crash.
+func TestMailIsUnreadUntilTheSessionIsSaved(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
+		if who != "lead" {
+			<-release
+		}
+		return "", ""
+	})
+	send, out, end := r.open("")
+	send("/swarm look at this\r")
+	waitForPlain(t, out, "lead ends its turn")
+	change := func(stmt string) {
+		r.query(func(db *sql.DB) error {
+			_, err := db.ExecContext(t.Context(), stmt)
+			return err
+		})
+	}
+	unread := func() (n int) {
+		r.query(func(db *sql.DB) error {
+			return db.QueryRowContext(t.Context(), `SELECT count(*) FROM team_messages WHERE recipient = 'lead' AND delivered_at IS NULL`).Scan(&n)
+		})
+		return n
+	}
+	change(`CREATE TRIGGER full BEFORE UPDATE ON sessions BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`)
+	close(release)
+	r.model.wait(t, "lead", 3)
+	waitForPlain(t, out, "session not saved")
+	send("/swarm status\r") // runs once the turn is over
+	waitForPlain(t, out, "all together, with the lead")
+	if n := unread(); n != 2 {
+		t.Errorf("%d messages are unread, although the conversation with both is not saved", n)
+	}
+	change(`DROP TRIGGER full`)
+	send("and now?\r")
+	r.model.wait(t, "lead", 4)
+	for deadline := time.Now().Add(10 * time.Second); unread() > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the mail is never read")
+		}
+	}
+	end()
+}
