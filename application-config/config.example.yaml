@@ -168,8 +168,9 @@ agent:
 agents:
   # Background sessions: kode agents, kode --bg "<prompt>" and /bg. Only this file
   # can set this section, never a project's .kode.yaml.
-  # How many sessions may be in a turn at the same time. The others wait in a
-  # queue; one that waits for you does not count.
+  # How many sessions may be in a turn at the same time, or have sub-agents at
+  # work after one. The others wait in a queue; one that waits for you does not
+  # count.
   max_running: 4
   # What a session may use when it is started without limits of its own; 0 is no
   # limit. steps and time are for one turn, the others for the whole session.
