@@ -93,6 +93,7 @@ func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, s
 	opts.DialogQuiet = dialogQuiet
 
 	opts.after = &afterwards{}
+	stdin = ui.NewInput(stdin) // the list of sessions may follow
 	err = runApp(ctx, opts, stdin, stdout, stderr)
 	if err == nil && opts.after.view {
 		err = viewAfterwards(ctx, opts, stdin, stdout)

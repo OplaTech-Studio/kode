@@ -15,10 +15,10 @@ const (
 	saveTitleANSI    = "\x1b[22;2t"
 	restoreTitleANSI = "\x1b[23;2t"
 
-	// Columns from which a row also says what the session has used, and where and
-	// with which model it works.
-	viewUsageCols = 96
-	viewPlaceCols = 124
+	// minSummaryCols is what stays for the summary of a row before it also says
+	// what the session has used, its model and where it works.
+	minSummaryCols = 44
+	maxPlaceCols   = 28
 
 	groupPrefix = "group:"
 
@@ -277,6 +277,7 @@ func (v *agentView) listLines(st Styles, width int) (lines []string, at int) {
 		nameW = max(nameW, uniseg.StringWidth(oneLine(r.Name)))
 	}
 	nameW = min(nameW, max(12, width/3))
+	more := v.moreColumns(width - 4 - nameW - 4 - minSummaryCols)
 	for i, g := range groups {
 		if i > 0 {
 			lines = append(lines, "")
@@ -298,33 +299,47 @@ func (v *agentView) listLines(st Styles, width int) (lines []string, at int) {
 			if v.sel == r.ID {
 				at = len(lines)
 			}
-			lines = append(lines, v.rowLine(st, r, nameW, width))
+			lines = append(lines, v.rowLine(st, r, more, nameW, width))
 		}
 	}
 	return lines, at
 }
 
-func (v *agentView) rowLine(st Styles, r SessionRow, nameW, width int) string {
+// rowTail is the end of a row: its age, and before that as many as more of what
+// the session has used, its model and where it works.
+func (v *agentView) rowTail(r SessionRow, more int) string {
+	tail := shortAge(v.now().Sub(r.Since))
+	if r.Pinned {
+		tail = "pinned · " + tail
+	}
+	for _, text := range []string{r.Usage, r.Model, ShortenPath(r.Dir, "", maxPlaceCols)}[:more] {
+		tail = oneLine(text) + " · " + tail
+	}
+	return tail
+}
+
+// moreColumns is how many of them fit into free columns in every row, so that all
+// rows show the same.
+func (v *agentView) moreColumns(free int) int {
+	for more := 3; more > 0; more-- {
+		if !slices.ContainsFunc(v.rows, func(r SessionRow) bool { return uniseg.StringWidth(v.rowTail(r, more)) > free }) {
+			return more
+		}
+	}
+	return 0
+}
+
+func (v *agentView) rowLine(st Styles, r SessionRow, more, nameW, width int) string {
 	name := ellipsize(oneLine(r.Name), nameW)
 	name += strings.Repeat(" ", nameW-uniseg.StringWidth(name))
-	var right []string
-	if r.Pinned {
-		right = append(right, "pinned")
-	}
-	if width >= viewPlaceCols {
-		right = append(right, oneLine(r.Model), oneLine(r.Dir))
-	}
-	if width >= viewUsageCols {
-		right = append(right, r.Usage)
-	}
-	right = append(right, shortAge(v.now().Sub(r.Since)))
-	right = slices.DeleteFunc(right, func(s string) bool { return s == "" })
-	tail := strings.Join(right, " · ")
+	tail := v.rowTail(r, more)
 
 	summary := oneLine(r.Summary)
 	switch r.State {
 	case "failed", "stopped":
-		summary = r.State + ": " + summary
+		if !strings.HasPrefix(summary, r.State) {
+			summary = r.State + ": " + summary
+		}
 	}
 	room := width - 4 - nameW - 2 - uniseg.StringWidth(tail) - 2
 	summary = ellipsize(summary, max(1, room))

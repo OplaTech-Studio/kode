@@ -168,7 +168,7 @@ func (v *fleetView) row(row fleet.Session) ui.SessionRow {
 	place := "in " + out.Dir
 	switch {
 	case row.Worktree != "":
-		place = "worktree " + ui.ShortenPath(row.Worktree, home, 0) + " · branch " + row.Branch
+		place = "branch " + row.Branch + " in " + ui.ShortenPath(row.Worktree, home, 0)
 	case row.CWD == "":
 		place = "gets a worktree for " + out.Dir
 	default:

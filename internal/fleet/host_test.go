@@ -25,7 +25,7 @@ func newRig(t *testing.T) *rig {
 	r := &rig{term: NewTerminal(), events: make(chan string, 20)}
 	tell := func(what string) func() { return func() { r.events <- what } }
 	h, err := Listen(t.Context(), t.TempDir(), r.term, HostEvents{
-		Attached: func(by string) { _, _ = r.term.Write([]byte("[all of it]")); r.events <- "attached " + by },
+		Attached: func(by string) { _, _ = io.WriteString(r.term, "[all of it]"); r.events <- "attached " + by },
 		Resized:  tell("resized"), Detached: tell("detached"), Stop: tell("stop"), Look: tell("look"),
 	})
 	if err != nil {
@@ -118,7 +118,7 @@ func readTyped(t *testing.T, term *Terminal) string {
 func TestATerminalAttachesAndLeaves(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	_, _ = r.term.Write([]byte("nobody sees this"))
+	_, _ = io.WriteString(r.term, "nobody sees this")
 
 	v := r.visit(t.Context(), "ttys001")
 	r.want(t, "attached ttys001")
@@ -145,7 +145,7 @@ func TestATerminalAttachesAndLeaves(t *testing.T) {
 		t.Errorf("a second terminal: %v", second.err)
 	}
 
-	_, _ = r.term.Write([]byte("goodbye"))
+	_, _ = io.WriteString(r.term, "goodbye")
 	r.host.Detach("you left")
 	<-v.left
 	if v.why != "you left" || v.err != nil {
@@ -260,7 +260,7 @@ func TestASlowTerminalDoesNotHoldUpTheSession(t *testing.T) {
 		defer close(done)
 		chunk := bytes.Repeat([]byte("x"), 1<<20+7)
 		for range 2 * maxUnsent >> 20 {
-			_, _ = r.term.Write(chunk)
+			_, _ = io.Copy(r.term, bytes.NewReader(chunk))
 		}
 	}()
 	select {

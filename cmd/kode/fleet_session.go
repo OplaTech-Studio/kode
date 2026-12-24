@@ -36,7 +36,7 @@ const (
 	maxResultBytes  = 4000
 )
 
-var errTimeLimit = errors.New("the time limit of the turn is reached")
+var errTimeLimit = errors.New("the turn has worked for as long as it may")
 
 // bgSession is the ordinary interactive session of this process, run in the
 // background: its terminal is a fleet.Terminal, to which the user attaches when
@@ -561,8 +561,11 @@ func (b *bgSession) tellPlace(ctx context.Context) {
 		b.log("look at the worktree", err)
 		return
 	}
-	b.repl.activity.Info(fmt.Sprintf("worktree %s · branch %s · %d uncommitted %s, %d %s not on another branch · /diff shows them, and /worktrees in the repository applies them",
-		ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), wt.branch, open, plural(open, "file", "files"), commits, plural(commits, "commit", "commits")))
+	if open+commits == 0 {
+		return
+	}
+	b.repl.activity.Info(fmt.Sprintf("its changes are on branch %s in %s: %d uncommitted %s, %d %s on no other branch · /diff shows them, and /worktrees in the repository applies them",
+		wt.branch, ui.ShortenPath(wt.dir, b.repl.app.Workspace.UserHomeDir, 0), open, plural(open, "file", "files"), commits, plural(commits, "commit", "commits")))
 }
 
 // onWait publishes what the agent waits for. An answer to its questions may come
@@ -644,9 +647,14 @@ func (b *bgSession) onAttached(by string) {
 		return // it is not drawn yet
 	}
 	r.editor.Redraw()
-	if work.turns > 0 && r.activity != nil {
-		r.activity.Info(fmt.Sprintf("while you were away, for %s: %d %s, %d tool %s · ← goes back", time.Since(work.since).Round(time.Second),
-			work.turns, plural(work.turns, "turn", "turns"), work.calls, plural(work.calls, "call", "calls")))
+	b.term.Nudge()
+	if work.turns > 0 {
+		recap := fmt.Sprintf("while you were away, for %s: %d %s, %d tool %s · ← goes back", time.Since(work.since).Round(time.Second),
+			work.turns, plural(work.turns, "turn", "turns"), work.calls, plural(work.calls, "call", "calls"))
+		go func() {
+			defer crash.Recover()
+			r.activity.Info(recap) // waits while a dialog is open, which nothing else may
+		}()
 	}
 }
 
@@ -656,6 +664,7 @@ func (b *bgSession) onResized() {
 	b.mu.Unlock()
 	if r != nil {
 		r.editor.Resized()
+		b.term.Nudge()
 	}
 }
 

@@ -237,8 +237,9 @@ func (v *agentView) setRows(e *Editor, rows []SessionRow) {
 		if r.State == "needs_input" {
 			waiting++
 		}
-		before, known := v.told[r.ID]
-		news = news || v.told != nil && tellsUser[r.State] && !(known && before.Equal(r.Since))
+		if before, known := v.told[r.ID]; !known || !before.Equal(r.Since) {
+			news = news || v.told != nil && tellsUser[r.State]
+		}
 		told[r.ID] = r.Since
 	}
 	v.told = told

@@ -22,8 +22,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
-	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -419,7 +417,10 @@ func NewEditor(opts EditorOptions) *Editor {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	src := &ctxReader{src: in}
+	src, shared := in.(*ctxReader)
+	if !shared {
+		src = &ctxReader{src: in}
+	}
 	e := &Editor{
 		in:          in,
 		src:         src,
@@ -739,133 +740,6 @@ func (e *Editor) Submit(prompt, text string) {
 	_ = st.submitLocked()
 }
 
-// OSTerminal implements Terminal against real OS file descriptors using golang.org/x/term.
-type OSTerminal struct {
-	inFD    int
-	outFD   int
-	hasInFD bool
-}
-
-// NewOSTerminal inspects in and out for OS file descriptors.
-func NewOSTerminal(in io.Reader, out io.Writer) *OSTerminal {
-	t := &OSTerminal{inFD: -1, outFD: -1}
-	if f, ok := in.(interface{ Fd() uintptr }); ok {
-		t.inFD = int(f.Fd())
-		t.hasInFD = true
-	}
-	if f, ok := out.(interface{ Fd() uintptr }); ok {
-		t.outFD = int(f.Fd())
-	}
-	return t
-}
-
-func (t *OSTerminal) IsTerminal() bool {
-	return t.hasInFD && term.IsTerminal(t.inFD)
-}
-
-func (t *OSTerminal) MakeRaw() (func(), error) {
-	if !t.hasInFD {
-		return func() {}, nil
-	}
-	state, err := term.MakeRaw(t.inFD)
-	if err != nil {
-		return nil, err
-	}
-	return func() { _ = term.Restore(t.inFD, state) }, nil
-}
-
-// MakeCbreak turns off line buffering, echo and extended input processing but
-// keeps signals, so Ctrl+C still interrupts a turn while fullscreen reads the
-// mouse in the background.
-func (t *OSTerminal) MakeCbreak() (func(), error) {
-	if !t.IsTerminal() {
-		return func() {}, nil
-	}
-	old, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
-	if err != nil {
-		return nil, err
-	}
-	st := *old
-	st.Lflag &^= unix.ECHO | unix.ICANON | unix.IEXTEN
-	st.Cc[unix.VMIN], st.Cc[unix.VTIME] = 1, 0
-	// Ctrl+\ arrives as a key that does nothing instead of SIGQUIT, which
-	// would end kode with the terminal left in this mode.
-	st.Cc[unix.VQUIT] = posixVDisable
-	// A paste can hold these bytes too. Ctrl+Z is read as a key outside one,
-	// and Ctrl+C interrupts without dropping the paste's start from the queue.
-	st.Cc[unix.VSUSP] = posixVDisable
-	st.Lflag |= unix.NOFLSH
-	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, &st); err != nil {
-		return nil, err
-	}
-	return func() { _ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, old) }, nil
-}
-
-// QuietStatusKey stops the terminal's status character (ctrl+t on macOS) from
-// making the kernel print a "load: ..." line into the output while a turn runs
-// with the terminal in its normal mode (classic renderer). The returned func
-// puts the character back. It does nothing where there is no status
-// character (Linux).
-func (t *OSTerminal) QuietStatusKey() (func(), error) {
-	if !t.IsTerminal() {
-		return func() {}, nil
-	}
-	st, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
-	if err != nil {
-		return nil, err
-	}
-	putBack, changed := quietStatusChar(st)
-	if !changed {
-		return func() {}, nil
-	}
-	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, st); err != nil {
-		return nil, err
-	}
-	return func() {
-		// Put back only what was changed: a dialog may have changed the
-		// mode in between and restored it already.
-		if cur, gErr := unix.IoctlGetTermios(t.inFD, ioctlGetTermios); gErr == nil {
-			putBack(cur)
-			_ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, cur)
-		}
-	}, nil
-}
-
-// SaveState records the terminal's current mode and returns what puts it back.
-func (t *OSTerminal) SaveState() (func(), error) {
-	if !t.IsTerminal() {
-		return func() {}, nil
-	}
-	old, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
-	if err != nil {
-		return nil, err
-	}
-	return func() { _ = unix.IoctlSetTermios(t.inFD, ioctlSetTermios, old) }, nil
-}
-
-// FlushInput discards unread terminal input (TIOCFLUSH on darwin, TCFLSH on linux).
-func (t *OSTerminal) FlushInput() int {
-	if !t.IsTerminal() {
-		return 0
-	}
-	return flushTTYInput(t.inFD)
-}
-
-func (t *OSTerminal) Size() (cols, rows int, err error) {
-	fd := t.outFD
-	if fd < 0 {
-		fd = t.inFD
-	}
-	if fd < 0 {
-		return defaultTermWidth, 24, nil
-	}
-	w, h, err := term.GetSize(fd)
-	if err != nil || w <= 0 {
-		return defaultTermWidth, 24, err
-	}
-	return w, h, nil
-}
-
 // ReadLine reads one user submission (single-line or multi-line via bracketed paste).
 // Images attached to it are collected with TakeImages.
 func (e *Editor) ReadLine(ctx context.Context, prompt string) (string, error) {
@@ -1022,8 +896,8 @@ func (e *Editor) readLineNonTTY(ctx context.Context, prompt string) (string, err
 // startResizeWatcher redraws the input after a resize in classic mode; in
 // fullscreen the Screen owns SIGWINCH and redraws it through RefreshFooter.
 func (e *Editor) startResizeWatcher(ctx context.Context, st *editSession) func() {
-	_, isOSFile := e.in.(*os.File)
-	if !isOSFile || e.screen.Active() {
+	_, hasFD := e.in.(interface{ Fd() uintptr })
+	if !hasFD || e.screen.Active() {
 		return func() {}
 	}
 
@@ -1219,8 +1093,7 @@ func (e *Editor) readKey() (inputEvent, error) {
 		return e.readEscapeSequence()
 	default:
 		if b < 0x20 {
-			ev, _ := controlByteEvent(b)
-			return ev, nil
+			return controlByteEvent(b), nil
 		}
 		return e.readUTF8Text(b), nil
 	}
@@ -1249,13 +1122,10 @@ var controlKeys = map[byte]keyKind{
 	0x1a: keyCtrlZ, // Ctrl+Z
 }
 
-// controlByteEvent maps a Ctrl+letter byte to its editing key; ok is false
-// for control bytes the editor does not use.
-func controlByteEvent(b byte) (inputEvent, bool) {
-	if k, ok := controlKeys[b]; ok {
-		return inputEvent{kind: k, ctrl: b}, true
-	}
-	return inputEvent{kind: keyText, ctrl: b}, false
+// controlByteEvent is the key of a Ctrl+letter byte: its editing key, or an empty
+// one for a byte the editor does not use.
+func controlByteEvent(b byte) inputEvent {
+	return inputEvent{kind: controlKeys[b], ctrl: b}
 }
 
 func (e *Editor) readUTF8Text(first byte) inputEvent {
@@ -1532,8 +1402,7 @@ func decodeModifiedKey(seq string) (inputEvent, bool) {
 	case code == 127 || code == 8:
 		return inputEvent{kind: keyBackspace}, true
 	case ctrl && code >= 'a' && code <= 'z':
-		ev, _ := controlByteEvent(byte(code) & 0x1f)
-		return ev, true
+		return controlByteEvent(byte(code) & 0x1f), true
 	case bits&^1 == 0 && code >= 0x20 && code != 0x7f && code <= unicode.MaxRune:
 		return inputEvent{kind: keyText, text: sanitizeInputText(string(rune(code)), false)}, true
 	}

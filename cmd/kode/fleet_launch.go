@@ -252,7 +252,7 @@ func (s *supervisor) remove(ctx context.Context, row fleet.Session) (string, err
 			kept = err.Error()
 		}
 		if kept != "" {
-			said += fmt.Sprintf("; its worktree stays at %s: %s", row.Worktree, kept)
+			said += fmt.Sprintf("; its worktree stays, with %s: %s", kept, row.Worktree)
 		}
 	}
 	if err := s.store.Remove(ctx, row.ID); err != nil {

@@ -119,6 +119,10 @@ func (t *Terminal) feed(p []byte) {
 	t.typed.Broadcast()
 }
 
+// Nudge types a key that has no meaning. An open dialog lays itself out for the
+// size of the terminal when it gets a key, whatever it is.
+func (t *Terminal) Nudge() { t.feed([]byte("\x1b[99~")) }
+
 func (t *Terminal) resize(to size) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

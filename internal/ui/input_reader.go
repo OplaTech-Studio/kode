@@ -25,6 +25,19 @@ type ctxReader struct {
 	ctx     context.Context
 }
 
+// NewInput returns src for several editors that use it one after the other. The
+// read of one that is done may still wait for a key, which then belongs to the
+// next one.
+func NewInput(src io.Reader) io.Reader { return &ctxReader{src: src} }
+
+// Fd is that of the source, or no descriptor.
+func (r *ctxReader) Fd() uintptr {
+	if f, ok := r.src.(interface{ Fd() uintptr }); ok {
+		return f.Fd()
+	}
+	return ^uintptr(0)
+}
+
 func (r *ctxReader) Read(p []byte) (int, error) {
 	r.once.Do(r.start)
 	if len(r.pending) == 0 {

@@ -184,7 +184,7 @@ func TestIntegrationDiffOfTheSession(t *testing.T) {
 	if out, err := r.diff(t.Context(), "session"); err != nil || !strings.Contains(out, "changed nothing in this session") {
 		t.Errorf("/diff session = %q, %v", out, err)
 	}
-	done := r.active.beginTurn(r.app, r.session)
+	done := r.active.beginTurn(r.app, r.session, false)
 	for _, call := range []struct{ name, args string }{
 		{"read_file", `{"path":"README.md"}`},
 		{"edit_file", `{"path":"README.md","old_text":"base","new_text":"edited"}`},
