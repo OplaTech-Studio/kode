@@ -64,9 +64,16 @@ func PlanSecretEnv() (SecretEnvPlan, error) {
 	if _, ok := os.LookupEnv(SecretsFDEnv); ok {
 		return SecretEnvPlan{}, nil
 	}
+	return PlanSessionEnv()
+}
+
+// PlanSessionEnv splits kode's environment in the same way for a kode process
+// that this one starts, which finds the secrets as after a re-exec. Without
+// secrets there is only Keep.
+func PlanSessionEnv() (SecretEnvPlan, error) {
 	keep, removed := splitSecretEnv(os.Environ(), configuredKeyEnvs())
 	if len(removed) == 0 {
-		return SecretEnvPlan{}, nil
+		return SecretEnvPlan{Keep: keep}, nil
 	}
 	payload := []byte(strings.Join(removed, "\x00"))
 	plan := SecretEnvPlan{Keep: keep, Payload: payload, Count: len(removed)}

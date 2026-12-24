@@ -84,6 +84,7 @@ type Config struct {
 	ProjectSkills   SkillsConfig      `yaml:"-"`
 	Log             LogConfig         `yaml:"log"`
 	Agent           AgentConfig       `yaml:"agent"`
+	Agents          AgentsConfig      `yaml:"agents"`
 	Tools           ToolsConfig       `yaml:"tools"`
 	LSP             LSPConfig         `yaml:"lsp"`
 	Memory          MemoryConfig      `yaml:"memory"`
@@ -674,6 +675,7 @@ func DefaultConfig() Config {
 		Agent: AgentConfig{
 			MaxTurnInputTokens: defaultMaxTurnInputTokens,
 		},
+		Agents: defaultAgentsConfig(),
 		Tools:  ToolsConfig{Packs: []string{PackWeb, PackArtifacts}},
 		LSP:    LSPConfig{Enabled: true},
 		Memory: MemoryConfig{AutoRecall: true},
@@ -1074,6 +1076,7 @@ func (c Config) Validate() error {
 	errs = append(errs, c.Web.Search.validate()...)
 	errs = append(errs, c.Tools.validate()...)
 	errs = append(errs, c.LSP.validate()...)
+	errs = append(errs, c.Agents.validate()...)
 
 	if !slices.Contains(validPermissionModes, c.Permissions.DefaultMode) {
 		errs = append(errs, fmt.Errorf("permissions.default_mode %q must be one of %v", c.Permissions.DefaultMode, validPermissionModes))

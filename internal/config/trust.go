@@ -169,8 +169,45 @@ func SaveProjectHooksTrust(trustFilePath string, hooks HooksConfig, scripts ...H
 	})
 }
 
-type languageServerTrustRecord struct {
+// plainTrustRecord is a yes that covers everything of its kind.
+type plainTrustRecord struct {
 	Trusted bool `yaml:"trusted"`
+}
+
+func isPlainlyTrusted(path, what string) (bool, error) {
+	raw, err := readConfigFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read %s trust file %s: %w", what, path, err)
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false, nil
+	}
+	var rec plainTrustRecord
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&rec); err != nil {
+		return false, fmt.Errorf("decode %s trust file %s: %w", what, path, err)
+	}
+	return rec.Trusted, nil
+}
+
+func workspaceTrustPath(ws WorkspacePaths) string {
+	return filepath.Join(ws.ProjectStateDir, "workspace-trust.yaml")
+}
+
+// IsWorkspaceTrusted reports whether the user lets background sessions work in
+// this project, where nobody watches what its files make them do. What else needs
+// trust in a project, such as its hooks, is asked for all the same.
+func IsWorkspaceTrusted(ws WorkspacePaths) (bool, error) {
+	return isPlainlyTrusted(workspaceTrustPath(ws), "workspace")
+}
+
+// SaveWorkspaceTrust records that the user trusts this project so.
+func SaveWorkspaceTrust(ws WorkspacePaths) error {
+	return writeTrustFile(workspaceTrustPath(ws), plainTrustRecord{Trusted: true})
 }
 
 // LanguageServerTrustPath is where the user's decision to let this project
@@ -186,29 +223,13 @@ func LanguageServerTrustPath(ws WorkspacePaths) string {
 // IsLanguageServersTrusted reports whether path records that the user trusts
 // this project to run language servers. A missing file means not trusted.
 func IsLanguageServersTrusted(path string) (bool, error) {
-	raw, err := readConfigFile(path)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
-		return false, fmt.Errorf("read language server trust file %s: %w", path, err)
-	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return false, nil
-	}
-	var rec languageServerTrustRecord
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&rec); err != nil {
-		return false, fmt.Errorf("decode language server trust file %s: %w", path, err)
-	}
-	return rec.Trusted, nil
+	return isPlainlyTrusted(path, "language server")
 }
 
 // SaveLanguageServersTrust atomically writes path (0600) recording that the
 // user trusts this project to run language servers.
 func SaveLanguageServersTrust(path string) error {
-	return writeTrustFile(path, languageServerTrustRecord{Trusted: true})
+	return writeTrustFile(path, plainTrustRecord{Trusted: true})
 }
 
 // DebugAdapterTrust pins user approval for debugging a specific worktree with
