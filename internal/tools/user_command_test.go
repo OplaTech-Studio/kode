@@ -154,3 +154,42 @@ func TestBashRunsModelCommandsWithoutStartupFilesOrEqualsExpansion(t *testing.T)
 		t.Fatalf("zsh args = %q, want %q", got, want)
 	}
 }
+
+func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "default")
+	exit := 1
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config: env.cfg, Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: env.authorizer, ReadTracker: env.tracker,
+		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
+		Approver: &fakeApprover{interactive: true, onShell: func(ui.ShellPrompt) (ui.ApprovalResult, error) {
+			return ui.ApprovalResult{Approved: true}, nil
+		}},
+		Runner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{Stderr: []byte("denied\n"), ExitCode: exit}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	noted := func(command string) bool {
+		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
+		if err != nil || !strings.Contains(out.Content, "denied") {
+			t.Fatalf("%s = %+v, %v", command, out, err)
+		}
+		return strings.Contains(out.Content, `on a line that starts with "!"`)
+	}
+	for command, want := range map[string]bool{
+		"git push -u origin main": true, "gh pr view 47": true, "git -C sub fetch": true, "cd sub && git pull": true,
+		"ssh host true": true, "go test ./...": false, "git commit -m 'push it'": false, "git log": false, "./gh-tool x": false,
+	} {
+		if got := noted(command); got != want {
+			t.Errorf("%s: noted = %v, want %v", command, got, want)
+		}
+	}
+	exit = 0
+	if noted("git push") {
+		t.Error("a push that worked got the note")
+	}
+}

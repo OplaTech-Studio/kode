@@ -513,7 +513,7 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 			return r.runMCPPrompt(ctx, name, args)
 		}
 		if r.opts.Skills != nil {
-			prompt, matched, err := r.opts.Skills.InvokeSlash(name, args)
+			prompt, matched, err := r.opts.Skills.InvokeSlash(ctx, name, args)
 			if matched {
 				if err != nil {
 					return Result{Handled: true}, err

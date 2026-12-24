@@ -118,7 +118,7 @@ func expandOneShotPrompt(
 	activity *ui.Activity,
 	prompt string,
 ) (string, error) {
-	resolvedPrompt, initNotice, slashMatched, err := expandLeadingSlash(instance.Skills, instance.Tools, instance.Workspace.WorktreeRoot, prompt)
+	resolvedPrompt, initNotice, slashMatched, err := expandLeadingSlash(ctx, instance.Skills, instance.Tools, instance.Workspace.WorktreeRoot, prompt)
 	if err != nil {
 		return "", err
 	}

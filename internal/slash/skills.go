@@ -63,6 +63,7 @@ type skillTier uint8
 const (
 	tierProject skillTier = iota
 	tierUser
+	tierBuiltin
 )
 
 type skillEntry struct {
@@ -74,6 +75,7 @@ type skillEntry struct {
 	// For tierUser: userRootDir is the canonical directory opened via os.OpenRoot,
 	// and relOSPath is relative to userRootDir.
 	// For tierProject: relOSPath is relative to WorkspaceRoot (*os.Root).
+	// For tierBuiltin: relOSPath is a path in builtinSkillFiles.
 	userRootDir string
 	relOSPath   string
 }
@@ -105,6 +107,9 @@ type SkillsOptions struct {
 	Config        config.Config
 	Workspace     config.WorkspacePaths
 	WorkspaceRoot *os.Root
+	// RunAsUser runs a command as the user's own shell would, outside the
+	// sandbox; nil when the session has no such shell.
+	RunAsUser func(ctx context.Context, command string) (tools.UserCommand, error)
 }
 
 // Catalog holds discovered standalone SKILL.md definitions for /<name> slash dispatch,
@@ -214,6 +219,10 @@ func (c *Catalog) Reload() error {
 		c.scanWorkspaceSkillDir(relDir, scan)
 	}
 
+	if err := addBuiltinSkills(scan); err != nil {
+		return err
+	}
+
 	sorted := make([]skillEntry, 0, len(scan.byName))
 	for _, entry := range scan.byName {
 		sorted = append(sorted, entry)
@@ -321,7 +330,7 @@ func (c *Catalog) SlashSpecs() []CommandSpec {
 }
 
 // InvokeSlash loads and expands /<name> [args] when invoked explicitly by the user.
-func (c *Catalog) InvokeSlash(name, args string) (string, bool, error) {
+func (c *Catalog) InvokeSlash(ctx context.Context, name, args string) (string, bool, error) {
 	if c == nil {
 		return "", false, nil
 	}
@@ -333,10 +342,14 @@ func (c *Catalog) InvokeSlash(name, args string) (string, bool, error) {
 		return "", false, nil
 	}
 	rendered, err := c.loadAndRender(entry, args, false)
+	if err != nil || entry.tier != tierBuiltin || entry.name != reviewSkill {
+		return rendered, true, err
+	}
+	attached, err := c.pullRequest(ctx, args)
 	if err != nil {
 		return "", true, err
 	}
-	return rendered, true, nil
+	return rendered + attached, true, nil
 }
 
 // NewTool constructs the read-only skill(name, arguments?) tool that returns full
@@ -466,6 +479,10 @@ func (c *Catalog) loadAndRender(entry skillEntry, args string, byModel bool) (st
 }
 
 func (c *Catalog) readSkillFile(entry skillEntry) (string, bool, error) {
+	if entry.tier == tierBuiltin {
+		raw, err := builtinSkillFiles.ReadFile(entry.relOSPath)
+		return string(raw), false, err
+	}
 	if entry.tier == tierUser {
 		absTarget := filepath.Join(entry.userRootDir, entry.relOSPath)
 		if !c.isAllowedUserSkillFile(absTarget) {

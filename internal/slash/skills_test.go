@@ -670,7 +670,7 @@ func TestSkillToolHonoursManualOnlySetAfterScan(t *testing.T) {
 	if err != nil || !out.IsError || strings.Contains(out.Content, "FLIP BODY") {
 		t.Fatalf("skill(flip) after it became manual-only = (%+v, %v)", out, err)
 	}
-	prompt, matched, err := cat.InvokeSlash("flip", "")
+	prompt, matched, err := cat.InvokeSlash(t.Context(), "flip", "")
 	if err != nil || !matched || !strings.Contains(prompt, "FLIP BODY") {
 		t.Fatalf("/flip must stay runnable by the user: (%q, %v, %v)", prompt, matched, err)
 	}
@@ -713,7 +713,7 @@ func TestSkillArgumentsReplacedAsWholeToken(t *testing.T) {
 	writeSkillFile(t, filepath.Join(f.home, "skills", "args", "SKILL.md"),
 		"---\ndescription: d\n---\nRun $ARGUMENTS with $ARGUMENTS_DIR and $ARGUMENTS.\n")
 	cat := f.load(t)
-	prompt, _, err := cat.InvokeSlash("args", "x")
+	prompt, _, err := cat.InvokeSlash(t.Context(), "args", "x")
 	if err != nil || !strings.Contains(prompt, "Run x with $ARGUMENTS_DIR and x.") {
 		t.Fatalf("InvokeSlash = (%q, %v)", prompt, err)
 	}

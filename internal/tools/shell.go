@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -270,7 +271,21 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	return out, nil
+	return explainSignIn(out, cmdStr, policy), nil
+}
+
+// signInCommand matches commands that use a sign-in of the user, which the
+// sandbox hides (DefaultPolicy). It only chooses when to add signInNote.
+var signInCommand = regexp.MustCompile(`\b(gh|glab|ssh|scp|sftp)\s|\bgit\b[^|;&\n]*\s(push|pull|fetch|clone|ls-remote)\b`)
+
+const signInNote = "[Your commands cannot read the user's SSH keys and GitHub or git sign-ins. If the command failed for that, " +
+	"do not try again: ask the user to send it as a command of their own, on a line that starts with \"!\".]"
+
+func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
+	if out.IsError && policy != nil && signInCommand.MatchString(command) {
+		out.Content += "\n" + signInNote
+	}
+	return out
 }
 
 // persistOffer is the prefixes an approval dialog offers to stop asking about.

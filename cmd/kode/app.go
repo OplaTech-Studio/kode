@@ -713,7 +713,7 @@ func renderMentionNotices(r *ui.Renderer, notices []tools.MentionNotice) {
 // For /init, guard (when set) asks before the turn replaces the root
 // AGENTS.md.
 // Any other prompt is returned unchanged with matched == false.
-func expandLeadingSlash(cat *slash.Catalog, guard *tools.Registry, worktreeRoot, prompt string) (expanded, notice string, matched bool, err error) {
+func expandLeadingSlash(ctx context.Context, cat *slash.Catalog, guard *tools.Registry, worktreeRoot, prompt string) (expanded, notice string, matched bool, err error) {
 	name, args, ok := slash.ParseSlash(prompt)
 	if !ok || name == "" {
 		return prompt, "", false, nil
@@ -729,7 +729,7 @@ func expandLeadingSlash(cat *slash.Catalog, guard *tools.Registry, worktreeRoot,
 	if cat == nil {
 		return prompt, "", false, nil
 	}
-	expanded, matched, err = cat.InvokeSlash(name, args)
+	expanded, matched, err = cat.InvokeSlash(ctx, name, args)
 	if !matched {
 		return prompt, "", false, nil
 	}
@@ -737,6 +737,11 @@ func expandLeadingSlash(cat *slash.Catalog, guard *tools.Registry, worktreeRoot,
 		return "", "", true, err
 	}
 	return expanded, "", true, nil
+}
+
+// runAsUser runs a command for one of the user's, as in bash mode.
+func (a *app) runAsUser(ctx context.Context, command string) (tools.UserCommand, error) {
+	return a.Tools.RunUserCommand(ctx, command)
 }
 
 // toolCallLabel is the one-line label the live status line shows for a tool
