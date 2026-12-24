@@ -55,13 +55,14 @@ func NewChatGPT(home string, transport httpclient.WebOptions) *ChatGPT {
 	return c
 }
 
-// Token returns the access token to send now.
-func (c *ChatGPT) Token(ctx context.Context) (config.Secret, error) {
-	token, ok, err := c.store.Token("")
+// Token returns the access token to send now. refused is one that OpenAI did not
+// take, or "".
+func (c *ChatGPT) Token(ctx context.Context, refused string) (config.Secret, error) {
+	token, ok, err := c.store.Token(refused)
 	if err == nil && !ok {
 		// Ctrl+C waits for a renewal under way: a refresh token works only once,
 		// and the answer has the next one.
-		token, err = c.store.Renew(ctx, "")
+		token, err = c.store.Renew(ctx, refused)
 	}
 	if err != nil {
 		return config.Secret{}, fmt.Errorf("sign-in with ChatGPT: %w", err)
@@ -78,29 +79,31 @@ func (c *ChatGPT) SignedIn() bool {
 	return token != ""
 }
 
-// client returns what OpenAI knows this installation by. The id of the
-// installation is saved before OpenAI first sees it.
-func (c *ChatGPT) client() (config.SignIn, error) {
-	t, err := config.LoadSignIn(c.clientPath, "")
-	if err != nil || t.HostID != "" {
-		return t, err
-	}
-	t.HostID = "urn:uuid:" + uuid.NewV4().String()
-	return t, c.saveClient(t)
-}
-
-func (c *ChatGPT) saveClient(t config.SignIn) error {
+// replaceClient saves the client id for the next sign-in. It returns the one
+// before, and the id of this installation, which OpenAI sees only once it is saved.
+func (c *ChatGPT) replaceClient(id string) (config.SignIn, error) {
 	unlock, err := config.LockFile(c.clientPath)
 	if err != nil {
-		return err
+		return config.SignIn{}, err
 	}
 	defer unlock()
-	return config.SaveSignIn(c.clientPath, t)
+	t, err := config.LoadSignIn(c.clientPath, "")
+	if err != nil {
+		return t, err
+	}
+	if t.HostID == "" {
+		t.HostID = "urn:uuid:" + uuid.NewV4().String()
+	}
+	next := t
+	next.ClientID = id
+	return t, config.SaveSignIn(c.clientPath, next)
 }
 
 // SignIn takes the user to the sign-in page, which open shows.
 func (c *ChatGPT) SignIn(ctx context.Context, open func(context.Context, string)) error {
-	client, err := c.client()
+	// Saved again once it has worked: OpenAI may have forgotten it, and then the
+	// next try needs a new one.
+	client, err := c.replaceClient("")
 	if err != nil {
 		return err
 	}
@@ -125,9 +128,6 @@ func (c *ChatGPT) SignIn(ctx context.Context, open func(context.Context, string)
 		return errors.New("the sign-in page answers without a client id")
 	case client.ClientID == "":
 		client.ClientID = issued
-		if err := c.saveClient(client); err != nil {
-			return err
-		}
 	case issued != "" && issued != client.ClientID:
 		return errors.New("the sign-in page answers for another client than the one that asked")
 	}
@@ -140,7 +140,10 @@ func (c *ChatGPT) SignIn(ctx context.Context, open func(context.Context, string)
 	if !slices.Contains(strings.Fields(t.Scope), chatGPTUse) {
 		return errors.New("the sign-in does not allow the use of your ChatGPT plan")
 	}
-	unlock, err := config.LockFile(c.store.Path)
+	if _, err := c.replaceClient(client.ClientID); err != nil {
+		return err
+	}
+	unlock, err := lockFile(ctx, c.store.Path)
 	if err != nil {
 		return err
 	}
@@ -155,16 +158,16 @@ func (c *ChatGPT) SignOut(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	client, err := c.client()
-	if err != nil {
-		return err
+	if !t.RefreshToken.IsEmpty() {
+		if err = c.revoke(ctx, t); err != nil {
+			err = fmt.Errorf("OpenAI may not know: %w", err)
+		}
 	}
-	client.ClientID = ""
-	if err := c.saveClient(client); err != nil || t.RefreshToken.IsEmpty() {
-		return err
-	}
-	if err := c.revoke(ctx, t); err != nil {
-		return fmt.Errorf("signed out on this computer, but OpenAI may not know: %w", err)
+	_, clientErr := c.replaceClient("")
+	if err = errors.Join(err, clientErr); err != nil {
+		// Without the cause as such: it would pass for a command that did nothing
+		// when the user interrupted it.
+		return errors.New("signed out on this computer, but " + err.Error())
 	}
 	return nil
 }

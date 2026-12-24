@@ -29,9 +29,9 @@ type Options struct {
 	CacheMode llm.CacheMode
 	// SubscriptionToken, where set, gives the access token of a user who signed
 	// in with ChatGPT, in place of APIKey. It is asked for every attempt, since
-	// the token lives for a short time only. The requests then keep to what a
-	// ChatGPT plan allows.
-	SubscriptionToken func(context.Context) (config.Secret, error)
+	// the token lives for a short time only, and once more with the token that
+	// the provider refused. The requests then keep to what a ChatGPT plan allows.
+	SubscriptionToken func(ctx context.Context, refused string) (config.Secret, error)
 }
 
 // Client speaks /responses (streaming SSE). Embeddings and the list of models
@@ -40,7 +40,7 @@ type Client struct {
 	*openai.Client
 	endpoint          *stream.Endpoint
 	cacheMode         llm.CacheMode
-	subscriptionToken func(context.Context) (config.Secret, error)
+	subscriptionToken func(ctx context.Context, refused string) (config.Secret, error)
 	// withoutExtras has the models that refused what wantsExtras asks for.
 	withoutExtras sync.Map
 	// refusedStates has the stateKey of each llm.ProviderState that the provider
@@ -90,12 +90,24 @@ func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent fu
 }
 
 func (c *Client) chat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
-	e, err := c.withToken(ctx) // Chat does not start without a key
+	e, err := c.withToken(ctx, "") // Chat does not start without a key
 	if err != nil {
 		return llm.ChatResponse{}, err
 	}
+	resp, err := c.send(ctx, &e, req, onEvent)
+	if api, ok := errors.AsType[*llm.APIError](err); ok && api.StatusCode == http.StatusUnauthorized && c.subscriptionToken != nil {
+		// The token ended before its time, or the clock of this computer is wrong.
+		if e, err = c.withToken(ctx, e.APIKey.Value()); err != nil {
+			return llm.ChatResponse{}, err
+		}
+		resp, err = c.send(ctx, &e, req, onEvent)
+	}
+	return resp, err
+}
+
+func (c *Client) send(ctx context.Context, e *stream.Endpoint, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
 	return e.Chat(ctx, req, onEvent, func(ctx context.Context, req llm.ChatRequest) (*http.Request, error) {
-		attempt, err := c.withToken(ctx)
+		attempt, err := c.withToken(ctx, "")
 		if err != nil {
 			return nil, err
 		}
@@ -109,13 +121,14 @@ func (c *Client) chat(ctx context.Context, req llm.ChatRequest, onEvent func(llm
 }
 
 // withToken returns a copy of the endpoint with the key that is good now.
-func (c *Client) withToken(ctx context.Context) (stream.Endpoint, error) {
+// refused is one that is not, or "".
+func (c *Client) withToken(ctx context.Context, refused string) (stream.Endpoint, error) {
 	e := *c.endpoint
 	if c.subscriptionToken == nil {
 		return e, nil
 	}
 	var err error
-	e.APIKey, err = c.subscriptionToken(ctx)
+	e.APIKey, err = c.subscriptionToken(ctx, refused)
 	return e, err
 }
 
@@ -132,7 +145,7 @@ func (c *Client) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 	if c.subscriptionToken == nil {
 		return c.Client.ListModels(ctx)
 	}
-	e, err := c.withToken(ctx)
+	e, err := c.withToken(ctx, "")
 	if err != nil {
 		return nil, err
 	}

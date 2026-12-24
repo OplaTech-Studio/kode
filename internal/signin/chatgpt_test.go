@@ -181,7 +181,7 @@ func TestSignInWithChatGPT(t *testing.T) {
 	s, transport := newOpenAI(t)
 	home := t.TempDir()
 	c := signin.NewChatGPT(home, transport)
-	if _, err := c.Token(t.Context()); err == nil || !strings.Contains(err.Error(), "/provider signs you in") || c.SignedIn() {
+	if _, err := c.Token(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "/provider signs you in") || c.SignedIn() {
 		t.Errorf("before the sign-in: %v", err)
 	}
 	if err := c.SignIn(t.Context(), s.browse(t)); err != nil {
@@ -202,7 +202,7 @@ func TestSignInWithChatGPT(t *testing.T) {
 	}
 	// Another kode on this computer has the sign-in too.
 	other := signin.NewChatGPT(home, transport)
-	if token, err := other.Token(t.Context()); err != nil || !strings.HasPrefix(token.Value(), "access-secret-") || !other.SignedIn() {
+	if token, err := other.Token(t.Context(), ""); err != nil || !strings.HasPrefix(token.Value(), "access-secret-") || !other.SignedIn() {
 		t.Errorf("the token: %v", err)
 	}
 	for _, name := range []string{"chatgpt.yaml", "chatgpt-client.yaml"} {
@@ -273,7 +273,7 @@ func TestChatGPTSignInForAnotherClientIsRefused(t *testing.T) {
 	if err := c.SignIn(t.Context(), s.browse(t)); err != nil {
 		t.Fatal(err)
 	}
-	before, err := c.Token(t.Context())
+	before, err := c.Token(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestChatGPTSignInForAnotherClientIsRefused(t *testing.T) {
 	if err := c.SignIn(t.Context(), s.browse(t)); err == nil || !strings.Contains(err.Error(), "another client") {
 		t.Errorf("err = %v", err)
 	}
-	if after, err := c.Token(t.Context()); err != nil || after.Value() != before.Value() {
+	if after, err := c.Token(t.Context(), ""); err != nil || after.Value() != before.Value() {
 		t.Errorf("the sign-in before it is gone: %v", err)
 	}
 }
@@ -299,7 +299,7 @@ func TestChatGPTTokensAreRenewedOnce(t *testing.T) {
 	tokens := make([]string, 8)
 	for i := range tokens {
 		wg.Go(func() {
-			token, err := signin.NewChatGPT(home, transport).Token(t.Context())
+			token, err := signin.NewChatGPT(home, transport).Token(t.Context(), "")
 			if err != nil {
 				t.Error(err)
 			}
@@ -337,18 +337,18 @@ func TestEndOfTheChatGPTSignIn(t *testing.T) {
 	}
 	expire(t, home)
 	s.refuse = func(w http.ResponseWriter, _ url.Values) bool { w.WriteHeader(http.StatusBadGateway); return true }
-	if _, err := c.Token(t.Context()); err == nil || !strings.Contains(err.Error(), "HTTP 502") || !c.SignedIn() {
+	if _, err := c.Token(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "HTTP 502") || !c.SignedIn() {
 		t.Errorf("while OpenAI is down: %v, signed in: %v", err, c.SignedIn())
 	}
 	gaveUp, giveUp := context.WithCancel(t.Context())
 	s.refuse = func(http.ResponseWriter, url.Values) bool { giveUp(); return false }
-	if token, err := c.Token(gaveUp); err != nil || token.IsEmpty() {
+	if token, err := c.Token(gaveUp, ""); err != nil || token.IsEmpty() {
 		t.Errorf("Ctrl+C during a renewal loses the new tokens: %v", err)
 	}
 	expire(t, home)
 	s.refuse = nil
 	clear(s.renewals)
-	if _, err := c.Token(t.Context()); err == nil || !strings.Contains(err.Error(), "/provider signs you in") {
+	if _, err := c.Token(t.Context(), ""); err == nil || !strings.Contains(err.Error(), "/provider signs you in") {
 		t.Errorf("after the end: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, "chatgpt.yaml")); !errors.Is(err, fs.ErrNotExist) {
@@ -366,5 +366,144 @@ func TestEndOfTheChatGPTSignIn(t *testing.T) {
 	}
 	if err := c.SignOut(t.Context()); err != nil {
 		t.Errorf("sign-out without a sign-in: %v", err)
+	}
+}
+
+func signedIn(t *testing.T) (*openAI, httpclient.WebOptions, string, *signin.ChatGPT) {
+	t.Helper()
+	s, transport := newOpenAI(t)
+	home := t.TempDir()
+	c := signin.NewChatGPT(home, transport)
+	if err := c.SignIn(t.Context(), s.browse(t)); err != nil {
+		t.Fatal(err)
+	}
+	return s, transport, home, c
+}
+
+// Another session may be renewing, or be suspended while it does.
+func TestGivingUpWhileAnotherSessionRenews(t *testing.T) {
+	t.Parallel()
+	_, _, home, c := signedIn(t)
+	expire(t, home)
+	unlock, err := config.LockFile(filepath.Join(home, "chatgpt.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, giveUp := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer giveUp()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Token(ctx, "")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("err = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("it waits for the other session")
+	}
+	unlock()
+	if token, err := c.Token(t.Context(), ""); err != nil || token.IsEmpty() {
+		t.Errorf("after it: %v", err)
+	}
+}
+
+// The clock may be wrong, or OpenAI ends a token before its time.
+func TestRefusedChatGPTTokenIsRenewed(t *testing.T) {
+	t.Parallel()
+	s, _, _, c := signedIn(t)
+	before, err := c.Token(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := c.Token(t.Context(), before.Value())
+	if err != nil || after.IsEmpty() || after.Value() == before.Value() {
+		t.Errorf("the token is the same: %v, err = %v", after.Value() == before.Value(), err)
+	}
+	if again, err := c.Token(t.Context(), before.Value()); err != nil || again.Value() != after.Value() || len(s.log) != 2 {
+		t.Errorf("it is renewed once more: err = %v, asked for %q", err, s.log)
+	}
+}
+
+// A refresh token works once, so it is not used up when its successor could not
+// be kept.
+func TestRenewalThatCannotBeSavedIsNotAsked(t *testing.T) {
+	t.Parallel()
+	s, _, home, c := signedIn(t)
+	expire(t, home)
+	if err := os.Chmod(home, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+	if _, err := c.Token(t.Context(), ""); err == nil {
+		t.Error("no error")
+	}
+	if err := os.Chmod(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if token, err := c.Token(t.Context(), ""); err != nil || token.IsEmpty() || len(s.log) != 2 {
+		t.Errorf("the sign-in is lost: %v, asked for %q", err, s.log)
+	}
+}
+
+func TestClientThatOpenAIForgotIsReplaced(t *testing.T) {
+	t.Parallel()
+	s, _, _, c := signedIn(t)
+	s.refuse = func(w http.ResponseWriter, _ url.Values) bool {
+		reply(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
+		return true
+	}
+	if err := c.SignIn(t.Context(), s.browse(t)); err == nil || !strings.Contains(err.Error(), "invalid_client") {
+		t.Errorf("err = %v", err)
+	}
+	s.refuse = nil
+	if err := c.SignIn(t.Context(), s.browse(t)); err != nil || s.asked[2].Get("client_id") != "dynamic_agent_client" {
+		t.Errorf("err = %v, asked as %s", err, s.asked[2].Get("client_id"))
+	}
+}
+
+func TestSignOutTellsOpenAIWhateverElseFails(t *testing.T) {
+	t.Parallel()
+	s, _, home, c := signedIn(t)
+	if err := os.WriteFile(filepath.Join(home, "chatgpt-client.yaml"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := c.SignOut(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "signed out on this computer") || !strings.Contains(err.Error(), "chatgpt-client.yaml") || len(s.revoked) != 1 {
+		t.Errorf("err = %v, %d revoked", err, len(s.revoked))
+	}
+}
+
+// Otherwise the user would read only that the command was interrupted.
+func TestSignOutThatIsInterruptedSaysWhatIsDone(t *testing.T) {
+	t.Parallel()
+	_, _, _, c := signedIn(t)
+	ctx, giveUp := context.WithCancel(t.Context())
+	giveUp()
+	err := c.SignOut(ctx)
+	if err == nil || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "signed out on this computer, but OpenAI may not know") || c.SignedIn() {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestTwoFirstSignInsAreOneComputer(t *testing.T) {
+	t.Parallel()
+	s, transport := newOpenAI(t)
+	home := t.TempDir()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if err := signin.NewChatGPT(home, transport).SignIn(t.Context(), s.browse(t)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	for _, q := range s.asked {
+		if got, want := q.Get("ext_agent_host_id"), s.asked[0].Get("ext_agent_host_id"); got != want {
+			t.Fatalf("host ids %s and %s", got, want)
+		}
 	}
 }

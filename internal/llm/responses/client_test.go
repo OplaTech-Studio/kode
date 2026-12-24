@@ -361,7 +361,9 @@ func TestOverloadIsRetriedAndRefusalsAreShown(t *testing.T) {
 	}
 }
 
-func fixedToken(context.Context) (config.Secret, error) { return config.NewSecret(testKey), nil }
+func fixedToken(context.Context, string) (config.Secret, error) {
+	return config.NewSecret(testKey), nil
+}
 
 // planServer refuses what a ChatGPT plan refuses according to
 // siwc/token-sharing-open-source/preview-limitations.
@@ -399,7 +401,7 @@ func TestSubscription(t *testing.T) {
 	plan := planServer(t, sse(`{"type":"response.output_item.done","output_index":0,"item":`+documentedCall+`}`, completed))
 	var tokens []string
 	asked := 0
-	client := newClient(t, responses.Options{SubscriptionToken: func(context.Context) (config.Secret, error) {
+	client := newClient(t, responses.Options{SubscriptionToken: func(context.Context, string) (config.Secret, error) {
 		asked++
 		return config.NewSecret(fmt.Sprintf("access-token-%d", asked)), nil
 	}}, func(w http.ResponseWriter, r *http.Request) {
@@ -424,10 +426,44 @@ func TestSubscription(t *testing.T) {
 	}
 }
 
+func TestSubscriptionTokenThatIsRefusedIsRenewedOnce(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		good string // the token that the server takes
+		want []string
+	}{
+		"the new one is good": {"Bearer renewed", []string{"Bearer saved", "Bearer renewed"}},
+		"neither is":          {"", []string{"Bearer saved", "Bearer renewed"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			plan := planServer(t, sse(completed))
+			saved, sent := "saved", []string(nil)
+			client := newClient(t, responses.Options{SubscriptionToken: func(_ context.Context, refused string) (config.Secret, error) {
+				if refused == saved {
+					saved = "renewed"
+				}
+				return config.NewSecret(saved), nil
+			}}, func(w http.ResponseWriter, r *http.Request) {
+				sent = append(sent, r.Header.Get("Authorization"))
+				if sent[len(sent)-1] != tc.good {
+					http.Error(w, `{"error":{"code":"token_expired","message":"expired"}}`, http.StatusUnauthorized)
+					return
+				}
+				plan(w, r)
+			})
+			_, err := client.StreamChat(context.Background(), fullRequest(), nil)
+			if (err == nil) != (tc.good != "") || !slices.Equal(sent, tc.want) {
+				t.Errorf("err = %v, sent %q", err, sent)
+			}
+		})
+	}
+}
+
 func TestSubscriptionTokenIsInNoError(t *testing.T) {
 	t.Parallel()
 	asked := 0
-	client := newClient(t, responses.Options{SubscriptionToken: func(context.Context) (config.Secret, error) {
+	client := newClient(t, responses.Options{SubscriptionToken: func(context.Context, string) (config.Secret, error) {
 		asked++
 		return config.NewSecret(fmt.Sprintf("access-token-%d", asked)), nil
 	}}, func(w http.ResponseWriter, r *http.Request) {
@@ -438,7 +474,7 @@ func TestSubscriptionTokenIsInNoError(t *testing.T) {
 	}
 
 	signedOut := errors.New("sign in again")
-	client = newClient(t, responses.Options{SubscriptionToken: func(context.Context) (config.Secret, error) { return config.Secret{}, signedOut }},
+	client = newClient(t, responses.Options{SubscriptionToken: func(context.Context, string) (config.Secret, error) { return config.Secret{}, signedOut }},
 		func(_ http.ResponseWriter, r *http.Request) { t.Errorf("sent %s", r.URL) })
 	if _, err := client.StreamChat(context.Background(), userSays("hi"), nil); !errors.Is(err, signedOut) {
 		t.Errorf("chat: %v", err)

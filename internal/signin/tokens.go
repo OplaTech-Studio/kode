@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -230,7 +231,7 @@ var endOfSignIn = []string{
 // it: the server may have used it up already.
 func (s Store) Renew(ctx context.Context, refused string) (string, error) {
 	// One refresh at a time: a refresh token often works only once.
-	unlock, err := config.LockFile(s.Path)
+	unlock, err := lockFile(ctx, s.Path)
 	if err != nil {
 		return "", err
 	}
@@ -248,6 +249,9 @@ func (s Store) Renew(ctx context.Context, refused string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if err := config.SaveSignIn(s.Path, t); err != nil {
+			return "", err // the next tokens would be lost, and these are used up
+		}
 		next, err := web.refresh(context.WithoutCancel(ctx), t)
 		if err == nil {
 			s.Saw(next)
@@ -261,6 +265,33 @@ func (s Store) Renew(ctx context.Context, refused string) (string, error) {
 		return "", fmt.Errorf("delete the sign-in: %w", err)
 	}
 	return "", nil
+}
+
+// lockFile is config.LockFile for a caller that may give up: another session
+// holds the lock while a sign-in server takes its time.
+func lockFile(ctx context.Context, path string) (unlock func(), err error) {
+	type outcome struct {
+		unlock func()
+		err    error
+	}
+	got := make(chan outcome)
+	go func() {
+		defer crash.Recover()
+		unlock, err := config.LockFile(path)
+		select {
+		case got <- outcome{unlock, err}:
+		case <-ctx.Done():
+			if err == nil {
+				unlock()
+			}
+		}
+	}()
+	select {
+	case o := <-got:
+		return o.unlock, o.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // Forget deletes the sign-in at path and returns what it was. It is empty when
