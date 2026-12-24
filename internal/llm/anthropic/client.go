@@ -45,6 +45,7 @@ func (c *Client) header() http.Header {
 // it is sent once more without: the API refuses such blocks for reasons kode
 // cannot see, and the same history would be refused for ever.
 func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	req.Messages = ShareThinking(req.Messages, req.Model)
 	resp, sent, err := c.ask(ctx, req, onEvent, true)
 	if api, ok := errors.AsType[*llm.APIError](err); ok && api.StatusCode == http.StatusBadRequest && !sent.Bare {
 		resp, _, err = c.ask(ctx, req, onEvent, false)

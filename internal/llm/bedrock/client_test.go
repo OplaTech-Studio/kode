@@ -266,6 +266,13 @@ func TestASessionIsNeverStuckOnRefusedReasoning(t *testing.T) {
 		t.Errorf("the next request does not repeat the one that was accepted:\n%s\n%s", bodies[3], bodies[4])
 	}
 
+	// Another Claude gets the reasoning too.
+	req.Model = "global.anthropic.claude-sonnet-5"
+	step(1)
+	if last := bodies[len(bodies)-1]; strings.Count(last, `"signature":"new"`) != 2 {
+		t.Errorf("to another Claude: %s", last)
+	}
+
 	// A refusal that has nothing to do with reasoning ends the same way.
 	tries := 0
 	refusing := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {

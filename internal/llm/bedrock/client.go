@@ -15,6 +15,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/llm/anthropic"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 )
 
@@ -69,6 +70,7 @@ func NewClient(opts Options) *Client {
 // again. Refusals are worded in several ways, so each one of a request with
 // reasoning counts.
 func (c *Client) StreamChat(ctx context.Context, req llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	req.Messages = anthropic.ShareThinking(req.Messages, req.Model)
 	sentReasoning := false
 	ask := func(restart bool) (llm.ChatResponse, error) {
 		return c.endpoint.Chat(ctx, req, onEvent,

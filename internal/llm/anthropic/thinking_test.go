@@ -276,6 +276,8 @@ func TestThinkingAfterTheHistoryChanged(t *testing.T) {
 	}
 }
 
+// Every Claude gets the thinking of the others, and the API leaves out what the
+// model cannot read.
 func TestThinkingAfterAnotherModel(t *testing.T) {
 	t.Parallel()
 	api := newBoundAPI(t)
@@ -283,14 +285,21 @@ func TestThinkingAfterAnotherModel(t *testing.T) {
 	api.step(req)
 	req.Model = "claude-sonnet-5-6"
 	api.step(req)
-	api.wantSent("with the other model")
+	api.wantSent("with the other model", 1)
 	api.step(req)
-	api.wantSent("with the other model again", 2)
+	api.wantSent("with the other model again", 1, 2)
 	req.Model = opus
 	api.step(req)
-	api.wantSent("back with the first", 1)
+	api.wantSent("back with the first", 1, 2, 3)
 	api.step(req)
-	api.wantSent("and again", 1, 4)
+	api.wantSent("and again", 1, 2, 3, 4)
+
+	req.Model = "glm-5" // of another maker, behind the same protocol
+	api.step(req)
+	api.wantSent("with a model that is no Claude")
+	req.Model = opus
+	api.step(req)
+	api.wantSent("without the thinking of that model", 1, 2, 3, 4, 5)
 }
 
 // Thinking is off on this model without an effort. What it thought before still

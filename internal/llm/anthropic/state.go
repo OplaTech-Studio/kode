@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"encoding/json"
+	"slices"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
@@ -55,6 +56,24 @@ func stateOf(m llm.Message) answerState {
 		plain = append(plain, part{Text: len(m.Content)})
 	}
 	return answerState{Parts: append(plain, make([]part, len(m.ToolCalls))...)}
+}
+
+// ShareThinking hands the thinking of any Claude to the one that is asked next.
+// It goes back whole: the provider leaves out what that model cannot read, on
+// every platform (https://platform.claude.com/docs/en/build-with-claude/preserved-thinking).
+func ShareThinking(messages []llm.Message, model string) []llm.Message {
+	if ClaudeVersion(model) == 0 {
+		return messages
+	}
+	out := slices.Clone(messages)
+	for i, m := range out {
+		if m.State != nil && m.State.Model != model && ClaudeVersion(m.State.Model) > 0 {
+			state := *m.State
+			state.Model = model
+			out[i].State = &state
+		}
+	}
+	return out
 }
 
 // firstWithThinking returns the index of the last answer to a request without
