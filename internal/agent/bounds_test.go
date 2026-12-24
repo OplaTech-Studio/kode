@@ -27,6 +27,10 @@ func TestOwnedPaths(t *testing.T) {
 		{[]string{"**/*_test.go"}, "a/b/c_test.go", true},
 		{[]string{"**/*_test.go"}, "c_test.go", true},
 		{[]string{"docs", "README.md"}, "README.md", true},
+		{[]string{"app/[id]/page.tsx"}, "app/[id]/page.tsx", true},
+		{[]string{"app/[id]"}, "app/[id]/page.tsx", true},
+		{[]string{"app/[id]/*.tsx"}, "app/[id]/page.tsx", true},
+		{[]string{"app/[id]"}, "app/i/page.tsx", false},
 	} {
 		if got := (agent.Bounds{Owns: tc.owns}).MayChange(tc.path); got != tc.want {
 			t.Errorf("%q may change %s: %t, want %t", tc.owns, tc.path, got, tc.want)

@@ -27,13 +27,12 @@ type Bounds struct {
 func (b Bounds) MayChange(rel string) bool {
 	return b.Owns == nil || slices.ContainsFunc(b.Owns, func(owned string) bool {
 		owned = path.Clean(owned)
-		if !strings.ContainsAny(owned, "*?[") {
-			_, ok := pathguard.LexicalRel(owned, path.Clean(rel))
-			return ok
+		if _, ok := pathguard.LexicalRel(owned, path.Clean(rel)); ok {
+			return true // also a name with brackets, as some web frameworks have
 		}
 		return textutil.MatchSegments(textutil.PathSegments(owned), textutil.PathSegments(rel), func(pat, name string) bool {
 			ok, err := path.Match(pat, name)
-			return ok && err == nil
+			return pat == name || ok && err == nil
 		})
 	})
 }
