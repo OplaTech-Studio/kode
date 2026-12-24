@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -571,13 +573,13 @@ func TestCompactionWithoutACompleteSummaryKeepsTheHistory(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, provider := compactorProvider(tc.reply, tc.finish)
+			client, provider := compactorProvider(tc.reply, tc.finish)
 			out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), compactorHistory(), provider)
 			if err == nil || out != nil {
 				t.Fatalf("ForceCompact = (%+v, %v), want an error and no history", out, err)
 			}
-			if len(provider.recorded) != 1 {
-				t.Errorf("recorded usage %v, want the rejected reply counted", provider.recorded)
+			if len(provider.recorded) != len(client.reqs) {
+				t.Errorf("recorded usage %v, want each rejected reply counted", provider.recorded)
 			}
 			assertCompactCommandKeepsHistory(t, provider)
 			assertAutomaticCompactionOnlyPrunes(t, tc.reply, tc.finish)
@@ -592,6 +594,82 @@ func TestCompactionWithoutACompleteSummaryKeepsTheHistory(t *testing.T) {
 			t.Fatalf("ForceCompact = (%+v, %v), want a checkpoint", out, err)
 		}
 	})
+}
+
+// pickyClient summarizes only what fits into maxBytes, and only when nothing
+// limits its answer.
+type pickyClient struct {
+	llm.Client
+	maxBytes int
+	onLimit  func() (llm.ChatResponse, error)
+	reqs     []llm.ChatRequest
+}
+
+func (c *pickyClient) StreamChat(_ context.Context, req llm.ChatRequest, _ func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	c.reqs = append(c.reqs, req)
+	switch {
+	case len(req.Messages[1].Content) > c.maxBytes:
+		return llm.ChatResponse{}, tooLongError()
+	case req.MaxTokens > 0:
+		return c.onLimit()
+	}
+	return textResp("## Goal\n- port the parser").resp, nil
+}
+
+// tooLongError is what the Claude API answers to a request above the window.
+func tooLongError() error {
+	return llm.NewAPIError(&httpclient.StatusError{StatusCode: http.StatusBadRequest, Body: `{"error":{"message":"prompt is too long: 208310 tokens > 200000 maximum"}}`}, "m")
+}
+
+// Without the retries such a session could never be compacted: its history only
+// grows.
+func TestCompactionAdaptsToTheModel(t *testing.T) {
+	t.Parallel()
+	var history []llm.Message
+	for i := range 30 {
+		history = append(history,
+			llm.Message{Role: llm.RoleUser, Content: fmt.Sprintf("msg-%02d ", i) + strings.Repeat("x", 1000)},
+			llm.Message{Role: llm.RoleAssistant, Content: "ok"})
+	}
+	history = append(history, llm.Message{Role: llm.RoleUser, Content: "current"})
+	thinkingUsedItUp := func() (llm.ChatResponse, error) { return llm.ChatResponse{FinishReason: "length"}, nil }
+	for _, tc := range []struct {
+		name     string
+		maxBytes int
+		onLimit  func() (llm.ChatResponse, error)
+		requests int
+		err      string
+	}{
+		{"the reasoning takes all of the limit", 1 << 20, thinkingUsedItUp, 2, ""},
+		{"the limit is refused", 1 << 20, func() (llm.ChatResponse, error) {
+			return llm.ChatResponse{}, llm.NewAPIError(&httpclient.StatusError{StatusCode: http.StatusBadRequest, Body: "Unsupported parameter: 'max_tokens'"}, "m")
+		}, 2, ""},
+		{"a smaller window than configured", 10_000, thinkingUsedItUp, 4, ""}, // 30k, 15k, 7.5k, 7.5k without a limit
+		{"too small for anything", 100, thinkingUsedItUp, 5, "prompt is too long"},
+		{"another failure is final", 1 << 20, func() (llm.ChatResponse, error) { return llm.ChatResponse{}, errors.New("no route") }, 1, "no route"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := &pickyClient{maxBytes: tc.maxBytes, onLimit: tc.onLimit}
+			provider := &fakeCompactionProvider{client: client, spec: config.ModelSpec{Model: "m", ContextWindow: 200_000}}
+			out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), history, provider)
+			if len(client.reqs) != tc.requests {
+				t.Errorf("%d requests, want %d", len(client.reqs), tc.requests)
+			}
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Errorf("err = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(out[0].Content, "port the parser") {
+				t.Fatalf("ForceCompact = (%+v, %v)", out, err)
+			}
+			if last := client.reqs[len(client.reqs)-1].Messages[1].Content; !strings.Contains(last, "msg-29") {
+				t.Error("the newest messages are missing in the transcript")
+			}
+		})
+	}
 }
 
 func assertCompactCommandKeepsHistory(t *testing.T, provider agent.CompactionModelProvider) {
@@ -631,8 +709,9 @@ func assertAutomaticCompactionOnlyPrunes(t *testing.T, reply, finish string) {
 	if !strings.Contains(action.Summary, "pruned 1 old") || !strings.Contains(action.Summary, "\n[context: could not compact the conversation: the compact model returned no complete summary") {
 		t.Errorf("summary = %q, want both notices", action.Summary)
 	}
-	if _, again, err := bt.MaybeMaintain(context.Background(), snap, out, 10000, provider); err != nil || len(client.reqs) != 1 || again.Summary != "" {
-		t.Fatalf("compactor asked %d times (err %v, %q), want once", len(client.reqs), err, again.Summary)
+	asked := len(client.reqs)
+	if _, again, err := bt.MaybeMaintain(context.Background(), snap, out, 10000, provider); err != nil || len(client.reqs) != asked || again.Summary != "" {
+		t.Fatalf("compactor asked %d more times (err %v, %q)", len(client.reqs)-asked, err, again.Summary)
 	}
 	bare := []llm.Message{history[0], history[3], history[4]} // nothing to prune
 	alone := agent.NewBudgetTracker()
@@ -711,5 +790,87 @@ func TestEstimateCountsProviderState(t *testing.T) {
 	}
 	if got, want := estimate(4000, 400), estimate(4000, 0); got != want {
 		t.Errorf("with more reasoning than state: %d tokens, want %d", got, want)
+	}
+}
+
+// What the provider says about the length counts more than what kode counted.
+func TestARequestThatIsTooLongIsShortenedAndSentAgain(t *testing.T) {
+	t.Parallel()
+	question := llm.Message{Role: llm.RoleUser, Content: "port the parser " + strings.Repeat("x", 4000)}
+	answer := llm.Message{Role: llm.RoleAssistant, Content: "ported"}
+	for _, tc := range []struct {
+		name    string
+		history []llm.Message
+		steps   []scriptedStep
+		answer  string // or the error
+		last    string // in the last request
+		actions int
+	}{
+		{
+			"compacted", []llm.Message{question, answer},
+			[]scriptedStep{{err: tooLongError()}, textResp("## Goal\n- the parser is ported"), textResp("tested")},
+			"tested", "the parser is ported", 1,
+		},
+		{
+			"still too long", []llm.Message{question, answer},
+			[]scriptedStep{{err: tooLongError()}, textResp("## Goal\n- the parser is ported"), {err: tooLongError()}},
+			"too long for main-model: /compact it", "the parser is ported", 1,
+		},
+		{
+			"nothing to leave out", nil, []scriptedStep{{err: tooLongError()}},
+			"API 400: prompt is too long: 208310 tokens > 200000 maximum (the conversation is too long for main-model: /compact it", "test it", 0,
+		},
+		{
+			"another refusal", []llm.Message{question, answer},
+			[]scriptedStep{{err: llm.NewAPIError(&httpclient.StatusError{StatusCode: http.StatusBadRequest, Body: "no such tool"}, "m")}},
+			"API 400: no such tool", "test it", 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := &scriptedLoopClient{steps: tc.steps}
+			sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Sys"}, InitialHistory: tc.history})
+			if err != nil {
+				t.Fatal(err)
+			}
+			loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 1_000_000)})
+			var actions []agent.BudgetAction
+			outcome, err := loop.RunTurn(context.Background(), "test it", agent.TurnHooks{OnBudgetAction: func(a agent.BudgetAction) { actions = append(actions, a) }})
+			got := outcome.FinalMessage.Content
+			if err != nil {
+				got = err.Error()
+			}
+			if !strings.Contains(got, tc.answer) || len(client.steps) != 0 || len(actions) != tc.actions {
+				t.Errorf("got %q after %d requests with %+v, want %q", got, len(client.reqs), actions, tc.answer)
+			}
+			if sent := fmt.Sprint(client.reqs[len(client.reqs)-1].Messages); !strings.Contains(sent, tc.last) {
+				t.Errorf("the last request lacks %q", tc.last)
+			}
+		})
+	}
+}
+
+// A compaction that failed at the threshold is not tried again at every step,
+// but it is when the provider refuses the request.
+func TestAFailedCompactionIsTriedAgainWhenTheRequestIsTooLong(t *testing.T) {
+	t.Parallel()
+	first := textResp("ported " + strings.Repeat("x", 4000))
+	first.resp.Usage, first.resp.HasUsage = llm.TokenUsage{InputTokens: 8500}, true
+	client := &scriptedLoopClient{steps: []scriptedStep{
+		first,
+		textResp(""), {err: tooLongError()}, textResp("## Goal\n- the parser is ported"), textResp("tested"),
+	}}
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Sys"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 10_000)})
+	for _, prompt := range []string{"port the parser", "test it"} {
+		if _, err := loop.RunTurn(context.Background(), prompt, agent.TurnHooks{}); err != nil {
+			t.Fatalf("%q: %v", prompt, err)
+		}
+	}
+	if last := client.reqs[len(client.reqs)-1].Messages; len(client.steps) != 0 || !strings.Contains(last[1].Content, "the parser is ported") {
+		t.Errorf("%d steps left, last request %+v", len(client.steps), last)
 	}
 }

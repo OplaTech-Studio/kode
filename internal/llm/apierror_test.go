@@ -83,3 +83,30 @@ func TestModelUnavailableOnlyForModelErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestIsTooLong(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{400, `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 208310 tokens > 200000 maximum"}}`, true},
+		{400, `{"error":{"message":"Your input exceeds the context window of this model.","code":"context_length_exceeded"}}`, true},
+		{400, `{"error":{"message":"This model's maximum context length is 8192 tokens. However, you requested 9000 tokens"}}`, true},
+		{400, `{"error":{"code":400,"message":"The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).","status":"INVALID_ARGUMENT"}}`, true},
+		{400, `{"message":"Input is too long for requested model."}`, true},
+		{400, `{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it"}}`, true},
+		{413, `{"error":{"message":"Prompt is too long"}}`, true},
+		{400, `{"error":{"message":"messages.1: tool_use ids must be unique"}}`, false},
+		{413, `<html>Request Entity Too Large</html>`, false},
+		{429, `{"error":{"message":"prompt is too long for your quota"}}`, false},
+	} {
+		if got := llm.IsTooLong(llm.NewAPIError(&httpclient.StatusError{StatusCode: tc.status, Body: tc.body}, "m")); got != tc.want {
+			t.Errorf("IsTooLong(%d %s) = %v", tc.status, tc.body, got)
+		}
+	}
+	if llm.IsTooLong(nil) {
+		t.Error("no error is not too long")
+	}
+}

@@ -948,19 +948,8 @@ func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history
 	if err != nil {
 		return llm.ChatResponse{}, spec, history, err
 	}
-	if !l.session.disableAutoBudget {
-		maintained, action, err := l.session.budget.maybeMaintain(ctx, prefix, history, spec.ContextWindow, l.router, l.lifecycle)
-		if err != nil {
-			return llm.ChatResponse{}, spec, history, err
-		}
-		history = maintained
-		if action.Kind != BudgetActionNone {
-			// The rewritten history may have lost earlier <subdir_rules> blocks.
-			l.session.rules.reset()
-		}
-		if action.Summary != "" && hooks.OnBudgetAction != nil {
-			hooks.OnBudgetAction(action)
-		}
+	if history, _, err = l.shrink(ctx, prefix, history, spec, hooks); err != nil {
+		return llm.ChatResponse{}, spec, history, err
 	}
 	if hooks.OnStepStart != nil {
 		hooks.OnStepStart(step)
@@ -970,7 +959,37 @@ func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history
 	if err != nil && failedOver(l.router, l.resolveModel, spec, err, hasImages(req.Messages)) {
 		return l.ask(ctx, step, prefix, history, hooks)
 	}
+	if llm.IsTooLong(err) {
+		// The window of the model is smaller than the config says, or kode
+		// counted too few tokens.
+		l.session.budget.overflowed(len(history), spec.ContextWindow)
+		shorter, shrunk, shrinkErr := l.shrink(ctx, prefix, history, spec, hooks)
+		if shrunk && shrinkErr == nil {
+			return l.ask(ctx, step, prefix, shorter, hooks)
+		}
+		err = fmt.Errorf("%w (the conversation is too long for %s: /compact it, /clear it, or switch to a model with a larger context window)", err, spec.Model)
+	}
 	return resp, spec, history, err
+}
+
+// shrink makes a history shorter that has outgrown the context window of spec.
+func (l *Loop) shrink(ctx context.Context, prefix PrefixSnapshot, history []llm.Message, spec config.ModelSpec, hooks TurnHooks) (_ []llm.Message, shrunk bool, err error) {
+	if l.session.disableAutoBudget {
+		return history, false, nil
+	}
+	shorter, action, err := l.session.budget.maybeMaintain(ctx, prefix, history, spec.ContextWindow, l.router, l.lifecycle)
+	if err != nil {
+		return history, false, err
+	}
+	shrunk = action.Kind != BudgetActionNone
+	if shrunk {
+		// The rewritten history may have lost earlier <subdir_rules> blocks.
+		l.session.rules.reset()
+	}
+	if action.Summary != "" && hooks.OnBudgetAction != nil {
+		hooks.OnBudgetAction(action)
+	}
+	return shorter, shrunk, nil
 }
 
 func (l *Loop) resolveModel() (llm.Client, config.ModelSpec, error) {

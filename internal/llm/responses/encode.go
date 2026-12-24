@@ -12,7 +12,11 @@ import (
 const (
 	// The API refuses a smaller max_output_tokens and a longer call_id.
 	minOutputTokens = 16
-	maxCallIDBytes  = 64
+	// reasoningRoom is added to a limit on the answer, which covers the reasoning
+	// too: https://developers.openai.com/api/docs/guides/reasoning asks to
+	// reserve that much.
+	reasoningRoom  = 25_000
+	maxCallIDBytes = 64
 
 	// toolNamespace groups the tools where a plain function is refused.
 	toolNamespace = "kode"
@@ -102,6 +106,9 @@ func (c *Client) wireRequest(req llm.ChatRequest) wireRequest {
 	}
 	if req.MaxTokens > 0 {
 		wire.MaxOutputTokens = max(req.MaxTokens, minOutputTokens)
+		if c.wantsExtras(req.Model) {
+			wire.MaxOutputTokens += reasoningRoom
+		}
 	}
 	if c.subscriptionToken != nil {
 		wire.Temperature, wire.MaxOutputTokens = nil, 0

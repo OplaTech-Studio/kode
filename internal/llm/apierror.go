@@ -2,8 +2,10 @@ package llm
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -38,6 +40,16 @@ func (e *APIError) Error() string {
 }
 
 func (e *APIError) Unwrap() error { return e.Status }
+
+// tooLong matches how the providers say that a request exceeds the context
+// window of the model. Each has its own words, and few have a code for it.
+var tooLong = regexp.MustCompile(`(?i)(?:prompt|input) is too long|context_length_exceeded|context (?:length|window|size)|input token count`)
+
+// IsTooLong reports whether a provider refused a request for its length.
+func IsTooLong(err error) bool {
+	api, ok := errors.AsType[*APIError](err)
+	return ok && (api.StatusCode == http.StatusBadRequest || api.StatusCode == http.StatusRequestEntityTooLarge) && tooLong.MatchString(api.Status.Body)
+}
 
 // NewAPIError builds an APIError from a non-2xx status and its body for a
 // request that named model.

@@ -140,9 +140,9 @@ func TestRequestBytes(t *testing.T) {
 		opts responses.Options
 		want string
 	}{
-		{"plain", responses.Options{}, options + `"temperature":0.2,"max_output_tokens":16,"tools":[` + wireFunctions + `],"input":[` +
+		{"plain", responses.Options{}, options + `"temperature":0.2,"max_output_tokens":25016,"tools":[` + wireFunctions + `],"input":[` +
 			`{"type":"message","role":"developer","content":"You are kode."},` + wireHistory("")},
-		{"cache breakpoint", responses.Options{CacheMode: llm.CacheModeEphemeralBlocks}, options + `"temperature":0.2,"max_output_tokens":16,"tools":[` + wireFunctions + `],"input":[` +
+		{"cache breakpoint", responses.Options{CacheMode: llm.CacheModeEphemeralBlocks}, options + `"temperature":0.2,"max_output_tokens":25016,"tools":[` + wireFunctions + `],"input":[` +
 			`{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are kode.","prompt_cache_breakpoint":{"mode":"explicit"}}]},` + wireHistory("")},
 		{"subscription", responses.Options{SubscriptionToken: fixedToken}, options +
 			`"tools":[{"type":"namespace","name":"kode","description":"The tools of kode, a coding agent.","tools":[` + wireFunctions + `]}],"input":[` +
