@@ -206,8 +206,9 @@ type ModelSpec struct {
 	Fallbacks []string `yaml:"fallbacks"`
 }
 
-// ReasoningEfforts are the reasoning_effort values kode sends.
-var ReasoningEfforts = []string{"minimal", "low", "medium", "high"}
+// ReasoningEfforts are the reasoning_effort values kode sends. Those above high
+// are known to few models.
+var ReasoningEfforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
 
 // FindChoice returns the configured choice named model (any case).
 func (m ModelsConfig) FindChoice(model string) (ModelSpec, bool) {

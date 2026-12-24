@@ -29,6 +29,8 @@ type wireModel struct {
 			Low    support `json:"low"`
 			Medium support `json:"medium"`
 			High   support `json:"high"`
+			XHigh  support `json:"xhigh"`
+			Max    support `json:"max"`
 		} `json:"effort"`
 		Thinking struct {
 			Types struct {
@@ -79,8 +81,9 @@ func (m wireModel) info() llm.ModelInfo {
 	for _, level := range []struct {
 		name string
 		support
-	}{{"low", effort.Low}, {"medium", effort.Medium}, {"high", effort.High}} {
-		if level.Supported || budget {
+		budget bool
+	}{{"low", effort.Low, budget}, {"medium", effort.Medium, budget}, {"high", effort.High, budget}, {"xhigh", effort.XHigh, false}, {"max", effort.Max, false}} {
+		if level.Supported || level.budget {
 			info.Efforts = append(info.Efforts, level.name)
 		}
 	}

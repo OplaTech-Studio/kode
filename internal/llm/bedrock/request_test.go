@@ -193,6 +193,8 @@ func TestSettingsOfEachFamily(t *testing.T) {
 		{"Nova 1", "amazon.nova-pro-v1:0", "high", 0, nil, ``},
 		{"gpt-oss", "openai.gpt-oss-120b-1:0", "medium", 0, &half, `"inferenceConfig":{"temperature":0.5},"additionalModelRequestFields":{"reasoning_effort":"medium"}`},
 		{"GLM", "zai.glm-5.4", "high", 0, nil, `"additionalModelRequestFields":{"reasoning_effort":"high"}`},
+		{"GLM knows nothing above high", "zai.glm-5.4", "max", 0, nil, `"additionalModelRequestFields":{"reasoning_effort":"high"}`},
+		{"Claude at its most", "anthropic.claude-opus-4-7", "max", 0, nil, `"inferenceConfig":{"maxTokens":32000},"additionalModelRequestFields":{` + thinking + `,"output_config":{"effort":"max"}}`},
 		{"a hidden family", "arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/abc", "high", 0, nil, ``},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

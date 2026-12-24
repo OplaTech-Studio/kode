@@ -309,7 +309,7 @@ func TestListModels(t *testing.T) {
 	if got[0].ID != "amazon.nova-micro-v1:0" || got[0].Vision || !got[0].VisionKnown || got[0].Efforts != nil {
 		t.Errorf("model = %+v", got[0])
 	}
-	if got[1].ID != "us.anthropic.claude-opus-5-6" || !got[1].Vision || !slices.Equal(got[1].Efforts, config.ReasoningEfforts) {
+	if got[1].ID != "us.anthropic.claude-opus-5-6" || !got[1].Vision || !slices.Equal(got[1].Efforts, []string{"low", "medium", "high", "xhigh", "max"}) {
 		t.Errorf("profile = %+v", got[1])
 	}
 	gateway := newTestClient(t, nil, nil)

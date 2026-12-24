@@ -1,9 +1,11 @@
 package gemini
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -121,17 +123,32 @@ func isGemini25(model string) bool { return strings.HasPrefix(model, "gemini-2.5
 func thinking(model, effort string) *thinkingConfig {
 	switch {
 	case isGemini25(model):
-		return &thinkingConfig{IncludeThoughts: true, Budget: thinkingBudgets[effort]}
+		return &thinkingConfig{IncludeThoughts: true, Budget: budget(effort)}
 	case effort != "" || strings.HasPrefix(model, "gemini-"):
 		return &thinkingConfig{IncludeThoughts: true, Level: level(model, effort)}
 	}
 	return nil
 }
 
+func budget(effort string) int {
+	if effort == "" {
+		return 0
+	}
+	return cmp.Or(thinkingBudgets[effort], thinkingBudgets["high"])
+}
+
+// highest finds the models that know a level above high.
+var highest = regexp.MustCompile(`gemini-(?:4-neon|4-hydrogen|helium)`)
+
 // level is the effort, or the next one that the model takes:
 // https://ai.google.dev/gemini-api/docs/thinking#thinking-levels.
 func level(model, effort string) string {
 	switch {
+	case effort == "xhigh" || effort == "max":
+		effort = "high"
+		if highest.MatchString(model) {
+			effort = "xhigh"
+		}
 	case effort == "minimal" && (strings.HasPrefix(model, "gemini-4-") || strings.HasPrefix(model, "gemini-3.8-") || strings.Contains(model, "-pro-")):
 		effort = "low"
 	case effort == "medium" && strings.HasPrefix(model, "gemini-3-pro-"):

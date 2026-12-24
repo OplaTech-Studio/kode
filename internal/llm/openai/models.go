@@ -122,14 +122,14 @@ func visionOf(raw json.RawMessage) (vision, known bool) {
 	return slices.Contains(arch.InputModalities, "image"), true
 }
 
-// effortsOf offers every reasoning level when the provider says the model
+// effortsOf offers the common reasoning levels when the provider says the model
 // takes the reasoning_effort parameter.
 func effortsOf(raw json.RawMessage) []string {
 	var params []string
 	if json.Unmarshal(raw, &params) != nil || !slices.Contains(params, "reasoning_effort") {
 		return nil
 	}
-	return slices.Clone(config.ReasoningEfforts)
+	return []string{"minimal", "low", "medium", "high"}
 }
 
 // number reads a JSON number or a numeric string; NaN and infinities are not numbers.

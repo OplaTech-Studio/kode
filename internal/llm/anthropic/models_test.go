@@ -46,9 +46,9 @@ func TestListModelsReadsAllPages(t *testing.T) {
 	}
 	want := []llm.ModelInfo{
 		{ID: "claude-a"},
-		{ID: "claude-b", Efforts: []string{"low", "medium"}},
+		{ID: "claude-b", Efforts: []string{"low", "medium", "max"}},
 		{ID: "claude-haiku-4-5-20251001", ContextWindow: 200_000, VisionKnown: true, Efforts: []string{"low", "medium", "high"}},
-		{ID: "claude-opus-5-6", ContextWindow: 1_000_000, Vision: true, VisionKnown: true, Efforts: []string{"low", "medium", "high"}},
+		{ID: "claude-opus-5-6", ContextWindow: 1_000_000, Vision: true, VisionKnown: true, Efforts: []string{"low", "medium", "high", "max"}},
 	}
 	if !reflect.DeepEqual(got, want) || requests != 2 {
 		t.Errorf("after %d requests:\n got %+v\nwant %+v", requests, got, want)

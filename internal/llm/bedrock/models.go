@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/anthropic"
 )
@@ -37,6 +36,9 @@ func settings(req llm.ChatRequest) (inferenceConfig, map[string]any) {
 	}
 	if version := anthropic.ClaudeVersion(model); isClaude(model) && version >= 400 {
 		return claudeSettings(version, limits, effort)
+	}
+	if effort == "xhigh" || effort == "max" { // known to Claude only, and to one GLM
+		effort = "high"
 	}
 	switch {
 	case effort == "":
@@ -130,7 +132,10 @@ func (c *Client) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 	add := func(id string, vision bool) {
 		info := llm.ModelInfo{ID: id, Vision: vision, VisionKnown: true}
 		if _, extra := settings(llm.ChatRequest{Model: id, ReasoningEffort: "high"}); extra != nil {
-			info.Efforts = config.ReasoningEfforts
+			info.Efforts = []string{"low", "medium", "high"}
+			if isClaude(id) && anthropic.ClaudeVersion(id) >= 407 {
+				info.Efforts = append(info.Efforts, "xhigh", "max")
+			}
 		}
 		infos = append(infos, info)
 	}

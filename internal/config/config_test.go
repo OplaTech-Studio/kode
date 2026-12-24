@@ -778,7 +778,7 @@ func TestModelChoicesAndReasoningLevelsAreValidated(t *testing.T) {
 models:
   main: {model: gpt-5, context_window: 400000, reasoning_effort: medium}
   choices:
-    - {model: gpt-5, context_window: 400000, reasoning_effort: medium, efforts: [low, medium, high]}
+    - {model: gpt-5, context_window: 400000, reasoning_effort: medium, efforts: [low, medium, high, xhigh, max]}
     - {model: gpt-4.1, context_window: 1000000}
 `
 	if err := load(t, good); err != nil {
