@@ -207,15 +207,18 @@ func (r *repl) finishCommand(ctx context.Context, line string, res slash.Result,
 func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 	defer r.app.Files.Invalidate()
 	defer quietStatusKey(r.tty)()
+	r.editor.DropSuggestion()
 	r.blocks.reset()
 	if n := r.artifacts.deliverComments(ctx); n > 0 {
 		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
 	}
-	if executeInteractiveChatTurn(ctx, r.app, r.session, r.active, r.loop, r.renderer, r.activity, r.blocks, r.ctxWarn, prompt, images, r.editor.TakeSendNow, r.opts.InterruptCh) {
-		r.renderer.BlankLine()
-	} else {
+	outcome, ok := executeInteractiveChatTurn(ctx, r.app, r.session, r.active, r.loop, r.renderer, r.activity, r.blocks, r.ctxWarn, prompt, images, r.editor.TakeSendNow, r.opts.InterruptCh)
+	if !ok {
 		r.loopCmd.turnFailed()
+		return
 	}
+	r.renderer.BlankLine()
+	r.suggest.afterTurn(ctx, outcome)
 }
 
 // quietStatusKey keeps ctrl+t for the next prompt and returns what undoes that.
@@ -269,6 +272,19 @@ type tuiSwitch struct {
 	label   func(name, args string) string
 }
 
+// setting is the row of /config for it.
+func (t *tuiSwitch) setting() slash.Setting {
+	return slash.Setting{
+		Key: "tui", Label: "Renderer",
+		Choices: []slash.SettingChoice{
+			{Value: config.TUIFullscreen, Does: "input pinned at the bottom, mouse wheel scrolling"},
+			{Value: config.TUIClassic, Does: "inline, with the terminal's own scrollback"},
+		},
+		Value: t.Renderer,
+		Set:   t.SetRenderer,
+	}
+}
+
 func (t *tuiSwitch) Renderer() string {
 	if t.screen.Active() {
 		return config.TUIFullscreen
@@ -298,20 +314,23 @@ func (t *tuiSwitch) SetRenderer(_ context.Context, name string) (string, error) 
 		}
 	}
 	path := ui.ShortenPath(t.cfgPath, t.homeDir, 0)
-	msg := "renderer: " + name
 	saved, err := config.SaveTUI(t.cfgPath, name)
-	switch {
-	case err != nil:
-		msg += " for this session; not saved: " + err.Error()
-	case !saved:
-		msg += " for this session; add ui.tui: " + name + " to " + path + " to keep it"
-	default:
-		msg += ", saved as ui.tui in " + path
-	}
+	msg := "renderer: " + name + savedNote("ui.tui", name, path, saved, err)
 	if t.envVar != "" {
 		msg += "\n" + t.envVar + " is set and decides the renderer at startup"
 	}
 	return msg, nil
+}
+
+// savedNote says after a changed setting whether it is kept.
+func savedNote(key, value, path string, saved bool, err error) string {
+	switch {
+	case err != nil:
+		return " for this session; not saved: " + err.Error()
+	case !saved:
+		return " for this session; add " + key + ": " + value + " to " + path + " to keep it"
+	}
+	return ", saved as " + key + " in " + path
 }
 
 // Kinds of blocks a turn prints, for turnBlocks.
@@ -381,7 +400,7 @@ func executeInteractiveChatTurn(
 	// turn; nil sends none.
 	sendNow func() []ui.SentNow,
 	interruptCh <-chan os.Signal,
-) (endBlank bool) {
+) (outcome agent.TurnOutcome, ok bool) {
 	turnCtx, stopTurn := withInterruptCancel(ctx, interruptCh)
 	defer stopTurn()
 
@@ -478,10 +497,10 @@ func executeInteractiveChatTurn(
 	if err != nil {
 		if (errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted)) && ctx.Err() == nil {
 			renderer.Interrupted()
-			return false
+			return outcome, false
 		}
 		renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
-		return false
+		return outcome, false
 	}
 
 	if outcome.Notice != "" {
@@ -497,7 +516,7 @@ func executeInteractiveChatTurn(
 			renderer.Info(msg)
 		}
 	}
-	return true
+	return outcome, true
 }
 
 // contextWarningPercent is where a warning precedes the budget thresholds.

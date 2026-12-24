@@ -564,13 +564,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/config:applyEnvOverrides",
-      "value": 33,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/config:filterOwnSecrets",
       "value": 35,
       "reason": "existing debt when the quality gates were added",
@@ -1587,7 +1580,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 3136,
+      "value": 3125,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

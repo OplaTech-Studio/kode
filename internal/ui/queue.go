@@ -277,6 +277,8 @@ func (s *editSession) placeholderText() string {
 		return bashPlaceholder
 	case s.background && slices.ContainsFunc(s.editor.queue, func(q queuedLine) bool { return !q.eof }):
 		return editQueuedHint
+	case s.editor.suggested.text != "":
+		return s.editor.suggested.text
 	case s.editor.placeholder != nil:
 		return s.editor.placeholder()
 	}
@@ -371,4 +373,21 @@ func (s *editSession) park() {
 	}
 	s.abandonLocked()
 	s.editor.draft = s
+}
+
+// RefreshFooter redraws the active editor prompt when footer metadata such as
+// the running background-process count changes while the input box is open.
+func (e *Editor) RefreshFooter() {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.redrawActiveLocked()
+}
+
+func (e *Editor) redrawActiveLocked() {
+	if st := e.active; st != nil && !st.done {
+		st.redrawLocked(true)
+	}
 }

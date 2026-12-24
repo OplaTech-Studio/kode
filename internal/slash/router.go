@@ -114,6 +114,8 @@ type CommandSpec struct {
 	Description string
 	// Project marks a skill loaded from the repository.
 	Project bool
+	// InConfig leaves a command out of the lists, as /config does the same.
+	InConfig bool
 }
 
 // Result reports whether an input line was handled as a slash command and any text to render
@@ -180,6 +182,8 @@ type Options struct {
 	Reload func() (config.Config, error)
 	// TUI switches the renderer; nil when output is not a terminal.
 	TUI TUIController
+	// Settings are what /config shows; none without a terminal.
+	Settings []Setting
 	// MemoryGraph reads the temporal memory graph for /memory; nil when it
 	// is off.
 	MemoryGraph memory.GraphReader
@@ -426,10 +430,25 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[tools|reconnect|enable|disable|trust|untrust|login|logout]",
 		Description: "show, trust, reconnect or toggle MCP servers",
 	}, r.handleMCP)
+	r.registerSettings()
+	r.register(CommandSpec{
+		Name:        "quit",
+		Description: "exit kode (also /exit)",
+	}, nil)
+}
+
+// registerSettings adds the commands that change config.yaml.
+func (r *Router) registerSettings() {
+	r.register(CommandSpec{
+		Name:        "config",
+		ArgHint:     "[key=value]",
+		Description: "change settings: the renderer, suggested messages",
+	}, r.handleConfig)
 	r.register(CommandSpec{
 		Name:        "tui",
 		ArgHint:     "[fullscreen|classic]",
 		Description: "show or switch the renderer",
+		InConfig:    true,
 	}, r.handleTUI)
 	r.register(CommandSpec{
 		Name:        "provider",
@@ -439,10 +458,6 @@ func (r *Router) registerBuiltins() {
 		Name:        "setup",
 		Description: "set up the default provider; /provider adds more",
 	}, r.handleSetup)
-	r.register(CommandSpec{
-		Name:        "quit",
-		Description: "exit kode (also /exit)",
-	}, nil)
 }
 
 func (r *Router) register(spec CommandSpec, fn handlerFunc) {
@@ -462,7 +477,9 @@ func (r *Router) Commands() []CommandSpec {
 	}
 	out := make([]CommandSpec, 0, len(r.commands)+len(skillSpecs))
 	for _, entry := range r.commands {
-		out = append(out, entry.spec)
+		if !entry.spec.InConfig {
+			out = append(out, entry.spec)
+		}
 	}
 	for _, sk := range skillSpecs {
 		if _, collision := r.commands[sk.Name]; collision {

@@ -46,6 +46,7 @@ type repl struct {
 	changes   *changesUI
 	loopCmd   *promptLoop
 	rewind    *rewindUI
+	suggest   *suggester
 	router    *slash.Router // nil until every part it needs is there
 
 	ctxWarn        *contextWarning
@@ -305,6 +306,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
 	}
 	r.rewind = &rewindUI{app: instance, prompter: r.prompter, session: r.session, active: r.active, onConversationRewound: r.showRewound}
+	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal(), mode: instance.Config.UI.PromptSuggestions}
 	if r.tui != nil {
 		r.tui.history, r.tui.label = r.session.History, instance.toolCallLabel
 	}
@@ -377,6 +379,7 @@ func (r *repl) newRouter() *slash.Router {
 		OpenSignIn:   instance.openSignIn,
 		Reload:       func() (config.Config, error) { return instance.reloadProviders(r.opts) },
 		TUI:          tui,
+		Settings:     r.settings(),
 		MemoryGraph:  instance.memoryGraphReader(),
 		MemoryKey:    instance.memoryRepoKey,
 		GraphView:    r.prompter,
@@ -386,6 +389,14 @@ func (r *repl) newRouter() *slash.Router {
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command,
 		},
 	})
+}
+
+// settings are the rows of /config.
+func (r *repl) settings() []slash.Setting {
+	if r.tui == nil {
+		return nil
+	}
+	return []slash.Setting{r.tui.setting(), r.suggest.setting()}
 }
 
 // setUpAgain is /setup.

@@ -157,14 +157,15 @@ git diff | kode -p "review this"   # piped text is attached as data
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/diff`, `/loop`, `/worktrees`, `/resume`, `/rename`, `/fork`, `/export`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/tui`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/bashes`, `/diff`, `/loop`, `/worktrees`, `/resume`, `/rename`, `/fork`, `/export`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/config`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 
 ### Terminal UI
 
 - Fullscreen renderer by default: alternate screen, input pinned at the bottom, wheel and PgUp scrolling, a "Jump to bottom" or "N new messages" pill while you read back, drag to select and copy.
-- Classic inline renderer that uses your terminal's own scrollback: `/tui classic`, or `KODE_NO_FLICKER=0` for one run.
+- Classic inline renderer that uses your terminal's own scrollback: `/config`, or `KODE_NO_FLICKER=0` for one run.
+- Suggested messages: after a turn the empty input box offers what you will likely send next, and `tab` or `→` takes it. Each is a request with the whole conversation, so by default kode asks only while the provider's prompt cache makes that cheap; never in plan mode, during `/loop` or with `-p`. `/config`, `ui.prompt_suggestions: off` or `KODE_PROMPT_SUGGESTIONS=false` turns them off, `on` asks after every turn.
 - Live task checklist (`todo_write`) persisted with the session: pinned above the input box during a turn in fullscreen (`ctrl+t` to toggle), printed on change in classic.
 - Streaming markdown: headings, lists, tables, fenced code with highlighting, diffs.
 - Inline images in kitty-protocol terminals and iTerm2, and OSC 8 hyperlinks where the terminal supports them.
@@ -365,6 +366,7 @@ Environment overrides:
 | `KODE_PERMISSION_MODE` | starting mode: `default`, `acceptEdits`, `auto` or `plan` |
 | `KODE_NO_FLICKER` | `1` fullscreen, `0` classic renderer |
 | `KODE_DISABLE_ALTERNATE_SCREEN` | `1` forces the classic renderer |
+| `KODE_PROMPT_SUGGESTIONS` | `false` never suggests your next message, `true` after every turn |
 | `KODE_IMAGES` | inline image protocol: `kitty`, `iterm2` or `none` |
 | `KODE_HYPERLINKS` | `1` or `0`: OSC 8 links on or off |
 | `KODE_HOME` | state directory instead of `~/.kode` |

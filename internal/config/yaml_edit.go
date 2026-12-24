@@ -18,12 +18,24 @@ func SaveTUI(path, tui string) (saved bool, err error) {
 	if tui != TUIFullscreen && tui != TUIClassic {
 		return false, fmt.Errorf("ui.tui %q: want fullscreen or classic", tui)
 	}
-	return editConfigRoot(path, "setting ui.tui", func(root *yaml.Node, _ Config) error {
+	return saveUISetting(path, "tui", tui)
+}
+
+// SavePromptSuggestions sets ui.prompt_suggestions like SaveTUI does ui.tui.
+func SavePromptSuggestions(path, mode string) (saved bool, err error) {
+	if mode, err = suggestionsMode(mode); err != nil {
+		return false, err
+	}
+	return saveUISetting(path, "prompt_suggestions", mode)
+}
+
+func saveUISetting(path, key, value string) (saved bool, err error) {
+	return editConfigRoot(path, "setting ui."+key, func(root *yaml.Node, _ Config) error {
 		ui, err := mappingSection(root, "ui", path)
 		if err != nil {
 			return err
 		}
-		setScalar(ui, "tui", "!!str", tui)
+		setScalar(ui, key, "!!str", value)
 		return nil
 	}, nil)
 }

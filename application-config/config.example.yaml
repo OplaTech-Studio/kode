@@ -178,9 +178,15 @@ tools:
 ui:
   # Renderer of an interactive session on a terminal: fullscreen (alternate
   # screen, mouse wheel scrolling, input pinned at the bottom) or classic
-  # (inline, the terminal's own scrollback). /tui switches and saves it;
+  # (inline, the terminal's own scrollback). /config switches and saves it;
   # KODE_NO_FLICKER=1/0 and KODE_DISABLE_ALTERNATE_SCREEN=1 override it.
   tui: "fullscreen"
+  # Offers your likely next message, dim in the empty input box, after a turn:
+  # tab or the right arrow takes it, typing drops it. Each one is a request with
+  # the whole conversation, so auto asks only while the provider reads it from
+  # its prompt cache. on asks after every turn, off never. /config switches and
+  # saves it; KODE_PROMPT_SUGGESTIONS=false or true overrides it.
+  prompt_suggestions: "auto" # auto | on | off
 
 memory:
   # Search memory with the first message of a session and add the matching

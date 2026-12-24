@@ -109,7 +109,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "/", Does: "commands and skills"},
 	{Keys: "@", Does: "mention files and directories (@file.go#L10-20 for line ranges)"},
 	{Keys: "!", Does: "bash mode (run a shell command)"},
-	{Keys: "tab", Does: "complete the highlighted command"},
+	{Keys: "tab", Does: "complete the highlighted command, or use the suggested message (→ does too)"},
 	{Keys: "enter", Does: "send, or run the highlighted command"},
 	{Keys: "shift+enter / alt+enter", Does: "new line"},
 	{Keys: "\\ then enter", Does: "new line in any terminal, tmux included"},
@@ -352,6 +352,7 @@ type Editor struct {
 	queueSeq   int // number of the last message queued
 	active     *editSession
 	lastPrompt string
+	suggested  suggestion
 }
 
 // attachedImage is an image in the current edit and its "[Image #N]" placeholder.
@@ -750,19 +751,6 @@ func (e *Editor) draftLocked() *editSession {
 
 // redrawActive draws the input box on screen again, after a resize.
 func (e *Editor) redrawActive() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if st := e.active; st != nil && !st.done {
-		st.redrawLocked(true)
-	}
-}
-
-// RefreshFooter redraws the active editor prompt when footer metadata such as
-// the running background-process count changes while the input box is open.
-func (e *Editor) RefreshFooter() {
-	if e == nil {
-		return
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if st := e.active; st != nil && !st.done {
@@ -1758,15 +1746,15 @@ type editSession struct {
 }
 
 func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, err error) {
-	if s.editor.pet != nil {
-		s.editor.pet.keyPressed()
+	s.editor.pet.keyPressed()
+	if s.suggestionKeyLocked(ev) {
+		return false, "", nil
 	}
 	if ev.kind != keyEscape {
 		s.lastEmptyEsc = time.Time{}
 	}
 	s.notice = ""
 	if s.search != nil || (ev.kind == keyCtrlR && !s.transient) {
-		s.lastEmptyEsc = time.Time{}
 		if done := s.handleSearchKey(ev); done {
 			return false, "", nil
 		}
@@ -2290,6 +2278,7 @@ type historySearch struct {
 // false means the search ended and the key goes on to the editor as usual
 // (an arrow key, say, edits the accepted match).
 func (s *editSession) handleSearchKey(ev inputEvent) bool {
+	s.lastEmptyEsc = time.Time{}
 	hist := s.editor.history
 	if s.search == nil {
 		if s.taken.seq != 0 {

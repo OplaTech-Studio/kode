@@ -1125,3 +1125,36 @@ func TestDotEnvEmptyValueWithACommentIsNoKey(t *testing.T) {
 		t.Errorf("APIKey = %q, want none", got)
 	}
 }
+
+func TestPromptSuggestionsSetting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ yaml, env, want, from string }{
+		{"", "", "auto", ""},
+		{"ui: {prompt_suggestions: off}", "", "off", ""},
+		{"ui: {prompt_suggestions: false}", "", "off", ""},
+		{"ui: {prompt_suggestions: \"on\"}", "", "on", ""},
+		{"ui: {prompt_suggestions: on}", "false", "off", "KODE_PROMPT_SUGGESTIONS"},
+		{"ui: {prompt_suggestions: off}", "true", "on", "KODE_PROMPT_SUGGESTIONS"},
+		{"ui: {prompt_suggestions: sometimes}", "", "", ""},
+	} {
+		t.Run(tc.yaml+" env "+tc.env, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.yaml+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(k string) (string, bool) {
+				return tc.env, k == "KODE_PROMPT_SUGGESTIONS" && tc.env != ""
+			}))
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "want auto, on or off") {
+					t.Errorf("err = %v", err)
+				}
+				return
+			}
+			if err != nil || cfg.UI.PromptSuggestions != tc.want || cfg.UI.SuggestionsEnv != tc.from {
+				t.Errorf("suggestions = %q from %q (%v), want %q", cfg.UI.PromptSuggestions, cfg.UI.SuggestionsEnv, err, tc.want)
+			}
+		})
+	}
+}

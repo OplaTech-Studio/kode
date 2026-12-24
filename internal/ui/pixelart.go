@@ -345,6 +345,9 @@ func (p *Pet) Flash(name string) {
 
 // keyPressed records a keystroke: the pet types along and wakes up.
 func (p *Pet) keyPressed() {
+	if p == nil {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()

@@ -1,0 +1,89 @@
+package slash
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// Setting is a row of /config: one value of config.yaml that changes at once.
+type Setting struct {
+	Key     string // as in config.yaml, and in /config key=value
+	Label   string
+	Choices []SettingChoice
+	Value   func() string
+	// Set switches to one of Choices, saves it, and returns the line to show.
+	Set func(ctx context.Context, value string) (string, error)
+}
+
+// SettingChoice is a value of a Setting and what it does.
+type SettingChoice struct{ Value, Does string }
+
+func (s Setting) usage() string {
+	values := make([]string, len(s.Choices))
+	for i, c := range s.Choices {
+		values[i] = c.Value
+	}
+	return "/config " + s.Key + "=" + strings.Join(values, "|")
+}
+
+// handleConfig is /config: the settings to pick from, or key=value.
+func (r *Router) handleConfig(ctx context.Context, args string) (string, error) {
+	settings := r.opts.Settings
+	if len(settings) == 0 {
+		return "", errors.New("/config needs a terminal; edit ~/.kode/config.yaml instead")
+	}
+	if key, value, ok := strings.Cut(args, "="); ok {
+		key, value = strings.ToLower(strings.TrimSpace(key)), strings.ToLower(strings.TrimSpace(value))
+		for _, s := range settings {
+			if s.Key != key {
+				continue
+			}
+			if !slices.ContainsFunc(s.Choices, func(c SettingChoice) bool { return c.Value == value }) {
+				return "", errors.New("usage: " + s.usage())
+			}
+			return s.Set(ctx, value)
+		}
+		args = key
+	}
+	switch {
+	case args != "":
+		return "", fmt.Errorf("unknown setting %q; /config lists them", ui.TermSafe(args))
+	case !r.canPick():
+		return settingsText(settings), nil
+	}
+	return r.pickSetting(ctx, settings)
+}
+
+func settingsText(settings []Setting) string {
+	var b strings.Builder
+	b.WriteString("settings:")
+	for _, s := range settings {
+		_, _ = fmt.Fprintf(&b, "\n  %s: %s (%s)", s.Label, s.Value(), s.usage())
+	}
+	return b.String()
+}
+
+func (r *Router) pickSetting(ctx context.Context, settings []Setting) (string, error) {
+	items := make([]ui.PickItem, len(settings))
+	for i, s := range settings {
+		items[i] = ui.PickItem{Label: s.Label, Note: s.Value()}
+	}
+	i, ok, err := r.pick(ctx, "Settings", items)
+	if err != nil || !ok {
+		return pickCancelled, err
+	}
+	s := settings[i]
+	choices := make([]ui.PickItem, len(s.Choices))
+	for i, c := range s.Choices {
+		choices[i] = ui.PickItem{Label: c.Value, Note: c.Does, Current: c.Value == s.Value()}
+	}
+	if i, ok, err = r.pick(ctx, s.Label, choices); err != nil || !ok {
+		return pickCancelled, err
+	}
+	return s.Set(ctx, s.Choices[i].Value)
+}

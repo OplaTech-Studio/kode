@@ -559,6 +559,35 @@ type UIConfig struct {
 	TUI string `yaml:"tui"`
 	// TUIEnv names the environment variable that forced TUI, if any.
 	TUIEnv string `yaml:"-"`
+	// PromptSuggestions offers the user's likely next message in the input box
+	// after a turn: auto (the default) while the provider's prompt cache makes it
+	// cheap, on after every turn, or off.
+	PromptSuggestions string `yaml:"prompt_suggestions"`
+	// SuggestionsEnv names the environment variable that decided it, if any.
+	SuggestionsEnv string `yaml:"-"`
+}
+
+// Values of ui.prompt_suggestions.
+const (
+	SuggestionsAuto = "auto"
+	SuggestionsOn   = "on"
+	SuggestionsOff  = "off"
+)
+
+// suggestionsMode reads a value of ui.prompt_suggestions, where true and false
+// stand for on and off.
+func suggestionsMode(raw string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "":
+		return SuggestionsAuto, nil
+	case SuggestionsAuto, SuggestionsOn, SuggestionsOff:
+		return v, nil
+	case "true", "1":
+		return SuggestionsOn, nil
+	case "false", "0":
+		return SuggestionsOff, nil
+	}
+	return "", fmt.Errorf("ui.prompt_suggestions %q: want auto, on or off", raw)
 }
 
 // EnvLookupFunc abstracts os.LookupEnv for deterministic tests without process mutation.
@@ -896,6 +925,30 @@ func overlayProjectFile(path string, dst *Config) error {
 	return nil
 }
 
+// applyEnv follows Claude Code's CLAUDE_CODE_NO_FLICKER,
+// CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN (classic wins when both are set) and
+// CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION.
+func (u *UIConfig) applyEnv(getEnv func(string) (string, bool)) {
+	if v, ok := getEnv("KODE_NO_FLICKER"); ok {
+		switch strings.TrimSpace(v) {
+		case "1":
+			u.TUI, u.TUIEnv = TUIFullscreen, "KODE_NO_FLICKER"
+		case "0":
+			u.TUI, u.TUIEnv = TUIClassic, "KODE_NO_FLICKER"
+		}
+	}
+	if v, ok := getEnv("KODE_DISABLE_ALTERNATE_SCREEN"); ok && strings.TrimSpace(v) == "1" {
+		u.TUI, u.TUIEnv = TUIClassic, "KODE_DISABLE_ALTERNATE_SCREEN"
+	}
+	if v, ok := getEnv("KODE_PROMPT_SUGGESTIONS"); ok && strings.TrimSpace(v) != "" {
+		u.PromptSuggestions, u.SuggestionsEnv = v, "KODE_PROMPT_SUGGESTIONS"
+	}
+	// What cannot be read stays for Validate to report.
+	if mode, err := suggestionsMode(u.PromptSuggestions); err == nil {
+		u.PromptSuggestions = mode
+	}
+}
+
 func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 	if v, ok := getEnv("KODE_BASE_URL"); ok && strings.TrimSpace(v) != "" {
 		def := cfg.Providers["default"]
@@ -921,20 +974,7 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 		cfg.Permissions.DefaultMode = strings.TrimSpace(v)
 	}
 
-	// Like Claude Code's CLAUDE_CODE_NO_FLICKER and
-	// CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN; classic wins when both are set.
-	if v, ok := getEnv("KODE_NO_FLICKER"); ok {
-		switch strings.TrimSpace(v) {
-		case "1":
-			cfg.UI.TUI, cfg.UI.TUIEnv = TUIFullscreen, "KODE_NO_FLICKER"
-		case "0":
-			cfg.UI.TUI, cfg.UI.TUIEnv = TUIClassic, "KODE_NO_FLICKER"
-		}
-	}
-	if v, ok := getEnv("KODE_DISABLE_ALTERNATE_SCREEN"); ok && strings.TrimSpace(v) == "1" {
-		cfg.UI.TUI, cfg.UI.TUIEnv = TUIClassic, "KODE_DISABLE_ALTERNATE_SCREEN"
-	}
-
+	cfg.UI.applyEnv(getEnv)
 	if v, ok := getEnv("NO_COLOR"); ok && v != "" {
 		cfg.NoColor = true
 	}
@@ -1077,6 +1117,9 @@ func (c Config) Validate() error {
 	case "", TUIFullscreen, TUIClassic:
 	default:
 		errs = append(errs, fmt.Errorf("ui.tui %q: want fullscreen or classic", c.UI.TUI))
+	}
+	if _, err := suggestionsMode(c.UI.PromptSuggestions); err != nil {
+		errs = append(errs, err)
 	}
 	switch c.Agent.WorktreeBaseRef {
 	case "", "default", "head":
