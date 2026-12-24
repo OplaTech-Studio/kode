@@ -685,3 +685,21 @@ func TestBudgetKeepsTheWholeRunningTurn(t *testing.T) {
 		})
 	}
 }
+
+// The state holds the reasoning in the provider's own form, so the two count
+// once, as the larger.
+func TestEstimateCountsProviderState(t *testing.T) {
+	t.Parallel()
+	estimate := func(reasoning, state int) int {
+		return agent.EstimateMessagesTokens([]llm.Message{{
+			Role: llm.RoleAssistant, ReasoningContent: strings.Repeat("r", reasoning),
+			State: &llm.ProviderState{Data: make([]byte, state)},
+		}})
+	}
+	if got, want := estimate(400, 4000), estimate(4000, 0); got != want {
+		t.Errorf("with state: %d tokens, want %d", got, want)
+	}
+	if got, want := estimate(4000, 400), estimate(4000, 0); got != want {
+		t.Errorf("with more reasoning than state: %d tokens, want %d", got, want)
+	}
+}

@@ -337,7 +337,8 @@ func TestExportLeavesSecretsOut(t *testing.T) {
 	}
 	r, _ := savedConversation(t, []llm.Message{
 		{Role: llm.RoleUser, Content: "use " + token + " and " + key},
-		{Role: llm.RoleAssistant, Content: "ok " + key, ReasoningContent: token, ToolCalls: []llm.ToolCall{{ID: "1", Name: "bash", Arguments: string(args)}}},
+		{Role: llm.RoleAssistant, Content: "ok " + key, ReasoningContent: token, ToolCalls: []llm.ToolCall{{ID: "1", Name: "bash", Arguments: string(args)}},
+			State: &llm.ProviderState{Protocol: "p", Model: "m", Data: []byte(`"opaque"`)}},
 		{Role: llm.RoleTool, ToolCallID: "1", Content: "TOKEN=" + token + " " + key},
 	})
 	r.app.Config.Providers = map[string]config.ProviderConfig{"p": {APIKey: config.NewSecret(key)}}
@@ -352,11 +353,14 @@ func TestExportLeavesSecretsOut(t *testing.T) {
 		if strings.Contains(string(raw), token) || strings.Contains(string(raw), key) {
 			t.Errorf("%s holds a secret", name)
 		}
+		if strings.Contains(string(raw), "provider_state") || strings.Contains(string(raw), "opaque") {
+			t.Errorf("%s holds what only the provider can read", name)
+		}
 		if !strings.Contains(string(raw), "curl -H") {
 			t.Errorf("%s lost the command", name)
 		}
 	}
-	if hist := r.session.History(); !strings.Contains(hist[0].Content, token) || hist[1].ToolCalls[0].Arguments != string(args) {
+	if hist := r.session.History(); !strings.Contains(hist[0].Content, token) || hist[1].State == nil || hist[1].ToolCalls[0].Arguments != string(args) {
 		t.Error("exporting changed the conversation")
 	}
 }

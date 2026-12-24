@@ -721,12 +721,8 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 
 		if !hasTools {
-			finalMsg := resp.Message
 			notice := l.cutShortNote(resp, spend)
-			if len(finalMsg.ToolCalls) > 0 && strings.TrimSpace(finalMsg.Content) == "" {
-				finalMsg.Content = notice
-			}
-			finalMsg.ToolCalls = nil
+			finalMsg := withoutCalls(resp.Message, notice)
 			if notice == "" && l.lifecycle != nil {
 				var stopDec HookDecision
 				var stopErr error
@@ -747,7 +743,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 				}
 			}
 			if notice == "" && strings.TrimSpace(finalMsg.Content) == "" {
-				notice, finalMsg.Content = emptyReplyNote, emptyReplyNote
+				notice, finalMsg.Content, finalMsg.State = emptyReplyNote, emptyReplyNote, nil
 			}
 			return finish(finalMsg, notice, nil)
 		}
@@ -781,6 +777,20 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 			}
 		}
 	}
+}
+
+// withoutCalls is an answer whose tool calls do not run, with note for its text
+// when it has none. The provider's state goes with the calls: it belongs to the
+// message as the model wrote it.
+func withoutCalls(m llm.Message, note string) llm.Message {
+	if len(m.ToolCalls) == 0 {
+		return m
+	}
+	if strings.TrimSpace(m.Content) == "" {
+		m.Content = note
+	}
+	m.ToolCalls, m.State = nil, nil
+	return m
 }
 
 // messageBetweenSteps is the user message that follows the tool results of a

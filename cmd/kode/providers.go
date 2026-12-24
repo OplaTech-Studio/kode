@@ -42,13 +42,18 @@ func buildProviderClients(cfg config.Config) (map[string]*httpclient.Client, map
 			httpclient.WithTransport(httpclient.DefaultTransport(prov.Timeout.Std())),
 		)
 		httpClients[name] = hc
-		llmClients[name] = newClient(stream.Endpoint{
-			BaseURL:     prov.BaseURL,
-			APIKey:      prov.APIKey,
-			APIKeyEnv:   prov.APIKeyEnv,
-			HTTPClient:  hc,
-			IdleTimeout: prov.IdleTimeout.Std(),
-		}, prov)
+		llmClients[name] = newClient(providerEndpoint(prov, hc), prov)
 	}
 	return httpClients, llmClients, nil
+}
+
+func providerEndpoint(p config.ProviderConfig, hc *httpclient.Client) stream.Endpoint {
+	return stream.Endpoint{
+		Protocol:    p.Protocol,
+		BaseURL:     p.BaseURL,
+		APIKey:      p.APIKey,
+		APIKeyEnv:   p.APIKeyEnv,
+		HTTPClient:  hc,
+		IdleTimeout: p.IdleTimeout.Std(),
+	}
 }

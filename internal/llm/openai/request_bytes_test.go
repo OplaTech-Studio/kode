@@ -35,7 +35,10 @@ func TestRequestBytes(t *testing.T) {
 			},
 			{Role: llm.RoleTool, ToolCallID: "c1", Content: "package a"},
 			{Role: llm.RoleTool, ToolCallID: "c2", IsError: true},
-			{Role: llm.RoleAssistant, Content: "Xin chào", ReasoningContent: "done"},
+			{
+				Role: llm.RoleAssistant, Content: "Xin chào", ReasoningContent: "done",
+				State: &llm.ProviderState{Model: "qwen/model-1", Data: []byte(`{"secret":"state"}`)},
+			},
 			{Role: llm.RoleUser, Content: "next"},
 		},
 		Tools: []llm.ToolSpec{

@@ -1,6 +1,7 @@
 package stream_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -179,5 +180,53 @@ func TestAnswerOfAnotherMediaTypeIsRefused(t *testing.T) {
 	contentType = "text/event-stream"
 	if _, err := e.Chat(context.Background(), llm.ChatRequest{Model: "m"}, nil, build, readText); !errors.Is(err, llm.ErrInvalidStreamContentType) {
 		t.Errorf("err = %v, want ErrInvalidStreamContentType", err)
+	}
+}
+
+func TestStateGoesBackOnlyToItsProtocolAndModel(t *testing.T) {
+	t.Parallel()
+	// Spaces, a tag and a line separator: what encoding JSON again would change.
+	state := []byte("{ \"signature\" : \"<a&b>\u2028\" }\n")
+	var sent []string
+	e, build := endpointFor(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		sent = append(sent, string(body))
+		w.Header().Set("Content-Type", testType)
+	})
+	e.Protocol = config.ProtocolAnthropic
+	ask := func(model string, history []llm.Message) llm.Message {
+		t.Helper()
+		resp, err := e.Chat(context.Background(), llm.ChatRequest{Model: model, Messages: history}, nil, build, func(_ io.Reader, reply *stream.Reply) error {
+			reply.State = state
+			return reply.Emit(llm.StreamEvent{TextDelta: "ok"})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.Message
+	}
+
+	msg := ask("m1", nil)
+	if s := msg.State; s == nil || s.Protocol != config.ProtocolAnthropic || s.Model != "m1" || !bytes.Equal(s.Data, state) {
+		t.Fatalf("state = %+v", msg.State)
+	}
+	history := []llm.Message{{Role: llm.RoleUser, Content: "hi"}, msg}
+	ask("m1", history)
+	ask("m2", history)
+	ask("m1", history)
+	e.Protocol = config.ProtocolGemini
+	ask("m1", history)
+
+	if !strings.Contains(sent[1], "provider_state") || sent[1] != sent[3] {
+		t.Errorf("the same history gave\n%s\nand then\n%s", sent[1], sent[3])
+	}
+	if strings.Contains(sent[2], "provider_state") {
+		t.Errorf("another model got the state: %s", sent[2])
+	}
+	if strings.Contains(sent[4], "provider_state") {
+		t.Errorf("another protocol got the state: %s", sent[4])
+	}
+	if history[1].State == nil {
+		t.Error("a request to another model took the state out of the history")
 	}
 }

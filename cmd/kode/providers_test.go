@@ -6,8 +6,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm/stream"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -63,5 +65,18 @@ func TestSetupChecksOnlyKeysOfTheOpenAIProtocol(t *testing.T) {
 	}
 	if got := checkSetupKey(context.Background(), current, models, "https://api.openai.com/v1", key); got != (ui.KeyCheck{Rejected: true, Detail: "HTTP 401"}) {
 		t.Errorf("a new provider: %+v", got)
+	}
+}
+
+// The endpoint marks the state of its answers with the protocol, so that a
+// provider never gets that of another.
+func TestProviderEndpointKnowsItsProtocol(t *testing.T) {
+	t.Parallel()
+	p := config.ProviderConfig{
+		Protocol: config.ProtocolGemini, BaseURL: "https://x.example", APIKey: config.NewSecret("k"), APIKeyEnv: "K", IdleTimeout: config.Duration(time.Second),
+	}
+	want := stream.Endpoint{Protocol: config.ProtocolGemini, BaseURL: "https://x.example", APIKey: config.NewSecret("k"), APIKeyEnv: "K", IdleTimeout: time.Second}
+	if got := providerEndpoint(p, nil); got != want {
+		t.Errorf("endpoint = %+v, want %+v", got, want)
 	}
 }

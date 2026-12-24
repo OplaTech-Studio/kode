@@ -534,7 +534,11 @@ const imageTokenEstimate = 1600
 func EstimateMessagesTokens(messages []llm.Message) int {
 	total := 0
 	for _, m := range messages {
-		bytesCount := len(m.Content) + len(m.ReasoningContent) + len(m.ToolCallID)
+		reasoning := len(m.ReasoningContent)
+		if m.State != nil {
+			reasoning = max(reasoning, len(m.State.Data)) // the same in the provider's form
+		}
+		bytesCount := len(m.Content) + reasoning + len(m.ToolCallID)
 		for _, tc := range m.ToolCalls {
 			bytesCount += len(tc.ID) + len(tc.Name) + len(tc.Arguments) + 12
 		}

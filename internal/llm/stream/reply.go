@@ -23,6 +23,9 @@ type Reply struct {
 	FinishReason string
 	// Usage stays nil when the provider reports none.
 	Usage *llm.TokenUsage
+	// State is what the provider needs back with this answer: see
+	// llm.ProviderState, which gets it as Data.
+	State []byte
 
 	onEvent   func(llm.StreamEvent) error
 	redact    func(string) string
@@ -106,7 +109,7 @@ func StatusCode(raw []byte) int {
 	return code
 }
 
-func (r *Reply) response() (llm.ChatResponse, error) {
+func (r *Reply) response(protocol, model string) (llm.ChatResponse, error) {
 	calls, err := r.toolCalls.finish()
 	if err != nil {
 		return llm.ChatResponse{}, err
@@ -122,6 +125,9 @@ func (r *Reply) response() (llm.ChatResponse, error) {
 	}
 	if r.Usage != nil {
 		resp.Usage, resp.HasUsage = *r.Usage, true
+	}
+	if len(r.State) > 0 {
+		resp.Message.State = &llm.ProviderState{Protocol: protocol, Model: model, Data: r.State}
 	}
 	return resp, nil
 }

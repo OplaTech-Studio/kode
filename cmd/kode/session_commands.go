@@ -190,7 +190,8 @@ func (r *appSessionResumer) export(ctx context.Context, file string) (string, er
 }
 
 // redactMessages replaces in msgs the secrets kode holds and those it
-// recognizes, as in the events of -p.
+// recognizes, as in the events of -p. What only a provider can read goes: no
+// secret in it would be recognized.
 func redactMessages(msgs []llm.Message, scrub *eventScrubber) {
 	for i, m := range msgs {
 		if m.Role == llm.RoleAssistant {
@@ -199,6 +200,7 @@ func redactMessages(msgs []llm.Message, scrub *eventScrubber) {
 			msgs[i].Content = scrub.Clean(m.Content)
 		}
 		msgs[i].ReasoningContent = scrub.CleanModelText(m.ReasoningContent)
+		msgs[i].State = nil
 		for j, call := range m.ToolCalls {
 			var args any
 			clean := scrub.ParseAndCleanToolInput(call.Arguments)

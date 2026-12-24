@@ -65,6 +65,22 @@ type Message struct {
 	// Images are pictures attached to a user message. The text keeps their
 	// "[Image #N]" placeholders, which is all /resume and summaries show.
 	Images []Image `json:"images,omitempty"`
+	// State is set on an assistant message whose provider needs more back with
+	// it than the fields above.
+	State *ProviderState `json:"provider_state,omitempty"`
+}
+
+// ProviderState is what a provider must get back byte for byte with a message
+// it wrote, such as signed thinking blocks or encrypted reasoning. Only the
+// protocol and model that made it can read it, so internal/llm/stream leaves it
+// out of the requests to any other. It is saved with the session and shown
+// nowhere.
+type ProviderState struct {
+	Protocol string `json:"protocol"`
+	Model    string `json:"model"`
+	// Data is JSON whose layout only the protocol's package knows. As bytes it
+	// is saved unchanged, where JSON inside JSON would be written anew.
+	Data []byte `json:"data"`
 }
 
 // Limits for images attached to one user message.
@@ -119,9 +135,12 @@ type ChatRequest struct {
 }
 
 // ChatResponse holds the complete validated assistant message and final usage metrics
-// once the stream terminates cleanly at "data: [DONE]".
+// once the stream has come to its proper end.
 type ChatResponse struct {
-	Message      Message
+	Message Message
+	// FinishReason is in the words of OpenAI: "length" for an answer cut at the
+	// token limit and "content_filter" for a withheld one, which the agent acts
+	// on. Any other, such as "stop", ends the answer as the model wanted.
 	FinishReason string
 	Usage        TokenUsage
 	HasUsage     bool

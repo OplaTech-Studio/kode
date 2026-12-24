@@ -14,6 +14,7 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -45,6 +46,7 @@ const (
 
 // Endpoint is one provider's HTTP endpoint. Make it with New.
 type Endpoint struct {
+	Protocol       string // as in the config; marks the state of its answers
 	BaseURL        string
 	APIKey         config.Secret
 	APIKeyEnv      string // named in the error when the key is missing
@@ -81,7 +83,8 @@ func Post(ctx context.Context, url, accept string, header http.Header, payload [
 
 // Chat streams one answer. build makes the request of each attempt, and the
 // answer must have the media type it accepts. decode reads the stream into the
-// reply and returns nil only when it came to its proper end. A provider that
+// reply and returns nil only when it came to its proper end. A message has a
+// State in build only when this protocol and model made it. A provider that
 // refuses the response schema is asked again without it.
 func (e *Endpoint) Chat(
 	ctx context.Context,
@@ -93,6 +96,7 @@ func (e *Endpoint) Chat(
 	if err := e.checkAPIKey(); err != nil {
 		return llm.ChatResponse{}, err
 	}
+	req.Messages = e.ownState(req.Messages, req.Model)
 	var resp llm.ChatResponse
 	var reply *Reply
 	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
@@ -101,7 +105,7 @@ func (e *Endpoint) Chat(
 			return err
 		}
 		var err error
-		resp, err = reply.response()
+		resp, err = reply.response(e.Protocol, req.Model)
 		return err
 	}, append(e.retryOptions(),
 		httpclient.WithRetryIf(func(err error) bool { return !reply.begun && httpclient.IsRetryableError(err) }),
@@ -116,6 +120,18 @@ func (e *Endpoint) Chat(
 		return llm.ChatResponse{}, err
 	}
 	return resp, nil
+}
+
+// ownState returns messages without the state that another protocol or model
+// made.
+func (e *Endpoint) ownState(messages []llm.Message, model string) []llm.Message {
+	out := slices.Clone(messages)
+	for i, m := range out {
+		if s := m.State; s != nil && (s.Protocol != e.Protocol || s.Model != model) {
+			out[i].State = nil
+		}
+	}
+	return out
 }
 
 func (e *Endpoint) streamOnce(
