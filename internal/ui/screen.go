@@ -138,6 +138,9 @@ type Screen struct {
 	turnRunning  bool
 	todoHideTurn bool
 	todoShowIdle bool
+	// todoOld marks a checklist that was all done before the running turn: it
+	// is about something else, so it stays away until it changes.
+	todoOld bool
 
 	// debugPause holds the active debugger pause location and top locals,
 	// pinned above the input box while paused at a breakpoint or step.
@@ -314,7 +317,7 @@ func (s *Screen) SetTodos(items []TodoItem) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.todos = slices.Clone(items)
+	s.todos, s.todoOld = slices.Clone(items), false
 	if len(s.todos) == 0 {
 		s.todoShowIdle = false
 	}
@@ -347,6 +350,7 @@ func (s *Screen) SetTurnRunning(running bool) {
 	s.turnRunning = running
 	if running {
 		s.todoShowIdle = false
+		s.todoOld = todoCompletedCount(s.todos) == len(s.todos)
 	}
 	if s.on {
 		s.scheduleLocked()
@@ -369,7 +373,8 @@ func (s *Screen) ToggleTodos() {
 		return
 	}
 	if s.turnRunning {
-		s.todoHideTurn = !s.todoHideTurn
+		s.todoHideTurn = !s.todoHideTurn && !s.todoOld
+		s.todoOld = false
 	} else {
 		s.todoShowIdle = !s.todoShowIdle
 		if s.todoShowIdle {
@@ -385,7 +390,7 @@ func (s *Screen) todosVisibleLocked() bool {
 		return false
 	}
 	if s.turnRunning {
-		return !s.todoHideTurn
+		return !s.todoHideTurn && !s.todoOld
 	}
 	return s.todoShowIdle
 }

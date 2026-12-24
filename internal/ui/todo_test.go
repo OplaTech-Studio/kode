@@ -323,6 +323,44 @@ func TestFullscreenPinsTodosAboveInputBoxDuringTurnAndCtrlTToggles(t *testing.T)
 	})
 }
 
+func TestAFinishedChecklistStaysAwayFromTheNextTurn(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 70, 18)
+	a := NewActivity(NewRenderer(r.scr, NewStyles(true)), false, func() int { return 70 })
+	NewPrompter(PrompterOptions{Editor: r.ed, Out: r.scr, Styles: NewStyles(true), Activity: a})
+	list := func(states ...TodoStatus) (items []TodoItem) {
+		for i, st := range states {
+			items = append(items, TodoItem{ID: strconv.Itoa(i), Content: "Step", Status: st})
+		}
+		return items
+	}
+	hidden := func(rows []string) bool { return !strings.Contains(strings.Join(rows, "\n"), "Todos (") }
+
+	a.Thinking(1)
+	a.SetTodos(list(TodoCompleted, TodoCompleted))
+	r.waitScreen(t, "the turn that finished it shows it", shows("Todos (2/2)"))
+	a.Finish()
+	a.Thinking(1)
+	r.scr.paintNow()
+	r.waitScreen(t, "the next turn does not", hidden)
+	r.typeKeys(t, "\x14")
+	r.waitScreen(t, "ctrl+t shows it", shows("Todos (2/2)"))
+	r.typeKeys(t, "\x14")
+	r.waitScreen(t, "and hides it", hidden)
+	r.typeKeys(t, "\x14")
+	a.Finish()
+
+	a.Thinking(1)
+	r.waitScreen(t, "hidden again", hidden)
+	a.SetTodos(list(TodoCompleted, TodoPending))
+	r.waitScreen(t, "a new list shows", shows("Todos (1/2)"))
+	a.Finish()
+	a.Thinking(1)
+	r.waitScreen(t, "an open list stays for the next turn", shows("Todos (1/2)"))
+	a.Finish()
+}
+
 func TestClassicActivityPrintsTodoListOnlyWhenChangedAndCtrlTShowsIt(t *testing.T) {
 	t.Parallel()
 
