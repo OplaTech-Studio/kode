@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -627,6 +628,26 @@ func (t *turnBlocks) reset() {
 	t.mu.Unlock()
 }
 
+// retryNotice shows that the model is asked again, and ends what the failed try
+// had printed: takeStream returns its stream, nil when it printed nothing.
+func retryNotice(activity *ui.Activity, takeStream func() *ui.StreamSession) llm.RetryNoticeFunc {
+	return func(attempt, maxAttempts int, delay time.Duration, err error) {
+		if s := takeStream(); s != nil {
+			_ = s.Finish()
+			if s.WroteText() {
+				activity.Info("the answer broke off; asking for it again")
+			}
+		}
+		delay = max(delay.Round(100*time.Millisecond), 100*time.Millisecond)
+		reason := ""
+		if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+			reason = fmt.Sprintf("HTTP %d · ", status.StatusCode)
+		}
+		activity.Thinking(0) // the status line went when the answer began
+		activity.Detail(fmt.Sprintf("%sretrying in %s (%d/%d)", reason, delay, attempt, maxAttempts))
+	}
+}
+
 func executeInteractiveChatTurn(
 	ctx context.Context,
 	instance *app,
@@ -657,24 +678,20 @@ func executeInteractiveChatTurn(
 		}
 		return activeStream
 	}
-	flushStream := func() error {
+	takeStream := func() *ui.StreamSession {
 		streamMu.Lock()
+		defer streamMu.Unlock()
 		s := activeStream
 		activeStream = nil
-		streamMu.Unlock()
-		if s == nil {
-			return nil
-		}
-		return s.Finish()
+		return s
 	}
-	turnCtx = llm.WithRetryNotice(turnCtx, func(attempt, maxAttempts int, delay time.Duration, _ error) {
-		_ = flushStream() // what the model thought on the failed try
-		rounded := delay.Round(100 * time.Millisecond)
-		if rounded <= 0 {
-			rounded = 100 * time.Millisecond
+	flushStream := func() error {
+		if s := takeStream(); s != nil {
+			return s.Finish()
 		}
-		activity.Detail(fmt.Sprintf("retrying in %s (%d/%d)", rounded, attempt, maxAttempts))
-	})
+		return nil
+	}
+	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(activity, takeStream))
 
 	hooks := activityHooks(activity, "")
 	startTool := hooks.OnToolStart

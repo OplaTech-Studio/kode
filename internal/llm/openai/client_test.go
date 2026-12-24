@@ -772,9 +772,9 @@ func TestNonSuccessStatusBecomesAPIErrorAndLogsTheFullBody(t *testing.T) {
 	}
 }
 
-func TestStatusInTheStreamBeforeAnyTextIsThatOfTheAnswer(t *testing.T) {
+func TestStatusInTheStreamIsThatOfTheAnswer(t *testing.T) {
 	t.Parallel()
-	for _, text := range []string{"", `data: {"choices":[{"delta":{"content":"Hel"}}]}` + "\n\n"} {
+	for text, want := range map[string]int{"": 10, `data: {"choices":[{"delta":{"content":"Hel"}}]}` + "\n\n": 3} {
 		calls := 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			calls++
@@ -785,7 +785,7 @@ func TestStatusInTheStreamBeforeAnyTextIsThatOfTheAnswer(t *testing.T) {
 		_, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: "m"}, nil)
 		srv.Close()
 		api, isAPI := errors.AsType[*llm.APIError](err)
-		if fresh := text == ""; isAPI != fresh || fresh && (api.StatusCode != 503 || api.Message != "overloaded") || (calls > 1) != fresh {
+		if !isAPI || api.StatusCode != 503 || api.Message != "overloaded" || calls != want {
 			t.Errorf("after %q: %d requests, %v", text, calls, err)
 		}
 	}

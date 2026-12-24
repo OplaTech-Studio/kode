@@ -6,6 +6,7 @@ package stream
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,15 @@ const (
 	// MaxFrameBytes is the most one event of a stream may hold.
 	MaxFrameBytes = 4 << 20
 
-	maxAttempts        = 3
+	// A provider that answers "not now" is asked up to ten times, for about a
+	// minute in all: a gateway may shut it out for half a minute after an error.
+	chatAttempts  = 10
+	chatBaseDelay = 500 * time.Millisecond
+	chatMaxDelay  = 32 * time.Second
+	// Three times is enough where another model takes over, where no server
+	// answers, for embeddings, and for an answer that breaks off, which costs
+	// its tokens each time.
+	fewAttempts        = 3
 	defaultIdleTimeout = 300 * time.Second
 	maxErrorBodyBytes  = 64 * 1024
 	maxEmbeddingBytes  = 32 << 20
@@ -100,8 +109,12 @@ func (e *Endpoint) Chat(
 	req.Messages = e.ownState(req.Messages, req.Model)
 	var resp llm.ChatResponse
 	var reply *Reply
+	costly, attempts := 0, chatAttempts
+	if req.HasFallback {
+		attempts = fewAttempts
+	}
 	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
-		reply = &Reply{onEvent: onEvent, redact: e.redact}
+		reply = &Reply{onEvent: onEvent, redact: e.redact, again: onEvent == nil || llm.RetryNoticeFromContext(ctx) != nil}
 		err := e.streamOnce(attemptCtx, req, reply, build, decode)
 		if err == nil || errors.Is(err, errLoops) {
 			resp, err = reply.response(e.Protocol, req.Model)
@@ -112,8 +125,14 @@ func (e *Endpoint) Chat(
 			}
 		}
 		return err
-	}, append(e.retryOptions(),
-		httpclient.WithRetryIf(func(err error) bool { return !reply.begun && httpclient.IsRetryableError(err) }),
+	}, append(e.retryOptions(attempts, chatBaseDelay, chatMaxDelay),
+		httpclient.WithRetryIf(func(err error) bool {
+			_, notNow := errors.AsType[*httpclient.StatusError](err)
+			if !notNow || reply.received > 0 || reply.Usage != nil {
+				costly++
+			}
+			return !reply.begun && costly < fewAttempts && httpclient.IsRetryableError(err)
+		}),
 		httpclient.WithOnRetry(llm.RetryNoticeFromContext(ctx)),
 	)...)
 	if err != nil {
@@ -210,7 +229,7 @@ func (e *Endpoint) Embed(ctx context.Context, model string, out any, build func(
 			return fmt.Errorf("decode embeddings response: %w", err)
 		}
 		return nil
-	}, e.retryOptions()...)
+	}, e.retryOptions(fewAttempts, 0, 0)...)
 	return apiError(ctx, err, model)
 }
 
@@ -261,11 +280,11 @@ func (e *Endpoint) ListModels(ctx context.Context, address string, header http.H
 	return data, nil
 }
 
-func (e *Endpoint) retryOptions() []httpclient.RetryOption {
+func (e *Endpoint) retryOptions(attempts int, base, longest time.Duration) []httpclient.RetryOption {
 	return []httpclient.RetryOption{
-		httpclient.WithMaxAttempts(maxAttempts),
-		httpclient.WithBaseDelay(e.RetryBaseDelay),
-		httpclient.WithMaxDelay(e.RetryMaxDelay),
+		httpclient.WithMaxAttempts(attempts),
+		httpclient.WithBaseDelay(cmp.Or(e.RetryBaseDelay, base)),
+		httpclient.WithMaxDelay(cmp.Or(e.RetryMaxDelay, longest)),
 	}
 }
 

@@ -163,11 +163,11 @@ func TestRefusals(t *testing.T) {
 		{"access", 403, `{"Message":"User is not authorized to perform: bedrock:InvokeModelWithResponseStream"}`, 1, "API 403: User is not authorized"},
 		{"signature", 403, `{"message":"The request signature we calculated does not match. The Canonical String for this request should have been 'POST x-amz-security-token:` + token + ` '"}`, 1, "does not match"},
 		{"validation", 400, `{"message":"The provided model identifier is invalid."}`, 1, "API 400: The provided model identifier is invalid."},
-		{"throttled", 429, `{"message":"Too many requests, please wait before trying again."}`, 3, "API 429: Too many requests"},
-		{"not ready", 429, `{"message":"Model is not ready for inference."}`, 3, "Model is not ready"},
-		{"unavailable", 503, `{"message":"Bedrock is unable to process your request."}`, 3, "unable to process"},
-		{"the model failed", 424, `{"message":"The system encountered an unexpected error.","originalStatusCode":500}`, 3, "API 424: The system encountered"},
-		{"the model timed out", 408, `{"message":"The request took too long to process."}`, 3, "API 408: The request took too long"},
+		{"throttled", 429, `{"message":"Too many requests, please wait before trying again."}`, 10, "API 429: Too many requests"},
+		{"not ready", 429, `{"message":"Model is not ready for inference."}`, 10, "Model is not ready"},
+		{"unavailable", 503, `{"message":"Bedrock is unable to process your request."}`, 10, "unable to process"},
+		{"the model failed", 424, `{"message":"The system encountered an unexpected error.","originalStatusCode":500}`, 10, "API 424: The system encountered"},
+		{"the model timed out", 408, `{"message":"The request took too long to process."}`, 10, "API 408: The request took too long"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

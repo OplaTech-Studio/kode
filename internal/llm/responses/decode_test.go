@@ -107,7 +107,7 @@ func TestDocumentedEndings(t *testing.T) {
 		{"token limit", sse(refusal, incomplete), "refusal text so far", "", "length", ""},
 		{"content filter", sse(refusal, strings.Replace(incomplete, "max_output_tokens", "content_filter", 1)), "refusal text so far", "", "content_filter", ""},
 		{"another limit", sse(refusal, strings.Replace(incomplete, `{"reason":"max_output_tokens"}`, "null", 1)), "refusal text so far", "", "length", ""},
-		{"failed", sse(refusal, documented(t, "response.failed")), "", "", "", "upstream stream error: The model failed to generate a response."},
+		{"failed", sse(refusal, documented(t, "response.failed")), "", "", "", "API 500: The model failed to generate a response."},
 		{"failed at once", sse(documented(t, "response.failed")), "", "", "", "API 500: The model failed to generate a response."},
 		{"failed without a reason", sse(`{"type":"response.failed","response":{"error":null}}`), "", "", "", "upstream stream error: the provider gave no reason"},
 		{"error", sse(documented(t, "error")), "", "", "", "upstream stream error: Something went wrong"},
@@ -288,8 +288,8 @@ func TestAnAnswerThatNeverEndsIsCut(t *testing.T) {
 	}
 }
 
-// What was written of a call is paid for, so it is not asked for again.
-func TestAFailureInsideACallIsNotRetried(t *testing.T) {
+// What was written of a call is paid for, so it is asked for only twice more.
+func TestAFailureInsideACallIsRetriedTwice(t *testing.T) {
 	t.Parallel()
 	calls := 0
 	client := newClient(t, responses.Options{}, func(w http.ResponseWriter, _ *http.Request) {
@@ -299,7 +299,7 @@ func TestAFailureInsideACallIsNotRetried(t *testing.T) {
 			documented(t, "response.failed"),
 		))
 	})
-	if _, err := client.StreamChat(context.Background(), userSays("hi"), nil); err == nil || calls != 1 {
+	if _, err := client.StreamChat(context.Background(), userSays("hi"), nil); err == nil || calls != 3 {
 		t.Errorf("%d requests, err = %v", calls, err)
 	}
 }

@@ -227,8 +227,8 @@ func TestBlockedPrompt(t *testing.T) {
 	}
 }
 
-// An answer that went wrong on the way may come right when asked again, but
-// only while the user has seen nothing of it.
+// An answer that went wrong on the way may come right when asked again, but its
+// text must not have gone where another cannot follow it.
 func TestBrokenAnswers(t *testing.T) {
 	t.Parallel()
 	for reason, again := range map[string]bool{
@@ -258,7 +258,7 @@ func TestCutStream(t *testing.T) {
 		"nothing":           {"", 3},
 		"no finish reason":  {chunk(`{"text":"half"}`, ""), 1},
 		"half an event":     {chunk(`{"text":"half"}`, "") + `data: {"candidates":[{"finishReason":"ST`, 1},
-		"a call, no reason": {chunk(`{"functionCall":{"name":"rm","args":{}}}`, ""), 1},
+		"a call, no reason": {chunk(`{"functionCall":{"name":"rm","args":{}}}`, ""), 3},
 		"done, no reason":   {chunk(`{"text":"half"}`, "") + "data: [DONE]\n\n", 1},
 	} {
 		if resp, _, requests, err := chat(t, tc.stream); !errors.Is(err, io.ErrUnexpectedEOF) || requests != tc.requests {
@@ -324,7 +324,7 @@ func TestRefusals(t *testing.T) {
     "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID", "domain": "googleapis.com"}]
   }
 }`
-	for status, wantRequests := range map[int]int{400: 1, 402: 1, 403: 1, 404: 1, 429: 3, 500: 3, 503: 3} {
+	for status, wantRequests := range map[int]int{400: 1, 402: 1, 403: 1, 404: 1, 429: 10, 500: 10, 503: 10} {
 		core, logs := observer.New(zap.DebugLevel)
 		requests := 0
 		client := newClient(t, config.ProtocolGemini, "", func(w http.ResponseWriter, _ *http.Request) {
@@ -346,7 +346,7 @@ func TestRefusals(t *testing.T) {
 func TestErrorInTheStream(t *testing.T) {
 	t.Parallel()
 	const overload = `data: {"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}` + "\n\n"
-	if _, _, requests, err := chat(t, overload); err == nil || err.Error() != "API 503: The model is overloaded." || requests != 3 {
+	if _, _, requests, err := chat(t, overload); err == nil || err.Error() != "API 503: The model is overloaded." || requests != 10 {
 		t.Errorf("at once: %d requests, err = %v", requests, err)
 	}
 	if _, _, requests, err := chat(t, chunk(`{"text":"half"}`, "")+overload); err == nil || err.Error() != "upstream stream error: The model is overloaded." || requests != 1 {

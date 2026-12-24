@@ -267,11 +267,11 @@ func TestErrorsInTheStream(t *testing.T) {
 		frame     []byte
 		wantTries int32
 	}{
-		{"throttled", exception("throttlingException", message), 3},
-		{"unavailable", exception("serviceUnavailableException", message), 3},
-		{"internal", exception("internalServerException", message), 3},
-		{"model", exception("modelStreamErrorException", message), 3},
-		{"unmodeled", unmodeled, 3},
+		{"throttled", exception("throttlingException", message), 10},
+		{"unavailable", exception("serviceUnavailableException", message), 10},
+		{"internal", exception("internalServerException", message), 10},
+		{"model", exception("modelStreamErrorException", message), 10},
+		{"unmodeled", unmodeled, 10},
 		{"invalid", exception("validationException", message), 1},
 		{"a new one", exception("somethingNewException", message), 1},
 	} {
@@ -296,7 +296,7 @@ func TestErrorsInTheStream(t *testing.T) {
 			}
 			begun.Store(true)
 			tries.Store(0)
-			if _, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: opus}, nil); err == nil || tries.Load() != 1 {
+			if _, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: opus}, nil); err == nil || tries.Load() != min(3, tc.wantTries) {
 				t.Errorf("after a part of the answer: %d tries, err = %v", tries.Load(), err)
 			}
 		})

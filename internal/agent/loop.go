@@ -538,6 +538,7 @@ func (l *Loop) chatRequest(prefix PrefixSnapshot, history []llm.Message, spec co
 		Tools:           prefix.ToolsClone(),
 		ReasoningEffort: spec.ReasoningEffort,
 		ResponseSchema:  l.answerSchema,
+		HasFallback:     len(spec.Fallbacks) > 0,
 	}
 }
 

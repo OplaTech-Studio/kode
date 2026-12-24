@@ -118,19 +118,30 @@ func TestFailureInTheStream(t *testing.T) {
 		{
 			name:      "a status that stays is that of the answer",
 			decode:    func(_ int32, reply *stream.Reply) error { return reply.Fail(529, overloaded) },
-			wantCalls: 3,
+			wantCalls: 10,
 			wantErr:   "API 529: Overloaded, key [REDACTED]",
 		},
 		{
-			name: "nothing is tried again once text was seen",
+			name: "an answer that broke off is asked for twice more",
 			decode: func(_ int32, reply *stream.Reply) error {
 				if err := reply.Emit(llm.StreamEvent{TextDelta: "half"}); err != nil {
 					return err
 				}
 				return reply.Fail(529, overloaded)
 			},
-			wantCalls: 1,
-			wantErr:   "upstream stream error: Overloaded, key [REDACTED]",
+			wantCalls: 3,
+			wantErr:   "API 529: Overloaded, key [REDACTED]",
+		},
+		{
+			name: "the text of the last try is the answer",
+			decode: func(attempt int32, reply *stream.Reply) error {
+				if attempt < 3 {
+					_ = reply.Emit(llm.StreamEvent{TextDelta: "half"})
+					return io.ErrUnexpectedEOF
+				}
+				return reply.Emit(llm.StreamEvent{TextDelta: "ok"})
+			},
+			wantCalls: 3,
 		},
 		{
 			name: "reasoning may be shown once more",

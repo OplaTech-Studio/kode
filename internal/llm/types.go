@@ -137,6 +137,9 @@ type ChatRequest struct {
 	// ResponseSchema, when set, asks for an answer that matches this JSON
 	// Schema. A provider that cannot do so answers as if it were not set.
 	ResponseSchema json.RawMessage
+	// HasFallback says that another model takes over when this one fails, so it
+	// is asked fewer times.
+	HasFallback bool
 }
 
 // FinishRepeated is the finish reason of an answer that kode stopped because
@@ -186,7 +189,9 @@ type RetryNoticeFunc func(attempt, maxAttempts int, delay time.Duration, err err
 
 type retryNoticeKey struct{}
 
-// WithRetryNotice attaches an optional retry observer to ctx for StreamChat UI feedback.
+// WithRetryNotice attaches an optional retry observer to ctx for StreamChat UI
+// feedback. With one, an answer that broke off is asked for again although its
+// text was shown: the observer tells the user, and the new text follows.
 func WithRetryNotice(ctx context.Context, fn RetryNoticeFunc) context.Context {
 	if fn == nil {
 		return ctx

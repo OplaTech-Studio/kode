@@ -1202,6 +1202,7 @@ type StreamSession struct {
 	afterThought  bool // the answer still needs a blank line before it
 	inReasoning   bool
 	wroteAnything bool
+	wroteText     bool
 	endedNewline  bool
 }
 
@@ -1225,6 +1226,9 @@ func (s *StreamSession) WriteReasoning(delta string) error {
 	_, err := io.WriteString(s.out, s.styles.Dim(safe))
 	return err
 }
+
+// WroteText reports whether a part of the answer was printed.
+func (s *StreamSession) WroteText() bool { return s.wroteText }
 
 // WriteText streams incremental assistant answer deltas.
 func (s *StreamSession) WriteText(delta string) error {
@@ -1261,7 +1265,7 @@ func (s *StreamSession) WriteText(delta string) error {
 			return err
 		}
 	}
-	s.wroteAnything = true
+	s.wroteAnything, s.wroteText = true, true
 	if s.md != nil {
 		s.endedNewline = true
 		return s.md.Write(safe)

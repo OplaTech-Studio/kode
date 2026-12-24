@@ -699,3 +699,21 @@ func TestWorkWithoutTheUserOpensNoDialog(t *testing.T) {
 		t.Error("CanAsk is wrong about who can be asked")
 	}
 }
+
+// While the model is asked again the line says so, until the next answer.
+func TestActivityShowsADetailWhileTheModelIsAsked(t *testing.T) {
+	t.Parallel()
+	var out lockedBuffer
+	a := NewActivity(NewRenderer(&out, NewStyles(true)), true, func() int { return 80 })
+	line := func() string { a.mu.Lock(); defer a.mu.Unlock(); _, l, _ := a.zoneLocked(); return l }
+	a.Thinking(2)
+	a.Detail("HTTP 502 · retrying in 4s (5/10)")
+	if got := line(); !strings.Contains(got, "HTTP 502 · retrying in 4s (5/10)") || strings.Contains(got, "Thinking") || !strings.Contains(got, "step 2") {
+		t.Errorf("line = %q", got)
+	}
+	a.Thinking(3)
+	if got := line(); !strings.Contains(got, "Thinking…") || strings.Contains(got, "retrying") {
+		t.Errorf("line of the next step = %q", got)
+	}
+	a.Finish()
+}

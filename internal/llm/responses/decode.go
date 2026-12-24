@@ -144,14 +144,14 @@ func (c *functionCall) setArguments(whole string) {
 	}
 }
 
-// itemAdded notes that a call has begun, so that the request is not sent again
-// from here on. finish adds the call, once its arguments are whole.
+// itemAdded notes a call that has begun. finish adds it to the answer, once its
+// arguments are whole.
 func (d *decoder) itemAdded(ev event) error {
 	isCall, err := d.readCall(ev)
 	if err != nil || !isCall {
 		return err
 	}
-	return d.reply.AddToolCall(stream.ToolCallDelta{})
+	return d.reply.Grow(1) // the answer has begun, and costs its tokens
 }
 
 func (d *decoder) argumentsDelta(ev event) error {

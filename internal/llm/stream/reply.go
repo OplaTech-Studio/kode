@@ -36,10 +36,13 @@ type Reply struct {
 	received  int
 	// textLoop and reasoningLoop hold the shortened text once it repeats itself.
 	textLoop, reasoningLoop watched
-	// begun is set once a part of the answer was seen, or it failed in a way
-	// that another try does not mend. There is no retry from then on. Reasoning
-	// is no such part: nothing acts on it, and many models show it each time.
+	// begun is set once text was given to someone who cannot be shown another
+	// try, or the answer failed in a way that another try does not mend. There
+	// is no retry from then on. Reasoning and calls do not set it: nothing acts
+	// on either before the answer is whole.
 	begun bool
+	// again reports that whoever gets the text can be shown another try.
+	again bool
 }
 
 // Emit adds text or reasoning to the answer and shows it to the user.
@@ -50,7 +53,7 @@ func (r *Reply) Emit(ev llm.StreamEvent) error {
 	if err := r.Grow(len(ev.TextDelta) + len(ev.ReasoningDelta)); err != nil {
 		return err
 	}
-	r.begun = r.begun || ev.TextDelta != ""
+	r.begun = r.begun || ev.TextDelta != "" && !r.again
 	r.text.WriteString(ev.TextDelta)
 	r.reasoning.WriteString(ev.ReasoningDelta)
 	if r.onEvent != nil {
@@ -63,7 +66,6 @@ func (r *Reply) Emit(ev llm.StreamEvent) error {
 
 // AddToolCall adds a part of a tool call to the answer.
 func (r *Reply) AddToolCall(d ToolCallDelta) error {
-	r.begun = true
 	if err := r.Grow(len(d.Arguments)); err != nil {
 		return err
 	}
@@ -101,16 +103,27 @@ func (r *Reply) Fail(status int, raw []byte) error {
 	return fmt.Errorf("upstream stream error: %s", truncateRunes(r.redact(msg), maxErrorSnippetRunes))
 }
 
+// passingErrors are the types that gateways give an error that may be gone at the
+// next try, when they name no status.
+var passingErrors = map[string]int{
+	"upstream_error": http.StatusBadGateway, "server_error": http.StatusBadGateway, "api_error": http.StatusBadGateway,
+	"internal_error": http.StatusBadGateway, "internal_server_error": http.StatusBadGateway, "timeout_error": http.StatusGatewayTimeout,
+	"overloaded_error": http.StatusServiceUnavailable, "service_unavailable": http.StatusServiceUnavailable,
+	"rate_limit_error": http.StatusTooManyRequests, "rate_limit_exceeded": http.StatusTooManyRequests,
+}
+
 // StatusCode returns the HTTP status that an error object in the stream holds
-// as its code, or 0. A gateway that answered 200 already sends it this way.
+// as its code, or that its type stands for, or 0. A gateway that answered 200
+// already sends it this way.
 func StatusCode(raw []byte) int {
 	var parsed struct {
 		Code json.RawMessage `json:"code"`
+		Type string          `json:"type"`
 	}
 	_ = json.Unmarshal(raw, &parsed) // an error that is no object has no code
 	code, _ := strconv.Atoi(strings.Trim(string(parsed.Code), `"`))
 	if code < http.StatusBadRequest || code > 599 {
-		return 0
+		return passingErrors[parsed.Type]
 	}
 	return code
 }

@@ -187,7 +187,7 @@ func (a *Activity) Thinking(step int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.beginLocked()
-	a.step = max(a.step, step)
+	a.step, a.detail = max(a.step, step), ""
 	a.setPhaseLocked(phaseThinking)
 	a.clearLocked()
 	a.drawLocked()
@@ -726,7 +726,7 @@ func (a *Activity) drawSeqLocked() ([]byte, int) {
 // spinner line (with the pet beside it) and how many rows that line takes.
 func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
 	now := a.now()
-	text := "Thinking…"
+	text := cmp.Or(a.detail, "Thinking…")
 	// A call running a sub-agent has a block of its own above the line.
 	tools := len(a.running) - len(a.byParent)
 	if a.phase == phaseTools && tools <= 0 && len(a.live) > 0 {

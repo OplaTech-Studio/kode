@@ -163,5 +163,8 @@ func (a *answer) finish(reason, message string) error {
 	case "MALFORMED_FUNCTION_CALL", "MALFORMED_RESPONSE", "UNEXPECTED_TOOL_CALL", "OTHER":
 		status = http.StatusBadGateway // the model may do better when asked again
 	}
+	if err := a.Grow(len(reason)); err != nil { // the model wrote something, which costs its tokens
+		return err
+	}
 	return a.Fail(status, []byte(strings.TrimSuffix("the model stopped with "+reason+": "+message, ": ")))
 }

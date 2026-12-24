@@ -223,6 +223,7 @@ Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, 
 
 ### Memory
 
+- An answer that breaks off is asked for again, up to three times in all, and a provider that answers 429 or 5xx up to ten times over about a minute; the line above the input says why kode waits. With `--output-format stream-json`, whose text is out already, a broken answer still ends the run.
 - Sessions are saved per project: `/resume` picks one, `kode --resume <id>` or `kode --resume` (latest) reopens it. `--resume` goes on in the permission mode the session was in, unless `--permission-mode` names one. `/rename` gives the session a name that both take instead of the id. `/resume search <words>` finds sessions by what you and the model wrote in them (not by tool output), and `/resume delete` removes one for good, with its checkpoints. The text of a removed session is taken out of the database; the prompts you typed stay in the input history, which all sessions share. Do not delete a session while another kode has it open: its file snapshots for `/rewind` go too.
 - `/fork` goes on in a new session, from here or from before a turn you pick; the session you leave stays as it was, and so do the files.
 - `/export` writes the conversation to a new Markdown file, or to JSON with `/export talk.json`. The keys kode holds and other text that looks like a secret are left out.

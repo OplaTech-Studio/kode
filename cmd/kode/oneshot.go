@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -46,32 +47,24 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 		return err
 	}
 
-	var activeStream *ui.StreamSession
-	ensureStream := func() *ui.StreamSession {
-		if activeStream == nil {
-			activeStream = renderer.BeginStream()
-		}
-		return activeStream
-	}
-	flushStream := func() error {
-		if activeStream == nil {
-			return nil
-		}
-		s := activeStream
-		activeStream = nil
-		return s.Finish()
-	}
-
 	hooks := activityHooks(activity, "")
+	// The text of a step is printed once it is whole: what stands on stdout
+	// cannot be taken back when an answer breaks off and is asked for again.
+	var step strings.Builder
+	ctx = llm.WithRetryNotice(ctx, func(int, int, time.Duration, error) { step.Reset() })
 	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
-		if ev.TextDelta == "" || in.schema != nil {
-			return nil
+		if in.schema == nil {
+			step.WriteString(ev.TextDelta)
 		}
-		return ensureStream().WriteText(ev.TextDelta)
+		return nil
 	}
-	hooks.OnStepComplete = func(_ int, _ bool) error {
-		return flushStream()
+	writeStep := func() error {
+		text := step.String()
+		step.Reset()
+		stream := renderer.BeginStream()
+		return errors.Join(stream.WriteText(text), stream.Finish())
 	}
+	hooks.OnStepComplete = func(int, bool) error { return writeStep() }
 	resolvedPrompt, err := in.expand(ctx, instance, status, activity)
 	if err != nil {
 		return err
@@ -81,10 +74,7 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 	endTurn()
 	activity.Finish()
 	activeSess.saveBestEffort(ctx, instance, sess)
-	if err != nil {
-		return err
-	}
-	if err := flushStream(); err != nil {
+	if err := errors.Join(err, writeStep()); err != nil { // what a failed step had said
 		return err
 	}
 	notice, err := oneShotResult(outcome)
