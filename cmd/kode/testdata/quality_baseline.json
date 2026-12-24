@@ -277,13 +277,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "cmd/kode:runInteractiveREPL",
-      "value": 136,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "cmd/kode:runStructuredOneShotPrint",
       "value": 41,
       "reason": "existing debt when the quality gates were added",
@@ -1229,13 +1222,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "cmd/kode:runInteractiveREPL",
-      "value": 72,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "cmd/kode:vtStripper.feedRune",
       "value": 45,
       "reason": "existing debt when the quality gates were added",
@@ -1637,13 +1623,6 @@
       "rule": "func-lines",
       "key": "cmd/kode:TestStructuredPrintScrubsSecretsAcrossAllEventsAndErrors",
       "value": 182,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "cmd/kode:runInteractiveREPL",
-      "value": 473,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

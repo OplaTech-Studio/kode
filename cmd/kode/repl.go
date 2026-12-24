@@ -6,14 +6,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
-	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -34,468 +32,189 @@ func runInteractiveREPL(
 	stdout io.Writer,
 	opts cliOptions,
 ) error {
-	nowFn := opts.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
 	pressed := new(atomic.Bool)
 	ctx = context.WithValue(ctx, interruptNote{}, pressed)
+	r := newREPL(ctx, instance, renderer, styles, stdin, stdout, opts, pressed)
 
-	mascot := fileMascot{path: filepath.Join(instance.Workspace.HomeDir, "mascot.txt")}
-	tty := opts.Terminal
-	if tty == nil {
-		tty = ui.NewOSTerminal(stdin, stdout)
-	}
-	termWidth := func() int {
-		cols, _, err := tty.Size()
-		if err != nil {
-			return 0
-		}
-		return cols
-	}
-	// On a terminal all output goes through a Screen, which passes it through
-	// in classic mode and draws the fullscreen renderer otherwise.
-	out := stdout
-	var screen *ui.Screen
-	if tty.IsTerminal() && (isTerminalWriter(stdout) || opts.OutputTerminal) {
-		screen = ui.NewScreen(stdout, tty, styles)
-		screen.SetClipboard(func(text string) error { return writeClipboardText(ctx, text) })
-		renderer = ui.NewRenderer(screen, styles)
-		out = screen
-	}
-	renderer.SetInteractive(termWidth)
-	if isTerminalWriter(stdout) {
-		renderer.SetLinks(ui.LinkOptions{
-			Enabled:     config.TerminalHyperlinks(),
-			ResolvePath: workspaceLinkResolver(instance.Workspace),
-			Images:      imageProtocol(config.TerminalImages()),
-		})
-	}
-
-	// The small axolotl sits at the right edge above the prompt; nil (no pet)
-	// when colors are off, which includes pipes and NO_COLOR. Only a Screen
-	// knows whether the banner's mascot is still in view, so without one
-	// (input that is not a terminal) there is no pet either.
-	if screen != nil {
-		instance.Pet = ui.NewAxolotlPet(styles)
-	}
-	renderer.AttachPet(instance.Pet)
-	var slashRouter *slash.Router
-	var editor *ui.Editor
-	instance.Files = codeindex.NewFileList(codeindex.FileListOptions{
-		Workspace:     instance.Workspace,
-		WorkspaceRoot: instance.WorkspaceRoot,
-		OnUpdate: func() {
-			if editor != nil {
-				editor.RefreshMenu()
-			}
-		},
-	})
-	history := newPromptHistory(instance.Workspace.ProjectStateDir)
-	editor = ui.NewEditor(ui.EditorOptions{
-		History:   history.Load(),
-		OnHistory: history.Append,
-		Files:     instance.Files.Entries,
-		PasteImage: func(ctx context.Context) (llm.Image, error) {
-			return readClipboardImage(ctx, instance.Workspace.TmpDir)
-		},
-		AttachPath: func(path string) (llm.Image, bool) {
-			return readImageFile(path, instance.Workspace.UserHomeDir)
-		},
-		In:       stdin,
-		Out:      out,
-		Styles:   styles,
-		Terminal: opts.Terminal, DialogQuiet: opts.DialogQuiet,
-		Screen: screen,
-		Pet:    instance.Pet,
-		OnShiftTab: func() string {
-			next := instance.Authorizer.CycleMode()
-			return promptForMode(next)
-		},
-		Status: func() (string, ui.Tone) {
-			return "? for shortcuts", modeView(instance.Authorizer.Mode(), instance.Authorizer.SandboxAvailable()).tone
-		},
-		Footer: func() (string, ui.Tone, string) {
-			v := modeView(instance.Authorizer.Mode(), instance.Authorizer.SandboxAvailable())
-			return v.label, v.tone, instance.footerDetail()
-		},
-		Placeholder: func() string {
-			return modeView(instance.Authorizer.Mode(), instance.Authorizer.SandboxAvailable()).placeholder
-		},
-		Commands: func() []ui.SlashItem { return slashMenu(slashRouter) },
-	})
-
-	// A panic on any goroutine leaves the terminal as an open prompt or
-	// fullscreen set it (raw mode, key reporting, the alternate screen)
-	// unless it is put back before the process ends. The headless browser
-	// leads its own session, so it would outlive kode unless killed here.
-	crash.SetHook(func() {
-		editor.RestoreTerminal()
-		if instance.Browser != nil {
-			_ = instance.Browser.Close()
-		}
-	})
+	crash.SetHook(r.restoreTerminal)
 	defer crash.SetHook(nil)
 	defer crash.Recover()
-	// Runs last, after fullscreen printed the conversation into the normal
-	// screen, so the hint is the final line in the scrollback.
-	var resumeHint func()
-	defer func() {
-		if resumeHint != nil {
-			resumeHint()
-		}
-	}()
-
-	// The spinner runs only on a color terminal: styles are colorless for
-	// pipes and NO_COLOR.
-	activity := ui.NewActivity(renderer, !styles.NoColor(), termWidth)
-	instance.activity = activity // the first setup shows the address of a sign-in
-	// The spinner keeps running until the first row of an answer is printed;
-	// a long paragraph can stream for a while before its first row is final.
-	// That row starts a new block, one blank line after tool lines.
-	blocks := &turnBlocks{}
-	renderer.OnStreamOutput(func() {
-		activity.Streaming()
-		if blocks.enter(blockAnswer) {
-			renderer.BlankLine()
-		}
-	})
-	activity.AttachPet(instance.Pet)
-	activity.SetHeight(func() int {
-		_, rows, err := tty.Size()
-		if err != nil {
-			return 0
-		}
-		return rows
-	})
-	grants := instance.approvalGrants()
-	prompter := ui.NewPrompter(ui.PrompterOptions{
-		Editor:       editor,
-		Out:          out,
-		Styles:       styles,
-		Activity:     activity,
-		OnShellGrant: grants.grantShell,
-		OnEditGrant:  grants.grantEdits,
-		OnWebGrant:   grants.grantWeb,
-		OnMCPGrant:   grants.grantMCP,
-	})
-
-	// tuiCtl stays a nil interface without a terminal.
-	var tuiCtl slash.TUIController
-	var tui *tuiSwitch
-	if screen != nil {
-		tui = &tuiSwitch{
-			ctx:      ctx,
-			editor:   editor,
-			renderer: renderer,
-			screen:   screen,
-			cfgPath:  filepath.Join(instance.Workspace.HomeDir, "config.yaml"),
-			homeDir:  instance.Workspace.UserHomeDir,
-			envVar:   instance.Config.UI.TUIEnv,
-		}
-		if startFullscreen(instance.Config.UI, true) {
-			if err := tui.set(true); err != nil {
-				renderer.Warn("fullscreen unavailable, using classic: " + err.Error())
-			}
-		}
-		tuiCtl = tui
-		// Leaving prints the conversation into the normal screen.
-		defer func() { _ = editor.SetFullscreen(ctx, false) }()
-	}
-
-	// Claude Code-style automatic first-run onboarding when ~/.kode/config.yaml
-	// does not exist and no API key (or local endpoint) is configured yet. It
-	// runs once fullscreen is on, so the wizard and its result stay in the
-	// conversation instead of being hidden by the alternate screen.
-	if tty.IsTerminal() && config.NeedsOnboarding(instance.Workspace.HomeDir, instance.Config) {
-		summary, notes, completed, obErr := instance.runInteractiveOnboarding(ctx, prompter, opts)
-		if obErr != nil {
-			return obErr
-		}
-		if !completed {
-			renderer.Info("setup cancelled — run kode again or kode init when ready")
-			return nil
-		}
-		showSetup(renderer, summary, notes)
-		renderer.BlankLine()
-	}
-
-	banner := ui.BannerInfo{
-		Version:   currentVersion().Version,
-		MainModel: instance.LLMRouter.ModelsSnapshot().Main.Model,
-		FastModel: instance.LLMRouter.ModelsSnapshot().Fast.Model,
-		CWD:       instance.Workspace.CWD,
-		HomeDir:   instance.Workspace.UserHomeDir,
-	}
-	if isTerminalWriter(stdout) {
-		pick := pickStartupMascot(mascot, styles)
-		banner.Mascot, banner.Art, banner.ArtWidth = pick.Mascot, pick.Art, pick.ArtWidth
-		banner.Width = termWidth()
-		// The color sprite greets for about a second; the prompt takes keys
-		// meanwhile.
-		banner.Intro = pick.Art != nil
-	}
-	renderer.Banner(banner)
-	// Settings the project config asked for but was not allowed to change.
-	for _, n := range instance.Config.Notices {
-		renderer.Warn(n)
-	}
-
-	if instance.Workspace.WorktreeRoot == "/" || (instance.Workspace.UserHomeDir != "" && instance.Workspace.WorktreeRoot == instance.Workspace.UserHomeDir) {
-		renderer.Warn("running inside $HOME or /: ~/.kode stays blocked, but a project directory is a safer place to start")
-	}
-	if err := instance.attachTools(ctx, prompter, activity); err != nil {
+	defer r.printResumeHint()
+	r.openPrompts()
+	defer r.startFullscreen(ctx)()
+	if ok, err := r.setUpFirst(ctx); !ok {
 		return err
 	}
-	instance.footerChanged = editor.RefreshFooter
-	if instance.Tools != nil {
-		instance.Tools.SetOnBackgroundChange(instance.footerChanged)
-	}
-
-	session, loop, err := instance.newAgentLoop(prompter, activityHooks(activity, "[sub-agent] "))
-	if err != nil {
+	r.greet()
+	defer func() { forgetBackgroundTasks(ctx, instance.Subagents) }()
+	if err := r.openSession(ctx); err != nil {
 		return err
-	}
-	defer forgetBackgroundTasks(ctx, instance.Subagents)
-	activeSess := newActiveSession()
-	instance.Artifacts.SetSession(activeSess.currentID)
-	instance.Tools.SetSession(activeSess.currentID)
-	resumer := &appSessionResumer{app: instance, session: session, active: activeSess, transcript: renderer}
-	artifacts := &artifactUI{
-		app: instance, store: instance.Artifacts, prompter: prompter, renderer: renderer,
-		session: session, active: activeSess, now: nowFn,
-		runTerminal: runOnTerminal, openFile: instance.openWithSystem,
-	}
-	changes := newChangesUI(artifacts)
-	changes.prompter = loopPrompter{prompter, pressed}
-	loopCmd := &promptLoop{app: instance, editor: editor, renderer: renderer, active: activeSess, now: nowFn, terminal: tty.IsTerminal(), signals: opts.InterruptCh, pressed: pressed}
-	rewind := &rewindUI{
-		app: instance, prompter: prompter, session: session, active: activeSess,
-		onConversationRewound: func(prompt string) {
-			if screen.ClearConversation() {
-				renderer.Transcript(session.History(), instance.toolCallLabel)
-				renderer.BlankLine()
-			}
-			editor.SetDraft(prompt)
-		},
-	}
-	if tui != nil {
-		tui.history, tui.label = session.History, instance.toolCallLabel
-	}
-	resumeHint = func() {
-		if id, ok := activeSess.savedID(); ok {
-			_, _ = io.WriteString(stdout, styles.Dim("Resume this session with: kode --resume "+ui.TermSafe(id))+"\n")
-		}
-	}
-	startSource := "startup"
-	if strings.TrimSpace(opts.ResumeSession) != "" {
-		if rErr := resumer.resumeAtStart(ctx, opts); rErr != nil {
-			return rErr
-		}
-		startSource = "resume"
-	}
-	if err := instance.fireSessionStart(ctx, session, startSource); err != nil {
-		return err
-	}
-
-	sbStatus := instance.SandboxStatus
-	slashRouter = slash.NewRouter(slash.Options{
-		Models:        instance.LLMRouter,
-		Session:       &replSessionController{session: session, active: activeSess, skills: instance.Skills, agents: instance.Agents, subagents: instance.Subagents, mcp: instance.MCP, tools: instance.Tools, todos: instance.Todos, reads: instance.ReadTracker, dap: instance.DAP, browser: instance.Browser, activity: activity, warn: instance.warnOnce},
-		Compactor:     sessionCompactorAdapter{app: instance, session: session, router: instance.LLMRouter, active: activeSess},
-		Config:        instance.Config,
-		Workspace:     instance.Workspace,
-		Mascot:        mascot,
-		Permissions:   authorizerSlashAdapter{auth: instance.Authorizer},
-		RemoteTrust:   appRemoteTrust{app: instance},
-		GitStatus:     instance.gitStatus,
-		CopyText:      screenCopier(screen),
-		PinnedMemory:  instance.PinnedMemory,
-		Resumer:       resumer,
-		Picker:        loopPrompter{prompter, pressed},
-		TermWidth:     termWidth,
-		LSP:           instance.LSP,
-		Debug:         instance.DAP,
-		MCP:           instance.mcpController(),
-		Background:    appBackgroundAdapter{app: instance},
-		Skills:        instance.Skills,
-		Agents:        instance.Agents,
-		ApproveAgents: prompter.ApproveProjectAgents,
-		EditAgentFile: newAgentEditorRunner(instance, prompter, runOnTerminal, nil),
-		SandboxStatus: &sbStatus,
-		SecretEnv:     opts.SecretEnv,
-		ToolPacks:     instance.toolSelection.Summary(),
-		CheckSQLite: func(checkCtx context.Context) error {
-			_, err := instance.StateDB.DB(checkCtx)
-			return err
-		},
-		IndexStatus:  instance.Index.Status,
-		MemoryStatus: instance.memoryDoctorStatus,
-		Setup: func(setupCtx context.Context) (string, error) {
-			summary, notes, completed, setupErr := instance.runInteractiveOnboarding(setupCtx, prompter, opts)
-			if setupErr != nil {
-				return "", setupErr
-			}
-			if completed && slashRouter != nil {
-				slashRouter.SetConfig(instance.Config)
-			}
-			return setupOutcome(summary, notes, completed), nil
-		},
-		CheckKey:     opts.checkKey,
-		CheckRemote:  opts.checkRemote,
-		ChatGPT:      instance.chatGPT,
-		OpenSignIn:   instance.openSignIn,
-		Reload:       func() (config.Config, error) { return instance.reloadProviders(opts) },
-		TUI:          tuiCtl,
-		MemoryGraph:  instance.memoryGraphReader(),
-		MemoryKey:    instance.memoryRepoKey,
-		GraphView:    prompter,
-		Artifacts:    artifacts.command,
-		Conversation: slash.ConversationCommands{Rewind: rewind.command, Rename: resumer.rename, Fork: rewind.fork, Export: resumer.export, Worktrees: changes.worktrees, Diff: changes.diff, Loop: loopCmd.command},
-	})
-
-	var lastEmptyCtrlC time.Time
-	ctxWarn := &contextWarning{}
-	turn := func(prompt string, images []llm.Image) {
-		defer quietStatusKey(tty)()
-		blocks.reset()
-		if n := artifacts.deliverComments(ctx); n > 0 {
-			activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
-		}
-		if executeInteractiveChatTurn(ctx, instance, session, activeSess, loop, renderer, activity, blocks, ctxWarn, prompt, images, editor.TakeSendNow, opts.InterruptCh) {
-			renderer.BlankLine()
-		} else {
-			loopCmd.turnFailed()
-		}
 	}
 
 	// Every block the loop prints ends with one blank line, so the input box
 	// and the next block always sit one blank line below it. The banner
 	// (and a restored transcript) end the same way.
-	renderer.BlankLine()
-	if tty.IsTerminal() {
+	r.renderer.BlankLine()
+	if r.tty.IsTerminal() {
 		instance.Files.WarmAsync()
 	}
-	pending := strings.TrimSpace(opts.InitialPrompt)
-	for {
-		select {
-		case <-ctx.Done():
+	return r.run(ctx)
+}
+
+// run answers the user's lines until they leave.
+func (r *repl) run(ctx context.Context) error {
+	for ctx.Err() == nil {
+		r.loopCmd.lineDone()
+		line, ok, err := r.next(ctx)
+		if errors.Is(err, io.EOF) {
 			return nil
-		default:
 		}
-		loopCmd.lineDone()
-
-		var line string
-		var images []llm.Image
-		bash := false
-		if pending != "" {
-			line, pending = pending, ""
-			editor.Submit(promptForMode(instance.Authorizer.Mode()), line)
-		} else {
-			var readErr error
-			line, readErr = loopCmd.readLine(ctx, promptForMode(instance.Authorizer.Mode()))
-			if readErr != nil {
-				if errors.Is(readErr, io.EOF) || errors.Is(readErr, context.Canceled) {
-					return nil
-				}
-				if errors.Is(readErr, ui.ErrRewindRequested) {
-					lastEmptyCtrlC = time.Time{}
-					rewindCtx, stopRewind := withInterruptCancel(ctx, opts.InterruptCh)
-					rewindOut, rErr := rewind.command(rewindCtx, "")
-					stopRewind()
-					if rErr != nil {
-						renderer.Error(rErr.Error())
-						continue
-					}
-					if rewindOut != "" && rewindOut != "cancelled" {
-						renderer.Info(rewindOut)
-						renderer.BlankLine()
-					}
-					continue
-				}
-				if errors.Is(readErr, ui.ErrInputInterrupted) {
-					now := nowFn()
-					if !lastEmptyCtrlC.IsZero() && now.Sub(lastEmptyCtrlC) <= doubleCtrlCExitWindow {
-						return nil
-					}
-					lastEmptyCtrlC = now
-					editor.SetNotice("press ctrl+c again to exit (or type /quit)")
-					continue
-				}
-				return readErr
-			}
-			images = loopCmd.takeImages()
-			bash = editor.TakeBash()
+		if err != nil {
+			return err
 		}
-
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
+		trimmed := strings.TrimSpace(line.text)
+		if !ok || trimmed == "" {
 			continue
 		}
-		lastEmptyCtrlC = time.Time{}
+		r.lastEmptyCtrlC = time.Time{}
 
 		// A line sent from bash mode runs as a shell command; its output
 		// sits right under its line, like a slash command's result.
-		if bash {
-			runBashMode(ctx, instance, session, activeSess, renderer, activity, line, opts.InterruptCh)
-			instance.Files.Invalidate()
-			renderer.BlankLine()
+		if line.bash {
+			runBashMode(ctx, r.app, r.session, r.active, r.renderer, r.activity, line.text, r.opts.InterruptCh)
+			r.app.Files.Invalidate()
+			r.renderer.BlankLine()
 			continue
 		}
-
-		slashRes, slashErr := loopCmd.dispatch(ctx, slashRouter, trimmed)
-		if !slashRes.Handled {
-			expandedPrompt := line
-			var notices []tools.MentionNotice
-			if instance.Tools != nil {
-				exp := instance.Tools.ExpandMentions(ctx, line)
-				expandedPrompt, notices = exp.Prompt, exp.Notices
-				renderMentionNotices(renderer, notices)
-			}
-			// One blank line under the sent line (or its attachment rows); piped input shows none unless attachments printed.
-			if tty.IsTerminal() || len(notices) > 0 {
-				renderer.BlankLine()
-			}
-			turn(expandedPrompt, images)
-			instance.Files.Invalidate()
-			continue
-		}
-		if slashRes.Quit {
+		res, err := r.loopCmd.dispatch(ctx, r.router, trimmed)
+		switch {
+		case !res.Handled:
+			r.sendMessage(ctx, line)
+		case res.Quit:
 			return nil
+		case err != nil:
+			// A command's result or error sits right under its line; Error
+			// keeps its own blank lines.
+			r.loopCmd.commandFailed(ctx, err)
+		default:
+			r.finishCommand(ctx, trimmed, res, line.images)
 		}
-		// A command's result or error sits right under its line; Error
-		// keeps its own blank lines.
-		if slashErr != nil {
-			loopCmd.commandFailed(ctx, slashErr)
-			continue
+	}
+	return nil
+}
+
+// sentLine is what the user sent from the input box.
+type sentLine struct {
+	text   string
+	images []llm.Image
+	bash   bool // sent from bash mode
+}
+
+// next waits for a line. ok is false when a key did something else than send one,
+// and err is io.EOF when the user leaves.
+func (r *repl) next(ctx context.Context) (line sentLine, ok bool, err error) {
+	prompt := promptForMode(r.app.Authorizer.Mode())
+	if r.pending != "" {
+		line.text, r.pending = r.pending, ""
+		r.editor.Submit(prompt, line.text)
+		return line, true, nil
+	}
+	line.text, err = r.loopCmd.readLine(ctx, prompt)
+	switch {
+	case err == nil:
+		line.images = r.loopCmd.takeImages()
+		line.bash = r.editor.TakeBash()
+		return line, true, nil
+	case errors.Is(err, context.Canceled):
+		return line, false, io.EOF
+	case errors.Is(err, ui.ErrRewindRequested):
+		r.rewindByKey(ctx)
+		return line, false, nil
+	case errors.Is(err, ui.ErrInputInterrupted):
+		now := r.now()
+		if !r.lastEmptyCtrlC.IsZero() && now.Sub(r.lastEmptyCtrlC) <= doubleCtrlCExitWindow {
+			return line, false, io.EOF
 		}
-		out := slashRes.Output
-		if slashRes.Skill != "" {
-			out = strings.TrimSpace(out + "\nskill " + slashRes.Skill + " loaded")
+		r.lastEmptyCtrlC = now
+		r.editor.SetNotice("press ctrl+c again to exit (or type /quit)")
+		return line, false, nil
+	}
+	return line, false, err
+}
+
+// rewindByKey is what esc esc in an empty input box does.
+func (r *repl) rewindByKey(ctx context.Context) {
+	r.lastEmptyCtrlC = time.Time{}
+	rewindCtx, stop := withInterruptCancel(ctx, r.opts.InterruptCh)
+	out, err := r.rewind.command(rewindCtx, "")
+	stop()
+	if err != nil {
+		r.renderer.Error(err.Error())
+		return
+	}
+	if out != "" && out != "cancelled" {
+		r.renderer.Info(out)
+		r.renderer.BlankLine()
+	}
+}
+
+// sendMessage runs a turn on a line that is no command.
+func (r *repl) sendMessage(ctx context.Context, line sentLine) {
+	prompt := line.text
+	var notices []tools.MentionNotice
+	if r.app.Tools != nil {
+		exp := r.app.Tools.ExpandMentions(ctx, line.text)
+		prompt, notices = exp.Prompt, exp.Notices
+		renderMentionNotices(r.renderer, notices)
+	}
+	// One blank line under the sent line (or its attachment rows); piped input shows none unless attachments printed.
+	if r.tty.IsTerminal() || len(notices) > 0 {
+		r.renderer.BlankLine()
+	}
+	r.turn(ctx, prompt, line.images)
+}
+
+// finishCommand shows the result of a command and runs the turn it asks for, as
+// a skill does.
+func (r *repl) finishCommand(ctx context.Context, line string, res slash.Result, images []llm.Image) {
+	out := res.Output
+	if res.Skill != "" {
+		out = strings.TrimSpace(out + "\nskill " + res.Skill + " loaded")
+	}
+	if out != "" {
+		r.renderer.CommandResult(out)
+	}
+	name, args, isCommand := slash.ParseSlash(line)
+	prompt := res.AgentPrompt
+	if prompt != "" && r.app.Tools != nil && isCommand && strings.ContainsRune(args, '@') {
+		exp := r.app.Tools.ExpandMentions(ctx, args)
+		renderMentionNotices(r.renderer, exp.Notices)
+		if idx := strings.Index(exp.Prompt, "\n\n<attached_files"); idx >= 0 {
+			prompt += exp.Prompt[idx:]
 		}
-		if out != "" {
-			renderer.CommandResult(out)
-		}
-		agentPrompt := slashRes.AgentPrompt
-		if agentPrompt != "" && instance.Tools != nil {
-			if _, skillArgs, ok := slash.ParseSlash(trimmed); ok && strings.ContainsRune(skillArgs, '@') {
-				exp := instance.Tools.ExpandMentions(ctx, skillArgs)
-				renderMentionNotices(renderer, exp.Notices)
-				if idx := strings.Index(exp.Prompt, "\n\n<attached_files"); idx >= 0 {
-					agentPrompt += exp.Prompt[idx:]
-				}
-			}
-		}
-		renderer.BlankLine()
-		if agentPrompt != "" {
-			release := func() {}
-			if name, _, _ := slash.ParseSlash(trimmed); name == "init" && instance.Tools != nil {
-				release = instance.Tools.AskBeforeReplacing(slash.InitRulesFile)
-			}
-			turn(agentPrompt, images)
-			release()
-			instance.Files.Invalidate()
-		}
+	}
+	r.renderer.BlankLine()
+	if prompt == "" {
+		return
+	}
+	if name == "init" && r.app.Tools != nil {
+		defer r.app.Tools.AskBeforeReplacing(slash.InitRulesFile)()
+	}
+	r.turn(ctx, prompt, images)
+}
+
+// turn has the model answer prompt.
+func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
+	defer r.app.Files.Invalidate()
+	defer quietStatusKey(r.tty)()
+	r.blocks.reset()
+	if n := r.artifacts.deliverComments(ctx); n > 0 {
+		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
+	}
+	if executeInteractiveChatTurn(ctx, r.app, r.session, r.active, r.loop, r.renderer, r.activity, r.blocks, r.ctxWarn, prompt, images, r.editor.TakeSendNow, r.opts.InterruptCh) {
+		r.renderer.BlankLine()
+	} else {
+		r.loopCmd.turnFailed()
 	}
 }
 
