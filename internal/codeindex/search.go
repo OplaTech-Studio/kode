@@ -9,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -577,7 +578,7 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 		warning = syncStats.EmbedWarning
 	}
 
-	fused := fuseRRF(limit,
+	fused := fuseRRF(limit, asksForTests(query),
 		rankedChannel{name: "symbol", weight: symbolChannelWeight, hits: symHits},
 		rankedChannel{name: "bm25", weight: bm25ChannelWeight, hits: bm25Hits},
 		rankedChannel{name: "vector", weight: vectorChannelWeight, hits: vecHits},
@@ -598,7 +599,36 @@ type rankedChannel struct {
 	hits   []SearchHit
 }
 
-func fuseRRF(limit int, channels ...rankedChannel) []SearchHit {
+// testShare is what the score of a test file counts for. Tests repeat the words
+// of the code they check, so they took half of the places while the question
+// was about the code.
+const testShare = 0.5
+
+func asksForTests(query string) bool {
+	words := strings.FieldsFunc(strings.ToLower(query), func(r rune) bool { return !unicode.IsLetter(r) })
+	return slices.ContainsFunc(words, func(w string) bool {
+		return strings.HasPrefix(w, "test") || w == "spec" || w == "specs" || w == "pytest" || w == "unittest"
+	})
+}
+
+// isTestPath reports whether a file holds tests, by the names the languages of
+// the index give them.
+func isTestPath(slashRel string) bool {
+	dir, base := path.Split(slashRel)
+	for _, seg := range strings.Split(dir, "/") {
+		if seg == "test" || seg == "tests" || seg == "testdata" || seg == "__tests__" {
+			return true
+		}
+	}
+	stem := strings.TrimSuffix(base, path.Ext(base))
+	return strings.HasPrefix(base, "test_") || strings.HasSuffix(stem, "_test") || strings.HasSuffix(stem, "_spec") ||
+		strings.HasSuffix(stem, ".test") || strings.HasSuffix(stem, ".spec") ||
+		strings.HasSuffix(stem, "Test") || strings.HasSuffix(stem, "Tests")
+}
+
+// fuseRRF merges the channels by reciprocal rank. Files of tests rank lower
+// unless the query asks for them.
+func fuseRRF(limit int, withTests bool, channels ...rankedChannel) []SearchHit {
 	byID := make(map[int64]*SearchHit)
 
 	for _, ch := range channels {
@@ -629,6 +659,9 @@ func fuseRRF(limit int, channels ...rankedChannel) []SearchHit {
 
 	merged := make([]SearchHit, 0, len(byID))
 	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		if h := byID[id]; !withTests && isTestPath(h.RelPath) {
+			h.Score *= testShare
+		}
 		merged = append(merged, *byID[id])
 	}
 
