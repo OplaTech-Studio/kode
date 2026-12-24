@@ -652,9 +652,9 @@ func activityHooks(activity *ui.Activity, budgetTag string) agent.TurnHooks {
 		OnSubagent: func(ev agent.SubagentEvent) {
 			switch ev.Kind {
 			case agent.SubagentStarted:
-				activity.SubagentStart(call(ev.Parent), ev.Name, ev.Text, ev.Background)
+				activity.SubagentStart(call(ev.Parent), ev.Name, team.Shown(ev.Text), ev.Background)
 			case agent.SubagentSaid:
-				activity.SubagentSaid(ev.Name, ev.Text)
+				activity.SubagentSaid(ev.Name, team.Shown(ev.Text))
 			case agent.SubagentProgress:
 				activity.SubagentTokens(ev.Name, ev.Tokens)
 			case agent.SubagentFinished:

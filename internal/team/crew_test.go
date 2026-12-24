@@ -482,3 +482,15 @@ func TestATeamWaitsForTheUserAfterARestart(t *testing.T) {
 		t.Errorf("a read the message %d times", got)
 	}
 }
+
+func TestTheUserSeesWhatWasSaidAndNotTheEnvelope(t *testing.T) {
+	t.Parallel()
+	mine := team.Letter(team.Message{ID: 5, From: team.User, Kind: "message", Body: "look at\nthe tests"})
+	other := team.Letter(team.Message{ID: 6, From: "security", Kind: "finding", Body: "a.go:3 leaks\n\na token"})
+	if got, want := team.Shown(mine+"\n"+other), "look at\nthe tests\nsecurity (finding): a.go:3 leaks\n\na token"; got != want {
+		t.Errorf("shown is %q, want %q", got, want)
+	}
+	if got := team.Shown("an ordinary prompt"); got != "an ordinary prompt" {
+		t.Errorf("shown is %q", got)
+	}
+}
