@@ -94,6 +94,9 @@ func parseLoop(args string) (every time.Duration, runs int, prompt string, err e
 	if name, _, ok := slash.ParseSlash(prompt); ok && name == "loop" {
 		return 0, 0, "", errors.New("a loop cannot start another one")
 	}
+	if strings.HasPrefix(prompt, ui.BashPrefix) {
+		return 0, 0, "", errors.New("a loop sends messages and / commands; it does not run ! commands")
+	}
 	return every, runs, prompt, nil
 }
 

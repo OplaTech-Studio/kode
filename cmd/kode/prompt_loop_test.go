@@ -360,6 +360,8 @@ func TestParseLoop(t *testing.T) {
 		"5m x-1 check":       "a loop has between 1 and 1000 runs",
 		"5m x1001 check":     "a loop has between 1 and 1000 runs",
 		"5m /loop 5m check":  "a loop cannot start another one",
+		"5m !date":           "a loop sends messages and / commands; it does not run ! commands",
+		"5m x3 ! date":       "a loop sends messages and / commands; it does not run ! commands",
 		"5m":                 loopUsage,
 		"5m x3":              loopUsage,
 		"5 check":            loopUsage,
