@@ -83,6 +83,32 @@ func TestATurnGoesOnInAnotherLoop(t *testing.T) {
 	}
 }
 
+// The process of a session can be told to end in the middle of a step. The step is
+// done anew then, and nothing says that the turn was interrupted.
+func TestATurnThatIsCutOffGoesOnAfterItsLastStep(t *testing.T) {
+	t.Parallel()
+	for _, goesOn := range []bool{true, false} {
+		sess, loop, reqs := probingLoop(t, 3)
+		ctx, cut := context.WithCancel(t.Context())
+		defer cut()
+		out, err := loop.RunTurn(ctx, "look around", agent.TurnHooks{
+			OnToolStart: func(agent.ToolEvent) {
+				if len(*reqs) == 2 {
+					cut()
+				}
+			},
+			GoesOn: func() bool { return goesOn },
+		})
+		last := sess.History()[len(sess.History())-1]
+		if out.HandedOver != goesOn || (err == nil) != goesOn || sess.InTurn() != goesOn {
+			t.Errorf("goes on %v: outcome %+v, err %v, the history ends with %+v", goesOn, out, err, last)
+		}
+		if goesOn && (last.Role != llm.RoleTool || !strings.Contains(last.Content, `{"n":0}`)) {
+			t.Errorf("the history ends with %+v", last)
+		}
+	}
+}
+
 func TestOnlyAnOpenTurnCanGoOn(t *testing.T) {
 	t.Parallel()
 	sess, loop, reqs := probingLoop(t, 0)

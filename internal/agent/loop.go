@@ -137,6 +137,10 @@ type TurnHooks struct {
 	// caller can save it. When it returns true the turn ends right there, without
 	// a closing message: an empty prompt goes on with it, in another process too.
 	BeforeStep func() (handOver bool)
+	// GoesOn reports, when a turn is cut off, that somebody goes on with it. It
+	// ends after its last whole step then, as if BeforeStep had ended it, and the
+	// step under way is done anew.
+	GoesOn func() bool
 }
 
 // SubagentEventKind is what a SubagentEvent reports.
@@ -214,7 +218,8 @@ type TurnOutcome struct {
 	// Incomplete reports that the turn ended without a normal final answer;
 	// -p mode exits non-zero.
 	Incomplete bool
-	// HandedOver reports that BeforeStep ended the turn, which is not over.
+	// HandedOver reports that BeforeStep or GoesOn ended the turn, which is not
+	// over.
 	HandedOver bool
 }
 
@@ -675,7 +680,16 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 		return out, err
 	}
+	// whole is the history without the step under way, whose results may only say
+	// that it was cut off.
+	whole := workHistory
+	goesOn := func() bool { return execCtx.Err() != nil && hooks.GoesOn != nil && hooks.GoesOn() }
 	fail := func(err error) (TurnOutcome, error) {
+		if goesOn() {
+			l.session.setHistory(whole)
+			out.HandedOver = true
+			return out, nil
+		}
 		return finish(llm.Message{Role: llm.RoleAssistant, Content: interruptedNote}, interruptedNote, err)
 	}
 
@@ -684,6 +698,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		return fail(err)
 	}
 	workHistory = append(workHistory, recalled...)
+	whole = workHistory
 
 	subagentsLeft := maxSubagentCallsPerTurn
 	stopBlocks := 0
@@ -742,6 +757,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 					stopHookActive = true
 					feedback := stopFeedbackHeader + stopDec.Reason
 					workHistory = append(workHistory, finalMsg, llm.Message{Role: llm.RoleUser, Content: feedback})
+					whole = workHistory
 					continue
 				}
 			}
@@ -756,7 +772,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		toolImages := takeImages(toolMsgs)
 		workHistory = append(workHistory, assistantMsg)
 		workHistory = append(workHistory, toolMsgs...)
-		if batchErr != nil {
+		if batchErr != nil || goesOn() {
 			return fail(batchErr)
 		}
 		if action == batchContinue { // after the appends: the provider's token count includes the reply
@@ -781,6 +797,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 				l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
 			}
 		}
+		whole = workHistory
 	}
 }
 
