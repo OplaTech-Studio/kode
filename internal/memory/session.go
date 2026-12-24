@@ -501,6 +501,24 @@ func (s *SessionStore) Resume(
 	}, nil
 }
 
+// Load returns the session with the full id that was saved for cwd, and lets
+// this process save it again. Resume is for the user, who may give a part of
+// the id and gets a prefix that fits the tools of now.
+func (s *SessionStore) Load(ctx context.Context, cwd, id string) (StoredSession, error) {
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return StoredSession{}, err
+	}
+	stored, hashes, err := loadStoredSession(ctx, db, cleanCWD(cwd), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return stored, ErrSessionNotFound
+	}
+	if err == nil {
+		s.remember(stored.Summary.ID, stored.Revision, hashes)
+	}
+	return stored, err
+}
+
 func (s *SessionStore) resolveSessionID(ctx context.Context, db *sql.DB, cwd, rawSelector string) (string, error) {
 	sel := strings.TrimSpace(rawSelector)
 	if sel == "" || strings.EqualFold(sel, "latest") {

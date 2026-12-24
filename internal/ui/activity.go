@@ -462,6 +462,15 @@ func (a *Activity) SetTodos(items []TodoItem) {
 	a.drawLocked()
 }
 
+// SetBoard shows the tasks of a team in place of the checklist: in fullscreen,
+// and there as long as the team is at work, also between turns.
+func (a *Activity) SetBoard(items []TodoItem, atWork bool) {
+	if s, ok := a.r.statusOut().(*Screen); ok {
+		s.SetTodos(items)
+		s.showTodosIdle(atWork)
+	}
+}
+
 // RestoreTodos replaces the checklist state on /resume or /clear without
 // emitting a classic change block.
 func (a *Activity) RestoreTodos(items []TodoItem) {

@@ -381,7 +381,7 @@ func editProjectPermissions(path string, edit func(root *yaml.Node) error) error
 	if _, err := decodeProjectPermissions(data, path); err != nil {
 		return err
 	}
-	if err := atomicWriteFile(target, data, perm); err != nil {
+	if err := AtomicWriteFile(target, data, perm); err != nil {
 		return fmt.Errorf("write %s: %w", target, err)
 	}
 	return nil

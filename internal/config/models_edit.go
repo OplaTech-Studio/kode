@@ -168,7 +168,7 @@ func editConfigRoot(path, what string, edit func(root *yaml.Node, old Config) er
 			return false, err
 		}
 	}
-	if err := atomicWriteFile(target, data, perm); err != nil {
+	if err := AtomicWriteFile(target, data, perm); err != nil {
 		err = fmt.Errorf("write %s: %w", target, err)
 		if undoErr := undo(); undoErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore .env: %w", undoErr))

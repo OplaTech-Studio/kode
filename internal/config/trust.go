@@ -445,7 +445,7 @@ func writeTrustFile(path string, rec any) error {
 	if err != nil {
 		return fmt.Errorf("marshal trust file: %w", err)
 	}
-	if err := atomicWriteFile(path, encoded, 0o600); err != nil {
+	if err := AtomicWriteFile(path, encoded, 0o600); err != nil {
 		return fmt.Errorf("write trust file: %w", err)
 	}
 	return nil

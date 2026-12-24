@@ -26,6 +26,15 @@ func TruncateUTF8(s string, maxBytes int) string {
 	return s[:cut]
 }
 
+// Cut returns s when it has at most maxBytes, and otherwise its beginning with
+// mark after it.
+func Cut(s string, maxBytes int, mark string) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	return TruncateUTF8(s, maxBytes) + mark
+}
+
 // TailUTF8 keeps at most the last maxBytes bytes of s without splitting a
 // UTF-8 sequence, so the result may be a few bytes shorter than maxBytes. It
 // adds no ellipsis; callers that want one prepend it. A maxBytes of zero or

@@ -140,7 +140,7 @@ func SaveOnboarding(homeDir string, in OnboardingInput) ([]string, error) {
 		_ = undoEnv()
 		return nil, err
 	}
-	if err := atomicWriteFile(target, data, perm); err != nil {
+	if err := AtomicWriteFile(target, data, perm); err != nil {
 		err = fmt.Errorf("write %s: %w", target, err)
 		if undoErr := undoRemoteEnv(); undoErr != nil {
 			err = errors.Join(err, fmt.Errorf("restore .env: %w", undoErr))
@@ -437,12 +437,12 @@ func upsertDotEnvKey(path, key, value string) (undo func() error, err error) {
 	if !replaced {
 		out = append(out, formatted)
 	}
-	if err := atomicWriteFile(target, []byte(strings.Join(out, "\n")+"\n"), 0o600); err != nil {
+	if err := AtomicWriteFile(target, []byte(strings.Join(out, "\n")+"\n"), 0o600); err != nil {
 		return nil, err
 	}
 	return func() error {
 		if exists {
-			return atomicWriteFile(target, raw, perm)
+			return AtomicWriteFile(target, raw, perm)
 		}
 		return os.Remove(target)
 	}, nil
@@ -479,10 +479,10 @@ func resolveWriteTarget(path string) (target string, perm fs.FileMode, exists bo
 	return target, info.Mode().Perm(), true, nil
 }
 
-// atomicWriteFile replaces path with data through a synced temp file in the
+// AtomicWriteFile replaces path with data through a synced temp file in the
 // same directory, then syncs the directory, so a crash leaves either the old
 // or the new content.
-func atomicWriteFile(path string, data []byte, perm fs.FileMode) error {
+func AtomicWriteFile(path string, data []byte, perm fs.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".kode-tmp-*")
 	if err != nil {

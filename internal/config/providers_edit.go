@@ -345,8 +345,8 @@ func removeDotEnvKey(path, key string) (undo func() error, err error) {
 	if len(out) > 0 {
 		data = strings.Join(out, "\n") + "\n"
 	}
-	if err := atomicWriteFile(target, []byte(data), perm); err != nil {
+	if err := AtomicWriteFile(target, []byte(data), perm); err != nil {
 		return nil, err
 	}
-	return func() error { return atomicWriteFile(target, raw, perm) }, nil
+	return func() error { return AtomicWriteFile(target, raw, perm) }, nil
 }

@@ -117,8 +117,9 @@ type TurnHooks struct {
 	OnToolStart    func(ev ToolEvent)
 	OnToolDone     func(ev ToolEvent, res ToolResult)
 	OnBudgetAction func(action BudgetAction)
-	// OnUsage reports the token usage of each model request of the turn.
-	OnUsage func(usage llm.TokenUsage)
+	// OnUsage reports what each model request of the turn used, and its cost
+	// where the price is known.
+	OnUsage func(usage llm.TokenUsage, costUSD float64)
 	// OnReply reports the text of each reply of a sub-agent once it is whole.
 	OnReply func(text string)
 	// OnSubagent reports the life of each explore_codebase or task sub-agent:
@@ -164,6 +165,8 @@ type SubagentEvent struct {
 	// stopped, Declined one that ended with an action the user declined.
 	Err                     error
 	StoppedByUser, Declined bool
+	// Idle marks one that is still there, and works again when it is told to.
+	Idle bool
 }
 
 type toolEventKey struct{}
@@ -794,7 +797,7 @@ func (l *Loop) count(resp llm.ChatResponse, spec config.ModelSpec, spend *turnSp
 		out.LastUsage, out.HasUsage = resp.Usage, true
 		spend.add(resp.Usage)
 		if hooks.OnUsage != nil {
-			hooks.OnUsage(resp.Usage)
+			hooks.OnUsage(resp.Usage, llm.CostUSD(spec, resp.Usage))
 		}
 	}
 	if hooks.OnReply != nil && strings.TrimSpace(resp.Message.Content) != "" {

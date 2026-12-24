@@ -118,6 +118,7 @@ type Authorizer struct {
 	readOnly         bool
 	shell            string
 	extraDeny        [][]string // a sub-agent's own deny rules
+	bounds           Bounds     // of a member of a team
 	session          *sessionPolicy
 }
 
@@ -396,6 +397,7 @@ func (a *Authorizer) CheckRead(targetPath string) (Decision, string) {
 	denyPaths := a.session.denyPaths
 	denyRules := a.session.denyRules
 	a.session.mu.RUnlock()
+	denyPaths = slices.Concat(denyPaths, a.bounds.Forbidden)
 	if len(a.extraDeny) > 0 {
 		denyRules = slices.Concat(denyRules, a.extraDeny)
 	}

@@ -227,7 +227,7 @@ func ParseCustomAgentMarkdown(raw, fallbackName string, models config.ModelsConf
 
 	var warnings []string
 
-	model, err := validateAgentModel(fm.Model, models)
+	model, err := ValidateAgentModel(fm.Model, models)
 	if err != nil {
 		return CustomAgent{}, nil, err
 	}
@@ -332,7 +332,9 @@ func isAgentFenceLine(line string) bool {
 	return strings.TrimRight(line, " \t\r\n") == "---"
 }
 
-func validateAgentModel(rawModel string, models config.ModelsConfig) (string, error) {
+// ValidateAgentModel returns the name of the model an agent asks for: "" and
+// "main" for the session's, "fast", or one that models.choices lists.
+func ValidateAgentModel(rawModel string, models config.ModelsConfig) (string, error) {
 	trimmed := strings.TrimSpace(rawModel)
 	switch strings.ToLower(trimmed) {
 	case "":

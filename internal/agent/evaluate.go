@@ -66,6 +66,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, shell: a.shell}
 	said := a.session.said
 	a.session.mu.RUnlock()
+	e.denyPaths = slices.Concat(e.denyPaths, a.bounds.Forbidden)
 	if len(a.extraDeny) > 0 {
 		e.deny = slices.Concat(e.deny, a.extraDeny)
 	}

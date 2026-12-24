@@ -389,6 +389,15 @@ func (s *Screen) ToggleTodos() {
 	s.mu.Unlock()
 }
 
+// showTodosIdle shows or hides the checklist while no turn runs.
+func (s *Screen) showTodosIdle(show bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.todoShowIdle = show && len(s.todos) > 0; s.on {
+		s.scheduleLocked()
+	}
+}
+
 func (s *Screen) todosVisibleLocked() bool {
 	if len(s.todos) == 0 {
 		return false

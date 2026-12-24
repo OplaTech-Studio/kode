@@ -189,10 +189,7 @@ func sanitizeLabel(name string) string {
 }
 
 func truncateSingleLine(line string, maxBytes int) string {
-	if len(line) <= maxBytes {
-		return line
-	}
-	return textutil.TruncateUTF8(line, maxBytes) + "... [line truncated]"
+	return textutil.Cut(line, maxBytes, "... [line truncated]")
 }
 
 func formatByteTruncation(prefix, suffix string, totalBytes int, savedPath string) string {

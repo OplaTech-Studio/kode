@@ -305,12 +305,25 @@ func (u TokenUsage) costIsReported(p config.ModelPricing) bool {
 	return u.HasReportedCost && (u.ReportedCostUSD > 0 || p.InputPer1M <= 0 && p.OutputPer1M <= 0)
 }
 
-// RecordUsage updates cumulative session token and cost counters.
-func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
+// CostUSD is what a request that used usage costs with spec: what the provider
+// says, or else what the prices of the model make it, or 0 without either.
+func CostUSD(spec config.ModelSpec, usage TokenUsage) float64 {
+	if usage.costIsReported(spec.Pricing) {
+		return usage.ReportedCostUSD
+	}
 	in := max(0, usage.InputTokens)
 	cached := min(max(0, usage.CachedInputTokens), in)
 	written := min(max(0, usage.CacheWriteTokens), in-cached)
-	out := max(0, usage.OutputTokens)
+	p := spec.Pricing.For(in)
+	return (float64(in-cached-written)*p.InputPer1M +
+		float64(cached)*cmp.Or(p.CachedPer1M, p.InputPer1M) +
+		float64(written)*cmp.Or(p.CacheWritePer1M, p.InputPer1M) +
+		float64(max(0, usage.OutputTokens))*p.OutputPer1M) / 1_000_000.0
+}
+
+// RecordUsage updates cumulative session token and cost counters.
+func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
+	in := max(0, usage.InputTokens)
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -320,23 +333,12 @@ func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 		r.summary.LastPromptTokens = in
 	}
 	r.summary.InputTokens += in
-	r.summary.CachedInputTokens += cached
-	r.summary.OutputTokens += out
-
-	if usage.costIsReported(spec.Pricing) {
-		r.summary.TotalCostUSD += usage.ReportedCostUSD
-		r.summary.HasCostUSD = true
-		return
-	}
+	r.summary.CachedInputTokens += min(max(0, usage.CachedInputTokens), in)
+	r.summary.OutputTokens += max(0, usage.OutputTokens)
 
 	p := spec.Pricing.For(in)
-	if p.InputPer1M > 0 || p.CachedPer1M > 0 || p.OutputPer1M > 0 {
-		uncached := in - cached - written
-		turnCost := (float64(uncached)*p.InputPer1M +
-			float64(cached)*cmp.Or(p.CachedPer1M, p.InputPer1M) +
-			float64(written)*cmp.Or(p.CacheWritePer1M, p.InputPer1M) +
-			float64(out)*p.OutputPer1M) / 1_000_000.0
-		r.summary.TotalCostUSD += turnCost
+	if usage.costIsReported(spec.Pricing) || p.InputPer1M > 0 || p.CachedPer1M > 0 || p.OutputPer1M > 0 {
+		r.summary.TotalCostUSD += CostUSD(spec, usage)
 		r.summary.HasCostUSD = true
 	}
 }

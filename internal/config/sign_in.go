@@ -84,7 +84,7 @@ func SaveSignIn(path string, t SignIn) error {
 	if err != nil {
 		return fmt.Errorf("encode the sign-in: %w", err)
 	}
-	if err := atomicWriteFile(path, encoded, 0o600); err != nil {
+	if err := AtomicWriteFile(path, encoded, 0o600); err != nil {
 		return fmt.Errorf("save the sign-in: %w", err)
 	}
 	return nil

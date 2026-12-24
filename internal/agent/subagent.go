@@ -574,48 +574,66 @@ type childStart struct {
 	background   bool
 }
 
+// childReport tells the OnSubagent hook about one run of a sub-agent.
+type childReport struct {
+	report func(SubagentEvent)
+	about  SubagentEvent
+	total  int    // tokens so far
+	said   string // its last reply
+}
+
+func newChildReport(parent ToolEvent, start childStart, progress TurnHooks) *childReport {
+	r := &childReport{report: progress.OnSubagent, about: SubagentEvent{Name: start.name, Parent: parent, Background: start.background}}
+	if r.report == nil {
+		r.report = func(SubagentEvent) {}
+	}
+	r.tell(SubagentStarted, start.prompt)
+	return r
+}
+
+func (r *childReport) tell(kind SubagentEventKind, text string) {
+	ev := r.about
+	ev.Kind, ev.Text, ev.Tokens = kind, text, r.total
+	r.report(ev)
+}
+
+// hooks are those of the sub-agent's turns. The loop calls OnUsage and OnReply
+// on its own goroutine before the turn returns, so r needs no lock.
+func (r *childReport) hooks(progress TurnHooks) TurnHooks {
+	return TurnHooks{
+		OnToolStart:    progress.OnToolStart,
+		OnToolDone:     progress.OnToolDone,
+		OnBudgetAction: progress.OnBudgetAction,
+		OnUsage: func(u llm.TokenUsage, _ float64) {
+			r.total += max(0, u.InputTokens) + max(0, u.OutputTokens)
+			r.tell(SubagentProgress, "")
+		},
+		OnReply: func(text string) {
+			r.said = text
+			r.tell(SubagentSaid, text)
+		},
+	}
+}
+
+// finish reports how it ended; idle says that it can be told more.
+func (r *childReport) finish(out childOutcome, err error, idle bool) {
+	r.about.Err, r.about.StoppedByUser, r.about.Declined, r.about.Idle = err, out.stopped, out.StoppedByUser, idle
+	final := ""
+	if err == nil && !out.stopped && !out.StoppedByUser {
+		final = strings.TrimSpace(out.FinalMessage.Content)
+	}
+	r.tell(SubagentFinished, final)
+}
+
 // runChild runs a sub-agent with the progress hooks of progress and reports its
 // start, what it says, its running token total and its end through its
 // OnSubagent, naming the tool call that started it.
 func (s *SubagentExecutor) runChild(ctx context.Context, loop *Loop, start childStart, progress TurnHooks) (childOutcome, error) {
-	report := progress.OnSubagent
-	if report == nil {
-		report = func(SubagentEvent) {}
-	}
 	parent, _ := toolEventFrom(ctx)
-	event := func(kind SubagentEventKind) SubagentEvent {
-		return SubagentEvent{Kind: kind, Name: start.name, Parent: parent, Background: start.background}
-	}
-	ev := event(SubagentStarted)
-	ev.Text = start.prompt
-	report(ev)
-	// The loop calls OnUsage and OnReply on its own goroutine before RunTurn
-	// returns, so total needs no lock.
-	total, said := 0, ""
-	out, err := s.runTurns(ctx, loop, start.name, start.prompt, TurnHooks{
-		OnToolStart:    progress.OnToolStart,
-		OnToolDone:     progress.OnToolDone,
-		OnBudgetAction: progress.OnBudgetAction,
-		OnUsage: func(u llm.TokenUsage) {
-			total += max(0, u.InputTokens) + max(0, u.OutputTokens)
-			ev := event(SubagentProgress)
-			ev.Tokens = total
-			report(ev)
-		},
-		OnReply: func(text string) {
-			said = text
-			ev := event(SubagentSaid)
-			ev.Text = text
-			report(ev)
-		},
-	})
-	out.lastSaid = said
-	ev = event(SubagentFinished)
-	ev.Err, ev.Tokens, ev.StoppedByUser, ev.Declined = err, total, out.stopped, out.StoppedByUser
-	if err == nil && !out.stopped && !out.StoppedByUser {
-		ev.Text = strings.TrimSpace(out.FinalMessage.Content)
-	}
-	report(ev)
+	r := newChildReport(parent, start, progress)
+	out, err := s.runTurns(ctx, loop, start.name, start.prompt, r.hooks(progress))
+	out.lastSaid = r.said
+	r.finish(out, err, false)
 	return out, err
 }
 
@@ -687,17 +705,7 @@ func (s *SubagentExecutor) getOrCaptureCustomSnapshot(
 	workDir string,
 	skillsLoader func() []SkillSummary,
 ) (PrefixSnapshot, error) {
-	opts := PrefixOptions{
-		BaseSystemPrompt: ComposeCustomAgentSystemPrompt(def, effectiveReadOnly),
-		HomeKodeDir:      s.opts.HomeKodeDir,
-		UserHomeDir:      s.opts.UserHomeDir,
-		WorktreeRoot:     s.opts.WorktreeRoot,
-		ReadRules:        s.opts.ParentAuthorizer,
-		WorkingDir:       workDir,
-		ProjectStateDir:  s.opts.ProjectStateDir,
-		Tools:            customExec.Specs(),
-		SkillsLoader:     skillsLoader,
-	}
+	opts := s.customPrefix(def, customExec, effectiveReadOnly, workDir, skillsLoader)
 	if isolatedWorktree {
 		return CapturePrefixSnapshot(opts)
 	}
@@ -718,6 +726,21 @@ func (s *SubagentExecutor) getOrCaptureCustomSnapshot(
 	}
 	s.customSnaps[cacheKey] = snap
 	return snap, nil
+}
+
+// customPrefix is what the prefix of a custom agent is made of.
+func (s *SubagentExecutor) customPrefix(def CustomAgent, exec ToolExecutor, readOnly bool, workDir string, skills func() []SkillSummary) PrefixOptions {
+	return PrefixOptions{
+		BaseSystemPrompt: ComposeCustomAgentSystemPrompt(def, readOnly),
+		HomeKodeDir:      s.opts.HomeKodeDir,
+		UserHomeDir:      s.opts.UserHomeDir,
+		WorktreeRoot:     s.opts.WorktreeRoot,
+		ReadRules:        s.opts.ParentAuthorizer,
+		WorkingDir:       workDir,
+		ProjectStateDir:  s.opts.ProjectStateDir,
+		Tools:            exec.Specs(),
+		SkillsLoader:     skills,
+	}
 }
 
 // customAgentExecutor strictly narrows both Specs() and Execute() for a custom

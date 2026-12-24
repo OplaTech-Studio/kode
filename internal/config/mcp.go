@@ -642,7 +642,7 @@ func SaveMCPTrust(path string, tf MCPTrustFile) error {
 	if err != nil {
 		return fmt.Errorf("marshal MCP trust file: %w", err)
 	}
-	return atomicWriteFile(path, encoded, 0o600)
+	return AtomicWriteFile(path, encoded, 0o600)
 }
 
 // SaveGlobalMCPEnabled updates mcp.servers.<serverName>.enabled in the user's

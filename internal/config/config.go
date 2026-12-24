@@ -84,6 +84,7 @@ type Config struct {
 	ProjectSkills   SkillsConfig      `yaml:"-"`
 	Log             LogConfig         `yaml:"log"`
 	Agent           AgentConfig       `yaml:"agent"`
+	Team            TeamConfig        `yaml:"team"`
 	Tools           ToolsConfig       `yaml:"tools"`
 	LSP             LSPConfig         `yaml:"lsp"`
 	Memory          MemoryConfig      `yaml:"memory"`
@@ -108,54 +109,6 @@ type MemoryConfig struct {
 	// AutoRecall (default true) searches memory with the first message of a
 	// session and adds the matching facts after it, as a memory_search call.
 	AutoRecall bool `yaml:"auto_recall"`
-}
-
-// WebConfig configures outbound web fetching and optional web search. It comes
-// only from the global config: a project .kode.yaml cannot set it.
-type WebConfig struct {
-	// AllowPrivate (default false) permits web_fetch to reach loopback and
-	// private-network addresses (still requiring https for non-loopback hosts).
-	AllowPrivate bool            `yaml:"allow_private"`
-	Search       WebSearchConfig `yaml:"search"`
-}
-
-// WebSearchConfig configures the opt-in web_search backend (searxng, brave, or tavily).
-type WebSearchConfig struct {
-	Provider  string `yaml:"provider"`
-	URL       string `yaml:"url"`
-	APIKeyEnv string `yaml:"api_key_env"`
-	APIKey    Secret `yaml:"-"`
-}
-
-// Enabled reports whether a web search provider is configured.
-func (w WebSearchConfig) Enabled() bool {
-	return strings.TrimSpace(w.Provider) != ""
-}
-
-// DefaultWebSearchKeyEnv returns the default environment variable name holding
-// the API key for provider, or "" when none applies.
-func DefaultWebSearchKeyEnv(provider string) string {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "brave":
-		return "BRAVE_SEARCH_API_KEY"
-	case "tavily":
-		return "TAVILY_API_KEY"
-	default:
-		return ""
-	}
-}
-
-// DefaultWebSearchURL returns the default API endpoint for provider, or ""
-// when the user must supply url (such as self-hosted searxng).
-func DefaultWebSearchURL(provider string) string {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "brave":
-		return "https://api.search.brave.com/res/v1/web/search"
-	case "tavily":
-		return "https://api.tavily.com/search"
-	default:
-		return ""
-	}
 }
 
 // AgentConfig holds limits of the agent loop.
@@ -674,6 +627,7 @@ func DefaultConfig() Config {
 		Agent: AgentConfig{
 			MaxTurnInputTokens: defaultMaxTurnInputTokens,
 		},
+		Team:   defaultTeamConfig(),
 		Tools:  ToolsConfig{Packs: []string{PackWeb, PackArtifacts}},
 		LSP:    LSPConfig{Enabled: true},
 		Memory: MemoryConfig{AutoRecall: true},
@@ -1112,6 +1066,9 @@ func (c Config) Validate() error {
 	}
 	if c.Agent.MaxTurnInputTokens <= 0 {
 		errs = append(errs, errors.New("agent.max_turn_input_tokens must be > 0"))
+	}
+	if err := c.Team.validate(); err != nil {
+		errs = append(errs, err)
 	}
 	switch c.UI.TUI {
 	case "", TUIFullscreen, TUIClassic:

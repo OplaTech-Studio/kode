@@ -29,10 +29,10 @@ type subRun struct {
 	final   string
 	failure string
 	// background marks one that outlives the turn and has no block above the
-	// spinner.
-	background bool
-	items      []runItem
-	cutItems   int // items no longer kept
+	// spinner, and idle one that waits to be told more.
+	background, idle bool
+	items            []runItem
+	cutItems         int // items no longer kept
 }
 
 type subCall struct {
@@ -112,6 +112,11 @@ func (a *Activity) keepRun(run *subRun, prompt string) {
 	a.runsMu.Lock()
 	defer a.runsMu.Unlock()
 	if i := slices.IndexFunc(a.runs, func(r *subRun) bool { return r.name == run.name }); i >= 0 {
+		if a.runs[i].idle {
+			a.runs[i].idle = false
+			a.runs[i].add(runItem{kind: runTold, text: prompt})
+			return
+		}
 		run.items, run.cutItems = a.runs[i].items, a.runs[i].cutItems
 		a.runs = slices.Delete(a.runs, i, i+1)
 	}
@@ -176,7 +181,7 @@ func (a *Activity) SubagentTokens(name string, tokens int) {
 // why it has none. Its block stays until the call that ran it is done.
 func (a *Activity) SubagentEnd(name, final, failure string) {
 	defer a.tellInput()
-	end := func(run *subRun) { run.ended, run.final, run.failure = a.now(), final, failure }
+	end := func(run *subRun) { run.ended, run.final, run.failure, run.idle = a.now(), final, failure, false }
 	if a.inBackground(name, func(run *subRun) { end(run); a.dropOldRunsLocked() }) {
 		return
 	}
@@ -187,6 +192,22 @@ func (a *Activity) SubagentEnd(name, final, failure string) {
 		defer a.runsMu.Unlock()
 		end(run)
 	}
+}
+
+// SubagentWaits lists a member of a team that has not been asked anything yet.
+func (a *Activity) SubagentWaits(name string) {
+	defer a.tellInput()
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	if a.runLocked(name) == nil {
+		a.runs = append(a.runs, &subRun{name: name, label: name, started: a.now(), open: map[callKey]int{}, background: true, idle: true})
+	}
+}
+
+// SubagentIdle records that the background sub-agent has answered and waits.
+func (a *Activity) SubagentIdle(name string) {
+	defer a.tellInput()
+	a.inBackground(name, func(run *subRun) { run.idle = true })
 }
 
 func (a *Activity) tellInput() {
@@ -283,6 +304,8 @@ func (a *Activity) agentRows() []agentRow {
 			doing = flatten(run.failure)
 		case !rows[i].running:
 			doing = "done"
+		case run.idle:
+			doing = "idle"
 		case len(run.open) > 0:
 			doing = toolHead("", run.calls[len(run.calls)-1].label)
 		}
@@ -319,6 +342,8 @@ func (a *Activity) runText(name string) string {
 	b.WriteString("\n")
 	totals := subTotals(run, a.now(), 0)
 	switch {
+	case run.idle:
+		b.WriteString(st.Dim("idle ("+totals+")") + "\n")
 	case run.ended.IsZero():
 		frames := []rune(spinnerFrames)
 		frame := frames[int(a.now().UnixMilli()/spinnerInterval.Milliseconds())%len(frames)]
