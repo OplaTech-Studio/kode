@@ -58,11 +58,12 @@ const (
 
 // ArtifactDecision is what the user decided in a viewer. Mode, for an
 // approval, is acceptEdits, auto or default; Reason, for a rejection, is
-// what the user typed.
+// what the user typed. Interrupted says that Ctrl+C closed the viewer.
 type ArtifactDecision struct {
-	Action ArtifactAction
-	Mode   string
-	Reason string
+	Action      ArtifactAction
+	Mode        string
+	Reason      string
+	Interrupted bool
 }
 
 // PlanModeChoices are the answers that approve a plan, as Claude Code words
@@ -466,7 +467,9 @@ func (v *artifactView) handle(ev inputEvent) (bool, error) {
 	v.notice = ""
 	switch ev.kind {
 	case keyEscape, keyCtrlC, keyCtrlD:
-		return v.close(), nil
+		closed := v.close()
+		v.decision.Interrupted = ev.kind == keyCtrlC
+		return closed, nil
 	case keyMouse:
 		v.mouse(ev.mouse)
 	case keyUp:

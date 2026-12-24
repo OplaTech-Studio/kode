@@ -66,7 +66,7 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 		})
 		if err != nil {
 			if !review && errors.Is(err, ErrInputInterrupted) {
-				return ArtifactDecision{Action: ArtifactClosed}, nil
+				return ArtifactDecision{Action: ArtifactClosed, Interrupted: true}, nil
 			}
 			return ArtifactDecision{}, err
 		}

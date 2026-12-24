@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,8 +26,10 @@ type loopServer struct {
 	busy        bool
 	overlapped  bool
 	asked       []string
+	bodies      []string
 	came, ended []time.Time
 	hanging     chan struct{} // told when "hang" is asked
+	summary     string        // "fail" or "hang": what it does when asked to compact
 }
 
 func newLoopServer(t *testing.T, takes time.Duration) *loopServer {
@@ -36,12 +39,16 @@ func newLoopServer(t *testing.T, takes time.Duration) *loopServer {
 		var body struct {
 			Messages []llm.Message `json:"messages"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
 		last := body.Messages[len(body.Messages)-1].Content
+		if strings.HasPrefix(last, "Summarize this coding session") {
+			last = s.summary
+		}
 		s.mu.Lock()
 		s.overlapped = s.overlapped || s.busy
 		s.busy = true
-		s.asked, s.came = append(s.asked, last), append(s.came, time.Now())
+		s.asked, s.came, s.bodies = append(s.asked, last), append(s.came, time.Now()), append(s.bodies, string(raw))
 		n := len(s.asked)
 		s.mu.Unlock()
 		defer func() {
@@ -148,6 +155,8 @@ func TestLoopStops(t *testing.T) {
 		"a run that fails": {prompt: "fail", want: "loop stopped after 1 of 5 runs"},
 		"/loop stop": {prompt: "check", want: "loop stopped after 1 of 5 runs", stop: func(r loopRig) {
 			waitForOutput(t, r.out, "loop 1/5, next ")
+			r.send("/diff nonsense\r") // the user's own mistake is no failed run
+			waitForOutput(t, r.out, "usage: /diff [session]")
 			r.send("/loop\r")
 			waitForOutput(t, r.out, "run 2 of 5 is next, every 1s: check")
 			r.send("/loop stop\r")
@@ -176,6 +185,96 @@ func TestLoopStops(t *testing.T) {
 			}
 			end()
 		})
+	}
+}
+
+// pressUntil presses key until kode shows want: a dialog drops the keys that
+// came before it was drawn.
+func pressUntil(t *testing.T, send func(string), out *lockedTestBuf, key, want string) {
+	t.Helper()
+	shown := len(out.String())
+	for range 100 {
+		send(key)
+		for range 10 {
+			if strings.Contains(out.String()[shown:], want) {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	t.Fatalf("%q never showed %q:\n%s", key, want, out.String()[shown:])
+}
+
+// The next run is a minute away, so only what the case does can end the loop.
+func TestLoopStopsWhateverTheRunIs(t *testing.T) {
+	t.Parallel()
+	interrupt := func(r loopRig) { r.interrupt <- os.Interrupt }
+	for name, tc := range map[string]struct {
+		prompt, summary string
+		stop            func(r loopRig)
+		reason          string
+	}{
+		"a command that fails":    {prompt: "/diff nonsense", reason: "usage: /diff [session]"},
+		"an unknown command":      {prompt: "/nosuch", reason: "unknown command /nosuch (/help lists them)"},
+		"a compaction that fails": {prompt: "/compact", summary: "fail", reason: "no such model"},
+		"ctrl+c during a compaction": {prompt: "/compact", summary: "hang", reason: "interrupted", stop: func(r loopRig) {
+			<-r.srv.hanging
+			interrupt(r)
+		}},
+		"ctrl+c in a picker": {prompt: "/model", reason: "cancelled", stop: func(r loopRig) {
+			waitForOutput(t, r.out, "Select a model")
+			pressUntil(t, r.send, r.out, "~", "no matches")
+			r.send("\x03")
+		}},
+		"ctrl+c as the answer ends": {prompt: "check", reason: "answer 2", stop: func(r loopRig) {
+			waitForOutput(t, r.out, "answer 2")
+			interrupt(r)
+		}},
+		"ctrl+c as the input box opens": {prompt: "check", reason: "answer 2", stop: func(r loopRig) {
+			waitForOutput(t, r.out, "loop 1/5, next ")
+			interrupt(r)
+		}},
+	} {
+		for _, tui := range []string{"classic", "fullscreen"} {
+			t.Run(name+" "+tui, func(t *testing.T) {
+				t.Parallel()
+				r := loopRig{srv: newLoopServer(t, 0), interrupt: make(chan os.Signal, 1)}
+				r.srv.summary = tc.summary
+				var end func()
+				r.send, r.out, end = openLoopSession(t, r.srv, tui, r.interrupt)
+				r.send("hello\r")
+				waitForOutput(t, r.out, "answer 1")
+				r.send("/loop 1m x5 " + tc.prompt + "\r")
+				if tc.stop != nil {
+					tc.stop(r)
+				}
+				waitForOutput(t, r.out, tc.reason)
+				waitForOutput(t, r.out, "loop stopped after 1 of 5 runs")
+				end()
+			})
+		}
+	}
+}
+
+// A Ctrl+C counts whether what it interrupted still ran, had just ended, or had
+// not started yet.
+func TestLoopHearsEveryInterrupt(t *testing.T) {
+	t.Parallel()
+	ch := make(chan os.Signal, 1)
+	l := &promptLoop{signals: ch, pressed: new(atomic.Bool)}
+	ctx := context.WithValue(t.Context(), interruptNote{}, l.pressed)
+
+	work, stop := withInterruptCancel(ctx, ch)
+	ch <- os.Interrupt
+	<-work.Done()
+	stop()
+	taken := l.interrupted()
+	ch <- os.Interrupt
+	if left := l.interrupted(); !taken || !left {
+		t.Errorf("a signal that was taken counts: %v, one that was not: %v", taken, left)
+	}
+	if l.interrupted() {
+		t.Error("the same signals count twice")
 	}
 }
 

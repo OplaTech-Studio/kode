@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/slash"
@@ -30,13 +32,17 @@ type promptLoop struct {
 	editor   *ui.Editor
 	renderer *ui.Renderer
 	active   *activeSession
-	terminal bool // whether the user can stop a loop with ctrl+c
+	terminal bool             // whether the user can stop a loop with ctrl+c
+	signals  <-chan os.Signal // each Ctrl+C during a turn or a command
+	pressed  *atomic.Bool     // set when one was taken, see interruptNote
 
 	prompt     string // "" when there is no loop
 	every      time.Duration
 	runs, done int
 	next       time.Time // zero until the run before is over
 	sessionID  string
+
+	isRun bool // whether the line at work is a run of the loop
 }
 
 func (l *promptLoop) command(_ context.Context, args string) (string, error) {
@@ -91,6 +97,7 @@ func parseLoop(args string) (every time.Duration, runs int, prompt string, err e
 // prompt of the loop when its time has come. What is in the input box then
 // stays in it.
 func (l *promptLoop) readLine(ctx context.Context, prompt string) (string, error) {
+	l.isRun = false
 	for {
 		switch {
 		case l.prompt == "":
@@ -105,20 +112,59 @@ func (l *promptLoop) readLine(ctx context.Context, prompt string) (string, error
 			l.next = time.Now().Add(l.every)
 		}
 		l.showStatus(", next " + l.next.Format("15:04"))
-		wait, cancel := context.WithDeadline(ctx, l.next)
+		wait, stop := l.untilDue(ctx)
 		line, err := l.editor.ReadLine(wait, prompt)
-		cancel()
+		stop()
 		switch {
-		case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
-			l.done, l.next = l.done+1, time.Time{}
+		case errors.Is(err, ui.ErrInputInterrupted):
+			l.say(l.end("stopped"))
+		case ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled):
+			return line, err
+		case l.interrupted():
+			l.say(l.end("stopped"))
+		default:
+			l.done, l.next, l.isRun = l.done+1, time.Time{}, true
 			l.showStatus("")
 			l.editor.Submit(prompt, l.prompt)
 			return l.prompt, nil
-		case errors.Is(err, ui.ErrInputInterrupted):
-			l.say(l.end("stopped"))
-		default:
-			return line, err
 		}
+	}
+}
+
+// untilDue returns a context that ends when the next run is due or a Ctrl+C
+// comes.
+func (l *promptLoop) untilDue(ctx context.Context) (context.Context, func()) {
+	ctx, stop := withInterruptCancel(ctx, l.signals)
+	ctx, cancel := context.WithDeadline(ctx, l.next)
+	return ctx, func() {
+		cancel()
+		stop()
+	}
+}
+
+// dispatch runs line if it is a command. Some call the model, so Ctrl+C cancels
+// them too. The router only says that it does not know a command; a run that
+// is one has failed.
+func (l *promptLoop) dispatch(ctx context.Context, router *slash.Router, line string) (slash.Result, error) {
+	ctx, stop := withInterruptCancel(ctx, l.signals)
+	defer stop()
+	res, err := router.Dispatch(ctx, line)
+	if l.isRun && err == nil && strings.HasPrefix(res.Output, "unknown command /") {
+		err = errors.New(res.Output)
+	}
+	return res, err
+}
+
+// commandFailed shows why a command failed and stops the loop when the command
+// was its run. A mistake in what the user typed in between does not stop it.
+func (l *promptLoop) commandFailed(ctx context.Context, err error) {
+	if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+		l.renderer.Interrupted()
+	} else {
+		l.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
+	}
+	if l.isRun {
+		l.turnFailed()
 	}
 }
 
@@ -128,6 +174,58 @@ func (l *promptLoop) turnFailed() {
 	if l.prompt != "" {
 		l.say(l.end("stopped"))
 	}
+}
+
+// lineDone stops the loop when the user pressed Ctrl+C during the line before
+// and that line did not end as interrupted: its work was just done, or it took
+// the key as leaving a dialog.
+func (l *promptLoop) lineDone() {
+	if l.interrupted() {
+		l.turnFailed()
+	}
+}
+
+// interrupted reports whether the user pressed Ctrl+C since it was last asked.
+func (l *promptLoop) interrupted() bool {
+	left := drainSignals(l.signals)
+	return l.pressed.Swap(false) || left
+}
+
+// loopPrompter notes a Ctrl+C in a dialog or a viewer: commands take it as
+// leaving that, and a loop would open it again.
+type loopPrompter struct {
+	*ui.Prompter
+	pressed *atomic.Bool
+}
+
+func (p loopPrompter) note(err error) error {
+	if errors.Is(err, ui.ErrInputInterrupted) {
+		p.pressed.Store(true)
+	}
+	return err
+}
+
+func (p loopPrompter) Pick(ctx context.Context, title string, items []ui.PickItem) (int, bool, error) {
+	idx, ok, err := p.Prompter.Pick(ctx, title, items)
+	return idx, ok, p.note(err)
+}
+
+func (p loopPrompter) PickKey(ctx context.Context, title string, items []ui.PickItem) (int, rune, bool, error) {
+	idx, key, ok, err := p.Prompter.PickKey(ctx, title, items)
+	return idx, key, ok, p.note(err)
+}
+
+func (p loopPrompter) Confirm(ctx context.Context, question string) (bool, error) {
+	yes, err := p.Prompter.Confirm(ctx, question)
+	return yes, p.note(err)
+}
+
+func (p loopPrompter) ViewArtifact(ctx context.Context, src ui.ArtifactSource, review bool) (ui.ArtifactDecision, error) {
+	dec, err := p.Prompter.ViewArtifact(ctx, src, review)
+	if dec.Interrupted {
+		p.pressed.Store(true)
+	}
+	return dec, p.note(err)
 }
 
 func (l *promptLoop) end(how string) string {

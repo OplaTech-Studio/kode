@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -36,6 +37,8 @@ func runInteractiveREPL(
 	if nowFn == nil {
 		nowFn = time.Now
 	}
+	pressed := new(atomic.Bool)
+	ctx = context.WithValue(ctx, interruptNote{}, pressed)
 
 	mascot := fileMascot{path: filepath.Join(instance.Workspace.HomeDir, "mascot.txt")}
 	tty := opts.Terminal
@@ -265,7 +268,8 @@ func runInteractiveREPL(
 		runTerminal: runOnTerminal, openFile: instance.openWithSystem,
 	}
 	changes := newChangesUI(artifacts)
-	loopCmd := &promptLoop{app: instance, editor: editor, renderer: renderer, active: activeSess, terminal: tty.IsTerminal()}
+	changes.prompter = loopPrompter{prompter, pressed}
+	loopCmd := &promptLoop{app: instance, editor: editor, renderer: renderer, active: activeSess, terminal: tty.IsTerminal(), signals: opts.InterruptCh, pressed: pressed}
 	rewind := &rewindUI{
 		app: instance, prompter: prompter, session: session, active: activeSess,
 		onConversationRewound: func(prompt string) {
@@ -309,7 +313,7 @@ func runInteractiveREPL(
 		CopyText:      screenCopier(screen),
 		PinnedMemory:  instance.PinnedMemory,
 		Resumer:       resumer,
-		Picker:        prompter,
+		Picker:        loopPrompter{prompter, pressed},
 		TermWidth:     termWidth,
 		LSP:           instance.LSP,
 		Debug:         instance.DAP,
@@ -384,7 +388,7 @@ func runInteractiveREPL(
 			return nil
 		default:
 		}
-		drainSignals(opts.InterruptCh)
+		loopCmd.lineDone()
 
 		var line string
 		var images []llm.Image
@@ -444,10 +448,7 @@ func runInteractiveREPL(
 			continue
 		}
 
-		// Commands such as /mascot call the model, so Ctrl+C cancels them too.
-		slashCtx, stopSlash := withInterruptCancel(ctx, opts.InterruptCh)
-		slashRes, slashErr := slashRouter.Dispatch(slashCtx, trimmed)
-		stopSlash()
+		slashRes, slashErr := loopCmd.dispatch(ctx, slashRouter, trimmed)
 		if !slashRes.Handled {
 			expandedPrompt := line
 			var notices []tools.MentionNotice
@@ -470,7 +471,7 @@ func runInteractiveREPL(
 		// A command's result or error sits right under its line; Error
 		// keeps its own blank lines.
 		if slashErr != nil {
-			renderer.ErrorWithHint(slashErr.Error(), modelErrorHint(slashErr))
+			loopCmd.commandFailed(ctx, slashErr)
 			continue
 		}
 		out := slashRes.Output
@@ -806,6 +807,10 @@ func (w *contextWarning) check(pct int) string {
 	}
 }
 
+// interruptNote is the context key of an *atomic.Bool that withInterruptCancel
+// sets when it takes a signal, for a Ctrl+C that came too late to cancel.
+type interruptNote struct{}
+
 func withInterruptCancel(parent context.Context, interruptCh <-chan os.Signal) (context.Context, func()) {
 	turnCtx, cancel := context.WithCancel(parent)
 	if interruptCh == nil {
@@ -823,6 +828,9 @@ func withInterruptCancel(parent context.Context, interruptCh <-chan os.Signal) (
 		case <-turnCtx.Done():
 			return
 		case <-interruptCh:
+			if pressed, ok := parent.Value(interruptNote{}).(*atomic.Bool); ok {
+				pressed.Store(true)
+			}
 			cancel()
 		}
 	}()
@@ -834,15 +842,15 @@ func withInterruptCancel(parent context.Context, interruptCh <-chan os.Signal) (
 	}
 }
 
-func drainSignals(ch <-chan os.Signal) {
-	if ch == nil {
-		return
-	}
+// drainSignals drops the signals that wait in ch and reports whether there were
+// any.
+func drainSignals(ch <-chan os.Signal) (waited bool) {
 	for {
 		select {
 		case <-ch:
+			waited = true
 		default:
-			return
+			return waited
 		}
 	}
 }
