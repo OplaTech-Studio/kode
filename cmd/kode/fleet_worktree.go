@@ -88,10 +88,13 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 	// A message that a dead process took and did not save waits for the next one.
 	// Once this kode saves, nothing would tell it from one that arrived.
 	saved, err := a.Sessions.Revision(ctx, transcriptID)
-	if err != nil {
-		return err
+	if err == nil {
+		err = store.Recover(ctx, row.ID, saved)
 	}
-	return store.Recover(ctx, row.ID, saved)
+	if err != nil {
+		a.releaseTranscript()
+	}
+	return err
 }
 
 // openMark is the file that an interactive kode locks while it has a transcript

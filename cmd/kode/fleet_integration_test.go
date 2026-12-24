@@ -217,6 +217,32 @@ func TestIntegrationASignalDoesNotEndTheTurn(t *testing.T) {
 	}
 }
 
+// A session that hangs is stopped with a signal. It was the user who stopped it, so
+// nothing goes on with its turn.
+func TestIntegrationAStopEndsTheTurnOfASessionThatHangs(t *testing.T) {
+	r := newProcessRig(t, "")
+	r.s.patience = 500 * time.Millisecond
+	defer r.model.holdAnswers()()
+	id := r.start("walk steps=3")
+	r.waitAsked("walk")
+	if err := syscall.Kill(r.row(id).PID, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	if said, err := r.s.stop(t.Context(), r.row(id)); err != nil || !strings.HasPrefix(said, "stopped") {
+		t.Fatal(said, err)
+	}
+	if row := r.row(id); row.Alive || row.InTurn || row.State != fleet.Stopped || row.Summary != "stopped by you" {
+		t.Errorf("it is %+v", row)
+	}
+	if err := r.s.respawn(t.Context(), r.row(id)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if n := len(r.model.requests("walk")); n != 1 {
+		t.Errorf("%d requests, the turn went on", n)
+	}
+}
+
 // A reply is taken by a process that dies before it saved, and one more waits.
 func TestIntegrationNoReplyIsLostOrRepeated(t *testing.T) {
 	r := newProcessRig(t, "")

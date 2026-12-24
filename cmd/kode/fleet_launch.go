@@ -265,7 +265,11 @@ func (s *supervisor) awaitArrival(ctx context.Context, id, questionID string) er
 
 // stop ends the process of a session, which saves first, and the turn it is in.
 func (s *supervisor) stop(ctx context.Context, row fleet.Session) (string, error) {
-	return s.end(ctx, row, fleet.AskToStop)
+	said, err := s.end(ctx, row, fleet.AskToStop)
+	if err != nil {
+		return "", err
+	}
+	return said, s.store.TurnStopped(ctx, row.ID)
 }
 
 // end ends the process of a session: it is asked to first, and gets a signal when

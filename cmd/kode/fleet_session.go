@@ -649,9 +649,14 @@ func (b *bgSession) follow(ctx context.Context) {
 
 // turnOver publishes how a turn ended, once it is saved.
 func (b *bgSession) turnOver(ctx context.Context) {
-	if b == nil {
+	if b == nil || ctx.Err() != nil { // over() says why
 		return
 	}
+	b.tellEnd()
+	b.tellPlace(ctx)
+}
+
+func (b *bgSession) tellEnd() {
 	b.telling.Lock()
 	defer b.telling.Unlock()
 	b.mu.Lock()
@@ -660,8 +665,6 @@ func (b *bgSession) turnOver(ctx context.Context) {
 	b.mu.Unlock()
 	r := b.completed(out.FinalMessage.Content, b.usage())
 	switch {
-	case ctx.Err() != nil: // over() says why
-		return
 	case errors.Is(err, llm.ErrSpendCap), errors.Is(err, errTimeLimit):
 		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, limitReached(err)
 	case errors.Is(err, context.Canceled), errors.Is(err, ui.ErrInputInterrupted), out.StoppedByUser:
@@ -674,7 +677,6 @@ func (b *bgSession) turnOver(ctx context.Context) {
 		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line(strings.Trim(out.Notice, "[]"))
 	}
 	b.rest(r)
-	b.tellPlace(ctx)
 }
 
 // beside is r, unless sub-agents or commands go on beside the conversation: a
