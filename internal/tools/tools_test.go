@@ -1140,6 +1140,7 @@ func TestShellPromptSaysWhyAutoModeStillAsks(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = reg.Close() })
+			env.authorizer.UserSaid("what is in /etc/master.passwd?")
 			if _, err := reg.Execute(context.Background(), "bash", mustJSON(t, map[string]any{"command": "cat /etc/master.passwd"})); err != nil {
 				t.Fatal(err)
 			}

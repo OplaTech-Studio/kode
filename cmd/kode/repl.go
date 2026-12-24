@@ -719,6 +719,7 @@ func executeInteractiveChatTurn(
 				}
 				activity.UserMessage(m.Shown)
 				text := m.Text
+				instance.Authorizer.UserSaid(text)
 				if instance.Tools != nil {
 					exp := instance.Tools.ExpandMentions(turnCtx, text)
 					text = exp.Prompt
@@ -736,6 +737,7 @@ func executeInteractiveChatTurn(
 		}
 	}
 	endTurn := activeSess.beginTurn(instance, session)
+	instance.Authorizer.UserSaid(ui.TypedText(prompt))
 	outcome, err := loop.RunTurnWithImages(turnCtx, prompt, images, hooks)
 	endTurn()
 	activity.Finish()

@@ -76,7 +76,7 @@ func TestAutoModeReadsACommandAsItsShellDoes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if plan := auth.EvaluateShell(tc.cmd); plan.Decision != want {
+			if plan := auth.EvaluateShell(tc.cmd); stopped(plan) != want {
 				t.Errorf("%s with %v: %s\n got %v (%s), want %v", shell, tc.perms, tc.cmd, plan.Decision, plan.Reason, want)
 			}
 		}

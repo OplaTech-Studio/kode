@@ -698,3 +698,45 @@ func TestWriteAndEditRefuseRuleFileSymlinksWithoutPrompting(t *testing.T) {
 		})
 	}
 }
+
+// In auto mode a file outside the workspace is a question only when the user
+// named it; for any other the model gets the reason and the turn goes on.
+func TestReadFileInAutoModeAsksOnlyForPlacesTheUserNamed(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	outside := filepath.Join(t.TempDir(), "reports-2026")
+	if err := os.Mkdir(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(outside, "a.txt")
+	if err := os.WriteFile(file, []byte("content of a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var prompts atomic.Int32
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config: env.cfg, Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: env.authorizer, ReadTracker: env.tracker,
+		Approver: &fakeApprover{interactive: true, onExtReadScope: func(ui.ExternalReadPrompt) (ui.ReadScope, error) {
+			prompts.Add(1)
+			return ui.ReadFileOnly, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+	read := func() tools.CallOutput {
+		t.Helper()
+		out, err := reg.Execute(context.Background(), "read_file", mustJSON(t, map[string]any{"path": file}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := read(); !out.IsError || out.UserRejected || !strings.Contains(out.Content, "auto mode does not ask") || prompts.Load() != 0 {
+		t.Errorf("a file nobody named: %+v after %d questions, want a refusal that lets the turn go on", out, prompts.Load())
+	}
+	env.authorizer.UserSaid("Summarize the reports-2026 folder")
+	if out := read(); out.IsError || !strings.Contains(out.Content, "content of a") || prompts.Load() != 1 {
+		t.Errorf("a file the user named: %+v after %d questions, want one question and the text", out, prompts.Load())
+	}
+}

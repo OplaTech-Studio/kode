@@ -77,7 +77,7 @@ func TestCommandsInAnAddedDirectory(t *testing.T) {
 				t.Fatal(err)
 			}
 			cmd := strings.ReplaceAll(tc.cmd, "LIB", filepath.Join(base, "lib"))
-			if plan := auth.EvaluateShell(cmd); plan.Decision != want {
+			if plan := auth.EvaluateShell(cmd); stopped(plan) != want {
 				t.Errorf("%s: %s\n got %v (%s), want %v", mode, tc.cmd, plan.Decision, plan.Reason, want)
 			}
 		}

@@ -187,7 +187,7 @@ func TestShellAutoModeAsksForAGlobThatMatchesNothingYet(t *testing.T) {
 		"cat " + missing + "/*",
 		"for f in /etc/kode-test-missing-dir/*; do cat $f; done",
 	} {
-		if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk {
+		if plan := auth.EvaluateShell(cmd); stopped(plan) != agent.DecisionAsk {
 			t.Errorf("%q = %v, want Ask", cmd, plan.Decision)
 		}
 	}

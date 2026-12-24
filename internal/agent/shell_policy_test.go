@@ -77,13 +77,23 @@ func (f fixture) expand(cmd string) string {
 	return strings.NewReplacer("{wt}", f.worktree, "{kh}", f.kodeHome).Replace(cmd)
 }
 
+// stopped is the decision of plan with auto mode's refusals counted as asks:
+// both keep a command that leaves the workspace from running unasked.
+// TestShellAutoModeAsksOnlyForPlacesTheUserNamed tells them apart.
+func stopped(plan agent.ShellPlan) agent.Decision {
+	if plan.Decision == agent.DecisionDeny && strings.Contains(plan.Reason, "auto mode does not ask") {
+		return agent.DecisionAsk
+	}
+	return plan.Decision
+}
+
 func runShellCases(t *testing.T, f fixture, cases []shellCase) {
 	t.Helper()
 	for _, tc := range cases {
 		cmd := f.expand(tc.cmd)
 		t.Run(cmd, func(t *testing.T) {
 			plan := f.auth.EvaluateShell(cmd)
-			if plan.Decision != tc.want {
+			if stopped(plan) != tc.want {
 				t.Fatalf("Decision = %v, want %v (reason=%q)", plan.Decision, tc.want, plan.Reason)
 			}
 			if tc.noPersist && plan.CanPersistPrefix {
@@ -734,7 +744,7 @@ func runAutoReviewCases(t *testing.T, f fixture, cases []reasonCase) {
 		cmd := f.expand(tc.cmd)
 		t.Run(cmd, func(t *testing.T) {
 			plan := f.auth.EvaluateShell(cmd)
-			if plan.Decision != agent.DecisionAsk {
+			if stopped(plan) != agent.DecisionAsk {
 				t.Fatalf("Decision = %v, want Ask (reason=%q)", plan.Decision, plan.Reason)
 			}
 			if !strings.Contains(plan.Reason, tc.reason) {
@@ -953,7 +963,7 @@ func TestTaskAuthorizerRootedAtItsWorktreeTreatsItAsInside(t *testing.T) {
 			t.Errorf("%q in the task's own worktree = %v (%s), want allow", cmd, got.Decision, got.Reason)
 		}
 	}
-	if got := child.EvaluateShell("cat " + filepath.Join(main, "x")); got.Decision != agent.DecisionAsk {
+	if got := child.EvaluateShell("cat " + filepath.Join(main, "x")); stopped(got) != agent.DecisionAsk {
 		t.Errorf("reading the main checkout from a task worktree = %v, want ask", got.Decision)
 	}
 }

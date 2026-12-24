@@ -316,7 +316,7 @@
     {
       "rule": "cognitive",
       "key": "internal/agent:Authorizer.EvaluateShell",
-      "value": 38,
+      "value": 37,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

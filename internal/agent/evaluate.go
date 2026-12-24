@@ -30,6 +30,9 @@ type evaluation struct {
 	// separators split a value that the program being reviewed uses unquoted,
 	// "" when it uses none.
 	separators string
+	userNamed  func(path string) bool
+	// refuse is set with a review reason that the model can avoid by itself.
+	refuse bool
 }
 
 // leafVerdict is the decision for one simple command of a chain.
@@ -60,6 +63,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	}
 	a.session.mu.RLock()
 	e := &evaluation{mode: a.session.mode, deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, shell: a.shell}
+	said := a.session.said
 	a.session.mu.RUnlock()
 	if len(a.extraDeny) > 0 {
 		e.deny = slices.Concat(e.deny, a.extraDeny)
@@ -75,6 +79,7 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	}
 
 	e.readDenial = func(p string) string { return a.readDenial(p, e.denyPaths, e.deny) }
+	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
 	deniedReason, nearDeny := e.scanDeny(prog, 0)
@@ -123,17 +128,17 @@ func (a *Authorizer) EvaluateShell(cmd string) ShellPlan {
 	// Auto mode lets the sandbox contain whatever the allowlists cannot
 	// prove safe: unknown programs, interpreters, pipes and redirections run
 	// with writes confined to the worktree and no network. What the sandbox
-	// does not stop (reads of secrets outside the worktree, processes left
-	// running, code the rules cannot see) still asks, and approving it once is
-	// not offered as a [p] prefix.
+	// does not stop (processes left running, code the rules cannot see) still
+	// asks, and approving it once is not offered as a [p] prefix. So does a
+	// path outside the worktree that the user named; one that only the model
+	// thought of is refused with the reason.
 	if !allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !needsReview {
-		e.created = false // review reads the command from the start again
-		why, network := e.review(prog, 0)
-		if cmp.Or(nearDeny, why) == "" {
-			if len(leaves) != 1 || complexControl {
-				direct = nil
-			}
-			return ShellPlan{Decision: DecisionAllow, DirectArgv: direct}
+		if len(leaves) != 1 || complexControl {
+			direct = nil
+		}
+		plan, why, network := e.autoPlan(prog, nearDeny, direct)
+		if plan != nil {
+			return *plan
 		}
 		reasons = append([]string{why}, reasons...)
 		anyUnsafe = true
@@ -231,6 +236,11 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	if why != "" {
 		v := unsafeVerdict(why)
 		v.review = true
+		if rest, ok := xargsCommand(argv); ok && !e.hasRules() && !startsRisk(rest[0]) {
+			if v = e.judge(rest); v.allow {
+				v = unsafeVerdict(why) // its arguments are not known
+			}
+		}
 		return v
 	}
 	name := inner[0]
@@ -240,7 +250,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	}
 	network := isNetworkCommand(cmd, inner)
 	if risk := dangerousUse(cmd, inner); risk != "" {
-		return leafVerdict{reason: risk, unsafe: true, network: network, review: true}
+		return leafVerdict{reason: risk, unsafe: true, network: network, review: cmd != "find" || e.hasRules() || findRisks(inner)}
 	}
 	if exact, _ := matchRules(argv, e.ask); exact {
 		return leafVerdict{reason: fmt.Sprintf("%q matches ask rule", strings.Join(argv, " ")),
@@ -365,6 +375,7 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 		return "", false
 	}
 	skip[call.Args[0]] = true
+	skipPattern(call, skip)
 	markOperandUses(call, uses)
 	script, word, found, readable := shellString(st)
 	if !found {
@@ -411,7 +422,7 @@ func runsQualifier(inside string) bool {
 // substitution), so ask rules, network use and risky options are seen there
 // too. codeRunner is false for a shell whose string was already checked.
 func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
-	rules := e.hasDeny() || len(e.ask) > 0
+	rules := e.hasRules()
 	words := readCall(call.Args)
 	argv := words.known
 	// Without rules a variable may still name the program: build tools are often
@@ -588,6 +599,7 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 			}) {
 				continue
 			}
+			e.refuse = !e.userNamed(p)
 			switch use {
 			case useWrite:
 				return "writes " + p + " outside the workspace" + through

@@ -186,6 +186,15 @@ func (t *readFileTool) resolveReadRoot(
 
 	st := t.state
 	extDir := filepath.Dir(resolvedAbs)
+	if ac.Authorizer != nil {
+		allow, refusal := ac.Authorizer.AutoRead(resolvedAbs)
+		if refusal != "" {
+			return deniedTarget(&CallOutput{Content: "read_file: " + refusal, Summary: "denied", IsError: true}), nil
+		}
+		if allow {
+			return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil
+		}
+	}
 	st.hooks.NotifyApprovalNeeded(ctx, "read_file outside workspace requires approval: "+displayAbs)
 	scope, promptErr := st.approver.ApproveExternalRead(ctx, ui.ExternalReadPrompt{
 		AgentName:  ac.Name,

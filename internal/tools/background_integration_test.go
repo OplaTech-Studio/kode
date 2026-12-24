@@ -134,6 +134,9 @@ func TestIntegrationBackgroundSandboxBlocksOutsideWriteAndSecretRead(t *testing.
 		outsideFile,
 		secretFile,
 	)
+	// Auto mode asks for a file the user named, and the approver says yes: only
+	// the sandbox is left to stop the write.
+	tools.AgentFromContext(ctx, nil, nil).Authorizer.UserSaid("write escaped-bg.txt")
 	startOut, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{
 		"command":           script,
 		"run_in_background": true,

@@ -141,6 +141,7 @@ type sessionPolicy struct {
 	allowMCPTools []string
 	denyMCPTools  []string
 	denyPaths     []string
+	said          string // what the user typed, in lower case
 
 	root     os.FileInfo // the workspace root; nil when there is none
 	anchored sync.Map    // absolute read rule -> its form relative to root, "" when outside

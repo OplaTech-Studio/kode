@@ -882,7 +882,7 @@ func TestShellAutoModeReadsSystemLinksThroughAWildcard(t *testing.T) {
 		for _, cmd := range cmds {
 			plan := f.auth.EvaluateShell(cmd)
 			// "ls" lists /etc by name too.
-			if plan.Decision != agent.DecisionAsk || !strings.Contains(plan.Reason, "result") {
+			if stopped(plan) != agent.DecisionAsk || !strings.Contains(plan.Reason, "result") {
 				t.Errorf("link to %s: %q = %v (%q), want Ask naming the link", target, cmd, plan.Decision, plan.Reason)
 			}
 		}
