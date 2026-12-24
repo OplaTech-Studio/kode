@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -25,7 +26,8 @@ import (
 type teamTree struct {
 	app  *app
 	name string // the first part of the names of its worktrees
-	file string // where its record is kept for the next process, "" once closed
+	dir  string // for what is kept about it
+	file string // its record for the next process, there, "" once closed
 
 	mu     sync.Mutex
 	record treeRecord
@@ -58,7 +60,7 @@ type treePlace struct {
 // openTeamTree makes the result worktree at the last commit of the checkout, or
 // opens the one that file tells of.
 func (a *app) openTeamTree(ctx context.Context, name, file string) (*teamTree, error) {
-	t := &teamTree{app: a, name: name, file: file, record: treeRecord{Places: map[string]treePlace{}}, locks: map[string]func(){}}
+	t := &teamTree{app: a, name: name, dir: filepath.Dir(file), file: file, record: treeRecord{Places: map[string]treePlace{}}, locks: map[string]func(){}}
 	record, err := readTreeRecord(file)
 	switch {
 	case err == nil:
@@ -582,6 +584,7 @@ func (t *teamTree) clear(ctx context.Context, p treePlace) error {
 	if err := root.RemoveAll(filepath.Base(p.Dir)); err != nil {
 		return fmt.Errorf("remove worktree %s: %w", p.Dir, errors.Join(err, mErr))
 	}
+	_ = os.Remove(t.ownIndex(p.Dir))
 	if _, err := t.app.runGit(ctx, "worktree", "remove", "--force", p.Dir); err != nil {
 		list, lErr := t.app.runGit(ctx, "worktree", "list", "--porcelain")
 		if lErr != nil || slices.ContainsFunc(parseWorktreeList(list), func(l listedWorktree) bool { return filepath.Base(l.path) == filepath.Base(p.Dir) }) {
@@ -642,6 +645,7 @@ func (t *teamTree) Close(ctx context.Context) (dir string, err error) {
 	// The record goes first: one that names what git has pruned opens no more.
 	file := t.file
 	t.file = ""
+	_ = os.Remove(t.ownIndex(p.Dir))
 	return dir, errors.Join(err, os.Remove(file), t.letGo(ctx))
 }
 
@@ -675,6 +679,9 @@ func (t *teamTree) snapshot(ctx context.Context, wt taskWorktree) (tree string, 
 
 // stateAt is the state of the result that the worktree in dir has.
 func (t *teamTree) stateAt(dir string) string {
+	if dir == t.record.Result.Dir {
+		return t.record.Result.Tree
+	}
 	for _, p := range t.record.Places {
 		if p.Dir == dir {
 			return p.Tree
@@ -707,22 +714,34 @@ func (t *teamTree) newIndex(ctx context.Context, wt taskWorktree, tree string) e
 	return err
 }
 
+// ownIndex is the index by which kode looks at a worktree. An agent can write the
+// one of its worktree, and could name objects there that it may not see.
+func (t *teamTree) ownIndex(dir string) string {
+	return filepath.Join(t.dir, filepath.Base(dir)+".index")
+}
+
 // writeTree is one try of snapshot. all is false when git warns: it leaves out
 // what is in a directory that it cannot open, and does not fail.
 func (t *teamTree) writeTree(ctx context.Context, wt taskWorktree) (tree string, all bool, err error) {
-	index, err := t.app.copyIndex(ctx, wt)
+	index := t.ownIndex(wt.dir)
+	git := func(args ...string) (procgroup.Result, error) {
+		return t.app.rawGit(ctx, wt.dir, wt.gitArgs(args...), nil, "GIT_INDEX_FILE="+index)
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(index) // the next try begins with a new one
+		}
+	}()
+	if _, err := os.Lstat(index); errors.Is(err, os.ErrNotExist) {
+		if _, err := git("read-tree", t.stateAt(wt.dir)); err != nil {
+			return "", false, err
+		}
+	}
+	added, err := git("add", "--all", "--", ".")
 	if err != nil {
 		return "", false, err
 	}
-	defer index.drop()
-	if index.cut || index.unread > 0 {
-		return "", false, errors.New("the worktree has too many new files, or some that cannot be read")
-	}
-	added, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("add", "--all", "--", "."), nil, index.env)
-	if err != nil {
-		return "", false, err
-	}
-	res, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("write-tree"), nil, index.env)
+	res, err := git("write-tree")
 	return strings.TrimSpace(string(res.Stdout)), len(added.Stderr) == 0, err
 }
 

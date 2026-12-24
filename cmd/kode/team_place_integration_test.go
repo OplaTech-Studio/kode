@@ -579,3 +579,19 @@ func TestATeamGoesOnInTheNextProcess(t *testing.T) {
 		t.Errorf("it ends twice: %q", said)
 	}
 }
+
+// What the index of an agent's worktree says is no reason for kode to take
+// something into the result: only the files count.
+func TestTheIndexOfAnAgentIsNotBelieved(t *testing.T) {
+	r := newTreeRig(t, "api")
+	dir := r.dirs["api"]
+	object := r.git(dir, "rev-parse", "HEAD:ui/b.txt")
+	r.git(dir, "update-index", "--add", "--cacheinfo", "100644,"+strings.TrimSpace(object)+",api/named.txt")
+	r.git(dir, "update-index", "--skip-worktree", "api/named.txt")
+	r.git(dir, "update-index", "--assume-unchanged", "api/a.txt")
+	put(t, dir, "api/a.txt", "changed\n", 0o644)
+	r.submit("api", below("api"), "api/a.txt")
+	if got := r.read(r.tree.record.Result.Dir, "api/named.txt"); got != "(none)" {
+		t.Errorf("the result has a file that is only in the index: %q", got)
+	}
+}
