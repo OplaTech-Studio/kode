@@ -275,14 +275,19 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 }
 
 // signInCommand matches commands that use a sign-in of the user, which the
-// sandbox hides (DefaultPolicy). It only chooses when to add signInNote.
-var signInCommand = regexp.MustCompile(`\b(gh|glab|ssh|scp|sftp)\s|\bgit\b[^|;&\n]*\s(push|pull|fetch|clone|ls-remote)\b`)
+// sandbox hides (DefaultPolicy), and signInFailure what they print without one:
+// the exit code is that of the last command, such as the tail in "git push 2>&1
+// | tail". They only choose when to add signInNote.
+var (
+	signInCommand = regexp.MustCompile(`\b(gh|glab|ssh|scp|sftp)\s|\bgit\b(?:[^|;&\n]|\\\n)*\s(push|pull|fetch|clone|ls-remote|(?:remote|submodule)\b[^|;&\n]*\supdate)\b`)
+	signInFailure = regexp.MustCompile(`(?i)permission denied \(|host key verification failed|could not read (?:username|password)|authentication failed|\b(?:gh|glab) auth login\b`)
+)
 
 const signInNote = "[Your commands cannot read the user's SSH keys and GitHub or git sign-ins. If the command failed for that, " +
 	"do not try again: ask the user to send it as a command of their own, on a line that starts with \"!\".]"
 
 func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
-	if out.IsError && policy != nil && signInCommand.MatchString(command) {
+	if policy != nil && signInCommand.MatchString(command) && (out.IsError || signInFailure.MatchString(out.Content)) {
 		out.Content += "\n" + signInNote
 	}
 	return out

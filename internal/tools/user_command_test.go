@@ -158,7 +158,7 @@ func TestBashRunsModelCommandsWithoutStartupFilesOrEqualsExpansion(t *testing.T)
 func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
 	t.Parallel()
 	env := setupTestSuiteEnv(t, "default")
-	exit := 1
+	exit, says := 1, "denied"
 	opts := tools.CoreOptions{
 		Config: env.cfg, Workspace: env.ws, WorkspaceRoot: env.wsRoot, Authorizer: env.authorizer, ReadTracker: env.tracker,
 		SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
@@ -166,7 +166,7 @@ func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
 			return ui.ApprovalResult{Approved: true}, nil
 		}},
 		Runner: func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
-			return procgroup.Result{Stderr: []byte("denied\n"), ExitCode: exit}, nil
+			return procgroup.Result{Stderr: []byte(says + "\n"), ExitCode: exit}, nil
 		},
 	}
 	reg, err := tools.NewCoreRegistry(opts)
@@ -176,13 +176,14 @@ func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
 	t.Cleanup(func() { _ = reg.Close() })
 	noted := func(command string) bool {
 		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
-		if err != nil || !strings.Contains(out.Content, "denied") {
+		if err != nil || !strings.Contains(out.Content, says) {
 			t.Fatalf("%s = %+v, %v", command, out, err)
 		}
 		return strings.Contains(out.Content, `on a line that starts with "!"`)
 	}
 	for command, want := range map[string]bool{
 		"git push -u origin main": true, "gh pr view 47": true, "git -C sub fetch": true, "cd sub && git pull": true,
+		"git \\\n  push": true, "git remote update": true, "git submodule update --init": true, "git remote -v": false, "git submodule status; make update": false,
 		"ssh host true": true, "go test ./...": false, "git commit -m 'push it'": false, "git log": false, "./gh-tool x": false,
 	} {
 		if got := noted(command); got != want {
@@ -192,6 +193,17 @@ func TestFailedCommandsThatSignInSayWhy(t *testing.T) {
 	exit = 0
 	if noted("git push") {
 		t.Error("a push that worked got the note")
+	}
+	for _, says = range []string{
+		"git@github.com: Permission denied (publickey).", "Host key verification failed.", "remote: Invalid username.\nfatal: Authentication failed for 'https://h/r'",
+		"fatal: could not read Username for 'https://github.com': Device not configured", "To get started with GitHub CLI, please run:  gh auth login",
+	} {
+		if !noted("git push 2>&1 | tail -5") {
+			t.Errorf("a pipe hides that git said %q", says)
+		}
+		if noted("cat push.log") {
+			t.Errorf("a file that says %q got the note", says)
+		}
 	}
 	exit, opts.SandboxStatus = 1, sandbox.Status{}
 	if reg, err = tools.NewCoreRegistry(opts); err != nil {
