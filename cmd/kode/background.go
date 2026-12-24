@@ -97,7 +97,7 @@ func (a *app) deliverTaskResults(session *agent.Session) {
 func forgetBackgroundTasks(ctx context.Context, subagents *agent.SubagentExecutor) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskStopTimeout)
 	defer cancel()
-	subagents.ForgetBackgroundTasks(ctx)
+	subagents.ForgetTasks(ctx)
 }
 
 func (b appBackgroundAdapter) ListBackground() []slash.BackgroundProcessInfo {

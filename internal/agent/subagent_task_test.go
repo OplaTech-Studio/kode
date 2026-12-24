@@ -145,7 +145,7 @@ func TestResumeNamesAFinishedTaskOfTheSession(t *testing.T) {
 	}
 	refused(map[string]any{"prompt": "p", "resume": "reviewer-1"}, "there is task-2, task-3")
 
-	r.exec.ReloadCustomAgents()
+	r.exec.ForgetTasks(t.Context())
 	refused(map[string]any{"prompt": "p", "resume": "task-2"}, "start a new one")
 }
 

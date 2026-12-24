@@ -163,8 +163,8 @@ func NewExecutorWithSubagents(base ToolExecutor, opts SubagentOptions) *Subagent
 	return s
 }
 
-// ReloadCustomAgents refreshes the frozen custom-agent list, clears cached
-// sub-agent prefix snapshots and forgets the finished tasks. Call only when starting a fresh session (/clear),
+// ReloadCustomAgents refreshes the frozen custom-agent list and clears cached
+// sub-agent prefix snapshots. Call only when starting a fresh session (/clear),
 // never mid-session.
 func (s *SubagentExecutor) ReloadCustomAgents() {
 	var raw []CustomAgent
@@ -185,7 +185,6 @@ func (s *SubagentExecutor) ReloadCustomAgents() {
 	s.taskSnap = nil
 	s.customSnaps = nil
 	s.snapMu.Unlock()
-	s.kept.clear()
 }
 
 func normalizeFrozenAgents(in []CustomAgent) ([]CustomAgent, map[string]CustomAgent) {

@@ -75,8 +75,6 @@ func (b *backgroundTasks) isRunning(name string) bool {
 func (b *backgroundTasks) add(t *backgroundTask) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// A task that is resumed keeps its name.
-	b.tasks = slices.DeleteFunc(b.tasks, func(other *backgroundTask) bool { return other.Name == t.Name })
 	running := 0
 	for _, other := range b.tasks {
 		if other.Running {
@@ -86,6 +84,8 @@ func (b *backgroundTasks) add(t *backgroundTask) bool {
 	if running >= maxBackgroundTasks {
 		return false
 	}
+	// A task that is resumed keeps its name.
+	b.tasks = slices.DeleteFunc(b.tasks, func(other *backgroundTask) bool { return other.Name == t.Name })
 	over := len(b.tasks) - running - maxEndedBackgroundTasks + 1
 	b.tasks = slices.DeleteFunc(b.tasks, func(other *backgroundTask) bool {
 		drop := !other.Running && over > 0
@@ -261,10 +261,10 @@ func (s *SubagentExecutor) StopBackgroundTask(ctx context.Context, name string) 
 	}
 }
 
-// ForgetBackgroundTasks stops every background task, waits for them as
-// StopBackgroundTask does, and drops their results: the conversation that
-// asked for them has ended.
-func (s *SubagentExecutor) ForgetBackgroundTasks(ctx context.Context) {
+// ForgetTasks stops every background task, waits for them as
+// StopBackgroundTask does, drops their results, and forgets the finished tasks
+// that could be resumed: the conversation that asked for them has ended.
+func (s *SubagentExecutor) ForgetTasks(ctx context.Context) {
 	if s == nil {
 		return
 	}
@@ -280,6 +280,7 @@ func (s *SubagentExecutor) ForgetBackgroundTasks(ctx context.Context) {
 		}
 	}
 	s.background.update(func() { s.background.tasks, s.background.results = nil, nil })
+	s.kept.clear()
 }
 
 // backgroundParam is the parameter of the task tool that starts a background

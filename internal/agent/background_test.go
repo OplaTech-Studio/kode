@@ -56,7 +56,7 @@ func newBackgroundRig(t *testing.T, set func(*agent.SubagentOptions)) *backgroun
 			set(o)
 		}
 	})
-	t.Cleanup(func() { r.exec.ForgetBackgroundTasks(context.Background()) })
+	t.Cleanup(func() { r.exec.ForgetTasks(context.Background()) })
 	return r
 }
 
@@ -189,10 +189,16 @@ func TestBackgroundTaskIsRefusedWhereItMayNotRun(t *testing.T) {
 	}
 	refused(r, reviewTask("p"), "3 tasks run in the background already")
 	r.answers <- textResp("one is done")
-	r.ended(t)
+	ended := r.ended(t).Name
 	if res := r.start(t, reviewTask("p")); res.IsError {
 		t.Errorf("after one ended: %+v", res)
 	}
+	refused(r, map[string]any{"prompt": "more", "resume": ended}, "3 tasks run in the background already")
+	if i := slices.IndexFunc(r.exec.BackgroundTasks(), func(b agent.BackgroundTask) bool { return b.Name == ended }); i < 0 {
+		t.Errorf("%s is no longer listed, as it could not go on now", ended)
+	}
+	r.exec.ForgetTasks(t.Context())
+	refused(r, map[string]any{"prompt": "more", "resume": ended}, "no finished task")
 
 	// Plan mode makes every task read-only, so none needs a worktree.
 	plan := newBackgroundRig(t, nil)
@@ -245,7 +251,7 @@ func TestForgottenBackgroundTasksEndWithoutAResult(t *testing.T) {
 	r.answers <- textResp("one")
 	r.ended(t)
 	r.start(t, reviewTask("p"))
-	r.exec.ForgetBackgroundTasks(t.Context())
+	r.exec.ForgetTasks(t.Context())
 	if got := r.ended(t); got.Outcome != "stopped" {
 		t.Errorf("ended as %+v", got)
 	}
@@ -398,7 +404,7 @@ func TestForgottenTaskThatEndsLateLeavesNothing(t *testing.T) {
 	r.start(t, map[string]any{"prompt": "p", "worktree": true})
 	short, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
-	r.exec.ForgetBackgroundTasks(short)
+	r.exec.ForgetTasks(short)
 	close(closing)
 	r.ended(t)
 	if got := r.exec.TakeBackgroundResults(); len(got) != 0 {
