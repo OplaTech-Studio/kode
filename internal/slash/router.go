@@ -292,7 +292,8 @@ var builtinNames = sync.OnceValue(func() map[string]bool {
 	return names
 })
 
-func isBuiltinCommand(name string) bool {
+// IsBuiltin says whether /name is a command of kode itself.
+func IsBuiltin(name string) bool {
 	return builtinNames()[name]
 }
 

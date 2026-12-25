@@ -680,7 +680,7 @@ func fillSkillEntry(entry *skillEntry, head string, truncated bool, fallbackName
 	if !isValidSkillName(name) {
 		return fmt.Errorf("invalid name %q (use a-z, 0-9, - and _, at most 64 characters)", name)
 	}
-	if isBuiltinCommand(name) {
+	if IsBuiltin(name) {
 		return fmt.Errorf("name %q is a built-in command", name)
 	}
 

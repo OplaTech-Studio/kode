@@ -802,6 +802,9 @@ func expandLeadingSlash(ctx context.Context, cat *slash.Catalog, guard *tools.Re
 		}
 		return exp, initNote, true, initErr
 	}
+	if slash.IsBuiltin(name) { // the model would only guess what it means
+		return "", "", true, fmt.Errorf("/%s works in an interactive session only; start kode without -p", name)
+	}
 	if cat == nil {
 		return prompt, "", false, nil
 	}

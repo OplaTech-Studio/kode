@@ -353,6 +353,10 @@ func newFakeMultiTurnServer(t *testing.T, interruptCh chan<- os.Signal, unblockT
 	var mu sync.Mutex
 	turn := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost { // /cost asks what is left of the key
+			http.NotFound(w, r)
+			return
+		}
 		var body struct {
 			Messages []any `json:"messages"`
 		}

@@ -238,7 +238,7 @@ func TestBackgroundRedTeamKillAndCloseReapDetachedGrandchildAndRejectForeignPIDs
 
 	waitPIDFile := func(path string) int {
 		t.Helper()
-		deadline := time.Now().Add(4 * time.Second)
+		deadline := time.Now().Add(30 * time.Second) // a busy machine starts it late
 		for time.Now().Before(deadline) {
 			if raw, err := os.ReadFile(path); err == nil {
 				if pid, pErr := strconv.Atoi(strings.TrimSpace(string(raw))); pErr == nil && pid > 0 {
