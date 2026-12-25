@@ -269,15 +269,19 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 }
 
 // offlineFailure matches what programs print when they cannot reach the
-// network. A pipe hides the exit code, so only the text can tell.
-var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|command timed out after`)
+// network, or open a port for a test. A pipe hides the exit code, so only the
+// text can tell.
+var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|command timed out after|\b(?:bind|listen|connect)\b(?:[^\n]*\n){0,2}[^\n]*(?:operation not permitted|permission denied|\bEPERM\b|\bEACCES\b)`)
 
-const offlineNote = "[This command had no network access. If it needs that, run it again with \"network\": true, which asks the user.]"
+// offlineTail reaches over the stack trace that Go prints below such an error.
+const offlineTail = 4000
+
+const offlineNote = "[This command had no network access, which a port on this machine needs too. If it needs that, run it again with \"network\": true, which asks the user.]"
 
 // explainOffline tells the model of the sandbox what it would otherwise try
 // again and again.
 func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
-	if policy != nil && !policy.AllowNetwork && offlineFailure.MatchString(textutil.TailUTF8(out.Content, 2000)) {
+	if policy != nil && !policy.AllowNetwork && offlineFailure.MatchString(textutil.TailUTF8(out.Content, offlineTail)) {
 		out.Content += "\n" + offlineNote
 	}
 	return out

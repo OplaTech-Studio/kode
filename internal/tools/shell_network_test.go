@@ -75,6 +75,9 @@ func TestACommandGetsTheNetworkOnlyWhenAPersonSaysYes(t *testing.T) {
 	const hint = `"network": true`
 	for text, want := range map[string]bool{
 		"error: dns error: failed to lookup address information": true, "curl: (6) Could not resolve host: pypi.org": true,
+		"panic: httptest: failed to listen on a port: listen tcp6 [::1]:0: bind: operation not permitted\n" + strings.Repeat("\t/usr/local/go/src/testing/testing.go:2136\n", 40): true,
+		"    self.socket.bind(self.server_address)\n    ~~~~~~~~~^^^^^^^^^^^\nPermissionError: [Errno 1] Operation not permitted":                                                 true,
+		"Error: listen EPERM: operation not permitted 127.0.0.1": true, "bind: permission denied": true, "rm: x: Operation not permitted": false,
 		"all tests passed": false, "no such host" + strings.Repeat("\nmore output of a long log", 200): false,
 	} {
 		prints = text

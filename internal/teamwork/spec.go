@@ -112,6 +112,7 @@ budget: # of the whole run; it stops when one of them is used up
   usd: 5
   tokens: 5000000 # input and output together
   minutes: 180
+# true when a command or a test opens a port or a server, on this machine too.
 allow_network: false
 # true also lets agents change go.mod, package.json and the like.
 allow_dependencies: false
