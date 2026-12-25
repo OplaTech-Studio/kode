@@ -787,7 +787,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		if msg, ok := messageBetweenSteps(hooks.userMessages(), toolImages, spec); ok {
 			workHistory = append(workHistory, msg)
 			if len(msg.Images) > 0 {
-				l.session.budget.forgetTokens(ageOutImages(workHistory) * imageTokenEstimate)
+				l.forgetOldImages(workHistory)
 			}
 		}
 		whole = workHistory
@@ -846,7 +846,7 @@ func (l *Loop) openTurn(ctx context.Context, userPrompt string, images []llm.Ima
 	} else {
 		history = append(history, llm.Message{Role: llm.RoleUser, Content: userPrompt, Images: slices.Clone(images)})
 	}
-	l.session.budget.forgetTokens(ageOutImages(history) * imageTokenEstimate)
+	l.forgetOldImages(history)
 	return history, "", nil
 }
 
@@ -966,33 +966,48 @@ func (l *Loop) checkImages(images []llm.Image) error {
 	return nil
 }
 
-// imageKeep is how many of the newest turns keep their prompt's images, and
-// how many of the newest images added inside those turns (by tools) stay.
-const imageKeep = 2
+// imageKeep is how many of the newest turns keep their images, and how many of
+// those that tools added stay in any case.
+//
+// The others stay until there are more than maxShots or maxShotBytes of them, or
+// they fill a tenth of the context window. Then the older half goes at once: an
+// agent that compares screenshots opens again what it lost, and each time some go
+// the prompt cache is lost from there on.
+const (
+	imageKeep    = 2
+	maxShots     = 12
+	maxShotBytes = 8 << 20
+)
 
 // AgedImagesNote is appended to a user message whose images were dropped, so
 // the model knows its [Image #N] placeholders no longer come with a picture.
 const AgedImagesNote = "\n[images no longer attached]"
+
+func (l *Loop) forgetOldImages(history []llm.Message) {
+	_, spec, _ := l.resolveModel() // without a model the request fails by itself
+	most := min(maxShots, l.window(spec)/10/imageTokenEstimate)
+	l.session.budget.forgetTokens(ageOutImages(history, most) * imageTokenEstimate)
+}
 
 // ageOutImages drops, in place, the images that are no longer kept and returns
 // how many it dropped. It runs when a turn starts and when a tool adds an
 // image. A message's images leave the prompt exactly once: the prompt cache
 // from that message on is lost at that one step instead of every image staying
 // in every later request. Stored sessions save the history without them too.
-func ageOutImages(history []llm.Message) int {
-	dropped, turns, shots := 0, 0, 0
+func ageOutImages(history []llm.Message, most int) int {
+	dropped, turns, shots, keep := 0, 0, 0, shotsToKeep(history, most)
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != llm.RoleUser {
 			continue
 		}
-		newer := turns
+		stays := turns < imageKeep
 		if OpensTurn(history, i) {
 			turns++
 		} else if len(history[i].Images) > 0 {
-			newer = max(newer, shots)
+			stays = stays && shots < keep
 			shots++
 		}
-		if newer < imageKeep || len(history[i].Images) == 0 {
+		if stays || len(history[i].Images) == 0 {
 			continue
 		}
 		dropped += len(history[i].Images)
@@ -1000,6 +1015,28 @@ func ageOutImages(history []llm.Message) int {
 		history[i].Content += AgedImagesNote
 	}
 	return dropped
+}
+
+// shotsToKeep is how many of the newest messages with images of tools keep them,
+// when most may.
+func shotsToKeep(history []llm.Message, most int) int {
+	all, half, bytes := 0, 0, 0
+	for i := len(history) - 1; i >= 0; i-- {
+		if history[i].Role != llm.RoleUser || len(history[i].Images) == 0 || OpensTurn(history, i) {
+			continue
+		}
+		all++
+		for _, img := range history[i].Images {
+			bytes += len(img.Data)
+		}
+		if all <= most/2 && bytes <= maxShotBytes/2 {
+			half = all
+		}
+	}
+	if all <= most && bytes <= maxShotBytes {
+		return all
+	}
+	return max(half, imageKeep)
 }
 
 // historyForModel leaves out the notes of stopped turns and, for a model

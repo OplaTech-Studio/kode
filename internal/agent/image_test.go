@@ -235,7 +235,7 @@ func checkNewestShots(t *testing.T, req llm.ChatRequest, keep int) {
 }
 
 // A picture the user attached stays for its whole turn and the next one,
-// however many screenshots tools return; only the two newest of those stay.
+// however many screenshots tools return; those stay up to a tenth of the window.
 func TestPromptImageOutlivesToolScreenshots(t *testing.T) {
 	t.Parallel()
 
@@ -243,7 +243,7 @@ func TestPromptImageOutlivesToolScreenshots(t *testing.T) {
 		shotStep("shot", "s1", 0), shotStep("shot", "s2", 0), shotStep("shot", "s3", 0), shotStep("shot", "s4", 0),
 		textResp("matched"), textResp("second turn"), textResp("third turn"),
 	}}
-	loop := newShotLoop(t, client, 100000, nil)
+	loop := newShotLoop(t, client, 32000, nil)
 	const prompt = "[Image #1] make the page match this mockup"
 	if _, err := loop.RunTurnWithImages(context.Background(), prompt, []llm.Image{testPNG}, agent.TurnHooks{}); err != nil {
 		t.Fatal(err)
@@ -267,13 +267,36 @@ func TestPromptImageOutlivesToolScreenshots(t *testing.T) {
 	checkNewestShots(t, third, 0)
 }
 
+// An agent that compares screenshots opens again what is taken from it. In a real
+// run one picture was opened 19 times while only the two newest stayed.
+func TestScreenshotsStayUntilTheyAreManyAndGoTogether(t *testing.T) {
+	t.Parallel()
+
+	client := &scriptedLoopClient{}
+	for i := range 14 {
+		client.steps = append(client.steps, shotStep("shot", fmt.Sprint("s", i), 0))
+	}
+	client.steps = append(client.steps, textResp("matched"))
+	loop := newShotLoop(t, client, 200000, nil)
+	if _, err := loop.RunTurn(context.Background(), "compare the pages", agent.TurnHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	for shots, req := range client.reqs {
+		keep := shots
+		if shots > 12 {
+			keep = shots - 7 // seven went together
+		}
+		checkNewestShots(t, req, keep)
+	}
+}
+
 func TestTextSentMidTurnDoesNotPushAScreenshotOut(t *testing.T) {
 	t.Parallel()
 
 	client := &scriptedLoopClient{steps: []scriptedStep{
 		shotStep("shot", "s1", 0), shotStep("note", "n1", 0), shotStep("shot", "s2", 0), textResp("done"),
 	}}
-	loop := newShotLoop(t, client, 100000, nil)
+	loop := newShotLoop(t, client, 32000, nil)
 	step := 0
 	hooks := agent.TurnHooks{TakeUserMessages: func() []string {
 		if step++; step == 2 {
