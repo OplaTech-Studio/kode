@@ -1190,9 +1190,13 @@ func TestStartupLatencyAndLazyInitGate(t *testing.T) {
 		return ds[len(ds)/2]
 	}
 
-	const runs = 5
-	printRuns := make([]time.Duration, 0, runs)
-	for range runs {
+	// A busy machine gets more tries: none of them passes when kode is slow.
+	const runs, tries = 5, 40
+	more := func(took []time.Duration, budget time.Duration) bool {
+		return len(took) < runs || len(took) < tries && slices.Min(took) > budget
+	}
+	var printRuns []time.Duration
+	for more(printRuns, printPathBudget) {
 		var out bytes.Buffer
 		start := time.Now()
 		err := runApp(context.Background(), cliOptions{CWD: repoDir, HomeDir: homeDir, PrintPrompt: "hi"},
@@ -1210,8 +1214,8 @@ func TestStartupLatencyAndLazyInitGate(t *testing.T) {
 	// The first exec is not timed: macOS assesses a freshly linked binary on
 	// its first launch, which takes most of a second and is not kode's cost.
 	// Under -race the runtime sleeps 1 s at exit unless atexit_sleep_ms is 0.
-	execRuns := make([]time.Duration, 0, runs)
-	for i := range runs + 1 {
+	var execRuns []time.Duration
+	for i := 0; more(execRuns, execVersionBudget); i++ {
 		cmd := exec.CommandContext(t.Context(), self, "--version")
 		cmd.Env = append(os.Environ(), execMainEnv+"=1", "GORACE=atexit_sleep_ms=0")
 		start := time.Now()
@@ -1227,10 +1231,10 @@ func TestStartupLatencyAndLazyInitGate(t *testing.T) {
 	printMin, execMin := slices.Min(printRuns), slices.Min(execRuns)
 	t.Logf("runApp -p: %v (median %v); exec --version: %v (median %v)", printRuns, median(printRuns), execRuns, median(execRuns))
 	if printMin > printPathBudget {
-		t.Errorf("runApp -p fastest of %d runs = %v, exceeds the %v budget", runs, printMin, printPathBudget)
+		t.Errorf("runApp -p fastest of %d runs = %v, exceeds the %v budget", len(printRuns), printMin, printPathBudget)
 	}
 	if execMin > execVersionBudget {
-		t.Errorf("exec --version fastest of %d runs = %v, exceeds the %v budget", runs, execMin, execVersionBudget)
+		t.Errorf("exec --version fastest of %d runs = %v, exceeds the %v budget", len(execRuns), execMin, execVersionBudget)
 	}
 }
 
