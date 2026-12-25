@@ -322,6 +322,11 @@ func (r *Router) registerBuiltins() {
 		Description: "pick, add or switch models",
 	}, r.handleModel)
 	r.register(CommandSpec{
+		Name:        "effort",
+		ArgHint:     "[level]",
+		Description: "how much the model thinks before it answers",
+	}, r.handleEffort)
+	r.register(CommandSpec{
 		Name:        "cost",
 		Description: "show tokens and cost for this session",
 	}, r.handleCost)

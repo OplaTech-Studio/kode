@@ -69,6 +69,14 @@ var gitSafeGlobal = []string{
 	"--noglob-pathspecs", "--icase-pathspecs", "--no-replace-objects", "--no-advice",
 }
 
+// gitRunHere is argv without "-C ." after git, which changes nothing.
+func gitRunHere(argv []string) []string {
+	if len(argv) > 3 && normCmd(argv[0]) == "git" && argv[1] == "-C" && argv[2] == "." {
+		return slices.Concat(argv[:1], argv[3:])
+	}
+	return argv
+}
+
 func gitSubcommand(args []string) (int, bool) {
 	i := 0
 	for i < len(args) && slices.Contains(gitSafeGlobal, args[i]) {

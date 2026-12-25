@@ -150,7 +150,7 @@ func TestBashRunsModelCommandsWithoutStartupFilesOrEqualsExpansion(t *testing.T)
 	if _, err := reg.Execute(ctx, "bash", json.RawMessage(`{"command":"ls | head"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"-f", "-o", "NO_EQUALS", "-c", "ls | head"}; !slices.Equal(got, want) {
+	if want := []string{"-f", "-o", "NO_EQUALS", "-o", "NO_NOMATCH", "-c", "ls | head"}; !slices.Equal(got, want) {
 		t.Fatalf("zsh args = %q, want %q", got, want)
 	}
 }

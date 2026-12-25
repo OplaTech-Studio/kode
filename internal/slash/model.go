@@ -44,6 +44,25 @@ func (r *Router) handleModel(ctx context.Context, args string) (string, error) {
 	return r.pickModel(ctx)
 }
 
+// handleEffort changes the reasoning level of the model in use.
+func (r *Router) handleEffort(ctx context.Context, args string) (string, error) {
+	if r.opts.Models == nil {
+		return "", errors.New("model router is not initialized")
+	}
+	m, effort := r.opts.Models.ModelsSnapshot().Main, strings.ToLower(strings.TrimSpace(args))
+	switch {
+	case len(m.Efforts) == 0:
+		return "", errNoLevels(m)
+	case effort == "" && !r.canAsk():
+		return ui.TermSafe(modelLabel(m)) + ", one of " + strings.Join(m.Efforts, ", "), nil
+	}
+	return r.useModel(ctx, m, effort, effort == "")
+}
+
+func errNoLevels(m config.ModelSpec) error {
+	return fmt.Errorf("%s has no reasoning levels to choose", ui.TermSafe(m.Model))
+}
+
 func (r *Router) canAsk() bool {
 	return r.opts.Picker != nil && r.opts.Picker.CanAnswer()
 }
@@ -160,7 +179,7 @@ func (r *Router) useModel(ctx context.Context, m config.ModelSpec, effort string
 	case effort != "":
 		if !slices.Contains(m.Efforts, effort) {
 			if len(m.Efforts) == 0 {
-				return "", fmt.Errorf("%s has no reasoning levels to choose", safe)
+				return "", errNoLevels(m)
 			}
 			return "", fmt.Errorf("%s reasoning level must be one of: %s", safe, strings.Join(m.Efforts, ", "))
 		}

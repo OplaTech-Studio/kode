@@ -160,7 +160,7 @@ kode agents      # several sessions in the background, on one screen
 | `ctrl+l` | redraw the screen |
 | `ctrl+z` | suspend; `fg` brings the session back |
 
-Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/swarm`, `/teamwork`, `/bashes`, `/bg`, `/diff`, `/loop`, `/worktrees`, `/resume`, `/rename`, `/fork`, `/export`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/config`, `/mascot`, `/setup`, `/quit`.
+Built-in commands: `/help`, `/clear`, `/compact`, `/model`, `/effort`, `/cost`, `/doctor`, `/init`, `/permissions`, `/memory`, `/artifacts`, `/agents`, `/swarm`, `/teamwork`, `/bashes`, `/bg`, `/diff`, `/loop`, `/worktrees`, `/resume`, `/rename`, `/fork`, `/export`, `/rewind`, `/lsp`, `/debug`, `/mcp`, `/config`, `/mascot`, `/setup`, `/quit`.
 
 ## Features
 

@@ -54,3 +54,15 @@ func TestZshProcessGroupTerminationKillsGrandchild(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 }
+
+// Models write commands for bash. One whose pattern matches no file has to run
+// in every shell that kode may pick.
+func TestAPatternThatMatchesNothingReachesTheCommand(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"zsh", "bash", "sh"} {
+		res, err := procgroup.Run(t.Context(), procgroup.Shell{Name: name}.Spec("echo --include=*.nothing", t.TempDir(), nil))
+		if err != nil || res.ExitCode != 0 || string(res.Stdout) != "--include=*.nothing\n" {
+			t.Errorf("%s: %d, %q, %q, %v", name, res.ExitCode, res.Stdout, res.Stderr, err)
+		}
+	}
+}

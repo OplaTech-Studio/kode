@@ -216,6 +216,27 @@ func TestSlashModelPickerListsConfiguredModelsThenAddRow(t *testing.T) {
 	})
 }
 
+func TestSlashEffortChangesOnlyTheLevel(t *testing.T) {
+	t.Parallel()
+	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1}, {idx: 0}, {idx: 0}, {idx: 2}, {idx: 0}}})
+	if _, err := env.router.Dispatch(t.Context(), "/effort high"); err == nil || !strings.Contains(err.Error(), "gpt-4.1 has no reasoning levels") {
+		t.Errorf("for a model without levels: %v", err)
+	}
+	env.run(t, "/model") // gpt-5 at low
+	if out := env.run(t, "/effort HIGH"); out != "model set to gpt-5 (high)" {
+		t.Errorf("/effort HIGH = %q", out)
+	}
+	if out := env.run(t, "/effort"); out != "model set to gpt-5 (high)" || env.main(t).ReasoningEffort != "high" {
+		t.Errorf("/effort with a pick = %q", out)
+	}
+	if _, err := env.router.Dispatch(t.Context(), "/effort max"); err == nil || !strings.Contains(err.Error(), "must be one of: low, medium, high") {
+		t.Errorf("a level that the model does not have: %v", err)
+	}
+	if m := env.main(t); m.Model != "gpt-5" || m.ReasoningEffort != "high" {
+		t.Errorf("main = %+v", m)
+	}
+}
+
 func TestSlashModelPickThenLevelThenScope(t *testing.T) {
 	t.Parallel()
 

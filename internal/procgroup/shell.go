@@ -29,12 +29,14 @@ func FindShell(lookPath func(string) (string, error)) Shell {
 
 // Spec runs cmd the way a policy read it: the shell sources no startup files,
 // takes no functions from the environment (bash -p, which also ignores
-// BASH_ENV) and does not turn "=cmd" into a program path (zsh).
+// BASH_ENV) and does not turn "=cmd" into a program path (zsh). A pattern that
+// matches no file stays as it is in all of them: models write
+// "grep --include=*.go" as for bash, and zsh would refuse to run it.
 func (s Shell) Spec(cmd, dir string, env []string) Spec {
 	args := []string{"-c", cmd}
 	switch s.Name {
 	case "zsh":
-		args = []string{"-f", "-o", "NO_EQUALS", "-c", cmd}
+		args = []string{"-f", "-o", "NO_EQUALS", "-o", "NO_NOMATCH", "-c", cmd}
 	case "bash":
 		args = []string{"--noprofile", "--norc", "-p", "-c", cmd}
 	}

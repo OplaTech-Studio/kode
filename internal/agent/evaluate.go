@@ -238,6 +238,7 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) leafVerdict {
 // dangerous options, ask rules, network, allow rules, then the built-in
 // read-only and acceptEdits allowlists.
 func (e *evaluation) judge(argv []string) leafVerdict {
+	argv = gitRunHere(argv)
 	inner, wrapped, why := unwrapStrict(argv)
 	if why != "" {
 		v := unsafeVerdict(why)
