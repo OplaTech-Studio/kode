@@ -588,7 +588,7 @@ func (c *WebClient) validateHopURL(u *url.URL, prev *url.URL, firstWasLoopback b
 	}
 	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
 	if scheme != "https" && scheme != "http" {
-		return false, fmt.Errorf("%w: %q (only https is allowed)", ErrDisallowedScheme, scheme)
+		return false, fmt.Errorf("%w: %q (only https, or http to a server on this machine)", ErrDisallowedScheme, scheme)
 	}
 	host := normalizeHostKey(u.Hostname())
 	if host == "" {
@@ -700,7 +700,7 @@ func parseStrictWebURL(raw string) (*url.URL, error) {
 		return nil, ErrCredentialsInURL
 	}
 	if s := strings.ToLower(u.Scheme); s != "" && s != "https" && s != "http" {
-		return nil, fmt.Errorf("%w: %q (only https is allowed)", ErrDisallowedScheme, s)
+		return nil, fmt.Errorf("%w: %q (only https, or http to a server on this machine)", ErrDisallowedScheme, s)
 	}
 	if u.Scheme == "" || u.Host == "" || u.Hostname() == "" {
 		return nil, fmt.Errorf("URL %q must be an absolute URL with a host", RedactURL(trimmed))
