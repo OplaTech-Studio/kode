@@ -4,6 +4,8 @@ package browser
 // process.
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -83,6 +85,9 @@ func chromeExitDetail(proc *procgroup.Background, cause error) error {
 	select {
 	case <-proc.Done():
 	case <-time.After(250 * time.Millisecond):
+		if errors.Is(cause, context.DeadlineExceeded) { // an agent took it for a browser that does not work
+			return fmt.Errorf("the browser took too long to start, as on a busy machine; call browser_open again: %w", cause)
+		}
 		return cause
 	}
 	tail, _ := proc.Tail(512)

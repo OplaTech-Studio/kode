@@ -984,8 +984,8 @@ func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 			return nil
 		})
 		start := time.Now()
-		if out := openWith(mgr); !out.IsError {
-			t.Fatalf("launch succeeded with a silent pipe: %+v", out)
+		if out := openWith(mgr); !out.IsError || !strings.Contains(out.Content, "call browser_open again") {
+			t.Fatalf("a silent pipe gives %+v, want that it is tried again", out)
 		}
 		if d := time.Since(start); d < 2*time.Second || d > 10*time.Second {
 			t.Fatalf("silent pipe failed after %v, want about the 2s startup timeout", d)

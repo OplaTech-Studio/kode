@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultStartupTimeout = 15 * time.Second
+	defaultStartupTimeout = time.Minute
 	defaultLoadTimeout    = 20 * time.Second
 	defaultCallTimeout    = 15 * time.Second
 	maxScreenshotB64Bytes = (artifact.MaxMediaBytes * 4 / 3) + 1024
