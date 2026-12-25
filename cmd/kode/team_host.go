@@ -32,8 +32,10 @@ const memberRules = `You are a member of a team that works on one goal. The lead
 
 Your role: `
 
-// memberSteps is how many steps a member has for one task.
-const memberSteps = 150
+// memberSteps is how many steps a member has for one task: as many as a turn of
+// the session. One that is cut off leaves its task blocked, and the limits of the
+// run already end a team that takes too much.
+const memberSteps = 1000
 
 // teamHost runs the members of a team in this session.
 type teamHost struct {
