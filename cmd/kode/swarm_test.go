@@ -291,9 +291,16 @@ func TestTheUserPausesTheTeamAndResumeGoesOn(t *testing.T) {
 	if !moved {
 		t.Error("neither member went on after the resume")
 	}
-	send("/swarm status\r")
-	waitForPlain(t, out, "1. Look one [completed")
-	waitForPlain(t, out, "2. Look two [completed")
+	done := func() bool {
+		seen := plainOutput(out.String())
+		return strings.Contains(seen, "1. Look one [completed") && strings.Contains(seen, "2. Look two [completed")
+	}
+	for deadline := time.Now().Add(15 * time.Second); !done(); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the tasks are not completed after the resume")
+		}
+		send("/swarm status\r")
+	}
 	end()
 }
 
