@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 430" width="920" height="430">
+<defs><marker id="neutral-arrow" markerWidth="9" markerHeight="8" refX="8.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 0, 9 4, 0 8" fill="#a3a8bf"/></marker><marker id="neutral-start" markerWidth="9" markerHeight="8" refX="0.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="9 0, 0 4, 9 8" fill="#a3a8bf"/></marker><marker id="teal-arrow" markerWidth="9" markerHeight="8" refX="8.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 0, 9 4, 0 8" fill="#5edbb8"/></marker><marker id="teal-start" markerWidth="9" markerHeight="8" refX="0.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="9 0, 0 4, 9 8" fill="#5edbb8"/></marker><marker id="coral-arrow" markerWidth="9" markerHeight="8" refX="8.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 0, 9 4, 0 8" fill="#ff7f7f"/></marker><marker id="coral-start" markerWidth="9" markerHeight="8" refX="0.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="9 0, 0 4, 9 8" fill="#ff7f7f"/></marker></defs>
+<rect width="920" height="430" fill="#161823"/>
+<rect x="40" y="24" width="44" height="5" rx="2.5" fill="#ffa7be"/>
+<path d="M 206,170 h 173.3 q 4,0 4,4 v 14 q 0,4 -4,4 h -173.3 z" fill="#ffa7be"/>
+<path d="M 206,210 h 286.9 q 4,0 4,4 v 14 q 0,4 -4,4 h -286.9 z" fill="#6b7190"/>
+<path d="M 206,250 h 328.9 q 4,0 4,4 v 14 q 0,4 -4,4 h -328.9 z" fill="#6b7190"/>
+<path d="M 206,290 h 422.2 q 4,0 4,4 v 14 q 0,4 -4,4 h -422.2 z" fill="#6b7190"/>
+<path d="M 206,330 h 436.0 q 4,0 4,4 v 14 q 0,4 -4,4 h -436.0 z" fill="#6b7190"/>
+<path d="M 206,162 V 360" stroke="#a3a8bf" stroke-width="1" fill="none"/>
+<text x="40" y="62" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="27" font-weight="700" fill="#f6f2f5" text-anchor="start">Prompt tokens per solved task</text>
+<text x="40" y="90" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#bdc1d3" text-anchor="start">The same model and the same tasks for every agent. Lower is better.</text>
+<text x="206" y="144" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#bdc1d3" text-anchor="start">prompt tokens</text>
+<text x="782" y="144" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#bdc1d3" text-anchor="end">cost per solved task</text>
+<text x="880" y="144" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#bdc1d3" text-anchor="end">passed</text>
+<text x="192" y="186" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6f2f5" text-anchor="end">kode</text>
+<text x="392.3" y="186" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6f2f5" text-anchor="start">245k</text>
+<text x="782" y="186" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6f2f5" text-anchor="end">$0.014</text>
+<text x="880" y="186" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#f6f2f5" text-anchor="end">7/7</text>
+<text x="192" y="226" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">Codex CLI</text>
+<text x="505.9" y="226" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="start">402k</text>
+<text x="782" y="226" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">$0.021</text>
+<text x="880" y="226" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">7/7</text>
+<text x="192" y="266" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">Qwen Code</text>
+<text x="547.9" y="266" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="start">460k</text>
+<text x="782" y="266" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">$0.035</text>
+<text x="880" y="266" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">7/7</text>
+<text x="192" y="306" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">Claude Code (via CCS)</text>
+<text x="641.2" y="306" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="start">589k</text>
+<text x="782" y="306" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">$0.045</text>
+<text x="880" y="306" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">7/7</text>
+<text x="192" y="346" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">OpenCode</text>
+<text x="655.0" y="346" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="start">608k</text>
+<text x="782" y="346" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">$0.022</text>
+<text x="880" y="346" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#f6f2f5" text-anchor="end">5/7</text>
+<text x="40" y="392" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#bdc1d3" text-anchor="start">DeepSeek V4 Flash, 2026-12-17. Six tasks on two open source repositories, one run each and two for one of them.</text>
+</svg>

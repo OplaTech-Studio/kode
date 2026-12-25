@@ -1,54 +1,55 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 474" width="920" height="474">
-<defs><marker id="arrow" markerWidth="9" markerHeight="8" refX="8.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 0, 9 4, 0 8" fill="#414d4f"/></marker><marker id="start" markerWidth="9" markerHeight="8" refX="0.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="9 0, 0 4, 9 8" fill="#414d4f"/></marker></defs>
-<rect width="920" height="474" fill="#f7fbfa"/>
-<rect x="40" y="126" width="190" height="262" rx="8" fill="#eef4f3" stroke="#0e6e56" stroke-width="2"/>
-<rect x="345" y="126" width="240" height="104" rx="8" fill="#eef4f3" stroke="#d0d9d7" stroke-width="1.2"/>
-<rect x="345" y="284" width="240" height="104" rx="8" fill="#eef4f3" stroke="#d0d9d7" stroke-width="1.2"/>
-<rect x="690" y="126" width="190" height="104" rx="8" fill="#eef4f3" stroke="#d0d9d7" stroke-width="1.2"/>
-<rect x="690" y="284" width="190" height="104" rx="8" fill="#dcf5eb" stroke="#0e6e56" stroke-width="1.2"/>
-<path d="M 231,160 L 344,160" fill="none" stroke="#414d4f" stroke-width="1.5" marker-end="url(#arrow)"/>
-<path d="M 344,200 L 231,200" fill="none" stroke="#414d4f" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
-<path d="M 231,318 L 344,318" fill="none" stroke="#414d4f" stroke-width="1.5" marker-end="url(#arrow)"/>
-<path d="M 344,358 L 231,358" fill="none" stroke="#414d4f" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
-<path d="M 586,160 L 689,160" fill="none" stroke="#414d4f" stroke-width="1.5" marker-end="url(#arrow)"/>
-<path d="M 586,314 L 637,314 L 637,204 L 689,204" fill="none" stroke="#414d4f" stroke-width="1.5" marker-end="url(#arrow)"/>
-<rect x="616" y="250" width="42" height="18" fill="#f7fbfa"/>
-<path d="M 586,358 L 689,358" fill="none" stroke="#414d4f" stroke-width="1.5" marker-end="url(#arrow)"/>
-<path d="M 785,283 L 785,231" fill="none" stroke="#414d4f" stroke-width="1.5" marker-end="url(#arrow)"/>
-<rect x="741.6" y="249" width="86.8" height="18" fill="#f7fbfa"/>
-<text x="40" y="62" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="27" font-weight="700" fill="#131e21" text-anchor="start">Side work stays out of your conversation</text>
-<text x="40" y="90" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#414d4f" text-anchor="start">A sub-agent has a context of its own. Your session gets its answer, not every file it read.</text>
-<text x="56" y="153" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#131e21" text-anchor="start">Your session</text>
-<text x="56" y="174" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">one conversation on</text>
-<text x="56" y="192" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">one cached prefix</text>
-<text x="56" y="210" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start"></text>
-<text x="56" y="228" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">starts up to ten</text>
-<text x="56" y="246" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">sub-agents at once</text>
-<text x="56" y="264" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start"></text>
-<text x="56" y="282" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">you can open each,</text>
-<text x="56" y="300" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">write to it or stop it</text>
-<text x="361" y="153" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#131e21" text-anchor="start">Explorer</text>
-<text x="361" y="172" font-family="'JetBrains Mono', Menlo, 'DejaVu Sans Mono', monospace" font-size="12" font-weight="400" fill="#0e6e56" text-anchor="start">explore_codebase</text>
-<text x="361" y="193" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">read-only tools, fast model;</text>
-<text x="361" y="211" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">finds the places that matter</text>
-<text x="361" y="311" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#131e21" text-anchor="start">Task</text>
-<text x="361" y="330" font-family="'JetBrains Mono', Menlo, 'DejaVu Sans Mono', monospace" font-size="12" font-weight="400" fill="#0e6e56" text-anchor="start">task</text>
-<text x="361" y="351" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">edits, runs commands, tests;</text>
-<text x="361" y="369" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">takes follow-up questions</text>
-<text x="706" y="153" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#131e21" text-anchor="start">Your checkout</text>
-<text x="706" y="174" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">every edit goes through</text>
-<text x="706" y="192" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">your permission mode</text>
-<text x="706" y="311" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#131e21" text-anchor="start">Its own worktree</text>
-<text x="706" y="330" font-family="'JetBrains Mono', Menlo, 'DejaVu Sans Mono', monospace" font-size="12" font-weight="400" fill="#0e6e56" text-anchor="start">worktree: true</text>
-<text x="706" y="351" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">keeps the files of parallel</text>
-<text x="706" y="369" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">tasks apart</text>
-<text x="287" y="152" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#414d4f" text-anchor="middle">question</text>
-<text x="287" y="192" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#414d4f" text-anchor="middle">summary</text>
-<text x="287" y="310" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#414d4f" text-anchor="middle">job</text>
-<text x="287" y="350" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#414d4f" text-anchor="middle">result</text>
-<text x="637" y="152" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#414d4f" text-anchor="middle">reads</text>
-<text x="637" y="263" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#414d4f" text-anchor="middle">edits</text>
-<text x="637" y="350" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#414d4f" text-anchor="middle">or here</text>
-<text x="785" y="262" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#414d4f" text-anchor="middle">you apply it</text>
-<text x="40" y="432" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#414d4f" text-anchor="start">The result names the files a task changed with its file tools, whatever its answer claims. A sub-agent cannot start another.</text>
+<defs><marker id="neutral-arrow" markerWidth="9" markerHeight="8" refX="8.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 0, 9 4, 0 8" fill="#60657f"/></marker><marker id="neutral-start" markerWidth="9" markerHeight="8" refX="0.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="9 0, 0 4, 9 8" fill="#60657f"/></marker><marker id="teal-arrow" markerWidth="9" markerHeight="8" refX="8.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 0, 9 4, 0 8" fill="#128f74"/></marker><marker id="teal-start" markerWidth="9" markerHeight="8" refX="0.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="9 0, 0 4, 9 8" fill="#128f74"/></marker><marker id="coral-arrow" markerWidth="9" markerHeight="8" refX="8.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 0, 9 4, 0 8" fill="#dd4f4f"/></marker><marker id="coral-start" markerWidth="9" markerHeight="8" refX="0.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="9 0, 0 4, 9 8" fill="#dd4f4f"/></marker></defs>
+<rect width="920" height="474" fill="#fffaf9"/>
+<rect x="40" y="24" width="44" height="5" rx="2.5" fill="#dc4b78"/>
+<rect x="40" y="126" width="190" height="262" rx="8" fill="#ffe3ea" stroke="#dc4b78" stroke-width="2"/>
+<rect x="345" y="126" width="240" height="104" rx="8" fill="#f2eefc" stroke="#8b6cdc" stroke-width="1.3"/>
+<rect x="345" y="284" width="240" height="104" rx="8" fill="#f2eefc" stroke="#8b6cdc" stroke-width="1.3"/>
+<rect x="690" y="126" width="190" height="104" rx="8" fill="#f6f3f6" stroke="#868ba3" stroke-width="1.3"/>
+<rect x="690" y="284" width="190" height="104" rx="8" fill="#dcf6ee" stroke="#128f74" stroke-width="1.3"/>
+<path d="M 231,160 L 344,160" fill="none" stroke="#60657f" stroke-width="1.5" marker-end="url(#neutral-arrow)"/>
+<path d="M 344,200 L 231,200" fill="none" stroke="#128f74" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#teal-arrow)"/>
+<path d="M 231,318 L 344,318" fill="none" stroke="#60657f" stroke-width="1.5" marker-end="url(#neutral-arrow)"/>
+<path d="M 344,358 L 231,358" fill="none" stroke="#128f74" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#teal-arrow)"/>
+<path d="M 586,160 L 689,160" fill="none" stroke="#60657f" stroke-width="1.5" marker-end="url(#neutral-arrow)"/>
+<path d="M 586,314 L 637,314 L 637,204 L 689,204" fill="none" stroke="#60657f" stroke-width="1.5" marker-end="url(#neutral-arrow)"/>
+<rect x="616" y="250" width="42" height="18" fill="#fffaf9"/>
+<path d="M 586,358 L 689,358" fill="none" stroke="#60657f" stroke-width="1.5" marker-end="url(#neutral-arrow)"/>
+<path d="M 785,283 L 785,231" fill="none" stroke="#128f74" stroke-width="1.8" marker-end="url(#teal-arrow)"/>
+<rect x="741.6" y="249" width="86.8" height="18" fill="#fffaf9"/>
+<text x="40" y="62" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="27" font-weight="700" fill="#2d3142" text-anchor="start">Side work stays out of your conversation</text>
+<text x="40" y="90" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#555a72" text-anchor="start">A sub-agent has a context of its own. Your session gets its answer, not every file it read.</text>
+<text x="56" y="153" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#2d3142" text-anchor="start">Your session</text>
+<text x="56" y="174" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">one conversation on</text>
+<text x="56" y="192" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">one cached prefix</text>
+<text x="56" y="210" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start"></text>
+<text x="56" y="228" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">starts up to ten</text>
+<text x="56" y="246" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">sub-agents at once</text>
+<text x="56" y="264" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start"></text>
+<text x="56" y="282" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">you can open each,</text>
+<text x="56" y="300" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">write to it or stop it</text>
+<text x="361" y="153" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#2d3142" text-anchor="start">Explorer</text>
+<text x="361" y="172" font-family="'JetBrains Mono', Menlo, 'DejaVu Sans Mono', monospace" font-size="12" font-weight="400" fill="#6b4bc6" text-anchor="start">explore_codebase</text>
+<text x="361" y="193" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">read-only tools, fast model;</text>
+<text x="361" y="211" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">finds the places that matter</text>
+<text x="361" y="311" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#2d3142" text-anchor="start">Task</text>
+<text x="361" y="330" font-family="'JetBrains Mono', Menlo, 'DejaVu Sans Mono', monospace" font-size="12" font-weight="400" fill="#6b4bc6" text-anchor="start">task</text>
+<text x="361" y="351" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">edits, runs commands, tests;</text>
+<text x="361" y="369" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">takes follow-up questions</text>
+<text x="706" y="153" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#2d3142" text-anchor="start">Your checkout</text>
+<text x="706" y="174" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">every edit goes through</text>
+<text x="706" y="192" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">your permission mode</text>
+<text x="706" y="311" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#2d3142" text-anchor="start">Its own worktree</text>
+<text x="706" y="330" font-family="'JetBrains Mono', Menlo, 'DejaVu Sans Mono', monospace" font-size="12" font-weight="400" fill="#0c7a60" text-anchor="start">worktree: true</text>
+<text x="706" y="351" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">keeps the files of parallel</text>
+<text x="706" y="369" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">tasks apart</text>
+<text x="287" y="152" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#555a72" text-anchor="middle">question</text>
+<text x="287" y="192" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#0c7a60" text-anchor="middle">summary</text>
+<text x="287" y="310" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#555a72" text-anchor="middle">job</text>
+<text x="287" y="350" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#0c7a60" text-anchor="middle">result</text>
+<text x="637" y="152" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#555a72" text-anchor="middle">reads</text>
+<text x="637" y="263" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#555a72" text-anchor="middle">edits</text>
+<text x="637" y="350" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#555a72" text-anchor="middle">or here</text>
+<text x="785" y="262" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#0c7a60" text-anchor="middle">you apply it</text>
+<text x="40" y="432" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#555a72" text-anchor="start">The result names the files a task changed with its file tools, whatever its answer claims. A sub-agent cannot start another.</text>
 </svg>

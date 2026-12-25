@@ -6,7 +6,8 @@
 
 <p align="center">
   kode solved the same tasks with 39 to 60% fewer prompt tokens than four other agents on the same model,<br>
-  and its teams check their own work before you have to.
+  its teams check their own work before you have to,<br>
+  and with <a href="https://github.com/OplaTech-Studio/memory-zone">Memory Zone</a> what one session learns, every other one knows.
 </p>
 
 <p align="center">
@@ -16,14 +17,15 @@
 </p>
 
 <p align="center">
-  <img src="assets/readme/swarm-board.png" width="880" alt="The board of a /swarm in kode's terminal. On top the goal, the cost and the tokens; then six tasks with their owners and what they wait for; then the six members, each with an axolotl of its own colour and what it is doing; then the activity, in which one member sends a finding to another and hands in its task with evidence.">
+  <img src="assets/readme/swarm-kanban.png" width="880" alt="The kanban board of a /swarm in kode's terminal, with the goal 'Make checkout safe to retry'. Fourteen tasks stand in four framed columns: four are waiting, six in work, one is blocked with the question '24h or 7d?', three are done; each names its owner and what it waits for. The column with the highlighted task has a bright frame, the one with the blocked task a yellow one. A box below shows the team: six members at work, each with an axolotl of its own colour, what it is doing and what it has used, one blocked and one idle. The next box has the latest activity, a line for each message. Under it are the highlighted task in a few lines and the box for a message to the lead.">
 </p>
 
-<p align="center"><sub>A team at work, on the board that <code>/swarm board</code> opens. This picture and the one of an edit further down show the real kode with a scripted model, so the token counts and prices in them mean nothing.</sub></p>
+<p align="center"><sub>A lead and eight members on one job, on the board that <code>/swarm board</code> opens. The boards, sessions and edits pictured on this page are recordings of the real kode with a scripted model: what the agents say is made up, and so are the tokens and prices.</sub></p>
 
 ## What sets kode apart
 
 - **Teams that check themselves.** Sub-agents for side work, `/swarm` for a job that splits, `/teamwork` for a project that has to be right. Everyone in a team who changes files does it in a git worktree of their own, and your checkout stays as it is until you apply the result.
+- **A memory that outlives the session.** kode remembers decisions, conventions and traps by itself. [Memory Zone](#memory-zone-what-one-agent-learns-the-next-one-knows), our memory server that you host yourself, carries them to every machine, every clone and every other agent.
 - **It is easy on tokens.** 245k prompt tokens per solved task, against 402k to 608k for four other agents on the same model.
 - **It works while you sleep.** Auto mode runs commands inside an OS sandbox and has a second model decide what would otherwise wait for you.
 - **You keep the last word.** By default every edit and every command you have not allowed waits for your yes, and a deny rule always wins.
@@ -47,6 +49,36 @@ kode
 
 Without a C compiler, `CGO_ENABLED=0` builds kode too, with simpler code outlines.
 
+## Memory Zone: what one agent learns, the next one knows
+
+Coding agents forget everything when a session ends: the decision you made on Monday, the trap that cost you Tuesday. **[Memory Zone](https://github.com/OplaTech-Studio/memory-zone)** is our answer, and it is a project of its own: a server with a temporal knowledge graph and a code index, on your own machine or in your own cloud. It takes one application container and a Neo4j database, under the MIT license like kode.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/memory-zone-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/memory-zone-light.png">
+    <img src="assets/readme/memory-zone-light.png" width="880" alt="Diagram of Memory Zone. On the left are your agents: kode on your laptop, whose own graph comes first so that it works offline; kode on another machine or in another clone, which syncs in the background; and Claude Code, Cursor and Codex, which connect over MCP while a Git hook brings the code. All of them send facts and code to Memory Zone in the middle and get facts with their dates back. Memory Zone is a temporal knowledge graph and a code index on a server of your own. On the right, its dashboard shows you the graph in 2D and 3D, every fact and where it came from, and you can correct what is wrong. A fact that is contradicted is expired with a date, never overwritten.">
+  </picture>
+</p>
+
+- **It keeps the history of a fact.** One that is contradicted is expired with a date, never silently overwritten, so an agent sees what is true now, what was true before, and since when.
+- **It never stands in your way.** kode writes to a graph on your machine first and syncs in the background. When the server is down, you work on, and what is waiting goes out later.
+- **Nobody has to ask for it.** The first message of a session searches the memory by itself, and what matters is in the conversation before the work begins.
+- **It knows your code too.** kode syncs its code index to the server, after asking you once for each repository (auto mode does not ask), and then finds a function by what it does, not by what it is called.
+- **It is not only for kode.** Claude Code, Cursor, Codex and any other client reach the same memory over MCP.
+
+<p align="center">
+  <a href="https://github.com/OplaTech-Studio/memory-zone"><img src="assets/readme/memory-zone.png" width="880" alt="The dashboard of Memory Zone with the graph of a demo project. The entity Adyen is selected: Stripe, a payments file, a feature flag and a metric are connected to it, and the panel beside the graph shows its summary and its relations, each with a link to where it came from. Below are the counts: 62 entities, 59 relations and 29 episodes."></a>
+</p>
+
+<p align="center"><sub>The dashboard of Memory Zone, here with its demo project: every entity the agents know, and for each fact the conversation it came from.</sub></p>
+
+Start the server with Docker Compose as [its README](https://github.com/OplaTech-Studio/memory-zone#quickstart) shows, then type `/memory connect` in kode. Without a server, all of it stays in the graph on your machine. Either way you can look at it in the terminal with `/memory graph`:
+
+<p align="center">
+  <img src="assets/readme/memory-graph.png" width="880" alt="kode's /memory graph in the terminal: a 3D braille graph of a project's memory, with local facts, facts synced from Memory Zone and entities known to both marked differently, plus the legend, the node count and the selected entity's facts.">
+</p>
+
 ## One session, many agents
 
 ### Sub-agents: the side work stays out of your conversation
@@ -65,6 +97,8 @@ A long search fills a conversation with files that you pay for again in every la
 
 Give it a goal. Your session becomes the lead: it splits the work, puts the parts on a shared board and starts the members. Each has a role, a conversation and, if you like, a model of its own. They take tasks as these become ready, ask each other, send each other findings, and hand in evidence. The lead can run your tests on everything together before it reports.
 
+**The board at the top of this page is the overview, and the rest is one click or key away.** Its columns are Waiting, Working, Blocked and Done. The one you are in has a bright frame, and Blocked turns yellow as soon as a task is stuck. Click a task to choose it and once more to open its agent; a click on a member opens it at once. On the keyboard, `tab` and the arrow keys move, `enter` opens the agent and `space` shows a task in full. What you type goes to the lead. `ctrl+s` switches between the columns and a plain list, and kode remembers which one you like. The columns need a terminal at least 100 characters wide.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/swarm-dark.png">
@@ -78,6 +112,12 @@ Give it a goal. Your session becomes the lead: it splits the work, puts the part
 ### /teamwork: for a project that has to be right
 
 Here kode itself, and not a model, decides what comes next and whether a milestone has passed. You approve a specification in which every requirement has a command or a check that proves it. kode then goes from milestone to milestone, runs the commands itself, and sends in a critic, a challenger and an auditor that took no part in the work. What they find goes back to the workers. What is still wrong after the repairs comes to you.
+
+<p align="center">
+  <img src="assets/readme/teamwork-board.png" width="880" alt="The board of a /teamwork run in kode's terminal, with the goal 'Add gift cards to the shop', in three boxes. Milestones: the first of three has passed its work, checks, critic, challenger and auditor; the second is in its first repair, because the critic found two faults, and its two repair tasks are in work; the third is still to come. Team: the two workers with their axolotls, and a count of 15 agents that have ended. Activity, a few words for each event: a worker finished four files, kode's check of requirement R2 and its go vet passed, the critic stopped the milestone with two blocking findings and a minor one, the challenger and the auditor found nothing, and the milestone goes back for repair.">
+</p>
+
+<p align="center"><sub><code>/teamwork board</code>, the run at a glance: kode's own checks passed, the critic still found two faults, and two workers are repairing them. A click or a key shows the rest.</sub></p>
 
 <p align="center">
   <picture>
@@ -95,19 +135,11 @@ A run stops at the budget you gave it in dollars, tokens and minutes. It is save
 
 Start work, close the terminal, come back later. `kode agents` lists the sessions that go on in the background, with those that need you on top, and `/bg` sends the one you are in there, even in the middle of a turn.
 
-```text
-1 awaiting input · 1 working · 2 completed                        new: gpt-5 · default mode
+<p align="center">
+  <img src="assets/readme/agent-view.png" width="880" alt="Agent View in the terminal, with nine sessions of one project. Two need input: one asks where the refund of an expired gift card goes, one asks for permission to run a command. Three are working: one edits a guide, one writes a file, one runs go test. Four are completed, each with its result in one line. Every line ends with the directory, the model, the cost and the age. Under the list, the panel of the first session shows its question with three answers to choose from, its branch and worktree, and what it has used.">
+</p>
 
-  Needs input
-› * api client retries   Should the API client retry on 429, or surface the error to the calle…  12m
-
-  Working
-  * dark mode toggle     Editing src/components/Settings.tsx                                       3m
-
-  Completed
-  · flaky checkout test  The test waited for a timer; it uses a fake clock now                    40m
-  · cli flag docs        Updated 4 docs pages with the new CLI flags                               1h
-```
+<p align="center"><sub><code>space</code> shows what a session asks, and takes your answer without opening it.</sub></p>
 
 In a git repository each of them starts in a worktree of its own, so they never overwrite each other's files or yours. Each is a process of its own too: one that crashes takes no other with it, and opening it starts it again from its transcript.
 
@@ -115,15 +147,13 @@ In a git repository each of them starts in a worktree of its own, so they never 
 
 The same model for every agent, six real tasks on two open source repositories, graded by hidden tests and checklists:
 
-```text
-Prompt tokens per solved task (lower is better)                     Cost     Passed
-
-kode                   ████████████                   245k          $0.014   7/7
-Codex CLI              ████████████████████           402k          $0.021   7/7
-Qwen Code              ███████████████████████        460k          $0.035   7/7
-Claude Code (via CCS)  █████████████████████████████  589k          $0.045   7/7
-OpenCode               ██████████████████████████████ 608k          $0.022   5/7
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/tokens-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/readme/tokens-light.png">
+    <img src="assets/readme/tokens-light.png" width="880" alt="Bar chart of the prompt tokens per solved task, lower is better, with the cost per solved task and the runs passed. kode: 245k tokens, $0.014, 7 of 7 passed. Codex CLI: 402k, $0.021, 7 of 7. Qwen Code: 460k, $0.035, 7 of 7. Claude Code via CCS: 589k, $0.045, 7 of 7. OpenCode: 608k, $0.022, 5 of 7. Measured with DeepSeek V4 Flash on 2026-12-17: six tasks, one run each and two for one of them.">
+  </picture>
+</p>
 
 The first request is 2.8k tokens, against 7.5k to 15.6k for the others. The beginning of every request stays the same for the whole session, so the provider's cache keeps hitting, and old tool output is pruned in batches, because every prune costs a cache miss. A server with many MCP tools need not cost you either: kode can keep their schemas out of the requests and look a tool up when it is needed.
 
@@ -150,14 +180,6 @@ By default every edit shows its diff and waits. Press `esc` twice to rewind the 
 
 The debugger and the browser are off until you turn them on, so that nobody pays for tools they do not use.
 
-## It remembers
-
-kode keeps decisions, conventions and traps in a memory graph on your machine and searches it by itself at the start of a session. A fact that changes is superseded, never silently overwritten. Connect it to [Memory Zone](https://github.com/OplaTech-Studio/memory-zone), a memory server you host yourself, and what you taught it once is there on every machine, in every clone, and for other agents over MCP.
-
-<p align="center">
-  <img src="assets/readme/memory-graph.png" width="880" alt="kode's /memory graph in the terminal: a 3D braille graph of a project's memory, with local facts, facts synced from Memory Zone and entities known to both marked differently, plus the legend, the node count and the selected entity's facts.">
-</p>
-
 ## Your model, your tools
 
 Any OpenAI-compatible endpoint works, a model on `localhost` included. kode also speaks to DeepSeek, OpenAI's Responses API, Claude, Gemini, Vertex AI, Azure and Amazon Bedrock directly, or uses your ChatGPT plan without a key. DeepSeek's own API has done real work already. The other direct connections were written from the vendors' documentation and tested against local servers, not yet with a real account; if one fails for you, please open an issue.
@@ -168,7 +190,7 @@ Any OpenAI-compatible endpoint works, a model on `localhost` included. kode also
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/architecture-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/readme/architecture-light.png">
-    <img src="assets/readme/architecture-light.png" width="880" alt="Architecture diagram. Inside your machine: the terminal UI talks to the agent loop, which calls the LLM client; the LLM client streams from a model provider outside the machine. The agent uses the code index and memory, and sends tool calls through permissions to the tools. Tools send edits to language servers and commands to the OS sandbox. State lives in ~/.kode. An optional self-hosted server, outside the machine, receives opt-in sync.">
+    <img src="assets/readme/architecture-light.png" width="880" alt="Architecture diagram. Inside your machine: the terminal UI talks to the agent loop, which talks to the LLM client; only that one reaches a model provider outside the machine, which may be any OpenAI-compatible API, Claude, Gemini, Bedrock or a model on localhost. The agent loop uses the code index and memory, and sends tool calls through permissions to the tools. Tools send edits to language servers and commands to the OS sandbox. Settings, sessions, memory, artifacts and logs are in ~/.kode. Memory Zone, on a server of your own outside the machine, is optional and gets memory and code index only if you opt in.">
   </picture>
 </p>
 
