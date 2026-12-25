@@ -33,7 +33,7 @@ func TestAnAgentMayUseTheFullPathOfItsWorktree(t *testing.T) {
 		last := req.Messages[len(req.Messages)-1]
 		call := llm.ToolCall{ID: "look", Name: "read_file", Arguments: `{"path":"a.go"}`}
 		switch {
-		case last.Role == llm.RoleTool:
+		case last.Role == llm.RoleTool && (len(req.Messages) > 4 || strings.Contains(req.Messages[1].Content, "send")):
 			return llm.ChatResponse{Message: llm.Message{Role: llm.RoleAssistant, Content: last.Content}}
 		case last.Content == "send somebody":
 			call = llm.ToolCall{ID: "send", Name: "task", Arguments: `{"description":"look","prompt":"look around","worktree":true}`}
@@ -51,7 +51,7 @@ func TestAnAgentMayUseTheFullPathOfItsWorktree(t *testing.T) {
 
 	var known []int // the messages at each step, for one that may be killed
 	member, err := exec.OpenMember(t.Context(), agent.MemberSpec{
-		Name: "worker", Def: agent.CustomAgent{Name: "worker", Body: "You work."}, Worktree: true,
+		Name: "worker", Def: agent.CustomAgent{Name: "worker", Body: "You work.", MaxSteps: 4}, Worktree: true,
 		OnStep: func(m *agent.Member) { known = append(known, len(m.History())) },
 	})
 	if err != nil {
@@ -59,10 +59,10 @@ func TestAnAgentMayUseTheFullPathOfItsWorktree(t *testing.T) {
 	}
 	defer member.Close(false)
 	out, err := member.Run(t.Context(), "look around", func() []string { return nil })
-	if err != nil || !strings.Contains(out.FinalMessage.Content, "it is free") {
-		t.Errorf("a member of a team: %q, %v", out.FinalMessage.Content, err)
+	if err != nil || !strings.Contains(out.FinalMessage.Content, "it is free") || !strings.Contains(out.FinalMessage.Content, "2 of 4 steps used") {
+		t.Errorf("a member of a team, which has to know what it has left: %q, %v", out.FinalMessage.Content, err)
 	}
-	if !slices.Equal(known, []int{1, 3}) { // the prompt, then its call and the result too
+	if !slices.Equal(known, []int{1, 3, 5}) { // the prompt, then its call and the result too
 		t.Errorf("before its requests it had %v messages", known)
 	}
 

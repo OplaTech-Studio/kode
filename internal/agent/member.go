@@ -78,6 +78,7 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 		UseFastModel:       setup.fast,
 		ModelChoice:        setup.model,
 		MaxSteps:           setup.steps,
+		BudgetNotices:      true,
 		MaxTurnInputTokens: s.opts.MaxTurnInputTokens,
 		Session:            m.session,
 		DisableAutoRecall:  true,

@@ -37,13 +37,14 @@ const (
 // It is there for one that goes nowhere: what an agent has found out is lost when
 // it is cut off, and the money has a limit of its own. A worker has as many as a
 // turn of the session, since what it has made is thrown away with an unfinished
-// task; the challenger uses the program like a person, a step for each click.
+// task. The challenger uses the program like a person, a step for each click, and
+// with 300 of them it tried amounts of 18 digits.
 var maxSteps = map[Role]int{
 	RoleOrchestrator:   60,
 	RoleExplorer:       60,
 	RoleWorker:         1000,
 	RoleCritic:         80,
-	RoleChallenger:     300,
+	RoleChallenger:     150,
 	RoleAuditor:        80,
 	RoleSuccessAuditor: 80,
 }
