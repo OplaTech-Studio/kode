@@ -83,6 +83,7 @@ type bgSession struct {
 	attached bool
 	away     awayWork
 	restedAt time.Time // when it began to wait at the prompt
+	taking   bool      // a message is out of the inbox, and its turn has not ended
 }
 
 // awayWork is what happened while no terminal was attached.
@@ -394,7 +395,10 @@ func (b *bgSession) look() {
 	}
 }
 
-func (b *bgSession) Take() (sentLine, bool) {
+func (b *bgSession) Take() (line sentLine, ok bool) {
+	// Before it leaves the inbox: the process must not end as an idle one then.
+	b.setTaking(true)
+	defer func() { b.setTaking(ok) }()
 	for {
 		m, ok, err := b.store.Take(b.ctx, b.id, "", b.savedRevision())
 		if err != nil {
@@ -413,6 +417,12 @@ func (b *bgSession) Take() (sentLine, bool) {
 		}
 		b.settle() // there is no turn to go on with
 	}
+}
+
+func (b *bgSession) setTaking(on bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.taking = on
 }
 
 // lateAnswer words the answer to a question that was asked in a turn which is
@@ -447,7 +457,7 @@ func (b *bgSession) atPrompt(ctx context.Context) {
 		b.settle()
 	}
 	b.mu.Lock()
-	b.restedAt = time.Now()
+	b.restedAt, b.taking = time.Now(), false
 	b.mu.Unlock()
 	b.noteChanges()
 }
@@ -935,7 +945,7 @@ func (b *bgSession) leaveWhenIdle(ctx context.Context) {
 		case <-tick.C:
 		}
 		b.mu.Lock()
-		rests := b.open && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
+		rests := b.open && !b.taking && !b.now.InTurn && !b.asking && !b.attached && time.Since(b.restedAt) >= limit
 		b.mu.Unlock()
 		if !rests || len(b.repl.app.staysHere()) > 0 {
 			continue
