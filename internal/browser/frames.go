@@ -24,7 +24,10 @@ type frameSession struct {
 	ready            chan struct{} // closed once the session can be used
 }
 
-var errGone = errors.New("the element is gone; run browser_snapshot to refresh refs")
+var (
+	errGone    = errors.New("the element is gone; run browser_snapshot to refresh refs")
+	errNoPlace = errors.New("the element is hidden or gone; run browser_snapshot to refresh refs")
+)
 
 type pageFrame struct {
 	id, url string

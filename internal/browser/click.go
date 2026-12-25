@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -98,6 +99,9 @@ func (c *pageCall) boxOf(target elementTarget) (border, content []float64, err e
 		} `json:"model"`
 	}
 	if err := c.callOn(target, "DOM.getBoxModel", map[string]any{"backendNodeId": target.backendNodeID}, &resp); err != nil {
+		if strings.Contains(err.Error(), "box model") {
+			err = errNoPlace
+		}
 		return nil, nil, err
 	}
 	if len(resp.Model.Border) < 8 || len(resp.Model.Content) < 8 {
