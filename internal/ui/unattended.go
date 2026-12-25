@@ -30,6 +30,11 @@ func (r WebPrompt) Request() Request {
 	return Request{Agent: r.AgentName, Kind: "web request by " + r.Tool, Action: r.URL + " (" + r.Domain + ")", Reason: r.Reason}
 }
 
+// Request is what a judge reads of the prompt.
+func (r ExternalReadPrompt) Request() Request {
+	return Request{Agent: r.AgentName, Kind: "read of a file", Action: r.TargetPath, Reason: "critical in auto mode: the file is outside the project"}
+}
+
 // judged asks the judge, if there is one, instead of the user. ok is false when a
 // person has to decide.
 func (p *Prompter) judged(ctx context.Context, req Request) (res ApprovalResult, ok bool) {
@@ -122,11 +127,8 @@ func (p *Prompter) patience(ctx context.Context) time.Duration {
 	return p.wait(ctx)
 }
 
-// ReadDenialFeedback tells the model why a file was not read when nobody was
-// there to say so.
-func (p *Prompter) ReadDenialFeedback() string {
-	if p.editor != nil && p.editor.quiet.attention.isAway() {
-		return nobodyAnswered
-	}
-	return ""
-}
+// ReadRefusal is the error of ApproveExternalRead for a read that nobody at the
+// keyboard refused. It says to the model why, and the turn goes on.
+type ReadRefusal string
+
+func (r ReadRefusal) Error() string { return string(r) }

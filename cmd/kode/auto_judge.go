@@ -27,7 +27,7 @@ const (
 
 const judgePrompt = `You decide in place of the user, who is not there, whether one action of a coding agent may run. An OS sandbox already keeps shell commands from writing outside the project and from reading credentials; you are asked about what it cannot judge, mostly network access.
 
-Allow what the task of the user normally needs: reading public documentation, package indexes and APIs, installing dependencies that the project declares, downloading released packages from their official place, git fetch, starting local servers, and whatever the user asked for in so many words.
+Allow what the task of the user normally needs: reading installed libraries, toolchains and other files at places that the user has named, unless they hold secrets or private documents that the task has nothing to do with; reading public documentation, package indexes and APIs, installing dependencies that the project declares, downloading released packages from their official place, git fetch, starting local servers, and whatever the user asked for in so many words.
 
 Refuse, unless the user asked for exactly that:
 - sending code, files, data or secrets of the user to another place, also inside an address or a header

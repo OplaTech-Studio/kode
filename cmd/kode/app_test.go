@@ -539,7 +539,7 @@ func TestHeadlessApproverDeniesWithOneLineNotice(t *testing.T) {
 	if err != nil || edit.Approved {
 		t.Fatalf("ApproveEdit = (%+v, %v), want denied", edit, err)
 	}
-	if scope, err := h.ApproveExternalRead(ctx, ui.ExternalReadPrompt{TargetPath: "/etc/hosts"}); err != nil || scope != ui.ReadDenied {
+	if scope, err := h.ApproveExternalRead(ctx, ui.ExternalReadPrompt{TargetPath: "/etc/hosts"}); scope != ui.ReadDenied || err != ui.ReadRefusal("denied automatically: no one can approve in -p mode") {
 		t.Fatalf("ApproveExternalRead = (%v, %v), want ReadDenied", scope, err)
 	}
 	if ok, err := h.ApproveProjectHooks(ctx, ui.ProjectHooksPrompt{WorktreeRoot: "/repo"}); err != nil || ok {

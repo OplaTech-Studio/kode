@@ -51,9 +51,19 @@ func TestAQuestionThatNobodyAnswersIsRefused(t *testing.T) {
 	if res, err = ask(r.ctx); err != nil || res.Approved || res.Feedback == "" {
 		t.Errorf("the next question gives %+v, %v", res, err)
 	}
-	if scope, err := r.p.ApproveExternalRead(r.ctx, ExternalReadPrompt{TargetPath: "/x/y", Directory: "/x"}); scope != ReadDenied || err != nil || r.p.ReadDenialFeedback() == "" {
-		t.Errorf("a read outside gives %v, %v, with the note %q", scope, err, r.p.ReadDenialFeedback())
+	outside := ExternalReadPrompt{TargetPath: "/x/y", Directory: "/x"}
+	if scope, err := r.p.ApproveExternalRead(r.ctx, outside); scope != ReadDenied || err != ReadRefusal(nobodyAnswered) {
+		t.Errorf("a read outside gives %v, %v", scope, err)
 	}
+	// A judge has the last word about it, and nobody is asked.
+	for verdict, want := range map[ApprovalResult]ReadScope{{Approved: true}: ReadFileOnly, {Feedback: "it is private"}: ReadDenied} {
+		r.p.judge = func(context.Context, Request) (ApprovalResult, bool) { return verdict, true }
+		scope, err := r.p.ApproveExternalRead(r.ctx, outside)
+		if refused, _ := err.(ReadRefusal); scope != want || string(refused) != verdict.Feedback {
+			t.Errorf("the judge says %+v, and the read gives %v, %v", verdict, scope, err)
+		}
+	}
+	r.p.judge = nil
 	if res, err := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{{Question: "A or B?", Options: []AskOption{{Label: "A"}, {Label: "B"}}}}}); err != nil || !res.Away || !res.Cancelled {
 		t.Errorf("a question of the model gives %+v, %v", res, err)
 	}

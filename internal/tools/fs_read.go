@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -225,6 +226,9 @@ func (t *readFileTool) resolveReadRoot(
 		TargetPath: displayAbs,
 		Directory:  extDir,
 	})
+	if why, ok := errors.AsType[ui.ReadRefusal](promptErr); ok {
+		return deniedTarget(externalReadRefusal(string(why))), nil
+	}
 	if promptErr != nil {
 		return resolvedReadTarget{}, fmt.Errorf("read_file %s: approval: %w", displayAbs, promptErr)
 	}
@@ -237,19 +241,15 @@ func (t *readFileTool) resolveReadRoot(
 		}
 		return st.openExternalReadTarget(extDir, filepath.Base(resolvedAbs), resolvedAbs), nil
 	}
-	return deniedTarget(externalReadRefusal(st.approver)), nil
+	return deniedTarget(externalReadRefusal("")), nil
 }
 
-// unattendedReadDenier is an Approver that refuses external reads with nobody
-// there to ask. Its note keeps that refusal apart from a person's bare "no",
-// which ends the turn and for which it is "".
-type unattendedReadDenier interface{ ReadDenialFeedback() string }
-
-func externalReadRefusal(approver Approver) *CallOutput {
-	out := &CallOutput{Content: "external file read was not approved", IsError: true, UserRejected: true}
-	if auto, ok := approver.(unattendedReadDenier); ok && auto.ReadDenialFeedback() != "" {
-		out.Feedback = auto.ReadDenialFeedback()
-		out.Content += "; feedback: " + out.Feedback
+// externalReadRefusal is the answer for a read outside that was refused. Without a
+// reason it was a person's bare "no", which ends the turn.
+func externalReadRefusal(why string) *CallOutput {
+	out := &CallOutput{Content: "external file read was not approved", IsError: true, UserRejected: true, Feedback: why}
+	if why != "" {
+		out.Content += "; feedback: " + why
 	}
 	return out
 }

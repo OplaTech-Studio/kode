@@ -592,9 +592,11 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 	if !CanAsk(ctx, p) {
 		return ReadDenied, nil
 	}
-	const outside = "critical in auto mode: the file is outside the project, at a place that the user has named"
-	if res, ok := p.judged(ctx, Request{Agent: req.AgentName, Kind: "read of a file", Action: req.TargetPath, Reason: outside}); ok && res.Approved {
-		return ReadFileOnly, nil
+	if res, ok := p.judged(ctx, req.Request()); ok {
+		if res.Approved {
+			return ReadFileOnly, nil
+		}
+		return ReadDenied, ReadRefusal(res.Feedback)
 	}
 	defer p.begin(req.AgentName)()
 
@@ -611,10 +613,9 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 		choice, _, err = p.editor.runDialog(ctx, d)
 		return err
 	})
-	if nobody {
-		return ReadDenied, err
-	}
 	switch {
+	case nobody && err == nil:
+		return ReadDenied, ReadRefusal(nobodyAnswered)
 	case err != nil:
 		return ReadDenied, err
 	case choice == ChoiceYes:

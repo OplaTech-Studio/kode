@@ -110,15 +110,15 @@ func (h *headlessApprover) ApproveShell(ctx context.Context, req ui.ShellPrompt)
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
 }
 
-func (h *headlessApprover) ApproveExternalRead(_ context.Context, req ui.ExternalReadPrompt) (ui.ReadScope, error) {
+func (h *headlessApprover) ApproveExternalRead(ctx context.Context, req ui.ExternalReadPrompt) (ui.ReadScope, error) {
+	if res, ok := h.judged(ctx, req.Request()); ok && res.Approved {
+		return ui.ReadFileOnly, nil
+	} else if ok {
+		return ui.ReadDenied, ui.ReadRefusal(res.Feedback)
+	}
 	h.notice("denied reading %s outside the workspace (no one can approve in -p mode)", oneLine(req.TargetPath))
-	return ui.ReadDenied, nil
-}
-
-// ReadDenialFeedback is the note a ReadScope cannot carry. External reads ask
-// in every permission mode, so it names no flag to rerun with.
-func (h *headlessApprover) ReadDenialFeedback() string {
-	return "denied automatically: no one can approve in -p mode"
+	// Reads outside ask in every permission mode, so it names no flag to rerun with.
+	return ui.ReadDenied, ui.ReadRefusal("denied automatically: no one can approve in -p mode")
 }
 
 func (h *headlessApprover) ApproveProjectHooks(_ context.Context, req ui.ProjectHooksPrompt) (bool, error) {
