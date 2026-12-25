@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,7 +49,11 @@ func TestAnAgentMayUseTheFullPathOfItsWorktree(t *testing.T) {
 		},
 	})
 
-	member, err := exec.OpenMember(t.Context(), agent.MemberSpec{Name: "worker", Def: agent.CustomAgent{Name: "worker", Body: "You work."}, Worktree: true})
+	var known []int // the messages at each step, for one that may be killed
+	member, err := exec.OpenMember(t.Context(), agent.MemberSpec{
+		Name: "worker", Def: agent.CustomAgent{Name: "worker", Body: "You work."}, Worktree: true,
+		OnStep: func(m *agent.Member) { known = append(known, len(m.History())) },
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +61,9 @@ func TestAnAgentMayUseTheFullPathOfItsWorktree(t *testing.T) {
 	out, err := member.Run(t.Context(), "look around", func() []string { return nil })
 	if err != nil || !strings.Contains(out.FinalMessage.Content, "it is free") {
 		t.Errorf("a member of a team: %q, %v", out.FinalMessage.Content, err)
+	}
+	if !slices.Equal(known, []int{1, 3}) { // the prompt, then its call and the result too
+		t.Errorf("before its requests it had %v messages", known)
 	}
 
 	session, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Main", Tools: exec.Specs()}})

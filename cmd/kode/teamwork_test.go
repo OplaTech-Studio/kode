@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/artifact"
@@ -294,6 +295,20 @@ func TestWhichConversationsAreNotGoneOnWith(t *testing.T) {
 	}
 	if refusedForItsText(context.Canceled) {
 		t.Error("kode was closed, which refuses nothing")
+	}
+}
+
+func TestAConversationIsSavedNowAndThen(t *testing.T) {
+	t.Parallel()
+	for every, want := range map[time.Duration]int{0: 3, time.Hour: 0} {
+		saved := 0
+		step := nowAndThen(every, func(*agent.Member) { saved++ })
+		for range 3 {
+			step(nil)
+		}
+		if saved != want {
+			t.Errorf("every %s: saved %d times in 3 steps, want %d", every, saved, want)
+		}
 	}
 }
 

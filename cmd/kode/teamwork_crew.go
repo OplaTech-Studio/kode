@@ -61,7 +61,8 @@ func (c *teamworkCrew) Run(ctx context.Context, job teamwork.Job) (res teamwork.
 	m, err := c.app.Subagents.OpenMember(ctx, agent.MemberSpec{
 		Name: name, Once: true, Def: c.definition(name, job), Bounds: boundsOf(job.Access, c.mode),
 		Worktree: true, Reopen: c.dirOf(job.Place), History: history,
-		Tools: func(base agent.ToolExecutor) agent.ToolExecutor { return refusalWatcher{base, refused} },
+		Tools:  func(base agent.ToolExecutor) agent.ToolExecutor { return refusalWatcher{base, refused} },
+		OnStep: nowAndThen(memberSaves, func(m *agent.Member) { c.keep(context.WithoutCancel(ctx), name, m, true) }),
 		OnUsage: func(u llm.TokenUsage, costUSD float64) {
 			res.Usage.InputTokens += int64(max(0, u.InputTokens))
 			res.Usage.CachedTokens += int64(max(0, u.CachedInputTokens))

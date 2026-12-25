@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -36,6 +37,21 @@ Your role: `
 // the session. One that is cut off leaves its task blocked, and the limits of the
 // run already end a team that takes too much.
 const memberSteps = 1000
+
+// memberSaves is how often the conversation of one at work is saved, for a
+// process that is killed or a machine without power. A turn may last an hour.
+const memberSaves = time.Minute
+
+// nowAndThen has save called for a step when the last time was long enough ago.
+func nowAndThen(every time.Duration, save func(*agent.Member)) func(*agent.Member) {
+	last := time.Now()
+	return func(m *agent.Member) {
+		if time.Since(last) >= every {
+			save(m)
+			last = time.Now()
+		}
+	}
+}
 
 // teamHost runs the members of a team in this session.
 type teamHost struct {
@@ -111,6 +127,11 @@ func (h *teamHost) Open(ctx context.Context, m team.Member, tools func(agent.Too
 		return nil, err
 	}
 	spec := agent.MemberSpec{Name: m.Name, Def: def, Tools: tools, OnUsage: onUsage}
+	spec.OnStep = nowAndThen(memberSaves, func(am *agent.Member) {
+		if err := h.Save(context.WithoutCancel(ctx), m, am); err != nil {
+			h.Say(err.Error())
+		}
+	})
 	if spec.History, err = h.load(ctx, m); err != nil {
 		return nil, err
 	}

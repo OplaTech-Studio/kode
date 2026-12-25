@@ -25,6 +25,9 @@ type MemberSpec struct {
 	History []llm.Message
 	// OnUsage is told what each request used and cost.
 	OnUsage func(usage llm.TokenUsage, costUSD float64)
+	// OnStep is called before each request of a turn. History has the steps so
+	// far then, for a process that may be killed before the turn ends.
+	OnStep func(m *Member)
 }
 
 // Member is an open MemberSpec. One goroutine uses it.
@@ -102,6 +105,9 @@ func (m *Member) Run(ctx context.Context, prompt string, take func() []string) (
 		if m.spec.OnUsage != nil {
 			m.spec.OnUsage(u, costUSD)
 		}
+	}
+	if m.spec.OnStep != nil {
+		hooks.BeforeStep = func() bool { m.spec.OnStep(m); return false }
 	}
 	out, err := m.loop.RunTurn(ctx, prompt, hooks)
 	r.finish(childOutcome{TurnOutcome: out}, err, !m.spec.Once)
