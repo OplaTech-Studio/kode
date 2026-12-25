@@ -2750,7 +2750,7 @@ func (s *editSession) footerLine(left string, width int) string {
 	st := s.editor.styles
 	mode, tone, detail := "", ToneNormal, ""
 	if s.editor.footer != nil && !s.transient {
-		mode, tone, detail = s.editor.footer()
+		mode, tone, detail = s.editor.footerLocked()
 	}
 	left, mode, detail = TermSafe(left), TermSafe(mode), TermSafe(detail)
 	if left == "" && mode == "" {

@@ -55,6 +55,16 @@ func (e *Editor) agentRowsLocked() []agentRow {
 	return rows
 }
 
+// footerLocked is the footer without what the open board shows already.
+func (e *Editor) footerLocked() (mode string, tone Tone, detail string) {
+	mode, tone, detail = e.footer()
+	if e.agents.view != boardView || e.agents.boards.Footer == nil {
+		return mode, tone, detail
+	}
+	parts := slices.DeleteFunc(strings.Split(detail, " · "), func(part string) bool { return slices.Contains(e.agents.boards.Footer(), part) })
+	return mode, tone, strings.Join(parts, " · ")
+}
+
 // showAgentsLocked draws the list and the conversation the panel is at, and
 // again as they change until both are closed.
 func (e *Editor) showAgentsLocked() {

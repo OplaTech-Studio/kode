@@ -100,7 +100,7 @@ func (l Limits) reached(u Usage, active time.Duration, messages int) string {
 	switch {
 	case u.CostUSD >= l.USD:
 		return fmt.Sprintf("the cost limit of the run is reached (%.2f USD)", l.USD)
-	case u.counted() >= l.Tokens:
+	case u.Counted() >= l.Tokens:
 		return fmt.Sprintf("the token limit of the run is reached (%d tokens, input and output, cached ones counted as a tenth)", l.Tokens)
 	case active >= time.Duration(l.Minutes)*time.Minute:
 		return fmt.Sprintf("the time limit of the run is reached (%d minutes)", l.Minutes)

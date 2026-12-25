@@ -43,7 +43,7 @@ func TestTheBoardOfASwarm(t *testing.T) {
 			{ID: 3, At: at(8), From: team.User, To: "bo", Kind: team.MsgText, Body: "wait: for me"},
 		},
 	})
-	if got := strings.Join(b.Facts, " · "); got != "2/5 done · $0.05 of $1.00 · 4 min · 41k of 2M tokens in" {
+	if got := strings.Join(b.Facts, " · "); got != "$0.05 of $1.00 · 4 min · 41k of 2M tokens in" {
 		t.Errorf("facts: %s", got)
 	}
 	var tasks []string

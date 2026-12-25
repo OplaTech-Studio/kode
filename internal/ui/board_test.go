@@ -497,3 +497,47 @@ func TestEveryAgentHasAnAxolotlOfItsOwn(t *testing.T) {
 		}
 	}
 }
+
+// Each fact has one place, and free rows go to what is cut off.
+func TestTheBoardSaysEverythingOnceAndUsesItsRoom(t *testing.T) {
+	t.Parallel()
+	r := newTeamRig(t)
+	r.ed.footer = func() (string, Tone, string) { return "auto", ToneAuto, "a-model · teamwork 0/2 · 1 bg" }
+	r.tty.resize(150, 40)
+	r.scr.resized()
+	r.data = stagedData()
+	long := strings.Repeat("a goal that goes on ", 6) + "END"
+	r.data.Tasks[0].Title = long
+	r.data.Tasks[len(r.data.Tasks)-1].Title = strings.Repeat("later ", 13) + "END"
+	r.data.Tasks[len(r.data.Tasks)-1].Cells = []string{"–", "·", "·", "·", "·", "·"}
+	r.data.Tasks[0].Detail = strings.Repeat("a requirement\n", 12) + "the last requirement"
+	r.data.Tasks[1].Owner, r.data.Tasks[1].Group = "", BoardDone
+	r.data.Log = r.data.Log[:min(2, len(r.data.Log))]
+	r.ed.mu.Lock()
+	r.ed.agents.boards.Footer = func() []string { return []string{"", "teamwork 0/2"} }
+	r.ed.mu.Unlock()
+	if err := r.ed.OpenTeamBoard(r.ctx, "teamwork"); err != nil {
+		t.Fatal(err)
+	}
+	rows := r.rowsWith(t, "the last requirement") // nothing is left out for want of rows
+	all := strings.Join(rows, "\n")
+	if strings.Contains(all, "teamwork 0/2") || !strings.Contains(all, "a-model · 1 bg") {
+		t.Errorf("the footer repeats the board:\n%s", all)
+	}
+	if i := slices.IndexFunc(rows, func(s string) bool { return strings.HasSuffix(strings.TrimRight(s, " "), "   …") }); i >= 0 {
+		t.Errorf("blanks are cut off as if they were text: %q", rows[i])
+	}
+	if got := strings.Count(all, "END"); got != 2 { // the title of M1 under the list, and that of the last one in it
+		t.Errorf("%d titles are shown in full, want 2:\n%s", got, all)
+	}
+	// A log that grows gets its rows back.
+	r.change(func(b *TeamBoard) {
+		for i := range 40 {
+			b.Log = append(b.Log, BoardEntry{Key: fmt.Sprint("n", i), At: clockAt(9), From: "ann", Tag: "note", Text: fmt.Sprintf("entry %d.", i)})
+		}
+	})
+	rows = r.rowsWith(t, "entry 39.")
+	if all = strings.Join(rows, "\n"); !strings.Contains(all, "more lines · space to read") || strings.Count(all, "entry ") < 5 {
+		t.Errorf("a long log:\n%s", all)
+	}
+}

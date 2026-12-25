@@ -75,14 +75,37 @@ const backgroundReason = "starts a background process"
 func (t *shellTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	var a shellArgs
 	_ = json.Unmarshal(raw, &a)
-	cmd := strings.TrimSpace(a.Command)
+	return RiskExecShell, "bash: " + commandLabel(a.Command)
+}
+
+// What a command begins with before it does anything, and paths too long to read.
+var (
+	goesThere = regexp.MustCompile(`^cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;|\n)\s*`)
+	setsVars  = regexp.MustCompile(`^(?:export\s+)?(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|"'()]*)\s+)*[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|"'()]*)\s*(?:&&|;|\n)\s*`)
+	longPath  = regexp.MustCompile(`(^|[\s"'=(])(?:/[\w.@+-]+){2,}(/[\w.@+-]+/[\w.@+-]+)`)
+)
+
+const maxCommandLabel = 160
+
+// commandLabel is a command in one line that says what it does: without the way
+// to its directory, and with the ends of long paths.
+func commandLabel(command string) string {
+	cmd := strings.TrimSpace(command)
+	for {
+		rest := setsVars.ReplaceAllString(goesThere.ReplaceAllString(cmd, ""), "")
+		if rest == cmd || rest == "" {
+			break
+		}
+		cmd = rest
+	}
+	cmd = longPath.ReplaceAllString(cmd, "$1…$2")
 	if idx := strings.IndexByte(cmd, '\n'); idx >= 0 {
 		cmd = cmd[:idx] + " ..."
 	}
-	if len(cmd) > 80 {
-		cmd = textutil.TruncateUTF8(cmd, 80) + "..."
+	if len(cmd) > maxCommandLabel {
+		cmd = textutil.TruncateUTF8(cmd, maxCommandLabel) + "..."
 	}
-	return RiskExecShell, "bash: " + cmd
+	return cmd
 }
 
 // shellCall is a bash call the rules do not refuse. Its plan may still ask.

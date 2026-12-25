@@ -80,9 +80,9 @@ type Usage struct {
 	CostUSD                                 float64
 }
 
-// counted is the input as a limit counts it: every step sends the conversation
+// Counted is the input as a limit counts it: every step sends the conversation
 // again, and what the provider has in its cache costs a tenth or less.
-func (u Usage) counted() int { return u.InputTokens - u.CachedTokens*9/10 }
+func (u Usage) Counted() int { return u.InputTokens - u.CachedTokens*9/10 }
 
 // MemberSpec is what a member was started with, enough to start it again.
 type MemberSpec struct {

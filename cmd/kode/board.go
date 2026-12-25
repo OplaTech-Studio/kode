@@ -26,7 +26,7 @@ const (
 // teamBoards is where the input box gets the board of the session's team from.
 func (a *app) teamBoards() ui.TeamBoards {
 	return ui.TeamBoards{
-		Brief: a.teamBrief, Load: a.teamBoard, Kanban: a.Config.Team.Board == config.BoardKanban,
+		Brief: a.teamBrief, Footer: func() []string { return []string{a.swarm().footer(), a.teamwork().footer()} }, Load: a.teamBoard, Kanban: a.Config.Team.Board == config.BoardKanban,
 		SaveKanban: func(on bool) error {
 			_, err := config.SaveTeamBoard(filepath.Join(a.Workspace.HomeDir, "config.yaml"), on)
 			return err
@@ -92,11 +92,10 @@ func (a *app) teamBoard(ctx context.Context, kind string) (ui.TeamBoard, error) 
 
 // swarmBoard draws up the board of a team.
 func swarmBoard(s team.Snapshot) ui.TeamBoard {
-	done := len(slices.DeleteFunc(slices.Clone(s.Tasks), func(t team.Task) bool { return !t.State.Over() }))
 	b := ui.TeamBoard{
 		Title: "swarm · " + s.Run.Goal, Lead: team.Lead,
-		Facts: []string{fmt.Sprintf("%d/%d done", done, len(s.Tasks)), spent(s.Used.CostUSD, s.Run.Limits.CostUSD), usedOf(int(s.Worked.Minutes()), s.Run.Limits.Minutes, strconv.Itoa) + " min",
-			usedOf(s.Used.InputTokens, s.Run.Limits.InputTokens, ui.FormatTokens) + " tokens in"},
+		Facts: []string{spent(s.Used.CostUSD, s.Run.Limits.CostUSD), usedOf(int(s.Worked.Minutes()), s.Run.Limits.Minutes, strconv.Itoa) + " min",
+			usedOf(s.Used.Counted(), s.Run.Limits.InputTokens, ui.FormatTokens) + " tokens in"},
 	}
 	for _, t := range s.Tasks {
 		b.Tasks = append(b.Tasks, ui.BoardTask{
@@ -313,11 +312,10 @@ func (t *teamworkUI) board(ctx context.Context) (ui.TeamBoard, error) {
 }
 
 func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
-	passed := len(slices.DeleteFunc(slices.Clone(o.Milestones), func(m teamwork.MilestoneStatus) bool { return m.State != teamwork.MilestonePassed }))
 	b := ui.TeamBoard{
 		Title: "teamwork · " + o.Goal, Stages: teamwork.Stages,
-		Facts: []string{fmt.Sprintf("%d/%d passed", passed, len(o.Milestones)), spent(o.Usage.CostUSD, o.Limits.USD), usedOf(int(o.Active.Minutes()), o.Limits.Minutes, strconv.Itoa) + " min",
-			usedOf(int(o.Usage.InputTokens+o.Usage.OutputTokens), int(o.Limits.Tokens), ui.FormatTokens) + " tokens"},
+		Facts: []string{spent(o.Usage.CostUSD, o.Limits.USD), usedOf(int(o.Active.Minutes()), o.Limits.Minutes, strconv.Itoa) + " min",
+			usedOf(int(o.Usage.Counted()), int(o.Limits.Tokens), ui.FormatTokens) + " tokens"},
 	}
 	for _, m := range o.Milestones {
 		title := m.Goal

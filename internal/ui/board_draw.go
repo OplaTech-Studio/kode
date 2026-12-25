@@ -18,6 +18,7 @@ const (
 
 	avatarCols   = 10
 	minCardCols  = 28
+	maxCardCols  = 90
 	minBoardCols = 100 // of the terminal, for the tasks in columns
 	minLogRows   = 4
 )
@@ -73,8 +74,14 @@ func (f boardFrame) lines(cols int) []string {
 		return slices.Concat(head, f.tasks(cols, max(2, rest)), []string{""}, team)
 	}
 	tasks := f.tasks(cols, most)
-	log := f.activity(rest - len(tasks) - 1)
-	return slices.Concat(head, tasks, []string{""}, team, []string{""}, log, detail)
+	rest -= len(tasks) + 1
+	if free := rest - max(minLogRows, len(f.log())+1); detail != nil && free > 0 {
+		rows := f.detailRows() // of the item in full
+		grown := min(len(detail)+free, max(len(detail), rows))
+		rest -= grown - len(detail)
+		detail = f.detail(grown)
+	}
+	return slices.Concat(head, tasks, []string{""}, team, []string{""}, f.activity(rest), detail)
 }
 
 // head is the title and how the team stands.
@@ -237,15 +244,18 @@ func (f boardFrame) groupMark(g BoardGroup) string {
 
 // taskLine is a task as one line of the list.
 func (f boardFrame) taskLine(t BoardTask, chosen, staged bool) string {
-	titleW := 0
+	titleW, noteW := 0, 0
 	for _, o := range f.data.Tasks {
-		titleW = max(titleW, uniseg.StringWidth(o.ID+" "+oneLine(o.Title)))
+		titleW, noteW = max(titleW, uniseg.StringWidth(o.ID+" "+oneLine(o.Title))), max(noteW, uniseg.StringWidth(oneLine(o.Note)))
 	}
-	titleW = min(titleW, f.width*45/100)
+	titleW = min(titleW, max(f.width*45/100, f.width-14-f.ownerCols()-noteW))
 	right := ""
-	if staged && !t.Under {
+	switch {
+	case staged && !t.Under && begun(t.Cells):
 		right = f.stageCells(t.Cells)
 		titleW = f.width - visibleWidth(right) - 8
+	case staged && t.Owner == "" && t.Note == "":
+		titleW = f.width - 8
 	}
 	indent := ""
 	if t.Under {
@@ -265,7 +275,13 @@ func (f boardFrame) taskLine(t BoardTask, chosen, staged bool) string {
 	if t.Owner != "" {
 		line += f.name(t.Owner) + strings.Repeat(" ", max(0, f.ownerCols()-uniseg.StringWidth(oneLine(t.Owner)))+2)
 	}
-	return clipStyled(line+f.taskNote(t), f.width)
+	return clipStyled(strings.TrimRight(line+f.taskNote(t), " "), f.width)
+}
+
+// begun reports whether a milestone has been in any of its stages. The title of
+// one that has not may take their columns.
+func begun(cells []string) bool {
+	return slices.ContainsFunc(cells, func(c string) bool { return c != "·" && c != "–" && c != "" })
 }
 
 func (f boardFrame) ownerCols() (w int) {
@@ -275,11 +291,8 @@ func (f boardFrame) ownerCols() (w int) {
 	return min(w, 24)
 }
 
-// taskNote says what holds a task up, or what its agent does for it.
+// taskNote says what holds a task up. What its agent does is under Team.
 func (f boardFrame) taskNote(t BoardTask) string {
-	if t.Group == BoardWorking && t.Note == "" {
-		return f.st.Dim(f.doing(t.Owner))
-	}
 	note := oneLine(t.Note)
 	if t.Group == BoardBlocked && note != "" {
 		return f.st.Warn(note)
@@ -482,7 +495,7 @@ func (f boardFrame) cards(members []BoardMember) []string {
 		return nil
 	}
 	per := max(1, (f.width-2)/minCardCols)
-	cardW := min((f.width-2)/min(per, len(members)), minCardCols+14)
+	cardW := min((f.width-2)/min(per, len(members)), maxCardCols)
 	textW := cardW - avatarCols - 2
 	var out []string
 	for start := 0; start < len(members); start += per {
@@ -500,7 +513,7 @@ func (f boardFrame) cards(members []BoardMember) []string {
 			if start+i == f.at(paneTeam) && f.pane == paneTeam {
 				name = f.st.Accent("› ") + agentName(f.st, m.Look, ellipsize(oneLine(m.Name), textW-2))
 			}
-			text := []string{name, "  " + ellipsize(f.state(m), textW-2), "  " + f.st.Dim(ellipsize(strings.Replace(f.usage(m), " tokens", "", 1), textW-2))}
+			text := []string{name, "  " + ellipsize(f.state(m), textW-2), "  " + f.st.Dim(ellipsize(f.usage(m), textW-2))}
 			for len(lines) < len(art) {
 				lines = append(lines, "  ")
 			}
@@ -579,7 +592,11 @@ func (f boardFrame) about() (head, text string) {
 		if !ok {
 			return "", ""
 		}
-		return f.st.Bold(ellipsize(t.ID+" "+oneLine(t.Title), f.width-4)), t.Detail
+		title := t.ID + " " + oneLine(t.Title)
+		if uniseg.StringWidth(title) > f.width-4 {
+			return f.st.Bold(t.ID), oneLine(t.Title) + "\n\n" + t.Detail
+		}
+		return f.st.Bold(title), t.Detail
 	case paneTeam:
 		m, ok := f.member()
 		if !ok {
@@ -609,6 +626,12 @@ func (f boardFrame) wrapped(text string) []string {
 		}
 	}
 	return out
+}
+
+// detailRows is how many rows detail needs to leave nothing out.
+func (f boardFrame) detailRows() int {
+	_, text := f.about()
+	return len(f.wrapped(text)) + 2
 }
 
 // detail is the highlighted item under the activity, in exactly room rows.

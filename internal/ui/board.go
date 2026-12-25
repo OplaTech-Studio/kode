@@ -86,6 +86,9 @@ type TeamBoards struct {
 	// Brief is how the team of the session stands, in a few words, or "" when
 	// there is none.
 	Brief func() string
+	// Footer are the parts of the footer that say the same, which an open board
+	// takes out.
+	Footer func() []string
 	// Load reads the board of the kind that a command names, or of the team at
 	// work for "".
 	Load       func(ctx context.Context, kind string) (TeamBoard, error)
