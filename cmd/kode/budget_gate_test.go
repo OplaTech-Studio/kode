@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
@@ -245,7 +246,7 @@ func captureFirstRequest(t *testing.T, printMode bool, extraConfig string) ([]by
 	if err != nil {
 		t.Fatal(err)
 	}
-	return first, []string{canon, base, runtime.GOOS + "/" + runtime.GOARCH}
+	return first, []string{canon, base, runtime.GOOS + "/" + runtime.GOARCH, "Shell: " + procgroup.DefaultShell().Name}
 }
 
 func TestPromptSurfaceBudget(t *testing.T) {

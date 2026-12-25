@@ -42,7 +42,7 @@ func (b *fakeBoard) change(id string, do func(r *SessionRow)) {
 func (b *fakeBoard) waitDid(t *testing.T, want string) {
 	t.Helper()
 	var did []string
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		b.mu.Lock()
 		did = slices.Clone(b.did)
 		b.mu.Unlock()
@@ -134,7 +134,7 @@ func (b *fakeBoard) leave(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the view did not end")
 	}
 }

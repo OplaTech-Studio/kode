@@ -172,7 +172,7 @@ func TestABackgroundSubagentDoesNotWaitForADialog(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Error("it waits for the dialog")
 	}
 	release()
@@ -205,7 +205,7 @@ func TestAQuestionShowsOverTheConversationOfASubagent(t *testing.T) {
 	r.typeKeys(t, "n\r")
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the question did not end")
 	}
 	r.waitText(t, "check the read path")

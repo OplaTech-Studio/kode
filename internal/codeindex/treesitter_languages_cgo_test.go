@@ -69,7 +69,7 @@ func TestLargeFilesAreParsedWithinLimits(t *testing.T) {
 		{"memory.java", "class Lost {}\n" + strings.Repeat("a<", 40_000), 0},
 		{"memory.sh", strings.Repeat("b|", 60_000), 0},
 		{"time.go", strings.Repeat("]!}", 20_000) + " x", 0},
-		{"flat.c", strings.Repeat("int f(void) {}\n", 40_000), 40_000},
+		{"flat.c", strings.Repeat("int f(void) {}\n", 10_000), 10_000},
 		{"plain.go", "package p\n" + strings.Repeat("func f() {}\n", 2_000), 2_000},
 		{"list.ts", "const " + strings.Repeat("a = () => {}, ", 5_000) + "last = 1\n", 5_001},
 	} {

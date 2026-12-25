@@ -3,6 +3,7 @@ package procgroup_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -40,7 +41,8 @@ func TestInspectOfOtherProcesses(t *testing.T) {
 	if init.PID != 1 || init.PPID != 0 {
 		t.Errorf("process 1 = %+v", init)
 	}
-	if os.Getuid() != 0 && (init.UID != 0 || len(init.Args) != 0 && init.Executable == "") {
+	// Linux shows everybody the arguments, and the program only to its user.
+	if os.Getuid() != 0 && (init.UID != 0 || runtime.GOOS == "darwin" && len(init.Args) != 0 && init.Executable == "") {
 		t.Errorf("process 1 = %+v", init)
 	}
 	for _, pid := range []int{0, -1, 1 << 30} {
