@@ -212,7 +212,7 @@ func (k *kodeAt) approve() {
 	k.t.Helper()
 	_, _ = io.WriteString(k.in, "a")
 	k.sees("It starts at once: up to $5.00, 60 minutes")
-	_, _ = io.WriteString(k.in, "\x1b[B\r") // and run in auto mode
+	_, _ = io.WriteString(k.in, "2") // and run in auto mode
 	k.sees("the lead has nothing to do")
 }
 

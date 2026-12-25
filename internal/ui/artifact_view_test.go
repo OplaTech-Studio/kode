@@ -424,17 +424,27 @@ func TestPlanSubmitOpensTheViewerInFullscreen(t *testing.T) {
 	r.waitScreen(t, "the conversation", shows("conversation so far"))
 }
 
-func TestAPlanGoesOnInTheModeOfTheSessionFirst(t *testing.T) {
+func TestEnterApprovesAPlanInTheModeOfTheSession(t *testing.T) {
 	t.Parallel()
-	for mode, want := range map[string]string{
-		"auto": "auto acceptEdits default", "default": "default acceptEdits auto", "acceptEdits": "acceptEdits auto default", "plan": "acceptEdits auto default",
-	} {
-		var got []string
-		for _, c := range planModeChoices(func() string { return mode }) {
-			got = append(got, c.Mode)
-		}
-		if s := strings.Join(got, " "); s != want {
-			t.Errorf("in %s mode it offers %q, want %q", mode, s, want)
+	for mode, want := range map[string]string{"auto": "auto", "default": "default", "acceptEdits": "acceptEdits", "plan": "acceptEdits"} {
+		r := newFullscreenRig(t, 90, 30)
+		r.p.mode = func() string { return mode }
+		done := make(chan ArtifactDecision, 1)
+		go func() {
+			dec, _ := r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), true)
+			done <- dec
+		}()
+		r.waitScreen(t, "the viewer", shows("a approve"))
+		r.typeKeys(t, "a")
+		r.waitScreen(t, "the mode choice", shows("2. Yes, and run in auto mode")) // the numbers never change
+		r.typeKeys(t, "\r")
+		select {
+		case dec := <-done:
+			if dec.Mode != want {
+				t.Errorf("in %s mode enter goes on in %s, want %s", mode, dec.Mode, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the viewer did not close")
 		}
 	}
 }

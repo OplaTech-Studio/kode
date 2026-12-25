@@ -38,6 +38,7 @@ type approvalDialog struct {
 	notes    []string // dim lines under the body, such as the reason for asking
 	question string
 	options  []dialogOption
+	start    int // the option that the cursor is on at first
 }
 
 // noOption is the answer n and Esc pick: the last option, a refusal.
@@ -251,7 +252,7 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 	defer e.waitsForApproval(cmp.Or(d.about, d.title))()
 
 	no := d.options[d.noOption()].choice
-	st := &dialogState{canLeave: e.canLeave()}
+	st := &dialogState{canLeave: e.canLeave(), cursor: d.start}
 	f := &inlineFrame{out: e.out}
 	var hidden int
 	var all []string
