@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -977,5 +978,44 @@ func TestAFailedCompactionIsTriedAgainWhenTheRequestIsTooLong(t *testing.T) {
 	}
 	if last := client.reqs[len(client.reqs)-1].Messages; len(client.steps) != 0 || !strings.Contains(last[1].Content, "the parser is ported") {
 		t.Errorf("%d steps left, last request %+v", len(client.steps), last)
+	}
+}
+
+// In a window of a million tokens a sub-agent drops results it has seen long
+// before that is full: every step pays for reading them again.
+func TestSubagentWorksWithASmallerWindow(t *testing.T) {
+	t.Parallel()
+	for _, isSubagent := range []bool{false, true} {
+		exec := &fakeToolExecutor{tools: map[string]fakeTool{
+			"read_file": simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+				return agent.ToolResult{Content: strings.Repeat("a line of a file\n", 2000)}, nil
+			}),
+		}}
+		read := func(id string, tokens int) scriptedStep {
+			return scriptedStep{resp: llm.ChatResponse{
+				Message:  llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: id, Name: "read_file", Arguments: "{}"}}},
+				Usage:    llm.TokenUsage{InputTokens: tokens},
+				HasUsage: true,
+			}}
+		}
+		client := &scriptedLoopClient{steps: []scriptedStep{read("c1", 90_000), read("c2", 170_000), textResp("done")}}
+		sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 1_000_000), Executor: exec, IsSubagent: isSubagent})
+		if _, err := loop.RunTurn(t.Context(), "read both", agent.TurnHooks{}); err != nil {
+			t.Fatal(err)
+		}
+		sent := client.reqs[len(client.reqs)-1].Messages
+		var sizes []int
+		for _, m := range sent {
+			if m.Role == llm.RoleTool {
+				sizes = append(sizes, len(m.Content))
+			}
+		}
+		if len(sizes) != 2 || (sizes[0] < 1000) != isSubagent || sizes[1] < 30_000 {
+			t.Errorf("sub-agent %v: results of %v bytes went out", isSubagent, sizes)
+		}
 	}
 }

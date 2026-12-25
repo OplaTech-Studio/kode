@@ -22,6 +22,9 @@ const (
 	maxParallelSubagentCalls = 10
 	maxSubagentCallsPerStep  = 20
 	maxSubagentCallsPerTurn  = 200 // a turn may last all night; its tokens are limited too
+	// subagentWindow: twelve members that grew to 330k paid 84% of their price for
+	// reading again, about half of it for what was over 150k.
+	subagentWindow = 200_000
 	// defaultMaxTurnInputTokens matches the config default for agent.max_turn_input_tokens.
 	defaultMaxTurnInputTokens = 5_000_000
 	penultimateStepNote       = "\n[system note: final tool step reached; give your final answer next without calling further tools]"
@@ -720,7 +723,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		var resp llm.ChatResponse
 		var spec config.ModelSpec
 		resp, spec, workHistory, err = l.ask(execCtx, step, prefix, workHistory, hooks)
-		out.ContextWindow = spec.ContextWindow
+		out.ContextWindow = l.window(spec)
 		if err != nil {
 			return fail(err)
 		}
@@ -771,7 +774,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}
 		if action == batchContinue { // after the appends: the provider's token count includes the reply
 			note, stuck := spend.repeated.add(assistantMsg.ToolCalls, toolMsgs)
-			workHistory[len(workHistory)-1].Content += note + l.stepNote(step, spend.sent, l.session.budget.UsageRatio(prefix, workHistory, spec.ContextWindow))
+			workHistory[len(workHistory)-1].Content += note + l.stepNote(step, spend.sent, l.session.budget.UsageRatio(prefix, workHistory, l.window(spec)))
 			action = stuck
 		}
 		if note := action.endNote(); note != "" {
@@ -1040,7 +1043,7 @@ func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history
 	if llm.IsTooLong(err) {
 		// The window of the model is smaller than the config says, or kode
 		// counted too few tokens.
-		l.session.budget.overflowed(len(history), spec.ContextWindow)
+		l.session.budget.overflowed(len(history), l.window(spec))
 		shorter, shrunk, shrinkErr := l.shrink(ctx, prefix, history, spec, hooks)
 		if shrunk && shrinkErr == nil {
 			return l.ask(ctx, step, prefix, shorter, hooks)
@@ -1055,7 +1058,7 @@ func (l *Loop) shrink(ctx context.Context, prefix PrefixSnapshot, history []llm.
 	if l.session.disableAutoBudget {
 		return history, false, nil
 	}
-	shorter, action, err := l.session.budget.maybeMaintain(ctx, prefix, history, spec.ContextWindow, countingProvider{l.router, hooks.OnUsage}, l.lifecycle)
+	shorter, action, err := l.session.budget.maybeMaintain(ctx, prefix, history, l.window(spec), countingProvider{l.router, hooks.OnUsage}, l.lifecycle)
 	if err != nil {
 		return history, false, err
 	}
@@ -1068,6 +1071,16 @@ func (l *Loop) shrink(ctx context.Context, prefix PrefixSnapshot, history []llm.
 		hooks.OnBudgetAction(action)
 	}
 	return shorter, shrunk, nil
+}
+
+// window is how much context the loop works with. Every step pays for reading
+// all of it again. A sub-agent has one task, so in a model with a window of a
+// million tokens it drops old results long before that is full.
+func (l *Loop) window(spec config.ModelSpec) int {
+	if l.isSubagent {
+		return min(spec.ContextWindow, subagentWindow)
+	}
+	return spec.ContextWindow
 }
 
 func (l *Loop) resolveModel() (llm.Client, config.ModelSpec, error) {
