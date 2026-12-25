@@ -13,6 +13,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 // Errors a caller can tell apart.
@@ -68,7 +70,7 @@ func lockRun(dir string) (release func(), err error) {
 		}
 		return nil, fmt.Errorf("lock teamwork run: %w", err)
 	}
-	return func() { _ = f.Close() }, nil
+	return func() { config.Unlock(f) }, nil
 }
 
 func (e *Engine) dir(id string) string { return filepath.Join(e.opts.Dir, id) }

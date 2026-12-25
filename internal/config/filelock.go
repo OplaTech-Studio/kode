@@ -24,7 +24,15 @@ func LockFile(path string) (unlock func(), err error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("lock %s: %w", path, err)
 	}
-	return func() { _ = f.Close() }, nil // closing drops the lock
+	return func() { Unlock(f) }, nil
+}
+
+// Unlock gives the flock on f back and closes f. Closing alone is not enough: a
+// process that kode starts at that moment has a copy of f until it runs its
+// program, and holds the lock as long.
+func Unlock(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
 }
 
 // ErrLocked is returned for what is locked already.
@@ -38,7 +46,7 @@ func IsLocked(path string) bool {
 	if err != nil {
 		return false
 	}
-	defer func() { _ = f.Close() }()
+	defer Unlock(f)
 	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
 }
 
@@ -52,7 +60,7 @@ func TryLockDir(dir string) (unlock func(), err error) {
 	if err := tryLock(f); err != nil {
 		return nil, err
 	}
-	return func() { _ = f.Close() }, nil
+	return func() { Unlock(f) }, nil
 }
 
 // tryLock locks f, or closes it.
@@ -89,10 +97,10 @@ func TryLockFile(path string) (unlock func(), err error) {
 		if now, statErr := os.Lstat(path); err == nil && statErr == nil && os.SameFile(mine, now) {
 			return func() {
 				_ = os.Remove(path)
-				_ = f.Close()
+				Unlock(f)
 			}, nil
 		}
-		_ = f.Close()
+		Unlock(f)
 	}
 	return nil, ErrLocked
 }
