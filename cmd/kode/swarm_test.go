@@ -83,7 +83,9 @@ func (m *teamModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Messages []struct{ Role, Content string }
 		Tools    []struct{ Function struct{ Name string } }
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		return // whoever asked was stopped meanwhile
+	}
 	last := req.Messages[len(req.Messages)-1]
 	who := "lead"
 	if found := memberName.FindStringSubmatch(req.Messages[0].Content); found != nil {

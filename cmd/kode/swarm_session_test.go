@@ -201,7 +201,7 @@ func TestALimitPausesTheTeamUntilItIsRaised(t *testing.T) {
 	waitForPlain(t, out, "set a higher limit, as in /swarm resume usd=<amount>")
 	send("/swarm status\r")
 	waitForPlain(t, out, "Look one [in_progress")
-	if after := asked(); after != before || after > 8 { // one of the lead has counted by then at least, and each has one under way
+	if after := asked(); after != before || after > 10 { // each may have sent one more before it was told to stop
 		t.Errorf("the members made %d requests, %d after the pause", after, after-before)
 	}
 	finish.Store(true)
