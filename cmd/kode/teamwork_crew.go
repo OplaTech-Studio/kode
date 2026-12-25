@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/teamwork"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -27,15 +29,17 @@ type teamworkCrew struct {
 	changed func()
 
 	mu sync.Mutex
-	// talked are the conversations of the agents that have answered, for a
-	// follow-up, and told is what the user said to one that works.
+	// talked are the conversations of the agents, for a follow-up, saved the
+	// revisions of those that were cut off and are kept for the next start, and
+	// told is what the user said to one that works.
 	talked map[string][]llm.Message
+	saved  map[string]int64
 	told   map[string][]string
 	stops  map[string]func()
 }
 
 func newTeamworkCrew(a *app, tree *teamTree, mode *agent.OwnMode, changed func()) *teamworkCrew {
-	return &teamworkCrew{app: a, tree: tree, mode: mode, changed: changed, talked: map[string][]llm.Message{}, told: map[string][]string{}, stops: map[string]func(){}}
+	return &teamworkCrew{app: a, tree: tree, mode: mode, changed: changed, talked: map[string][]llm.Message{}, saved: map[string]int64{}, told: map[string][]string{}, stops: map[string]func(){}}
 }
 
 // Run implements teamwork.Crew. The tools of the agent are closed when it has
@@ -44,11 +48,14 @@ func (c *teamworkCrew) Run(ctx context.Context, job teamwork.Job) (res teamwork.
 	name := agentLabel(job.Name)
 	ctx, stopped, leave := c.enter(ctx, name)
 	defer leave()
-	c.mu.Lock()
-	history := c.talked[name]
-	c.mu.Unlock()
-	if !job.FollowUp && !job.GoOn {
-		history = nil
+	history, prompt := c.known(name), job.Prompt
+	if !job.FollowUp {
+		if history, err = c.cutOff(ctx, name); err != nil {
+			return res, err
+		}
+		if len(history) > 0 {
+			prompt = goesOn + prompt
+		}
 	}
 	refused := &refusals{}
 	m, err := c.app.Subagents.OpenMember(ctx, agent.MemberSpec{
@@ -70,19 +77,75 @@ func (c *teamworkCrew) Run(ctx context.Context, job teamwork.Job) (res teamwork.
 	}
 	defer m.Close(false)
 	take := func() []string { return c.takeTold(name) }
-	out, err := m.Run(ctx, job.Prompt, take)
+	out, err := m.Run(ctx, prompt, take)
 	for err == nil && out.StoppedByUser && !stopped.Load() {
 		out, err = m.Run(ctx, declined, take)
 	}
 	if noted := c.tree.Note(job.Place.Name, m.Changed()); err == nil {
 		err = noted
 	}
-	c.mu.Lock()
-	c.talked[name] = m.History()
-	c.mu.Unlock()
 	res.Answer, res.Blocked = out.FinalMessage.Content, refused.list()
 	res.Finished, res.Stopped = err == nil && !out.Incomplete && !stopped.Load(), stopped.Load()
+	c.keep(context.WithoutCancel(ctx), name, m, stopped.Load() || err != nil && !refusedForItsText(err))
 	return res, lasting(err)
+}
+
+// goesOn comes before the prompt of an agent that was cut off.
+const goesOn = "You were stopped before you were finished, and this conversation is yours: go on where you were and do not begin again. If you have written files, look at them first. What you are asked, as it stands now:\n\n"
+
+func (c *teamworkCrew) known(name string) []llm.Message {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.talked[name]
+}
+
+// cutOff is the conversation of an agent whose last job was cut off, if any.
+func (c *teamworkCrew) cutOff(ctx context.Context, name string) ([]llm.Message, error) {
+	stored, err := c.app.Sessions.Load(ctx, c.tree.dir, c.tree.name+"."+name)
+	if errors.Is(err, memory.ErrSessionNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the saved conversation of %s: %w", name, err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.saved[name] = stored.Revision
+	return stored.History, nil
+}
+
+// refusedForItsText reports whether the provider did not take a conversation as
+// it is. It would refuse it again.
+func refusedForItsText(err error) bool {
+	api, ok := errors.AsType[*llm.APIError](err)
+	return ok && slices.Contains([]int{http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity}, api.StatusCode)
+}
+
+// keep holds on to what an agent has said. What it did before it was cut off is
+// paid for, so that is saved until it has answered.
+func (c *teamworkCrew) keep(ctx context.Context, name string, m *agent.Member, cut bool) {
+	c.mu.Lock()
+	c.talked[name] = m.History()
+	revision := c.saved[name]
+	c.mu.Unlock()
+	id, err := c.tree.name+"."+name, error(nil)
+	if !cut {
+		err, revision = c.app.Sessions.Delete(ctx, c.tree.dir, id, revision), 0
+	} else {
+		var res memory.SaveResult
+		res, err = c.app.Sessions.Save(ctx, memory.SaveSessionInput{
+			ID: id, Revision: revision, CWD: c.tree.dir, WorktreeRoot: c.app.Workspace.WorktreeRoot,
+			Name: name, Prefix: m.Prefix(), History: m.History(),
+		})
+		revision = res.Revision
+	}
+	if err != nil {
+		c.app.notice(fmt.Sprintf("teamwork: the conversation of %s was not kept: %v", name, err))
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.saved[name] = revision
 }
 
 // lasting marks an error that trying again would not mend.

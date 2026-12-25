@@ -290,9 +290,6 @@ func TestLimitsStopTheRunAndRaisingThemGoesOn(t *testing.T) {
 			// What was paid for is not done again from the beginning.
 			job := w.job("M1.T1.worker")
 			has(t, "the prompt after the stop", job.Prompt, "were stopped in the middle", "cart/add/T1.txt")
-			if goOn := []bool{job.GoOn, w.job("M1.T2.worker").GoOn}; !slices.Equal(goOn, []bool{true, false}) {
-				t.Errorf("T1 and T2, which had changed nothing, go on: %t", goOn)
-			}
 			w.closed()
 		})
 	}
@@ -772,6 +769,31 @@ func TestARunCanBeStoppedWhileItIsBeingOpened(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The key ran out while a challenger tried things out. What it wrote is there for
+// the next start, and goes when it has judged.
+func TestAChallengerThatWasCutOffKeepsItsPlace(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	const name = "M1.challenger.r0"
+	w.on[name] = func(_ context.Context, job Job) (Result, error) {
+		w.put(job.Place, job.Place.ScratchDir+"/try.go", "a test")
+		return Result{}, LastingError{errors.New("HTTP 403: no money left")}
+	}
+	p := w.process()
+	id := p.approved(testSpec)
+	has(t, "reason", p.mustRun(id, RunBlocked).Reason, "no money left")
+	w.on[name] = func(_ context.Context, job Job) (Result, error) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.places[job.Place.Name][job.Place.ScratchDir+"/try.go"] != "a test" {
+			t.Error("its test is gone")
+		}
+		return Result{Answer: `{"verdict":"pass","checked":["the test"],"findings":[]}`, Finished: true}, nil
+	}
+	p.mustRun(id, RunCompleted)
+	w.closed()
 }
 
 func TestAWorkerThatCannotGoOnBlocksTheRun(t *testing.T) {

@@ -195,11 +195,11 @@ func (st *state) faults(milestoneID string, round int) []fault {
 	return out
 }
 
-// runGate has one reviewer judge the milestone. It is always a new agent, and
-// its prompt holds nothing of what the workers thought. A critic or a challenger
+// runGate has one reviewer judge the milestone. It is a new agent in each round,
+// and its prompt holds nothing of what the workers thought. A critic or a challenger
 // that passed the milestone before a repair is shown what changed since then,
 // which costs little; the auditor compares all claims and sees everything.
-func (s *session) runGate(ctx context.Context, st *state, m milestone, name Role) error {
+func (s *session) runGate(ctx context.Context, st *state, m milestone, name Role) (err error) {
 	since := m.Base
 	if last, ok := st.lastGate(m.ID, name, m.Round); ok && last.Passed && name != RoleAuditor {
 		since = m.tree(last.Round)
@@ -213,7 +213,7 @@ func (s *session) runGate(ctx context.Context, st *state, m milestone, name Role
 		if job.Place, err = s.work.Scratch(ctx, job.Name); err != nil {
 			return s.broken(ctx, "open a scratch place", err)
 		}
-		defer func() { _ = s.work.Close(context.WithoutCancel(ctx), job.Place) }()
+		defer func() { s.leave(ctx, job.Place, err) }()
 		job.Access.Owned = []string{job.Place.ScratchDir}
 	}
 	job.Prompt = gatePrompt(st, m, name, diff, job.Place)

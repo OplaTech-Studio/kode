@@ -16,6 +16,7 @@ import (
 	"sync"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -752,7 +753,9 @@ func (t *teamTree) nothingLeft(ctx context.Context, agentName string, p treePlac
 	if err != nil {
 		return err
 	}
-	if left, err := t.changed(ctx, p.Tree, own); err != nil || len(left) > 0 {
+	left, err := t.changed(ctx, p.Tree, own)
+	left = slices.DeleteFunc(left, func(c treeChange) bool { return pathguard.LexicallyWithin(scratchDir, c.path) }) // tried out, for nobody
+	if err != nil || len(left) > 0 {
 		return errors.Join(err, fmt.Errorf("%s did not hand in all it changed; its worktree is kept at %s", agentName, p.Dir))
 	}
 	ignored, err := t.app.ignoredAmong(ctx, wt, p.Wrote)

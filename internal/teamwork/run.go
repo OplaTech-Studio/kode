@@ -659,15 +659,9 @@ func (s *session) doTask(ctx context.Context, st *state, m milestone, t task) (e
 	if err != nil {
 		return s.broken(ctx, "open a place for "+name, err)
 	}
-	defer func() {
-		// What a pause or a limit cut off is paid for, so its place stays for the
-		// next start. One that cannot be given back is lost disk space, not lost work.
-		if stop, ok := errors.AsType[*stopError](err); err == nil || ok && stop.as == MilestoneFailed {
-			_ = s.work.Close(context.WithoutCancel(ctx), place)
-		}
-	}()
+	defer func() { s.leave(ctx, place, err) }()
 	job := Job{Name: name + ".worker", Role: RoleWorker, Prompt: workerPrompt(st, m, t, place.Kept),
-		Access: st.access(t.owned()...), Place: place, GoOn: place.Kept != ""}
+		Access: st.access(t.owned()...), Place: place}
 	answer, agent, err := ask(ctx, s, m.ID, job, func(a *workerAnswer) (Problems, error) {
 		if problems := a.check(); len(problems) > 0 || a.Status != workerDone {
 			return problems, nil
@@ -687,6 +681,15 @@ func (s *session) doTask(ctx context.Context, st *state, m milestone, t task) (e
 	return s.change(func(x *txn) error { return errors.Join(x.saveTask(t), x.endAgent(agent, "done")) },
 		append([]event{{Kind: "task_done", Milestone: m.ID, Agent: job.Name, Detail: shorten(strings.Join(t.Files, ", "), 1000)}},
 			decisions(m.ID, job.Name, answer.Decisions)...)...)
+}
+
+// leave gives back the place of an agent that ended with err. What a pause, a
+// limit or a provider cut off is paid for, so that place stays for the next
+// start. One that cannot be given back is lost disk space, not lost work.
+func (s *session) leave(ctx context.Context, place Place, err error) {
+	if stop, ok := errors.AsType[*stopError](err); err == nil || ok && stop.as == MilestoneFailed {
+		_ = s.work.Close(context.WithoutCancel(ctx), place)
+	}
 }
 
 // submit moves finished work into the combined state. A pause or a limit that

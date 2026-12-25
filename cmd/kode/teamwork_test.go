@@ -279,6 +279,24 @@ func TestErrorsThatTryingAgainDoesNotMend(t *testing.T) {
 	}
 }
 
+// What was refused for its text is refused again; a key without money is not the
+// fault of the conversation.
+func TestWhichConversationsAreNotGoneOnWith(t *testing.T) {
+	t.Parallel()
+	for code, want := range map[int]bool{
+		http.StatusBadRequest: true, http.StatusRequestEntityTooLarge: true, http.StatusPaymentRequired: false,
+		http.StatusForbidden: false, http.StatusTooManyRequests: false, http.StatusBadGateway: false,
+	} {
+		err := fmt.Errorf("ask: %w", llm.NewAPIError(&httpclient.StatusError{StatusCode: code}, "m"))
+		if got := refusedForItsText(err); got != want {
+			t.Errorf("%d: %v", code, got)
+		}
+	}
+	if refusedForItsText(context.Canceled) {
+		t.Error("kode was closed, which refuses nothing")
+	}
+}
+
 func TestACommandThatCanNeverRunIsNoPlan(t *testing.T) {
 	t.Parallel()
 	tw := newTeamworkForTest(t)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/teamwork"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -75,9 +76,11 @@ func (w *teamworkFiles) Open(ctx context.Context, name string) (teamwork.Place, 
 
 // Scratch implements teamwork.Workspace.
 func (w *teamworkFiles) Scratch(ctx context.Context, name string) (teamwork.Place, error) {
-	name = agentLabel(name)
-	_, err := w.tree.Fresh(ctx, name)
-	return teamwork.Place{Name: name, ScratchDir: scratchDir}, err
+	place, err := w.Open(ctx, name)
+	if err == nil && place.Kept != "" { // it was cut off: what it judges is the result, whatever it did to that
+		err = w.tree.PutBack(ctx, place.Name, func(file string) bool { return !pathguard.LexicallyWithin(scratchDir, file) })
+	}
+	return teamwork.Place{Name: place.Name, ScratchDir: scratchDir}, err
 }
 
 // Submit implements teamwork.Workspace.

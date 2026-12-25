@@ -251,12 +251,16 @@ func TestAStoppedWorkerFindsItsFilesAgain(t *testing.T) {
 	if r.tree.Dir("other") != "" || r.tree.Dir("worker") == "" {
 		t.Error("the wrong worktree was kept")
 	}
-	// A challenger begins with the result, whatever it left.
-	if place, err = files.Scratch(t.Context(), "worker"); err != nil || place.Kept != "" || r.read(r.dirs["worker"], "api/a.txt") == "half\n" {
+	// A challenger that was cut off judges the result, and has what it tried out.
+	put(t, r.dirs["worker"], scratchDir+"/try.go", "a test\n", 0o644)
+	if place, err = files.Scratch(t.Context(), "worker"); err != nil || place.Kept != "" || place.ScratchDir != scratchDir {
 		t.Errorf("scratch: %+v, %v", place, err)
 	}
-	if place, err = files.Open(t.Context(), "worker"); err != nil || place.Kept != "" {
-		t.Errorf("nothing was changed: %+v, %v", place, err)
+	if got := r.read(r.dirs["worker"], "api/a.txt") + r.read(r.dirs["worker"], scratchDir+"/try.go"); !strings.HasPrefix(got, "one\n") || !strings.HasSuffix(got, "seven\na test\n") {
+		t.Errorf("the challenger finds %q", got)
+	}
+	if err := r.tree.DropAll(t.Context()); err != nil || r.tree.Dir("worker") != "" {
+		t.Errorf("what was only tried out is kept: %v", err)
 	}
 }
 

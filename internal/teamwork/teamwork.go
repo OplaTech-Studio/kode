@@ -57,13 +57,12 @@ type Job struct {
 	// FollowUp sends Prompt to the agent called Name, which ended an earlier
 	// Job of this process, as the next message of its conversation. That Job may
 	// have ended with an error after some model calls, whose conversation counts
-	// too. Without FollowUp the conversation starts empty, whatever ran under
-	// that name before.
+	// too. Without FollowUp the conversation starts empty, unless the last Job of
+	// that name was cut off before its agent had finished, in this process or an
+	// earlier one: the agent goes on with what it knows, and Prompt says what is
+	// asked now.
 	FollowUp bool
-	// GoOn is for an agent that was stopped before it was finished: Prompt goes
-	// on with the conversation of that Job when this process still has it.
-	GoOn   bool
-	Access Access
+	Access   Access
 	// Place is where the agent works. The zero value is the combined state,
 	// which nobody may write to.
 	Place Place
@@ -170,7 +169,8 @@ type Workspace interface {
 	// still has what was changed in it.
 	Open(ctx context.Context, name string) (Place, error)
 	// Scratch gives the challenger a place that holds the combined state and
-	// has a ScratchDir. Nothing of it ever reaches the combined state.
+	// has a ScratchDir, which still has what was written there when the place of
+	// that name was not given back. Nothing of it ever reaches the combined state.
 	Scratch(ctx context.Context, name string) (Place, error)
 	// Submit moves what was changed in a place into the combined state, all of
 	// it or nothing. When a change is outside of access or does not fit,

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -44,7 +45,8 @@ A shop.
 type projectModel struct {
 	mu    sync.Mutex
 	heard map[string][]string // the last message of each request, by agent
-	block chan struct{}       // when set, the workers of the second milestone wait
+	block chan struct{}       // when set, the workers of the second milestone wait after a step
+	knew  int                 // the messages before the prompt of one that goes on after a stop
 }
 
 func (m *projectModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -65,8 +67,11 @@ func (m *projectModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	m.heard[who] = append(m.heard[who], last)
 	block := m.block
+	if strings.Contains(last, "go on where you were") {
+		m.knew = len(req.Messages) - 1
+	}
 	m.mu.Unlock()
-	if block != nil && strings.HasPrefix(who, "m2-") && strings.HasSuffix(who, "-worker") {
+	if block != nil && step == 1 && strings.HasPrefix(who, "m2-") && strings.HasSuffix(who, "-worker") {
 		select {
 		case <-block:
 		case <-r.Context().Done():
@@ -141,10 +146,10 @@ func (m *projectModel) asked(who, part string) bool {
 	return slices.ContainsFunc(m.said(who), func(msg string) bool { return strings.Contains(msg, part) })
 }
 
-// waits returns once who has asked for something.
-func (m *projectModel) waits(t *testing.T, who string) {
+// waits returns once who has asked for something n times.
+func (m *projectModel) waits(t *testing.T, who string, n int) {
 	t.Helper()
-	for end := time.Now().Add(60 * time.Second); len(m.said(who)) == 0; time.Sleep(5 * time.Millisecond) {
+	for end := time.Now().Add(60 * time.Second); len(m.said(who)) < n; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(end) {
 			t.Fatalf("%s never came", who)
 		}
@@ -287,7 +292,7 @@ func TestATeamworkRunGoesOnInTheNextSession(t *testing.T) {
 	k := startKode(t, home, repo)
 	k.submitShop()
 	k.approve()
-	model.waits(t, "m2-t1-worker")
+	model.waits(t, "m2-t1-worker", 2)
 	planned := len(model.said("m1-orchestrator")) + len(model.said("m1-t1-worker"))
 	k.quit()
 	close(model.block)
@@ -301,6 +306,29 @@ func TestATeamworkRunGoesOnInTheNextSession(t *testing.T) {
 	if n := len(model.said("m1-orchestrator")) + len(model.said("m1-t1-worker")); n != planned {
 		t.Errorf("a milestone that had passed was done again: %d requests, then %d", planned, n)
 	}
+	if model.knew < 4 { // what it is, the first prompt, its call and the result
+		t.Errorf("the worker went on with only %d messages of what it had done", model.knew)
+	}
+	if left := savedConversations(t, home); left != 0 {
+		t.Errorf("%d conversations are kept of agents that have finished", left)
+	}
+}
+
+func savedConversations(t *testing.T, home string) (n int) {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(home, "projects", "*", "state.db"))
+	if len(files) != 1 {
+		t.Fatalf("databases: %q", files)
+	}
+	db, err := sql.Open("sqlite", files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM sessions WHERE id LIKE 'tw-%';`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func TestATeamworkRunThatIsCancelledKeepsWhatWasHandedIn(t *testing.T) {
@@ -311,7 +339,7 @@ func TestATeamworkRunThatIsCancelledKeepsWhatWasHandedIn(t *testing.T) {
 	k.sees("no teamwork run in this repository")
 	k.submitShop()
 	k.approve()
-	model.waits(t, "m2-t1-worker")
+	model.waits(t, "m2-t1-worker", 2)
 	k.sees("the checkout is there (in progress)")
 	k.say("/teamwork a second shop")
 	k.sees("is at work")
@@ -362,7 +390,7 @@ func TestARunDoesNotWaitForTheUserWhoDoesSomethingElse(t *testing.T) {
 	_, _ = io.WriteString(k.in, "\x1b[Z") // to plan mode, which is not for the run
 	k.say("/fork")
 	k.sees("Fork")
-	model.waits(t, "success_auditor-r0")
+	model.waits(t, "success_auditor-r0", 1)
 	_, _ = io.WriteString(k.in, "\x1b[27u")
 	k.sees("the report is /artifacts")
 	k.quit()
