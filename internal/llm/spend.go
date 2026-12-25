@@ -107,8 +107,9 @@ func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent
 		return r.checkCap()
 	})
 	resp, err := c.Client.StreamChat(ctx, req, onEvent)
-	// A withheld answer may have no output at all.
-	counted := resp.HasUsage && resp.Usage.InputTokens > 0 && (resp.Usage.OutputTokens > 0 || resp.FinishReason == "content_filter")
+	// An answer that is empty or was withheld has no output to count.
+	silent := resp.FinishReason == "content_filter" || resp.Message.Content == "" && resp.Message.ReasoningContent == "" && len(resp.Message.ToolCalls) == 0
+	counted := resp.HasUsage && resp.Usage.InputTokens > 0 && (resp.Usage.OutputTokens > 0 || silent)
 	if err == nil && !counted && resp.Usage.ReportedCostUSD <= 0 {
 		r.mu.Lock()
 		r.unmetered = true
