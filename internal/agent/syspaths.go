@@ -38,7 +38,7 @@ const (
 // below them may be read, listed or searched recursively.
 var systemTrees = []string{
 	"/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32",
-	"/nix/store", "/snap", "/System", "/opt/homebrew", "/Library/Developer",
+	"/nix/store", "/snap", "/System", "/opt/homebrew", "/Library/Developer", "/Applications",
 }
 
 // etcSecretWords mark files and directories under /etc that may hold keys,
@@ -139,7 +139,7 @@ func (c *pathChecker) systemReadOK(s string, use wordUse, partial bool) bool {
 		return false
 	}
 	s = s[:max(strings.LastIndexByte(s[:i], '/'), 0)]
-	return s != "" && c.pathReadOK(s, use, true)
+	return s != "" && (c.inPackages(s) || c.pathReadOK(s, use, true))
 }
 
 // plainGlob expands an absolute pattern made only of letters, digits, ".",

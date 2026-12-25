@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -18,8 +19,10 @@ import (
 
 // notNamed ends the reason auto mode gives a model for refusing, without a
 // question to the user, what the model can do another way.
-const notNamed = "; auto mode does not ask about a place the user has not named. " +
-	"Stay in the workspace and put temporary files in $TMPDIR. If the task needs this, say so in your answer"
+func notNamed(workspace string) string {
+	return "; auto mode does not ask about a place the user has not named. Stay in the workspace, " + workspace +
+		", and put temporary files in $TMPDIR. If the task needs this, say so in your answer"
+}
 
 // writeItPlainly ends the reason for refusing what kode cannot check.
 const writeItPlainly = "; auto mode does not ask about that. Write the command another way, with plain words and paths"
@@ -103,7 +106,8 @@ func (a *Authorizer) AutoRead(path string) (allow bool, refusal string) {
 	if !a.Unattended() {
 		return false, ""
 	}
-	if newPathChecker(a).systemReadOK(path, useRead, false) {
+	paths := newPathChecker(a)
+	if paths.systemReadOK(path, useRead, false) {
 		return true, ""
 	}
 	a.session.mu.RLock()
@@ -111,7 +115,7 @@ func (a *Authorizer) AutoRead(path string) (allow bool, refusal string) {
 	if userNamed(a.session.said, path, a.userHome) {
 		return false, ""
 	}
-	return false, path + " is outside the workspace" + notNamed
+	return false, path + " is outside the workspace" + notNamed(paths.worktree)
 }
 
 // userNamed reports whether said, in lower case, names path or a directory on
@@ -299,7 +303,7 @@ func (e *evaluation) autoPlan(prog *syntax.File, nearDeny string, direct []strin
 	case why == "":
 		return &ShellPlan{Decision: DecisionAllow, DirectArgv: direct}, "", "", false
 	case e.refuse:
-		return &ShellPlan{Decision: DecisionDeny, Reason: why + notNamed}, why, "", false
+		return &ShellPlan{Decision: DecisionDeny, Reason: why + notNamed(e.paths.worktree)}, why, "", false
 	case e.rewrite && !network && !e.hasRules():
 		return &ShellPlan{Decision: DecisionDeny, Reason: why + writeItPlainly}, why, "", false
 	}
@@ -383,6 +387,12 @@ func skipPattern(call *syntax.CallExpr, skip map[*syntax.Word]bool) {
 		switch {
 		case !ok:
 			return
+		case text == "" && normCmd(name) == "sed" && runtime.GOOS != "linux" && strings.HasSuffix(args[i-1].Lit(), "i"):
+			// The empty suffix of BSD sed -i. GNU sed takes it for the script and
+			// the next word for a file.
+			if script, ok := literalText(args[min(i+1, len(args)-1)]); !ok || pathExists(script) {
+				return
+			}
 		case options && text == "--":
 			options = false
 		case options && len(text) > 1 && text[0] == '-':
@@ -416,6 +426,11 @@ func skipPattern(call *syntax.CallExpr, skip map[*syntax.Word]bool) {
 	}
 }
 
+func pathExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
+}
+
 func skipSpecialPattern(cmd string, args []*syntax.Word, skip map[*syntax.Word]bool) (handled bool, nextName string, nextArgs []*syntax.Word) {
 	switch {
 	case cmd == "git" && len(args) > 1:
@@ -433,6 +448,9 @@ func skipSpecialPattern(cmd string, args []*syntax.Word, skip map[*syntax.Word]b
 		for _, w := range args[1:] {
 			skip[w] = true
 		}
+		return true, "", nil
+	case cmd == "find":
+		skipValues(args[1:], skip, "-name -iname -path -ipath -wholename -iwholename -regex -iregex -printf")
 		return true, "", nil
 	}
 	return false, "", nil

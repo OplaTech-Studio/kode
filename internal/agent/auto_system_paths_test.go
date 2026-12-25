@@ -3,6 +3,7 @@ package agent_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -194,6 +195,45 @@ func TestShellAutoModeAsksForAGlobThatMatchesNothingYet(t *testing.T) {
 	} {
 		if plan := auth.EvaluateShell(cmd); stopped(plan) != agent.DecisionAsk {
 			t.Errorf("%q = %v, want Ask", cmd, plan.Decision)
+		}
+	}
+}
+
+// All of these were refused in real work, each as a path outside the workspace.
+func TestAutoModeTakesNoTextForAPath(t *testing.T) {
+	t.Parallel()
+	auth, worktree, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := []string{
+		`find . -name '*.go' -path '/x/*'`,
+		`ls "/Applications/Google Chrome.app"`,
+		"grep -rn Cancel " + home + "/go/pkg/mod/golang.org/x/tools*/** | head",
+	}
+	refused := []string{
+		"echo /opt/x | xargs cat", "echo ~/.ssh/*", "echo x > ~/x", "find /private/var -name x", "sed -i.bak '/x/d' /etc/hosts",
+		"cat " + home + "/go/pkg/mod/*/../../../.netrc",
+	}
+	// The empty word is the suffix of BSD sed. GNU sed takes it for the script,
+	// and the next word for a file.
+	blank := []string{`sed -i '' '/^func X(/{/}/q;}' x`, `sed -i '' '/"github.com\/x"/d' x`, "sed -i '' -e '/abc/d' x"}
+	if runtime.GOOS == "linux" {
+		refused = append(refused, blank...)
+	} else {
+		allowed = append(allowed, blank...)
+		refused = append(refused, "sed -i '' /etc/hosts x", "sed -i '' '/x/d' /etc/hosts")
+	}
+	for _, cmd := range allowed {
+		if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow {
+			t.Errorf("%q = %v (%s), want Allow", cmd, plan.Decision, plan.Reason)
+		}
+	}
+	for _, cmd := range refused {
+		plan := auth.EvaluateShell(cmd)
+		if plan.Decision == agent.DecisionAllow || !strings.Contains(plan.Reason, "Stay in the workspace, "+worktree+",") {
+			t.Errorf("%q = %v (%s), want it refused with the place to work in", cmd, plan.Decision, plan.Reason)
 		}
 	}
 }
