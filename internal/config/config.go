@@ -951,7 +951,7 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 	for name, p := range cfg.Providers {
 		p = p.withDefaults()
 		if val, ok := getEnv(p.APIKeyEnv); ok {
-			p.APIKey = NewSecret(val)
+			p.APIKey = NewSecret(strings.TrimSpace(val)) // as in .env
 		}
 		cfg.Providers[name] = p
 	}

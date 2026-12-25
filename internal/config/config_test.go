@@ -56,7 +56,7 @@ func TestLoadExampleConfig(t *testing.T) {
 
 	examplePath := filepath.Join("..", "..", "application-config", "config.example.yaml")
 	envMap := map[string]string{
-		"KODE_API_KEY":        "sk-test-main",
+		"KODE_API_KEY":        " sk-test-main\n", // as a careless export leaves it
 		"KODE_REMOTE_API_KEY": "mem-test-token",
 	}
 
