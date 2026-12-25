@@ -206,11 +206,11 @@ func (*typeTool) Spec() llm.ToolSpec {
     },
     "text": {
       "type": "string",
-      "description": "Text to insert into the focused element."
+      "description": "Text to insert, for a date like 2026-12-31."
     },
     "submit": {
       "type": "boolean",
-      "description": "When true, press Enter after inserting text."
+      "description": "Press Enter after inserting text."
     }
   },
   "required": ["ref", "text"]

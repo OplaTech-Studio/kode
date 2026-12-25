@@ -660,6 +660,44 @@ func TestIntegrationBrowserAct(t *testing.T) {
 	do("reload", "", "", `/next" title="Next"`)
 }
 
+// Chrome typed a date into the part of the field under the cursor, so that an
+// agent went through day, month and year key by key.
+func TestIntegrationBrowserTypesIntoFieldsWithAPicker(t *testing.T) {
+	const page = `<title>Start</title><form onsubmit="event.preventDefault(); document.title='sent '+new URLSearchParams(new FormData(this))">
+<input type="date" name="d" aria-label="Day" value="2025-01-02" onchange="document.title='day '+this.value">
+<input type="month" name="m" aria-label="Month"><input type="time" name="t" aria-label="At">
+<input type="date" aria-label="Fixed" value="2025-01-02" readonly><input name="n" aria-label="Note" value="old"><button>Send</button></form>`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(page))
+	}))
+	defer srv.Close()
+	ib := startIntegrationBrowser(t, localServerOnly)
+	ib.run(t, "browser_open", map[string]any{"url": srv.URL + "/"})
+	snap := ib.run(t, "browser_snapshot", map[string]any{}).Content
+	if strings.Contains(snap, "spinbutton") {
+		t.Errorf("the parts of a date are listed:\n%s", snap)
+	}
+	for _, tc := range []struct {
+		role, field, text string
+		submit            bool
+		want              string
+	}{
+		{"Date", "Day", "26/12/2026", false, "a date field takes text like 2026-12-31"},
+		{"Date", "Fixed", "2026-12-26", false, "a date field takes"},
+		{"Date", "Day", "2026-12-26", false, "Typed 10"},
+		{"Date", "Day", "2026-11-15", false, "Typed 10"},
+		{"DateTime", "Month", "2026-12", false, "Typed 7"},
+		{"InputTime", "At", "09:30", false, "Typed 5"},
+		{"textbox", "Note", "new", true, `title="sent d=2026-11-15&m=2026-12&t=09%3A30&n=new"`},
+	} {
+		out := ib.run(t, "browser_type", map[string]any{"ref": findRefForLabel(t, snap, tc.role, tc.field), "text": tc.text, "submit": tc.submit})
+		if !strings.Contains(out.Content, tc.want) {
+			t.Errorf("%s %q = %+v, want %q\n%s", tc.field, tc.text, out, tc.want, snap)
+		}
+	}
+}
+
 // A click that took effect is not reported as a failure when the page is too
 // busy to answer afterwards, or while still inside the click handler.
 func TestIntegrationBrowserClickOnABusyPageIsReportedAsSent(t *testing.T) {

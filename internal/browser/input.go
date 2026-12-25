@@ -110,7 +110,7 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		if err := c.focus(target); err != nil {
 			return c.failed("browser_type failed to focus element", "focus failed", err)
 		}
-		if err := c.call("Input.insertText", map[string]any{"text": text}, nil); err != nil {
+		if err := c.enter(target, text); err != nil {
 			return c.failed("browser_type failed", "type failed", err)
 		}
 		done := fmt.Sprintf("Typed %d characters into [%s]", runes, ref)
@@ -124,6 +124,41 @@ func (m *Manager) Type(ctx context.Context, ac tools.AgentContext, rawRef, text 
 		return c.report(done+" and pressed Enter", summary+" + Enter")
 	})
 }
+
+// enter gives target, which has the focus, its text. A field with a picker takes
+// typed text into the part under its cursor only, as the day of a date, so it gets
+// its value as from the picker.
+func (c *pageCall) enter(target elementTarget, text string) error {
+	var picker struct {
+		Type  string `json:"type"`
+		Taken bool   `json:"taken"`
+	}
+	if err := c.js(&target, setPicker, text, &picker); err != nil || picker.Type == "" {
+		return c.call("Input.insertText", map[string]any{"text": text}, nil)
+	}
+	if !picker.Taken {
+		return fmt.Errorf("a %s field takes text like %s", picker.Type, cmp.Or(pickerText[picker.Type], "50"))
+	}
+	return nil
+}
+
+// pickerText is an example of what a field with a picker takes.
+var pickerText = map[string]string{
+	"date": "2026-12-31", "month": "2026-12", "week": "2026-W52", "time": "09:30", "datetime-local": "2026-12-31T09:30", "color": "#336699",
+}
+
+const setPicker = `function(text) {
+	if (this.tagName !== "INPUT" || !/^(date|month|week|time|datetime-local|color|range)$/.test(this.type)) { return {}; }
+	const before = this.value, value = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(this), "value");
+	value.set.call(this, text);
+	if (this.disabled || this.readOnly || (text !== "" && !this.value.startsWith(text.toLowerCase()) && !this.value.startsWith(text))) {
+		value.set.call(this, before);
+		return {type: this.type, taken: false};
+	}
+	this.dispatchEvent(new Event("input", {bubbles: true}));
+	this.dispatchEvent(new Event("change", {bubbles: true}));
+	return {type: this.type, taken: true};
+}`
 
 // focus puts the cursor into target and selects what it holds.
 func (c *pageCall) focus(target elementTarget) error {

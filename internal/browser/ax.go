@@ -218,9 +218,11 @@ func (w *axWriter) node(session string, byID map[string]axNode, id string, depth
 		parentName = cmp.Or(nodeName, parentName)
 	}
 
-	// Textbox and searchbox nodes already surface their value attribute;
-	// skip internal shadow StaticText nodes so typing does not churn sibling refs.
-	if lowerRole == "textbox" || lowerRole == "searchbox" {
+	// These already show their value. What Chrome builds them of is left out, so
+	// that typing does not churn sibling refs and a date is one field, not a day, a
+	// month and a year.
+	switch lowerRole {
+	case "textbox", "searchbox", "date", "datetime", "inputtime":
 		return
 	}
 	for _, cid := range node.ChildIDs {
@@ -265,7 +267,8 @@ func isInteractiveAXRole(lowerRole string) bool {
 	switch lowerRole {
 	case "button", "link", "textbox", "searchbox", "combobox", "listbox",
 		"option", "checkbox", "radio", "switch", "menuitem", "menuitemcheckbox",
-		"menuitemradio", "tab", "slider", "spinbutton", "treeitem", "disclosuretriangle":
+		"menuitemradio", "tab", "slider", "spinbutton", "treeitem", "disclosuretriangle",
+		"date", "datetime", "inputtime":
 		return true
 	default:
 		return false
