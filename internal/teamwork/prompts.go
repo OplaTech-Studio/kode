@@ -330,17 +330,24 @@ func auditPrompt(st *state, diff Diff) string {
 	p := begin(st, "You are the final auditor of a software project that others have built. You decide for each requirement of the specification whether it is met. You read; you change nothing.")
 	showDiff(p, diff)
 	showEvidence(p, st, "", st.AuditRound)
-	p.say("What is known to be open, and what the user has accepted:")
-	var open []string
+	var open, tried []string
 	for _, m := range st.passed() {
 		open = append(open, st.risks(m)...)
+		if g, ok := st.lastGate(m.ID, RoleChallenger, m.Round); ok {
+			for _, c := range g.Answer.Checked {
+				tried = append(tried, m.ID+": "+c)
+			}
+		}
 	}
+	p.say("What the challengers tried on the running program and saw in it, by milestone, the newest last. They had no part in the work:")
+	p.data("tried out", list(tried))
+	p.say("What is known to be open, and what the user has accepted:")
 	p.data("open points", list(open))
 	p.say("What agents of this project tried and kode blocked:")
 	p.data("blocked attempts", list(limited(st.notesOf(eventBlocked, "*"), maxShownItems)))
 	p.say(`Rules:
 - A requirement with a command is met only when that command exited with 0 above and really tests the requirement.
-- A requirement with a check in words is met only when you have looked yourself, now. Name the file and what it holds.
+- A requirement with a check in words is met only when you have looked yourself, now. Name the file and what it holds. You cannot run the program or take screenshots. For what has to be seen or tried there, go by what a challenger saw, if it names the requirement or its details and nothing in the files speaks against it. That you have no picture is no reason for not_met.
 - When in doubt it is not_met. Being accepted by the user does not make a requirement met.
 %s`, integrityRules(st.spec().Integrity))
 	return p.answer(`{"requirements": [{"id": "R1", "verdict": "met or not_met", "reason": "..."}], "open": ["..."]}`)

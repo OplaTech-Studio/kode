@@ -201,3 +201,18 @@ func TestAnIncompleteHandoffStopsTheNextMilestone(t *testing.T) {
 	st := p.mustRun(id, RunBlocked)
 	has(t, "reason", st.Reason, "the handoff of milestone M1 has no next step")
 }
+
+// The final auditor only reads. It called a look that three challengers had
+// examined in screenshots not met, since it had no picture of it.
+func TestTheFinalAuditorKnowsWhatChallengersSaw(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	for name, saw := range map[string]string{"M1.challenger.r0": "the cart in a narrow window", "M2.challenger.r0": "the checkout in dark colors"} {
+		w.on[name] = func(context.Context, Job) (Result, error) {
+			return says(gateAnswer{Verdict: verdictPass, Checked: []string{saw}}), nil
+		}
+	}
+	p := w.process()
+	p.mustRun(p.approved(testSpec), RunCompleted)
+	has(t, "final auditor", w.job("success_auditor.r0").Prompt, "M1: the cart in a narrow window", "M2: the checkout in dark colors")
+}
