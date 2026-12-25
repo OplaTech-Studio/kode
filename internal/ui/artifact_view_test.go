@@ -424,6 +424,21 @@ func TestPlanSubmitOpensTheViewerInFullscreen(t *testing.T) {
 	r.waitScreen(t, "the conversation", shows("conversation so far"))
 }
 
+func TestAPlanGoesOnInTheModeOfTheSessionFirst(t *testing.T) {
+	t.Parallel()
+	for mode, want := range map[string]string{
+		"auto": "auto acceptEdits default", "default": "default acceptEdits auto", "acceptEdits": "acceptEdits auto default", "plan": "acceptEdits auto default",
+	} {
+		var got []string
+		for _, c := range planModeChoices(func() string { return mode }) {
+			got = append(got, c.Mode)
+		}
+		if s := strings.Join(got, " "); s != want {
+			t.Errorf("in %s mode it offers %q, want %q", mode, s, want)
+		}
+	}
+}
+
 func TestViewArtifactClassicPrintsLineNumbersAndAsks(t *testing.T) {
 	t.Parallel()
 	src := newFakeArtifact("plan", samplePlan)

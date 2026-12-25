@@ -255,6 +255,8 @@ type PrompterOptions struct {
 	// the grant an answer gave ("don't ask again", "allow all edits") before the next
 	// queued dialog is rechecked. The tool applies it too; twice changes nothing.
 	OnShellGrant func(ctx context.Context, req ShellPrompt)
+	// Mode is the permission mode of the session, the first offered for a plan.
+	Mode func() string
 	// Judge decides in place of the user, where ok is true.
 	Judge func(ctx context.Context, req Request) (res ApprovalResult, ok bool)
 	// Wait is how long a question of the agent of ctx waits for an answer before
@@ -281,6 +283,7 @@ type Prompter struct {
 	onShellGrant   func(ctx context.Context, req ShellPrompt)
 	wait           func(ctx context.Context) time.Duration
 	judge          func(ctx context.Context, req Request) (ApprovalResult, bool)
+	mode           func() string
 	onEditGrant    func(ctx context.Context, req EditPrompt)
 	onWebGrant     func(ctx context.Context, req WebPrompt)
 	onMCPGrant     func(ctx context.Context, req MCPToolPrompt)
@@ -318,6 +321,7 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 		onShellGrant:   opts.OnShellGrant,
 		wait:           opts.Wait,
 		judge:          opts.Judge,
+		mode:           opts.Mode,
 		onEditGrant:    opts.OnEditGrant,
 		onWebGrant:     opts.OnWebGrant,
 		onMCPGrant:     opts.OnMCPGrant,

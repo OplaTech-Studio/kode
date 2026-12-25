@@ -12,7 +12,7 @@ import (
 // Dialog answers of the classic artifact dialog beyond yes and no. Each
 // option carries its own Choice so the answer names the option.
 const (
-	choicePlanMode Choice = 16 + iota // + index into PlanModeChoices
+	choicePlanMode Choice = 16 + iota // + index into planModeChoices
 	choiceComment  Choice = 32
 	choiceChanges  Choice = 33
 )
@@ -35,7 +35,7 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 		return ArtifactDecision{}, err
 	}
 	p.printArtifact(info, text, comments)
-	isPlan := info.Kind == "plan"
+	isPlan, modes := info.Kind == "plan", planModeChoices(p.mode)
 	for {
 		open := 0
 		for _, c := range comments {
@@ -47,7 +47,7 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 		question := "Comment on this document?"
 		if isPlan {
 			question = strings.TrimSpace("Approve this plan? " + info.Approving)
-			for i, c := range PlanModeChoices {
+			for i, c := range modes {
 				opts = append(opts, dialogOption{label: c.Label, choice: choicePlanMode + Choice(i)})
 			}
 		}
@@ -71,8 +71,8 @@ func (p *Prompter) classicArtifact(ctx context.Context, src ArtifactSource, revi
 			return ArtifactDecision{}, err
 		}
 		switch {
-		case choice >= choicePlanMode && int(choice-choicePlanMode) < len(PlanModeChoices):
-			return ArtifactDecision{Action: ArtifactApprove, Mode: PlanModeChoices[choice-choicePlanMode].Mode}, nil
+		case choice >= choicePlanMode && int(choice-choicePlanMode) < len(modes):
+			return ArtifactDecision{Action: ArtifactApprove, Mode: modes[choice-choicePlanMode].Mode}, nil
 		case choice == choiceChanges:
 			if open == 0 {
 				p.note("no open comments to send: add one first")
@@ -204,8 +204,9 @@ func (p *Prompter) ChoosePlanMode(ctx context.Context, name string) (mode string
 	}
 	release := p.begin("")
 	defer release()
-	opts := make([]dialogOption, 0, len(PlanModeChoices)+1)
-	for i, c := range PlanModeChoices {
+	modes := planModeChoices(p.mode)
+	opts := make([]dialogOption, 0, len(modes)+1)
+	for i, c := range modes {
 		opts = append(opts, dialogOption{label: c.Label, choice: choicePlanMode + Choice(i)})
 	}
 	opts = append(opts, dialogOption{label: "Cancel", choice: ChoiceNo})
@@ -220,8 +221,8 @@ func (p *Prompter) ChoosePlanMode(ctx context.Context, name string) (mode string
 		}
 		return "", false, err
 	}
-	if choice < choicePlanMode || int(choice-choicePlanMode) >= len(PlanModeChoices) {
+	if choice < choicePlanMode || int(choice-choicePlanMode) >= len(modes) {
 		return "", false, nil
 	}
-	return PlanModeChoices[choice-choicePlanMode].Mode, true, nil
+	return modes[choice-choicePlanMode].Mode, true, nil
 }

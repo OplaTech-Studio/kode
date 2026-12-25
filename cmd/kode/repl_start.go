@@ -218,6 +218,7 @@ func (r *repl) openPrompts() {
 		Activity:     r.activity,
 		OnShellGrant: grants.grantShell,
 		Judge:        newAutoJudge(r.app).decide,
+		Mode:         func() string { return string(r.app.Authorizer.Mode()) },
 		Wait: func(ctx context.Context) time.Duration {
 			if !grants.authorizer(ctx).Unattended() {
 				return 0
