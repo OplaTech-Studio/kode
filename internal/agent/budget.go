@@ -278,8 +278,10 @@ func (b *BudgetTracker) maybeMaintain(
 		for i, m := range out {
 			cloned[i] = cloneMessage(m)
 		}
-		if idx := lastIndexOfRole(cloned, llm.RoleUser); idx >= 0 {
-			cloned[idx].Content += "\n\n" + preCompactBlocked + reason
+		// The last message is the only one that no request has sent yet: a change
+		// before it would cost the prompt cache from there on.
+		if last := len(cloned) - 1; last >= 0 && cloned[last].Role != llm.RoleAssistant {
+			cloned[last].Content += "\n\n" + preCompactBlocked + reason
 		}
 		out = cloned
 	} else if why != "" {
