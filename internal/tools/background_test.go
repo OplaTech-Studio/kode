@@ -204,13 +204,19 @@ func TestBackgroundLifecycleIncrementalOutputRegexFilterAndNaturalExit(t *testin
 		t.Errorf("expected exited status with code 3 in bash_output:\n%s", filtered.Content)
 	}
 
-	// Subsequent poll has no new output because the cursor advanced past the exited stream.
-	again, err := reg.Execute(ctx, "bash_output", mustJSON(t, map[string]any{"id": "bg_1"}))
-	if err != nil || again.IsError {
-		t.Fatalf("second bash_output failed: out=%+v err=%v", again, err)
-	}
-	if strings.Contains(again.Content, "ERROR connection reset") || !strings.Contains(again.Content, "(no new output)") {
-		t.Errorf("expected cursor to advance with no duplicate output, got:\n%s", again.Content)
+	// A filter gives a line once. What it left out is new to a call without it,
+	// which gives everything once.
+	for _, tc := range []struct{ filter, want string }{
+		{"^(WARN|ERROR)\\b", "(no new output)"}, {"^BOOT", "BOOT ready"}, {"", "DEBUG healthcheck"}, {"", "(no new output)"}, {"^BOOT", "(no new output)"},
+	} {
+		args := map[string]any{"id": "bg_1"}
+		if tc.filter != "" {
+			args["filter"] = tc.filter
+		}
+		again, err := reg.Execute(ctx, "bash_output", mustJSON(t, args))
+		if err != nil || again.IsError || !strings.Contains(again.Content, tc.want) {
+			t.Errorf("filter %q: want %q, got %+v, %v", tc.filter, tc.want, again, err)
+		}
 	}
 }
 

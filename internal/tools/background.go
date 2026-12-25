@@ -62,6 +62,9 @@ type backgroundEntry struct {
 
 	readMu sync.Mutex
 	cursor int64
+	// matched is how far each filter has got beyond cursor. What it left out is
+	// still new to a call without it: that may say why a process failed.
+	matched map[string]int64
 }
 
 func (e *backgroundEntry) markEnded(now time.Time) {
@@ -358,6 +361,9 @@ func (m *backgroundManager) await(ctx context.Context, id string, filter *regexp
 	// for the same process reads some of it meanwhile.
 	e.readMu.Lock()
 	from := e.cursor
+	if filter != nil {
+		from = max(from, e.matched[filter.String()])
+	}
 	e.readMu.Unlock()
 	timeUp := time.NewTimer(wait)
 	defer timeUp.Stop()
@@ -391,9 +397,8 @@ type incrementalRead struct {
 	matchedLines int
 }
 
-// read returns what the process printed since from, and moves the cursor past it.
-// Output in which no line matches filter stays unread: it may say why the line
-// that was waited for did not come.
+// read returns what the process printed since from, and moves the cursor past
+// it, or with a filter only that of the filter.
 func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRead {
 	st := e.proc.State()
 	data, nextCursor, dropped := e.proc.ReadSince(from)
@@ -450,7 +455,12 @@ func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRea
 		}
 	}
 	if len(kept) > 0 {
-		e.advance(nextCursor)
+		e.readMu.Lock()
+		if e.matched == nil {
+			e.matched = map[string]int64{}
+		}
+		e.matched[filter.String()] = max(e.matched[filter.String()], nextCursor)
+		e.readMu.Unlock()
 	}
 	return incrementalRead{
 		state:        st,
