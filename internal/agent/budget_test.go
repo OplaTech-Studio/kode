@@ -897,6 +897,12 @@ func TestEstimateCountsProviderState(t *testing.T) {
 	if got, want := estimate(4000, 400), estimate(4000, 0); got != want {
 		t.Errorf("with more reasoning than state: %d tokens, want %d", got, want)
 	}
+	// Without a state nobody gets the reasoning back.
+	thought := llm.Message{Role: llm.RoleAssistant, Content: "done", ReasoningContent: strings.Repeat("r", 4000)}
+	spoken := llm.Message{Role: llm.RoleAssistant, Content: "done"}
+	if got, want := agent.EstimateMessagesTokens([]llm.Message{thought}), agent.EstimateMessagesTokens([]llm.Message{spoken}); got != want {
+		t.Errorf("reasoning that is not sent: %d tokens, want %d", got, want)
+	}
 }
 
 // What the provider says about the length counts more than what kode counted.

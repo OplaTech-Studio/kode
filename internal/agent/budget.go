@@ -665,12 +665,15 @@ func renderTranscriptForCompaction(messages []llm.Message, maxBytes int) string 
 const imageTokenEstimate = 1600
 
 // EstimateMessagesTokens estimates prompt tokens across messages (~4 bytes/token + framing).
+// Reasoning counts only in the form that its provider wants back. Most get none
+// of it, and a long conversation that was opened again was summarized for the
+// size of thoughts that nobody is sent. Where they are, the first answer tells.
 func EstimateMessagesTokens(messages []llm.Message) int {
 	total := 0
 	for _, m := range messages {
-		reasoning := len(m.ReasoningContent)
+		reasoning := 0
 		if m.State != nil {
-			reasoning = max(reasoning, len(m.State.Data)) // the same in the provider's form
+			reasoning = max(len(m.ReasoningContent), len(m.State.Data))
 		}
 		bytesCount := len(m.Content) + reasoning + len(m.ToolCallID)
 		for _, tc := range m.ToolCalls {
