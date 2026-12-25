@@ -185,7 +185,10 @@ func (c *pageCall) openWindow(done, summary string) (out tools.CallOutput, opene
 	if sends {
 		return refusal(done+", but the page sends that form to a new window, which kode does not open; nothing was sent", "new window refused"), true, nil
 	}
-	address, err := c.m.mayOpen(c.ctx, c.ac, c.tool, wanted, "")
+	address, err := c.m.validateTargetURL(c.ctx, wanted) // which the page chose
+	if err == nil {
+		address, err = c.m.mayOpen(c.ctx, c.ac, c.tool, wanted, "")
+	}
 	if err == nil {
 		out, err = c.m.openBeside(c.ctx, c.ac, c.tool, c.cdp, address)
 	} else {

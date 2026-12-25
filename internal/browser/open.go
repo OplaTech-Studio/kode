@@ -58,11 +58,17 @@ func (m *Manager) Open(ctx context.Context, ac tools.AgentContext, rawURL string
 
 // mayOpen checks an address and asks for its domain if that takes asking.
 func (m *Manager) mayOpen(ctx context.Context, ac tools.AgentContext, toolName, rawURL, hookAsk string) (*url.URL, error) {
-	address, err := m.validateTargetURL(ctx, rawURL)
+	address, err := m.validateOpenURL(ctx, rawURL)
 	if err != nil {
 		return nil, err
 	}
-	return address, m.authorizeDomain(ctx, ac, toolName, address, false, true, hookAsk)
+	if err := m.authorizeDomain(ctx, ac, toolName, address, false, true, hookAsk); err != nil {
+		return nil, err
+	}
+	if key := m.localPort(address.Hostname(), portOf(address)); key != "" {
+		m.approve(key)
+	}
+	return address, nil
 }
 
 // openBeside opens a page in a tab of its own, which goes away again when that

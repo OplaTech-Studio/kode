@@ -70,7 +70,7 @@ func (*openTool) Spec() llm.ToolSpec {
   "properties": {
     "url": {
       "type": "string",
-      "description": "Absolute HTTPS URL to open (HTTP is allowed only for loopback targets when allow_private is enabled)."
+      "description": "Absolute HTTPS URL to open; HTTP only on this machine, such as http://127.0.0.1:8080."
     },
     "new_tab": {"type": "boolean", "description": "Keep the current page open and use a new tab."}
   },

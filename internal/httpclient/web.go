@@ -462,10 +462,16 @@ func (c *WebClient) guardedDialContext(ctx context.Context, network, addr string
 		return nil, fmt.Errorf("split host/port: %w", err)
 	}
 	st, _ := ctx.Value(webReqCtxKey{}).(*webReqState)
-	if st == nil {
+	direct := st == nil // DialGuarded, not a request of Fetch
+	if direct {
 		st = &webReqState{pinned: make(map[string]pinnedEntry, 1)}
 	}
 	forbidLoopback := !st.firstWasLoopback && !c.loopbackPermitted()
+	if direct && !c.allowPrivate {
+		// As in CheckURL: AllowLoopback is for an address that says it is this
+		// machine, not for any name that resolves here.
+		forbidLoopback = forbidLoopback || !isSyntacticLoopbackHost(host)
+	}
 	pinned, err := c.pinAndCheckHost(ctx, st, host, false, forbidLoopback)
 	if err != nil {
 		return nil, err

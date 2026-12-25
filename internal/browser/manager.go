@@ -266,11 +266,10 @@ func (m *Manager) ensureStarted(ctx context.Context) (*cdpClient, *tab, error) {
 		return nil, nil, fmt.Errorf("chmod browser temp dir: %w", err)
 	}
 
-	allowPriv := m.opts.Config.Web.AllowPrivate
 	proxy, err := startEgressProxy(ctx, httpclient.NewWebClient(httpclient.WebOptions{
 		Timeout:       proxyDialTimeout,
-		AllowLoopback: allowPriv,
-		AllowPrivate:  allowPriv,
+		AllowLoopback: true, // but see proxyAllow
+		AllowPrivate:  m.opts.Config.Web.AllowPrivate,
 		LookupAddr:    m.opts.LookupAddr,
 		DialContext:   m.opts.DialContext,
 	}), m.proxyAllow, m.proxyBlocked)

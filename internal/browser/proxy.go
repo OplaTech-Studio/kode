@@ -33,7 +33,7 @@ const (
 type egressProxy struct {
 	ln        net.Listener
 	dialer    *httpclient.WebClient
-	allow     func(host string) error
+	allow     func(addr string) error
 	onBlocked func(host string, err error)
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -47,7 +47,7 @@ type egressProxy struct {
 
 // startEgressProxy listens on a random loopback port. The proxy outlives the
 // tool call that starts it, so only ctx's values are kept, not its deadline.
-func startEgressProxy(ctx context.Context, dialer *httpclient.WebClient, allow func(host string) error, onBlocked func(host string, err error)) (*egressProxy, error) {
+func startEgressProxy(ctx context.Context, dialer *httpclient.WebClient, allow func(addr string) error, onBlocked func(host string, err error)) (*egressProxy, error) {
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -207,7 +207,7 @@ func (p *egressProxy) handle(client net.Conn) {
 
 // dial applies the domain policy, then the SSRF guard with a pinned address.
 func (p *egressProxy) dial(host, addr string) (net.Conn, error) {
-	if err := p.allow(host); err != nil {
+	if err := p.allow(addr); err != nil {
 		p.blocked(host, err)
 		return nil, err
 	}
@@ -288,8 +288,7 @@ func (p *egressProxy) tunnel(client net.Conn, br *bufio.Reader, req *http.Reques
 }
 
 // forward relays one plain-HTTP request. Like web_fetch, plain HTTP is
-// limited to loopback targets (reachable only when allow_private is set; the
-// guarded dialer enforces that).
+// limited to loopback targets, of which allow has the last word.
 func (p *egressProxy) forward(client net.Conn, req *http.Request) {
 	u := req.URL
 	if u == nil || !strings.EqualFold(u.Scheme, "http") || u.Host == "" || u.User != nil {

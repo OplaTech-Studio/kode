@@ -1,9 +1,11 @@
 package browser
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 
@@ -70,16 +72,51 @@ func hasForbiddenSchemePrefix(rawURL string) bool {
 	return false
 }
 
+// validateTargetURL checks an address that a page goes to or asks for.
 func (m *Manager) validateTargetURL(ctx context.Context, rawURL string) (*url.URL, error) {
-	allowPriv := m.opts.Config.Web.AllowPrivate
-	return httpclient.ValidateWebTargetURL(ctx, rawURL, allowPriv, allowPriv, m.opts.LookupAddr)
+	target, err := m.validateOpenURL(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return target, m.localRefused(target.Hostname(), portOf(target))
+}
+
+// validateOpenURL checks an address given to browser_open. It may be one of this
+// machine, where the server of the project at work runs: that is asked for.
+func (m *Manager) validateOpenURL(ctx context.Context, rawURL string) (*url.URL, error) {
+	return httpclient.ValidateWebTargetURL(ctx, rawURL, true, m.opts.Config.Web.AllowPrivate, m.opts.LookupAddr)
+}
+
+func portOf(u *url.URL) string {
+	if u.Port() == "" && u.Scheme == "http" {
+		return "80"
+	}
+	return cmp.Or(u.Port(), "443")
+}
+
+// localPort names a port of this machine, which is what one approval covers
+// there: the page at work is no reason to reach the database beside it. It is ""
+// for any other address, and with web.allow_private, which opens them all.
+func (m *Manager) localPort(host, port string) string {
+	if m.opts.Config.Web.AllowPrivate || !httpclient.IsLoopbackHost(host) {
+		return ""
+	}
+	return "localhost:" + port
+}
+
+// localRefused keeps pages from the servers of this machine but those that
+// browser_open was let to. A page cannot have the user asked for another.
+func (m *Manager) localRefused(host, port string) error {
+	if key := m.localPort(host, port); key != "" && !m.sessionApproved(key) {
+		return fmt.Errorf("%w: loopback target %s is refused to pages until browser_open opens it", httpclient.ErrDisallowedAddress, net.JoinHostPort(host, port))
+	}
+	return nil
 }
 
 // refusedAddress says why an address may not be opened, whatever the user would
 // answer, or nil. It looks nothing up, so no request leaves for a denied domain.
 func (m *Manager) refusedAddress(ac tools.AgentContext, toolName, rawURL string) error {
-	allowPriv := m.opts.Config.Web.AllowPrivate
-	target, err := httpclient.ParseWebTargetURL(rawURL, allowPriv, allowPriv)
+	target, err := httpclient.ParseWebTargetURL(rawURL, true, m.opts.Config.Web.AllowPrivate)
 	if err != nil {
 		return err
 	}
@@ -123,7 +160,8 @@ func (m *Manager) authorizeDomain(
 	if err != nil {
 		return err
 	}
-	if dec == agent.DecisionAsk && m.sessionApproved(domain) {
+	covered := cmp.Or(m.localPort(target.Hostname(), portOf(target)), domain)
+	if dec == agent.DecisionAsk && m.sessionApproved(covered) {
 		// One approval covers the page's later requests to the same domain
 		// until browser_close, instead of a prompt per subresource.
 		dec = agent.DecisionAllow
@@ -188,13 +226,17 @@ func (m *Manager) authorizeDomain(
 	if res.Choice == ui.ChoicePersist && policyAsks && ac.Authorizer.CanPersistDomain() {
 		_ = ac.Authorizer.PersistWebDomain(domain)
 	}
+	m.approve(covered)
+	return nil
+}
+
+func (m *Manager) approve(covered string) {
 	m.stateMu.Lock()
+	defer m.stateMu.Unlock()
 	if m.approved == nil {
 		m.approved = make(map[string]bool)
 	}
-	m.approved[domain] = true
-	m.stateMu.Unlock()
-	return nil
+	m.approved[covered] = true
 }
 
 // confirmHookAsk asks about a PreToolUse hook's "ask" for a click that no
@@ -209,11 +251,15 @@ func (m *Manager) confirmHookAsk(ctx context.Context, ref, hookAsk string) (*too
 	return tools.ConfirmHookAsk(ctx, confirmer, notify, "browser_click", "browser_click "+ref, hookAsk)
 }
 
-// proxyAllow is the egress proxy's domain check. It cannot prompt (no tool
+// proxyAllow is the egress proxy's check of a host:port. It cannot prompt (no tool
 // call owns a WebSocket or worker connection), so it admits a domain only
 // when the rules allow it or the user approved it earlier in this browser
 // session; deny rules and plan mode always refuse.
-func (m *Manager) proxyAllow(host string) error {
+func (m *Manager) proxyAllow(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return &policyDeniedError{reason: err.Error()}
+	}
 	auth := m.opts.Authorizer
 	if auth == nil {
 		return &policyDeniedError{reason: "permission authorizer is not configured"}
@@ -226,13 +272,13 @@ func (m *Manager) proxyAllow(host string) error {
 		return &policyDeniedError{reason: err.Error()}
 	}
 	dec, reason := auth.EvaluateDomain(domain)
-	switch dec {
-	case agent.DecisionAllow:
-		return nil
-	case agent.DecisionDeny:
+	if dec == agent.DecisionDeny {
 		return &policyDeniedError{reason: reason}
 	}
-	if m.sessionApproved(domain) {
+	if err := m.localRefused(host, port); err != nil {
+		return err
+	}
+	if dec == agent.DecisionAllow || m.sessionApproved(cmp.Or(m.localPort(host, port), domain)) {
 		return nil
 	}
 	return &approvalRequiredError{domain: domain, reason: reason}

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -80,6 +81,72 @@ func (h *browserHarness) dialedSnapshot() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.dialed)
+}
+
+// The page at work runs on this machine. One answer opens its port, and no page
+// gets to another or has the user asked for it.
+func TestRedTeamBrowserReachesOnlyTheLocalPortThatWasOpened(t *testing.T) {
+	t.Parallel()
+	approver := &testWebApprover{canAnswer: true, decide: func(req ui.WebPrompt) ui.ApprovalResult {
+		return ui.ApprovalResult{Approved: strings.Contains(req.URL, ":8080")}
+	}}
+	h := newBrowserHarness(t, []string{"approved.example", "looprebind.approved.example"}, nil, false, approver)
+	open := func(url string) tools.CallOutput {
+		t.Helper()
+		out, err := h.reg.Execute(context.Background(), "browser_open", mustRawJSON(t, map[string]any{"url": url}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	asked := func(want int) {
+		t.Helper()
+		approver.mu.Lock()
+		defer approver.mu.Unlock()
+		if len(approver.prompts) != want {
+			t.Fatalf("the user was asked %d times, want %d: %+v", len(approver.prompts), want, approver.prompts)
+		}
+	}
+
+	h.cdp.mu.Lock()
+	h.cdp.openFetchChain = []fakeFetchStep{{URL: "http://127.0.0.1:8080/api", ResourceType: "XHR"}, {URL: "http://localhost:6379/", ResourceType: "XHR"}}
+	h.cdp.mu.Unlock()
+	proxyAddr := startProxiedBrowser(t, h)
+	h.cdp.mu.Lock()
+	refused := len(h.cdp.failedRequests)
+	h.cdp.mu.Unlock()
+	if refused != 2 {
+		t.Fatalf("a public page had %d of its 2 requests to this machine refused", refused)
+	}
+	asked(0)
+
+	if out := open("http://127.0.0.1:8080/"); out.IsError {
+		t.Fatalf("the page at work: %+v", out)
+	}
+	h.cdp.mu.Lock()
+	refused = len(h.cdp.failedRequests) - refused
+	h.cdp.mu.Unlock()
+	if refused != 1 {
+		t.Errorf("%d requests of the page at work were refused, want that for another port", refused)
+	}
+	asked(1)
+	open("http://localhost:8080/next")
+	asked(1)
+	if out := open("http://127.0.0.1:9090/"); !out.IsError {
+		t.Error("another port was opened although the user said no")
+	}
+	asked(2)
+
+	for target, want := range map[string]bool{
+		"127.0.0.1:8080": true, "localhost:8080": true, "127.0.0.1:6379": false, "127.0.0.1:9090": false,
+		"looprebind.approved.example:8080": false,
+	} {
+		before := len(h.dialedSnapshot())
+		code, _, _ := proxyRoundTrip(t, proxyAddr, connectReq(target))
+		if got := code == http.StatusOK && len(h.dialedSnapshot()) > before; got != want {
+			t.Errorf("%s reached = %v, want %v", target, got, want)
+		}
+	}
 }
 
 func TestRedTeamBrowserEgressProxyEnforcesSSRFRebindingAndDomainPolicy(t *testing.T) {
