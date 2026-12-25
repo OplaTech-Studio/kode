@@ -38,8 +38,8 @@ func newFullscreenRig(t *testing.T, cols, rows int) *fullscreenRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		cancel() // first: a question that a failed test left open has the input
 		_ = ed.SetFullscreen(ctx, false)
-		cancel()
 		_ = pw.Close()
 	})
 	return &fullscreenRig{ed: ed, p: NewPrompter(PrompterOptions{Editor: ed, Out: scr, Styles: NewStyles(true)}), scr: scr, buf: buf, tty: tty, in: pw, ctx: ctx}

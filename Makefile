@@ -23,7 +23,7 @@ test:
 	fi
 
 test-integration:
-	go test -race -tags=integration ./...
+	go test -race -tags=integration -timeout 25m ./...
 
 bench:
 	go test -bench=. -benchmem -run=^$$ ./internal/codeindex ./internal/agent

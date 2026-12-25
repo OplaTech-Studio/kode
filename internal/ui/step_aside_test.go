@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -25,13 +24,17 @@ func TestAQuestionTakesThePlaceOfTheWaitingPrompt(t *testing.T) {
 	for range 2 {
 		r.waitText(t, "Do you want to proceed?")
 		r.typeKeys(t, "y")
+		var approved bool
 		select {
-		case approved := <-answers:
-			if !approved {
-				t.Error("the answer did not count")
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("no answer; screen:\n%s", strings.Join(frame(r.scr, r.buf), "\n"))
+		case approved = <-answers:
+		case <-time.After(time.Second):
+			// The key came between the question's first frame and its first read.
+			r.waitText(t, "typed too early")
+			r.typeKeys(t, "y")
+			approved = <-answers
+		}
+		if !approved {
+			t.Error("the answer did not count")
 		}
 	}
 	r.waitText(t, "> half a mess")
