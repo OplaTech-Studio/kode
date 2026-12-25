@@ -474,3 +474,18 @@ func TestACompactedTurnTakesNoTurnsWithIt(t *testing.T) {
 		}
 	}
 }
+
+// Else the turns after it have the numbers, and get the files, of others.
+func TestTheFeedbackOfAStopHookIsNoTurn(t *testing.T) {
+	t.Parallel()
+	hist := []llm.Message{
+		{Role: llm.RoleUser, Content: "write it"}, {Role: llm.RoleAssistant, Content: "written"},
+		{Role: llm.RoleUser, Content: "[hook blocked stop; address the feedback below before finishing]\nrun the tests"},
+		{Role: llm.RoleAssistant, Content: "they pass"},
+		{Role: llm.RoleUser, Content: "commit it"}, {Role: llm.RoleAssistant, Content: "done"},
+	}
+	turns := extractHistoryTurns(hist)
+	if len(turns) != 2 || turns[0].prompt != "write it" || turns[1].prompt != "commit it" || turns[1].historyIdx != 4 {
+		t.Errorf("%+v", turns)
+	}
+}

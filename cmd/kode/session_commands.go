@@ -90,11 +90,8 @@ func (u *rewindUI) fork(ctx context.Context, arg string) (string, error) {
 			items = append(items, ui.PickItem{Detail: fmt.Sprintf("before #%d", t.turn), Label: t.prompt})
 		}
 		idx, ok, err := u.prompter.Pick(ctx, "Fork the conversation", items)
-		if cancelledRewind(err) || err == nil && !ok {
-			return "cancelled", nil
-		}
-		if err != nil {
-			return "", err
+		if err != nil || !ok {
+			return leaveRewind(err)
 		}
 		if idx > 0 {
 			before = &turns[idx-1]

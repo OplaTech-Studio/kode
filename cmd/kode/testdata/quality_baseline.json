@@ -271,7 +271,7 @@
     {
       "rule": "cognitive",
       "key": "cmd/kode:rewindUI.command",
-      "value": 37,
+      "value": 33,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

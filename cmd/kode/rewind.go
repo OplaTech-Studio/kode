@@ -85,11 +85,8 @@ func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) 
 			summaries[i] = t.summary()
 		}
 		picked, ok, err := u.prompter.PickRewindTurn(ctx, summaries)
-		if cancelledRewind(err) || !ok {
-			return "cancelled", nil
-		}
-		if err != nil {
-			return "", err
+		if err != nil || !ok {
+			return leaveRewind(err)
 		}
 		chosenTurn = picked
 	}
@@ -112,11 +109,8 @@ func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) 
 	}
 
 	mode, err := u.prompter.PickRewindMode(ctx, selected.summary(), turnsRemoved, len(plan.Files))
-	if cancelledRewind(err) || mode == ui.RewindCancel {
-		return "cancelled", nil
-	}
-	if err != nil {
-		return "", err
+	if err != nil || mode == ui.RewindCancel {
+		return leaveRewind(err)
 	}
 
 	if !selected.hasConversation {
@@ -154,11 +148,8 @@ func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) 
 		TurnsRemoved: turnsRemoved,
 		Files:        fileSummaries,
 	})
-	if cancelledRewind(err) || !confirmed {
-		return "cancelled", nil
-	}
-	if err != nil {
-		return "", err
+	if err != nil || !confirmed {
+		return leaveRewind(err)
 	}
 
 	return u.applyRewind(ctx, selected, mode, plan)
@@ -330,14 +321,10 @@ const sessionCompactionPrefix = "[Session Compaction Checkpoint]"
 func extractHistoryTurns(hist []llm.Message) []historyTurn {
 	var out []historyTurn
 	for i, m := range hist {
-		if m.Role != llm.RoleUser {
+		if !agent.OpensTurn(hist, i) {
 			continue
 		}
 		if i == 0 && strings.HasPrefix(m.Content, sessionCompactionPrefix) {
-			continue
-		}
-		// Mid-turn TakeUserMessages injections immediately follow a RoleTool message.
-		if i > 0 && hist[i-1].Role == llm.RoleTool {
 			continue
 		}
 		// Trailing unsent AddUserContext (such as "!" bash mode before the next prompt) has no reply yet.
@@ -416,8 +403,12 @@ func reconstructTodosAt(hist []llm.Message, keep int, current []ui.TodoItem) []u
 	return current
 }
 
-func cancelledRewind(err error) bool {
-	return errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, context.Canceled)
+// leaveRewind tells a rewind that the user cancelled from one that failed.
+func leaveRewind(err error) (string, error) {
+	if err == nil || errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, context.Canceled) {
+		return "cancelled", nil
+	}
+	return "", err
 }
 
 func formatPlainRewindTurns(turns []rewindTurnEntry) string {

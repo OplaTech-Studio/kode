@@ -918,11 +918,11 @@ func takeImages(results []llm.Message) []llm.Image {
 	return images
 }
 
-// opensTurn reports whether history[i] is the message a user turn starts with.
+// OpensTurn reports whether history[i] is the message a user turn starts with.
 // The loop adds user messages inside a turn too: text sent mid-turn and tool
 // images follow a tool result, and Stop-hook feedback carries its header. A
 // finished or failed turn always ends on an assistant message.
-func opensTurn(history []llm.Message, i int) bool {
+func OpensTurn(history []llm.Message, i int) bool {
 	return history[i].Role == llm.RoleUser &&
 		(i == 0 || history[i-1].Role != llm.RoleTool) &&
 		!strings.HasPrefix(history[i].Content, stopFeedbackHeader)
@@ -931,7 +931,7 @@ func opensTurn(history []llm.Message, i int) bool {
 // currentTurnStart returns the index where the newest turn starts, or -1.
 func currentTurnStart(history []llm.Message) int {
 	for i := len(history) - 1; i >= 0; i-- {
-		if opensTurn(history, i) {
+		if OpensTurn(history, i) {
 			return i
 		}
 	}
@@ -983,7 +983,7 @@ func ageOutImages(history []llm.Message) int {
 			continue
 		}
 		newer := turns
-		if opensTurn(history, i) {
+		if OpensTurn(history, i) {
 			turns++
 		} else if len(history[i].Images) > 0 {
 			newer = max(newer, shots)
