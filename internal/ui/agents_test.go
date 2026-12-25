@@ -281,3 +281,28 @@ func TestOnlyTheLatestEndedSubagentsAreKept(t *testing.T) {
 		t.Errorf("a long conversation is not cut:\n%.200s", text)
 	}
 }
+
+func TestTheListShowsWhoWorksAndForHowLong(t *testing.T) {
+	t.Parallel()
+	a := NewActivity(NewRenderer(io.Discard, NewStyles(true)), false, nil)
+	now := time.Now()
+	a.now = func() time.Time { return now }
+	for _, name := range []string{"fresh", "rested", "busy"} {
+		a.SubagentStart(taskCall(0, name), name, "p", true)
+	}
+	call := ToolCall{Agent: "rested", Label: "read_file a.go", Step: 1, Count: 1}
+	a.Start(call)
+	now = now.Add(5 * time.Second)
+	a.Done(call, "", false)
+	a.SubagentIdle("fresh")
+	a.SubagentIdle("rested")
+	now = now.Add(40 * time.Minute)
+	var got []string
+	for _, r := range a.agentRows() {
+		got = append(got, r.name+": "+r.status)
+	}
+	want := []string{"busy: thinking for 40m 5s · 0 tool uses · 40m 5s", "fresh: idle", "rested: idle · 1 tool use · 5s"}
+	if !slices.Equal(got, want) {
+		t.Errorf("the list is %q, want %q", got, want)
+	}
+}

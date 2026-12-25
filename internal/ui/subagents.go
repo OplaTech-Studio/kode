@@ -101,10 +101,15 @@ func (a *Activity) blockLocked(run *subRun, k, cols int, now time.Time) []string
 
 // subTotals is "8 tool uses · 31.2k tokens · 1m 4s", or "+5 more tool uses
 // · …" when hidden calls are not listed above it; the tokens are left out
-// while unknown. A running sub-agent is timed up to now.
+// while unknown. A running sub-agent is timed up to now, and one that waits
+// until it last did something.
 func subTotals(run *subRun, now time.Time, hidden int) string {
 	end := run.ended
-	if end.IsZero() {
+	switch {
+	case !end.IsZero():
+	case run.idle:
+		end = run.moved
+	default:
 		end = now
 	}
 	uses := countOf(len(run.calls), "tool use", "tool uses")

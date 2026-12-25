@@ -305,7 +305,7 @@ type agentRow struct {
 }
 
 // agentRows lists the sub-agents that run and the latest that ended, in the
-// order they started.
+// order they started, and after them those that wait for something to do.
 func (a *Activity) agentRows() []agentRow {
 	a.runsMu.Lock()
 	defer a.runsMu.Unlock()
@@ -325,8 +325,24 @@ func (a *Activity) agentRows() []agentRow {
 		}
 		rows[i].doing, rows[i].idle, rows[i].background, rows[i].tokens = doing, run.idle, run.background, run.tokens
 		rows[i].since = a.now().Sub(run.moved)
-		rows[i].status = doing + " · " + subTotals(run, a.now(), 0)
+		status := doing
+		if rows[i].running && !run.idle && rows[i].since >= longWait {
+			status += " for " + formatDuration(rows[i].since)
+		}
+		if !run.idle || len(run.calls) > 0 {
+			status += " · " + subTotals(run, a.now(), 0)
+		}
+		rows[i].status = status
 	}
+	slices.SortStableFunc(rows, func(x, y agentRow) int {
+		switch {
+		case x.idle == y.idle:
+			return 0
+		case x.idle:
+			return 1
+		}
+		return -1
+	})
 	return rows
 }
 
