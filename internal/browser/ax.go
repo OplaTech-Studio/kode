@@ -340,7 +340,7 @@ func renderAXNodeLine(session string, n axNode, role, lowerRole string, depth in
 
 	for _, prop := range n.Properties {
 		switch prop.Name {
-		case "checked", "selected", "expanded", "disabled", "required", "level":
+		case "checked", "selected", "expanded", "disabled", "required", "level", "focused":
 			pv := ui.ClipOneLine(prop.Value.String(), 24)
 			if pv != "" && pv != "false" {
 				b.WriteString(" " + prop.Name + "=" + pv)

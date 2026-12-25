@@ -31,6 +31,7 @@ type pageCall struct {
 	target     *elementTarget
 	op         *activeBrowserOp
 	load       *loadWatch
+	keyed      bool // a key was pressed, which may move the focus
 }
 
 func (c *pageCall) call(method string, params map[string]any, out any) error {
@@ -163,7 +164,7 @@ func (c *pageCall) report(done, summary string) (tools.CallOutput, error) {
 		still = " (still loading)"
 	}
 	return tools.CallOutput{
-		Content: done + c.op.note() + "; the page is now" + still + ":\n" + untrustedPageBlock(address, title, ""),
+		Content: done + c.op.note() + "; the page is now" + still + ":\n" + untrustedPageBlock(address, title, c.focused()),
 		Summary: summary,
 	}, nil
 }

@@ -635,10 +635,14 @@ func TestIntegrationBrowserAct(t *testing.T) {
 	do("select", menu, "x", "not a select list")
 	do("hover", menu, "", `title="hovered"`)
 	do("press_key", field, "Escape", `title="escaped"`)
-	do("press_key", field, "Control+a", "Pressed")
+	do("press_key", field, "Control+a", `focus: input text "Field" value="old"`)
 	do("press_key", "", "Z", "Pressed")
 	if after := ib.run(t, "browser_snapshot", map[string]any{}).Content; !strings.Contains(after, `value="Z"`) {
 		t.Errorf("typing over the selected text left:\n%s", after)
+	}
+	do("press_key", "", "Tab", `focus: button "Work"`)
+	if after := ib.run(t, "browser_snapshot", map[string]any{}).Content; !strings.Contains(after, `button "Work" focused=true`) {
+		t.Errorf("the snapshot does not show the focus:\n%s", after)
 	}
 	do("scroll", findRefForLabel(t, snap, "button", "Inner"), "", "Scrolled down, now 80 of 8")
 	do("scroll", "", "bottom", "Scrolled bottom")

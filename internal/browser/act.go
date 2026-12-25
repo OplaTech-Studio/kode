@@ -287,7 +287,25 @@ func (c *pageCall) pressKey(target *elementTarget, value string) (string, error)
 			return "", err
 		}
 	}
+	c.keyed = true
 	return "Pressed the key", c.press(params)
+}
+
+// focused tells after a key where the focus is, or returns "". Without it an agent
+// that goes through a page by keyboard looks at a screenshot after every key.
+func (c *pageCall) focused() string {
+	if !c.keyed {
+		return ""
+	}
+	var at string
+	_ = c.js(nil, `function() {
+	const el = document.activeElement;
+	if (!el || el === document.body) { return "nothing has the focus"; }
+	const field = "value" in el && !/^(BUTTON|LI)$/.test(el.tagName), quote = (s) => JSON.stringify(s.trim().replace(/\s+/g, " ").slice(0, 80));
+	const label = el.getAttribute("aria-label") || (el.labels && el.labels[0] ? el.labels[0].textContent : "") || (field ? "" : el.textContent) || el.title || el.placeholder || el.name || el.id || "";
+	return "focus: " + el.tagName.toLowerCase() + (field && el.type ? " " + el.type : "") + " " + quote(label) + (field && el.type !== "password" && el.value ? " value=" + quote(el.value) : "");
+}`, "", &at)
+	return at
 }
 
 func (c *pageCall) press(params map[string]any) error {
