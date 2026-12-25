@@ -98,6 +98,7 @@ func tasksPrompt(st *state, m milestone) string {
 - owned_paths are the only files a worker can write: files, directories or simple globs, relative to the repository root. Include tests and new files.
 - Tasks that do not depend on each other run at the same time, up to %d, each in a copy that never gets the work of the others. So a task that calls, tests or runs what another one writes depends on it. Owned_paths of tasks that run at the same time must not overlap. Work on the same files is one task, or tasks that depend on each other.
 - explore is a question that an explorer answers for the worker before it starts. Leave it empty when you know enough.
+- The risks in the handoffs hold minor faults of earlier milestones, which nobody repairs unless you say so. Give the repair of each that a user could run into to the task that owns its file, or to a small task of its own when none does. Leave matters of taste.
 - Use as few tasks as make sense, at most %d. One is fine.`, st.spec().MaxParallel, maxTasks)
 	if !st.spec().AllowDependencies {
 		p.say("- Files that declare dependencies, such as go.mod or package.json, cannot be changed.")
