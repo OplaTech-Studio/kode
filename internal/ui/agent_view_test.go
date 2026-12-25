@@ -124,6 +124,7 @@ func openBoard(t *testing.T, cols, height int, edit func(o *AgentViewOptions), r
 	}
 	go func() { _, err := b.p.AgentView(b.ctx, opts); b.left <- err }()
 	b.waitScreen(t, "the view", shows("describe a task for a new session"))
+	b.waitPrompt(t)
 	return b
 }
 
@@ -267,7 +268,12 @@ func TestCtrlXAsksBeforeItRemoves(t *testing.T) {
 	if b.has("remove f1") || b.has("stop f1") {
 		t.Errorf("did %q", b.did)
 	}
-	b.typeKeys(t, "\x18\x18")
+	b.typeKeys(t, "\x18")
+	b.waitScreen(t, "the question again", shows("ctrl+x again takes flaky test off the list"))
+	if b.has("remove f1") {
+		t.Error("one ctrl+x removed it, after another key had taken the first one back")
+	}
+	b.typeKeys(t, "\x18")
 	b.waitDid(t, "remove f1")
 	b.waitScreen(t, "what happened", shows("removed f1"))
 }

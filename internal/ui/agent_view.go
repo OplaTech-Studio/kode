@@ -404,6 +404,9 @@ func (v *agentView) keyLocked(s *editSession, ev inputEvent) bool {
 		return false
 	}
 	v.notice = ""
+	if ev.kind != keyCtrlX {
+		v.armed = "" // only two in a row take a session off the list
+	}
 	if s.menuOpen() {
 		return false
 	}
