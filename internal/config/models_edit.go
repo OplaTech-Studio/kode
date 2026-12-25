@@ -219,7 +219,7 @@ func setModelFields(n *yaml.Node, spec ModelSpec, vision bool) {
 	setScalar(n, "provider", "!!str", provider)
 	setScalar(n, "model", "!!str", spec.Model)
 	setScalar(n, "context_window", "!!int", strconv.Itoa(spec.ContextWindow))
-	if p := spec.Pricing; p != (ModelPricing{}) {
+	if p := spec.Pricing; p != (ModelPricing{}) && p.Peak == nil { // or else kode knows it, and keeps it up to date
 		*mappingValue(n, "pricing", yaml.MappingNode) = *pricingNode(p)
 	} else {
 		removeKey(n, "pricing")

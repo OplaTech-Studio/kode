@@ -18,7 +18,7 @@ func TestProviderProtocols(t *testing.T) {
 	}{
 		{"none is openai", "{api_key_env: K}", "https://api.openai.com/v1", ""},
 		{"openai", "{protocol: openai}", "https://api.openai.com/v1", ""},
-		{"unknown", "{protocol: grpc}", "", `providers.default.protocol "grpc" must be one of [openai azure anthropic openai-responses gemini vertex bedrock]`},
+		{"unknown", "{protocol: grpc}", "", `providers.default.protocol "grpc" must be one of [openai azure anthropic openai-responses gemini vertex bedrock deepseek]`},
 		// The key of another vendor must not go to OpenAI because the URL is missing.
 		{"azure has no URL of its own", "{protocol: azure}", "", "providers.default.base_url is required"},
 		{"azure", "{protocol: azure, base_url: 'https://r.openai.azure.com', api_version: 2024-12-01-preview}", "https://r.openai.azure.com", ""},

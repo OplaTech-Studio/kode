@@ -377,6 +377,21 @@ Some models cost more for a long prompt. `long_prompt` has all rates of a reques
     pricing: { input_per_1m: 1, output_per_1m: 5, long_prompt: { above_tokens: 100000, input_per_1m: 2, output_per_1m: 10 } }
 ```
 
+For DeepSeek's own API, choose DeepSeek in `/setup` or `/provider`; kode also recognizes it by its address. It knows the context window and the prices of `deepseek-flash` and `deepseek-v4-pro`, also those of the peak hours (01:00-04:00 and 06:00-10:00 UTC from Monday to Friday, twice the price; kode does not know the Chinese public holidays, which have none), and what you set yourself comes first. `/effort` has the levels `none`, `low`, `high` and `max`, where `none` turns thinking off:
+
+```yaml
+providers:
+  default:
+    protocol: deepseek # implied by base_url: https://api.deepseek.com
+    api_key_env: "KODE_API_KEY"
+models:
+  main:
+    provider: default
+    model: deepseek-flash
+    context_window: 1000000
+    reasoning_effort: high
+```
+
 For Amazon Bedrock, set `protocol: bedrock` and a `region`:
 
 ```yaml

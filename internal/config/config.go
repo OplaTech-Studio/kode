@@ -162,7 +162,7 @@ type ModelSpec struct {
 
 // ReasoningEfforts are the reasoning_effort values kode sends. Those above high
 // are known to few models.
-var ReasoningEfforts = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+var ReasoningEfforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 // FindChoice returns the configured choice named model (any case).
 func (m ModelsConfig) FindChoice(model string) (ModelSpec, bool) {
@@ -215,6 +215,8 @@ type ModelPricing struct {
 	// LongPrompt has the rates of a request with a longer prompt, for a model
 	// that is priced by the length.
 	LongPrompt *LongPromptPricing `yaml:"long_prompt"`
+	// Peak is only in the prices that kode knows itself: see DeepSeekModel.
+	Peak *PeakPricing `yaml:"-"`
 }
 
 // LongPromptPricing replaces all rates once the prompt has more tokens than
@@ -224,8 +226,11 @@ type LongPromptPricing struct {
 	ModelPricing `yaml:",inline"`
 }
 
-// For returns the rates of a request with so many input tokens.
-func (p ModelPricing) For(inputTokens int) ModelPricing {
+// For returns the rates of a request with so many input tokens at that time.
+func (p ModelPricing) For(inputTokens int, at time.Time) ModelPricing {
+	if p.Peak != nil && p.Peak.covers(at) {
+		return p.Peak.ModelPricing
+	}
 	if p.LongPrompt != nil && inputTokens > p.LongPrompt.AboveTokens {
 		return p.LongPrompt.ModelPricing
 	}
@@ -944,6 +949,11 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 			p.APIKey = NewSecret(val)
 		}
 		cfg.Providers[name] = p
+	}
+	cfg.fillKnownModel(&cfg.Models.Main)
+	cfg.fillKnownModel(&cfg.Models.Fast)
+	for i := range cfg.Models.Choices {
+		cfg.fillKnownModel(&cfg.Models.Choices[i])
 	}
 	if val, ok := getEnv(cfg.Remote.APIKeyEnv); ok {
 		cfg.Remote.APIKey = NewSecret(val)

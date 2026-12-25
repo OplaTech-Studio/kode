@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 )
@@ -316,7 +317,7 @@ func CostUSD(spec config.ModelSpec, usage TokenUsage) float64 {
 	in := max(0, usage.InputTokens)
 	cached := min(max(0, usage.CachedInputTokens), in)
 	written := min(max(0, usage.CacheWriteTokens), in-cached)
-	p := spec.Pricing.For(in)
+	p := spec.Pricing.For(in, time.Now())
 	return (float64(in-cached-written)*p.InputPer1M +
 		float64(cached)*cmp.Or(p.CachedPer1M, p.InputPer1M) +
 		float64(written)*cmp.Or(p.CacheWritePer1M, p.InputPer1M) +
@@ -338,7 +339,7 @@ func (r *Router) RecordUsage(spec config.ModelSpec, usage TokenUsage) {
 	r.summary.CachedInputTokens += min(max(0, usage.CachedInputTokens), in)
 	r.summary.OutputTokens += max(0, usage.OutputTokens)
 
-	p := spec.Pricing.For(in)
+	p := spec.Pricing.For(in, time.Now())
 	if usage.costIsReported(spec.Pricing) || p.InputPer1M > 0 || p.CachedPer1M > 0 || p.OutputPer1M > 0 {
 		r.summary.TotalCostUSD += CostUSD(spec, usage)
 		r.summary.HasCostUSD = true

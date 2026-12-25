@@ -84,8 +84,8 @@ var providerPresets = []ProviderPreset{
 		BaseURL: "https://api.nano-gpt.com/api/v1", CacheMode: "none", ContextWindow: 128000,
 	},
 	{
-		Label: "DeepSeek", Description: "api.deepseek.com/v1 · DeepSeek, with an API key", Name: "deepseek",
-		BaseURL: "https://api.deepseek.com/v1", CacheMode: "none", Model: "deepseek-chat", ContextWindow: 64000,
+		Label: "DeepSeek", Description: "api.deepseek.com · DeepSeek's own API, with an API key", Name: "deepseek",
+		BaseURL: config.DeepSeekBaseURL, Protocol: config.ProtocolDeepSeek, CacheMode: "none", Model: "deepseek-flash", ContextWindow: 1_000_000,
 	},
 	{
 		Label: "Ollama (local)", Description: "localhost:11434/v1 · local model, no API key needed", Name: "ollama",

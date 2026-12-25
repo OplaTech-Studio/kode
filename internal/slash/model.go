@@ -490,7 +490,11 @@ func formatPrice(p config.ModelPricing) string {
 		return ""
 	}
 	rate := func(v float64) string { return "$" + strconv.FormatFloat(v, 'f', -1, 64) }
-	return rate(p.InputPer1M) + "/" + rate(p.OutputPer1M) + " per 1M"
+	text := rate(p.InputPer1M) + "/" + rate(p.OutputPer1M) + " per 1M"
+	if p.Peak != nil {
+		text += ", " + rate(p.Peak.InputPer1M) + "/" + rate(p.Peak.OutputPer1M) + " at peak hours"
+	}
+	return text
 }
 
 // modelLabel is "model (effort)", or the model alone without a level.

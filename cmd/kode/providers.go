@@ -22,6 +22,7 @@ type providerClient interface {
 var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) providerClient{
 	config.ProtocolOpenAI:    newOpenAIClient,
 	config.ProtocolAzure:     newOpenAIClient,
+	config.ProtocolDeepSeek:  newOpenAIClient,
 	config.ProtocolResponses: newResponsesClient,
 	config.ProtocolAnthropic: newAnthropicClient,
 	config.ProtocolGemini:    newGeminiClient,

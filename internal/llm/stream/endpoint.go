@@ -91,6 +91,9 @@ func Post(ctx context.Context, url, accept string, header http.Header, payload [
 	return req, nil
 }
 
+// takeNone are the protocols in which a model can be told not to reason.
+var takeNone = []string{config.ProtocolOpenAI, config.ProtocolAzure, config.ProtocolResponses, config.ProtocolDeepSeek}
+
 // Chat streams one answer. build makes the request of each attempt, and the
 // answer must have the media type it accepts. decode reads the stream into the
 // reply and returns nil only when it came to its proper end. A message has a
@@ -107,6 +110,9 @@ func (e *Endpoint) Chat(
 		return llm.ChatResponse{}, err
 	}
 	req.Messages = e.ownState(req.Messages, req.Model)
+	if req.ReasoningEffort == "none" && !slices.Contains(takeNone, e.Protocol) {
+		req.ReasoningEffort = "minimal" // the least the others know
+	}
 	var resp llm.ChatResponse
 	var reply *Reply
 	costly, attempts := 0, chatAttempts

@@ -32,7 +32,24 @@ func (c *Client) ListModels(ctx context.Context) ([]llm.ModelInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseModelList(data)
+	models, err := parseModelList(data)
+	if c.isDeepSeek() {
+		for i := range models {
+			addKnown(&models[i])
+		}
+	}
+	return models, err
+}
+
+// addKnown adds what DeepSeek does not say of its models.
+func addKnown(info *llm.ModelInfo) {
+	known, ok := config.DeepSeekModel(info.ID)
+	if !ok {
+		return
+	}
+	info.ContextWindow, info.Efforts = known.ContextWindow, known.Efforts
+	info.Pricing, info.HasPricing = known.Pricing, true
+	info.Vision, info.VisionKnown = known.Vision, true
 }
 
 // parseModelList reads an OpenAI-style {"data": [{"id": ...}, ...]} list.

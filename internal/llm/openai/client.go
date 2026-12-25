@@ -22,6 +22,10 @@ import (
 
 const maxEphemeralCacheHints = 4
 
+// outOfResources is the finish reason with which DeepSeek gives up an answer
+// that it has begun.
+const outOfResources = "insufficient_system_resource"
+
 // Options configures an OpenAI-compatible Client.
 type Options struct {
 	stream.Endpoint
@@ -52,6 +56,8 @@ func NewClient(opts Options) *Client {
 }
 
 func (c *Client) isAzure() bool { return c.endpoint.Protocol == config.ProtocolAzure }
+
+func (c *Client) isDeepSeek() bool { return c.endpoint.Protocol == config.ProtocolDeepSeek }
 
 // url is where path, such as /chat/completions, is for model. On Azure the
 // model is the name of a deployment. The v1 API takes it in the body, as OpenAI
@@ -131,6 +137,9 @@ func (chunk wireStreamChunk) addTo(reply *stream.Reply) error {
 		reply.Usage = &usage
 	}
 	for _, choice := range chunk.Choices {
+		if choice.FinishReason == outOfResources {
+			return reply.Fail(http.StatusServiceUnavailable, []byte("the provider ran out of resources in the middle of the answer"))
+		}
 		if choice.FinishReason != "" {
 			reply.FinishReason = choice.FinishReason
 		}
@@ -245,7 +254,7 @@ type wireToolCall struct {
 type wireMessage struct {
 	Role             llm.Role       `json:"role"`
 	Content          any            `json:"content,omitempty"`
-	ReasoningContent string         `json:"reasoning_content,omitempty"`
+	ReasoningContent *string        `json:"reasoning_content,omitempty"`
 	ToolCalls        []wireToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string         `json:"tool_call_id,omitempty"`
 }
@@ -277,7 +286,13 @@ type wireChatRequest struct {
 	// Sent only when the user chose a level, so providers without it never
 	// see an unknown field.
 	ReasoningEffort string              `json:"reasoning_effort,omitempty"`
+	Thinking        *wireThinking       `json:"thinking,omitempty"`
 	ResponseFormat  *wireResponseFormat `json:"response_format,omitempty"`
+}
+
+// wireThinking is how DeepSeek is told not to think.
+type wireThinking struct {
+	Type string `json:"type"`
 }
 
 type wireResponseFormat struct {
@@ -336,8 +351,10 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 		// All or nothing per provider: replaying reasoning only for the current
 		// tool loop would change an assistant message's bytes once the next user
 		// message arrives, and miss the prompt cache from there on.
-		if c.sendReasoning {
-			wm.ReasoningContent = m.ReasoningContent
+		// DeepSeek wants the field of every answer, also of one that another model
+		// gave and that has no reasoning.
+		if c.sendReasoning && (m.ReasoningContent != "" || c.isDeepSeek() && m.Role == llm.RoleAssistant) {
+			wm.ReasoningContent = &m.ReasoningContent
 		}
 		if len(m.ToolCalls) > 0 {
 			wm.ToolCalls = make([]wireToolCall, len(m.ToolCalls))
@@ -378,6 +395,12 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 		MaxTokens:       req.MaxTokens,
 		ReasoningEffort: req.ReasoningEffort,
 		ResponseFormat:  responseFormat(req.ResponseSchema),
+	}
+	if c.isDeepSeek() {
+		wireReq.ResponseFormat = nil // it has no format for a schema and refuses it
+		if req.ReasoningEffort == "none" {
+			wireReq.ReasoningEffort, wireReq.Thinking = "", &wireThinking{Type: "disabled"}
+		}
 	}
 	encoded, err := json.Marshal(wireReq)
 	if err != nil {

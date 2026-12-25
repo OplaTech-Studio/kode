@@ -22,6 +22,7 @@ const (
 	ProtocolGemini    = "gemini"
 	ProtocolVertex    = "vertex"
 	ProtocolBedrock   = "bedrock"
+	ProtocolDeepSeek  = "deepseek" // chat completions as DeepSeek itself wants them
 )
 
 // SignInChatGPT is the sign_in of a provider that uses the user's ChatGPT plan.
@@ -41,7 +42,7 @@ const (
 
 var (
 	Protocols = []string{
-		ProtocolOpenAI, ProtocolAzure, ProtocolAnthropic, ProtocolResponses, ProtocolGemini, ProtocolVertex, ProtocolBedrock,
+		ProtocolOpenAI, ProtocolAzure, ProtocolAnthropic, ProtocolResponses, ProtocolGemini, ProtocolVertex, ProtocolBedrock, ProtocolDeepSeek,
 	}
 	validCacheModes    = []string{"none", "ephemeral_blocks"}
 	validSendReasoning = []string{"never", "always"}
@@ -77,9 +78,9 @@ type ProviderConfig struct {
 	IdleTimeout Duration `yaml:"idle_timeout"`
 	// SendReasoning is "never" (default) or "always": whether reasoning_content
 	// is sent back on assistant messages. Never is safe for providers that
-	// reject it in input (DeepSeek in some modes); thinking models that need
-	// it within a tool loop (Kimi, Qwen3-Thinking) take always. A fixed choice
-	// keeps every sent message byte-stable for the prompt cache.
+	// reject it in input; thinking models that need it within a tool loop (Kimi,
+	// Qwen3-Thinking) take always, which is the default for ProtocolDeepSeek. A
+	// fixed choice keeps every sent message byte-stable for the prompt cache.
 	SendReasoning string `yaml:"send_reasoning"`
 	APIKey        Secret `yaml:"-"`
 	// KeyFromEnv is set when APIKey came from the process environment rather
@@ -123,17 +124,20 @@ func (p ProviderConfig) Secrets() []Secret {
 // URL is that of base's protocol, so another protocol does not get it: its key
 // would go to a host that never issued it.
 func mergeProvider(base, over ProviderConfig) ProviderConfig {
+	if over.Protocol == "" && isDeepSeek(over.BaseURL) {
+		over.Protocol = ProtocolDeepSeek
+	}
 	over.Protocol = cmp.Or(over.Protocol, base.Protocol)
 	if over.Protocol == base.Protocol {
 		over.BaseURL = cmp.Or(over.BaseURL, base.BaseURL)
 		over.CacheMode = cmp.Or(over.CacheMode, base.CacheMode)
+		over.SendReasoning = cmp.Or(over.SendReasoning, base.SendReasoning)
 	}
 	if over.SignIn == "" && (over.Protocol != ProtocolBedrock || base.Protocol == ProtocolBedrock) { // AWS has its own names
 		over.APIKeyEnv = cmp.Or(over.APIKeyEnv, base.APIKeyEnv)
 	}
 	over.Timeout = cmp.Or(over.Timeout, base.Timeout)
 	over.IdleTimeout = cmp.Or(over.IdleTimeout, base.IdleTimeout)
-	over.SendReasoning = cmp.Or(over.SendReasoning, base.SendReasoning)
 	return over
 }
 
@@ -143,6 +147,9 @@ func isOpenRouter(baseURL string) bool {
 }
 
 func (p ProviderConfig) withDefaults() ProviderConfig {
+	if p.Protocol == "" && isDeepSeek(p.BaseURL) {
+		p.Protocol = ProtocolDeepSeek
+	}
 	p.Protocol = cmp.Or(p.Protocol, ProtocolOpenAI)
 	p.BaseURL = cmp.Or(p.BaseURL, p.defaultBaseURL())
 	if p.Protocol == ProtocolBedrock {
@@ -156,6 +163,10 @@ func (p ProviderConfig) withDefaults() ProviderConfig {
 	p.CacheMode = cmp.Or(p.CacheMode, "none")
 	p.Timeout = cmp.Or(p.Timeout, defaultProviderTimeout)
 	p.IdleTimeout = cmp.Or(p.IdleTimeout, defaultIdleTimeout)
+	if p.Protocol == ProtocolDeepSeek {
+		// With tools it answers 400 to a history that lacks what a model thought.
+		p.SendReasoning = cmp.Or(p.SendReasoning, "always")
+	}
 	p.SendReasoning = cmp.Or(p.SendReasoning, "never")
 	if p.Protocol == ProtocolVertex {
 		p.APIKeyEnv = "" // the default provider has the variable of another vendor's key
@@ -225,6 +236,8 @@ func (p ProviderConfig) defaultBaseURL() string {
 		return OpenAIBaseURL
 	case ProtocolGemini:
 		return "https://generativelanguage.googleapis.com"
+	case ProtocolDeepSeek:
+		return DeepSeekBaseURL
 	case ProtocolVertex:
 		switch p.Location {
 		case "global":

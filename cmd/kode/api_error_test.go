@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 func TestREPLShowsARetiredModelErrorOnOneLineWithAModelHint(t *testing.T) {
@@ -57,6 +60,10 @@ func TestREPLShowsARetiredModelErrorOnOneLineWithAModelHint(t *testing.T) {
 
 func TestModelErrorHintIsEmptyForOtherErrors(t *testing.T) {
 	t.Parallel()
+	broke := llm.NewAPIError(&httpclient.StatusError{StatusCode: http.StatusPaymentRequired, Body: `{"error":{"message":"Insufficient Balance"}}`}, "deepseek-flash")
+	if hint := modelErrorHint(broke); !strings.Contains(hint, "no credit left") {
+		t.Errorf("without credit the hint is %q", hint)
+	}
 	if hint := modelErrorHint(context.Canceled); hint != "" {
 		t.Fatalf("hint for a non-API error = %q, want none", hint)
 	}

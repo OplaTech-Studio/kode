@@ -739,10 +739,14 @@ func firstLineSummary(content string, maxRunes int) string {
 	return ""
 }
 
-// modelErrorHint points at /model when the provider rejected the model
-// itself (unknown or retired), and is "" for every other error.
+// modelErrorHint says what to do when the account has no credit, or when the
+// provider rejected the model itself (unknown or retired), and is "" for every
+// other error.
 func modelErrorHint(err error) string {
 	apiErr, ok := errors.AsType[*llm.APIError](err)
+	if ok && apiErr.StatusCode == http.StatusPaymentRequired {
+		return "the account at the provider has no credit left — top it up there, or pick another model with /model"
+	}
 	if !ok || !apiErr.ModelUnavailable {
 		return ""
 	}
