@@ -7,6 +7,18 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/memory"
 )
 
+func TestACountOfTokensIsNoSecret(t *testing.T) {
+	t.Parallel()
+	for in, kept := range map[string]bool{
+		"sessions.input_tokens = 100. The process crashed": true, "max_tokens=4096": true, "max_tokens =\n  4096": true, "MAX_OUTPUT_TOKENS = 128000,": true,
+		"token = 4096": false, "tokens = 8h3kq92mvbx1": false, "session_token = 84736251": false, "api_key = 100": false, "password=1234": false,
+	} {
+		if out := memory.ScrubSecrets(in); (out == in) != kept {
+			t.Errorf("ScrubSecrets(%q) = %q, kept: want %v", in, out, kept)
+		}
+	}
+}
+
 func TestScrubSecretsRedactsCredentialShapes(t *testing.T) {
 	t.Parallel()
 

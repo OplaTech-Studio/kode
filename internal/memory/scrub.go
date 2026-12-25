@@ -69,9 +69,11 @@ var authSchemeRe = lazily("(?i)(authorization[\"'`]?(?:[ \t]*[:=,][ \t]*[\"'`]?|
 // JSON and prose), pairBelowRe the same with the value on a later line. Group
 // 1, the name and separator, stays, so the text still says what was there.
 var (
-	assignRe    = lazily(`(?i)(` + vagueWord + `[ \t]*=[ \t]*)(?:` + quoted + `|` + bare + `)`)
-	colonPairRe = lazily(`(?i)(` + secretWord + `["']?[ \t]*:[ \t]*)(?:` + quoted + `|` + bare + `)`)
-	pairBelowRe = lazily(`(?im)((?:` + vagueWord + `[ \t]*=|` + secretWord + `["']?[ \t]*:)[ \t\r]*\n\s*)` + belowValue + endsLine)
+	assignRe     = lazily(`(?i)(` + vagueWord + `[ \t]*=[ \t]*)(?:` + quoted + `|` + bare + `)`)
+	colonPairRe  = lazily(`(?i)(` + secretWord + `["']?[ \t]*:[ \t]*)(?:` + quoted + `|` + bare + `)`)
+	pairBelowRe  = lazily(`(?im)((?:` + vagueWord + `[ \t]*=|` + secretWord + `["']?[ \t]*:)[ \t\r]*\n\s*)` + belowValue + endsLine)
+	tokenCountRe = lazily(`(?i)tokens[ \t]*=\s*$`)
+	numberRe     = lazily(`^[0-9]{1,9}[.:)]?$`)
 	// plainWordRe matches a word, a number or a duration such as 30-day.
 	plainWordRe = lazily(`^(?:[A-Za-z]+|[0-9]+(?:-[a-z]+|[a-z])?)$`)
 	// isPairRe matches "password is value" and "with password value": group 1
@@ -154,9 +156,9 @@ func shapedLikeSecret(value string) bool {
 }
 
 func redactPairs(s string) string {
-	s = keepingGroups([]*lazyRegexp{assignRe})(s)
+	s = replaceValues(assignRe, s, countsTokens)
 	s = replaceValues(colonPairRe, s, saysAbout)
-	s = keepingGroups([]*lazyRegexp{pairBelowRe})(s)
+	s = replaceValues(pairBelowRe, s, countsTokens)
 	return isPairRe.get().ReplaceAllStringFunc(s, redactStatedValue)
 }
 
@@ -317,6 +319,12 @@ func replaceValues(re *lazyRegexp, s string, keep func(name, value, rest string)
 	}
 	out.WriteString(s[done:])
 	return out.String()
+}
+
+// countsTokens reports that a pair is a number of tokens, such as
+// "max_tokens = 4096". The name of a secret is in the singular.
+func countsTokens(name, value, _ string) bool {
+	return tokenCountRe.get().MatchString(name) && numberRe.get().MatchString(value)
 }
 
 // keepingGroups applies res in turn, each keeping its groups.
