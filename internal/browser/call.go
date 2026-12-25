@@ -14,8 +14,9 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// inputReaction is how long a page gets to begin what an input leads to.
-const inputReaction = 40 * time.Millisecond
+// inputReaction is how long a page gets to begin what an input leads to. On a
+// busy machine 40 ms were too short, and the page it left was taken for the result.
+const inputReaction = 150 * time.Millisecond
 
 type pageCall struct {
 	m    *Manager
