@@ -62,6 +62,7 @@ type StoredSession struct {
 	History      []llm.Message
 	Todos        []ui.TodoItem
 	Mode         agent.Mode // the permission mode at the last save; "" when unknown
+	Model        string     // "name level" of the main model at the last save; "" when unknown
 }
 
 // SaveSessionInput bundles active session state for atomic persistence in state.db.
@@ -79,6 +80,7 @@ type SaveSessionInput struct {
 	History []llm.Message
 	Todos   []ui.TodoItem
 	Mode    agent.Mode
+	Model   string // "name level", as StoredSession has it
 	Usage   SessionUsage
 }
 
@@ -302,10 +304,10 @@ func saveSessionTx(ctx context.Context, db *sql.DB, id string, row sessionRow) (
 		storedRev = 0
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO sessions (
-				id, cwd, worktree_root, name, title, prefix_json, tool_specs_sha256, todos_json, permission_mode,
+				id, cwd, worktree_root, name, title, prefix_json, tool_specs_sha256, todos_json, permission_mode, model,
 				message_count, input_tokens, cached_tokens, output_tokens, revision, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?);`,
-			id, row.cwd, row.worktree, SessionName(row.in.Name), row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, row.todos, row.in.Mode,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?);`,
+			id, row.cwd, row.worktree, SessionName(row.in.Name), row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, row.todos, row.in.Mode, row.in.Model,
 			len(row.in.History), row.in.Usage.InputTokens, row.in.Usage.CachedInputTokens, row.in.Usage.OutputTokens,
 			row.nowText, row.nowText,
 		); err != nil {
@@ -320,11 +322,11 @@ func saveSessionTx(ctx context.Context, db *sql.DB, id string, row sessionRow) (
 	default:
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE sessions SET
-				title = ?, prefix_json = ?, tool_specs_sha256 = ?, todos_json = ?, permission_mode = ?, message_count = ?,
+				title = ?, prefix_json = ?, tool_specs_sha256 = ?, todos_json = ?, permission_mode = ?, model = ?, message_count = ?,
 				input_tokens = ?, cached_tokens = ?, output_tokens = ?,
 				revision = revision + 1, updated_at = ?
 			WHERE id = ?;`,
-			row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, row.todos, row.in.Mode, len(row.in.History),
+			row.title, row.prefix, row.in.Prefix.ToolSpecsSHA256, row.todos, row.in.Mode, row.in.Model, len(row.in.History),
 			row.in.Usage.InputTokens, row.in.Usage.CachedInputTokens, row.in.Usage.OutputTokens,
 			row.nowText, id,
 		); err != nil {
@@ -588,7 +590,7 @@ func loadStoredSession(ctx context.Context, db *sql.DB, cwd, id string) (StoredS
 	var hashes [][sha256.Size]byte
 	var prefixRaw, toolsHash, todosRaw, createdRaw, updatedRaw string
 	err := db.QueryRowContext(ctx, `
-		SELECT id, cwd, worktree_root, name, title, prefix_json, tool_specs_sha256, todos_json, permission_mode, revision,
+		SELECT id, cwd, worktree_root, name, title, prefix_json, tool_specs_sha256, todos_json, permission_mode, model, revision,
 		       message_count, input_tokens, cached_tokens, output_tokens, created_at, updated_at
 		FROM sessions
 		WHERE id = ? AND cwd = ?;`,
@@ -603,6 +605,7 @@ func loadStoredSession(ctx context.Context, db *sql.DB, cwd, id string) (StoredS
 		&toolsHash,
 		&todosRaw,
 		&out.Mode,
+		&out.Model,
 		&out.Revision,
 		&out.Summary.MessageCount,
 		&out.Summary.Usage.InputTokens,

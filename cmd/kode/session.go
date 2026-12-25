@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -163,6 +164,7 @@ func (s *activeSession) saveAs(parentCtx context.Context, a *app, sess *agent.Se
 		History:      hist,
 		Todos:        a.Todos.MainItems(),
 		Mode:         a.Authorizer.Mode(),
+		Model:        mainModelOf(s.router),
 		Usage: memory.SessionUsage{
 			InputTokens:       s.usageBase.InputTokens + now.InputTokens - s.routerBase.InputTokens,
 			CachedInputTokens: s.usageBase.CachedInputTokens + now.CachedInputTokens - s.routerBase.CachedInputTokens,
@@ -284,16 +286,39 @@ type appSessionResumer struct {
 	// transcript reprints the restored conversation; nil with -p, whose
 	// stdout carries only the answer.
 	transcript *ui.Renderer
-	// keepsMode puts the user back in the permission mode of the session.
-	keepsMode bool
+	// keepsMode puts the user back in the permission mode of the session, and
+	// keepsModel gives them the model they had there.
+	keepsMode, keepsModel bool
 }
 
-// resumeAtStart answers --resume. It goes on in the mode of the session unless
-// the command line names one; /resume stays in the mode the user is in.
+// mainModelOf is the model in use as /model takes it: its name, and its level.
+func mainModelOf(r *llm.Router) string {
+	if r == nil {
+		return ""
+	}
+	m := r.ModelsSnapshot().Main
+	return strings.TrimSpace(m.Model + " " + m.ReasoningEffort)
+}
+
+// goOnWith selects the model that a session used. One that the config does not
+// list any more, or that has lost the level, leaves the current one in use.
+func (r *appSessionResumer) goOnWith(model string) {
+	name, effort, _ := strings.Cut(model, " ")
+	if r.app.LLMRouter == nil {
+		return
+	}
+	if _, listed := r.app.LLMRouter.ModelsSnapshot().FindChoice(name); listed {
+		_, _, _ = r.app.LLMRouter.SelectMain(name, effort)
+	}
+}
+
+// resumeAtStart answers --resume. It goes on in the mode and with the model of
+// the session unless the command line names one; /resume stays with those the
+// user has.
 func (r *appSessionResumer) resumeAtStart(ctx context.Context, opts cliOptions) error {
-	r.keepsMode = opts.PermissionMode == ""
+	r.keepsMode, r.keepsModel = opts.PermissionMode == "", strings.TrimSpace(opts.ModelOverride) == ""
 	_, err := r.Resume(ctx, opts.ResumeSession)
-	r.keepsMode = false
+	r.keepsMode, r.keepsModel = false, false
 	return err
 }
 
@@ -340,6 +365,9 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	// An error is a mode this version does not know: the current one stays.
 	if r.keepsMode && res.Session.Mode != "" {
 		_ = r.app.Authorizer.SetMode(res.Session.Mode)
+	}
+	if r.keepsModel {
+		r.goOnWith(res.Session.Model)
 	}
 	if r.app.Todos != nil {
 		_ = r.app.Todos.SetMainItems(res.Session.Todos)

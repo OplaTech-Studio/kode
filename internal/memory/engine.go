@@ -359,6 +359,12 @@ const migrationV11SessionPermissionModeSQL = `
 ALTER TABLE sessions ADD COLUMN permission_mode TEXT NOT NULL DEFAULT '';
 `
 
+// migrationV15SessionModelSQL keeps the model a session used, as /model takes it
+// ("name level"), for kode --resume; it is empty for one saved before.
+const migrationV15SessionModelSQL = `
+ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT '';
+`
+
 // migrationV9MemoryDiacriticsSQL rebuilds mem_relations_fts so that a search
 // without accents finds accented words: the default removes only one mark from
 // a letter, and a Vietnamese one often carries two. The triggers stay.
@@ -454,6 +460,11 @@ func Migrations() []sqlite.Migration {
 			Version: 11,
 			Name:    "memory_session_permission_mode",
 			SQL:     migrationV11SessionPermissionModeSQL,
+		},
+		{
+			Version: 15,
+			Name:    "memory_session_model",
+			SQL:     migrationV15SessionModelSQL,
 		},
 	}
 }
