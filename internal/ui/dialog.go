@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,6 +28,7 @@ type dialogOption struct {
 // of the screen in both renderers) and erased once answered.
 type approvalDialog struct {
 	title string
+	about string // what a list of sessions says instead of the title, if anything
 	// body returns the styled rows of what is asked about, each at most
 	// width columns; nil when there is nothing to show.
 	body func(width int) []string
@@ -246,7 +248,7 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 	}
 	defer restore()
 	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
-	defer e.waitsForApproval(d.title)()
+	defer e.waitsForApproval(cmp.Or(d.about, d.title))()
 
 	no := d.options[d.noOption()].choice
 	st := &dialogState{canLeave: e.canLeave()}

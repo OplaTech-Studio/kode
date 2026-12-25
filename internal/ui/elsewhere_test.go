@@ -139,11 +139,11 @@ func TestAnApprovalIsTold(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); _, _ = r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"}) }()
 	r.waitScreen(t, "the dialog", shows("Do you want to proceed?"))
-	w.want(t, "waits Bash command")
+	w.want(t, "waits Bash(make)")
 	r.typeKeys(t, "n")
 	r.typeKeys(t, "\r")
 	<-done
-	w.want(t, "waits Bash command, done")
+	w.want(t, "waits Bash(make), done")
 }
 
 func TestLeavingIsLeftToTheCaller(t *testing.T) {

@@ -553,9 +553,7 @@ func (v *agentView) hintLocked(s *editSession) string {
 	case v.peek && ok && !empty:
 		return "enter to send · esc to clear"
 	case v.peek && ok:
-		// ctrl+x stops a session that still runs and only takes one off the
-		// list when it has ended, so the hint names what it will do here.
-		what := "remove"
+		what := "remove" // from the list, once it has ended
 		if row.Running {
 			what = "stop"
 		}

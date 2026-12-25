@@ -538,6 +538,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 	}
 	res, err := p.decide(ctx, &approvalDialog{
 		title: dialogTitle(req.AgentName, "Bash command"),
+		about: dialogTitle(req.AgentName, "Bash("+req.Command+")"),
 		body: indented(func(w int) []string {
 			return commandRows(req.Command, w, p.styles)
 		}),

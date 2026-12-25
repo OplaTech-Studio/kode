@@ -321,7 +321,7 @@ func (v *agentView) listLines(st Styles, width int) (lines []string, at int) {
 // rowTail is the end of a row: its age, and before that as many as more of what
 // the session has used, its model and where it works.
 func (v *agentView) rowTail(r SessionRow, more int) string {
-	tail := shortAge(v.now().Sub(r.Since))
+	tail := fmt.Sprintf("%3s", shortAge(v.now().Sub(r.Since))) // else the columns move as it grows
 	if !r.Running {
 		tail = "ended · " + tail
 	}
