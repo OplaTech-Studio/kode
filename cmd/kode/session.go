@@ -142,7 +142,9 @@ func (s *activeSession) saveAs(parentCtx context.Context, a *app, sess *agent.Se
 	if len(hist) == 0 {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 5*time.Second)
+	// On a very busy machine the first save alone, which makes the tables, has
+	// taken more than five seconds.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 20*time.Second)
 	defer cancel()
 	s.recordCheckpoint(ctx, a, hist)
 	if a.Sessions == nil {
