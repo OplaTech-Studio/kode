@@ -1109,6 +1109,32 @@ func TypedText(content string) string {
 			return "/" + name
 		}
 	}
+	return typedTeam(content)
+}
+
+// How the messages begin that /swarm, /teamwork and /teamwork revise send to the
+// model. Most of such a message is from kode: rules, and the form of a
+// specification with values that the user has not chosen.
+const (
+	SwarmOpening    = "I want a team for this, and you are its lead:"
+	TeamworkOpening = "I want to hand a longer project to a teamwork run:"
+	ReviseOpening   = "Change the specification of the teamwork run "
+)
+
+// typedTeam is the command line behind such a message, or content itself.
+func typedTeam(content string) string {
+	if rest, ok := strings.CutPrefix(content, ReviseOpening); ok {
+		if _, what, ok := strings.Cut(rest, ": "); ok {
+			what, _, _ = strings.Cut(what, "\n")
+			return "/teamwork revise " + what
+		}
+	}
+	for opening, command := range map[string]string{SwarmOpening: "/swarm ", TeamworkOpening: "/teamwork "} {
+		if _, rest, ok := strings.Cut(content, "<goal>\n"); ok && strings.HasPrefix(content, opening) {
+			goal, _, _ := strings.Cut(rest, "\n</goal>")
+			return command + goal
+		}
+	}
 	return content
 }
 

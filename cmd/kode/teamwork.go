@@ -607,7 +607,7 @@ func (t *teamworkUI) revise(st teamwork.Status, what string) (slash.Result, erro
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.scoping, t.revising = true, st.ID
-	return slash.Result{AgentPrompt: fmt.Sprintf(`Change the specification of the teamwork run %s: %s
+	return slash.Result{AgentPrompt: fmt.Sprintf(ui.ReviseOpening+`%s: %s
 
 Ask me (ask_user) only what you need for that. Write the whole changed document with artifact_write (kind plan, name "teamwork %s") and submit it with plan_submit. Do not do any of the work yourself. The document as it is:
 
@@ -615,7 +615,7 @@ Ask me (ask_user) only what you need for that. Write the whole changed document 
 }
 
 func scopingPrompt(goal string) string {
-	return `I want to hand a longer project to a teamwork run: once I have approved a specification, kode works on it by itself, with several agents, milestones and independent reviews. Your part is the specification and nothing else; do not start the work.
+	return ui.TeamworkOpening + ` once I have approved a specification, kode works on it by itself, with several agents, milestones and independent reviews. Your part is the specification and nothing else; do not start the work.
 
 <goal>
 ` + goal + `

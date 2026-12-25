@@ -96,7 +96,7 @@ func (a *Authorizer) UserSaid(text string) {
 func (a *Authorizer) Said() string {
 	a.session.mu.RLock()
 	defer a.session.mu.RUnlock()
-	return a.session.said
+	return strings.TrimSpace(a.session.said + "\n" + strings.ToLower(a.bounds.Approved))
 }
 
 // AutoRead judges a file outside the workspace that a file tool wants to read:

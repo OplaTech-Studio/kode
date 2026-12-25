@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,8 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/team"
+	"github.com/OplaTech-Studio/kode/internal/teamwork"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -175,5 +178,37 @@ func TestPrintModeGoesOnWithWhatTheJudgeSays(t *testing.T) {
 				t.Errorf("the agent gets %q and answers %q, want %q", result, out.String(), tc.want)
 			}
 		})
+	}
+}
+
+// The form of a specification that kode puts behind /teamwork says
+// allow_network: false. The judge took it for a decision of the user and refused
+// the servers of a run whose approved specification allowed them.
+func TestTheJudgeKnowsWhatWasApprovedAndNotWhatKodeWrote(t *testing.T) {
+	t.Parallel()
+	for typed, prompt := range map[string]string{
+		"/teamwork make it modern":       scopingPrompt("make it modern"),
+		"/swarm review\nthe locks":       leadPrompt("review\nthe locks", team.Limits{}),
+		"/teamwork revise add: a filter": fmt.Sprintf(ui.ReviseOpening+"%s: %s\n\nAsk me", "tw-1", "add: a filter"),
+	} {
+		if got := ui.TypedText(prompt); got != typed {
+			t.Errorf("the user typed %q and it reads %.200q", typed, got)
+		}
+	}
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Shell: "zsh", WorktreeRoot: t.TempDir(), HomeKodeDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth.UserSaid("/teamwork make it modern")
+	allowed := auth.WithBounds(boundsOf(teamwork.Access{Network: true}, nil))
+	for _, a := range []*agent.Authorizer{allowed, allowed.NarrowChild(false, nil)} {
+		if said := a.Said(); !strings.Contains(said, "/teamwork make it modern\n") || !strings.Contains(said, "allow_network: true") {
+			t.Errorf("the judge of an agent of the run reads %q", said)
+		}
+	}
+	for _, a := range []*agent.Authorizer{auth, auth.WithBounds(boundsOf(teamwork.Access{}, nil))} {
+		if said := a.Said(); said != "/teamwork make it modern" {
+			t.Errorf("elsewhere it reads %q", said)
+		}
 	}
 }

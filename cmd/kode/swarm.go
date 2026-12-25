@@ -520,7 +520,7 @@ func parseTeamLimits(args string, l team.Limits) (_ team.Limits, rest string, er
 
 // leadPrompt is the message that makes the session the lead of a team.
 func leadPrompt(goal string, l team.Limits) string {
-	return fmt.Sprintf(`I want a team for this, and you are its lead:
+	return fmt.Sprintf(ui.SwarmOpening+`
 
 <goal>
 %s

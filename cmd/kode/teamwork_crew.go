@@ -192,9 +192,19 @@ func boundsOf(access teamwork.Access, mode *agent.OwnMode) agent.Bounds {
 		Refuse:    func(rel string) string { return refusedBy(access, rel) },
 		Forbidden: access.Forbidden,
 		NoNetwork: !access.Network,
+		Approved:  approvedFor(access),
 
 		Mode: mode,
 	}
+}
+
+// approvedFor tells whoever judges a command in place of the user what the
+// approved specification allows. Without network access it is not asked.
+func approvedFor(access teamwork.Access) string {
+	if !access.Network {
+		return ""
+	}
+	return "/teamwork: I approved the specification of this run, and allow_network: true in it. Its commands and tests may use the network, and open ports and start servers on this machine."
 }
 
 func refusedBy(access teamwork.Access, rel string) string {

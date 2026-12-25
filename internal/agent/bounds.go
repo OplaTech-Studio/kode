@@ -26,6 +26,9 @@ type Bounds struct {
 	// NoNetwork keeps its commands and tools from the network, whoever would
 	// allow it.
 	NoNetwork bool
+	// Approved is what the user has approved for its work, in words. Said returns
+	// it with what the user typed.
+	Approved string
 }
 
 // OwnMode is the permission mode of agents that do not follow the session.
