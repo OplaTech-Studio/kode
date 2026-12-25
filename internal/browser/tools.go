@@ -286,7 +286,7 @@ type screenshotTool struct{ gate }
 func (*screenshotTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "browser_screenshot",
-		Description: "Capture a PNG screenshot of the current browser viewport and store it as a project media artifact (/artifacts).",
+		Description: "See the current browser viewport as a picture, which is also stored for the user (/artifacts).",
 		Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
 	}
 }

@@ -572,23 +572,28 @@ func (a *app) attachArtifactTools(ctx context.Context, reg *tools.Registry, appr
 // attachArtifactTools opened, and Close (or a crash) kills Chrome.
 func (a *app) attachBrowserTools(ctx context.Context, reg *tools.Registry, approver tools.Approver) error {
 	if a.Browser == nil {
-		var starter browser.Starter
-		if a.backgroundStarter != nil {
-			// Tests that replace background starts replace Chrome's too.
-			bg := a.backgroundStarter
-			starter = func(runCtx context.Context, spec procgroup.Spec, bgOpts procgroup.BackgroundOptions) (*procgroup.Background, error) {
-				return bg(runCtx, spec, nil, bgOpts)
-			}
-		}
-		a.Browser = browser.NewManager(browser.ManagerOptions{
-			Config:         a.Config,
-			Workspace:      a.Workspace,
-			Artifacts:      a.Artifacts,
-			Authorizer:     a.Authorizer,
-			Approver:       approver,
-			NotifyApproval: reg.NotifyApprovalNeeded,
-			Starter:        starter,
-		})
+		a.Browser = a.newBrowser(a.Workspace, a.Authorizer, reg, approver)
 	}
 	return reg.RegisterProvider(ctx, browser.NewProvider(a.Browser))
+}
+
+// newBrowser makes a browser for an agent that works in ws with the tools of reg.
+func (a *app) newBrowser(ws config.WorkspacePaths, auth *agent.Authorizer, reg *tools.Registry, approver tools.Approver) *browser.Manager {
+	var starter browser.Starter
+	if a.backgroundStarter != nil {
+		// Tests that replace background starts replace Chrome's too.
+		bg := a.backgroundStarter
+		starter = func(runCtx context.Context, spec procgroup.Spec, bgOpts procgroup.BackgroundOptions) (*procgroup.Background, error) {
+			return bg(runCtx, spec, nil, bgOpts)
+		}
+	}
+	return browser.NewManager(browser.ManagerOptions{
+		Config:         a.Config,
+		Workspace:      ws,
+		Artifacts:      a.Artifacts,
+		Authorizer:     auth,
+		Approver:       approver,
+		NotifyApproval: reg.NotifyApprovalNeeded,
+		Starter:        starter,
+	})
 }

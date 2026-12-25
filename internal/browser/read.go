@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -90,11 +91,15 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 		}
 		_ = os.Chmod(filepath.Dir(mediaPath), 0o700)
 		_ = os.Chmod(mediaPath, 0o600)
-		return tools.CallOutput{
-			Content: fmt.Sprintf("Saved browser screenshot as media artifact %q (id: %s, %d bytes); inspect via /artifacts.",
+		out := tools.CallOutput{
+			Content: fmt.Sprintf("Saved browser screenshot as media artifact %q (id: %s, %d bytes); the user sees it in /artifacts.",
 				ui.ClipOneLine(meta.Name, 80), ui.ClipOneLine(meta.ID, 40), meta.Size),
 			Summary: fmt.Sprintf("artifact %s · %d KB", ui.ClipOneLine(meta.ID, 24), (meta.Size+1023)/1024),
-		}, nil
+		}
+		if len(png) <= llm.MaxImageBytes {
+			out.Images = []llm.Image{{MediaType: "image/png", Data: png}}
+		}
+		return out, nil
 	})
 }
 

@@ -14,12 +14,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
 // redirectUserCacheDir points HOME and os.UserCacheDir into a temp dir so
@@ -261,6 +263,28 @@ func TestIntegrationGitWorktreeFactorySkipsRepoHooksAndCleansUp(t *testing.T) {
 			t.Fatalf("repository post-checkout hook ran during git worktree add")
 		}
 	})
+}
+
+// Who works on a page has to see it.
+func TestIntegrationAnAgentInAWorktreeHasABrowser(t *testing.T) {
+	base := t.TempDir()
+	redirectUserCacheDir(t, base)
+	repoDir := filepath.Join(base, "repo")
+	initWorktreeTestRepo(t, repoDir)
+	ws, err := config.ResolveWorkspace(repoDir, filepath.Join(base, "home"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec, _, cleanup, err := (&app{Workspace: ws}).newGitWorktreeFactory(nil)(context.Background(), "task-1", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(exec.Specs(), func(s llm.ToolSpec) bool { return s.Name == "browser_open" }) {
+		t.Error("it has none")
+	}
+	if err := cleanup(nil); err != nil {
+		t.Error(err)
+	}
 }
 
 func TestIntegrationResumedTaskGetsItsWorktreeBack(t *testing.T) {

@@ -2,6 +2,7 @@ package browser_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -805,6 +806,10 @@ func TestRedTeamBrowserScreenshotStoredOnlyInArtifactStore0600(t *testing.T) {
 	}
 	if !strings.HasPrefix(mediaPath, h.artifacts.Dir()+string(filepath.Separator)) {
 		t.Fatalf("screenshot path %q lies outside artifact store %q", mediaPath, h.artifacts.Dir())
+	}
+	stored, err := os.ReadFile(mediaPath)
+	if err != nil || len(shotOut.Images) != 1 || !bytes.Equal(shotOut.Images[0].Data, stored) {
+		t.Errorf("the model does not see the picture the user gets (err %v)", err)
 	}
 
 	fileInfo, err := os.Lstat(mediaPath)

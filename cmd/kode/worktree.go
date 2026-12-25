@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/browser"
 	"github.com/OplaTech-Studio/kode/internal/codeindex"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/dap"
@@ -117,9 +118,6 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			return fail(err)
 		}
 		opened = append(opened, wtReg)
-		if err := wtReg.RegisterProvider(ctx, lsp.NewProvider(wtLSP, a.Authorizer, wtReg.ChangeFiles)); err != nil {
-			return fail(err)
-		}
 		dapApprover, _ := approver.(dap.Approver)
 		wtDAP, err := dap.NewManager(dap.ManagerOptions{
 			Config:           a.Config,
@@ -136,11 +134,16 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			return fail(err)
 		}
 		opened = append(opened, wtDAP)
-		if err := wtReg.RegisterProvider(ctx, dap.NewProvider(wtDAP)); err != nil {
-			return fail(err)
-		}
-		if err := wtReg.Register(wtSkills.NewTool()); err != nil {
-			return fail(err)
+		// Who works on a page has to see it. The browser starts with the first
+		// page that is opened, and ends with the worktree.
+		wtBrowser := a.newBrowser(wtWS, childAuth.WithWorktreeRoot(wtWS.WorktreeRoot), wtReg, approver)
+		opened = append(opened, wtBrowser)
+		for _, p := range []tools.Provider{
+			lsp.NewProvider(wtLSP, a.Authorizer, wtReg.ChangeFiles), dap.NewProvider(wtDAP), browser.NewProvider(wtBrowser),
+		} {
+			if err := wtReg.RegisterProvider(ctx, p); err != nil {
+				return fail(err)
+			}
 		}
 		// Task worktrees keep their index local so experimental branch edits do not
 		// overwrite the shared remote code index on kode server.
@@ -149,7 +152,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			return fail(err)
 		}
 		opened = append(opened, wtIdx)
-		if err := a.attachMemoryTools(ctx, wtReg, approver); err != nil {
+		if err := errors.Join(wtReg.Register(wtSkills.NewTool()), a.attachMemoryTools(ctx, wtReg, approver)); err != nil {
 			return fail(err)
 		}
 

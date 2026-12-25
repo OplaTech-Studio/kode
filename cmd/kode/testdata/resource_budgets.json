@@ -30,7 +30,7 @@
     },
     {
       "pack": "browser",
-      "tool_schema_bytes": 3462,
+      "tool_schema_bytes": 3445,
       "tools": 8,
       "reason": "browser_act (777 bytes) does in one tool what would take nine: scroll, keys, select lists, hover, waiting, history, reload, viewport, color scheme (68 bytes, so that a dark mode can be looked at); tabs (199 bytes) are two more of its actions and one argument of browser_open; browser_console also lists the requests and shows one (158 bytes) (the pack is off by default)"
     },
