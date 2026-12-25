@@ -469,6 +469,7 @@ type assistantDeltaStream struct {
 	vt       vtStripper
 	scrubber *eventScrubber
 	pending  string
+	inKey    bool // a private key longer than the holdback goes on
 }
 
 func newAssistantDeltaStream(scrubber *eventScrubber) *assistantDeltaStream {
@@ -484,9 +485,19 @@ func (d *assistantDeltaStream) Push(delta string) string {
 		return ""
 	}
 	d.pending += clean
-
-	if strings.Contains(d.pending, "-----BEGIN ") && !strings.Contains(d.pending, "-----END ") && len(d.pending) < maxPEMHoldbackBytes {
+	if d.inKey && !d.leaveKey() {
 		return ""
+	}
+
+	if strings.Contains(d.pending, "-----BEGIN ") && !strings.Contains(d.pending, "-----END ") {
+		if len(d.pending) < maxPEMHoldbackBytes {
+			return ""
+		}
+		if d.inKey = opensPrivateKey(d.pending); d.inKey {
+			emit := d.scrubber.scrubModelNoANSI(d.pending)
+			d.pending = ""
+			return emit
+		}
 	}
 
 	cut := safeDeltaCut(d.pending)
@@ -501,12 +512,34 @@ func (d *assistantDeltaStream) Push(delta string) string {
 func (d *assistantDeltaStream) Flush() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.pending == "" {
+	if d.pending == "" || d.inKey {
 		return ""
 	}
 	emit := d.scrubber.scrubModelNoANSI(d.pending)
 	d.pending = ""
 	return emit
+}
+
+// opensPrivateKey reports whether the last block that s begins is a private key.
+func opensPrivateKey(s string) bool {
+	line, _, _ := strings.Cut(s[strings.LastIndex(s, "-----BEGIN "):], "\n")
+	return strings.Contains(line, "PRIVATE KEY")
+}
+
+// leaveKey drops what is pending of a private key and reports whether its END
+// line has come.
+func (d *assistantDeltaStream) leaveKey() bool {
+	const end = "-----END "
+	at := strings.Index(d.pending, end)
+	if at < 0 {
+		d.pending = d.pending[max(0, len(d.pending)-len(end)):] // it may be cut in two
+		return false
+	}
+	_, rest, whole := strings.Cut(d.pending[at+len(end):], "-----")
+	if whole {
+		d.pending, d.inKey = rest, false
+	}
+	return whole
 }
 
 func safeDeltaCut(s string) int {

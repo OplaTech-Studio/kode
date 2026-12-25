@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
@@ -1128,5 +1129,26 @@ func TestPrintRunAnswersAfterAutomaticExternalReadDenial(t *testing.T) {
 				t.Errorf("the refusal is not reported on stderr:\n%s", stderr.String())
 			}
 		})
+	}
+}
+
+// A key can be longer than what is held back, and its body has no mark of its own.
+func TestALongPrivateKeyStaysOutOfTheStream(t *testing.T) {
+	t.Parallel()
+	key := "-----BEGIN RSA PRIVATE KEY-----\n" + strings.Repeat("ZEBRAzebraZEBRAzebraZEBRAzebraZEBRAzebra0123456789ABCDEFGHIJ+/\n", 400) + "-----END RSA PRIVATE KEY-----"
+	cert := "-----BEGIN CERTIFICATE-----\n" + strings.Repeat("OPENopenOPENopenOPENopenOPENopenOPENopen0123456789ABCDEFGHIJ+/\n", 400) + "-----END CERTIFICATE-----"
+	for _, step := range []int{7, 64, 1000, 1 << 20} {
+		d := newAssistantDeltaStream(newEventScrubber(config.Config{}))
+		var out strings.Builder
+		for text := "Here it is:\n" + key + "\nand the rest. " + cert + " end\n"; text != ""; {
+			n := min(step, len(text))
+			out.WriteString(d.Push(text[:n]))
+			text = text[n:]
+		}
+		out.WriteString(d.Flush())
+		got := out.String()
+		if strings.Contains(strings.ToLower(got), "zebra") || !strings.HasPrefix(got, "Here it is:\n[redacted]") || !strings.Contains(got, "and the rest.") || strings.Count(got, "OPENopen") != 2000 || !strings.HasSuffix(got, " end\n") {
+			t.Errorf("in pieces of %d: %d bytes, %.60q ... %q", step, len(got), got, got[max(0, len(got)-40):])
+		}
 	}
 }
