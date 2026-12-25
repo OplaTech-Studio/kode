@@ -35,6 +35,9 @@ type Host interface {
 	// Leave puts away the place of a member that has ended, or, when it is not
 	// over, that the next process goes on with. am is nil when it never began.
 	Leave(ctx context.Context, m Member, am *agent.Member, over bool) error
+	// Result shows what the members have handed in, all of it together, or runs
+	// a command on it and gives its output.
+	Result(ctx context.Context, command string) (string, error)
 	// Over puts away what the team shares, once every member has ended for good,
 	// and says where its result is, or returns "".
 	Over(ctx context.Context) string

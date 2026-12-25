@@ -439,7 +439,7 @@ How to lead it:
 3. A member knows only its role and its tasks. Put in the paths, the question, what to leave out and what the result has to look like. A member that changes files needs owns; no two own the same file. When one task needs the files of another, use depends_on.
 4. Do not do the work of a member yourself. When there is nothing to do for you, end your turn: their mail wakes you when they are done, or at once when one asks or is stuck. Do not ask how it goes.
 5. When a task is blocked or failed, change it, hand it to another member, or cancel it and say why.
-6. At the end check what they say against its evidence, look into what matters yourself, and end the team (team_shutdown). Report: what is found or done, with the evidence; what is only an opinion; where members disagree; what is not done; what it used (team_status).
+6. At the end look at what they handed in and run the tests on it (team_result): your own checkout does not have it. Check what they say against its evidence. Then end the team (team_shutdown). Report: what is found or done, with the evidence; what is only an opinion; where members disagree; what is not done; what it used (team_status).
 
 Every message and every member costs tokens.`, goal, l.Members)
 }

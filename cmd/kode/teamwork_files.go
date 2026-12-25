@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -120,41 +119,18 @@ func (w *teamworkFiles) asker(check teamwork.Check, dir string) *tools.AgentCont
 	return &tools.AgentContext{Name: checksName, IsSubagent: true, Authorizer: auth.WithWorktreeRoot(dir)}
 }
 
-// Run implements teamwork.Workspace. The command runs in a place of its own, so
-// what it leaves behind reaches nobody.
+// Run implements teamwork.Workspace.
 func (w *teamworkFiles) Run(ctx context.Context, check teamwork.Check) (exitCode int, output string, err error) {
-	dir, err := w.tree.Fresh(ctx, checksPlace)
-	if err != nil {
-		return 0, "", err
-	}
-	wt, err := w.tree.worktree(dir)
-	if err != nil {
-		return 0, "", err
-	}
-	// The code of the agents runs here too. Only what the user has a command use
-	// is there for it.
-	agreed := ""
+	c := treeCheck{command: check.Command, network: check.Network, forbidden: check.Forbidden}
 	if check.Approved {
-		agreed = check.Command
-	}
-	hidden, err := w.app.hiddenPaths(ctx, wt, slices.Concat(check.Forbidden, w.app.Authorizer.DeniedPaths()), agreed)
-	if err != nil {
-		return 0, "", err
-	}
-	ws := w.app.Workspace
-	ws.HiddenPaths = hidden
-	ws.WorktreeRoot, ws.CWD, ws.GitWritePaths = dir, dir, nil // it may change nothing else
-	c := tools.CheckCommand{Command: check.Command, Workspace: ws, Network: check.Network, Timeout: checkTimeout}
-	if _, asked := w.allowed.Load(check.Command); !check.Approved && !asked {
-		c.Asker = w.asker(check, dir)
+		c.agreed = check.Command
+	} else if _, asked := w.allowed.Load(check.Command); !asked {
+		c.asker = func(dir string) *tools.AgentContext { return w.asker(check, dir) }
 	}
 	ctx, _, leave := w.crew.enter(ctx, checksName)
 	defer leave()
-	if exitCode, output, err = w.app.Tools.RunCheck(ctx, c); err == nil {
+	if exitCode, output, err = w.tree.check(ctx, c); err == nil {
 		w.allowed.Store(check.Command, true) // not to ask again after a repair
-	}
-	if exitCode != 0 && len(hidden) > 0 {
-		output += "\n[forbidden files and the history of git are hidden from this command]"
 	}
 	return exitCode, output, err
 }

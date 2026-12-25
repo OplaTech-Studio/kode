@@ -85,6 +85,10 @@ type spawnArgs struct {
 	} `json:"members"`
 }
 
+type resultArgs struct {
+	Command string `json:"command"`
+}
+
 type shutdownArgs struct {
 	Name string `json:"name"`
 }
@@ -173,12 +177,17 @@ var (
 		})
 	toolStatus = newTool("team_status", "The members with what they do and what they used, and the board. You need not ask while they work: their mail comes to you by itself.", ``, ``,
 		func(ctx context.Context, d desk, _ struct{}) (string, error) { return d.crew.Status(ctx) })
+	toolResult = newTool("team_result", "What the members have handed in with their completed tasks, all of it together. Your own checkout does not have it. Without a command you get the changed files and their diff. A command, such as the one that runs the tests, runs on it in a sandbox, at the root of a copy of the repository. It is gone once the team has ended, so check before that.",
+		`"command":{"type":"string"}`, ``,
+		func(ctx context.Context, d desk, a resultArgs) (string, error) {
+			return d.crew.host.Result(ctx, strings.TrimSpace(a.Command))
+		})
 	toolShutdown = newTool("team_shutdown", "End one member, or without a name the whole team once all is done or the user wants it. What was handed in stays.", `"name":{"type":"string"}`, ``,
 		func(ctx context.Context, d desk, a shutdownArgs) (string, error) { return d.crew.shutdown(ctx, a.Name) })
 )
 
 var (
-	leadToolset   = []tool{toolSpawn, toolMessage, toolStatus, toolShutdown, toolCreate, toolTaskList, toolTaskGet, toolTaskManage, toolTaskComplete}
+	leadToolset   = []tool{toolSpawn, toolMessage, toolStatus, toolResult, toolShutdown, toolCreate, toolTaskList, toolTaskGet, toolTaskManage, toolTaskComplete}
 	memberToolset = []tool{toolMessage, toolTaskList, toolTaskGet, toolTaskClaim, toolTaskReport, toolTaskComplete}
 )
 
@@ -234,6 +243,7 @@ func Label(name string, args json.RawMessage) (label string, ok bool) {
 func labelOf(name string, args json.RawMessage) string {
 	var a struct {
 		To, Name string
+		Command  string
 		ID       int
 		Tasks    []struct{ Title string }
 		Members  []struct{ Name string }
@@ -246,8 +256,8 @@ func labelOf(name string, args json.RawMessage) string {
 	for _, t := range a.Tasks {
 		about = append(about, t.Title)
 	}
-	if a.To+a.Name != "" {
-		about = append(about, a.To+a.Name)
+	if one := a.To + a.Name + a.Command; one != "" {
+		about = append(about, one)
 	}
 	if a.ID > 0 {
 		about = append(about, fmt.Sprintf("task %d", a.ID))

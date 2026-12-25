@@ -16,6 +16,7 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -447,6 +448,48 @@ func (t *teamTree) resetLocked(ctx context.Context, agentName string, all bool) 
 		return err
 	}
 	return t.put(ctx, wt, p.Tree, back)
+}
+
+// treeCheck is a command to run on the result.
+type treeCheck struct {
+	command   string
+	network   bool
+	forbidden []string
+	// agreed is a command of the user's, which may use what is forbidden, and
+	// asker on whose behalf they are asked about any other, nil when they were.
+	agreed string
+	asker  func(dir string) *tools.AgentContext
+}
+
+// check runs a command on the state of the result, in the OS sandbox and in a
+// place of its own, so what it leaves behind reaches nobody.
+func (t *teamTree) check(ctx context.Context, c treeCheck) (exitCode int, output string, err error) {
+	dir, err := t.Fresh(ctx, checksPlace)
+	if err != nil {
+		return 0, "", err
+	}
+	wt, err := t.worktree(dir)
+	if err != nil {
+		return 0, "", err
+	}
+	// The code of the agents runs here too. Only what the user has a command use
+	// is there for it.
+	hidden, err := t.app.hiddenPaths(ctx, wt, slices.Concat(c.forbidden, t.app.Authorizer.DeniedPaths()), c.agreed)
+	if err != nil {
+		return 0, "", err
+	}
+	ws := t.app.Workspace
+	ws.HiddenPaths = hidden
+	ws.WorktreeRoot, ws.CWD, ws.GitWritePaths = dir, dir, nil // it may change nothing else
+	run := tools.CheckCommand{Command: c.command, Workspace: ws, Network: c.network, Timeout: checkTimeout}
+	if c.asker != nil {
+		run.Asker = c.asker(dir)
+	}
+	exitCode, output, err = t.app.Tools.RunCheck(ctx, run)
+	if exitCode != 0 && len(hidden) > 0 {
+		output += "\n[forbidden files and the history of git are hidden from this command]"
+	}
+	return exitCode, output, err
 }
 
 // Update brings the worktree of an agent to the state of the result and keeps

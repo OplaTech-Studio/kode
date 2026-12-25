@@ -166,6 +166,10 @@ func (r *crewRig) Say(text string) {
 func (r *crewRig) Joined(string)                                {}
 func (r *crewRig) Changed()                                     {}
 func (r *crewRig) Check(context.Context, team.MemberSpec) error { return nil }
+func (r *crewRig) Result(_ context.Context, command string) (string, error) {
+	return "handed in, after " + command, nil
+}
+
 func (r *crewRig) Over(context.Context) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

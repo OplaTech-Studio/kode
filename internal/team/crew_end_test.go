@@ -106,9 +106,9 @@ func TestALimitNamesWhoWasAtWhat(t *testing.T) {
 	}
 	// The lead can still say what came of it, and nothing more.
 	lead := &team.LeadTools{ToolExecutor: noTools{}, Crew: func() *team.Crew { return r.crew }}
-	for name, want := range map[string]string{"task_list": "read the parser", "team_status": "a [stopped]", "task_create": "the team has ended"} {
+	for name, want := range map[string]string{"task_list": "read the parser", "team_status": "a [stopped]", "task_create": "the team has ended", "team_result": "the team has ended"} {
 		res, err := lead.Execute(t.Context(), name, []byte(`{"tasks":[{"title":"more","description":"x"}]}`))
-		if err != nil || !strings.Contains(res.Content, want) || res.IsError != (name == "task_create") {
+		if err != nil || !strings.Contains(res.Content, want) || res.IsError != strings.Contains(want, "has ended") {
 			t.Errorf("%s after the end: %+v, %v", name, res, err)
 		}
 	}

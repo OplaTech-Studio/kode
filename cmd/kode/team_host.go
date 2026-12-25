@@ -15,6 +15,9 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/team"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
 // memberRules come before the role of every member of a team.
@@ -96,6 +99,9 @@ func (h *teamHost) definition(m team.Member) (agent.CustomAgent, error) {
 
 // Open implements team.Host.
 func (h *teamHost) Open(ctx context.Context, m team.Member, tools func(agent.ToolExecutor) agent.ToolExecutor, onUsage func(llm.TokenUsage, float64)) (*agent.Member, error) {
+	if m.Name == checksPlace { // a command of the lead's would clear its worktree
+		return nil, fmt.Errorf("%s is no name for a member", m.Name)
+	}
 	def, err := h.definition(m)
 	if err != nil {
 		return nil, err
@@ -235,6 +241,53 @@ func (h *teamHost) Leave(ctx context.Context, m team.Member, am *agent.Member, o
 	return tree.Drop(ctx, m.Name)
 }
 
+// teamResultBytes is how much of a diff, or of what a command prints, the lead
+// gets.
+const teamResultBytes = 24 << 10
+
+// Result implements team.Host.
+func (h *teamHost) Result(ctx context.Context, command string) (string, error) {
+	if !h.hasTree() {
+		return "nobody has changed a file: no member owns any", nil
+	}
+	tree, err := h.openTree(ctx)
+	if err != nil {
+		return "", err
+	}
+	if command == "" {
+		return h.changes(ctx, tree)
+	}
+	code, output, err := tree.check(ctx, treeCheck{command: command, asker: func(dir string) *tools.AgentContext {
+		return &tools.AgentContext{Name: "team-result", IsSubagent: true, Authorizer: h.app.Authorizer.NarrowChild(false, nil).WithWorktreeRoot(dir)}
+	}})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("exit code %d\n%s", code, lastOf(output, teamResultBytes)), nil
+}
+
+// lastOf keeps the end of a long output, where tests say what failed.
+func lastOf(output string, limit int) string {
+	if len(output) <= limit {
+		return output
+	}
+	return "[the beginning is left out]\n" + textutil.TailUTF8(output, limit)
+}
+
+// changes shows what the members have handed in so far.
+func (h *teamHost) changes(ctx context.Context, tree *teamTree) (string, error) {
+	start, err := h.app.runGit(ctx, "rev-parse", tree.record.Result.StartHead+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	changes, err := tree.changed(ctx, start, tree.ResultTree())
+	if err != nil || len(changes) == 0 {
+		return "nothing is handed in yet: a member does that with task_complete", err
+	}
+	text, err := tree.diffText(ctx, start)
+	return fmt.Sprintf("changed: %s\n\n%s", ui.TermSafe(strings.Join(pathsOf(changes), ", ")), textutil.Cut(text, teamResultBytes, "\n[the diff is longer]")), err
+}
+
 // Over implements team.Host.
 func (h *teamHost) Over(ctx context.Context) string {
 	if !h.hasTree() {
@@ -244,6 +297,7 @@ func (h *teamHost) Over(ctx context.Context) string {
 	tree, err := h.openTree(ctx) // this process may not have needed it yet
 	if err == nil {
 		dir, err = tree.Close(ctx)
+		err = errors.Join(err, tree.Discard(ctx, checksPlace))
 	}
 	h.mu.Lock()
 	h.tree = nil
