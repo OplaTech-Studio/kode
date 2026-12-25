@@ -35,13 +35,15 @@ const (
 
 // maxSteps bounds the model calls an agent of each role may take for one prompt.
 // It is there for one that goes nowhere: what an agent has found out is lost when
-// it is cut off, and the money has a limit of its own.
+// it is cut off, and the money has a limit of its own. A worker has as many as a
+// turn of the session, since what it has made is thrown away with an unfinished
+// task; the challenger uses the program like a person, a step for each click.
 var maxSteps = map[Role]int{
 	RoleOrchestrator:   60,
 	RoleExplorer:       60,
-	RoleWorker:         200,
+	RoleWorker:         1000,
 	RoleCritic:         80,
-	RoleChallenger:     120,
+	RoleChallenger:     300,
 	RoleAuditor:        80,
 	RoleSuccessAuditor: 80,
 }
