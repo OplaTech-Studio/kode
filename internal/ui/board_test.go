@@ -364,6 +364,7 @@ func TestTheBoardSaysWhatTheLeadIsAt(t *testing.T) {
 	r.a.Thinking(1)
 	r.waitGone(t, "broke off")
 	r.a.Finish()
+	r.a.Detail("semantic_search: indexing 9/9 files") // of a member
 	r.waitText(t, "lead · waits for mail from the team, and for you")
 	r.change(func(b *TeamBoard) { b.Lead = "" })
 	r.waitGone(t, "waits for mail") // kode, that only watches a teamwork run

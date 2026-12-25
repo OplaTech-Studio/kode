@@ -255,6 +255,9 @@ func (a *Activity) setPhaseLocked(ph activityPhase) {
 func (a *Activity) Detail(text string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.phase == phaseIdle {
+		return // it comes from the work of another agent, and nothing would take it away
+	}
 	a.detail = text
 	a.noteTurn(text, false)
 }
