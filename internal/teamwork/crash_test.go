@@ -118,7 +118,9 @@ func killed(t *testing.T, want string, arm func(w *world, revision func() int64)
 	}
 	jobs, ran, evidence := len(w.jobs), len(w.ran), len(left.evidence)
 
+	w.mu.Lock() // a goroutine of the first process may still ask for the time
 	w.dies = nil
+	w.mu.Unlock()
 	second := w.process()
 	w.clock.advance(time.Hour) // the time nobody worked is not counted
 	if left.State != RunCompleted {
