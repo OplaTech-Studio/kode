@@ -341,6 +341,8 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 		}
 		pick := -1
 		switch ev.kind {
+		case keyPaste:
+			e.pastedIntoBox(ev.text)
 		case keyUp:
 			st.cursor = (st.cursor + len(d.options) - 1) % len(d.options)
 		case keyDown, keyTab:

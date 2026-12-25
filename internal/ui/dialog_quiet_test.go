@@ -169,3 +169,53 @@ func TestWhichEventsAreNoAnswerYet(t *testing.T) {
 		}
 	}
 }
+
+// A paste can take longer to arrive than a question waits for quiet. The Enter
+// that sends it is then the first key after it.
+func TestEnterBehindAPasteIsNoAnswer(t *testing.T) {
+	t.Parallel()
+
+	for name, open := range map[string]func(r *fullscreenRig) error{
+		"Do you want to proceed?": func(r *fullscreenRig) error {
+			_, err := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"})
+			return err
+		},
+		"Which one?": func(r *fullscreenRig) error {
+			_, err := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{{Question: "Which one?", Options: []AskOption{{Label: "a"}, {Label: "b"}}}}})
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, pass := quietRig(t)
+			done := make(chan error, 1)
+			go func() { done <- open(r) }()
+			r.waitScreen(t, "the question", shows(name))
+			r.settle(t)
+			pass(2 * testQuiet)
+			r.typeKeys(t, pasteStartSeq+"a log"+pasteEndSeq)
+			r.settle(t)
+			pass(testQuiet / 2)
+			r.typeKeys(t, "\r")
+			r.settle(t)
+			select {
+			case err := <-done:
+				t.Fatalf("the Enter behind the paste answered (%v)", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			if got := r.draftText(); got != "a log" {
+				t.Errorf("the box has %q, want the paste", got)
+			}
+			pass(2 * testQuiet)
+			r.typeKeys(t, "\r")
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(20 * time.Second):
+				t.Fatal("the question takes no keys any more")
+			}
+		})
+	}
+}

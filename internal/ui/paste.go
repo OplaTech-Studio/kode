@@ -172,16 +172,30 @@ func (e *Editor) resumePaste() (inputEvent, error) {
 		ev, err = e.readBracketedPasteBody()
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if err != nil || ev.kind == keyCtrlC || e.active != nil {
+	reading := e.active != nil
+	e.mu.Unlock()
+	if err != nil || ev.kind == keyCtrlC || reading {
 		return ev, err
 	}
 	if ok {
-		box := e.draftLocked()
-		box.insertText(box.collapsePasteLocked(ev.text))
+		e.pastedIntoBox(ev.text)
+	} else {
+		_ = e.discardTypeaheadLocked()
 	}
-	_ = e.discardTypeaheadLocked()
 	return inputEvent{kind: keyText}, nil
+}
+
+// pastedIntoBox puts a paste that came while a question was open into the box,
+// where it was meant to go. The question waits for quiet again: what comes right
+// behind a paste, Enter above all, is meant for the box too, however long the
+// paste took to arrive.
+func (e *Editor) pastedIntoBox(text string) {
+	e.mu.Lock()
+	box := e.draftLocked()
+	box.insertText(box.collapsePasteLocked(text))
+	e.mu.Unlock()
+	_ = e.discardTypeaheadLocked()
+	e.waitForQuiet(true)
 }
 
 // discardTypeaheadLocked drops unread input, first from kode's own buffers and

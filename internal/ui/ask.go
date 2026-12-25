@@ -263,6 +263,9 @@ func (s *askSession) handleEvent(ev inputEvent) (bool, AskResult, error) {
 	case keyText:
 		return s.handleNavigationText(ev.text)
 
+	case keyPaste:
+		s.editor.pastedIntoBox(ev.text)
+
 	case keyEnter:
 		return s.handleEnter()
 	}
