@@ -254,7 +254,7 @@ func TestTheTasksAsAKanbanBoard(t *testing.T) {
 	rows := r.rowsWith(t, "› 2 mend the cart")
 	head := slices.IndexFunc(rows, func(s string) bool { return strings.Contains(s, "Waiting · 1") })
 	for name, title := range map[string]string{"Waiting": "4 write", "Working": "2 mend", "Blocked": "3 try", "Done": "1 read"} {
-		if !strings.HasPrefix(under(rows[head], name, rows[head+1])[2:], title) && !strings.HasPrefix(under(rows[head], name, rows[head+1]), "› "+title) {
+		if !strings.HasPrefix(under(rows[head], name, rows[head+1]), " "+title) {
 			t.Errorf("%s is not under %s:\n%s", title, name, strings.Join(rows, "\n"))
 		}
 	}
@@ -282,6 +282,41 @@ func TestTheTasksAsAKanbanBoard(t *testing.T) {
 	defer r.mu.Unlock()
 	if !slices.Equal(r.saved, []bool{true, false, true}) {
 		t.Errorf("saved %v", r.saved)
+	}
+}
+
+func TestTheFramesOfTheColumnsAreStraight(t *testing.T) {
+	t.Parallel()
+	sides := func(row string) (at []int) {
+		x := 0
+		for _, g := range splitGraphemes(row) {
+			if strings.Contains("╭╮│╰╯", g) {
+				at = append(at, x)
+			}
+			x += uniseg.StringWidth(g)
+		}
+		return at
+	}
+	for name, data := range map[string]TeamBoard{"a small team": teamData(), "a crowd": crowded(false)} {
+		for _, size := range [][2]int{{100, 14}, {110, 40}, {133, 30}, {239, 60}} {
+			b := &teamBoard{data: data, loaded: true, kanban: true}
+			out := sgr.ReplaceAllString(b.text(NewStyles(false), quietActivity(), clockAt(9), size[0], size[1]), "")
+			_, columns, _ := strings.Cut(out, "Tasks ·")
+			columns, _, _ = strings.Cut(columns, "Team ·")
+			rows := slices.DeleteFunc(strings.Split(columns, "\r\n")[1:], func(s string) bool { return strings.TrimSpace(s) == "" })
+			want := sides(rows[0])
+			if len(want) != 2*int(boardGroups) {
+				t.Errorf("%s at %v has no frames:\n%s", name, size, columns)
+			}
+			if size[1] > 14 && !strings.Contains(rows[len(rows)-1], "╰") { // a low page may show a task instead
+				t.Errorf("%s at %v: the frames are open at the bottom:\n%s", name, size, columns)
+			}
+			for _, row := range rows {
+				if got := sides(row); !slices.Equal(got, want) {
+					t.Errorf("%s at %v: the sides stand at %v, not at %v:\n%s", name, size, got, want, row)
+				}
+			}
+		}
 	}
 }
 

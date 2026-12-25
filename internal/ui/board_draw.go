@@ -348,53 +348,78 @@ func (f boardFrame) cell(text string) string {
 
 // kanbanLines draws the tasks in columns by how they stand, in at most room rows.
 func (f boardFrame) kanbanLines(room int) []string {
-	columns := f.columns()
-	colW := (f.width - 4) / int(boardGroups)
-	chosen, _ := f.task()
-	drawn := make([][]string, boardGroups)
-	tallest := 0
-	for g, tasks := range columns {
-		drawn[g] = f.kanbanColumn(BoardGroup(g), tasks, chosen.key(), colW-2, room)
-		tallest = max(tallest, len(drawn[g]))
+	names := [boardGroups]string{BoardWaiting: "Waiting", BoardWorking: "Working", BoardBlocked: "Blocked", BoardDone: "Done"}
+	tl, tr, bl, br, h, v := boxChars(f.st)
+	inner := (f.width-1)/int(boardGroups) - 3 // a space before each column, and its sides
+	closed := room >= 4                       // else the last line of the frame would cost a task
+	room--
+	if closed {
+		room--
 	}
-	out := make([]string, tallest)
-	for y := range out {
-		line := "    "
-		for _, col := range drawn {
-			cell := ""
-			if y < len(col) {
-				cell = col[y]
-			}
-			line += cell + strings.Repeat(" ", max(0, colW-visibleWidth(cell)))
+	chosen, ok := f.task()
+	var cards [boardGroups][]string
+	tallest := 0
+	columns := f.columns()
+	for g, tasks := range columns {
+		cards[g] = f.kanbanCards(tasks, chosen.key(), inner-1, room)
+		tallest = max(tallest, len(cards[g]))
+	}
+	out := slices.Repeat([]string{" "}, tallest+1)
+	if closed {
+		out = append(out, " ")
+	}
+	for g, tasks := range columns {
+		tint := f.st.Dim
+		switch {
+		case ok && int(chosen.Group) == g && f.pane == paneTasks:
+			tint = f.st.Accent
+		case BoardGroup(g) == BoardBlocked && len(tasks) > 0:
+			tint = f.st.Warn
 		}
-		out[y] = strings.TrimRight(line, " ")
+		title := " " + f.st.Bold(names[g]) + f.st.Dim(" · "+strconv.Itoa(len(tasks))) + " "
+		out[0] += " " + tint(tl) + title + tint(strings.Repeat(h, max(0, inner-visibleWidth(title)))+tr)
+		for y := range tallest {
+			card := ""
+			if y < len(cards[g]) {
+				card = cards[g][y]
+			}
+			out[y+1] += " " + tint(v) + card + strings.Repeat(" ", max(0, inner-visibleWidth(card))) + tint(v)
+		}
+		if closed {
+			out[tallest+1] += " " + tint(bl+strings.Repeat(h, inner)+br)
+		}
 	}
 	return out
 }
 
-func (f boardFrame) kanbanColumn(g BoardGroup, tasks []BoardTask, chosen string, w, room int) []string {
-	names := [boardGroups]string{BoardWaiting: "Waiting", BoardWorking: "Working", BoardBlocked: "Blocked", BoardDone: "Done"}
-	out := []string{f.st.Bold(names[g]) + f.st.Dim(" · "+strconv.Itoa(len(tasks)))}
-	fit := max(1, (room-1)/2)
+// kanbanCards draws the tasks of a column, two rows each, in about room rows: as
+// many as fit, the chosen one among them.
+func (f boardFrame) kanbanCards(tasks []BoardTask, chosen string, w, room int) []string {
+	idW := 0 // of all columns, so that the titles stand below each other
+	for _, t := range f.data.Tasks {
+		idW = max(idW, uniseg.StringWidth(t.ID))
+	}
+	fit := max(1, room/2)
 	at := max(0, slices.IndexFunc(tasks, func(t BoardTask) bool { return t.key() == chosen }))
 	top := 0
 	if len(tasks) > fit {
-		fit = max(1, (room-2)/2) // and a line for the others
+		fit = max(1, (room-1)/2) // and a line for the others
 		top = max(0, min(at-fit/2, len(tasks)-fit))
 	}
+	var out []string
 	for _, t := range tasks[top:min(len(tasks), top+fit)] {
-		title := ellipsize(t.ID+" "+oneLine(t.Title), w-2)
-		switch {
+		title := strings.Repeat(" ", idW-uniseg.StringWidth(t.ID)) + t.ID + " " + oneLine(t.Title)
+		switch title = ellipsize(title, w-2); {
 		case t.key() == chosen && f.pane == paneTasks:
 			title = f.st.Accent("› " + title)
-		case g == BoardDone:
+		case t.Group == BoardDone:
 			title = "  " + f.st.Dim(title)
 		default:
 			title = "  " + title
 		}
-		under := "    "
+		under := strings.Repeat(" ", idW+3)
 		if t.Owner != "" {
-			under += f.name(ellipsize(t.Owner, w-4))
+			under += f.name(ellipsize(t.Owner, w-idW-3))
 		}
 		if note := f.taskNote(t); visibleWidth(note) > 0 {
 			if t.Owner != "" {
@@ -448,6 +473,9 @@ func (f boardFrame) memberRows(members []BoardMember, room int) []string {
 	left := room - len(others)
 	for _, gap := range []bool{true, false} {
 		if cards := f.cards(members[:busy], gap); cards != nil && len(cards) <= left {
+			if len(others) > 0 && len(cards) < left {
+				cards = append(cards, "")
+			}
 			return append(cards, others...)
 		}
 	}
