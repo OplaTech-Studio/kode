@@ -200,7 +200,7 @@ func TestCostShowsWhatIsLeftWithTheProvider(t *testing.T) {
 		client llm.Client
 		want   string
 	}{
-		"told":                {&balanceClient{left: "$1.20"}, "balance          $1.20 left with the provider"},
+		"told":                {&balanceClient{left: "$1.20"}, "balance          $1.20"},
 		"refused":             {&balanceClient{err: errors.New("GET /user/balance answered HTTP 401\x1b[2J")}, `balance          not known: GET /user/balance answered HTTP 401\x1b[2J`},
 		"not told":            {&balanceClient{}, ""},
 		"a client without it": {&nopClient{}, ""},

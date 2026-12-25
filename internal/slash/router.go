@@ -696,7 +696,7 @@ func (r *Router) handleCost(ctx context.Context, _ string) (string, error) {
 	case err != nil:
 		row("balance", "not known: "+ui.TermSafe(err.Error()))
 	case left != "":
-		row("balance", ui.TermSafe(left)+" left with the provider")
+		row("balance", ui.TermSafe(left))
 	}
 	return b.String(), nil
 }
