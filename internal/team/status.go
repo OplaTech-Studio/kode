@@ -67,7 +67,7 @@ func (c *Crew) Status(ctx context.Context) (string, error) {
 	}
 	fmt.Fprintf(&b, "\n%s\n\nall together, with the lead: %s, %d minutes of work", board, usageLine(used), int(worked.Minutes()))
 	if ends := c.run.Limits.Ends(); ends != "" {
-		b.WriteString("; the team ends at " + ends)
+		b.WriteString("; the team pauses at " + ends)
 	}
 	return b.String(), nil
 }

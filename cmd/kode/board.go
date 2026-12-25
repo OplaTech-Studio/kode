@@ -82,6 +82,8 @@ func (a *app) teamBoard(ctx context.Context, kind string) (ui.TeamBoard, error) 
 	}
 	b := swarmBoard(s)
 	switch {
+	case crew.Limited():
+		b.Notice = "the team is paused at its limit: /swarm resume usd=<amount> goes on with a higher one, /swarm stop ends it"
 	case crew.Paused():
 		b.Notice = "the team waits: /swarm resume lets it go on"
 	case crew.Ended():
@@ -296,6 +298,10 @@ func eventEntry(e team.Event) ui.BoardEntry {
 		l.Tag = "left"
 	case "tasks_released":
 		l.Tag = "gave back its tasks"
+	case "run_paused":
+		l.Tag, l.Bad = "paused the team", true
+	case "limits_changed":
+		l.Tag, l.From = "raised the limits", ui.BoardUser
 	case "run_stopped", "run_over":
 		l.Tag = "ended the team"
 	}

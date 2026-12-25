@@ -96,29 +96,25 @@ func TestALimitNamesWhoWasAtWhat(t *testing.T) {
 	})
 	addTask(t, r.store, team.NewTask{Title: "read the parser"})
 	r.spawn("a")
-	mail := r.waitLead()
-	if !strings.Contains(mail, "a has ended at task 1 (read the parser): the team reached a limit: the team sent 300 of 300 input tokens") {
+	r.waitFor("pause", func() bool { return r.crew.Limited() && r.crew.Size() == 0 })
+	if mail := r.waitLead(); !strings.Contains(mail, "The team is paused: the team sent 300 of 300 input tokens; it interrupted a at task 1 (read the parser)") {
 		t.Errorf("the lead gets\n%s", mail)
 	}
-	if !strings.Contains(mail, "the result. Your commands cannot reach that place") {
-		t.Errorf("the lead does not learn where the work is:\n%s", mail)
-	}
-	r.waitFor("result", func() bool { return strings.Contains(r.notices(), "the result") })
-	if said := r.notices(); !strings.Contains(said, "of 300 input tokens; it cut off a at task 1 (read the parser)") {
+	if said := r.notices(); !strings.Contains(said, "of 300 input tokens; it interrupted a at task 1 (read the parser)") || strings.Contains(said, "the result") {
 		t.Errorf("the user is told %q", said)
 	}
-	// The lead can still say what came of it, and nothing more.
+	// The lead can still say what came of it, and begin nothing more.
 	lead := &team.LeadTools{ToolExecutor: noTools{}, Crew: func() *team.Crew { return r.crew }}
-	for name, want := range map[string]string{"task_list": "read the parser", "team_status": "a [stopped]", "task_create": "the team has ended", "team_result": "the team has ended"} {
-		res, err := lead.Execute(t.Context(), name, []byte(`{"tasks":[{"title":"more","description":"x"}]}`))
-		if err != nil || !strings.Contains(res.Content, want) || res.IsError != strings.Contains(want, "has ended") {
-			t.Errorf("%s after the end: %+v, %v", name, res, err)
+	for name, want := range map[string]string{"task_list": "read the parser", "team_status": "a [idle]", "team_message": "the team is paused at a limit"} {
+		res, err := lead.Execute(t.Context(), name, []byte(`{"to":"a","kind":"message","text":"go on"}`))
+		if err != nil || !strings.Contains(res.Content, want) || res.IsError != strings.Contains(want, "is paused") {
+			t.Errorf("%s after the limit: %+v, %v", name, res, err)
 		}
 	}
 }
 
 // The lead can reach the limit when every member has ended already.
-func TestALimitWithoutMembersStillTellsTheResult(t *testing.T) {
+func TestALimitWithoutMembersTellsTheLeadToo(t *testing.T) {
 	t.Parallel()
 	r := newCrewRig(t, team.Limits{InputTokens: 300}, dutiful)
 	r.spawn("a")
@@ -126,8 +122,11 @@ func TestALimitWithoutMembersStillTellsTheResult(t *testing.T) {
 	r.crew.Stop("a")
 	r.waitFor("end", func() bool { return r.crew.Size() == 0 })
 	r.crew.LeadUsed(llm.TokenUsage{InputTokens: 1000}, 0)
-	if said := r.notices(); !strings.Contains(said, "of 300 input tokens") || !strings.Contains(said, "the result") {
+	if said := r.notices(); !strings.Contains(said, "of 300 input tokens") {
 		t.Errorf("the user is told %q", said)
+	}
+	if mail := r.waitLead(); !strings.Contains(mail, "The team is paused") {
+		t.Errorf("the lead gets\n%s", mail)
 	}
 }
 

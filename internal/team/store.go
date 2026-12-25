@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -243,27 +242,34 @@ func (s *Store) Used(ctx context.Context, runID string) (u Usage, err error) {
 	return u, err
 }
 
-// OverLimit says which limit of the run ends it, or returns "". The limit on
-// messages does not: Send refuses more.
-func (s *Store) OverLimit(ctx context.Context, run Run) (string, error) {
+// Reached says which limit of the run is used up, and which one nearly. The limit
+// on messages does not count: Send refuses more.
+func (s *Store) Reached(ctx context.Context, run Run) (over, near string, err error) {
 	used, err := s.Used(ctx, run.ID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	worked, err := s.Worked(ctx, run.ID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	l, minutes := run.Limits, int(worked.Minutes())
-	switch {
-	case l.CostUSD > 0 && used.CostUSD >= l.CostUSD:
-		return fmt.Sprintf("the team spent $%.2f of $%.2f", used.CostUSD, l.CostUSD), nil
-	case l.InputTokens > 0 && used.Counted() >= l.InputTokens:
-		return fmt.Sprintf("the team sent %d of %d input tokens", used.Counted(), l.InputTokens), nil
-	case l.Minutes > 0 && minutes >= l.Minutes:
-		return fmt.Sprintf("the team worked for %d of %d minutes", minutes, l.Minutes), nil
-	}
-	return "", nil
+	minutes := int(worked.Minutes())
+	return run.Limits.reached(used, minutes, 1), run.Limits.reached(used, minutes, nearLimit), nil
+}
+
+// SetLimits changes the limits of the run.
+func (s *Store) SetLimits(ctx context.Context, runID string, l Limits) error {
+	return s.change(ctx, runID, func(c *change) error {
+		if _, err := c.exec(`UPDATE team_runs SET limits_json = ?, updated_at = ? WHERE id = ?`, toJSON(l), c.at, runID); err != nil {
+			return err
+		}
+		return c.log("limits_changed", User, 0, l.Ends())
+	})
+}
+
+// LogPause records that the run reached a limit.
+func (s *Store) LogPause(ctx context.Context, runID, why string) error {
+	return s.change(ctx, runID, func(c *change) error { return c.log("run_paused", Lead, 0, why) })
 }
 
 func query[T any](ctx context.Context, s *Store, scan func(rows *sql.Rows) (T, error), stmt string, args ...any) ([]T, error) {

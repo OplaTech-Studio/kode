@@ -166,8 +166,8 @@ agent:
   worktree_base_ref: "default"
 
 # What a team of agents (/swarm) may use together, its lead included. The team
-# stops when it reaches one; 0 is no limit. /swarm members=2 usd=1 minutes=30
-# <goal> sets some for one team.
+# pauses when it reaches one, and /swarm resume usd=2 lets it go on; 0 is no
+# limit. /swarm members=2 usd=1 minutes=30 <goal> sets some for one team.
 team:
   max_members: 5
   max_messages: 200 # that members write to each other and to the lead

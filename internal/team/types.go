@@ -22,10 +22,10 @@ type RunState string
 const (
 	RunActive  RunState = "active"
 	RunStopped RunState = "stopped" // by the user or the lead
-	RunOver    RunState = "over"    // it reached a limit
+	RunOver    RunState = "over"    // it reached a limit, which ended it in earlier versions
 )
 
-// Limits end a run; 0 is no limit.
+// Limits pause a run; 0 is no limit.
 type Limits struct {
 	Members     int     `json:"members,omitempty"`
 	Messages    int     `json:"messages,omitempty"`
@@ -35,7 +35,23 @@ type Limits struct {
 	Minutes int `json:"minutes,omitempty"`
 }
 
-// Ends says what ends a run, or returns "" when nothing does.
+// nearLimit is the share of a limit at which the lead is told of it.
+const nearLimit = 0.75
+
+// reached says which limit a share of is used up, or returns "".
+func (l Limits) reached(used Usage, minutes int, share float64) string {
+	switch {
+	case l.CostUSD > 0 && used.CostUSD >= l.CostUSD*share:
+		return fmt.Sprintf("the team spent $%.2f of $%.2f", used.CostUSD, l.CostUSD)
+	case l.InputTokens > 0 && float64(used.Counted()) >= float64(l.InputTokens)*share:
+		return fmt.Sprintf("the team sent %d of %d input tokens", used.Counted(), l.InputTokens)
+	case l.Minutes > 0 && float64(minutes) >= float64(l.Minutes)*share:
+		return fmt.Sprintf("the team worked for %d of %d minutes", minutes, l.Minutes)
+	}
+	return ""
+}
+
+// Ends says what pauses a run, or returns "" when nothing does.
 func (l Limits) Ends() string {
 	var parts []string
 	if l.CostUSD > 0 {

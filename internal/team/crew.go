@@ -65,7 +65,8 @@ type Crew struct {
 	members map[string]*seat
 	paused  bool // nobody starts anything new
 	ended   bool // for good
-	limited bool // by a limit
+	limited bool // paused by a limit, until another crew goes on with a higher one
+	warned  bool // the lead knows that a limit is near
 	// clock is up to when the time that the run took is counted. While it is
 	// paused none is.
 	clock time.Time
@@ -92,7 +93,8 @@ type seat struct {
 
 var (
 	errStopped = errors.New("stopped by the user")
-	errLimit   = errors.New("the team reached a limit")
+	errLimit   = errors.New("the team is paused at a limit")
+	errPaused  = errors.New("the team is paused at a limit that the user has set; only they can let it go on")
 	errEnded   = errors.New("the team has ended; the user starts another one with /swarm")
 )
 
@@ -128,6 +130,14 @@ func (c *Crew) Paused() bool {
 	return c.paused
 }
 
+// Limited reports whether it was a limit that paused the team. Only a crew with
+// higher ones goes on.
+func (c *Crew) Limited() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.limited
+}
+
 // Resume lets the members go on that a new process found.
 func (c *Crew) Resume() {
 	c.mu.Lock()
@@ -136,7 +146,7 @@ func (c *Crew) Resume() {
 }
 
 func (c *Crew) resumeLocked() {
-	if !c.paused {
+	if !c.paused || c.limited {
 		return
 	}
 	c.paused, c.clock = false, c.store.now()
@@ -209,6 +219,9 @@ func (c *Crew) fullLocked() error {
 	if c.ended {
 		return errEnded
 	}
+	if c.limited {
+		return errPaused
+	}
 	if limit := c.run.Limits.Members; limit > 0 && len(c.members) >= limit {
 		return fmt.Errorf("the team is full: at most %d members (the user sets team.max_members)", limit)
 	}
@@ -272,7 +285,8 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 	case errors.Is(why, errStopped):
 		detail = "stopped by the user or the lead"
 	case errors.Is(why, errLimit):
-		detail, next = why.Error(), "The team is over: tell the user what is done and what is not."
+		c.interrupted(done, s, m, am, err == nil)
+		return
 	case c.ctx.Err() != nil: // the session ends; the next one goes on with it
 		if err == nil {
 			_ = c.host.Leave(done, m, am, false)
@@ -316,6 +330,20 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 	if letter {
 		c.wakeLead()
 	}
+}
+
+// interrupted puts a member away with all that it is at. The crew that goes on
+// with a higher limit has it take that up again.
+func (c *Crew) interrupted(ctx context.Context, s *seat, m Member, am *agent.Member, known bool) {
+	if known {
+		c.keep(c.host.Leave(ctx, m, am, false))
+	}
+	c.keep(c.store.SetMember(ctx, c.run.ID, s.name, MemberIdle, ""))
+	c.mu.Lock()
+	delete(c.members, s.name)
+	close(s.gone)
+	c.mu.Unlock()
+	c.host.Changed()
 }
 
 // leaves records that the member reads nothing more.
@@ -393,11 +421,11 @@ func (c *Crew) nextWork(ctx context.Context, s *seat) (w work, err error) {
 	if c.Paused() {
 		return w, nil
 	}
-	if over, err := c.overLimit(ctx); err != nil || over != "" {
+	if over, _, err := c.reached(ctx); err != nil || over != "" {
 		if err != nil {
 			return w, err
 		}
-		return w, c.halt(over)
+		return w, c.pause(over)
 	}
 	texts, err := c.mailFor(ctx, s)
 	if err != nil {
@@ -420,12 +448,12 @@ func (c *Crew) nextWork(ctx context.Context, s *seat) (w work, err error) {
 	return w, nil
 }
 
-// overLimit says which limit the run has reached, or returns "".
-func (c *Crew) overLimit(ctx context.Context) (string, error) {
+// reached says which limit the run has used up, and which one nearly.
+func (c *Crew) reached(ctx context.Context) (over, near string, err error) {
 	if err := c.countTime(ctx); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return c.store.OverLimit(ctx, c.run)
+	return c.store.Reached(ctx, c.run)
 }
 
 // countTime adds the time since it was called last to that of the run.
@@ -440,13 +468,13 @@ func (c *Crew) countTime(ctx context.Context) error {
 	return c.store.AddTime(ctx, c.run.ID, max(0, now.Sub(before)))
 }
 
-// halt ends the run for everybody, once.
-func (c *Crew) halt(why string) error {
+// pause interrupts everybody at a limit, once. What they are at stays theirs.
+func (c *Crew) pause(why string) error {
 	done := context.WithoutCancel(c.ctx)
 	err := fmt.Errorf("%w: %s", errLimit, why)
 	c.mu.Lock()
-	first := !c.ended
-	c.ended, c.limited = true, true
+	first := !c.ended && !c.limited
+	c.paused, c.limited = true, true
 	var busy []string
 	for name, s := range c.members {
 		if !s.resting {
@@ -457,7 +485,7 @@ func (c *Crew) halt(why string) error {
 	if !first {
 		return err
 	}
-	c.keep(c.store.EndRun(done, c.run.ID, RunOver, why))
+	c.keep(c.store.LogPause(done, c.run.ID, why))
 	slices.Sort(busy)
 	for i, name := range busy {
 		busy[i] += c.taskAt(done, name)
@@ -466,16 +494,29 @@ func (c *Crew) halt(why string) error {
 	for _, s := range c.members {
 		s.stop(err)
 	}
-	empty := len(c.members) == 0
 	c.mu.Unlock()
 	if len(busy) > 0 {
-		why += "; it cut off " + strings.Join(busy, ", ")
+		why += "; it interrupted " + strings.Join(busy, ", ")
 	}
-	c.host.Say("the team stops: " + why)
-	if empty { // no member is there to do it
-		c.finish(done)
-	}
+	c.host.Say("the team pauses: " + why + " · /swarm resume with a higher limit lets it go on")
+	c.toLead(done, "kode", MsgTask, "The team is paused: "+why+". Nobody works until the user raises the limit, which only they can. Tell them what is done and proven, and what was interrupted. Do not do that work yourself.")
+	c.wakeLead()
 	return err
+}
+
+// warn tells the lead, once, that a limit is near, so that what the members have
+// found is handed in before it.
+func (c *Crew) warn(ctx context.Context, near string) {
+	c.mu.Lock()
+	first := !c.warned && !c.limited && !c.ended
+	c.warned = true
+	c.mu.Unlock()
+	if !first {
+		return
+	}
+	c.keep(c.store.Send(ctx, c.run, Message{From: "kode", To: Lead, Kind: MsgTask, Key: "near " + c.run.Limits.Ends(),
+		Body: "A limit is near: " + near + ". There the team is paused in the middle of what it does. Have the members hand in what they have shown so far, and begin nothing long."}))
+	c.wakeLead()
 }
 
 // mailFor takes what is there for the member to read. A message counts as read
@@ -568,14 +609,18 @@ func (c *Crew) answer(ctx context.Context, s *seat, am **agent.Member, w work) e
 	return c.report(ctx, s, w.task, out, runErr)
 }
 
-// count books a request and stops everybody once the team may not send more.
+// count books a request and pauses everybody once the team may not send more.
 func (c *Crew) count(name string, u llm.TokenUsage, costUSD float64) {
 	done := context.WithoutCancel(c.ctx)
 	c.keep(c.store.AddUsage(done, c.run.ID, name, Usage{
 		InputTokens: max(0, u.InputTokens), CachedTokens: max(0, u.CachedInputTokens), OutputTokens: max(0, u.OutputTokens), CostUSD: costUSD,
 	}))
-	if over, err := c.overLimit(done); err == nil && over != "" {
-		_ = c.halt(over)
+	switch over, near, err := c.reached(done); {
+	case err != nil:
+	case over != "":
+		_ = c.pause(over)
+	case near != "":
+		c.warn(done, near)
 	}
 }
 
@@ -708,7 +753,7 @@ func (c *Crew) Tell(name, text string) bool {
 // placeLocked returns the place of the member, nil when it has ended, and why
 // it cannot be told anything.
 func (c *Crew) placeLocked(name string) (s *seat, err error) {
-	if s = c.members[name]; s == nil || c.ended {
+	if s = c.members[name]; s == nil || c.ended || c.limited {
 		err = c.fullLocked()
 	}
 	return s, err
@@ -791,12 +836,6 @@ func (c *Crew) finish(ctx context.Context) {
 			return
 		}
 		c.host.Say(c.result)
-		c.mu.Lock()
-		limited := c.limited
-		c.mu.Unlock()
-		if limited { // a lead that ends the team itself is told by its tool
-			c.toLead(ctx, "kode", MsgIdle, c.result+". Your commands cannot reach that place. Tell the user, and do not do the work again")
-		}
 	})
 }
 

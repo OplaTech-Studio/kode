@@ -38,10 +38,11 @@ func TestTheWordsBeforeTheGoalLimitTheTeam(t *testing.T) {
 		{"usd=NaN review", "", nil, "want a number above 0"},
 		{"usd=0.25 review", "review", func(l *team.Limits) { l.CostUSD = 0.25 }, ""},
 		{"usd=-1 review", "", nil, "want a number above 0"},
-		{"members=2", "", nil, "usage: /swarm"},
+		{"members=2 tokens=20000000", "", func(l *team.Limits) { l.Members, l.InputTokens = 2, 20000000 }, ""},
+		{"tokens=0 review", "", nil, "want a whole number of at least 1"},
 	} {
 		want := team.Limits{Members: cfg.MaxMembers, Messages: cfg.MaxMessages, InputTokens: cfg.MaxInputTokens, Minutes: cfg.MaxMinutes}
-		got, goal, err := parseTeamLimits(tc.args, cfg)
+		got, goal, err := parseTeamLimits(tc.args, want)
 		if tc.err != "" {
 			if err == nil || !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("%q: %v, want %q", tc.args, err, tc.err)

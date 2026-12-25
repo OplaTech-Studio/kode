@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -387,40 +388,73 @@ func TestAMemberThatLeavesItsTaskOpenIsRemindedOnce(t *testing.T) {
 	}
 }
 
-func TestATeamStopsAtItsLimit(t *testing.T) {
+func TestATeamPausesAtItsLimit(t *testing.T) {
 	t.Parallel()
+	var finish atomic.Bool
 	r := newCrewRig(t, team.Limits{InputTokens: 300}, func(name string, conversation []llm.Message) (llm.Message, error) {
+		if finish.Load() {
+			return dutiful(name, conversation)
+		}
 		return call("task_list", obj{}) // on and on
 	})
 	addTask(t, r.store, team.NewTask{Title: "one"})
 	r.spawn("a", "b")
-	r.waitFor("end", func() bool {
-		members, err := r.store.Members(t.Context(), runID)
-		must(t, err)
-		return !slices.ContainsFunc(members, func(m team.Member) bool { return !m.State.Ended() })
-	})
+	r.waitFor("pause", func() bool { return r.crew.Limited() && r.crew.Size() == 0 })
 	total := r.asked("a") + r.asked("b")
 	if total > 5 { // three, and what ran beside the last one
 		t.Errorf("%d requests with a limit of three", total)
 	}
-	r.mu.Lock()
-	said := strings.Join(r.said, "\n")
-	r.mu.Unlock()
-	if !strings.Contains(said, "of 300 input tokens") {
+	if said := r.notices(); !strings.Contains(said, "the team pauses: the team sent 3") || !strings.Contains(said, "of 300 input tokens") {
 		t.Errorf("the user is told %q", said)
 	}
-	if got := states(t, r.store); got != "1:ready/" {
-		t.Errorf("the board is %q", got)
+	owner := states(t, r.store)
+	if owner != "1:in_progress/a" && owner != "1:in_progress/b" {
+		t.Errorf("the board is %q: the task has to stay with who is at it", owner)
 	}
 	run, err := r.store.LatestRun(t.Context(), "s1")
 	must(t, err)
-	if run.State != team.RunOver {
+	if run.State != team.RunActive {
 		t.Errorf("the run is %s", run.State)
 	}
-	r.crew.Tell("a", "go on")
+	if r.crew.Tell("a", "go on") || r.crew.Spawn(t.Context(), "c", team.MemberSpec{Role: "more"}) == nil {
+		t.Error("a paused team takes work")
+	}
+	r.crew.Resume() // with the same limit
 	time.Sleep(30 * time.Millisecond)
 	if now := r.asked("a") + r.asked("b"); now != total {
 		t.Errorf("%d more requests after the limit", now-total)
+	}
+
+	r.end()
+	finish.Store(true)
+	must(t, r.store.SetLimits(t.Context(), runID, team.Limits{InputTokens: 100000}))
+	r.start()
+	r.crew.Resume()
+	want := strings.Replace(owner, "in_progress", "completed", 1)
+	r.waitFor("end of the task with a higher limit", func() bool { return states(t, r.store) == want })
+}
+
+func TestTheLeadIsToldBeforeTheLimit(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{InputTokens: 1000}, func(name string, conversation []llm.Message) (llm.Message, error) {
+		return call("task_list", obj{})
+	})
+	addTask(t, r.store, team.NewTask{Title: "one"})
+	r.spawn("a")
+	var from []string
+	r.waitFor("the word that it is paused", func() bool {
+		mail, err := r.crew.LeadMail(t.Context(), 0)
+		must(t, err)
+		from = nil
+		for _, m := range mail {
+			if m.From == "kode" {
+				from = append(from, m.Body)
+			}
+		}
+		return len(from) > 0 && strings.Contains(from[len(from)-1], "The team is paused")
+	})
+	if len(from) != 2 || !strings.Contains(from[0], "A limit is near: the team sent 800 of 1000") && !strings.Contains(from[0], "A limit is near: the team sent 750 of 1000") || !strings.Contains(from[1], "The team is paused") {
+		t.Errorf("the lead gets %q", from)
 	}
 }
 

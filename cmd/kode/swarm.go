@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
-	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
@@ -21,7 +20,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const swarmUsage = "usage: /swarm [members=<n>] [usd=<amount>] [minutes=<n>] <goal> · /swarm board · /swarm status · /swarm stop [member] · /swarm resume"
+const swarmUsage = "usage: /swarm [members=<n>] [usd=<amount>] [minutes=<n>] [tokens=<n>] <goal> · /swarm board · /swarm status · /swarm stop [member] · /swarm resume [usd=<amount>] [minutes=<n>] [tokens=<n>]"
 
 // swarm is /swarm: a team whose lead is this session. The members work beside
 // it; what they write to the lead wakes the session when it waits for the user.
@@ -204,9 +203,10 @@ func boardItems(tasks []team.Task) []ui.TodoItem {
 func (s *swarm) Ready() <-chan struct{} { return s.mail }
 
 // Take implements wakeSource: the mail for the lead, as a turn of its own. After
-// a restart nothing begins by itself, so it waits for the user too.
+// a restart nothing begins by itself, so it waits for the user too. At a limit
+// the lead still sums up.
 func (s *swarm) Take() (sentLine, bool) {
-	if crew := s.Crew(); crew == nil || crew.Paused() {
+	if crew := s.Crew(); crew == nil || crew.Paused() && !crew.Limited() {
 		return sentLine{}, false
 	}
 	mail := s.takeMail()
@@ -310,13 +310,59 @@ func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) 
 	case "stop":
 		return s.stop(ctx, strings.TrimPrefix(strings.TrimSpace(rest), "@"))
 	case "resume":
-		if crew == nil || !crew.Paused() {
-			return slash.Result{}, errors.New("no team waits in this session")
-		}
-		crew.Resume()
-		return slash.Result{Output: "the team goes on"}, nil
+		return s.resume(ctx, rest)
 	}
 	return s.start(ctx, args)
+}
+
+// resume lets a team go on that a restart or a limit has paused, with the limits
+// that args change.
+func (s *swarm) resume(ctx context.Context, args string) (slash.Result, error) {
+	crew := s.Crew()
+	if crew == nil || !crew.Paused() {
+		return slash.Result{}, errors.New("no team waits in this session")
+	}
+	run := crew.Run()
+	limits, rest, err := parseTeamLimits(args, run.Limits)
+	if err != nil {
+		return slash.Result{}, err
+	}
+	if rest != "" {
+		return slash.Result{}, errors.New(swarmUsage)
+	}
+	higher := limits != run.Limits
+	run.Limits = limits
+	over, _, err := s.store.Reached(ctx, run)
+	if err != nil {
+		return slash.Result{}, err
+	}
+	if over != "" {
+		return slash.Result{}, fmt.Errorf("%s: set a higher limit, as in /swarm resume usd=<amount>, minutes=<n> or tokens=<n>", over)
+	}
+	if higher {
+		if err := s.store.SetLimits(ctx, run.ID, limits); err != nil {
+			return slash.Result{}, err
+		}
+	}
+	if higher || crew.Limited() { // the members of the old crew are gone, their work is not
+		s.mu.Lock()
+		seen, read := s.seen, s.read
+		s.mu.Unlock()
+		s.leave()
+		if err := s.open(run); err != nil {
+			return slash.Result{}, err
+		}
+		s.mu.Lock()
+		s.seen, s.read = seen, read
+		s.mu.Unlock()
+		crew = s.Crew()
+	}
+	crew.Resume()
+	note := "the team goes on"
+	if ends := limits.Ends(); ends != "" {
+		note += "; it pauses at " + ends
+	}
+	return slash.Result{Output: note}, nil
 }
 
 func (s *swarm) stop(ctx context.Context, name string) (slash.Result, error) {
@@ -337,7 +383,7 @@ func (s *swarm) stop(ctx context.Context, name string) (slash.Result, error) {
 func (s *swarm) startNote(l team.Limits) string {
 	note := fmt.Sprintf("at most %d members", l.Members)
 	if ends := l.Ends(); ends != "" {
-		note += "; it ends at " + ends
+		note += "; it pauses at " + ends
 	}
 	main := s.app.LLMRouter.ModelsSnapshot().Main
 	if l.CostUSD > 0 && main.Pricing.InputPer1M <= 0 && main.Pricing.OutputPer1M <= 0 {
@@ -356,9 +402,13 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 	if run := s.app.teamwork().at(); run != nil {
 		return slash.Result{}, fmt.Errorf("%s is at work in this session: /teamwork pause, or start the team in another one", run.id)
 	}
-	limits, goal, err := parseTeamLimits(args, s.app.Config.Team)
+	cfg := s.app.Config.Team
+	limits, goal, err := parseTeamLimits(args, team.Limits{Members: cfg.MaxMembers, Messages: cfg.MaxMessages, InputTokens: cfg.MaxInputTokens, CostUSD: cfg.MaxCostUSD, Minutes: cfg.MaxMinutes})
 	if err != nil {
 		return slash.Result{}, err
+	}
+	if goal == "" {
+		return slash.Result{}, errors.New(swarmUsage)
 	}
 	note := ""
 	if len(s.session.History()) > 0 {
@@ -393,24 +443,26 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 	return slash.Result{Output: "a team in a new session" + note + "\n" + s.startNote(limits) + "\n/swarm board shows the team", AgentPrompt: prompt}, nil
 }
 
-// parseTeamLimits takes name=value words from the front of args.
-func parseTeamLimits(args string, cfg config.TeamConfig) (l team.Limits, goal string, err error) {
-	l = team.Limits{Members: cfg.MaxMembers, Messages: cfg.MaxMessages, InputTokens: cfg.MaxInputTokens, CostUSD: cfg.MaxCostUSD, Minutes: cfg.MaxMinutes}
-	goal = strings.TrimSpace(args)
+// parseTeamLimits takes name=value words from the front of args, which change l,
+// and returns the rest.
+func parseTeamLimits(args string, l team.Limits) (_ team.Limits, rest string, err error) {
+	goal := strings.TrimSpace(args)
 	for {
 		word, rest, _ := strings.Cut(goal, " ")
 		name, value, ok := strings.Cut(word, "=")
-		if !ok || !slices.Contains([]string{"members", "usd", "minutes"}, name) {
+		if !ok || !slices.Contains([]string{"members", "usd", "minutes", "tokens"}, name) {
 			break
 		}
 		want := "a whole number of at least 1"
 		n, err := strconv.Atoi(value)
-		bad := err != nil || n < 1 || n > 1e6
+		bad := err != nil || n < 1 || n > 1e6 && name != "tokens"
 		switch name {
 		case "members":
 			l.Members = n
 		case "minutes":
 			l.Minutes = n
+		case "tokens":
+			l.InputTokens = n
 		case "usd":
 			want = "a number above 0"
 			l.CostUSD, err = strconv.ParseFloat(value, 64)
@@ -420,9 +472,6 @@ func parseTeamLimits(args string, cfg config.TeamConfig) (l team.Limits, goal st
 			return l, "", fmt.Errorf("%s: want %s · %s", ui.TermSafe(word), want, swarmUsage)
 		}
 		goal = strings.TrimSpace(rest)
-	}
-	if goal == "" {
-		return l, "", errors.New(swarmUsage)
 	}
 	return l, goal, nil
 }

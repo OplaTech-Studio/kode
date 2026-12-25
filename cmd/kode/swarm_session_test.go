@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,15 +174,16 @@ func TestTheLimitsAreShownAtTheStart(t *testing.T) {
 	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) { return "", who + " is done" })
 	send, out, end := r.open("")
 	send("/swarm members=2 usd=1.5 minutes=30 look at this\r")
-	waitForPlain(t, out, "at most 2 members; it ends at $1.50, 10M input tokens, 30 minutes of work")
+	waitForPlain(t, out, "at most 2 members; it pauses at $1.50, 10M input tokens, 30 minutes of work")
 	waitForPlain(t, out, "the price of test-main is not known")
 	end()
 }
 
-func TestALimitWakesTheLeadToSumUp(t *testing.T) {
+func TestALimitPausesTheTeamUntilItIsRaised(t *testing.T) {
 	t.Parallel()
+	var finish atomic.Bool
 	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
-		if who != "lead" {
+		if who != "lead" && !finish.Load() {
 			return toolCallJSON(0, "task_list", map[string]any{}), "" // on and on
 		}
 		return "", ""
@@ -189,17 +191,23 @@ func TestALimitWakesTheLeadToSumUp(t *testing.T) {
 	appendConfig(t, r.home, "team:\n  max_input_tokens: 8000\n") // 1000 for each request
 	send, out, end := r.open("")
 	send("/swarm look at this\r")
-	waitForPlain(t, out, "of 8000 input tokens; it cut off one at task ")
-	waitForPlain(t, out, ", two at task ")
-	if mail := r.model.wait(t, "lead", 3)[2].last; !strings.Contains(mail, "one has ended at task ") || !strings.Contains(mail, "two has ended at task ") {
-		t.Errorf("the lead is woken with\n%s", mail)
-	}
-	before := len(r.model.requests("one")) + len(r.model.requests("two"))
+	waitForPlain(t, out, "the team pauses: ")
+	waitForPlain(t, out, "of 8000 input tokens; it interrupted ")
+	waitForPlain(t, out, "mail from kode (task_update)")
+	waitForPlain(t, out, "Do not do that work yourself") // the lead has read it
+	asked := func() int { return len(r.model.requests("one")) + len(r.model.requests("two")) }
+	before := asked()
+	send("/swarm resume\r")
+	waitForPlain(t, out, "set a higher limit, as in /swarm resume usd=<amount>")
 	send("/swarm status\r")
-	waitForPlain(t, out, "1. Look one [ready]")
-	if after := len(r.model.requests("one")) + len(r.model.requests("two")); after != before || after > 8 { // one of the lead has counted by then at least, and each has one under way
-		t.Errorf("the members made %d requests, %d after the end", after, after-before)
+	waitForPlain(t, out, "Look one [in_progress")
+	if after := asked(); after != before || after > 8 { // one of the lead has counted by then at least, and each has one under way
+		t.Errorf("the members made %d requests, %d after the pause", after, after-before)
 	}
+	finish.Store(true)
+	send("/swarm resume tokens=900000\r")
+	waitForPlain(t, out, "the team goes on; it pauses at 900k input tokens")
+	waitForPlain(t, out, "2/2")
 	end()
 }
 

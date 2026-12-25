@@ -273,12 +273,14 @@ func TestLimitsOfARun(t *testing.T) {
 		name   string
 		limits team.Limits
 		use    team.Usage
-		want   string
+		over   string
+		near   string
 	}{
-		{"none", team.Limits{}, team.Usage{InputTokens: 1e6, CostUSD: 50}, ""},
-		{"below", team.Limits{InputTokens: 100, CostUSD: 1, Messages: 2, Minutes: 5}, team.Usage{InputTokens: 99, CostUSD: .9}, ""},
-		{"tokens", team.Limits{InputTokens: 100}, team.Usage{InputTokens: 100}, "100 of 100 input tokens"},
-		{"cost", team.Limits{CostUSD: 1}, team.Usage{CostUSD: 1.5}, "$1.50 of $1.00"},
+		{"none", team.Limits{}, team.Usage{InputTokens: 1e6, CostUSD: 50}, "", ""},
+		{"below", team.Limits{InputTokens: 100, CostUSD: 1, Messages: 2, Minutes: 5}, team.Usage{InputTokens: 74, CostUSD: .7}, "", ""},
+		{"near", team.Limits{InputTokens: 100, CostUSD: 1}, team.Usage{InputTokens: 75, CostUSD: .7}, "", "75 of 100 input tokens"},
+		{"tokens", team.Limits{InputTokens: 100}, team.Usage{InputTokens: 100}, "100 of 100 input tokens", "100 of 100 input tokens"},
+		{"cost", team.Limits{CostUSD: 1}, team.Usage{CostUSD: 1.5}, "$1.50 of $1.00", "$1.50 of $1.00"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -286,10 +288,12 @@ func TestLimitsOfARun(t *testing.T) {
 			must(t, s.AddUsage(t.Context(), runID, "a", tc.use))
 			run, err := s.LatestRun(t.Context(), "s1")
 			must(t, err)
-			got, err := s.OverLimit(t.Context(), run)
+			over, near, err := s.Reached(t.Context(), run)
 			must(t, err)
-			if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
-				t.Errorf("over the limit: %q, want %q", got, tc.want)
+			for got, want := range map[string]string{"over " + over: "over " + tc.over, "near " + near: "near " + tc.near} {
+				if (len(got) > 5) != (len(want) > 5) || !strings.Contains(got, want[5:]) {
+					t.Errorf("%q, want %q", got, want)
+				}
 			}
 		})
 	}
