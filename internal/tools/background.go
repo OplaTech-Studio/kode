@@ -54,6 +54,7 @@ type BackgroundSnapshot struct {
 type backgroundEntry struct {
 	id        string
 	command   string
+	policy    *sandbox.Policy
 	startedAt time.Time
 	proc      *procgroup.Background
 
@@ -236,6 +237,7 @@ func (m *backgroundManager) Start(
 	entry := &backgroundEntry{
 		id:        id,
 		command:   cmdDisplay,
+		policy:    policy,
 		startedAt: time.Now(),
 	}
 	proc, err := m.starter(ctx, spec, policy, procgroup.BackgroundOptions{
@@ -659,10 +661,11 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 		}
 	}
 
-	return CallOutput{
-		Content: b.String(),
-		Summary: summary,
-	}, nil
+	out := CallOutput{Content: b.String(), Summary: summary}
+	if e, ok := t.state.bg.lookup(id); ok && !snap.state.Running { // a server that could not open its port has ended
+		out = explainOffline(out, e.policy)
+	}
+	return out, nil
 }
 
 type bashKillArgs struct {

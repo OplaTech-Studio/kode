@@ -74,7 +74,7 @@ func TestToolsBackgroundHelperProcess(t *testing.T) {
 		os.Exit(0)
 
 	case "exit_now":
-		_, _ = fmt.Fprintln(os.Stdout, "done")
+		_, _ = fmt.Fprintln(os.Stdout, "done\nError: listen EPERM: operation not permitted ::1:5173")
 		os.Exit(0)
 
 	case "dump_env":
@@ -852,6 +852,13 @@ func TestBashOutputWaits(t *testing.T) {
 		// What the filter left out says why.
 		if got, _ := read(t, reg, ctx, map[string]any{}); !strings.Contains(got, "ERROR connection reset") {
 			t.Errorf("the reason is lost:\n%s", got)
+		}
+	})
+	t.Run("of a server that had no network", func(t *testing.T) {
+		t.Parallel()
+		reg, ctx := start(t, "helper-exit")
+		if got, _ := read(t, reg, ctx, map[string]any{"wait_seconds": 60}); !strings.Contains(got, `run it again with "network": true`) {
+			t.Errorf("it does not say what was missing:\n%s", got)
 		}
 	})
 	t.Run("two at a time", func(t *testing.T) {
