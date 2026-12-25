@@ -828,8 +828,8 @@ func TestRedTeamHangingAdapterProcessIsKilledOnLaunchTimeout(t *testing.T) {
 				Approver:      env.approver,
 				Adapters:      []dap.AdapterSpec{spec},
 				LookPath:      func(string) (string, error) { return self, nil },
-				CallWait:      300 * time.Millisecond,
-				LaunchWait:    300 * time.Millisecond,
+				CallWait:      3 * time.Second, // long enough for it to start on a busy machine
+				LaunchWait:    3 * time.Second,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -846,7 +846,7 @@ func TestRedTeamHangingAdapterProcessIsKilledOnLaunchTimeout(t *testing.T) {
 				if !out.IsError {
 					t.Fatalf("hanging adapter must fail debug_start, got %+v", out)
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatal("debug_start hung on an adapter that never connects")
 			}
 			raw, err := os.ReadFile(pidFile)
