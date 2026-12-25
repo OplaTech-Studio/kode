@@ -336,7 +336,7 @@ func (c *WebClient) Fetch(ctx context.Context, req WebRequest) (WebResponse, err
 		return WebResponse{}, ErrBodyTooLarge
 	}
 	if err := c.streamEvents(req, resp); err != nil {
-		return WebResponse{}, err
+		return WebResponse{}, deadlineCause(runCtx, err)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBodyBytes+1))
 	if err != nil {

@@ -453,6 +453,11 @@ func TestWebClientTimeoutDoesNotCountTheHopCheck(t *testing.T) {
 		w.(http.Flusher).Flush()
 		<-stop
 	})
+	mux.HandleFunc("/events", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		<-stop
+	})
 	mux.HandleFunc("/to-ok", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/ok", http.StatusFound) })
 	mux.HandleFunc("/to-headers", func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(slowHop)
@@ -483,10 +488,12 @@ func TestWebClientTimeoutDoesNotCountTheHopCheck(t *testing.T) {
 		{"redirect", "/to-ok", srv, nil, nil},
 		{"stalled headers", "/headers", srv, nil, context.DeadlineExceeded},
 		{"stalled body", "/body", srv, nil, context.DeadlineExceeded},
+		{"stalled events", "/events", srv, nil, context.DeadlineExceeded},
 		{"stalled after a redirect", "/to-headers", srv, nil, context.DeadlineExceeded},
 		{"HTTP2 ok", "/ok", srv2, tlsConfigForServer(srv2), nil},
 		{"HTTP2 stalled headers", "/headers", srv2, tlsConfigForServer(srv2), context.DeadlineExceeded},
 		{"HTTP2 stalled body", "/body", srv2, tlsConfigForServer(srv2), context.DeadlineExceeded},
+		{"HTTP2 stalled events", "/events", srv2, tlsConfigForServer(srv2), context.DeadlineExceeded},
 		{"HTTP2 stalled after a redirect", "/to-headers", srv2, tlsConfigForServer(srv2), context.DeadlineExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -495,7 +502,8 @@ func TestWebClientTimeoutDoesNotCountTheHopCheck(t *testing.T) {
 			var waited time.Duration
 			start := time.Now()
 			_, err := client.Fetch(context.Background(), httpclient.WebRequest{
-				URL: tc.srv.URL + tc.path,
+				URL:           tc.srv.URL + tc.path,
+				OnEventStream: func(_ http.Header, body io.Reader) error { _, err := io.ReadAll(body); return err },
 				OnHop: func(ctx context.Context, _ *url.URL, _ bool) error {
 					if _, ok := ctx.Deadline(); ok {
 						t.Error("the hop check has a deadline")
