@@ -3,14 +3,14 @@
     {
       "mode": "print",
       "system_bytes": 1471,
-      "tool_schema_bytes": 13147,
+      "tool_schema_bytes": 13145,
       "tools": 22,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again; the system prompt says when to search memory and when to save to it (338 bytes), without which 1,103 tool calls in 7 sessions of a real project held none for memory"
     },
     {
       "mode": "interactive",
       "system_bytes": 1673,
-      "tool_schema_bytes": 15377,
+      "tool_schema_bytes": 15375,
       "tools": 25,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again; the system prompt says when to search memory and when to save to it (338 bytes), without which 1,103 tool calls in 7 sessions of a real project held none for memory"
     }
@@ -18,7 +18,7 @@
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 13403,
+      "tool_schema_bytes": 13401,
       "tools": 21,
       "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again"
     },

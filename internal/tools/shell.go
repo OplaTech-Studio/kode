@@ -42,7 +42,7 @@ func newShellTool(st *sharedFSState) Tool {
 func (t *shellTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "bash",
-		Description: "Execute a shell command inside the workspace (AST-inspected, process-group managed, and OS-sandboxed).",
+		Description: "Run a shell command inside the workspace, in an OS sandbox. Temporary files go to $TMPDIR, not /tmp.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
