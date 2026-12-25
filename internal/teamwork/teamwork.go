@@ -34,14 +34,16 @@ const (
 )
 
 // maxSteps bounds the model calls an agent of each role may take for one prompt.
+// It is there for one that goes nowhere: what an agent has found out is lost when
+// it is cut off, and the money has a limit of its own.
 var maxSteps = map[Role]int{
-	RoleOrchestrator:   25,
-	RoleExplorer:       25,
-	RoleWorker:         50,
-	RoleCritic:         30,
-	RoleChallenger:     40,
-	RoleAuditor:        25,
-	RoleSuccessAuditor: 30,
+	RoleOrchestrator:   60,
+	RoleExplorer:       60,
+	RoleWorker:         200,
+	RoleCritic:         80,
+	RoleChallenger:     120,
+	RoleAuditor:        80,
+	RoleSuccessAuditor: 80,
 }
 
 // Job is one prompt for one agent.
