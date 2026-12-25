@@ -157,7 +157,7 @@ var (
 		func(ctx context.Context, d desk, a spawnArgs) (string, error) { return d.crew.spawnAll(ctx, a) })
 	toolCreate = newTool("task_create",
 		"Put tasks on the board. Each should be worth handing out and end with something to check. They are numbered in this order after the last one there; depends_on takes such numbers. A task whose dependencies are completed is ready and is taken by its owner, or by any member that has nothing to do.",
-		`"tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"owner":{"type":"string"},`+
+		`"tasks":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"description":{"type":"string"},"owner":{"type":"string","description":"a member that you have started already; leave it out for anybody"},`+
 			`"depends_on":{"type":"array","items":{"type":"integer"}},"accept":{"type":"array","items":{"type":"string"},"description":"when it counts as done"}},"required":["title","description"]}}`, `"tasks"`,
 		func(ctx context.Context, d desk, a createArgs) (string, error) { return d.crew.createAll(ctx, a) })
 	toolTaskManage = newTool("task_update", "Change a task: hand it to another owner (\"\" frees it for anybody), or set it to cancelled, failed or blocked. A note says why.",
