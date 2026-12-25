@@ -283,11 +283,15 @@ func (t *actTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallO
 
 type screenshotTool struct{ gate }
 
+type screenshotArgs struct {
+	Path string `json:"path"`
+}
+
 func (*screenshotTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "browser_screenshot",
 		Description: "See the current browser viewport as a picture, which is also stored for the user (/artifacts).",
-		Parameters:  json.RawMessage(`{"type":"object","properties":{}}`),
+		Parameters:  json.RawMessage(`{"type":"object","properties":{"path":{"type":"string","description":"Save it as this .png file of the project too."}}}`),
 	}
 }
 
@@ -296,11 +300,11 @@ func (*screenshotTool) Risk(json.RawMessage) (tools.RiskLevel, string) {
 }
 
 func (t *screenshotTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
-	if argErr := verifyEmptyArgs(raw, "browser_screenshot"); argErr != nil {
+	args, argErr := decodeStrictArgs[screenshotArgs](raw, "browser_screenshot")
+	if argErr != nil {
 		return *argErr, nil
 	}
-	ac := tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil)
-	return t.mgr.Screenshot(ctx, ac)
+	return t.mgr.Screenshot(ctx, tools.AgentFromContext(ctx, t.mgr.opts.Authorizer, nil), strings.TrimSpace(args.Path))
 }
 
 type consoleTool struct{ gate }

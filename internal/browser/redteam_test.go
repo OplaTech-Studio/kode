@@ -263,12 +263,24 @@ func newBrowserHarness(t *testing.T, allowDomains, denyDomains []string, allowPr
 		return proc, nil
 	}
 
+	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+		Config:        cfg,
+		Workspace:     ws,
+		WorkspaceRoot: wsRoot,
+		Authorizer:    auth,
+		Approver:      approver,
+	})
+	if err != nil {
+		t.Fatalf("NewCoreRegistry: %v", err)
+	}
+	t.Cleanup(func() { _ = reg.Close() })
+
 	mgr := browser.NewManager(browser.ManagerOptions{
-		Config:       cfg,
-		Workspace:    ws,
-		Artifacts:    artStore,
-		Authorizer:   auth,
-		Approver:     approver,
+		Config:     cfg,
+		Workspace:  ws,
+		Artifacts:  artStore,
+		Authorizer: auth,
+		Approver:   approver, SavePicture: reg.SavePicture,
 		LocateBinary: func() (string, error) { return fakeChromeBin, nil },
 		Starter:      starter,
 		LookupAddr:   lookup,
@@ -282,18 +294,6 @@ func newBrowserHarness(t *testing.T, allowDomains, denyDomains []string, allowPr
 	})
 	t.Cleanup(func() { _ = mgr.Close() })
 	h.mgr = mgr
-
-	reg, err := tools.NewCoreRegistry(tools.CoreOptions{
-		Config:        cfg,
-		Workspace:     ws,
-		WorkspaceRoot: wsRoot,
-		Authorizer:    auth,
-		Approver:      approver,
-	})
-	if err != nil {
-		t.Fatalf("NewCoreRegistry: %v", err)
-	}
-	t.Cleanup(func() { _ = reg.Close() })
 
 	if err := reg.RegisterProvider(context.Background(), browser.NewProvider(mgr)); err != nil {
 		t.Fatalf("RegisterProvider: %v", err)
@@ -777,7 +777,7 @@ func assertNoRawTerminalEscapesOrBidi(t *testing.T, label, s string) {
 
 // Red-Team PoC 4: Screenshots are stored ONLY under the project's artifact.Store
 // with 0600 file permissions and 0700 directory permissions, never in workspace.
-func TestRedTeamBrowserScreenshotStoredOnlyInArtifactStore0600(t *testing.T) {
+func TestRedTeamBrowserScreenshotIsStored0600AndWhereItIsWanted(t *testing.T) {
 	t.Parallel()
 
 	h := newBrowserHarness(t, []string{"approved.example"}, nil, false, nil)
@@ -836,6 +836,23 @@ func TestRedTeamBrowserScreenshotStoredOnlyInArtifactStore0600(t *testing.T) {
 		if e.Name() != ".git" {
 			t.Fatalf("unexpected file %q written to workspace root", e.Name())
 		}
+	}
+
+	// A report or a README needs it as a file, which only the rules for writing
+	// decide about.
+	if err := h.auth.SetMode(agent.ModeAcceptEdits); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		"docs/home.png": "saved as docs/home.png", "home.svg": "has to end in .png", "../home.png": "workspace",
+	} {
+		out, err := h.reg.Execute(ctx, "browser_screenshot", mustRawJSON(t, map[string]any{"path": path}))
+		if err != nil || out.IsError == (path == "docs/home.png") || !strings.Contains(out.Content, want) || len(out.Images) != 1 {
+			t.Errorf("%s: %+v, %v", path, out.Content, err)
+		}
+	}
+	if file, err := os.ReadFile(filepath.Join(h.ws.WorktreeRoot, "docs", "home.png")); err != nil || !bytes.Equal(file, stored) {
+		t.Errorf("the file is not the picture: %v", err)
 	}
 }
 

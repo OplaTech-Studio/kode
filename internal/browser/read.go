@@ -2,6 +2,7 @@ package browser
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -61,10 +62,11 @@ func (c *pageCall) frameReader() func(elementTarget) (axTree, bool) {
 	}
 }
 
-// Screenshot captures a PNG screenshot and stores it strictly in the project's
-// 0600/0700 artifact.Store via ImportMedia.
-func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.CallOutput, error) {
-	return m.onPage(ctx, ac, "browser_screenshot", func(c *pageCall) (tools.CallOutput, error) {
+// Screenshot captures a PNG screenshot and stores it in the project's 0600/0700
+// artifact.Store via ImportMedia, and in the file at path too unless that is "".
+func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext, path string) (tools.CallOutput, error) {
+	var png []byte
+	out, err := m.onPage(ctx, ac, "browser_screenshot", func(c *pageCall) (tools.CallOutput, error) {
 		if m.opts.Artifacts == nil {
 			return refusal("browser_screenshot: artifact store is not configured", "no artifact store"), nil
 		}
@@ -77,7 +79,7 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 		if len(shot.Data) > maxScreenshotB64Bytes {
 			return refusal("browser_screenshot failed: screenshot exceeds size limit", "too large"), nil
 		}
-		png, _ := base64.StdEncoding.DecodeString(shot.Data)
+		png, _ = base64.StdEncoding.DecodeString(shot.Data)
 		if !bytes.HasPrefix(png, pngMagic) {
 			return refusal("browser_screenshot failed: invalid PNG data from browser", "invalid png"), nil
 		}
@@ -101,6 +103,16 @@ func (m *Manager) Screenshot(ctx context.Context, ac tools.AgentContext) (tools.
 		}
 		return out, nil
 	})
+	if err != nil || out.IsError || path == "" {
+		return out, err
+	}
+	// The page is free again: saving may ask the user.
+	saved, err := m.opts.SavePicture(ctx, "browser_screenshot", path, png)
+	if err != nil {
+		return tools.CallOutput{}, err
+	}
+	saved.Content, saved.Images, saved.Summary = saved.Content+"\n"+out.Content, out.Images, cmp.Or(saved.Summary, out.Summary)
+	return saved, nil
 }
 
 // Console returns the bounded ring buffer of console messages, JS exceptions,

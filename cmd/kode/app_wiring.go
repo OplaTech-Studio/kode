@@ -594,6 +594,7 @@ func (a *app) newBrowser(ws config.WorkspacePaths, auth *agent.Authorizer, reg *
 		Authorizer:     auth,
 		Approver:       approver,
 		NotifyApproval: reg.NotifyApprovalNeeded,
+		SavePicture:    reg.SavePicture,
 		Starter:        starter,
 	})
 }

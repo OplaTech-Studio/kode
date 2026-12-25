@@ -41,6 +41,9 @@ type ManagerOptions struct {
 	Authorizer     *agent.Authorizer
 	Approver       tools.Approver
 	NotifyApproval func(ctx context.Context, message string)
+	// SavePicture writes a screenshot to a file of the project: a Registry's
+	// method of that name.
+	SavePicture func(ctx context.Context, op, path string, png []byte) (tools.CallOutput, error)
 
 	LocateBinary func() (string, error)
 	Starter      Starter
