@@ -94,8 +94,8 @@ func (a *app) teamBoard(ctx context.Context, kind string) (ui.TeamBoard, error) 
 func swarmBoard(s team.Snapshot) ui.TeamBoard {
 	b := ui.TeamBoard{
 		Title: "swarm · " + s.Run.Goal, Lead: team.Lead,
-		Facts: []string{spent(s.Used.CostUSD, s.Run.Limits.CostUSD), usedOf(int(s.Worked.Minutes()), s.Run.Limits.Minutes, strconv.Itoa) + " min",
-			usedOf(s.Used.Counted(), s.Run.Limits.InputTokens, ui.FormatTokens) + " tokens in"},
+		Facts: append([]string{spent(s.Used.CostUSD, s.Run.Limits.CostUSD, s.Used.InputTokens), usedOf(int(s.Worked.Minutes()), s.Run.Limits.Minutes, strconv.Itoa) + " min"},
+			tokenFacts(s.Used.InputTokens, s.Used.CachedTokens, s.Used.OutputTokens, s.Used.Counted(), s.Run.Limits.InputTokens)...),
 	}
 	for _, t := range s.Tasks {
 		b.Tasks = append(b.Tasks, ui.BoardTask{
@@ -112,8 +112,26 @@ func swarmBoard(s team.Snapshot) ui.TeamBoard {
 	return b
 }
 
-// spent is an amount of money and its limit.
-func spent(used, limit float64) string {
+// tokenFacts are the tokens that a team sent and got, and how much of its limit
+// they are: that counts a token from the cache as a tenth.
+func tokenFacts(in, cached, out, counted, limit int) []string {
+	sent := ui.FormatTokens(in) + " tokens in"
+	if in > 0 && cached > 0 {
+		sent += fmt.Sprintf(" (%d%% cached)", cached*100/in)
+	}
+	facts := []string{sent, ui.FormatTokens(out) + " out"}
+	if limit > 0 {
+		facts = append(facts, usedOf(counted, limit, ui.FormatTokens)+" of the limit")
+	}
+	return facts
+}
+
+// spent is an amount of money and its limit. Tokens that cost nothing are those
+// of a model without a known price.
+func spent(used, limit float64, tokens int) string {
+	if used == 0 && tokens > 0 {
+		return "price unknown"
+	}
 	if limit > 0 {
 		return fmt.Sprintf("$%.2f of $%.2f", used, limit)
 	}
@@ -314,8 +332,8 @@ func (t *teamworkUI) board(ctx context.Context) (ui.TeamBoard, error) {
 func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
 	b := ui.TeamBoard{
 		Title: "teamwork · " + o.Goal, Stages: teamwork.Stages,
-		Facts: []string{spent(o.Usage.CostUSD, o.Limits.USD), usedOf(int(o.Active.Minutes()), o.Limits.Minutes, strconv.Itoa) + " min",
-			usedOf(int(o.Usage.Counted()), int(o.Limits.Tokens), ui.FormatTokens) + " tokens"},
+		Facts: append([]string{spent(o.Usage.CostUSD, o.Limits.USD, int(o.Usage.InputTokens)), usedOf(int(o.Active.Minutes()), o.Limits.Minutes, strconv.Itoa) + " min"},
+			tokenFacts(int(o.Usage.InputTokens), int(o.Usage.CachedTokens), int(o.Usage.OutputTokens), int(o.Usage.Counted()), int(o.Limits.Tokens))...),
 	}
 	for _, m := range planned(o.Milestones) {
 		title := m.Goal

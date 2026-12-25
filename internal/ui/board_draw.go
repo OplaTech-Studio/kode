@@ -129,10 +129,15 @@ func (f boardFrame) leadLine(width int) string {
 	switch {
 	case f.failed != "":
 		return f.st.DiffDel(ellipsize(name+" · its turn broke off: "+f.failed+" · a message lets it go on", width))
-	case f.turn != "" && f.took >= longWait:
-		return f.st.Warn(ellipsize(name+" · "+oneLine(f.turn)+" · "+formatElapsed(f.took), width))
 	case f.turn != "":
-		return f.st.Dim(ellipsize(name+" · "+oneLine(f.turn), width))
+		at, tint := name+" · "+oneLine(f.turn), f.st.Dim
+		if f.took >= longWait {
+			at, tint = at+" · "+formatElapsed(f.took), f.st.Warn
+		}
+		if n := len(f.data.Tasks); n > 0 && !slices.ContainsFunc(f.data.Tasks, func(t BoardTask) bool { return t.Group != BoardDone }) {
+			at += " · the tasks are done, its answer comes next"
+		}
+		return tint(ellipsize(at, width))
 	case f.data.Lead != "":
 		return f.st.Dim(ellipsize(name+" · waits for mail from the team, and for you", width))
 	}

@@ -345,9 +345,9 @@ func TestTheBoardSaysWhatTheLeadIsAt(t *testing.T) {
 	r.a.mu.Unlock()
 	r.a.Thinking(2)
 	r.open(t)
-	r.waitText(t, "lead · waits for the model")
+	r.waitText(t, "lead · thinking")
 	pass(125 * time.Second)
-	r.waitText(t, "lead · waits for the model · 2m05s")
+	r.waitText(t, "lead · thinking · 2m05s")
 	r.waitText(t, "thinking · 2m05s") // and so does ann
 	r.a.Thinking(0)
 	r.a.Detail("retrying in 3s (2/3)")
@@ -357,6 +357,8 @@ func TestTheBoardSaysWhatTheLeadIsAt(t *testing.T) {
 	r.waitGone(t, "retrying")
 	r.a.Start(ToolCall{Label: "bash go test ./...", Step: 3, Count: 1})
 	r.waitText(t, "lead · Bash(go test ./...)")
+	r.change(func(b *TeamBoard) { b.Tasks = []BoardTask{{ID: "1", Title: "the cart", Group: BoardDone}} })
+	r.waitText(t, "lead · Bash(go test ./...) · the tasks are done, its answer comes next")
 
 	r.a.Finish()
 	r.a.TurnFailed("cannot reach the server\n(i/o timeout)")

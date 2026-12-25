@@ -16,7 +16,7 @@ func TestTheBoardOfASwarm(t *testing.T) {
 	at := func(s int) time.Time { return time.Unix(int64(1000+s), 0) }
 	b := swarmBoard(team.Snapshot{
 		Run:    team.Run{Goal: "mend the shop", Limits: team.Limits{CostUSD: 1, InputTokens: 2_000_000}},
-		Used:   team.Usage{InputTokens: 41_000, CostUSD: 0.05},
+		Used:   team.Usage{InputTokens: 100_000, CachedTokens: 90_000, OutputTokens: 3000, CostUSD: 0.05},
 		Worked: 4 * time.Minute,
 		Tasks: []team.Task{
 			{ID: 1, Title: "read", Owner: "ann", State: team.TaskCompleted, Description: "read it", Accept: []string{"a line"}, Evidence: []string{"cart.go:7"}},
@@ -43,8 +43,11 @@ func TestTheBoardOfASwarm(t *testing.T) {
 			{ID: 3, At: at(8), From: team.User, To: "bo", Kind: team.MsgText, Body: "wait: for me"},
 		},
 	})
-	if got := strings.Join(b.Facts, " · "); got != "$0.05 of $1.00 · 4 min · 41k of 2M tokens in" {
+	if got := strings.Join(b.Facts, " · "); got != "$0.05 of $1.00 · 4 min · 100k tokens in (90% cached) · 3k out · 19k of 2M of the limit" {
 		t.Errorf("facts: %s", got)
+	}
+	if got := spent(0, 1, 5) + ", " + spent(0, 1, 0) + ", " + spent(0, 0, 0); got != "price unknown, $0.00 of $1.00, $0.00" {
+		t.Errorf("money: %s", got)
 	}
 	var tasks []string
 	for _, task := range b.Tasks {

@@ -174,7 +174,7 @@ func (a *Activity) Thinking(step int) {
 	defer a.mu.Unlock()
 	a.beginLocked()
 	a.step, a.detail = max(a.step, step), ""
-	a.noteTurn("waits for the model", step > 0)
+	a.noteTurn("thinking", step > 0)
 	a.setPhaseLocked(phaseThinking)
 	a.clearLocked()
 	a.drawLocked()
