@@ -6,6 +6,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -232,13 +233,13 @@ func TestEscapeInTheEmptyBoxStopsTheTurn(t *testing.T) {
 
 	const esc = "\x1b\x1b[99~"
 	r := newFullscreenRig(t, 80, 16)
-	stops := 0
+	var stops atomic.Int32
 	r.ed.mu.Lock()
-	r.ed.onInterrupt = func() { stops++ }
+	r.ed.onInterrupt = func() { stops.Add(1) }
 	r.ed.mu.Unlock()
 	for _, step := range []struct {
 		name, keys string
-		want       int
+		want       int32
 	}{
 		{"closes the key list", "?" + esc, 0},
 		{"leaves bash mode", "!" + esc, 0},
@@ -248,18 +249,21 @@ func TestEscapeInTheEmptyBoxStopsTheTurn(t *testing.T) {
 	} {
 		r.typeKeys(t, step.keys)
 		r.settle(t)
-		r.ed.mu.Lock()
-		if stops != step.want {
-			t.Errorf("%s: %d stops, want %d", step.name, stops, step.want)
+		if got := stops.Load(); got != step.want {
+			t.Errorf("%s: %d stops, want %d", step.name, got, step.want)
 		}
-		r.ed.mu.Unlock()
 	}
 	ch := r.readLine()
 	wantLine(t, ch, "one")
-	ch = r.readLine() // the prompt between turns, where Esc twice rewinds
+	ch = r.readLine()
+	r.waitScreen(t, "the prompt between turns, where Esc twice rewinds", func([]string) bool {
+		r.ed.mu.Lock()
+		defer r.ed.mu.Unlock()
+		return r.ed.active != nil && !r.ed.active.background
+	})
 	r.typeKeys(t, esc+"x\r")
 	wantLine(t, ch, "x")
-	if stops != 1 {
-		t.Errorf("%d stops after an Esc between turns", stops)
+	if got := stops.Load(); got != 1 {
+		t.Errorf("%d stops after an Esc between turns", got)
 	}
 }
