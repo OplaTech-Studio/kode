@@ -58,6 +58,7 @@ type FileList struct {
 	scanning    bool
 	scanDone    chan struct{}
 	closed      bool
+	changes     int // how often it was invalidated
 }
 
 // NewFileList constructs a FileList without performing any filesystem I/O.
@@ -112,8 +113,13 @@ func (f *FileList) Invalidate() {
 		return
 	}
 	f.mu.Lock()
-	f.invalidated = true
+	f.invalidateLocked()
 	f.mu.Unlock()
+}
+
+func (f *FileList) invalidateLocked() {
+	f.invalidated = true
+	f.changes++
 }
 
 // Entries returns the sorted workspace file and directory list (directories end
@@ -186,6 +192,7 @@ func (f *FileList) startScanLocked() chan struct{} {
 	done := make(chan struct{})
 	f.scanning = true
 	f.scanDone = done
+	before := f.changes
 	f.wg.Go(func() {
 		defer crash.Recover()
 		defer close(done)
@@ -199,7 +206,7 @@ func (f *FileList) startScanLocked() chan struct{} {
 			changed := !slices.Equal(f.entries, scanned)
 			f.entries = scanned
 			f.hasSnapshot = true
-			f.invalidated = false
+			f.invalidated = f.changes != before // the scan may have passed what changed since
 			f.lastScan = time.Now()
 			if changed && f.onUpdate != nil {
 				notify = f.onUpdate
