@@ -69,7 +69,14 @@ func (r *Reply) AddToolCall(d ToolCallDelta) error {
 	if err := r.Grow(len(d.Arguments)); err != nil {
 		return err
 	}
-	return r.toolCalls.add(d)
+	looping, err := r.toolCalls.add(d)
+	if looping {
+		// A call cut like one at the output limit gets an error for an answer,
+		// and the model another try.
+		r.FinishReason, r.State = "length", nil
+		return errLoops
+	}
+	return err
 }
 
 // Grow counts n bytes that the answer keeps. Each frame has its own cap; this

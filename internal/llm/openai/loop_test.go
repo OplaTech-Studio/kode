@@ -49,6 +49,28 @@ func TestStreamChatStopsAModelThatRepeatsItself(t *testing.T) {
 	}
 }
 
+// One wrote the same two arguments of a call until its output limit. The call is
+// cut, so it gets an error for an answer and the model another try.
+func TestStreamChatStopsACallThatRepeatsItself(t *testing.T) {
+	t.Parallel()
+	const loop = `"url": "http://127.0.0.1:8766/test.html", "new_tab": false, `
+	srv, hungUp := stuckModel(`tool_calls":[{"index":0,"id":"c1","function":{"name":"browser_open","arguments`, "{", loop)
+	t.Cleanup(srv.Close)
+	client := openai.NewClient(openai.Options{BaseURL: srv.URL, HTTPClient: httpclient.New()})
+	resp, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: "m", Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}}}, nil)
+	if err != nil || resp.FinishReason != "length" || len(resp.Message.ToolCalls) != 1 {
+		t.Fatalf("answer = %+v, %v, want one cut call", resp, err)
+	}
+	if got := resp.Message.ToolCalls[0].Arguments; !strings.HasPrefix(got, "{"+loop[:40]) || len(got) > len(loop)+2 || json.Valid([]byte(got)) {
+		t.Errorf("arguments = %q, want them once", got)
+	}
+	select {
+	case <-hungUp:
+	case <-time.After(5 * time.Second):
+		t.Error("the server still sends")
+	}
+}
+
 // stuckModel serves an answer that says before and then loop for ever, a few
 // bytes at a time. The channel closes when the client has hung up.
 func stuckModel(field, before, loop string) (*httptest.Server, <-chan struct{}) {
@@ -59,7 +81,11 @@ func stuckModel(field, before, loop string) (*httptest.Server, <-chan struct{}) 
 		for rest := []rune(before); r.Context().Err() == nil; {
 			n := min(7, len(rest)) // tokens end anywhere in the passage
 			text, _ := json.Marshal(string(rest[:n]))
-			if _, err := io.WriteString(w, `data: {"choices":[{"delta":{"`+field+`":`+string(text)+"}}]}\n\n"); err != nil {
+			end := ""
+			if strings.Contains(field, "tool_calls") {
+				end = "}}]"
+			}
+			if _, err := io.WriteString(w, `data: {"choices":[{"delta":{"`+field+`":`+string(text)+end+"}}]}\n\n"); err != nil {
 				return
 			}
 			w.(http.Flusher).Flush()

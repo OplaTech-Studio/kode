@@ -28,6 +28,8 @@ type toolCallBuilder struct {
 	id    string
 	name  string
 	args  strings.Builder
+	// loop holds the shortened arguments once they repeat themselves.
+	loop watched
 }
 
 // startsAnother reports whether d opens a new call although it carries b's
@@ -44,14 +46,15 @@ type toolCallAssembler struct {
 	latest map[int]*toolCallBuilder // the call each index adds to
 }
 
-func (a *toolCallAssembler) add(d ToolCallDelta) error {
+// add reports whether the arguments of the call have come to repeat themselves.
+func (a *toolCallAssembler) add(d ToolCallDelta) (looping bool, err error) {
 	if d.Index < 0 || d.Index >= maxToolCallsPerTurn {
-		return fmt.Errorf("tool call index %d out of bounds [0, %d)", d.Index, maxToolCallsPerTurn)
+		return false, fmt.Errorf("tool call index %d out of bounds [0, %d)", d.Index, maxToolCallsPerTurn)
 	}
 	b := a.latest[d.Index]
 	if b == nil || b.startsAnother(d) {
 		if len(a.calls) == maxToolCallsPerTurn {
-			return fmt.Errorf("more than %d tool calls in one reply", maxToolCallsPerTurn)
+			return false, fmt.Errorf("more than %d tool calls in one reply", maxToolCallsPerTurn)
 		}
 		b = &toolCallBuilder{index: d.Index}
 		a.calls = append(a.calls, b)
@@ -69,7 +72,7 @@ func (a *toolCallAssembler) add(d ToolCallDelta) error {
 		b.name = d.Name
 	}
 	b.args.WriteString(d.Arguments)
-	return nil
+	return b.loop.loops(b.args.String(), len(d.Arguments), callWindow), nil
 }
 
 // finish returns the calls by index, those that share one as they arrived. cut
@@ -93,7 +96,7 @@ func (a *toolCallAssembler) finish(cut bool) ([]llm.ToolCall, error) {
 		// the agent loop answers the call with an error so the model can retry.
 		// So it is with one that was cut before any arrived: it is not a call
 		// without arguments.
-		rawArgs := strings.TrimSpace(b.args.String())
+		rawArgs := strings.TrimSpace(cmp.Or(b.loop.text, b.args.String()))
 		if rawArgs == "" {
 			rawArgs = "{}"
 			if cut {
