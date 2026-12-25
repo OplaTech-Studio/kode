@@ -338,7 +338,7 @@ func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
 	for _, m := range planned(o.Milestones) {
 		title := m.Goal
 		if m.Round > 0 {
-			title += fmt.Sprintf(" (repair %d)", m.Round)
+			title = fmt.Sprintf("repair %d · %s", m.Round, title)
 		}
 		row := ui.BoardTask{ID: m.ID, Title: title, Group: milestoneGroup(m.State), Detail: o.Notes[m.ID]}
 		for _, p := range o.Progress[m.ID] {
@@ -374,7 +374,7 @@ func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
 		case "user":
 			from = ui.BoardUser
 		}
-		b.Log = append(b.Log, ui.BoardEntry{Key: l.Key, At: l.At, From: from, Tag: l.What, Text: l.Text, Good: l.Good, Bad: l.Bad})
+		b.Log = append(b.Log, ui.BoardEntry{Key: l.Key, At: l.At, From: from, Tag: l.What, Brief: l.Brief, Text: l.Text, Good: l.Good, Bad: l.Bad})
 	}
 	return b
 }

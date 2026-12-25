@@ -222,12 +222,9 @@ func (v *agentView) text(st Styles, cols, height int) string {
 // window cuts lines to room, with the one at in view, and says how many are
 // left out.
 func window(st Styles, lines []string, at, room int) []string {
+	top := windowTop(len(lines), at, room)
 	if room < 3 {
 		return lines[at : at+1]
-	}
-	top := max(0, min(at-room/2, len(lines)-room))
-	if at < room-1 {
-		top = 0 // what matters most is first
 	}
 	out := slices.Clone(lines[top : top+room])
 	if top > 0 {
@@ -237,6 +234,19 @@ func window(st Styles, lines []string, at, room int) []string {
 		out[room-1] = st.Dim(fmt.Sprintf("  … %d more", below+1))
 	}
 	return out
+}
+
+// windowTop is the first of n lines that window shows.
+func windowTop(n, at, room int) int {
+	switch {
+	case n <= room:
+		return 0
+	case room < 3:
+		return at
+	case at < room-1:
+		return 0 // what matters most is first
+	}
+	return max(0, min(at-room/2, n-room))
 }
 
 func (v *agentView) headLine(st Styles, width int) string {

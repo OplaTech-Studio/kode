@@ -46,6 +46,7 @@ type LogEntry struct {
 	At    time.Time
 	Agent string // "" for kode itself, "user" for the user
 	What  string // in a few words
+	Brief string // the text in a few words, or "" for its first sentence
 	Text  string
 	Good  bool
 	Bad   bool
@@ -248,11 +249,11 @@ func (st *state) log(ctx context.Context, db *sql.DB) ([]LogEntry, error) {
 	for i, e := range st.evidence {
 		if e.Command != "" {
 			ok := e.ExitCode == 0
-			out = append(out, LogEntry{Key: fmt.Sprintf("c%d", i), At: e.At, What: e.Milestone + " check", Good: ok, Bad: !ok, Text: strings.TrimSpace(e.Command + " · " + e.outcome() + "\n" + e.Output)})
+			out = append(out, LogEntry{Key: fmt.Sprintf("c%d", i), At: e.At, What: e.Milestone + " check", Good: ok, Bad: !ok, Brief: st.briefly(e), Text: strings.TrimSpace(e.Command + " · " + e.outcome() + "\n" + e.Output)})
 		}
 	}
 	for i, g := range st.gates {
-		out = append(out, LogEntry{Key: fmt.Sprintf("g%d", i), At: g.At, Agent: g.agent(), What: g.what(), Text: g.told(), Good: g.Passed, Bad: !g.Passed})
+		out = append(out, LogEntry{Key: fmt.Sprintf("g%d", i), At: g.At, Agent: g.agent(), What: g.what(), Brief: g.briefly(), Text: g.told(), Good: g.Passed, Bad: !g.Passed})
 	}
 	slices.SortStableFunc(out, func(a, b LogEntry) int { return a.At.Compare(b.At) })
 	return out, nil
@@ -278,6 +279,9 @@ func (e event) told() LogEntry {
 		l.What = "found out"
 	case "task_done":
 		l.What, l.Text, l.Good = "finished", cmp.Or(e.Detail, "no file changed"), true
+		if n := strings.Count(e.Detail, ", ") + 1; n > 2 {
+			l.Brief = fmt.Sprintf("%d files", n)
+		}
 	case "task_failed":
 		l.What, l.Bad = "could not go on", true
 	case "task_replaced":
@@ -310,6 +314,42 @@ func (g gate) what() string {
 		return "passed " + about
 	}
 	return "stopped " + about
+}
+
+// briefly names what a command proves: the requirements when it is theirs.
+func (st *state) briefly(e evidence) string {
+	var ids []string
+	for _, r := range st.spec().Requirements {
+		if r.Command == e.Command {
+			ids = append(ids, r.ID)
+		}
+	}
+	out := cmp.Or(strings.Join(ids, ", "), shorten(e.Command, 48))
+	if e.ExitCode != 0 {
+		out += " · " + e.outcome()
+	}
+	return out
+}
+
+// briefly counts what a review found.
+func (g gate) briefly() string {
+	var out []string
+	if n := len(g.Answer.blocking()); n > 0 {
+		out = append(out, fmt.Sprintf("%d blocking", n))
+	}
+	if n := len(g.Answer.Findings) - len(g.Answer.blocking()); n > 0 {
+		out = append(out, fmt.Sprintf("%d minor", n))
+	}
+	if all := g.Audit.Requirements; len(all) > 0 {
+		met := 0
+		for _, r := range all {
+			if r.Verdict == verdictMet {
+				met++
+			}
+		}
+		out = append(out, fmt.Sprintf("%d of %d requirements met", met, len(all)))
+	}
+	return cmp.Or(strings.Join(out, ", "), "nothing found")
 }
 
 func (g gate) told() string {

@@ -73,6 +73,7 @@ type BoardEntry struct {
 	At       time.Time
 	From, To string // BoardUser is the user
 	Tag      string // what kind of message, or what was done
+	Brief    string // the text in a few words, "" for its first sentence
 	Text     string
 	Good     bool
 	Bad      bool
@@ -101,6 +102,7 @@ var BoardKeys = []HelpKey{
 	{Keys: "tab", Does: "go to the next pane: tasks, team, activity"},
 	{Keys: "↑/↓ · pgup/pgdn", Does: "choose in the pane; the end of the activity follows what comes in"},
 	{Keys: "enter", Does: "open the agent of what is highlighted; with text in the box, send it to the lead"},
+	{Keys: "click", Does: "choose a task or an entry, once more to open its agent; a member opens at once"},
 	{Keys: "space", Does: "read what is highlighted over the whole page"},
 	{Keys: "ctrl+s", Does: "show the tasks as a list or as a kanban board"},
 	{Keys: "ctrl+f", Does: "only the activity of the agent that is highlighted, or all again"},
@@ -133,6 +135,9 @@ type teamBoard struct {
 	scroll int    // of what is read
 	page   int    // rows that the last page of it had
 	close  context.CancelFunc
+
+	hits    []boardHit // of the page as it was drawn last
+	pressed mouseEvent // the click that has begun
 }
 
 // SetTeamBoards gives the input box the board of the session's team. ctx is that

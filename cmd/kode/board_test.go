@@ -95,7 +95,7 @@ func TestTheBoardOfATeamworkRun(t *testing.T) {
 		Log: []teamwork.LogEntry{{Key: "e1", Agent: "user", What: "approved the specification"}, {Key: "e2", What: "started"}, {Key: "e3", Agent: "M2.T1", What: "began"}},
 	}
 	b := teamworkBoard(o)
-	if len(b.Tasks) != 3 || b.Tasks[1].Title != "the checkout (repair 1)" || !slices.Equal(b.Tasks[1].Cells, []string{"–", "1/2", "·", "✗ 3", "✓", "■"}) {
+	if len(b.Tasks) != 3 || b.Tasks[1].Title != "repair 1 · the checkout" || !slices.Equal(b.Tasks[1].Cells, []string{"–", "1/2", "·", "✗ 3", "✓", "■"}) {
 		t.Fatalf("milestones: %+v", b.Tasks)
 	}
 	if task := b.Tasks[2]; !task.Under || task.Owner != "m2-t1-worker" || task.Detail != "pay it" || task.Group != ui.BoardWorking {

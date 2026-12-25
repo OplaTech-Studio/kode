@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -22,6 +23,10 @@ const (
 	maxCardCols  = 90
 	minBoardCols = 100 // of the terminal, for the tasks in columns
 	minLogRows   = 4
+	underCols    = 4 // that a task stands in from its milestone
+	// maxMiddleCols is up to where the texts of the activity stand below each
+	// other.
+	maxMiddleCols = 20
 )
 
 // boardFrame is what the board is drawn with.
@@ -45,9 +50,10 @@ func (b *teamBoard) showsColumns(cols int) bool {
 // text draws the board in at most height rows. act knows what kode and its agents
 // are doing.
 func (b *teamBoard) text(st Styles, act *Activity, now time.Time, cols, height int) string {
-	f := boardFrame{teamBoard: b, st: st, now: now, width: cols - 1, height: height}
+	f := boardFrame{teamBoard: b, st: st, now: now, width: min(cols-1, boardCols), height: height}
 	f.live = act.agentRows()
 	f.turn, f.took, f.failed = act.turnNow()
+	b.hits = b.hits[:0]
 	lines := f.lines(cols)
 	return strings.Join(lines[:min(len(lines), height)], "\r\n") + "\r\n"
 }
@@ -60,34 +66,31 @@ func (f boardFrame) lines(cols int) []string {
 	if f.reads {
 		return append(head, f.reading(f.height-len(head))...)
 	}
-	team := f.team(max(3, f.height/4))
-	rest := f.height - len(head) - len(team) - 1
+	team := f.team(max(4, f.height/4+1))
+	rest := f.height - len(head) - len(team)
 	var detail []string
 	if rest >= 16 {
-		detail = f.detail(max(4, min(rest/4, 8)))
+		detail = f.detail()
 		rest -= len(detail)
 	}
-	most := rest - minLogRows - 1
+	most := rest - minLogRows - 2
 	if f.pane != paneTasks {
-		most = min(most, max(4, rest*6/10))
+		most = min(most, max(5, rest*6/10))
 	}
-	if most < 3 { // too low for both
-		return slices.Concat(head, f.tasks(cols, max(2, rest)), []string{""}, team)
+	if most < 4 { // too low for both
+		tasks := f.tasks(cols, max(3, rest))
+		f.place(len(head), len(tasks), len(team))
+		return slices.Concat(head, tasks, team)
 	}
 	tasks := f.tasks(cols, most)
-	rest -= len(tasks) + 1
-	if free := rest - max(minLogRows, len(f.log())+1); detail != nil && free > 0 {
-		rows := f.detailRows() // of the item in full
-		grown := min(len(detail)+free, max(len(detail), rows))
-		rest -= grown - len(detail)
-		detail = f.detail(grown)
-	}
-	return slices.Concat(head, tasks, []string{""}, team, []string{""}, f.activity(rest), detail)
+	log := f.activity(rest - len(tasks))
+	f.place(len(head), len(tasks), len(team))
+	return slices.Concat(head, tasks, team, log, detail)
 }
 
 // head is the title and how the team stands.
 func (f boardFrame) head() []string {
-	title, facts := oneLine(f.data.Title), oneLine(strings.Join(f.data.Facts, " · "))
+	title, facts := gist(f.data.Title), oneLine(strings.Join(f.data.Facts, " · "))
 	notice := oneLine(f.data.Notice)
 	if f.height >= boardMascotRows {
 		if art := avatar(f.st, kodeLook, f.leadMood(), f.now); art != nil {
@@ -154,25 +157,13 @@ func (f boardFrame) leadMood() mood {
 	return moodIdle
 }
 
-// heading is the title of a pane, which stands out while it has the keys.
-func (f boardFrame) heading(pane boardPane, title string, more ...string) string {
-	out := "  " + f.st.Bold(title)
-	if f.pane == pane {
-		out = f.st.Accent("› " + title)
-	}
-	if len(more) > 0 {
-		out += f.st.Dim(" · " + strings.Join(more, " · "))
-	}
-	return clipStyled(out, f.width)
-}
-
 // mark is what a line of a pane begins with. The highlight shows in the pane that
 // has the keys.
 func (f boardFrame) mark(pane boardPane, chosen bool) string {
 	if chosen && f.pane == pane {
-		return f.st.Accent("  › ")
+		return f.st.Accent("› ")
 	}
-	return "    "
+	return "  "
 }
 
 // name writes the name of an agent in its color.
@@ -204,34 +195,64 @@ func (f boardFrame) doing(name string) string {
 	return oneLine(r.doing)
 }
 
-// tasks draws the tasks in at most room rows, the heading among them.
+// tasks draws the tasks in at most room rows, their frame among them.
 func (f boardFrame) tasks(cols, room int) []string {
 	done := len(slices.DeleteFunc(slices.Clone(f.data.Tasks), func(t BoardTask) bool { return t.Group != BoardDone || t.Under }))
 	all := len(slices.DeleteFunc(slices.Clone(f.data.Tasks), func(t BoardTask) bool { return t.Under }))
-	title := "Tasks"
+	title, count := "Tasks", fmt.Sprintf("%d/%d", done, all)
 	if len(f.data.Stages) > 0 {
 		title = "Milestones"
 	}
-	head := f.heading(paneTasks, title, fmt.Sprintf("%d/%d", done, all))
 	switch {
 	case all == 0:
-		return []string{head, f.st.Dim("    none yet")}
+		return f.box(paneTasks, title, "none yet", "", nil)
 	case f.showsColumns(cols):
-		return append([]string{head}, f.kanbanLines(room-1)...)
+		return append([]string{"  " + f.title(paneTasks, title, count)}, f.kanbanLines(room-1)...)
 	}
-	var stages string
-	if stages = f.stageHeads(); stages != "" {
-		head += strings.Repeat(" ", max(1, f.width-visibleWidth(head)-visibleWidth(stages))) + f.st.Dim(stages)
-	}
+	in := f.inside()
+	stages := in.stageHeads()
+	titleW := in.titleCols(stages)
 	lines := make([]string, len(f.data.Tasks))
 	at := f.at(paneTasks)
 	for i, t := range f.data.Tasks {
-		lines[i] = f.taskLine(t, i == at, stages != "")
+		lines[i] = in.taskLine(t, i == at, titleW, stages != "")
 	}
-	if len(lines) > room-1 {
-		lines = window(f.st, lines, at, room-1)
+	room -= 2
+	if stages != "" {
+		room--
 	}
-	return append([]string{clipStyled(head, f.width)}, lines...)
+	room = max(1, room)
+	top, first := windowTop(len(lines), at, room), 1
+	if len(lines) > room {
+		lines = window(f.st, lines, at, room)
+	}
+	if stages != "" {
+		first++
+	}
+	for i := range lines {
+		f.hit(paneTasks, first+i, 0, f.width, f.data.Tasks[top+i].key())
+	}
+	if stages != "" {
+		lines = slices.Insert(lines, 0, strings.Repeat(" ", titleW+4)+f.st.Dim(stages))
+	}
+	return f.box(paneTasks, title, count, "", lines)
+}
+
+// titleCols is how wide the titles of the list are: what is beside them stands
+// close to them.
+func (f boardFrame) titleCols(stages string) int {
+	w, noteW := 0, 0
+	for _, t := range f.data.Tasks {
+		cols := uniseg.StringWidth(t.ID + " " + label(t.Title))
+		if t.Under {
+			cols += underCols
+		}
+		w, noteW = max(w, cols), max(noteW, uniseg.StringWidth(oneLine(t.Note)))
+	}
+	if stages != "" {
+		return min(w, max(8, f.width-4-uniseg.StringWidth(stages)))
+	}
+	return min(w, max(8, f.width*45/100, f.width-10-f.ownerCols()-noteW))
 }
 
 var groupMarks = [boardGroups]string{BoardWaiting: "□", BoardWorking: "■", BoardBlocked: "!", BoardDone: "✓"}
@@ -249,43 +270,30 @@ func (f boardFrame) groupMark(g BoardGroup) string {
 }
 
 // taskLine is a task as one line of the list.
-func (f boardFrame) taskLine(t BoardTask, chosen, staged bool) string {
-	titleW, noteW := 0, 0
-	for _, o := range f.data.Tasks {
-		titleW, noteW = max(titleW, uniseg.StringWidth(o.ID+" "+oneLine(o.Title))), max(noteW, uniseg.StringWidth(oneLine(o.Note)))
-	}
-	titleW = min(titleW, max(f.width*45/100, f.width-14-f.ownerCols()-noteW))
-	right := ""
-	switch {
-	case staged && !t.Under && begun(t.Cells):
-		right = f.stageCells(t.Cells)
-		titleW = f.width - visibleWidth(right) - 8
-	case staged && t.Owner == "" && t.Note == "":
-		titleW = f.width - 8
-	}
+func (f boardFrame) taskLine(t BoardTask, chosen bool, titleW int, staged bool) string {
 	indent := ""
 	if t.Under {
-		indent, titleW = "    ", titleW-2
+		indent = strings.Repeat(" ", underCols)
 	}
-	title := ellipsize(t.ID+" "+oneLine(t.Title), max(8, titleW))
-	pad := strings.Repeat(" ", max(0, titleW-uniseg.StringWidth(title))+2)
+	title := ellipsize(t.ID+" "+label(t.Title), titleW-len(indent))
+	pad := strings.Repeat(" ", max(0, titleW-len(indent)-uniseg.StringWidth(title)))
 	if chosen && f.pane == paneTasks {
 		title = f.st.Accent(title)
 	} else if t.Group == BoardDone {
 		title = f.st.Dim(title)
 	}
 	line := f.mark(paneTasks, chosen) + indent + f.groupMark(t.Group) + " " + title + pad
-	if right != "" {
-		return clipStyled(line+right, f.width)
+	if staged && !t.Under && begun(t.Cells) {
+		return clipStyled(line+f.stageCells(t.Cells), f.width)
 	}
+	line += "  "
 	if t.Owner != "" {
 		line += f.name(t.Owner) + strings.Repeat(" ", max(0, f.ownerCols()-uniseg.StringWidth(oneLine(t.Owner)))+2)
 	}
 	return clipStyled(strings.TrimRight(line+f.taskNote(t), " "), f.width)
 }
 
-// begun reports whether a milestone has been in any of its stages. The title of
-// one that has not may take their columns.
+// begun reports whether a milestone has been in any of its stages.
 func begun(cells []string) bool {
 	return slices.ContainsFunc(cells, func(c string) bool { return c != "·" && c != "–" && c != "" })
 }
@@ -350,8 +358,9 @@ func (f boardFrame) cell(text string) string {
 func (f boardFrame) kanbanLines(room int) []string {
 	names := [boardGroups]string{BoardWaiting: "Waiting", BoardWorking: "Working", BoardBlocked: "Blocked", BoardDone: "Done"}
 	tl, tr, bl, br, h, v := boxChars(f.st)
-	inner := (f.width-1)/int(boardGroups) - 3 // a space before each column, and its sides
-	closed := room >= 4                       // else the last line of the frame would cost a task
+	groups := int(boardGroups)
+	each, wider := (f.width-groups+1)/groups, (f.width-groups+1)%groups // a blank between two columns
+	closed := room >= 4                                                 // else the last line of the frame would cost a task
 	room--
 	if closed {
 		room--
@@ -361,14 +370,23 @@ func (f boardFrame) kanbanLines(room int) []string {
 	tallest := 0
 	columns := f.columns()
 	for g, tasks := range columns {
-		cards[g] = f.kanbanCards(tasks, chosen.key(), inner-1, room)
+		cards[g] = f.kanbanCards(tasks, chosen.key(), each-3, room, boardHit{x0: g*(each+1) + min(g, wider), x1: (g+1)*(each+1) + min(g+1, wider) - 1})
 		tallest = max(tallest, len(cards[g]))
 	}
-	out := slices.Repeat([]string{" "}, tallest+1)
+	out := make([]string, tallest+1, tallest+2)
 	if closed {
-		out = append(out, " ")
+		out = append(out, "")
 	}
 	for g, tasks := range columns {
+		if g > 0 {
+			for y := range out {
+				out[y] += " "
+			}
+		}
+		inner := each - 2
+		if g < wider {
+			inner++
+		}
 		tint := f.st.Dim
 		switch {
 		case ok && int(chosen.Group) == g && f.pane == paneTasks:
@@ -377,24 +395,24 @@ func (f boardFrame) kanbanLines(room int) []string {
 			tint = f.st.Warn
 		}
 		title := " " + f.st.Bold(names[g]) + f.st.Dim(" · "+strconv.Itoa(len(tasks))) + " "
-		out[0] += " " + tint(tl) + title + tint(strings.Repeat(h, max(0, inner-visibleWidth(title)))+tr)
+		out[0] += tint(tl) + title + tint(strings.Repeat(h, max(0, inner-visibleWidth(title)))+tr)
 		for y := range tallest {
 			card := ""
 			if y < len(cards[g]) {
 				card = cards[g][y]
 			}
-			out[y+1] += " " + tint(v) + card + strings.Repeat(" ", max(0, inner-visibleWidth(card))) + tint(v)
+			out[y+1] += tint(v) + card + strings.Repeat(" ", max(0, inner-visibleWidth(card))) + tint(v)
 		}
 		if closed {
-			out[tallest+1] += " " + tint(bl+strings.Repeat(h, inner)+br)
+			out[tallest+1] += tint(bl + strings.Repeat(h, inner) + br)
 		}
 	}
 	return out
 }
 
 // kanbanCards draws the tasks of a column, two rows each, in about room rows: as
-// many as fit, the chosen one among them.
-func (f boardFrame) kanbanCards(tasks []BoardTask, chosen string, w, room int) []string {
+// many as fit, the chosen one among them. column says where it stands.
+func (f boardFrame) kanbanCards(tasks []BoardTask, chosen string, w, room int, column boardHit) []string {
 	idW := 0 // of all columns, so that the titles stand below each other
 	for _, t := range f.data.Tasks {
 		idW = max(idW, uniseg.StringWidth(t.ID))
@@ -408,7 +426,7 @@ func (f boardFrame) kanbanCards(tasks []BoardTask, chosen string, w, room int) [
 	}
 	var out []string
 	for _, t := range tasks[top:min(len(tasks), top+fit)] {
-		title := strings.Repeat(" ", idW-uniseg.StringWidth(t.ID)) + t.ID + " " + oneLine(t.Title)
+		title := strings.Repeat(" ", idW-uniseg.StringWidth(t.ID)) + t.ID + " " + label(t.Title)
 		switch title = ellipsize(title, w-2); {
 		case t.key() == chosen && f.pane == paneTasks:
 			title = f.st.Accent("› " + title)
@@ -427,6 +445,9 @@ func (f boardFrame) kanbanCards(tasks []BoardTask, chosen string, w, room int) [
 			}
 			under += note
 		}
+		for y := range 2 { // under the heading and the edge
+			f.hit(paneTasks, len(out)+2+y, column.x0, column.x1, t.key())
+		}
 		out = append(out, title, clipStyled(under, w))
 	}
 	if left := len(tasks) - min(len(tasks), fit); left > 0 {
@@ -435,85 +456,90 @@ func (f boardFrame) kanbanCards(tasks []BoardTask, chosen string, w, room int) [
 	return out
 }
 
-// team draws the members in about room rows. Each has its axolotl when they all
-// fit; else those at work have one, as far as there is room, and the others are
-// named in a line for each way to stand.
+// team draws the members in about room rows, their frame among them. Each has its
+// axolotl when they all fit; else those at work have one, as far as there is
+// room, and the others are named in a line for each way to stand.
 func (f boardFrame) team(room int) []string {
 	members := f.members()
 	working := 0
-	var ended []string
-	for _, m := range f.data.Team {
-		switch m.State {
-		case "ended":
-			ended = slices.Insert(ended, 0, oneLine(m.Name)) // the latest first
-		case "":
+	for _, m := range members {
+		if m.State == "" {
 			working++
 		}
 	}
-	out := []string{f.heading(paneTeam, "Team", fmt.Sprintf("%d of %d at work", working, len(members)))}
-	if len(members) == 0 && len(ended) == 0 {
-		return append(out, f.st.Dim("    nobody yet"))
+	ended := ""
+	if n := len(f.data.Team) - len(members); n > 0 {
+		ended = fmt.Sprintf("%d ended", n)
 	}
-	out = append(out, f.memberRows(members, room-1)...)
-	if len(ended) > 0 {
-		out = append(out, f.st.Dim(ellipsize(fmt.Sprintf("    ended · %d: ", len(ended))+strings.Join(ended, ", "), f.width)))
+	if len(members) == 0 {
+		return f.box(paneTeam, "Team", "nobody at work", ended, nil)
 	}
-	return out
+	return f.box(paneTeam, "Team", fmt.Sprintf("%d of %d at work", working, len(members)), ended, f.inside().memberRows(members, max(1, room-2)))
 }
 
 func (f boardFrame) memberRows(members []BoardMember, room int) []string {
-	if cards := f.cards(members, true); cards != nil && len(cards) <= room {
+	if cards := f.cards(members, true, room); cards != nil {
 		return cards
 	}
 	busy := slices.IndexFunc(members, func(m BoardMember) bool { return f.standing(m) != atWork })
 	if busy < 0 {
 		busy = len(members)
 	}
-	others := f.standingLines(members, busy)
+	others := f.standingLines(members, busy, -1)
 	left := room - len(others)
 	for _, gap := range []bool{true, false} {
-		if cards := f.cards(members[:busy], gap); cards != nil && len(cards) <= left {
+		if cards := f.cards(members[:busy], gap, left); cards != nil {
 			if len(others) > 0 && len(cards) < left {
 				cards = append(cards, "")
 			}
-			return append(cards, others...)
+			return append(cards, f.standingLines(members, busy, len(cards))...)
 		}
 	}
 	if fit := (left - 1) / avatarRows * f.cardsPerRow(); fit > 0 && fit < busy { // and a line for the rest
-		if cards := f.cards(members[:fit], false); cards != nil {
-			return slices.Concat(cards, []string{f.namesLine("also at work", members, fit, busy)}, others)
+		if cards := f.cards(members[:fit], false, left); cards != nil {
+			return slices.Concat(cards, []string{f.namesLine("also at work", members, fit, busy, len(cards))}, f.standingLines(members, busy, len(cards)+1))
 		}
 	}
 	if len(members) <= room {
-		busy, others, left = len(members), nil, room
+		busy, left = len(members), room
 	}
 	lines := make([]string, 0, len(members))
 	for i, m := range members[:busy] {
 		lines = append(lines, f.memberLine(m, i == f.at(paneTeam)))
 	}
-	if left = max(1, left); len(lines) > left {
-		lines = window(f.st, lines, max(0, min(f.at(paneTeam), busy-1)), left)
+	left = max(1, left)
+	at := max(0, min(f.at(paneTeam), busy-1))
+	top := windowTop(len(lines), at, left)
+	if len(lines) > left {
+		lines = window(f.st, lines, at, left)
 	}
-	return append(lines, others...)
+	for i := range lines {
+		f.hit(paneTeam, i+1, 0, f.width+4, members[top+i].Name)
+	}
+	return append(lines, f.standingLines(members, busy, len(lines))...)
 }
 
 // standingLines names the members from the given one on, a line for each way to
-// stand.
-func (f boardFrame) standingLines(members []BoardMember, from int) (out []string) {
+// stand. They begin at row y of the box; -1 is for lines that are not shown.
+func (f boardFrame) standingLines(members []BoardMember, from, y int) (out []string) {
 	for from < len(members) {
 		how, to := f.standing(members[from]), from+1
 		for to < len(members) && f.standing(members[to]) == how {
 			to++
 		}
-		out = append(out, f.namesLine(how.String(), members, from, to))
+		at := y
+		if y >= 0 {
+			at += len(out)
+		}
+		out = append(out, f.namesLine(how.String(), members, from, to, at))
 		from = to
 	}
 	return out
 }
 
 // namesLine names some of the members, the highlighted one always among them.
-func (f boardFrame) namesLine(title string, members []BoardMember, from, to int) string {
-	head := fmt.Sprintf("    %s · %d: ", title, to-from)
+func (f boardFrame) namesLine(title string, members []BoardMember, from, to, y int) string {
+	head := fmt.Sprintf("  %s · %d: ", title, to-from)
 	names := make([]string, 0, to-from)
 	at := -1
 	for i, m := range members[from:to] {
@@ -541,6 +567,13 @@ func (f boardFrame) namesLine(title string, members []BoardMember, from, to int)
 	last := first + 1
 	for last < len(names) && visibleWidth(line(first, last+1)) <= f.width {
 		last++
+	}
+	for i := first; i < last && y >= 0; i++ {
+		x := visibleWidth(line(first, i+1)) - visibleWidth(names[i]) + 2
+		if i+1 < len(names) {
+			x -= 3 // the "…" for the others
+		}
+		f.hit(paneTeam, y+1, x, x+visibleWidth(names[i]), members[from+i].Name)
 	}
 	return clipStyled(line(first, last), f.width)
 }
@@ -586,7 +619,7 @@ func (f boardFrame) memberLine(m BoardMember, chosen bool) string {
 	nameW = min(nameW, 24)
 	name := ellipsize(oneLine(m.Name), nameW)
 	usage := f.usage(m)
-	state := ellipsize(f.state(m), max(6, f.width-4-nameW-2-uniseg.StringWidth(usage)-2))
+	state := ellipsize(f.state(m), max(6, f.width-2-nameW-2-uniseg.StringWidth(usage)-2))
 	stateW := max(uniseg.StringWidth(state), min(34, f.width/3))
 	return clipStyled(f.mark(paneTeam, chosen)+agentName(f.st, m.Look, name)+strings.Repeat(" ", nameW-uniseg.StringWidth(name)+2)+
 		state+strings.Repeat(" ", stateW-uniseg.StringWidth(state)+2)+f.st.Dim(usage), f.width)
@@ -595,13 +628,18 @@ func (f boardFrame) memberLine(m BoardMember, chosen bool) string {
 func (f boardFrame) cardsPerRow() int { return max(1, (f.width-2)/minCardCols) }
 
 // cards draws the members side by side, each beside its axolotl, with a gap
-// between their rows or none. It returns nil when the page is too low or has no
-// colors.
-func (f boardFrame) cards(members []BoardMember, gap bool) []string {
-	if f.height < boardAvatarRows || len(members) == 0 {
+// between their rows or none. It returns nil when they take more than room rows,
+// the page is too low or has no colors.
+func (f boardFrame) cards(members []BoardMember, gap bool, room int) []string {
+	per := f.cardsPerRow()
+	rows := (len(members) + per - 1) / per
+	need := rows * avatarRows
+	if gap {
+		need += rows - 1
+	}
+	if f.height < boardAvatarRows || len(members) == 0 || need > room {
 		return nil
 	}
-	per := f.cardsPerRow()
 	cardW := min((f.width-2)/min(per, len(members)), maxCardCols)
 	textW := cardW - avatarCols - 2
 	var out []string
@@ -625,6 +663,7 @@ func (f boardFrame) cards(members []BoardMember, gap bool) []string {
 				lines = append(lines, "  ")
 			}
 			for y := range art {
+				f.hit(paneTeam, len(out)+1+y, 4+i*cardW, 4+(i+1)*cardW, m.Name) // in the box, after a mark
 				cell := art[y] + " " + text[min(y, len(text)-1)]
 				lines[y] += cell + strings.Repeat(" ", max(0, cardW-visibleWidth(cell)))
 			}
@@ -634,51 +673,61 @@ func (f boardFrame) cards(members []BoardMember, gap bool) []string {
 	return out
 }
 
-// activity draws the log, which fills room rows so that what is under it stays
+// activity draws the log in a frame of room rows, so that what is under it stays
 // where it is.
 func (f boardFrame) activity(room int) []string {
 	log := f.log()
-	more := []string{strconv.Itoa(len(log))}
+	var how []string
 	if f.only != "" {
-		more = append(more, "only "+oneLine(f.only))
+		how = append(how, "only "+oneLine(f.only))
 	}
 	if f.sel[paneLog] == "" {
-		more = append(more, "following")
+		how = append(how, "following")
 	}
-	out := []string{f.heading(paneLog, "Activity", more...)}
 	fromW := 0
 	for _, l := range log {
 		fromW = max(fromW, uniseg.StringWidth(oneLine(l.From)))
 	}
 	fromW = min(fromW, 24)
-	at, shown := f.at(paneLog), max(1, room-1)
-	top := max(0, min(at-shown/2, len(log)-shown))
-	for i := top; i < min(len(log), top+shown); i++ {
-		out = append(out, f.logLine(log[i], fromW, i == at))
+	in, lines := f.inside(), make([]string, max(1, room-2))
+	at := f.at(paneLog)
+	top := max(0, min(at-len(lines)/2, len(log)-len(lines)))
+	midW := 0
+	for i := top; i < min(len(log), top+len(lines)); i++ {
+		midW = max(midW, visibleWidth(f.middle(log[i])))
+	}
+	for i := top; i < min(len(log), top+len(lines)); i++ {
+		lines[i-top] = in.logLine(log[i], fromW, min(midW, maxMiddleCols), i == at)
+		f.hit(paneLog, i-top+1, 0, f.width, log[i].Key)
 	}
 	if len(log) == 0 {
-		out = append(out, f.st.Dim("    nothing yet"))
+		lines[0] = f.st.Dim("  nothing yet")
 	}
-	for len(out) < room {
-		out = append(out, "")
-	}
-	return out
+	return f.box(paneLog, "Activity", strconv.Itoa(len(log)), strings.Join(how, " · "), lines)
 }
 
-func (f boardFrame) logLine(l BoardEntry, fromW int, chosen bool) string {
-	from := ellipsize(oneLine(l.From), fromW)
-	line := f.mark(paneLog, chosen) + f.st.Dim(l.At.Format("15:04")) + "  " + f.name(from) + strings.Repeat(" ", fromW-uniseg.StringWidth(from)+2)
-	if l.To != "" {
-		line += f.st.Dim("→ ") + f.name(oneLine(l.To)) + "  "
-	}
-	if l.Tag != "" {
-		line += f.tag(l) + "  "
-	}
-	text := oneLine(l.Text)
+// logLine is an entry of the activity: when, who, what in the middle, and a few
+// words.
+func (f boardFrame) logLine(l BoardEntry, fromW, midW int, chosen bool) string {
+	from, mid := ellipsize(oneLine(l.From), fromW), f.middle(l)
+	text := ellipsize(cmp.Or(oneLine(l.Brief), gist(l.Text)), boardTextCols)
 	if chosen && f.pane == paneLog {
 		text = f.st.Accent(text)
 	}
-	return clipStyled(line+text, f.width)
+	return clipStyled(f.mark(paneLog, chosen)+f.st.Dim(l.At.Format("15:04"))+"  "+f.name(from)+strings.Repeat(" ", fromW-uniseg.StringWidth(from)+2)+
+		mid+strings.Repeat(" ", max(0, midW-visibleWidth(mid))+2)+text, f.width)
+}
+
+// middle is whom an entry is to and what it is.
+func (f boardFrame) middle(l BoardEntry) string {
+	var parts []string
+	if l.To != "" {
+		parts = append(parts, f.st.Dim("→ ")+f.name(oneLine(l.To)))
+	}
+	if l.Tag != "" {
+		parts = append(parts, f.tag(l))
+	}
+	return strings.Join(parts, "  ")
 }
 
 func (f boardFrame) tag(l BoardEntry) string {
@@ -699,11 +748,11 @@ func (f boardFrame) about() (head, text string) {
 		if !ok {
 			return "", ""
 		}
-		title := t.ID + " " + oneLine(t.Title)
-		if uniseg.StringWidth(title) > f.width-4 {
-			return f.st.Bold(t.ID), oneLine(t.Title) + "\n\n" + t.Detail
+		short := label(t.Title)
+		if full := oneLine(t.Title); short != full {
+			return f.st.Bold(t.ID + " " + short), full + "\n\n" + t.Detail
 		}
-		return f.st.Bold(title), t.Detail
+		return f.st.Bold(t.ID + " " + short), t.Detail
 	case paneTeam:
 		m, ok := f.member()
 		if !ok {
@@ -735,22 +784,16 @@ func (f boardFrame) wrapped(text string) []string {
 	return out
 }
 
-// detailRows is how many rows detail needs to leave nothing out.
-func (f boardFrame) detailRows() int {
-	_, text := f.about()
-	return len(f.wrapped(text)) + 2
-}
-
-// detail is the highlighted item under the activity, in exactly room rows.
-func (f boardFrame) detail(room int) []string {
+// detail is the beginning of the highlighted item, under the activity.
+func (f boardFrame) detail() []string {
 	head, text := f.about()
-	out := []string{f.st.Dim(strings.Repeat("─", f.width)), clipStyled("  "+head, f.width)}
-	body := f.wrapped(text)
-	if over := len(body) - (room - 2); over > 0 {
-		body = append(body[:room-3], f.st.Dim(ellipsize(fmt.Sprintf("  … %d more lines · space to read", over+1), f.width)))
+	out := []string{clipStyled("  "+head, f.width)}
+	body := slices.DeleteFunc(f.wrapped(text), func(row string) bool { return strings.TrimSpace(row) == "" })
+	if over := len(body) - (boardDetailRows - 1); over > 0 {
+		body = append(body[:boardDetailRows-2], f.st.Dim(ellipsize(fmt.Sprintf("  … %d more lines · space to read", over+1), f.width)))
 	}
 	out = append(out, body...)
-	for len(out) < room {
+	for len(out) < boardDetailRows {
 		out = append(out, "")
 	}
 	return out

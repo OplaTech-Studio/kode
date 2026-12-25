@@ -640,7 +640,7 @@ func (e *Editor) screenEvent(ev inputEvent) bool {
 	}
 	switch ev.kind {
 	case keyMouse:
-		e.screen.mouse(ev.mouse)
+		e.mouse(ev.mouse)
 	case keyPageUp:
 		e.screen.scrollPage(-1)
 	case keyPageDown:

@@ -104,7 +104,7 @@ func TestTheBoardIsInTheListOfAgents(t *testing.T) {
 	r.typeKeys(t, esc)
 	r.waitGone(t, "swarm 1/4")
 	r.typeKeys(t, strings.Repeat("\x7f", 1)+down+up+"\r")
-	for _, want := range []string{"mend the shop", "$0.10 of $1.00", "2 mend the cart", "after 2, 3", "bo", "the total is a float in cart.go"} {
+	for _, want := range []string{"mend the shop", "$0.10 of $1.00", "2 mend the cart", "after 2, 3", "bo", "the total is a float"} {
 		r.waitText(t, want)
 	}
 	r.waitGone(t, "what kode said")
@@ -197,14 +197,16 @@ func TestTheActivityFollowsUntilTheUserLooksAtSomething(t *testing.T) {
 	r := newTeamRig(t)
 	r.open(t)
 	r.typeKeys(t, "\t\t")
-	r.waitText(t, "Activity · 3 · following")
+	r.waitText(t, "Activity · 3")
+	r.waitText(t, "following")
 	add := func(key, text string) {
 		r.change(func(b *TeamBoard) {
 			b.Log = append(b.Log, BoardEntry{Key: key, At: clockAt(4), From: "ann", To: "lead", Tag: "reports", Text: text})
 		})
 	}
 	add("m2", "the first report")
-	r.waitText(t, "Activity · 4 · following")
+	r.waitText(t, "Activity · 4")
+	r.waitText(t, "following")
 	r.waitScreen(t, "the new entry in full", func(rows []string) bool {
 		return strings.Count(strings.Join(rows, "\n"), "the first report") == 2
 	})
@@ -302,8 +304,8 @@ func TestTheFramesOfTheColumnsAreStraight(t *testing.T) {
 			b := &teamBoard{data: data, loaded: true, kanban: true}
 			out := sgr.ReplaceAllString(b.text(NewStyles(false), quietActivity(), clockAt(9), size[0], size[1]), "")
 			_, columns, _ := strings.Cut(out, "Tasks ·")
-			columns, _, _ = strings.Cut(columns, "Team ·")
-			rows := slices.DeleteFunc(strings.Split(columns, "\r\n")[1:], func(s string) bool { return strings.TrimSpace(s) == "" })
+			columns, _, _ = strings.Cut(columns, "\r\n╭ Team ·")
+			rows := strings.Split(columns, "\r\n")[1:]
 			want := sides(rows[0])
 			if len(want) != 2*int(boardGroups) {
 				t.Errorf("%s at %v has no frames:\n%s", name, size, columns)
@@ -317,6 +319,102 @@ func TestTheFramesOfTheColumnsAreStraight(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A click has to hit what stands under the mouse.
+func TestWhatIsOnTheBoardCanBeClicked(t *testing.T) {
+	t.Parallel()
+	for name, data := range map[string]TeamBoard{"a small team": teamData(), "milestones": stagedData(), "a crowd": crowded(false), "a big team": bigTeam(5, 12, 19)} {
+		for _, size := range [][2]int{{84, 24}, {100, 34}, {110, 50}, {239, 60}} {
+			for _, kanban := range []bool{false, true} {
+				t.Run(fmt.Sprint(name, size, kanban), func(t *testing.T) {
+					t.Parallel()
+					clickAll(t, &teamBoard{data: data, loaded: true, kanban: kanban}, size[0], size[1])
+				})
+			}
+		}
+	}
+}
+
+// clickAll draws the board and clicks on all that it says can be clicked.
+func clickAll(t *testing.T, b *teamBoard, cols, height int) {
+	t.Helper()
+	rows := strings.Split(sgr.ReplaceAllString(b.text(NewStyles(false), quietActivity(), clockAt(9), cols, height), ""), "\r\n")
+	seen := map[boardPane]bool{}
+	for _, h := range b.hits {
+		if h.y >= len(rows) {
+			continue // of a box that the page is too low for
+		}
+		seen[h.pane] = true
+		want, up := shownFor(b, h, cols)
+		at := ""
+		for y := max(0, h.y-up); y <= h.y; y++ {
+			at += columnsOf(rows[y], h.x0, h.x1) + "\n"
+		}
+		if !strings.Contains(at, want) && !strings.Contains(at, "…") {
+			t.Errorf("%q is not at %d,%d: %q", want, h.x0, h.y, at)
+		}
+		found, _ := b.click(h.x0, h.y)
+		if got := b.keys(h.pane)[b.at(h.pane)]; !found || b.pane != h.pane || got != h.key {
+			t.Errorf("a click on %q chose %q", h.key, got)
+		}
+	}
+	if !seen[paneTasks] || !seen[paneTeam] || len(b.data.Log) > 0 && height > 24 && !seen[paneLog] {
+		t.Errorf("only %v can be clicked:\n%s", seen, strings.Join(rows, "\n"))
+	}
+}
+
+// shownFor is the text by which one knows what h hits, at most up rows above it.
+func shownFor(b *teamBoard, h boardHit, cols int) (want string, up int) {
+	switch h.pane {
+	case paneTasks:
+		want, _, _ = strings.Cut(h.key, "\x00")
+		if b.showsColumns(cols) {
+			up = 1 // the second row of it names the owner
+		}
+		return want, up
+	case paneLog:
+		i := slices.IndexFunc(b.data.Log, func(l BoardEntry) bool { return l.Key == h.key })
+		return b.data.Log[i].At.Format("15:04"), 0
+	}
+	return h.key, avatarRows - 1
+}
+
+// columnsOf is what stands in row from column x0 to x1.
+func columnsOf(row string, x0, x1 int) string {
+	x, out := 0, ""
+	for _, g := range splitGraphemes(row) {
+		if x >= x0 && x < x1 {
+			out += g
+		}
+		x += uniseg.StringWidth(g)
+	}
+	return out
+}
+
+func TestAClickOnTheBoardChoosesAndOpens(t *testing.T) {
+	t.Parallel()
+	r := newTeamRig(t)
+	r.open(t)
+	click := func(text string) {
+		t.Helper()
+		rows := r.rowsWith(t, text)
+		y := slices.IndexFunc(rows, func(s string) bool { return strings.Contains(s, text) })
+		before, _, _ := strings.Cut(rows[y], text)
+		x := uniseg.StringWidth(before) + 1
+		r.typeKeys(t, fmt.Sprintf("\x1b[<0;%d;%dM\x1b[<0;%d;%dm", x, y+1, x, y+1))
+	}
+	click("3 try the payment")
+	r.waitText(t, "› ! 3 try the payment")
+	click("the total is a float")
+	r.waitText(t, "› Activity")
+	click("4 write it down")
+	r.waitText(t, "› □ 4 write it down")
+	click("4 write it down")
+	r.waitText(t, "no agent has this yet")
+	if r.queued() != 0 {
+		t.Error("a click went into the box")
 	}
 }
 
@@ -537,47 +635,64 @@ func TestEveryAgentHasAnAxolotlOfItsOwn(t *testing.T) {
 	}
 }
 
-// Each fact has one place, and free rows go to what is cut off.
-func TestTheBoardSaysEverythingOnceAndUsesItsRoom(t *testing.T) {
+// The board says how it stands in short lines. What is left out is a key away.
+func TestTheBoardIsShortAndTheRestIsRead(t *testing.T) {
 	t.Parallel()
 	r := newTeamRig(t)
 	r.ed.footer = func() (string, Tone, string) { return "auto", ToneAuto, "a-model · teamwork 0/2 · 1 bg" }
-	r.tty.resize(150, 40)
+	r.tty.resize(239, 50)
 	r.scr.resized()
 	r.data = stagedData()
-	long := strings.Repeat("a goal that goes on ", 6) + "END"
-	r.data.Tasks[0].Title = long
-	r.data.Tasks[len(r.data.Tasks)-1].Title = strings.Repeat("later ", 13) + "END"
-	r.data.Tasks[len(r.data.Tasks)-1].Cells = []string{"–", "·", "·", "·", "·", "·"}
+	r.data.Title = "teamwork · build a shop that sells hats. It must have: 1. A cart that ENDS"
+	r.data.Tasks[0].Title = "the cart and its sums: a table of all lines, with a total for each of them, and the END"
 	r.data.Tasks[0].Detail = strings.Repeat("a requirement\n", 12) + "the last requirement"
-	r.data.Tasks[1].Owner, r.data.Tasks[1].Group = "", BoardDone
-	r.data.Log = r.data.Log[:min(2, len(r.data.Log))]
+	r.data.Tasks[1].Title = "add up the lines, then write the tests for them and look at END"
+	r.data.Log = append(r.data.Log, BoardEntry{Key: "z", At: clockAt(9), From: "kode", Tag: "M1 check", Good: true, Brief: "R1", Text: "go test ./... · exit code 0 END"})
 	r.ed.mu.Lock()
 	r.ed.agents.boards.Footer = func() []string { return []string{"", "teamwork 0/2"} }
 	r.ed.mu.Unlock()
 	if err := r.ed.OpenTeamBoard(r.ctx, "teamwork"); err != nil {
 		t.Fatal(err)
 	}
-	rows := r.rowsWith(t, "the last requirement") // nothing is left out for want of rows
+	rows := r.rowsWith(t, "more lines · space to read")
 	all := strings.Join(rows, "\n")
-	if strings.Contains(all, "teamwork 0/2") || !strings.Contains(all, "a-model · 1 bg") {
-		t.Errorf("the footer repeats the board:\n%s", all)
-	}
-	if i := slices.IndexFunc(rows, func(s string) bool { return strings.HasSuffix(strings.TrimRight(s, " "), "   …") }); i >= 0 {
-		t.Errorf("blanks are cut off as if they were text: %q", rows[i])
-	}
-	if got := strings.Count(all, "END"); got != 2 { // the title of M1 under the list, and that of the last one in it
-		t.Errorf("%d titles are shown in full, want 2:\n%s", got, all)
-	}
-	// A log that grows gets its rows back.
-	r.change(func(b *TeamBoard) {
-		for i := range 40 {
-			b.Log = append(b.Log, BoardEntry{Key: fmt.Sprint("n", i), At: clockAt(9), From: "ann", Tag: "note", Text: fmt.Sprintf("entry %d.", i)})
+	for _, want := range []string{"teamwork · build a shop that sells hats ", "the cart and its sums ", "add up the lines… ", "✓ M1 check", "R1 ", "a-model · 1 bg"} {
+		if !strings.Contains(all+" ", want) {
+			t.Errorf("%q is missing:\n%s", want, all)
 		}
-	})
-	rows = r.rowsWith(t, "entry 39.")
-	if all = strings.Join(rows, "\n"); !strings.Contains(all, "more lines · space to read") || strings.Count(all, "entry ") < 5 {
-		t.Errorf("a long log:\n%s", all)
+	}
+	// The title in full is in the detail of what is highlighted, and nowhere else.
+	if strings.Contains(all, "teamwork 0/2") || strings.Contains(all, "exit code") || strings.Count(all, "END") != 1 {
+		t.Errorf("too much is on the board:\n%s", all)
+	}
+	for _, row := range rows[:len(rows)-6] {
+		if w := uniseg.StringWidth(strings.TrimRight(row, " ")); w > boardCols {
+			t.Errorf("a row of %d columns: %s", w, row)
+		}
+	}
+	r.typeKeys(t, " ")
+	r.waitText(t, "the last requirement")
+}
+
+func TestShortenedTexts(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"mend the cart": "mend the cart",
+		"Tổng kết, hạn mức và CSV: GET /tong-ket?thang=YYYY-MM và nhiều nữa": "Tổng kết, hạn mức và CSV",
+		"Journey 1: onboarding, /setup, /model, provider switch mid-session": "Journey 1: onboarding…",
+		"one long title that has no place at all where it could be cut off":  "one long title that has no place at all where i…",
+	} {
+		if got := label(in); got != want {
+			t.Errorf("label(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{
+		"Build a web app. It has: 1. Lists": "Build a web app", "Look at v. 2 of the file. Then stop": "Look at v. 2 of the file",
+		"see e.g. Go for it": "see e.g. Go for it", "a line\nand more": "a line", "": "", "It needs 1. Something else": "It needs 1. Something else",
+	} {
+		if got := gist(in); got != want {
+			t.Errorf("gist(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -610,7 +725,7 @@ func TestWhoWorksHasTheAxolotls(t *testing.T) {
 		want         []string
 	}{
 		"some work":               {teamBoard{data: bigTeam(5, 12, 19)}, 239, 44, 3, []string{"blocked · 1: m7", "idle · 16: m0, m1, m2, m3, m4, m6, m8"}},
-		"all work":                {teamBoard{data: bigTeam(everybody...)}, 239, 44, 20, []string{"20 of 20 at work"}},
+		"all work":                {teamBoard{data: bigTeam(everybody...)}, 239, 70, 20, []string{"20 of 20 at work"}},
 		"more than there is room": {teamBoard{data: bigTeam(everybody...)}, 110, 36, 6, []string{"also at work · 14: m6, m7"}},
 		"an idle one is chosen":   {teamBoard{data: bigTeam(5), pane: paneTeam, sel: [boardPanes]string{paneTeam: "m19"}}, 90, 36, 1, []string{"idle · 18: … ", "› m19"}},
 		"a low page":              {teamBoard{data: bigTeam(5, 12, 19)}, 84, 24, 0, []string{"m5 ", "blocked · 1: m7", "idle · 16: m0"}},
