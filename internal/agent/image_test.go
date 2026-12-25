@@ -216,6 +216,35 @@ func shotStep(tool, id string, input int) scriptedStep {
 	return s
 }
 
+// Large pictures go sooner than small ones.
+func TestLargeScreenshotsMakeRoom(t *testing.T) {
+	t.Parallel()
+
+	large := llm.Image{MediaType: "image/png", Data: append(slices.Clone(testPNG.Data), make([]byte, 400<<10)...)}
+	exec := &fakeToolExecutor{tools: map[string]fakeTool{
+		"shot": simpleTool("shot", agent.ToolRiskExecShell, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
+			return agent.ToolResult{Content: "shot", Images: []llm.Image{large}}, nil
+		}),
+	}}
+	sess, err := agent.NewSession(agent.SessionOptions{Prefix: agent.PrefixOptions{BaseSystemPrompt: "Sys", Tools: exec.Specs()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &scriptedLoopClient{}
+	for i := range 5 {
+		client.steps = append(client.steps, shotStep("shot", fmt.Sprint("s", i), 0))
+	}
+	client.steps = append(client.steps, textResp("seen"))
+	router := newFakeModelRouter(client, nil, 200000)
+	router.mainSpec.Vision = true
+	if _, err := agent.NewLoop(agent.LoopOptions{Session: sess, Router: router, Executor: exec}).RunTurn(context.Background(), "look", agent.TurnHooks{}); err != nil {
+		t.Fatal(err)
+	}
+	for shots, keep := range []int{0, 1, 2, 3, 2, 3} {
+		checkNewestShots(t, client.reqs[shots], keep)
+	}
+}
+
 // checkNewestShots requires the newest keep screenshots of req to carry their
 // image and every older one to say its image is gone.
 func checkNewestShots(t *testing.T, req llm.ChatRequest, keep int) {

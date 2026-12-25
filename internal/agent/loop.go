@@ -976,7 +976,7 @@ func (l *Loop) checkImages(images []llm.Image) error {
 const (
 	imageKeep    = 2
 	maxShots     = 12
-	maxShotBytes = 8 << 20
+	maxShotBytes = 3 << 19 // every MB of them made each request half a second slower
 )
 
 // AgedImagesNote is appended to a user message whose images were dropped, so
