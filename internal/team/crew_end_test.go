@@ -100,6 +100,9 @@ func TestALimitNamesWhoWasAtWhat(t *testing.T) {
 	if !strings.Contains(mail, "a has ended at task 1 (read the parser): the team reached a limit: the team sent 300 of 300 input tokens") {
 		t.Errorf("the lead gets\n%s", mail)
 	}
+	if !strings.Contains(mail, "the result. Your commands cannot reach that place") {
+		t.Errorf("the lead does not learn where the work is:\n%s", mail)
+	}
 	r.waitFor("result", func() bool { return strings.Contains(r.notices(), "the result") })
 	if said := r.notices(); !strings.Contains(said, "of 300 input tokens; it cut off a at task 1 (read the parser)") {
 		t.Errorf("the user is told %q", said)

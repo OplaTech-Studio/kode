@@ -65,6 +65,7 @@ type Crew struct {
 	members map[string]*seat
 	paused  bool // nobody starts anything new
 	ended   bool // for good
+	limited bool // by a limit
 	// clock is up to when the time that the run took is counted. While it is
 	// paused none is.
 	clock time.Time
@@ -445,7 +446,7 @@ func (c *Crew) halt(why string) error {
 	err := fmt.Errorf("%w: %s", errLimit, why)
 	c.mu.Lock()
 	first := !c.ended
-	c.ended = true
+	c.ended, c.limited = true, true
 	var busy []string
 	for name, s := range c.members {
 		if !s.resting {
@@ -786,8 +787,15 @@ func (c *Crew) End(ctx context.Context, why string) (string, error) {
 
 func (c *Crew) finish(ctx context.Context) {
 	c.over.Do(func() {
-		if c.result = c.host.Over(ctx); c.result != "" {
-			c.host.Say(c.result)
+		if c.result = c.host.Over(ctx); c.result == "" {
+			return
+		}
+		c.host.Say(c.result)
+		c.mu.Lock()
+		limited := c.limited
+		c.mu.Unlock()
+		if limited { // a lead that ends the team itself is told by its tool
+			c.toLead(ctx, "kode", MsgIdle, c.result+". Your commands cannot reach that place. Tell the user, and do not do the work again")
 		}
 	})
 }
