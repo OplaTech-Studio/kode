@@ -38,7 +38,7 @@ Your role: `
 // run already end a team that takes too much.
 const memberSteps = 1000
 
-// memberSaves is how often the conversation of one at work is saved, for a
+// memberSaves is how often the conversation of an agent at work is saved, for a
 // process that is killed or a machine without power. A turn may last an hour.
 const memberSaves = time.Minute
 

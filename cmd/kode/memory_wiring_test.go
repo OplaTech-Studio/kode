@@ -283,3 +283,28 @@ func TestAConnectedServerIsShownAndATeamsDecisionsAreKept(t *testing.T) {
 		}
 	}
 }
+
+// An ordinary session was saved at the end of a turn only. One in auto mode may
+// last the night.
+func TestASessionIsSavedInTheMiddleOfATurn(t *testing.T) {
+	t.Parallel()
+	instance := newMemoryTestApp(t, "")
+	active := newActiveSession()
+	half := []llm.Message{
+		{Role: llm.RoleUser, Content: "port it all"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "bash", Arguments: `{"command":"make"}`}}},
+		{Role: llm.RoleTool, ToolCallID: "c1", Content: "done"},
+	}
+	sess := sessionWithHistory(t, instance, half)
+	if active.whileWorking(t.Context(), instance, sess, time.Hour)() || active.currentID() == "" {
+		t.Fatal("the hook must let the turn go on")
+	}
+	if _, err := instance.Sessions.Load(t.Context(), instance.Workspace.CWD, active.currentID()); err == nil {
+		t.Error("it is saved before its time")
+	}
+	active.whileWorking(t.Context(), instance, sess, 0)()
+	stored, err := instance.Sessions.Load(t.Context(), instance.Workspace.CWD, active.currentID())
+	if err != nil || len(stored.History) != len(half) {
+		t.Errorf("saved %d of %d messages, %v", len(stored.History), len(half), err)
+	}
+}

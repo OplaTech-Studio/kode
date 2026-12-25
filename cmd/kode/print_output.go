@@ -814,8 +814,7 @@ func runStructuredOneShotPrint(
 
 		deltas = newAssistantDeltaStream(scrubber)
 		orderer = newStreamToolOrderer(enc, scrubber)
-		baseStart := hooks.OnToolStart
-		baseDone := hooks.OnToolDone
+		baseStart, baseDone := hooks.OnToolStart, hooks.OnToolDone
 
 		hooks.OnStepStart = func(_ int) {
 			orderer.Flush()
@@ -850,6 +849,7 @@ func runStructuredOneShotPrint(
 		}
 	}
 
+	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, sess, memberSaves)
 	endTurn := activeSess.beginTurn(instance, sess, false)
 	outcome, runErr := in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()
