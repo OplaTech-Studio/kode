@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -34,12 +35,13 @@ func decodeEditFileArgs(raw json.RawMessage) (editFileArgs, *CallOutput) {
 	case args.OldText != "" || args.NewText != "":
 		return args, &CallOutput{Content: "edit_file: give old_text and new_text, or edits, not both", IsError: true}
 	}
+	changes := slices.ContainsFunc(args.Edits, func(e textEdit) bool { return e.OldText != e.NewText })
 	for i, e := range args.Edits {
 		problem := ""
-		switch e.OldText {
-		case "":
+		switch {
+		case e.OldText == "":
 			problem = "old_text must not be empty"
-		case e.NewText:
+		case !changes:
 			problem = "old_text and new_text are identical"
 		default:
 			continue
@@ -64,6 +66,10 @@ func editLabel(edits []textEdit, i int) string {
 func applyEdits(relPath, content string, edits []textEdit) (edited, note string, failed *CallOutput) {
 	var notes []string
 	for i, e := range edits {
+		if e.OldText == e.NewText { // no reason to have the others written again
+			notes = append(notes, editLabel(edits, i)+"changed nothing: old_text and new_text are identical")
+			continue
+		}
 		next, did, err := replaceText(content, e)
 		if err != nil {
 			msg := fmt.Sprintf("edit_file %s: %s%v", relPath, editLabel(edits, i), err)

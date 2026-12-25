@@ -35,6 +35,7 @@ func TestEditFileMakesSeveralReplacements(t *testing.T) {
 		{"both forms", "a b\n", map[string]any{"old_text": "a", "new_text": "c", "edits": edits{{"old_text": "b", "new_text": "d"}}}, "", "not both"},
 		{"neither form", "a b\n", map[string]any{}, "", "old_text must not be empty"},
 		{"an edit without old text", "a b\n", map[string]any{"edits": edits{{"old_text": "a", "new_text": "c"}, {"new_text": "d"}}}, "", "edit 2 of 2: old_text must not be empty"},
+		{"one that changes nothing among others", "a b\n", map[string]any{"edits": edits{{"old_text": "a", "new_text": "a"}, {"old_text": "b", "new_text": "c"}}}, "a c\n", "edit 1 of 2: changed nothing"},
 		{"an edit that changes nothing", "a b\n", map[string]any{"edits": edits{{"old_text": "a", "new_text": "a"}}}, "", "identical"},
 		{"a result too large to read back", strings.Repeat("a", 2000), map[string]any{"old_text": "a", "new_text": strings.Repeat("b", 6000), "replace_all": true}, "", "over the 10 MiB"},
 
