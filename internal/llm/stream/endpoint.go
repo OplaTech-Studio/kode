@@ -133,8 +133,8 @@ func (e *Endpoint) Chat(
 		return err
 	}, append(e.retryOptions(attempts, chatBaseDelay, chatMaxDelay),
 		httpclient.WithRetryIf(func(err error) bool {
-			_, notNow := errors.AsType[*httpclient.StatusError](err)
-			if !notNow || reply.received > 0 || reply.Usage != nil {
+			status, notNow := errors.AsType[*httpclient.StatusError](err)
+			if !notNow || status.StatusCode == http.StatusBadRequest || reply.received > 0 || reply.Usage != nil {
 				costly++
 			}
 			return !reply.begun && costly < fewAttempts && httpclient.IsRetryableError(err)
@@ -326,7 +326,14 @@ func (e *Endpoint) redact(s string) string {
 }
 
 func (e *Endpoint) statusError(resp *http.Response, body []byte) error {
-	return httpclient.NewStatusError(resp, e.redact(strings.TrimSpace(string(body))))
+	status := httpclient.NewStatusError(resp, e.redact(strings.TrimSpace(string(body))))
+	if status.ShouldRetry == nil && resp.StatusCode == http.StatusBadRequest && strings.Contains(status.Body, `"bad_response_status_code"`) {
+		// So a relay (one-api, new-api) reports a failure of the provider behind it
+		// that it does not understand. The request may be fine and go through now.
+		again := true
+		status.ShouldRetry = &again
+	}
+	return status
 }
 
 func isSuccess(resp *http.Response) bool {
