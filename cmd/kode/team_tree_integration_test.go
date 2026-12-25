@@ -232,6 +232,34 @@ func TestARunTakesBackWhatAWorkerMayNotChange(t *testing.T) {
 	}
 }
 
+func TestAStoppedWorkerFindsItsFilesAgain(t *testing.T) {
+	r := newTreeRig(t, "worker", "other")
+	files := &teamworkFiles{app: r.app, tree: r.tree}
+	put(t, r.dirs["worker"], "api/a.txt", "half\n", 0o644)
+	put(t, r.dirs["other"], "ui/b.txt", "theirs\n", 0o644)
+	r.submit("other", below("ui"), "ui/b.txt") // while the worker was stopped
+	place, err := files.Open(t.Context(), "Worker")
+	if err != nil || place.Kept != "api/a.txt" || place.ScratchDir != "" {
+		t.Fatalf("got %+v, %v", place, err)
+	}
+	if got := r.read(r.dirs["worker"], "api/a.txt") + r.read(r.dirs["worker"], "ui/b.txt"); got != "half\ntheirs\n" {
+		t.Errorf("its worktree holds %q", got)
+	}
+	if err := r.tree.DropAll(t.Context()); err == nil || !strings.Contains(err.Error(), "worker did not hand in all it changed; its worktree is kept at") {
+		t.Errorf("the run is over: %v", err)
+	}
+	if r.tree.Dir("other") != "" || r.tree.Dir("worker") == "" {
+		t.Error("the wrong worktree was kept")
+	}
+	// A challenger begins with the result, whatever it left.
+	if place, err = files.Scratch(t.Context(), "worker"); err != nil || place.Kept != "" || r.read(r.dirs["worker"], "api/a.txt") == "half\n" {
+		t.Errorf("scratch: %+v, %v", place, err)
+	}
+	if place, err = files.Open(t.Context(), "worker"); err != nil || place.Kept != "" {
+		t.Errorf("nothing was changed: %+v, %v", place, err)
+	}
+}
+
 func TestAFreshPlaceHoldsTheResultAndNothingElse(t *testing.T) {
 	r := newTreeRig(t, "worker", "checks")
 	put(t, r.dirs["worker"], "api/a.txt", "done\n", 0o644)

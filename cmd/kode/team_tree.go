@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -678,6 +679,34 @@ func (t *teamTree) Drop(ctx context.Context, agentName string) error {
 		return err
 	}
 	return t.removeLocked(ctx, agentName)
+}
+
+// DropAll is Drop for every agent that still has a worktree.
+func (t *teamTree) DropAll(ctx context.Context) (err error) {
+	t.mu.Lock()
+	names := slices.Sorted(maps.Keys(t.record.Places))
+	t.mu.Unlock()
+	for _, name := range names {
+		err = errors.Join(err, t.Drop(ctx, name))
+	}
+	return err
+}
+
+// Unsubmitted lists the files that the agent has changed and not handed in.
+func (t *teamTree) Unsubmitted(ctx context.Context, agentName string) ([]string, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p := t.record.Places[agentName]
+	wt, err := t.worktree(p.Dir)
+	if err != nil {
+		return nil, err
+	}
+	own, err := t.snapshot(ctx, wt)
+	if err != nil {
+		return nil, err
+	}
+	changes, err := t.changed(ctx, p.Tree, own)
+	return pathsOf(changes), err
 }
 
 // Ignored names files that git ignores and that the agent wrote with its tools,

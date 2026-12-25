@@ -47,7 +47,7 @@ func (c *teamworkCrew) Run(ctx context.Context, job teamwork.Job) (res teamwork.
 	c.mu.Lock()
 	history := c.talked[name]
 	c.mu.Unlock()
-	if !job.FollowUp {
+	if !job.FollowUp && !job.GoOn {
 		history = nil
 	}
 	refused := &refusals{}

@@ -259,6 +259,7 @@ func TestLimitsStopTheRunAndRaisingThemGoesOn(t *testing.T) {
 			}
 			w.on["M1.T1.worker"] = func(ctx context.Context, job Job) (Result, error) {
 				<-started
+				w.write(job, "half")
 				tc.use(w, job)
 				<-ctx.Done()
 				return Result{Usage: Usage{InputTokens: 5}}, ctx.Err()
@@ -276,7 +277,6 @@ func TestLimitsStopTheRunAndRaisingThemGoesOn(t *testing.T) {
 			if got := len(w.names()); got != 4 || len(st.Running) != 0 {
 				t.Errorf("%d agents were started and %q still run", got, st.Running)
 			}
-			w.closed()
 			if again := p.mustRun(id, RunBlocked); !strings.Contains(again.Reason, tc.reason) || len(w.names()) != 4 {
 				t.Errorf("resumed at the limit, the run is blocked by %q after %q", again.Reason, w.names())
 			}
@@ -286,6 +286,13 @@ func TestLimitsStopTheRunAndRaisingThemGoesOn(t *testing.T) {
 			delete(w.on, "M1.T1.worker")
 			delete(w.on, "M1.T2.worker")
 			p.mustRun(id, RunCompleted)
+			// What was paid for is not done again from the beginning.
+			job := w.job("M1.T1.worker")
+			has(t, "the prompt after the stop", job.Prompt, "were stopped in the middle", "cart/add/T1.txt")
+			if goOn := []bool{job.GoOn, w.job("M1.T2.worker").GoOn}; !slices.Equal(goOn, []bool{true, false}) {
+				t.Errorf("T1 and T2, which had changed nothing, go on: %t", goOn)
+			}
+			w.closed()
 		})
 	}
 	t.Run("messages", func(t *testing.T) {

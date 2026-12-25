@@ -60,7 +60,10 @@ type Job struct {
 	// too. Without FollowUp the conversation starts empty, whatever ran under
 	// that name before.
 	FollowUp bool
-	Access   Access
+	// GoOn is for an agent that was stopped before it was finished: Prompt goes
+	// on with the conversation of that Job when this process still has it.
+	GoOn   bool
+	Access Access
 	// Place is where the agent works. The zero value is the combined state,
 	// which nobody may write to.
 	Place Place
@@ -126,6 +129,9 @@ type Place struct {
 	// ScratchDir is set for a scratch place: the directory, relative to the
 	// root of the tree, which is all the agent may write to.
 	ScratchDir string
+	// Kept says in words what a worker that was stopped had changed here. It is
+	// empty in a place that holds nothing but the combined state.
+	Kept string
 }
 
 // Diff is what changed in the combined state.
@@ -159,8 +165,9 @@ type Workspace interface {
 	// when kode is started again.
 	Snapshot(ctx context.Context) (string, error)
 	Diff(ctx context.Context, since string) (Diff, error)
-	// Open gives a worker a place that holds the combined state. What an
-	// earlier place of that name held is not in it.
+	// Open gives a worker a place that holds the combined state. When the last
+	// place of that name was not given back, because the run or kode stopped, it
+	// still has what was changed in it.
 	Open(ctx context.Context, name string) (Place, error)
 	// Scratch gives the challenger a place that holds the combined state and
 	// has a ScratchDir. Nothing of it ever reaches the combined state.

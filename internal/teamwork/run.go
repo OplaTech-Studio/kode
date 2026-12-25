@@ -637,7 +637,7 @@ func (s *session) runTask(ctx context.Context, st *state, m milestone, t task) e
 	return err
 }
 
-func (s *session) doTask(ctx context.Context, st *state, m milestone, t task) error {
+func (s *session) doTask(ctx context.Context, st *state, m milestone, t task) (err error) {
 	name := m.ID + "." + t.ID
 	t.State = TaskRunning
 	if err := s.change(func(x *txn) error { return x.saveTask(t) }, event{Kind: "task_started", Milestone: m.ID, Agent: name, Detail: t.Plan.Title}); err != nil {
@@ -659,10 +659,15 @@ func (s *session) doTask(ctx context.Context, st *state, m milestone, t task) er
 	if err != nil {
 		return s.broken(ctx, "open a place for "+name, err)
 	}
-	// A place that cannot be given back is lost disk space, not lost work.
-	defer func() { _ = s.work.Close(context.WithoutCancel(ctx), place) }()
-	job := Job{Name: name + ".worker", Role: RoleWorker, Prompt: workerPrompt(st, m, t),
-		Access: st.access(t.owned()...), Place: place}
+	defer func() {
+		// What a pause or a limit cut off is paid for, so its place stays for the
+		// next start. One that cannot be given back is lost disk space, not lost work.
+		if stop, ok := errors.AsType[*stopError](err); err == nil || ok && stop.as == MilestoneFailed {
+			_ = s.work.Close(context.WithoutCancel(ctx), place)
+		}
+	}()
+	job := Job{Name: name + ".worker", Role: RoleWorker, Prompt: workerPrompt(st, m, t, place.Kept),
+		Access: st.access(t.owned()...), Place: place, GoOn: place.Kept != ""}
 	answer, agent, err := ask(ctx, s, m.ID, job, func(a *workerAnswer) (Problems, error) {
 		if problems := a.check(); len(problems) > 0 || a.Status != workerDone {
 			return problems, nil

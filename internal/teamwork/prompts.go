@@ -132,7 +132,7 @@ func explorerPrompt(st *state, m milestone, t task) string {
 	return p.answer(`{"answer": "...", "places": ["internal/shop/cart.go:40"]}`)
 }
 
-func workerPrompt(st *state, m milestone, t task) string {
+func workerPrompt(st *state, m milestone, t task, kept string) string {
 	p := begin(st, "You are a worker. You do one task in your own copy of the repository. Others work on other files at the same time.")
 	describeMilestone(p, st, m)
 	p.say("Your task, %s:", t.ID)
@@ -154,8 +154,10 @@ func workerPrompt(st *state, m milestone, t task) string {
 	if len(t.Faults) > 0 {
 		p.say("The task was done before and reviewers found faults. Repair exactly these, at their cause. If one is wrong, leave the code and say why in the summary:")
 		p.data("faults", listFaults(t.Faults))
-	} else {
-		p.say("An earlier attempt may have been interrupted: look at what is there before you begin.")
+	}
+	if kept != "" {
+		p.say("You have worked on this before and were stopped in the middle, perhaps in an experiment. Your files are as you left them. Look at each change (git status, git diff), keep what is right and go on from there; do not begin again.")
+		p.data("changed before the stop", kept)
 	}
 	if t.Reason != "" {
 		p.say("How the last attempt ended, and what the orchestrator of the milestone said to it. The user knows and wants you to try again:")

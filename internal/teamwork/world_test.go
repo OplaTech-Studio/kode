@@ -453,6 +453,15 @@ func (d disk) Open(ctx context.Context, name string) (Place, error) {
 	}
 	d.w.mu.Lock()
 	defer d.w.mu.Unlock()
+	if was, open := d.w.places[name]; open {
+		before, kept := d.w.places[name+" before"], ""
+		for _, file := range slices.Sorted(maps.Keys(was)) {
+			if was[file] != before[file] {
+				kept += file + "\n"
+			}
+		}
+		return Place{Name: name, Kept: kept}, nil
+	}
 	d.w.places[name] = maps.Clone(d.w.files)
 	d.w.places[name+" before"] = maps.Clone(d.w.files)
 	return Place{Name: name}, nil

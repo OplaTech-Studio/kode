@@ -314,8 +314,9 @@ func (t *teamworkUI) putAway(tree *teamTree, over bool) {
 		return
 	}
 	ctx := context.WithoutCancel(t.ctx)
-	_, err := tree.Close(ctx)
-	if err := errors.Join(tree.Discard(ctx, checksPlace), err); err != nil {
+	err := errors.Join(tree.Discard(ctx, checksPlace), tree.DropAll(ctx))
+	if _, cErr := tree.Close(ctx); err != nil || cErr != nil {
+		err = errors.Join(err, cErr)
 		t.app.activity.Info(oneLineMax("teamwork: not all worktrees were removed: "+err.Error(), maxWarningRunes))
 	}
 }

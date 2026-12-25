@@ -60,15 +60,24 @@ func (w *teamworkFiles) Diff(ctx context.Context, since string) (teamwork.Diff, 
 // Open implements teamwork.Workspace.
 func (w *teamworkFiles) Open(ctx context.Context, name string) (teamwork.Place, error) {
 	name = agentLabel(name)
-	_, err := w.tree.Fresh(ctx, name)
-	return teamwork.Place{Name: name}, err
+	if w.tree.Dir(name) == "" {
+		_, err := w.tree.Fresh(ctx, name)
+		return teamwork.Place{Name: name}, err
+	}
+	_, err := w.tree.Place(ctx, name)
+	conflict, _ := errors.AsType[mergeConflict](err)
+	if err != nil && conflict == nil {
+		return teamwork.Place{}, err
+	}
+	files, err := w.tree.Unsubmitted(ctx, name)
+	return teamwork.Place{Name: name, Kept: ui.TermSafe(strings.Join(append(files, conflict...), "\n"))}, err
 }
 
 // Scratch implements teamwork.Workspace.
 func (w *teamworkFiles) Scratch(ctx context.Context, name string) (teamwork.Place, error) {
-	place, err := w.Open(ctx, name)
-	place.ScratchDir = scratchDir
-	return place, err
+	name = agentLabel(name)
+	_, err := w.tree.Fresh(ctx, name)
+	return teamwork.Place{Name: name, ScratchDir: scratchDir}, err
 }
 
 // Submit implements teamwork.Workspace.
