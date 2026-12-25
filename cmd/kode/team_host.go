@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -86,6 +87,7 @@ func (h *teamHost) definition(m team.Member) (agent.CustomAgent, error) {
 		}
 		def = known[i]
 		def.Body += "\n\n"
+		def.MaxSteps = cmp.Or(def.MaxSteps, memberSteps)
 	}
 	def.Name, def.Body = m.Name, def.Body+memberRules+m.Spec.Role
 	def.ReadOnly = def.ReadOnly || !m.Spec.Worktree

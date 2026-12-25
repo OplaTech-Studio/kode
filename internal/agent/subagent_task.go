@@ -217,8 +217,8 @@ func (s *SubagentExecutor) setUpTask(def *CustomAgent, place taskPlace, readOnly
 	setup.prefix = func() (PrefixSnapshot, error) {
 		return s.getOrCaptureCustomSnapshot(*def, exec, readOnly, place.dir != "", place.dir, place.skills)
 	}
-	if def.MaxSteps > 0 {
-		setup.steps = min(def.MaxSteps, MaxCustomAgentSteps)
+	if def.MaxSteps > 0 { // that of an agent file is capped, see normalizeFrozenAgents
+		setup.steps = def.MaxSteps
 	}
 	switch strings.ToLower(strings.TrimSpace(def.Model)) {
 	case "", "main":
