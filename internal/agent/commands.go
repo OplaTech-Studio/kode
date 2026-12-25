@@ -311,6 +311,9 @@ func mutatesPaths(cmd string, argv []string) bool {
 }
 
 func isNetworkCommand(cmd string, argv []string) bool {
+	if globals := subcommandTools[cmd]; len(globals) > 0 {
+		argv = append([]string{cmd}, argv[min(afterGlobals(globals, argv), len(argv)):]...)
+	}
 	switch cmd {
 	case "curl", "wget", "nc", "ncat", "socat", "scp", "rsync":
 		return true

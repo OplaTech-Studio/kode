@@ -676,14 +676,9 @@ func nestedSubcommand(tool, sub string) bool {
 	return false
 }
 
-// otherSubcommand reports whether words, which start at a tool's name, hold a
-// readable subcommand other than the one rule names.
-func otherSubcommand(words, rule []string) bool {
-	tool := normCmd(words[0])
-	globals, ok := subcommandTools[tool]
-	if !ok || tool == "gradle" {
-		return false
-	}
+// afterGlobals is the index of the first word that is none of the global options
+// in front of a subcommand; words start at the tool's name.
+func afterGlobals(globals map[string]bool, words []string) int {
 	i := 1
 	for ; i < len(words); i++ {
 		name, _, attached := strings.Cut(words[i], "=")
@@ -692,10 +687,23 @@ func otherSubcommand(words, rule []string) bool {
 			break
 		}
 		if takesNext && !attached {
-			if i++; i < len(words) && words[i] == anyWords {
-				return false
-			}
+			i++
 		}
+	}
+	return i
+}
+
+// otherSubcommand reports whether words, which start at a tool's name, hold a
+// readable subcommand other than the one rule names.
+func otherSubcommand(words, rule []string) bool {
+	tool := normCmd(words[0])
+	globals, ok := subcommandTools[tool]
+	if !ok || tool == "gradle" {
+		return false
+	}
+	i := afterGlobals(globals, words)
+	if slices.Contains(words[1:min(i, len(words))], anyWords) {
+		return false
 	}
 	for _, want := range rule[1:] {
 		if i >= len(words) || strings.HasPrefix(want, "-") {
