@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -49,16 +50,17 @@ func MemoryRecallFromContext(ctx context.Context) *MemoryRecall {
 // to append right after the user message: the frozen prefix never changes and
 // the history reads as if the model had searched. at is the history index the
 // call lands on, which makes its tool_call_id unique and replayable. It
-// returns nothing when the session already recalled, the message is not a
-// request (a slash command), memory_search is not offered, or nothing matched.
+// returns nothing when the session already recalled and prompt begins no team,
+// the message is not a request (a slash command), memory_search is not offered, or nothing matched.
 func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt string, at int, hooks TurnHooks) ([]llm.Message, error) {
-	if !l.autoRecall || l.executor == nil || !l.session.recallPending() {
+	goal := recallGoal(prompt)
+	if !l.autoRecall || l.executor == nil || goal == "" && !l.session.recallPending() {
 		return nil, nil
 	}
 	if !slices.ContainsFunc(prefix.Tools, func(t llm.ToolSpec) bool { return t.Name == recallToolName }) {
 		return nil, nil
 	}
-	query := recallQuery(prompt, l.session.worktreeName())
+	query := recallQuery(cmp.Or(goal, prompt), l.session.worktreeName())
 	if query == "" {
 		return nil, nil
 	}
@@ -97,6 +99,14 @@ func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt s
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{call}},
 		toolMessage(call.ID, res),
 	}, nil
+}
+
+// recallGoal is what the user wrote in a prompt that kode wrote around it, as for
+// a team: a new piece of work, whose own words say what to look for.
+func recallGoal(prompt string) string {
+	_, rest, _ := strings.Cut(prompt, "<goal>\n")
+	goal, _, _ := strings.Cut(rest, "\n</goal>")
+	return strings.TrimSpace(goal)
 }
 
 // recallStopwords are words that say nothing about what a fact is about.

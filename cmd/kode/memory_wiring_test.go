@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -237,5 +238,48 @@ func TestRemoteConfirmerAsksForCodeUploadSeparately(t *testing.T) {
 	}
 	if len(ap.prompts) != 0 || len(ap.codePrompts) != 1 || ap.codePrompts[0].RemoteRepoKey != "github.com/org/repo" {
 		t.Fatalf("want only the code upload question, got trust %+v code %+v", ap.prompts, ap.codePrompts)
+	}
+}
+
+type chanWriter chan string
+
+func (c chanWriter) Write(p []byte) (int, error) {
+	c <- string(p)
+	return len(p), nil
+}
+
+func TestAConnectedServerIsShownAndATeamsDecisionsAreKept(t *testing.T) {
+	t.Parallel()
+	instance := newMemoryTestApp(t, syncConfig)
+	setOrigin(t, instance, "https://example.invalid/demo/mux-memory.git")
+	shown := make(chanWriter, 99)
+	instance.activity = ui.NewActivity(ui.NewRenderer(shown, ui.NewStyles(true)), false, nil)
+	instance.remoteApprover, instance.remoteCtx = &fakeRemoteApprover{}, t.Context()
+	instance.RemoteSync = instance.newRemoteSyncLocked(instance.Config.Remote)
+	instance.RemoteSync.Start(t.Context())
+	instance.rememberDecisions(t.Context(), []string{"the role comes from a header, never from the body", "the role comes from a header, never from the body"})
+	facts, err := instance.MemoryGraph.Search(t.Context(), "role header", 5)
+	if err != nil || len(facts) != 1 || facts[0].Relation != "decided" || facts[0].Subject != "repo" {
+		t.Errorf("kept: %+v, %v", facts, err)
+	}
+	got := ""
+	for !strings.Contains(got, "memory: ") {
+		select {
+		case text := <-shown:
+			got += text
+		case <-time.After(10 * time.Second):
+			t.Fatalf("a server that is away: %q", got)
+		}
+	}
+	if !strings.Contains(got, "memory: facts stay on this machine until 127.0.0.1:1 answers: dial tcp") || !strings.Contains(got, "refused\n") {
+		t.Errorf("a server that is away: %q", got)
+	}
+	for err, want := range map[error]string{
+		remotesync.ErrNoRemoteRepoKey:      "facts stay on this machine",
+		remotesync.ErrRemoteRepoNotTrusted: "kode asks when it next uses memory",
+	} {
+		if got := whyNotConnected("zone.example", err); !strings.Contains(got, want) {
+			t.Errorf("%v: %q", err, got)
+		}
 	}
 }

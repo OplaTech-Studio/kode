@@ -63,9 +63,6 @@ func TestAutoModeTrustsANewRemoteKeyWithoutAskingAndSavesIt(t *testing.T) {
 	if len(ap.prompts) != 0 {
 		t.Fatalf("auto mode asked about a new key: %+v", ap.prompts)
 	}
-	if len(notices) != 1 || notices[0] != "memory sync: trusted example.invalid/demo/mux-memory (auto mode)" {
-		t.Fatalf("notices = %q", notices)
-	}
 	rt, err := remotesync.LoadRemoteTrust(instance.Workspace.ProjectStateDir)
 	if err != nil || !rt.Trusted || rt.RemoteRepoKey != "example.invalid/demo/mux-memory" || rt.ServerURL != "http://127.0.0.1:1" {
 		t.Fatalf("remote.yaml = (%+v, %v), want it saved as a manual yes saves it", rt, err)
@@ -104,7 +101,7 @@ func TestAutoModeTrustsANewRemoteKeyWithoutAskingAndSavesIt(t *testing.T) {
 	}
 }
 
-func TestDefaultModeStillAsksForRemoteTrustAndCodeUpload(t *testing.T) {
+func TestDefaultModeAsksForTheCodeUploadButNotForMemory(t *testing.T) {
 	t.Parallel()
 	instance := newMemoryTestApp(t, syncConfig)
 	setOrigin(t, instance, "https://example.invalid/demo/mux-memory.git")
@@ -118,8 +115,8 @@ func TestDefaultModeStillAsksForRemoteTrustAndCodeUpload(t *testing.T) {
 	if _, err := s.CodeRepoKey(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	if len(ap.prompts) != 1 || len(ap.codePrompts) != 1 || len(notices) != 0 {
-		t.Fatalf("prompts %+v code %+v notices %q, want both asked", ap.prompts, ap.codePrompts, notices)
+	if len(ap.prompts) != 0 || len(ap.codePrompts) != 1 || len(notices) != 0 {
+		t.Fatalf("prompts %+v code %+v notices %q, want only the upload of code asked", ap.prompts, ap.codePrompts, notices)
 	}
 }
 

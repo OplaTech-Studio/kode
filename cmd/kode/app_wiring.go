@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -434,6 +436,12 @@ func (a *app) currentRemoteSync() *remotesync.Syncer {
 // newRemoteSyncLocked builds a remotesync.Syncer; caller holds a.remoteMu.
 func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 	confirmer := remoteConfirmerAdapter{approver: a.remoteApprover, auto: a.autoMode, notify: a.notice}
+	say := a.notice
+	if a.remoteApprover == nil {
+		say = func(string) {} // nobody is there with -p
+	}
+	ctx := a.remoteCtx
+	var failed sync.Once
 	hc := httpclient.New(
 		httpclient.WithTransport(httpclient.DefaultTransport(rem.SyncTimeout.Std())),
 	)
@@ -444,14 +452,55 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 		HTTPClient: hc,
 		Store:      a.MemoryGraph,
 		Confirmer:  confirmer,
-		// Background failures go to the log only: the goroutine must
-		// not write under the prompt. Memory tools surface them.
+		// The first failure is shown, the others go to the log. Memory tools
+		// surface them too.
 		OnError: func(err error) {
 			if a.Logger != nil {
 				a.Logger.Warn("memory sync failed", zap.Error(err))
 			}
+			failed.Do(func() { say("memory: " + whyNotConnected(serverHost(rem.URL), err)) })
+		},
+		OnConnected: func() {
+			line := "memory: connected to " + serverHost(rem.URL)
+			if st, err := a.MemoryGraph.Stats(ctx); err == nil {
+				line += fmt.Sprintf(" · %d %s about this project", st.ActiveFacts, plural(st.ActiveFacts, "fact", "facts"))
+			}
+			say(line)
 		},
 	})
+}
+
+// whyNotConnected says first what it means for the user: a notice is one line.
+func whyNotConnected(host string, err error) string {
+	switch {
+	case errors.Is(err, remotesync.ErrNoRemoteRepoKey):
+		return "facts stay on this machine: this folder has no git origin or commit"
+	case errors.Is(err, remotesync.ErrRemoteRepoNotTrusted):
+		return "not connected, kode asks when it next uses memory: other project than before, or revoked"
+	}
+	if at, ok := errors.AsType[*url.Error](err); ok {
+		err = at.Err
+	}
+	return "facts stay on this machine until " + host + " answers: " + err.Error()
+}
+
+// rememberDecisions keeps what a team has decided, so that a later session knows
+// it without reading the documents of the run.
+func (a *app) rememberDecisions(ctx context.Context, decisions []string) {
+	for _, d := range decisions {
+		d = memory.ScrubSecrets(d)
+		_, err := a.MemoryGraph.UpsertFact(ctx, memory.FactInput{
+			Subject: filepath.Base(a.Workspace.ProjectRoot), Relation: "decided",
+			Object: ui.ClipOneLine(d, 120), Detail: d,
+		})
+		if err != nil {
+			a.warnOnce("decision not kept in memory: " + err.Error())
+			return
+		}
+	}
+	if rs := a.currentRemoteSync(); rs != nil {
+		rs.Kick()
+	}
 }
 
 // reconfigureRemote applies updated RemoteConfig to the live memory graph

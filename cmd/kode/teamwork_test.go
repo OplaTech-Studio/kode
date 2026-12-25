@@ -50,8 +50,8 @@ func TestOnlyTheVerbsOfTeamworkAreNoGoals(t *testing.T) {
 	t.Parallel()
 	tw := newTeamworkForTest(t)
 	for _, tc := range []struct{ args, prompt, err string }{
-		{"a shop with a cart", "The goal: a shop with a cart", ""},
-		{"pause the billing job at night", "The goal: pause the billing job at night", ""},
+		{"a shop with a cart", "<goal>\na shop with a cart\n</goal>", ""},
+		{"pause the billing job at night", "<goal>\npause the billing job at night\n</goal>", ""},
 		{"", "", "no teamwork run in this repository"},
 		{"status", "", "no teamwork run in this repository"},
 		{"cancel it", "", "no teamwork run in this repository"},

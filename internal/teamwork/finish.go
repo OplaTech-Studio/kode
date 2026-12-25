@@ -113,6 +113,9 @@ func (s *session) handOver(ctx context.Context, st *state, m milestone) error {
 		append([]event{{Kind: "handoff_completed", Milestone: m.ID, Agent: job.Name}}, decisions(m.ID, job.Name, answer.Decisions)...)...); err != nil {
 		return err
 	}
+	if s.opts.Decided != nil && len(answer.Decisions) > 0 {
+		s.opts.Decided(ctx, answer.Decisions)
+	}
 	if holds := strings.TrimSpace(answer.StopCondition); holds != "" && len(st.spec().StopConditions) > 0 {
 		return &stopError{state: RunPaused, reason: "a stop condition of the specification holds: " + holds}
 	}

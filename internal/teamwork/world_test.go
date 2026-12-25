@@ -213,6 +213,11 @@ func (w *world) process() *process {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.lines = append(w.lines, line)
+		},
+		Decided: func(_ context.Context, decisions []string) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.lines = append(w.lines, "decided: "+strings.Join(decisions, "; "))
 		}})
 	return p
 }

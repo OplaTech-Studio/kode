@@ -231,6 +231,13 @@ func TestAutoRecallRunsOncePerConversation(t *testing.T) {
 		t.Fatalf("turn 2 must not recall again: %d calls in history, %d recalls run", len(calls), len(f.queries))
 	}
 
+	// A goal for a team is new work, and only its own words are looked for.
+	team := f.run(t, "I want a team for this, and you are its lead:\n\n<goal>\nmove the ledger\n</goal>\n\nHow to lead it: spawn members", agent.TurnHooks{})
+	if calls, _ := recallCalls(team.Messages); len(calls) != 2 || len(f.queries) != 2 || strings.Contains(f.queries[1], "lead") || !strings.Contains(f.queries[1], "ledger") {
+		t.Fatalf("a goal: %d calls, queries %q", len(calls), f.queries)
+	}
+	f.queries = f.queries[:1]
+
 	// /clear starts a new conversation, which recalls again.
 	f.sess.ClearHistory()
 	cleared := f.run(t, "payments ledger", agent.TurnHooks{})

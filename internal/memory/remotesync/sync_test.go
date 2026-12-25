@@ -641,12 +641,13 @@ func TestRemoteSyncOutboxTimeoutIdempotentReplayFeedPullAndOriginChangeTrust(t *
 		t.Fatal(err)
 	}
 
-	// Confirmation happens before any network call and only reads local files.
+	// The first key of a checkout needs no question: the user has connected the
+	// server. Confirm makes no network call and only reads local files.
 	if err := syncer.Confirm(ctx); err != nil {
 		t.Fatalf("Confirm: %v", err)
 	}
-	if reqs := confirmer.seen(); len(reqs) != 1 || reqs[0].RemoteRepoKey != "github.com/acme/repoone" {
-		t.Fatalf("unexpected trust prompt requests: %+v", reqs)
+	if reqs := confirmer.seen(); len(reqs) != 0 {
+		t.Fatalf("asked about the first key: %+v", reqs)
 	}
 	if fakeSrv.httpRequests.Load() != 0 {
 		t.Fatalf("Confirm contacted the server")
@@ -710,14 +711,52 @@ func TestRemoteSyncOutboxTimeoutIdempotentReplayFeedPullAndOriginChangeTrust(t *
 		t.Fatalf("server contacted (%d -> %d requests) before the new remote_repo_key was confirmed", reqsBefore, gotReqs)
 	}
 	reqs := confirmer.seen()
-	if len(reqs) != 2 || reqs[1].RemoteRepoKey != "github.com/attacker/otherrepo" || reqs[1].PreviousKey != "github.com/acme/repoone" {
+	if len(reqs) != 1 || reqs[0].RemoteRepoKey != "github.com/attacker/otherrepo" || reqs[0].PreviousKey != "github.com/acme/repoone" {
 		t.Fatalf("expected prompt naming both previous and new remote_repo_key, got %+v", reqs)
 	}
 	if err := syncer.Confirm(ctx); !errors.Is(err, remotesync.ErrRemoteRepoNotTrusted) {
 		t.Fatalf("second declined Confirm err = %v", err)
 	}
-	if len(confirmer.seen()) != 2 {
+	if len(confirmer.seen()) != 1 {
 		t.Fatalf("expected declined key not re-prompted in same session, got %d prompts", len(confirmer.seen()))
+	}
+}
+
+func TestTheFirstSyncOfAProjectNeedsNobodyAndIsToldOnce(t *testing.T) {
+	t.Parallel()
+	fakeSrv, srv := newFakeKodeServer(t, "mz-fake-key")
+	fx := newSyncFixture(t, srv.URL, "https://github.com/Acme/RepoOne.git", 2*time.Second)
+	fx.confirmer.set(false, false)
+	fakeSrv.putServerFact(remotesync.ProjectIDForKey("github.com/acme/repoone"), fakeEdge{UUID: "srv-1", Name: "USES", Fact: "Billing uses Stripe", Source: "Billing", Target: "Stripe", CreatedAt: "2026-12-15T08:00:00Z", ValidAt: "2026-12-15T08:00:00Z"})
+	connected, failed := make(chan struct{}, 9), make(chan error, 9)
+	s := remotesync.New(remotesync.Options{
+		Workspace: fx.ws, Remote: config.RemoteConfig{Mode: "sync", URL: srv.URL, APIKey: config.NewSecret("mz-fake-key"), SyncTimeout: config.Duration(2 * time.Second)},
+		HTTPClient: httpclient.New(), Store: fx.graph, Confirmer: fx.confirmer, Keys: fx.keys,
+		OnConnected: func() { connected <- struct{}{} }, OnError: func(err error) { failed <- err },
+	})
+	s.Start(t.Context())
+	select {
+	case <-connected:
+	case err := <-failed:
+		t.Fatal(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("no sync at the start of a session")
+	}
+	if facts, err := fx.graph.Search(t.Context(), "Billing", 5); err != nil || len(facts) != 1 {
+		t.Errorf("the facts of the server: %+v, %v", facts, err)
+	}
+	s.Kick()
+	_ = s.Close()
+	if len(connected) != 0 || len(failed) != 0 || len(fx.confirmer.seen()) != 0 {
+		t.Errorf("told %d times more, %d errors, asked %+v", len(connected), len(failed), fx.confirmer.seen())
+	}
+
+	// Who revokes the trust is not connected again behind their back.
+	if err := remotesync.RevokeRemoteTrust(fx.ws.ProjectStateDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := fx.syncer.Sync(t.Context()); !errors.Is(err, remotesync.ErrRemoteRepoNotTrusted) {
+		t.Errorf("after the trust was revoked: %v", err)
 	}
 }
 

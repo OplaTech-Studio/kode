@@ -431,12 +431,14 @@ func parseTeamLimits(args string, cfg config.TeamConfig) (l team.Limits, goal st
 func leadPrompt(goal string, l team.Limits) string {
 	return fmt.Sprintf(`I want a team for this, and you are its lead:
 
+<goal>
 %s
+</goal>
 
 How to lead it:
 1. Look around first, only as far as you need to split the work. If it is small, or each step needs the one before, say so and do it yourself without a team.
 2. Say in a few lines who will do what. Then start the members (team_spawn): three unless there is a reason for another number, and never more than %d. Name each for what it does. After that put the tasks on the board (task_create), each with its owner: a task cannot have an owner that is not there yet.
-3. A member knows only its role and its tasks. Put in the paths, the question, what to leave out and what the result has to look like. A member that changes files needs owns; no two own the same file. When one task needs the files of another, use depends_on.
+3. A member knows only its role and its tasks. Put in the paths, the question, what to leave out, what memory says about it and what the result has to look like. A member that changes files needs owns; no two own the same file. When one task needs the files of another, use depends_on.
 4. Do not do the work of a member yourself. When there is nothing to do for you, end your turn: their mail wakes you when they are done, or at once when one asks or is stuck. Do not ask how it goes.
 5. When a task is blocked or failed, change it, hand it to another member, or cancel it and say why.
 6. At the end look at what they handed in and run the tests on it (team_result): your own checkout does not have it. Check what they say against its evidence. Then end the team (team_shutdown). Report: what is found or done, with the evidence; what is only an opinion; where members disagree; what is not done; what it used (team_status).

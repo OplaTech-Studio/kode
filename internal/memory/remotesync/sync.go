@@ -372,6 +372,8 @@ type Options struct {
 	// OnError receives every background sync failure (for the log). It runs
 	// on the background goroutine and must not touch the terminal.
 	OnError func(error)
+	// OnConnected is told of the first sync that works, on that goroutine too.
+	OnConnected func()
 }
 
 // Syncer coordinates remote_repo_key trust confirmation, ordered outbox pushes,
@@ -386,6 +388,7 @@ type Syncer struct {
 	confirmer Confirmer
 	keys      *KeyResolver
 	onError   func(error)
+	connected func() // nil once it was called
 	retryBase time.Duration
 	// now and sleep schedule background retries; tests replace them to check
 	// the scheduled delays instead of wall-clock gaps.
@@ -434,6 +437,7 @@ func New(opts Options) *Syncer {
 		confirmer: opts.Confirmer,
 		keys:      keys,
 		onError:   opts.OnError,
+		connected: opts.OnConnected,
 		retryBase: defaultRetryBase,
 		now:       time.Now,
 		sleep:     sleepCtx,
@@ -571,8 +575,13 @@ func (s *Syncer) run() {
 		}
 		s.runMu.Unlock()
 
-		if err != nil && s.onError != nil && s.bgCtx.Err() == nil {
+		switch {
+		case s.bgCtx.Err() != nil:
+		case err != nil && s.onError != nil:
 			s.onError(err)
+		case err == nil && s.connected != nil:
+			s.connected()
+			s.connected = nil
 		}
 		if !again {
 			return
@@ -630,8 +639,11 @@ func statusCode(err error) int {
 	return 0
 }
 
-// trust checks remote.yaml for key and, when ask is set and a person can
-// answer, asks for confirmation. It reports whether key became trusted now.
+// trust checks remote.yaml for key. Who connected the server wants memory in
+// every project, so a checkout without a record is trusted unasked. One that has
+// synced under another key, or whose trust was revoked, needs a confirmation: it
+// is asked for when ask is set and a person can answer. trust reports whether key
+// became trusted now.
 func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) {
 	s.trustMu.Lock()
 	defer s.trustMu.Unlock()
@@ -641,17 +653,23 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	projectID := ProjectIDForKey(key)
 	if trusted {
 		if savedURL != s.remote.URL {
 			// The mirror itself is purged by the cursor's server URL check.
-			if err := SaveRemoteTrust(trustPath, key, projectID, s.remote.URL); err != nil {
+			if err := SaveRemoteTrust(trustPath, key, ProjectIDForKey(key), s.remote.URL); err != nil {
 				return false, err
 			}
 		}
 		return false, s.store.ClaimUnkeyedOutbox(ctx, key)
 	}
 
+	pending, err := s.store.CountOutboxForOtherKeys(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	if prevKey == "" && pending == 0 {
+		return true, s.saveTrust(ctx, trustPath, key)
+	}
 	if s.deniedRepoKey == key || !ask || !ui.CanAsk(ctx, s.confirmer) {
 		return false, ErrRemoteRepoNotTrusted
 	}
@@ -661,8 +679,7 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 			return false, err
 		}
 	}
-	pending, err := s.store.CountOutboxForOtherKeys(ctx, key)
-	if err != nil {
+	if pending, err = s.store.CountOutboxForOtherKeys(ctx, key); err != nil {
 		return false, err
 	}
 	if prevKey == key {
@@ -689,13 +706,14 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 			return false, err
 		}
 	}
+	return true, s.saveTrust(ctx, trustPath, key)
+}
+
+func (s *Syncer) saveTrust(ctx context.Context, trustPath, key string) error {
 	if err := s.store.ClaimUnkeyedOutbox(ctx, key); err != nil {
-		return false, err
+		return err
 	}
-	if err := SaveRemoteTrust(trustPath, key, projectID, s.remote.URL); err != nil {
-		return false, err
-	}
-	return true, nil
+	return SaveRemoteTrust(trustPath, key, ProjectIDForKey(key), s.remote.URL)
 }
 
 // RevokeTrust withdraws this checkout's trust in its remote_repo_key and the

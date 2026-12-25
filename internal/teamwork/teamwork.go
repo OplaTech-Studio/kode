@@ -205,6 +205,9 @@ type Options struct {
 	Notify func(line string)
 	// Scrub takes credentials out of a text before it is stored.
 	Scrub func(string) string
+	// Decided is told what was decided in a milestone that has passed. It may be
+	// nil.
+	Decided func(ctx context.Context, decisions []string)
 	// Waiting reports that everything at work waits for an answer of the user.
 	// It is asked every few seconds, from a goroutine that it must not hold up,
 	// and that time does not count as minutes of the run. It may be nil.

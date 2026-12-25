@@ -65,7 +65,7 @@ func newTeamworkUI(ctx context.Context, a *app, asks func(agentName string) bool
 	t := &teamworkUI{ctx: ctx, app: a, asks: asks}
 	t.engine = teamwork.New(teamwork.Options{
 		DB: a.StateDB.DB, Dir: filepath.Join(a.Workspace.ProjectStateDir, "teamwork"),
-		Open: t.open, Notify: t.progress, Scrub: scrubSecretsOnly, Waiting: t.waits,
+		Open: t.open, Notify: t.progress, Scrub: scrubSecretsOnly, Waiting: t.waits, Decided: a.rememberDecisions,
 	})
 	return t
 }
@@ -613,12 +613,14 @@ Ask me (ask_user) only what you need for that. Write the whole changed document 
 func scopingPrompt(goal string) string {
 	return `I want to hand a longer project to a teamwork run: once I have approved a specification, kode works on it by itself, with several agents, milestones and independent reviews. Your part is the specification and nothing else; do not start the work.
 
-The goal: ` + goal + `
+<goal>
+` + goal + `
+</goal>
 
 1. Look at the repository as far as you need to ask good questions and to name the right commands.
 2. If the goal is small (one place, less than an hour for one person), say so and offer to do it in this session, or with /swarm, instead. Go on only if I want it anyway.
 3. Ask me with ask_user what you cannot find out and what changes the result: what it has to do, what is out of scope, how each requirement is checked, what nobody may touch, whether network access and new dependencies are allowed, how much it may cost, and when it should stop and ask. Few questions, with a proposal for each answer; two or three rounds at most.
-4. Write the specification with artifact_write, kind plan, name "teamwork <two or three words>", exactly in the form below. Prefer a command that exits with 0 over a check in words, and run it once if you can, so that you know that it works here.
+4. What memory says about this belongs into the specification: the agents of the run do not search it. Write the specification with artifact_write, kind plan, name "teamwork <two or three words>", exactly in the form below. Prefer a command that exits with 0 over a check in words, and run it once if you can, so that you know that it works here.
 5. Submit it with plan_submit. When I ask for changes, change it and submit it again.
 
 ` + teamwork.SpecTemplate(goal)

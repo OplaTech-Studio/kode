@@ -1370,7 +1370,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/memory/remotesync:TestRemoteSyncOutboxTimeoutIdempotentReplayFeedPullAndOriginChangeTrust",
-      "value": 32,
+      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

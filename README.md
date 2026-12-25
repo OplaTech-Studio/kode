@@ -58,7 +58,9 @@ kode remembers on its own. Connect it to [Memory Zone](https://github.com/OplaTe
 </p>
 
 - **Teach once, use everywhere.** Conventions you teach kode in one session reach a new session on another machine, a fresh clone, or Claude Code, Cursor and Codex CLI through Memory Zone's MCP endpoint.
-- **Recall without asking.** The first message of every session searches memory automatically, local and synced facts alike.
+- **Connect once.** Every repository you open uses the server from then on, and one line at the start says so. kode asks only when a checkout turns into another project, or before it uploads source code.
+- **Recall without asking.** The first message of every session, and the goal of every `/swarm` and `/teamwork`, searches memory automatically, local and synced facts alike.
+- **Saves on its own.** The agent keeps decisions, conventions and traps as it works, and what a teamwork run decides is kept when a milestone passes.
 - **Offline first.** The local graph stays the source of truth; writes queue and sync in the background, so kode keeps working when the server is down.
 - **Find code by meaning.** With the remote code index on, `semantic_search` adds hybrid semantic and keyword ranking from the server.
 

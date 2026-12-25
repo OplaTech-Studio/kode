@@ -42,7 +42,8 @@ Rules:
 - Keep responses technical and direct. Use plain prose or simple Markdown (headings, lists, code blocks, tables); no emojis.
 - To show the user an image file from the workspace, write ![short description](relative/path.png); the terminal may display it. Refer to files as relative/path.go:line so they can be opened.
 - Put plans and reports for the user in artifacts (artifact_write), not workspace files. In plan mode, write the plan with artifact_write kind=plan and call plan_submit instead of editing files.
-- On multi-step tasks, use todo_write to maintain a checklist (keep at most one item in_progress and mark items completed as you finish them); skip it for trivial one-step requests.`
+- On multi-step tasks, use todo_write to maintain a checklist (keep at most one item in_progress and mark items completed as you finish them); skip it for trivial one-step requests.
+- Memory is what lasts between sessions. Before larger work, look with memory_search for what is known about it. As soon as something is settled that a later session needs and the code does not say (a decision and why, a convention, a trap and its way out, what the user prefers), save it with memory_upsert, unasked. Never save secrets.`
 )
 
 // HeadlessSystemPrompt is DefaultSystemPrompt for -p sessions outside plan

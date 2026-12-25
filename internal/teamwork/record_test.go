@@ -58,6 +58,7 @@ func TestDocumentsOfARun(t *testing.T) {
 	has(t, "plan", read("plan.md"), "## M2: the checkout is there", "Depends on: M1", "owns cart/add", "check checkout")
 	has(t, "progress", read("progress.md"), "is completed", "M1 passed", "0.15 of 100.00 USD")
 	has(t, "decisions", read("decisions.md"), "user: approved version 1", "plan.v1: cart first")
+	has(t, "what is told of decisions", strings.Join(w.lines, "\n"), "decided: kept simple")
 	has(t, "milestone", read("milestones/M1.md"), "Round 0, auditor: passed", "Changed: cart/add/T1.txt")
 	has(t, "evidence", read("evidence/M1.md"), "## check cart", "exit code 0")
 	has(t, "final evidence", read("evidence/final-audit.md"), "## check cart", "## check checkout")
