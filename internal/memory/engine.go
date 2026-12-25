@@ -136,6 +136,11 @@ type GraphStats struct {
 	Entities      int
 	OutboxPending int
 	DeadLetter    int
+	// OutboxTaken counts what the server took and has not worked through yet,
+	// OutboxFailed what it failed at last time, and OutboxError says why.
+	OutboxTaken  int
+	OutboxFailed int
+	OutboxError  string
 	// LastPull is when a pull last changed the server mirror (zero if never).
 	LastPull time.Time
 }
@@ -147,7 +152,19 @@ func (st GraphStats) FactsSummary() string {
 
 // OutboxSummary renders the outbox counts for /doctor.
 func (st GraphStats) OutboxSummary() string {
-	return fmt.Sprintf("%d outbox pending, %s", st.OutboxPending, plural(st.DeadLetter, "dead-letter row"))
+	out := fmt.Sprintf("%d outbox pending, %s", st.OutboxPending, plural(st.DeadLetter, "dead-letter row"))
+	if failed := st.ServerFailure(); failed != "" {
+		out += ", " + failed
+	}
+	return out
+}
+
+// ServerFailure is "4 facts failed at the server: <reason>", or "".
+func (st GraphStats) ServerFailure() string {
+	if st.OutboxFailed == 0 {
+		return ""
+	}
+	return plural(st.OutboxFailed, "fact") + " failed at the server: " + st.OutboxError
 }
 
 func plural(n int, noun string) string {
@@ -164,6 +181,11 @@ type MirrorStore interface {
 	// Rows that cannot be decoded are moved to dead-letter, never returned.
 	PendingOutbox(ctx context.Context, remoteRepoKey string, limit int) ([]OutboxEntry, error)
 	AckOutbox(ctx context.Context, seq int64) error
+	// MarkOutboxTaken, TakenOutbox and FailedOutbox follow a row from when the
+	// server took it until the server has worked through it.
+	MarkOutboxTaken(ctx context.Context, seq int64) error
+	TakenOutbox(ctx context.Context, remoteRepoKey string, limit int) ([]OutboxEntry, error)
+	FailedOutbox(ctx context.Context, item OutboxEntry, reason string, resend bool) error
 	DeadLetterOutbox(ctx context.Context, seq int64, reason string) error
 	// ClaimUnkeyedOutbox binds pending rows queued without a key to remoteRepoKey.
 	ClaimUnkeyedOutbox(ctx context.Context, remoteRepoKey string) error

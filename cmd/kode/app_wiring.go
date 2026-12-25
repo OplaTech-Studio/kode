@@ -464,6 +464,9 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 			line := "memory: connected to " + serverHost(rem.URL)
 			if st, err := a.MemoryGraph.Stats(ctx); err == nil {
 				line += fmt.Sprintf(" · %d %s about this project", st.ActiveFacts, plural(st.ActiveFacts, "fact", "facts"))
+				if failed := st.ServerFailure(); failed != "" {
+					line += " · " + failed
+				}
 			}
 			say(line)
 		},

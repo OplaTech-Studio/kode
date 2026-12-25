@@ -129,7 +129,11 @@ func (r *Router) syncNote(st memory.GraphStats, now time.Time) string {
 	if !st.LastPull.IsZero() {
 		pulled = "in sync " + relativeTime(st.LastPull, now)
 	}
-	return fmt.Sprintf("memory-zone · %s · %d pending", pulled, st.OutboxPending)
+	note := fmt.Sprintf("memory-zone · %s · %d pending", pulled, st.OutboxPending)
+	if st.OutboxFailed > 0 {
+		note += fmt.Sprintf(" · %d failed at the server", st.OutboxFailed)
+	}
+	return note
 }
 
 // memoryHub is the /memory menu. It reads local counts only, never the
@@ -379,6 +383,10 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats) (string, 
 	_, _ = fmt.Fprintf(&b, "memory sync: memory-zone at %s\n", ui.TermSafe(redactURL(r.opts.Config.Remote.URL)))
 	_, _ = fmt.Fprintf(&b, "  last pull: %s\n", pulled)
 	_, _ = fmt.Fprintf(&b, "  pending: %s\n", pluralWord(st.OutboxPending, "1 outbox row", fmt.Sprintf("%d outbox rows", st.OutboxPending)))
+	_, _ = fmt.Fprintf(&b, "  taken by the server, not in its memory yet: %d\n", st.OutboxTaken)
+	if failed := st.ServerFailure(); failed != "" {
+		_, _ = fmt.Fprintf(&b, "  %s; kode sends them again each time it starts\n", ui.TermSafe(failed))
+	}
 	_, _ = fmt.Fprintf(&b, "  dead letters: %d\n", st.DeadLetter)
 	_, _ = fmt.Fprintf(&b, "  remote key: %s\n", ui.TermSafe(key))
 	if r.opts.IndexStatus != nil {

@@ -30,6 +30,7 @@ const (
 
 const (
 	outboxStatePending = "pending"
+	outboxStateTaken   = "taken" // the server has it, and has not worked through it
 	outboxStateDead    = "dead"
 	maxOutboxErrorLen  = 1024
 )
@@ -698,9 +699,12 @@ func (g *Graph) Stats(ctx context.Context) (memory.GraphStats, error) {
 		SELECT
 			(SELECT COALESCE(SUM(state = ?), 0) FROM mem_sync_outbox),
 			(SELECT COALESCE(SUM(state = ?), 0) FROM mem_sync_outbox),
+			(SELECT COALESCE(SUM(state = ?), 0) FROM mem_sync_outbox),
+			(SELECT COUNT(*) FROM mem_sync_outbox WHERE state != ? AND last_error != ''),
+			COALESCE((SELECT last_error FROM mem_sync_outbox WHERE state != ? AND last_error != '' ORDER BY seq DESC LIMIT 1), ''),
 			(SELECT MAX(updated_at) FROM mem_sync_cursor);`,
-		outboxStatePending, outboxStateDead,
-	).Scan(&st.OutboxPending, &st.DeadLetter, &lastPull); err != nil {
+		outboxStatePending, outboxStateDead, outboxStateTaken, outboxStateDead, outboxStateDead,
+	).Scan(&st.OutboxPending, &st.DeadLetter, &st.OutboxTaken, &st.OutboxFailed, &st.OutboxError, &lastPull); err != nil {
 		return memory.GraphStats{}, fmt.Errorf("read memory sync stats: %w", err)
 	}
 	st.LastPull = memory.ParseStoredTime(lastPull.String)

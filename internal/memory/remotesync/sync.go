@@ -404,6 +404,7 @@ type Syncer struct {
 	// mu serializes network syncs.
 	mu                sync.Mutex
 	ensuredProjectKey string
+	resent            bool // this session has sent again what the server failed at
 
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
@@ -814,10 +815,17 @@ func (s *Syncer) Sync(ctx context.Context) error {
 		return fmt.Errorf("ensure remote project: %w", err)
 	}
 
+	taken, err := s.store.TakenOutbox(syncCtx, key, maxJobsAsked)
+	if err != nil {
+		return err
+	}
 	if err := s.pushOutboxLocked(syncCtx, key, projectID); err != nil {
 		return err
 	}
-	return s.pullMirrorLocked(syncCtx, key, projectID)
+	if err := s.pullMirrorLocked(syncCtx, key, projectID); err != nil {
+		return err
+	}
+	return s.settleLocked(ctx, key, projectID, taken)
 }
 
 // ensureProjectLocked provisions the project row for key on kode server
@@ -880,6 +888,10 @@ func (s *Syncer) pushOutboxLocked(ctx context.Context, key, projectID string) er
 		for _, item := range pending {
 			pushErr := s.pushOne(ctx, projectID, item)
 			switch {
+			case pushErr == nil && item.Op == memory.OutboxOpAddEpisode:
+				if err := s.store.MarkOutboxTaken(ctx, item.Seq); err != nil {
+					return err
+				}
 			case pushErr == nil:
 				if err := s.store.AckOutbox(ctx, item.Seq); err != nil {
 					return err
