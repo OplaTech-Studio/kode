@@ -186,6 +186,39 @@ func TestSlashRouterBuiltinCommands(t *testing.T) {
 	})
 }
 
+type balanceClient struct {
+	nopClient
+	left string
+	err  error
+}
+
+func (c *balanceClient) Balance(context.Context) (string, error) { return c.left, c.err }
+
+func TestCostShowsWhatIsLeftWithTheProvider(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		client llm.Client
+		want   string
+	}{
+		"told":                {&balanceClient{left: "$1.20"}, "balance          $1.20 left with the provider"},
+		"refused":             {&balanceClient{err: errors.New("GET /user/balance answered HTTP 401\x1b[2J")}, `balance          not known: GET /user/balance answered HTTP 401\x1b[2J`},
+		"not told":            {&balanceClient{}, ""},
+		"a client without it": {&nopClient{}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			models, err := llm.NewRouter(map[string]llm.Client{"default": tc.client}, config.ModelsConfig{Main: config.ModelSpec{Provider: "default", Model: "m"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := slash.NewRouter(slash.Options{Models: models, Session: &fakeSession{}}).Dispatch(t.Context(), "/cost")
+			if err != nil || !strings.Contains(res.Output, tc.want) || strings.Contains(res.Output, "balance") != (tc.want != "") {
+				t.Errorf("%v\n%q", err, res.Output)
+			}
+		})
+	}
+}
+
 func TestDoctorDiagnosticsWithoutExternalBinaries(t *testing.T) {
 	t.Parallel()
 

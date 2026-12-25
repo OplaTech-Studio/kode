@@ -41,6 +41,7 @@ type ModelController interface {
 	SetChoices(choices []config.ModelSpec)
 	SetFast(spec config.ModelSpec)
 	ListModels(ctx context.Context, provider string) ([]llm.ModelInfo, error)
+	Balance(ctx context.Context) (string, error)
 	Summary() llm.UsageSummary
 }
 
@@ -671,7 +672,7 @@ func cancelledByUser(err error) bool {
 	return errors.Is(err, ui.ErrInputInterrupted) || errors.Is(err, context.Canceled)
 }
 
-func (r *Router) handleCost(_ context.Context, _ string) (string, error) {
+func (r *Router) handleCost(ctx context.Context, _ string) (string, error) {
 	if r.opts.Models == nil {
 		return "", errors.New("model router is not initialized")
 	}
@@ -690,6 +691,12 @@ func (r *Router) handleCost(_ context.Context, _ string) (string, error) {
 	}
 	if sum.HasCostUSD {
 		row("cost", fmt.Sprintf("$%.4f (estimated)", sum.TotalCostUSD))
+	}
+	switch left, err := r.opts.Models.Balance(ctx); {
+	case err != nil:
+		row("balance", "not known: "+ui.TermSafe(err.Error()))
+	case left != "":
+		row("balance", ui.TermSafe(left)+" left with the provider")
 	}
 	return b.String(), nil
 }

@@ -49,9 +49,9 @@ const (
 	// take, from cutting every message to pieces.
 	minRedactedKey = 8
 
-	listModelsTimeout = 5 * time.Second
+	getTimeout = 5 * time.Second
 	// OpenRouter's full list, descriptions included, is a few MiB.
-	maxModelListBytes = 16 << 20
+	maxGetBytes = 16 << 20
 )
 
 // Endpoint is one provider's HTTP endpoint. Make it with New.
@@ -239,49 +239,58 @@ func (e *Endpoint) Embed(ctx context.Context, model string, out any, build func(
 	return apiError(ctx, err, model)
 }
 
-// ModelsStatusError is the HTTP status of an answer that is no model list.
-type ModelsStatusError int
-
-func (e ModelsStatusError) Error() string {
-	return fmt.Sprintf("GET /models answered HTTP %d", int(e))
+// GetStatusError is the HTTP status of an answer to Get that is no success.
+type GetStatusError struct {
+	Path   string
+	Status int
 }
 
-// ListModels returns the body of the provider's model list, which header (the
-// key) is sent for only where config.CheckBaseURL lets kode send it (https, or
-// http to this machine). Redirects are never followed and the body is bounded.
+func (e GetStatusError) Error() string {
+	return fmt.Sprintf("GET %s answered HTTP %d", e.Path, e.Status)
+}
+
+// ListModels returns the body of the provider's model list.
 func (e *Endpoint) ListModels(ctx context.Context, address string, header http.Header) ([]byte, error) {
+	return e.Get(ctx, "/models", address, header)
+}
+
+// Get returns what the provider tells at address, which errors call path. The
+// header (the key) is sent only where config.CheckBaseURL lets kode send it
+// (https, or http to this machine). Redirects are never followed and the body
+// is bounded.
+func (e *Endpoint) Get(ctx context.Context, path, address string, header http.Header) ([]byte, error) {
 	if err := config.CheckBaseURL(address); err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, listModelsTimeout)
+	ctx, cancel := context.WithTimeout(ctx, getTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return nil, fmt.Errorf("build models request: %w", err)
+		return nil, fmt.Errorf("build GET %s: %w", path, err)
 	}
 	maps.Copy(req.Header, header)
 	req.Header.Set("Accept", "application/json")
 	resp, err := e.HTTPClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, errors.New("GET /models timed out")
+			return nil, fmt.Errorf("GET %s timed out", path)
 		}
 		if at, ok := errors.AsType[*url.Error](err); ok {
 			err = at.Err // without the method and the address again
 		}
-		return nil, fmt.Errorf("GET /models: %w", err)
+		return nil, fmt.Errorf("GET %s: %w", path, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if !isSuccess(resp) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return nil, ModelsStatusError(resp.StatusCode)
+		return nil, GetStatusError{Path: path, Status: resp.StatusCode}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxModelListBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxGetBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("read GET /models: %w", err)
+		return nil, fmt.Errorf("read GET %s: %w", path, err)
 	}
-	if len(data) > maxModelListBytes {
-		return nil, fmt.Errorf("GET /models answered more than %d MiB", maxModelListBytes>>20)
+	if len(data) > maxGetBytes {
+		return nil, fmt.Errorf("GET %s answered more than %d MiB", path, maxGetBytes>>20)
 	}
 	return data, nil
 }

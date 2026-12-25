@@ -230,11 +230,11 @@ func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.Ke
 	if err == nil {
 		return ui.KeyCheck{}
 	}
-	if status, ok := errors.AsType[stream.ModelsStatusError](err); ok {
-		switch {
+	if refused, ok := errors.AsType[stream.GetStatusError](err); ok {
+		switch status := refused.Status; {
 		case status == http.StatusUnauthorized, status == http.StatusForbidden,
 			status == http.StatusBadRequest && p.Protocol == config.ProtocolGemini: // what Google says to a wrong key
-			return ui.KeyCheck{Rejected: true, Detail: fmt.Sprintf("HTTP %d", int(status))}
+			return ui.KeyCheck{Rejected: true, Detail: fmt.Sprintf("HTTP %d", status)}
 		}
 	}
 	return ui.KeyCheck{Detail: err.Error()}

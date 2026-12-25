@@ -184,6 +184,13 @@ type ModelLister interface {
 	ListModels(ctx context.Context) ([]ModelInfo, error)
 }
 
+// BalanceReader is a Client that may know how much money is left with its
+// provider.
+type BalanceReader interface {
+	// Balance is such as "$1.20", or "" where the provider does not tell.
+	Balance(ctx context.Context) (string, error)
+}
+
 // RetryNoticeFunc observes retryable upstream failures right before backoff sleep.
 type RetryNoticeFunc func(attempt, maxAttempts int, delay time.Duration, err error)
 

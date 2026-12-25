@@ -287,6 +287,18 @@ func (r *Router) ListModels(ctx context.Context, provider string) ([]ModelInfo, 
 	return lister.ListModels(ctx)
 }
 
+// Balance asks the provider of the main model how much money is left there. It
+// is "" when that provider does not tell.
+func (r *Router) Balance(ctx context.Context) (string, error) {
+	r.mu.RLock()
+	reader, ok := r.clients[providerOrDefault(r.models.Main.Provider)].(BalanceReader)
+	r.mu.RUnlock()
+	if !ok {
+		return "", nil
+	}
+	return reader.Balance(ctx)
+}
+
 func providerOrDefault(p string) string {
 	if p == "" {
 		return "default"
