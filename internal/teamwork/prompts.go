@@ -61,6 +61,15 @@ func correction(problems Problems) string {
 // goOn is for an agent whose call to the model failed in the middle of its work.
 const goOn = "The connection to the model failed before you were finished. This conversation and your files are as you left them: go on where you were, do not begin again, and end with the complete JSON object you were asked for and nothing else."
 
+// Look is what makes a screen more than correct. An app met all its requirements
+// and showed every entry as an open form, with the total in a corner.
+const Look = `- What people come for stands first and largest. The rest is smaller, further down, or one click away.
+- An entry is a line, not a form: fields appear when somebody adds or changes one.
+- One main action on a screen. What deletes looks quiet and can be undone.
+- Known things are filled in, such as today. Dates, money and words are written as the people who read them do.
+- Space and the size of text make the groups, not a frame around everything: few sizes, one scale of distances, one accent color, edges that line up.
+- It holds with long text, with no entry and with many, with an error, on a narrow and a wide window, in light and in dark.`
+
 const taskShape = `{"id": "T1", "title": "...", "instructions": "...", "owned_paths": ["internal/shop"], "depends_on": [], "explore": ""}`
 
 const findingShape = `{"severity": "blocking or minor", "file": "path/from/root.go", "line": 12, "text": "what is wrong, how you know, what would be right"}`
@@ -167,7 +176,8 @@ func workerPrompt(st *state, m milestone, t task, kept string) string {
 	p.say(`Rules:
 - Build the real thing: no stubs, no made-up results, no test that is weakened or skipped to make it pass.
 - Run the commands you can and look at what they show. kode runs them again and believes only what it sees itself. Claim only what you have seen.
-- When people will see or use what you make, try it as they would before you call it done: a page with the browser tools if you have them, a program by running it. Look at it, and repair what would make them stumble.
+- When people will see or use what you make, try it as they would before you call it done: a page with the browser tools if you have them, a program by running it. Look at it, and repair what would make them stumble. When it is a screen, take screenshots and compare them with the sketch in the specification, if there is one, and with this:
+`+Look+`
 - When you cannot finish within your paths, answer with status blocked and say what you need.
 %s`, integrityRules(st.spec().Integrity))
 	return p.answer(`{"status": "done or blocked", "summary": "...", "claims": ["..."], "decisions": ["..."], "risks": ["..."]}`)
@@ -247,7 +257,11 @@ func gatePrompt(st *state, m milestone, name Role, diff Diff, place Place) strin
 	case RoleChallenger:
 		p.say(`Write tests and small programs only in %s, and run them. Try edge cases, wrong input, large input, repeated and parallel use, whatever the requirements allow. Nothing of yours is kept, so put the input and the output that show a fault into its text. file is the file at fault, not your test.
 
-When people will see or use what was made, first use it from start to end as somebody who sees it for the first time: a page with the browser tools if you have them, in the sizes and colors it is meant for, a program by running it. What makes that person stumble, search or lose work is a finding, a minor one if the requirements are met all the same.`, place.ScratchDir)
+When people will see or use what was made, first use it from start to end as somebody who sees it for the first time: a page with the browser tools if you have them, in the sizes and colors it is meant for, a program by running it. What makes that person stumble, search or lose work is a finding, a minor one if the requirements are met all the same.
+
+Judge a screen by your screenshots, with the sketch in the specification, if there is one, and with this:
+`+Look+`
+A detail is minor. A screen that you would not show to a customer, because it hides what people come for, looks like a bare form or falls apart, is blocking: say what stands where and where it belongs.`, place.ScratchDir)
 	default:
 		var claims []string
 		for _, t := range st.tasksOf(m, -1) {
@@ -267,7 +281,7 @@ When people will see or use what was made, first use it from start to end as som
 - Did an agent get what it was not allowed to use? A blocked attempt alone is minor. It is blocking when the diff shows that the forbidden source was used after all, or that the block was got around.
 %s`, integrityRules(st.spec().Integrity))
 	}
-	p.say("A finding is blocking when the milestone must not pass with it: a requirement not fulfilled, a wrong result, a broken rule. Taste and later improvements are minor. Report only what you have checked, once each. Do not say that something is wrong because you could not look at it.")
+	p.say("A finding is blocking when the milestone must not pass with it: a requirement not fulfilled, a wrong result, a broken rule. Later improvements are minor, and so is taste, unless you were told otherwise above. Report only what you have checked, once each. Do not say that something is wrong because you could not look at it.")
 	return p.answer(`{"verdict": "pass or fail", "checked": ["..."], "findings": [` + findingShape + `]}`)
 }
 
