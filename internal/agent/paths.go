@@ -95,6 +95,9 @@ func (c *pathChecker) followCall(call *syntax.CallExpr) {
 	c.dots = c.dots || setsGlobDots(words)
 	c.reread = c.reread || changesPatterns(words)
 	if words.nameHidden() {
+		if runsAFile(call.Args) {
+			return
+		}
 		// "x=cd; $x sub": any directory it names may be where it goes.
 		c.lost = c.lost || c.searched || mayGoAnywhere(call.Args)
 		for _, word := range words.known {
@@ -111,6 +114,21 @@ func (c *pathChecker) followCall(call *syntax.CallExpr) {
 			c.enter(target)
 		}
 	}
+}
+
+// runsAFile reports whether the first word of args that cannot be read is a path
+// in quotes, such as "$TMPDIR/run.sh": whatever the variable holds, a name with a
+// slash in it is no cd.
+func runsAFile(args []*syntax.Word) bool {
+	i := slices.IndexFunc(args, func(w *syntax.Word) bool { _, ok := literalText(w); return !ok })
+	if i < 0 || len(args[i].Parts) != 1 {
+		return false
+	}
+	quoted, ok := args[i].Parts[0].(*syntax.DblQuoted)
+	return ok && !quoted.Dollar && slices.ContainsFunc(quoted.Parts, func(p syntax.WordPart) bool {
+		lit, ok := p.(*syntax.Lit)
+		return ok && strings.Contains(lit.Value, "/")
+	})
 }
 
 // mayGoAnywhere reports whether args, whose program cannot be read, is a cd to a

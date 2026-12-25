@@ -210,9 +210,11 @@ func TestAutoModeTakesNoTextForAPath(t *testing.T) {
 	allowed := []string{
 		`find . -name '*.go' -path '/x/*'`,
 		`ls "/Applications/Google Chrome.app"`,
+		`chmod +x "$TMPDIR/run.sh" && "$TMPDIR/run.sh" && cat x`, // no cd has a slash in its name
 		"grep -rn Cancel " + home + "/go/pkg/mod/golang.org/x/tools*/** | head",
 	}
 	refused := []string{
+		`x=cd; "$x" /etc && cat passwd`, "x='cd /etc'; $x/ && cat passwd",
 		"echo /opt/x | xargs cat", "echo ~/.ssh/*", "echo x > ~/x", "find /private/var -name x", "sed -i.bak '/x/d' /etc/hosts",
 		"cat " + home + "/go/pkg/mod/*/../../../.netrc",
 	}
