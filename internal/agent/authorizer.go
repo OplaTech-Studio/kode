@@ -325,6 +325,18 @@ func (a *Authorizer) Mode() Mode {
 	return a.modeLocked()
 }
 
+// Unattended reports whether the session is in auto mode, in which nobody may be
+// there to answer. That holds for a read-only sub-agent too, whose own Mode is
+// plan: its questions must not wait for a person either.
+func (a *Authorizer) Unattended() bool {
+	if a == nil {
+		return false
+	}
+	a.session.mu.RLock()
+	defer a.session.mu.RUnlock()
+	return a.modeLocked() == ModeAuto
+}
+
 func (a *Authorizer) modeLocked() Mode {
 	if a.bounds.Mode != nil {
 		return a.bounds.Mode.get()

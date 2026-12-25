@@ -100,7 +100,7 @@ func (a *Authorizer) Said() string {
 // allow when auto mode reads it unasked, a reason when it refuses to, and
 // neither when a person has to decide.
 func (a *Authorizer) AutoRead(path string) (allow bool, refusal string) {
-	if a.Mode() != ModeAuto {
+	if !a.Unattended() {
 		return false, ""
 	}
 	if newPathChecker(a).systemReadOK(path, useRead, false) {

@@ -125,8 +125,10 @@ func TestAutoModeReadsTheSourceOfDependencies(t *testing.T) {
 			t.Errorf("cat %s allowed = %v, want %v", path, got, want)
 		}
 		if strings.HasPrefix(path, "/") {
-			if allow, refusal := auth.AutoRead(path); allow != want || (refusal == "") != want {
-				t.Errorf("AutoRead(%s) = %v, %q, want %v", path, allow, refusal, want)
+			for who, a := range map[string]*agent.Authorizer{"main": auth, "a reader": auth.NarrowChild(true, nil)} {
+				if allow, refusal := a.AutoRead(path); allow != want || (refusal == "") != want {
+					t.Errorf("AutoRead(%s) of %s = %v, %q, want %v", path, who, allow, refusal, want)
+				}
 			}
 		}
 	}

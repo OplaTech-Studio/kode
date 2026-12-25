@@ -219,7 +219,7 @@ func (r *repl) openPrompts() {
 		OnShellGrant: grants.grantShell,
 		Judge:        newAutoJudge(r.app).decide,
 		Wait: func(ctx context.Context) time.Duration {
-			if auth := grants.authorizer(ctx); auth == nil || auth.Mode() != agent.ModeAuto {
+			if !grants.authorizer(ctx).Unattended() {
 				return 0
 			}
 			return r.app.Config.Permissions.AutoWait.Std()

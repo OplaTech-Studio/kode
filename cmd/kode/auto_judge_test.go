@@ -50,6 +50,10 @@ func TestTheJudgeDecidesOnlyWhatTheUserLeavesToIt(t *testing.T) {
 	if res, ok := decide(); !ok || !res.Approved || !strings.Contains(shown.String(), "auto mode allows it: declared dependencies") {
 		t.Errorf("a yes gives %+v, %v, and shows %q", res, ok, shown.String())
 	}
+	reader := &autoJudge{app: inst, auth: func(context.Context) *agent.Authorizer { return inst.Authorizer.NarrowChild(true, nil) }, ask: j.ask}
+	if res, ok := reader.decide(t.Context(), req); !ok || !res.Approved {
+		t.Errorf("for an agent that only reads it leaves the question to a person: %+v, %v", res, ok)
+	}
 	if !strings.Contains(asked, "install the dependencies") || !strings.Contains(asked, `"ann"`) || !strings.Contains(asked, "uv sync") ||
 		strings.Count(asked, "</user>") != 1 || strings.Count(asked, "</action>") != 1 {
 		t.Errorf("the judge is asked:\n%s", asked)
