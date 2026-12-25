@@ -40,7 +40,8 @@ type crewRig struct {
 	settle   error                                        // what a member that starts has to know
 	catchUp  func(ctx context.Context, name string) error // runs before its next piece of work
 	left     []string
-	overs    int // how often the team was put away
+	owns     []string // what the host was told of who may change what
+	overs    int      // how often the team was put away
 	wake     chan struct{}
 }
 
@@ -164,7 +165,12 @@ func (r *crewRig) Say(text string) {
 	defer r.mu.Unlock()
 	r.said = append(r.said, text)
 }
-func (r *crewRig) Joined(string)                                {}
+func (r *crewRig) Joined(string) {}
+func (r *crewRig) Owns(name string, paths []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.owns = append(r.owns, name+": "+strings.Join(paths, " "))
+}
 func (r *crewRig) Changed()                                     {}
 func (r *crewRig) Check(context.Context, team.MemberSpec) error { return nil }
 func (r *crewRig) Result(_ context.Context, command string) (string, error) {
@@ -314,6 +320,45 @@ func TestAMemberWritesToAnother(t *testing.T) {
 	}
 	if strings.Contains(fmt.Sprint(r.saved["b"]), "tell b what you found") {
 		t.Error("b got what the user told a")
+	}
+}
+
+// A member asks for a file that is not its own. The lead said yes and it was
+// refused all the same, since its paths were settled when it was started.
+func TestTheLeadGivesAMemberMoreToChange(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, func(name string, conversation []llm.Message) (llm.Message, error) {
+		return say(name + " heard: " + conversation[len(conversation)-1].Content)
+	})
+	must(t, r.crew.Spawn(t.Context(), "writer", team.MemberSpec{Role: "write", Worktree: true, Owns: []string{"view.go"}}))
+	must(t, r.crew.Spawn(t.Context(), "reader", team.MemberSpec{Role: "read"}))
+	lead := &team.LeadTools{ToolExecutor: noTools{}, Crew: func() *team.Crew { return r.crew }}
+	send := func(args string) agent.ToolResult {
+		t.Helper()
+		res, err := lead.Execute(t.Context(), "team_message", []byte(args))
+		must(t, err)
+		return res
+	}
+	if res := send(`{"to":"writer","message":"yes, draw.go too","owns":["draw.go","draw/"]}`); res.IsError {
+		t.Fatalf("not sent: %s", res.Content)
+	}
+	if mail := r.waitLead(); !strings.Contains(mail, "[You may change draw.go, draw/ from now on too.]") {
+		t.Errorf("the member hears\n%s", mail)
+	}
+	if res := send(`{"to":"reader","message":"you too","owns":["draw.go"]}`); !res.IsError || !strings.Contains(res.Content, "nothing was sent: reader only reads") {
+		t.Errorf("one without a worktree: %+v", res)
+	}
+	members, err := r.store.Members(t.Context(), runID)
+	must(t, err)
+	for _, m := range members {
+		if m.Name == "writer" && !slices.Equal(m.Spec.Owns, []string{"view.go", "draw.go", "draw/"}) {
+			t.Errorf("after a restart it may change %q", m.Spec.Owns)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !slices.Equal(r.owns, []string{"writer: view.go draw.go draw/"}) {
+		t.Errorf("the host was told %q", r.owns)
 	}
 }
 

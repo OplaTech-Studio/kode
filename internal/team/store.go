@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -148,6 +149,16 @@ func (s *Store) PutMember(ctx context.Context, runID, name string, spec MemberSp
 			return err
 		}
 		return c.log("member_started", name, 0, "")
+	})
+}
+
+// SetOwns records what else a member may change, which is in spec.
+func (s *Store) SetOwns(ctx context.Context, runID, name string, spec MemberSpec) error {
+	return s.change(ctx, runID, func(c *change) error {
+		if _, err := c.exec(`UPDATE team_members SET spec_json = ?, updated_at = ? WHERE run_id = ? AND name = ?`, toJSON(spec), c.at, c.runID, name); err != nil {
+			return err
+		}
+		return c.log("member_owns", name, 0, strings.Join(spec.Owns, ", "))
 	})
 }
 

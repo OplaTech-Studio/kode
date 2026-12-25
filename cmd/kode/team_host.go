@@ -62,6 +62,7 @@ type teamHost struct {
 	// board or a member changed.
 	wake, refresh func()
 
+	owned  sync.Map // what each member may change, by name
 	mu     sync.Mutex
 	tree   *teamTree        // nil until a member needs a worktree
 	saved  map[string]int64 // the revisions of the saved conversations
@@ -147,7 +148,8 @@ func (h *teamHost) Open(ctx context.Context, m team.Member, tools func(agent.Too
 			}
 			conflict = err
 		}
-		spec.Worktree, spec.Bounds.Refuse = true, agent.OwnedOnly(m.Spec.Owns)
+		h.Owns(m.Name, m.Spec.Owns)
+		spec.Worktree, spec.Bounds.Refuse = true, h.refusedTo(m.Name)
 	}
 	am, err := h.app.Subagents.OpenMember(ctx, spec)
 	if err != nil {
@@ -229,6 +231,19 @@ func (h *teamHost) treeOf(m team.Member) *teamTree {
 		return nil
 	}
 	return h.tree
+}
+
+// Owns implements team.Host.
+func (h *teamHost) Owns(name string, paths []string) { h.owned.Store(name, paths) }
+
+// refusedTo says why a member may not change a path. It looks each time, since
+// the lead may have given it more.
+func (h *teamHost) refusedTo(name string) func(rel string) string {
+	return func(rel string) string {
+		owns, _ := h.owned.Load(name)
+		paths, _ := owns.([]string)
+		return agent.OwnedOnly(paths)(rel)
+	}
 }
 
 // HandIn implements team.Host.

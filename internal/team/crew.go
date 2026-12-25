@@ -45,6 +45,8 @@ type Host interface {
 	Check(ctx context.Context, spec MemberSpec) error
 	// Joined is told each member, in the order they join.
 	Joined(name string)
+	// Owns is told the paths of a member that may change more from now on.
+	Owns(name string, paths []string)
 	// Say shows the user a line about the team.
 	Say(text string)
 	// Changed is called when the board or a member changed.
@@ -193,6 +195,26 @@ func (c *Crew) Spawn(ctx context.Context, name string, spec MemberSpec) error {
 		return err
 	}
 	c.host.Changed()
+	return nil
+}
+
+// grant lets a member change more than it was started with.
+func (c *Crew) grant(ctx context.Context, name string, paths []string) error {
+	m, err := c.member(name)
+	if err != nil {
+		return err
+	}
+	if !m.Spec.Worktree {
+		return fmt.Errorf("%s only reads and has no worktree to change anything in; end it by its name and start it again with owns", name)
+	}
+	if err := c.host.Check(ctx, MemberSpec{Owns: paths}); err != nil {
+		return err
+	}
+	m.Spec.Owns = append(slices.Clone(m.Spec.Owns), paths...)
+	if err := c.store.SetOwns(ctx, c.run.ID, name, m.Spec); err != nil {
+		return err
+	}
+	c.host.Owns(name, m.Spec.Owns)
 	return nil
 }
 

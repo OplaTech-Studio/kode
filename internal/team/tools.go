@@ -43,6 +43,17 @@ func newTool[T any](name, description, properties, required string, run func(ctx
 	}
 }
 
+// sendMessage is team_message for whoever is at the desk.
+func sendMessage(ctx context.Context, d desk, a messageArgs) (string, error) {
+	kind := MsgText
+	if k := MessageKind(a.Kind); k == MsgFinding || k == MsgQuestion {
+		kind = k
+	}
+	// Not the id of the call: some servers use the same ones in every reply.
+	err := d.crew.Send(ctx, Message{From: d.name, To: strings.TrimPrefix(a.To, "@"), Kind: kind, Body: a.Message, Key: rand.Text()})
+	return "sent", err
+}
+
 type messageArgs struct {
 	To      string `json:"to"`
 	Kind    string `json:"kind"`
@@ -100,14 +111,23 @@ var (
 		"Send a message to one member of the team, or to lead. It arrives after the current step of the other, or wakes it. Nobody else sees it. Write only what the other needs to act: every message costs a request.",
 		`"to":{"type":"string"},"kind":{"type":"string","enum":["message","finding","question"],"description":"question wakes the lead at once"},"message":{"type":"string"}`,
 		`"to","message"`,
-		func(ctx context.Context, d desk, a messageArgs) (string, error) {
-			kind := MsgText
-			if k := MessageKind(a.Kind); k == MsgFinding || k == MsgQuestion {
-				kind = k
+		sendMessage)
+	toolLeadMessage = newTool("team_message",
+		"Send a message to one member of the team. It arrives after its current step, or wakes it. Nobody else sees it. Write only what it needs to act: every message costs a request.",
+		`"to":{"type":"string"},"message":{"type":"string"},"owns":{"type":"array","items":{"type":"string"},"description":"Files or directories that it may change from now on too. Only this lets it: a message alone does not."}`,
+		`"to","message"`,
+		func(ctx context.Context, d desk, a struct {
+			To, Message string
+			Owns        []string
+		}) (string, error) {
+			to := strings.TrimPrefix(a.To, "@")
+			if len(a.Owns) > 0 {
+				if err := d.crew.grant(ctx, to, a.Owns); err != nil {
+					return "", fmt.Errorf("nothing was sent: %w", err)
+				}
+				a.Message += "\n\n[You may change " + strings.Join(a.Owns, ", ") + " from now on too.]"
 			}
-			// Not the id of the call: some servers use the same ones in every reply.
-			err := d.crew.Send(ctx, Message{From: d.name, To: strings.TrimPrefix(a.To, "@"), Kind: kind, Body: a.Message, Key: rand.Text()})
-			return "sent", err
+			return sendMessage(ctx, d, messageArgs{To: to, Message: a.Message})
 		})
 	toolTaskList = newTool("task_list", "The board of the team: every task with its state, owner and what it waits for.", ``, ``,
 		func(ctx context.Context, d desk, _ struct{}) (string, error) { return d.crew.Board(ctx) })
@@ -192,7 +212,7 @@ var (
 )
 
 var (
-	leadToolset   = []tool{toolSpawn, toolMessage, toolStatus, toolResult, toolShutdown, toolCreate, toolTaskList, toolTaskGet, toolTaskManage, toolTaskComplete}
+	leadToolset   = []tool{toolSpawn, toolLeadMessage, toolStatus, toolResult, toolShutdown, toolCreate, toolTaskList, toolTaskGet, toolTaskManage, toolTaskComplete}
 	memberToolset = []tool{toolMessage, toolTaskList, toolTaskGet, toolTaskClaim, toolTaskReport, toolTaskComplete}
 )
 

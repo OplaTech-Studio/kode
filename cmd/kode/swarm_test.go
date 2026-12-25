@@ -210,3 +210,18 @@ func TestATeamWorksBesideTheSessionAndWakesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAMemberMayChangeWhatItWasGivenLater(t *testing.T) {
+	t.Parallel()
+	h := &teamHost{}
+	h.Owns("a", []string{"view.go"})
+	h.Owns("b", []string{"b/"})
+	refused := h.refusedTo("a")
+	if refused("view.go") != "" || refused("draw.go") == "" || h.refusedTo("nobody")("view.go") == "" {
+		t.Error("the paths of the start do not hold")
+	}
+	h.Owns("a", []string{"view.go", "draw.go"})
+	if refused("draw.go") != "" || refused("b/x.go") == "" || h.refusedTo("b")("draw.go") == "" {
+		t.Error("a was given draw.go, and only a")
+	}
+}

@@ -292,6 +292,8 @@ func eventEntry(e team.Event) ui.BoardEntry {
 		l.Tag = "cancelled " + task
 	case "member_started":
 		l.Tag = "joined"
+	case "member_owns":
+		l.Tag = "may change more"
 	case "member_failed":
 		l.Tag, l.Bad = "failed", true
 	case "member_stopped":
