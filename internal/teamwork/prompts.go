@@ -68,6 +68,7 @@ const Look = `- What people come for stands first and largest. The rest is small
 - One main action on a screen. What deletes looks quiet and can be undone.
 - Known things are filled in, such as today. Dates, money and words are written as the people who read them do.
 - Space and the size of text make the groups, not a frame around everything: few sizes, one scale of distances, one accent color, edges that line up. In a list the same thing begins at the same place in every row, whatever stands before it.
+- It is made for this use and not from a template: no gradient as a banner, no emoji as an icon, no slogan, no card around every group.
 - It holds with long text, with no entry and with many, with an error, on a narrow and a wide window, in light and in dark.`
 
 const taskShape = `{"id": "T1", "title": "...", "instructions": "...", "owned_paths": ["internal/shop"], "depends_on": [], "explore": ""}`

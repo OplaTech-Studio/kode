@@ -111,6 +111,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			SelfExecutable:      a.SelfExecutable,
 			Runner:              a.commandRunner,
 			SubdirRules:         wtSubdir.LoadOnce,
+			ScreenNote:          screenNote,
 			OnHookWarning:       a.notice,
 			PostEditDiagnostics: wtLSP.PostEditDiagnostics,
 		})

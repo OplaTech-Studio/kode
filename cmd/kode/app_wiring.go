@@ -140,6 +140,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		Runner:              a.commandRunner,
 		BackgroundStarter:   a.backgroundStarter,
 		SubdirRules:         subdirFn,
+		ScreenNote:          screenNote,
 		OnHookWarning:       a.notice,
 		PostEditDiagnostics: lspMgr.PostEditDiagnostics,
 	})

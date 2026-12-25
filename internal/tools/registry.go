@@ -225,6 +225,8 @@ type Registry struct {
 	leftOut   []string // MCP tools the selection turned away
 	fsState   *sharedFSState
 	closers   []func() error
+
+	screenNote string
 }
 
 // NewRegistry constructs an empty tool Registry.
@@ -252,6 +254,7 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 		truncOpts.TmpDir = opts.Workspace.TmpDir
 	}
 	reg := NewRegistry(NewTruncator(truncOpts))
+	reg.screenNote = opts.ScreenNote
 	reg.fsState = st
 	reg.selection = opts.Selection
 	reg.closers = append(reg.closers, st.Close)
@@ -691,6 +694,7 @@ func (a agentExecutorAdapter) Execute(ctx context.Context, name string, args jso
 	if err != nil {
 		return agent.ToolResult{}, err
 	}
+	out = a.reg.withScreenNote(ctx, name, args, out)
 	res := agent.ToolResult{
 		Content:      out.Content,
 		Images:       out.Images,

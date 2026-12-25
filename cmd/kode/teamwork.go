@@ -632,6 +632,11 @@ func scopingPrompt(goal string) string {
 ` + teamwork.SpecTemplate(goal)
 }
 
+// screenNote is told once to an agent that makes something people see. Without it
+// one gave a small app a purple gradient, emojis and a card around everything.
+const screenNote = "[About what people will see, said once. It holds unless the user or the project wants it another way.\n" + teamwork.Look + `
+Take screenshots in a wide and in a narrow window, in light and in dark, compare them with this and change what does not hold.]`
+
 // notInWorktrees finds the requirements whose command starts a program of this
 // checkout that git ignores, such as .venv/bin/python: the commands run in
 // worktrees, which do not have it, so each of them would fail at the end.

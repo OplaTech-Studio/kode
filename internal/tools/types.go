@@ -270,6 +270,7 @@ type CoreOptions struct {
 	WebClient          *httpclient.WebClient
 	Truncator          TruncatorOptions
 	SubdirRules        func(ctx context.Context, relDir string) string
+	ScreenNote         string // told once to an agent that makes something people see
 	SessionID          func() string
 	OnHookWarning      func(string)
 	// PostEditDiagnostics receives the post-hook content of a written file after
