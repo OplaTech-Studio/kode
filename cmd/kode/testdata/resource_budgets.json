@@ -56,9 +56,9 @@
     },
     {
       "platform": "linux/amd64",
-      "stripped_bytes": 32253072,
+      "stripped_bytes": 33306736,
       "max_drift_percent": 2,
-      "reason": "the ubuntu-latest measurement of CI run 51373757472 plus what was added since on darwin/arm64: 0.6 MB for jsonschema-go, tool packs and -p flags, 1.2 MB for the grammars of C, Java and HCL, 1.2 MB for the debug adapters, browser tabs and MCP sign-ins, 0.66 MB for sessions, git commands and the provider protocols, 0.63 MB for the team store, its crew, the merging of worktrees and /swarm and for what came before them within the drift; not yet measured on Linux itself, and 0.73 MB for /teamwork, not measured there either, and 0.5 MB for background sessions, an estimate too"
+      "reason": "measured by the ubuntu-latest job of CI run 51751876357, the first measurement there since run 51373757472: what came in between was only estimated from darwin/arm64, 1 MB too low. It is the grammars of C, Java and HCL, the debug adapters, browser tabs and MCP sign-ins, the provider protocols, sessions and git commands, teams of agents, /teamwork and background sessions, as listed for darwin/arm64"
     }
   ]
 }
