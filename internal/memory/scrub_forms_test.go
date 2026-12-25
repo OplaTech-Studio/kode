@@ -87,6 +87,8 @@ var secretShapes = []string{
 // Text queued for kode server or shown to the model unasked: env files, YAML,
 // JSON, connection strings and token shapes.
 var secretsInProse = []string{
+	"api_keys: [primary, ZEBRA-pass1]", "passwords: [ZEBRA-pass1, ZEBRA-pass2]", "password: [a, ZEBRA-pass1]", "password: {db: ZEBRA-pass1}",
+	"password: |\n  ZEBRA-pass1\nuser: x", `it takes "passwords": ["ZEBRA-pass1"]`,
 	"DB_PASSWORD=ZEBRA-pass",
 	"password: ZEBRA-pass",
 	`{"password": "ZEBRA-pass"}`,
@@ -125,6 +127,8 @@ func TestScrubKeepsTextThatOnlySoundsSecret(t *testing.T) {
 		}
 	}
 	for _, in := range []string{
+		"password: [Validators.required, Validators.minLength(8)]", "password: {type: String, required: true, minlength: 8}",
+		"api_key: [optional, string]", "note: |\n  the password is in Vault\n  ask ops",
 		"auth: JWT in cookies", "primary key: tenant_id", "bypass: true", "monkey: banana",
 		"clone ssh://git@github.com/a/b", "see http://localhost:8080/x",
 	} {

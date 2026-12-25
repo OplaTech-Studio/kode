@@ -65,10 +65,10 @@ var blockRules = []blockRule{
 var (
 	// flowRe matches a list or map of secrets written on one line; group 2 is
 	// what is between its brackets.
-	flowRe = lazily(`(?i)(` + secretsPlural + `["']?[ \t]*[:=][ \t]*[\[{])([^\[\]{}\n]*)([\]}])`)
+	flowRe = lazily(`(?i)((?:` + secretsPlural + `|` + secretKeyName + `|` + qualifiedToken + `)["']?[ \t]*[:=][ \t]*[\[{])([^\[\]{}\n]*)([\]}])`)
 	// flowOpenings are how every match of flowRe opens, squeezed as for
-	// gatedRe: a plural name ends in s.
-	flowOpenings = []string{"s:[", "s:{", "s=[", "s={"}
+	// gatedRe.
+	flowOpenings = []string{":[", ":{", "=[", "={"}
 	// flowItemRe splits an item of flowRe into its key, value and the space
 	// after it.
 	flowItemRe = lazily(`^([ \t]*(?:["']?([A-Za-z0-9_.-]+)["']?[ \t]*[:=][ \t]*)?)(.*?)([ \t]*)$`)

@@ -422,6 +422,11 @@ func ScrubSecretTokens(s string) string {
 // of ScrubSecretTokens.
 // ponytail: pattern list, not entropy detection; add shapes here as they show up.
 func ScrubSecrets(s string) string {
+	// Blocks and lists first: the pair rules leave what only opens one.
+	return scrubPairs(RedactAcrossLines(s))
+}
+
+func scrubPairs(s string) string {
 	// Shapes first, key blocks among them: a pair rule would take the word
 	// "Bearer" for the value and leave the token after it.
 	s = ScrubSecretTokens(s)
@@ -436,5 +441,5 @@ func ScrubSecrets(s string) string {
 func ScrubCode(s string) string {
 	s = ScrubSecretTokens(s)
 	s = authSchemeRe.get().ReplaceAllString(RedactAcrossLines(s), "${1}"+redacted)
-	return ScrubSecrets(redactNearNames(s, keepingGroups(codeSecretRes)))
+	return scrubPairs(redactNearNames(s, keepingGroups(codeSecretRes)))
 }
