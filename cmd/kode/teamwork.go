@@ -548,6 +548,9 @@ func (t *teamworkUI) raise(ctx context.Context, st teamwork.Status, args string)
 	if err := t.engine.Raise(ctx, st.ID, to); err != nil {
 		return "", err
 	}
+	if st.State == teamwork.RunRunning {
+		return "raised; " + st.ID + " goes on", nil
+	}
 	return "raised; /teamwork resume goes on with " + st.ID, nil
 }
 

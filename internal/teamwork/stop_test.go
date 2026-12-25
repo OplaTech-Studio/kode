@@ -122,6 +122,31 @@ func TestRaisingTheLimitsAllowsMoreRepairs(t *testing.T) {
 	}
 }
 
+func TestTheLimitsOfARunAtWorkCanBeRaised(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	p := w.process()
+	id := p.approved(testSpec) // which allows 100 USD
+	w.on["M1.T1.worker"] = func(ctx context.Context, job Job) (Result, error) {
+		if err := p.Raise(ctx, id, Limits{USD: 500}); err != nil {
+			t.Errorf("Raise: %v", err)
+		}
+		w.clock.advance(7 * time.Minute)
+		if st, err := p.Status(ctx, id); err != nil || st.Active != 7*time.Minute {
+			t.Errorf("after 7 minutes the run has worked for %s, %v", st.Active, err)
+		}
+		if err := p.Accept(ctx, id, "a reason"); err == nil || !strings.Contains(err.Error(), "is at work: /teamwork pause first") {
+			t.Errorf("Accept: %v", err)
+		}
+		res, err := w.usual(ctx, job)
+		res.Usage.CostUSD = 200
+		return res, err
+	}
+	if st := p.mustRun(id, RunCompleted); st.Limits.USD != 500 {
+		t.Errorf("the limits are %+v", st.Limits)
+	}
+}
+
 func TestLimitsThatCannotBeCountedAreRefused(t *testing.T) {
 	t.Parallel()
 	_, p, id := stuck(t)

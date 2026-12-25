@@ -99,6 +99,12 @@ func (e *Engine) open(ctx context.Context, id string) (*session, *state, func(),
 
 // edit changes a run that is not being driven.
 func (e *Engine) edit(ctx context.Context, id string, change func(*session, *state) error) error {
+	e.mu.Lock()
+	working := e.active[id] != nil
+	e.mu.Unlock()
+	if working {
+		return fmt.Errorf("%s is at work: /teamwork pause first", id)
+	}
 	s, st, release, err := e.open(ctx, id)
 	if err != nil {
 		return err
@@ -237,24 +243,38 @@ func (st *state) cancelRest(t *txn, reason string) error {
 	return errors.Join(errs...)
 }
 
-// Raise gives a run higher limits. A zero field keeps the present limit.
+// Raise gives a run higher limits, one at work too. A zero field keeps the
+// present limit.
 func (e *Engine) Raise(ctx context.Context, id string, to Limits) error {
-	return e.edit(ctx, id, func(s *session, st *state) error {
-		next, now := st.Limits, st.Limits
-		next.USD, next.Tokens = max(to.USD, now.USD), max(to.Tokens, now.Tokens)
-		next.Minutes, next.Messages = max(to.Minutes, now.Minutes), max(to.Messages, now.Messages)
-		next.RepairRounds = max(to.RepairRounds, now.RepairRounds)
-		if next == now {
-			return fmt.Errorf("no limit is higher than now (%s)", now)
-		}
-		if problems := next.problems(""); len(problems) > 0 {
-			return problems
-		}
-		return s.change(func(t *txn) error {
-			return t.exec("UPDATE teamwork_runs SET limits_json = ? WHERE id = ?;", t.json(next), id)
-		}, event{Kind: "limits_raised", Agent: "user", Detail: next.String()},
-			event{Kind: eventDecision, Agent: "user", Detail: fmt.Sprintf("raised the limits from %s to %s", now, next)})
-	})
+	if s := e.session(id); s != nil {
+		return s.raise(to)
+	}
+	return e.edit(ctx, id, func(s *session, _ *state) error { return s.raise(to) })
+}
+
+func (s *session) raise(to Limits) error {
+	s.mu.Lock()
+	next, now := s.limits, s.limits
+	s.mu.Unlock()
+	next.USD, next.Tokens = max(to.USD, now.USD), max(to.Tokens, now.Tokens)
+	next.Minutes, next.Messages = max(to.Minutes, now.Minutes), max(to.Messages, now.Messages)
+	next.RepairRounds = max(to.RepairRounds, now.RepairRounds)
+	if next == now {
+		return fmt.Errorf("no limit is higher than now (%s)", now)
+	}
+	if problems := next.problems(""); len(problems) > 0 {
+		return problems
+	}
+	err := s.change(func(t *txn) error {
+		return t.exec("UPDATE teamwork_runs SET limits_json = ? WHERE id = ?;", t.json(next), s.id)
+	}, event{Kind: "limits_raised", Agent: "user", Detail: next.String()},
+		event{Kind: eventDecision, Agent: "user", Detail: fmt.Sprintf("raised the limits from %s to %s", now, next)})
+	if err == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.limits = next
+	}
+	return err
 }
 
 func (l Limits) String() string {

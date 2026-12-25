@@ -41,6 +41,7 @@ func (e *Engine) Run(ctx context.Context, id string) (Status, error) {
 		return Status{}, ErrNotApproved
 	}
 	s.stop = stop
+	e.drives(s)
 	err = s.takeUp(work, st)
 	if stopped, ok := errors.AsType[*stopError](err); ok && ctx.Err() == nil {
 		if st, err = loadState(ctx, s.db, id); err == nil {
@@ -78,6 +79,21 @@ func (e *Engine) forget(id string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(e.active, id)
+	delete(e.driven, id)
+}
+
+// drives notes the session of a run that is driven.
+func (e *Engine) drives(s *session) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.driven[s.id] = s
+}
+
+// session is that of a run which this engine drives, or nil.
+func (e *Engine) session(id string) *session {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.driven[id]
 }
 
 // tell shows the user a line, which may hold text of a model.
@@ -163,9 +179,9 @@ const waitingTick = 5 * time.Second
 // watchTime stops the agents when the time of the run is up.
 func (s *session) watchTime(ctx context.Context) {
 	for {
-		left := s.timeLeft()
+		left, limits := s.timeLeft()
 		if left <= 0 {
-			s.stop(&stopError{state: RunBlocked, reason: s.limits.reached(Usage{}, math.MaxInt64, 0)})
+			s.stop(&stopError{state: RunBlocked, reason: limits.reached(Usage{}, math.MaxInt64, 0)})
 			return
 		}
 		nap := left
@@ -193,10 +209,10 @@ func (s *session) skip(d time.Duration) {
 	}
 }
 
-func (s *session) timeLeft() time.Duration {
+func (s *session) timeLeft() (time.Duration, Limits) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return time.Duration(s.limits.Minutes)*time.Minute - s.worked(s.opts.Clock.Now())
+	return time.Duration(s.limits.Minutes)*time.Minute - s.worked(s.opts.Clock.Now()), s.limits
 }
 
 // worked is how long the run has worked until now. The caller holds mu.

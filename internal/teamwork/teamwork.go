@@ -228,8 +228,10 @@ type Engine struct {
 	opts Options
 
 	mu sync.Mutex
-	// active holds what stops each run this engine is driving.
+	// active holds what stops each run this engine is driving, and driven its
+	// session once it is open.
 	active map[string]context.CancelCauseFunc
+	driven map[string]*session
 }
 
 // New builds an Engine. It opens nothing.
@@ -237,7 +239,7 @@ func New(opts Options) *Engine {
 	if opts.Clock == nil {
 		opts.Clock = systemClock{}
 	}
-	return &Engine{opts: opts, active: map[string]context.CancelCauseFunc{}}
+	return &Engine{opts: opts, active: map[string]context.CancelCauseFunc{}, driven: map[string]*session{}}
 }
 
 // Problems lists everything wrong with a document or an answer, each in words

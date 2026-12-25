@@ -103,6 +103,11 @@ func (e *Engine) status(st *state) Status {
 	usage, prompts := st.usage()
 	out := Status{ID: st.ID, Goal: st.Goal, State: st.State, Reason: st.Reason, SpecVersion: st.SpecVersion, Proposed: st.proposed,
 		Usage: usage, Messages: prompts, Active: st.Active, Limits: st.Limits, Location: st.Location, Documents: e.dir(st.ID), Updated: st.Updated, Choices: st.choices()}
+	if s := e.session(st.ID); s != nil { // an agent may work for long before anything is written down
+		s.mu.Lock()
+		out.Active = max(out.Active, s.worked(e.opts.Clock.Now()))
+		s.mu.Unlock()
+	}
 	for _, m := range st.milestones {
 		ms := MilestoneStatus{ID: m.ID, Goal: m.Goal, State: m.State, Round: m.Round}
 		for _, t := range st.tasksOf(m, -1) {
