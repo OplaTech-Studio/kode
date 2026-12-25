@@ -67,7 +67,7 @@ const Look = `- What people come for stands first and largest. The rest is small
 - An entry is a line, not a form: fields appear when somebody adds or changes one.
 - One main action on a screen. What deletes looks quiet and can be undone.
 - Known things are filled in, such as today. Dates, money and words are written as the people who read them do.
-- Space and the size of text make the groups, not a frame around everything: few sizes, one scale of distances, one accent color, edges that line up.
+- Space and the size of text make the groups, not a frame around everything: few sizes, one scale of distances, one accent color, edges that line up. In a list the same thing begins at the same place in every row, whatever stands before it.
 - It holds with long text, with no entry and with many, with an error, on a narrow and a wide window, in light and in dark.`
 
 const taskShape = `{"id": "T1", "title": "...", "instructions": "...", "owned_paths": ["internal/shop"], "depends_on": [], "explore": ""}`
@@ -129,6 +129,19 @@ func describeMilestone(p *prompt, st *state, m milestone) {
 	}
 	p.say("Commands that must exit with 0 at its end:")
 	p.data("commands", list(st.commandsOf(m)))
+}
+
+// later are the requirements that only milestones after m work on.
+func (st *state) later(m milestone) []string {
+	var ids []string
+	for _, next := range st.milestones {
+		for _, id := range next.Requirements {
+			if next.Position > m.Position && next.State != MilestoneCancelled && !slices.Contains(m.Requirements, id) && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
 }
 
 func explorerPrompt(st *state, m milestone, t task) string {
@@ -233,6 +246,9 @@ func gatePrompt(st *state, m milestone, name Role, diff Diff, place Place) strin
 	}
 	p := begin(st, roles[name])
 	describeMilestone(p, st, m)
+	if later := st.later(m); len(later) > 0 {
+		p.say("Later milestones do requirement %s. That is not finished yet: do not try it out and do not report it.", strings.Join(later, ", "))
+	}
 	last, again := st.lastGate(m.ID, name, m.Round)
 	if again && last.Passed && name != RoleAuditor {
 		p.say("The same review passed an earlier state of this milestone. Repairs changed the files since then, and only that is shown here. Judge whether the changes are right and whether what they touch still works; read what you need for that.")
@@ -255,7 +271,7 @@ func gatePrompt(st *state, m milestone, name Role, diff Diff, place Place) strin
 	case RoleCritic:
 		p.say(`Look for: requirements that are not really fulfilled, wrong results, missing error handling, broken callers, code that contradicts the rest of the repository.`)
 	case RoleChallenger:
-		p.say(`Write tests and small programs only in %s, and run them. Try edge cases, wrong input, large input, repeated and parallel use, whatever the requirements allow. Nothing of yours is kept, so put the input and the output that show a fault into its text. file is the file at fault, not your test.
+		p.say(`Write tests and small programs only in %s, and run them. Try edge cases, wrong input, large input, repeated and parallel use, whatever the requirements allow. Begin with what a user meets every day, leave out what nobody would ever enter, and stop when more of the same finds nothing new. Nothing of yours is kept, so put the input and the output that show a fault into its text. file is the file at fault, not your test.
 
 When people will see or use what was made, first use it from start to end as somebody who sees it for the first time: a page with the browser tools if you have them, in the sizes and colors it is meant for, a program by running it. What makes that person stumble, search or lose work is a finding, a minor one if the requirements are met all the same.
 

@@ -100,8 +100,9 @@ func TestReviewersAreNewAgentsThatSeeNoReasoningOfTheWorkers(t *testing.T) {
 		if job.FollowUp || workers[job.Name] {
 			t.Errorf("the %s is no new agent: %+v", role, job)
 		}
-		has(t, string(role), job.Prompt, "The cart adds up", "+good", "check cart (exit code 0)")
+		has(t, string(role), job.Prompt, "The cart adds up", "+good", "check cart (exit code 0)", "Later milestones do requirement R2, R3.")
 		hasNot(t, string(role), job.Prompt, "I thought long")
+		hasNot(t, string(role), w.job("M2."+string(role)+".r0").Prompt, "Later milestones do")
 		// Only the challenger may write, and only in its own directory.
 		want := []string(nil)
 		if role == RoleChallenger {
