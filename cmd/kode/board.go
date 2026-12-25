@@ -355,6 +355,9 @@ func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
 			continue
 		}
 		for _, task := range m.Tasks {
+			if task.State == teamwork.TaskCancelled {
+				continue // others do its work, and it is not done
+			}
 			key := m.ID + "." + task.ID
 			b.Tasks = append(b.Tasks, ui.BoardTask{ID: task.ID, Title: task.Title, Owner: agentLabel(o.Workers[key]), Group: taskGroup(task.State), Detail: o.Notes[key], Under: true})
 		}
@@ -405,7 +408,7 @@ func milestoneGroup(s teamwork.MilestoneState) ui.BoardGroup {
 
 func taskGroup(s teamwork.TaskState) ui.BoardGroup {
 	switch s {
-	case teamwork.TaskDone, teamwork.TaskCancelled:
+	case teamwork.TaskDone:
 		return ui.BoardDone
 	case teamwork.TaskFailed:
 		return ui.BoardBlocked

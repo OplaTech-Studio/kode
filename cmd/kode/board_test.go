@@ -85,7 +85,8 @@ func TestTheBoardOfATeamworkRun(t *testing.T) {
 	o := teamwork.Overview{
 		Status: teamwork.Status{ID: "tw-1", Goal: "a shop", Limits: teamwork.Limits{USD: 5, Tokens: 5_000_000, Minutes: 60}, Milestones: []teamwork.MilestoneStatus{
 			{ID: "M1", Goal: "the cart", State: teamwork.MilestonePassed, Tasks: []teamwork.TaskStatus{{ID: "T1", Title: "add up", State: teamwork.TaskDone}}},
-			{ID: "M2", Goal: "the checkout", State: teamwork.MilestoneRepairing, Round: 1, Tasks: []teamwork.TaskStatus{{ID: "T1", Title: "pay", State: teamwork.TaskRunning}}},
+			{ID: "M2", Goal: "the checkout", State: teamwork.MilestoneRepairing, Round: 1, Tasks: []teamwork.TaskStatus{
+				{ID: "T0", Title: "pay all at once", State: teamwork.TaskCancelled}, {ID: "T1", Title: "pay", State: teamwork.TaskRunning}}},
 		}},
 		Progress: map[string][]teamwork.Progress{"M2": {{}, {State: teamwork.StageRunning, Done: 1, All: 2}, {State: teamwork.StageDue}, {State: teamwork.StageFailed, Done: 3}, {State: teamwork.StagePassed}, {State: teamwork.StageRunning}}},
 		Workers:  map[string]string{"M2.T1": "M2.T1.worker"},
