@@ -549,7 +549,7 @@ func shellString(st *syntax.Stmt) (script string, word *syntax.Word, found, read
 	}
 	// A launcher kode has no table for may start a shell too: "flock x sh -c y".
 	// Only one given -c or a here-document counts, not every word "sh".
-	_, here := hereText(st)
+	_, here, _ := hereText(st)
 	for at := 1; at < len(argv); at++ {
 		if !shells[normCmd(argv[at])] {
 			continue
@@ -598,10 +598,12 @@ func shellInput(st *syntax.Stmt, argv []string, at int, gaps bool) (script strin
 	case hasC || gaps:
 		return "", nil, true, false
 	}
-	doc, here := hereText(st)
+	doc, here, alone := hereText(st)
 	switch {
 	case !here:
 		return "", nil, true, false // standard input
+	case !alone:
+		return "", doc, true, false
 	case doc == nil:
 		return "", nil, true, true
 	}
@@ -610,17 +612,23 @@ func shellInput(st *syntax.Stmt, argv []string, at int, gaps bool) (script strin
 }
 
 // hereText returns the here-document or here-string st feeds its command, nil
-// for an empty one.
-func hereText(st *syntax.Stmt) (doc *syntax.Word, found bool) {
+// for an empty one. With another input it is not alone: zsh joins them all, and
+// bash takes the last.
+func hereText(st *syntax.Stmt) (doc *syntax.Word, found, alone bool) {
+	inputs := 0
 	for _, r := range st.Redirs {
 		switch r.Op {
 		case syntax.Hdoc, syntax.DashHdoc:
-			return r.Hdoc, true
+			doc, found = r.Hdoc, true
 		case syntax.WordHdoc:
-			return r.Word, true
+			doc, found = r.Word, true
+		case syntax.RdrIn, syntax.DplIn, syntax.RdrInOut:
+		default:
+			continue
 		}
+		inputs++
 	}
-	return nil, false
+	return doc, found, inputs == 1
 }
 
 // shellOperand returns the index of a shell's first operand (the script string
