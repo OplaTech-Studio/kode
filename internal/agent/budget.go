@@ -531,6 +531,9 @@ func truncateStringBytes(s string, maxLen int) string {
 // count the reasoning too, or when the model takes none.
 func askForSummary(ctx context.Context, client llm.Client, spec config.ModelSpec, older []llm.Message, provider CompactionModelProvider) (llm.ChatResponse, error) {
 	size, limit := compactionTranscriptBytes(spec.ContextWindow), compactionMaxOutputTokens
+	if len(spec.Efforts) > 0 {
+		limit *= 4 // it thinks first: with less the transcript was read twice
+	}
 	for {
 		transcript := renderTranscriptForCompaction(older, size)
 		resp, err := client.StreamChat(ctx, llm.ChatRequest{

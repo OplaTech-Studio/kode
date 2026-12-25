@@ -778,6 +778,22 @@ func TestCompactionAdaptsToTheModel(t *testing.T) {
 	}
 }
 
+// One needed 6782 tokens with its thoughts, so that the first try was for nothing.
+func TestAModelThatThinksHasRoomForItsSummary(t *testing.T) {
+	t.Parallel()
+	client := &pickyClient{maxBytes: 1 << 20}
+	client.onLimit = func() (llm.ChatResponse, error) {
+		if client.reqs[len(client.reqs)-1].MaxTokens < 6782 {
+			return llm.ChatResponse{FinishReason: "length"}, nil
+		}
+		return textResp("## Goal\n- port the parser").resp, nil
+	}
+	provider := &fakeCompactionProvider{client: client, spec: config.ModelSpec{Model: "m", ContextWindow: 200_000, Efforts: []string{"low", "high"}}}
+	if _, _, err := agent.NewBudgetTracker().ForceCompact(t.Context(), compactorHistory(), provider); err != nil || len(client.reqs) != 1 {
+		t.Errorf("%d requests, %v, want one that is enough", len(client.reqs), err)
+	}
+}
+
 func assertCompactCommandKeepsHistory(t *testing.T, provider agent.CompactionModelProvider) {
 	t.Helper()
 	sess, err := agent.NewSession(agent.SessionOptions{
