@@ -120,7 +120,7 @@ type IndexerOptions struct {
 	// files are neither indexed, embedded nor uploaded, and leave the index at
 	// the next sync. Tools also apply the calling agent's narrower rules.
 	Authorizer *agent.Authorizer
-	// OnProgress reports parsing progress during a sync: done of total
+	// OnProgress reports the progress of a sync: done of total
 	// changed files. It may be called often; keep it cheap.
 	OnProgress func(done, total int)
 	// OnEmbeddingStart is called once per Indexer, just before file content is
@@ -258,6 +258,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 
 	model := idx.embeddingModel(ctx)
 	stats := SyncStats{TotalFiles: len(files), TruncatedAt: truncatedAt}
+	changed := false
 	for start := 0; start < len(toRead); start += syncBatchFiles {
 		chunk := toRead[start:min(start+syncBatchFiles, len(toRead))]
 		read, err := readFilesParallel(ctx, idx.wsRoot, guards, chunk, defaultMaxIndexedFileBytes)
@@ -274,21 +275,12 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 			if hf.file.ModTimeNs > racyAfter {
 				hf.file.ModTimeNs = 0
 			}
-			if prev, ok := stored[hf.file.RelPath]; ok && prev.sha == hf.file.SHA256 && prev.lang == hf.file.Language {
-				batch.Touched = append(batch.Touched, hf.file)
-				continue
-			}
-			parsed, pErr := ParseFile(ctx, idx.selfExecutable, hf.file.RelPath, hf.data)
-			if pErr != nil {
-				return SyncStats{}, pErr
-			}
-			if idx.onFileParsed != nil {
-				idx.onFileParsed(hf.file.RelPath)
+			if err := idx.addToBatch(ctx, &batch, hf, stored[hf.file.RelPath]); err != nil {
+				return SyncStats{}, err
 			}
 			if idx.onProgress != nil {
 				idx.onProgress(start+i+1, len(toRead))
 			}
-			batch.Upserts = append(batch.Upserts, IndexedFileRecord{File: hf.file, Parsed: parsed})
 		}
 		// A stored file that can no longer be read (now binary, blocked or gone)
 		// leaves the index.
@@ -305,6 +297,7 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 			return SyncStats{}, err
 		}
 		stats.ParsedFiles += len(batch.Upserts)
+		changed = changed || len(batch.Upserts)+len(batch.Shared) > 0
 	}
 
 	if err := idx.store.ApplySyncBatch(ctx, idx.ws.WorktreeRoot, SyncBatch{Deleted: deleted, Final: true}); err != nil {
@@ -312,13 +305,40 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	}
 	stats.DeletedFiles = len(deleted)
 	idx.hasSynced.Store(true)
-	if idx.remote != nil && (stats.ParsedFiles > 0 || len(deleted) > 0) {
+	if idx.remote != nil && (changed || len(deleted) > 0) {
 		idx.remote.localChanged()
 	}
 
 	idx.kickEmbeddings(ctx)
 	stats.EmbedWarning = idx.lastEmbedWarning()
 	return stats, nil
+}
+
+// addToBatch puts a file that was read where it belongs in batch, and parses it
+// when the index does not hold its content yet. prev is what the index has of it
+// in this worktree, if anything.
+func (idx *Indexer) addToBatch(ctx context.Context, batch *SyncBatch, hf hashedFile, prev storedFile) error {
+	if prev.sha == hf.file.SHA256 && prev.lang == hf.file.Language {
+		batch.Touched = append(batch.Touched, hf.file)
+		return nil
+	}
+	held, err := idx.store.holds(ctx, hf.file)
+	if err != nil {
+		return err
+	}
+	if held {
+		batch.Shared = append(batch.Shared, hf.file)
+		return nil
+	}
+	parsed, err := ParseFile(ctx, idx.selfExecutable, hf.file.RelPath, hf.data)
+	if err != nil {
+		return err
+	}
+	if idx.onFileParsed != nil {
+		idx.onFileParsed(hf.file.RelPath)
+	}
+	batch.Upserts = append(batch.Upserts, IndexedFileRecord{File: hf.file, Parsed: parsed})
+	return nil
 }
 
 // embeddingModel returns the configured embedding model, or "" when embeddings
@@ -779,18 +799,19 @@ func querySymbolCandidates(
 	}
 	args = append(args, pick.sqlLimit())
 
+	// CROSS JOIN keeps SQLite from pairing every chunk of a file with every
+	// symbol of it before the names are matched.
 	querySQL := fmt.Sprintf(`
 		SELECT c.id, c.rel_path, c.symbol_name, c.symbol_kind, c.start_line, c.end_line, c.content
 		FROM (
-			SELECT worktree_root, rel_path, name, start_line, end_line,
+			SELECT content_id, name, start_line, end_line,
 			       %s AS matched,
 			       LOWER(name) IN (%s) AS exact
-			FROM ast_symbols
-			WHERE worktree_root = ?%s
+			FROM code_files f CROSS JOIN code_symbols USING (content_id)
+			WHERE f.worktree_root = ?%s
 		) AS s
-		JOIN ast_chunks c
-		  ON c.worktree_root = s.worktree_root
-		 AND c.rel_path = s.rel_path
+		CROSS JOIN code_chunks c
+		  ON c.content_id = s.content_id
 		 AND c.start_line <= s.end_line
 		 AND c.end_line >= s.start_line
 		WHERE s.matched > 0
@@ -854,10 +875,11 @@ func queryBM25Candidates(
 
 	querySQL := fmt.Sprintf(`
 		SELECT c.id, c.rel_path, c.symbol_name, c.symbol_kind, c.start_line, c.end_line, c.content
-		FROM ast_chunks_fts
-		JOIN ast_chunks c ON c.id = ast_chunks_fts.rowid
-		WHERE ast_chunks_fts MATCH ? AND c.worktree_root = ?%s
-		ORDER BY bm25(ast_chunks_fts, 2.0, 3.0, 1.0) ASC, c.id ASC
+		FROM code_chunks_fts
+		JOIN code_chunks c ON c.id = code_chunks_fts.rowid
+		JOIN code_files f ON f.content_id = c.content_id
+		WHERE code_chunks_fts MATCH ? AND f.worktree_root = ?%s
+		ORDER BY bm25(code_chunks_fts, 2.0, 3.0, 1.0) ASC, c.id ASC
 		LIMIT ?;`,
 		pathSQL,
 	)
@@ -916,14 +938,14 @@ func scanVectorChunks(
 	args := []any{worktreeRoot, model, dim}
 	pathSQL := ""
 	if pathPrefix != "" {
-		pathSQL = ` AND (rel_path = ? OR rel_path LIKE ? ESCAPE '\')`
+		pathSQL = ` AND (f.rel_path = ? OR f.rel_path LIKE ? ESCAPE '\')`
 		args = append(args, pathPrefix, escapeLike(pathPrefix)+"/%")
 	}
 
 	rows, err := db.QueryContext(ctx, fmt.Sprintf(`
-		SELECT id, embedding
-		FROM ast_chunks
-		WHERE worktree_root = ? AND embedding_model = ? AND embedding_dim = ? AND embedding IS NOT NULL%s;`,
+		SELECT c.id, c.embedding
+		FROM code_files f JOIN code_chunks c ON c.content_id = f.content_id
+		WHERE f.worktree_root = ? AND c.embedding_model = ? AND c.embedding_dim = ? AND c.embedding IS NOT NULL%s;`,
 		pathSQL,
 	), args...)
 	if err != nil {
@@ -962,7 +984,7 @@ func scanVectorChunks(
 			break
 		}
 		if err := db.QueryRowContext(ctx,
-			`SELECT rel_path, symbol_name, symbol_kind, start_line, end_line, content FROM ast_chunks WHERE id = ?;`,
+			`SELECT rel_path, symbol_name, symbol_kind, start_line, end_line, content FROM code_chunks WHERE id = ?;`,
 			h.ChunkID,
 		).Scan(&h.RelPath, &h.SymbolName, &h.SymbolKind, &h.StartLine, &h.EndLine, &h.Content); err != nil {
 			return nil, "vector row load failed: " + err.Error()

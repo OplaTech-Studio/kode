@@ -178,7 +178,7 @@ func (t *readOutlineTool) outlineSingleFile(ctx context.Context, relOS, slashRel
 func (t *readOutlineTool) outline(ctx context.Context, slashRel string, data []byte) (ParsedFile, error) {
 	if t.idx.hasSynced.Load() && t.idx.store != nil {
 		sum := sha256.Sum256(data)
-		cached, ok, err := t.idx.store.LookupCachedOutline(ctx, t.idx.ws.WorktreeRoot, slashRel, hex.EncodeToString(sum[:]))
+		cached, ok, err := t.idx.store.LookupCachedOutline(ctx, slashRel, hex.EncodeToString(sum[:]))
 		if err == nil && ok {
 			return cached, nil
 		}

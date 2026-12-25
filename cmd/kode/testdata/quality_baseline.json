@@ -425,7 +425,7 @@
     {
       "rule": "cognitive",
       "key": "internal/codeindex:Indexer.Sync",
-      "value": 50,
+      "value": 44,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1706,7 +1706,7 @@
     {
       "rule": "func-lines",
       "key": "internal/codeindex:TestStoreWorktreeIsolationCascadeDeleteAndVectorReuse",
-      "value": 158,
+      "value": 157,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

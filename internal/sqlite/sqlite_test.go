@@ -295,6 +295,44 @@ func TestWriteTransactionsWaitForAnotherHandle(t *testing.T) {
 	}
 }
 
+func TestOpenGivesBackSpaceALargeMigrationFreed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	migrations := []sqlite.Migration{
+		{Version: 1, Name: "big", SQL: `CREATE TABLE big (b BLOB); INSERT INTO big VALUES (zeroblob(48 << 20));
+			CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); INSERT INTO notes VALUES (7, 'kept');`},
+		{Version: 2, Name: "drop_big", SQL: "DROP TABLE big;"},
+	}
+	var sizes []int64
+	for n := range migrations {
+		lazy := sqlite.NewLazy(path, migrations[:n+1])
+		db, err := lazy.DB(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var id int
+		if err := db.QueryRowContext(ctx, "SELECT id FROM notes WHERE body = 'kept';").Scan(&id); err != nil || id != 7 {
+			t.Errorf("the note after migration %d: id %d, %v", n+1, id, err)
+		}
+		var size int64
+		for _, f := range []string{path, path + "-wal"} {
+			info, err := os.Stat(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size += info.Size()
+		}
+		sizes = append(sizes, size)
+		if err := lazy.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sizes[0] < 48<<20 || sizes[1] > 1<<20 {
+		t.Errorf("file sizes %d, want the second small", sizes)
+	}
+}
+
 func TestValidateMigrationsRejectsMalformedSets(t *testing.T) {
 	t.Parallel()
 

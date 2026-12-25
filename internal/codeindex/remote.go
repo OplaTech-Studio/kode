@@ -982,27 +982,29 @@ func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWi
 	if err != nil {
 		return remoteFileWire{}, false, err
 	}
+	var content int64
 	var sha, lang string
 	err = db.QueryRowContext(ctx,
-		`SELECT sha256, language FROM merkle_files WHERE worktree_root = ? AND rel_path = ?;`,
+		`SELECT c.id, c.sha256, c.language FROM code_files f JOIN code_contents c ON c.id = f.content_id
+		WHERE f.worktree_root = ? AND f.rel_path = ?;`,
 		r.worktreeRoot, rel,
-	).Scan(&sha, &lang)
+	).Scan(&content, &sha, &lang)
 	if errors.Is(err, sql.ErrNoRows) {
 		return remoteFileWire{}, false, nil
 	}
 	if err != nil {
-		return remoteFileWire{}, false, fmt.Errorf("load merkle_files %s: %w", rel, err)
+		return remoteFileWire{}, false, fmt.Errorf("load code_files %s: %w", rel, err)
 	}
 	rows, err := db.QueryContext(ctx, `
 		SELECT chunk_index, symbol_name, symbol_kind, start_line, end_line, content
-		FROM ast_chunks
-		WHERE worktree_root = ? AND rel_path = ?
+		FROM code_chunks
+		WHERE content_id = ?
 		ORDER BY chunk_index ASC
 		LIMIT ?;`,
-		r.worktreeRoot, rel, maxRemoteChunksPerFile,
+		content, maxRemoteChunksPerFile,
 	)
 	if err != nil {
-		return remoteFileWire{}, false, fmt.Errorf("load ast_chunks %s: %w", rel, err)
+		return remoteFileWire{}, false, fmt.Errorf("load code_chunks %s: %w", rel, err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -1010,7 +1012,7 @@ func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWi
 	for rows.Next() {
 		var c remoteChunkWire
 		if err := rows.Scan(&c.ChunkIndex, &c.SymbolName, &c.SymbolKind, &c.StartLine, &c.EndLine, &c.Content); err != nil {
-			return remoteFileWire{}, false, fmt.Errorf("scan ast_chunks %s: %w", rel, err)
+			return remoteFileWire{}, false, fmt.Errorf("scan code_chunks %s: %w", rel, err)
 		}
 		c.SymbolName = textutil.TruncateUTF8(r.scrub(strings.ToValidUTF8(c.SymbolName, "�")), maxRemoteSymbolBytes)
 		c.SymbolKind = textutil.TruncateUTF8(strings.ToValidUTF8(c.SymbolKind, "�"), maxRemoteSymbolBytes)
@@ -1022,7 +1024,7 @@ func (r *RemoteSyncer) loadUpsert(ctx context.Context, rel string) (remoteFileWi
 		chunks = append(chunks, c)
 	}
 	if err := rows.Err(); err != nil {
-		return remoteFileWire{}, false, fmt.Errorf("iterate ast_chunks %s: %w", rel, err)
+		return remoteFileWire{}, false, fmt.Errorf("iterate code_chunks %s: %w", rel, err)
 	}
 	return remoteFileWire{RelPath: rel, SHA256: remoteHash(sha), Language: lang, Chunks: chunks}, true, nil
 }

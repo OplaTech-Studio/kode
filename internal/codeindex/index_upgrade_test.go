@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,18 +15,54 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/sqlite"
 )
 
+// toOldTables moves the index at path to the tables an earlier kode kept it in,
+// those of the first count migrations.
+func toOldTables(t *testing.T, path string, count int) *sqlite.LazyDB {
+	t.Helper()
+	fresh := path + ".new"
+	if err := os.Rename(path, fresh); err != nil {
+		t.Fatal(err)
+	}
+	old := sqlite.NewLazy(path, codeindex.Migrations()[:count])
+	t.Cleanup(func() { _ = old.Close() })
+	db, err := old.DB(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(context.Background(), `
+		ATTACH DATABASE ? AS fresh;
+		INSERT INTO merkle_files (worktree_root, rel_path, sha256, language, line_count, byte_size, indexed_at, mtime_ns, inode)
+			SELECT f.worktree_root, f.rel_path, c.sha256, c.language, c.line_count, f.byte_size, '', f.mtime_ns, f.inode
+			FROM fresh.code_files f JOIN fresh.code_contents c ON c.id = f.content_id;
+		INSERT INTO ast_symbols
+			SELECT f.worktree_root, f.rel_path, s.symbol_index, s.name, s.kind, s.receiver, s.signature, s.start_line, s.end_line, s.top_level
+			FROM fresh.code_files f JOIN fresh.code_symbols s USING (content_id);
+		INSERT INTO ast_chunks
+			SELECT NULL, f.worktree_root, f.rel_path, k.chunk_index, k.symbol_name, k.symbol_kind, k.start_line, k.end_line,
+				k.content, k.content_sha256, k.embedding_model, k.embedding_dim, k.embedding
+			FROM fresh.code_files f JOIN fresh.code_chunks k USING (content_id);
+		INSERT INTO codeindex_syncs SELECT * FROM fresh.codeindex_syncs;
+		INSERT INTO codeindex_remote_files SELECT * FROM fresh.codeindex_remote_files;
+		INSERT INTO codeindex_remote_trees SELECT * FROM fresh.codeindex_remote_trees;
+		DETACH DATABASE fresh;`, fresh); err != nil {
+		t.Fatal(err)
+	}
+	return old
+}
+
 // writeOldIndex leaves the state an earlier kode wrote for repo: the schema
 // without the later migrations, every file uploaded under the hash of its
 // bytes, and the key file's chunk, here and on the server, as it is on disk.
 func writeOldIndex(t *testing.T, fake *strictCodeServer, repo, srvURL, repoKey, keyFile, keyText string) {
 	t.Helper()
-	old := newRemoteFixture(t, repo, srvURL, remoteFixtureOptions{repoKey: repoKey, migrations: codeindex.Migrations()[:4]})
+	old := newRemoteFixture(t, repo, srvURL, remoteFixtureOptions{repoKey: repoKey})
 	old.settle(t)
-	if err := old.idx.Close(); err != nil {
+	if err := errors.Join(old.idx.Close(), old.db.Close()); err != nil {
 		t.Fatal(err)
 	}
+	oldDB := toOldTables(t, old.ws.StateDBPath, 4)
 	ctx := context.Background()
-	db, err := old.db.DB(ctx)
+	db, err := oldDB.DB(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +89,7 @@ func writeOldIndex(t *testing.T, fake *strictCodeServer, repo, srvURL, repoKey, 
 			}
 		}
 	})
-	if err := old.db.Close(); err != nil {
+	if err := oldDB.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -79,8 +116,7 @@ func storedChunkText(t *testing.T, lazy *sqlite.LazyDB) string {
 		t.Fatal(err)
 	}
 	var text string
-	if err := db.QueryRowContext(context.Background(), `SELECT group_concat(content, char(10)) FROM
-		(SELECT content FROM ast_chunks UNION ALL SELECT content FROM ast_chunks_fts);`).Scan(&text); err != nil {
+	if err := db.QueryRowContext(context.Background(), `SELECT group_concat(content, char(10)) FROM code_chunks;`).Scan(&text); err != nil {
 		t.Fatal(err)
 	}
 	return text

@@ -123,7 +123,7 @@ func TestSyncReadsFilesOfANewLanguageAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, old := range []string{`UPDATE merkle_files SET language = 'text' WHERE rel_path = 'A.java';`, `DELETE FROM ast_symbols WHERE rel_path = 'A.java';`} {
+	for _, old := range []string{`DELETE FROM code_symbols WHERE content_id = (SELECT id FROM code_contents WHERE rel_path = 'A.java');`, `UPDATE code_contents SET language = 'text' WHERE rel_path = 'A.java';`} {
 		if _, err := conn.ExecContext(ctx, old); err != nil {
 			t.Fatal(err)
 		}
@@ -134,7 +134,7 @@ func TestSyncReadsFilesOfANewLanguageAgain(t *testing.T) {
 		}
 	}
 	var symbols int
-	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM ast_symbols WHERE rel_path = 'A.java';`).Scan(&symbols); err != nil || symbols != 2 {
+	if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM code_symbols JOIN code_contents ON id = content_id WHERE rel_path = 'A.java';`).Scan(&symbols); err != nil || symbols != 2 {
 		t.Errorf("the index holds %d symbols of A.java, want 2, %v", symbols, err)
 	}
 }

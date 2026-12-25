@@ -169,6 +169,117 @@ UPDATE merkle_files SET sha256 = '', mtime_ns = 0;
 DELETE FROM codeindex_remote_files;
 `
 
+// migrationV14SharedContentsSQL stores what the index knows of a file once per
+// version of that file instead of once per worktree, so the worktree of an agent
+// costs a list of its files and nothing more. The FTS table reads its text from
+// code_chunks instead of keeping a second copy. Vectors are kept. A file whose
+// hash an earlier migration cleared gets one of its own, which no file matches,
+// so that the next sync reads it again.
+const migrationV14SharedContentsSQL = `
+CREATE TABLE code_contents (
+	id         INTEGER PRIMARY KEY,
+	rel_path   TEXT NOT NULL,
+	sha256     TEXT NOT NULL,
+	language   TEXT NOT NULL,
+	line_count INTEGER NOT NULL,
+	UNIQUE (rel_path, sha256, language)
+);
+
+CREATE TABLE code_files (
+	worktree_root TEXT NOT NULL,
+	rel_path      TEXT NOT NULL,
+	content_id    INTEGER NOT NULL REFERENCES code_contents(id),
+	byte_size     INTEGER NOT NULL,
+	mtime_ns      INTEGER NOT NULL,
+	inode         INTEGER NOT NULL,
+	PRIMARY KEY (worktree_root, rel_path)
+) WITHOUT ROWID;
+CREATE INDEX idx_code_files_content ON code_files(content_id);
+
+CREATE TABLE code_symbols (
+	content_id   INTEGER NOT NULL REFERENCES code_contents(id) ON DELETE CASCADE,
+	symbol_index INTEGER NOT NULL,
+	name         TEXT NOT NULL,
+	kind         TEXT NOT NULL,
+	receiver     TEXT NOT NULL,
+	signature    TEXT NOT NULL,
+	start_line   INTEGER NOT NULL,
+	end_line     INTEGER NOT NULL,
+	top_level    INTEGER NOT NULL,
+	PRIMARY KEY (content_id, symbol_index)
+) WITHOUT ROWID;
+
+CREATE TABLE code_chunks (
+	id              INTEGER PRIMARY KEY AUTOINCREMENT,
+	content_id      INTEGER NOT NULL REFERENCES code_contents(id) ON DELETE CASCADE,
+	chunk_index     INTEGER NOT NULL,
+	rel_path        TEXT NOT NULL,
+	symbol_name     TEXT NOT NULL,
+	symbol_kind     TEXT NOT NULL,
+	start_line      INTEGER NOT NULL,
+	end_line        INTEGER NOT NULL,
+	content         TEXT NOT NULL,
+	content_sha256  TEXT NOT NULL,
+	embedding_model TEXT NOT NULL DEFAULT '',
+	embedding_dim   INTEGER NOT NULL DEFAULT 0,
+	embedding       BLOB,
+	UNIQUE (content_id, chunk_index)
+);
+
+INSERT INTO code_contents (id, rel_path, sha256, language, line_count)
+SELECT MIN(rowid), rel_path, CASE sha256 WHEN '' THEN 'stale-' || rowid ELSE sha256 END AS sha, language, line_count
+FROM merkle_files GROUP BY rel_path, sha, language;
+
+INSERT INTO code_files (worktree_root, rel_path, content_id, byte_size, mtime_ns, inode)
+SELECT m.worktree_root, m.rel_path, c.id, m.byte_size, m.mtime_ns, m.inode
+FROM merkle_files m JOIN code_contents c ON c.rel_path = m.rel_path AND c.language = m.language
+	AND c.sha256 = CASE m.sha256 WHEN '' THEN 'stale-' || m.rowid ELSE m.sha256 END;
+
+INSERT INTO code_symbols (content_id, symbol_index, name, kind, receiver, signature, start_line, end_line, top_level)
+SELECT m.rowid, s.symbol_index, s.name, s.kind, s.receiver, s.signature, s.start_line, s.end_line, s.top_level
+FROM ast_symbols s JOIN merkle_files m USING (worktree_root, rel_path)
+WHERE m.rowid IN (SELECT id FROM code_contents);
+
+INSERT INTO code_chunks (id, content_id, chunk_index, rel_path, symbol_name, symbol_kind, start_line, end_line,
+	content, content_sha256, embedding_model, embedding_dim, embedding)
+SELECT k.id, m.rowid, k.chunk_index, k.rel_path, k.symbol_name, k.symbol_kind, k.start_line, k.end_line,
+	k.content, k.content_sha256, k.embedding_model, k.embedding_dim, k.embedding
+FROM ast_chunks k JOIN merkle_files m USING (worktree_root, rel_path)
+WHERE m.rowid IN (SELECT id FROM code_contents);
+
+DROP TABLE ast_chunks;
+DROP TABLE ast_chunks_fts;
+DROP TABLE ast_symbols;
+DROP TABLE merkle_files;
+
+CREATE INDEX idx_code_chunks_vector ON code_chunks(embedding_model, content_sha256) WHERE embedding IS NOT NULL;
+
+CREATE VIRTUAL TABLE code_chunks_fts USING fts5(
+	rel_path,
+	symbol_name,
+	content,
+	content = 'code_chunks',
+	content_rowid = 'id',
+	tokenize = 'unicode61'
+);
+INSERT INTO code_chunks_fts(code_chunks_fts) VALUES ('rebuild');
+
+CREATE TRIGGER trg_code_chunks_ai AFTER INSERT ON code_chunks BEGIN
+	INSERT INTO code_chunks_fts(rowid, rel_path, symbol_name, content)
+	VALUES (new.id, new.rel_path, new.symbol_name, new.content);
+END;
+
+CREATE TRIGGER trg_code_chunks_ad AFTER DELETE ON code_chunks BEGIN
+	INSERT INTO code_chunks_fts(code_chunks_fts, rowid, rel_path, symbol_name, content)
+	VALUES ('delete', old.id, old.rel_path, old.symbol_name, old.content);
+END;
+`
+
+// dropUnusedContentsSQL removes the contents that no worktree has any more,
+// with their symbols, chunks and FTS postings.
+const dropUnusedContentsSQL = `
+DELETE FROM code_contents WHERE NOT EXISTS (SELECT 1 FROM code_files WHERE content_id = code_contents.id);`
+
 // Migrations returns the immutable SQLite schema migrations owned by codeindex.
 func Migrations() []sqlite.Migration {
 	return []sqlite.Migration{
@@ -197,6 +308,11 @@ func Migrations() []sqlite.Migration {
 			Name:    "codeindex_plain_fts_redacted_chunks",
 			SQL:     migrationV8PlainFTSAndRedactSQL,
 		},
+		{
+			Version: 14,
+			Name:    "codeindex_shared_contents",
+			SQL:     migrationV14SharedContentsSQL,
+		},
 	}
 }
 
@@ -219,7 +335,7 @@ type PendingChunk struct {
 	Content    string
 }
 
-// ChunkEmbedding pairs an ast_chunks primary key with its raw embedding vector.
+// ChunkEmbedding pairs a code_chunks primary key with its raw embedding vector.
 type ChunkEmbedding struct {
 	ChunkID int64
 	Vector  []float32
@@ -230,7 +346,7 @@ type cachedEmbeddingBlob struct {
 	blob []byte
 }
 
-// storedFile is the merkle_files row a sync compares against.
+// storedFile is the code_files row a sync compares against.
 type storedFile struct {
 	sha  string
 	lang string
@@ -243,18 +359,23 @@ func (f storedFile) unchanged(rel string, now fileStat) bool {
 	return f.stat == now && f.lang == DetectLanguage(rel)
 }
 
-// SyncBatch is one transaction of a sync. Deletions run after the upserts, so
-// a renamed file's vectors are still there to be reused.
+// SyncBatch is one transaction of a sync.
 type SyncBatch struct {
-	// Upserts are files whose content changed: symbols and chunks are replaced.
+	// Upserts are files whose content the index did not hold.
 	Upserts []IndexedFileRecord
+	// Shared are files whose content the index already holds, from another
+	// worktree or an earlier state of this one. One whose content is gone by
+	// now is left out, and the next sync reads it again.
+	Shared []ScannedFile
 	// Touched are files whose content is unchanged but whose stat changed.
 	Touched []ScannedFile
 	Deleted []string
 	// EmbeddingModel, when set, lets new chunks take an existing vector of this
 	// model for the same content from any worktree.
 	EmbeddingModel string
-	// Final marks the last batch of a sync, which records the sync time.
+	// Final marks the last batch of a sync, which records the sync time and
+	// drops what no worktree uses. Until then a changed or renamed file's
+	// vectors are still there to be reused.
 	Final bool
 }
 
@@ -288,11 +409,12 @@ func (s *Store) storedFiles(ctx context.Context, worktreeRoot string) (map[strin
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx,
-		`SELECT rel_path, sha256, language, byte_size, mtime_ns, inode FROM merkle_files WHERE worktree_root = ?;`,
+		`SELECT f.rel_path, c.sha256, c.language, f.byte_size, f.mtime_ns, f.inode
+		FROM code_files f JOIN code_contents c ON c.id = f.content_id WHERE f.worktree_root = ?;`,
 		worktreeRoot,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("query merkle_files: %w", err)
+		return nil, fmt.Errorf("query code_files: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -302,53 +424,64 @@ func (s *Store) storedFiles(ctx context.Context, worktreeRoot string) (map[strin
 		var f storedFile
 		var inode int64
 		if err := rows.Scan(&rel, &f.sha, &f.lang, &f.stat.size, &f.stat.modTimeNs, &inode); err != nil {
-			return nil, fmt.Errorf("scan merkle_files: %w", err)
+			return nil, fmt.Errorf("scan code_files: %w", err)
 		}
 		f.stat.inode = uint64(inode)
 		out[rel] = f
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate merkle_files: %w", err)
+		return nil, fmt.Errorf("iterate code_files: %w", err)
 	}
 	return out, nil
 }
 
-// LookupCachedOutline fetches stored SymbolOutline rows when (worktreeRoot, relPath)
-// matches wantSHA256 in merkle_files, avoiding redundant AST parsing.
-func (s *Store) LookupCachedOutline(
-	ctx context.Context,
-	worktreeRoot, relPath, wantSHA256 string,
-) (ParsedFile, bool, error) {
+// contentID finds what the index holds of relPath with the hash sha, for the
+// language kode now takes the file for.
+func contentID(ctx context.Context, db *sql.DB, relPath, sha string) (id int64, lineCount int, found bool, err error) {
+	err = db.QueryRowContext(ctx,
+		`SELECT id, line_count FROM code_contents WHERE rel_path = ? AND sha256 = ? AND language = ?;`,
+		relPath, sha, DetectLanguage(relPath),
+	).Scan(&id, &lineCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, false, nil
+	}
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("lookup code_contents %s: %w", relPath, err)
+	}
+	return id, lineCount, true, nil
+}
+
+// holds reports whether the index already has the content of f.
+func (s *Store) holds(ctx context.Context, f ScannedFile) (bool, error) {
+	db, err := s.dbProv.DB(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, _, found, err := contentID(ctx, db, f.RelPath, f.SHA256)
+	return found, err
+}
+
+// LookupCachedOutline fetches the stored outline of relPath with the hash
+// wantSHA256, avoiding redundant AST parsing.
+func (s *Store) LookupCachedOutline(ctx context.Context, relPath, wantSHA256 string) (ParsedFile, bool, error) {
 	db, err := s.dbProv.DB(ctx)
 	if err != nil {
 		return ParsedFile{}, false, err
 	}
-
-	var storedSHA, lang string
-	var lineCount int
-	rowErr := db.QueryRowContext(ctx,
-		`SELECT sha256, language, line_count FROM merkle_files WHERE worktree_root = ? AND rel_path = ?;`,
-		worktreeRoot, relPath,
-	).Scan(&storedSHA, &lang, &lineCount)
-	if errors.Is(rowErr, sql.ErrNoRows) {
-		return ParsedFile{}, false, nil
-	}
-	if rowErr != nil {
-		return ParsedFile{}, false, fmt.Errorf("lookup merkle_files %s: %w", relPath, rowErr)
-	}
-	if storedSHA != wantSHA256 || lang != DetectLanguage(relPath) {
-		return ParsedFile{}, false, nil
+	id, lineCount, found, err := contentID(ctx, db, relPath, wantSHA256)
+	if err != nil || !found {
+		return ParsedFile{}, false, err
 	}
 
 	rows, err := db.QueryContext(ctx, `
 		SELECT name, kind, receiver, signature, start_line, end_line, top_level
-		FROM ast_symbols
-		WHERE worktree_root = ? AND rel_path = ?
+		FROM code_symbols
+		WHERE content_id = ?
 		ORDER BY symbol_index ASC;`,
-		worktreeRoot, relPath,
+		id,
 	)
 	if err != nil {
-		return ParsedFile{}, false, fmt.Errorf("query ast_symbols %s: %w", relPath, err)
+		return ParsedFile{}, false, fmt.Errorf("query code_symbols %s: %w", relPath, err)
 	}
 	defer func() { _ = rows.Close() }()
 
@@ -357,18 +490,18 @@ func (s *Store) LookupCachedOutline(
 		var sym SymbolOutline
 		var topInt int
 		if err := rows.Scan(&sym.Name, &sym.Kind, &sym.Receiver, &sym.Signature, &sym.StartLine, &sym.EndLine, &topInt); err != nil {
-			return ParsedFile{}, false, fmt.Errorf("scan ast_symbols: %w", err)
+			return ParsedFile{}, false, fmt.Errorf("scan code_symbols: %w", err)
 		}
 		sym.TopLevel = topInt != 0
 		syms = append(syms, sym)
 	}
 	if err := rows.Err(); err != nil {
-		return ParsedFile{}, false, fmt.Errorf("iterate ast_symbols: %w", err)
+		return ParsedFile{}, false, fmt.Errorf("iterate code_symbols: %w", err)
 	}
 
 	return ParsedFile{
 		RelPath:   relPath,
-		Language:  lang,
+		Language:  DetectLanguage(relPath),
 		LineCount: lineCount,
 		Symbols:   syms,
 	}, true, nil
@@ -376,7 +509,7 @@ func (s *Store) LookupCachedOutline(
 
 // ApplySyncBatch applies one batch of a sync for worktreeRoot in a single transaction.
 func (s *Store) ApplySyncBatch(ctx context.Context, worktreeRoot string, b SyncBatch) error {
-	if len(b.Upserts) == 0 && len(b.Touched) == 0 && len(b.Deleted) == 0 && !b.Final {
+	if len(b.Upserts) == 0 && len(b.Shared) == 0 && len(b.Touched) == 0 && len(b.Deleted) == 0 && !b.Final {
 		return nil
 	}
 
@@ -393,27 +526,35 @@ func (s *Store) ApplySyncBatch(ctx context.Context, worktreeRoot string, b SyncB
 
 	nowUTC := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, rec := range b.Upserts {
-		if err := upsertOneFileTx(ctx, tx, worktreeRoot, b.EmbeddingModel, rec, nowUTC); err != nil {
+		if err := upsertOneFileTx(ctx, tx, worktreeRoot, b.EmbeddingModel, rec); err != nil {
+			return err
+		}
+	}
+	for _, f := range b.Shared {
+		if _, err := linkFileTx(ctx, tx, worktreeRoot, f); err != nil {
 			return err
 		}
 	}
 	for _, f := range b.Touched {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE merkle_files SET byte_size = ?, mtime_ns = ?, inode = ? WHERE worktree_root = ? AND rel_path = ?;`,
+			`UPDATE code_files SET byte_size = ?, mtime_ns = ?, inode = ? WHERE worktree_root = ? AND rel_path = ?;`,
 			f.ByteSize, f.ModTimeNs, int64(f.Inode), worktreeRoot, f.RelPath,
 		); err != nil {
-			return fmt.Errorf("update merkle_files stat %s: %w", f.RelPath, err)
+			return fmt.Errorf("update code_files stat %s: %w", f.RelPath, err)
 		}
 	}
 	for _, delRel := range b.Deleted {
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM merkle_files WHERE worktree_root = ? AND rel_path = ?;`,
+			`DELETE FROM code_files WHERE worktree_root = ? AND rel_path = ?;`,
 			worktreeRoot, delRel,
 		); err != nil {
-			return fmt.Errorf("delete merkle_files %s: %w", delRel, err)
+			return fmt.Errorf("delete code_files %s: %w", delRel, err)
 		}
 	}
 	if b.Final {
+		if _, err := tx.ExecContext(ctx, dropUnusedContentsSQL); err != nil {
+			return fmt.Errorf("drop unused code_contents: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT OR REPLACE INTO codeindex_syncs (worktree_root, synced_at) VALUES (?, ?);`,
 			worktreeRoot, nowUTC,
@@ -433,7 +574,7 @@ func (s *Store) worktreeRoots(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT worktree_root FROM merkle_files;`)
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT worktree_root FROM code_files;`)
 	if err != nil {
 		return nil, err
 	}
@@ -466,8 +607,8 @@ func (s *Store) purgeMissingWorktrees(ctx context.Context) {
 	})
 }
 
-// PurgeWorktree removes all indexed Merkle files, AST symbols, chunks, FTS5 postings
-// and remote sync state belonging to worktreeRoot (used when a worktree is removed).
+// PurgeWorktree removes the files and the remote sync state of worktreeRoot, and
+// what only its files held (used when a worktree is removed).
 func (s *Store) PurgeWorktree(ctx context.Context, worktreeRoot string) error {
 	if s == nil || s.dbProv == nil || worktreeRoot == "" {
 		return nil
@@ -477,14 +618,35 @@ func (s *Store) PurgeWorktree(ctx context.Context, worktreeRoot string) error {
 		return err
 	}
 	for _, table := range []string{
-		"merkle_files", "codeindex_syncs",
+		"code_files", "codeindex_syncs",
 		"codeindex_remote_files", "codeindex_remote_trees", "codeindex_remote_rejected",
 	} {
 		if _, err := db.ExecContext(ctx, `DELETE FROM `+table+` WHERE worktree_root = ?;`, worktreeRoot); err != nil {
 			return fmt.Errorf("purge worktree %s from %s: %w", worktreeRoot, table, err)
 		}
 	}
+	if _, err := db.ExecContext(ctx, dropUnusedContentsSQL); err != nil {
+		return fmt.Errorf("purge the contents of worktree %s: %w", worktreeRoot, err)
+	}
 	return nil
+}
+
+// linkFileTx records that worktreeRoot has the file f with a content the index
+// holds, and reports false when it holds none.
+func linkFileTx(ctx context.Context, tx *sql.Tx, worktreeRoot string, f ScannedFile) (bool, error) {
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO code_files (worktree_root, rel_path, content_id, byte_size, mtime_ns, inode)
+		SELECT ?, rel_path, id, ?, ?, ? FROM code_contents WHERE rel_path = ? AND sha256 = ? AND language = ?
+		ON CONFLICT (worktree_root, rel_path) DO UPDATE SET
+			content_id = excluded.content_id, byte_size = excluded.byte_size,
+			mtime_ns = excluded.mtime_ns, inode = excluded.inode;`,
+		worktreeRoot, f.ByteSize, f.ModTimeNs, int64(f.Inode), f.RelPath, f.SHA256, f.Language,
+	)
+	if err != nil {
+		return false, fmt.Errorf("link code_files %s: %w", f.RelPath, err)
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func upsertOneFileTx(
@@ -492,37 +654,30 @@ func upsertOneFileTx(
 	tx *sql.Tx,
 	worktreeRoot, embeddingModel string,
 	rec IndexedFileRecord,
-	nowUTC string,
 ) error {
 	relPath := rec.File.RelPath
-	// Look vectors up before this file's old chunks are deleted, so unchanged
-	// chunks of a modified file keep theirs too.
+	// Another worktree may have stored this content while it was being parsed.
+	if linked, err := linkFileTx(ctx, tx, worktreeRoot, rec.File); err != nil || linked {
+		return err
+	}
 	reusableVecs, err := reusableVectorsTx(ctx, tx, embeddingModel, rec.Parsed.Chunks)
 	if err != nil {
 		return err
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM merkle_files WHERE worktree_root = ? AND rel_path = ?;`,
-		worktreeRoot, relPath,
-	); err != nil {
-		return fmt.Errorf("replace merkle_files %s: %w", relPath, err)
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO code_contents (rel_path, sha256, language, line_count) VALUES (?, ?, ?, ?);`,
+		relPath, rec.File.SHA256, rec.File.Language, rec.File.LineCount,
+	)
+	if err != nil {
+		return fmt.Errorf("insert code_contents %s: %w", relPath, err)
 	}
-
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO merkle_files (worktree_root, rel_path, sha256, language, line_count, byte_size, indexed_at, mtime_ns, inode)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-		worktreeRoot,
-		relPath,
-		rec.File.SHA256,
-		rec.File.Language,
-		rec.File.LineCount,
-		rec.File.ByteSize,
-		nowUTC,
-		rec.File.ModTimeNs,
-		int64(rec.File.Inode),
-	); err != nil {
-		return fmt.Errorf("insert merkle_files %s: %w", relPath, err)
+	content, err := res.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("insert code_contents %s: %w", relPath, err)
+	}
+	if _, err := linkFileTx(ctx, tx, worktreeRoot, rec.File); err != nil {
+		return err
 	}
 
 	for idx, sym := range rec.Parsed.Symbols {
@@ -531,11 +686,10 @@ func upsertOneFileTx(
 			topInt = 1
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO ast_symbols (
-				worktree_root, rel_path, symbol_index, name, kind, receiver, signature, start_line, end_line, top_level
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-			worktreeRoot,
-			relPath,
+			INSERT INTO code_symbols (
+				content_id, symbol_index, name, kind, receiver, signature, start_line, end_line, top_level
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);`,
+			content,
 			idx,
 			sym.Name,
 			sym.Kind,
@@ -545,7 +699,7 @@ func upsertOneFileTx(
 			sym.EndLine,
 			topInt,
 		); err != nil {
-			return fmt.Errorf("insert ast_symbols %s[%d]: %w", relPath, idx, err)
+			return fmt.Errorf("insert code_symbols %s[%d]: %w", relPath, idx, err)
 		}
 	}
 
@@ -559,12 +713,12 @@ func upsertOneFileTx(
 			embBlob = cached.blob
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO ast_chunks (
-				worktree_root, rel_path, chunk_index, symbol_name, symbol_kind,
+			INSERT INTO code_chunks (
+				content_id, rel_path, chunk_index, symbol_name, symbol_kind,
 				start_line, end_line, content, content_sha256,
 				embedding_model, embedding_dim, embedding
 			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);`,
-			worktreeRoot,
+			content,
 			relPath,
 			idx,
 			ch.SymbolName,
@@ -577,7 +731,7 @@ func upsertOneFileTx(
 			embDim,
 			embBlob,
 		); err != nil {
-			return fmt.Errorf("insert ast_chunks %s[%d]: %w", relPath, idx, err)
+			return fmt.Errorf("insert code_chunks %s[%d]: %w", relPath, idx, err)
 		}
 	}
 	return nil
@@ -601,7 +755,7 @@ func reusableVectorsTx(
 		}
 		var c cachedEmbeddingBlob
 		err := tx.QueryRowContext(ctx, `
-			SELECT embedding_dim, embedding FROM ast_chunks
+			SELECT embedding_dim, embedding FROM code_chunks
 			WHERE embedding_model = ? AND content_sha256 = ? AND embedding IS NOT NULL AND embedding_dim > 0
 			LIMIT 1;`,
 			model, ch.ContentSHA256,
@@ -636,10 +790,10 @@ func (s *Store) PendingEmbeddingChunks(
 	}
 
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, rel_path, symbol_name, content
-		FROM ast_chunks
-		WHERE worktree_root = ? AND embedding_model != ?
-		ORDER BY id ASC
+		SELECT c.id, c.rel_path, c.symbol_name, c.content
+		FROM code_files f JOIN code_chunks c ON c.content_id = f.content_id
+		WHERE f.worktree_root = ? AND c.embedding_model != ?
+		ORDER BY c.id ASC
 		LIMIT ?;`,
 		worktreeRoot, model, limit,
 	)
@@ -683,7 +837,7 @@ func (s *Store) SaveChunkEmbeddings(ctx context.Context, model string, items []C
 	for _, item := range items {
 		blob, dim, _ := EncodeNormalizedFloat32(item.Vector)
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE ast_chunks
+			UPDATE code_chunks
 			SET embedding_model = ?, embedding_dim = ?, embedding = ?
 			WHERE id = ?;`,
 			model, dim, blob, item.ChunkID,
@@ -718,12 +872,16 @@ func (s *Store) status(ctx context.Context, worktreeRoot, model string) (IndexSt
 	st := IndexStatus{EmbeddingModel: model}
 	var syncedAt sql.NullString
 	err = db.QueryRowContext(ctx, `
+		WITH chunks AS (
+			SELECT c.embedding_model AS model, c.embedding IS NOT NULL AS embedded
+			FROM code_files f JOIN code_chunks c ON c.content_id = f.content_id
+			WHERE f.worktree_root = ?1
+		)
 		SELECT
-			(SELECT COUNT(*) FROM merkle_files WHERE worktree_root = ?1),
-			(SELECT COUNT(*) FROM ast_chunks WHERE worktree_root = ?1),
-			(SELECT COUNT(*) FROM ast_chunks WHERE worktree_root = ?1 AND ?2 != ''
-				AND embedding_model = ?2 AND embedding IS NOT NULL),
-			(SELECT COUNT(*) FROM ast_chunks WHERE worktree_root = ?1 AND ?2 != '' AND embedding_model != ?2),
+			(SELECT COUNT(*) FROM code_files WHERE worktree_root = ?1),
+			(SELECT COUNT(*) FROM chunks),
+			(SELECT COUNT(*) FROM chunks WHERE ?2 != '' AND model = ?2 AND embedded),
+			(SELECT COUNT(*) FROM chunks WHERE ?2 != '' AND model != ?2),
 			(SELECT synced_at FROM codeindex_syncs WHERE worktree_root = ?1);`,
 		worktreeRoot, model,
 	).Scan(&st.Files, &st.Chunks, &st.EmbeddedChunks, &st.PendingEmbeddings, &syncedAt)

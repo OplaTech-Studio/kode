@@ -135,7 +135,26 @@ func openAndMigrate(ctx context.Context, path string, migrations []Migration) (*
 		_ = db.Close()
 		return nil, err
 	}
+	reclaimFreePages(ctx, db)
 	return db, nil
+}
+
+// minReclaimBytes is how much free space in the file is worth rewriting it for.
+const minReclaimBytes = 8 << 20
+
+// reclaimFreePages gives the disk space back when more than half of the file is
+// free pages, as after a migration that moves large tables. SQLite reuses free
+// pages, so a failure (another process writes, no space for the copy) costs
+// nothing and is ignored.
+func reclaimFreePages(ctx context.Context, db *sql.DB) {
+	var free, pages, pageSize int64
+	if err := db.QueryRowContext(ctx, `
+		SELECT f.freelist_count, p.page_count, s.page_size
+		FROM pragma_freelist_count f, pragma_page_count p, pragma_page_size s;`,
+	).Scan(&free, &pages, &pageSize); err != nil || free*pageSize < minReclaimBytes || free*2 < pages {
+		return
+	}
+	_, _ = db.ExecContext(ctx, "VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
 }
 
 // lockFile holds an exclusive flock on path so that kode processes opening the

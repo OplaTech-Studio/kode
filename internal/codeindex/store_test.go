@@ -78,7 +78,7 @@ func TestStoreWorktreeIsolationCascadeDeleteAndVectorReuse(t *testing.T) {
 		t.Fatalf("branchHashes = %v, err=%v", branchHashes, err)
 	}
 
-	cachedBranch, ok, err := store.LookupCachedOutline(ctx, wtBranch, "demo.go", "hash_branch")
+	cachedBranch, ok, err := store.LookupCachedOutline(ctx, "demo.go", "hash_branch")
 	if err != nil || !ok || len(cachedBranch.Symbols) != 1 || cachedBranch.Symbols[0].Name != "BranchOnlySymbol" {
 		t.Fatalf("cachedBranch = (%+v, %v, %v)", cachedBranch, ok, err)
 	}
@@ -131,8 +131,7 @@ func TestStoreWorktreeIsolationCascadeDeleteAndVectorReuse(t *testing.T) {
 		t.Fatalf("expected only modified ChangeMe chunk pending embedding, got %+v", pending2)
 	}
 
-	// 3. Deleting demo.go from wtMain cascades cleanly to ast_symbols, ast_chunks, and ast_chunks_fts
-	// while leaving wtBranch intact!
+	// 3. Deleting demo.go from wtMain leaves wtBranch intact.
 	if err := store.ApplySyncBatch(ctx, wtMain, codeindex.SyncBatch{Deleted: []string{"demo.go"}}); err != nil {
 		t.Fatalf("delete demo.go from wtMain: %v", err)
 	}
@@ -140,7 +139,7 @@ func TestStoreWorktreeIsolationCascadeDeleteAndVectorReuse(t *testing.T) {
 	if err != nil || len(afterDel) != 0 {
 		t.Fatalf("expected wtMain empty after delete, got %v (err=%v)", afterDel, err)
 	}
-	_, stillInBranch, err := store.LookupCachedOutline(ctx, wtBranch, "demo.go", "hash_branch")
+	_, stillInBranch, err := store.LookupCachedOutline(ctx, "demo.go", "hash_branch")
 	if err != nil || !stillInBranch {
 		t.Fatalf("deleting from wtMain must not affect wtBranch: ok=%v err=%v", stillInBranch, err)
 	}
