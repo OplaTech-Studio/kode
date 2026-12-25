@@ -147,6 +147,20 @@ func gist(s string) string {
 	}
 }
 
+// said is what an entry says in boardTextCols: its first line, or else the first
+// sentence of that, with a mark that there is more.
+func said(text string) string {
+	first, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	first = oneLine(first)
+	if uniseg.StringWidth(first) <= boardTextCols {
+		return first
+	}
+	if short := gist(first); uniseg.StringWidth(short) < boardTextCols {
+		return short + "…"
+	}
+	return ellipsize(first, boardTextCols)
+}
+
 // label shortens the title of a task to boardTitleCols, at the place where its
 // first part ends when there is one: models put all that is to do into it.
 func label(title string) string {

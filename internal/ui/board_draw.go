@@ -694,10 +694,12 @@ func (f boardFrame) activity(room int) []string {
 	top := max(0, min(at-len(lines)/2, len(log)-len(lines)))
 	midW := 0
 	for i := top; i < min(len(log), top+len(lines)); i++ {
-		midW = max(midW, visibleWidth(f.middle(log[i])))
+		if w := visibleWidth(f.middle(log[i])); w <= maxMiddleCols { // a long one stands out on its own
+			midW = max(midW, w)
+		}
 	}
 	for i := top; i < min(len(log), top+len(lines)); i++ {
-		lines[i-top] = in.logLine(log[i], fromW, min(midW, maxMiddleCols), i == at)
+		lines[i-top] = in.logLine(log[i], fromW, midW, i == at)
 		f.hit(paneLog, i-top+1, 0, f.width, log[i].Key)
 	}
 	if len(log) == 0 {
@@ -710,7 +712,7 @@ func (f boardFrame) activity(room int) []string {
 // words.
 func (f boardFrame) logLine(l BoardEntry, fromW, midW int, chosen bool) string {
 	from, mid := ellipsize(oneLine(l.From), fromW), f.middle(l)
-	text := ellipsize(cmp.Or(oneLine(l.Brief), gist(l.Text)), boardTextCols)
+	text := cmp.Or(ellipsize(oneLine(l.Brief), boardTextCols), said(l.Text))
 	if chosen && f.pane == paneLog {
 		text = f.st.Accent(text)
 	}

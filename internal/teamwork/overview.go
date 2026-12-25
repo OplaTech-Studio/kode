@@ -176,7 +176,14 @@ func (st *state) checks(m milestone, work Progress) Progress {
 func (st *state) aboutMilestone(m milestone) string {
 	lines := []string{strings.ReplaceAll(string(m.State), "_", " ")}
 	if m.Round > 0 {
-		lines[0] += fmt.Sprintf(", after %s", count(m.Round, "repair"))
+		done := m.Round
+		if m.State == MilestoneRepairing {
+			done--
+			lines[0] += fmt.Sprintf(", round %d", m.Round)
+		}
+		if done > 0 {
+			lines[0] += fmt.Sprintf(", after %s", count(done, "repair"))
+		}
 	}
 	if m.Reason != "" {
 		lines = append(lines, m.Reason)
@@ -319,12 +326,16 @@ func (g gate) what() string {
 // briefly names what a command proves: the requirements when it is theirs.
 func (st *state) briefly(e evidence) string {
 	var ids []string
+	about := ""
 	for _, r := range st.spec().Requirements {
 		if r.Command == e.Command {
-			ids = append(ids, r.ID)
+			ids, about = append(ids, r.ID), " "+shorten(r.Text, 48)
 		}
 	}
-	out := cmp.Or(strings.Join(ids, ", "), shorten(e.Command, 48))
+	if len(ids) > 1 {
+		about = ""
+	}
+	out := cmp.Or(strings.Join(ids, ", ")+about, shorten(e.Command, 48))
 	if e.ExitCode != 0 {
 		out += " · " + e.outcome()
 	}

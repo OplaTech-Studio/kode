@@ -687,6 +687,15 @@ func TestShortenedTexts(t *testing.T) {
 		}
 	}
 	for in, want := range map[string]string{
+		"Attempt 0 waits 0s. Is that meant?": "Attempt 0 waits 0s. Is that meant?", "It adds\nfloats.": "It adds",
+		"Edits (task 3) has started. Reading the tools, the paths and the hooks of the package": "Edits (task 3) has started…",
+		"one sentence that goes on and on for longer than there is room on the board":           "one sentence that goes on and on for longer than there is r…",
+	} {
+		if got := said(in); got != want {
+			t.Errorf("said(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{
 		"Build a web app. It has: 1. Lists": "Build a web app", "Look at v. 2 of the file. Then stop": "Look at v. 2 of the file",
 		"see e.g. Go for it": "see e.g. Go for it", "a line\nand more": "a line", "": "", "It needs 1. Something else": "It needs 1. Something else",
 	} {
