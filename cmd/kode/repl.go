@@ -108,7 +108,7 @@ func (r *repl) run(ctx context.Context) error {
 			r.renderer.BlankLine()
 			continue
 		}
-		res, err := r.loopCmd.dispatch(ctx, r.router, trimmed)
+		res, err := r.loopCmd.dispatch(ctx, r.router.Load(), trimmed)
 		switch {
 		case !res.Handled:
 			r.sendMessage(ctx, line)

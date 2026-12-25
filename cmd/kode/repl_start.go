@@ -48,7 +48,7 @@ type repl struct {
 	loopCmd   *promptLoop
 	rewind    *rewindUI
 	suggest   *suggester
-	router    *slash.Router // nil until every part it needs is there
+	router    atomic.Pointer[slash.Router] // nil until every part it needs is there, and keys are read before that
 
 	mover          *mover
 	ctxWarn        *contextWarning
@@ -144,7 +144,7 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		Status:      func() (string, ui.Tone) { return "? for shortcuts", view().tone },
 		Footer:      func() (string, ui.Tone, string) { v := view(); return v.label, v.tone, instance.footerDetail() },
 		Placeholder: func() string { return view().placeholder },
-		Commands:    func() []ui.SlashItem { return slashMenu(r.router) },
+		Commands:    func() []ui.SlashItem { return slashMenu(r.router.Load()) },
 		OnLeave:     leave,
 	})
 }
@@ -364,7 +364,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	if err := instance.fireSessionStart(ctx, r.session, startSource); err != nil {
 		return err
 	}
-	r.router = r.newRouter()
+	r.router.Store(r.newRouter())
 	r.opts.Background.opened(r)
 	if r.tty.IsTerminal() {
 		go instance.countWaiting(ctx)
@@ -460,8 +460,8 @@ func (r *repl) setUpAgain(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if completed && r.router != nil {
-		r.router.SetConfig(r.app.Config)
+	if router := r.router.Load(); completed && router != nil {
+		router.SetConfig(r.app.Config)
 	}
 	return setupOutcome(summary, notes, completed), nil
 }
