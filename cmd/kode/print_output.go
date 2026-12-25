@@ -849,7 +849,7 @@ func runStructuredOneShotPrint(
 		}
 	}
 
-	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, sess, memberSaves)
+	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, sess)
 	endTurn := activeSess.beginTurn(instance, sess, false)
 	outcome, runErr := in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()

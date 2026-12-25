@@ -137,8 +137,8 @@ func (s *activeSession) saveBestEffort(parentCtx context.Context, a *app, sess *
 // whileWorking is a hook for BeforeStep that saves the session in the middle of a
 // turn: one in auto mode may last the night, and kode may be killed in it. A save
 // writes only what is new.
-func (s *activeSession) whileWorking(ctx context.Context, a *app, sess *agent.Session, every time.Duration) func() bool {
-	save := nowAndThen(every, func(*agent.Member) { s.saveBestEffort(ctx, a, sess) })
+func (s *activeSession) whileWorking(ctx context.Context, a *app, sess *agent.Session) func() bool {
+	save := nowAndThen(a.saveEvery, func(*agent.Member) { s.saveBestEffort(ctx, a, sess) })
 	return func() bool { save(nil); return false }
 }
 

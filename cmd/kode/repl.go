@@ -516,7 +516,7 @@ func executeInteractiveChatTurn(
 			return texts
 		}
 	}
-	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, session, memberSaves)
+	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, session)
 	endTurn := activeSess.beginTurn(instance, session, prompt == "")
 	instance.Authorizer.UserSaid(ui.TypedText(prompt))
 	outcome, err := instance.runTurn(turnCtx, loop, prompt, images, hooks)

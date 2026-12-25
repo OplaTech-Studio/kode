@@ -255,3 +255,32 @@ func TestMailIsUnreadUntilTheSessionIsSaved(t *testing.T) {
 	}
 	end()
 }
+
+// An ordinary session was saved at the end of a turn only. One in auto mode may
+// last the night, and kode may be killed in it.
+func TestASessionIsSavedInTheMiddleOfATurn(t *testing.T) {
+	t.Parallel()
+	for every, want := range map[time.Duration]int{time.Nanosecond: 3, time.Hour: 0} {
+		var steps, saved atomic.Int32
+		var r *swarmRig
+		r = newSwarmRig(t, "classic", func(string, string) (calls, text string) {
+			if steps.Add(1) == 1 {
+				return toolCallJSON(0, "glob", map[string]any{"pattern": "*.go"}), ""
+			}
+			r.query(func(db *sql.DB) error { // what the next process would find
+				var n int
+				err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM session_messages").Scan(&n)
+				saved.Store(int32(n))
+				return err
+			})
+			return "", "all looked at"
+		})
+		send, out, end := openSession(t, cliOptions{CWD: r.dir, HomeDir: r.home, SaveEvery: every})
+		send("look around\r")
+		waitForPlain(t, out, "all looked at")
+		if n := int(saved.Load()); n != want {
+			t.Errorf("saved every %s, %d messages of the turn are there before its last step, want %d", every, n, want)
+		}
+		end()
+	}
+}

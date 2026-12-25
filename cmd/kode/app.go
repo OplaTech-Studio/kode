@@ -114,7 +114,9 @@ type cliOptions struct {
 	// for tests; nil starts it.
 	LaunchSession func(ctx context.Context, row fleet.Session) error
 	GitWritePaths []string // see config.WorkspacePaths
-	after         *afterwards
+	// SaveEvery replaces memberSaves for the session itself, for tests.
+	SaveEvery time.Duration
+	after     *afterwards
 }
 
 // app owns the hand-wired dependencies for a CLI invocation.
@@ -199,8 +201,9 @@ type app struct {
 	marked         string // see markOpen
 	unmark         func()
 	agentsWaiting  atomic.Int32
-	// handOver is agent.TurnHooks.BeforeStep of a session on a terminal.
-	handOver func() bool
+	// handOver ends a turn of a session on a terminal between two steps.
+	handOver  func() bool
+	saveEvery time.Duration // see memberSaves
 }
 
 func newApp(opts cliOptions) (*app, error) {
@@ -308,6 +311,8 @@ func newApp(opts cliOptions) (*app, error) {
 		disallowed = append(slices.Clone(disallowed), "ask_user") // nobody is there to answer
 	}
 	return &app{
+		saveEvery: cmp.Or(opts.SaveEvery, memberSaves),
+
 		Config:            cfg,
 		Workspace:         ws,
 		WorkspaceRoot:     wsRoot,

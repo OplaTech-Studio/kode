@@ -36,7 +36,9 @@ func (a *app) runTurn(ctx context.Context, loop *agent.Loop, prompt string, imag
 	if a.background != nil {
 		return a.background.runTurn(ctx, loop, prompt, images, hooks)
 	}
-	hooks.BeforeStep = a.handOver
+	if save := hooks.BeforeStep; a.handOver != nil {
+		hooks.BeforeStep = func() bool { return save != nil && save() || a.handOver() }
+	}
 	return loop.RunTurnWithImages(ctx, prompt, images, hooks)
 }
 

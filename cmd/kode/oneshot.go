@@ -65,7 +65,7 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 		return errors.Join(stream.WriteText(text), stream.Finish())
 	}
 	hooks.OnStepComplete = func(int, bool) error { return writeStep() }
-	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, sess, memberSaves)
+	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, sess)
 	resolvedPrompt, err := in.expand(ctx, instance, status, activity)
 	if err != nil {
 		return err
