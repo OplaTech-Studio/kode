@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -40,7 +41,11 @@ func (c *pageCall) call(method string, params map[string]any, out any) error {
 
 // callOn is call for the session of target.
 func (c *pageCall) callOn(target elementTarget, method string, params map[string]any, out any) error {
-	return c.cdp.Call(c.work, target.session, method, params, out)
+	err := c.cdp.Call(c.work, target.session, method, params, out)
+	if err != nil && strings.Contains(err.Error(), "given backend") { // no node found for it
+		return errGone
+	}
+	return err
 }
 
 // onPage runs one tool call against the open page once the page's address was

@@ -362,7 +362,7 @@ func decodeStrictArgs[T any](raw json.RawMessage, toolName string) (T, *tools.Ca
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&parsed); err != nil {
 		return parsed, &tools.CallOutput{
-			Content: "invalid " + toolName + " arguments: input JSON failed schema validation",
+			Content: "invalid " + toolName + " arguments: " + ui.ClipOneLine(strings.TrimPrefix(err.Error(), "json: "), 160),
 			Summary: "invalid arguments",
 			IsError: true,
 		}
