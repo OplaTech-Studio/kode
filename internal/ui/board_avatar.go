@@ -37,6 +37,7 @@ const (
 	moodThinks mood = "thinking"
 	moodTypes  mood = "typing"
 	moodSleeps mood = "sleeping"
+	moodStuck  mood = "stuck"
 	moodFailed mood = "error"
 	moodIdle   mood = "idle"
 )

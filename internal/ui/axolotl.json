@@ -225,6 +225,14 @@
         "..PPPPPP..",
         "..P.PP.P.."
       ],
+      "stuck": [
+        "Y..DDDD..Y",
+        ".YDPPPPDY.",
+        "YYPEPPEPYY",
+        ".CPPPPPPC.",
+        "..PPPPPP..",
+        "..P.PP.P.."
+      ],
       "sleeping": [
         "G..DDDD..Y",
         ".GDPPPPDG.",

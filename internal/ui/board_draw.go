@@ -580,13 +580,27 @@ func (f boardFrame) namesLine(title string, members []BoardMember, from, to, y i
 
 // state is what a member is at, in a word or as what it does now.
 func (f boardFrame) state(m BoardMember) string {
-	if m.State != "" {
+	switch {
+	case f.standing(m) == isBlocked:
+		return isBlocked.String()
+	case m.State != "":
 		return m.State
 	}
 	if doing := f.doing(m.Name); doing != "" {
 		return doing
 	}
 	return "working"
+}
+
+// tinted has a state stand out that keeps a member from its work.
+func (f boardFrame) tinted(m BoardMember, state string) string {
+	switch f.standing(m) {
+	case hasFailed:
+		return f.st.DiffDel(state)
+	case isBlocked:
+		return f.st.Warn(state)
+	}
+	return state
 }
 
 func (f boardFrame) usage(m BoardMember) string {
@@ -606,6 +620,9 @@ func (f boardFrame) mood(m BoardMember) mood {
 	case "failed":
 		return moodFailed
 	case "idle":
+		if f.standing(m) == isBlocked {
+			return moodStuck
+		}
 		return moodSleeps
 	}
 	return moodIdle
@@ -658,7 +675,7 @@ func (f boardFrame) cards(members []BoardMember, gap bool, room int) []string {
 			if start+i == f.at(paneTeam) && f.pane == paneTeam {
 				name = f.st.Accent("› ") + agentName(f.st, m.Look, ellipsize(oneLine(m.Name), textW-2))
 			}
-			text := []string{name, "  " + ellipsize(f.state(m), textW-2), "  " + f.st.Dim(ellipsize(f.usage(m), textW-2))}
+			text := []string{name, "  " + f.tinted(m, ellipsize(f.state(m), textW-2)), "  " + f.st.Dim(ellipsize(f.usage(m), textW-2))}
 			for len(lines) < len(art) {
 				lines = append(lines, "  ")
 			}

@@ -614,7 +614,7 @@ func TestEveryAgentHasAnAxolotlOfItsOwn(t *testing.T) {
 		seen[strings.Join(art, "\n")] = l
 	}
 	moods := map[string]mood{}
-	for _, m := range []mood{moodThinks, moodTypes, moodSleeps, moodFailed} {
+	for _, m := range []mood{moodThinks, moodTypes, moodSleeps, moodStuck, moodFailed} {
 		art := strings.Join(avatar(st, 0, m, clockAt(0)), "\n")
 		if other, dup := moods[art]; dup {
 			t.Errorf("%s looks like %s", m, other)
@@ -672,6 +672,25 @@ func TestTheBoardIsShortAndTheRestIsRead(t *testing.T) {
 	}
 	r.typeKeys(t, " ")
 	r.waitText(t, "the last requirement")
+}
+
+// Who waits for somebody does not sleep.
+func TestAMemberWithABlockedTaskLooksStuck(t *testing.T) {
+	t.Parallel()
+	st := NewStyles(false)
+	b := &teamBoard{data: teamData(), loaded: true}
+	b.data.Team = append(b.data.Team, BoardMember{Name: "cy", Look: 2, State: "idle"})
+	out := b.text(st, quietActivity(), clockAt(0), 140, 60)
+	if !strings.Contains(out, st.Warn("blocked")) || strings.Count(out, "idle") != 1 {
+		t.Errorf("bo waits for a key and cy for work:\n%s", sgr.ReplaceAllString(out, ""))
+	}
+	for name, look := range map[string]int{"stuck": 1, "sleeping": 2} {
+		for _, row := range avatar(st, look, mood(name), clockAt(0)) {
+			if !strings.Contains(out, row) {
+				t.Errorf("look %d is not %s", look, name)
+			}
+		}
+	}
 }
 
 func TestShortenedTexts(t *testing.T) {
