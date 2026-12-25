@@ -616,6 +616,28 @@ The goal: ` + goal + `
 ` + teamwork.SpecTemplate(goal)
 }
 
+// notInWorktrees finds the requirements whose command starts a program of this
+// checkout that git ignores, such as .venv/bin/python: the commands run in
+// worktrees, which do not have it, so each of them would fail at the end.
+func (t *teamworkUI) notInWorktrees(spec teamwork.Spec) error {
+	var out teamwork.Problems
+	for _, r := range spec.Requirements {
+		words := strings.Fields(r.Command)
+		i := slices.IndexFunc(words, func(w string) bool { return !strings.Contains(w, "=") })
+		if i < 0 || !strings.Contains(words[i], "/") || !filepath.IsLocal(words[i]) {
+			continue
+		}
+		if _, err := t.app.runGit(t.ctx, "check-ignore", "-q", "--", words[i]); err == nil {
+			out = append(out, fmt.Sprintf("the command of %s starts %s, which git ignores, so the worktrees in which the commands run do not have it. Write its full path: %s",
+				r.ID, words[i], filepath.Join(t.app.Workspace.WorktreeRoot, words[i])))
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // reviewSpec takes a submitted plan that is a specification, once /teamwork has
 // asked for one. ok is false for any other plan, such as that of a user who has
 // turned to something else.
@@ -630,6 +652,9 @@ func (t *teamworkUI) reviewSpec(name, text string, ask func(approving string) (a
 		return dec, false, nil
 	}
 	spec, err := teamwork.ParseSpec(text)
+	if err == nil {
+		err = t.notInWorktrees(spec)
+	}
 	if problems, unfit := errors.AsType[teamwork.Problems](err); unfit {
 		// The user is asked only about a specification that can be run.
 		return artifact.Decision{Outcome: artifact.OutcomeChangesRequested, Reason: "kode cannot run this specification yet:\n" + problems.Error()}, true, nil
