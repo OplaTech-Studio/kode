@@ -187,6 +187,12 @@ func collectAllowedReadPaths(dir string, canonDenies []string, roDirs, roFiles *
 		if evalErr != nil {
 			continue
 		}
+		if ent.Type()&os.ModeSymlink != 0 && resolved == full {
+			// It leads to nothing that has a name: nowhere, or to a pipe, as
+			// /dev/stderr does under kode. Landlock takes no rule for a pipe and
+			// then refuses all of them, and it does not restrict pipes anyway.
+			continue
+		}
 		if slices.Contains(canonDenies, resolved) {
 			continue
 		}
