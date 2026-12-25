@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -27,6 +28,10 @@ type agentPanel struct {
 	sel  string        // what it highlights, "" for kode itself
 	view string        // whose conversation is shown, "" for kode's
 	done chan struct{} // ends the goroutine that keeps both up to date
+
+	ctx    context.Context // of the session
+	boards TeamBoards
+	board  *teamBoard // while the board is open, also behind a member opened from it
 }
 
 // SetAgentControl gives the input box the running sub-agents: tell sends one a
@@ -41,7 +46,13 @@ func (e *Editor) agentRowsLocked() []agentRow {
 	if e.agents.tell == nil || e.activity == nil || !e.screen.Active() {
 		return nil
 	}
-	return e.activity.agentRows()
+	rows := e.activity.agentRows()
+	if brief := e.agents.boards.Brief; brief != nil {
+		if status := brief(); status != "" {
+			rows = slices.Insert(rows, 0, agentRow{name: boardView, title: "board", status: status})
+		}
+	}
+	return rows
 }
 
 // showAgentsLocked draws the list and the conversation the panel is at, and
@@ -49,14 +60,18 @@ func (e *Editor) agentRowsLocked() []agentRow {
 func (e *Editor) showAgentsLocked() {
 	p := &e.agents
 	text := ""
-	if p.view != "" {
-		text = e.activity.runText(p.view)
+	if p.view != "" && p.view != boardView {
+		if text = e.activity.runText(p.view); text == "" && p.board != nil {
+			p.view = boardView // where the user opened it from
+		}
 	}
-	if text == "" {
-		p.view = ""
-		e.screen.closePage()
-	} else {
+	switch {
+	case text != "":
 		e.screen.showPage(text)
+	case p.view != boardView: // showViewLocked draws the board, in what the box leaves
+		p.view = ""
+		e.closeBoardLocked()
+		e.screen.closePage()
 	}
 	e.redrawActiveLocked()
 	open := p.list || p.view != ""
@@ -105,6 +120,9 @@ func (s *editSession) agentKeyLocked(ev inputEvent) bool {
 	if s.transient || s.search != nil || s.showKeys {
 		return false
 	}
+	if ev.kind == keyEnter && s.openBoardCommandLocked() {
+		return true
+	}
 	if p.view != "" && s.forKodeLocked(ev) {
 		// What it does shows in kode's conversation.
 		p.view = ""
@@ -114,10 +132,23 @@ func (s *editSession) agentKeyLocked(ev inputEvent) bool {
 	if s.menuOpen() {
 		return false
 	}
+	if p.list {
+		return s.agentListKeyLocked(ev)
+	}
+	if !s.agentPageKeyLocked(ev) {
+		return false
+	}
+	s.editor.showAgentsLocked()
+	return true
+}
+
+// agentPageKeyLocked handles the keys while the list is closed: those that open
+// it, and those of the page that is shown.
+func (s *editSession) agentPageKeyLocked(ev inputEvent) bool {
+	p := &s.editor.agents
 	empty := len(s.clusters) == 0 && !s.bash && s.taken.seq == 0
 	switch {
-	case p.list:
-		return s.agentListKeyLocked(ev)
+	case p.view == boardView && s.boardKeyLocked(ev, empty):
 	case ev.kind == keyLeft && empty && p.view == "" && s.editor.onLeave != nil:
 		s.notice = s.editor.onLeave()
 		s.redrawLocked(true)
@@ -132,13 +163,16 @@ func (s *editSession) agentKeyLocked(ev inputEvent) bool {
 			p.sel = rows[max(0, slices.IndexFunc(rows, func(r agentRow) bool { return r.running }))].name
 		}
 	case ev.kind == keyEscape && p.view != "" && !s.bash:
+		if p.board != nil && p.view != boardView {
+			p.view = boardView
+			break
+		}
 		p.view = ""
-	case ev.kind == keyEnter && p.view != "" && s.taken.seq == 0 && !s.blankLocked() && !s.continuesLocked():
+	case ev.kind == keyEnter && p.view != "" && p.view != boardView && s.taken.seq == 0 && !s.blankLocked() && !s.continuesLocked():
 		s.tellAgentLocked()
 	default:
 		return false
 	}
-	s.editor.showAgentsLocked()
 	return true
 }
 
@@ -165,9 +199,11 @@ func (s *editSession) agentListKeyLocked(ev inputEvent) bool {
 		p.sel = rows[at-1].name
 	case ev.kind == keyDown:
 		p.sel = rows[min(at+1, len(rows)-1)].name
+	case ev.kind == keyEnter && p.sel == boardView:
+		s.editor.openBoardLocked("")
 	case ev.kind == keyEnter:
 		p.list, p.view = false, p.sel
-	case ev.kind == keyText && ev.text == "x" && at >= 0:
+	case ev.kind == keyText && ev.text == "x" && at >= 0 && p.sel != boardView:
 		if !p.stop(p.sel) {
 			s.notice = p.sel + " has ended already"
 		}
@@ -205,17 +241,25 @@ func (s *editSession) agentHint(mode string) string {
 	rows := s.editor.agentRowsLocked()
 	view := s.editor.agents.view
 	running := slices.ContainsFunc(rows, func(r agentRow) bool { return r.running && (view == "" || r.name == view) })
+	back, waits := "esc back to kode", ", which waits for you"
+	if s.editor.agents.board != nil {
+		back, waits = "esc back to the board", ""
+	}
 	switch {
+	case view == boardView:
+		return s.boardHint(s.lastCols - 1)
+	case view == "" && len(rows) > 0 && rows[0].name == boardView:
+		return "↓ for the team · " + mode
 	case view == "" && running:
 		return "↓ for sub-agents · " + mode
 	case view == "":
 		return mode
 	case !running:
-		return "esc back to kode · " + view + " has ended"
+		return back + " · " + view + " has ended"
 	case !s.background:
-		return "esc back to kode, which waits for you · enter sends to " + view
+		return back + waits + " · enter sends to " + view
 	}
-	return "esc back to kode · enter sends to " + view + " · ↓ for the others"
+	return back + " · enter sends to " + view + " · ↓ for the others"
 }
 
 // agentLinesLocked draws the list: kode itself, then its sub-agents.

@@ -141,10 +141,12 @@ var FullscreenHelpKeys = []HelpKey{
 
 // helpKeys are the keys "?" lists: HelpKeys, plus the scrolling keys in fullscreen.
 func (e *Editor) helpKeys() []HelpKey {
-	if e.view != nil {
+	switch {
+	case e.view != nil:
 		return AgentViewKeys
-	}
-	if e.screen.Active() {
+	case e.agents.view == boardView:
+		return BoardKeys
+	case e.screen.Active():
 		return slices.Concat(HelpKeys, FullscreenHelpKeys)
 	}
 	return HelpKeys
@@ -2505,10 +2507,7 @@ func (s *editSession) redrawLocked(showMenu bool) {
 	if s.showKeys && !s.done {
 		keyLines = strings.Split(FormatKeyList(s.editor.helpKeys(), width), "\n")
 	}
-	var petRows []string
-	if pet := s.editor.pet; pet != nil && !s.done && !s.transient && !s.background && cols >= petMinCols {
-		petRows = pet.visibleRows()
-	}
+	petRows := s.petRowsLocked(cols)
 	const box = 3
 	if len(keyLines) > 0 && termRows > 0 {
 		if len(petRows)+box+len(keyLines) > termRows {
@@ -2787,7 +2786,7 @@ func (s *editSession) footerLine(left string, width int) string {
 		rightText += " · " + detail
 	}
 	lw, rw := uniseg.StringWidth(left), uniseg.StringWidth(rightText)
-	if left != "" && s.editor.screen.Active() && s.editor.view == nil {
+	if left != "" && s.editor.screen.Active() && s.editor.view == nil && s.editor.agents.view != boardView {
 		// Fullscreen owns scrolling; say how when there is room.
 		if more := left + " · pgup to scroll"; uniseg.StringWidth(more)+rw+2 <= width {
 			left, lw = more, uniseg.StringWidth(more)

@@ -32,13 +32,13 @@ func TestASessionIsAtWorkWhileItsTeamIs(t *testing.T) {
 	writePricedProviderConfig(t, r.home, srv.URL)
 
 	id := r.start("/swarm look at this")
-	row := r.wait(id, "at work for its team", func(row fleet.Session) bool { return strings.Contains(row.Summary, "at work: team 2/2") })
+	row := r.wait(id, "at work for its team", func(row fleet.Session) bool { return strings.Contains(row.Summary, "swarm 0/2 · ") })
 	if row.State != fleet.Working || row.InTurn {
 		t.Errorf("the session is %s, in a turn: %v", row.State, row.InTurn)
 	}
 	close(members)
 	row = r.waitState(id, fleet.Completed)
-	if model.wait(t, "lead", 3); strings.Contains(row.Summary, "at work") {
+	if model.wait(t, "lead", 3); strings.Contains(row.Summary, "swarm") {
 		t.Errorf("its team has nothing to do, and it says %q", row.Summary)
 	}
 }
@@ -53,7 +53,7 @@ func TestARunThatIsBlockedNeedsTheUser(t *testing.T) {
 		t.Errorf("without a run: %+v", got)
 	}
 	tw.run = &teamworkRun{id: "tw-1", passed: " 1/3"}
-	if got := b.beside(done); got.State != fleet.Working || got.Summary != "at work: teamwork 1/3" {
+	if got := b.beside(done); got.State != fleet.Working || got.Summary != "teamwork 1/3" {
 		t.Errorf("while a run works: %+v", got)
 	}
 	tw.run, tw.blocked = nil, "milestone M1 has 1 problem left"

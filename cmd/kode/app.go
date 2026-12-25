@@ -155,10 +155,13 @@ type app struct {
 	loopStatus   atomic.Pointer[string]     // the running /loop; nil without one
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()
-	SubdirRules   *memory.SubdirTracker
-	PinnedMemory  *memory.PinnedStore
-	Sessions      *memory.SessionStore
-	MemoryGraph   *sqlitegraph.Graph
+	// openBoard shows the board of a kind over the conversation, and reports
+	// false when the display cannot; nil without a terminal.
+	openBoard    func(ctx context.Context, kind string) (shown bool, err error)
+	SubdirRules  *memory.SubdirTracker
+	PinnedMemory *memory.PinnedStore
+	Sessions     *memory.SessionStore
+	MemoryGraph  *sqlitegraph.Graph
 	// Artifacts keeps the plans and documents the agent writes for the user.
 	Artifacts      *artifact.Store
 	Browser        *browser.Manager

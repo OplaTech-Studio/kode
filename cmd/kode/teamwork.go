@@ -23,7 +23,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const teamworkUsage = "usage: /teamwork <goal> · status · pause · resume · raise usd=<amount> tokens=<n> minutes=<n> rounds=<n> · accept <reason> · revise <what> · cancel [reason]; the id of a run after the verb means that one and not the newest"
+const teamworkUsage = "usage: /teamwork <goal> · board · status · pause · resume · raise usd=<amount> tokens=<n> minutes=<n> rounds=<n> · accept <reason> · revise <what> · cancel [reason]; the id of a run after the verb means that one and not the newest"
 
 // howItAsks tells how to be asked less.
 const howItAsks = "Its agents ask you what the mode that you choose now makes them ask, whatever mode the session is in later; in auto mode that is only what the OS sandbox does not contain"
@@ -427,6 +427,15 @@ func (t *teamworkUI) command(ctx context.Context, args string) (slash.Result, er
 	// "/teamwork pause the billing job" is a goal; of the verbs only some take
 	// more words than the id of a run.
 	bare := rest == "" || strings.HasPrefix(rest, "tw-") && !strings.Contains(rest, " ")
+	if verb == "board" && rest == "" {
+		return t.app.showBoard(ctx, teamworkBoardKind, func() (string, error) {
+			st, err := t.latest(ctx)
+			if err != nil {
+				return "", err
+			}
+			return t.statusText(st), nil
+		})
+	}
 	if act == nil && verb != "revise" || !bare && slices.Contains([]string{"pause", "resume", "status"}, verb) {
 		return t.start(ctx, args)
 	}

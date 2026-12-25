@@ -687,6 +687,8 @@ func (b *bgSession) beside(r fleet.Report) fleet.Report {
 	}
 	if why := b.repl.app.teamwork().blockedBy(); why != "" {
 		r.State, r.Waiting, r.Summary = fleet.NeedsInput, fleet.WaitLimit, b.line("teamwork: "+why)
+	} else if team := b.repl.app.teamDoes(); team != "" {
+		r.State, r.Summary = fleet.Working, b.line(team)
 	} else if tasks, commands := b.repl.app.atWork(); len(tasks)+len(commands) > 0 {
 		r.State, r.Summary = fleet.Working, b.line("at work: "+strings.Join(append(tasks, commands...), ", "))
 	}
@@ -966,6 +968,12 @@ func (a *app) staysHere() []string {
 // atWork lists the sub-agents and the shell commands that go on beside the
 // conversation, each beginning with its id.
 func (a *app) atWork() (tasks, commands []string) {
+	tasks, commands = a.besideTurn()
+	return append(tasks, a.teamsAtWork(false)...), commands
+}
+
+// besideTurn is what atWork has but for the teams.
+func (a *app) besideTurn() (tasks, commands []string) {
 	if a.Subagents != nil {
 		for _, t := range a.Subagents.BackgroundTasks() {
 			if t.Running {
@@ -980,5 +988,5 @@ func (a *app) atWork() (tasks, commands []string) {
 			}
 		}
 	}
-	return append(tasks, a.teamsAtWork(false)...), commands
+	return tasks, commands
 }

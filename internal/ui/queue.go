@@ -277,6 +277,8 @@ func (s *editSession) placeholderText() string {
 		return s.editor.view.placeholder()
 	case s.bash:
 		return bashPlaceholder
+	case s.editor.agents.view == boardView:
+		return "Message " + s.editor.agents.board.to()
 	case s.editor.agents.view != "":
 		return "Message " + s.editor.agents.view
 	case s.background && slices.ContainsFunc(s.editor.queue, func(q queuedLine) bool { return !q.eof }):

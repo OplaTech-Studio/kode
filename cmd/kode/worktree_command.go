@@ -175,12 +175,27 @@ func (a *app) worktreesWithWork(ctx context.Context) ([]workedWorktree, error) {
 				out[i].busy = t.Name
 			}
 		}
+		if team := a.teamIn(wt.name); team != "" {
+			out[i].busy = team
+		}
 		release, err := config.TryLockDir(wt.dir)
 		if out[i].locked = errors.Is(err, config.ErrLocked); err == nil {
 			release()
 		}
 	}
 	return out, nil
+}
+
+// teamIn names the team of this session that works in the worktree called name,
+// if one does.
+func (a *app) teamIn(name string) string {
+	if crew := a.swarm().Crew(); crew != nil && !crew.Ended() && strings.HasPrefix(name, "team-"+crew.Run().ID+"-") {
+		return "the team of this session (/swarm stop ends it)"
+	}
+	if run := a.teamwork().at(); run != nil && strings.HasPrefix(name, run.id+"-") {
+		return "the teamwork run of this session (/teamwork pause stops it)"
+	}
+	return ""
 }
 
 // workIn finds out what wt holds. Its branch was made at the first commit of

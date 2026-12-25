@@ -442,7 +442,10 @@ func (t *attacher) attach(ctx context.Context, s *supervisor, id string) (said s
 	case err != nil:
 		return "", err
 	case said == "":
-		said = row.Name + " goes on in the background"
+		said = "back from " + row.Name
+		if now, err := s.store.Find(ctx, row.ID); err == nil && (now.State == fleet.Working || now.State == fleet.Queued) {
+			said = row.Name + " goes on in the background"
+		}
 	}
 	return said, nil
 }

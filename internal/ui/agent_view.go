@@ -373,21 +373,28 @@ func answerFrom(q AskQuestion, text string) AskAnswer {
 	return a
 }
 
+// viewShown reports whether a view with a list of its own has the keys that
+// scroll.
 func (e *Editor) viewShown() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.view != nil
+	return e.view != nil || e.agents.view == boardView && !e.agents.list
 }
 
 // showViewLocked draws the list over the box, which has just been drawn in rows
 // rows.
 func (s *editSession) showViewLocked(rows int) {
 	e := s.editor
-	if e.view == nil || s.transient || rows == 0 {
+	if s.transient || rows == 0 || e.view == nil && e.agents.view != boardView {
 		return
 	}
 	cols, height, _ := e.tty.Size()
-	e.screen.showPage(e.view.text(e.styles, max(20, cols), max(4, height-rows)))
+	cols, height = max(20, cols), max(4, height-rows)
+	if e.view != nil {
+		e.screen.showPage(e.view.text(e.styles, cols, height))
+		return
+	}
+	e.screen.showPage(e.agents.board.text(e.styles, e.activity.agentRows(), s.background, e.now(), cols, height))
 }
 
 // keyLocked handles the keys of the view and reports whether ev was one. The
@@ -531,7 +538,7 @@ func (v *agentView) hintLocked(s *editSession) string {
 	row, ok := v.selected()
 	switch {
 	case v.notice != "":
-		return oneLine(v.notice)
+		return ellipsize(oneLine(v.notice), max(20, s.lastCols-1))
 	case v.err != nil:
 		return "the list is not up to date: " + oneLine(v.err.Error())
 	case v.renaming != "":

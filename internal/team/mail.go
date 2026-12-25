@@ -52,13 +52,22 @@ func (s *Store) Send(ctx context.Context, run Run, m Message) error {
 
 // Unread returns the messages to an agent that it has not read, oldest first.
 func (s *Store) Unread(ctx context.Context, runID, to string) ([]Message, error) {
-	return query(ctx, s, func(rows *sql.Rows) (m Message, err error) {
-		var at int64
-		err = rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Body, &m.Key, &at)
-		m.At = time.UnixMilli(at)
-		return m, err
-	}, `SELECT id, sender, recipient, kind, body, dedupe_key, created_at FROM team_messages
+	return query(ctx, s, scanMessage, `SELECT id, sender, recipient, kind, body, dedupe_key, created_at FROM team_messages
 		WHERE run_id = ? AND recipient = ? AND delivered_at IS NULL ORDER BY id`, runID, to)
+}
+
+// Messages returns the latest messages of a run, whoever they are to, the newest
+// last.
+func (s *Store) Messages(ctx context.Context, runID string, limit int) ([]Message, error) {
+	return query(ctx, s, scanMessage, `SELECT id, sender, recipient, kind, body, dedupe_key, created_at FROM
+		(SELECT * FROM team_messages WHERE run_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id`, runID, limit)
+}
+
+func scanMessage(rows *sql.Rows) (m Message, err error) {
+	var at int64
+	err = rows.Scan(&m.ID, &m.From, &m.To, &m.Kind, &m.Body, &m.Key, &at)
+	m.At = time.UnixMilli(at)
+	return m, err
 }
 
 // MarkRead records that the recipient's saved conversation has every message to

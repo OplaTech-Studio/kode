@@ -163,6 +163,7 @@ type Message struct {
 
 // Event is a line of the log of a run.
 type Event struct {
+	ID     int64
 	At     time.Time
 	Kind   string
 	Agent  string

@@ -412,6 +412,16 @@ func (p *Pet) visibleRows() []string {
 	return p.frames[p.shownFrame()]
 }
 
+// petRowsLocked is the pet over the input box, nil while it does not show: kode's
+// axolotl is on the board already, and works beside the spinner during a turn.
+func (s *editSession) petRowsLocked(cols int) []string {
+	pet := s.editor.pet
+	if pet == nil || s.done || s.transient || s.background || cols < petMinCols || s.editor.agents.view == boardView {
+		return nil
+	}
+	return pet.visibleRows()
+}
+
 func (p *Pet) setScreen(s *Screen) {
 	p.mu.Lock()
 	p.screen = s

@@ -21,7 +21,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const swarmUsage = "usage: /swarm [members=<n>] [usd=<amount>] [minutes=<n>] <goal> · /swarm status · /swarm stop [member] · /swarm resume"
+const swarmUsage = "usage: /swarm [members=<n>] [usd=<amount>] [minutes=<n>] <goal> · /swarm board · /swarm status · /swarm stop [member] · /swarm resume"
 
 // swarm is /swarm: a team whose lead is this session. The members work beside
 // it; what they write to the lead wakes the session when it waits for the user.
@@ -37,6 +37,7 @@ type swarm struct {
 
 	mu   sync.Mutex
 	crew *team.Crew // nil without a team
+	done string     // how many of its tasks are, such as "2/3"
 	host *teamHost
 	end  func()
 	// seen is the last message that the conversation of the lead has, and read
@@ -119,7 +120,7 @@ func (s *swarm) leave() {
 	}
 	s.mu.Lock()
 	end := s.end
-	s.crew, s.host, s.end, s.seen, s.read = nil, nil, nil, 0, 0
+	s.crew, s.host, s.end, s.done, s.seen, s.read = nil, nil, nil, "", 0, 0
 	s.mu.Unlock()
 	if end != nil {
 		end()
@@ -168,6 +169,10 @@ func (s *swarm) showBoard(ctx context.Context, crew *team.Crew) {
 		if err != nil {
 			continue
 		}
+		over := slices.DeleteFunc(slices.Clone(tasks), func(t team.Task) bool { return !t.State.Over() })
+		s.mu.Lock()
+		s.done = fmt.Sprintf("%d/%d", len(over), len(tasks))
+		s.mu.Unlock()
 		s.app.activity.SetBoard(boardItems(tasks), crew.Working() > 0)
 		if s.app.footerChanged != nil {
 			s.app.footerChanged()
@@ -275,10 +280,26 @@ func (s *swarm) footer() string {
 	return ""
 }
 
+// brief is how the tasks stand, or "" without a team.
+func (s *swarm) brief() string {
+	if s.Crew() == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return strings.TrimSpace("swarm " + s.done)
+}
+
 // command is /swarm.
 func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) {
 	verb, rest, _ := strings.Cut(args, " ")
 	crew := s.Crew()
+	if verb == "board" && strings.TrimSpace(rest) == "" {
+		return s.app.showBoard(ctx, swarmBoardKind, func() (string, error) {
+			res, err := s.command(ctx, "status")
+			return res.Output, err
+		})
+	}
 	switch verb {
 	case "", "status":
 		if crew == nil {
@@ -369,7 +390,7 @@ func (s *swarm) start(ctx context.Context, args string) (slash.Result, error) {
 	if err := s.active.saveAs(ctx, s.app, s.session, asked); err != nil {
 		s.app.warnOnce("session not saved: " + err.Error())
 	}
-	return slash.Result{Output: "a team in a new session" + note + "\n" + s.startNote(limits), AgentPrompt: prompt}, nil
+	return slash.Result{Output: "a team in a new session" + note + "\n" + s.startNote(limits) + "\n/swarm board shows the team", AgentPrompt: prompt}, nil
 }
 
 // parseTeamLimits takes name=value words from the front of args.

@@ -245,14 +245,14 @@ func (v *fleetView) dispatch(ctx context.Context, prompt string, images []llm.Im
 		return "", "", err
 	}
 	v.agreed = false
-	notice = "started " + row.Name + " in a worktree of the current commit"
+	notice = "started " + row.Name + " in a worktree of its own"
 	if row.CWD != "" {
 		notice = "started " + row.Name + " in the directory itself: without a worktree its edits and yours can collide"
 	}
 	if n := v.working(ctx); n >= v.app.Config.Agents.MaxRunning {
 		notice += fmt.Sprintf("; it waits, as %d work already", n)
 	} else if n > 1 {
-		notice += fmt.Sprintf(" beside %d others: together they use your quota as fast", n)
+		notice += fmt.Sprintf(" · %d sessions share your quota", n)
 	}
 	return row.ID, notice, nil
 }

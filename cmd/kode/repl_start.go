@@ -313,6 +313,13 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	instance.swarmRef.Store(newSwarm(ctx, instance, r.session, r.active))
 	instance.teamworkRef.Store(newTeamworkUI(ctx, instance, r.prompter.Waits))
 	r.editor.SetAgentControl(instance.tellAgent, instance.stopAgent)
+	r.editor.SetTeamBoards(ctx, instance.teamBoards())
+	instance.openBoard = func(ctx context.Context, kind string) (bool, error) {
+		if !r.prompter.Fullscreen() {
+			return false, nil
+		}
+		return true, r.editor.OpenTeamBoard(ctx, kind)
+	}
 	if r.opts.SessionID != "" {
 		r.active.id = r.opts.SessionID
 	}

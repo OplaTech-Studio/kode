@@ -97,6 +97,26 @@ func TestSaveAgentsGroupBy(t *testing.T) {
 	}
 }
 
+func TestTheViewOfTheTeamBoardIsKept(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("team: {max_members: 3}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for on, want := range map[bool]string{true: config.BoardKanban, false: config.BoardList} {
+		if saved, err := config.SaveTeamBoard(path, on); !saved || err != nil {
+			t.Fatalf("%v, %v", saved, err)
+		}
+		cfg, err := config.Load(config.WithGlobalConfigPath(path))
+		if err != nil || cfg.Team.Board != want || cfg.Team.MaxMembers != 3 {
+			t.Errorf("team = %+v, %v, want the board as %s", cfg.Team, err, want)
+		}
+	}
+	if _, err := loadWith(t, "team: {board: wall}\n", ""); err == nil || !strings.Contains(err.Error(), "team.board") {
+		t.Errorf("a view that is none: %v", err)
+	}
+}
+
 func TestWorkspaceTrustIsPerProject(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()

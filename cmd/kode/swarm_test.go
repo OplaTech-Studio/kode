@@ -196,6 +196,10 @@ func TestATeamWorksBesideTheSessionAndWakesIt(t *testing.T) {
 	}
 	model.wait(t, "lead", 5) // one has answered
 	_, _ = io.WriteString(inW, "\x1b\x1b[99~")
+	send("/swarm board")
+	waitForLockedBuf(t, &out, "swarm · look at this")
+	waitForLockedBuf(t, &out, "Message the lead")
+	_, _ = io.WriteString(inW, "\x1b\x1b[99~")
 	send("/swarm stop")
 	waitForLockedBuf(t, &out, "the team has ended")
 	send("/quit")

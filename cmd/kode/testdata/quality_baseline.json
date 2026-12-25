@@ -1111,7 +1111,7 @@
     {
       "rule": "cognitive",
       "key": "internal/ui:editSession.redrawLocked",
-      "value": 70,
+      "value": 68,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1524,7 +1524,7 @@
     {
       "rule": "cyclomatic",
       "key": "internal/ui:editSession.redrawLocked",
-      "value": 61,
+      "value": 56,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1573,7 +1573,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 2845,
+      "value": 2844,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1860,7 +1860,7 @@
     {
       "rule": "func-lines",
       "key": "internal/ui:editSession.redrawLocked",
-      "value": 214,
+      "value": 211,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

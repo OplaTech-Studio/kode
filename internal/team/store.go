@@ -225,10 +225,10 @@ func (s *Store) Members(ctx context.Context, runID string) ([]Member, error) {
 func (s *Store) Events(ctx context.Context, runID string, limit int) ([]Event, error) {
 	return query(ctx, s, func(rows *sql.Rows) (e Event, err error) {
 		var at int64
-		err = rows.Scan(&at, &e.Kind, &e.Agent, &e.Task, &e.Detail)
+		err = rows.Scan(&e.ID, &at, &e.Kind, &e.Agent, &e.Task, &e.Detail)
 		e.At = time.UnixMilli(at)
 		return e, err
-	}, `SELECT at, kind, agent, task_id, detail FROM
+	}, `SELECT id, at, kind, agent, task_id, detail FROM
 		(SELECT * FROM team_events WHERE run_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id`, runID, limit)
 }
 

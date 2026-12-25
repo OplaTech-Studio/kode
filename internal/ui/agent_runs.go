@@ -296,6 +296,9 @@ func (a *Activity) dropOldRunsLocked() {
 type agentRow struct {
 	name, title, status string
 	running             bool
+	idle, background    bool
+	doing               string // the first part of status
+	tokens              int
 }
 
 // agentRows lists the sub-agents that run and the latest that ended, in the
@@ -317,9 +320,24 @@ func (a *Activity) agentRows() []agentRow {
 		case len(run.open) > 0:
 			doing = toolHead("", run.calls[len(run.calls)-1].label)
 		}
+		rows[i].doing, rows[i].idle, rows[i].background, rows[i].tokens = doing, run.idle, run.background, run.tokens
 		rows[i].status = doing + " · " + subTotals(run, a.now(), 0)
 	}
 	return rows
+}
+
+// BackgroundDoing is the sub-agent in the background that began last among those
+// at work, and what it does. One that uses a tool goes before one that thinks.
+func (a *Activity) BackgroundDoing() (name, doing string) {
+	if a == nil {
+		return "", ""
+	}
+	for _, r := range a.agentRows() {
+		if r.running && r.background && !r.idle && (doing == "" || doing == "thinking" || r.doing != "thinking") {
+			name, doing = r.name, r.doing
+		}
+	}
+	return name, doing
 }
 
 // runText draws the conversation of the sub-agent called name, as kode's own

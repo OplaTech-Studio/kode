@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -77,4 +78,41 @@ func usageLine(u Usage) string {
 		line += fmt.Sprintf(", $%.4f", u.CostUSD)
 	}
 	return line
+}
+
+// Snapshot is all there is to show of a run at one time.
+type Snapshot struct {
+	Run      Run
+	Tasks    []Task
+	Members  []Member
+	Used     Usage
+	Worked   time.Duration
+	Events   []Event
+	Messages []Message
+}
+
+// maxShown is how many of the latest events, and of the latest messages, a
+// snapshot has.
+const maxShown = 200
+
+// Snapshot reads the state of the team for the board.
+func (c *Crew) Snapshot(ctx context.Context) (s Snapshot, err error) {
+	s.Run = c.run
+	if s.Tasks, err = c.store.Tasks(ctx, c.run.ID); err != nil {
+		return s, err
+	}
+	if s.Members, err = c.store.Members(ctx, c.run.ID); err != nil {
+		return s, err
+	}
+	if s.Used, err = c.store.Used(ctx, c.run.ID); err != nil {
+		return s, err
+	}
+	if s.Worked, err = c.store.Worked(ctx, c.run.ID); err != nil {
+		return s, err
+	}
+	if s.Events, err = c.store.Events(ctx, c.run.ID, maxShown); err != nil {
+		return s, err
+	}
+	s.Messages, err = c.store.Messages(ctx, c.run.ID, maxShown)
+	return s, err
 }

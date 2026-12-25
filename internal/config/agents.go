@@ -99,12 +99,17 @@ func SaveAgentsGroupBy(path string, byDirectory bool) (saved bool, err error) {
 	if byDirectory {
 		value = GroupByDirectory
 	}
-	return editConfigRoot(path, "setting agents.group_by", func(root *yaml.Node, _ Config) error {
-		agents, err := mappingSection(root, "agents", path)
+	return saveChoice(path, "agents", "group_by", value)
+}
+
+// saveChoice sets one word in a section of the user's config.
+func saveChoice(path, section, key, value string) (saved bool, err error) {
+	return editConfigRoot(path, "setting "+section+"."+key, func(root *yaml.Node, _ Config) error {
+		node, err := mappingSection(root, section, path)
 		if err != nil {
 			return err
 		}
-		setScalar(agents, "group_by", "!!str", value)
+		setScalar(node, key, "!!str", value)
 		return nil
 	}, nil)
 }
