@@ -116,9 +116,9 @@ func (e *Engine) edit(ctx context.Context, id string, change func(*session, *sta
 	return writeDocuments(e.dir(id), st, map[string]string{})
 }
 
-// vet parses a specification and takes credentials out of it. One inside a
+// Vet parses a specification and takes credentials out of it. One inside a
 // command cannot be taken out without changing what is verified.
-func (e *Engine) vet(text string) (Spec, error) {
+func (e *Engine) Vet(text string) (Spec, error) {
 	spec, err := ParseSpec(text)
 	if err != nil {
 		return Spec{}, err
@@ -139,7 +139,7 @@ func (e *Engine) vet(text string) (Spec, error) {
 // the run. Nothing runs until that version is approved. The error is Problems
 // when the specification is at fault.
 func (e *Engine) Create(ctx context.Context, text string) (string, error) {
-	spec, err := e.vet(text)
+	spec, err := e.Vet(text)
 	if err != nil {
 		return "", err
 	}
@@ -172,7 +172,7 @@ func (e *Engine) Create(ctx context.Context, text string) (string, error) {
 // not being driven. The run keeps working from the approved version until this
 // one is approved too.
 func (e *Engine) Propose(ctx context.Context, id, text string) (version int, err error) {
-	spec, err := e.vet(text)
+	spec, err := e.Vet(text)
 	if err != nil {
 		return 0, err
 	}

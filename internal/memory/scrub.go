@@ -90,6 +90,9 @@ var (
 		`[a-z]+-(?:lived|generated|based|only|side|time|specific|bound|encoded|signed|managed|protected|encrypted|rotated|issued|` +
 		`scoped|wide|safe|like|style|level|free|ready|aware|backed|sensitive|dependent|independent|defined|provided|configured|` +
 		`derived|prefixed|enabled|disabled|optional|required))$`)
+	// goTestRe matches what "--- PASS:" of go test names. A digit right after
+	// "Test" would fit a password better.
+	goTestRe = lazily(`^(?:Test|Benchmark|Fuzz|Example)[A-Z_]`)
 	// pluralNameRe matches the name of a kind of secret, as in "secrets:".
 	pluralNameRe = lazily(`(?i)(?:secrets|credentials|passwords|tokens|keys)["']?[ \t]*:`)
 )
@@ -172,13 +175,13 @@ func redactStatedValue(match string) string {
 	return m[1] + redacted + m[3][len(value):] + m[4]
 }
 
-// saysAbout reports that value, after "name:", describes the secret or is the
-// first word of a sentence, as in "db password: read from Vault" and, after a
+// saysAbout reports that value, after "name:", describes the secret, is a test
+// that passed, or is the first word of a sentence, as in "db password: read from Vault" and, after a
 // plural name, "secrets: Vault, never in env files".
 // ponytail: a password that is one plain word with words after it reads as
 // prose too; only a dictionary could tell them apart.
 func saysAbout(name, value, rest string) bool {
-	if describes(value) {
+	if describes(value) || strings.TrimSpace(name) == "PASS:" && goTestRe.get().MatchString(value) {
 		return true
 	}
 	if !plainWordRe.get().MatchString(value) {

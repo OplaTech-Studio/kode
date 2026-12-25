@@ -44,8 +44,17 @@ func TestScrubSecretsRedactsCredentialShapes(t *testing.T) {
 		})
 	}
 
-	plain := "OrderService uses_db PostgreSQL 17: partitioned by tenant_id"
-	if got := memory.ScrubSecrets(plain); got != plain {
-		t.Fatalf("ScrubSecrets changed text without secrets: %q", got)
+	for _, plain := range []string{
+		"OrderService uses_db PostgreSQL 17: partitioned by tenant_id",
+		"--- PASS: TestParse/empty_line (0.00s)", `go test -v ./... | grep -q -- '--- PASS: TestR1_'`, "--- PASS: BenchmarkScan (1.2s)",
+	} {
+		if got := memory.ScrubSecrets(plain); got != plain {
+			t.Errorf("ScrubSecrets changed text without secrets: %q", got)
+		}
+	}
+	for _, secret := range []string{"PASS: Test1234fake", "PASS: hunter2-fake", "DB_PASS: TestFake1"} {
+		if got := memory.ScrubSecrets(secret); !strings.HasSuffix(got, "PASS: [redacted]") {
+			t.Errorf("ScrubSecrets left %q", got)
+		}
 	}
 }

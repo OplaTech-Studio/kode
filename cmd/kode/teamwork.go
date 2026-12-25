@@ -662,7 +662,7 @@ func (t *teamworkUI) reviewSpec(name, text string, ask func(approving string) (a
 	if !scoping || !strings.HasPrefix(strings.ToLower(name), "teamwork") && !strings.HasPrefix(text, "---") {
 		return dec, false, nil
 	}
-	spec, err := teamwork.ParseSpec(text)
+	spec, err := t.engine.Vet(text)
 	if err == nil {
 		err = t.notInWorktrees(spec)
 	}

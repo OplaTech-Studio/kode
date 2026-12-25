@@ -85,9 +85,17 @@ func TestTheUserIsAskedAboutASpecificationThatCanRun(t *testing.T) {
 	if _, err := tw.command(t.Context(), "a shop"); err != nil {
 		t.Fatal(err)
 	}
-	dec, ok, err := tw.reviewSpec("Teamwork shop", "# a plan", ask(artifact.OutcomeApproved))
-	if !ok || err != nil || dec.Outcome != artifact.OutcomeChangesRequested || !strings.Contains(dec.Reason, "must start with YAML") || len(asked) > 0 {
-		t.Errorf("a plan without a specification: %+v, %v, %v, asked %q", dec, ok, err, asked)
+	var dec artifact.Decision
+	var ok bool
+	var err error
+	for text, problem := range map[string]string{
+		"# a plan": "must start with YAML",
+		strings.Replace(smallSpec, "test -s cart.txt", "check --token=ZEBRA-fake1", 1): "holds what looks like a password",
+	} {
+		dec, ok, err = tw.reviewSpec("Teamwork shop", text, ask(artifact.OutcomeApproved))
+		if !ok || err != nil || dec.Outcome != artifact.OutcomeChangesRequested || !strings.Contains(dec.Reason, problem) || len(asked) > 0 {
+			t.Errorf("want %q: %+v, %v, %v, asked %q", problem, dec, ok, err, asked)
+		}
 	}
 	for _, answer := range []artifact.Outcome{artifact.OutcomeChangesRequested, artifact.OutcomeRejected} {
 		if dec, ok, err = tw.reviewSpec("teamwork shop", smallSpec, ask(answer)); !ok || err != nil || dec.Outcome != answer {
