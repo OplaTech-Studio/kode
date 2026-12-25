@@ -71,6 +71,11 @@ func TestCommandsRunWithoutZsh(t *testing.T) {
 			homeDir, repoDir := newTUITestRepo(t, bashCallServer(t,
 				"x='two words'; printf '<%s>' $x \"$0\" > out; read line <<END\nhere document\nEND\nprintf '%s' \"$line\""), "")
 
+			// Landlock lets no command make a file in the worktree's own directory.
+			if err := os.WriteFile(filepath.Join(repoDir, "out"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, self, "-p", "go", "--output-format", "stream-json", "--permission-mode", "auto", "--cwd", repoDir)

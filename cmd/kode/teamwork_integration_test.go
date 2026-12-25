@@ -340,8 +340,8 @@ func TestTheChecksOfARunChangeNothingElse(t *testing.T) {
 	}{
 		{"cat api/a.txt", 0, "done"},
 		{"echo made > api/new.txt; cat api/new.txt; exit 4", 4, "made"},
-		{"ls api", 0, "a.txt"}, // what the last one made is gone
-		{"touch " + filepath.Join(r.repo, "mine.txt") + " && echo wrote", 1, "not permitted"},
+		{"ls api", 0, "a.txt"},                                                          // what the last one made is gone
+		{"touch " + filepath.Join(r.repo, "mine.txt") + " && echo wrote", 1, "touch: "}, // each system words the refusal its own way
 		{"git -C " + r.repo + " commit --allow-empty -m x && echo wrote", 128, ""},
 	} {
 		code, out, err := files.Run(t.Context(), teamwork.Check{Command: tc.command, Approved: true})
