@@ -28,6 +28,7 @@ type shellArgs struct {
 	Command         string `json:"command"`
 	TimeoutMs       int    `json:"timeout_ms,omitempty"`
 	RunInBackground bool   `json:"run_in_background,omitempty"`
+	Network         bool   `json:"network,omitempty"`
 }
 
 type shellTool struct {
@@ -56,6 +57,10 @@ func (t *shellTool) Spec() llm.ToolSpec {
     "run_in_background": {
       "type": "boolean",
       "description": "Start it in the background and return its process id, such as 'bg_1', at once; read it with bash_output, stop it with bash_kill."
+    },
+    "network": {
+      "type": "boolean",
+      "description": "Ask the user for network access; without it only known commands such as curl or npm install get it."
     }
   },
   "required": ["command"]
@@ -82,9 +87,10 @@ func (t *shellTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 
 // shellCall is a bash call the rules do not refuse. Its plan may still ask.
 type shellCall struct {
-	args shellArgs
-	ac   AgentContext
-	plan agent.ShellPlan
+	args        shellArgs
+	ac          AgentContext
+	plan        agent.ShellPlan
+	asksNetwork bool // the model says so, and the command does not show it
 }
 
 func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellCall, denied *CallOutput) {
@@ -105,6 +111,12 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 	}
 	if call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command); call.plan.Decision == agent.DecisionDeny {
 		return call, &CallOutput{Content: "command denied by policy: " + call.plan.Reason, Summary: "denied", IsError: true}
+	}
+	if call.args.Network && !call.plan.NeedsNetwork {
+		call.asksNetwork, call.plan = true, call.ac.Authorizer.WithNetwork(call.plan)
+		if call.plan.Decision == agent.DecisionDeny {
+			return call, &CallOutput{Content: "network access denied: " + call.plan.Reason, Summary: "denied", IsError: true}
+		}
 	}
 	return call, nil
 }
@@ -133,7 +145,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	// forcedAsk marks an ask the policy alone would allow; the dialog must not
 	// approve it by re-checking the policy.
 	// A PreToolUse "ask" shares the policy's dialog, which names both reasons.
-	forcedAsk := false
+	forcedAsk := call.asksNetwork
 	if askReason := hookForceAskFromContext(ctx); askReason != "" && plan.Decision != agent.DecisionDeny {
 		if plan.Decision == agent.DecisionAllow {
 			plan.Decision, plan.Reason = agent.DecisionAsk, ""
@@ -230,7 +242,22 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	return explainSignIn(out, cmdStr, policy), nil
+	return explainOffline(explainSignIn(out, cmdStr, policy), policy), nil
+}
+
+// offlineFailure matches what programs print when they cannot reach the
+// network. A pipe hides the exit code, so only the text can tell.
+var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolution|nodename nor servname|ENOTFOUND|EAI_AGAIN|dns error|no such host|network is unreachable|failed to lookup address|command timed out after`)
+
+const offlineNote = "[This command had no network access. If it needs that, run it again with \"network\": true, which asks the user.]"
+
+// explainOffline tells the model of the sandbox what it would otherwise try
+// again and again.
+func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
+	if policy != nil && !policy.AllowNetwork && offlineFailure.MatchString(textutil.TailUTF8(out.Content, 2000)) {
+		out.Content += "\n" + offlineNote
+	}
+	return out
 }
 
 // signInCommand matches commands that use a sign-in of the user, which the

@@ -120,6 +120,21 @@ func (a *Authorizer) keepInBounds(plan *ShellPlan) {
 	}
 }
 
+// WithNetwork is the plan for a command whose caller says that it needs the
+// network, where the command does not show it. A person is asked.
+func (a *Authorizer) WithNetwork(plan ShellPlan) ShellPlan {
+	if plan.Decision == DecisionDeny || plan.NeedsNetwork {
+		return plan
+	}
+	reason := "it asks for network access"
+	if plan.Decision == DecisionAsk {
+		reason = plan.Reason + "; " + reason
+	}
+	plan = ShellPlan{Decision: DecisionAsk, Reason: reason, NeedsNetwork: true}
+	a.keepInBounds(&plan)
+	return plan
+}
+
 // DeniedPaths are the paths that the user's rules keep all agents from reading.
 func (a *Authorizer) DeniedPaths() []string {
 	a.session.mu.RLock()

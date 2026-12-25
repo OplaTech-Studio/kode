@@ -332,6 +332,13 @@ func isNetworkCommand(cmd string, argv []string) bool {
 		return len(argv) >= 2 && slices.Contains([]string{"install", "i", "ci", "add", "update"}, argv[1])
 	case "pip", "pip3":
 		return len(argv) >= 2 && argv[1] == "install"
+	case "uvx", "pipx":
+		return true
+	case "uv":
+		return len(argv) >= 2 && slices.Contains([]string{"sync", "add", "lock", "tool"}, argv[1]) ||
+			len(argv) >= 3 && slices.Contains([]string{"pip install", "pip sync", "pip compile", "python install"}, argv[1]+" "+argv[2])
+	case "poetry", "bundle":
+		return len(argv) >= 2 && slices.Contains([]string{"install", "add", "update", "lock"}, argv[1])
 	case "cargo":
 		return len(argv) >= 2 && slices.Contains([]string{"fetch", "install"}, argv[1])
 	case "git":

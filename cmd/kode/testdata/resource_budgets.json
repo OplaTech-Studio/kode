@@ -3,24 +3,24 @@
     {
       "mode": "print",
       "system_bytes": 1134,
-      "tool_schema_bytes": 13002,
+      "tool_schema_bytes": 13147,
       "tools": 22,
-      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
+      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again"
     },
     {
       "mode": "interactive",
       "system_bytes": 1336,
-      "tool_schema_bytes": 15232,
+      "tool_schema_bytes": 15377,
       "tools": 25,
-      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
+      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again"
     }
   ],
   "packs": [
     {
       "pack": "core",
-      "tool_schema_bytes": 13258,
+      "tool_schema_bytes": 13403,
       "tools": 21,
-      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again"
+      "reason": "the task tool says when not to delegate (86 bytes net) and can send a finished task a follow-up (132 bytes), which costs less than a new sub-agent that reads the same files again; the bash tool lets the model ask for the network (145 bytes), without which an install ran into its timeout again and again"
     },
     {
       "pack": "web",
