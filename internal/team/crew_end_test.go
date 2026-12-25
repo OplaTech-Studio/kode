@@ -387,3 +387,45 @@ func TestAMemberThatStartsIsToldWhatToSettle(t *testing.T) {
 		t.Errorf("a is told %q", got)
 	}
 }
+
+// A lead that wants to start its members another way must not lose the team: it
+// cannot start another one.
+func TestTheLeadDoesNotEndTheTeamByMistake(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{Members: 1}, dutiful)
+	lead := &team.LeadTools{ToolExecutor: noTools{}, Crew: func() *team.Crew { return r.crew }}
+	do := func(tool, args string, fails bool) string {
+		t.Helper()
+		res, err := lead.Execute(t.Context(), tool, []byte(args))
+		if err != nil || res.IsError != fails {
+			t.Fatalf("%s %s: %+v, %v", tool, args, res, err)
+		}
+		return res.Content
+	}
+	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser"}]}`, false); !strings.Contains(said, "can change no file: ann") {
+		t.Errorf("a member that only reads is started with %q", said)
+	}
+	if said := do("team_shutdown", `{}`, true); !strings.Contains(said, "has had no task yet") || !strings.Contains(said, "end it by its name") {
+		t.Errorf("the end of an idle team: %q", said)
+	}
+	// The place and the name are free as soon as the lead asks for them again.
+	do("team_shutdown", `{"name":"ann"}`, false)
+	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser","owns":["parser"]}]}`, false); strings.Contains(said, "change no file") {
+		t.Errorf("a member that owns files is started with %q", said)
+	}
+	do("task_create", `{"tasks":[{"title":"parser","description":"x"},{"title":"docs","description":"x"}]}`, false)
+	if said := do("team_shutdown", `{}`, true); !strings.Contains(said, "of its tasks are open") {
+		t.Errorf("the end of a team at work: %q", said)
+	}
+	r.waitFor("both tasks", func() bool {
+		tasks, err := r.store.Tasks(t.Context(), runID)
+		return err == nil && len(tasks) == 2 && tasks[0].State.Over() && tasks[1].State.Over()
+	})
+	if said := do("team_shutdown", `{}`, false); !strings.Contains(said, "the team has ended") {
+		t.Errorf("the end of a team that is done: %q", said)
+	}
+
+	early := newCrewRig(t, team.Limits{}, dutiful)
+	r = early
+	do("team_shutdown", `{"all":true}`, false)
+}

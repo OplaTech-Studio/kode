@@ -1,6 +1,7 @@
 package team
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -91,6 +92,7 @@ type resultArgs struct {
 
 type shutdownArgs struct {
 	Name string `json:"name"`
+	All  bool   `json:"all"`
 }
 
 var (
@@ -182,8 +184,11 @@ var (
 		func(ctx context.Context, d desk, a resultArgs) (string, error) {
 			return d.crew.host.Result(ctx, strings.TrimSpace(a.Command))
 		})
-	toolShutdown = newTool("team_shutdown", "End one member, or without a name the whole team once all is done or the user wants it. What was handed in stays.", `"name":{"type":"string"}`, ``,
-		func(ctx context.Context, d desk, a shutdownArgs) (string, error) { return d.crew.shutdown(ctx, a.Name) })
+	toolShutdown = newTool("team_shutdown", "End one member, or without a name the whole team for good once all is done or the user wants it. What was handed in stays. To change a member, end it by its name and start it again.",
+		`"name":{"type":"string"},"all":{"type":"boolean","description":"end the team although tasks are open"}`, ``,
+		func(ctx context.Context, d desk, a shutdownArgs) (string, error) {
+			return d.crew.shutdown(ctx, a.Name, a.All)
+		})
 )
 
 var (
@@ -383,7 +388,7 @@ func (c *Crew) complete(ctx context.Context, by string, a completeArgs) (string,
 }
 
 func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
-	var started []string
+	var started, readers []string
 	for _, m := range a.Members {
 		spec := MemberSpec{Role: m.Role, Agent: m.Agent, Model: m.Model, Transcript: c.run.ID + "-" + m.Name}
 		if m.Owns != nil {
@@ -393,12 +398,18 @@ func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 		if err := c.Spawn(ctx, name, spec); err != nil {
 			return "", errors.Join(fmt.Errorf("%s was not started: %w", name, err), startedNote(started))
 		}
-		started = append(started, name)
+		if started = append(started, name); m.Owns == nil {
+			readers = append(readers, name)
+		}
 	}
 	if len(started) == 0 {
 		return "", errors.New("name at least one member")
 	}
-	return "started " + strings.Join(started, ", ") + ". They take ready tasks from the board now; end your turn when you have nothing else to do, and their mail wakes you.", nil
+	note := ""
+	if len(readers) > 0 {
+		note = " Without owns these can change no file: " + strings.Join(readers, ", ") + ". If one has to, end it by its name and start it again with owns."
+	}
+	return "started " + strings.Join(started, ", ") + "." + note + " They take ready tasks from the board now; end your turn when you have nothing else to do, and their mail wakes you.", nil
 }
 
 func startedNote(started []string) error {
@@ -424,12 +435,36 @@ func (c *Crew) createAll(ctx context.Context, a createArgs) (string, error) {
 	return "created tasks " + strings.Join(ids, ", "), nil
 }
 
-func (c *Crew) shutdown(ctx context.Context, name string) (string, error) {
+// unfinished says why the lead can hardly mean to end the team, or returns "".
+func (c *Crew) unfinished(ctx context.Context) (string, error) {
+	tasks, err := c.store.Tasks(ctx, c.run.ID)
+	if err != nil {
+		return "", err
+	}
+	open := 0
+	for _, t := range tasks {
+		if !t.State.Over() {
+			open++
+		}
+	}
+	switch {
+	case len(tasks) == 0:
+		return "it has had no task yet", nil
+	case open > 0:
+		return fmt.Sprintf("%d of its tasks are open", open), nil
+	}
+	return "", nil
+}
+
+func (c *Crew) shutdown(ctx context.Context, name string, all bool) (string, error) {
 	if name = strings.TrimPrefix(name, "@"); name != "" {
 		if !c.Stop(name) {
 			return "", fmt.Errorf("%s is not at work", name)
 		}
 		return name + " ends after its current step", nil
+	}
+	if why, err := c.unfinished(ctx); err != nil || why != "" && !all {
+		return "", cmp.Or(err, fmt.Errorf("the team was not ended: %s. Only the user can start another. To change a member, end it by its name and start it again with team_spawn. To end the team all the same, set all", why))
 	}
 	result, err := c.End(ctx, "the lead ended it")
 	if err != nil {

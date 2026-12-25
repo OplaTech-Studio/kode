@@ -79,6 +79,7 @@ type seat struct {
 	name string
 	wake chan struct{}
 	stop context.CancelCauseFunc // ends it
+	gone chan struct{}           // closed once its place is free
 	// The rest is under the lock of the crew.
 	said     []string // by kode, not read yet
 	seen     int64    // the last message that its conversation has
@@ -160,6 +161,9 @@ func (c *Crew) Spawn(ctx context.Context, name string, spec MemberSpec) error {
 	case strings.TrimSpace(spec.Role) == "":
 		return fmt.Errorf("%s needs a role: what it is to do and how", name)
 	}
+	if err := c.awaitLeaving(ctx, name); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	_, taken := c.members[name]
 	err := c.fullLocked()
@@ -179,6 +183,24 @@ func (c *Crew) Spawn(ctx context.Context, name string, spec MemberSpec) error {
 	}
 	c.host.Changed()
 	return nil
+}
+
+// awaitLeaving waits until a member with that name that was told to end is gone,
+// so that it can be started again another way.
+func (c *Crew) awaitLeaving(ctx context.Context, name string) error {
+	c.mu.Lock()
+	s := c.members[name]
+	leaves := s != nil && s.leaving
+	c.mu.Unlock()
+	if !leaves {
+		return nil
+	}
+	select {
+	case <-s.gone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // fullLocked says why nobody else can work in the team.
@@ -205,7 +227,7 @@ func (c *Crew) seat(name string, said ...string) error {
 		return err
 	}
 	ctx, stop := context.WithCancelCause(c.ctx)
-	s := &seat{name: name, wake: make(chan struct{}, 1), stop: stop, said: said}
+	s := &seat{name: name, wake: make(chan struct{}, 1), gone: make(chan struct{}), stop: stop, said: said}
 	c.members[name] = s
 	s.nudge()
 	c.wg.Go(func() {
@@ -278,6 +300,7 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 	delete(c.members, s.name)
 	called := s.called
 	last := len(c.members) == 0 && c.ended
+	close(s.gone)
 	c.mu.Unlock()
 	if last {
 		c.finish(done)
