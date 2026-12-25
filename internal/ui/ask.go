@@ -48,6 +48,7 @@ type AskResult struct {
 	Answers   []AskAnswer
 	Cancelled bool
 	Headless  bool
+	Away      bool // nobody answered in time
 }
 
 // AskUser renders an inline Claude Code-style Ask widget with question tabs,
@@ -65,10 +66,19 @@ func (p *Prompter) AskUser(ctx context.Context, req AskPrompt) (AskResult, error
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
 
+	ask := p.editor.runAskSession
 	if p.editor.onWait != nil {
-		return p.editor.askElsewhereToo(ctx, req)
+		ask = p.editor.askElsewhereToo
 	}
-	return p.editor.runAskSession(ctx, req)
+	var res AskResult
+	nobody, err := p.attended(ctx, func(ctx context.Context) (err error) {
+		res, err = ask(ctx, req)
+		return err
+	})
+	if nobody {
+		return AskResult{Cancelled: true, Away: true}, err
+	}
+	return res, err
 }
 
 type askTabState struct {

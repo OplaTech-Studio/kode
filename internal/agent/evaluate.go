@@ -32,9 +32,11 @@ type evaluation struct {
 	// "" when it uses none.
 	separators string
 	userNamed  func(path string) bool
-	// refuse is set with a review reason that the model can avoid by itself.
-	refuse  bool
-	readDir string
+	// refuse is set with a review reason that the model can avoid by itself:
+	// a place that the user has not named, or with rewrite a command that kode
+	// cannot check as it is written.
+	refuse, rewrite bool
+	readDir         string
 }
 
 // leafVerdict is the decision for one simple command of a chain.
@@ -368,14 +370,12 @@ const hiddenSubscript = "holds a subscript that may run a command the rules cann
 const changedPatterns = "changes how the shell matches file names"
 
 func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, uses map[*syntax.Word]wordUse, depth int) (string, bool) {
-	if st.Background || st.Coprocess || st.Disown {
-		return "starts a background process", false
-	}
+	// "cmd &" stays in the sandbox and ends with the command, see procgroup.
 	if slices.ContainsFunc(st.Redirs, opensNumberRange) {
-		return "holds a zsh number range, whose files kode cannot list", false
+		return e.unclear("holds a zsh number range, whose files kode cannot list"), false
 	}
 	if decl, ok := st.Cmd.(*syntax.DeclClause); ok && listsVariables(decl) {
-		return "dumps the environment", false
+		return e.unclear("dumps the environment"), false
 	}
 	call, ok := st.Cmd.(*syntax.CallExpr)
 	if !ok || len(call.Args) == 0 {
@@ -389,14 +389,14 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 		return e.reviewCall(call, true)
 	}
 	if !readable {
-		return "runs a shell string kode cannot read", false
+		return e.unclear("runs a shell string kode cannot read"), false
 	}
 	if depth >= maxShellDepth {
-		return "nests shell strings too deeply to check", false
+		return e.unclear("nests shell strings too deeply to check"), false
 	}
 	sub, err := parseShell(script)
 	if err != nil {
-		return "runs a shell string kode cannot parse", false
+		return e.unclear("runs a shell string kode cannot parse"), false
 	}
 	if word != nil {
 		skip[word] = true
@@ -405,6 +405,13 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 		return why, network
 	}
 	return e.reviewCall(call, !namesShell(st))
+}
+
+// unclear marks reason as one that the model can avoid by writing the command
+// another way, so auto mode refuses the command and does not ask.
+func (e *evaluation) unclear(reason string) string {
+	e.rewrite = true
+	return reason
 }
 
 // opensNumberRange reports whether r is the start of zsh's "<1-5>", which
@@ -429,6 +436,9 @@ func runsQualifier(inside string) bool {
 // substitution), so ask rules, network use and risky options are seen there
 // too. codeRunner is false for a shell whose string was already checked.
 func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string, bool) {
+	if _, ok := cdsToTmp(call); ok || cdsToTop(call) {
+		return "", false
+	}
 	rules := e.hasRules()
 	words := readCall(call.Args)
 	argv := words.known
@@ -467,12 +477,12 @@ func (e *evaluation) reviewWords(argv []string, inexact bool) (string, bool) {
 		cmd := normCmd(view[0])
 		switch {
 		case detaches(cmd, view):
-			return "starts a background process", v.network
+			return e.unclear("hands the command to a server outside the sandbox"), v.network
 		case dumpsEnv(cmd, view, i == len(views)-1):
-			return "dumps the environment", v.network
+			return e.unclear("dumps the environment"), v.network
 		case chdirCmds[cmd]:
 			if _, ok := cdTarget(view); !ok || inexact {
-				return "changes to a directory outside the workspace", v.network
+				return e.unclear("changes to a directory outside the workspace, or to one that kode cannot tell"), v.network
 			}
 		}
 	}

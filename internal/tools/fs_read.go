@@ -242,12 +242,12 @@ func (t *readFileTool) resolveReadRoot(
 
 // unattendedReadDenier is an Approver that refuses external reads with nobody
 // there to ask. Its note keeps that refusal apart from a person's bare "no",
-// which ends the turn.
+// which ends the turn and for which it is "".
 type unattendedReadDenier interface{ ReadDenialFeedback() string }
 
 func externalReadRefusal(approver Approver) *CallOutput {
 	out := &CallOutput{Content: "external file read was not approved", IsError: true, UserRejected: true}
-	if auto, ok := approver.(unattendedReadDenier); ok {
+	if auto, ok := approver.(unattendedReadDenier); ok && auto.ReadDenialFeedback() != "" {
 		out.Feedback = auto.ReadDenialFeedback()
 		out.Content += "; feedback: " + out.Feedback
 	}

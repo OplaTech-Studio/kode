@@ -237,20 +237,11 @@ func awkLiteralEnd(program string, i int) (end int, ok bool) {
 	return 0, false
 }
 
-// detaches reports whether view starts a process meant to outlive the
-// command: nohup, setsid, disown, daemonize, or screen and tmux with -d.
-// Interpreter code that calls setsid itself is not seen here; the codeRunners
-// rule covers it only when rules are configured.
+// detaches reports whether view hands a command to the server of screen or
+// tmux, which may run outside the sandbox. What nohup, setsid or "&" start stays
+// in it and ends with the command.
 func detaches(cmd string, view []string) bool {
-	switch cmd {
-	case "nohup", "setsid", "disown", "daemonize":
-		return true
-	case "screen", "tmux":
-		return slices.ContainsFunc(view[1:], func(a string) bool {
-			return len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsAny(a[1:], "dD")
-		})
-	}
-	return false
+	return (cmd == "screen" || cmd == "tmux") && len(view) > 1 && view[1] != "-V"
 }
 
 // dumpsEnv reports whether view prints environment variables: printenv, env

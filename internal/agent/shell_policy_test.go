@@ -916,20 +916,31 @@ func TestShellDenyRulesHoldInsideShellStringsInEveryMode(t *testing.T) {
 	}
 }
 
-func TestShellAutoModeAsksBeforeBackgroundProcesses(t *testing.T) {
+// A task that runs for hours may not stop at a question that the sandbox makes
+// needless, or that the model can avoid.
+func TestShellAutoModeDoesNotAskWhatItCanDecide(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto"}, true)
-	runAutoReviewCases(t, f, []reasonCase{
-		{"go test ./... &", "starts a background process"},
-		{"( sleep 100 ) &", "starts a background process"},
-		{"nohup go test ./...", "starts a background process"},
-		{"setsid go test ./...", "starts a background process"},
-		{"sleep 100 & disown", "starts a background process"},
-		{"daemonize ./server", "starts a background process"},
-		{"screen -dmS s go test ./...", "starts a background process"},
-		{"tmux new -d 'go test ./...'", "starts a background process"},
-		{"sh -c 'sleep 100 &'", "starts a background process"},
-	})
+	if err := os.MkdirAll(filepath.Join(f.kodeHome, "projects", "-repo", "tmp", "sandbox", "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runShellCases(t, f, allow(
+		"go test ./... &", "( sleep 100 ) &", "nohup go test ./...", "setsid go test ./...", "sleep 100 & disown", "sh -c 'sleep 100 &'",
+		`cd "$(git rev-parse --show-toplevel)" && go test ./... && ls`, "cd $(git rev-parse --show-toplevel); cat README.md",
+		"cd linkdir-target && ../python -c \"\nimport _rust as m\n"+strings.Repeat("print(m.Context.__new__.__doc__)\n", 9)+"\"",
+		"python3 -c \"\nsys.path.insert(0,'linkdir-target/x')\nc = m.Context("+strings.Repeat("a_long_name=None, ", 16)+")\nprint('built', c)\n\"",
+		`cd "$TMPDIR" && tar xf x.tar`, "cd $TMPDIR/sub && ls", `cd "${TMPDIR}/sub"; ls`,
+	))
+	for _, cmd := range []string{
+		"screen -dmS s go test ./...", "tmux new -d 'go test ./...'", "tmux send-keys -t main ls Enter",
+		"printenv", "export -p", `sh -c "$CMD"`, `cd "$SOMEWHERE" && ls`, "cd", "cd -",
+		`cd "$(git rev-parse --show-toplevel)/.." && ls`, `cd "$(git -C /tmp rev-parse --show-toplevel)" && ls`, `cd "$(cat where)" && ls`,
+		`cd "$TMPDIR/../.."`, `cd "${TMPDIR:-/}"`, `cd "$TMPDIR" && cat ../../state.db`,
+	} {
+		if plan := f.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionDeny || !strings.Contains(plan.Reason, "auto mode does not ask") {
+			t.Errorf("%s: %v (%s), want a refusal that says what to do", cmd, plan.Decision, plan.Reason)
+		}
+	}
 	d := newFixture(t, config.PermissionsConfig{}, true)
 	runShellCases(t, d, append(allow("nohup ls"), ask("go test ./... &", "setsid go test ./...")...))
 }

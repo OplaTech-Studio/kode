@@ -1,0 +1,132 @@
+package ui
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+// nobodyAnswered goes to the model instead of an answer. A refusal with a text
+// lets the turn go on.
+const nobodyAnswered = "nobody answered, so this is refused: the user is away. Do not ask for it again. " +
+	"Go on another way or leave that part out, and say so in your final answer"
+
+// Request is something that the model wants to do and that is not simply
+// allowed, as a judge reads it.
+type Request struct {
+	Agent  string // "" or "main" for the main agent
+	Kind   string // such as "shell command"
+	Action string
+	Reason string // of the policy, for asking
+}
+
+// Request is what a judge reads of the prompt.
+func (r ShellPrompt) Request() Request {
+	return Request{Agent: r.AgentName, Kind: "shell command", Action: r.Command, Reason: r.Reason}
+}
+
+// Request is what a judge reads of the prompt.
+func (r WebPrompt) Request() Request {
+	return Request{Agent: r.AgentName, Kind: "web request by " + r.Tool, Action: r.URL + " (" + r.Domain + ")", Reason: r.Reason}
+}
+
+// judged asks the judge, if there is one, instead of the user. ok is false when a
+// person has to decide.
+func (p *Prompter) judged(ctx context.Context, req Request) (res ApprovalResult, ok bool) {
+	if p.judge == nil {
+		return ApprovalResult{}, false
+	}
+	return p.judge(ctx, req)
+}
+
+// attention knows whether somebody is at the keyboard.
+type attention struct {
+	mu sync.Mutex
+	// away is set by a question that nobody answered, until a key is typed.
+	away bool
+	// giveUp ends the open question after wait without a key, if it has a limit.
+	giveUp *time.Timer
+	wait   time.Duration
+}
+
+// typed is called for every key and every move of the mouse.
+func (a *attention) typed() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.away = false
+	if a.giveUp != nil {
+		a.giveUp.Reset(a.wait)
+	}
+}
+
+// readTyped is readKey for a terminal where each key shows that somebody is there.
+func (e *Editor) readTyped() (inputEvent, error) {
+	ev, err := e.readKey()
+	if err == nil {
+		e.quiet.attention.typed()
+	}
+	return ev, err
+}
+
+func (a *attention) isAway() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.away
+}
+
+// watch calls stop once wait has passed without a key, until the func it
+// returns is called.
+func (a *attention) watch(wait time.Duration, stop func()) (done func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.wait = wait
+	a.giveUp = time.AfterFunc(wait, func() {
+		a.mu.Lock()
+		a.away = true
+		a.mu.Unlock()
+		stop()
+	})
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.giveUp.Stop()
+		a.giveUp = nil
+	}
+}
+
+// attended runs ask, which shows a question of the model, and reports whether
+// nobody answered it in time. While the user is away it is not shown at all, so
+// that a task that runs for hours does not stop at each of them.
+func (p *Prompter) attended(ctx context.Context, ask func(ctx context.Context) error) (nobody bool, err error) {
+	wait := p.patience(ctx)
+	if wait <= 0 {
+		return false, ask(ctx)
+	}
+	if p.editor.quiet.attention.isAway() {
+		return true, ctx.Err()
+	}
+	asking, stop := context.WithCancel(ctx)
+	defer stop()
+	defer p.editor.quiet.attention.watch(wait, stop)()
+	if err = ask(asking); err != nil && ctx.Err() == nil && asking.Err() != nil {
+		return true, nil
+	}
+	return false, err
+}
+
+// patience is how long a question waits for an answer, or 0 for ever.
+func (p *Prompter) patience(ctx context.Context) time.Duration {
+	if p.wait == nil {
+		return 0
+	}
+	return p.wait(ctx)
+}
+
+// ReadDenialFeedback tells the model why a file was not read when nobody was
+// there to say so.
+func (p *Prompter) ReadDenialFeedback() string {
+	if p.editor != nil && p.editor.quiet.attention.isAway() {
+		return nobodyAnswered
+	}
+	return ""
+}

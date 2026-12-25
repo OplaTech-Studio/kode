@@ -21,6 +21,57 @@ import (
 const notNamed = "; auto mode does not ask about a place the user has not named. " +
 	"Stay in the workspace and put temporary files in $TMPDIR. If the task needs this, say so in your answer"
 
+// writeItPlainly ends the reason for refusing what kode cannot check.
+const writeItPlainly = "; auto mode does not ask about that. Write the command another way, with plain words and paths"
+
+// cdsToTmp reports whether call is cd "$TMPDIR", which kode sets to a place of
+// the sandbox and tells the model to use, or to a directory below it.
+func cdsToTmp(call *syntax.CallExpr) (below string, ok bool) {
+	if len(call.Args) != 2 || call.Args[0].Lit() != "cd" {
+		return "", false
+	}
+	parts := call.Args[1].Parts
+	if q, quoted := parts[0].(*syntax.DblQuoted); quoted && len(parts) == 1 {
+		parts = q.Parts
+	}
+	if len(parts) == 0 {
+		return "", false
+	}
+	v, ok := parts[0].(*syntax.ParamExp)
+	if !ok || v.Param == nil || v.Param.Value != "TMPDIR" || v.Excl || v.Length || v.Index != nil || v.Slice != nil || v.Repl != nil || v.Exp != nil {
+		return "", false
+	}
+	for _, p := range parts[1:] {
+		lit, ok := p.(*syntax.Lit)
+		if !ok || strings.ContainsAny(lit.Value, "*?[{\\") {
+			return "", false
+		}
+		below += lit.Value
+	}
+	return below, below == "" || below[0] == '/' && filepath.IsLocal(below[1:])
+}
+
+// cdsToTop reports whether call is cd "$(git rev-parse --show-toplevel)", with
+// which models begin a command that is to work from anywhere.
+func cdsToTop(call *syntax.CallExpr) bool {
+	if len(call.Args) != 2 || call.Args[0].Lit() != "cd" {
+		return false
+	}
+	parts := call.Args[1].Parts
+	if q, quoted := parts[0].(*syntax.DblQuoted); quoted && len(parts) == 1 {
+		parts = q.Parts
+	}
+	if len(parts) != 1 {
+		return false
+	}
+	sub, ok := parts[0].(*syntax.CmdSubst)
+	if !ok || len(sub.Stmts) != 1 || len(sub.Stmts[0].Redirs) > 0 {
+		return false
+	}
+	git, ok := sub.Stmts[0].Cmd.(*syntax.CallExpr)
+	return ok && len(git.Assigns) == 0 && slices.Equal(readCall(git.Args).known, []string{"git", "rev-parse", "--show-toplevel"}) && len(git.Args) == 3
+}
+
 // maxUserWords bounds the text userNamed searches; the newest is kept.
 const maxUserWords = 64 << 10
 
@@ -35,6 +86,14 @@ func (a *Authorizer) UserSaid(text string) {
 	a.session.mu.Lock()
 	defer a.session.mu.Unlock()
 	a.session.said = textutil.TailUTF8(a.session.said+"\n"+strings.ToLower(text), maxUserWords)
+}
+
+// Said is what the user typed in this session, in lower case, the newest at the
+// end. Nothing that a file, a tool or a model wrote is in it.
+func (a *Authorizer) Said() string {
+	a.session.mu.RLock()
+	defer a.session.mu.RUnlock()
+	return a.session.said
 }
 
 // AutoRead judges a file outside the workspace that a file tool wants to read:
@@ -233,7 +292,7 @@ func hasHiddenSegment(p string) bool {
 // needs that.
 func (e *evaluation) autoPlan(prog *syntax.File, nearDeny string, direct []string) (plan *ShellPlan, why, allowReadDir string, network bool) {
 	e.created = false // review reads the command from the start again
-	e.readDir = ""
+	e.readDir, e.rewrite = "", false
 	why, network = e.review(prog, 0)
 	switch {
 	case nearDeny != "":
@@ -241,6 +300,8 @@ func (e *evaluation) autoPlan(prog *syntax.File, nearDeny string, direct []strin
 		return &ShellPlan{Decision: DecisionAllow, DirectArgv: direct}, "", "", false
 	case e.refuse:
 		return &ShellPlan{Decision: DecisionDeny, Reason: why + notNamed}, why, "", false
+	case e.rewrite && !network && !e.hasRules():
+		return &ShellPlan{Decision: DecisionDeny, Reason: why + writeItPlainly}, why, "", false
 	}
 	if nearDeny == "" && !network {
 		allowReadDir = e.readDir

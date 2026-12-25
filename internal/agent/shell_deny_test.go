@@ -191,7 +191,7 @@ func TestShellPolicyReadsTheCommandRepeatRuns(t *testing.T) {
 		"repeat 1 { printenv }",
 		"repeat 1 curl x",
 		"repeat 1 sudo ls",
-		"repeat 1 nohup sleep 9",
+		"repeat 1 tmux new -d ls",
 		"repeat 1 find . -delete",
 		"repeat 1 y=1 curl x",
 		"repeat 1 { sudo ls }",
@@ -289,7 +289,7 @@ func TestShellWrapperValueInAVariableKeepsTheProgramsRisks(t *testing.T) {
 	runShellCases(t, auto, ask(
 		`timeout "$T" sudo rm x`,
 		"timeout ${T:-60} find build -name '*.o' -delete",
-		`timeout "$t" nohup sleep 9`,
+		`timeout "$t" tmux new -d ls`,
 		`nice -n $N git config user.name x`,
 		`stdbuf -o "$x" find . -delete`,
 		`timeout "$T" rm /etc/hosts`,

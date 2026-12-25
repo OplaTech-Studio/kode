@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 
@@ -28,6 +29,7 @@ type pathChecker struct {
 	homeKodeDir   string
 	allowReadDirs []string
 	tmp           *pathguard.Guard // project tmp dir; nil while it does not exist
+	tmpDir        string           // what $TMPDIR is for a command
 	// dirs are the other directories a cd in the command may lead to, and lost
 	// is set when one of them is unknown: relative paths are then unknown too.
 	dirs []string
@@ -82,6 +84,13 @@ func (c *pathChecker) follow(prog *syntax.File, depth int) {
 }
 
 func (c *pathChecker) followCall(call *syntax.CallExpr) {
+	if below, ok := cdsToTmp(call); ok {
+		c.enter(c.tmpDir + below)
+		return
+	}
+	if cdsToTop(call) {
+		return // to the worktree root, where the command begins
+	}
 	words := readCall(call.Args)
 	c.dots = c.dots || setsGlobDots(words)
 	c.reread = c.reread || changesPatterns(words)
@@ -292,7 +301,7 @@ func newPathChecker(a *Authorizer) *pathChecker {
 	}
 	if a.projectTmp != "" {
 		if t, err := pathguard.New(a.projectTmp, ""); err == nil {
-			c.tmp = t
+			c.tmp, c.tmpDir = t, filepath.Join(a.projectTmp, "sandbox")
 		}
 	}
 	return c
@@ -329,7 +338,7 @@ func (c *pathChecker) outside(s string) bool {
 		return s != "" && (filepath.IsAbs(s) || strings.HasPrefix(s, "~") || strings.Contains(s, "/"))
 	}
 	switch {
-	case s == "":
+	case s == "" || namesNothing(s):
 		return false
 	case c.lost && !filepath.IsAbs(s):
 		return true
@@ -343,6 +352,13 @@ func (c *pathChecker) outside(s string) bool {
 		}
 	}
 	return !c.inside(s)
+}
+
+// namesNothing reports whether a part of p is longer than the name of a file can
+// be, such as the code that "python -c" gets.
+func namesNothing(p string) bool {
+	const maxName = 255
+	return len(p) > maxName && slices.ContainsFunc(strings.Split(p, "/"), func(part string) bool { return utf8.RuneCountInString(part) > maxName })
 }
 
 // inside reports whether p resolves into the worktree or an added directory

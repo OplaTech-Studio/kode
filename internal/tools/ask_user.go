@@ -174,6 +174,13 @@ func (t *askUserTool) Execute(ctx context.Context, raw json.RawMessage) (CallOut
 			IsError: true,
 		}, nil
 	}
+	if res.Away {
+		return CallOutput{
+			Content: "nobody answered: the user is away. Do not ask again. Take the most sensible assumption, go on, and name it in your final reply",
+			Summary: "nobody answered",
+			IsError: true,
+		}, nil
+	}
 	if res.Headless {
 		return CallOutput{
 			Content: "cannot ask interactive questions in non-interactive (-p) mode; state your assumptions concisely and proceed or report the ambiguity in your final reply",

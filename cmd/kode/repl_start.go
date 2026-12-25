@@ -217,9 +217,16 @@ func (r *repl) openPrompts() {
 		Styles:       r.styles,
 		Activity:     r.activity,
 		OnShellGrant: grants.grantShell,
-		OnEditGrant:  grants.grantEdits,
-		OnWebGrant:   grants.grantWeb,
-		OnMCPGrant:   grants.grantMCP,
+		Judge:        newAutoJudge(r.app).decide,
+		Wait: func(ctx context.Context) time.Duration {
+			if auth := grants.authorizer(ctx); auth == nil || auth.Mode() != agent.ModeAuto {
+				return 0
+			}
+			return r.app.Config.Permissions.AutoWait.Std()
+		},
+		OnEditGrant: grants.grantEdits,
+		OnWebGrant:  grants.grantWeb,
+		OnMCPGrant:  grants.grantMCP,
 	})
 }
 

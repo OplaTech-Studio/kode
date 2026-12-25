@@ -1037,7 +1037,7 @@ type inputEvent struct {
 // empty key, as unknown sequences always have.
 func (e *Editor) readInputEvent() (inputEvent, error) {
 	for {
-		ev, err := e.readKey()
+		ev, err := e.readTyped()
 		if err != nil {
 			return ev, err
 		}

@@ -266,6 +266,9 @@ type PermissionsConfig struct {
 	DenyPaths     []string `yaml:"deny_paths,omitempty"`
 	// AddDirs are directories every session may use next to its worktree.
 	AddDirs []string `yaml:"add_dirs,omitempty"`
+	// AutoWait is how long a question waits for an answer in auto mode before
+	// it is refused and the task goes on; 0 is for ever.
+	AutoWait Duration `yaml:"auto_wait"`
 }
 
 // HookEvent names one lifecycle hook event.
@@ -626,6 +629,7 @@ func DefaultConfig() Config {
 		},
 		Permissions: PermissionsConfig{
 			DefaultMode: "default",
+			AutoWait:    Duration(3 * time.Minute),
 		},
 		Log: LogConfig{
 			Level:        "info",

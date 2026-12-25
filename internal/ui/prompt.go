@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/rivo/uniseg"
@@ -254,9 +255,14 @@ type PrompterOptions struct {
 	// the grant an answer gave ("don't ask again", "allow all edits") before the next
 	// queued dialog is rechecked. The tool applies it too; twice changes nothing.
 	OnShellGrant func(ctx context.Context, req ShellPrompt)
-	OnEditGrant  func(ctx context.Context, req EditPrompt)
-	OnWebGrant   func(ctx context.Context, req WebPrompt)
-	OnMCPGrant   func(ctx context.Context, req MCPToolPrompt)
+	// Judge decides in place of the user, where ok is true.
+	Judge func(ctx context.Context, req Request) (res ApprovalResult, ok bool)
+	// Wait is how long a question of the agent of ctx waits for an answer before
+	// it is refused; nil or 0 is for ever.
+	Wait        func(ctx context.Context) time.Duration
+	OnEditGrant func(ctx context.Context, req EditPrompt)
+	OnWebGrant  func(ctx context.Context, req WebPrompt)
+	OnMCPGrant  func(ctx context.Context, req MCPToolPrompt)
 	// OnWait is told what the agent cannot go on without, for a caller that shows
 	// it somewhere else too, until done runs. A value of answers answers
 	// questions in place of the dialog; an approval has to be given in it.
@@ -273,6 +279,8 @@ type Prompter struct {
 	nonInteractive bool
 	activity       *Activity
 	onShellGrant   func(ctx context.Context, req ShellPrompt)
+	wait           func(ctx context.Context) time.Duration
+	judge          func(ctx context.Context, req Request) (ApprovalResult, bool)
 	onEditGrant    func(ctx context.Context, req EditPrompt)
 	onWebGrant     func(ctx context.Context, req WebPrompt)
 	onMCPGrant     func(ctx context.Context, req MCPToolPrompt)
@@ -308,6 +316,8 @@ func NewPrompter(opts PrompterOptions) *Prompter {
 		nonInteractive: opts.NonInteractive,
 		activity:       opts.Activity,
 		onShellGrant:   opts.OnShellGrant,
+		wait:           opts.Wait,
+		judge:          opts.Judge,
 		onEditGrant:    opts.OnEditGrant,
 		onWebGrant:     opts.OnWebGrant,
 		onMCPGrant:     opts.OnMCPGrant,
@@ -372,9 +382,21 @@ func (p *Prompter) Waits(agentName string) bool {
 // decide shows d and turns the answer into an ApprovalResult; the refusal
 // carries what the user typed for the model, if anything.
 func (p *Prompter) decide(ctx context.Context, d *approvalDialog) (ApprovalResult, error) {
-	choice, feedback, err := p.editor.runDialog(ctx, d)
-	if err != nil {
-		return ApprovalResult{Approved: false, Choice: ChoiceNo}, err
+	if wait := p.patience(ctx); wait > 0 {
+		d.notes = append(d.notes, "Without an answer this is refused after "+wait.String()+", and kode goes on.")
+	}
+	var choice Choice
+	var feedback string
+	nobody, err := p.attended(ctx, func(ctx context.Context) (err error) {
+		choice, feedback, err = p.editor.runDialog(ctx, d)
+		return err
+	})
+	if err != nil || nobody {
+		out := ApprovalResult{Approved: false, Choice: ChoiceNo}
+		if nobody {
+			out.Feedback = nobodyAnswered
+		}
+		return out, err
 	}
 	if choice == ChoiceNo {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo, Feedback: feedback}, nil
@@ -500,6 +522,9 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
+	if res, ok := p.judged(ctx, req.Request()); ok {
+		return res, nil
+	}
 	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
 		return ApprovalResult{Approved: true, Choice: ChoiceYes}, nil
@@ -567,16 +592,28 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 	if !CanAsk(ctx, p) {
 		return ReadDenied, nil
 	}
+	const outside = "critical in auto mode: the file is outside the project, at a place that the user has named"
+	if res, ok := p.judged(ctx, Request{Agent: req.AgentName, Kind: "read of a file", Action: req.TargetPath, Reason: outside}); ok && res.Approved {
+		return ReadFileOnly, nil
+	}
 	defer p.begin(req.AgentName)()
 
 	options := appendGrant([]dialogOption{{label: "Yes, this file once", choice: ChoiceYes}},
 		"Yes, and allow reading "+req.Directory+" for this session")
-	choice, _, err := p.editor.runDialog(ctx, &approvalDialog{
+	d := &approvalDialog{
 		title:    dialogTitle(req.AgentName, "Read outside the workspace"),
 		body:     indented(func(w int) []string { return textRows(w, req.TargetPath) }),
 		question: "Do you want to allow this read?",
 		options:  append(options, dialogOption{label: "No", choice: ChoiceNo}),
+	}
+	var choice Choice
+	nobody, err := p.attended(ctx, func(ctx context.Context) (err error) {
+		choice, _, err = p.editor.runDialog(ctx, d)
+		return err
 	})
+	if nobody {
+		return ReadDenied, err
+	}
 	switch {
 	case err != nil:
 		return ReadDenied, err
@@ -593,6 +630,9 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResult, error) {
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
+	}
+	if res, ok := p.judged(ctx, req.Request()); ok {
+		return res, nil
 	}
 	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {
@@ -927,6 +967,9 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (b
 func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (ApprovalResult, error) {
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
+	}
+	if res, ok := p.judged(ctx, Request{Agent: req.AgentName, Kind: "tool of the MCP server " + req.Server, Action: req.RawTool + " " + req.Arguments, Reason: req.Reason}); ok {
+		return res, nil
 	}
 	defer p.begin(req.AgentName)()
 	if req.Recheck != nil && req.Recheck() {

@@ -517,7 +517,8 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 	}
 
 	if hasPrintPrompt {
-		approver := &headlessApprover{w: stderr}
+		approver := &headlessApprover{w: stderr, judge: newAutoJudge(instance).decide}
+		instance.Authorizer.UserSaid(opts.PrintPrompt)
 		// Tool activity goes to stderr as plain done lines, so stdout carries
 		// only the answer. Structured JSON modes never emit ANSI on stderr either.
 		status := ui.NewRenderer(stderr, ui.NewStyles(jsonMode || instance.Config.NoColor || !isTerminalWriter(stderr)))

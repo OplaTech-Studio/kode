@@ -1,0 +1,102 @@
+package ui
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAQuestionThatNobodyAnswersIsRefused(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 90, 24)
+	wait := time.Duration(0)
+	r.p.wait = func(context.Context) time.Duration { return wait }
+	ask := func(ctx context.Context) (ApprovalResult, error) {
+		return r.p.ApproveShell(ctx, ShellPrompt{Command: "curl https://example.com", Reason: "it needs the network"})
+	}
+	type answer struct {
+		res ApprovalResult
+		err error
+	}
+	later := func() <-chan answer {
+		ch := make(chan answer, 1)
+		go func() { res, err := ask(r.ctx); ch <- answer{res, err} }()
+		return ch
+	}
+
+	// Without a limit a question waits.
+	ch := later()
+	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
+	select {
+	case got := <-ch:
+		t.Fatalf("answered by itself: %+v", got)
+	case <-time.After(60 * time.Millisecond):
+	}
+	r.typeKeys(t, "1")
+	if got := <-ch; !got.res.Approved || got.err != nil {
+		t.Fatalf("a yes gave %+v", got)
+	}
+
+	wait = 40 * time.Millisecond
+	res, err := ask(r.ctx)
+	if err != nil || res.Approved || !strings.Contains(res.Feedback, "the user is away") {
+		t.Errorf("nobody answered, and the model gets %+v, %v", res, err)
+	}
+	r.waitScreen(t, "no question any more", func(rows []string) bool { return !shows("Do you want to proceed?")(rows) })
+
+	// From now on nothing is shown and nothing waits.
+	wait = time.Hour
+	if res, err = ask(r.ctx); err != nil || res.Approved || res.Feedback == "" {
+		t.Errorf("the next question gives %+v, %v", res, err)
+	}
+	if scope, err := r.p.ApproveExternalRead(r.ctx, ExternalReadPrompt{TargetPath: "/x/y", Directory: "/x"}); scope != ReadDenied || err != nil || r.p.ReadDenialFeedback() == "" {
+		t.Errorf("a read outside gives %v, %v, with the note %q", scope, err, r.p.ReadDenialFeedback())
+	}
+	if res, err := r.p.AskUser(r.ctx, AskPrompt{Questions: []AskQuestion{{Question: "A or B?", Options: []AskOption{{Label: "A"}, {Label: "B"}}}}}); err != nil || !res.Away || !res.Cancelled {
+		t.Errorf("a question of the model gives %+v, %v", res, err)
+	}
+
+	// A key says that the user is back.
+	r.typeKeys(t, "x\x7f")
+	r.settle(t)
+	ch = later()
+	r.waitScreen(t, "the question for the user who is back", shows("Do you want to proceed?"))
+	r.typeKeys(t, "2")
+	r.waitScreen(t, "the note", shows("Tell kode what to do differently"))
+	r.typeKeys(t, "\x1b\x1b[99~")
+	if got := <-ch; got.res.Approved || got.res.Feedback != "" || got.err != nil {
+		t.Errorf("a no gives %+v", got)
+	}
+
+	// The end of the turn is not a missing answer.
+	ctx, cancel := context.WithCancel(r.ctx)
+	time.AfterFunc(20*time.Millisecond, cancel)
+	if _, err := ask(ctx); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled turn gives %v", err)
+	}
+}
+
+// Somebody who reads or types is there, however long it takes.
+func TestEveryKeyGivesTheQuestionItsTimeAgain(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 90, 24)
+	r.p.wait = func(context.Context) time.Duration { return 400 * time.Millisecond }
+	ch := make(chan ApprovalResult, 1)
+	go func() { res, _ := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "make"}); ch <- res }()
+	r.waitScreen(t, "the question", shows("Do you want to proceed?"))
+	for range 6 {
+		time.Sleep(100 * time.Millisecond)
+		r.typeKeys(t, "\x1b[B")
+	}
+	select {
+	case res := <-ch:
+		t.Fatalf("refused under the hands of the user: %+v", res)
+	default:
+	}
+	r.typeKeys(t, "1")
+	if res := <-ch; !res.Approved {
+		t.Errorf("the yes gave %+v", res)
+	}
+}

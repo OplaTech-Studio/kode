@@ -154,9 +154,9 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		useDirectArgv = false
 		forcedAsk = true
 	}
-	// Every mode asks before starting a background process, as the policy does
-	// for "cmd &": the sandbox cannot contain a process that outlives the turn.
-	if args.RunInBackground && plan.Decision == agent.DecisionAllow {
+	// A background process outlives the turn, so a person is asked. In auto mode
+	// it is enough that it stays in the sandbox and ends with the session.
+	if args.RunInBackground && plan.Decision == agent.DecisionAllow && ac.Authorizer.Mode() != agent.ModeAuto {
 		plan.Decision = agent.DecisionAsk
 		plan.Reason = backgroundReason
 		useDirectArgv = false
@@ -439,7 +439,7 @@ func (t *shellTool) approveShellCommand(
 		allowReadDir = plan.AllowReadDir
 	}
 	reason := plan.Reason
-	if runInBackground && !strings.Contains(reason, backgroundReason) {
+	if runInBackground && ac.Authorizer.Mode() != agent.ModeAuto && !strings.Contains(reason, backgroundReason) {
 		reason += "; " + backgroundReason
 	}
 	if plan.NeedsNetwork && !strings.Contains(reason, "network") {

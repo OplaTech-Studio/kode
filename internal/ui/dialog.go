@@ -375,8 +375,9 @@ func (e *Editor) dialogShownLocked() {
 // quietTime is until when keys are no answer to the open dialog. The dialog sets
 // it, and so does a terminal that attaches to it.
 type quietTime struct {
-	mu    sync.Mutex
-	until time.Time
+	mu        sync.Mutex
+	until     time.Time
+	attention attention
 }
 
 // waitForQuiet starts the time an open dialog takes no answer when the user did

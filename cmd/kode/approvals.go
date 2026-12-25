@@ -68,6 +68,15 @@ func (g approvalGrants) grantMCP(ctx context.Context, req ui.MCPToolPrompt) {
 type headlessApprover struct {
 	mu sync.Mutex
 	w  io.Writer
+	// judge may say yes in auto mode; nil never does.
+	judge func(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool)
+}
+
+func (h *headlessApprover) judged(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool) {
+	if h.judge == nil {
+		return ui.ApprovalResult{}, false
+	}
+	return h.judge(ctx, req)
 }
 
 const headlessFeedback = "denied automatically: no one can approve in -p mode; the user can rerun with --allow or --permission-mode"
@@ -89,7 +98,10 @@ func (h *headlessApprover) ApproveEdit(_ context.Context, req ui.EditPrompt) (ui
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
 }
 
-func (h *headlessApprover) ApproveShell(_ context.Context, req ui.ShellPrompt) (ui.ApprovalResult, error) {
+func (h *headlessApprover) ApproveShell(ctx context.Context, req ui.ShellPrompt) (ui.ApprovalResult, error) {
+	if res, ok := h.judged(ctx, req.Request()); ok {
+		return res, nil
+	}
 	hint := "rerun with --allow <command prefix>"
 	if len(req.PersistPrefixes) > 0 {
 		hint = fmt.Sprintf("rerun with --allow %q", req.PersistPrefixes[0])
@@ -124,7 +136,10 @@ func (h *headlessApprover) AskUser(_ context.Context, _ ui.AskPrompt) (ui.AskRes
 	return ui.AskResult{Cancelled: true, Headless: true}, nil
 }
 
-func (h *headlessApprover) ApproveWeb(_ context.Context, req ui.WebPrompt) (ui.ApprovalResult, error) {
+func (h *headlessApprover) ApproveWeb(ctx context.Context, req ui.WebPrompt) (ui.ApprovalResult, error) {
+	if res, ok := h.judged(ctx, req.Request()); ok {
+		return res, nil
+	}
 	tool := req.Tool
 	if tool == "" {
 		tool = "web_fetch"

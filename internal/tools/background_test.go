@@ -669,12 +669,29 @@ func (r *singleClientRouter) Compact() (llm.Client, config.ModelSpec, error) {
 
 func (*singleClientRouter) RecordUsage(config.ModelSpec, llm.TokenUsage) {}
 
-// Every mode asks before run_in_background starts a process, as the policy does
-// for "cmd &", even for a command an allow rule runs in the foreground; the
-// dialog names the reason and a headless session refuses.
-func TestBackgroundAsksBeforeStartingAProcessInEveryMode(t *testing.T) {
+// In auto mode the sandbox is enough for a command in the background: a task that
+// needs a dev server may not wait for a person.
+func TestBackgroundStartsUnaskedInAutoMode(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"default", "acceptEdits", "auto"} {
+	for name, tc := range map[string]struct {
+		command string
+		starts  bool
+	}{"what the sandbox contains": {"go test ./...", true}, "what gets the network": {"curl https://example.com", false}} {
+		var started atomic.Int32
+		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, &started, nil)
+		out, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": tc.command, "run_in_background": true}))
+		if err != nil || out.IsError == tc.starts {
+			t.Errorf("%s: %+v, %v", name, out, err)
+		}
+	}
+}
+
+// The other modes ask before run_in_background starts a process, as the policy
+// does for "cmd &", even for a command an allow rule runs in the foreground; the
+// dialog names the reason and a headless session refuses.
+func TestBackgroundAsksBeforeStartingAProcess(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"default", "acceptEdits"} {
 		t.Run(mode+" dialog names the background process", func(t *testing.T) {
 			t.Parallel()
 			var started atomic.Int32
@@ -725,7 +742,7 @@ func TestBackgroundAsksBeforeStartingAProcessInEveryMode(t *testing.T) {
 // then, but neither is a yes to leaving it running.
 func TestBackgroundPromptIsNeverApprovedByARecheck(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"default", "acceptEdits", "auto"} {
+	for _, mode := range []string{"default", "acceptEdits"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var recheck func() bool
@@ -758,7 +775,7 @@ func TestBackgroundPromptIsNeverApprovedByARecheck(t *testing.T) {
 // to stop asking, and no answer to it may save a rule.
 func TestBackgroundPromptOffersNoSavedRule(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"default", "acceptEdits", "auto"} {
+	for _, mode := range []string{"default", "acceptEdits"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			var prompts []ui.ShellPrompt

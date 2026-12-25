@@ -28,7 +28,7 @@ func TestShellAutoModeAsksOnlyForPlacesTheUserNamed(t *testing.T) {
 		"cat ~/Downloads-old/x":        agent.DecisionDeny,
 		"echo hi > $TMPDIR/x":          agent.DecisionAllow,
 		"git push":                     agent.DecisionAsk,
-		"npm run dev &":                agent.DecisionAsk,
+		"npm run dev &":                agent.DecisionAllow,
 		"cd ~ && npm install":          agent.DecisionAsk,
 		"find . -name '*.tmp' -delete": agent.DecisionAsk,
 	} {
