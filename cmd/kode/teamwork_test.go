@@ -144,7 +144,7 @@ func TestMilestonesArePinnedByTheirState(t *testing.T) {
 	t.Parallel()
 	var got []ui.TodoStatus
 	for _, state := range []teamwork.MilestoneState{teamwork.MilestonePassed, teamwork.MilestoneReady, teamwork.MilestoneInReview, teamwork.MilestoneBlocked} {
-		got = append(got, milestoneItems(teamwork.Status{Milestones: []teamwork.MilestoneStatus{{ID: "M1", State: state}}})[0].Status)
+		got = append(got, milestoneItems(teamwork.Status{Milestones: []teamwork.MilestoneStatus{{ID: "M0", State: teamwork.MilestoneCancelled}, {ID: "M1", State: state, Tasks: []teamwork.TaskStatus{{ID: "T1"}}}}})[0].Status)
 	}
 	if want := []ui.TodoStatus{ui.TodoCompleted, ui.TodoPending, ui.TodoInProgress, ui.TodoInProgress}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)

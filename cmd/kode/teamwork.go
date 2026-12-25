@@ -165,9 +165,17 @@ func (t *teamworkUI) drawn(items []ui.TodoItem, working bool) {
 	}
 }
 
+// planned leaves out the milestones that a later plan has replaced before
+// anything was done for them.
+func planned(milestones []teamwork.MilestoneStatus) []teamwork.MilestoneStatus {
+	return slices.DeleteFunc(slices.Clone(milestones), func(m teamwork.MilestoneStatus) bool {
+		return m.State == teamwork.MilestoneCancelled && len(m.Tasks) == 0
+	})
+}
+
 func milestoneItems(st teamwork.Status) []ui.TodoItem {
 	items := make([]ui.TodoItem, 0, len(st.Milestones))
-	for _, m := range st.Milestones {
+	for _, m := range planned(st.Milestones) {
 		it := ui.TodoItem{ID: m.ID, Content: fmt.Sprintf("%s. %s (%s)", m.ID, m.Goal, strings.ReplaceAll(string(m.State), "_", " ")), Status: ui.TodoInProgress}
 		switch m.State {
 		case teamwork.MilestonePassed:

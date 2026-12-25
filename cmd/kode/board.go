@@ -317,7 +317,7 @@ func teamworkBoard(o teamwork.Overview) ui.TeamBoard {
 		Facts: []string{spent(o.Usage.CostUSD, o.Limits.USD), usedOf(int(o.Active.Minutes()), o.Limits.Minutes, strconv.Itoa) + " min",
 			usedOf(int(o.Usage.Counted()), int(o.Limits.Tokens), ui.FormatTokens) + " tokens"},
 	}
-	for _, m := range o.Milestones {
+	for _, m := range planned(o.Milestones) {
 		title := m.Goal
 		if m.Round > 0 {
 			title += fmt.Sprintf(" (repair %d)", m.Round)
