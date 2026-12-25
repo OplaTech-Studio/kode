@@ -250,6 +250,7 @@ func TestTheUserPausesTheTeamAndResumeGoesOn(t *testing.T) {
 	busy := r.model.wait(t, "one", 2)[1]
 	busyTwo := r.model.wait(t, "two", 2)[1]
 	send("/swarm pause\r")
+	waitForPlain(t, out, membersStop)
 	waitForPlain(t, out, "the team is paused")
 	asked := func() int { return len(r.model.requests("one")) + len(r.model.requests("two")) }
 	before := asked()

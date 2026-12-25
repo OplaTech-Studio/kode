@@ -319,6 +319,9 @@ func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) 
 	return s.start(ctx, args)
 }
 
+// membersStop is said first, since git takes its time on a busy machine.
+const membersStop = "the members stop and what they are at is saved"
+
 // pause cuts off what the members are at. A crew opened again finds every member
 // from before and waits until Resume, as after a restart, so that their tasks and
 // conversations stay theirs.
@@ -340,6 +343,7 @@ func (s *swarm) pause() (slash.Result, error) {
 	s.mu.Lock()
 	seen, read := s.seen, s.read
 	s.mu.Unlock()
+	s.app.notice(membersStop)
 	s.leave()
 	if err := s.open(run); err != nil {
 		return slash.Result{}, err
@@ -408,6 +412,7 @@ func (s *swarm) stop(ctx context.Context, name string) (slash.Result, error) {
 	case crew == nil || crew.Ended():
 		return slash.Result{}, errors.New("no team is at work")
 	case name == "":
+		s.app.notice(membersStop)
 		out, err := crew.End(ctx, "the user stopped it")
 		return slash.Result{Output: strings.TrimSpace("the team has ended\n" + out)}, err
 	case !crew.Stop(name):
