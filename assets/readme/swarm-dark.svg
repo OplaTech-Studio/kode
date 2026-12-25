@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 718" width="920" height="718">
+<defs><marker id="arrow" markerWidth="9" markerHeight="8" refX="8.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="0 0, 9 4, 0 8" fill="#acb6b7"/></marker><marker id="start" markerWidth="9" markerHeight="8" refX="0.5" refY="4" orient="auto" markerUnits="userSpaceOnUse"><polygon points="9 0, 0 4, 9 8" fill="#acb6b7"/></marker></defs>
+<rect width="920" height="718" fill="#0b1214"/>
+<rect x="670" y="130" width="210" height="366" rx="12" fill="none" stroke="#7ee9c6" stroke-width="1.4" stroke-dasharray="2 4"/>
+<rect x="40" y="130" width="200" height="64" rx="8" fill="#131b1e" stroke="#2c3639" stroke-width="1.2"/>
+<rect x="40" y="268" width="200" height="122" rx="8" fill="#131b1e" stroke="#7ee9c6" stroke-width="2"/>
+<rect x="688" y="168" width="174" height="80" rx="8" fill="#131b1e" stroke="#2c3639" stroke-width="1.2"/>
+<rect x="688" y="286" width="174" height="80" rx="8" fill="#131b1e" stroke="#2c3639" stroke-width="1.2"/>
+<rect x="688" y="404" width="174" height="80" rx="8" fill="#131b1e" stroke="#2c3639" stroke-width="1.2"/>
+<path d="M 775,249 L 775,285" fill="none" stroke="#acb6b7" stroke-width="1.5" marker-end="url(#arrow)" marker-start="url(#start)"/>
+<path d="M 775,367 L 775,403" fill="none" stroke="#acb6b7" stroke-width="1.5" marker-end="url(#arrow)" marker-start="url(#start)"/>
+<rect x="335" y="336" width="240" height="156" rx="8" fill="#131b1e" stroke="#2c3639" stroke-width="1.2"/>
+<line x1="351" y1="375" x2="559" y2="375" stroke="#2c3639" stroke-width="1"/>
+<line x1="351" y1="402" x2="559" y2="402" stroke="#2c3639" stroke-width="1"/>
+<line x1="351" y1="429" x2="559" y2="429" stroke="#2c3639" stroke-width="1"/>
+<line x1="351" y1="456" x2="559" y2="456" stroke="#2c3639" stroke-width="1"/>
+<path d="M 110,195 L 110,267" fill="none" stroke="#acb6b7" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M 170,267 L 170,195" fill="none" stroke="#acb6b7" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<path d="M 241,300 L 669,300" fill="none" stroke="#acb6b7" stroke-width="1.5" marker-end="url(#arrow)" marker-start="url(#start)"/>
+<path d="M 241,372 L 334,372" fill="none" stroke="#acb6b7" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M 576,392 L 669,392" fill="none" stroke="#acb6b7" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M 669,452 L 576,452" fill="none" stroke="#acb6b7" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<rect x="335" y="552" width="240" height="82" rx="8" fill="#122c25" stroke="#7ee9c6" stroke-width="1.2"/>
+<path d="M 775,497 L 775,593 L 576,593" fill="none" stroke="#acb6b7" stroke-width="1.5" marker-end="url(#arrow)"/>
+<path d="M 334,593 L 140,593 L 140,391" fill="none" stroke="#acb6b7" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<text x="40" y="62" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="27" font-weight="700" fill="#e8eded" text-anchor="start">One lead, one board, up to 20 members</text>
+<text x="40" y="90" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="400" fill="#acb6b7" text-anchor="start">Members take ready tasks by themselves, write to each other, and use no tokens while they wait.</text>
+<text x="56" y="157" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e8eded" text-anchor="start">You</text>
+<text x="56" y="178" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">a goal in, a report out</text>
+<text x="56" y="295" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e8eded" text-anchor="start">Lead</text>
+<text x="56" y="314" font-family="'JetBrains Mono', Menlo, 'DejaVu Sans Mono', monospace" font-size="12" font-weight="400" fill="#7ee9c6" text-anchor="start">/swarm</text>
+<text x="56" y="335" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">splits the work, checks</text>
+<text x="56" y="353" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">every report against its</text>
+<text x="56" y="371" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">evidence, ends the team</text>
+<text x="688" y="154" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7ee9c6" text-anchor="start">MEMBERS</text>
+<text x="704" y="195" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e8eded" text-anchor="start">reader</text>
+<text x="704" y="216" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">reads your checkout,</text>
+<text x="704" y="234" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">changes nothing</text>
+<text x="704" y="313" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e8eded" text-anchor="start">writer</text>
+<text x="704" y="334" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">a worktree of its own,</text>
+<text x="704" y="352" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">only paths it owns</text>
+<text x="704" y="431" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e8eded" text-anchor="start">writer</text>
+<text x="704" y="452" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">another worktree,</text>
+<text x="704" y="470" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">other paths</text>
+<text x="820" y="271" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">messages</text>
+<text x="820" y="389" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">messages</text>
+<text x="351" y="363" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e8eded" text-anchor="start">Board</text>
+<text x="351" y="393" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">1  map the callers</text>
+<text x="559" y="393" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#7ee9c6" text-anchor="end">completed</text>
+<text x="351" y="420" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">2  move the parser</text>
+<text x="559" y="420" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#e8eded" text-anchor="end">in progress</text>
+<text x="351" y="447" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">3  port the tests</text>
+<text x="559" y="447" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="end">waits for 2</text>
+<text x="351" y="474" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">4  check the docs</text>
+<text x="559" y="474" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#e8eded" text-anchor="end">ready</text>
+<text x="90" y="236" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">goal</text>
+<text x="196" y="236" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">report</text>
+<text x="455" y="291" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">messages: a question wakes the lead at once</text>
+<text x="287" y="364" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">tasks</text>
+<text x="622" y="384" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">ready task</text>
+<text x="622" y="444" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">evidence</text>
+<text x="351" y="579" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#e8eded" text-anchor="start">Combined result</text>
+<text x="351" y="600" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">one more worktree; the lead runs</text>
+<text x="351" y="618" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">your tests on it in the sandbox</text>
+<text x="675" y="585" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">files, with each task</text>
+<text x="237" y="585" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="400" fill="#acb6b7" text-anchor="middle">diff and test output</text>
+<text x="40" y="678" font-family="'Schibsted Grotesk', 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="13" font-weight="400" fill="#acb6b7" text-anchor="start">Nothing is committed and your checkout stays as it is until you apply the result. The team survives a restart of kode.</text>
+</svg>
