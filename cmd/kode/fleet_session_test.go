@@ -804,6 +804,78 @@ func TestATranscriptHasOneWriter(t *testing.T) {
 	end()
 }
 
+// What the processes before used is in the store and in the registry. It must
+// not be added to itself when the next one takes over both.
+func TestARestartCountsNoTokenTwice(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	a, err := newApp(cliOptions{HomeDir: r.home, CWD: r.repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	id := r.start("the first task")
+	row := r.waitState(id, fleet.Completed)
+	for turn := range 3 {
+		if _, err := r.s.stop(t.Context(), row); err != nil {
+			t.Fatal(err)
+		}
+		before := row.Usage.InputTokens
+		r.send(id, fmt.Sprintf("the next task %d", turn))
+		row = r.wait(id, "done with the next task", func(now fleet.Session) bool {
+			return now.State == fleet.Completed && now.Usage.InputTokens > before
+		})
+		if saved, err := a.Sessions.Find(t.Context(), r.repo, row.SessionID); err != nil || saved.Usage.InputTokens != row.Usage.InputTokens {
+			t.Errorf("after restart %d the store has %d input tokens, the registry %d, %v", turn+1, saved.Usage.InputTokens, row.Usage.InputTokens, err)
+		}
+	}
+}
+
+func TestATranscriptIsGivenBackWhenAnotherIsResumed(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	one, two := r.start("the first task"), r.start("the second task")
+	rows := map[string]fleet.Session{}
+	for _, id := range []string{one, two} {
+		rows[id] = r.waitState(id, fleet.Completed)
+		if _, err := r.s.stop(t.Context(), rows[id]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	inst, err := newApp(cliOptions{HomeDir: r.home, CWD: r.repo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	inst.fleet = r.s.store
+	free := func(id string) bool {
+		release, err := r.s.store.Hold(ctx, id)
+		if err == nil {
+			release()
+		}
+		return err == nil
+	}
+	for _, step := range []struct {
+		transcript string
+		one, two   bool // whether a process could have it afterwards
+	}{
+		{rows[one].SessionID, false, true},
+		{rows[one].SessionID, false, true}, // the one that is open
+		{rows[two].SessionID, true, false},
+		{"not one of the background", true, true},
+		{rows[one].SessionID, false, true},
+	} {
+		if err := inst.holdTranscript(ctx, step.transcript); err != nil {
+			t.Fatalf("resume %s: %v", step.transcript, err)
+		}
+		if a, b := free(one), free(two); a != step.one || b != step.two {
+			t.Errorf("after %s the sessions are free: %v and %v, want %v and %v", step.transcript, a, b, step.one, step.two)
+		}
+	}
+	inst.fleet = nil // the rig closes it
+}
+
 func TestFlagsOfBackgroundSessions(t *testing.T) {
 	t.Parallel()
 	for line, want := range map[string]string{

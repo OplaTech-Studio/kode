@@ -266,6 +266,7 @@ func (b *bgSession) opened(r *repl) {
 	u := last.Usage
 	r.app.LLMRouter.CountFrom(llm.UsageSummary{Turns: u.Steps, InputTokens: u.InputTokens, CachedInputTokens: u.CachedInputTokens,
 		OutputTokens: u.OutputTokens, TotalCostUSD: u.CostUSD, HasCostUSD: u.HasCost})
+	r.active.countsFrom(r.app.LLMRouter)
 	if err := b.apply(limits); err != nil {
 		r.renderer.Warn(err.Error())
 	}

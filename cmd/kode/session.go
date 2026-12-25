@@ -109,6 +109,14 @@ func (s *activeSession) resumed(a *app, stored memory.StoredSession) {
 	s.turnSnaps = nil
 }
 
+// countsFrom has the stored usage go on from what the router counts now, after
+// it was told what the processes before used.
+func (s *activeSession) countsFrom(r *llm.Router) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routerBase = routerUsage(r)
+}
+
 // saveBestEffort persists the session after a turn or /compact and records a
 // new compaction summary as a memory episode, and reports whether it did.
 // Failures never stop the REPL; they are logged and shown once.

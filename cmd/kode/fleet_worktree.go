@@ -70,8 +70,14 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 		return nil
 	}
 	row, ok, err := store.OfTranscript(ctx, transcriptID)
-	if err != nil || !ok || row.ID == a.ownFleetID() {
+	switch {
+	case err != nil:
 		return err
+	case !ok, row.ID == a.ownFleetID():
+		a.releaseTranscript() // of the one that was open before
+		return nil
+	case a.heldTranscript != nil && a.heldID == row.ID:
+		return nil
 	}
 	if row.Starting(time.Now()) {
 		return errHeld{row}
@@ -83,8 +89,6 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 	if err != nil {
 		return err
 	}
-	a.releaseTranscript()
-	a.heldTranscript = release
 	// A message that a dead process took and did not save waits for the next one.
 	// Once this kode saves, nothing would tell it from one that arrived.
 	saved, err := a.Sessions.Revision(ctx, transcriptID)
@@ -92,9 +96,12 @@ func (a *app) holdTranscript(ctx context.Context, transcriptID string) error {
 		err = store.Recover(ctx, row.ID, saved)
 	}
 	if err != nil {
-		a.releaseTranscript()
+		release() // the one that is open stays this kode's
+		return err
 	}
-	return err
+	a.releaseTranscript()
+	a.heldTranscript, a.heldID = release, row.ID
+	return nil
 }
 
 // openMark is the file that an interactive kode locks while it has a transcript
@@ -129,7 +136,7 @@ func (a *app) markOpen(transcriptID string) (warning string) {
 func (a *app) releaseTranscript() {
 	if a.heldTranscript != nil {
 		a.heldTranscript()
-		a.heldTranscript = nil
+		a.heldTranscript, a.heldID = nil, ""
 	}
 }
 

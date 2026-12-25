@@ -191,10 +191,11 @@ type app struct {
 	logCloser io.Closer
 	// background is cliOptions.Background, fleet the registry of all background
 	// sessions, and heldTranscript gives back the lease of the one that is
-	// resumed here.
+	// resumed here, heldID.
 	background     *bgSession
 	fleet          *fleet.Store
 	heldTranscript func()
+	heldID         string
 	marked         string // see markOpen
 	unmark         func()
 	agentsWaiting  atomic.Int32
