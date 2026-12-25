@@ -167,6 +167,7 @@ func workerPrompt(st *state, m milestone, t task, kept string) string {
 	p.say(`Rules:
 - Build the real thing: no stubs, no made-up results, no test that is weakened or skipped to make it pass.
 - Run the commands you can and look at what they show. kode runs them again and believes only what it sees itself. Claim only what you have seen.
+- When people will see or use what you make, try it as they would before you call it done: a page with the browser tools if you have them, a program by running it. Look at it, and repair what would make them stumble.
 - When you cannot finish within your paths, answer with status blocked and say what you need.
 %s`, integrityRules(st.spec().Integrity))
 	return p.answer(`{"status": "done or blocked", "summary": "...", "claims": ["..."], "decisions": ["..."], "risks": ["..."]}`)
@@ -244,7 +245,9 @@ func gatePrompt(st *state, m milestone, name Role, diff Diff, place Place) strin
 	case RoleCritic:
 		p.say(`Look for: requirements that are not really fulfilled, wrong results, missing error handling, broken callers, code that contradicts the rest of the repository.`)
 	case RoleChallenger:
-		p.say(`Write tests and small programs only in %s, and run them. Try edge cases, wrong input, large input, repeated and parallel use, whatever the requirements allow. Nothing of yours is kept, so put the input and the output that show a fault into its text. file is the file at fault, not your test.`, place.ScratchDir)
+		p.say(`Write tests and small programs only in %s, and run them. Try edge cases, wrong input, large input, repeated and parallel use, whatever the requirements allow. Nothing of yours is kept, so put the input and the output that show a fault into its text. file is the file at fault, not your test.
+
+When people will see or use what was made, first use it from start to end as somebody who sees it for the first time: a page with the browser tools if you have them, in the sizes and colors it is meant for, a program by running it. What makes that person stumble, search or lose work is a finding, a minor one if the requirements are met all the same.`, place.ScratchDir)
 	default:
 		var claims []string
 		for _, t := range st.tasksOf(m, -1) {
