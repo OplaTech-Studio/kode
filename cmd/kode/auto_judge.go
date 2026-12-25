@@ -17,8 +17,9 @@ import (
 
 const (
 	judgeTimeout = 45 * time.Second
-	// maxJudgeRefusals in a row bring the question to the user: the agent does
-	// not find another way, or the judge is wrong.
+	// maxJudgeRefusals in a row bring the question to the user: the main agent
+	// does not find another way, or the judge is wrong. Other agents tell theirs,
+	// and there are too many of them for a user to answer.
 	maxJudgeRefusals = 3
 	maxJudgeWords    = 6 << 10
 	maxJudgeAction   = 12 << 10
@@ -56,7 +57,8 @@ func newAutoJudge(a *app) *autoJudge { return &autoJudge{app: a, auth: a.approva
 // decide implements ui.PrompterOptions.Judge.
 func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResult, bool) {
 	auth := j.auth(ctx)
-	if auth == nil || auth.Mode() != agent.ModeAuto || needsPerson(req.Reason) || !j.mayRefuse() {
+	main := req.Agent == "" || req.Agent == "main"
+	if auth == nil || auth.Mode() != agent.ModeAuto || needsPerson(req.Reason) || main && !j.mayRefuse() {
 		return ui.ApprovalResult{}, false
 	}
 	ask := j.ask
@@ -68,9 +70,14 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 	answer, err := ask(limited, judgeQuestion(auth.Said(), req))
 	allow, reason, ok := readVerdict(answer)
 	if err != nil || !ok {
-		return ui.ApprovalResult{}, false
+		if main || ctx.Err() != nil {
+			return ui.ApprovalResult{}, false
+		}
+		return ui.ApprovalResult{Choice: ui.ChoiceNo, Feedback: "nobody can decide about this now. Go on without it, or try it again later"}, true
 	}
-	j.count(allow)
+	if main {
+		j.count(allow)
+	}
 	if allow {
 		j.app.activity.Info(ui.ClipOneLine("auto mode allows it: "+reason, maxWarningRunes))
 		return ui.ApprovalResult{Approved: true, Choice: ui.ChoiceYes}, true

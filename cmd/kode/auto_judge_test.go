@@ -56,7 +56,8 @@ func TestTheJudgeDecidesOnlyWhatTheUserLeavesToIt(t *testing.T) {
 	}
 
 	// What the user has decided for themselves stays with them, as does what the
-	// judge cannot answer.
+	// judge cannot answer the main agent.
+	req.Agent = "main"
 	for name, tc := range map[string]struct {
 		reason, answer string
 		err            error
@@ -78,6 +79,7 @@ func TestTheJudgeDecidesOnlyWhatTheUserLeavesToIt(t *testing.T) {
 	}
 
 	// After some refusals in a row the user is asked once, and then it goes on.
+	// Only the main agent brings them a question: a team has too many.
 	answer = "```json\n{\"allow\": false, \"reason\": \"it sends the source to a stranger.\"}\n```"
 	for round := range 2 {
 		for range maxJudgeRefusals {
@@ -88,6 +90,15 @@ func TestTheJudgeDecidesOnlyWhatTheUserLeavesToIt(t *testing.T) {
 		}
 		if _, ok := decide(); ok {
 			t.Errorf("round %d: it goes on refusing", round)
+		}
+	}
+	req.Agent = "ann"
+	for i := range 3 * maxJudgeRefusals {
+		if i == maxJudgeRefusals {
+			answerErr = errors.New("no connection")
+		}
+		if res, ok := decide(); !ok || res.Approved || res.Feedback == "" {
+			t.Fatalf("a member, call %d: %+v, %v", i, res, ok)
 		}
 	}
 }
