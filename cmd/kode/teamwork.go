@@ -622,7 +622,7 @@ func scopingPrompt(goal string) string {
 </goal>
 
 1. Look at the repository as far as you need to ask good questions and to name the right commands.
-2. If the goal is small (one place, less than an hour for one person), say so and offer to do it in this session, or with /swarm, instead. Go on only if I want it anyway.
+2. A run takes four to six times as long as this session would, and its independent reviews are what that buys. This session makes a small app, or gives one a new look, in about half an hour. If the goal is no larger, say so first and offer with ask_user to do it here, or with /swarm. Go on only if I want the run anyway.
 3. Ask me with ask_user what you cannot find out and what changes the result: what it has to do, what is out of scope, how each requirement is checked, what nobody may touch, whether network access and new dependencies are allowed, how much it may cost, and when it should stop and ask. Few questions, with a proposal for each answer; two or three rounds at most.
 4. What memory says about this belongs into the specification: the agents of the run do not search it. Write the specification with artifact_write, kind plan, name "teamwork <two or three words>", exactly in the form below. Prefer a command that exits with 0 over a check in words, and run it once if you can, so that you know that it works here.
    When people will see the result, sketch each screen in the body as plain text with real content: what stands first, how one entry looks, where the main action is. One requirement is that the screens look like the sketches, with a check in words by screenshots. A good screen:
