@@ -52,14 +52,14 @@ func TestAQuestionThatNobodyAnswersIsRefused(t *testing.T) {
 		t.Errorf("the next question gives %+v, %v", res, err)
 	}
 	outside := ExternalReadPrompt{TargetPath: "/x/y", Directory: "/x"}
-	if scope, err := r.p.ApproveExternalRead(r.ctx, outside); scope != ReadDenied || err != ReadRefusal(nobodyAnswered) {
+	if scope, err := r.p.ApproveExternalRead(r.ctx, outside); scope != ReadDenied || !errors.Is(err, ReadRefusal(nobodyAnswered)) {
 		t.Errorf("a read outside gives %v, %v", scope, err)
 	}
 	// A judge has the last word about it, and nobody is asked.
 	for verdict, want := range map[ApprovalResult]ReadScope{{Approved: true}: ReadFileOnly, {Feedback: "it is private"}: ReadDenied} {
 		r.p.judge = func(context.Context, Request) (ApprovalResult, bool) { return verdict, true }
 		scope, err := r.p.ApproveExternalRead(r.ctx, outside)
-		if refused, _ := err.(ReadRefusal); scope != want || string(refused) != verdict.Feedback {
+		if refused, _ := errors.AsType[ReadRefusal](err); scope != want || string(refused) != verdict.Feedback {
 			t.Errorf("the judge says %+v, and the read gives %v, %v", verdict, scope, err)
 		}
 	}

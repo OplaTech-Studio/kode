@@ -1,6 +1,7 @@
 package teamwork
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -132,11 +133,42 @@ func (g *graph) problems(kind string, known []string) Problems {
 	return out
 }
 
+// renumber gives a new id to each milestone that has one of an earlier plan, for
+// a planner numbers from M1 again. Within a plan a dependency on such an id means
+// the milestone of that plan.
+func (p *planAnswer) renumber(used []string) {
+	taken := map[string]bool{}
+	for _, id := range used {
+		taken[strings.ToUpper(id)] = true
+	}
+	for _, m := range p.Milestones {
+		taken[strings.ToUpper(m.ID)] = true
+	}
+	fresh, next := map[string]string{}, 1
+	for i, m := range p.Milestones {
+		if !slices.ContainsFunc(used, func(id string) bool { return strings.EqualFold(id, m.ID) }) || fresh[m.ID] != "" {
+			continue // two with one id are the planner's to tell apart
+		}
+		for taken[fmt.Sprintf("M%d", next)] {
+			next++
+		}
+		fresh[m.ID] = fmt.Sprintf("M%d", next)
+		taken[fresh[m.ID]] = true
+		p.Milestones[i].ID = fresh[m.ID]
+	}
+	for i := range p.Milestones {
+		for j, dep := range p.Milestones[i].DependsOn {
+			p.Milestones[i].DependsOn[j] = cmp.Or(fresh[dep], dep)
+		}
+	}
+}
+
 // check validates the plan of the milestones still to do. passed are the ids
 // of milestones that stay, used those that may not be used again, and open the
 // requirements no passed milestone has settled.
 func (p *planAnswer) check(spec *Spec, passed, used, open []string) Problems {
 	var out Problems
+	p.renumber(used)
 	if n := len(p.Milestones); n == 0 || n > maxMilestones {
 		return Problems{fmt.Sprintf("milestones must have 1 to %d entries, not %d", maxMilestones, n)}
 	}
@@ -147,9 +179,6 @@ func (p *planAnswer) check(spec *Spec, passed, used, open []string) Problems {
 		g.add(m.ID, m.DependsOn)
 		for i := range m.Commands {
 			m.Commands[i] = strings.TrimSpace(m.Commands[i])
-		}
-		if slices.ContainsFunc(used, func(id string) bool { return strings.EqualFold(id, m.ID) }) {
-			out = append(out, fmt.Sprintf("the milestone id %s belongs to an earlier milestone: use a new one", m.ID))
 		}
 		if strings.TrimSpace(m.Goal) == "" {
 			out = append(out, fmt.Sprintf("milestone %s has no goal", m.ID))

@@ -2,6 +2,7 @@ package teamwork
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,7 +34,7 @@ func TestPlanProblems(t *testing.T) {
 		{"an id that is a path", func(p *planAnswer) { p.Milestones[0].ID = "../x" }, []string{`has the id "../x"`}},
 		{"an id that differs only in a sign", func(p *planAnswer) { p.Milestones[0].ID = "M1-" }, []string{`has the id "M1-": use 1 to 32 letters and digits`}},
 		{"a hidden character in a command", func(p *planAnswer) { p.Milestones[0].Commands = []string{"true\x1b[8m; rm -r x"} }, []string{"a command of milestone M1 holds the character U+001B"}},
-		{"an id of an earlier plan", func(p *planAnswer) { p.Milestones[0].ID = "old" }, []string{"old belongs to an earlier milestone"}},
+		{"an id of an earlier plan", func(p *planAnswer) { p.Milestones[0].ID, p.Milestones[1].DependsOn = "old", []string{"old"} }, nil},
 		{"no commands", func(p *planAnswer) { p.Milestones[0].Commands = nil }, []string{"M1 has no commands"}},
 		{"an empty command", func(p *planAnswer) { p.Milestones[0].Commands = []string{" "} }, []string{"a command of milestone M1 is empty"}},
 		{"everything at once", func(p *planAnswer) { p.Milestones = []milestonePlan{{ID: "M1"}, {ID: "M1"}} },
@@ -49,6 +50,25 @@ func TestPlanProblems(t *testing.T) {
 			}
 			has(t, "problems", got.Error(), tc.want...)
 		})
+	}
+}
+
+// A planner that plans again numbers from M1 again. That is no reason to refuse
+// its plan three times and to stop the run.
+func TestMilestonesOfASecondPlanGetNewNumbers(t *testing.T) {
+	t.Parallel()
+	plan := planAnswer{Milestones: []milestonePlan{{ID: "M1"}, {ID: "M2", DependsOn: []string{"M1", "M4"}}, {ID: "M6", DependsOn: []string{"m2", "M2"}}}}
+	plan.renumber([]string{"M1", "m2", "M3", "M4", "M5"})
+	var got []string
+	for _, m := range plan.Milestones {
+		got = append(got, m.ID+"<"+strings.Join(m.DependsOn, ","))
+	}
+	if want := []string{"M7<", "M8<M7,M4", "M6<m2,M8"}; !slices.Equal(got, want) {
+		t.Errorf("the milestones are %q, want %q", got, want)
+	}
+	twice := planAnswer{Milestones: []milestonePlan{{ID: "M1"}, {ID: "M1"}}}
+	if problems := twice.check(&Spec{}, nil, nil, nil); !strings.Contains(problems.Error(), "used twice") {
+		t.Errorf("two milestones with one id: %v", problems)
 	}
 }
 
