@@ -243,18 +243,18 @@ type actTool struct{ gate }
 func (*actTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "browser_act",
-		Description: "Scroll, press a key, pick an option of a select list, hover, wait for text, go back or forward, reload, or resize the viewport on the open page, or change or close a tab.",
+		Description: "Scroll, press a key, pick an option of a select list, hover, wait for text, go back or forward, reload, resize the viewport or switch the color scheme on the open page, or change or close a tab.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
-    "action": {"type": "string", "enum": ["scroll", "press_key", "select", "hover", "wait_for", "back", "forward", "reload", "resize", "tab", "close_tab"]},
+    "action": {"type": "string", "enum": ["scroll", "press_key", "select", "hover", "wait_for", "back", "forward", "reload", "resize", "color_scheme", "tab", "close_tab"]},
     "ref": {
       "type": "string",
       "description": "Element reference from the latest browser_snapshot: required for select and hover; scroll and press_key act on the page without it."
     },
     "value": {
       "type": "string",
-      "description": "scroll: down (default), up, top or bottom. press_key: a key such as Escape or Control+a. select: the option's text. wait_for: the text. resize: such as 390x844. tab, close_tab: the tab number; tab without one lists the tabs."
+      "description": "scroll: down (default), up, top or bottom. press_key: a key such as Escape or Control+a. select: the option's text. wait_for: the text. resize: such as 390x844. color_scheme: light or dark. tab, close_tab: the tab number; tab without one lists the tabs."
     }
   },
   "required": ["action"]

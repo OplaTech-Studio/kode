@@ -33,17 +33,18 @@ type pageAction struct {
 }
 
 var pageActions = map[string]pageAction{
-	"scroll":    {do: (*pageCall).scroll},
-	"press_key": {needsValue: true, do: (*pageCall).pressKey},
-	"select":    {needsRef: true, needsValue: true, do: (*pageCall).selectOption},
-	"hover":     {needsRef: true, do: (*pageCall).hover},
-	"wait_for":  {needsValue: true, do: (*pageCall).waitFor},
-	"back":      {do: func(c *pageCall, _ *elementTarget, _ string) (string, error) { return c.travel(-1, "back") }},
-	"forward":   {do: func(c *pageCall, _ *elementTarget, _ string) (string, error) { return c.travel(1, "forward") }},
-	"reload":    {do: (*pageCall).reload},
-	"resize":    {needsValue: true, do: (*pageCall).resize},
-	"tab":       {}, // see useTab
-	"close_tab": {},
+	"scroll":       {do: (*pageCall).scroll},
+	"press_key":    {needsValue: true, do: (*pageCall).pressKey},
+	"select":       {needsRef: true, needsValue: true, do: (*pageCall).selectOption},
+	"hover":        {needsRef: true, do: (*pageCall).hover},
+	"wait_for":     {needsValue: true, do: (*pageCall).waitFor},
+	"back":         {do: func(c *pageCall, _ *elementTarget, _ string) (string, error) { return c.travel(-1, "back") }},
+	"forward":      {do: func(c *pageCall, _ *elementTarget, _ string) (string, error) { return c.travel(1, "forward") }},
+	"reload":       {do: (*pageCall).reload},
+	"resize":       {needsValue: true, do: (*pageCall).resize},
+	"color_scheme": {needsValue: true, do: (*pageCall).colorScheme},
+	"tab":          {}, // see useTab
+	"close_tab":    {},
 }
 
 // Act does one of pageActions and reports how the page is afterwards.
@@ -255,6 +256,16 @@ func (c *pageCall) resize(_ *elementTarget, value string) (string, error) {
 	}
 	return fmt.Sprintf("The viewport is now %dx%d", width, height), c.call("Emulation.setDeviceMetricsOverride", map[string]any{
 		"width": width, "height": height, "deviceScaleFactor": 0, "mobile": false,
+	}, nil)
+}
+
+// colorScheme has the page believe that the user prefers light or dark colors.
+func (c *pageCall) colorScheme(_ *elementTarget, value string) (string, error) {
+	if value != "light" && value != "dark" {
+		return "", errors.New("value must be light or dark")
+	}
+	return "The page now sees a preference for " + value + " colors", c.call("Emulation.setEmulatedMedia", map[string]any{
+		"features": []map[string]string{{"name": "prefers-color-scheme", "value": value}},
 	}, nil)
 }
 

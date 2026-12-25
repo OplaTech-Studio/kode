@@ -70,6 +70,7 @@ func TestBrowserActRefusesWhatItCannotDo(t *testing.T) {
 		{act("press_key", "", "Shift+Delete"), clipboard},
 		{act("press_key", "", "Shift+Insert"), "unknown key"},
 		{act("resize", "", "390"), "390x844"},
+		{act("color_scheme", "", "blue"), "light or dark"},
 		{act("resize", "", "10x844"), "390x844"},
 		{act("resize", "", "390x99999"), "390x844"},
 		{act("back", "", ""), "no page to go back to"},

@@ -606,6 +606,7 @@ func TestIntegrationBrowserAct(t *testing.T) {
 <input aria-label="Field" value="old" onkeydown="if (event.key === 'Escape') document.title='escaped'">
 <button onclick="setTimeout(() => document.body.append('all done'), 500)">Work</button>
 <button onclick="history.pushState({}, '', '/step')">Step</button>
+<script>matchMedia('(prefers-color-scheme: dark)').onchange = e => document.title = e.matches ? 'dark' : 'light'</script>
 <div id="box"><button>Inner</button><p>long</p></div><main><p>tall</p><p>tall</p></main>`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
@@ -646,6 +647,8 @@ func TestIntegrationBrowserAct(t *testing.T) {
 	ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap, "button", "Work")})
 	do("wait_for", "", "all done", "is on the page")
 	do("resize", "", "390x844", "390x844")
+	do("color_scheme", "", "dark", `title="dark"`)
+	do("color_scheme", "", "light", `title="light"`)
 	do("back", "", "", "no page to go back to")
 
 	ib.run(t, "browser_click", map[string]any{"ref": findRefForLabel(t, snap, "button", "Step")})
