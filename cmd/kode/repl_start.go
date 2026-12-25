@@ -368,6 +368,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.opts.Background.opened(r)
 	if r.tty.IsTerminal() {
 		go instance.countWaiting(ctx)
+		go sweepTmp(instance.Workspace.SandboxTmpDir, time.Now())
 	}
 	return nil
 }
