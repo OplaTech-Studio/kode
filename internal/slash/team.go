@@ -10,7 +10,7 @@ import (
 func (r *Router) registerTeams() {
 	r.registerTurn(CommandSpec{
 		Name:        "swarm",
-		ArgHint:     "[members=<n>] [usd=<amount>] <goal>|board|status|stop [member]|resume",
+		ArgHint:     "[members=<n>] [usd=<amount>] <goal>|board|status|pause|stop [member]|resume",
 		Description: "put a team of agents to work on a goal",
 	}, func(ctx context.Context, args string) (Result, error) {
 		return runTeam(ctx, r.opts.Conversation.Swarm, args)

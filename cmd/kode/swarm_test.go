@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -68,6 +69,7 @@ type teamModel struct {
 type modelRequest struct {
 	last  string
 	tools []string
+	turns int // the messages the request carried, the conversation kept with it
 }
 
 var memberName = regexp.MustCompile(`custom_agent_instructions name="([^"]+)"`)
@@ -91,7 +93,7 @@ func (m *teamModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if found := memberName.FindStringSubmatch(req.Messages[0].Content); found != nil {
 		who = found[1]
 	}
-	seen := modelRequest{last: last.Content}
+	seen := modelRequest{last: last.Content, turns: len(req.Messages)}
 	for _, tool := range req.Tools {
 		seen.tools = append(seen.tools, tool.Function.Name)
 	}
@@ -224,4 +226,94 @@ func TestAMemberMayChangeWhatItWasGivenLater(t *testing.T) {
 	if refused("draw.go") != "" || refused("b/x.go") == "" || h.refusedTo("b")("draw.go") == "" {
 		t.Error("a was given draw.go, and only a")
 	}
+}
+
+func TestTheUserPausesTheTeamAndResumeGoesOn(t *testing.T) {
+	t.Parallel()
+	var resumed atomic.Bool
+	hold := make(chan struct{})
+	r := newSwarmRig(t, "classic", func(who, last string) (calls, text string) {
+		if who == "lead" {
+			return "", ""
+		}
+		if id := taskOf(last); id > 0 && resumed.Load() {
+			return toolCallJSON(0, "task_complete", map[string]any{"id": id, "evidence": []string{"a.go:1"}}), ""
+		}
+		if id := taskOf(last); id > 0 {
+			return toolCallJSON(0, "task_list", map[string]any{}), "" // one step, then the next request
+		}
+		<-hold // at work when the user pauses it
+		return "", ""
+	})
+	send, out, end := r.open("")
+	send("/swarm look at this\r")
+	busy := r.model.wait(t, "one", 2)[1]
+	busyTwo := r.model.wait(t, "two", 2)[1]
+	send("/swarm pause\r")
+	waitForPlain(t, out, "the team is paused")
+	asked := func() int { return len(r.model.requests("one")) + len(r.model.requests("two")) }
+	before := asked()
+	time.Sleep(100 * time.Millisecond)
+	if after := asked(); after != before {
+		t.Errorf("the members made %d requests after the pause", after-before)
+	}
+	send("/swarm status\r")
+	waitForPlain(t, out, "one [idle")
+	waitForPlain(t, out, "two [idle")
+	waitForPlain(t, out, "1. Look one [in_progress")
+	waitForPlain(t, out, "2. Look two [in_progress")
+	send("/swarm pause\r")
+	waitForPlain(t, out, "the team waits already")
+	kept, keptTwo := len(r.model.requests("one")), len(r.model.requests("two"))
+	resumed.Store(true)
+	close(hold)
+	send("/swarm resume\r")
+	waitForPlain(t, out, "the team goes on")
+	// The tasks are unowned, so either member may finish them; whoever goes on
+	// still has the conversation it was at when it was interrupted.
+	moved := false
+	for deadline := time.Now().Add(15 * time.Second); !moved && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		for who, cut := range map[string]struct {
+			from int
+			busy modelRequest
+		}{"one": {kept, busy}, "two": {keptTwo, busyTwo}} {
+			got := r.model.requests(who)[cut.from:]
+			if len(got) == 0 {
+				continue
+			}
+			moved = true
+			if got[0].turns <= cut.busy.turns || !strings.Contains(got[0].last, "stopped before it finished") {
+				t.Errorf("%s went on with %+v, its interrupted request had %d messages", who, got[0], cut.busy.turns)
+			}
+		}
+	}
+	if !moved {
+		t.Error("neither member went on after the resume")
+	}
+	send("/swarm status\r")
+	waitForPlain(t, out, "1. Look one [completed")
+	waitForPlain(t, out, "2. Look two [completed")
+	end()
+}
+
+// taskOf is the number of the task that the prompt at the end of last gives to
+// the member, or 0.
+func taskOf(last string) int {
+	if i := strings.LastIndex(last, "Task "); i >= 0 && strings.Contains(last, "of the team's board is yours") {
+		var id int
+		_, _ = fmt.Sscanf(last[i+5:], "%d", &id)
+		return id
+	}
+	return 0
+}
+
+func TestTheSwarmHelpNamesPause(t *testing.T) {
+	t.Parallel()
+	r := newSwarmRig(t, "classic", nil)
+	send, out, end := r.open("")
+	send("/swarm status\r")
+	waitForPlain(t, out, "no team in this session · usage: /swarm")
+	send("/swarm pause\r")
+	waitForPlain(t, out, "no team is at work")
+	end()
 }

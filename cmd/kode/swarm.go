@@ -20,7 +20,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-const swarmUsage = "usage: /swarm [members=<n>] [usd=<amount>] [minutes=<n>] [tokens=<n>] <goal> · /swarm board · /swarm status · /swarm stop [member] · /swarm resume [usd=<amount>] [minutes=<n>] [tokens=<n>]"
+const swarmUsage = "usage: /swarm [members=<n>] [usd=<amount>] [minutes=<n>] [tokens=<n>] <goal> · /swarm board · /swarm status · /swarm pause · /swarm stop [member] · /swarm resume [usd=<amount>] [minutes=<n>] [tokens=<n>]"
 
 // swarm is /swarm: a team whose lead is this session. The members work beside
 // it; what they write to the lead wakes the session when it waits for the user.
@@ -309,10 +309,45 @@ func (s *swarm) command(ctx context.Context, args string) (slash.Result, error) 
 		return slash.Result{Output: out}, err
 	case "stop":
 		return s.stop(ctx, strings.TrimPrefix(strings.TrimSpace(rest), "@"))
+	case "pause":
+		if strings.TrimSpace(rest) == "" {
+			return s.pause()
+		}
 	case "resume":
 		return s.resume(ctx, rest)
 	}
 	return s.start(ctx, args)
+}
+
+// pause cuts off what the members are at. A crew opened again finds every member
+// from before and waits until Resume, as after a restart, so that their tasks and
+// conversations stay theirs.
+func (s *swarm) pause() (slash.Result, error) {
+	crew := s.Crew()
+	switch {
+	case crew == nil || crew.Ended():
+		return slash.Result{}, errors.New("no team is at work")
+	case crew.Limited():
+		return slash.Result{}, errors.New("the team is paused at its limit: /swarm resume with a higher limit lets it go on")
+	case crew.Paused():
+		return slash.Result{Output: "the team waits already: /swarm resume lets it go on"}, nil
+	case crew.Size() == 0:
+		// A crew with no member has nothing that waits, so it could not keep the
+		// pause for a member the lead starts later.
+		return slash.Result{}, errors.New("the team has no member at work: /swarm stop ends it")
+	}
+	run := crew.Run()
+	s.mu.Lock()
+	seen, read := s.seen, s.read
+	s.mu.Unlock()
+	s.leave()
+	if err := s.open(run); err != nil {
+		return slash.Result{}, err
+	}
+	s.mu.Lock()
+	s.seen, s.read = seen, read
+	s.mu.Unlock()
+	return slash.Result{Output: "the team is paused: /swarm resume lets it go on"}, nil
 }
 
 // resume lets a team go on that a restart or a limit has paused, with the limits
@@ -358,6 +393,8 @@ func (s *swarm) resume(ctx context.Context, args string) (slash.Result, error) {
 		crew = s.Crew()
 	}
 	crew.Resume()
+	// Mail that waited while the user had the team paused wakes the lead now.
+	signalOn(s.mail)()
 	note := "the team goes on"
 	if ends := limits.Ends(); ends != "" {
 		note += "; it pauses at " + ends
