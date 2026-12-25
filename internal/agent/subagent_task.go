@@ -154,6 +154,7 @@ func (c *changedFiles) taskFooter(name string, readOnly bool) string {
 // they offer.
 type taskPlace struct {
 	tools  ToolExecutor
+	auth   *Authorizer // of the agent, with this place as its workspace
 	skills func() []SkillSummary
 	dir    string // its git worktree, or "" for the workspace of the session
 	close  func(changed []string) error
@@ -163,7 +164,7 @@ type taskPlace struct {
 // workspace of the session.
 func (s *SubagentExecutor) openTaskPlace(ctx context.Context, run *taskRun, auth *Authorizer) (place taskPlace, refused string) {
 	if !run.isolated {
-		return taskPlace{tools: s.base, skills: s.opts.SkillsLoader, close: func([]string) error { return nil }}, ""
+		return taskPlace{tools: s.base, auth: auth, skills: s.opts.SkillsLoader, close: func([]string) error { return nil }}, ""
 	}
 	if s.opts.WorktreeFactory == nil {
 		return taskPlace{}, "worktree isolation is unavailable in this workspace (not a git repository or worktree spawner unconfigured)"
@@ -176,7 +177,7 @@ func (s *SubagentExecutor) openTaskPlace(ctx context.Context, run *taskRun, auth
 		return taskPlace{}, fmt.Sprintf("create isolated git worktree failed: %v", err)
 	}
 	run.worktree = dir
-	place = taskPlace{tools: exec, skills: s.opts.SkillsLoader, dir: dir, close: closePlace}
+	place = taskPlace{tools: exec, auth: auth.WithWorktreeRoot(dir), skills: s.opts.SkillsLoader, dir: dir, close: closePlace}
 	if place.close == nil {
 		place.close = func([]string) error { return nil }
 	}
@@ -364,7 +365,7 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 			Name:         run.name,
 			IsSubagent:   true,
 			ReadOnly:     job.readOnly,
-			Authorizer:   job.auth,
+			Authorizer:   place.auth,
 			OnFileChange: func(path string) { changed.add(path); run.changed.add(path) },
 			Carry:        &run.carry,
 		}),

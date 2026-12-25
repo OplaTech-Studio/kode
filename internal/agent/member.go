@@ -82,7 +82,7 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 		Executor:           setup.exec,
 		LifecycleHooks:     s.opts.LifecycleHooks,
 		ScopeContext: s.bindScope(SubagentScope{
-			Name: spec.Name, IsSubagent: true, ReadOnly: readOnly, Authorizer: auth,
+			Name: spec.Name, IsSubagent: true, ReadOnly: readOnly, Authorizer: place.auth,
 			OnFileChange: m.changed.add, Carry: &m.carry,
 		}),
 	})
