@@ -260,6 +260,7 @@ func TestLimitsStopTheRunAndRaisingThemGoesOn(t *testing.T) {
 			w.on["M1.T1.worker"] = func(ctx context.Context, job Job) (Result, error) {
 				<-started
 				w.write(job, "half")
+				w.clock.asked(ctx, 600*time.Minute) // else the time could pass before the run watches it
 				tc.use(w, job)
 				<-ctx.Done()
 				return Result{Usage: Usage{InputTokens: 5}}, ctx.Err()
