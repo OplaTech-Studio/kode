@@ -93,6 +93,12 @@ func runCLI(args []string, secretEnv *config.SecretEnvStatus, stdin io.Reader, s
 	signal.Notify(sigIntCh, os.Interrupt)
 	defer signal.Stop(sigIntCh)
 	opts.InterruptCh = sigIntCh
+	opts.Interrupt = func() {
+		select {
+		case sigIntCh <- os.Interrupt:
+		default: // one waits already
+		}
+	}
 	opts.DialogQuiet = dialogQuiet
 
 	opts.after = &afterwards{}

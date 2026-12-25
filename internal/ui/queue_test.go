@@ -224,3 +224,42 @@ func TestAnEditThatOutlivesItsTurnIsKeptInTheHistory(t *testing.T) {
 		t.Errorf("the edited message is gone; history = %+v", r.ed.history)
 	}
 }
+
+// Esc has other work first: it closes what is open and ends an edit. Only then
+// it stops the turn, and with text in the box it does not.
+func TestEscapeInTheEmptyBoxStopsTheTurn(t *testing.T) {
+	t.Parallel()
+
+	const esc = "\x1b\x1b[99~"
+	r := newFullscreenRig(t, 80, 16)
+	stops := 0
+	r.ed.mu.Lock()
+	r.ed.onInterrupt = func() { stops++ }
+	r.ed.mu.Unlock()
+	for _, step := range []struct {
+		name, keys string
+		want       int
+	}{
+		{"closes the key list", "?" + esc, 0},
+		{"leaves bash mode", "!" + esc, 0},
+		{"does nothing to a draft", "draft" + esc, 0},
+		{"ends the edit of a queued message", "\x15one\r\x1b[A" + esc, 0},
+		{"stops the turn", esc, 1},
+	} {
+		r.typeKeys(t, step.keys)
+		r.settle(t)
+		r.ed.mu.Lock()
+		if stops != step.want {
+			t.Errorf("%s: %d stops, want %d", step.name, stops, step.want)
+		}
+		r.ed.mu.Unlock()
+	}
+	ch := r.readLine()
+	wantLine(t, ch, "one")
+	ch = r.readLine() // the prompt between turns, where Esc twice rewinds
+	r.typeKeys(t, esc+"x\r")
+	wantLine(t, ch, "x")
+	if stops != 1 {
+		t.Errorf("%d stops after an Esc between turns", stops)
+	}
+}

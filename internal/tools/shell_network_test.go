@@ -57,7 +57,7 @@ func TestACommandGetsTheNetworkOnlyWhenAPersonSaysYes(t *testing.T) {
 		"what is allowed anyway": {map[string]any{"command": "ls", "network": true}, true, true},
 	} {
 		run(t.Context(), tc.args)
-		if ran == nil || ran.AllowNetwork != tc.net || (asked != "") != tc.asks {
+		if ran == nil || ran.AllowNetwork != tc.net || strings.Contains(asked, "network") != tc.asks || (asked != "") != tc.asks {
 			t.Errorf("%s: asked %q, ran with %+v", name, asked, ran)
 		}
 	}

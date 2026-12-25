@@ -83,6 +83,7 @@ type cliOptions struct {
 	ShowVersion                   bool
 	RunInit                       bool
 	InterruptCh                   <-chan os.Signal
+	Interrupt                     func() // does to a turn what Ctrl+C does
 	WakeSources                   []wakeSource
 	DialogQuiet                   time.Duration // see ui.EditorOptions
 	Terminal                      ui.Terminal

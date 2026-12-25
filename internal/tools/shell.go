@@ -442,6 +442,9 @@ func (t *shellTool) approveShellCommand(
 	if runInBackground && !strings.Contains(reason, backgroundReason) {
 		reason += "; " + backgroundReason
 	}
+	if plan.NeedsNetwork && !strings.Contains(reason, "network") {
+		reason += "; it gets network access"
+	}
 	if ac.Authorizer.Mode() == agent.ModeAuto {
 		// Auto mode asks only for what the sandbox cannot contain or a rule
 		// asks for; the dialog says so.

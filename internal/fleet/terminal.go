@@ -111,12 +111,17 @@ func (t *Terminal) feed(p []byte) {
 			t.input = append(t.input, b)
 			continue
 		}
-		select {
-		case t.interrupts <- os.Interrupt:
-		default: // one waits already
-		}
+		t.Interrupt()
 	}
 	t.typed.Broadcast()
+}
+
+// Interrupt does what a Ctrl+C that is not a key does.
+func (t *Terminal) Interrupt() {
+	select {
+	case t.interrupts <- os.Interrupt:
+	default: // one waits already
+	}
 }
 
 // Nudge types a key that has no meaning. An open dialog lays itself out for the

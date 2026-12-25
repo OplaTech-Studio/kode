@@ -203,6 +203,7 @@ func (b *bgSession) prepare(ctx context.Context, home string, row fleet.Session)
 		return opts, err
 	}
 	opts.Background, opts.WakeSources, opts.InterruptCh = b, []wakeSource{b}, b.term.Interrupts()
+	opts.Interrupt = b.term.Interrupt
 	opts.Terminal, opts.OutputTerminal = b.term, true
 	b.look()
 	return opts, nil

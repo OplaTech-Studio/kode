@@ -114,7 +114,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "↑/↓", Does: "move in the command menu, or browse input history"},
 	{Keys: "ctrl+r", Does: "search earlier prompts in this project"},
 	{Keys: "ctrl+v", Does: "paste an image from the clipboard"},
-	{Keys: "esc", Does: "close the command menu, or leave bash mode"},
+	{Keys: "esc", Does: "close the command menu, leave bash mode, or stop the running turn"},
 	{Keys: "esc esc", Does: "rewind code and/or conversation (/rewind)"},
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
 	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: their tool calls and answers"},
@@ -251,6 +251,8 @@ type EditorOptions struct {
 	// suffixed with "/") for the inline "@" mention completion menu.
 	Files      func() []string
 	OnShiftTab func() string
+	// OnInterrupt stops the running turn, for Esc in the empty box during one.
+	OnInterrupt func()
 	// Status returns the hint drawn at the left under the input line and the
 	// tone that colors the prompt; an empty text draws no line.
 	Status func() (text string, tone Tone)
@@ -297,6 +299,7 @@ type Editor struct {
 	commands    func() []SlashItem
 	files       func() []string
 	onShiftTab  func() string
+	onInterrupt func()
 	status      func() (string, Tone)
 	footer      func() (string, Tone, string)
 	placeholder func() string
@@ -438,6 +441,7 @@ func NewEditor(opts EditorOptions) *Editor {
 		commands:    opts.Commands,
 		files:       opts.Files,
 		onShiftTab:  opts.OnShiftTab,
+		onInterrupt: opts.OnInterrupt,
 		status:      opts.Status,
 		footer:      opts.Footer,
 		placeholder: opts.Placeholder,
@@ -1743,36 +1747,7 @@ func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, 
 		return false, "", nil
 
 	case keyEscape:
-		if s.bash {
-			s.bash = false
-			s.lastEmptyEsc = time.Time{}
-			s.redrawLocked(true)
-			return false, "", nil
-		}
-		if s.menuOpen() {
-			s.menuDismissed = true
-			s.lastEmptyEsc = time.Time{}
-			s.redrawLocked(false)
-			return false, "", nil
-		}
-		if !s.transient && !s.background && len(s.clusters) == 0 && len(s.pastes) == 0 && len(s.images) == 0 {
-			now := s.editor.now()
-			if !s.lastEmptyEsc.IsZero() && now.Sub(s.lastEmptyEsc) <= doubleEscRewindWindow {
-				s.lastEmptyEsc = time.Time{}
-				s.abandonLocked()
-				return true, "", ErrRewindRequested
-			}
-			s.lastEmptyEsc = now
-			s.notice = "press esc again to rewind (or type /rewind)"
-			s.redrawLocked(true)
-			return false, "", nil
-		}
-		s.lastEmptyEsc = time.Time{}
-		if !s.menuDismissed {
-			s.menuDismissed = true
-			s.redrawLocked(false)
-		}
-		return false, "", nil
+		return s.escapeLocked()
 
 	case keyNewline:
 		if s.transient {
