@@ -289,6 +289,14 @@ func (s *session) spend(agent int64, u Usage) Usage {
 	s.spent[agent] = u
 	_, err := s.db.ExecContext(s.life, "UPDATE teamwork_agents SET input_tokens = ?, cached_tokens = ?, output_tokens = ?, cost_usd = ? WHERE id = ?;",
 		u.InputTokens, u.CachedTokens, u.OutputTokens, u.CostUSD, agent)
+	// The time counts along with it: kode may end long before the next change.
+	now := s.opts.Clock.Now()
+	worked := s.worked(now) - s.active
+	if err == nil && worked > 0 {
+		if _, err = s.db.ExecContext(s.life, "UPDATE teamwork_runs SET active_ms = active_ms + ? WHERE id = ?;", worked.Milliseconds(), s.id); err == nil {
+			s.active, s.mark = s.active+worked, now
+		}
+	}
 	if err != nil {
 		s.stop(fmt.Errorf("record the usage of a teamwork agent: %w", err))
 	} else if stop := s.overLimit(0); stop != nil {

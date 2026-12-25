@@ -135,6 +135,10 @@ func TestTheLimitsOfARunAtWorkCanBeRaised(t *testing.T) {
 		if st, err := p.Status(ctx, id); err != nil || st.Active != 7*time.Minute {
 			t.Errorf("after 7 minutes the run has worked for %s, %v", st.Active, err)
 		}
+		job.Spent(Usage{InputTokens: 1})
+		if kept := p.state(id).Active; kept != 7*time.Minute { // for a kode that ends now
+			t.Errorf("%s of 7 minutes are saved with what an agent used", kept)
+		}
 		if err := p.Accept(ctx, id, "a reason"); err == nil || !strings.Contains(err.Error(), "is at work: /teamwork pause first") {
 			t.Errorf("Accept: %v", err)
 		}
