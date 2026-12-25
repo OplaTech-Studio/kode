@@ -164,13 +164,14 @@ func (s *sharedFSState) locate(p string) (pathguard.Location, error) {
 	return loc, nil
 }
 
-// inTmpDir reports whether the resolved absolute path lies in the tool tmp
-// directory, the one part of ~/.kode the tools may read (overflow logs).
-func (s *sharedFSState) inTmpDir(abs string) bool {
-	if strings.TrimSpace(s.ws.TmpDir) == "" {
+// inTmpDir reports whether the resolved absolute path lies in dir, which is one of
+// the two parts of ~/.kode the tools may read: TmpDir (overflow logs) and
+// SandboxTmpDir (what commands made in $TMPDIR).
+func inTmpDir(dir, abs string) bool {
+	if strings.TrimSpace(dir) == "" {
 		return false
 	}
-	g, err := pathguard.New(s.ws.TmpDir, "")
+	g, err := pathguard.New(dir, "")
 	if err != nil {
 		return false // no tmp dir yet, so nothing can be inside it
 	}
@@ -179,13 +180,13 @@ func (s *sharedFSState) inTmpDir(abs string) bool {
 }
 
 // checkReadable locates p and refuses it when it lands in kode home (outside the
-// tmp directory), whatever its spelling or the symlinks on the way.
+// tmp directories), whatever its spelling or the symlinks on the way.
 func (s *sharedFSState) checkReadable(p string) (pathguard.Location, *CallOutput) {
 	loc, err := s.locate(p)
 	if err != nil {
 		return loc, &CallOutput{Content: fmt.Sprintf("%s: %v", p, err), IsError: true}
 	}
-	if loc.InKodeHome && !s.inTmpDir(loc.Abs) {
+	if loc.InKodeHome && !inTmpDir(s.ws.TmpDir, loc.Abs) && !inTmpDir(s.ws.SandboxTmpDir, loc.Abs) {
 		return loc, &CallOutput{Content: kodeHomeBlockedMsg, IsError: true}
 	}
 	return loc, nil

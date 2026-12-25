@@ -160,6 +160,12 @@ func (g *Guard) Locate(p string) (Location, error) {
 	return loc, nil
 }
 
+// HasSecondName reports whether a file has more than one name (hard links).
+func HasSecondName(fi os.FileInfo) bool {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && uint64(st.Nlink) > 1
+}
+
 const maxKodeHomeScan = 5000
 
 // isHardLinkIntoKodeHome reports whether abs is a second name (hard link) for
@@ -175,8 +181,7 @@ func (g *Guard) isHardLinkIntoKodeHome(abs string) bool {
 	if err != nil || !fi.Mode().IsRegular() {
 		return false
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || uint64(st.Nlink) < 2 {
+	if !HasSecondName(fi) {
 		return false
 	}
 	found, seen := false, 0

@@ -144,7 +144,7 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	if target.trackerKey != "" {
 		unlock = t.state.pathLocks.Lock(target.trackerKey)
 	}
-	data, readOut := readRegularFileViaRoot(target.root, target.relInRoot, rawPath)
+	data, readOut := readRegularFileViaRoot(target, rawPath)
 	unlock()
 	if target.closeAfterRead {
 		_ = target.root.Close()
@@ -177,6 +177,7 @@ type resolvedReadTarget struct {
 	trackerKey      string
 	workspaceRelDir string
 	closeAfterRead  bool // a one-time root opened for a single approved file
+	oneName         bool // refuse a file with hard links, which a command may have made
 	denied          *CallOutput
 }
 
@@ -285,6 +286,9 @@ func (s *sharedFSState) workspaceTarget(name, display string) resolvedReadTarget
 
 func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string) (target resolvedReadTarget, displayAbs, resolvedAbs string, needsPrompt bool) {
 	st := t.state
+	if below, ok := strings.CutPrefix(rawPath, "$TMPDIR/"); ok && st.ws.SandboxTmpDir != "" {
+		rawPath = filepath.Join(st.ws.SandboxTmpDir, below)
+	}
 
 	// 1. Relative path without leading "../": confined to the workspace root.
 	if !filepath.IsAbs(rawPath) {
@@ -301,17 +305,23 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 		return deniedTarget(denied), "", "", false
 	}
 
-	// 2. Overflow logs in ~/.kode/projects/<repo-id>/tmp/ are readable via their own root.
+	// 2. Overflow logs and what commands left in $TMPDIR, both below
+	// ~/.kode/projects/<repo-id>/tmp/, are readable via their own roots.
 	if loc.InKodeHome {
-		tmpRoot, openErr := st.getOrOpenTmpRoot()
+		open, dir, ours := st.getOrOpenTmpRoot, st.ws.TmpDir, true
+		if inTmpDir(st.ws.SandboxTmpDir, loc.Abs) {
+			dir, ours = st.ws.SandboxTmpDir, false
+			open = func() (*os.Root, error) { return st.openAndCacheExternalRoot(canonicalOrClean(dir)) }
+		}
+		tmpRoot, openErr := open()
 		if openErr != nil {
 			return deniedTarget(&CallOutput{Content: "open tmp root: " + openErr.Error(), IsError: true}), "", "", false
 		}
-		rel, relErr := filepath.Rel(canonicalOrClean(st.ws.TmpDir), loc.Abs)
+		rel, relErr := filepath.Rel(canonicalOrClean(dir), loc.Abs)
 		if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
-			return deniedTarget(&CallOutput{Content: "invalid tmp log path", IsError: true}), "", "", false
+			return deniedTarget(&CallOutput{Content: "invalid tmp path", IsError: true}), "", "", false
 		}
-		return resolvedReadTarget{root: tmpRoot, relInRoot: rel}, "", "", false
+		return resolvedReadTarget{root: tmpRoot, relInRoot: rel, oneName: !ours}, "", "", false
 	}
 
 	// 3. Absolute path inside the workspace goes through the root that holds it.
@@ -401,8 +411,8 @@ func (s *sharedFSState) openAndCacheExternalRoot(canonDir string) (*os.Root, err
 	return r, nil
 }
 
-func readRegularFileViaRoot(root *os.Root, relPath, displayPath string) ([]byte, *CallOutput) {
-	f, err := root.OpenFile(relPath, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+func readRegularFileViaRoot(target resolvedReadTarget, displayPath string) ([]byte, *CallOutput) {
+	f, err := target.root.OpenFile(target.relInRoot, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, &CallOutput{
 			Content: fmt.Sprintf("read_file %s: %v", displayPath, err),
@@ -423,6 +433,9 @@ func readRegularFileViaRoot(root *os.Root, relPath, displayPath string) ([]byte,
 			Content: fmt.Sprintf("read_file %s: path is a directory (use glob to list files)", displayPath),
 			IsError: true,
 		}
+	}
+	if target.oneName && pathguard.HasSecondName(info) {
+		return nil, &CallOutput{Content: fmt.Sprintf("read_file %s: refusing to read a file with hard links from a tmp directory", displayPath), IsError: true}
 	}
 	if !info.Mode().IsRegular() {
 		return nil, &CallOutput{
