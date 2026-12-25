@@ -90,12 +90,11 @@ func (f boardFrame) lines(cols int) []string {
 
 // head is the title and how the team stands.
 func (f boardFrame) head() []string {
-	title, facts := gist(f.data.Title), oneLine(strings.Join(f.data.Facts, " · "))
-	notice := oneLine(f.data.Notice)
+	title, notice := gist(f.data.Title), oneLine(f.data.Notice)
 	if f.height >= boardMascotRows {
 		if art := avatar(f.st, kodeLook, f.leadMood(), f.now); art != nil {
 			w := f.width - avatarCols - 3
-			text := []string{f.st.Bold(ellipsize(title, w)), f.st.Dim(ellipsize(facts, w)), f.leadLine(w)}
+			text := []string{f.st.Bold(ellipsize(title, w)), f.st.Dim(ellipsize(narrowFacts(f.data.Facts, w), w)), f.leadLine(w)}
 			var out []string
 			for i, row := range art {
 				out = append(out, " "+row+"  "+text[i])
@@ -106,11 +105,9 @@ func (f boardFrame) head() []string {
 			return append(out, "")
 		}
 	}
+	// The title keeps half the line, so the facts must fit in the other half.
+	facts := narrowFacts(f.data.Facts, max(0, f.width-f.width/2-2))
 	room := f.width - uniseg.StringWidth(facts) - 2
-	for i := len(f.data.Facts) - 1; i > 0 && room < f.width/2; i-- {
-		facts = oneLine(strings.Join(f.data.Facts[:i], " · "))
-		room = f.width - uniseg.StringWidth(facts) - 2
-	}
 	title = ellipsize(title, max(10, room))
 	out := []string{clipStyled(f.st.Bold(title)+strings.Repeat(" ", max(2, f.width-uniseg.StringWidth(title)-uniseg.StringWidth(facts)))+f.st.Dim(facts), f.width)}
 	if notice != "" {
@@ -610,6 +607,21 @@ func (f boardFrame) usage(m BoardMember) string {
 	return oneLine(m.Usage)
 }
 
+// cardUsage is the usage of a member on its card in w columns: the tokens are
+// left out before the price, so that a narrow card never cuts the price.
+func (f boardFrame) cardUsage(m BoardMember, w int) string {
+	usage := f.usage(m)
+	if uniseg.StringWidth(usage) <= w {
+		return usage
+	}
+	if at := strings.LastIndex(usage, " · $"); at > 0 {
+		if price := usage[at+3:]; uniseg.StringWidth(price) <= w {
+			return price
+		}
+	}
+	return ellipsize(usage, w)
+}
+
 func (f boardFrame) mood(m BoardMember) mood {
 	switch m.State {
 	case "":
@@ -675,7 +687,7 @@ func (f boardFrame) cards(members []BoardMember, gap bool, room int) []string {
 			if start+i == f.at(paneTeam) && f.pane == paneTeam {
 				name = f.st.Accent("› ") + agentName(f.st, m.Look, ellipsize(oneLine(m.Name), textW-2))
 			}
-			text := []string{name, "  " + f.tinted(m, ellipsize(f.state(m), textW-2)), "  " + f.st.Dim(ellipsize(f.usage(m), textW-2))}
+			text := []string{name, "  " + f.tinted(m, ellipsize(f.state(m), textW-2)), "  " + f.st.Dim(f.cardUsage(m, textW-2))}
 			for len(lines) < len(art) {
 				lines = append(lines, "  ")
 			}

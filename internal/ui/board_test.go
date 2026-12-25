@@ -674,6 +674,100 @@ func TestTheBoardIsShortAndTheRestIsRead(t *testing.T) {
 	r.waitText(t, "the last requirement")
 }
 
+// factsLine is the facts line of the head of the board, from the price on.
+func factsLine(t *testing.T, data TeamBoard, cols, height int) []string {
+	t.Helper()
+	b := &teamBoard{data: data, loaded: true}
+	out := sgr.ReplaceAllString(b.text(NewStyles(false), quietActivity(), clockAt(0), cols, height), "")
+	for _, row := range strings.Split(out, "\r\n") {
+		_, after, ok := strings.Cut(row, "$0.22")
+		if !ok {
+			continue
+		}
+		line := strings.TrimRight("$0.22"+after, " ")
+		if strings.Contains(line, "…") {
+			t.Errorf("%d columns of %d rows: a fact is cut in the middle: %q", cols, height, line)
+		}
+		return strings.Split(line, " · ")
+	}
+	t.Fatalf("%d columns of %d rows: the facts line is gone:\n%s", cols, height, out)
+	return nil
+}
+
+// The facts line at the top leaves out whole facts when the terminal is narrow:
+// the tokens written first, then how much was cached, then the tokens read; the
+// price and the time stay longest. No fact is ever cut in the middle.
+func TestTheFactsLineLeavesOutWholeFacts(t *testing.T) {
+	t.Parallel()
+	data := teamData()
+	data.Facts = []string{"$0.22", "0 of 240 min", "299.6k tokens in (94% cached)", "6.4k out", "43.4k of 10M of the limit"}
+	price, time, sent, out, limit := data.Facts[0], data.Facts[1], data.Facts[2], data.Facts[3], data.Facts[4]
+	for _, tc := range []struct {
+		cols, height int
+		want         []string
+	}{
+		{110, 40, []string{price, time, sent, out, limit}},
+		{100, 40, []string{price, time, sent, limit}},
+		{90, 40, []string{price, time, "299.6k tokens in", limit}},
+		{80, 40, []string{price, time, limit}},
+		{60, 40, []string{price, time}},
+	} {
+		if got := factsLine(t, data, tc.cols, tc.height); !slices.Equal(got, tc.want) {
+			t.Errorf("%d columns of %d rows: facts = %q, want %q", tc.cols, tc.height, got, tc.want)
+		}
+	}
+	// Without the mascot the head is one line with the title, and no narrower
+	// terminal cuts a fact either.
+	for _, tc := range []struct {
+		cols int
+		want []string
+	}{
+		{60, []string{price, time}},
+		{84, []string{price, time}},
+		{110, []string{price, time, limit}},
+	} {
+		if got := factsLine(t, data, tc.cols, 30); !slices.Equal(got, tc.want) {
+			t.Errorf("%d columns of 30 rows: facts = %q, want %q", tc.cols, got, tc.want)
+		}
+	}
+}
+
+// A member's card keeps the price whole when its usage does not fit: the tokens
+// are left out first.
+func TestAMemberCardKeepsItsPriceWhole(t *testing.T) {
+	t.Parallel()
+	data := teamData()
+	const usage = "31.5k tokens · $0.22"
+	data.Team = []BoardMember{
+		{Name: "ann", Look: 0, Usage: usage},
+		{Name: "bo", Look: 1, State: "idle", Usage: usage},
+		{Name: "cy", Look: 2, State: "idle", Usage: usage},
+	}
+	for _, tc := range []struct {
+		cols    int
+		tokens  string
+		onCards bool
+	}{
+		{110, usage, true},
+		{104, "$0.22", false},
+		{100, "$0.22", false},
+	} {
+		b := &teamBoard{data: data, loaded: true}
+		out := sgr.ReplaceAllString(b.text(NewStyles(false), quietActivity(), clockAt(0), tc.cols, 30), "")
+		_, team, _ := strings.Cut(out, "Team ·")
+		team, _, _ = strings.Cut(team, "Activity")
+		if got := strings.Count(team, tc.tokens); got != len(data.Team) {
+			t.Errorf("%d columns: %q on %d cards, want %d:\n%s", tc.cols, tc.tokens, got, len(data.Team), team)
+		}
+		if !tc.onCards && strings.Contains(team, "31.5k") {
+			t.Errorf("%d columns: the tokens are still there:\n%s", tc.cols, team)
+		}
+		if strings.Contains(team, "$0…") || strings.Contains(team, "$0.…") || strings.Contains(team, "$…") {
+			t.Errorf("%d columns: a price is cut:\n%s", tc.cols, team)
+		}
+	}
+}
+
 // Who waits for somebody does not sleep.
 func TestAMemberWithABlockedTaskLooksStuck(t *testing.T) {
 	t.Parallel()

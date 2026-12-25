@@ -128,6 +128,34 @@ func (f boardFrame) title(pane boardPane, name, count string) string {
 	return f.st.Bold(name) + f.st.Dim(" · "+count)
 }
 
+// narrowFacts joins the facts that fit in w columns. A fact is left out whole,
+// the least important first, so that a narrow terminal does not cut one in the
+// middle: the tokens written, then how much was cached, then the tokens read,
+// then what was used of the limit. Price and time stay longest.
+func narrowFacts(facts []string, w int) string {
+	kept := slices.Clone(facts)
+	shown := func() string { return oneLine(strings.Join(kept, " · ")) }
+	drop := func(has func(string) bool) {
+		if uniseg.StringWidth(shown()) > w {
+			kept = slices.DeleteFunc(kept, has)
+		}
+	}
+	drop(func(s string) bool { return strings.HasSuffix(s, " out") })
+	if uniseg.StringWidth(shown()) > w {
+		for i, s := range kept {
+			if at := strings.Index(s, " ("); at > 0 && strings.HasSuffix(s, " cached)") {
+				kept[i] = s[:at]
+			}
+		}
+	}
+	drop(func(s string) bool { return strings.HasSuffix(s, " tokens in") })
+	drop(func(s string) bool { return strings.HasSuffix(s, " of the limit") })
+	for len(kept) > 1 && uniseg.StringWidth(shown()) > w {
+		kept = kept[:len(kept)-1]
+	}
+	return shown()
+}
+
 // gist is the first sentence of the first line of s.
 func gist(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")

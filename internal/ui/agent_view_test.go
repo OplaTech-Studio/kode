@@ -527,3 +527,65 @@ func TestAReplyGoesToNoOtherSession(t *testing.T) {
 		return !shows("not on the list any more")(rows) && shows("› * dark mode toggle")(rows)
 	})
 }
+
+// The hint under the panel names what ctrl+x does to the session it is about:
+// it stops one that runs, and takes one that has ended off the list.
+func TestThePanelHintNamesWhatCtrlXDoes(t *testing.T) {
+	t.Parallel()
+	b := openBoard(t, 110, 24, nil, boardRows()...)
+	b.typeKeys(t, " ")
+	got := b.waitScreen(t, "the panel over one that runs", shows("space to close"))
+	if line := got[at(t, got, "ctrl+x")]; !strings.Contains(line, "ctrl+x to stop") {
+		t.Errorf("over a session that runs the hint says %q", line)
+	}
+	b.typeKeys(t, "\x1b[B\x1b[B") // to the completed one
+	got = b.waitScreen(t, "the panel over one that has ended", shows("reply to cli flag docs"))
+	if line := got[at(t, got, "ctrl+x")]; !strings.Contains(line, "ctrl+x to remove") {
+		t.Errorf("over a session that has ended the hint says %q", line)
+	}
+}
+
+// The columns on the right of a row stay in place while the age in the last
+// one grows from one width to the next: 9m, 10m, 1h.
+func TestTheRightColumnsStayPutAsTheAgeGrows(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	row := func(id string, age time.Duration) SessionRow {
+		return SessionRow{ID: id, Name: "same name", State: "working", Since: now.Add(-age),
+			Summary: "same summary", Dir: "~/web", Model: "test-model", Usage: "1.2k", Running: true}
+	}
+	b := openBoard(t, 120, 24, nil, row("a", 9*time.Minute), row("b", 10*time.Minute), row("c", time.Hour))
+	got := b.waitScreen(t, "the three rows", func(rows []string) bool {
+		n := 0
+		for _, r := range rows {
+			if strings.Contains(r, "same summary") {
+				n++
+			}
+		}
+		return n == 3
+	})
+	var cols [][3]int // the column where usage, model and directory begin in each row
+	for _, line := range got {
+		if !strings.Contains(line, "same summary") {
+			continue
+		}
+		var pos [3]int
+		for i, field := range []string{"1.2k", "test-model", "~/web"} {
+			pos[i] = visibleWidth(line[:strings.Index(line, field)])
+		}
+		cols = append(cols, pos)
+	}
+	if len(cols) != 3 {
+		t.Fatalf("found %d rows:\n%s", len(cols), strings.Join(got, "\n"))
+	}
+	for _, c := range cols[1:] {
+		if c != cols[0] {
+			t.Errorf("the columns moved as the age changed length: %v, rows:\n%s", cols, strings.Join(got, "\n"))
+			break
+		}
+	}
+	b.typeKeys(t, "\x1b")
+	b.settle(t)
+	b.typeKeys(t, "\x1b")
+	b.leave(t)
+}
