@@ -20,6 +20,7 @@ type fakeArtifact struct {
 	revs     []string
 	comments []ArtifactComment
 	next     int
+	broken   error // of reading the comments
 }
 
 func newFakeArtifact(kind string, revs ...string) *fakeArtifact {
@@ -42,7 +43,7 @@ func (f *fakeArtifact) Content(rev int) (string, error) {
 func (f *fakeArtifact) Comments() ([]ArtifactComment, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return slices.Clone(f.comments), nil
+	return slices.Clone(f.comments), f.broken
 }
 
 func (f *fakeArtifact) AddComment(c ArtifactComment) error {
@@ -211,6 +212,13 @@ func TestArtifactViewCommentsOnASelectionWithKeys(t *testing.T) {
 	if !strings.Contains(screen, "[1]   5 ") || !strings.Contains(screen, "request changes (1 comment)") {
 		t.Fatalf("marker or count missing:\n%s", screen)
 	}
+	src.broken = errors.New("disk error")
+	_, _ = keys(v, text("cone more"), key(keyEnter))
+	if !strings.Contains(v.notice, "disk error") {
+		t.Errorf("the comments cannot be read again, and the view says %q", v.notice)
+	}
+	src.broken = nil
+	src.comments = src.comments[:1]
 	// Esc in the input cancels without saving.
 	_, _ = keys(v, text("c"), text("draft"), key(keyEscape))
 	if len(src.snapshot()) != 1 || v.panel != panelNone {
@@ -508,7 +516,8 @@ func TestArtifactListHandsTheTerminalToTheEditorAndTakesItBack(t *testing.T) {
 	var outDuring int
 	ran := make(chan int, 1)
 	opts := ArtifactListOptions{
-		Rows: []ArtifactRow{{Name: "plan.md", Kind: "plan"}, {Name: "notes.md", Kind: "doc"}},
+		Rows:    []ArtifactRow{{Name: "plan.md", Kind: "plan"}, {Name: "notes.md", Kind: "doc"}},
+		Preview: func(i int) (string, error) { return "the text of " + []string{"plan.md", "notes.md"}[i], nil },
 		Editor: func(_ context.Context, i int) (string, error) {
 			during = tty.log()
 			outDuring = len(buf.String())
@@ -539,7 +548,11 @@ func TestArtifactListHandsTheTerminalToTheEditorAndTakesItBack(t *testing.T) {
 	}
 	waitFor("the list", func(s string) bool { return strings.Contains(s, "› plan.md  [open]  approve  reject") })
 	before := tty.log()
-	_, _ = io.WriteString(pw, "\x1b[B\x07") // down, ctrl+g
+	_, _ = io.WriteString(pw, "p\x1b[B") // with the preview, whose rows are kept
+	waitFor("the preview", func(s string) bool {
+		return strings.Contains(s, "› notes.md") && strings.Contains(s, "the text of notes.md")
+	})
+	_, _ = io.WriteString(pw, "\x07") // ctrl+g
 	select {
 	case i := <-ran:
 		if i != 1 {

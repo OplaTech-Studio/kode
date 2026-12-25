@@ -701,10 +701,10 @@ func (v *artifactView) saveComment(text string) {
 		v.notice = "comment not saved: " + oneLine(err.Error())
 		return
 	}
-	if err := v.reloadComments(); err != nil {
-		v.notice = oneLine(err.Error())
-	}
 	v.notice = "comment saved"
+	if err := v.reloadComments(); err != nil {
+		v.notice = "comment saved, but the comments cannot be read again: " + oneLine(err.Error())
+	}
 	v.panel, v.input, v.editID, v.anchor = panelNone, nil, "", -1
 }
 

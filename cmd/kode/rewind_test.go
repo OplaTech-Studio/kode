@@ -464,3 +464,13 @@ func TestRewindCannotCutATurnItsCheckpointHasBegun(t *testing.T) {
 		}
 	}
 }
+
+func TestACompactedTurnTakesNoTurnsWithIt(t *testing.T) {
+	t.Parallel()
+	turns := []rewindTurnEntry{{turn: 7, hasConversation: true}, {turn: 6, hasConversation: true}, {turn: 3}}
+	for i, want := range []int{1, 2, 0} {
+		if got := turnsCutWith(turns, turns[i]); got != want {
+			t.Errorf("back to before turn %d: %d turns, want %d", turns[i].turn, got, want)
+		}
+	}
+}

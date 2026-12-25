@@ -100,13 +100,7 @@ func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) 
 	}
 	selected := turns[idx]
 
-	turnsRemoved := 0
-	for _, t := range turns {
-		if t.turn >= selected.turn && t.hasConversation {
-			turnsRemoved++
-		}
-	}
-
+	turnsRemoved := turnsCutWith(turns, selected)
 	sessID := u.active.currentID()
 	var plan tools.RestorePlan
 	if u.app != nil && u.app.Tools != nil {
@@ -125,8 +119,11 @@ func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) 
 		return "", err
 	}
 
-	if mode == ui.RewindConversationOnly && !selected.hasConversation {
-		return fmt.Sprintf("turn %d was already compacted; only its file checkpoint remains", selected.turn), nil
+	if !selected.hasConversation {
+		if mode == ui.RewindConversationOnly {
+			return fmt.Sprintf("turn %d was already compacted; only its file checkpoint remains", selected.turn), nil
+		}
+		mode = ui.RewindCodeOnly // the conversation stays, and so do the checkpoints of its turns
 	}
 	if mode == ui.RewindCodeOnly {
 		if len(plan.Files) == 0 {
@@ -194,6 +191,18 @@ func (u *rewindUI) applyRewind(
 	}
 
 	return formatRewindResult(selected.turn, outcome, convRewound), nil
+}
+
+// turnsCutWith counts the turns that leave the conversation when it goes back to
+// before selected. With a turn that was compacted there are none: what it said is
+// part of a summary, which later turns build on.
+func turnsCutWith(turns []rewindTurnEntry, selected rewindTurnEntry) (n int) {
+	for _, t := range turns {
+		if selected.hasConversation && t.turn >= selected.turn && t.hasConversation {
+			n++
+		}
+	}
+	return n
 }
 
 func (u *rewindUI) rewindConversation(

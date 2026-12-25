@@ -271,7 +271,7 @@
     {
       "rule": "cognitive",
       "key": "cmd/kode:rewindUI.command",
-      "value": 40,
+      "value": 37,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1196,13 +1196,6 @@
       "rule": "cyclomatic",
       "key": "cmd/kode:TestRewindModesConversationPersistenceTodosAndPrefixInvariance",
       "value": 44,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "cmd/kode:rewindUI.command",
-      "value": 31,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

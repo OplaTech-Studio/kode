@@ -315,7 +315,7 @@ func (e *Editor) runArtifactList(ctx context.Context, l *artifactList) (int, Art
 			if err != nil {
 				l.notice = err.Error()
 			}
-			l.cache = nil
+			l.cache, l.cacheW = nil, 0
 		case keyEscape, keyCtrlD:
 			f.erase()
 			return 0, 0, false, nil
