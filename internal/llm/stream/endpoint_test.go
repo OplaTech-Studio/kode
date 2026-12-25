@@ -321,3 +321,22 @@ func TestStateGoesBackOnlyToItsProtocolAndModel(t *testing.T) {
 		t.Error("a request to another model took the state out of the history")
 	}
 }
+
+// The index asks for embeddings in the background, where nobody would end it.
+func TestAStalledEmbeddingsAnswerEnds(t *testing.T) {
+	t.Parallel()
+	stop := make(chan struct{})
+	e, build := endpointFor(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"data":[`)
+		w.(http.Flusher).Flush()
+		<-stop
+	})
+	t.Cleanup(func() { close(stop) })
+	e.IdleTimeout = 50 * time.Millisecond
+	err := e.Embed(t.Context(), "m", &struct{}{}, func(ctx context.Context) (*http.Request, error) {
+		return build(ctx, llm.ChatRequest{})
+	})
+	if !errors.Is(err, llm.ErrStreamIdleTimeout) {
+		t.Errorf("Embed = %v, want the idle timeout", err)
+	}
+}

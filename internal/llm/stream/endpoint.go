@@ -193,19 +193,8 @@ func (e *Endpoint) streamOnce(
 		return err
 	}
 
-	watchdog := newIdleWatchdogReader(resp.Body, e.IdleTimeout, func() {
-		cancelReq(llm.ErrStreamIdleTimeout)
-	})
+	watchdog := newIdleWatchdogReader(ctx, reqCtx, cancelReq, resp.Body, e.IdleTimeout)
 	defer watchdog.Stop()
-	watchdog.explain = func(readErr error) error {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		if errors.Is(context.Cause(reqCtx), llm.ErrStreamIdleTimeout) {
-			return llm.ErrStreamIdleTimeout
-		}
-		return readErr
-	}
 	return decode(watchdog, reply)
 }
 
@@ -215,7 +204,9 @@ func (e *Endpoint) Embed(ctx context.Context, model string, out any, build func(
 		return err
 	}
 	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
-		req, err := build(attemptCtx)
+		reqCtx, cancelReq := context.WithCancelCause(attemptCtx)
+		defer cancelReq(nil)
+		req, err := build(reqCtx)
 		if err != nil {
 			return err
 		}
@@ -224,7 +215,9 @@ func (e *Endpoint) Embed(ctx context.Context, model string, out any, build func(
 			return err
 		}
 		defer func() { _ = resp.Body.Close() }()
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxEmbeddingBytes))
+		watchdog := newIdleWatchdogReader(attemptCtx, reqCtx, cancelReq, resp.Body, e.IdleTimeout)
+		defer watchdog.Stop()
+		data, err := io.ReadAll(io.LimitReader(watchdog, maxEmbeddingBytes))
 		if err != nil {
 			return fmt.Errorf("read embeddings response: %w", err)
 		}
@@ -389,13 +382,23 @@ type idleWatchdogReader struct {
 	stopped bool
 }
 
-func newIdleWatchdogReader(body io.Reader, timeout time.Duration, onTimeout func()) *idleWatchdogReader {
-	r := &idleWatchdogReader{
+// newIdleWatchdogReader ends the request of reqCtx, which was made from ctx, with
+// cancel when its body has brought nothing for timeout.
+func newIdleWatchdogReader(ctx, reqCtx context.Context, cancel context.CancelCauseFunc, body io.Reader, timeout time.Duration) *idleWatchdogReader {
+	return &idleWatchdogReader{
 		body:    body,
 		timeout: timeout,
-		timer:   time.AfterFunc(timeout, onTimeout),
+		timer:   time.AfterFunc(timeout, func() { cancel(llm.ErrStreamIdleTimeout) }),
+		explain: func(readErr error) error {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			if errors.Is(context.Cause(reqCtx), llm.ErrStreamIdleTimeout) {
+				return llm.ErrStreamIdleTimeout
+			}
+			return readErr
+		},
 	}
-	return r
 }
 
 func (r *idleWatchdogReader) Read(p []byte) (int, error) {
