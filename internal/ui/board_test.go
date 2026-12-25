@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -539,5 +540,63 @@ func TestTheBoardSaysEverythingOnceAndUsesItsRoom(t *testing.T) {
 	rows = r.rowsWith(t, "entry 39.")
 	if all = strings.Join(rows, "\n"); !strings.Contains(all, "more lines · space to read") || strings.Count(all, "entry ") < 5 {
 		t.Errorf("a long log:\n%s", all)
+	}
+}
+
+// bigTeam has twenty members, of whom the given ones work and m7 is stuck.
+func bigTeam(working ...int) TeamBoard {
+	b := TeamBoard{Title: "swarm", Facts: []string{"$0.00"}}
+	for i := range 20 {
+		m, group := BoardMember{Name: fmt.Sprintf("m%d", i), Look: i, State: "idle", Usage: "1M tokens"}, BoardDone
+		if slices.Contains(working, i) {
+			m.State, group = "", BoardWorking
+		} else if i == 7 {
+			group = BoardBlocked
+		}
+		b.Team = append(b.Team, m)
+		b.Tasks = append(b.Tasks, BoardTask{ID: strconv.Itoa(i), Title: "a task", Owner: m.Name, Group: group})
+	}
+	return b
+}
+
+func TestWhoWorksHasTheAxolotls(t *testing.T) {
+	t.Parallel()
+	everybody := make([]int, 20)
+	for i := range everybody {
+		everybody[i] = i
+	}
+	for name, tc := range map[string]struct {
+		board        teamBoard
+		cols, height int
+		axolotls     int
+		want         []string
+	}{
+		"some work":               {teamBoard{data: bigTeam(5, 12, 19)}, 239, 44, 3, []string{"blocked · 1: m7", "idle · 16: m0, m1, m2, m3, m4, m6, m8"}},
+		"all work":                {teamBoard{data: bigTeam(everybody...)}, 239, 44, 20, []string{"20 of 20 at work"}},
+		"more than there is room": {teamBoard{data: bigTeam(everybody...)}, 110, 36, 6, []string{"also at work · 14: m6, m7"}},
+		"an idle one is chosen":   {teamBoard{data: bigTeam(5), pane: paneTeam, sel: [boardPanes]string{paneTeam: "m19"}}, 90, 36, 1, []string{"idle · 18: … ", "› m19"}},
+		"a low page":              {teamBoard{data: bigTeam(5, 12, 19)}, 84, 24, 0, []string{"m5 ", "blocked · 1: m7", "idle · 16: m0"}},
+		"nobody works":            {teamBoard{data: bigTeam()}, 150, 40, 0, []string{"0 of 20 at work", "idle · 19: m0"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc.board.loaded, tc.board.kanban = true, true
+			out := sgr.ReplaceAllString(tc.board.text(NewStyles(false), quietActivity(), clockAt(0), tc.cols, tc.height), "")
+			_, team, _ := strings.Cut(out, "Team ·")
+			team, _, _ = strings.Cut(team, "Activity")
+			if got := strings.Count(team, "▀▄▄▀▀▀▀▄▄▀"); got != tc.axolotls {
+				t.Errorf("%d axolotls, want %d:\n%s", got, tc.axolotls, team)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains("Team ·"+team, want) {
+					t.Errorf("%q is missing:\n%s", want, team)
+				}
+			}
+		})
+	}
+	// The highlight goes through everybody, those at work first.
+	b := &teamBoard{data: bigTeam(5, 12), pane: paneTeam}
+	if keys := b.keys(paneTeam); len(keys) != 20 || !slices.Equal(keys[:4], []string{"m5", "m12", "m7", "m0"}) {
+		t.Errorf("the order is %q", keys)
 	}
 }

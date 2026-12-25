@@ -241,9 +241,36 @@ func (b *teamBoard) keys(pane boardPane) []string {
 // key tells tasks of two milestones with the same id apart.
 func (t BoardTask) key() string { return t.ID + "\x00" + t.Title }
 
-// members are those that can be told something, or that say why not.
+// members are those that can be told something, or that say why not: who works
+// comes first, and then the others by how they stand.
 func (b *teamBoard) members() []BoardMember {
-	return slices.DeleteFunc(slices.Clone(b.data.Team), func(m BoardMember) bool { return m.State == "ended" })
+	out := slices.DeleteFunc(slices.Clone(b.data.Team), func(m BoardMember) bool { return m.State == "ended" })
+	slices.SortStableFunc(out, func(x, y BoardMember) int { return cmp.Compare(b.standing(x), b.standing(y)) })
+	return out
+}
+
+// standing is how a member stands, "" when it works, in the order of the list.
+type standing int
+
+const (
+	atWork standing = iota
+	hasFailed
+	isBlocked
+	isIdle
+)
+
+func (s standing) String() string { return [...]string{"at work", "failed", "blocked", "idle"}[s] }
+
+func (b *teamBoard) standing(m BoardMember) standing {
+	switch {
+	case m.State == "failed":
+		return hasFailed
+	case m.State != "idle":
+		return atWork
+	case slices.ContainsFunc(b.data.Tasks, func(t BoardTask) bool { return t.Owner == m.Name && t.Group == BoardBlocked }):
+		return isBlocked
+	}
+	return isIdle
 }
 
 func (b *teamBoard) log() []BoardEntry {

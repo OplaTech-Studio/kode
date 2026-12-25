@@ -17,6 +17,7 @@ const (
 	boardMascotRows = 36
 
 	avatarCols   = 10
+	avatarRows   = 3
 	minCardCols  = 28
 	maxCardCols  = 90
 	minBoardCols = 100 // of the terminal, for the tasks in columns
@@ -404,8 +405,9 @@ func (f boardFrame) kanbanColumn(g BoardGroup, tasks []BoardTask, chosen string,
 	return out
 }
 
-// team draws the members in at most room rows, with their axolotls when there is
-// room for them.
+// team draws the members in about room rows. Each has its axolotl when they all
+// fit; else those at work have one, as far as there is room, and the others are
+// named in a line for each way to stand.
 func (f boardFrame) team(room int) []string {
 	members := f.members()
 	working := 0
@@ -419,26 +421,95 @@ func (f boardFrame) team(room int) []string {
 		}
 	}
 	out := []string{f.heading(paneTeam, "Team", fmt.Sprintf("%d of %d at work", working, len(members)))}
-	switch cards := f.cards(members); {
-	case len(members) == 0 && len(ended) == 0:
+	if len(members) == 0 && len(ended) == 0 {
 		return append(out, f.st.Dim("    nobody yet"))
-	case len(members) == 0:
-	case cards != nil && len(cards)+1 <= room:
-		out = append(out, cards...)
-	default:
-		lines := make([]string, len(members))
-		for i, m := range members {
-			lines[i] = f.memberLine(m, i == f.at(paneTeam))
-		}
-		if len(lines) > room-1 {
-			lines = window(f.st, lines, max(0, f.at(paneTeam)), max(1, room-1))
-		}
-		out = append(out, lines...)
 	}
+	out = append(out, f.memberRows(members, room-1)...)
 	if len(ended) > 0 {
 		out = append(out, f.st.Dim(ellipsize(fmt.Sprintf("    ended · %d: ", len(ended))+strings.Join(ended, ", "), f.width)))
 	}
 	return out
+}
+
+func (f boardFrame) memberRows(members []BoardMember, room int) []string {
+	if cards := f.cards(members, true); cards != nil && len(cards) <= room {
+		return cards
+	}
+	busy := slices.IndexFunc(members, func(m BoardMember) bool { return f.standing(m) != atWork })
+	if busy < 0 {
+		busy = len(members)
+	}
+	others := f.standingLines(members, busy)
+	left := room - len(others)
+	for _, gap := range []bool{true, false} {
+		if cards := f.cards(members[:busy], gap); cards != nil && len(cards) <= left {
+			return append(cards, others...)
+		}
+	}
+	if fit := (left - 1) / avatarRows * f.cardsPerRow(); fit > 0 && fit < busy { // and a line for the rest
+		if cards := f.cards(members[:fit], false); cards != nil {
+			return slices.Concat(cards, []string{f.namesLine("also at work", members, fit, busy)}, others)
+		}
+	}
+	if len(members) <= room {
+		busy, others, left = len(members), nil, room
+	}
+	lines := make([]string, 0, len(members))
+	for i, m := range members[:busy] {
+		lines = append(lines, f.memberLine(m, i == f.at(paneTeam)))
+	}
+	if left = max(1, left); len(lines) > left {
+		lines = window(f.st, lines, max(0, min(f.at(paneTeam), busy-1)), left)
+	}
+	return append(lines, others...)
+}
+
+// standingLines names the members from the given one on, a line for each way to
+// stand.
+func (f boardFrame) standingLines(members []BoardMember, from int) (out []string) {
+	for from < len(members) {
+		how, to := f.standing(members[from]), from+1
+		for to < len(members) && f.standing(members[to]) == how {
+			to++
+		}
+		out = append(out, f.namesLine(how.String(), members, from, to))
+		from = to
+	}
+	return out
+}
+
+// namesLine names some of the members, the highlighted one always among them.
+func (f boardFrame) namesLine(title string, members []BoardMember, from, to int) string {
+	head := fmt.Sprintf("    %s · %d: ", title, to-from)
+	names := make([]string, 0, to-from)
+	at := -1
+	for i, m := range members[from:to] {
+		name := f.st.Dim(oneLine(m.Name))
+		if from+i == f.at(paneTeam) && f.pane == paneTeam {
+			at, name = i, f.st.Accent("› ")+agentName(f.st, m.Look, oneLine(m.Name))
+		}
+		names = append(names, name)
+	}
+	line := func(first, last int) string {
+		out := f.st.Dim(head)
+		if first > 0 {
+			out += f.st.Dim("… ")
+		}
+		out += strings.Join(names[first:last], f.st.Dim(", "))
+		if last < len(names) {
+			out += f.st.Dim(", …")
+		}
+		return out
+	}
+	first := 0
+	for first < at && visibleWidth(line(first, at+1)) > f.width {
+		first++ // until the highlighted one is in sight
+	}
+	last := first + 1
+	for last < len(names) && visibleWidth(line(first, last+1)) <= f.width {
+		last++
+	}
+	return clipStyled(line(first, last), f.width)
 }
 
 // state is what a member is at, in a word or as what it does now.
@@ -488,18 +559,21 @@ func (f boardFrame) memberLine(m BoardMember, chosen bool) string {
 		state+strings.Repeat(" ", stateW-uniseg.StringWidth(state)+2)+f.st.Dim(usage), f.width)
 }
 
-// cards draws the members side by side, each beside its axolotl, or returns nil
-// when the page is too low or has no colors.
-func (f boardFrame) cards(members []BoardMember) []string {
+func (f boardFrame) cardsPerRow() int { return max(1, (f.width-2)/minCardCols) }
+
+// cards draws the members side by side, each beside its axolotl, with a gap
+// between their rows or none. It returns nil when the page is too low or has no
+// colors.
+func (f boardFrame) cards(members []BoardMember, gap bool) []string {
 	if f.height < boardAvatarRows || len(members) == 0 {
 		return nil
 	}
-	per := max(1, (f.width-2)/minCardCols)
+	per := f.cardsPerRow()
 	cardW := min((f.width-2)/min(per, len(members)), maxCardCols)
 	textW := cardW - avatarCols - 2
 	var out []string
 	for start := 0; start < len(members); start += per {
-		if start > 0 {
+		if start > 0 && gap {
 			out = append(out, "")
 		}
 		row := members[start:min(len(members), start+per)]
