@@ -267,11 +267,18 @@ func parseFlags(args []string) (cliOptions, error) {
 	})
 	fs.BoolVar(&opts.PinMemory, "pin-memory", false, "with -p, let the model pin facts to MEMORY.md")
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "cap the steps of one turn (0 keeps the default)")
-	args = normalizeResumeFlagArgs(args)
+	args, promptLast := takeEarlyPrint(fs, normalizeResumeFlagArgs(args))
 	if err := fs.Parse(args); err != nil {
 		return cliOptions{}, err
 	}
 	words := fs.Args()
+	if promptLast {
+		var first string // stays empty without a prompt, which is refused below
+		if len(words) > 0 {
+			first, words = words[0], words[1:]
+		}
+		_ = fs.Set("p", first)
+	}
 	if opts.Fleet.start {
 		var err error
 		if words, err = parseAroundPrompt(fs, args); err != nil {
@@ -302,7 +309,7 @@ func parseFlags(args []string) (cliOptions, error) {
 	// A plain argument opens the session with it as the first message; after
 	// -p the words that follow belong to the one-shot prompt.
 	if opts.PrintPrompt != "" {
-		opts.PrintPrompt, opts.ReadStdin = printPromptArg(opts.PrintPrompt, fs.Args())
+		opts.PrintPrompt, opts.ReadStdin = printPromptArg(opts.PrintPrompt, words)
 	} else {
 		opts.InitialPrompt = strings.Join(words, " ")
 	}
@@ -317,6 +324,22 @@ func parseFlags(args []string) (cliOptions, error) {
 		return cliOptions{}, errors.New("--output-format json and stream-json require -p/--print")
 	}
 	return opts, nil
+}
+
+// takeEarlyPrint takes a -p out of args that is followed by another flag and not
+// by the prompt, as in kode -p --output-format json "...", where flag would take
+// that flag for the prompt. The prompt then is what is left after all flags.
+func takeEarlyPrint(fs *flag.FlagSet, args []string) (rest []string, taken bool) {
+	i := slices.IndexFunc(args, func(a string) bool { return a == "-p" || a == "--print" || a == "--" })
+	if i < 0 || i+1 >= len(args) || args[i] == "--" {
+		return args, false
+	}
+	name, isFlag := strings.CutPrefix(args[i+1], "-")
+	name, _, _ = strings.Cut(strings.TrimPrefix(name, "-"), "=")
+	if !isFlag || fs.Lookup(name) == nil {
+		return args, false
+	}
+	return slices.Concat(args[:i], args[i+1:]), true
 }
 
 // checkPrintPrompt refuses an empty -p, as from a variable a script never set:

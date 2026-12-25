@@ -19,9 +19,9 @@ import (
 const (
 	defaultMaxLoopSteps      = 1000 // a task may run all night; repeatedSteps ends one that goes nowhere
 	maxParallelReadOnlyCalls = 8
-	maxParallelSubagentCalls = 4
-	maxSubagentCallsPerStep  = 8
-	maxSubagentCallsPerTurn  = 24
+	maxParallelSubagentCalls = 10
+	maxSubagentCallsPerStep  = 20
+	maxSubagentCallsPerTurn  = 200 // a turn may last all night; its tokens are limited too
 	// defaultMaxTurnInputTokens matches the config default for agent.max_turn_input_tokens.
 	defaultMaxTurnInputTokens = 5_000_000
 	penultimateStepNote       = "\n[system note: final tool step reached; give your final answer next without calling further tools]"

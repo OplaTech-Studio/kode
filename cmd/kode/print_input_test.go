@@ -135,6 +135,11 @@ func TestPrintPromptThatWouldBeMisread(t *testing.T) {
 		{[]string{"-p", "what does --resume do"}, "what does --resume do"},
 		{[]string{"-p", "explain", "this", "--color"}, "explain this --color"},
 		{[]string{"-p", "explain", "--", "--resume"}, "explain --resume"},
+		{[]string{"-p", "--output-format", "json", "explain", "this"}, "explain this"},
+		{[]string{"--print", "--max-steps=3", "explain"}, "explain"},
+		{[]string{"-p", "--output-format", "json"}, ""},
+		{[]string{"-p", "--output-format", "json", "explain", "--max-steps", "3"}, ""},
+		{[]string{"-p", "--no such flag"}, "--no such flag"},
 	} {
 		opts, err := parseFlags(tc.args)
 		if (err != nil) != (tc.prompt == "") || opts.PrintPrompt != tc.prompt {

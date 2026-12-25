@@ -888,16 +888,18 @@ func TestLoopCapsSubagentCallsPerStepAndPerTurn(t *testing.T) {
 		}
 		return toolResp(calls...)
 	}
-	client := &scriptedLoopClient{steps: []scriptedStep{
-		batch(1, 10), batch(2, 8), batch(3, 8), batch(4, 8), textResp("finished"),
-	}}
+	steps := []scriptedStep{batch(1, 22)} // two over the cap of a step
+	for step := 2; step <= 10; step++ {
+		steps = append(steps, batch(step, 20))
+	}
+	client := &scriptedLoopClient{steps: append(steps, batch(11, 8), textResp("finished"))} // all over the cap of the turn
 	sess, loop := newTestLoop(t, client, exec, agent.LoopOptions{})
 
 	if _, err := loop.RunTurn(context.Background(), "fan out", agent.TurnHooks{}); err != nil {
 		t.Fatalf("RunTurn: %v", err)
 	}
-	if got := runs.Load(); got != 24 {
-		t.Fatalf("sub-agent runs = %d, want 24 (8 per step, 24 per turn)", got)
+	if got := runs.Load(); got != 200 {
+		t.Fatalf("sub-agent runs = %d, want 200 (20 per step, 200 per turn)", got)
 	}
 	hist := sess.History()
 	assertValidHistory(t, hist)
@@ -1127,7 +1129,7 @@ func TestLoopCancelWithQueuedParallelCallsAnswersEveryCall(t *testing.T) {
 		calls int
 	}{
 		{"read_file", agent.ToolRiskReadOnly, 24},
-		{"task", agent.ToolRiskSubagent, 8},
+		{"task", agent.ToolRiskSubagent, 20},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
 			t.Parallel()
