@@ -2060,13 +2060,6 @@
     },
     {
       "rule": "path-containment-by-string",
-      "key": "internal/agent:pathChecker.pathReadOK",
-      "value": 1,
-      "reason": "the kernel makes the links under /proc and /sys, so pathguard cannot judge them by identity: such a path is judged as written and any \"..\" in it is refused",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-containment-by-string",
       "key": "internal/ui:isFileCandidate",
       "value": 1,
       "reason": "not a containment decision: it filters words of terminal output that may be file names to hyperlink, and \".\" or \"..\" alone never is one",

@@ -442,3 +442,12 @@ func TestLocateRecognisesNestedGitDirectories(t *testing.T) {
 		}
 	}
 }
+
+func TestHasParentStep(t *testing.T) {
+	t.Parallel()
+	for p, want := range map[string]bool{"/usr/*/../../x": true, "..": true, "a/..": true, "/usr/lib": false, "a..b/c": false, "...": false, "": false} {
+		if got := pathguard.HasParentStep(p); got != want {
+			t.Errorf("%q: %t", p, got)
+		}
+	}
+}

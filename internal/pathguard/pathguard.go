@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -346,4 +347,10 @@ func resolve(abs string) (string, error) {
 		parts, i, cur = rest, -1, string(filepath.Separator)
 	}
 	return cur, nil
+}
+
+// HasParentStep reports whether p goes up with a ".." at any point, wherever it
+// ends.
+func HasParentStep(p string) bool {
+	return slices.Contains(strings.Split(p, "/"), "..")
 }

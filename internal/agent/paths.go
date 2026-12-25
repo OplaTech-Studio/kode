@@ -96,7 +96,7 @@ func (c *pathChecker) followCall(call *syntax.CallExpr) {
 	c.reread = c.reread || changesPatterns(words)
 	if words.nameHidden() {
 		// "x=cd; $x sub": any directory it names may be where it goes.
-		c.lost = c.lost || c.searched
+		c.lost = c.lost || c.searched || mayGoAnywhere(call.Args)
 		for _, word := range words.known {
 			if c.inside(word) {
 				c.enter(word)
@@ -111,6 +111,28 @@ func (c *pathChecker) followCall(call *syntax.CallExpr) {
 			c.enter(target)
 		}
 	}
+}
+
+// mayGoAnywhere reports whether args, whose program cannot be read, is a cd to a
+// place that cannot be told if that program is cd: home, for one without a
+// target, or a target that cannot be read either.
+func mayGoAnywhere(args []*syntax.Word) bool {
+	i := slices.IndexFunc(args, func(w *syntax.Word) bool { _, ok := literalText(w); return !ok })
+	for _, w := range args[:max(i, 0)] {
+		if text, _ := literalText(w); text != "builtin" && text != "command" && text != "noglob" && text != "nocorrect" && !strings.HasPrefix(text, "-") {
+			return false // it runs in a process of its own
+		}
+	}
+	rest := slices.DeleteFunc(slices.Clone(args[i+1:]), func(w *syntax.Word) bool {
+		text, ok := literalText(w)
+		return ok && strings.HasPrefix(text, "-") && text != "-"
+	})
+	return len(rest) == 0 || len(rest) == 1 && !isLiteral(rest[0])
+}
+
+func isLiteral(w *syntax.Word) bool {
+	text, ok := literalText(w)
+	return ok && text != "-" // cd - goes back to where it was
 }
 
 func (c *pathChecker) enter(target string) {

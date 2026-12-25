@@ -116,13 +116,14 @@ const maxGlobMatches = 64
 
 // systemReadOK reports whether auto mode may let the sandbox use the outside
 // path s without asking. partial means the text was cut back at an expansion
-// kode cannot read, so anything below it may be meant. A plain absolute glob
+// kode cannot read, so that anything may be meant. A plain absolute glob
 // ("/etc/*-release") is expanded and every match checked; any other glob is
-// judged like a partial path from its first wildcard on. Directories other
+// judged like a partial path from its first wildcard on, and not at all with a
+// ".." after that. Directories other
 // than systemTrees may only be listed, because a recursive read or a cd into
 // them could reach what their files may not.
 func (c *pathChecker) systemReadOK(s string, use wordUse, partial bool) bool {
-	if c == nil || use >= useChdir {
+	if c == nil || use >= useChdir || partial {
 		return false
 	}
 	i := strings.IndexAny(s, "*?[")
@@ -133,6 +134,9 @@ func (c *pathChecker) systemReadOK(s string, use wordUse, partial bool) bool {
 	// names may exist by the time the shell expands it.
 	if matches, ok := plainGlob(s); ok && len(matches) > 0 && !kernelPath(filepath.Clean(s)) {
 		return !slices.ContainsFunc(matches, func(m string) bool { return !c.pathReadOK(m, use, partial) })
+	}
+	if pathguard.HasParentStep(s[i:]) {
+		return false
 	}
 	s = s[:max(strings.LastIndexByte(s[:i], '/'), 0)]
 	return s != "" && c.pathReadOK(s, use, true)
@@ -165,7 +169,7 @@ func (c *pathChecker) pathReadOK(s string, use wordUse, partial bool) bool {
 		if kernelPath(lit) {
 			// The kernel makes the links under /proc and /sys (/proc/self is a
 			// pid), so they are judged as written, ".." refused.
-			return !slices.Contains(strings.Split(s, "/"), "..") && kernelReadOK(lit, listing, partial)
+			return !pathguard.HasParentStep(s) && kernelReadOK(lit, listing, partial)
 		}
 		if !hostReadOK(unprivate(lit), listing, partial || isDir(lit)) {
 			return false

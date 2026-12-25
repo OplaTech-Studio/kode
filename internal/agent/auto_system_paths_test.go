@@ -108,6 +108,11 @@ var secretOrWriteUses = []reasonCase{
 	{"dd if=x of=/usr/x", "writes /usr/x outside the workspace"},
 	{"cd /usr/include && cat ../../etc/shadow", "changes to /usr/include outside the workspace"},
 	{"pushd /etc", "changes to /etc outside the workspace"},
+	{"cat /usr/*/../../etc/shadow", "outside the workspace"},
+	{"cat /usr/$(cat x)", "outside the workspace"},
+	{"cat /proc/$(cat x)", "outside the workspace"},
+	{"x=cd; $x && cat other/notes.txt", "outside the workspace"},
+	{"x=cd; d=$(cat x); builtin $x -q $d && cat other/notes.txt", "outside the workspace"},
 }
 
 func TestShellAutoModeLetsTheSandboxReadSystemFiles(t *testing.T) {
