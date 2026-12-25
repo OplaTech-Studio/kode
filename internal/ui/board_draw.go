@@ -27,9 +27,12 @@ type boardFrame struct {
 	*teamBoard
 	st            Styles
 	live          []agentRow
-	turn          bool // kode itself is at work
 	now           time.Time
 	width, height int
+	// turn is what kode itself is at, "" between two turns, and failed why its
+	// last turn broke off.
+	turn, failed string
+	took         time.Duration
 }
 
 // showsColumns reports whether the tasks are drawn as a kanban board.
@@ -37,10 +40,12 @@ func (b *teamBoard) showsColumns(cols int) bool {
 	return b.kanban && len(b.data.Stages) == 0 && cols >= minBoardCols
 }
 
-// text draws the board in at most height rows. live is what the agents of this
-// process are doing, and turn whether kode is at work itself.
-func (b *teamBoard) text(st Styles, live []agentRow, turn bool, now time.Time, cols, height int) string {
-	f := boardFrame{b, st, live, turn, now, cols - 1, height}
+// text draws the board in at most height rows. act knows what kode and its agents
+// are doing.
+func (b *teamBoard) text(st Styles, act *Activity, now time.Time, cols, height int) string {
+	f := boardFrame{teamBoard: b, st: st, now: now, width: cols - 1, height: height}
+	f.live = act.agentRows()
+	f.turn, f.took, f.failed = act.turnNow()
 	lines := f.lines(cols)
 	return strings.Join(lines[:min(len(lines), height)], "\r\n") + "\r\n"
 }
@@ -78,10 +83,14 @@ func (f boardFrame) head() []string {
 	notice := oneLine(f.data.Notice)
 	if f.height >= boardMascotRows {
 		if art := avatar(f.st, kodeLook, f.leadMood(), f.now); art != nil {
-			text := []string{f.st.Bold(ellipsize(title, f.width-avatarCols-3)), f.st.Dim(ellipsize(facts, f.width-avatarCols-3)), f.st.Warn(ellipsize(notice, f.width-avatarCols-3))}
+			w := f.width - avatarCols - 3
+			text := []string{f.st.Bold(ellipsize(title, w)), f.st.Dim(ellipsize(facts, w)), f.leadLine(w)}
 			var out []string
 			for i, row := range art {
 				out = append(out, " "+row+"  "+text[i])
+			}
+			if notice != "" {
+				out = append(out, f.st.Warn(ellipsize("  "+notice, f.width)))
 			}
 			return append(out, "")
 		}
@@ -96,11 +105,37 @@ func (f boardFrame) head() []string {
 	if notice != "" {
 		out = append(out, f.st.Warn(ellipsize(notice, f.width)))
 	}
+	if lead := f.leadLine(f.width); lead != "" {
+		out = append(out, lead)
+	}
 	return append(out, "")
 }
 
+// leadLine says what kode itself is at, which the board hides: it may wait for a
+// slow model, or its turn may have broken off, and then the team stands still.
+func (f boardFrame) leadLine(width int) string {
+	name := "kode"
+	if f.data.Lead != "" {
+		name = f.data.Lead
+	}
+	switch {
+	case f.failed != "":
+		return f.st.DiffDel(ellipsize(name+" · its turn broke off: "+f.failed+" · a message lets it go on", width))
+	case f.turn != "" && f.took >= longWait:
+		return f.st.Warn(ellipsize(name+" · "+oneLine(f.turn)+" · "+formatElapsed(f.took), width))
+	case f.turn != "":
+		return f.st.Dim(ellipsize(name+" · "+oneLine(f.turn), width))
+	case f.data.Lead != "":
+		return f.st.Dim(ellipsize(name+" · waits for mail from the team, and for you", width))
+	}
+	return ""
+}
+
 func (f boardFrame) leadMood() mood {
-	if f.turn {
+	switch {
+	case f.failed != "":
+		return moodFailed
+	case f.turn != "":
 		return moodThinks
 	}
 	return moodIdle
@@ -146,10 +181,14 @@ func (f boardFrame) liveRow(name string) (agentRow, bool) {
 
 // doing is what an agent does right now, "" when it does nothing.
 func (f boardFrame) doing(name string) string {
-	if r, ok := f.liveRow(name); ok && r.running && !r.idle {
-		return oneLine(r.doing)
+	r, ok := f.liveRow(name)
+	if !ok || !r.running || r.idle {
+		return ""
 	}
-	return ""
+	if r.since >= longWait {
+		return oneLine(r.doing) + " · " + formatElapsed(r.since)
+	}
+	return oneLine(r.doing)
 }
 
 // tasks draws the tasks in at most room rows, the heading among them.
@@ -410,7 +449,7 @@ func (f boardFrame) usage(m BoardMember) string {
 func (f boardFrame) mood(m BoardMember) mood {
 	switch m.State {
 	case "":
-		if doing := f.doing(m.Name); doing != "" && doing != "thinking" {
+		if r, ok := f.liveRow(m.Name); ok && r.doing != "thinking" {
 			return moodTypes
 		}
 		return moodThinks

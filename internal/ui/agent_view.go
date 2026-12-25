@@ -394,7 +394,7 @@ func (s *editSession) showViewLocked(rows int) {
 		e.screen.showPage(e.view.text(e.styles, cols, height))
 		return
 	}
-	e.screen.showPage(e.agents.board.text(e.styles, e.activity.agentRows(), s.background, e.now(), cols, height))
+	e.screen.showPage(e.agents.board.text(e.styles, e.activity, e.now(), cols, height))
 }
 
 // keyLocked handles the keys of the view and reports whether ev was one. The

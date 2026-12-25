@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -329,6 +330,44 @@ func TestABoardThatCannotBeRead(t *testing.T) {
 	}
 }
 
+// The board hides the line that says what a turn is at. When the model does not
+// answer, or cannot be reached, the user has to see why nothing goes on.
+func TestTheBoardSaysWhatTheLeadIsAt(t *testing.T) {
+	t.Parallel()
+	r := newTeamRig(t)
+	clock := time.Now()
+	var tell sync.Mutex
+	now := func() time.Time { tell.Lock(); defer tell.Unlock(); return clock }
+	pass := func(d time.Duration) { tell.Lock(); defer tell.Unlock(); clock = clock.Add(d) }
+	r.a.mu.Lock()
+	r.a.now = now
+	r.a.mu.Unlock()
+	r.a.Thinking(2)
+	r.open(t)
+	r.waitText(t, "lead · waits for the model")
+	pass(125 * time.Second)
+	r.waitText(t, "lead · waits for the model · 2m05s")
+	r.waitText(t, "thinking · 2m05s") // and so does ann
+	r.a.Thinking(0)
+	r.a.Detail("retrying in 3s (2/3)")
+	r.waitText(t, "lead · retrying in 3s (2/3) · 2m05s")
+	r.a.Streaming()
+	r.waitText(t, "lead · answers")
+	r.waitGone(t, "retrying")
+	r.a.Start(ToolCall{Label: "bash go test ./...", Step: 3, Count: 1})
+	r.waitText(t, "lead · Bash(go test ./...)")
+
+	r.a.Finish()
+	r.a.TurnFailed("cannot reach the server\n(i/o timeout)")
+	r.waitText(t, "lead · its turn broke off: cannot reach the server (i/o timeout) · a message lets it go on")
+	r.a.Thinking(1)
+	r.waitGone(t, "broke off")
+	r.a.Finish()
+	r.waitText(t, "lead · waits for mail from the team, and for you")
+	r.change(func(b *TeamBoard) { b.Lead = "" })
+	r.waitGone(t, "waits for mail") // kode, that only watches a teamwork run
+}
+
 func stagedData() TeamBoard {
 	b := teamData()
 	b.Lead, b.Stages = "", []string{"explore", "work", "checks", "critic", "challenger", "auditor"}
@@ -388,14 +427,20 @@ func crowded(staged bool) TeamBoard {
 	return b
 }
 
+func quietActivity() *Activity {
+	return NewActivity(NewRenderer(io.Discard, NewStyles(true)), false, nil)
+}
+
 func TestTheBoardFitsEveryTerminal(t *testing.T) {
 	t.Parallel()
+	act := quietActivity()
+	act.TurnFailed("cannot\x1b[2J reach\n" + strings.Repeat("the server ", 30))
 	for i, data := range []TeamBoard{{}, teamData(), stagedData(), crowded(false), crowded(true)} {
 		for _, cols := range []int{20, 84, 133} {
 			for _, height := range []int{4, 9, 16, 30, 60} {
 				for state := range 8 {
 					b := &teamBoard{data: data, loaded: true, kanban: state&1 != 0, reads: state == 7, pane: boardPane(state % int(boardPanes))}
-					out := b.text(NewStyles(false), nil, state&2 != 0, clockAt(9), cols, height)
+					out := b.text(NewStyles(false), act, clockAt(9), cols, height)
 					lines := strings.Split(strings.TrimSuffix(out, "\r\n"), "\r\n")
 					if len(lines) > height {
 						t.Fatalf("board %d, %dx%d, state %d: %d lines", i, cols, height, state, len(lines))
@@ -447,7 +492,7 @@ func TestEveryAgentHasAnAxolotlOfItsOwn(t *testing.T) {
 	}
 	b := &teamBoard{data: teamData(), loaded: true}
 	for height, want := range map[int]bool{boardAvatarRows - 1: false, boardAvatarRows: true} {
-		if got := strings.Contains(b.text(st, nil, false, clockAt(0), 110, height), "▀"); got != want {
+		if got := strings.Contains(b.text(st, quietActivity(), clockAt(0), 110, height), "▀"); got != want {
 			t.Errorf("axolotls on a page of %d rows: %v", height, got)
 		}
 	}

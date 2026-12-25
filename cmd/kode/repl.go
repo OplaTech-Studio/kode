@@ -532,6 +532,7 @@ func executeInteractiveChatTurn(
 			return outcome, false
 		}
 		renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
+		activity.TurnFailed(err.Error())
 		return outcome, false
 	}
 

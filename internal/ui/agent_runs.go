@@ -23,6 +23,7 @@ type subRun struct {
 	at      callKey
 	started time.Time
 	ended   time.Time
+	moved   time.Time // when it last did, said or was told something
 	calls   []*subCall
 	open    map[callKey]int // running calls, by position in calls
 	tokens  int
@@ -63,7 +64,8 @@ const (
 	runCall
 )
 
-func (run *subRun) add(it runItem) {
+func (run *subRun) add(it runItem, now time.Time) {
+	run.moved = now
 	run.items = append(run.items, it)
 	if n := len(run.items) - maxRunItems; n > 0 {
 		run.items = slices.Delete(run.items, 0, n)
@@ -114,13 +116,13 @@ func (a *Activity) keepRun(run *subRun, prompt string) {
 	if i := slices.IndexFunc(a.runs, func(r *subRun) bool { return r.name == run.name }); i >= 0 {
 		if a.runs[i].idle {
 			a.runs[i].idle = false
-			a.runs[i].add(runItem{kind: runTold, text: prompt})
+			a.runs[i].add(runItem{kind: runTold, text: prompt}, a.now())
 			return
 		}
 		run.items, run.cutItems = a.runs[i].items, a.runs[i].cutItems
 		a.runs = slices.Delete(a.runs, i, i+1)
 	}
-	run.add(runItem{kind: runTold, text: prompt})
+	run.add(runItem{kind: runTold, text: prompt}, a.now())
 	a.runs = inCallOrder(a.runs, run)
 }
 
@@ -156,7 +158,7 @@ func (a *Activity) addToRun(name string, kind runItemKind, text string) {
 	a.runsMu.Lock()
 	defer a.runsMu.Unlock()
 	if run := a.runLocked(name); run != nil {
-		run.add(runItem{kind: kind, text: text})
+		run.add(runItem{kind: kind, text: text}, a.now())
 	}
 }
 
@@ -231,7 +233,7 @@ func (run *subRun) startCall(key callKey, label string, now time.Time) {
 	call := &subCall{label: label, started: now}
 	run.open[key] = len(run.calls)
 	run.calls = append(run.calls, call)
-	run.add(runItem{kind: runCall, call: call})
+	run.add(runItem{kind: runCall, call: call}, now)
 }
 
 func (run *subRun) endCall(key callKey, c ToolCall, result string, isError bool, now time.Time) {
@@ -239,7 +241,7 @@ func (run *subRun) endCall(key callKey, c ToolCall, result string, isError bool,
 		delete(run.open, key)
 		call := run.calls[i]
 		call.label, call.done, call.result = c.Label, true, result
-		call.took = now.Sub(call.started)
+		call.took, run.moved = now.Sub(call.started), now
 		call.outcome = outcomeOf(c, isError)
 	}
 }
@@ -297,7 +299,8 @@ type agentRow struct {
 	name, title, status string
 	running             bool
 	idle, background    bool
-	doing               string // the first part of status
+	doing               string        // the first part of status
+	since               time.Duration // that it is at that
 	tokens              int
 }
 
@@ -321,6 +324,7 @@ func (a *Activity) agentRows() []agentRow {
 			doing = toolHead("", run.calls[len(run.calls)-1].label)
 		}
 		rows[i].doing, rows[i].idle, rows[i].background, rows[i].tokens = doing, run.idle, run.background, run.tokens
+		rows[i].since = a.now().Sub(run.moved)
 		rows[i].status = doing + " · " + subTotals(run, a.now(), 0)
 	}
 	return rows

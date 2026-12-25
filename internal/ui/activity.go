@@ -70,11 +70,12 @@ type Activity struct {
 	expanded bool
 
 	// runsMu guards runs, the sub-agents that run and the latest that ended,
-	// and thoughts, what the model thought last. The input box shows both, and
+	// thoughts, what the model thought last, and turn. The input box shows them, and
 	// it must not wait for mu, which a dialog holds. It is taken after mu.
 	runsMu   sync.Mutex
 	runs     []*subRun
 	thoughts []string
+	turn     turnNote
 	// agentsChanged tells the input box that a sub-agent started or ended.
 	agentsChanged func()
 
@@ -173,6 +174,7 @@ func (a *Activity) Thinking(step int) {
 	defer a.mu.Unlock()
 	a.beginLocked()
 	a.step, a.detail = max(a.step, step), ""
+	a.noteTurn("waits for the model", step > 0)
 	a.setPhaseLocked(phaseThinking)
 	a.clearLocked()
 	a.drawLocked()
@@ -188,6 +190,7 @@ func (a *Activity) Streaming() {
 		return
 	}
 	a.beginLocked()
+	a.noteTurn("answers", true)
 	a.clearLocked()
 	a.setPhaseLocked(phaseStreaming)
 }
@@ -206,6 +209,7 @@ func (a *Activity) Start(c ToolCall) {
 	}
 	a.beginLocked()
 	a.running[key] = runningCall{label: toolHead(c.Agent, c.Label), started: a.now()}
+	a.noteTurn(a.running[key].label, true)
 	a.setPhaseLocked(phaseTools)
 	a.clearLocked()
 	a.drawLocked()
@@ -252,6 +256,7 @@ func (a *Activity) Detail(text string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.detail = text
+	a.noteTurn(text, false)
 }
 
 // Done records c's result and prints every done entry whose earlier calls in
@@ -425,6 +430,7 @@ func (a *Activity) Finish() {
 	}
 	a.detail, a.afterEntry = "", false
 	a.setPhaseLocked(phaseIdle)
+	a.noteTurn("", true)
 	if s, ok := a.r.statusOut().(*Screen); ok {
 		s.SetTurnRunning(false)
 	}
