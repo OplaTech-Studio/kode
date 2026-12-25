@@ -258,8 +258,8 @@ func (s *Store) OverLimit(ctx context.Context, run Run) (string, error) {
 	switch {
 	case l.CostUSD > 0 && used.CostUSD >= l.CostUSD:
 		return fmt.Sprintf("the team spent $%.2f of $%.2f", used.CostUSD, l.CostUSD), nil
-	case l.InputTokens > 0 && used.InputTokens >= l.InputTokens:
-		return fmt.Sprintf("the team sent %d of %d input tokens", used.InputTokens, l.InputTokens), nil
+	case l.InputTokens > 0 && used.counted() >= l.InputTokens:
+		return fmt.Sprintf("the team sent %d of %d input tokens", used.counted(), l.InputTokens), nil
 	case l.Minutes > 0 && minutes >= l.Minutes:
 		return fmt.Sprintf("the team worked for %d of %d minutes", minutes, l.Minutes), nil
 	}

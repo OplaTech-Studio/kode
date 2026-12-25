@@ -94,6 +94,10 @@ type Usage struct {
 	CostUSD      float64
 }
 
+// counted is the usage as a limit counts it: every step sends the conversation
+// again, and what the provider has in its cache costs a tenth or less.
+func (u Usage) counted() int64 { return u.InputTokens - u.CachedTokens*9/10 + u.OutputTokens }
+
 func (u Usage) add(v Usage) Usage {
 	return Usage{u.InputTokens + v.InputTokens, u.CachedTokens + v.CachedTokens, u.OutputTokens + v.OutputTokens, u.CostUSD + v.CostUSD}
 }

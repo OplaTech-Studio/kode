@@ -32,7 +32,7 @@ const memberRules = `You are a member of a team that works on one goal. The lead
 Your role: `
 
 // memberSteps is how many steps a member has for one task.
-const memberSteps = 40
+const memberSteps = 150
 
 // teamHost runs the members of a team in this session.
 type teamHost struct {

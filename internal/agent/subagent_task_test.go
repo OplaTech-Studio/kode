@@ -325,7 +325,7 @@ func TestSubagentsOfATurnShareATokenCap(t *testing.T) {
 	}
 	for i, want := range []string{
 		"one\n",
-		"this turn sent 1000 input tokens, over the cap of 1000]",
+		"this turn sent 1000 input tokens (cached ones count by their price), over the cap of 1000]",
 		"three\n",
 		"the sub-agents of this turn sent 3050 input tokens together, over their cap of 3000]\n[task-4 did not finish",
 		"task: [stopped: the sub-agents of this turn sent 3050 input tokens together, over their cap of 3000] Do the rest yourself.",

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -45,18 +46,31 @@ func sharedSpend(ctx context.Context) *subagentSpend {
 	return shared
 }
 
-func (s *turnSpend) add(usage llm.TokenUsage) {
+// add counts the input of one request. A step sends the whole conversation
+// again, nearly all of it from the provider's cache, so tokens from there count
+// only for the part of the price that they cost.
+func (s *turnSpend) add(usage llm.TokenUsage, price config.ModelPricing) {
 	in := max(0, usage.InputTokens)
+	cached := min(max(0, usage.CachedInputTokens), in)
+	in += int(float64(cached)*cachedShare(price)) - cached
 	s.sent += in
 	if s.shared != nil {
 		s.shared.sent.Add(int64(in))
 	}
 }
 
+// cachedShare is the price of a cached token as a share of that of a new one.
+func cachedShare(price config.ModelPricing) float64 {
+	if price.InputPer1M <= 0 || price.CachedPer1M <= 0 {
+		return 0.1 // what most providers ask
+	}
+	return min(1, price.CachedPer1M/price.InputPer1M)
+}
+
 // stopNote says why the turn may send no more, or "".
 func (s *turnSpend) stopNote() string {
 	if s.sent >= s.limit {
-		return fmt.Sprintf("[stopped: this turn sent %d input tokens, over the cap of %d]", s.sent, s.limit)
+		return fmt.Sprintf("[stopped: this turn sent %d input tokens (cached ones count by their price), over the cap of %d]", s.sent, s.limit)
 	}
 	return s.shared.stopNote()
 }

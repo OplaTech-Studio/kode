@@ -590,7 +590,7 @@ func TestLoadSendReasoningAndTurnInputTokenCap(t *testing.T) {
 		return config.Load(config.WithGlobalConfigPath(cfgFile), config.WithEnvLookup(noEnv))
 	}
 
-	t.Run("defaults never send reasoning and cap a turn at 2M input tokens", func(t *testing.T) {
+	t.Run("defaults never send reasoning and cap a turn at 5M input tokens", func(t *testing.T) {
 		t.Parallel()
 		cfg, err := load(t, "providers:\n  extra:\n    base_url: \"http://localhost:1\"\n")
 		if err != nil {
@@ -601,8 +601,8 @@ func TestLoadSendReasoningAndTurnInputTokenCap(t *testing.T) {
 				t.Errorf("providers.%s.send_reasoning = %q, want never", name, p.SendReasoning)
 			}
 		}
-		if cfg.Agent.MaxTurnInputTokens != 2_000_000 {
-			t.Errorf("agent.max_turn_input_tokens = %d, want 2000000", cfg.Agent.MaxTurnInputTokens)
+		if cfg.Agent.MaxTurnInputTokens != 5_000_000 {
+			t.Errorf("agent.max_turn_input_tokens = %d, want 5000000", cfg.Agent.MaxTurnInputTokens)
 		}
 	})
 

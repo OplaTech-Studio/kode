@@ -17,13 +17,13 @@ import (
 )
 
 const (
-	defaultMaxLoopSteps      = 40
+	defaultMaxLoopSteps      = 1000 // a task may run all night; repeatedSteps ends one that goes nowhere
 	maxParallelReadOnlyCalls = 8
 	maxParallelSubagentCalls = 4
 	maxSubagentCallsPerStep  = 8
 	maxSubagentCallsPerTurn  = 24
 	// defaultMaxTurnInputTokens matches the config default for agent.max_turn_input_tokens.
-	defaultMaxTurnInputTokens = 2_000_000
+	defaultMaxTurnInputTokens = 5_000_000
 	penultimateStepNote       = "\n[system note: final tool step reached; give your final answer next without calling further tools]"
 	skippedAfterRejection     = "skipped because an earlier tool call in this batch was not approved"
 	interruptedToolResult     = "interrupted before this tool call finished"
@@ -852,7 +852,7 @@ func (l *Loop) count(resp llm.ChatResponse, spec config.ModelSpec, spend *turnSp
 	if resp.HasUsage {
 		l.router.RecordUsage(spec, resp.Usage)
 		out.LastUsage, out.HasUsage = resp.Usage, true
-		spend.add(resp.Usage)
+		spend.add(resp.Usage, spec.Pricing)
 		if hooks.OnUsage != nil {
 			hooks.OnUsage(resp.Usage, llm.CostUSD(spec, resp.Usage))
 		}

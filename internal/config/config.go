@@ -23,7 +23,7 @@ import (
 
 const redactedPlaceholder = "[REDACTED]"
 
-const defaultMaxTurnInputTokens = 2_000_000
+const defaultMaxTurnInputTokens = 5_000_000
 
 // Secret holds sensitive credentials so string formatting, JSON, and YAML
 // serialization never expose the underlying value.
@@ -116,6 +116,7 @@ type MemoryConfig struct {
 type AgentConfig struct {
 	// MaxTurnInputTokens ends a turn once its steps have sent this many input
 	// tokens in total, so a runaway tool loop cannot spend without bound.
+	// Tokens from the provider's cache count for their share of the price.
 	MaxTurnInputTokens int `yaml:"max_turn_input_tokens"`
 	// WorktreeBaseRef is where a task sub-agent's git worktree branches from:
 	// "default" (the remote's default branch, falling back to HEAD) or "head"
