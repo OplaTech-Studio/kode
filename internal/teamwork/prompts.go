@@ -96,7 +96,7 @@ func tasksPrompt(st *state, m milestone) string {
 	p.say(`Look at the code the milestone touches first. Rules:
 - A worker sees the specification, its own task and nothing else, so instructions must hold all it needs: what to change, in which files, how it fits together with the other tasks, and how to tell that it works.
 - owned_paths are the only files a worker can write: files, directories or simple globs, relative to the repository root. Include tests and new files.
-- Tasks that do not wait for each other run at the same time, up to %d. Their owned_paths must not overlap. Work on the same files is one task, or tasks that depend on each other.
+- Tasks that do not depend on each other run at the same time, up to %d, each in a copy that never gets the work of the others. So a task that calls, tests or runs what another one writes depends on it. Owned_paths of tasks that run at the same time must not overlap. Work on the same files is one task, or tasks that depend on each other.
 - explore is a question that an explorer answers for the worker before it starts. Leave it empty when you know enough.
 - Use as few tasks as make sense, at most %d. One is fine.`, st.spec().MaxParallel, maxTasks)
 	if !st.spec().AllowDependencies {
@@ -133,7 +133,7 @@ func explorerPrompt(st *state, m milestone, t task) string {
 }
 
 func workerPrompt(st *state, m milestone, t task, kept string) string {
-	p := begin(st, "You are a worker. You do one task in your own copy of the repository. Others work on other files at the same time.")
+	p := begin(st, "You are a worker. You do one task in your own copy of the repository. Others work on other files at the same time. Their work does not come into your copy while you are at yours: never wait for it. What you need of it to try yours out, write as a stand-in in a copy below $TMPDIR.")
 	describeMilestone(p, st, m)
 	p.say("Your task, %s:", t.ID)
 	p.data("task", t.Plan.Title+"\n\n"+t.Plan.Instructions)
