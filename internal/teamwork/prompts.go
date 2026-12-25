@@ -66,6 +66,7 @@ const taskShape = `{"id": "T1", "title": "...", "instructions": "...", "owned_pa
 const findingShape = `{"severity": "blocking or minor", "file": "path/from/root.go", "line": 12, "text": "what is wrong, how you know, what would be right"}`
 
 func planPrompt(st *state, open []string) string {
+	used, _ := st.usage()
 	p := begin(st, "You are the orchestrator of a software project. Split it into milestones. You read and plan; you change nothing.")
 	if passed := st.passed(); len(passed) > 0 {
 		p.say("These milestones have passed and stay as they are:")
@@ -81,7 +82,9 @@ func planPrompt(st *state, open []string) string {
 - Each milestone is a step that works and can be verified by itself. Use as few as the project needs, often 2 to 5, at most %d.
 - Every requirement listed above is in at least one milestone. When several work on one requirement, its command has to succeed at the end of the last of them.
 - commands are shell commands that kode runs in the repository root when the milestone is done. They must exit with 0 then. Use commands that exist in this repository or that the milestone creates. kode adds the commands of the specification itself, and only those has the user agreed to: for any other the user may be asked, so add one only when it shows something the others do not.
-- depends_on names milestones that must be finished first.`, maxMilestones)
+- depends_on names milestones that must be finished first.
+- After each milestone kode has a critic, a challenger and an auditor look at it, and an auditor at everything at the end. For one milestone that costs about as much as the work in it. So put what belongs together into one, and plan none only for tests, documents or a review.
+- $%.2f is left for all of it, the reviews included. With less than $1 plan one or two milestones.`, maxMilestones, max(0, st.Limits.USD-used.CostUSD))
 	return p.answer(`{"milestones": [{"id": "M1", "goal": "...", "depends_on": [], "requirements": ["R1"], "commands": ["go test ./internal/shop"]}], "decisions": ["..."]}`)
 }
 
