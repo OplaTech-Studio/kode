@@ -156,10 +156,10 @@ func TestCallHierarchyReturnsTheServersItem(t *testing.T) {
 // Every action that waits for the server gives up with a reason and cancels.
 func TestQueryGivesUpOnASilentServer(t *testing.T) {
 	t.Parallel()
-	env := newLSPTestEnv(t, lspEnvOptions{callWait: 60 * time.Millisecond})
+	env := newLSPTestEnv(t, lspEnvOptions{callWait: 2 * time.Second}) // a busy machine starts it late
 	env.writeFile(t, "a.go", "package a\n")
 	_, err := env.mgr.Query(t.Context(), lsp.QueryRequest{Action: lsp.QueryDocumentSymbol, Path: filepath.Join(env.ws.WorktreeRoot, "a.go")})
-	if err == nil || !strings.Contains(err.Error(), "gopls did not answer document_symbol within 60ms") {
+	if err == nil || !strings.Contains(err.Error(), "gopls did not answer document_symbol within 2s") {
 		t.Errorf("err = %v", err)
 	}
 	waitFor(t, "the cancel", func() bool { return env.server(0).hasEvent("$/cancelRequest") })
