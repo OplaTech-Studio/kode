@@ -743,6 +743,9 @@ func TestProjectHooksTrustLifecycleAndSandboxEnforcement(t *testing.T) {
 		},
 	}
 
+	env.cfg.Hooks.PostEdit = []config.PostEditHook{{Name: "user-hook", Glob: "*.go", Command: []string{"userfmt", "{file}"}}}
+
+	var ran []string // the edits come one after the other
 	var hookRuns atomic.Int32
 	var lastPolicy *sandbox.Policy
 	var trustPrompts atomic.Int32
@@ -766,6 +769,7 @@ func TestProjectHooksTrustLifecycleAndSandboxEnforcement(t *testing.T) {
 			Approver:      approver,
 			SandboxStatus: sandbox.Status{Available: true, Backend: "seatbelt"},
 			Runner: func(_ context.Context, spec procgroup.Spec, policy *sandbox.Policy) (procgroup.Result, error) {
+				ran = append(ran, filepath.Base(spec.Path))
 				if spec.Path == "projfmt" {
 					hookRuns.Add(1)
 					lastPolicy = policy
@@ -810,6 +814,12 @@ func TestProjectHooksTrustLifecycleAndSandboxEnforcement(t *testing.T) {
 	}
 	if lastPolicy == nil || lastPolicy.AllowNetwork {
 		t.Fatalf("project hook must run inside no-network OS sandbox policy, got %+v", lastPolicy)
+	}
+
+	// The user's hook runs with and without that of the project, and after it: it
+	// has the last word about the file.
+	if got := strings.Join(ran, " "); got != "userfmt projfmt userfmt" {
+		t.Fatalf("the hooks ran in the order %q", got)
 	}
 
 	// 3. Project .kode.yaml hooks change (e.g. git pull) -> prior trust invalidated, prompts again!

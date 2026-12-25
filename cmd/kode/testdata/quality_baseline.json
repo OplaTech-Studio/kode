@@ -2207,13 +2207,6 @@
     },
     {
       "rule": "utf8-backoff-loop",
-      "key": "internal/tools:mightStartUTF8Sequence",
-      "value": 1,
-      "reason": "recognises an unfinished rune at the end of a chunk so that the next read completes it; it cuts nothing and textutil has no streaming form",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "utf8-backoff-loop",
       "key": "internal/tools:trimLeadingUTF8Continuation",
       "value": 1,
       "reason": "skips continuation bytes at the front of a chunk that starts mid-sequence, at most utf8.UTFMax-1 so binary output is not swallowed; textutil cuts whole strings by length",

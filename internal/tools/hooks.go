@@ -276,54 +276,46 @@ func (h *hookExecutor) secretLiterals() []string {
 	return h.secrets
 }
 
-// RunPostEdit executes matching global hooks (trusted) and project hooks (trusted + sandboxed)
-// while the caller holds the per-path write lock.
-func (h *hookExecutor) RunPostEdit(ctx context.Context, relPath string) (hookRunOutcome, error) {
-	var outcome hookRunOutcome
+// RunPostEdit runs the hooks that match an edited file while the caller holds
+// the per-path write lock: those of the project, trusted and in the sandbox, and
+// after them those of the user, who so has the last word about the file.
+func (h *hookExecutor) RunPostEdit(ctx context.Context, relPath string) (outcome hookRunOutcome, err error) {
 	if inHookExecution(ctx) {
 		return outcome, nil
 	}
 	ctx = withInHookExecution(ctx)
-
-	globalMatched := filterMatchingHooks(h.state.cfg.Hooks.PostEdit, relPath)
-	for _, item := range globalMatched {
-		name, notice, err := h.executeSingleHook(ctx, item, relPath, false)
-		if err != nil {
-			return outcome, err
-		}
-		if name != "" {
-			outcome.ranNames = append(outcome.ranNames, name)
-		}
-		if notice != "" {
-			outcome.notices = append(outcome.notices, notice)
-		}
-	}
-
-	projectMatched := filterMatchingHooks(h.state.cfg.ProjectHooks.PostEdit, relPath)
-	if len(projectMatched) == 0 {
-		return outcome, nil
-	}
-
-	canRunProject, skipNotice, err := h.ensureProjectHooksTrusted(ctx, h.state.cfg.ProjectHooks)
-	if err != nil {
+	if err := h.runProjectPostEdit(ctx, relPath, &outcome); err != nil {
 		return outcome, err
 	}
-	if !canRunProject {
+	return outcome, h.runMatched(ctx, filterMatchingHooks(h.state.cfg.Hooks.PostEdit, relPath), relPath, false, &outcome)
+}
+
+func (h *hookExecutor) runProjectPostEdit(ctx context.Context, relPath string, outcome *hookRunOutcome) error {
+	matched := filterMatchingHooks(h.state.cfg.ProjectHooks.PostEdit, relPath)
+	if len(matched) == 0 {
+		return nil
+	}
+	canRun, skipNotice, err := h.ensureProjectHooksTrusted(ctx, h.state.cfg.ProjectHooks)
+	if err != nil {
+		return err
+	}
+	if canRun && !h.state.sandboxStatus.Available {
+		canRun, skipNotice = false, "project post-edit hooks skipped (OS sandbox unavailable on this host)"
+	}
+	if !canRun {
 		if skipNotice != "" {
 			outcome.notices = append(outcome.notices, skipNotice)
 		}
-		return outcome, nil
+		return nil
 	}
+	return h.runMatched(ctx, matched, relPath, true, outcome)
+}
 
-	if !h.state.sandboxStatus.Available {
-		outcome.notices = append(outcome.notices, "project post-edit hooks skipped (OS sandbox unavailable on this host)")
-		return outcome, nil
-	}
-
-	for _, item := range projectMatched {
-		name, notice, runErr := h.executeSingleHook(ctx, item, relPath, true)
-		if runErr != nil {
-			return outcome, runErr
+func (h *hookExecutor) runMatched(ctx context.Context, matched []config.PostEditHook, relPath string, project bool, outcome *hookRunOutcome) error {
+	for _, item := range matched {
+		name, notice, err := h.executeSingleHook(ctx, item, relPath, project)
+		if err != nil {
+			return err
 		}
 		if name != "" {
 			outcome.ranNames = append(outcome.ranNames, name)
@@ -332,7 +324,7 @@ func (h *hookExecutor) RunPostEdit(ctx context.Context, relPath string) (hookRun
 			outcome.notices = append(outcome.notices, notice)
 		}
 	}
-	return outcome, nil
+	return nil
 }
 
 func (h *hookExecutor) ensureProjectHooksTrusted(ctx context.Context, allProjectHooks config.HooksConfig) (bool, string, error) {

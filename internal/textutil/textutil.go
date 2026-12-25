@@ -53,6 +53,22 @@ func TailUTF8(s string, maxBytes int) string {
 	return s[start:]
 }
 
+// CutRune returns how many bytes at the end of b are the beginning of a
+// character whose rest is still to come.
+func CutRune(b []byte) int {
+	for back := 1; back < utf8.UTFMax && back <= len(b); back++ {
+		tail := b[len(b)-back:]
+		if !utf8.RuneStart(tail[0]) {
+			continue // in the middle of a character
+		}
+		if utf8.FullRune(tail) {
+			return 0
+		}
+		return back
+	}
+	return 0
+}
+
 // EscapeTag replaces the "<" of every opening or closing tag called name in s,
 // so that s cannot end, or seem to begin, a block that is marked with that tag.
 func EscapeTag(s, name string) string {

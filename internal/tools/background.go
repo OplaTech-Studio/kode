@@ -416,7 +416,7 @@ func (e *backgroundEntry) read(from int64, filter *regexp.Regexp) incrementalRea
 				nextCursor -= int64(hold)
 				data = data[:lastNL+1]
 			}
-		} else if hold := trailingIncompleteUTF8(data); hold > 0 {
+		} else if hold := textutil.CutRune(data); hold > 0 {
 			nextCursor -= int64(hold)
 			data = data[:len(data)-hold]
 		}
@@ -474,31 +474,6 @@ func trimLeadingUTF8Continuation(b []byte) []byte {
 		i++
 	}
 	return b[i:]
-}
-
-func trailingIncompleteUTF8(b []byte) int {
-	for back := 1; back < utf8.UTFMax && back <= len(b); back++ {
-		tail := b[len(b)-back:]
-		if utf8.FullRune(tail) {
-			return 0
-		}
-		if mightStartUTF8Sequence(tail) {
-			return back
-		}
-	}
-	return 0
-}
-
-func mightStartUTF8Sequence(b []byte) bool {
-	if len(b) == 0 || b[0] < 0xC2 || b[0] > 0xF4 {
-		return false
-	}
-	for i := 1; i < len(b); i++ {
-		if (b[i] & 0xC0) != 0x80 {
-			return false
-		}
-	}
-	return true
 }
 
 func formatBackgroundStatus(st procgroup.BackgroundState) string {
