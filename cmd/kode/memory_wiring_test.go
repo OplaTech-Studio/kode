@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
+	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -281,5 +284,47 @@ func TestAConnectedServerIsShownAndATeamsDecisionsAreKept(t *testing.T) {
 		if got := whyNotConnected("zone.example", err); !strings.Contains(got, want) {
 			t.Errorf("%v: %q", err, got)
 		}
+	}
+}
+
+// A task that works in a worktree gets the memory tools too, and its context
+// ends with it. What is connected afterwards belongs to the session.
+func TestMemoryIsConnectedAfterATaskHasEnded(t *testing.T) {
+	t.Parallel()
+	asked := make(chan string, 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case asked <- r.URL.Path:
+		default:
+		}
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(srv.Close)
+	instance := newMemoryTestApp(t, "")
+	setOrigin(t, instance, "https://example.invalid/demo/shop.git")
+	attach := func(ctx context.Context) {
+		reg, err := tools.NewCoreRegistry(tools.CoreOptions{
+			Config: instance.Config, Workspace: instance.Workspace, WorkspaceRoot: instance.WorkspaceRoot, Authorizer: instance.Authorizer,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = reg.Close() })
+		if err := instance.attachMemoryTools(ctx, reg, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	attach(t.Context())
+	task, end := context.WithCancel(t.Context())
+	attach(task)
+	end()
+
+	prev := instance.Config.Remote
+	instance.Config.Remote.Mode, instance.Config.Remote.URL = "sync", srv.URL
+	instance.reconfigureRemote(prev)
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the server was never asked; last error: %v", instance.currentRemoteSync().LastError())
 	}
 }

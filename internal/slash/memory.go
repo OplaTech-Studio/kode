@@ -511,6 +511,16 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 		if err != nil || !ok {
 			return pickCancelled, err
 		}
+		if key.IsEmpty() && r.opts.CheckRemote != nil {
+			// The key that was kept, or none, has not been tried yet.
+			tried := key
+			if kept {
+				tried = cur.APIKey
+			}
+			if res := r.opts.CheckRemote(ctx, remoteURL, tried); res != (ui.KeyCheck{}) {
+				notes = append(notes, notConnected(res))
+			}
+		}
 		setKey = !kept && (!key.IsEmpty() || (!canKeep && config.IsLoopbackURL(remoteURL) && !cur.APIKey.IsEmpty()))
 	}
 
@@ -529,7 +539,11 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 	if setKey {
 		note = r.keyNote(savedKeyEnv, key)
 	}
-	lines := append([]string{"connected to memory-zone at " + ui.TermSafe(redactURL(remoteURL)) + note}, notes...)
+	what := "connected to memory-zone at "
+	if len(notes) > 0 {
+		what = "saved, but not connected to memory-zone at "
+	}
+	lines := append([]string{what + ui.TermSafe(redactURL(remoteURL)) + note}, notes...)
 	reloadNotes, err := r.reloadRemote(in, cur.Mode, savedKeyEnv)
 	if err != nil {
 		return strings.Join(lines, "\n"), err
@@ -540,6 +554,14 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 			envName, r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))))
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// notConnected says why a server did not take the key that is saved.
+func notConnected(res ui.KeyCheck) string {
+	if res.Rejected {
+		return "it refused the key (" + ui.TermSafe(res.Detail) + "); run /memory connect again to type another"
+	}
+	return "it did not answer: " + ui.TermSafe(res.Detail)
 }
 
 // replaceRemoteKey replaces the stored API key for the connected memory-zone server.

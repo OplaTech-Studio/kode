@@ -16,6 +16,7 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/llm/stream"
+	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
 	"github.com/OplaTech-Studio/kode/internal/signin"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -242,44 +243,35 @@ func (o cliOptions) checkKey(ctx context.Context, p config.ProviderConfig) ui.Ke
 
 const remoteCheckTimeout = 5 * time.Second
 
-// checkRemote probes a memory-zone server once with GET {baseURL}/health.
+// checkRemote asks a memory-zone server once for its projects, which it answers
+// only to a key that it knows.
 func (o cliOptions) checkRemote(ctx context.Context, baseURL string, key config.Secret) ui.KeyCheck {
 	if err := config.CheckBaseURL(baseURL); err != nil {
 		return ui.KeyCheck{Detail: err.Error()}
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteCheckTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(strings.TrimSpace(baseURL), "/")+"/health", nil)
-	if err != nil {
-		return ui.KeyCheck{Detail: err.Error()}
-	}
-	if !key.IsEmpty() {
-		req.Header.Set("Authorization", "Bearer "+key.Value())
-	}
-	req.Header.Set("Accept", "application/json")
 	rt := o.KeyCheckTransport
 	if rt == nil {
 		rt = httpclient.DefaultTransport(remoteCheckTimeout)
 	}
-	resp, err := httpclient.New(httpclient.WithTransport(rt)).Do(req)
-	if err != nil {
-		if urlErr, ok := errors.AsType[*url.Error](err); ok {
-			err = urlErr.Err
+	err := remotesync.NewClient(remotesync.ClientOptions{
+		BaseURL: baseURL, APIKey: key, HTTPClient: httpclient.New(httpclient.WithTransport(rt)),
+	}).DoJSON(ctx, http.MethodGet, "/projects", nil, nil)
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		code := status.StatusCode
+		return ui.KeyCheck{
+			Rejected: code == http.StatusUnauthorized || code == http.StatusForbidden,
+			Detail:   fmt.Sprintf("HTTP %d", code),
 		}
+	}
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		err = urlErr.Err
+	}
+	if err != nil {
 		return ui.KeyCheck{Detail: err.Error()}
 	}
-	defer func() {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-	}()
-	switch code := resp.StatusCode; {
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		return ui.KeyCheck{Rejected: true, Detail: fmt.Sprintf("HTTP %d", code)}
-	case code >= 200 && code < 300:
-		return ui.KeyCheck{}
-	default:
-		return ui.KeyCheck{Detail: fmt.Sprintf("GET /health answered HTTP %d", code)}
-	}
+	return ui.KeyCheck{}
 }
 
 func runInitCommand(

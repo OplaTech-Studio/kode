@@ -604,7 +604,7 @@ func TestCheckRemoteServer(t *testing.T) {
 	t.Parallel()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/health" {
+		if r.URL.Path != "/projects" {
 			http.NotFound(w, r)
 			return
 		}
@@ -672,8 +672,8 @@ func TestInitCommandWithOptionalMemoryZone(t *testing.T) {
 	if !strings.Contains(outBuf.String(), "memory-zone: zone.example") {
 		t.Errorf("summary missing memory-zone host:\n%s", outBuf.String())
 	}
-	if got := keys.calls(); len(got) != 2 || got[1] != "https://zone.example/health" {
-		t.Errorf("remote health check calls = %q, want [https://zone.example/health]", got)
+	if got := keys.calls(); len(got) != 2 || got[1] != "https://zone.example/projects" {
+		t.Errorf("remote key check calls = %q, want https://zone.example/projects last", got)
 	}
 	cfgBytes, err := os.ReadFile(filepath.Join(homeDir, "config.yaml"))
 	if err != nil {
@@ -699,7 +699,7 @@ func TestSlashMemoryConnectAndDisconnectLiveReload(t *testing.T) {
 	t.Setenv("KODE_REMOTE_API_KEY", "")
 
 	zone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/health" {
+		if r.Method == http.MethodGet && r.URL.Path == "/projects" {
 			if r.Header.Get("Authorization") != "Bearer rk-live" {
 				w.WriteHeader(http.StatusUnauthorized)
 				return

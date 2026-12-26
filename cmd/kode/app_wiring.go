@@ -395,9 +395,9 @@ func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approv
 
 	ra, _ := approver.(remoteRepoApprover)
 	a.remoteMu.Lock()
-	a.remoteApprover = ra
-	a.remoteCtx = ctx
-	a.remoteReady = true
+	if !a.remoteReady { // a later caller is a task, whose context ends with it
+		a.remoteApprover, a.remoteCtx, a.remoteReady = ra, ctx, true
+	}
 	if a.Config.Remote.Mode == "sync" && graph != nil && a.RemoteSync == nil {
 		a.RemoteSync = a.newRemoteSyncLocked(a.Config.Remote)
 	}
