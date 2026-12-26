@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -179,4 +180,105 @@ func TestDiffLinesHeadersAndHunks(t *testing.T) {
 			t.Errorf("diff missing %q:\n%s", want, got)
 		}
 	}
+}
+
+// plainDiff is the unstyled text of a diff, one line per op.
+func plainDiff(ops []diffOp) []string {
+	out := make([]string, len(ops))
+	for i, op := range ops {
+		out[i] = op.text
+	}
+	return out
+}
+
+func TestDiffLinesOfUnchangedAndSeparateChanges(t *testing.T) {
+	t.Parallel()
+
+	t.Run("identical content has no hunks", func(t *testing.T) {
+		t.Parallel()
+		ops, hidden := diffLines("a.go", "same\n", "same\n", -1)
+		if hidden != 0 || len(ops) != 1 || ops[0].kind != diffMeta || ops[0].text != "(no content changes)" {
+			t.Errorf("diffLines(identical) = %+v, hidden %d", ops, hidden)
+		}
+	})
+
+	t.Run("changes far apart are separate hunks with their own context", func(t *testing.T) {
+		t.Parallel()
+		oldLines, newLines := make([]string, 20), make([]string, 20)
+		for i := range oldLines {
+			oldLines[i] = fmt.Sprintf("line %d", i+1)
+			newLines[i] = oldLines[i]
+		}
+		newLines[1], newLines[17] = "changed 2", "changed 18"
+		ops, hidden := diffLines("f.txt", strings.Join(oldLines, "\n")+"\n", strings.Join(newLines, "\n")+"\n", -1)
+		if hidden != 0 {
+			t.Errorf("hidden = %d without a limit", hidden)
+		}
+		want := "--- a/f.txt\n+++ b/f.txt\n" +
+			"@@ -1,5 +1,5 @@\n line 1\n-line 2\n+changed 2\n line 3\n line 4\n line 5\n" +
+			"@@ -15,6 +15,6 @@\n line 15\n line 16\n line 17\n-line 18\n+changed 18\n line 19\n line 20"
+		if got := strings.Join(plainDiff(ops), "\n"); got != want {
+			t.Errorf("diff =\n%s\nwant:\n%s", got, want)
+		}
+	})
+}
+
+func TestDiffLinesOfMovesInsertsDeletesAndLimits(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a moved line shows as removed and added, the other stays", func(t *testing.T) {
+		t.Parallel()
+		ops, _ := diffLines("f.txt", "a\nx\nb\ny\nc\n", "a\nb\nx\ny\nc\n", -1)
+		want := "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,5 @@\n a\n-x\n b\n+x\n y\n c"
+		if got := strings.Join(plainDiff(ops), "\n"); got != want {
+			t.Errorf("diff =\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("a line inserted before a kept one and a removed tail", func(t *testing.T) {
+		t.Parallel()
+		ops, _ := diffLines("f.txt", "A\nB\n", "X\nA\n", -1)
+		want := "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n+X\n A\n-B"
+		if got := strings.Join(plainDiff(ops), "\n"); got != want {
+			t.Errorf("diff =\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("a limit keeps the headers and counts the body rows it leaves out", func(t *testing.T) {
+		t.Parallel()
+		newContent := "l1\nl2\nl3\nl4\nl5\n"
+		ops, hidden := diffLines("new.txt", "", newContent, 2)
+		if hidden != 3 {
+			t.Errorf("hidden = %d, want the 3 body rows past the limit", hidden)
+		}
+		want := "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,5 @@\n+l1\n+l2"
+		if got := strings.Join(plainDiff(ops), "\n"); got != want {
+			t.Errorf("diff =\n%s\nwant:\n%s", got, want)
+		}
+		all, hidden := diffLines("new.txt", "", newContent, -1)
+		if hidden != 0 || len(all) != 8 || all[len(all)-1].text != "+l5" {
+			t.Errorf("without a limit: %d ops, hidden %d, last %+v", len(all), hidden, all[len(all)-1])
+		}
+	})
+
+	t.Run("more changed lines than the LCS matrix holds become deletes then inserts", func(t *testing.T) {
+		t.Parallel()
+		const n = maxLCSMatrixLines + 100
+		oldLines, newLines := make([]string, n), make([]string, n)
+		for i := range oldLines {
+			oldLines[i] = fmt.Sprintf("old %d", i+1)
+			newLines[i] = fmt.Sprintf("new %d", i+1)
+		}
+		ops, hidden := diffLines("big.txt", strings.Join(oldLines, "\n")+"\n", strings.Join(newLines, "\n")+"\n", -1)
+		if hidden != 0 {
+			t.Errorf("hidden = %d without a limit", hidden)
+		}
+		got := plainDiff(ops)
+		if len(got) != 3+2*n {
+			t.Fatalf("%d diff lines, want 3 headers and %d body rows", len(got), 2*n)
+		}
+		if got[2] != fmt.Sprintf("@@ -1,%d +1,%d @@", n, n) || got[3] != "-old 1" || got[3+n-1] != fmt.Sprintf("-old %d", n) || got[3+n] != "+new 1" || got[len(got)-1] != fmt.Sprintf("+new %d", n) {
+			t.Errorf("diff starts %q and ends %q", got[:4], got[len(got)-2:])
+		}
+	})
 }
