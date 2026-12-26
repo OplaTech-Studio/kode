@@ -106,8 +106,14 @@ func openSession(t *testing.T, opts cliOptions) (send func(string), out *lockedT
 	return send, out, func() {
 		t.Helper()
 		send("\x04")
-		if err := <-done; err != nil {
-			t.Fatal(err)
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Minute):
+			got := plainOutput(out.String())
+			t.Fatalf("ctrl+d did not end the session, which shows\n%s", got[max(0, len(got)-3000):])
 		}
 	}
 }
