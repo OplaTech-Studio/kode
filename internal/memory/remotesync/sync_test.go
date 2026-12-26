@@ -58,6 +58,11 @@ type fakeKodeServer struct {
 	factsByProj   map[string]map[string]fakeEdge
 	feedByProj    map[string][]fakeChange
 	nextSeqByProj map[string]int64
+
+	// instance is set for a server that takes facts as they are.
+	instance         atomic.Value
+	factStatus       atomic.Int32 // what POST /facts answers when it is not 0
+	invalidateStatus atomic.Int32
 }
 
 type ingestedJob struct {
@@ -159,7 +164,16 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 		if !existed {
 			w.WriteHeader(http.StatusCreated)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": req.ID, "name": name, "created_at": "2026-12-15T08:00:00Z"})
+		answer := map[string]any{"id": req.ID, "name": name, "created_at": "2026-12-15T08:00:00Z"}
+		if instance, _ := s.instance.Load().(string); instance != "" {
+			answer["instance"], answer["features"] = instance, []string{"facts"}
+		}
+		_ = json.NewEncoder(w).Encode(answer)
+	})
+	mux.HandleFunc("POST /facts", func(w http.ResponseWriter, r *http.Request) {
+		if authOK(w, r) {
+			s.takeFacts(w, r)
+		}
 	})
 
 	mux.HandleFunc("POST /memory/add", func(w http.ResponseWriter, r *http.Request) {
@@ -211,28 +225,9 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 	})
 
 	mux.HandleFunc("POST /edges/{uuid}/invalidate", func(w http.ResponseWriter, r *http.Request) {
-		if !authOK(w, r) {
-			return
+		if authOK(w, r) {
+			s.invalidateEdge(w, r)
 		}
-		id := r.PathValue("uuid")
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		for pid, facts := range s.factsByProj {
-			edge, ok := facts[id]
-			if !ok {
-				continue
-			}
-			now := "2026-12-15T09:00:00Z"
-			edge.InvalidAt = &now
-			facts[id] = edge
-			s.nextSeqByProj[pid]++
-			s.feedByProj[pid] = append(s.feedByProj[pid], fakeChange{Seq: s.nextSeqByProj[pid], Op: "upsert", UUID: id})
-			s.invalidated = append(s.invalidated, id)
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "message": "invalidated", "edge": edge})
-			return
-		}
-		http.Error(w, `{"detail":"edge not found"}`, http.StatusNotFound)
 	})
 
 	mux.HandleFunc("GET /projects/{id}/facts/snapshot", func(w http.ResponseWriter, r *http.Request) {
@@ -284,7 +279,9 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 		s.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "next_after": nextAfter, "has_more": false, "changes": changes})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "success", "next_after": nextAfter, "has_more": false, "changes": changes, "instance": s.instance.Load(),
+		})
 	})
 
 	srv := httptest.NewServer(mux)
@@ -293,6 +290,32 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 		srv.Close()
 	})
 	return s, srv
+}
+
+func (s *fakeKodeServer) invalidateEdge(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("uuid")
+	if code := s.invalidateStatus.Load(); code != 0 {
+		http.Error(w, `{"detail":"internal error"}`, int(code))
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for pid, facts := range s.factsByProj {
+		edge, ok := facts[id]
+		if !ok {
+			continue
+		}
+		now := "2026-12-15T09:00:00Z"
+		edge.InvalidAt = &now
+		facts[id] = edge
+		s.nextSeqByProj[pid]++
+		s.feedByProj[pid] = append(s.feedByProj[pid], fakeChange{Seq: s.nextSeqByProj[pid], Op: "upsert", UUID: id})
+		s.invalidated = append(s.invalidated, id)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "message": "invalidated", "edge": edge})
+		return
+	}
+	http.Error(w, `{"detail":"edge not found"}`, http.StatusNotFound)
 }
 
 func (s *fakeKodeServer) setHang(on bool) {
@@ -899,9 +922,6 @@ func TestInvalidatingAServerFactGoesThroughTheServer(t *testing.T) {
 	queued, err := fx.graph.Invalidate(ctx, "edge-kafka", "moved to NATS")
 	if err != nil || !queued {
 		t.Fatalf("Invalidate = (%v, %v)", queued, err)
-	}
-	if hits, _ := fx.graph.Search(ctx, "Kafka", 5); len(hits) != 1 {
-		t.Fatalf("mirror changed before the server answered: %+v", hits)
 	}
 	if err := fx.syncer.Sync(ctx); err != nil {
 		t.Fatal(err)

@@ -137,11 +137,11 @@ func (g *Graph) UpsertFact(ctx context.Context, in memory.FactInput) (memory.Fac
 
 	supersededSummary := ""
 	if oldID := strings.TrimSpace(in.SupersedesID); oldID != "" {
-		oldSub, oldRel, oldObj, sErr := supersedeLocalFactTx(ctx, tx, oldID, factID, nowText)
+		old, sErr := g.supersedeFactTx(ctx, tx, key, oldID, factID, nowText)
 		if sErr != nil {
 			return memory.FactRecord{}, sErr
 		}
-		supersededSummary = " (supersedes prior fact: " + factSentence(oldSub, oldRel, oldObj) + ")"
+		supersededSummary = " (supersedes prior fact: " + factSentence(old.Subject, old.Relation, old.Object) + ")"
 	}
 
 	subID, err := ensureEntityTx(ctx, tx, subject, nowText)
@@ -163,7 +163,7 @@ func (g *Graph) UpsertFact(ctx context.Context, in memory.FactInput) (memory.Fac
 	}
 
 	if g.enableOutbox.Load() {
-		msg := formatFactEpisode(subject, relation, object, detail) + supersededSummary
+		msg := factEpisodePrefix + "] " + factText(subject, relation, object, detail) + supersededSummary
 		if err := enqueueTx(ctx, tx, key, memory.OutboxOpAddEpisode, outboxPayload{Message: msg}, nowText); err != nil {
 			return memory.FactRecord{}, err
 		}
@@ -184,10 +184,9 @@ func (g *Graph) UpsertFact(ctx context.Context, in memory.FactInput) (memory.Fac
 	}, nil
 }
 
-// Invalidate marks a local fact invalid as of now UTC. A server fact is never
-// changed locally: with sync enabled the request is queued for
-// POST /edges/{uuid}/invalidate (serverQueued) and the mirror changes when the
-// feed returns the edge; without sync it returns memory.ErrReadOnlyFact.
+// Invalidate marks a fact invalid as of now UTC. For a server fact the request
+// is queued for POST /edges/{uuid}/invalidate as well (serverQueued), and the
+// feed has the last word on it; without sync it returns memory.ErrReadOnlyFact.
 func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (bool, error) {
 	id := strings.TrimSpace(factID)
 	if id == "" {
@@ -227,6 +226,9 @@ func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (b
 		if !g.enableOutbox.Load() {
 			return false, memory.ErrReadOnlyFact
 		}
+		if err := retireFactTx(ctx, tx, id, cleanReason, nowText); err != nil {
+			return false, err
+		}
 		if err := enqueueTx(ctx, tx, key, memory.OutboxOpInvalidateEdge, outboxPayload{EdgeUUID: id, Reason: cleanReason}, nowText); err != nil {
 			return false, err
 		}
@@ -236,15 +238,12 @@ func (g *Graph) Invalidate(ctx context.Context, factID string, reason string) (b
 		return true, nil
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE mem_relations SET invalidated_at = ?, invalidation_reason = ? WHERE id = ?;`,
-		nowText, cleanReason, id,
-	); err != nil {
-		return false, fmt.Errorf("invalidate mem_relations %s: %w", id, err)
+	if err := retireFactTx(ctx, tx, id, cleanReason, nowText); err != nil {
+		return false, err
 	}
 
 	if g.enableOutbox.Load() {
-		msg := "[kode fact invalidated] " + factSentence(subject, relation, object) + " is no longer valid"
+		msg := factEpisodePrefix + " invalidated] " + factSentence(subject, relation, object) + " is no longer valid"
 		if cleanReason != "" {
 			msg += ": " + cleanReason
 		}
@@ -556,10 +555,10 @@ func (g *Graph) LoadCursor(ctx context.Context, remoteRepoKey string) (memory.Sy
 	var cur memory.SyncCursor
 	var doneInt int
 	err = db.QueryRowContext(ctx, `
-		SELECT remote_repo_key, project_id, server_url, snapshot_done, snapshot_cursor, after_seq
+		SELECT remote_repo_key, project_id, server_url, instance, snapshot_done, snapshot_cursor, after_seq
 		FROM mem_sync_cursor WHERE remote_repo_key = ?;`,
 		remoteRepoKey,
-	).Scan(&cur.RemoteRepoKey, &cur.ProjectID, &cur.ServerURL, &doneInt, &cur.SnapshotCursor, &cur.AfterSeq)
+	).Scan(&cur.RemoteRepoKey, &cur.ProjectID, &cur.ServerURL, &cur.Instance, &doneInt, &cur.SnapshotCursor, &cur.AfterSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return memory.SyncCursor{}, false, nil
 	}
@@ -600,7 +599,8 @@ func (g *Graph) ApplySnapshotPage(ctx context.Context, cursor memory.SyncCursor,
 }
 
 // ApplyFeedBatch applies an ordered batch of server feed changes (upsert, delete,
-// reset) strictly scoped to origin='server' rows and advances mem_sync_cursor.
+// reset) and advances mem_sync_cursor. It deletes origin='server' rows only: a
+// local fact that ended or was deleted on the server is no longer true here.
 func (g *Graph) ApplyFeedBatch(ctx context.Context, cursor memory.SyncCursor, changes []memory.FeedChange) error {
 	db, err := g.db(ctx)
 	if err != nil {
@@ -622,11 +622,15 @@ func (g *Graph) ApplyFeedBatch(ctx context.Context, cursor memory.SyncCursor, ch
 			}
 		case "delete":
 			if strings.TrimSpace(ch.UUID) != "" {
+				id := strings.TrimSpace(ch.UUID)
 				if _, err := tx.ExecContext(ctx,
 					`DELETE FROM mem_relations WHERE id = ? AND origin = ?;`,
-					strings.TrimSpace(ch.UUID), string(memory.OriginServer),
+					id, string(memory.OriginServer),
 				); err != nil {
 					return fmt.Errorf("delete server fact %s: %w", ch.UUID, err)
+				}
+				if err := endLocalFactTx(ctx, tx, id, "deleted on the server", nowText); err != nil {
+					return err
 				}
 			}
 		case "upsert":
@@ -648,7 +652,8 @@ func (g *Graph) ApplyFeedBatch(ctx context.Context, cursor memory.SyncCursor, ch
 }
 
 // PurgeServerFacts removes all mirrored origin='server' rows and sync cursors
-// (used when a workspace switches to a newly confirmed remote_repo_key).
+// (used when a workspace switches to a newly confirmed remote_repo_key or to
+// another server), and has the local facts sent again.
 func (g *Graph) PurgeServerFacts(ctx context.Context) error {
 	db, err := g.db(ctx)
 	if err != nil {
@@ -665,6 +670,9 @@ func (g *Graph) PurgeServerFacts(ctx context.Context) error {
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM mem_sync_cursor;`); err != nil {
 		return fmt.Errorf("purge mem_sync_cursor: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE mem_relations SET sync_state = ?;`, factUnsent); err != nil {
+		return fmt.Errorf("mark the local facts unsent: %w", err)
 	}
 	return tx.Commit()
 }
@@ -702,9 +710,10 @@ func (g *Graph) Stats(ctx context.Context) (memory.GraphStats, error) {
 			(SELECT COALESCE(SUM(state = ?), 0) FROM mem_sync_outbox),
 			(SELECT COUNT(*) FROM mem_sync_outbox WHERE state != ? AND last_error != ''),
 			COALESCE((SELECT last_error FROM mem_sync_outbox WHERE state != ? AND last_error != '' ORDER BY seq DESC LIMIT 1), ''),
-			(SELECT MAX(updated_at) FROM mem_sync_cursor);`,
-		outboxStatePending, outboxStateDead, outboxStateTaken, outboxStateDead, outboxStateDead,
-	).Scan(&st.OutboxPending, &st.DeadLetter, &st.OutboxTaken, &st.OutboxFailed, &st.OutboxError, &lastPull); err != nil {
+			(SELECT MAX(updated_at) FROM mem_sync_cursor),
+			(SELECT COUNT(*) FROM mem_relations WHERE origin = 'local' AND invalidated_at IS NULL AND sync_state != ?);`,
+		outboxStatePending, outboxStateDead, outboxStateTaken, outboxStateDead, outboxStateDead, factSent,
+	).Scan(&st.OutboxPending, &st.DeadLetter, &st.OutboxTaken, &st.OutboxFailed, &st.OutboxError, &lastPull, &st.LocalOnly); err != nil {
 		return memory.GraphStats{}, fmt.Errorf("read memory sync stats: %w", err)
 	}
 	st.LastPull = memory.ParseStoredTime(lastPull.String)
@@ -763,36 +772,36 @@ func stripControlExceptNewlineTab(r rune) rune {
 	return r
 }
 
-func supersedeLocalFactTx(ctx context.Context, tx *sql.Tx, oldID, newID, nowText string) (sub, rel, obj string, err error) {
-	var origin string
-	err = tx.QueryRowContext(ctx,
+// supersedeFactTx ends oldID in favour of newID. The end of a server fact is
+// queued for the server under key.
+func (g *Graph) supersedeFactTx(ctx context.Context, tx *sql.Tx, key, oldID, newID, nowText string) (memory.FactRecord, error) {
+	var old memory.FactRecord
+	err := tx.QueryRowContext(ctx,
 		`SELECT subject, relation, object, origin FROM mem_relations WHERE id = ?;`,
 		oldID,
-	).Scan(&sub, &rel, &obj, &origin)
+	).Scan(&old.Subject, &old.Relation, &old.Object, &old.Origin)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", "", "", memory.ErrFactNotFound
+		return old, memory.ErrFactNotFound
 	}
 	if err != nil {
-		return "", "", "", fmt.Errorf("lookup superseded fact %s: %w", oldID, err)
+		return old, fmt.Errorf("lookup superseded fact %s: %w", oldID, err)
 	}
-	if memory.FactOrigin(origin) == memory.OriginServer {
-		return "", "", "", memory.ErrReadOnlyFact
+	if old.Origin == memory.OriginServer && !g.enableOutbox.Load() {
+		return old, memory.ErrReadOnlyFact
 	}
-	res, err := tx.ExecContext(ctx,
-		`UPDATE mem_relations SET invalidated_at = ?, invalidation_reason = ? WHERE id = ? AND invalidated_at IS NULL;`,
-		nowText, supersededByPrefix+newID, oldID,
-	)
-	if err != nil {
-		return "", "", "", fmt.Errorf("supersede fact %s: %w", oldID, err)
+	if active, err := isActiveFactTx(ctx, tx, oldID); err != nil {
+		return old, err
+	} else if !active {
+		return old, inactiveFactError(ctx, tx, oldID)
 	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		return "", "", "", fmt.Errorf("check superseded fact %s: %w", oldID, err)
+	reason := supersededByPrefix + newID
+	if err := retireFactTx(ctx, tx, oldID, reason, nowText); err != nil {
+		return old, err
 	}
-	if affected == 0 {
-		return "", "", "", inactiveFactError(ctx, tx, oldID)
+	if old.Origin == memory.OriginServer {
+		return old, enqueueTx(ctx, tx, key, memory.OutboxOpInvalidateEdge, outboxPayload{EdgeUUID: oldID, Reason: reason}, nowText)
 	}
-	return sub, rel, obj, nil
+	return old, nil
 }
 
 const supersededByPrefix = "superseded by "
@@ -868,12 +877,20 @@ func upsertServerFactTx(ctx context.Context, tx *sql.Tx, sf memory.ServerFact, n
 	if rel == "" {
 		rel = "RELATES_TO"
 	}
+	if end := sf.InvalidAt; end != nil && end.After(memory.ParseStoredTime(nowText)) {
+		// It is still true, and nobody tells when the day comes: the reader judges.
+		sf.Fact, sf.InvalidAt = sf.Fact+" (until "+end.UTC().Format(time.DateOnly)+")", nil
+	}
 
 	// Never allow a remote mirror row to overwrite a locally authored fact ID.
+	// That it is over is news from another machine or from the dashboard.
 	var existingOrigin string
 	err := tx.QueryRowContext(ctx, `SELECT origin FROM mem_relations WHERE id = ?;`, id).Scan(&existingOrigin)
 	if err == nil && memory.FactOrigin(existingOrigin) == memory.OriginLocal {
-		return nil
+		if sf.InvalidAt == nil || sf.InvalidAt.IsZero() {
+			return nil
+		}
+		return endLocalFactTx(ctx, tx, id, "no longer true on the server", memory.FormatStoredTime(*sf.InvalidAt))
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("check existing relation %s: %w", id, err)
@@ -938,16 +955,17 @@ func saveCursorTx(ctx context.Context, tx *sql.Tx, cur memory.SyncCursor, nowTex
 		doneInt = 1
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO mem_sync_cursor (remote_repo_key, project_id, server_url, snapshot_done, snapshot_cursor, after_seq, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO mem_sync_cursor (remote_repo_key, project_id, server_url, instance, snapshot_done, snapshot_cursor, after_seq, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(remote_repo_key) DO UPDATE SET
 			project_id      = excluded.project_id,
 			server_url      = excluded.server_url,
+			instance        = excluded.instance,
 			snapshot_done   = excluded.snapshot_done,
 			snapshot_cursor = excluded.snapshot_cursor,
 			after_seq       = excluded.after_seq,
 			updated_at      = excluded.updated_at;`,
-		cur.RemoteRepoKey, cur.ProjectID, cur.ServerURL, doneInt, cur.SnapshotCursor, cur.AfterSeq, nowText,
+		cur.RemoteRepoKey, cur.ProjectID, cur.ServerURL, cur.Instance, doneInt, cur.SnapshotCursor, cur.AfterSeq, nowText,
 	); err != nil {
 		return fmt.Errorf("save mem_sync_cursor: %w", err)
 	}
@@ -1264,8 +1282,9 @@ func factSentence(subject, relation, object string) string {
 	return subject + " " + relation + " " + memory.ScrubFactObject(subject, relation, object)
 }
 
-func formatFactEpisode(subject, relation, object, detail string) string {
-	msg := "[kode fact] " + factSentence(subject, relation, object)
+// factText is a fact as a sentence with its detail.
+func factText(subject, relation, object, detail string) string {
+	msg := factSentence(subject, relation, object)
 	if detail != "" {
 		msg += ": " + detail
 	}

@@ -102,7 +102,7 @@ func TestInvalidateEdgeRefusesAnEdgeWithoutAUUID(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"success"}`))
 	})
 	for _, bad := range []string{"", "   ", "\t\n"} {
-		err := client.InvalidateEdge(t.Context(), bad)
+		err := client.InvalidateEdge(t.Context(), bad, "")
 		if err == nil || !strings.Contains(err.Error(), "uuid is required") {
 			t.Errorf("InvalidateEdge(%q) = %v, want the missing uuid refusal", bad, err)
 		}
@@ -119,18 +119,18 @@ func TestDoJSONRefusesAnEmptyURLAndAMissingKeyOutsideLoopback(t *testing.T) {
 	ctx := t.Context()
 
 	noURL := remotesync.NewClient(remotesync.ClientOptions{APIKey: config.NewSecret("mz-test-key")})
-	if err := noURL.EnsureProject(ctx, "kode-proj", "name"); err == nil || !strings.Contains(err.Error(), "remote.url is empty") {
+	if _, err := noURL.EnsureProject(ctx, "kode-proj", "name"); err == nil || !strings.Contains(err.Error(), "remote.url is empty") {
 		t.Errorf("EnsureProject without a URL = %v, want the empty remote.url refusal", err)
 	}
 
 	keyless := remotesync.NewClient(remotesync.ClientOptions{BaseURL: "https://memory.example.com/"})
-	err := keyless.EnsureProject(ctx, "kode-proj", "name")
+	_, err := keyless.EnsureProject(ctx, "kode-proj", "name")
 	if err == nil || !strings.Contains(err.Error(), "missing API key") || !strings.Contains(err.Error(), "https://memory.example.com") || !strings.Contains(err.Error(), "KODE_REMOTE_API_KEY") {
 		t.Errorf("EnsureProject without a key = %v, want the missing key naming the server and KODE_REMOTE_API_KEY", err)
 	}
 
 	named := remotesync.NewClient(remotesync.ClientOptions{BaseURL: "https://memory.example.com", APIKeyEnv: "KODE_TEST_REMOTE_KEY"})
-	err = named.EnsureProject(ctx, "kode-proj", "name")
+	_, err = named.EnsureProject(ctx, "kode-proj", "name")
 	if err == nil || !strings.Contains(err.Error(), "KODE_TEST_REMOTE_KEY") || strings.Contains(err.Error(), "KODE_REMOTE_API_KEY") {
 		t.Errorf("EnsureProject with api_key_env = %v, want the configured variable named instead of the default", err)
 	}

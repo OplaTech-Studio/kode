@@ -573,14 +573,14 @@
     {
       "rule": "cognitive",
       "key": "internal/memory/remotesync:Syncer.pullLocked",
-      "value": 36,
+      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
     {
       "rule": "cognitive",
       "key": "internal/memory/remotesync:newFakeKodeServer",
-      "value": 75,
+      "value": 74,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1329,7 +1329,7 @@
     {
       "rule": "func-lines",
       "key": "internal/memory/remotesync:newFakeKodeServer",
-      "value": 209,
+      "value": 201,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

@@ -374,6 +374,7 @@ func TestStatsCountsLocalAndServerFacts(t *testing.T) {
 		TotalFacts: 4, InvalidatedFacts: 2,
 		Entities:      5,
 		OutboxPending: 2,
+		LocalOnly:     1,
 		LastPull:      pulled,
 	}
 	if st != want {

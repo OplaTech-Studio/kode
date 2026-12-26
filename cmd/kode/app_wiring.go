@@ -448,7 +448,7 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 	ctx := a.remoteCtx
 	var failed sync.Once
 	hc := httpclient.New(
-		httpclient.WithTransport(httpclient.DefaultTransport(rem.SyncTimeout.Std())),
+		httpclient.WithTransport(httpclient.DefaultTransport(max(rem.SyncTimeout.Std(), remotesync.FactsTimeout))),
 	)
 	return remotesync.New(remotesync.Options{
 		Workspace:  a.Workspace,

@@ -470,6 +470,48 @@ func checkUnaskedZone(cur config.RemoteConfig, remoteURL string) error {
 	return nil
 }
 
+// zoneAnswer is the server that the user wants to connect: its key when setKey is
+// set, else the saved one stays. notes say what is in the way.
+type zoneAnswer struct {
+	url    string
+	key    config.Secret
+	setKey bool
+	notes  []string
+}
+
+// askMemoryZone asks for what remoteURL leaves open; ok is false when the user
+// cancelled.
+func (r *Router) askMemoryZone(ctx context.Context, cur config.RemoteConfig, remoteURL string) (a zoneAnswer, ok bool, err error) {
+	if remoteURL == "" {
+		def := ""
+		if cur.Mode == "sync" {
+			def = cur.URL
+		}
+		if remoteURL, ok, err = r.askBaseURL(ctx, "memory-zone URL", def); err != nil || !ok {
+			return a, false, err
+		}
+	} else if err := config.CheckBaseURL(remoteURL); err != nil {
+		return a, false, err
+	}
+	canKeep := !cur.APIKey.IsEmpty() && config.SameOrigin(cur.URL, remoteURL)
+	key, kept, notes, ok, err := r.askEndpointKey(ctx, remoteURL, canKeep, r.opts.CheckRemote)
+	if err != nil || !ok {
+		return a, false, err
+	}
+	if key.IsEmpty() && r.opts.CheckRemote != nil {
+		// The key that was kept, or none, has not been tried yet.
+		tried := key
+		if kept {
+			tried = cur.APIKey
+		}
+		if res := r.opts.CheckRemote(ctx, remoteURL, tried); res != (ui.KeyCheck{}) {
+			notes = append(notes, notConnected(res))
+		}
+	}
+	dropKey := !canKeep && config.IsLoopbackURL(remoteURL) && !cur.APIKey.IsEmpty()
+	return zoneAnswer{url: remoteURL, key: key, setKey: !kept && (!key.IsEmpty() || dropKey), notes: notes}, true, nil
+}
+
 // connectMemoryZone configures remote.mode=sync, remote.url and its API key in
 // ~/.kode/config.yaml + ~/.kode/.env, then hot-reloads the live remote syncer.
 func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, error) {
@@ -478,78 +520,43 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 	}
 	cur := r.opts.Config.Remote
 	envName := remoteAPIKeyEnv(cur)
-	remoteURL := strings.TrimSpace(rawURL)
-
-	var (
-		key    config.Secret
-		setKey bool
-		notes  []string
-	)
-	if !r.canAsk() {
-		if err := checkUnaskedZone(cur, remoteURL); err != nil {
-			return "", err
-		}
-	} else {
-		if remoteURL == "" {
-			def := ""
-			if cur.Mode == "sync" {
-				def = cur.URL
-			}
-			var ok bool
-			var err error
-			remoteURL, ok, err = r.askBaseURL(ctx, "memory-zone URL", def)
-			if err != nil || !ok {
-				return pickCancelled, err
-			}
-		} else if err := config.CheckBaseURL(remoteURL); err != nil {
-			return "", err
-		}
-		canKeep := !cur.APIKey.IsEmpty() && config.SameOrigin(cur.URL, remoteURL)
-		var kept, ok bool
+	zone := zoneAnswer{url: strings.TrimSpace(rawURL)}
+	if r.canAsk() {
+		var ok bool
 		var err error
-		key, kept, notes, ok, err = r.askEndpointKey(ctx, remoteURL, canKeep, r.opts.CheckRemote)
-		if err != nil || !ok {
+		if zone, ok, err = r.askMemoryZone(ctx, cur, zone.url); err != nil || !ok {
 			return pickCancelled, err
 		}
-		if key.IsEmpty() && r.opts.CheckRemote != nil {
-			// The key that was kept, or none, has not been tried yet.
-			tried := key
-			if kept {
-				tried = cur.APIKey
-			}
-			if res := r.opts.CheckRemote(ctx, remoteURL, tried); res != (ui.KeyCheck{}) {
-				notes = append(notes, notConnected(res))
-			}
-		}
-		setKey = !kept && (!key.IsEmpty() || (!canKeep && config.IsLoopbackURL(remoteURL) && !cur.APIKey.IsEmpty()))
+	} else if err := checkUnaskedZone(cur, zone.url); err != nil {
+		return "", err
 	}
 
 	in := config.RemoteInput{
 		Mode:      "sync",
-		URL:       remoteURL,
+		URL:       zone.url,
 		APIKeyEnv: envName,
-		SetKey:    setKey,
-		APIKey:    key,
+		SetKey:    zone.setKey,
+		APIKey:    zone.key,
 	}
 	savedKeyEnv, err := config.SaveRemote(r.opts.Workspace.HomeDir, in)
 	if err != nil {
 		return "", err
 	}
 	note := r.savedNote("")
-	if setKey {
-		note = r.keyNote(savedKeyEnv, key)
+	if zone.setKey {
+		note = r.keyNote(savedKeyEnv, zone.key)
 	}
 	what := "connected to memory-zone at "
-	if len(notes) > 0 {
+	if len(zone.notes) > 0 {
 		what = "saved, but not connected to memory-zone at "
 	}
-	lines := append([]string{what + ui.TermSafe(redactURL(remoteURL)) + note}, notes...)
+	lines := append([]string{what + ui.TermSafe(redactURL(zone.url)) + note}, zone.notes...)
 	reloadNotes, err := r.reloadRemote(in, cur.Mode, savedKeyEnv)
 	if err != nil {
 		return strings.Join(lines, "\n"), err
 	}
 	lines = append(lines, reloadNotes...)
-	if !r.canAsk() && r.opts.Config.Remote.APIKey.IsEmpty() && !config.IsLoopbackURL(remoteURL) {
+	if !r.canAsk() && r.opts.Config.Remote.APIKey.IsEmpty() && !config.IsLoopbackURL(zone.url) {
 		lines = append(lines, fmt.Sprintf("set %s in %s (or run /memory connect interactively) to authenticate",
 			envName, r.shortPath(filepath.Join(r.opts.Workspace.HomeDir, ".env"))))
 	}

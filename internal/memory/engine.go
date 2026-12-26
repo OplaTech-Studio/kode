@@ -93,7 +93,8 @@ type OutboxEntry struct {
 	CreatedAt     time.Time
 }
 
-// ServerFact describes one hydrated RELATES_TO edge from kode server (/facts/snapshot or /facts/feed).
+// ServerFact describes one hydrated RELATES_TO edge from kode server
+// (/facts/snapshot or /facts/feed), or a local fact on its way there.
 type ServerFact struct {
 	UUID      string
 	Source    string
@@ -117,6 +118,7 @@ type SyncCursor struct {
 	RemoteRepoKey  string
 	ProjectID      string
 	ServerURL      string
+	Instance       string // of the server's database, "" when it does not say
 	SnapshotDone   bool
 	SnapshotCursor string
 	AfterSeq       int64
@@ -136,6 +138,9 @@ type GraphStats struct {
 	Entities      int
 	OutboxPending int
 	DeadLetter    int
+	// LocalOnly counts the active facts of this machine that the server has not
+	// confirmed: it takes no facts as they are, or they are on their way.
+	LocalOnly int
 	// OutboxTaken counts what the server took and has not worked through yet,
 	// OutboxFailed what it failed at last time, and OutboxError says why.
 	OutboxTaken  int
@@ -187,6 +192,12 @@ type MirrorStore interface {
 	TakenOutbox(ctx context.Context, remoteRepoKey string, limit int) ([]OutboxEntry, error)
 	FailedOutbox(ctx context.Context, item OutboxEntry, reason string, resend bool) error
 	DeadLetterOutbox(ctx context.Context, seq int64, reason string) error
+	// UnsentFacts returns local facts that the server does not have as they are
+	// now, without credentials. FactsSent notes that it took them, and
+	// DropFactEpisodes forgets the sentences that were queued for the same facts.
+	UnsentFacts(ctx context.Context, limit int) ([]ServerFact, error)
+	FactsSent(ctx context.Context, facts []ServerFact) error
+	DropFactEpisodes(ctx context.Context, remoteRepoKey string) error
 	// ClaimUnkeyedOutbox binds pending rows queued without a key to remoteRepoKey.
 	ClaimUnkeyedOutbox(ctx context.Context, remoteRepoKey string) error
 	// CountOutboxForOtherKeys counts pending rows bound to a key other than remoteRepoKey.
@@ -449,6 +460,15 @@ CREATE TRIGGER trg_session_messages_ad AFTER DELETE ON session_messages BEGIN
 END;
 `
 
+// migrationV16MemoryFactsSentSQL records for each local fact whether the server
+// has it: 0 for never, 1 for as it is, 2 for before it changed. All facts from
+// before start at 0 and are sent once. A cursor belongs to one database of the
+// server from now on.
+const migrationV16MemoryFactsSentSQL = `
+ALTER TABLE mem_relations ADD COLUMN sync_state INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE mem_sync_cursor ADD COLUMN instance TEXT NOT NULL DEFAULT '';
+`
+
 // Migrations returns the immutable SQLite schema migrations owned by package memory
 // (starting at Version 3 after codeindex's Versions 1 and 2).
 func Migrations() []sqlite.Migration {
@@ -487,6 +507,11 @@ func Migrations() []sqlite.Migration {
 			Version: 15,
 			Name:    "memory_session_model",
 			SQL:     migrationV15SessionModelSQL,
+		},
+		{
+			Version: 16,
+			Name:    "memory_facts_sent",
+			SQL:     migrationV16MemoryFactsSentSQL,
 		},
 	}
 }

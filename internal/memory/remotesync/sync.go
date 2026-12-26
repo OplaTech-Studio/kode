@@ -2,6 +2,7 @@ package remotesync
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,6 +64,9 @@ type CodeUploadRequest struct {
 	RemoteRepoKey string
 }
 
+// errNewDatabase is a server that was made anew or restored under its address.
+var errNewDatabase = errors.New("the memory server has another database than before; starting anew")
+
 // ErrCodeUploadNotConsented is returned when source code upload has not been
 // consented for the workspace key and server (declined, or no one can answer).
 var ErrCodeUploadNotConsented = errors.New("source code upload to kode server is not confirmed for this workspace")
@@ -81,6 +85,7 @@ type Client struct {
 	apiKey     config.Secret
 	apiKeyEnv  string
 	httpClient *httpclient.Client
+	timeout    time.Duration
 }
 
 // ClientOptions configures a kode_rest_v1 HTTP client.
@@ -89,6 +94,7 @@ type ClientOptions struct {
 	APIKey     config.Secret
 	APIKeyEnv  string
 	HTTPClient *httpclient.Client
+	Timeout    time.Duration // of each request, 0 for what the context allows
 }
 
 // NewClient constructs a kode_rest_v1 REST client.
@@ -102,16 +108,27 @@ func NewClient(opts ClientOptions) *Client {
 		apiKey:     opts.APIKey,
 		apiKeyEnv:  opts.APIKeyEnv,
 		httpClient: hc,
+		timeout:    opts.Timeout,
 	}
 }
 
+// ServerInfo is what a server says of itself. Older ones say nothing.
+type ServerInfo struct {
+	// Instance is the id of its database.
+	Instance string `json:"instance"`
+	// Features names what it can do besides the first version of the protocol.
+	Features []string `json:"features"`
+}
+
 // EnsureProject provisions or verifies projectID on kode server (POST /projects).
-func (c *Client) EnsureProject(ctx context.Context, projectID, name string) error {
+func (c *Client) EnsureProject(ctx context.Context, projectID, name string) (ServerInfo, error) {
 	reqBody := map[string]any{
 		"id":   projectID,
 		"name": name,
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/projects", reqBody, nil)
+	var info ServerInfo
+	err := c.DoJSON(ctx, http.MethodPost, "/projects", reqBody, &info)
+	return info, err
 }
 
 // AddEpisode queues an outbox episode with caller-supplied UUIDv7 job_id (POST /memory/add).
@@ -133,13 +150,22 @@ func (c *Client) AddEpisode(ctx context.Context, projectID string, entry memory.
 	return c.DoJSON(ctx, http.MethodPost, "/memory/add", reqBody, nil)
 }
 
-// InvalidateEdge requests temporal invalidation of a server edge UUID (POST /edges/{uuid}/invalidate).
-func (c *Client) InvalidateEdge(ctx context.Context, edgeUUID string) error {
+// InvalidateEdge requests temporal invalidation of a server edge UUID
+// (POST /edges/{uuid}/invalidate). One that is gone needs none.
+func (c *Client) InvalidateEdge(ctx context.Context, edgeUUID, reason string) error {
 	escaped := url.PathEscape(strings.TrimSpace(edgeUUID))
 	if escaped == "" {
 		return errors.New("edge uuid is required")
 	}
-	return c.DoJSON(ctx, http.MethodPost, "/edges/"+escaped+"/invalidate", nil, nil)
+	var body any
+	if reason != "" {
+		body = map[string]string{"reason": reason}
+	}
+	err := c.DoJSON(ctx, http.MethodPost, "/edges/"+escaped+"/invalidate", body, nil)
+	if statusCode(err) == http.StatusNotFound {
+		return nil
+	}
+	return err
 }
 
 // SnapshotPage holds one page from GET /projects/{id}/facts/snapshot.
@@ -189,6 +215,7 @@ func (c *Client) FetchSnapshotPage(ctx context.Context, projectID, cursor string
 
 // FeedPage holds one batch from GET /projects/{id}/facts/feed?after=<seq>.
 type FeedPage struct {
+	Instance  string // see ServerInfo
 	NextAfter int64
 	HasMore   bool
 	Changes   []memory.FeedChange
@@ -205,8 +232,9 @@ func (c *Client) FetchFeedPage(ctx context.Context, projectID string, afterSeq i
 	route := "/projects/" + url.PathEscape(projectID) + "/facts/feed?" + q.Encode()
 
 	var wire struct {
-		NextAfter int64 `json:"next_after"`
-		HasMore   bool  `json:"has_more"`
+		Instance  string `json:"instance"`
+		NextAfter int64  `json:"next_after"`
+		HasMore   bool   `json:"has_more"`
 		Changes   []struct {
 			Seq  int64        `json:"seq"`
 			Op   string       `json:"op"`
@@ -235,6 +263,7 @@ func (c *Client) FetchFeedPage(ctx context.Context, projectID string, afterSeq i
 		changes = append(changes, fc)
 	}
 	return FeedPage{
+		Instance:  wire.Instance,
 		NextAfter: wire.NextAfter,
 		HasMore:   wire.HasMore,
 		Changes:   changes,
@@ -301,6 +330,11 @@ func parseWireTime(raw *string) time.Time {
 func (c *Client) DoJSON(ctx context.Context, method, route string, reqBody, respOut any) error {
 	if c.baseURL == "" {
 		return errors.New("remotesync: remote.url is empty")
+	}
+	if c.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
 	}
 	if c.apiKey.IsEmpty() && !config.IsLoopbackURL(c.baseURL) {
 		envName := c.apiKeyEnv
@@ -404,6 +438,7 @@ type Syncer struct {
 	// mu serializes network syncs.
 	mu                sync.Mutex
 	ensuredProjectKey string
+	server            ServerInfo
 	resent            bool // this session has sent again what the server failed at
 
 	bgCtx    context.Context
@@ -433,6 +468,7 @@ func New(opts Options) *Syncer {
 			APIKey:     opts.Remote.APIKey,
 			APIKeyEnv:  opts.Remote.APIKeyEnv,
 			HTTPClient: opts.HTTPClient,
+			Timeout:    syncTimeout(opts.Remote),
 		}),
 		store:     opts.Store,
 		confirmer: opts.Confirmer,
@@ -788,10 +824,11 @@ func (s *Syncer) codeConsent(ctx context.Context, key string, ask bool) error {
 	return writeRemoteTrust(trustPath, rec)
 }
 
-// Sync runs one blocking sync without ever prompting: it pushes the outbox
-// rows queued for the current remote_repo_key in FIFO order and pulls new
-// server facts via snapshot/feed within SyncTimeout. The background goroutine
-// is its only caller outside tests.
+// Sync runs one blocking sync without ever prompting: it sends the facts that the
+// server does not have, pushes the outbox rows queued for the current
+// remote_repo_key in FIFO order, and pulls new server facts via snapshot/feed.
+// SyncTimeout bounds each request. The background goroutine is its only caller
+// outside tests.
 func (s *Syncer) Sync(ctx context.Context) error {
 	if !s.Enabled() {
 		return nil
@@ -808,21 +845,20 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	syncCtx, cancel := context.WithTimeout(ctx, s.syncTimeout())
-	defer cancel()
-
-	if err := s.ensureProjectLocked(syncCtx, key); err != nil {
+	if err := s.ensureProjectLocked(ctx, key); err != nil {
 		return fmt.Errorf("ensure remote project: %w", err)
 	}
-
-	taken, err := s.store.TakenOutbox(syncCtx, key, maxJobsAsked)
+	cursor, err := s.cursorLocked(ctx, key, projectID)
 	if err != nil {
 		return err
 	}
-	if err := s.pushOutboxLocked(syncCtx, key, projectID); err != nil {
+	taken, err := s.store.TakenOutbox(ctx, key, maxJobsAsked)
+	if err != nil {
 		return err
 	}
-	if err := s.pullMirrorLocked(syncCtx, key, projectID); err != nil {
+	// What does not go out must not keep the news of others away.
+	pushErr := s.pushLocked(ctx, key, projectID)
+	if err := cmp.Or(pushErr, s.pullMirrorLocked(ctx, projectID, cursor)); err != nil {
 		return err
 	}
 	return s.settleLocked(ctx, key, projectID, taken)
@@ -836,10 +872,11 @@ func (s *Syncer) ensureProjectLocked(ctx context.Context, key string) error {
 	if s.ensuredProjectKey == key {
 		return nil
 	}
-	if err := s.client.EnsureProject(ctx, ProjectIDForKey(key), key); err != nil && statusCode(err) != http.StatusConflict {
+	info, err := s.client.EnsureProject(ctx, ProjectIDForKey(key), key)
+	if err != nil && statusCode(err) != http.StatusConflict {
 		return err
 	}
-	s.ensuredProjectKey = key
+	s.ensuredProjectKey, s.server = key, info
 	return nil
 }
 
@@ -861,13 +898,11 @@ func (s *Syncer) EnsureCodeProject(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, s.syncTimeout())
-	defer cancel()
 	return s.ensureProjectLocked(ctx, key)
 }
 
-func (s *Syncer) syncTimeout() time.Duration {
-	if t := s.remote.SyncTimeout.Std(); t > 0 {
+func syncTimeout(remote config.RemoteConfig) time.Duration {
+	if t := remote.SyncTimeout.Std(); t > 0 {
 		return t
 	}
 	return defaultSyncTimeout
@@ -875,15 +910,17 @@ func (s *Syncer) syncTimeout() time.Duration {
 
 // pushOutboxLocked sends the rows bound to key. A row the server rejects for
 // good (4xx other than 401/403/408/429) moves to dead-letter and the next row goes on;
-// anything else stops the push for a later retry.
+// so it does after an invalidation that a server has a fault with, which waits.
+// Anything else stops the push for a later retry.
 func (s *Syncer) pushOutboxLocked(ctx context.Context, key, projectID string) error {
+	var stuck error
 	for range maxPagesPerSync {
 		pending, err := s.store.PendingOutbox(ctx, key, outboxBatchLimit)
 		if err != nil {
 			return err
 		}
-		if len(pending) == 0 {
-			return nil
+		if len(pending) == 0 || stuck != nil {
+			return stuck
 		}
 		for _, item := range pending {
 			pushErr := s.pushOne(ctx, projectID, item)
@@ -907,49 +944,59 @@ func (s *Syncer) pushOutboxLocked(ctx context.Context, key, projectID string) er
 				if err := s.store.DeadLetterOutbox(ctx, item.Seq, pushErr.Error()); err != nil {
 					return err
 				}
+			case item.Op == memory.OutboxOpInvalidateEdge && statusCode(pushErr) >= http.StatusInternalServerError:
+				stuck = fmt.Errorf("push outbox seq %d: %w", item.Seq, pushErr)
 			default:
 				return fmt.Errorf("push outbox seq %d: %w", item.Seq, pushErr)
 			}
 		}
 	}
-	return nil
+	return stuck
 }
 
 func (s *Syncer) pushOne(ctx context.Context, projectID string, item memory.OutboxEntry) error {
 	switch item.Op {
 	case memory.OutboxOpInvalidateEdge:
-		return s.client.InvalidateEdge(ctx, item.EdgeUUID)
+		return s.client.InvalidateEdge(ctx, item.EdgeUUID, item.Reason)
 	default:
 		return s.client.AddEpisode(ctx, projectID, item)
 	}
 }
 
-func (s *Syncer) pullMirrorLocked(ctx context.Context, repoKey, projectID string) error {
-	err := s.pullLocked(ctx, repoKey, projectID)
+func (s *Syncer) pullMirrorLocked(ctx context.Context, projectID string, cursor memory.SyncCursor) error {
+	err := s.pullLocked(ctx, projectID, cursor)
 	if statusCode(err) == http.StatusNotFound {
 		s.ensuredProjectKey = ""
 	}
 	return err
 }
 
-func (s *Syncer) pullLocked(ctx context.Context, repoKey, projectID string) error {
+// cursorLocked is how far the mirror has followed the project. One that holds
+// another key's or another server's facts (or none) is dropped, to read this
+// project's snapshot from the start, and the local facts are sent to that server.
+func (s *Syncer) cursorLocked(ctx context.Context, repoKey, projectID string) (memory.SyncCursor, error) {
 	cursor, found, err := s.store.LoadCursor(ctx, repoKey)
 	if err != nil {
-		return err
+		return cursor, err
 	}
-	if !found || cursor.ServerURL != s.remote.URL {
-		// The mirror holds another key's or another server's facts (or none):
-		// drop it and read this project's snapshot from the start.
-		if err := s.store.PurgeServerFacts(ctx); err != nil {
-			return err
+	instance := s.server.Instance
+	other := instance != "" && cursor.Instance != "" && cursor.Instance != instance
+	if found && cursor.ServerURL == s.remote.URL && !other {
+		if instance == "" || cursor.Instance == instance {
+			return cursor, nil
 		}
-		cursor = memory.SyncCursor{
-			RemoteRepoKey: repoKey,
-			ProjectID:     projectID,
-			ServerURL:     s.remote.URL,
-		}
+		cursor.Instance = instance
+		return cursor, s.store.ApplyFeedBatch(ctx, cursor, nil)
 	}
+	return memory.SyncCursor{
+		RemoteRepoKey: repoKey,
+		ProjectID:     projectID,
+		ServerURL:     s.remote.URL,
+		Instance:      instance,
+	}, s.store.PurgeServerFacts(ctx)
+}
 
+func (s *Syncer) pullLocked(ctx context.Context, projectID string, cursor memory.SyncCursor) error {
 	if !cursor.SnapshotDone {
 		for range maxPagesPerSync {
 			page, pErr := s.client.FetchSnapshotPage(ctx, projectID, cursor.SnapshotCursor, snapshotPageLimit)
@@ -979,6 +1026,10 @@ func (s *Syncer) pullLocked(ctx context.Context, repoKey, projectID string) erro
 		feed, fErr := s.client.FetchFeedPage(ctx, projectID, cursor.AfterSeq, feedPageLimit)
 		if fErr != nil {
 			return fmt.Errorf("fetch facts feed: %w", fErr)
+		}
+		if feed.Instance != "" && cursor.Instance != "" && feed.Instance != cursor.Instance {
+			s.ensuredProjectKey = "" // the next run starts anew there
+			return errNewDatabase
 		}
 		if len(feed.Changes) == 0 && feed.NextAfter <= cursor.AfterSeq {
 			return nil

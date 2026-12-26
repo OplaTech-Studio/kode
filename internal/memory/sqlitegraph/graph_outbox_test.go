@@ -218,7 +218,9 @@ func TestOutboxTextIsScrubbedButLocalFactsKeepTheirText(t *testing.T) {
 	}
 }
 
-func TestInvalidatingAServerFactQueuesTheServerCallAndKeepsTheMirror(t *testing.T) {
+// What the user took back is not recalled again while the server is away; the
+// feed has the last word.
+func TestInvalidatingAServerFactEndsItHereAndQueuesTheServerCall(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	g := openTestGraph(t, true)
@@ -235,8 +237,16 @@ func TestInvalidatingAServerFactQueuesTheServerCallAndKeepsTheMirror(t *testing.
 	if err != nil || len(rows) != 1 || rows[0].Op != memory.OutboxOpInvalidateEdge || rows[0].EdgeUUID != "edge-1" {
 		t.Fatalf("PendingOutbox = (%+v, %v), want one invalidate_edge row", rows, err)
 	}
+	if hits, _ := g.Search(ctx, "Kafka", 5); len(hits) != 0 {
+		t.Fatalf("a fact that was taken back is still recalled: %+v", hits)
+	}
+	if err := g.ApplyFeedBatch(ctx, memory.SyncCursor{RemoteRepoKey: "k", ProjectID: "p", SnapshotDone: true}, []memory.FeedChange{
+		{Seq: 1, Op: "upsert", Fact: &memory.ServerFact{UUID: "edge-1", Source: "Svc", Relation: "USES", Target: "Kafka", Fact: "Svc uses Kafka"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if hits, _ := g.Search(ctx, "Kafka", 5); len(hits) != 1 {
-		t.Fatalf("local mirror changed before the feed confirmed: %+v", hits)
+		t.Fatalf("the server says it is true, and it is not recalled: %+v", hits)
 	}
 
 	local := openTestGraph(t, false)
