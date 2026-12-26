@@ -204,7 +204,7 @@ func TestANoToTrustKeepsTheSessionOpen(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
 	s := r.open()
-	waitForOutput(t, s.out, "? for shortcuts · ")
+	waitForOutput(t, s.out, "\x1b[>1u") // the box takes keys from here on
 	s.send(pressLeft)
 	waitForOutput(t, s.out, "← again moves this session")
 	s.send(pressLeft)
