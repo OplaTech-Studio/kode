@@ -18,7 +18,12 @@ import (
 // boardView is the board in the list of sub-agents. No agent has such a name.
 const boardView = " board"
 
-const boardRefresh = 500 * time.Millisecond
+const (
+	boardRefresh = time.Second
+	// restingRefresh is for a board on which nobody works: that of a team that has
+	// ended stays open for days.
+	restingRefresh = 5 * time.Second
+)
 
 // What the footer of the board says of the two keys every pane takes: tab
 // goes to the next pane, enter opens what is chosen.
@@ -211,8 +216,6 @@ func (e *Editor) closeBoardLocked() {
 // database answers.
 func (e *Editor) followBoard(ctx context.Context, b *teamBoard, load func(context.Context, string) (TeamBoard, error)) {
 	defer crash.Recover()
-	tick := time.NewTicker(boardRefresh)
-	defer tick.Stop()
 	for {
 		data, err := load(ctx, b.kind)
 		e.mu.Lock()
@@ -225,9 +228,17 @@ func (e *Editor) followBoard(ctx context.Context, b *teamBoard, load func(contex
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-time.After(data.refresh()):
 		}
 	}
+}
+
+// refresh is how long a board shows what it has read.
+func (d TeamBoard) refresh() time.Duration {
+	if d.Notice != "" && !slices.ContainsFunc(d.Team, func(m BoardMember) bool { return m.State == "" }) {
+		return restingRefresh
+	}
+	return boardRefresh
 }
 
 // keys are what a pane can highlight, from top to bottom.

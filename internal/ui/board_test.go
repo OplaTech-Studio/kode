@@ -875,3 +875,23 @@ func TestWhoWorksHasTheAxolotls(t *testing.T) {
 		t.Errorf("the order is %q", keys)
 	}
 }
+
+// A board that stays open for days after its team has ended costs next to nothing.
+func TestABoardWithoutWorkIsReadLessOften(t *testing.T) {
+	t.Parallel()
+	idle, working := BoardMember{Name: "a", State: "ended"}, BoardMember{Name: "b"}
+	for name, tc := range map[string]struct {
+		board TeamBoard
+		want  time.Duration
+	}{
+		"at work":              {TeamBoard{Team: []BoardMember{idle, working}}, boardRefresh},
+		"between two agents":   {TeamBoard{Team: []BoardMember{idle}}, boardRefresh},
+		"over":                 {TeamBoard{Notice: "tw-1 is completed", Team: []BoardMember{idle}}, restingRefresh},
+		"at work in another":   {TeamBoard{Notice: "at work in another kode", Team: []BoardMember{working}}, boardRefresh},
+		"nothing was read yet": {TeamBoard{}, boardRefresh},
+	} {
+		if got := tc.board.refresh(); got != tc.want {
+			t.Errorf("%s: read every %v", name, got)
+		}
+	}
+}
