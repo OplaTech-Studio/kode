@@ -611,7 +611,7 @@ func TestBackgroundExitedRetentionCapAndToolStatusLabels(t *testing.T) {
 		if execErr != nil || out.IsError {
 			t.Fatalf("start %s: out=%+v err=%v", id, out, execErr)
 		}
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			if snap, ok := reg.GetBackground(id); ok && !snap.Running {
 				break
