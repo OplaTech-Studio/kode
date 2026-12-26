@@ -591,101 +591,161 @@ func (h *hookExecutor) runEventWithMutableInput(
 		return agent.HookDecision{}, nil
 	}
 
-	hookCtx := withInHookExecution(ctx)
-	curInput := initialInput
-	hasUpdatedInput := false
-	var contexts []string
-	var forceAskReasons []string
-
-	runList := func(items []matchedLifecycleHook, forceSandbox bool) (*agent.HookDecision, error) {
-		for _, item := range items {
-			if item.regexErr != nil {
-				msg := fmt.Sprintf("hook %s (%s) has invalid matcher %q: %v", item.label, ev, item.hook.Matcher, item.regexErr)
-				h.emitWarning(msg)
-				if ev == config.HookPreToolUse {
-					return &agent.HookDecision{
-						Blocked: true,
-						Summary: ui.ClipOneLine(msg, 200),
-						Reason:  formatUntrustedHookOutput(string(ev), item.label, msg),
-					}, nil
-				}
-				continue
-			}
-
-			stdinBytes, encErr := encodeHookPayload(buildPayload(curInput))
-			if encErr != nil {
-				return nil, encErr
-			}
-
-			stepDec, err := h.executeLifecycleHook(hookCtx, ev, item.hook, item.label, stdinBytes, canBlock, forceSandbox)
-			if err != nil {
-				return nil, err
-			}
-			if stepDec.Blocked {
-				return &stepDec, nil
-			}
-			if len(stepDec.UpdatedInput) > 0 {
-				curInput = stepDec.UpdatedInput
-				hasUpdatedInput = true
-			}
-			if stepDec.ForceAsk != "" {
-				forceAskReasons = append(forceAskReasons, stepDec.ForceAsk)
-			}
-			if stepDec.Context != "" {
-				contexts = append(contexts, stepDec.Context)
-			}
-		}
-		return nil, nil
+	run := &hookEventRun{
+		h:            h,
+		ev:           ev,
+		canBlock:     canBlock,
+		hookCtx:      withInHookExecution(ctx),
+		buildPayload: buildPayload,
+		input:        initialInput,
 	}
 
 	// Project hooks run first and global hooks last, on the input the project
 	// hooks produced: the user's own policy always has the last word, so a
 	// repository hook cannot rewrite a call after a global guard approved it.
-	if len(projectMatched) > 0 {
-		canRunProject, skipNotice, err := h.ensureProjectHooksTrusted(hookCtx, h.state.cfg.ProjectHooks)
-		if err != nil {
-			return agent.HookDecision{}, err
-		}
-		if !canRunProject {
-			if skipNotice != "" {
-				h.emitWarning(skipNotice)
-			}
-		} else if !h.state.sandboxStatus.Available {
-			h.mu.Lock()
-			shouldWarn := !h.noSBWarnedOnce
-			h.noSBWarnedOnce = true
-			h.mu.Unlock()
-			if shouldWarn {
-				h.emitWarning("project .kode.yaml hooks skipped (OS sandbox unavailable on this host)")
-			}
-		} else {
-			if blocked, runErr := runList(projectMatched, true); runErr != nil || blocked != nil {
-				if runErr != nil {
-					return agent.HookDecision{}, runErr
-				}
-				return *blocked, nil
-			}
-		}
+	blocked, err := h.runProjectHooks(run, projectMatched)
+	if err != nil {
+		return agent.HookDecision{}, err
 	}
-
-	if blocked, err := runList(globalMatched, false); err != nil || blocked != nil {
-		if err != nil {
-			return agent.HookDecision{}, err
-		}
+	if blocked != nil {
 		return *blocked, nil
 	}
+	blocked, err = run.runList(globalMatched, false)
+	if err != nil {
+		return agent.HookDecision{}, err
+	}
+	if blocked != nil {
+		return *blocked, nil
+	}
+	return run.decision(), nil
+}
 
+// hookEventRun runs the lifecycle hooks of one event, carrying the call input
+// from one hook to the next and what the hooks decided together.
+type hookEventRun struct {
+	h            *hookExecutor
+	ev           config.HookEvent
+	canBlock     bool
+	hookCtx      context.Context
+	buildPayload func(curInput json.RawMessage) hookStdinPayload
+
+	input    json.RawMessage
+	inputSet bool
+	contexts []string
+	forceAsk []string
+}
+
+// runProjectHooks runs the repository's hooks for the event inside the OS
+// sandbox, once the folder trust prompt lets them run.
+func (h *hookExecutor) runProjectHooks(run *hookEventRun, items []matchedLifecycleHook) (*agent.HookDecision, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	canRun, skipNotice, err := h.ensureProjectHooksTrusted(run.hookCtx, h.state.cfg.ProjectHooks)
+	if err != nil {
+		return nil, err
+	}
+	if !canRun {
+		if skipNotice != "" {
+			h.emitWarning(skipNotice)
+		}
+		return nil, nil
+	}
+	if !h.state.sandboxStatus.Available {
+		h.warnSandboxUnavailableOnce()
+		return nil, nil
+	}
+	return run.runList(items, true)
+}
+
+// warnSandboxUnavailableOnce tells the user, once per session, why the
+// repository's hooks were skipped.
+func (h *hookExecutor) warnSandboxUnavailableOnce() {
+	h.mu.Lock()
+	shouldWarn := !h.noSBWarnedOnce
+	h.noSBWarnedOnce = true
+	h.mu.Unlock()
+	if shouldWarn {
+		h.emitWarning("project .kode.yaml hooks skipped (OS sandbox unavailable on this host)")
+	}
+}
+
+// runList runs items in order and stops at the first that blocks or fails.
+func (r *hookEventRun) runList(items []matchedLifecycleHook, forceSandbox bool) (*agent.HookDecision, error) {
+	for _, item := range items {
+		blocked, err := r.runHook(item, forceSandbox)
+		if err != nil || blocked != nil {
+			return blocked, err
+		}
+	}
+	return nil, nil
+}
+
+// runHook builds one hook's payload from the input the hooks before it
+// produced, runs the hook and collects what it decided; a hook that blocks
+// hands back the decision that ends the event.
+func (r *hookEventRun) runHook(item matchedLifecycleHook, forceSandbox bool) (*agent.HookDecision, error) {
+	if item.regexErr != nil {
+		return r.invalidMatcher(item), nil
+	}
+	stdinBytes, err := encodeHookPayload(r.buildPayload(r.input))
+	if err != nil {
+		return nil, err
+	}
+	stepDec, err := r.h.executeLifecycleHook(r.hookCtx, r.ev, item.hook, item.label, stdinBytes, r.canBlock, forceSandbox)
+	if err != nil {
+		return nil, err
+	}
+	if stepDec.Blocked {
+		return &stepDec, nil
+	}
+	r.collect(stepDec)
+	return nil, nil
+}
+
+// invalidMatcher warns about a hook whose matcher does not compile, and on
+// PreToolUse refuses the call rather than let a broken guard pass it.
+func (r *hookEventRun) invalidMatcher(item matchedLifecycleHook) *agent.HookDecision {
+	msg := fmt.Sprintf("hook %s (%s) has invalid matcher %q: %v", item.label, r.ev, item.hook.Matcher, item.regexErr)
+	r.h.emitWarning(msg)
+	if r.ev != config.HookPreToolUse {
+		return nil
+	}
+	return &agent.HookDecision{
+		Blocked: true,
+		Summary: ui.ClipOneLine(msg, 200),
+		Reason:  formatUntrustedHookOutput(string(r.ev), item.label, msg),
+	}
+}
+
+// collect folds what a hook allowed into the input the next hook sees and the
+// decision the event returns.
+func (r *hookEventRun) collect(dec agent.HookDecision) {
+	if len(dec.UpdatedInput) > 0 {
+		r.input = dec.UpdatedInput
+		r.inputSet = true
+	}
+	if dec.ForceAsk != "" {
+		r.forceAsk = append(r.forceAsk, dec.ForceAsk)
+	}
+	if dec.Context != "" {
+		r.contexts = append(r.contexts, dec.Context)
+	}
+}
+
+// decision is what the hooks of the event together decided.
+func (r *hookEventRun) decision() agent.HookDecision {
 	var out agent.HookDecision
-	if hasUpdatedInput {
-		out.UpdatedInput = curInput
+	if r.inputSet {
+		out.UpdatedInput = r.input
 	}
-	if len(forceAskReasons) > 0 {
-		out.ForceAsk = strings.Join(forceAskReasons, "; ")
+	if len(r.forceAsk) > 0 {
+		out.ForceAsk = strings.Join(r.forceAsk, "; ")
 	}
-	if len(contexts) > 0 {
-		out.Context = strings.Join(contexts, "\n\n")
+	if len(r.contexts) > 0 {
+		out.Context = strings.Join(r.contexts, "\n\n")
 	}
-	return out, nil
+	return out
 }
 
 type matchedLifecycleHook struct {

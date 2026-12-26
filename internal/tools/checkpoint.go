@@ -379,39 +379,93 @@ func (s *CheckpointStore) recordPost(relPath, state, movedFrom string) {
 	_ = saveTurnManifest(turnRoot, tm)
 }
 
-func (s *CheckpointStore) ensureSessionBudgetLocked(sessRoot *os.Root, currentTurn int, needBytes int64) (bool, []int) {
-	turns := listTurnNumbersInRoot(sessRoot)
-	type turnUsage struct {
-		turn  int
-		bytes int64
+// turnUsage is how many snapshot bytes one turn holds under a session.
+type turnUsage struct {
+	turn  int
+	bytes int64
+}
+
+func (e checkpointEntry) hasSnapshotBlob() bool {
+	return e.PreState == CheckpointPrePresent && e.BlobFile != ""
+}
+
+// snapshotBlobBytes is the size of e's snapshot blob: the file's when it is a
+// regular file on disk, else the size recorded in the manifest.
+func snapshotBlobBytes(tRoot *os.Root, e checkpointEntry) int64 {
+	if linfo, err := tRoot.Lstat(e.BlobFile); err == nil && linfo.Mode().IsRegular() {
+		return linfo.Size()
 	}
+	return max(0, e.PreSize)
+}
+
+func turnSnapshotBytes(sessRoot *os.Root, turn int) int64 {
+	tRoot, err := openCheckpointChildRoot(sessRoot, strconv.Itoa(turn), false)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = tRoot.Close() }()
+	tm, err := loadTurnManifest(tRoot, turn)
+	if err != nil {
+		return 0
+	}
+	var total int64
+	for _, e := range tm.Entries {
+		if e.hasSnapshotBlob() {
+			total += snapshotBlobBytes(tRoot, e)
+		}
+	}
+	return total
+}
+
+// sessionTurnUsage lists the turns before currentTurn that hold snapshot bytes,
+// oldest first, and the bytes the session holds in all its turns.
+func sessionTurnUsage(sessRoot *os.Root, currentTurn int) ([]turnUsage, int64) {
 	var usages []turnUsage
 	var total int64
-	for _, t := range turns {
-		tRoot, err := openCheckpointChildRoot(sessRoot, strconv.Itoa(t), false)
-		if err != nil {
-			continue
-		}
-		tm, err := loadTurnManifest(tRoot, t)
-		var tBytes int64
-		if err == nil {
-			for _, e := range tm.Entries {
-				if e.PreState == CheckpointPrePresent && e.BlobFile != "" {
-					if linfo, lErr := tRoot.Lstat(e.BlobFile); lErr == nil && linfo.Mode().IsRegular() {
-						tBytes += linfo.Size()
-					} else {
-						tBytes += max(0, e.PreSize)
-					}
-				}
-			}
-		}
-		_ = tRoot.Close()
+	for _, t := range listTurnNumbersInRoot(sessRoot) {
+		tBytes := turnSnapshotBytes(sessRoot, t)
 		total += tBytes
 		if t < currentTurn && tBytes > 0 {
 			usages = append(usages, turnUsage{turn: t, bytes: tBytes})
 		}
 	}
+	return usages, total
+}
 
+// evictTurnSnapshots removes every snapshot blob turn holds and marks its
+// entries evicted in the manifest, reporting the bytes it freed. It reports
+// false when the turn held no blob or its manifest could not be saved.
+func evictTurnSnapshots(sessRoot *os.Root, turn int) (int64, bool) {
+	tRoot, err := openCheckpointChildRoot(sessRoot, strconv.Itoa(turn), false)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = tRoot.Close() }()
+	tm, err := loadTurnManifest(tRoot, turn)
+	if err != nil {
+		return 0, false
+	}
+	var freed int64
+	evicted := false
+	for i := range tm.Entries {
+		e := &tm.Entries[i]
+		if !e.hasSnapshotBlob() {
+			continue
+		}
+		freed += snapshotBlobBytes(tRoot, *e)
+		_ = tRoot.Remove(e.BlobFile)
+		e.BlobFile = ""
+		e.PreState = CheckpointPreEvicted
+		evicted = true
+	}
+	if !evicted || saveTurnManifest(tRoot, tm) != nil {
+		return 0, false
+	}
+	return freed, true
+}
+
+func (s *CheckpointStore) ensureSessionBudgetLocked(sessRoot *os.Root, currentTurn int, needBytes int64) (bool, []int) {
+	usages, total := sessionTurnUsage(sessRoot, currentTurn)
 	if total+needBytes <= s.maxSessionBytes {
 		return true, nil
 	}
@@ -421,40 +475,12 @@ func (s *CheckpointStore) ensureSessionBudgetLocked(sessRoot *os.Root, currentTu
 		if total+needBytes <= s.maxSessionBytes {
 			break
 		}
-		tRoot, err := openCheckpointChildRoot(sessRoot, strconv.Itoa(u.turn), false)
-		if err != nil {
+		freed, ok := evictTurnSnapshots(sessRoot, u.turn)
+		if !ok {
 			continue
 		}
-		tm, err := loadTurnManifest(tRoot, u.turn)
-		if err != nil {
-			_ = tRoot.Close()
-			continue
-		}
-		changed := false
-		var freed int64
-		for i := range tm.Entries {
-			e := &tm.Entries[i]
-			if e.PreState == CheckpointPrePresent && e.BlobFile != "" {
-				var sz int64
-				if linfo, lErr := tRoot.Lstat(e.BlobFile); lErr == nil && linfo.Mode().IsRegular() {
-					sz = linfo.Size()
-				} else {
-					sz = max(0, e.PreSize)
-				}
-				_ = tRoot.Remove(e.BlobFile)
-				e.BlobFile = ""
-				e.PreState = CheckpointPreEvicted
-				freed += sz
-				changed = true
-			}
-		}
-		if changed {
-			if sErr := saveTurnManifest(tRoot, tm); sErr == nil {
-				total = max(0, total-freed)
-				evicted = append(evicted, u.turn)
-			}
-		}
-		_ = tRoot.Close()
+		total = max(0, total-freed)
+		evicted = append(evicted, u.turn)
 	}
 
 	return total+needBytes <= s.maxSessionBytes, evicted
