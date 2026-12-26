@@ -34,6 +34,10 @@ type recordingApprover struct {
 	allowTrust   bool
 	allowStart   bool
 	allowEval    bool
+	trustErr     error  // returned instead of an answer, when set
+	startErr     error  // returned instead of an answer, when set
+	evalErr      error  // returned instead of an answer, when set
+	evalFeedback string // the note the user typed with a refusal
 	trustPrompts []ui.DebugTrustPrompt
 	startPrompts []ui.DebugStartPrompt
 	evalPrompts  []ui.DebugEvalPrompt
@@ -58,21 +62,21 @@ func (a *recordingApprover) ApproveDebug(_ context.Context, req ui.DebugTrustPro
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.trustPrompts = append(a.trustPrompts, req)
-	return a.allowTrust, nil
+	return a.allowTrust, a.trustErr
 }
 
 func (a *recordingApprover) ApproveDebugStart(_ context.Context, req ui.DebugStartPrompt) (ui.ApprovalResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.startPrompts = append(a.startPrompts, req)
-	return ui.ApprovalResult{Approved: a.allowStart, Choice: choiceFor(a.allowStart)}, nil
+	return ui.ApprovalResult{Approved: a.allowStart, Choice: choiceFor(a.allowStart)}, a.startErr
 }
 
 func (a *recordingApprover) ApproveDebugEval(_ context.Context, req ui.DebugEvalPrompt) (ui.ApprovalResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.evalPrompts = append(a.evalPrompts, req)
-	return ui.ApprovalResult{Approved: a.allowEval, Choice: choiceFor(a.allowEval)}, nil
+	return ui.ApprovalResult{Approved: a.allowEval, Choice: choiceFor(a.allowEval), Feedback: a.evalFeedback}, a.evalErr
 }
 
 func choiceFor(ok bool) ui.Choice {
@@ -83,20 +87,21 @@ func choiceFor(ok bool) ui.Choice {
 }
 
 type dapEnv struct {
-	base      string
-	repoDir   string
-	safeBin   string
-	dlvPath   string
-	ws        config.WorkspacePaths
-	wsRoot    *os.Root
-	auth      *agent.Authorizer
-	approver  *recordingApprover
-	spawned   atomic.Int32
-	evalCalls atomic.Int32
-	lastBin   atomic.Value
-	handler   func(cmd string, args json.RawMessage, srv *fakeDAPPeer)
-	inspect   func(pid int) (procgroup.ProcessInfo, error)
-	trustRoot string
+	base       string
+	repoDir    string
+	safeBin    string
+	dlvPath    string
+	ws         config.WorkspacePaths
+	wsRoot     *os.Root
+	auth       *agent.Authorizer
+	approver   *recordingApprover
+	spawned    atomic.Int32
+	evalCalls  atomic.Int32
+	lastBin    atomic.Value
+	handler    func(cmd string, args json.RawMessage, srv *fakeDAPPeer)
+	inspect    func(pid int) (procgroup.ProcessInfo, error)
+	onApproval func(ctx context.Context, message string)
+	trustRoot  string
 }
 
 func newDAPEnv(t *testing.T, mode agent.Mode, sandboxAvail bool) *dapEnv {
@@ -167,40 +172,54 @@ func (e *dapEnv) newManager(t *testing.T, searchPath string) *dap.Manager {
 	if searchPath == "" {
 		searchPath = e.safeBin
 	}
-	mgr, err := dap.NewManager(dap.ManagerOptions{
-		Config:        config.DefaultConfig(),
-		Workspace:     e.ws,
-		WorkspaceRoot: e.wsRoot,
-		Authorizer:    e.auth,
-		Approver:      e.approver,
-		SearchPath:    searchPath,
-		CallWait:      400 * time.Millisecond,
-		LaunchWait:    800 * time.Millisecond,
-		Inspect:       e.inspect,
-		MainWorktree:  e.trustRoot,
-		Starter: func(_ context.Context, _ context.Context, adapter dap.ResolvedAdapter, _ config.WorkspacePaths, _ []string) (io.ReadWriteCloser, error) {
-			e.spawned.Add(1)
-			e.lastBin.Store(adapter.BinaryPath)
-			clientConn, serverConn := net.Pipe()
-			peer := &fakeDAPPeer{conn: serverConn, reader: bufio.NewReader(serverConn)}
-			go peer.serve(func(cmd string, args json.RawMessage) {
-				if cmd == "evaluate" {
-					e.evalCalls.Add(1)
-				}
-				if e.handler != nil {
-					e.handler(cmd, args, peer)
-					return
-				}
-				peer.defaultHandle(cmd)
-			})
-			return clientConn, nil
-		},
-	})
+	return e.managerWith(t, func(opts *dap.ManagerOptions) { opts.SearchPath = searchPath })
+}
+
+// managerWith builds a manager from the environment with opts changed.
+func (e *dapEnv) managerWith(t *testing.T, change func(*dap.ManagerOptions)) *dap.Manager {
+	t.Helper()
+	opts := dap.ManagerOptions{
+		Config:           config.DefaultConfig(),
+		Workspace:        e.ws,
+		WorkspaceRoot:    e.wsRoot,
+		Authorizer:       e.auth,
+		Approver:         e.approver,
+		SearchPath:       e.safeBin,
+		CallWait:         400 * time.Millisecond,
+		LaunchWait:       800 * time.Millisecond,
+		Inspect:          e.inspect,
+		OnApprovalNeeded: e.onApproval,
+		MainWorktree:     e.trustRoot,
+		Starter:          e.starter(),
+	}
+	change(&opts)
+	mgr, err := dap.NewManager(opts)
 	if err != nil {
 		t.Fatalf("NewManager: %v", err)
 	}
 	t.Cleanup(func() { _ = mgr.Close() })
 	return mgr
+}
+
+// starter fakes the adapter process: a pipe the test's handler serves.
+func (e *dapEnv) starter() dap.Starter {
+	return func(_ context.Context, _ context.Context, adapter dap.ResolvedAdapter, _ config.WorkspacePaths, _ []string) (io.ReadWriteCloser, error) {
+		e.spawned.Add(1)
+		e.lastBin.Store(adapter.BinaryPath)
+		clientConn, serverConn := net.Pipe()
+		peer := &fakeDAPPeer{conn: serverConn, reader: bufio.NewReader(serverConn)}
+		go peer.serve(func(cmd string, args json.RawMessage) {
+			if cmd == "evaluate" {
+				e.evalCalls.Add(1)
+			}
+			if e.handler != nil {
+				e.handler(cmd, args, peer)
+				return
+			}
+			peer.defaultHandle(cmd)
+		})
+		return clientConn, nil
+	}
 }
 
 type fakeDAPPeer struct {
@@ -235,6 +254,18 @@ func (p *fakeDAPPeer) replyOK(reqSeq int64, cmd string, body any) {
 		"command":     cmd,
 		"success":     true,
 		"body":        body,
+	})
+}
+
+// replyFail answers a request with success=false, as an adapter refuses one.
+func (p *fakeDAPPeer) replyFail(reqSeq int64, cmd, message string) {
+	p.sendJSON(map[string]any{
+		"seq":         p.seq.Add(1),
+		"type":        "response",
+		"request_seq": reqSeq,
+		"command":     cmd,
+		"success":     false,
+		"message":     message,
 	})
 }
 
