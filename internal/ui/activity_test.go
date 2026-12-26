@@ -535,8 +535,42 @@ func TestCtrlOExpandsRunningSubagentsAndPrintsTheLastOnes(t *testing.T) {
 			t.Errorf("details miss %q:\n%s", want, got)
 		}
 	}
-	if a.detailsText() == "" {
-		t.Error("the classic prompt's details are empty")
+	// Pressed again it has nothing new to print, until the next turn.
+	before := scrollback(&out)
+	for range 5 {
+		if note := a.toggleDetails(); note == "" {
+			t.Error("ctrl+o again did not say that nothing is new")
+		}
+	}
+	if after := scrollback(&out); after != before {
+		t.Errorf("ctrl+o again printed more:\n%s", strings.TrimPrefix(after, before))
+	}
+	a.Finish()
+	if text, note := a.detailsText(); text == "" || note != "" {
+		t.Errorf("after the next turn the details are %q, %q", text, note)
+	}
+}
+
+// TestKeysWithNothingToShowLeaveNothingBehind: ctrl+o and ctrl+t pressed again
+// and again with nothing to show print no line, and say so under the box.
+func TestKeysWithNothingToShowLeaveNothingBehind(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ keys, note string }{
+		"ctrl+o": {strings.Repeat("\x0f", 8), "no thinking and no sub-agent in this session yet"},
+		"ctrl+t": {strings.Repeat("\x14", 8), "no todos in this session"},
+	} {
+		var term lockedBuffer
+		ed := NewEditor(EditorOptions{In: strings.NewReader(tc.keys + "hi\r"), Out: &term, Styles: NewStyles(true), Terminal: screenTTY{80, 24}})
+		NewPrompter(PrompterOptions{Editor: ed, Activity: NewActivity(NewRenderer(&term, NewStyles(true)), false, func() int { return 80 })})
+		if line, err := ed.ReadLine(t.Context(), "> "); err != nil || line != "hi" {
+			t.Fatalf("%s: ReadLine = (%q, %v)", name, line, err)
+		}
+		if !strings.Contains(term.String(), tc.note) {
+			t.Errorf("%s: the note never showed", name)
+		}
+		if left := replayTerminal(term.String()); left[0] != "> hi" || strings.Contains(strings.Join(left, "\n"), tc.note) {
+			t.Errorf("%s: this is left on the screen:\n%s", name, strings.Join(left, "\n"))
+		}
 	}
 }
 

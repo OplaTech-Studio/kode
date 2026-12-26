@@ -73,6 +73,7 @@ type Activity struct {
 	// thoughts, what the model thought last, and turn. The input box shows them, and
 	// it must not wait for mu, which a dialog holds. It is taken after mu.
 	runsMu   sync.Mutex
+	printed  string // what ctrl+o or ctrl+t printed last in this turn
 	runs     []*subRun
 	thoughts []string
 	turn     turnNote
@@ -397,6 +398,9 @@ func (a *Activity) Address(hint, address string) {
 func (a *Activity) Finish() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.runsMu.Lock()
+	a.printed = ""
+	a.runsMu.Unlock()
 	a.clearLocked()
 	keys := make([]stepKey, 0, len(a.steps))
 	for k := range a.steps {
@@ -531,14 +535,14 @@ func (a *Activity) SetDebugPause(st DebugPauseState) {
 	a.drawLocked()
 }
 
-func (a *Activity) todosText() string {
+func (a *Activity) todosText() (text, note string) {
 	a.mu.Lock()
 	items := slices.Clone(a.todos)
 	a.mu.Unlock()
 	if len(items) == 0 {
-		return a.r.styles.Dim("  no todos in this session") + "\n"
+		return "", noTodosNote
 	}
-	return FormatTodoList(items, a.r.styles, a.r.cols()-1)
+	return a.printOnce(FormatTodoList(items, a.r.styles, a.r.cols()-1))
 }
 
 // hold takes the output lock and clears the status zone; the returned func

@@ -202,37 +202,57 @@ func (a *Activity) subEntry(run *subRun, expanded bool) string {
 
 // detailsText is what ctrl+o prints when no sub-agent runs: what the model
 // thought last, and every call and the answer of the sub-agents that ended last.
-func (a *Activity) detailsText() string {
+// With nothing new to print there is a note in its place.
+func (a *Activity) detailsText() (text, note string) {
 	runs := a.endedRuns()
 	a.runsMu.Lock()
 	thoughts := slices.Clone(a.thoughts)
 	a.runsMu.Unlock()
 	if len(runs)+len(thoughts) == 0 {
-		return a.r.styles.Dim("  no thinking and no sub-agent in this session yet") + "\n"
+		return "", "no thinking and no sub-agent in this session yet"
 	}
 	var b strings.Builder
 	b.WriteString(a.thoughtText(thoughts))
 	for _, run := range runs {
 		b.WriteString(a.subEntry(run, true))
 	}
-	return b.String()
+	return a.printOnce(b.String())
+}
+
+// printOnce is text, or a note when the key that asks for it was pressed again
+// and it is what was printed last in this turn.
+func (a *Activity) printOnce(text string) (print, note string) {
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	if a.printed == text {
+		return "", "nothing new since it was shown above"
+	}
+	a.printed = text
+	return text, ""
 }
 
 // toggleDetails answers ctrl+o where kode owns the output (fullscreen, or
 // during a turn): with sub-agents running it switches their blocks between
 // their latest tool calls and all of them; otherwise it prints the details of
-// the sub-agents that ended last. It takes the output lock, so callers that
-// hold the input run it on a goroutine of its own.
-func (a *Activity) toggleDetails() {
+// the sub-agents that ended last, or returns a note when there are none to
+// print. It takes the output lock, so callers that hold the input run it on a
+// goroutine of its own.
+func (a *Activity) toggleDetails() (note string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.clearLocked()
 	if len(a.live) > 0 {
+		a.clearLocked()
 		a.expanded = !a.expanded
 		a.drawLocked()
-		return
+		return ""
 	}
+	text, note := a.detailsText()
+	if note != "" {
+		return note
+	}
+	a.clearLocked()
 	markBlock(a.r.statusOut(), false)
-	_, _ = io.WriteString(a.r.out, a.detailsText())
+	_, _ = io.WriteString(a.r.out, text)
 	a.drawLocked()
+	return ""
 }

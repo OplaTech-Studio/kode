@@ -365,6 +365,9 @@ func (s *Screen) SetTurnRunning(running bool) {
 	}
 }
 
+// noTodosNote is what ctrl+t says without a checklist.
+const noTodosNote = "no todos in this session"
+
 // ToggleTodos toggles the pinned checklist visibility (ctrl+t).
 func (s *Screen) ToggleTodos() {
 	if s == nil {
@@ -377,7 +380,7 @@ func (s *Screen) ToggleTodos() {
 	}
 	if len(s.todos) == 0 {
 		s.mu.Unlock()
-		s.showToast("no todos in this session")
+		s.showToast(noTodosNote)
 		return
 	}
 	if s.turnRunning {
@@ -1115,6 +1118,8 @@ func (f *screenFrame) writeRow(out *bytes.Buffer, i int) {
 func (f *screenFrame) drawRow(i int) int {
 	s := f.s
 	switch {
+	case i == s.rows-1 && s.toast != "": // over the footer of the input box
+		f.row.WriteString("  " + s.styles.Dim(s.toast))
 	case i == f.pillRow:
 		c0, c1 := appendPill(&f.row, pillLabel(s.newBlocks), s.cols, s.styles.NoColor())
 		s.pill = pillRect{shown: true, row: i, c0: c0, c1: c1}
@@ -1125,8 +1130,6 @@ func (f *screenFrame) drawRow(i int) int {
 		if r := i - f.todoTop; r < len(f.todoLines) {
 			f.row.WriteString(f.todoLines[r])
 		}
-	case i == s.rows-1 && s.toast != "":
-		f.row.WriteString("  " + s.styles.Dim(s.toast))
 	case i >= f.liveRow && i < f.liveRow+f.g.l:
 		return s.vt.renderRow(&f.row, f.liveTop+i-f.liveRow, s.cols)
 	case i < f.g.v && f.top+i < f.g.c:

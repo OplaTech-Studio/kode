@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"io"
 	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
 )
 
 // showSubagentDetailsLocked answers ctrl+o. In fullscreen, or while a turn
@@ -16,10 +18,41 @@ func (s *editSession) showSubagentDetailsLocked() {
 		return
 	}
 	if s.background || s.editor.screen.Active() {
-		go a.toggleDetails()
+		go func() {
+			defer crash.Recover()
+			if note := a.toggleDetails(); note != "" {
+				s.editor.tell(note)
+			}
+		}()
 		return
 	}
-	s.printAboveLocked(a.detailsText())
+	s.printOrTellLocked(a.detailsText())
+}
+
+// printOrTellLocked prints text above the box, or shows note under it until the
+// next key. A note leaves nothing behind however often its key is pressed.
+func (s *editSession) printOrTellLocked(text, note string) {
+	if note != "" {
+		s.notice = note
+		s.redrawLocked(true)
+		return
+	}
+	s.printAboveLocked(text)
+}
+
+// tell shows a note that goes away: on the bottom row in fullscreen, else under
+// the box.
+func (e *Editor) tell(note string) {
+	if e.screen.Active() {
+		e.screen.showToast(note)
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active != nil {
+		e.active.notice = note
+		e.redrawActiveLocked()
+	}
 }
 
 // printAboveLocked puts text and a blank line where the classic input box is,
@@ -68,5 +101,5 @@ func (s *editSession) toggleTodosLocked() {
 	if a == nil || s.background {
 		return
 	}
-	s.printAboveLocked(a.todosText())
+	s.printOrTellLocked(a.todosText())
 }

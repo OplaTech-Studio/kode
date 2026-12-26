@@ -30,7 +30,7 @@ func TestAThoughtIsOneLineWithOneBlankLineAfterIt(t *testing.T) {
 		if got := out.String(); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
-		if got := a.detailsText(); !strings.Contains(got, "  first this,\n  then ") || strings.Contains(got, "\x1b[31m") {
+		if got, _ := a.detailsText(); !strings.Contains(got, "  first this,\n  then ") || strings.Contains(got, "\x1b[31m") {
 			t.Errorf("%s: ctrl+o shows %q", name, got)
 		}
 	}

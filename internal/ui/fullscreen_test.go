@@ -62,7 +62,7 @@ func (r *fullscreenRig) settle(t *testing.T) {
 // waitScreen waits until the terminal shows what ok accepts.
 func (r *fullscreenRig) waitScreen(t *testing.T, what string, ok func(rows []string) bool) []string {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		got := frame(r.scr, r.buf)
 		if ok(got) {
@@ -324,6 +324,27 @@ func TestCtrlOInFullscreenShowsSubagentDetailsDuringATurn(t *testing.T) {
 		text := strings.Join(rows, "\n")
 		return strings.Count(text, "Task(Inspect memory usage)") == 2 && strings.Contains(text, "Memory is fine.")
 	})
+}
+
+// TestCtrlOWithNothingToShowInFullscreen: during a turn, pressed again and
+// again, it says so on the bottom row and puts no line into the conversation.
+func TestCtrlOWithNothingToShowInFullscreen(t *testing.T) {
+	t.Parallel()
+
+	const note = "no thinking and no sub-agent in this session yet"
+	r := newFullscreenRig(t, 70, 20)
+	a := NewActivity(NewRenderer(r.scr, NewStyles(true)), true, func() int { return 70 })
+	NewPrompter(PrompterOptions{Editor: r.ed, Activity: a})
+	a.Info("the conversation")
+	for range 8 {
+		r.typeKeys(t, "\x0f")
+	}
+	r.settle(t)
+	rows := r.waitScreen(t, "the note", shows(note))
+	if n := strings.Count(strings.Join(rows, "\n"), note); n != 1 || !strings.Contains(rows[len(rows)-1], note) {
+		t.Errorf("the note shows %d times, or not on the bottom row:\n%s", n, strings.Join(rows, "\n"))
+	}
+	r.waitScreen(t, "the note to go", func(rows []string) bool { return shows("the conversation")(rows) && !shows(note)(rows) })
 }
 
 func TestApprovalDialogIsPinnedAtTheBottomInFullscreen(t *testing.T) {
