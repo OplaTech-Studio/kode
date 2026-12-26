@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -64,12 +65,22 @@ func suggestedText(resp llm.ChatResponse) (string, error) {
 	case strings.EqualFold(strings.Trim(text, ".*"), noSuggestion):
 		return "", nil
 	case resp.FinishReason == "length", resp.FinishReason == "content_filter", len(resp.Message.ToolCalls) > 0,
-		text == "", strings.HasPrefix(text, "!"), strings.HasPrefix(text, "/"),
+		text == "", strings.HasPrefix(text, "!"), strings.HasPrefix(text, "/"), saysTheQuestion(text),
 		utf8.RuneCountInString(text) > maxSuggestRunes,
 		strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }):
 		return "", errNoSuggestion
 	}
 	return text, nil
+}
+
+// saysTheQuestion reports whether text only says suggestPrompt again, as a model
+// did with "Predict what the user will ask next.".
+func saysTheQuestion(text string) bool {
+	words := func(s string) []string {
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) })
+	}
+	asked, said := words(suggestPrompt), words(text)
+	return len(said) > 3 && !slices.ContainsFunc(said, func(w string) bool { return !slices.Contains(asked, w) })
 }
 
 // unquote takes off quotes around the whole text, not ones that belong to it.

@@ -64,6 +64,8 @@ func TestSuggestPromptOffersOnlyPlainMessages(t *testing.T) {
 		{"a command of kode", "/permissions allow rm", "stop", "", true},
 		{"two lines", "run it\n!ls", "stop", "", true},
 		{"hidden characters", "run it\u202e", "stop", "", true},
+		{"the question again", "Predict what the user will ask next.", "stop", "", true},
+		{"yes, and more", "yes, name the next step", "stop", "yes, name the next step", false},
 		{"an essay", strings.Repeat("and then ", 20), "stop", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
