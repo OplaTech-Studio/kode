@@ -93,19 +93,22 @@ func (c *pathChecker) entersFirst(prog *syntax.File) bool {
 	if c == nil || c.searched || len(prog.Stmts) == 0 {
 		return false
 	}
-	st := prog.Stmts[0]
+	st, after := prog.Stmts[0], syntax.AndStmt // after is the operator that follows st
 	for {
-		if st.Negated || st.Background || st.Coprocess || st.Disown || len(st.Redirs) > 0 {
+		if st.Negated || st.Background || st.Coprocess || st.Disown || !safeRedirs(st) {
 			return false
 		}
 		and, ok := st.Cmd.(*syntax.BinaryCmd)
 		if !ok {
 			break
 		}
-		if and.Op != syntax.AndStmt {
+		if after = and.Op; after != syntax.AndStmt && after != syntax.OrStmt {
 			return false
 		}
 		st = and.X
+	}
+	if after != syntax.AndStmt {
+		return false
 	}
 	call, ok := st.Cmd.(*syntax.CallExpr)
 	if !ok || len(call.Assigns) > 0 {

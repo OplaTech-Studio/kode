@@ -237,6 +237,7 @@ func TestAPathAfterTheFirstCdIsSeenFromThere(t *testing.T) {
 	runShellCases(t, f, allow(
 		"cd sub && cat ../a.txt",
 		"cd sub && go run . ../a.txt; echo done; go run . ../a.txt",
+		"cd sub 2>/dev/null && go run . ../a.txt || true",
 		"cd sub\ngo run . ../a.txt > ../new.txt",
 		"cd sub/deep && for f in a b; do go run . ../../$f.txt; done",
 	))
@@ -248,6 +249,9 @@ func TestAPathAfterTheFirstCdIsSeenFromThere(t *testing.T) {
 		"cd sub & go run . ../outside/private.txt",
 		"cd sub | go run . ../outside/private.txt",
 		"cd sub || go run . ../outside/private.txt",
+		"cd sub > missing/x; go run . ../outside/private.txt",
+		"cd missing 2>/dev/null; go run . ../outside/private.txt",
+		"cd missing && ls || go run . ../outside/private.txt",
 		"cd missing; go run . ../outside/private.txt",
 		"cd locked; go run . ../outside/private.txt",
 		"cd sub && cd .. && go run . ../outside/private.txt",
