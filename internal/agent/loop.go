@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1199,113 +1198,12 @@ func (l *Loop) executeToolBatch(
 	subagentsLeft *int,
 	hooks TurnHooks,
 ) ([]llm.Message, batchContinuation, error) {
-	n := len(calls)
-	results := make([]llm.Message, n)
-	risks := make([]ToolRisk, n)
-	events := make([]ToolEvent, n)
-	answered := make([]bool, n) // answered without running: bad arguments or over a cap
-
-	answer := func(i int, res ToolResult) {
-		answered[i] = true
-		results[i] = toolMessage(calls[i].ID, res)
-		if hooks.OnToolStart != nil {
-			hooks.OnToolStart(events[i])
-		}
-		if hooks.OnToolDone != nil {
-			hooks.OnToolDone(events[i], res)
-		}
+	b := l.screenBatch(step, calls, subagentsLeft, hooks)
+	cont, err := l.runBatch(ctx, b)
+	if err != nil {
+		b.fillInterrupted()
 	}
-	interrupted := func(err error) ([]llm.Message, batchContinuation, error) {
-		for k := range results {
-			if results[k].Role == "" {
-				results[k] = toolMessage(calls[k].ID, ToolResult{Content: interruptedToolResult, IsError: true})
-			}
-		}
-		return results, batchContinue, err
-	}
-	skipFrom := func(from int) {
-		for k := from; k < n; k++ {
-			results[k] = toolMessage(calls[k].ID, ToolResult{Content: skippedAfterRejection, IsError: true})
-		}
-	}
-
-	stepSubagents := 0
-	for i, tc := range calls {
-		r, sum := l.executor.Risk(tc.Name, json.RawMessage(tc.Arguments))
-		risks[i] = r
-		events[i] = ToolEvent{
-			AgentName: l.agentName, ToolName: tc.Name, Summary: sum, CallID: tc.ID, Arguments: tc.Arguments,
-			Step: step, Index: i, Count: n,
-		}
-		switch {
-		case !llm.ValidToolArguments(tc.Arguments):
-			answer(i, InvalidToolArguments(tc.Name, errTruncatedArguments))
-		case isSubagentCall(tc.Name, r):
-			if stepSubagents >= maxSubagentCallsPerStep || *subagentsLeft <= 0 {
-				answer(i, ToolResult{
-					Content: fmt.Sprintf("%s was not run: sub-agent calls are capped at %d per step and %d per turn; "+
-						"do the remaining work directly or in fewer calls", tc.Name, maxSubagentCallsPerStep, maxSubagentCallsPerTurn),
-					IsError: true,
-				})
-				continue
-			}
-			stepSubagents++
-			*subagentsLeft--
-		}
-	}
-
-	i := 0
-	for i < n {
-		if answered[i] {
-			i++
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return interrupted(err)
-		}
-
-		risk := risks[i]
-		if risk == ToolRiskReadOnly || risk == ToolRiskSubagent {
-			j := i + 1
-			for j < n && risks[j] == risk && !answered[j] {
-				j++
-			}
-			limit := min(maxParallelReadOnlyCalls, max(2, runtime.GOMAXPROCS(0)*2))
-			if risk == ToolRiskSubagent {
-				limit = maxParallelSubagentCalls
-			}
-			rejected, stop, err := l.runParallelSlice(ctx, parallelSlice{calls: calls, events: events, results: results, start: i, end: j}, limit, hooks)
-			if err != nil {
-				return interrupted(err)
-			}
-			if rejected {
-				skipFrom(j)
-				if stop {
-					return results, batchStopWithoutFeedback, nil
-				}
-				return results, batchContinue, nil
-			}
-			i = j
-			continue
-		}
-
-		// Sequential execution for direct file edits and shell commands.
-		res, err := l.runTool(ctx, calls[i], events[i], hooks)
-		if err != nil {
-			return interrupted(err)
-		}
-		results[i] = toolMessage(calls[i].ID, res)
-		if res.UserRejected {
-			skipFrom(i + 1)
-			if strings.TrimSpace(res.Feedback) == "" {
-				return results, batchStopWithoutFeedback, nil
-			}
-			return results, batchContinue, nil
-		}
-		i++
-	}
-
-	return results, batchContinue, nil
+	return b.results, cont, err
 }
 
 // runTool executes one call between its progress hooks. A panic in the tool
