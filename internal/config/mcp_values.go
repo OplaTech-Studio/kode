@@ -40,6 +40,10 @@ func (s MCPServerConfig) mapTexts(f func(text string, credential bool) string) M
 
 const authorizationHeader = "Authorization"
 
+// connectionHeaders are written by the HTTP client from the URL and the body, whatever
+// a request holds.
+var connectionHeaders = []string{"Host", "Content-Length", "Transfer-Encoding", "Trailer", "Connection"}
+
 func looksLikeSecretHeader(name, value string) bool {
 	return strings.EqualFold(name, authorizationHeader) || looksLikeSecretEnv(strings.ReplaceAll(name, "-", "_"), value)
 }
@@ -166,8 +170,11 @@ func validateMCPValues(field string, srv MCPServerConfig, isProject bool, forbid
 		}
 	}
 	for name := range srv.Headers {
-		if strings.EqualFold(name, "Cookie") {
+		switch {
+		case strings.EqualFold(name, "Cookie"):
 			errs = append(errs, fmt.Errorf("%s.headers: kode sends no cookies", field))
+		case slices.ContainsFunc(connectionHeaders, func(h string) bool { return strings.EqualFold(h, name) }):
+			errs = append(errs, fmt.Errorf("%s.headers: %s belongs to the connection and cannot be set", field, name))
 		}
 	}
 	if srv.SendsAuthorization() && (srv.APIKeyEnv != "" || srv.OAuth != (MCPOAuthConfig{})) {

@@ -67,6 +67,7 @@ mcp:
 		{"headers for stdio", `{"mcpServers":{"x":{"command":"a","headers":{"A":"b"}}}}`, "only valid for HTTP"},
 		{"loader variable in env", `{"mcpServers":{"x":{"command":"a","env":{"DYLD_INSERT_LIBRARIES":"b"}}}}`, "dynamic linker"},
 		{"two sign-ins", `{"mcpServers":{"x":{"url":"https://a.example.com","api_key_env":"K","headers":{"authorization":"b"}}}}`, "never two"},
+		{"another host", `{"mcpServers":{"x":{"url":"https://a.example.com","headers":{"host":"b.example.com"}}}}`, "belongs to the connection"},
 		{"cookies", `{"mcpServers":{"x":{"url":"https://a.example.com","headers":{"cookie":"b"}}}}`, "no cookies"},
 		{"kode api key in a header", `{"mcpServers":{"x":{"url":"https://a.example.com","headers":{"X-Key":"${KODE_API_KEY}"}}}}`, "credential"},
 		{"kode api key with a default", `{"mcpServers":{"x":{"command":"a","args":["${kode_api_key:-}"]}}}`, "credential"},
