@@ -98,6 +98,12 @@ type FailoverRouter interface {
 	FailOver(failed config.ModelSpec, err error, images bool) bool
 }
 
+// isTier reports whether router has the main model take over from spec.
+func isTier(router any, spec config.ModelSpec) bool {
+	tr, ok := router.(interface{ IsTier(config.ModelSpec) bool })
+	return ok && tr.IsTier(spec)
+}
+
 // failedOver reports whether to ask again: router replaced the model that
 // failed with err, and resolve gives the new one.
 func failedOver(router any, resolve func() (llm.Client, config.ModelSpec, error), failed config.ModelSpec, err error, images bool) bool {
@@ -580,6 +586,7 @@ func (l *Loop) chatRequest(prefix PrefixSnapshot, history []llm.Message, spec co
 		ReasoningEffort: spec.ReasoningEffort,
 		ResponseSchema:  l.answerSchema,
 		HasFallback:     len(spec.Fallbacks) > 0,
+		Patient:         !isTier(l.router, spec),
 	}
 }
 

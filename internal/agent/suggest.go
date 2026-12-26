@@ -36,7 +36,7 @@ func (l *Loop) SuggestPrompt(ctx context.Context) (string, error) {
 	history := append(l.session.History(), llm.Message{Role: llm.RoleUser, Content: suggestPrompt})
 	req := l.chatRequest(l.session.Prefix(), history, spec)
 	req.ResponseSchema = nil
-	req.HasFallback = true // not worth many tries
+	req.HasFallback, req.Patient = true, false // not worth many tries
 	// A limit on the tokens is what some models refuse, or spend on thinking. An
 	// answer that is too long to offer is left where it becomes so.
 	answered := 0

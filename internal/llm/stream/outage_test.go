@@ -62,13 +62,20 @@ func TestAProviderThatAnsweredBeforeIsWaitedFor(t *testing.T) {
 	t.Parallel()
 
 	const gone = 25 // more failures than any other request is given
-	for name, status := range map[string]int{"no connection": 0, "a gateway without the provider": http.StatusBadGateway} {
+	for name, tc := range map[string]struct {
+		status   int
+		fallback bool
+	}{
+		"no connection":                      {},
+		"no connection, with another model":  {fallback: true},
+		"a gateway that misses the provider": {status: http.StatusBadGateway},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			f := newFlaky(t, status)
+			f := newFlaky(t, tc.status)
 			e, build := endpointAt(f.srv.URL)
-			req := llm.ChatRequest{Model: "m"}
+			req := llm.ChatRequest{Model: "m", Patient: true, HasFallback: tc.fallback}
 			if _, err := e.Chat(t.Context(), req, nil, build, readText); err != nil {
 				t.Fatal(err)
 			}
@@ -91,18 +98,38 @@ func TestAProviderThatAnsweredBeforeIsWaitedFor(t *testing.T) {
 	}
 }
 
-// A wrong address has to be said soon, and one that never answered may be that.
-func TestAProviderThatNeverAnsweredIsNotWaitedFor(t *testing.T) {
+func TestWhoIsNotWaitedFor(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.NotFoundHandler())
-	srv.Close()
-	e, build := endpointAt(srv.URL)
-	var last [2]int
-	ctx := llm.WithRetryNotice(t.Context(), func(attempt, maxAttempts int, _ time.Duration, _ error) {
-		last = [2]int{attempt, maxAttempts}
-	})
-	if _, err := e.Chat(ctx, llm.ChatRequest{Model: "m"}, nil, build, readText); err == nil || last != [2]int{3, 10} {
-		t.Errorf("%v after try %v, want an error after the third", err, last)
+	for name, tc := range map[string]struct {
+		answered bool // before it went away
+		status   int
+		req      llm.ChatRequest
+		last     [2]int // the last try that was announced, of how many
+	}{
+		// Its address may be wrong, which has to be said soon.
+		"one that never answered":                {req: llm.ChatRequest{Patient: true}, last: [2]int{3, 10}},
+		"one whose answer nobody needs":          {answered: true, last: [2]int{3, 10}},
+		"a gateway, when another model is there": {answered: true, status: http.StatusBadGateway, req: llm.ChatRequest{Patient: true, HasFallback: true}, last: [2]int{3, 3}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFlaky(t, tc.status)
+			e, build := endpointAt(f.srv.URL)
+			tc.req.Model = "m"
+			if tc.answered {
+				if _, err := e.Chat(t.Context(), tc.req, nil, build, readText); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.leave()
+			var last [2]int
+			ctx := llm.WithRetryNotice(t.Context(), func(attempt, maxAttempts int, _ time.Duration, _ error) {
+				last = [2]int{attempt, maxAttempts}
+			})
+			if _, err := e.Chat(ctx, tc.req, nil, build, readText); err == nil || last != tc.last {
+				t.Errorf("%v after try %v, want an error after try %v", err, last, tc.last)
+			}
+		})
 	}
 }

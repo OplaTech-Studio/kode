@@ -104,6 +104,14 @@ func (r *Router) tierOfLocked(spec config.ModelSpec) string {
 	return ""
 }
 
+// IsTier reports whether spec is the model of a tier, whose work the main model
+// takes over when it cannot answer.
+func (r *Router) IsTier(spec config.ModelSpec) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tierOfLocked(spec) != ""
+}
+
 // unavailable reports whether another model should answer in place of the one
 // that failed with err. A fallback the user never saw working may also have a
 // wrong name or key.

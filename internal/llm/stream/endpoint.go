@@ -111,8 +111,7 @@ var takeNone = []string{config.ProtocolOpenAI, config.ProtocolAzure, config.Prot
 // answer must have the media type it accepts. decode reads the stream into the
 // reply and returns nil only when it came to its proper end. A message has a
 // State in build only when this protocol and model made it. A provider that
-// refuses the response schema is asked again without it, and one that has
-// answered before and is out of reach now is waited for.
+// refuses the response schema is asked again without it.
 func (e *Endpoint) Chat(
 	ctx context.Context,
 	req llm.ChatRequest,
@@ -129,7 +128,7 @@ func (e *Endpoint) Chat(
 	}
 	var resp llm.ChatResponse
 	var reply *Reply
-	tries := patience{endpoint: e, hasFallback: req.HasFallback}
+	tries := patience{endpoint: e, hasFallback: req.HasFallback, patient: req.Patient}
 	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
 		reply = &Reply{onEvent: onEvent, redact: e.redact, again: onEvent == nil || llm.RetryNoticeFromContext(ctx) != nil}
 		err := e.streamOnce(attemptCtx, req, reply, build, decode)
@@ -166,6 +165,7 @@ func (e *Endpoint) Chat(
 type patience struct {
 	endpoint      *Endpoint
 	hasFallback   bool
+	patient       bool
 	tries, costly int
 	away          time.Time // since when the provider is out of reach
 }
@@ -182,7 +182,7 @@ func (p *patience) again(reply *Reply, err error) bool {
 	if reply.begun || !httpclient.IsRetryableError(err) {
 		return false
 	}
-	if !p.hasFallback && p.endpoint.answered.Load() && reply.neverReached(err) {
+	if p.waits(reply, err) {
 		if p.away.IsZero() {
 			p.away = time.Now()
 		}
@@ -195,6 +195,14 @@ func (p *patience) again(reply *Reply, err error) bool {
 		p.costly++
 	}
 	return p.tries < p.most() && p.costly < fewAttempts
+}
+
+// waits reports whether the provider will be back. Without a connection there is
+// no other model either, so a fallback, which would stay in its place, does not
+// take over then.
+func (p *patience) waits(reply *Reply, err error) bool {
+	_, answered := errors.AsType[*httpclient.StatusError](err)
+	return p.patient && p.endpoint.answered.Load() && reply.neverReached(err) && !(answered && p.hasFallback)
 }
 
 // next is the number of the coming try and how many there are at most, see

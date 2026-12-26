@@ -140,6 +140,9 @@ type ChatRequest struct {
 	// HasFallback says that another model takes over when this one fails, so it
 	// is asked fewer times.
 	HasFallback bool
+	// Patient says that the work of a turn ends when this request fails, so a
+	// provider that has answered before and is out of reach now is waited for.
+	Patient bool
 }
 
 // FinishRepeated is the finish reason of an answer that kode stopped because
