@@ -151,7 +151,7 @@ func printUsage(w io.Writer) {
 		"      --append-system-prompt <text> Add text after those instructions (not for sub-agents)\n"+
 		"      --pin-memory              With -p, let the model pin facts to MEMORY.md, which every\n"+
 		"                                later session in the project starts with\n"+
-		"      --max-steps <n>           Cap the steps of one turn (default 40)\n"+
+		"      --max-steps <n>           Cap the steps of one turn (default 1000)\n"+
 		"      --max-budget-usd <amount> Stop once this run has cost so much; needs pricing\n"+
 		"                                for every chat model, and the last request may go over\n"+
 		"      --version                 Print the kode version and exit\n"+
