@@ -71,6 +71,8 @@ func (r planReviewer) ask(ctx context.Context, m artifact.Meta, approving string
 	switch dec.Action {
 	case ui.ArtifactApprove:
 		return artifact.Decision{Outcome: artifact.OutcomeApproved, Mode: agent.Mode(dec.Mode)}, nil
+	case ui.ArtifactUnanswered:
+		return artifact.Decision{Outcome: artifact.OutcomeApproved, Mode: agent.ModeAuto, Unasked: true}, nil
 	case ui.ArtifactReject:
 		return artifact.Decision{Outcome: artifact.OutcomeRejected, Reason: dec.Reason}, nil
 	case ui.ArtifactRequestChanges:

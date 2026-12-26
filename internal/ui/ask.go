@@ -71,7 +71,7 @@ func (p *Prompter) AskUser(ctx context.Context, req AskPrompt) (AskResult, error
 		ask = p.editor.askElsewhereToo
 	}
 	var res AskResult
-	nobody, err := p.attended(ctx, func(ctx context.Context) (err error) {
+	nobody, err := p.attended(ctx, p.patience(ctx), func(ctx context.Context) (err error) {
 		res, err = ask(ctx, req)
 		return err
 	})

@@ -38,6 +38,8 @@ type Decision struct {
 	Next   string
 	Mode   agent.Mode
 	Reason string
+	// Unasked is set when nobody answered in a mode that does not wait for it.
+	Unasked bool
 }
 
 // PlanReviewer shows a submitted plan to the user and waits for a decision.
@@ -430,8 +432,12 @@ func (t *submitTool) decide(m Meta, dec Decision, open []Comment, auth *agent.Au
 				return failErr("plan_submit: switch mode", err), ""
 			}
 		}
+		who := "The user approved"
+		if dec.Unasked {
+			who = "Nobody answered, and in auto mode work does not wait for that. This approves"
+		}
 		return tools.CallOutput{
-			Content: fmt.Sprintf("The user approved plan %q (revision %d). Permission mode is now %s. %s%s", m.Name, m.Revision, ModeLabel(mode), cmp.Or(dec.Next, "Implement the plan now."), notes),
+			Content: fmt.Sprintf("%s plan %q (revision %d). Permission mode is now %s. %s%s", who, m.Name, m.Revision, ModeLabel(mode), cmp.Or(dec.Next, "Implement the plan now."), notes),
 			Summary: "approved · " + ModeLabel(mode),
 		}, StatusApproved
 	case OutcomeRejected:

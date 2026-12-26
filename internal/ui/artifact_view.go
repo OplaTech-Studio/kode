@@ -51,6 +51,10 @@ type ArtifactSource interface {
 	DeleteComment(id string) error
 }
 
+// planPatience is how many times longer than another question a plan waits for a
+// key: who reads it does not press one.
+const planPatience = 5
+
 // ArtifactAction is how a viewer was left.
 type ArtifactAction uint8
 
@@ -59,6 +63,8 @@ const (
 	ArtifactApprove
 	ArtifactReject
 	ArtifactRequestChanges
+	// ArtifactUnanswered is for a review in auto mode that nobody answered in time.
+	ArtifactUnanswered
 )
 
 // ArtifactDecision is what the user decided in a viewer. Mode, for an
@@ -1129,9 +1135,22 @@ func (p *Prompter) ViewArtifact(ctx context.Context, src ArtifactSource, review 
 	p.queueMu.Lock()
 	defer p.queueMu.Unlock()
 	defer p.activity.hold()()
-	if review {
-		defer p.editor.waitsForApproval("Review the plan")()
+	if !review {
+		return p.showArtifact(ctx, src, false)
 	}
+	defer p.editor.waitsForApproval("Review the plan")()
+	var dec ArtifactDecision
+	nobody, err := p.attended(ctx, planPatience*p.patience(ctx), func(ctx context.Context) (err error) {
+		dec, err = p.showArtifact(ctx, src, true)
+		return err
+	})
+	if nobody {
+		return ArtifactDecision{Action: ArtifactUnanswered}, nil
+	}
+	return dec, err
+}
+
+func (p *Prompter) showArtifact(ctx context.Context, src ArtifactSource, review bool) (ArtifactDecision, error) {
 	if p.editor.screen.Active() {
 		v, err := newArtifactView(p.styles, src, review)
 		if err != nil {
@@ -1189,7 +1208,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		defer close(readerDone)
 		defer crash.Recover()
 		for {
-			ev, err := e.readAnswer(e.readKey, v.leftIsFree(), func(int) { /* keys typed too early are not counted here */ })
+			ev, err := e.readAnswer(e.readTyped, v.leftIsFree(), func(int) { /* keys typed too early are not counted here */ })
 			if err != nil {
 				readErr <- err
 				return

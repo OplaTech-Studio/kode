@@ -121,10 +121,9 @@ func (a *attention) watch(wait time.Duration, stop func()) (done func()) {
 }
 
 // attended runs ask, which shows a question of the model, and reports whether
-// nobody answered it in time. While the user is away it is not shown at all, so
+// nobody touched a key for so long as wait; 0 is no limit. While the user is away it is not shown at all, so
 // that a task that runs for hours does not stop at each of them.
-func (p *Prompter) attended(ctx context.Context, ask func(ctx context.Context) error) (nobody bool, err error) {
-	wait := p.patience(ctx)
+func (p *Prompter) attended(ctx context.Context, wait time.Duration, ask func(ctx context.Context) error) (nobody bool, err error) {
 	if wait <= 0 {
 		return false, ask(ctx)
 	}

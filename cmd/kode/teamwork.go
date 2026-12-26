@@ -698,6 +698,9 @@ func (t *teamworkUI) reviewSpec(name, text string, ask func(approving string) (a
 	if err != nil || dec.Outcome != artifact.OutcomeApproved {
 		return dec, true, err
 	}
+	if why := spec.NeedsUser(); dec.Unasked && why != "" {
+		return artifact.Decision{Outcome: artifact.OutcomeChangesRequested, Reason: "nobody is here to approve it, and it " + why + ". Submit it without that, and name what is left out."}, true, nil
+	}
 	t.mu.Lock()
 	t.scoping, t.revising = false, ""
 	t.mu.Unlock()

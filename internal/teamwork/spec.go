@@ -7,6 +7,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -29,6 +30,9 @@ const (
 const (
 	maxSpecBytes          = 64 << 10
 	defaultParallel       = 3
+	defaultUSD            = 5
+	defaultTokens         = 5_000_000
+	defaultMinutes        = 180
 	maxParallel           = 5
 	defaultRepairRounds   = 2
 	maxRepairRounds       = 10
@@ -79,6 +83,18 @@ type Spec struct {
 	Text string `yaml:"-"`
 }
 
+// NeedsUser says what in a specification only the user may approve, "" when a run
+// may begin without an answer: they asked for the work, and this is its usual frame.
+func (s Spec) NeedsUser() string {
+	switch {
+	case s.Budget.USD > defaultUSD || s.Budget.Tokens > defaultTokens || s.Budget.Minutes > defaultMinutes:
+		return fmt.Sprintf("may use more than $%d, %d tokens or %d minutes", defaultUSD, defaultTokens, defaultMinutes)
+	case s.AllowNetwork:
+		return "allows the network"
+	}
+	return ""
+}
+
 // SpecTemplate is the skeleton of a specification with the goal filled in.
 // Every <...> must be replaced: ParseSpec refuses what is left of them.
 func SpecTemplate(goal string) string {
@@ -109,9 +125,9 @@ integrity: development
 max_parallel: 3
 max_repair_rounds: 2
 budget: # of the whole run; it stops when one of them is used up
-  usd: 5
-  tokens: 5000000 # input and output together
-  minutes: 180
+  usd: ` + strconv.Itoa(defaultUSD) + `
+  tokens: ` + strconv.Itoa(defaultTokens) + ` # input and output together
+  minutes: ` + strconv.Itoa(defaultMinutes) + `
 # true when a command or a test opens a port or a server, on this machine too.
 allow_network: false
 # true also lets agents change go.mod, package.json and the like.

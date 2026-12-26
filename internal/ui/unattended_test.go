@@ -68,6 +68,10 @@ func TestAQuestionThatNobodyAnswersIsRefused(t *testing.T) {
 		t.Errorf("a question of the model gives %+v, %v", res, err)
 	}
 
+	if dec, err := r.p.ViewArtifact(r.ctx, newFakeArtifact("plan", samplePlan), true); err != nil || dec.Action != ArtifactUnanswered {
+		t.Errorf("a plan gives %+v, %v", dec, err)
+	}
+
 	// A key says that the user is back.
 	r.typeKeys(t, "x\x7f")
 	r.settle(t)

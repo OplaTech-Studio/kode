@@ -395,7 +395,7 @@ func (p *Prompter) decide(ctx context.Context, d *approvalDialog) (ApprovalResul
 	}
 	var choice Choice
 	var feedback string
-	nobody, err := p.attended(ctx, func(ctx context.Context) (err error) {
+	nobody, err := p.attended(ctx, p.patience(ctx), func(ctx context.Context) (err error) {
 		choice, feedback, err = p.editor.runDialog(ctx, d)
 		return err
 	})
@@ -625,7 +625,7 @@ func (p *Prompter) ApproveExternalRead(ctx context.Context, req ExternalReadProm
 		options:  append(options, dialogOption{label: "No", choice: ChoiceNo}),
 	}
 	var choice Choice
-	nobody, err := p.attended(ctx, func(ctx context.Context) (err error) {
+	nobody, err := p.attended(ctx, p.patience(ctx), func(ctx context.Context) (err error) {
 		choice, _, err = p.editor.runDialog(ctx, d)
 		return err
 	})

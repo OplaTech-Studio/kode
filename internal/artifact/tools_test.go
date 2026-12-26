@@ -169,6 +169,7 @@ func TestPlanSubmitOutcomes(t *testing.T) {
 		{"approve in accept edits", Decision{Outcome: OutcomeApproved, Mode: agent.ModeAcceptEdits}, agent.ModeAcceptEdits, StatusApproved,
 			[]string{"approved plan", "now accept edits", "Implement the plan", "use a map"}},
 		{"approve in auto", Decision{Outcome: OutcomeApproved, Mode: agent.ModeAuto}, agent.ModeAuto, StatusApproved, []string{"now auto"}},
+		{"nobody answers", Decision{Outcome: OutcomeApproved, Mode: agent.ModeAuto, Unasked: true}, agent.ModeAuto, StatusApproved, []string{"Nobody answered", "This approves plan"}},
 		{"approve each edit", Decision{Outcome: OutcomeApproved, Mode: agent.ModeDefault}, agent.ModeDefault, StatusApproved, []string{"default (approve each edit)"}},
 		{"reject", Decision{Outcome: OutcomeRejected, Reason: "too big"}, agent.ModePlan, StatusRejected, []string{"rejected plan", "Reason: too big", "do not edit files"}},
 		{"request changes", Decision{Outcome: OutcomeChangesRequested}, agent.ModePlan, StatusChangesRequested,

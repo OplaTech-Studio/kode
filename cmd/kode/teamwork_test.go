@@ -107,6 +107,18 @@ func TestTheUserIsAskedAboutASpecificationThatCanRun(t *testing.T) {
 	if len(asked) != 2 {
 		t.Fatalf("asked %d times", len(asked))
 	}
+	// Without the user nothing begins that costs more than usual or needs the network.
+	nobody := func(string) (artifact.Decision, error) {
+		return artifact.Decision{Outcome: artifact.OutcomeApproved, Mode: agent.ModeAuto, Unasked: true}, nil
+	}
+	for text, why := range map[string]string{
+		strings.Replace(smallSpec, "usd: 3", "usd: 50", 1):                               "may use more than $5",
+		strings.Replace(smallSpec, "---\nA shop", "allow_network: true\n---\nA shop", 1): "allows the network",
+	} {
+		if dec, ok, err = tw.reviewSpec("teamwork shop", text, nobody); !ok || err != nil || dec.Outcome != artifact.OutcomeChangesRequested || !strings.Contains(dec.Reason, why) {
+			t.Errorf("want %q: %+v, %v, %v", why, dec, ok, err)
+		}
+	}
 	for _, want := range []string{"up to $3.00, 60 minutes", "The price of test-main is not known", "only 1 requirements", "/swarm"} {
 		if !strings.Contains(asked[0], want) {
 			t.Errorf("the user is not told %q: %s", want, asked[0])
