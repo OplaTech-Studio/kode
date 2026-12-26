@@ -621,13 +621,8 @@ func LoadMCPTrust(path string) (MCPTrustFile, error) {
 		}
 		return MCPTrustFile{}, fmt.Errorf("read MCP trust file %s: %w", path, err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return MCPTrustFile{}, nil
-	}
 	var tf MCPTrustFile
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&tf); err != nil {
+	if err := decodeYAML(raw, &tf); err != nil {
 		return MCPTrustFile{}, fmt.Errorf("decode MCP trust file %s: %w", path, err)
 	}
 	return tf, nil

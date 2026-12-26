@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -61,9 +60,7 @@ func LoadSignIn(path, definition string) (SignIn, error) {
 		return SignIn{}, fmt.Errorf("read the saved sign-in: %w", err)
 	}
 	var f signInFile
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&f); err != nil {
+	if err := decodeYAML(raw, &f); err != nil {
 		// The YAML error may quote a token.
 		return SignIn{}, fmt.Errorf("the sign-in saved in %s is damaged; delete the file", path)
 	}

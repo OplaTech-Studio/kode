@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -143,14 +142,8 @@ func IsProjectHooksTrusted(trustFilePath string, hooks HooksConfig, scripts ...H
 		}
 		return false, fmt.Errorf("read trust file %s: %w", trustFilePath, err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return false, nil
-	}
-
 	var rec trustRecord
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&rec); err != nil {
+	if err := decodeYAML(raw, &rec); err != nil {
 		return false, fmt.Errorf("decode trust file %s: %w", trustFilePath, err)
 	}
 	if !rec.Trusted {
@@ -182,13 +175,8 @@ func isPlainlyTrusted(path, what string) (bool, error) {
 		}
 		return false, fmt.Errorf("read %s trust file %s: %w", what, path, err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return false, nil
-	}
 	var rec plainTrustRecord
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&rec); err != nil {
+	if err := decodeYAML(raw, &rec); err != nil {
 		return false, fmt.Errorf("decode %s trust file %s: %w", what, path, err)
 	}
 	return rec.Trusted, nil
@@ -275,13 +263,8 @@ func IsDebugAdapterTrusted(path, worktreeRoot, binaryPath, binarySHA256 string) 
 		}
 		return false, fmt.Errorf("read debug trust file %s: %w", path, err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return false, nil
-	}
 	var rec debugTrustRecord
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&rec); err != nil {
+	if err := decodeYAML(raw, &rec); err != nil {
 		return false, fmt.Errorf("decode debug trust file %s: %w", path, err)
 	}
 	if !rec.Trusted {
@@ -322,11 +305,9 @@ func SaveDebugAdapterTrust(path, worktreeRoot, binaryPath, binarySHA256 string) 
 	}
 	defer unlock()
 	var rec debugTrustRecord
-	if raw, err := readConfigFile(path); err == nil && len(bytes.TrimSpace(raw)) > 0 {
+	if raw, err := readConfigFile(path); err == nil {
 		var existing debugTrustRecord
-		dec := yaml.NewDecoder(bytes.NewReader(raw))
-		dec.KnownFields(true)
-		if dec.Decode(&existing) == nil && existing.Trusted {
+		if decodeYAML(raw, &existing) == nil && existing.Trusted {
 			rec = existing
 		}
 	}
@@ -414,13 +395,8 @@ func ProjectAgentsTrustState(path, digest string) (trusted bool, modified bool, 
 		}
 		return false, false, fmt.Errorf("read project agents trust file %s: %w", path, err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return false, false, nil
-	}
 	var rec projectAgentsTrustRecord
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&rec); err != nil {
+	if err := decodeYAML(raw, &rec); err != nil {
 		return false, false, fmt.Errorf("decode project agents trust file %s: %w", path, err)
 	}
 	if !rec.Trusted {

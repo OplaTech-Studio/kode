@@ -482,12 +482,7 @@ func decodeStrictYAMLSlice[T any](node *yaml.Node) ([]T, error) {
 		return nil, err
 	}
 	var items []T
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&items); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, nil
-		}
+	if err := decodeYAML(raw, &items); err != nil {
 		return nil, err
 	}
 	return items, nil
@@ -754,17 +749,22 @@ func overlayYAMLFile(path string, dst *Config) error {
 	return overlayYAML(raw, dst, path)
 }
 
+// decodeYAML decodes raw onto dst and refuses a key dst does not know. A
+// document without content, such as a file of comments only, leaves dst as it is.
+func decodeYAML(raw []byte, dst any) error {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(dst); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
 // overlayYAML decodes the user config source raw onto dst; a provider the
 // file names keeps dst's values for the fields it leaves out.
 func overlayYAML(raw []byte, dst *Config, path string) error {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
-
 	prevProviders := maps.Clone(dst.Providers)
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(dst); err != nil {
+	if err := decodeYAML(raw, dst); err != nil {
 		return fmt.Errorf("decode config %s: %w", path, err)
 	}
 
@@ -847,14 +847,8 @@ func overlayProjectFile(path string, dst *Config) error {
 		}
 		return fmt.Errorf("read project config %s: %w", path, err)
 	}
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return nil
-	}
-
 	var proj projectConfig
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&proj); err != nil {
+	if err := decodeYAML(raw, &proj); err != nil {
 		return fmt.Errorf("decode project config %s (a project .kode.yaml may only set models.<role>.model, "+
 			"permissions.ask_commands, permissions.deny_commands, permissions.deny_paths, permissions.deny_mcp_tools, hooks, skills.dirs, tools.packs and mcp; "+
 			"put other settings in ~/.kode/config.yaml): %w", path, err)

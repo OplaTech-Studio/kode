@@ -1,7 +1,6 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -258,13 +257,8 @@ func LoadProjectPermissions(path string) (PermissionsConfig, error) {
 }
 
 func decodeProjectPermissions(raw []byte, path string) (PermissionsConfig, error) {
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return PermissionsConfig{}, nil
-	}
 	var f projectPermissionsFile
-	dec := yaml.NewDecoder(bytes.NewReader(raw))
-	dec.KnownFields(true)
-	if err := dec.Decode(&f); err != nil {
+	if err := decodeYAML(raw, &f); err != nil {
 		return PermissionsConfig{}, fmt.Errorf("decode permissions file %s: %w", path, err)
 	}
 	for i, d := range f.AllowDomains {
