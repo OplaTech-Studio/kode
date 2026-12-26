@@ -160,6 +160,11 @@ func TestTheResultWorktreeOfATeam(t *testing.T) {
 		if tree, err := r.app.openTeamTree(t.Context(), "run1", r.file); err == nil || !strings.Contains(err.Error(), "has the result of a team already") {
 			t.Fatalf("opened %v, %v", tree, err)
 		}
+		if unlock, err := config.TryLockDir(left); err != nil {
+			t.Errorf("the worktree is still in use after the team did not begin: %v", err)
+		} else {
+			unlock()
+		}
 		if got := r.read(left, "api/a.txt"); got != "work nobody handed in\n" {
 			t.Errorf("the worktree holds %q", got)
 		}
