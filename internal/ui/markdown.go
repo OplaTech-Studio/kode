@@ -1145,84 +1145,109 @@ func (p *inlineParser) parse() []styledSpan {
 // construct parses the inline construct starting at i, if any, appends it and
 // returns the index after it.
 func (p *inlineParser) construct(i int) (int, bool) {
-	s := p.s
-	switch s[i] {
+	switch p.s[i] {
 	case '\\':
-		if i+1 < len(s) && isMarkdownEscapable(s[i+1]) {
-			p.b.add(s[i+1:i+2], spanPlain)
-			return i + 2, true
-		}
+		return p.escape(i)
 	case '`':
-		ticks := 1
-		for i+ticks < len(s) && s[i+ticks] == '`' {
-			ticks++
-		}
-		delim := s[i : i+ticks]
-		if end := p.closer(delim, i+ticks, nil); end >= 0 {
-			content := s[i+ticks : end]
-			if ticks > 1 && len(content) >= 2 && content[0] == ' ' && content[len(content)-1] == ' ' {
-				content = content[1 : len(content)-1]
-			}
-			if p.lk.linksOn() {
-				if target, ok := p.lk.fileURL(content); ok {
-					p.b.addLinked(content, spanCode|spanUnderline, target)
-					return end + ticks, true
-				}
-			}
-			p.b.add(content, spanCode)
-			return end + ticks, true
-		}
-		// An unmatched run of backticks is literal as a whole.
-		p.b.add(delim, spanPlain)
-		return i + ticks, true
+		return p.codeSpan(i)
 	case '!':
-		if i+1 < len(s) && s[i+1] == '[' {
+		if i+1 < len(p.s) && p.s[i+1] == '[' {
 			return p.link(i+1, true)
 		}
 	case '[':
 		return p.link(i, false)
-	case '*':
-		for _, delim := range [...]string{"***", "**"} {
-			n := len(delim)
-			if strings.HasPrefix(s[i:], delim) && starCanOpen(s, i, n) {
-				if end := p.closer(delim, i+n, starClose(n)); end > i+n {
-					st := spanBold
-					if n == 3 {
-						st |= spanItalic
-					}
-					p.wrapped(s[i+n:end], st)
-					return end + n, true
-				}
-			}
-		}
-		if i+1 < len(s) && s[i+1] != '*' && starCanOpen(s, i, 1) {
-			if end := p.closer("*", i+1, starClose(1)); end > i+1 {
-				p.wrapped(s[i+1:end], spanItalic)
-				return end + 1, true
-			}
-		}
-	case '_':
-		if strings.HasPrefix(s[i:], "__") && underscoreCanOpen(s, i, 2) {
-			if end := p.closer("__", i+2, underscoreClose(2)); end > i+2 {
-				p.wrapped(s[i+2:end], spanBold)
-				return end + 2, true
-			}
-		}
-		if i+1 < len(s) && s[i+1] != '_' && underscoreCanOpen(s, i, 1) {
-			if end := p.closer("_", i+1, underscoreClose(1)); end > i+1 {
-				p.wrapped(s[i+1:end], spanItalic)
-				return end + 1, true
-			}
-		}
-	case '~':
-		if strings.HasPrefix(s[i:], "~~") {
-			if end := p.closer("~~", i+2, nil); end > i+2 {
-				p.wrapped(s[i+2:end], spanStrike|spanDim)
-				return end + 2, true
-			}
-		}
+	case '*', '_', '~':
+		return p.emphasis(i)
 	}
 	return 0, false
+}
+
+// escape parses a backslash escape at i.
+func (p *inlineParser) escape(i int) (int, bool) {
+	s := p.s
+	if i+1 < len(s) && isMarkdownEscapable(s[i+1]) {
+		p.b.add(s[i+1:i+2], spanPlain)
+		return i + 2, true
+	}
+	return 0, false
+}
+
+// codeSpan parses a run of backticks at i and what it encloses.
+func (p *inlineParser) codeSpan(i int) (int, bool) {
+	s := p.s
+	ticks := 1
+	for i+ticks < len(s) && s[i+ticks] == '`' {
+		ticks++
+	}
+	delim := s[i : i+ticks]
+	end := p.closer(delim, i+ticks, nil)
+	if end < 0 {
+		// An unmatched run of backticks is literal as a whole.
+		p.b.add(delim, spanPlain)
+		return i + ticks, true
+	}
+	content := s[i+ticks : end]
+	if ticks > 1 && len(content) >= 2 && content[0] == ' ' && content[len(content)-1] == ' ' {
+		content = content[1 : len(content)-1]
+	}
+	if p.lk.linksOn() {
+		if target, ok := p.lk.fileURL(content); ok {
+			p.b.addLinked(content, spanCode|spanUnderline, target)
+			return end + ticks, true
+		}
+	}
+	p.b.add(content, spanCode)
+	return end + ticks, true
+}
+
+// emphasisRule is one way to open emphasis: a delimiter at the cursor, which
+// may open there, wraps what lies between it and its closer in style.
+type emphasisRule struct {
+	delim string
+	// open reports whether the delimiter may open at i; nil when it opens on
+	// its own.
+	open func(s string, i, n int) bool
+	// close validates a candidate closer; nil accepts any occurrence.
+	close func(s string, pos int) bool
+	style spanStyle
+	// notAfter is a byte that may not follow the delimiter, so the opening of
+	// a longer run of it does not open the shorter emphasis.
+	notAfter byte
+}
+
+var emphasisRules = [...]emphasisRule{
+	{delim: "***", open: starCanOpen, close: starClose(3), style: spanBold | spanItalic},
+	{delim: "**", open: starCanOpen, close: starClose(2), style: spanBold},
+	{delim: "*", open: starCanOpen, close: starClose(1), style: spanItalic, notAfter: '*'},
+	{delim: "__", open: underscoreCanOpen, close: underscoreClose(2), style: spanBold},
+	{delim: "_", open: underscoreCanOpen, close: underscoreClose(1), style: spanItalic, notAfter: '_'},
+	{delim: "~~", style: spanStrike | spanDim},
+}
+
+// emphasis parses an em or strong delimiter at i, in the order the rules apply.
+func (p *inlineParser) emphasis(i int) (int, bool) {
+	s := p.s
+	for _, r := range emphasisRules {
+		if !strings.HasPrefix(s[i:], r.delim) || r.blocked(s, i) {
+			continue
+		}
+		n := len(r.delim)
+		if r.open != nil && !r.open(s, i, n) {
+			continue
+		}
+		end := p.closer(r.delim, i+n, r.close)
+		if end <= i+n {
+			continue
+		}
+		p.wrapped(s[i+n:end], r.style)
+		return end + n, true
+	}
+	return 0, false
+}
+
+// blocked reports whether the byte after the delimiter keeps it from opening.
+func (r emphasisRule) blocked(s string, i int) bool {
+	return r.notAfter != 0 && i+1 < len(s) && s[i+1] == r.notAfter
 }
 
 // link parses "[label](href)" at s[i], or "![alt](href)" when image. With
@@ -1501,317 +1526,4 @@ func splitTableRow(line string) []string {
 	}
 	cells = append(cells, strings.TrimSpace(cur.String()))
 	return cells
-}
-
-// wrapStyledWords wraps styled spans at whitespace boundaries to fit firstMax / contMax
-// terminal columns without splitting normal words mid-word. Words are kept
-// as slices of the span text, so a huge word costs linear time.
-func wrapStyledWords(spans []styledSpan, firstMax, contMax int) [][]styledSpan {
-	type wordToken struct {
-		isSpace bool
-		parts   []styledSpan
-		width   int
-	}
-
-	var tokens []wordToken
-	var curWord []styledSpan
-	curW := 0
-	flushWord := func() {
-		if len(curWord) == 0 {
-			return
-		}
-		tokens = append(tokens, wordToken{parts: curWord, width: curW})
-		curWord = nil
-		curW = 0
-	}
-
-	for _, sp := range spans {
-		pieceStart := -1
-		g := uniseg.NewGraphemes(sp.text)
-		for g.Next() {
-			from, _ := g.Positions()
-			cl := g.Str()
-			if cl == " " || cl == "\t" {
-				if pieceStart >= 0 {
-					curWord = append(curWord, styledSpan{text: sp.text[pieceStart:from], style: sp.style, link: sp.link})
-					pieceStart = -1
-				}
-				flushWord()
-				if len(tokens) == 0 || !tokens[len(tokens)-1].isSpace {
-					// A space inside a link keeps the link, so the link stays
-					// one hyperlink across words.
-					tokens = append(tokens, wordToken{isSpace: true, parts: []styledSpan{{text: " ", style: spanPlain, link: sp.link}}, width: 1})
-				}
-				continue
-			}
-			if pieceStart < 0 {
-				pieceStart = from
-			}
-			curW += max(1, uniseg.StringWidth(cl))
-		}
-		if pieceStart >= 0 {
-			curWord = append(curWord, styledSpan{text: sp.text[pieceStart:], style: sp.style, link: sp.link})
-		}
-	}
-	flushWord()
-
-	if len(tokens) == 0 {
-		return [][]styledSpan{nil}
-	}
-
-	var lines [][]styledSpan
-	var curLine []styledSpan
-	curLineW := 0
-	limit := firstMax
-
-	pushLine := func() {
-		// Trim trailing plain space.
-		if n := len(curLine); n > 0 && curLine[n-1].style == spanPlain {
-			curLine[n-1].text = strings.TrimRight(curLine[n-1].text, " ")
-			if curLine[n-1].text == "" {
-				curLine = curLine[:n-1]
-			}
-		}
-		lines = append(lines, curLine)
-		curLine = nil
-		curLineW = 0
-		limit = contMax
-	}
-
-	appendPart := func(p styledSpan) {
-		if p.text == "" {
-			return
-		}
-		if n := len(curLine); n > 0 && curLine[n-1].style == p.style && curLine[n-1].link == p.link {
-			curLine[n-1].text += p.text
-		} else {
-			curLine = append(curLine, p)
-		}
-	}
-
-	for _, tok := range tokens {
-		if tok.isSpace {
-			if curLineW == 0 {
-				continue
-			}
-			if curLineW+1 <= limit {
-				appendPart(tok.parts[0])
-				curLineW++
-			}
-			continue
-		}
-		if curLineW > 0 && curLineW+tok.width > limit {
-			pushLine()
-		}
-		if tok.width <= limit {
-			for _, p := range tok.parts {
-				appendPart(p)
-			}
-			curLineW += tok.width
-			continue
-		}
-		// Single word exceeds line width: hard-wrap cleanly on grapheme boundaries.
-		for _, part := range tok.parts {
-			segStart := 0
-			g := uniseg.NewGraphemes(part.text)
-			for g.Next() {
-				from, _ := g.Positions()
-				w := max(1, uniseg.StringWidth(g.Str()))
-				if curLineW > 0 && curLineW+w > limit {
-					appendPart(styledSpan{text: part.text[segStart:from], style: part.style, link: part.link})
-					segStart = from
-					pushLine()
-				}
-				curLineW += w
-			}
-			appendPart(styledSpan{text: part.text[segStart:], style: part.style, link: part.link})
-		}
-	}
-	if len(curLine) > 0 || len(lines) == 0 {
-		pushLine()
-	}
-	return lines
-}
-
-// wrapCodeSpans wraps pre-highlighted code spans to maxCols columns, after
-// the last space that fits when the row has text before it, else at the last
-// grapheme that fits.
-func wrapCodeSpans(spans []styledSpan, maxCols int) [][]styledSpan {
-	type grapheme struct {
-		span, from, to, w int
-		space             bool
-	}
-	var gs []grapheme
-	for i, sp := range spans {
-		g := uniseg.NewGraphemes(sp.text)
-		for g.Next() {
-			from, to := g.Positions()
-			gs = append(gs, grapheme{i, from, to, max(1, uniseg.StringWidth(g.Str())), g.Str() == " "})
-		}
-	}
-	row := func(part []grapheme) []styledSpan {
-		var out []styledSpan
-		for k := 0; k < len(part); {
-			j := k + 1
-			for j < len(part) && part[j].span == part[k].span {
-				j++
-			}
-			sp := spans[part[k].span]
-			out = append(out, styledSpan{text: sp.text[part[k].from:part[j-1].to], style: sp.style, link: sp.link})
-			k = j
-		}
-		return out
-	}
-	lines := [][]styledSpan{}
-	for start := 0; start < len(gs); {
-		used, end, brk, text := 0, start, -1, false
-		for end < len(gs) && (end == start || used+gs[end].w <= maxCols) {
-			if gs[end].space && text {
-				brk = end + 1
-			}
-			text = text || !gs[end].space
-			used += gs[end].w
-			end++
-		}
-		if end < len(gs) && brk > start {
-			end = brk
-		}
-		lines = append(lines, row(gs[start:end]))
-		start = end
-	}
-	if len(lines) == 0 {
-		lines = append(lines, nil)
-	}
-	return lines
-}
-
-// WrapPlainWords wraps plain text to maxCols columns at spaces. Spacing inside
-// a line is kept, so aligned columns survive, and a line that fits is left as
-// is. A continuation row starts under the line's text (see hangingIndent). A
-// word, such as a path or URL, is broken only when it alone is wider than a row.
-func WrapPlainWords(text string, maxCols int) string {
-	if maxCols <= 0 {
-		maxCols = defaultTermWidth
-	}
-	maxCols = max(8, maxCols)
-	var out []string
-	for _, line := range strings.Split(TermSafe(text), "\n") {
-		out = append(out, wrapPlainLine(line, maxCols, hangingIndent(line, maxCols))...)
-	}
-	return strings.Join(out, "\n")
-}
-
-// hangingIndent is the column continuation rows of line start at: after a
-// leading marker ("✓ ", "[ok] ", "- ", "1. "), then at the second column of
-// a "label  description" row or after a short "label: ". A column past half
-// the width is not used, so a continuation row keeps room for text.
-func hangingIndent(line string, w int) int {
-	lead := leadingSpaces(line)
-	hang := min(lead, w/3)
-	at := func(i int) { // continuation under line[i:]
-		if col := uniseg.StringWidth(line[:i]); col <= w/2 {
-			hang = col
-		}
-	}
-	i := lead
-	if tok, _, ok := strings.Cut(line[i:], " "); ok && isLineMarker(tok) {
-		i += len(tok)
-		i += len(line[i:]) - len(strings.TrimLeft(line[i:], " "))
-		at(i)
-	}
-	rest := line[i:]
-	if gap := strings.Index(rest, "  "); gap > 0 {
-		if j := gap + len(rest[gap:]) - len(strings.TrimLeft(rest[gap:], " ")); j < len(rest) {
-			at(i + j)
-			return hang
-		}
-	}
-	if tok, after, ok := strings.Cut(rest, " "); ok && len(tok) > 1 && strings.HasSuffix(tok, ":") && strings.TrimSpace(after) != "" {
-		j := len(tok) + 1
-		j += len(rest[j:]) - len(strings.TrimLeft(rest[j:], " "))
-		at(i + j)
-	}
-	return hang
-}
-
-// isLineMarker reports a bullet, a status badge or an ordered list number
-// that starts a line.
-func isLineMarker(tok string) bool {
-	switch tok {
-	case "-", "*", "•", "·", "✓", "✗", "!", "└":
-		return true
-	}
-	if len(tok) >= 3 && len(tok) <= 8 && tok[0] == '[' && tok[len(tok)-1] == ']' {
-		return true
-	}
-	n := len(tok) - 1
-	return n >= 1 && n <= 3 && (tok[n] == '.' || tok[n] == ')') && strings.Trim(tok[:n], "0123456789") == ""
-}
-
-// wrapPlainLine wraps one line of plain text to w columns, continuation rows
-// indented by hang columns. Runs of spaces between words are kept except
-// where a row breaks; the line's own indent stays on its first row.
-func wrapPlainLine(line string, w, hang int) []string {
-	line = expandTabs(line)
-	if uniseg.StringWidth(line) <= w {
-		return []string{line}
-	}
-	hang = min(hang, w/2)
-	var rows []string
-	var row strings.Builder
-	lead := leadingSpaces(line)
-	rowW := min(lead, w/2)
-	row.WriteString(strings.Repeat(" ", rowW))
-	content := false
-	newRow := func() {
-		rows = append(rows, strings.TrimRight(row.String(), " \t"))
-		row.Reset()
-		row.WriteString(strings.Repeat(" ", hang))
-		rowW, content = hang, false
-	}
-	rest, gap := line[lead:], ""
-	for rest != "" {
-		if n := len(rest) - len(strings.TrimLeft(rest, " \t")); n > 0 {
-			gap, rest = rest[:n], rest[n:]
-			continue
-		}
-		end := strings.IndexAny(rest, " \t")
-		if end < 0 {
-			end = len(rest)
-		}
-		word := rest[:end]
-		rest = rest[end:]
-		ww := uniseg.StringWidth(word)
-		if content && rowW+len(gap)+ww > w {
-			newRow()
-		} else if content {
-			row.WriteString(gap)
-			rowW += len(gap)
-		}
-		gap = ""
-		// A word wider than a whole row is broken at grapheme boundaries.
-		for rowW+ww > w {
-			n := cellPrefixLen(word, w-rowW)
-			if n == 0 {
-				if content {
-					newRow()
-					continue
-				}
-				_, n = utf8.DecodeRuneInString(word)
-			}
-			row.WriteString(word[:n])
-			ww -= uniseg.StringWidth(word[:n])
-			word = word[n:]
-			newRow()
-		}
-		if word != "" {
-			row.WriteString(word)
-			rowW += ww
-			content = true
-		}
-	}
-	if content || len(rows) == 0 {
-		rows = append(rows, strings.TrimRight(row.String(), " \t"))
-	}
-	return rows
 }
