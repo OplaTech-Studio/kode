@@ -417,6 +417,7 @@ func TestSubagentBlockSitsUnderAShortConversationAboveTheBox(t *testing.T) {
 	writeLines(r.scr, 1, 3)
 	r.waitScreen(t, "the box", shows("────"))
 	a := NewActivity(NewRenderer(r.scr, NewStyles(true)), true, func() int { return 60 })
+	r.p.activity = a // it holds the block back while a dialog is open, as in the app
 	parent := ToolCall{Agent: "main", Label: "task: Inspect memory usage", Step: 1, Index: 0, Count: 1}
 	a.Start(parent)
 	a.SubagentStart(parent, "task-1", "look", false)
