@@ -190,7 +190,7 @@ func (g gate) verdict() string {
 	case g.Passed:
 		return "passed"
 	case g.Accepted != "":
-		return "failed, accepted by the user: " + g.Accepted
+		return "failed, " + acceptance(g.Accepted)
 	}
 	return "failed"
 }

@@ -79,7 +79,7 @@ func (st *state) risks(m milestone) []string {
 			case f.Severity == severityMinor:
 				out = appendNew(out, fmt.Sprintf("minor, %s: %s", g.Name, f))
 			case g.Accepted != "":
-				out = appendNew(out, fmt.Sprintf("accepted by the user (%s), %s: %s", g.Accepted, g.Name, f))
+				out = appendNew(out, fmt.Sprintf("%s, %s: %s", acceptance(g.Accepted), g.Name, f))
 			}
 		}
 	}
@@ -150,6 +150,9 @@ func (s *session) finalAudit(ctx context.Context, st *state) (done bool, err err
 		line := "Teamwork is completed: every requirement is met. The result is in " + st.Location
 		if !g.Passed {
 			line = "Teamwork is completed with accepted risks. The result is in " + st.Location
+		}
+		if n := st.leftOpen(); n > 0 {
+			line += ". The report names " + count(n, "problem") + " left open"
 		}
 		return true, s.change(func(t *txn) error { return t.setRun(RunCompleted, "") }, event{Kind: "run_completed", line: line})
 	}

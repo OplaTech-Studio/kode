@@ -123,11 +123,11 @@ Here kode itself, and not a model, decides what comes next and whether a milesto
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/readme/teamwork-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/readme/teamwork-light.png">
-    <img src="assets/readme/teamwork-light.png" width="880" alt="Diagram of /teamwork. You approve a specification with requirements, forbidden paths and a budget. An orchestrator plans milestones and gives workers their tasks. For every milestone, workers hand in their work from git worktrees, kode runs the checks in the OS sandbox, and a critic, a challenger and an auditor review it. Faults go back to the workers, for two rounds by default, then kode asks you. A final audit judges every requirement again, and you get a report and a worktree with the result.">
+    <img src="assets/readme/teamwork-light.png" width="880" alt="Diagram of /teamwork. You approve a specification with requirements, forbidden paths and a budget. An orchestrator plans milestones and gives workers their tasks. For every milestone, workers hand in their work from git worktrees, kode runs the checks in the OS sandbox, and a critic, a challenger and an auditor review it. Faults go back to the workers, for five rounds by default, then kode asks you. A final audit judges every requirement again, and you get a report and a worktree with the result.">
   </picture>
 </p>
 
-A run stops at the budget you gave it in dollars, tokens and minutes. It is saved at every step, so after a crash it goes on where it was. Paths that you forbid are hidden from every agent, in the history of the repository too.
+A run stops at the budget you gave it in dollars, tokens and minutes. It is saved at every step, so after a crash it goes on where it was. In auto mode it does not stand still when the repairs of a milestone are used up and only the challenger still finds something: it goes on, and the report names what is left open. Paths that you forbid are hidden from every agent, in the history of the repository too.
 
 **Which one?** A sub-agent when the answer is all you need. `/swarm` when parts can be done side by side. `/teamwork` when independent checks are worth several times the tokens. For a small change, a plain session is the quickest and the cheapest.
 

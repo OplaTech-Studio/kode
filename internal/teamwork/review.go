@@ -252,6 +252,8 @@ func (s *session) repair(st *state, m milestone, open []fault) error {
 	case len(st.unrun(m)) > 0:
 		return &stopError{state: RunBlocked, milestone: m.ID, as: MilestoneBlocked, reason: fmt.Sprintf(
 			"milestone %s could not be verified: %s. /teamwork resume tries again, /teamwork accept <reason> goes on without", m.ID, strings.Join(texts, "; "))}
+	case m.Round >= st.Limits.RepairRounds && s.opts.Alone != nil && s.opts.Alone() && onlyChallenged(open):
+		return s.leaveOpen(m, open)
 	case m.Round >= st.Limits.RepairRounds:
 		return &stopError{state: RunBlocked, milestone: m.ID, as: MilestoneBlocked, reason: fmt.Sprintf(
 			"milestone %s has %s left after %s: %s", m.ID, count(len(open), "problem"), count(m.Round, repairRoundUnit), strings.Join(texts, "; "))}
@@ -273,6 +275,45 @@ func (s *session) repair(st *state, m milestone, open []fault) error {
 		return errors.Join(errs...)
 	}, event{Kind: "repair_started", Milestone: m.ID, Detail: fmt.Sprintf("round %d: %s", m.Round, strings.Join(names, ", ")),
 		line: fmt.Sprintf("Milestone %s: repair round %d of %d (%s)", m.ID, m.Round, st.Limits.RepairRounds, count(len(open), "problem"))})
+}
+
+// onlyChallenged reports that the commands succeed, and the critic and the
+// auditor passed what the challenger still finds faults in.
+func onlyChallenged(open []fault) bool {
+	return !slices.ContainsFunc(open, func(f fault) bool { return f.From != string(RoleChallenger) })
+}
+
+// leftOpen begins the reason of a gate that kode, and not the user, let pass.
+const leftOpen = "left open, as nobody was there to decide"
+
+// leftOpen counts the faults that a run went on with while nobody was there.
+func (st *state) leftOpen() (n int) {
+	for _, g := range st.gates {
+		if strings.HasPrefix(g.Accepted, leftOpen) {
+			n += len(g.Answer.blocking())
+		}
+	}
+	return n
+}
+
+// acceptance says who let a gate pass that had failed, and why.
+func acceptance(reason string) string {
+	if strings.HasPrefix(reason, leftOpen) {
+		return reason
+	}
+	return "accepted by the user: " + reason
+}
+
+// leaveOpen has the milestone go on although the challenger found faults, which
+// stay in the report. A run at night would stand still otherwise, for something
+// that each round of repairs finds less of.
+func (s *session) leaveOpen(m milestone, open []fault) error {
+	what := fmt.Sprintf("%s after %s", count(len(open), "problem"), count(m.Round, repairRoundUnit))
+	return s.change(func(t *txn) error {
+		return t.exec("UPDATE teamwork_gates SET accepted = ? WHERE run_id = ? AND milestone_id = ? AND round = ? AND gate = ?;",
+			leftOpen+": "+what, s.id, m.ID, m.Round, RoleChallenger)
+	}, event{Kind: "left_open", Milestone: m.ID, Detail: what,
+		line: fmt.Sprintf("Milestone %s: goes on with %s left open, as all other reviews and the checks pass. They are in the report", m.ID, count(len(open), "problem"))})
 }
 
 // assign makes the repair tasks for a round: each fault goes to the worker who

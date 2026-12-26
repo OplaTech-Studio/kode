@@ -68,7 +68,7 @@ func newTeamworkUI(ctx context.Context, a *app, asks func(agentName string) bool
 	t := &teamworkUI{ctx: ctx, app: a, asks: asks}
 	t.engine = teamwork.New(teamwork.Options{
 		DB: a.StateDB.DB, Dir: filepath.Join(a.Workspace.ProjectStateDir, "teamwork"),
-		Open: t.open, Notify: t.progress, Scrub: scrubSecretsOnly, Waiting: t.waits, Decided: a.rememberDecisions,
+		Open: t.open, Notify: t.progress, Scrub: scrubSecretsOnly, Waiting: t.waits, Decided: a.rememberDecisions, Alone: a.Authorizer.Unattended,
 	})
 	return t
 }

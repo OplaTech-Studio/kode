@@ -222,6 +222,10 @@ type Options struct {
 	// It is asked every few seconds, from a goroutine that it must not hold up,
 	// and that time does not count as minutes of the run. It may be nil.
 	Waiting func() bool
+	// Alone reports that nobody is there to decide. A milestone that has used up
+	// its repairs then goes on with what the challenger still found, when all
+	// others passed it. It may be nil.
+	Alone func() bool
 	// Clock is the system clock when nil.
 	Clock Clock
 }

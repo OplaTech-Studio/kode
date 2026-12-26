@@ -192,6 +192,7 @@ type process struct {
 	opening func(ctx context.Context) error
 	// waits is what Options.Waiting answers.
 	waits atomic.Bool
+	alone atomic.Bool // nobody is there to decide
 	// known are the agents whose conversation this process has.
 	mu    sync.Mutex
 	known map[string]bool
@@ -200,7 +201,7 @@ type process struct {
 func (w *world) process() *process {
 	p := &process{db: sqlite.NewLazy(filepath.Join(w.dir, "state.db"), Migrations()), w: w, known: map[string]bool{}}
 	w.t.Cleanup(func() { _ = p.db.Close() })
-	p.Engine = New(Options{DB: p.db.DB, Dir: filepath.Join(w.dir, "teamwork"), Clock: w.clock, Scrub: memory.ScrubSecrets, Waiting: p.waits.Load,
+	p.Engine = New(Options{DB: p.db.DB, Dir: filepath.Join(w.dir, "teamwork"), Clock: w.clock, Scrub: memory.ScrubSecrets, Waiting: p.waits.Load, Alone: p.alone.Load,
 		Open: func(ctx context.Context, _ string) (Crew, Workspace, error) {
 			if p.opening != nil {
 				if err := p.opening(ctx); err != nil {

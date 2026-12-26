@@ -122,6 +122,40 @@ func TestRaisingTheLimitsAllowsMoreRepairs(t *testing.T) {
 	}
 }
 
+// While nobody is there a run does not stand still for what only the challenger
+// still finds. What it leaves open is in the report, and is not called accepted by
+// the user. For a command that fails or another review it stops all the same.
+func TestARunLeavesOpenWhatOnlyTheChallengerFinds(t *testing.T) {
+	t.Parallel()
+	finds := func(w *world, m, role string) {
+		for round := range 4 {
+			w.on[fmt.Sprintf("%s.%s.r%d", m, role, round)] = func(context.Context, Job) (Result, error) {
+				return fails(blocking("cart/sum/T2.txt", fmt.Sprintf("fault %d", round))), nil
+			}
+		}
+	}
+	w := newWorld(t)
+	finds(w, "M1", "challenger")
+	p := w.process()
+	id := p.approved(testSpec)
+	st := p.mustRun(id, RunBlocked)
+	has(t, "reason", st.Reason, "M1 has 1 problem left after 2 repair rounds")
+	p.alone.Store(true)
+	p.mustRun(id, RunCompleted)
+	has(t, "last line", w.lines[len(w.lines)-1], "every requirement is met", "The report names 1 problem left open")
+	report := p.state(id).report()
+	has(t, "report", report, "left open, as nobody was there to decide: 1 problem after 2 repair rounds, challenger: cart/sum/T2.txt:1: fault 2")
+	if strings.Contains(report, "accepted by the user") || strings.Contains(report, "fault 1") {
+		t.Errorf("the report says:\n%s", report)
+	}
+
+	w = newWorld(t)
+	finds(w, "M1", "auditor")
+	p = w.process()
+	p.alone.Store(true)
+	p.mustRun(p.approved(testSpec), RunBlocked)
+}
+
 func TestTheLimitsOfARunAtWorkCanBeRaised(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)

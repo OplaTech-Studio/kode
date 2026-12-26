@@ -375,7 +375,7 @@ func (g gate) told() string {
 		lines = append(lines, "open: "+open)
 	}
 	if g.Accepted != "" {
-		lines = append(lines, "accepted by the user: "+g.Accepted)
+		lines = append(lines, acceptance(g.Accepted))
 	}
 	if len(lines) == 0 {
 		lines = append(lines, "looked at: "+strings.Join(g.Answer.Checked, "; "))
