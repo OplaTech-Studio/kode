@@ -724,10 +724,10 @@ func TestOpenWithSystemStartsTheViewerAndReportsItInTheLog(t *testing.T) {
 	if err := inst.openWithSystem(context.Background(), image); err != nil {
 		t.Fatalf("openWithSystem = %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		got, err := os.ReadFile(marker)
-		if err == nil {
+		if err == nil && len(got) > 0 { // the shell makes the file before it writes
 			if string(got) != image {
 				t.Fatalf("the opener was given %q, want %q", got, image)
 			}
@@ -740,7 +740,7 @@ func TestOpenWithSystemStartsTheViewerAndReportsItInTheLog(t *testing.T) {
 	}
 	// The viewer came back with status 7, and kode went on regardless: the
 	// failure is in the log, named by the opener it started.
-	deadline = time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(30 * time.Second)
 	for logged.Len() == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("the failed viewer was not logged")

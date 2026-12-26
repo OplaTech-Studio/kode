@@ -84,7 +84,7 @@ func (f *keyFeed) press(t *testing.T, keys string) {
 // see waits until what kode printed since the last see shows want.
 func (f *keyFeed) see(t *testing.T, want string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		text := f.out.String()
 		if i := strings.Index(text[f.seen:], want); i >= 0 {

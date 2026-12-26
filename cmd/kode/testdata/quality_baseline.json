@@ -950,13 +950,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:Activity.zoneLocked",
-      "value": 37,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:Editor.readOnboardingLine",
       "value": 65,
       "reason": "existing debt when the quality gates were added",
@@ -1008,20 +1001,6 @@
       "rule": "cognitive",
       "key": "internal/ui:RenderTimeline",
       "value": 36,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:Renderer.Transcript",
-      "value": 44,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:Screen.renderLocked",
-      "value": 46,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1435,13 +1414,6 @@
       "rule": "cyclomatic",
       "key": "internal/ui:Editor.runArtifactList",
       "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/ui:Screen.renderLocked",
-      "value": 42,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

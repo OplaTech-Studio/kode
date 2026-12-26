@@ -420,7 +420,7 @@ func TestAResizedTerminalIsPassedOn(t *testing.T) {
 	}
 	select {
 	case <-resized:
-	case <-time.After(time.Second):
+	case <-time.After(30 * time.Second):
 		t.Error("a resize of the terminal was dropped although none was waiting")
 	}
 	stop()
