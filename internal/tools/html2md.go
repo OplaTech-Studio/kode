@@ -26,6 +26,9 @@ type htmlToken struct {
 	selfClosing bool
 }
 
+// quoteMark says that the output from offset at on lies in depth blockquotes.
+type quoteMark struct{ at, depth int }
+
 type htmlListFrame struct {
 	ordered bool
 	index   int
@@ -60,7 +63,7 @@ func HTMLToMarkdown(ctx context.Context, rawHTML, rawBaseURL string) (string, er
 		return "", err
 	}
 	c.flushOpen()
-	md := cleanMarkdownLines(c.out.String())
+	md := cleanMarkdownLines(c.quoted())
 	if truncated || len(md) > maxHTMLMarkdownBytes {
 		md = strings.ToValidUTF8(md[:min(len(md), maxHTMLMarkdownBytes)], "")
 		md += "\n\n" + htmlTruncationNote
@@ -103,10 +106,10 @@ type htmlConverter struct {
 	linkHref string
 	linkBuf  strings.Builder
 
-	lists       []htmlListFrame
-	blockquote  int
-	inTableCell bool
-	rowHasCell  bool
+	lists      []htmlListFrame
+	quotes     []quoteMark
+	blockquote int
+	rowHasCell bool
 }
 
 // convert walks rawHTML token by token into the output. It reports whether the
@@ -134,7 +137,7 @@ func (c *htmlConverter) written() int {
 }
 
 // flushOpen writes the inline code, link or preformatted block still open at
-// the end of the document.
+// the end of the document, and ends the quotes.
 func (c *htmlConverter) flushOpen() {
 	if c.inCode > 0 {
 		c.flushInlineCode()
@@ -143,7 +146,12 @@ func (c *htmlConverter) flushOpen() {
 		c.flushLink()
 	}
 	if c.inPre > 0 {
+		c.inPre = 0 // or its fence could not start a line
 		c.flushPre()
+	}
+	if c.blockquote > 0 {
+		c.blockquote = 1
+		c.closeBlockquote()
 	}
 }
 
@@ -222,9 +230,7 @@ func (c *htmlConverter) openTag(tok htmlToken) {
 		return
 	}
 	if level := headingLevel(tok.tag); level > 0 {
-		c.closeLink()
-		c.ensureBlankLine()
-		c.out.WriteString(strings.Repeat("#", level) + " ")
+		c.openHeading(level)
 		return
 	}
 	switch tok.tag {
@@ -262,6 +268,19 @@ func (c *htmlConverter) openTag(tok htmlToken) {
 	}
 }
 
+// openHeading starts a heading. A link that holds nothing before it, as around
+// the title of a card, goes on inside it; any other ends first.
+func (c *htmlConverter) openHeading(level int) {
+	around := c.inLink && strings.TrimSpace(c.linkBuf.String()) == ""
+	if around {
+		c.inLink = false
+	}
+	c.closeLink()
+	c.ensureBlankLine()
+	c.out.WriteString(strings.Repeat("#", level) + " ")
+	c.inLink = around
+}
+
 // openPreTag handles an open tag inside preformatted text.
 func (c *htmlConverter) openPreTag(tok htmlToken) {
 	switch tok.tag {
@@ -278,14 +297,13 @@ func (c *htmlConverter) openPreTag(tok htmlToken) {
 	}
 }
 
-// openBlockquote starts a quoted block; its prefix is capped at
-// maxHTMLNestDepth so nested quotes cannot grow the output quadratically.
+// openBlockquote starts a quoted block, whose lines quoted marks at the end.
 func (c *htmlConverter) openBlockquote(tok htmlToken) {
+	c.ensureBlankLine()
 	if !tok.selfClosing {
 		c.blockquote++
+		c.quotes = append(c.quotes, quoteMark{at: c.out.Len(), depth: c.blockquote})
 	}
-	c.ensureBlankLine()
-	c.out.WriteString(strings.Repeat("> ", min(max(1, c.blockquote), maxHTMLNestDepth)))
 }
 
 // openPre starts a preformatted block, closing inline code and a link first.
@@ -344,7 +362,6 @@ func (c *htmlConverter) openTableCell() {
 		c.target().WriteString(" | ")
 	}
 	c.rowHasCell = true
-	c.inTableCell = true
 }
 
 // writeImage writes an image's alt text, when it has one, as its own text.
@@ -389,10 +406,7 @@ func (c *htmlConverter) closeTag(tok htmlToken) {
 	case "ul", "ol":
 		c.closeList()
 	case "li", "tr", "dt", "dd":
-		c.inTableCell = false
 		c.ensureNewline()
-	case "td", "th":
-		c.closeTableCell()
 	}
 }
 
@@ -430,12 +444,34 @@ func (c *htmlConverter) closeAnchor() {
 	c.flushLink()
 }
 
-// closeBlockquote ends one level of quoting.
+// closeBlockquote ends one level of quoting after its last line of text.
 func (c *htmlConverter) closeBlockquote() {
 	if c.blockquote > 0 {
 		c.blockquote--
+		end := len(strings.TrimRight(c.out.String(), " \n"))
+		c.quotes = append(c.quotes, quoteMark{at: end, depth: c.blockquote})
 	}
 	c.ensureBlankLine()
+}
+
+// quoted is the output with every line of a blockquote behind its prefix, which
+// is capped at maxHTMLNestDepth so that nested quotes cannot grow the output
+// quadratically.
+func (c *htmlConverter) quoted() string {
+	if len(c.quotes) == 0 {
+		return c.out.String()
+	}
+	var b strings.Builder
+	marks, depth, at := c.quotes, 0, 0
+	for line := range strings.Lines(c.out.String()) {
+		for len(marks) > 0 && marks[0].at <= at {
+			depth, marks = marks[0].depth, marks[1:]
+		}
+		b.WriteString(strings.Repeat("> ", min(depth, maxHTMLNestDepth)))
+		b.WriteString(line)
+		at += len(line)
+	}
+	return b.String()
 }
 
 // closeList ends the innermost list and its indentation.
@@ -448,12 +484,6 @@ func (c *htmlConverter) closeList() {
 		return
 	}
 	c.ensureNewline()
-}
-
-// closeTableCell ends a table cell.
-func (c *htmlConverter) closeTableCell() {
-	_ = c.inTableCell
-	c.inTableCell = false
 }
 
 // target is where inline content goes: an open link collects its label.

@@ -57,6 +57,28 @@ func TestHTMLToMarkdownKeepsBlockStructure(t *testing.T) {
 			want: "> Quoted line",
 		},
 		{
+			name: "every line of a quote is quoted, and nothing after it",
+			html: `<p>before</p><blockquote><p>one<br>two</p><ul><li>a</li></ul><blockquote>deep</blockquote><p>last</p></blockquote><p>after</p>`,
+			want: "before\n\n> one\n> two\n>\n> - a\n>\n> > deep\n>\n> last\n\nafter",
+		},
+		{
+			name: "a quote left open goes on to the end, an empty one leaves nothing",
+			html: `<blockquote></blockquote><p>a</p><blockquote><pre>x
+
+y</pre><p>b</p>`,
+			want: "a\n\n> ```\n> x\n>\n> y\n> ```\n>\n> b",
+		},
+		{
+			name: "a link around a heading becomes the link of the heading",
+			html: `<a href="https://e.com/x"><h3>Title</h3><p>text</p></a><p>next</p>`,
+			want: "### [Title](https://e.com/x)\n\ntext\n\nnext",
+		},
+		{
+			name: "a pre left open starts its fence on a line of its own",
+			html: `<p>text<pre>x`,
+			want: "text\n\n```\nx\n```",
+		},
+		{
 			name: "a line break splits the paragraph",
 			html: `<p>line1<br>line2</p>`,
 			want: "line1\nline2",
