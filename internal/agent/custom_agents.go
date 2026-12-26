@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -116,7 +117,7 @@ type CustomAgent struct {
 	AbsPath     string
 }
 
-// EffectiveModelLabel returns the human-readable model binding ("main", "fast", or choice name).
+// EffectiveModelLabel returns the human-readable model binding ("main", "strong", "fast", or choice name).
 func (a CustomAgent) EffectiveModelLabel() string {
 	if strings.TrimSpace(a.Model) == "" {
 		return "main"
@@ -318,20 +319,16 @@ func splitStrictAgentMarkdown(raw string) (customAgentFrontmatter, string, error
 }
 
 // ValidateAgentModel returns the name of the model an agent asks for: "" and
-// "main" for the session's, "fast", or one that models.choices lists.
+// "main" for the session's, "strong", "fast", or one that models.choices lists.
 func ValidateAgentModel(rawModel string, models config.ModelsConfig) (string, error) {
 	trimmed := strings.TrimSpace(rawModel)
-	switch strings.ToLower(trimmed) {
-	case "":
-		return "", nil
-	case "main":
-		return "main", nil
-	case "fast":
-		return "fast", nil
+	switch name := strings.ToLower(trimmed); name {
+	case "", "main", llm.TierStrong, llm.TierFast:
+		return name, nil
 	}
 	choice, ok := models.FindChoice(trimmed)
 	if !ok {
-		return "", fmt.Errorf("model %q must be \"main\", \"fast\", or listed in models.choices", ui.TermSafe(trimmed))
+		return "", fmt.Errorf("model %q must be \"main\", \"strong\", \"fast\", or listed in models.choices", ui.TermSafe(trimmed))
 	}
 	return choice.Model, nil
 }

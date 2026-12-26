@@ -187,7 +187,7 @@ func TestSlashModelPickerListsConfiguredModelsThenAddRow(t *testing.T) {
 	if env.dlg.titles[0] != "Select a model" || len(rows) != 3 {
 		t.Fatalf("rows = %+v", rows)
 	}
-	if r := rows[0]; r.Label != "gpt-4.1" || !r.Current || r.Note != "1M context" || len(r.Keys) != 2 {
+	if r := rows[0]; r.Label != "gpt-4.1" || !r.Current || r.Note != "main · 1M context" || len(r.Keys) != 3 {
 		t.Errorf("main row = %+v", r)
 	}
 	if r := rows[1]; r.Label != "gpt-5" || r.Current || r.Note != "400k context · $1.25/$10 per 1M · medium" {
@@ -196,7 +196,7 @@ func TestSlashModelPickerListsConfiguredModelsThenAddRow(t *testing.T) {
 	if r := rows[2]; r.Label != "+ Add model…" || r.Keys != nil || r.Current {
 		t.Errorf("last row = %+v", r)
 	}
-	if k := rows[0].Keys; k[0] != (ui.PickKey{Key: 'd', Label: "remove"}) || k[1] != (ui.PickKey{Key: 'f', Label: "set fast"}) {
+	if k := rows[0].Keys; k[0] != (ui.PickKey{Key: 's', Label: "set strong"}) || k[1] != (ui.PickKey{Key: 'f', Label: "set fast"}) || k[2] != (ui.PickKey{Key: 'd', Label: "remove"}) {
 		t.Errorf("row keys = %+v", k)
 	}
 
@@ -362,7 +362,7 @@ func TestSlashModelKeysRemoveAndSetFast(t *testing.T) {
 	t.Run("f sets the fast model and tags its row", func(t *testing.T) {
 		t.Parallel()
 		env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 'f'}}})
-		if out := env.run(t, "/model"); !strings.HasPrefix(out, "fast model set to gpt-5 (saved to ") {
+		if out := env.run(t, "/model"); !strings.HasPrefix(out, "fast model set to gpt-5 (medium) (saved to ") {
 			t.Fatalf("/model f = %q", out)
 		}
 		if f := env.saved(t).Fast; f.Model != "gpt-5" || f.ContextWindow != 400000 || f.ReasoningEffort != "medium" || f.Efforts != nil {
@@ -372,10 +372,28 @@ func TestSlashModelKeysRemoveAndSetFast(t *testing.T) {
 			t.Errorf("session fast = %+v", f)
 		}
 		env.run(t, "/model")
-		if note := env.dlg.items[1][1].Note; !strings.HasSuffix(note, " · fast") {
+		if note := env.dlg.items[1][1].Note; !strings.HasPrefix(note, "fast · ") {
 			t.Errorf("fast row note = %q", note)
 		}
 	})
+}
+
+func TestSlashModelSetsTheStrongModel(t *testing.T) {
+	t.Parallel()
+	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 's'}, {idx: 2}}})
+	if out := env.run(t, "/model"); !strings.HasPrefix(out, "strong model set to gpt-5 (high) (saved to ") || !strings.Contains(out, "plan mode") {
+		t.Fatalf("/model s = %q", out)
+	}
+	if s := env.saved(t).Strong; s.Model != "gpt-5" || s.ReasoningEffort != "high" || len(s.Efforts) != 3 {
+		t.Errorf("saved strong = %+v", s)
+	}
+	if s := env.models.ModelsSnapshot(); s.Strong.Model != "gpt-5" || s.Main.Model != "gpt-4.1" {
+		t.Errorf("session = %+v", s)
+	}
+	env.run(t, "/model")
+	if note := env.dlg.items[2][1].Note; !strings.HasPrefix(note, "strong · ") {
+		t.Errorf("strong row note = %q", note)
+	}
 }
 
 // fakeModelsAPI serves GET /v1/models with body (status 200), or status alone.
@@ -553,7 +571,7 @@ func TestSlashModelWithoutATerminalPrintsTheStatus(t *testing.T) {
 			env := newModelEnv(t, "", nil)
 			opts := slash.Options{Models: env.models, Picker: picker}
 			res, err := slash.NewRouter(opts).Dispatch(context.Background(), "/model")
-			if err != nil || !strings.HasPrefix(res.Output, "models:\n  main       gpt-4.1 · 1M context · provider default\n  fast       gpt-4.1-mini") {
+			if err != nil || !strings.HasPrefix(res.Output, "models:\n  main       gpt-4.1 · 1M context · provider default\n  strong     gpt-4.1 (same as main)\n  fast       gpt-4.1-mini · provider default") {
 				t.Fatalf("/model = (%q, %v)", res.Output, err)
 			}
 		})

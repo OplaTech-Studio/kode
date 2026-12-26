@@ -103,6 +103,8 @@ type SubagentOptions struct {
 	Background       bool
 	Now              func() time.Time
 	OnBackgroundTask func(BackgroundTask)
+	// Tiers lets task name the tier whose model does the work.
+	Tiers bool
 	// Offers reports whether the session has explore_codebase or task; nil
 	// offers both.
 	Offers func(name string) bool
@@ -124,6 +126,7 @@ type taskArgs struct {
 	Worktree    bool   `json:"worktree,omitempty"`
 	Resume      string `json:"resume,omitempty"`
 	Background  bool   `json:"background,omitempty"`
+	Model       string `json:"model,omitempty"`
 }
 
 // SubagentExecutor wraps a base ToolExecutor, adding explore_codebase (read-only,
@@ -274,7 +277,16 @@ func exploreToolSpec() llm.ToolSpec {
 	}
 }
 
-func taskToolSpec(agents []CustomAgent, background bool) llm.ToolSpec {
+// tierParam is the parameter of the task tool that picks a tier; the tool has it
+// only where the user has a strong model.
+const tierParam = `
+    "model": {
+      "type": "string",
+      "enum": ["main", "strong", "fast"],
+      "description": "Whose work this is: strong for plans, hard decisions and reviews, fast for small chores; main without it."
+    },`
+
+func taskToolSpec(agents []CustomAgent, background, tiers bool) llm.ToolSpec {
 	var desc strings.Builder
 	desc.WriteString("Delegate a self-contained coding or verification sub-task to an isolated sub-agent with narrowed permissions. " +
 		"Delegate only when you would have to read many files and still have several steps left; do small lookups yourself.")
@@ -299,6 +311,9 @@ func taskToolSpec(agents []CustomAgent, background bool) llm.ToolSpec {
 	}
 	if background {
 		extraParams += backgroundParam
+	}
+	if tiers {
+		extraParams += tierParam
 	}
 	return llm.ToolSpec{
 		Name:        "task",
@@ -337,7 +352,7 @@ func (s *SubagentExecutor) Specs() []llm.ToolSpec {
 		out = append(out, exploreToolSpec())
 	}
 	if s.opts.offers("task") {
-		out = append(out, taskToolSpec(s.snapshotCustomAgents(), s.opts.Background))
+		out = append(out, taskToolSpec(s.snapshotCustomAgents(), s.opts.Background, s.opts.Tiers))
 	}
 	slices.SortFunc(out, func(a, b llm.ToolSpec) int {
 		return cmp.Compare(a.Name, b.Name)

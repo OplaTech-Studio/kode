@@ -184,6 +184,8 @@ The debugger and the browser are off until you turn them on, so that nobody pays
 
 Any OpenAI-compatible endpoint works, a model on `localhost` included. kode also speaks to DeepSeek, OpenAI's Responses API, Claude, Gemini, Vertex AI, Azure and Amazon Bedrock directly, or uses your ChatGPT plan without a key. DeepSeek's own API has done real work already. The other direct connections were written from the vendors' documentation and tested against local servers, not yet with a real account; if one fails for you, please open an issue.
 
+Use up to three of them at once, each from a provider of its own. The main model writes the code. A `strong` one makes the plans, and challenges and audits a `/teamwork` run: few requests that all others depend on. A `fast` one searches, does small chores and judges in auto mode. `s` and `f` in `/model` set them. When one cannot answer, the main model does its work and kode tries again ten minutes later.
+
 `AGENTS.md`, `SKILL.md` skills, MCP servers, hooks and sub-agents of your own fit in as they are, and `kode -p` answers once for scripts and CI, with JSON that follows your schema.
 
 <p align="center">

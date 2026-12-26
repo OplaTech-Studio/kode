@@ -1,10 +1,14 @@
 package llm_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
@@ -63,7 +67,9 @@ func TestFailOverWalksTheListOnce(t *testing.T) {
 
 	r := failoverRouter(t)
 	var switches []string
-	r.OnFailOver(func(from, to config.ModelSpec, _ error) { switches = append(switches, from.Model+">"+to.Model) })
+	r.OnFailOver(func(_ string, from, to config.ModelSpec, _ error) {
+		switches = append(switches, from.Model+">"+to.Model)
+	})
 
 	a := mainModel(t, r)
 	if !r.FailOver(a, apiStatus(503), false) {
@@ -143,4 +149,53 @@ func TestSpendCapNeedsPricesOfFallbacks(t *testing.T) {
 	if err := r.SetSpendCap(1); !errors.Is(err, llm.ErrSpendCap) {
 		t.Errorf("a fallback without a price: %v", err)
 	}
+}
+
+func TestMainDoesTheWorkOfATierForAWhile(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := failoverRouter(t)
+		r.SetTier(llm.TierStrong, config.ModelSpec{Provider: "other", Model: "wise", Vision: true})
+		r.SetTier(llm.TierFast, config.ModelSpec{Model: "quick"})
+		var told []string
+		r.OnFailOver(func(tier string, from, to config.ModelSpec, _ error) {
+			told = append(told, tier+" "+from.Model+">"+to.Model)
+		})
+		strong := func() config.ModelSpec {
+			_, spec, err := r.Choice(llm.TierStrong)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return spec
+		}
+		wise := strong()
+		if wise.Provider != "other" || !wise.Vision {
+			t.Fatalf("strong = %+v", wise)
+		}
+		if r.FailOver(wise, apiStatus(400), false) || r.FailOver(wise, apiStatus(503), true) || strong().Model != "wise" {
+			t.Error("a bad request, or images that main cannot see, are no reason to take over")
+		}
+		if stopped := (&url.Error{Op: "Post", URL: "x", Err: context.Canceled}); r.FailOver(wise, stopped, false) {
+			t.Error("the user stopped the request: that is no reason either")
+		}
+		if refused := (&url.Error{Op: "Post", URL: "x", Err: io.EOF}); !r.FailOver(config.ModelSpec{Model: "quick"}, refused, false) {
+			t.Error("a server that cannot be reached is one")
+		}
+		r.SetTier(llm.TierFast, config.ModelSpec{Model: "quick"})
+		for range 2 { // of an account without money, by two agents at once
+			if !r.FailOver(wise, apiStatus(402), false) || strong().Model != "a" {
+				t.Errorf("want main in place of wise, got %+v", strong())
+			}
+		}
+		if _, fast, _ := r.Fast(); fast.Model != "quick" {
+			t.Errorf("fast = %+v: it is not down", fast)
+		}
+		time.Sleep(11 * time.Minute)
+		if strong().Model != "wise" {
+			t.Error("the strong model is not tried again")
+		}
+		if got := fmt.Sprint(told); got != "[fast quick>a strong wise>a]" {
+			t.Errorf("told %s", got)
+		}
+	})
 }

@@ -46,13 +46,17 @@ func (o openedClosers) Close() error {
 	return errors.Join(errs...)
 }
 
-func (a *app) tellFailOver(from, to config.ModelSpec, why error) {
+func (a *app) tellFailOver(tier string, from, to config.ModelSpec, why error) {
 	if a.activity == nil {
 		return
 	}
 	failed, next := from.Model, to.Model
 	if failed == next {
 		failed, next = failed+" of "+cmp.Or(from.Provider, "default"), next+" of "+cmp.Or(to.Provider, "default")
+	}
+	if tier != "" {
+		a.activity.Info(fmt.Sprintf("%s, your %s model, is unavailable (%s); %s does its work for ten minutes", failed, tier, oneLine(scrubSecretsOnly(why.Error())), next))
+		return
 	}
 	a.activity.Info(fmt.Sprintf("%s is unavailable (%s); %s takes over until /model picks another, and the prompt cache starts anew",
 		failed, oneLine(scrubSecretsOnly(why.Error())), next))

@@ -341,3 +341,31 @@ func TestSubagentsOfATurnShareATokenCap(t *testing.T) {
 		t.Errorf("next turn = %+v, %v", out, err)
 	}
 }
+
+func TestTaskForAModelOfTheUser(t *testing.T) {
+	t.Parallel()
+	plain, r := newTaskRunner(t, nil), newTaskRunner(t, func(o *agent.SubagentOptions) { o.Tiers = true })
+	offers := func(r *taskRunner) bool {
+		i := slices.IndexFunc(r.exec.Specs(), func(s llm.ToolSpec) bool { return s.Name == "task" })
+		return strings.Contains(string(r.exec.Specs()[i].Parameters), `"strong"`)
+	}
+	if offers(plain) || !offers(r) {
+		t.Error("only a session with a strong model offers the choice, as each word of a schema is paid for")
+	}
+	asked := func(args map[string]any) string {
+		r.run(t, args, textResp("done"))
+		return r.model.reqs[len(r.model.reqs)-1].Model
+	}
+	if got := asked(map[string]any{"prompt": "p", "model": "fast"}); got != "fast-model" {
+		t.Errorf("fast asked %s", got)
+	}
+	if got := asked(map[string]any{"prompt": "p", "resume": "task-1"}); got != "fast-model" {
+		t.Errorf("the task went on with %s", got)
+	}
+	if got := asked(map[string]any{"prompt": "p", "resume": "task-1", "model": "main"}); got != "main-model" {
+		t.Errorf("a named model asked %s", got)
+	}
+	if res := r.run(t, map[string]any{"prompt": "p", "model": "opus"}); !res.IsError || !strings.Contains(res.Content, `model "opus" must be main, strong or fast`) {
+		t.Errorf("an unknown model gives %+v", res)
+	}
+}

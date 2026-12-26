@@ -325,7 +325,7 @@ func TestRouterSetMainChoicesFastAndListModels(t *testing.T) {
 	if _, ok := r.ModelsSnapshot().FindChoice("m2"); !ok {
 		t.Error("SetChoices kept the caller's slice")
 	}
-	r.SetFast(config.ModelSpec{Provider: "default", Model: "tiny", ContextWindow: 8000})
+	r.SetTier(llm.TierFast, config.ModelSpec{Provider: "default", Model: "tiny", ContextWindow: 8000})
 	if _, f, _ := r.Fast(); f.Model != "tiny" {
 		t.Errorf("fast = %+v", f)
 	}

@@ -39,7 +39,7 @@ type ModelController interface {
 	SelectMain(modelName, effort string) (config.ModelSpec, bool, error)
 	SetMain(spec config.ModelSpec) error
 	SetChoices(choices []config.ModelSpec)
-	SetFast(spec config.ModelSpec)
+	SetTier(tier string, spec config.ModelSpec)
 	ListModels(ctx context.Context, provider string) ([]llm.ModelInfo, error)
 	Balance(ctx context.Context) (string, error)
 	Summary() llm.UsageSummary

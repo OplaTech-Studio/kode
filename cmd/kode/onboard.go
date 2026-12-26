@@ -82,7 +82,7 @@ func (a *app) reload(opts cliOptions, live *config.ModelsConfig) error {
 		for _, role := range []struct {
 			spec config.ModelSpec
 			dst  *config.ModelSpec
-		}{{live.Main, &models.Main}, {live.Fast, &models.Fast}} {
+		}{{live.Main, &models.Main}, {live.Strong, &models.Strong}, {live.Fast, &models.Fast}} {
 			name := role.spec.Provider
 			if name == "" {
 				name = config.DefaultProvider

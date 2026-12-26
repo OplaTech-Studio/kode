@@ -177,7 +177,7 @@ var (
 			`"name":{"type":"string","description":"short, lower case, such as security"},`+
 			`"role":{"type":"string","description":"what it does and how, what to look at, what to leave to others"},`+
 			`"agent":{"type":"string","description":"a custom agent whose instructions, tools and model it has besides"},`+
-			`"model":{"type":"string","description":"one of the user's models; the session's without it"},`+
+			`"model":{"type":"string","description":"strong, fast or one of the user's models; the session's main one without it"},`+
 			`"owns":{"type":"array","items":{"type":"string"},"description":"Gives it a git worktree of its own, where it can run commands and change only these files or directories; [] lets it only run commands. No two members own the same. Without owns it only reads the user's checkout."}`+
 			`},"required":["name","role"]}}`, `"members"`,
 		func(ctx context.Context, d desk, a spawnArgs) (string, error) { return d.crew.spawnAll(ctx, a) })

@@ -172,8 +172,15 @@ func agentLabel(name string) string {
 	}, name), "-")
 }
 
-// roleModels are the roles that the fast model is good enough for.
-var roleModels = map[teamwork.Role]string{teamwork.RoleExplorer: "fast"}
+// roleModels are the roles that the fast model is good enough for, and those
+// that few requests go to and that all others depend on.
+var roleModels = map[teamwork.Role]string{
+	teamwork.RoleExplorer:     llm.TierFast,
+	teamwork.RoleOrchestrator: llm.TierStrong,
+	teamwork.RoleCritic:       llm.TierStrong,
+	teamwork.RoleChallenger:   llm.TierStrong,
+	teamwork.RoleAuditor:      llm.TierStrong,
+}
 
 func (c *teamworkCrew) definition(name string, job teamwork.Job) agent.CustomAgent {
 	history := ""

@@ -154,12 +154,21 @@ func (b appBackgroundAdapter) KillBackground(ctx context.Context, id string) (sl
 	return toSlashBackgroundInfo(s), nil
 }
 
+// planning reports whether the user is in plan mode, where the strong model
+// answers.
+func (a *app) planning() bool { return a.Authorizer != nil && a.Authorizer.Mode() == agent.ModePlan }
+
 // footerDetail is the model and what goes on beside the conversation.
 func (a *app) footerDetail() string {
 	var parts []string
 	if a.LLMRouter != nil {
-		main := a.LLMRouter.ModelsSnapshot().Main
-		parts = append(parts, main.Model, main.ReasoningEffort)
+		inUse := a.LLMRouter.ModelsSnapshot().Main
+		if a.planning() {
+			if _, strong, err := a.LLMRouter.Strong(); err == nil {
+				inUse = strong
+			}
+		}
+		parts = append(parts, inUse.Model, inUse.ReasoningEffort)
 	}
 	running := int(a.tasksRunning.Load())
 	if reg := a.toolsRef.Load(); reg != nil {

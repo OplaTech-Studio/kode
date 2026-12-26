@@ -595,6 +595,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		LifecycleHooks:     lifecycle,
 		ConfirmHookAsk:     a.confirmSubagentHookAsk(approver),
 		Offers:             a.toolSelection.Offers,
+		Tiers:              a.Config.Models.Strong.Model != "",
 		// A session with -p ends with its turn.
 		Background:       a.Config.Agent.BackgroundTasks && !headless,
 		Now:              time.Now,
@@ -636,6 +637,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		Router:             a.LLMRouter,
 		Executor:           withLead,
 		LifecycleHooks:     lifecycle,
+		Planning:           a.planning,
 		ScopeContext: func(parentCtx context.Context) context.Context {
 			return tools.WithAgentContext(parentCtx, tools.AgentContext{
 				Name:        "main",

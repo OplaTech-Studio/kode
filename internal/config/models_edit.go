@@ -44,7 +44,7 @@ func SaveModelChoice(path string, spec ModelSpec) (saved bool, err error) {
 			return err
 		}
 		if i := choiceIndex(seq, spec.Model); i >= 0 {
-			setModelFields(seq.Content[i], spec, true)
+			setModelFields(seq.Content[i], spec)
 			return nil
 		}
 		seq.Content = append(seq.Content, newModelNode(spec))
@@ -69,19 +69,20 @@ func RemoveModelChoice(path, model string) (saved bool, err error) {
 	})
 }
 
-// SaveFastModel points models.fast at spec. The fast role never takes images
-// and offers no levels, so vision and efforts are left out.
-func SaveFastModel(path string, spec ModelSpec) (saved bool, err error) {
+// SaveTierModel points models.<tier>, strong or fast, at spec.
+func SaveTierModel(path, tier string, spec ModelSpec) (saved bool, err error) {
 	if err := CheckModelName(spec.Model); err != nil {
 		return false, err
 	}
-	spec.Vision, spec.Efforts = false, nil
-	return editConfigFile(path, "setting models.fast", func(models *yaml.Node, _ Config) error {
-		fast, err := mappingSection(models, "fast", path)
+	if tier == "fast" { // it never takes images and offers no levels
+		spec.Vision, spec.Efforts = false, nil
+	}
+	return editConfigFile(path, "setting models."+tier, func(models *yaml.Node, _ Config) error {
+		role, err := mappingSection(models, tier, path)
 		if err != nil {
 			return err
 		}
-		setModelFields(fast, spec, false)
+		setModelFields(role, spec)
 		return nil
 	})
 }
@@ -107,7 +108,7 @@ func SaveMainModel(path string, spec ModelSpec) (saved bool, err error) {
 		if err != nil {
 			return err
 		}
-		setModelFields(main, spec, true)
+		setModelFields(main, spec)
 		return nil
 	})
 }
@@ -205,13 +206,13 @@ func choiceIndex(seq *yaml.Node, model string) int {
 
 func newModelNode(spec ModelSpec) *yaml.Node {
 	n := &yaml.Node{Kind: yaml.MappingNode}
-	setModelFields(n, spec, true)
+	setModelFields(n, spec)
 	return n
 }
 
 // setModelFields writes spec into a models.<role> or choices entry mapping,
 // removing the fields spec leaves unset so nothing of the previous model stays.
-func setModelFields(n *yaml.Node, spec ModelSpec, vision bool) {
+func setModelFields(n *yaml.Node, spec ModelSpec) {
 	provider := spec.Provider
 	if provider == "" {
 		provider = "default"
@@ -238,7 +239,7 @@ func setModelFields(n *yaml.Node, spec ModelSpec, vision bool) {
 	} else {
 		removeKey(n, "efforts")
 	}
-	if vision && spec.Vision {
+	if spec.Vision {
 		setScalar(n, "vision", "!!bool", "true")
 	} else {
 		removeKey(n, "vision")

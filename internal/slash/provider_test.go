@@ -673,7 +673,7 @@ func TestSlashModelWithSeveralProviders(t *testing.T) {
 		t.Fatalf("/model = %q", out)
 	}
 	rows := env.dlg.items[0]
-	if rows[0].Note != "default · 1M context" || rows[1].Label != "kimi-k2" || rows[1].Note != "openrouter · 262.1k context" {
+	if rows[0].Note != "main · default · 1M context" || rows[1].Label != "kimi-k2" || rows[1].Note != "openrouter · 262.1k context" {
 		t.Errorf("model rows = %+v", rows)
 	}
 	if env.dlg.titles[1] != "Add a model from which provider?" {

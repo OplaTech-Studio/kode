@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/ui"
@@ -139,9 +140,17 @@ func readVerdict(answer string) (allow bool, reason string, ok bool) {
 
 func (j *autoJudge) askFastModel(ctx context.Context, question string) (string, error) {
 	router := j.app.LLMRouter
+	answer, asked, err := askOnce(ctx, router, question)
+	if err != nil && router.FailOver(asked, err, false) {
+		answer, _, err = askOnce(ctx, router, question)
+	}
+	return answer, err
+}
+
+func askOnce(ctx context.Context, router *llm.Router, question string) (answer string, asked config.ModelSpec, err error) {
 	client, spec, err := router.Fast()
 	if err != nil {
-		return "", err
+		return "", spec, err
 	}
 	req := llm.ChatRequest{Model: spec.Model, Messages: []llm.Message{{Role: llm.RoleSystem, Content: judgePrompt}, {Role: llm.RoleUser, Content: question}}}
 	if slices.Contains(spec.Efforts, "low") {
@@ -151,5 +160,5 @@ func (j *autoJudge) askFastModel(ctx context.Context, question string) (string, 
 	if resp.HasUsage {
 		router.RecordUsage(spec, resp.Usage)
 	}
-	return resp.Message.Content, err
+	return resp.Message.Content, spec, err
 }

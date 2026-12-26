@@ -281,10 +281,9 @@ func (r *repl) greet() {
 	ws, models := r.app.Workspace, r.app.LLMRouter.ModelsSnapshot()
 	banner := ui.BannerInfo{
 		Version:   currentVersion().Version,
-		MainModel: models.Main.Model,
-		FastModel: models.Fast.Model,
-		CWD:       ws.CWD,
-		HomeDir:   ws.UserHomeDir,
+		MainModel: models.Main.Model, StrongModel: models.Strong.Model, FastModel: models.Fast.Model,
+		CWD:     ws.CWD,
+		HomeDir: ws.UserHomeDir,
 	}
 	if isTerminalWriter(r.stdout) {
 		pick := pickStartupMascot(r.mascot, r.styles)

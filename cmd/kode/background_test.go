@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/procgroup"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -152,5 +155,28 @@ ui:
 	time.Sleep(10 * time.Millisecond)
 	if strings.Contains(inst.footerDetail(), " bg") {
 		t.Errorf("footerDetail() after kill still shows bg count: %q", inst.footerDetail())
+	}
+}
+
+func TestTheFooterNamesTheModelThatPlans(t *testing.T) {
+	t.Parallel()
+	router, err := llm.NewRouter(map[string]llm.Client{"default": nil}, config.ModelsConfig{
+		Main: config.ModelSpec{Model: "worker"}, Strong: config.ModelSpec{Model: "planner", ReasoningEffort: "high"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &app{LLMRouter: router, Authorizer: auth}
+	for mode, want := range map[agent.Mode]string{agent.ModeAuto: "worker", agent.ModePlan: "planner · high"} {
+		if err := a.Authorizer.SetMode(mode); err != nil {
+			t.Fatal(err)
+		}
+		if got := a.footerDetail(); got != want {
+			t.Errorf("%s: footer = %q, want %q", mode, got, want)
+		}
 	}
 }

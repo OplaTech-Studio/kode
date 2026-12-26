@@ -1,14 +1,29 @@
 package llm
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
-// OnFailOver sets who is told that FailOver replaced the main model, and why.
-func (r *Router) OnFailOver(fn func(from, to config.ModelSpec, why error)) {
+// The tiers beside the main model.
+const (
+	TierStrong = "strong"
+	TierFast   = "fast"
+)
+
+// tierRetry is how long the main model does the work of a tier that could not
+// answer. A quota or an outage passes, and a run may last all night.
+const tierRetry = 10 * time.Minute
+
+// OnFailOver sets who is told that FailOver replaced a model, and why. tier is
+// "" for the main one.
+func (r *Router) OnFailOver(fn func(tier string, from, to config.ModelSpec, why error)) {
 	r.mu.Lock()
 	r.onFailOver = fn
 	r.mu.Unlock()
@@ -25,8 +40,28 @@ var ErrNoAPIKey = errors.New("API key is missing")
 // The result reports whether the main model is another one now, also when a
 // sub-agent beside the caller has already replaced it. Such an error comes in
 // place of an answer, so nothing was streamed.
+//
+// The main model takes over from a tier for a while, whatever keeps its
+// provider from answering: its key and its account are not those of main. It
+// does not where it cannot see the images.
 func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool {
 	r.mu.Lock()
+	if tier := r.tierOfLocked(failed); tier != "" {
+		key, main, notify := modelKey(failed), r.models.Main, r.onFailOver
+		over := (unavailable(err, true) || unreachable(err)) && (main.Vision || !images)
+		known := time.Now().Before(r.down[key])
+		if over && !known {
+			if r.down == nil {
+				r.down = map[string]time.Time{}
+			}
+			r.down[key] = time.Now().Add(tierRetry)
+		}
+		r.mu.Unlock()
+		if over && !known && notify != nil {
+			notify(tier, failed, main, err)
+		}
+		return over
+	}
 	if !unavailable(err, len(r.failed) > 0) {
 		r.mu.Unlock()
 		return false
@@ -49,9 +84,24 @@ func (r *Router) FailOver(failed config.ModelSpec, err error, images bool) bool 
 	notify := r.onFailOver
 	r.mu.Unlock()
 	if found && notify != nil {
-		notify(failed, next, err)
+		notify("", failed, next, err)
 	}
 	return found
+}
+
+// tierOfLocked is the tier that spec is the model of, "" for none and for the
+// main model, which nobody can take over from but its fallbacks.
+func (r *Router) tierOfLocked(spec config.ModelSpec) string {
+	is := func(tier config.ModelSpec) bool { return strings.TrimSpace(tier.Model) != "" && SameModel(tier, spec) }
+	switch {
+	case SameModel(r.models.Main, spec):
+		return ""
+	case is(r.models.Strong):
+		return TierStrong
+	case is(r.models.Fast):
+		return TierFast
+	}
+	return ""
 }
 
 // unavailable reports whether another model should answer in place of the one
@@ -67,6 +117,12 @@ func unavailable(err error, fallback bool) bool {
 		return fallback
 	}
 	return api.StatusCode == http.StatusTooManyRequests || api.StatusCode >= http.StatusInternalServerError
+}
+
+// unreachable reports whether a request got no answer at all.
+func unreachable(err error) bool {
+	_, ok := errors.AsType[*url.Error](err)
+	return ok && !errors.Is(err, context.Canceled)
 }
 
 func (r *Router) nextFallbackLocked(images bool) (config.ModelSpec, bool) {

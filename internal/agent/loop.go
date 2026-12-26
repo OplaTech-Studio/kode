@@ -540,6 +540,9 @@ type LoopOptions struct {
 	// without them.
 	BudgetNotices  bool
 	LifecycleHooks LifecycleHooks
+	// Planning reports whether the user wants a plan now, which the strong model
+	// makes.
+	Planning func() bool
 }
 
 // Loop drives the multi-step ReAct reasoning and tool-execution cycle.
@@ -557,6 +560,7 @@ type Loop struct {
 	autoRecall   bool
 	budgetNotes  bool
 	lifecycle    LifecycleHooks
+	planning     func() bool
 	// answerSchema is sent as the response format; see RequireSchema.
 	answerSchema json.RawMessage
 }
@@ -599,6 +603,7 @@ func NewLoop(opts LoopOptions) *Loop {
 		autoRecall:   !opts.DisableAutoRecall,
 		budgetNotes:  opts.BudgetNotices,
 		lifecycle:    opts.LifecycleHooks,
+		planning:     opts.Planning,
 	}
 	l.SetMaxSteps(opts.MaxSteps)
 	return l
@@ -1062,7 +1067,8 @@ func hasImages(history []llm.Message) bool {
 // ask sends one step's request, after shrinking a history that has outgrown the
 // model, and returns the answer with the model that gave it and the history.
 func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history []llm.Message, hooks TurnHooks) (llm.ChatResponse, config.ModelSpec, []llm.Message, error) {
-	client, spec, err := l.resolveModel()
+	resolve := func() (llm.Client, config.ModelSpec, error) { return l.resolveFor(prefix, history) }
+	client, spec, err := resolve()
 	if err != nil {
 		return llm.ChatResponse{}, spec, history, err
 	}
@@ -1074,7 +1080,7 @@ func (l *Loop) ask(ctx context.Context, step int, prefix PrefixSnapshot, history
 	}
 	req := l.chatRequest(prefix, history, spec)
 	resp, err := client.StreamChat(ctx, req, hooks.OnStreamDelta)
-	if err != nil && failedOver(l.router, l.resolveModel, spec, err, hasImages(req.Messages)) {
+	if err != nil && failedOver(l.router, resolve, spec, err, hasImages(req.Messages)) {
 		return l.ask(ctx, step, prefix, history, hooks)
 	}
 	if llm.IsTooLong(err) {
@@ -1132,6 +1138,20 @@ func (l *Loop) resolveModel() (llm.Client, config.ModelSpec, error) {
 		return l.router.Fast()
 	}
 	return l.router.Main()
+}
+
+// resolveFor is resolveModel with the strong model for a plan. A conversation
+// that would lose something in its smaller window stays with the main one.
+func (l *Loop) resolveFor(prefix PrefixSnapshot, history []llm.Message) (llm.Client, config.ModelSpec, error) {
+	cr, ok := l.router.(ChoiceModelRouter)
+	if !ok || l.planning == nil || !l.planning() {
+		return l.resolveModel()
+	}
+	client, spec, err := cr.Choice(llm.TierStrong)
+	if err != nil || l.session.budget.UsageRatio(prefix, history, l.window(spec)) >= BatchPruneThreshold {
+		return l.resolveModel()
+	}
+	return client, spec, nil
 }
 
 type batchContinuation uint8

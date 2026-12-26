@@ -50,9 +50,12 @@ type Router struct {
 	unmetered           bool
 	// failed are the main models FailOver replaced since the user last chose
 	// one, which is first.
-	failed     map[string]bool
-	first      config.ModelSpec
-	onFailOver func(from, to config.ModelSpec, why error)
+	failed map[string]bool
+	first  config.ModelSpec
+	// down says until when the main model does the work of a tier that could not
+	// answer.
+	down       map[string]time.Time
+	onFailOver func(tier string, from, to config.ModelSpec, why error)
 }
 
 // NewRouter constructs a Router from named provider clients and model bindings.
@@ -77,31 +80,42 @@ func (r *Router) Main() (Client, config.ModelSpec, error) {
 	return r.chatLocked(r.models.Main)
 }
 
-// Fast returns the fast/cheap sub-agent client and model spec, falling back to Main when unset.
+// Strong returns the client and model spec for plans, challenges and audits.
+func (r *Router) Strong() (Client, config.ModelSpec, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.chatLocked(r.orMainLocked(r.models.Strong))
+}
+
+// Fast returns the fast/cheap sub-agent client and model spec.
 func (r *Router) Fast() (Client, config.ModelSpec, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	spec := r.models.Fast
-	if strings.TrimSpace(spec.Model) == "" {
-		spec = r.models.Main
+	return r.chatLocked(r.orMainLocked(r.models.Fast))
+}
+
+// orMainLocked is the model of a tier, or the main one when it is not set or
+// could not answer a short while ago.
+func (r *Router) orMainLocked(tier config.ModelSpec) config.ModelSpec {
+	if strings.TrimSpace(tier.Model) == "" || time.Now().Before(r.down[modelKey(tier)]) {
+		return r.models.Main
 	}
-	return r.chatLocked(spec)
+	return tier
 }
 
 // Compact returns the compaction client and model spec, defaulting to Main when unset.
 func (r *Router) Compact() (Client, config.ModelSpec, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	spec := r.models.Compact
-	if strings.TrimSpace(spec.Model) == "" {
-		spec = r.models.Main
-	}
-	return r.chatLocked(spec)
+	return r.chatLocked(r.orMainLocked(r.models.Compact))
 }
 
-// Choice resolves a model name listed in models.choices to its configured
-// provider client and ModelSpec without mutating the active main or fast role.
+// Choice resolves a model name listed in models.choices, or TierStrong, to its
+// configured provider client and ModelSpec without mutating the active roles.
 func (r *Router) Choice(modelName string) (Client, config.ModelSpec, error) {
+	if modelName == TierStrong {
+		return r.Strong()
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	choice, ok := r.models.FindChoice(modelName)
@@ -142,6 +156,7 @@ func (r *Router) Reconfigure(clients map[string]Client, models config.ModelsConf
 	defer r.mu.Unlock()
 	r.clients = nextClients
 	r.models = models
+	r.down = nil
 	return nil
 }
 
@@ -264,11 +279,16 @@ func (r *Router) SetChoices(choices []config.ModelSpec) {
 	r.models.Choices = slices.Clone(choices)
 }
 
-// SetFast switches the fast model for this session.
-func (r *Router) SetFast(spec config.ModelSpec) {
+// SetTier switches the model of TierStrong or TierFast for this session.
+func (r *Router) SetTier(tier string, spec config.ModelSpec) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.models.Fast = spec
+	if tier == TierStrong {
+		r.models.Strong = spec
+	} else {
+		r.models.Fast = spec
+	}
+	delete(r.down, modelKey(spec))
 }
 
 // ListModels asks provider for the models it serves. A provider whose client

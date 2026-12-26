@@ -129,7 +129,11 @@ type AgentConfig struct {
 
 // ModelsConfig binds logical agent roles to concrete provider models.
 type ModelsConfig struct {
-	Main      ModelSpec `yaml:"main"`
+	Main ModelSpec `yaml:"main"`
+	// Strong plans, challenges and audits; Fast looks things up and does small
+	// chores. Each may come from a provider of its own, and Main does the work of
+	// one that is not set or cannot answer.
+	Strong    ModelSpec `yaml:"strong"`
 	Fast      ModelSpec `yaml:"fast"`
 	Compact   ModelSpec `yaml:"compact"`
 	Embedding ModelSpec `yaml:"embedding"`
@@ -152,7 +156,7 @@ type ModelSpec struct {
 	// means the model has none to choose.
 	Efforts []string `yaml:"efforts"`
 	// Vision marks a model that accepts images in user messages. Only
-	// models.main and models.choices may set it; kode refuses to send an
+	// models.main, models.strong and models.choices may set it; kode refuses to send an
 	// image to a model without it.
 	Vision bool `yaml:"vision"`
 	// Fallbacks name the models.choices that take over, in order, when the
@@ -611,6 +615,9 @@ func DefaultConfig() Config {
 				Model:         "gpt-4.1",
 				ContextWindow: 128000,
 			},
+			Strong: ModelSpec{
+				Provider: "default",
+			},
 			Fast: ModelSpec{
 				Provider: "default",
 			},
@@ -789,6 +796,7 @@ func overlayYAML(raw []byte, dst *Config, path string) error {
 type projectConfig struct {
 	Models struct {
 		Main      projectModel `yaml:"main"`
+		Strong    projectModel `yaml:"strong"`
 		Fast      projectModel `yaml:"fast"`
 		Compact   projectModel `yaml:"compact"`
 		Embedding projectModel `yaml:"embedding"`
@@ -857,6 +865,7 @@ func overlayProjectFile(path string, dst *Config) error {
 		spec *ModelSpec
 	}{
 		{"main", proj.Models.Main, &dst.Models.Main},
+		{"strong", proj.Models.Strong, &dst.Models.Strong},
 		{"fast", proj.Models.Fast, &dst.Models.Fast},
 		{"compact", proj.Models.Compact, &dst.Models.Compact},
 		{"embedding", proj.Models.Embedding, &dst.Models.Embedding},
@@ -956,6 +965,7 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 		cfg.Providers[name] = p
 	}
 	cfg.fillKnownModel(&cfg.Models.Main)
+	cfg.fillKnownModel(&cfg.Models.Strong)
 	cfg.fillKnownModel(&cfg.Models.Fast)
 	for i := range cfg.Models.Choices {
 		cfg.fillKnownModel(&cfg.Models.Choices[i])
@@ -1026,6 +1036,7 @@ func (c Config) Validate() error {
 	}
 
 	errs = append(errs, c.validateModelSpec("models.main", c.Models.Main, true, true)...)
+	errs = append(errs, c.validateModelSpec("models.strong", c.Models.Strong, false, true)...)
 	errs = append(errs, c.validateModelSpec("models.fast", c.Models.Fast, false, true)...)
 	errs = append(errs, c.validateModelSpec("models.compact", c.Models.Compact, false, true)...)
 	errs = append(errs, c.validateModelSpec("models.embedding", c.Models.Embedding, false, false)...)
@@ -1189,9 +1200,10 @@ func (m ModelsConfig) validateMainOnly() []error {
 	roles := map[string]ModelSpec{"models.fast": m.Fast, "models.compact": m.Compact, "models.embedding": m.Embedding}
 	for _, field := range slices.Sorted(maps.Keys(roles)) {
 		if roles[field].Vision {
-			errs = append(errs, fmt.Errorf("%s.vision: only models.main and models.choices may set vision", field))
+			errs = append(errs, fmt.Errorf("%s.vision: only models.main, models.strong and models.choices may set vision", field))
 		}
 	}
+	roles["models.strong"] = m.Strong
 	for i, ch := range m.Choices {
 		roles[fmt.Sprintf("models.choices[%d]", i)] = ch
 	}

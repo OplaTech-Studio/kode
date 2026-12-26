@@ -110,15 +110,20 @@ func TestRemoveModelChoice(t *testing.T) {
 	}
 }
 
-func TestSaveFastModelLeavesOutVisionAndLevels(t *testing.T) {
+func TestSaveTierModel(t *testing.T) {
 	t.Parallel()
 
 	path := writeConfig(t, modelsSrc)
 	spec := config.ModelSpec{Model: "m2", ContextWindow: 1000000, ReasoningEffort: "low", Efforts: []string{"low"}, Vision: true}
-	if saved, err := config.SaveFastModel(path, spec); err != nil || !saved {
-		t.Fatalf("SaveFastModel = %v, %v", saved, err)
+	for _, tier := range []string{"strong", "fast"} {
+		if saved, err := config.SaveTierModel(path, tier, spec); err != nil || !saved {
+			t.Fatalf("SaveTierModel %s = %v, %v", tier, saved, err)
+		}
 	}
-	fast := loadModels(t, path).Fast
+	strong, fast := loadModels(t, path).Strong, loadModels(t, path).Fast
+	if strong.Model != "m2" || strong.Provider != "default" || !strong.Vision || len(strong.Efforts) != 1 {
+		t.Errorf("strong = %+v", strong)
+	}
 	if fast.Model != "m2" || fast.Provider != "default" || fast.ContextWindow != 1000000 || fast.ReasoningEffort != "low" || fast.Vision || fast.Efforts != nil {
 		t.Fatalf("fast = %+v", fast)
 	}

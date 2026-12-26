@@ -126,7 +126,6 @@ func TestFailoverEnds(t *testing.T) {
 	}{
 		{"every model is down", []string{"main", "small"}, config.ModelsConfig{}, agent.LoopOptions{}, []string{"main", "small"}},
 		{"an agent bound to the main model", []string{"main"}, config.ModelsConfig{}, agent.LoopOptions{ModelChoice: "main"}, []string{"main"}},
-		{"a fast model of its own", []string{"quick"}, config.ModelsConfig{Fast: config.ModelSpec{Model: "quick", ContextWindow: 100_000}}, agent.LoopOptions{UseFastModel: true}, []string{"quick"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -135,6 +134,44 @@ func TestFailoverEnds(t *testing.T) {
 			_, err := loop.RunTurn(context.Background(), "hello", agent.TurnHooks{})
 			if _, isAPI := errors.AsType[*llm.APIError](err); !isAPI || !slices.Equal(client.asked, tc.asked) {
 				t.Errorf("asked %v, error %v; want %v and the provider's error", client.asked, err, tc.asked)
+			}
+		})
+	}
+}
+
+func TestTheTiersOfALoop(t *testing.T) {
+	t.Parallel()
+
+	tiers := config.ModelsConfig{
+		Strong: config.ModelSpec{Model: "wise", ContextWindow: 100_000},
+		Fast:   config.ModelSpec{Model: "quick", ContextWindow: 100_000},
+	}
+	small := tiers
+	small.Strong.ContextWindow = 10
+	planning := agent.LoopOptions{Planning: func() bool { return true }}
+	for _, tc := range []struct {
+		name   string
+		down   []string
+		models config.ModelsConfig
+		opts   agent.LoopOptions
+		asked  []string
+	}{
+		{"the main agent", nil, tiers, agent.LoopOptions{Planning: func() bool { return false }}, []string{"main"}},
+		{"a plan", nil, tiers, planning, []string{"wise"}},
+		{"a plan without a strong model", nil, config.ModelsConfig{}, planning, []string{"main"}},
+		{"a plan about more than the strong model holds", nil, small, planning, []string{"main"}},
+		{"a strong agent", nil, tiers, agent.LoopOptions{ModelChoice: "strong"}, []string{"wise"}},
+		{"a strong agent without a strong model", nil, config.ModelsConfig{}, agent.LoopOptions{ModelChoice: "strong"}, []string{"main"}},
+		{"the strong model is down", []string{"wise"}, tiers, planning, []string{"wise", "main"}},
+		{"the fast model is down", []string{"quick"}, tiers, agent.LoopOptions{UseFastModel: true}, []string{"quick", "main"}},
+		{"the fast and the main model are down", []string{"quick", "main"}, tiers, agent.LoopOptions{UseFastModel: true}, []string{"quick", "main", "small"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client := &downClient{down: tc.down}
+			loop, _ := failoverLoop(t, client, tc.models, tc.opts)
+			if _, err := loop.RunTurn(context.Background(), "hello", agent.TurnHooks{}); err != nil || !slices.Equal(client.asked, tc.asked) {
+				t.Errorf("asked %v, error %v; want %v", client.asked, err, tc.asked)
 			}
 		})
 	}

@@ -19,7 +19,7 @@ import (
 const addModelLabel = "+ Add model…"
 
 // modelKeys are the keys a configured model row answers to in the picker.
-var modelKeys = []ui.PickKey{{Key: 'd', Label: "remove"}, {Key: 'f', Label: "set fast"}}
+var modelKeys = []ui.PickKey{{Key: 's', Label: "set strong"}, {Key: 'f', Label: "set fast"}, {Key: 'd', Label: "remove"}}
 
 const (
 	defaultContextWindow = "128k"
@@ -95,16 +95,18 @@ func findModel(models []config.ModelSpec, name string) (config.ModelSpec, bool) 
 }
 
 // pickModel lists the configured models and a final "+ Add model…" row. On a
-// model row d removes it from models.choices and f makes it the fast model.
+// model row s and f make it the strong and the fast model, and d removes it from
+// models.choices.
 func (r *Router) pickModel(ctx context.Context) (string, error) {
 	snap := r.opts.Models.ModelsSnapshot()
 	models := r.configuredModels(snap)
 	items := make([]ui.PickItem, 0, len(models)+1)
 	for _, m := range models {
-		note := modelNote(m, snap.Fast.Model != "" && strings.EqualFold(snap.Fast.Model, m.Model))
+		note := modelNote(m)
 		if len(r.opts.Config.Providers) > 1 {
 			note = joinNote(defaultProviderName(m.Provider), note)
 		}
+		note = joinNote(tiersOf(snap, m), note)
 		items = append(items, ui.PickItem{
 			Label:   m.Model,
 			Note:    note,
@@ -123,8 +125,10 @@ func (r *Router) pickModel(ctx context.Context) (string, error) {
 	switch m := models[idx]; key {
 	case 'd':
 		return r.removeModel(ctx, snap, m)
+	case 's':
+		return r.setTier(ctx, llm.TierStrong, snap.Strong, m)
 	case 'f':
-		return r.setFastModel(snap, m)
+		return r.setTier(ctx, llm.TierFast, snap.Fast, m)
 	default:
 		return r.useModel(ctx, m, "", true)
 	}
@@ -185,15 +189,11 @@ func (r *Router) useModel(ctx context.Context, m config.ModelSpec, effort string
 		}
 		m.ReasoningEffort = effort
 	case ask && len(m.Efforts) > 0:
-		levels := make([]ui.PickItem, len(m.Efforts))
-		for i, e := range m.Efforts {
-			levels[i] = ui.PickItem{Label: e, Current: e == m.ReasoningEffort}
-		}
-		li, ok, err := r.pick(ctx, "Reasoning level for "+m.Model, levels)
+		level, ok, err := r.pickLevel(ctx, m)
 		if err != nil || !ok {
 			return pickCancelled, err
 		}
-		m.ReasoningEffort = m.Efforts[li]
+		m.ReasoningEffort = level
 	}
 
 	makeDefault := false
@@ -255,20 +255,53 @@ func (r *Router) removeModel(ctx context.Context, snap config.ModelsConfig, m co
 	return "removed " + safe + " from your models" + note, nil
 }
 
-// setFastModel makes m models.fast, the model sub-agents and /mascot use.
-func (r *Router) setFastModel(snap config.ModelsConfig, m config.ModelSpec) (string, error) {
+// tierWork is what each tier does in place of the main model.
+var tierWork = map[string]string{
+	llm.TierStrong: "plans in plan mode, and the plan, the challenges and the audits of /teamwork",
+	llm.TierFast:   "searches, small chores and the judge of auto mode",
+}
+
+// setTier makes m models.<tier>, whose model is old. The strong one is asked how
+// much it shall think when it has levels.
+func (r *Router) setTier(ctx context.Context, tier string, old, m config.ModelSpec) (string, error) {
 	safe := ui.TermSafe(m.Model)
-	if strings.EqualFold(snap.Fast.Model, m.Model) {
-		return safe + " is already the fast model", nil
+	switch {
+	case tier == llm.TierFast:
+		if strings.EqualFold(old.Model, m.Model) {
+			return safe + " is already the fast model", nil
+		}
+		m.Vision, m.Efforts = false, nil
+	case len(m.Efforts) > 0:
+		level, ok, err := r.pickLevel(ctx, m)
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		m.ReasoningEffort = level
 	}
-	m.Vision, m.Efforts = false, nil
-	_, note, err := r.saveConfig(func(path string) (bool, error) { return config.SaveFastModel(path, m) })
+	_, note, err := r.saveConfig(func(path string) (bool, error) { return config.SaveTierModel(path, tier, m) })
 	if err != nil {
 		return "", err
 	}
-	r.opts.Models.SetFast(m)
-	r.opts.Config.Models.Fast = m
-	return "fast model set to " + safe + note, nil
+	r.opts.Models.SetTier(tier, m)
+	if tier == llm.TierStrong {
+		r.opts.Config.Models.Strong = m
+	} else {
+		r.opts.Config.Models.Fast = m
+	}
+	return tier + " model set to " + ui.TermSafe(modelLabel(m)) + note + "\nit does " + tierWork[tier], nil
+}
+
+// pickLevel asks how much m shall think.
+func (r *Router) pickLevel(ctx context.Context, m config.ModelSpec) (string, bool, error) {
+	levels := make([]ui.PickItem, len(m.Efforts))
+	for i, e := range m.Efforts {
+		levels[i] = ui.PickItem{Label: e, Current: e == m.ReasoningEffort}
+	}
+	i, ok, err := r.pick(ctx, "Reasoning level for "+m.Model, levels)
+	if err != nil || !ok {
+		return "", false, err
+	}
+	return m.Efforts[i], true, nil
 }
 
 // addModel adds a model of provider to models.choices, then switches to it
@@ -354,7 +387,7 @@ func (r *Router) addModel(ctx context.Context, provider, name, effort string) (s
 	}
 	r.setChoices(append(slices.Clone(snap.Choices), spec))
 
-	lines := []string{"added " + safe + " (" + modelNote(spec, false) + ")" + note}
+	lines := []string{"added " + safe + " (" + modelNote(spec) + ")" + note}
 	if !info.HasPricing {
 		lines = append(lines, "no price known, so /cost does not count it; add pricing to its models.choices entry to fix that")
 	}
@@ -468,18 +501,28 @@ func (r *Router) askLine(ctx context.Context, label, def string) (string, bool, 
 	return strings.TrimSpace(v), ok && err == nil, err
 }
 
-// modelNote is a row's dim note: context window, price, reasoning level and
-// whether it is the fast model.
-func modelNote(m config.ModelSpec, fast bool) string {
+// tiersOf names the tiers that m works for, such as "main · fast".
+func tiersOf(snap config.ModelsConfig, m config.ModelSpec) string {
+	out := ""
+	for _, t := range []struct {
+		name string
+		spec config.ModelSpec
+	}{{"main", snap.Main}, {llm.TierStrong, snap.Strong}, {llm.TierFast, snap.Fast}} {
+		if t.spec.Model != "" && strings.EqualFold(t.spec.Model, m.Model) {
+			out = joinNote(out, t.name)
+		}
+	}
+	return out
+}
+
+// modelNote is a row's dim note: context window, price and reasoning level.
+func modelNote(m config.ModelSpec) string {
 	note := ui.FormatTokens(m.ContextWindow) + " context"
 	if p := formatPrice(m.Pricing); p != "" {
 		note = joinNote(note, p)
 	}
 	if m.ReasoningEffort != "" {
 		note = joinNote(note, m.ReasoningEffort)
-	}
-	if fast {
-		note = joinNote(note, "fast")
 	}
 	return note
 }
@@ -497,8 +540,8 @@ func infoNote(in llm.ModelInfo) string {
 }
 
 func joinNote(a, b string) string {
-	if a == "" {
-		return b
+	if a == "" || b == "" {
+		return a + b
 	}
 	return a + " · " + b
 }
@@ -525,13 +568,11 @@ func modelLabel(spec config.ModelSpec) string {
 }
 
 func (r *Router) modelStatus(snap config.ModelsConfig) string {
-	fastLabel := snap.Fast.Model
-	if strings.TrimSpace(fastLabel) == "" {
-		fastLabel = snap.Main.Model + " (same as main)"
-	}
-	compactLabel := snap.Compact.Model
-	if strings.TrimSpace(compactLabel) == "" {
-		compactLabel = snap.Main.Model + " (same as main)"
+	tier := func(m config.ModelSpec) string {
+		if strings.TrimSpace(m.Model) == "" {
+			return ui.TermSafe(snap.Main.Model) + " (same as main)"
+		}
+		return ui.TermSafe(modelLabel(m)) + " · provider " + ui.TermSafe(defaultProviderName(m.Provider))
 	}
 	embedLabel := snap.Embedding.Model
 	if strings.TrimSpace(embedLabel) == "" {
@@ -539,12 +580,13 @@ func (r *Router) modelStatus(snap config.ModelsConfig) string {
 	}
 
 	out := fmt.Sprintf(
-		"models:\n  main       %s · %s context · provider %s\n  fast       %s\n  compact    %s\n  embedding  %s",
+		"models:\n  main       %s · %s context · provider %s\n  strong     %s\n  fast       %s\n  compact    %s\n  embedding  %s",
 		ui.TermSafe(modelLabel(snap.Main)),
 		ui.FormatTokens(snap.Main.ContextWindow),
 		ui.TermSafe(defaultProviderName(snap.Main.Provider)),
-		ui.TermSafe(fastLabel),
-		ui.TermSafe(compactLabel),
+		tier(snap.Strong),
+		tier(snap.Fast),
+		tier(snap.Compact),
 		ui.TermSafe(embedLabel),
 	)
 	if len(snap.Choices) == 0 {

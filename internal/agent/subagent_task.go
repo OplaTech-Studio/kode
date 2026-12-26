@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -27,6 +28,7 @@ const (
 type taskRun struct {
 	name     string
 	agent    string       // the custom agent it runs as, or ""
+	tier     string       // main, strong or fast, or "" for that of the agent
 	isolated bool         // it runs in a git worktree of its own
 	worktree string       // where that is
 	changed  changedFiles // by all its turns
@@ -80,6 +82,10 @@ func (k *keptTasks) clear() {
 // custom agent it runs as. refused says why there is none.
 func (s *SubagentExecutor) taskFor(args taskArgs) (run *taskRun, def *CustomAgent, refused string) {
 	name, custom := strings.TrimSpace(args.Resume), strings.TrimSpace(args.Agent)
+	tier := strings.ToLower(strings.TrimSpace(args.Model))
+	if !slices.Contains([]string{"", "main", llm.TierStrong, llm.TierFast}, tier) {
+		return nil, nil, fmt.Sprintf("model %q must be main, strong or fast", ui.TermSafe(args.Model))
+	}
 	run = &taskRun{agent: custom, isolated: args.Worktree}
 	if name != "" {
 		kept, ok := s.kept.take(name)
@@ -91,6 +97,9 @@ func (s *SubagentExecutor) taskFor(args taskArgs) (run *taskRun, def *CustomAgen
 			return nil, nil, fmt.Sprintf("%s goes on as the agent and in the place it started; leave agent and worktree out, or start a new task", kept.name)
 		}
 		run = kept
+	}
+	if tier != "" {
+		run.tier = tier
 	}
 	if run.agent == "" {
 		return run, nil, ""
@@ -221,14 +230,20 @@ func (s *SubagentExecutor) setUpTask(def *CustomAgent, place taskPlace, readOnly
 	if def.MaxSteps > 0 { // that of an agent file is capped, see normalizeFrozenAgents
 		setup.steps = def.MaxSteps
 	}
-	switch strings.ToLower(strings.TrimSpace(def.Model)) {
-	case "", "main":
-	case "fast":
-		setup.fast = true
-	default:
-		setup.model = def.Model
-	}
+	setup.setModel(def.Model)
 	return setup, ""
+}
+
+// setModel has the model of name do the work, as ValidateAgentModel returns it.
+func (t *taskSetup) setModel(name string) {
+	t.fast, t.model = false, ""
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "main":
+	case llm.TierFast:
+		t.fast = true
+	default:
+		t.model = name
+	}
 }
 
 func taskRefused(reason string) ToolResult {
@@ -335,6 +350,9 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 	setup, refused := s.setUpTask(job.def, place, job.readOnly, job.auth)
 	if refused != "" {
 		return taskRefused(refused), nil
+	}
+	if run.tier != "" {
+		setup.setModel(run.tier)
 	}
 	if run.session == nil {
 		prefix, err := setup.prefix()

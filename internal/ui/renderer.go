@@ -169,12 +169,13 @@ func (r *Renderer) Styles() Styles { return r.styles }
 // BannerInfo is what the startup banner shows. Mascot is empty when output is
 // not a terminal, which keeps the one-line header for pipes and logs.
 type BannerInfo struct {
-	Version   string
-	MainModel string
-	FastModel string
-	CWD       string
-	HomeDir   string
-	Mascot    string
+	Version     string
+	MainModel   string
+	StrongModel string
+	FastModel   string
+	CWD         string
+	HomeDir     string
+	Mascot      string
 	// Art is a color sprite drawn by kode itself (see AxolotlWelcome), each row
 	// exactly ArtWidth columns wide. It is printed as is, without TermSafe; it
 	// takes precedence over Mascot.
@@ -193,8 +194,14 @@ type BannerInfo struct {
 // is not a terminal).
 func (r *Renderer) Banner(b BannerInfo) {
 	modelLabel := b.MainModel
-	if b.FastModel != "" && b.FastModel != b.MainModel {
-		modelLabel = b.MainModel + " (fast: " + b.FastModel + ")"
+	var others []string
+	for _, tier := range [][2]string{{"strong", b.StrongModel}, {"fast", b.FastModel}} {
+		if tier[1] != "" && tier[1] != b.MainModel {
+			others = append(others, tier[0]+": "+tier[1])
+		}
+	}
+	if len(others) > 0 {
+		modelLabel += " (" + strings.Join(others, " · ") + ")"
 	}
 	if b.Mascot == "" && len(b.Art) == 0 {
 		line := "kode " + b.Version + " · model: " + modelLabel + " · cwd: " + ShortenPath(b.CWD, b.HomeDir, 0)
