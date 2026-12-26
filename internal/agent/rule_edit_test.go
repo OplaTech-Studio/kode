@@ -147,6 +147,19 @@ func TestEditRuleRefusesWhatItMustNotChange(t *testing.T) {
 		{"removing a rule that is not there", func() error {
 			return auth.EditRule(config.SourceProject, config.RuleAllow, "", "npm test")
 		}},
+		{"removing a session rule that is not there", func() error {
+			return auth.EditRule(config.SourceSession, config.RuleAsk, "", "npm test")
+		}},
+		{"nothing to change", func() error {
+			return auth.EditRule(config.SourceProject, "", "", "npm test")
+		}},
+		{"the same list twice", func() error {
+			return auth.EditRule(config.SourceProject, config.RuleAllow, config.RuleAllow, "cargo test")
+		}},
+		{"no config.yaml to save global rules in", func() error {
+			bare, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "default"}, true)
+			return bare.EditRule(config.SourceGlobal, "", config.RuleAllow, "npm test")
+		}},
 		{"a sub-agent", func() error {
 			return auth.NarrowChild(false, nil).EditRule(config.SourceProject, "", config.RuleDeny, "x")
 		}},
@@ -234,5 +247,105 @@ func TestWebDomainPermissionsAskInAutoModeAndPersistAcrossSessions(t *testing.T)
 	}
 	if dec, _ := reloaded.EvaluateDomain("docs.example.com"); dec != agent.DecisionAllow {
 		t.Fatalf("reloaded Authorizer = %s, want allow", dec)
+	}
+}
+
+// A domain rule is refused wherever it cannot be kept, and a grant for a name
+// that is no domain is never recorded.
+func TestDomainRuleEditsRefuseWhatTheyMustNotChange(t *testing.T) {
+	t.Parallel()
+	auth, _, permFile := ruleAuthorizer(t)
+	before := auth.Domains()
+	bare, _, _ := newPlainAuthorizer(t, config.PermissionsConfig{DefaultMode: "default"}, true)
+
+	cases := []struct {
+		name string
+		edit func() error
+	}{
+		{"the repository's rules are read-only", func() error {
+			return auth.EditDomain(config.SourceRepo, "", config.RuleAllow, "docs.example.com")
+		}},
+		{"nothing to change", func() error {
+			return auth.EditDomain(config.SourceProject, "", "", "docs.example.com")
+		}},
+		{"the same list twice", func() error {
+			return auth.EditDomain(config.SourceProject, config.RuleAllow, config.RuleAllow, "docs.example.com")
+		}},
+		{"a name that is no domain", func() error {
+			return auth.EditDomain(config.SourceProject, "", config.RuleAllow, "https://docs.example.com/x")
+		}},
+		{"no config.yaml to save global rules in", func() error {
+			return bare.EditDomain(config.SourceGlobal, "", config.RuleAllow, "docs.example.com")
+		}},
+		{"removing a session rule that is not there", func() error {
+			return auth.EditDomain(config.SourceSession, config.RuleDeny, "", "docs.example.com")
+		}},
+		{"a sub-agent", func() error {
+			return auth.NarrowChild(false, nil).EditDomain(config.SourceProject, "", config.RuleAllow, "docs.example.com")
+		}},
+	}
+	for _, tc := range cases {
+		if err := tc.edit(); err == nil {
+			t.Errorf("%s: want an error", tc.name)
+		}
+	}
+	if err := auth.PersistWebDomain("not a domain"); err == nil {
+		t.Error("PersistWebDomain(not a domain) = nil, want it refused")
+	}
+	if got := auth.Domains(); len(got) != len(before) {
+		t.Errorf("Domains() = %v, want %v: a refused edit changed the session", got, before)
+	}
+	if dec, reason := auth.EvaluateDomain("https://docs.example.com/x"); dec != agent.DecisionDeny ||
+		!strings.Contains(reason, "invalid domain") {
+		t.Errorf("EvaluateDomain(https://docs.example.com/x) = %v (%s), want deny as no domain", dec, reason)
+	}
+
+	// A domain granted twice for the project is saved once, written as either
+	// the host or its FQDN form.
+	for _, domain := range []string{"docs.example.com", "Docs.Example.com."} {
+		if err := auth.PersistWebDomain(domain); err != nil {
+			t.Fatalf("PersistWebDomain(%s): %v", domain, err)
+		}
+	}
+	raw, err := os.ReadFile(permFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(raw), "docs.example.com"); n != 1 {
+		t.Errorf("permissions.yaml = %q, want the grant saved once", raw)
+	}
+
+	// A session with no permissions.yaml to write keeps the grant in memory.
+	noFile, err := agent.NewAuthorizer(agent.AuthorizerOptions{
+		Shell: "zsh", Config: config.PermissionsConfig{DefaultMode: "auto"}, WorktreeRoot: filepath.Dir(permFile),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := noFile.PersistWebDomain("docs.example.com"); err != nil {
+		t.Fatalf("PersistWebDomain with no file: %v", err)
+	}
+	if dec, _ := noFile.EvaluateDomain("docs.example.com"); dec != agent.DecisionAllow {
+		t.Errorf("docs.example.com with no file = %v, want allow for this session", dec)
+	}
+
+	// A domain granted for this session only, and one that cannot be saved.
+	if err := auth.EditDomain(config.SourceSession, "", config.RuleAllow, "docs.example.com"); err != nil {
+		t.Fatalf("EditDomain session: %v", err)
+	}
+	if dec, _ := auth.EvaluateDomain("docs.example.com"); dec != agent.DecisionAllow {
+		t.Errorf("docs.example.com after the session grant = %v, want allow", dec)
+	}
+	if err := os.RemoveAll(filepath.Dir(permFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Dir(permFile), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.EditDomain(config.SourceProject, "", config.RuleDeny, "evil.example.com"); err == nil {
+		t.Error("EditDomain with an unwritable permissions file = nil, want an error")
+	}
+	if dec, reason := auth.EvaluateDomain("evil.example.com"); dec != agent.DecisionAsk {
+		t.Errorf("evil.example.com after the failed save = %v (%s), want ask still", dec, reason)
 	}
 }
