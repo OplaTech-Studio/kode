@@ -75,6 +75,9 @@ func (t *readFileTool) Risk(raw json.RawMessage) (RiskLevel, string) {
 	var a readFileArgs
 	_ = json.Unmarshal(raw, &a)
 	label := strings.TrimSpace(a.Path)
+	if below, err := filepath.Rel(t.state.ws.SandboxTmpDir, label); err == nil && filepath.IsLocal(below) {
+		label = "$TMPDIR/" + below // as a command writes it, and as read_file takes it
+	}
 	if a.StartLine > 0 || a.EndLine > 0 {
 		start := max(1, a.StartLine)
 		end := a.EndLine
