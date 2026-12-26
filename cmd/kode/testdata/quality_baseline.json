@@ -320,13 +320,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/agent:evaluation.sedDialectOK",
-      "value": 69,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/browser:TestBrowserInteractiveDomainPersistFullWorkflowAndRendererLabels",
       "value": 35,
       "reason": "existing debt when the quality gates were added",
@@ -371,13 +364,6 @@
       "rule": "cognitive",
       "key": "internal/codeindex:BenchmarkIndexChangeScan",
       "value": 69,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/codeindex:FileList.scanOnce",
-      "value": 72,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -434,13 +420,6 @@
       "rule": "cognitive",
       "key": "internal/codeindex:extractRustAST",
       "value": 45,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/codeindex:extractSQLStatements",
-      "value": 57,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -999,13 +978,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/agent:evaluation.sedDialectOK",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/browser:TestBrowserInteractiveDomainPersistFullWorkflowAndRendererLabels",
       "value": 33,
       "reason": "existing debt when the quality gates were added",
@@ -1041,22 +1013,8 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/codeindex:FileList.scanOnce",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/codeindex:TestStoreWorktreeIsolationCascadeDeleteAndVectorReuse",
       "value": 38,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/codeindex:extractSQLStatements",
-      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
