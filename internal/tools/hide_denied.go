@@ -118,7 +118,7 @@ const maxNamedHidden = 5
 
 // explainHidden tells the model which files a command did not get for deny_paths,
 // when it names one of them.
-func (t *shellTool) explainHidden(out CallOutput, hidden []string) CallOutput {
+func (s *sharedFSState) explainHidden(out CallOutput, hidden []string) CallOutput {
 	tail := textutil.TailUTF8(out.Content, offlineTail)
 	if len(hidden) == 0 || !refusedAccess.MatchString(tail) {
 		return out
@@ -128,7 +128,7 @@ func (t *shellTool) explainHidden(out CallOutput, hidden []string) CallOutput {
 		if !strings.Contains(tail, filepath.Base(p)) {
 			continue
 		}
-		if rel, ok := t.state.fileName(p); ok {
+		if rel, ok := s.fileName(p); ok {
 			p = rel
 		}
 		if names = append(names, p); len(names) == maxNamedHidden {

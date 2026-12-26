@@ -42,6 +42,16 @@ func TestIntegrationDeniedPathsAreHiddenFromAScript(t *testing.T) {
 		t.Errorf("the script printed:\n%s", out.Content)
 	}
 
+	// A server in the background that cannot do without it says so when it has ended.
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "serve.sh", "cat sub/.env || exit 1")
+	if out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "sh ./serve.sh", "run_in_background": true})); err != nil || out.IsError {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	out, err = reg.Execute(t.Context(), "bash_output", mustJSON(t, map[string]any{"id": "bg_1", "wait_seconds": 60}))
+	if err != nil || strings.Contains(out.Content, "SECRET") || !strings.Contains(out.Content, "deny_paths hide this from your commands: sub/.env.") {
+		t.Errorf("a server in the background: %+v, %v", out, err)
+	}
+
 	// Once the file is committed, git does not give it to a script either.
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-f", "sub/.env", "try.sh"}, {"-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false", "commit", "-qm", "all"}} {
 		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", env.ws.WorktreeRoot}, args...)...).CombinedOutput(); err != nil {

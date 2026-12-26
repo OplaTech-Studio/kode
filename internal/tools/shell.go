@@ -244,7 +244,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	return t.explainHidden(explainOffline(explainSignIn(out, cmdStr, policy), policy), hidden), nil
+	return t.state.explainHidden(explainOffline(explainSignIn(out, cmdStr, policy), policy), hidden), nil
 }
 
 func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec procgroup.Spec, policy *sandbox.Policy) (CallOutput, error) {

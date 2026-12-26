@@ -676,6 +676,13 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 	if e, ok := t.state.bg.lookup(id); ok && !snap.state.Running { // a server that could not open its port has ended
 		e.tell()
 		out = explainOffline(out, e.policy)
+		if e.policy != nil {
+			// The others are the credentials of the user, for which no rule is to blame.
+			out = t.state.explainHidden(out, slices.DeleteFunc(slices.Clone(e.policy.DenyReadPaths), func(p string) bool {
+				_, inside := t.state.fileName(p)
+				return !inside
+			}))
+		}
 	}
 	return out, nil
 }
