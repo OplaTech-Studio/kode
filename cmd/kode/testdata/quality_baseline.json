@@ -243,13 +243,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "cmd/kode:executeInteractiveChatTurn",
-      "value": 51,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "cmd/kode:newEventScrubber",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -287,13 +280,6 @@
       "rule": "cognitive",
       "key": "internal/agent:FuzzEvaluateShell",
       "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 65,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -691,20 +677,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/slash:Router.permissionsText",
-      "value": 32,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/slash:Router.pickPermissions",
-      "value": 33,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/slash:Router.prepareWritableAgentDir",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -957,13 +929,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:RenderTimeline",
-      "value": 36,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:TestApproveShellShowsTheWholeCommand",
       "value": 32,
       "reason": "existing debt when the quality gates were added",
@@ -994,20 +959,6 @@
       "rule": "cognitive",
       "key": "internal/ui:editSession.handleEventLocked",
       "value": 112,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:highlightCodeLine",
-      "value": 40,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:markdownStream.flushTable",
-      "value": 67,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1057,13 +1008,6 @@
       "rule": "cyclomatic",
       "key": "cmd/kode:vtStripper.feedRune",
       "value": 45,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 39,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1223,13 +1167,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/slash:Router.pickPermissions",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/slash:TestSlashAgentsCreateEditTrustAndPathSafety",
       "value": 37,
       "reason": "existing debt when the quality gates were added",
@@ -1356,13 +1293,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/ui:markdownStream.flushTable",
-      "value": 38,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:vt.sgr",
       "value": 33,
       "reason": "existing debt when the quality gates were added",
@@ -1372,13 +1302,6 @@
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
       "value": 2580,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "file-lines",
-      "key": "internal/ui/markdown.go",
-      "value": 1529,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1414,13 +1337,6 @@
       "rule": "func-lines",
       "key": "cmd/kode:runStructuredOneShotPrint",
       "value": 161,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/agent:Loop.RunTurnWithImages",
-      "value": 152,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
