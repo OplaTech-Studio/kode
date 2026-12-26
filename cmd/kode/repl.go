@@ -182,6 +182,10 @@ func (r *repl) rewindByKey(ctx context.Context) {
 		r.renderer.Error(err.Error())
 		return
 	}
+	if out == noTurnsToRewind {
+		r.editor.SetNotice(out) // a key pressed again and again leaves no lines
+		return
+	}
 	if out != "" && out != "cancelled" {
 		r.renderer.Info(out)
 		r.renderer.BlankLine()

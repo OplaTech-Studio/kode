@@ -394,6 +394,13 @@ func (e *Editor) RefreshFooter() {
 	e.redrawActiveLocked()
 }
 
+// resized draws what is open again after the terminal got another size in
+// fullscreen: the input box, or the dialog or list that has the keys.
+func (e *Editor) resized() {
+	e.RefreshFooter()
+	e.src.poke()
+}
+
 func (e *Editor) redrawActiveLocked() {
 	if st := e.active; st != nil && !st.done {
 		st.redrawLocked(true)

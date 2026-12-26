@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -64,8 +65,23 @@ func (a *attention) typed() {
 	}
 }
 
-// readTyped is readKey for a terminal where each key shows that somebody is there.
+// waitPoked waits for a new key and reports whether a poke came first.
+func (e *Editor) waitPoked() bool {
+	if e.paste.marker > 0 {
+		return false // the rest of a paste has its own way to wait
+	}
+	e.src.pokable = true
+	defer func() { e.src.pokable = false }()
+	_, err := e.bufIn.Peek(1)
+	return errors.Is(err, errPoked)
+}
+
+// readTyped is readKey for a terminal where each key shows that somebody is
+// there. A poke gives an empty text, which means nothing.
 func (e *Editor) readTyped() (inputEvent, error) {
+	if e.waitPoked() {
+		return inputEvent{kind: keyText}, nil
+	}
 	ev, err := e.readKey()
 	if err == nil {
 		e.quiet.attention.typed()

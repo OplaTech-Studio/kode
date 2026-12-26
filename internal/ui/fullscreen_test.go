@@ -326,6 +326,33 @@ func TestCtrlOInFullscreenShowsSubagentDetailsDuringATurn(t *testing.T) {
 	})
 }
 
+// TestAnOpenDialogTakesTheNewSizeInFullscreen: what a dialog asks about is
+// wrapped again when the window gets narrower, and not cut at its edge.
+func TestAnOpenDialogTakesTheNewSizeInFullscreen(t *testing.T) {
+	t.Parallel()
+
+	r := newFullscreenRig(t, 100, 24)
+	done := make(chan ApprovalResult, 1)
+	go func() {
+		res, _ := r.p.ApproveShell(r.ctx, ShellPrompt{Command: "go test ./...", CanPersistPrefix: true, PersistPrefixes: []string{"go test"}})
+		done <- res
+	}()
+	r.waitScreen(t, "the dialog", shows("don't ask again for commands starting with `go test` in this project"))
+	for _, cols := range []int{50, 100, 44} {
+		r.tty.resize(cols, 24)
+		r.scr.resized()
+		r.waitScreen(t, "the whole answer at "+strconv.Itoa(cols)+" columns", func(rows []string) bool {
+			text := strings.Join(rows, " ")
+			closed := slices.ContainsFunc(rows, func(row string) bool { return strings.HasPrefix(row, "+---") && strings.HasSuffix(row, "-+") })
+			return closed && strings.Contains(text, "go test`") && strings.Contains(text, "project") && !strings.Contains(text, "…")
+		})
+	}
+	r.typeKeys(t, "n\r") // enter sends the refusal without a note
+	if res := <-done; res.Approved {
+		t.Errorf("n after a resize gave %+v", res)
+	}
+}
+
 // TestCtrlOWithNothingToShowInFullscreen: during a turn, pressed again and
 // again, it says so on the bottom row and puts no line into the conversation.
 func TestCtrlOWithNothingToShowInFullscreen(t *testing.T) {

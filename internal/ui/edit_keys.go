@@ -9,6 +9,9 @@ import (
 // handleEventLocked acts on one key or paste. done says that the read of the box
 // is over, with the line that was sent or the reason why there is none.
 func (s *editSession) handleEventLocked(ev inputEvent) (done bool, line string, err error) {
+	if ev.kind == keyText && ev.text == "" && ev.ctrl == 0 {
+		return false, "", nil // the wheel or a resize, which means nothing here
+	}
 	s.editor.pet.keyPressed()
 	if s.suggestionKeyLocked(ev) || s.agentKeyLocked(ev) {
 		return false, "", nil

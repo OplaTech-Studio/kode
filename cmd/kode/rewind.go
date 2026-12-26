@@ -59,10 +59,13 @@ type rewindUI struct {
 	onConversationRewound func(prompt string)
 }
 
+// noTurnsToRewind is what /rewind says at the start of a session.
+const noTurnsToRewind = "no turns to rewind in this session"
+
 func (u *rewindUI) command(ctx context.Context, rawArgs string) (string, error) {
 	turns := u.turns()
 	if len(turns) == 0 {
-		return "no turns to rewind in this session", nil
+		return noTurnsToRewind, nil
 	}
 	arg := strings.TrimSpace(rawArgs)
 	if u.prompter == nil || !u.prompter.CanAnswer() {

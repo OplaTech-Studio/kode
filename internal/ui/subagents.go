@@ -252,6 +252,10 @@ func (a *Activity) toggleDetails() (note string) {
 	}
 	a.clearLocked()
 	markBlock(a.r.statusOut(), false)
+	if a.afterEntry {
+		text = "\n" + text
+	}
+	a.afterEntry = false
 	_, _ = io.WriteString(a.r.out, text)
 	a.drawLocked()
 	return ""

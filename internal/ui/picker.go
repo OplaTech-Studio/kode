@@ -390,11 +390,11 @@ func pickerLines(styles Styles, title string, list *pickList, cols, termRows int
 	if !list.filtering && len(view) > 0 {
 		// The highlighted row's keys come early, so a narrow footer keeps them.
 		for _, k := range items[view[cursor]].Keys {
-			parts = append(parts, string(k.Key)+" to "+k.Label)
+			parts = append(parts, string(k.Key)+" "+k.Label)
 		}
 	}
 	if len(list.reserved) > 0 { // what a key did stays
-		parts = append(parts, "/ to filter", "enter to select", "esc to close")
+		parts = append(parts, "/ filter", "enter select", "esc close")
 	} else {
 		parts = append(parts, "type to filter", "enter to select", "esc to cancel")
 	}

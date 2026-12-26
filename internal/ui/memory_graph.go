@@ -1087,7 +1087,7 @@ func (e *Editor) runMemoryGraph(ctx context.Context, v *memoryGraphView, src Mem
 			<-readerDone
 		}
 		queries.Wait()
-		e.screen.setOnResize(e.RefreshFooter)
+		e.screen.setOnResize(e.resized)
 		e.screen.clearOverlay()
 	}()
 	e.screen.setOnResize(func() {

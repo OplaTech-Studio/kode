@@ -1166,7 +1166,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		if started {
 			<-readerDone
 		}
-		e.screen.setOnResize(e.RefreshFooter)
+		e.screen.setOnResize(e.resized)
 		e.screen.clearOverlay()
 	}()
 	e.screen.setOnResize(func() {

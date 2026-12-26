@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"io"
 	"sync"
 	"time"
@@ -23,6 +24,22 @@ type ctxReader struct {
 	asked   bool // a request is out and its chunk has not been received
 	closed  bool // the source returned an error; err holds it
 	ctx     context.Context
+	poked   chan struct{} // see poke
+	pokable bool          // Read waits for a new key, and not for the rest of one or of a paste
+}
+
+// errPoked ends a Read that waits for input without any.
+var errPoked = errors.New("input poked")
+
+// poke ends the wait for a new key, or the next such wait. Its reader then has an
+// event that means nothing, after which every open dialog and list draws itself
+// again.
+func (r *ctxReader) poke() {
+	r.once.Do(r.start)
+	select {
+	case r.poked <- struct{}{}:
+	default:
+	}
 }
 
 // NewInput returns src for several editors that use it one after the other. The
@@ -48,6 +65,10 @@ func (r *ctxReader) Read(p []byte) (int, error) {
 		if r.ctx != nil {
 			done = r.ctx.Done()
 		}
+		var poked <-chan struct{}
+		if r.pokable {
+			poked = r.poked
+		}
 		if !r.asked {
 			r.reqs <- struct{}{}
 			r.asked = true
@@ -55,6 +76,8 @@ func (r *ctxReader) Read(p []byte) (int, error) {
 		select {
 		case <-done:
 			return 0, r.ctx.Err()
+		case <-poked:
+			return 0, errPoked
 		case chunk, ok := <-r.chunks:
 			r.asked = false
 			if !ok {
@@ -133,6 +156,7 @@ func (r *ctxReader) discard() []byte {
 
 func (r *ctxReader) start() {
 	r.reqs = make(chan struct{}, 1)
+	r.poked = make(chan struct{}, 1)
 	r.chunks = make(chan []byte)
 	go func() {
 		defer crash.Recover()

@@ -128,7 +128,7 @@ var HelpKeys = []HelpKey{
 // row for a key HelpKeys already lists replaces that row.
 var FullscreenHelpKeys = []HelpKey{
 	{Keys: "ctrl+l", Does: "redraw the screen"},
-	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: expand running ones, or show the last"},
+	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: running or last"},
 	{Keys: "ctrl+t", Does: "todo list: toggle the pinned task list"},
 	{Keys: "↑/↓", Does: "move in the command menu, edit queued messages, or browse input history"},
 	{Keys: "↓ in an empty box", Does: "sub-agents: enter opens one to read and message it, x stops it"},
@@ -524,7 +524,7 @@ func (e *Editor) SetFullscreen(ctx context.Context, on bool) error {
 		e.screen.exit()
 		return nil
 	}
-	e.screen.setOnResize(e.RefreshFooter)
+	e.screen.setOnResize(e.resized)
 	e.screen.setOnDockPress(e.dockPressed)
 	if err := e.screen.enter(); err != nil {
 		return err
