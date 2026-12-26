@@ -61,8 +61,11 @@ func retryReason(err error) string {
 // retryLine is the status line while kode waits to ask the model again.
 func retryLine(attempt, maxAttempts int, delay time.Duration, err error) string {
 	delay = max(delay.Round(100*time.Millisecond), 100*time.Millisecond)
-	line := fmt.Sprintf("%s · retrying in %s (%d/%d)", retryReason(err), delay, attempt, maxAttempts)
-	if attempt > retriesUntilAdvice {
+	line := fmt.Sprintf("%s · retrying in %s", retryReason(err), delay)
+	if maxAttempts > 0 {
+		line += fmt.Sprintf(" (%d/%d)", attempt, maxAttempts)
+	}
+	if maxAttempts == 0 || attempt > retriesUntilAdvice {
 		line += " · esc to stop, /model for another"
 	}
 	return line

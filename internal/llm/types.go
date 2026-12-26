@@ -192,6 +192,7 @@ type BalanceReader interface {
 }
 
 // RetryNoticeFunc observes retryable upstream failures right before backoff sleep.
+// Both numbers are 0 while a provider that is out of reach is waited for.
 type RetryNoticeFunc func(attempt, maxAttempts int, delay time.Duration, err error)
 
 type retryNoticeKey struct{}

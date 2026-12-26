@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -63,7 +64,13 @@ func runOneShotPrint(ctx context.Context, run oneShotRun, renderer *ui.Renderer)
 	// The text of a step is printed once it is whole: what stands on stdout
 	// cannot be taken back when an answer breaks off and is asked for again.
 	var step strings.Builder
-	ctx = llm.WithRetryNotice(ctx, func(int, int, time.Duration, error) { step.Reset() })
+	var told sync.Once
+	ctx = llm.WithRetryNotice(ctx, func(attempt, _ int, _ time.Duration, err error) {
+		step.Reset()
+		if attempt == 0 {
+			told.Do(func() { run.status.Warn(retryReason(err) + "; waiting until it is back") })
+		}
+	})
 	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
 		if run.in.schema == nil {
 			step.WriteString(ev.TextDelta)

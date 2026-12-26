@@ -31,6 +31,9 @@ func TestAWaitForTheProviderSaysWhy(t *testing.T) {
 			t.Errorf("%v, try %d shows %q, want %q, with advice %t", tc.err, tc.attempt, got, tc.want, tc.advised)
 		}
 	}
+	if got := retryLine(0, 0, 4*time.Second, errors.New("no route to host")); got != "no answer from the provider · retrying in 4s · "+advice {
+		t.Errorf("while the provider is out of reach the line is %q", got)
+	}
 	for status, want := range map[int]string{529: "try again in a while", 429: "try again in a while", 402: "no credit left", 500: ""} {
 		if got := modelErrorHint(&llm.APIError{StatusCode: status}); (want == "") != (got == "") || !strings.Contains(got, want) {
 			t.Errorf("the hint for HTTP %d is %q, want %q in it", status, got, want)

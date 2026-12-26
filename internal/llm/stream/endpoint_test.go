@@ -34,8 +34,13 @@ func endpointFor(t *testing.T, handler http.HandlerFunc) (*stream.Endpoint, func
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
+	return endpointAt(srv.URL)
+}
+
+// endpointAt is endpointFor of a server that runs already.
+func endpointAt(url string) (*stream.Endpoint, func(context.Context, llm.ChatRequest) (*http.Request, error)) {
 	e := stream.New(stream.Endpoint{
-		BaseURL: srv.URL + "/", APIKey: config.NewSecret(testKey),
+		BaseURL: url + "/", APIKey: config.NewSecret(testKey),
 		IdleTimeout: 5 * time.Second, RetryBaseDelay: time.Millisecond, RetryMaxDelay: time.Millisecond,
 	})
 	return e, func(ctx context.Context, req llm.ChatRequest) (*http.Request, error) {

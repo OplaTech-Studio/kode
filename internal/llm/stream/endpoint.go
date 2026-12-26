@@ -13,12 +13,15 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.uber.org/zap"
@@ -39,9 +42,12 @@ const (
 	chatBaseDelay = 500 * time.Millisecond
 	chatMaxDelay  = 32 * time.Second
 	// Three times is enough where another model takes over, where no server
-	// answers, for embeddings, and for an answer that breaks off, which costs
-	// its tokens each time.
-	fewAttempts        = 3
+	// has answered yet, for embeddings, and for an answer that breaks off, which
+	// costs its tokens each time.
+	fewAttempts = 3
+	// maxOutage is how long a provider that has answered before is waited for: the
+	// network comes back, and a run may last all night.
+	maxOutage          = 2 * time.Hour
 	defaultIdleTimeout = 300 * time.Second
 	maxErrorBodyBytes  = 64 * 1024
 	maxEmbeddingBytes  = 32 << 20
@@ -64,7 +70,13 @@ type Endpoint struct {
 	IdleTimeout    time.Duration
 	RetryBaseDelay time.Duration
 	RetryMaxDelay  time.Duration
+
+	answered *atomic.Bool // the provider took a request before
 }
+
+// awayStatuses are the answers for a provider that is not there: another try
+// costs nothing, and what is asked is not the reason.
+var awayStatuses = []int{http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 529}
 
 // New returns e with the defaults for what it leaves out.
 func New(e Endpoint) *Endpoint {
@@ -75,6 +87,7 @@ func New(e Endpoint) *Endpoint {
 	if e.IdleTimeout <= 0 {
 		e.IdleTimeout = defaultIdleTimeout
 	}
+	e.answered = new(atomic.Bool)
 	return &e
 }
 
@@ -98,7 +111,8 @@ var takeNone = []string{config.ProtocolOpenAI, config.ProtocolAzure, config.Prot
 // answer must have the media type it accepts. decode reads the stream into the
 // reply and returns nil only when it came to its proper end. A message has a
 // State in build only when this protocol and model made it. A provider that
-// refuses the response schema is asked again without it.
+// refuses the response schema is asked again without it, and one that has
+// answered before and is out of reach now is waited for.
 func (e *Endpoint) Chat(
 	ctx context.Context,
 	req llm.ChatRequest,
@@ -115,10 +129,11 @@ func (e *Endpoint) Chat(
 	}
 	var resp llm.ChatResponse
 	var reply *Reply
-	costly, attempts := 0, chatAttempts
+	tries, costly, attempts := 0, 0, chatAttempts
 	if req.HasFallback {
 		attempts = fewAttempts
 	}
+	var away time.Time // since when the provider is out of reach
 	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
 		reply = &Reply{onEvent: onEvent, redact: e.redact, again: onEvent == nil || llm.RetryNoticeFromContext(ctx) != nil}
 		err := e.streamOnce(attemptCtx, req, reply, build, decode)
@@ -131,15 +146,35 @@ func (e *Endpoint) Chat(
 			}
 		}
 		return err
-	}, append(e.retryOptions(attempts, chatBaseDelay, chatMaxDelay),
+	}, append(e.retryOptions(math.MaxInt, chatBaseDelay, chatMaxDelay),
 		httpclient.WithRetryIf(func(err error) bool {
+			if reply.begun || !httpclient.IsRetryableError(err) {
+				return false
+			}
+			if !req.HasFallback && e.answered.Load() && reply.neverReached(err) {
+				if away.IsZero() {
+					away = time.Now()
+				}
+				return time.Since(away) < maxOutage
+			}
+			away = time.Time{}
+			tries++
 			status, notNow := errors.AsType[*httpclient.StatusError](err)
 			if !notNow || status.StatusCode == http.StatusBadRequest || reply.received > 0 || reply.Usage != nil {
 				costly++
 			}
-			return !reply.begun && costly < fewAttempts && httpclient.IsRetryableError(err)
+			return tries < attempts && costly < fewAttempts
 		}),
-		httpclient.WithOnRetry(llm.RetryNoticeFromContext(ctx)),
+		httpclient.WithOnRetry(func(_, _ int, delay time.Duration, err error) {
+			notice := llm.RetryNoticeFromContext(ctx)
+			switch {
+			case notice == nil:
+			case away.IsZero():
+				notice(tries+1, attempts, delay, err)
+			default:
+				notice(0, 0, delay, err)
+			}
+		}),
 	)...)
 	if err != nil {
 		err = apiError(ctx, err, req.Model)
@@ -173,6 +208,7 @@ func (e *Endpoint) streamOnce(
 ) error {
 	reqCtx, cancelReq := context.WithCancelCause(ctx)
 	defer cancelReq(nil)
+	reqCtx = httptrace.WithClientTrace(reqCtx, &httptrace.ClientTrace{WroteHeaders: func() { reply.sent.Store(true) }})
 
 	httpReq, err := build(reqCtx, req)
 	if err != nil {
@@ -192,6 +228,8 @@ func (e *Endpoint) streamOnce(
 	if err := verifyContentType(resp, httpReq.Header.Get("Accept")); err != nil {
 		return err
 	}
+	reply.taken = true
+	e.answered.Store(true)
 
 	watchdog := newIdleWatchdogReader(ctx, reqCtx, cancelReq, resp.Body, e.IdleTimeout)
 	defer watchdog.Stop()

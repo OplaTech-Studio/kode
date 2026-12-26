@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -43,6 +46,18 @@ type Reply struct {
 	begun bool
 	// again reports that whoever gets the text can be shown another try.
 	again bool
+	// sent is set once the request went out to a server, and taken once the
+	// provider began to answer it.
+	sent  atomic.Bool
+	taken bool
+}
+
+// neverReached reports that err is from a request that no provider worked on.
+func (r *Reply) neverReached(err error) bool {
+	if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
+		return !r.taken && slices.Contains(awayStatuses, status.StatusCode)
+	}
+	return !r.sent.Load()
 }
 
 // Emit adds text or reasoning to the answer and shows it to the user.
