@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defaultExploreMaxSteps = 10
+	defaultExploreMaxSteps = 20 // with 10, two of eleven explorations ended without an answer
 	defaultTaskMaxSteps    = 25
 	maxExploreSummaryBytes = 16 << 10
 	maxToldBytes           = 2 << 10
