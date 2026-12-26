@@ -125,6 +125,27 @@ func pickerMCPToolLabel(rule config.MCPToolRule) string {
 	return fmt.Sprintf("mcp %-5s  %s", rule.List, ui.TermSafe(rule.Tool))
 }
 
+func ruleNote(rule config.PermissionRule) string { return ruleSourceNote(rule.Source) }
+
+func domainNote(rule config.DomainRule) string { return ruleSourceNote(rule.Source) }
+
+func mcpToolNote(rule config.MCPToolRule) string { return ruleSourceNote(rule.Source) }
+
+// repoRuleNote is the answer to editing a rule the repository's .kode.yaml
+// owns: name is the value of the rule that was asked for.
+func repoRuleNote(name string) string {
+	return name + " comes from the repository's .kode.yaml; edit that file to change it"
+}
+
+// editKeys are the remove and move keys of a rule row: a rule the
+// repository's .kode.yaml owns is read-only here.
+func editKeys(src config.RuleSource) []ui.PickKey {
+	if src == config.SourceRepo {
+		return nil
+	}
+	return ruleKeys
+}
+
 func (r *Router) webDomains() ([]config.DomainRule, WebDomainController) {
 	dc, ok := r.opts.Permissions.(WebDomainController)
 	if !ok || dc == nil {
@@ -166,157 +187,206 @@ func remoteTrustNote(t RemoteTrust) string {
 	return note
 }
 
+// ruleColumn is one titled list of rules in the text of /permissions: the
+// heading, the rules and how each one is labelled and where it is kept.
+type ruleColumn[T any] struct {
+	heading string
+	rules   []T
+	label   func(T) string
+	note    func(T) string
+}
+
+// writeTo writes the column into b: "none" under the heading when it holds no
+// rule, else every rule labelled in one padded column with its note.
+func (c ruleColumn[T]) writeTo(b *strings.Builder) {
+	b.WriteByte('\n')
+	b.WriteString(c.heading)
+	if len(c.rules) == 0 {
+		b.WriteString(": none")
+		return
+	}
+	b.WriteString(":")
+	width := 0
+	for _, rule := range c.rules {
+		width = max(width, len([]rune(c.label(rule))))
+	}
+	for _, rule := range c.rules {
+		_, _ = fmt.Fprintf(b, "\n  %-*s  %s", width, c.label(rule), c.note(rule))
+	}
+}
+
+// sandboxLine says whether commands run in the sandbox and in which backend.
+func (r *Router) sandboxLine() string {
+	st := r.opts.SandboxStatus
+	switch {
+	case st == nil:
+		return "not checked"
+	case st.Available:
+		return fmt.Sprintf("%s (%s)", st.Backend, st.Detail)
+	}
+	return fmt.Sprintf("unavailable (%s)", st.Detail)
+}
+
 // permissionsText is /permissions without a terminal: the mode, the sandbox,
 // every rule with its source and the remote memory trust.
 func (r *Router) permissionsText() string {
-	sbLine := "not checked"
-	if st := r.opts.SandboxStatus; st != nil {
-		if st.Available {
-			sbLine = fmt.Sprintf("%s (%s)", st.Backend, st.Detail)
-		} else {
-			sbLine = fmt.Sprintf("unavailable (%s)", st.Detail)
-		}
-	}
 	var b strings.Builder
 	_, _ = fmt.Fprintf(&b, "permissions:\n  mode     %s (shift+tab or /permissions cycle to switch)\n  sandbox  %s",
-		r.opts.Permissions.Mode(), sbLine)
-	rules := r.opts.Permissions.Rules()
-	if len(rules) == 0 {
-		b.WriteString("\nrules: none")
-	} else {
-		b.WriteString("\nrules:")
-		width := 0
-		for _, rule := range rules {
-			width = max(width, len([]rune(ruleLabel(rule))))
-		}
-		for _, rule := range rules {
-			_, _ = fmt.Fprintf(&b, "\n  %-*s  %s", width, ruleLabel(rule), ruleSourceNote(rule.Source))
-		}
+		r.opts.Permissions.Mode(), r.sandboxLine())
+	ruleColumn[config.PermissionRule]{
+		heading: "rules", rules: r.opts.Permissions.Rules(), label: ruleLabel, note: ruleNote,
+	}.writeTo(&b)
+	if domains, ctl := r.webDomains(); ctl != nil {
+		ruleColumn[config.DomainRule]{
+			heading: "web domains", rules: domains, label: domainLabel, note: domainNote,
+		}.writeTo(&b)
 	}
-	if domains, dc := r.webDomains(); dc != nil {
-		if len(domains) == 0 {
-			b.WriteString("\nweb domains: none")
-		} else {
-			b.WriteString("\nweb domains:")
-			width := 0
-			for _, d := range domains {
-				width = max(width, len([]rune(domainLabel(d))))
-			}
-			for _, d := range domains {
-				_, _ = fmt.Fprintf(&b, "\n  %-*s  %s", width, domainLabel(d), ruleSourceNote(d.Source))
-			}
-		}
+	if tools, ctl := r.mcpTools(); ctl != nil {
+		ruleColumn[config.MCPToolRule]{
+			heading: "mcp tools", rules: tools, label: mcpToolLabel, note: mcpToolNote,
+		}.writeTo(&b)
 	}
-	if mcpRules, mc := r.mcpTools(); mc != nil {
-		if len(mcpRules) == 0 {
-			b.WriteString("\nmcp tools: none")
-		} else {
-			b.WriteString("\nmcp tools:")
-			width := 0
-			for _, t := range mcpRules {
-				width = max(width, len([]rune(mcpToolLabel(t))))
-			}
-			for _, t := range mcpRules {
-				_, _ = fmt.Fprintf(&b, "\n  %-*s  %s", width, mcpToolLabel(t), ruleSourceNote(t.Source))
-			}
-		}
-	}
-	if t, ok, err := r.remoteTrust(); err != nil {
+	r.writeRemoteTrust(&b)
+	return b.String()
+}
+
+// writeRemoteTrust writes the remote memory section: why the trust cannot be
+// read, nothing at all when none is recorded, else the key with its note.
+func (r *Router) writeRemoteTrust(b *strings.Builder) {
+	t, ok, err := r.remoteTrust()
+	switch {
+	case err != nil:
 		b.WriteString("\nremote memory: unreadable (" + ui.TermSafe(err.Error()) + ")")
-	} else if ok {
+	case ok:
 		b.WriteString("\nremote memory:\n  " + ui.TermSafe(t.Key) + "  " + remoteTrustNote(t))
 	}
-	return b.String()
+}
+
+// permissionAction is one row of the /permissions picker: the item it shows
+// and what choosing it does, with the key that chose it.
+type permissionAction struct {
+	ui.PickItem
+	run func(ctx context.Context, key rune) (string, error)
 }
 
 // pickPermissions lists the mode, the rules, the remote trust and "+ Add a
 // rule…". Enter on the mode switches it; d removes a rule (asking first) and
 // m moves it to another list; d on the remote row revokes the trust.
 func (r *Router) pickPermissions(ctx context.Context) (string, error) {
-	perms := r.opts.Permissions
-	rules := perms.Rules()
-	domains, domainCtl := r.webDomains()
-	mcpRules, mcpCtl := r.mcpTools()
-	items := []ui.PickItem{{Label: "Mode", Note: perms.Mode() + " · enter to switch, or shift+tab"}}
-	for _, rule := range rules {
-		item := ui.PickItem{Label: ruleLabel(rule), Note: ruleSourceNote(rule.Source)}
-		if rule.Source != config.SourceRepo {
-			item.Keys = ruleKeys
-		}
-		items = append(items, item)
-	}
-	for _, d := range domains {
-		items = append(items, ui.PickItem{
-			Label: pickerDomainLabel(d),
-			Note:  ruleSourceNote(d.Source),
-			Keys:  ruleKeys,
-		})
-	}
-	for _, m := range mcpRules {
-		item := ui.PickItem{
-			Label: pickerMCPToolLabel(m),
-			Note:  ruleSourceNote(m.Source),
-		}
-		if m.Source != config.SourceRepo {
-			item.Keys = ruleKeys
-		}
-		items = append(items, item)
-	}
-	trust, hasTrust, err := r.remoteTrust()
+	rows, err := r.permissionRows()
 	if err != nil {
 		return "", err
 	}
-	if hasTrust {
-		item := ui.PickItem{Label: "Remote memory  " + ui.TermSafe(trust.Key), Note: remoteTrustNote(trust)}
-		if trust.Trusted {
-			item.Keys = revokeKeys
-		}
-		items = append(items, item)
+	items := make([]ui.PickItem, len(rows))
+	for i, row := range rows {
+		items[i] = row.PickItem
 	}
-	items = append(items, ui.PickItem{Label: addRuleLabel})
-
 	idx, key, ok, err := r.pickKey(ctx, "Permissions", items)
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
-	switch {
-	case idx == 0:
-		return r.pickMode(ctx)
-	case idx == len(items)-1:
-		return r.addRule(ctx)
-	case hasTrust && idx == len(items)-2:
-		return r.revokeRemoteTrust(ctx, trust)
-	case idx > len(rules) && idx <= len(rules)+len(domains):
-		return r.editPickedDomain(ctx, domainCtl, domains[idx-1-len(rules)], key)
-	case idx > len(rules)+len(domains) && idx <= len(rules)+len(domains)+len(mcpRules):
-		return r.editPickedMCPTool(ctx, mcpCtl, mcpRules[idx-1-len(rules)-len(domains)], key)
+	return rows[idx].run(ctx, key)
+}
+
+// permissionRows is what the picker lists, in order: the mode row, every rule
+// of each kind, the remote trust row when one is recorded, and "+ Add a
+// rule…" last. An unreadable trust is the error.
+func (r *Router) permissionRows() ([]permissionAction, error) {
+	perms := r.opts.Permissions
+	rows := []permissionAction{{
+		PickItem: ui.PickItem{Label: "Mode", Note: perms.Mode() + " · enter to switch, or shift+tab"},
+		run:      func(ctx context.Context, _ rune) (string, error) { return r.pickMode(ctx) },
+	}}
+	for _, rule := range perms.Rules() {
+		rows = append(rows, permissionAction{
+			PickItem: ui.PickItem{Label: ruleLabel(rule), Note: ruleSourceNote(rule.Source), Keys: editKeys(rule.Source)},
+			run:      func(ctx context.Context, key rune) (string, error) { return r.actOnRule(ctx, rule, key) },
+		})
 	}
-	rule := rules[idx-1]
+	domains, domainCtl := r.webDomains()
+	for _, d := range domains {
+		rows = append(rows, permissionAction{
+			PickItem: ui.PickItem{Label: pickerDomainLabel(d), Note: ruleSourceNote(d.Source), Keys: ruleKeys},
+			run:      func(ctx context.Context, key rune) (string, error) { return r.editPickedDomain(ctx, domainCtl, d, key) },
+		})
+	}
+	mcpRules, mcpCtl := r.mcpTools()
+	for _, m := range mcpRules {
+		rows = append(rows, permissionAction{
+			PickItem: ui.PickItem{Label: pickerMCPToolLabel(m), Note: ruleSourceNote(m.Source), Keys: editKeys(m.Source)},
+			run:      func(ctx context.Context, key rune) (string, error) { return r.editPickedMCPTool(ctx, mcpCtl, m, key) },
+		})
+	}
+	trust, hasTrust, err := r.remoteTrust()
+	if err != nil {
+		return nil, err
+	}
+	if hasTrust {
+		rows = append(rows, permissionAction{
+			PickItem: ui.PickItem{Label: "Remote memory  " + ui.TermSafe(trust.Key), Note: remoteTrustNote(trust), Keys: remoteTrustKeys(trust)},
+			run:      func(ctx context.Context, _ rune) (string, error) { return r.revokeRemoteTrust(ctx, trust) },
+		})
+	}
+	rows = append(rows, permissionAction{
+		PickItem: ui.PickItem{Label: addRuleLabel},
+		run:      func(ctx context.Context, _ rune) (string, error) { return r.addRule(ctx) },
+	})
+	return rows, nil
+}
+
+// remoteTrustKeys lets a trusted remote memory be revoked, and nothing else.
+func remoteTrustKeys(t RemoteTrust) []ui.PickKey {
+	if !t.Trusted {
+		return nil
+	}
+	return revokeKeys
+}
+
+// actOnRule is what choosing a command rule row does: a rule the repository's
+// .kode.yaml owns only says where to edit it, Enter asks whether to remove the
+// rule or move it, m moves it and d removes it after asking.
+func (r *Router) actOnRule(ctx context.Context, rule config.PermissionRule, key rune) (string, error) {
 	if rule.Source == config.SourceRepo {
-		return ui.TermSafe(rule.Prefix) + " comes from the repository's .kode.yaml; edit that file to change it", nil
+		return repoRuleNote(ui.TermSafe(rule.Prefix)), nil
 	}
-	if key == 0 {
-		actions := []ui.PickItem{{Label: "Remove"}}
-		for _, l := range otherLists(rule.List) {
-			actions = append(actions, ui.PickItem{Label: moveToLabel + string(l)})
-		}
-		ai, ok, err := r.pick(ctx, "Rule "+ruleLabel(rule), actions)
-		if err != nil || !ok {
-			return pickCancelled, err
-		}
-		if ai > 0 {
-			return r.moveRule(rule, otherLists(rule.List)[ai-1])
-		}
-		key = 'd'
+	switch key {
+	case 0:
+		return r.pickRuleAction(ctx, rule)
+	case 'm':
+		return r.pickRuleMove(ctx, rule)
 	}
-	if key == 'm' {
-		others := otherLists(rule.List)
-		ti, ok, err := r.pick(ctx, "Move "+ui.TermSafe(rule.Prefix)+" to", listItems(others))
-		if err != nil || !ok {
-			return pickCancelled, err
-		}
-		return r.moveRule(rule, others[ti])
+	return r.removeRule(ctx, rule)
+}
+
+// pickRuleAction asks whether the rule is removed or moved to another list.
+func (r *Router) pickRuleAction(ctx context.Context, rule config.PermissionRule) (string, error) {
+	others := otherLists(rule.List)
+	actions := []ui.PickItem{{Label: "Remove"}}
+	for _, l := range others {
+		actions = append(actions, ui.PickItem{Label: moveToLabel + string(l)})
 	}
+	ai, ok, err := r.pick(ctx, "Rule "+ruleLabel(rule), actions)
+	if err != nil || !ok {
+		return pickCancelled, err
+	}
+	if ai == 0 {
+		return r.removeRule(ctx, rule)
+	}
+	return r.moveRule(rule, others[ai-1])
+}
+
+// pickRuleMove asks which list to move the rule to and moves it there.
+func (r *Router) pickRuleMove(ctx context.Context, rule config.PermissionRule) (string, error) {
+	others := otherLists(rule.List)
+	ti, ok, err := r.pick(ctx, "Move "+ui.TermSafe(rule.Prefix)+" to", listItems(others))
+	if err != nil || !ok {
+		return pickCancelled, err
+	}
+	return r.moveRule(rule, others[ti])
+}
+
+// removeRule asks first, removes the rule and says which one went.
+func (r *Router) removeRule(ctx context.Context, rule config.PermissionRule) (string, error) {
 	yes, err := r.confirm(ctx, fmt.Sprintf("Remove the %s rule %q (%s)?", rule.List, ui.TermSafe(rule.Prefix), ruleSourceNote(rule.Source)))
 	if err != nil || !yes {
 		return pickCancelled, err
