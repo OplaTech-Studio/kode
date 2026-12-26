@@ -646,16 +646,8 @@ func (l *Loop) cutShortNote(resp llm.ChatResponse, spend *turnSpend) string {
 // fails before anything is sent or added to history. An empty prompt goes on with
 // a turn that BeforeStep ended or a dead process left.
 func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images []llm.Image, hooks TurnHooks) (TurnOutcome, error) {
-	if l.session == nil || l.router == nil {
-		return TurnOutcome{}, errors.New("agent loop requires Session and Router")
-	}
-	if err := ctx.Err(); err != nil {
+	if err := l.checkTurnStart(ctx, images); err != nil {
 		return TurnOutcome{}, err
-	}
-	if len(images) > 0 {
-		if err := l.checkImages(images); err != nil {
-			return TurnOutcome{}, err
-		}
 	}
 
 	execCtx, spend := l.startSpend(WithDeliveredRules(ctx, l.session.rules))
@@ -664,7 +656,7 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 	}
 
 	prefix := l.session.Prefix()
-	workHistory, blocked, err := l.openTurn(execCtx, userPrompt, images)
+	history, blocked, err := l.openTurn(execCtx, userPrompt, images)
 	if err != nil {
 		return TurnOutcome{}, err
 	}
@@ -676,126 +668,35 @@ func (l *Loop) RunTurnWithImages(ctx context.Context, userPrompt string, images 
 		}, nil
 	}
 
-	// workHistory only ever grows by whole steps (an assistant message with all
-	// of its tool results), so it is valid to commit at any return.
-	var out TurnOutcome
-	finish := func(msg llm.Message, notice string, err error) (TurnOutcome, error) {
-		workHistory = append(workHistory, msg)
-		l.session.setHistory(workHistory)
-		out.FinalMessage = msg
-		out.Notice = notice
-		out.Incomplete = notice != ""
-		if !l.isSubagent && l.lifecycle != nil && err == nil && execCtx.Err() == nil {
-			_ = l.lifecycle.Notify(execCtx, "turn_finished", turnFinishedNotificationMessage(notice, out.StoppedByUser))
-		}
-		return out, err
+	run := &turnRun{
+		l:             l,
+		ctx:           execCtx,
+		hooks:         hooks,
+		spend:         spend,
+		prefix:        prefix,
+		history:       history,
+		whole:         history,
+		subagentsLeft: maxSubagentCallsPerTurn,
 	}
-	whole := workHistory // without the step under way, whose results may say that it was cut off
-	fail := func(err error) (TurnOutcome, error) {
-		if hooks.goesOn(execCtx) {
-			l.session.setHistory(whole)
-			out.HandedOver = true
-			return out, nil
-		}
-		return finish(llm.Message{Role: llm.RoleAssistant, Content: interruptedNote}, interruptedNote, err)
+	if err := run.recallMemory(userPrompt); err != nil {
+		return run.fail(err)
 	}
+	return run.steps()
+}
 
-	recalled, err := l.recallMemory(execCtx, prefix, userPrompt, len(workHistory), hooks)
-	if err != nil {
-		return fail(err)
+// checkTurnStart refuses a turn before anything is sent: one of the loop's parts
+// is missing, ctx is over, or the images do not fit the model.
+func (l *Loop) checkTurnStart(ctx context.Context, images []llm.Image) error {
+	if l.session == nil || l.router == nil {
+		return errors.New("agent loop requires Session and Router")
 	}
-	workHistory = append(workHistory, recalled...)
-	whole = workHistory
-
-	subagentsLeft := maxSubagentCallsPerTurn
-	stopBlocks := 0
-	stopHookActive := false
-	// The final step always returns: hasTools is false once step reaches maxSteps.
-	for step := 1; ; step++ {
-		out.Steps = step
-		if err := execCtx.Err(); err != nil {
-			return fail(err)
-		}
-		if hooks.BeforeStep != nil {
-			l.session.setHistory(workHistory)
-			if hooks.BeforeStep() {
-				out.HandedOver = true
-				return out, nil
-			}
-		}
-
-		var resp llm.ChatResponse
-		var spec config.ModelSpec
-		resp, spec, workHistory, err = l.ask(execCtx, step, prefix, workHistory, hooks)
-		out.ContextWindow = l.window(spec)
-		if err != nil {
-			return fail(err)
-		}
-
-		l.count(resp, spec, spend, &out, hooks)
-
-		hasTools := l.runsCalls(resp, step, spend)
-		if hooks.OnStepComplete != nil {
-			if cErr := hooks.OnStepComplete(step, hasTools); cErr != nil {
-				return fail(cErr)
-			}
-		}
-
-		if resp.HasUsage {
-			l.session.budget.RecordTurnUsage(len(workHistory)+1, resp.Usage, true)
-		}
-
-		if !hasTools {
-			notice := l.cutShortNote(resp, spend)
-			finalMsg := withoutCalls(resp.Message, notice)
-			if notice == "" && l.lifecycle != nil {
-				stopDec, stopErr := l.askStopHooks(execCtx, stopHookActive, finalMsg.Content)
-				if stopErr != nil {
-					return fail(stopErr)
-				}
-				if stopDec.Blocked && stopBlocks < maxStopHookBlocksPerTurn && step < l.maxSteps {
-					stopBlocks++
-					stopHookActive = true
-					feedback := stopFeedbackHeader + stopDec.Reason
-					workHistory = append(workHistory, finalMsg, llm.Message{Role: llm.RoleUser, Content: feedback})
-					whole = workHistory
-					continue
-				}
-			}
-			if notice == "" && strings.TrimSpace(finalMsg.Content) == "" {
-				notice, finalMsg.Content, finalMsg.State = emptyReplyNote, emptyReplyNote, nil
-			}
-			return finish(finalMsg, notice, nil)
-		}
-
-		assistantMsg := cloneMessage(resp.Message)
-		toolMsgs, action, batchErr := l.executeToolBatch(execCtx, step, directCalls(prefix.Tools, assistantMsg.ToolCalls), &subagentsLeft, hooks)
-		toolImages := takeImages(toolMsgs)
-		workHistory = append(workHistory, assistantMsg)
-		workHistory = append(workHistory, toolMsgs...)
-		if batchErr != nil || hooks.goesOn(execCtx) {
-			return fail(batchErr)
-		}
-		if action == batchContinue { // after the appends: the provider's token count includes the reply
-			note, stuck := spend.repeated.add(assistantMsg.ToolCalls, toolMsgs)
-			workHistory[len(workHistory)-1].Content += note + l.stepNote(step, spend.sent, l.session.budget.UsageRatio(prefix, workHistory, l.window(spec)))
-			action = stuck
-		}
-		if note := action.endNote(); note != "" {
-			out.StoppedByUser = action == batchStopWithoutFeedback
-			return finish(llm.Message{Role: llm.RoleAssistant, Content: note}, note, nil)
-		}
-		if execCtx.Err() != nil {
-			continue
-		}
-		if msg, ok := messageBetweenSteps(hooks.userMessages(), toolImages, spec); ok {
-			workHistory = append(workHistory, msg)
-			if len(msg.Images) > 0 {
-				l.forgetOldImages(workHistory)
-			}
-		}
-		whole = workHistory
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	if len(images) == 0 {
+		return nil
+	}
+	return l.checkImages(images)
 }
 
 // askStopHooks asks the hooks whether the agent may end its turn with answer.

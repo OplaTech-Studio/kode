@@ -427,31 +427,32 @@ func executeInteractiveChatTurn(
 	turnCtx, stopTurn := withInterruptCancel(ctx, r.opts.InterruptCh)
 	defer stopTurn()
 
-	var streamMu sync.Mutex
-	var activeStream *ui.StreamSession
-	ensureStream := func() *ui.StreamSession {
-		streamMu.Lock()
-		defer streamMu.Unlock()
-		if activeStream == nil {
-			activeStream = r.renderer.BeginStream()
-		}
-		return activeStream
-	}
-	takeStream := func() *ui.StreamSession {
-		streamMu.Lock()
-		defer streamMu.Unlock()
-		s := activeStream
-		activeStream = nil
-		return s
-	}
-	flushStream := func() error {
-		if s := takeStream(); s != nil {
-			return s.Finish()
-		}
-		return nil
-	}
-	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, takeStream))
+	streams := &turnStreams{renderer: r.renderer}
+	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams.take))
 
+	hooks := r.turnHooks(turnCtx, ctx, sendNow, streams)
+	endTurn := r.active.beginTurn(r.app, r.session, prompt == "")
+	r.app.Authorizer.UserSaid(ui.TypedText(prompt))
+	outcome, err := r.app.runTurn(turnCtx, r.loop, prompt, images, hooks)
+	endTurn()
+	r.activity.Finish()
+	_ = streams.flush()
+	saved := r.active.saveBestEffort(ctx, r.app, r.session)
+	r.app.swarm().turnEnded(ctx, saved)
+	// Interrupted and Error print their own blank line after them; every
+	// other ending leaves it to the caller.
+	if err != nil {
+		r.showTurnError(ctx, err)
+		return outcome, false
+	}
+
+	r.showTurnOutcome(outcome)
+	return outcome, true
+}
+
+// turnHooks are what the turn reports to the terminal: tool lines, the
+// streaming answer, its usage and the messages the user sends into the turn.
+func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentNow, streams *turnStreams) agent.TurnHooks {
 	hooks := activityHooks(r.activity, "")
 	startTool := hooks.OnToolStart
 	hooks.OnToolStart = func(ev agent.ToolEvent) {
@@ -461,22 +462,9 @@ func executeInteractiveChatTurn(
 		startTool(ev)
 	}
 	hooks.OnStepStart = r.activity.Thinking
-	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
-		s := ensureStream()
-		if ev.ReasoningDelta != "" {
-			if wErr := s.WriteReasoning(ev.ReasoningDelta); wErr != nil {
-				return wErr
-			}
-		}
-		if ev.TextDelta != "" {
-			if wErr := s.WriteText(ev.TextDelta); wErr != nil {
-				return wErr
-			}
-		}
-		return nil
-	}
+	hooks.OnStreamDelta = streams.writeDelta
 	hooks.OnStepComplete = func(_ int, _ bool) error {
-		return flushStream()
+		return streams.flush()
 	}
 	r.app.deliverAgentMail(r.session)
 	hooks.TakeUserMessages, hooks.OnUsage = r.app.takeAgentMail, r.app.swarm().used
@@ -484,51 +472,108 @@ func executeInteractiveChatTurn(
 		// Each message shows where it joins the conversation: after the
 		// step's tool lines, before the model's next reply.
 		hooks.TakeUserMessages = func() []string {
-			texts := r.app.takeAgentMail()
-			for _, m := range sendNow() {
-				if r.blocks.enter(blockPrompt) {
-					r.activity.Info("")
-				}
-				r.activity.UserMessage(m.Shown)
-				text := m.Text
-				r.app.Authorizer.UserSaid(text)
-				if r.app.Tools != nil {
-					exp := r.app.Tools.ExpandMentions(turnCtx, text)
-					text = exp.Prompt
-					for _, n := range exp.Notices {
-						if n.Refused {
-							r.activity.Info("Refused @" + n.Path + ": " + n.Detail)
-						} else {
-							r.activity.Info("Read " + n.Path + " (" + n.Detail + ")")
-						}
-					}
-				}
-				texts = append(texts, text)
-			}
-			return texts
+			return r.sentMessages(turnCtx, sendNow)
 		}
 	}
 	hooks.BeforeStep = r.active.whileWorking(ctx, r.app, r.session)
-	endTurn := r.active.beginTurn(r.app, r.session, prompt == "")
-	r.app.Authorizer.UserSaid(ui.TypedText(prompt))
-	outcome, err := r.app.runTurn(turnCtx, r.loop, prompt, images, hooks)
-	endTurn()
-	r.activity.Finish()
-	_ = flushStream()
-	saved := r.active.saveBestEffort(ctx, r.app, r.session)
-	r.app.swarm().turnEnded(ctx, saved)
-	// Interrupted and Error print their own blank line after them; every
-	// other ending leaves it to the caller.
-	if err != nil {
-		if (errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted)) && ctx.Err() == nil {
-			r.renderer.Interrupted()
-			return outcome, false
-		}
-		r.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
-		r.activity.TurnFailed(err.Error())
-		return outcome, false
-	}
+	return hooks
+}
 
+// sentMessages takes what background work left for the agent and the messages
+// the user sent into the running turn. Each message shows where it joins the
+// conversation, and the texts the model reads are returned.
+func (r *repl) sentMessages(turnCtx context.Context, sendNow func() []ui.SentNow) []string {
+	texts := r.app.takeAgentMail()
+	for _, m := range sendNow() {
+		texts = append(texts, r.showSentMessage(turnCtx, m))
+	}
+	return texts
+}
+
+// showSentMessage prints a message the user sent into the running turn and
+// returns the text the model reads, with its @mentions expanded.
+func (r *repl) showSentMessage(turnCtx context.Context, m ui.SentNow) string {
+	if r.blocks.enter(blockPrompt) {
+		r.activity.Info("")
+	}
+	r.activity.UserMessage(m.Shown)
+	r.app.Authorizer.UserSaid(m.Text)
+	if r.app.Tools == nil {
+		return m.Text
+	}
+	exp := r.app.Tools.ExpandMentions(turnCtx, m.Text)
+	for _, n := range exp.Notices {
+		if n.Refused {
+			r.activity.Info("Refused @" + n.Path + ": " + n.Detail)
+		} else {
+			r.activity.Info("Read " + n.Path + " (" + n.Detail + ")")
+		}
+	}
+	return exp.Prompt
+}
+
+// turnStreams holds the streaming answer of one turn, so that hooks and the
+// retry notice share it and each new answer starts a new stream.
+type turnStreams struct {
+	renderer *ui.Renderer
+	mu       sync.Mutex
+	active   *ui.StreamSession
+}
+
+// ensure begins the stream when the answer has not started one yet.
+func (s *turnStreams) ensure() *ui.StreamSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active == nil {
+		s.active = s.renderer.BeginStream()
+	}
+	return s.active
+}
+
+// take hands back the stream of the answer so far and forgets it.
+func (s *turnStreams) take() *ui.StreamSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	active := s.active
+	s.active = nil
+	return active
+}
+
+// flush ends the stream of the answer so far; a turn without one does nothing.
+func (s *turnStreams) flush() error {
+	if stream := s.take(); stream != nil {
+		return stream.Finish()
+	}
+	return nil
+}
+
+// writeDelta writes a piece of the answer as it streams in.
+func (s *turnStreams) writeDelta(ev llm.StreamEvent) error {
+	stream := s.ensure()
+	if ev.ReasoningDelta != "" {
+		if err := stream.WriteReasoning(ev.ReasoningDelta); err != nil {
+			return err
+		}
+	}
+	if ev.TextDelta != "" {
+		return stream.WriteText(ev.TextDelta)
+	}
+	return nil
+}
+
+// showTurnError names why the turn failed; a turn the user interrupted says so
+// itself.
+func (r *repl) showTurnError(ctx context.Context, err error) {
+	if (errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted)) && ctx.Err() == nil {
+		r.renderer.Interrupted()
+		return
+	}
+	r.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
+	r.activity.TurnFailed(err.Error())
+}
+
+// showTurnOutcome prints how the turn ended and what the model used.
+func (r *repl) showTurnOutcome(outcome agent.TurnOutcome) {
 	if outcome.Notice != "" {
 		r.renderer.Info(outcome.Notice)
 	}
@@ -542,7 +587,6 @@ func executeInteractiveChatTurn(
 			r.renderer.Info(msg)
 		}
 	}
-	return outcome, true
 }
 
 // contextWarningPercent is where a warning precedes the budget thresholds.
