@@ -389,11 +389,18 @@ func (t *submitTool) Execute(ctx context.Context, raw json.RawMessage) (tools.Ca
 	if err != nil {
 		return failErr("plan_submit", err), nil
 	}
+	var before agent.Mode
+	if auth != nil {
+		before = auth.Mode()
+	}
 	out, status := t.decide(m, dec, open, auth)
 	if out.IsError {
 		return out, nil
 	}
 	if _, err := st.SetStatus(m.ID, status, dec.Reason); err != nil {
+		if auth != nil {
+			_ = auth.SetMode(before) // nothing was approved
+		}
 		return failErr("plan_submit", err), nil
 	}
 	ids := make([]string, len(open))

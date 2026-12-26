@@ -390,3 +390,25 @@ func TestMediaImportHonorsDenyPaths(t *testing.T) {
 		}
 	}
 }
+
+// The dialog says that approving failed, so nothing may be allowed by it.
+func TestAPlanWhoseApprovalCannotBeSavedOpensNoMode(t *testing.T) {
+	t.Parallel()
+	rv := &fakeReviewer{can: true, dec: Decision{Outcome: OutcomeApproved, Mode: agent.ModeAuto}}
+	r := newToolRig(t, "plan", rv)
+	rv.onReview = func(m Meta) {
+		dir := filepath.Join(r.store.Dir(), m.ID)
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+	r.call(t, "artifact_write", map[string]any{"name": "cache-plan.md", "kind": "plan", "content": planText})
+	out := r.call(t, "plan_submit", map[string]any{"name": "cache-plan.md"})
+	if !out.IsError && os.Geteuid() != 0 { // root writes anywhere
+		t.Errorf("plan_submit = %+v, want that it could not be saved", out)
+	}
+	if mode := r.auth.Mode(); out.IsError && mode != agent.ModePlan {
+		t.Errorf("nothing was approved, and the session is in %s mode", mode)
+	}
+}

@@ -237,7 +237,7 @@ func (u *artifactUI) open(ctx context.Context, m artifact.Meta) (string, error) 
 func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.ArtifactDecision) (string, error) {
 	var status artifact.Status
 	var note, shown string
-	name := ui.TermSafe(m.Name)
+	name, before := ui.TermSafe(m.Name), u.app.Authorizer.Mode()
 	switch dec.Action {
 	case ui.ArtifactApprove:
 		mode := agent.Mode(dec.Mode)
@@ -262,6 +262,7 @@ func (u *artifactUI) apply(ctx context.Context, m artifact.Meta, dec ui.Artifact
 		return "", nil
 	}
 	if _, err := u.store.SetStatus(m.ID, status, dec.Reason); err != nil {
+		_ = u.app.Authorizer.SetMode(before) // nothing was approved
 		return "", err
 	}
 	u.session.AddUserContext(ui.ContextBlock("artifact_decision", note))
