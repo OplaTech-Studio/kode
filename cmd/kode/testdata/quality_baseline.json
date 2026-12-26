@@ -859,13 +859,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:editSession.handleEventLocked",
-      "value": 112,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:scrollTerm.feed",
       "value": 40,
       "reason": "existing debt when the quality gates were added",
@@ -1139,13 +1132,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/ui:editSession.handleEventLocked",
-      "value": 95,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:vt.sgr",
       "value": 33,
       "reason": "existing debt when the quality gates were added",
@@ -1154,7 +1140,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 2580,
+      "value": 2251,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1400,13 +1386,6 @@
       "rule": "func-lines",
       "key": "internal/ui:TestMemoryGraphViewKeys",
       "value": 171,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/ui:editSession.handleEventLocked",
-      "value": 328,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
