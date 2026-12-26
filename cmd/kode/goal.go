@@ -54,7 +54,7 @@ type goalLoop struct {
 
 var anyNumber = regexp.MustCompile(`\d+(\.\d+)?`)
 
-var goalOption = regexp.MustCompile(`^(?:check="((?:[^"\\]|\\.)+)"|x(\d+)|usd=(\d+(?:\.\d+)?))(?:\s+|$)`)
+var goalOption = regexp.MustCompile(`^(?:check="((?:[^"\\]|\\.)*)"|x(\d+)|usd=(\d+(?:\.\d+)?))(?:\s+|$)`)
 
 // parseGoal reads the options in front of the goal.
 func parseGoal(args string) (g goalLoop, err error) {
@@ -65,21 +65,27 @@ func parseGoal(args string) (g goalLoop, err error) {
 			break
 		}
 		switch {
-		case m[1] != "":
+		case strings.HasPrefix(m[0], "check="):
+			if m[1] == "" {
+				return g, errors.New(goalUsage)
+			}
 			g.check = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(m[1])
 		case m[2] != "":
 			if g.most, err = strconv.Atoi(m[2]); err != nil || g.most < 1 || g.most > maxGoalTurns {
 				return g, fmt.Errorf("a goal has between 1 and %d turns", maxGoalTurns)
 			}
 		default:
-			if g.usd, err = strconv.ParseFloat(m[3], 64); err != nil {
-				return g, errors.New(goalUsage)
+			if g.usd, err = strconv.ParseFloat(m[3], 64); err != nil || g.usd <= 0 {
+				return g, errors.New("usd is the most that the goal may cost, more than 0")
 			}
 		}
 		args = args[len(m[0]):]
 	}
 	if g.goal = strings.TrimSpace(args); g.goal == "" {
 		return g, errors.New(goalUsage)
+	}
+	if g.check == "" && g.most < 2 {
+		return g, errors.New("without a check a goal needs 2 turns or more: the model goes through it once more before it counts")
 	}
 	return g, nil
 }
@@ -124,12 +130,21 @@ func (g *goalLoop) Ready() <-chan struct{} { return g.ready }
 
 // Take implements wakeSource.
 func (g *goalLoop) Take() (sentLine, bool) {
-	if g.goal == "" || g.next == "" {
+	if g.goal == "" || g.next == "" || g.movedOn() {
 		return sentLine{}, false
 	}
 	text := g.next
 	g.next = ""
 	return sentLine{text: ui.ContextBlock("goal_status", text), fromTeam: true}, true
+}
+
+// movedOn ends the goal when another conversation is open than the one it is for.
+func (g *goalLoop) movedOn() bool {
+	if g.sessionID == g.active.currentID() {
+		return false
+	}
+	g.say(g.end("stopped, as its conversation is closed"))
+	return true
 }
 
 // turnFailed ends the goal after a turn that was interrupted or failed.
@@ -141,17 +156,14 @@ func (g *goalLoop) turnFailed() {
 
 // turnEnded looks whether the goal is reached, and if not has the next turn begin.
 func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
-	if g.goal == "" {
+	if g.goal == "" || g.movedOn() {
 		return
-	}
-	if g.sessionID != g.active.currentID() {
-		g.say(g.end("stopped, as its conversation is closed"))
-		return
-	}
-	if tasks, commands := g.app.atWork(); len(tasks)+len(commands) > 0 {
-		return // what ends in the background begins the next turn
 	}
 	g.turns++
+	if tasks, commands := g.app.atWork(); len(tasks)+len(commands) > 0 && g.turns < g.most {
+		g.app.wake.inRow = 0 // what ends in the background begins the next turn, and the goal counts them
+		return
+	}
 	why, next := g.look(ctx, outcome)
 	if why == "" {
 		why = g.enough(next, outcome)

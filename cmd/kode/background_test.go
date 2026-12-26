@@ -115,6 +115,7 @@ ui:
 	if detail := inst.footerDetail(); !strings.Contains(detail, "1 bg") {
 		t.Errorf("footerDetail() = %q, want '1 bg' indicator", detail)
 	}
+	waitsForTheBackground(t, inst)
 
 	// A checkpoint names it too, and the tasks that still run.
 	keeper := inst.keeper(inst.Tools, func() []agent.BackgroundTask {

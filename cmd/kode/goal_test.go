@@ -27,7 +27,7 @@ func TestParseGoal(t *testing.T) {
 			t.Errorf("%q: %q check %q x%d usd %v, %v", in, got.goal, got.check, got.most, got.usd, err)
 		}
 	}
-	for _, in := range []string{"", `check="true"`, "x0 something", "x9999 something"} {
+	for _, in := range []string{"", `check="true"`, "x0 something", "x9999 something", "usd=0 something", `check="" something`, "x1 something"} {
 		if _, err := parseGoal(in); err == nil {
 			t.Errorf("%q is a goal", in)
 		}
@@ -133,5 +133,33 @@ func TestAGoalSeesThatNothingChanges(t *testing.T) {
 		if why := g.enough("exit code 1: "+strings.Repeat("x", i+1), agent.TurnOutcome{Steps: 9}); why != "" {
 			t.Errorf("given up although the failure changes: %q", why)
 		}
+	}
+}
+
+// waitsForTheBackground checks a goal of a, in which something runs beside the
+// conversation: its turn counts, and what ends wakes it however often it has.
+func waitsForTheBackground(t *testing.T, a *app) {
+	t.Helper()
+	a.wake = newBackgroundWake(func() []string { return []string{"it has ended"} })
+	g := &goalLoop{app: a, active: &activeSession{}, goal: "g", check: "make", most: 100}
+	for i := range 2 * maxWakes {
+		g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2})
+		if _, woken := a.wake.Take(); !woken || g.turns != i+1 || g.next != "" {
+			t.Fatalf("after turn %d: woken %v, %d turns, next %q", i+1, woken, g.turns, g.next)
+		}
+	}
+}
+
+func TestAGoalStaysInItsOwnConversation(t *testing.T) {
+	t.Parallel()
+	var said []string
+	active := &activeSession{id: "one"}
+	g := &goalLoop{app: &app{}, active: active, sessionID: "one", goal: "g", next: "go on", most: 9, say: func(line string) { said = append(said, line) }}
+	if line, ok := g.Take(); !ok || !line.fromTeam || !strings.Contains(line.text, "go on") {
+		t.Fatalf("the next turn is %+v, %v", line, ok)
+	}
+	g.next, active.id = "go on", "two"
+	if line, ok := g.Take(); ok || g.goal != "" || len(said) != 1 || !strings.Contains(said[0], "its conversation is closed") {
+		t.Errorf("another conversation got %+v; goal %q, said %q", line, g.goal, said)
 	}
 }
