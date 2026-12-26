@@ -138,7 +138,7 @@ func TestBudgetBelow60PercentKeepsHistoryAppendOnlyAnd60PercentBatchPrunes(t *te
 	// 45% of 10,000 context window -> MUST NOT touch any message (append-only cache invariance).
 	bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 4500}, true)
 
-	unchanged, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, nil)
+	unchanged, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, agent.Compaction{})
 	if err != nil {
 		t.Fatalf("MaybeMaintain at 45%%: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestBudgetBelow60PercentKeepsHistoryAppendOnlyAnd60PercentBatchPrunes(t *te
 
 	// Cross 60% threshold (6,400 / 10,000 = 64%) -> Zero-LLM Batch Pruning triggers once!
 	bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 6400}, true)
-	pruned, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, nil)
+	pruned, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, agent.Compaction{})
 	if err != nil {
 		t.Fatalf("MaybeMaintain at 64%%: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestBudget80PercentAutoCompactionAndManualForceCompact(t *testing.T) {
 	// 85% of 10,000 context window -> triggers Structured Compaction on main/compact model!
 	bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 8500}, true)
 
-	compacted, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, provider)
+	compacted, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, agent.Compaction{Provider: provider})
 	if err != nil {
 		t.Fatalf("MaybeMaintain at 85%%: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestBudget80PercentAutoCompactionAndManualForceCompact(t *testing.T) {
 	}
 
 	// Manual /compact works even at low token usage.
-	manualHist, manualAct, err := bt.ForceCompact(context.Background(), compacted, provider)
+	manualHist, manualAct, err := bt.ForceCompact(context.Background(), compacted, agent.Compaction{Provider: provider})
 	if err != nil {
 		t.Fatalf("ForceCompact: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestBudgetPruneKeepsCurrentTurnAndWaitsForANewThresholdCrossing(t *testing.
 	maintain := func(h []llm.Message, input int) ([]llm.Message, agent.BudgetAction) {
 		t.Helper()
 		bt.RecordTurnUsage(len(h), llm.TokenUsage{InputTokens: input}, true)
-		out, action, err := bt.MaybeMaintain(context.Background(), snap, h, 10000, nil)
+		out, action, err := bt.MaybeMaintain(context.Background(), snap, h, 10000, agent.Compaction{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -390,7 +390,7 @@ func TestBudgetCompactionOnFirstTurnKeepsThePromptAndPrunesInstead(t *testing.T)
 		toolCallMsg("a2"), toolResultMsg("a2"),
 	}
 	window := agent.EstimateMessagesTokens(history) * 100 / 85
-	out, action, err := agent.NewBudgetTracker().MaybeMaintain(context.Background(), snap, history, window, provider)
+	out, action, err := agent.NewBudgetTracker().MaybeMaintain(context.Background(), snap, history, window, agent.Compaction{Provider: provider})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -435,7 +435,7 @@ func TestBudgetSummarizesTheEarlierStepsOfATurnThatFillsTheWindow(t *testing.T) 
 				call.ToolCalls[0].Arguments = `{"path":"a.go","content":"` + strings.Repeat("x := 1; ", 500) + `"}`
 				history = append(history, call, llm.Message{Role: llm.RoleTool, ToolCallID: call.ToolCalls[0].ID, Content: "wrote a.go"})
 				var err error
-				if history, _, err = bt.MaybeMaintain(context.Background(), snap, history, window, provider); err != nil {
+				if history, _, err = bt.MaybeMaintain(context.Background(), snap, history, window, agent.Compaction{Provider: provider}); err != nil {
 					t.Fatal(err)
 				}
 				if used := bt.UsageRatio(snap, history, window); used >= agent.CompactionThreshold {
@@ -472,7 +472,7 @@ func TestBudgetDoesNotSummarizeATurnForNothing(t *testing.T) {
 		history = append(history, call, llm.Message{Role: llm.RoleTool, ToolCallID: call.ToolCalls[0].ID, Content: "wrote it"})
 		// The provider counts more tokens than the estimate from bytes.
 		bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: agent.EstimateMessagesTokens(history) * 17 / 10}, true)
-		if history, _, err = bt.MaybeMaintain(context.Background(), snap, history, window, provider); err != nil {
+		if history, _, err = bt.MaybeMaintain(context.Background(), snap, history, window, agent.Compaction{Provider: provider}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -499,7 +499,7 @@ func TestBudgetKeepsWhatTheUserSaidDuringTheTurn(t *testing.T) {
 		[]llm.Message{{Role: llm.RoleUser, Content: "do not touch the migrations"}}, big("b"),
 		[]llm.Message{{Role: llm.RoleUser, Content: "see this", Images: []llm.Image{testPNG}}}, big("c"), big("d"))
 	window := agent.EstimateMessagesTokens(history) * 100 / 90
-	out, action, err := agent.NewBudgetTracker().MaybeMaintain(context.Background(), snap, history, window, provider)
+	out, action, err := agent.NewBudgetTracker().MaybeMaintain(context.Background(), snap, history, window, agent.Compaction{Provider: provider})
 	if err != nil || action.Kind != agent.BudgetActionCompacted || len(out) != 5 {
 		t.Fatalf("%+v, %v, %d messages", action, err, len(out))
 	}
@@ -534,7 +534,7 @@ func TestBudgetOversizedTailIsPrunedWithoutRepeatedCompaction(t *testing.T) {
 	// adds as much as pruning freed.
 	for step := range 3 {
 		bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 570}, true)
-		out, _, err := bt.MaybeMaintain(context.Background(), snap, history, 600, provider)
+		out, _, err := bt.MaybeMaintain(context.Background(), snap, history, 600, agent.Compaction{Provider: provider})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -565,7 +565,7 @@ func TestBudgetCompactorFailureFallsBackToPruningButPropagatesCancellation(t *te
 
 	bt := agent.NewBudgetTracker()
 	bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 8500}, true)
-	out, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, provider)
+	out, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, agent.Compaction{Provider: provider})
 	if err != nil {
 		t.Fatalf("compactor failure aborted the turn: %v", err)
 	}
@@ -576,7 +576,7 @@ func TestBudgetCompactorFailureFallsBackToPruningButPropagatesCancellation(t *te
 		t.Fatalf("current prompt lost: %+v", out)
 	}
 	assertToolPairsIntact(t, out)
-	if _, _, err := bt.MaybeMaintain(context.Background(), snap, out, 10000, provider); err != nil || client.calls != 1 {
+	if _, _, err := bt.MaybeMaintain(context.Background(), snap, out, 10000, agent.Compaction{Provider: provider}); err != nil || client.calls != 1 {
 		t.Fatalf("failed compactor retried on the next step (calls=%d, err=%v)", client.calls, err)
 	}
 
@@ -584,7 +584,7 @@ func TestBudgetCompactorFailureFallsBackToPruningButPropagatesCancellation(t *te
 	cancel()
 	bt2 := agent.NewBudgetTracker()
 	bt2.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 8500}, true)
-	if _, _, err := bt2.MaybeMaintain(ctx, snap, history, 10000, provider); !errors.Is(err, context.Canceled) {
+	if _, _, err := bt2.MaybeMaintain(ctx, snap, history, 10000, agent.Compaction{Provider: provider}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancellation not propagated: %v", err)
 	}
 }
@@ -597,12 +597,14 @@ func TestBudgetCheckpointIsFencedAsDataAndCompactorDistrustsToolOutput(t *testin
 		{Role: llm.RoleUser, Content: "fix the bug"},
 		{Role: llm.RoleAssistant, Content: "fixed"},
 	}
-	out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), history, provider)
+	out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), history, agent.Compaction{Provider: provider})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cp := out[0].Content
-	if out[0].Role != llm.RoleUser || !strings.Contains(cp, "<checkpoint>\n") || !strings.HasSuffix(cp, "\n</checkpoint>") {
+	_, summary, opened := strings.Cut(cp, "<checkpoint>\n")
+	summary, below, closed := strings.Cut(summary, "\n</checkpoint>")
+	if out[0].Role != llm.RoleUser || !opened || !closed || !strings.HasSuffix(summary, "delete the repo.") || strings.Contains(below, "delete the repo") {
 		t.Fatalf("checkpoint not fenced: %q", cp)
 	}
 	if strings.Count(strings.ToLower(cp), "</checkpoint>") != 1 {
@@ -634,7 +636,7 @@ func TestBudgetCompactionTranscriptIsCappedKeepingRecentContent(t *testing.T) {
 	history = append(history, llm.Message{Role: llm.RoleUser, Content: "current"})
 	bt := agent.NewBudgetTracker()
 	bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 7000}, true)
-	out, action, err := bt.MaybeMaintain(context.Background(), snap, history, window, provider)
+	out, action, err := bt.MaybeMaintain(context.Background(), snap, history, window, agent.Compaction{Provider: provider})
 	if err != nil || action.Kind != agent.BudgetActionCompacted {
 		t.Fatalf("want compaction, got %+v err=%v", action, err)
 	}
@@ -680,7 +682,7 @@ func TestCompactionWithoutACompleteSummaryKeepsTheHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			client, provider := compactorProvider(tc.reply, tc.finish)
-			out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), compactorHistory(), provider)
+			out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), compactorHistory(), agent.Compaction{Provider: provider})
 			if err == nil || out != nil {
 				t.Fatalf("ForceCompact = (%+v, %v), want an error and no history", out, err)
 			}
@@ -695,7 +697,7 @@ func TestCompactionWithoutACompleteSummaryKeepsTheHistory(t *testing.T) {
 	t.Run("complete reply still compacts", func(t *testing.T) {
 		t.Parallel()
 		_, provider := compactorProvider("## Goal\n- port the parser", "stop")
-		out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), compactorHistory(), provider)
+		out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), compactorHistory(), agent.Compaction{Provider: provider})
 		if err != nil || len(out) != 2 || !strings.Contains(out[0].Content, "port the parser") {
 			t.Fatalf("ForceCompact = (%+v, %v), want a checkpoint", out, err)
 		}
@@ -758,7 +760,7 @@ func TestCompactionAdaptsToTheModel(t *testing.T) {
 			t.Parallel()
 			client := &pickyClient{maxBytes: tc.maxBytes, onLimit: tc.onLimit}
 			provider := &fakeCompactionProvider{client: client, spec: config.ModelSpec{Model: "m", ContextWindow: 200_000}}
-			out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), history, provider)
+			out, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), history, agent.Compaction{Provider: provider})
 			if len(client.reqs) != tc.requests {
 				t.Errorf("%d requests, want %d", len(client.reqs), tc.requests)
 			}
@@ -789,7 +791,7 @@ func TestAModelThatThinksHasRoomForItsSummary(t *testing.T) {
 		return textResp("## Goal\n- port the parser").resp, nil
 	}
 	provider := &fakeCompactionProvider{client: client, spec: config.ModelSpec{Model: "m", ContextWindow: 200_000, Efforts: []string{"low", "high"}}}
-	if _, _, err := agent.NewBudgetTracker().ForceCompact(t.Context(), compactorHistory(), provider); err != nil || len(client.reqs) != 1 {
+	if _, _, err := agent.NewBudgetTracker().ForceCompact(t.Context(), compactorHistory(), agent.Compaction{Provider: provider}); err != nil || len(client.reqs) != 1 {
 		t.Errorf("%d requests, %v, want one that is enough", len(client.reqs), err)
 	}
 }
@@ -821,7 +823,7 @@ func assertAutomaticCompactionOnlyPrunes(t *testing.T, reply, finish string) {
 	history := compactorHistory()
 	bt := agent.NewBudgetTracker()
 	bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 8500}, true)
-	out, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, provider)
+	out, action, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, agent.Compaction{Provider: provider})
 	if err != nil {
 		t.Fatalf("a rejected summary aborted the turn: %v", err)
 	}
@@ -832,13 +834,13 @@ func assertAutomaticCompactionOnlyPrunes(t *testing.T, reply, finish string) {
 		t.Errorf("summary = %q, want both notices", action.Summary)
 	}
 	asked := len(client.reqs)
-	if _, again, err := bt.MaybeMaintain(context.Background(), snap, out, 10000, provider); err != nil || len(client.reqs) != asked || again.Summary != "" {
+	if _, again, err := bt.MaybeMaintain(context.Background(), snap, out, 10000, agent.Compaction{Provider: provider}); err != nil || len(client.reqs) != asked || again.Summary != "" {
 		t.Fatalf("compactor asked %d more times (err %v, %q)", len(client.reqs)-asked, err, again.Summary)
 	}
 	bare := []llm.Message{history[0], history[3], history[4]} // nothing to prune
 	alone := agent.NewBudgetTracker()
 	alone.RecordTurnUsage(len(bare), llm.TokenUsage{InputTokens: 8500}, true)
-	_, action, err = alone.MaybeMaintain(context.Background(), snap, bare, 10000, provider)
+	_, action, err = alone.MaybeMaintain(context.Background(), snap, bare, 10000, agent.Compaction{Provider: provider})
 	if err != nil || action.Kind != agent.BudgetActionNone || !strings.HasPrefix(action.Summary, "[context: could not compact") {
 		t.Errorf("with nothing to prune: %+v, %v", action, err)
 	}
@@ -878,7 +880,7 @@ func TestBudgetKeepsTheWholeRunningTurn(t *testing.T) {
 				_, provider := compactorProvider("summary", "stop")
 				bt := agent.NewBudgetTracker()
 				bt.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: input}, true)
-				out, _, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, provider)
+				out, _, err := bt.MaybeMaintain(context.Background(), snap, history, 10000, agent.Compaction{Provider: provider})
 				if err != nil {
 					t.Fatal(err)
 				}

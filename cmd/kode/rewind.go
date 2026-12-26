@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -357,51 +356,12 @@ func reconstructTodosAt(hist []llm.Message, keep int, current []ui.TodoItem) []u
 	if keep <= 0 {
 		return nil
 	}
-	results := make(map[string]llm.Message)
-	for _, m := range hist {
-		if m.Role == llm.RoleTool && m.ToolCallID != "" {
-			results[m.ToolCallID] = m
-		}
+	if items, found := agent.LastTodos(hist[:keep]); found {
+		return items
 	}
-	parseCall := func(args string) ([]ui.TodoItem, bool) {
-		var raw struct {
-			Items []ui.TodoItem `json:"items"`
-		}
-		if err := json.Unmarshal([]byte(args), &raw); err != nil || raw.Items == nil {
-			return nil, false
-		}
-		items, err := ui.ValidateTodoItems(raw.Items)
-		if err != nil {
-			return nil, false
-		}
-		return items, true
-	}
-
-	for i := keep - 1; i >= 0; i-- {
-		if hist[i].Role != llm.RoleAssistant {
-			continue
-		}
-		for j := len(hist[i].ToolCalls) - 1; j >= 0; j-- {
-			tc := hist[i].ToolCalls[j]
-			if tc.Name != "todo_write" {
-				continue
-			}
-			if res, ok := results[tc.ID]; ok && res.IsError {
-				continue
-			}
-			if items, ok := parseCall(tc.Arguments); ok {
-				return items
-			}
-		}
-	}
-
-	// No todo_write in hist[:keep]; if one ran in the truncated suffix hist[keep:], clear to nil.
-	for i := keep; i < len(hist); i++ {
-		for _, tc := range hist[i].ToolCalls {
-			if tc.Name == "todo_write" {
-				return nil
-			}
-		}
+	// Without one before the cut, the list was made after it, if there is one.
+	if _, found := agent.LastTodos(hist[keep:]); found {
+		return nil
 	}
 	return current
 }

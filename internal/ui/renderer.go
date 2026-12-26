@@ -983,7 +983,8 @@ func ContextBlock(tag, text string) string {
 	return "<" + tag + ">\n" + text + "\n</" + tag + ">"
 }
 
-func stripContextBlocks(content string) string {
+// StripContextBlocks removes those blocks from a user message.
+func StripContextBlocks(content string) string {
 	for _, tag := range contextTags {
 		for {
 			before, block, found := strings.Cut(content, "<"+tag+">")
@@ -1003,7 +1004,7 @@ func stripContextBlocks(content string) string {
 // blocks show as their "! command" lines. What kode told the model with the
 // message is left out.
 func TypedText(content string) string {
-	content = StripAttachedFiles(stripContextBlocks(content))
+	content = StripAttachedFiles(StripContextBlocks(content))
 	if runs, rest := SplitBashContext(content); len(runs) > 0 {
 		cmds := make([]string, 0, len(runs)+1)
 		for _, run := range runs {

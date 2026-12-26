@@ -165,6 +165,7 @@ type taskPlace struct {
 	tools  ToolExecutor
 	auth   *Authorizer // of the agent, with this place as its workspace
 	skills func() []SkillSummary
+	keeper Keeper
 	dir    string // its git worktree, or "" for the workspace of the session
 	close  func(changed []string) error
 }
@@ -173,7 +174,7 @@ type taskPlace struct {
 // workspace of the session.
 func (s *SubagentExecutor) openTaskPlace(ctx context.Context, run *taskRun, auth *Authorizer) (place taskPlace, refused string) {
 	if !run.isolated {
-		return taskPlace{tools: s.base, auth: auth, skills: s.opts.SkillsLoader, close: func([]string) error { return nil }}, ""
+		return taskPlace{tools: s.base, auth: auth, skills: s.opts.SkillsLoader, keeper: s.opts.Keeper, close: func([]string) error { return nil }}, ""
 	}
 	if s.opts.WorktreeFactory == nil {
 		return taskPlace{}, "worktree isolation is unavailable in this workspace (not a git repository or worktree spawner unconfigured)"
@@ -190,8 +191,8 @@ func (s *SubagentExecutor) openTaskPlace(ctx context.Context, run *taskRun, auth
 	if place.close == nil {
 		place.close = func([]string) error { return nil }
 	}
-	if se, ok := exec.(skillsExecutor); ok {
-		place.skills = se.loader
+	if own, ok := exec.(worktreeExecutor); ok {
+		place.skills, place.keeper = own.loader, own.keeper
 	}
 	return place, ""
 }
@@ -364,6 +365,7 @@ func (s *SubagentExecutor) runJob(ctx context.Context, job *taskJob, place taskP
 		}
 		prompt = fmt.Sprintf("Task (%s):\n%s", cmp.Or(job.description, "subtask"), prompt)
 	}
+	run.session.keeper = place.keeper // the place of a resumed task is opened anew
 
 	var changed changedFiles
 	loop := NewLoop(LoopOptions{

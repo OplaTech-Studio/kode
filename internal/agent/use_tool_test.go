@@ -194,7 +194,7 @@ func TestUseToolInSubagents(t *testing.T) {
 				ParentAuthorizer: auth,
 				WorktreeRoot:     dir,
 				WorktreeFactory: func(context.Context, string, *agent.Authorizer, string) (agent.ToolExecutor, string, func([]string) error, error) {
-					return agent.WithSkills(base, nil), dir, nil, nil
+					return agent.InWorktree(base, nil, agent.Keeper{}), dir, nil, nil
 				},
 				CustomAgents: []agent.CustomAgent{
 					{Name: "searcher", Description: "d", Body: "b", HasTools: true, Tools: []string{"near", agent.ToolSearchName, agent.UseToolName}},

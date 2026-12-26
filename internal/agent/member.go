@@ -65,7 +65,7 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 	}
 	prefix, err := CapturePrefixSnapshot(s.customPrefix(spec.Def, setup.exec, readOnly, place.dir, place.skills))
 	if err == nil {
-		m.session, err = NewSession(SessionOptions{PrebuiltSnapshot: &prefix})
+		m.session, err = NewSession(SessionOptions{PrebuiltSnapshot: &prefix, Keeper: place.keeper})
 	}
 	if err != nil {
 		m.Close(false)

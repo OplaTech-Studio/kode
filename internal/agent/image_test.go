@@ -96,7 +96,7 @@ func TestCompactionTranscriptShowsImagesAsAMarkerNotTheirBytes(t *testing.T) {
 		{Role: llm.RoleUser, Content: "[Image #1] what is this?", Images: []llm.Image{testPNG}},
 		{Role: llm.RoleAssistant, Content: "a screenshot"},
 	}
-	if _, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), history, provider); err != nil {
+	if _, _, err := agent.NewBudgetTracker().ForceCompact(context.Background(), history, agent.Compaction{Provider: provider}); err != nil {
 		t.Fatalf("ForceCompact: %v", err)
 	}
 	transcript := compactClient.reqs[0].Messages[1].Content

@@ -116,6 +116,14 @@ ui:
 		t.Errorf("footerDetail() = %q, want '1 bg' indicator", detail)
 	}
 
+	// A checkpoint names it too, and the tasks that still run.
+	keeper := keeperFor(inst.Tools, func() []agent.BackgroundTask {
+		return []agent.BackgroundTask{{Name: "task-1", Description: "over"}, {Name: "task-2", Description: "review\nit", Running: true}}
+	})
+	if got := strings.Join(keeper.Running(), " | "); got != "bg_1: go test ./... | task-2: review it" {
+		t.Errorf("still running: %q", got)
+	}
+
 	// Tool call labels render as BashOutput(bg_1) and BashKill(bg_1).
 	if got := inst.toolCallLabel("bash_output", `{"id":"bg_1"}`); got != "bash_output: bg_1" {
 		t.Errorf("toolCallLabel(bash_output) = %q, want 'bash_output: bg_1'", got)

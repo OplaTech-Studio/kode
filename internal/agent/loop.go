@@ -38,6 +38,10 @@ const (
 	// stopFeedbackHeader starts the user message that carries a Stop hook's
 	// feedback. Saved sessions hold it, so its bytes must not change.
 	stopFeedbackHeader = "[hook blocked stop; address the feedback below before finishing]\n"
+	// The first line of a message with the images that tools returned ends or
+	// begins with these.
+	toolImageNote     = "[untrusted image returned by tool]"
+	toolImagesLeftOut = "[images returned by tools are left out: "
 )
 
 var errTruncatedArguments = errors.New("arguments are not a valid JSON object, likely truncated because the reply hit " +
@@ -249,6 +253,7 @@ type SessionOptions struct {
 	DisableAutoBudget bool
 	InitialHistory    []llm.Message
 	LifecycleHooks    LifecycleHooks
+	Keeper            Keeper
 }
 
 // Session holds the Frozen Session Prefix Snapshot, append-only conversation history,
@@ -263,6 +268,7 @@ type Session struct {
 	disableAutoBudget bool
 	rules             *DeliveredRules
 	lifecycle         LifecycleHooks
+	keeper            Keeper
 	// recalled is set once the automatic memory recall ran for the current
 	// conversation; /clear and /resume start a new one.
 	recalled bool
@@ -350,6 +356,7 @@ func NewSession(opts SessionOptions) (*Session, error) {
 		disableAutoBudget: opts.DisableAutoBudget,
 		rules:             NewDeliveredRules(),
 		lifecycle:         opts.LifecycleHooks,
+		keeper:            opts.Keeper,
 	}, nil
 }
 
@@ -506,7 +513,7 @@ func (s *Session) Compact(ctx context.Context, provider CompactionModelProvider)
 		}
 		preCompactCtx = dec.Context
 	}
-	compacted, action, err := s.budget.ForceCompact(ctx, hist, provider)
+	compacted, action, err := s.budget.ForceCompact(ctx, hist, Compaction{Provider: provider, Keeper: s.keeper})
 	if err != nil {
 		return "", err
 	}
@@ -807,14 +814,14 @@ func messageBetweenSteps(said []string, images []llm.Image, spec config.ModelSpe
 	var texts []string
 	switch {
 	case len(images) > 0 && !spec.Vision:
-		texts = append(texts, "[images returned by tools are left out: "+spec.Model+" does not accept images]")
+		texts = append(texts, toolImagesLeftOut+spec.Model+" does not accept images]")
 		images = nil
 	case len(images) > 0:
 		var markers strings.Builder
 		for i := range images {
 			_, _ = fmt.Fprintf(&markers, "[Image #%d] ", i+1)
 		}
-		texts = append(texts, markers.String()+"[untrusted image returned by tool]")
+		texts = append(texts, markers.String()+toolImageNote)
 	}
 	for _, text := range said {
 		if text = strings.TrimSpace(text); text != "" {
@@ -1016,7 +1023,9 @@ func (l *Loop) shrink(ctx context.Context, prefix PrefixSnapshot, history []llm.
 	if l.session.disableAutoBudget {
 		return history, false, nil
 	}
-	shorter, action, err := l.session.budget.maybeMaintain(ctx, prefix, history, l.window(spec), countingProvider{l.router, hooks.OnUsage}, l.lifecycle)
+	shorter, action, err := l.session.budget.MaybeMaintain(ctx, prefix, history, l.window(spec), Compaction{
+		Provider: countingProvider{l.router, hooks.OnUsage}, Hooks: l.lifecycle, Keeper: l.session.keeper, Subagent: l.isSubagent,
+	})
 	if err != nil {
 		return history, false, err
 	}

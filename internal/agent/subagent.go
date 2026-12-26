@@ -50,23 +50,25 @@ type SubagentScope struct {
 // cleanup runs when the task ends, with the files its file tools changed there
 // in all its turns; a non-nil error (for example a worktree kept
 // because it has uncommitted changes) is appended to the task result.
-// Wrap the executor with WithSkills so the task lists the worktree's own skills.
+// Wrap the executor with InWorktree so the task lists the worktree's own skills.
 type WorktreeFactory func(ctx context.Context, agentName string, childAuth *Authorizer, reopen string) (executor ToolExecutor, worktreePath string, cleanup func(changed []string) error, err error)
 
-// WithSkills attaches the skill summaries of a worktree to its executor. A
-// task running there lists these in <available_skills> instead of
-// SubagentOptions.SkillsLoader, so the list matches what its skill tool reads.
-func WithSkills(exec ToolExecutor, loader func() []SkillSummary) ToolExecutor {
-	return skillsExecutor{ToolExecutor: exec, loader: loader}
+// InWorktree attaches to the executor of a worktree what is not that of the
+// session there: the skill summaries, which a task running in it lists in
+// <available_skills> instead of SubagentOptions.SkillsLoader, so that the list
+// matches what its skill tool reads, and the keeper.
+func InWorktree(exec ToolExecutor, loader func() []SkillSummary, keeper Keeper) ToolExecutor {
+	return worktreeExecutor{ToolExecutor: exec, loader: loader, keeper: keeper}
 }
 
-type skillsExecutor struct {
+type worktreeExecutor struct {
 	ToolExecutor
 	loader func() []SkillSummary
+	keeper Keeper
 }
 
 // DeferredSpecs passes on what the wrapped executor defers.
-func (e skillsExecutor) DeferredSpecs() []llm.ToolSpec {
+func (e worktreeExecutor) DeferredSpecs() []llm.ToolSpec {
 	return deferredSpecs(e.ToolExecutor)
 }
 
@@ -91,6 +93,7 @@ type SubagentOptions struct {
 	MaxTurnInputTokens int
 	ScopeBinder        func(ctx context.Context, scope SubagentScope) context.Context
 	WorktreeFactory    WorktreeFactory
+	Keeper             Keeper // for those that work where the session does
 	Hooks              TurnHooks
 	LifecycleHooks     LifecycleHooks
 	// ConfirmHookAsk asks the person about a task or explore_codebase call a
@@ -493,6 +496,7 @@ func (s *SubagentExecutor) runExplore(ctx context.Context, raw json.RawMessage) 
 
 	sess, err := NewSession(SessionOptions{
 		PrebuiltSnapshot: &snap,
+		Keeper:           s.opts.Keeper,
 	})
 	if err != nil {
 		return ToolResult{}, err

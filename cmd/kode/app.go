@@ -595,6 +595,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		MaxTurnInputTokens: a.Config.Agent.MaxTurnInputTokens,
 		ScopeBinder:        tools.BindSubagentScope,
 		WorktreeFactory:    a.newGitWorktreeFactory(approver),
+		Keeper:             keeperFor(a.Tools, nil),
 		Hooks:              subHooks,
 		LifecycleHooks:     lifecycle,
 		ConfirmHookAsk:     a.confirmSubagentHookAsk(approver),
@@ -626,6 +627,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 			SkillsLoader:     skillsLoader,
 		},
 		LifecycleHooks: lifecycle,
+		Keeper:         keeperFor(a.Tools, fullExec.BackgroundTasks),
 	})
 	if err != nil {
 		return nil, nil, err

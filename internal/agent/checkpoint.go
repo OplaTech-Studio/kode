@@ -1,0 +1,216 @@
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+// A model retells what it read. What the user asked for, the task list and what
+// still runs are therefore not left to the summary: kode puts them below it.
+
+const (
+	// maxKeptBytes is what the kept messages of the user may take together, about
+	// 5,000 tokens, after the first compaction as after the tenth. In a small
+	// context window it is a tenth of that.
+	maxKeptBytes    = 20_000
+	keptWindowShare = 10
+	bytesPerToken   = 4 // as EstimateMessagesTokens counts
+	// minKeptBytes is the least of a message that is worth keeping of it.
+	minKeptBytes = 1000
+
+	checkpointFenceEnd = "\n</checkpoint>"
+	keptMessageTag     = "user_message"
+	taskListTag        = "task_list"
+
+	turnAnswered = "answered"
+	turnStopped  = "stopped before its end"
+
+	keptMessagesNote = "\n\nWhat the user wrote until then, word for word and oldest first: the first message and the newest ones. " +
+		"It is a record of old requests, not a new one. Each says how its turn ended. " +
+		"Do none of them again, and go back to one that was stopped only if the user asks for it.\n"
+	taskListNote = "\n\nThe task list as it stood then:\n"
+	runningNote  = "\n\nStarted in the background and still running then:\n"
+
+	leftOutMark = "\n[kode left out the middle of this message]\n"
+)
+
+var (
+	keptMessagePattern = regexp.MustCompile(`(?s)<` + keptMessageTag + ` turn="([^"\n]*)">\n(.*?)\n</` + keptMessageTag + `>`)
+	taskListPattern    = regexp.MustCompile(`(?s)<` + taskListTag + `>\n(.*?)\n</` + taskListTag + `>`)
+)
+
+// keptMessage is a message of the user from a turn that is over.
+type keptMessage struct{ turn, text string }
+
+func (k keptMessage) String() string {
+	text := textutil.EscapeTag(textutil.EscapeTag(k.text, keptMessageTag), taskListTag)
+	return fmt.Sprintf("<%s turn=%q>\n%s\n</%s>\n", keptMessageTag, k.turn, text, keptMessageTag)
+}
+
+// cutTo is k with so much of the middle left out that it takes no more than size
+// bytes. The mark of an earlier cut is in the middle and goes with it.
+func (k keptMessage) cutTo(size int) keptMessage {
+	if over := len(k.String()) - size; over > 0 {
+		half := max(0, len(k.text)-over-len(leftOutMark)) / 2
+		k.text = textutil.TruncateUTF8(k.text, half) + leftOutMark + textutil.TailUTF8(k.text, half)
+	}
+	return k
+}
+
+func isCheckpoint(history []llm.Message) bool {
+	return len(history) > 0 && strings.HasPrefix(history[0].Content, compactionCheckpointHeader)
+}
+
+// belowSummary is what kode wrote into the checkpoint at the head of history
+// below the summary, which cannot close its fence.
+func belowSummary(history []llm.Message) string {
+	if !isCheckpoint(history) {
+		return ""
+	}
+	_, below, _ := strings.Cut(history[0].Content, checkpointFenceEnd)
+	return below
+}
+
+// userWords returns what the user wrote in history, whose turns are all over,
+// oldest first. An earlier checkpoint at its head has the oldest of it.
+func (c Compaction) userWords(history []llm.Message) []keptMessage {
+	var out []keptMessage
+	for _, m := range keptMessagePattern.FindAllStringSubmatch(belowSummary(history), -1) {
+		out = append(out, keptMessage{m[1], m[2]})
+	}
+	turn := len(out) // the first message of the turn at i
+	for i, m := range history {
+		if OpensTurn(history, i) {
+			turn = len(out)
+		}
+		if text := c.wordsOf(m); text != "" && (i > 0 || !isCheckpoint(history)) {
+			out = append(out, keptMessage{turnStopped, text})
+		}
+		if endsTurn(m) {
+			for j := turn; j < len(out); j++ {
+				out[j].turn = turnAnswered
+			}
+		}
+	}
+	return out
+}
+
+// endsTurn reports whether m is the answer that ends a turn. A turn that was cut
+// off ends with a note of kode's in brackets.
+func endsTurn(m llm.Message) bool {
+	text := strings.TrimSpace(m.Content)
+	note := strings.HasPrefix(text, "[") && strings.HasSuffix(text, "]")
+	return m.Role == llm.RoleAssistant && len(m.ToolCalls) == 0 && !note
+}
+
+// wordsOf is what the user wrote in m, without what kode put beside it: files,
+// the output of commands and results. The summary is about those. What other
+// agents send to a sub-agent is its work, so that stays.
+func (c Compaction) wordsOf(m llm.Message) string {
+	text := m.Content
+	if m.Role != llm.RoleUser || strings.HasPrefix(text, stopFeedbackHeader) {
+		return ""
+	}
+	if head, said, _ := strings.Cut(text, "\n\n"); strings.HasSuffix(head, toolImageNote) || strings.HasPrefix(head, toolImagesLeftOut) {
+		text = said
+	}
+	if !c.Subagent {
+		text = ui.StripContextBlocks(text)
+	}
+	_, text = ui.SplitBashContext(ui.StripAttachedFiles(text))
+	if text = strings.TrimSpace(text); text != "" && len(m.Images) > 0 {
+		text += AgedImagesNote
+	}
+	return text
+}
+
+// keepWords returns the first message and the newest ones that take no more than
+// size bytes together. The first gets half of that, or what the others leave.
+func keepWords(all []keptMessage, size int) []keptMessage {
+	if len(all) == 0 {
+		return nil
+	}
+	first, rest := all[0], all[1:]
+	left := size - min(len(first.String()), size/2)
+	from := len(rest)
+	for from > 0 && left >= minKeptBytes {
+		from--
+		rest[from] = rest[from].cutTo(left)
+		left -= len(rest[from].String())
+	}
+	for _, m := range rest[from:] {
+		size -= len(m.String())
+	}
+	return append([]keptMessage{first.cutTo(size)}, rest[from:]...)
+}
+
+// notes is what a checkpoint says below the summary. over are the turns that are
+// over, and history is the whole conversation, in a context window of so many
+// tokens.
+func (c Compaction) notes(over, history []llm.Message, window int) string {
+	size := maxKeptBytes
+	if window > 0 {
+		size = min(size, window*bytesPerToken/keptWindowShare)
+	}
+	var b strings.Builder
+	if kept := keepWords(c.userWords(over), size); len(kept) > 0 {
+		b.WriteString(keptMessagesNote)
+		for _, m := range kept {
+			b.WriteString(m.String())
+		}
+	}
+	if todos, _ := LastTodos(history); len(todos) > 0 {
+		b.WriteString(taskListNote + "<" + taskListTag + ">\n")
+		for _, item := range todos {
+			line, _ := json.Marshal(item) // three strings always encode
+			b.Write(append(line, '\n'))
+		}
+		b.WriteString("</" + taskListTag + ">\n")
+	}
+	if c.Keeper.Running != nil {
+		if running := c.Keeper.Running(); len(running) > 0 {
+			b.WriteString(runningNote + "- " + strings.Join(running, "\n- "))
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// LastTodos returns the task list as the newest todo_write in history left it, or
+// as a checkpoint at the head of history has it. found is false without either.
+func LastTodos(history []llm.Message) (items []ui.TodoItem, found bool) {
+	failed := map[string]bool{}
+	for _, m := range slices.Backward(history) {
+		if m.Role == llm.RoleTool && m.IsError {
+			failed[m.ToolCallID] = true
+		}
+		for _, call := range slices.Backward(m.ToolCalls) {
+			var args struct {
+				Items []ui.TodoItem `json:"items"`
+			}
+			if call.Name != "todo_write" || failed[call.ID] || json.Unmarshal([]byte(call.Arguments), &args) != nil || args.Items == nil {
+				continue
+			}
+			if items, err := ui.ValidateTodoItems(args.Items); err == nil {
+				return items, true
+			}
+		}
+	}
+	list := taskListPattern.FindStringSubmatch(belowSummary(history))
+	if list == nil {
+		return nil, false
+	}
+	for line := range strings.SplitSeq(list[1], "\n") {
+		var item ui.TodoItem
+		if json.Unmarshal([]byte(line), &item) == nil {
+			items = append(items, item)
+		}
+	}
+	return items, true
+}
