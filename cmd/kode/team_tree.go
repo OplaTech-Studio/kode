@@ -487,6 +487,7 @@ func (t *teamTree) check(ctx context.Context, c treeCheck) (exitCode int, output
 	ws := t.app.Workspace
 	ws.HiddenPaths = hidden
 	ws.WorktreeRoot, ws.CWD, ws.GitWritePaths = dir, dir, nil // it may change nothing else
+	ws.TmpDir = ""                                            // nor read the logs, which hold conversations
 	run := tools.CheckCommand{Command: c.command, Workspace: ws, Network: c.network, Timeout: checkTimeout}
 	if c.asker != nil {
 		run.Asker = c.asker(dir)

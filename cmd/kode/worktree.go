@@ -179,8 +179,18 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			}
 			return a.finishTaskWorktree(ctx, wt, changed, opened.Close())
 		}
-		return agent.InWorktree(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries, a.keeper(wtReg, nil)), wt.dir, cleanup, nil
+		return agent.InWorktree(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries, a.worktreeKeeper(wtReg, wtWS)), wt.dir, cleanup, nil
 	}
+}
+
+// worktreeKeeper is the keeper of an agent that works in ws. One with a log
+// directory of its own could not read the file with what was replaced.
+func (a *app) worktreeKeeper(reg *tools.Registry, ws config.WorkspacePaths) agent.Keeper {
+	keeper := a.keeper(reg, nil)
+	if ws.TmpDir != a.Workspace.TmpDir {
+		keeper.Save = nil
+	}
+	return keeper
 }
 
 // worktreeSpace are the paths of an agent that works in wt.
@@ -190,6 +200,10 @@ func (a *app) worktreeSpace(ctx context.Context, wt taskWorktree, forbidden []st
 	ws.GitWritePaths, ws.GitIndexDir = wt.gitAccess(ws.AddedDirs)
 	var err error
 	ws.HiddenPaths, err = a.hiddenPaths(ctx, wt, forbidden, "")
+	if len(forbidden) > 0 {
+		// The logs hold conversations and output of agents that may read more.
+		ws.TmpDir = filepath.Join(ws.TmpDir, filepath.Base(wt.dir))
+	}
 	return ws, err
 }
 

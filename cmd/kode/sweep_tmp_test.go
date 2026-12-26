@@ -32,7 +32,7 @@ func TestTheTmpDirOfAProjectIsSwept(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sweepTmp(dir, now.Add(8*day)) // the link is old then too
+	sweepTmp(dir, tmpAge, now.Add(8*day)) // the link is old then too
 	if _, err := os.Stat(filepath.Join(outside, "b001")); err != nil {
 		t.Errorf("what a link leads to was removed: %v", err)
 	}
@@ -44,11 +44,11 @@ func TestTheTmpDirOfAProjectIsSwept(t *testing.T) {
 	put(filepath.Join(dir, "go-build456"), time.Hour)
 	put(filepath.Join(dir, "notes"), 2*day)
 	put(filepath.Join(dir, "old"), 8*day)
-	sweepTmp(dir, now)
+	sweepTmp(dir, tmpAge, now)
 	if got := names(t, dir); !slices.Equal(got, []string{"go-build", "go-build456", "notes"}) {
 		t.Errorf("there is %q left", got)
 	}
-	sweepTmp(filepath.Join(dir, "nothing"), now)
+	sweepTmp(filepath.Join(dir, "nothing"), tmpAge, now)
 }
 
 func names(t *testing.T, dir string) (out []string) {

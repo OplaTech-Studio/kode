@@ -473,4 +473,12 @@ func TestForbiddenPathsAreFoundInAllCheckouts(t *testing.T) {
 	if hidden, err = r.app.hiddenPaths(t.Context(), wt, nil, ""); len(hidden) > 0 || err != nil {
 		t.Errorf("without a forbidden path: %q, %v", hidden, err)
 	}
+
+	// The log directory holds what agents without such a rule have read.
+	logs := r.app.Workspace.TmpDir
+	for _, forbidden := range [][]string{nil, {"testdata"}} {
+		if ws, err := r.app.worktreeSpace(t.Context(), wt, forbidden); err != nil || logs == "" || (ws.TmpDir == logs) != (forbidden == nil) {
+			t.Errorf("with %q forbidden the logs of all are in %q and its own in %q, %v", forbidden, logs, ws.TmpDir, err)
+		}
+	}
 }
