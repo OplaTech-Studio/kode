@@ -70,3 +70,22 @@ func TestScrubSecretsRedactsCredentialShapes(t *testing.T) {
 		}
 	}
 }
+
+// The model reads its own history back after a compaction, and programs read the
+// events of kode: code must not lose what only sounds like a secret.
+func TestScrubKeepsCodeThatHandlesSecrets(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{
+		"cfg.Remote.APIKey = NewSecret(val)", "APIKeyEnv: strings.TrimSpace(srv.APIKeyEnv),", "apiKey: opts.Remote.APIKey,", "authEnd = len(rest)",
+		"WHERE state = ? AND repo_key = ?", `"KODE_REMOTE_API_KEY": true,`, "password = None", "const maxInputTokens = 20_000_000", "c.Author = AuthorUser", "author=Bob",
+	} {
+		if got := memory.ScrubSecrets(code); got != code {
+			t.Errorf("%q becomes %q", code, got)
+		}
+	}
+	for _, secret := range []string{"password=Tr0ub4dor.Horse", "api_key: abc.def.ghi", "authorization = c2VjcmV0", "password: 12345678", "secret=hunter2(x", "token = null0"} {
+		if got := memory.ScrubSecrets(secret); !strings.Contains(got, "[redacted]") {
+			t.Errorf("%q is left as it is", secret)
+		}
+	}
+}

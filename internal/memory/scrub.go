@@ -74,6 +74,13 @@ var (
 	pairBelowRe  = lazily(`(?im)((?:` + vagueWord + `[ \t]*=|` + secretWord + `["']?[ \t]*:)[ \t\r]*\n\s*)` + belowValue + endsLine)
 	tokenCountRe = lazily(`(?i)tokens[ \t]*=\s*$`)
 	numberRe     = lazily(`^[0-9]{1,9}[.:)]?$`)
+	// inCodeRe matches a bare value that code holds and no password is: the
+	// placeholder of a query, a constant, a number with separators, a call, and
+	// an exported field such as opts.Remote.APIKey.
+	inCodeRe = lazily(`^(?:\?|(?i:true|false|nil|null|none|undefined)|[0-9]{1,3}(?:_[0-9]{3})+|` +
+		`[A-Za-z][A-Za-z_]*(?:\.[A-Za-z_]+)*\(.*|[a-z][A-Za-z]*(?:\.[A-Za-z]+)*\.[A-Z][A-Za-z]*)$`)
+	// authorRe matches the name of who wrote something, which begins as "auth" does.
+	authorRe = lazily(`(?i)authors?(?:_?(?:name|id))?["']?[ \t]*:?[=:][ \t]*$`)
 	// plainWordRe matches a word, a number or a duration such as 30-day.
 	plainWordRe = lazily(`^(?:[A-Za-z]+|[0-9]+(?:-[a-z]+|[a-z])?)$`)
 	// isPairRe matches "password is value" and "with password value": group 1
@@ -304,8 +311,8 @@ func opensBlock(value, rest string) bool {
 }
 
 // replaceValues redacts, in each match of re, what is between group 1, which
-// starts it, and group 2 or else its end. It leaves what only opens a block and
-// what keep, when given, reports.
+// starts it, and group 2 or else its end. It leaves what only opens a block, what
+// only code holds, and what keep, when given, reports.
 func replaceValues(re *lazyRegexp, s string, keep func(name, value, rest string) bool) string {
 	var out strings.Builder
 	done := 0
@@ -315,7 +322,8 @@ func replaceValues(re *lazyRegexp, s string, keep func(name, value, rest string)
 			end = m[4]
 		}
 		value, rest := s[m[3]:end], s[end:]
-		if opensBlock(value, rest) || keep != nil && keep(s[m[0]:m[3]], value, rest) {
+		name := s[m[0]:m[3]]
+		if opensBlock(value, rest) || inCodeRe.get().MatchString(value) || authorRe.get().MatchString(name) || keep != nil && keep(name, value, rest) {
 			continue
 		}
 		out.WriteString(s[done:m[3]] + redacted)
