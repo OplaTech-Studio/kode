@@ -76,6 +76,9 @@ type Keeper struct {
 	// Running has a line for each process and task that was started in the
 	// background and still runs.
 	Running func() []string
+	// Save writes the messages that a summary takes the place of to a file that
+	// the agent can read, and returns its path, "" when it could not.
+	Save func(messages []llm.Message) (file string)
 }
 
 // Compaction is what a conversation is made shorter with.
@@ -595,12 +598,16 @@ func (c Compaction) compact(ctx context.Context, part shortening) (compacted []l
 	// The summary may echo untrusted tool output, so it goes in as fenced data
 	// that cannot close its own fence.
 	fenced := checkpointFenceClose.ReplaceAllString(summaryText, "[/checkpoint]")
-	notes := c.notes(part.history[:part.over], part.history, cmp.Or(part.window, spec.ContextWindow))
+	part.window = cmp.Or(part.window, spec.ContextWindow)
+	var file string
+	if c.Keeper.Save != nil {
+		file = c.Keeper.Save(part.history[:part.older])
+	}
 	out := make([]llm.Message, 0, 2+len(part.tail))
 	out = append(out,
 		llm.Message{
 			Role:    llm.RoleUser,
-			Content: compactionCheckpointHeader + "\n" + compactionCheckpointNote + "\n<checkpoint>\n" + fenced + checkpointFenceEnd + notes,
+			Content: compactionCheckpointHeader + "\n" + compactionCheckpointNote + "\n<checkpoint>\n" + fenced + checkpointFenceEnd + c.notes(part, file),
 		},
 		llm.Message{
 			Role:    llm.RoleAssistant,

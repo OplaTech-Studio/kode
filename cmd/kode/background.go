@@ -68,10 +68,10 @@ func (a *app) backgroundTask(name string) (agent.BackgroundTask, bool) {
 // maxRunningLine is how much of a command a checkpoint shows, in runes.
 const maxRunningLine = 200
 
-// keeperFor tells an agent with the tools of reg, after a compaction, which of
-// its processes and tasks still run.
-func keeperFor(reg *tools.Registry, tasks func() []agent.BackgroundTask) agent.Keeper {
-	return agent.Keeper{Running: func() (lines []string) {
+// keeper tells an agent with the tools of reg, when its conversation is compacted,
+// which of its processes and tasks still run, and saves what is replaced.
+func (a *app) keeper(reg *tools.Registry, tasks func() []agent.BackgroundTask) agent.Keeper {
+	return agent.Keeper{Save: a.saveReplaced, Running: func() (lines []string) {
 		for _, p := range reg.ListBackground() {
 			if p.Running {
 				lines = append(lines, p.ID+": "+ui.ClipOneLine(p.Command, maxRunningLine))

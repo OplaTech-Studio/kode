@@ -43,7 +43,10 @@ const (
 
 // CheckpointOptions configures per-turn workspace file checkpoint storage.
 type CheckpointOptions struct {
-	Dir             string
+	Dir string
+	// LogDir holds, for the model to read, the parts of conversations that
+	// compactions replaced.
+	LogDir          string
 	MaxSessionBytes int64
 	MaxFileBytes    int64
 	OnWarning       func(string)
@@ -85,6 +88,7 @@ type turnManifest struct {
 // 0600 atomic files, never exposed to model tools.
 type CheckpointStore struct {
 	dir             string
+	logDir          string
 	maxSessionBytes int64
 	maxFileBytes    int64
 	onWarning       func(string)
@@ -106,6 +110,7 @@ func NewCheckpointStore(opts CheckpointOptions) *CheckpointStore {
 	}
 	return &CheckpointStore{
 		dir:             strings.TrimSpace(opts.Dir),
+		logDir:          opts.LogDir,
 		maxSessionBytes: maxSess,
 		maxFileBytes:    maxFile,
 		onWarning:       opts.OnWarning,
@@ -659,12 +664,17 @@ func (s *CheckpointStore) DiscardTurnsFrom(sessionID string, fromTurn int) error
 	return nil
 }
 
-// DeleteSession removes every checkpoint of sessionID (used when the session
-// itself is deleted, so its snapshots cannot outlive it).
+// DeleteSession removes every checkpoint of sessionID and the parts of its
+// conversation in the log directory (used when the session itself is deleted, so
+// they cannot outlive it).
 func (s *CheckpointStore) DeleteSession(sessionID string) error {
 	if s == nil || s.dir == "" || !validCheckpointSessionID(sessionID) {
 		return nil
 	}
+	return errors.Join(s.deleteConversations(sessionID), s.deleteSnapshots(sessionID))
+}
+
+func (s *CheckpointStore) deleteSnapshots(sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	baseRoot, err := openCheckpointBaseRoot(s.dir, false)
@@ -692,12 +702,20 @@ type checkpointSessionUsage struct {
 	bytes    int64
 }
 
-// PruneSessions applies the project-wide retention to the checkpoint
+// PruneSessions applies the project-wide retention: that of pruneSnapshots, and
+// the parts of conversations in the log directory go with their session, or once
+// they are as old as a session may get.
+func (s *CheckpointStore) PruneSessions(now time.Time) ([]string, error) {
+	removed, err := s.pruneSnapshots(now)
+	return removed, errors.Join(err, s.pruneConversations(removed, now))
+}
+
+// pruneSnapshots applies the retention to the checkpoint
 // directory: it keeps the 20 most recently touched sessions, drops any
 // untouched for 30 days, and then removes the oldest sessions until the
 // total is within 1 GiB. The session of the active turn is never removed.
 // It returns the IDs it removed.
-func (s *CheckpointStore) PruneSessions(now time.Time) ([]string, error) {
+func (s *CheckpointStore) pruneSnapshots(now time.Time) ([]string, error) {
 	if s == nil || s.dir == "" {
 		return nil, nil
 	}

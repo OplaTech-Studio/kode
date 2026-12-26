@@ -76,7 +76,7 @@ func (t *Truncator) Truncate(toolName, content string) string {
 		return content
 	}
 
-	savedPath := t.saveOverflowLog(toolName, content)
+	savedPath := saveLog(t.tmpDir, toolName, content)
 
 	headCount := min(keepHeadLines, max(5, t.maxLines/3))
 	tailCount := min(keepTailLines, max(5, t.maxLines/3))
@@ -139,29 +139,30 @@ func joinTruncated(head, tail, salient []string, omitted, lineBytes int) string 
 	return b.String()
 }
 
-// saveOverflowLog writes content to a new file with an unguessable name in
-// tmpDir. kode runs outside the sandbox, so the write must never follow a
-// symlink: the file is created through an *os.Root with O_EXCL|O_NOFOLLOW,
-// and tmpDir and its parent must be real directories.
-func (t *Truncator) saveOverflowLog(toolName, content string) string {
-	if strings.TrimSpace(t.tmpDir) == "" {
+// saveLog writes content to a new file in the log directory dir, whose name
+// begins with label and cannot be guessed, and returns its path, "" when it could
+// not. kode runs outside the sandbox, so the write must never follow a symlink:
+// the file is created through an *os.Root with O_EXCL|O_NOFOLLOW, and dir and its
+// parent must be real directories.
+func saveLog(dir, label, content string) string {
+	if strings.TrimSpace(dir) == "" {
 		return ""
 	}
-	if err := os.MkdirAll(t.tmpDir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return ""
 	}
-	for _, dir := range []string{t.tmpDir, filepath.Dir(t.tmpDir)} {
-		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+	for _, d := range []string{dir, filepath.Dir(dir)} {
+		if info, err := os.Lstat(d); err != nil || !info.IsDir() {
 			return ""
 		}
 	}
-	root, err := os.OpenRoot(t.tmpDir)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return ""
 	}
 	defer func() { _ = root.Close() }()
 
-	filename := fmt.Sprintf("%s-%d-%s.log", sanitizeLabel(toolName), time.Now().UnixMilli(), rand.Text()[:16])
+	filename := fmt.Sprintf("%s-%d-%s.log", sanitizeLabel(label), time.Now().UnixMilli(), rand.Text()[:16])
 	f, err := root.OpenFile(filename, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return ""
@@ -171,7 +172,7 @@ func (t *Truncator) saveOverflowLog(toolName, content string) string {
 		_ = root.Remove(filename)
 		return ""
 	}
-	return filepath.Join(t.tmpDir, filename)
+	return filepath.Join(dir, filename)
 }
 
 func sanitizeLabel(name string) string {

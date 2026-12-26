@@ -179,7 +179,7 @@ func (a *app) newGitWorktreeFactory(approver tools.Approver) agent.WorktreeFacto
 			}
 			return a.finishTaskWorktree(ctx, wt, changed, opened.Close())
 		}
-		return agent.InWorktree(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries, keeperFor(wtReg, nil)), wt.dir, cleanup, nil
+		return agent.InWorktree(tools.AsAgentExecutor(wtReg), wtSkills.AutoSummaries, a.keeper(wtReg, nil)), wt.dir, cleanup, nil
 	}
 }
 

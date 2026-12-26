@@ -339,6 +339,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	instance.Artifacts.SetSession(r.active.currentID)
 	instance.Tools.SetSession(r.active.currentID)
+	instance.sessionID = r.active.currentID
 	r.resumer = &appSessionResumer{app: instance, session: r.session, active: r.active, transcript: r.renderer}
 	r.artifacts = &artifactUI{
 		app: instance, store: instance.Artifacts, prompter: r.prompter, renderer: r.renderer,

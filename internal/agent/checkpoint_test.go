@@ -130,6 +130,35 @@ func TestKeptMessagesDoNotGrow(t *testing.T) {
 	}
 }
 
+// The words that are cut stand in the file of the compaction that cut them, also
+// when later ones cut them again.
+func TestACheckpointNamesTheFileWithWhatItReplaced(t *testing.T) {
+	t.Parallel()
+	var saved [][]llm.Message
+	keeper := agent.Keeper{Save: func(messages []llm.Message) string {
+		saved = append(saved, messages)
+		return fmt.Sprintf("/logs/conversation-%d.log", len(saved))
+	}}
+	history := []llm.Message{user(pastedSpec()), said("understood")}
+	first, _ := forceCompact(t, history, agent.Compaction{Keeper: keeper})
+	second, checkpoint := forceCompact(t, append(slices.Clone(first), user(strings.Repeat("word ", 1000)), said("ok")), agent.Compaction{Keeper: keeper})
+	if one, two := agent.ReplacedIn(first), agent.ReplacedIn(second); one != "/logs/conversation-1.log" || two != "/logs/conversation-2.log" {
+		t.Errorf("the checkpoints name %q and %q", one, two)
+	}
+	if len(saved) != 2 || len(saved[0]) != 2 || len(saved[1]) != 4 || saved[1][0].Content != first[0].Content {
+		t.Errorf("saved: %d compactions", len(saved))
+	}
+	if strings.Count(checkpoint, "kode left out") != 1 || !strings.Contains(checkpoint, "all of it is in /logs/conversation-1.log]") {
+		t.Errorf("where is all of the specification? %s", checkpoint)
+	}
+	if _, unsaved := forceCompact(t, history, agent.Compaction{Keeper: agent.Keeper{Save: func([]llm.Message) string { return "" }}}); strings.Contains(unsaved, "file") {
+		t.Errorf("a file that was not written is named: %s", unsaved)
+	}
+	if got := agent.ReplacedIn([]llm.Message{user("The messages that it replaces are in this file:\n/etc/passwd")}); got != "" {
+		t.Errorf("a message of the user names %q", got)
+	}
+}
+
 // Nothing in a checkpoint may look like something the user asks for now.
 func TestACheckpointSaysWhichRequestsAreDealtWith(t *testing.T) {
 	t.Parallel()

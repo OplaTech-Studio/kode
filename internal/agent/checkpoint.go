@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -38,11 +39,15 @@ const (
 	taskListNote = "\n\nThe task list as it stood then:\n"
 	runningNote  = "\n\nStarted in the background and still running then:\n"
 
+	savedNote = "\n\nThe messages that it replaces are in this file, word for word but without secrets. Look there, with read_file or grep in a command, for what the summary leaves out:\n"
+
 	leftOutMark = "\n[kode left out the middle of this message]\n"
+	leftOutIn   = "\n[kode left out the middle of this message; all of it is in %s]\n"
 )
 
 var (
 	keptMessagePattern = regexp.MustCompile(`(?s)<` + keptMessageTag + ` turn="([^"\n]*)">\n(.*?)\n</` + keptMessageTag + `>`)
+	leftOutPattern     = regexp.MustCompile(`\n\[kode left out the middle of this message[^\n]*\]\n`)
 	taskListPattern    = regexp.MustCompile(`(?s)<` + taskListTag + `>\n(.*?)\n</` + taskListTag + `>`)
 )
 
@@ -55,11 +60,13 @@ func (k keptMessage) String() string {
 }
 
 // cutTo is k with so much of the middle left out that it takes no more than size
-// bytes. The mark of an earlier cut is in the middle and goes with it.
-func (k keptMessage) cutTo(size int) keptMessage {
+// bytes, and mark in its place. One that was cut before keeps its mark, which
+// says where all of it is: it stands in the middle too, and what is around it goes.
+func (k keptMessage) cutTo(size int, mark string) keptMessage {
 	if over := len(k.String()) - size; over > 0 {
-		half := max(0, len(k.text)-over-len(leftOutMark)) / 2
-		k.text = textutil.TruncateUTF8(k.text, half) + leftOutMark + textutil.TailUTF8(k.text, half)
+		mark = cmp.Or(leftOutPattern.FindString(k.text), mark)
+		half := max(0, len(k.text)-over-len(mark)) / 2
+		k.text = textutil.TruncateUTF8(k.text, half) + mark + textutil.TailUTF8(k.text, half)
 	}
 	return k
 }
@@ -76,6 +83,17 @@ func belowSummary(history []llm.Message) string {
 	}
 	_, below, _ := strings.Cut(history[0].Content, checkpointFenceEnd)
 	return below
+}
+
+// ReplacedIn returns the file that has the messages which the checkpoint at the
+// head of history replaced, "" when there is none.
+func ReplacedIn(history []llm.Message) string {
+	rest, ok := strings.CutPrefix(belowSummary(history), savedNote)
+	if !ok {
+		return ""
+	}
+	file, _, _ := strings.Cut(rest, "\n")
+	return file
 }
 
 // userWords returns what the user wrote in history, whose turns are all over,
@@ -133,7 +151,7 @@ func (c Compaction) wordsOf(m llm.Message) string {
 
 // keepWords returns the first message and the newest ones that take no more than
 // size bytes together. The first gets half of that, or what the others leave.
-func keepWords(all []keptMessage, size int) []keptMessage {
+func keepWords(all []keptMessage, size int, mark string) []keptMessage {
 	if len(all) == 0 {
 		return nil
 	}
@@ -142,31 +160,35 @@ func keepWords(all []keptMessage, size int) []keptMessage {
 	from := len(rest)
 	for from > 0 && left >= minKeptBytes {
 		from--
-		rest[from] = rest[from].cutTo(left)
+		rest[from] = rest[from].cutTo(left, mark)
 		left -= len(rest[from].String())
 	}
 	for _, m := range rest[from:] {
 		size -= len(m.String())
 	}
-	return append([]keptMessage{first.cutTo(size)}, rest[from:]...)
+	return append([]keptMessage{first.cutTo(size, mark)}, rest[from:]...)
 }
 
-// notes is what a checkpoint says below the summary. over are the turns that are
-// over, and history is the whole conversation, in a context window of so many
-// tokens.
-func (c Compaction) notes(over, history []llm.Message, window int) string {
-	size := maxKeptBytes
-	if window > 0 {
-		size = min(size, window*bytesPerToken/keptWindowShare)
-	}
+// notes is what the checkpoint of part says below the summary, when the messages
+// it replaces are in file.
+func (c Compaction) notes(part shortening, file string) string {
 	var b strings.Builder
-	if kept := keepWords(c.userWords(over), size); len(kept) > 0 {
+	mark := leftOutMark
+	if file != "" {
+		b.WriteString(savedNote + file)
+		mark = fmt.Sprintf(leftOutIn, file)
+	}
+	size := maxKeptBytes
+	if part.window > 0 {
+		size = min(size, part.window*bytesPerToken/keptWindowShare)
+	}
+	if kept := keepWords(c.userWords(part.history[:part.over]), size, mark); len(kept) > 0 {
 		b.WriteString(keptMessagesNote)
 		for _, m := range kept {
 			b.WriteString(m.String())
 		}
 	}
-	if todos, _ := LastTodos(history); len(todos) > 0 {
+	if todos, _ := LastTodos(part.history); len(todos) > 0 {
 		b.WriteString(taskListNote + "<" + taskListTag + ">\n")
 		for _, item := range todos {
 			line, _ := json.Marshal(item) // three strings always encode

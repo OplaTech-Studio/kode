@@ -30,7 +30,8 @@ func (r *appSessionResumer) Find(ctx context.Context, selector string) (memory.S
 	return r.app.Sessions.Find(ctx, r.app.Workspace.CWD, selector)
 }
 
-// Remove deletes a saved session with the file snapshots /rewind kept for it.
+// Remove deletes a saved session with the file snapshots /rewind kept for it and
+// what compactions took out of its conversation.
 func (r *appSessionResumer) Remove(ctx context.Context, id string) error {
 	if r.active != nil && id == r.active.currentID() {
 		return errors.New("this is the session you are in; /clear starts another one first")
@@ -134,7 +135,8 @@ type exportedSession struct {
 }
 
 // export writes the conversation to file: JSON when its name ends in .json,
-// Markdown otherwise. It never writes over a file.
+// Markdown otherwise. What compactions replaced is in it, each time before the
+// summary. It never writes over a file.
 func (r *appSessionResumer) export(ctx context.Context, file string) (string, error) {
 	hist := r.session.History() // a copy
 	if len(hist) == 0 {
@@ -152,6 +154,7 @@ func (r *appSessionResumer) export(ctx context.Context, file string) (string, er
 		path = filepath.Join(r.app.Workspace.CWD, path)
 	}
 
+	hist, lost := r.app.wholeConversation(hist)
 	scrub := newEventScrubber(r.app.Config)
 	redactMessages(hist, scrub)
 	out := exportedSession{Format: "kode-session", Version: 1, ID: id, ExportedAt: time.Now().UTC(), Messages: hist}
@@ -187,7 +190,11 @@ func (r *appSessionResumer) export(ctx context.Context, file string) (string, er
 	if r.app.Files != nil {
 		r.app.Files.Invalidate()
 	}
-	return fmt.Sprintf("wrote %d messages to %s; known secrets are left out, but read it before you share it", len(hist), ui.TermSafe(file)), nil
+	done := fmt.Sprintf("wrote %d messages to %s; known secrets are left out, but read it before you share it", len(hist), ui.TermSafe(file))
+	if lost != nil {
+		done += "\nwhat was said before the first summary in it is missing: " + ui.TermSafe(lost.Error())
+	}
+	return done, nil
 }
 
 // redactMessages replaces in msgs the secrets kode holds and those it

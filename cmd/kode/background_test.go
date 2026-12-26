@@ -117,7 +117,7 @@ ui:
 	}
 
 	// A checkpoint names it too, and the tasks that still run.
-	keeper := keeperFor(inst.Tools, func() []agent.BackgroundTask {
+	keeper := inst.keeper(inst.Tools, func() []agent.BackgroundTask {
 		return []agent.BackgroundTask{{Name: "task-1", Description: "over"}, {Name: "task-2", Description: "review\nit", Running: true}}
 	})
 	if got := strings.Join(keeper.Running(), " | "); got != "bg_1: go test ./... | task-2: review it" {

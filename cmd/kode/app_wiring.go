@@ -73,10 +73,10 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	if a.Checkpoints == nil {
 		a.Checkpoints = tools.NewCheckpointStore(tools.CheckpointOptions{
 			Dir:       filepath.Join(a.Workspace.ProjectStateDir, "checkpoints"),
+			LogDir:    a.Workspace.TmpDir,
 			OnWarning: a.warnOnce,
 		})
-		// ponytail: synchronous project-wide retention; one Lstat when no
-		// checkpoints exist, a walk of at most the kept sessions otherwise.
+		// ponytail: synchronous; it lists the logs and walks at most the kept sessions.
 		if _, err := a.Checkpoints.PruneSessions(time.Now()); err != nil {
 			a.warnOnce("checkpoint retention: " + err.Error())
 		}

@@ -167,6 +167,7 @@ type app struct {
 	SubdirRules  *memory.SubdirTracker
 	PinnedMemory *memory.PinnedStore
 	Sessions     *memory.SessionStore
+	sessionID    func() string // of the conversation that is open; nil before there is one
 	MemoryGraph  *sqlitegraph.Graph
 	// Artifacts keeps the plans and documents the agent writes for the user.
 	Artifacts      *artifact.Store
@@ -595,7 +596,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		MaxTurnInputTokens: a.Config.Agent.MaxTurnInputTokens,
 		ScopeBinder:        tools.BindSubagentScope,
 		WorktreeFactory:    a.newGitWorktreeFactory(approver),
-		Keeper:             keeperFor(a.Tools, nil),
+		Keeper:             a.keeper(a.Tools, nil),
 		Hooks:              subHooks,
 		LifecycleHooks:     lifecycle,
 		ConfirmHookAsk:     a.confirmSubagentHookAsk(approver),
@@ -627,7 +628,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 			SkillsLoader:     skillsLoader,
 		},
 		LifecycleHooks: lifecycle,
-		Keeper:         keeperFor(a.Tools, fullExec.BackgroundTasks),
+		Keeper:         a.keeper(a.Tools, fullExec.BackgroundTasks),
 	})
 	if err != nil {
 		return nil, nil, err

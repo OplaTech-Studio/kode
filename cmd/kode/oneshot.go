@@ -28,6 +28,7 @@ func openPrintSession(ctx context.Context, instance *app, approver tools.Approve
 	}
 	instance.Artifacts.SetSession(active.currentID)
 	instance.Tools.SetSession(active.currentID)
+	instance.sessionID = active.currentID
 	startSource := "startup"
 	if strings.TrimSpace(resumeSelector) != "" {
 		resumer := &appSessionResumer{app: instance, session: sess, active: active}
