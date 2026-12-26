@@ -252,9 +252,10 @@ tools:
   # 2.9 KB) are off by default. A project's .kode.yaml can only leave packs out.
   packs: ["web", "artifacts"] # web | browser | debug | artifacts
   # Packs whose schemas stay out of the requests: the model finds a tool with
-  # tool_search and calls it with use_tool. Worth it with many MCP tools; each
-  # new tool costs the model a search first. Deferred packs need not be in packs.
-  deferred: [] # mcp | browser | debug
+  # tool_search and calls it with use_tool. Each new tool costs the model a search
+  # first. Deferred packs need not be in packs. Without this line only mcp is, and
+  # only when the tools of all servers take more than 40 KB; [] is for never.
+  # deferred: [] # mcp | browser | debug
 
 ui:
   # Renderer of an interactive session on a terminal: fullscreen (alternate

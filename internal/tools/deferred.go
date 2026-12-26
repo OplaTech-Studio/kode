@@ -25,6 +25,10 @@ const (
 	// maxDeferredGroups bounds the groups named in tool_search's description,
 	// which every request carries.
 	maxDeferredGroups = 12
+	// maxDirectMCP is how much the descriptions and schemas of the tools of all MCP
+	// servers may take in every request, about 10,000 tokens. Beyond it the model
+	// looks for them, unless the configuration says what is deferred.
+	maxDirectMCP = 40 << 10
 )
 
 // split returns the registered tools in name order: those offered directly,
@@ -37,8 +41,9 @@ func (r *Registry) split() (direct, deferred []Tool) {
 		names = append(names, name)
 	}
 	slices.Sort(names)
+	large := r.selection.defersLargeMCP() && r.mcpSizeLocked() > maxDirectMCP
 	for _, name := range names {
-		if r.selection.Defers(name) {
+		if r.selection.Defers(name) || large && PackOf(name) == config.PackMCP {
 			deferred = append(deferred, r.tools[name])
 		} else {
 			direct = append(direct, r.tools[name])
@@ -49,6 +54,16 @@ func (r *Registry) split() (direct, deferred []Tool) {
 		direct = slices.DeleteFunc(direct, isFinder)
 	}
 	return direct, deferred
+}
+
+func (r *Registry) mcpSizeLocked() (size int) {
+	for name, t := range r.tools {
+		if PackOf(name) == config.PackMCP {
+			spec := t.Spec()
+			size += len(spec.Description) + len(spec.Parameters)
+		}
+	}
+	return size
 }
 
 // isFinder reports whether t is one of the two tools that reach deferred ones.

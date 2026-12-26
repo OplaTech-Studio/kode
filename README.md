@@ -155,7 +155,7 @@ The same model for every agent, six real tasks on two open source repositories, 
   </picture>
 </p>
 
-The first request is 2.8k tokens, against 7.5k to 15.6k for the others. The beginning of every request stays the same for the whole session, so the provider's cache keeps hitting, and old tool output is pruned in batches, because every prune costs a cache miss. A server with many MCP tools need not cost you either: kode can keep their schemas out of the requests and look a tool up when it is needed.
+The first request is 2.8k tokens, against 7.5k to 15.6k for the others. The beginning of every request stays the same for the whole session, so the provider's cache keeps hitting, and old tool output is pruned in batches, because every prune costs a cache miss. MCP servers with many tools do not cost you either: once their schemas are large, kode keeps them out of the requests and looks a tool up when it is needed.
 
 <sub>Measured on 2026-12-17 with DeepSeek V4 Flash; a recording proxy read the token counts from the provider's own answers. The most important caveat: it was one run per task (two for one of them) and the tasks were short, so take it as an early signal. Long sessions are not measured yet, kode did not win every single task, and recall across sessions was its weak spot; that has been worked on since, but not measured again. Claude Code ran on DeepSeek through CCS (Claude Code Switch), not on Claude models.</sub>
 

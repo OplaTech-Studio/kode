@@ -94,6 +94,36 @@ func TestDeferredToolsLeaveTheRequest(t *testing.T) {
 	}
 }
 
+// Servers with many tools do not fill every request, and small ones cost no search.
+func TestLargeServersAreDeferred(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		each     int
+		deferred []string // nil when the configuration does not say
+		want     int
+	}{
+		"small":                     {5 << 10, nil, 0},
+		"large":                     {15 << 10, nil, 3},
+		"large, but never deferred": {15 << 10, []string{}, 0},
+		"large, another is chosen":  {15 << 10, []string{"browser"}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var list []tools.Tool
+			for _, tool := range []string{"mcp__a__one", "mcp__a__two", "mcp__b__three"} {
+				list = append(list, namedTool{name: tool, desc: strings.Repeat("x", tc.each)})
+			}
+			reg := deferringRegistry(t, list, tc.deferred...)
+			if left := specNames(reg.DeferredSpecs()); len(left) != tc.want {
+				t.Errorf("deferred %v", left)
+			}
+			if offered := specNames(reg.Specs()); slices.Contains(offered, "mcp__a__one") != (tc.want == 0) || slices.Contains(offered, "tool_search") != (tc.want > 0) || !slices.Contains(offered, "read_file") {
+				t.Errorf("offered %v", offered)
+			}
+		})
+	}
+}
+
 func search(t *testing.T, reg *tools.Registry, query string) string {
 	t.Helper()
 	args, err := json.Marshal(map[string]string{"query": query})

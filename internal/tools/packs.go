@@ -64,6 +64,7 @@ func PromptFor(prompt string, offered []llm.ToolSpec) string {
 // Selection decides which tools a session offers. A nil Selection offers all.
 type Selection struct {
 	packs, deferred, projectOff, allowed, disallowed []string
+	chosen                                           bool // the configuration says what is deferred
 }
 
 // NewSelection returns the selection of a loaded config, narrowed by the names
@@ -71,7 +72,7 @@ type Selection struct {
 func NewSelection(cfg config.ToolsConfig, allowed, disallowed []string) *Selection {
 	return &Selection{
 		packs: slices.Concat(cfg.Packs, cfg.Deferred), deferred: cfg.Deferred, projectOff: cfg.ProjectOff,
-		allowed: allowed, disallowed: disallowed,
+		allowed: allowed, disallowed: disallowed, chosen: cfg.Deferred != nil,
 	}
 }
 
@@ -132,6 +133,10 @@ func (s *Selection) Offers(name string) bool {
 func (s *Selection) Defers(name string) bool {
 	return s != nil && slices.Contains(s.deferred, PackOf(name))
 }
+
+// defersLargeMCP reports whether the tools of MCP servers are deferred when they
+// are large together.
+func (s *Selection) defersLargeMCP() bool { return s != nil && !s.chosen }
 
 // Unmatched returns the --allowed-tools entries that chose none of the offered
 // tools. MCP entries are left to Registry.UnmatchedMCPEntries.
