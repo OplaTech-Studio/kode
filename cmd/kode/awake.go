@@ -41,11 +41,8 @@ func (a *app) agentsAtWork() bool {
 // stayAwake keeps the computer from falling asleep while working says that there
 // is work, with one process for all of it, until ctx ends. A lid that is closed
 // is stronger.
-func (a *app) stayAwake(ctx context.Context, argv []string, every time.Duration, working func() bool) {
+func stayAwake(ctx context.Context, argv []string, every time.Duration, working func() bool) {
 	defer crash.Recover()
-	if !a.Config.Agent.KeepAwake || len(argv) == 0 {
-		return
-	}
 	var held *procgroup.Background
 	release := func() {
 		if held != nil {
@@ -77,7 +74,9 @@ func (a *app) stayAwake(ctx context.Context, argv []string, every time.Duration,
 	}
 }
 
-// startStayingAwake is stayAwake for this session, beside it.
+// startStayingAwake is stayAwake for this session, beside it. Its tools are there.
 func (a *app) startStayingAwake(ctx context.Context) {
-	go a.stayAwake(ctx, awakeCommand(os.Getpid()), awakeCheck, a.agentsAtWork)
+	if argv := awakeCommand(os.Getpid()); a.Config.Agent.KeepAwake && argv != nil {
+		go stayAwake(ctx, argv, awakeCheck, a.agentsAtWork)
+	}
 }
