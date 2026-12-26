@@ -460,13 +460,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/codeindex:buildChunksFromSymbols",
-      "value": 40,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/codeindex:extractGoAST",
       "value": 41,
       "reason": "existing debt when the quality gates were added",
@@ -929,13 +922,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:parseMentionTokens",
-      "value": 55,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/tools:parseTagAttributes",
       "value": 58,
       "reason": "existing debt when the quality gates were added",
@@ -1104,13 +1090,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:inlineParser.construct",
-      "value": 61,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:markdownStream.flushTable",
       "value": 67,
       "reason": "existing debt when the quality gates were added",
@@ -1134,13 +1113,6 @@
       "rule": "cognitive",
       "key": "internal/ui:vt.write",
       "value": 32,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:wrapStyledWords",
-      "value": 65,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1503,13 +1475,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/ui:inlineParser.construct",
-      "value": 39,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:markdownStream.flushTable",
       "value": 38,
       "reason": "existing debt when the quality gates were added",
@@ -1537,13 +1502,6 @@
       "review_by": "2027-03-31"
     },
     {
-      "rule": "cyclomatic",
-      "key": "internal/ui:wrapStyledWords",
-      "value": 33,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
       "value": 2819,
@@ -1553,7 +1511,7 @@
     {
       "rule": "file-lines",
       "key": "internal/ui/markdown.go",
-      "value": 1817,
+      "value": 1529,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
