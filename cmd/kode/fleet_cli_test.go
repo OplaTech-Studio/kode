@@ -66,7 +66,7 @@ func TestKodeWithoutAPromptStartsAnOrdinarySession(t *testing.T) {
 	if code != 0 || errOut != "" {
 		t.Fatalf("kode ended with %d: %q, %q", code, out, errOut)
 	}
-	if !strings.Contains(out, "model: test-main") {
+	if !strings.Contains(out, " · cwd: ") {
 		t.Errorf("kode said %q, want the session it started", out)
 	}
 	if !r.s.store.Empty() {

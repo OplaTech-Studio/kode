@@ -61,7 +61,7 @@ func TestBannerDrawsAWelcomeBoxAroundTheSpriteAndSessionInfo(t *testing.T) {
 	var out bytes.Buffer
 	art := []string{"\x1b[38;2;1;2;3m▀▀\x1b[0m", "\x1b[38;2;1;2;3m▄ \x1b[0m"}
 	NewRenderer(&out, NewStyles(false)).Banner(BannerInfo{
-		Version: "v0.1.0", MainModel: "m", CWD: "/r" + strings.Repeat("x", 200),
+		Version: "v0.1.0", CWD: "/r" + strings.Repeat("x", 200),
 		Art: art, ArtWidth: 2, Width: 80,
 	})
 	if !strings.Contains(out.String(), "\x1b[38;2;1;2;3m") {
@@ -76,7 +76,7 @@ func TestBannerDrawsAWelcomeBoxAroundTheSpriteAndSessionInfo(t *testing.T) {
 		t.Errorf("box is %d columns wide in an 80-column terminal", width)
 	}
 	text := strings.Join(lines, "\n")
-	for _, want := range []string{"kode v0.1.0", "axolotl loaf edition", "model: m", "cwd: …", "/help for commands · ? for shortcuts"} {
+	for _, want := range []string{"kode v0.1.0", "axolotl loaf edition", "cwd: …", "/help for commands · ? for shortcuts"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("banner lacks %q:\n%s", want, text)
 		}
@@ -96,7 +96,7 @@ func TestBannerDropsTheSpriteInANarrowTerminal(t *testing.T) {
 
 	var out bytes.Buffer
 	NewRenderer(&out, NewStyles(false)).Banner(BannerInfo{
-		Version: "v0.1.0", MainModel: "m", CWD: "/r",
+		Version: "v0.1.0", CWD: "/r",
 		Art: AxolotlWelcome(NewStyles(false)), ArtWidth: AxolotlWidth(), Width: 50,
 	})
 	text := sgr.ReplaceAllString(out.String(), "")

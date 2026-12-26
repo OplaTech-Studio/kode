@@ -43,7 +43,7 @@ func TestBannerBoxesATextMascotLikeTheSprite(t *testing.T) {
 	t.Parallel()
 
 	info := ui.BannerInfo{
-		Version: "v0.1.0", MainModel: "gpt-4.1", CWD: "/Users/me/GolandProjects/kode", HomeDir: "/Users/me",
+		Version: "v0.1.0", CWD: "/Users/me/GolandProjects/kode", HomeDir: "/Users/me",
 		Mascot: ui.DefaultMascot,
 	}
 	want := map[int]string{
@@ -51,9 +51,8 @@ func TestBannerBoxesATextMascotLikeTheSprite(t *testing.T) {
 │                                                                             │
 │   .----.    kode v0.1.0                                                     │
 │  ( o  o )                                                                   │
-│  |  >_  |   model: gpt-4.1                                                  │
-│   '----'    cwd: ~/GolandProjects/kode                                      │
-│                                                                             │
+│  |  >_  |   cwd: ~/GolandProjects/kode                                      │
+│   '----'                                                                    │
 │             /help for commands · ? for shortcuts                            │
 │                                                                             │
 ╰─────────────────────────────────────────────────────────────────────────────╯
@@ -62,9 +61,8 @@ func TestBannerBoxesATextMascotLikeTheSprite(t *testing.T) {
 │                                                  │
 │   .----.    kode v0.1.0                          │
 │  ( o  o )                                        │
-│  |  >_  |   model: gpt-4.1                       │
-│   '----'    cwd: ~/GolandProjects/kode           │
-│                                                  │
+│  |  >_  |   cwd: ~/GolandProjects/kode           │
+│   '----'                                         │
 │             /help for commands · ? for shortcuts │
 │                                                  │
 ╰──────────────────────────────────────────────────╯
@@ -112,8 +110,8 @@ func TestBannerBoxesATextMascotLikeTheSprite(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	ui.NewRenderer(&out, ui.NewStyles(true)).Banner(ui.BannerInfo{Version: "v0.1.0", MainModel: "gpt-4.1", CWD: "/repo"})
-	if out.String() != "kode v0.1.0 · model: gpt-4.1 · cwd: /repo\n" {
+	ui.NewRenderer(&out, ui.NewStyles(true)).Banner(ui.BannerInfo{Version: "v0.1.0", CWD: "/repo"})
+	if out.String() != "kode v0.1.0 · cwd: /repo\n" {
 		t.Errorf("Banner without mascot = %q, want the one-line header", out.String())
 	}
 }

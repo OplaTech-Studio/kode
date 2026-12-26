@@ -278,10 +278,9 @@ func (r *repl) setUpFirst(ctx context.Context) (ok bool, err error) {
 
 // greet prints the banner and what the user should know about the settings.
 func (r *repl) greet() {
-	ws, models := r.app.Workspace, r.app.LLMRouter.ModelsSnapshot()
+	ws := r.app.Workspace
 	banner := ui.BannerInfo{
-		Version:   currentVersion().Version,
-		MainModel: models.Main.Model, StrongModel: models.Strong.Model, FastModel: models.Fast.Model,
+		Version: currentVersion().Version,
 		CWD:     ws.CWD,
 		HomeDir: ws.UserHomeDir,
 	}

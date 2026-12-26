@@ -295,7 +295,7 @@ func (c *lockedClock) add(d time.Duration) {
 
 func welcomeBanner(width int, intro bool) BannerInfo {
 	return BannerInfo{
-		Version: "v", MainModel: "m", CWD: "/",
+		Version: "v", CWD: "/",
 		Art: AxolotlWelcome(NewStyles(false)), ArtWidth: AxolotlWidth(), Width: width, Intro: intro,
 	}
 }
@@ -707,7 +707,7 @@ func TestBannerIntroOnlyForTheColorSpriteOnAScreen(t *testing.T) {
 		t.Error("banner on a plain writer animates")
 	}
 	for name, info := range map[string]BannerInfo{
-		"custom text mascot": {Version: "v", MainModel: "m", CWD: "/", Mascot: "o_o", Width: 80, Intro: true},
+		"custom text mascot": {Version: "v", CWD: "/", Mascot: "o_o", Width: 80, Intro: true},
 		"intro not asked":    welcomeBanner(80, false),
 	} {
 		s, _, _ := introScreen(t, 80, 24)

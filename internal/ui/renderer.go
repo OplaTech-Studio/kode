@@ -169,13 +169,10 @@ func (r *Renderer) Styles() Styles { return r.styles }
 // BannerInfo is what the startup banner shows. Mascot is empty when output is
 // not a terminal, which keeps the one-line header for pipes and logs.
 type BannerInfo struct {
-	Version     string
-	MainModel   string
-	StrongModel string
-	FastModel   string
-	CWD         string
-	HomeDir     string
-	Mascot      string
+	Version string
+	CWD     string
+	HomeDir string
+	Mascot  string
 	// Art is a color sprite drawn by kode itself (see AxolotlWelcome), each row
 	// exactly ArtWidth columns wide. It is printed as is, without TermSafe; it
 	// takes precedence over Mascot.
@@ -193,18 +190,8 @@ type BannerInfo struct {
 // left of the session info, or one dim line when there is no mascot (output
 // is not a terminal).
 func (r *Renderer) Banner(b BannerInfo) {
-	modelLabel := b.MainModel
-	var others []string
-	for _, tier := range [][2]string{{"strong", b.StrongModel}, {"fast", b.FastModel}} {
-		if tier[1] != "" && tier[1] != b.MainModel {
-			others = append(others, tier[0]+": "+tier[1])
-		}
-	}
-	if len(others) > 0 {
-		modelLabel += " (" + strings.Join(others, " · ") + ")"
-	}
 	if b.Mascot == "" && len(b.Art) == 0 {
-		line := "kode " + b.Version + " · model: " + modelLabel + " · cwd: " + ShortenPath(b.CWD, b.HomeDir, 0)
+		line := "kode " + b.Version + " · cwd: " + ShortenPath(b.CWD, b.HomeDir, 0)
 		_, _ = io.WriteString(r.out, r.styles.Dim(line)+"\n")
 		return
 	}
@@ -223,7 +210,7 @@ func (r *Renderer) Banner(b BannerInfo) {
 		}
 		tagline = ""
 	}
-	r.welcomeBox(b, modelLabel, tagline, tagline == "")
+	r.welcomeBox(b, tagline, tagline == "")
 }
 
 // welcomeArtCol is the column the mascot starts at in the welcome box: after
@@ -239,7 +226,7 @@ const (
 // welcomeBox draws the startup banner as a rounded box: the mascot on the
 // left, the session info on the right. It fits the terminal: long values end in
 // "…", and a terminal too narrow for both columns keeps only the text.
-func (r *Renderer) welcomeBox(b BannerInfo, modelLabel, tagline string, textMascot bool) {
+func (r *Renderer) welcomeBox(b BannerInfo, tagline string, textMascot bool) {
 	cols := b.Width
 	if cols <= 0 {
 		cols = defaultTermWidth
@@ -256,7 +243,6 @@ func (r *Renderer) welcomeBox(b BannerInfo, modelLabel, tagline string, textMasc
 	}
 	texts = append(texts, []textLine{
 		{"", false, false},
-		{"model: " + modelLabel, false, false},
 		{"cwd: " + cwdHome, false, true},
 		{"", false, false},
 		// A pointer to help, not a second fake prompt above the real one.
