@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -81,12 +82,13 @@ func (r *Router) handleAgents(ctx context.Context, args string) (string, error) 
 		}
 		return r.untrustProjectAgents()
 	default:
-		if len(fields) == 1 {
+		if len(fields) == 1 && r.opts.Agents != nil {
 			// Convenience shorthand: /agents <name> previews that agent when it exists.
-			if err := r.reloadAgents(); err == nil && r.opts.Agents != nil {
-				if _, ok := r.opts.Agents.Lookup(fields[0]); ok {
-					return r.showAgent(fields[0], false)
-				}
+			if err := r.reloadAgents(); err != nil {
+				return "", err
+			}
+			if _, ok := r.opts.Agents.Lookup(fields[0]); ok {
+				return r.showAgent(fields[0], false)
 			}
 		}
 		return "", errors.New("usage: /agents [list | show <name> | create <name> [--project] | edit <name> [--project] | trust | untrust]")
@@ -398,12 +400,7 @@ func readRegularAgentFromRoot(dirRoot *os.Root, fileName string) ([]byte, error)
 	if info.Size() == 0 || info.Size() > agent.MaxCustomAgentFileBytes {
 		return nil, fmt.Errorf("file size %d outside (0, %d]", info.Size(), agent.MaxCustomAgentFileBytes)
 	}
-	data := make([]byte, info.Size())
-	n, err := f.Read(data)
-	if err != nil && n == 0 {
-		return nil, err
-	}
-	return data[:n], nil
+	return io.ReadAll(io.LimitReader(f, agent.MaxCustomAgentFileBytes))
 }
 
 // prepareWritableAgentDir validates and creates (0700) ~/.kode/agents or
@@ -549,7 +546,7 @@ func (r *Router) trustProjectAgents(ctx context.Context) (string, error) {
 	if err := r.reloadAgents(); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("✓ trusted %d project sub-agent(s) in .kode/agents (%s)", len(summaries), prefixRefreshReminder), nil
+	return fmt.Sprintf("✓ trusted %d project sub-agent(s) in .kode/agents (%s)", len(prompts), prefixRefreshReminder), nil
 }
 
 func (r *Router) untrustProjectAgents() (string, error) {
