@@ -299,13 +299,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/agent:Loop.executeToolBatch",
-      "value": 50,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/agent:TestAllEightHookEventsFireOnceWithExpectedStdinPayloadsAndPreserveFrozenPrefix",
       "value": 44,
       "reason": "existing debt when the quality gates were added",
