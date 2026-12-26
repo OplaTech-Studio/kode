@@ -420,25 +420,10 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 
 	_, _ = io.WriteString(p.out, "\n"+p.styles.Accent("kode setup")+" "+p.styles.Dim("— configure your default AI provider; /provider adds more (esc to cancel)")+"\n")
 
-	preset, prov, ok, err := p.pickSetupProvider(ctx, current.Providers[config.DefaultProvider], opts.SignIn != nil)
+	const apiKeyEnv = "KODE_API_KEY"
+	preset, prov, apiKey, ok, err := p.askSetupProvider(ctx, current.Providers[config.DefaultProvider], apiKeyEnv, home, opts)
 	if err != nil || !ok {
 		return cancelled(err)
-	}
-	p.setupLine(p.styles.Dim, "Provider: "+preset.Label)
-	apiKeyEnv := "KODE_API_KEY"
-	var apiKey config.Secret
-	if prov.SignIn != "" {
-		if err := opts.SignIn(ctx); err != nil {
-			return cancelled(err)
-		}
-	} else {
-		var kept bool
-		if apiKey, kept, ok, err = p.askSetupKey(ctx, current.Providers[config.DefaultProvider], prov, apiKeyEnv, home, opts.CheckKey); err != nil || !ok {
-			return cancelled(err)
-		}
-		if prov.APIKey = apiKey; kept {
-			prov.APIKey = current.Providers[config.DefaultProvider].APIKey
-		}
 	}
 	model, ctxWindow, ok, err := p.pickSetupModel(ctx, current, preset, prov, home, opts.ListModels)
 	if err != nil || !ok {
@@ -469,6 +454,35 @@ func (p *Prompter) RunOnboarding(ctx context.Context, current config.Config, opt
 		},
 		ProviderLabel: preset.Label,
 	}, nil
+}
+
+// askSetupProvider asks for the provider and for its key or sign-in. Leaving the
+// question for the key goes back to the providers: another one was meant. apiKey
+// is the one to save, and prov has the one in use.
+func (p *Prompter) askSetupProvider(
+	ctx context.Context, current config.ProviderConfig, keyEnv, home string, opts OnboardingOptions,
+) (preset ProviderPreset, prov config.ProviderConfig, apiKey config.Secret, ok bool, err error) {
+	for {
+		if preset, prov, ok, err = p.pickSetupProvider(ctx, current, opts.SignIn != nil); err != nil || !ok {
+			return preset, prov, apiKey, false, err
+		}
+		p.setupLine(p.styles.Dim, "Provider: "+preset.Label)
+		if prov.SignIn != "" {
+			err = opts.SignIn(ctx)
+			return preset, prov, apiKey, err == nil, err
+		}
+		var kept bool
+		if apiKey, kept, ok, err = p.askSetupKey(ctx, current, prov, keyEnv, home, opts.CheckKey); err != nil {
+			return preset, prov, apiKey, false, err
+		}
+		if ok {
+			if prov.APIKey = apiKey; kept {
+				prov.APIKey = current.APIKey
+			}
+			return preset, prov, apiKey, true, nil
+		}
+		p.setupLine(p.styles.Dim, "another provider then, or esc to leave the setup")
+	}
 }
 
 // pickSetupProvider asks for the provider and, for a custom one, its base URL.
@@ -598,8 +612,15 @@ func (p *Prompter) askSetupKey(
 	check func(context.Context, config.ProviderConfig) KeyCheck,
 ) (key config.Secret, kept, done bool, err error) {
 	// Vertex AI takes no key, only a credentials file that config.yaml names.
-	if config.IsLoopbackURL(prov.BaseURL) || prov.Protocol == config.ProtocolVertex {
+	if prov.Protocol == config.ProtocolVertex {
 		return config.Secret{}, false, true, nil
+	}
+	if config.IsLoopbackURL(prov.BaseURL) {
+		// A model on this machine asks for none, a gateway may.
+		if check == nil || !check(ctx, prov).Rejected {
+			return config.Secret{}, false, true, nil
+		}
+		p.setupLine(p.styles.Dim, "this server wants a key")
 	}
 	var checkKey func(context.Context, string, config.Secret) KeyCheck
 	if check != nil {
@@ -621,7 +642,7 @@ func (p *Prompter) askSetupKey(
 		home:        home,
 		canKeep:     canKeep,
 		keepHint:    "enter to keep the current key",
-		requiredMsg: "API key is required (or press esc to cancel)",
+		requiredMsg: "API key is required (or press esc for another provider)",
 		check:       checkKey,
 	})
 }

@@ -315,7 +315,7 @@ func (f *fakeModelsEndpoint) RoundTrip(r *http.Request) (*http.Response, error) 
 	f.urls = append(f.urls, r.URL.String())
 	f.mu.Unlock()
 	code := http.StatusUnauthorized
-	if r.Header.Get("Authorization") == "Bearer "+f.accept {
+	if r.Header.Get("Authorization") == "Bearer "+f.accept || r.URL.Hostname() == "localhost" { // Ollama asks for no key
 		code = http.StatusOK
 	}
 	return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader(`{"data":[]}`)), Header: http.Header{}, Request: r}, nil
@@ -672,7 +672,7 @@ func TestInitCommandWithOptionalMemoryZone(t *testing.T) {
 	if !strings.Contains(outBuf.String(), "memory-zone: zone.example") {
 		t.Errorf("summary missing memory-zone host:\n%s", outBuf.String())
 	}
-	if got := keys.calls(); len(got) != 2 || got[1] != "https://zone.example/projects" {
+	if got := keys.calls(); len(got) != 3 || got[2] != "https://zone.example/projects" {
 		t.Errorf("remote key check calls = %q, want https://zone.example/projects last", got)
 	}
 	cfgBytes, err := os.ReadFile(filepath.Join(homeDir, "config.yaml"))

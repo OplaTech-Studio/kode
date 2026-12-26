@@ -309,6 +309,25 @@ func TestRunOnboardingOnAnEmptyConfigAsksForABaseURL(t *testing.T) {
 	}
 }
 
+// The wrong provider was picked: esc at its key goes back. And a gateway on this
+// machine may want a key, which a model there does not.
+func TestSetupGoesBackFromTheKeyAndAsksForThatOfALocalGateway(t *testing.T) {
+	t.Parallel()
+	w := startWizard(t, config.Config{}, ui.OnboardingOptions{CheckKey: func(_ context.Context, p config.ProviderConfig) ui.KeyCheck {
+		return ui.KeyCheck{Rejected: p.APIKey.Value() != "sk-local", Detail: "HTTP 401"}
+	}})
+	w.send(t, "Custom base URL", "deepseek\r")
+	w.send(t, "API key for api.deepseek.com", "\x1b")
+	w.send(t, "another provider then", "custom\r")
+	w.send(t, "Base URL", "http://localhost:4000/v1\r")
+	w.send(t, "this server wants a key", "sk-local\r")
+	w.send(t, "Main model", "corp-1\r")
+	w.send(t, "Memory Zone URL", "\r")
+	if res := w.wait(t); res.Cancelled || res.Input.BaseURL != "http://localhost:4000/v1" || res.Input.APIKey.Value() != "sk-local" {
+		t.Fatalf("input = %+v:\n%s", res.Input, stripANSI(w.out.String()))
+	}
+}
+
 func TestRunOnboardingEscAtEveryPromptCancels(t *testing.T) {
 	t.Parallel()
 
@@ -319,7 +338,9 @@ func TestRunOnboardingEscAtEveryPromptCancels(t *testing.T) {
 		steps []typed
 	}{
 		{"custom base URL", false, []typed{{"Custom base URL", "custom\r"}, {"Base URL", "\x1b"}}},
-		{"API key", false, []typed{{"Custom base URL", "\r"}, {"API key for api.openai.com", "\x1b"}}},
+		{"API key, and then the providers", false, []typed{
+			{"Custom base URL", "\r"}, {"API key for api.openai.com", "\x1b"}, {"another provider then", "\x1b"},
+		}},
 		{"main model from the list", true, []typed{
 			{"Custom base URL", "\r"}, {"API key for api.openai.com", "sk-any\r"}, {"Choose the main model", "\x1b"},
 		}},

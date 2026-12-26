@@ -18,13 +18,16 @@ const statusOverloaded = 529
 // busyStatuses are the answers of a provider that may take the request later.
 var busyStatuses = []int{http.StatusTooManyRequests, http.StatusServiceUnavailable, statusOverloaded}
 
-// modelErrorHint says what to do when the account has no credit, or when the
-// provider rejected the model itself (unknown or retired), and is "" for every
+// modelErrorHint says what to do when the key is refused, when the account has no
+// credit, or when the provider rejected the model itself (unknown or retired), and is "" for every
 // other error.
 func modelErrorHint(err error) string {
 	apiErr, ok := errors.AsType[*llm.APIError](err)
 	if ok && apiErr.StatusCode == http.StatusPaymentRequired {
 		return "the account at the provider has no credit left — top it up there, or pick another model with /model"
+	}
+	if ok && apiErr.StatusCode == http.StatusUnauthorized {
+		return "the provider refused the key — set it with /provider"
 	}
 	if ok && slices.Contains(busyStatuses, apiErr.StatusCode) {
 		return "the provider could not take the request — try again in a while, or pick another model with /model"
