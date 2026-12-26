@@ -307,42 +307,7 @@ func (a *app) attachCodeIndex(
 	}
 	var remoteSync *codeindex.RemoteSyncer
 	if allowRemote {
-		remoteSync = codeindex.NewRemoteSyncer(codeindex.RemoteOptions{
-			Remote: a.Config.Remote,
-			// Its own client: the background upload waits on the server's
-			// embedding longer than sync_timeout and search_timeout, which
-			// bound each search, and longer than the default transport's
-			// 30s response header timeout.
-			Client: remotesync.NewClient(remotesync.ClientOptions{
-				BaseURL:   a.Config.Remote.URL,
-				APIKey:    a.Config.Remote.APIKey,
-				APIKeyEnv: a.Config.Remote.APIKeyEnv,
-				HTTPClient: httpclient.New(httpclient.WithTransport(
-					httpclient.DefaultTransport(codeindex.RemoteUploadRequestTimeout))),
-			}),
-			// Trust and code-upload consent live in the memory syncer, which
-			// attachMemoryTools creates before any search can run.
-			RepoKey: func(ctx context.Context, ask bool) (string, error) {
-				rs := a.currentRemoteSync()
-				if rs == nil {
-					return "", remotesync.ErrRemoteRepoNotTrusted
-				}
-				return rs.CodeRepoKey(ctx, ask)
-			},
-			EnsureProject: func(ctx context.Context) error {
-				rs := a.currentRemoteSync()
-				if rs == nil {
-					return remotesync.ErrRemoteRepoNotTrusted
-				}
-				return rs.EnsureCodeProject(ctx)
-			},
-			Scrub: memory.ScrubCode,
-			OnError: func(err error) {
-				if a.Logger != nil {
-					a.Logger.Warn("code index upload failed", zap.Error(err))
-				}
-			},
-		})
+		remoteSync = a.newCodeRemote(a.Config.Remote)
 	}
 	opts := codeindex.IndexerOptions{
 		Workspace:      ws,
@@ -377,6 +342,46 @@ func (a *app) attachCodeIndex(
 		return nil, err
 	}
 	return idx, nil
+}
+
+// newCodeRemote is the code index on the server of rem, nil when it has none.
+func (a *app) newCodeRemote(rem config.RemoteConfig) *codeindex.RemoteSyncer {
+	return codeindex.NewRemoteSyncer(codeindex.RemoteOptions{
+		Remote: rem,
+		// Its own client: the background upload waits on the server's
+		// embedding longer than sync_timeout and search_timeout, which
+		// bound each search, and longer than the default transport's
+		// 30s response header timeout.
+		Client: remotesync.NewClient(remotesync.ClientOptions{
+			BaseURL:   rem.URL,
+			APIKey:    rem.APIKey,
+			APIKeyEnv: rem.APIKeyEnv,
+			HTTPClient: httpclient.New(httpclient.WithTransport(
+				httpclient.DefaultTransport(codeindex.RemoteUploadRequestTimeout))),
+		}),
+		// Trust and code-upload consent live in the memory syncer, which
+		// attachMemoryTools creates before any search can run.
+		RepoKey: func(ctx context.Context, ask bool) (string, error) {
+			rs := a.currentRemoteSync()
+			if rs == nil {
+				return "", remotesync.ErrRemoteRepoNotTrusted
+			}
+			return rs.CodeRepoKey(ctx, ask)
+		},
+		EnsureProject: func(ctx context.Context) error {
+			rs := a.currentRemoteSync()
+			if rs == nil {
+				return remotesync.ErrRemoteRepoNotTrusted
+			}
+			return rs.EnsureCodeProject(ctx)
+		},
+		Scrub: memory.ScrubCode,
+		OnError: func(err error) {
+			if a.Logger != nil {
+				a.Logger.Warn("code index upload failed", zap.Error(err))
+			}
+		},
+	})
 }
 
 func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approver tools.Approver) error {
@@ -545,6 +550,10 @@ func (a *app) reconfigureRemote(prev config.RemoteConfig) {
 
 	if old != nil {
 		_ = old.Close()
+	}
+	if a.Index != nil {
+		// Else the code would go on to the server from before.
+		a.Index.SetRemote(a.newCodeRemote(cur))
 	}
 	if next != nil && startCtx != nil {
 		next.Start(startCtx)

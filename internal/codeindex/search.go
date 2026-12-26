@@ -139,7 +139,7 @@ type Indexer struct {
 	wsRoot           *os.Root
 	store            *Store
 	embedder         Embedder
-	remote           *RemoteSyncer
+	remote           atomic.Pointer[RemoteSyncer]
 	onFileParsed     func(relPath string)
 	subdirRules      func(ctx context.Context, relDir string) string
 	authorizer       *agent.Authorizer
@@ -165,21 +165,15 @@ type Indexer struct {
 
 // NewIndexer constructs a worktree-scoped Indexer without performing eager disk or DB I/O.
 func NewIndexer(opts IndexerOptions) *Indexer {
-	if opts.Remote != nil {
-		opts.Remote.store = opts.Store
-		opts.Remote.worktreeRoot = opts.Workspace.WorktreeRoot
-		opts.Remote.authorizer = opts.Authorizer
-	}
 	for _, a := range opts.Added {
 		a.absoluteNames = true
 	}
-	return &Indexer{
+	idx := &Indexer{
 		added:            opts.Added,
 		ws:               opts.Workspace,
 		wsRoot:           opts.WorkspaceRoot,
 		store:            opts.Store,
 		embedder:         opts.Embedder,
-		remote:           opts.Remote,
 		onFileParsed:     opts.OnFileParsed,
 		subdirRules:      opts.SubdirRules,
 		authorizer:       opts.Authorizer,
@@ -187,6 +181,19 @@ func NewIndexer(opts IndexerOptions) *Indexer {
 		onEmbeddingStart: opts.OnEmbeddingStart,
 		selfExecutable:   opts.SelfExecutable,
 		maxFiles:         defaultMaxIndexedFiles,
+	}
+	idx.SetRemote(opts.Remote)
+	return idx
+}
+
+// SetRemote has searches and uploads go to another server from now on, nil for
+// none, and ends what is under way to the one before.
+func (idx *Indexer) SetRemote(remote *RemoteSyncer) {
+	if remote != nil {
+		remote.store, remote.worktreeRoot, remote.authorizer = idx.store, idx.ws.WorktreeRoot, idx.authorizer
+	}
+	if old := idx.remote.Swap(remote); old != nil {
+		old.close()
 	}
 }
 
@@ -200,9 +207,7 @@ func (idx *Indexer) Close() error {
 	}
 	idx.embedMu.Unlock()
 	idx.embedWG.Wait()
-	if idx.remote != nil {
-		idx.remote.close()
-	}
+	idx.SetRemote(nil)
 	for _, a := range idx.added {
 		_ = a.Close() // always nil
 	}
@@ -363,8 +368,8 @@ func (r *syncRun) commit(ctx context.Context) (SyncStats, error) {
 	}
 	r.stats.DeletedFiles = len(r.deleted)
 	r.idx.hasSynced.Store(true)
-	if r.idx.remote != nil && (r.changed || len(r.deleted) > 0) {
-		r.idx.remote.localChanged()
+	if remote := r.idx.remote.Load(); remote != nil && (r.changed || len(r.deleted) > 0) {
+		remote.localChanged()
 	}
 
 	r.idx.kickEmbeddings(ctx)
@@ -585,9 +590,9 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 	pathPrefix := normalizePathPrefix(req.PathPrefix)
 
 	var remoteWarn string
-	if idx.remote != nil {
-		hits, remoteErr := idx.remote.search(ctx, query, pathPrefix, limit)
-		notice := idx.remote.takeNotice()
+	if remote := idx.remote.Load(); remote != nil {
+		hits, remoteErr := remote.search(ctx, query, pathPrefix, limit)
+		notice := remote.takeNotice()
 		// The server does not replace a hit the caller may not read, so the
 		// local index, which can rank without those files, answers instead.
 		refused := req.Exclude != nil && slices.ContainsFunc(hits, func(h SearchHit) bool { return req.Exclude(h.RelPath) })
@@ -602,7 +607,7 @@ func (idx *Indexer) Search(ctx context.Context, req SearchRequest) (SearchRespon
 		if ctx.Err() != nil {
 			return SearchResponse{}, ctx.Err()
 		}
-		switch problem := idx.remote.uploadProblem(); {
+		switch problem := remote.uploadProblem(); {
 		case remoteErr == nil:
 		case !errors.Is(remoteErr, errRemoteCatchingUp):
 			remoteWarn = "remote code search unavailable (" + remoteErr.Error() + "); using local index"
@@ -1202,8 +1207,8 @@ func (idx *Indexer) Status(ctx context.Context) (IndexStatus, error) {
 			return IndexStatus{}, err
 		}
 	}
-	if idx.remote != nil {
-		st.RemoteUpload = idx.remote.uploadProblem()
+	if remote := idx.remote.Load(); remote != nil {
+		st.RemoteUpload = remote.uploadProblem()
 	}
 	return st, nil
 }

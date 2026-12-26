@@ -663,6 +663,41 @@ func TestInitialUploadRunsInTheBackgroundWhileSearchesStayLocal(t *testing.T) {
 	}
 }
 
+// After the address of the server was changed in a session no code goes to the
+// one from before, and the new one gets all of it.
+func TestCodeGoesToTheServerThatIsConnectedNow(t *testing.T) {
+	t.Parallel()
+	before, srvBefore := newStrictCodeServer(t)
+	_, srvNow := newStrictCodeServer(t)
+	repo := filepath.Join(t.TempDir(), "repo")
+	writeWorkers(t, repo, 3)
+	fx := newRemoteFixture(t, repo, srvBefore.URL, remoteFixtureOptions{})
+	fx.settle(t)
+	syncs, diffs := before.counts()
+
+	fx.idx.SetRemote(newTestRemote(srvNow.URL, "kode-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+	writeWorkers(t, repo, 4)
+	fx.settle(t)
+	if hits := remoteHits(fx.search(t, "Worker003")); len(hits) == 0 || hits[0].RelPath != "pkg/w003.go" {
+		t.Errorf("the new server does not find the new file: %+v", hits)
+	}
+	if s, d := before.counts(); s != syncs || d != diffs {
+		t.Errorf("the server from before was asked again: %d syncs, %d diffs", s-syncs, d-diffs)
+	}
+}
+
+func newTestRemote(url, repoKey string) *codeindex.RemoteSyncer {
+	return codeindex.NewRemoteSyncer(codeindex.RemoteOptions{
+		Remote: config.RemoteConfig{
+			Mode: "sync", URL: url, APIKey: config.NewSecret(testBearer),
+			SyncTimeout: config.Duration(3 * time.Second), SearchTimeout: config.Duration(3 * time.Second),
+		},
+		Client:  remotesync.NewClient(remotesync.ClientOptions{BaseURL: url, APIKey: config.NewSecret(testBearer)}),
+		RepoKey: func(context.Context, bool) (string, error) { return repoKey, nil },
+		Scrub:   memory.ScrubCode,
+	})
+}
+
 func TestDeltaOnlyAfterSyncAndRecoveryAfterServerWipe(t *testing.T) {
 	t.Parallel()
 	fake, srv := newStrictCodeServer(t)

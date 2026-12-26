@@ -696,7 +696,7 @@ func (r *Router) reloadRemote(in config.RemoteInput, prevMode, keyEnv string) ([
 	}
 	if prevMode != cfg.Remote.Mode {
 		if cfg.Remote.Mode == "sync" {
-			notes = append(notes, "memory graph sync is now active; remote code search starts on the next session")
+			notes = append(notes, "memory graph sync is now active")
 		} else {
 			notes = append(notes, "memory graph sync stopped; facts stay on this machine")
 		}
