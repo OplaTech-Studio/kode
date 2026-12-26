@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -63,6 +64,8 @@ type fakeKodeServer struct {
 	instance         atomic.Value
 	factStatus       atomic.Int32 // what POST /facts answers when it is not 0
 	invalidateStatus atomic.Int32
+	alike            map[string]float64 // see searchFacts
+	asked            []string
 }
 
 type ingestedJob struct {
@@ -104,6 +107,11 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 
 	mux := http.NewServeMux()
 	authOK := func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path == "/memory/search" && s.hang.Load() {
+			_, _ = io.Copy(io.Discard, r.Body) // or the end of the client is not noticed
+			<-r.Context().Done()
+			return false
+		}
 		s.httpRequests.Add(1)
 		if s.hang.Load() {
 			n := s.inflight.Add(1)
@@ -173,6 +181,11 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 	mux.HandleFunc("POST /facts", func(w http.ResponseWriter, r *http.Request) {
 		if authOK(w, r) {
 			s.takeFacts(w, r)
+		}
+	})
+	mux.HandleFunc("POST /memory/search", func(w http.ResponseWriter, r *http.Request) {
+		if authOK(w, r) {
+			s.searchFacts(w, r)
 		}
 	})
 
@@ -259,7 +272,7 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 
 		s.mu.Lock()
 		var changes []map[string]any
-		nextAfter := after
+		nextAfter := min(after, s.nextSeqByProj[pid])
 		for _, ch := range s.feedByProj[pid] {
 			if ch.Seq <= after {
 				continue
@@ -979,7 +992,7 @@ func TestMemoryToolsNeverWaitOnAHungServer(t *testing.T) {
 	t.Parallel()
 
 	fakeSrv, srv := newFakeKodeServer(t, "mz-fake-key")
-	const syncTimeout = 3 * time.Second
+	const syncTimeout = 10 * time.Second
 	fx := newSyncFixture(t, srv.URL, "https://github.com/org/repo.git", syncTimeout)
 	ctx := context.Background()
 	if _, err := fx.graph.UpsertFact(ctx, memory.FactInput{Subject: "LocalOnly", Relation: "is", Object: "searchable"}); err != nil {

@@ -60,7 +60,7 @@ func TestAutoRecallKeepsCurrentMatchingFactsAndScrubsSecrets(t *testing.T) {
 	if !strings.HasPrefix(out.Content, "Facts recalled automatically for this request; verify before relying on them.\nmemory_search: ") {
 		t.Fatalf("missing header or memory_search format:\n%s", out.Content)
 	}
-	for _, want := range []string{"-[uses_db]-> PostgreSQL", "-[requires_rule]-> decimal amounts", "[server, read-only]", "(valid_from 2026-12-01)"} {
+	for _, want := range []string{"-[uses_db]-> PostgreSQL", "-[requires_rule]-> decimal amounts", "[server]", "(valid_from 2026-12-01)"} {
 		if !strings.Contains(out.Content, want) {
 			t.Errorf("recall misses %q:\n%s", want, out.Content)
 		}

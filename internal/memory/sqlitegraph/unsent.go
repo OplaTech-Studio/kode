@@ -142,3 +142,44 @@ func (g *Graph) DropFactEpisodes(ctx context.Context, remoteRepoKey string) erro
 	}
 	return nil
 }
+
+// FactsByID returns the facts with ids, also those that have ended.
+func (g *Graph) FactsByID(ctx context.Context, ids []string) (map[string]memory.FactRecord, error) {
+	out := make(map[string]memory.FactRecord, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	db, err := g.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, subject, relation, object, detail, origin, valid_from, invalidated_at FROM mem_relations
+		WHERE id IN (`+makePlaceholders(len(ids))+`);`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query facts by id: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var f memory.FactRecord
+		var validFrom string
+		var ended sql.NullString
+		if err := rows.Scan(&f.ID, &f.Subject, &f.Relation, &f.Object, &f.Detail, &f.Origin, &validFrom, &ended); err != nil {
+			return nil, fmt.Errorf("scan fact: %w", err)
+		}
+		f.ValidFrom = memory.ParseStoredTime(validFrom)
+		if ended.Valid {
+			at := memory.ParseStoredTime(ended.String)
+			f.InvalidatedAt = &at
+		}
+		out[f.ID] = f
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate facts: %w", err)
+	}
+	return out, nil
+}

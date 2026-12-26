@@ -1,0 +1,144 @@
+package remotesync_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/memory"
+	"github.com/OplaTech-Studio/kode/internal/memory/remotesync"
+)
+
+// searchFacts is POST /memory/search of memory-zone: every fact that is current,
+// with the score that alike has for its object.
+func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ProjectID   string `json:"project_id"`
+		Query       string `json:"query"`
+		CurrentOnly bool   `json:"current_only"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.CurrentOnly {
+		http.Error(w, `{"detail":"bad request"}`, http.StatusUnprocessableEntity)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.asked = append(s.asked, req.Query)
+	type edge struct {
+		fakeEdge
+		Score *float64 `json:"score"`
+	}
+	var out []edge
+	for _, f := range s.factsByProj[req.ProjectID] {
+		if f.InvalidAt == nil {
+			e := edge{fakeEdge: f}
+			if score, ok := s.alike[f.Target]; ok {
+				e.Score = &score
+			}
+			out = append(out, e)
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "raw_edges": out})
+}
+
+func (f *syncFixture) means(t *testing.T, query string) []string {
+	t.Helper()
+	facts, err := f.syncer.SearchFacts(t.Context(), query, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, fact := range facts {
+		out = append(out, fact.Object)
+	}
+	return out
+}
+
+func TestOnlyFactsThatStandOutAnswerAQuestion(t *testing.T) {
+	t.Parallel()
+	// Scores of a real multilingual model for twelve facts and one question each.
+	related := map[string]float64{"Adyen": 0.51, "months": 0.38, "sessions": 0.35, "five": 0.30, "checksum": 0.29, "Chrome": 0.28, "libvips": 0.27}
+	unrelated := map[string]float64{"Adyen": 0.33, "months": 0.41, "sessions": 0.39, "five": 0.37, "checksum": 0.33, "Chrome": 0.32, "libvips": 0.30}
+	for name, tc := range map[string]struct {
+		alike map[string]float64
+		want  []string
+	}{
+		"one is about it":              {related, []string{"Adyen"}},
+		"none is about it":             {unrelated, nil},
+		"few facts, and one is":        {map[string]float64{"Adyen": 0.52, "months": 0.31}, []string{"Adyen"}},
+		"few facts, and none is":       {map[string]float64{"Adyen": 0.38, "months": 0.31}, nil},
+		"the server tells no likeness": {nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, url := newShopServer(t)
+			server.alike = tc.alike
+			fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+			for object := range related {
+				if _, scored := tc.alike[object]; scored || tc.alike == nil {
+					server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{UUID: "edge-" + object, Name: "IS", Source: "it", Target: object, Fact: "it is " + object})
+				}
+			}
+			// Nothing is mirrored yet, as at the first message on a new machine.
+			if got := fx.means(t, "khách hàng thanh toán bằng gì"); !slices.Equal(got, tc.want) {
+				t.Errorf("found %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAFactThatEndedHereIsNotFoundOnTheServer(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	server.alike = map[string]float64{"Stripe": 0.8, "Fargate": 0.7}
+	fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	stripe := fx.save(t, memory.FactInput{Subject: "checkout", Relation: "uses", Object: "Stripe"})
+	fx.save(t, memory.FactInput{Subject: "api", Relation: "runs_on", Object: "Fargate", Detail: "my own words"})
+	fx.sync(t)
+	if _, err := fx.graph.Invalidate(t.Context(), stripe, "moved"); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := fx.syncer.SearchFacts(t.Context(), "payments, key sk-abcdefghijklmnopqrstuv", 3)
+	if err != nil || len(facts) != 1 || facts[0].Object != "Fargate" || facts[0].Detail != "my own words" || facts[0].Origin != memory.OriginLocal {
+		t.Errorf("found %+v, %v", facts, err)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if len(server.asked) != 1 || strings.Contains(server.asked[0], "sk-abc") {
+		t.Errorf("the server was asked %q", server.asked)
+	}
+}
+
+// A backup from before is shorter than what was read of the server.
+func TestARestoredBackupIsReadAnew(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	project := remotesync.ProjectIDForKey(shopKey)
+	server.putServerFact(project, fakeEdge{UUID: "edge-1", Name: "IS", Source: "api", Target: "old"})
+	fx.save(t, memory.FactInput{Subject: "api", Relation: "runs_on", Object: "Fargate"})
+	fx.sync(t)
+	fx.sync(t)
+
+	server.mu.Lock()
+	clear(server.factsByProj)
+	clear(server.feedByProj)
+	clear(server.nextSeqByProj)
+	server.mu.Unlock()
+	server.putServerFact(project, fakeEdge{UUID: "edge-2", Name: "IS", Source: "api", Target: "restored"})
+	if err := fx.syncer.Sync(t.Context()); err == nil {
+		t.Fatal("nothing was noticed")
+	}
+	fx.sync(t)
+	if got := fx.recalls(t, "api"); !slices.Equal(got, []string{"Fargate", "restored"}) {
+		t.Errorf("recalls %v", got)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if len(server.factsByProj[project]) != 2 {
+		t.Errorf("the server did not get the fact of this machine again: %v", server.factsByProj[project])
+	}
+}

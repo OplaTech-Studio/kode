@@ -21,23 +21,25 @@ const (
 )
 
 // recall answers the memory_search the agent loop runs by itself on the
-// first message of a session. It reads the local graph only (server facts
-// already mirrored there included), never asks the user anything, keeps the
-// facts that share a word with the query, and scrubs credentials, because
-// the model did not ask for this text.
+// first message of a session. It reads the local graph (server facts already
+// mirrored there included) and what the memory server finds by meaning, never
+// asks the user anything, keeps of the first the facts that share a word with the
+// query, and scrubs credentials, because the model did not ask for this text.
 func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.MemoryRecall) (tools.CallOutput, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return tools.CallOutput{Content: "memory_search: empty recall query", IsError: true}, nil
 	}
+	alike := t.byMeaning(ctx, query)
 	facts, err := t.opts.Engine.Search(ctx, query, maxToolSearchLimit)
+	named := alike()
 	if err != nil {
 		if ctx.Err() != nil {
 			return tools.CallOutput{}, ctx.Err()
 		}
 		return formatToolFailure("memory_search", err), nil
 	}
-	facts = relevantFacts(query, facts, recallLimit)
+	facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit))
 	for i := range facts {
 		// Scrubbed before the clip, which can cut a credential below the
 		// length its pattern needs.

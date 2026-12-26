@@ -382,6 +382,9 @@ type fakeRemote struct {
 	confirmErr error
 	lastErr    error
 	kicks      int
+	alike      []memory.FactRecord // what SearchFacts finds
+	searchErr  error
+	silent     bool // it does not answer SearchFacts in time
 }
 
 func (f *fakeRemote) Confirm(context.Context) error { return f.confirmErr }
@@ -393,6 +396,14 @@ func (f *fakeRemote) Kick() {
 }
 
 func (f *fakeRemote) LastError() error { return f.lastErr }
+
+func (f *fakeRemote) SearchFacts(ctx context.Context, _ string, _ int) ([]memory.FactRecord, error) {
+	if f.silent {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return f.alike, f.searchErr
+}
 
 type memoryToolsFixture struct {
 	ws       config.WorkspacePaths
@@ -659,7 +670,7 @@ func TestMemorySearchShowsServerFactsAsSingleFencedLines(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("want one line per fact, got %d:\n%s", len(entries), out.Content)
 	}
-	if !strings.HasPrefix(entries[0], "[server, read-only] 1. id=srv-1") || !strings.HasPrefix(entries[1], "[local] 2. id=loc-1") {
+	if !strings.HasPrefix(entries[0], "[server] 1. id=srv-1") || !strings.HasPrefix(entries[1], "[local] 2. id=loc-1") {
 		t.Fatalf("each entry must start with its origin label:\n%s", out.Content)
 	}
 }

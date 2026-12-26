@@ -1,0 +1,102 @@
+package remotesync
+
+import (
+	"cmp"
+	"context"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/OplaTech-Studio/kode/internal/memory"
+)
+
+const (
+	// searchedFacts is how many facts are compared with each other for a question.
+	searchedFacts = 20
+	// standsOut is how much more alike than the middle one of them a fact has to
+	// be. A search by meaning always finds something, and how alike unrelated texts
+	// are differs from one embedding model to the next, so the others are the
+	// measure; with fewer than comparable of them, enoughAlike is.
+	standsOut   = 0.10
+	comparable  = 6
+	enoughAlike = 0.45
+)
+
+type scoredFact struct {
+	wireEdgeDTO
+	Score *float64 `json:"score"`
+}
+
+// searchFacts asks for the current facts nearest in meaning (POST /memory/search).
+func (c *Client) searchFacts(ctx context.Context, projectID, query string) ([]scoredFact, error) {
+	var wire struct {
+		Facts []scoredFact `json:"raw_edges"`
+	}
+	err := c.DoJSON(ctx, http.MethodPost, "/memory/search", map[string]any{
+		"project_id": projectID, "query": query, "limit": searchedFacts, "current_only": true,
+	}, &wire)
+	return wire.Facts, err
+}
+
+// SearchFacts returns up to limit current facts that mean what query asks for,
+// the best first, also in another language and in other words. It asks nobody
+// about trust, and has nothing from a server that does not say how alike they are.
+// After a failure it leaves the server alone until a sync works again: a search
+// waits for it.
+func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int) ([]memory.FactRecord, error) {
+	query = memory.ScrubSecrets(strings.TrimSpace(query))
+	if !s.Enabled() || query == "" || s.searchFailed.Load() {
+		return nil, nil
+	}
+	key, err := s.keys.Key(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.trust(ctx, key, false); err != nil {
+		return nil, err
+	}
+	found, err := s.client.searchFacts(ctx, ProjectIDForKey(key), query)
+	if err != nil {
+		s.searchFailed.Store(true)
+		return nil, err
+	}
+	found = outstanding(found)
+	ids := make([]string, len(found))
+	for i, f := range found {
+		ids[i] = f.UUID
+	}
+	known, err := s.store.FactsByID(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	var out []memory.FactRecord
+	for _, f := range found {
+		fact, here := known[f.UUID]
+		if !here {
+			sf, ok := f.toServerFact()
+			if !ok {
+				continue
+			}
+			fact = memory.FactRecord{
+				ID: sf.UUID, Subject: sf.Source, Relation: sf.Relation, Object: sf.Target,
+				Detail: sf.Fact, Origin: memory.OriginServer, ValidFrom: sf.ValidAt,
+			}
+		}
+		// One that ended here is on its way to the server.
+		if fact.InvalidatedAt == nil && len(out) < limit {
+			out = append(out, fact)
+		}
+	}
+	return out, nil
+}
+
+// outstanding keeps the facts that are about the question, the best first.
+func outstanding(found []scoredFact) []scoredFact {
+	found = slices.DeleteFunc(found, func(f scoredFact) bool { return f.Score == nil })
+	slices.SortStableFunc(found, func(a, b scoredFact) int { return cmp.Compare(*b.Score, *a.Score) })
+	least := enoughAlike
+	if len(found) >= comparable {
+		least = *found[len(found)/2].Score + standsOut
+	}
+	return slices.DeleteFunc(found, func(f scoredFact) bool { return *f.Score < least })
+}

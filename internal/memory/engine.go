@@ -204,6 +204,9 @@ type MirrorStore interface {
 	CountOutboxForOtherKeys(ctx context.Context, remoteRepoKey string) (int, error)
 	// DropOutboxForOtherKeys deletes pending rows bound to a key other than remoteRepoKey.
 	DropOutboxForOtherKeys(ctx context.Context, remoteRepoKey string) error
+	// FactsByID returns those of the facts with ids that are known here, also when
+	// they have ended.
+	FactsByID(ctx context.Context, ids []string) (map[string]FactRecord, error)
 	LoadCursor(ctx context.Context, remoteRepoKey string) (SyncCursor, bool, error)
 	ApplySnapshotPage(ctx context.Context, cursor SyncCursor, facts []ServerFact) error
 	ApplyFeedBatch(ctx context.Context, cursor SyncCursor, changes []FeedChange) error

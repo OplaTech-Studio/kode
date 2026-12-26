@@ -31,6 +31,9 @@ type RemoteSync interface {
 	Kick()
 	// LastError reports the last background sync failure (nil after success).
 	LastError() error
+	// SearchFacts asks the server for up to limit current facts that mean what
+	// query asks for, the best first.
+	SearchFacts(ctx context.Context, query string, limit int) ([]FactRecord, error)
 }
 
 // ProviderOptions configures kode's memory_search and memory_upsert tools.
@@ -120,7 +123,8 @@ func (t *memorySearchTool) Risk(raw json.RawMessage) (tools.RiskLevel, string) {
 	return tools.RiskReadOnly, "memory_search: " + q
 }
 
-// Execute reads the local SQLite graph only; it never waits for a sync.
+// Execute reads the local SQLite graph, and asks the memory server what means the
+// same in other words; it never waits for a sync.
 func (t *memorySearchTool) Execute(ctx context.Context, raw json.RawMessage) (tools.CallOutput, error) {
 	if err := ctx.Err(); err != nil {
 		return tools.CallOutput{}, err
@@ -151,7 +155,9 @@ func (t *memorySearchTool) Execute(ctx context.Context, raw json.RawMessage) (to
 	}
 	limit = min(limit, maxToolSearchLimit)
 
+	alike := t.byMeaning(ctx, args.Query)
 	facts, err := t.opts.Engine.Search(ctx, args.Query, limit)
+	facts = mergeFacts(limit, alike(), facts)
 	if err != nil {
 		if ctx.Err() != nil {
 			return tools.CallOutput{}, ctx.Err()
@@ -183,7 +189,7 @@ type memoryUpsertTool struct {
 func (t *memoryUpsertTool) Spec() llm.ToolSpec {
 	return llm.ToolSpec{
 		Name:        "memory_upsert",
-		Description: "Record a durable architectural fact or user preference in kode's memory, its only persistent memory across sessions: never write memory files to disk or look for ~/.claude memory dirs. Optionally supersede an outdated local fact ID or pin a concise rule to MEMORY.md for future sessions.",
+		Description: "Record a durable architectural fact or user preference in kode's memory, its only persistent memory across sessions: never write memory files to disk or look for ~/.claude memory dirs. Optionally supersede an outdated fact ID or pin a concise rule to MEMORY.md for future sessions.",
 		Parameters: json.RawMessage(`{
   "type": "object",
   "properties": {
@@ -516,7 +522,7 @@ func formatMemorySearchOutput(query string, facts []FactRecord, syncNote string)
 	for i, f := range facts {
 		origin := "[local]"
 		if f.Origin == OriginServer {
-			origin = "[server, read-only]"
+			origin = "[server]"
 		}
 		_, _ = fmt.Fprintf(&b, "\n%s %d. id=%s %s -[%s]-> %s",
 			origin, i+1, oneLineField(f.ID), oneLineField(f.Subject), oneLineField(f.Relation), oneLineField(f.Object))

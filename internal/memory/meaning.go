@@ -1,0 +1,57 @@
+package memory
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/crash"
+)
+
+const (
+	// meaningLimit is how many facts a search takes from the memory server, whose
+	// best ones are the ones that count.
+	meaningLimit = 3
+	// meaningWait is how long a search waits for them.
+	meaningWait = 1500 * time.Millisecond
+)
+
+// byMeaning asks the memory server which facts mean what query asks for, in other
+// words or another language, while the caller searches here. The func waits for
+// the answer: none without a server, and none when it is late or away.
+func (t *memorySearchTool) byMeaning(ctx context.Context, query string) func() []FactRecord {
+	rs := t.opts.remoteSync()
+	if rs == nil || strings.TrimSpace(query) == "" {
+		return func() []FactRecord { return nil }
+	}
+	ctx, cancel := context.WithTimeout(ctx, meaningWait)
+	found := make(chan []FactRecord, 1)
+	go func() {
+		defer crash.Recover()
+		defer cancel()
+		facts, err := rs.SearchFacts(ctx, query, meaningLimit)
+		if err != nil {
+			facts = nil // the search here has its own result
+		}
+		found <- facts
+	}()
+	return func() []FactRecord { return <-found }
+}
+
+// mergeFacts joins lists in order up to limit, each fact once: one that a server
+// has read out of a sentence says the same as the one it was made from.
+func mergeFacts(limit int, lists ...[]FactRecord) []FactRecord {
+	seen := map[string]bool{}
+	var out []FactRecord
+	for _, facts := range lists {
+		for _, f := range facts {
+			said := strings.ToLower(strings.NewReplacer("_", " ").Replace(f.Subject + "\x00" + f.Relation + "\x00" + f.Object))
+			if len(out) == limit || seen[f.ID] || seen[said] {
+				continue
+			}
+			seen[f.ID], seen[said] = true, true
+			out = append(out, f)
+		}
+	}
+	return out
+}

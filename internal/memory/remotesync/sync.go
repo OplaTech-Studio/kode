@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -441,6 +442,8 @@ type Syncer struct {
 	server            ServerInfo
 	resent            bool // this session has sent again what the server failed at
 
+	searchFailed atomic.Bool // see SearchFacts
+
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
 	wg       sync.WaitGroup
@@ -632,6 +635,7 @@ func (s *Syncer) run() {
 func (s *Syncer) recordLocked(err error) bool {
 	s.lastRun = s.now()
 	if err == nil {
+		s.searchFailed.Store(false)
 		s.failures, s.nextAttempt, s.lastErr = 0, time.Time{}, nil
 		return false
 	}
@@ -1032,6 +1036,10 @@ func (s *Syncer) pullLocked(ctx context.Context, projectID string, cursor memory
 		if feed.Instance != "" && cursor.Instance != "" && feed.Instance != cursor.Instance {
 			s.ensuredProjectKey = "" // the next run starts anew there
 			return errNewDatabase
+		}
+		if feed.Instance != "" && feed.NextAfter < cursor.AfterSeq {
+			// A backup from before: read all of it again, and send what it lacks.
+			return errors.Join(errNewDatabase, s.store.PurgeServerFacts(ctx))
 		}
 		if len(feed.Changes) == 0 && feed.NextAfter <= cursor.AfterSeq {
 			return nil
