@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/llm"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -109,8 +110,8 @@ func decodeStrictArgs[T any](raw json.RawMessage, toolName string) (T, *tools.Ca
 func compactLabelTarget(s string, maxLen int) string {
 	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
 	s = ui.TermSafe(s)
-	if len(s) > maxLen {
-		return s[:maxLen] + "..."
+	if cut := textutil.TruncateUTF8(s, maxLen); cut != s {
+		return cut + "..."
 	}
 	return s
 }

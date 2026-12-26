@@ -1106,8 +1106,8 @@ func runHookProcess(
 		if errText == "" {
 			errText = strings.TrimSpace(string(res.Stdout))
 		}
-		if len(errText) > 300 {
-			errText = errText[:300] + "..."
+		if cut := textutil.TruncateUTF8(errText, 300); cut != errText {
+			errText = cut + "..."
 		}
 		if errText != "" {
 			return label, fmt.Sprintf("hook %s exited with code %d: %s", label, res.ExitCode, ui.TermSafe(errText))
