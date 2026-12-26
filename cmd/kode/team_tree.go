@@ -62,8 +62,13 @@ type treePlace struct {
 
 // openTeamTree makes the result worktree at the last commit of the checkout, or
 // opens the one that file tells of.
-func (a *app) openTeamTree(ctx context.Context, name, file string) (*teamTree, error) {
+func (a *app) openTeamTree(ctx context.Context, name, file string) (_ *teamTree, err error) {
 	t := &teamTree{app: a, name: name, dir: filepath.Dir(file), file: file, record: treeRecord{Places: map[string]treePlace{}}, locks: map[string]func(){}}
+	defer func() {
+		if err != nil {
+			t.Suspend() // or the next try finds the worktree in use
+		}
+	}()
 	record, err := readTreeRecord(file)
 	switch {
 	case err == nil:
@@ -72,7 +77,6 @@ func (a *app) openTeamTree(ctx context.Context, name, file string) (*teamTree, e
 			return nil, fmt.Errorf("the worktree with the team's result: %w", err)
 		}
 		if err := t.takeBack(ctx); err != nil {
-			t.Suspend()
 			return nil, fmt.Errorf("the worktree with the team's result: %w", err)
 		}
 	case !errors.Is(err, os.ErrNotExist):
@@ -792,17 +796,26 @@ func (t *teamTree) removeLocked(ctx context.Context, agentName string) error {
 	return t.save()
 }
 
+// removeWorktreeFiles removes the directory of a worktree. It may be gone, and
+// the one with all worktrees too.
+func removeWorktreeFiles(dir string) error {
+	root, err := os.OpenRoot(filepath.Dir(dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return root.RemoveAll(filepath.Base(dir))
+}
+
 // clear removes a worktree in whatever state it is, and its branch. Git gives up
 // half way at a directory that a command made read-only, and then does not know
 // the rest for a worktree. So the files go first, and what git has of it after.
 func (t *teamTree) clear(ctx context.Context, p treePlace) error {
 	mErr := t.openModes(p.Dir)
-	root, err := os.OpenRoot(filepath.Dir(p.Dir))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	if err := root.RemoveAll(filepath.Base(p.Dir)); err != nil {
+	if err := removeWorktreeFiles(p.Dir); err != nil {
 		return fmt.Errorf("remove worktree %s: %w", p.Dir, errors.Join(err, mErr))
 	}
 	_ = os.Remove(t.ownIndex(p.Dir))
@@ -815,7 +828,7 @@ func (t *teamTree) clear(ctx context.Context, p treePlace) error {
 	if _, err := t.app.runGit(ctx, gitRevParse, "--verify", "--quiet", gitRefPrefix+p.Branch); err != nil {
 		return ctx.Err() // it is gone as well
 	}
-	_, err = t.app.runGit(ctx, "branch", "-D", p.Branch)
+	_, err := t.app.runGit(ctx, "branch", "-D", p.Branch)
 	return err
 }
 
