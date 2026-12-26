@@ -67,12 +67,12 @@ func TestTheScreenSaysThatAQueuedMessageIsEdited(t *testing.T) {
 		keys, want, not string
 	}{
 		{"one\r", editQueuedHint, editing},
-		{up, "enter puts it back · esc cancels", editQueuedHint},
+		{up, "enter sends it at the next step · esc cancels", editQueuedHint},
 		{"\x15", "enter drops the queued message · esc keeps it", editQueuedHint},
-		{"new", "enter puts it back", "drops"},
+		{"new", "enter sends it at the next step", "drops"},
 		{"\x15?" + esc, "enter drops the queued message", "shift+tab"}, // esc closed the key list, not the edit
-		{" ", "enter drops the queued message", "puts it back"},
-		{esc + "\x18" + up, "enter sends it at the next step", "puts it back"},
+		{" ", "enter drops the queued message", "sends it"},
+		{esc + up, "enter sends it at the next step", "puts it back"},
 		{"\x01/", "enter puts it back", "next step"}, // a command cannot go into a running turn
 		{"\x7f", "enter sends it at the next step", "puts it back"},
 		{up, "queued: one · sending at the next step", editing}, // nothing older, and no history
@@ -153,8 +153,8 @@ func TestSendNowMarkEndsWithTheTurn(t *testing.T) {
 	wantLine(t, r.readLine(), "two")
 	r.typeKeys(t, "!\r")
 	r.waitScreen(t, "the message back in the queue", shows("queued: one!"))
-	if sent := r.ed.TakeSendNow(); len(sent) != 0 {
-		t.Errorf("%+v went into a turn it was not marked for", sent)
+	if sent := r.ed.TakeSendNow(); len(sent) != 1 || sent[0].Text != "one!" {
+		t.Errorf("the next turn takes %+v at its next step, want the message put back", sent)
 	}
 }
 
@@ -195,11 +195,11 @@ func TestSendNowMarksInTheQueueEndWithTheTurn(t *testing.T) {
 	t.Parallel()
 
 	r := newFullscreenRig(t, 80, 16)
-	r.typeKeys(t, "one\rtwo\r\x18\x18")
+	r.typeKeys(t, "/one\rtwo\r/three\rfour\r\x18\x18")
 	r.settle(t)
-	wantLine(t, r.readLine(), "one")
-	if sent := r.ed.TakeSendNow(); len(sent) != 0 {
-		t.Errorf("%+v went into a turn it was not marked for", sent)
+	wantLine(t, r.readLine(), "/one")
+	if sent := r.ed.TakeSendNow(); len(sent) != 1 || sent[0].Text != "two" {
+		t.Errorf("%+v went into the turn of /one, want what waited for that and nothing behind /three", sent)
 	}
 }
 

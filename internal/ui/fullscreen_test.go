@@ -494,44 +494,51 @@ func TestLongErrorsAndNoticesWrapWithAHangingIndent(t *testing.T) {
 	}
 }
 
-func TestQueuedMessageCanBeSentIntoTheRunningTurn(t *testing.T) {
+// A plain message goes into the running turn at its next step. A command waits
+// for the end of the turn, and what was sent after it too unless the user says
+// otherwise.
+func TestQueuedMessagesGoIntoTheRunningTurn(t *testing.T) {
 	t.Parallel()
 
-	r := newFullscreenRig(t, 70, 16)
+	r := newFullscreenRig(t, 70, 18)
 	writeLines(r.scr, 1, 3)
 	r.waitScreen(t, "the box", shows("────"))
-	r.typeKeys(t, "fix the test too\r")
-	r.typeKeys(t, "/help\r")
-	r.typeKeys(t, "and the docs\r")
-	got := r.waitScreen(t, "three queued rows", shows("queued: and the docs"))
-	text := strings.Join(got, "\n")
-	if !strings.Contains(text, "queued: fix the test too · ctrl+x send now") || !strings.Contains(text, "queued: and the docs · ctrl+x send now") {
-		t.Fatalf("queued rows lack their send-now action:\n%s", text)
+	for _, line := range []string{"fix the test too", "/help", "and the docs", "and the changelog"} {
+		r.typeKeys(t, line+"\r")
 	}
-	if row := got[slices.IndexFunc(got, func(s string) bool { return strings.Contains(s, "queued: /help") })]; strings.Contains(row, "send now") {
-		t.Errorf("a queued command cannot go into a turn, yet offers send now: %q", row)
+	got := r.waitScreen(t, "four queued rows", shows("queued: and the changelog"))
+	text := strings.Join(got, "\n")
+	for _, want := range []string{"queued: fix the test too · " + sendingNowNote, "queued: and the docs · " + sendNowAction, "queued: and the changelog · " + sendNowAction} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("no row %q:\n%s", want, text)
+		}
+	}
+	if row := got[slices.IndexFunc(got, func(s string) bool { return strings.Contains(s, "queued: /help") })]; strings.Contains(row, "send") {
+		t.Errorf("a queued command cannot go into a turn, yet its row says %q", row)
+	}
+	if sent := r.ed.TakeSendNow(); len(sent) != 1 || sent[0].Text != "fix the test too" {
+		t.Fatalf("taken = %+v, want the message before the command only", sent)
 	}
 
-	// ctrl+x marks the oldest; a click on the last row's action marks it,
-	// skipping the command between them.
+	// ctrl+x sends the oldest that waits; a click on a row's action sends that.
 	r.typeKeys(t, "\x18")
-	r.waitScreen(t, "the first marked", shows("queued: fix the test too · sending at the next step"))
+	r.waitScreen(t, "the first marked", shows("queued: and the docs · "+sendingNowNote))
 	got = frame(r.scr, r.buf)
-	y := slices.IndexFunc(got, func(s string) bool { return strings.Contains(s, "queued: and the docs · ctrl+x send now") })
+	y := slices.IndexFunc(got, func(s string) bool { return strings.Contains(s, "queued: and the changelog · "+sendNowAction) })
 	if y < 0 {
 		t.Fatalf("last queued row not found:\n%s", strings.Join(got, "\n"))
 	}
 	x := uniseg.StringWidth(got[y][:strings.Index(got[y], "ctrl+x")]) + 3
 	r.typeKeys(t, "\x1b[<0;"+strconv.Itoa(x)+";"+strconv.Itoa(y+1)+"M\x1b[<0;"+strconv.Itoa(x)+";"+strconv.Itoa(y+1)+"m")
-	r.waitScreen(t, "the click to mark the last", shows("queued: and the docs · sending at the next step"))
+	r.waitScreen(t, "the click to mark the last", shows("queued: and the changelog · "+sendingNowNote))
 
 	// The turn takes both, oldest first; the command stays queued.
 	sent := r.ed.TakeSendNow()
-	if len(sent) != 2 || sent[0].Text != "fix the test too" || sent[1].Text != "and the docs" {
+	if len(sent) != 2 || sent[0].Text != "and the docs" || sent[1].Text != "and the changelog" {
 		t.Fatalf("taken = %+v, want the two marked messages in order", sent)
 	}
-	got = r.waitScreen(t, "the taken rows gone", func(rows []string) bool { return !shows("fix the test too")(rows) })
-	if text := strings.Join(got, "\n"); !strings.Contains(text, "queued: /help") || strings.Contains(text, "and the docs") {
+	got = r.waitScreen(t, "the taken rows gone", func(rows []string) bool { return !shows("and the docs")(rows) })
+	if text := strings.Join(got, "\n"); !strings.Contains(text, "queued: /help") || strings.Contains(text, "changelog") {
 		t.Errorf("after the take:\n%s", text)
 	}
 	if again := r.ed.TakeSendNow(); len(again) != 0 {
@@ -545,7 +552,7 @@ func TestQueuedMessageCanBeSentIntoTheRunningTurn(t *testing.T) {
 		last = r.ed.history[n-1].text
 	}
 	r.ed.mu.Unlock()
-	if last != "and the docs" {
+	if last != "and the changelog" {
 		t.Errorf("history ends with %q, want the message sent into the turn", last)
 	}
 }
@@ -581,7 +588,7 @@ func TestQueuedMessageCanBeEditedBeforeItIsSent(t *testing.T) {
 		{"enter in the emptied box ends the edit", []string{"one", "two", "three"}, ctrlX + up + up + up + ctrlU + "\rnew\r", []string{"two", "three", "new"}, ""},
 		{"after a drop the newest comes first", []string{"one", "two", "three"}, up + up + ctrlU + "\r" + up, []string{"one"}, "three"},
 		{"esc undoes the edit", []string{"one", "two"}, up + up + "!" + esc, []string{"one", "two"}, ""},
-		{"esc keeps the mark and the place", []string{"one", "two"}, ctrlX + up + up + ctrlU + "other" + esc, []string{"one · " + sendingNowNote, "two"}, ""},
+		{"esc keeps the mark and the place", []string{"one", "two"}, ctrlX + up + up + ctrlU + "other" + esc, []string{"one", "two"}, ""},
 		{"esc undoes the edit of a command line", []string{"!ls"}, up + " -l" + esc, []string{"! ls"}, ""},
 		{"esc closes the menu first", []string{"one"}, up + ctrlU + "/he" + esc, nil, "/he"},
 		{"a search leaves the message in the queue", []string{"one", "two"}, up + "!" + ctrlR + "before\r", []string{"one", "two!"}, "sent before"},
@@ -590,7 +597,7 @@ func TestQueuedMessageCanBeEditedBeforeItIsSent(t *testing.T) {
 		{"a draft is not replaced", []string{"one"}, "draft" + up, []string{"one"}, "sent before"},
 		{"a command comes back without its menu", []string{"one", "/help"}, up + up, []string{"/help"}, "one"},
 		{"bash mode comes back", []string{"!ls"}, up + " -l\r", []string{"! ls -l"}, ""},
-		{"a message marked send now stays marked", []string{"one"}, ctrlX + up + "!\r", []string{"one! · " + sendingNowNote}, ""},
+		{"a message marked send now stays marked", []string{"one"}, ctrlX + up + "!\r", []string{"one!"}, ""},
 		{"a command is never sent into the turn", []string{"help"}, ctrlX + up + "\x01/\r", []string{"/help"}, ""},
 	}
 	for _, tt := range tests {
@@ -618,7 +625,8 @@ func TestQueuedMessageCanBeEditedBeforeItIsSent(t *testing.T) {
 				box := "no box"
 				for _, row := range rows {
 					if text, ok := strings.CutPrefix(row, "  queued: "); ok {
-						queued = append(queued, strings.TrimSuffix(strings.TrimRight(text, " "), " · "+sendNowAction))
+						text = strings.TrimSuffix(strings.TrimRight(text, " "), " · "+sendNowAction)
+						queued = append(queued, strings.TrimSuffix(text, " · "+sendingNowNote))
 					} else if text, ok := strings.CutPrefix(row, ">"); ok {
 						box = strings.TrimSpace(text)
 					}

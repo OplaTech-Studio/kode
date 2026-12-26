@@ -18,9 +18,8 @@ type queuedLine struct {
 	pastes map[string]string
 	images []attachedImage
 	eof    bool
-	// now marks a message the user chose to send into the running turn; it
-	// goes at the turn's next step (TakeSendNow), or as the next message
-	// when the turn ends first.
+	// now marks a message that the user chose to send into the running turn
+	// although something before it waits, see goesLocked.
 	now bool
 	// seq numbers the messages in the order they were first sent, from 1,
 	// and the queue is sorted by it.
@@ -34,8 +33,17 @@ func (q queuedLine) sendable() bool {
 	return !q.eof && !q.bash && len(q.images) == 0 && text != "" && !strings.HasPrefix(text, "/")
 }
 
-// sendNowAction is the queued row's action; sendingNowNote replaces it once
-// chosen.
+// goesLocked reports whether q goes to the model at the next step of the running
+// turn. A plain message does, unless something that was sent before it has to
+// wait for the end of the turn; if the turn ends first, it is the next message.
+func (e *Editor) goesLocked(q queuedLine) bool {
+	return q.now || q.sendable() && !slices.ContainsFunc(e.queue, func(o queuedLine) bool {
+		return !o.sendable() && (q.seq == 0 || o.seq < q.seq)
+	})
+}
+
+// sendNowAction is the action on the row of a message that waits;
+// sendingNowNote is on that of one that goes.
 const (
 	sendNowAction  = "ctrl+x send now"
 	sendingNowNote = "sending at the next step"
@@ -52,23 +60,22 @@ type queueHit struct{ row, c0, c1, index int }
 // showed it, Text with its pastes expanded, as the model gets it.
 type SentNow struct{ Shown, Text string }
 
-// TakeSendNow removes the queued messages the user chose to send now and
-// returns them, oldest first. The agent loop calls it between steps; a
-// message it never takes stays queued and goes as the next message.
+// TakeSendNow removes the queued messages that go into the running turn and
+// returns them, oldest first. The agent loop calls it between steps; a message
+// it never takes stays queued and goes as the next message.
 func (e *Editor) TakeSendNow() []SentNow {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var out []SentNow
-	kept := e.queue[:0]
+	var kept []queuedLine
 	for _, q := range e.queue {
-		if !q.now {
+		if !e.goesLocked(q) {
 			kept = append(kept, q)
 			continue
 		}
 		out = append(out, SentNow{Shown: q.text, Text: expandPastes(q.text, q.pastes)})
 		e.recordHistoryLocked(q.text, false, q.pastes)
 	}
-	clear(e.queue[len(kept):])
 	e.queue = kept
 	if st := e.active; len(out) > 0 && st != nil && st.background && !st.done {
 		st.redrawLocked(true)
@@ -77,11 +84,11 @@ func (e *Editor) TakeSendNow() []SentNow {
 }
 
 // markSendNowLocked marks the queued message at index to be sent into the
-// running turn, or with index < 0 the oldest one not marked yet, and
-// reports whether it marked one.
+// running turn, or with index < 0 the oldest one that waits, and reports
+// whether it marked one.
 func (e *Editor) markSendNowLocked(index int) bool {
 	for i := range e.queue {
-		if (index < 0 || i == index) && !e.queue[i].now && e.queue[i].sendable() {
+		if (index < 0 || i == index) && e.queue[i].sendable() && !e.goesLocked(e.queue[i]) {
 			e.queue[i].now = true
 			return true
 		}
@@ -166,8 +173,8 @@ func (s *editSession) messageLocked() queuedLine {
 	return q
 }
 
-// queueLocked keeps the box's message for when the turn is over and empties
-// the box for the next one. A queued message that was edited down to nothing
+// queueLocked queues the box's message, see goesLocked, and empties the box for
+// the next one. A queued message that was edited down to nothing
 // goes back as it was: only Enter drops it (endEditLocked).
 func (s *editSession) queueLocked() {
 	switch {
@@ -301,7 +308,7 @@ func (s *editSession) hintText(mode string) string {
 		return s.notice
 	case s.taken.seq != 0 && s.blankLocked():
 		return "enter drops the queued message · esc keeps it"
-	case s.messageLocked().now:
+	case s.taken.seq != 0 && s.editor.goesLocked(s.messageLocked()):
 		return "editing a queued message · enter sends it at the next step · esc cancels"
 	case s.taken.seq != 0:
 		return "editing a queued message · enter puts it back · esc cancels"
@@ -315,7 +322,7 @@ func (s *editSession) hintText(mode string) string {
 
 // writeQueueLocked draws the queued messages under the box, whose last frame
 // row is row, and returns the frame's last row now: each message on its own
-// row, a plain one with its send-now action at the end.
+// row, a plain one with when it goes, or the action to send it now, at the end.
 func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int {
 	s.queueHits = s.queueHits[:0]
 	if !s.background {
@@ -331,7 +338,7 @@ func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int 
 		}
 		action := ""
 		switch {
-		case q.now:
+		case s.editor.goesLocked(q):
 			action = sendingNowNote
 		case q.sendable():
 			action = sendNowAction
@@ -344,7 +351,7 @@ func (s *editSession) writeQueueLocked(frame *bytes.Buffer, row, width int) int 
 		aw := uniseg.StringWidth(action)
 		head := ellipsize("  queued: "+oneLine(text), max(12, width-aw-3)) + " · "
 		frame.WriteString("\r\n" + s.editor.styles.Dim(head))
-		if q.now {
+		if action == sendingNowNote {
 			frame.WriteString(s.editor.styles.Dim(action))
 			continue
 		}
