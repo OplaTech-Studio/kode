@@ -227,95 +227,159 @@ func parseSQLDDLHeader(stmtText string) (kind string, name string) {
 // extractSQLStatements splits SQL text on statement-terminating semicolons outside
 // string literals and comments, extracting DDL declarations with exact line spans.
 func extractSQLStatements(lines []string) []SymbolOutline {
-	var out []SymbolOutline
-	inSingle := false
-	inDouble := false
-	inBlockComment := false
-	stmtStartLine := 0
-	var stmtBuf strings.Builder
-
-	flushStmt := func(endLine int) {
-		raw := strings.TrimSpace(stmtBuf.String())
-		stmtBuf.Reset()
-		start := stmtStartLine
-		stmtStartLine = 0
-		if raw == "" || start <= 0 {
-			return
-		}
-		kind, name := parseSQLDDLHeader(raw)
-		if name == "" {
-			return
-		}
-		firstLine := raw
-		if nl := strings.IndexByte(firstLine, '\n'); nl >= 0 {
-			firstLine = firstLine[:nl]
-		}
-		out = append(out, SymbolOutline{
-			Name:      name,
-			Kind:      kind,
-			Signature: cleanOneLineSignature(strings.TrimSuffix(strings.TrimSpace(firstLine), "(")),
-			StartLine: start,
-			EndLine:   max(start, endLine),
-			TopLevel:  true,
-		})
-	}
-
+	var s sqlScanner
 	for idx, line := range lines {
 		lineNo := idx + 1
-		if stmtStartLine == 0 && strings.TrimSpace(line) != "" && !strings.HasPrefix(strings.TrimSpace(line), "--") {
-			stmtStartLine = lineNo
+		if s.stmtStartLine == 0 && strings.TrimSpace(line) != "" && !strings.HasPrefix(strings.TrimSpace(line), "--") {
+			s.stmtStartLine = lineNo
 		}
+		s.scanLine(line, lineNo)
+	}
+	if s.stmtStartLine > 0 {
+		s.flush(len(lines))
+	}
+	return s.out
+}
 
-		for i := 0; i < len(line); i++ {
-			ch := line[i]
-			next := byte(0)
-			if i+1 < len(line) {
-				next = line[i+1]
-			}
-			if inBlockComment {
-				if ch == '*' && next == '/' {
-					inBlockComment = false
-					i++
-				}
-				continue
-			}
-			if !inSingle && !inDouble {
-				if ch == '-' && next == '-' {
-					break
-				}
-				if ch == '/' && next == '*' {
-					inBlockComment = true
-					i++
-					continue
-				}
-			}
-			if ch == '\'' && !inDouble {
-				inSingle = !inSingle
-				stmtBuf.WriteByte(ch)
-				continue
-			}
-			if ch == '"' && !inSingle {
-				inDouble = !inDouble
-				stmtBuf.WriteByte(ch)
-				continue
-			}
-			if ch == ';' && !inSingle && !inDouble {
-				flushStmt(lineNo)
-				continue
-			}
-			if stmtStartLine == 0 && ch != ' ' && ch != '\t' {
-				stmtStartLine = lineNo
-			}
-			stmtBuf.WriteByte(ch)
+// sqlScanner reads SQL text statement by statement, tracking whether it is
+// inside a string literal or a block comment and buffering the statement it is
+// in.
+type sqlScanner struct {
+	out            []SymbolOutline
+	stmtBuf        strings.Builder
+	stmtStartLine  int
+	inSingle       bool
+	inDouble       bool
+	inBlockComment bool
+}
+
+// scanLine runs one line through the scanner and closes the line in the
+// statement buffer while a statement is open.
+func (s *sqlScanner) scanLine(line string, lineNo int) {
+	for i := 0; i < len(line); {
+		advance, stop := s.step(line, i, lineNo)
+		if stop {
+			break
 		}
-		if stmtStartLine > 0 {
-			stmtBuf.WriteByte('\n')
+		i += advance
+	}
+	if s.stmtStartLine > 0 {
+		s.stmtBuf.WriteByte('\n')
+	}
+}
+
+// step takes the byte at i: advance is how many bytes the scan moves on (two
+// after a comment delimiter), and stop says the rest of the line is a --
+// comment.
+func (s *sqlScanner) step(line string, i, lineNo int) (advance int, stop bool) {
+	if s.inBlockComment {
+		return s.stepBlockComment(line, i)
+	}
+	return s.stepCode(line, i, lineNo)
+}
+
+// stepBlockComment swallows what is inside /* ... */ until the closing */.
+func (s *sqlScanner) stepBlockComment(line string, i int) (advance int, stop bool) {
+	if line[i] == '*' && byteAfter(line, i) == '/' {
+		s.inBlockComment = false
+		return 2, false
+	}
+	return 1, false
+}
+
+func (s *sqlScanner) stepCode(line string, i, lineNo int) (advance int, stop bool) {
+	ch := line[i]
+	if !s.inSingle && !s.inDouble {
+		if handled, advance, stop := s.openComment(ch, byteAfter(line, i)); handled {
+			return advance, stop
 		}
 	}
-	if stmtStartLine > 0 {
-		flushStmt(len(lines))
+	if s.toggleQuote(ch) {
+		return 1, false
 	}
-	return out
+	if ch == ';' && !s.inSingle && !s.inDouble {
+		s.flush(lineNo)
+		return 1, false
+	}
+	s.appendChar(lineNo, ch)
+	return 1, false
+}
+
+// openComment takes the comment delimiters that count only outside quotes: a
+// -- comment runs to the end of the line (stop), and /* moves the scan two
+// bytes on into a block comment. handled is false when ch opens no comment.
+func (s *sqlScanner) openComment(ch, next byte) (handled bool, advance int, stop bool) {
+	switch {
+	case ch == '-' && next == '-':
+		return true, 0, true
+	case ch == '/' && next == '*':
+		s.inBlockComment = true
+		return true, 2, false
+	}
+	return false, 0, false
+}
+
+// toggleQuote opens or closes a quoted string when ch is a quote the current
+// state accepts, keeping the quote in the statement.
+func (s *sqlScanner) toggleQuote(ch byte) bool {
+	switch {
+	case ch == '\'' && !s.inDouble:
+		s.inSingle = !s.inSingle
+	case ch == '"' && !s.inSingle:
+		s.inDouble = !s.inDouble
+	default:
+		return false
+	}
+	s.stmtBuf.WriteByte(ch)
+	return true
+}
+
+// appendChar records the line the statement opens on and keeps the byte.
+func (s *sqlScanner) appendChar(lineNo int, ch byte) {
+	if s.stmtStartLine == 0 && ch != ' ' && ch != '\t' {
+		s.stmtStartLine = lineNo
+	}
+	s.stmtBuf.WriteByte(ch)
+}
+
+// flush closes the statement buffered so far, which ends at endLine.
+func (s *sqlScanner) flush(endLine int) {
+	raw := strings.TrimSpace(s.stmtBuf.String())
+	s.stmtBuf.Reset()
+	start := s.stmtStartLine
+	s.stmtStartLine = 0
+	if raw == "" || start <= 0 {
+		return
+	}
+	kind, name := parseSQLDDLHeader(raw)
+	if name == "" {
+		return
+	}
+	s.out = append(s.out, sqlStatementSymbol(raw, kind, name, start, endLine))
+}
+
+// sqlStatementSymbol describes the DDL statement that the raw text starts.
+func sqlStatementSymbol(raw, kind, name string, start, endLine int) SymbolOutline {
+	firstLine := raw
+	if nl := strings.IndexByte(firstLine, '\n'); nl >= 0 {
+		firstLine = firstLine[:nl]
+	}
+	return SymbolOutline{
+		Name:      name,
+		Kind:      kind,
+		Signature: cleanOneLineSignature(strings.TrimSuffix(strings.TrimSpace(firstLine), "(")),
+		StartLine: start,
+		EndLine:   max(start, endLine),
+		TopLevel:  true,
+	}
+}
+
+// byteAfter is the byte that follows i in line, and 0 at the end of it.
+func byteAfter(line string, i int) byte {
+	if i+1 < len(line) {
+		return line[i+1]
+	}
+	return 0
 }
 
 func buildChunksFromSymbols(lines []string, symbols []SymbolOutline) []ASTChunk {

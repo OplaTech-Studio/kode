@@ -221,118 +221,163 @@ func (f *FileList) startScanLocked() chan struct{} {
 	return done
 }
 
+// mentionScan is one walk of the workspace for the mention path list: the
+// guards and ignore rules it judges entries by, and the entries it collected.
+type mentionScan struct {
+	f       *FileList
+	guards  []*pathguard.Guard
+	rules   *gitignore.Stack
+	entries []string
+	visited int
+}
+
 func (f *FileList) scanOnce() ([]string, bool) {
 	guards, err := pathguard.NewGuards(f.ws.WorktreeRoot, f.ws.HomeDir, f.ws.UserHomeDir)
 	if err != nil {
 		return nil, false
 	}
 
-	rules := gitignore.New(f.wsRoot, config.GitExcludeRules(f.ws))
-	var entries []string
-	visited := 0
-	walkErr := fs.WalkDir(f.wsRoot.FS(), ".", func(slashPath string, d fs.DirEntry, err error) error {
-		select {
-		case <-f.stop:
-			return fs.SkipAll
-		default:
-		}
-		if err != nil {
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if slashPath == "." {
-			return nil
-		}
-		visited++
-		if visited > f.maxVisited {
-			return fs.SkipAll
-		}
+	s := &mentionScan{
+		f:      f,
+		guards: guards,
+		rules:  gitignore.New(f.wsRoot, config.GitExcludeRules(f.ws)),
+	}
+	walkErr := fs.WalkDir(f.wsRoot.FS(), ".", s.visit)
+	if s.stopped() || walkErr != nil {
+		return nil, false
+	}
+	slices.Sort(s.entries)
+	return s.entries, true
+}
 
-		isDir := d.IsDir()
-		name := d.Name()
-		if strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir) {
-			if isDir {
-				return fs.SkipDir
-			}
-			return nil
-		}
-
-		relOS := filepath.FromSlash(slashPath)
-		isSymlink := d.Type()&fs.ModeSymlink != 0
-		if (isDir || isSymlink) && pathguard.CheckAll(guards, relOS) != nil {
-			if isDir {
-				return fs.SkipDir
-			}
-			return nil
-		}
-
-		if isDir {
-			if rules.Ignored(slashPath, true) {
-				return fs.SkipDir
-			}
-			if len(entries) >= f.maxEntries {
-				return fs.SkipAll
-			}
-			entries = append(entries, slashPath+"/")
-			rules.Enter(slashPath)
-			return nil
-		}
-
-		if isSymlink {
-			symDir, ok := classifyMentionSymlink(f.wsRoot, relOS)
-			if !ok {
-				return nil
-			}
-			if symDir {
-				if rules.Ignored(slashPath, true) {
-					return nil
-				}
-				if len(entries) >= f.maxEntries {
-					return fs.SkipAll
-				}
-				entries = append(entries, slashPath+"/")
-				return nil
-			}
-			if isSecretFile(name) || rules.Ignored(slashPath, false) {
-				return nil
-			}
-			if len(entries) >= f.maxEntries {
-				return fs.SkipAll
-			}
-			entries = append(entries, slashPath)
-			return nil
-		}
-
-		if isSecretFile(name) || rules.Ignored(slashPath, false) {
-			return nil
-		}
-		typ := d.Type()
-		if !typ.IsRegular() {
-			if typ != fs.ModeIrregular {
-				return nil
-			}
-			if _, ok := regularFileInfo(d); !ok {
-				return nil
-			}
-		}
-		if len(entries) >= f.maxEntries {
-			return fs.SkipAll
-		}
-		entries = append(entries, slashPath)
-		return nil
-	})
+func (s *mentionScan) stopped() bool {
 	select {
-	case <-f.stop:
-		return nil, false
+	case <-s.f.stop:
+		return true
 	default:
+		return false
 	}
-	if walkErr != nil {
-		return nil, false
+}
+
+// visit is the fs.WalkDir callback: it drops what a mention cannot name and
+// hands the rest to record within the visit and entry ceilings.
+func (s *mentionScan) visit(slashPath string, d fs.DirEntry, err error) error {
+	if s.stopped() {
+		return fs.SkipAll
 	}
-	slices.Sort(entries)
-	return entries, true
+	if err != nil {
+		return skipIfDir(d)
+	}
+	if slashPath == "." {
+		return nil
+	}
+	s.visited++
+	if s.visited > s.f.maxVisited {
+		return fs.SkipAll
+	}
+	if isGitMetadata(slashPath, d.Name()) {
+		return skipIfDir(d)
+	}
+
+	relOS := filepath.FromSlash(slashPath)
+	if (d.IsDir() || isSymlinkEntry(d)) && pathguard.CheckAll(s.guards, relOS) != nil {
+		return skipIfDir(d)
+	}
+	return s.record(slashPath, d, relOS)
+}
+
+// record adds the entry the walk reached in the form a mention names it: a
+// directory with a trailing "/" (which brings its ignore rules into force), a
+// symlink by what it points at, and a plain file that is one a mention opens.
+func (s *mentionScan) record(slashPath string, d fs.DirEntry, relOS string) error {
+	switch {
+	case d.IsDir():
+		return s.recordDir(slashPath)
+	case isSymlinkEntry(d):
+		return s.recordSymlink(slashPath, d, relOS)
+	default:
+		return s.recordFile(slashPath, d)
+	}
+}
+
+func (s *mentionScan) recordDir(slashPath string) error {
+	if s.rules.Ignored(slashPath, true) {
+		return fs.SkipDir
+	}
+	if err := s.add(slashPath + "/"); err != nil {
+		return err
+	}
+	s.rules.Enter(slashPath)
+	return nil
+}
+
+func (s *mentionScan) recordSymlink(slashPath string, d fs.DirEntry, relOS string) error {
+	symDir, ok := classifyMentionSymlink(s.f.wsRoot, relOS)
+	if !ok {
+		return nil
+	}
+	if symDir {
+		if s.rules.Ignored(slashPath, true) {
+			return nil
+		}
+		return s.add(slashPath + "/")
+	}
+	if isSecretFile(d.Name()) || s.rules.Ignored(slashPath, false) {
+		return nil
+	}
+	return s.add(slashPath)
+}
+
+func (s *mentionScan) recordFile(slashPath string, d fs.DirEntry) error {
+	if isSecretFile(d.Name()) || s.rules.Ignored(slashPath, false) {
+		return nil
+	}
+	if !regularEntry(d) {
+		return nil
+	}
+	return s.add(slashPath)
+}
+
+// add appends one entry, ending the walk once the list is full.
+func (s *mentionScan) add(entry string) error {
+	if len(s.entries) >= s.f.maxEntries {
+		return fs.SkipAll
+	}
+	s.entries = append(s.entries, entry)
+	return nil
+}
+
+// skipIfDir drops the directory subtree the walk must not enter, and the
+// single entry alone when it is no directory.
+func skipIfDir(d fs.DirEntry) error {
+	if d != nil && d.IsDir() {
+		return fs.SkipDir
+	}
+	return nil
+}
+
+// isGitMetadata reports the repository's own metadata and the sub-agent
+// worktrees, which never appear in a mention list.
+func isGitMetadata(slashPath, name string) bool {
+	return strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir)
+}
+
+func isSymlinkEntry(d fs.DirEntry) bool {
+	return d.Type()&fs.ModeSymlink != 0
+}
+
+// regularEntry reports whether a walked entry is a regular file: an irregular
+// type has to be stat'ed to tell.
+func regularEntry(d fs.DirEntry) bool {
+	typ := d.Type()
+	if typ.IsRegular() {
+		return true
+	}
+	if typ != fs.ModeIrregular {
+		return false
+	}
+	_, ok := regularFileInfo(d)
+	return ok
 }
 
 func classifyMentionSymlink(root *os.Root, relOS string) (isDir, ok bool) {

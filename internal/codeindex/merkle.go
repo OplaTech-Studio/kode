@@ -26,7 +26,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/crash"
 	"github.com/OplaTech-Studio/kode/internal/gitignore"
 	"github.com/OplaTech-Studio/kode/internal/pathguard"
-	"github.com/OplaTech-Studio/kode/internal/tools"
 )
 
 const (
@@ -122,8 +121,7 @@ func unprintablePath(p string) bool {
 // ignore rules see what it is.
 func neverIndexed(slashPath string, d fs.DirEntry, denied func(slashRel string) bool) bool {
 	name := d.Name()
-	return d.Type()&fs.ModeSymlink != 0 ||
-		strings.EqualFold(name, ".git") || strings.EqualFold(slashPath, tools.WorktreesDir) ||
+	return isSymlinkEntry(d) || isGitMetadata(slashPath, name) ||
 		unprintablePath(name) || (!d.IsDir() && isSecretFile(name)) || denied(slashPath)
 }
 
