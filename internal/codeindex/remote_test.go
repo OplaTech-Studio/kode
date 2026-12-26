@@ -133,6 +133,7 @@ type strictCodeServer struct {
 	hangAfterCommit int
 	// syncFailures is how many /code/sync requests fail with 503 first.
 	syncFailures int
+	deleted      []string // the trees that were deleted
 }
 
 var treeIDRe = regexp.MustCompile(`^[a-f0-9]{32}$`)
@@ -143,7 +144,10 @@ func newStrictCodeServer(t *testing.T) (*strictCodeServer, *httptest.Server) {
 		trees:    make(map[fakeTreeKey]map[string]fakeFile),
 		embedded: make(map[string]bool),
 	}
-	srv := httptest.NewServer(http.HandlerFunc(f.handle))
+	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /code/{repo}/{tree}", f.deleteTree)
+	mux.HandleFunc("/", f.handle)
+	srv := httptest.NewServer(mux)
 	t.Cleanup(func() {
 		f.openGate()
 		srv.Close()

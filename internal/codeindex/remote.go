@@ -149,6 +149,8 @@ type RemoteSyncer struct {
 	// a request: the server can have committed a batch kode gave up on, so
 	// the next pass asks /code/diff what it holds before sending anything.
 	needDiff bool
+	// lookedForGone: see dropGoneTrees.
+	lookedForGone bool
 
 	runMu       sync.Mutex
 	bgCtx       context.Context
@@ -498,7 +500,10 @@ func (r *RemoteSyncer) catchUp(ctx context.Context) error {
 			errRemoteNotConverging, p.root, resp.ServerRootHash, resp.PendingEmbeddings)
 	}
 	r.cachedKey, r.cachedRoot, r.cachedGen = repoKey, p.root, gen
-	return r.store.setRemoteInSync(ctx, r.worktreeRoot, r.baseURL, repoKey, true)
+	if err := r.store.setRemoteInSync(ctx, r.worktreeRoot, r.baseURL, repoKey, true); err != nil {
+		return err
+	}
+	return r.dropGoneTrees(ctx, repoKey)
 }
 
 // pushPass sends the changes since the last confirmed sync, or, after a
