@@ -2,6 +2,9 @@ package ui
 
 import (
 	"io"
+	"iter"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -247,25 +250,98 @@ func (s *editSession) backspaceLocked() {
 	}
 }
 
-// deleteLocked deletes the cluster at the cursor.
+// deleteLocked deletes the cluster at the cursor, or the whole placeholder of a
+// paste or an image that it is part of.
 func (s *editSession) deleteLocked() {
 	if s.cursor >= len(s.clusters) {
 		return
 	}
-	removed := s.clusters[s.cursor]
-	s.clusters = append(s.clusters[:s.cursor], s.clusters[s.cursor+1:]...)
+	from, to := s.unitAt(s.cursor)
+	removed := strings.Join(s.clusters[from:to], "")
+	s.clusters, s.cursor = append(s.clusters[:from], s.clusters[to:]...), from
 	s.byteLen -= len(removed)
+	s.forgetPlaceholder(removed)
 	s.recombineAroundCursor()
 	s.editedLocked()
+}
+
+// deletePrevWord deletes the word before the cursor and the space after it. The
+// placeholder of a paste or an image is a word.
+func (s *editSession) deletePrevWord() {
+	i := s.cursor
+	for i > 0 && strings.TrimSpace(s.clusters[i-1]) == "" {
+		i--
+	}
+	for start := i; i > 0 && strings.TrimSpace(s.clusters[i-1]) != ""; i-- {
+		if from, to := s.unitAt(i - 1); to-from > 1 {
+			if i == start {
+				i = from
+			}
+			break
+		}
+	}
+	removed := strings.TrimSpace(strings.Join(s.clusters[i:s.cursor], ""))
+	s.setText(strings.Join(s.clusters[:i], "")+strings.Join(s.clusters[s.cursor:], ""), i)
+	s.forgetPlaceholder(removed)
+}
+
+// unitAt returns the clusters from and before to that the cursor takes in one
+// step at cluster i: that cluster, or the placeholder of a paste or an image that
+// it is part of. A placeholder that lost a letter would lose what it stands for.
+func (s *editSession) unitAt(i int) (from, to int) {
+	for name := range s.placeholders() {
+		for from := max(0, i-len(name)+1); from <= i && from+len(name) <= len(s.clusters); from++ {
+			if s.clusters[from] == name[:1] && strings.Join(s.clusters[from:from+len(name)], "") == name {
+				return from, from + len(name)
+			}
+		}
+	}
+	return i, i + 1
+}
+
+// placeholders are those of the pastes and images of this edit. They are ASCII,
+// so each letter is a cluster.
+func (s *editSession) placeholders() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		for name := range s.pastes {
+			if !yield(name) {
+				return
+			}
+		}
+		for _, img := range s.images {
+			if !yield(img.placeholder) {
+				return
+			}
+		}
+	}
+}
+
+// forgetPlaceholder drops the paste or image behind text when that is the
+// placeholder of one that is not in the box any more.
+func (s *editSession) forgetPlaceholder(text string) {
+	if strings.Contains(strings.Join(s.clusters, ""), text) {
+		return
+	}
+	if _, ok := s.pastes[text]; ok {
+		s.pastes = maps.Clone(s.pastes) // the history may have it too
+		delete(s.pastes, text)
+	}
+	s.images = slices.DeleteFunc(s.images, func(img attachedImage) bool { return img.placeholder == text })
 }
 
 // moveKeyLocked is for the keys that move the cursor or the highlight.
 func (s *editSession) moveKeyLocked(ev inputEvent) (handled bool) {
 	switch ev.kind {
 	case keyLeft:
-		s.moveCursorLocked(max(0, s.cursor-1))
+		if s.cursor > 0 {
+			from, _ := s.unitAt(s.cursor - 1)
+			s.moveCursorLocked(from)
+		}
 	case keyRight:
-		s.moveCursorLocked(min(len(s.clusters), s.cursor+1))
+		if s.cursor < len(s.clusters) {
+			_, to := s.unitAt(s.cursor)
+			s.moveCursorLocked(to)
+		}
 	case keyHome:
 		s.moveCursorLocked(0)
 	case keyEnd:

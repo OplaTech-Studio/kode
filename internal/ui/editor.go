@@ -1542,21 +1542,6 @@ func (s *editSession) setEntry(text string, bash bool) {
 	s.setText(text, -1)
 }
 
-func (s *editSession) deletePrevWord() {
-	if s.cursor == 0 {
-		return
-	}
-	i := s.cursor
-	for i > 0 && strings.TrimSpace(s.clusters[i-1]) == "" {
-		i--
-	}
-	for i > 0 && strings.TrimSpace(s.clusters[i-1]) != "" {
-		i--
-	}
-	kept := strings.Join(s.clusters[:i], "") + strings.Join(s.clusters[s.cursor:], "")
-	s.setText(kept, i)
-}
-
 func (s *editSession) navigateHistory(delta int) {
 	if s.transient || s.browseQueueLocked(delta) {
 		return

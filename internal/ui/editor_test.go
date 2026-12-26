@@ -884,8 +884,8 @@ func TestEditorDropsAnImageWhosePlaceholderWasDeleted(t *testing.T) {
 		n++
 		return llm.Image{MediaType: "image/png", Data: []byte{byte(n)}}, nil
 	}
-	// Attach two images, then backspace over "[Image #2]" (10 characters).
-	input := "\x16\x16" + strings.Repeat("\x7f", 10) + "x\r"
+	// Attach two images; one backspace takes "[Image #2]".
+	input := "\x16\x16\x7fx\r"
 	ed := ui.NewEditor(ui.EditorOptions{In: strings.NewReader(input), Out: io.Discard, Terminal: newFakeTTY(80, 24), PasteImage: paste})
 
 	line, err := ed.ReadLine(context.Background(), "> ")
@@ -1351,4 +1351,36 @@ func TestEditorHistorySearchShowsUnderTheKeyList(t *testing.T) {
 		}
 	}
 	t.Errorf("no frame shows the key list and the search together:\n%q", out.String())
+}
+
+// TestEditorTakesAPlaceholderInOneStep: a long paste is sent whole or not at all.
+// No key leaves a part of its placeholder, which would read as if it were there.
+func TestEditorTakesAPlaceholderInOneStep(t *testing.T) {
+	t.Parallel()
+
+	const left, right, bs, del, ctrlW, ctrlA = "\x1b[D", "\x1b[C", "\x7f", "\x1b[3~", "\x17", "\x01"
+	long := strings.TrimSuffix(strings.Repeat("dòng dài\n", 30), "\n")
+	paste := "\x1b[200~" + long + "\x1b[201~"
+	for name, tc := range map[string]struct{ keys, want string }{
+		"backspace after it":              {"see " + paste + bs + "x\r", "see x"},
+		"delete before it":                {paste + ctrlA + del + "x\r", "x"},
+		"ctrl+w after it":                 {"see this " + paste + ctrlW + "x\r", "see this x"},
+		"ctrl+w after it and a space":     {"see " + paste + " " + ctrlW + "x\r", "see x"},
+		"ctrl+w stops at it":              {paste + "abc" + ctrlW + "x\r", long + "x"},
+		"left goes over it":               {"a" + paste + left + "b\r", "ab" + long},
+		"right goes over it":              {paste + "a" + ctrlA + right + "b\r", long + "ba"},
+		"backspace takes the last of two": {paste + paste + bs + "\r", long},
+		"a line that reads like one":      {"[Pasted text #9 +3 lines]" + bs + "\r", "[Pasted text #9 +3 lines"},
+	} {
+		ed := ui.NewEditor(ui.EditorOptions{In: strings.NewReader(tc.keys), Out: io.Discard, Styles: ui.NewStyles(false), Terminal: newFakeTTY(100, 30)})
+		if got, err := ed.ReadLine(context.Background(), "> "); err != nil || got != tc.want {
+			t.Errorf("%s: sent %q, %v; want %q", name, got, err, tc.want)
+		}
+	}
+
+	// With the paste gone the box is empty: Enter sends nothing.
+	ed := ui.NewEditor(ui.EditorOptions{In: strings.NewReader(paste + bs + "\r\rhi\r"), Out: io.Discard, Styles: ui.NewStyles(false), Terminal: newFakeTTY(100, 30)})
+	if got, err := ed.ReadLine(context.Background(), "> "); err != nil || got != "hi" {
+		t.Errorf("after the paste was deleted Enter sent %q, %v", got, err)
+	}
 }
