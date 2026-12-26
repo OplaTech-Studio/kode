@@ -341,18 +341,21 @@ type fakeConfirmer struct {
 	drop     bool
 	requests []remotesync.ConfirmRequest
 
+	trustErr error
+
 	codeApprove  bool
 	codeDelay    time.Duration
+	codeErr      error
 	codeRequests []remotesync.CodeUploadRequest
 }
 
 func (c *fakeConfirmer) ConfirmCodeUpload(_ context.Context, req remotesync.CodeUploadRequest) (bool, error) {
 	c.mu.Lock()
 	c.codeRequests = append(c.codeRequests, req)
-	approve, delay := c.codeApprove, c.codeDelay
+	approve, delay, err := c.codeApprove, c.codeDelay, c.codeErr
 	c.mu.Unlock()
 	time.Sleep(delay)
-	return approve, nil
+	return approve, err
 }
 
 func (c *fakeConfirmer) codeSeen() int {
@@ -371,7 +374,7 @@ func (c *fakeConfirmer) ConfirmRemoteRepo(_ context.Context, req remotesync.Conf
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.requests = append(c.requests, req)
-	return remotesync.ConfirmDecision{Trust: c.approve, DropPrevious: c.drop}, nil
+	return remotesync.ConfirmDecision{Trust: c.approve, DropPrevious: c.drop}, c.trustErr
 }
 
 func (c *fakeConfirmer) set(approve, drop bool) {

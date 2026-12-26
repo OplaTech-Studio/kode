@@ -489,3 +489,787 @@ func TestTheFeedbackOfAStopHookIsNoTurn(t *testing.T) {
 		t.Errorf("%+v", turns)
 	}
 }
+
+// rewindRig is a session in a repository with the tools attached, for the
+// checks of /rewind that change files and checkpoints.
+type rewindRig struct {
+	app    *app
+	sess   *agent.Session
+	active *activeSession
+	home   string
+	repo   string
+}
+
+func newRewindRig(t *testing.T) *rewindRig {
+	t.Helper()
+	homeDir, repoDir := newTUITestRepo(t, "http://127.0.0.1:1", "")
+	inst, err := newApp(cliOptions{CWD: repoDir, HomeDir: homeDir, PermissionMode: "acceptEdits"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = inst.Close() })
+	if err := inst.attachTools(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	sess, _, err := inst.newAgentLoop(nil, agent.TurnHooks{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &rewindRig{app: inst, sess: sess, active: newActiveSession(), home: homeDir, repo: repoDir}
+}
+
+func (r *rewindRig) ui() *rewindUI {
+	return &rewindUI{app: r.app, session: r.sess, active: r.active}
+}
+
+type turnWrite struct{ path, content string }
+
+// runTurn records one turn: it starts the turn (activating the checkpointing
+// and taking the pre-turn snapshot), writes each file with the real tool, and
+// appends the turn's messages.
+func (r *rewindRig) runTurn(t *testing.T, prompt string, writes ...turnWrite) {
+	t.Helper()
+	end := r.active.beginTurn(r.app, r.sess, false)
+	for _, w := range writes {
+		args, err := json.Marshal(map[string]string{"path": w.path, "content": w.content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := r.app.Tools.Execute(context.Background(), "write_file", args)
+		if err != nil || out.IsError {
+			t.Fatalf("write_file(%s) = %+v, %v", w.path, out, err)
+		}
+	}
+	hist := append(r.sess.History(),
+		llm.Message{Role: llm.RoleUser, Content: prompt},
+		llm.Message{Role: llm.RoleAssistant, Content: "done: " + prompt},
+	)
+	r.sess.Restore(r.sess.Prefix(), hist)
+	end()
+}
+
+func (r *rewindRig) save(t *testing.T) {
+	t.Helper()
+	if err := r.active.save(context.Background(), r.app, r.sess); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type rewindOutcome struct {
+	out string
+	err error
+}
+
+func startRewindCommand(rw *rewindUI, args string) <-chan rewindOutcome {
+	done := make(chan rewindOutcome, 1)
+	go func() {
+		out, err := rw.command(context.Background(), args)
+		done <- rewindOutcome{out, err}
+	}()
+	return done
+}
+
+func awaitRewind(t *testing.T, done <-chan rewindOutcome) (string, error) {
+	t.Helper()
+	select {
+	case res := <-done:
+		return res.out, res.err
+	case <-time.After(30 * time.Second):
+		t.Fatal("the rewind command did not return")
+		return "", nil
+	}
+}
+
+func TestRewindCommandWithoutATerminalListsTurnsAndRefusesArguments(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	longPrompt := strings.Repeat("abcdefghij", 8)
+
+	_, u := savedConversation(t, []llm.Message{
+		{Role: llm.RoleUser, Content: "first\nline two"}, {Role: llm.RoleAssistant, Content: "one"},
+		{Role: llm.RoleUser, Content: "   "}, {Role: llm.RoleAssistant, Content: "two"},
+		{Role: llm.RoleUser, Content: longPrompt}, {Role: llm.RoleAssistant, Content: "three"},
+		{Role: llm.RoleUser, Content: "esc \x1b[31mred"}, {Role: llm.RoleAssistant, Content: "four"},
+	})
+	want := "turns in this session (changes made by bash or ! are not captured):" +
+		"\n  #4  (0 files)  esc \\x1b[31mred" +
+		"\n  #3  (0 files)  " + longPrompt[:71] + "…" +
+		"\n  #2  (0 files)  (empty prompt)" +
+		"\n  #1  (0 files)  first line two"
+	out, err := u.command(ctx, "")
+	if err != nil || out != want {
+		t.Fatalf("/rewind without a terminal = %q, %v; want %q", out, err, want)
+	}
+	if _, err := u.command(ctx, "3"); err == nil || !strings.Contains(err.Error(), "/rewind requires an interactive terminal") {
+		t.Fatalf("/rewind 3 without a terminal = %v", err)
+	}
+	// A prompter that cannot answer, such as headless print mode, says the same.
+	u.prompter = ui.NewPrompter(ui.PrompterOptions{NonInteractive: true, Out: &bytes.Buffer{}, Styles: ui.NewStyles(true)})
+	if out, err := u.command(ctx, ""); err != nil || out != want {
+		t.Fatalf("/rewind with a non-interactive prompter = %q, %v", out, err)
+	}
+	if _, err := u.command(ctx, "1"); err == nil || !strings.Contains(err.Error(), "/rewind requires an interactive terminal") {
+		t.Fatalf("/rewind 1 with a non-interactive prompter = %v", err)
+	}
+
+	// A session with no turns has nothing to list, and no session at all either.
+	_, empty := savedConversation(t, nil)
+	if out, err := empty.command(ctx, ""); err != nil || out != "no turns to rewind in this session" {
+		t.Fatalf("/rewind in an empty session = %q, %v", out, err)
+	}
+	if got := empty.turns(); got != nil {
+		t.Errorf("turns of an empty session = %+v, want none", got)
+	}
+	var noSession rewindUI
+	if out, err := noSession.command(ctx, ""); err != nil || out != "no turns to rewind in this session" {
+		t.Fatalf("/rewind without a session = %q, %v", out, err)
+	}
+}
+
+func TestRewindCommandRefusesUnknownTurnsAndTreatsCancelAsCancel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r, u := savedConversation(t, threeTurns())
+	original := len(r.session.History())
+	var rewound []string
+	u.onConversationRewound = func(prompt string) { rewound = append(rewound, prompt) }
+
+	feed := newKeyFeed(t)
+	u.prompter = feed.prompter()
+	for _, arg := range []string{"abc", "0"} {
+		if out, err := u.command(ctx, arg); err == nil || out != "" || !strings.Contains(err.Error(), `invalid turn "`+arg+`" (usage: /rewind [turn])`) {
+			t.Errorf("/rewind %s = %q, %v", arg, out, err)
+		}
+	}
+	if out, err := u.command(ctx, "7"); err == nil || out != "" || !strings.Contains(err.Error(), "turn 7 not found in this session") {
+		t.Errorf("/rewind 7 = %q, %v", out, err)
+	}
+
+	for _, key := range []string{"\x1b", "\x03"} {
+		feed = newKeyFeed(t)
+		u.prompter = feed.prompter()
+		done := startRewindCommand(u, "")
+		feed.see(t, "Rewind to before a turn")
+		feed.press(t, key)
+		if out, err := awaitRewind(t, done); err != nil || out != "cancelled" {
+			t.Errorf("picker with %q = %q, %v; want cancelled", key, out, err)
+		}
+	}
+	for _, key := range []string{"\x1b", "\x03", "4"} {
+		feed = newKeyFeed(t)
+		u.prompter = feed.prompter()
+		done := startRewindCommand(u, "")
+		feed.see(t, "Rewind to before a turn")
+		feed.press(t, "\r")
+		feed.see(t, "What do you want to rewind?")
+		feed.press(t, key)
+		if out, err := awaitRewind(t, done); err != nil || out != "cancelled" {
+			t.Errorf("mode dialog with %q = %q, %v; want cancelled", key, out, err)
+		}
+	}
+	for _, key := range []string{"n", "\x1b", "\x03"} {
+		feed = newKeyFeed(t)
+		u.prompter = feed.prompter()
+		done := startRewindCommand(u, "")
+		feed.see(t, "Rewind to before a turn")
+		feed.press(t, "\r")
+		feed.see(t, "What do you want to rewind?")
+		feed.press(t, "1")
+		feed.see(t, "Do you want to proceed with this rewind?")
+		feed.press(t, key)
+		if out, err := awaitRewind(t, done); err != nil || out != "cancelled" {
+			t.Errorf("confirm dialog with %q = %q, %v; want cancelled", key, out, err)
+		}
+	}
+	if len(r.session.History()) != original || len(rewound) != 0 {
+		t.Errorf("a cancelled rewind changed the conversation: %d messages, prompts %q", len(r.session.History()), rewound)
+	}
+}
+
+func TestLeaveRewindTellsCancelFromFailure(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("boom")
+	for _, tc := range []struct {
+		name    string
+		err     error
+		want    string
+		wantErr error
+	}{
+		{"no error", nil, "cancelled", nil},
+		{"interrupted", ui.ErrInputInterrupted, "cancelled", nil},
+		{"context canceled", context.Canceled, "cancelled", nil},
+		{"wrapped interrupted", errors.Join(ui.ErrInputInterrupted, boom), "cancelled", nil},
+		{"a real failure", boom, "", boom},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := leaveRewind(tc.err)
+			if out != tc.want || !errors.Is(err, tc.wantErr) {
+				t.Errorf("leaveRewind(%v) = %q, %v; want %q, %v", tc.err, out, err, tc.want, tc.wantErr)
+			}
+		})
+	}
+}
+
+// newCompactedRewindRig runs three turns that wrote a.txt and b.txt, then
+// leaves the conversation as a compaction leaves it: a summary and turn 3.
+func newCompactedRewindRig(t *testing.T) *rewindRig {
+	t.Helper()
+	r := newRewindRig(t)
+	r.runTurn(t, "first", turnWrite{"a.txt", "one\n"})
+	r.runTurn(t, "second", turnWrite{"b.txt", "two\n"})
+	r.runTurn(t, "later")
+	r.sess.Restore(r.sess.Prefix(), []llm.Message{
+		{Role: llm.RoleUser, Content: sessionCompactionPrefix + "\nwe wrote a and b"},
+		{Role: llm.RoleAssistant, Content: "Checkpoint loaded."},
+		{Role: llm.RoleUser, Content: "later"},
+		{Role: llm.RoleAssistant, Content: "done: later"},
+	})
+	r.save(t)
+	return r
+}
+
+func TestRewindOfACompactedTurnRestoresOnlyWhatTheCheckpointHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("conversation only says the turn was compacted", func(t *testing.T) {
+		r := newCompactedRewindRig(t)
+		u := r.ui()
+		plain, err := u.command(ctx, "")
+		if err != nil || !strings.Contains(plain, "#1  (1 file)  (compacted turn)") || !strings.Contains(plain, "#3  (0 files)  later") {
+			t.Fatalf("plain /rewind list = %q, %v", plain, err)
+		}
+		feed := newKeyFeed(t)
+		u.prompter = feed.prompter()
+		done := startRewindCommand(u, "")
+		feed.see(t, "Rewind to before a turn")
+		feed.see(t, "(compacted turn)")
+		feed.press(t, "\x1b[B\x1b[B\r")
+		feed.see(t, "What do you want to rewind?")
+		feed.press(t, "3")
+		out, err := awaitRewind(t, done)
+		if err != nil || out != "turn 1 was already compacted; only its file checkpoint remains" {
+			t.Fatalf("/rewind conversation-only on turn 1 = %q, %v", out, err)
+		}
+		for _, name := range []string{"a.txt", "b.txt"} {
+			if _, err := os.Stat(filepath.Join(r.repo, name)); err != nil {
+				t.Errorf("%s was touched: %v", name, err)
+			}
+		}
+		if len(r.sess.History()) != 4 {
+			t.Errorf("conversation has %d messages, want 4", len(r.sess.History()))
+		}
+		if got := r.app.Checkpoints.TurnFileCount(r.active.currentID(), 1); got != 1 {
+			t.Errorf("checkpoints of compacted turn 1 = %d files, want 1", got)
+		}
+	})
+
+	t.Run("both on a compacted turn restores its files and keeps the conversation", func(t *testing.T) {
+		r := newCompactedRewindRig(t)
+		u := r.ui()
+		var rewound []string
+		u.onConversationRewound = func(prompt string) { rewound = append(rewound, prompt) }
+		feed := newKeyFeed(t)
+		u.prompter = feed.prompter()
+		done := startRewindCommand(u, "")
+		feed.see(t, "Rewind to before a turn")
+		feed.press(t, "\x1b[B\x1b[B\r")
+		feed.see(t, "What do you want to rewind?")
+		feed.press(t, "1")
+		feed.see(t, "Restore workspace files to before this turn?")
+		feed.press(t, "y")
+		out, err := awaitRewind(t, done)
+		if err != nil || !strings.HasPrefix(out, "✓ rewound to before turn 1 (deleted 2 files)") || strings.Contains(out, "rewound conversation") {
+			t.Fatalf("/rewind both on compacted turn 1 = %q, %v", out, err)
+		}
+		for _, name := range []string{"a.txt", "b.txt"} {
+			if _, err := os.Lstat(filepath.Join(r.repo, name)); !os.IsNotExist(err) {
+				t.Errorf("%s was not removed: %v", name, err)
+			}
+		}
+		if len(r.sess.History()) != 4 || len(rewound) != 0 {
+			t.Errorf("the conversation changed: %d messages, handed back %q", len(r.sess.History()), rewound)
+		}
+	})
+}
+
+func TestRewindCodeOnlyWithoutChangesAndWithOnlyUnrestorableFiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no file changes captured", func(t *testing.T) {
+		r, u := savedConversation(t, threeTurns())
+		before := len(r.session.History())
+		feed := newKeyFeed(t)
+		u.prompter = feed.prompter()
+		done := startRewindCommand(u, "")
+		feed.see(t, "Rewind to before a turn")
+		feed.press(t, "\r")
+		feed.see(t, "What do you want to rewind?")
+		feed.press(t, "2")
+		out, err := awaitRewind(t, done)
+		if err != nil || out != "no file changes captured from turn 3 onward (changes made by bash or ! are not captured)" {
+			t.Fatalf("/rewind code-only = %q, %v", out, err)
+		}
+		if len(r.session.History()) != before {
+			t.Errorf("the conversation has %d messages, want %d", len(r.session.History()), before)
+		}
+	})
+
+	t.Run("files changed outside kode", func(t *testing.T) {
+		r := newRewindRig(t)
+		r.runTurn(t, "edit", turnWrite{"notes.txt", "from kode\n"})
+		notesPath := filepath.Join(r.repo, "notes.txt")
+		if err := os.WriteFile(notesPath, []byte("from outside\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		u := r.ui()
+		feed := newKeyFeed(t)
+		u.prompter = feed.prompter()
+		done := startRewindCommand(u, "")
+		feed.see(t, "Rewind to before a turn")
+		feed.press(t, "\r")
+		feed.see(t, "What do you want to rewind?")
+		feed.press(t, "2")
+		out, err := awaitRewind(t, done)
+		want := "cannot restore files from turn 1 onward:\n  [warn] notes.txt: not restorable (modified outside kode's file tools)"
+		if err != nil || out != want {
+			t.Fatalf("/rewind code-only on an outside edit = %q, %v; want %q", out, err, want)
+		}
+		if got, _ := os.ReadFile(notesPath); string(got) != "from outside\n" {
+			t.Errorf("notes.txt changed to %q", string(got))
+		}
+		if len(r.sess.History()) != 2 {
+			t.Errorf("conversation has %d messages, want 2", len(r.sess.History()))
+		}
+	})
+}
+
+func TestRewindBothRestoresRestorableFilesAndReportsSkippedOnes(t *testing.T) {
+	t.Parallel()
+	r := newRewindRig(t)
+	badKey := filepath.Join(r.app.Workspace.WorktreeRoot, "bad.txt")
+	r.app.ReadTracker.Record(badKey, [32]byte{7})
+	planned := []ui.TodoItem{{ID: "1", Content: "planned", Status: ui.TodoInProgress}}
+	if err := r.app.Todos.SetMainItems(planned); err != nil {
+		t.Fatal(err)
+	}
+	r.runTurn(t, "work", turnWrite{"good.txt", "kept\n"}, turnWrite{"bad.txt", "from kode\n"})
+	if err := r.app.Todos.SetMainItems([]ui.TodoItem{{ID: "2", Content: "changed later", Status: ui.TodoPending}}); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(r.repo, "bad.txt")
+	if err := os.WriteFile(badPath, []byte("changed outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	shown := &bytes.Buffer{}
+	scr := ui.NewScreen(shown, smallTTY{100, 30}, ui.NewStyles(true))
+	r.app.activity = ui.NewActivity(ui.NewRenderer(scr, ui.NewStyles(true)), false, nil)
+	u := r.ui()
+	var rewound []string
+	u.onConversationRewound = func(prompt string) { rewound = append(rewound, prompt) }
+	feed := newKeyFeed(t)
+	u.prompter = feed.prompter()
+	done := startRewindCommand(u, "")
+	feed.see(t, "Rewind to before a turn")
+	feed.press(t, "\r")
+	feed.see(t, "What do you want to rewind?")
+	feed.press(t, "1")
+	feed.see(t, "bad.txt")
+	feed.see(t, "1 file cannot be restored")
+	feed.see(t, "Do you want to proceed with this rewind?")
+	feed.press(t, "y")
+	out, err := awaitRewind(t, done)
+	want := "✓ rewound to before turn 1 (deleted 1 file, rewound conversation, skipped 1 not restorable)" +
+		"\n  [warn] bad.txt: not restorable (modified outside kode's file tools)"
+	if err != nil || out != want {
+		t.Fatalf("/rewind both = %q, %v; want %q", out, err, want)
+	}
+	if _, err := os.Lstat(filepath.Join(r.repo, "good.txt")); !os.IsNotExist(err) {
+		t.Errorf("good.txt was not removed: %v", err)
+	}
+	if got, _ := os.ReadFile(badPath); string(got) != "changed outside\n" {
+		t.Errorf("bad.txt changed to %q", string(got))
+	}
+	if len(r.sess.History()) != 0 || !slices.Equal(rewound, []string{"work"}) {
+		t.Errorf("conversation has %d messages, handed back %q", len(r.sess.History()), rewound)
+	}
+	if got := r.app.Todos.MainItems(); !slices.Equal(got, planned) {
+		t.Errorf("todos after the rewind = %+v, want %+v", got, planned)
+	}
+	if got := scr.Todos(); !slices.Equal(got, planned) {
+		t.Errorf("checklist on the screen = %+v, want %+v", got, planned)
+	}
+	if r.app.ReadTracker.Seen(badKey) {
+		t.Error("the read hash of the skipped file was kept, so editing it would not ask for a read first")
+	}
+}
+
+func TestRewindReportsABrokenCheckpointStoreAndACancelledRestore(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("broken checkpoint store", func(t *testing.T) {
+		r, u := savedConversation(t, threeTurns())
+		before := len(r.session.History())
+		dir := r.app.Checkpoints.Dir()
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		feed := newKeyFeed(t)
+		u.prompter = feed.prompter()
+		done := startRewindCommand(u, "")
+		feed.see(t, "Rewind to before a turn")
+		feed.press(t, "\r")
+		out, err := awaitRewind(t, done)
+		if err == nil || out != "" || !strings.Contains(err.Error(), "checkpoints path is not a regular directory") {
+			t.Fatalf("/rewind with a broken checkpoint store = %q, %v", out, err)
+		}
+		if len(r.session.History()) != before {
+			t.Errorf("the conversation has %d messages, want %d", len(r.session.History()), before)
+		}
+	})
+
+	t.Run("cancelled while restoring files", func(t *testing.T) {
+		r := newRewindRig(t)
+		r.runTurn(t, "work", turnWrite{"notes.txt", "from kode\n"})
+		plan, err := r.app.Tools.PlanRestore(r.active.currentID(), 1)
+		if err != nil || plan.RestorableCount() != 1 {
+			t.Fatalf("PlanRestore = %+v, %v", plan, err)
+		}
+		u := r.ui()
+		selected := u.turns()[0]
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		out, err := u.applyRewind(canceled, selected, ui.RewindCodeOnly, plan)
+		if out != "" || !errors.Is(err, context.Canceled) {
+			t.Fatalf("applyRewind with a cancelled context = %q, %v; want context.Canceled", out, err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(r.repo, "notes.txt")); string(got) != "from kode\n" {
+			t.Errorf("notes.txt changed to %q", string(got))
+		}
+		if got := r.app.Checkpoints.TurnFileCount(r.active.currentID(), 1); got != 1 {
+			t.Errorf("checkpoints of turn 1 = %d files, want 1", got)
+		}
+	})
+}
+
+func TestRewindConversationNeedsASessionAndACompactedTurnKeepsItsOwn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("without a session or active session no conversation is rewound", func(t *testing.T) {
+		r, _ := savedConversation(t, threeTurns())
+		before := len(r.session.History())
+		for _, rw := range []*rewindUI{{app: r.app}, {app: r.app, session: r.session}, {app: r.app, active: r.active}} {
+			called := false
+			rw.onConversationRewound = func(string) { called = true }
+			out, err := rw.applyRewind(ctx, rewindTurnEntry{turn: 1, hasConversation: true}, ui.RewindConversationOnly, tools.RestorePlan{})
+			if err != nil || out != "✓ rewound to before turn 1" || called {
+				t.Errorf("applyRewind(%+v) = %q, %v", rw, out, err)
+			}
+		}
+		if len(r.session.History()) != before {
+			t.Errorf("conversation has %d messages, want %d", len(r.session.History()), before)
+		}
+	})
+
+	t.Run("a compacted turn discards checkpoints and keeps its messages", func(t *testing.T) {
+		r := newRewindRig(t)
+		r.runTurn(t, "work", turnWrite{"notes.txt", "from kode\n"})
+		id := r.active.currentID()
+		if got := r.app.Checkpoints.TurnFileCount(id, 1); got != 1 {
+			t.Fatalf("checkpoints of turn 1 = %d files, want 1", got)
+		}
+		u := r.ui()
+		out, err := u.applyRewind(ctx, rewindTurnEntry{turn: 1, hasConversation: false}, ui.RewindConversationOnly, tools.RestorePlan{})
+		if err != nil || out != "✓ rewound to before turn 1" {
+			t.Fatalf("applyRewind on a compacted turn = %q, %v", out, err)
+		}
+		if len(r.sess.History()) != 2 {
+			t.Errorf("conversation has %d messages, want 2", len(r.sess.History()))
+		}
+		if _, err := os.Stat(filepath.Join(r.repo, "notes.txt")); err != nil {
+			t.Errorf("notes.txt was touched: %v", err)
+		}
+		if got := r.app.Checkpoints.TurnCounts(id); len(got) != 0 {
+			t.Errorf("checkpoints left = %v, want none", got)
+		}
+	})
+}
+
+func TestRewindRestoresTheTodoListFromTheKeptHistory(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	valid := `{"items":[{"id":"1","content":"from rewrite","status":"pending"}]}`
+	fromRewrite := []ui.TodoItem{{ID: "1", Content: "from rewrite", Status: ui.TodoPending}}
+	current := []ui.TodoItem{{ID: "cur", Content: "current", Status: ui.TodoInProgress}}
+
+	cases := []struct {
+		name string
+		hist []llm.Message
+		want []ui.TodoItem
+	}{
+		{
+			name: "reads the todo_write in the kept prefix, skipping other calls, failures and bad arguments",
+			hist: []llm.Message{
+				{Role: llm.RoleUser, Content: "kept"},
+				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
+					{ID: "ok", Name: "todo_write", Arguments: valid},
+					{ID: "badjson", Name: "todo_write", Arguments: "not json"},
+					{ID: "baditems", Name: "todo_write", Arguments: `{"items":[{"id":"","content":"","status":"bogus"}]}`},
+					{ID: "err", Name: "todo_write", Arguments: valid},
+					{ID: "other", Name: "bash", Arguments: `{}`},
+				}},
+				{Role: llm.RoleTool, ToolCallID: "err", Content: "failed", IsError: true},
+				{Role: llm.RoleAssistant, Content: "one"},
+				{Role: llm.RoleUser, Content: "rewound"},
+				{Role: llm.RoleAssistant, Content: "two"},
+			},
+			want: fromRewrite,
+		},
+		{
+			name: "keeps the current list when no todo_write ran",
+			hist: []llm.Message{
+				{Role: llm.RoleUser, Content: "kept"},
+				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "b", Name: "bash", Arguments: `{}`}}},
+				{Role: llm.RoleAssistant, Content: "one"},
+				{Role: llm.RoleUser, Content: "rewound"},
+				{Role: llm.RoleAssistant, Content: "two"},
+			},
+			want: current,
+		},
+		{
+			name: "clears the list when the truncated part changed it",
+			hist: []llm.Message{
+				{Role: llm.RoleUser, Content: "kept"},
+				{Role: llm.RoleAssistant, Content: "one"},
+				{Role: llm.RoleUser, Content: "rewound"},
+				{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "t", Name: "todo_write", Arguments: valid}}},
+			},
+			want: nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, u := savedConversation(t, tc.hist)
+			if err := r.app.Todos.SetMainItems(current); err != nil {
+				t.Fatal(err)
+			}
+			turns := u.turns()
+			if len(turns) != 2 || turns[0].turn != 2 {
+				t.Fatalf("turns = %+v, want turns 2 and 1", turns)
+			}
+			out, err := u.applyRewind(ctx, turns[0], ui.RewindConversationOnly, tools.RestorePlan{SessionID: r.active.currentID(), FromTurn: 2})
+			if err != nil || !strings.Contains(out, "rewound conversation") {
+				t.Fatalf("applyRewind = %q, %v", out, err)
+			}
+			if len(r.session.History()) != turns[0].historyKeep {
+				t.Errorf("history has %d messages, want %d", len(r.session.History()), turns[0].historyKeep)
+			}
+			got := r.app.Todos.MainItems()
+			if len(got) != len(tc.want) || (len(got) > 0 && !slices.Equal(got, tc.want)) {
+				t.Errorf("todos after the rewind = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestActiveSessionRewindHelpersAreNilSafe(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r, _ := savedConversation(t, nil)
+
+	var nilActive *activeSession
+	if got := nilActive.currentTurnCount(); got != 0 {
+		t.Errorf("nil currentTurnCount = %d, want 0", got)
+	}
+	if _, ok := nilActive.snapshotForTurn(1); ok {
+		t.Error("nil snapshotForTurn reported a snapshot")
+	}
+	nilActive.rewindToBeforeTurn(2)
+	end := nilActive.beginTurn(r.app, r.session, false)
+	end()
+	nilActive.saveAfterRewind(ctx, r.app, r.session)
+
+	active := newActiveSession()
+	active.rewindToBeforeTurn(0)
+	if got := active.currentTurnCount(); got != 0 {
+		t.Errorf("rewindToBeforeTurn(0) gave %d turns, want 0", got)
+	}
+	end = active.beginTurn(nil, r.session, false)
+	end()
+	end = active.beginTurn(r.app, nil, false)
+	end()
+	if got := active.currentTurnCount(); got != 0 {
+		t.Errorf("a turn with no app or session counted %d turns, want 0", got)
+	}
+
+	// A real turn gets number 1 and its snapshot; rewind to before 0 leaves it,
+	// rewind to before 1 removes the snapshot and the turn number.
+	end = active.beginTurn(r.app, r.session, false)
+	if got := active.currentTurnCount(); got != 1 {
+		t.Fatalf("beginTurn counted %d turns, want 1", got)
+	}
+	if _, ok := active.snapshotForTurn(1); !ok {
+		t.Error("beginTurn took no snapshot of turn 1")
+	}
+	active.rewindToBeforeTurn(0)
+	if got := active.currentTurnCount(); got != 1 {
+		t.Errorf("rewindToBeforeTurn(0) left %d turns, want 1", got)
+	}
+	if _, ok := active.snapshotForTurn(1); !ok {
+		t.Error("rewindToBeforeTurn(0) dropped the snapshot of turn 1")
+	}
+	active.rewindToBeforeTurn(1)
+	if got := active.currentTurnCount(); got != 0 {
+		t.Errorf("rewindToBeforeTurn(1) left %d turns, want 0", got)
+	}
+	if _, ok := active.snapshotForTurn(1); ok {
+		t.Error("rewindToBeforeTurn(1) kept the snapshot of turn 1")
+	}
+	end()
+}
+
+func TestSaveAfterRewindHandlesMissingPartsAndFailures(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("missing store, app, session or active session changes nothing", func(t *testing.T) {
+		r, _ := savedConversation(t, threeTurns())
+		id := r.active.currentID()
+		var nilActive *activeSession
+		nilActive.saveAfterRewind(ctx, r.app, r.session)
+		r.active.saveAfterRewind(ctx, nil, r.session)
+		r.active.saveAfterRewind(ctx, r.app, nil)
+		store := r.app.Sessions
+		r.app.Sessions = nil
+		r.session.TruncateHistory(0)
+		r.active.saveAfterRewind(ctx, r.app, r.session)
+		r.app.Sessions = store
+		if got := storedSession(t, r, id); len(got.History) != len(threeTurns()) {
+			t.Errorf("the stored session has %d messages, want %d", len(got.History), len(threeTurns()))
+		}
+		if _, saved := r.active.savedID(); !saved {
+			t.Error("the revision was lost")
+		}
+	})
+
+	t.Run("an unsaved session keeps its checkpoints", func(t *testing.T) {
+		r := newRewindRig(t)
+		r.runTurn(t, "work", turnWrite{"notes.txt", "from kode\n"})
+		id := r.active.currentID()
+		r.sess.TruncateHistory(0)
+		shown := &bytes.Buffer{}
+		r.app.activity = ui.NewActivity(ui.NewRenderer(shown, ui.NewStyles(true)), false, nil)
+		r.active.saveAfterRewind(ctx, r.app, r.sess)
+		if got := r.app.Checkpoints.TurnFileCount(id, 1); got != 1 {
+			t.Errorf("checkpoints of the unsaved session = %d files, want 1", got)
+		}
+		if shown.Len() != 0 {
+			t.Errorf("an unsaved session warned: %q", shown.String())
+		}
+	})
+
+	t.Run("a session that cannot be deleted warns and keeps its revision", func(t *testing.T) {
+		r, _ := savedConversation(t, threeTurns())
+		r.session.TruncateHistory(0)
+		shown := &bytes.Buffer{}
+		r.app.activity = ui.NewActivity(ui.NewRenderer(shown, ui.NewStyles(true)), false, nil)
+		if err := r.app.StateDB.Close(); err != nil {
+			t.Fatal(err)
+		}
+		r.active.saveAfterRewind(ctx, r.app, r.session)
+		if !strings.Contains(shown.String(), "session rewind not saved:") {
+			t.Errorf("no warning shown, got %q", shown.String())
+		}
+		if _, saved := r.active.savedID(); !saved {
+			t.Error("the revision was cleared though the session was not deleted")
+		}
+	})
+
+	t.Run("checkpoints that cannot be removed are reported after the session is gone", func(t *testing.T) {
+		r, _ := savedConversation(t, threeTurns())
+		id := r.active.currentID()
+		dir := r.app.Checkpoints.Dir()
+		if err := os.RemoveAll(dir); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir, []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.session.TruncateHistory(0)
+		shown := &bytes.Buffer{}
+		r.app.activity = ui.NewActivity(ui.NewRenderer(shown, ui.NewStyles(true)), false, nil)
+		r.active.saveAfterRewind(ctx, r.app, r.session)
+		if !strings.Contains(shown.String(), "checkpoints of the deleted session not removed:") {
+			t.Errorf("no warning shown, got %q", shown.String())
+		}
+		if _, saved := r.active.savedID(); saved {
+			t.Error("the revision was kept after the session was deleted")
+		}
+		if _, err := r.app.Sessions.Resume(ctx, r.app.Workspace.CWD, id, r.session.PrefixOptionsSnapshot()); !errors.Is(err, memory.ErrSessionNotFound) {
+			t.Errorf("the deleted session is still stored: %v", err)
+		}
+	})
+}
+
+func TestRewindFormattersWarnAboutUnrestorableFiles(t *testing.T) {
+	t.Parallel()
+	plain := formatUnrestorableReport(4, []tools.RestoreFilePlan{
+		{RelPath: "a.go", Reason: "checkpoint evicted (session size limit)"},
+		{RelPath: "dir/b\nc.go"},
+	})
+	wantPlain := "cannot restore files from turn 4 onward:" +
+		"\n  [warn] a.go: not restorable (checkpoint evicted (session size limit))" +
+		"\n  [warn] dir/b⏎c.go: not restorable (modified outside kode's file tools)"
+	if plain != wantPlain {
+		t.Errorf("formatUnrestorableReport = %q, want %q", plain, wantPlain)
+	}
+	for _, tc := range []struct {
+		name    string
+		turn    int
+		outcome tools.RestoreOutcome
+		conv    bool
+		want    string
+	}{
+		{
+			name: "every part and a skipped file without a reason",
+			turn: 3,
+			outcome: tools.RestoreOutcome{
+				Restored: []string{"a.go"},
+				Deleted:  []string{"b.go", "c.go"},
+				Skipped:  []tools.RestoreFilePlan{{RelPath: "bad\nfile.go"}},
+			},
+			conv: true,
+			want: "✓ rewound to before turn 3 (restored 1 file, deleted 2 files, rewound conversation, skipped 1 not restorable)" +
+				"\n  [warn] bad⏎file.go: not restorable (modified outside kode's file tools)",
+		},
+		{
+			name:    "only a skip with its reason",
+			turn:    1,
+			outcome: tools.RestoreOutcome{Skipped: []tools.RestoreFilePlan{{RelPath: "x.go", Reason: "checkpoint evicted (session size limit)"}}},
+			want: "✓ rewound to before turn 1 (skipped 1 not restorable)" +
+				"\n  [warn] x.go: not restorable (checkpoint evicted (session size limit))",
+		},
+		{
+			name: "nothing to report",
+			turn: 2,
+			want: "✓ rewound to before turn 2",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatRewindResult(tc.turn, tc.outcome, tc.conv); got != tc.want {
+				t.Errorf("formatRewindResult = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
