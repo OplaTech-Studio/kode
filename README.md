@@ -63,7 +63,7 @@ Coding agents forget everything when a session ends: the decision you made on Mo
 
 - **It keeps the history of a fact.** One that is contradicted is expired with a date, never silently overwritten, so an agent sees what is true now, what was true before, and since when.
 - **It never stands in your way.** kode writes to a graph on your machine first and syncs in the background. When the server is down, you work on, and what is waiting goes out later.
-- **Nobody has to ask for it.** The first message of a session searches the memory by itself, and what matters is in the conversation before the work begins.
+- **Nobody has to ask for it.** The first message of a session searches the memory by itself, and so does each later one that begins a new subject. What matters is in the conversation before the work begins.
 - **It knows your code too.** kode syncs its code index to the server, after asking you once for each repository (auto mode does not ask), and then finds a function by what it does, not by what it is called.
 - **It is not only for kode.** Claude Code, Cursor, Codex and any other client reach the same memory over MCP.
 
@@ -163,6 +163,16 @@ The first request is 2.8k tokens, against 7.5k to 15.6k for the others. The begi
 
 Auto mode is made for hours without you. Commands run in the sandbox of the operating system, Seatbelt on macOS and Landlock on Linux: they write only inside your project and its temporary directory, have no network unless it is approved, and cannot read your credential stores. When something would need your approval, your fast model reads the action, the reason and what you typed, and allows or refuses it at once. The agent hears why, and looks for another way. What you kept for yourself with a rule still comes to you, and a question that nobody answers within three minutes is refused, so the work goes on.
 
+A small accident does not end the night either. When the network is gone or the provider is down, kode waits and goes on where it was. When the quota of your plan is used up, it asks again until the next window begins. It keeps the computer awake while agents work, and rings the terminal when a long turn is over or a question is open.
+
+Say what has to be true in the end, and it goes on from turn to turn until it is:
+
+```text
+/goal check="go test ./..." all tests pass, also those of the new parser
+```
+
+kode runs that command itself after every turn, so "done" is not the word of the model. Without a command the model has to go through the goal once more, point by point, before it counts. A build or a sub-agent that ends in the background begins the next turn by itself.
+
 ## You see every change, and can take it back
 
 <p align="center">
@@ -186,7 +196,7 @@ Any OpenAI-compatible endpoint works, a model on `localhost` included. kode also
 
 Use up to three of them at once, each from a provider of its own. The main model writes the code. A `strong` one makes the plans, and challenges and audits a `/teamwork` run: few requests that all others depend on. A `fast` one searches, does small chores and judges in auto mode. `s` and `f` in `/model` set them. When one cannot answer, the main model does its work and kode tries again ten minutes later.
 
-`AGENTS.md`, `SKILL.md` skills, MCP servers, hooks and sub-agents of your own fit in as they are, and `kode -p` answers once for scripts and CI, with JSON that follows your schema.
+`AGENTS.md`, `SKILL.md` skills with the scripts they bring, MCP servers as you wrote them for other clients, hooks and sub-agents of your own fit in as they are, and `kode -p` answers once for scripts and CI, with JSON that follows your schema.
 
 <p align="center">
   <picture>
