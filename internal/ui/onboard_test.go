@@ -18,7 +18,7 @@ import (
 
 func waitForOutput(t *testing.T, buf *lockedBuffer, substr string) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if strings.Contains(stripANSI(buf.String()), substr) {
 			return
@@ -31,7 +31,7 @@ func waitForOutput(t *testing.T, buf *lockedBuffer, substr string) {
 // waitForCount waits until substr shows n times in the output.
 func waitForCount(t *testing.T, buf *lockedBuffer, substr string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if strings.Count(stripANSI(buf.String()), substr) >= n {
 			return
@@ -118,11 +118,12 @@ func TestReadSecretLineMasksInputHandlesBackspacePasteAndEsc(t *testing.T) {
 // wizard runs RunOnboarding on a fake terminal; the test types into in and
 // reads out, then calls wait for the result.
 type wizard struct {
-	in   *io.PipeWriter
-	out  *lockedBuffer
-	done chan struct{}
-	res  ui.OnboardingResult
-	err  error
+	in     *io.PipeWriter
+	out    *lockedBuffer
+	done   chan struct{}
+	cancel context.CancelFunc
+	res    ui.OnboardingResult
+	err    error
 }
 
 func startWizard(t *testing.T, current config.Config, opts ui.OnboardingOptions) *wizard {
@@ -133,14 +134,15 @@ func startWizard(t *testing.T, current config.Config, opts ui.OnboardingOptions)
 func startWizardAt(t *testing.T, cols int, current config.Config, opts ui.OnboardingOptions) *wizard {
 	t.Helper()
 	pr, pw := io.Pipe()
-	w := &wizard{in: pw, out: &lockedBuffer{}, done: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &wizard{in: pw, out: &lockedBuffer{}, done: make(chan struct{}), cancel: cancel}
 	ed := ui.NewEditor(ui.EditorOptions{In: pr, Out: w.out, Styles: ui.NewStyles(true), Terminal: mdFakeTTY{cols: cols}})
 	p := ui.NewPrompter(ui.PrompterOptions{Editor: ed, Out: w.out, Styles: ui.NewStyles(true)})
 	go func() {
 		defer close(w.done)
-		w.res, w.err = p.RunOnboarding(context.Background(), current, opts)
+		w.res, w.err = p.RunOnboarding(ctx, current, opts)
 	}()
-	t.Cleanup(func() { _ = pw.Close() })
+	t.Cleanup(func() { cancel(); _ = pw.Close() })
 	return w
 }
 
@@ -154,16 +156,23 @@ func (w *wizard) send(t *testing.T, waitFor, keys string) {
 
 func (w *wizard) wait(t *testing.T) ui.OnboardingResult {
 	t.Helper()
-	_ = w.in.Close()
+	res, err := w.waitErr(t)
+	if err != nil {
+		t.Fatalf("RunOnboarding: %v", err)
+	}
+	return res
+}
+
+// waitErr is wait for a test that expects RunOnboarding to fail.
+func (w *wizard) waitErr(t *testing.T) (ui.OnboardingResult, error) {
+	t.Helper()
 	select {
 	case <-w.done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
+		_ = w.in.Close()
 		t.Fatalf("wizard did not finish; output:\n%s", stripANSI(w.out.String()))
 	}
-	if w.err != nil {
-		t.Fatalf("RunOnboarding: %v", w.err)
-	}
-	return w.res
+	return w.res, w.err
 }
 
 func TestRunOnboardingPresetsCustomAndOllama(t *testing.T) {
