@@ -1,0 +1,137 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
+)
+
+func TestParseGoal(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]goalLoop{
+		"all tests pass": {goal: "all tests pass", most: defaultGoalTurns},
+		`check="go test ./..." x5 usd=1.5 all tests pass`: {goal: "all tests pass", check: "go test ./...", most: 5, usd: 1.5},
+		`x3 check="grep -q \"ok\" out" it says ok`:        {goal: "it says ok", check: `grep -q "ok" out`, most: 3},
+		"x is five": {goal: "x is five", most: defaultGoalTurns},
+	} {
+		got, err := parseGoal(in)
+		if err != nil || got.goal != want.goal || got.check != want.check || got.most != want.most || got.usd != want.usd {
+			t.Errorf("%q: %q check %q x%d usd %v, %v", in, got.goal, got.check, got.most, got.usd, err)
+		}
+	}
+	for _, in := range []string{"", `check="true"`, "x0 something", "x9999 something"} {
+		if _, err := parseGoal(in); err == nil {
+			t.Errorf("%q is a goal", in)
+		}
+	}
+}
+
+// goalServer is a model that gives one answer after the other, the last one again
+// and again, and notes what it was asked.
+func goalServer(t *testing.T, answers ...string) (url string, asked func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []llm.Message `json:"messages"`
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		got = append(got, body.Messages[len(body.Messages)-1].Content)
+		answer := answers[min(len(got), len(answers))-1]
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, frame := range sseAnswerFrames(answer) {
+			_, _ = io.WriteString(w, frame+"\n\n")
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), got...)
+	}
+}
+
+func TestAGoalGoesOnUntilTheModelHasShownIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		answers []string
+		ends    string
+		turns   int
+	}{
+		"reached":              {[]string{"I did it. GOAL REACHED", "I looked again.\n\n**GOAL REACHED**"}, "goal reached, as the model has shown · 2 turns", 2},
+		"it cannot be reached": {[]string{"done", "GOAL NOT REACHED: the key is missing"}, "goal not reached: the key is missing · 2 turns", 2},
+		"it only talks":        {[]string{"I will do it"}, "goal given up: 3 turns in a row changed nothing · 3 turns", 3},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			url, asked := goalServer(t, tc.answers...)
+			homeDir, repoDir := newTUITestRepo(t, url, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+			send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+			send("/goal the docs name every flag\r")
+			waitForOutput(t, out, tc.ends)
+			send("/goal\r")
+			waitForOutput(t, out, "there is no goal")
+			end()
+			got := asked()
+			if len(got) != tc.turns {
+				t.Fatalf("%d turns, want %d: %q", len(got), tc.turns, got)
+			}
+			if !strings.Contains(got[0], "<goal>\nthe docs name every flag\n</goal>") || !strings.Contains(got[1], "Go through the goal once more") {
+				t.Errorf("the model was sent %q", got[:2])
+			}
+		})
+	}
+}
+
+// What the user types goes before the next turn of the goal, and a goal ends with
+// its number of turns whatever happens.
+func TestAGoalEndsAndLetsTheUserSpeakFirst(t *testing.T) {
+	t.Parallel()
+	url, asked := goalServer(t, "one", "two", "three")
+	homeDir, repoDir := newTUITestRepo(t, url, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+	send("/goal x2 it is done\r")
+	waitForOutput(t, out, "goal not reached · 2 turns")
+	send("/loop 1h look\r")
+	waitForOutput(t, out, "runs, 1h0m0s apart")
+	send("/goal another\r")
+	waitForOutput(t, out, "a loop or a goal is running already")
+	send("/loop stop\r")
+	waitForOutput(t, out, "loop stopped")
+	end()
+	if got := asked(); len(got) < 2 || !strings.HasPrefix(got[1], "<goal_status>") {
+		t.Errorf("the model was sent %q", got)
+	}
+}
+
+// A check that fails in the same way, but for the time it took, is no progress.
+func TestAGoalSeesThatNothingChanges(t *testing.T) {
+	t.Parallel()
+	instance := &app{LLMRouter: &llm.Router{}}
+	g := &goalLoop{app: instance, goal: "g", check: "make", most: 100}
+	why := ""
+	for i := range goalPatience {
+		why = g.enough(fmt.Sprintf("exit code 1: FAIL pkg 0.%ds", i), agent.TurnOutcome{Steps: 9})
+	}
+	if !strings.Contains(why, "changed nothing") {
+		t.Errorf("after %d equal failures: %q", goalPatience, why)
+	}
+	g = &goalLoop{app: instance, goal: "g", check: "make", most: 100}
+	for i := range 2 * goalPatience {
+		if why := g.enough("exit code 1: "+strings.Repeat("x", i+1), agent.TurnOutcome{Steps: 9}); why != "" {
+			t.Errorf("given up although the failure changes: %q", why)
+		}
+	}
+}

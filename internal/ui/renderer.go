@@ -971,7 +971,7 @@ func firstLine(s string) string {
 
 // contextTags name the blocks kode itself puts into user messages to tell the
 // model something the user did not type.
-var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task", "team_message"}
+var contextTags = []string{"artifact_comments", "artifact_decision", "diff_comments", "worktree_update", "background_task", "team_message", "goal_status"}
 
 // ContextBlock is a block with something for the model that the user did not
 // type. The text may quote files and other people, so it cannot end the block or
@@ -1032,6 +1032,7 @@ func TypedText(content string) string {
 // specification with values that the user has not chosen.
 const (
 	SwarmOpening    = "I want a team for this, and you are its lead:"
+	GoalOpening     = "I want this to be true in the end, and you go on until it is:"
 	TeamworkOpening = "I want to hand a longer project to a teamwork run:"
 	ReviseOpening   = "Change the specification of the teamwork run "
 )
@@ -1044,7 +1045,7 @@ func typedTeam(content string) string {
 			return "/teamwork revise " + what
 		}
 	}
-	for opening, command := range map[string]string{SwarmOpening: "/swarm ", TeamworkOpening: "/teamwork "} {
+	for opening, command := range map[string]string{SwarmOpening: "/swarm ", TeamworkOpening: "/teamwork ", GoalOpening: "/goal "} {
 		if _, rest, ok := strings.Cut(content, "<goal>\n"); ok && strings.HasPrefix(content, opening) {
 			goal, _, _ := strings.Cut(rest, "\n</goal>")
 			return command + goal

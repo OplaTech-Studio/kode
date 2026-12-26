@@ -44,7 +44,6 @@ func runInteractiveREPL(
 	if ok, err := r.setUpFirst(ctx); !ok {
 		return err
 	}
-	instance.startStayingAwake(ctx)
 	r.greet()
 	defer func() {
 		instance.leaveConversation(ctx)
@@ -53,6 +52,7 @@ func runInteractiveREPL(
 	if err := r.openSession(ctx); err != nil {
 		return err
 	}
+	instance.startStayingAwake(ctx)
 
 	// Every block the loop prints ends with one blank line, so the input box
 	// and the next block always sit one blank line below it. The banner
@@ -68,7 +68,9 @@ func runInteractiveREPL(
 // run answers the user's lines until they leave.
 func (r *repl) run(ctx context.Context) error {
 	for ctx.Err() == nil {
-		r.loopCmd.lineDone()
+		if r.loopCmd.lineDone() {
+			r.goal.turnFailed()
+		}
 		r.opts.Background.atPrompt(ctx)
 		if id, saved := r.active.savedID(); saved && r.opts.Background == nil {
 			if warning := r.app.markOpen(id); warning != "" {
@@ -252,10 +254,13 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 	r.opts.Background.turnOver(ctx)
 	if !ok {
 		r.loopCmd.turnFailed()
+		r.goal.turnFailed()
 		return
 	}
 	r.renderer.BlankLine()
-	r.suggest.afterTurn(ctx, outcome)
+	if r.goal.turnEnded(ctx, outcome); r.goal.goal == "" {
+		r.suggest.afterTurn(ctx, outcome)
+	}
 }
 
 // quietStatusKey keeps ctrl+t for the next prompt and returns what undoes that.

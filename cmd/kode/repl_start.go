@@ -46,6 +46,7 @@ type repl struct {
 	artifacts *artifactUI
 	changes   *changesUI
 	loopCmd   *promptLoop
+	goal      *goalLoop
 	rewind    *rewindUI
 	suggest   *suggester
 	router    atomic.Pointer[slash.Router] // nil until every part it needs is there, and keys are read before that
@@ -346,10 +347,11 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	r.changes = newChangesUI(r.artifacts)
 	r.changes.prompter = loopPrompter{r.prompter, r.pressed}
+	r.goal = newGoalLoop(r)
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
-		sources: append([]wakeSource{instance.swarm(), instance.wake}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
+		sources: append([]wakeSource{instance.swarm(), instance.wake, r.goal}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
 	}
 	if r.tty.IsTerminal() && r.opts.Background == nil {
 		instance.handOver = r.mover.handOver
@@ -448,7 +450,7 @@ func (r *repl) newRouter() *slash.Router {
 		Conversation: slash.ConversationCommands{
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
 			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command,
-			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command,
+			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command, Goal: r.goal.command,
 			Background: background, Stop: stop, Limits: limits,
 		},
 	})

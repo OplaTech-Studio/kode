@@ -6,8 +6,15 @@ import (
 	"strings"
 )
 
-// registerTeams registers the commands that put several agents to work.
+// registerTeams registers the commands for work that goes on by itself.
 func (r *Router) registerTeams() {
+	r.registerTurn(CommandSpec{
+		Name:        "goal",
+		ArgHint:     "[check=\"<command>\"] [x<turns>] [usd=<amount>] <what has to be true>|stop",
+		Description: "go on until something is true, or a command passes",
+	}, func(ctx context.Context, args string) (Result, error) {
+		return runTeam(ctx, r.opts.Conversation.Goal, args)
+	})
 	r.registerTurn(CommandSpec{
 		Name:        "swarm",
 		ArgHint:     "[members=<n>] [usd=<amount>] <goal>|board|status|pause|stop [member]|resume",

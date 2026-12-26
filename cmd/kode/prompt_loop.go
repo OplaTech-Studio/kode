@@ -82,6 +82,9 @@ func (l *promptLoop) command(_ context.Context, args string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if l.prompt == "" && l.app.loopStatus.Load() != nil {
+		return "", errors.New("a goal is running; /goal stop ends it")
+	}
 	if !l.terminal {
 		return "", errors.New("/loop needs a terminal, where ctrl+c can stop it")
 	}
@@ -273,11 +276,13 @@ func (l *promptLoop) turnFailed() {
 
 // lineDone stops the loop when the user pressed Ctrl+C during the line before
 // and that line did not end as interrupted: its work was just done, or it took
-// the key as leaving a dialog.
-func (l *promptLoop) lineDone() {
-	if l.interrupted() {
+// the key as leaving a dialog. It reports whether they did.
+func (l *promptLoop) lineDone() bool {
+	pressed := l.interrupted()
+	if pressed {
 		l.turnFailed()
 	}
+	return pressed
 }
 
 // interrupted reports whether the user pressed Ctrl+C since it was last asked.

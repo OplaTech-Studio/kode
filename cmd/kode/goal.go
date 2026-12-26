@@ -1,0 +1,255 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/slash"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+	"github.com/OplaTech-Studio/kode/internal/ui"
+)
+
+const (
+	goalUsage = `usage: /goal [check="<command>"] [x<turns>] [usd=<amount>] <what has to be true>, for example /goal check="go test ./..." all tests pass · /goal stop`
+	// Every turn costs money and nobody may be watching, so a goal always ends.
+	defaultGoalTurns = 20
+	maxGoalTurns     = 500
+	// goalPatience is how many turns in a row may end the same way before kode
+	// gives up: with the same failure of the check, or without a single tool call.
+	goalPatience     = 3
+	goalCheckTimeout = 30 * time.Minute
+	goalOutputBytes  = 4 << 10
+
+	goalReached    = "GOAL REACHED"
+	goalNotReached = "GOAL NOT REACHED"
+)
+
+// goalLoop is /goal: the session goes on by itself until a command of the user
+// passes, or, without one, until the model has gone through the goal point by
+// point and says that all of it holds. It is a wakeSource: what the user types
+// goes first. Only the goroutine of the REPL uses it.
+type goalLoop struct {
+	app       *app
+	active    *activeSession
+	interrupt func(ctx context.Context) (context.Context, func()) // ends when the user presses Ctrl+C
+	say       func(line string)
+	ready     chan struct{}
+
+	goal, check string // no goal when goal is ""
+	sessionID   string
+	turns, most int
+	usd, spent  float64 // the limit, and what the session had cost before
+	asked       bool    // the model was asked to go through the goal
+	same, idle  int     // turns in a row with the same failure of the check, and with one answer only
+	last        string  // how the turn before ended
+	next        string  // what the next turn begins with
+}
+
+var anyNumber = regexp.MustCompile(`\d+(\.\d+)?`)
+
+var goalOption = regexp.MustCompile(`^(?:check="((?:[^"\\]|\\.)+)"|x(\d+)|usd=(\d+(?:\.\d+)?))(?:\s+|$)`)
+
+// parseGoal reads the options in front of the goal.
+func parseGoal(args string) (g goalLoop, err error) {
+	g.most = defaultGoalTurns
+	for {
+		m := goalOption.FindStringSubmatch(args)
+		if m == nil {
+			break
+		}
+		switch {
+		case m[1] != "":
+			g.check = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(m[1])
+		case m[2] != "":
+			if g.most, err = strconv.Atoi(m[2]); err != nil || g.most < 1 || g.most > maxGoalTurns {
+				return g, fmt.Errorf("a goal has between 1 and %d turns", maxGoalTurns)
+			}
+		default:
+			if g.usd, err = strconv.ParseFloat(m[3], 64); err != nil {
+				return g, errors.New(goalUsage)
+			}
+		}
+		args = args[len(m[0]):]
+	}
+	if g.goal = strings.TrimSpace(args); g.goal == "" {
+		return g, errors.New(goalUsage)
+	}
+	return g, nil
+}
+
+// command is /goal.
+func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error) {
+	switch args = strings.TrimSpace(args); {
+	case args == "" && g.goal == "", args == "stop" && g.goal == "":
+		return slash.Result{}, errors.New("there is no goal · " + goalUsage)
+	case args == "":
+		return slash.Result{Output: fmt.Sprintf("turn %d of %d: %s", g.turns, g.most, ui.TermSafe(g.goal))}, nil
+	case args == "stop":
+		return slash.Result{Output: g.end("stopped")}, nil
+	}
+	set, err := parseGoal(args)
+	if err != nil {
+		return slash.Result{}, err
+	}
+	if g.app.loopStatus.Load() != nil {
+		return slash.Result{}, errors.New("a loop or a goal is running already; /loop stop or /goal stop ends it")
+	}
+	g.goal, g.check, g.most, g.usd = set.goal, set.check, set.most, set.usd
+	g.turns, g.same, g.idle, g.last, g.next, g.asked = 0, 0, 0, "", "", false
+	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD
+	g.showStatus()
+	how := "you say when it holds, and go through it once more then"
+	line := "kode goes on until the model has shown that it holds"
+	if g.check != "" {
+		how = "kode runs this command after each of your turns, in the sandbox and without network, and the work is over when it passes: " + g.check +
+			"\nMake it pass by doing the work, never by changing what it checks"
+		line = "kode goes on until this passes: " + ui.TermSafe(g.check)
+	}
+	return slash.Result{
+		Output: fmt.Sprintf("%s · %d turns at most · ctrl+c or /goal stop ends it", line, g.most),
+		AgentPrompt: ui.GoalOpening + "\n\n<goal>\n" + textutil.EscapeTag(g.goal, "goal") + "\n</goal>\n\nHow it goes: " + how +
+			".\nDo not end a turn to ask whether to go on. What only I can decide and all the rest depends on, ask with ask_user; decide anything else and say what you decided.",
+	}, nil
+}
+
+// Ready implements wakeSource.
+func (g *goalLoop) Ready() <-chan struct{} { return g.ready }
+
+// Take implements wakeSource.
+func (g *goalLoop) Take() (sentLine, bool) {
+	if g.goal == "" || g.next == "" {
+		return sentLine{}, false
+	}
+	text := g.next
+	g.next = ""
+	return sentLine{text: ui.ContextBlock("goal_status", text), fromTeam: true}, true
+}
+
+// turnFailed ends the goal after a turn that was interrupted or failed.
+func (g *goalLoop) turnFailed() {
+	if g.goal != "" {
+		g.say(g.end("stopped"))
+	}
+}
+
+// turnEnded looks whether the goal is reached, and if not has the next turn begin.
+func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
+	if g.goal == "" {
+		return
+	}
+	if g.sessionID != g.active.currentID() {
+		g.say(g.end("stopped, as its conversation is closed"))
+		return
+	}
+	if tasks, commands := g.app.atWork(); len(tasks)+len(commands) > 0 {
+		return // what ends in the background begins the next turn
+	}
+	g.turns++
+	why, next := g.look(ctx, outcome)
+	if why == "" {
+		why = g.enough(next, outcome)
+	}
+	if why != "" {
+		g.say(g.end(why))
+		return
+	}
+	g.next = next
+	g.showStatus()
+	select {
+	case g.ready <- struct{}{}:
+	default:
+	}
+}
+
+// enough says why the goal is given up although it is not reached, or "".
+func (g *goalLoop) enough(next string, outcome agent.TurnOutcome) string {
+	failure := anyNumber.ReplaceAllString(next, "0") // but for the time that a test took
+	if g.check == "" || failure != g.last {
+		g.same = 0
+	}
+	g.same++
+	g.last = failure
+	if g.idle++; outcome.Steps > 1 {
+		g.idle = 0
+	}
+	spent := g.app.LLMRouter.Summary().TotalCostUSD - g.spent
+	switch {
+	case g.same >= goalPatience, g.idle >= goalPatience:
+		return fmt.Sprintf("given up: %d turns in a row changed nothing", goalPatience)
+	case g.turns >= g.most:
+		return "not reached"
+	case g.usd > 0 && spent >= g.usd:
+		return fmt.Sprintf("not reached for $%.2f", spent)
+	}
+	return ""
+}
+
+// look reports how the goal stands: why it is over, or what the next turn begins
+// with.
+func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, next string) {
+	if g.check == "" {
+		return g.lookAtAnswer(outcome.FinalMessage.Content)
+	}
+	g.say("checking the goal: " + ui.TermSafe(g.check))
+	ctx, stop := g.interrupt(ctx)
+	defer stop()
+	code, output, err := g.app.Tools.RunCheck(ctx, tools.CheckCommand{Command: g.check, Workspace: g.app.Workspace, Timeout: goalCheckTimeout})
+	switch {
+	case ctx.Err() != nil:
+		return "stopped", ""
+	case err != nil:
+		return "stopped, as the check cannot run: " + err.Error(), ""
+	case code == 0:
+		return "reached", ""
+	}
+	g.say(fmt.Sprintf("not yet: exit code %d · turn %d of %d", code, g.turns, g.most))
+	return "", fmt.Sprintf("The goal is not reached: %s ended with exit code %d. This is from kode, not a message from the user. Go on. What it printed last:\n\n%s",
+		g.check, code, textutil.TailUTF8(output, goalOutputBytes))
+}
+
+func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {
+	last := strings.TrimSpace(answer[strings.LastIndexByte(strings.TrimSpace(answer), '\n')+1:])
+	last = strings.Trim(last, "*_`# ")
+	switch {
+	case g.asked && strings.HasPrefix(last, goalNotReached):
+		return "not reached: " + ui.TermSafe(ui.ClipOneLine(strings.TrimLeft(strings.TrimPrefix(last, goalNotReached), " :-"), 200)), ""
+	case g.asked && strings.HasPrefix(last, goalReached):
+		return "reached, as the model has shown", ""
+	}
+	g.asked = true
+	return "", "This is from kode, not a message from the user. Go through the goal once more before it counts as reached. Take each point of it, and what follows from it although it is not written there, and show that it holds by running or reading something now, with cases that you have not tried yet. Repair what does not hold. Then end your answer with the line " +
+		goalReached + ". Only if something is missing that you cannot do, end it with " + goalNotReached + ": and what that is."
+}
+
+func (g *goalLoop) showStatus() {
+	status := fmt.Sprintf("goal %d/%d", g.turns, g.most)
+	g.app.loopStatus.Store(&status)
+}
+
+func (g *goalLoop) end(how string) string {
+	turns := g.turns
+	g.goal, g.next = "", ""
+	g.app.loopStatus.Store(nil)
+	return fmt.Sprintf("goal %s · %d %s", how, turns, plural(turns, "turn", "turns"))
+}
+
+// newGoalLoop is /goal for r.
+func newGoalLoop(r *repl) *goalLoop {
+	return &goalLoop{
+		app: r.app, active: r.active, ready: make(chan struct{}, 1),
+		interrupt: func(ctx context.Context) (context.Context, func()) {
+			return withInterruptCancel(ctx, r.opts.InterruptCh)
+		},
+		say: func(line string) {
+			r.renderer.Info(line)
+			r.renderer.BlankLine()
+		},
+	}
+}
