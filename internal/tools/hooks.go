@@ -685,8 +685,8 @@ func (r *hookEventRun) runList(items []matchedLifecycleHook, forceSandbox bool) 
 // produced, runs the hook and collects what it decided; a hook that blocks
 // hands back the decision that ends the event.
 func (r *hookEventRun) runHook(item matchedLifecycleHook, forceSandbox bool) (*agent.HookDecision, error) {
-	if item.regexErr != nil {
-		return r.invalidMatcher(item), nil
+	if err := item.regexErr; err != nil {
+		return r.invalidMatcher(item.label, item.hook.Matcher, err), nil
 	}
 	stdinBytes, err := encodeHookPayload(r.buildPayload(r.input))
 	if err != nil {
@@ -705,8 +705,8 @@ func (r *hookEventRun) runHook(item matchedLifecycleHook, forceSandbox bool) (*a
 
 // invalidMatcher warns about a hook whose matcher does not compile, and on
 // PreToolUse refuses the call rather than let a broken guard pass it.
-func (r *hookEventRun) invalidMatcher(item matchedLifecycleHook) *agent.HookDecision {
-	msg := fmt.Sprintf("hook %s (%s) has invalid matcher %q: %v", item.label, r.ev, item.hook.Matcher, item.regexErr)
+func (r *hookEventRun) invalidMatcher(label, matcher string, err error) *agent.HookDecision {
+	msg := fmt.Sprintf("hook %s (%s) has invalid matcher %q: %v", label, r.ev, matcher, err)
 	r.h.emitWarning(msg)
 	if r.ev != config.HookPreToolUse {
 		return nil
@@ -714,7 +714,7 @@ func (r *hookEventRun) invalidMatcher(item matchedLifecycleHook) *agent.HookDeci
 	return &agent.HookDecision{
 		Blocked: true,
 		Summary: ui.ClipOneLine(msg, 200),
-		Reason:  formatUntrustedHookOutput(string(r.ev), item.label, msg),
+		Reason:  formatUntrustedHookOutput(string(r.ev), label, msg),
 	}
 }
 
