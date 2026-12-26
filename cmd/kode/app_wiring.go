@@ -507,12 +507,7 @@ func whyNotConnected(host string, err error) string {
 // it without reading the documents of the run.
 func (a *app) rememberDecisions(ctx context.Context, decisions []string) {
 	for _, d := range decisions {
-		d = memory.ScrubSecrets(d)
-		_, err := a.MemoryGraph.UpsertFact(ctx, memory.FactInput{
-			Subject: filepath.Base(a.Workspace.ProjectRoot), Relation: "decided",
-			Object: ui.ClipOneLine(d, 120), Detail: d,
-		})
-		if err != nil {
+		if err := a.keepFact(ctx, "decided", memory.ScrubSecrets(d)); err != nil {
 			a.warnOnce("decision not kept in memory: " + err.Error())
 			return
 		}

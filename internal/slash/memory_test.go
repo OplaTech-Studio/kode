@@ -303,6 +303,34 @@ func TestMemoryFactsPickerOpensTheExplorerOnTheSubject(t *testing.T) {
 	}
 }
 
+func TestANoteReachesTheOtherMachines(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		mode, line, shared, says string
+		fails                    error
+	}{
+		"connected":     {"sync", "/memory add never push on Friday", "never push on Friday", "your other machines get it", nil},
+		"not connected": {"local", "/memory add never push on Friday", "", "added to MEMORY.md", nil},
+		"a heading":     {"sync", "/memory add # Rules", "", "added to MEMORY.md", nil},
+		"not saved":     {"sync", "/memory add - tabs, not spaces", "tabs, not spaces", "memory-zone does not have it: disk full", errors.New("disk full")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Config{}
+			cfg.Remote.Mode = tc.mode
+			shared := ""
+			sr, _ := newMemoryRouter(t, slash.Options{Config: cfg, ShareNote: func(_ context.Context, note string) error {
+				shared = note
+				return tc.fails
+			}})
+			res, err := sr.Dispatch(t.Context(), tc.line)
+			if err != nil || shared != tc.shared || !strings.Contains(res.Output, tc.says) || !strings.Contains(res.Output, "added to MEMORY.md") {
+				t.Errorf("shared %q, says %q, %v", shared, res.Output, err)
+			}
+		})
+	}
+}
+
 func TestTheUserTakesAFactBack(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

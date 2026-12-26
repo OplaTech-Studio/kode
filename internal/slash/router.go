@@ -189,6 +189,9 @@ type Options struct {
 	// MemoryGraph reads the temporal memory graph for /memory; nil when it
 	// is off.
 	MemoryGraph memory.GraphReader
+	// ShareNote saves a note that the user pins as a fact too, which the memory
+	// server brings to their other machines.
+	ShareNote func(ctx context.Context, note string) error
 	// ForgetFact ends the fact with this id; nil when memory is off.
 	ForgetFact func(ctx context.Context, id string) error
 	// SyncMemory syncs with the memory server now and says why it did not work;

@@ -41,7 +41,7 @@ func (r *Router) handleMemory(ctx context.Context, args string) (string, error) 
 	case strings.EqualFold(trimmed, "clear"):
 		return r.clearPinned()
 	case strings.HasPrefix(strings.ToLower(trimmed), "add "):
-		return r.addPinned(trimmed[len("add "):])
+		return r.addPinned(ctx, trimmed[len("add "):])
 	case strings.EqualFold(sub, "graph"):
 		return r.memoryGraph(ctx, ui.MemoryGraphQuery{FocusName: rest})
 	case strings.EqualFold(sub, "facts"):
@@ -100,7 +100,7 @@ func (r *Router) clearPinned() (string, error) {
 	return "MEMORY.md cleared; " + memory.PinnedCacheNote, nil
 }
 
-func (r *Router) addPinned(note string) (string, error) {
+func (r *Router) addPinned(ctx context.Context, note string) (string, error) {
 	note = strings.TrimSpace(note)
 	if note == "" {
 		return "", errors.New("usage: /memory add <note>")
@@ -112,7 +112,14 @@ func (r *Router) addPinned(note string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("added to MEMORY.md (%d/%d lines); %s", lines, memory.MaxPinnedLines, memory.PinnedCacheNote), nil
+	added := fmt.Sprintf("added to MEMORY.md (%d/%d lines); %s", lines, memory.MaxPinnedLines, memory.PinnedCacheNote)
+	if r.opts.ShareNote == nil || r.opts.Config.Remote.Mode != "sync" || strings.HasPrefix(note, "#") {
+		return added, nil
+	}
+	if err := r.opts.ShareNote(ctx, strings.TrimPrefix(note, "- ")); err != nil {
+		return added + "\nmemory-zone does not have it: " + ui.TermSafe(err.Error()), nil
+	}
+	return added + "\nyour other machines get it through memory-zone", nil
 }
 
 // factsNote is "N current · M from server · K superseded".
@@ -191,7 +198,7 @@ func (r *Router) pinnedMenu(ctx context.Context, lines int) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return r.addPinned(note)
+		return r.addPinned(ctx, note)
 	}
 	yes, err := r.opts.Picker.Confirm(ctx, "Clear MEMORY.md? Every pinned line is removed.")
 	if cancelledByUser(err) || (err == nil && !yes) {

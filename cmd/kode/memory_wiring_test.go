@@ -262,8 +262,14 @@ func TestAConnectedServerIsShownAndATeamsDecisionsAreKept(t *testing.T) {
 	instance.RemoteSync.Start(t.Context())
 	instance.rememberDecisions(t.Context(), []string{"the role comes from a header, never from the body", "the role comes from a header, never from the body"})
 	facts, err := instance.MemoryGraph.Search(t.Context(), "role header", 5)
-	if err != nil || len(facts) != 1 || facts[0].Relation != "decided" || facts[0].Subject != "repo" {
+	if err != nil || len(facts) != 1 || facts[0].Relation != "decided" || facts[0].Subject != "mux-memory" {
 		t.Errorf("kept: %+v, %v", facts, err)
+	}
+	if err := instance.shareNote(t.Context(), "never push on Friday"); err != nil {
+		t.Error(err)
+	}
+	if facts, err = instance.MemoryGraph.Search(t.Context(), "Friday", 1); err != nil || len(facts) != 1 || facts[0].Subject != "mux-memory" || facts[0].Relation != "has_note" {
+		t.Errorf("the note: %+v, %v", facts, err)
 	}
 	got := ""
 	for !strings.Contains(got, "memory: ") {

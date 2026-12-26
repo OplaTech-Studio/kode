@@ -450,6 +450,7 @@ func (r *repl) newRouter() *slash.Router {
 		MemoryProject: instance.memoryProject,
 		SyncMemory:    instance.syncMemoryNow,
 		ForgetFact:    instance.forgetFact,
+		ShareNote:     instance.shareNote,
 		GraphView:     r.prompter,
 		Artifacts:     r.artifacts.command,
 		Conversation: slash.ConversationCommands{

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
+	"path/filepath"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
@@ -47,6 +50,28 @@ func (a *app) forgetFact(ctx context.Context, id string) error {
 		return errors.New("the memory graph is off")
 	}
 	_, err := a.MemoryGraph.Invalidate(ctx, id, "taken back by the user")
+	a.currentRemoteSync().Kick()
+	return err
+}
+
+// maxFactName is how much of a text about the project names the fact made of it, in
+// runes; the detail has it whole.
+const maxFactName = 120
+
+// keepFact saves a text about the project as a fact, under the name that every clone
+// has: that of its git remote, or of the directory without one.
+func (a *app) keepFact(ctx context.Context, relation, text string) error {
+	project := path.Base(cmp.Or(a.memoryRepoKey(ctx), filepath.ToSlash(a.Workspace.ProjectRoot)))
+	_, err := a.MemoryGraph.UpsertFact(ctx, memory.FactInput{Subject: project, Relation: relation, Object: ui.ClipOneLine(text, maxFactName), Detail: text})
+	return err
+}
+
+// shareNote saves a note about the project as a fact.
+func (a *app) shareNote(ctx context.Context, note string) error {
+	if a.MemoryGraph == nil {
+		return errors.New("the memory graph is off")
+	}
+	err := a.keepFact(ctx, "has_note", note)
 	a.currentRemoteSync().Kick()
 	return err
 }
