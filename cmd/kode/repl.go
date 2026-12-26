@@ -410,6 +410,7 @@ func executeInteractiveChatTurn(
 	turnCtx, stopTurn := withInterruptCancel(ctx, r.opts.InterruptCh)
 	defer stopTurn()
 
+	r.app.currentRemoteSync().Refresh()
 	streams := &turnStreams{renderer: r.renderer}
 	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams.take))
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -30,9 +31,34 @@ func (a *app) memoryRepoKey(ctx context.Context) string {
 	return a.RepoKeys.KeyOrEmpty(ctx)
 }
 
+// memoryProject is the id of this project on a memory server, "" when unknown.
+func (a *app) memoryProject(ctx context.Context) string {
+	key := a.memoryRepoKey(ctx)
+	if key == "" {
+		return ""
+	}
+	return remotesync.ProjectIDForKey(key)
+}
+
+// syncMemoryNow syncs while the user waits; the error is for them to read.
+func (a *app) syncMemoryNow(ctx context.Context) error {
+	if err := a.currentRemoteSync().SyncNow(ctx); err != nil {
+		return errors.New(whyNotConnected(serverHost(a.Config.Remote.URL), err))
+	}
+	return nil
+}
+
+// doctorSyncTimeout is how long /doctor waits for the memory server.
+const doctorSyncTimeout = 10 * time.Second
+
 func (a *app) memoryDoctorStatus(ctx context.Context) (string, error) {
 	_, pinnedLines, err := a.PinnedMemory.Load()
 	if err != nil {
+		return "", err
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, doctorSyncTimeout)
+	defer cancel()
+	if err := a.syncMemoryNow(syncCtx); err != nil {
 		return "", err
 	}
 	var st memory.GraphStats

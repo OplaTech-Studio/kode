@@ -188,9 +188,14 @@ type Options struct {
 	// MemoryGraph reads the temporal memory graph for /memory; nil when it
 	// is off.
 	MemoryGraph memory.GraphReader
+	// SyncMemory syncs with the memory server now and says why it did not work;
+	// nil when nothing is connected.
+	SyncMemory func(context.Context) error
 	// MemoryKey returns the workspace's remote_repo_key ("" when unknown)
 	// from local git metadata only, for /memory sync.
 	MemoryKey func(context.Context) string
+	// MemoryProject is the id of that project on the server, "" when unknown.
+	MemoryProject func(context.Context) string
 	// GraphView shows the memory graph (*ui.Prompter); nil prints a plain
 	// still frame.
 	GraphView MemoryGraphViewer

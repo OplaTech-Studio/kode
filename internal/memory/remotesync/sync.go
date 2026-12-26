@@ -451,6 +451,7 @@ type Syncer struct {
 	closed      bool
 	failures    int
 	nextAttempt time.Time
+	lastRun     time.Time // when a sync ended, however it did
 	lastErr     error
 }
 
@@ -629,6 +630,7 @@ func (s *Syncer) run() {
 // recordLocked updates the backoff state after a run and reports whether the
 // failure is worth retrying on its own.
 func (s *Syncer) recordLocked(err error) bool {
+	s.lastRun = s.now()
 	if err == nil {
 		s.failures, s.nextAttempt, s.lastErr = 0, time.Time{}, nil
 		return false

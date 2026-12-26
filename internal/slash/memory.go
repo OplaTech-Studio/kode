@@ -125,11 +125,11 @@ func (r *Router) syncNote(st memory.GraphStats, now time.Time) string {
 	if r.opts.Config.Remote.Mode != "sync" {
 		return "local only"
 	}
-	pulled := "never pulled"
+	pulled := "nothing from it yet"
 	if !st.LastPull.IsZero() {
-		pulled = "in sync " + relativeTime(st.LastPull, now)
+		pulled = "last change " + relativeTime(st.LastPull, now)
 	}
-	note := fmt.Sprintf("memory-zone · %s · %d pending", pulled, st.OutboxPending)
+	note := fmt.Sprintf("memory-zone · %s · %d pending", pulled, max(st.OutboxPending, st.LocalOnly))
 	if st.OutboxFailed > 0 {
 		note += fmt.Sprintf(" · %d failed at the server", st.OutboxFailed)
 	}
@@ -350,8 +350,21 @@ func graphSource(gr memory.GraphReader) ui.MemoryGraphSource {
 	}
 }
 
-// memorySync is /memory sync: the sync counts, read locally.
+// memorySyncTimeout is how long /memory sync waits for the server.
+const memorySyncTimeout = 20 * time.Second
+
+// memorySync is /memory sync: a sync now, and what is where after it.
 func (r *Router) memorySync(ctx context.Context) (string, error) {
+	outcome := ""
+	if r.opts.SyncMemory != nil && r.opts.Config.Remote.Mode == "sync" {
+		syncCtx, cancel := context.WithTimeout(ctx, memorySyncTimeout)
+		defer cancel()
+		if err := r.opts.SyncMemory(syncCtx); err != nil {
+			outcome = "not in sync: " + ui.TermSafe(err.Error())
+		} else {
+			outcome = "in sync"
+		}
+	}
 	var st memory.GraphStats
 	if r.opts.MemoryGraph != nil {
 		var err error
@@ -359,10 +372,10 @@ func (r *Router) memorySync(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	return r.syncStatus(ctx, st)
+	return r.syncStatus(ctx, st, outcome)
 }
 
-func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats) (string, error) {
+func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats, outcome string) (string, error) {
 	if r.opts.Config.Remote.Mode != "sync" {
 		return "memory sync: local only (remote.mode is local); facts stay on this machine\n" +
 			"run /memory connect (or set remote.mode to sync in ~/.kode/config.yaml) to share them through memory-zone; /doctor shows the memory setup", nil
@@ -381,21 +394,33 @@ func (r *Router) syncStatus(ctx context.Context, st memory.GraphStats) (string, 
 	}
 	var b strings.Builder
 	_, _ = fmt.Fprintf(&b, "memory sync: memory-zone at %s\n", ui.TermSafe(redactURL(r.opts.Config.Remote.URL)))
-	_, _ = fmt.Fprintf(&b, "  last pull: %s\n", pulled)
-	_, _ = fmt.Fprintf(&b, "  pending: %s\n", pluralWord(st.OutboxPending, "1 outbox row", fmt.Sprintf("%d outbox rows", st.OutboxPending)))
-	_, _ = fmt.Fprintf(&b, "  taken by the server, not in its memory yet: %d\n", st.OutboxTaken)
-	if failed := st.ServerFailure(); failed != "" {
-		_, _ = fmt.Fprintf(&b, "  %s; kode sends them again each time it starts\n", ui.TermSafe(failed))
+	if outcome != "" {
+		_, _ = fmt.Fprintf(&b, "  %s\n", outcome)
 	}
-	_, _ = fmt.Fprintf(&b, "  dead letters: %d\n", st.DeadLetter)
-	_, _ = fmt.Fprintf(&b, "  remote key: %s\n", ui.TermSafe(key))
+	_, _ = fmt.Fprintf(&b, "  facts: %d current, %d of them saved on this machine\n", st.ActiveFacts, st.LocalFacts)
+	_, _ = fmt.Fprintf(&b, "  last change from the server: %s\n", pulled)
+	_, _ = fmt.Fprintf(&b, "  waiting to be sent: %d\n", max(st.OutboxPending, st.LocalOnly))
+	if st.OutboxTaken > 0 {
+		_, _ = fmt.Fprintf(&b, "  taken by the server, not in its memory yet: %d\n", st.OutboxTaken)
+	}
+	if failed := st.ServerFailure(); failed != "" {
+		_, _ = fmt.Fprintf(&b, "  %s; kode sends them again\n", ui.TermSafe(failed))
+	}
+	if st.DeadLetter > 0 {
+		_, _ = fmt.Fprintf(&b, "  refused by the server for good: %d\n", st.DeadLetter)
+	}
+	_, _ = fmt.Fprintf(&b, "  project: %s\n", ui.TermSafe(key))
+	if r.opts.MemoryProject != nil {
+		if id := r.opts.MemoryProject(ctx); id != "" {
+			_, _ = fmt.Fprintf(&b, "  its id for other clients of the server: %s\n", ui.TermSafe(id))
+		}
+	}
 	if r.opts.IndexStatus != nil {
 		if ist, err := r.opts.IndexStatus(ctx); err == nil && ist.RemoteUpload != "" {
 			_, _ = fmt.Fprintf(&b, "  code index: %s\n", ui.TermSafe(ist.RemoteUpload))
 		}
 	}
-	b.WriteString("/doctor checks the connection to the server")
-	return b.String(), nil
+	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
 // syncMenu is the interactive /memory -> Sync submenu.
@@ -413,10 +438,10 @@ func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, er
 		if idx == 0 {
 			return r.connectMemoryZone(ctx, "")
 		}
-		return r.syncStatus(ctx, st)
+		return r.syncStatus(ctx, st, "")
 	}
 	items := []ui.PickItem{
-		{Label: "Show sync status", Note: r.syncNote(st, time.Now())},
+		{Label: "Sync now", Note: r.syncNote(st, time.Now())},
 		{Label: "Edit URL", Note: providerHost(rem.URL)},
 		{Label: "Replace API key", Note: remoteKeyStatus(rem)},
 		{Label: "Disconnect (local only)"},
@@ -427,7 +452,7 @@ func (r *Router) syncMenu(ctx context.Context, st memory.GraphStats) (string, er
 	}
 	switch idx {
 	case 0:
-		return r.syncStatus(ctx, st)
+		return r.memorySync(ctx)
 	case 1:
 		return r.connectMemoryZone(ctx, "")
 	case 2:

@@ -2,6 +2,7 @@ package slash_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -132,7 +133,7 @@ func TestMemoryHubRows(t *testing.T) {
 		name, mode, sync string
 	}{
 		{"local only", "local", "local only"},
-		{"sync", "sync", "memory-zone · in sync 5m ago · 2 pending"},
+		{"sync", "sync", "memory-zone · last change 5m ago · 2 pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -309,6 +310,8 @@ func TestMemorySyncStatus(t *testing.T) {
 	upload := "remote code index upload failed 3 times in a row: timed out waiting for kode server"
 	sr, _ := newMemoryRouter(t, slash.Options{
 		Config: cfg, MemoryGraph: graph, MemoryKey: func(context.Context) string { return "github.com/acme/kode" },
+		MemoryProject: func(context.Context) string { return "kode-1234" },
+		SyncMemory:    func(context.Context) error { return errors.New("the server is on holiday") },
 		IndexStatus: func(context.Context) (codeindex.IndexStatus, error) {
 			return codeindex.IndexStatus{RemoteUpload: upload}, nil
 		},
@@ -317,7 +320,11 @@ func TestMemorySyncStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"last pull: never", "pending: 3 outbox rows", "dead letters: 1", "not in its memory yet: 4", "2 facts failed at the server: quota used up", "remote key: github.com/acme/kode", "code index: " + upload, "/doctor"} {
+	for _, want := range []string{
+		"not in sync: the server is on holiday", "last change from the server: never", "waiting to be sent: 3", "refused by the server for good: 1",
+		"not in its memory yet: 4", "2 facts failed at the server: quota used up", "project: github.com/acme/kode",
+		"its id for other clients of the server: kode-1234", "code index: " + upload,
+	} {
 		if !strings.Contains(res.Output, want) {
 			t.Errorf("/memory sync lacks %q:\n%s", want, res.Output)
 		}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -60,7 +59,7 @@ func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt s
 	if !slices.ContainsFunc(prefix.Tools, func(t llm.ToolSpec) bool { return t.Name == recallToolName }) {
 		return nil, nil
 	}
-	query := recallQuery(cmp.Or(goal, prompt), l.session.worktreeName())
+	query := recallQuery(cmp.Or(goal, prompt))
 	if query == "" {
 		return nil, nil
 	}
@@ -120,17 +119,21 @@ var recallStopwords = func() map[string]bool {
 		more most much many few about after before over under again once same both
 		like out off per via yes etc too now does did done doing get got let lets
 		please need needs want wants make makes made add adds help try sure thanks
-		thank hello okay i'm it's don't can't isn't`) {
+		thank hello okay i'm it's don't can't isn't
+		cho tôi mình bạn xem của không được trong này kia đây với một các những như
+		thì vào lên xuống làm giúp hãy cần muốn rồi nữa cũng đang bởi nếu khi nào sao
+		thế vậy đâu sau trước lại hay hoặc còn phải nên chưa nhé giờ theo bằng tại thử
+		tiếp tục xin cái việc`) {
 		m[w] = true
 	}
 	return m
 }()
 
-// recallQuery turns a user message into a keyword query: the worktree name
-// first (facts often name the project), then the message's distinct words
+// recallQuery turns a user message into a keyword query: its distinct words
 // minus stopwords. It is empty for a slash command, typed or already
 // expanded into its <skill> block, and for a message without content words.
-func recallQuery(prompt, worktree string) string {
+// The name of the project is not in it: every fact has that.
+func recallQuery(prompt string) string {
 	if idx := strings.Index(prompt, "\n\n<attached_files"); idx >= 0 {
 		prompt = prompt[:idx]
 	}
@@ -138,15 +141,7 @@ func recallQuery(prompt, worktree string) string {
 	if prompt == "" || strings.HasPrefix(prompt, "/") || strings.HasPrefix(prompt, "<skill ") {
 		return ""
 	}
-	words := recallWords(prompt, maxRecallQueryWords)
-	if len(words) == 0 {
-		return ""
-	}
-	if name := recallWords(worktree, 1); len(name) == 1 &&
-		!slices.ContainsFunc(words, func(w string) bool { return strings.EqualFold(w, name[0]) }) {
-		words = append(name, words...)
-	}
-	return strings.Join(words, " ")
+	return strings.Join(recallWords(prompt, maxRecallQueryWords), " ")
 }
 
 // recallWords returns up to limit distinct content words of s, keeping their
@@ -170,16 +165,6 @@ func recallWords(s string, limit int) []string {
 		}
 	}
 	return out
-}
-
-// worktreeName is the base name of the session's worktree, or "".
-func (s *Session) worktreeName() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.hasPrefixOpts || strings.TrimSpace(s.prefixOpts.WorktreeRoot) == "" {
-		return ""
-	}
-	return filepath.Base(s.prefixOpts.WorktreeRoot)
 }
 
 func (s *Session) recallPending() bool {

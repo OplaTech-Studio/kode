@@ -143,8 +143,8 @@ func TestAutoRecallAddsMemorySearchRightAfterTheFirstUserMessage(t *testing.T) {
 	if err := json.Unmarshal([]byte(call[0].Arguments), &args); err != nil {
 		t.Fatal(err)
 	}
-	if args.Query != "payments-api refund endpoint payments service" || f.queries[0] != args.Query {
-		t.Fatalf("query = %q (executed %q), want the worktree name and the message's content words", args.Query, f.queries)
+	if args.Query != "refund endpoint payments service" || f.queries[0] != args.Query {
+		t.Fatalf("query = %q (executed %q), want the message's content words", args.Query, f.queries)
 	}
 	if len(started) != 1 || len(done) != 1 || started[0].ToolName != "memory_search" ||
 		started[0].CallID != call[0].ID || started[0].Arguments != call[0].Arguments {
