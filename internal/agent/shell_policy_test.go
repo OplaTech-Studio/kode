@@ -83,7 +83,7 @@ func (f fixture) expand(cmd string) string {
 // TestShellAutoModeAsksOnlyForPlacesTheUserNamed and
 // TestAutoModeHidesWhatACommandMayRead tell them apart.
 func stopped(plan agent.ShellPlan) agent.Decision {
-	if plan.Decision == agent.DecisionAllow && plan.HideDenied {
+	if plan.Decision == agent.DecisionAllow && plan.Unseen {
 		return agent.DecisionAsk
 	}
 	if plan.Decision == agent.DecisionDeny && strings.Contains(plan.Reason, "auto mode does not ask") {

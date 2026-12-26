@@ -15,52 +15,120 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
-// What deny_paths forbids is hidden from a command that kode cannot follow, and
-// a person is asked when kode cannot list it.
-func TestDeniedFilesAreHiddenFromWhatKodeCannotFollow(t *testing.T) {
+// hiding runs commands in a workspace with forbidden files and tells what the
+// sandbox would have hidden from them.
+type hiding struct {
+	root    string
+	prints  string
+	tracked string // what git says it has of the forbidden files
+	common  string // what git says where the repository is
+
+	run func(command string) (out tools.CallOutput, hid []string, asked string)
+}
+
+func newHiding(t *testing.T, rules ...string) *hiding {
+	t.Helper()
+	env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: rules})
+	h := &hiding{root: env.ws.WorktreeRoot, prints: "ok", common: filepath.Join(env.ws.WorktreeRoot, ".git")}
+	usual := sandbox.DefaultPolicy(env.ws, false).DenyReadPaths
+	var hid []string
+	var asked string
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
+		o.Approver = &fakeApprover{interactive: true, onShell: func(p ui.ShellPrompt) (ui.ApprovalResult, error) {
+			asked = p.Reason
+			if p.Recheck != nil && p.Recheck() {
+				t.Errorf("%s: the dialog would answer itself", p.Command)
+			}
+			return ui.ApprovalResult{}, nil
+		}}
+		o.Runner = func(_ context.Context, spec procgroup.Spec, policy *sandbox.Policy) (procgroup.Result, error) {
+			switch {
+			case spec.Path == "git" && slices.Contains(spec.Args, "ls-files"):
+				return procgroup.Result{Stdout: []byte(h.tracked)}, nil
+			case spec.Path == "git" && slices.Contains(spec.Args, "rev-parse"):
+				return procgroup.Result{Stdout: []byte(h.common + "\n")}, nil
+			}
+			hid = nil
+			for _, p := range policy.DenyReadPaths {
+				if !slices.Contains(usual, p) {
+					hid = append(hid, strings.TrimPrefix(p, h.root+"/"))
+				}
+			}
+			return procgroup.Result{Stdout: []byte(h.prints + "\n"), ExitCode: 1}, nil
+		}
+	})
+	for i := range 7 {
+		writeWorktreeFile(t, h.root, fmt.Sprintf("k%d.pem", i), "x")
+	}
+	writeWorktreeFile(t, h.root, ".git/hooks.pem", "x")
+	h.run = func(command string) (tools.CallOutput, []string, string) {
+		hid, asked = nil, ""
+		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out, hid, asked
+	}
+	return h
+}
+
+// What deny_paths forbids is hidden from every command that no person has looked
+// at. Git keeps its own files, but not where kode cannot see what a command does.
+func TestDeniedFilesAreHiddenFromCommands(t *testing.T) {
 	t.Parallel()
-	start := func(rules ...string) (root string, run func(command string) (out tools.CallOutput, hid []string, asked string)) {
-		env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: rules})
-		var hid []string
-		var asked string
-		reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
-			o.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
-			o.Approver = &fakeApprover{interactive: true, onShell: func(p ui.ShellPrompt) (ui.ApprovalResult, error) {
-				asked = p.Reason
-				return ui.ApprovalResult{}, nil
-			}}
-			o.Runner = func(_ context.Context, _ procgroup.Spec, policy *sandbox.Policy) (procgroup.Result, error) {
-				hid = slices.DeleteFunc(slices.Clone(policy.DenyReadPaths), func(p string) bool { return !strings.HasSuffix(p, ".pem") })
-				return procgroup.Result{Stderr: []byte("open: Operation not permitted\n"), ExitCode: 1}, nil
-			}
-		})
-		for i := range 7 {
-			writeWorktreeFile(t, env.ws.WorktreeRoot, fmt.Sprintf("k%d.pem", i), "x")
-		}
-		return env.ws.WorktreeRoot, func(command string) (tools.CallOutput, []string, string) {
-			hid, asked = nil, ""
-			out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
-			if err != nil {
-				t.Fatal(err)
-			}
-			return out, hid, asked
+	h := newHiding(t, "*.pem")
+	keys := []string{"k0.pem", "k1.pem", "k2.pem", "k3.pem", "k4.pem", "k5.pem", "k6.pem"}
+	for command, want := range map[string][]string{
+		"grep -rn x .":  keys,
+		"git log -1":    keys,
+		"python3 x.py":  slices.Concat([]string{".git/hooks.pem"}, keys),
+		"T=git; $T log": slices.Concat([]string{".git/hooks.pem"}, keys),
+	} {
+		if _, hid, asked := h.run(command); !slices.Equal(hid, want) || asked != "" {
+			t.Errorf("%s: hidden %q, asked %q", command, hid, asked)
 		}
 	}
+	h.tracked = "k0.pem\x00"
+	if _, hid, _ := h.run("python3 x.py"); !slices.Contains(hid, ".git/objects") || !slices.Contains(hid, ".git/modules") {
+		t.Errorf("git has a copy of the file, and hidden is %q", hid)
+	}
+	if _, hid, _ := h.run("git log -1"); slices.Contains(hid, ".git/objects") {
+		t.Errorf("git itself cannot work: hidden is %q", hid)
+	}
+}
 
-	root, run := start("*.pem")
-	out, hid, asked := run("python3 x.py")
-	if len(hid) != 7 || hid[0] != filepath.Join(root, "k0.pem") || asked != "" {
-		t.Errorf("hidden %q, asked %q", hid, asked)
+// The model hears of the files that a command wanted, and of no others.
+func TestTheModelHearsWhichFileWasHidden(t *testing.T) {
+	t.Parallel()
+	h := newHiding(t, "*.pem")
+	h.prints = "open k3.pem: Operation not permitted"
+	if out, _, _ := h.run("python3 x.py"); !strings.Contains(out.Content, "deny_paths hide this from your commands: k3.pem. If") {
+		t.Errorf("the answer is %q", out.Content)
 	}
-	if want := "hid these from the command: k0.pem, k1.pem, k2.pem, k3.pem, k4.pem, 2 more."; !strings.Contains(out.Content, want) {
-		t.Errorf("no %q in %q", want, out.Content)
+	for _, other := range []string{"git@example.com: Permission denied (publickey).", "k3.pem is fine"} {
+		h.prints = other
+		if out, _, _ := h.run("python3 x.py"); strings.Contains(out.Content, "deny_paths") {
+			t.Errorf("%q is answered with %q", other, out.Content)
+		}
 	}
-	if out, hid, _ := run("ls"); len(hid) != 0 || strings.Contains(out.Content, "deny_paths") {
-		t.Errorf("a plain command: hidden %q, %q", hid, out.Content)
-	}
+}
 
-	_, run = start("*.pem", "/srv/*/keys")
-	if out, _, asked := run("python3 x.py"); !strings.Contains(asked, "may read what deny_paths forbids") || !strings.Contains(asked, "/srv/*/keys") || !out.UserRejected {
+// A person is asked when kode cannot list what is forbidden, but only about a
+// command that kode cannot follow.
+func TestAPersonIsAskedWhenKodeCannotHideTheFiles(t *testing.T) {
+	t.Parallel()
+	h := newHiding(t, "*.pem", "/srv/*/keys")
+	if out, _, asked := h.run("python3 x.py"); !strings.Contains(asked, "may read what deny_paths forbids") || !strings.Contains(asked, "/srv/*/keys") || !out.UserRejected {
 		t.Errorf("asked %q, %+v", asked, out)
+	}
+	if out, hid, asked := h.run("git log -1"); asked != "" || len(hid) != 0 || out.UserRejected {
+		t.Errorf("a command that kode can follow: asked %q, hidden %q", asked, hid)
+	}
+
+	h = newHiding(t, "*.pem")
+	h.tracked, h.common = "k0.pem\x00", ""
+	if _, _, asked := h.run("python3 x.py"); !strings.Contains(asked, "git has a copy") {
+		t.Errorf("asked %q", asked)
 	}
 }

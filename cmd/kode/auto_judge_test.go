@@ -121,13 +121,18 @@ func TestReasonsOfRulesNeedAPerson(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, cmd := range []string{"git push", "curl https://example.com", "make release", `x=publish; npm "$x"`} {
+	for _, cmd := range []string{"git push", "curl https://example.com", "make test && git push", `x=publish; npm "$x"`} {
 		if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk || !needsPerson(plan.Reason) {
 			t.Errorf("%s: %v (%s), which the judge may decide", cmd, plan.Decision, plan.Reason)
 		}
 	}
 	if plan := auth.EvaluateShell("wget https://example.com"); plan.Decision != agent.DecisionAsk || needsPerson(plan.Reason) {
 		t.Errorf("wget: %v (%s), which no rule names", plan.Decision, plan.Reason)
+	}
+	// What a script does the rules cannot see. The judge is told of them.
+	plan := auth.EvaluateShell("make release")
+	if want := `the user never allows "npm publish", and wants to be asked before "git push", "curl"`; plan.Decision != agent.DecisionAsk || needsPerson(plan.Reason) || !strings.Contains(plan.Reason, want) {
+		t.Errorf("make release: %v (%s)", plan.Decision, plan.Reason)
 	}
 }
 

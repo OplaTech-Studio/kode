@@ -1,0 +1,142 @@
+package tools
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/pathguard"
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/textutil"
+)
+
+// deniedFiles keeps what Authorizer.DeniedPlaces found for an agent.
+type deniedFiles struct {
+	mu     sync.Mutex
+	auth   *agent.Authorizer
+	places []string
+	err    error
+	until  time.Time
+}
+
+// lookingShare is one part in how much of the time may go into looking for the
+// denied files: a workspace that takes a second to walk is walked twice a minute.
+const lookingShare = 30
+
+func (d *deniedFiles) find(ctx context.Context, auth *agent.Authorizer) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	start := time.Now()
+	if d.auth == auth && start.Before(d.until) {
+		return d.places, d.err
+	}
+	places, err := auth.DeniedPlaces(ctx)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	end := time.Now()
+	d.auth, d.places, d.err, d.until = auth, places, err, end.Add(lookingShare*end.Sub(start))
+	return places, err
+}
+
+// hideDenied returns what the sandbox has to hide from the command of plan. asks
+// is set when kode cannot tell that and a person has to decide.
+func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, plan *agent.ShellPlan) (hidden []string, asks bool, err error) {
+	if !plan.HideDenied || !t.state.sandboxStatus.Available {
+		return nil, false, nil
+	}
+	places, err := t.state.denied.find(ctx, ac.Authorizer)
+	switch {
+	case ctx.Err() != nil:
+		return nil, false, ctx.Err()
+	case !plan.Unseen:
+		// The rules let it run as it is, and git, which they let read its own
+		// files, would not work without them.
+		return slices.DeleteFunc(slices.Clone(places), inGitDir), false, nil
+	case err == nil && len(places) > 0:
+		var stored []string
+		stored, err = t.state.storedByGit(ctx, places)
+		places = slices.Concat(places, stored)
+	}
+	if err != nil {
+		plan.Decision, plan.Reason = agent.DecisionAsk, "may read what deny_paths forbids: "+err.Error()
+		return nil, true, ctx.Err()
+	}
+	return places, false, nil
+}
+
+func inGitDir(p string) bool {
+	return slices.Contains(strings.Split(filepath.ToSlash(p), "/"), ".git")
+}
+
+// storedByGit returns where the repository keeps the content of its files when it
+// has one of places, so that nothing gets it from there.
+func (s *sharedFSState) storedByGit(ctx context.Context, places []string) ([]string, error) {
+	args := []string{"-c", "core.fsmonitor=false", "ls-files", "-z", "--"}
+	for _, p := range places {
+		if rel, ok := pathguard.LexicalRel(s.ws.WorktreeRoot, p); ok && !inGitDir(p) {
+			args = append(args, ":(top,literal)"+filepath.ToSlash(rel))
+		}
+	}
+	if args[len(args)-1] == "--" {
+		return nil, nil
+	}
+	git := func(args ...string) (string, error) {
+		res, err := s.runner(ctx, procgroup.Spec{Path: "git", Args: args, Dir: s.ws.WorktreeRoot, Env: childEnv(s.cfg, s.ws)}, s.sandboxPolicy(false))
+		if err != nil {
+			return "", err
+		}
+		if res.ExitCode != 0 {
+			return "", nil // no repository
+		}
+		return strings.TrimSpace(string(res.Stdout)), nil
+	}
+	if tracked, err := git(args...); err != nil || tracked == "" {
+		return nil, err
+	}
+	common, err := git("rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err == nil && !filepath.IsAbs(common) {
+		err = errors.New("git has a copy of a forbidden file, and kode cannot find where")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []string{filepath.Join(common, "objects"), filepath.Join(common, "modules")}, nil
+}
+
+// refusedAccess matches what programs print when the sandbox keeps a file from
+// them.
+var refusedAccess = regexp.MustCompile(`(?i)operation not permitted|permission denied|\bEPERM\b|\bEACCES\b`)
+
+const maxNamedHidden = 5
+
+// explainHidden tells the model which files a command did not get for deny_paths,
+// when it names one of them.
+func (t *shellTool) explainHidden(out CallOutput, hidden []string) CallOutput {
+	tail := textutil.TailUTF8(out.Content, offlineTail)
+	if len(hidden) == 0 || !refusedAccess.MatchString(tail) {
+		return out
+	}
+	var names []string
+	for _, p := range hidden {
+		if !strings.Contains(tail, filepath.Base(p)) {
+			continue
+		}
+		if rel, ok := t.state.fileName(p); ok {
+			p = rel
+		}
+		if names = append(names, p); len(names) == maxNamedHidden {
+			break
+		}
+	}
+	if len(names) > 0 {
+		out.Content += "\n[The user's deny_paths hide this from your commands: " + strings.Join(names, ", ") + ". If the command needs it, do without and say so in your answer.]"
+	}
+	return out
+}

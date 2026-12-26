@@ -22,21 +22,29 @@ func TestAutoModeHidesWhatACommandMayRead(t *testing.T) {
 		`for f in *.txt; do cat "$f"; done`, `cat < "$f"`, "sed -n '1,3l' a.txt", `awk '{getline x < $1}' a.txt`,
 		"git ls-files | xargs wc -l", "find . -name '*.txt' -exec wc -l {} +", "python3 --version; echo hi",
 	}
-	seen := []string{"cat a.txt", "ls", "go test ./...", "command -v bash; echo hi", "command -V python3"}
+	seen := []string{"cat a.txt", "ls", "go test ./...", "command -v bash; echo hi", "command -V python3", "command -pv bash", "command -p -v bash"}
 
 	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: denyPathsConfig}, true)
 	deniedFiles(t, auto.worktree)
 	for _, cmd := range unseen {
-		if plan := auto.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow || !plan.HideDenied {
+		if plan := auto.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow || !plan.HideDenied || !plan.Unseen {
 			t.Errorf("%q: %+v", cmd, plan)
 		}
 	}
+	// "grep -r" prints them too, so they are hidden from every command.
+	asking := newFixture(t, config.PermissionsConfig{DefaultMode: "default", DenyPaths: denyPathsConfig}, true)
 	for _, cmd := range seen {
-		if plan := auto.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow || plan.HideDenied {
+		if plan := auto.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAllow || !plan.HideDenied || plan.Unseen {
 			t.Errorf("%q: %+v", cmd, plan)
 		}
 	}
-	if plan := auto.auth.EvaluateShell("python3 x.py; curl https://example.com"); plan.Decision != agent.DecisionAsk || !plan.HideDenied {
+	if plan := asking.auth.EvaluateShell("cat a.txt"); plan.Decision != agent.DecisionAllow || !plan.HideDenied {
+		t.Errorf("a command that needs no question: %+v", plan)
+	}
+	if plan := asking.auth.EvaluateShell("python3 x.py"); plan.Decision != agent.DecisionAsk || plan.HideDenied {
+		t.Errorf("a command that a person allows: %+v", plan)
+	}
+	if plan := auto.auth.EvaluateShell("python3 x.py; curl https://example.com"); plan.Decision != agent.DecisionAsk || !plan.Unseen {
 		t.Errorf("with the network, once that is granted: %+v", plan)
 	}
 	// It names what is forbidden, or a rule for commands may be got around.
@@ -85,7 +93,7 @@ func TestDeniedPlacesAreAllThatIsForbidden(t *testing.T) {
 		return f
 	}
 	for name, tc := range map[string]struct{ rules, want []string }{
-		"names, directories and globs": {denyPathsConfig, []string{".env", "app/.env", "app/conf/k.pem", "secrets"}},
+		"names, directories and globs": {denyPathsConfig, []string{".env", ".git/k.pem", "app/.env", "app/conf/k.pem", "secrets"}},
 		"at the root only":             {[]string{"./.env"}, []string{".env"}},
 		"outside, not there yet":       {[]string{"/no/such/place/**", "/no/such/file"}, []string{"/no/such/file", "/no/such/place"}},
 		"nothing of that name":         {[]string{"*.key"}, nil},

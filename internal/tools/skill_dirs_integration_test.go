@@ -5,6 +5,7 @@ package tools_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -37,8 +38,20 @@ func TestIntegrationDeniedPathsAreHiddenFromAScript(t *testing.T) {
 	if err != nil || out.IsError || !strings.Contains(out.Content, "PLAIN") || !strings.Contains(out.Content, "done") {
 		t.Fatalf("%+v, %v", out, err)
 	}
-	if strings.Contains(out.Content, "SECRET") || !strings.Contains(out.Content, "deny_paths hid these from the command: ") || !strings.Contains(out.Content, "sub/.env") {
+	if strings.Contains(out.Content, "SECRET") || !strings.Contains(out.Content, "deny_paths hide this from your commands: ") || !strings.Contains(out.Content, "sub/.env") {
 		t.Errorf("the script printed:\n%s", out.Content)
+	}
+
+	// Once the file is committed, git does not give it to a script either.
+	for _, args := range [][]string{{"init", "-q"}, {"add", "-f", "sub/.env", "try.sh"}, {"-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false", "commit", "-qm", "all"}} {
+		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", env.ws.WorktreeRoot}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v, %s", args, err, out)
+		}
+	}
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "try.sh", "git show HEAD:sub/.env; git cat-file -p HEAD:sub/.env; echo done")
+	out, err = reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "sh ./try.sh"}))
+	if err != nil || strings.Contains(out.Content, "SECRET") || !strings.Contains(out.Content, "done") {
+		t.Errorf("a script that asks git: %+v, %v", out, err)
 	}
 }
 

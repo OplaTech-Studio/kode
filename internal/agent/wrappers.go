@@ -73,6 +73,20 @@ func unwrapStrict(argv []string) (inner []string, wrapped bool, why string) {
 	}
 }
 
+// onlyLooksUp reports whether "command" with args says where a program is, as
+// "command -v bash" and "command -pV bash" do, and runs nothing.
+func onlyLooksUp(args []string) bool {
+	for _, a := range args {
+		if len(a) < 2 || a[0] != '-' || strings.Trim(a[1:], "pvV") != "" {
+			return false
+		}
+		if strings.ContainsAny(a, "vV") {
+			return true
+		}
+	}
+	return false
+}
+
 // unwrapLiberal strips one wrapper for deny and ask matching. It skips options
 // it cannot parse instead of giving up, so "timeout --weird 5 rm -rf /" still
 // reaches "rm -rf /".
@@ -82,8 +96,8 @@ func unwrapLiberal(argv []string) ([]string, bool) {
 		return nil, false
 	}
 	rest := argv[1:]
-	if normCmd(argv[0]) == "command" && len(rest) > 0 && (rest[0] == "-v" || rest[0] == "-V") {
-		return nil, false // it says where the program is and runs nothing
+	if normCmd(argv[0]) == "command" && onlyLooksUp(rest) {
+		return nil, false
 	}
 	n, ok := w.opts.leading(rest)
 	if !ok {

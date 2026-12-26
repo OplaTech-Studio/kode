@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 // evaluation is one EvaluateShell call: a snapshot of the policy plus a path
@@ -48,6 +51,7 @@ type leafVerdict struct {
 	reason    string
 	persist   string // [p] candidate when asking
 	unsafe    bool   // hides [p] for the whole command
+	rule      bool   // the user has kept the decision with an ask rule
 	network   bool
 	direct    []string // argv to exec without a shell when allowed
 	mutates   bool     // may create, move or link paths
@@ -88,7 +92,11 @@ func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
 	}
 	verdict := newShellVerdict(complexControl)
 	verdict.judgeLeaves(e, leaves)
-	return verdict.settle(a, e, prog, nearDeny)
+	plan := verdict.settle(a, e, prog, nearDeny)
+	alone := e.mode == ModeAuto || plan.Decision == DecisionAllow // no person decides about it
+	plan.HideDenied = alone && a.sandboxAvailable && len(e.denyPaths) > 0
+	plan.Unseen = plan.HideDenied && e.unseen
+	return plan
 }
 
 // newEvaluation snapshots the policy of one EvaluateShell call: the session
@@ -133,6 +141,7 @@ type shellVerdict struct {
 	compound   bool // the command is more than plain simple commands
 	anyUnsafe  bool // a leaf hides [p] for the whole command
 	reasons    []string
+	rule       string   // the first reason that comes from an ask rule
 	persist    []string // [p] candidates of the leaves that asked
 	direct     []string // argv to exec without a shell, when the command is one leaf
 	mutated    bool     // a leaf can create, move or link paths
@@ -176,13 +185,16 @@ func (v *shellVerdict) add(leaf leafVerdict) {
 	v.allAllowed = false
 	v.anyUnsafe = v.anyUnsafe || leaf.unsafe
 	v.reasons = append(v.reasons, leaf.reason)
+	if leaf.rule && v.rule == "" {
+		v.rule = leaf.reason
+	}
 	if !leaf.unsafe {
 		addPersistCandidate(&v.persist, leaf.persist)
 	}
 }
 
 // settle turns the tally into the plan for the whole command.
-func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, nearDeny string) (decided ShellPlan) {
+func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, nearDeny string) ShellPlan {
 	if e.mode == ModeAuto && a.sandboxAvailable && len(e.denyPaths) > 0 {
 		// The sandbox can hide the files that deny_paths names, so it need not
 		// be seen what the command reads.
@@ -190,7 +202,6 @@ func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, n
 			nearDeny, e.unseen = "", true
 		}
 		e.unseen = e.unseen || v.review // no autoPlan looks at the rest of the command
-		defer func() { decided.HideDenied = e.unseen }()
 	}
 	// Auto mode lets the sandbox contain whatever the allowlists cannot
 	// prove safe: unknown programs, interpreters, pipes and redirections run
@@ -222,7 +233,7 @@ func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, n
 	}
 	return ShellPlan{
 		Decision:         DecisionAsk,
-		Reason:           v.reasons[0],
+		Reason:           cmp.Or(v.rule, v.reasons[0]), // auto mode has another model decide, but not about a rule
 		PersistPrefixes:  v.persist,
 		CanPersistPrefix: !v.anyUnsafe && len(v.persist) > 0 && len(v.persist) <= maxPersistableSubcommands,
 		AllowReadDir:     v.readDir,
@@ -320,7 +331,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	}
 	if exact, _ := matchRules(argv, e.ask); exact {
 		return leafVerdict{reason: fmt.Sprintf("%q matches ask rule", strings.Join(argv, " ")),
-			persist: suggestCommandPrefix(inner), network: network, review: true}
+			persist: suggestCommandPrefix(inner), network: network, review: true, rule: true}
 	}
 	if network {
 		return leafVerdict{reason: fmt.Sprintf("%q requires network access", name), unsafe: true, network: true}
@@ -528,9 +539,32 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
 	}
 	if codeRunner && rules && e.runsHiddenCode(words) {
-		return fmt.Sprintf("%q runs code that deny and ask rules cannot see into", argv[0]), false
+		return fmt.Sprintf("%q runs code that kode cannot see into, and the user %s", argv[0], e.ruledOut()), false
 	}
 	return "", false
+}
+
+// maxRuledOut bounds how much of the rules a reason repeats.
+const maxRuledOut = 400
+
+// ruledOut says what the rules for commands are, for whoever decides about code
+// that they cannot be held against.
+func (e *evaluation) ruledOut() string {
+	list := func(what string, rules [][]string) string {
+		if len(rules) == 0 {
+			return ""
+		}
+		lines := make([]string, 0, len(rules))
+		for _, r := range rules {
+			lines = append(lines, strconv.Quote(strings.Join(r, " ")))
+		}
+		return what + strings.Join(lines, ", ")
+	}
+	never, first := list("never allows ", e.deny), list("wants to be asked before ", e.ask)
+	if never != "" && first != "" {
+		never += ", and "
+	}
+	return textutil.TruncateUTF8(never+first, maxRuledOut)
 }
 
 // reviewWords judges one reading of a call's words, and the commands its

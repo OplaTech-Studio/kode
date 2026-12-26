@@ -17,10 +17,6 @@ const maxDeniedPlaces = 1000
 // rules forbid, for the sandbox to hide them from a command: those in the
 // workspace, and those that a rule names by an absolute path. It fails when it
 // cannot name them all.
-//
-// ponytail: what git has stored of a forbidden file is not hidden, as a build
-// asks git for its version. Hide the objects of the repository too once that
-// matters, as for agents with forbidden paths.
 func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err error) {
 	a.session.mu.RLock()
 	rules := slices.Clone(a.session.denyPaths)
@@ -63,8 +59,8 @@ func (a *Authorizer) deniedBelow(ctx context.Context, root string) (places []str
 			return ctx.Err()
 		case p == root:
 			return err
-		case d.IsDir() && d.Name() == ".git":
-			return fs.SkipDir
+		case d.IsDir() && d.Name() == "objects" && strings.Contains(filepath.ToSlash(p), "/.git/"):
+			return fs.SkipDir // no rule names what is in there, and there is much of it
 		}
 		if dec, _ := a.CheckRead(p); dec == DecisionDeny {
 			places = append(places, p)

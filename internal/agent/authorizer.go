@@ -76,9 +76,10 @@ type ShellPlan struct {
 	// for an external read the user named.
 	AllowReadDir string
 	NeedsNetwork bool
-	// HideDenied says that kode cannot see whether the command reads what the
-	// rules forbid, so it may only run with that hidden from it (DeniedPlaces).
-	HideDenied bool
+	// HideDenied says that nobody has looked at the command, so it runs with what
+	// deny_paths forbids hidden from it (DeniedPlaces). Unseen says that it may
+	// not run without that, as kode cannot see what it reads.
+	HideDenied, Unseen bool
 }
 
 // AuthorizerOptions configures a frozen session Authorizer.

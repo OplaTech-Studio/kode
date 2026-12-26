@@ -318,6 +318,7 @@ type sharedFSState struct {
 	postEditDiagnostics func(ctx context.Context, relPath string, formattedContent string) (string, int, error)
 
 	pathLocks pathLockTable
+	denied    deniedFiles
 	hooks     *hookExecutor
 	bg        *backgroundManager
 
