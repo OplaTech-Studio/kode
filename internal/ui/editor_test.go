@@ -1335,3 +1335,20 @@ func (l *lockedBuffer) String() string {
 	defer l.mu.Unlock()
 	return l.b.String()
 }
+
+// TestEditorHistorySearchShowsUnderTheKeyList: ctrl+r with the "?" list open
+// still says that the history is searched, under the list.
+func TestEditorHistorySearchShowsUnderTheKeyList(t *testing.T) {
+	t.Parallel()
+
+	ed, out := newMenuEditor("?\x12he\x1b[C\r", nil)
+	if _, err := ed.ReadLine(context.Background(), "> "); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	for _, frame := range strings.Split(out.String(), "\x1b[J") {
+		if strings.Contains(frame, "ctrl+o") && strings.Contains(frame, "search history") {
+			return
+		}
+	}
+	t.Errorf("no frame shows the key list and the search together:\n%q", out.String())
+}

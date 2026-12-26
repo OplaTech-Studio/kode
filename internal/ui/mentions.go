@@ -112,6 +112,16 @@ func isBlankOrNewlineCluster(cl string) bool {
 	return cl == " " || cl == "\t" || cl == "\n"
 }
 
+// cursorLineStart is the cluster index the line the cursor is on starts at.
+func (s *editSession) cursorLineStart() int {
+	for i := s.cursor - 1; i >= 0; i-- {
+		if s.clusters[i] == "\n" {
+			return i + 1
+		}
+	}
+	return 0
+}
+
 func (s *editSession) activeFileMention() (fileMentionSpan, bool) {
 	if s.transient || s.bash || s.menuDismissed || s.editor.files == nil || s.cursor <= 0 {
 		return fileMentionSpan{}, false
@@ -120,77 +130,104 @@ func (s *editSession) activeFileMention() (fileMentionSpan, bool) {
 		return fileMentionSpan{}, false
 	}
 
-	lineStart := 0
-	for i := s.cursor - 1; i >= 0; i-- {
-		if s.clusters[i] == "\n" {
-			lineStart = i + 1
-			break
-		}
-	}
-
-	for i := lineStart; i < s.cursor; i++ {
+	for i := s.cursorLineStart(); i < s.cursor; i++ {
 		if s.clusters[i] != "@" || (i > 0 && !isMentionBoundaryCluster(s.clusters[i-1])) {
 			continue
 		}
-
-		// Quoted mention @"...
-		if i+1 < s.cursor && s.clusters[i+1] == `"` {
-			j := i + 2
-			closed := false
-			for j < s.cursor {
-				if s.clusters[j] == `\` && j+1 < s.cursor {
-					j += 2
-					continue
-				}
-				if s.clusters[j] == `"` {
-					closed = true
-					break
-				}
-				j++
-			}
-			if closed {
-				i = j
-				continue
-			}
-			raw := strings.Join(s.clusters[i+2:s.cursor], "")
-			if strings.Contains(raw, "#") {
-				return fileMentionSpan{}, false
-			}
-			end := s.cursor
-			if end < len(s.clusters) && s.clusters[end] == `"` {
-				end++
-			}
-			return fileMentionSpan{
-				start: i,
-				end:   end,
-				query: UnescapeQuotedMention(raw),
-			}, true
+		at := s.mentionAt(i)
+		if at.open {
+			return at.span, true
 		}
-
-		// Unquoted mention @...
-		j := i + 1
-		for j < s.cursor && !isBlankOrNewlineCluster(s.clusters[j]) {
-			j++
-		}
-		if j < s.cursor {
-			i = j
-			continue
-		}
-		raw := strings.Join(s.clusters[i+1:s.cursor], "")
-		if strings.HasPrefix(raw, "@") || strings.Contains(raw, "#") {
+		if at.stop {
 			return fileMentionSpan{}, false
 		}
-		end := s.cursor
-		for end < len(s.clusters) && !isBlankOrNewlineCluster(s.clusters[end]) {
-			end++
+		i = at.next
+	}
+	return fileMentionSpan{}, false
+}
+
+// mentionHit is what the "@" at one cluster turns out to be for the mention the
+// cursor ends: the span of the mention the cursor sits inside (open), a mention
+// already finished before the cursor (the scan goes on at next), or a token
+// that can never name a file (the scan stops).
+type mentionHit struct {
+	span fileMentionSpan
+	open bool
+	next int
+	stop bool
+}
+
+// mentionAt resolves the "@" at clusters[i] into a mentionHit.
+func (s *editSession) mentionAt(i int) mentionHit {
+	if i+1 < s.cursor && s.clusters[i+1] == `"` {
+		// Quoted mention @"...
+		return s.quotedMentionAt(i)
+	}
+	// Unquoted mention @...
+	return s.unquotedMentionAt(i)
+}
+
+// quotedMentionAt resolves the "@\"..." that starts at clusters[i].
+func (s *editSession) quotedMentionAt(i int) mentionHit {
+	j := i + 2
+	closed := false
+	for j < s.cursor {
+		if s.clusters[j] == `\` && j+1 < s.cursor {
+			j += 2
+			continue
 		}
-		return fileMentionSpan{
+		if s.clusters[j] == `"` {
+			closed = true
+			break
+		}
+		j++
+	}
+	if closed {
+		return mentionHit{next: j}
+	}
+	raw := strings.Join(s.clusters[i+2:s.cursor], "")
+	if strings.Contains(raw, "#") {
+		return mentionHit{stop: true}
+	}
+	end := s.cursor
+	if end < len(s.clusters) && s.clusters[end] == `"` {
+		end++
+	}
+	return mentionHit{
+		span: fileMentionSpan{
+			start: i,
+			end:   end,
+			query: UnescapeQuotedMention(raw),
+		},
+		open: true,
+	}
+}
+
+// unquotedMentionAt resolves the plain "@token" that starts at clusters[i].
+func (s *editSession) unquotedMentionAt(i int) mentionHit {
+	j := i + 1
+	for j < s.cursor && !isBlankOrNewlineCluster(s.clusters[j]) {
+		j++
+	}
+	if j < s.cursor {
+		return mentionHit{next: j}
+	}
+	raw := strings.Join(s.clusters[i+1:s.cursor], "")
+	if strings.HasPrefix(raw, "@") || strings.Contains(raw, "#") {
+		return mentionHit{stop: true}
+	}
+	end := s.cursor
+	for end < len(s.clusters) && !isBlankOrNewlineCluster(s.clusters[end]) {
+		end++
+	}
+	return mentionHit{
+		span: fileMentionSpan{
 			start: i,
 			end:   end,
 			query: raw,
-		}, true
+		},
+		open: true,
 	}
-	return fileMentionSpan{}, false
 }
 
 func (s *editSession) activeFileMenuItems() ([]string, fileMentionSpan) {
@@ -382,64 +419,74 @@ func MatchFileItems(all []string, query string) []string {
 	if len(all) == 0 {
 		return nil
 	}
-	q := strings.TrimPrefix(query, "./")
-	qLower := strings.ToLower(q)
+	qLower := strings.ToLower(strings.TrimPrefix(query, "./"))
 
 	// Empty query ("@"): shallowest entries first, then alphabetical.
 	if qLower == "" {
-		scored := make([]scoredFileItem, len(all))
-		for i, item := range all {
-			clean := strings.TrimSuffix(item, "/")
-			scored[i] = scoredFileItem{
-				path:  item,
-				depth: strings.Count(clean, "/"),
-			}
-		}
-		slices.SortFunc(scored, func(a, b scoredFileItem) int {
-			if c := cmp.Compare(a.depth, b.depth); c != 0 {
-				return c
-			}
-			return cmp.Compare(a.path, b.path)
-		})
-		n := min(len(scored), maxFileMenuMatches)
-		out := make([]string, n)
-		for i := range n {
-			out[i] = scored[i].path
-		}
-		return out
+		return shallowFirstPaths(all)
 	}
 
 	// Directory drill-in ("@internal/"): descendants of that directory first,
 	// immediate children before deeper descendants.
 	if strings.HasSuffix(qLower, "/") {
-		var children []scoredFileItem
-		for _, item := range all {
-			lower := strings.ToLower(item)
-			if len(lower) <= len(qLower) || !strings.HasPrefix(lower, qLower) {
-				continue
-			}
-			rel := strings.TrimSuffix(item[len(qLower):], "/")
-			children = append(children, scoredFileItem{
-				path:  item,
-				depth: strings.Count(rel, "/"),
-			})
-		}
-		if len(children) > 0 {
-			slices.SortFunc(children, func(a, b scoredFileItem) int {
-				if c := cmp.Compare(a.depth, b.depth); c != 0 {
-					return c
-				}
-				return cmp.Compare(a.path, b.path)
-			})
-			n := min(len(children), maxFileMenuMatches)
-			out := make([]string, n)
-			for i := range n {
-				out[i] = children[i].path
-			}
+		if out := drillInPaths(all, qLower); out != nil {
 			return out
 		}
 	}
 
+	return rankedFuzzyPaths(all, qLower)
+}
+
+// shallowFirstPaths lists every entry shallowest first, then alphabetically,
+// which is what an empty query shows.
+func shallowFirstPaths(all []string) []string {
+	scored := make([]scoredFileItem, len(all))
+	for i, item := range all {
+		clean := strings.TrimSuffix(item, "/")
+		scored[i] = scoredFileItem{
+			path:  item,
+			depth: strings.Count(clean, "/"),
+		}
+	}
+	return depthRankedPaths(scored)
+}
+
+// drillInPaths lists what lies under the directory a query ending in "/" names,
+// immediate children before deeper descendants, and nil when nothing does.
+func drillInPaths(all []string, qLower string) []string {
+	var children []scoredFileItem
+	for _, item := range all {
+		lower := strings.ToLower(item)
+		if len(lower) <= len(qLower) || !strings.HasPrefix(lower, qLower) {
+			continue
+		}
+		rel := strings.TrimSuffix(item[len(qLower):], "/")
+		children = append(children, scoredFileItem{
+			path:  item,
+			depth: strings.Count(rel, "/"),
+		})
+	}
+	if len(children) == 0 {
+		return nil
+	}
+	return depthRankedPaths(children)
+}
+
+// depthRankedPaths sorts shallowest first, then alphabetically, and keeps the
+// first maxFileMenuMatches.
+func depthRankedPaths(items []scoredFileItem) []string {
+	slices.SortFunc(items, func(a, b scoredFileItem) int {
+		if c := cmp.Compare(a.depth, b.depth); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.path, b.path)
+	})
+	return cappedPaths(items)
+}
+
+// rankedFuzzyPaths ranks the entries the query's runes are a subsequence of,
+// best score first, ties to the shorter and then shallower path.
+func rankedFuzzyPaths(all []string, qLower string) []string {
 	qRunes := []rune(strings.TrimSuffix(qLower, "/"))
 	qSegs := strings.Split(strings.TrimSuffix(qLower, "/"), "/")
 	hasSlash := len(qSegs) > 1
@@ -475,10 +522,15 @@ func MatchFileItems(all []string, query string) []string {
 		return cmp.Compare(a.path, b.path)
 	})
 
-	n := min(len(matches), maxFileMenuMatches)
+	return cappedPaths(matches)
+}
+
+// cappedPaths is the paths of the ranked items, at most maxFileMenuMatches.
+func cappedPaths(items []scoredFileItem) []string {
+	n := min(len(items), maxFileMenuMatches)
 	out := make([]string, n)
 	for i := range n {
-		out[i] = matches[i].path
+		out[i] = items[i].path
 	}
 	return out
 }
