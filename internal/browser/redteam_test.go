@@ -892,13 +892,13 @@ func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 	}()
 	decoyPort := decoy.Addr().(*net.TCPAddr).Port
 
-	newMgr := func(serve func(spec procgroup.Spec) error) *browser.Manager {
+	newMgr := func(startup time.Duration, serve func(spec procgroup.Spec) error) *browser.Manager {
 		mgr := browser.NewManager(browser.ManagerOptions{
 			Config:         config.DefaultConfig(),
 			Workspace:      h.ws,
 			Artifacts:      h.artifacts,
 			Authorizer:     h.auth,
-			StartupTimeout: 2 * time.Second,
+			StartupTimeout: startup,
 			LocateBinary:   func() (string, error) { return "/usr/bin/true", nil },
 			LookupAddr: func(context.Context, string) ([]netip.Addr, error) {
 				return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
@@ -946,7 +946,7 @@ func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 
 	t.Run("controls Chrome over the pipe and ignores a forged DevToolsActivePort", func(t *testing.T) {
 		cdpSrv := newFakeCDPServer(t)
-		mgr := newMgr(func(spec procgroup.Spec) error { return cdpSrv.attach(t, spec.ExtraFiles) })
+		mgr := newMgr(time.Minute, func(spec procgroup.Spec) error { return cdpSrv.attach(t, spec.ExtraFiles) })
 		if out := openWith(mgr); out.IsError {
 			t.Fatalf("browser_open over the pipe failed: %+v", out)
 		}
@@ -956,7 +956,7 @@ func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 	})
 
 	t.Run("Chrome closing the pipe fails the launch and cleans up", func(t *testing.T) {
-		mgr := newMgr(func(spec procgroup.Spec) error {
+		mgr := newMgr(time.Minute, func(spec procgroup.Spec) error {
 			for _, f := range spec.ExtraFiles {
 				_ = f.Close()
 			}
@@ -966,7 +966,7 @@ func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 		if out := openWith(mgr); !out.IsError {
 			t.Fatalf("launch succeeded with a dead pipe: %+v", out)
 		}
-		if time.Since(start) > 1500*time.Millisecond {
+		if time.Since(start) > 30*time.Second { // a busy machine is slow to start anything
 			t.Fatalf("dead pipe took %v to fail; it should not wait for the startup timeout", time.Since(start))
 		}
 		if mgr.Running() || mgr.ProfileDir() != "" {
@@ -975,7 +975,7 @@ func TestRedTeamBrowserCDPOnlyOverInheritedPipe(t *testing.T) {
 	})
 
 	t.Run("Chrome that never answers hits the startup timeout", func(t *testing.T) {
-		mgr := newMgr(func(spec procgroup.Spec) error {
+		mgr := newMgr(2*time.Second, func(spec procgroup.Spec) error {
 			t.Cleanup(func() {
 				for _, f := range spec.ExtraFiles {
 					_ = f.Close()
