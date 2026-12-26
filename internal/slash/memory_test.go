@@ -21,11 +21,12 @@ import (
 // fakeGraphReader answers Stats and Snapshot from fixed values and records
 // the snapshot queries.
 type fakeGraphReader struct {
-	mu      sync.Mutex
-	stats   memory.GraphStats
-	graph   memory.Graph
-	err     error
-	queries []memory.GraphQuery
+	mu       sync.Mutex
+	stats    memory.GraphStats
+	statsErr error
+	graph    memory.Graph
+	err      error
+	queries  []memory.GraphQuery
 }
 
 func (f *fakeGraphReader) Snapshot(_ context.Context, q memory.GraphQuery) (memory.Graph, error) {
@@ -35,7 +36,9 @@ func (f *fakeGraphReader) Snapshot(_ context.Context, q memory.GraphQuery) (memo
 	return f.graph, f.err
 }
 
-func (f *fakeGraphReader) Stats(context.Context) (memory.GraphStats, error) { return f.stats, nil }
+func (f *fakeGraphReader) Stats(context.Context) (memory.GraphStats, error) {
+	return f.stats, f.statsErr
+}
 
 func memoryTestGraph() memory.Graph {
 	ended := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
