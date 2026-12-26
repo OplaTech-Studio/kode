@@ -55,6 +55,25 @@ type dialogState struct {
 	canLeave bool
 }
 
+// backspace removes the last cluster of the note.
+func (st *dialogState) backspace() {
+	st.full = false
+	if n := len(st.typed); n > 0 {
+		st.typed = st.typed[:n-1]
+	}
+}
+
+// appendText adds a key's text to the note, cut to the most it takes. A paste
+// is flattened to one line first; full says that some was left out.
+func (st *dialogState) appendText(paste bool, text string) {
+	if paste {
+		text = strings.Join(strings.Fields(text), " ")
+	}
+	fits := cutGraphemes(text, max(0, maxAskCustomBytes-len(strings.Join(st.typed, ""))))
+	st.full = len(fits) < len(text)
+	st.typed = append(st.typed, splitGraphemes(fits)...)
+}
+
 const (
 	// dialogMinCols is the narrowest box drawn; a narrower terminal clips it.
 	dialogMinCols = 24
@@ -251,123 +270,194 @@ func (e *Editor) runDialog(ctx context.Context, d *approvalDialog) (Choice, stri
 	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
 	defer e.waitsForApproval(cmp.Or(d.about, d.title))()
 
-	no := d.options[d.noOption()].choice
-	st := &dialogState{canLeave: e.canLeave(), cursor: d.start}
-	f := &inlineFrame{out: e.out}
-	var hidden int
-	var all []string
-	draw := func() {
-		cols, rows, _ := e.tty.Size()
-		if cols < 20 {
-			cols = defaultTermWidth
-		}
-		var lines []string
-		lines, hidden, all = d.lines(e.styles, cols, rows, st)
-		f.draw(lines, cols)
-	}
-	draw()
-	e.screen.paintNow()
-	if st.ignored = e.discardTypeaheadLocked(); st.ignored > 0 {
-		draw()
-	}
-	e.waitForQuiet(true)
+	s := newDialogSession(e, d)
+	s.firstFrame()
+	answer := s.loop(ctx)
+	return answer.choice, answer.note, answer.err
+}
 
+// dialogAnswer is what ends a dialog: the option it gives, the note typed for
+// the feedback option, and why it ended before an answer if it did.
+type dialogAnswer struct {
+	choice Choice
+	note   string
+	err    error
+}
+
+// dialogSession is one open dialog: the box it paints, the state the keys have
+// built in it, and the body rows of the last frame.
+type dialogSession struct {
+	e      *Editor
+	d      *approvalDialog
+	f      *inlineFrame
+	st     *dialogState
+	no     Choice   // the refusal, what Esc, Ctrl+D and an early end choose
+	hidden int      // body rows the last frame left out
+	all    []string // every body row of the last frame, for v
+}
+
+func newDialogSession(e *Editor, d *approvalDialog) *dialogSession {
+	return &dialogSession{
+		e:  e,
+		d:  d,
+		f:  &inlineFrame{out: e.out},
+		st: &dialogState{canLeave: e.canLeave(), cursor: d.start},
+		no: d.options[d.noOption()].choice,
+	}
+}
+
+// firstFrame paints the box, then drops the keys typed before it, so that none
+// of them can answer it, and keeps it quiet for a moment.
+func (s *dialogSession) firstFrame() {
+	s.draw()
+	s.e.screen.paintNow()
+	if s.st.ignored = s.e.discardTypeaheadLocked(); s.st.ignored > 0 {
+		s.draw()
+	}
+	s.e.waitForQuiet(true)
+}
+
+// draw paints the box for the terminal as it is now.
+func (s *dialogSession) draw() {
+	cols, rows, _ := s.e.tty.Size()
+	if cols < 20 {
+		cols = defaultTermWidth
+	}
+	lines, hidden, all := s.d.lines(s.e.styles, cols, rows, s.st)
+	s.hidden, s.all = hidden, all
+	s.f.draw(lines, cols)
+}
+
+// loop reads keys until one answers the dialog; every way it ends erases the
+// box first.
+func (s *dialogSession) loop(ctx context.Context) dialogAnswer {
 	for {
 		if err := ctx.Err(); err != nil {
-			f.erase()
-			return no, "", err
+			return s.stop(dialogAnswer{choice: s.no, err: err})
 		}
-		ev, readErr := e.readAnswer(e.readInputEvent, func() bool { return len(st.typed) == 0 }, func(keys int) { st.ignored += keys; draw() })
+		ev, readErr := s.e.readAnswer(s.e.readInputEvent, s.noteEmpty, s.ignoredKeys)
 		if readErr != nil {
-			f.erase()
-			if errors.Is(readErr, io.EOF) {
-				return no, "", nil
-			}
-			return no, "", readErr
+			return s.stop(s.endOfInput(readErr))
 		}
 		if ev.kind == keyCtrlC {
-			f.erase()
-			return no, "", ErrInputInterrupted
+			return s.stop(dialogAnswer{choice: s.no, err: ErrInputInterrupted})
 		}
-		if st.typing {
-			switch ev.kind {
-			case keyEnter:
-				f.erase()
-				return no, strings.TrimSpace(strings.Join(st.typed, "")), nil
-			case keyEscape, keyCtrlD:
-				f.erase()
-				return no, "", nil
-			case keyBackspace:
-				st.full = false
-				if n := len(st.typed); n > 0 {
-					st.typed = st.typed[:n-1]
-				}
-			case keyCtrlU:
-				st.typed, st.full = nil, false
-			case keyText, keyPaste:
-				text := ev.text
-				if ev.kind == keyPaste {
-					text = strings.Join(strings.Fields(text), " ")
-				}
-				fits := cutGraphemes(text, max(0, maxAskCustomBytes-len(strings.Join(st.typed, ""))))
-				st.full = len(fits) < len(text)
-				st.typed = append(st.typed, splitGraphemes(fits)...)
-			}
-			draw()
-			continue
+		if answer, done := s.answerKey(ev); done {
+			return s.stop(answer)
 		}
-
-		if ev.kind == keyText {
-			// Keys typed quickly arrive as one event: each answers in turn,
-			// and what follows the opening of the note goes into it.
-			for i, r := range ev.text {
-				pick := d.keyOption(r, hidden > 0)
-				if pick == viewKey {
-					f.erase()
-					d.printAll(e.out, all)
-					continue
-				}
-				if pick < 0 {
-					continue
-				}
-				st.cursor = pick
-				if !d.options[pick].feedback {
-					f.erase()
-					return d.options[pick].choice, "", nil
-				}
-				st.typing = true
-				st.typed = splitGraphemes(ev.text[i+utf8.RuneLen(r):])
-				break
-			}
-			draw()
-			continue
-		}
-		pick := -1
-		switch ev.kind {
-		case keyPaste:
-			e.pastedIntoBox(ev.text)
-		case keyUp:
-			st.cursor = (st.cursor + len(d.options) - 1) % len(d.options)
-		case keyDown, keyTab:
-			st.cursor = (st.cursor + 1) % len(d.options)
-		case keyEnter:
-			pick = st.cursor
-		case keyEscape:
-			pick = d.noOption()
-		case keyCtrlD:
-			f.erase()
-			return no, "", nil
-		}
-		if pick >= 0 {
-			st.cursor = pick
-			if !d.options[pick].feedback {
-				f.erase()
-				return d.options[pick].choice, "", nil
-			}
-			st.typing = true
-		}
-		draw()
+		s.draw()
 	}
+}
+
+// endOfInput is what the dialog answers when the input ends: the refusal, or
+// the error that ended it.
+func (s *dialogSession) endOfInput(readErr error) dialogAnswer {
+	if errors.Is(readErr, io.EOF) {
+		return dialogAnswer{choice: s.no}
+	}
+	return dialogAnswer{choice: s.no, err: readErr}
+}
+
+// noteEmpty keeps the left arrow from leaving while a note is being typed.
+func (s *dialogSession) noteEmpty() bool { return len(s.st.typed) == 0 }
+
+// ignoredKeys counts keys dropped as typed too early, as the box shows.
+func (s *dialogSession) ignoredKeys(keys int) {
+	s.st.ignored += keys
+	s.draw()
+}
+
+// stop erases the box and gives the answer that ends the dialog.
+func (s *dialogSession) stop(a dialogAnswer) dialogAnswer {
+	s.f.erase()
+	return a
+}
+
+// answerKey answers one key: the note's own keys while it is open, a burst of
+// keys typed quickly, or a key that moves the cursor.
+func (s *dialogSession) answerKey(ev inputEvent) (dialogAnswer, bool) {
+	if s.st.typing {
+		return s.noteKey(ev)
+	}
+	if ev.kind == keyText {
+		return s.typedKeys(ev)
+	}
+	return s.navKey(ev)
+}
+
+// noteKey edits the note while its input is open: enter sends it, esc and
+// Ctrl+D decline without one.
+func (s *dialogSession) noteKey(ev inputEvent) (dialogAnswer, bool) {
+	switch ev.kind {
+	case keyEnter:
+		return dialogAnswer{choice: s.no, note: strings.TrimSpace(strings.Join(s.st.typed, ""))}, true
+	case keyEscape, keyCtrlD:
+		return dialogAnswer{choice: s.no}, true
+	case keyBackspace:
+		s.st.backspace()
+	case keyCtrlU:
+		s.st.typed, s.st.full = nil, false
+	case keyText, keyPaste:
+		s.st.appendText(ev.kind == keyPaste, ev.text)
+	}
+	return dialogAnswer{}, false
+}
+
+// typedKeys answers keys typed quickly, which arrive as one event: each
+// answers in turn, and what follows the opening of the note goes into it.
+func (s *dialogSession) typedKeys(ev inputEvent) (dialogAnswer, bool) {
+	for i, r := range ev.text {
+		pick := s.d.keyOption(r, s.hidden > 0)
+		if pick == viewKey {
+			s.f.erase()
+			s.d.printAll(s.e.out, s.all)
+			continue
+		}
+		if pick < 0 {
+			continue
+		}
+		if answer, done := s.picked(pick); done {
+			return answer, true
+		}
+		s.st.typed = splitGraphemes(ev.text[i+utf8.RuneLen(r):])
+		break
+	}
+	return dialogAnswer{}, false
+}
+
+// navKey moves the cursor for a key that is not text, and picks the option it
+// names.
+func (s *dialogSession) navKey(ev inputEvent) (dialogAnswer, bool) {
+	pick := -1
+	switch ev.kind {
+	case keyPaste:
+		s.e.pastedIntoBox(ev.text)
+	case keyUp:
+		s.st.cursor = (s.st.cursor + len(s.d.options) - 1) % len(s.d.options)
+	case keyDown, keyTab:
+		s.st.cursor = (s.st.cursor + 1) % len(s.d.options)
+	case keyEnter:
+		pick = s.st.cursor
+	case keyEscape:
+		pick = s.d.noOption()
+	case keyCtrlD:
+		return dialogAnswer{choice: s.no}, true
+	}
+	if pick < 0 {
+		return dialogAnswer{}, false
+	}
+	return s.picked(pick)
+}
+
+// picked moves the cursor to option pick and answers with it, unless it is the
+// feedback option, which opens the note instead.
+func (s *dialogSession) picked(pick int) (dialogAnswer, bool) {
+	s.st.cursor = pick
+	if !s.d.options[pick].feedback {
+		return dialogAnswer{choice: s.d.options[pick].choice}, true
+	}
+	s.st.typing = true
+	return dialogAnswer{}, false
 }
 
 // dialogShownLocked runs once a dialog's first frame is drawn: the frame is

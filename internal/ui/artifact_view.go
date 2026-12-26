@@ -966,91 +966,150 @@ func (v *artifactView) renderApprove(rule string, w int) []string {
 }
 
 func (v *artifactView) renderPanel(w int) []string {
-	st := v.st
-	rule := st.Dim(strings.Repeat("─", w))
+	rule := v.st.Dim(strings.Repeat("─", w))
 	switch v.panel {
 	case panelComment, panelReject:
-		head := "Reject this plan · why? (sent to kode)"
-		if v.panel == panelComment {
-			s, e := v.selectedLines()
-			head = fmt.Sprintf("Comment on line %d", s)
-			if e > s {
-				head = fmt.Sprintf("Comment on lines %d-%d", s, e)
-			}
-			if v.editID != "" {
-				head = "Edit comment"
-			}
-		}
-		rows := []string{rule, " " + st.Bold(head)}
-		text := strings.Join(v.input, "")
-		var wrapped []string
-		for _, ln := range strings.Split(text, "\n") {
-			wrapped = append(wrapped, wrapCells(TermSafe(ln), max(10, w-4))...)
-		}
-		wrapped = wrapped[max(0, len(wrapped)-maxArtifactInputRows):]
-		for i, ln := range wrapped {
-			if i == len(wrapped)-1 {
-				ln += st.Accent("▏")
-			}
-			rows = append(rows, "  "+st.Accent("│")+" "+ln)
-		}
-		return append(rows, st.Dim("  enter save · shift+enter new line · esc cancel"))
+		return v.renderComment(rule, w)
 	case panelThread:
-		th := v.thread(v.cursor)
-		rows := []string{rule, " " + st.Bold(fmt.Sprintf("Thread · %d %s", len(th), plural(len(th), "comment", "comments")))}
-		for i, c := range th {
-			ref := strconv.Itoa(c.LineStart)
-			if c.LineEnd > c.LineStart {
-				ref += "-" + strconv.Itoa(c.LineEnd)
-			}
-			state := "open"
-			switch {
-			case c.Resolved:
-				state = "resolved"
-			case c.Delivered:
-				state = "sent"
-			}
-			row := fmt.Sprintf("[%s] %s · %s · %s", ref, oneLine(c.Author), state, oneLine(c.Body))
-			if i == v.pick {
-				rows = append(rows, "  "+st.Accent("› "+ellipsize(row, w-4)))
-			} else {
-				rows = append(rows, "    "+ellipsize(row, w-4))
-			}
-		}
-		if v.pick < len(th) {
-			var body []string
-			for _, ln := range strings.Split(th[v.pick].Body, "\n") {
-				body = append(body, wrapCells(TermSafe(ln), max(10, w-6))...)
-			}
-			for _, ln := range body[:min(len(body), 5)] {
-				rows = append(rows, "      "+st.Dim(ln))
-			}
-		}
-		return append(rows, st.Dim("  ↑/↓ choose · r resolve · e edit · d delete · esc close"))
+		return v.renderThread(rule, w)
 	case panelApprove:
 		return v.renderApprove(rule, w)
 	case panelRevisions:
-		rows := []string{rule, " " + st.Bold("Revisions")}
-		n := v.info.Revision
-		first := max(0, min(v.pick-3, n-7))
-		for i := first; i < min(n, first+7); i++ {
-			rev := n - i
-			label := "revision " + strconv.Itoa(rev)
-			if rev == n {
-				label += " (latest)"
-			}
-			if rev == v.rev {
-				label += " · shown"
-			}
-			if i == v.pick {
-				rows = append(rows, "  "+st.Accent("› "+label))
-			} else {
-				rows = append(rows, "    "+label)
-			}
-		}
-		return append(rows, st.Dim("  enter show · esc back"))
+		return v.renderRevisions(rule)
 	}
 	return nil
+}
+
+// renderComment draws the note being typed about the selected lines, or the
+// reason a plan is rejected.
+func (v *artifactView) renderComment(rule string, w int) []string {
+	st := v.st
+	rows := []string{rule, " " + st.Bold(v.commentHead())}
+	rows = v.appendInputRows(rows, w)
+	return append(rows, st.Dim("  enter save · shift+enter new line · esc cancel"))
+}
+
+// commentHead is what the comment is on, or that the plan is rejected.
+func (v *artifactView) commentHead() string {
+	if v.panel != panelComment {
+		return "Reject this plan · why? (sent to kode)"
+	}
+	s, e := v.selectedLines()
+	head := fmt.Sprintf("Comment on line %d", s)
+	if e > s {
+		head = fmt.Sprintf("Comment on lines %d-%d", s, e)
+	}
+	if v.editID != "" {
+		head = "Edit comment"
+	}
+	return head
+}
+
+// appendInputRows adds the note being typed as it is wrapped, the caret at its
+// end and, for a note longer than the panel, only its last rows.
+func (v *artifactView) appendInputRows(rows []string, w int) []string {
+	st := v.st
+	text := strings.Join(v.input, "")
+	var wrapped []string
+	for _, ln := range strings.Split(text, "\n") {
+		wrapped = append(wrapped, wrapCells(TermSafe(ln), max(10, w-4))...)
+	}
+	wrapped = wrapped[max(0, len(wrapped)-maxArtifactInputRows):]
+	for i, ln := range wrapped {
+		if i == len(wrapped)-1 {
+			ln += st.Accent("▏")
+		}
+		rows = append(rows, "  "+st.Accent("│")+" "+ln)
+	}
+	return rows
+}
+
+// renderThread draws the comments of the thread the cursor is in, and the body
+// of the one picked.
+func (v *artifactView) renderThread(rule string, w int) []string {
+	st := v.st
+	th := v.thread(v.cursor)
+	rows := []string{rule, " " + st.Bold(fmt.Sprintf("Thread · %d %s", len(th), plural(len(th), "comment", "comments")))}
+	for i, c := range th {
+		rows = append(rows, pickedRow(i == v.pick, ellipsize(commentRow(c), w-4), st))
+	}
+	if v.pick < len(th) {
+		rows = v.appendCommentBody(rows, th[v.pick].Body, w)
+	}
+	return append(rows, st.Dim("  ↑/↓ choose · r resolve · e edit · d delete · esc close"))
+}
+
+// commentRow is one comment of the thread: its lines, what became of it, who
+// wrote it and what it says.
+func commentRow(c ArtifactComment) string {
+	return fmt.Sprintf("[%s] %s · %s · %s", commentRef(c), oneLine(c.Author), commentState(c), oneLine(c.Body))
+}
+
+// commentRef is the lines a comment is on, a range when it spans several.
+func commentRef(c ArtifactComment) string {
+	ref := strconv.Itoa(c.LineStart)
+	if c.LineEnd > c.LineStart {
+		ref += "-" + strconv.Itoa(c.LineEnd)
+	}
+	return ref
+}
+
+// commentState is what became of a comment.
+func commentState(c ArtifactComment) string {
+	switch {
+	case c.Resolved:
+		return "resolved"
+	case c.Delivered:
+		return "sent"
+	}
+	return "open"
+}
+
+// appendCommentBody adds the body of the comment picked, its first rows.
+func (v *artifactView) appendCommentBody(rows []string, body string, w int) []string {
+	st := v.st
+	var wrapped []string
+	for _, ln := range strings.Split(body, "\n") {
+		wrapped = append(wrapped, wrapCells(TermSafe(ln), max(10, w-6))...)
+	}
+	for _, ln := range wrapped[:min(len(wrapped), 5)] {
+		rows = append(rows, "      "+st.Dim(ln))
+	}
+	return rows
+}
+
+// pickedRow draws one of a list of choices, marked with the cursor when it is
+// the one chosen.
+func pickedRow(chosen bool, text string, st Styles) string {
+	if chosen {
+		return "  " + st.Accent("› "+text)
+	}
+	return "    " + text
+}
+
+// renderRevisions draws the revisions to choose among, around the one shown.
+func (v *artifactView) renderRevisions(rule string) []string {
+	st := v.st
+	rows := []string{rule, " " + st.Bold("Revisions")}
+	n := v.info.Revision
+	first := max(0, min(v.pick-3, n-7))
+	for i := first; i < min(n, first+7); i++ {
+		rows = append(rows, pickedRow(i == v.pick, v.revisionLabel(i), st))
+	}
+	return append(rows, st.Dim("  enter show · esc back"))
+}
+
+// revisionLabel names revision i of the list, counted down from the latest.
+func (v *artifactView) revisionLabel(i int) string {
+	rev := v.info.Revision - i
+	label := "revision " + strconv.Itoa(rev)
+	if rev == v.info.Revision {
+		label += " (latest)"
+	}
+	if rev == v.rev {
+		label += " · shown"
+	}
+	return label
 }
 
 // Fullscreen reports whether the fullscreen renderer is on.
