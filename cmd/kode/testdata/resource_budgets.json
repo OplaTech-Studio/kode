@@ -50,15 +50,15 @@
   "binary": [
     {
       "platform": "darwin/arm64",
-      "stripped_bytes": 30897698,
+      "stripped_bytes": 31543058,
       "max_drift_percent": 2,
-      "reason": "measured with the Tree-sitter grammars of C (0.63 MB), Java (0.41 MB) and HCL (0.10 MB) (go1.27.5, -trimpath -ldflags '-s -w'). Left out for their size: PHP and Ruby (2 MB each), Kotlin and C++ (3.5 MB each), C# (5.5 MB). Since then 0.5 MB for language servers from the config and the adapters of debugpy, js-debug and lldb-dap, and 0.65 MB for browser tabs and dialogs, MCP prompts and resources, and signing in to MCP servers, of which about 0.3 MB is the HTTP server of net/http that waits for the browser. Then 0.31 MB for sessions, sub-agents, /worktrees, /diff and /loop, and 0.35 MB for the protocols of Anthropic, OpenAI Responses, Gemini, Vertex AI and Bedrock and the ChatGPT sign-in, all without an SDK. Then 0.33 MB for teams of agents: the team store with its board and mailbox, the crew that runs the members, the merging of their worktrees, and /swarm; 0.3 MB had come in before it within the drift. Then 0.69 MB for /teamwork: its engine, specification, prompts and documents, and the wiring to agents, worktrees and the sandbox. Then 0.5 MB for background sessions (kode agents: registry, socket, virtual terminal, view), without a new dependency"
+      "reason": "measured with the Tree-sitter grammars of C (0.63 MB), Java (0.41 MB) and HCL (0.10 MB) (go1.27.5, -trimpath -ldflags '-s -w'). Left out for their size: PHP and Ruby (2 MB each), Kotlin and C++ (3.5 MB each), C# (5.5 MB). Since then 0.5 MB for language servers from the config and the adapters of debugpy, js-debug and lldb-dap, and 0.65 MB for browser tabs and dialogs, MCP prompts and resources, and signing in to MCP servers, of which about 0.3 MB is the HTTP server of net/http that waits for the browser. Then 0.31 MB for sessions, sub-agents, /worktrees, /diff and /loop, and 0.35 MB for the protocols of Anthropic, OpenAI Responses, Gemini, Vertex AI and Bedrock and the ChatGPT sign-in, all without an SDK. Then 0.33 MB for teams of agents: the team store with its board and mailbox, the crew that runs the members, the merging of their worktrees, and /swarm; 0.3 MB had come in before it within the drift. Then 0.69 MB for /teamwork: its engine, specification, prompts and documents, and the wiring to agents, worktrees and the sandbox. Then 0.5 MB for background sessions (kode agents: registry, socket, virtual terminal, view), without a new dependency. Then 0.65 MB that had come in within the drift, in many small steps: a model of its own for each tier, the first set-up, the rows of running agents, waiting for a provider that is away, and facts that the memory server gets as they are"
     },
     {
       "platform": "linux/amd64",
-      "stripped_bytes": 33306736,
+      "stripped_bytes": 33618640,
       "max_drift_percent": 2,
-      "reason": "measured by the ubuntu-latest job of CI run 51751876357, the first measurement there since run 51373757472: what came in between was only estimated from darwin/arm64, 1 MB too low. It is the grammars of C, Java and HCL, the debug adapters, browser tabs and MCP sign-ins, the provider protocols, sessions and git commands, teams of agents, /teamwork and background sessions, as listed for darwin/arm64"
+      "reason": "measured by the ubuntu-latest job of CI run 51972616925. It is the grammars of C, Java and HCL, the debug adapters, browser tabs and MCP sign-ins, the provider protocols, sessions and git commands, teams of agents, /teamwork and background sessions, as listed for darwin/arm64"
     }
   ]
 }
