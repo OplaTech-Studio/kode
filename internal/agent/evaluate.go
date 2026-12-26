@@ -121,7 +121,7 @@ func splitLeaves(prog *syntax.File) (leaves []*syntax.Stmt, complexControl bool)
 // allow it, what still asks, and what running it needs.
 type shellVerdict struct {
 	allAllowed bool // no leaf asked
-	complex    bool // the command is more than plain simple commands
+	compound   bool // the command is more than plain simple commands
 	anyUnsafe  bool // a leaf hides [p] for the whole command
 	reasons    []string
 	persist    []string // [p] candidates of the leaves that asked
@@ -134,9 +134,9 @@ type shellVerdict struct {
 
 // newShellVerdict starts the tally of one whole command; a command that is
 // more than plain simple commands asks as a block whatever its leaves allow.
-func newShellVerdict(complex bool) *shellVerdict {
-	v := &shellVerdict{allAllowed: !complex, anyUnsafe: complex, complex: complex}
-	if complex {
+func newShellVerdict(compound bool) *shellVerdict {
+	v := &shellVerdict{allAllowed: !compound, anyUnsafe: compound, compound: compound}
+	if compound {
 		v.reasons = append(v.reasons, compoundBlockReason)
 	}
 	return v
@@ -147,7 +147,7 @@ func (v *shellVerdict) judgeLeaves(e *evaluation, leaves []*syntax.Stmt) {
 	for _, leaf := range leaves {
 		v.add(e.judgeStmt(leaf))
 	}
-	if len(leaves) != 1 || v.complex {
+	if len(leaves) != 1 || v.compound {
 		v.direct = nil // a chain needs the shell to keep its shape
 	}
 }

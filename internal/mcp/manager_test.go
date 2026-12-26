@@ -283,7 +283,8 @@ func TestGoneServerIsShownDisconnected(t *testing.T) {
 	if err := transport.serverW.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(30 * time.Second); mgr.Status()[0].State == mcp.ConnConnected && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); mgr.Status()[0].State == mcp.ConnConnected && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
 	}
 	st := mgr.Status()[0]
 	if st.State != mcp.ConnDisconnected || !st.Enabled || st.Trust != mcp.TrustTrusted {

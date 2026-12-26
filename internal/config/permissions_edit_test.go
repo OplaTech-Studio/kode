@@ -473,12 +473,12 @@ func TestProjectPermissionsFileFailsWhenItsTargetDirectoryIsReadOnly(t *testing.
 		t.Fatal(err)
 	}
 	const src = "# grants\nallow_commands:\n  - cargo test\n"
-	real := filepath.Join(locked, "permissions.yaml")
-	if err := os.WriteFile(real, []byte(src), 0o600); err != nil {
+	realPath := filepath.Join(locked, "permissions.yaml")
+	if err := os.WriteFile(realPath, []byte(src), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(root, "permissions.yaml")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(realPath, link); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(locked, 0o500); err != nil {
@@ -486,8 +486,8 @@ func TestProjectPermissionsFileFailsWhenItsTargetDirectoryIsReadOnly(t *testing.
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 
-	wantErrorContaining(t, config.EditPermissionRule(link, config.SourceProject, "", config.RuleDeny, "rm -rf"), "write "+real)
-	wantUntouched(t, real, src)
+	wantErrorContaining(t, config.EditPermissionRule(link, config.SourceProject, "", config.RuleDeny, "rm -rf"), "write "+realPath)
+	wantUntouched(t, realPath, src)
 	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 		t.Errorf("permissions.yaml is no longer a symlink: %v", err)
 	}
