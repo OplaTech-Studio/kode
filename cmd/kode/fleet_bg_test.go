@@ -159,6 +159,7 @@ func TestBgTakesTheConversationAlong(t *testing.T) {
 func TestLeavingAnEmptySessionStartsNone(t *testing.T) {
 	t.Parallel()
 	r := newFleetRig(t, "")
+	r.trusts()
 	s := r.open()
 	waitForOutput(t, s.out, "for shortcuts")
 	s.send("/bg\r")
