@@ -31,7 +31,7 @@ func TestSpecTemplateIsFilledInAndReadBack(t *testing.T) {
 func TestSpecDefaults(t *testing.T) {
 	t.Parallel()
 	spec := mustSpec(t, "---\ngoal: g\nworkspace: w\nin_scope: [a]\nrequirements: [{id: R1, text: t, check: c}]\nbudget: {usd: 1, tokens: 1000, minutes: 1}\n---\n")
-	if spec.MaxParallel != 3 || spec.MaxRepairRounds != 2 || spec.Integrity != IntegrityDevelopment || spec.AllowNetwork || spec.AllowDependencies {
+	if spec.MaxParallel != 3 || spec.MaxRepairRounds != 5 || spec.Integrity != IntegrityDevelopment || spec.AllowNetwork || spec.AllowDependencies {
 		t.Errorf("defaults: %+v", spec)
 	}
 	st := &state{SpecVersion: 1, specs: map[int]Spec{1: *spec}}

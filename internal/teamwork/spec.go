@@ -36,7 +36,7 @@ const (
 	defaultTokens         = 50_000_000
 	defaultMinutes        = 480
 	maxParallel           = 5
-	defaultRepairRounds   = 2
+	defaultRepairRounds   = 5 // one that still found less in each round ended at 2, waiting for the user
 	maxRepairRounds       = 10
 	defaultMessages       = 200
 	smallestMinutes       = 20
@@ -125,7 +125,7 @@ forbidden_paths: []
 # and never network access or new dependencies.
 integrity: development
 max_parallel: 3
-max_repair_rounds: 2
+max_repair_rounds: ` + strconv.Itoa(defaultRepairRounds) + `
 budget: # of the whole run; it stops when one of them is used up
   usd: ` + strconv.Itoa(defaultUSD) + `
   tokens: ` + strconv.Itoa(defaultTokens) + ` # input and output together
