@@ -106,6 +106,9 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
+	if e.paths != nil {
+		e.paths.entered = e.paths.entersFirst(prog)
+	}
 	return e
 }
 
@@ -648,7 +651,11 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 	for _, text := range texts {
 		for _, p := range pathCandidates(e.paths.named(text)) {
 			through := ""
-			if !slices.ContainsFunc(e.paths.from(p), func(q string) bool {
+			from := e.paths.from
+			if use != useChdir {
+				from = e.paths.seen
+			}
+			if !slices.ContainsFunc(from(p), func(q string) bool {
 				if e.paths.outside(q) {
 					return !e.paths.systemReadOK(q, use, partial)
 				}

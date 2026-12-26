@@ -222,6 +222,42 @@ func TestShellCdInsideTheWorkspaceStillRunsUnasked(t *testing.T) {
 	runShellCases(t, auto, allow("(cd sub && ls); (cd linkdir-target && ls); cat a.txt", "cd sub && cd -q . && ls"))
 }
 
+// "cd sub && go run . ../data.yaml" reads a file of the workspace, though from the
+// root ../data.yaml would be outside.
+func TestAPathAfterTheFirstCdIsSeenFromThere(t *testing.T) {
+	t.Parallel()
+	f := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: denyPathsConfig})
+	mustMkdir(t, filepath.Join(f.worktree, "sub", "deep"))
+	locked := filepath.Join(f.worktree, "locked")
+	mustMkdir(t, locked)
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	runShellCases(t, f, allow(
+		"cd sub && cat ../a.txt",
+		"cd sub && go run . ../a.txt; echo done; go run . ../a.txt",
+		"cd sub\ngo run . ../a.txt > ../new.txt",
+		"cd sub/deep && for f in a b; do go run . ../../$f.txt; done",
+	))
+	runShellCases(t, f, ask(
+		"cd sub && go run . ../../outside/private.txt",
+		"cd sub && go run . data/private.txt",
+		"go run . ../outside/private.txt",
+		"(cd sub && ls); go run . ../outside/private.txt",
+		"cd sub & go run . ../outside/private.txt",
+		"cd sub | go run . ../outside/private.txt",
+		"cd sub || go run . ../outside/private.txt",
+		"cd missing; go run . ../outside/private.txt",
+		"cd locked; go run . ../outside/private.txt",
+		"cd sub && cd .. && go run . ../outside/private.txt",
+	))
+	runShellCases(t, f, deny(
+		"cd sub && cat ../.env",
+		"cd sub; cat .env",
+	))
+}
+
 // zsh decodes $'...' before it runs the command, so the path checks and the
 // shell scripts kode reads must see the decoded text.
 func TestShellChecksSeeDecodedDollarQuotedText(t *testing.T) {
