@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,55 @@ func newArtifactRig(t *testing.T) (*app, *artifactUI) {
 		prompter: ui.NewPrompter(ui.PrompterOptions{NonInteractive: true, Out: &bytes.Buffer{}, Styles: ui.NewStyles(true)}),
 	}
 	return inst, u
+}
+
+// keyFeed types into a terminal prompter a step at a time: the test waits for
+// what kode shows before the key that answers it, as a person does, so a
+// dialog that opens is never handed keys typed before it existed.
+type keyFeed struct {
+	in     *io.PipeWriter
+	inR    *io.PipeReader
+	out    *lockedTestBuf
+	styles ui.Styles
+	seen   int
+}
+
+func newKeyFeed(t *testing.T) *keyFeed {
+	t.Helper()
+	inR, inW := io.Pipe()
+	t.Cleanup(func() { _ = inW.Close() })
+	return &keyFeed{in: inW, inR: inR, out: &lockedTestBuf{}, styles: ui.NewStyles(true)}
+}
+
+// prompter is a prompter on that terminal, as the REPL builds one.
+func (f *keyFeed) prompter() *ui.Prompter {
+	ed := ui.NewEditor(ui.EditorOptions{In: f.inR, Out: f.out, Styles: f.styles, Terminal: smallTTY{100, 30}})
+	return ui.NewPrompter(ui.PrompterOptions{Editor: ed, Out: f.out, Styles: f.styles})
+}
+
+// press types keys as one batch, as a terminal delivers them.
+func (f *keyFeed) press(t *testing.T, keys string) {
+	t.Helper()
+	if _, err := io.WriteString(f.in, keys); err != nil {
+		t.Fatalf("type %q: %v", keys, err)
+	}
+}
+
+// see waits until what kode printed since the last see shows want.
+func (f *keyFeed) see(t *testing.T, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		text := f.out.String()
+		if i := strings.Index(text[f.seen:], want); i >= 0 {
+			f.seen += i + len(want)
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("never saw %q; it printed:\n%s", want, text[f.seen:])
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func lastUserMessage(s *agent.Session) string {
