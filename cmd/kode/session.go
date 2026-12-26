@@ -430,8 +430,8 @@ type sessionCompactorAdapter struct {
 	active  *activeSession
 }
 
-func (s sessionCompactorAdapter) Compact(ctx context.Context) (string, error) {
-	summary, err := s.session.Compact(ctx, s.router)
+func (s sessionCompactorAdapter) Compact(ctx context.Context, focus string) (string, error) {
+	summary, err := s.session.Compact(ctx, s.router, focus)
 	if err != nil {
 		return "", err
 	}

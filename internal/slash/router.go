@@ -52,7 +52,8 @@ type SessionController interface {
 
 // Compactor triggers an immediate structured checkpoint compaction (for /compact).
 type Compactor interface {
-	Compact(ctx context.Context) (string, error)
+	// Compact has the summary keep above all what focus names, when it is not "".
+	Compact(ctx context.Context, focus string) (string, error)
 }
 
 // MascotStore keeps the banner mascot outside any repository, in ~/.kode.
@@ -323,7 +324,8 @@ func (r *Router) registerBuiltins() {
 	}, r.handleClear)
 	r.register(CommandSpec{
 		Name:        "compact",
-		Description: "summarize the conversation to free up context",
+		ArgHint:     "[focus]",
+		Description: "summarize to free up context; focus says what to keep",
 	}, r.handleCompact)
 	r.register(CommandSpec{
 		Name:        "model",
@@ -653,11 +655,11 @@ func (r *Router) handleClear(ctx context.Context, _ string) (string, error) {
 	return "conversation history cleared", nil
 }
 
-func (r *Router) handleCompact(ctx context.Context, _ string) (string, error) {
+func (r *Router) handleCompact(ctx context.Context, focus string) (string, error) {
 	if r.opts.Compactor == nil {
 		return "", errors.New("compaction controller is not initialized")
 	}
-	return r.opts.Compactor.Compact(ctx)
+	return r.opts.Compactor.Compact(ctx, strings.TrimSpace(focus))
 }
 
 // pickCancelled is the result of a picker closed with esc or ctrl+c.

@@ -489,8 +489,9 @@ func (s *Session) TruncateHistory(keep int) {
 	s.rules.reset()
 }
 
-// Compact triggers an immediate Structured Checkpoint compaction (for /compact).
-func (s *Session) Compact(ctx context.Context, provider CompactionModelProvider) (string, error) {
+// Compact triggers an immediate Structured Checkpoint compaction (for /compact),
+// with what the user wants kept above all in focus.
+func (s *Session) Compact(ctx context.Context, provider CompactionModelProvider, focus string) (string, error) {
 	hist := s.History()
 	var preCompactCtx string
 	if len(hist) > 0 && s.lifecycle != nil {
@@ -513,7 +514,7 @@ func (s *Session) Compact(ctx context.Context, provider CompactionModelProvider)
 		}
 		preCompactCtx = dec.Context
 	}
-	compacted, action, err := s.budget.ForceCompact(ctx, hist, Compaction{Provider: provider, Keeper: s.keeper})
+	compacted, action, err := s.budget.ForceCompact(ctx, hist, Compaction{Provider: provider, Keeper: s.keeper, Focus: focus})
 	if err != nil {
 		return "", err
 	}

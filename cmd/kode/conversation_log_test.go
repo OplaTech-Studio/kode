@@ -42,7 +42,7 @@ func compactedTwice(t *testing.T) (*appSessionResumer, *rewindUI, []llm.Message)
 	}} {
 		r.session.Restore(r.session.Prefix(), append(r.session.History(), more...))
 		all = append(all, more...)
-		if _, err := r.session.Compact(t.Context(), summaryWriter{}); err != nil {
+		if _, err := r.session.Compact(t.Context(), summaryWriter{}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

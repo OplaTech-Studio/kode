@@ -576,11 +576,13 @@ func TestDoctorShowsSandboxCoverage(t *testing.T) {
 
 type fakeCompactor struct {
 	calls int
+	focus string
 	out   string
 }
 
-func (f *fakeCompactor) Compact(_ context.Context) (string, error) {
+func (f *fakeCompactor) Compact(_ context.Context, focus string) (string, error) {
 	f.calls++
+	f.focus = focus
 	return f.out, nil
 }
 
@@ -594,12 +596,14 @@ func TestSlashCompactCommand(t *testing.T) {
 		Compactor: fc,
 	})
 
-	res, err := sr.Dispatch(context.Background(), "/compact")
-	if err != nil || !res.Handled {
-		t.Fatalf("/compact failed: handled=%v err=%v", res.Handled, err)
-	}
-	if fc.calls != 1 || !strings.Contains(res.Output, "conversation compacted:") {
-		t.Errorf("unexpected /compact result: calls=%d out=%q", fc.calls, res.Output)
+	for i, tc := range []struct{ line, focus string }{{"/compact", ""}, {"/compact  keep the auth work, and why ", "keep the auth work, and why"}} {
+		res, err := sr.Dispatch(context.Background(), tc.line)
+		if err != nil || !res.Handled {
+			t.Fatalf("%s failed: handled=%v err=%v", tc.line, res.Handled, err)
+		}
+		if fc.calls != i+1 || fc.focus != tc.focus || !strings.Contains(res.Output, "conversation compacted:") {
+			t.Errorf("unexpected %s result: calls=%d focus=%q out=%q", tc.line, fc.calls, fc.focus, res.Output)
+		}
 	}
 }
 

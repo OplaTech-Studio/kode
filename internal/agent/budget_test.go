@@ -805,7 +805,7 @@ func assertCompactCommandKeepsHistory(t *testing.T, provider agent.CompactionMod
 	if err != nil {
 		t.Fatal(err)
 	}
-	if summary, err := sess.Compact(context.Background(), provider); err == nil {
+	if summary, err := sess.Compact(context.Background(), provider, ""); err == nil {
 		t.Fatalf("Session.Compact reported success: %q", summary)
 	}
 	if got, want := fmt.Sprint(sess.History()), fmt.Sprint(compactorHistory()); got != want {

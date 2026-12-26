@@ -203,6 +203,18 @@ func TestACheckpointSaysWhichRequestsAreDealtWith(t *testing.T) {
 	}
 }
 
+func TestTheFocusGoesToTheModelThatWritesTheSummary(t *testing.T) {
+	t.Parallel()
+	for _, focus := range []string{"", "the auth work"} {
+		client, provider := compactorProvider("## Goal\n- port the parser", "stop")
+		_, checkpoint := forceCompact(t, []llm.Message{user("go"), said("ok")}, agent.Compaction{Provider: provider, Focus: focus})
+		asked := client.reqs[0].Messages[1].Content
+		if strings.Contains(asked, "The user asks") != (focus != "") || !strings.Contains(asked, focus) || strings.Contains(checkpoint, "auth") {
+			t.Errorf("focus %q: asked %q, got %q", focus, asked, checkpoint)
+		}
+	}
+}
+
 func TestAFewWordsAreKeptInASmallWindow(t *testing.T) {
 	t.Parallel()
 	_, provider := compactorProvider("## Goal\n- port the parser", "stop")

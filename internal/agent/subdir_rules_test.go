@@ -151,7 +151,7 @@ func TestSubdirRulesAreDeliveredAgainAfterHistoryIsRewritten(t *testing.T) {
 		t.Fatalf("rules not delivered again after pruning:\n%s", got)
 	}
 
-	if _, err := sess.Compact(ctx, router); err != nil {
+	if _, err := sess.Compact(ctx, router, ""); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
 	if _, err := loop.RunTurn(ctx, "read after compact", agent.TurnHooks{}); err != nil {

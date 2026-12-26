@@ -263,7 +263,7 @@ func TestAllEightHookEventsFireOnceWithExpectedStdinPayloadsAndPreserveFrozenPre
 	if _, err := loop.RunTurn(ctx, "check uname and explore", agent.TurnHooks{}); err != nil {
 		t.Fatalf("RunTurn: %v", err)
 	}
-	if _, err := sess.Compact(ctx, router); err != nil {
+	if _, err := sess.Compact(ctx, router, ""); err != nil {
 		t.Fatalf("Compact: %v", err)
 	}
 
@@ -528,7 +528,7 @@ func TestBlockingSemanticsForUserPromptSubmitStopSubagentStopAndPreCompact(t *te
 			t.Fatal(err)
 		}
 
-		_, cErr := sess.Compact(context.Background(), router)
+		_, cErr := sess.Compact(context.Background(), router, "")
 		if cErr == nil || !strings.Contains(cErr.Error(), "save checkpoint artifact before compacting") {
 			t.Fatalf("Compact err = %v, want PreCompact block reason", cErr)
 		}

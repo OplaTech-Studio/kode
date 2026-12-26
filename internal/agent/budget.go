@@ -88,6 +88,8 @@ type Compaction struct {
 	Keeper   Keeper
 	// Subagent says that other agents write the messages of the user.
 	Subagent bool
+	// Focus is what the user wants the summary to keep above all.
+	Focus string
 }
 
 // shortening says which part of a conversation a summary takes the place of.
@@ -537,11 +539,19 @@ func truncateStringBytes(s string, maxLen int) string {
 	return textutil.TruncateUTF8(s, maxLen) + "..."
 }
 
+// focusNote tells the model that writes the summary what the user wants of it.
+func (c Compaction) focusNote() string {
+	if c.Focus == "" {
+		return ""
+	}
+	return "The user asks that the checkpoint keeps this above all, in detail: " + c.Focus + "\n\n"
+}
+
 // askForSummary asks for the summary of older, and again where that request could
 // not get one: with half of the transcript while it is too long for the model,
 // and without the limit on the answer when that cut it off, as many providers
 // count the reasoning too, or when the model takes none.
-func askForSummary(ctx context.Context, client llm.Client, spec config.ModelSpec, older []llm.Message, provider CompactionModelProvider) (llm.ChatResponse, error) {
+func (c Compaction) askForSummary(ctx context.Context, client llm.Client, spec config.ModelSpec, older []llm.Message) (llm.ChatResponse, error) {
 	size, limit := compactionTranscriptBytes(spec.ContextWindow), compactionMaxOutputTokens
 	if len(spec.Efforts) > 0 {
 		limit *= 4 // it thinks first: with less the transcript was read twice
@@ -552,13 +562,13 @@ func askForSummary(ctx context.Context, client llm.Client, spec config.ModelSpec
 			Model: spec.Model,
 			Messages: []llm.Message{
 				{Role: llm.RoleSystem, Content: compactionSystemPrompt},
-				{Role: llm.RoleUser, Content: "Summarize this coding session transcript into the structured checkpoint:\n\n" + transcript},
+				{Role: llm.RoleUser, Content: c.focusNote() + "Summarize this coding session transcript into the structured checkpoint:\n\n" + transcript},
 			},
 			MaxTokens:       limit,
 			ReasoningEffort: spec.ReasoningEffort,
 		}, nil)
 		if resp.HasUsage {
-			provider.RecordUsage(spec, resp.Usage)
+			c.Provider.RecordUsage(spec, resp.Usage)
 		}
 		api, refused := errors.AsType[*llm.APIError](err)
 		switch {
@@ -580,7 +590,7 @@ func (c Compaction) compact(ctx context.Context, part shortening) (compacted []l
 		return nil, "", fmt.Errorf("resolve compact model: %w", err)
 	}
 
-	resp, err := askForSummary(ctx, client, spec, part.history[:part.older], c.Provider)
+	resp, err := c.askForSummary(ctx, client, spec, part.history[:part.older])
 	if err != nil && failedOver(c.Provider, c.Provider.Compact, spec, err, false) {
 		return c.compact(ctx, part)
 	}
