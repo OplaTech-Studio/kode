@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -573,59 +574,59 @@ func UserShellEnv(cfg Config) []string {
 }
 
 func filterOwnSecrets(cfg Config, env []string) []string {
-	blocked := map[string]bool{"KODE_API_KEY": true, "KODE_REMOTE_API_KEY": true}
-	values := map[string]bool{}
-	for _, p := range cfg.Providers {
-		blocked[strings.TrimSpace(p.APIKeyEnv)] = true
-		for _, s := range p.Secrets() {
-			values[s.Value()] = true
-		}
-	}
-	blocked[strings.TrimSpace(cfg.Remote.APIKeyEnv)] = true
-	if !cfg.Remote.APIKey.IsEmpty() {
-		values[cfg.Remote.APIKey.Value()] = true
-	}
-	if k := strings.TrimSpace(cfg.Web.Search.APIKeyEnv); k != "" {
-		blocked[k] = true
-	}
-	if k := DefaultWebSearchKeyEnv(cfg.Web.Search.Provider); k != "" {
-		blocked[k] = true
-	}
-	if !cfg.Web.Search.APIKey.IsEmpty() {
-		values[cfg.Web.Search.APIKey.Value()] = true
-	}
-	for _, m := range []MCPConfig{cfg.MCP, cfg.ProjectMCP} {
-		for _, srv := range m.Servers {
-			if k := strings.TrimSpace(srv.APIKeyEnv); k != "" {
-				blocked[k] = true
-			}
-			if !srv.APIKey.IsEmpty() {
-				values[srv.APIKey.Value()] = true
-			}
-			for _, ek := range srv.EnvKeys {
-				if k := strings.TrimSpace(ek); k != "" {
-					blocked[k] = true
-				}
-			}
-			for _, sec := range srv.Env {
-				if !sec.IsEmpty() {
-					values[sec.Value()] = true
-				}
-			}
-		}
-	}
-	for _, k := range cfg.DotEnvKeys {
-		blocked[k] = true
-	}
+	own := ownSecrets(cfg)
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
-		key, value, found := strings.Cut(entry, "=")
-		if !found || blocked[key] || values[value] {
-			continue
+		if key, value, found := strings.Cut(entry, "="); found && key != "" && !own.names[key] && !own.values[value] {
+			out = append(out, entry)
 		}
-		out = append(out, entry)
 	}
 	return out
+}
+
+// secretSet is a set of secrets by the names of their variables and by value.
+type secretSet struct{ names, values map[string]bool }
+
+func (s secretSet) name(key string) {
+	if key = strings.TrimSpace(key); key != "" {
+		s.names[key] = true
+	}
+}
+
+func (s secretSet) value(secrets ...Secret) {
+	for _, v := range secrets {
+		if !v.IsEmpty() {
+			s.values[v.Value()] = true
+		}
+	}
+}
+
+// ownSecrets are the secrets that kode itself uses.
+func ownSecrets(cfg Config) secretSet {
+	own := secretSet{names: map[string]bool{"KODE_API_KEY": true, "KODE_REMOTE_API_KEY": true}, values: map[string]bool{}}
+	for _, p := range cfg.Providers {
+		own.name(p.APIKeyEnv)
+		own.value(p.Secrets()...)
+	}
+	own.name(cfg.Remote.APIKeyEnv)
+	own.value(cfg.Remote.APIKey)
+	own.name(cfg.Web.Search.APIKeyEnv)
+	own.name(DefaultWebSearchKeyEnv(cfg.Web.Search.Provider))
+	own.value(cfg.Web.Search.APIKey)
+	for _, m := range []MCPConfig{cfg.MCP, cfg.ProjectMCP} {
+		for _, srv := range m.Servers {
+			own.name(srv.APIKeyEnv)
+			own.value(srv.APIKey)
+			own.value(slices.Collect(maps.Values(srv.Env))...)
+			for _, key := range srv.EnvKeys {
+				own.name(key)
+			}
+		}
+	}
+	for _, key := range cfg.DotEnvKeys {
+		own.names[key] = true
+	}
+	return own
 }
 
 // minimalEnvKeys are what a helper such as osascript, wl-paste or xclip needs

@@ -173,187 +173,207 @@ func UntrustedBlock(what, text string) string {
 		sanitizeUntrustedTagBlock(strings.TrimRight(text, "\n"), "attached_files") + "\n</attached_files>"
 }
 
+// resolveSingleMention attaches what one @-mention names. handled is false for a
+// token that names nothing, which stays plain text, and for one that is attached
+// already.
 func (s *sharedFSState) resolveSingleMention(
 	ctx context.Context,
 	ac AgentContext,
 	tok parsedMention,
 	seen map[mentionKey]bool,
 ) (block string, notice MentionNotice, key mentionKey, handled bool) {
+	if tok.rawPath == "" {
+		return "", MentionNotice{}, mentionKey{}, false
+	}
 	refuse := func(reason string) (string, MentionNotice, mentionKey, bool) {
 		return "", MentionNotice{Path: tok.rawDisplay, Detail: reason, Refused: true}, mentionKey{}, true
 	}
-
-	rawPath := tok.rawPath
-	if rawPath == "" {
-		return "", MentionNotice{}, mentionKey{}, false
+	cleaned, reason := s.mentionPath(tok.rawPath)
+	if reason == "" {
+		reason = s.mentionRefusal(ac, cleaned)
 	}
-	if strings.ContainsRune(rawPath, 0) {
-		return refuse("invalid path")
-	}
-	if strings.HasPrefix(rawPath, "~") {
-		return refuse(outsideWorkspaceRefusal)
-	}
-
-	if hasGitComponent(rawPath) {
-		return refuse(gitMetadataRefusal)
-	}
-
-	cleaned, ok := s.fileName(filepath.FromSlash(rawPath))
-	if !ok {
-		return refuse(outsideWorkspaceRefusal)
-	}
-	if hasGitComponent(cleaned) {
-		return refuse(gitMetadataRefusal)
-	}
-
-	relSlash := filepath.ToSlash(cleaned)
-	if ac.Authorizer != nil {
-		if dec, reason := ac.Authorizer.CheckRead(relSlash); dec == agent.DecisionDeny {
-			return refuse(reason)
-		}
-	}
-
-	loc, locErr := s.locate(cleaned)
-	if locErr != nil {
-		return refuse(locErr.Error())
-	}
-	if loc.InKodeHome {
-		return refuse(kodeHomeBlockedMsg)
-	}
-	if loc.InGitMetadata {
-		return refuse(gitMetadataRefusal)
-	}
-	if !loc.InWorktree {
-		return refuse(outsideWorkspaceRefusal)
-	}
-	if reason := s.resolvedReadDeny(ac.Authorizer, loc); reason != "" {
+	if reason != "" {
 		return refuse(reason)
 	}
-
-	key = mentionKey{rel: relSlash, startLine: tok.startLine, endLine: tok.endLine}
+	m := mention{tok: tok, ac: ac, cleaned: cleaned, rel: filepath.ToSlash(cleaned)}
+	key = mentionKey{rel: m.rel, startLine: tok.startLine, endLine: tok.endLine}
 	if seen[key] {
 		return "", MentionNotice{}, mentionKey{}, false
 	}
-
-	if cleaned == "." {
-		if tok.hasRange {
-			return refuse("line ranges apply only to files")
-		}
-		listing, count, listErr := s.listMentionDirectory(".", ac.Authorizer)
-		if listErr != nil {
-			return refuse(listErr.Error())
-		}
-		return formatAttachedDirectory("./", listing),
-			MentionNotice{Path: "./", Detail: countLabel(count, "entry", "entries")},
-			key, true
+	block, notice, reason = s.attachMention(ctx, m)
+	switch {
+	case reason != "":
+		return refuse(reason)
+	case block == "":
+		return "", MentionNotice{}, mentionKey{}, false
 	}
+	return block, notice, key, true
+}
 
-	trackerKey := s.trackerKeyForRel(cleaned)
-	unlock := s.pathLocks.Lock(trackerKey)
-	root, below := s.at(cleaned)
-	f, openErr := root.OpenFile(below, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if openErr != nil {
-		unlock()
+// mention is an @-mention of a path that the policy lets the agent read.
+type mention struct {
+	tok     parsedMention
+	ac      AgentContext
+	cleaned string // as the OS writes it
+	rel     string // with slashes
+}
+
+// mentionPath is the path that a mention names, or why it names none here.
+func (s *sharedFSState) mentionPath(raw string) (cleaned, reason string) {
+	switch {
+	case strings.ContainsRune(raw, 0):
+		return "", "invalid path"
+	case strings.HasPrefix(raw, "~"):
+		return "", outsideWorkspaceRefusal
+	case hasGitComponent(raw):
+		return "", gitMetadataRefusal
+	}
+	cleaned, ok := s.fileName(filepath.FromSlash(raw))
+	switch {
+	case !ok:
+		return "", outsideWorkspaceRefusal
+	case hasGitComponent(cleaned):
+		return "", gitMetadataRefusal
+	}
+	return cleaned, ""
+}
+
+// mentionRefusal is why the agent may not read cleaned, or "": the rules on its
+// name first, then where it really lies, then the rules on that place.
+func (s *sharedFSState) mentionRefusal(ac AgentContext, cleaned string) string {
+	if ac.Authorizer != nil {
+		if dec, reason := ac.Authorizer.CheckRead(filepath.ToSlash(cleaned)); dec == agent.DecisionDeny {
+			return reason
+		}
+	}
+	loc, err := s.locate(cleaned)
+	switch {
+	case err != nil:
+		return err.Error()
+	case loc.InKodeHome:
+		return kodeHomeBlockedMsg
+	case loc.InGitMetadata:
+		return gitMetadataRefusal
+	case !loc.InWorktree:
+		return outsideWorkspaceRefusal
+	}
+	return s.resolvedReadDeny(ac.Authorizer, loc)
+}
+
+// attachMention is the block of a mention and what the user is told of it, or
+// why there is none. All are "" when nothing has that name, as for @Decorator in
+// prose.
+func (s *sharedFSState) attachMention(ctx context.Context, m mention) (block string, notice MentionNotice, reason string) {
+	if m.cleaned == "." {
+		if m.tok.hasRange {
+			return "", MentionNotice{}, "line ranges apply only to files"
+		}
+		return s.attachDirectory(m, "./")
+	}
+	c, reason := s.readMention(m)
+	switch {
+	case reason != "" || c.unknown:
+		return "", MentionNotice{}, reason
+	case c.dir && m.tok.hasRange:
+		return "", MentionNotice{}, "line ranges apply only to regular files"
+	case c.dir && m.tok.rangeErr != "":
+		return "", MentionNotice{}, m.tok.rangeErr
+	case c.dir:
+		return s.attachDirectory(m, m.rel+"/")
+	case c.size > maxReadableFileBytes:
+		return attachPreview(m, c)
+	}
+	return s.attachFile(ctx, m, c.data)
+}
+
+// mentionContent is what a mentioned path holds.
+type mentionContent struct {
+	unknown bool // nothing has that name
+	dir     bool
+	size    int64  // of the file
+	data    []byte // the start of a file over maxReadableFileBytes, else all of it
+}
+
+// readMention reads the mentioned file under the lock of its path, or says why
+// it cannot be attached.
+func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string) {
+	trackerKey := s.trackerKeyForRel(m.cleaned)
+	defer s.pathLocks.Lock(trackerKey)()
+	root, below := s.at(m.cleaned)
+	f, err := root.OpenFile(below, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
 		_, lstatErr := os.Lstat(trackerKey)
-		if errors.Is(openErr, fs.ErrNotExist) && errors.Is(lstatErr, fs.ErrNotExist) {
-			// Unknown token in prose (e.g. @Decorator or @missing.go): leave as plain text.
-			return "", MentionNotice{}, mentionKey{}, false
+		if errors.Is(err, fs.ErrNotExist) && errors.Is(lstatErr, fs.ErrNotExist) {
+			return mentionContent{unknown: true}, ""
 		}
-		return refuse(openErr.Error())
+		return c, err.Error()
 	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	switch {
+	case err != nil:
+		return c, err.Error()
+	case info.IsDir():
+		return mentionContent{dir: true}, ""
+	case !info.Mode().IsRegular():
+		return c, fmt.Sprintf("non-regular file (%s)", info.Mode().Type())
+	case m.tok.rangeErr != "":
+		return c, m.tok.rangeErr
+	}
+	c.size = info.Size()
+	limit := int64(maxReadableFileBytes + 1)
+	if c.size > maxReadableFileBytes {
+		limit = maxHugeMentionPreviewBytes
+	}
+	if c.data, err = io.ReadAll(io.LimitReader(f, limit)); err != nil {
+		return c, err.Error()
+	}
+	if len(c.data) > maxReadableFileBytes {
+		return c, fmt.Sprintf("file exceeds %d MiB limit", maxReadableFileBytes>>20)
+	}
+	if bytes.IndexByte(c.data[:min(len(c.data), binarySniffBytes)], 0) >= 0 {
+		return c, fmt.Sprintf("binary file (%d bytes)", max(c.size, int64(len(c.data))))
+	}
+	return c, ""
+}
 
-	info, statErr := f.Stat()
-	if statErr != nil {
-		_ = f.Close()
-		unlock()
-		return refuse(statErr.Error())
+func (s *sharedFSState) attachDirectory(m mention, display string) (block string, notice MentionNotice, reason string) {
+	listing, count, err := s.listMentionDirectory(m.cleaned, m.ac.Authorizer)
+	if err != nil {
+		return "", MentionNotice{}, err.Error()
 	}
+	return formatAttachedDirectory(display, listing), MentionNotice{Path: display, Detail: countLabel(count, "entry", "entries")}, ""
+}
 
-	if info.IsDir() {
-		_ = f.Close()
-		unlock()
-		if tok.hasRange {
-			return refuse("line ranges apply only to regular files")
-		}
-		if tok.rangeErr != "" {
-			return refuse(tok.rangeErr)
-		}
-		dirDisplay := relSlash + "/"
-		listing, count, listErr := s.listMentionDirectory(cleaned, ac.Authorizer)
-		if listErr != nil {
-			return refuse(listErr.Error())
-		}
-		return formatAttachedDirectory(dirDisplay, listing),
-			MentionNotice{Path: dirDisplay, Detail: countLabel(count, "entry", "entries")},
-			key, true
+// attachPreview attaches the start of a file that is too big to read.
+func attachPreview(m mention, c mentionContent) (block string, notice MentionNotice, reason string) {
+	formatted, linesShown := formatMentionNumberedSlice(m.rel, string(trimTrailingPartialUTF8(c.data)), m.tok.startLine, m.tok.endLine)
+	formatted += fmt.Sprintf("\n... [file size %d bytes exceeds %d MiB full-read limit; truncated preview shown — use grep or read_file]",
+		c.size, maxReadableFileBytes>>20)
+	path := m.rel
+	if m.tok.hasRange {
+		path = m.tok.rawDisplay
 	}
+	return formatAttachedFile(m.rel, formatted), MentionNotice{Path: path, Detail: countLabel(linesShown, "line", "lines") + ", truncated"}, ""
+}
 
-	if !info.Mode().IsRegular() {
-		_ = f.Close()
-		unlock()
-		return refuse(fmt.Sprintf("non-regular file (%s)", info.Mode().Type()))
+// attachFile attaches a file that was read whole, with the rules of the
+// directory it lies in, and counts as a read of it before an edit.
+func (s *sharedFSState) attachFile(ctx context.Context, m mention, data []byte) (block string, notice MentionNotice, reason string) {
+	if m.ac.ReadTracker != nil {
+		m.ac.ReadTracker.Record(s.trackerKeyForRel(m.cleaned), sha256Bytes(data))
 	}
-
-	if tok.rangeErr != "" {
-		_ = f.Close()
-		unlock()
-		return refuse(tok.rangeErr)
-	}
-
-	if info.Size() > maxReadableFileBytes {
-		preview, readErr := io.ReadAll(io.LimitReader(f, maxHugeMentionPreviewBytes))
-		_ = f.Close()
-		unlock()
-		if readErr != nil {
-			return refuse(readErr.Error())
-		}
-		if bytes.IndexByte(preview[:min(len(preview), binarySniffBytes)], 0) >= 0 {
-			return refuse(fmt.Sprintf("binary file (%d bytes)", info.Size()))
-		}
-		safePreview := string(trimTrailingPartialUTF8(preview))
-		formatted, linesShown := formatMentionNumberedSlice(relSlash, safePreview, tok.startLine, tok.endLine)
-		formatted += fmt.Sprintf("\n... [file size %d bytes exceeds %d MiB full-read limit; truncated preview shown — use grep or read_file]",
-			info.Size(), maxReadableFileBytes>>20)
-		noticePath := relSlash
-		if tok.hasRange {
-			noticePath = tok.rawDisplay
-		}
-		return formatAttachedFile(relSlash, formatted),
-			MentionNotice{Path: noticePath, Detail: countLabel(linesShown, "line", "lines") + ", truncated"},
-			key, true
-	}
-
-	data, readErr := io.ReadAll(io.LimitReader(f, maxReadableFileBytes+1))
-	_ = f.Close()
-	unlock()
-	if readErr != nil {
-		return refuse(readErr.Error())
-	}
-	if int64(len(data)) > maxReadableFileBytes {
-		return refuse(fmt.Sprintf("file exceeds %d MiB limit", maxReadableFileBytes>>20))
-	}
-	if bytes.IndexByte(data[:min(len(data), binarySniffBytes)], 0) >= 0 {
-		return refuse(fmt.Sprintf("binary file (%d bytes)", len(data)))
-	}
-
-	if ac.ReadTracker != nil {
-		ac.ReadTracker.Record(trackerKey, sha256Bytes(data))
-	}
-
-	formatted, linesShown := formatMentionNumberedSlice(relSlash, string(data), tok.startLine, tok.endLine)
-	if dir := filepath.ToSlash(filepath.Dir(cleaned)); dir != "." && dir != "" && !filepath.IsAbs(dir) && s.subdirRules != nil {
+	formatted, linesShown := formatMentionNumberedSlice(m.rel, string(data), m.tok.startLine, m.tok.endLine)
+	if dir := filepath.ToSlash(filepath.Dir(m.cleaned)); dir != "." && dir != "" && !filepath.IsAbs(dir) && s.subdirRules != nil {
 		if extra := strings.TrimSpace(s.subdirRules(ctx, dir)); extra != "" {
 			formatted += "\n\n<subdir_rules path=\"" + xmlAttrEscaper.Replace(dir) + "\">\n" + extra + "\n</subdir_rules>"
 		}
 	}
-
-	noticePath := relSlash
-	if tok.hasRange {
-		noticePath = relSlash + formatLineRangeSuffix(tok.startLine, tok.endLine)
+	path := m.rel
+	if m.tok.hasRange {
+		path += formatLineRangeSuffix(m.tok.startLine, m.tok.endLine)
 	}
-	return formatAttachedFile(relSlash, formatted),
-		MentionNotice{Path: noticePath, Detail: countLabel(linesShown, "line", "lines")},
-		key, true
+	return formatAttachedFile(m.rel, formatted), MentionNotice{Path: path, Detail: countLabel(linesShown, "line", "lines")}, ""
 }
 
 func (s *sharedFSState) listMentionDirectory(relOS string, auth *agent.Authorizer) (string, int, error) {
