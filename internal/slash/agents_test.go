@@ -22,6 +22,17 @@ type scriptedAgentsPicker struct {
 	pickIdx     int
 	lineIdx     int
 	confirmIdx  int
+	// calls counts the picker dialogs opened so far; seen holds the rows of
+	// the last one and titles every title asked, so a test can check what the
+	// user was shown.
+	calls  int
+	seen   []ui.PickItem
+	titles []string
+	// pickErr fails the picker: always when failPickAt is 0, otherwise only on
+	// that 1-based call. lineErr fails every AskLine.
+	pickErr    error
+	failPickAt int
+	lineErr    error
 }
 
 func (s *scriptedAgentsPicker) CanAnswer() bool { return s.interactive }
@@ -31,7 +42,13 @@ func (s *scriptedAgentsPicker) Pick(ctx context.Context, title string, items []u
 	return idx, ok, err
 }
 
-func (s *scriptedAgentsPicker) PickKey(_ context.Context, _ string, items []ui.PickItem) (int, rune, bool, error) {
+func (s *scriptedAgentsPicker) PickKey(_ context.Context, title string, items []ui.PickItem) (int, rune, bool, error) {
+	s.calls++
+	s.seen = items
+	s.titles = append(s.titles, title)
+	if s.pickErr != nil && (s.failPickAt == 0 || s.failPickAt == s.calls) {
+		return 0, 0, false, s.pickErr
+	}
 	if s.pickIdx >= len(s.picks) || len(items) == 0 {
 		return 0, 0, false, nil
 	}
@@ -57,6 +74,9 @@ func (s *scriptedAgentsPicker) Confirm(_ context.Context, _ string) (bool, error
 }
 
 func (s *scriptedAgentsPicker) AskLine(_ context.Context, _, _ string) (string, bool, error) {
+	if s.lineErr != nil {
+		return "", false, s.lineErr
+	}
 	if s.lineIdx >= len(s.lines) {
 		return "", false, nil
 	}
@@ -74,6 +94,7 @@ func newAgentsSlashFixture(
 	picker slash.SessionPicker,
 	approve func(context.Context, ui.ProjectAgentsPrompt) (bool, error),
 	editFn func(context.Context, string) (bool, string, error),
+	tweaks ...func(*slash.Options),
 ) (config.WorkspacePaths, *agent.CustomAgentsCatalog, *slash.Router) {
 	t.Helper()
 	base := t.TempDir()
@@ -106,15 +127,20 @@ func newAgentsSlashFixture(
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := slash.NewRouter(slash.Options{
+	opts := slash.Options{
 		Models:        llmRouter,
 		Workspace:     ws,
 		Agents:        cat,
 		Picker:        picker,
 		ApproveAgents: approve,
 		EditAgentFile: editFn,
-	})
-	return ws, cat, router
+	}
+	for _, tweak := range tweaks {
+		if tweak != nil {
+			tweak(&opts)
+		}
+	}
+	return ws, cat, slash.NewRouter(opts)
 }
 
 func TestSlashAgentsListShowHelpAndTermSafeEscaping(t *testing.T) {
