@@ -11,12 +11,12 @@ import (
 )
 
 func handleChallenge(_ context.Context, what string) (Result, error) {
-	return Result{Handled: true, AgentPrompt: challengePrompt(what)}, nil
+	return Result{Handled: true, AgentPrompt: ChallengePrompt(what)}, nil
 }
 
-// challengePrompt has somebody who did not write the changes try to break them: who
+// ChallengePrompt has somebody who did not write the changes try to break them: who
 // writes code tests what they thought of while they wrote it.
-func challengePrompt(what string) string {
+func ChallengePrompt(what string) string {
 	what = textutil.EscapeTag(cmp.Or(strings.TrimSpace(what), "what is not committed yet, or else the last commit"), "goal")
 	return ui.ChallengeOpening + `
 

@@ -173,7 +173,7 @@ Say what has to be true in the end, and it goes on from turn to turn until it is
 
 kode runs that command itself after every turn, so "done" is not the word of the model. Without a command the model has to go through the goal once more, point by point, before it counts. A build or a sub-agent that ends in the background begins the next turn by itself.
 
-Before you trust the result, let somebody who did not write it try to break it: `/challenge` gives the changes to a sub-agent of its own, which tests them and runs real files from your machine through them, and passes on only what it could show. In our own trial, a YAML library that kode had written passed all 402 cases of the official suite and three reviews, and still refused 58 of 299 real files on the same machine. `/challenge` named the cause in six minutes, and after the repair it read them all.
+Before you trust the result, let somebody who did not write it try to break it: `/challenge` gives the changes to a sub-agent of its own, which tests them and runs real files from your machine through them, and passes on only what it could show. In our own trial, a YAML library that kode had written passed all 402 cases of the official suite and three reviews, and still refused 58 of 299 real files on the same machine. `/challenge` named the cause in six minutes, and after the repair it read them all. In CI, `kode -p "/challenge the commits since main"` does the same.
 
 ## You see every change, and can take it back
 

@@ -19,4 +19,8 @@ func TestACommandOfKodeIsNotSentToTheModel(t *testing.T) {
 			t.Errorf("%s: becomes %q, %v", prompt, got, err)
 		}
 	}
+	got, _, matched, err := expandLeadingSlash(t.Context(), nil, nil, t.TempDir(), "/challenge the commits since main")
+	if err != nil || !matched || !strings.Contains(got, "The changes: the commits since main\n") {
+		t.Errorf("/challenge becomes %q, %v", got, err)
+	}
 }

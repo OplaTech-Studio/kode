@@ -799,6 +799,9 @@ func expandLeadingSlash(ctx context.Context, cat *slash.Catalog, guard *tools.Re
 		}
 		return exp, initNote, true, initErr
 	}
+	if name == "challenge" { // such as in CI, about the commits of a branch
+		return slash.ChallengePrompt(args), "", true, nil
+	}
 	if slash.IsBuiltin(name) { // the model would only guess what it means
 		return "", "", true, fmt.Errorf("/%s works in an interactive session only; start kode without -p", name)
 	}
