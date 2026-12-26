@@ -77,7 +77,7 @@ func initWorktreeTestRepo(t *testing.T, repoDir string) func(dir string, args ..
 		}
 		return string(out)
 	}
-	runGit(repoDir, "init")
+	runGit(repoDir, "init", "-b", "main")
 	runGit(repoDir, "add", "README.md")
 	runGit(repoDir, "commit", "-m", "init")
 	return runGit
