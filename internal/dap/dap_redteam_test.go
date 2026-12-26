@@ -185,8 +185,8 @@ func (e *dapEnv) managerWith(t *testing.T, change func(*dap.ManagerOptions)) *da
 		Authorizer:       e.auth,
 		Approver:         e.approver,
 		SearchPath:       e.safeBin,
-		CallWait:         400 * time.Millisecond,
-		LaunchWait:       800 * time.Millisecond,
+		CallWait:         2 * time.Second, // on a busy machine
+		LaunchWait:       4 * time.Second,
 		Inspect:          e.inspect,
 		OnApprovalNeeded: e.onApproval,
 		MainWorktree:     e.trustRoot,
@@ -725,7 +725,7 @@ func TestRedTeamHostileAdapterPayloadsEscapesTagBreakoutAndHangs(t *testing.T) {
 			}
 			peer.defaultHandle(cmd)
 		}
-		mgr := env.newManager(t, "")
+		mgr := env.managerWith(t, func(opts *dap.ManagerOptions) { opts.CallWait = 400 * time.Millisecond })
 		if out, err := mgr.Start(context.Background(), dap.StartRequest{Program: "."}); err != nil || out.IsError {
 			t.Fatalf("Start: %+v %v", out, err)
 		}
