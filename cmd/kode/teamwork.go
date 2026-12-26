@@ -674,24 +674,34 @@ func (t *teamworkUI) asked() (scoping bool, revising string) {
 	if t.scoping || t.history == nil {
 		return t.scoping, t.revising
 	}
-	for _, m := range slices.Backward(t.history()) {
+	history := t.history()
+	for _, m := range slices.Backward(history) {
 		if m.Role == llm.RoleTool && strings.Contains(m.Content, runStarted) {
-			break
+			return false, ""
 		}
-		if m.Role != llm.RoleUser {
-			continue
+		if m.Role == llm.RoleUser {
+			if scoping, revising = askedIn(m.Content); scoping {
+				return true, revising
+			}
 		}
-		// In a conversation that was compacted it stands below the summary.
-		text := "\n" + m.Content
-		if _, rest, ok := strings.Cut(text, "\n"+ui.ReviseOpening); ok {
-			id, _, _ := strings.Cut(rest, ":")
-			return true, id
-		}
-		if strings.Contains(text, "\n"+ui.TeamworkOpening) {
-			return true, ""
+	}
+	// In a conversation that was compacted it stands below the summary; a turn that
+	// was answered there has had its run.
+	for _, text := range slices.Backward(agent.OpenWords(history)) {
+		if scoping, revising = askedIn(text); scoping {
+			return true, revising
 		}
 	}
 	return false, ""
+}
+
+// askedIn reads a message that /teamwork or /teamwork revise has sent.
+func askedIn(message string) (scoping bool, revising string) {
+	if rest, ok := strings.CutPrefix(message, ui.ReviseOpening); ok {
+		id, _, _ := strings.Cut(rest, ":")
+		return true, id
+	}
+	return strings.HasPrefix(message, ui.TeamworkOpening), ""
 }
 
 // reviewSpec takes a submitted plan that is a specification, once /teamwork has

@@ -116,6 +116,16 @@ func KeptWords(history []llm.Message) (texts []string) {
 	return texts
 }
 
+// OpenWords is KeptWords of the turns that were stopped before their end.
+func OpenWords(history []llm.Message) (texts []string) {
+	for _, m := range keptIn(history) {
+		if m.turn == turnStopped {
+			texts = append(texts, m.text)
+		}
+	}
+	return texts
+}
+
 // userWords returns what the user wrote in history, whose turns are all over,
 // oldest first. An earlier checkpoint at its head has the oldest of it.
 func (c Compaction) userWords(history []llm.Message) []keptMessage {

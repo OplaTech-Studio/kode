@@ -137,18 +137,24 @@ func TestTheUserIsAskedAboutASpecificationThatCanRun(t *testing.T) {
 func TestAResumedSessionKnowsThatASpecificationWasAskedFor(t *testing.T) {
 	t.Parallel()
 	user := func(text string) llm.Message { return llm.Message{Role: llm.RoleUser, Content: text} }
+	summary := func(turn, text string) llm.Message {
+		return user("[Session Compaction Checkpoint]\n<checkpoint>\nwhat was done\n</checkpoint>\n<user_message turn=\"" + turn + "\">\n" + text + "\n</user_message>")
+	}
 	started := llm.Message{Role: llm.RoleTool, Content: "The user approved plan \"teamwork shop\". The teamwork run tw-1 " + runStarted + "."}
 	for name, tc := range map[string]struct {
 		history  []llm.Message
 		scoping  bool
 		revising string
 	}{
-		"asked for":        {[]llm.Message{user(scopingPrompt("a shop")), user("go on")}, true, ""},
-		"a new version":    {[]llm.Message{user(scopingPrompt("a shop")), started, user(ui.ReviseOpening + "tw-1: with a cart\n\nAsk me")}, true, "tw-1"},
-		"started already":  {[]llm.Message{user(scopingPrompt("a shop")), started, user("thanks")}, false, ""},
-		"after a summary":  {[]llm.Message{user("[Session Compaction Checkpoint]\n<user_message turn=\"stopped before its end\">\n" + scopingPrompt("a shop"))}, true, ""},
-		"something else":   {[]llm.Message{user("plan a cache")}, false, ""},
-		"an answer quotes": {[]llm.Message{{Role: llm.RoleAssistant, Content: scopingPrompt("a shop")}}, false, ""},
+		"asked for":                        {[]llm.Message{user(scopingPrompt("a shop")), user("go on")}, true, ""},
+		"a new version":                    {[]llm.Message{user(scopingPrompt("a shop")), started, user(ui.ReviseOpening + "tw-1: with a cart\n\nAsk me")}, true, "tw-1"},
+		"started already":                  {[]llm.Message{user(scopingPrompt("a shop")), started, user("thanks")}, false, ""},
+		"after a summary":                  {[]llm.Message{summary("stopped before its end", scopingPrompt("a shop"))}, true, ""},
+		"a later version, after a summary": {[]llm.Message{summary("stopped before its end", ui.ReviseOpening+"tw-1: with a cart")}, true, "tw-1"},
+		"it has run, before a summary":     {[]llm.Message{summary("answered", scopingPrompt("a shop")), user("thanks")}, false, ""},
+		"only the summary says so":         {[]llm.Message{user("[Session Compaction Checkpoint]\n<checkpoint>\n" + scopingPrompt("a shop") + "\n</checkpoint>")}, false, ""},
+		"something else":                   {[]llm.Message{user("plan a cache")}, false, ""},
+		"an answer quotes":                 {[]llm.Message{{Role: llm.RoleAssistant, Content: scopingPrompt("a shop")}}, false, ""},
 	} {
 		tw := &teamworkUI{history: func() []llm.Message { return tc.history }}
 		if scoping, revising := tw.asked(); scoping != tc.scoping || revising != tc.revising {
