@@ -164,13 +164,25 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	if target.trackerKey != "" && ac.ReadTracker != nil {
 		ac.ReadTracker.Record(target.trackerKey, sha256Bytes(data))
 	}
-	if target.workspaceRelDir != "" && t.state.subdirRules != nil {
-		if extra := strings.TrimSpace(t.state.subdirRules(ctx, target.workspaceRelDir)); extra != "" {
-			out.Content += "\n\n<subdir_rules path=\"" + target.workspaceRelDir + "\">\n" + extra + "\n</subdir_rules>"
+	out.Content += t.state.besideFile(ctx, target.workspaceRelDir, target.name)
+	return out, nil
+}
+
+// besideFile returns what the model is told with the file name of the workspace,
+// once in a conversation: the rules of its directory, and what is known about it.
+func (s *sharedFSState) besideFile(ctx context.Context, dir, name string) string {
+	var beside string
+	if dir != "" && s.subdirRules != nil {
+		if extra := strings.TrimSpace(s.subdirRules(ctx, dir)); extra != "" {
+			beside = "\n\n<subdir_rules path=\"" + xmlAttrEscaper.Replace(dir) + "\">\n" + extra + "\n</subdir_rules>"
 		}
 	}
-
-	return out, nil
+	if name != "" && s.fileNotes != nil {
+		if notes := s.fileNotes(ctx, filepath.ToSlash(name)); notes != "" {
+			beside += "\n\n" + notes
+		}
+	}
+	return beside
 }
 
 type resolvedReadTarget struct {

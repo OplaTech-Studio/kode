@@ -86,10 +86,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 	} else {
 		a.Todos.SetOnMainChange(nil)
 	}
-	var subdirFn func(context.Context, string) string
-	if a.SubdirRules != nil {
-		subdirFn = a.SubdirRules.LoadOnce
-	}
+	subdirFn := a.SubdirRules.LoadOnce // finds none when it is nil
 	skillsCat, err := slash.LoadSkillsCatalog(slash.SkillsOptions{
 		Config: a.Config, Workspace: a.Workspace, WorkspaceRoot: a.WorkspaceRoot, RunAsUser: a.runAsUser,
 	})
@@ -144,6 +141,7 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		Runner:              a.commandRunner,
 		BackgroundStarter:   a.backgroundStarter,
 		SubdirRules:         subdirFn,
+		FileNotes:           a.factsOfFile,
 		ScreenNote:          screenNote,
 		OnHookWarning:       a.notice,
 		PostEditDiagnostics: lspMgr.PostEditDiagnostics,
@@ -382,6 +380,14 @@ func (a *app) newCodeRemote(rem config.RemoteConfig) *codeindex.RemoteSyncer {
 			}
 		},
 	})
+}
+
+// factsOfFile is what memory has about a file that an agent reads.
+func (a *app) factsOfFile(ctx context.Context, name string) string {
+	if a.MemoryGraph == nil || !a.Config.Memory.AutoRecall {
+		return ""
+	}
+	return memory.FactsOfFile(ctx, a.MemoryGraph, name)
 }
 
 func (a *app) attachMemoryTools(ctx context.Context, reg *tools.Registry, approver tools.Approver) error {

@@ -289,8 +289,8 @@ func NewDeliveredRules() *DeliveredRules {
 	return &DeliveredRules{dirs: make(map[string]bool)}
 }
 
-// Claim marks dirs as delivered and returns those that were not yet. A nil
-// record claims every directory, so rules are never withheld by mistake.
+// Claim marks dirs, or what else is told once, as delivered and returns those that
+// were not yet. A nil record claims every directory, so rules are never withheld by mistake.
 func (d *DeliveredRules) Claim(dirs []string) []string {
 	if d == nil {
 		return dirs
@@ -305,6 +305,16 @@ func (d *DeliveredRules) Claim(dirs []string) []string {
 		}
 	}
 	return fresh
+}
+
+// Has reports whether key was claimed.
+func (d *DeliveredRules) Has(key string) bool {
+	if d == nil {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.dirs[key]
 }
 
 func (d *DeliveredRules) reset() {

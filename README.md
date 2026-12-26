@@ -25,7 +25,7 @@
 ## What sets kode apart
 
 - **Teams that check themselves.** Sub-agents for side work, `/swarm` for a job that splits, `/teamwork` for a project that has to be right. Everyone in a team who changes files does it in a git worktree of their own, and your checkout stays as it is until you apply the result.
-- **A memory that outlives the session.** kode remembers decisions, conventions and traps by itself. [Memory Zone](#memory-zone-what-one-agent-learns-the-next-one-knows), our memory server that you host yourself, carries them to every machine, every clone and every other agent.
+- **A memory that outlives the session.** kode remembers decisions, conventions and traps by itself, and has them at hand when it opens the file they are about. [Memory Zone](#memory-zone-what-one-agent-learns-the-next-one-knows), our memory server that you host yourself, carries them to every machine, every clone and every other agent.
 - **It is easy on tokens.** 245k prompt tokens per solved task, against 402k to 608k for four other agents on the same model.
 - **It works while you sleep.** Auto mode runs commands inside an OS sandbox and has a second model decide what would otherwise wait for you.
 - **You keep the last word.** By default every edit and every command you have not allowed waits for your yes, and a deny rule always wins.

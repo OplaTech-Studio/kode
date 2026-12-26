@@ -1003,6 +1003,20 @@ func queryRecentActiveFacts(ctx context.Context, db *sql.DB, limit int) ([]memor
 	return out, nil
 }
 
+// FactsNaming implements memory.FactNamer.
+func (g *Graph) FactsNaming(ctx context.Context, name string, limit int) ([]memory.FactRecord, error) {
+	db, err := g.db(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := queryFTSActiveFacts(ctx, db, buildMemoryFTS5Query([]string{name}), limit)
+	facts := make([]memory.FactRecord, len(rows))
+	for i, row := range rows {
+		facts[i] = row.fact
+	}
+	return facts, err
+}
+
 func queryFTSActiveFacts(ctx context.Context, db *sql.DB, ftsQuery string, limit int) ([]rowWithEndpoints, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT r.id, r.subject_id, r.subject, r.relation, r.object_id, r.object, r.detail, r.origin, r.valid_from

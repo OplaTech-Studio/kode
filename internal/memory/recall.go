@@ -51,25 +51,31 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 		facts = slices.DeleteFunc(facts, func(f FactRecord) bool { return rec.Known(f.ID) })
 		facts = facts[:min(len(facts), laterLimit)]
 	}
-	for i := range facts {
-		// Scrubbed before the clip, which can cut a credential below the
-		// length its pattern needs.
-		facts[i].Object = ScrubFactObject(facts[i].Subject, facts[i].Relation, facts[i].Object)
-		facts[i].Detail = ScrubSecrets(facts[i].Detail)
-		if len(facts[i].Detail) > recallDetailBytes {
-			facts[i].Detail = textutil.TruncateUTF8(facts[i].Detail, recallDetailBytes) + "..."
-		}
-	}
+	clipFacts(facts)
 	content := formatMemorySearchOutput(query, facts, "")
 	for len(facts) > 1 && len(content) > recallMaxBytes {
 		facts = facts[:len(facts)-1]
 		content = formatMemorySearchOutput(query, facts, "")
 	}
 	rec.Facts = len(facts)
+	tell(ctx, facts)
 	return tools.CallOutput{
 		Content: ScrubSecrets(recallHeader + "\n" + content),
 		Summary: plural(len(facts), "fact"),
 	}, nil
+}
+
+// clipFacts makes facts ready for a model that did not ask for them. They are
+// scrubbed before the clip, which can cut a credential below the length its
+// pattern needs.
+func clipFacts(facts []FactRecord) {
+	for i, f := range facts {
+		facts[i].Object = ScrubFactObject(f.Subject, f.Relation, f.Object)
+		facts[i].Detail = ScrubSecrets(f.Detail)
+		if len(facts[i].Detail) > recallDetailBytes {
+			facts[i].Detail = textutil.TruncateUTF8(facts[i].Detail, recallDetailBytes) + "..."
+		}
+	}
 }
 
 // relevantFacts keeps, in search order, up to limit facts that share least terms

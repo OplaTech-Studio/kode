@@ -364,11 +364,11 @@ func (s *sharedFSState) attachFile(ctx context.Context, m mention, data []byte) 
 		m.ac.ReadTracker.Record(s.trackerKeyForRel(m.cleaned), sha256Bytes(data))
 	}
 	formatted, linesShown := formatMentionNumberedSlice(m.rel, string(data), m.tok.startLine, m.tok.endLine)
-	if dir := filepath.ToSlash(filepath.Dir(m.cleaned)); dir != "." && dir != "" && !filepath.IsAbs(dir) && s.subdirRules != nil {
-		if extra := strings.TrimSpace(s.subdirRules(ctx, dir)); extra != "" {
-			formatted += "\n\n<subdir_rules path=\"" + xmlAttrEscaper.Replace(dir) + "\">\n" + extra + "\n</subdir_rules>"
-		}
+	dir := filepath.ToSlash(filepath.Dir(m.cleaned))
+	if dir == "." || filepath.IsAbs(dir) {
+		dir = ""
 	}
+	formatted += s.besideFile(ctx, dir, m.cleaned)
 	path := m.rel
 	if m.tok.hasRange {
 		path += formatLineRangeSuffix(m.tok.startLine, m.tok.endLine)

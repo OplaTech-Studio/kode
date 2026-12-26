@@ -271,7 +271,8 @@ type CoreOptions struct {
 	WebClient          *httpclient.WebClient
 	Truncator          TruncatorOptions
 	SubdirRules        func(ctx context.Context, relDir string) string
-	ScreenNote         string // told once to an agent that makes something people see
+	FileNotes          func(ctx context.Context, name string) string // what is known about a file that is read
+	ScreenNote         string                                        // told once to an agent that makes something people see
 	SessionID          func() string
 	OnHookWarning      func(string)
 	// PostEditDiagnostics receives the post-hook content of a written file after
@@ -313,6 +314,7 @@ type sharedFSState struct {
 	searchClient   *httpclient.WebClient
 
 	subdirRules         func(ctx context.Context, relDir string) string
+	fileNotes           func(ctx context.Context, name string) string
 	postEditDiagnostics func(ctx context.Context, relPath string, formattedContent string) (string, int, error)
 
 	pathLocks pathLockTable
@@ -389,6 +391,7 @@ func newSharedFSState(opts CoreOptions) (*sharedFSState, error) {
 		webClient:           webClient,
 		searchClient:        searchClient,
 		subdirRules:         opts.SubdirRules,
+		fileNotes:           opts.FileNotes,
 		postEditDiagnostics: opts.PostEditDiagnostics,
 		externalRoots:       make(map[string]*os.Root),
 	}
