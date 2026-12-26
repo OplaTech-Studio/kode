@@ -9,9 +9,38 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/sandbox"
 	"github.com/OplaTech-Studio/kode/internal/tools"
 )
+
+// A script that kode cannot follow does its work, but does not get what
+// deny_paths forbids, and the model is told why.
+func TestIntegrationDeniedPathsAreHiddenFromAScript(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := sandbox.Detect(self)
+	if !status.Available {
+		t.Fatalf("no OS sandbox: %+v", status)
+	}
+	elsewhere := t.TempDir()
+	writeWorktreeFile(t, elsewhere, "key", "SECRET")
+	env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: []string{".env", elsewhere}})
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.SandboxStatus, o.SelfExecutable = status, self })
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "sub/.env", "SECRET")
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "sub/open", "PLAIN")
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "try.sh", "for f in sub/open sub/.env "+filepath.Join(elsewhere, "key")+"; do cat $f; done; echo x > sub/open; echo done")
+	out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "sh ./try.sh"}))
+	if err != nil || out.IsError || !strings.Contains(out.Content, "PLAIN") || !strings.Contains(out.Content, "done") {
+		t.Fatalf("%+v, %v", out, err)
+	}
+	if strings.Contains(out.Content, "SECRET") || !strings.Contains(out.Content, "deny_paths hid these from the command: ") || !strings.Contains(out.Content, "sub/.env") {
+		t.Errorf("the script printed:\n%s", out.Content)
+	}
+}
 
 // In the real sandbox the script of a skill runs and reads its reference, and
 // can neither change the skill nor read what lies around it.

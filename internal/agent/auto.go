@@ -313,12 +313,12 @@ func (e *evaluation) autoPlan(prog *syntax.File, nearDeny string, direct []strin
 	return nil, why, allowReadDir, network
 }
 
-// hasRules reports whether the user or the project set rules, which a command
-// that starts others could get around. Without any, the sandbox contains what
-// find and xargs run, as it does for a script. What still asks is a deletion
-// of whatever they find, and a shell or an interpreter, whose code the path
-// checks do not see there.
-func (e *evaluation) hasRules() bool { return e.hasDeny() || len(e.ask) > 0 }
+// hasRules reports whether the user or the project set rules for commands, which
+// a command that starts others could get around. Without any, the sandbox contains
+// what find and xargs run, as it does for a script, and hides from it what
+// deny_paths forbids. What still asks is a deletion of whatever they find, and a
+// shell or an interpreter, whose code the path checks do not see there.
+func (e *evaluation) hasRules() bool { return len(e.deny) > 0 || len(e.ask) > 0 }
 
 var deleters = map[string]bool{"rm": true, "rmdir": true, "unlink": true, "shred": true, "srm": true, "trash": true}
 

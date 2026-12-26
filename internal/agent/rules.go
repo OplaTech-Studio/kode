@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"cmp"
 	"fmt"
 	"path"
 	"path/filepath"
@@ -273,7 +272,7 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 		switch n := node.(type) {
 		case *syntax.Stmt:
 			reason, why = e.scanShellString(n, depth)
-			why = cmp.Or(why, e.unnamedInput(n))
+			why = graver(why, e.unnamedInput(n))
 		case *syntax.CallExpr:
 			reason, why = e.denyCall(n)
 			e.moved = e.moved || changesDir(n)
@@ -283,20 +282,49 @@ func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string
 			}
 		case *syntax.Word:
 			if !data[n] {
-				why = cmp.Or(e.deniedWord(n, pathCandidates))
-				if hidesSubscriptCode(n) {
-					why = cmp.Or(why, hiddenSubscript)
+				why = graver(e.deniedWord(n, pathCandidates))
+				switch {
+				case !hidesSubscriptCode(n):
+				case e.hasRules():
+					why = graver(why, hiddenSubscript)
+				default:
+					why = graver(why, subscriptRuns)
 				}
 			}
 		}
-		near = cmp.Or(near, why)
+		near = graver(near, why)
 		e.created = e.created || makesFiles(node)
 		return reason == ""
 	})
 	if e.paths.rereads() && e.guardsReads() {
-		near = cmp.Or(near, changedPatterns+", so its paths cannot be checked against deny_paths")
+		near = graver(near, rereadsPatterns)
 	}
 	return reason, near
+}
+
+// The reasons why kode cannot tell whether a command reads what deny_paths
+// forbids. None says that it names such a path.
+const (
+	rereadsPatterns = changedPatterns + ", so its paths cannot be checked against deny_paths"
+	subscriptRuns   = "holds a subscript that may run a command kode cannot check against deny_paths"
+	hiddenString    = "runs a shell string kode cannot check against deny_paths"
+	awkOpens        = "an awk program opens files kode cannot check"
+	readsUnnamed    = "reads a path kode cannot check against deny_paths"
+	tooManyPaths    = "expands to too many paths to check against deny_paths"
+	matchesUnlisted = "matches files kode cannot list to check against deny_paths"
+)
+
+var pathsUnclear = map[string]bool{
+	rereadsPatterns: true, hiddenString: true, subscriptRuns: true, awkOpens: true, readsUnnamed: true, tooManyPaths: true, matchesUnlisted: true,
+}
+
+// graver returns the first reason to ask that is there, but one of pathsUnclear
+// only when the other is none too: hiding files does not answer the others.
+func graver(a, b string) string {
+	if a == "" || pathsUnclear[a] && b != "" {
+		return b
+	}
+	return a
 }
 
 // scanRules is scanDeny of a whole command. What it cannot follow need not ask
@@ -328,11 +356,14 @@ func (e *evaluation) scanShellString(st *syntax.Stmt, depth int) (reason, near s
 	}
 	sub, err := parseShell(script)
 	if !readable || depth >= maxShellDepth || err != nil {
+		if len(e.deny) == 0 {
+			return "", hiddenString
+		}
 		return "", "runs a shell string kode cannot check against deny rules"
 	}
 	reason, near = e.scanDeny(sub, depth+1)
 	if !namesShell(st) {
-		return "", cmp.Or(near, reason) // the launcher may not run it
+		return "", graver(near, reason) // the launcher may not run it
 	}
 	return reason, near
 }
@@ -358,17 +389,17 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 		switch cmd := normCmd(view[0]); {
 		case cmd == "git":
 			denial, unsure := e.firstDenied(call.Args[1:], gitPaths)
-			near = cmp.Or(near, denial, unsure)
+			near = graver(near, graver(denial, unsure))
 		case e.guardsReads() && awkOpensFiles(cmd, view[1:]):
-			near = cmp.Or(near, "an awk program opens files kode cannot check")
+			near = graver(near, awkOpens)
 		case readDenyCommands[cmd]:
 			denial, unsure := e.firstDenied(call.Args[1:], pathCandidates)
 			if denial != "" {
 				return denial, ""
 			}
-			near = cmp.Or(near, unsure)
+			near = graver(near, unsure)
 			if words.vars && len(e.denyPaths) > 0 && mayNameFile(cmd, call.Args) {
-				near = cmp.Or(near, "reads a path kode cannot check against deny_paths")
+				near = graver(near, readsUnnamed)
 			}
 		}
 	}
@@ -420,7 +451,7 @@ func (e *evaluation) unnamedInput(st *syntax.Stmt) string {
 	if len(e.denyPaths) == 0 || !slices.ContainsFunc(st.Redirs, unnamed) || st.Cmd != nil && !printsInput(st.Cmd) {
 		return ""
 	}
-	return "reads a path kode cannot check against deny_paths"
+	return readsUnnamed
 }
 
 // printsInput reports whether cmd holds a command that read_file's deny rules
@@ -444,7 +475,7 @@ func (e *evaluation) firstDenied(words []*syntax.Word, candidates func(string) [
 		if why != "" {
 			return why, ""
 		}
-		unsure = cmp.Or(unsure, open)
+		unsure = graver(unsure, open)
 	}
 	return "", unsure
 }
@@ -458,7 +489,7 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 	}
 	texts, ok := pathTexts(w)
 	if !ok {
-		unsure = "expands to too many paths to check against deny_paths"
+		unsure = tooManyPaths
 	}
 	_, pattern := zshExpands(w)
 	for _, text := range texts {
@@ -471,7 +502,7 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 				case why != "":
 					return why, ""
 				case !all:
-					unsure = "matches files kode cannot list to check against deny_paths"
+					unsure = graver(unsure, matchesUnlisted)
 				}
 			}
 		}
@@ -481,7 +512,7 @@ func (e *evaluation) deniedWord(w *syntax.Word, candidates func(string) []string
 	tails, _ := braceTexts(w, tailText)
 	for _, tail := range tails {
 		for _, p := range candidates(e.paths.named(tail)) {
-			unsure = cmp.Or(unsure, e.covered(p))
+			unsure = graver(unsure, e.covered(p))
 		}
 	}
 	return "", unsure

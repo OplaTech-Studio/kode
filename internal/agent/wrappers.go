@@ -82,6 +82,9 @@ func unwrapLiberal(argv []string) ([]string, bool) {
 		return nil, false
 	}
 	rest := argv[1:]
+	if normCmd(argv[0]) == "command" && len(rest) > 0 && (rest[0] == "-v" || rest[0] == "-V") {
+		return nil, false // it says where the program is and runs nothing
+	}
 	n, ok := w.opts.leading(rest)
 	if !ok {
 		for n = 0; n < len(rest) && strings.HasPrefix(rest[n], "-") && rest[n] != "-"; n++ {

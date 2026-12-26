@@ -37,6 +37,9 @@ type evaluation struct {
 	// cannot check as it is written.
 	refuse, rewrite bool
 	readDir         string
+	// unseen is set once deny_paths would have a person look at what auto mode
+	// otherwise leaves to the sandbox.
+	unseen bool
 }
 
 // leafVerdict is the decision for one simple command of a chain.
@@ -179,7 +182,16 @@ func (v *shellVerdict) add(leaf leafVerdict) {
 }
 
 // settle turns the tally into the plan for the whole command.
-func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, nearDeny string) ShellPlan {
+func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, nearDeny string) (decided ShellPlan) {
+	if e.mode == ModeAuto && a.sandboxAvailable && len(e.denyPaths) > 0 {
+		// The sandbox can hide the files that deny_paths names, so it need not
+		// be seen what the command reads.
+		if pathsUnclear[nearDeny] {
+			nearDeny, e.unseen = "", true
+		}
+		e.unseen = e.unseen || v.review // no autoPlan looks at the rest of the command
+		defer func() { decided.HideDenied = e.unseen }()
+	}
 	// Auto mode lets the sandbox contain whatever the allowlists cannot
 	// prove safe: unknown programs, interpreters, pipes and redirections run
 	// with writes confined to the worktree and no network. What the sandbox
@@ -289,6 +301,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 		v := unsafeVerdict(why)
 		v.review = true
 		if rest, ok := xargsCommand(argv); ok && !e.hasRules() && !startsRisk(rest[0]) {
+			e.unseen = true
 			if v = e.judge(rest); v.allow {
 				v = unsafeVerdict(why) // its arguments are not known
 			}
@@ -302,6 +315,7 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	}
 	network := isNetworkCommand(cmd, inner)
 	if risk := dangerousUse(cmd, inner); risk != "" {
+		e.unseen = e.unseen || cmd == "find"
 		return leafVerdict{reason: risk, unsafe: true, network: network, review: cmd != "find" || e.hasRules() || findRisks(inner)}
 	}
 	if exact, _ := matchRules(argv, e.ask); exact {
@@ -492,6 +506,7 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 	rules := e.hasRules()
 	words := readCall(call.Args)
 	argv := words.known
+	e.unseen = e.unseen || words.nameHidden() || codeRunner && e.runsHiddenCode(words)
 	// Without rules a variable may still name the program: build tools are often
 	// run that way. A glob or brace in its place has no such use.
 	if words.nameHidden() && (rules || words.globName) {

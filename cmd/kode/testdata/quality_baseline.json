@@ -754,13 +754,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:shellTool.Execute",
-      "value": 36,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:Editor.runMemoryGraph",
       "value": 39,
       "reason": "existing debt when the quality gates were added",

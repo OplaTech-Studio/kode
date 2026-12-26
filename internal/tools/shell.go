@@ -60,7 +60,7 @@ func (t *shellTool) Spec() llm.ToolSpec {
     },
     "network": {
       "type": "boolean",
-      "description": "Ask the user for network access; without it only known commands such as curl or npm install get it."
+      "description": "Ask for network access; without it only known commands such as curl or npm install get it."
     }
   },
   "required": ["command"]
@@ -164,6 +164,10 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		return backgroundCapacityError(), nil
 	}
 
+	hidden, err := t.hideDenied(ctx, ac, &plan)
+	if err != nil {
+		return CallOutput{}, err
+	}
 	useDirectArgv := plan.Decision == agent.DecisionAllow && len(plan.DirectArgv) > 0
 	// forcedAsk marks an ask the policy alone would allow; the dialog must not
 	// approve it by re-checking the policy.
@@ -221,37 +225,11 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	var policy *sandbox.Policy
 	if t.state.sandboxStatus.Available {
 		policy = t.state.sandboxPolicy(plan.NeedsNetwork)
+		policy.DenyReadPaths = append(policy.DenyReadPaths, hidden...)
 	}
 
 	if args.RunInBackground {
-		var bgTimeout time.Duration
-		if args.TimeoutMs > 0 {
-			bgTimeout = min(time.Duration(args.TimeoutMs)*time.Millisecond, maxBackgroundTimeout)
-		}
-		id, err := t.state.bg.Start(ctx, cmdStr, spec, policy, bgTimeout)
-		if errors.Is(err, errBackgroundLimitReached) {
-			return backgroundCapacityError(), nil
-		}
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return CallOutput{}, ctxErr
-			}
-			return CallOutput{
-				Content: "start background command failed: " + ui.ClipOneLine(err.Error(), 240),
-				Summary: "exec error",
-				IsError: true,
-			}, nil
-		}
-		return CallOutput{
-			Content: fmt.Sprintf(
-				"started background process %s\ncommand: %s\nuse bash_output with id %q to read output and bash_kill to stop it%s",
-				id,
-				ui.ClipOneLine(cmdStr, 200),
-				id,
-				t.state.newsOfEnd(),
-			),
-			Summary: "started " + id,
-		}, nil
+		return t.startBackground(ctx, args, spec, policy)
 	}
 
 	timeout := defaultShellTimeout
@@ -266,7 +244,77 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	return explainOffline(explainSignIn(out, cmdStr, policy), policy), nil
+	return t.explainHidden(explainOffline(explainSignIn(out, cmdStr, policy), policy), hidden), nil
+}
+
+func (t *shellTool) startBackground(ctx context.Context, args shellArgs, spec procgroup.Spec, policy *sandbox.Policy) (CallOutput, error) {
+	var bgTimeout time.Duration
+	if args.TimeoutMs > 0 {
+		bgTimeout = min(time.Duration(args.TimeoutMs)*time.Millisecond, maxBackgroundTimeout)
+	}
+	id, err := t.state.bg.Start(ctx, args.Command, spec, policy, bgTimeout)
+	if errors.Is(err, errBackgroundLimitReached) {
+		return backgroundCapacityError(), nil
+	}
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return CallOutput{}, ctxErr
+		}
+		return CallOutput{
+			Content: "start background command failed: " + ui.ClipOneLine(err.Error(), 240),
+			Summary: "exec error",
+			IsError: true,
+		}, nil
+	}
+	return CallOutput{
+		Content: fmt.Sprintf(
+			"started background process %s\ncommand: %s\nuse bash_output with id %q to read output and bash_kill to stop it%s",
+			id,
+			ui.ClipOneLine(args.Command, 200),
+			id,
+			t.state.newsOfEnd(),
+		),
+		Summary: "started " + id,
+	}, nil
+}
+
+// hideDenied returns what the sandbox has to hide from the command of plan. When
+// kode cannot list that, a person is asked.
+func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, plan *agent.ShellPlan) ([]string, error) {
+	if !plan.HideDenied || !t.state.sandboxStatus.Available {
+		return nil, nil
+	}
+	hidden, err := ac.Authorizer.DeniedPlaces(ctx)
+	if err != nil && ctx.Err() == nil {
+		plan.Decision, plan.Reason = agent.DecisionAsk, "may read what deny_paths forbids: "+err.Error()
+		return nil, nil
+	}
+	return hidden, err
+}
+
+// refusedAccess matches what programs print when the sandbox keeps a file from
+// them.
+var refusedAccess = regexp.MustCompile(`(?i)operation not permitted|permission denied|\bEPERM\b|\bEACCES\b`)
+
+const maxNamedHidden = 5
+
+// explainHidden tells the model what a command could not read for deny_paths.
+func (t *shellTool) explainHidden(out CallOutput, hidden []string) CallOutput {
+	if len(hidden) == 0 || !refusedAccess.MatchString(textutil.TailUTF8(out.Content, offlineTail)) {
+		return out
+	}
+	names := make([]string, 0, maxNamedHidden+1)
+	for _, p := range hidden[:min(len(hidden), maxNamedHidden)] {
+		if rel, ok := t.state.fileName(p); ok {
+			p = rel
+		}
+		names = append(names, p)
+	}
+	if more := len(hidden) - len(names); more > 0 {
+		names = append(names, fmt.Sprintf("%d more", more))
+	}
+	out.Content += "\n[The user's deny_paths hid these from the command: " + strings.Join(names, ", ") + ". If it needs one of them, do without and say so in your answer.]"
+	return out
 }
 
 // offlineFailure matches what programs print when they cannot reach the
@@ -277,7 +325,7 @@ var offlineFailure = regexp.MustCompile(`(?i)could not resolve host|name resolut
 // offlineTail reaches over the stack trace that Go prints below such an error.
 const offlineTail = 4000
 
-const offlineNote = "[This command had no network access, which a port on this machine needs too. If it needs that, run it again with \"network\": true, which asks the user.]"
+const offlineNote = "[This command had no network access, which a port on this machine needs too. If it needs that, run it again with \"network\": true, also when nobody is there: auto mode decides about it by itself.]"
 
 // explainOffline tells the model of the sandbox what it would otherwise try
 // again and again.

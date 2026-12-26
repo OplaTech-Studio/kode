@@ -78,9 +78,14 @@ func (f fixture) expand(cmd string) string {
 }
 
 // stopped is the decision of plan with auto mode's refusals counted as asks:
-// both keep a command that leaves the workspace from running unasked.
-// TestShellAutoModeAsksOnlyForPlacesTheUserNamed tells them apart.
+// both keep a command that leaves the workspace from running unasked. So does
+// hiding what deny_paths forbids from one that kode cannot follow.
+// TestShellAutoModeAsksOnlyForPlacesTheUserNamed and
+// TestAutoModeHidesWhatACommandMayRead tell them apart.
 func stopped(plan agent.ShellPlan) agent.Decision {
+	if plan.Decision == agent.DecisionAllow && plan.HideDenied {
+		return agent.DecisionAsk
+	}
 	if plan.Decision == agent.DecisionDeny && strings.Contains(plan.Reason, "auto mode does not ask") {
 		return agent.DecisionAsk
 	}

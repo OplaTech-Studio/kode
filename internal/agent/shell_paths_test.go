@@ -722,7 +722,7 @@ func TestShellDenyPathsReadQuotedBracketMembersAsZshDoes(t *testing.T) {
 			`cat .en["^"v]`, `cat .en['^'v]`, `cat ".en"['^'v]`, `cat .en[''!x]`, `cat .en[""!x]`,
 			`cat .en[v"]"]`, `cat .en[v\]]`, `grep x .en["^"v]`,
 		} {
-			if plan := f.auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+			if plan := f.auth.EvaluateShell(cmd); stopped(plan) == agent.DecisionAllow {
 				t.Errorf("%s: %q is allowed", mode, cmd)
 			}
 		}
