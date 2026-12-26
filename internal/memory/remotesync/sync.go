@@ -1003,43 +1003,17 @@ func (s *Syncer) cursorLocked(ctx context.Context, repoKey, projectID string) (m
 }
 
 func (s *Syncer) pullLocked(ctx context.Context, projectID string, cursor memory.SyncCursor) error {
-	if !cursor.SnapshotDone {
-		for range maxPagesPerSync {
-			page, pErr := s.client.FetchSnapshotPage(ctx, projectID, cursor.SnapshotCursor, snapshotPageLimit)
-			if pErr != nil {
-				return fmt.Errorf("fetch facts snapshot: %w", pErr)
-			}
-			if cursor.SnapshotCursor == "" && page.FeedAfter != nil {
-				cursor.AfterSeq = *page.FeedAfter
-			}
-			cursor.SnapshotCursor = page.NextCursor
-			if page.NextCursor == "" {
-				cursor.SnapshotDone = true
-			}
-			if err := s.store.ApplySnapshotPage(ctx, cursor, page.Facts); err != nil {
-				return err
-			}
-			if cursor.SnapshotDone {
-				break
-			}
-		}
-		if !cursor.SnapshotDone {
-			return nil
-		}
+	cursor, err := s.readSnapshotLocked(ctx, projectID, cursor)
+	if err != nil || !cursor.SnapshotDone {
+		return err
 	}
-
 	for range maxPagesPerSync {
 		feed, fErr := s.client.FetchFeedPage(ctx, projectID, cursor.AfterSeq, feedPageLimit)
 		if fErr != nil {
 			return fmt.Errorf("fetch facts feed: %w", fErr)
 		}
-		if feed.Instance != "" && cursor.Instance != "" && feed.Instance != cursor.Instance {
-			s.ensuredProjectKey = "" // the next run starts anew there
-			return errNewDatabase
-		}
-		if feed.Instance != "" && feed.NextAfter < cursor.AfterSeq {
-			// A backup from before: read all of it again, and send what it lacks.
-			return errors.Join(errNewDatabase, s.store.PurgeServerFacts(ctx))
+		if err := s.sameDatabaseLocked(ctx, cursor, feed); err != nil {
+			return err
 		}
 		if len(feed.Changes) == 0 && feed.NextAfter <= cursor.AfterSeq {
 			return nil
@@ -1051,6 +1025,45 @@ func (s *Syncer) pullLocked(ctx context.Context, projectID string, cursor memory
 		if !feed.HasMore {
 			return nil
 		}
+	}
+	return nil
+}
+
+// readSnapshotLocked goes on with the snapshot where cursor stands, if it was not
+// read to its end, and returns how far it came.
+func (s *Syncer) readSnapshotLocked(ctx context.Context, projectID string, cursor memory.SyncCursor) (memory.SyncCursor, error) {
+	for range maxPagesPerSync {
+		if cursor.SnapshotDone {
+			break
+		}
+		page, err := s.client.FetchSnapshotPage(ctx, projectID, cursor.SnapshotCursor, snapshotPageLimit)
+		if err != nil {
+			return cursor, fmt.Errorf("fetch facts snapshot: %w", err)
+		}
+		if cursor.SnapshotCursor == "" && page.FeedAfter != nil {
+			cursor.AfterSeq = *page.FeedAfter
+		}
+		cursor.SnapshotCursor = page.NextCursor
+		cursor.SnapshotDone = page.NextCursor == ""
+		if err := s.store.ApplySnapshotPage(ctx, cursor, page.Facts); err != nil {
+			return cursor, err
+		}
+	}
+	return cursor, nil
+}
+
+// sameDatabaseLocked returns errNewDatabase when feed is not from the database that
+// cursor has followed; the next run starts anew there.
+func (s *Syncer) sameDatabaseLocked(ctx context.Context, cursor memory.SyncCursor, feed FeedPage) error {
+	switch {
+	case feed.Instance == "":
+		return nil
+	case cursor.Instance != "" && feed.Instance != cursor.Instance:
+		s.ensuredProjectKey = ""
+		return errNewDatabase
+	case feed.NextAfter < cursor.AfterSeq:
+		// A backup from before: read all of it again, and send what it lacks.
+		return errors.Join(errNewDatabase, s.store.PurgeServerFacts(ctx))
 	}
 	return nil
 }

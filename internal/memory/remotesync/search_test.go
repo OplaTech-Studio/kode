@@ -20,7 +20,12 @@ func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
 		Query       string `json:"query"`
 		CurrentOnly bool   `json:"current_only"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !req.CurrentOnly {
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if s.hang.Load() {
+		<-r.Context().Done()
+		return
+	}
+	if err != nil || !req.CurrentOnly || r.Header.Get("Authorization") != "Bearer "+s.apiKey {
 		http.Error(w, `{"detail":"bad request"}`, http.StatusUnprocessableEntity)
 		return
 	}

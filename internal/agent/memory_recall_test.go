@@ -52,7 +52,10 @@ func newRecallFixture(t *testing.T, facts int, disable bool) *recallFixture {
 					return agent.ToolResult{Content: "memory_search failed: disk I/O error", IsError: true}, nil
 				}
 				rec.Facts = f.facts
-				if f.facts == 0 {
+				if rec.Known != nil && rec.Known("f1") {
+					rec.Facts = 0
+				}
+				if rec.Facts == 0 {
 					return agent.ToolResult{Content: "no facts", Summary: "0 facts"}, nil
 				}
 				return agent.ToolResult{Content: "Facts recalled automatically\n" + recalledLine, Summary: "1 fact"}, nil
@@ -243,6 +246,27 @@ func TestAutoRecallRunsOncePerConversation(t *testing.T) {
 	cleared := f.run(t, "payments ledger", agent.TurnHooks{})
 	if calls, _ := recallCalls(cleared.Messages); len(calls) != 1 || calls[0].ID != "auto_recall_1" || len(f.queries) != 2 {
 		t.Fatalf("after /clear want one fresh recall, got %+v (%d run)", calls, len(f.queries))
+	}
+}
+
+// A long session comes to new subjects, about which something is known too. What
+// it has already is not told again, and a short word begins nothing.
+func TestAutoRecallFollowsTheSubjectsOfASession(t *testing.T) {
+	t.Parallel()
+	f := newRecallFixture(t, 0, false)
+	f.run(t, "rename the parser package", agent.TurnHooks{})
+	f.facts = 1
+	f.run(t, "yes, do that", agent.TurnHooks{})
+	if len(f.queries) != 1 {
+		t.Fatalf("searched for %q", f.queries)
+	}
+	second := f.run(t, "round the amounts of refunds correctly", agent.TurnHooks{})
+	if calls, results := recallCalls(second.Messages); len(calls) != 1 || !strings.Contains(results[0].Content, recalledLine) {
+		t.Fatalf("the new subject brought %+v", calls)
+	}
+	third := f.run(t, "round the amounts of invoices correctly", agent.TurnHooks{})
+	if calls, _ := recallCalls(third.Messages); len(calls) != 1 || len(f.queries) != 3 {
+		t.Fatalf("told again: %d calls, searched for %q", len(calls), f.queries)
 	}
 }
 

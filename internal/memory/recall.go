@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -17,7 +18,11 @@ const (
 	recallMaxBytes = 6000
 	// recallDetailBytes clips each fact's detail; memory_search shows it whole.
 	recallDetailBytes = 300
-	recallHeader      = "Facts recalled automatically for this request; verify before relying on them."
+	// laterLimit and laterTerms are how many facts a recall in the middle of a
+	// conversation shows, and how many words one has to share with the message.
+	laterLimit   = 3
+	laterTerms   = 2
+	recallHeader = "Facts recalled automatically for this request; verify before relying on them."
 )
 
 // recall answers the memory_search the agent loop runs by itself on the
@@ -39,7 +44,13 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 		}
 		return formatToolFailure("memory_search", err), nil
 	}
-	facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit))
+	if rec.Known == nil {
+		facts = mergeFacts(recallLimit, named, relevantFacts(query, facts, recallLimit, 1))
+	} else {
+		facts = mergeFacts(len(named)+len(facts), named, relevantFacts(query, facts, len(facts), laterTerms))
+		facts = slices.DeleteFunc(facts, func(f FactRecord) bool { return rec.Known(f.ID) })
+		facts = facts[:min(len(facts), laterLimit)]
+	}
 	for i := range facts {
 		// Scrubbed before the clip, which can cut a credential below the
 		// length its pattern needs.
@@ -61,20 +72,20 @@ func (t *memorySearchTool) recall(ctx context.Context, query string, rec *agent.
 	}, nil
 }
 
-// relevantFacts keeps, in search order, up to limit facts that share a term
+// relevantFacts keeps, in search order, up to limit facts that share least terms
 // with query. The graph search also returns facts two relations away from a
 // loosely matching entity; those are fine when the model asks, but not worth
 // injecting unasked.
 // ponytail: word overlap, not a score; use bm25 or embeddings here if the
 // cut-off lets too much through.
-func relevantFacts(query string, facts []FactRecord, limit int) []FactRecord {
+func relevantFacts(query string, facts []FactRecord, limit, least int) []FactRecord {
 	terms := recallTerms(query)
 	var out []FactRecord
 	for _, f := range facts {
 		if len(out) == limit {
 			break
 		}
-		if sharesTerm(terms, recallTerms(f.Subject+" "+f.Relation+" "+f.Object+" "+f.Detail)) {
+		if sharedTerms(terms, recallTerms(f.Subject+" "+f.Relation+" "+f.Object+" "+f.Detail)) >= least {
 			out = append(out, f)
 		}
 	}
@@ -106,15 +117,16 @@ func recallTerms(s string) []string {
 	return out
 }
 
-// sharesTerm reports whether a term of a equals one of b, or one is a prefix
+// sharedTerms counts the terms of a that equal one of b, or where one is a prefix
 // of the other and at least 4 letters long ("test" and "tests").
-func sharesTerm(a, b []string) bool {
+func sharedTerms(a, b []string) int {
+	n := 0
 	for _, x := range a {
-		for _, y := range b {
-			if x == y || (min(len(x), len(y)) >= 4 && (strings.HasPrefix(x, y) || strings.HasPrefix(y, x))) {
-				return true
-			}
+		if slices.ContainsFunc(b, func(y string) bool {
+			return x == y || min(len(x), len(y)) >= 4 && (strings.HasPrefix(x, y) || strings.HasPrefix(y, x))
+		}) {
+			n++
 		}
 	}
-	return false
+	return n
 }

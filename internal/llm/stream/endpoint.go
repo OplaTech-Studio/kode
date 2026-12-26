@@ -216,7 +216,7 @@ func (p *patience) again(reply *Reply, err error, quotaWait bool) bool {
 // take over then.
 func (p *patience) waits(reply *Reply, err error) bool {
 	_, answered := errors.AsType[*httpclient.StatusError](err)
-	return p.patient && p.endpoint.answered.Load() && reply.neverReached(err) && !(answered && p.hasFallback)
+	return p.patient && p.endpoint.answered.Load() && reply.neverReached(err) && (!answered || !p.hasFallback)
 }
 
 // usedUp reports whether a refusal is about a quota that comes back, and not

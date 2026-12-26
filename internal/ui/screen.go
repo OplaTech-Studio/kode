@@ -120,6 +120,7 @@ type Screen struct {
 	toastTimer  *time.Timer
 	copyText    func(text string) error
 	now         func() time.Time
+	bell        atomic.Bool
 
 	// banner follows the welcome banner's mascot in classic mode (in
 	// fullscreen its vt rows are tagged); intro is its greeting while it

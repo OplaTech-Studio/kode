@@ -75,6 +75,7 @@ func newREPL(ctx context.Context, instance *app, renderer *ui.Renderer, styles u
 	if r.tty.IsTerminal() && (isTerminalWriter(stdout) || opts.OutputTerminal) {
 		r.screen = ui.NewScreen(stdout, r.tty, styles)
 		r.screen.SetClipboard(func(text string) error { return writeClipboardText(ctx, text) })
+		r.screen.SetBell(instance.Config.UI.Bell)
 		r.renderer = ui.NewRenderer(r.screen, styles)
 		r.out = r.screen
 	}
@@ -146,7 +147,6 @@ func (r *repl) newEditor(stdin io.Reader) *ui.Editor {
 		Placeholder: func() string { return view().placeholder },
 		Commands:    func() []ui.SlashItem { return slashMenu(r.router.Load()) },
 		OnLeave:     leave,
-		Bell:        instance.Config.UI.Bell,
 	})
 }
 

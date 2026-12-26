@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -107,11 +106,6 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 
 	mux := http.NewServeMux()
 	authOK := func(w http.ResponseWriter, r *http.Request) bool {
-		if r.URL.Path == "/memory/search" && s.hang.Load() {
-			_, _ = io.Copy(io.Discard, r.Body) // or the end of the client is not noticed
-			<-r.Context().Done()
-			return false
-		}
 		s.httpRequests.Add(1)
 		if s.hang.Load() {
 			n := s.inflight.Add(1)
@@ -138,6 +132,16 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 		return true
 	}
 
+	for route, handle := range map[string]http.HandlerFunc{
+		"POST /facts": s.takeFacts, "POST /edges/{uuid}/invalidate": s.invalidateEdge,
+	} {
+		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+			if authOK(w, r) {
+				handle(w, r)
+			}
+		})
+	}
+	mux.HandleFunc("POST /memory/search", s.searchFacts)
 	mux.HandleFunc("POST /projects", func(w http.ResponseWriter, r *http.Request) {
 		if !authOK(w, r) {
 			return
@@ -177,16 +181,6 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 			answer["instance"], answer["features"] = instance, []string{"facts"}
 		}
 		_ = json.NewEncoder(w).Encode(answer)
-	})
-	mux.HandleFunc("POST /facts", func(w http.ResponseWriter, r *http.Request) {
-		if authOK(w, r) {
-			s.takeFacts(w, r)
-		}
-	})
-	mux.HandleFunc("POST /memory/search", func(w http.ResponseWriter, r *http.Request) {
-		if authOK(w, r) {
-			s.searchFacts(w, r)
-		}
 	})
 
 	mux.HandleFunc("POST /memory/add", func(w http.ResponseWriter, r *http.Request) {
@@ -235,12 +229,6 @@ func newFakeKodeServer(t *testing.T, apiKey string) (*fakeKodeServer, *httptest.
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "message": "Queued for ingestion", "job_id": req.JobID})
-	})
-
-	mux.HandleFunc("POST /edges/{uuid}/invalidate", func(w http.ResponseWriter, r *http.Request) {
-		if authOK(w, r) {
-			s.invalidateEdge(w, r)
-		}
 	})
 
 	mux.HandleFunc("GET /projects/{id}/facts/snapshot", func(w http.ResponseWriter, r *http.Request) {

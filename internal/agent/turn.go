@@ -26,7 +26,7 @@ type turnRun struct {
 
 // recallMemory adds what memory recalls about the prompt to the history.
 func (r *turnRun) recallMemory(prompt string) error {
-	recalled, err := r.l.recallMemory(r.ctx, r.prefix, prompt, len(r.history), r.hooks)
+	recalled, err := r.l.recallMemory(r.ctx, r.prefix, prompt, r.history, r.hooks)
 	if err != nil {
 		return err
 	}

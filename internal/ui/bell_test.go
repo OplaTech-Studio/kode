@@ -22,7 +22,7 @@ func TestTheTerminalRingsForAUserWhoIsAway(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newFullscreenRig(t, 80, 24)
-			r.ed.bell = !tc.off
+			r.scr.SetBell(!tc.off)
 			r.ed.now = func() time.Time { return time.Now().Add(tc.since) }
 			r.typeKeys(t, "x")
 			r.settle(t)

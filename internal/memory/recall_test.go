@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -239,5 +240,26 @@ func TestAutoRecallLeavesNoPartOfASecretItClips(t *testing.T) {
 	out, n := recallSearch(t, f, "payments")
 	if n != 1 || strings.Contains(out.Content, "sk-zebra") {
 		t.Fatalf("recalled %d facts:\n%s", n, out.Content)
+	}
+}
+
+func TestALaterRecallShowsOnlyWhatIsNewAndClearlyMeant(t *testing.T) {
+	t.Parallel()
+	f := newMemoryToolsFixture(t, nil, nil)
+	ledger := upsertFact(t, f.graph, memory.FactInput{Subject: "ledger", Relation: "rounds", Object: "half even", Detail: "refund amounts too"})
+	upsertFact(t, f.graph, memory.FactInput{Subject: "ledger", Relation: "lives_in", Object: "Postgres"})
+	search := func(known ...string) (string, int) {
+		rec := &agent.MemoryRecall{Known: func(id string) bool { return slices.Contains(known, id) }}
+		out, err := f.search.Execute(agent.WithMemoryRecall(t.Context(), rec), json.RawMessage(`{"query":"round refund amounts ledger"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Content, rec.Facts
+	}
+	if out, n := search(); n != 1 || !strings.Contains(out, "half even") {
+		t.Errorf("%d facts, want the one that shares more than a word:\n%s", n, out)
+	}
+	if out, n := search(ledger.ID); n != 0 {
+		t.Errorf("told again:\n%s", out)
 	}
 }

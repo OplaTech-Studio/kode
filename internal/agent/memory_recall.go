@@ -13,21 +13,25 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
-// recallToolName is the tool the loop calls by itself on the first message of
-// a session, so remembered project facts reach the model without it having to
-// think of searching.
+// recallToolName is the tool the loop calls by itself on a message of the user,
+// so remembered project facts reach the model without it having to think of
+// searching.
 const recallToolName = "memory_search"
 
 // maxRecallQueryWords bounds the query built from a long message; the memory
 // search reads only its first terms anyway.
 const maxRecallQueryWords = 24
 
-// MemoryRecall marks the memory_search call the loop makes on its own at the
-// start of a session. The tool keeps only facts that share a word with the
-// query, bounds and scrubs its output, and sets Facts to how many it returned;
-// with none the loop adds nothing to history.
+// MemoryRecall marks the memory_search call the loop makes on its own. The tool
+// keeps only facts that share a word with the query, bounds and scrubs its output,
+// and sets Facts to how many it returned; with none the loop adds nothing to
+// history.
 type MemoryRecall struct {
 	Facts int
+	// Known, on a message after the first, reports whether the conversation has the
+	// fact with this id. The tool leaves those out and returns only a few that are
+	// clearly about the message: most messages go on with what is under way.
+	Known func(id string) bool
 }
 
 type memoryRecallKey struct{}
@@ -44,17 +48,31 @@ func MemoryRecallFromContext(ctx context.Context) *MemoryRecall {
 	return r
 }
 
+// minLaterWords is how many words of its own a message after the first needs for a
+// recall: "go on" and "yes, do that" ask for nothing.
+const minLaterWords = 3
+
 // recallMemory runs memory_search with the user's message as the query before
-// the first model request of a session, and returns the call and its result
-// to append right after the user message: the frozen prefix never changes and
-// the history reads as if the model had searched. at is the history index the
-// call lands on, which makes its tool_call_id unique and replayable. It
-// returns nothing when the session already recalled and prompt begins no team,
-// the message is not a request (a slash command), memory_search is not offered, or nothing matched.
-func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt string, at int, hooks TurnHooks) ([]llm.Message, error) {
+// the model gets it, and returns the call and its result to append right after the
+// user message: the frozen prefix never changes and the history reads as if the
+// model had searched. After the first message of a conversation only what is new
+// and clearly about the message counts. The call lands at the end of history,
+// whose length makes its tool_call_id unique and replayable. It returns nothing
+// when the message is not a request (a slash command), memory_search is not
+// offered, or nothing matched.
+func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt string, history []llm.Message, hooks TurnHooks) ([]llm.Message, error) {
 	goal := recallGoal(prompt)
-	if !l.autoRecall || l.executor == nil || goal == "" && !l.session.recallPending() {
+	if !l.autoRecall || l.executor == nil {
 		return nil, nil
+	}
+	rec := &MemoryRecall{}
+	if goal == "" && !l.session.recallPending() {
+		if len(recallWords(prompt, minLaterWords)) < minLaterWords {
+			return nil, nil
+		}
+		rec.Known = func(id string) bool {
+			return slices.ContainsFunc(history, func(m llm.Message) bool { return m.Role == llm.RoleTool && strings.Contains(m.Content, id) })
+		}
 	}
 	if !slices.ContainsFunc(prefix.Tools, func(t llm.ToolSpec) bool { return t.Name == recallToolName }) {
 		return nil, nil
@@ -69,11 +87,10 @@ func (l *Loop) recallMemory(ctx context.Context, prefix PrefixSnapshot, prompt s
 	if err != nil {
 		return nil, fmt.Errorf("encode memory recall arguments: %w", err)
 	}
-	call := llm.ToolCall{ID: fmt.Sprintf("auto_recall_%d", at), Name: recallToolName, Arguments: string(args)}
+	call := llm.ToolCall{ID: fmt.Sprintf("auto_recall_%d", len(history)), Name: recallToolName, Arguments: string(args)}
 	_, summary := l.executor.Risk(recallToolName, args)
 	ev := ToolEvent{AgentName: l.agentName, ToolName: recallToolName, Summary: summary, CallID: call.ID, Arguments: call.Arguments, Count: 1}
 
-	rec := &MemoryRecall{}
 	// Hooks run after: a recall that finds nothing leaves no trace on screen.
 	res, err := l.runTool(WithMemoryRecall(ctx, rec), call, ev, TurnHooks{})
 	if err != nil {

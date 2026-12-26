@@ -246,9 +246,7 @@ type EditorOptions struct {
 	// DialogQuiet is how long the keyboard has to be quiet after a dialog the
 	// agent opened appeared before a key answers it.
 	DialogQuiet time.Duration
-	// Bell lets Ring ring.
-	Bell     bool
-	Commands func() []SlashItem
+	Commands    func() []SlashItem
 	// Files returns workspace-relative file and directory paths (directories
 	// suffixed with "/") for the inline "@" mention completion menu.
 	Files      func() []string
@@ -309,7 +307,6 @@ type Editor struct {
 	resizeCh    <-chan struct{}
 	now         func() time.Time
 	dialogQuiet time.Duration
-	bell        bool // see Ring
 	quiet       quietTime
 
 	src *ctxReader
@@ -458,7 +455,6 @@ func NewEditor(opts EditorOptions) *Editor {
 		attachPath:  opts.AttachPath,
 		screen:      opts.Screen,
 		onLeave:     opts.OnLeave,
-		bell:        opts.Bell,
 	}
 	return e
 }
