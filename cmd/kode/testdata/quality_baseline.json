@@ -460,13 +460,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/config:filterOwnSecrets",
-      "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/dap:Manager.Eval",
       "value": 34,
       "reason": "existing debt when the quality gates were added",
@@ -803,13 +796,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 50,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/tools:shellTool.Execute",
       "value": 36,
       "reason": "existing debt when the quality gates were added",
@@ -1118,13 +1104,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 42,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:Editor.readEscapeSequence",
       "value": 34,
       "reason": "existing debt when the quality gates were added",
@@ -1414,13 +1393,6 @@
       "rule": "func-lines",
       "key": "internal/tools:TestWebSearchAbuseCasesKeyRedactionEscapesManyResultsAndDeepJSON",
       "value": 172,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/tools:sharedFSState.resolveSingleMention",
-      "value": 182,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
