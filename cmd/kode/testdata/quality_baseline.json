@@ -1588,7 +1588,7 @@
     {
       "rule": "func-lines",
       "key": "cmd/kode:runStructuredOneShotPrint",
-      "value": 166,
+      "value": 161,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },

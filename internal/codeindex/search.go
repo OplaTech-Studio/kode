@@ -921,21 +921,28 @@ func (idx *Indexer) queryVectorCandidatesBestEffort(
 		return nil, ""
 	}
 
-	hits, scanWarn := scanVectorChunks(ctx, db, idx.ws.WorktreeRoot, pathPrefix, model, qDim, normQuery, pick)
+	hits, scanWarn := scanVectorChunks(ctx, db, idx.ws.WorktreeRoot, pathPrefix, vectorQuery{model: model, dim: qDim, normQuery: normQuery}, pick)
 	return hits, scanWarn
 }
 
-// scanVectorChunks scores every stored vector of model against normQuery,
+// vectorQuery is what a vector scan scores the stored embeddings against: the
+// model whose vectors count, their dimension, and the normalized query vector.
+type vectorQuery struct {
+	model     string
+	dim       int
+	normQuery []float32
+}
+
+// scanVectorChunks scores every stored vector of q.model against q.normQuery,
 // reading only ids and vectors, then loads the rows of the best chunks pick takes.
 func scanVectorChunks(
 	ctx context.Context,
 	db *sql.DB,
-	worktreeRoot, pathPrefix, model string,
-	dim int,
-	normQuery []float32,
+	worktreeRoot, pathPrefix string,
+	q vectorQuery,
 	pick candidatePick,
 ) ([]SearchHit, string) {
-	args := []any{worktreeRoot, model, dim}
+	args := []any{worktreeRoot, q.model, q.dim}
 	pathSQL := ""
 	if pathPrefix != "" {
 		pathSQL = ` AND (f.rel_path = ? OR f.rel_path LIKE ? ESCAPE '\')`
@@ -960,7 +967,7 @@ func scanVectorChunks(
 		if scanErr := rows.Scan(&h.ChunkID, &blob); scanErr != nil {
 			return nil, "vector row scan failed: " + scanErr.Error()
 		}
-		cos, valid := DotProductNormalized(normQuery, blob)
+		cos, valid := DotProductNormalized(q.normQuery, blob)
 		if !valid || cos <= 0 {
 			continue
 		}

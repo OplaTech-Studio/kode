@@ -1274,7 +1274,7 @@ func (l *Loop) executeToolBatch(
 			if risk == ToolRiskSubagent {
 				limit = maxParallelSubagentCalls
 			}
-			rejected, stop, err := l.runParallelSlice(ctx, calls, events, results, i, j, limit, hooks)
+			rejected, stop, err := l.runParallelSlice(ctx, parallelSlice{calls: calls, events: events, results: results, start: i, end: j}, limit, hooks)
 			if err != nil {
 				return interrupted(err)
 			}
@@ -1339,15 +1339,24 @@ func (l *Loop) runTool(ctx context.Context, tc llm.ToolCall, ev ToolEvent, hooks
 	return res, nil
 }
 
-// runParallelSlice runs calls[start:end] concurrently. Once one is not
-// approved, calls that have not started yet are skipped; calls already running
-// finish normally. stop reports a rejection without feedback.
+// parallelSlice is a stretch of a step's calls that run at the same time, with
+// the events and the results that belong to them: all three are indexed by the
+// call's slot in the step.
+type parallelSlice struct {
+	calls   []llm.ToolCall
+	events  []ToolEvent
+	results []llm.Message
+	start   int // the first slot to run
+	end     int // one past the last
+}
+
+// runParallelSlice runs the calls of s concurrently. Once one is not approved,
+// the calls that have not started yet are skipped; calls already running finish
+// normally. stop reports a rejection without feedback.
 func (l *Loop) runParallelSlice(
 	ctx context.Context,
-	calls []llm.ToolCall,
-	events []ToolEvent,
-	results []llm.Message,
-	start, end, concurrency int,
+	s parallelSlice,
+	concurrency int,
 	hooks TurnHooks,
 ) (rejected, stop bool, err error) {
 	groupCtx, cancel := context.WithCancel(ctx)
@@ -1367,7 +1376,7 @@ func (l *Loop) runParallelSlice(
 		}
 	}
 
-	for slot := start; slot < end; slot++ {
+	for slot := s.start; slot < s.end; slot++ {
 		wg.Go(func() {
 			defer crash.Recover()
 			select {
@@ -1378,25 +1387,25 @@ func (l *Loop) runParallelSlice(
 				return
 			}
 
-			tc := calls[slot]
+			tc := s.calls[slot]
 			mu.Lock()
 			skip := rejected
 			mu.Unlock()
 			if skip {
-				results[slot] = toolMessage(tc.ID, ToolResult{Content: skippedAfterRejection, IsError: true})
+				s.results[slot] = toolMessage(tc.ID, ToolResult{Content: skippedAfterRejection, IsError: true})
 				return
 			}
 
-			res, runErr := l.runTool(groupCtx, tc, events[slot], hooks)
+			res, runErr := l.runTool(groupCtx, tc, s.events[slot], hooks)
 			if runErr != nil {
 				giveUp(runErr)
 				return
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			// Each goroutine writes only its own slot, so results keep the
+			// Each goroutine writes only its own slot, so the results keep the
 			// original tool_call_id order.
-			results[slot] = toolMessage(tc.ID, res)
+			s.results[slot] = toolMessage(tc.ID, res)
 			if res.UserRejected {
 				rejected = true
 				if strings.TrimSpace(res.Feedback) == "" {

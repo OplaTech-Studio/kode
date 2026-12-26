@@ -40,20 +40,32 @@ func openPrintSession(ctx context.Context, instance *app, approver tools.Approve
 	return sess, loop, instance.fireSessionStart(ctx, sess, startSource)
 }
 
-func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver, renderer, status *ui.Renderer, activity *ui.Activity, resumeSelector string, in printInput) error {
+// oneShotRun is what a -p run works with: the app, what approves its tools,
+// the renderer its status goes to, its activity line, the session it resumes
+// and what the command line gave it to work on.
+type oneShotRun struct {
+	instance *app
+	approver tools.Approver
+	status   *ui.Renderer
+	activity *ui.Activity
+	resume   string // the session to resume, "" for a new one
+	in       printInput
+}
+
+func runOneShotPrint(ctx context.Context, run oneShotRun, renderer *ui.Renderer) error {
 	activeSess := newActiveSession()
-	sess, loop, err := openPrintSession(ctx, instance, approver, activity, activeSess, resumeSelector)
+	sess, loop, err := openPrintSession(ctx, run.instance, run.approver, run.activity, activeSess, run.resume)
 	if err != nil {
 		return err
 	}
 
-	hooks := activityHooks(activity, "")
+	hooks := activityHooks(run.activity, "")
 	// The text of a step is printed once it is whole: what stands on stdout
 	// cannot be taken back when an answer breaks off and is asked for again.
 	var step strings.Builder
 	ctx = llm.WithRetryNotice(ctx, func(int, int, time.Duration, error) { step.Reset() })
 	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
-		if in.schema == nil {
+		if run.in.schema == nil {
 			step.WriteString(ev.TextDelta)
 		}
 		return nil
@@ -65,24 +77,24 @@ func runOneShotPrint(ctx context.Context, instance *app, approver tools.Approver
 		return errors.Join(stream.WriteText(text), stream.Finish())
 	}
 	hooks.OnStepComplete = func(int, bool) error { return writeStep() }
-	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, sess)
-	resolvedPrompt, err := in.expand(ctx, instance, status, activity)
+	hooks.BeforeStep = activeSess.whileWorking(ctx, run.instance, sess)
+	resolvedPrompt, err := run.in.expand(ctx, run.instance, run.status, run.activity)
 	if err != nil {
 		return err
 	}
-	endTurn := activeSess.beginTurn(instance, sess, false)
-	outcome, err := in.run(ctx, loop, resolvedPrompt, hooks)
+	endTurn := activeSess.beginTurn(run.instance, sess, false)
+	outcome, err := run.in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()
-	activity.Finish()
-	activeSess.saveBestEffort(ctx, instance, sess)
+	run.activity.Finish()
+	activeSess.saveBestEffort(ctx, run.instance, sess)
 	if err := errors.Join(err, writeStep()); err != nil { // what a failed step had said
 		return err
 	}
 	notice, err := oneShotResult(outcome)
 	if notice != "" {
-		activity.Info(notice)
+		run.activity.Info(notice)
 	}
-	if err == nil && in.schema != nil { // nothing else may stand on stdout
+	if err == nil && run.in.schema != nil { // nothing else may stand on stdout
 		_, err = io.WriteString(renderer.Out(), outcome.FinalMessage.Content+"\n")
 	}
 	return err

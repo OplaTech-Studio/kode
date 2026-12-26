@@ -47,20 +47,24 @@ var (
 
 const graphFocusGlyph = '◉'
 
+// graphFocusSGR is the style of what the keyboard is on: an edge or a label
+// under it, and the focus itself.
+const graphFocusSGR = "1;38;5;37"
+
 func buildGraphSGR() []string {
 	t := make([]string, int(gsNode)+graphGroupStyles*3)
 	t[gsEdgeFar] = "2;38;5;244"
 	t[gsEdgeMid] = "38;5;244"
 	t[gsEdgeNear] = "1;38;5;244"
 	t[gsEdgeOld] = "2;38;5;131"
-	t[gsEdgeHi] = "1;38;5;37"
+	t[gsEdgeHi] = graphFocusSGR
 	t[gsLabelFar] = "2"
-	t[gsLabelFocus] = "1;38;5;37"
+	t[gsLabelFocus] = graphFocusSGR
 	t[gsLabelSel] = "1;4;38;5;37"
 	t[gsEdgeLabel] = "3;38;5;244"
 	t[gsEdgeLabelOld] = "2;9;38;5;244"
 	t[gsNodeDim] = "2;38;5;244"
-	t[gsFocus] = "1;38;5;37"
+	t[gsFocus] = graphFocusSGR
 	t[gsTimeStart] = "38;5;35"
 	t[gsTimeEnd] = "38;5;131"
 	for g, c := range graphGroupColors {
@@ -494,7 +498,7 @@ func (r *GraphRenderer) placeNodeLabel(d *graphData, i, focus, sel int32, maxLab
 		}
 		for _, c := range cands {
 			if r.fits(c[1], c[0], w) {
-				r.putLabel(d, lab, end, ell, c[1], c[0], w, st, i)
+				r.putLabel(d, lab, end, ell, graphSpan{row: c[1], col: c[0], w: w, node: i}, st)
 				return
 			}
 		}
@@ -525,9 +529,10 @@ func (r *GraphRenderer) fits(row, col, w int) bool {
 	return col+w >= r.w || r.cells[base+col+w].occ&occLabel == 0
 }
 
-func (r *GraphRenderer) putLabel(d *graphData, lab graphLabel, end int32, ellipsis bool, row, col, w int, st graphStyle, node int32) {
-	base := row * r.w
-	x := col
+func (r *GraphRenderer) putLabel(d *graphData, lab graphLabel, end int32, ellipsis bool, at graphSpan, st graphStyle) {
+	base := at.row * r.w
+	x := at.col
+	node := at.node
 	for k := lab.c0; k < end; k++ {
 		cl := d.clusters[k]
 		c := &r.cells[base+x]
@@ -553,7 +558,7 @@ func (r *GraphRenderer) putLabel(d *graphData, lab graphLabel, end int32, ellips
 			r.frame.hit[base+x] = node
 		}
 	}
-	r.spans = append(r.spans, graphSpan{row: row, col: col, w: w, node: node})
+	r.spans = append(r.spans, at)
 }
 
 // placeEdgeLabel writes an edge's relation centred on the middle of its
@@ -571,7 +576,7 @@ func (r *GraphRenderer) placeEdgeLabel(d *graphData, ref graphEdgeRef, lab graph
 	}
 	for _, dy := range [3]int{0, -1, 1} {
 		if r.fits(row+dy, col-w/2, w) {
-			r.putLabel(d, lab, end, ell, row+dy, col-w/2, w, st, -1)
+			r.putLabel(d, lab, end, ell, graphSpan{row: row + dy, col: col - w/2, w: w, node: -1}, st)
 			return
 		}
 	}

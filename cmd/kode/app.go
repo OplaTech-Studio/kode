@@ -539,13 +539,14 @@ func runApp(ctx context.Context, opts cliOptions, stdin io.Reader, stdout, stder
 			return err
 		}
 		activity := ui.NewActivity(status, false, nil)
+		run := oneShotRun{instance: instance, approver: approver, status: status, activity: activity, resume: opts.ResumeSession, in: in}
 		if jsonMode {
-			return runStructuredOneShotPrint(ctx, instance, approver, status, activity, stdout, outputFormat, opts.ResumeSession, in, startedAt, nowFn)
+			return runStructuredOneShotPrint(ctx, run, stdout, outputFormat, startedAt, nowFn)
 		}
 		if err := instance.attachTools(ctx, approver, activity); err != nil {
 			return err
 		}
-		return runOneShotPrint(ctx, instance, approver, renderer, status, activity, opts.ResumeSession, in)
+		return runOneShotPrint(ctx, run, renderer)
 	}
 
 	return runInteractiveREPL(ctx, instance, renderer, styles, stdin, stdout, opts)

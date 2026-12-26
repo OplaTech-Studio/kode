@@ -19,7 +19,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/memory"
 	"github.com/OplaTech-Studio/kode/internal/textutil"
-	"github.com/OplaTech-Studio/kode/internal/tools"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -724,19 +723,14 @@ func writeStartupErrorJSON(stdout io.Writer, startedAt time.Time, nowFn func() t
 
 func runStructuredOneShotPrint(
 	ctx context.Context,
-	instance *app,
-	approver tools.Approver,
-	status *ui.Renderer,
-	activity *ui.Activity,
+	run oneShotRun,
 	stdout io.Writer,
 	format string,
-	resumeSelector string,
-	in printInput,
 	startedAt time.Time,
 	nowFn func() time.Time,
 ) error {
-	scrubber := newEventScrubber(instance.Config)
-	in.schema.redactWith(scrubber.CleanModelText)
+	scrubber := newEventScrubber(run.instance.Config)
+	run.in.schema.redactWith(scrubber.CleanModelText)
 	enc := newJSONLineWriter(stdout)
 	activeSess := newActiveSession()
 
@@ -749,10 +743,10 @@ func runStructuredOneShotPrint(
 			clean = scrubber.CleanModelText(resultText)
 		}
 		var sum llm.UsageSummary
-		if instance.LLMRouter != nil {
-			sum = instance.LLMRouter.Summary()
+		if run.instance.LLMRouter != nil {
+			sum = run.instance.LLMRouter.Summary()
 		}
-		clean, structured := in.schema.output(clean, resultText, isErr)
+		clean, structured := run.in.schema.output(clean, resultText, isErr)
 		return enc.Write(printResultEvent{
 			Type:      "result",
 			Subtype:   subtype,
@@ -776,19 +770,19 @@ func runStructuredOneShotPrint(
 		return wrapScrubbedError(scrubber, origErr)
 	}
 
-	if err := instance.attachTools(ctx, approver, activity); err != nil {
+	if err := run.instance.attachTools(ctx, run.approver, run.activity); err != nil {
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
-	sess, loop, err := openPrintSession(ctx, instance, approver, activity, activeSess, resumeSelector)
+	sess, loop, err := openPrintSession(ctx, run.instance, run.approver, run.activity, activeSess, run.resume)
 	if err != nil {
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
-	resolvedPrompt, err := in.expand(ctx, instance, status, activity)
+	resolvedPrompt, err := run.in.expand(ctx, run.instance, run.status, run.activity)
 	if err != nil {
 		return failWith(resultSubtypeForError(err), err.Error(), 0, err)
 	}
 
-	hooks := activityHooks(activity, "")
+	hooks := activityHooks(run.activity, "")
 	var deltas *assistantDeltaStream
 	var orderer *streamToolOrderer
 
@@ -803,10 +797,10 @@ func runStructuredOneShotPrint(
 			Type:           "system",
 			Subtype:        "init",
 			SessionID:      activeSess.currentID(),
-			Model:          scrubber.Clean(instance.LLMRouter.ModelsSnapshot().Main.Model),
-			CWD:            scrubber.Clean(instance.Workspace.CWD),
+			Model:          scrubber.Clean(run.instance.LLMRouter.ModelsSnapshot().Main.Model),
+			CWD:            scrubber.Clean(run.instance.Workspace.CWD),
 			Tools:          toolNames,
-			PermissionMode: scrubber.Clean(string(instance.Authorizer.Mode())),
+			PermissionMode: scrubber.Clean(string(run.instance.Authorizer.Mode())),
 		}
 		if err := enc.Write(initEv); err != nil {
 			return err
@@ -849,11 +843,11 @@ func runStructuredOneShotPrint(
 		}
 	}
 
-	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, sess)
-	endTurn := activeSess.beginTurn(instance, sess, false)
-	outcome, runErr := in.run(ctx, loop, resolvedPrompt, hooks)
+	hooks.BeforeStep = activeSess.whileWorking(ctx, run.instance, sess)
+	endTurn := activeSess.beginTurn(run.instance, sess, false)
+	outcome, runErr := run.in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()
-	activity.Finish()
+	run.activity.Finish()
 	if deltas != nil {
 		if rest := deltas.Flush(); rest != "" {
 			_ = enc.Write(streamAssistantEvent{Type: "assistant", Delta: rest})
@@ -862,7 +856,7 @@ func runStructuredOneShotPrint(
 	if orderer != nil {
 		orderer.Flush()
 	}
-	activeSess.saveBestEffort(ctx, instance, sess)
+	activeSess.saveBestEffort(ctx, run.instance, sess)
 
 	if runErr != nil {
 		if errors.Is(runErr, enc.Err()) && enc.Err() != nil {
@@ -876,7 +870,7 @@ func runStructuredOneShotPrint(
 
 	notice, resErr := oneShotResult(outcome)
 	if notice != "" {
-		activity.Info(notice)
+		run.activity.Info(notice)
 	}
 	if resErr != nil {
 		errText := resErr.Error()

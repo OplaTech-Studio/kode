@@ -103,7 +103,7 @@ func (r *repl) run(ctx context.Context) error {
 			continue
 		}
 		if line.bash {
-			runBashMode(ctx, r.app, r.session, r.active, r.renderer, r.activity, line.text, r.opts.InterruptCh)
+			runBashMode(ctx, r, line.text)
 			r.app.Files.Invalidate()
 			r.renderer.BlankLine()
 			continue
@@ -242,7 +242,7 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 	if n := r.artifacts.deliverComments(ctx); n > 0 {
 		r.activity.Info(fmt.Sprintf("sent %d artifact %s with this message", n, plural(n, "comment", "comments")))
 	}
-	outcome, ok := executeInteractiveChatTurn(ctx, r.app, r.session, r.active, r.loop, r.renderer, r.activity, r.blocks, r.ctxWarn, prompt, images, r.editor.TakeSendNow, r.opts.InterruptCh)
+	outcome, ok := executeInteractiveChatTurn(ctx, r, prompt, images, r.editor.TakeSendNow)
 	r.opts.Background.turnOver(ctx)
 	if !ok {
 		r.loopCmd.turnFailed()
@@ -262,7 +262,7 @@ func quietStatusKey(tty ui.Terminal) (restore func()) {
 			return restore
 		}
 	}
-	return func() {}
+	return func() { /* the terminal quieted nothing */ }
 }
 
 // slashMenu lists the commands for the input box; router is nil until the
@@ -417,22 +417,14 @@ func retryNotice(activity *ui.Activity, takeStream func() *ui.StreamSession) llm
 
 func executeInteractiveChatTurn(
 	ctx context.Context,
-	instance *app,
-	session *agent.Session,
-	activeSess *activeSession,
-	loop *agent.Loop,
-	renderer *ui.Renderer,
-	activity *ui.Activity,
-	blocks *turnBlocks,
-	ctxWarn *contextWarning,
+	r *repl,
 	prompt string,
 	images []llm.Image,
 	// sendNow takes the queued messages the user chose to send into this
 	// turn; nil sends none.
 	sendNow func() []ui.SentNow,
-	interruptCh <-chan os.Signal,
 ) (outcome agent.TurnOutcome, ok bool) {
-	turnCtx, stopTurn := withInterruptCancel(ctx, interruptCh)
+	turnCtx, stopTurn := withInterruptCancel(ctx, r.opts.InterruptCh)
 	defer stopTurn()
 
 	var streamMu sync.Mutex
@@ -441,7 +433,7 @@ func executeInteractiveChatTurn(
 		streamMu.Lock()
 		defer streamMu.Unlock()
 		if activeStream == nil {
-			activeStream = renderer.BeginStream()
+			activeStream = r.renderer.BeginStream()
 		}
 		return activeStream
 	}
@@ -458,17 +450,17 @@ func executeInteractiveChatTurn(
 		}
 		return nil
 	}
-	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(activity, takeStream))
+	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, takeStream))
 
-	hooks := activityHooks(activity, "")
+	hooks := activityHooks(r.activity, "")
 	startTool := hooks.OnToolStart
 	hooks.OnToolStart = func(ev agent.ToolEvent) {
-		if blocks.enter(blockTools) {
-			activity.Info("")
+		if r.blocks.enter(blockTools) {
+			r.activity.Info("")
 		}
 		startTool(ev)
 	}
-	hooks.OnStepStart = activity.Thinking
+	hooks.OnStepStart = r.activity.Thinking
 	hooks.OnStreamDelta = func(ev llm.StreamEvent) error {
 		s := ensureStream()
 		if ev.ReasoningDelta != "" {
@@ -486,28 +478,28 @@ func executeInteractiveChatTurn(
 	hooks.OnStepComplete = func(_ int, _ bool) error {
 		return flushStream()
 	}
-	instance.deliverAgentMail(session)
-	hooks.TakeUserMessages, hooks.OnUsage = instance.takeAgentMail, instance.swarm().used
+	r.app.deliverAgentMail(r.session)
+	hooks.TakeUserMessages, hooks.OnUsage = r.app.takeAgentMail, r.app.swarm().used
 	if sendNow != nil {
 		// Each message shows where it joins the conversation: after the
 		// step's tool lines, before the model's next reply.
 		hooks.TakeUserMessages = func() []string {
-			texts := instance.takeAgentMail()
+			texts := r.app.takeAgentMail()
 			for _, m := range sendNow() {
-				if blocks.enter(blockPrompt) {
-					activity.Info("")
+				if r.blocks.enter(blockPrompt) {
+					r.activity.Info("")
 				}
-				activity.UserMessage(m.Shown)
+				r.activity.UserMessage(m.Shown)
 				text := m.Text
-				instance.Authorizer.UserSaid(text)
-				if instance.Tools != nil {
-					exp := instance.Tools.ExpandMentions(turnCtx, text)
+				r.app.Authorizer.UserSaid(text)
+				if r.app.Tools != nil {
+					exp := r.app.Tools.ExpandMentions(turnCtx, text)
 					text = exp.Prompt
 					for _, n := range exp.Notices {
 						if n.Refused {
-							activity.Info("Refused @" + n.Path + ": " + n.Detail)
+							r.activity.Info("Refused @" + n.Path + ": " + n.Detail)
 						} else {
-							activity.Info("Read " + n.Path + " (" + n.Detail + ")")
+							r.activity.Info("Read " + n.Path + " (" + n.Detail + ")")
 						}
 					}
 				}
@@ -516,38 +508,38 @@ func executeInteractiveChatTurn(
 			return texts
 		}
 	}
-	hooks.BeforeStep = activeSess.whileWorking(ctx, instance, session)
-	endTurn := activeSess.beginTurn(instance, session, prompt == "")
-	instance.Authorizer.UserSaid(ui.TypedText(prompt))
-	outcome, err := instance.runTurn(turnCtx, loop, prompt, images, hooks)
+	hooks.BeforeStep = r.active.whileWorking(ctx, r.app, r.session)
+	endTurn := r.active.beginTurn(r.app, r.session, prompt == "")
+	r.app.Authorizer.UserSaid(ui.TypedText(prompt))
+	outcome, err := r.app.runTurn(turnCtx, r.loop, prompt, images, hooks)
 	endTurn()
-	activity.Finish()
+	r.activity.Finish()
 	_ = flushStream()
-	saved := activeSess.saveBestEffort(ctx, instance, session)
-	instance.swarm().turnEnded(ctx, saved)
+	saved := r.active.saveBestEffort(ctx, r.app, r.session)
+	r.app.swarm().turnEnded(ctx, saved)
 	// Interrupted and Error print their own blank line after them; every
 	// other ending leaves it to the caller.
 	if err != nil {
 		if (errors.Is(err, context.Canceled) || errors.Is(err, ui.ErrInputInterrupted)) && ctx.Err() == nil {
-			renderer.Interrupted()
+			r.renderer.Interrupted()
 			return outcome, false
 		}
-		renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
-		activity.TurnFailed(err.Error())
+		r.renderer.ErrorWithHint(err.Error(), modelErrorHint(err))
+		r.activity.TurnFailed(err.Error())
 		return outcome, false
 	}
 
 	if outcome.Notice != "" {
-		renderer.Info(outcome.Notice)
+		r.renderer.Info(outcome.Notice)
 	}
 	// A declined action already explains the stop in its notice.
 	if outcome.StoppedByUser && outcome.Notice == "" {
-		renderer.Info("stopped")
+		r.renderer.Info("stopped")
 	}
 	if outcome.HasUsage {
-		renderer.TurnFooter(outcome.LastUsage, outcome.ContextWindow)
-		if msg := ctxWarn.check(ui.ContextPercent(outcome.LastUsage, outcome.ContextWindow)); msg != "" {
-			renderer.Info(msg)
+		r.renderer.TurnFooter(outcome.LastUsage, outcome.ContextWindow)
+		if msg := r.ctxWarn.check(ui.ContextPercent(outcome.LastUsage, outcome.ContextWindow)); msg != "" {
+			r.renderer.Info(msg)
 		}
 	}
 	return outcome, true

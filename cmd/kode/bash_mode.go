@@ -3,10 +3,8 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 
-	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -19,30 +17,22 @@ const interruptedExitCode = 130
 // ending the session. No model turn starts: the command and its output
 // join the next user message, and the session is saved so /resume shows
 // them and the model still gets them after a resume.
-func runBashMode(
-	ctx context.Context,
-	instance *app,
-	session *agent.Session,
-	activeSess *activeSession,
-	renderer *ui.Renderer,
-	activity *ui.Activity,
-	command string,
-	interruptCh <-chan os.Signal,
-) {
+func runBashMode(ctx context.Context, r *repl, command string) {
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return
 	}
-	if instance.Tools == nil {
-		renderer.Error("bash mode is unavailable: the workspace tools are not set up")
+	if r.app.Tools == nil {
+		r.renderer.Error("bash mode is unavailable: the workspace tools are not set up")
 		return
 	}
+	interruptCh := r.opts.InterruptCh
 	drainSignals(interruptCh)
 	runCtx, stop := withInterruptCancel(ctx, interruptCh)
 	defer stop()
-	activity.Start(ui.ToolCall{Label: ui.BashPrefix + " " + oneLine(command), Step: 1, Count: 1})
-	res, err := instance.Tools.RunUserCommand(runCtx, command)
-	activity.Finish()
+	r.activity.Start(ui.ToolCall{Label: ui.BashPrefix + " " + oneLine(command), Step: 1, Count: 1})
+	res, err := r.app.Tools.RunUserCommand(runCtx, command)
+	r.activity.Finish()
 	if ctx.Err() != nil {
 		return
 	}
@@ -52,10 +42,10 @@ func runBashMode(
 		run.Stderr = strings.TrimLeft(run.Stderr+"\n[interrupted]", "\n")
 		run.ExitCode = interruptedExitCode
 	case err != nil:
-		renderer.Error(err.Error())
+		r.renderer.Error(err.Error())
 		return
 	}
-	renderer.BashOutput(run)
-	session.AddUserContext(run.ContextBlock())
-	activeSess.saveBestEffort(ctx, instance, session)
+	r.renderer.BashOutput(run)
+	r.session.AddUserContext(run.ContextBlock())
+	r.active.saveBestEffort(ctx, r.app, r.session)
 }
