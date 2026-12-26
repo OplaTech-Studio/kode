@@ -157,6 +157,17 @@ func TestAResumedSessionKnowsThatASpecificationWasAskedFor(t *testing.T) {
 	}
 }
 
+// What the provider has in its cache counts for a tenth against the limit, so it does
+// in what the user reads.
+func TestTheStatusCountsTokensAsTheLimitDoes(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	st := teamwork.Status{ID: "tw-1", State: teamwork.RunPaused, Usage: teamwork.Usage{InputTokens: 1_000_000, CachedTokens: 900_000, OutputTokens: 10_000}, Limits: teamwork.Limits{Tokens: 5_000_000}}
+	if got := tw.statusText(st); !strings.Contains(got, " 200k of 5M tokens") {
+		t.Errorf("the status says %q", got)
+	}
+}
+
 func TestTheLogSaysWhenNobodyApproved(t *testing.T) {
 	t.Parallel()
 	tw := newTeamworkForTest(t)

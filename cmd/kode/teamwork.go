@@ -800,7 +800,7 @@ func (t *teamworkUI) statusText(st teamwork.Status) string {
 		b.WriteString("at work: " + strings.Join(st.Running, ", ") + "\n")
 	}
 	fmt.Fprintf(&b, "used $%.2f of $%.2f · %s of %s tokens · %d of %d minutes · %d of %d messages\n",
-		st.Usage.CostUSD, st.Limits.USD, ui.FormatTokens(int(st.Usage.InputTokens+st.Usage.OutputTokens)), ui.FormatTokens(int(st.Limits.Tokens)),
+		st.Usage.CostUSD, st.Limits.USD, ui.FormatTokens(int(st.Usage.Counted())), ui.FormatTokens(int(st.Limits.Tokens)),
 		int(st.Active.Minutes()), st.Limits.Minutes, st.Messages, st.Limits.Messages)
 	if st.Location != "" {
 		b.WriteString("files: " + ui.TermSafe(st.Location) + "\n")

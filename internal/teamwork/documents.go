@@ -142,7 +142,7 @@ func (st *state) progress() string {
 	usage, prompts := st.usage()
 	p.say("# Progress\n\nThe run %s is %s. %s\n", st.ID, st.State, st.Reason)
 	p.say("- Goal: %s\n- Used: %.2f of %.2f USD, %d of %d tokens, %.0f of %d minutes, %d of %d messages\n",
-		st.Goal, usage.CostUSD, st.Limits.USD, usage.InputTokens+usage.OutputTokens, st.Limits.Tokens, st.Active.Minutes(), st.Limits.Minutes, prompts, st.Limits.Messages)
+		st.Goal, usage.CostUSD, st.Limits.USD, usage.Counted(), st.Limits.Tokens, st.Active.Minutes(), st.Limits.Minutes, prompts, st.Limits.Messages)
 	if choices := st.choices(); len(choices) > 0 {
 		p.say("You can now:\n")
 		for _, c := range choices {
