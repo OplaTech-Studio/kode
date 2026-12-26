@@ -105,16 +105,28 @@ func openSession(t *testing.T, opts cliOptions) (send func(string), out *lockedT
 	}
 	return send, out, func() {
 		t.Helper()
+		defer func() { _ = inR.Close() }()
 		send("\x04")
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatal(err)
+		// What a test sends while a turn runs may still wait in the box: an Enter
+		// with more behind it is taken for the line break of a paste. Ctrl+C
+		// empties the box, as it would for a user.
+		for range 24 {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			case <-time.After(5 * time.Second):
+				go func() { // it may end just now, and then nobody reads
+					_, _ = io.WriteString(inW, "\x03")
+					time.Sleep(50 * time.Millisecond)
+					_, _ = io.WriteString(inW, "\x04")
+				}()
 			}
-		case <-time.After(2 * time.Minute):
-			got := plainOutput(out.String())
-			t.Fatalf("ctrl+d did not end the session, which shows\n%s", got[max(0, len(got)-3000):])
 		}
+		got := plainOutput(out.String())
+		t.Fatalf("ctrl+d does not end the session, which shows\n%s", got[max(0, len(got)-3000):])
 	}
 }
 
