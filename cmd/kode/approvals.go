@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -17,16 +18,25 @@ import (
 // shows. That dialog's Recheck then finds the same request from a parallel
 // sub-agent allowed and runs it without a second question.
 type approvalGrants struct {
-	auth *agent.Authorizer
+	app *app
 }
 
 func (a *app) approvalGrants() approvalGrants {
-	return approvalGrants{auth: a.Authorizer}
+	return approvalGrants{app: a}
 }
 
 // authorizer is the asking agent's view of the policy, carried by the tool's ctx.
 func (g approvalGrants) authorizer(ctx context.Context) *agent.Authorizer {
-	return tools.AgentFromContext(ctx, g.auth, nil).Authorizer
+	return tools.AgentFromContext(ctx, g.app.Authorizer, nil).Authorizer
+}
+
+// saved tells the user when a grant that is in force could not be written down,
+// so that the question will come again in the next session.
+func (g approvalGrants) saved(err error) {
+	if err == nil || errors.Is(err, agent.ErrSubagentCannotWidenPolicy) || g.app.activity == nil {
+		return
+	}
+	g.app.activity.Info(oneLineMax("allowed for this session only, as it could not be saved: "+err.Error(), maxWarningRunes))
 }
 
 // grantShell and grantEdits record the answer the way the tools do; a
@@ -37,7 +47,7 @@ func (g approvalGrants) grantShell(ctx context.Context, req ui.ShellPrompt) {
 		return
 	}
 	if req.CanPersistPrefix && len(req.PersistPrefixes) > 0 {
-		_ = auth.PersistShellPrefixes(req.PersistPrefixes)
+		g.saved(auth.PersistShellPrefixes(req.PersistPrefixes))
 	} else if req.AllowReadDir != "" {
 		_ = auth.AllowReadDir(req.AllowReadDir)
 	}
@@ -51,13 +61,13 @@ func (g approvalGrants) grantEdits(ctx context.Context, _ ui.EditPrompt) {
 
 func (g approvalGrants) grantWeb(ctx context.Context, req ui.WebPrompt) {
 	if auth := g.authorizer(ctx); auth != nil {
-		_ = auth.PersistWebDomain(req.Domain)
+		g.saved(auth.PersistWebDomain(req.Domain))
 	}
 }
 
 func (g approvalGrants) grantMCP(ctx context.Context, req ui.MCPToolPrompt) {
 	if auth := g.authorizer(ctx); auth != nil && auth.CanPersistMCPTool() {
-		_ = auth.PersistMCPTool(req.Tool)
+		g.saved(auth.PersistMCPTool(req.Tool))
 	}
 }
 
