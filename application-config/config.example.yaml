@@ -151,6 +151,10 @@ hooks:
   # Notification:
   #   - command: ["/path/to/notify-hook"]
 
+# Skills are read from ~/.kode/skills/<name>/SKILL.md and .kode/skills of the
+# project, and from the directories here, such as "~/.agents/skills". The model
+# can read the other files in the directory of a skill, but not change them, and
+# runs its scripts like any command: under the permission rules, in the sandbox.
 skills:
   dirs: []
 

@@ -123,7 +123,8 @@ func applyLandlock(policy Policy) error {
 		if info, err := os.Stat(cp); err == nil && !info.IsDir() {
 			roFiles = append(roFiles, cp)
 		} else {
-			roDirs = append(roDirs, cp)
+			dirs, files := readableBelow(cp, canonDenies)
+			roDirs, roFiles = append(roDirs, dirs...), append(roFiles, files...)
 		}
 	}
 

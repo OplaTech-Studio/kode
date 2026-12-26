@@ -718,3 +718,41 @@ func TestSkillArgumentsReplacedAsWholeToken(t *testing.T) {
 		t.Fatalf("InvokeSlash = (%q, %v)", prompt, err)
 	}
 }
+
+// A directory that is private as a whole, or holds something private, does not
+// open because there is a SKILL.md in it; the skill itself still works.
+func TestSkillDirsLeaveOutPrivatePlaces(t *testing.T) {
+	t.Parallel()
+
+	f := newSkillsFixture(t)
+	userHome := filepath.Join(f.base, "home")
+	const skill = "---\ndescription: d\n---\nBODY\n"
+	for _, dir := range []string{userHome, filepath.Join(userHome, ".config", "gh"), filepath.Join(userHome, ".agents", "skills", "ok"), filepath.Join(f.home, "skills", "own")} {
+		writeSkillFile(t, filepath.Join(dir, "SKILL.md"), skill)
+	}
+	f.cfg.Skills.Dirs = []string{userHome, filepath.Join(userHome, ".config"), filepath.Join(userHome, ".agents", "skills")}
+	ws, err := config.ResolveWorkspace(f.repo, f.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.UserHomeDir, err = filepath.EvalSymlinks(userHome); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := slash.LoadSkillsCatalog(slash.SkillsOptions{Config: f.cfg, Workspace: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{filepath.Join(ws.UserHomeDir, ".agents", "skills", "ok"), filepath.Join(ws.UserHomeDir, ".kode", "skills", "own")}
+	if got := cat.Dirs(); !slices.Equal(got, want) {
+		t.Errorf("open directories %q, want %q", got, want)
+	}
+	for _, name := range []string{"home", "gh"} {
+		prompt, matched, err := cat.InvokeSlash(context.Background(), name, "")
+		if err != nil || !matched || prompt != "<skill name=\""+name+"\">\nBODY\n</skill>" {
+			t.Errorf("/%s gives %q, %v", name, prompt, err)
+		}
+		if !hasNotice(cat, "other files", "private") {
+			t.Errorf("no notice about %s: %q", name, cat.Notices())
+		}
+	}
+}

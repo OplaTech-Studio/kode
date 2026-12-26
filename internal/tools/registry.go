@@ -260,13 +260,13 @@ func NewCoreRegistry(opts CoreOptions) (*Registry, error) {
 	reg.closers = append(reg.closers, st.Close)
 
 	coreTools := []Tool{
-		newReadFileTool(st),
+		readsSkills(st, newReadFileTool),
 		newEditFileTool(st),
 		newWriteFileTool(st),
 		newDeleteFileTool(st),
 		newMoveFileTool(st),
-		newGlobTool(st),
-		newGrepTool(st),
+		readsSkills(st, newGlobTool),
+		readsSkills(st, newGrepTool),
 		newShellTool(st),
 		newBashOutputTool(st),
 		newBashKillTool(st),

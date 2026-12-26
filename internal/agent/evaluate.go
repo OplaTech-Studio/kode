@@ -99,7 +99,10 @@ func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	if len(a.extraDeny) > 0 {
 		e.deny = slices.Concat(e.deny, a.extraDeny)
 	}
-	e.readDenial = func(p string) string { return cmp.Or(a.forbidden(p), a.readDenial(p, e.denyPaths, e.deny)) }
+	reader := a.InSkillDirs(a.allSkillDirs()...)
+	e.readDenial = func(p string) string {
+		return cmp.Or(reader.forbidden(p), reader.readDenial(p, e.denyPaths, e.deny))
+	}
 	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)

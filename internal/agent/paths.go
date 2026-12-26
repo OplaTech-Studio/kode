@@ -28,6 +28,7 @@ type pathChecker struct {
 	home          string
 	homeKodeDir   string
 	allowReadDirs []string
+	skillDirOf    func(p string) string
 	tmp           *pathguard.Guard // project tmp dir; nil while it does not exist
 	tmpDir        string           // what $TMPDIR is for a command
 	// dirs are the other directories a cd in the command may lead to, and lost
@@ -330,6 +331,7 @@ func newPathChecker(a *Authorizer) *pathChecker {
 		home:          a.userHome,
 		homeKodeDir:   a.homeKodeDir,
 		allowReadDirs: readDirs,
+		skillDirOf:    a.SkillDirOf,
 	}
 	if c.guard = c.addRoot(a.worktreeRoot, a.homeKodeDir); c.guard == nil {
 		return nil

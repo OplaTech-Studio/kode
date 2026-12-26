@@ -82,6 +82,7 @@ type skillEntry struct {
 	// For tierBuiltin: relOSPath is a path in builtinSkillFiles.
 	userRootDir string
 	relOSPath   string
+	dir         string // canonical, with the files of the skill; "" when they stay closed
 }
 
 // displayPath is the SKILL.md location shown in notices: absolute for user
@@ -127,12 +128,14 @@ type Catalog struct {
 	byName  map[string]skillEntry
 	sorted  []skillEntry
 	auto    []agent.SkillSummary
+	dirs    []string // replaced as a whole, never written in place
 	notices []string
 }
 
 // skillScan collects one Reload's results.
 type skillScan struct {
 	byName  map[string]skillEntry
+	private []os.FileInfo // see privateDirs
 	notices []string
 }
 
@@ -179,7 +182,7 @@ func (c *Catalog) Reload() error {
 	c.allowedKodeSkills = allowedKodeSkills
 	c.mu.Unlock()
 
-	scan := &skillScan{byName: make(map[string]skillEntry)}
+	scan := &skillScan{byName: make(map[string]skillEntry), private: privateDirs(c.opts.Workspace)}
 
 	// User directories (kode home and absolute global skills.dirs) are user tier
 	// wherever they are, even inside the worktree (kode started in ~ or in a
@@ -240,6 +243,7 @@ func (c *Catalog) Reload() error {
 	c.byName = scan.byName
 	c.sorted = sorted
 	c.auto = auto
+	c.dirs = skillDirsOf(sorted)
 	c.notices = scan.notices
 	c.mu.Unlock()
 	return nil
@@ -477,8 +481,7 @@ func (c *Catalog) loadAndRender(entry skillEntry, args string, byModel bool) (st
 	if byModel && fm.manualOnly() {
 		return "", errManualOnlySkill
 	}
-	expanded := expandSkillArguments(body, args)
-	safeBody := escapeClosingXMLTag(expanded, "skill")
+	safeBody := escapeClosingXMLTag(entry.aboutFiles(expandSkillArguments(body, args)), "skill")
 	return fmt.Sprintf("<skill name=%q>\n%s\n</skill>", entry.name, safeBody), nil
 }
 
@@ -655,6 +658,9 @@ func (c *Catalog) tryRegisterSkill(d skillDir, relOS, defaultName string, scan *
 	if err := fillSkillEntry(&entry, head, truncated, defaultName); err != nil {
 		scan.notef("skill %s skipped: %v", display, err)
 		return
+	}
+	if entry.dir, err = scan.openDir(filepath.Join(d.root.Name(), relOS)); err != nil {
+		scan.notef("the other files of skill %s cannot be read: %v", display, err)
 	}
 	scan.add(entry)
 }

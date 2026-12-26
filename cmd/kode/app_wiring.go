@@ -91,12 +91,12 @@ func (a *app) attachTools(ctx context.Context, approver tools.Approver, activity
 		subdirFn = a.SubdirRules.LoadOnce
 	}
 	skillsCat, err := slash.LoadSkillsCatalog(slash.SkillsOptions{
-		Config: a.Config, Workspace: a.Workspace, WorkspaceRoot: a.WorkspaceRoot,
-		RunAsUser: a.runAsUser,
+		Config: a.Config, Workspace: a.Workspace, WorkspaceRoot: a.WorkspaceRoot, RunAsUser: a.runAsUser,
 	})
 	if err != nil {
 		return err
 	}
+	a.Authorizer.SetSkillDirs(skillsCat.Dirs)
 	var modelsSnap func() config.ModelsConfig
 	if a.LLMRouter != nil {
 		modelsSnap = a.LLMRouter.ModelsSnapshot

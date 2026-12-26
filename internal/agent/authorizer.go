@@ -148,8 +148,10 @@ type sessionPolicy struct {
 	denyPaths     []string
 	allowReadDirs []string // session-only external directories approved for reading
 	said          string   // what the user typed, in lower case
+	skillDirs     func() []string
 
-	root     os.FileInfo // the workspace root; nil when there is none
+	rootDir  string
+	root     os.FileInfo // of rootDir; nil when there is none
 	anchored sync.Map    // absolute read rule -> its form relative to root, "" when outside
 }
 
@@ -272,10 +274,11 @@ func NewAuthorizer(opts AuthorizerOptions) (*Authorizer, error) {
 	}
 	session.compileLocked()
 	// A root that cannot be read leaves absolute rules matching as written.
+	session.rootDir = absOrEmpty(opts.WorktreeRoot)
 	session.root, _ = os.Stat(opts.WorktreeRoot)
 
 	return &Authorizer{
-		worktreeRoot:     absOrEmpty(opts.WorktreeRoot),
+		worktreeRoot:     session.rootDir,
 		addedDirs:        slices.Clone(opts.AddedDirs),
 		homeKodeDir:      absOrEmpty(opts.HomeKodeDir),
 		userHome:         userHome,

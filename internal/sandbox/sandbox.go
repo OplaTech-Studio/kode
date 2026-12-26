@@ -39,7 +39,8 @@ type Policy struct {
 	GitIndexDir   string   `json:"git_index_dir,omitempty"`
 	DenyReadPaths []string `json:"deny_read_paths,omitempty"`
 	// ReadOnlyPaths stay readable (never writable) even inside DenyReadPaths:
-	// kode's own logs in the project state dir, and Go's `go env -w` file.
+	// kode's own logs in the project state dir, Go's `go env -w` file, and the
+	// directories of skills. What is denied inside one of them stays denied.
 	ReadOnlyPaths []string `json:"read_only_paths,omitempty"`
 	AllowNetwork  bool     `json:"allow_network"`
 	// AllowLocalDebug permits a debug adapter inside the sandbox to trace child
@@ -333,17 +334,17 @@ func BuildSeatbeltProfile(policy Policy) (string, error) {
 			return "", err
 		}
 		b.WriteString(seatbeltGitMetadataDeny)
-		var nested []string
-		for _, d := range canonDenies {
-			for _, w := range reWritable {
-				if d != w && underAny(d, []string{w}) {
-					nested = append(nested, d)
-				}
+	}
+	var nested []string
+	for _, d := range canonDenies {
+		for _, w := range slices.Concat(readOnly, reWritable) {
+			if d != w && underAny(d, []string{w}) {
+				nested = append(nested, d)
 			}
 		}
-		if err := writeSBPLRule(&b, "deny file-read* file-write*", "subpath", nested); err != nil {
-			return "", err
-		}
+	}
+	if err := writeSBPLRule(&b, "deny file-read* file-write*", "subpath", nested); err != nil {
+		return "", err
 	}
 	if err := writeSBPLRule(&b, "allow file-read* file-write*", "subpath", tmpDirs); err != nil {
 		return "", err

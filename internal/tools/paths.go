@@ -47,24 +47,34 @@ func openAddedDirs(ws config.WorkspacePaths) (added []addedDir, err error) {
 		}
 	}()
 	for _, dir := range ws.AddedDirs {
-		guards, err := pathguard.NewGuards(dir, ws.HomeDir, ws.UserHomeDir)
+		d, err := openAddedDir(ws, dir)
 		if err != nil {
-			return added, fmt.Errorf("tools: %w", err)
+			return added, err
 		}
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			return added, fmt.Errorf("tools: open added directory: %w", err)
-		}
-		added = append(added, addedDir{dir, root, guards})
+		added = append(added, d)
 	}
 	return added, nil
 }
 
+func openAddedDir(ws config.WorkspacePaths, dir string) (addedDir, error) {
+	guards, err := pathguard.NewGuards(dir, ws.HomeDir, ws.UserHomeDir)
+	if err != nil {
+		return addedDir{}, fmt.Errorf("tools: %w", err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return addedDir{}, fmt.Errorf("tools: open added directory: %w", err)
+	}
+	return addedDir{dir, root, guards}, nil
+}
+
 // sandboxPolicy is the policy of the model's commands and of hooks on the files
-// it edits, which may write in the added directories too.
+// it edits, which may write in the added directories too, and read the files
+// that skills come with.
 func (s *sharedFSState) sandboxPolicy(allowNetwork bool) *sandbox.Policy {
 	p := sandbox.DefaultPolicy(s.ws, allowNetwork)
 	p.AddedDirs = s.ws.AddedDirs
+	p.ReadOnlyPaths = append(p.ReadOnlyPaths, s.defaultAuth.SkillDirs()...)
 	return &p
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,4 +189,34 @@ func TestStartupWarnsAboutADenyRuleThatCannotMatch(t *testing.T) {
 	if !strings.Contains(stderr.String(), `"secrets/[a"`) {
 		t.Errorf("stderr names no broken rule: %q", stderr.String())
 	}
+}
+
+// The files of a skill open with the skill, also of one that is found when the
+// conversation is cleared, and the rules hold there too.
+func TestFilesOfASkillAreReadUnderTheRules(t *testing.T) {
+	t.Parallel()
+	inst := deniedZebraApp(t)
+	dir := filepath.Join(inst.Workspace.HomeDir, "skills", "late")
+	for name, content := range map[string]string{"SKILL.md": "Read guide.md\n", "guide.md": "the guide\n", "secrets/a.go": "zebra-material\n"} {
+		full := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := json.RawMessage(fmt.Sprintf(`{"path":%q}`, filepath.Join(dir, "guide.md")))
+	if out, err := inst.Tools.Execute(context.Background(), "read_file", guide); err != nil || !out.IsError {
+		t.Errorf("before the skill is loaded: %+v, %v", out, err)
+	}
+	if err := inst.Skills.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	checkDeniedReadCall(t, inst.Tools, "read_file", readCall{args: string(guide)})
+	checkDeniedReadCall(t, inst.Tools, "read_file", readCall{args: fmt.Sprintf(`{"path":%q}`, filepath.Join(dir, "secrets", "a.go")), refused: true})
 }
