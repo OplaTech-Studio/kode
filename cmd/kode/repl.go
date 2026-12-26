@@ -44,6 +44,7 @@ func runInteractiveREPL(
 	if ok, err := r.setUpFirst(ctx); !ok {
 		return err
 	}
+	instance.startStayingAwake(ctx)
 	r.greet()
 	defer func() {
 		instance.leaveConversation(ctx)
@@ -411,6 +412,8 @@ func executeInteractiveChatTurn(
 	defer stopTurn()
 
 	r.app.currentRemoteSync().Refresh()
+	r.app.turnsRunning.Add(1)
+	defer r.app.turnsRunning.Add(-1)
 	streams := &turnStreams{renderer: r.renderer}
 	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams.take))
 

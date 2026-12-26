@@ -125,6 +125,8 @@ type AgentConfig struct {
 	// BackgroundTasks lets the model start tasks that go on in the background
 	// of an interactive session, which spends tokens nobody waits for.
 	BackgroundTasks bool `yaml:"background_tasks"`
+	// KeepAwake keeps the computer from falling asleep while agents work.
+	KeepAwake bool `yaml:"keep_awake"`
 }
 
 // ModelsConfig binds logical agent roles to concrete provider models.
@@ -639,6 +641,7 @@ func DefaultConfig() Config {
 		},
 		Agent: AgentConfig{
 			MaxTurnInputTokens: defaultMaxTurnInputTokens,
+			KeepAwake:          true,
 		},
 		Team:   defaultTeamConfig(),
 		Agents: defaultAgentsConfig(),

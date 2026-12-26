@@ -155,6 +155,7 @@ type app struct {
 	swarmRef     atomic.Pointer[swarm]      // see swarm()
 	teamworkRef  atomic.Pointer[teamworkUI] // see teamwork()
 	tasksRunning atomic.Int32               // the tasks in the background
+	turnsRunning atomic.Int32               // the turns of the conversation, 0 or 1
 	loopStatus   atomic.Pointer[string]     // the running /loop; nil without one
 	// footerChanged redraws the line under the input box; nil without one.
 	footerChanged func()

@@ -164,6 +164,11 @@ agent:
   # Where a task sub-agent's git worktree branches from: default (origin's
   # default branch, else HEAD) or head (the current local HEAD).
   worktree_base_ref: "default"
+  # Let the model start sub-agents that go on in the background of a session.
+  background_tasks: false
+  # Keep the computer from falling asleep while agents work (caffeinate on macOS,
+  # systemd-inhibit on Linux). A closed lid still sends it to sleep.
+  keep_awake: true
 
 # What a team of agents (/swarm) may use together, its lead included. The team
 # pauses when it reaches one, and /swarm resume usd=2 lets it go on; 0 is no

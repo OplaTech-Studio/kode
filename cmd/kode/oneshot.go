@@ -89,6 +89,8 @@ func runOneShotPrint(ctx context.Context, run oneShotRun, renderer *ui.Renderer)
 	if err != nil {
 		return err
 	}
+	run.instance.turnsRunning.Add(1)
+	run.instance.startStayingAwake(ctx)
 	endTurn := activeSess.beginTurn(run.instance, sess, false)
 	outcome, err := run.in.run(ctx, loop, resolvedPrompt, hooks)
 	endTurn()
