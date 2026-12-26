@@ -599,6 +599,32 @@ func (s *CheckpointStore) MaxTurn(sessionID string) int {
 	return turns[len(turns)-1]
 }
 
+// KeepTurn has MaxTurn count turn although it changed no file. The history of a
+// compacted conversation no longer says how many turns came before, and the turns
+// after it would otherwise be given the files of others when it is resumed.
+func (s *CheckpointStore) KeepTurn(sessionID string, turn int) error {
+	if s == nil || s.dir == "" || !validCheckpointSessionID(sessionID) || turn < 1 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	baseRoot, err := openCheckpointBaseRoot(s.dir, true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = baseRoot.Close() }()
+	sessRoot, err := openCheckpointChildRoot(baseRoot, sessionID, true)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sessRoot.Close() }()
+	turnRoot, err := openCheckpointChildRoot(sessRoot, strconv.Itoa(turn), true)
+	if err != nil {
+		return err
+	}
+	return turnRoot.Close()
+}
+
 // DiscardTurnsFrom removes checkpoint directories for turns >= fromTurn.
 func (s *CheckpointStore) DiscardTurnsFrom(sessionID string, fromTurn int) error {
 	if s == nil || s.dir == "" || !validCheckpointSessionID(sessionID) || fromTurn < 1 {

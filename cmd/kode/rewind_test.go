@@ -959,6 +959,29 @@ func TestRewindReportsABrokenCheckpointStoreAndACancelledRestore(t *testing.T) {
 	})
 }
 
+// Its history begins with the summary then, so the numbers of the turns after it
+// have to come from somewhere else, or they get the files of an earlier one.
+func TestTurnsKeepTheirNumbersWhenACompactedSessionIsResumed(t *testing.T) {
+	t.Parallel()
+	r := newCompactedRewindRig(t)
+	want, err := r.ui().command(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.active.save(t.Context(), r.app, r.sess); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := r.app.Sessions.Load(t.Context(), r.app.Workspace.CWD, r.active.currentID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.active = newActiveSession()
+	r.active.resumed(r.app, stored)
+	if got, err := r.ui().command(t.Context(), ""); err != nil || got != want {
+		t.Errorf("after the resume:\n%s (%v)\nbefore it:\n%s", got, err, want)
+	}
+}
+
 func TestRewindConversationNeedsASessionAndACompactedTurnKeepsItsOwn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

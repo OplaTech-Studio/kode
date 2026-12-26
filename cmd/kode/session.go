@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -198,7 +199,13 @@ func (s *activeSession) saveAs(parentCtx context.Context, a *app, sess *agent.Se
 	}
 	s.mu.Lock()
 	s.id, s.revision = res.ID, res.Revision
+	turns := s.turnCount
 	s.mu.Unlock()
+	if turns > len(extractHistoryTurns(hist)) {
+		if err := a.Checkpoints.KeepTurn(res.ID, turns); err != nil {
+			return fmt.Errorf("keep the number of the turn: %w", err)
+		}
+	}
 	if res.Notice != "" {
 		a.warnOnce(res.Notice)
 	}
