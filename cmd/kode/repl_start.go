@@ -325,7 +325,9 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	r.active = newActiveSession()
 	instance.swarmRef.Store(newSwarm(ctx, instance, r.session, r.active))
-	instance.teamworkRef.Store(newTeamworkUI(ctx, instance, r.prompter.Waits))
+	tw := newTeamworkUI(ctx, instance, r.prompter.Waits)
+	tw.history = r.session.History
+	instance.teamworkRef.Store(tw)
 	r.editor.SetAgentControl(instance.tellAgent, instance.stopAgent)
 	r.editor.SetTeamBoards(ctx, instance.teamBoards())
 	instance.openBoard = func(ctx context.Context, kind string) (bool, error) {

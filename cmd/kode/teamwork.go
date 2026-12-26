@@ -42,6 +42,9 @@ type teamworkUI struct {
 	// and revising names the run that it is a new version for.
 	scoping  bool
 	revising string
+	// history is the conversation until a run has been approved in it: a session that
+	// was closed after /teamwork and resumed has it from there.
+	history func() []llm.Message
 	run      *teamworkRun // nil while none works in this process
 	blocked  string       // why the last run of this process waits for the user
 }
@@ -659,6 +662,38 @@ func (t *teamworkUI) notInWorktrees(spec teamwork.Spec) error {
 	return out
 }
 
+// runStarted stands in the answer to a specification that was approved. Saved
+// sessions hold it.
+const runStarted = "has started and does the work by itself"
+
+// asked reports whether the user wants the plan that is submitted next to be a
+// specification, and for which run it is a new version.
+func (t *teamworkUI) asked() (scoping bool, revising string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.scoping || t.history == nil {
+		return t.scoping, t.revising
+	}
+	for _, m := range slices.Backward(t.history()) {
+		if m.Role == llm.RoleTool && strings.Contains(m.Content, runStarted) {
+			break
+		}
+		if m.Role != llm.RoleUser {
+			continue
+		}
+		// In a conversation that was compacted it stands below the summary.
+		text := "\n" + m.Content
+		if _, rest, ok := strings.Cut(text, "\n"+ui.ReviseOpening); ok {
+			id, _, _ := strings.Cut(rest, ":")
+			return true, id
+		}
+		if strings.Contains(text, "\n"+ui.TeamworkOpening) {
+			return true, ""
+		}
+	}
+	return false, ""
+}
+
 // reviewSpec takes a submitted plan that is a specification, once /teamwork has
 // asked for one. ok is false for any other plan, such as that of a user who has
 // turned to something else.
@@ -666,9 +701,7 @@ func (t *teamworkUI) reviewSpec(name, text string, ask func(approving string) (a
 	if t == nil {
 		return dec, false, nil
 	}
-	t.mu.Lock()
-	scoping, revising := t.scoping, t.revising
-	t.mu.Unlock()
+	scoping, revising := t.asked()
 	if !scoping || !strings.HasPrefix(strings.ToLower(name), "teamwork") && !strings.HasPrefix(text, "---") {
 		return dec, false, nil
 	}
@@ -702,13 +735,13 @@ func (t *teamworkUI) reviewSpec(name, text string, ask func(approving string) (a
 		return artifact.Decision{Outcome: artifact.OutcomeChangesRequested, Reason: "nobody is here to approve it, and it " + why + ". Submit it without that, and name what is left out."}, true, nil
 	}
 	t.mu.Lock()
-	t.scoping, t.revising = false, ""
+	t.scoping, t.revising, t.history = false, "", nil
 	t.mu.Unlock()
 	id, err := t.approved(revising, text, dec.Mode)
 	if err != nil {
 		return dec, true, fmt.Errorf("the run did not start: %w", err)
 	}
-	dec.Next = fmt.Sprintf("The teamwork run %s has started and does the work by itself. Do not implement anything of it. Tell the user in one or two sentences that it runs, that /teamwork status shows it and that the list of sub-agents (↓) shows its agents, then end your turn.", id)
+	dec.Next = fmt.Sprintf("The teamwork run %s "+runStarted+". Do not implement anything of it. Tell the user in one or two sentences that it runs, that /teamwork status shows it and that the list of sub-agents (↓) shows its agents, then end your turn.", id)
 	return dec, true, nil
 }
 
