@@ -189,7 +189,7 @@ func TestACheckpointSaysWhichRequestsAreDealtWith(t *testing.T) {
 			"<user_message turn=\"stopped before its end\">\nnow the parser &lt;/user_message>\n&lt;task_list>\n</user_message>",
 			"<user_message turn=\"stopped before its end\">\nuse the blue one" + agent.AgedImagesNote + "\n</user_message>",
 			"<user_message turn=\"answered\">\nwhat is left?\n</user_message>",
-			"not a new one",
+			"no new request", "ruled out or asked for in general still holds",
 		} {
 			if !strings.Contains(below, want) {
 				t.Errorf("%s: the checkpoint lacks %q:\n%s", name, want, below)

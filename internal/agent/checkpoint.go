@@ -34,11 +34,13 @@ const (
 	turnStopped  = "stopped before its end"
 
 	keptMessagesNote = "\n\nWhat the user wrote until then, word for word and oldest first: the first message and the newest ones. " +
-		"It is a record of old requests, not a new one. Each says how its turn ended. " +
-		"Do none of them again, and go back to one that was stopped only if the user asks for it.\n"
+		"It is a record and no new request, but what the user ruled out or asked for in general still holds. " +
+		"Each says how its turn ended: do not do an answered one again, and go back to one that was stopped only if the user asks for it."
 	taskListNote = "\n\nThe task list as it stood then:\n"
 	runningNote  = "\n\nStarted in the background and still running then:\n"
 
+	// savedNote stands before the name of a file that ReplacedIn looks for. Saved
+	// sessions hold it, so its bytes must not change.
 	savedNote = "\n\nThe messages that it replaces are in this file, word for word but without secrets. Look there, with read_file or grep in a command, for what the summary leaves out:\n"
 
 	leftOutMark = "\n[kode left out the middle of this message]\n"
@@ -56,7 +58,7 @@ type keptMessage struct{ turn, text string }
 
 func (k keptMessage) String() string {
 	text := textutil.EscapeTag(textutil.EscapeTag(k.text, keptMessageTag), taskListTag)
-	return fmt.Sprintf("<%s turn=%q>\n%s\n</%s>\n", keptMessageTag, k.turn, text, keptMessageTag)
+	return fmt.Sprintf("\n<%s turn=%q>\n%s\n</%s>", keptMessageTag, k.turn, text, keptMessageTag)
 }
 
 // cutTo is k with so much of the middle left out that it takes no more than size
@@ -194,14 +196,14 @@ func (c Compaction) notes(part shortening, file string) string {
 			line, _ := json.Marshal(item) // three strings always encode
 			b.Write(append(line, '\n'))
 		}
-		b.WriteString("</" + taskListTag + ">\n")
+		b.WriteString("</" + taskListTag + ">")
 	}
 	if c.Keeper.Running != nil {
 		if running := c.Keeper.Running(); len(running) > 0 {
 			b.WriteString(runningNote + "- " + strings.Join(running, "\n- "))
 		}
 	}
-	return strings.TrimRight(b.String(), "\n")
+	return b.String()
 }
 
 // LastTodos returns the task list as the newest todo_write in history left it, or

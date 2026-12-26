@@ -110,6 +110,33 @@ func TestAnExportHasWhatWasCompacted(t *testing.T) {
 	}
 }
 
+// Another process has only what is stored: the next compaction there goes on from
+// the checkpoint.
+func TestAResumedSessionKeepsTheFirstRequestAndTheTaskList(t *testing.T) {
+	t.Parallel()
+	r, u, _ := compactedTwice(t)
+	id := r.active.currentID()
+	r.active.reset()
+	r.session.ClearHistory()
+	r.app.Todos.Clear()
+	if _, err := r.Resume(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	r.session.Restore(r.session.Prefix(), append(r.session.History(), llm.Message{Role: llm.RoleUser, Content: "fifth"}, llm.Message{Role: llm.RoleAssistant, Content: "five"}))
+	if _, err := r.session.Compact(t.Context(), summaryWriter{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := r.session.History()[0].Content
+	for _, want := range []string{"\nfirst\n", "\nsecond\nrequest\n", "\nfourth: ", "\nfifth\n", `{"id":"1","content":"look","status":"in_progress"}`} {
+		if strings.Count(checkpoint, want) != 1 {
+			t.Errorf("%q is %d times in the checkpoint:\n%s", want, strings.Count(checkpoint, want), checkpoint)
+		}
+	}
+	if turns := u.turns(); len(turns) != 0 {
+		t.Errorf("a request in the checkpoint counts as a turn: %+v", turns)
+	}
+}
+
 func TestTheModelCanReadWhatWasCompacted(t *testing.T) {
 	t.Parallel()
 	r, _, _ := compactedTwice(t)

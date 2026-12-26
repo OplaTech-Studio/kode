@@ -645,7 +645,7 @@ func TestWorktreeTaskReadsItsWorktreeAndReportsThatItIsKept(t *testing.T) {
 	}
 }
 
-// A worktree task lists the skills its executor carries (WithSkills), not the
+// A worktree task lists the skills its executor carries (InWorktree), not the
 // main checkout's. An explorer gets no skill tool because its prompt has no
 // <available_skills>, and a task cannot start one.
 func TestWorktreeTaskListsWorktreeSkillsAndExploreHasNoSkillTool(t *testing.T) {
