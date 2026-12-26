@@ -627,8 +627,8 @@ func TestLoadSendReasoningAndTurnInputTokenCap(t *testing.T) {
 				t.Errorf("providers.%s.send_reasoning = %q, want auto", name, p.SendReasoning)
 			}
 		}
-		if cfg.Agent.MaxTurnInputTokens != 5_000_000 {
-			t.Errorf("agent.max_turn_input_tokens = %d, want 5000000", cfg.Agent.MaxTurnInputTokens)
+		if cfg.Agent.MaxTurnInputTokens != 20_000_000 {
+			t.Errorf("agent.max_turn_input_tokens = %d, want 20000000", cfg.Agent.MaxTurnInputTokens)
 		}
 		if cfg.Agent.MaxContextTokens != 400_000 {
 			t.Errorf("agent.max_context_tokens = %d, want 400000", cfg.Agent.MaxContextTokens)

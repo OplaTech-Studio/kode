@@ -25,7 +25,7 @@ const (
 	// reading again, about half of it for what was over 150k.
 	subagentWindow = 200_000
 	// defaultMaxTurnInputTokens matches the config default for agent.max_turn_input_tokens.
-	defaultMaxTurnInputTokens = 5_000_000
+	defaultMaxTurnInputTokens = 20_000_000
 	penultimateStepNote       = "\n[system note: final tool step reached; give your final answer next without calling further tools]"
 	skippedAfterRejection     = "skipped because an earlier tool call in this batch was not approved"
 	interruptedToolResult     = "interrupted before this tool call finished"

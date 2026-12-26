@@ -192,8 +192,10 @@ log:
   max_size_bytes: 10485760
 
 agent:
-  # A turn stops once its steps have sent this many input tokens in total.
-  max_turn_input_tokens: 2000000
+  # A turn stops once its steps have sent this many input tokens in total; those
+  # that the provider had in its cache count by their price. An hour of steady work
+  # takes about 2 million, so this is a night.
+  max_turn_input_tokens: 20000000
   # How much of a model's context window the main agent works with. At 60 % of it
   # old tool results are shortened, at 80 % a summary takes the place of the older
   # turns. Every step pays for reading the conversation again, so a window of a

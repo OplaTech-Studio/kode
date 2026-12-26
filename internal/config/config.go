@@ -23,7 +23,7 @@ import (
 
 const redactedPlaceholder = "[REDACTED]"
 
-const defaultMaxTurnInputTokens = 5_000_000
+const defaultMaxTurnInputTokens = 20_000_000
 
 // defaultMaxContextTokens: every step reads the whole conversation again, also
 // from a cache that has to be paid for.
