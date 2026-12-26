@@ -45,8 +45,8 @@ type teamworkUI struct {
 	// history is the conversation until a run has been approved in it: a session that
 	// was closed after /teamwork and resumed has it from there.
 	history func() []llm.Message
-	run      *teamworkRun // nil while none works in this process
-	blocked  string       // why the last run of this process waits for the user
+	run     *teamworkRun // nil while none works in this process
+	blocked string       // why the last run of this process waits for the user
 }
 
 // teamworkRun is a run at work.
