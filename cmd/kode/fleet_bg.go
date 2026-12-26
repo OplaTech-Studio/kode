@@ -101,11 +101,15 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 	case !r.tty.IsTerminal():
 		return "", errors.New("/bg needs a terminal; kode --bg starts a session from a script")
 	case len(r.session.History()) == 0 && instruction == "":
-		if r.opts.after.view {
-			m.moved = true
-			return "", nil
+		if !r.opts.after.view {
+			return "", errors.New("there is nothing to move yet; /bg <task> starts with one")
 		}
-		return "", errors.New("there is nothing to move yet; /bg <task> starts with one")
+		// The list would ask, and a no there ends kode.
+		if err := m.trust(ctx); err != nil {
+			return "", fmt.Errorf("not moved: %w", err)
+		}
+		m.moved = true
+		return "", nil
 	}
 	if stays := r.app.staysHere(); len(stays) > 0 {
 		ok, err := r.prompter.ConfirmList(ctx, "Move to the background", "Stop these and move the session?", stays,
@@ -120,6 +124,14 @@ func (m *mover) command(ctx context.Context, instruction string) (string, error)
 	}
 	m.moved, m.id, r.opts.after.session = true, id, id
 	return "goes on in the background as " + id + "\nkode attach " + id + " opens it, and kode agents lists every one", nil
+}
+
+// trust asks whether background sessions may work in this folder, once.
+func (m *mover) trust(ctx context.Context) error {
+	s := newSupervisor(m.repl.app.Workspace.HomeDir)
+	defer s.Close()
+	s.confirm = m.repl.prompter.ConfirmStart
+	return s.trust(ctx, m.repl.app)
 }
 
 func (m *mover) move(ctx context.Context, instruction string) (id string, err error) {

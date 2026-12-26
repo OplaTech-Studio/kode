@@ -198,6 +198,27 @@ func TestBgAsksBeforeItStopsWhatCannotMove(t *testing.T) {
 	s.ends()
 }
 
+// A no to the question that ← twice leads to keeps the user in the session.
+func TestANoToTrustKeepsTheSessionOpen(t *testing.T) {
+	t.Parallel()
+	r := newFleetRig(t, "")
+	s := r.open()
+	waitForOutput(t, s.out, "? for shortcuts · ")
+	s.send(pressLeft)
+	waitForOutput(t, s.out, "← again moves this session")
+	s.send(pressLeft)
+	waitForOutput(t, s.out, "Do you trust the files in this folder?")
+	s.send("n")
+	waitForOutput(t, s.out, "no session works in it in the background")
+	s.send("/nosuch\r")
+	waitForOutput(t, s.out, "unknown command /nosuch")
+	s.send("\x04")
+	s.ends()
+	if s.after.view || !r.s.store.Empty() {
+		t.Errorf("after a no the list opens: %t, sessions: %t", s.after.view, !r.s.store.Empty())
+	}
+}
+
 // The first session that goes to the background in a folder asks whether the user
 // trusts it, whichever way it goes there.
 func TestBgAsksForTrustInTheFolder(t *testing.T) {

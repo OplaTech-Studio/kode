@@ -35,10 +35,21 @@ const (
 )
 
 // notTrustedError begins with the words that scripts look for.
-type notTrustedError struct{}
+type notTrustedError struct {
+	refused bool // the user was asked and said no
+}
 
-func (notTrustedError) Error() string {
+func (e notTrustedError) Error() string {
+	if e.refused {
+		return "Workspace not trusted, so no session works in it in the background"
+	}
 	return "Workspace not trusted: run kode agents in it on a terminal and say yes"
+}
+
+// Is makes every notTrustedError the same for errors.Is.
+func (notTrustedError) Is(target error) bool {
+	_, ok := target.(notTrustedError)
+	return ok
 }
 
 // launchSettings are the flags of a session that its next process needs again.
@@ -531,7 +542,7 @@ func (s *supervisor) trust(ctx context.Context, a *app) error {
 		return err
 	}
 	if !ok {
-		return notTrustedError{}
+		return notTrustedError{refused: true}
 	}
 	return config.SaveWorkspaceTrust(a.Workspace)
 }
