@@ -655,48 +655,20 @@ func (a *Activity) drawSeqLocked() ([]byte, int) {
 // spinner line (with the pet beside it) and how many rows that line takes.
 func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
 	now := a.now()
-	text := cmp.Or(a.detail, "Thinking…")
-	// A call running a sub-agent has a block of its own above the line.
-	tools := len(a.running) - len(a.byParent)
-	if a.phase == phaseTools && tools <= 0 && len(a.live) > 0 {
-		text = fmt.Sprintf("waiting for %s…", countOf(len(a.live), "sub-agent", "sub-agents"))
-	}
-	if a.phase == phaseTools && tools > 0 {
-		var oldest time.Time
-		for k, rc := range a.running {
-			if a.byParent[k] != nil {
-				continue
-			}
-			text = rc.label
-			if oldest.IsZero() || rc.started.Before(oldest) {
-				oldest = rc.started
-			}
-		}
-		if tools > 1 {
-			text = fmt.Sprintf("running %d tools…", tools)
-		}
-		if a.detail != "" {
-			text = a.detail
-		}
-		if secs := int(now.Sub(oldest).Seconds()); secs >= 1 {
-			text += fmt.Sprintf(" (%ds)", secs)
-		}
-	}
-	progress := formatElapsed(now.Sub(a.turnStart))
-	if a.step > 1 {
-		progress += fmt.Sprintf(" · step %d", a.step)
-	}
-	if a.toolsDone > 0 {
-		progress += fmt.Sprintf(" · %d %s done", a.toolsDone, plural(a.toolsDone, "tool", "tools"))
-	}
-	frames := []rune(spinnerFrames)
 	cols := defaultTermWidth
 	if a.width != nil {
 		if w := a.width(); w > 0 {
 			cols = w
 		}
 	}
+	line, rows = a.statusLineLocked(now, cols)
+	return a.blockRowsLocked(cols, rows, now), line, rows
+}
 
+// statusLineLocked is the status line laid out in cols columns and how many
+// rows it takes: the line alone, or beside the pet's middle row while the pet
+// stands at the right.
+func (a *Activity) statusLineLocked(now time.Time, cols int) (line string, rows int) {
 	var petRows []string
 	textCols := cols - 1 // one column short of the edge, so a line never wraps
 	if a.pet != nil && cols >= petMinCols {
@@ -704,18 +676,88 @@ func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
 			textCols = cols - a.pet.Width() - 3
 		}
 	}
-	head := string(frames[a.frame%len(frames)]) + " " + text
-	plain := ellipsize(TermSafe(head+"  "+progress), textCols)
-	lineW := uniseg.StringWidth(plain)
+	line, lineW := a.spinnerLineLocked(now, textCols)
+	if len(petRows) == 0 {
+		return line, 1
+	}
+	return a.besidePetLine(petRows, line, lineW, cols), len(petRows)
+}
+
+// spinnerLineLocked is the spinner, what is happening and the dim progress,
+// in at most textCols columns, with the columns it takes.
+func (a *Activity) spinnerLineLocked(now time.Time, textCols int) (line string, lineW int) {
+	frames := []rune(spinnerFrames)
+	head := string(frames[a.frame%len(frames)]) + " " + a.zoneTextLocked(now)
+	plain := ellipsize(TermSafe(head+"  "+a.progressLocked(now)), textCols)
+	lineW = uniseg.StringWidth(plain)
 	// The label in the accent color, the progress dim.
 	label := plain
 	if w := uniseg.StringWidth(TermSafe(head)); w < lineW {
 		label = truncateCells(plain, w)
 	}
-	line = a.r.styles.Accent(label) + a.r.styles.Dim(plain[len(label):])
-	if len(petRows) == 0 {
-		return a.blockRowsLocked(cols, 1, now), line, 1
+	return a.r.styles.Accent(label) + a.r.styles.Dim(plain[len(label):]), lineW
+}
+
+// zoneTextLocked is what the spinner line says is happening: the running
+// call's label, a count when several run, the detail while set, or
+// "Thinking…".
+func (a *Activity) zoneTextLocked(now time.Time) string {
+	// A call running a sub-agent has a block of its own above the line.
+	tools := len(a.running) - len(a.byParent)
+	if a.phase == phaseTools {
+		if tools > 0 {
+			return a.runningTextLocked(tools, now)
+		}
+		if len(a.live) > 0 {
+			return fmt.Sprintf("waiting for %s…", countOf(len(a.live), "sub-agent", "sub-agents"))
+		}
 	}
+	return cmp.Or(a.detail, "Thinking…")
+}
+
+// runningTextLocked is the label of the tools running now: the oldest call's
+// label and for how long it has run, a count when several run, or the detail
+// while it is set.
+func (a *Activity) runningTextLocked(tools int, now time.Time) string {
+	var oldest time.Time
+	text := "" // the loop sets it: tools > 0 means a call that is no sub-agent's runs
+	for k, rc := range a.running {
+		if a.byParent[k] != nil {
+			continue
+		}
+		text = rc.label
+		if oldest.IsZero() || rc.started.Before(oldest) {
+			oldest = rc.started
+		}
+	}
+	if tools > 1 {
+		text = fmt.Sprintf("running %d tools…", tools)
+	}
+	if a.detail != "" {
+		text = a.detail
+	}
+	if secs := int(now.Sub(oldest).Seconds()); secs >= 1 {
+		text += fmt.Sprintf(" (%ds)", secs)
+	}
+	return text
+}
+
+// progressLocked is the dim part of the line: time since the turn began, the
+// step and the tools finished so far.
+func (a *Activity) progressLocked(now time.Time) string {
+	progress := formatElapsed(now.Sub(a.turnStart))
+	if a.step > 1 {
+		progress += fmt.Sprintf(" · step %d", a.step)
+	}
+	if a.toolsDone > 0 {
+		progress += fmt.Sprintf(" · %d %s done", a.toolsDone, plural(a.toolsDone, "tool", "tools"))
+	}
+	return progress
+}
+
+// besidePetLine lays the pet's rows out at the right of cols columns, with
+// line beside the pet's middle row.
+func (a *Activity) besidePetLine(petRows []string, line string, lineW, cols int) string {
 	mid := len(petRows) / 2
 	var b strings.Builder
 	for i, pr := range petRows {
@@ -732,7 +774,7 @@ func (a *Activity) zoneLocked() (blocks []string, line string, rows int) {
 		}
 		b.WriteString(left + strings.Repeat(" ", max(1, pad)) + pr)
 	}
-	return a.blockRowsLocked(cols, len(petRows), now), b.String(), len(petRows)
+	return b.String()
 }
 
 // formatElapsed renders d as "4s" or "2m05s".

@@ -1004,109 +1004,191 @@ func (s *Screen) renderLocked() {
 		return
 	}
 	s.syncSizeLocked()
-	if s.prev == nil || len(s.prev) != s.rows {
-		s.prev = make([]string, s.rows)
-		for i := range s.prev {
-			s.prev[i] = "\x00" // never equal to a drawn row
-		}
-	}
+	s.resetPrevLocked()
 	if s.overlayOn {
 		s.renderOverlayLocked()
 		return
 	}
-	t, d := s.vt, s.dock
-	g := s.layoutLocked()
-	top := s.viewTopLocked(g)
-	liveTop := g.total - g.l
-	dockFirst := s.dockRows - g.d
-	todoTop := g.v + g.l
-	dockTop := todoTop + g.t // first screen row of the dock
-	var todoLines []string
-	if g.t > 0 {
-		todoLines = s.pinnedRowsLocked(g.t)
-	}
-	// liveRow is the first screen row of the live region. Under the input box
-	// it follows the conversation's last line, as Claude Code draws work in
-	// progress, and sinks to just above the box once the conversation fills
-	// the view; min keeps that move continuous. Without the box (a dialog or
-	// question has the input) it takes the box's place at the bottom.
-	liveRow := g.v
-	if g.d > 0 || g.t > 0 {
-		liveRow = min(g.c-top, g.v)
-	}
-
-	// The pill sits on the row right above the input box, where the pet's
-	// last row is; the pet's other rows stay blank meanwhile rather than show
-	// a pet cut in half. Without a box it sits above the live region.
-	pillRow := -1
-	if !s.follow {
-		pillRow = g.v - 1
-		if g.t == 0 && g.d > 0 {
-			pillRow = dockTop + max(0, s.dockBoxTop-dockFirst) - 1
-		}
-	}
-
-	var out, row bytes.Buffer
+	f := s.frameLocked()
+	var out bytes.Buffer
 	out.WriteString(syncStart + hideCursor)
 	s.pill = pillRect{}
 	for i := 0; i < s.rows; i++ {
-		row.Reset()
-		drawn := 0
-		switch {
-		case i == pillRow:
-			c0, c1 := appendPill(&row, pillLabel(s.newBlocks), s.cols, s.styles.NoColor())
-			s.pill = pillRect{shown: true, row: i, c0: c0, c1: c1}
-			drawn = s.cols - 1
-		case i >= dockTop:
-			if r := dockFirst + i - dockTop; r < len(d.lines) && ((pillRow < 0 && g.t == 0) || r >= s.dockBoxTop) {
-				drawn = d.renderRow(&row, r, s.cols)
-			}
-		case i >= todoTop && i < dockTop:
-			if r := i - todoTop; r < len(todoLines) {
-				row.WriteString(todoLines[r])
-			}
-		case i == s.rows-1 && s.toast != "":
-			row.WriteString("  " + s.styles.Dim(s.toast))
-		case i >= liveRow && i < liveRow+g.l:
-			drawn = t.renderRow(&row, liveTop+i-liveRow, s.cols)
-		case i < g.v && top+i < g.c:
-			ok := false
-			if c0, c1 := s.selRangeLocked(top + i); c1 > c0 {
-				drawn, ok = t.renderRowSelected(&row, top+i, s.cols, c0, c1), true
-			} else if art := t.lines[top+i].art; art != 0 {
-				drawn, ok = s.introRowLocked(&row, top+i, int(art)-1)
-			}
-			if !ok {
-				drawn = t.renderRow(&row, top+i, s.cols)
-			}
-		}
-		if drawn < s.cols {
-			row.WriteString("\x1b[K")
-		}
-		if row.String() != s.prev[i] {
-			s.prev[i] = row.String()
-			out.WriteString("\x1b[" + strconv.Itoa(i+1) + ";1H")
-			out.Write(row.Bytes())
-		}
+		f.writeRow(&out, i)
 	}
-
-	// The cursor shows where input goes: in the input box, else in a
-	// question or dialog of the live region. While neither has it (a reply
-	// streaming with no box) it stays hidden.
-	crow, ccol, show := -1, 0, false
-	switch {
-	case g.d > 0:
-		if r := d.row - dockFirst; r >= 0 && r < g.d {
-			crow, ccol, show = dockTop+r, d.col, !d.hidden
-		}
-	case g.l > 0 && t.row >= liveTop:
-		crow, ccol, show = liveRow+t.row-liveTop, t.col, !t.hidden
-	}
-	if show && crow >= 0 && crow < s.rows && crow != pillRow {
-		out.WriteString("\x1b[" + strconv.Itoa(crow+1) + ";" + strconv.Itoa(min(ccol, s.cols-1)+1) + "H" + showCursor)
-	}
+	f.writeCursor(&out)
 	out.WriteString(syncEnd)
 	_, _ = s.out.Write(out.Bytes())
+}
+
+// resetPrevLocked makes every row differ from what the last frame drew, so
+// this frame draws all of them.
+func (s *Screen) resetPrevLocked() {
+	if s.prev != nil && len(s.prev) == s.rows {
+		return
+	}
+	s.prev = make([]string, s.rows)
+	for i := range s.prev {
+		s.prev[i] = "\x00" // never equal to a drawn row
+	}
+}
+
+// screenFrame is one compositor pass: where the conversation, the live
+// region, the pinned rows and the dock land on the screen, and the row buffer
+// every row is drawn into.
+type screenFrame struct {
+	s         *Screen
+	g         layout
+	top       int // first conversation line shown
+	liveTop   int // first live line
+	dockFirst int // first dock row drawn
+	todoTop   int // first screen row of the pinned rows
+	dockTop   int // first screen row of the dock
+	todoLines []string
+	liveRow   int // first screen row of the live region
+	pillRow   int // screen row of the pill, -1 while it is not shown
+	row       bytes.Buffer
+}
+
+// frameLocked lays the frame out: where every region lands on the screen and
+// which dock and pinned rows are drawn.
+func (s *Screen) frameLocked() screenFrame {
+	f := screenFrame{s: s, g: s.layoutLocked()}
+	f.top = s.viewTopLocked(f.g)
+	f.liveTop = f.g.total - f.g.l
+	f.dockFirst = s.dockRows - f.g.d
+	f.todoTop = f.g.v + f.g.l
+	f.dockTop = f.todoTop + f.g.t
+	if f.g.t > 0 {
+		f.todoLines = s.pinnedRowsLocked(f.g.t)
+	}
+	f.liveRow = f.liveRowOn()
+	f.pillRow = f.pillRowOn()
+	return f
+}
+
+// liveRowOn is the first screen row of the live region. Under the input box
+// it follows the conversation's last line, as Claude Code draws work in
+// progress, and sinks to just above the box once the conversation fills
+// the view; min keeps that move continuous. Without the box (a dialog or
+// question has the input) it takes the box's place at the bottom.
+func (f *screenFrame) liveRowOn() int {
+	if f.g.d > 0 || f.g.t > 0 {
+		return min(f.g.c-f.top, f.g.v)
+	}
+	return f.g.v
+}
+
+// pillRowOn is the row the pill sits on: right above the input box, where the
+// pet's last row is, so the pet's other rows stay blank meanwhile rather than
+// show a pet cut in half; without a box it sits above the live region. It is
+// -1 while following the conversation.
+func (f *screenFrame) pillRowOn() int {
+	if f.s.follow {
+		return -1
+	}
+	if f.g.t == 0 && f.g.d > 0 {
+		return f.dockTop + max(0, f.s.dockBoxTop-f.dockFirst) - 1
+	}
+	return f.g.v - 1
+}
+
+// writeRow draws screen row i and writes it to out when it is not the row the
+// last frame drew.
+func (f *screenFrame) writeRow(out *bytes.Buffer, i int) {
+	s := f.s
+	f.row.Reset()
+	if drawn := f.drawRow(i); drawn < s.cols {
+		f.row.WriteString("\x1b[K")
+	}
+	text := f.row.String()
+	if text == s.prev[i] {
+		return
+	}
+	s.prev[i] = text
+	out.WriteString("\x1b[" + strconv.Itoa(i+1) + ";1H")
+	out.Write(f.row.Bytes())
+}
+
+// drawRow draws screen row i into the frame's row buffer and reports the
+// columns it took, so the rest of the row can be cleared.
+func (f *screenFrame) drawRow(i int) int {
+	s := f.s
+	switch {
+	case i == f.pillRow:
+		c0, c1 := appendPill(&f.row, pillLabel(s.newBlocks), s.cols, s.styles.NoColor())
+		s.pill = pillRect{shown: true, row: i, c0: c0, c1: c1}
+		return s.cols - 1
+	case i >= f.dockTop:
+		return f.dockRow(i)
+	case i >= f.todoTop && i < f.dockTop:
+		if r := i - f.todoTop; r < len(f.todoLines) {
+			f.row.WriteString(f.todoLines[r])
+		}
+	case i == s.rows-1 && s.toast != "":
+		f.row.WriteString("  " + s.styles.Dim(s.toast))
+	case i >= f.liveRow && i < f.liveRow+f.g.l:
+		return s.vt.renderRow(&f.row, f.liveTop+i-f.liveRow, s.cols)
+	case i < f.g.v && f.top+i < f.g.c:
+		return f.conversationRow(i)
+	}
+	return 0
+}
+
+// dockRow draws screen row i from the input box frame. The pet's rows above
+// the box stay blank while the pill or pinned rows have that place, rather
+// than show a pet cut in half.
+func (f *screenFrame) dockRow(i int) int {
+	s := f.s
+	r := f.dockFirst + i - f.dockTop
+	if r >= len(s.dock.lines) {
+		return 0
+	}
+	if r < s.dockBoxTop && (f.pillRow >= 0 || f.g.t > 0) {
+		return 0
+	}
+	return s.dock.renderRow(&f.row, r, s.cols)
+}
+
+// conversationRow draws conversation line top+i: the selected text, the
+// banner mascot's art, else the line as it is.
+func (f *screenFrame) conversationRow(i int) int {
+	s := f.s
+	if c0, c1 := s.selRangeLocked(f.top + i); c1 > c0 {
+		return s.vt.renderRowSelected(&f.row, f.top+i, s.cols, c0, c1)
+	}
+	if art := s.vt.lines[f.top+i].art; art != 0 {
+		if drawn, ok := s.introRowLocked(&f.row, f.top+i, int(art)-1); ok {
+			return drawn
+		}
+	}
+	return s.vt.renderRow(&f.row, f.top+i, s.cols)
+}
+
+// writeCursor puts the cursor where the input has it: in the input box, else
+// in a question or dialog of the live region. While neither has it (a reply
+// streaming with no box) it stays hidden.
+func (f *screenFrame) writeCursor(out *bytes.Buffer) {
+	crow, ccol, show := f.cursorRow()
+	s := f.s
+	if !show || crow < 0 || crow >= s.rows || crow == f.pillRow {
+		return
+	}
+	out.WriteString("\x1b[" + strconv.Itoa(crow+1) + ";" + strconv.Itoa(min(ccol, s.cols-1)+1) + "H" + showCursor)
+}
+
+// cursorRow is where the cursor goes and whether it is shown at all.
+func (f *screenFrame) cursorRow() (crow, ccol int, show bool) {
+	s := f.s
+	switch {
+	case f.g.d > 0:
+		if r := s.dock.row - f.dockFirst; r >= 0 && r < f.g.d {
+			return f.dockTop + r, s.dock.col, !s.dock.hidden
+		}
+	case f.g.l > 0 && s.vt.row >= f.liveTop:
+		return f.liveRow + s.vt.row - f.liveTop, s.vt.col, !s.vt.hidden
+	}
+	return -1, 0, false
 }
 
 // renderOverlayLocked paints the overlay's rows, blank below them, with the
