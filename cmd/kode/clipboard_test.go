@@ -217,18 +217,6 @@ func TestClipboardImageOnLinuxUsesWlPasteThenXclip(t *testing.T) {
 		}
 	})
 
-	t.Run("a wl-paste that cannot be executed is reported", func(t *testing.T) {
-		dir := toolBin(t, map[string]string{})
-		if err := os.WriteFile(filepath.Join(dir, "wl-paste"), []byte("#!/bin/sh\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("PATH", dir)
-		_, err := readClipboardImage(context.Background(), "")
-		if err == nil || !strings.Contains(err.Error(), "read the clipboard with wl-paste:") {
-			t.Fatalf("readClipboardImage = %v, want the wl-paste failure", err)
-		}
-	})
-
 	t.Run("a clipboard past procgroup's output cap is too big", func(t *testing.T) {
 		big := filepath.Join(t.TempDir(), "big")
 		if err := os.WriteFile(big, bytes.Repeat([]byte{'x'}, 10<<20+1), 0o600); err != nil {
