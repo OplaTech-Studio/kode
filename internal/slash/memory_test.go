@@ -300,6 +300,40 @@ func TestMemoryFactsPickerOpensTheExplorerOnTheSubject(t *testing.T) {
 	}
 }
 
+func TestTheUserTakesAFactBack(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		act       int
+		forgotten string
+		shown     bool
+	}{
+		"show it":        {act: 0, shown: true},
+		"it is not true": {act: 1, forgotten: "alice works_on kode"},
+		"leave":          {act: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			graph := &fakeGraphReader{graph: memoryTestGraph()}
+			view := &fakeGraphView{interactive: true}
+			var forgotten string
+			sr, _ := newMemoryRouter(t, slash.Options{
+				MemoryGraph: graph, GraphView: view, Picker: &scriptPicker{picks: []int{1, tc.act}},
+				ForgetFact: func(_ context.Context, id string) error { forgotten = id; return nil },
+			})
+			res, err := sr.Dispatch(t.Context(), "/memory facts kode")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (forgotten != "") != (tc.forgotten != "") || tc.forgotten != "" && res.Output != "forgotten: "+tc.forgotten {
+				t.Errorf("forgot %q, says %q", forgotten, res.Output)
+			}
+			if (view.q.FocusID != "") != tc.shown {
+				t.Errorf("the graph is opened on %q", view.q.FocusID)
+			}
+		})
+	}
+}
+
 func TestMemorySyncStatus(t *testing.T) {
 	t.Parallel()
 

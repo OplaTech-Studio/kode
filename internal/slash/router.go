@@ -188,6 +188,8 @@ type Options struct {
 	// MemoryGraph reads the temporal memory graph for /memory; nil when it
 	// is off.
 	MemoryGraph memory.GraphReader
+	// ForgetFact ends the fact with this id; nil when memory is off.
+	ForgetFact func(ctx context.Context, id string) error
 	// SyncMemory syncs with the memory server now and says why it did not work;
 	// nil when nothing is connected.
 	SyncMemory func(context.Context) error

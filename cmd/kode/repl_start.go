@@ -445,6 +445,7 @@ func (r *repl) newRouter() *slash.Router {
 		MemoryKey:     instance.memoryRepoKey,
 		MemoryProject: instance.memoryProject,
 		SyncMemory:    instance.syncMemoryNow,
+		ForgetFact:    instance.forgetFact,
 		GraphView:     r.prompter,
 		Artifacts:     r.artifacts.command,
 		Conversation: slash.ConversationCommands{

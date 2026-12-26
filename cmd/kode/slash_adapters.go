@@ -40,6 +40,17 @@ func (a *app) memoryProject(ctx context.Context) string {
 	return remotesync.ProjectIDForKey(key)
 }
 
+// forgetFact ends a fact that the user says is not true any more, here and on the
+// memory server.
+func (a *app) forgetFact(ctx context.Context, id string) error {
+	if a.MemoryGraph == nil {
+		return errors.New("the memory graph is off")
+	}
+	_, err := a.MemoryGraph.Invalidate(ctx, id, "taken back by the user")
+	a.currentRemoteSync().Kick()
+	return err
+}
+
 // syncMemoryNow syncs while the user waits; the error is for them to read.
 func (a *app) syncMemoryNow(ctx context.Context) error {
 	if err := a.currentRemoteSync().SyncNow(ctx); err != nil {

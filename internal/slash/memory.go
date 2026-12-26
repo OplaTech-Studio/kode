@@ -204,7 +204,7 @@ func (r *Router) pinnedMenu(ctx context.Context, lines int) (string, error) {
 }
 
 // memoryFacts lists the current facts, newest first, matching query when
-// set; in a picker, Enter opens the graph explorer on the fact's subject.
+// set; in a picker, Enter offers to show the fact in the graph or to take it back.
 func (r *Router) memoryFacts(ctx context.Context, query string) (string, error) {
 	if r.opts.MemoryGraph == nil {
 		return "", errNoMemoryGraph
@@ -261,7 +261,24 @@ func (r *Router) memoryFacts(ctx context.Context, query string) (string, error) 
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
-	return r.memoryGraph(ctx, ui.MemoryGraphQuery{FocusID: facts[idx].From})
+	fact := facts[idx]
+	if r.opts.ForgetFact == nil {
+		return r.memoryGraph(ctx, ui.MemoryGraphQuery{FocusID: fact.From})
+	}
+	act, ok, err := r.pick(ctx, ui.TermSafe(items[idx].Label), []ui.PickItem{
+		{Label: "Show it in the graph", Note: ui.ClipOneLine(fact.Fact, 80)},
+		{Label: "It is not true any more", Note: "no agent recalls it from now on; its history stays"},
+	})
+	switch {
+	case err != nil || !ok:
+		return pickCancelled, err
+	case act == 0:
+		return r.memoryGraph(ctx, ui.MemoryGraphQuery{FocusID: fact.From})
+	}
+	if err := r.opts.ForgetFact(ctx, fact.ID); err != nil {
+		return "", err
+	}
+	return "forgotten: " + ui.TermSafe(items[idx].Label), nil
 }
 
 func factDate(f memory.GraphEdge) string {
