@@ -737,7 +737,11 @@ func (t *teamworkUI) reviewSpec(name, text string, ask func(approving string) (a
 	t.mu.Lock()
 	t.scoping, t.revising, t.history = false, "", nil
 	t.mu.Unlock()
-	id, err := t.approved(revising, text, dec.Mode)
+	approve := t.engine.Approve
+	if dec.Unasked {
+		approve = t.engine.ApproveUnanswered
+	}
+	id, err := t.approved(revising, text, dec.Mode, approve)
 	if err != nil {
 		return dec, true, fmt.Errorf("the run did not start: %w", err)
 	}
@@ -756,8 +760,8 @@ func (a *app) unpricedModel() string {
 	return ""
 }
 
-// approved records the approval of the user and starts the run.
-func (t *teamworkUI) approved(revising, text string, mode agent.Mode) (id string, err error) {
+// approved records the approval with approve and starts the run.
+func (t *teamworkUI) approved(revising, text string, mode agent.Mode, approve func(ctx context.Context, id string, version int) error) (id string, err error) {
 	version := 1
 	if id = revising; id != "" {
 		version, err = t.engine.Propose(t.ctx, id, text)
@@ -765,7 +769,7 @@ func (t *teamworkUI) approved(revising, text string, mode agent.Mode) (id string
 		id, err = t.engine.Create(t.ctx, text)
 	}
 	if err == nil {
-		err = t.engine.Approve(t.ctx, id, version)
+		err = approve(t.ctx, id, version)
 	}
 	if err == nil {
 		err = t.drive(id, cmp.Or(mode, agent.ModeDefault))

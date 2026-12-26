@@ -198,6 +198,16 @@ func (e *Engine) Propose(ctx context.Context, id, text string) (version int, err
 // must be the newest. Milestones that have passed stay; the rest is planned
 // again from the new version, and its budget is the new limit of the run.
 func (e *Engine) Approve(ctx context.Context, id string, version int) error {
+	return e.approve(ctx, id, version, "user", "")
+}
+
+// ApproveUnanswered is Approve in the name of kode, when nobody answered in a mode
+// that does not wait for it.
+func (e *Engine) ApproveUnanswered(ctx context.Context, id string, version int) error {
+	return e.approve(ctx, id, version, "", ", as nobody answered")
+}
+
+func (e *Engine) approve(ctx context.Context, id string, version int, who, why string) error {
 	return e.edit(ctx, id, func(s *session, st *state) error {
 		if version != st.proposed || version == st.SpecVersion {
 			return fmt.Errorf("version %d cannot be approved: version %d is the newest and version %d is approved", version, st.proposed, st.SpecVersion)
@@ -222,8 +232,8 @@ func (e *Engine) Approve(ctx context.Context, id string, version int) error {
 				t.exec("UPDATE teamwork_runs SET spec_version = ?, limits_json = ?, goal = ?, audit_round = audit_round + (plan_version > 0) WHERE id = ?;", version, t.json(spec.limits()), spec.Goal, id),
 				st.cancelRest(t, fmt.Sprintf("replaced by the plan for version %d of the specification", version)),
 				t.setRun(next, reason))
-		}, event{Kind: "spec_approved", Agent: "user", Detail: fmt.Sprintf("version %d", version)},
-			event{Kind: eventDecision, Agent: "user", Detail: fmt.Sprintf("approved version %d of the specification", version)})
+		}, event{Kind: "spec_approved", Agent: who, Detail: fmt.Sprintf("version %d", version) + why},
+			event{Kind: eventDecision, Agent: who, Detail: fmt.Sprintf("approved version %d of the specification", version) + why})
 	})
 }
 

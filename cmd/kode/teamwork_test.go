@@ -157,6 +157,22 @@ func TestAResumedSessionKnowsThatASpecificationWasAskedFor(t *testing.T) {
 	}
 }
 
+func TestTheLogSaysWhenNobodyApproved(t *testing.T) {
+	t.Parallel()
+	tw := newTeamworkForTest(t)
+	id, err := tw.engine.Create(t.Context(), smallSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.engine.ApproveUnanswered(t.Context(), id, 1); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := tw.engine.Overview(t.Context(), id)
+	if err != nil || len(seen.Log) == 0 || seen.Log[0].Agent != "" || seen.Log[0].Text != "version 1, as nobody answered" {
+		t.Errorf("the log is %+v, %v", seen.Log, err)
+	}
+}
+
 func TestTheLimitsOfARunAreRaised(t *testing.T) {
 	t.Parallel()
 	tw := newTeamworkForTest(t)
