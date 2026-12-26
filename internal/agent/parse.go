@@ -87,53 +87,82 @@ func flattenStmt(st *syntax.Stmt, out *[]*syntax.Stmt) bool {
 // extractSafeArgv returns the words of a command only when each one means the
 // same to the parser and to zsh: single-quoted text, or unquoted and
 // double-quoted text made of [A-Za-z0-9_@%+=:,./-], plus git revision suffixes
-// ("HEAD~1", "main^2") in unquoted text. A word may not start with
-// "=" (zsh replaces "=cmd" with the path of cmd, also after an empty quoted
-// prefix such as ”=zsh), and no unquoted part may start with "=" or "~".
-// Quoted text may not hold "$(", "${", a backtick or a line break, so what the
-// user approves reads the same with or without the quotes.
+// ("HEAD~1", "main^2") in unquoted text. Quoted text may not hold "$(", "${",
+// a backtick or a line break, so what the user approves reads the same with or
+// without the quotes.
 func extractSafeArgv(words []*syntax.Word) ([]string, bool) {
 	argv := make([]string, 0, len(words))
 	for _, w := range words {
-		if len(w.Parts) == 0 {
-			return nil, false
-		}
-		var sb strings.Builder
-		for _, part := range w.Parts {
-			switch p := part.(type) {
-			case *syntax.SglQuoted:
-				if p.Dollar || !isSafeQuotedText(p.Value) {
-					return nil, false
-				}
-				sb.WriteString(p.Value)
-			case *syntax.Lit:
-				base, ok := splitRevisionSuffix(p.Value)
-				if !ok || !isSafeLiteralASCII(base) || startsWithExpansion(p.Value) {
-					return nil, false
-				}
-				sb.WriteString(p.Value)
-			case *syntax.DblQuoted:
-				if p.Dollar {
-					return nil, false
-				}
-				for _, inner := range p.Parts {
-					lit, ok := inner.(*syntax.Lit)
-					if !ok || !isSafeLiteralASCII(lit.Value) {
-						return nil, false
-					}
-					sb.WriteString(lit.Value)
-				}
-			default:
-				return nil, false
-			}
-		}
-		token := sb.String()
-		if startsWithExpansion(token) {
+		token, ok := safeArgvWord(w)
+		if !ok {
 			return nil, false
 		}
 		argv = append(argv, token)
 	}
 	return argv, true
+}
+
+// safeArgvWord returns the text of w, or false when zsh could read w another
+// way. A word may not start with "=" (zsh replaces "=cmd" with the path of cmd,
+// also after an empty quoted prefix such as ”=zsh) or with "~".
+func safeArgvWord(w *syntax.Word) (string, bool) {
+	if len(w.Parts) == 0 {
+		return "", false
+	}
+	var sb strings.Builder
+	for _, part := range w.Parts {
+		if !writeSafePart(&sb, part) {
+			return "", false
+		}
+	}
+	token := sb.String()
+	return token, !startsWithExpansion(token)
+}
+
+// writeSafePart writes what part reads in the command onto sb, or reports
+// false when the parser and zsh may read part differently.
+func writeSafePart(sb *strings.Builder, part syntax.WordPart) bool {
+	switch p := part.(type) {
+	case *syntax.SglQuoted:
+		if p.Dollar || !isSafeQuotedText(p.Value) {
+			return false
+		}
+		sb.WriteString(p.Value)
+		return true
+	case *syntax.Lit:
+		if !isSafeUnquoted(p.Value) {
+			return false
+		}
+		sb.WriteString(p.Value)
+		return true
+	case *syntax.DblQuoted:
+		return writeSafeDblQuoted(sb, p)
+	default:
+		return false
+	}
+}
+
+// isSafeUnquoted reports whether an unquoted literal holds safe characters,
+// git revision suffixes included, and no "=" or "~" at its start.
+func isSafeUnquoted(s string) bool {
+	base, ok := splitRevisionSuffix(s)
+	return ok && isSafeLiteralASCII(base) && !startsWithExpansion(s)
+}
+
+// writeSafeDblQuoted writes the text of a double-quoted part, whose parts must
+// all be safe literals, onto sb.
+func writeSafeDblQuoted(sb *strings.Builder, p *syntax.DblQuoted) bool {
+	if p.Dollar {
+		return false
+	}
+	for _, inner := range p.Parts {
+		lit, ok := inner.(*syntax.Lit)
+		if !ok || !isSafeLiteralASCII(lit.Value) {
+			return false
+		}
+		sb.WriteString(lit.Value)
+	}
+	return true
 }
 
 // splitRevisionSuffix separates git revision suffixes such as "~1", "^" or

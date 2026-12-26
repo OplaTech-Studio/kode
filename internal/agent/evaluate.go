@@ -66,6 +66,32 @@ func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
 	if a.readOnly {
 		return ShellPlan{Decision: DecisionDeny, Reason: "shell execution is disabled for read-only sub-agent"}
 	}
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return ShellPlan{Decision: DecisionDeny, Reason: "shell command is empty"}
+	}
+	prog, err := parseCommand(a.shell, trimmed)
+	if err != nil {
+		return ShellPlan{Decision: DecisionAsk, Reason: "shell syntax requires manual review"}
+	}
+	e := a.newEvaluation(prog)
+	deniedReason, nearDeny := e.scanRules(prog)
+	if deniedReason != "" {
+		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
+	}
+	leaves, complexControl := splitLeaves(prog)
+	if len(leaves) == 0 {
+		return ShellPlan{Decision: DecisionAsk, Reason: "empty statement list requires manual review"}
+	}
+	verdict := newShellVerdict(complexControl)
+	verdict.judgeLeaves(e, leaves)
+	return verdict.settle(a, e, prog, nearDeny)
+}
+
+// newEvaluation snapshots the policy of one EvaluateShell call: the session
+// rules, what the user said and the bounds, plus the path checker that follows
+// the paths and cd of prog.
+func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	a.session.mu.RLock()
 	e := &evaluation{mode: a.modeLocked(), deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, forbids: len(a.bounds.Forbidden) > 0, shell: a.shell}
 	said := a.session.said
@@ -73,63 +99,81 @@ func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
 	if len(a.extraDeny) > 0 {
 		e.deny = slices.Concat(e.deny, a.extraDeny)
 	}
-
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
-		return ShellPlan{Decision: DecisionDeny, Reason: "shell command is empty"}
-	}
-	prog, err := parseCommand(e.shell, trimmed)
-	if err != nil {
-		return ShellPlan{Decision: DecisionAsk, Reason: "shell syntax requires manual review"}
-	}
-
 	e.readDenial = func(p string) string { return cmp.Or(a.forbidden(p), a.readDenial(p, e.denyPaths, e.deny)) }
 	e.userNamed = func(p string) bool { return userNamed(said, p, a.userHome) }
 	e.paths = newPathChecker(a)
 	e.paths.follow(prog, 0)
-	deniedReason, nearDeny := e.scanRules(prog)
-	if deniedReason != "" {
-		return ShellPlan{Decision: DecisionDeny, Reason: deniedReason}
-	}
+	return e
+}
 
-	var leaves []*syntax.Stmt
-	complexControl := false
+// splitLeaves collects the simple commands of prog in order, and reports
+// whether some statement of it is not one of them.
+func splitLeaves(prog *syntax.File) (leaves []*syntax.Stmt, complexControl bool) {
 	for _, st := range prog.Stmts {
 		if !flattenStmt(st, &leaves) {
 			complexControl = true
 		}
 	}
-	if len(leaves) == 0 {
-		return ShellPlan{Decision: DecisionAsk, Reason: "empty statement list requires manual review"}
-	}
+	return leaves, complexControl
+}
 
-	allAllowed, anyUnsafe := !complexControl, complexControl
-	var reasons, persist []string
-	var direct []string
-	if complexControl {
-		reasons = append(reasons, compoundBlockReason)
+// shellVerdict is what the leaves of a whole command come to: whether they all
+// allow it, what still asks, and what running it needs.
+type shellVerdict struct {
+	allAllowed bool // no leaf asked
+	complex    bool // the command is more than plain simple commands
+	anyUnsafe  bool // a leaf hides [p] for the whole command
+	reasons    []string
+	persist    []string // [p] candidates of the leaves that asked
+	direct     []string // argv to exec without a shell, when the command is one leaf
+	mutated    bool     // a leaf can create, move or link paths
+	network    bool     // a leaf needs the network
+	review     bool     // auto mode asks about something the sandbox would contain
+	readDir    string   // directory auto mode may offer to add for reading
+}
+
+// newShellVerdict starts the tally of one whole command; a command that is
+// more than plain simple commands asks as a block whatever its leaves allow.
+func newShellVerdict(complex bool) *shellVerdict {
+	v := &shellVerdict{allAllowed: !complex, anyUnsafe: complex, complex: complex}
+	if complex {
+		v.reasons = append(v.reasons, compoundBlockReason)
 	}
-	needsNetwork, mutated, needsReview := false, false, false
+	return v
+}
+
+// judgeLeaves judges every leaf of the command and folds its verdict in.
+func (v *shellVerdict) judgeLeaves(e *evaluation, leaves []*syntax.Stmt) {
 	for _, leaf := range leaves {
-		v := e.judgeStmt(leaf)
-		if v.allow && mutated && v.usedPaths {
-			v = unsafeVerdict("an earlier command can create or move paths, so later path checks cannot be trusted")
-		}
-		mutated = mutated || v.mutates
-		needsNetwork = needsNetwork || v.network
-		needsReview = needsReview || v.review || v.network
-		if v.allow {
-			direct = v.direct
-			continue
-		}
-		allAllowed = false
-		anyUnsafe = anyUnsafe || v.unsafe
-		reasons = append(reasons, v.reason)
-		if !v.unsafe {
-			addPersistCandidate(&persist, v.persist)
-		}
+		v.add(e.judgeStmt(leaf))
 	}
+	if len(leaves) != 1 || v.complex {
+		v.direct = nil // a chain needs the shell to keep its shape
+	}
+}
 
+// add folds the verdict of one leaf into what the command allows so far.
+func (v *shellVerdict) add(leaf leafVerdict) {
+	if leaf.allow && v.mutated && leaf.usedPaths {
+		leaf = unsafeVerdict("an earlier command can create or move paths, so later path checks cannot be trusted")
+	}
+	v.mutated = v.mutated || leaf.mutates
+	v.network = v.network || leaf.network
+	v.review = v.review || leaf.review || leaf.network
+	if leaf.allow {
+		v.direct = leaf.direct
+		return
+	}
+	v.allAllowed = false
+	v.anyUnsafe = v.anyUnsafe || leaf.unsafe
+	v.reasons = append(v.reasons, leaf.reason)
+	if !leaf.unsafe {
+		addPersistCandidate(&v.persist, leaf.persist)
+	}
+}
+
+// settle turns the tally into the plan for the whole command.
+func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, nearDeny string) ShellPlan {
 	// Auto mode lets the sandbox contain whatever the allowlists cannot
 	// prove safe: unknown programs, interpreters, pipes and redirections run
 	// with writes confined to the worktree and no network. What the sandbox
@@ -137,41 +181,34 @@ func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
 	// asks, and approving it once is not offered as a [p] prefix. So does a
 	// path outside the worktree that the user named; one that only the model
 	// thought of is refused with the reason.
-	allowReadDir := ""
-	if !allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !needsReview {
-		if len(leaves) != 1 || complexControl {
-			direct = nil
-		}
-		plan, why, dir, network := e.autoPlan(prog, nearDeny, direct)
+	if !v.allAllowed && e.mode == ModeAuto && a.sandboxAvailable && !v.review {
+		plan, why, dir, network := e.autoPlan(prog, nearDeny, v.direct)
 		if plan != nil {
 			return *plan
 		}
-		allowReadDir = dir
-		reasons = append([]string{why}, reasons...)
-		anyUnsafe = true
-		needsNetwork = needsNetwork || network
+		v.readDir = dir
+		v.reasons = append([]string{why}, v.reasons...)
+		v.anyUnsafe = true
+		v.network = v.network || network
 	}
 	// Checked after the review, which finds the network need that an approval
 	// of the whole command has to carry.
 	if nearDeny != "" {
-		return ShellPlan{Decision: DecisionAsk, Reason: nearDeny, NeedsNetwork: needsNetwork}
+		return ShellPlan{Decision: DecisionAsk, Reason: nearDeny, NeedsNetwork: v.network}
 	}
-	if allAllowed {
+	if v.allAllowed {
 		if !a.sandboxAvailable {
 			return ShellPlan{Decision: DecisionAsk, Reason: "no OS sandbox available: every command needs approval"}
 		}
-		if len(leaves) != 1 {
-			direct = nil
-		}
-		return ShellPlan{Decision: DecisionAllow, DirectArgv: direct}
+		return ShellPlan{Decision: DecisionAllow, DirectArgv: v.direct}
 	}
 	return ShellPlan{
 		Decision:         DecisionAsk,
-		Reason:           reasons[0],
-		PersistPrefixes:  persist,
-		CanPersistPrefix: !anyUnsafe && len(persist) > 0 && len(persist) <= maxPersistableSubcommands,
-		AllowReadDir:     allowReadDir,
-		NeedsNetwork:     needsNetwork,
+		Reason:           v.reasons[0],
+		PersistPrefixes:  v.persist,
+		CanPersistPrefix: !v.anyUnsafe && len(v.persist) > 0 && len(v.persist) <= maxPersistableSubcommands,
+		AllowReadDir:     v.readDir,
+		NeedsNetwork:     v.network,
 	}
 }
 
