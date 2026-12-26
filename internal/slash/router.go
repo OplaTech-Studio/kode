@@ -368,6 +368,7 @@ func (r *Router) registerBuiltins() {
 		ArgHint:     "[focus]",
 		Description: "write or improve AGENTS.md for this repository",
 	}, r.handleInit)
+	r.registerTurn(CommandSpec{Name: "challenge", ArgHint: "[what]", Description: "a review: a sub-agent tries to break what was changed"}, handleChallenge)
 	r.register(CommandSpec{
 		Name:        "memory",
 		ArgHint:     "[graph [entity]|facts [query]|sync|connect [url]|disconnect|add <note>|clear]",

@@ -173,6 +173,8 @@ Say what has to be true in the end, and it goes on from turn to turn until it is
 
 kode runs that command itself after every turn, so "done" is not the word of the model. Without a command the model has to go through the goal once more, point by point, before it counts. A build or a sub-agent that ends in the background begins the next turn by itself.
 
+Before you trust the result, let somebody who did not write it try to break it: `/challenge` gives the changes to a sub-agent of its own, which tests them and runs real files from your machine through them, and passes on only what it could show. In our own trial that found what an official test suite, made-up samples and three reviews had let through.
+
 ## You see every change, and can take it back
 
 <p align="center">

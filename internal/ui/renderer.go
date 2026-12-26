@@ -1032,10 +1032,11 @@ func TypedText(content string) string {
 // model. Most of such a message is from kode: rules, and the form of a
 // specification with values that the user has not chosen.
 const (
-	SwarmOpening    = "I want a team for this, and you are its lead:"
-	GoalOpening     = "I want this to be true in the end, and you go on until it is:"
-	TeamworkOpening = "I want to hand a longer project to a teamwork run:"
-	ReviseOpening   = "Change the specification of the teamwork run "
+	SwarmOpening     = "I want a team for this, and you are its lead:"
+	GoalOpening      = "I want this to be true in the end, and you go on until it is:"
+	ChallengeOpening = "I want this looked at with fresh eyes, and you see to it:"
+	TeamworkOpening  = "I want to hand a longer project to a teamwork run:"
+	ReviseOpening    = "Change the specification of the teamwork run "
 )
 
 // typedTeam is the command line behind such a message, or content itself.
@@ -1046,7 +1047,7 @@ func typedTeam(content string) string {
 			return "/teamwork revise " + what
 		}
 	}
-	for opening, command := range map[string]string{SwarmOpening: "/swarm ", TeamworkOpening: "/teamwork ", GoalOpening: "/goal "} {
+	for opening, command := range map[string]string{SwarmOpening: "/swarm ", TeamworkOpening: "/teamwork ", GoalOpening: "/goal ", ChallengeOpening: "/challenge "} {
 		if _, rest, ok := strings.Cut(content, "<goal>\n"); ok && strings.HasPrefix(content, opening) {
 			goal, _, _ := strings.Cut(rest, "\n</goal>")
 			return command + goal

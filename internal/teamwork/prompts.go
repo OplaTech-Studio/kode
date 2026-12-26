@@ -239,6 +239,12 @@ func showDiff(p *prompt, diff Diff) {
 	p.data("diff", text)
 }
 
+// Challenge is how somebody tries to break changes that others made. What agents make
+// up has the gaps of their code: only told so do they run real files through it.
+const Challenge = `Try edge cases, wrong input, large input, repeated and parallel use, whatever the requirements allow. Begin with what a user meets every day, leave out what nobody would ever enter, and stop when more of the same finds nothing new.
+
+When the changes read, write or check files of some kind, try real ones too: what was made up together with the code has the same gaps as the code. Look for them on this machine (this repository, the caches of dependencies, /usr/share) and run many of them through it. Each that fails or comes out wrong is a finding, also when it did so before these changes.`
+
 func gatePrompt(st *state, m milestone, name Role, diff Diff, place Place) string {
 	roles := map[Role]string{
 		RoleCritic:     "You are a critic. You review the changes of one milestone, made by others, for errors in logic, interfaces and style. You read; you change nothing.",
@@ -272,9 +278,9 @@ func gatePrompt(st *state, m milestone, name Role, diff Diff, place Place) strin
 	case RoleCritic:
 		p.say(`Look for: requirements that are not really fulfilled, wrong results, missing error handling, broken callers, code that contradicts the rest of the repository.`)
 	case RoleChallenger:
-		p.say(`Write tests and small programs only in %s, and run them. Try edge cases, wrong input, large input, repeated and parallel use, whatever the requirements allow. Begin with what a user meets every day, leave out what nobody would ever enter, and stop when more of the same finds nothing new. Nothing of yours is kept, so put the input and the output that show a fault into its text. file is the file at fault, not your test.
+		p.say(`Write tests and small programs only in %s, and run them. `+Challenge+`
 
-When the changes read, write or check files of some kind, try real ones too: what you and the workers made up has the same gaps as the code. Look for them on this machine (this repository, the caches of dependencies, /usr/share) and run many of them through it. Each that fails or comes out wrong is a finding, also when it did so before these changes.
+Nothing of yours is kept, so put the input and the output that show a fault into its text. file is the file at fault, not your test.
 
 When people will see or use what was made, first use it from start to end as somebody who sees it for the first time: a page with the browser tools if you have them, in the sizes and colors it is meant for, a program by running it. What makes that person stumble, search or lose work is a finding, a minor one if the requirements are met all the same.
 
