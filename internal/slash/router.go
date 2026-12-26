@@ -222,10 +222,10 @@ type Options struct {
 // each with the argument typed after it: /rewind and /fork with an optional
 // turn, /rename with the new name, /export with an optional file, /worktrees
 // with what to do to which, /diff with "session" or nothing, /loop with an
-// interval and a prompt. One that is nil is not available.
+// interval and a prompt, /btw with a question. One that is nil is not available.
 type ConversationCommands struct {
-	Rewind, Rename, Fork, Export, Worktrees, Diff, Loop func(ctx context.Context, arg string) (string, error)
-	Swarm, Teamwork, Goal                               func(ctx context.Context, arg string) (Result, error)
+	Rewind, Rename, Fork, Export, Worktrees, Diff, Loop, Aside func(ctx context.Context, arg string) (string, error)
+	Swarm, Teamwork, Goal                                      func(ctx context.Context, arg string) (Result, error)
 	// Background moves the session to the background, with an optional
 	// instruction. Stop and Limits are for a session that is there.
 	Background, Stop, Limits func(ctx context.Context, arg string) (string, error)
@@ -243,6 +243,11 @@ func (r *Router) handleArtifacts(ctx context.Context, args string) (string, erro
 
 func (r *Router) handleRewind(ctx context.Context, args string) (string, error) {
 	return runOnSession(ctx, r.opts.Conversation.Rewind, args)
+}
+
+// onSession is a command that needs the session of the REPL.
+func onSession(run func(context.Context, string) (string, error)) func(context.Context, string) (string, error) {
+	return func(ctx context.Context, args string) (string, error) { return runOnSession(ctx, run, args) }
 }
 
 // runOnSession runs a command that needs the session of the REPL.
@@ -398,16 +403,12 @@ func (r *Router) registerBuiltins() {
 		Name:        "fork",
 		ArgHint:     "[turn]",
 		Description: "go on in a new session, from here or from before a turn",
-	}, func(ctx context.Context, args string) (string, error) {
-		return runOnSession(ctx, r.opts.Conversation.Fork, args)
-	})
+	}, onSession(r.opts.Conversation.Fork))
 	r.register(CommandSpec{
 		Name:        "export",
 		ArgHint:     "[file.md|file.json]",
 		Description: "write this conversation to a file, secrets left out",
-	}, func(ctx context.Context, args string) (string, error) {
-		return runOnSession(ctx, r.opts.Conversation.Export, args)
-	})
+	}, onSession(r.opts.Conversation.Export))
 	r.register(CommandSpec{
 		Name:        "bashes",
 		ArgHint:     "[id|kill <id>]",
@@ -417,23 +418,22 @@ func (r *Router) registerBuiltins() {
 		Name:        "diff",
 		ArgHint:     "[session]",
 		Description: "see the uncommitted changes, or this session's, and comment",
-	}, func(ctx context.Context, args string) (string, error) {
-		return runOnSession(ctx, r.opts.Conversation.Diff, args)
-	})
+	}, onSession(r.opts.Conversation.Diff))
 	r.register(CommandSpec{
 		Name:        "loop",
 		ArgHint:     "<interval> [x<runs>] <prompt>|stop",
 		Description: "send a prompt again and again while this session is open",
-	}, func(ctx context.Context, args string) (string, error) {
-		return runOnSession(ctx, r.opts.Conversation.Loop, args)
-	})
+	}, onSession(r.opts.Conversation.Loop))
+	r.register(CommandSpec{
+		Name:        ui.AsideCommand,
+		ArgHint:     "<question>",
+		Description: "ask something beside the work, also while kode works",
+	}, onSession(r.opts.Conversation.Aside))
 	r.register(CommandSpec{
 		Name:        "worktrees",
 		ArgHint:     "[name|apply <name>|commits <name>|remove <name>]",
 		Description: "see what tasks changed in their worktrees, and apply it",
-	}, func(ctx context.Context, args string) (string, error) {
-		return runOnSession(ctx, r.opts.Conversation.Worktrees, args)
-	})
+	}, onSession(r.opts.Conversation.Worktrees))
 	r.register(CommandSpec{
 		Name:        "rewind",
 		ArgHint:     "[turn]",

@@ -141,7 +141,9 @@ func (s *editSession) enterLocked() (done bool, line string, err error) {
 	case s.acceptFileLocked(), !s.completeCommandLocked():
 		return false, "", nil
 	case s.background:
-		s.queueLocked()
+		if !s.asideLocked() {
+			s.queueLocked()
+		}
 		s.redrawLocked(true)
 		return false, "", nil
 	}

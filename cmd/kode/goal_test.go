@@ -163,3 +163,23 @@ func TestAGoalStaysInItsOwnConversation(t *testing.T) {
 		t.Errorf("another conversation got %+v; goal %q, said %q", line, g.goal, said)
 	}
 }
+
+// Between turns /btw answers at its place, and the next turn knows nothing of it.
+func TestASideQuestionStaysOutOfTheConversation(t *testing.T) {
+	t.Parallel()
+	url, asked := goalServer(t, "hello there", "it is blue", "done")
+	homeDir, repoDir := newTUITestRepo(t, url, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+	send("hello\r")
+	waitForOutput(t, out, "hello there")
+	send("/btw\r")
+	waitForOutput(t, out, "usage: /btw <question>")
+	send("/btw which colour?\r")
+	waitForOutput(t, out, "it is blue")
+	send("go on\r")
+	waitForOutput(t, out, "done")
+	end()
+	if got := asked(); len(got) != 3 || !strings.Contains(got[1], "which colour?") || got[2] != "go on" {
+		t.Errorf("the model was sent %q", got)
+	}
+}

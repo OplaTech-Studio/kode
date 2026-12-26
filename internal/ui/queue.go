@@ -186,6 +186,30 @@ func (s *editSession) queueLocked() {
 	s.clearLocked()
 }
 
+// AsideCommand asks something beside the work.
+const AsideCommand = "btw"
+
+// SetAside has ask called with what is typed after /btw during a turn, at once.
+// It must not wait.
+func (e *Editor) SetAside(ask func(question string)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.aside = ask
+}
+
+// asideLocked asks what the box holds after /btw, and reports whether it does.
+func (s *editSession) asideLocked() bool {
+	line := strings.TrimSpace(strings.Join(s.clusters, ""))
+	question, ok := strings.CutPrefix(line, "/"+AsideCommand+" ")
+	if !ok || s.bash || s.editor.aside == nil || strings.TrimSpace(question) == "" {
+		return false
+	}
+	s.editor.recordHistoryLocked(line, false, s.pastes)
+	s.editor.aside(strings.TrimSpace(expandPastes(question, s.pastes)))
+	s.clearLocked()
+	return true
+}
+
 // endEditLocked handles the keys that end the edit of a queued message without
 // queuing what is in the box, and reports whether ev was one: Esc puts the
 // message back as it was, and Enter in the emptied box drops it.

@@ -267,3 +267,47 @@ func TestEscapeInTheEmptyBoxStopsTheTurn(t *testing.T) {
 		t.Errorf("%d stops after an Esc between turns", got)
 	}
 }
+
+// A question after /btw does not wait for the end of the turn, nor does it go
+// into it.
+func TestASideQuestionIsAskedAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newFullscreenRig(t, 70, 18)
+	asked := make(chan string, 1)
+	r.ed.SetAside(func(question string) { asked <- question })
+	writeLines(r.scr, 1, 3)
+	r.waitScreen(t, "the box", shows("────"))
+	r.typeKeys(t, "/btw  what is left? \r")
+	select {
+	case got := <-asked:
+		if got != "what is left?" {
+			t.Errorf("asked %q", got)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("nothing was asked")
+	}
+	if sent := r.ed.TakeSendNow(); len(sent) != 0 {
+		t.Errorf("%q went into the turn", sent)
+	}
+	r.typeKeys(t, "/btw\r")
+	r.waitScreen(t, "the command without a question waits", shows("queued: /btw"))
+}
+
+// What comes while a reply is printed stands after it.
+func TestBesideWaitsForTheReply(t *testing.T) {
+	t.Parallel()
+	var out lockedBuffer
+	a := NewActivity(NewRenderer(&out, NewStyles(true)), false, func() int { return 80 })
+	a.Thinking(1)
+	a.Beside("first")
+	a.Streaming()
+	_, _ = out.Write([]byte("the reply\n"))
+	a.Beside("second")
+	_, _ = out.Write([]byte("goes on\n"))
+	a.Finish()
+	a.Beside("third")
+	got := strings.Join(strings.Fields(out.String()), " ")
+	if want := "first the reply goes on second third"; !strings.HasSuffix(got, want) {
+		t.Errorf("printed %q, want %q", got, want)
+	}
+}

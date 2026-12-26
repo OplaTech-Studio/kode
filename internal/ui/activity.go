@@ -93,6 +93,7 @@ type Activity struct {
 	// aboveInput prints a line above the input box, if kode waits there for
 	// the user; set by setInput.
 	aboveInput func(text string) bool
+	beside     []string // to be printed after the reply, see Beside
 }
 
 // activityPhase is what the turn is doing, for the status zone.
@@ -229,6 +230,9 @@ func (a *Activity) beginLocked() {
 // setPhaseLocked switches phase, the pet's pose and the spinner ticker.
 func (a *Activity) setPhaseLocked(ph activityPhase) {
 	a.phase = ph
+	if ph != phaseStreaming {
+		a.printBesideLocked()
+	}
 	if a.pet != nil {
 		switch ph {
 		case phaseThinking:
@@ -375,6 +379,29 @@ func (a *Activity) Info(text string) {
 	}
 	_, _ = io.WriteString(a.r.out, a.r.notice(text, a.r.styles.Dim))
 	a.drawLocked()
+}
+
+// Beside prints text as Info does, once the reply that is being printed is whole.
+func (a *Activity) Beside(text string) {
+	a.mu.Lock()
+	wait := a.phase == phaseStreaming
+	if wait {
+		a.beside = append(a.beside, text)
+	}
+	a.mu.Unlock()
+	if !wait {
+		a.Info(text)
+	}
+}
+
+// printBesideLocked prints what Beside kept back.
+func (a *Activity) printBesideLocked() {
+	for _, text := range a.beside {
+		a.clearLocked()
+		markBlock(a.r.statusOut(), false)
+		_, _ = io.WriteString(a.r.out, a.r.notice(text, a.r.styles.Dim))
+	}
+	a.beside = nil
 }
 
 // Address prints hint as Info does and address below it as it is: a line break of

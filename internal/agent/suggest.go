@@ -30,30 +30,54 @@ var errNoSuggestion = errors.New("the model gave no message to suggest")
 // a provider has nearly all of it cached. Nothing of it enters the conversation;
 // what it costs counts as the rest does.
 func (l *Loop) SuggestPrompt(ctx context.Context) (string, error) {
-	client, spec, err := l.resolveModel()
-	if err != nil {
-		return "", err
-	}
-	history := append(l.session.History(), llm.Message{Role: llm.RoleUser, Content: suggestPrompt})
-	req := l.chatRequest(l.session.Prefix(), history, spec)
-	req.ResponseSchema = nil
-	req.HasFallback, req.Patient = true, false // not worth many tries
 	// A limit on the tokens is what some models refuse, or spend on thinking. An
 	// answer that is too long to offer is left where it becomes so.
 	answered := 0
-	resp, err := client.StreamChat(ctx, req, func(ev llm.StreamEvent) error {
+	resp, err := l.askBeside(ctx, suggestPrompt, func(ev llm.StreamEvent) error {
 		if answered += utf8.RuneCountInString(ev.TextDelta); answered > 2*maxSuggestRunes {
 			return errNoSuggestion
 		}
 		return nil
 	})
-	if resp.HasUsage {
-		l.router.RecordUsage(spec, resp.Usage)
-	}
 	if err != nil {
 		return "", err
 	}
 	return suggestedText(resp)
+}
+
+// askBeside sends the conversation so far and text after it, which does not
+// become part of it. In a turn that is every step that is over.
+func (l *Loop) askBeside(ctx context.Context, text string, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	client, spec, err := l.resolveModel()
+	if err != nil {
+		return llm.ChatResponse{}, err
+	}
+	history := append(l.session.History(), llm.Message{Role: llm.RoleUser, Content: text})
+	req := l.chatRequest(l.session.Prefix(), history, spec)
+	req.ResponseSchema = nil
+	req.HasFallback, req.Patient = true, false // not worth many tries
+	resp, err := client.StreamChat(ctx, req, onEvent)
+	if resp.HasUsage {
+		l.router.RecordUsage(spec, resp.Usage)
+	}
+	return resp, err
+}
+
+const asidePrompt = "[This is kode.] While the work goes on the user asks you something beside it. Answer from this conversation alone, in a few plain sentences without markup, in the language of the question. " +
+	"Call no tool; when you would need one to know, say so. Neither the question nor your answer stays in the conversation, so promise nothing.\n\n"
+
+// Aside answers a question of the user about the conversation without becoming
+// part of it, also while a turn is running.
+func (l *Loop) Aside(ctx context.Context, question string) (string, error) {
+	resp, err := l.askBeside(ctx, asidePrompt+question, func(llm.StreamEvent) error { return nil })
+	if err != nil {
+		return "", err
+	}
+	answer := strings.TrimSpace(resp.Message.Content)
+	if answer == "" {
+		return "", errors.New("the model gave no answer")
+	}
+	return answer, nil
 }
 
 // suggestedText is the answer to suggestPrompt, if it can be offered. One key puts

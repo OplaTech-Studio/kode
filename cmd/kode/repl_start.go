@@ -361,6 +361,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	}
 	r.rewind = &rewindUI{app: instance, prompter: r.prompter, session: r.session, active: r.active, onConversationRewound: r.showRewound}
 	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal() && r.opts.Background == nil, mode: instance.Config.UI.PromptSuggestions}
+	r.editor.SetAside(func(question string) { r.askAside(ctx, question) })
 	if r.tui != nil {
 		r.tui.history, r.tui.label = r.session.History, instance.toolCallLabel
 	}
@@ -455,7 +456,7 @@ func (r *repl) newRouter() *slash.Router {
 		Artifacts:     r.artifacts.command,
 		Conversation: slash.ConversationCommands{
 			Rewind: r.rewind.command, Rename: r.resumer.rename, Fork: r.rewind.fork, Export: r.resumer.export,
-			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command,
+			Worktrees: r.changes.worktrees, Diff: r.changes.diff, Loop: r.loopCmd.command, Aside: r.aside,
 			Swarm: instance.swarm().command, Teamwork: instance.teamwork().command, Goal: r.goal.command,
 			Background: background, Stop: stop, Limits: limits,
 		},
