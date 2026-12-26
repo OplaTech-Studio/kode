@@ -462,7 +462,9 @@ func TestHTMLToMarkdownBoundsDeepNestingOutputAndCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatalf("HTMLToMarkdown: %v", err)
 			}
-			if elapsed := time.Since(start); elapsed > 10*time.Second {
+			// A third of a second, ten with the race detector on a slow machine; work that
+			// grows with the square of the page would take hours.
+			if elapsed := time.Since(start); elapsed > time.Minute {
 				t.Fatalf("conversion of a 5 MiB nested page took %v", elapsed)
 			}
 			const limit = 2<<20 + 128

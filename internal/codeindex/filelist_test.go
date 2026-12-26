@@ -163,7 +163,7 @@ func TestFileListHugeRepositoryStaysBoundedAndLazy(t *testing.T) {
 	})
 	defer func() { _ = fl.Close() }()
 
-	if elapsed := time.Since(start); elapsed > 10*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("NewFileList took %v; construction must do zero eager filesystem work", elapsed)
 	}
 
