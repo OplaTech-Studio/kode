@@ -11,6 +11,15 @@ import (
 	"time"
 )
 
+func TestContinueResumesTheLatestSession(t *testing.T) {
+	t.Parallel()
+	for _, flags := range [][]string{{"-c"}, {"--continue"}, {"-c", "-p", "go on"}} {
+		if opts, err := parseFlags(flags); err != nil || opts.ResumeSession != "latest" {
+			t.Errorf("%q resumes %q, %v", flags, opts.ResumeSession, err)
+		}
+	}
+}
+
 func TestParseFlags(t *testing.T) {
 	t.Parallel()
 

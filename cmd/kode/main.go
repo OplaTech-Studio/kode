@@ -135,6 +135,7 @@ func printUsage(w io.Writer) {
 		"                                correction\n"+
 		"      --image <file>            Attach a PNG, JPEG, GIF or WebP image to the -p prompt;\n"+
 		"                                repeatable, needs a model with vision: true\n"+
+		"  -c, --continue                Go on with the latest session here (--resume latest)\n"+
 		"      --resume [id|latest]      Resume a saved session for the current directory\n"+
 		"      --model <name>            Override the main model for this session\n"+
 		"      --cwd <dir>               Override the working directory\n"+
@@ -245,6 +246,9 @@ func parseFlags(args []string) (cliOptions, error) {
 		return err
 	})
 	fs.StringVar(&opts.ResumeSession, "resume", "", "resume a saved session for cwd")
+	latest := func(string) error { opts.ResumeSession = "latest"; return nil }
+	fs.BoolFunc("continue", "resume the latest session for cwd", latest)
+	fs.BoolFunc("c", "resume the latest session for cwd", latest)
 	addSessionFlags(fs, &opts)
 	addBackgroundFlags(fs, &opts.Fleet)
 	fs.Func("add-dir", "work in this directory too (repeatable)", func(v string) error {
