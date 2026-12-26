@@ -48,7 +48,24 @@ func (a *app) syncMemoryNow(ctx context.Context) error {
 	return nil
 }
 
-// doctorSyncTimeout is how long /doctor waits for the memory server.
+// sendMemory sends what a run has saved before the process ends: the machine of a
+// CI job is thrown away with it.
+func (a *app) sendMemory(ctx context.Context, status *ui.Renderer) {
+	if a.Config.Remote.Mode != "sync" || a.MemoryGraph == nil {
+		return
+	}
+	if st, err := a.MemoryGraph.Stats(ctx); err != nil || st.OutboxPending == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, doctorSyncTimeout)
+	defer cancel()
+	if err := a.syncMemoryNow(ctx); err != nil {
+		status.Warn("memory: " + err.Error())
+	}
+}
+
+// doctorSyncTimeout is how long /doctor and the end of a run wait for the memory
+// server.
 const doctorSyncTimeout = 10 * time.Second
 
 func (a *app) memoryDoctorStatus(ctx context.Context) (string, error) {

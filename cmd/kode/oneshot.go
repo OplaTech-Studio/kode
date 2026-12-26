@@ -96,6 +96,7 @@ func runOneShotPrint(ctx context.Context, run oneShotRun, renderer *ui.Renderer)
 	endTurn()
 	run.activity.Finish()
 	activeSess.saveBestEffort(ctx, run.instance, sess)
+	run.instance.sendMemory(ctx, run.status)
 	if err := errors.Join(err, writeStep()); err != nil { // what a failed step had said
 		return err
 	}

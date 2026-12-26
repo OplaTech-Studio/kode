@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -527,7 +528,7 @@ func formatMemorySearchOutput(query string, facts []FactRecord, syncNote string)
 		_, _ = fmt.Fprintf(&b, "\n%s %d. id=%s %s -[%s]-> %s",
 			origin, i+1, oneLineField(f.ID), oneLineField(f.Subject), oneLineField(f.Relation), oneLineField(f.Object))
 		if !f.ValidFrom.IsZero() {
-			_, _ = fmt.Fprintf(&b, " (valid_from %s)", f.ValidFrom.UTC().Format("2006-01-02"))
+			_, _ = fmt.Fprintf(&b, " (valid_from %s)", f.ValidFrom.Local().Format(time.DateOnly))
 		}
 		if f.Detail != "" {
 			_, _ = fmt.Fprintf(&b, " detail: %s", oneLineField(f.Detail))

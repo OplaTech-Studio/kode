@@ -49,7 +49,7 @@ func TestAutoRecallKeepsCurrentMatchingFactsAndScrubsSecrets(t *testing.T) {
 	upsertFact(t, f.graph, memory.FactInput{Subject: "frontend", Relation: "uses", Object: "React"})
 	if err := f.graph.ApplySnapshotPage(ctx, memory.SyncCursor{RemoteRepoKey: "k", ProjectID: "p", SnapshotDone: true},
 		[]memory.ServerFact{{UUID: "srv-1", Source: "payments", Relation: "DEPLOYED_ON", Target: "Fly", Fact: "payments runs on Fly",
-			ValidAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}}); err != nil {
+			ValidAt: time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)}}); err != nil {
 		t.Fatal(err)
 	}
 
