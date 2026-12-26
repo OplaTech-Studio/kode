@@ -583,7 +583,13 @@ func (r *Router) Dispatch(ctx context.Context, line string) (Result, error) {
 	return Result{Handled: true, Output: out}, nil
 }
 
-func (r *Router) handleHelp(_ context.Context, _ string) (string, error) {
+func (r *Router) handleHelp(_ context.Context, args string) (string, error) {
+	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(args)), "/") {
+	case "graph", "memory", "memory graph":
+		return "memory graph keys (/memory graph):\n" + ui.FormatMemoryGraphKeys(r.resultWidth()), nil
+	case "artifacts", artifactAlias:
+		return "artifact keys (/artifacts):\n" + ui.FormatArtifactKeys(r.resultWidth()), nil
+	}
 	specs := r.Commands()
 	items := make([]ui.SlashItem, len(specs))
 	for i, s := range specs {
@@ -594,8 +600,7 @@ func (r *Router) handleHelp(_ context.Context, _ string) (string, error) {
 		keys = slices.Concat(keys, ui.FullscreenHelpKeys)
 	}
 	return "commands:\n" + ui.FormatHelp(items, keys, r.resultWidth()) +
-		"\n\nmemory graph keys (/memory graph):\n" + ui.FormatMemoryGraphKeys(r.resultWidth()) +
-		"\n\nartifact keys (/artifacts):\n" + ui.FormatArtifactKeys(r.resultWidth()), nil
+		"\n\nkeys in the views: /help artifacts · /help graph", nil
 }
 
 func (r *Router) handleTUI(ctx context.Context, args string) (string, error) {

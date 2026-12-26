@@ -182,8 +182,11 @@ func TestRemoveSessionTakesItsCheckpointsAlong(t *testing.T) {
 	if _, err := os.Lstat(filepath.Dir(snapshots)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("checkpoints remain: %v", err)
 	}
-	if list, err := r.List(ctx); err != nil || len(list) != 1 || list[0].ID != r.active.currentID() {
-		t.Errorf("sessions left = %+v, %v", list, err)
+	if list, err := r.List(ctx); err != nil || len(list) != 0 {
+		t.Errorf("sessions to resume = %+v, %v; want none but the open one, which is not listed", list, err)
+	}
+	if left, err := r.app.Sessions.ListByCWD(ctx, r.app.Workspace.CWD, 5); err != nil || len(left) != 1 || left[0].ID != r.active.currentID() {
+		t.Errorf("sessions left = %+v, %v", left, err)
 	}
 	if found, err := r.Search(ctx, "second"); err != nil || len(found) != 0 {
 		t.Errorf("the deleted session is found: %+v, %v", found, err)

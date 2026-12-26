@@ -750,24 +750,6 @@ func firstLineSummary(content string, maxRunes int) string {
 	return ""
 }
 
-// modelErrorHint says what to do when the account has no credit, or when the
-// provider rejected the model itself (unknown or retired), and is "" for every
-// other error.
-func modelErrorHint(err error) string {
-	apiErr, ok := errors.AsType[*llm.APIError](err)
-	if ok && apiErr.StatusCode == http.StatusPaymentRequired {
-		return "the account at the provider has no credit left — top it up there, or pick another model with /model"
-	}
-	if !ok || !apiErr.ModelUnavailable {
-		return ""
-	}
-	name := "the model"
-	if apiErr.Model != "" {
-		name = `the model "` + apiErr.Model + `"`
-	}
-	return name + " is not available — pick another with /model or set models.main.model in ~/.kode/config.yaml"
-}
-
 func isTerminalWriter(w io.Writer) bool {
 	if t, ok := w.(interface{ IsTerminal() bool }); ok {
 		return t.IsTerminal() // that of a background session

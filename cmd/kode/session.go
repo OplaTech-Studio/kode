@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -340,11 +341,14 @@ func (r *appSessionResumer) resumeAtStart(ctx context.Context, opts cliOptions) 
 	return err
 }
 
+// List is the saved sessions of this directory but the one that is open.
 func (r *appSessionResumer) List(ctx context.Context) ([]memory.SessionSummary, error) {
 	if r.app == nil || r.app.Sessions == nil {
 		return nil, nil
 	}
-	return r.app.Sessions.ListByCWD(ctx, r.app.Workspace.CWD, 20)
+	list, err := r.app.Sessions.ListByCWD(ctx, r.app.Workspace.CWD, 21)
+	open := r.active.currentID()
+	return slices.DeleteFunc(list, func(s memory.SessionSummary) bool { return s.ID == open }), err
 }
 
 func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string, error) {

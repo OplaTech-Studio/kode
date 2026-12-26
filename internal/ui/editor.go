@@ -119,7 +119,7 @@ var HelpKeys = []HelpKey{
 	{Keys: "shift+tab", Does: "cycle mode: default, accept edits, auto, plan (/permissions for rules)"},
 	{Keys: "ctrl+o", Does: "the model's last thinking, and sub-agent details: their tool calls and answers"},
 	{Keys: "ctrl+t", Does: "todo list: show the session's tasks"},
-	{Keys: "/artifacts", Does: "plans and documents: c comment, a approve, ctrl+g open in $EDITOR (keys in /help)"},
+	{Keys: "/artifacts", Does: "plans and documents: c comment, a approve, ctrl+g open in $EDITOR (/help artifacts)"},
 	{Keys: "ctrl+c", Does: "clear the input, or stop the running turn"},
 	{Keys: "ctrl+l", Does: "clear the screen"},
 }

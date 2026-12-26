@@ -14,7 +14,6 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/crash"
-	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/slash"
 	"github.com/OplaTech-Studio/kode/internal/tools"
@@ -397,26 +396,6 @@ func (t *turnBlocks) reset() {
 	t.mu.Lock()
 	t.last = blockNone
 	t.mu.Unlock()
-}
-
-// retryNotice shows that the model is asked again, and ends what the failed try
-// had printed: takeStream returns its stream, nil when it printed nothing.
-func retryNotice(activity *ui.Activity, takeStream func() *ui.StreamSession) llm.RetryNoticeFunc {
-	return func(attempt, maxAttempts int, delay time.Duration, err error) {
-		if s := takeStream(); s != nil {
-			_ = s.Finish()
-			if s.WroteText() {
-				activity.Info("the answer broke off; asking for it again")
-			}
-		}
-		delay = max(delay.Round(100*time.Millisecond), 100*time.Millisecond)
-		reason := ""
-		if status, ok := errors.AsType[*httpclient.StatusError](err); ok {
-			reason = fmt.Sprintf("HTTP %d · ", status.StatusCode)
-		}
-		activity.Thinking(0) // the status line went when the answer began
-		activity.Detail(fmt.Sprintf("%sretrying in %s (%d/%d)", reason, delay, attempt, maxAttempts))
-	}
 }
 
 func executeInteractiveChatTurn(
