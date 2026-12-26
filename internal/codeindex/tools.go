@@ -203,25 +203,9 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 	if guardOut != nil {
 		return *guardOut, nil
 	}
-	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitignore.New(t.idx.wsRoot, config.GitExcludeRules(t.idx.ws)), t.idx.toolDenied(ctx), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
+	matched, err := t.filesUnderDir(ctx, guards, slashDir)
 	if err != nil {
 		return tools.CallOutput{}, err
-	}
-	candidates := make([]string, len(files))
-	for i, f := range files {
-		candidates[i] = f.rel
-	}
-
-	prefix := ""
-	if slashDir != "." && slashDir != "" {
-		prefix = slashDir + "/"
-	}
-
-	var matched []string
-	for _, c := range candidates {
-		if prefix == "" || strings.HasPrefix(c, prefix) {
-			matched = append(matched, c)
-		}
 	}
 	if len(matched) == 0 {
 		return tools.CallOutput{
@@ -230,67 +214,143 @@ func (t *readOutlineTool) outlineDirectory(ctx context.Context, slashDir string)
 		}, nil
 	}
 
-	shown := matched[:min(len(matched), maxDirOutlineFiles)]
-	var b strings.Builder
+	d := &dirOutline{
+		t:       t,
+		guards:  guards,
+		dir:     slashDir,
+		matched: matched,
+		shown:   matched[:min(len(matched), maxDirOutlineFiles)],
+	}
+	if err := d.write(ctx); err != nil {
+		return tools.CallOutput{}, err
+	}
+	return d.output(), nil
+}
+
+// filesUnderDir lists the indexable files of slashDir from the workspace walk.
+func (t *readOutlineTool) filesUnderDir(ctx context.Context, guards []*pathguard.Guard, slashDir string) ([]string, error) {
+	files, _, err := walkCandidates(ctx, t.idx.wsRoot, guards, gitignore.New(t.idx.wsRoot, config.GitExcludeRules(t.idx.ws)), t.idx.toolDenied(ctx), defaultMaxIndexedFiles, defaultMaxIndexedFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]string, len(files))
+	for i, f := range files {
+		candidates[i] = f.rel
+	}
+	return underDir(candidates, dirPrefix(slashDir)), nil
+}
+
+// dirPrefix is the path prefix the files of slashDir share; "" for the
+// worktree root.
+func dirPrefix(slashDir string) string {
+	if slashDir == "." || slashDir == "" {
+		return ""
+	}
+	return slashDir + "/"
+}
+
+// underDir returns the candidate paths under prefix, or all of them when prefix
+// is "".
+func underDir(candidates []string, prefix string) []string {
+	var matched []string
+	for _, c := range candidates {
+		if prefix == "" || strings.HasPrefix(c, prefix) {
+			matched = append(matched, c)
+		}
+	}
+	return matched
+}
+
+// dirOutline writes the body of a directory read_outline: a header, one line
+// per file it shows and the note of what was left out.
+type dirOutline struct {
+	t         *readOutlineTool
+	guards    []*pathguard.Guard
+	dir       string
+	matched   []string
+	shown     []string
+	totalSyms int
+	b         strings.Builder
+}
+
+// write writes the header, one line per shown file and the note of the files
+// past the cap.
+func (d *dirOutline) write(ctx context.Context) error {
 	fileUnit := "files"
-	if len(matched) == 1 {
+	if len(d.matched) == 1 {
 		fileUnit = "file"
 	}
-	_, _ = fmt.Fprintf(&b, "directory outline: %s (%d %s)", quotePath(t.idx.name(slashDir)), len(matched), fileUnit)
-
-	totalSyms := 0
-	for _, rel := range shown {
+	_, _ = fmt.Fprintf(&d.b, "directory outline: %s (%d %s)", quotePath(d.t.idx.name(d.dir)), len(d.matched), fileUnit)
+	for _, rel := range d.shown {
 		if err := ctx.Err(); err != nil {
-			return tools.CallOutput{}, err
+			return err
 		}
-		if pathguard.CheckAll(guards, filepath.FromSlash(rel)) != nil {
+		if err := d.writeFile(ctx, rel); err != nil {
+			return err
+		}
+	}
+	if len(d.matched) > len(d.shown) {
+		_, _ = fmt.Fprintf(&d.b, "\n  ... (%d more files omitted; pass a narrower subdirectory)", len(d.matched)-len(d.shown))
+	}
+	return nil
+}
+
+// writeFile adds one file's line, unless the guards refuse the path or it is
+// not a readable regular file.
+func (d *dirOutline) writeFile(ctx context.Context, rel string) error {
+	if pathguard.CheckAll(d.guards, filepath.FromSlash(rel)) != nil {
+		return nil
+	}
+	raw, ok := readRegularViaRoot(d.t.idx.wsRoot, rel, defaultMaxIndexedFileBytes)
+	if !ok {
+		return nil
+	}
+	parsed, err := d.t.outline(ctx, rel, raw)
+	if err != nil {
+		return err
+	}
+	d.totalSyms += len(parsed.Symbols)
+	_, _ = fmt.Fprintf(&d.b, "\n  %s (%d lines, %d symbols%s)", quotePath(d.t.idx.name(rel)), parsed.LineCount, len(parsed.Symbols), symbolPreview(parsed.Symbols))
+	return nil
+}
+
+// symbolPreview names the first symbols of a file for its outline line: up to
+// six, non-top-level ones only after four names, and the count of the rest.
+func symbolPreview(syms []SymbolOutline) string {
+	names := make([]string, 0, min(6, len(syms)))
+	for _, sym := range syms {
+		if !sym.TopLevel && len(names) >= 4 {
 			continue
 		}
-		raw, ok := readRegularViaRoot(t.idx.wsRoot, rel, defaultMaxIndexedFileBytes)
-		if !ok {
-			continue
+		names = append(names, sym.Name)
+		if len(names) >= 6 {
+			break
 		}
-		parsed, pErr := t.outline(ctx, rel, raw)
-		if pErr != nil {
-			return tools.CallOutput{}, pErr
-		}
-		totalSyms += len(parsed.Symbols)
-
-		names := make([]string, 0, min(6, len(parsed.Symbols)))
-		for _, sym := range parsed.Symbols {
-			if !sym.TopLevel && len(names) >= 4 {
-				continue
-			}
-			names = append(names, sym.Name)
-			if len(names) >= 6 {
-				break
-			}
-		}
-		symSummary := ""
-		if len(names) > 0 {
-			symSummary = ": " + strings.Join(names, ", ")
-			if len(parsed.Symbols) > len(names) {
-				symSummary += fmt.Sprintf(" (+%d more)", len(parsed.Symbols)-len(names))
-			}
-		}
-		_, _ = fmt.Fprintf(&b, "\n  %s (%d lines, %d symbols%s)", quotePath(t.idx.name(rel)), parsed.LineCount, len(parsed.Symbols), symSummary)
 	}
-	if len(matched) > len(shown) {
-		_, _ = fmt.Fprintf(&b, "\n  ... (%d more files omitted; pass a narrower subdirectory)", len(matched)-len(shown))
+	if len(names) == 0 {
+		return ""
 	}
+	summary := ": " + strings.Join(names, ", ")
+	if len(syms) > len(names) {
+		summary += fmt.Sprintf(" (+%d more)", len(syms)-len(names))
+	}
+	return summary
+}
 
+// output is the tool result for the directory outline.
+func (d *dirOutline) output() tools.CallOutput {
 	shownUnit := "files"
-	if len(shown) == 1 {
+	if len(d.shown) == 1 {
 		shownUnit = "file"
 	}
 	symUnit := "symbols"
-	if totalSyms == 1 {
+	if d.totalSyms == 1 {
 		symUnit = "symbol"
 	}
 	return tools.CallOutput{
-		Content: capOutput(b.String()),
-		Summary: fmt.Sprintf("%d %s, %d %s", len(shown), shownUnit, totalSyms, symUnit),
-	}, nil
+		Content: capOutput(d.b.String()),
+		Summary: fmt.Sprintf("%d %s, %d %s", len(d.shown), shownUnit, d.totalSyms, symUnit),
+	}
 }
 
 type semanticSearchArgs struct {

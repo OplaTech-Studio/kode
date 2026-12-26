@@ -221,97 +221,155 @@ func (idx *Indexer) Sync(ctx context.Context) (SyncStats, error) {
 	idx.syncMu.Lock()
 	defer idx.syncMu.Unlock()
 
+	run, err := idx.beginSync(ctx)
+	if err != nil {
+		return SyncStats{}, err
+	}
+	if err := run.readChanged(ctx); err != nil {
+		return SyncStats{}, err
+	}
+	return run.commit(ctx)
+}
+
+// syncRun is one pass of Sync: the files the scan found, what the store holds
+// of them, and the stats the pass reports.
+type syncRun struct {
+	idx       *Indexer
+	guards    []*pathguard.Guard
+	stored    map[string]storedFile
+	toRead    []string
+	deleted   []string
+	racyAfter int64
+	model     string
+	stats     SyncStats
+	changed   bool
+}
+
+// beginSync purges missing worktrees, walks the workspace and plans which
+// scanned files to read again and which stored files the scan no longer finds.
+func (idx *Indexer) beginSync(ctx context.Context) (*syncRun, error) {
 	idx.store.purgeMissingWorktrees(ctx)
 
 	guards, err := pathguard.NewGuards(idx.ws.WorktreeRoot, idx.ws.HomeDir, idx.ws.UserHomeDir)
 	if err != nil {
-		return SyncStats{}, err
+		return nil, err
 	}
 	files, truncatedAt, err := walkCandidates(ctx, idx.wsRoot, guards, gitignore.New(idx.wsRoot, config.GitExcludeRules(idx.ws)), idx.denied(idx.authorizer), idx.maxFiles, defaultMaxIndexedFileBytes)
 	if err != nil {
-		return SyncStats{}, err
+		return nil, err
 	}
 	stored, err := idx.store.storedFiles(ctx, idx.ws.WorktreeRoot)
 	if err != nil {
-		return SyncStats{}, err
+		return nil, err
 	}
+	run := &syncRun{
+		idx:    idx,
+		guards: guards,
+		stored: stored,
+		// A file modified within the timestamp granularity right after it was
+		// read could keep the same stat, so recent mtimes are stored as 0 and the
+		// file is read again on the next sync.
+		racyAfter: time.Now().Add(-racyMtimeWindow).UnixNano(),
+	}
+	run.plan(files)
+	run.model = idx.embeddingModel(ctx)
+	run.stats = SyncStats{TotalFiles: len(files), TruncatedAt: truncatedAt}
+	return run, nil
+}
 
-	// A file modified within the timestamp granularity right after it was
-	// read could keep the same stat, so recent mtimes are stored as 0 and the
-	// file is read again on the next sync.
-	racyAfter := time.Now().Add(-racyMtimeWindow).UnixNano()
-	var toRead []string
+// plan splits the scanned files into the stored ones the store must read again
+// and the stored files the scan no longer finds.
+func (r *syncRun) plan(files []candidateFile) {
 	present := make(map[string]bool, len(files))
 	for _, f := range files {
 		present[f.rel] = true
-		if prev, ok := stored[f.rel]; !ok || !prev.unchanged(f.rel, f.stat) {
-			toRead = append(toRead, f.rel)
+		if prev, ok := r.stored[f.rel]; !ok || !prev.unchanged(f.rel, f.stat) {
+			r.toRead = append(r.toRead, f.rel)
 		}
 	}
-	var deleted []string
-	for rel := range stored {
+	for rel := range r.stored {
 		if !present[rel] {
-			deleted = append(deleted, rel)
+			r.deleted = append(r.deleted, rel)
 		}
 	}
-	slices.Sort(deleted)
+	slices.Sort(r.deleted)
+}
 
-	model := idx.embeddingModel(ctx)
-	stats := SyncStats{TotalFiles: len(files), TruncatedAt: truncatedAt}
-	changed := false
-	for start := 0; start < len(toRead); start += syncBatchFiles {
-		chunk := toRead[start:min(start+syncBatchFiles, len(toRead))]
-		read, err := readFilesParallel(ctx, idx.wsRoot, guards, chunk, defaultMaxIndexedFileBytes)
-		if err != nil {
-			return SyncStats{}, err
+// readChanged reads the files to read again in syncBatchFiles chunks and
+// commits each chunk to the store as it goes.
+func (r *syncRun) readChanged(ctx context.Context) error {
+	for start := 0; start < len(r.toRead); start += syncBatchFiles {
+		chunk := r.toRead[start:min(start+syncBatchFiles, len(r.toRead))]
+		if err := r.commitChunk(ctx, chunk, start); err != nil {
+			return err
 		}
-		batch := SyncBatch{EmbeddingModel: model}
-		gotRead := make(map[string]bool, len(read))
-		for i, hf := range read {
-			if err := ctx.Err(); err != nil {
-				return SyncStats{}, err
-			}
-			gotRead[hf.file.RelPath] = true
-			if hf.file.ModTimeNs > racyAfter {
-				hf.file.ModTimeNs = 0
-			}
-			if err := idx.addToBatch(ctx, &batch, hf, stored[hf.file.RelPath]); err != nil {
-				return SyncStats{}, err
-			}
-			if idx.onProgress != nil {
-				idx.onProgress(start+i+1, len(toRead))
-			}
-		}
-		// A stored file that can no longer be read (now binary, blocked or gone)
-		// leaves the index.
-		for _, rel := range chunk {
-			if gotRead[rel] {
-				continue
-			}
-			stats.TotalFiles--
-			if _, wasStored := stored[rel]; wasStored {
-				deleted = append(deleted, rel)
-			}
-		}
-		if err := idx.store.ApplySyncBatch(ctx, idx.ws.WorktreeRoot, batch); err != nil {
-			return SyncStats{}, err
-		}
-		stats.ParsedFiles += len(batch.Upserts)
-		changed = changed || len(batch.Upserts)+len(batch.Shared) > 0
 	}
+	return nil
+}
 
-	if err := idx.store.ApplySyncBatch(ctx, idx.ws.WorktreeRoot, SyncBatch{Deleted: deleted, Final: true}); err != nil {
+// commitChunk reads one chunk of the files to read again, parses each into a
+// batch, drops the chunk files that could not be read, and commits the batch.
+func (r *syncRun) commitChunk(ctx context.Context, chunk []string, start int) error {
+	read, err := readFilesParallel(ctx, r.idx.wsRoot, r.guards, chunk, defaultMaxIndexedFileBytes)
+	if err != nil {
+		return err
+	}
+	batch := SyncBatch{EmbeddingModel: r.model}
+	gotRead := make(map[string]bool, len(read))
+	for i, hf := range read {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		gotRead[hf.file.RelPath] = true
+		if hf.file.ModTimeNs > r.racyAfter {
+			hf.file.ModTimeNs = 0
+		}
+		if err := r.idx.addToBatch(ctx, &batch, hf, r.stored[hf.file.RelPath]); err != nil {
+			return err
+		}
+		if r.idx.onProgress != nil {
+			r.idx.onProgress(start+i+1, len(r.toRead))
+		}
+	}
+	r.dropUnread(chunk, gotRead)
+	if err := r.idx.store.ApplySyncBatch(ctx, r.idx.ws.WorktreeRoot, batch); err != nil {
+		return err
+	}
+	r.stats.ParsedFiles += len(batch.Upserts)
+	r.changed = r.changed || len(batch.Upserts)+len(batch.Shared) > 0
+	return nil
+}
+
+// dropUnread takes the chunk files the read could not produce out of the total
+// and marks those the store held for deletion: a stored file that can no
+// longer be read (now binary, blocked or gone) leaves the index.
+func (r *syncRun) dropUnread(chunk []string, gotRead map[string]bool) {
+	for _, rel := range chunk {
+		if gotRead[rel] {
+			continue
+		}
+		r.stats.TotalFiles--
+		if _, wasStored := r.stored[rel]; wasStored {
+			r.deleted = append(r.deleted, rel)
+		}
+	}
+}
+
+// commit deletes the files that left the index, records the sync and starts
+// background embedding.
+func (r *syncRun) commit(ctx context.Context) (SyncStats, error) {
+	if err := r.idx.store.ApplySyncBatch(ctx, r.idx.ws.WorktreeRoot, SyncBatch{Deleted: r.deleted, Final: true}); err != nil {
 		return SyncStats{}, err
 	}
-	stats.DeletedFiles = len(deleted)
-	idx.hasSynced.Store(true)
-	if idx.remote != nil && (changed || len(deleted) > 0) {
-		idx.remote.localChanged()
+	r.stats.DeletedFiles = len(r.deleted)
+	r.idx.hasSynced.Store(true)
+	if r.idx.remote != nil && (r.changed || len(r.deleted) > 0) {
+		r.idx.remote.localChanged()
 	}
 
-	idx.kickEmbeddings(ctx)
-	stats.EmbedWarning = idx.lastEmbedWarning()
-	return stats, nil
+	r.idx.kickEmbeddings(ctx)
+	r.stats.EmbedWarning = r.idx.lastEmbedWarning()
+	return r.stats, nil
 }
 
 // addToBatch puts a file that was read where it belongs in batch, and parses it
