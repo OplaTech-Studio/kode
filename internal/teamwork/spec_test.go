@@ -23,7 +23,7 @@ func TestSpecTemplateIsFilledInAndReadBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the filled in template: %v", err)
 	}
-	if spec.Goal != `Build a "shop": fast` || len(spec.Requirements) != 2 || spec.Budget.Minutes != 180 || spec.Integrity != IntegrityDevelopment || spec.Text != filled {
+	if spec.Goal != `Build a "shop": fast` || len(spec.Requirements) != 2 || spec.Budget.Minutes != 480 || spec.Integrity != IntegrityDevelopment || spec.Text != filled {
 		t.Errorf("spec = %+v", spec)
 	}
 }

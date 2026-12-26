@@ -28,11 +28,13 @@ const (
 
 // Bounds and defaults of a specification.
 const (
-	maxSpecBytes          = 64 << 10
-	defaultParallel       = 3
+	maxSpecBytes    = 64 << 10
+	defaultParallel = 3
+	// The money is what limits a run. A project of three milestones took 15 million
+	// tokens and three hours, so less of these would end one in the middle of the night.
 	defaultUSD            = 5
-	defaultTokens         = 5_000_000
-	defaultMinutes        = 180
+	defaultTokens         = 50_000_000
+	defaultMinutes        = 480
 	maxParallel           = 5
 	defaultRepairRounds   = 2
 	maxRepairRounds       = 10
