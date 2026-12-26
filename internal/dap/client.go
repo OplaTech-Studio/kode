@@ -478,7 +478,7 @@ func (c *Client) AsyncCall(ctx context.Context, command string, arguments any) (
 		if err == nil {
 			err = errClientClosed
 		}
-		return nil, func() {}, err
+		return nil, func() { /* no request was queued */ }, err
 	}
 	c.pending[seq] = replyCh
 	c.pendingMu.Unlock()
@@ -499,7 +499,7 @@ func (c *Client) AsyncCall(ctx context.Context, command string, arguments any) (
 	}
 	if err := c.send(ctx, req); err != nil {
 		cleanup()
-		return nil, func() {}, err
+		return nil, func() { /* the request was never sent, so nothing is pending */ }, err
 	}
 	return replyCh, cleanup, nil
 }

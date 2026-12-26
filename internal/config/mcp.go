@@ -33,6 +33,10 @@ const (
 	maxMCPToolNameBytes = 64
 	maxMCPArgs          = 128
 	maxMCPEnvKeys       = 32
+
+	// mcpTrustFileName is the file, in the project state dir and in the user's
+	// kode home, that holds the trust of MCP servers.
+	mcpTrustFileName = "mcp-trust.yaml"
 )
 
 // MCPConfig configures Model Context Protocol servers.
@@ -587,10 +591,10 @@ type MCPServerTrust struct {
 // MCPTrustPath returns <ProjectStateDir>/mcp-trust.yaml, or "" without a state dir.
 func MCPTrustPath(ws WorkspacePaths) string {
 	if dir := strings.TrimSpace(ws.ProjectStateDir); dir != "" {
-		return filepath.Join(dir, "mcp-trust.yaml")
+		return filepath.Join(dir, mcpTrustFileName)
 	}
 	if tf := strings.TrimSpace(ws.TrustFilePath); tf != "" {
-		return filepath.Join(filepath.Dir(tf), "mcp-trust.yaml")
+		return filepath.Join(filepath.Dir(tf), mcpTrustFileName)
 	}
 	return ""
 }
@@ -599,7 +603,7 @@ func MCPTrustPath(ws WorkspacePaths) string {
 // tool-list digests are pinned across sessions.
 func GlobalMCPTrustPath(ws WorkspacePaths) string {
 	if home := strings.TrimSpace(ws.HomeDir); home != "" {
-		return filepath.Join(home, "mcp-trust.yaml")
+		return filepath.Join(home, mcpTrustFileName)
 	}
 	return ""
 }

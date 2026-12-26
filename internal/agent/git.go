@@ -124,11 +124,15 @@ var gitDangerShort = map[string]string{
 	"clone": "uc", "fetch": "u", "ls-remote": "u", "pull": "u", "push": "u", "archive": "u",
 }
 
+// requiresApprovalSuffix ends the reason of gitRisk: the use is one that an
+// allow rule for git must not cover, so it asks.
+const requiresApprovalSuffix = " requires approval"
+
 // gitRisk names a git use that an allow rule for git must not cover.
 func gitRisk(args []string) string {
 	i, ok := gitSubcommand(args)
 	if i < len(args) && !ok {
-		return "git option " + args[i] + " requires approval"
+		return "git option " + args[i] + requiresApprovalSuffix
 	}
 	if !ok {
 		return ""
@@ -155,11 +159,11 @@ func gitRisk(args []string) string {
 			name, _, _ := strings.Cut(a[2:], "=")
 			if name != "" && name != "text" && hasLongPrefix(gitDanger, name) ||
 				sub == "archive" && name != "" && strings.HasPrefix("remote", name) {
-				return "git " + sub + " " + a + " requires approval"
+				return "git " + sub + " " + a + requiresApprovalSuffix
 			}
 		case len(a) > 1 && a[0] == '-':
 			if strings.ContainsAny(a[1:], gitDangerShort[sub]) {
-				return "git " + sub + " " + a + " requires approval"
+				return "git " + sub + " " + a + requiresApprovalSuffix
 			}
 			if a == "-c" && j+1 < len(rest) && strings.Contains(rest[j+1], "=") ||
 				strings.HasPrefix(a, "-c") && strings.Contains(a, "=") {

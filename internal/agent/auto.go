@@ -356,11 +356,18 @@ type patternCmd struct {
 	onlyFiles     bool   // no operand is a pattern
 }
 
+// The options that give a patternCmd its pattern or program in the next word,
+// and the file that holds one.
+const (
+	patternOpts     = "-e --regexp"
+	patternFileOpts = "-f --file"
+)
+
 var patternCmds = map[string]patternCmd{
-	"grep": {pattern: "-e --regexp", file: "-f --file", valued: "-A -B -C -m -d -D"}, "egrep": {pattern: "-e --regexp", file: "-f --file", valued: "-A -B -C -m"}, "fgrep": {pattern: "-e --regexp", file: "-f --file", valued: "-A -B -C -m"},
-	"rg":  {pattern: "-e --regexp", file: "-f --file", valued: "-A -B -C -m -g -t -T -r -j -d --glob --type --type-not --max-count --max-depth --replace --sort"},
-	"sed": {pattern: "-e --expression", file: "-f --file"},
-	"awk": {file: "-f --file", valued: "-F -v"}, "gawk": {file: "-f --file", valued: "-F -v"}, "mawk": {file: "-f", valued: "-F -v"},
+	"grep": {pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -m -d -D"}, "egrep": {pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -m"}, "fgrep": {pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -m"},
+	"rg":  {pattern: patternOpts, file: patternFileOpts, valued: "-A -B -C -m -g -t -T -r -j -d --glob --type --type-not --max-count --max-depth --replace --sort"},
+	"sed": {pattern: "-e --expression", file: patternFileOpts},
+	"awk": {file: patternFileOpts, valued: "-F -v"}, "gawk": {file: patternFileOpts, valued: "-F -v"}, "mawk": {file: "-f", valued: "-F -v"},
 	"cut": {valued: "-d", onlyFiles: true}, "sort": {valued: "-t -k", onlyFiles: true},
 }
 

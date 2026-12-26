@@ -20,6 +20,13 @@ const boardView = " board"
 
 const boardRefresh = 500 * time.Millisecond
 
+// What the footer of the board says of the two keys every pane takes: tab
+// goes to the next pane, enter opens what is chosen.
+const (
+	nextPaneHint = "tab next pane"
+	openItemHint = "enter to open"
+)
+
 // TeamBoard is what the board shows of a team.
 type TeamBoard struct {
 	Title  string
@@ -526,14 +533,14 @@ func (s *editSession) boardHint(width int) string {
 		other = ""
 	}
 	for _, parts := range [][]string{
-		{"tab next pane", "↑/↓ to choose", "enter to open", "space to read", other, "esc to go back", "? for all keys"},
-		{"tab next pane", "enter to open", "space to read", other, "esc to go back"},
-		{"tab next pane", "enter to open", other, "esc"},
+		{nextPaneHint, "↑/↓ to choose", openItemHint, "space to read", other, "esc to go back", "? for all keys"},
+		{nextPaneHint, openItemHint, "space to read", other, "esc to go back"},
+		{nextPaneHint, openItemHint, other, "esc"},
 	} {
 		line := strings.Join(slices.DeleteFunc(parts, func(p string) bool { return p == "" }), " · ")
 		if visibleWidth(line) <= width {
 			return line
 		}
 	}
-	return cmp.Or(other, "tab next pane")
+	return cmp.Or(other, nextPaneHint)
 }

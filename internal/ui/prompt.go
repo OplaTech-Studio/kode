@@ -536,7 +536,7 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 
 	options := []dialogOption{{label: "Yes", choice: ChoiceYes}}
 	if scope := p.shellGrantScope(req); scope != "" {
-		options = appendGrant(options, "Yes, and don't ask again for "+scope)
+		options = appendGrant(options, grantAgainLabel+scope)
 	} else if dir := strings.TrimSpace(req.AllowReadDir); dir != "" {
 		options = appendGrant(options, "Yes, and allow reading "+dir+" for this session")
 	}
@@ -560,6 +560,13 @@ func (p *Prompter) ApproveShell(ctx context.Context, req ShellPrompt) (ApprovalR
 // maxGrantLabelRunes bounds the text of an answer that grants more than what is
 // asked about.
 const maxGrantLabelRunes = 240
+
+// What the label of an answer that grants more than what is asked about says:
+// the grant, and the scope when it is the whole project.
+const (
+	grantAgainLabel = "Yes, and don't ask again for "
+	inThisProject   = " in this project"
+)
 
 // appendGrant adds an answer that grants more than what is asked about. What
 // it covers is part of the label, so one too long to be read in the dialog is
@@ -588,7 +595,7 @@ func (p *Prompter) shellGrantScope(req ShellPrompt) string {
 	for i, pfx := range req.PersistPrefixes {
 		quoted[i] = "`" + pfx + "`"
 	}
-	return "commands starting with " + strings.Join(quoted, ", ") + " in this project"
+	return "commands starting with " + strings.Join(quoted, ", ") + inThisProject
 }
 
 // ApproveExternalRead asks whether a file outside the workspace may be read:
@@ -665,7 +672,7 @@ func (p *Prompter) ApproveWeb(ctx context.Context, req WebPrompt) (ApprovalResul
 
 	options := []dialogOption{{label: "Yes, allow once", choice: ChoiceYes}}
 	if req.CanPersistDomain && domain != "" {
-		options = appendGrant(options, "Yes, and don't ask again for "+domain+" in this project")
+		options = appendGrant(options, grantAgainLabel+domain+inThisProject)
 	}
 	question := "Do you want to allow this request?"
 	if domain != "" {
@@ -998,7 +1005,7 @@ func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (Appro
 
 	options := []dialogOption{{label: "Yes, allow once", choice: ChoiceYes}}
 	if req.CanPersistTool && toolName != "" {
-		options = appendGrant(options, "Yes, and don't ask again for "+TermSafe(toolName)+" in this project")
+		options = appendGrant(options, grantAgainLabel+TermSafe(toolName)+inThisProject)
 	}
 	title := "MCP tool"
 	if toolName != "" {

@@ -443,7 +443,7 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 	confirmer := remoteConfirmerAdapter{approver: a.remoteApprover, auto: a.autoMode, notify: a.notice}
 	say := a.notice
 	if a.remoteApprover == nil {
-		say = func(string) {} // nobody is there with -p
+		say = func(string) { /* nobody is there to read it with -p */ }
 	}
 	ctx := a.remoteCtx
 	var failed sync.Once

@@ -361,7 +361,7 @@ func (e *Editor) handOverTerminal(restore *func(), run func() error) error {
 	resume()
 	next, err := e.rawMode()
 	if err != nil {
-		*restore = func() {}
+		*restore = func() { /* the terminal kept its mode, so nothing puts it back */ }
 		return errors.Join(runErr, fmt.Errorf("enable raw terminal: %w", err))
 	}
 	*restore = next

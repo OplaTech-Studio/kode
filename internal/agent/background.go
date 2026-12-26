@@ -115,7 +115,7 @@ func (b *backgroundTasks) update(change func()) {
 func (s *SubagentExecutor) runInBackground(turn context.Context, job *taskJob) ToolResult {
 	ctx, cancel := context.WithCancel(ui.WithoutUser(context.WithoutCancel(turn)))
 	// What the turn shows of its requests is no longer on the screen.
-	ctx = llm.WithRetryNotice(ctx, func(int, int, time.Duration, error) {})
+	ctx = llm.WithRetryNotice(ctx, func(int, int, time.Duration, error) { /* nobody watches the retries of a background job */ })
 	t := &backgroundTask{
 		BackgroundTask: BackgroundTask{Name: job.run.name, Description: job.description, Running: true, StartedAt: s.opts.Now()},
 		cancel:         cancel,

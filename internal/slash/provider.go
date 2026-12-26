@@ -22,6 +22,10 @@ import (
 // addProviderLabel is the last row of the /provider picker.
 const addProviderLabel = "+ Add provider…"
 
+// baseURLOther starts what /provider asks and says about a provider's base
+// URL, which it names.
+const baseURLOther = "base URL of "
+
 // providerKeys are the keys a provider row answers to in the picker.
 var providerKeys = []ui.PickKey{{Key: 'e', Label: "edit URL"}, {Key: 'k', Label: "replace key"}, {Key: 'd', Label: "delete"}}
 
@@ -292,12 +296,12 @@ func (r *Router) editProviderURL(ctx context.Context, name string) (string, erro
 	safe := ui.TermSafe(name)
 	prov := r.opts.Config.Providers[name]
 	old := prov.BaseURL
-	baseURL, ok, err := r.askBaseURL(ctx, "base URL of "+safe, old)
+	baseURL, ok, err := r.askBaseURL(ctx, baseURLOther+safe, old)
 	if err != nil || !ok {
 		return pickCancelled, err
 	}
 	if config.SameBaseURL(baseURL, old) {
-		return "base URL of " + safe + " unchanged", nil
+		return baseURLOther + safe + " unchanged", nil
 	}
 	in := config.ProviderInput{BaseURL: baseURL}
 	prov.BaseURL = baseURL
@@ -316,7 +320,7 @@ func (r *Router) editProviderURL(ctx context.Context, name string) (string, erro
 	if in.SetKey {
 		note = r.keyNote(keyEnv, in.APIKey)
 	}
-	lines := append([]string{"base URL of " + safe + " set to " + ui.TermSafe(baseURL) + note}, notes...)
+	lines := append([]string{baseURLOther + safe + " set to " + ui.TermSafe(baseURL) + note}, notes...)
 	reloadNotes, err := r.reloadProviders(name, baseURL, in.APIKey, keyEnv)
 	return strings.Join(append(lines, reloadNotes...), "\n"), err
 }

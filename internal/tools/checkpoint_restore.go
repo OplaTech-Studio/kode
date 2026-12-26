@@ -23,6 +23,10 @@ const (
 	RestoreActionCreate RestoreAction = "create"
 )
 
+// modifiedOutsideReason is the refusal of a restore whose file is no longer
+// what kode's own file tools last wrote.
+const modifiedOutsideReason = "modified outside kode's file tools"
+
 // RestoreFilePlan describes the planned restoration (or refusal reason) for one file.
 type RestoreFilePlan struct {
 	RelPath    string
@@ -277,7 +281,7 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 
 	// 3. Check chain continuity inside and across turns (detecting intermediate shell edits).
 	if chainBroken(chain) {
-		fp.Reason = "modified outside kode's file tools"
+		fp.Reason = modifiedOutsideReason
 		return fp, true
 	}
 
@@ -293,7 +297,7 @@ func (s *sharedFSState) planSingleFileRestore(slashRel string, chain []loadedCha
 	}
 	fp.expectedDisk = fileState(diskBytes, diskExists)
 	if fp.expectedDisk != latest.entry.PostSHA256 {
-		fp.Reason = "modified outside kode's file tools"
+		fp.Reason = modifiedOutsideReason
 		if !diskExists {
 			fp.Reason = "deleted outside kode's file tools"
 		}
@@ -498,7 +502,7 @@ func (s *sharedFSState) applySingleFileRestore(ctx context.Context, fp RestoreFi
 		return readOut.Content, nil
 	}
 	if fileState(diskBytes, diskExists) != fp.expectedDisk {
-		return "modified outside kode's file tools", nil
+		return modifiedOutsideReason, nil
 	}
 
 	// Open the parent chain without following symlinks right before the

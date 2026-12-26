@@ -107,7 +107,7 @@ func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
 	var reasons, persist []string
 	var direct []string
 	if complexControl {
-		reasons = append(reasons, "compound shell block requires approval")
+		reasons = append(reasons, compoundBlockReason)
 	}
 	needsNetwork, mutated, needsReview := false, false, false
 	for _, leaf := range leaves {
@@ -213,7 +213,7 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) leafVerdict {
 	switch c := st.Cmd.(type) {
 	case *syntax.TimeClause:
 		if c.Stmt == nil || c.PosixFormat {
-			return unsafeVerdict("compound shell block requires approval")
+			return unsafeVerdict(compoundBlockReason)
 		}
 		v := e.judgeStmt(c.Stmt)
 		v.direct = nil
@@ -232,7 +232,7 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) leafVerdict {
 		}
 		return v
 	default:
-		return unsafeVerdict("compound shell block requires approval")
+		return unsafeVerdict(compoundBlockReason)
 	}
 }
 
@@ -368,6 +368,13 @@ const hiddenSubscript = "holds a subscript that may run a command the rules cann
 
 // changedPatterns is why a command that sets its own shell options asks.
 const changedPatterns = "changes how the shell matches file names"
+
+// compoundBlockReason is why a shell block that is more than one plain command
+// asks.
+const compoundBlockReason = "compound shell block requires approval"
+
+// outsideWorkspaceSuffix follows a path that no root of the workspace holds.
+const outsideWorkspaceSuffix = " outside the workspace"
 
 func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, uses map[*syntax.Word]wordUse, depth int) (string, bool) {
 	// "cmd &" stays in the sandbox and ends with the command, see procgroup.
@@ -619,12 +626,12 @@ func (e *evaluation) outsidePath(w *syntax.Word, use wordUse) string {
 			e.refuse = !e.userNamed(p)
 			switch use {
 			case useWrite:
-				return "writes " + p + " outside the workspace" + through
+				return "writes " + p + outsideWorkspaceSuffix + through
 			case useChdir:
-				return "changes to " + p + " outside the workspace" + through
+				return "changes to " + p + outsideWorkspaceSuffix + through
 			default:
 				e.recordReadDir(p, partial, through)
-				return "reads " + p + " outside the workspace" + through
+				return "reads " + p + outsideWorkspaceSuffix + through
 			}
 		}
 	}

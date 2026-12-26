@@ -546,7 +546,7 @@ func (a *Activity) todosText() string {
 // not counted as tool time. A nil Activity holds nothing.
 func (a *Activity) hold() func() {
 	if a == nil {
-		return func() {}
+		return func() { /* a nil Activity holds nothing */ }
 	}
 	a.mu.Lock()
 	a.clearLocked()

@@ -145,16 +145,25 @@ func matchShape(argv, rule []string) (exact, near bool) {
 	return false, true
 }
 
+// The long options that flagSynonyms and subcommandTools spell, as the
+// commands take them.
+const (
+	flagForce     = "--force"
+	flagRecursive = "--recursive"
+	flagQuiet     = "--quiet"
+	flagVerbose   = "--verbose"
+)
+
 // flagSynonyms spells options as the short ones they equal, abbreviated long
 // options included, for the commands deny rules are most often written for.
 // Everything else is caught by resembles.
 var flagSynonyms = map[string]map[string]string{
-	"rm":    {"-R": "r", "--recursive": "r", "--force": "f"},
-	"cp":    {"-R": "r", "-a": "r", "--recursive": "r", "--archive": "r", "--force": "f"},
-	"chmod": {"--recursive": "R"},
-	"chown": {"--recursive": "R"},
-	"chgrp": {"--recursive": "R"},
-	"git":   {"-D": "df", "--delete": "d", "--force": "f"},
+	"rm":    {"-R": "r", flagRecursive: "r", flagForce: "f"},
+	"cp":    {"-R": "r", "-a": "r", flagRecursive: "r", "--archive": "r", flagForce: "f"},
+	"chmod": {flagRecursive: "R"},
+	"chown": {flagRecursive: "R"},
+	"chgrp": {flagRecursive: "R"},
+	"git":   {"-D": "df", "--delete": "d", flagForce: "f"},
 }
 
 // respellDashes writes each option of argv that rule spells with the other
@@ -652,14 +661,14 @@ var subcommandTools = map[string]map[string]bool{
 	"kubectl": {"-n": true, "--namespace": true, "--context": true, "--cluster": true, "--kubeconfig": true},
 	"gh":      {"-R": true, "--repo": true},
 	"uv": {
-		"--directory": true, "--project": true, "-q": false, "--quiet": false, "-v": false, "--verbose": false,
+		"--directory": true, "--project": true, "-q": false, flagQuiet: false, "-v": false, flagVerbose: false,
 		"--offline": false, "--no-cache": false,
 	},
 	"poetry": {
-		"-C": true, "--directory": true, "-P": true, "--project": true, "-q": false, "--quiet": false, "-v": false,
-		"--verbose": false, "-n": false, "--no-interaction": false, "--no-ansi": false,
+		"-C": true, "--directory": true, "-P": true, "--project": true, "-q": false, flagQuiet: false, "-v": false,
+		flagVerbose: false, "-n": false, "--no-interaction": false, "--no-ansi": false,
 	},
-	"brew":      {"-v": false, "--verbose": false, "-q": false, "--quiet": false, "-d": false, "--debug": false},
+	"brew":      {"-v": false, flagVerbose: false, "-q": false, flagQuiet: false, "-d": false, "--debug": false},
 	"terraform": {"-chdir": false},
 	"gradle":    {"--tests": true, "-p": true, "--project-dir": true},
 }

@@ -754,7 +754,7 @@ func (s *sharedFSState) forcedEditAsk(ctx context.Context, relPath string) bool 
 // link of the same file asks too; a file that does not exist yet is skipped.
 func (r *Registry) AskBeforeReplacing(relPaths ...string) (release func()) {
 	if r == nil || r.fsState == nil || r.fsState.wsRoot == nil {
-		return func() {}
+		return func() { /* there is no workspace file to ask about */ }
 	}
 	st := r.fsState
 	var infos []os.FileInfo
@@ -843,7 +843,7 @@ func atomicWriteViaRoot(root *os.Root, relPath string, data []byte, perm os.File
 
 func acquireRepoFlock(ctx context.Context, lockPath string) (func(), error) {
 	if strings.TrimSpace(lockPath) == "" {
-		return func() {}, nil
+		return func() { /* no lock path, so no flock was taken */ }, nil
 	}
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("create lock dir: %w", err)

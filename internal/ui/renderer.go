@@ -842,6 +842,10 @@ func toolResultText(raw, target, sum string) string {
 
 var shellTiming = regexp.MustCompile(`,? ?\d+(\.\d+)?s$`)
 
+// updatedPrefix starts the heading of an edit's result, before the path of the
+// file it changed.
+const updatedPrefix = "Updated "
+
 // editResultText turns an edit's "+3 -1; reformatted by gofmt" into "Updated
 // a.go with 3 additions and 1 removal; reformatted by gofmt".
 func editResultText(raw, path, sum string) string {
@@ -876,11 +880,11 @@ func editResultText(raw, path, sum string) string {
 		if removed > 0 {
 			changes = append(changes, countOf(removed, "removal", "removals"))
 		}
-		head, rest = "Updated "+path+" with "+strings.Join(changes, " and "), parts[1:]
+		head, rest = updatedPrefix+path+" with "+strings.Join(changes, " and "), parts[1:]
 	case sum == "" || sum == path:
-		head, rest = "Updated "+path, nil
+		head, rest = updatedPrefix+path, nil
 	default:
-		head = "Updated " + path
+		head = updatedPrefix + path
 	}
 	return strings.Join(append([]string{head}, rest...), "; ")
 }

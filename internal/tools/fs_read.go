@@ -26,6 +26,10 @@ const (
 	maxReadLineBytes      = 2000
 	maxReadableFileBytes  = 10 << 20 // 10 MiB
 	binarySniffBytes      = 8192
+
+	// readFileErrorPrefix names the tool at the start of what a read_file
+	// call is refused with.
+	readFileErrorPrefix = "read_file: "
 )
 
 type readFileArgs struct {
@@ -93,7 +97,7 @@ func (t *readFileTool) check(ctx context.Context, raw json.RawMessage) (args rea
 	}
 	if ac.Authorizer != nil {
 		if dec, reason := ac.Authorizer.CheckRead(args.Path); dec == agent.DecisionDeny {
-			return args, ac, &CallOutput{Content: "read_file: " + reason, IsError: true}
+			return args, ac, &CallOutput{Content: readFileErrorPrefix + reason, IsError: true}
 		}
 	}
 	return args, ac, nil
@@ -140,7 +144,7 @@ func (t *readFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 	// The per-path mutex is held by a write through its post-edit hook, and a
 	// formatter rewrites the file in place (truncate, then write): reading
 	// without it can see an empty or partial file and record its hash.
-	unlock := func() {}
+	unlock := func() { /* an untracked path is not locked */ }
 	if target.trackerKey != "" {
 		unlock = t.state.pathLocks.Lock(target.trackerKey)
 	}
@@ -188,10 +192,10 @@ func (s *sharedFSState) workspaceReadDeny(ac AgentContext, target resolvedReadTa
 		return nil
 	}
 	if dec, reason := ac.Authorizer.CheckRead(target.name); dec == agent.DecisionDeny {
-		return &CallOutput{Content: "read_file: " + reason, IsError: true}
+		return &CallOutput{Content: readFileErrorPrefix + reason, IsError: true}
 	}
 	if reason := s.resolvedReadDeny(ac.Authorizer, target.resolved); reason != "" {
-		return &CallOutput{Content: "read_file: " + reason, IsError: true}
+		return &CallOutput{Content: readFileErrorPrefix + reason, IsError: true}
 	}
 	return nil
 }
@@ -215,7 +219,7 @@ func (t *readFileTool) resolveReadRoot(
 	if ac.Authorizer != nil {
 		allow, refusal := ac.Authorizer.AutoRead(resolvedAbs)
 		if refusal != "" {
-			return deniedTarget(&CallOutput{Content: "read_file: " + refusal, Summary: "denied", IsError: true}), nil
+			return deniedTarget(&CallOutput{Content: readFileErrorPrefix + refusal, Summary: "denied", IsError: true}), nil
 		}
 		if allow {
 			return openOneTimeReadTarget(extDir, filepath.Base(resolvedAbs)), nil

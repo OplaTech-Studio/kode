@@ -125,7 +125,7 @@ func parseLoop(args string) (every time.Duration, runs int, prompt string, err e
 func (l *promptLoop) readLine(ctx context.Context, prompt string) (sentLine, error) {
 	l.isRun = false
 	for {
-		wait, stop := ctx, func() {}
+		wait, stop := ctx, func() { /* the plain wait has no timer to stop */ }
 		switch {
 		case l.prompt == "":
 		case l.sessionID != l.active.currentID():

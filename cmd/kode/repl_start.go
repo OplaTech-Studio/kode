@@ -235,7 +235,7 @@ func (r *repl) openPrompts() {
 // leave prints the conversation into the normal screen.
 func (r *repl) startFullscreen(ctx context.Context) (leave func()) {
 	if r.screen == nil {
-		return func() {}
+		return func() { /* classic mode has no screen to leave */ }
 	}
 	r.tui = &tuiSwitch{
 		ctx:      ctx,

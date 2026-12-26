@@ -125,7 +125,7 @@ func runBackgroundSession(ctx context.Context, home, id string, secretEnv *confi
 	defer end(nil)
 	b := &bgSession{
 		id: row.ID, store: store, term: fleet.NewTerminal(), limits: row.Limits,
-		ctx: context.WithoutCancel(ctx), life: ctx, errs: log, end: end, ready: make(chan struct{}, 1), free: func() {},
+		ctx: context.WithoutCancel(ctx), life: ctx, errs: log, end: end, ready: make(chan struct{}, 1), free: func() { /* it holds no worktree yet */ },
 	}
 	defer func() { b.free() }()
 	b.now = fleet.Report{State: row.State, Waiting: row.Waiting, Summary: row.Summary, InTurn: row.InTurn, Usage: row.Usage}

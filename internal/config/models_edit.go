@@ -13,6 +13,9 @@ import (
 
 const maxModelNameBytes = 256
 
+// yamlFloatTag is the YAML tag of a scalar that is read as a float.
+const yamlFloatTag = "!!float"
+
 // CheckModelName accepts a model name kode can save and send: not empty, at
 // most 256 bytes, without whitespace, control or format characters.
 func CheckModelName(name string) error {
@@ -248,14 +251,14 @@ func setModelFields(n *yaml.Node, spec ModelSpec) {
 
 func pricingNode(p ModelPricing) *yaml.Node {
 	n := &yaml.Node{Kind: yaml.MappingNode, Style: yaml.FlowStyle}
-	setScalar(n, "input_per_1m", "!!float", formatRate(p.InputPer1M))
+	setScalar(n, "input_per_1m", yamlFloatTag, formatRate(p.InputPer1M))
 	if p.CachedPer1M > 0 {
-		setScalar(n, "cached_per_1m", "!!float", formatRate(p.CachedPer1M))
+		setScalar(n, "cached_per_1m", yamlFloatTag, formatRate(p.CachedPer1M))
 	}
 	if p.CacheWritePer1M > 0 {
-		setScalar(n, "cache_write_per_1m", "!!float", formatRate(p.CacheWritePer1M))
+		setScalar(n, "cache_write_per_1m", yamlFloatTag, formatRate(p.CacheWritePer1M))
 	}
-	setScalar(n, "output_per_1m", "!!float", formatRate(p.OutputPer1M))
+	setScalar(n, "output_per_1m", yamlFloatTag, formatRate(p.OutputPer1M))
 	if long := p.LongPrompt; long != nil {
 		rates := pricingNode(long.ModelPricing)
 		setScalar(rates, "above_tokens", "!!int", strconv.Itoa(long.AboveTokens))

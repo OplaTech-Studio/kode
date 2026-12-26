@@ -161,7 +161,7 @@ func (st *state) progress() string {
 
 func (st *state) milestoneDocument(m milestone) string {
 	var p prompt
-	p.say("# Milestone %s: %s\n\nState: %s, after %s. %s\n", m.ID, m.Goal, m.State, count(m.Round, "repair round"), m.Reason)
+	p.say("# Milestone %s: %s\n\nState: %s, after %s. %s\n", m.ID, m.Goal, m.State, count(m.Round, repairRoundUnit), m.Reason)
 	p.say("## Tasks\n")
 	for _, t := range st.tasksOf(m, -1) {
 		p.say("### %s: %s\n\n- State: %s %s\n- Owns: %s", t.ID, t.Plan.Title, t.State, t.Reason, words(t.owned()))
@@ -227,7 +227,7 @@ func (st *state) report() string {
 	}
 	p.say("\n## Milestones\n")
 	for _, m := range st.milestones {
-		p.say("- %s, %s after %s: %s %s", m.ID, m.State, count(m.Round, "repair round"), m.Goal, m.Reason)
+		p.say("- %s, %s after %s: %s %s", m.ID, m.State, count(m.Round, repairRoundUnit), m.Goal, m.Reason)
 	}
 	st.reportEvidence(&p)
 	p.say("## Open points and risks\n")
@@ -277,7 +277,7 @@ func (st *state) reportUsage(p *prompt) {
 	for _, m := range st.milestones {
 		rounds += m.Round
 	}
-	p.say("## Usage\n\n- %s with %s, %s, %s", count(len(st.agents), "agent"), count(prompts, "message"), count(tasks, "task"), count(rounds, "repair round"))
+	p.say("## Usage\n\n- %s with %s, %s, %s", count(len(st.agents), "agent"), count(prompts, "message"), count(tasks, "task"), count(rounds, repairRoundUnit))
 	p.say("- %d input tokens, of which %d cached, and %d output tokens", usage.InputTokens, usage.CachedTokens, usage.OutputTokens)
 	p.say("- %.2f USD, estimated\n- %.0f minutes of work, from %s to %s\n", usage.CostUSD, st.Active.Minutes(), stamp(st.Created), stamp(st.Updated))
 }

@@ -515,7 +515,7 @@ func (s *activeSession) rewindToBeforeTurn(turn int) {
 // and activates file checkpointing on a.Tools until the returned closure runs.
 func (s *activeSession) beginTurn(a *app, sess *agent.Session, goesOn bool) func() {
 	if s == nil || a == nil || sess == nil {
-		return func() {}
+		return func() { /* there is no turn to end */ }
 	}
 	preHist := sess.History()
 	preHistLen := len(preHist)

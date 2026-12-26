@@ -214,14 +214,18 @@ func jsDebugAdapterSpec() AdapterSpec {
 	}
 }
 
+// lldbDAPName is the name of the lldb-dap adapter: its name in DAP, its
+// adapter id, and the binary that runs it.
+const lldbDAPName = "lldb-dap"
+
 func lldbAdapterSpec() AdapterSpec {
 	return AdapterSpec{
 		Language:   "native",
-		Name:       "lldb-dap",
-		Binary:     "lldb-dap",
+		Name:       lldbDAPName,
+		Binary:     lldbDAPName,
 		Extensions: []string{".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".rs", ".swift", ".zig"},
 		Transport:  TransportStdio,
-		AdapterID:  "lldb-dap",
+		AdapterID:  lldbDAPName,
 		// In repl context the text may be an LLDB command, "platform shell" for one.
 		EvalContext: "watch",
 		Commands:    func(_, slashRel string) [][]string { return [][]string{{dotRelativeTarget(slashRel)}} },

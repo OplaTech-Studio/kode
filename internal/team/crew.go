@@ -649,6 +649,9 @@ func (c *Crew) count(name string, u llm.TokenUsage, costUSD float64) {
 // maxAnswerBytes is how much of an answer the lead gets; it can ask for more.
 const maxAnswerBytes = 4 << 10
 
+// cutMark stands where textutil.Cut took the rest of a text away.
+const cutMark = "\n[cut]"
+
 // report tells the lead what came of a piece of work. A task that the member
 // left open is given to it once more, and is blocked after that.
 func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOutcome, runErr error) error {
@@ -665,13 +668,13 @@ func (c *Crew) report(ctx context.Context, s *seat, given Task, out agent.TurnOu
 		return nil
 	}
 	if open >= 0 {
-		c.keep(c.store.UpdateTask(ctx, c.run.ID, tasks[open].ID, s.name, TaskChange{State: TaskBlocked, Note: textutil.Cut(cmp.Or(answer, "it ended its turn without finishing"), 500, "\n[cut]")}))
+		c.keep(c.store.UpdateTask(ctx, c.run.ID, tasks[open].ID, s.name, TaskChange{State: TaskBlocked, Note: textutil.Cut(cmp.Or(answer, "it ended its turn without finishing"), 500, cutMark)}))
 	}
 	head := s.name + " answered"
 	if given.ID > 0 {
 		head = fmt.Sprintf("%s worked on task %d", s.name, given.ID)
 	}
-	c.toLead(ctx, s.name, MsgIdle, head+":\n"+textutil.Cut(answer, maxAnswerBytes, "\n[cut]"))
+	c.toLead(ctx, s.name, MsgIdle, head+":\n"+textutil.Cut(answer, maxAnswerBytes, cutMark))
 	c.wakeAll() // what it finished may have opened other tasks
 	return nil
 }
@@ -692,7 +695,7 @@ func (c *Crew) remind(s *seat, task int) bool {
 
 // toLead writes to the lead in the name of a member.
 func (c *Crew) toLead(ctx context.Context, from string, kind MessageKind, text string) {
-	c.keep(c.store.Send(ctx, c.run, Message{From: from, To: Lead, Kind: kind, Body: textutil.Cut(text, maxMessageBytes-100, "\n[cut]"), Key: rand.Text()}))
+	c.keep(c.store.Send(ctx, c.run, Message{From: from, To: Lead, Kind: kind, Body: textutil.Cut(text, maxMessageBytes-100, cutMark), Key: rand.Text()}))
 }
 
 func (c *Crew) wakeAll() {

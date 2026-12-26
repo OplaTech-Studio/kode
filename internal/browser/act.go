@@ -32,6 +32,10 @@ type pageAction struct {
 	do                   func(c *pageCall, target *elementTarget, value string) (done string, err error)
 }
 
+// actErrorPrefix begins what browser_act refuses with, as the other browser
+// tools name themselves.
+const actErrorPrefix = "browser_act: "
+
 var pageActions = map[string]pageAction{
 	"scroll":       {do: (*pageCall).scroll},
 	"press_key":    {needsValue: true, do: (*pageCall).pressKey},
@@ -53,11 +57,11 @@ func (m *Manager) Act(ctx context.Context, ac tools.AgentContext, args actArgs) 
 	ref := normalizeRef(args.Ref)
 	switch {
 	case !known:
-		return refusal("browser_act: unknown action "+strconv.Quote(ui.ClipOneLine(args.Action, 32)), "unknown action"), nil
+		return refusal(actErrorPrefix+"unknown action "+strconv.Quote(ui.ClipOneLine(args.Action, 32)), "unknown action"), nil
 	case action.needsRef && ref == "":
-		return refusal("browser_act: "+args.Action+" needs a ref", "missing ref"), nil
+		return refusal(actErrorPrefix+args.Action+" needs a ref", "missing ref"), nil
 	case action.needsValue && args.Value == "":
-		return refusal("browser_act: "+args.Action+" needs a value", "missing value"), nil
+		return refusal(actErrorPrefix+args.Action+" needs a value", "missing value"), nil
 	case action.do == nil:
 		return m.useTab(ctx, ac, args.Action, args.Value)
 	}
@@ -73,7 +77,7 @@ func (m *Manager) Act(ctx context.Context, ac tools.AgentContext, args actArgs) 
 		c.begin()
 		done, err := action.do(c, target, args.Value)
 		if err != nil {
-			return c.failed("browser_act: "+args.Action+" failed", args.Action+" failed", err)
+			return c.failed(actErrorPrefix+args.Action+" failed", args.Action+" failed", err)
 		}
 		return c.report(done, args.Action)
 	})

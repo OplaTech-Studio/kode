@@ -22,6 +22,10 @@ import (
 
 const clipboardTimeout = 3 * time.Second
 
+// pngMediaType is the media type of a PNG image: what the clipboard tools are
+// asked for, what the bytes read back have to be, and what llm.Image carries.
+const pngMediaType = "image/png"
+
 var (
 	errNoClipboardImage = errors.New("no image on the clipboard")
 	errClipboardTooBig  = fmt.Errorf("the clipboard image is larger than %d MiB", llm.MaxImageBytes>>20)
@@ -39,8 +43,8 @@ func readClipboardImage(ctx context.Context, _ string) (llm.Image, error) {
 		return readMacClipboardImage(ctx)
 	case "linux":
 		for _, argv := range [][]string{
-			{"wl-paste", "--type", "image/png"},
-			{"xclip", "-selection", "clipboard", "-t", "image/png", "-o"},
+			{"wl-paste", "--type", pngMediaType},
+			{"xclip", "-selection", "clipboard", "-t", pngMediaType, "-o"},
 		} {
 			res, err := procgroup.Run(ctx, procgroup.Spec{Path: argv[0], Args: argv[1:], Env: config.MinimalChildEnv()})
 			if errors.Is(err, exec.ErrNotFound) {
@@ -135,10 +139,10 @@ func clipboardPNG(data []byte) (llm.Image, error) {
 	if len(data) > llm.MaxImageBytes {
 		return llm.Image{}, errClipboardTooBig
 	}
-	if llm.ImageMediaType(data) != "image/png" {
+	if llm.ImageMediaType(data) != pngMediaType {
 		return llm.Image{}, errNoClipboardImage
 	}
-	return llm.Image{MediaType: "image/png", Data: data}, nil
+	return llm.Image{MediaType: pngMediaType, Data: data}, nil
 }
 
 // readImageFile reads a pasted or dragged image path for attachment: only a

@@ -9,6 +9,6 @@ import "os/exec"
 // (internal/sandbox) kills it from inside the command's sandbox instead.
 func startTracked(cmd *exec.Cmd) error { return cmd.Start() }
 
-func untrack(int) {}
+func untrack(int) { /* there is no subreaper, so no command is tracked */ }
 
-func reapOrphans() {}
+func reapOrphans() { /* launchd takes the orphans, the sandbox reaper kills them */ }

@@ -96,7 +96,7 @@ func (s *Screen) flipLocked() {
 // until the func it returns runs.
 func (s *Screen) onConversationLocked() func() {
 	if !s.flipped {
-		return func() {}
+		return func() { /* the conversation is already the page */ }
 	}
 	s.flipLocked()
 	return s.flipLocked

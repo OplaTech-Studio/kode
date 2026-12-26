@@ -259,7 +259,7 @@ func TestActivityStatusZoneShowsPetAndProgressThenLeavesNoTrace(t *testing.T) {
 	}
 
 	a.Thinking(1)
-	if cap, rows := zone(); rows != 3 || !strings.Contains(cap, "Thinking…") || !strings.Contains(cap, "0s") {
+	if text, rows := zone(); rows != 3 || !strings.Contains(text, "Thinking…") || !strings.Contains(text, "0s") {
 		t.Fatalf("thinking zone (%d rows):\n%s", rows, screen())
 	}
 	if !strings.HasPrefix(pet.frameName(), "thinking") {
@@ -277,7 +277,7 @@ func TestActivityStatusZoneShowsPetAndProgressThenLeavesNoTrace(t *testing.T) {
 	a.clearLocked()
 	a.drawLocked()
 	a.mu.Unlock()
-	if cap, _ := zone(); !strings.Contains(cap, "Bash(go test ./...) (2s)") || !strings.Contains(cap, "16s") {
+	if text, _ := zone(); !strings.Contains(text, "Bash(go test ./...) (2s)") || !strings.Contains(text, "16s") {
 		t.Fatalf("tool zone should time the tool without the approval wait and the turn with it:\n%s", screen())
 	}
 	if !strings.HasPrefix(pet.frameName(), "typing") {
@@ -286,7 +286,7 @@ func TestActivityStatusZoneShowsPetAndProgressThenLeavesNoTrace(t *testing.T) {
 
 	a.Done(bash, "exit 0", false)
 	a.Thinking(2)
-	if cap, _ := zone(); !strings.Contains(cap, "Thinking…") || !strings.Contains(cap, "step 2") || !strings.Contains(cap, "1 tool done") {
+	if text, _ := zone(); !strings.Contains(text, "Thinking…") || !strings.Contains(text, "step 2") || !strings.Contains(text, "1 tool done") {
 		t.Fatalf("second step zone:\n%s", screen())
 	}
 

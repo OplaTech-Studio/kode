@@ -887,7 +887,7 @@ func (e *Editor) readLineNonTTY(ctx context.Context, prompt string) (string, err
 func (e *Editor) startResizeWatcher(ctx context.Context, st *editSession) func() {
 	_, hasFD := e.in.(interface{ Fd() uintptr })
 	if !hasFD || e.screen.Active() {
-		return func() {}
+		return func() { /* fullscreen watches SIGWINCH itself, and a pipe has no size */ }
 	}
 
 	sigCh := make(chan os.Signal, 1)
@@ -927,7 +927,7 @@ const petTick = 100 * time.Millisecond
 // falling asleep) while ReadLine waits for input.
 func (e *Editor) startPetBlink(ctx context.Context, st *editSession) func() {
 	if e.pet == nil {
-		return func() {}
+		return func() { /* there is no pet to animate */ }
 	}
 	stop := make(chan struct{})
 	var wg sync.WaitGroup

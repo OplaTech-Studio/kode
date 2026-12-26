@@ -142,7 +142,7 @@ func (p *Prompter) AgentView(ctx context.Context, opts AgentViewOptions) (esc bo
 func (e *Editor) runAgentView(ctx context.Context, opts AgentViewOptions) (esc bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	v := &agentView{opts: opts, now: e.now, ctx: ctx, sel: opts.Selected, folded: map[string]bool{}, wake: func() {}}
+	v := &agentView{opts: opts, now: e.now, ctx: ctx, sel: opts.Selected, folded: map[string]bool{}, wake: func() { /* the box sets wake once it reads */ }}
 	e.screen.signal(saveTitleANSI)
 	defer e.screen.signal(restoreTitleANSI)
 	v.load(e)

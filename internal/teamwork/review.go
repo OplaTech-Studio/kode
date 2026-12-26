@@ -231,6 +231,9 @@ func (s *session) runGate(ctx context.Context, st *state, m milestone, name Role
 	}, event{Kind: "gate_decided", Milestone: m.ID, Agent: job.Name, Detail: fmt.Sprintf("round %d: %d blocking, %d findings", m.Round, blocking, len(answer.Findings)), line: line})
 }
 
+// repairRoundUnit is what count calls the rounds a milestone was repaired in.
+const repairRoundUnit = "repair round"
+
 func count(n int, what string) string {
 	if n != 1 {
 		what += "s"
@@ -251,7 +254,7 @@ func (s *session) repair(st *state, m milestone, open []fault) error {
 			"milestone %s could not be verified: %s. /teamwork resume tries again, /teamwork accept <reason> goes on without", m.ID, strings.Join(texts, "; "))}
 	case m.Round >= st.Limits.RepairRounds:
 		return &stopError{state: RunBlocked, milestone: m.ID, as: MilestoneBlocked, reason: fmt.Sprintf(
-			"milestone %s has %s left after %s: %s", m.ID, count(len(open), "problem"), count(m.Round, "repair round"), strings.Join(texts, "; "))}
+			"milestone %s has %s left after %s: %s", m.ID, count(len(open), "problem"), count(m.Round, repairRoundUnit), strings.Join(texts, "; "))}
 	}
 	tasks, why := st.assign(m, open)
 	if why != "" {

@@ -67,6 +67,10 @@ var (
 
 const addRuleLabel = "+ Add a rule…"
 
+// moveToLabel starts the pick item that moves a rule, a domain or a tool to
+// the other list, which it names.
+const moveToLabel = "Move to "
+
 // handlePermissions is /permissions: a picker with the mode, every rule and
 // the remote memory trust when someone can answer, the same as text
 // otherwise; /permissions cycle switches to the next mode.
@@ -294,7 +298,7 @@ func (r *Router) pickPermissions(ctx context.Context) (string, error) {
 	if key == 0 {
 		actions := []ui.PickItem{{Label: "Remove"}}
 		for _, l := range otherLists(rule.List) {
-			actions = append(actions, ui.PickItem{Label: "Move to " + string(l)})
+			actions = append(actions, ui.PickItem{Label: moveToLabel + string(l)})
 		}
 		ai, ok, err := r.pick(ctx, "Rule "+ruleLabel(rule), actions)
 		if err != nil || !ok {
@@ -421,7 +425,7 @@ func (r *Router) editPickedDomain(ctx context.Context, dc WebDomainController, d
 	if key == 0 {
 		actions := []ui.PickItem{
 			{Label: "Remove"},
-			{Label: "Move to " + string(otherList)},
+			{Label: moveToLabel + string(otherList)},
 		}
 		ai, ok, err := r.pick(ctx, "Web domain "+domainLabel(d), actions)
 		if err != nil || !ok {
@@ -463,7 +467,7 @@ func (r *Router) editPickedMCPTool(ctx context.Context, mc MCPToolPermissionCont
 	if key == 0 {
 		actions := []ui.PickItem{
 			{Label: "Remove"},
-			{Label: "Move to " + string(otherList)},
+			{Label: moveToLabel + string(otherList)},
 		}
 		ai, ok, err := r.pick(ctx, "MCP tool "+mcpToolLabel(t), actions)
 		if err != nil || !ok {

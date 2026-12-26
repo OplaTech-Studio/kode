@@ -1130,7 +1130,7 @@ func (e *Editor) runArtifactView(ctx context.Context, v *artifactView) (Artifact
 		defer close(readerDone)
 		defer crash.Recover()
 		for {
-			ev, err := e.readAnswer(e.readKey, v.leftIsFree(), func(int) {})
+			ev, err := e.readAnswer(e.readKey, v.leftIsFree(), func(int) { /* keys typed too early are not counted here */ })
 			if err != nil {
 				readErr <- err
 				return

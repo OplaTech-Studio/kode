@@ -1112,13 +1112,13 @@ func TestTokensInWhatTheSignInServerSaysAreHidden(t *testing.T) {
 	}
 }
 
-func rewriteTokens(t *testing.T, env *redTeamEnv, old, new string) {
+func rewriteTokens(t *testing.T, env *redTeamEnv, old, replacement string) {
 	t.Helper()
 	raw, err := os.ReadFile(tokensFile(env))
 	if err != nil || !strings.Contains(string(raw), old) {
 		t.Fatalf("no %q among the tokens, %v", old, err)
 	}
-	if err := os.WriteFile(tokensFile(env), []byte(strings.Replace(string(raw), old, new, 1)), 0o600); err != nil {
+	if err := os.WriteFile(tokensFile(env), []byte(strings.Replace(string(raw), old, replacement, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

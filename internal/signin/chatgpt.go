@@ -50,7 +50,7 @@ func NewChatGPT(home string, transport httpclient.WebOptions) *ChatGPT {
 	c.store = Store{
 		Path: filepath.Join(home, "chatgpt.yaml"),
 		Web:  func(context.Context) (Web, error) { return c.web, nil },
-		Saw:  func(config.SignIn) {},
+		Saw:  func(config.SignIn) { /* kode keeps nothing of the sign-ins it sees */ },
 	}
 	return c
 }

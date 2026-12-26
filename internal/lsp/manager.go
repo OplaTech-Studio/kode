@@ -197,6 +197,16 @@ type languageEntry struct {
 	candidates []ServerSpec
 }
 
+// stdioArg makes a language server speak LSP over stdin and stdout.
+const stdioArg = "--stdio"
+
+// hintPrefix starts what a hint line says, and untrustedHintKey is what
+// hintOnce keys the refusal of every language by.
+const (
+	hintPrefix       = "hint: "
+	untrustedHintKey = "untrusted/"
+)
+
 var languageCatalog = []languageEntry{
 	{
 		language:     "go",
@@ -212,8 +222,8 @@ var languageCatalog = []languageEntry{
 		projectFiles: []string{"package.json", "tsconfig.json", "jsconfig.json"},
 		needsTrust:   true,
 		candidates: []ServerSpec{
-			{Language: "typescript", LanguageID: "typescript", Binary: "vtsls", Args: []string{"--stdio"}},
-			{Language: "typescript", LanguageID: "typescript", Binary: "typescript-language-server", Args: []string{"--stdio"}},
+			{Language: "typescript", LanguageID: "typescript", Binary: "vtsls", Args: []string{stdioArg}},
+			{Language: "typescript", LanguageID: "typescript", Binary: "typescript-language-server", Args: []string{stdioArg}},
 		},
 	},
 	{
@@ -222,7 +232,7 @@ var languageCatalog = []languageEntry{
 		projectFiles: []string{"pyproject.toml", "pyrightconfig.json"},
 		needsTrust:   true,
 		candidates: []ServerSpec{
-			{Language: "python", LanguageID: "python", Binary: "pyright-langserver", Args: []string{"--stdio"}},
+			{Language: "python", LanguageID: "python", Binary: "pyright-langserver", Args: []string{stdioArg}},
 		},
 	},
 	{
@@ -657,7 +667,7 @@ func (m *Manager) runStart(lang string, srv *managedServer) {
 	// shown only by /lsp: a hint would land between an approval prompt and
 	// its tool line in every session.
 	if current && failed != nil {
-		m.hint("hint: " + failed.Error())
+		m.hint(hintPrefix + failed.Error())
 	}
 	close(srv.ready)
 
@@ -680,7 +690,7 @@ func (m *Manager) ensureTrusted(ctx context.Context, lang string, found binaryLo
 	case trustGranted:
 		return nil
 	case trustRefused:
-		m.hintOnce("untrusted/"+lang, "hint: "+untrusted.msg)
+		m.hintOnce(untrustedHintKey+lang, hintPrefix+untrusted.msg)
 		return untrusted
 	}
 	if m.trustPath != "" {
@@ -694,7 +704,7 @@ func (m *Manager) ensureTrusted(ctx context.Context, lang string, found binaryLo
 			return untrusted // for a background task; the main agent can still ask
 		}
 		m.trust = trustRefused
-		m.hintOnce("untrusted/"+lang, "hint: "+untrusted.msg+" (trust it once from an interactive session)")
+		m.hintOnce(untrustedHintKey+lang, hintPrefix+untrusted.msg+" (trust it once from an interactive session)")
 		return untrusted
 	}
 	ok, err := m.approver.ApproveLanguageServers(ctx, ui.LanguageServerPrompt{
@@ -707,7 +717,7 @@ func (m *Manager) ensureTrusted(ctx context.Context, lang string, found binaryLo
 	}
 	if !ok {
 		m.trust = trustRefused
-		m.hintOnce("untrusted/"+lang, "") // the prompt itself was the notice for this language
+		m.hintOnce(untrustedHintKey+lang, "") // the prompt itself was the notice for this language
 		return untrusted
 	}
 	m.trust = trustGranted

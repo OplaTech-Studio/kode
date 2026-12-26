@@ -45,7 +45,7 @@ type Wait struct {
 // waitsForApproval tells onWait about an approval until the func it returns runs.
 func (e *Editor) waitsForApproval(title string) (done func()) {
 	if e.onWait == nil {
-		return func() {}
+		return func() { /* nobody is told of the wait */ }
 	}
 	_, done = e.onWait(Wait{Title: title})
 	return done

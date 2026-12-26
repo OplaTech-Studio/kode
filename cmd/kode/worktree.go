@@ -35,6 +35,21 @@ const (
 	worktreeSweepAge = 30 * 24 * time.Hour
 )
 
+// The git arguments that the worktree and team tree commands pass, each of
+// them a word git gives one meaning to.
+const (
+	// gitRevParse prints the object that a revision names.
+	gitRevParse = "rev-parse"
+	// gitReadTree replaces the index with what a tree holds.
+	gitReadTree = "read-tree"
+	// gitRefPrefix begins the full name of a local branch.
+	gitRefPrefix = "refs/heads/"
+	// gitPorcelain asks for the output that no git setting changes.
+	gitPorcelain = "--porcelain"
+	// gitForce overrides what git would otherwise refuse to remove or overwrite.
+	gitForce = "--force"
+)
+
 // taskWorktree is a linked worktree of the main repository, with the admin
 // dir git keeps for it (<common>/worktrees/<name>) and the common git dir.
 type taskWorktree struct {
@@ -203,7 +218,7 @@ func (a *app) takeTaskWorktree(ctx context.Context, agentName, reopen string) (w
 		wt, err = a.reopenTaskWorktree(ctx, reopen)
 	}
 	if err != nil || wt.managed {
-		return wt, func() {}, err
+		return wt, func() { /* there is no lock of kode's own to release */ }, err
 	}
 	if release, err = config.TryLockDir(wt.dir); err != nil {
 		return wt, nil, fmt.Errorf("its worktree: %w", err)
@@ -232,7 +247,7 @@ func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree,
 
 	wtDir := filepath.Join(wtBase, name)
 	branch := "worktree-" + name
-	ref, err := a.runGit(ctx, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch)
+	ref, err := a.runGit(ctx, "for-each-ref", "--format=%(refname)", gitRefPrefix+branch)
 	if err != nil {
 		return taskWorktree{}, err
 	}
@@ -241,7 +256,7 @@ func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree,
 	add := []string{"worktree", "add", "-b", branch, wtDir, base}
 	if !branchIsNew {
 		if dirIsNew { // git may still have the directory in its list
-			_, _ = a.runGit(ctx, "worktree", "remove", "--force", wtDir)
+			_, _ = a.runGit(ctx, "worktree", "remove", gitForce, wtDir)
 		}
 		add = []string{"worktree", "add", wtDir, branch}
 	}
@@ -262,7 +277,7 @@ func (a *app) addWorktree(ctx context.Context, name, base string) (taskWorktree,
 		return fail(err)
 	}
 	wt.branch = branch
-	if wt.startHead, err = a.runGitIn(ctx, wt, "rev-parse", "HEAD"); err != nil {
+	if wt.startHead, err = a.runGitIn(ctx, wt, gitRevParse, "HEAD"); err != nil {
 		return fail(err)
 	}
 	return wt, nil
@@ -351,7 +366,7 @@ func (a *app) hiddenPaths(ctx context.Context, wt taskWorktree, forbidden []stri
 
 // checkouts are wt and all worktrees that git has of the repository.
 func (a *app) checkouts(ctx context.Context, wt taskWorktree) ([]string, error) {
-	out, err := a.runGit(ctx, "worktree", "list", "--porcelain")
+	out, err := a.runGit(ctx, "worktree", "list", gitPorcelain)
 	if err != nil {
 		return nil, fmt.Errorf("look for the checkouts of the repository: %w", err)
 	}
@@ -452,8 +467,8 @@ func (a *app) workLeftIn(ctx context.Context, wt taskWorktree, changed []string)
 	if err != nil {
 		return "", err
 	}
-	for _, ref := range []string{"HEAD", "refs/heads/" + wt.branch} {
-		at, err := a.runGitIn(ctx, wt, "rev-parse", "--verify", ref)
+	for _, ref := range []string{"HEAD", gitRefPrefix + wt.branch} {
+		at, err := a.runGitIn(ctx, wt, gitRevParse, "--verify", ref)
 		if err != nil {
 			return "", err
 		}
@@ -486,7 +501,7 @@ func (a *app) ignoredAmong(ctx context.Context, wt taskWorktree, files []string)
 // openFilesIn counts what is not committed in wt, whatever the user's git
 // settings hide, and the paths that git ignores.
 func (a *app) openFilesIn(ctx context.Context, wt taskWorktree) (open, ignored int, err error) {
-	status, err := a.runGitIn(ctx, wt, "status", "--porcelain", "--untracked-files=normal", "--ignored=traditional", ignoreSubmoduleFiles)
+	status, err := a.runGitIn(ctx, wt, "status", gitPorcelain, "--untracked-files=normal", "--ignored=traditional", ignoreSubmoduleFiles)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -531,7 +546,7 @@ func (a *app) worktreeBaseRef(ctx context.Context) string {
 
 // commonGitDir returns the main repository's common git dir, symlinks resolved.
 func (a *app) commonGitDir(ctx context.Context) (string, error) {
-	common, err := a.runGit(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := a.runGit(ctx, gitRevParse, "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return "", err
 	}
@@ -671,7 +686,7 @@ func (a *app) removeUnused(ctx context.Context, wt taskWorktree) (kept string, e
 
 // commitsOnlyIn counts the commits of wt that no other branch and no remote has.
 func (a *app) commitsOnlyIn(ctx context.Context, wt taskWorktree) (int, error) {
-	out, err := a.runGitIn(ctx, wt, "rev-list", "--count", "HEAD", "refs/heads/"+wt.branch, "--not",
+	out, err := a.runGitIn(ctx, wt, "rev-list", "--count", "HEAD", gitRefPrefix+wt.branch, "--not",
 		"--exclude="+wt.branch, "--branches", "--remotes")
 	if err != nil {
 		return 0, err
@@ -692,7 +707,7 @@ type keptWorktree struct {
 // resolved: those the main repository's git lists and openTaskWorktree
 // accepts.
 func (a *app) keptWorktrees(ctx context.Context, base string) ([]keptWorktree, error) {
-	out, err := a.runGit(ctx, "worktree", "list", "--porcelain")
+	out, err := a.runGit(ctx, "worktree", "list", gitPorcelain)
 	if err != nil {
 		return nil, err
 	}
@@ -712,7 +727,7 @@ func (a *app) keptWorktrees(ctx context.Context, base string) ([]keptWorktree, e
 		}
 		name := filepath.Base(dir)
 		wt.branch = "worktree-" + name
-		kept = append(kept, keptWorktree{taskWorktree: wt, name: name, onBranch: e.branch == "refs/heads/"+wt.branch, changed: info.ModTime()})
+		kept = append(kept, keptWorktree{taskWorktree: wt, name: name, onBranch: e.branch == gitRefPrefix+wt.branch, changed: info.ModTime()})
 	}
 	return kept, nil
 }
@@ -730,7 +745,7 @@ func (a *app) purgeWorktreeIndexIfInitialized(ctx context.Context, wtDir string)
 // removeWorktree removes the worktree and deletes its branch, both from the
 // main repository.
 func (a *app) removeWorktree(ctx context.Context, wtDir, branch string) error {
-	if _, err := a.runGit(ctx, "worktree", "remove", "--force", wtDir); err != nil {
+	if _, err := a.runGit(ctx, "worktree", "remove", gitForce, wtDir); err != nil {
 		return fmt.Errorf("remove worktree %s: %w", wtDir, err)
 	}
 	if _, err := a.runGit(ctx, "branch", "-D", branch); err != nil {
@@ -767,7 +782,7 @@ func (a *app) bestEffortRemoveWorktree(ctx context.Context, wtDir, branch string
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeCleanupTimeout)
 	defer cancel()
 	if wtDir != "" {
-		_, _ = a.runGit(cctx, "worktree", "remove", "--force", wtDir)
+		_, _ = a.runGit(cctx, "worktree", "remove", gitForce, wtDir)
 	}
 	if branch != "" {
 		_, _ = a.runGit(cctx, "branch", "-D", branch)
@@ -786,7 +801,7 @@ func (a *app) gitStatus(ctx context.Context) (slash.GitStatus, bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, cwdGitTimeout)
 	defer cancel()
-	out, err := a.runGit(ctx, "status", "--porcelain", "--branch", ignoreSubmoduleFiles)
+	out, err := a.runGit(ctx, "status", gitPorcelain, "--branch", ignoreSubmoduleFiles)
 	if err != nil {
 		return slash.GitStatus{}, false, err
 	}

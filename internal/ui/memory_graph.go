@@ -1108,7 +1108,7 @@ func (e *Editor) runMemoryGraph(ctx context.Context, v *memoryGraphView, src Mem
 	defer slow.Stop()
 
 	seq, inFlight, animating := 0, false, false
-	stopQuery := func() {}
+	stopQuery := func() { /* no query is running yet */ }
 	ask := func() {
 		stopQuery()
 		qctx, qcancel := context.WithCancel(viewCtx)

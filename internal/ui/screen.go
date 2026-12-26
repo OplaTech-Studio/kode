@@ -681,12 +681,12 @@ func (s *Screen) suspend() {
 // both do nothing.
 func (s *Screen) pause() (resume func()) {
 	if s == nil {
-		return func() {}
+		return func() { /* there is no screen to pause */ }
 	}
 	s.mu.Lock()
 	if !s.on {
 		s.mu.Unlock()
-		return func() {}
+		return func() { /* fullscreen is off, so the terminal was never left */ }
 	}
 	s.suspended = true
 	var back func()

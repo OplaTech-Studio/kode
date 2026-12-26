@@ -26,6 +26,16 @@ const (
 	maxHugeMentionPreviewBytes = 256 << 10
 	maxMentionDirListing       = 200
 	maxMentionDirScan          = 4096
+
+	// outsideWorkspaceRefusal is what an @ mention of a path that no root of
+	// the workspace holds is refused with, and gitMetadataRefusal what one
+	// that names .git metadata is.
+	outsideWorkspaceRefusal = "path is outside the workspace"
+	gitMetadataRefusal      = "access to .git metadata is blocked"
+
+	// invalidLineRangePrefix starts the refusal of an @ mention whose line
+	// range is none, before the fragment itself.
+	invalidLineRangePrefix = "invalid line range #"
 )
 
 var (
@@ -181,19 +191,19 @@ func (s *sharedFSState) resolveSingleMention(
 		return refuse("invalid path")
 	}
 	if strings.HasPrefix(rawPath, "~") {
-		return refuse("path is outside the workspace")
+		return refuse(outsideWorkspaceRefusal)
 	}
 
 	if hasGitComponent(rawPath) {
-		return refuse("access to .git metadata is blocked")
+		return refuse(gitMetadataRefusal)
 	}
 
 	cleaned, ok := s.fileName(filepath.FromSlash(rawPath))
 	if !ok {
-		return refuse("path is outside the workspace")
+		return refuse(outsideWorkspaceRefusal)
 	}
 	if hasGitComponent(cleaned) {
-		return refuse("access to .git metadata is blocked")
+		return refuse(gitMetadataRefusal)
 	}
 
 	relSlash := filepath.ToSlash(cleaned)
@@ -211,10 +221,10 @@ func (s *sharedFSState) resolveSingleMention(
 		return refuse(kodeHomeBlockedMsg)
 	}
 	if loc.InGitMetadata {
-		return refuse("access to .git metadata is blocked")
+		return refuse(gitMetadataRefusal)
 	}
 	if !loc.InWorktree {
-		return refuse("path is outside the workspace")
+		return refuse(outsideWorkspaceRefusal)
 	}
 	if reason := s.resolvedReadDeny(ac.Authorizer, loc); reason != "" {
 		return refuse(reason)
@@ -653,7 +663,7 @@ func parseLineRangeFragment(frag string) (start, end int, ok bool, errMsg string
 	}
 	sVal, sErr := strconv.Atoi(firstPart)
 	if sErr != nil || sVal <= 0 {
-		return 0, 0, false, "invalid line range #" + frag
+		return 0, 0, false, invalidLineRangePrefix + frag
 	}
 	if !hasDash {
 		return sVal, sVal, true, ""
@@ -662,11 +672,11 @@ func parseLineRangeFragment(frag string) (start, end int, ok bool, errMsg string
 		secondPart = secondPart[1:]
 	}
 	if secondPart == "" || strings.Trim(secondPart, "0123456789") != "" {
-		return 0, 0, false, "invalid line range #" + frag
+		return 0, 0, false, invalidLineRangePrefix + frag
 	}
 	eVal, eErr := strconv.Atoi(secondPart)
 	if eErr != nil || eVal < sVal {
-		return 0, 0, false, "invalid line range #" + frag
+		return 0, 0, false, invalidLineRangePrefix + frag
 	}
 	return sVal, eVal, true, ""
 }

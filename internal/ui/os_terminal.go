@@ -50,7 +50,7 @@ func (t *OSTerminal) Name() string {
 
 func (t *OSTerminal) MakeRaw() (func(), error) {
 	if !t.hasInFD {
-		return func() {}, nil
+		return func() { /* there is no terminal to make raw */ }, nil
 	}
 	state, err := term.MakeRaw(t.inFD)
 	if err != nil {
@@ -64,7 +64,7 @@ func (t *OSTerminal) MakeRaw() (func(), error) {
 // mouse in the background.
 func (t *OSTerminal) MakeCbreak() (func(), error) {
 	if !t.IsTerminal() {
-		return func() {}, nil
+		return func() { /* there is no terminal to make cbreak */ }, nil
 	}
 	old, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
 	if err != nil {
@@ -93,7 +93,7 @@ func (t *OSTerminal) MakeCbreak() (func(), error) {
 // character (Linux).
 func (t *OSTerminal) QuietStatusKey() (func(), error) {
 	if !t.IsTerminal() {
-		return func() {}, nil
+		return func() { /* there is no terminal whose key to quiet */ }, nil
 	}
 	st, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
 	if err != nil {
@@ -101,7 +101,7 @@ func (t *OSTerminal) QuietStatusKey() (func(), error) {
 	}
 	putBack, changed := quietStatusChar(st)
 	if !changed {
-		return func() {}, nil
+		return func() { /* this terminal has no status character to quiet */ }, nil
 	}
 	if err := unix.IoctlSetTermios(t.inFD, ioctlSetTermios, st); err != nil {
 		return nil, err
@@ -119,7 +119,7 @@ func (t *OSTerminal) QuietStatusKey() (func(), error) {
 // SaveState records the terminal's current mode and returns what puts it back.
 func (t *OSTerminal) SaveState() (func(), error) {
 	if !t.IsTerminal() {
-		return func() {}, nil
+		return func() { /* there is no terminal mode to put back */ }, nil
 	}
 	old, err := unix.IoctlGetTermios(t.inFD, ioctlGetTermios)
 	if err != nil {

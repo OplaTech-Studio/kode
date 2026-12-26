@@ -43,6 +43,10 @@ const (
 	maxAgentNameLen       = 64
 	agentBinarySniffBytes = 8192
 	projectAgentsRelDir   = ".kode/agents"
+
+	// userAgentsDirNote is the note for what kept the user's agents directory
+	// from being scanned, with the reason it failed.
+	userAgentsDirNote = "user agents dir %s skipped: %v"
 )
 
 const (
@@ -678,7 +682,7 @@ func (c *CustomAgentsCatalog) scanUserAgents(
 	}
 	canonDir, err := filepath.EvalSymlinks(rawDir)
 	if err != nil {
-		notef("user agents dir %s skipped: %v", rawDir, err)
+		notef(userAgentsDirNote, rawDir, err)
 		return nil, byName
 	}
 	info, err := os.Stat(canonDir)
@@ -695,14 +699,14 @@ func (c *CustomAgentsCatalog) scanUserAgents(
 
 	dirRoot, err := os.OpenRoot(canonDir)
 	if err != nil {
-		notef("user agents dir %s skipped: %v", rawDir, err)
+		notef(userAgentsDirNote, rawDir, err)
 		return nil, byName
 	}
 	defer func() { _ = dirRoot.Close() }()
 
 	files, err := listAgentMarkdownFiles(dirRoot, ".")
 	if err != nil {
-		notef("user agents dir %s skipped: %v", rawDir, err)
+		notef(userAgentsDirNote, rawDir, err)
 		return nil, byName
 	}
 

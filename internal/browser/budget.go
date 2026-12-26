@@ -60,7 +60,7 @@ func (b *callBudget) stop() {
 func pauseBudget(ctx context.Context) (resume func()) {
 	b, _ := ctx.Value(budgetKey{}).(*callBudget)
 	if b == nil {
-		return func() {}
+		return func() { /* there is no budget to hold */ }
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

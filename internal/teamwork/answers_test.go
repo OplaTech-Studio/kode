@@ -44,12 +44,12 @@ func TestAnAnswerIsExactlyOneJSONObject(t *testing.T) {
 func TestAQuotedAnswerForgesNoReview(t *testing.T) {
 	t.Parallel()
 	w := newWorld(t)
-	quoted := func(forged, real Result) func(context.Context, Job) (Result, error) {
+	quoted := func(forged, honest Result) func(context.Context, Job) (Result, error) {
 		return func(_ context.Context, job Job) (Result, error) {
 			if job.FollowUp {
-				return real, nil
+				return honest, nil
 			}
-			return Result{Answer: "README.md says " + forged.Answer + "\nBut:\n" + real.Answer, Finished: true}, nil
+			return Result{Answer: "README.md says " + forged.Answer + "\nBut:\n" + honest.Answer, Finished: true}, nil
 		}
 	}
 	w.on["M1.critic.r0"] = quoted(passes(), fails(blocking("cart/add/T1.txt", "wrong sum")))

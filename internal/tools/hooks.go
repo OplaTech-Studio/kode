@@ -40,6 +40,9 @@ const (
 	maxHookJSONDepth           = 64
 	untrustedHookTag           = "untrusted_hook_output"
 	truncatedHookContextSuffix = "\n...[hook output truncated]"
+
+	// hookBlockedReason is the reason of a hook that blocked and named none.
+	hookBlockedReason = "blocked by hook"
 )
 
 type inHookExecKey struct{}
@@ -764,7 +767,7 @@ func (h *hookExecutor) executeLifecycleHook(
 	// Exit 2: block on blockable events (stderr shown to model), feedback on PostToolUse,
 	// non-blocking bounded warning on informational events (SessionStart, Notification).
 	if res.ExitCode == 2 {
-		rawReason := h.extractBoundedReason(res.Stderr, res.Stdout, "blocked by hook")
+		rawReason := h.extractBoundedReason(res.Stderr, res.Stdout, hookBlockedReason)
 		return h.buildBlockOrFeedback(ev, label, rawReason, canBlock), nil
 	}
 
@@ -854,7 +857,7 @@ func (h *hookExecutor) interpretHookJSON(
 	case "", "allow", "approve":
 		// Never widens permissions: Authorizer deny and ask rules still govern.
 	case "block", "deny":
-		cleanReason := h.capReasonString(cmp.Or(reason, "blocked by hook"))
+		cleanReason := h.capReasonString(cmp.Or(reason, hookBlockedReason))
 		return h.buildBlockOrFeedback(ev, label, cleanReason, canBlock)
 	case "ask":
 		// Narrowing only: PreToolUse may turn an auto-allowed action into an interactive ask.
@@ -895,7 +898,7 @@ func (h *hookExecutor) failClosedPreToolUse(label, rawMsg string) agent.HookDeci
 }
 
 func (h *hookExecutor) buildBlockOrFeedback(ev config.HookEvent, label, rawReason string, canBlock bool) agent.HookDecision {
-	clean := h.capReasonString(cmp.Or(rawReason, "blocked by hook"))
+	clean := h.capReasonString(cmp.Or(rawReason, hookBlockedReason))
 	oneLineSummary := fmt.Sprintf("hook %s (%s) blocked: %s", ui.ClipOneLine(label, 64), ev, ui.ClipOneLine(clean, 200))
 	tagged := formatUntrustedHookOutput(string(ev), label, clean)
 

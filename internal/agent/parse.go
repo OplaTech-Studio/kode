@@ -285,7 +285,7 @@ func heldWord(w *syntax.Word) string {
 			for _, inner := range p.Parts {
 				lit, ok := inner.(*syntax.Lit)
 				if plain = plain && ok; plain {
-					add(unescape(lit.Value, "$`\"\\\n"))
+					add(unescape(lit.Value, quotedSpecials))
 				}
 			}
 		default:
@@ -452,7 +452,7 @@ func literalText(w *syntax.Word) (string, bool) {
 				if !isLit {
 					return "", false
 				}
-				sb.WriteString(unescape(lit.Value, "$`\"\\\n"))
+				sb.WriteString(unescape(lit.Value, quotedSpecials))
 			}
 		default:
 			return "", false
@@ -491,6 +491,11 @@ func quotedText(q *syntax.SglQuoted) (string, bool) {
 
 // unescape removes the backslashes the shell would remove: before any byte when
 // only is empty (unquoted text), otherwise only before bytes in only.
+// quotedSpecials are the characters that a backslash still escapes inside
+// double quotes: the two substitutions, the quote, the backslash itself and a
+// line continuation.
+const quotedSpecials = "$`\"\\\n"
+
 func unescape(s, only string) string {
 	if !strings.Contains(s, `\`) {
 		return s
@@ -752,7 +757,7 @@ func (m pathMode) lit(s string) string {
 		}
 		return sb.String()
 	case quotedGlobPath:
-		return escapeMembers.Replace(unescape(s, "$`\"\\\n"))
+		return escapeMembers.Replace(unescape(s, quotedSpecials))
 	}
 	return unescape(s, "")
 }

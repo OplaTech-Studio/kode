@@ -600,7 +600,7 @@ type childReport struct {
 func newChildReport(parent ToolEvent, start childStart, progress TurnHooks) *childReport {
 	r := &childReport{report: progress.OnSubagent, about: SubagentEvent{Name: start.name, Parent: parent, Background: start.background}}
 	if r.report == nil {
-		r.report = func(SubagentEvent) {}
+		r.report = func(SubagentEvent) { /* there is no progress to tell anyone */ }
 	}
 	r.tell(SubagentStarted, start.prompt)
 	return r

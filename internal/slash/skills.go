@@ -48,6 +48,10 @@ const (
 	maxAutoSkillBytes        = 16 << 10
 	maxProjectAutoSkillBytes = 8 << 10
 	maxNoticeNames           = 10
+
+	// skillsDirSkippedNote is the note for a directory of skills that was not
+	// scanned, with the reason it failed.
+	skillsDirSkippedNote = "skills dir %s skipped: %v"
 )
 
 // skillArgumentsPattern matches $ARGUMENTS as a whole token, so $ARGUMENTS_DIR stays literal.
@@ -522,7 +526,7 @@ func (c *Catalog) scanUserSkillDir(rawDir string, scan *skillScan) {
 		return
 	}
 	if err != nil {
-		scan.notef("skills dir %s skipped: %v", cleanDir, err)
+		scan.notef(skillsDirSkippedNote, cleanDir, err)
 		return
 	}
 	info, err := os.Stat(canonDir)
@@ -537,7 +541,7 @@ func (c *Catalog) scanUserSkillDir(rawDir string, scan *skillScan) {
 
 	dirRoot, err := os.OpenRoot(canonDir)
 	if err != nil {
-		scan.notef("skills dir %s skipped: %v", cleanDir, err)
+		scan.notef(skillsDirSkippedNote, cleanDir, err)
 		return
 	}
 	defer func() { _ = dirRoot.Close() }()
@@ -589,7 +593,7 @@ func (c *Catalog) scanSkillDir(d skillDir, fallbackName string, scan *skillScan)
 	case errors.Is(err, fs.ErrNotExist):
 		return
 	case err != nil:
-		scan.notef("skills dir %s skipped: %v", d.display, err)
+		scan.notef(skillsDirSkippedNote, d.display, err)
 		return
 	}
 	c.tryRegisterSkill(d, filepath.Join(d.rel, skillFileName), fallbackName, scan)

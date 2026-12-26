@@ -176,7 +176,7 @@ func (a *app) pickCommits(ctx context.Context, commits string) error {
 	if status != "" || a.pickUnderWay(ctx) {
 		return errors.New("the checkout has uncommitted changes; commit them first, or apply the worktree instead")
 	}
-	was, err := a.runGit(ctx, "rev-parse", "HEAD")
+	was, err := a.runGit(ctx, gitRevParse, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -191,7 +191,7 @@ func (a *app) pickCommits(ctx context.Context, commits string) error {
 	// It fails when git gave up before the pick began. What it had picked until
 	// then is on the branch all the same.
 	_, _ = a.runGit(stop, "cherry-pick", "--abort")
-	now, backErr := a.runGit(stop, "rev-parse", "HEAD")
+	now, backErr := a.runGit(stop, gitRevParse, "HEAD")
 	if backErr == nil && now != was {
 		_, backErr = a.runGit(stop, "reset", "--keep", was)
 	}
@@ -203,7 +203,7 @@ func (a *app) pickCommits(ctx context.Context, commits string) error {
 
 // pickUnderWay reports a cherry-pick in the checkout that is not finished.
 func (a *app) pickUnderWay(ctx context.Context) bool {
-	_, err := a.runGit(ctx, "rev-parse", "--quiet", "--verify", "CHERRY_PICK_HEAD")
+	_, err := a.runGit(ctx, gitRevParse, "--quiet", "--verify", "CHERRY_PICK_HEAD")
 	return err == nil
 }
 

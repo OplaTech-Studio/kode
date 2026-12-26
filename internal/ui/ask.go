@@ -183,7 +183,7 @@ func (e *Editor) runAskSession(ctx context.Context, req AskPrompt) (AskResult, e
 			return AskResult{Cancelled: true}, err
 		}
 
-		ev, readErr := e.readAnswer(e.readInputEvent, s.leftIsFree, func(int) {})
+		ev, readErr := e.readAnswer(e.readInputEvent, s.leftIsFree, func(int) { /* keys typed too early are not counted here */ })
 		if readErr != nil {
 			s.erase()
 			if errors.Is(readErr, io.EOF) {
@@ -759,6 +759,11 @@ func (s *askSession) leftIsFree() bool {
 // is left out first when they do not fit.
 func (s *askSession) footerHint(width int) string {
 	const nav = "↑/↓ to navigate"
+	// What the footer says of the key that confirms and the one that cancels.
+	const (
+		enterConfirm = "enter to confirm"
+		escCancel    = "esc to cancel"
+	)
 	hint := func(drop string, parts ...string) string {
 		if s.editor.canLeave() && s.leftIsFree() {
 			parts = append(parts, "← to leave it open")
@@ -767,17 +772,17 @@ func (s *askSession) footerHint(width int) string {
 	}
 	switch {
 	case s.typing:
-		return hint("", "type your answer", "enter to confirm", "esc to go back")
+		return hint("", "type your answer", enterConfirm, "esc to go back")
 	case s.isSubmitTab():
-		return hint("", "enter to submit", "←/→ to edit", "esc to cancel")
+		return hint("", "enter to submit", "←/→ to edit", escCancel)
 	case s.tabs[s.activeTab].q.MultiSelect && s.multiTab:
-		return hint(nav, nav, "space to toggle", "←/→ to switch", "enter to confirm", "esc to cancel")
+		return hint(nav, nav, "space to toggle", "←/→ to switch", enterConfirm, escCancel)
 	case s.tabs[s.activeTab].q.MultiSelect:
-		return hint(nav, nav, "space to toggle", "enter to confirm", "esc to cancel")
+		return hint(nav, nav, "space to toggle", enterConfirm, escCancel)
 	case s.multiTab:
-		return hint(nav, nav, "←/→ to switch", "enter to select", "esc to cancel")
+		return hint(nav, nav, "←/→ to switch", "enter to select", escCancel)
 	default:
-		return hint(nav, nav, "enter to select", "esc to cancel")
+		return hint(nav, nav, "enter to select", escCancel)
 	}
 }
 

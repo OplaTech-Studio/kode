@@ -195,8 +195,8 @@ func writeGitClass(b *strings.Builder, s string) int {
 
 // closeGitClass ends the class being written.
 func closeGitClass(b *strings.Builder) {
-	open, any := strings.CutSuffix(b.String(), "[^")
-	if !any {
+	open, negated := strings.CutSuffix(b.String(), "[^")
+	if !negated {
 		b.WriteByte(']')
 		return
 	}

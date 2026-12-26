@@ -1067,12 +1067,12 @@ func TestFailedStartStaysDownUntilRestart(t *testing.T) {
 func TestServerBinaryRunsUnderTheNamePATHGave(t *testing.T) {
 	t.Parallel()
 	outside := t.TempDir()
-	real := filepath.Join(outside, "toolchain-shim")
-	if err := os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	realPath := filepath.Join(outside, "toolchain-shim")
+	if err := os.WriteFile(realPath, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	shim := filepath.Join(outside, "gopls")
-	if err := os.Symlink(real, shim); err != nil {
+	if err := os.Symlink(realPath, shim); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1101,7 +1101,7 @@ func TestServerBinaryRunsUnderTheNamePATHGave(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(inRepo), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, inRepo); err != nil {
+	if err := os.Symlink(realPath, inRepo); err != nil {
 		t.Fatal(err)
 	}
 	var lookups atomic.Int32

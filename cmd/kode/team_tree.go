@@ -220,7 +220,7 @@ func (t *teamTree) add(ctx context.Context, agentName string) (treePlace, error)
 	wt, err := t.app.openTaskWorktree(ctx, dir)
 	if err == nil {
 		wt.branch = "worktree-" + name
-		wt.startHead, err = t.app.runGitIn(ctx, wt, "rev-parse", "HEAD")
+		wt.startHead, err = t.app.runGitIn(ctx, wt, gitRevParse, "HEAD")
 	} else {
 		wt, err = t.app.addWorktree(ctx, name, "HEAD")
 	}
@@ -231,7 +231,7 @@ func (t *teamTree) add(ctx context.Context, agentName string) (treePlace, error)
 		return treePlace{}, err
 	}
 	p := treePlace{Dir: wt.dir, Branch: wt.branch, StartHead: wt.startHead}
-	p.Tree, err = t.app.runGitIn(ctx, wt, "rev-parse", "HEAD^{tree}")
+	p.Tree, err = t.app.runGitIn(ctx, wt, gitRevParse, "HEAD^{tree}")
 	if err == nil && found && agentName == resultPlace {
 		tree, sErr := t.snapshot(ctx, wt)
 		if err = sErr; err == nil && tree != p.Tree {
@@ -806,13 +806,13 @@ func (t *teamTree) clear(ctx context.Context, p treePlace) error {
 		return fmt.Errorf("remove worktree %s: %w", p.Dir, errors.Join(err, mErr))
 	}
 	_ = os.Remove(t.ownIndex(p.Dir))
-	if _, err := t.app.runGit(ctx, "worktree", "remove", "--force", p.Dir); err != nil {
-		list, lErr := t.app.runGit(ctx, "worktree", "list", "--porcelain")
+	if _, err := t.app.runGit(ctx, "worktree", "remove", gitForce, p.Dir); err != nil {
+		list, lErr := t.app.runGit(ctx, "worktree", "list", gitPorcelain)
 		if lErr != nil || slices.ContainsFunc(parseWorktreeList(list), func(l listedWorktree) bool { return filepath.Base(l.path) == filepath.Base(p.Dir) }) {
 			return err
 		}
 	}
-	if _, err := t.app.runGit(ctx, "rev-parse", "--verify", "--quiet", "refs/heads/"+p.Branch); err != nil {
+	if _, err := t.app.runGit(ctx, gitRevParse, "--verify", "--quiet", gitRefPrefix+p.Branch); err != nil {
 		return ctx.Err() // it is gone as well
 	}
 	_, err = t.app.runGit(ctx, "branch", "-D", p.Branch)
@@ -856,7 +856,7 @@ func (t *teamTree) Close(ctx context.Context) (dir string, err error) {
 	defer t.mu.Unlock()
 	p := t.record.Result
 	t.release(p.Dir)
-	base, err := t.app.runGit(ctx, "rev-parse", p.StartHead+"^{tree}")
+	base, err := t.app.runGit(ctx, gitRevParse, p.StartHead+"^{tree}")
 	if err != nil {
 		return p.Dir, err
 	}
@@ -916,7 +916,7 @@ func (t *teamTree) stateAt(dir string) string {
 // first commit, it would undo what others have handed in.
 func (t *teamTree) setIndex(ctx context.Context, wt taskWorktree, tree string) error {
 	if info, err := os.Lstat(filepath.Join(wt.gitDir, "index")); err == nil && info.Mode().IsRegular() {
-		if _, err := t.app.runGitIn(ctx, wt, "read-tree", "--reset", tree); err == nil {
+		if _, err := t.app.runGitIn(ctx, wt, gitReadTree, "--reset", tree); err == nil {
 			return nil
 		}
 	}
@@ -931,7 +931,7 @@ func (t *teamTree) newIndex(ctx context.Context, wt taskWorktree, tree string) e
 			return err
 		}
 	}
-	_, err := t.app.runGitIn(ctx, wt, "read-tree", tree)
+	_, err := t.app.runGitIn(ctx, wt, gitReadTree, tree)
 	return err
 }
 
@@ -955,7 +955,7 @@ func (t *teamTree) writeTree(ctx context.Context, wt taskWorktree) (tree string,
 		}
 	}()
 	if _, err := os.Lstat(index); errors.Is(err, os.ErrNotExist) {
-		if _, err := git("read-tree", t.stateAt(wt.dir)); err != nil {
+		if _, err := git(gitReadTree, t.stateAt(wt.dir)); err != nil {
 			return "", false, err
 		}
 	}
@@ -1036,7 +1036,7 @@ func (t *teamTree) put(ctx context.Context, wt taskWorktree, tree string, change
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 	env := "GIT_INDEX_FILE=" + filepath.Join(scratch, "index")
-	if _, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs("read-tree", tree), nil, env); err != nil {
+	if _, err := t.app.rawGit(ctx, wt.dir, wt.gitArgs(gitReadTree, tree), nil, env); err != nil {
 		return err
 	}
 	_, err = t.app.rawGit(ctx, wt.dir, wt.gitArgs("checkout-index", "--force", "-z", "--stdin"), list, env)
