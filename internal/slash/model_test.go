@@ -187,7 +187,7 @@ func TestSlashModelPickerListsConfiguredModelsThenAddRow(t *testing.T) {
 	if env.dlg.titles[0] != "Select a model" || len(rows) != 3 {
 		t.Fatalf("rows = %+v", rows)
 	}
-	if r := rows[0]; r.Label != "gpt-4.1" || !r.Current || r.Note != "main · 1M context" || len(r.Keys) != 3 {
+	if r := rows[0]; r.Label != "gpt-4.1" || !r.Current || r.Note != "main · 1M context" || len(r.Keys) != 4 {
 		t.Errorf("main row = %+v", r)
 	}
 	if r := rows[1]; r.Label != "gpt-5" || r.Current || r.Note != "400k context · $1.25/$10 per 1M · medium" {
@@ -196,7 +196,7 @@ func TestSlashModelPickerListsConfiguredModelsThenAddRow(t *testing.T) {
 	if r := rows[2]; r.Label != "+ Add model…" || r.Keys != nil || r.Current {
 		t.Errorf("last row = %+v", r)
 	}
-	if k := rows[0].Keys; k[0] != (ui.PickKey{Key: 's', Label: "set strong"}) || k[1] != (ui.PickKey{Key: 'f', Label: "set fast"}) || k[2] != (ui.PickKey{Key: 'd', Label: "remove"}) {
+	if k := rows[0].Keys; k[0] != (ui.PickKey{Key: 'm', Label: "set main"}) || k[1] != (ui.PickKey{Key: 's', Label: "set strong"}) || k[2] != (ui.PickKey{Key: 'f', Label: "set fast"}) || k[3] != (ui.PickKey{Key: 'd', Label: "remove"}) {
 		t.Errorf("row keys = %+v", k)
 	}
 
@@ -393,6 +393,34 @@ func TestSlashModelSetsTheStrongModel(t *testing.T) {
 	env.run(t, "/model")
 	if note := env.dlg.items[2][1].Note; !strings.HasPrefix(note, "strong · ") {
 		t.Errorf("strong row note = %q", note)
+	}
+}
+
+func TestSlashModelSetsAllTiersWithoutLeavingTheList(t *testing.T) {
+	t.Parallel()
+	env := newModelEnv(t, "", &scriptDialogs{picks: []pickAnswer{{idx: 1, key: 's'}, {idx: 2}, {idx: 1, key: 'm'}, {idx: 0}, {idx: 1, key: 'f'}}})
+	out := env.run(t, "/model")
+	for _, want := range []string{"strong model set to gpt-5 (high)", "main model set to gpt-5 (low)", "fast model set to gpt-4.1"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("%q does not say %q", out, want)
+		}
+	}
+	saved, now := env.saved(t), env.models.ModelsSnapshot()
+	for name, m := range map[string]config.ModelsConfig{"file": saved, "session": now} {
+		if m.Main.Model != "gpt-5" || m.Main.ReasoningEffort != "low" || m.Strong.Model != "gpt-5" || m.Fast.Model != "gpt-4.1" {
+			t.Errorf("%s: %+v", name, m)
+		}
+	}
+	// The list comes back with the cursor where it was, and says what was done.
+	last := len(env.dlg.items) - 1
+	if title := env.dlg.titles[last]; title != "Select a model · fast model set to gpt-4.1" {
+		t.Errorf("title = %q", title)
+	}
+	if r := env.dlg.items[last][1]; r.Label != "gpt-4.1" || !r.Start || !strings.HasPrefix(r.Note, "fast · ") {
+		t.Errorf("row = %+v", r)
+	}
+	if r := env.dlg.items[last][0]; !strings.HasPrefix(r.Note, "main · strong · ") || !r.Current {
+		t.Errorf("row = %+v", r)
 	}
 }
 

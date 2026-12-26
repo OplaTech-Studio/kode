@@ -19,7 +19,7 @@ import (
 const addModelLabel = "+ Add model…"
 
 // modelKeys are the keys a configured model row answers to in the picker.
-var modelKeys = []ui.PickKey{{Key: 's', Label: "set strong"}, {Key: 'f', Label: "set fast"}, {Key: 'd', Label: "remove"}}
+var modelKeys = []ui.PickKey{{Key: 'm', Label: "set main"}, {Key: 's', Label: "set strong"}, {Key: 'f', Label: "set fast"}, {Key: 'd', Label: "remove"}}
 
 const (
 	defaultContextWindow = "128k"
@@ -95,9 +95,33 @@ func findModel(models []config.ModelSpec, name string) (config.ModelSpec, bool) 
 }
 
 // pickModel lists the configured models and a final "+ Add model…" row. On a
-// model row s and f make it the strong and the fast model, and d removes it from
-// models.choices.
+// model row m, s and f make it the main, the strong and the fast model from now
+// on, and d removes it from models.choices. The list stays open after a key, as
+// one seldom sets a single tier.
 func (r *Router) pickModel(ctx context.Context) (string, error) {
+	var done []string
+	for title, start := "Select a model", ""; ; {
+		m, key, out, err := r.pickModelOnce(ctx, title, start)
+		if err != nil {
+			return "", err
+		}
+		if out != pickCancelled {
+			done = append(done, out)
+			title = "Select a model · " + strings.TrimSpace(strings.SplitN(out, " (saved to ", 2)[0])
+		}
+		if key == 0 {
+			if len(done) == 0 {
+				return pickCancelled, nil
+			}
+			return strings.Join(done, "\n"), nil
+		}
+		start = m
+	}
+}
+
+// pickModelOnce shows the list with the cursor on the model start and does what
+// the user chose. key is 0 when that closes the list.
+func (r *Router) pickModelOnce(ctx context.Context, title, start string) (model string, key rune, out string, err error) {
 	snap := r.opts.Models.ModelsSnapshot()
 	models := r.configuredModels(snap)
 	items := make([]ui.PickItem, 0, len(models)+1)
@@ -111,27 +135,49 @@ func (r *Router) pickModel(ctx context.Context) (string, error) {
 			Label:   m.Model,
 			Note:    note,
 			Current: strings.EqualFold(m.Model, snap.Main.Model),
+			Start:   m.Model == start,
 			Keys:    modelKeys,
 		})
 	}
 	items = append(items, ui.PickItem{Label: addModelLabel})
-	idx, key, ok, err := r.pickKey(ctx, "Select a model", items)
+	idx, key, ok, err := r.pickKey(ctx, title, items)
 	if err != nil || !ok {
-		return pickCancelled, err
+		return "", 0, pickCancelled, err
 	}
 	if idx == len(models) {
-		return r.addModel(ctx, "", "", "")
+		out, err = r.addModel(ctx, "", "", "")
+		return "", 0, out, err
 	}
-	switch m := models[idx]; key {
+	m := models[idx]
+	switch key {
 	case 'd':
-		return r.removeModel(ctx, snap, m)
+		out, err = r.removeModel(ctx, snap, m)
+	case 'm':
+		out, err = r.keepAsMain(ctx, m)
 	case 's':
-		return r.setTier(ctx, llm.TierStrong, snap.Strong, m)
+		out, err = r.setTier(ctx, llm.TierStrong, snap.Strong, m)
 	case 'f':
-		return r.setTier(ctx, llm.TierFast, snap.Fast, m)
+		out, err = r.setTier(ctx, llm.TierFast, snap.Fast, m)
 	default:
-		return r.useModel(ctx, m, "", true)
+		out, err = r.useModel(ctx, m, "", true)
 	}
+	return m.Model, key, out, err
+}
+
+// keepAsMain makes m the main model, now and in later sessions.
+func (r *Router) keepAsMain(ctx context.Context, m config.ModelSpec) (string, error) {
+	if len(m.Efforts) > 0 {
+		level, ok, err := r.pickLevel(ctx, m)
+		if err != nil || !ok {
+			return pickCancelled, err
+		}
+		m.ReasoningEffort = level
+	}
+	note, err := r.saveMain(m)
+	if err != nil {
+		return "", err
+	}
+	return "main model set to " + ui.TermSafe(modelLabel(m)) + note, nil
 }
 
 // typedModel handles /model <name> [level]. A configured model is switched to
@@ -210,27 +256,37 @@ func (r *Router) useModel(ctx context.Context, m config.ModelSpec, effort string
 
 	note := ""
 	if makeDefault {
-		saved, n, err := r.saveConfig(func(path string) (bool, error) { return config.SaveMainModel(path, m) })
+		n, err := r.saveMain(m)
 		if err != nil {
 			return "", err
-		}
-		if err := r.opts.Models.SetMain(m); err != nil {
-			return "", err
-		}
-		if saved {
-			// The file keeps the replaced main in choices; so does the session.
-			if prev := r.opts.Config.Models.Main; prev.Model != "" && !strings.EqualFold(prev.Model, m.Model) {
-				if _, listed := r.opts.Models.ModelsSnapshot().FindChoice(prev.Model); !listed {
-					r.setChoices(append(slices.Clone(r.opts.Models.ModelsSnapshot().Choices), prev))
-				}
-			}
-			r.opts.Config.Models.Main = m
 		}
 		note = " as the default" + n
 	} else if err := r.opts.Models.SetMain(m); err != nil {
 		return "", err
 	}
 	return "model set to " + ui.TermSafe(modelLabel(m)) + note, nil
+}
+
+// saveMain makes m the main model of this session and of the config. note says
+// where that was saved.
+func (r *Router) saveMain(m config.ModelSpec) (note string, err error) {
+	saved, note, err := r.saveConfig(func(path string) (bool, error) { return config.SaveMainModel(path, m) })
+	if err != nil {
+		return "", err
+	}
+	if err := r.opts.Models.SetMain(m); err != nil {
+		return "", err
+	}
+	if saved {
+		// The file keeps the replaced main in choices; so does the session.
+		if prev := r.opts.Config.Models.Main; prev.Model != "" && !strings.EqualFold(prev.Model, m.Model) {
+			if _, listed := r.opts.Models.ModelsSnapshot().FindChoice(prev.Model); !listed {
+				r.setChoices(append(slices.Clone(r.opts.Models.ModelsSnapshot().Choices), prev))
+			}
+		}
+		r.opts.Config.Models.Main = m
+	}
+	return note, nil
 }
 
 // removeModel drops m from models.choices after a yes. The model in use and

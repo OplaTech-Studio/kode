@@ -999,13 +999,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:Editor.runPicker",
-      "value": 45,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:MatchFileItems",
       "value": 37,
       "reason": "existing debt when the quality gates were added",

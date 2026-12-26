@@ -124,14 +124,18 @@ type PickItem struct {
 	// Current marks what is in use now: the cursor starts on it and it is
 	// shown as "(current)".
 	Current bool
+	// Start has the cursor start here in place of on the current row, as when
+	// the list comes back after a key.
+	Start bool
 	// Keys are the extra keys this row answers to besides Enter (see PickKey).
 	Keys []PickKey
 }
 
 // PickKey is a single-letter action a picker row offers, such as d to remove
 // it. While the filter is empty, a key any row offers acts on the highlighted
-// row (when that row offers it) instead of starting the filter; once a filter
-// is typed every letter filters. The footer names the highlighted row's keys.
+// row (when that row offers it) instead of starting the filter; "/" or any other
+// letter starts it, and from then on every letter filters. The footer names the
+// highlighted row's keys.
 type PickKey struct {
 	Key   rune
 	Label string // footer hint after the key: "remove" shows "d to remove"
@@ -170,16 +174,13 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
 
 	f := &inlineFrame{out: e.out}
-	reserved := reservedPickKeys(items)
-	var query []rune
-	view := filterPickItems(items, "")
-	cursor := max(0, slices.IndexFunc(items, func(it PickItem) bool { return it.Current }))
+	list := newPickList(items)
 	for shown := false; ; shown = true {
 		cols, rows, _ := e.tty.Size()
 		if cols < 20 {
 			cols = defaultTermWidth
 		}
-		f.draw(pickerLines(e.styles, title, items, view, string(query), cursor, cols, rows), cols)
+		f.draw(pickerLines(e.styles, title, list, cols, rows), cols)
 		if !shown {
 			e.dialogShownLocked()
 		}
@@ -196,46 +197,7 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 			}
 			return 0, 0, false, readErr
 		}
-		refilter := false
 		switch ev.kind {
-		case keyUp:
-			if len(view) > 0 {
-				cursor = (cursor + len(view) - 1) % len(view)
-			}
-		case keyDown:
-			if len(view) > 0 {
-				cursor = (cursor + 1) % len(view)
-			}
-		case keyText:
-			if r, n := utf8.DecodeRuneInString(ev.text); len(query) == 0 && n == len(ev.text) && reserved[r] {
-				if len(view) > 0 && slices.ContainsFunc(items[view[cursor]].Keys, func(k PickKey) bool { return k.Key == r }) {
-					f.erase()
-					return view[cursor], r, true, nil
-				}
-				continue
-			}
-			// Typing filters the rows; keys typed quickly arrive as one event.
-			for _, r := range ev.text {
-				if unicode.IsPrint(r) {
-					query = append(query, r)
-					refilter = true
-				}
-			}
-		case keyBackspace:
-			if len(query) > 0 {
-				query = query[:len(query)-1]
-				refilter = true
-			}
-		case keyHome:
-			cursor = 0
-		case keyEnd:
-			cursor = max(0, len(view)-1)
-		case keyEnter:
-			if len(view) == 0 {
-				continue
-			}
-			f.erase()
-			return view[cursor], 0, true, nil
 		case keyEscape, keyCtrlD:
 			f.erase()
 			return 0, 0, false, nil
@@ -243,11 +205,81 @@ func (e *Editor) runPicker(ctx context.Context, title string, items []PickItem) 
 			f.erase()
 			return 0, 0, false, ErrInputInterrupted
 		}
-		if refilter {
-			view = filterPickItems(items, string(query))
-			cursor = 0
+		if key, chosen := list.press(ev); chosen {
+			f.erase()
+			return list.view[list.cursor], key, true, nil
 		}
 	}
+}
+
+// pickList is the rows of a picker, and what the user typed to filter them.
+type pickList struct {
+	items    []PickItem
+	reserved map[rune]bool // the keys that any row offers
+	view     []int         // the rows that the filter lets through
+	cursor   int           // in view
+	query    []rune
+	// filtering is set while letters filter, also before the first one.
+	filtering bool
+}
+
+func newPickList(items []PickItem) *pickList {
+	at := slices.IndexFunc(items, func(it PickItem) bool { return it.Start })
+	if at < 0 {
+		at = max(0, slices.IndexFunc(items, func(it PickItem) bool { return it.Current }))
+	}
+	return &pickList{items: items, reserved: reservedPickKeys(items), view: filterPickItems(items, ""), cursor: at}
+}
+
+// press does what the user pressed, and reports whether it chose the row under
+// the cursor and with which key, 0 for Enter.
+func (l *pickList) press(ev inputEvent) (key rune, chosen bool) {
+	switch ev.kind {
+	case keyUp:
+		l.move(-1)
+	case keyDown:
+		l.move(1)
+	case keyHome:
+		l.cursor = 0
+	case keyEnd:
+		l.cursor = max(0, len(l.view)-1)
+	case keyEnter:
+		return 0, len(l.view) > 0
+	case keyText:
+		return l.typed(ev.text)
+	case keyBackspace:
+		l.filter(l.query[:max(0, len(l.query)-1)])
+		l.filtering = len(l.query) > 0
+	}
+	return 0, false
+}
+
+func (l *pickList) move(by int) {
+	if n := len(l.view); n > 0 {
+		l.cursor = (l.cursor + n + by) % n
+	}
+}
+
+// typed takes text for a key of the row under the cursor, or for the filter.
+// Keys typed quickly arrive as one text.
+func (l *pickList) typed(text string) (key rune, chosen bool) {
+	if r, n := utf8.DecodeRuneInString(text); !l.filtering && len(l.reserved) > 0 {
+		if r == '/' {
+			l.filtering, text = true, text[n:]
+		} else if n == len(text) && l.reserved[r] {
+			return r, len(l.view) > 0 && slices.ContainsFunc(l.items[l.view[l.cursor]].Keys, func(k PickKey) bool { return k.Key == r })
+		}
+	}
+	l.filter(append(l.query, slices.DeleteFunc([]rune(text), func(r rune) bool { return !unicode.IsPrint(r) })...))
+	return 0, false
+}
+
+func (l *pickList) filter(query []rune) {
+	if len(query) == len(l.query) {
+		return
+	}
+	l.query, l.filtering = query, true
+	l.view, l.cursor = filterPickItems(l.items, string(query)), 0
 }
 
 // reservedPickKeys is the set of keys any row offers.
@@ -301,15 +333,16 @@ func filterPickItems(items []PickItem, query string) []int {
 
 // pickerLines renders the picker frame for the rows in view. When they do not
 // fit the terminal height, a window of rows around the cursor is shown.
-func pickerLines(styles Styles, title string, items []PickItem, view []int, query string, cursor, cols, termRows int) []string {
+func pickerLines(styles Styles, title string, list *pickList, cols, termRows int) []string {
+	items, view, cursor := list.items, list.view, list.cursor
 	detailW, labelCol := 0, 0
 	for _, it := range items {
 		detailW = max(detailW, uniseg.StringWidth(detailCell(it.Detail)))
 		labelCol = max(labelCol, uniseg.StringWidth(oneLine(it.Label)))
 	}
 	head := "  " + styles.Bold(oneLine(title))
-	if query != "" {
-		head += styles.Dim("  filter: ") + oneLine(query)
+	if list.filtering {
+		head += styles.Dim("  filter: ") + oneLine(string(list.query))
 	}
 	lines := []string{
 		styles.Dim(strings.Repeat("─", max(10, cols-1))),
@@ -354,13 +387,17 @@ func pickerLines(styles Styles, title string, items []PickItem, view []int, quer
 		}
 	}
 	parts := []string{"↑/↓ to navigate"}
-	if query == "" && len(view) > 0 {
+	if !list.filtering && len(view) > 0 {
 		// The highlighted row's keys come early, so a narrow footer keeps them.
 		for _, k := range items[view[cursor]].Keys {
 			parts = append(parts, string(k.Key)+" to "+k.Label)
 		}
 	}
-	parts = append(parts, "type to filter", "enter to select", "esc to cancel")
+	if len(list.reserved) > 0 { // what a key did stays
+		parts = append(parts, "/ to filter", "enter to select", "esc to close")
+	} else {
+		parts = append(parts, "type to filter", "enter to select", "esc to cancel")
+	}
 	if visible < len(view) {
 		parts = append([]string{fmt.Sprintf("%d/%d", cursor+1, len(view))}, parts...)
 	}

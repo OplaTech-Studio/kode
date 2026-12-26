@@ -175,6 +175,8 @@ func TestPickKeyActsOnTheHighlightedRowWhileTheFilterIsEmpty(t *testing.T) {
 		{"f on the first row", "f", 0, 'f', true},
 		{"enter has no key", "\r", 0, 0, true},
 		{"once a filter is typed the letters filter", "co\x1b[Hd\r", 1, 0, true},
+		{"after a slash the first letter filters too", "/dee\r", 1, 0, true},
+		{"a slash taken back gives the keys back", "/\x7f\x1b[Bd", 1, 'd', true},
 		{"a row without the key ignores it", "\x1b[B\x1b[Bd\r", 2, 0, true},
 		{"esc cancels", "\x1b", 0, 0, false},
 	}
@@ -190,12 +192,19 @@ func TestPickKeyActsOnTheHighlightedRowWhileTheFilterIsEmpty(t *testing.T) {
 		})
 	}
 
+	t.Run("the cursor starts where the list was left", func(t *testing.T) {
+		t.Parallel()
+		p, _ := newPicker("\r", newFakeTTY(80, 24))
+		if idx, _, _, _ := p.PickKey(context.Background(), "Select a model", []ui.PickItem{{Label: "a", Current: true}, {Label: "b", Start: true}}); idx != 1 {
+			t.Errorf("picked row %d", idx)
+		}
+	})
 	t.Run("the footer names the highlighted row's keys", func(t *testing.T) {
 		t.Parallel()
 		p, out := newPicker("\x1b[B\x1b[B\x1b", newFakeTTY(100, 24))
 		_, _, _, _ = p.PickKey(context.Background(), "Select a model", items)
 		frames := strings.Split(out.String(), "\r\x1b[J")
-		if first := stripANSI(frames[1]); !strings.Contains(first, "↑/↓ to navigate · d to remove · f to set fast · type to filter") {
+		if first := stripANSI(frames[1]); !strings.Contains(first, "↑/↓ to navigate · d to remove · f to set fast · / to filter") {
 			t.Errorf("first frame hint:\n%s", first)
 		}
 		if last := stripANSI(frames[len(frames)-2]); strings.Contains(last, "to remove") {
