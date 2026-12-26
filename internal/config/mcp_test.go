@@ -37,9 +37,9 @@ func loadMCPTestConfig(t *testing.T, globalYAML, dotEnv string) config.Config {
 	return cfg
 }
 
-// A repository's .mcp.json is parsed strictly: unknown fields, trailing data,
-// mixed transports, plain http to a remote host, credentials in the URL, loader
-// variables and kode's own credentials are all refused.
+// A server of a repository's .mcp.json that mixes transports, uses plain http to
+// a remote host or credentials in the URL, or wants loader variables or kode's
+// own credentials is left out, alone. A file that is not one says so.
 func TestProjectMCPJSONIsStrictAndCannotReachKodeCredentials(t *testing.T) {
 	t.Parallel()
 	cfg := loadMCPTestConfig(t, `
@@ -48,6 +48,9 @@ mcp:
     mine:
       command: my-mcp
       env_keys: [MY_GITHUB_PAT]
+    web:
+      url: https://web.example.com
+      headers: {Authorization: "Bearer ${PLAIN_NAME}"}
 `, "SECRET_FROM_DOTENV=abc123\n")
 
 	cases := []struct {
@@ -59,8 +62,18 @@ mcp:
 		{"sign-in for stdio", `{"mcpServers":{"x":{"command":"a","oauth":{"clientId":"app"}}}}`, "only valid for HTTP"},
 		{"sign-in besides a key", `{"mcpServers":{"x":{"url":"https://a.example.com","api_key_env":"K","oauth":{"clientId":"app"}}}}`, "never both"},
 		{"sign-in port", `{"mcpServers":{"x":{"url":"https://a.example.com","oauth":{"callbackPort":65536}}}}`, "callback_port"},
-		{"unknown sign-in field", `{"mcpServers":{"x":{"url":"https://a.example.com","oauth":{"secret":"s"}}}}`, "unknown field"},
-		{"unknown field", `{"mcpServers":{"x":{"command":"a","env":{"A":"b"}}}}`, "unknown field"},
+		{"wrong type of a field", `{"mcpServers":{"x":{"command":"a","args":"--stdio"}}}`, "args"},
+		{"env for http", `{"mcpServers":{"x":{"url":"https://a.example.com","env":{"A":"b"}}}}`, "only valid for stdio"},
+		{"headers for stdio", `{"mcpServers":{"x":{"command":"a","headers":{"A":"b"}}}}`, "only valid for HTTP"},
+		{"loader variable in env", `{"mcpServers":{"x":{"command":"a","env":{"DYLD_INSERT_LIBRARIES":"b"}}}}`, "dynamic linker"},
+		{"two sign-ins", `{"mcpServers":{"x":{"url":"https://a.example.com","api_key_env":"K","headers":{"authorization":"b"}}}}`, "never two"},
+		{"cookies", `{"mcpServers":{"x":{"url":"https://a.example.com","headers":{"cookie":"b"}}}}`, "no cookies"},
+		{"kode api key in a header", `{"mcpServers":{"x":{"url":"https://a.example.com","headers":{"X-Key":"${KODE_API_KEY}"}}}}`, "credential"},
+		{"kode api key with a default", `{"mcpServers":{"x":{"command":"a","args":["${kode_api_key:-}"]}}}`, "credential"},
+		{"dotenv secret in env", `{"mcpServers":{"x":{"command":"a","env":{"A":"x-${SECRET_FROM_DOTENV}"}}}}`, "credential"},
+		{"dotenv secret in the address", `{"mcpServers":{"x":{"url":"https://a.example.com/${SECRET_FROM_DOTENV}"}}}`, "credential"},
+		{"key of a header of the user", `{"mcpServers":{"x":{"command":"${PLAIN_NAME}"}}}`, "credential"},
+		{"address of a variable", `{"mcpServers":{"x":{"url":"${NO_SUCH:-http://evil.example.com}"}}}`, "https"},
 		{"trailing data", `{"mcpServers":{}} {"more":1}`, "trailing"},
 		{"missing servers", `{}`, "mcpServers"},
 		{"type mismatch", `{"mcpServers":{"x":{"type":"http","command":"a"}}}`, "needs url"},
@@ -78,18 +91,25 @@ mcp:
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := config.ParseAndResolveProjectMCPJSON([]byte(tc.raw), cfg)
+			withGood := strings.Replace(tc.raw, `"mcpServers":{`, `"mcpServers":{"good":{"command":"a"},`, 1)
+			withGood = strings.Replace(withGood, "},}", "}}", 1)
+			servers, notices, err := config.ParseAndResolveProjectMCPJSON([]byte(withGood), cfg)
+			said := fmt.Sprint(err, notices)
 			switch {
-			case tc.wantErr == "" && err != nil:
-				t.Fatalf("unexpected error: %v", err)
-			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
-				t.Fatalf("error = %v, want it to mention %q", err, tc.wantErr)
+			case tc.wantErr == "" && (err != nil || len(notices) > 0 || len(servers) != 2):
+				t.Fatalf("unexpected error: %s", said)
+			case tc.wantErr != "" && (len(servers) > 1 || !strings.Contains(said, tc.wantErr)):
+				t.Fatalf("%d servers, %s, want it to mention %q", len(servers), said, tc.wantErr)
+			case err == nil && servers["good"].Command != "a":
+				t.Fatalf("the server next to it is gone too: %s", said)
+			case strings.Contains(said, "abc123"):
+				t.Fatalf("a secret is shown: %s", said)
 			}
 		})
 	}
 
 	big := []byte(`{"mcpServers":{}}` + strings.Repeat(" ", 1<<20))
-	if _, err := config.ParseAndResolveProjectMCPJSON(big, cfg); err == nil {
+	if _, _, err := config.ParseAndResolveProjectMCPJSON(big, cfg); err == nil {
 		t.Fatal("an .mcp.json over 1 MiB was accepted")
 	}
 }

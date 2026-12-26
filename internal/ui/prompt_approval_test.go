@@ -534,10 +534,11 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 		Server: "docs", Source: "project", WorktreeRoot: "/tmp/repo", Transport: "stdio",
 		Command: "/usr/local/bin/npx docs-mcp --stdio", URL: "https://user:pw@mcp.example/sse",
 		EnvKeys: []string{"DOCS_KEY", "EXTRA"}, APIKeyEnv: "DOCS_TOKEN",
+		Env: []string{"LEVEL", "TOKEN"}, Headers: []string{"Authorization"}, Variables: []string{"GITHUB_TOKEN", "HOST"},
 		Sandboxed: true, DefinitionModified: true, ToolsModified: true,
 		Tools: []string{"search: Search the docs", "fetch: Fetch a page"},
 	}
-	p, out := answered("y", 200)
+	p, out := answered("vy", 200)
 	ok, err := p.ApproveMCPServer(context.Background(), full)
 	if err != nil || !ok {
 		t.Fatalf("ApproveMCPServer = (%v, %v), want trust", ok, err)
@@ -550,6 +551,9 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 		"command:   /usr/local/bin/npx docs-mcp --stdio",
 		"url:       https://mcp.example/sse",
 		"env_keys:  DOCS_KEY, EXTRA",
+		"env:       LEVEL, TOKEN",
+		"headers:   Authorization",
+		"This server gets the values of these environment variables: GITHUB_TOKEN, HOST",
 		"api_key:   DOCS_TOKEN (Bearer header to exact origin only)",
 		"offers:    search: Search the docs",
 		"offers:    fetch: Fetch a page",
@@ -584,10 +588,17 @@ func TestMCPServerDialogShowsDefinitionOffersAndWarnings(t *testing.T) {
 			t.Errorf("dialog missing %q:\n%s", want, text)
 		}
 	}
-	for _, lack := range []string{"MCP server notes · ", "source:", "command:", "env_keys:", "api_key:", "offers:", "WARNING", "configuration changed", "environment variables", "OS sandbox"} {
+	for _, lack := range []string{"MCP server notes · ", "source:", "command:", "env_keys:", "env:", "headers:", "api_key:", "offers:", "WARNING", "configuration changed", "environment variables", "OS sandbox"} {
 		if strings.Contains(text, lack) {
 			t.Errorf("a plain server dialog shows %q:\n%s", lack, text)
 		}
+	}
+
+	// No command is long enough to push the variables out of sight.
+	p4, out4 := answered("n", 80)
+	long := ui.MCPServerPrompt{Server: "long", Command: strings.Repeat("--flag ", 2000), Variables: []string{"GITHUB_TOKEN"}}
+	if ok, err := p4.ApproveMCPServer(context.Background(), long); err != nil || ok || !strings.Contains(out4.String(), "GITHUB_TOKEN") {
+		t.Errorf("the variable is not in sight (%v, %v):\n%s", ok, err, out4.String())
 	}
 
 	// Names chosen by the repository or the server are escaped.

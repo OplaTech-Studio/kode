@@ -43,6 +43,12 @@ func (Secret) GoString() string             { return redactedPlaceholder }
 func (Secret) MarshalText() ([]byte, error) { return []byte(redactedPlaceholder), nil }
 func (Secret) MarshalYAML() (any, error)    { return redactedPlaceholder, nil }
 
+// UnmarshalText takes a value that stands in a file as it is.
+func (s *Secret) UnmarshalText(raw []byte) error {
+	s.val = string(raw)
+	return nil
+}
+
 // Duration wraps time.Duration so YAML strings like "120s" decode cleanly with KnownFields(true).
 type Duration time.Duration
 
@@ -987,8 +993,8 @@ func applyEnvOverrides(cfg *Config, getEnv func(string) (string, bool)) {
 			cfg.Web.Search.APIKey = NewSecret(val)
 		}
 	}
-	resolveMCPConfigSecrets(&cfg.MCP, getEnv)
-	resolveMCPConfigSecrets(&cfg.ProjectMCP, getEnv)
+	resolveMCPConfigSecrets(&cfg.MCP, getEnv, true)
+	resolveMCPConfigSecrets(&cfg.ProjectMCP, getEnv, false)
 }
 
 func applyDurationDefaults(cfg *Config) {

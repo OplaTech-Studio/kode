@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -535,13 +534,8 @@ func partitionChildEnv(cfg Config, env []string) (kept, secret []string) {
 	}
 	for _, m := range []MCPConfig{cfg.MCP, cfg.ProjectMCP} {
 		for _, srv := range m.Servers {
-			if k := strings.TrimSpace(srv.APIKeyEnv); k != "" {
+			for _, k := range srv.keyVars() {
 				blocked[k] = struct{}{}
-			}
-			for _, ek := range srv.EnvKeys {
-				if k := strings.TrimSpace(ek); k != "" {
-					blocked[k] = struct{}{}
-				}
 			}
 		}
 	}
@@ -615,10 +609,8 @@ func ownSecrets(cfg Config) secretSet {
 	own.value(cfg.Web.Search.APIKey)
 	for _, m := range []MCPConfig{cfg.MCP, cfg.ProjectMCP} {
 		for _, srv := range m.Servers {
-			own.name(srv.APIKeyEnv)
-			own.value(srv.APIKey)
-			own.value(slices.Collect(maps.Values(srv.Env))...)
-			for _, key := range srv.EnvKeys {
+			own.value(srv.Secrets()...)
+			for _, key := range srv.keyVars() {
 				own.name(key)
 			}
 		}

@@ -49,9 +49,9 @@ func ValidateAndSanitizeTools(serverName string, rawTools []wireToolDef) ([]Tool
 	digestEntries := make([]toolDigestEntry, 0, len(rawTools))
 	infos := make([]ToolInfo, 0, len(rawTools))
 
-	for i, rt := range rawTools {
+	for _, rt := range rawTools {
 		if err := config.ValidateMCPToolSlug(rt.Name); err != nil {
-			return nil, "", fmt.Errorf("server %q tool[%d]: %w", serverName, i, err)
+			return nil, "", fmt.Errorf("%w, and one such tool turns the whole server off; leave it out in the server's own settings, or run /mcp disable %s", err, serverName)
 		}
 		if seen[rt.Name] {
 			return nil, "", fmt.Errorf("server %q advertised duplicate tool %q", serverName, rt.Name)

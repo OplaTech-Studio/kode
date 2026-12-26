@@ -1,13 +1,11 @@
 package config
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"net/url"
@@ -50,18 +48,27 @@ func (m MCPConfig) IsEmpty() bool {
 }
 
 // MCPServerConfig defines either a stdio MCP server (Command) or a Streamable
-// HTTP MCP server (URL), never both.
+// HTTP MCP server (URL), never both. Command, Args, URL, SetEnv and Headers are
+// as they were written, with references to variables; Filled has their values.
 type MCPServerConfig struct {
-	Command   string            `yaml:"command,omitempty"`
-	Args      []string          `yaml:"args,omitempty"`
+	Command string   `yaml:"command,omitempty"`
+	Args    []string `yaml:"args,omitempty"`
+	// EnvKeys are variables that the server gets from kode's environment, and
+	// SetEnv those that the entry gives a value.
 	EnvKeys   []string          `yaml:"env_keys,omitempty"`
+	SetEnv    map[string]Secret `yaml:"env,omitempty"`
 	URL       string            `yaml:"url,omitempty"`
+	Headers   map[string]Secret `yaml:"headers,omitempty"`
 	APIKeyEnv string            `yaml:"api_key_env,omitempty"`
 	OAuth     MCPOAuthConfig    `yaml:"oauth,omitempty"`
 	Enabled   *bool             `yaml:"enabled,omitempty"`
 	Timeout   Duration          `yaml:"timeout,omitempty"`
 	APIKey    Secret            `yaml:"-"`
-	Env       map[string]Secret `yaml:"-"`
+	Env       map[string]Secret `yaml:"-"` // of EnvKeys
+
+	filled  *MCPServerConfig
+	unset   []string
+	secrets []Secret // of SetEnv, Headers and the variables
 }
 
 // MCPOAuthConfig is the application that kode signs in as, for a sign-in server
@@ -211,9 +218,7 @@ func ValidateMCPEnvKey(key string, isProject bool, forbiddenProjectKeys map[stri
 		return fmt.Errorf("dynamic linker variable %q is forbidden in MCP server config", key)
 	}
 	if isProject {
-		if strings.HasPrefix(upper, "KODE_") || forbiddenProjectKeys[key] || forbiddenProjectKeys[upper] {
-			return fmt.Errorf("project MCP server cannot access kode credential variable %q", key)
-		}
+		return checkProjectVariable(key, forbiddenProjectKeys)
 	}
 	return nil
 }
@@ -243,8 +248,7 @@ func (c Config) forbiddenProjectMCPEnvKeys() map[string]bool {
 		add(k)
 	}
 	for _, srv := range c.MCP.Servers {
-		add(srv.APIKeyEnv)
-		for _, k := range srv.EnvKeys {
+		for _, k := range srv.keyVars() {
 			add(k)
 		}
 	}
@@ -281,6 +285,7 @@ func validateMCPServerConfig(field string, srv MCPServerConfig, isProject bool, 
 	if srv.Timeout < 0 {
 		errs = append(errs, fmt.Errorf("%s.timeout must be >= 0", field))
 	}
+	errs = append(errs, validateMCPValues(field, srv, isProject, forbiddenKeys)...)
 
 	if hasCmd {
 		if strings.ContainsRune(srv.Command, 0) {
@@ -335,12 +340,12 @@ func validateMCPHTTPServer(field string, srv MCPServerConfig, isProject bool, fo
 	if srv.OAuth.CallbackPort < 0 || srv.OAuth.CallbackPort > 65535 {
 		errs = append(errs, fmt.Errorf("%s.oauth.callback_port must be between 0 and 65535", field))
 	}
-	rawURL := strings.TrimSpace(srv.URL)
-	if err := CheckBaseURL(rawURL); err != nil {
+	// Without a value for each variable there is no address to check yet.
+	if err := srv.CheckURL(); err != nil && len(srv.Unset()) == 0 {
 		errs = append(errs, fmt.Errorf("%s.url: %w", field, err))
 	}
-	if u, err := url.Parse(rawURL); err == nil && u.User != nil {
-		errs = append(errs, fmt.Errorf("%s.url must not contain embedded credentials; use api_key_env", field))
+	if u, err := url.Parse(strings.TrimSpace(srv.Filled().URL)); err == nil && u.User != nil {
+		errs = append(errs, fmt.Errorf("%s.url must not contain embedded credentials; use api_key_env or headers", field))
 	}
 	if keyEnv := strings.TrimSpace(srv.APIKeyEnv); keyEnv != "" {
 		if err := ValidateMCPEnvKey(keyEnv, isProject, forbiddenKeys); err != nil {
@@ -350,10 +355,9 @@ func validateMCPHTTPServer(field string, srv MCPServerConfig, isProject bool, fo
 	return errs
 }
 
-func resolveMCPConfigSecrets(m *MCPConfig, getEnv func(string) (string, bool)) {
-	if len(m.Servers) == 0 {
-		return
-	}
+// resolveMCPConfigSecrets looks up what the servers of m take from the
+// environment. own says that they are the user's, not those of a repository.
+func resolveMCPConfigSecrets(m *MCPConfig, getEnv func(string) (string, bool), own bool) {
 	for name, srv := range m.Servers {
 		srv.Command = strings.TrimSpace(srv.Command)
 		srv.URL = strings.TrimSpace(srv.URL)
@@ -381,96 +385,9 @@ func resolveMCPConfigSecrets(m *MCPConfig, getEnv func(string) (string, bool)) {
 				srv.Env = envMap
 			}
 		}
+		srv.fill(getEnv, own)
 		m.Servers[name] = srv
 	}
-}
-
-type mcpJSONWireServer struct {
-	// Type is the transport name other MCP clients write into .mcp.json; it
-	// must agree with command (stdio) or url (http).
-	Type      string   `json:"type,omitempty"`
-	Command   string   `json:"command,omitempty"`
-	Args      []string `json:"args,omitempty"`
-	EnvKeys   []string `json:"env_keys,omitempty"`
-	URL       string   `json:"url,omitempty"`
-	APIKeyEnv string   `json:"api_key_env,omitempty"`
-	// OAuth has the names other clients use for its members.
-	OAuth   MCPOAuthConfig `json:"oauth,omitzero"`
-	Enabled *bool          `json:"enabled,omitempty"`
-	Timeout string         `json:"timeout,omitempty"`
-}
-
-type mcpJSONWireDoc struct {
-	MCPServers map[string]mcpJSONWireServer `json:"mcpServers"`
-}
-
-// ParseAndResolveProjectMCPJSON strictly decodes and validates a repository's
-// .mcp.json payload (DisallowUnknownFields, <= 1 MiB) and resolves any allowed
-// env_keys or api_key_env through internal/config.
-func ParseAndResolveProjectMCPJSON(raw []byte, cfg Config) (map[string]MCPServerConfig, error) {
-	if len(raw) > maxConfigFileBytes {
-		return nil, fmt.Errorf(".mcp.json exceeds %d bytes", maxConfigFileBytes)
-	}
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil, errors.New(".mcp.json is empty")
-	}
-
-	var doc mcpJSONWireDoc
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("decode .mcp.json: %w", err)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return nil, errors.New("decode .mcp.json: unexpected trailing JSON tokens")
-	}
-	if doc.MCPServers == nil {
-		return nil, errors.New("decode .mcp.json: missing \"mcpServers\" object")
-	}
-
-	out := make(map[string]MCPServerConfig, len(doc.MCPServers))
-	for name, ws := range doc.MCPServers {
-		switch strings.ToLower(strings.TrimSpace(ws.Type)) {
-		case "":
-		case "stdio":
-			if strings.TrimSpace(ws.Command) == "" {
-				return nil, fmt.Errorf(".mcp.json mcpServers.%s: type stdio needs command", name)
-			}
-		case "http", "streamable-http", "streamable_http":
-			if strings.TrimSpace(ws.URL) == "" {
-				return nil, fmt.Errorf(".mcp.json mcpServers.%s: type %s needs url", name, ws.Type)
-			}
-		default:
-			return nil, fmt.Errorf(".mcp.json mcpServers.%s: unsupported type %q (stdio or http)", name, ws.Type)
-		}
-		var dur Duration
-		if strings.TrimSpace(ws.Timeout) != "" {
-			parsed, err := time.ParseDuration(strings.TrimSpace(ws.Timeout))
-			if err != nil {
-				return nil, fmt.Errorf(".mcp.json mcpServers.%s.timeout: %w", name, err)
-			}
-			dur = Duration(parsed)
-		}
-		out[name] = MCPServerConfig{
-			Command:   ws.Command,
-			Args:      slices.Clone(ws.Args),
-			EnvKeys:   slices.Clone(ws.EnvKeys),
-			URL:       ws.URL,
-			APIKeyEnv: ws.APIKeyEnv,
-			OAuth:     ws.OAuth,
-			Enabled:   ws.Enabled,
-			Timeout:   dur,
-		}
-	}
-
-	mc := MCPConfig{Servers: out}
-	if errs := validateMCPConfig(".mcp.json", mc, true, cfg.forbiddenProjectMCPEnvKeys()); len(errs) > 0 {
-		return nil, errors.Join(errs...)
-	}
-	resolveMCPConfigSecrets(&mc, cfg.lookupEnvForMCP)
-	return mc.Servers, nil
 }
 
 func (c Config) lookupEnvForMCP(key string) (string, bool) {
@@ -494,7 +411,7 @@ func (c Config) lookupEnvForMCP(key string) (string, bool) {
 
 // MCPServerEnv builds the scrubbed process environment for a stdio MCP server:
 // MinimalChildEnv() (with TMPDIR set to sandboxTmpDir when non-empty) plus ONLY
-// the server's explicitly declared env_keys.
+// the server's explicitly declared env_keys and env.
 func MCPServerEnv(srv MCPServerConfig, sandboxTmpDir string) []string {
 	base := MinimalChildEnv()
 	overrides := make(map[string]string, len(srv.EnvKeys)+1)
@@ -511,6 +428,9 @@ func MCPServerEnv(srv MCPServerConfig, sandboxTmpDir string) []string {
 		} else if val, exists := os.LookupEnv(k); exists {
 			overrides[k] = val
 		}
+	}
+	for k, v := range srv.Filled().SetEnv {
+		overrides[k] = v.Value()
 	}
 
 	out := make([]string, 0, len(base)+len(overrides))
@@ -543,11 +463,18 @@ type mcpServerDigestDoc struct {
 	URL       string         `json:"url,omitempty"`
 	APIKeyEnv string         `json:"api_key_env,omitempty"`
 	OAuth     MCPOAuthConfig `json:"oauth,omitzero"`
+
+	Env     map[string]string `json:"env,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	// Variables says nothing new. It gives an entry that an older kode took
+	// literally another digest, so the user sees what it reads now.
+	Variables []string `json:"variables,omitempty"`
 }
 
 // MCPServerDefinitionDigest computes a canonical SHA-256 hex digest of a server's
-// definition so any change to command, args, env_keys, url, api_key_env, or oauth
-// invalidates prior trust.
+// definition as it is written, so any change to what runs, what it is given and
+// where it connects invalidates prior trust. The value of a variable is no part
+// of it.
 func MCPServerDefinitionDigest(name string, srv MCPServerConfig) string {
 	envKeys := make([]string, 0, len(srv.EnvKeys))
 	for _, k := range srv.EnvKeys {
@@ -564,6 +491,9 @@ func MCPServerDefinitionDigest(name string, srv MCPServerConfig) string {
 		URL:       strings.TrimSpace(srv.URL),
 		APIKeyEnv: strings.TrimSpace(srv.APIKeyEnv),
 		OAuth:     srv.OAuth,
+		Env:       plainValues(srv.SetEnv),
+		Headers:   plainValues(srv.Headers),
+		Variables: srv.Variables(),
 	}
 	encoded, err := json.Marshal(doc)
 	if err != nil {
@@ -571,6 +501,14 @@ func MCPServerDefinitionDigest(name string, srv MCPServerConfig) string {
 	}
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
+}
+
+func plainValues(values map[string]Secret) map[string]string {
+	out := make(map[string]string, len(values))
+	for name, v := range values {
+		out[name] = v.Value()
+	}
+	return out
 }
 
 // MCPTrustFile stores folder trust and per-server definition + tool-list digests

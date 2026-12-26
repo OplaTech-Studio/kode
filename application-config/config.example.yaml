@@ -158,6 +158,30 @@ hooks:
 skills:
   dirs: []
 
+# MCP servers give the model tools of other programs. An entry may be copied from
+# a server's README: stdio servers have command, args and env, remote ones url and
+# headers. ${VAR} in them is the value of an environment variable (kode also looks
+# in ~/.kode/.env), ${VAR:-text} is text when it is not set. A project may bring
+# servers in .kode.yaml or .mcp.json: each needs your trust first, a program of it
+# runs in the sandbox, and none gets a key of kode. /mcp shows them all and turns
+# them on and off.
+mcp:
+  servers: {}
+  #   github:
+  #     url: "https://api.githubcopilot.com/mcp/"
+  #     headers:
+  #       Authorization: "Bearer ${GITHUB_TOKEN}"
+  #       X-MCP-Readonly: "true"
+  #   files:
+  #     command: "npx"
+  #     args: ["-y", "@modelcontextprotocol/server-filesystem", "${HOME}/notes"]
+  #     env:
+  #       LOG_LEVEL: "${LOG_LEVEL:-info}"
+  #     timeout: "60s"
+  #   tickets: # sign in with /mcp login tickets
+  #     url: "https://mcp.example.com/mcp"
+  #     enabled: false
+
 log:
   level: "info"
   max_size_bytes: 10485760

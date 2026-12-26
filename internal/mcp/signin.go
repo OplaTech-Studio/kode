@@ -39,7 +39,7 @@ func (e signInNeeded) Error() string {
 // takesSignIn reports whether srv can be signed in to: one with a key of its own
 // cannot, and without a home there is no place for the tokens.
 func (m *Manager) takesSignIn(srv *managedServer) bool {
-	return srv.cfg.IsHTTP() && srv.cfg.APIKeyEnv == "" && m.trustPath(srv) != ""
+	return srv.cfg.IsHTTP() && srv.cfg.APIKeyEnv == "" && !srv.cfg.SendsAuthorization() && m.trustPath(srv) != ""
 }
 
 func (m *Manager) tokensPath(srv *managedServer) string {
@@ -52,7 +52,8 @@ func (m *Manager) tokensPath(srv *managedServer) string {
 func (m *Manager) oauthWeb(ctx context.Context, srv *managedServer) (oauthWeb, error) {
 	ctx, cancel := context.WithTimeout(ctx, srv.cfg.EffectiveTimeout())
 	defer cancel()
-	own := webOptions(m.opts.HTTPTransport, srv.cfg.URL, srv.cfg.EffectiveTimeout(), !srv.source.IsProject(), maxOAuthReplyBytes)
+	address := srv.cfg.Filled().URL
+	own := webOptions(m.opts.HTTPTransport, address, srv.cfg.EffectiveTimeout(), !srv.source.IsProject(), maxOAuthReplyBytes)
 	internet, network := own, own
 	internet.AllowPrivate, internet.AllowLoopback = false, false
 	network.NoLoopback = true
@@ -60,7 +61,7 @@ func (m *Manager) oauthWeb(ctx context.Context, srv *managedServer) (oauthWeb, e
 	for _, opts := range []httpclient.WebOptions{internet, network, own} {
 		web := httpclient.NewWebClient(opts)
 		var server *url.URL
-		if server, err = web.CheckURL(ctx, srv.cfg.URL); err == nil {
+		if server, err = web.CheckURL(ctx, address); err == nil {
 			return oauthWeb{signin.Web{Client: web, UserAgent: mcpHTTPUserAgent}, server}, nil
 		}
 	}

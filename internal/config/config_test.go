@@ -98,6 +98,32 @@ func TestLoadExampleConfig(t *testing.T) {
 	}
 }
 
+// The commented servers of the example load too, once they are put in.
+func TestExampleMCPServersLoad(t *testing.T) {
+	t.Parallel()
+
+	raw, err := os.ReadFile(filepath.Join("..", "..", "application-config", "config.example.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, rest, found := strings.Cut(string(raw), "  servers: {}\n")
+	if !found {
+		t.Fatal("the example has no mcp section")
+	}
+	servers, rest, _ := strings.Cut(rest, "\n\n")
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(head+"  servers:\n"+strings.ReplaceAll(servers, "  # ", "  ")+"\n\n"+rest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(config.WithGlobalConfigPath(path), config.WithEnvLookup(func(k string) (string, bool) { return "of-" + k, k == "GITHUB_TOKEN" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.MCP.Servers["github"].Filled().Headers["Authorization"].Value(); len(cfg.MCP.Servers) != 3 || got != "Bearer of-GITHUB_TOKEN" {
+		t.Errorf("%d servers, header %q", len(cfg.MCP.Servers), got)
+	}
+}
+
 func TestLoadRejectsUnknownYAMLFields(t *testing.T) {
 	t.Parallel()
 

@@ -199,14 +199,16 @@ func NewManager(opts ManagerOptions) (*Manager, error) {
 
 	var jsonServers map[string]config.MCPServerConfig
 	if hasJSONFile {
-		parsed, err := m.loadConfinedProjectMCPJSON()
+		parsed, notices, err := m.loadConfinedProjectMCPJSON()
 		if err != nil {
 			m.addNotice(fmt.Sprintf("project %s ignored: %s", projectMCPJSONName, m.scrubAndSafe(err.Error(), 200)))
-		} else {
-			jsonServers = parsed
-			for _, srv := range parsed {
-				m.addServerSecrets(srv)
-			}
+		}
+		for _, notice := range notices {
+			m.addNotice(notice)
+		}
+		jsonServers = parsed
+		for _, srv := range parsed {
+			m.addServerSecrets(srv)
 		}
 	}
 
@@ -332,7 +334,15 @@ func (m *Manager) registerProjectServer(
 	}
 }
 
-func (m *Manager) loadConfinedProjectMCPJSON() (map[string]config.MCPServerConfig, error) {
+func (m *Manager) loadConfinedProjectMCPJSON() (servers map[string]config.MCPServerConfig, notices []string, err error) {
+	raw, err := m.readProjectMCPJSON()
+	if err != nil {
+		return nil, nil, err
+	}
+	return config.ParseAndResolveProjectMCPJSON(raw, m.opts.Config)
+}
+
+func (m *Manager) readProjectMCPJSON() ([]byte, error) {
 	if m.opts.WorkspaceRoot == nil {
 		return nil, errors.New("workspace root is not open")
 	}
@@ -366,7 +376,7 @@ func (m *Manager) loadConfinedProjectMCPJSON() (map[string]config.MCPServerConfi
 	if len(raw) > maxMCPJSONFileBytes {
 		return nil, fmt.Errorf("%s exceeds 1 MiB limit", projectMCPJSONName)
 	}
-	return config.ParseAndResolveProjectMCPJSON(raw, m.opts.Config)
+	return raw, nil
 }
 
 // DiscoverStartup connects enabled, trusted MCP servers at session start and
@@ -515,7 +525,7 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 		// PATH cannot hide behind a familiar name.
 		bin, missing := srv.cfg.Command, " (not found)"
 		if resolved, err := m.resolveStdioBinary(srv); err == nil {
-			bin, missing = resolved, ""
+			bin, missing = m.scrubSecrets(resolved), ""
 		}
 		cmdLine = tools.DescribeCommand(append([]string{bin}, srv.cfg.Args...)) + missing
 	}
@@ -534,6 +544,9 @@ func (m *Manager) buildServerPrompt(srv *managedServer, defModified, toolsModifi
 		Command:            cmdLine,
 		URL:                rawURL,
 		EnvKeys:            slices.Clone(srv.cfg.EnvKeys),
+		Env:                slices.Sorted(maps.Keys(srv.cfg.SetEnv)),
+		Headers:            slices.Sorted(maps.Keys(srv.cfg.Headers)),
+		Variables:          srv.cfg.Variables(),
 		APIKeyEnv:          srv.cfg.APIKeyEnv,
 		Sandboxed:          srv.source.IsProject() && srv.cfg.IsStdio(),
 		DefinitionModified: defModified,
@@ -635,12 +648,16 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 			} else {
 				authSummary = ui.ClipOneLine(srv.cfg.APIKeyEnv, 64) + " (set)"
 			}
+		} else if len(srv.cfg.Headers) > 0 && authSummary == "" {
+			authSummary = "headers=" + ui.ClipOneLine(strings.Join(slices.Sorted(maps.Keys(srv.cfg.Headers)), ","), 96)
 		}
 	} else {
 		parts := append([]string{srv.cfg.Command}, srv.cfg.Args...)
 		endpoint = ui.ClipOneLine(strings.Join(parts, " "), 160)
 		if len(srv.cfg.EnvKeys) > 0 {
 			authSummary = "env_keys=" + ui.ClipOneLine(strings.Join(srv.cfg.EnvKeys, ","), 96)
+		} else if len(srv.cfg.SetEnv) > 0 {
+			authSummary = "env=" + ui.ClipOneLine(strings.Join(slices.Sorted(maps.Keys(srv.cfg.SetEnv)), ","), 96)
 		}
 	}
 
@@ -1015,8 +1032,7 @@ func (m *Manager) collectConfigSecrets(cfg config.Config) {
 }
 
 func (m *Manager) addServerSecrets(srv config.MCPServerConfig) {
-	m.recordSecret(srv.APIKey)
-	for _, sec := range srv.Env {
+	for _, sec := range srv.Secrets() {
 		m.recordSecret(sec)
 	}
 }

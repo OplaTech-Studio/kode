@@ -218,8 +218,7 @@ func collectConfiguredSecretLiterals(cfg config.Config) []string {
 	add(cfg.Web.Search.APIKey)
 	for _, m := range []config.MCPConfig{cfg.MCP, cfg.ProjectMCP} {
 		for _, srv := range m.Servers {
-			add(srv.APIKey)
-			for _, sec := range srv.Env {
+			for _, sec := range srv.Secrets() {
 				add(sec)
 			}
 		}

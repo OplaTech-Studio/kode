@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -33,6 +34,8 @@ const (
 
 type httpClient struct {
 	endpointURL  string
+	writtenURL   string // with the names of variables in place of their values
+	headers      map[string]string
 	originScheme string
 	originHost   string
 	apiKey       config.Secret
@@ -67,25 +70,31 @@ func webOptions(base httpclient.WebOptions, rawURL string, timeout time.Duration
 }
 
 func (m *Manager) openHTTPClient(srv *managedServer, onChanged func()) (*httpClient, error) {
-	trimmed := strings.TrimSpace(srv.cfg.URL)
-	if err := config.CheckBaseURL(trimmed); err != nil {
+	if err := srv.cfg.CheckURL(); err != nil {
 		return nil, err
 	}
+	filled := srv.cfg.Filled()
+	trimmed := strings.TrimSpace(filled.URL)
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
-		return nil, fmt.Errorf("invalid MCP HTTP URL %q", httpclient.RedactURL(trimmed))
+		return nil, fmt.Errorf("invalid MCP HTTP URL %q", httpclient.RedactURL(srv.cfg.URL))
 	}
 	if parsed.User != nil {
 		return nil, httpclient.ErrCredentialsInURL
 	}
 	c := &httpClient{
 		endpointURL:  parsed.String(),
+		writtenURL:   srv.cfg.URL,
+		headers:      make(map[string]string, len(filled.Headers)),
 		originScheme: strings.ToLower(parsed.Scheme),
 		originHost:   strings.ToLower(parsed.Host),
 		apiKey:       srv.cfg.APIKey,
 		web:          httpclient.NewWebClient(webOptions(m.opts.HTTPTransport, trimmed, srv.cfg.EffectiveTimeout(), !srv.source.IsProject(), MaxMCPFrameBytes)),
 		onChanged:    onChanged,
 		scrub:        func(s string) string { return m.scrubFrom(srv, s) },
+	}
+	for name, value := range filled.Headers {
+		c.headers[http.CanonicalHeaderKey(name)] = value.Value()
 	}
 	if m.takesSignIn(srv) {
 		c.signIn = &tokenSource{m: m, srv: srv}
@@ -184,7 +193,7 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 		return httpclient.WebResponse{}, c.scrubErr(err)
 	}
 	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
-		return httpclient.WebResponse{}, fmt.Errorf("HTTP %d redirect from %s is refused", resp.StatusCode, httpclient.RedactURL(c.endpointURL))
+		return httpclient.WebResponse{}, fmt.Errorf("HTTP %d redirect from %s is refused", resp.StatusCode, httpclient.RedactURL(c.writtenURL))
 	}
 	if resp.StatusCode == http.StatusNotFound && sid != "" {
 		// The server forgot this session, so it did not act on the request
@@ -195,9 +204,9 @@ func (c *httpClient) postJSON(ctx context.Context, payload any, onStream func(ht
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		preview := c.cleanPreview(string(resp.Body))
 		if preview != "" {
-			return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s: %s", resp.StatusCode, httpclient.RedactURL(c.endpointURL), preview)
+			return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s: %s", resp.StatusCode, httpclient.RedactURL(c.writtenURL), preview)
 		}
-		return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s", resp.StatusCode, httpclient.RedactURL(c.endpointURL))
+		return httpclient.WebResponse{}, fmt.Errorf("MCP HTTP %d from %s", resp.StatusCode, httpclient.RedactURL(c.writtenURL))
 	}
 	return resp, nil
 }
@@ -232,11 +241,12 @@ func (c *httpClient) sendSignedIn(ctx context.Context, body []byte, sid string, 
 }
 
 func (c *httpClient) send(ctx context.Context, body []byte, sid, bearer string, onStream func(http.Header, io.Reader) error) (httpclient.WebResponse, error) {
-	headers := map[string]string{
-		"User-Agent":   mcpHTTPUserAgent,
-		"Content-Type": "application/json",
-		"Accept":       mcpHTTPAcceptHeader,
-	}
+	headers := maps.Clone(c.headers)
+	// What the protocol needs is kode's to say, also where the entry names it.
+	delete(headers, mcpSessionIDHeader)
+	headers["User-Agent"] = mcpHTTPUserAgent
+	headers["Content-Type"] = "application/json"
+	headers["Accept"] = mcpHTTPAcceptHeader
 	if bearer != "" {
 		headers["Authorization"] = "Bearer " + bearer
 	}
@@ -343,6 +353,9 @@ func (c *httpClient) cleanPreview(raw string) string {
 }
 
 func (c *httpClient) scrubText(s string) string {
+	if c.endpointURL != c.writtenURL {
+		s = strings.ReplaceAll(s, c.endpointURL, c.writtenURL)
+	}
 	if !c.apiKey.IsEmpty() && s != "" {
 		s = strings.ReplaceAll(s, c.apiKey.Value(), "[REDACTED]")
 	}

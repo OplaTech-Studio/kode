@@ -111,8 +111,7 @@ func configuredKeyEnvs() []string {
 		names = append(names, p.APIKeyEnv)
 	}
 	for _, srv := range cfg.MCP.Servers {
-		names = append(names, srv.APIKeyEnv)
-		names = append(names, srv.EnvKeys...)
+		names = append(names, srv.keyVars()...)
 	}
 	return names
 }

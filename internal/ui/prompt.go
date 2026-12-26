@@ -198,6 +198,9 @@ type MCPServerPrompt struct {
 	Command            string
 	URL                string
 	EnvKeys            []string
+	Env                []string // the names in env
+	Headers            []string // the names in headers
+	Variables          []string // the environment variables that the entry refers to
 	APIKeyEnv          string
 	Sandboxed          bool
 	DefinitionModified bool
@@ -937,6 +940,12 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (b
 	if len(req.EnvKeys) > 0 {
 		rows = append(rows, "env_keys:  "+strings.Join(req.EnvKeys, ", "))
 	}
+	if len(req.Env) > 0 {
+		rows = append(rows, "env:       "+strings.Join(req.Env, ", "))
+	}
+	if len(req.Headers) > 0 {
+		rows = append(rows, "headers:   "+strings.Join(req.Headers, ", "))
+	}
 	if strings.TrimSpace(req.APIKeyEnv) != "" {
 		rows = append(rows, "api_key:   "+req.APIKeyEnv+" (Bearer header to exact origin only)")
 	}
@@ -953,6 +962,10 @@ func (p *Prompter) ApproveMCPServer(ctx context.Context, req MCPServerPrompt) (b
 	}
 	if len(req.EnvKeys) > 0 || strings.TrimSpace(req.APIKeyEnv) != "" {
 		notes = append(notes, "This server requests access to the environment variables listed above.")
+	}
+	// Here and not in a row, which a long command could push out of sight.
+	if len(req.Variables) > 0 {
+		notes = append(notes, "This server gets the values of these environment variables: "+strings.Join(req.Variables, ", "))
 	}
 	if req.Sandboxed {
 		notes = append(notes, "Project stdio MCP server runs inside the OS sandbox; every tool call still requires permission.")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -77,6 +78,10 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 	}
 	if err := m.heedRevocation(srv); err != nil {
 		return err
+	}
+
+	if unset := srv.cfg.Unset(); len(unset) > 0 {
+		m.emitNoticeOnce(fmt.Sprintf("mcp server %q refers to variables that are not set: %s; their ${...} is passed on as it is", srv.name, strings.Join(unset, ", ")))
 	}
 
 	opCtx, cancel := context.WithTimeout(ctx, srv.cfg.EffectiveTimeout())
@@ -217,7 +222,7 @@ func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onCha
 	spec := StdioSpec{
 		Server:  srv.name,
 		Command: cmdPath,
-		Args:    slices.Clone(srv.cfg.Args),
+		Args:    slices.Clone(srv.cfg.Filled().Args),
 		Dir:     dir,
 		Env:     env,
 		Policy:  policy,
@@ -237,14 +242,18 @@ func (m *Manager) openStdioClient(ctx context.Context, srv *managedServer, onCha
 }
 
 func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
-	rawCmd := strings.TrimSpace(srv.cfg.Command)
+	// Messages have the command as it is written, without the value of a variable.
+	rawCmd, written := strings.TrimSpace(srv.cfg.Filled().Command), srv.cfg.Command
 	if rawCmd == "" {
 		return "", errors.New("empty stdio command")
 	}
 	if !strings.ContainsRune(rawCmd, filepath.Separator) {
 		resolved, err := m.lookPath(rawCmd)
 		if err != nil {
-			return "", fmt.Errorf("locate MCP server binary %q in PATH: %w", rawCmd, err)
+			if notFound, ok := errors.AsType[*exec.Error](err); ok {
+				err = notFound.Err
+			}
+			return "", fmt.Errorf("locate MCP server binary %q in PATH: %w", written, err)
 		}
 		absBin, absErr := filepath.Abs(resolved)
 		if absErr != nil {
@@ -252,7 +261,7 @@ func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
 		}
 		// Never let '.' in PATH trick a global server into executing a trojan binary inside the worktree.
 		if !srv.source.IsProject() && m.isInsideWorktree(absBin) {
-			return "", fmt.Errorf("refusing global MCP binary %q resolved inside repository worktree", rawCmd)
+			return "", fmt.Errorf("refusing global MCP binary %q resolved inside repository worktree", written)
 		}
 		return absBin, nil
 	}
@@ -261,11 +270,11 @@ func (m *Manager) resolveStdioBinary(srv *managedServer) (string, error) {
 		return filepath.Clean(rawCmd), nil
 	}
 	if !srv.source.IsProject() {
-		return "", fmt.Errorf("global MCP server command %q must be an absolute path or binary name in PATH", rawCmd)
+		return "", fmt.Errorf("global MCP server command %q must be an absolute path or binary name in PATH", written)
 	}
 	// Worktree-relative command for a trusted, sandboxed project server: verify confinement.
 	if pathguard.CheckAll(m.guards, rawCmd) != nil {
-		return "", fmt.Errorf("project MCP command %q escapes workspace confinement", rawCmd)
+		return "", fmt.Errorf("project MCP command %q escapes workspace confinement", written)
 	}
 	return filepath.Join(m.opts.Workspace.WorktreeRoot, filepath.Clean(rawCmd)), nil
 }
