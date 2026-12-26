@@ -30,7 +30,7 @@ const (
 	// MaxCustomAgentFileBytes bounds every custom agent Markdown definition to 1 MiB.
 	MaxCustomAgentFileBytes = 1 << 20
 	// MaxCustomAgentSteps caps frontmatter max_steps so no agent file can run unbounded turns.
-	MaxCustomAgentSteps = 50
+	MaxCustomAgentSteps = 200
 	// MaxCustomAgentDescRunes bounds the single-line description placed in the task tool spec.
 	MaxCustomAgentDescRunes = 240
 	// MaxCustomAgents bounds how many custom agents are exposed in the task tool spec.

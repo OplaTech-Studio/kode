@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	defaultExploreMaxSteps = 20 // with 10, two of eleven explorations ended without an answer
-	defaultTaskMaxSteps    = 25
+	defaultExploreMaxSteps = 20  // with 10, two of eleven explorations ended without an answer
+	defaultTaskMaxSteps    = 100 // its tokens are limited too; a reviewer was cut off at 25 before it had cleaned up
 	maxExploreSummaryBytes = 16 << 10
 	maxToldBytes           = 2 << 10
 
