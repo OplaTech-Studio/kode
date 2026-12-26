@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -188,10 +189,11 @@ func TestEachLineStartsASessionOfItsOwn(t *testing.T) {
 	b.waitDid(t, "dispatch new1: fix the login (0 images)")
 	b.typeKeys(t, "write the docs, please? yes!\r")
 	b.waitDid(t, "dispatch new2: write the docs, please? yes! (0 images)")
-	got := b.waitScreen(t, "both", func(rows []string) bool { return shows("fix the login")(rows) && shows("write the docs")(rows) })
-	if !strings.Contains(got[at(t, got, "write the docs")], "› *") {
-		t.Errorf("the new session is not highlighted:\n%s", strings.Join(got, "\n"))
-	}
+	b.waitScreen(t, "both, the new one highlighted", func(rows []string) bool {
+		return shows("fix the login")(rows) && slices.ContainsFunc(rows, func(row string) bool {
+			return strings.Contains(row, "write the docs") && strings.Contains(row, "› *")
+		})
+	})
 	b.typeKeys(t, "ab\r")
 	b.waitScreen(t, "the refusal", shows("a session needs a task of a few words"))
 	b.waitScreen(t, "the text again", shows("› ab"))
@@ -202,6 +204,40 @@ func TestEachLineStartsASessionOfItsOwn(t *testing.T) {
 	b.waitDid(t, "dispatch new3: /review the code (0 images)")
 	b.typeKeys(t, "/exit\r")
 	b.leave(t)
+}
+
+// TestANewSessionKeepsTheHighlight: rows that were read before a session was
+// started, and arrive after it, do not move the highlight off it.
+func TestANewSessionKeepsTheHighlight(t *testing.T) {
+	t.Parallel()
+	reading, next := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	b := openBoard(t, 90, 20, func(o *AgentViewOptions) {
+		rows := o.Rows
+		o.Rows = func(ctx context.Context) ([]SessionRow, error) {
+			got, err := rows(ctx)
+			switch reads.Add(1) { // the first is that of the start
+			case 2: // that of the clock ends while the next one runs, if both may
+				close(reading)
+				select {
+				case <-next:
+				case <-time.After(700 * time.Millisecond):
+				}
+			case 3: // that after the new session
+				close(next)
+				time.Sleep(100 * time.Millisecond)
+			}
+			return got, err
+		}
+	}, boardRows()...)
+	<-reading
+	b.typeKeys(t, "write the docs\r")
+	b.waitDid(t, "dispatch new1: write the docs (0 images)")
+	b.waitScreen(t, "the new session highlighted", func(rows []string) bool {
+		return slices.ContainsFunc(rows, func(row string) bool {
+			return strings.Contains(row, "write the docs") && strings.Contains(row, "› *")
+		})
+	})
 }
 
 // Every plain letter is text, whatever is highlighted, also those that other

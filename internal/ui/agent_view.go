@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -119,6 +120,10 @@ type agentView struct {
 	armed  string // the session that ctrl+x was pressed on
 	armedS time.Time
 
+	// loading lets one load run at a time. An older one would undo what a newer
+	// one shows, and find no session that was started since it read the rows.
+	loading sync.Mutex
+
 	told   map[string]time.Time // the state of each session that the user knows of
 	title  string
 	notice string
@@ -217,13 +222,19 @@ func (v *agentView) follow(e *Editor) {
 }
 
 // load reads the rows and shows them.
-func (v *agentView) load(e *Editor) {
+func (v *agentView) load(e *Editor) { v.loadAt(e, "") }
+
+// loadAt is load with the highlight on the session id, or where it is for "".
+func (v *agentView) loadAt(e *Editor, id string) {
+	v.loading.Lock()
+	defer v.loading.Unlock()
 	rows, err := v.opts.Rows(v.ctx)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if v.ctx.Err() != nil {
 		return
 	}
+	v.sel = cmp.Or(id, v.sel)
 	if v.err = err; err == nil {
 		v.setRows(e, rows)
 	}
@@ -326,11 +337,8 @@ func (v *agentView) start(ctx context.Context, e *Editor, line string, images []
 	}
 	e.mu.Lock()
 	v.say(notice, err)
-	if id != "" {
-		v.sel = id
-	}
 	e.mu.Unlock()
-	v.load(e)
+	v.loadAt(e, id)
 }
 
 // reply sends text to a session: as the answer to what it asked, once every
