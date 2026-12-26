@@ -77,7 +77,9 @@ func (a *app) onBackgroundTask(t agent.BackgroundTask) {
 		case "stopped":
 			a.notice(fmt.Sprintf("%s stopped: %s", t.Name, t.Description))
 		default:
-			a.notice(fmt.Sprintf("%s %s: %s · kode reads the result with its next request", t.Name, t.Outcome, t.Description))
+			a.taskEnded.Store(true)
+			a.wake.changed()
+			a.notice(fmt.Sprintf("%s %s: %s", t.Name, t.Outcome, t.Description))
 		}
 	}
 	if a.footerChanged != nil {
@@ -85,10 +87,11 @@ func (a *app) onBackgroundTask(t agent.BackgroundTask) {
 	}
 }
 
-// takeAgentMail returns what background tasks and the members of the team have
+// takeAgentMail returns what background work and the members of the team have
 // for the main agent.
 func (a *app) takeAgentMail() []string {
-	return append(a.Subagents.TakeBackgroundResults(), a.swarm().takeMail()...)
+	news := append(a.Subagents.TakeBackgroundResults(), a.endedCommands()...)
+	return append(news, a.swarm().takeMail()...)
 }
 
 // deliverAgentMail puts it before the next message of the user.

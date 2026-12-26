@@ -149,26 +149,25 @@ func TestBackgroundTaskReportsWhileTheSessionGoesOn(t *testing.T) {
 			send("half a mess")
 			srv.release <- "the answer is 42"
 			waitForOutput(t, out, "task-1 done: look around")
-			send("age\r")
+			// The session goes on with the result by itself, beside what is typed.
 			waitForAnswer(t, out, 2)
+			if got := srv.lastMain(); !strings.HasPrefix(got, "<background_task>\nThe result of task-1 (\"look around\")") || !strings.Contains(got, "the answer is 42") {
+				t.Errorf("the model was sent %q", got)
+			}
+			send("age\r")
+			waitForAnswer(t, out, 3)
 
 			send("/bashes task-1\r")
 			waitForOutput(t, out, "the answer is 42")
-			if got := srv.lastMain(); !strings.Contains(got, "<background_task>\nThe result of task-1 (\"look around\")") ||
-				!strings.Contains(got, "the answer is 42") || !strings.HasSuffix(got, "half a message") {
-				t.Errorf("the model was sent %q", got)
+			if got := srv.lastMain(); got != "half a message" {
+				t.Errorf("the next message is %q", got)
 			}
-			send("next\r")
-			waitForAnswer(t, out, 3)
 			send("start\r")
 			waitForAnswer(t, out, 4)
 			end()
-			if got := srv.main[2]; got != "next" {
-				t.Errorf("the next message is %q", got)
-			}
 			// Leaving fullscreen prints the conversation once more.
 			shown := out.String()[strings.LastIndex(out.String(), "\x1b[?1049l")+1:]
-			for _, want := range []string{"with its next request\n\n", "task-2 stopped: look around\n"} {
+			for _, want := range []string{"task-1 done: look around\n\n", "task-2 stopped: look around\n"} {
 				if !strings.Contains(strings.ReplaceAll(shown, "\r", ""), want) {
 					t.Errorf("the conversation lacks %q:\n%s", want, shown)
 				}

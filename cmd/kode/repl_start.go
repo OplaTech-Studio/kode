@@ -310,9 +310,14 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	if err := instance.attachTools(ctx, r.prompter, r.activity); err != nil {
 		return err
 	}
+	instance.wake = newBackgroundWake(instance.backgroundNews)
 	instance.footerChanged = r.editor.RefreshFooter
 	if instance.Tools != nil {
-		instance.Tools.SetOnBackgroundChange(instance.footerChanged)
+		instance.Tools.SetOnBackgroundChange(func() {
+			instance.footerChanged()
+			instance.wake.changed()
+		})
+		instance.Tools.WakesOnEnd()
 	}
 	if r.session, r.loop, err = instance.newAgentLoop(r.prompter, activityHooks(r.activity, "[sub-agent] ")); err != nil {
 		return err
@@ -344,7 +349,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 	r.loopCmd = &promptLoop{
 		app: instance, editor: r.editor, renderer: r.renderer, active: r.active, now: r.now,
 		terminal: r.tty.IsTerminal(), signals: r.opts.InterruptCh, pressed: r.pressed,
-		sources: append([]wakeSource{instance.swarm()}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
+		sources: append([]wakeSource{instance.swarm(), instance.wake}, append(slices.Clone(r.opts.WakeSources), r.mover)...),
 	}
 	if r.tty.IsTerminal() && r.opts.Background == nil {
 		instance.handOver = r.mover.handOver

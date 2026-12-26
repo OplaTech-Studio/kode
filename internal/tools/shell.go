@@ -244,10 +244,11 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		}
 		return CallOutput{
 			Content: fmt.Sprintf(
-				"started background process %s\ncommand: %s\nuse bash_output with id %q to read output and bash_kill to stop it",
+				"started background process %s\ncommand: %s\nuse bash_output with id %q to read output and bash_kill to stop it%s",
 				id,
 				ui.ClipOneLine(cmdStr, 200),
 				id,
+				t.state.newsOfEnd(),
 			),
 			Summary: "started " + id,
 		}, nil

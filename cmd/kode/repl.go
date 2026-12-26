@@ -99,9 +99,11 @@ func (r *repl) run(ctx context.Context) error {
 		// A line sent from bash mode runs as a shell command; its output
 		// sits right under its line, like a slash command's result.
 		if line.fromTeam {
+			r.renderer.BlankLine() // under the note that says what came
 			r.turn(ctx, line.text, nil)
 			continue
 		}
+		r.app.wake.inRow = 0
 		if line.bash {
 			runBashMode(ctx, r, line.text)
 			r.app.Files.Invalidate()

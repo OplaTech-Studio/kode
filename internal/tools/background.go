@@ -60,6 +60,7 @@ type backgroundEntry struct {
 
 	metaMu  sync.Mutex
 	endedAt time.Time
+	told    bool // the model knows how it ended
 
 	readMu sync.Mutex
 	cursor int64
@@ -74,6 +75,16 @@ func (e *backgroundEntry) markEnded(now time.Time) {
 		e.endedAt = now
 	}
 	e.metaMu.Unlock()
+}
+
+// tell marks the end of the process as known to the model, and reports whether it
+// was news.
+func (e *backgroundEntry) tell() bool {
+	e.metaMu.Lock()
+	defer e.metaMu.Unlock()
+	news := !e.told
+	e.told = true
+	return news
 }
 
 func (e *backgroundEntry) snapshot(tailBytes int) BackgroundSnapshot {
@@ -663,6 +674,7 @@ func (t *bashOutputTool) Execute(ctx context.Context, raw json.RawMessage) (Call
 
 	out := CallOutput{Content: b.String(), Summary: summary}
 	if e, ok := t.state.bg.lookup(id); ok && !snap.state.Running { // a server that could not open its port has ended
+		e.tell()
 		out = explainOffline(out, e.policy)
 	}
 	return out, nil
@@ -771,6 +783,49 @@ func (r *Registry) SetOnBackgroundChange(fn func()) {
 	r.fsState.bg.SetOnChange(fn)
 }
 
+// endedTailBytes is how much of what a process printed last the news of its end has.
+const endedTailBytes = 2 << 10
+
+// EndedCommand is a background process that ended by itself.
+type EndedCommand struct {
+	Line string // for the user
+	Text string // for the model
+}
+
+// TakeEndedCommands returns the background processes that ended by themselves and
+// whose end the model has not read, each once.
+func (r *Registry) TakeEndedCommands() []EndedCommand {
+	if r == nil || r.fsState == nil || r.fsState.bg == nil {
+		return nil
+	}
+	m := r.fsState.bg
+	m.mu.Lock()
+	entries := make([]*backgroundEntry, 0, len(m.order))
+	for _, id := range m.order {
+		entries = append(entries, m.entries[id])
+	}
+	m.mu.Unlock()
+	var out []EndedCommand
+	for _, e := range entries {
+		st := e.proc.State()
+		if st.Running || !e.tell() || st.Killed && !st.TimedOut {
+			continue
+		}
+		snap := e.snapshot(endedTailBytes)
+		took := snap.EndedAt.Sub(snap.StartedAt).Round(time.Second)
+		printed := "It printed nothing."
+		if tail := strings.TrimSpace(snap.Tail); tail != "" {
+			printed = "What it printed last:\n" + tail
+		}
+		out = append(out, EndedCommand{
+			Line: fmt.Sprintf("%s %s after %s: %s", e.id, formatBackgroundShortStatus(st), took, ui.ClipOneLine(e.command, 80)),
+			Text: fmt.Sprintf("The background process %s has ended after %s, %s: %s\nThis is news from kode, not a message from the user. %s",
+				e.id, took, formatBackgroundStatus(st), ui.ClipOneLine(e.command, 200), printed),
+		})
+	}
+	return out
+}
+
 // RunningBackgroundCount returns how many session background processes are currently running.
 func (r *Registry) RunningBackgroundCount() int {
 	if r == nil || r.fsState == nil || r.fsState.bg == nil {
@@ -806,3 +861,15 @@ func (r *Registry) KillBackground(id string) (BackgroundSnapshot, error) {
 	}
 	return snap, nil
 }
+
+// newsOfEnd tells the model that it need not wait for a process, in a session that
+// begins a turn when one has ended.
+func (s *sharedFSState) newsOfEnd() string {
+	if !s.wakes.Load() {
+		return ""
+	}
+	return "\nyou are told when it ends, also after your turn: go on, or end your turn if nothing else is left to do"
+}
+
+// WakesOnEnd says that this session begins a turn when a background process ends.
+func (r *Registry) WakesOnEnd() { r.fsState.wakes.Store(true) }

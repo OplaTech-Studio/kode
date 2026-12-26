@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -297,6 +298,7 @@ type sharedFSState struct {
 	canonWorktree string
 	added         []addedDir
 	guards        []*pathguard.Guard // one per kode home; the first also answers worktree and .git
+	wakes         atomic.Bool        // see Registry.WakesOnEnd
 
 	defaultAuth    *agent.Authorizer
 	defaultTracker *ReadTracker

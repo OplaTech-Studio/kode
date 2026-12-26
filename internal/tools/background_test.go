@@ -806,6 +806,51 @@ func TestBackgroundPromptOffersNoSavedRule(t *testing.T) {
 	}
 }
 
+// The model hears once of a process that ended by itself, unless it has read the
+// end or stopped the process.
+func TestTheEndOfABackgroundProcessIsNewsOnce(t *testing.T) {
+	t.Parallel()
+	news := func(t *testing.T, command, then string, args map[string]any) []tools.EndedCommand {
+		t.Helper()
+		_, reg, ctx := newBackgroundTestRegistry(t, "auto", 0, nil, &fakeApprover{interactive: true})
+		reg.WakesOnEnd()
+		run := func(tool string, args map[string]any) string {
+			t.Helper()
+			out, err := reg.Execute(ctx, tool, mustJSON(t, args))
+			if err != nil || out.IsError {
+				t.Fatalf("%s: %+v, %v", tool, out, err)
+			}
+			return out.Content
+		}
+		if got := run("bash", map[string]any{"command": command, "run_in_background": true}); !strings.Contains(got, "you are told when it ends") {
+			t.Errorf("the model would wait: %q", got)
+		}
+		if then != "" {
+			run(then, args)
+		}
+		for end := time.Now().Add(30 * time.Second); reg.RunningBackgroundCount() > 0 && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		got := reg.TakeEndedCommands()
+		if again := reg.TakeEndedCommands(); len(again) != 0 {
+			t.Errorf("told twice: %+v", again)
+		}
+		return got
+	}
+
+	got := news(t, "go test ./...", "", nil)
+	if len(got) != 1 || !strings.Contains(got[0].Text, "exited (exit code 3): go test ./...") ||
+		!strings.Contains(got[0].Text, "ERROR connection reset") || !strings.HasPrefix(got[0].Line, "bg_1 exited (3) after ") {
+		t.Errorf("it ended alone, and the news is %+v", got)
+	}
+	if got := news(t, "go test ./...", "bash_output", map[string]any{"id": "bg_1", "wait_seconds": 60}); len(got) != 0 {
+		t.Errorf("the model has read the end: %+v", got)
+	}
+	if got := news(t, "sleep 600", "bash_kill", map[string]any{"id": "bg_1"}); len(got) != 0 {
+		t.Errorf("the model stopped it: %+v", got)
+	}
+}
+
 // One call that waits takes the place of many that ask again.
 func TestBashOutputWaits(t *testing.T) {
 	t.Parallel()
