@@ -38,7 +38,7 @@ func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, 
 			Images:  []llm.Image{{MediaType: mt, Data: data}},
 			Summary: "1 image",
 		}
-	case bytes.HasPrefix(data, []byte("%PDF-")):
+	case bytes.HasPrefix(data, pdfMagic):
 		text, err := s.pdfText(ctx, data)
 		if err != nil {
 			return refuse(err.Error())
@@ -55,6 +55,9 @@ func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, 
 	formatted, summary := formatNumberedSlice(path, content, args.StartLine, args.EndLine)
 	return CallOutput{Content: formatted, Summary: summary}
 }
+
+// pdfMagic is how a PDF begins.
+var pdfMagic = []byte("%PDF-")
 
 // pdfText extracts text with pdftotext of poppler. A PDF is untrusted input to
 // a large parser, so it runs only in the sandbox, without network, and may

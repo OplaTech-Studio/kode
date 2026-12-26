@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -190,25 +191,12 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}, nil
 	}
 
-	if isBinaryWebPayload(mediaType, resp.Body) {
-		ctLabel := mediaType
-		if ctLabel == "" {
-			ctLabel = "binary/octet-stream"
-		}
-		return CallOutput{
-			Content: fmt.Sprintf("web_fetch: unsupported binary response (%s); web_fetch reads HTML, Markdown, JSON, and text documents", ui.ClipOneLine(ctLabel, 80)),
-			Summary: "binary response",
-			IsError: true,
-		}, nil
+	bodyText, refused, err := t.pageText(ctx, resp, mediaType)
+	if err != nil {
+		return CallOutput{}, err
 	}
-
-	bodyText := decodeWebText(resp.Body, resp.ContentType)
-	if isHTMLPayload(mediaType, resp.Body) {
-		md, convErr := PageToMarkdown(ctx, bodyText, resp.FinalURL)
-		if convErr != nil {
-			return CallOutput{}, convErr
-		}
-		bodyText = md
+	if refused != nil {
+		return *refused, nil
 	}
 	safeBody := sanitizeUntrustedTagBlock(bodyText, "untrusted_web_content")
 	if safeBody == "" {
@@ -238,6 +226,31 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		Content: out.String(),
 		Summary: fmt.Sprintf("%d %s", resp.StatusCode, ctAttr),
 	}, nil
+}
+
+// pageText is what a response says, as text, or the refusal of one that kode
+// cannot read.
+func (t *webFetchTool) pageText(ctx context.Context, resp httpclient.WebResponse, mediaType string) (text string, refused *CallOutput, err error) {
+	switch {
+	case bytes.HasPrefix(resp.Body, pdfMagic):
+		text, err := t.st.pdfText(ctx, resp.Body)
+		if err != nil && ctx.Err() == nil {
+			return "", &CallOutput{Content: "web_fetch: " + err.Error(), Summary: "unreadable PDF", IsError: true}, nil
+		}
+		return text, nil, err
+	case isBinaryWebPayload(mediaType, resp.Body):
+		label := ui.ClipOneLine(cmp.Or(mediaType, "binary/octet-stream"), 80)
+		return "", &CallOutput{
+			Content: "web_fetch: unsupported binary response (" + label + "); web_fetch reads HTML, Markdown, JSON, PDF and text documents",
+			Summary: "binary response",
+			IsError: true,
+		}, nil
+	}
+	text = decodeWebText(resp.Body, resp.ContentType)
+	if isHTMLPayload(mediaType, resp.Body) {
+		text, err = PageToMarkdown(ctx, text, resp.FinalURL)
+	}
+	return text, nil, err
 }
 
 type webPromptAbortError struct{ err error }
