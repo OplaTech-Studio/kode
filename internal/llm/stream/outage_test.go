@@ -12,57 +12,75 @@ import (
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
+// flaky is a provider that can be made to go away, with its connection or
+// behind a gateway that answers status for it.
+type flaky struct {
+	srv    *httptest.Server
+	status int
+	away   atomic.Bool
+}
+
+func newFlaky(t *testing.T, status int) *flaky {
+	f := &flaky{status: status}
+	f.srv = httptest.NewServer(f)
+	t.Cleanup(func() { f.srv.Close() })
+	return f
+}
+
+func (f *flaky) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	if f.away.Load() {
+		w.WriteHeader(f.status)
+		return
+	}
+	w.Header().Set("Content-Type", testType)
+	_, _ = io.WriteString(w, "hello")
+}
+
+func (f *flaky) leave() {
+	f.away.Store(true)
+	if f.status == 0 {
+		f.srv.Close()
+	}
+}
+
+func (f *flaky) comeBack(t *testing.T) {
+	f.away.Store(false)
+	if f.status != 0 {
+		return
+	}
+	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", f.srv.Listener.Addr().String())
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	f.srv = &httptest.Server{Listener: l, Config: &http.Server{Handler: f, ReadHeaderTimeout: time.Second}}
+	f.srv.Start()
+}
+
 // A run that lasts all night outlives a network that is gone for a while.
 func TestAProviderThatAnsweredBeforeIsWaitedFor(t *testing.T) {
 	t.Parallel()
 
 	const gone = 25 // more failures than any other request is given
-	answer := func(w http.ResponseWriter) {
-		w.Header().Set("Content-Type", testType)
-		_, _ = io.WriteString(w, "hello")
-	}
 	for name, status := range map[string]int{"no connection": 0, "a gateway without the provider": http.StatusBadGateway} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			var failing atomic.Bool
-			handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				if failing.Load() {
-					w.WriteHeader(status)
-					return
-				}
-				answer(w)
-			})
-			srv := httptest.NewServer(handler)
-			t.Cleanup(func() { srv.Close() })
-			e, build := endpointAt(srv.URL)
+			f := newFlaky(t, status)
+			e, build := endpointAt(f.srv.URL)
 			req := llm.ChatRequest{Model: "m"}
 			if _, err := e.Chat(t.Context(), req, nil, build, readText); err != nil {
 				t.Fatal(err)
 			}
-
-			addr := srv.Listener.Addr().String()
-			if status == 0 {
-				srv.Close()
-			}
-			failing.Store(true)
+			f.leave()
 			tries := 0
 			ctx := llm.WithRetryNotice(t.Context(), func(attempt, maxAttempts int, _ time.Duration, err error) {
-				if tries++; attempt != 0 || maxAttempts != 0 {
+				// The first request may still go out on a connection that is dead by now.
+				if tries++; tries > 1 && (attempt != 0 || maxAttempts != 0) {
 					t.Errorf("try %d is announced as %d of %d (%v)", tries, attempt, maxAttempts, err)
 				}
-				if tries != gone {
-					return
-				}
-				failing.Store(false)
-				if status == 0 {
-					l, err := net.Listen("tcp", addr)
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					srv = &httptest.Server{Listener: l, Config: &http.Server{Handler: handler}}
-					srv.Start()
+				if tries == gone {
+					f.comeBack(t)
 				}
 			})
 			resp, err := e.Chat(ctx, req, nil, build, readText)

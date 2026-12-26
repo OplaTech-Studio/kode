@@ -129,11 +129,7 @@ func (e *Endpoint) Chat(
 	}
 	var resp llm.ChatResponse
 	var reply *Reply
-	tries, costly, attempts := 0, 0, chatAttempts
-	if req.HasFallback {
-		attempts = fewAttempts
-	}
-	var away time.Time // since when the provider is out of reach
+	tries := patience{endpoint: e, hasFallback: req.HasFallback}
 	err := httpclient.Retry(ctx, func(attemptCtx context.Context) error {
 		reply = &Reply{onEvent: onEvent, redact: e.redact, again: onEvent == nil || llm.RetryNoticeFromContext(ctx) != nil}
 		err := e.streamOnce(attemptCtx, req, reply, build, decode)
@@ -147,32 +143,11 @@ func (e *Endpoint) Chat(
 		}
 		return err
 	}, append(e.retryOptions(math.MaxInt, chatBaseDelay, chatMaxDelay),
-		httpclient.WithRetryIf(func(err error) bool {
-			if reply.begun || !httpclient.IsRetryableError(err) {
-				return false
-			}
-			if !req.HasFallback && e.answered.Load() && reply.neverReached(err) {
-				if away.IsZero() {
-					away = time.Now()
-				}
-				return time.Since(away) < maxOutage
-			}
-			away = time.Time{}
-			tries++
-			status, notNow := errors.AsType[*httpclient.StatusError](err)
-			if !notNow || status.StatusCode == http.StatusBadRequest || reply.received > 0 || reply.Usage != nil {
-				costly++
-			}
-			return tries < attempts && costly < fewAttempts
-		}),
+		httpclient.WithRetryIf(func(err error) bool { return tries.again(reply, err) }),
 		httpclient.WithOnRetry(func(_, _ int, delay time.Duration, err error) {
-			notice := llm.RetryNoticeFromContext(ctx)
-			switch {
-			case notice == nil:
-			case away.IsZero():
-				notice(tries+1, attempts, delay, err)
-			default:
-				notice(0, 0, delay, err)
+			if notice := llm.RetryNoticeFromContext(ctx); notice != nil {
+				attempt, most := tries.next()
+				notice(attempt, most, delay, err)
 			}
 		}),
 	)...)
@@ -185,6 +160,50 @@ func (e *Endpoint) Chat(
 		return llm.ChatResponse{}, err
 	}
 	return resp, nil
+}
+
+// patience counts the failures of one request and says how often it is sent.
+type patience struct {
+	endpoint      *Endpoint
+	hasFallback   bool
+	tries, costly int
+	away          time.Time // since when the provider is out of reach
+}
+
+func (p *patience) most() int {
+	if p.hasFallback {
+		return fewAttempts
+	}
+	return chatAttempts
+}
+
+// again reports whether the request that ended with err is worth another try.
+func (p *patience) again(reply *Reply, err error) bool {
+	if reply.begun || !httpclient.IsRetryableError(err) {
+		return false
+	}
+	if !p.hasFallback && p.endpoint.answered.Load() && reply.neverReached(err) {
+		if p.away.IsZero() {
+			p.away = time.Now()
+		}
+		return time.Since(p.away) < maxOutage
+	}
+	p.away = time.Time{}
+	p.tries++
+	status, notNow := errors.AsType[*httpclient.StatusError](err)
+	if !notNow || status.StatusCode == http.StatusBadRequest || reply.received > 0 || reply.Usage != nil {
+		p.costly++
+	}
+	return p.tries < p.most() && p.costly < fewAttempts
+}
+
+// next is the number of the coming try and how many there are at most, see
+// llm.RetryNoticeFunc.
+func (p *patience) next() (attempt, most int) {
+	if !p.away.IsZero() {
+		return 0, 0
+	}
+	return p.tries + 1, p.most()
 }
 
 // ownState returns messages without the state that another protocol or model
