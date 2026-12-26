@@ -93,6 +93,9 @@ func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
 	verdict := newShellVerdict(complexControl)
 	verdict.judgeLeaves(e, leaves)
 	plan := verdict.settle(a, e, prog, nearDeny)
+	if e.mode == ModeAuto && a.sandboxAvailable && plan.Decision == DecisionAsk && unreadable[plan.Reason] {
+		return ShellPlan{Decision: DecisionDeny, Reason: plan.Reason + writeItPlainly}
+	}
 	alone := e.mode == ModeAuto || plan.Decision == DecisionAllow // no person decides about it
 	plan.HideDenied = alone && a.sandboxAvailable && len(e.denyPaths) > 0
 	plan.Unseen = plan.HideDenied && e.unseen
@@ -535,8 +538,11 @@ func (e *evaluation) reviewCall(call *syntax.CallExpr, codeRunner bool) (string,
 		return reason, network
 	}
 	listed := readCall(e.listed(call.Args))
-	if exact, near := matchRules(listed.known, e.ask); exact || near || listed.mayHide(e.ask) {
+	if exact, near := matchRules(listed.known, e.ask); exact || near {
 		return fmt.Sprintf("%q may match an ask rule", strings.Join(argv, " ")), false
+	}
+	if listed.mayHide(e.ask) {
+		return mayCompleteAsk, false
 	}
 	if codeRunner && rules && e.runsHiddenCode(words) {
 		return fmt.Sprintf("%q runs code that kode cannot see into, and the user %s", argv[0], e.ruledOut()), false

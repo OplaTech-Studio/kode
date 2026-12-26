@@ -121,7 +121,7 @@ func TestReasonsOfRulesNeedAPerson(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, cmd := range []string{"git push", "curl https://example.com", "make test && git push", `x=publish; npm "$x"`} {
+	for _, cmd := range []string{"git push", "curl https://example.com", "make test && git push", "xyz npm publish"} {
 		if plan := auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk || !needsPerson(plan.Reason) {
 			t.Errorf("%s: %v (%s), which the judge may decide", cmd, plan.Decision, plan.Reason)
 		}

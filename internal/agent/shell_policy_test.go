@@ -917,7 +917,7 @@ func TestShellDenyRulesHoldInsideShellStringsInEveryMode(t *testing.T) {
 		}
 		// With two inputs zsh runs both and bash the last, so neither is the script.
 		for _, cmd := range []string{"sh -c \"$CMD\"", "bash <<< 'true' <<'EOF'\nrm -rf x\nEOF", "bash <<'EOF' <<< 'rm -rf x'\ntrue\nEOF", "bash < x <<< 'true'"} {
-			if plan := f.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk {
+			if plan := f.auth.EvaluateShell(cmd); stopped(plan) != agent.DecisionAsk {
 				t.Errorf("%s: unreadable script %q = %v, want Ask", mode, cmd, plan.Decision)
 			}
 		}

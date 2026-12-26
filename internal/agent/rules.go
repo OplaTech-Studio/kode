@@ -318,6 +318,16 @@ var pathsUnclear = map[string]bool{
 	rereadsPatterns: true, hiddenString: true, subscriptRuns: true, awkOpens: true, readsUnnamed: true, tooManyPaths: true, matchesUnlisted: true,
 }
 
+// The reasons to ask only because a word of the command is not there to read, as
+// in rm "$f". The model can write it down instead, so auto mode has it do that.
+const (
+	mayCompleteDeny = "contains a word kode cannot read that may complete a deny rule"
+	mayCompleteAsk  = "contains a word kode cannot read that may complete an ask rule"
+	unreadString    = "runs a shell string kode cannot check against deny rules"
+)
+
+var unreadable = map[string]bool{mayCompleteDeny: true, mayCompleteAsk: true, unreadString: true}
+
 // graver returns the first reason to ask that is there, but one of pathsUnclear
 // only when the other is none too: hiding files does not answer the others.
 func graver(a, b string) string {
@@ -359,7 +369,7 @@ func (e *evaluation) scanShellString(st *syntax.Stmt, depth int) (reason, near s
 		if len(e.deny) == 0 {
 			return "", hiddenString
 		}
-		return "", "runs a shell string kode cannot check against deny rules"
+		return "", unreadString
 	}
 	reason, near = e.scanDeny(sub, depth+1)
 	if !namesShell(st) {
@@ -383,7 +393,7 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 	case nr:
 		near = "command nearly matches a deny rule"
 	case words.mayHide(e.deny):
-		near = "contains a word kode cannot read that may complete a deny rule"
+		near = mayCompleteDeny
 	}
 	for _, view := range ruleViews(words.known) {
 		switch cmd := normCmd(view[0]); {

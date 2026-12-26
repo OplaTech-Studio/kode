@@ -500,16 +500,33 @@ func TestShellPlanKeepsTheNetworkWhenADenyRuleNearlyMatches(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"git push --force"}}, true)
 	for cmd, network := range map[string]bool{
-		`git push origin "$BRANCH"`:                                true,
-		`git push -u origin "$(git branch --show-current)"`:        true,
-		`git add -A && git commit -m "$M" && git push origin "$B"`: true,
-		`git push origin main --force-with-lease`:                  true,
-		`git $X --force`:        false,
-		`echo git push --force`: false,
+		`git push origin main --force-with-lease`: true,
+		`echo git push --force`:                   false,
 	} {
 		plan := f.auth.EvaluateShell(cmd)
 		if plan.Decision != agent.DecisionAsk || plan.NeedsNetwork != network {
 			t.Errorf("%q = %v network=%v (%s), want Ask network=%v", cmd, plan.Decision, plan.NeedsNetwork, plan.Reason, network)
+		}
+	}
+}
+
+// A word that is only known when the command runs may complete a rule. While nobody
+// is there the model is told to write it down, and does not wait for an answer.
+func TestAutoModeHasTheModelWriteOutWhatARuleHasToSee(t *testing.T) {
+	t.Parallel()
+	rules := config.PermissionsConfig{DefaultMode: "auto", DenyCommands: []string{"git push --force", "rm -rf"}, AskCommands: []string{"docker push"}}
+	auto := newFixture(t, rules, true)
+	rules.DefaultMode = "acceptEdits"
+	attended := newFixture(t, rules, true)
+	for _, cmd := range []string{
+		`git push origin "$BRANCH"`, `git push -u origin "$(git branch --show-current)"`, `git add -A && git commit -m "$M" && git push origin "$B"`,
+		`git $X --force`, `for f in a b; do rm "$f"; done`, `docker "$verb" image`, `sh -c "$CMD"`,
+	} {
+		if plan := auto.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionDeny || !strings.Contains(plan.Reason, "Write the command another way") {
+			t.Errorf("%q in auto mode: %+v", cmd, plan)
+		}
+		if plan := attended.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk {
+			t.Errorf("%q with somebody there: %+v", cmd, plan)
 		}
 	}
 }
