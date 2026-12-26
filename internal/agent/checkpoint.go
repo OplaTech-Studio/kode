@@ -98,13 +98,28 @@ func ReplacedIn(history []llm.Message) string {
 	return file
 }
 
-// userWords returns what the user wrote in history, whose turns are all over,
-// oldest first. An earlier checkpoint at its head has the oldest of it.
-func (c Compaction) userWords(history []llm.Message) []keptMessage {
-	var out []keptMessage
+// keptIn returns the messages of the user that a checkpoint at the head of history
+// has, oldest first.
+func keptIn(history []llm.Message) (out []keptMessage) {
 	for _, m := range keptMessagePattern.FindAllStringSubmatch(belowSummary(history), -1) {
 		out = append(out, keptMessage{m[1], m[2]})
 	}
+	return out
+}
+
+// KeptWords returns the texts of the user that stand in a checkpoint at the head of
+// history and in no message of its own any more.
+func KeptWords(history []llm.Message) (texts []string) {
+	for _, m := range keptIn(history) {
+		texts = append(texts, m.text)
+	}
+	return texts
+}
+
+// userWords returns what the user wrote in history, whose turns are all over,
+// oldest first. An earlier checkpoint at its head has the oldest of it.
+func (c Compaction) userWords(history []llm.Message) []keptMessage {
+	out := keptIn(history)
 	turn := len(out) // the first message of the turn at i
 	for i, m := range history {
 		if OpensTurn(history, i) {

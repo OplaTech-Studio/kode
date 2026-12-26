@@ -122,6 +122,10 @@ func TestAResumedSessionKeepsTheFirstRequestAndTheTaskList(t *testing.T) {
 	if _, err := r.Resume(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
+	// Who judges in auto mode knows them too.
+	if said := r.app.Authorizer.Said(); !strings.Contains(said, "first\n") || !strings.Contains(said, "second\nrequest") || strings.Contains(said, "what was asked") {
+		t.Errorf("the judge is told that the user said %q", said)
+	}
 	r.session.Restore(r.session.Prefix(), append(r.session.History(), llm.Message{Role: llm.RoleUser, Content: "fifth"}, llm.Message{Role: llm.RoleAssistant, Content: "five"}))
 	if _, err := r.session.Compact(t.Context(), summaryWriter{}, ""); err != nil {
 		t.Fatal(err)

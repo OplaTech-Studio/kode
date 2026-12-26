@@ -388,6 +388,9 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 		prefix = r.session.Prefix() // the saved one lacks this command line's text
 	}
 	r.session.Restore(prefix, res.Session.History)
+	for _, text := range agent.KeptWords(res.Session.History) {
+		r.app.Authorizer.UserSaid(ui.TypedText(text))
+	}
 	for _, turn := range extractHistoryTurns(res.Session.History) {
 		r.app.Authorizer.UserSaid(turn.typed)
 	}
