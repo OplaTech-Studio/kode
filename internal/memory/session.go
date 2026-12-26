@@ -676,16 +676,19 @@ func cleanCWD(cwd string) string {
 	return filepath.Clean(trimmed)
 }
 
+// deriveSessionTitle is the first thing that the user typed, also when it stands in a
+// summary now.
 func deriveSessionTitle(history []llm.Message) string {
+	texts := agent.KeptWords(history)
 	for _, m := range history {
-		if m.Role != llm.RoleUser {
-			continue
+		if m.Role == llm.RoleUser && !strings.HasPrefix(m.Content, checkpointHeader) {
+			texts = append(texts, m.Content)
 		}
-		text := strings.TrimSpace(ui.TypedText(strings.TrimSuffix(m.Content, agent.AgedImagesNote)))
-		if text == "" || strings.HasPrefix(text, checkpointHeader) {
-			continue
+	}
+	for _, text := range texts {
+		if text = strings.TrimSpace(ui.TypedText(strings.TrimSuffix(text, agent.AgedImagesNote))); text != "" {
+			return SessionName(text)
 		}
-		return SessionName(text)
 	}
 	return "(compacted session)"
 }

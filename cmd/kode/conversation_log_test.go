@@ -122,6 +122,9 @@ func TestAResumedSessionKeepsTheFirstRequestAndTheTaskList(t *testing.T) {
 	if _, err := r.Resume(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
+	if list, err := r.app.Sessions.ListByCWD(t.Context(), r.app.Workspace.CWD, 1); err != nil || len(list) != 1 || list[0].Title != "first" {
+		t.Errorf("the list of sessions has %+v, %v", list, err)
+	}
 	// Who judges in auto mode knows them too.
 	if said := r.app.Authorizer.Said(); !strings.Contains(said, "first\n") || !strings.Contains(said, "second\nrequest") || strings.Contains(said, "what was asked") {
 		t.Errorf("the judge is told that the user said %q", said)
