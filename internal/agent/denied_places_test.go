@@ -97,6 +97,9 @@ func TestDeniedPlacesAreAllThatIsForbidden(t *testing.T) {
 		"at the root only":             {[]string{"./.env"}, []string{".env"}},
 		"outside, not there yet":       {[]string{"/no/such/place/**", "/no/such/file"}, []string{"/no/such/file", "/no/such/place"}},
 		"nothing of that name":         {[]string{"*.key"}, nil},
+		"what is in a directory":       {[]string{"app/*"}, []string{"app/.env", "app/conf"}},
+		"at any depth, any case":       {[]string{"APP/**/K.{pem,key}", "sec[r]ets/**"}, []string{"app/conf/k.pem", "secrets"}},
+		"all of it":                    {[]string{"app/**/*"}, []string{"app/.env", "app/conf"}},
 	} {
 		if got := places(t, rules(tc.rules...)); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)

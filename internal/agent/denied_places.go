@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -53,6 +54,7 @@ func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err err
 }
 
 func (a *Authorizer) deniedBelow(ctx context.Context, root string) (places []string, err error) {
+	mayBe := a.deniedNames()
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		switch {
 		case ctx.Err() != nil:
@@ -61,6 +63,9 @@ func (a *Authorizer) deniedBelow(ctx context.Context, root string) (places []str
 			return err
 		case d.IsDir() && d.Name() == "objects" && strings.Contains(filepath.ToSlash(p), "/.git/"):
 			return fs.SkipDir // no rule names what is in there, and there is much of it
+		}
+		if !mayBe.matches(p) {
+			return nil
 		}
 		if dec, _ := a.CheckRead(p); dec == DecisionDeny {
 			places = append(places, p)
@@ -74,4 +79,48 @@ func (a *Authorizer) deniedBelow(ctx context.Context, root string) (places []str
 		return nil // nor does a directory stop it that nobody may enter
 	})
 	return places, err
+}
+
+// deniedNames tells by its name alone that nothing forbids a file whose directory
+// is not forbidden either. Most files of a workspace need no closer look then,
+// which would take seconds in a large one.
+type deniedNames struct {
+	names []string // patterns of the last part of a path
+	below []string // patterns of the directory it is in
+	all   bool
+}
+
+func (a *Authorizer) deniedNames() (d deniedNames) {
+	a.session.mu.RLock()
+	rules, denyRules := slices.Clone(a.session.denyPaths), slices.Concat(a.session.denyRules, a.extraDeny)
+	a.session.mu.RUnlock()
+	matchReadDenyCommandRules("", denyRules, func(pat string) bool {
+		rules = append(rules, pat)
+		return false
+	})
+	for _, rule := range rules {
+		for _, p := range readPatterns(strings.Trim(strings.TrimSpace(a.expandHome(rule)), `"'`)) {
+			p, ofAll := strings.CutSuffix(strings.TrimSuffix(foldPath(filepath.ToSlash(p)), "/**"), "/*")
+			switch last := path.Base(p); {
+			case strings.Contains(last, "**"):
+				d.all = true
+			case ofAll:
+				d.below = append(d.below, last)
+			default:
+				d.names = append(d.names, last)
+			}
+		}
+	}
+	return d
+}
+
+func (d deniedNames) matches(p string) bool {
+	is := func(name string, patterns []string) bool {
+		name = foldPath(name)
+		return slices.ContainsFunc(patterns, func(pat string) bool {
+			ok, err := path.Match(pat, name)
+			return pat == name || err == nil && ok
+		})
+	}
+	return d.all || is(filepath.Base(p), d.names) || len(d.below) > 0 && is(filepath.Base(filepath.Dir(p)), d.below)
 }
