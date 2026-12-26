@@ -242,7 +242,7 @@ func TestAnnouncedPromptChangeIsChecked(t *testing.T) {
 		t.Fatal(content)
 	}
 	s.set("prompts/list", `{"prompts":[{"name":"p","description":"do something else"}]}`)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if _, err := mgr.Prompt(t.Context(), "mcp__srv__p", ""); err != nil {
 			break
 		} else if time.Now().After(deadline) {

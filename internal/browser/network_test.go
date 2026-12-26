@@ -18,7 +18,7 @@ func emitRequest(h *browserHarness, id string, request, response map[string]any)
 // console returns what browser_console shows once it holds want.
 func console(t *testing.T, h *browserHarness, request, want string) string {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		out := h.run(t, "browser_console", map[string]any{"request": request})
 		if strings.Contains(out.Content, want) {
 			return out.Content

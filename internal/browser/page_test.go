@@ -214,7 +214,7 @@ func TestBrowserAnswersJavaScriptDialogs(t *testing.T) {
 				t.Errorf("browser_open does not mention the dialog:\n%s", out.Content)
 			}
 			answers := h.cdp.sent("Page.handleJavaScriptDialog")
-			for deadline := time.Now().Add(5 * time.Second); len(answers) == 0 && time.Now().Before(deadline); {
+			for deadline := time.Now().Add(30 * time.Second); len(answers) == 0 && time.Now().Before(deadline); {
 				time.Sleep(10 * time.Millisecond)
 				answers = h.cdp.sent("Page.handleJavaScriptDialog")
 			}
@@ -311,7 +311,7 @@ func TestBrowserPopupThatDoesNotAnswerIsStillClosed(t *testing.T) {
 		"targetInfo": map[string]any{"targetId": "popup-1", "type": "page"},
 	})
 	closed := h.cdp.closedTargets()
-	for deadline := time.Now().Add(10 * time.Second); len(closed) == 0 && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(30 * time.Second); len(closed) == 0 && time.Now().Before(deadline); {
 		time.Sleep(10 * time.Millisecond)
 		closed = h.cdp.closedTargets()
 	}

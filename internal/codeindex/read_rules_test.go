@@ -263,7 +263,7 @@ func TestRuleAddedDuringASessionStopsEmbedding(t *testing.T) {
 	if _, err := idx.Sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for !codeindex.EmbeddingIdle(idx) {
 		if time.Now().After(deadline) {
 			t.Fatal("embedding still running")

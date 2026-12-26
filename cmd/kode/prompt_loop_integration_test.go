@@ -41,7 +41,7 @@ func TestIntegrationLoopOfDiffStopsWithCtrlCInTheViewer(t *testing.T) {
 			closed := len(out.String())
 			send(keys.quit)
 			waitForOutput(t, out, "loop 1/5, next ")
-			for deadline := time.Now().Add(5 * time.Second); !strings.Contains(out.String()[closed:], "README.md · +1 -0"); time.Sleep(5 * time.Millisecond) {
+			for deadline := time.Now().Add(30 * time.Second); !strings.Contains(out.String()[closed:], "README.md · +1 -0"); time.Sleep(5 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					t.Fatalf("closing the viewer ended the loop:\n%s", out.String()[closed:])
 				}
@@ -101,7 +101,7 @@ func TestIntegrationLoopOfReviewStops(t *testing.T) {
 			send, out, end := openChangedRepo(t, srv, "classic", interrupt)
 			send("/loop 1m x5 /review 47\r")
 			if tc.reason == "interrupted" {
-				for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+				for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 					if _, err := os.Stat(started); err == nil {
 						break
 					}

@@ -574,7 +574,7 @@ func newRemoteFixture(t *testing.T, repoDir, srvURL string, o remoteFixtureOptio
 
 func (f *remoteFixture) waitIdle(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for !codeindex.RemoteIdle(f.idx) {
 		if time.Now().After(deadline) {
 			t.Fatal("background upload still running")

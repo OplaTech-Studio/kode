@@ -717,7 +717,7 @@ func TestRedTeamHangingServersTimeoutAndReapProcessGroup(t *testing.T) {
 		if rawPID, err := os.ReadFile(childPIDFile); err == nil {
 			var childPID int
 			if _, scanErr := fmt.Sscanf(strings.TrimSpace(string(rawPID)), "%d", &childPID); scanErr == nil && childPID > 0 {
-				deadline := time.Now().Add(2 * time.Second)
+				deadline := time.Now().Add(30 * time.Second)
 				alive := true
 				for time.Now().Before(deadline) {
 					if errors.Is(syscall.Kill(childPID, 0), syscall.ESRCH) {

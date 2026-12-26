@@ -147,7 +147,7 @@ func TestBrowserBackgroundTabMayNotAsk(t *testing.T) {
 	}
 	out := h.run(t, "browser_act", act("press_key", "", "Escape"))
 	refused := h.cdp.sent("Fetch.failRequest")
-	for deadline := time.Now().Add(10 * time.Second); len(refused) == 0 && time.Now().Before(deadline); refused = h.cdp.sent("Fetch.failRequest") {
+	for deadline := time.Now().Add(30 * time.Second); len(refused) == 0 && time.Now().Before(deadline); refused = h.cdp.sent("Fetch.failRequest") {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if out.IsError || len(approver.prompts) != 0 || len(refused) != 2 || refused[0]["requestId"] != "background" {

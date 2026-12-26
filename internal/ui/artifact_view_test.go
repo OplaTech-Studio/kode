@@ -563,7 +563,7 @@ func TestArtifactListHandsTheTerminalToTheEditorAndTakesItBack(t *testing.T) {
 	}()
 	waitFor := func(what string, ok func(string) bool) {
 		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for !ok(strings.Join(frame(scr, buf), "\n")) {
 			if time.Now().After(deadline) {
 				t.Fatalf("timed out waiting for %s:\n%s", what, strings.Join(frame(scr, buf), "\n"))

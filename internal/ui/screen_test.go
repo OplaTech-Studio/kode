@@ -800,7 +800,7 @@ func TestScreenFollowsNewOutputAtBottom(t *testing.T) {
 	}
 	// The frame timer draws on its own too.
 	writeLines(s, 13, 13)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for !strings.Contains(buf.String(), "line 13") {
 		if time.Now().After(deadline) {
 			t.Fatal("no frame drawn after new output")

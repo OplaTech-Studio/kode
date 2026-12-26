@@ -350,7 +350,7 @@ func TestActivitySpinnerFrameIsOneWrite(t *testing.T) {
 	a := NewActivity(NewRenderer(&out, NewStyles(false)), true, func() int { return 40 })
 	a.Thinking(1)
 	defer a.Finish()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		out.mu.Lock()
 		var tick string

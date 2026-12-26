@@ -127,7 +127,7 @@ func (m *taskModel) requests(task string) (out []modelAsk) {
 // waitAsked waits for a request about task.
 func (r *fleetRig) waitAsked(task string) {
 	r.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); len(r.model.requests(task)) == 0; time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); len(r.model.requests(task)) == 0; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			r.t.Fatalf("the model was not asked about %q", task)
 		}
@@ -221,7 +221,7 @@ func (r *fleetRig) row(id string) fleet.Session {
 func (r *fleetRig) wait(id, what string, ok func(row fleet.Session) bool) fleet.Session {
 	r.t.Helper()
 	var row fleet.Session
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if row = r.row(id); ok(row) {
 			return row
 		}

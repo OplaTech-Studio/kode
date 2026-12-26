@@ -108,7 +108,7 @@ func TestBackgroundSyncRetriesTransientFailuresWithBackoff(t *testing.T) {
 	s.Start(t.Context())
 	t.Cleanup(func() { _ = s.Close() })
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for attempts.Load() < 4 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

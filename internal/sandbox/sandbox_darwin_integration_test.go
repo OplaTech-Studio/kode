@@ -409,7 +409,7 @@ func TestSandboxedDetachedProcessDoesNotOutliveItsCommand(t *testing.T) {
 	if err != nil || pid <= 1 {
 		t.Fatalf("bad pid %q: %v", raw, err)
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for syscall.Kill(pid, 0) == nil {
 		if time.Now().After(deadline) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)

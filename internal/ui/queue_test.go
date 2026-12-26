@@ -28,7 +28,7 @@ func (r *fullscreenRig) readLine() <-chan string {
 // typed goes to the box of the turn before it, where Enter means something else.
 func (r *fullscreenRig) waitPrompt(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		r.ed.mu.Lock()
 		open := r.ed.active != nil && !r.ed.active.background

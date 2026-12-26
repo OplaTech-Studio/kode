@@ -46,11 +46,11 @@ var agentEditCases = []agentEditCase{
 	{
 		name: "editor wrote values the cap and the mode forbid",
 		edit: func(t *testing.T, path string) (bool, string, error) {
-			writeAgentFile(t, path, agentDoc("mine", "max_steps: 99\nread_only: true\ntools:\n  - bash\n"))
+			writeAgentFile(t, path, agentDoc("mine", "max_steps: 999\nread_only: true\ntools:\n  - bash\n"))
 			return true, "", nil
 		},
 		wantOut: []string{
-			"[warn] max_steps 99 capped to 50",
+			"[warn] max_steps 999 capped to 200",
 			"[warn] ignored disallowed tools in allowlist: bash",
 			"[info] new or edited sub-agents",
 		},

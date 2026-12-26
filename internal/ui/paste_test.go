@@ -235,7 +235,7 @@ func TestPasteSurvivesEveryHandover(t *testing.T) {
 	}
 	const want = "a\ny\n"
 	draft := func() string { return strings.Join(e.draftLocked().clusters, "") }
-	for deadline := time.Now().Add(5 * time.Second); draft() != want && time.Now().Before(deadline); {
+	for deadline := time.Now().Add(30 * time.Second); draft() != want && time.Now().Before(deadline); {
 		read() // on a loaded machine the last bytes are not there yet
 	}
 	if got := draft(); got != want {

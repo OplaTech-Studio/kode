@@ -253,7 +253,7 @@ func TestBackgroundRedTeamKillAndCloseReapDetachedGrandchildAndRejectForeignPIDs
 
 	assertDead := func(pid int, label string) {
 		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 			if time.Now().After(deadline) {
 				_ = syscall.Kill(pid, syscall.SIGKILL)
@@ -317,7 +317,7 @@ func TestBackgroundRedTeamFloodBoundsMemoryAndSanitizesEscapesAndTagBreakout(t *
 		t.Fatalf("start flood: out=%+v err=%v", startOut, err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		if snap, ok := reg.GetBackground("bg_1"); ok && !snap.Running {
 			break

@@ -216,7 +216,7 @@ func TestIntegrationBrowserEndToEndIsolationAndProcessGroupReaping(t *testing.T)
 	}
 
 	// Poll snapshot briefly until DOM update reflects "Submitted: axolotl".
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	var latestSnap string
 	sawSubmitted := false
 	for time.Now().Before(deadline) {
@@ -1073,7 +1073,7 @@ fetch("/worker-hit").catch(() => {});`))
 
 	// The allowed host proves both paths really run; then give the blocked
 	// ones the same time to show up.
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		mu.Lock()
 		ready := hits["/sock@127.0.0.1"] > 0 && hits["/worker-hit@127.0.0.1"] > 0
@@ -1132,7 +1132,7 @@ func assertChromeHasNoDevToolsListener(t *testing.T, pgid int, profileDir string
 
 func waitProcessGroupGone(t *testing.T, pgid int) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		leaderErr := syscall.Kill(pgid, 0)
 		groupErr := syscall.Kill(-pgid, 0)

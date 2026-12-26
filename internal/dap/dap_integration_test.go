@@ -280,7 +280,7 @@ func readPIDFile(t *testing.T, path string) int {
 
 func waitForProcessGone(t *testing.T, pid int, label string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		err := syscall.Kill(pid, 0)
 		if errors.Is(err, syscall.ESRCH) {

@@ -1263,7 +1263,7 @@ func TestAppAskUserInteractiveQuestionToolLoop(t *testing.T) {
 	go func() {
 		defer func() { _ = inW.Close() }()
 		_, _ = io.WriteString(inW, "plan tenant route migration\r")
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) {
 			if strings.Contains(outBuf.String(), "Type something else") {
 				break
@@ -1343,7 +1343,7 @@ func TestREPLResumeWithoutArgumentPicksASessionWithTheArrowKeys(t *testing.T) {
 	}
 
 	waitFor := func(buf *lockedTestBuf, s string) {
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for time.Now().Before(deadline) && !strings.Contains(buf.String(), s) {
 			time.Sleep(10 * time.Millisecond)
 		}

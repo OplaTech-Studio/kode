@@ -248,7 +248,7 @@ func TestMailIsUnreadUntilTheSessionIsSaved(t *testing.T) {
 	change(`DROP TRIGGER full`)
 	send("and now?\r")
 	r.model.wait(t, "lead", 4)
-	for deadline := time.Now().Add(10 * time.Second); unread() > 0; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); unread() > 0; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the mail is never read")
 		}

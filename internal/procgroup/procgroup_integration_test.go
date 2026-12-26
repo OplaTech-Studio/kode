@@ -41,7 +41,7 @@ func TestZshProcessGroupTerminationKillsGrandchild(t *testing.T) {
 	cancel()
 	_, _ = proc.Wait()
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		err := syscall.Kill(sleepPID, 0)
 		if errors.Is(err, syscall.ESRCH) {

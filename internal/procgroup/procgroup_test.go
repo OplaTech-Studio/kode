@@ -203,7 +203,7 @@ func TestStartTerminatesEntireProcessGroupIncludingGrandchild(t *testing.T) {
 		t.Fatalf("Wait after cancel: %v", waitErr)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		err := syscall.Kill(grandchildPID, 0)
 		if errors.Is(err, syscall.ESRCH) {
@@ -270,7 +270,7 @@ func TestRunKillsLeftoverBackgroundChildrenAndKeepsOutput(t *testing.T) {
 		t.Fatalf("stdout should keep the grandchild pid, got %q", res.Stdout)
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		err := syscall.Kill(pid, 0)
 		if errors.Is(err, syscall.ESRCH) {

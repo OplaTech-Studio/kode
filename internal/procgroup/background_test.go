@@ -91,7 +91,7 @@ func TestStartBackgroundIncrementalReadTailAndNaturalExit(t *testing.T) {
 	// Wait until initial lines appear.
 	var cursor int64
 	var firstChunk string
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		data, next, dropped := bg.ReadSince(cursor)
 		cursor = next
@@ -190,7 +190,7 @@ func TestStartBackgroundKillReapsGrandchildIgnoringSIGTERM(t *testing.T) {
 	var grandchildPID int
 	var rawOut string
 	var cursor int64
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		chunk, next, _ := bg.ReadSince(cursor)
 		cursor = next

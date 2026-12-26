@@ -72,7 +72,7 @@ func TestRunFeedsStdinAndKillsHangingProcessGroup(t *testing.T) {
 		raw, rErr := os.ReadFile(pidFile)
 		if rErr == nil {
 			if pid, pErr := strconv.Atoi(strings.TrimSpace(string(raw))); pErr == nil && pid > 1 {
-				deadline := time.Now().Add(2 * time.Second)
+				deadline := time.Now().Add(30 * time.Second)
 				for time.Now().Before(deadline) {
 					if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 						return

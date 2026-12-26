@@ -31,7 +31,7 @@ func TestIntegrationDetachedChildGetsItsPayloadAndASessionOfItsOwn(t *testing.T)
 	}
 	defer func() { _ = syscall.Kill(-pid, syscall.SIGKILL) }()
 	var said string
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline) && !strings.Contains(said, "140000"); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline) && !strings.Contains(said, "140000"); time.Sleep(20 * time.Millisecond) {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)

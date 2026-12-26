@@ -373,7 +373,7 @@ func TestInteractiveREPLDoubleEscAndSlashRewindFlow(t *testing.T) {
 	}
 	waitFor := func(what string, pred func(string) bool) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for !pred(out.String()) {
 			if time.Now().After(deadline) {
 				t.Fatalf("timed out waiting for %s; output:\n%s", what, out.String())

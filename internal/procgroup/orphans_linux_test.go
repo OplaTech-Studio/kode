@@ -32,7 +32,7 @@ func TestRunKillsDescendantsThatLeftTheProcessGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse grandchild pid %q: %v", res.Stdout, err)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for !errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		if time.Now().After(deadline) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)

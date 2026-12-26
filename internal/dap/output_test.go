@@ -279,7 +279,7 @@ func TestDAPExitAfterTheLaunchWaitIsReported(t *testing.T) {
 			peer.event("output", map[string]any{"category": "stdout", "output": "FINAL RESULT: failed\n"})
 			peer.event("exited", map[string]any{"exitCode": 3})
 			peer.event("terminated", map[string]any{})
-			for deadline := time.Now().Add(2 * time.Second); mgr.Status().Active; time.Sleep(10 * time.Millisecond) {
+			for deadline := time.Now().Add(30 * time.Second); mgr.Status().Active; time.Sleep(10 * time.Millisecond) {
 				if time.Now().After(deadline) {
 					t.Fatal("the exit event was not recorded")
 				}

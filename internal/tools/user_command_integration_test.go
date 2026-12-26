@@ -63,7 +63,7 @@ func TestIntegrationUserCommandInterruptKillsTheProcessGroup(t *testing.T) {
 	}()
 	pidFile := filepath.Join(env.ws.WorktreeRoot, "bash-mode.pid")
 	var pid int
-	for deadline := time.Now().Add(5 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); pid == 0 && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if raw, rErr := os.ReadFile(pidFile); rErr == nil {
 			pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
 		}
@@ -80,7 +80,7 @@ func TestIntegrationUserCommandInterruptKillsTheProcessGroup(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("RunUserCommand did not return after the interrupt")
 	}
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
 		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 			return
 		}

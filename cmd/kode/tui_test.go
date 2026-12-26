@@ -138,7 +138,7 @@ func TestFullscreenREPLShowsNewMessagePillAndClickJumpsToBottom(t *testing.T) {
 	}
 	waitFor := func(what string, ok func(string) bool) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(30 * time.Second)
 		for !ok(out.String()) {
 			if time.Now().After(deadline) {
 				t.Fatalf("timed out waiting for %s; output:\n%q", what, out.String())

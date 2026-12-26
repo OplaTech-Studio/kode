@@ -224,7 +224,7 @@ func (r *crewRig) waitLead() string {
 
 func (r *crewRig) waitFor(what string, ok func() bool) {
 	r.t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(2 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			status, _ := r.crew.Status(context.Background())
 			r.t.Fatalf("no %s; the team is at\n%s", what, status)

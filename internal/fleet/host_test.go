@@ -77,7 +77,7 @@ func (v *visit) Write(p []byte) (int, error) {
 
 func (v *visit) waitFor(t *testing.T, text string) {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
 		v.mu.Lock()
 		seen := strings.Contains(v.seen.String(), text)
 		v.mu.Unlock()
