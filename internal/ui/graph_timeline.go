@@ -24,6 +24,111 @@ const (
 	tlCursor = '●'
 )
 
+// timelineBar is a timeline row under construction: the track, one glyph and
+// one style per column, over the range it covers.
+type timelineBar struct {
+	from, to time.Time
+	span     time.Duration
+	track    []rune
+	styles   []graphStyle
+}
+
+// newTimelineBar is a bar of tw columns, starting as bare line.
+func newTimelineBar(from, to time.Time, span time.Duration, tw int) timelineBar {
+	b := timelineBar{from: from, to: to, span: span}
+	b.track = make([]rune, tw)
+	b.styles = make([]graphStyle, tw)
+	for i := range b.track {
+		b.track[i], b.styles[i] = tlTrack, gsEdgeMid
+	}
+	return b
+}
+
+// column is the track column of an instant; ok is false outside the range.
+func (b *timelineBar) column(t time.Time) (int, bool) {
+	if t.Before(b.from) || t.After(b.to) {
+		return 0, false
+	}
+	if b.span <= 0 || len(b.track) == 1 {
+		return 0, true
+	}
+	return int((float64(t.Sub(b.from))/float64(b.span))*float64(len(b.track)-1) + 0.5), true
+}
+
+// markTicks puts a tick at every round date inside the range, leaving the two
+// edge columns to the range ends.
+func (b *timelineBar) markTicks() {
+	tw := len(b.track)
+	timelineTicks(b.from, b.to, tw, func(t time.Time) {
+		if p, ok := b.column(t); ok && p > 0 && p < tw-1 {
+			b.track[p] = tlTick
+		}
+	})
+	if tw >= 2 {
+		b.track[0], b.track[tw-1] = tlLeft, tlRight
+	}
+}
+
+// markFacts puts a marker at every fact's instant, over the ticks.
+func (b *timelineBar) markFacts(marks []TimelineMark) {
+	for _, m := range marks {
+		p, ok := b.column(m.At)
+		if !ok {
+			continue
+		}
+		b.track[p], b.styles[p] = factMark(b.track[p], m.End)
+	}
+}
+
+// factMark is the glyph and style of a fact starting or ending on a column
+// that already shows on: the two together become one diamond.
+func factMark(on rune, end bool) (rune, graphStyle) {
+	if (on == tlStart && end) || (on == tlEnd && !end) || on == tlBoth {
+		return tlBoth, gsEdgeMid
+	}
+	if end {
+		return tlEnd, gsTimeEnd
+	}
+	return tlStart, gsTimeStart
+}
+
+// markCursor puts the cursor over whatever its column shows.
+func (b *timelineBar) markCursor(cursor time.Time) {
+	if p, ok := b.column(cursor); ok {
+		b.track[p], b.styles[p] = tlCursor, gsFocus
+	}
+}
+
+// render draws the text left of the track, the track with a colour change
+// only where the style changes, the text right of it, and the cursor's date.
+func (b *timelineBar) render(st Styles, left, right, at string) string {
+	var out []byte
+	out = append(out, left...)
+	cur := gsNone
+	for i, g := range b.track {
+		s := b.styles[i]
+		if st.NoColor() {
+			s = gsNone
+		}
+		if s != cur {
+			if cur != gsNone {
+				out = append(out, sgrReset...)
+			}
+			out = append(out, graphSGR[s]...)
+			cur = s
+		}
+		out = utf8.AppendRune(out, g)
+	}
+	if cur != gsNone {
+		out = append(out, sgrReset...)
+	}
+	out = append(out, right...)
+	if at != "" {
+		out = append(out, st.Bold(at)...)
+	}
+	return string(out)
+}
+
 // RenderTimeline draws one row exactly width columns wide: the start date,
 // a track from `from` to `to` with ticks at round dates, markers where facts
 // start (▴) and end (▾), the cursor (●) at the selected instant, the end
@@ -43,70 +148,11 @@ func RenderTimeline(st Styles, width int, from, to, cursor time.Time, marks []Ti
 	if tw < 8 {
 		left, right, tw = "", "", width
 	}
-	track := make([]rune, tw)
-	styles := make([]graphStyle, tw)
-	for i := range track {
-		track[i], styles[i] = tlTrack, gsEdgeMid
-	}
-	pos := func(t time.Time) (int, bool) {
-		if t.Before(from) || t.After(to) {
-			return 0, false
-		}
-		if span <= 0 || tw == 1 {
-			return 0, true
-		}
-		return int((float64(t.Sub(from))/float64(span))*float64(tw-1) + 0.5), true
-	}
-	timelineTicks(from, to, tw, func(t time.Time) {
-		if p, ok := pos(t); ok && p > 0 && p < tw-1 {
-			track[p] = tlTick
-		}
-	})
-	if tw >= 2 {
-		track[0], track[tw-1] = tlLeft, tlRight
-	}
-	for _, m := range marks {
-		p, ok := pos(m.At)
-		if !ok {
-			continue
-		}
-		g, s := tlStart, gsTimeStart
-		if m.End {
-			g, s = tlEnd, gsTimeEnd
-		}
-		if (track[p] == tlStart && m.End) || (track[p] == tlEnd && !m.End) || track[p] == tlBoth {
-			g, s = tlBoth, gsEdgeMid
-		}
-		track[p], styles[p] = g, s
-	}
-	if p, ok := pos(cursor); ok {
-		track[p], styles[p] = tlCursor, gsFocus
-	}
-	var b []byte
-	b = append(b, left...)
-	cur := gsNone
-	for i, g := range track {
-		s := styles[i]
-		if st.NoColor() {
-			s = gsNone
-		}
-		if s != cur {
-			if cur != gsNone {
-				b = append(b, sgrReset...)
-			}
-			b = append(b, graphSGR[s]...)
-			cur = s
-		}
-		b = utf8.AppendRune(b, g)
-	}
-	if cur != gsNone {
-		b = append(b, sgrReset...)
-	}
-	b = append(b, right...)
-	if at != "" {
-		b = append(b, st.Bold(at)...)
-	}
-	return string(b)
+	bar := newTimelineBar(from, to, span, tw)
+	bar.markTicks()
+	bar.markFacts(marks)
+	bar.markCursor(cursor)
+	return bar.render(st, left, right, at)
 }
 
 // timelineEdge formats a range end as compactly as the span allows.

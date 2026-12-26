@@ -5,66 +5,117 @@ import (
 	"unicode/utf8"
 )
 
+// codeLineScanner walks one line of code, carrying the language and the
+// offset reached so far.
+type codeLineScanner struct {
+	lang string
+	line string
+	kw   map[string]bool
+	i    int
+}
+
 // highlightCodeLine performs lightweight keyword/string/comment/number highlighting
 // for common languages without external syntax libraries.
 func highlightCodeLine(lang, line string) []styledSpan {
-	kw := keywordsForLang(lang)
-
+	sc := codeLineScanner{lang: lang, line: line, kw: keywordsForLang(lang)}
 	var b spanBuilder
-	i := 0
-	for i < len(line) {
-		if commentStarts(lang, line, i) {
-			b.add(line[i:], spanDim)
-			break
-		}
-		if line[i] == '"' || line[i] == '\'' || line[i] == '`' {
-			q := line[i]
-			j := i + 1
-			for j < len(line) {
-				if line[j] == '\\' && q != '`' && j+1 < len(line) {
-					j += 2
-					continue
-				}
-				if line[j] == q {
-					j++
-					break
-				}
-				j++
-			}
-			j = min(j, len(line))
-			b.add(line[i:j], spanString)
-			i = j
-			continue
-		}
-		if isIdentStart(line[i]) {
-			j := i + 1
-			for j < len(line) && isIdentPart(line[j]) {
-				j++
-			}
-			word := line[i:j]
-			if kw[word] {
-				b.add(word, spanKeyword)
-			} else {
-				b.add(word, spanPlain)
-			}
-			i = j
-			continue
-		}
-		if line[i] >= '0' && line[i] <= '9' && (i == 0 || !isIdentPart(line[i-1])) {
-			j := i + 1
-			for j < len(line) && ((line[j] >= '0' && line[j] <= '9') || line[j] == '.' || line[j] == '_' || line[j] == 'x' || line[j] == 'X' || (line[j] >= 'a' && line[j] <= 'f') || (line[j] >= 'A' && line[j] <= 'F')) {
-				j++
-			}
-			b.add(line[i:j], spanNumber)
-			i = j
-			continue
-		}
-		_, w := utf8.DecodeRuneInString(line[i:])
-		b.add(line[i:i+w], spanPlain)
-		i += w
+	for sc.i < len(sc.line) {
+		sc.addNext(&b)
 	}
 	return b.spans()
 }
+
+// addNext adds the span of the token at the scanner's offset and moves past it.
+func (sc *codeLineScanner) addNext(b *spanBuilder) {
+	c := sc.line[sc.i]
+	switch {
+	case commentStarts(sc.lang, sc.line, sc.i):
+		b.add(sc.line[sc.i:], spanDim)
+		sc.i = len(sc.line)
+	case c == '"' || c == '\'' || c == '`':
+		sc.addQuoted(b)
+	case isIdentStart(c):
+		sc.addWord(b)
+	case sc.numberStarts():
+		sc.addNumber(b)
+	default:
+		sc.addRune(b)
+	}
+}
+
+// addQuoted adds the string or rune literal at the offset, closed by its own
+// quote when the line has one.
+func (sc *codeLineScanner) addQuoted(b *spanBuilder) {
+	j := sc.closingQuote(sc.line[sc.i])
+	b.add(sc.line[sc.i:j], spanString)
+	sc.i = j
+}
+
+// closingQuote is the offset just past the literal opened by q at the
+// scanner's offset. A backslash escapes the next byte except in a raw backtick
+// literal, and an unterminated literal ends with the line.
+func (sc *codeLineScanner) closingQuote(q byte) int {
+	j := sc.i + 1
+	for j < len(sc.line) {
+		if sc.line[j] == '\\' && q != '`' && j+1 < len(sc.line) {
+			j += 2
+			continue
+		}
+		if sc.line[j] == q {
+			return j + 1
+		}
+		j++
+	}
+	return min(j, len(sc.line))
+}
+
+// addWord adds the word at the offset, as a keyword when the language has it.
+func (sc *codeLineScanner) addWord(b *spanBuilder) {
+	j := sc.i + 1
+	for j < len(sc.line) && isIdentPart(sc.line[j]) {
+		j++
+	}
+	word := sc.line[sc.i:j]
+	st := spanPlain
+	if sc.kw[word] {
+		st = spanKeyword
+	}
+	b.add(word, st)
+	sc.i = j
+}
+
+// numberStarts reports a digit at the offset that no word precedes.
+func (sc *codeLineScanner) numberStarts() bool {
+	c := sc.line[sc.i]
+	if c < '0' || c > '9' {
+		return false
+	}
+	return sc.i == 0 || !isIdentPart(sc.line[sc.i-1])
+}
+
+// addNumber adds the number literal at the offset.
+func (sc *codeLineScanner) addNumber(b *spanBuilder) {
+	j := sc.i + 1
+	for j < len(sc.line) && isNumberPart(sc.line[j]) {
+		j++
+	}
+	b.add(sc.line[sc.i:j], spanNumber)
+	sc.i = j
+}
+
+// addRune adds the rune at the offset, whole.
+func (sc *codeLineScanner) addRune(b *spanBuilder) {
+	_, w := utf8.DecodeRuneInString(sc.line[sc.i:])
+	b.add(sc.line[sc.i:sc.i+w], spanPlain)
+	sc.i += w
+}
+
+// isNumberPart reports a byte a decimal or hex number literal goes on with.
+func isNumberPart(b byte) bool {
+	return (b >= '0' && b <= '9') || b == '.' || b == '_' || b == 'x' || b == 'X' ||
+		(b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
 func isIdentStart(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
 }
