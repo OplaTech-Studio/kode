@@ -95,6 +95,9 @@ var (
 	// goTestRe matches what "--- PASS:" of go test names. A digit right after
 	// "Test" would fit a password better.
 	goTestRe = lazily(`^(?:Test|Benchmark|Fuzz|Example)[A-Z_]`)
+	// listedRe matches two more things after the first of a list, each in words, as
+	// in "the tests pass: nesting, alias bombs, wide maps".
+	listedRe = lazily(`^(?:,[ \t]+[a-z][a-z-]*(?:[ \t]+[a-z-]+)*){2,}[ \t]*(?:[,.;"'\n]|$)`)
 	// pluralNameRe matches the name of a kind of secret, as in "secrets:".
 	pluralNameRe = lazily(`(?i)(?:secrets|credentials|passwords|tokens|keys)["']?[ \t]*:`)
 )
@@ -178,7 +181,7 @@ func redactStatedValue(match string) string {
 }
 
 // saysAbout reports that value, after "name:", describes the secret, is a test
-// that passed, or is the first word of a sentence, as in "db password: read from Vault" and, after a
+// that passed or the first of a list of what passes, or is the first word of a sentence, as in "db password: read from Vault" and, after a
 // plural name, "secrets: Vault, never in env files".
 // ponytail: a password that is one plain word with words after it reads as
 // prose too; only a dictionary could tell them apart.
@@ -194,7 +197,8 @@ func saysAbout(name, value, rest string) bool {
 	if next != rest && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '`') {
 		return true
 	}
-	return strings.HasPrefix(rest, ",") && pluralNameRe.get().MatchString(name)
+	return strings.HasPrefix(rest, ",") && pluralNameRe.get().MatchString(name) ||
+		strings.TrimSpace(name) == "pass:" && listedRe.get().MatchString(rest)
 }
 
 // mappingKey starts a line that gives a YAML or JSON key; "case x.Token:" and

@@ -94,6 +94,7 @@ var secretsInProse = []string{
 	`{"password": "ZEBRA-pass"}`,
 	`client_secret: 'ZEBRA-pass'`,
 	"postgres://app:ZEBRA-pass@db.internal/main",
+	"user: bob, pass: ZEBRA, host: db, port: 1", "{user: bob, pass: ZEBRA, host: db}", "pass: ZEBRA, please rotate it",
 }
 
 func TestScrubCodeRedactsEveryWayASecretIsAssigned(t *testing.T) {
@@ -129,6 +130,7 @@ func TestScrubKeepsTextThatOnlySoundsSecret(t *testing.T) {
 	for _, in := range []string{
 		"password: [Validators.required, Validators.minLength(8)]", "password: {type: String, required: true, minlength: 8}",
 		"api_key: [optional, string]", "note: |\n  the password is in Vault\n  ask ops",
+		"All safety tests still pass: nesting, alias bomb, alias cycle and bounded memory.", "checks that pass: lint, vet, unit tests",
 		"auth: JWT in cookies", "primary key: tenant_id", "bypass: true", "monkey: banana",
 		"clone ssh://git@github.com/a/b", "see http://localhost:8080/x",
 	} {

@@ -91,7 +91,8 @@ func TestTheUserIsAskedAboutASpecificationThatCanRun(t *testing.T) {
 	var err error
 	for text, problem := range map[string]string{
 		"# a plan": "must start with YAML",
-		strings.Replace(smallSpec, "test -s cart.txt", "check --token=ZEBRA-fake1", 1): "holds what looks like a password",
+		strings.Replace(smallSpec, "test -s cart.txt", "check --token=ZEBRA-fake1", 1):      "holds what looks like a password",
+		strings.Replace(smallSpec, "The cart is there", "It takes password=ZEBRA-fake1", 1): "the text of requirement R1 holds what looks like a password",
 	} {
 		dec, ok, err = tw.reviewSpec("Teamwork shop", text, ask(artifact.OutcomeApproved))
 		if !ok || err != nil || dec.Outcome != artifact.OutcomeChangesRequested || !strings.Contains(dec.Reason, problem) || len(asked) > 0 {

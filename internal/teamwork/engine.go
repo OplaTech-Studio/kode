@@ -133,6 +133,9 @@ func (e *Engine) Vet(text string) (Spec, error) {
 		if e.opts.Scrub(r.Command) != r.Command {
 			return Spec{}, Problems{fmt.Sprintf("the command of requirement %s holds what looks like a password, key or token: read it from the environment instead", r.ID)}
 		}
+		if said := r.Text + "\n" + r.Check; e.opts.Scrub(said) != said {
+			return Spec{}, Problems{fmt.Sprintf("the text of requirement %s holds what looks like a password, key or token: leave it out and say where it is kept, or say it in other words", r.ID)}
+		}
 	}
 	clean, err := ParseSpec(e.opts.Scrub(text))
 	if err != nil || !slices.Equal(clean.Requirements, spec.Requirements) {
