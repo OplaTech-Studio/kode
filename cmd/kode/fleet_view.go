@@ -34,7 +34,8 @@ type fleetView struct {
 	under    string // shows only the sessions of this directory
 	prompter *ui.Prompter
 	term     *attacher
-	agreed   bool // to auto mode
+	prompt   string // what is being sent
+	agreed   string // the prompt that may start in auto mode when it is sent again
 }
 
 // view shows the agent view until the user leaves it, with the sessions under a
@@ -102,10 +103,10 @@ func (s *supervisor) view(ctx context.Context, opts cliOptions, under string, ba
 // confirmByEnter has the user send a line a second time to agree to what it
 // starts, as a dialog would hide the list.
 func (v *fleetView) confirmByEnter(context.Context, string, string, ...string) (bool, error) {
-	if v.agreed {
+	if v.agreed != "" && v.agreed == v.prompt {
 		return true, nil
 	}
-	v.agreed = true
+	v.agreed = v.prompt // another one is not agreed to
 	return false, errConfirmAuto
 }
 
@@ -240,11 +241,12 @@ func (v *fleetView) next() string {
 }
 
 func (v *fleetView) dispatch(ctx context.Context, prompt string, images []llm.Image) (id, notice string, err error) {
+	v.prompt = prompt
 	row, err := v.start(ctx, dispatch{opts: v.opts, limits: v.limits, prompt: prompt, images: images})
 	if err != nil {
 		return "", "", err
 	}
-	v.agreed = false
+	v.agreed = ""
 	notice = "started " + row.Name + " in a worktree of its own"
 	if row.CWD != "" {
 		notice = "started " + row.Name + " in the directory itself: without a worktree its edits and yours can collide"
@@ -327,6 +329,7 @@ var viewCommands = []ui.SlashItem{
 
 func (v *fleetView) command(ctx context.Context, line string) (notice string, handled, quit bool, err error) {
 	name, args, _ := slash.ParseSlash(line)
+	v.prompt = line
 	switch name {
 	case "exit", "quit":
 		return "", true, true, nil
@@ -339,8 +342,11 @@ func (v *fleetView) command(ctx context.Context, line string) (notice string, ha
 		v.opts.EffortOverride = args
 		notice = "new sessions use effort " + args
 	case "mode":
-		if err = checkMode(args); err == nil && args != "" {
-			v.opts.PermissionMode, v.agreed = args, false
+		if args == "" {
+			return "", true, false, errors.New("usage: /mode <default|acceptEdits|auto|plan>")
+		}
+		if err = checkMode(args); err == nil {
+			v.opts.PermissionMode, v.agreed = args, ""
 			notice = "new sessions start in " + args + " mode"
 		}
 	case "limits":
@@ -353,7 +359,9 @@ func (v *fleetView) command(ctx context.Context, line string) (notice string, ha
 		v.limits = toFleetLimits(l)
 		notice = "limits of new sessions: " + limitsText(v.limits)
 	case "resume":
-		notice, err = v.bringBack(ctx)
+		if notice, err = v.bringBack(ctx); err == nil {
+			v.agreed = ""
+		}
 	default:
 		return "", false, false, nil
 	}
