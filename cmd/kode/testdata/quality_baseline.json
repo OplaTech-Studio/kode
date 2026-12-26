@@ -383,13 +383,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/codeindex:Indexer.Sync",
-      "value": 44,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/codeindex:Indexer.embedPending",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -448,13 +441,6 @@
       "rule": "cognitive",
       "key": "internal/codeindex:extractSQLStatements",
       "value": 57,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/codeindex:readOutlineTool.outlineDirectory",
-      "value": 37,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -761,13 +747,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:HTMLToMarkdown",
-      "value": 231,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/tools:Registry.Execute",
       "value": 33,
       "reason": "existing debt when the quality gates were added",
@@ -868,13 +847,6 @@
       "rule": "cognitive",
       "key": "internal/tools:hookExecutor.runEventWithMutableInput",
       "value": 60,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/tools:parseTagAttributes",
-      "value": 58,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1188,13 +1160,6 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/tools:HTMLToMarkdown",
-      "value": 110,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/tools:TestEditFileWriteSafetyConcurrentUniqueMatchAndReformatSync",
       "value": 38,
       "reason": "existing debt when the quality gates were added",
@@ -1225,13 +1190,6 @@
       "rule": "cyclomatic",
       "key": "internal/tools:hookExecutor.runEventWithMutableInput",
       "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/tools:parseTagAttributes",
-      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1524,13 +1482,6 @@
     },
     {
       "rule": "func-lines",
-      "key": "internal/tools:HTMLToMarkdown",
-      "value": 380,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
       "key": "internal/tools:TestEditFileWriteSafetyConcurrentUniqueMatchAndReformatSync",
       "value": 202,
       "reason": "existing debt when the quality gates were added",
@@ -1784,13 +1735,6 @@
       "key": "internal/agent:pathChecker.literalDir",
       "value": 1,
       "reason": "not a containment decision: it splits the text of a glob into the directory the command is in, whose name may hold wildcard characters, and the pattern after it",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "path-prefix-by-string",
-      "key": "internal/codeindex:readOutlineTool.outlineDirectory",
-      "value": 1,
-      "reason": "not a containment decision: it picks, from the files the walk of the worktree returned, those under the requested directory",
       "review_by": "2027-03-31"
     },
     {
