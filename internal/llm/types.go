@@ -195,7 +195,8 @@ type BalanceReader interface {
 }
 
 // RetryNoticeFunc observes retryable upstream failures right before backoff sleep.
-// Both numbers are 0 while a provider that is out of reach is waited for.
+// Both numbers are 0 while a provider that is out of reach, or a quota, is waited
+// for.
 type RetryNoticeFunc func(attempt, maxAttempts int, delay time.Duration, err error)
 
 type retryNoticeKey struct{}
@@ -217,6 +218,20 @@ func RetryNoticeFromContext(ctx context.Context) RetryNoticeFunc {
 	}
 	fn, _ := ctx.Value(retryNoticeKey{}).(RetryNoticeFunc)
 	return fn
+}
+
+type quotaWaitKey struct{}
+
+// WithQuotaWait has a turn wait for a quota that is used up while wait says so:
+// nobody is there who could take another model.
+func WithQuotaWait(ctx context.Context, wait func() bool) context.Context {
+	return context.WithValue(ctx, quotaWaitKey{}, wait)
+}
+
+// WaitsForQuota reports what WithQuotaWait was told.
+func WaitsForQuota(ctx context.Context) bool {
+	wait, ok := ctx.Value(quotaWaitKey{}).(func() bool)
+	return ok && wait()
 }
 
 // UsageEmbedder is implemented by clients that report the token usage of an

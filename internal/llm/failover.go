@@ -112,6 +112,15 @@ func (r *Router) IsTier(spec config.ModelSpec) bool {
 	return r.tierOfLocked(spec) != ""
 }
 
+// HasFallback reports whether another model takes over from spec when its
+// provider refuses, with images one that sees them.
+func (r *Router) HasFallback(spec config.ModelSpec, images bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, found := r.nextFallbackLocked(images)
+	return found && SameModel(r.models.Main, spec)
+}
+
 // unavailable reports whether another model should answer in place of the one
 // that failed with err. A fallback the user never saw working may also have a
 // wrong name or key.
@@ -135,7 +144,8 @@ func unreachable(err error) bool {
 
 func (r *Router) nextFallbackLocked(images bool) (config.ModelSpec, bool) {
 	for _, name := range r.models.Main.Fallbacks {
-		if next, ok := r.models.FindChoice(name); ok && !r.failed[modelKey(next)] && (next.Vision || !images) {
+		next, ok := r.models.FindChoice(name)
+		if ok && !SameModel(next, r.models.Main) && !r.failed[modelKey(next)] && (next.Vision || !images) {
 			return next, true
 		}
 	}

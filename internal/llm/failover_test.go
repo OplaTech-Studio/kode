@@ -72,7 +72,7 @@ func TestFailOverWalksTheListOnce(t *testing.T) {
 	})
 
 	a := mainModel(t, r)
-	if !r.FailOver(a, apiStatus(503), false) {
+	if !r.HasFallback(a, false) || !r.FailOver(a, apiStatus(503), false) {
 		t.Fatal("a has a fallback")
 	}
 	b := mainModel(t, r)
@@ -87,6 +87,9 @@ func TestFailOverWalksTheListOnce(t *testing.T) {
 	}
 	if !r.FailOver(b, apiStatus(429), false) || mainModel(t, r).Model != "c" {
 		t.Errorf("want c, the last fallback; got %s", mainModel(t, r).Model)
+	}
+	if c := mainModel(t, r); r.HasFallback(c, false) || r.HasFallback(a, false) {
+		t.Error("nobody takes over from the last one")
 	}
 	if r.FailOver(mainModel(t, r), apiStatus(429), false) || mainModel(t, r).Model != "a" {
 		t.Errorf("with every model down the next request should start at a, not %s", mainModel(t, r).Model)

@@ -47,7 +47,11 @@ const (
 	fewAttempts = 3
 	// maxOutage is how long a provider that has answered before is waited for: the
 	// network comes back, and a run may last all night.
-	maxOutage          = 2 * time.Hour
+	maxOutage = 2 * time.Hour
+	// maxQuotaWait is how long a used-up quota is waited for when nobody is there,
+	// asking every quotaPause: the windows of plans are often five hours.
+	maxQuotaWait       = 6 * time.Hour
+	quotaPause         = 5 * time.Minute
 	defaultIdleTimeout = 300 * time.Second
 	maxErrorBodyBytes  = 64 * 1024
 	maxEmbeddingBytes  = 32 << 20
@@ -70,6 +74,7 @@ type Endpoint struct {
 	IdleTimeout    time.Duration
 	RetryBaseDelay time.Duration
 	RetryMaxDelay  time.Duration
+	QuotaPause     time.Duration
 
 	answered *atomic.Bool // the provider took a request before
 }
@@ -142,7 +147,8 @@ func (e *Endpoint) Chat(
 		}
 		return err
 	}, append(e.retryOptions(math.MaxInt, chatBaseDelay, chatMaxDelay),
-		httpclient.WithRetryIf(func(err error) bool { return tries.again(reply, err) }),
+		httpclient.WithRetryIf(func(err error) bool { return tries.again(reply, err, llm.WaitsForQuota(ctx)) }),
+		httpclient.WithPause(tries.pause),
 		httpclient.WithOnRetry(func(_, _ int, delay time.Duration, err error) {
 			if notice := llm.RetryNoticeFromContext(ctx); notice != nil {
 				attempt, most := tries.next()
@@ -168,6 +174,7 @@ type patience struct {
 	patient       bool
 	tries, costly int
 	away          time.Time // since when the provider is out of reach
+	quota         time.Time // since when its quota is waited for
 }
 
 func (p *patience) most() int {
@@ -178,7 +185,8 @@ func (p *patience) most() int {
 }
 
 // again reports whether the request that ended with err is worth another try.
-func (p *patience) again(reply *Reply, err error) bool {
+// quotaWait allows it to wait for a used-up quota.
+func (p *patience) again(reply *Reply, err error, quotaWait bool) bool {
 	if reply.begun || !httpclient.IsRetryableError(err) {
 		return false
 	}
@@ -191,6 +199,12 @@ func (p *patience) again(reply *Reply, err error) bool {
 	p.away = time.Time{}
 	p.tries++
 	status, notNow := errors.AsType[*httpclient.StatusError](err)
+	if notNow && quotaWait && p.patient && p.usedUp(status) {
+		if p.quota.IsZero() {
+			p.quota = time.Now()
+		}
+		return time.Since(p.quota) < maxQuotaWait
+	}
 	if !notNow || status.StatusCode == http.StatusBadRequest || reply.received > 0 || reply.Usage != nil {
 		p.costly++
 	}
@@ -205,10 +219,29 @@ func (p *patience) waits(reply *Reply, err error) bool {
 	return p.patient && p.endpoint.answered.Load() && reply.neverReached(err) && !(answered && p.hasFallback)
 }
 
+// usedUp reports whether a refusal is about a quota that comes back, and not
+// about too many requests at once or an account without credit.
+func (p *patience) usedUp(status *httpclient.StatusError) bool {
+	_, soon := httpclient.PauseFor(0, status)
+	return status.StatusCode == http.StatusTooManyRequests && (!soon || p.tries >= p.most()) &&
+		!p.hasFallback && !strings.Contains(status.Body, "insufficient_quota")
+}
+
+// pause is how long to wait before the next try.
+func (p *patience) pause(delay time.Duration, err error) (time.Duration, bool) {
+	asked, ok := httpclient.PauseFor(delay, err)
+	if p.quota.IsZero() {
+		return asked, ok
+	}
+	return max(asked, p.shortest()), asked < maxQuotaWait
+}
+
+func (p *patience) shortest() time.Duration { return cmp.Or(p.endpoint.QuotaPause, quotaPause) }
+
 // next is the number of the coming try and how many there are at most, see
 // llm.RetryNoticeFunc.
 func (p *patience) next() (attempt, most int) {
-	if !p.away.IsZero() {
+	if !p.away.IsZero() || !p.quota.IsZero() {
 		return 0, 0
 	}
 	return p.tries + 1, p.most()

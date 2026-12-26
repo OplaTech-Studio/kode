@@ -1,10 +1,12 @@
 package stream_test
 
 import (
+	"context"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,6 +131,56 @@ func TestWhoIsNotWaitedFor(t *testing.T) {
 			})
 			if _, err := e.Chat(ctx, tc.req, nil, build, readText); err == nil || last != tc.last {
 				t.Errorf("%v after try %v, want an error after try %v", err, last, tc.last)
+			}
+		})
+	}
+}
+
+// A plan has a window, such as five hours. Whoever left kode at work wants it to
+// go on when the next one begins.
+func TestAUsedUpQuotaIsWaitedForWhenNobodyIsThere(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		nobody     bool
+		body       string
+		retryAfter string
+		refusals   int
+		want       string // in the error, "" for an answer
+	}{
+		"the quota comes back":           {nobody: true, refusals: 30},
+		"it says when":                   {nobody: true, retryAfter: "3600", refusals: 1, want: "deadline"},
+		"it comes back only next week":   {nobody: true, retryAfter: "600000", refusals: 1, want: "429"},
+		"a person is there":              {refusals: 30, want: "429"},
+		"the account has no credit left": {nobody: true, body: `{"error":{"code":"insufficient_quota"}}`, refusals: 30, want: "429"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			asked := 0
+			e, build := endpointFor(t, func(w http.ResponseWriter, _ *http.Request) {
+				if asked++; asked > tc.refusals {
+					w.Header().Set("Content-Type", testType)
+					_, _ = io.WriteString(w, "hello")
+					return
+				}
+				if tc.retryAfter != "" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, tc.body)
+			})
+			e.QuotaPause = time.Millisecond
+			ctx, cancel := context.WithTimeout(llm.WithQuotaWait(t.Context(), func() bool { return tc.nobody }), 2*time.Second)
+			defer cancel()
+			resp, err := e.Chat(ctx, llm.ChatRequest{Model: "m", Patient: true}, nil, build, readText)
+			if tc.want == "" {
+				if err != nil || resp.Message.Content != "hello" {
+					t.Errorf("after %d requests: %q, %v", asked, resp.Message.Content, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("after %d requests: %v, want an error with %q", asked, err, tc.want)
 			}
 		})
 	}

@@ -98,6 +98,14 @@ type FailoverRouter interface {
 	FailOver(failed config.ModelSpec, err error, images bool) bool
 }
 
+// hasFallback reports whether router has another model for spec.
+func hasFallback(router any, spec config.ModelSpec, images bool) bool {
+	fr, ok := router.(interface {
+		HasFallback(config.ModelSpec, bool) bool
+	})
+	return ok && fr.HasFallback(spec, images)
+}
+
 // isTier reports whether router has the main model take over from spec.
 func isTier(router any, spec config.ModelSpec) bool {
 	tr, ok := router.(interface{ IsTier(config.ModelSpec) bool })
@@ -585,7 +593,7 @@ func (l *Loop) chatRequest(prefix PrefixSnapshot, history []llm.Message, spec co
 		Tools:           prefix.ToolsClone(),
 		ReasoningEffort: spec.ReasoningEffort,
 		ResponseSchema:  l.answerSchema,
-		HasFallback:     len(spec.Fallbacks) > 0,
+		HasFallback:     hasFallback(l.router, spec, hasImages(history)),
 		Patient:         !isTier(l.router, spec),
 	}
 }

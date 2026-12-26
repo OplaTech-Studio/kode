@@ -20,6 +20,7 @@ type retryConfig struct {
 	maxDelay    time.Duration
 	retryIf     func(error) bool
 	sleep       func(context.Context, time.Duration) error
+	pause       func(delay time.Duration, err error) (time.Duration, bool)
 	onRetry     func(attempt, maxAttempts int, delay time.Duration, err error)
 }
 
@@ -60,6 +61,22 @@ func WithRetryIf(fn func(error) bool) RetryOption {
 	}
 }
 
+// WithPause changes how long to wait after err, or whether to at all (default
+// PauseFor).
+func WithPause(fn func(delay time.Duration, err error) (time.Duration, bool)) RetryOption {
+	return func(c *retryConfig) { c.pause = fn }
+}
+
+// PauseFor is delay, or what the server asked for when that is longer; false when
+// it asked for more than maxRetryAfter.
+func PauseFor(delay time.Duration, err error) (time.Duration, bool) {
+	status, ok := errors.AsType[*StatusError](err)
+	if !ok {
+		return delay, true
+	}
+	return max(delay, status.RetryAfter), status.RetryAfter <= maxRetryAfter
+}
+
 // WithSleep overrides the backoff wait function (used for deterministic tests).
 func WithSleep(fn func(context.Context, time.Duration) error) RetryOption {
 	return func(c *retryConfig) {
@@ -87,6 +104,7 @@ func Retry(ctx context.Context, fn func(context.Context) error, opts ...RetryOpt
 		maxDelay:    5 * time.Second,
 		retryIf:     IsRetryableError,
 		sleep:       sleepContext,
+		pause:       PauseFor,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -104,12 +122,9 @@ func Retry(ctx context.Context, fn func(context.Context) error, opts ...RetryOpt
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		delay := jitteredBackoff(attempt, cfg.baseDelay, cfg.maxDelay)
-		if status, ok := errors.AsType[*StatusError](lastErr); ok {
-			if status.RetryAfter > maxRetryAfter {
-				return lastErr
-			}
-			delay = max(delay, status.RetryAfter)
+		delay, ok := cfg.pause(jitteredBackoff(attempt, cfg.baseDelay, cfg.maxDelay), lastErr)
+		if !ok {
+			return lastErr
 		}
 		if cfg.onRetry != nil {
 			cfg.onRetry(attempt+2, cfg.maxAttempts, delay, lastErr)

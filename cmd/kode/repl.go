@@ -32,7 +32,7 @@ func runInteractiveREPL(
 	opts cliOptions,
 ) error {
 	pressed := new(atomic.Bool)
-	ctx = context.WithValue(ctx, interruptNote{}, pressed)
+	ctx = llm.WithQuotaWait(context.WithValue(ctx, interruptNote{}, pressed), instance.autoMode)
 	r := newREPL(ctx, instance, renderer, styles, stdin, stdout, opts, pressed)
 
 	crash.SetHook(r.restoreTerminal)
