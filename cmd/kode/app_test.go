@@ -669,7 +669,8 @@ func TestRunREPLAndPrintExecuteMultiStepReActToolLoopAndCompact(t *testing.T) {
 		"Read(note.txt)",
 		"Note verified: secret_project_token_42",
 		"conversation compacted:",
-		"Verified note.txt",
+		"tokens became",
+		"(ctrl+o to show)",
 	} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("REPL output missing %q:\n%s", want, rendered)

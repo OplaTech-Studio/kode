@@ -53,6 +53,12 @@ func (a *Activity) keepThought(text string) {
 	}
 }
 
+// Fold returns what a session prints in place of text, which ctrl+o shows.
+func (a *Activity) Fold(head, text string) string {
+	a.keepThought(text)
+	return head + " (ctrl+o to show)"
+}
+
 // thoughtText is the thinking ctrl+o prints, indented and dim.
 func (a *Activity) thoughtText(thoughts []string) string {
 	var b strings.Builder

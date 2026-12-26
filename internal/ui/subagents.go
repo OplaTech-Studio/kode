@@ -201,7 +201,7 @@ func (a *Activity) subEntry(run *subRun, expanded bool) string {
 }
 
 // detailsText is what ctrl+o prints when no sub-agent runs: what the model
-// thought last, and every call and the answer of the sub-agents that ended last.
+// thought last and what was folded, and every call and the answer of the sub-agents that ended last.
 // With nothing new to print there is a note in its place.
 func (a *Activity) detailsText() (text, note string) {
 	runs := a.endedRuns()
