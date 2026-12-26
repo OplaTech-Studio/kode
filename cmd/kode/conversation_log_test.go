@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -206,5 +207,34 @@ func TestADamagedConversationFileIsNoConversation(t *testing.T) {
 		if msgs, err := decodeConversation(text); err == nil {
 			t.Errorf("%.40q was read as %d messages", text, len(msgs))
 		}
+	}
+}
+
+// What a provider has in its cache is found by the bytes of the request.
+func TestTheRequestOfCompactBeginsLikeTheTurnBeforeIt(t *testing.T) {
+	t.Parallel()
+	srv := newLoopServer(t, 0)
+	send, out, end := openLoopSession(t, srv, "classic", nil)
+	send("hello\r")
+	waitForOutput(t, out, "answer 1")
+	send("/compact the greeting\r")
+	waitForOutput(t, out, "conversation compacted")
+	end()
+	var turn, summary map[string]json.RawMessage
+	for i, into := range []*map[string]json.RawMessage{&turn, &summary} {
+		if err := json.Unmarshal([]byte(srv.bodies[i]), into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var before, after []json.RawMessage
+	if err := errors.Join(json.Unmarshal(turn["messages"], &before), json.Unmarshal(summary["messages"], &after)); err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before)+2 || !strings.Contains(string(after[len(after)-1]), "in detail: the greeting") {
+		t.Fatalf("%d messages after %d", len(after), len(before))
+	}
+	turn["messages"], summary["messages"] = nil, nil
+	if !reflect.DeepEqual(turn, summary) || !reflect.DeepEqual(after[:len(before)], before) {
+		t.Errorf("the requests differ before the question:\n%s\n%s", srv.bodies[0], srv.bodies[1])
 	}
 }

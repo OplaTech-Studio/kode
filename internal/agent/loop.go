@@ -514,7 +514,11 @@ func (s *Session) Compact(ctx context.Context, provider CompactionModelProvider,
 		}
 		preCompactCtx = dec.Context
 	}
-	compacted, action, err := s.budget.ForceCompact(ctx, hist, Compaction{Provider: provider, Keeper: s.keeper, Focus: focus})
+	c := Compaction{Provider: provider, Keeper: s.keeper, Focus: focus, Prefix: s.Prefix()}
+	if router, ok := provider.(LoopModelRouter); ok {
+		_, c.Model, _ = router.Main() // without one there is no answer either way
+	}
+	compacted, action, err := s.budget.ForceCompact(ctx, hist, c)
 	if err != nil {
 		return "", err
 	}
@@ -595,14 +599,19 @@ func (l *Loop) RequireSchema(schema json.RawMessage) { l.answerSchema = schema }
 func (l *Loop) SetMaxSteps(n int) { l.maxSteps = cmp.Or(max(0, n), defaultMaxLoopSteps) }
 
 func (l *Loop) chatRequest(prefix PrefixSnapshot, history []llm.Message, spec config.ModelSpec) llm.ChatRequest {
+	req := chatRequest(l.router, prefix, history, spec)
+	req.ResponseSchema = l.answerSchema
+	return req
+}
+
+func chatRequest(router any, prefix PrefixSnapshot, history []llm.Message, spec config.ModelSpec) llm.ChatRequest {
 	return llm.ChatRequest{
 		Model:           spec.Model,
 		Messages:        prefix.MessagesWithHistory(historyForModel(history, spec.Vision)),
 		Tools:           prefix.ToolsClone(),
 		ReasoningEffort: spec.ReasoningEffort,
-		ResponseSchema:  l.answerSchema,
-		HasFallback:     hasFallback(l.router, spec, hasImages(history)),
-		Patient:         !isTier(l.router, spec),
+		HasFallback:     hasFallback(router, spec, hasImages(history)),
+		Patient:         !isTier(router, spec),
 	}
 }
 
@@ -1025,7 +1034,7 @@ func (l *Loop) shrink(ctx context.Context, prefix PrefixSnapshot, history []llm.
 		return history, false, nil
 	}
 	shorter, action, err := l.session.budget.MaybeMaintain(ctx, prefix, history, l.window(spec), Compaction{
-		Provider: countingProvider{l.router, hooks.OnUsage}, Hooks: l.lifecycle, Keeper: l.session.keeper, Subagent: l.isSubagent,
+		Provider: countingProvider{l.router, hooks.OnUsage}, Hooks: l.lifecycle, Keeper: l.session.keeper, Subagent: l.isSubagent, Model: spec,
 	})
 	if err != nil {
 		return history, false, err

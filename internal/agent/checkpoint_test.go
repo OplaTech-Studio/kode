@@ -266,7 +266,7 @@ func (c *longTurnClient) StreamChat(_ context.Context, req llm.ChatRequest, _ fu
 	c.reqs = append(c.reqs, req)
 	last := req.Messages[len(req.Messages)-1].Content
 	switch {
-	case strings.Contains(last, "Summarize this"):
+	case strings.Contains(last, "about to be replaced by a summary"):
 		return textResp("## Goal\n- write the files").resp, nil
 	case c.steps == 0:
 		return textResp("all written").resp, nil
@@ -298,6 +298,18 @@ func TestASubagentThatCompactsInItsTurnKeepsItsOrder(t *testing.T) {
 	res, err := full.Execute(t.Context(), "task", json.RawMessage(`{"description":"files","prompt":"write forty files, tabs only"}`))
 	if err != nil || !strings.Contains(res.Content, "all written") {
 		t.Fatalf("%+v, %v", res, err)
+	}
+	summaries := 0
+	for i, req := range client.reqs {
+		if n := len(req.Messages) - 1; strings.Contains(req.Messages[n].Content, "about to be replaced by a summary") {
+			summaries++
+			if !slices.Equal(serializePrefixBlocks(req)[:n+1], serializePrefixBlocks(client.reqs[i-1])) {
+				t.Errorf("request %d for a summary does not begin with the request before it", i)
+			}
+		}
+	}
+	if summaries == 0 {
+		t.Error("no summary was asked for in the conversation")
 	}
 	last := client.reqs[len(client.reqs)-1].Messages
 	assertToolPairsIntact(t, last[1:])

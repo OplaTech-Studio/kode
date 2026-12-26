@@ -45,7 +45,7 @@ func newLoopServer(t *testing.T, takes time.Duration) *loopServer {
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
 		last := body.Messages[len(body.Messages)-1].Content
-		if strings.HasPrefix(last, "Summarize this coding session") {
+		if strings.Contains(last, "about to be replaced by a summary") {
 			last = s.summary
 		}
 		s.mu.Lock()
