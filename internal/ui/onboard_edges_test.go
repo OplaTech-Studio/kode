@@ -318,7 +318,8 @@ func TestSetupGoesBackFromTheKeyAndAsksForThatOfALocalGateway(t *testing.T) {
 	}})
 	w.send(t, "Custom base URL", "deepseek\r")
 	w.send(t, "API key for api.deepseek.com", "\x1b")
-	w.send(t, "another provider then", "custom\r")
+	w.send(t, "another provider then", "")
+	w.send(t, "to navigate", "custom\r")
 	w.send(t, "Base URL", "http://localhost:4000/v1\r")
 	w.send(t, "this server wants a key", "sk-local\r")
 	w.send(t, "Main model", "corp-1\r")
@@ -339,7 +340,7 @@ func TestRunOnboardingEscAtEveryPromptCancels(t *testing.T) {
 	}{
 		{"custom base URL", false, []typed{{"Custom base URL", "custom\r"}, {"Base URL", "\x1b"}}},
 		{"API key, and then the providers", false, []typed{
-			{"Custom base URL", "\r"}, {"API key for api.openai.com", "\x1b"}, {"another provider then", "\x1b"},
+			{"Custom base URL", "\r"}, {"API key for api.openai.com", "\x1b"}, {"another provider then", ""}, {"to navigate", "\x1b"},
 		}},
 		{"main model from the list", true, []typed{
 			{"Custom base URL", "\r"}, {"API key for api.openai.com", "sk-any\r"}, {"Choose the main model", "\x1b"},

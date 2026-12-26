@@ -118,6 +118,7 @@ func TestReadSecretLineMasksInputHandlesBackspacePasteAndEsc(t *testing.T) {
 // wizard runs RunOnboarding on a fake terminal; the test types into in and
 // reads out, then calls wait for the result.
 type wizard struct {
+	seen   int // how much of the output send has waited for
 	in     *io.PipeWriter
 	out    *lockedBuffer
 	done   chan struct{}
@@ -146,9 +147,18 @@ func startWizardAt(t *testing.T, cols int, current config.Config, opts ui.Onboar
 	return w
 }
 
+// send types keys when waitFor shows, below what the last one waited for.
 func (w *wizard) send(t *testing.T, waitFor, keys string) {
 	t.Helper()
-	waitForOutput(t, w.out, waitFor)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if at := strings.Index(stripANSI(w.out.String())[w.seen:], waitFor); at >= 0 {
+			w.seen += at + len(waitFor)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %q in output:\n%s", waitFor, stripANSI(w.out.String()))
+		}
+	}
 	if _, err := io.WriteString(w.in, keys); err != nil {
 		t.Fatalf("type %q: %v", keys, err)
 	}
