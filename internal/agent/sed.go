@@ -28,95 +28,177 @@ func (e *evaluation) sedOK(args []string) (int, bool) {
 // number of files; without, it is enough that no script can run a program.
 func (e *evaluation) sedDialectOK(args []string, bsd, edits bool) (int, bool) {
 	var scripts, files []string
-	explicit := false
-	for i := 0; i < len(args); i++ {
-		a := args[i]
+	c := sedCursor{args: args, bsd: bsd}
+	for ; c.i < len(args); c.i++ {
+		a := args[c.i]
 		if a == "--" {
-			files = append(files, args[i+1:]...)
+			files = append(files, args[c.i+1:]...)
 			break
 		}
-		if a == "-" || !strings.HasPrefix(a, "-") || (bsd && len(files) > 0) {
+		if c.isFile(a, len(files) > 0) {
 			files = append(files, a)
 			continue
 		}
-		if strings.HasPrefix(a, "--") {
-			if bsd {
-				return 0, false
-			}
-			name, val, hasVal := strings.Cut(a[2:], "=")
-			full, _, found := sedLong.resolveLong(name)
-			switch {
-			case !found:
-				return 0, false
-			case full == "expression":
-				if !hasVal {
-					if i++; i >= len(args) {
-						return 0, false
-					}
-					val = args[i]
-				}
-				scripts, explicit = append(scripts, val), true
-			case full == "in-place":
-				if !sedSuffixOK(val) {
-					return 0, false
-				}
-			case hasVal:
-				return 0, false
-			}
-			continue
-		}
-	group:
-		for j := 1; j < len(a); j++ {
-			switch a[j] {
-			case 'n', 'E', 'r', 's', 'u', 'z':
-			case 'i':
-				suffix := a[j+1:]
-				if bsd && suffix == "" {
-					if i++; i >= len(args) {
-						return 0, false
-					}
-					suffix = args[i]
-				}
-				if !sedSuffixOK(suffix) {
-					return 0, false
-				}
-				break group
-			case 'e':
-				script := a[j+1:]
-				if script == "" {
-					if i++; i >= len(args) {
-						return 0, false
-					}
-					script = args[i]
-				}
-				scripts, explicit = append(scripts, script), true
-				break group
-			default:
-				return 0, false
-			}
-		}
-	}
-	if !explicit {
-		if len(files) == 0 {
+		script, named, ok := c.optionWord(a)
+		if !ok {
 			return 0, false
 		}
-		scripts, files = files[:1], files[1:]
+		if named {
+			scripts = append(scripts, script)
+		}
+	}
+	var hasScript bool
+	scripts, files, hasScript = sedImplicitScript(scripts, files)
+	if !hasScript {
+		return 0, false
 	}
 	if !edits {
-		return 0, !slices.ContainsFunc(scripts, func(s string) bool { return !isPlainSedScript(s) })
+		return 0, sedScriptsPlain(scripts)
 	}
-	for _, s := range scripts {
-		if !isSafeSedScript(s) {
-			return 0, false
+	if !sedScriptsSafe(scripts) || !e.sedFilesWritable(files) {
+		return 0, false
+	}
+	return len(files), true
+}
+
+// sedCursor reads the words of a sed call one at a time, as GNU or BSD sed
+// does.
+type sedCursor struct {
+	args []string
+	bsd  bool
+	i    int // the word being read
+}
+
+// isFile reports whether a word is a file name: every word but an option, and
+// past the first file BSD sed reads no more options.
+func (c *sedCursor) isFile(a string, haveFiles bool) bool {
+	return a == "-" || !strings.HasPrefix(a, "-") || c.bsd && haveFiles
+}
+
+// next takes the word after the one being read as the value of the option
+// there, and reports whether there is one.
+func (c *sedCursor) next() (string, bool) {
+	if c.i++; c.i >= len(c.args) {
+		return "", false
+	}
+	return c.args[c.i], true
+}
+
+// optionWord reads the option word a, long or short, and returns the script
+// of an option that names one.
+func (c *sedCursor) optionWord(a string) (script string, named, ok bool) {
+	if strings.HasPrefix(a, "--") {
+		return c.longOption(a)
+	}
+	return c.shortGroup(a)
+}
+
+// longOption reads the GNU long option in a, taking the next word as its value
+// when it needs one and a has none.
+func (c *sedCursor) longOption(a string) (script string, named, ok bool) {
+	if c.bsd {
+		return "", false, false
+	}
+	name, val, hasVal := strings.Cut(a[2:], "=")
+	full, _, found := sedLong.resolveLong(name)
+	switch {
+	case !found:
+		return "", false, false
+	case full == "expression":
+		if !hasVal {
+			var got bool
+			if val, got = c.next(); !got {
+				return "", false, false
+			}
+		}
+		return val, true, true
+	case full == "in-place":
+		return "", false, sedSuffixOK(val)
+	case hasVal:
+		return "", false, false
+	}
+	return "", false, true
+}
+
+// shortGroup reads the short options of the word a, one letter after another
+// until one of them ends the word's options or is not one sed takes. It
+// returns the script of the -e it reads, if it reads one.
+func (c *sedCursor) shortGroup(a string) (script string, named, ok bool) {
+	for j := 1; j < len(a); j++ {
+		switch a[j] {
+		case 'n', 'E', 'r', 's', 'u', 'z':
+		case 'i':
+			return "", false, c.inPlace(a[j+1:])
+		case 'e':
+			script, ok = c.expression(a[j+1:])
+			return script, ok, ok
+		default:
+			return "", false, false
 		}
 	}
+	return "", false, true
+}
+
+// inPlace reads the -i option, whose rest of the word is the backup suffix.
+// BSD sed takes the next word as the suffix when it is empty.
+func (c *sedCursor) inPlace(suffix string) bool {
+	if c.bsd && suffix == "" {
+		var ok bool
+		if suffix, ok = c.next(); !ok {
+			return false
+		}
+	}
+	return sedSuffixOK(suffix)
+}
+
+// expression reads the -e option, whose script is the rest of the word or the
+// next word when the rest is empty.
+func (c *sedCursor) expression(script string) (string, bool) {
+	if script == "" {
+		var ok bool
+		if script, ok = c.next(); !ok {
+			return "", false
+		}
+	}
+	return script, true
+}
+
+// sedImplicitScript takes the first file as the script when no option named
+// one, and reports whether the call has a script at all.
+func sedImplicitScript(scripts, files []string) ([]string, []string, bool) {
+	if len(scripts) > 0 {
+		return scripts, files, true
+	}
+	if len(files) == 0 {
+		return nil, nil, false
+	}
+	return files[:1], files[1:], true
+}
+
+// sedScriptsPlain reports whether no script can run a program.
+func sedScriptsPlain(scripts []string) bool {
+	return !slices.ContainsFunc(scripts, func(s string) bool { return !isPlainSedScript(s) })
+}
+
+// sedScriptsSafe reports whether every script is made of s commands that edit.
+func sedScriptsSafe(scripts []string) bool {
+	for _, s := range scripts {
+		if !isSafeSedScript(s) {
+			return false
+		}
+	}
+	return true
+}
+
+// sedFilesWritable reports whether sed can edit every file of the call.
+func (e *evaluation) sedFilesWritable(files []string) bool {
 	for _, f := range files {
 		// An empty name cannot be opened, so sed only reports an error.
 		if f != "" && !e.paths.writable(f) {
-			return 0, false
+			return false
 		}
 	}
-	return len(files), true
+	return true
 }
 
 func sedSuffixOK(s string) bool {
