@@ -36,6 +36,11 @@ func (r ExternalReadPrompt) Request() Request {
 	return Request{Agent: r.AgentName, Kind: "read of a file", Action: r.TargetPath, Reason: "critical in auto mode: the file is outside the project"}
 }
 
+// Request is what a judge reads of the prompt.
+func (r MCPToolPrompt) Request() Request {
+	return Request{Agent: r.AgentName, Kind: "tool of the MCP server " + r.Server, Action: r.RawTool + " " + r.Arguments, Reason: r.Reason}
+}
+
 // judged asks the judge, if there is one, instead of the user. ok is false when a
 // person has to decide.
 func (p *Prompter) judged(ctx context.Context, req Request) (res ApprovalResult, ok bool) {

@@ -196,12 +196,12 @@ func (s *sessionPolicy) compileLocked() {
 			}
 		}
 		for _, t := range p.AllowMCPTools {
-			if norm, err := config.NormalizeMCPToolName(t); err == nil && !slices.Contains(allowMCP, norm) {
+			if norm, err := config.NormalizeMCPToolRule(t); err == nil && !slices.Contains(allowMCP, norm) {
 				allowMCP = append(allowMCP, norm)
 			}
 		}
 		for _, t := range p.DenyMCPTools {
-			if norm, err := config.NormalizeMCPToolName(t); err == nil && !slices.Contains(denyMCP, norm) {
+			if norm, err := config.NormalizeMCPToolRule(t); err == nil && !slices.Contains(denyMCP, norm) {
 				denyMCP = append(denyMCP, norm)
 			}
 		}
@@ -870,13 +870,14 @@ func (a *Authorizer) EvaluateMCPTool(rawTool string) (Decision, string) {
 	deny := a.session.denyMCPTools
 	a.session.mu.RUnlock()
 
-	if slices.Contains(deny, tool) {
+	named := func(rule string) bool { return config.MCPToolRuleCovers(rule, tool) }
+	if slices.ContainsFunc(deny, named) {
 		return DecisionDeny, fmt.Sprintf("MCP tool %q is blocked by deny_mcp_tools", tool)
 	}
 	if mode == ModePlan {
 		return DecisionDeny, "MCP tools are disabled in plan mode"
 	}
-	if slices.Contains(allow, tool) {
+	if slices.ContainsFunc(allow, named) {
 		return DecisionAllow, ""
 	}
 	return DecisionAsk, fmt.Sprintf("MCP tool %q requires approval", tool)
@@ -925,7 +926,7 @@ func (a *Authorizer) MCPTools() []config.MCPToolRule {
 		p := a.session.sources.of(src)
 		for _, list := range config.MCPToolLists {
 			for _, tool := range *p.MCPToolList(list) {
-				if norm, err := config.NormalizeMCPToolName(tool); err == nil {
+				if norm, err := config.NormalizeMCPToolRule(tool); err == nil {
 					out = append(out, config.MCPToolRule{List: list, Tool: norm, Source: src})
 				}
 			}
@@ -944,7 +945,7 @@ func (a *Authorizer) EditMCPTool(src config.RuleSource, from, to config.RuleList
 	if (from == "" && to == "") || from == to {
 		return errors.New("nothing to change")
 	}
-	tool, err := config.NormalizeMCPToolName(rawTool)
+	tool, err := config.NormalizeMCPToolRule(rawTool)
 	if err != nil {
 		return err
 	}

@@ -995,7 +995,7 @@ func (p *Prompter) ApproveMCPTool(ctx context.Context, req MCPToolPrompt) (Appro
 	if !CanAsk(ctx, p) {
 		return ApprovalResult{Approved: false, Choice: ChoiceNo}, nil
 	}
-	if res, ok := p.judged(ctx, Request{Agent: req.AgentName, Kind: "tool of the MCP server " + req.Server, Action: req.RawTool + " " + req.Arguments, Reason: req.Reason}); ok {
+	if res, ok := p.judged(ctx, req.Request()); ok {
 		return res, nil
 	}
 	defer p.begin(req.AgentName)()

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -188,6 +189,31 @@ func NormalizeMCPToolName(raw string) (string, error) {
 		return "", err
 	}
 	return "mcp__" + server + "__" + tool, nil
+}
+
+// NormalizeMCPToolRule validates an entry of allow_mcp_tools or deny_mcp_tools:
+// a tool, or those of one server whose names fit a pattern in which * stands for
+// any characters, such as mcp__github__get_*.
+func NormalizeMCPToolRule(raw string) (string, error) {
+	rule := strings.TrimSpace(raw)
+	if !strings.Contains(rule, "*") {
+		return NormalizeMCPToolName(rule)
+	}
+	server, _, _ := strings.Cut(strings.TrimPrefix(rule, "mcp__"), "__")
+	if strings.Contains(server, "*") {
+		return "", fmt.Errorf("MCP tool rule %q must name its server: * may stand only for a part of the name of the tool", rule)
+	}
+	// Any letter in place of * makes a pattern that could fit a tool a valid name.
+	if _, _, err := ParseMCPToolName(strings.ReplaceAll(rule, "*", "x")); err != nil {
+		return "", fmt.Errorf("%q: %w", rule, err)
+	}
+	return rule, nil
+}
+
+// MCPToolRuleCovers reports whether rule, a normalized one, is for tool.
+func MCPToolRuleCovers(rule, tool string) bool {
+	covers, err := path.Match(rule, tool)
+	return err == nil && covers
 }
 
 // ValidateMCPEnvKey validates an environment variable name declared in env_keys

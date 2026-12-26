@@ -88,9 +88,10 @@ func (j *autoJudge) decide(ctx context.Context, req ui.Request) (ui.ApprovalResu
 }
 
 // needsPerson reports whether the user has kept a decision for themselves with
-// a rule or a hook, or the sandbox that a judge counts on is not there.
+// a rule or a hook, or the sandbox that a judge counts on is not there. The
+// spaces keep the name of a tool, such as list_rules, from looking like one.
 func needsPerson(reason string) bool {
-	return slices.ContainsFunc([]string{"rule", "deny_", "PreToolUse hook", "OS sandbox"}, func(s string) bool { return strings.Contains(reason, s) })
+	return slices.ContainsFunc([]string{" rule", " deny_", "PreToolUse hook", "OS sandbox"}, func(s string) bool { return strings.Contains(reason, s) })
 }
 
 func (j *autoJudge) mayRefuse() bool {

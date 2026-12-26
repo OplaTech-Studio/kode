@@ -129,6 +129,11 @@ permissions:
     - "mkfs"
   allow_domains: []
   deny_domains: []
+  # MCP tools that run without a question, also with kode -p, and those that never
+  # run. * stands for any part of the name, and a deny rule wins. Only this file
+  # can allow; a project can only deny.
+  allow_mcp_tools: [] # "mcp__github__get_*"
+  deny_mcp_tools: [] # "mcp__github__delete_*"
 
 hooks:
   post_edit:

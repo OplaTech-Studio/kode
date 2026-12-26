@@ -186,7 +186,10 @@ func (h *headlessApprover) ApproveDebugEval(_ context.Context, req ui.DebugEvalP
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
 }
 
-func (h *headlessApprover) ApproveMCPTool(_ context.Context, req ui.MCPToolPrompt) (ui.ApprovalResult, error) {
+func (h *headlessApprover) ApproveMCPTool(ctx context.Context, req ui.MCPToolPrompt) (ui.ApprovalResult, error) {
+	if res, ok := h.judged(ctx, req.Request()); ok {
+		return res, nil
+	}
 	h.notice("denied MCP tool %s (no one can approve in -p mode; add it to permissions.allow_mcp_tools or allow it once from an interactive session)", oneLine(req.Tool))
 	return ui.ApprovalResult{Approved: false, Choice: ui.ChoiceNo, Feedback: headlessFeedback}, nil
 }

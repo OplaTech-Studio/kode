@@ -280,3 +280,67 @@ func TestMCPToolRuleEditsRefuseWhatTheyMustNotChange(t *testing.T) {
 		t.Errorf("MCPTools() after the failed save = %q, want %q", got, before)
 	}
 }
+
+// A rule with * is for the tools of one server that fit it, a deny rule wins
+// over every allow rule, and a repository can only add the former.
+func TestMCPToolRulesWithAPattern(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	global, project := filepath.Join(dir, "config.yaml"), filepath.Join(dir, ".kode.yaml")
+	for path, text := range map[string]string{
+		global:  "permissions:\n  allow_mcp_tools: [mcp__github__get_*, \"mcp__github__*_status\", \"mcp__notes__*\"]\n  deny_mcp_tools: [mcp__github__get_secret*]\n",
+		project: "permissions:\n  deny_mcp_tools: [\"mcp__notes__delete_*\"]\n",
+	} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := config.Load(config.WithGlobalConfigPath(global), config.WithProjectConfigPath(project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Shell: "zsh", Config: cfg.Permissions, RepoRules: cfg.RepoPermissions, WorktreeRoot: dir, GlobalConfigPath: global})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for tool, want := range map[string]agent.Decision{
+		"mcp__github__get_issue":       agent.DecisionAllow,
+		"mcp__github__get_":            agent.DecisionDeny, // no tool has such a name
+		"mcp__github__run_status":      agent.DecisionAllow,
+		"mcp__github__forget_issue":    agent.DecisionAsk,
+		"mcp__github__Get_issue":       agent.DecisionAsk,
+		"mcp__github2__get_issue":      agent.DecisionAsk,
+		"mcp__github__get_secret_scan": agent.DecisionDeny,
+		"mcp__notes__add":              agent.DecisionAllow,
+		"mcp__notes__delete_all":       agent.DecisionDeny,
+		"mcp__notes__*":                agent.DecisionDeny,
+	} {
+		if dec, reason := auth.EvaluateMCPTool(tool); dec != want {
+			t.Errorf("%s: %v (%s), want %v", tool, dec, reason, want)
+		}
+	}
+	if err := auth.EditMCPTool(config.SourceGlobal, config.RuleAllow, "", "mcp__notes__*"); err != nil {
+		t.Fatal(err)
+	}
+	if dec, _ := auth.EvaluateMCPTool("mcp__notes__add"); dec != agent.DecisionAsk {
+		t.Errorf("after the rule was removed: %v", dec)
+	}
+	if raw, err := os.ReadFile(global); err != nil || strings.Contains(string(raw), "notes") || !strings.Contains(string(raw), "mcp__github__get_*") {
+		t.Errorf("the file is now\n%s\n%v", raw, err)
+	}
+
+	for text, want := range map[string]string{
+		"permissions: {allow_mcp_tools: [mcp__github__get_*]}": "may only set",
+		"permissions: {deny_mcp_tools: [\"mcp__*__get\"]}":     "must name its server",
+		"permissions: {deny_mcp_tools: [\"mcp__*\"]}":          "must name its server",
+		"permissions: {deny_mcp_tools: [\"*\"]}":               "must name its server",
+		"permissions: {deny_mcp_tools: [\"mcp__a__b[c]*\"]}":   "must match",
+	} {
+		if err := os.WriteFile(project, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := config.Load(config.WithProjectConfigPath(project)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", text, err, want)
+		}
+	}
+}

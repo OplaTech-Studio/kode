@@ -1078,12 +1078,12 @@ func (c Config) Validate() error {
 		}
 	}
 	for i, t := range c.Permissions.AllowMCPTools {
-		if _, err := NormalizeMCPToolName(t); err != nil {
+		if _, err := NormalizeMCPToolRule(t); err != nil {
 			errs = append(errs, fmt.Errorf("permissions.allow_mcp_tools[%d]: %w", i, err))
 		}
 	}
 	for i, t := range c.Permissions.DenyMCPTools {
-		if _, err := NormalizeMCPToolName(t); err != nil {
+		if _, err := NormalizeMCPToolRule(t); err != nil {
 			errs = append(errs, fmt.Errorf("permissions.deny_mcp_tools[%d]: %w", i, err))
 		}
 	}

@@ -276,14 +276,14 @@ func decodeProjectPermissions(raw []byte, path string) (PermissionsConfig, error
 		f.DenyDomains[i] = norm
 	}
 	for i, t := range f.AllowMCPTools {
-		norm, err := NormalizeMCPToolName(t)
+		norm, err := NormalizeMCPToolRule(t)
 		if err != nil {
 			return PermissionsConfig{}, fmt.Errorf("permissions file %s allow_mcp_tools[%d]: %w", path, i, err)
 		}
 		f.AllowMCPTools[i] = norm
 	}
 	for i, t := range f.DenyMCPTools {
-		norm, err := NormalizeMCPToolName(t)
+		norm, err := NormalizeMCPToolRule(t)
 		if err != nil {
 			return PermissionsConfig{}, fmt.Errorf("permissions file %s deny_mcp_tools[%d]: %w", path, i, err)
 		}
@@ -499,8 +499,8 @@ func editDomainNodes(m *yaml.Node, path string, from, to RuleList, normDomain st
 }
 
 func sameMCPTool(a, b string) bool {
-	na, errA := NormalizeMCPToolName(a)
-	nb, errB := NormalizeMCPToolName(b)
+	na, errA := NormalizeMCPToolRule(a)
+	nb, errB := NormalizeMCPToolRule(b)
 	if errA == nil && errB == nil {
 		return na == nb
 	}
@@ -518,7 +518,7 @@ func (p *PermissionsConfig) MCPToolList(l RuleList) *[]string {
 // EditMCPTool removes tool from list from (when set) and adds it to list to
 // (when set and not already there).
 func (p *PermissionsConfig) EditMCPTool(from, to RuleList, tool string) error {
-	norm, err := NormalizeMCPToolName(tool)
+	norm, err := NormalizeMCPToolRule(tool)
 	if err != nil {
 		return err
 	}
@@ -548,7 +548,7 @@ func (p *PermissionsConfig) EditMCPTool(from, to RuleList, tool string) error {
 // EditMCPToolRule adds, removes, or moves an mcp__<server>__<tool> rule in
 // config.yaml (SourceGlobal) or permissions.yaml (SourceProject).
 func EditMCPToolRule(path string, src RuleSource, from, to RuleList, tool string) error {
-	norm, err := NormalizeMCPToolName(tool)
+	norm, err := NormalizeMCPToolRule(tool)
 	if err != nil {
 		return err
 	}

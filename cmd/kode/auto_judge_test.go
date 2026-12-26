@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -209,6 +210,68 @@ func TestTheJudgeKnowsWhatWasApprovedAndNotWhatKodeWrote(t *testing.T) {
 	for _, a := range []*agent.Authorizer{auth, auth.WithBounds(boundsOf(teamwork.Access{}, nil))} {
 		if said := a.Said(); said != "/teamwork make it modern" {
 			t.Errorf("elsewhere it reads %q", said)
+		}
+	}
+}
+
+// An MCP call in kode -p is judged in auto mode like a command, and only there;
+// a rule of the user comes first.
+func TestPrintModeJudgesMCPCalls(t *testing.T) {
+	t.Parallel()
+	home, repo := newTUITestRepo(t, "http://127.0.0.1:1", testMCPServer(t, "echo", mcpEchoServerSubcommand))
+	for name, tc := range map[string]struct {
+		mode, rules, verdict, want string
+		judged                     bool
+	}{
+		"yes":              {"auto", "", `{"allow": true, "reason": "asked for"}`, "echoed", true},
+		"no":               {"auto", "", `{"allow": false, "reason": "nobody asked for it"}`, "auto mode refuses this: nobody asked for it", true},
+		"no answer":        {"auto", "", "hm", "no one can approve in -p mode", true},
+		"not in auto mode": {"acceptEdits", "", `{"allow": true, "reason": "x"}`, "no one can approve in -p mode", false},
+		"allowed":          {"default", "allow_mcp_tools: [mcp__echo__ec*]", "", "echoed", false},
+		"denied":           {"auto", "allow_mcp_tools: [mcp__echo__echo], deny_mcp_tools: [mcp__echo__e*]", `{"allow": true, "reason": "x"}`, "deny_mcp_tools", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ownHome := t.TempDir()
+			if err := os.CopyFS(ownHome, os.DirFS(home)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.rules != "" {
+				appendConfig(t, ownHome, "permissions: {"+tc.rules+"}\n")
+			}
+			inst, err := newApp(cliOptions{CWD: repo, HomeDir: ownHome, PermissionMode: tc.mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = inst.Close() })
+			question := ""
+			judge := newAutoJudge(inst)
+			judge.ask = func(_ context.Context, q string) (string, error) { question = q; return tc.verdict, nil }
+			activity := ui.NewActivity(ui.NewRenderer(io.Discard, ui.NewStyles(true)), false, nil)
+			if err := inst.attachTools(t.Context(), &headlessApprover{w: io.Discard, judge: judge.decide}, activity); err != nil {
+				t.Fatal(err)
+			}
+			out, err := inst.Tools.Execute(t.Context(), "mcp__echo__echo", json.RawMessage(`{"text":"hello"}`))
+			if err != nil || !strings.Contains(out.Content, tc.want) || out.IsError != (tc.want != "echoed") {
+				t.Errorf("the call gives %+v, %v, want %q", out, err, tc.want)
+			}
+			if asked := strings.Contains(question, "tool of the MCP server echo") && strings.Contains(question, `echo {"text":"hello"}`); asked != tc.judged {
+				t.Errorf("the judge is asked %q", question)
+			}
+		})
+	}
+}
+
+// The name of a tool is no rule that the user has made.
+func TestAToolNamedLikeARuleIsJudged(t *testing.T) {
+	t.Parallel()
+	auth, err := agent.NewAuthorizer(agent.AuthorizerOptions{Config: config.PermissionsConfig{DefaultMode: "auto"}, WorktreeRoot: t.TempDir(), Shell: "zsh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"mcp__github__list_rulesets", "mcp__acl__get_deny_list"} {
+		if dec, reason := auth.EvaluateMCPTool(tool); dec != agent.DecisionAsk || needsPerson(reason) {
+			t.Errorf("%s: %v (%s)", tool, dec, reason)
 		}
 	}
 }
