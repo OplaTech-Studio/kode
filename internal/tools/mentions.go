@@ -511,83 +511,113 @@ func trimTrailingPartialUTF8(b []byte) []byte {
 	return b
 }
 
+// mentionScan walks a prompt rune by rune looking for @ tokens. It remembers
+// the rune before the cursor, because a mention only starts the prompt or
+// follows a space, '(' or '['.
+type mentionScan struct {
+	prompt   string
+	i        int
+	prevRune rune
+	hasPrev  bool
+}
+
 func parseMentionTokens(prompt string) []parsedMention {
 	var out []parsedMention
-	i := 0
-	var prevRune rune
-	hasPrev := false
-
-	for i < len(prompt) {
-		r, w := utf8.DecodeRuneInString(prompt[i:])
-		if r != '@' || (hasPrev && !isMentionStartPrev(prevRune)) {
-			prevRune = r
-			hasPrev = true
-			i += w
-			continue
+	s := mentionScan{prompt: prompt}
+	for s.i < len(s.prompt) {
+		if tok, found := s.step(); found {
+			out = append(out, tok)
 		}
+	}
+	return out
+}
 
-		// Quoted mention @"..."[#L10-20]
-		if i+1 < len(prompt) && prompt[i+1] == '"' {
-			j := i + 2
-			closed := false
-			for j < len(prompt) && prompt[j] != '\n' && prompt[j] != '\r' {
-				if prompt[j] == '\\' && j+1 < len(prompt) {
-					j += 2
-					continue
-				}
-				if prompt[j] == '"' {
-					closed = true
-					break
-				}
-				j++
-			}
-			if closed {
-				rawInner := ui.UnescapeQuotedMention(prompt[i+2 : j])
-				endIdx := j + 1
-				extSuffix := ""
-				if endIdx < len(prompt) && prompt[endIdx] == '#' {
-					k := endIdx
-					for k < len(prompt) {
-						kr, kw := utf8.DecodeRuneInString(prompt[k:])
-						if unicode.IsSpace(kr) {
-							break
-						}
-						k += kw
-					}
-					extSuffix = trimTrailingMentionPunct(prompt[endIdx:k])
-					endIdx = k
-				}
-				if tok, ok := buildParsedMention(rawInner, extSuffix); ok {
-					out = append(out, tok)
-				}
-				prevRune = ' '
-				hasPrev = true
-				i = endIdx
+// step consumes the rune at the cursor, or the whole mention when the '@' there
+// starts one, and reports the mention it parsed.
+func (s *mentionScan) step() (parsedMention, bool) {
+	r, w := utf8.DecodeRuneInString(s.prompt[s.i:])
+	if r != '@' || (s.hasPrev && !isMentionStartPrev(s.prevRune)) {
+		s.prevRune, s.hasPrev = r, true
+		s.i += w
+		return parsedMention{}, false
+	}
+	tok, next, found := s.mentionAt(s.i)
+	s.prevRune, s.hasPrev = ' ', true
+	s.i = next
+	return tok, found
+}
+
+// mentionAt parses the mention whose '@' sits at start: a quoted @"..." path
+// with its optional range suffix, or else the unquoted token up to the next
+// space. next is where the scan resumes, found whether a mention came out.
+func (s *mentionScan) mentionAt(start int) (parsedMention, int, bool) {
+	end, quoted := quotedMentionClose(s.prompt, start)
+	if !quoted {
+		return s.unquotedAt(start)
+	}
+	suffix, next := mentionRangeSuffix(s.prompt, end+1)
+	tok, found := buildParsedMention(ui.UnescapeQuotedMention(s.prompt[start+2:end]), suffix)
+	return tok, next, found
+}
+
+// quotedMentionClose reports the index of the quote that closes the @"..."
+// body that starts at from. A body that runs into a line break or off the end
+// of the prompt has no closing quote.
+func quotedMentionClose(prompt string, from int) (end int, ok bool) {
+	if from+1 >= len(prompt) || prompt[from+1] != '"' {
+		return 0, false
+	}
+	for j := from + 2; j < len(prompt); {
+		switch prompt[j] {
+		case '\n', '\r':
+			return 0, false
+		case '"':
+			return j, true
+		case '\\':
+			if j+1 < len(prompt) {
+				j += 2
 				continue
 			}
 		}
-
-		// Unquoted mention @path[#L10-20]
-		j := i + 1
-		for j < len(prompt) {
-			jr, jw := utf8.DecodeRuneInString(prompt[j:])
-			if unicode.IsSpace(jr) {
-				break
-			}
-			j += jw
-		}
-		rawToken := prompt[i+1 : j]
-		if rawToken != "" && !strings.HasPrefix(rawToken, "@") {
-			trimmed := trimTrailingMentionPunct(rawToken)
-			if tok, ok := buildParsedMention(trimmed, ""); ok {
-				out = append(out, tok)
-			}
-		}
-		prevRune = ' '
-		hasPrev = true
-		i = j
+		j++
 	}
-	return out
+	return 0, false
+}
+
+// mentionRangeSuffix reads the "#L10-20" fragment a quoted mention carries up
+// to the next space, and where the scan resumes after it.
+func mentionRangeSuffix(prompt string, idx int) (suffix string, next int) {
+	if idx >= len(prompt) || prompt[idx] != '#' {
+		return "", idx
+	}
+	end := scanToSpace(prompt, idx)
+	return trimTrailingMentionPunct(prompt[idx:end]), end
+}
+
+// unquotedAt reads the token that follows the '@' at start up to the next
+// space, trims its trailing punctuation and parses it. A doubled or bare '@'
+// is not a mention.
+func (s *mentionScan) unquotedAt(start int) (parsedMention, int, bool) {
+	end := scanToSpace(s.prompt, start+1)
+	raw := s.prompt[start+1 : end]
+	if raw == "" || strings.HasPrefix(raw, "@") {
+		return parsedMention{}, end, false
+	}
+	tok, ok := buildParsedMention(trimTrailingMentionPunct(raw), "")
+	return tok, end, ok
+}
+
+// scanToSpace returns the index of the first space rune at or after
+// from, or the length of the prompt when the rest holds none.
+func scanToSpace(prompt string, from int) int {
+	for from < len(prompt) {
+		r, w := utf8.DecodeRuneInString(prompt[from:])
+		if unicode.IsSpace(r) {
+			return from
+		}
+		from += w
+	}
+	return len(prompt)
 }
 
 func isMentionStartPrev(r rune) bool {

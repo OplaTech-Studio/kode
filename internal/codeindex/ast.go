@@ -324,90 +324,129 @@ func buildChunksFromSymbols(lines []string, symbols []SymbolOutline) []ASTChunk 
 		return nil
 	}
 
-	var topSpans []SymbolOutline
-	for _, s := range symbols {
-		if !s.TopLevel {
-			continue
-		}
-		// Skip overlapping top-level spans so lines are never duplicated unnecessarily.
-		if n := len(topSpans); n > 0 && s.StartLine <= topSpans[n-1].EndLine {
-			continue
-		}
-		topSpans = append(topSpans, s)
-	}
-
-	var chunks []ASTChunk
-	appendWindowed := func(startLine, endLine int, symName, symKind string) {
-		if startLine < 1 || endLine > total {
-			return
-		}
-		for startLine <= endLine && strings.TrimSpace(lines[startLine-1]) == "" {
-			startLine++
-		}
-		for endLine >= startLine && strings.TrimSpace(lines[endLine-1]) == "" {
-			endLine--
-		}
-		if startLine > endLine {
-			return
-		}
-		cur := startLine
-		for cur <= endLine {
-			winEnd := min(endLine, cur+maxChunkLines-1)
-			body := strings.Join(lines[cur-1:winEnd], "\n")
-			// A span of only closing braces or blank lines carries nothing to find.
-			if strings.ContainsFunc(body, isWordRune) {
-				sum := sha256.Sum256([]byte(body))
-				label := symName
-				chunks = append(chunks, ASTChunk{
-					ChunkIndex:    len(chunks),
-					SymbolName:    label,
-					SymbolKind:    symKind,
-					StartLine:     cur,
-					EndLine:       winEnd,
-					Content:       body,
-					ContentSHA256: hex.EncodeToString(sum[:]),
-				})
-			}
-			if winEnd == endLine {
-				break
-			}
-			cur = max(cur+1, winEnd-chunkOverlapLines+1)
-		}
-	}
-
+	b := chunkBuilder{lines: lines}
+	topSpans := topLevelSpans(symbols)
 	if len(topSpans) == 0 {
-		appendWindowed(1, total, "", "")
-		return chunks
+		b.window(1, total, chunkLabel{})
+		return b.chunks
 	}
 
 	cursor := 1
 	for _, sp := range topSpans {
 		if cursor < sp.StartLine {
-			appendWindowed(cursor, sp.StartLine-1, "", "")
+			b.window(cursor, sp.StartLine-1, chunkLabel{})
 		}
-		label := sp.Name
-		if sp.Receiver != "" && !strings.Contains(label, sp.Receiver) {
-			label = sp.Receiver + "." + sp.Name
-		}
-		// Members (methods of a class, impl or trait) are chunk boundaries: the
-		// header up to the first member keeps the type's label, and each member
-		// takes the lines after the previous one (its comments and decorators).
-		cur := sp.StartLine
-		for i, m := range membersWithin(symbols, sp) {
-			if i == 0 && cur < m.StartLine {
-				appendWindowed(cur, m.StartLine-1, label, sp.Kind)
-				cur = m.StartLine
-			}
-			appendWindowed(cur, m.EndLine, memberLabel(m), m.Kind)
-			cur = m.EndLine + 1
-		}
-		appendWindowed(cur, sp.EndLine, label, sp.Kind)
+		b.appendSpan(symbols, sp)
 		cursor = sp.EndLine + 1
 	}
 	if cursor <= total {
-		appendWindowed(cursor, total, "", "")
+		b.window(cursor, total, chunkLabel{})
 	}
-	return chunks
+	return b.chunks
+}
+
+// topLevelSpans keeps the top-level symbols of one file in line order, skipping
+// the ones that overlap the span before them so lines are never duplicated
+// unnecessarily.
+func topLevelSpans(symbols []SymbolOutline) []SymbolOutline {
+	var out []SymbolOutline
+	for _, s := range symbols {
+		if !s.TopLevel {
+			continue
+		}
+		if n := len(out); n > 0 && s.StartLine <= out[n-1].EndLine {
+			continue
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// chunkLabel names what a chunk belongs to: the label of the declaration it
+// sits in, or the Type.method of the member it holds. The zero label is the
+// lines that belong to no declaration.
+type chunkLabel struct {
+	name string
+	kind string
+}
+
+func spanLabel(sp SymbolOutline) chunkLabel {
+	label := sp.Name
+	if sp.Receiver != "" && !strings.Contains(label, sp.Receiver) {
+		label = sp.Receiver + "." + sp.Name
+	}
+	return chunkLabel{name: label, kind: sp.Kind}
+}
+
+func memberChunkLabel(m SymbolOutline) chunkLabel {
+	return chunkLabel{name: memberLabel(m), kind: m.Kind}
+}
+
+// chunkBuilder cuts the lines of one file into bounded, overlapping windows and
+// collects them as chunks, numbered as they are added.
+type chunkBuilder struct {
+	lines  []string
+	chunks []ASTChunk
+}
+
+// window adds the chunks of startLine..endLine under label. Blank lines at
+// either edge fall outside the window.
+func (b *chunkBuilder) window(startLine, endLine int, label chunkLabel) {
+	if startLine < 1 || endLine > len(b.lines) {
+		return
+	}
+	for startLine <= endLine && strings.TrimSpace(b.lines[startLine-1]) == "" {
+		startLine++
+	}
+	for endLine >= startLine && strings.TrimSpace(b.lines[endLine-1]) == "" {
+		endLine--
+	}
+	for cur := startLine; cur <= endLine; {
+		winEnd := min(endLine, cur+maxChunkLines-1)
+		b.addWindow(cur, winEnd, label)
+		if winEnd == endLine {
+			break
+		}
+		cur = max(cur+1, winEnd-chunkOverlapLines+1)
+	}
+}
+
+// addWindow appends the chunk of one window of lines. A span of only closing
+// braces or blank lines carries nothing to find and is left out.
+func (b *chunkBuilder) addWindow(startLine, endLine int, label chunkLabel) {
+	body := strings.Join(b.lines[startLine-1:endLine], "\n")
+	if !strings.ContainsFunc(body, isWordRune) {
+		return
+	}
+	sum := sha256.Sum256([]byte(body))
+	b.chunks = append(b.chunks, ASTChunk{
+		ChunkIndex:    len(b.chunks),
+		SymbolName:    label.name,
+		SymbolKind:    label.kind,
+		StartLine:     startLine,
+		EndLine:       endLine,
+		Content:       body,
+		ContentSHA256: hex.EncodeToString(sum[:]),
+	})
+}
+
+// appendSpan cuts one top-level span into its header, its members and the tail
+// after the last one, labelling each part with what it belongs to. Members
+// (methods of a class, impl or trait) are chunk boundaries: the header up to the
+// first member keeps the type's label, and each member takes the lines after
+// the previous one (its comments and decorators).
+func (b *chunkBuilder) appendSpan(symbols []SymbolOutline, sp SymbolOutline) {
+	label := spanLabel(sp)
+	cur := sp.StartLine
+	for i, m := range membersWithin(symbols, sp) {
+		if i == 0 && cur < m.StartLine {
+			b.window(cur, m.StartLine-1, label)
+			cur = m.StartLine
+		}
+		b.window(cur, m.EndLine, memberChunkLabel(m))
+		cur = m.EndLine + 1
+	}
+	b.window(cur, sp.EndLine, label)
 }
 
 // membersWithin returns the non-overlapping member symbols (those with a
