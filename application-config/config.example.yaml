@@ -230,6 +230,9 @@ ui:
   # its prompt cache. on asks after every turn, off never. /config switches and
   # saves it; KODE_PROMPT_SUGGESTIONS=false or true overrides it.
   prompt_suggestions: "auto" # auto | on | off
+  # Ring the terminal when a turn of more than 30 seconds ends or a question opens
+  # while you have not pressed a key for 30 seconds.
+  bell: true
 
 memory:
   # Search memory with the first message of a session and add the matching

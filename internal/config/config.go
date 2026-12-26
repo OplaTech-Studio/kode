@@ -529,6 +529,9 @@ type UIConfig struct {
 	PromptSuggestions string `yaml:"prompt_suggestions"`
 	// SuggestionsEnv names the environment variable that decided it, if any.
 	SuggestionsEnv string `yaml:"-"`
+	// Bell rings when a long turn ends or a question opens and no key was
+	// pressed for a while.
+	Bell bool `yaml:"bell"`
 }
 
 // Values of ui.prompt_suggestions.
@@ -648,7 +651,7 @@ func DefaultConfig() Config {
 		Tools:  ToolsConfig{Packs: []string{PackWeb, PackArtifacts}},
 		LSP:    LSPConfig{Enabled: true},
 		Memory: MemoryConfig{AutoRecall: true},
-		UI:     UIConfig{TUI: TUIFullscreen},
+		UI:     UIConfig{TUI: TUIFullscreen, Bell: true},
 	}
 }
 

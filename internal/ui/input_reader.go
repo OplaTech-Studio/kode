@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/crash"
@@ -26,6 +27,7 @@ type ctxReader struct {
 	ctx     context.Context
 	poked   chan struct{} // see poke
 	pokable bool          // Read waits for a new key, and not for the rest of one or of a paste
+	last    atomic.Int64  // when a key came in, in Unix nanoseconds
 }
 
 // errPoked ends a Read that waits for input without any.
@@ -168,6 +170,7 @@ func (r *ctxReader) start() {
 				buf := make([]byte, 4096)
 				n, err := r.src.Read(buf)
 				if n > 0 {
+					r.last.Store(time.Now().UnixNano())
 					r.chunks <- buf[:n]
 				}
 				if err != nil {

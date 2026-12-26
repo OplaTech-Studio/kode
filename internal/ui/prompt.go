@@ -353,6 +353,7 @@ func (p *Prompter) begin(agentName string) (release func()) {
 	p.asking.add(agentName, 1)
 	p.queueMu.Lock()
 	hold := p.activity.hold()
+	p.editor.Ring()
 	return func() {
 		hold()
 		p.queueMu.Unlock()

@@ -399,6 +399,9 @@ func (t *turnBlocks) reset() {
 	t.mu.Unlock()
 }
 
+// longTurn is how long a turn takes that a user does not sit and wait for.
+const longTurn = 30 * time.Second
+
 func executeInteractiveChatTurn(
 	ctx context.Context,
 	r *repl,
@@ -414,6 +417,12 @@ func executeInteractiveChatTurn(
 	r.app.currentRemoteSync().Refresh()
 	r.app.turnsRunning.Add(1)
 	defer r.app.turnsRunning.Add(-1)
+	began := r.now()
+	defer func() {
+		if r.now().Sub(began) >= longTurn && !r.editor.Queued(func(string) bool { return true }) {
+			r.editor.Ring()
+		}
+	}()
 	streams := &turnStreams{renderer: r.renderer}
 	turnCtx = llm.WithRetryNotice(turnCtx, retryNotice(r.activity, streams.take))
 
