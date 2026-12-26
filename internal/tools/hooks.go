@@ -1245,17 +1245,11 @@ func extractReformattedRegion(contentA, contentB string) string {
 		endLine = startLine + maxReformatSnippetLines - 1
 	}
 
-	var b strings.Builder
-	for lineNo := startLine; lineNo <= endLine; lineNo++ {
-		if lineNo > startLine {
-			b.WriteByte('\n')
-		}
-		_, _ = fmt.Fprintf(&b, "%6d\t%s", lineNo, linesB[lineNo-1])
-	}
+	shown := numberLines(linesB, startLine, endLine)
 	if endLine < len(linesB) {
-		_, _ = fmt.Fprintf(&b, "\n... (lines %d-%d of %d shown)", startLine, endLine, len(linesB))
+		shown += fmt.Sprintf("\n... (lines %d-%d of %d shown)", startLine, endLine, len(linesB))
 	}
-	return b.String()
+	return shown
 }
 
 func splitNormalizedLines(s string) []string {

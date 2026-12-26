@@ -126,10 +126,7 @@ func (t *editFileTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 		}, nil
 	}
 	if !ac.ReadTracker.Matches(trackerKey, sha256Bytes(preBytes)) {
-		return CallOutput{
-			Content: staleReadMessage("edit_file", relPath, ac.ReadTracker, trackerKey),
-			IsError: true,
-		}, nil
+		return t.state.refuseUnread(ctx, ac, target, preBytes, args.Edits), nil
 	}
 	preStr := string(preBytes)
 	previewNew, note, matchErr := applyEdits(relPath, preStr, args.Edits)

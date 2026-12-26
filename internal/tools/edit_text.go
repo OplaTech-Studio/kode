@@ -59,12 +59,15 @@ func editLabel(edits []textEdit, i int) string {
 	return fmt.Sprintf("edit %d of %d: ", i+1, len(edits))
 }
 
+var errNotFound = errors.New("old_text not found in file")
+
 // applyEdits makes the edits in order, each on the result of the one before,
 // or none of them. The preview shown for approval and the write both go
 // through it, so they cannot differ. note tells the model what it did besides
 // a plain replacement.
 func applyEdits(relPath, content string, edits []textEdit) (edited, note string, failed *CallOutput) {
 	var notes []string
+	before := content
 	for i, e := range edits {
 		if e.OldText == e.NewText { // no reason to have the others written again
 			notes = append(notes, editLabel(edits, i)+"changed nothing: old_text and new_text are identical")
@@ -75,6 +78,9 @@ func applyEdits(relPath, content string, edits []textEdit) (edited, note string,
 			msg := fmt.Sprintf("edit_file %s: %s%v", relPath, editLabel(edits, i), err)
 			if len(edits) > 1 {
 				msg += "; no edit was made"
+			}
+			if errors.Is(err, errNotFound) {
+				msg += lookedLike(before, e.OldText)
 			}
 			return "", "", &CallOutput{Content: msg, IsError: true}
 		}
@@ -106,7 +112,7 @@ func replaceText(content string, e textEdit) (edited, note string, err error) {
 		}
 	}
 	if count == 0 {
-		return "", "", errors.New("old_text not found in file")
+		return "", "", errNotFound
 	}
 	first := strings.Index(view, e.OldText)
 	switch {

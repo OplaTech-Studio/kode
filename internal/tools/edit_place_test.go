@@ -1,0 +1,108 @@
+package tools_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+	"github.com/OplaTech-Studio/kode/internal/tools"
+)
+
+// numbered is a file whose lines say their number, with a function at 50.
+func numbered() string {
+	lines := make([]string, 100)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line %d", i+1)
+	}
+	copy(lines[49:], []string{"func fifty() error {", "\tif ready {", "\t\treturn nil", "\t}", "\treturn errLate", "}"})
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// An edit of a file that was not read, or has changed, is refused with the lines
+// it is about, and the same edit is made the next time.
+func TestARefusedEditShowsTheLinesItIsAbout(t *testing.T) {
+	t.Parallel()
+	edit := map[string]any{"path": "f", "edits": edits{
+		{"old_text": "\t\treturn nil\n\t}\n", "new_text": "\t\treturn errNone\n\t}\n"},
+		{"old_text": "line 80\n", "new_text": "line eighty\n"},
+	}}
+	for name, prepare := range map[string]func(t *testing.T, reg *tools.Registry, root string){
+		"never read": func(*testing.T, *tools.Registry, string) {},
+		"changed since": func(t *testing.T, reg *tools.Registry, root string) {
+			writeWorktreeFile(t, root, "f", "something else")
+			execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := setupTestSuiteEnv(t, "acceptEdits")
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.FileNotes = func(context.Context, string) string { return "what is known about f" }
+			})
+			prepare(t, reg, env.ws.WorktreeRoot)
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "f", numbered())
+			out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, edit))
+			if err != nil || !out.IsError {
+				t.Fatalf("%+v, %v", out, err)
+			}
+			for _, want := range []string{"    49\tline 49\n", "    52\t\t\treturn nil\n", "    56\tline 56\n...\n    77\tline 77\n", "    83\tline 83", "what is known about f"} {
+				if !strings.Contains(out.Content, want) {
+					t.Errorf("no %q in:\n%s", want, out.Content)
+				}
+			}
+			if strings.Contains(out.Content, "line 40") {
+				t.Errorf("more than the places:\n%s", out.Content)
+			}
+			execToolOK(t, reg, "edit_file", edit)
+		})
+	}
+}
+
+// Without a place to show, or with a file that the agent may not read, the
+// refusal says no more than that, and the file still counts as unread.
+func TestARefusedEditShowsNothingItCannotPlace(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ path, old string }{
+		"not in the file":     {"f", "nothing like it"},
+		"all over the file":   {"f", "\t\treturn nothing\n\n}"},
+		"a forbidden file":    {"secret.txt", "line 80\n"},
+		"more than is shown":  {"f", strings.Join(strings.Split(numbered(), "\n")[5:95], "\n")},
+		"a piece of too many": {"f", "line"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, reg := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "acceptEdits", DenyPaths: []string{"secret.txt"}})
+			writeWorktreeFile(t, env.ws.WorktreeRoot, tc.path, numbered())
+			for range 2 {
+				out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": tc.path, "old_text": tc.old, "new_text": "x"}))
+				if err != nil || !out.IsError || strings.Contains(out.Content, "\t") || !strings.Contains(out.Content, "read the file with read_file") {
+					t.Errorf("%+v, %v", out, err)
+				}
+			}
+		})
+	}
+}
+
+// An old text that is not in the file is answered with what looks most like it.
+func TestAnEditThatDoesNotMatchShowsWhatLooksLikeIt(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "f", numbered())
+	execToolOK(t, reg, "read_file", map[string]any{"path": "f"})
+	for old, want := range map[string]string{
+		"func fifty() error {\n    if ready {\n        return nil": "    51\t\tif ready {\n",
+		"\treturn errSoon\n}\nline 56":                             "    56\tline 56\n",
+		"nothing like it":                                          "",
+	} {
+		out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": "f", "old_text": old, "new_text": "x"}))
+		if err != nil || !out.IsError || !strings.Contains(out.Content, "old_text not found in file") {
+			t.Fatalf("%+v, %v", out, err)
+		}
+		if !strings.Contains(out.Content, want) || strings.Contains(out.Content, "look most like it") != (want != "") {
+			t.Errorf("%q is answered with:\n%s", old, out.Content)
+		}
+	}
+}
