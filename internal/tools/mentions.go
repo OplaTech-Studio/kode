@@ -377,98 +377,158 @@ func (s *sharedFSState) attachFile(ctx context.Context, m mention, data []byte) 
 }
 
 func (s *sharedFSState) listMentionDirectory(relOS string, auth *agent.Authorizer) (string, int, error) {
-	root, below := s.at(relOS)
-	f, err := root.OpenFile(below, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	l, err := s.readMentionDir(relOS, auth)
 	if err != nil {
 		return "", 0, err
 	}
-	defer func() { _ = f.Close() }()
+	return l.format(), min(len(l.names), maxMentionDirListing), nil
+}
 
-	dirEntries, err := f.ReadDir(maxMentionDirScan + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", 0, err
+// readMentionDir reads the directory a mention names and keeps the entries the
+// policy lets the agent see, by the name the listing shows them under.
+func (s *sharedFSState) readMentionDir(relOS string, auth *agent.Authorizer) (mentionListing, error) {
+	root, below := s.at(relOS)
+	f, err := root.OpenFile(below, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return mentionListing{}, err
 	}
-	scanCapped := len(dirEntries) > maxMentionDirScan
-	if scanCapped {
-		dirEntries = dirEntries[:maxMentionDirScan]
+	defer func() { _ = f.Close() }()
+	dirEntries, scanCapped, err := readMentionDirEntries(f)
+	if err != nil {
+		return mentionListing{}, err
 	}
 
 	baseSlash := filepath.ToSlash(relOS)
 	if baseSlash == "." {
 		baseSlash = ""
 	}
-
-	var names []string
-	for _, d := range dirEntries {
-		name := d.Name()
-		if strings.EqualFold(name, ".git") {
-			continue
-		}
-		childSlash := name
-		if baseSlash != "" {
-			childSlash = baseSlash + "/" + name
-		}
-		if strings.EqualFold(childSlash, WorktreesDir) {
-			continue
-		}
-		childOS := filepath.FromSlash(childSlash)
-		isDir := d.IsDir()
-		isSymlink := d.Type()&fs.ModeSymlink != 0
-		if isDir || isSymlink {
-			loc, locErr := s.locate(childOS)
-			if locErr != nil || loc.InKodeHome || loc.InGitMetadata || !loc.InWorktree {
-				continue
-			}
-			if isSymlink {
-				info, statErr := root.Stat(filepath.Join(below, name))
-				if statErr != nil {
-					continue
-				}
-				isDir = info.IsDir()
-				if !isDir && !info.Mode().IsRegular() {
-					continue
-				}
-			}
-		} else if !d.Type().IsRegular() {
-			if d.Type() != fs.ModeIrregular || !isRegularFileInRoot(root, filepath.Join(below, name)) {
-				continue
-			}
-		}
-		if auth != nil {
-			if dec, _ := auth.CheckRead(childSlash); dec == agent.DecisionDeny {
-				continue
-			}
-		}
-		if isDir {
-			names = append(names, name+"/")
-		} else {
-			names = append(names, name)
-		}
-	}
-
-	slices.Sort(names)
-	total := len(names)
-	shown := names
-	if len(shown) > maxMentionDirListing {
-		shown = shown[:maxMentionDirListing]
-	}
-
 	displayDir := "./"
 	if baseSlash != "" {
 		displayDir = baseSlash + "/"
 	}
-	var b strings.Builder
-	if total == 0 {
-		_, _ = fmt.Fprintf(&b, "directory: %s (empty, 0 entries)", displayDir)
-		return b.String(), 0, nil
+
+	dir := mentionDir{s: s, root: root, below: below, base: baseSlash, auth: auth}
+	var names []string
+	for _, d := range dirEntries {
+		if name, kept := dir.entry(d); kept {
+			names = append(names, name)
+		}
 	}
-	_, _ = fmt.Fprintf(&b, "directory: %s (%s)\n", displayDir, countLabel(total, "entry", "entries"))
+	slices.Sort(names)
+	return mentionListing{displayDir: displayDir, names: names, scanCapped: scanCapped}, nil
+}
+
+// readMentionDirEntries reads the entries a listing shows and says when the
+// directory holds more than maxMentionDirScan of them.
+func readMentionDirEntries(f *os.File) (dirEntries []fs.DirEntry, scanCapped bool, err error) {
+	dirEntries, err = f.ReadDir(maxMentionDirScan + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false, err
+	}
+	if len(dirEntries) > maxMentionDirScan {
+		return dirEntries[:maxMentionDirScan], true, nil
+	}
+	return dirEntries, false, nil
+}
+
+// mentionListing is what a mentioned directory offers the prompt: the names
+// that may be shown, sorted, and whether the read of the directory was capped.
+type mentionListing struct {
+	displayDir string
+	names      []string
+	scanCapped bool
+}
+
+// format is the attached block of the listing, cut to maxMentionDirListing
+// names.
+func (l mentionListing) format() string {
+	var b strings.Builder
+	total := len(l.names)
+	if total == 0 {
+		_, _ = fmt.Fprintf(&b, "directory: %s (empty, 0 entries)", l.displayDir)
+		return b.String()
+	}
+	shown := l.names
+	if len(shown) > maxMentionDirListing {
+		shown = shown[:maxMentionDirListing]
+	}
+	_, _ = fmt.Fprintf(&b, "directory: %s (%s)\n", l.displayDir, countLabel(total, "entry", "entries"))
 	b.WriteString(strings.Join(shown, "\n"))
-	if total > len(shown) || scanCapped {
+	if total > len(shown) || l.scanCapped {
 		omitted := total - len(shown)
 		_, _ = fmt.Fprintf(&b, "\n... [%d+ more entries omitted; use glob to filter]", max(1, omitted))
 	}
-	return b.String(), len(shown), nil
+	return b.String()
+}
+
+// mentionDir is the open directory of a mention, with the rules its entries
+// are kept by.
+type mentionDir struct {
+	s     *sharedFSState
+	root  *os.Root
+	below string // the directory in root
+	base  string // its slash path, "" for the worktree itself
+	auth  *agent.Authorizer
+}
+
+// entry is the name d is listed under, with a slash for a directory, or false
+// for an entry the listing leaves out: git metadata, the worktrees directory,
+// anything that leaves the worktree or that the agent may not read.
+func (d *mentionDir) entry(e fs.DirEntry) (string, bool) {
+	name := e.Name()
+	if strings.EqualFold(name, ".git") {
+		return "", false
+	}
+	childSlash := name
+	if d.base != "" {
+		childSlash = d.base + "/" + name
+	}
+	if strings.EqualFold(childSlash, WorktreesDir) {
+		return "", false
+	}
+	isDir, kept := d.entryKind(e, childSlash)
+	if !kept {
+		return "", false
+	}
+	if d.auth != nil {
+		if dec, _ := d.auth.CheckRead(childSlash); dec == agent.DecisionDeny {
+			return "", false
+		}
+	}
+	if isDir {
+		return name + "/", true
+	}
+	return name, true
+}
+
+// entryKind reports whether an entry is listed and whether it is a directory:
+// one with a directory or a link where it is must stay in the worktree, and a
+// link must lead to a directory or a regular file.
+func (d *mentionDir) entryKind(e fs.DirEntry, childSlash string) (isDir, kept bool) {
+	if e.IsDir() || e.Type()&fs.ModeSymlink != 0 {
+		return d.linkedKind(e, childSlash)
+	}
+	if e.Type().IsRegular() {
+		return false, true
+	}
+	return false, e.Type() == fs.ModeIrregular && isRegularFileInRoot(d.root, filepath.Join(d.below, e.Name()))
+}
+
+// linkedKind is entryKind for a directory or a link: both have to land in the
+// worktree, and a link is what it leads to.
+func (d *mentionDir) linkedKind(e fs.DirEntry, childSlash string) (isDir, kept bool) {
+	loc, err := d.s.locate(filepath.FromSlash(childSlash))
+	if err != nil || loc.InKodeHome || loc.InGitMetadata || !loc.InWorktree {
+		return false, false
+	}
+	if e.Type()&fs.ModeSymlink == 0 {
+		return true, true
+	}
+	info, err := d.root.Stat(filepath.Join(d.below, e.Name()))
+	if err != nil {
+		return false, false
+	}
+	return info.IsDir(), info.IsDir() || info.Mode().IsRegular()
 }
 
 func formatMentionNumberedSlice(displayPath, content string, reqStart, reqEnd int) (string, int) {

@@ -229,13 +229,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "cmd/kode:artifactUI.command",
-      "value": 35,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "cmd/kode:cloneTokens",
       "value": 41,
       "reason": "existing debt when the quality gates were added",
@@ -586,20 +579,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/slash:Router.addModel",
-      "value": 33,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/slash:Router.formatDebugStatus",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/slash:Router.prepareWritableAgentDir",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -775,22 +754,8 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/tools:sharedFSState.listMentionDirectory",
-      "value": 49,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/tools:shellTool.Execute",
       "value": 36,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:Editor.runArtifactList",
-      "value": 57,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1069,21 +1034,7 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/tools:sharedFSState.listMentionDirectory",
-      "value": 31,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:Editor.readEscapeSequence",
-      "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/ui:Editor.runArtifactList",
       "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"

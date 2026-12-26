@@ -42,78 +42,121 @@ func (r *Router) handleDebug(ctx context.Context, args string) (string, error) {
 }
 
 func (r *Router) formatDebugStatus(st dap.SessionStatus) string {
-	var b strings.Builder
-	b.WriteString("debugger:")
-	row := func(label, value string) {
-		_, _ = fmt.Fprintf(&b, "\n  %-13s%s", label, value)
+	d := debugReport{r: r, st: st}
+	d.writeStatus()
+	d.writeAdapters()
+	d.writeTarget()
+	d.writePaused()
+	d.writeBreakpoints()
+	if st.Active {
+		d.b.WriteString("\nuse /debug stop to end the session")
 	}
+	return d.b.String()
+}
 
-	stateLabel := strings.TrimSpace(st.State)
+// debugReport writes the lines of the /debug status output, one field at a
+// time, each when the session has something to say of it.
+type debugReport struct {
+	r  *Router
+	st dap.SessionStatus
+	b  strings.Builder
+}
+
+// row writes one labelled field.
+func (d *debugReport) row(label, value string) {
+	_, _ = fmt.Fprintf(&d.b, "\n  %-13s%s", label, value)
+}
+
+// writeStatus is the state of the session, with the stop reason of a paused
+// one.
+func (d *debugReport) writeStatus() {
+	d.b.WriteString("debugger:")
+	stateLabel := strings.TrimSpace(d.st.State)
 	if stateLabel == "" {
 		stateLabel = "idle"
 	}
-	if st.Active && stateLabel == "paused" && strings.TrimSpace(st.StopReason) != "" {
-		stateLabel += " (" + oneLineSafe(st.StopReason, 80) + ")"
+	if d.st.Active && stateLabel == "paused" && strings.TrimSpace(d.st.StopReason) != "" {
+		stateLabel += " (" + oneLineSafe(d.st.StopReason, 80) + ")"
 	}
-	row("status", ui.TermSafe(stateLabel))
+	d.row("status", ui.TermSafe(stateLabel))
+}
 
-	for i, adapter := range r.adapterRows(st.Adapters) {
-		row([]string{"adapter", ""}[min(i, 1)], adapter)
+// writeAdapters is one row per debug adapter found.
+func (d *debugReport) writeAdapters() {
+	for i, adapter := range d.r.adapterRows(d.st.Adapters) {
+		d.row([]string{"adapter", ""}[min(i, 1)], adapter)
 	}
+}
 
-	if st.Active {
-		targetText := strings.TrimSpace(st.Mode + " " + st.Target)
-		if len(st.Args) > 0 {
-			targetText += " " + strings.Join(st.Args, " ")
-		}
-		row("target", oneLineSafe(targetText, 120))
+// writeTarget is what an active session debugs.
+func (d *debugReport) writeTarget() {
+	if !d.st.Active {
+		return
 	}
+	targetText := strings.TrimSpace(d.st.Mode + " " + d.st.Target)
+	if len(d.st.Args) > 0 {
+		targetText += " " + strings.Join(d.st.Args, " ")
+	}
+	d.row("target", oneLineSafe(targetText, 120))
+}
 
-	if st.Active && st.State == "paused" {
-		loc := oneLineSafe(st.StopLocation, 120)
-		fn := oneLineSafe(st.StopFunction, 120)
-		switch {
-		case loc != "" && fn != "":
-			row("location", loc+" · "+fn)
-		case loc != "":
-			row("location", loc)
-		case fn != "":
-			row("location", fn)
-		}
+// writePaused is where a paused session stands and what its locals hold.
+func (d *debugReport) writePaused() {
+	if !d.st.Active || d.st.State != "paused" {
+		return
+	}
+	d.writeLocation()
+	d.writeLocals()
+}
 
-		if len(st.Locals) == 0 {
-			row("locals", "(none)")
+// writeLocation is the stop location of a paused session, with the function
+// that holds it when it is known.
+func (d *debugReport) writeLocation() {
+	loc := oneLineSafe(d.st.StopLocation, 120)
+	fn := oneLineSafe(d.st.StopFunction, 120)
+	switch {
+	case loc != "" && fn != "":
+		d.row("location", loc+" · "+fn)
+	case loc != "":
+		d.row("location", loc)
+	case fn != "":
+		d.row("location", fn)
+	}
+}
+
+// writeLocals lists the local variables of a paused session, or says it has
+// none.
+func (d *debugReport) writeLocals() {
+	if len(d.st.Locals) == 0 {
+		d.row("locals", "(none)")
+		return
+	}
+	d.b.WriteString("\n  locals:")
+	for _, v := range d.st.Locals {
+		name := oneLineSafe(v.Name, 64)
+		val := oneLineSafe(v.Value, 140)
+		if typ := oneLineSafe(v.Type, 64); typ != "" {
+			_, _ = fmt.Fprintf(&d.b, "\n    %s (%s) = %s", name, typ, val)
 		} else {
-			b.WriteString("\n  locals:")
-			for _, v := range st.Locals {
-				name := oneLineSafe(v.Name, 64)
-				val := oneLineSafe(v.Value, 140)
-				if typ := oneLineSafe(v.Type, 64); typ != "" {
-					_, _ = fmt.Fprintf(&b, "\n    %s (%s) = %s", name, typ, val)
-				} else {
-					_, _ = fmt.Fprintf(&b, "\n    %s = %s", name, val)
-				}
-			}
+			_, _ = fmt.Fprintf(&d.b, "\n    %s = %s", name, val)
 		}
 	}
+}
 
-	if len(st.Breakpoints) == 0 {
-		row("breakpoints", "none")
-	} else {
-		_, _ = fmt.Fprintf(&b, "\n  breakpoints (%d):", len(st.Breakpoints))
-		for _, bp := range st.Breakpoints {
-			badge := "queued"
-			if bp.Verified {
-				badge = "verified"
-			}
-			_, _ = fmt.Fprintf(&b, "\n    [%s] %s", badge, oneLineSafe(bp.String(), 240))
+// writeBreakpoints lists the breakpoints, marked verified or queued.
+func (d *debugReport) writeBreakpoints() {
+	if len(d.st.Breakpoints) == 0 {
+		d.row("breakpoints", "none")
+		return
+	}
+	_, _ = fmt.Fprintf(&d.b, "\n  breakpoints (%d):", len(d.st.Breakpoints))
+	for _, bp := range d.st.Breakpoints {
+		badge := "queued"
+		if bp.Verified {
+			badge = "verified"
 		}
+		_, _ = fmt.Fprintf(&d.b, "\n    [%s] %s", badge, oneLineSafe(bp.String(), 240))
 	}
-
-	if st.Active {
-		b.WriteString("\nuse /debug stop to end the session")
-	}
-	return b.String()
 }
 
 func (r *Router) adapterRows(adapters []dap.AdapterInfo) []string {

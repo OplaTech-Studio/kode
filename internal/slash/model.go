@@ -375,82 +375,142 @@ func (r *Router) addModel(ctx context.Context, provider, name, effort string) (s
 			return pickCancelled, err
 		}
 	}
-	infos, listErr := r.opts.Models.ListModels(ctx, provider)
+	infos, listErr := r.providerModels(ctx, provider)
 	if cancelledByUser(listErr) {
 		return pickCancelled, nil
 	}
-	if listErr == nil && len(infos) == 0 {
-		listErr = errors.New("GET /models listed no models")
+	a := modelAdd{
+		r: r, ctx: ctx, snap: snap, provider: provider, name: name, effort: effort,
+		infos: infos, listErr: listErr, known: r.configuredModels(snap),
 	}
-	known := r.configuredModels(snap)
-
-	var info llm.ModelInfo
-	switch {
-	case name == "" && listErr == nil:
-		items := make([]ui.PickItem, len(infos))
-		for i, in := range infos {
-			note := infoNote(in)
-			if _, added := findModel(known, in.ID); added {
-				note = joinNote(note, "added")
-			}
-			items[i] = ui.PickItem{Label: in.ID, Note: note}
-		}
-		idx, ok, err := r.pick(ctx, fmt.Sprintf("Add a model from provider %s", provider), items)
-		if err != nil || !ok {
-			return pickCancelled, err
-		}
-		info = infos[idx]
-		name = info.ID
-	case name == "":
-		typed, ok, err := r.askLine(ctx, "model name ("+ui.TermSafe(listErr.Error())+")", "")
-		if err != nil || !ok || typed == "" {
-			return pickCancelled, err
-		}
-		if err := config.CheckModelName(typed); err != nil {
-			return "", err
-		}
-		name = typed
-	case listErr == nil:
-		if i := slices.IndexFunc(infos, func(in llm.ModelInfo) bool { return strings.EqualFold(in.ID, name) }); i >= 0 {
-			info = infos[i]
-			name = info.ID
-		}
+	if out, err := a.chooseModel(); out != "" || err != nil {
+		return out, err
 	}
-	safe := ui.TermSafe(name)
-	if m, ok := findModel(known, name); ok {
+	if m, ok := findModel(a.known, a.name); ok {
 		out, err := r.useModel(ctx, m, effort, true)
-		return safe + " is already in your models\n" + out, err
+		return ui.TermSafe(a.name) + " is already in your models\n" + out, err
 	}
+	return a.addChoice()
+}
 
+// modelAdd is one model being added: the name the user gave or chose, what
+// GET /models said of the provider and of the model it names.
+type modelAdd struct {
+	r        *Router
+	ctx      context.Context
+	snap     config.ModelsConfig
+	provider string
+	name     string
+	effort   string
+	infos    []llm.ModelInfo
+	listErr  error
+	known    []config.ModelSpec
+	info     llm.ModelInfo
+}
+
+// providerModels is what the provider lists, or why it lists nothing that can
+// be offered: a list that holds no model at all is an error.
+func (r *Router) providerModels(ctx context.Context, provider string) ([]llm.ModelInfo, error) {
+	infos, err := r.opts.Models.ListModels(ctx, provider)
+	if err == nil && len(infos) == 0 {
+		return infos, errors.New("GET /models listed no models")
+	}
+	return infos, err
+}
+
+// chooseModel settles the name of the model to add and its entry in the
+// provider's list. out is what addModel returns instead when there is no model
+// to add, and the name given to the provider is kept as it is for a provider
+// that lists no models.
+func (a *modelAdd) chooseModel() (out string, err error) {
+	switch {
+	case a.name == "" && a.listErr == nil:
+		return a.chooseListed()
+	case a.name == "":
+		return a.chooseTyped()
+	case a.listErr == nil:
+		a.info, a.name = matchProviderModel(a.infos, a.name)
+	}
+	return "", nil
+}
+
+// chooseListed offers what the provider lists and takes the row the user
+// picked.
+func (a *modelAdd) chooseListed() (string, error) {
+	items := make([]ui.PickItem, len(a.infos))
+	for i, in := range a.infos {
+		note := infoNote(in)
+		if _, added := findModel(a.known, in.ID); added {
+			note = joinNote(note, "added")
+		}
+		items[i] = ui.PickItem{Label: in.ID, Note: note}
+	}
+	idx, ok, err := a.r.pick(a.ctx, fmt.Sprintf("Add a model from provider %s", a.provider), items)
+	if err != nil || !ok {
+		return pickCancelled, err
+	}
+	a.info = a.infos[idx]
+	a.name = a.info.ID
+	return "", nil
+}
+
+// chooseTyped asks for a name when the provider lists nothing, and checks it.
+func (a *modelAdd) chooseTyped() (string, error) {
+	typed, ok, err := a.r.askLine(a.ctx, "model name ("+ui.TermSafe(a.listErr.Error())+")", "")
+	if err != nil || !ok || typed == "" {
+		return pickCancelled, err
+	}
+	if err := config.CheckModelName(typed); err != nil {
+		return "", err
+	}
+	a.name = typed
+	return "", nil
+}
+
+// matchProviderModel is the entry of infos that names name, in the spelling of
+// the provider. A name the provider does not list is left as it is, without
+// an entry.
+func matchProviderModel(infos []llm.ModelInfo, name string) (llm.ModelInfo, string) {
+	i := slices.IndexFunc(infos, func(in llm.ModelInfo) bool { return strings.EqualFold(in.ID, name) })
+	if i < 0 {
+		return llm.ModelInfo{}, name
+	}
+	return infos[i], infos[i].ID
+}
+
+// addChoice saves the model as a choice, then switches to it and says what
+// neither the provider nor the user told of it.
+func (a *modelAdd) addChoice() (string, error) {
+	safe := ui.TermSafe(a.name)
 	spec := config.ModelSpec{
-		Provider:      provider,
-		Model:         name,
-		ContextWindow: info.ContextWindow,
-		Pricing:       info.Pricing,
-		Efforts:       info.Efforts,
-		Vision:        info.Vision,
+		Provider:      a.provider,
+		Model:         a.name,
+		ContextWindow: a.info.ContextWindow,
+		Pricing:       a.info.Pricing,
+		Efforts:       a.info.Efforts,
+		Vision:        a.info.Vision,
 	}
 	if spec.ContextWindow == 0 {
-		cw, ok, err := r.askContextWindow(ctx, safe)
+		cw, ok, err := a.r.askContextWindow(a.ctx, safe)
 		if err != nil || !ok {
 			return pickCancelled, err
 		}
 		spec.ContextWindow = cw
 	}
-	_, note, err := r.saveConfig(func(path string) (bool, error) { return config.SaveModelChoice(path, spec) })
+	_, note, err := a.r.saveConfig(func(path string) (bool, error) { return config.SaveModelChoice(path, spec) })
 	if err != nil {
 		return "", err
 	}
-	r.setChoices(append(slices.Clone(snap.Choices), spec))
+	a.r.setChoices(append(slices.Clone(a.snap.Choices), spec))
 
 	lines := []string{"added " + safe + " (" + modelNote(spec) + ")" + note}
-	if !info.HasPricing {
+	if !a.info.HasPricing {
 		lines = append(lines, "no price known, so /cost does not count it; add pricing to its models.choices entry to fix that")
 	}
-	if !info.VisionKnown {
+	if !a.info.VisionKnown {
 		lines = append(lines, "images stay off for it; set vision: true on its entry if it reads images")
 	}
-	out, err := r.useModel(ctx, spec, effort, true)
+	out, err := a.r.useModel(a.ctx, spec, a.effort, true)
 	if out == pickCancelled {
 		out = "model unchanged"
 	}

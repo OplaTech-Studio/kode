@@ -125,67 +125,116 @@ func (u *artifactUI) command(ctx context.Context, name string) (string, error) {
 	if !u.prompter.CanAnswer() {
 		return u.plainList(list), nil
 	}
-	var notes []string
-	cursor := 0
+	return u.listAtTerminal(ctx)
+}
+
+// listAtTerminal shows the list at the terminal until the user leaves it,
+// applying the actions they pick, and joins the notes the actions left for
+// the agent.
+func (u *artifactUI) listAtTerminal(ctx context.Context) (string, error) {
+	s := &artifactListSession{u: u}
 	for {
-		list, err = u.store.List(ctx)
+		done, err := s.round(ctx)
 		if err != nil {
 			return "", err
 		}
-		rows := make([]ui.ArtifactRow, len(list))
-		for i, m := range list {
-			rows[i] = ui.ArtifactRow{Name: m.Name, Kind: string(m.Kind), Detail: u.detail(m)}
-		}
-		idx, act, ok, err := u.prompter.ArtifactList(ctx, ui.ArtifactListOptions{
-			Rows:    rows,
-			Cursor:  cursor,
-			Preview: func(i int) (string, error) { return u.preview(list[i]) },
-			Editor: func(ctx context.Context, i int) (string, error) {
-				note, err := u.edit(ctx, list[i])
-				if m, gerr := u.store.Get(list[i].ID); gerr == nil {
-					list[i], rows[i].Detail = m, u.detail(m)
-				}
-				return note, err
-			},
-		})
-		if err != nil {
-			if errors.Is(err, ui.ErrInputInterrupted) {
-				break
-			}
-			return "", err
-		}
-		if !ok {
-			break
-		}
-		cursor = idx
-		m := list[idx]
-		var note string
-		switch act {
-		case ui.ArtifactOpen:
-			note, err = u.open(ctx, m)
-		case ui.ArtifactListApprove:
-			mode, chosen, cerr := u.prompter.ChoosePlanMode(ctx, ui.TermSafe(m.Name))
-			if cerr != nil || !chosen {
-				err = cerr
-				break
-			}
-			note, err = u.apply(ctx, m, ui.ArtifactDecision{Action: ui.ArtifactApprove, Mode: mode})
-		case ui.ArtifactListReject:
-			reason, chosen, cerr := u.prompter.AskLine(ctx, "Why reject "+ui.TermSafe(m.Name)+"? (sent to kode)", "")
-			if cerr != nil || !chosen {
-				err = cerr
-				break
-			}
-			note, err = u.apply(ctx, m, ui.ArtifactDecision{Action: ui.ArtifactReject, Reason: reason})
-		}
-		if err != nil {
-			return "", err
-		}
-		if note != "" {
-			notes = append(notes, note)
+		if done {
+			return strings.Join(s.notes, "\n"), nil
 		}
 	}
-	return strings.Join(notes, "\n"), nil
+}
+
+// artifactListSession is the /artifacts list as the terminal shows it: the
+// artifacts last read, their rows, the row the cursor goes back to, and the
+// notes the actions left for the agent.
+type artifactListSession struct {
+	u      *artifactUI
+	cursor int
+	list   []artifact.Meta
+	rows   []ui.ArtifactRow
+	notes  []string
+}
+
+// round shows the list as the store has it now and applies the action the
+// user picks on it; done says the user left the list.
+func (s *artifactListSession) round(ctx context.Context) (bool, error) {
+	list, err := s.u.store.List(ctx)
+	if err != nil {
+		return false, err
+	}
+	s.list, s.rows = list, s.u.artifactRows(list)
+	idx, act, ok, err := s.u.prompter.ArtifactList(ctx, s.options())
+	if errors.Is(err, ui.ErrInputInterrupted) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return true, nil
+	}
+	s.cursor = idx
+	note, err := s.u.runAction(ctx, s.list[idx], act)
+	if err != nil {
+		return false, err
+	}
+	if note != "" {
+		s.notes = append(s.notes, note)
+	}
+	return false, nil
+}
+
+// options is the list the dialog shows: the rows of the artifacts last read,
+// with the preview and the editor hooked to those artifacts.
+func (s *artifactListSession) options() ui.ArtifactListOptions {
+	return ui.ArtifactListOptions{
+		Rows:    s.rows,
+		Cursor:  s.cursor,
+		Preview: func(i int) (string, error) { return s.u.preview(s.list[i]) },
+		Editor:  s.edit,
+	}
+}
+
+// edit opens row i in the user's editor, and refreshes the artifact and its
+// row, so the list still on screen shows the revision the edit saved.
+func (s *artifactListSession) edit(ctx context.Context, i int) (string, error) {
+	note, err := s.u.edit(ctx, s.list[i])
+	if m, gerr := s.u.store.Get(s.list[i].ID); gerr == nil {
+		s.list[i], s.rows[i].Detail = m, s.u.detail(m)
+	}
+	return note, err
+}
+
+// artifactRows is the list row of every artifact, with its detail line.
+func (u *artifactUI) artifactRows(list []artifact.Meta) []ui.ArtifactRow {
+	rows := make([]ui.ArtifactRow, len(list))
+	for i, m := range list {
+		rows[i] = ui.ArtifactRow{Name: m.Name, Kind: string(m.Kind), Detail: u.detail(m)}
+	}
+	return rows
+}
+
+// runAction does what the user picked for m in the list: it opens it, or
+// asks for the mode or the reason that approves or rejects a plan, and
+// returns the note the action left for the agent.
+func (u *artifactUI) runAction(ctx context.Context, m artifact.Meta, act ui.ArtifactListAction) (string, error) {
+	switch act {
+	case ui.ArtifactOpen:
+		return u.open(ctx, m)
+	case ui.ArtifactListApprove:
+		mode, chosen, err := u.prompter.ChoosePlanMode(ctx, ui.TermSafe(m.Name))
+		if err != nil || !chosen {
+			return "", err
+		}
+		return u.apply(ctx, m, ui.ArtifactDecision{Action: ui.ArtifactApprove, Mode: mode})
+	case ui.ArtifactListReject:
+		reason, chosen, err := u.prompter.AskLine(ctx, "Why reject "+ui.TermSafe(m.Name)+"? (sent to kode)", "")
+		if err != nil || !chosen {
+			return "", err
+		}
+		return u.apply(ctx, m, ui.ArtifactDecision{Action: ui.ArtifactReject, Reason: reason})
+	}
+	return "", nil
 }
 
 // find matches name exactly, then as the only artifact whose name starts

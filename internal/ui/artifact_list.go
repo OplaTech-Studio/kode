@@ -103,6 +103,38 @@ func (l *artifactList) current() (listEntry, bool) {
 	return es[l.cursor], true
 }
 
+// selectRow puts the cursor on the entry of row, leaving it where it was
+// when no entry holds that row.
+func (l *artifactList) selectRow(row int) {
+	for i, en := range l.entries() {
+		if en.row == row {
+			l.cursor = i
+		}
+	}
+}
+
+// move shifts the cursor to the entry by steps, wrapping, and puts the
+// action choice back on the entry's first action; with no entries it stays.
+func (l *artifactList) move(n, by int) {
+	if n > 0 {
+		l.cursor, l.action = (l.cursor+n+by)%n, 0
+	}
+}
+
+// cycleAction moves the action choice one step along the actions of the
+// entry under the cursor: back for ←, forward for →.
+func (l *artifactList) cycleAction(cur listEntry, has, back bool) {
+	if !has || cur.row < 0 {
+		return
+	}
+	k := len(rowActions(l.opts.Rows[cur.row].Kind))
+	d := 1
+	if back {
+		d = k - 1
+	}
+	l.action = (l.action + d) % k
+}
+
 func (l *artifactList) lines(cols, termRows int) []string {
 	st := l.st
 	w := cols - 1
@@ -227,103 +259,162 @@ func (e *Editor) runArtifactList(ctx context.Context, l *artifactList) (int, Art
 	defer func() { _, _ = io.WriteString(e.out, showCursor) }()
 
 	// The cursor starts on the row the caller named.
-	for i, en := range l.entries() {
-		if en.row == l.opts.Cursor {
-			l.cursor = i
+	l.selectRow(l.opts.Cursor)
+	r := &artifactListRun{e: e, ctx: ctx, l: l, f: &inlineFrame{out: e.out}, restore: &restore}
+	return r.loop()
+}
+
+// artifactListEnd is how the list closed: the row and action the user chose,
+// or the error that took the list down.
+type artifactListEnd struct {
+	row int
+	act ArtifactListAction
+	ok  bool
+	err error
+}
+
+// artifactListRun is the /artifacts list on the terminal: it draws the list's
+// frame, reads one key at a time and applies it to the list.
+type artifactListRun struct {
+	e       *Editor
+	ctx     context.Context
+	l       *artifactList
+	f       *inlineFrame
+	restore *func() // the dialog's raw mode restore, replaced when the terminal is lent out
+	shown   bool
+}
+
+func (r *artifactListRun) loop() (int, ArtifactListAction, bool, error) {
+	for {
+		end, closed := r.turn()
+		if closed {
+			return end.row, end.act, end.ok, end.err
 		}
 	}
-	f := &inlineFrame{out: e.out}
-	for shown := false; ; shown = true {
-		cols, rows, _ := e.tty.Size()
-		if cols < 20 {
-			cols = defaultTermWidth
-		}
-		f.draw(l.lines(cols, rows), cols)
-		if !shown {
-			e.dialogShownLocked()
-		}
-		if err := ctx.Err(); err != nil {
-			f.erase()
-			return 0, 0, false, err
-		}
-		ev, readErr := e.readInputEvent()
-		if readErr != nil {
-			f.erase()
-			if errors.Is(readErr, io.EOF) {
-				return 0, 0, false, nil
-			}
-			return 0, 0, false, readErr
-		}
-		l.notice = ""
-		n := len(l.entries())
-		cur, has := l.current()
-		switch ev.kind {
-		case keyUp:
-			if n > 0 {
-				l.cursor, l.action = (l.cursor+n-1)%n, 0
-			}
-		case keyDown:
-			if n > 0 {
-				l.cursor, l.action = (l.cursor+1)%n, 0
-			}
-		case keyLeft, keyRight:
-			if has && cur.row >= 0 {
-				k := len(rowActions(l.opts.Rows[cur.row].Kind))
-				d := 1
-				if ev.kind == keyLeft {
-					d = k - 1
-				}
-				l.action = (l.action + d) % k
-			}
-		case keyEnter:
-			if !has {
-				continue
-			}
-			if cur.row < 0 {
-				l.expanded = !l.expanded
-				continue
-			}
-			f.erase()
-			return cur.row, ArtifactListAction(l.action), true, nil
-		case keyText:
-			switch ev.text {
-			case "p":
-				l.preview = !l.preview
-			case "o", "a", "r":
-				if !has || cur.row < 0 {
-					continue
-				}
-				act := map[string]ArtifactListAction{"o": ArtifactOpen, "a": ArtifactListApprove, "r": ArtifactListReject}[ev.text]
-				if int(act) >= len(rowActions(l.opts.Rows[cur.row].Kind)) {
-					l.notice = "only plans are approved or rejected"
-					continue
-				}
-				f.erase()
-				return cur.row, act, true, nil
-			}
-		case keyCtrlG:
-			if !has || cur.row < 0 || l.opts.Editor == nil {
-				continue
-			}
-			f.erase()
-			row := cur.row
-			err := e.handOverTerminal(&restore, func() error {
-				note, err := l.opts.Editor(ctx, row)
-				l.notice = note
-				return err
-			})
-			if err != nil {
-				l.notice = err.Error()
-			}
-			l.cache, l.cacheW = nil, 0
-		case keyEscape, keyCtrlD:
-			f.erase()
-			return 0, 0, false, nil
-		case keyCtrlC:
-			f.erase()
-			return 0, 0, false, ErrInputInterrupted
-		}
+}
+
+// turn draws the list as it stands, reads one key and applies it, reporting
+// whether the key closed the list.
+func (r *artifactListRun) turn() (artifactListEnd, bool) {
+	r.draw()
+	if err := r.ctx.Err(); err != nil {
+		r.f.erase()
+		return artifactListEnd{err: err}, true
 	}
+	ev, readErr := r.e.readInputEvent()
+	if readErr != nil {
+		r.f.erase()
+		if errors.Is(readErr, io.EOF) {
+			return artifactListEnd{}, true
+		}
+		return artifactListEnd{err: readErr}, true
+	}
+	end, closed := r.key(ev)
+	if closed {
+		r.f.erase()
+	}
+	return end, closed
+}
+
+// draw paints the list's frame at the terminal's size; the first frame marks
+// the dialog as shown, which drops the keys typed before it appeared.
+func (r *artifactListRun) draw() {
+	cols, rows, _ := r.e.tty.Size()
+	if cols < 20 {
+		cols = defaultTermWidth
+	}
+	r.f.draw(r.l.lines(cols, rows), cols)
+	if !r.shown {
+		r.e.dialogShownLocked()
+		r.shown = true
+	}
+}
+
+// key applies one key to the list and reports whether the list closed.
+func (r *artifactListRun) key(ev inputEvent) (artifactListEnd, bool) {
+	l := r.l
+	l.notice = ""
+	n := len(l.entries())
+	cur, has := l.current()
+	switch ev.kind {
+	case keyUp:
+		l.move(n, -1)
+	case keyDown:
+		l.move(n, 1)
+	case keyLeft, keyRight:
+		l.cycleAction(cur, has, ev.kind == keyLeft)
+	case keyEnter:
+		return r.enter(cur, has)
+	case keyText:
+		return r.typed(ev.text, cur, has)
+	case keyCtrlG:
+		r.handOverEditor(cur, has)
+	case keyEscape, keyCtrlD:
+		return artifactListEnd{}, true
+	case keyCtrlC:
+		return artifactListEnd{err: ErrInputInterrupted}, true
+	}
+	return artifactListEnd{}, false
+}
+
+// enter picks the entry under the cursor, or expands or collapses the Media
+// group when the cursor is on that group.
+func (r *artifactListRun) enter(cur listEntry, has bool) (artifactListEnd, bool) {
+	if !has {
+		return artifactListEnd{}, false
+	}
+	if cur.row < 0 {
+		r.l.expanded = !r.l.expanded
+		return artifactListEnd{}, false
+	}
+	return artifactListEnd{row: cur.row, act: ArtifactListAction(r.l.action), ok: true}, true
+}
+
+// typed applies the letter keys: p shows or hides the preview, and o, a and
+// r choose open, approve and reject.
+func (r *artifactListRun) typed(text string, cur listEntry, has bool) (artifactListEnd, bool) {
+	switch text {
+	case "p":
+		r.l.preview = !r.l.preview
+		return artifactListEnd{}, false
+	case "o", "a", "r":
+		return r.pickAction(text, cur, has)
+	}
+	return artifactListEnd{}, false
+}
+
+// pickAction opens, approves or rejects the entry under the cursor; a row
+// that has no such action says so and leaves the list open.
+func (r *artifactListRun) pickAction(text string, cur listEntry, has bool) (artifactListEnd, bool) {
+	if !has || cur.row < 0 {
+		return artifactListEnd{}, false
+	}
+	act := map[string]ArtifactListAction{"o": ArtifactOpen, "a": ArtifactListApprove, "r": ArtifactListReject}[text]
+	if int(act) >= len(rowActions(r.l.opts.Rows[cur.row].Kind)) {
+		r.l.notice = "only plans are approved or rejected"
+		return artifactListEnd{}, false
+	}
+	return artifactListEnd{row: cur.row, act: act, ok: true}, true
+}
+
+// handOverEditor opens the row under the cursor in the user's editor with the
+// terminal lent to it and shows what the editor said in the list; the cached
+// previews go, since the row's text may have changed.
+func (r *artifactListRun) handOverEditor(cur listEntry, has bool) {
+	if !has || cur.row < 0 || r.l.opts.Editor == nil {
+		return
+	}
+	r.f.erase()
+	row := cur.row
+	err := r.e.handOverTerminal(r.restore, func() error {
+		note, err := r.l.opts.Editor(r.ctx, row)
+		r.l.notice = note
+		return err
+	})
+	if err != nil {
+		r.l.notice = err.Error()
+	}
+	r.l.cache, r.l.cacheW = nil, 0
 }
 
 // HandOverTerminal lends the terminal to an external attached program (such as
