@@ -149,84 +149,172 @@ func (t *vt) reset() {
 func (t *vt) screenTop() int { return max(0, len(t.lines)-t.height) }
 
 func (t *vt) write(p []byte) {
-	for i := 0; i < len(p); i++ {
-		b := p[i]
+	for len(p) > 0 {
+		var n int
 		switch t.state {
 		case vtGround:
-			switch {
-			case b == 0x1b:
-				t.flushText(false)
-				t.state = vtEsc
-			case b < 0x20 || b == 0x7f:
-				t.flushText(false)
-				t.control(b)
-			default:
-				t.text = append(t.text, b)
-			}
+			n = t.groundBytes(p)
 		case vtEsc:
-			t.seq = t.seq[:0]
-			switch b {
-			case '[':
-				t.state = vtCSI
-			case ']':
-				t.state = vtOSC
-			case 'P', '_', '^', 'X':
-				t.state = vtString
-			case 0x1b:
-			default:
-				t.state = vtGround
-			}
+			t.escByte(p[0])
+			n = 1
 		case vtCSI:
-			switch {
-			case b == 0x1b:
-				// ESC aborts the sequence and starts another, as in a terminal.
-				t.state = vtEsc
-			case b == 0x18 || b == 0x1a: // CAN, SUB
-				t.state = vtGround
-			case b < 0x20 || b == 0x7f:
-				t.control(b)
-			case b >= 0x40 && b <= 0x7e:
-				t.csi(b)
-				t.state = vtGround
-			case len(t.seq) < maxVTSeqBytes:
-				t.seq = append(t.seq, b)
-			}
+			n = t.csiBytes(p)
 		case vtOSC:
-			switch b {
-			case 0x07:
-				t.osc()
-				t.state = vtGround
-			case 0x1b:
-				t.state = vtOSCEsc
-			case 0x18, 0x1a:
-				t.state = vtGround
-			default:
-				if len(t.seq) < maxVTSeqBytes {
-					t.seq = append(t.seq, b)
-				}
-			}
+			n = t.oscBytes(p)
 		case vtOSCEsc:
-			t.osc()
-			t.state = vtGround
-			if b != '\\' {
-				t.state = vtEsc
-				i-- // the ESC started a new sequence
-			}
+			t.oscEscByte(p[0])
+			n = 1
 		case vtString:
-			switch b {
-			case 0x1b:
-				t.state = vtStringEsc
-			case 0x18, 0x1a:
-				t.state = vtGround
-			}
+			n = t.stringBytes(p)
 		case vtStringEsc:
-			t.state = vtString
-			if b == '\\' {
-				t.state = vtGround
-			}
+			t.stringEscByte(p[0])
+			n = 1
 		}
+		p = p[n:]
 	}
 	t.flushText(true)
+}
+
+// groundBytes takes the bytes read outside a sequence and returns how many it
+// read: the printable run joins the text waiting to be placed, and the control
+// or ESC that ends the run ends the read.
+func (t *vt) groundBytes(p []byte) int {
+	i := 0
+	for i < len(p) && p[i] >= 0x20 && p[i] != 0x7f {
+		i++
+	}
+	t.text = append(t.text, p[:i]...)
+	if i == len(p) {
+		return i
+	}
+	t.flushText(false)
+	if p[i] == 0x1b {
+		t.state = vtEsc
+	} else {
+		t.control(p[i])
+	}
+	return i + 1
+}
+
+// escByte reads the byte after ESC: it opens the sequence it names, in place
+// of the parameters of the last one.
+func (t *vt) escByte(b byte) {
+	t.seq = t.seq[:0]
+	switch b {
+	case '[':
+		t.state = vtCSI
+	case ']':
+		t.state = vtOSC
+	case 'P', '_', '^', 'X':
+		t.state = vtString
+	case 0x1b:
+	default:
+		t.state = vtGround
+	}
+}
+
+// csiParamByte reports whether b is kept as a parameter of the CSI sequence
+// being read: its parameter and intermediate bytes, and the bytes above 0x7e,
+// which no terminal reads as a final byte.
+func csiParamByte(b byte) bool {
+	return b >= 0x20 && b <= 0x3f || b >= 0x80
+}
+
+// csiBytes reads a CSI sequence up to and including its final byte, which runs
+// it. The bytes before the final one are its parameters.
+func (t *vt) csiBytes(p []byte) int {
+	i := 0
+	for i < len(p) && csiParamByte(p[i]) {
+		i++
+	}
+	t.appendSeq(p[:i])
+	if i == len(p) {
+		return i
+	}
+	b := p[i]
+	switch {
+	case b == 0x1b:
+		// ESC aborts the sequence and starts another, as in a terminal.
+		t.state = vtEsc
+	case b == 0x18 || b == 0x1a: // CAN, SUB
+		t.state = vtGround
+	case b < 0x20 || b == 0x7f:
+		t.control(b)
+	default: // a final byte, 0x40 to 0x7e
+		t.csi(b)
+		t.state = vtGround
+	}
+	return i + 1
+}
+
+// oscBytes reads an OSC sequence up to and including BEL, the ESC of ST or CAN
+// or SUB: the bytes before them are its parameters.
+func (t *vt) oscBytes(p []byte) int {
+	i := 0
+	for i < len(p) && p[i] != 0x07 && p[i] != 0x1b && p[i] != 0x18 && p[i] != 0x1a {
+		i++
+	}
+	t.appendSeq(p[:i])
+	if i == len(p) {
+		return i
+	}
+	switch p[i] {
+	case 0x07:
+		t.osc()
+		t.state = vtGround
+	case 0x1b:
+		t.state = vtOSCEsc
+	default: // CAN, SUB
+		t.state = vtGround
+	}
+	return i + 1
+}
+
+// oscEscByte reads what follows an ESC inside an OSC sequence: the backslash
+// of ST ends the sequence, and any other byte was ESC starting a new one.
+func (t *vt) oscEscByte(b byte) {
+	t.osc()
+	if b == '\\' {
+		t.state = vtGround
+		return
+	}
+	// The ESC opened a sequence: this byte belongs to it.
+	t.escByte(b)
+}
+
+// stringBytes drops a DCS, APC, PM or SOS string: its bytes are ignored up to
+// ESC, CAN or SUB, and returns how many it read.
+func (t *vt) stringBytes(p []byte) int {
+	i := 0
+	for i < len(p) && p[i] != 0x1b && p[i] != 0x18 && p[i] != 0x1a {
+		i++
+	}
+	if i == len(p) {
+		return i
+	}
+	if p[i] == 0x1b {
+		t.state = vtStringEsc
+	} else {
+		t.state = vtGround
+	}
+	return i + 1
+}
+
+// stringEscByte reads the byte after an ESC inside a string: ST ends it, any
+// other byte goes back to dropping the string.
+func (t *vt) stringEscByte(b byte) {
+	t.state = vtString
+	if b == '\\' {
+		t.state = vtGround
+	}
+}
+
+// appendSeq adds sequence parameters to the ones read so far, up to
+// maxVTSeqBytes.
+func (t *vt) appendSeq(params []byte) {
+	if room := maxVTSeqBytes - len(t.seq); room > 0 {
+		t.seq = append(t.seq, params[:min(len(params), room)]...)
+	}
 }
 
 // flushText places the printable bytes read so far. At the end of a write an
@@ -711,117 +799,191 @@ func (t *vt) appendCells(dst []cell, r int) []cell {
 // they are. A cursor in the reflowed rows stays on its text; the returned
 // row is where row mark went.
 func (t *vt) reflow(keep, mark int) int {
-	w := t.width
 	keep = min(keep, len(t.lines))
 	if keep < len(t.lines) {
 		// The live region starts a line of its own.
 		t.lines[keep].cont = false
 	}
-	curIn := t.row < keep
-	newRow, newCol, newWrap := t.row, t.col, t.wrapNext
-	newMark := mark
-	out := make([]vtLine, 0, len(t.lines)+len(t.lines)/4)
-	var buf []cell
+	r := &vtReflow{
+		t:       t,
+		w:       t.width,
+		out:     make([]vtLine, 0, len(t.lines)+len(t.lines)/4),
+		curIn:   t.row < keep,
+		curRow:  t.row,
+		curCol:  t.col,
+		curWrap: t.wrapNext,
+		mark:    mark,
+		newMark: mark,
+	}
 	for i := 0; i < keep; {
-		j := i + 1
-		for j < keep && t.lines[j].cont {
-			j++
+		i = r.refitLine(i, keep)
+	}
+	return r.finish(keep)
+}
+
+// vtReflow holds the rows a reflow builds, and where the cursor and the row
+// asked for land among them while the rows of a vt are cut again.
+type vtReflow struct {
+	t       *vt
+	w       int
+	out     []vtLine
+	buf     []cell // the cells of one logical line, gathered to be cut again
+	curIn   bool   // the cursor is in the rows being cut again
+	curRow  int    // where the cursor lands
+	curCol  int
+	curWrap bool
+	mark    int // the row the caller asks about
+	newMark int // where that row lands
+}
+
+// refitLine cuts the logical line that starts at row i — that row and the rows
+// it autowrapped into — at the width, and returns the first row after it.
+func (r *vtReflow) refitLine(i, keep int) int {
+	j := i + 1
+	for j < keep && r.t.lines[j].cont {
+		j++
+	}
+	if j == i+1 && r.t.lineLen(i) <= r.w {
+		r.copyRow(i)
+	} else {
+		r.recut(i, j)
+	}
+	return j
+}
+
+// copyRow keeps row i as it is: it already fits the width.
+func (r *vtReflow) copyRow(i int) {
+	t := r.t
+	if i == r.mark {
+		r.newMark = len(r.out)
+	}
+	if r.curIn && t.row == i {
+		r.curRow = len(r.out)
+		col := t.col
+		if t.wrapNext {
+			col++
 		}
-		if j == i+1 && t.lineLen(i) <= w {
-			if i == mark {
-				newMark = len(out)
+		r.cursorAt(col)
+	}
+	l := t.lines[i]
+	l.cont = false
+	r.out = append(r.out, l)
+}
+
+// recut cuts the logical line of rows [i, j) again at the width.
+func (r *vtReflow) recut(i, j int) {
+	curOff, markOff, art := r.gather(i, j)
+	// Blanks at the end of the line would only wrap into empty rows.
+	n := len(r.buf)
+	for n > 0 && r.buf[n-1] == blankCell {
+		n--
+	}
+	r.buf = r.buf[:n]
+	r.cut(curOff, markOff, art)
+}
+
+// gather puts the cells of rows [i, j) in r.buf and reports where the cursor
+// and the marked row sit in them, as cell offsets, and the banner row the
+// logical line shows.
+func (r *vtReflow) gather(i, j int) (curOff, markOff int, art uint8) {
+	t := r.t
+	r.buf = r.buf[:0]
+	curOff, markOff = -1, -1
+	for row := i; row < j; row++ {
+		art = max(art, t.lines[row].art)
+		if row == r.mark {
+			markOff = len(r.buf)
+		}
+		if r.curIn && row == t.row {
+			curOff = len(r.buf) + t.col
+			if t.wrapNext {
+				curOff++
 			}
-			if curIn && t.row == i {
-				newRow, newCol, newWrap = len(out), t.col, false
-				if t.wrapNext {
-					newCol++
-				}
-				if newCol >= w {
-					newCol, newWrap = w-1, true
-				}
-			}
-			l := t.lines[i]
-			l.cont = false
-			out = append(out, l)
-			i = j
+		}
+		r.buf = t.appendCells(r.buf, row)
+	}
+	return curOff, markOff, art
+}
+
+// cut splits the gathered cells into rows of the width, noting where the
+// cursor and the marked row land.
+func (r *vtReflow) cut(curOff, markOff int, art uint8) {
+	first := len(r.out)
+	var row []cell
+	col := 0
+	for k, c := range r.buf {
+		if c.w != 0 && col+int(c.w) > r.w && col > 0 {
+			r.addRow(row, first, art)
+			row, col = nil, 0
+		}
+		if k == curOff {
+			r.curRow, r.curCol, r.curWrap = len(r.out), col, false
+		}
+		if k == markOff {
+			r.newMark = len(r.out)
+		}
+		if c.w == 0 {
+			// The right half of a wide grapheme goes with its left.
 			continue
 		}
-		buf = buf[:0]
-		curOff, markOff := -1, -1
-		var art uint8
-		for r := i; r < j; r++ {
-			art = max(art, t.lines[r].art)
-			if r == mark {
-				markOff = len(buf)
-			}
-			if curIn && r == t.row {
-				curOff = len(buf) + t.col
-				if t.wrapNext {
-					curOff++
-				}
-			}
-			buf = t.appendCells(buf, r)
+		row = append(row, c)
+		if c.w == 2 {
+			row = append(row, cell{st: c.st, link: c.link})
 		}
-		// Blanks at the end of the line would only wrap into empty rows.
-		n := len(buf)
-		for n > 0 && buf[n-1] == blankCell {
-			n--
-		}
-		buf = buf[:n]
-		first := len(out)
-		var row []cell
-		col := 0
-		for k, c := range buf {
-			if c.w != 0 && col+int(c.w) > w && col > 0 {
-				out = append(out, vtLine{cells: row, cont: len(out) > first, art: art})
-				row, col = nil, 0
-			}
-			if k == curOff {
-				newRow, newCol, newWrap = len(out), col, false
-			}
-			if k == markOff {
-				newMark = len(out)
-			}
-			if c.w == 0 {
-				// The right half of a wide grapheme goes with its left.
-				continue
-			}
-			row = append(row, c)
-			if c.w == 2 {
-				row = append(row, cell{st: c.st, link: c.link})
-			}
-			col += int(c.w)
-		}
-		out = append(out, vtLine{cells: row, cont: len(out) > first, art: art})
-		if markOff >= len(buf) {
-			newMark = len(out) - 1
-		}
-		if curOff >= len(buf) {
-			newRow = len(out) - 1
-			newCol, newWrap = col+curOff-len(buf), false
-			if newCol >= w {
-				newCol, newWrap = w-1, true
-			}
-		}
-		i = j
+		col += int(c.w)
 	}
-	shift := len(out) - keep
-	if !curIn {
-		newRow = t.row + shift
+	r.addRow(row, first, art)
+	r.placeLineEnd(col, curOff, markOff)
+}
+
+// addRow appends a row of the line being cut: it continues the row before it
+// unless it is the line's first, row first.
+func (r *vtReflow) addRow(cells []cell, first int, art uint8) {
+	r.out = append(r.out, vtLine{cells: cells, cont: len(r.out) > first, art: art})
+}
+
+// placeLineEnd puts the cursor and the marked row that sat past the cells of
+// the line on its last row, col being the column that row ends at.
+func (r *vtReflow) placeLineEnd(col, curOff, markOff int) {
+	if markOff >= len(r.buf) {
+		r.newMark = len(r.out) - 1
 	}
-	if mark >= keep {
-		newMark = mark + shift
+	if curOff >= len(r.buf) {
+		r.curRow = len(r.out) - 1
+		r.cursorAt(col + curOff - len(r.buf))
+	}
+}
+
+// cursorAt puts the cursor at column col, wrapped when it is past the last one.
+func (r *vtReflow) cursorAt(col int) {
+	r.curCol, r.curWrap = col, false
+	if r.curCol >= r.w {
+		r.curCol, r.curWrap = r.w-1, true
+	}
+}
+
+// finish puts the rows that were not cut back under the new ones and moves the
+// cursor, the marked row and everything that counts rows with them. It returns
+// the row the mark landed on.
+func (r *vtReflow) finish(keep int) int {
+	t := r.t
+	shift := len(r.out) - keep
+	if !r.curIn {
+		r.curRow = t.row + shift
+	}
+	if r.mark >= keep {
+		r.newMark = r.mark + shift
 	}
 	t.upLimit = max(0, t.upLimit+shift)
-	out = append(out, t.lines[keep:]...)
-	t.lines = out
-	t.row, t.col, t.wrapNext = newRow, newCol, newWrap
+	r.out = append(r.out, t.lines[keep:]...)
+	t.lines = r.out
+	t.row, t.col, t.wrapNext = r.curRow, r.curCol, r.curWrap
 	t.frozenTo = 0
 	if over := len(t.lines) - t.maxLines; over > 0 {
 		t.dropTop(over)
-		newMark -= over
+		r.newMark -= over
 	}
-	return max(0, newMark)
+	return max(0, r.newMark)
 }
 
 // pruneLinks drops the link targets no row uses any more.
