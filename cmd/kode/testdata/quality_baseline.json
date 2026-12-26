@@ -278,13 +278,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/agent:Authorizer.EvaluateShell",
-      "value": 37,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/agent:CustomAgentsCatalog.scanUserAgents",
       "value": 31,
       "reason": "existing debt when the quality gates were added",
@@ -350,13 +343,6 @@
       "rule": "cognitive",
       "key": "internal/agent:evaluation.sedDialectOK",
       "value": 69,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/agent:extractSafeArgv",
-      "value": 34,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -964,13 +950,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:Editor.runDialog",
-      "value": 51,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:Editor.runMemoryGraph",
       "value": 39,
       "reason": "existing debt when the quality gates were added",
@@ -980,13 +959,6 @@
       "rule": "cognitive",
       "key": "internal/ui:MatchFileItems",
       "value": 37,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:NewEgoLayout",
-      "value": 45,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1029,13 +1001,6 @@
       "rule": "cognitive",
       "key": "internal/ui:TestPrompterRewindPickerAndDialogs",
       "value": 34,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:artifactView.renderPanel",
-      "value": 48,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1134,13 +1099,6 @@
       "rule": "cyclomatic",
       "key": "cmd/kode:vtStripper.feedRune",
       "value": 45,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/agent:Authorizer.EvaluateShell",
-      "value": 35,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
