@@ -70,11 +70,14 @@ func TestARefusedEditShowsNothingItCannotPlace(t *testing.T) {
 		"a forbidden file":    {"secret.txt", "line 80\n"},
 		"more than is shown":  {"f", strings.Join(strings.Split(numbered(), "\n")[5:95], "\n")},
 		"a piece of too many": {"f", "line"},
+		"one line of seven":   {"f", "completely\nunrelated word\nline 50\nmore nonsense\nand more\nyet more\nlast bit"},
+		"a binary file":       {"db", "line 80\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			env, reg := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "acceptEdits", DenyPaths: []string{"secret.txt"}})
 			writeWorktreeFile(t, env.ws.WorktreeRoot, tc.path, numbered())
+			writeWorktreeFile(t, env.ws.WorktreeRoot, "db", "SQLite\x00\n"+numbered())
 			for range 2 {
 				out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": tc.path, "old_text": tc.old, "new_text": "x"}))
 				if err != nil || !out.IsError || strings.Contains(out.Content, "\t") || !strings.Contains(out.Content, "read the file with read_file") {
@@ -104,5 +107,18 @@ func TestAnEditThatDoesNotMatchShowsWhatLooksLikeIt(t *testing.T) {
 		if !strings.Contains(out.Content, want) || strings.Contains(out.Content, "look most like it") != (want != "") {
 			t.Errorf("%q is answered with:\n%s", old, out.Content)
 		}
+	}
+}
+
+// A line that is too long to be shown whole says so, or the model would send the
+// piece of it as the old text and leave the rest behind.
+func TestARefusedEditMarksALineItCuts(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "acceptEdits")
+	reg := newCoreTestRegistry(t, env, func(*tools.CoreOptions) {})
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "f", "one\nvar s = \""+strings.Repeat("a", 2500)+"\"\n")
+	out, err := reg.Execute(t.Context(), "edit_file", mustJSON(t, map[string]any{"path": "f", "old_text": "var s = \"aaa", "new_text": "x"}))
+	if err != nil || !out.IsError || !strings.Contains(out.Content, "... [line truncated: 2000 of 2510 bytes shown]") {
+		t.Errorf("%+v, %v", out, err)
 	}
 }

@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-
-	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
@@ -28,7 +26,7 @@ type lineSpan struct{ first, last int }
 // need not read all of the file to send the edit again.
 func (s *sharedFSState) refuseUnread(ctx context.Context, ac AgentContext, target changeTarget, disk []byte, edits []textEdit) CallOutput {
 	out := CallOutput{Content: staleReadMessage("edit_file", target.relPath, ac.ReadTracker, target.trackerKey), IsError: true}
-	if s.hiddenFrom(ac, target.relPath) != "" {
+	if s.hiddenFrom(ac, target.relPath) != "" || holdsNUL(string(disk)) {
 		return out
 	}
 	lines := splitNormalizedLines(string(disk))
@@ -86,11 +84,13 @@ func placeOf(lines []string, old string) (lineSpan, bool) {
 		at[line] = append(at[line], i)
 	}
 	score := make(map[int]float64) // by the line of the file where old would begin
+	counted := 0
 	for i, line := range wanted {
 		line = strings.TrimSpace(line)
 		if !strings.ContainsFunc(line, unicode.IsLetter) {
 			continue
 		}
+		counted++
 		found := at[line]
 		if len(found) == 0 && (i == 0 || i == len(wanted)-1) { // may be a piece of a line
 			found = linesWith(lines, line)
@@ -105,7 +105,7 @@ func placeOf(lines []string, old string) (lineSpan, bool) {
 			best, most = start, sum
 		}
 	}
-	if most < 0.5 {
+	if most < max(0.5, float64(counted)/3) {
 		return lineSpan{}, false
 	}
 	return around(best)
@@ -147,7 +147,8 @@ func showSpans(lines []string, spans []lineSpan) string {
 func numberLines(lines []string, first, last int) string {
 	out := make([]string, 0, last-first+1)
 	for n := first; n <= last; n++ {
-		out = append(out, fmt.Sprintf("%6d\t%s", n, textutil.TruncateUTF8(lines[n-1], maxReadLineBytes)))
+		line, _ := cutLine(lines[n-1], maxReadLineBytes)
+		out = append(out, fmt.Sprintf("%6d\t%s", n, line))
 	}
 	return strings.Join(out, "\n")
 }

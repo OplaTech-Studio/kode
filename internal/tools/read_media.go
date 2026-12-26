@@ -49,7 +49,7 @@ func (s *sharedFSState) showFile(ctx context.Context, path string, data []byte, 
 			return out
 		}
 	}
-	if strings.IndexByte(content[:min(len(content), binarySniffBytes)], 0) >= 0 {
+	if holdsNUL(content) {
 		return refuse(fmt.Sprintf("binary file (%d bytes)", len(data)))
 	}
 	formatted, summary := formatNumberedSlice(path, content, args.StartLine, args.EndLine)

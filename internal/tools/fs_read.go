@@ -496,6 +496,20 @@ func formatNumberedSlice(displayPath, content string, reqStart, reqEnd int) (tex
 	return text, fmt.Sprintf("%s:%d-%d", displayPath, first, last)
 }
 
+// cutLine shortens a line that is over limit bytes, and says so in it: what is
+// shown must not be taken for the line.
+func cutLine(line string, limit int) (string, bool) {
+	if len(line) <= limit {
+		return line, false
+	}
+	return fmt.Sprintf("%s ... [line truncated: %d of %d bytes shown]", textutil.TruncateUTF8(line, limit), limit, len(line)), true
+}
+
+// holdsNUL reports whether content is that of a binary file, by its start.
+func holdsNUL(content string) bool {
+	return strings.IndexByte(content[:min(len(content), binarySniffBytes)], 0) >= 0
+}
+
 // NumberedLines shows the lines of content from reqStart to reqEnd as read_file
 // does, within its limits, and says how to read on. Lines over lineBytes are cut,
 // where 0 leaves them whole up to the limit of one call. first and last are the
@@ -532,11 +546,8 @@ func NumberedLines(displayPath, content string, reqStart, reqEnd, lineBytes int)
 	cutLines, budgetHit := false, false
 	last = start - 1
 	for lineNo := start; lineNo <= end; lineNo++ {
-		line := lines[lineNo-1]
-		if len(line) > lineBytes {
-			line = fmt.Sprintf("%s ... [line truncated: %d of %d bytes shown]", textutil.TruncateUTF8(line, lineBytes), lineBytes, len(line))
-			cutLines = true
-		}
+		line, cut := cutLine(lines[lineNo-1], lineBytes)
+		cutLines = cutLines || cut
 		entry := fmt.Sprintf("%6d\t%s", lineNo, line)
 		if lineNo > start && body.Len()+1+len(entry) > maxReadOutputBytes {
 			budgetHit = true

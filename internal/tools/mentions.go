@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -331,7 +330,7 @@ func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string)
 	if len(c.data) > maxReadableFileBytes {
 		return c, fmt.Sprintf("file exceeds %d MiB limit", maxReadableFileBytes>>20)
 	}
-	if bytes.IndexByte(c.data[:min(len(c.data), binarySniffBytes)], 0) >= 0 {
+	if holdsNUL(string(c.data[:min(len(c.data), binarySniffBytes)])) {
 		return c, fmt.Sprintf("binary file (%d bytes)", max(c.size, int64(len(c.data))))
 	}
 	return c, ""
