@@ -78,7 +78,7 @@ func TestRequestBytes(t *testing.T) {
 		{"plain", openai.Options{BaseURL: srv.URL + "/v1", APIKey: key}, full},
 		{"no key", openai.Options{BaseURL: srv.URL + "/v1/"}, tuned},
 		{"cache hints", openai.Options{BaseURL: srv.URL + "/v1", APIKey: key, CacheMode: llm.CacheModeEphemeralBlocks}, full},
-		{"reasoning", openai.Options{BaseURL: srv.URL + "/v1", APIKey: key, SendReasoning: true}, full},
+		{"reasoning", openai.Options{BaseURL: srv.URL + "/v1", APIKey: key, SendReasoning: "always"}, full},
 	} {
 		_, _ = fmt.Fprintf(&got, "# %s\n", tc.name)
 		if _, err := openai.NewClient(tc.opts).StreamChat(context.Background(), tc.req, nil); err != nil {

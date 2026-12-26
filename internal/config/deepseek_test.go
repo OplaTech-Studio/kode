@@ -16,8 +16,8 @@ func TestDeepSeekIsRecognizedByItsAddress(t *testing.T) {
 	for name, tc := range map[string]struct{ provider, protocol, reasoning string }{
 		"its address":      {"base_url: https://api.deepseek.com/v1", config.ProtocolDeepSeek, "always"},
 		"its name":         {"protocol: deepseek", config.ProtocolDeepSeek, "always"},
-		"another choice":   {"base_url: https://api.deepseek.com\n    protocol: openai", config.ProtocolOpenAI, "never"},
-		"behind a gateway": {"base_url: https://api.deepseek.com.example.com/v1", config.ProtocolOpenAI, "never"},
+		"another choice":   {"base_url: https://api.deepseek.com\n    protocol: openai", config.ProtocolOpenAI, "auto"},
+		"behind a gateway": {"base_url: https://api.deepseek.com.example.com/v1", config.ProtocolOpenAI, "auto"},
 	} {
 		cfg, err := loadWith(t, "providers:\n  default:\n    "+tc.provider+"\nmodels:\n  main: {model: deepseek-flash, context_window: 5000}\n", "")
 		if err != nil {

@@ -33,7 +33,7 @@ var protocolClients = map[string]func(stream.Endpoint, config.ProviderConfig) pr
 func newOpenAIClient(e stream.Endpoint, p config.ProviderConfig) providerClient {
 	return openai.NewClient(openai.Options{
 		Endpoint:      e,
-		SendReasoning: p.SendReasoning == "always",
+		SendReasoning: p.SendReasoning,
 		CacheMode:     llm.CacheMode(p.CacheMode),
 		APIVersion:    p.APIVersion,
 	})

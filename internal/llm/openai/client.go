@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -30,9 +31,10 @@ const outOfResources = "insufficient_system_resource"
 type Options struct {
 	stream.Endpoint
 	CacheMode llm.CacheMode
-	// SendReasoning replays reasoning_content on every assistant message when
-	// true and never when false, so a sent message never changes bytes later.
-	SendReasoning bool
+	// SendReasoning is "always", "never" or, for anything else, up to the model:
+	// see config.ProviderConfig. It holds for every assistant message, so a sent
+	// message never changes bytes later.
+	SendReasoning string
 	// APIVersion picks the older API of Azure; see config.ProviderConfig.
 	APIVersion string
 }
@@ -41,7 +43,7 @@ type Options struct {
 type Client struct {
 	endpoint      *stream.Endpoint
 	cacheMode     llm.CacheMode
-	sendReasoning bool
+	sendReasoning string
 	apiVersion    string
 }
 
@@ -58,6 +60,23 @@ func NewClient(opts Options) *Client {
 func (c *Client) isAzure() bool { return c.endpoint.Protocol == config.ProtocolAzure }
 
 func (c *Client) isDeepSeek() bool { return c.endpoint.Protocol == config.ProtocolDeepSeek }
+
+// sendsReasoning reports whether model gets back what it thought. The makers of
+// these ask for it between the steps of a tool loop:
+// https://api-docs.deepseek.com/guides/thinking_mode,
+// https://docs.z.ai/guides/capabilities/thinking-mode and
+// https://platform.kimi.ai/docs/guide/use-thinking-models, read on 2026-12-26.
+func (c *Client) sendsReasoning(model string) bool {
+	switch c.sendReasoning {
+	case "always":
+		return true
+	case "never":
+		return false
+	}
+	return slices.ContainsFunc([]string{"deepseek", "glm-", "kimi-"}, func(family string) bool {
+		return strings.Contains(strings.ToLower(model), family)
+	})
+}
 
 // url is where path, such as /chat/completions, is for model. On Azure the
 // model is the name of a deployment. The v1 API takes it in the body, as OpenAI
@@ -342,18 +361,20 @@ func (c *Client) encodeChatRequest(req llm.ChatRequest) ([]byte, error) {
 		breakpointIdx = cacheBreakpoints(req.Messages, maxEphemeralCacheHints-usedHints)
 	}
 
+	sendReasoning := c.sendsReasoning(req.Model)
+	deepSeek := c.isDeepSeek() || strings.Contains(strings.ToLower(req.Model), "deepseek")
 	msgs := make([]wireMessage, len(req.Messages))
 	for i, m := range req.Messages {
 		wm := wireMessage{
 			Role:       m.Role,
 			ToolCallID: m.ToolCallID,
 		}
-		// All or nothing per provider: replaying reasoning only for the current
+		// All or nothing per model: replaying reasoning only for the current
 		// tool loop would change an assistant message's bytes once the next user
 		// message arrives, and miss the prompt cache from there on.
 		// DeepSeek wants the field of every answer, also of one that another model
 		// gave and that has no reasoning.
-		if c.sendReasoning && (m.ReasoningContent != "" || c.isDeepSeek() && m.Role == llm.RoleAssistant) {
+		if sendReasoning && (m.ReasoningContent != "" || deepSeek && m.Role == llm.RoleAssistant) {
 			wm.ReasoningContent = &m.ReasoningContent
 		}
 		if len(m.ToolCalls) > 0 {

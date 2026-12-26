@@ -479,20 +479,27 @@ func TestStreamChatReasoningReplayIsFixedPerProvider(t *testing.T) {
 		llm.Message{Role: llm.RoleAssistant, Content: "answer"},
 		llm.Message{Role: llm.RoleUser, Content: "second"},
 	)
-	for _, send := range []bool{false, true} {
+	for _, tc := range []struct {
+		choice, model string
+		send          bool
+	}{
+		{"never", "deepseek-v4.1-flash", false}, {"always", "m", true}, {"auto", "m", false}, {"", "m", false},
+		{"auto", "deepseek-v4.1-flash", true}, {"auto", "Z-AI/GLM-5.3", true}, {"auto", "moonshotai/kimi-k3", true},
+	} {
+		send := tc.send
 		srv, bodies := sseServer(t, `{"choices":[{"delta":{"content":"ok"}}]}`)
-		client := openai.NewClient(openai.Options{BaseURL: srv.URL, SendReasoning: send})
+		client := openai.NewClient(openai.Options{BaseURL: srv.URL, SendReasoning: tc.choice})
 		for _, msgs := range [][]llm.Message{loopTurn, nextTurn} {
-			if _, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: "m", Messages: msgs}, nil); err != nil {
+			if _, err := client.StreamChat(context.Background(), llm.ChatRequest{Model: tc.model, Messages: msgs}, nil); err != nil {
 				t.Fatalf("StreamChat: %v", err)
 			}
 		}
 		first, second := wireMessages(t, (*bodies)[0]), wireMessages(t, (*bodies)[1])
 		if string(first[1]) != string(second[1]) {
-			t.Errorf("send=%v: assistant message bytes changed between turns:\n%s\n%s", send, first[1], second[1])
+			t.Errorf("%+v: assistant message bytes changed between turns:\n%s\n%s", tc, first[1], second[1])
 		}
 		if got := strings.Contains(string(first[1]), "loop-thought"); got != send {
-			t.Errorf("send=%v: reasoning sent = %v in %s", send, got, first[1])
+			t.Errorf("%+v: reasoning sent = %v in %s", tc, got, first[1])
 		}
 	}
 }

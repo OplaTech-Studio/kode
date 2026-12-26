@@ -597,8 +597,8 @@ func TestLoadSendReasoningAndTurnInputTokenCap(t *testing.T) {
 			t.Fatalf("Load: %v", err)
 		}
 		for name, p := range cfg.Providers {
-			if p.SendReasoning != "never" {
-				t.Errorf("providers.%s.send_reasoning = %q, want never", name, p.SendReasoning)
+			if p.SendReasoning != "auto" {
+				t.Errorf("providers.%s.send_reasoning = %q, want auto", name, p.SendReasoning)
 			}
 		}
 		if cfg.Agent.MaxTurnInputTokens != 5_000_000 {

@@ -87,7 +87,7 @@ data: [DONE]
 
 `
 
-func deepSeek(t *testing.T, protocol string, sendReasoning bool, answers ...string) (*strictDeepSeek, *openai.Client) {
+func deepSeek(t *testing.T, protocol, sendReasoning string, answers ...string) (*strictDeepSeek, *openai.Client) {
 	t.Helper()
 	d := &strictDeepSeek{answers: answers}
 	srv := httptest.NewServer(d)
@@ -115,12 +115,17 @@ func quiet(llm.StreamEvent) error { return nil }
 
 func TestDeepSeekGetsWhatItWants(t *testing.T) {
 	t.Parallel()
-	_, plain := deepSeek(t, config.ProtocolOpenAI, false, deepSeekAnswer)
+	_, plain := deepSeek(t, config.ProtocolOpenAI, "never", deepSeekAnswer)
 	if _, err := plain.StreamChat(t.Context(), deepSeekRequest, quiet); err == nil || !strings.Contains(err.Error(), "reasoning_content") {
 		t.Fatalf("control: chat completions as for others gave %v", err)
 	}
 
-	d, c := deepSeek(t, config.ProtocolDeepSeek, true, deepSeekAnswer)
+	_, gateway := deepSeek(t, config.ProtocolOpenAI, "auto", deepSeekAnswer)
+	if _, err := gateway.StreamChat(t.Context(), deepSeekRequest, quiet); err != nil {
+		t.Fatalf("behind a gateway: %v", err)
+	}
+
+	d, c := deepSeek(t, config.ProtocolDeepSeek, "always", deepSeekAnswer)
 	req := deepSeekRequest
 	req.ResponseSchema = json.RawMessage(`{"type":"object"}`)
 	resp, err := c.StreamChat(t.Context(), req, quiet)
@@ -153,7 +158,7 @@ func TestDeepSeekGetsWhatItWants(t *testing.T) {
 func TestDeepSeekThinksAsMuchAsChosen(t *testing.T) {
 	t.Parallel()
 	for effort, want := range map[string]string{"none": `map[type:disabled] <nil>`, "low": `<nil> low`, "max": `<nil> max`} {
-		d, c := deepSeek(t, config.ProtocolDeepSeek, true, deepSeekAnswer)
+		d, c := deepSeek(t, config.ProtocolDeepSeek, "always", deepSeekAnswer)
 		req := deepSeekRequest
 		req.ReasoningEffort = effort
 		if _, err := c.StreamChat(t.Context(), req, quiet); err != nil {
@@ -164,7 +169,7 @@ func TestDeepSeekThinksAsMuchAsChosen(t *testing.T) {
 		}
 	}
 	// Any other provider gets the level as it is.
-	d, c := deepSeek(t, config.ProtocolOpenAI, true, deepSeekAnswer)
+	d, c := deepSeek(t, config.ProtocolOpenAI, "always", deepSeekAnswer)
 	req := deepSeekRequest
 	req.Messages, req.ReasoningEffort = req.Messages[:2], "none"
 	if _, err := c.StreamChat(t.Context(), req, quiet); err != nil || d.last()["reasoning_effort"] != "none" || d.last()["thinking"] != nil {
@@ -175,7 +180,7 @@ func TestDeepSeekThinksAsMuchAsChosen(t *testing.T) {
 func TestDeepSeekIsAskedAgainWhenItGivesUp(t *testing.T) {
 	t.Parallel()
 	gaveUp := `data: {"choices":[{"index":0,"delta":{"content":""},"finish_reason":"insufficient_system_resource"}]}` + "\n\ndata: [DONE]\n\n"
-	d, c := deepSeek(t, config.ProtocolDeepSeek, true, gaveUp, deepSeekAnswer)
+	d, c := deepSeek(t, config.ProtocolDeepSeek, "always", gaveUp, deepSeekAnswer)
 	resp, err := c.StreamChat(t.Context(), deepSeekRequest, quiet)
 	if err != nil || len(resp.Message.ToolCalls) != 1 || len(d.bodies) != 2 {
 		t.Errorf("%d requests gave %+v, %v; want the answer of the second", len(d.bodies), resp.Message, err)
@@ -184,7 +189,7 @@ func TestDeepSeekIsAskedAgainWhenItGivesUp(t *testing.T) {
 
 func TestDeepSeekModelsAreKnown(t *testing.T) {
 	t.Parallel()
-	_, c := deepSeek(t, config.ProtocolDeepSeek, true, deepSeekAnswer)
+	_, c := deepSeek(t, config.ProtocolDeepSeek, "always", deepSeekAnswer)
 	models, err := c.ListModels(t.Context())
 	if err != nil || len(models) != 3 {
 		t.Fatalf("%+v, %v", models, err)

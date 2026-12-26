@@ -45,7 +45,7 @@ var (
 		ProtocolOpenAI, ProtocolAzure, ProtocolAnthropic, ProtocolResponses, ProtocolGemini, ProtocolVertex, ProtocolBedrock, ProtocolDeepSeek,
 	}
 	validCacheModes    = []string{"none", "ephemeral_blocks"}
-	validSendReasoning = []string{"never", "always"}
+	validSendReasoning = []string{"auto", "never", "always"}
 )
 
 // ProviderConfig configures the HTTP endpoint of a model provider.
@@ -76,11 +76,13 @@ type ProviderConfig struct {
 	CacheMode   string   `yaml:"cache_mode"`
 	Timeout     Duration `yaml:"timeout"`
 	IdleTimeout Duration `yaml:"idle_timeout"`
-	// SendReasoning is "never" (default) or "always": whether reasoning_content
-	// is sent back on assistant messages. Never is safe for providers that
-	// reject it in input; thinking models that need it within a tool loop (Kimi,
-	// Qwen3-Thinking) take always, which is the default for ProtocolDeepSeek. A
-	// fixed choice keeps every sent message byte-stable for the prompt cache.
+	// SendReasoning says whether reasoning_content is sent back on assistant
+	// messages: "always", "never", which is safe for providers that reject it in
+	// input, or "auto" (default), for the models whose makers ask for it, also
+	// behind a gateway. Without it such a model forgets at every step what it
+	// thought at the one before. ProtocolDeepSeek takes always. The choice hangs
+	// on the model alone, so every sent message stays byte-stable for the prompt
+	// cache.
 	SendReasoning string `yaml:"send_reasoning"`
 	APIKey        Secret `yaml:"-"`
 	// KeyFromEnv is set when APIKey came from the process environment rather
@@ -167,7 +169,7 @@ func (p ProviderConfig) withDefaults() ProviderConfig {
 		// With tools it answers 400 to a history that lacks what a model thought.
 		p.SendReasoning = cmp.Or(p.SendReasoning, "always")
 	}
-	p.SendReasoning = cmp.Or(p.SendReasoning, "never")
+	p.SendReasoning = cmp.Or(p.SendReasoning, "auto")
 	if p.Protocol == ProtocolVertex {
 		p.APIKeyEnv = "" // the default provider has the variable of another vendor's key
 	}
