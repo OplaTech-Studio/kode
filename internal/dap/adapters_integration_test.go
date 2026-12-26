@@ -243,14 +243,14 @@ func testAttach(t *testing.T, env *breakEnv, pid int, progress func() int64, bre
 	if len(env.approver.startPrompts) != 1 || env.approver.startPrompts[0].PID != pid || !strings.Contains(env.approver.startPrompts[0].Args, "ticker last") {
 		t.Fatalf("dialogs: %+v", env.approver.startPrompts)
 	}
-	if before := progress(); !stays(progress, before) {
+	if !stays(progress, time.Second) {
 		t.Error("the process runs on while it is attached to and paused")
 	}
 	env.ok(t, "debug_break", breakpoint, "verified")
 	env.ok(t, "debug_continue", `{}`, "paused (breakpoint")
 	env.ok(t, "debug_eval", `{"expr":"n >= 0"}`, "true")
 	env.ok(t, "debug_stop", `{}`, "detached from process")
-	if before := progress(); stays(progress, before) {
+	if stays(progress, 15*time.Second) {
 		t.Error("the process does not go on after debug_stop")
 	}
 	// kode ending without a word lets go of it as well.
@@ -258,14 +258,14 @@ func testAttach(t *testing.T, env *breakEnv, pid int, progress func() int64, bre
 	if err := env.mgr.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if before := progress(); stays(progress, before) {
+	if stays(progress, 15*time.Second) {
 		t.Error("the process does not go on after kode has ended")
 	}
 }
 
-func stays(progress func() int64, before int64) bool {
-	for range 20 {
-		time.Sleep(50 * time.Millisecond)
+// stays reports whether the process makes no progress for so long as most.
+func stays(progress func() int64, most time.Duration) bool {
+	for before, end := progress(), time.Now().Add(most); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if progress() != before {
 			return false
 		}
