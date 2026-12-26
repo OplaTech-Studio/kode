@@ -274,6 +274,8 @@ func gatePrompt(st *state, m milestone, name Role, diff Diff, place Place) strin
 	case RoleChallenger:
 		p.say(`Write tests and small programs only in %s, and run them. Try edge cases, wrong input, large input, repeated and parallel use, whatever the requirements allow. Begin with what a user meets every day, leave out what nobody would ever enter, and stop when more of the same finds nothing new. Nothing of yours is kept, so put the input and the output that show a fault into its text. file is the file at fault, not your test.
 
+When the changes read, write or check files of some kind, try real ones too: what you and the workers made up has the same gaps as the code. Look for them on this machine (this repository, the caches of dependencies, /usr/share) and run many of them through it. Each that fails or comes out wrong is a finding, also when it did so before these changes.
+
 When people will see or use what was made, first use it from start to end as somebody who sees it for the first time: a page with the browser tools if you have them, in the sizes and colors it is meant for, a program by running it. What makes that person stumble, search or lose work is a finding, a minor one if the requirements are met all the same.
 
 Judge a screen by your screenshots, with the sketch in the specification, if there is one, and with this:
