@@ -366,6 +366,10 @@ func TestAConversationThatIsOpenStaysWhereItIs(t *testing.T) {
 	}
 	defer func() { _ = a.Close() }()
 	saved, err := a.Sessions.ListByCWD(t.Context(), r.repo, 5)
+	for until := time.Now().Add(30 * time.Second); err == nil && len(saved) == 0 && time.Now().Before(until); { // it is saved after it is shown
+		time.Sleep(20 * time.Millisecond)
+		saved, err = a.Sessions.ListByCWD(t.Context(), r.repo, 5)
+	}
 	if err != nil || len(saved) != 1 {
 		t.Fatal(saved, err)
 	}
