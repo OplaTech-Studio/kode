@@ -194,6 +194,11 @@ log:
 agent:
   # A turn stops once its steps have sent this many input tokens in total.
   max_turn_input_tokens: 2000000
+  # How much of a model's context window the main agent works with. At 60 % of it
+  # old tool results are shortened, at 80 % a summary takes the place of the older
+  # turns. Every step pays for reading the conversation again, so a window of a
+  # million tokens is not filled. 0 is the whole window; sub-agents have 200000.
+  max_context_tokens: 400000
   # Where a task sub-agent's git worktree branches from: default (origin's
   # default branch, else HEAD) or head (the current local HEAD).
   worktree_base_ref: "default"

@@ -630,11 +630,14 @@ func TestLoadSendReasoningAndTurnInputTokenCap(t *testing.T) {
 		if cfg.Agent.MaxTurnInputTokens != 5_000_000 {
 			t.Errorf("agent.max_turn_input_tokens = %d, want 5000000", cfg.Agent.MaxTurnInputTokens)
 		}
+		if cfg.Agent.MaxContextTokens != 400_000 {
+			t.Errorf("agent.max_context_tokens = %d, want 400000", cfg.Agent.MaxContextTokens)
+		}
 	})
 
 	t.Run("overrides are read", func(t *testing.T) {
 		t.Parallel()
-		cfg, err := load(t, "providers:\n  default:\n    send_reasoning: always\nagent:\n  max_turn_input_tokens: 500000\n")
+		cfg, err := load(t, "providers:\n  default:\n    send_reasoning: always\nagent:\n  max_turn_input_tokens: 500000\n  max_context_tokens: 0\n")
 		if err != nil {
 			t.Fatalf("Load: %v", err)
 		}
@@ -644,13 +647,18 @@ func TestLoadSendReasoningAndTurnInputTokenCap(t *testing.T) {
 		if cfg.Agent.MaxTurnInputTokens != 500000 {
 			t.Errorf("max_turn_input_tokens = %d, want 500000", cfg.Agent.MaxTurnInputTokens)
 		}
+		if cfg.Agent.MaxContextTokens != 0 {
+			t.Errorf("max_context_tokens = %d, want 0", cfg.Agent.MaxContextTokens)
+		}
 	})
 
 	t.Run("invalid values are rejected", func(t *testing.T) {
 		t.Parallel()
-		_, err := load(t, "providers:\n  default:\n    send_reasoning: sometimes\nagent:\n  max_turn_input_tokens: 0\n")
-		if err == nil || !strings.Contains(err.Error(), "send_reasoning") || !strings.Contains(err.Error(), "max_turn_input_tokens") {
-			t.Fatalf("Load error = %v, want both fields reported", err)
+		_, err := load(t, "providers:\n  default:\n    send_reasoning: sometimes\nagent:\n  max_turn_input_tokens: 0\n  max_context_tokens: -1\n")
+		for _, field := range []string{"send_reasoning", "max_turn_input_tokens", "max_context_tokens"} {
+			if err == nil || !strings.Contains(err.Error(), field) {
+				t.Errorf("Load error = %v, want %s reported", err, field)
+			}
 		}
 	})
 }

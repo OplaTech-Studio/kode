@@ -25,6 +25,10 @@ const redactedPlaceholder = "[REDACTED]"
 
 const defaultMaxTurnInputTokens = 5_000_000
 
+// defaultMaxContextTokens: every step reads the whole conversation again, also
+// from a cache that has to be paid for.
+const defaultMaxContextTokens = 400_000
+
 // Secret holds sensitive credentials so string formatting, JSON, and YAML
 // serialization never expose the underlying value.
 type Secret struct {
@@ -124,6 +128,10 @@ type AgentConfig struct {
 	// tokens in total, so a runaway tool loop cannot spend without bound.
 	// Tokens from the provider's cache count for their share of the price.
 	MaxTurnInputTokens int `yaml:"max_turn_input_tokens"`
+	// MaxContextTokens is how much of the context window of a model the main agent
+	// works with, before old results are shortened and a summary is written. 0 is
+	// the whole window.
+	MaxContextTokens int `yaml:"max_context_tokens"`
 	// WorktreeBaseRef is where a task sub-agent's git worktree branches from:
 	// "default" (the remote's default branch, falling back to HEAD) or "head"
 	// (the current local HEAD). Empty means "default".
@@ -651,6 +659,7 @@ func DefaultConfig() Config {
 		Agent: AgentConfig{
 			MaxTurnInputTokens: defaultMaxTurnInputTokens,
 			KeepAwake:          true,
+			MaxContextTokens:   defaultMaxContextTokens,
 		},
 		Team:   defaultTeamConfig(),
 		Agents: defaultAgentsConfig(),
@@ -1101,6 +1110,9 @@ func (c Config) Validate() error {
 	}
 	if c.Agent.MaxTurnInputTokens <= 0 {
 		errs = append(errs, errors.New("agent.max_turn_input_tokens must be > 0"))
+	}
+	if c.Agent.MaxContextTokens < 0 {
+		errs = append(errs, errors.New("agent.max_context_tokens must be >= 0"))
 	}
 	if err := c.Team.validate(); err != nil {
 		errs = append(errs, err)

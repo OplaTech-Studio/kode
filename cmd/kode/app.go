@@ -639,6 +639,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		MaxSteps:           a.maxSteps,
 		BudgetNotices:      true,
 		MaxTurnInputTokens: a.Config.Agent.MaxTurnInputTokens,
+		MaxContextTokens:   a.Config.Agent.MaxContextTokens,
 		DisableAutoRecall:  !a.Config.Memory.AutoRecall,
 		Session:            sess,
 		Router:             a.LLMRouter,

@@ -1005,11 +1005,20 @@ func TestAFailedCompactionIsTriedAgainWhenTheRequestIsTooLong(t *testing.T) {
 	}
 }
 
-// In a window of a million tokens a sub-agent drops results it has seen long
-// before that is full: every step pays for reading them again.
-func TestSubagentWorksWithASmallerWindow(t *testing.T) {
+// In a window of a million tokens an agent drops results it has seen long before
+// that is full: every step pays for reading them again.
+func TestAnAgentWorksWithASmallerWindow(t *testing.T) {
 	t.Parallel()
-	for _, isSubagent := range []bool{false, true} {
+	for name, tc := range map[string]struct {
+		isSubagent bool
+		most       int
+		drops      bool
+	}{
+		"the main agent with the whole window": {drops: false},
+		"the main agent with a limit":          {most: 210_000, drops: true},
+		"a limit above what is used":           {most: 400_000, drops: false},
+		"a sub-agent":                          {isSubagent: true, most: 400_000, drops: true},
+	} {
 		exec := &fakeToolExecutor{tools: map[string]fakeTool{
 			"read_file": simpleTool("read_file", agent.ToolRiskReadOnly, func(context.Context, json.RawMessage) (agent.ToolResult, error) {
 				return agent.ToolResult{Content: strings.Repeat("a line of a file\n", 2000)}, nil
@@ -1027,9 +1036,13 @@ func TestSubagentWorksWithASmallerWindow(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 1_000_000), Executor: exec, IsSubagent: isSubagent})
-		if _, err := loop.RunTurn(t.Context(), "read both", agent.TurnHooks{}); err != nil {
+		loop := agent.NewLoop(agent.LoopOptions{Session: sess, Router: newFakeModelRouter(client, nil, 1_000_000), Executor: exec, IsSubagent: tc.isSubagent, MaxContextTokens: tc.most})
+		out, err := loop.RunTurn(t.Context(), "read both", agent.TurnHooks{})
+		if err != nil {
 			t.Fatal(err)
+		}
+		if tc.most == 210_000 && out.ContextWindow != tc.most {
+			t.Errorf("%s: the window is %d", name, out.ContextWindow)
 		}
 		sent := client.reqs[len(client.reqs)-1].Messages
 		var sizes []int
@@ -1038,8 +1051,8 @@ func TestSubagentWorksWithASmallerWindow(t *testing.T) {
 				sizes = append(sizes, len(m.Content))
 			}
 		}
-		if len(sizes) != 2 || (sizes[0] < 1000) != isSubagent || sizes[1] < 30_000 {
-			t.Errorf("sub-agent %v: results of %v bytes went out", isSubagent, sizes)
+		if len(sizes) != 2 || (sizes[0] < 1000) != tc.drops || sizes[1] < 30_000 {
+			t.Errorf("%s: results of %v bytes went out", name, sizes)
 		}
 	}
 }

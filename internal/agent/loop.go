@@ -555,7 +555,10 @@ type LoopOptions struct {
 	// MaxTurnInputTokens caps the input tokens one turn may spend across its
 	// steps; 0 means defaultMaxTurnInputTokens.
 	MaxTurnInputTokens int
-	ScopeContext       func(ctx context.Context) context.Context
+	// MaxContextTokens is how much of a model's context window the main agent
+	// works with; 0 is all of it. A sub-agent has subagentWindow.
+	MaxContextTokens int
+	ScopeContext     func(ctx context.Context) context.Context
 	// DisableAutoRecall turns off the memory_search the loop runs by itself
 	// on the first message of a session (memory.auto_recall: false, and
 	// sub-agents, which get their context from the parent).
@@ -582,6 +585,7 @@ type Loop struct {
 	executor     ToolExecutor
 	scopeCtx     func(ctx context.Context) context.Context
 	maxTurnInput int
+	maxContext   int
 	autoRecall   bool
 	budgetNotes  bool
 	lifecycle    LifecycleHooks
@@ -631,10 +635,14 @@ func NewLoop(opts LoopOptions) *Loop {
 		executor:     opts.Executor,
 		scopeCtx:     opts.ScopeContext,
 		maxTurnInput: cmp.Or(max(0, opts.MaxTurnInputTokens), defaultMaxTurnInputTokens),
+		maxContext:   opts.MaxContextTokens,
 		autoRecall:   !opts.DisableAutoRecall,
 		budgetNotes:  opts.BudgetNotices,
 		lifecycle:    opts.LifecycleHooks,
 		planning:     opts.Planning,
+	}
+	if l.isSubagent {
+		l.maxContext = subagentWindow
 	}
 	l.SetMaxSteps(opts.MaxSteps)
 	return l
@@ -1051,11 +1059,12 @@ func (l *Loop) shrink(ctx context.Context, prefix PrefixSnapshot, history []llm.
 }
 
 // window is how much context the loop works with. Every step pays for reading
-// all of it again. A sub-agent has one task, so in a model with a window of a
-// million tokens it drops old results long before that is full.
+// all of it again, so in a model with a window of a million tokens an agent drops
+// old results long before that is full, and a sub-agent, which has one task,
+// sooner.
 func (l *Loop) window(spec config.ModelSpec) int {
-	if l.isSubagent {
-		return min(spec.ContextWindow, subagentWindow)
+	if l.maxContext > 0 {
+		return min(spec.ContextWindow, l.maxContext)
 	}
 	return spec.ContextWindow
 }
