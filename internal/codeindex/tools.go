@@ -285,6 +285,9 @@ func (d *dirOutline) write(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if pathguard.CheckAll(d.guards, filepath.FromSlash(rel)) != nil {
+			continue
+		}
 		if err := d.writeFile(ctx, rel); err != nil {
 			return err
 		}
@@ -295,12 +298,8 @@ func (d *dirOutline) write(ctx context.Context) error {
 	return nil
 }
 
-// writeFile adds one file's line, unless the guards refuse the path or it is
-// not a readable regular file.
+// writeFile adds one file's line, unless it is not a readable regular file.
 func (d *dirOutline) writeFile(ctx context.Context, rel string) error {
-	if pathguard.CheckAll(d.guards, filepath.FromSlash(rel)) != nil {
-		return nil
-	}
 	raw, ok := readRegularViaRoot(d.t.idx.wsRoot, rel, defaultMaxIndexedFileBytes)
 	if !ok {
 		return nil
