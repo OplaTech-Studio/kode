@@ -893,6 +893,7 @@ func TestFlagsOfBackgroundSessions(t *testing.T) {
 		"--name|x|hello":                  "--name, --max-input-tokens, --max-output-tokens and --max-time need --bg",
 		"--bg|--max-time|30m|--max-input-tokens|5000|x": "start x input=5000 time=30m0s",
 		"--bg|--max-time|soon|x":                        `invalid value "soon" for flag -max-time: time=soon: want a duration such as 30m, or 0 for no limit`,
+		"--bg|fix|--max-time|soon":                      `invalid value "soon" for flag -max-time: time=soon: want a duration such as 30m, or 0 for no limit`,
 		"agents":                                        "agents",
 		"agents|--json|--all|--cwd|/x":                  "agents json all cwd=/x",
 		"agents|--all":                                  "--all needs --json; the view shows every session",
