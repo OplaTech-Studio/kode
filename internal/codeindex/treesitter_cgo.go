@@ -156,208 +156,276 @@ func headerBeforeBody(outer, decl *tree_sitter.Node, bodyField string, src []byt
 	return cleanOneLineSignature(strings.TrimSuffix(strings.TrimSpace(raw), ":"))
 }
 
+// astItem is one node an outline looks at, with the lines it spans.
+type astItem struct {
+	node       *tree_sitter.Node
+	start, end int
+}
+
+// atItem reads the lines of node once for whichever step outlines it.
+func atItem(node *tree_sitter.Node) astItem {
+	start, end := nodeLines(node)
+	return astItem{node: node, start: start, end: end}
+}
+
 func extractGoAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 	var out []SymbolOutline
 	for _, child := range namedChildren(root) {
-		startLine, endLine := nodeLines(child)
-		switch child.Kind() {
-		case "function_declaration":
-			nameNode := child.ChildByFieldName("name")
-			if nameNode == nil {
-				continue
-			}
-			out = append(out, SymbolOutline{
-				Name:      nameNode.Utf8Text(src),
-				Kind:      "func",
-				Signature: headerBeforeBody(child, child, "body", src),
-				StartLine: startLine,
-				EndLine:   endLine,
-				TopLevel:  true,
-			})
-		case "method_declaration":
-			nameNode := child.ChildByFieldName("name")
-			if nameNode == nil {
-				continue
-			}
-			recv := ""
-			if rNode := child.ChildByFieldName("receiver"); rNode != nil {
-				recv = strings.Trim(rNode.Utf8Text(src), "()")
-				if fields := strings.Fields(recv); len(fields) > 0 {
-					recv = fields[len(fields)-1]
-				}
-			}
-			out = append(out, SymbolOutline{
-				Name:      nameNode.Utf8Text(src),
-				Kind:      "method",
-				Receiver:  recv,
-				Signature: headerBeforeBody(child, child, "body", src),
-				StartLine: startLine,
-				EndLine:   endLine,
-				TopLevel:  true,
-			})
-		case "type_declaration":
-			for _, spec := range namedChildren(child) {
-				if spec.Kind() != "type_spec" && spec.Kind() != "type_alias" {
-					continue
-				}
-				nameNode := spec.ChildByFieldName("name")
-				if nameNode == nil {
-					continue
-				}
-				name := nameNode.Utf8Text(src)
-				kind := "type"
-				sig := "type " + name
-				if typeNode := spec.ChildByFieldName("type"); typeNode != nil {
-					switch typeNode.Kind() {
-					case "struct_type":
-						kind = "struct"
-						sig = "type " + name + " struct"
-					case "interface_type":
-						kind = "interface"
-						sig = "type " + name + " interface"
-					default:
-						sig = cleanOneLineSignature("type " + spec.Utf8Text(src))
-					}
-				}
-				sLine, eLine := nodeLines(spec)
-				if child.NamedChildCount() == 1 {
-					sLine, eLine = startLine, endLine
-				}
-				out = append(out, SymbolOutline{
-					Name:      name,
-					Kind:      kind,
-					Signature: sig,
-					StartLine: sLine,
-					EndLine:   eLine,
-					TopLevel:  true,
-				})
-			}
-		}
+		out = appendGoDecl(out, atItem(child), src)
 	}
 	return out
+}
+
+// appendGoDecl adds what one declaration at the top level of a Go file
+// stands for: a function or a method, or each spec of a type declaration.
+func appendGoDecl(out []SymbolOutline, it astItem, src []byte) []SymbolOutline {
+	switch it.node.Kind() {
+	case "function_declaration":
+		return appendGoFunc(out, it, "func", src)
+	case "method_declaration":
+		return appendGoFunc(out, it, "method", src)
+	case "type_declaration":
+		return appendGoTypeSpecs(out, it, src)
+	}
+	return out
+}
+
+// appendGoFunc adds the outline of a function or a method declaration, kind
+// naming which; a method takes the type its receiver names.
+func appendGoFunc(out []SymbolOutline, it astItem, kind string, src []byte) []SymbolOutline {
+	nameNode := it.node.ChildByFieldName("name")
+	if nameNode == nil {
+		return out
+	}
+	sym := SymbolOutline{
+		Name:      nameNode.Utf8Text(src),
+		Kind:      kind,
+		Signature: headerBeforeBody(it.node, it.node, "body", src),
+		StartLine: it.start,
+		EndLine:   it.end,
+		TopLevel:  true,
+	}
+	if kind == "method" {
+		sym.Receiver = goMethodReceiver(it.node, src)
+	}
+	return append(out, sym)
+}
+
+// goMethodReceiver is the type a method is declared on: the last field of
+// the receiver it names, without the parentheses around it.
+func goMethodReceiver(child *tree_sitter.Node, src []byte) string {
+	rNode := child.ChildByFieldName("receiver")
+	if rNode == nil {
+		return ""
+	}
+	recv := strings.Trim(rNode.Utf8Text(src), "()")
+	if fields := strings.Fields(recv); len(fields) > 0 {
+		return fields[len(fields)-1]
+	}
+	return recv
+}
+
+// appendGoTypeSpecs adds the outline of each spec of a type declaration; a
+// declaration of one spec spans the lines of the declaration itself.
+func appendGoTypeSpecs(out []SymbolOutline, it astItem, src []byte) []SymbolOutline {
+	for _, spec := range namedChildren(it.node) {
+		if spec.Kind() != "type_spec" && spec.Kind() != "type_alias" {
+			continue
+		}
+		nameNode := spec.ChildByFieldName("name")
+		if nameNode == nil {
+			continue
+		}
+		sym := goTypeSpec(spec, nameNode.Utf8Text(src), src)
+		if it.node.NamedChildCount() == 1 {
+			sym.StartLine, sym.EndLine = it.start, it.end
+		}
+		out = append(out, sym)
+	}
+	return out
+}
+
+// goTypeSpec is the outline of one type spec named name: a struct or an
+// interface by its type, and anything else as the spec reads.
+func goTypeSpec(spec *tree_sitter.Node, name string, src []byte) SymbolOutline {
+	kind, sig := "type", "type "+name
+	if typeNode := spec.ChildByFieldName("type"); typeNode != nil {
+		switch typeNode.Kind() {
+		case "struct_type":
+			kind, sig = "struct", "type "+name+" struct"
+		case "interface_type":
+			kind, sig = "interface", "type "+name+" interface"
+		default:
+			sig = cleanOneLineSignature("type " + spec.Utf8Text(src))
+		}
+	}
+	start, end := nodeLines(spec)
+	return SymbolOutline{Name: name, Kind: kind, Signature: sig, StartLine: start, EndLine: end, TopLevel: true}
+}
+
+// jsDeclaration is one declaration of a TypeScript or JavaScript file: the
+// node an export wraps, the declaration inside it, and the lines the export
+// spans.
+type jsDeclaration struct {
+	src         []byte
+	outer, decl *tree_sitter.Node
+	start, end  int
+}
+
+// atJSDeclaration reads the declaration at outer: an export statement holds
+// the declaration it exports, and outer stands for itself otherwise.
+func atJSDeclaration(outer *tree_sitter.Node, src []byte) jsDeclaration {
+	d := jsDeclaration{src: src, outer: outer, decl: outer}
+	if outer.Kind() == "export_statement" {
+		if inner := outer.ChildByFieldName("declaration"); inner != nil {
+			d.decl = inner
+		}
+	}
+	d.start, d.end = nodeLines(outer)
+	return d
 }
 
 func extractJSTSAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
 	var out []SymbolOutline
 	for _, outer := range namedChildren(root) {
-		decl := outer
-		if outer.Kind() == "export_statement" {
-			if inner := outer.ChildByFieldName("declaration"); inner != nil {
-				decl = inner
-			}
-		}
-		startLine, endLine := nodeLines(outer)
+		out = atJSDeclaration(outer, src).appendTo(out)
+	}
+	return out
+}
 
-		switch decl.Kind() {
-		case "function_declaration", "generator_function_declaration", "function_signature":
-			if nameNode := decl.ChildByFieldName("name"); nameNode != nil {
-				out = append(out, SymbolOutline{
-					Name:      nameNode.Utf8Text(src),
-					Kind:      "func",
-					Signature: headerBeforeBody(outer, decl, "body", src),
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  true,
-				})
-			}
-		case "interface_declaration":
-			if nameNode := decl.ChildByFieldName("name"); nameNode != nil {
-				out = append(out, SymbolOutline{
-					Name:      nameNode.Utf8Text(src),
-					Kind:      "interface",
-					Signature: headerBeforeBody(outer, decl, "body", src),
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  true,
-				})
-			}
-		case "type_alias_declaration":
-			if nameNode := decl.ChildByFieldName("name"); nameNode != nil {
-				out = append(out, SymbolOutline{
-					Name:      nameNode.Utf8Text(src),
-					Kind:      "type",
-					Signature: cleanOneLineSignature(outer.Utf8Text(src)),
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  true,
-				})
-			}
-		case "enum_declaration":
-			if nameNode := decl.ChildByFieldName("name"); nameNode != nil {
-				out = append(out, SymbolOutline{
-					Name:      nameNode.Utf8Text(src),
-					Kind:      "enum",
-					Signature: headerBeforeBody(outer, decl, "body", src),
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  true,
-				})
-			}
-		case "class_declaration", "abstract_class_declaration":
-			nameNode := decl.ChildByFieldName("name")
-			if nameNode == nil {
-				continue
-			}
-			className := nameNode.Utf8Text(src)
-			out = append(out, SymbolOutline{
-				Name:      className,
-				Kind:      "class",
-				Signature: headerBeforeBody(outer, decl, "body", src),
-				StartLine: startLine,
-				EndLine:   endLine,
-				TopLevel:  true,
-			})
-			if body := decl.ChildByFieldName("body"); body != nil {
-				for _, mem := range namedChildren(body) {
-					switch mem.Kind() {
-					case "method_definition", "abstract_method_signature":
-						if mName := mem.ChildByFieldName("name"); mName != nil {
-							ms, me := nodeLines(mem)
-							out = append(out, SymbolOutline{
-								Name:      mName.Utf8Text(src),
-								Kind:      "method",
-								Receiver:  className,
-								Signature: headerBeforeBody(mem, mem, "body", src),
-								StartLine: ms,
-								EndLine:   me,
-								TopLevel:  false,
-							})
-						}
-					}
-				}
-			}
-		case "lexical_declaration", "variable_declaration":
-			whole := cleanOneLineSignature(outer.Utf8Text(src))
-			for i, vd := range namedChildren(decl) {
-				if vd.Kind() != "variable_declarator" {
-					continue
-				}
-				nameNode := vd.ChildByFieldName("name")
-				if nameNode == nil || nameNode.Kind() != "identifier" {
-					continue
-				}
-				val := vd.ChildByFieldName("value")
-				kind, sig := "const", whole
-				if val != nil && (val.Kind() == "arrow_function" || val.Kind() == "function_expression") {
-					kind = "func"
-					from := vd
-					if i == 0 {
-						from = outer // with const or export
-					}
-					sig = headerBeforeBody(from, val, "body", src)
-				}
-				out = append(out, SymbolOutline{
-					Name:      nameNode.Utf8Text(src),
-					Kind:      kind,
-					Signature: sig,
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  true,
-				})
-			}
+// appendTo adds the symbols the declaration d holds: a declaration named
+// under the kind it goes by, a type alias, a class with its methods, or a
+// list of bindings.
+func (d jsDeclaration) appendTo(out []SymbolOutline) []SymbolOutline {
+	switch d.decl.Kind() {
+	case "function_declaration", "generator_function_declaration", "function_signature":
+		return d.appendNamed(out, "func")
+	case "interface_declaration":
+		return d.appendNamed(out, "interface")
+	case "enum_declaration":
+		return d.appendNamed(out, "enum")
+	case "type_alias_declaration":
+		return d.appendAlias(out)
+	case "class_declaration", "abstract_class_declaration":
+		return d.appendClass(out)
+	case "lexical_declaration", "variable_declaration":
+		return d.appendBindings(out)
+	}
+	return out
+}
+
+// symbol is the outline of the declaration d holds, under name, kind and
+// signature.
+func (d jsDeclaration) symbol(name, kind, signature string) SymbolOutline {
+	return SymbolOutline{
+		Name:      name,
+		Kind:      kind,
+		Signature: signature,
+		StartLine: d.start,
+		EndLine:   d.end,
+		TopLevel:  true,
+	}
+}
+
+// appendNamed adds the outline of a declaration named in its name field,
+// under kind, its signature the header before its body.
+func (d jsDeclaration) appendNamed(out []SymbolOutline, kind string) []SymbolOutline {
+	nameNode := d.decl.ChildByFieldName("name")
+	if nameNode == nil {
+		return out
+	}
+	return append(out, d.symbol(nameNode.Utf8Text(d.src), kind, headerBeforeBody(d.outer, d.decl, "body", d.src)))
+}
+
+// appendAlias adds the outline of a type alias, which has no body: its
+// signature is the statement it is written as.
+func (d jsDeclaration) appendAlias(out []SymbolOutline) []SymbolOutline {
+	nameNode := d.decl.ChildByFieldName("name")
+	if nameNode == nil {
+		return out
+	}
+	return append(out, d.symbol(nameNode.Utf8Text(d.src), "type", cleanOneLineSignature(d.outer.Utf8Text(d.src))))
+}
+
+// appendClass adds the outline of a class and of each method in its body.
+func (d jsDeclaration) appendClass(out []SymbolOutline) []SymbolOutline {
+	nameNode := d.decl.ChildByFieldName("name")
+	if nameNode == nil {
+		return out
+	}
+	className := nameNode.Utf8Text(d.src)
+	out = append(out, d.symbol(className, "class", headerBeforeBody(d.outer, d.decl, "body", d.src)))
+	body := d.decl.ChildByFieldName("body")
+	if body == nil {
+		return out
+	}
+	for _, mem := range namedChildren(body) {
+		switch mem.Kind() {
+		case "method_definition", "abstract_method_signature":
+			out = d.appendMethod(out, mem, className)
 		}
 	}
 	return out
+}
+
+// appendMethod adds the outline of a member of a class when it has a name,
+// its receiver the class it is written in.
+func (d jsDeclaration) appendMethod(out []SymbolOutline, mem *tree_sitter.Node, className string) []SymbolOutline {
+	mName := mem.ChildByFieldName("name")
+	if mName == nil {
+		return out
+	}
+	it := atItem(mem)
+	return append(out, SymbolOutline{
+		Name:      mName.Utf8Text(d.src),
+		Kind:      "method",
+		Receiver:  className,
+		Signature: headerBeforeBody(mem, mem, "body", d.src),
+		StartLine: it.start,
+		EndLine:   it.end,
+		TopLevel:  false,
+	})
+}
+
+// appendBindings adds the outline of each binding a const, let or var
+// declaration makes.
+func (d jsDeclaration) appendBindings(out []SymbolOutline) []SymbolOutline {
+	whole := cleanOneLineSignature(d.outer.Utf8Text(d.src))
+	for i, vd := range namedChildren(d.decl) {
+		out = d.appendBinding(out, vd, i, whole)
+	}
+	return out
+}
+
+// appendBinding adds the outline of one binding, which has a name of its own
+// and is a function when its value is a function written out.
+func (d jsDeclaration) appendBinding(out []SymbolOutline, vd *tree_sitter.Node, i int, whole string) []SymbolOutline {
+	if vd.Kind() != "variable_declarator" {
+		return out
+	}
+	nameNode := vd.ChildByFieldName("name")
+	if nameNode == nil || nameNode.Kind() != "identifier" {
+		return out
+	}
+	kind, sig := "const", whole
+	if val := vd.ChildByFieldName("value"); isJSFunctionValue(val) {
+		kind = "func"
+		from := vd
+		if i == 0 {
+			from = d.outer // with const or export
+		}
+		sig = headerBeforeBody(from, val, "body", d.src)
+	}
+	return append(out, d.symbol(nameNode.Utf8Text(d.src), kind, sig))
+}
+
+// isJSFunctionValue reports whether a binding's value is a function written
+// out: an arrow function or a function expression.
+func isJSFunctionValue(val *tree_sitter.Node) bool {
+	if val == nil {
+		return false
+	}
+	return val.Kind() == "arrow_function" || val.Kind() == "function_expression"
 }
 
 func extractPythonAST(container *tree_sitter.Node, src []byte, parentClass string, topLevel bool) []SymbolOutline {
@@ -414,103 +482,160 @@ func extractPythonAST(container *tree_sitter.Node, src []byte, parentClass strin
 	return out
 }
 
+// rustScope is the body a Rust outline is taken from: the items written in a
+// trait or an impl are methods of its name and are not top level.
+type rustScope struct {
+	src      []byte
+	receiver string
+	topLevel bool
+}
+
 func extractRustAST(container *tree_sitter.Node, src []byte, implTarget string, topLevel bool) []SymbolOutline {
+	return rustScope{src: src, receiver: implTarget, topLevel: topLevel}.symbols(container)
+}
+
+// symbols adds the outline of each item written directly in container.
+func (s rustScope) symbols(container *tree_sitter.Node) []SymbolOutline {
 	var out []SymbolOutline
 	for _, child := range namedChildren(container) {
-		startLine, endLine := nodeLines(child)
-
-		switch child.Kind() {
-		case "function_item", "function_signature_item":
-			if nameNode := child.ChildByFieldName("name"); nameNode != nil {
-				kind := "func"
-				if implTarget != "" {
-					kind = "method"
-				}
-				out = append(out, SymbolOutline{
-					Name:      nameNode.Utf8Text(src),
-					Kind:      kind,
-					Receiver:  implTarget,
-					Signature: headerBeforeBody(child, child, "body", src),
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  topLevel,
-				})
-			}
-		case "struct_item":
-			if nameNode := child.ChildByFieldName("name"); nameNode != nil {
-				out = append(out, SymbolOutline{
-					Name:      nameNode.Utf8Text(src),
-					Kind:      "struct",
-					Signature: headerBeforeBody(child, child, "body", src),
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  topLevel,
-				})
-			}
-		case "enum_item":
-			if nameNode := child.ChildByFieldName("name"); nameNode != nil {
-				out = append(out, SymbolOutline{
-					Name:      nameNode.Utf8Text(src),
-					Kind:      "enum",
-					Signature: headerBeforeBody(child, child, "body", src),
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  topLevel,
-				})
-			}
-		case "trait_item":
-			if nameNode := child.ChildByFieldName("name"); nameNode != nil {
-				traitName := nameNode.Utf8Text(src)
-				out = append(out, SymbolOutline{
-					Name:      traitName,
-					Kind:      "trait",
-					Signature: headerBeforeBody(child, child, "body", src),
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  topLevel,
-				})
-				if topLevel {
-					if body := child.ChildByFieldName("body"); body != nil {
-						out = append(out, extractRustAST(body, src, traitName, false)...)
-					}
-				}
-			}
-		case "impl_item":
-			typeNode := child.ChildByFieldName("type")
-			if typeNode == nil {
-				continue
-			}
-			target := cleanOneLineSignature(typeNode.Utf8Text(src))
-			if traitNode := child.ChildByFieldName("trait"); traitNode != nil {
-				target = cleanOneLineSignature(traitNode.Utf8Text(src)) + " for " + target
-			}
-			out = append(out, SymbolOutline{
-				Name:      target,
-				Kind:      "impl",
-				Signature: headerBeforeBody(child, child, "body", src),
-				StartLine: startLine,
-				EndLine:   endLine,
-				TopLevel:  topLevel,
-			})
-			if topLevel {
-				if body := child.ChildByFieldName("body"); body != nil {
-					out = append(out, extractRustAST(body, src, target, false)...)
-				}
-			}
-		case "type_item":
-			if nameNode := child.ChildByFieldName("name"); nameNode != nil {
-				out = append(out, SymbolOutline{
-					Name:      nameNode.Utf8Text(src),
-					Kind:      "type",
-					Signature: cleanOneLineSignature(child.Utf8Text(src)),
-					StartLine: startLine,
-					EndLine:   endLine,
-					TopLevel:  topLevel,
-				})
-			}
-		}
+		out = s.appendItem(out, atItem(child))
 	}
 	return out
+}
+
+// appendItem adds what one Rust item stands for: a function, a type, or a
+// trait or impl with the items of its body.
+func (s rustScope) appendItem(out []SymbolOutline, it astItem) []SymbolOutline {
+	switch it.node.Kind() {
+	case "function_item", "function_signature_item":
+		return s.appendFunction(out, it)
+	case "struct_item":
+		return s.appendNamed(out, it, "struct")
+	case "enum_item":
+		return s.appendNamed(out, it, "enum")
+	case "type_item":
+		return s.appendType(out, it)
+	case "trait_item":
+		return s.appendTrait(out, it)
+	case "impl_item":
+		return s.appendImpl(out, it)
+	}
+	return out
+}
+
+// appendFunction adds the outline of a function, which is a method when it
+// is written in a trait or an impl.
+func (s rustScope) appendFunction(out []SymbolOutline, it astItem) []SymbolOutline {
+	nameNode := it.node.ChildByFieldName("name")
+	if nameNode == nil {
+		return out
+	}
+	kind := "func"
+	if s.receiver != "" {
+		kind = "method"
+	}
+	return append(out, SymbolOutline{
+		Name:      nameNode.Utf8Text(s.src),
+		Kind:      kind,
+		Receiver:  s.receiver,
+		Signature: headerBeforeBody(it.node, it.node, "body", s.src),
+		StartLine: it.start,
+		EndLine:   it.end,
+		TopLevel:  s.topLevel,
+	})
+}
+
+// appendNamed adds the outline of an item named in its name field, under
+// kind, its signature the header before its body.
+func (s rustScope) appendNamed(out []SymbolOutline, it astItem, kind string) []SymbolOutline {
+	nameNode := it.node.ChildByFieldName("name")
+	if nameNode == nil {
+		return out
+	}
+	return append(out, SymbolOutline{
+		Name:      nameNode.Utf8Text(s.src),
+		Kind:      kind,
+		Signature: headerBeforeBody(it.node, it.node, "body", s.src),
+		StartLine: it.start,
+		EndLine:   it.end,
+		TopLevel:  s.topLevel,
+	})
+}
+
+// appendType adds the outline of a type alias, whose signature is the whole
+// declaration.
+func (s rustScope) appendType(out []SymbolOutline, it astItem) []SymbolOutline {
+	nameNode := it.node.ChildByFieldName("name")
+	if nameNode == nil {
+		return out
+	}
+	return append(out, SymbolOutline{
+		Name:      nameNode.Utf8Text(s.src),
+		Kind:      "type",
+		Signature: cleanOneLineSignature(it.node.Utf8Text(s.src)),
+		StartLine: it.start,
+		EndLine:   it.end,
+		TopLevel:  s.topLevel,
+	})
+}
+
+// appendTrait adds the outline of a trait and of the items in its body.
+func (s rustScope) appendTrait(out []SymbolOutline, it astItem) []SymbolOutline {
+	nameNode := it.node.ChildByFieldName("name")
+	if nameNode == nil {
+		return out
+	}
+	name := nameNode.Utf8Text(s.src)
+	out = append(out, SymbolOutline{
+		Name:      name,
+		Kind:      "trait",
+		Signature: headerBeforeBody(it.node, it.node, "body", s.src),
+		StartLine: it.start,
+		EndLine:   it.end,
+		TopLevel:  s.topLevel,
+	})
+	return append(out, s.members(it.node, name)...)
+}
+
+// appendImpl adds the outline of an impl block and of the items in its body.
+func (s rustScope) appendImpl(out []SymbolOutline, it astItem) []SymbolOutline {
+	typeNode := it.node.ChildByFieldName("type")
+	if typeNode == nil {
+		return out
+	}
+	name := s.implName(it.node, typeNode)
+	out = append(out, SymbolOutline{
+		Name:      name,
+		Kind:      "impl",
+		Signature: headerBeforeBody(it.node, it.node, "body", s.src),
+		StartLine: it.start,
+		EndLine:   it.end,
+		TopLevel:  s.topLevel,
+	})
+	return append(out, s.members(it.node, name)...)
+}
+
+// implName is what an impl block is named by: the type it is for, after the
+// trait it implements when it implements one.
+func (s rustScope) implName(item, typeNode *tree_sitter.Node) string {
+	name := cleanOneLineSignature(typeNode.Utf8Text(s.src))
+	if traitNode := item.ChildByFieldName("trait"); traitNode != nil {
+		name = cleanOneLineSignature(traitNode.Utf8Text(s.src)) + " for " + name
+	}
+	return name
+}
+
+// members outlines the items of a trait or impl body, which take name as
+// their receiver and are not top level; a body inside another is left out.
+func (s rustScope) members(item *tree_sitter.Node, name string) []SymbolOutline {
+	if !s.topLevel {
+		return nil
+	}
+	body := item.ChildByFieldName("body")
+	if body == nil {
+		return nil
+	}
+	return rustScope{src: s.src, receiver: name, topLevel: false}.symbols(body)
 }
 
 func extractBashAST(root *tree_sitter.Node, src []byte) []SymbolOutline {
