@@ -101,9 +101,9 @@ func (a *app) onBackgroundTask(t agent.BackgroundTask) {
 		case "stopped":
 			a.notice(fmt.Sprintf("%s stopped: %s", t.Name, t.Description))
 		default:
-			a.taskEnded.Store(true)
-			a.wake.changed()
 			a.notice(fmt.Sprintf("%s %s: %s", t.Name, t.Outcome, t.Description))
+			a.taskEnded.Store(true) // after the line, which stands above the turn that this begins
+			a.wake.changed()
 		}
 	}
 	if a.footerChanged != nil {
