@@ -950,13 +950,6 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:MatchFileItems",
-      "value": 37,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:Prompter.classicArtifact",
       "value": 40,
       "reason": "existing debt when the quality gates were added",
@@ -999,22 +992,8 @@
     },
     {
       "rule": "cognitive",
-      "key": "internal/ui:editSession.activeFileMention",
-      "value": 47,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
       "key": "internal/ui:editSession.handleEventLocked",
       "value": 112,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:editSession.redrawLocked",
-      "value": 68,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1036,20 +1015,6 @@
       "rule": "cognitive",
       "key": "internal/ui:scrollTerm.feed",
       "value": 40,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:vt.reflow",
-      "value": 67,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cognitive",
-      "key": "internal/ui:vt.write",
-      "value": 32,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1391,22 +1356,8 @@
     },
     {
       "rule": "cyclomatic",
-      "key": "internal/ui:editSession.redrawLocked",
-      "value": 56,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
       "key": "internal/ui:markdownStream.flushTable",
       "value": 38,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "cyclomatic",
-      "key": "internal/ui:vt.reflow",
-      "value": 33,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1418,16 +1369,9 @@
       "review_by": "2027-03-31"
     },
     {
-      "rule": "cyclomatic",
-      "key": "internal/ui:vt.write",
-      "value": 32,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
       "rule": "file-lines",
       "key": "internal/ui/editor.go",
-      "value": 2819,
+      "value": 2580,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
@@ -1708,13 +1652,6 @@
       "rule": "func-lines",
       "key": "internal/ui:editSession.handleEventLocked",
       "value": 328,
-      "reason": "existing debt when the quality gates were added",
-      "review_by": "2027-03-31"
-    },
-    {
-      "rule": "func-lines",
-      "key": "internal/ui:editSession.redrawLocked",
-      "value": 211,
       "reason": "existing debt when the quality gates were added",
       "review_by": "2027-03-31"
     },
