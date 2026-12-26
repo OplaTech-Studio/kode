@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 )
@@ -55,18 +56,30 @@ func FactsOfFile(ctx context.Context, store FactNamer, rel string) string {
 }
 
 // namesFile reports whether text names the file rel: by its whole path, the end of
-// that, or its name alone.
+// that, or its name alone. The name may hold spaces.
 func namesFile(text, rel string) bool {
-	words := strings.FieldsFuncSeq(text, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-./@+", r)
-	})
-	for word := range words {
-		word = strings.TrimPrefix(strings.TrimRight(word, "."), "./")
-		if word == path.Base(rel) || strings.Contains(word, "/") && (strings.HasSuffix("/"+rel, "/"+word) || strings.HasSuffix(word, "/"+rel)) {
+	text, rel = strings.ToLower(text), strings.ToLower(rel)
+	name := path.Base(rel)
+	inPath := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("_-./@+", r)
+	}
+	for from := 0; ; {
+		at := strings.Index(text[from:], name)
+		if at < 0 {
+			return false
+		}
+		at += from
+		from = at + len(name)
+		after := strings.TrimLeft(text[from:], ".") // the end of a sentence
+		if r, _ := utf8.DecodeRuneInString(after); after != "" && inPath(r) {
+			continue
+		}
+		dir := text[strings.LastIndexFunc(text[:at], func(r rune) bool { return !inPath(r) })+1 : at]
+		dir = strings.TrimPrefix(dir, "./")
+		if dir == "" || strings.HasSuffix(dir, "/") && (strings.HasSuffix("/"+rel, "/"+dir+name) || strings.HasSuffix(dir+name, "/"+rel)) {
 			return true
 		}
 	}
-	return false
 }
 
 // tell records that the conversation of the agent in ctx has facts from now on,

@@ -17,6 +17,7 @@ func TestAFileComesWithWhatMemoryKnowsAboutIt(t *testing.T) {
 		{Subject: "old.csv.go", Relation: "was", Object: "removed"},
 		{Subject: "parser", Relation: "is_in", Object: "other/csv.go"},
 		{Subject: "tests", Relation: "read", Object: "./internal/report/csv.go."},
+		{Subject: "the plan", Relation: "is_in", Object: "docs/Release Notes (1).md", Detail: "Ask before a change."},
 		{Subject: "one", Relation: "in", Object: "many.go"},
 		{Subject: "two", Relation: "in", Object: "many.go"},
 		{Subject: "three", Relation: "in", Object: "many.go"},
@@ -32,6 +33,7 @@ func TestAFileComesWithWhatMemoryKnowsAboutIt(t *testing.T) {
 	}{
 		"its path, not that of another": {"internal/report/csv.go", []string{"about csv.go", "Excel", "tests -[read]->"}, []string{"removed", "parser"}},
 		"its name alone, no secret":     {"cmd/app/main.go", []string{"the server"}, []string{"sk-live"}},
+		"a name with spaces":            {"docs/release notes (1).md", []string{"Ask before"}, nil},
 		"the newest":                    {"many.go", []string{"four -[", "three -[", "two -["}, []string{"one -["}},
 	} {
 		t.Run(name, func(t *testing.T) {

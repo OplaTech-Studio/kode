@@ -671,7 +671,11 @@ func (g *Graph) PurgeServerFacts(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM mem_sync_cursor;`); err != nil {
 		return fmt.Errorf("purge mem_sync_cursor: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE mem_relations SET sync_state = ?;`, factUnsent); err != nil {
+	// A server restored from a backup may still have as current what ended since then.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE mem_relations SET sync_state = CASE WHEN invalidated_at IS NULL THEN ? ELSE ? END
+		WHERE sync_state = ?;`, factUnsent, factChanged, factSent,
+	); err != nil {
 		return fmt.Errorf("mark the local facts unsent: %w", err)
 	}
 	return tx.Commit()

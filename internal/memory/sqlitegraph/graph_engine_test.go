@@ -584,6 +584,66 @@ func TestPurgeServerFactsKeepsLocalFactsAndForgetsTheCursor(t *testing.T) {
 	}
 }
 
+// A server that was restored from a backup hears again what is over, not only what
+// holds. What ended before any server had it stays here.
+func TestAfterAPurgeEndedFactsAreSentAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	g := openTestGraph(t, false)
+	ids := map[string]string{}
+	add := func(name string) {
+		t.Helper()
+		f, err := g.UpsertFact(ctx, memory.FactInput{Subject: "kode", Relation: "knows", Object: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[f.ID] = name
+	}
+	send := func() (names []string) {
+		t.Helper()
+		facts, err := g.UnsentFacts(ctx, 10)
+		if err == nil {
+			err = g.FactsSent(ctx, facts)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range facts {
+			name := ids[f.UUID]
+			if f.InvalidAt != nil {
+				name += " is over"
+			}
+			names = append(names, name)
+		}
+		return names
+	}
+	end := func(name string) {
+		t.Helper()
+		for id, n := range ids {
+			if n == name {
+				if _, err := g.Invalidate(ctx, id, "it was wrong"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	add("never sent")
+	end("never sent")
+	add("holds")
+	add("taken back")
+	send()
+	end("taken back")
+	if got := send(); !slices.Equal(got, []string{"taken back is over"}) {
+		t.Fatalf("sent %q", got)
+	}
+	if err := g.PurgeServerFacts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := send(); !slices.Equal(got, []string{"holds", "taken back is over"}) {
+		t.Errorf("after the purge the server gets %q", got)
+	}
+}
+
 func TestOutboxStopsQueueingWhenSyncIsSwitchedOff(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
