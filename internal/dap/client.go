@@ -277,12 +277,9 @@ func NewClient(transport io.ReadWriteCloser, spec AdapterSpec, parent *Client) *
 
 // Dead reports whether the underlying DAP stream has closed.
 func (c *Client) Dead() bool {
-	select {
-	case <-c.done:
-		return true
-	default:
-		return false
-	}
+	c.pendingMu.Lock()
+	defer c.pendingMu.Unlock()
+	return c.closed // set before a waiting call returns, and done only after
 }
 
 // State returns a snapshot of the target's latest stop/termination state.
