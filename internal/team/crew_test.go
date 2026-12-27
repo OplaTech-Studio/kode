@@ -38,7 +38,8 @@ type crewRig struct {
 	handIn   func(m team.Member) ([]string, error)
 	open     func(name string) error                      // refuses to start a member
 	settle   error                                        // what a member that starts has to know
-	catchUp  func(ctx context.Context, name string) error // runs before its next piece of work
+	catchUp  func(ctx context.Context, name string) error // runs before its next piece of work, and between steps
+	came     map[string][]string                          // what others have handed in, by who gets it next
 	left     []string
 	owns     []string // what the host was told of who may change what
 	overs    int      // how often the team was put away
@@ -141,14 +142,15 @@ func (r *crewRig) HandIn(_ context.Context, m team.Member) ([]string, error) {
 	return r.handIn(m)
 }
 
-func (r *crewRig) CatchUp(ctx context.Context, m team.Member) error {
+func (r *crewRig) CatchUp(ctx context.Context, m team.Member) ([]string, error) {
 	r.mu.Lock()
-	catchUp := r.catchUp
+	catchUp, came := r.catchUp, r.came[m.Name]
+	delete(r.came, m.Name)
 	r.mu.Unlock()
 	if catchUp == nil {
-		return nil
+		return came, nil
 	}
-	return catchUp(ctx, m.Name)
+	return came, catchUp(ctx, m.Name)
 }
 
 func (r *crewRig) Leave(_ context.Context, m team.Member, _ *agent.Member, over bool) error {
@@ -255,6 +257,35 @@ func dutiful(name string, conversation []llm.Message) (llm.Message, error) {
 		return say(name + " heard: " + last.Content)
 	}
 	return call("task_complete", obj{"id": id, "evidence": []string{"go test ./... exit 0"}})
+}
+
+// What others hand in is there for a member in the middle of its work, which is told
+// once: it wrote a stand-in for a part that was long done.
+func TestWhatOthersHandInComesToAMemberAtWork(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, nil)
+	var files []string
+	for i := range 14 {
+		files = append(files, fmt.Sprintf("api/%02d.go", i))
+	}
+	step := 0
+	r.play = func(string, []llm.Message) (llm.Message, error) {
+		if step++; step == 2 {
+			r.mu.Lock()
+			r.came = map[string][]string{"a": files}
+			r.mu.Unlock()
+		}
+		if step < 5 {
+			return call("task_list", obj{})
+		}
+		return say("done")
+	}
+	r.spawn("a")
+	r.crew.Tell("a", "make the pages")
+	r.atRest("a", 5)
+	if got := strings.Count(r.read("a"), "it is in your worktree now: api/00.go, "); got != 1 || !strings.Contains(r.read("a"), "api/11.go and 2 more. Work with it") {
+		t.Errorf("told %d times:\n%s", got, r.read("a"))
+	}
 }
 
 func TestMembersWorkOffTheBoardAndWakeTheLeadOnce(t *testing.T) {

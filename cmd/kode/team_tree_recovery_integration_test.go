@@ -284,7 +284,7 @@ func TestAMemberWithoutAWorktreeIsTold(t *testing.T) {
 		name string
 		run  func() error
 	}{
-		{"update", func() error { return r.tree.Update(ctx, "ghost") }},
+		{"update", func() error { _, err := r.tree.Update(ctx, "ghost"); return err }},
 		{"submit", func() error { _, err := r.tree.Submit(ctx, "ghost", anything); return err }},
 		{"put back", func() error { return r.tree.PutBack(ctx, "ghost", func(string) bool { return true }) }},
 		{"unsubmitted", func() error { _, err := r.tree.Unsubmitted(ctx, "ghost"); return err }},
@@ -427,7 +427,7 @@ func TestATeamWhoseStateDirectoryIsGone(t *testing.T) {
 		run  func() error
 	}{
 		{"unsubmitted", func() error { _, err := r.tree.Unsubmitted(ctx, "a"); return err }},
-		{"update", func() error { return r.tree.Update(ctx, "b") }},
+		{"update", func() error { _, err := r.tree.Update(ctx, "b"); return err }},
 		{"submit", func() error { _, err := r.tree.Submit(ctx, "a", anything); return err }},
 		{"put back", func() error { return r.tree.PutBack(ctx, "a", func(string) bool { return true }) }},
 		{"fresh", func() error { _, err := r.tree.Fresh(ctx, "a"); return err }},
@@ -501,7 +501,7 @@ func TestAPlaceAndAnUpdateThatCannotBeRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocked := filepath.Base(r.file)
-	if err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), blocked) {
+	if _, err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), blocked) {
 		t.Errorf("update: %v", err)
 	}
 	if got := r.read(r.dirs["b"], "api/a.txt"); got != "by a\n" {
@@ -521,7 +521,7 @@ func TestAnUpdateThatCannotWriteTheWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", blocked)
-	if err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+	if _, err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Errorf("update: %v", err)
 	}
 	if got := r.read(r.dirs["b"], "api/a.txt"); !strings.HasPrefix(got, "one\n") {
@@ -548,7 +548,7 @@ func TestAnUpdateThatCannotReplaceTheIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	put(t, index, "busy", "x", 0o600)
-	if err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "not empty") {
+	if _, err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "not empty") {
 		t.Errorf("update: %v", err)
 	}
 	if got := r.tree.record.Places["b"].Tree; got == r.tree.record.Result.Tree {
@@ -557,7 +557,7 @@ func TestAnUpdateThatCannotReplaceTheIndex(t *testing.T) {
 	if err := os.RemoveAll(index); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.tree.Update(t.Context(), "b"); err != nil {
+	if _, err := r.tree.Update(t.Context(), "b"); err != nil {
 		t.Errorf("update once the index can be replaced: %v", err)
 	}
 }
@@ -817,14 +817,14 @@ func TestAMergeWithoutATempDirectoryIsNotHalfDone(t *testing.T) {
 	}
 	good := t.TempDir()
 	t.Setenv("TMPDIR", blocked)
-	if err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "not a directory") {
+	if _, err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Errorf("update with no temp directory: %v", err)
 	}
 	if got := r.read(r.dirs["b"], "api/a.txt"); got != "eins\ntwo\nthree\nfour\nfive\nsix\nseven\n" {
 		t.Errorf("b's file was changed to %q", got)
 	}
 	t.Setenv("TMPDIR", good)
-	if err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "api/a.txt was changed by others too") {
+	if _, err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "api/a.txt was changed by others too") {
 		t.Errorf("update once a temp directory is there: %v", err)
 	}
 	if got := r.read(r.dirs["b"], "api/a.txt"); !strings.Contains(got, "<<<<<<< yours\neins\n") {
@@ -843,7 +843,7 @@ func TestAConflictWithAnObjectGitNoLongerHas(t *testing.T) {
 	if err := os.Remove(object); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "git cat-file exited") {
+	if _, err := r.tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "git cat-file exited") {
 		t.Errorf("update: %v", err)
 	}
 	if got := r.read(r.dirs["b"], "api/a.txt"); got != "one\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n" {
@@ -872,7 +872,7 @@ func TestAFileTooBigToMergeIsNotMergedByLines(t *testing.T) {
 		t.Fatalf("a handed in %q, %v", files, err)
 	}
 	put(t, tree.record.Places["b"].Dir, "big.txt", big[:len(big)-len("line\n")]+"last\n", 0o644)
-	if err := tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "big.txt was changed by others too and cannot be merged by lines") {
+	if _, err := tree.Update(t.Context(), "b"); err == nil || !strings.Contains(err.Error(), "big.txt was changed by others too and cannot be merged by lines") {
 		t.Fatalf("update: %v", err)
 	}
 	if got := r.read(tree.record.Places["b"].Dir, "big.txt"); !strings.HasPrefix(got, "one\n") || !strings.HasSuffix(got, "line\n") {

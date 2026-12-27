@@ -29,6 +29,7 @@ const memberRules = `You are a member of a team that works on one goal. The lead
 - Write to others (team_message) only when they need it to go on. Ask the lead (kind question) when you cannot decide something yourself.
 - Report only what you have seen: a file and line, a command with its exit code. Say plainly what you did not check.
 - Complete a task with task_complete and its evidence, then end your turn with a short answer. The lead reads that answer.
+- What others hand in comes into your worktree while you work, and you are told. Do not build a large stand-in for it.
 - Do not commit, stash or switch branches, which fails here: task_complete hands in the files of your worktree as they are.
 
 Your role: `
@@ -259,11 +260,11 @@ func (h *teamHost) HandIn(ctx context.Context, m team.Member) ([]string, error) 
 }
 
 // CatchUp implements team.Host.
-func (h *teamHost) CatchUp(ctx context.Context, m team.Member) error {
+func (h *teamHost) CatchUp(ctx context.Context, m team.Member) (came []string, err error) {
 	if tree := h.treeOf(m); tree != nil {
 		return tree.Update(ctx, m.Name)
 	}
-	return nil
+	return nil, nil
 }
 
 // Leave implements team.Host.

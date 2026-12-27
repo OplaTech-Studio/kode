@@ -30,8 +30,9 @@ type Host interface {
 	Save(ctx context.Context, m Member, am *agent.Member) error
 	// HandIn takes what a member changed into the result of the team.
 	HandIn(ctx context.Context, m Member) (files []string, err error)
-	// CatchUp gives the member what others have handed in.
-	CatchUp(ctx context.Context, m Member) error
+	// CatchUp gives the member what others have handed in since the last time, and
+	// says which files that were. It is called between the steps of its work too.
+	CatchUp(ctx context.Context, m Member) (came []string, err error)
 	// Leave puts away the place of a member that has ended, or, when it is not
 	// over, that the next process goes on with. am is nil when it never began.
 	Leave(ctx context.Context, m Member, am *agent.Member, over bool) error
@@ -601,6 +602,27 @@ func LastLetter(history []llm.Message) (last int64) {
 	return last
 }
 
+// maxCameNamed is how many files are named that others have handed in.
+const maxCameNamed = 12
+
+// catchUp gives m what others have handed in and is what to tell it about that. One
+// that made the pages of an app wrote a server of 1400 lines to try them on, as the
+// real one, long done, would have come only with its next task.
+func (c *Crew) catchUp(ctx context.Context, m Member) (note string) {
+	came, err := c.host.CatchUp(ctx, m)
+	if n := len(came); n > 0 {
+		more := ""
+		if n > maxCameNamed {
+			more = fmt.Sprintf(" and %d more", n-maxCameNamed)
+		}
+		note = fmt.Sprintf("[Others have handed in work, and it is in your worktree now: %s%s. Work with it, not with a stand-in for it.]", strings.Join(came[:min(n, maxCameNamed)], ", "), more)
+	}
+	if err != nil {
+		note += "[" + err.Error() + "]"
+	}
+	return note
+}
+
 // answer has the member do one piece of work and tells the lead how it went.
 func (c *Crew) answer(ctx context.Context, s *seat, am **agent.Member, w work) error {
 	m, err := c.member(s.name)
@@ -618,8 +640,8 @@ func (c *Crew) answer(ctx context.Context, s *seat, am **agent.Member, w work) e
 		c.mu.Lock()
 		s.seen = max(s.seen, had)
 		c.mu.Unlock()
-	} else {
-		err = c.host.CatchUp(ctx, m)
+	} else if note := c.catchUp(ctx, m); note != "" {
+		w.prompt += "\n\n" + note
 	}
 	if err != nil {
 		w.prompt += "\n\n[" + err.Error() + "]"
@@ -627,9 +649,13 @@ func (c *Crew) answer(ctx context.Context, s *seat, am **agent.Member, w work) e
 	c.keep(c.store.SetMember(ctx, c.run.ID, s.name, MemberWorking, ""))
 	c.host.Changed()
 	before := len((*am).History())
+	told := ""
 	out, runErr := (*am).Run(ctx, w.prompt, func() []string {
 		texts, err := c.mailFor(ctx, s)
 		c.keep(err)
+		if note := c.catchUp(ctx, m); note != "" && note != told {
+			texts, told = append(texts, note), note
+		}
 		return texts
 	})
 	if ctx.Err() != nil && len((*am).History()) == before {

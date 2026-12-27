@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -169,8 +170,11 @@ func TestAnAgentTakesBackItsOwnMistakesOnly(t *testing.T) {
 	put(t, r.dirs["b"], "ui/b.txt", "by b\n", 0o644)
 	put(t, r.dirs["b"], "ui/new.txt", "by b too\n", 0o644)
 	r.submit("b", anything, "ui/b.txt", "ui/new.txt")
-	if err := r.tree.Update(t.Context(), "a"); err != nil {
-		t.Fatal(err)
+	if came, err := r.tree.Update(t.Context(), "a"); err != nil || !slices.Equal(came, []string{"ui/b.txt", "ui/new.txt"}) {
+		t.Fatalf("came %q, %v", came, err)
+	}
+	if came, err := r.tree.Update(t.Context(), "a"); err != nil || len(came) != 0 { // between all of its steps
+		t.Fatalf("came again %q, %v", came, err)
 	}
 	if got := r.git(r.dirs["a"], "diff", "--stat"); got != "" {
 		t.Errorf("a has changed nothing, and git shows it\n%s", got)
@@ -469,7 +473,7 @@ func TestPruningKeepsWhatATeamHas(t *testing.T) {
 	before := seen()
 	put(t, r.dirs["a"], "api/a.txt", "one\n", 0o644)
 	r.submit("a", anything, "api/a.txt")
-	if err := r.tree.Update(t.Context(), "b"); err != nil { // b has this state from now on
+	if _, err := r.tree.Update(t.Context(), "b"); err != nil { // b has this state from now on
 		t.Fatal(err)
 	}
 	put(t, r.dirs["a"], "ui/b.txt", "two\n", 0o644)

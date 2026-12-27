@@ -86,7 +86,7 @@ func TestWhatOneAgentHandsInReachesTheOthers(t *testing.T) {
 	}
 
 	put(t, r.dirs["ui"], "ui/b.txt", "not handed in yet\n", 0o644)
-	if err := r.tree.Update(t.Context(), "ui"); err != nil {
+	if _, err := r.tree.Update(t.Context(), "ui"); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.read(r.dirs["ui"], "api/a.txt") + r.read(r.dirs["ui"], "ui/b.txt"); got != "changed\nnot handed in yet\n" {
@@ -128,7 +128,7 @@ func TestAnAgentHandsInOnlyItsOwnFiles(t *testing.T) {
 
 	// One that owns nothing runs commands on the state of all, and what they
 	// leave behind goes nowhere.
-	if err := r.tree.Update(t.Context(), "tests"); err != nil {
+	if _, err := r.tree.Update(t.Context(), "tests"); err != nil {
 		t.Fatal(err)
 	}
 	put(t, r.dirs["tests"], "left.txt", "x\n", 0o644)

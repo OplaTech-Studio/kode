@@ -312,7 +312,7 @@ func (t *teamTree) place(ctx context.Context, agentName string) (dir, lost strin
 	if p, ok := t.record.Places[agentName]; ok {
 		err := t.adopt(ctx, p)
 		if err == nil {
-			err = t.updateLocked(ctx, agentName)
+			_, err = t.updateLocked(ctx, agentName)
 		}
 		if _, conflict := errors.AsType[mergeConflict](err); err == nil || conflict {
 			return p.Dir, "", err
@@ -333,7 +333,8 @@ func (t *teamTree) place(ctx context.Context, agentName string) (dir, lost strin
 	if err := t.save(); err != nil {
 		return "", lost, err
 	}
-	return p.Dir, lost, t.updateLocked(ctx, agentName)
+	_, err = t.updateLocked(ctx, agentName)
+	return p.Dir, lost, err
 }
 
 // isAtFault reports whether err is due to the worktree of one agent: git and the
@@ -500,33 +501,33 @@ func (t *teamTree) check(ctx context.Context, c treeCheck) (exitCode int, output
 }
 
 // Update brings the worktree of an agent to the state of the result and keeps
-// what the agent has not handed in.
-func (t *teamTree) Update(ctx context.Context, agentName string) error {
+// what the agent has not handed in. came are the files that others have changed.
+func (t *teamTree) Update(ctx context.Context, agentName string) (came []string, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.updateLocked(ctx, agentName)
 }
 
-func (t *teamTree) updateLocked(ctx context.Context, agentName string) error {
+func (t *teamTree) updateLocked(ctx context.Context, agentName string) (came []string, err error) {
 	p := t.record.Places[agentName]
 	if p.Tree == t.record.Result.Tree {
-		return nil
+		return nil, nil
 	}
 	wt, err := t.worktree(p.Dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	theirs, err := t.changed(ctx, p.Tree, t.record.Result.Tree)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	own, err := t.snapshot(ctx, wt)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	changes, err := t.changed(ctx, p.Tree, own)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mine := map[string]treeChange{}
 	for _, c := range changes {
@@ -544,7 +545,7 @@ func (t *teamTree) updateLocked(ctx context.Context, agentName string) error {
 		}
 		why, taken, err := t.settle(ctx, wt, p.Tree, m, c)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if taken {
 			take = append(take, c)
@@ -554,20 +555,20 @@ func (t *teamTree) updateLocked(ctx context.Context, agentName string) error {
 		}
 	}
 	if err := t.put(ctx, wt, t.record.Result.Tree, take); err != nil {
-		return err
+		return nil, err
 	}
 	if err := t.setIndex(ctx, wt, t.record.Result.Tree); err != nil {
-		return err
+		return nil, err
 	}
 	p.Tree = t.record.Result.Tree
 	t.record.Places[agentName] = p
 	if err := t.save(); err != nil {
-		return err
+		return nil, err
 	}
 	if len(conflicts) > 0 {
-		return conflicts
+		return pathsOf(take), conflicts
 	}
-	return nil
+	return pathsOf(take), nil
 }
 
 // notHandedIn is why a submission does not fit the bounds of its agent.
@@ -591,7 +592,7 @@ func (t *teamTree) Submit(ctx context.Context, agentName string, refuse func(pat
 	if refuse == nil {
 		return nil, t.resetLocked(ctx, agentName, false)
 	}
-	if err := t.updateLocked(ctx, agentName); err != nil {
+	if _, err := t.updateLocked(ctx, agentName); err != nil {
 		return nil, err
 	}
 	p := t.record.Places[agentName]
