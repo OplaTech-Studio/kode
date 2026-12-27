@@ -160,7 +160,7 @@ func lasting(err error) error {
 func lasts(err error) bool {
 	_, refused := errors.AsType[*llm.APIError](err)
 	_, unsent := errors.AsType[agent.NotSentError](err)
-	return refused && !httpclient.IsRetryableError(err) || unsent || errors.Is(err, llm.ErrSpendCap)
+	return refused && !httpclient.IsRetryableError(err) || unsent || errors.Is(err, llm.ErrSpendCap) || errors.Is(err, llm.ErrNoAPIKey)
 }
 
 // agentLabel is a job's name as the list of sub-agents and the rules for names

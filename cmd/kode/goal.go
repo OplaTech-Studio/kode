@@ -139,7 +139,7 @@ func (g *goalLoop) Ready() <-chan struct{} { return g.ready }
 
 // Take implements wakeSource.
 func (g *goalLoop) Take() (sentLine, bool) {
-	if g.goal == "" || g.next == "" || time.Now().Before(g.due) || g.movedOn() {
+	if g.goal == "" || g.movedOn() || g.next == "" || time.Now().Before(g.due) {
 		return sentLine{}, false
 	}
 	text := g.next
@@ -161,7 +161,7 @@ func (g *goalLoop) movedOn() bool {
 // again. After any other error it goes on later.
 func (g *goalLoop) turnFailed(err error) {
 	switch {
-	case g.goal == "":
+	case g.goal == "", g.movedOn():
 		return
 	case endsTheRest(err) || g.failed >= len(g.retries):
 		g.say(g.end(goalStopped))
@@ -190,7 +190,7 @@ func (g *goalLoop) turnEnded(ctx context.Context, outcome agent.TurnOutcome) {
 		return
 	}
 	g.turns++
-	g.failed, g.due = 0, time.Time{}
+	g.next, g.failed, g.due = "", 0, time.Time{} // what broke off before is over
 	g.app.goalWaits.Store(false)
 	if tasks, commands := g.app.atWork(); len(tasks)+len(commands) > 0 && g.turns < g.most {
 		g.app.wake.inRow = 0 // what ends in the background begins the next turn, and the goal counts them

@@ -498,6 +498,19 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 	})
 }
 
+// connectProject connects the project of this folder to the server that the user has
+// just named, and says why when it does not come to that.
+func (a *app) connectProject(ctx context.Context) string {
+	switch err := a.currentRemoteSync().Connect(ctx); {
+	case err == nil:
+		return ""
+	case errors.Is(err, remotesync.ErrRemoteRepoNotTrusted), errors.Is(err, ui.ErrInputInterrupted):
+		return "nothing of this folder goes there: you did not approve its project · /memory connect asks again"
+	default:
+		return whyNotConnected(serverHost(a.Config.Remote.URL), err)
+	}
+}
+
 // whyNotConnected says first what it means for the user: a notice is one line.
 func whyNotConnected(host string, err error) string {
 	switch {

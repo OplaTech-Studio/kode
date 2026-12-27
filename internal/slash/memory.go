@@ -605,7 +605,7 @@ func (r *Router) connectMemoryZone(ctx context.Context, rawURL string) (string, 
 		note = r.keyNote(savedKeyEnv, zone.key)
 	}
 	reloadNotes, err := r.reloadRemote(in, cur.Mode, savedKeyEnv)
-	if err == nil && len(zone.notes) == 0 && r.canAsk() && r.opts.ConnectProject != nil {
+	if err == nil && len(zone.notes) == 0 && r.opts.ConnectProject != nil {
 		if why := r.opts.ConnectProject(ctx); why != "" {
 			zone.notes = append(zone.notes, why)
 		}

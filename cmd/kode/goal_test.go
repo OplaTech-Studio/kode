@@ -187,7 +187,13 @@ func TestAGoalOutlivesATurnThatBrokeOff(t *testing.T) {
 	if g.goal != "" || a.agentsAtWork() || !strings.HasPrefix(said[len(said)-1], "goal stopped") {
 		t.Errorf("it never gives up: %q", said)
 	}
-	for _, end := range []error{context.Canceled, ui.ErrInputInterrupted, fmt.Errorf("turn: %w", llm.ErrSpendCap)} {
+	g = goal()
+	g.most, g.retries = 1, []time.Duration{0}
+	g.turnFailed(errors.New("HTTP 500: overloaded"))
+	if g.turnEnded(t.Context(), agent.TurnOutcome{Steps: 2}); strings.Contains(g.next, "broke off") {
+		t.Errorf("after a turn that worked the model hears %q", g.next)
+	}
+	for _, end := range []error{context.Canceled, ui.ErrInputInterrupted, fmt.Errorf("turn: %w", llm.ErrSpendCap), fmt.Errorf("turn: %w", llm.ErrNoAPIKey)} {
 		g = goal()
 		if g.turnFailed(end); g.goal != "" {
 			t.Errorf("the goal goes on after %v", end)
@@ -204,8 +210,13 @@ func TestAGoalStaysInItsOwnConversation(t *testing.T) {
 		t.Fatalf("the next turn is %+v, %v", line, ok)
 	}
 	g.next, active.id = "go on", "two"
+	g.due = time.Now().Add(time.Hour) // it waits for the provider
 	if line, ok := g.Take(); ok || g.goal != "" || len(said) != 1 || !strings.Contains(said[0], "its conversation is closed") {
 		t.Errorf("another conversation got %+v; goal %q, said %q", line, g.goal, said)
+	}
+	g.goal, g.retries = "g", []time.Duration{time.Hour}
+	if g.turnFailed(errors.New("HTTP 500: overloaded")); g.goal != "" || g.next != "" {
+		t.Errorf("a turn of another conversation goes on with the goal: %+v", g)
 	}
 }
 
