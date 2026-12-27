@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -279,8 +281,21 @@ func (s *sharedFSState) attachMention(ctx context.Context, m mention) (block str
 		return "", MentionNotice{}, m.tok.rangeErr
 	case c.dir:
 		return s.attachDirectory(m, m.rel+"/")
-	case c.size > maxReadableFileBytes:
+	}
+	if mt := llm.ImageMediaType(c.data); mt != "" {
+		// read_file shows it to a model that takes images, also in a running turn.
+		return formatAttachedFile(m.rel, fmt.Sprintf("an image (%s, %d bytes); look at it with read_file", mt, c.size)),
+			MentionNotice{Path: m.rel, Detail: "image"}, ""
+	}
+	if c.size > maxReadableFileBytes {
 		return attachPreview(m, c)
+	}
+	if bytes.HasPrefix(c.data, pdfMagic) {
+		text, err := s.pdfText(ctx, c.data)
+		if err != nil {
+			return "", MentionNotice{}, err.Error()
+		}
+		c.data = []byte(text)
 	}
 	return s.attachFile(ctx, m, c.data)
 }
@@ -330,7 +345,8 @@ func (s *sharedFSState) readMention(m mention) (c mentionContent, reason string)
 	if len(c.data) > maxReadableFileBytes {
 		return c, fmt.Sprintf("file exceeds %d MiB limit", maxReadableFileBytes>>20)
 	}
-	if holdsNUL(string(c.data[:min(len(c.data), binarySniffBytes)])) {
+	readable := llm.ImageMediaType(c.data) != "" || bytes.HasPrefix(c.data, pdfMagic)
+	if !readable && holdsNUL(string(c.data[:min(len(c.data), binarySniffBytes)])) {
 		return c, fmt.Sprintf("binary file (%d bytes)", max(c.size, int64(len(c.data))))
 	}
 	return c, ""

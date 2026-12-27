@@ -431,3 +431,23 @@ func TestMentionsBringADirectorysRulesOnce(t *testing.T) {
 		}
 	}
 }
+
+// A picture is named to the model, which opens it with read_file; what nobody can
+// read is refused as before.
+func TestMentionOfAPicture(t *testing.T) {
+	t.Parallel()
+	env, reg := newMentionTestRegistry(t, config.PermissionsConfig{})
+	png := "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+	for name, text := range map[string]string{"look.png": png, "tool.bin": "\x7fELF\x00\x00"} {
+		if err := os.WriteFile(filepath.Join(env.ws.WorktreeRoot, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exp := reg.ExpandMentions(t.Context(), "make it like @look.png and @tool.bin")
+	if !strings.Contains(exp.Prompt, `<attached_file path="look.png">`) || !strings.Contains(exp.Prompt, "an image (image/png, 16 bytes); look at it with read_file") {
+		t.Errorf("the model reads %q", exp.Prompt)
+	}
+	if n := exp.Notices; len(n) != 2 || n[0].Refused || n[0].Detail != "image" || !n[1].Refused || !strings.Contains(n[1].Detail, "binary file") {
+		t.Errorf("the user reads %+v", n)
+	}
+}

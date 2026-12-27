@@ -56,6 +56,9 @@ func TestIntegrationReadFileRunsPDFToTextInTheSandbox(t *testing.T) {
 				t.Errorf("read_file said %q, want %q", out.Content, want)
 			}
 		}
+		if exp := reg.ExpandMentions(t.Context(), "sum up @two.pdf"); !strings.Contains(exp.Prompt, "And page two") || len(exp.Notices) != 1 || exp.Notices[0].Refused {
+			t.Errorf("@two.pdf: %+v", exp)
+		}
 		if out := read("cut.pdf", pdfWith("Hello")[:60]); !out.IsError || !strings.Contains(out.Content, "pdftotext failed") {
 			t.Errorf("a cut PDF: %+v", out)
 		}
