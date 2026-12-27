@@ -21,10 +21,10 @@ func gitOpts(short string, long ...string) optSpec {
 }
 
 var (
-	gitDiffShort = "pubwRWzaM::C::U:S:G:"
+	gitDiffShort = "pubwRWzaM::C::U::S:G:"
 	gitDiffLong  = []string{
 		"stat::", "numstat", "shortstat", "dirstat::", "compact-summary", "summary", "name-only", "name-status",
-		"cached", "staged", "color::", "no-color", "patch", "no-patch", "unified:", "raw", "text",
+		"cached", "staged", "color::", "no-color", "patch", "no-patch", "unified::", "raw", "text",
 		"ignore-space-change", "ignore-all-space", "ignore-blank-lines", "ignore-space-at-eol",
 		"word-diff::", "color-words::", "no-ext-diff", "no-textconv", "check", "find-renames::",
 		"find-copies::", "no-renames", "minimal", "patience", "histogram", "exit-code", "quiet",

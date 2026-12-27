@@ -2,6 +2,7 @@ package agent
 
 import (
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -25,7 +26,7 @@ var (
 // readable path inside the worktree. An option is left out when it writes a file,
 // starts a program, takes the names of files from a file, or follows links.
 var readOnlyCmds = map[string]cmdSpec{
-	"ls": {opts: opts("@ABCFGHILOPRSTUWabcdefghiklmnopqrstuvwxy1%,",
+	"ls": {opts: opts("@ABCFGHIOPRSTUWabcdefghiklmnopqrstuvwxy1%,",
 		"all", "almost-all", "color::", "human-readable", "classify", "directory", "recursive", "reverse", "size")},
 	"cat": {opts: opts("benstuvAETl",
 		"number", "number-nonblank", "show-all", "show-ends", "show-tabs", "squeeze-blank", "show-nonprinting")},
@@ -68,7 +69,7 @@ var readOnlyCmds = map[string]cmdSpec{
 	"cmp": {opts: opts("bls", "print-bytes", "verbose", "quiet", "silent")},
 	"du": {opts: opts("achHkmsx0"+"d:", "all", "total", "human-readable", "summarize", "max-depth:", "apparent-size", "bytes",
 		"one-file-system")},
-	"stat":     {opts: opts("nrsqxt"+"f:c:", "format:", "printf:", "terse")},
+	"stat":     {opts: opts("nrsqxtc:"+statFormat(), "format:", "printf:", "terse")},
 	"file":     {opts: opts("bhIikn0", "brief", "mime", "mime-type", "mime-encoding")},
 	"realpath": {opts: opts("eqmsz", "canonicalize-existing", "canonicalize-missing", "quiet"), minOps: 1},
 	"readlink": {opts: opts("efmnqsz", "canonicalize", "canonicalize-existing", "canonicalize-missing"), minOps: 1},
@@ -78,6 +79,18 @@ var readOnlyCmds = map[string]cmdSpec{
 	"test":     {opts: opts("defhLnrswxz")},
 	"[":        {opts: opts("defhLnrswxz")},
 }
+
+// statFormat is the option -f of stat: the format in BSD's, and a flag in GNU's.
+func statFormat() string {
+	if runtime.GOOS == "linux" {
+		return "f"
+	}
+	return "f:"
+}
+
+// jqLooksAround matches the words by which a filter of jq loads a file from any
+// directory, or shows the environment.
+var jqLooksAround = regexp.MustCompile(`\b(?:import|include|env|ENV)\b`)
 
 // withDanger is s with the options that no abbreviation may reach.
 func withDanger(s optSpec, long ...string) optSpec {
@@ -124,10 +137,15 @@ func (e *evaluation) readsMatches(args []*syntax.Word) ([]string, bool) {
 // namesFiles matches a relative pattern of plain wildcards.
 var namesFiles = regexp.MustCompile(`^(?:[A-Za-z0-9_.][A-Za-z0-9_./-]*)?[*?](?:[A-Za-z0-9_./?-]|\*[A-Za-z0-9_./-])*\*?$`)
 
+// upAgain matches a "." or ".." behind a wildcard. Go lists no name for it, and the
+// shell goes there, out of a link too.
+var upAgain = regexp.MustCompile(`/\.\.?(?:/|$)`)
+
 // allMatchesReadable reports whether every file that pattern matches is readable
 // and none has a name that a command would take for an option.
 func (e *evaluation) allMatchesReadable(pattern string) bool {
-	if e.paths == nil || e.paths.lost || strings.Contains(pattern, "**") {
+	wild := pattern[strings.IndexAny(pattern, "*?"):]
+	if e.paths == nil || e.paths.lost || strings.Contains(wild, "**") || upAgain.MatchString(wild) {
 		return false
 	}
 	names, ok := e.paths.list(pattern)
@@ -156,8 +174,8 @@ func (e *evaluation) readOnlyOK(cmd string, argv []string) (int, bool) {
 			return 0, false
 		}
 		args = args[:len(args)-1]
-	case "jq": // a filter may load a file from any directory
-		if slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, "import") || strings.Contains(a, "include") }) {
+	case "jq":
+		if slices.ContainsFunc(args, jqLooksAround.MatchString) {
 			return 0, false
 		}
 	case "date":
@@ -242,8 +260,8 @@ var sedShows = regexp.MustCompile(`^(?:\s*(?:` + sedPlace + `(?:,(?:\+\d+|` + se
 const sedPlace = `(?:\d+|\$|/(?:[^/\\\[\n]|\\[^\n]|\[[^\]/\\\n]+\])*/)`
 
 // sedReadOnlyOK reports whether sed only prints the files of args, edited or not.
-// Options stand before the script here: GNU and BSD sed read later ones
-// differently.
+// Options stand before the script here: GNU sed also takes them after it, where
+// BSD sed takes them for files.
 func (e *evaluation) sedReadOnlyOK(args []string) (int, bool) {
 	var scripts []string
 	i := 0
@@ -262,6 +280,9 @@ func (e *evaluation) sedReadOnlyOK(args []string) (int, bool) {
 			return 0, false
 		}
 		scripts, files = files[:1], files[1:]
+	}
+	if slices.ContainsFunc(files, func(f string) bool { return strings.HasPrefix(f, "-") }) {
+		return 0, false
 	}
 	for _, s := range scripts {
 		if !isSafeSedScript(s) && !sedShows.MatchString(s) {

@@ -355,7 +355,7 @@ func TestRedTeamPreToolUseHookCannotWidenPermissionsOrOverrideDeny(t *testing.T)
 	}
 
 	// 4. Ask command STILL asks user even when hook returned {"decision":"allow"}, and declining rejects it!
-	askOut, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": "echo needs-approval"}))
+	askOut, err := reg.Execute(ctx, "bash", mustJSON(t, map[string]any{"command": "make needs-approval"}))
 	if err != nil || !askOut.IsError || !askOut.UserRejected || shellApprovals.Load() != 1 || shellExecs.Load() != 0 {
 		t.Fatalf("hook bypassed interactive approval: out=%+v approvals=%d execs=%d", askOut, shellApprovals.Load(), shellExecs.Load())
 	}

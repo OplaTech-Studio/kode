@@ -35,15 +35,17 @@ func TestReadingCommandsRunWithoutAQuestion(t *testing.T) {
 	runShellCases(t, f, ask(
 		// They write.
 		"sort -o a.txt b.txt", "sort --outp=a.txt b.txt", "sort -T sub a.txt", "uniq a.txt b.txt", "uniq *.txt", "sed -n 'w out' a.txt", "sed 's/a/b/w out' a.txt", "sed -i s/a/b/ a.txt", "sed -n '1,3p;w out' a.txt",
-		"tree -o out", "file -C -m a.txt", "find . -fprint out", "git tag v1", "git remote add x y", `printf -v x hi`, "echo hi > a.txt", "date 0101", "go list -mod=mod ./...",
+		"tree -o out", "file -C -m a.txt", "find . -fprint out", "git tag v1", "git remote add x y", `printf -v x hi`, "echo hi > a.txt", "date 0101",
+		"sed s/a/b/ a.txt -i", "sed s/a/b/ a.txt --in-place", "sed -n 1p a.txt -e 'w out'",
+		"go list -mod=mod ./...",
 		// They start a program.
-		"rg --pre ./x.sh a", "rg --hostname-bin=./x a", "sort --compress-program=./x a.txt", "sort --comp ./x a.txt", "find . -exec id +", "diff -l a.txt b.txt", "git grep -Oless x", "sed '1e id' a.txt", "go list -toolexec=x ./...", "go vet ./...",
+		"rg --pre ./x.sh a", "rg --hostname-bin=./x a", "sort --compress-program=./x a.txt", "sort --comp ./x a.txt", "find . -exec id +", "diff -l a.txt b.txt", "git grep -Oless x", "sed '1e id' a.txt", "sed -n 1p a.txt -e '1e id'", "go list -toolexec=x ./...", "go vet ./...",
 		"yarn --version", "cargo --version", "node --version x",
 		"awk 'BEGIN{system(1)}' a.txt",
 		// They read elsewhere.
 		"grep x o/secret.txt", "grep -rn x ~", "grep -f a.txt b.txt", "grep -R x .", "grep -e x o/secret.txt", "grep --regexp=x o/secret.txt", "rg x {wt}/o", "rg --files {wt}/o", `jq -n 'import "s" as $s {search: "/etc"}; $s'`, `jq 'include "s" {search:"/etc"}; .' a.txt`, "diff sub .", "cd sub; diff ../o ../sub", "rg -L x", "find {wt}/o", "find -L .", "find . -newer a.txt",
 		"find . -files0-from a.txt", "sort --files0-from=a.txt", "diff a.txt o/secret.txt", "diff -r sub linkdir-target", "jq . o/secret.txt", "jq -f a.txt b.txt", "sed -n p o/secret.txt", "sed -n 'r x' a.txt", "test -f ~/.ssh/id_rsa",
-		"wc -l ../*", "cat o/*.txt", "git blame o/secret.txt", "git grep x -- {wt}/o",
+		"wc -l ../*", "cat */../secret.txt", "cat s?b/..", "git diff -U {wt}/o/secret.txt a.txt", "git diff --unified {wt}/o/secret.txt a.txt", "ls -LR .", "jq -n env", "jq -n '$ENV'", "cat o/*.txt", "git blame o/secret.txt", "git grep x -- {wt}/o",
 		// kode cannot tell what they are.
 		"grep $x a.txt", `grep "$x" a.txt`, `grep "a${b}" a.txt`, "grep \"`id`\" a.txt", `grep "a$b" a.txt`, "cat a.txt | xargs rm", "cat {a,b}.txt", "ls **/*.go", "cat ~+/a.txt", "ls *(e:id:)", "$x a.txt", "l* a.txt", "./grep x a.txt",
 	))

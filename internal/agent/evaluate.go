@@ -377,7 +377,11 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 			return leafVerdict{allow: true, direct: direct, usedPaths: n > 0, mutates: pathMutators[cmd]}
 		}
 	}
-	return leafVerdict{reason: fmt.Sprintf("%q is not in allowlist", name), persist: suggestCommandPrefix(inner)}
+	reason := fmt.Sprintf("%q is not in allowlist", name)
+	if _, reads := readOnlyCmds[cmd]; reads {
+		reason = fmt.Sprintf("%q may do more here than read files of the workspace", name)
+	}
+	return leafVerdict{reason: reason, persist: suggestCommandPrefix(inner)}
 }
 
 // cdOK reports whether argv is cd with exactly one target inside the
