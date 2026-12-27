@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
 )
 
 func TestTheTmpDirOfAProjectIsSwept(t *testing.T) {
@@ -49,6 +51,65 @@ func TestTheTmpDirOfAProjectIsSwept(t *testing.T) {
 		t.Errorf("there is %q left", got)
 	}
 	sweepTmp(filepath.Join(dir, "nothing"), tmpAge, now)
+}
+
+// The cache of the go command keeps what was used last, and one in which nobody
+// works any more is emptied.
+func TestTheGoCacheHasALimit(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	home := t.TempDir()
+	put := func(project string, ages map[string]time.Duration) (dir string) {
+		dir = filepath.Join(home, "projects", project, "tmp", "sandbox", "go-build")
+		for name, age := range ages {
+			path := filepath.Join(dir, name[:2], name)
+			if name == "trim.txt" {
+				path = filepath.Join(dir, name)
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, make([]byte, 100), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	left := func(dir string) (out []string) {
+		files, _ := filepath.Glob(filepath.Join(dir, "*", "*"))
+		for _, f := range files {
+			out = append(out, filepath.Base(f))
+		}
+		return out
+	}
+	day := 24 * time.Hour
+	busy := put("busy", map[string]time.Duration{"aa-old": 4 * day, "bb-older": 5 * day, "cc-used": 3 * time.Hour, "dd-now": time.Minute, "ee-now": time.Second})
+	trimGoCache(busy, 500, now)
+	if got := left(busy); len(got) != 5 {
+		t.Errorf("under the limit %q is left", got)
+	}
+	trimGoCache(busy, 400, now)
+	if got := left(busy); !slices.Equal(got, []string{"cc-used", "dd-now", "ee-now"}) {
+		t.Errorf("over the limit %q is left", got)
+	}
+	trimGoCache(busy, 100, now)
+	if got := left(busy); !slices.Equal(got, []string{"dd-now", "ee-now"}) {
+		t.Errorf("a build may use what is new, and %q is left", got)
+	}
+
+	abandoned := put("abandoned", map[string]time.Duration{"aa-x": 20 * day, "trim.txt": 20 * day})
+	resting := put("resting", map[string]time.Duration{"aa-x": 9 * day, "trim.txt": 9 * day})
+	a := &app{Workspace: config.WorkspacePaths{
+		ProjectStateDir: filepath.Join(home, "projects", "busy"), TmpDir: filepath.Join(home, "projects", "busy", "tmp", "logs"),
+		SandboxTmpDir: filepath.Join(home, "projects", "busy", "tmp", "sandbox"),
+	}}
+	a.sweep(now)
+	if got, rests := left(abandoned), left(resting); len(got) != 0 || len(rests) != 1 {
+		t.Errorf("abandoned: %q, resting: %q", got, rests)
+	}
 }
 
 func names(t *testing.T, dir string) (out []string) {
