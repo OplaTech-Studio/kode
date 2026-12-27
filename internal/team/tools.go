@@ -94,11 +94,13 @@ type spawnArgs struct {
 		Agent string    `json:"agent"`
 		Model string    `json:"model"`
 		Owns  *[]string `json:"owns"`
+		Runs  bool      `json:"runs_commands"`
 	} `json:"members"`
 }
 
 type resultArgs struct {
-	Command string `json:"command"`
+	Command      string `json:"command"`
+	IntoCheckout bool   `json:"into_checkout"`
 }
 
 type shutdownArgs struct {
@@ -178,8 +180,9 @@ var (
 			`"role":{"type":"string","description":"what it does and how, what to look at, what to leave to others"},`+
 			`"agent":{"type":"string","description":"a custom agent whose instructions, tools and model it has besides"},`+
 			`"model":{"type":"string","description":"strong, fast or one of the user's models; the session's main one without it"},`+
-			`"owns":{"type":"array","items":{"type":"string"},"description":"Gives it a git worktree of its own, where it can run commands and change only these files or directories; [] lets it only run commands. No two members own the same. Without owns it only reads the user's checkout."}`+
-			`},"required":["name","role"]}}`, `"members"`,
+			`"owns":{"type":"array","items":{"type":"string"},"description":"the files or directories that it changes, such as [\"api/\", \"go.mod\"]: it gets a git worktree of its own for them, and can run commands there. No two members own the same. [] when it changes nothing: it only reads the user's checkout"},`+
+			`"runs_commands":{"type":"boolean","description":"with owns []: it gets a worktree too, to run commands in"}`+
+			`},"required":["name","role","owns"]}}`, `"members"`,
 		func(ctx context.Context, d desk, a spawnArgs) (string, error) { return d.crew.spawnAll(ctx, a) })
 	toolCreate = newTool("task_create",
 		"Put tasks on the board. Each should be worth handing out and end with something to check. They are numbered in this order after the last one there; depends_on takes such numbers. A task whose dependencies are completed is ready and is taken by its owner, or by any member that has nothing to do.",
@@ -201,8 +204,11 @@ var (
 	toolStatus = newTool("team_status", "The members with what they do and what they used, and the board. You need not ask while they work: their mail comes to you by itself.", ``, ``,
 		func(ctx context.Context, d desk, _ struct{}) (string, error) { return d.crew.Status(ctx) })
 	toolResult = newTool("team_result", "What the members have handed in with their completed tasks, all of it together. Your own checkout does not have it. Without a command you get the changed files and their diff. A command, such as the one that runs the tests, runs on it in a sandbox, at the root of a copy of the repository. It is gone once the team has ended, so check before that.",
-		`"command":{"type":"string"}`, ``,
+		`"command":{"type":"string"},"into_checkout":{"type":"boolean","description":"puts all of it into the user's checkout, not committed, once you have checked it"}`, ``,
 		func(ctx context.Context, d desk, a resultArgs) (string, error) {
+			if a.IntoCheckout {
+				return d.crew.host.Deliver(ctx)
+			}
 			return d.crew.host.Result(ctx, strings.TrimSpace(a.Command))
 		})
 	toolShutdown = newTool("team_shutdown", "End one member, or without a name the whole team for good once all is done or the user wants it. What was handed in stays. To change a member, end it by its name and start it again.",
@@ -413,16 +419,21 @@ const pausedNote = "But the team is paused, so nobody works before the user lets
 
 func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 	var started, readers []string
+	for _, m := range a.Members { // left out by mistake it made members that could change nothing
+		if m.Owns == nil {
+			return "", fmt.Errorf("nobody was started, as owns of %s is missing: say which files or directories it changes, or [] when it only reads", m.Name)
+		}
+	}
 	for _, m := range a.Members {
 		spec := MemberSpec{Role: m.Role, Agent: m.Agent, Model: m.Model, Transcript: c.run.ID + "-" + m.Name}
-		if m.Owns != nil {
+		if len(*m.Owns) > 0 || m.Runs {
 			spec.Worktree, spec.Owns = true, *m.Owns
 		}
 		name := strings.TrimPrefix(m.Name, "@")
 		if err := c.Spawn(ctx, name, spec); err != nil {
 			return "", errors.Join(fmt.Errorf("%s was not started: %w", name, err), startedNote(started))
 		}
-		if started = append(started, name); m.Owns == nil {
+		if started = append(started, name); !spec.Worktree {
 			readers = append(readers, name)
 		}
 	}
@@ -431,7 +442,7 @@ func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 	}
 	note := ""
 	if len(readers) > 0 {
-		note = " Without owns these can change no file: " + strings.Join(readers, ", ") + ". If one has to, end it by its name and start it again with owns."
+		note = " As they own nothing, these can change no file: " + strings.Join(readers, ", ") + ". If one has to, end it by its name and start it again with owns."
 	}
 	how := " They take ready tasks from the board now; end your turn when you have nothing else to do, and their mail wakes you."
 	if c.Paused() {

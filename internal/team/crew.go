@@ -39,6 +39,8 @@ type Host interface {
 	// Result shows what the members have handed in, all of it together, or runs
 	// a command on it and gives its output.
 	Result(ctx context.Context, command string) (string, error)
+	// Deliver puts what was handed in into the user's checkout.
+	Deliver(ctx context.Context) (string, error)
 	// Over puts away what the team shares, once every member has ended for good,
 	// and says where its result is, or returns "".
 	Over(ctx context.Context) string

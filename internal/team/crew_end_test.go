@@ -404,7 +404,10 @@ func TestTheLeadDoesNotEndTheTeamByMistake(t *testing.T) {
 		}
 		return res.Content
 	}
-	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser"}]}`, false); !strings.Contains(said, "can change no file: ann") {
+	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser"}]}`, true); !strings.Contains(said, "owns of ann is missing") {
+		t.Errorf("a member without a word on what it changes: %q", said)
+	}
+	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser","owns":[]}]}`, false); !strings.Contains(said, "can change no file: ann") {
 		t.Errorf("a member that only reads is started with %q", said)
 	}
 	if said := do("team_shutdown", `{}`, true); !strings.Contains(said, "has had no task yet") || !strings.Contains(said, "end it by its name") {
@@ -415,7 +418,7 @@ func TestTheLeadDoesNotEndTheTeamByMistake(t *testing.T) {
 	if said := do("team_shutdown", `{"all":true}`, false); !strings.Contains(said, "the team is still there") {
 		t.Errorf("the end of all members that did nothing: %q", said)
 	}
-	do("team_spawn", `{"members":[{"name":"ann","role":"write the parser"}]}`, false)
+	do("team_spawn", `{"members":[{"name":"ann","role":"write the parser","owns":[]}]}`, false)
 	do("team_shutdown", `{"name":"ann"}`, false)
 	if said := do("team_spawn", `{"members":[{"name":"ann","role":"write the parser","owns":["parser"]}]}`, false); strings.Contains(said, "change no file") {
 		t.Errorf("a member that owns files is started with %q", said)
@@ -433,7 +436,7 @@ func TestTheLeadDoesNotEndTheTeamByMistake(t *testing.T) {
 	}
 
 	r = newCrewRig(t, team.Limits{}, dutiful)
-	do("team_spawn", `{"members":[{"name":"ann","role":"write the parser"}]}`, false)
+	do("team_spawn", `{"members":[{"name":"ann","role":"write the parser","owns":[]}]}`, false)
 	do("team_shutdown", `{"all":true}`, false)
 	r.waitFor("ann to leave", func() bool { return r.crew.Size() == 0 })
 	if said := do("team_shutdown", `{"all":true}`, false); !strings.Contains(said, "the team has ended") {
@@ -487,7 +490,7 @@ func TestTheLeadIsToldThatNobodyWorksYet(t *testing.T) {
 			r.crew.Resume()
 		}
 		for name, args := range map[string]string{
-			"team_spawn":  fmt.Sprintf(`{"members":[{"name":"b%v","role":"look"}]}`, resumed),
+			"team_spawn":  fmt.Sprintf(`{"members":[{"name":"b%v","role":"look","owns":[]}]}`, resumed),
 			"task_create": `{"tasks":[{"title":"one"}]}`,
 		} {
 			res, err := lead.Execute(t.Context(), name, []byte(args))

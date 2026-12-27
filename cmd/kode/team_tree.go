@@ -402,6 +402,18 @@ func (t *teamTree) diffText(ctx context.Context, since string) (string, error) {
 	return string(res.Stdout), err
 }
 
+// Handed is what was handed in since a tree of an earlier call, or since the team began
+// when that is "", and the tree it is in now.
+func (t *teamTree) Handed(ctx context.Context, since string) (changes gitChanges, tree string, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	wt, err := t.worktree(t.record.Result.Dir)
+	if err == nil {
+		changes, err = t.app.changesSince(ctx, wt, cmp.Or(since, t.record.Result.StartHead))
+	}
+	return changes, t.record.Result.Tree, err
+}
+
 // Fresh is Place with nothing in it but the state of the result.
 func (t *teamTree) Fresh(ctx context.Context, agentName string) (dir string, err error) {
 	if dir, err = t.Place(ctx, agentName); err != nil {

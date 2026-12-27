@@ -68,6 +68,8 @@ type teamHost struct {
 	tree   *teamTree        // nil until a member needs a worktree
 	saved  map[string]int64 // the revisions of the saved conversations
 	joined []string         // the names of all members
+	// delivered is the state of the result that the user's checkout has got.
+	delivered string
 }
 
 // Check says why a member cannot be started like that, before it is.
@@ -77,10 +79,10 @@ func (h *teamHost) Check(ctx context.Context, spec team.MemberSpec) error {
 	}
 	if spec.Worktree {
 		if _, err := os.Lstat(filepath.Join(h.app.Workspace.WorktreeRoot, ".git")); err != nil {
-			return errors.New("this is no git repository, so nobody can have a worktree; start the member without owns")
+			return errors.New("this is no git repository, so nobody can have a worktree; start the member with owns []")
 		}
 		if _, err := h.app.runGit(ctx, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
-			return errors.New("this repository has no commit yet that a worktree could start from; have the user make the first commit, or start the member without owns")
+			return errors.New("this repository has no commit yet that a worktree could start from; have the user make the first commit, or start the member with owns []")
 		}
 	}
 	for _, p := range spec.Owns {
@@ -307,6 +309,43 @@ func (h *teamHost) Result(ctx context.Context, command string) (string, error) {
 	return fmt.Sprintf("exit code %d\n%s", code, lastOf(output, teamResultBytes)), nil
 }
 
+// Deliver implements team.Host. It asks nobody: in the other modes the user gets the
+// command for it once the team has ended.
+func (h *teamHost) Deliver(ctx context.Context) (string, error) {
+	if mode := h.app.Authorizer.Mode(); mode != agent.ModeAuto && mode != agent.ModeAcceptEdits {
+		return "", errors.New("here the user puts it into the checkout: end the team, and kode offers them the command")
+	}
+	if !h.hasTree() {
+		return "", errors.New("nobody has changed a file: no member owns any")
+	}
+	tree, err := h.openTree(ctx)
+	if err != nil {
+		return "", err
+	}
+	h.mu.Lock()
+	since := h.delivered
+	h.mu.Unlock()
+	changes, state, err := tree.Handed(ctx, since)
+	switch {
+	case err != nil:
+		return "", err
+	case len(changes.files) == 0 && since != "":
+		return "", errors.New("the checkout has all of it already")
+	case len(changes.files) == 0:
+		return "", errors.New("nothing is handed in yet: a member does that with task_complete")
+	}
+	if err = changes.checkPatch(); err == nil {
+		err = h.app.applyPatch(ctx, changes.patch)
+	}
+	if err != nil {
+		return "", err
+	}
+	h.mu.Lock()
+	h.delivered = state
+	h.mu.Unlock()
+	return "in the user's checkout now, not committed: " + changes.summary(), nil
+}
+
 // lastOf keeps the end of a long output, where tests say what failed.
 func lastOf(output string, limit int) string {
 	if len(output) <= limit {
@@ -334,14 +373,16 @@ func (h *teamHost) Over(ctx context.Context) string {
 	if !h.hasTree() {
 		return ""
 	}
-	dir := ""
+	dir, state := "", ""
 	tree, err := h.openTree(ctx) // this process may not have needed it yet
 	if err == nil {
+		state = tree.ResultTree()
 		dir, err = tree.Close(ctx)
 		err = errors.Join(err, tree.Discard(ctx, checksPlace))
 	}
 	h.mu.Lock()
 	h.tree = nil
+	delivered := state != "" && h.delivered == state
 	h.mu.Unlock()
 	switch {
 	case err != nil:
@@ -350,6 +391,9 @@ func (h *teamHost) Over(ctx context.Context) string {
 		return "the team changed no files"
 	}
 	name := filepath.Base(dir)
+	if delivered {
+		return fmt.Sprintf("what the team changed is in your checkout, not committed; /worktrees remove %s removes the worktree it was made in", name)
+	}
 	apply := "/worktrees apply " + name
 	h.app.nextCommand.Store(&apply)
 	return fmt.Sprintf("what the team changed is in the worktree %s, not committed: /worktrees %s shows it, %s puts it into your checkout", name, name, apply)

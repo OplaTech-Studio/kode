@@ -179,6 +179,8 @@ func (r *crewRig) Result(_ context.Context, command string) (string, error) {
 	return "handed in, after " + command, nil
 }
 
+func (r *crewRig) Deliver(context.Context) (string, error) { return "in the checkout now", nil }
+
 func (r *crewRig) Over(context.Context) string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

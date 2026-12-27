@@ -112,7 +112,7 @@ func (m *teamModel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		text = who + " ends its turn"
 	case strings.Contains(last.Content, "I want a team"):
 		calls = toolCallJSON(0, "task_create", map[string]any{"tasks": []map[string]any{{"title": "Look one", "description": "x"}, {"title": "Look two", "description": "y"}}}) + "," +
-			toolCallJSON(1, "team_spawn", map[string]any{"members": []map[string]any{{"name": "one", "role": "You look."}, {"name": "two", "role": "You look."}}})
+			toolCallJSON(1, "team_spawn", map[string]any{"members": []map[string]any{{"name": "one", "role": "You look.", "owns": []string{}}, {"name": "two", "role": "You look.", "owns": []string{}}}})
 	case who != "lead" && strings.Contains(last.Content, "of the team's board is yours"):
 		var id int
 		_, _ = fmt.Sscanf(last.Content[strings.LastIndex(last.Content, "Task ")+5:], "%d", &id)

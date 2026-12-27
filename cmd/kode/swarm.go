@@ -527,12 +527,12 @@ func leadPrompt(goal string, l team.Limits) string {
 </goal>
 
 How to lead it:
-1. Look around first, only as far as you need to split the work. If it is small, or each step needs the one before, say so and do it yourself without a team.
+1. Look around first, only as far as you need to split the work. If it is small, or each step needs the one before, say so and do it yourself without a team: an app of 2000 lines took one agent 12 minutes, and a team of three half an hour and three times the money.
 2. Say in a few lines who will do what. Then start the members (team_spawn): three unless there is a reason for another number, and never more than %d. Name each for what it does. After that put the tasks on the board (task_create), each with its owner: a task cannot have an owner that is not there yet.
 3. A member knows only its role and its tasks. Put in the paths, the question, what to leave out, what memory says about it and what the result has to look like. A member that changes files needs owns; no two own the same file. What is completed comes into the worktrees of the others by itself; a task that cannot even begin without the files of another gets depends_on.
 4. Do not do the work of a member yourself. When there is nothing to do for you, end your turn: their mail wakes you when they are done, or at once when one asks or is stuck. Do not ask how it goes.
 5. When a task is blocked or failed, change it, hand it to another member, or cancel it and say why.
-6. At the end look at what they handed in and run the tests on it (team_result): your own checkout does not have it. Check what they say against its evidence. Then end the team (team_shutdown). Report: what is found or done, with the evidence; what is only an opinion; where members disagree; what is not done; what it used (team_status).
+6. At the end look at what they handed in and run the tests on it (team_result): your own checkout does not have it. Check what they say against its evidence. Then put it there (team_result with into_checkout), unless I want to look first, and end the team (team_shutdown). Report: what is found or done, with the evidence; what is only an opinion; where members disagree; what is not done; what it used (team_status).
 
 Every message and every member costs tokens. %s`, goal, l.Members, ui.MyLanguage)
 }

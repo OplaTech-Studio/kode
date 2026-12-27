@@ -24,7 +24,7 @@
 
 ## What sets kode apart
 
-- **Teams that check themselves.** Sub-agents for side work, `/swarm` for a job that splits, `/teamwork` for a project that has to be right. Everyone in a team who changes files does it in a git worktree of their own, and your checkout stays as it is until you apply the result.
+- **Teams that check themselves.** Sub-agents for side work, `/swarm` for a job that splits, `/teamwork` for a project that has to be right. Everyone in a team who changes files does it in a git worktree of their own, and your checkout stays as it is until the result is checked and applied.
 - **A memory that outlives the session.** kode remembers decisions, conventions and traps by itself, and has them at hand when it opens the file they are about. [Memory Zone](#memory-zone-what-one-agent-learns-the-next-one-knows), our memory server that you host yourself, carries them to every machine, every clone and every other agent.
 - **It is easy on tokens.** 245k prompt tokens per solved task, against 402k to 608k for four other agents on the same model.
 - **It works while you sleep.** Auto mode runs commands inside an OS sandbox and has a second model decide what would otherwise wait for you.
@@ -107,7 +107,7 @@ A long search fills a conversation with files that you pay for again in every la
 
 ### /swarm: a team that talks to each other
 
-Give it a goal. Your session becomes the lead: it splits the work, puts the parts on a shared board and starts the members. Each has a role, a conversation and, if you like, a model of its own. They take tasks as these become ready, ask each other, send each other findings, and hand in evidence. The lead can run your tests on everything together before it reports.
+Give it a goal. Your session becomes the lead: it splits the work, puts the parts on a shared board and starts the members. Each has a role, a conversation and, if you like, a model of its own. They take tasks as these become ready, ask each other, send each other findings, and hand in evidence. What one of them hands in reaches the others while they still work. The lead can run your tests on everything together before it reports. In auto mode it then puts the result into your checkout, not committed; otherwise kode offers you the command for it.
 
 **The board at the top of this page is the overview, and the rest is one click or key away.** Its columns are Waiting, Working, Blocked and Done. The one you are in has a bright frame, and Blocked turns yellow as soon as a task is stuck. Click a task to choose it and once more to open its agent; a click on a member opens it at once. On the keyboard, `tab` and the arrow keys move, `enter` opens the agent and `space` shows a task in full. What you type goes to the lead. `ctrl+s` switches between the columns and a plain list, and kode remembers which one you like. The columns need a terminal at least 100 characters wide.
 
@@ -141,7 +141,7 @@ Here kode itself, and not a model, decides what comes next and whether a milesto
 
 A run stops at the budget you gave it in dollars, tokens and minutes. It is saved at every step, so after a crash it goes on where it was. In auto mode it does not stand still when the repairs of a milestone are used up and only the challenger still finds something: it goes on, and the report names what is left open. Paths that you forbid are hidden from every agent, in the history of the repository too.
 
-**Which one?** A sub-agent when the answer is all you need. `/swarm` when parts can be done side by side. `/teamwork` when independent checks are worth several times the tokens. For a small change, a plain session is the quickest and the cheapest.
+**Which one?** A sub-agent when the answer is all you need. `/swarm` when parts can be done side by side. `/teamwork` when independent checks are worth several times the tokens. For a small change, a plain session is the quickest and the cheapest. We had one small web app of about 2,000 lines written both ways with DeepSeek V4.1 Flash: a plain session took 12 minutes and $0.06, a team of three 31 minutes and $0.18.
 
 ### Agent View: every session on one screen
 

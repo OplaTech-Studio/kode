@@ -86,3 +86,57 @@ func TestTheLeadTestsWhatItsTeamHandedIn(t *testing.T) {
 		t.Errorf("worktrees after the end:\n%s", left)
 	}
 }
+
+// Leads copied the work of their team into the checkout through temporary files, as
+// that is where the user had asked for it.
+func TestTheLeadPutsTheWorkOfItsTeamIntoTheCheckout(t *testing.T) {
+	r := newTreeRig(t)
+	h := &teamHost{app: r.app, run: team.Run{ID: "res2"}, dir: t.TempDir(), wake: func() {}, refresh: func() {}, saved: map[string]int64{}}
+	deliver := func(want string) {
+		t.Helper()
+		out, err := h.Deliver(t.Context())
+		if err != nil {
+			out = err.Error()
+		}
+		if !strings.Contains(out, want) {
+			t.Errorf("got %q, want %q", out, want)
+		}
+	}
+	deliver("end the team, and kode offers them the command") // default mode: it is the user's decision
+	if err := r.app.Authorizer.SetMode(agent.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	deliver("nobody has changed a file")
+	tree, err := h.openTree(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliver("nothing is handed in yet")
+	handIn := func(name, file, text string) {
+		t.Helper()
+		dir, err := tree.Place(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, dir, file, text, 0o644)
+		if _, err := tree.Submit(t.Context(), name, agent.OwnedOnly([]string{file})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handIn("ann", "api/new.txt", "one\n")
+	put(t, r.repo, "old.txt", "the user is at it\n", 0o644)
+	deliver("not committed: 1 file")
+	deliver("has all of it already")
+	handIn("ann", "api/new.txt", "one\ntwo\n") // what came later goes on top
+	deliver("not committed: 1 file")
+	if got := r.read(r.repo, "api/new.txt") + r.read(r.repo, "old.txt"); got != "one\ntwo\nthe user is at it\n" {
+		t.Errorf("the checkout has %q", got)
+	}
+	handIn("bo", "old.txt", "by bo\n")
+	deliver("do not fit the files of the checkout, which are as they were")
+	put(t, r.repo, "old.txt", "old\n", 0o644)
+	deliver("not committed: 1 file")
+	if said := h.Over(t.Context()); !strings.Contains(said, "is in your checkout, not committed; /worktrees remove team-res2-result") || r.app.nextCommand.Load() != nil {
+		t.Errorf("at the end: %q, next %v", said, r.app.nextCommand.Load())
+	}
+}
