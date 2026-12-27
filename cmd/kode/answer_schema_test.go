@@ -161,3 +161,28 @@ func TestPrintAnswersInTheSchema(t *testing.T) {
 		})
 	}
 }
+
+// What stands in a stream cannot be taken back, so it has only the answer that matched.
+func TestAStreamHasOnlyTheAnswerThatMatchesTheSchema(t *testing.T) {
+	t.Parallel()
+	reply := func(turn int) string {
+		if turn == 1 {
+			return `{"nope":1}`
+		}
+		return `{"answer":"yes"}`
+	}
+	run := runPrint(t, "", strings.NewReader(""), reply, "--json-schema", `{"type":"object","required":["answer"]}`, "--output-format", "stream-json", "-p", "go")
+	var said strings.Builder
+	for line := range strings.Lines(run.stdout) {
+		var ev struct{ Type, Delta string }
+		if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Type == "assistant" {
+			said.WriteString(ev.Delta)
+		}
+	}
+	if run.err != nil || said.String() != `{"answer":"yes"}` {
+		t.Errorf("the stream says %q, %v", said.String(), run.err)
+	}
+}

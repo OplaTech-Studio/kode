@@ -54,7 +54,8 @@ func NewFileLogger(opts FileOptions) (*zap.Logger, io.Closer, error) {
 		sink,
 		zap.NewAtomicLevelAt(lvl),
 	)
-	logger := zap.New(core)
+	// Zap would print to stderr that a line cannot be written, over the screen.
+	logger := zap.New(core, zap.ErrorOutput(zapcore.AddSync(io.Discard)))
 	return logger, &loggerCloser{logger: logger, sink: sink}, nil
 }
 

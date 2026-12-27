@@ -17,6 +17,7 @@ import (
 
 	"go.uber.org/zap"
 	"golang.org/x/text/encoding/charmap"
+	xunicode "golang.org/x/text/encoding/unicode"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -231,6 +232,7 @@ func (t *webFetchTool) Execute(ctx context.Context, raw json.RawMessage) (CallOu
 // pageText is what a response says, as text, or the refusal of one that kode
 // cannot read.
 func (t *webFetchTool) pageText(ctx context.Context, resp httpclient.WebResponse, mediaType string) (text string, refused *CallOutput, err error) {
+	resp.Body = fromUTF16(resp.Body, resp.ContentType)
 	switch {
 	case bytes.HasPrefix(resp.Body, pdfMagic):
 		text, err := t.st.pdfText(ctx, resp.Body)
@@ -461,6 +463,9 @@ func decodeWebText(body []byte, contentType string) string {
 	case "iso88591", "latin1", "ascii", "usascii", "cp1252":
 		name = "windows1252" // what browsers read under these names
 	}
+	if page, ok := strings.CutPrefix(name, "cp125"); ok {
+		name = "windows125" + page
+	}
 	for _, enc := range charmap.All {
 		if charsetIgnored.Replace(strings.ToLower(fmt.Sprint(enc))) != name {
 			continue
@@ -470,6 +475,24 @@ func decodeWebText(body []byte, contentType string) string {
 		}
 	}
 	return string(body)
+}
+
+// fromUTF16 returns body as UTF-8 when its first bytes or its header say that it is
+// UTF-16, and as it is otherwise.
+func fromUTF16(body []byte, contentType string) []byte {
+	_, params, _ := mime.ParseMediaType(contentType)
+	order := xunicode.LittleEndian
+	switch label := charsetIgnored.Replace(strings.ToLower(params["charset"])); {
+	case label == "utf16be":
+		order = xunicode.BigEndian
+	case label != "utf16le" && label != "utf16" && !bytes.HasPrefix(body, []byte("\xff\xfe")) && !bytes.HasPrefix(body, []byte("\xfe\xff")):
+		return body
+	}
+	text, err := xunicode.UTF16(order, xunicode.UseBOM).NewDecoder().Bytes(body)
+	if err != nil {
+		return body
+	}
+	return text
 }
 
 func isBinaryWebPayload(mediaType string, body []byte) bool {

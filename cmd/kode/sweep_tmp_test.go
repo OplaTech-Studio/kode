@@ -19,8 +19,10 @@ func TestTheTmpDirOfAProjectIsSwept(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(path, "b001"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
-			t.Fatal(err)
+		for _, p := range []string{filepath.Join(path, "b001"), path} {
+			if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	day := 24 * time.Hour
@@ -131,4 +133,35 @@ func names(t *testing.T, dir string) (out []string) {
 		out = append(out, e.Name())
 	}
 	return out
+}
+
+// A command that works for days writes into directories that it made on the first day.
+func TestTheSweepLeavesWhatIsWrittenInto(t *testing.T) {
+	t.Parallel()
+	now, dir := time.Now(), t.TempDir()
+	for _, name := range []string{"live", "dead", "go-build123"} {
+		out := filepath.Join(dir, name, "out")
+		if err := os.MkdirAll(out, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, "run.log"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if name == "dead" {
+			if err := os.Chtimes(filepath.Join(out, "run.log"), now.Add(-9*24*time.Hour), now.Add(-9*24*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, d := range []string{out, filepath.Dir(out)} {
+			if err := os.Chtimes(d, now.Add(-9*24*time.Hour), now.Add(-9*24*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sweepTmp(dir, tmpAge, now)
+	for name, want := range map[string]bool{"live": true, "dead": false, "go-build123": true} {
+		if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != want {
+			t.Errorf("%s is there: %v, want %v", name, err == nil, want)
+		}
+	}
 }

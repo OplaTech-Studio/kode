@@ -139,3 +139,27 @@ func TestFileLoggerRotatesDuringLongSession(t *testing.T) {
 		t.Errorf("current log size = %d, want <= 512 after rotation", info.Size())
 	}
 }
+
+// Nobody may write over the screen, also when a line of the log has no place.
+func TestALogThatCannotBeWrittenSaysNothingOnTheScreen(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	screen, err := os.Create(filepath.Join(t.TempDir(), "screen"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := os.Stderr
+	os.Stderr = screen
+	defer func() { os.Stderr = real }()
+	logger, closer, err := logging.NewFileLogger(logging.FileOptions{Path: filepath.Join(file, "logs", "kode.log"), Level: "info", MaxSizeBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger.Info("hello")
+	_ = closer.Close()
+	if shown, err := os.ReadFile(screen.Name()); err != nil || len(shown) != 0 {
+		t.Errorf("on the screen: %q, %v", shown, err)
+	}
+}

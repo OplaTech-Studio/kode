@@ -101,10 +101,11 @@ type skillFrontmatter struct {
 	ArgumentHintSnake      string `yaml:"argument_hint"`
 	DisableModelInvocation bool   `yaml:"disable-model-invocation"`
 	DisableModelInvSnake   bool   `yaml:"disable_model_invocation"`
+	DisableModelInvCamel   bool   `yaml:"disableModelInvocation"`
 }
 
 func (fm skillFrontmatter) manualOnly() bool {
-	return fm.DisableModelInvocation || fm.DisableModelInvSnake
+	return fm.DisableModelInvocation || fm.DisableModelInvSnake || fm.DisableModelInvCamel
 }
 
 // SkillsOptions configures standalone SKILL.md discovery across user and workspace directories.

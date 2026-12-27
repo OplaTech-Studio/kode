@@ -121,10 +121,26 @@ func sweepTmp(dir string, most time.Duration, now time.Time) {
 		if goLeftover.MatchString(e.Name()) {
 			age = goLeftoverAge
 		}
-		if now.Sub(info.ModTime()) > age {
+		if end := now.Add(-age); info.ModTime().Before(end) && !youngInside(root, e.Name(), end) {
 			removeTree(root, e.Name())
 		}
 	}
+}
+
+// youngInside reports whether something in the directory name was changed after end: a
+// file that is written into makes none of the directories above it younger.
+func youngInside(root *os.Root, name string, end time.Time) (young bool) {
+	_ = fs.WalkDir(root.FS(), name, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil { // what cannot be read says nothing
+			info, err := d.Info()
+			young = err == nil && info.ModTime().After(end)
+		}
+		if young {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return young
 }
 
 // removeTree removes name, also with directories that are closed for writing, as

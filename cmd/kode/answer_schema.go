@@ -13,6 +13,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
 
@@ -149,13 +150,23 @@ func (s *answerSchema) settle(outcome *agent.TurnOutcome) error {
 // does not match goes back once, now with the schema as the response format:
 // some servers stop the model from calling tools while one is set.
 func (in printInput) run(ctx context.Context, loop *agent.Loop, prompt string, hooks agent.TurnHooks) (agent.TurnOutcome, error) {
+	show := hooks.OnStreamDelta
+	if in.schema != nil {
+		hooks.OnStreamDelta = nil // what is shown cannot be taken back
+	}
 	first, err := loop.RunTurnWithImages(ctx, prompt, in.images, hooks)
 	if in.schema == nil || err != nil {
 		return first, err
 	}
+	shown := func(out agent.TurnOutcome) (agent.TurnOutcome, error) {
+		if show == nil {
+			return out, nil
+		}
+		return out, show(llm.StreamEvent{TextDelta: out.FinalMessage.Content})
+	}
 	mismatch := in.schema.settle(&first)
 	if mismatch == nil {
-		return first, nil
+		return shown(first)
 	}
 	loop.RequireSchema(in.schema.raw)
 	second, err := loop.RunTurn(ctx, "Your answer does not match the JSON Schema: "+mismatch.Error()+"\nAnswer again with only the corrected JSON value.", hooks)
@@ -166,5 +177,5 @@ func (in printInput) run(ctx context.Context, loop *agent.Loop, prompt string, h
 	if mismatch = in.schema.settle(&second); mismatch != nil {
 		second.Incomplete, second.Notice = true, schemaMismatchNote+mismatch.Error()
 	}
-	return second, nil
+	return shown(second)
 }
