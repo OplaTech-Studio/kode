@@ -233,7 +233,7 @@ type RemoteRepoPrompt struct {
 	// PendingForPreviousKey counts memory writes still queued for PreviousKey. They are never
 	// sent to the new key's project.
 	PendingForPreviousKey int
-	// ServerFacts counts the facts known from the project of PreviousKey.
+	// ServerFacts counts the facts that the project of PreviousKey has.
 	ServerFacts int
 }
 

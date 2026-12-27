@@ -261,7 +261,7 @@ func TestARenamedRepositoryTakesItsFactsAlong(t *testing.T) {
 			t.Fatalf("whoever asks for it is not asked again: %v", err)
 		}
 		asked := f.confirmer.seen()
-		if last := asked[len(asked)-1]; len(asked) != 2 || last.PreviousKey != shopKey || last.ServerFacts != 1 {
+		if last := asked[len(asked)-1]; len(asked) != 2 || last.PreviousKey != shopKey || last.ServerFacts != 2 {
 			t.Errorf("asked %+v", asked)
 		}
 		f.sync(t)
@@ -274,5 +274,46 @@ func TestARenamedRepositoryTakesItsFactsAlong(t *testing.T) {
 	}
 	if got := known(oldProject); !slices.Equal(got, want) {
 		t.Errorf("the project with the old name knows %q, want %q", got, want)
+	}
+}
+
+// The machine that wrote every fact has none from the server, and is asked about the
+// new name like any other. Two kodes in one checkout that both ask move the facts once.
+func TestAMachineWithOnlyItsOwnFactsTakesThemAlongOnce(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	const newOrigin, newKey = "https://github.com/newowner/shop.git", "github.com/newowner/shop"
+	f := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	written := f.save(t, memory.FactInput{Subject: "checkout", Relation: "uses", Object: "Stripe"})
+	f.sync(t)
+
+	writeGitOriginConfig(t, f.repoDir, newOrigin)
+	f.confirmer.set(true, false)
+	f.confirmer.renamed = true
+	f.confirmer.during = func() { // the other kode is answered first, and sends them
+		mine := f.syncer
+		f.syncer = f.newSyncer(t, url, 2*time.Second)
+		if err := f.syncer.Connect(t.Context()); err != nil {
+			t.Error(err)
+		}
+		f.sync(t)
+		f.syncer = mine
+	}
+	if err := f.syncer.Connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if asked := f.confirmer.seen(); len(asked) != 2 || asked[0].ServerFacts != 1 || asked[1].ServerFacts != 1 {
+		t.Errorf("asked %+v, want both asked with one fact to take along", asked)
+	}
+	f.sync(t)
+	own, err := f.graph.Search(t.Context(), "Stripe", 5)
+	if err != nil || len(own) != 1 {
+		t.Fatalf("this machine knows %+v, %v", own, err)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	facts := server.factsByProj[remotesync.ProjectIDForKey(newKey)]
+	if _, same := facts[own[0].ID]; len(facts) != 1 || !same || own[0].ID == written {
+		t.Errorf("the new project has %+v, want the fact once and with its derived id", facts)
 	}
 }

@@ -367,6 +367,7 @@ type fakeConfirmer struct {
 	requests []remotesync.ConfirmRequest
 
 	trustErr error
+	during   func() // what happens while the question is open
 
 	codeApprove  bool
 	codeDelay    time.Duration
@@ -396,6 +397,13 @@ func (c *fakeConfirmer) CanAnswer() bool {
 }
 
 func (c *fakeConfirmer) ConfirmRemoteRepo(_ context.Context, req remotesync.ConfirmRequest) (remotesync.ConfirmDecision, error) {
+	c.mu.Lock()
+	during := c.during
+	c.during = nil
+	c.mu.Unlock()
+	if during != nil {
+		during()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.requests = append(c.requests, req)

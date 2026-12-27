@@ -47,7 +47,8 @@ type ConfirmRequest struct {
 	// PendingForPreviousKey counts queued memory writes bound to another key;
 	// they are never sent to RemoteRepoKey.
 	PendingForPreviousKey int
-	// ServerFacts counts the facts known from the project of PreviousKey.
+	// ServerFacts counts the facts that the project of PreviousKey has, those of
+	// this machine included.
 	ServerFacts int
 }
 
@@ -756,7 +757,7 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 		RemoteRepoKey:         key,
 		PreviousKey:           prevKey,
 		PendingForPreviousKey: pending,
-		ServerFacts:           stats.ServerFacts,
+		ServerFacts:           stats.ActiveFacts - stats.LocalOnly,
 	})
 	if err != nil {
 		return false, err
@@ -766,6 +767,11 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 		return false, ErrRemoteRepoNotTrusted
 	}
 	s.deniedRepoKey = ""
+	// Another kode in this checkout may have asked the same, and its answer has
+	// moved the facts already.
+	if trusted, _, _, err := CheckRemoteTrust(trustPath, key); err != nil || trusted {
+		return trusted, err
+	}
 	if decision.Renamed {
 		if err := s.store.AdoptServerFacts(ctx, key); err != nil {
 			return false, err
