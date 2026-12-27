@@ -734,6 +734,8 @@ func activityHooks(activity *ui.Activity, budgetTag string) agent.TurnHooks {
 				activity.SubagentSaid(ev.Name, team.Shown(ev.Text))
 			case agent.SubagentProgress:
 				activity.SubagentTokens(ev.Name, ev.Tokens)
+			case agent.SubagentWriting:
+				activity.SubagentWriting(ev.Name, ev.Text, ev.Written)
 			case agent.SubagentFinished:
 				if ev.Tokens > 0 {
 					activity.SubagentTokens(ev.Name, ev.Tokens)

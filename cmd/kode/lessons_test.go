@@ -55,7 +55,7 @@ func TestALongTurnLeavesNotesForTheNextSession(t *testing.T) {
 		switch last := body.Messages[len(body.Messages)-1].Content; {
 		case strings.Contains(last, "[This is kode, not the user.] The next session"):
 			delta["content"] = "+ `python3` is missing here, use awk\n+ the key is sk-abcdefghijklmnopqrstuvwxyz123456"
-		case calls < lessonSteps:
+		case calls < lessonCalls:
 			calls++
 			path := fmt.Sprintf(`{"path":"missing-%d.txt"}`, calls)
 			delta = map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": fmt.Sprint("c", calls), "type": "function", "function": map[string]any{"name": "read_file", "arguments": path}}}}
@@ -84,11 +84,11 @@ func TestALongTurnLeavesNotesForTheNextSession(t *testing.T) {
 
 func TestTheModelIsAskedForNotesOnlyAfterLongWorkThatWentWrong(t *testing.T) {
 	t.Parallel()
-	good := agent.TurnOutcome{Steps: lessonSteps, HasUsage: true, LastUsage: llm.TokenUsage{InputTokens: 100, CachedInputTokens: 90}}
+	good := agent.TurnOutcome{HasUsage: true, LastUsage: llm.TokenUsage{InputTokens: 100, CachedInputTokens: 90}}
 	for name, change := range map[string]func(*learner, *agent.TurnOutcome){
 		"default mode": func(l *learner, _ *agent.TurnOutcome) { _ = l.app.Authorizer.SetMode(agent.ModeDefault) },
 		"turned off":   func(l *learner, _ *agent.TurnOutcome) { l.app.Config.Memory.Learn = false },
-		"short":        func(_ *learner, o *agent.TurnOutcome) { o.Steps-- },
+		"short":        func(l *learner, _ *agent.TurnOutcome) { l.calls.Add(-1) },
 		"few failures": func(l *learner, _ *agent.TurnOutcome) { l.failed.Add(-1) },
 		"not cached":   func(_ *learner, o *agent.TurnOutcome) { o.LastUsage.CachedInputTokens = 10 },
 		"stopped":      func(_ *learner, o *agent.TurnOutcome) { o.StoppedByUser = true },
@@ -100,6 +100,7 @@ func TestTheModelIsAskedForNotesOnlyAfterLongWorkThatWentWrong(t *testing.T) {
 				t.Fatal(err)
 			}
 			l := &learner{app: &app{Authorizer: auth, Config: config.Config{Memory: config.MemoryConfig{Learn: true}}}}
+			l.calls.Store(lessonCalls)
 			l.failed.Store(lessonFailures)
 			outcome := good
 			change(l, &outcome)

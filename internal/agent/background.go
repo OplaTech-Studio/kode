@@ -110,12 +110,17 @@ func (b *backgroundTasks) update(change func()) {
 	change()
 }
 
+// unwatched is ctx for requests whose text is not on a screen while it comes: one that
+// breaks off in the middle is sent again, and nobody is told.
+func unwatched(ctx context.Context) context.Context {
+	return llm.WithRetryNotice(ctx, func(int, int, time.Duration, error) { /* nobody watches */ })
+}
+
 // runInBackground opens the place of job, starts it there and returns. The job
 // outlives the turn: turn gives it its values, but not its end.
 func (s *SubagentExecutor) runInBackground(turn context.Context, job *taskJob) ToolResult {
 	ctx, cancel := context.WithCancel(ui.WithoutUser(context.WithoutCancel(turn)))
-	// What the turn shows of its requests is no longer on the screen.
-	ctx = llm.WithRetryNotice(ctx, func(int, int, time.Duration, error) { /* nobody watches the retries of a background job */ })
+	ctx = unwatched(ctx)
 	t := &backgroundTask{
 		BackgroundTask: BackgroundTask{Name: job.run.name, Description: job.description, Running: true, StartedAt: s.opts.Now()},
 		cancel:         cancel,

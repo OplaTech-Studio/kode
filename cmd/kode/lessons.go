@@ -16,7 +16,7 @@ const (
 	maxLessons  = 12
 
 	// Short work finds out nothing that is worth a line in every session after it.
-	lessonSteps    = 20
+	lessonCalls    = 25
 	lessonFailures = 3
 	lessonsTimeout = time.Minute
 )
@@ -25,17 +25,18 @@ const (
 // missing here, how long the tests take, which fail anyway. In measured runs such
 // notes saved a fifth to a half of what the same work cost.
 type learner struct {
-	app    *app
-	loop   *agent.Loop
-	steps  int
-	failed atomic.Int32 // calls of the main agent since it was asked
-	asking atomic.Bool
+	app  *app
+	loop *agent.Loop
+	// calls of the main agent since it was asked, also in turns that were stopped
+	calls, failed atomic.Int32
+	asking        atomic.Bool
 }
 
-// watch counts the calls that fail.
+// watch counts the calls and those that fail.
 func (l *learner) watch(hooks *agent.TurnHooks) {
 	done := hooks.OnToolDone
 	hooks.OnToolDone = func(ev agent.ToolEvent, res agent.ToolResult) {
+		l.calls.Add(1)
 		if res.IsError && !res.UserRejected {
 			l.failed.Add(1)
 		}
@@ -46,13 +47,12 @@ func (l *learner) watch(hooks *agent.TurnHooks) {
 // afterTurn asks the model once enough has gone wrong, while its prompt is cached. As
 // with any line that the model pins, nobody is asked only in auto mode.
 func (l *learner) afterTurn(ctx context.Context, outcome agent.TurnOutcome) {
-	l.steps += outcome.Steps
 	cached := outcome.HasUsage && 2*outcome.LastUsage.CachedInputTokens > outcome.LastUsage.InputTokens
 	if !l.app.Config.Memory.Learn || !l.app.autoMode() || outcome.StoppedByUser || !cached ||
-		l.steps < lessonSteps || l.failed.Load() < lessonFailures || !l.asking.CompareAndSwap(false, true) {
+		l.calls.Load() < lessonCalls || l.failed.Load() < lessonFailures || !l.asking.CompareAndSwap(false, true) {
 		return
 	}
-	l.steps = 0
+	l.calls.Store(0)
 	l.failed.Store(0)
 	go func() {
 		defer crash.Recover()

@@ -599,6 +599,7 @@ type childReport struct {
 	report func(SubagentEvent)
 	about  SubagentEvent
 	total  int    // tokens so far
+	wrote  int    // KB of the call it writes, as last reported
 	said   string // its last reply
 }
 
@@ -634,6 +635,16 @@ func (r *childReport) hooks(progress TurnHooks) TurnHooks {
 		OnReply: func(text string) {
 			r.said = text
 			r.tell(SubagentSaid, text)
+		},
+		OnStreamDelta: func(ev llm.StreamEvent) error {
+			if kb := ev.ToolBytes >> 10; kb != r.wrote {
+				if r.wrote = kb; kb > 0 {
+					about := r.about
+					about.Kind, about.Text, about.Written, about.Tokens = SubagentWriting, ev.ToolName, ev.ToolBytes, r.total
+					r.report(about)
+				}
+			}
+			return nil
 		},
 	}
 }

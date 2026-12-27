@@ -174,6 +174,7 @@ const (
 	SubagentStarted SubagentEventKind = iota
 	SubagentSaid
 	SubagentProgress
+	SubagentWriting // a long call of the tool that Text names, Written bytes so far
 	SubagentFinished
 )
 
@@ -192,7 +193,8 @@ type SubagentEvent struct {
 	// Tokens is the total over all of its model requests so far: input
 	// (cached input included, as the session's usage summary counts it) plus
 	// output tokens.
-	Tokens int
+	Tokens  int
+	Written int
 	// Err is why it ended without an answer; StoppedByUser marks one the user
 	// stopped, Declined one that ended with an action the user declined.
 	Err                     error

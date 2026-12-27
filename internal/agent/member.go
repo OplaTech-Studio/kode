@@ -104,7 +104,7 @@ func (m *Member) Run(ctx context.Context, prompt string, take func() []string) (
 	if m.spec.OnStep != nil {
 		hooks.BeforeStep = func() bool { m.spec.OnStep(m); return false }
 	}
-	out, err := m.loop.RunTurn(ctx, prompt, hooks)
+	out, err := m.loop.RunTurn(unwatched(ctx), prompt, hooks)
 	r.finish(childOutcome{TurnOutcome: out}, err, !m.spec.Once)
 	return out, err
 }

@@ -275,18 +275,7 @@ func (a *Activity) Detail(text string) {
 // Writing shows that the model writes a long call of tool, n bytes so far: a file or
 // a plan takes minutes, and nothing else moves until it is whole.
 func (a *Activity) Writing(tool string, n int) {
-	what := "a call of " + tool
-	switch tool {
-	case "write_file", "edit_file":
-		what = "a file"
-	case "artifact_write":
-		what = "a document"
-	case "bash":
-		what = "a command"
-	case "task":
-		what = "a task for a sub-agent"
-	}
-	text := fmt.Sprintf("Writing %s… %d KB", what, n>>10)
+	text := writingText(tool, n)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.detail == text {
@@ -300,6 +289,21 @@ func (a *Activity) Writing(tool string, n int) {
 		a.clearLocked()
 		a.drawLocked()
 	}
+}
+
+func writingText(tool string, n int) string {
+	what := "a call of " + tool
+	switch tool {
+	case "write_file", "edit_file":
+		what = "a file"
+	case "artifact_write":
+		what = "a document"
+	case "bash":
+		what = "a command"
+	case "task":
+		what = "a task for a sub-agent"
+	}
+	return fmt.Sprintf("Writing %s… %d KB", what, n>>10)
 }
 
 // Done records c's result and prints every done entry whose earlier calls in

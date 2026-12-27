@@ -178,6 +178,22 @@ func TestABackgroundSubagentDoesNotWaitForADialog(t *testing.T) {
 	release()
 }
 
+func TestTheRowOfAnAgentSaysWhatItWrites(t *testing.T) {
+	t.Parallel()
+	a := NewActivity(NewRenderer(io.Discard, NewStyles(true)), false, nil)
+	a.SubagentStart(taskCall(0, "Write it"), "task-1", "write", true)
+	a.SubagentWriting("task-1", "write_file", 30<<10)
+	if got := a.agentRows()[0].doing; got != "Writing a file… 30 KB" {
+		t.Errorf("while it writes: %q", got)
+	}
+	call := ToolCall{Agent: "task-1", Label: "write_file a.go", Step: 1, Count: 1}
+	a.Start(call)
+	a.Done(call, "", false)
+	if got := a.agentRows()[0].doing; got != "thinking" {
+		t.Errorf("afterwards: %q", got)
+	}
+}
+
 func TestTokensOfARunningSubagentAreCountedWhileItIsDrawn(t *testing.T) {
 	t.Parallel()
 	r := newAgentRig(t)

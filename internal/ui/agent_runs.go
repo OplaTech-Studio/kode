@@ -27,6 +27,7 @@ type subRun struct {
 	calls   []*subCall
 	open    map[callKey]int // running calls, by position in calls
 	tokens  int
+	writing string // the long call that the model writes now
 	final   string
 	failure string
 	// background marks one that outlives the turn and has no block above the
@@ -65,7 +66,7 @@ const (
 )
 
 func (run *subRun) add(it runItem, now time.Time) {
-	run.moved = now
+	run.moved, run.writing = now, ""
 	run.items = append(run.items, it)
 	if n := len(run.items) - maxRunItems; n > 0 {
 		run.items = slices.Delete(run.items, 0, n)
@@ -176,6 +177,15 @@ func (a *Activity) SubagentTokens(name string, tokens int) {
 	defer a.runsMu.Unlock()
 	if run := a.runLocked(name); run != nil {
 		run.tokens = max(0, tokens)
+	}
+}
+
+// SubagentWriting is Writing for a sub-agent.
+func (a *Activity) SubagentWriting(name, tool string, n int) {
+	a.runsMu.Lock()
+	defer a.runsMu.Unlock()
+	if run := a.runLocked(name); run != nil {
+		run.writing = writingText(tool, n)
 	}
 }
 
@@ -322,6 +332,8 @@ func (a *Activity) agentRows() []agentRow {
 			doing = "idle"
 		case len(run.open) > 0:
 			doing = toolHead("", run.calls[len(run.calls)-1].label)
+		case run.writing != "":
+			doing = run.writing
 		}
 		rows[i].doing, rows[i].idle, rows[i].background, rows[i].tokens = doing, run.idle, run.background, run.tokens
 		rows[i].since = a.now().Sub(run.moved)
