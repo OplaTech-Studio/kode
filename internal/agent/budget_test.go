@@ -473,7 +473,18 @@ func TestBudgetDropsSeenPicturesBeforeResults(t *testing.T) {
 	if out[2].Content != bigToolOutput("a1") || !strings.Contains(action.Summary, "earlier pictures (1) are no longer attached, at 87% budget") {
 		t.Errorf("%+v, result %.40q", action, out[2].Content)
 	}
+	// So it is when there is an earlier turn that could be summarized, which loses more.
+	long := append([]llm.Message{{Role: llm.RoleUser, Content: strings.Repeat("an earlier turn ", 60_000)}, {Role: llm.RoleAssistant, Content: "ok"}}, history...)
+	client, provider := compactorProvider("## Completed\n- all", "stop")
+	tracker = agent.NewBudgetTracker()
+	tracker.RecordTurnUsage(len(long), llm.TokenUsage{InputTokens: 870_000}, true)
+	if out, action, err := tracker.MaybeMaintain(context.Background(), snap, long, 1_000_000, agent.Compaction{Provider: provider}); err != nil ||
+		action.Kind != agent.BudgetActionPruned || len(out) != len(long) || len(client.reqs) != 0 {
+		t.Errorf("with an earlier turn: %+v, %d requests, %v", action, len(client.reqs), err)
+	}
 	// Without one the results are next.
+	tracker = agent.NewBudgetTracker()
+	tracker.RecordTurnUsage(len(history), llm.TokenUsage{InputTokens: 870_000}, true)
 	if out, action, err = tracker.MaybeMaintain(context.Background(), snap, out, 1_000_000, agent.Compaction{}); err != nil || !isPrunedStub(out[2].Content) {
 		t.Errorf("%+v, %v", action, err)
 	}

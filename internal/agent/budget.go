@@ -249,7 +249,8 @@ func (b *BudgetTracker) UsageRatio(prefix PrefixSnapshot, history []llm.Message,
 //   - < 60%: returns history untouched (append-only Prompt Cache invariance).
 //   - 60%..80%: once per threshold crossing, prunes bulky tool results from
 //     turns before the current one, without an LLM call.
-//   - >= 80%: compacts the turns before the current one into a Structured
+//   - >= 80%: takes the pictures of earlier steps out when that frees enough.
+//     Else it compacts the turns before the current one into a Structured
 //     Checkpoint via c.Provider. When there is nothing earlier to
 //     summarize, the current turn alone is still too large, or the compactor
 //     fails, it prunes every tool result the model has already seen instead,
@@ -292,6 +293,14 @@ func (b *BudgetTracker) MaybeMaintain(
 		return out, action, nil
 	}
 
+	// Tool results after the last assistant message are the ones the model has
+	// not seen yet; everything before it may go. Pictures go first: that alone may
+	// be enough, and a summary loses more.
+	lastStep := lastIndexOfRole(history, llm.RoleAssistant)
+	if out, action := b.dropImages(prefix, history, lastStep, contextWindow, ratio); action.Kind != BudgetActionNone {
+		return out, action, nil
+	}
+
 	canCompact := c.Provider != nil && !compactDisarmed
 	var why string // no summary was made
 	if canCompact && worthCompacting(prefix, history, turnStart, contextWindow) {
@@ -304,12 +313,6 @@ func (b *BudgetTracker) MaybeMaintain(
 			return compacted, compactedAction(ratio), nil
 		}
 		canCompact = false
-	}
-	// Tool results after the last assistant message are the ones the model has
-	// not seen yet; everything before it may go.
-	lastStep := lastIndexOfRole(history, llm.RoleAssistant)
-	if out, action := b.dropImages(prefix, history, lastStep, contextWindow, ratio); action.Kind != BudgetActionNone {
-		return out, action, nil
 	}
 	out, action := b.prune(history, lastStep, ratio)
 
