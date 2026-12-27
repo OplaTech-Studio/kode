@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OplaTech-Studio/kode/internal/httpclient"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 )
 
@@ -97,6 +98,32 @@ func TestAProviderThatAnsweredBeforeIsWaitedFor(t *testing.T) {
 				t.Errorf("after %d tries: %q, %v", tries, resp.Message.Content, err)
 			}
 		})
+	}
+}
+
+// A gateway whose upstream has gone ends the HTTP/2 stream in the middle of an
+// answer. Whoever can be shown another try gets one, and the night goes on.
+func TestAnAnswerCutOnHTTP2IsAskedForAgain(t *testing.T) {
+	t.Parallel()
+	var tries atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", testType)
+		if tries.Add(1) < 3 {
+			_, _ = io.WriteString(w, "hel")
+			_ = http.NewResponseController(w).Flush()
+			panic(http.ErrAbortHandler)
+		}
+		_, _ = io.WriteString(w, "hello")
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	e, build := endpointAt(srv.URL)
+	e.HTTPClient = httpclient.New(httpclient.WithTransport(srv.Client().Transport))
+	ctx := llm.WithRetryNotice(t.Context(), func(int, int, time.Duration, error) {})
+	resp, err := e.Chat(ctx, llm.ChatRequest{Model: "m", Patient: true}, nil, build, readText)
+	if err != nil || resp.Message.Content != "hello" || tries.Load() != 3 {
+		t.Errorf("after %d tries: %q, %v", tries.Load(), resp.Message.Content, err)
 	}
 }
 

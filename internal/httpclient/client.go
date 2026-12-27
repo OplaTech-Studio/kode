@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -109,7 +110,22 @@ func IsRetryableError(err error) bool {
 		err = urlErr.Err
 	}
 	_, ok := errors.AsType[net.Error](err)
-	return ok
+	return ok || lostConnection(err)
+}
+
+// lostConnection reports whether the server or a gateway before it has ended the
+// connection or this request on it. net/http does not export the types of these
+// errors, and none of them is a net.Error.
+func lostConnection(err error) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		text := err.Error()
+		if slices.ContainsFunc([]string{"http: server closed idle connection", "http2: ", "stream error: stream ID "}, func(begin string) bool {
+			return strings.HasPrefix(text, begin)
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // Option configures a Client.

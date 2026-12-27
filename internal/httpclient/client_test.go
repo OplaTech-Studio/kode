@@ -229,6 +229,17 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 	}
 }
 
+// cutStreams is a server that ends every HTTP/2 stream without an answer, as a
+// gateway does whose upstream has gone.
+func cutStreams(t *testing.T) (*http.Client, string) {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv.Client(), srv.URL
+}
+
 func TestIsRetryableErrorOnlyMatchesTransientTransportFailures(t *testing.T) {
 	t.Parallel()
 
@@ -258,6 +269,10 @@ func TestIsRetryableErrorOnlyMatchesTransientTransportFailures(t *testing.T) {
 		"untrusted TLS cert":   {send(http.DefaultClient, untrusted.URL), false},
 		"connection cut early": {&url.Error{Op: "Post", URL: "https://x", Err: io.ErrUnexpectedEOF}, true},
 		"canceled":             {&url.Error{Op: "Post", URL: "https://x", Err: context.Canceled}, false},
+		"an HTTP/2 stream cut": {send(cutStreams(t)), true},
+		"closed while idle":    {&url.Error{Op: "Post", URL: "https://x", Err: errors.New("http: server closed idle connection")}, true},
+		"HTTP/2 going away":    {&url.Error{Op: "Post", URL: "https://x", Err: errors.New("http2: server sent GOAWAY and closed the connection; LastStreamID=1, ErrCode=NO_ERROR")}, true},
+		"text that names it":   {errors.New("the model says: http2: server sent GOAWAY"), false},
 	} {
 		if tc.err == nil {
 			t.Fatalf("%s: expected an error to classify", name)
