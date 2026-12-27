@@ -17,13 +17,14 @@ import (
 )
 
 const (
-	goalUsage = `usage: /goal [check="<command>"] [x<turns>] [usd=<amount>] <what has to be true>, for example /goal check="go test ./..." all tests pass · /goal stop`
+	goalUsage = `usage: /goal [check="<command>"] [x<turns>] [usd=<amount>] <what has to be true>, for example /goal check="go test ./..." all tests pass · /goal stop · /goal resume`
 	// Every turn costs money and nobody may be watching, so a goal always ends.
 	defaultGoalTurns = 20
 	maxGoalTurns     = 500
 	// goalPatience is how many turns in a row may end the same way before kode
 	// gives up: with the same failure of the check, or without a single tool call.
 	goalPatience     = 3
+	goalSilent       = "It printed nothing." // so nobody sees whether something changed
 	goalStopped      = "stopped"
 	goalCheckTimeout = 30 * time.Minute
 	goalOutputBytes  = 4 << 10
@@ -45,6 +46,7 @@ type goalLoop struct {
 	terminal  bool // whether the session stays open after a turn
 
 	goal, check string // no goal when goal is ""
+	args        string // as typed
 	sessionID   string
 	turns, most int
 	usd, spent  float64   // the limit, and what the session had cost before
@@ -108,11 +110,23 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	case args == "":
 		return slash.Result{Output: fmt.Sprintf("turn %d of %d: %s", g.turns, g.most, ui.TermSafe(g.goal))}, nil
 	case args == "stop":
+		g.forget()
 		return slash.Result{Output: g.end(goalStopped)}, nil
+	}
+	var before savedGoal
+	var err error
+	if args == goalResume && g.goal == "" {
+		if before, err = g.app.loadGoal(g.active.currentID()); err != nil {
+			return slash.Result{}, err
+		}
+		args = before.Args
 	}
 	set, err := parseGoal(args)
 	if err != nil {
 		return slash.Result{}, err
+	}
+	if before.Turns >= set.most || set.usd > 0 && before.Spent >= set.usd {
+		before = savedGoal{} // who goes on with one that had used up its limit gives it that once more
 	}
 	if !g.terminal {
 		return slash.Result{}, errors.New("/goal needs a terminal, where the session stays open for its next turns; kode bg works on by itself")
@@ -120,9 +134,9 @@ func (g *goalLoop) command(_ context.Context, args string) (slash.Result, error)
 	if g.app.loopStatus.Load() != nil {
 		return slash.Result{}, errors.New("a loop or a goal is running already; /loop stop or /goal stop ends it")
 	}
-	g.goal, g.check, g.most, g.usd = set.goal, set.check, set.most, set.usd
-	g.turns, g.same, g.idle, g.last, g.next, g.asked = 0, 0, 0, "", "", false
-	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD
+	g.goal, g.check, g.most, g.usd, g.args = set.goal, set.check, set.most, set.usd, args
+	g.turns, g.same, g.idle, g.last, g.next, g.asked = before.Turns, 0, 0, "", "", false
+	g.sessionID, g.spent = g.active.currentID(), g.app.LLMRouter.Summary().TotalCostUSD-before.Spent
 	if g.usd > 0 { // also within a turn, and for what its sub-agents send
 		g.app.LLMRouter.SetGoalCap(g.spent + g.usd)
 	}
@@ -246,9 +260,13 @@ func (g *goalLoop) enough(next string, outcome agent.TurnOutcome, waiting bool) 
 	if g.idle++; outcome.Steps > 1 {
 		g.idle = 0
 	}
+	patience := goalPatience
+	if g.idle == 0 && strings.HasSuffix(next, goalSilent) {
+		patience *= 3
+	}
 	switch {
-	case !waiting && max(g.same, g.idle) >= goalPatience:
-		return fmt.Sprintf("given up: %d turns in a row changed nothing", goalPatience)
+	case !waiting && max(g.same, g.idle) >= patience:
+		return fmt.Sprintf("given up: %d turns in a row changed nothing", patience)
 	case g.turns >= g.most:
 		return "not reached"
 	}
@@ -286,8 +304,11 @@ func (g *goalLoop) look(ctx context.Context, outcome agent.TurnOutcome) (over, n
 		return "reached", ""
 	}
 	g.say(fmt.Sprintf("not yet: exit code %d · turn %d of %d", code, g.turns, g.most))
-	return "", fmt.Sprintf("The goal is not reached: %s ended with exit code %d. This is from kode, not a message from the user. Go on. What it printed last:\n\n%s",
-		g.check, code, textutil.TailUTF8(output, goalOutputBytes))
+	printed := goalSilent
+	if output = strings.TrimSpace(output); output != "" {
+		printed = "What it printed last:\n\n" + textutil.TailUTF8(output, goalOutputBytes)
+	}
+	return "", fmt.Sprintf("The goal is not reached: %s ended with exit code %d. This is from kode, not a message from the user. Go on. %s", g.check, code, printed)
 }
 
 func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {
@@ -308,15 +329,24 @@ func (g *goalLoop) lookAtAnswer(answer string) (over, next string) {
 func (g *goalLoop) showStatus() {
 	status := fmt.Sprintf("goal %d/%d", g.turns, g.most)
 	g.app.loopStatus.Store(&status)
+	g.save()
 }
 
 func (g *goalLoop) end(how string) string {
-	turns := g.turns
+	turns, later := g.turns, ""
+	if _, err := g.app.loadGoal(g.sessionID); err == nil {
+		if strings.HasPrefix(how, "reached") {
+			g.forget()
+		} else {
+			g.save()
+			later = " · /goal resume goes on with it"
+		}
+	}
 	g.goal, g.next, g.failed, g.due = "", "", 0, time.Time{}
 	g.app.LLMRouter.SetGoalCap(0)
 	g.app.loopStatus.Store(nil)
 	g.app.goalWaits.Store(false)
-	return fmt.Sprintf("goal %s · %d %s", how, turns, plural(turns, "turn", "turns"))
+	return fmt.Sprintf("goal %s · %d %s%s", how, turns, plural(turns, "turn", "turns"), later)
 }
 
 // newGoalLoop is /goal for r.

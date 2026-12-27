@@ -433,6 +433,9 @@ func (r *appSessionResumer) Resume(ctx context.Context, selector string) (string
 	if r.active != nil {
 		r.active.resumed(r.app, res.Session)
 	}
+	if _, err := r.app.loadGoal(found.ID); err == nil {
+		res.Notice = strings.TrimPrefix(res.Notice+" · its goal was not reached: /goal "+goalResume+" goes on with it", " · ")
+	}
 	defer r.app.swarm().restored()
 	if r.transcript != nil {
 		// The notice heads the reprinted conversation, as the result of the

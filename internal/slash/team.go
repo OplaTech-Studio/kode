@@ -10,7 +10,7 @@ import (
 func (r *Router) registerTeams() {
 	r.registerTurn(CommandSpec{
 		Name:        "goal",
-		ArgHint:     "[check=\"<command>\"] [x<turns>] [usd=<amount>] <what has to be true>|stop",
+		ArgHint:     "[check=\"<command>\"] [x<turns>] [usd=<amount>] <what has to be true>|stop|resume",
 		Description: "go on until something is true, or a command passes",
 	}, func(ctx context.Context, args string) (Result, error) {
 		return runTeam(ctx, r.opts.Conversation.Goal, args)

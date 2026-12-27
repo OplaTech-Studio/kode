@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/agent"
+	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
 	"github.com/OplaTech-Studio/kode/internal/ui"
 )
@@ -120,6 +121,55 @@ func TestAGoalEndsAndLetsTheUserSpeakFirst(t *testing.T) {
 	}
 }
 
+// A goal that was not reached is there when the conversation is opened again, and gone
+// once it is reached or the user has stopped it.
+func TestAGoalCanGoOnLater(t *testing.T) {
+	t.Parallel()
+	url, asked := goalServer(t, "one", "two", "three GOAL REACHED", "four\nGOAL REACHED", "five", "six")
+	homeDir, repoDir := newTUITestRepo(t, url, "ui:\n  tui: classic\n  prompt_suggestions: off\n")
+	send, out, end := openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir})
+	send("/goal resume\r")
+	waitForOutput(t, out, "no goal to go on with")
+	send("/goal x2 usd=3 it is done\r")
+	waitForOutput(t, out, "goal not reached · 2 turns · /goal resume goes on with it")
+	end()
+
+	send, out, end = openSession(t, cliOptions{CWD: repoDir, HomeDir: homeDir, ResumeSession: "latest"})
+	waitForOutput(t, out, "its goal was not reached")
+	send("/goal resume\r")
+	waitForOutput(t, out, "goal reached, as the model has shown · 2 turns")
+	send("/goal resume\r")
+	waitForOutput(t, out, "no goal to go on with")
+	end()
+	if got := asked(); len(got) < 4 || !strings.Contains(got[2], "<goal>\nit is done\n</goal>") {
+		t.Errorf("the model was sent %q", got)
+	}
+}
+
+func TestAGoalKeepsWhatItHasUsed(t *testing.T) {
+	t.Parallel()
+	a := &app{LLMRouter: &llm.Router{}, Workspace: config.WorkspacePaths{ProjectStateDir: t.TempDir()}}
+	goal := func() *goalLoop {
+		return &goalLoop{app: a, active: &activeSession{id: "one"}, sessionID: "one", terminal: true, say: func(string) { /* nobody listens */ }}
+	}
+	g := goal()
+	g.args, g.goal, g.turns, g.spent = "x9 usd=4 all is well", "all is well", 7, -1.5 // the session has cost nothing, 1.5 more than before
+	g.save()
+	if said := g.end(goalStopped); !strings.Contains(said, "/goal resume") {
+		t.Errorf("esc ends it with %q", said)
+	}
+	g = goal()
+	if _, err := g.command(t.Context(), goalResume); err != nil || g.goal != "all is well" || g.turns != 7 || g.most != 9 || g.usd != 4 || g.spent != -1.5 {
+		t.Errorf("%+v, %v", g, err)
+	}
+	g.turns = 9
+	g.end("not reached")
+	g = goal()
+	if _, err := g.command(t.Context(), goalResume); err != nil || g.turns != 0 || g.spent != 0 {
+		t.Errorf("with its turns used up: %+v, %v", g, err)
+	}
+}
+
 // A check that fails in the same way, but for the time it took, is no progress.
 func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	t.Parallel()
@@ -134,6 +184,13 @@ func TestAGoalSeesThatNothingChanges(t *testing.T) {
 	}
 	if !strings.Contains(why, "changed nothing") {
 		t.Errorf("after %d equal failures: %q", goalPatience, why)
+	}
+	// A check that says nothing hides what the turns change.
+	g = &goalLoop{app: instance, goal: "g", check: "test -s out", most: 100}
+	for i := range 3 * goalPatience {
+		if why := g.enough("exit code 1. "+goalSilent, agent.TurnOutcome{Steps: 9}, false); (why != "") != (i == 3*goalPatience-1) {
+			t.Errorf("turn %d with a silent check: %q", i+1, why)
+		}
 	}
 	g = &goalLoop{app: instance, goal: "g", check: "make", most: 100}
 	for i := range 2 * goalPatience {
