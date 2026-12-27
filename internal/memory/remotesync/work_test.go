@@ -268,6 +268,12 @@ func TestConversationsStayUntilTheUserSharesThem(t *testing.T) {
 		t.Fatalf("shared %v, decided %v, sent %d", on, decided, len(server.puts))
 	}
 
+	if first, second := a.syncer.HintAtWork(t.Context()), a.syncer.HintAtWork(t.Context()); !first || second {
+		t.Errorf("the user is told how to share them %v, and again %v", first, second)
+	}
+	if on, decided := a.syncer.SharesWork(t.Context()); on || decided {
+		t.Error("a hint decided it")
+	}
 	if err := a.syncer.ShareWork(t.Context(), true); err != nil {
 		t.Fatal(err)
 	}

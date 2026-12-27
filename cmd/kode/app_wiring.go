@@ -509,6 +509,9 @@ func (a *app) newRemoteSyncLocked(rem config.RemoteConfig) *remotesync.Syncer {
 			if left := a.leftElsewhere(ctx); left != "" {
 				say(left)
 			}
+			if a.currentRemoteSync().HintAtWork(ctx) {
+				say("conversations and plans stay on this machine · /memory, then Sync, shares them with your others")
+			}
 		},
 	})
 }

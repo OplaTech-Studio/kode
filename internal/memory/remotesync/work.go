@@ -1,6 +1,7 @@
 package remotesync
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -112,34 +113,61 @@ func (s *Syncer) SharesWork(ctx context.Context) (on, decided bool) {
 	if err != nil || !rec.Trusted || rec.RemoteRepoKey != key {
 		return false, true
 	}
-	return rec.Work == workOn && rec.ServerURL == s.remote.URL, rec.Work != ""
+	return rec.Work == workOn && rec.ServerURL == s.remote.URL, rec.Work == workOn || rec.Work == workOff
 }
 
 // ShareWork turns the sharing of conversations and plans on or off for this project.
 // Off, those that were sent are deleted on the server with the next sync.
 func (s *Syncer) ShareWork(ctx context.Context, on bool) error {
+	work := workOff
+	if on {
+		work = workOn
+	}
+	_, err := s.setWork(ctx, func(string) string { return work })
+	return err
+}
+
+// HintAtWork reports, once for a project, that conversations and plans could be shared
+// and nobody has decided about it.
+func (s *Syncer) HintAtWork(ctx context.Context) bool {
+	if !s.Enabled() {
+		return false
+	}
+	s.mu.Lock()
+	keeps := slices.Contains(s.server.Features, featureWork)
+	s.mu.Unlock()
+	if !keeps {
+		return false
+	}
+	was, err := s.setWork(ctx, func(work string) string { return cmp.Or(work, workHinted) })
+	return err == nil && was == ""
+}
+
+// setWork writes what next makes of the decision about this project, and returns what
+// it was.
+func (s *Syncer) setWork(ctx context.Context, next func(string) string) (was string, err error) {
 	if !s.Enabled() || s.work == nil {
-		return ErrRemoteRepoNotTrusted
+		return "", ErrRemoteRepoNotTrusted
 	}
 	key, err := s.keys.Key(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	s.trustMu.Lock()
 	defer s.trustMu.Unlock()
 	path := filepath.Join(s.ws.ProjectStateDir, remoteTrustFileName)
 	rec, err := loadRemoteTrust(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !rec.Trusted || rec.RemoteRepoKey != key {
-		return ErrRemoteRepoNotTrusted
+		return "", ErrRemoteRepoNotTrusted
 	}
-	rec.Work = workOff
-	if on {
-		rec.Work = workOn
+	was = rec.Work
+	if rec.Work = next(was); rec.Work == was {
+		return was, nil
 	}
-	return writeRemoteTrust(path, rec)
+	return was, writeRemoteTrust(path, rec)
 }
 
 // WorkChanged has a conversation that was saved sent, when the last sync is as old as

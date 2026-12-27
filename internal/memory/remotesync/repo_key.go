@@ -69,6 +69,8 @@ type remoteTrustRecord struct {
 const (
 	workOn  = "shared"
 	workOff = "private"
+	// workHinted is undecided too: the user was told once how to share.
+	workHinted = "undecided"
 )
 
 // ProjectIDForKey hashes remoteRepoKey into a Graphiti-safe project_id ([a-z0-9-], no "__").

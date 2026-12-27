@@ -889,7 +889,7 @@ func (s *Syncer) codeConsent(ctx context.Context, key string, ask bool) error {
 		return ErrRemoteRepoNotTrusted
 	}
 	rec.Code, rec.ServerURL = true, s.remote.URL
-	if rec.Work == "" {
+	if rec.Work != workOff {
 		rec.Work = workOn
 	}
 	return writeRemoteTrust(trustPath, rec)
