@@ -216,8 +216,13 @@ func everyProjectSections(homeKodeDir string) (sections []string, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the MEMORY.md of every project: %w", err)
 	}
-	if user, _ = capPinnedMemory(user); user != "" {
-		sections = append(sections, "<user_memory>\nWhat the user wants in every project:\n"+user+"\n</user_memory>")
+	user, cut := capPinnedMemory(user)
+	if user != "" {
+		user = "<user_memory>\nWhat the user wants in every project:\n" + user + "\n</user_memory>"
+		if cut {
+			user += "\n" + pinnedMemoryCutNotice
+		}
+		sections = append(sections, user)
 	}
 	return sections, nil
 }

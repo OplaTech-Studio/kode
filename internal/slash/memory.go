@@ -137,7 +137,7 @@ func (r *Router) addPinned(ctx context.Context, store PinnedMemoryStore, note st
 	if note == "" {
 		return "", errors.New("usage: /memory add <note>")
 	}
-	if !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "#") {
+	if note = memory.PinnedLine(note); !strings.HasPrefix(note, "- ") && !strings.HasPrefix(note, "#") {
 		note = "- " + note
 	}
 	lines, err := store.Append(note)
@@ -224,9 +224,9 @@ func (r *Router) pinnedMenu(ctx context.Context, store PinnedMemoryStore, title 
 		return "", errors.New("nothing is kept for every project here")
 	}
 	items := []ui.PickItem{
-		{Label: "Show MEMORY.md"},
+		{Label: "Show " + r.storeName(store)},
 		{Label: "Add a note"},
-		{Label: "Clear MEMORY.md"},
+		{Label: "Clear " + r.storeName(store)},
 	}
 	idx, ok, err := r.pick(ctx, fmt.Sprintf("%s · %d/%d lines", title, lines, memory.MaxPinnedLines), items)
 	if err != nil || !ok {
@@ -236,7 +236,7 @@ func (r *Router) pinnedMenu(ctx context.Context, store PinnedMemoryStore, title 
 	case 0:
 		return r.pinnedText(store)
 	case 1:
-		note, ok, err := r.opts.Picker.AskLine(ctx, "Note for MEMORY.md", "")
+		note, ok, err := r.opts.Picker.AskLine(ctx, "Note for "+r.storeName(store), "")
 		if cancelledByUser(err) || (err == nil && (!ok || strings.TrimSpace(note) == "")) {
 			return pickCancelled, nil
 		}
@@ -245,7 +245,7 @@ func (r *Router) pinnedMenu(ctx context.Context, store PinnedMemoryStore, title 
 		}
 		return r.addPinned(ctx, store, note)
 	}
-	yes, err := r.opts.Picker.Confirm(ctx, "Clear MEMORY.md? Every pinned line is removed.")
+	yes, err := r.opts.Picker.Confirm(ctx, "Clear "+r.storeName(store)+"? Every pinned line is removed.")
 	if cancelledByUser(err) || (err == nil && !yes) {
 		return pickCancelled, nil
 	}

@@ -15,15 +15,14 @@ import (
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/memory"
-	"github.com/OplaTech-Studio/kode/internal/textutil"
 )
 
 const (
 	// featureNotes is a server that keeps the lines of a user for all projects.
 	featureNotes = "notes"
 	workNote     = "note"
-	// maxNoteBytes bounds a line that comes from there: every session reads it.
-	maxNoteBytes = 1000
+	// maxNoteBytes bounds a line that is shared: every session on every machine reads it.
+	maxNoteBytes = 8 << 10
 )
 
 // UserNotes keeps what a user wants in every project the same on all their machines,
@@ -46,8 +45,9 @@ type notesState struct {
 	Known  []string `json:"known"` // the ids of the lines that both sides had last time
 }
 
+// noteID is the same for a line as somebody typed it and as another machine keeps it.
 func noteID(line string) string {
-	sum := sha256.Sum256([]byte(strings.TrimSpace(line)))
+	sum := sha256.Sum256([]byte(memory.PinnedLine(line)))
 	return hex.EncodeToString(sum[:12])
 }
 
@@ -98,7 +98,7 @@ func (s *Syncer) exchangeNotes(ctx context.Context, project string) error {
 		return merged
 	})
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", n.Store.Path(), err)
 	}
 	if arrived > 0 && n.OnArrived != nil {
 		n.OnArrived(arrived)
@@ -135,7 +135,7 @@ func mergeNotes(lines []string, known, gone map[string]bool, there map[string]st
 func (s *Syncer) sendNotes(ctx context.Context, project string, lines []string, known, gone map[string]bool, there map[string]string) (both []string, err error) {
 	for _, l := range lines {
 		id := noteID(l)
-		if strings.TrimSpace(l) == "" || memory.ScrubSecrets(l) != l {
+		if strings.TrimSpace(l) == "" || len(l) > maxNoteBytes || memory.ScrubSecrets(l) != l {
 			continue // a credential stays here
 		}
 		if there[id] == "" && !known[id] {
@@ -179,14 +179,14 @@ func (s *Syncer) readNotes(ctx context.Context, project string, st *notesState) 
 		for _, w := range page.Items {
 			line := ""
 			if w.Content != nil {
-				line = strings.TrimSpace(memory.PinnedLine(*w.Content))
+				line = memory.PinnedLine(*w.Content)
 			}
 			delete(there, w.ID)
 			delete(gone, w.ID)
 			switch {
 			case w.Deleted:
 				gone[w.ID] = true
-			case line != "" && len(line) <= maxNoteBytes && noteID(line) == w.ID: // not what somebody made up
+			case line != "" && len(line) <= maxNoteBytes && noteID(line) == w.ID:
 				there[w.ID] = line
 			}
 		}
@@ -206,8 +206,8 @@ func loadNotes(path string) (st notesState, err error) {
 	if err != nil {
 		return st, err
 	}
-	if err := json.Unmarshal(raw, &st); err != nil {
-		return st, fmt.Errorf("read %s: %s: %w", path, textutil.TruncateUTF8(string(raw), 80), err)
+	if json.Unmarshal(raw, &st) != nil {
+		return notesState{}, nil // damaged: as on a new machine, both sides are looked through again
 	}
 	return st, nil
 }
