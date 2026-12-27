@@ -40,6 +40,9 @@ func (m Image) Light() Image {
 	if err != nil {
 		return m
 	}
+	if turn := jpegTurn(m.Data); format == "jpeg" && turn != 1 {
+		src = turned{src, turn}
+	}
 	small := onWhite(src, max(1, float64(side)/float64(most)))
 	best := m
 	keep := func(mediaType string, data *bytes.Buffer, err error) {

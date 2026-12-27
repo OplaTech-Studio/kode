@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"math/rand/v2"
 	"testing"
@@ -71,5 +72,45 @@ func TestAPictureIsSentLight(t *testing.T) {
 	}
 	if r, g, b, a := small.At(100, 10).RGBA(); r>>8 != 0xff || g>>8 != 0x7f || b>>8 != 0x7f || a>>8 != 0xff {
 		t.Errorf("half red is %x %x %x %x", r>>8, g>>8, b>>8, a>>8)
+	}
+}
+
+// A corner of each picture is red when it is seen upright: the one at the top left.
+func TestAPhotoIsSentUpright(t *testing.T) {
+	t.Parallel()
+	const w, h = 1800, 1200 // as it is stored
+	corner := map[int][2]int{1: {0, 0}, 2: {w, 0}, 3: {w, h}, 4: {0, h}, 5: {0, 0}, 6: {0, h}, 7: {w, h}, 8: {w, 0}}
+	for turn, at := range corner {
+		src := image.NewRGBA(image.Rect(0, 0, w, h))
+		for y := range h {
+			for x := range w {
+				c := color.RGBA{0xff, 0xff, 0xff, 0xff}
+				if x/300 == max(0, at[0]-1)/300 && y/300 == max(0, at[1]-1)/300 {
+					c = color.RGBA{0xff, 0, 0, 0xff}
+				}
+				src.SetRGBA(x, y, c)
+			}
+		}
+		var b bytes.Buffer
+		if err := jpeg.Encode(&b, src, &jpeg.Options{Quality: 100}); err != nil {
+			t.Fatal(err)
+		}
+		// After the start of the file comes what a phone writes there.
+		exif := []byte("Exif\x00\x00MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00" + string(rune(turn)) + "\x00\x00\x00\x00\x00\x00")
+		data := append([]byte{0xff, 0xd8, 0xff, 0xe1, 0, byte(len(exif) + 2)}, exif...)
+		got, _, err := image.Decode(bytes.NewReader(Image{MediaType: "image/jpeg", Data: append(data, b.Bytes()[2:]...)}.Light().Data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, green, _, _ := got.At(60, 60).RGBA()
+		_, other, _, _ := got.At(got.Bounds().Dx()-60, got.Bounds().Dy()-60).RGBA()
+		if upright := got.Bounds().Dx() < got.Bounds().Dy(); green>>8 > 0x40 || other>>8 < 0xc0 || upright != (turn >= 5) {
+			t.Errorf("turn %d: %v, green %x at the top left and %x opposite", turn, got.Bounds(), green>>8, other>>8)
+		}
+	}
+	for _, broken := range []string{"", "Exif\x00\x00", "Exif\x00\x00MM\x00*\xff\xff\xff\xff", "Exif\x00\x00II*\x00\x08\x00\x00\x00\xff\xff\x12\x01"} {
+		if turn := jpegTurn([]byte(broken)); turn != 1 {
+			t.Errorf("%q: turn %d", broken, turn)
+		}
 	}
 }
