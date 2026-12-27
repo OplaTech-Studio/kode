@@ -196,20 +196,38 @@ mcp:
 	}
 }
 
-// A server that is off for the name of one tool says which one and what helps.
-func TestNoticeNamesTheToolThatTurnsAServerOff(t *testing.T) {
+// A tool that cannot be used is left out, and kode says which one and why; the
+// other tools of the server work.
+func TestAToolThatCannotBeUsedIsLeftOut(t *testing.T) {
 	t.Parallel()
-	f := newValuesFixture(t, "mcp: {servers: {aws: {command: aws-docs}}}")
-	shown := f.start(t, nil, func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
-		tr := newFakePipeTransport()
-		serveFakeStdio(t, tr, func() []rawMCPTool {
-			return []rawMCPTool{{Name: "search", InputSchema: json.RawMessage(`{"type":"object"}`)}, {Name: "aws___read_documentation", InputSchema: json.RawMessage(`{"type":"object"}`)}}
-		}, nil)
-		return tr, nil
-	})
-	for _, want := range []string{`"aws___read_documentation" must not contain "__"`, "leave it out in the server's own settings, or run /mcp disable aws"} {
-		if !strings.Contains(shown, want) {
-			t.Errorf("no %q in %s", want, shown)
-		}
+	object := json.RawMessage(`{"type":"object"}`)
+	for _, tc := range []struct {
+		name string
+		bad  rawMCPTool
+		want string
+	}{
+		{"a name with a double underscore", rawMCPTool{Name: "aws___read_documentation", InputSchema: object}, `"aws___read_documentation" must not contain "__"`},
+		{"a name with a dot", rawMCPTool{Name: "docs.read", InputSchema: object}, `"docs.read" must match`},
+		{"a schema that is no object", rawMCPTool{Name: "list", InputSchema: json.RawMessage(`{"type":"array"}`)}, `"list" has an inputSchema that cannot be used: root type must be "object"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newValuesFixture(t, "mcp: {servers: {aws: {command: aws-docs}}}")
+			shown := f.start(t, nil, func(context.Context, mcp.StdioSpec) (io.ReadWriteCloser, error) {
+				tr := newFakePipeTransport()
+				serveFakeStdio(t, tr, func() []rawMCPTool {
+					return []rawMCPTool{{Name: "search", InputSchema: object}, tc.bad}
+				}, nil)
+				return tr, nil
+			})
+			for _, want := range []string{tc.want, `"aws" is used without 1 of its 2 tools`, "ExposedName:mcp__aws__search", "State:connected"} {
+				if !strings.Contains(shown, want) {
+					t.Errorf("no %q in %s", want, shown)
+				}
+			}
+			if strings.Contains(shown, "ExposedName:mcp__aws__"+tc.bad.Name) {
+				t.Errorf("the tool is offered: %s", shown)
+			}
+		})
 	}
 }

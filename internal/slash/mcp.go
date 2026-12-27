@@ -215,6 +215,12 @@ func (r *Router) mcpServerToolsText(ctx context.Context, serverName string) (str
 	for _, tl := range toolList {
 		_, _ = fmt.Fprintf(&b, "\n    %-28s  %s", ui.TermSafe(tl.ExposedName), ui.TermSafe(tl.Description))
 	}
+	if len(st.LeftOut) > 0 {
+		_, _ = fmt.Fprintf(&b, "\n  left out (%d), as they cannot be used:", len(st.LeftOut))
+	}
+	for _, why := range st.LeftOut {
+		b.WriteString("\n    " + ui.TermSafe(why))
+	}
 	if len(st.Prompts) > 0 {
 		_, _ = fmt.Fprintf(&b, "\n  prompts (%d):", len(st.Prompts))
 	}

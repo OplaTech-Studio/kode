@@ -120,11 +120,16 @@ func (m *Manager) connectServerLocked(ctx context.Context, srv *managedServer) e
 	srv.state = ConnConnected
 	srv.lastErr = ""
 	srv.mu.Unlock()
-	m.noteMissingPrompts(srv, got)
+	m.noteMissing(srv, got)
 	return nil
 }
 
-func (m *Manager) noteMissingPrompts(srv *managedServer, got offer) {
+// noteMissing says what of a server that is used cannot be used.
+func (m *Manager) noteMissing(srv *managedServer, got offer) {
+	if n := len(got.leftOut); n > 0 {
+		m.emitNoticeOnce(m.scrubAndSafe(fmt.Sprintf("mcp server %q is used without %d of its %d tools (/mcp tools %s lists them): %s",
+			srv.name, n, n+len(got.tools), srv.name, got.leftOut[0]), 400))
+	}
 	if got.promptsErr != nil {
 		m.emitNoticeOnce(fmt.Sprintf("mcp server %q is used without its prompts: %s", srv.name, got.promptsErr))
 	}
@@ -206,7 +211,7 @@ func (m *Manager) verifyLiveOffer(ctx context.Context, srv *managedServer, clien
 		srv.offer, srv.pin = got, pin
 	}
 	srv.mu.Unlock()
-	m.noteMissingPrompts(srv, got)
+	m.noteMissing(srv, got)
 	return nil
 }
 

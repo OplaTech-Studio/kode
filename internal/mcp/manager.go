@@ -648,7 +648,7 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 	state := srv.state
 	lastErr := srv.lastErr
 	cl := srv.client
-	toolsCopy, prompts := slices.Clone(srv.offer.tools), slices.Clone(srv.offer.prompts)
+	toolsCopy, leftOut, prompts := slices.Clone(srv.offer.tools), slices.Clone(srv.offer.leftOut), slices.Clone(srv.offer.prompts)
 	srv.mu.Unlock()
 
 	if state == ConnConnected && (cl == nil || cl.Dead()) {
@@ -699,6 +699,7 @@ func (m *Manager) snapshotServerStatus(srv *managedServer) ServerStatus {
 		TakesSignIn: m.takesSignIn(srv),
 		Offline:     srv.offline(),
 		Tools:       toolsCopy,
+		LeftOut:     leftOut,
 		Prompts:     prompts,
 	}
 }

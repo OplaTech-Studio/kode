@@ -92,6 +92,7 @@ type ServerStatus struct {
 	TakesSignIn bool
 	Offline     bool // trusted, but its sandbox has no network
 	Tools       []ToolInfo
+	LeftOut     []string // the tools that cannot be used, and why
 	Prompts     []PromptInfo
 }
 

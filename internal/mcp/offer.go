@@ -27,6 +27,7 @@ const promptsPatience = 5 * time.Second
 type offer struct {
 	caps          capabilities // as the server said when it was connected
 	tools         []ToolInfo
+	leftOut       []string // the tools that cannot be used, and why
 	prompts       []PromptInfo
 	promptsErr    error // why they are not known
 	toolsDigest   string
@@ -44,7 +45,7 @@ func readOffer(ctx context.Context, server string, c rpcConn, caps capabilities)
 		return offer{}, err
 	}
 	got := offer{caps: caps}
-	if got.tools, got.toolsDigest, err = ValidateAndSanitizeTools(server, raw); err != nil {
+	if err := got.readTools(server, raw); err != nil {
 		return offer{}, refusedOffer{err}
 	}
 	if caps.Resources != nil {

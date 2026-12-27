@@ -33,16 +33,17 @@ type toolDigestEntry struct {
 	InputSchema json.RawMessage `json:"input_schema"`
 }
 
-// ValidateAndSanitizeTools validates a server's tool list fail-closed (count,
-// slugs, uniqueness, inputSchema size/depth/type), computes the canonical
-// SHA-256 tool-poisoning digest over the sorted definitions, and returns
-// sanitized ToolInfo specs sorted by ExposedName.
-func ValidateAndSanitizeTools(serverName string, rawTools []wireToolDef) ([]ToolInfo, string, error) {
+// readTools validates the tool list of a server and puts its tools, sanitized and
+// sorted by ExposedName, into got, with the canonical SHA-256 digest of their
+// definitions, which shows when one was changed. A tool with a name or a schema
+// that cannot be used is left out, and got says why; too many tools, two with one
+// name, or none that can be used refuse the list.
+func (got *offer) readTools(serverName string, rawTools []wireToolDef) error {
 	if err := config.ValidateMCPServerName(serverName); err != nil {
-		return nil, "", err
+		return err
 	}
 	if len(rawTools) > MaxToolsPerServer {
-		return nil, "", fmt.Errorf("server %q returned %d tools (maximum is %d)", serverName, len(rawTools), MaxToolsPerServer)
+		return fmt.Errorf("server %q returned %d tools (maximum is %d)", serverName, len(rawTools), MaxToolsPerServer)
 	}
 
 	seen := make(map[string]bool, len(rawTools))
@@ -50,22 +51,21 @@ func ValidateAndSanitizeTools(serverName string, rawTools []wireToolDef) ([]Tool
 	infos := make([]ToolInfo, 0, len(rawTools))
 
 	for _, rt := range rawTools {
-		if err := config.ValidateMCPToolSlug(rt.Name); err != nil {
-			return nil, "", fmt.Errorf("%w, and one such tool turns the whole server off; leave it out in the server's own settings, or run /mcp disable %s", err, serverName)
-		}
 		if seen[rt.Name] {
-			return nil, "", fmt.Errorf("server %q advertised duplicate tool %q", serverName, rt.Name)
+			return fmt.Errorf("server %q advertised duplicate tool %q", serverName, rt.Name)
 		}
 		seen[rt.Name] = true
 
 		exposed, err := config.FormatMCPToolName(serverName, rt.Name)
 		if err != nil {
-			return nil, "", err
+			got.leftOut = append(got.leftOut, ui.ClipOneLine(err.Error(), 200))
+			continue
 		}
 
 		rawCanonical, sanitizedSchema, err := validateAndSanitizeInputSchema(rt.InputSchema)
 		if err != nil {
-			return nil, "", fmt.Errorf("server %q tool %q inputSchema: %w", serverName, rt.Name, err)
+			got.leftOut = append(got.leftOut, ui.ClipOneLine(fmt.Sprintf("MCP tool name %q has an inputSchema that cannot be used: %s", rt.Name, err), 200))
+			continue
 		}
 
 		digestEntries = append(digestEntries, toolDigestEntry{
@@ -86,6 +86,10 @@ func ValidateAndSanitizeTools(serverName string, rawTools []wireToolDef) ([]Tool
 		})
 	}
 
+	if len(infos) == 0 && len(got.leftOut) > 0 {
+		return fmt.Errorf("none of its %d tools can be used: %s", len(got.leftOut), got.leftOut[0])
+	}
+
 	slices.SortFunc(digestEntries, func(a, b toolDigestEntry) int {
 		return cmp.Compare(a.Name, b.Name)
 	})
@@ -95,10 +99,11 @@ func ValidateAndSanitizeTools(serverName string, rawTools []wireToolDef) ([]Tool
 
 	encoded, err := json.Marshal(digestEntries)
 	if err != nil {
-		return nil, "", fmt.Errorf("encode canonical tool digest: %w", err)
+		return fmt.Errorf("encode canonical tool digest: %w", err)
 	}
 	sum := sha256.Sum256(encoded)
-	return infos, hex.EncodeToString(sum[:]), nil
+	got.tools, got.toolsDigest = infos, hex.EncodeToString(sum[:])
+	return nil
 }
 
 // SanitizeDescription flattens whitespace/newlines, runs ui.TermSafe to escape
