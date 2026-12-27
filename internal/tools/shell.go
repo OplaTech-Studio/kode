@@ -303,7 +303,7 @@ func (t *shellTool) run(ctx context.Context, call *shellCall) (CallOutput, error
 	}
 	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), cmdStr, policy), policy), hidden)
 	read := t.state.countAsRead(ctx, ac, out.Content, before)
-	out.Content = pathsOnce(cmdStr, out.Content) + read
+	out.Content = shorter(cmdStr, out.Content) + read
 	rewritten()
 	return out, nil
 }

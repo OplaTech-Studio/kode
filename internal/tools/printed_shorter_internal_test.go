@@ -31,3 +31,33 @@ func TestWhereATmpPathBeginsAWord(t *testing.T) {
 		}
 	}
 }
+
+func TestTheStepsOfATestAreLeftOut(t *testing.T) {
+	t.Parallel()
+	const printed = `=== RUN   TestA
+=== PAUSE TestA
+=== RUN   TestB
+    b_test.go:9: said by B
+=== RUN   TestB/part
+--- FAIL: TestB (0.00s)
+    --- FAIL: TestB/part (0.00s)
+=== CONT  TestA
+--- PASS: TestA (0.00s)
+=== RUN   TestHangs
+panic: test timed out after 1s
+FAIL`
+	const want = `=== RUN   TestB
+    b_test.go:9: said by B
+--- FAIL: TestB (0.00s)
+    --- FAIL: TestB/part (0.00s)
+--- PASS: TestA (0.00s)
+=== RUN   TestHangs
+panic: test timed out after 1s
+FAIL`
+	if got := shorter("go test -v ./...", printed); got != want {
+		t.Errorf("got\n%s", got)
+	}
+	if got := shorter("cat notes", "a\nb"); got != "a\nb" {
+		t.Errorf("became %q", got)
+	}
+}
