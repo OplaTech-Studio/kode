@@ -49,6 +49,7 @@ type repl struct {
 	goal      *goalLoop
 	rewind    *rewindUI
 	suggest   *suggester
+	learn     *learner
 	router    atomic.Pointer[slash.Router] // nil until every part it needs is there, and keys are read before that
 
 	mover          *mover
@@ -361,6 +362,7 @@ func (r *repl) openSession(ctx context.Context) (err error) {
 		instance.handOver = r.mover.handOver
 	}
 	r.rewind = &rewindUI{app: instance, prompter: r.prompter, session: r.session, active: r.active, onConversationRewound: r.showRewound}
+	r.learn = &learner{app: instance, loop: r.loop}
 	r.suggest = &suggester{app: instance, loop: r.loop, editor: r.editor, loopCmd: r.loopCmd, screen: r.tty.IsTerminal() && r.opts.Background == nil, mode: instance.Config.UI.PromptSuggestions}
 	r.editor.SetAtOnce(func(line string) bool { return r.answerBeside(ctx, line) })
 	if r.tui != nil {

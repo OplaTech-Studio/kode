@@ -121,6 +121,9 @@ type MemoryConfig struct {
 	// AutoRecall (default true) searches memory with the first message of a
 	// session and adds the matching facts after it, as a memory_search call.
 	AutoRecall bool `yaml:"auto_recall"`
+	// Learn (default true) has the model note in MEMORY.md, in auto mode and after
+	// long work in which calls failed, what the next session here should know.
+	Learn bool `yaml:"learn"`
 }
 
 // AgentConfig holds limits of the agent loop.
@@ -672,7 +675,7 @@ func DefaultConfig() Config {
 		Agents: defaultAgentsConfig(),
 		Tools:  ToolsConfig{Packs: []string{PackWeb, PackArtifacts}},
 		LSP:    LSPConfig{Enabled: true},
-		Memory: MemoryConfig{AutoRecall: true},
+		Memory: MemoryConfig{AutoRecall: true, Learn: true},
 		UI:     UIConfig{TUI: TUIFullscreen, Bell: true},
 	}
 }

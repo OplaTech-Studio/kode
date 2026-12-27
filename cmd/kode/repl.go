@@ -269,6 +269,7 @@ func (r *repl) turn(ctx context.Context, prompt string, images []llm.Image) {
 		return
 	}
 	r.renderer.BlankLine()
+	r.learn.afterTurn(ctx, outcome)
 	if r.goal.turnEnded(ctx, outcome); r.goal.goal == "" {
 		r.suggest.afterTurn(ctx, outcome)
 	}
@@ -476,6 +477,7 @@ func (r *repl) turnHooks(turnCtx, ctx context.Context, sendNow func() []ui.SentN
 		}
 		startTool(ev)
 	}
+	r.learn.watch(&hooks)
 	hooks.OnStepStart = r.activity.Thinking
 	hooks.OnStreamDelta = streams.writeDelta
 	hooks.OnStepComplete = func(_ int, _ bool) error {

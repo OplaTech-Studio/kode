@@ -821,25 +821,25 @@ func TestLSPEnabledDefaultsOnAndGlobalConfigCanTurnItOff(t *testing.T) {
 	}
 }
 
-func TestMemoryAutoRecallDefaultsOnAndGlobalConfigCanTurnItOff(t *testing.T) {
+func TestMemoryDefaultsOnAndGlobalConfigCanTurnItOff(t *testing.T) {
 	t.Parallel()
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatalf("Load defaults: %v", err)
 	}
-	if !cfg.Memory.AutoRecall {
-		t.Fatalf("memory.auto_recall must default to true")
+	if !cfg.Memory.AutoRecall || !cfg.Memory.Learn {
+		t.Fatalf("memory.auto_recall and memory.learn must default to true")
 	}
 	globalPath := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(globalPath, []byte("memory:\n  auto_recall: false\n"), 0o600); err != nil {
+	if err := os.WriteFile(globalPath, []byte("memory:\n  auto_recall: false\n  learn: false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err = config.Load(config.WithGlobalConfigPath(globalPath))
 	if err != nil {
 		t.Fatalf("Load global: %v", err)
 	}
-	if cfg.Memory.AutoRecall {
-		t.Fatalf("global memory.auto_recall: false was ignored")
+	if cfg.Memory.AutoRecall || cfg.Memory.Learn {
+		t.Fatalf("global memory.auto_recall: false or learn: false was ignored")
 	}
 }
 
