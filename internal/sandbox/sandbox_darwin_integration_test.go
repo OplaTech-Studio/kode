@@ -496,11 +496,11 @@ func TestSandboxedCommandSeesTheProcessesOfTheMachine(t *testing.T) {
 	})
 	pid := strconv.Itoa(outside.Process.Pid)
 	secret := filepath.Join(f.base, "outside.txt")
-	script := "ps -o command= -p " + pid + "; top -l 1 -n 1 | grep -c Processes; lsof -a -p " + pid + " -d txt -Fn | grep -c sleep; ps aux > " + secret + "; kill " + pid
+	script := "ps -o command= -p " + pid + "; top -l 1 -n 1 | grep -c Processes; lsof -a -p " + pid + " -d txt -Fn | grep -c sleep; pgrep -f 'sleep 4242' | grep -c " + pid + "; pkill -f 'sleep 4242'; ps aux > " + secret + "; kill " + pid
 	for _, tc := range []struct{ see, network, want bool }{{true, false, true}, {false, false, false}, {true, true, false}} {
 		f.policy.SeeProcesses, f.policy.AllowNetwork = tc.see, tc.network
 		res := f.sh(t, script)
-		if got := strings.HasPrefix(string(res.Stdout), "/bin/sleep 4242\n1\n1"); got != tc.want {
+		if got := strings.HasPrefix(string(res.Stdout), "/bin/sleep 4242\n1\n1\n1"); got != tc.want {
 			t.Errorf("%+v: it sees %q, %q", tc, res.Stdout, res.Stderr)
 		}
 		if _, err := os.Stat(secret); err == nil {

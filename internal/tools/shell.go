@@ -252,14 +252,14 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	out = t.state.explainHidden(explainOffline(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), policy), hidden)
+	out = t.state.explainHidden(explainOffline(explainBlind(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), cmdStr, policy), policy), hidden)
 	out.Content += t.state.countAsRead(ctx, ac, out.Content, before)
 	rewritten()
 	return out, nil
 }
 
 // viewsProcesses matches a command that looks at what runs on the machine.
-var viewsProcesses = regexp.MustCompile(`(?:^|[\s;|&(/])(?:ps|top|lsof)(?:\s|$|[;|&)])`)
+var viewsProcesses = regexp.MustCompile(`(?:^|[\s;|&(/])(?:ps|top|lsof|pgrep)(?:\s|$|[;|&)])`)
 
 // atMost is n units, or most when that is less; a huge n must not overflow.
 func atMost(n int, unit, most time.Duration) time.Duration {
@@ -423,7 +423,7 @@ const offlineNote = "[This command had no network access, which a port on this m
 // explainOffline tells the model of the sandbox what it would otherwise try
 // again and again.
 func explainOffline(out CallOutput, policy *sandbox.Policy) CallOutput {
-	if policy != nil && !policy.AllowNetwork && offlineFailure.MatchString(textutil.TailUTF8(out.Content, offlineTail)) {
+	if policy != nil && !policy.AllowNetwork && !strings.HasSuffix(out.Content, offlineNote) && offlineFailure.MatchString(textutil.TailUTF8(out.Content, offlineTail)) {
 		out.Content += "\n" + offlineNote
 	}
 	return out
@@ -477,6 +477,28 @@ func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, policy *s
 func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
 	if policy != nil && signInCommand.MatchString(command) && (out.IsError || signInFailure.MatchString(out.Content)) {
 		out.Content += "\n" + signInNote
+	}
+	return out
+}
+
+// blindCommand and offlineViewer match what asks a service of the system that the
+// sandbox closes, the second only without network. These programs then answer with
+// nothing, or with something wrong, and often exit with 0.
+var (
+	blindCommand  = regexp.MustCompile(`(?:^|[;|&(\n])\s*(launchctl|diskutil|crontab|networksetup|ipconfig|mdfind|dscl|tmutil|kextstat)(?:\s|$)`)
+	offlineViewer = regexp.MustCompile(`(?:^|[;|&(\n])\s*(?:ifconfig|route|arp|scutil|nettop)(?:\s|$)`)
+)
+
+func explainBlind(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
+	if policy == nil {
+		return out
+	}
+	if m := blindCommand.FindStringSubmatch(command); m != nil {
+		out.Content += "\n[The sandbox keeps the system from answering " + m[1] + ", so what it says here, or that it says nothing, is no answer. " +
+			"Find it out another way, or ask the user to send the command as their own, on a line that starts with \"!\".]"
+	}
+	if !policy.AllowNetwork && offlineViewer.MatchString(command) {
+		out.Content += "\n" + offlineNote
 	}
 	return out
 }

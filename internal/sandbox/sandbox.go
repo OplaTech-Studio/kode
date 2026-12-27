@@ -53,9 +53,9 @@ type Policy struct {
 	// Only the adapter of a debug_attach the user agreed to gets it, and nothing
 	// of the repository runs beside that one.
 	AllowAttach bool `json:"allow_attach,omitempty"`
-	// SeeProcesses lets the command run ps, top and lsof of macOS, which show what
-	// runs on the machine and change nothing. The first two are setuid, so they have
-	// to leave the sandbox. They also show what other programs were started with, so
+	// SeeProcesses lets the command run ps, top, lsof and pgrep of macOS, which show
+	// what runs on the machine and change nothing. The first two are setuid, so they
+	// have to leave the sandbox. They also show what other programs were started with, so
 	// a command with network never gets this. Linux needs nothing for it.
 	SeeProcesses bool `json:"see_processes,omitempty"`
 	// LocalUnixSockets lets commands connect to and listen at AF_UNIX sockets in
@@ -413,7 +413,9 @@ func writeSeatbeltEntries(b *strings.Builder, roots []string, gitIndexDir string
 
 func writeSeatbeltDebugAndNetwork(b *strings.Builder, policy Policy) error {
 	if policy.SeeProcesses && !policy.AllowNetwork {
-		b.WriteString(`(allow process-exec (with no-sandbox) (literal "/bin/ps") (literal "/usr/bin/top") (literal "/usr/sbin/lsof"))` + "\n")
+		b.WriteString(`(allow process-exec (with no-sandbox) (literal "/bin/ps") (literal "/usr/bin/top") (literal "/usr/sbin/lsof"))
+(allow mach-lookup (global-name "com.apple.sysmond"))
+`)
 	}
 	if policy.AllowLocalDebug {
 		b.WriteString(seatbeltLocalDebug)

@@ -195,12 +195,34 @@ func TestWhoSeesTheProcessesOfTheMachine(t *testing.T) {
 		}
 	})
 	for command, want := range map[string]bool{
-		"ps aux": true, "ps aux | sort -nrk 3 | head": true, "echo x; ps -A": true, "top -l 1 | head": true, "lsof -nP -iTCP -sTCP:LISTEN": true, "(ps)": true,
+		"ps aux": true, "ps aux | sort -nrk 3 | head": true, "echo x; ps -A": true, "top -l 1 | head": true, "lsof -nP -iTCP -sTCP:LISTEN": true, "(ps)": true, "pgrep -fl node": true,
 		"ls": false, "cat maps top.txt": false, "echo tops": false, "go test ./...": false,
 	} {
 		got = nil
 		if out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command})); err != nil || got == nil || got.SeeProcesses != want {
 			t.Errorf("%q: %+v, %v, policy %+v", command, out, err, got)
+		}
+	}
+}
+
+// What the sandbox closes to a program is told, as the program itself says
+// nothing, or that there is nothing.
+func TestAnEmptyAnswerOfABlindCommandIsExplained(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+			return procgroup.Result{Stdout: []byte("0\n")}, nil
+		}
+	})
+	for command, want := range map[string]string{
+		"diskutil list": "answering diskutil,", "date; mdfind -count x": "answering mdfind,",
+		"ifconfig en0": `"network": true`, "arp -a | head": `"network": true`,
+		"grep route x.txt": "", "echo diskutil list": "",
+	} {
+		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command}))
+		if err != nil || out.IsError || strings.Contains(out.Content, "[") != (want != "") || !strings.Contains(out.Content, want) {
+			t.Errorf("%q: %+v, %v; want %q", command, out, err, want)
 		}
 	}
 }
