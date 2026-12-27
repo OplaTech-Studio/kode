@@ -261,7 +261,17 @@ func (s *askSession) handleEvent(ev inputEvent) (bool, AskResult, error) {
 		return false, AskResult{}, nil
 
 	case keyText:
-		return s.handleNavigationText(ev.text)
+		// Quick presses can come as one text. Of several answers each counts; where
+		// one ends the question, a text would answer the next questions too.
+		if s.isSubmitTab() || !s.tabs[s.activeTab].q.MultiSelect || strings.Trim(ev.text, "123456789 ") != "" {
+			return s.handleNavigationText(ev.text)
+		}
+		for _, key := range ev.text {
+			if done, res, err := s.handleNavigationText(string(key)); done || s.typing {
+				return done, res, err
+			}
+		}
+		return false, AskResult{}, nil
 
 	case keyPaste:
 		s.editor.pastedIntoBox(ev.text)
@@ -461,11 +471,14 @@ func (s *askSession) buildResult() AskResult {
 
 func (s *askSession) cols() int {
 	c, _, _ := s.editor.tty.Size()
-	if c < 30 {
+	if c <= 0 {
 		return defaultTermWidth
 	}
-	return c
+	return max(c, minAskWidth)
 }
+
+// minAskWidth is the width that the parts of a question need to be told apart.
+const minAskWidth = 16
 
 func (s *askSession) erase() { s.frame.erase() }
 

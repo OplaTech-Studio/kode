@@ -301,13 +301,15 @@ func TestAskUserFrameFitsTheTerminal(t *testing.T) {
 		for _, noColor := range []bool{false, true} {
 			t.Run(tc.name+map[bool]string{false: " color", true: " no color"}[noColor], func(t *testing.T) {
 				t.Parallel()
-				p, out := newSizedAskPrompter(tc.input, noColor, 40, 24)
-				res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{tc.question}})
-				if err != nil {
-					t.Fatalf("AskUser: %v", err)
+				for _, cols := range []int{40, 24, 16} {
+					p, out := newSizedAskPrompter(tc.input, noColor, cols, 24)
+					res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{tc.question}})
+					if err != nil {
+						t.Fatalf("AskUser: %v", err)
+					}
+					tc.check(t, res)
+					checkInlineFrames(t, out.String(), cols, 24)
 				}
-				tc.check(t, res)
-				checkInlineFrames(t, out.String(), 40, 24)
 			})
 		}
 	}
@@ -359,4 +361,458 @@ func TestAskUserHintFitsEightyColumns(t *testing.T) {
 	if !strings.Contains(out.String(), "space to toggle · ←/→ to switch · enter to confirm · esc to cancel") {
 		t.Errorf("the hint should drop navigation and keep every other key whole:\n%s", out.String())
 	}
+}
+
+// askFrames splits the output of an Ask screen into the frames it drew, the
+// way checkInlineFrames reads it: the first part precedes the first frame and
+// the last part is the erase. The move-up escape in front of a frame is
+// removed.
+func askFrames(out string) []string {
+	parts := strings.Split(out, "\r\x1b[J")
+	if len(parts) < 2 {
+		return nil
+	}
+	frames := make([]string, 0, len(parts)-1)
+	for _, body := range parts[1:] {
+		if m := frameMoveUp.FindStringSubmatch(body); m != nil {
+			body = body[:len(body)-len(m[0])]
+		}
+		frames = append(frames, body)
+	}
+	return frames
+}
+
+// askFrameWith returns the first drawn frame that shows every one of want, so
+// a test can check a state the user saw at some step without counting redraws.
+func askFrameWith(t *testing.T, out string, want ...string) string {
+	t.Helper()
+	frames := askFrames(out)
+	for i, f := range frames[:max(0, len(frames)-1)] {
+		ok := true
+		for _, w := range want {
+			ok = ok && strings.Contains(f, w)
+		}
+		if ok {
+			return frames[i]
+		}
+	}
+	t.Fatalf("no frame shows %q; frames:\n%s", want, strings.Join(frames, "\n---\n"))
+	return ""
+}
+
+// askFieldRow returns the row of a frame that draws the custom-text field.
+func askFieldRow(t *testing.T, frame string) string {
+	t.Helper()
+	for _, row := range strings.Split(frame, "\r\n") {
+		if strings.Contains(row, "› 3.") {
+			return row
+		}
+	}
+	t.Fatalf("no row for the custom answer in the frame:\n%s", frame)
+	return ""
+}
+
+// TestAskUserRefusesAPromptWithNoQuestionsAndDialogsItCannotOpen: nothing is
+// drawn when there is nothing to ask; a terminal that cannot go raw and a
+// context that has ended are reported in place of a question.
+func TestAskUserRefusesAPromptWithNoQuestionsAndDialogsItCannotOpen(t *testing.T) {
+	t.Parallel()
+
+	question := ui.AskQuestion{Header: "Pick", Question: "Which?", Options: []ui.AskOption{{Label: "A"}, {Label: "B"}}}
+
+	t.Run("no questions at all", func(t *testing.T) {
+		t.Parallel()
+		p, out := newAskPrompter(t, "\r", false, 80)
+		res, err := p.AskUser(context.Background(), ui.AskPrompt{})
+		if err != nil || !res.Cancelled || len(res.Answers) != 0 {
+			t.Fatalf("AskUser = (%+v, %v), want Cancelled and no error", res, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("an empty prompt drew %q", out.String())
+		}
+	})
+
+	t.Run("a terminal that cannot go raw", func(t *testing.T) {
+		t.Parallel()
+		var out lockedBuffer
+		ed := ui.NewEditor(ui.EditorOptions{
+			In: strings.NewReader("\r"), Out: &out, Styles: ui.NewStyles(true),
+			Terminal: noRawTTY{mdFakeTTY{cols: 80}},
+		})
+		p := ui.NewPrompter(ui.PrompterOptions{Editor: ed, Out: &out, Styles: ui.NewStyles(true)})
+		res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{question}})
+		if err == nil || !strings.Contains(err.Error(), "enable raw terminal") || !res.Cancelled {
+			t.Fatalf("AskUser = (%+v, %v), want the raw mode error", res, err)
+		}
+		if out.String() != "" {
+			t.Errorf("the dialog drew %q although it could not open", out.String())
+		}
+	})
+
+	t.Run("its context has already ended", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		p, out := newAskPrompter(t, "\r", true, 80)
+		res, err := p.AskUser(ctx, ui.AskPrompt{Questions: []ui.AskQuestion{question}})
+		if !errors.Is(err, context.Canceled) || !res.Cancelled {
+			t.Fatalf("AskUser = (%+v, %v), want Cancelled with context.Canceled", res, err)
+		}
+		if out.Len() != 0 {
+			t.Errorf("the dialog drew %q although its context had ended", out.String())
+		}
+	})
+
+	t.Run("its context ends as the first frame goes out", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var buf lockedBuffer
+		out := &cancelWriter{w: &buf, cancel: cancel}
+		ed := ui.NewEditor(ui.EditorOptions{
+			In: strings.NewReader("\r"), Out: out, Styles: ui.NewStyles(true),
+			Terminal: mdFakeTTY{cols: 80},
+		})
+		p := ui.NewPrompter(ui.PrompterOptions{Editor: ed, Out: out, Styles: ui.NewStyles(true)})
+		res, err := p.AskUser(ctx, ui.AskPrompt{Questions: []ui.AskQuestion{question}})
+		if !errors.Is(err, context.Canceled) || !res.Cancelled {
+			t.Fatalf("AskUser = (%+v, %v), want Cancelled with context.Canceled", res, err)
+		}
+		drawn := buf.String()
+		if !strings.Contains(stripANSI(drawn), "Which?") {
+			t.Fatalf("no question was drawn before the context ended: %q", drawn)
+		}
+		if !strings.Contains(drawn, "\r\x1b[J\x1b[?25h") {
+			t.Fatalf("the frame was left on screen with the cursor hidden: %q", drawn)
+		}
+	})
+}
+
+// TestAskUserEndsWithoutAnAnswerOnEndOfInputAndCtrlD: both leave the terminal
+// usable and report a cancelled result, not an error.
+func TestAskUserEndsWithoutAnAnswerOnEndOfInputAndCtrlD(t *testing.T) {
+	t.Parallel()
+
+	question := ui.AskQuestion{Header: "Pick", Question: "Which?", Options: []ui.AskOption{{Label: "A"}, {Label: "B"}}}
+	for _, tc := range []struct {
+		name  string
+		input string
+	}{
+		{"input ends after a key", "\x1b[B"},
+		{"input ends at once", ""},
+		{"ctrl+d", "\x04"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, out := newAskPrompter(t, tc.input, true, 80)
+			res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{question}})
+			if err != nil || !res.Cancelled || len(res.Answers) != 0 {
+				t.Fatalf("AskUser = (%+v, %v), want Cancelled and no error", res, err)
+			}
+			if plain := stripANSI(out.String()); !strings.Contains(plain, "Which?") {
+				t.Errorf("the question was never drawn:\n%s", plain)
+			}
+		})
+	}
+}
+
+// TestAskUserMultiSelectTogglesWithDigitsSpaceAndEnter: a digit picks the
+// option it names and toggles it, space toggles the highlighted one, and both
+// undo a second press.
+func TestAskUserMultiSelectTogglesWithDigitsSpaceAndEnter(t *testing.T) {
+	t.Parallel()
+
+	// Digits and spaces are separated by the right arrow, which does nothing on
+	// a single question, so each is a key of its own.
+	input := strings.Join([]string{
+		"2",      // toggle "unit" on
+		"2",      // toggle it off again
+		" ",      // toggle the highlighted "unit" on
+		" ",      // toggle it off again
+		"\x1b[A", // up to "lint"
+		" ",      // toggle "lint" on
+		"3",      // toggle "vuln" on
+		"\r",     // submit
+	}, "\x1b[C")
+	p, _ := newAskPrompter(t, input, true, 80)
+
+	res, err := p.AskUser(context.Background(), ui.AskPrompt{
+		Questions: []ui.AskQuestion{{
+			Header: "Checks", Question: "Which checks?",
+			MultiSelect: true,
+			Options:     []ui.AskOption{{Label: "lint"}, {Label: "unit"}, {Label: "vuln"}},
+		}},
+	})
+	if err != nil || res.Cancelled {
+		t.Fatalf("AskUser = (%+v, %v)", res, err)
+	}
+	if !slices.Equal(res.Answers[0].Selected, []string{"lint", "vuln"}) {
+		t.Fatalf("selected = %v, want [lint vuln]: the toggles that were pressed twice must have undone themselves", res.Answers[0].Selected)
+	}
+}
+
+// Over a slow line quick presses arrive as one text, and each of them counts.
+func TestAskUserCountsEachOfSeveralQuickDigits(t *testing.T) {
+	t.Parallel()
+	question := ui.AskQuestion{
+		Header: "Checks", Question: "Which checks?", MultiSelect: true,
+		Options: []ui.AskOption{{Label: "lint"}, {Label: "unit"}, {Label: "vuln"}},
+	}
+	p, _ := newAskPrompter(t, "13\r", true, 80)
+	res, err := p.AskUser(t.Context(), ui.AskPrompt{Questions: []ui.AskQuestion{question}})
+	if err != nil || !slices.Equal(res.Answers[0].Selected, []string{"lint", "vuln"}) {
+		t.Errorf("AskUser = %+v, %v", res, err)
+	}
+	// A single choice ends its question, and the rest must not answer the next.
+	question.MultiSelect = false
+	p, _ = newAskPrompter(t, "13\r\x1b[B\r\r", true, 80)
+	res, err = p.AskUser(t.Context(), ui.AskPrompt{Questions: []ui.AskQuestion{question, question}})
+	if err != nil || !slices.Equal(res.Answers[0].Selected, []string{"lint"}) || !slices.Equal(res.Answers[1].Selected, []string{"unit"}) {
+		t.Errorf("AskUser = %+v, %v", res, err)
+	}
+}
+
+// TestAskUserMovesBetweenTabsAndChecksTheSubmitTab: Tab and the arrows walk the
+// question tabs and the Submit tab; the Submit tab names every question still
+// open, ignores keys typed there, and Enter takes the user to the first one.
+func TestAskUserMovesBetweenTabsAndChecksTheSubmitTab(t *testing.T) {
+	t.Parallel()
+
+	// Tab -> "Checks", Right -> Submit tab, "1" there, Enter -> first open
+	// question, "2" -> "docs" and on to "Checks", Enter -> its first option and
+	// on to Submit, Enter -> done.
+	input := "\t\x1b[C1\r2\r\r"
+	p, out := newSizedAskPrompter(input, true, 80, 24)
+
+	res, err := p.AskUser(context.Background(), ui.AskPrompt{
+		Questions: []ui.AskQuestion{
+			{Header: "Scope", Question: "Which files?", Options: []ui.AskOption{{Label: "src"}, {Label: "docs"}}},
+			{Header: "Checks", Question: "Which checks?", MultiSelect: true, Options: []ui.AskOption{{Label: "lint"}, {Label: "unit"}}},
+		},
+	})
+	if err != nil || res.Cancelled {
+		t.Fatalf("AskUser = (%+v, %v)", res, err)
+	}
+	if len(res.Answers) != 2 || !slices.Equal(res.Answers[0].Selected, []string{"docs"}) || !slices.Equal(res.Answers[1].Selected, []string{"lint"}) {
+		t.Fatalf("answers = %+v, want docs and lint", res.Answers)
+	}
+
+	frames := askFrames(out.String())
+	if len(frames) < 8 {
+		t.Fatalf("expected the first frame, one per key and the erase, got %d:\n%s", len(frames), out.String())
+	}
+	// Frame 2 is the Submit tab: both questions are still open.
+	for _, want := range []string{"Review your answers:", "! Scope", "! Checks", "(not answered yet)"} {
+		if !strings.Contains(frames[2], want) {
+			t.Errorf("the Submit tab does not show %q:\n%s", want, frames[2])
+		}
+	}
+	if n := strings.Count(frames[2], "(not answered yet)"); n != 2 {
+		t.Errorf("the Submit tab marks %d open questions, want 2:\n%s", n, frames[2])
+	}
+	// The "1" typed on the Submit tab answered nothing: the frame it drew is
+	// the same one.
+	if frames[3] != frames[2] {
+		t.Errorf("a key typed on the Submit tab changed it:\n%s", frames[3])
+	}
+	// Enter on the Submit tab with open questions jumps back to the first one.
+	jumped := askFrameWith(t, out.String(), "answer remaining question(s) before submitting")
+	if !strings.Contains(jumped, "Which files?") {
+		t.Errorf("Enter on the Submit tab did not go back to the first open question:\n%s", jumped)
+	}
+	// The second tab, where the cursor landed, is the multi-select one.
+	askFrameWith(t, out.String(), "Which checks?", "space to toggle")
+	// The Submit tab then holds both answers.
+	askFrameWith(t, out.String(), "Review your answers:", "✓ Scope", "docs", "✓ Checks", "lint")
+	checkInlineFrames(t, out.String(), 80, 24)
+}
+
+// askStep is one frame of an Ask session and the text it must show: n is the
+// frame drawn after the n-th key, 0 being the frame before the first one.
+type askStep struct {
+	n    int
+	text string
+}
+
+// checkAskSteps checks that each frame named by steps shows its text.
+func checkAskSteps(t *testing.T, out string, steps []askStep) {
+	t.Helper()
+	frames := askFrames(out)
+	for _, s := range steps {
+		if s.n >= len(frames) {
+			t.Fatalf("only %d frames, want frame %d with %q", len(frames), s.n, s.text)
+		}
+		if !strings.Contains(frames[s.n], s.text) {
+			t.Errorf("frame %d does not show %q:\n%s", s.n, s.text, frames[s.n])
+		}
+	}
+}
+
+// checkAskFieldCut checks the field of a text wider than it: the ellipsis marks
+// the end it had to cut, and the caret sits where the keys left it.
+func checkAskFieldCut(t *testing.T, out string) {
+	t.Helper()
+	frames := askFrames(out)
+	for _, w := range []struct {
+		n        int
+		prefix   string
+		suffix   string
+		contains string
+	}{
+		{17, "  › 3. …", "_c", ""},    // typed at the end of a long text
+		{18, "  › 3. _z", "z…", ""},   // Home
+		{19, "  › 3. …z", "c_", "…z"}, // End
+	} {
+		if w.n >= len(frames) {
+			t.Fatalf("only %d frames, want frame %d", len(frames), w.n)
+		}
+		row := askFieldRow(t, frames[w.n])
+		if !strings.HasPrefix(row, w.prefix) || !strings.HasSuffix(row, w.suffix) || !strings.Contains(row, w.contains) {
+			t.Errorf("frame %d draws the field as %q, want it starting %q and ending %q", w.n, row, w.prefix, w.suffix)
+		}
+	}
+}
+
+// checkAskFramesUnchanged checks that keys which mean nothing in a dialog drew
+// the frame before them again.
+func checkAskFramesUnchanged(t *testing.T, out string, from, to, as int) {
+	t.Helper()
+	frames := askFrames(out)
+	if to >= len(frames) {
+		t.Fatalf("only %d frames, want frame %d", len(frames), to)
+	}
+	for i := from; i <= to; i++ {
+		if frames[i] != frames[as] {
+			t.Errorf("frame %d differs from frame %d:\n%s", i, as, frames[i])
+		}
+	}
+}
+
+// TestAskUserEditsATypedAnswerInItsField: the field under "Type something
+// else" takes text at the caret, and every editing key moves or cuts around
+// it; Esc leaves the field without answering and Enter on it comes back.
+func TestAskUserEditsATypedAnswerInItsField(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the caret and the edits are what the answer finally holds", func(t *testing.T) {
+		t.Parallel()
+		// Down Down to "Type something else", Space opens the field, a first
+		// Enter on the empty field stays, the second opens it again. Then "abc"
+		// is edited by Left, Right, Home, Right, Delete, End, Left, Ctrl+U, "b",
+		// Backspace, a text too long for the field, Home, End, Ctrl+U, "xd", and
+		// Up and Down that the field must ignore.
+		input := "\x1b[B\x1b[B \r\rabc\x1b[D\x1b[C\x01\x1b[C\x1b[3~\x05\x1b[D\x15b\x7f" +
+			strings.Repeat("z", 70) + "\x01\x05\x15xd\x1b[A\x1b[B\r"
+		p, out := newAskPrompter(t, input, true, 60)
+		res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{{
+			Header: "Name", Question: "Pick a name?",
+			Options: []ui.AskOption{{Label: "A"}, {Label: "B"}},
+		}}})
+		if err != nil || res.Cancelled {
+			t.Fatalf("AskUser = (%+v, %v)", res, err)
+		}
+		if len(res.Answers) != 1 || res.Answers[0].Custom != "xd" {
+			t.Fatalf("answers = %+v, want the custom text xd", res.Answers)
+		}
+
+		checkAskSteps(t, out.String(), []askStep{
+			{3, "› 3. _"},                   // Space opened the empty field
+			{4, "› 3. Type something else"}, // Enter on the empty field answered nothing
+			{6, "› 3. abc_"},                // typed
+			{7, "› 3. ab_c"},                // Left
+			{8, "› 3. abc_"},                // Right
+			{9, "› 3. _abc"},                // Home
+			{10, "› 3. a_bc"},               // Right
+			{11, "› 3. a_c"},                // Delete took the b
+			{12, "› 3. ac_"},                // End
+			{13, "› 3. a_c"},                // Left
+			{14, "› 3. _c"},                 // Ctrl+U took the a, kept the c
+			{15, "› 3. b_c"},                // typed before the caret
+			{16, "› 3. _c"},                 // Backspace took the b
+			{17, "› 3. …zzzz"},              // the text is wider than the field
+			{18, "› 3. _zzzz"},              // Home: the caret at its start
+			{19, "› 3. …zzzz"},              // End: the caret at its end
+			{20, "› 3. _"},                  // Ctrl+U cleared it
+			{21, "› 3. xd_"},                // typed again
+		})
+		checkAskFieldCut(t, out.String())
+		checkAskFramesUnchanged(t, out.String(), 22, 23, 21)
+	})
+
+	t.Run("esc leaves the field with its text and enter comes back to it", func(t *testing.T) {
+		t.Parallel()
+		// Down Down, Enter opens the field, "half", Esc leaves it, a letter
+		// does nothing in the list, Enter reopens the field, Enter answers.
+		p, out := newAskPrompter(t, "\x1b[B\x1b[B\rhalf\x1b"+"x\r\r", true, 80)
+		res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{{
+			Header: "Name", Question: "Pick a name?",
+			Options: []ui.AskOption{{Label: "A"}, {Label: "B"}},
+		}}})
+		if err != nil || res.Cancelled {
+			t.Fatalf("AskUser = (%+v, %v)", res, err)
+		}
+		if len(res.Answers) != 1 || res.Answers[0].Custom != "half" {
+			t.Fatalf("answers = %+v, want the text kept through Esc", res.Answers)
+		}
+		askFrameWith(t, out.String(), "› 3. Type something else: half")
+	})
+
+	t.Run("an answer given as text keeps its check when the cursor leaves", func(t *testing.T) {
+		t.Parallel()
+		// Answer the first question with typed text, Left to it, Up off the
+		// custom row, Right to the second question, Enter on its first option,
+		// Enter on the Submit tab.
+		p, out := newAskPrompter(t, "\x1b[B\x1b[B\rchosen text\r"+"\x1b[D\x1b[A\x1b[C\r\r", true, 80)
+		res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{
+			{Header: "Name", Question: "Pick a name?", Options: []ui.AskOption{{Label: "A"}, {Label: "B"}}},
+			{Header: "Other", Question: "Pick another?", Options: []ui.AskOption{{Label: "C"}, {Label: "D"}}},
+		}})
+		if err != nil || res.Cancelled {
+			t.Fatalf("AskUser = (%+v, %v)", res, err)
+		}
+		if len(res.Answers) != 2 || res.Answers[0].Custom != "chosen text" || !slices.Equal(res.Answers[1].Selected, []string{"C"}) {
+			t.Fatalf("answers = %+v, want the typed text and C", res.Answers)
+		}
+		askFrameWith(t, out.String(), "    3. ✓ chosen text")
+	})
+}
+
+// TestAskUserScrollsALongOptionListOnAShortTerminal: when the question and its
+// options do not fit, the question is cut and the option rows scroll with the
+// cursor, every frame staying inside the terminal.
+func TestAskUserScrollsALongOptionListOnAShortTerminal(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a list taller than the terminal", func(t *testing.T) {
+		t.Parallel()
+		options := make([]ui.AskOption, 8)
+		for i := range options {
+			options[i] = ui.AskOption{Label: "opt" + strconv.Itoa(i+1)}
+		}
+		// Five Downs reach the sixth option, Enter takes it.
+		p, out := newSizedAskPrompter(strings.Repeat("\x1b[B", 5)+"\r", true, 40, 12)
+		res, err := p.AskUser(context.Background(), ui.AskPrompt{Questions: []ui.AskQuestion{{
+			Header:   "Plan",
+			Question: strings.Repeat("which option ", 8),
+			Options:  options,
+		}}})
+		if err != nil || res.Cancelled {
+			t.Fatalf("AskUser = (%+v, %v)", res, err)
+		}
+		if len(res.Answers) != 1 || !slices.Equal(res.Answers[0].Selected, []string{"opt6"}) {
+			t.Fatalf("answers = %+v, want opt6", res.Answers)
+		}
+		frames := askFrames(out.String())
+		last := frames[max(0, len(frames)-2)]
+		if !strings.Contains(last, "› 6. opt6") {
+			t.Errorf("the highlighted option is not in view:\n%s", last)
+		}
+		if strings.Contains(last, "1. opt1") {
+			t.Errorf("the list did not scroll: the first option is still shown:\n%s", last)
+		}
+		if !strings.Contains(last, "…") {
+			t.Errorf("the question was not cut with an ellipsis:\n%s", last)
+		}
+		checkInlineFrames(t, out.String(), 40, 12)
+	})
 }
