@@ -307,6 +307,8 @@ func (t *readFileTool) resolveReadRootLocal(ctx context.Context, rawPath string)
 	st := t.state
 	if below, ok := strings.CutPrefix(rawPath, "$TMPDIR/"); ok && st.ws.SandboxTmpDir != "" {
 		rawPath = filepath.Join(st.ws.SandboxTmpDir, below)
+	} else if moved, made := tmpInside(rawPath, st.ws.SandboxTmpDir); made { // a command wrote to /tmp
+		rawPath = moved
 	}
 
 	// 1. Relative path without leading "../": confined to the workspace root.

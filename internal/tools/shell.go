@@ -119,6 +119,7 @@ type shellCall struct {
 	ac          AgentContext
 	plan        agent.ShellPlan
 	asksNetwork bool // the model says so, and the command does not show it
+	movedTmp    bool // see tmpInside
 }
 
 func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellCall, denied *CallOutput) {
@@ -137,7 +138,15 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 	case call.args.RunInBackground && call.ac.Authorizer.Mode() == agent.ModePlan:
 		return call, &CallOutput{Content: "background processes are blocked in plan/read-only mode", Summary: "denied", IsError: true}
 	}
-	if call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command); call.plan.Decision == agent.DecisionDeny {
+	call.plan = call.ac.Authorizer.EvaluateShell(call.args.Command)
+	if moved, made := tmpInside(call.args.Command, t.state.ws.SandboxTmpDir); moved != call.args.Command {
+		plan := call.ac.Authorizer.EvaluateShell(moved)
+		if plan.Decision == agent.DecisionAllow && (made || call.plan.Decision != agent.DecisionAllow) ||
+			plan.Decision == agent.DecisionAsk && call.plan.Decision == agent.DecisionDeny {
+			call.args.Command, call.plan, call.movedTmp = moved, plan, true
+		}
+	}
+	if call.plan.Decision == agent.DecisionDeny {
 		return call, &CallOutput{Content: "command denied by policy: " + call.plan.Reason, Summary: "denied", IsError: true}
 	}
 	if call.args.Network && !call.plan.NeedsNetwork {
@@ -147,6 +156,29 @@ func (t *shellTool) check(ctx context.Context, raw json.RawMessage) (call shellC
 		}
 	}
 	return call, nil
+}
+
+var (
+	tmpPath   = regexp.MustCompile(`(^|[\s"'=(:>,])(?:/private|/var)?/tmp/([\w.@+-]+)`)
+	plainPath = regexp.MustCompile(`^[\w./@+-]+$`)
+)
+
+// tmpInside is command with the temporary directory dir of the project in place of
+// /tmp, which models write to by habit. A command that names something that is in /tmp
+// already means that, and stays as it is. made reports that an earlier command has
+// left something there under one of the names.
+func tmpInside(command, dir string) (moved string, made bool) {
+	if !plainPath.MatchString(dir) {
+		return command, false
+	}
+	for _, m := range tmpPath.FindAllStringSubmatch(command, -1) {
+		if _, err := os.Lstat(filepath.Join("/tmp", m[2])); err == nil {
+			return command, false
+		}
+		_, err := os.Lstat(filepath.Join(dir, m[2]))
+		made = made || err == nil
+	}
+	return tmpPath.ReplaceAllString(command, "${1}"+dir+"/${2}"), made
 }
 
 // Deny implements Denier.
@@ -163,6 +195,14 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if denied != nil {
 		return *denied, nil
 	}
+	out, err := t.run(ctx, call)
+	if call.movedTmp && err == nil {
+		out.Content += "\n[/tmp is closed to your commands. This one ran with " + t.state.ws.SandboxTmpDir + " in its place, which is $TMPDIR: use that.]"
+	}
+	return out, err
+}
+
+func (t *shellTool) run(ctx context.Context, call shellCall) (CallOutput, error) {
 	args, ac, plan := call.args, call.ac, call.plan
 	cmdStr := args.Command
 	if args.RunInBackground && t.state.bg.AtCapacity() {

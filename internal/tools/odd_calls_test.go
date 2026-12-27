@@ -247,3 +247,48 @@ func TestWhichCommandsHaveALoopbackOfTheirOwn(t *testing.T) {
 		t.Errorf("nothing says why the server of this machine does not answer: %s", out.Content)
 	}
 }
+
+// Models write to /tmp by habit, which is closed: such a command runs with the
+// temporary directory of the project in its place, and says so.
+func TestACommandForTmpRunsInTheTmpDirOfTheProject(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	if err := os.MkdirAll(env.ws.SandboxTmpDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var ran string
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, spec procgroup.Spec, _ *sandbox.Policy) (procgroup.Result, error) {
+			ran = strings.Join(append([]string{spec.Path}, spec.Args...), " ")
+			return procgroup.Result{}, nil
+		}
+	})
+	inside := env.ws.SandboxTmpDir + "/kode-none-"
+	there, err := os.MkdirTemp("/tmp", "kode-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(there) })
+	if err := os.WriteFile(inside+"r.txt", []byte("left by a command\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command, wants string
+		moved          bool
+	}{
+		{"cat > /tmp/kode-none-a.py <<'EOF'\nopen('/tmp/kode-none-b')\nEOF\ncat /tmp/kode-none-a.py", inside + "a.py <<'EOF'\nopen('" + inside + "b')\nEOF\ncat " + inside + "a.py", true},
+		{"go build -o=/private/tmp/kode-none-c .", "-o=" + inside + "c .", true},
+		{"grep -rn '/tmp/kode-none-a' .", " /tmp/kode-none-a", false},
+		{"echo x > " + there + "/y", "", false}, // it is somebody's
+		{"ls && cat /tmp/kode-none-r.txt", inside + "r.txt", true},
+	} {
+		ran = ""
+		out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": tc.command}))
+		if err != nil || !strings.Contains(ran, tc.wants) || (tc.wants == "") != (ran == "") || strings.Contains(out.Content, "/tmp is closed") != tc.moved {
+			t.Errorf("%q ran as %q: %+v, %v", tc.command, ran, out, err)
+		}
+	}
+	if out, err := reg.Execute(t.Context(), "read_file", mustJSON(t, map[string]any{"path": "/tmp/kode-none-r.txt"})); err != nil || !strings.Contains(out.Content, "left by a command") {
+		t.Errorf("read_file: %+v, %v", out, err)
+	}
+}

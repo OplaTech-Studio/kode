@@ -511,3 +511,28 @@ func TestSandboxedCommandSeesTheProcessesOfTheMachine(t *testing.T) {
 		}
 	}
 }
+
+// macOS has no timeout, which models put before what may hang.
+func TestSandboxedCommandHasATimeout(t *testing.T) {
+	t.Parallel()
+	f := newDarwinFixture(t)
+	f.env = append(f.env, "PATH=/usr/bin:/bin")
+	for script, want := range map[string]struct {
+		code int
+		out  string
+	}{
+		"echo in | timeout 5 cat":      {0, "in\n"},
+		"timeout 5s sh -c 'exit 7'":    {7, ""},
+		"timeout 0.2 sleep 5; echo $?": {0, "124\n"},
+		"timeout -k 0.2 0.2 sh -c 'trap \"\" TERM; sleep 3; sleep 3'; echo $?": {0, "124\n"},
+		"timeout --signal=SIGUSR1 0.2 sleep 5":                                 {124, ""},
+		"timeout 5 no-such-program":                                            {127, ""},
+		"timeout x ls":                                                         {125, ""},
+	} {
+		start := time.Now()
+		res := f.sh(t, script)
+		if res.ExitCode != want.code || string(res.Stdout) != want.out || time.Since(start) > 3*time.Second {
+			t.Errorf("%s: exit %d, %q, %q after %s", script, res.ExitCode, res.Stdout, res.Stderr, time.Since(start))
+		}
+	}
+}

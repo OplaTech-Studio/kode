@@ -24,7 +24,7 @@ func TestMktempIsWrittenByManyAtOnce(t *testing.T) {
 		}
 		wg.Wait()
 		files, err := os.ReadDir(filepath.Join(filepath.Dir(tmp), "bin"))
-		if err != nil || len(files) != 1 || files[0].Name() != "mktemp" {
+		if err != nil || len(files) != 2 || files[0].Name() != "mktemp" || files[1].Name() != "timeout" {
 			t.Fatalf("there is %v, %v", files, err)
 		}
 	}
