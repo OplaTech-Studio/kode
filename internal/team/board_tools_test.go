@@ -50,8 +50,8 @@ func TestATaskThatIsStuckGoesToAnotherMember(t *testing.T) {
 	do("task_update", `{"id":1,"owner":"@carol"}`, true) // nobody has that name
 	r.spawn("bob")
 	do("task_update", `{"id":1,"owner":"@bob","note":"the columns of the invoice"}`, false)
-	if mail := r.waitLead(); !strings.Contains(mail, "worked on task 1") {
-		t.Errorf("after bob has it the lead reads %q", mail)
+	for !strings.Contains(r.waitLead(), "worked on task 1") {
+		continue // it is woken for ann, too, whose mail it has read
 	}
 	if got := do("team_result", `{"command":" go test ./... "}`, false); got != "handed in, after go test ./..." {
 		t.Errorf("the result: %q", got)
