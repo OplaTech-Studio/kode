@@ -53,6 +53,11 @@ type Policy struct {
 	// Only the adapter of a debug_attach the user agreed to gets it, and nothing
 	// of the repository runs beside that one.
 	AllowAttach bool `json:"allow_attach,omitempty"`
+	// SeeProcesses lets the command run ps, top and lsof of macOS, which show what
+	// runs on the machine and change nothing. The first two are setuid, so they have
+	// to leave the sandbox. They also show what other programs were started with, so
+	// a command with network never gets this. Linux needs nothing for it.
+	SeeProcesses bool `json:"see_processes,omitempty"`
 	// LocalUnixSockets lets commands connect to and listen at AF_UNIX sockets in
 	// directories owned by kode (for example a 0700 DAP transport dir).
 	LocalUnixSockets []string `json:"local_unix_sockets,omitempty"`
@@ -163,7 +168,7 @@ func CanonicalPath(p string) (string, error) {
 // were observed to need. Leaving an operation out is what blocks it: there is
 // no lsopen, appleevent-send or LaunchServices mach service, so `open x.app`,
 // osascript and launchctl cannot ask a system daemon to start code outside the
-// sandbox; setuid binaries cannot be exec'd; the pasteboard is unreachable.
+// sandbox; setuid binaries cannot be exec'd, but for those of SeeProcesses; the pasteboard is unreachable.
 // Modelled on Chromium's and Codex's deny-default Seatbelt profiles.
 const seatbeltBase = `(version 1)
 (deny default)
@@ -407,6 +412,9 @@ func writeSeatbeltEntries(b *strings.Builder, roots []string, gitIndexDir string
 }
 
 func writeSeatbeltDebugAndNetwork(b *strings.Builder, policy Policy) error {
+	if policy.SeeProcesses && !policy.AllowNetwork {
+		b.WriteString(`(allow process-exec (with no-sandbox) (literal "/bin/ps") (literal "/usr/bin/top") (literal "/usr/sbin/lsof"))` + "\n")
+	}
 	if policy.AllowLocalDebug {
 		b.WriteString(seatbeltLocalDebug)
 		if policy.AllowAttach {

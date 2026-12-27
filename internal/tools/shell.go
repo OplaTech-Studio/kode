@@ -230,6 +230,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	var policy *sandbox.Policy
 	if t.state.sandboxStatus.Available {
 		policy = t.state.sandboxPolicy(plan.NeedsNetwork)
+		policy.SeeProcesses = !plan.NeedsNetwork && viewsProcesses.MatchString(cmdStr)
 		policy.DenyReadPaths = append(policy.DenyReadPaths, hidden...)
 	}
 
@@ -256,6 +257,9 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	rewritten()
 	return out, nil
 }
+
+// viewsProcesses matches a command that looks at what runs on the machine.
+var viewsProcesses = regexp.MustCompile(`(?:^|[\s;|&(/])(?:ps|top|lsof)(?:\s|$|[;|&)])`)
 
 // atMost is n units, or most when that is less; a huge n must not overflow.
 func atMost(n int, unit, most time.Duration) time.Duration {

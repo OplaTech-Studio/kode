@@ -182,3 +182,25 @@ func TestGrepReadsNoFileOfKodesUnderAnotherName(t *testing.T) {
 		t.Errorf("grep shows\n%s", out.Content)
 	}
 }
+
+// Only a command that names a viewer of processes gets one, and none with network.
+func TestWhoSeesTheProcessesOfTheMachine(t *testing.T) {
+	t.Parallel()
+	env := setupTestSuiteEnv(t, "auto")
+	var got *sandbox.Policy
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+		o.Runner = func(_ context.Context, _ procgroup.Spec, p *sandbox.Policy) (procgroup.Result, error) {
+			got = p
+			return procgroup.Result{}, nil
+		}
+	})
+	for command, want := range map[string]bool{
+		"ps aux": true, "ps aux | sort -nrk 3 | head": true, "echo x; ps -A": true, "top -l 1 | head": true, "lsof -nP -iTCP -sTCP:LISTEN": true, "(ps)": true,
+		"ls": false, "cat maps top.txt": false, "echo tops": false, "go test ./...": false,
+	} {
+		got = nil
+		if out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": command})); err != nil || got == nil || got.SeeProcesses != want {
+			t.Errorf("%q: %+v, %v, policy %+v", command, out, err, got)
+		}
+	}
+}

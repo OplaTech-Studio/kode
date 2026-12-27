@@ -52,7 +52,7 @@ func TestTheRiskyFormsOfACommandAreAskedFor(t *testing.T) {
 	t.Parallel()
 	for mode, cmds := range map[string][]string{
 		"default": {"go -C . env -w GOFLAGS=-mod=mod", "go -C=. env -u GOFLAGS", "go env -w GOFLAGS=-mod=mod"},
-		"auto":    {`find . -ok rm {} \;`, `find . -okdir rm {} \;`, `find . -execdir rm {} \;`},
+		"auto":    {"ps -E", "ps -axE -o command", `find . -ok rm {} \;`, `find . -okdir rm {} \;`, `find . -execdir rm {} \;`},
 	} {
 		f := newFixture(t, config.PermissionsConfig{DefaultMode: mode, AllowCommands: []string{"go"}}, true)
 		for _, cmd := range cmds {
