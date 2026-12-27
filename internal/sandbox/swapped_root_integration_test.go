@@ -76,7 +76,7 @@ func runInSandbox(t *testing.T, policy sandbox.Policy, cmd string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec, err := sandbox.Wrap(self, procgroup.Spec{Path: "sh", Args: []string{"-c", cmd}, Dir: "/", Env: []string{"PATH=/usr/bin:/bin"}}, policy)
+	spec, err := sandbox.Wrap(t.Context(), self, procgroup.Spec{Path: "sh", Args: []string{"-c", cmd}, Dir: "/", Env: []string{"PATH=/usr/bin:/bin"}}, policy)
 	if err != nil {
 		t.Fatal(err)
 	}

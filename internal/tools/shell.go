@@ -247,7 +247,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	out = t.state.explainHidden(explainOffline(explainSignIn(explainClosed(out, policy, env), cmdStr, policy), policy), hidden)
+	out = t.state.explainHidden(explainOffline(explainSignIn(t.explainClosed(ctx, out, policy, env), cmdStr, policy), policy), hidden)
 	out.Content += t.state.countAsRead(ctx, ac, cmdStr, before)
 	return out, nil
 }
@@ -357,15 +357,25 @@ var nestedSandbox = regexp.MustCompile(`sandbox_apply: Operation not permitted`)
 const nestedSandboxNote = "[Your commands run in a sandbox already, so this program cannot start its own: " +
 	"swift build, run and test take --disable-sandbox.]"
 
+// notAllowed is what a command prints that may not create a file. On some Linux
+// systems none may in the root of the project, see sandbox.Status.Gap.
+var notAllowed = regexp.MustCompile(`(?i)permission denied|\bEACCES\b`)
+
+const closedRootNote = "[On this system your commands cannot create anything directly in the root of the project, only below the directories that are there. " +
+	"If that is why: make what is missing with write_file first, such as node_modules/.keep or an empty go.sum, and run the command again.]"
+
 // explainClosed tells what to do about the places that the sandbox closes to a
 // tool: nothing that the tool prints says that.
-func explainClosed(out CallOutput, policy *sandbox.Policy, env []string) CallOutput {
+func (t *shellTool) explainClosed(ctx context.Context, out CallOutput, policy *sandbox.Policy, env []string) CallOutput {
+	gap := t.state.sandboxStatus.Gap
 	switch {
 	case policy == nil:
 	case nestedSandbox.MatchString(out.Content):
 		out.Content += "\n" + nestedSandboxNote
 	case sandbox.GiveModuleHome(out.Content, policy.ProjectTmpDir, env):
 		out.Content += "\n" + moduleHomeNote
+	case out.IsError && gap != nil && notAllowed.MatchString(out.Content) && gap(ctx) != "":
+		out.Content += "\n" + closedRootNote
 	}
 	return out
 }

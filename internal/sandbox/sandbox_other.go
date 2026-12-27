@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"runtime"
 
@@ -19,7 +20,7 @@ func Detect(_ string) Status {
 }
 
 // Wrap returns an error on unsupported operating systems so callers fall back to explicit approval.
-func Wrap(_ string, _ procgroup.Spec, _ Policy) (procgroup.Spec, error) {
+func Wrap(_ context.Context, _ string, _ procgroup.Spec, _ Policy) (procgroup.Spec, error) {
 	return procgroup.Spec{}, errors.New("OS sandbox unsupported on " + runtime.GOOS)
 }
 

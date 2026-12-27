@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"syscall"
 	"time"
 )
 
@@ -17,7 +16,7 @@ func StartDetached(ctx context.Context, spec Spec, log *os.File, fdEnv string, p
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), spec.Path, spec.Args...)
 	cmd.Dir, cmd.Env = spec.Dir, spec.Env
 	cmd.Stdout, cmd.Stderr = log, log
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = childAttr(spec)
 	if len(payload) > 0 {
 		f, err := payloadReader(payload)
 		if err != nil {

@@ -147,7 +147,7 @@ func defaultBackgroundStarter(selfExe string, status sandbox.Status) BackgroundS
 	return func(ctx context.Context, spec procgroup.Spec, policy *sandbox.Policy, opts procgroup.BackgroundOptions) (*procgroup.Background, error) {
 		runSpec := spec
 		if policy != nil && status.Available {
-			wrapped, err := sandbox.Wrap(selfExe, spec, *policy)
+			wrapped, err := sandbox.Wrap(ctx, selfExe, spec, *policy)
 			if err != nil {
 				return nil, err
 			}

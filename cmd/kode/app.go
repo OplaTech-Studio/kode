@@ -455,6 +455,7 @@ func (a *app) Close() error {
 	if a.DAP != nil {
 		errs = append(errs, a.DAP.Close())
 	}
+	sandbox.RemovePlaceholders() // no command runs any more
 	// Stop background embedding and memory sync before the database they
 	// write to closes.
 	if a.Index != nil {

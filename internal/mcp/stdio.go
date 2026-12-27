@@ -378,7 +378,7 @@ func startStdioProcess(
 		if !sbStatus.Available {
 			return nil, errors.New("project stdio MCP server refused: OS sandbox is unavailable on this host")
 		}
-		wrapped, err := sandbox.Wrap(selfExe, runSpec, *spec.Policy)
+		wrapped, err := sandbox.Wrap(ctx, selfExe, runSpec, *spec.Policy)
 		if err != nil {
 			return nil, fmt.Errorf("wrap MCP server in OS sandbox: %w", err)
 		}

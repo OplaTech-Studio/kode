@@ -59,6 +59,7 @@ func TestIntegrationANewModuleIsAddedInTheSandbox(t *testing.T) {
 	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.SandboxStatus, o.SelfExecutable = status, self })
 	root := env.ws.WorktreeRoot
 	writeWorktreeFile(t, root, "go.mod", "module app\n\ngo 1.21\n")
+	writeWorktreeFile(t, root, "go.sum", "") // not every Linux lets a command create it
 	writeWorktreeFile(t, root, "main.go", "package main\n\nimport \""+module+"\"\n\nfunc main() { println(greet.Text) }\n")
 	t.Cleanup(func() { // the go command closes the directories of modules for writing
 		_ = filepath.WalkDir(env.ws.SandboxTmpDir, func(p string, d os.DirEntry, _ error) error {

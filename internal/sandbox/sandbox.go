@@ -4,6 +4,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -55,6 +56,8 @@ type Policy struct {
 	// LocalUnixSockets lets commands connect to and listen at AF_UNIX sockets in
 	// directories owned by kode (for example a 0700 DAP transport dir).
 	LocalUnixSockets []string `json:"local_unix_sockets,omitempty"`
+	// OwnMounts tells the Linux helper that it may mount; Wrap sets it.
+	OwnMounts bool `json:"own_mounts,omitempty"`
 }
 
 // Status describes OS sandbox support on the current host.
@@ -66,6 +69,9 @@ type Status struct {
 	// host, gaps included, for /doctor. It may be set when Available is false
 	// to say what the kernel offers and why that is not enough.
 	Coverage string
+	// Gap is what ordinary commands cannot do on this host, "" when that is
+	// nothing. It is found out at the first call. nil when there is no gap.
+	Gap func(ctx context.Context) string
 }
 
 // homeReadOnly are paths inside config.HomeSecrets that toolchains read: Go keeps

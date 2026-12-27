@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -186,7 +185,7 @@ func StartBackground(ctx context.Context, spec Spec, opts BackgroundOptions) (*B
 	cmd := exec.CommandContext(procCtx, spec.Path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = childAttr(spec)
 	// Passing the identical io.Writer to Stdout and Stderr instructs os/exec to
 	// share one pipe descriptor across fd 1 and fd 2, preserving output order.
 	cmd.Stdout = out

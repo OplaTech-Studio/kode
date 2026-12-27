@@ -60,6 +60,11 @@ type Spec struct {
 	// child has started or the launch failed. They cannot be combined with
 	// StatusFD, which also claims fd 3.
 	ExtraFiles []*os.File
+	// OwnMounts starts the child on Linux with mounts of its own, which it may
+	// change: in a mount namespace and, unless kode runs as root, a user namespace
+	// in which it has its user and CAP_SYS_ADMIN. The start fails where the system
+	// does not allow that.
+	OwnMounts bool
 }
 
 // Result holds captured output and exit status from a finished one-shot subprocess.
@@ -127,7 +132,7 @@ func Run(ctx context.Context, spec Spec) (Result, error) {
 	cmd := exec.CommandContext(ctx, spec.Path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = childAttr(spec)
 	if spec.Stdin != nil {
 		cmd.Stdin = bytes.NewReader(spec.Stdin)
 	}
@@ -192,7 +197,7 @@ func RunAttached(ctx context.Context, spec Spec, stdin, stdout, stderr *os.File)
 	cmd := exec.CommandContext(ctx, spec.Path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = childAttr(spec)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	cmd.ExtraFiles = spec.ExtraFiles
 	setGroupCancel(cmd)
@@ -238,7 +243,7 @@ func Start(ctx context.Context, spec Spec) (*Process, error) {
 	cmd := exec.CommandContext(ctx, spec.Path, spec.Args...)
 	cmd.Dir = spec.Dir
 	cmd.Env = spec.Env
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.SysProcAttr = childAttr(spec)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

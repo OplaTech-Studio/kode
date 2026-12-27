@@ -76,7 +76,7 @@ func newDarwinFixture(t *testing.T) darwinFixture {
 
 func (f darwinFixture) sandboxed(t *testing.T, path string, args ...string) procgroup.Spec {
 	t.Helper()
-	spec, err := sandbox.Wrap("", procgroup.Spec{Path: path, Args: args, Dir: f.worktree, Env: f.env}, f.policy)
+	spec, err := sandbox.Wrap(t.Context(), "", procgroup.Spec{Path: path, Args: args, Dir: f.worktree, Env: f.env}, f.policy)
 	if err != nil {
 		t.Fatalf("sandbox.Wrap: %v", err)
 	}

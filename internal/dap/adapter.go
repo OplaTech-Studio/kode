@@ -81,7 +81,7 @@ func buildAdapterSandboxPolicy(ws config.WorkspacePaths, extraWriteDirs []string
 	return policy
 }
 
-func wrapAdapterSpec(spec procgroup.Spec, ws config.WorkspacePaths, sb sandboxRunnerConfig, sockDirs []string, attach bool) (procgroup.Spec, error) {
+func wrapAdapterSpec(ctx context.Context, spec procgroup.Spec, ws config.WorkspacePaths, sb sandboxRunnerConfig, sockDirs []string, attach bool) (procgroup.Spec, error) {
 	// Landlock keeps a process from tracing any outside its own sandbox, so
 	// there an attached debugger runs without; the user was asked.
 	if !sb.status.Available || (attach && sb.status.Backend == "landlock") {
@@ -89,7 +89,7 @@ func wrapAdapterSpec(spec procgroup.Spec, ws config.WorkspacePaths, sb sandboxRu
 		return spec, nil
 	}
 	policy := buildAdapterSandboxPolicy(ws, sockDirs, sockDirs, attach)
-	return sandbox.Wrap(sb.selfExe, spec, policy)
+	return sandbox.Wrap(ctx, sb.selfExe, spec, policy)
 }
 
 func withScratchEnv(env []string, scratchDir string) []string {
@@ -136,7 +136,7 @@ func startAdapter(procCtx context.Context, adapter ResolvedAdapter, args []strin
 			return nil, err
 		}
 	}
-	runSpec, err := wrapAdapterSpec(procgroup.Spec{
+	runSpec, err := wrapAdapterSpec(procCtx, procgroup.Spec{
 		Path: adapter.BinaryPath,
 		Args: slices.Concat(adapter.Spec.Args, args),
 		Dir:  dir,

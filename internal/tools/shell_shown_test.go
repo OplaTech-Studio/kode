@@ -69,16 +69,28 @@ func TestAFileShownByACommandMayBeEdited(t *testing.T) {
 	}
 }
 
-func TestAProgramThatWantsItsOwnSandboxIsExplained(t *testing.T) {
-	env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto"})
-	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
-		o.SandboxStatus = sandbox.Status{Available: true, Backend: "seatbelt"}
-		o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
-			return procgroup.Result{ExitCode: 1, Stderr: []byte("sandbox-exec: sandbox_apply: Operation not permitted\n")}, nil
-		}
-	})
-	out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "go version"}))
-	if err != nil || !strings.Contains(out.Content, "--disable-sandbox") {
-		t.Errorf("%+v %v", out, err)
+// What a tool prints about a place that the sandbox closes does not say what to do.
+func TestClosedPlacesAreExplained(t *testing.T) {
+	for _, tc := range []struct {
+		name, stderr, gap, want string
+	}{
+		{"a sandbox in the sandbox", "sandbox-exec: sandbox_apply: Operation not permitted\n", "", "--disable-sandbox"},
+		{"the closed root of the project", "mkdir: cannot create directory 'dist2': Permission denied\n", "no mounts", "write_file first"},
+		{"an open root", "mkdir: cannot create directory 'src/x': Permission denied\n", "", ""},
+		{"another error", "main.go:3: undefined: x\n", "no mounts", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto"})
+			reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) {
+				o.SandboxStatus = sandbox.Status{Available: true, Backend: "landlock", Gap: func(context.Context) string { return tc.gap }}
+				o.Runner = func(context.Context, procgroup.Spec, *sandbox.Policy) (procgroup.Result, error) {
+					return procgroup.Result{ExitCode: 1, Stderr: []byte(tc.stderr)}, nil
+				}
+			})
+			out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "go version"}))
+			if err != nil || !strings.Contains(out.Content, tc.want) || tc.want == "" && strings.Contains(out.Content, "[") {
+				t.Errorf("%+v %v", out, err)
+			}
+		})
 	}
 }

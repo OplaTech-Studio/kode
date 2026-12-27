@@ -45,7 +45,7 @@ func TestIntegrationSandboxedSubagentCanCommitInItsWorktreeButNotTouchTheMainChe
 
 	sh := func(script string) procgroup.Result {
 		t.Helper()
-		spec, err := sandbox.Wrap("", procgroup.Spec{
+		spec, err := sandbox.Wrap(t.Context(), "", procgroup.Spec{
 			Path: "/bin/sh", Args: []string{"-c", script}, Dir: wtPath,
 			Env: append(os.Environ(),
 				"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",

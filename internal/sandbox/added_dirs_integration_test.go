@@ -56,7 +56,7 @@ func TestSandboxedCommandInAnAddedDirectory(t *testing.T) {
 		"echo new > ../other/src/a":         false,
 		"mv ../lib ../lib2":                 false,
 	} {
-		spec, err := sandbox.Wrap(self, procgroup.Spec{
+		spec, err := sandbox.Wrap(t.Context(), self, procgroup.Spec{
 			Path: "sh", Args: []string{"-c", cmd}, Dir: filepath.Join(base, "repo"), Env: []string{"PATH=/usr/bin:/bin"},
 		}, policy)
 		if err != nil {

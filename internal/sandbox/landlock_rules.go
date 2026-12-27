@@ -38,8 +38,8 @@ func landlockStatus(abi int) Status {
 		Available: true,
 		Backend:   "landlock",
 		Detail:    fmt.Sprintf("Landlock ABI v%d", abi),
-		Coverage: fmt.Sprintf("landlock ABI %d: writes limited to existing worktree entries and project tmp "+
-			"(git hooks/config read-only; git add/commit and new top-level files fail); credential dirs unreadable; "+
+		Coverage: fmt.Sprintf("landlock ABI %d: writes limited to the worktree and project tmp "+
+			"(git hooks/config read-only; git add/commit fail); credential dirs unreadable; "+
 			"network off unless a command needs it: %s, Multipath TCP NOT isolated; %s", abi, network, ipc),
 	}
 }
@@ -58,7 +58,7 @@ var gitCodeEntries = map[string]bool{
 // directory except gitCodeEntries. Limitations that follow, and that Seatbelt
 // does not share:
 //   - the worktree root itself has no grant, so commands cannot create, rename
-//     or delete top-level entries;
+//     or delete top-level entries, unless guardByMounts protects .git instead;
 //   - creating .git/index.lock or HEAD.lock needs a grant on .git, which would
 //     also cover .git/config, so git add/commit/checkout fail in the sandbox;
 //   - nested repositories (sub/.git) sit inside a granted entry and stay

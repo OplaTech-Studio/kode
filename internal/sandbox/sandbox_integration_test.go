@@ -81,7 +81,7 @@ func TestOSSandboxBlocksOutsideWritesSecretReadsAndNetwork(t *testing.T) {
 
 	runSandboxed := func(shCmd string) procgroup.Result {
 		t.Helper()
-		spec, wrapErr := sandbox.Wrap(self, procgroup.Spec{
+		spec, wrapErr := sandbox.Wrap(t.Context(), self, procgroup.Spec{
 			Path: "zsh",
 			Args: []string{"-c", shCmd},
 			Dir:  worktree,
@@ -176,7 +176,7 @@ func TestOSSandboxHidesPartsOfAWorktreeInAHiddenDirectory(t *testing.T) {
 		HiddenPaths: []string{filepath.Join(worktree, "secret.txt"), filepath.Join(worktree, "src", "deep", "answer.txt")},
 	}, false)
 	run := func(command string) string {
-		spec, err := sandbox.Wrap(self, procgroup.Spec{Path: "zsh", Args: []string{"-c", command}, Dir: worktree, Env: []string{"PATH=/usr/bin:/bin"}}, policy)
+		spec, err := sandbox.Wrap(t.Context(), self, procgroup.Spec{Path: "zsh", Args: []string{"-c", command}, Dir: worktree, Env: []string{"PATH=/usr/bin:/bin"}}, policy)
 		if err != nil {
 			t.Fatal(err)
 		}

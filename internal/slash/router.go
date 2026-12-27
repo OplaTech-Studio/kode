@@ -785,6 +785,11 @@ func (r *Router) handleDoctor(ctx context.Context, _ string) (string, error) {
 			}
 			lines = append(lines, line+"; every shell command will ask and project hooks are skipped")
 		}
+		if sb.Available && sb.Gap != nil {
+			if gap := sb.Gap(ctx); gap != "" {
+				lines = append(lines, "  [warn] sandbox: "+gap)
+			}
+		}
 	}
 
 	if line := secretEnvDoctorLine(r.opts.SecretEnv); line != "" {

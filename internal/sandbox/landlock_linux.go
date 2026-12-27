@@ -3,12 +3,14 @@
 package sandbox
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -25,11 +27,19 @@ func Detect(selfExe string) Status {
 	if strings.TrimSpace(selfExe) == "" {
 		return Status{Available: false, Backend: "landlock", Detail: "kode executable path unknown"}
 	}
-	return landlockStatus(queryLandlockABI())
+	st := landlockStatus(queryLandlockABI())
+	st.Gap = func(ctx context.Context) string {
+		if mountsAllowed(ctx, selfExe) {
+			return ""
+		}
+		return "commands cannot create anything directly in the root of the project, as this system lets no ordinary user mount; " +
+			"on Ubuntu, sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 allows it"
+	}
+	return st
 }
 
 // Wrap rewrites spec on Linux to invoke "<selfExe> __sandbox <policy-json> -- <cmd> <args...>".
-func Wrap(selfExe string, spec procgroup.Spec, policy Policy) (procgroup.Spec, error) {
+func Wrap(ctx context.Context, selfExe string, spec procgroup.Spec, policy Policy) (procgroup.Spec, error) {
 	st := Detect(selfExe)
 	if !st.Available {
 		return procgroup.Spec{}, errors.New(st.Detail)
@@ -38,6 +48,7 @@ func Wrap(selfExe string, spec procgroup.Spec, policy Policy) (procgroup.Spec, e
 	if err != nil {
 		return procgroup.Spec{}, err
 	}
+	policy.OwnMounts = prepareMounts(ctx, selfExe, policy)
 	encoded, err := json.Marshal(policy)
 	if err != nil {
 		return procgroup.Spec{}, fmt.Errorf("marshal landlock policy: %w", err)
@@ -48,18 +59,26 @@ func Wrap(selfExe string, spec procgroup.Spec, policy Policy) (procgroup.Spec, e
 	args = append(args, spec.Args...)
 
 	return procgroup.Spec{
-		Path:     selfExe,
-		Args:     args,
-		Dir:      spec.Dir,
-		Env:      env,
-		Stdin:    spec.Stdin,
-		KeepEnds: spec.KeepEnds,
+		Path:      selfExe,
+		Args:      args,
+		Dir:       spec.Dir,
+		Env:       env,
+		Stdin:     spec.Stdin,
+		KeepEnds:  spec.KeepEnds,
+		OwnMounts: policy.OwnMounts,
 	}, nil
 }
 
 // RunHelper applies Landlock restrictions in the intermediate "kode __sandbox" process
 // and replaces itself with the target binary via syscall.Exec.
 func RunHelper(args []string) (int, error) {
+	runtime.LockOSThread() // mounts and capabilities are those of a thread
+	if len(args) == 1 && args[0] == probeMounts {
+		if err := tryMounts(); err != nil {
+			return 1, err
+		}
+		return 0, nil
+	}
 	// Expected args after "__sandbox": <policy-json> "--" <target> [targetArgs...]
 	if len(args) < 3 || args[1] != "--" {
 		return 2, errors.New("usage: kode __sandbox <policy-json> -- <command> [args...]")
@@ -139,17 +158,22 @@ func applyLandlock(policy Policy) error {
 	if err != nil {
 		return err
 	}
+	whole := policy.OwnMounts && guardByMounts(policy, roots, canonDenies) == nil
 	rwDirs, err := canonicalPaths(append([]string{policy.ProjectTmpDir}, policy.ExtraWritePaths...))
 	if err != nil {
 		return err
 	}
 	var rwFiles []string
 	for _, root := range roots {
-		dirs, files := landlockWritablePaths(root, canonDenies)
+		dirs, files := []string{root}, []string(nil)
+		if !whole {
+			dirs, files = landlockWritablePaths(root, canonDenies)
+		}
 		rwDirs, rwFiles = append(rwDirs, dirs...), append(rwFiles, files...)
 	}
 	if len(rwDirs) > 0 {
-		rules = append(rules, landlock.RWDirs(rwDirs...).IgnoreIfMissing())
+		// Without "refer" nothing can be moved from one directory to another.
+		rules = append(rules, landlock.RWDirs(rwDirs...).WithRefer().IgnoreIfMissing())
 	}
 	rwFiles = append(rwFiles, "/dev/null")
 	rules = append(rules, landlock.RWFiles(rwFiles...).IgnoreIfMissing())

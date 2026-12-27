@@ -459,7 +459,7 @@ func defaultCommandRunner(selfExe string, status sandbox.Status) CommandRunner {
 	return func(ctx context.Context, spec procgroup.Spec, policy *sandbox.Policy) (procgroup.Result, error) {
 		runSpec := spec
 		if policy != nil && status.Available {
-			wrapped, err := sandbox.Wrap(selfExe, spec, *policy)
+			wrapped, err := sandbox.Wrap(ctx, selfExe, spec, *policy)
 			if err != nil {
 				return procgroup.Result{}, err
 			}

@@ -546,6 +546,11 @@ func TestDoctorShowsSandboxCoverage(t *testing.T) {
 			want:   []string{"[ok] sandbox: seatbelt: deny-default; network off unless a command needs it"},
 		},
 		{
+			name:   "available with a gap",
+			status: sandbox.Status{Available: true, Backend: "landlock", Coverage: "landlock ABI 7", Gap: func(context.Context) string { return "no new files in the root" }},
+			want:   []string{"[ok] sandbox: landlock ABI 7", "[warn] sandbox: no new files in the root"},
+		},
+		{
 			name:   "partial kernel support is named and not used",
 			status: sandbox.Status{Backend: "landlock", Detail: "Landlock ABI 3 cannot isolate network", Coverage: "landlock ABI 3: filesystem only, network NOT isolated"},
 			want:   []string{"[warn] sandbox: unavailable (Landlock ABI 3 cannot isolate network)", "landlock ABI 3: filesystem only, network NOT isolated", "every shell command will ask"},

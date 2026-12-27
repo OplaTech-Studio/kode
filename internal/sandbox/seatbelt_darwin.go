@@ -3,6 +3,7 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"os"
 
@@ -31,7 +32,7 @@ func Detect(_ string) Status {
 }
 
 // Wrap wraps spec using macOS Seatbelt (/usr/bin/sandbox-exec).
-func Wrap(_ string, spec procgroup.Spec, policy Policy) (procgroup.Spec, error) {
+func Wrap(_ context.Context, _ string, spec procgroup.Spec, policy Policy) (procgroup.Spec, error) {
 	st := Detect("")
 	if !st.Available {
 		return procgroup.Spec{}, errors.New(st.Detail)
