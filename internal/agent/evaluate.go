@@ -278,7 +278,7 @@ func safeRedirs(st *syntax.Stmt) bool {
 	return true
 }
 
-func (e *evaluation) judgeStmt(st *syntax.Stmt) leafVerdict {
+func (e *evaluation) judgeStmt(st *syntax.Stmt) (v leafVerdict) {
 	if st.Background || st.Negated || st.Coprocess || !safeRedirs(st) {
 		return unsafeVerdict("redirection or background operator requires approval")
 	}
@@ -287,7 +287,7 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) leafVerdict {
 		if c.Stmt == nil || c.PosixFormat {
 			return unsafeVerdict(compoundBlockReason)
 		}
-		v := e.judgeStmt(c.Stmt)
+		v = e.judgeStmt(c.Stmt)
 		v.direct = nil
 		return v
 	case *syntax.CallExpr:
@@ -295,10 +295,14 @@ func (e *evaluation) judgeStmt(st *syntax.Stmt) leafVerdict {
 			return unsafeVerdict("inline environment assignment requires approval")
 		}
 		argv, ok := extractSafeArgv(c.Args)
-		if !ok || len(argv) == 0 {
-			return unsafeVerdict("parameter/command substitution or non-safe literal requires approval")
+		if !ok {
+			argv, ok = e.readsMatches(c.Args)
+			defer func() { v.direct = nil }() // the shell has to list the files
 		}
-		v := e.judge(argv)
+		if !ok || len(argv) == 0 {
+			return unsafeVerdict("the shell first replaces a part of it, such as $x, $(...) or *.go")
+		}
+		v = e.judge(argv)
 		if len(st.Redirs) > 0 {
 			v.direct = nil // direct exec would silently drop the redirection
 		}
@@ -359,17 +363,13 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 	if cmd == "cd" && e.cdOK(inner) {
 		return leafVerdict{allow: true, usedPaths: true}
 	}
-	// Toolchain probes models run before verifying; they only print.
-	if cmd == "which" && len(inner) >= 2 {
-		return leafVerdict{allow: true, direct: direct}
-	}
-	if cmd == "go" && len(inner) >= 2 && (inner[1] == "version" || inner[1] == "env") {
-		return leafVerdict{allow: true, direct: direct}
-	}
 	if matchesAllowRule(inner, e.allow) {
 		return leafVerdict{allow: true, direct: direct, mutates: mutatesPaths(cmd, inner)}
 	}
 	if n, ok := e.readOnlyOK(cmd, inner); ok {
+		if shellOwn[cmd] {
+			direct = nil
+		}
 		return leafVerdict{allow: true, direct: direct, usedPaths: n > 0}
 	}
 	if e.mode == ModeAcceptEdits || e.mode == ModeAuto {

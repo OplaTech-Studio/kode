@@ -20,9 +20,9 @@ func TestAutoModeHidesWhatACommandMayRead(t *testing.T) {
 	unseen := []string{
 		"python3 - <<'EOF'\nprint(1)\nEOF", "./build.sh", "make", "sh ./x.sh", "$TOOL x",
 		`for f in *.txt; do cat "$f"; done`, `cat < "$f"`, "sed -n '1,3l' a.txt", `awk '{getline x < $1}' a.txt`,
-		"git ls-files | xargs wc -l", "find . -name '*.txt' -exec wc -l {} +", "python3 --version; echo hi",
+		"git ls-files | xargs wc -l", "find . -name '*.txt' -exec wc -l {} +", "python3 -V; echo hi",
 	}
-	seen := []string{"cat a.txt", "ls", "go test ./...", "command -v bash; echo hi", "command -V python3", "command -pv bash", "command -p -v bash"}
+	seen := []string{"cat a.txt", "ls", "python3 --version; echo hi", "grep -rn x .", "go test ./...", "command -v bash; echo hi", "command -V python3", "command -pv bash", "command -p -v bash"}
 
 	auto := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", DenyPaths: denyPathsConfig}, true)
 	deniedFiles(t, auto.worktree)

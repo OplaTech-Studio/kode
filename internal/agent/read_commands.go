@@ -1,0 +1,292 @@
+package agent
+
+import (
+	"regexp"
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// allTexts is a cmdSpec.texts for a command that takes every operand for text.
+const allTexts = -1
+
+var (
+	grepShort = "acEFGHhIiLlnoPqrsvwxy" + "e:m:A:B:C:#"
+	grepLong  = []string{
+		"extended-regexp", "fixed-strings", "basic-regexp", "perl-regexp", "regexp:", "ignore-case", "no-ignore-case",
+		"invert-match", "word-regexp", "line-regexp", "count", "color::", "files-with-matches", "files-without-match",
+		"max-count:", "only-matching", "quiet", "silent", "no-messages", "with-filename", "no-filename", "line-number",
+		"after-context:", "before-context:", "context:", "text", "binary-files:", "recursive", "include:", "exclude:", "exclude-dir:",
+	}
+)
+
+// readOnlyCmds run without asking in every mode when every operand is a
+// readable path inside the worktree. An option is left out when it writes a file,
+// starts a program, takes the names of files from a file, or follows links.
+var readOnlyCmds = map[string]cmdSpec{
+	"ls": {opts: opts("@ABCFGHILOPRSTUWabcdefghiklmnopqrstuvwxy1%,",
+		"all", "almost-all", "color::", "human-readable", "classify", "directory", "recursive", "reverse", "size")},
+	"cat": {opts: opts("benstuvAETl",
+		"number", "number-nonblank", "show-all", "show-ends", "show-tabs", "squeeze-blank", "show-nonprinting")},
+	"head":   {opts: opts("n:c:qv#", "lines:", "bytes:", "quiet", "silent", "verbose")},
+	"tail":   {opts: opts("n:c:b:fFqrv#", "lines:", "bytes:", "follow::", "quiet", "silent", "verbose")},
+	"wc":     {opts: opts("clmwL", "bytes", "chars", "lines", "words", "max-line-length")},
+	"pwd":    {opts: opts("LP"), noOperands: true},
+	"whoami": {noOperands: true},
+	"id":     {opts: opts("Ggnru"), noOperands: true},
+	"true":   {noOperands: true},
+	"false":  {noOperands: true},
+	"uname": {opts: opts("amnoprsv", "all", "kernel-name", "nodename", "kernel-release", "kernel-version",
+		"machine", "processor", "hardware-platform", "operating-system"), noOperands: true},
+	"date": {opts: opts("uR", "utc", "universal", "rfc-email"), noOperands: true},
+
+	"grep":  {opts: opts(grepShort, grepLong...), texts: 1, textIn: patternOpts},
+	"egrep": {opts: opts(grepShort, grepLong...), texts: 1, textIn: patternOpts},
+	"fgrep": {opts: opts(grepShort, grepLong...), texts: 1, textIn: patternOpts},
+	"rg": {opts: opts("acFHhIilNnoPpqSsUuVvwx.0"+"e:m:A:B:C:g:t:T:d:j:M:r:",
+		"regexp:", "ignore-case", "smart-case", "case-sensitive", "fixed-strings", "word-regexp", "line-regexp",
+		"invert-match", "count", "count-matches", "files-with-matches", "files-without-match", "only-matching",
+		"line-number", "no-line-number", "with-filename", "no-filename", "heading", "no-heading", "column",
+		"after-context:", "before-context:", "context:", "max-count:", "max-depth:", "max-columns:", "glob:", "iglob:",
+		"type:", "type-not:", "files", "hidden", "no-ignore", "no-ignore-vcs", "multiline", "multiline-dotall", "pcre2", "replace:",
+		"sort:", "sortr:", "stats", "trim", "json", "color:", "quiet", "no-messages", "text", "unrestricted"),
+		texts: 1, textIn: patternOpts},
+
+	"sort": {opts: withDanger(opts("bdfghiMnRrsuVcz"+"k:t:", "reverse", "numeric-sort", "unique", "key:", "field-separator:", "version-sort",
+		"human-numeric-sort", "ignore-case", "stable", "check::"), "output", "compress-program", "files0-from", "temporary-directory", "random-source")},
+	// A second operand of uniq is where it writes to.
+	"uniq": {opts: opts("cdDiu"+"f:s:w:", "count", "repeated", "unique", "ignore-case"), maxOps: 1},
+	"cut": {opts: opts("nsz"+"b:c:d:f:", "bytes:", "characters:", "fields:", "delimiter:", "only-delimited",
+		"complement", "output-delimiter:")},
+	"tr": {opts: opts("cCdstu", "delete", "squeeze-repeats", "complement"), texts: allTexts},
+	"nl": {opts: opts("p" + "b:d:f:h:i:l:n:s:v:w:")},
+	"jq": {opts: opts("cenrjsSCMa", "compact-output", "raw-output", "null-input", "slurp", "sort-keys", "exit-status",
+		"join-output", "raw-input", "tab"), texts: 1},
+	"diff": {opts: opts("abBdeEiNpqstTuwy"+"C:U:W:", "brief", "unified::", "context::", "ignore-all-space", "ignore-space-change",
+		"ignore-blank-lines", "ignore-case", "side-by-side", "color::", "text", "report-identical-files", "width:")},
+	"cmp": {opts: opts("bls", "print-bytes", "verbose", "quiet", "silent")},
+	"du": {opts: opts("achHkmsx0"+"d:", "all", "total", "human-readable", "summarize", "max-depth:", "apparent-size", "bytes",
+		"one-file-system")},
+	"stat":     {opts: opts("nrsqxt"+"f:c:", "format:", "printf:", "terse")},
+	"file":     {opts: opts("bhIikn0", "brief", "mime", "mime-type", "mime-encoding")},
+	"realpath": {opts: opts("eqmsz", "canonicalize-existing", "canonicalize-missing", "quiet"), minOps: 1},
+	"readlink": {opts: opts("efmnqsz", "canonicalize", "canonicalize-existing", "canonicalize-missing"), minOps: 1},
+	"tree":     {opts: opts("adfghipqstrACDFSuv"+"L:I:P:", "dirsfirst", "noreport", "gitignore", "prune", "sort:")},
+	"basename": {opts: opts("az"+"s:", "multiple", "suffix:"), texts: allTexts},
+	"dirname":  {opts: opts("z"), texts: allTexts},
+	"test":     {opts: opts("defhLnrswxz")},
+	"[":        {opts: opts("defhLnrswxz")},
+}
+
+// withDanger is s with the options that no abbreviation may reach.
+func withDanger(s optSpec, long ...string) optSpec {
+	s.danger = long
+	return s
+}
+
+// versionCmds are tools that are often asked for their version, which is all
+// they do then.
+var versionCmds = map[string]bool{
+	"node": true, "npm": true, "yarn": true, "pnpm": true, "bun": true, "deno": true, "python": true, "python3": true,
+	"pip": true, "pip3": true, "uv": true, "ruby": true, "java": true, "javac": true, "cargo": true, "rustc": true,
+	"gcc": true, "clang": true, "cmake": true, "make": true,
+	"tsc": true, "rg": true, "jq": true, "php": true, "perl": true, "swift": true, "dotnet": true,
+}
+
+// shellOwn are commands that zsh runs itself, and in a way of its own: its echo
+// reads "\n" and /bin/echo does not.
+var shellOwn = map[string]bool{"echo": true, "printf": true, "test": true, "[": true}
+
+// readsMatches returns args as text when some of them are patterns for the names
+// of files, such as *.go, and the command only reads whatever they match.
+func (e *evaluation) readsMatches(args []*syntax.Word) ([]string, bool) {
+	argv := make([]string, len(args))
+	patterns := false
+	for i, w := range args {
+		text, ok := safeArgvWord(w)
+		if !ok {
+			text = w.Lit()
+			if i == 0 || !namesFiles.MatchString(text) || !e.allMatchesReadable(text) {
+				return nil, false
+			}
+			patterns = true
+		}
+		argv[i] = text
+	}
+	if !patterns || argv[0] == "uniq" { // a second file is where uniq writes to
+		return nil, false
+	}
+	_, ok := e.readOnlyOK(normCmd(argv[0]), argv)
+	return argv, ok
+}
+
+// namesFiles matches a relative pattern of plain wildcards.
+var namesFiles = regexp.MustCompile(`^(?:[A-Za-z0-9_.][A-Za-z0-9_./-]*)?[*?](?:[A-Za-z0-9_./?-]|\*[A-Za-z0-9_./-])*\*?$`)
+
+// allMatchesReadable reports whether every file that pattern matches is readable
+// and none has a name that a command would take for an option.
+func (e *evaluation) allMatchesReadable(pattern string) bool {
+	if e.paths == nil || e.paths.lost || strings.Contains(pattern, "**") {
+		return false
+	}
+	names, ok := e.paths.list(pattern)
+	return ok && !slices.ContainsFunc(names, func(n string) bool { return strings.HasPrefix(n, "-") }) && e.paths.allReadable(names)
+}
+
+// readOnlyOK reports whether argv is a built-in read-only command whose
+// operands all stay readable, and how many words it path-checked.
+func (e *evaluation) readOnlyOK(cmd string, argv []string) (int, bool) {
+	args := argv[1:]
+	switch cmd {
+	case "git":
+		return e.gitReadOnlyOK(args)
+	case "go":
+		return e.goReadOnlyOK(args)
+	case "find":
+		return e.findReadOnlyOK(args)
+	case "sed":
+		return e.sedReadOnlyOK(args)
+	case "echo", "which":
+		return 0, true
+	case "printf": // -v sets a variable
+		return 0, len(args) > 0 && !strings.HasPrefix(args[0], "-")
+	case "[":
+		if len(args) == 0 || args[len(args)-1] != "]" {
+			return 0, false
+		}
+		args = args[:len(args)-1]
+	case "date":
+		if n := len(args); n > 0 && strings.HasPrefix(args[n-1], "+") {
+			args = args[:n-1] // how to write it
+		}
+	}
+	if versionCmds[cmd] && len(args) == 1 && args[0] == "--version" {
+		return 0, true
+	}
+	spec, ok := readOnlyCmds[cmd]
+	if !ok {
+		return 0, false
+	}
+	return e.specOK(spec, args)
+}
+
+// specOK reports whether args are options that spec knows and operands that are
+// text or readable, and how many words it path-checked.
+func (e *evaluation) specOK(spec cmdSpec, args []string) (int, bool) {
+	operands, paths, ok := spec.opts.parse(args)
+	switch {
+	case !ok, spec.noOperands && len(operands) > 0, len(operands) < spec.minOps, spec.maxOps > 0 && len(operands) > spec.maxOps:
+		return 0, false
+	case spec.texts == allTexts:
+		return 0, true
+	case spec.texts > 0 && !givesOption(args, spec.textIn):
+		operands = operands[min(spec.texts, len(operands)):]
+	}
+	words := append(operands, paths...)
+	return len(words), e.paths.allReadable(words)
+}
+
+// givesOption reports whether args may hold one of options, its value attached
+// or not. A short one may stand at the end of others, as in "-rne x".
+func givesOption(args []string, options string) bool {
+	return slices.ContainsFunc(args, func(a string) bool {
+		if len(a) < 2 || a[0] != '-' {
+			return false
+		}
+		return slices.ContainsFunc(strings.Fields(options), func(o string) bool {
+			if strings.HasPrefix(o, "--") {
+				name, _, _ := strings.Cut(a, "=")
+				return len(name) > 2 && strings.HasPrefix(o, name)
+			}
+			return a[1] != '-' && strings.Contains(a, o[1:])
+		})
+	})
+}
+
+// findTests are what find may look at: nothing here writes, starts a program,
+// follows a link or reads the names of files from one.
+var findTests = map[string]bool{
+	"-name": true, "-iname": true, "-path": true, "-ipath": true, "-wholename": true, "-iwholename": true, "-regex": true, "-iregex": true,
+	"-type": true, "-size": true, "-empty": true, "-mtime": true, "-mmin": true, "-ctime": true, "-cmin": true, "-atime": true, "-amin": true,
+	"-maxdepth": true, "-mindepth": true, "-depth": true, "-prune": true, "-perm": true, "-user": true, "-group": true,
+	"-not": true, "-o": true, "-or": true, "-a": true, "-and": true, "-print": true, "-print0": true, "-true": true, "-false": true, "-E": true,
+}
+
+func (e *evaluation) findReadOnlyOK(args []string) (int, bool) {
+	starts := slices.IndexFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") || a == "!" || a == "(" })
+	if starts < 0 {
+		starts = len(args)
+	}
+	for _, a := range args[starts:] {
+		if strings.HasPrefix(a, "-") && !findTests[a] && !isDigits(strings.TrimRight(a[1:], "ckMGbw")) {
+			return 0, false
+		}
+	}
+	return starts, e.paths.allReadable(args[:starts])
+}
+
+// sedShows matches sed commands that print, delete or stop, each with addresses
+// that every sed ends at the same slash.
+var sedShows = regexp.MustCompile(`^(?:\s*(?:` + sedPlace + `(?:,(?:\+\d+|` + sedPlace + `))?\s*)?[pdq=]\s*(?:;|$))+$`)
+
+const sedPlace = `(?:\d+|\$|/(?:[^/\\\[\n]|\\[^\n]|\[[^\]/\\\n]+\])*/)`
+
+// sedReadOnlyOK reports whether sed only prints the files of args, edited or not.
+// Options stand before the script here: GNU and BSD sed read later ones
+// differently.
+func (e *evaluation) sedReadOnlyOK(args []string) (int, bool) {
+	var scripts []string
+	i := 0
+	for ; i < len(args) && strings.HasPrefix(args[i], "-"); i++ {
+		switch a := args[i]; {
+		case a == "-e" && i+1 < len(args):
+			i++
+			scripts = append(scripts, args[i])
+		case strings.Trim(a, "nEr") != "-":
+			return 0, false
+		}
+	}
+	files := args[i:]
+	if len(scripts) == 0 {
+		if len(files) == 0 {
+			return 0, false
+		}
+		scripts, files = files[:1], files[1:]
+	}
+	for _, s := range scripts {
+		if !isSafeSedScript(s) && !sedShows.MatchString(s) {
+			return 0, false
+		}
+	}
+	return len(files), e.paths.allReadable(files)
+}
+
+var (
+	goListSpec = cmdSpec{opts: opts("", "m", "json::", "e", "deps", "test", "f:")}
+	goDocOpts  = opts("", "all", "short", "src", "u", "c", "cmd")
+)
+
+// goReadOnlyOK accepts what only tells about packages. Go takes its options with
+// one dash or two.
+func (e *evaluation) goReadOnlyOK(args []string) (int, bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	long := slices.Clone(args[1:])
+	for i, a := range long {
+		if len(a) > 2 && a[0] == '-' && a[1] != '-' || len(a) == 2 && a[0] == '-' {
+			long[i] = "-" + a
+		}
+	}
+	switch args[0] {
+	case "version", "env": // but "go env -w", see goRisk
+		return 0, true
+	case "list":
+		return e.specOK(goListSpec, long)
+	case "doc":
+		_, _, ok := goDocOpts.parse(long)
+		return 0, ok
+	}
+	return 0, false
+}

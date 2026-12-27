@@ -246,7 +246,7 @@ func TestPrintOutputFormatStreamJSONGoldenSequence(t *testing.T) {
 				`data: {"choices":[{"delta":{"tool_calls":[` +
 					`{"index":0,"id":"call_r1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}},` +
 					`{"index":1,"id":"call_r2","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"other.txt\"}"}},` +
-					`{"index":2,"id":"call_b1","type":"function","function":{"name":"bash","arguments":"{\n  \"command\": \"echo denied\"\n}"}}` +
+					`{"index":2,"id":"call_b1","type":"function","function":{"name":"bash","arguments":"{\n  \"command\": \"make denied\"\n}"}}` +
 					`]}}]}`,
 				`data: {"choices":[],"usage":{"prompt_tokens":80,"completion_tokens":20}}`,
 				`data: [DONE]`,
@@ -316,8 +316,8 @@ func TestPrintOutputFormatStreamJSONGoldenSequence(t *testing.T) {
 			if ev.ID == "call_r1" && ev.Input["path"] != "note.txt" {
 				t.Errorf("call_r1 input = %+v, want path=note.txt", ev.Input)
 			}
-			if ev.ID == "call_b1" && ev.Input["command"] != "echo denied" {
-				t.Errorf("call_b1 input = %+v, want command='echo denied'", ev.Input)
+			if ev.ID == "call_b1" && ev.Input["command"] != "make denied" {
+				t.Errorf("call_b1 input = %+v, want command='make denied'", ev.Input)
 			}
 		case "tool_result":
 			resIDs = append(resIDs, ev.ID)

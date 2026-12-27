@@ -988,7 +988,7 @@ func modeView(mode agent.Mode, sandbox bool) modeInfo {
 	case agent.ModePlan:
 		return modeInfo{"plan", "plan: no file edits, commands ask (shift+tab to cycle)", ui.TonePlan}
 	default:
-		return modeInfo{"default", "default: ask before file edits and commands (shift+tab to cycle)", ui.ToneNormal}
+		return modeInfo{"default", "default: file edits and commands ask, reading does not (shift+tab to cycle)", ui.ToneNormal}
 	}
 }
 

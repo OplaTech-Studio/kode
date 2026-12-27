@@ -60,6 +60,16 @@ var gitReadOnlySubs = map[string]cmdSpec{
 		"deduplicate", "abbrev::", "eol")},
 	"branch": {opts: gitOpts("arv", "all", "remotes", "verbose", "show-current", "list", "no-color", "color::",
 		"contains::", "merged::", "no-merged::"), noOperands: true},
+	"remote": {opts: gitOpts("v", "verbose"), noOperands: true},
+	"tag":    {opts: gitOpts("n::", "list", "sort:", "contains::", "merged::", "no-merged::", "column::", "no-column"), noOperands: true},
+	"blame": {opts: gitOpts("bceflMnpstw"+"L:C::", "porcelain", "line-porcelain", "show-email", "show-name", "show-number",
+		"date:", "abbrev::", "root")},
+	"describe": {opts: gitOpts("", "all", "tags", "always", "long", "dirty::", "broken::", "abbrev::", "exact-match", "first-parent", "match:")},
+	"ls-tree":  {opts: gitOpts("drtlz", "name-only", "name-status", "long", "full-name", "full-tree", "abbrev::")},
+	"grep": {opts: gitOpts("acEFGhHiIlLnopPqvwW"+"e:m:A:B:C:#", "cached", "untracked", "no-color", "color::", "count", "line-number", "column",
+		"ignore-case", "word-regexp", "invert-match", "extended-regexp", "fixed-strings", "perl-regexp", "files-with-matches",
+		"name-only", "files-without-match", "only-matching", "show-function", "function-context", "heading", "break", "and", "or", "not",
+		"max-count:", "max-depth:", "context:", "after-context:", "before-context:", "all-match", "quiet"), texts: 1, textIn: "-e"},
 }
 
 // gitSafeGlobal are the options before the subcommand that an allow rule for
@@ -106,12 +116,7 @@ func (e *evaluation) gitReadOnlyOK(args []string) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	operands, paths, ok := spec.opts.parse(args[i+1:])
-	if !ok || (spec.noOperands && len(operands) > 0) {
-		return 0, false
-	}
-	words := append(operands, paths...)
-	return len(words), e.paths.allReadable(words)
+	return e.specOK(spec, args[i+1:])
 }
 
 // gitDangerShort maps subcommands to short options that run a program or read

@@ -9,27 +9,14 @@ import (
 // cmdSpec is one auto-approvable command: the options it may use and how its
 // operands are checked. Unknown options make the command ask.
 type cmdSpec struct {
-	opts       optSpec
-	noOperands bool
-	minOps     int
-	noRoot     bool // an operand may not be the worktree root itself
-}
-
-// readOnlyCmds run without asking in every mode when every operand is a
-// readable path inside the worktree.
-var readOnlyCmds = map[string]cmdSpec{
-	"ls": {opts: opts("@ABCFGHILOPRSTUWabcdefghiklmnopqrstuvwxy1%,",
-		"all", "almost-all", "color::", "human-readable", "classify", "directory", "recursive", "reverse", "size")},
-	"cat": {opts: opts("benstuvAETl",
-		"number", "number-nonblank", "show-all", "show-ends", "show-tabs", "squeeze-blank", "show-nonprinting")},
-	"head":   {opts: opts("n:c:qv#", "lines:", "bytes:", "quiet", "silent", "verbose")},
-	"tail":   {opts: opts("n:c:b:fFqrv#", "lines:", "bytes:", "follow::", "quiet", "silent", "verbose")},
-	"wc":     {opts: opts("clmwL", "bytes", "chars", "lines", "words", "max-line-length")},
-	"pwd":    {opts: opts("LP"), noOperands: true},
-	"whoami": {noOperands: true},
-	"uname": {opts: opts("amnoprsv", "all", "kernel-name", "nodename", "kernel-release", "kernel-version",
-		"machine", "processor", "hardware-platform", "operating-system"), noOperands: true},
-	"date": {opts: opts("uR", "utc", "universal", "rfc-email"), noOperands: true},
+	opts           optSpec
+	noOperands     bool
+	minOps, maxOps int  // maxOps 0 is any number
+	noRoot         bool // an operand may not be the worktree root itself
+	// texts is how many operands at the start are text and no path, as the pattern
+	// of grep is; none of them when one of the options textIn gives that text.
+	texts  int
+	textIn string
 }
 
 // editCmds run without asking in acceptEdits mode when every operand is a
@@ -390,24 +377,6 @@ func goRisk(args []string) string {
 		}
 	}
 	return ""
-}
-
-// readOnlyOK reports whether argv is a built-in read-only command whose
-// operands all stay readable, and how many words it path-checked.
-func (e *evaluation) readOnlyOK(cmd string, argv []string) (int, bool) {
-	if cmd == "git" {
-		return e.gitReadOnlyOK(argv[1:])
-	}
-	spec, ok := readOnlyCmds[cmd]
-	if !ok {
-		return 0, false
-	}
-	operands, paths, ok := spec.opts.parse(argv[1:])
-	if !ok || (spec.noOperands && len(operands) > 0) {
-		return 0, false
-	}
-	words := append(operands, paths...)
-	return len(words), e.paths.allReadable(words)
 }
 
 // editOK reports whether argv is an acceptEdits filesystem command whose

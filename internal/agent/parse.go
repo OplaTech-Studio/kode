@@ -85,11 +85,10 @@ func flattenStmt(st *syntax.Stmt, out *[]*syntax.Stmt) bool {
 }
 
 // extractSafeArgv returns the words of a command only when each one means the
-// same to the parser and to zsh: single-quoted text, or unquoted and
-// double-quoted text made of [A-Za-z0-9_@%+=:,./-], plus git revision suffixes
-// ("HEAD~1", "main^2") in unquoted text. Quoted text may not hold "$(", "${",
-// a backtick or a line break, so what the user approves reads the same with or
-// without the quotes.
+// same to the parser and to zsh: quoted text without an expansion, or unquoted
+// text made of [A-Za-z0-9_@%+=:,./-], plus git revision suffixes ("HEAD~1",
+// "main^2"). Quoted text may not hold "$(", "${", a backtick or a line break, so
+// what the user approves reads the same with or without the quotes.
 func extractSafeArgv(words []*syntax.Word) ([]string, bool) {
 	argv := make([]string, 0, len(words))
 	for _, w := range words {
@@ -109,6 +108,9 @@ func safeArgvWord(w *syntax.Word) (string, bool) {
 	if len(w.Parts) == 0 {
 		return "", false
 	}
+	if sign, ok := signWords[w.Lit()]; ok {
+		return sign, true
+	}
 	var sb strings.Builder
 	for _, part := range w.Parts {
 		if !writeSafePart(&sb, part) {
@@ -118,6 +120,9 @@ func safeArgvWord(w *syntax.Word) (string, bool) {
 	token := sb.String()
 	return token, !startsWithExpansion(token)
 }
+
+// signWords are unquoted words that find and test take, and what they get.
+var signWords = map[string]string{"!": "!", "[": "[", "]": "]", `\(`: "(", `\)`: ")"}
 
 // writeSafePart writes what part reads in the command onto sb, or reports
 // false when the parser and zsh may read part differently.
@@ -149,20 +154,39 @@ func isSafeUnquoted(s string) bool {
 	return ok && isSafeLiteralASCII(base) && !startsWithExpansion(s)
 }
 
-// writeSafeDblQuoted writes the text of a double-quoted part, whose parts must
-// all be safe literals, onto sb.
+// writeSafeDblQuoted writes the text of a double-quoted part, which must hold no
+// expansion, onto sb.
 func writeSafeDblQuoted(sb *strings.Builder, p *syntax.DblQuoted) bool {
-	if p.Dollar {
-		return false
-	}
-	for _, inner := range p.Parts {
+	source := ""
+	for _, inner := range p.Parts { // a "$" is a part of its own
 		lit, ok := inner.(*syntax.Lit)
-		if !ok || !isSafeLiteralASCII(lit.Value) {
+		if !ok {
 			return false
 		}
-		sb.WriteString(lit.Value)
+		source += lit.Value
 	}
-	return true
+	text, ok := dblQuotedText(source)
+	sb.WriteString(text)
+	return ok && !p.Dollar && isSafeQuotedText(text)
+}
+
+// dblQuotedText is what s, the source between double quotes, stands for. A "$"
+// must end the text or a part of a pattern, as in "foo$" and "(a$|b$)", where it
+// is no variable in any shell.
+func dblQuotedText(s string) (string, bool) {
+	var text strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch next := s[min(i+1, len(s)-1)]; {
+		case s[i] == '$' && i+1 < len(s) && next != '|' && next != ')':
+			return "", false
+		case s[i] == '\\' && i+1 == len(s):
+			return "", false
+		case s[i] == '\\' && strings.IndexByte("$`\"\\\n", next) >= 0:
+			i++
+		}
+		text.WriteByte(s[i])
+	}
+	return text.String(), true
 }
 
 // splitRevisionSuffix separates git revision suffixes such as "~1", "^" or
