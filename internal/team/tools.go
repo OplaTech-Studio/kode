@@ -408,6 +408,9 @@ func (c *Crew) complete(ctx context.Context, by string, a completeArgs) (string,
 	return fmt.Sprintf("task %d is completed", a.ID), nil
 }
 
+// pausedNote goes with what the lead gives to a team that waits.
+const pausedNote = "But the team is paused, so nobody works before the user lets it go on with /swarm resume. Tell them that and end your turn; do not wait for the members."
+
 func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 	var started, readers []string
 	for _, m := range a.Members {
@@ -430,7 +433,11 @@ func (c *Crew) spawnAll(ctx context.Context, a spawnArgs) (string, error) {
 	if len(readers) > 0 {
 		note = " Without owns these can change no file: " + strings.Join(readers, ", ") + ". If one has to, end it by its name and start it again with owns."
 	}
-	return "started " + strings.Join(started, ", ") + "." + note + " They take ready tasks from the board now; end your turn when you have nothing else to do, and their mail wakes you.", nil
+	how := " They take ready tasks from the board now; end your turn when you have nothing else to do, and their mail wakes you."
+	if c.Paused() {
+		how = " " + pausedNote
+	}
+	return "started " + strings.Join(started, ", ") + "." + note + how, nil
 }
 
 func startedNote(started []string) error {
@@ -453,7 +460,11 @@ func (c *Crew) createAll(ctx context.Context, a createArgs) (string, error) {
 		ids = append(ids, fmt.Sprint(id))
 	}
 	c.boardChanged()
-	return "created tasks " + strings.Join(ids, ", "), nil
+	made := "created tasks " + strings.Join(ids, ", ")
+	if c.Paused() {
+		made += ". " + pausedNote
+	}
+	return made, nil
 }
 
 // unfinished says why the lead can hardly mean to end the team, or returns "".

@@ -324,14 +324,15 @@ func (c *Crew) serve(ctx context.Context, s *seat) {
 		detail = strings.TrimSpace(detail + " · " + err.Error())
 	}
 	at := c.taskAt(done, s.name)
-	c.keep(c.store.EndMember(done, c.run.ID, s.name, state, detail))
+	c.insist(func() error { return c.store.EndMember(done, c.run.ID, s.name, state, detail) })
 	kind := MsgIdle
 	if state == MemberFailed {
 		kind = MsgTask
 	}
 	letter := !errors.Is(why, errStopped) || !c.Ended() // whoever ends the team knows
 	if letter {
-		c.toLead(done, s.name, kind, fmt.Sprintf("%s has ended%s: %s. %s", s.name, at, detail, next))
+		text := fmt.Sprintf("%s has ended%s: %s. %s", s.name, at, detail, next)
+		c.insist(func() error { return c.write(done, s.name, kind, text) })
 	}
 	c.mu.Lock()
 	delete(c.members, s.name)
@@ -392,6 +393,23 @@ func (c *Crew) taskAt(ctx context.Context, name string) string {
 func (c *Crew) keep(err error) {
 	if err != nil && c.ctx.Err() == nil {
 		c.host.Say("team: " + err.Error())
+	}
+}
+
+// insist writes the end of a member, for which the team would wait for ever if it
+// were lost, and tries again for some minutes: a disk is full only for a while.
+func (c *Crew) insist(write func() error) {
+	for wait := 200 * time.Millisecond; ; wait *= 2 {
+		err := write()
+		if err == nil || wait > 2*time.Minute {
+			c.keep(err)
+			return
+		}
+		select {
+		case <-time.After(wait):
+		case <-c.ctx.Done():
+			return
+		}
 	}
 }
 
@@ -695,7 +713,11 @@ func (c *Crew) remind(s *seat, task int) bool {
 
 // toLead writes to the lead in the name of a member.
 func (c *Crew) toLead(ctx context.Context, from string, kind MessageKind, text string) {
-	c.keep(c.store.Send(ctx, c.run, Message{From: from, To: Lead, Kind: kind, Body: textutil.Cut(text, maxMessageBytes-100, cutMark), Key: rand.Text()}))
+	c.keep(c.write(ctx, from, kind, text))
+}
+
+func (c *Crew) write(ctx context.Context, from string, kind MessageKind, text string) error {
+	return c.store.Send(ctx, c.run, Message{From: from, To: Lead, Kind: kind, Body: textutil.Cut(text, maxMessageBytes-100, cutMark), Key: rand.Text()})
 }
 
 func (c *Crew) wakeAll() {

@@ -97,16 +97,10 @@ func (s *SubagentExecutor) OpenMember(ctx context.Context, spec MemberSpec) (*Me
 // The progress goes to the hooks of the session's sub-agents.
 func (m *Member) Run(ctx context.Context, prompt string, take func() []string) (TurnOutcome, error) {
 	progress := m.s.opts.Hooks
+	progress.OnUsage = m.spec.OnUsage
 	r := newChildReport(ToolEvent{AgentName: "main", ToolName: "team", Summary: m.spec.Name}, childStart{m.spec.Name, prompt, true}, progress)
 	hooks := r.hooks(progress)
 	hooks.TakeUserMessages = take
-	count := hooks.OnUsage
-	hooks.OnUsage = func(u llm.TokenUsage, costUSD float64) {
-		count(u, costUSD)
-		if m.spec.OnUsage != nil {
-			m.spec.OnUsage(u, costUSD)
-		}
-	}
 	if m.spec.OnStep != nil {
 		hooks.BeforeStep = func() bool { m.spec.OnStep(m); return false }
 	}

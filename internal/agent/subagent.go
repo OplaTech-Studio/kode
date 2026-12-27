@@ -623,9 +623,12 @@ func (r *childReport) hooks(progress TurnHooks) TurnHooks {
 		OnToolStart:    progress.OnToolStart,
 		OnToolDone:     progress.OnToolDone,
 		OnBudgetAction: progress.OnBudgetAction,
-		OnUsage: func(u llm.TokenUsage, _ float64) {
+		OnUsage: func(u llm.TokenUsage, costUSD float64) {
 			r.total += max(0, u.InputTokens) + max(0, u.OutputTokens)
 			r.tell(SubagentProgress, "")
+			if progress.OnUsage != nil {
+				progress.OnUsage(u, costUSD)
+			}
 		},
 		OnReply: func(text string) {
 			r.said = text

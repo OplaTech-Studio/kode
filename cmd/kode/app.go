@@ -590,6 +590,7 @@ func (a *app) newAgentLoop(approver tools.Approver, subHooks agent.TurnHooks) (*
 		lifecycle = a.Tools.LifecycleHooks()
 	}
 	_, headless := approver.(*headlessApprover)
+	subHooks.OnUsage = a.swarm().used // what the lead has them do counts for its team
 	fullExec := agent.NewExecutorWithSubagents(tools.AsAgentExecutor(a.Tools), agent.SubagentOptions{
 		Router:             a.LLMRouter,
 		ParentAuthorizer:   a.Authorizer,

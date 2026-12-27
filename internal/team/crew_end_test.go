@@ -431,3 +431,57 @@ func TestTheLeadDoesNotEndTheTeamByMistake(t *testing.T) {
 	r = early
 	do("team_shutdown", `{"all":true}`, false)
 }
+
+// A disk that is full for a moment must not leave a member at work that is gone.
+func TestTheEndOfAMemberIsWrittenOnceTheDiskHasRoom(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, dutiful)
+	r.spawn("a")
+	r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
+	db := sqlite.NewLazy(r.path, team.Migrations())
+	defer func() { _ = db.Close() }()
+	conn, err := db.DB(t.Context())
+	must(t, err)
+	change := func(stmt string) {
+		_, err := conn.ExecContext(t.Context(), stmt)
+		must(t, err)
+	}
+	change(`CREATE TRIGGER full BEFORE UPDATE OF state ON team_members BEGIN SELECT RAISE(ABORT, 'the disk is full'); END`)
+	r.crew.Stop("a")
+	time.Sleep(100 * time.Millisecond)
+	change(`DROP TRIGGER full`)
+	if mail := r.waitLead(); !strings.Contains(mail, "a has ended") {
+		t.Errorf("the lead gets\n%s", mail)
+	}
+	r.waitFor("end", func() bool { return r.crew.Size() == 0 })
+	members, err := r.store.Members(t.Context(), runID)
+	must(t, err)
+	if len(members) != 1 || !members[0].State.Ended() {
+		t.Errorf("on the board: %+v", members)
+	}
+}
+
+// After a restart the team waits for the user, and the lead has to know it.
+func TestTheLeadIsToldThatNobodyWorksYet(t *testing.T) {
+	t.Parallel()
+	r := newCrewRig(t, team.Limits{}, dutiful)
+	r.spawn("a")
+	r.waitFor("rest", func() bool { return r.crew.Working() == 0 })
+	r.end()
+	r.start()
+	lead := &team.LeadTools{ToolExecutor: noTools{}, Crew: func() *team.Crew { return r.crew }}
+	for _, resumed := range []bool{false, true} {
+		if resumed {
+			r.crew.Resume()
+		}
+		for name, args := range map[string]string{
+			"team_spawn":  fmt.Sprintf(`{"members":[{"name":"b%v","role":"look"}]}`, resumed),
+			"task_create": `{"tasks":[{"title":"one"}]}`,
+		} {
+			res, err := lead.Execute(t.Context(), name, []byte(args))
+			if err != nil || res.IsError || strings.Contains(res.Content, "/swarm resume") == resumed {
+				t.Errorf("%s, resumed %v: %+v, %v", name, resumed, res, err)
+			}
+		}
+	}
+}

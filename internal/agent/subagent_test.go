@@ -866,7 +866,9 @@ func TestSubagentEventsNameTheirCallAndReportTokensAndAnswer(t *testing.T) {
 	var mu sync.Mutex
 	var events []agent.SubagentEvent
 	var childTools []agent.ToolEvent
+	used := 0
 	hooks := agent.TurnHooks{
+		OnUsage:    func(u llm.TokenUsage, _ float64) { mu.Lock(); used += u.InputTokens + u.OutputTokens; mu.Unlock() },
 		OnSubagent: func(ev agent.SubagentEvent) { mu.Lock(); events = append(events, ev); mu.Unlock() },
 		OnToolStart: func(ev agent.ToolEvent) {
 			mu.Lock()
@@ -899,8 +901,8 @@ func TestSubagentEventsNameTheirCallAndReportTokensAndAnswer(t *testing.T) {
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("event kinds = %v, want %v", kinds, want)
 	}
-	if last := events[len(events)-1]; last.Text != "memory is fine" || last.Err != nil || last.Tokens != events[2].Tokens || last.Tokens <= events[1].Tokens {
-		t.Errorf("finished event = %+v, want the answer and a growing token count", last)
+	if last := events[len(events)-1]; last.Text != "memory is fine" || last.Err != nil || last.Tokens != events[2].Tokens || last.Tokens <= events[1].Tokens || last.Tokens != used {
+		t.Errorf("finished event = %+v, want the answer and a growing token count that the session has too (%d)", last, used)
 	}
 	if len(childTools) != 1 || childTools[0].AgentName != "task-1" || childTools[0].ToolName != "glob" {
 		t.Errorf("the sub-agent's tool events = %+v, want its glob call under task-1", childTools)
