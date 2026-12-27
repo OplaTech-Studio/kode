@@ -491,6 +491,7 @@ func TestAFactThatMayHaveArrivedIsForgottenThereToo(t *testing.T) {
 
 	// One that surely never left is nobody's business when it is forgotten.
 	line.Close()
+	_ = a.syncer.Sync(t.Context()) // on a connection that was still open: what goes out on one may have arrived
 	draft := a.save(t, memory.FactInput{Subject: "release", Relation: "is", Object: "frozen"})
 	if err := a.syncer.Sync(t.Context()); err == nil {
 		t.Fatal("a server that is gone was not noticed")
