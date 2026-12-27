@@ -163,8 +163,14 @@ func (t *tracer) note(node syntax.Node, in place) {
 	})
 }
 
-// remove notes what a command takes away. A switch of branches is not one: it
-// seldom takes a directory, and whatever happens the sandbox keeps writes inside.
+// changesTree are the git commands that may take a directory away. A stash seldom
+// does, and is often put around a look at the files as they were.
+var changesTree = []string{
+	"rm", "mv", "clean", "checkout", "switch", "reset", "restore", "merge", "pull", "rebase", "revert", "cherry-pick", "bisect",
+	"am", "apply", "read-tree", "sparse-checkout", "worktree", "submodule",
+}
+
+// remove notes what a command takes away.
 func (t *tracer) remove(dir string, view []string, inexact bool) {
 	args := view[1:]
 	names := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return strings.HasPrefix(a, "-") })
@@ -180,7 +186,7 @@ func (t *tracer) remove(dir string, view []string, inexact bool) {
 		inexact, names = findRisks(view), nil
 	case "git":
 		i, ok := gitSubcommand(args)
-		inexact, names = ok && slices.Contains([]string{"rm", "mv", "clean"}, args[i]), nil
+		inexact, names = ok && slices.Contains(changesTree, args[i]), nil
 	default:
 		return
 	}
@@ -304,7 +310,7 @@ func (t *tracer) join(dir, p string) string {
 }
 
 func (t *tracer) enter(dir string, in place) place {
-	there := dir == in.dir || t.there(dir)
+	there := in.sure && dir == in.dir || t.there(dir)
 	return place{dir: dir, sure: in.sure && there, fine: there}
 }
 

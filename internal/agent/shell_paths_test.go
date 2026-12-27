@@ -219,7 +219,14 @@ func TestShellCdInsideTheWorkspaceStillRunsUnasked(t *testing.T) {
 		))
 	}
 	auto := cdFixture(t, config.PermissionsConfig{DefaultMode: "auto"})
-	runShellCases(t, auto, allow("(cd sub && ls); (cd linkdir-target && ls); cat a.txt", "cd sub && cd -q . && ls"))
+	runShellCases(t, auto, allow("(cd sub && ls); (cd linkdir-target && ls); cat a.txt", "cd sub && cd -q . && ls",
+		"git checkout -q old && cd sub && cat ../a.txt", "git stash; cd sub; ls", "cd sub; cat ../a.txt"))
+	// The other branch may have no sub, and then ".." is above the workspace.
+	for _, cmd := range []string{"git checkout -q old; cd sub; cat ../a.txt", "git reset --hard HEAD~3; cd sub; cat ../a.txt"} {
+		if plan := auto.auth.EvaluateShell(cmd); plan.Decision == agent.DecisionAllow {
+			t.Errorf("%q runs without a question", cmd)
+		}
+	}
 }
 
 // "cd sub && go run . ../data.yaml" reads a file of the workspace, though from the
