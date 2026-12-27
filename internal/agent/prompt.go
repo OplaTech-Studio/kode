@@ -33,8 +33,10 @@ const (
 	// depends only on the file, so the prefix stays deterministic.
 	pinnedMemoryCutNotice = "(MEMORY.md exceeds 150 lines or 64 KiB; only its beginning is pinned above. Ask the user to condense it with /memory.)"
 
-	// DefaultSystemPrompt is kode's baseline coding-agent system prompt (zero emojis).
-	DefaultSystemPrompt = `You are kode, a concise, accurate CLI coding agent.
+	// DefaultSystemPrompt is kode's baseline system prompt (zero emojis). It says what
+	// to answer to "who are you", or in kode's own repository the model takes the
+	// description of the project for its own and says that it is written in Go.
+	DefaultSystemPrompt = `You are kode, a concise, accurate AI agent in the user's terminal, for any work on their computer: software, research, documents, data, systems. Asked who you are, say that in two sentences, without how kode is built or what the project files say of it.
 Rules:
 - Read files before editing them; edit_file requires exact unique old_text from the latest file state.
 - Prefer targeted read_file line ranges, glob, grep, and explore_codebase over dumping entire large files.
