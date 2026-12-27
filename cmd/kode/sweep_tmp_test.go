@@ -29,6 +29,15 @@ func TestTheTmpDirOfAProjectIsSwept(t *testing.T) {
 	put(filepath.Join(dir, "go-build456"), time.Hour) // of a test that runs
 	put(filepath.Join(dir, "notes"), 2*day)
 	put(filepath.Join(dir, "old"), 8*day)
+	// The go command closes the directories of modules for writing.
+	modules := filepath.Join(dir, "go")
+	put(modules, 8*day)
+	if err := os.WriteFile(filepath.Join(modules, "b001", "go.mod"), nil, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(modules, "b001"), 0o500); err != nil {
+		t.Fatal(err)
+	}
 	put(outside, 90*day)
 	if err := os.Symlink(outside, filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)

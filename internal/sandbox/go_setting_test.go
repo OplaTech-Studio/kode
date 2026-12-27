@@ -1,9 +1,11 @@
-package tools
+package sandbox_test
 
 import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
 )
 
 func TestAStoredGoSettingIsNotLost(t *testing.T) {
@@ -13,7 +15,7 @@ func TestAStoredGoSettingIsNotLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	for goenv, want := range map[string]string{file: "-tags=special", "off": ""} {
-		if got := storedGoSetting([]string{"GOENV=" + goenv}, "GOFLAGS"); got != want {
+		if got := sandbox.GoSetting([]string{"GOENV=" + goenv}, "GOFLAGS"); got != want {
 			t.Errorf("GOENV=%s: %q, want %q", goenv, got, want)
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,6 +120,20 @@ func TestSandboxedGoBuildAndTestUseAProjectBuildCache(t *testing.T) {
 	}
 	if res := f.sh(t, "go env GOCACHE"); !strings.Contains(string(res.Stdout), filepath.Join("projects", "-repo", "tmp")) {
 		t.Errorf("GOCACHE = %q, want a cache inside the project tmp dir", res.Stdout)
+	}
+}
+
+// swift build puts its files into a directory of the user's own temporary place,
+// where those of other programs stay closed.
+func TestSwiftHasItsTemporaryDirectory(t *testing.T) {
+	t.Parallel()
+	f := newDarwinFixture(t)
+	const try = `d=$(getconf DARWIN_USER_TEMP_DIR)NSIRD_%s_kode_test_$$; mkdir "$d" && touch "$d/f" && rm "$d/f" && rmdir "$d"`
+	if res := f.sh(t, fmt.Sprintf(try, "swift-build")); res.ExitCode != 0 {
+		t.Errorf("swift: %d %s", res.ExitCode, res.Stderr)
+	}
+	if res := f.sh(t, fmt.Sprintf(try, "Editor")); res.ExitCode == 0 {
+		t.Error("the directory of another program is open")
 	}
 }
 

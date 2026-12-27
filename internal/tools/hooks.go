@@ -1166,40 +1166,9 @@ func childEnv(cfg config.Config, ws config.WorkspacePaths) []string {
 		return env
 	}
 	const name = "GOFLAGS"
-	flags, set := lookupEnv(env, name)
-	if !set {
-		flags = storedGoSetting(env, name)
-	}
+	flags := sandbox.GoSetting(env, name)
 	env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, name+"=") })
 	return append(env, name+"="+strings.TrimSpace(flags+" -buildvcs=false"))
-}
-
-func lookupEnv(env []string, name string) (value string, ok bool) {
-	for _, kv := range env {
-		if v, found := strings.CutPrefix(kv, name+"="); found {
-			value, ok = v, true // the last one counts
-		}
-	}
-	return value, ok
-}
-
-// storedGoSetting is what the user has set with "go env -w", which a variable of
-// the environment replaces.
-func storedGoSetting(env []string, name string) string {
-	file, _ := lookupEnv(env, "GOENV")
-	if file == "" {
-		dir, err := os.UserConfigDir()
-		if err != nil {
-			return ""
-		}
-		file = filepath.Join(dir, "go", "env")
-	}
-	raw, err := config.ReadRegularFile(file) // GOENV=off names none
-	if err != nil {
-		return ""
-	}
-	value, _ := lookupEnv(strings.Split(string(raw), "\n"), name)
-	return value
 }
 
 func withChildTmpDir(baseEnv []string, tmpDir string) []string {

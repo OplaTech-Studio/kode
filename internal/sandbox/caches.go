@@ -1,0 +1,159 @@
+package sandbox
+
+import (
+	"cmp"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/config"
+)
+
+// ownCaches are places in the home directory that package managers and linters
+// cannot work without writing to. A sandboxed command gets one of the project
+// instead: writing to the user's own, it could poison what the user runs outside
+// kode.
+var ownCaches = [][2]string{
+	{"GOCACHE", "go-build"},
+	{"GOLANGCI_LINT_CACHE", "golangci-lint"},
+	{"npm_config_cache", "npm"},
+	{"YARN_GLOBAL_FOLDER", "yarn"},
+	{"DENO_DIR", "deno"},
+	{"UV_CACHE_DIR", "uv"},
+	{"UV_TOOL_DIR", "uv-tools"},
+}
+
+// moduleHome is where a tool keeps the modules that it has downloaded. Reading the
+// user's own is enough until a new module is needed, so a project gets one only
+// when a download was refused (GiveModuleHome).
+type moduleHome struct {
+	name    string                                             // in the temporary directory of the project
+	refused *regexp.Regexp                                     // what the tool prints when it may not write
+	links   func(env []string) []string                        // what the user has set up and the tool looks for there
+	use     func(env []string, dir string) (settings []string) // makes the tool keep modules in dir
+}
+
+var moduleHomes = []moduleHome{
+	{
+		name:    "go",
+		refused: regexp.MustCompile(`(?:/pkg/(?:mod|sumdb)/|/cache/download/|could not create module cache: )[^\n]*: (?:operation not permitted|permission denied)`),
+		links:   func(env []string) []string { return []string{filepath.Join(goPath(env), "bin")} },
+		use:     useGoModules,
+	},
+	{
+		name:    "cargo",
+		refused: regexp.MustCompile("/(?:registry|git)/[^\n]*`\\s+Caused by:\\s+(?:Operation not permitted|Permission denied)"),
+		links: func(env []string) []string {
+			home := cmp.Or(envValue(env, "CARGO_HOME"), filepath.Join(envValue(env, "HOME"), ".cargo"))
+			return []string{filepath.Join(home, "config.toml"), filepath.Join(home, "config")}
+		},
+		use: func(_ []string, dir string) []string { return []string{"CARGO_HOME=" + dir} },
+	},
+}
+
+// useGoModules takes the modules that the user has from their cache, which needs
+// no network, and only others from where the user gets them.
+func useGoModules(env []string, dir string) []string {
+	have := cmp.Or(GoSetting(env, "GOMODCACHE"), filepath.Join(goPath(env), "pkg", "mod"))
+	from := cmp.Or(GoSetting(env, "GOPROXY"), "https://proxy.golang.org,direct")
+	settings := []string{"GOPATH=" + dir, "GOMODCACHE=" + filepath.Join(dir, "pkg", "mod")}
+	if GoSetting(env, "GOPRIVATE")+GoSetting(env, "GONOPROXY") != "" {
+		// The names of private modules are for no proxy but the cache of the user.
+		from, settings = "direct", append(settings, "GONOPROXY=none")
+	}
+	return append(settings, "GOPROXY=file://"+filepath.ToSlash(filepath.Join(have, "cache", "download"))+","+from)
+}
+
+func goPath(env []string) string {
+	first, _, _ := strings.Cut(GoSetting(env, "GOPATH"), string(filepath.ListSeparator))
+	return cmp.Or(first, filepath.Join(envValue(env, "HOME"), "go"))
+}
+
+// GiveModuleHome reports whether output is that of a command that failed because
+// it may not write to the user's cache of modules, and gives the project, whose
+// commands have env, a cache of its own. The command has to run again.
+func GiveModuleHome(output, projectTmpDir string, env []string) bool {
+	root, err := os.OpenRoot(projectTmpDir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	given := false
+	for _, home := range moduleHomes {
+		if !home.refused.MatchString(output) || root.Mkdir(home.name, 0o700) != nil {
+			continue // one that is there already does not help
+		}
+		given = true
+		for _, link := range home.links(env) {
+			if _, err := os.Stat(link); err == nil {
+				_ = root.Symlink(link, filepath.Join(home.name, filepath.Base(link)))
+			}
+		}
+	}
+	return given
+}
+
+// cacheSettings makes a command with env use the caches in tmpDir. A cache in use
+// is marked, so that the sweep of old temporary files leaves it.
+func cacheSettings(env []string, tmpDir string) ([]string, error) {
+	root, err := os.OpenRoot(tmpDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	now := time.Now()
+	var settings []string
+	for _, c := range ownCaches {
+		_ = root.Chtimes(c[1], now, now)
+		settings = append(settings, c[0]+"="+filepath.Join(tmpDir, c[1]))
+	}
+	for _, home := range moduleHomes {
+		if root.Chtimes(home.name, now, now) == nil {
+			settings = append(settings, home.use(env, filepath.Join(tmpDir, home.name))...)
+		}
+	}
+	return settings, nil
+}
+
+// withSettings is env with settings in the place of what it says about them.
+func withSettings(env, settings []string) []string {
+	out := slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return slices.ContainsFunc(settings, func(s string) bool { return strings.HasPrefix(s, name+"=") })
+	})
+	return append(out, settings...)
+}
+
+// envValue is the value of a variable in env, "" when it is not there.
+func envValue(env []string, name string) (value string) {
+	for _, kv := range env {
+		if v, found := strings.CutPrefix(kv, name+"="); found {
+			value = v // the last one counts
+		}
+	}
+	return value
+}
+
+// GoSetting is the value of a setting of the go command: from env, or as stored
+// with "go env -w", which a variable replaces.
+func GoSetting(env []string, name string) string {
+	if value := envValue(env, name); value != "" {
+		return value
+	}
+	file := envValue(env, "GOENV")
+	if file == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return ""
+		}
+		file = filepath.Join(dir, "go", "env")
+	}
+	raw, err := config.ReadRegularFile(file) // GOENV=off names none
+	if err != nil {
+		return ""
+	}
+	return envValue(strings.Split(string(raw), "\n"), name)
+}

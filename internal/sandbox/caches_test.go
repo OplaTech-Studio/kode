@@ -1,0 +1,119 @@
+package sandbox_test
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/OplaTech-Studio/kode/internal/procgroup"
+	"github.com/OplaTech-Studio/kode/internal/sandbox"
+)
+
+// envIn is the environment of a sandboxed command whose own is env.
+func envIn(t *testing.T, tmp string, env ...string) []string {
+	t.Helper()
+	spec, err := sandbox.WrapForSeatbelt("/usr/bin/sandbox-exec", procgroup.Spec{Path: "true", Env: env},
+		sandbox.Policy{WorktreeRoot: t.TempDir(), ProjectTmpDir: tmp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return spec.Env
+}
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestCachesOfTheProject(t *testing.T) {
+	t.Parallel()
+	tmp := realTempDir(t)
+	old := time.Now().Add(-240 * time.Hour)
+	npm := filepath.Join(tmp, "npm")
+	if err := os.Mkdir(npm, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(npm, old, old); err != nil {
+		t.Fatal(err)
+	}
+	env := envIn(t, tmp, "npm_config_cache=/home/u/.npm", "HOME=/home/u", "GOENV=off")
+	for _, want := range []string{"npm_config_cache=" + npm, "UV_CACHE_DIR=" + filepath.Join(tmp, "uv"), "HOME=/home/u"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("%s is missing in %q", want, env)
+		}
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GOPATH=") || strings.HasPrefix(kv, "CARGO_HOME=") || kv == "npm_config_cache=/home/u/.npm" {
+			t.Errorf("unexpected %s", kv)
+		}
+	}
+	if info, err := os.Stat(npm); err != nil || time.Since(info.ModTime()) > time.Hour {
+		t.Errorf("a cache in use still looks old: %v %v", info, err)
+	}
+}
+
+func TestGiveModuleHome(t *testing.T) {
+	t.Parallel()
+	const (
+		goRefused    = "go: x imports\n\tgithub.com/a/b: mkdir /home/u/go/pkg/mod/cache/download/github.com/a: permission denied"
+		goSum        = "verifying module: open /home/u/go/pkg/sumdb/sum.golang.org/latest: operation not permitted"
+		cargoRefused = "error: failed to open `/home/u/.cargo/registry/cache/index/x-1.crate`\n\nCaused by:\n  Permission denied (os error 13)"
+	)
+	home := realTempDir(t)
+	for _, dir := range []string{"go/bin", ".cargo"} {
+		if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(home, ".cargo", "config.toml"), []byte("[net]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const proxy = "/go/pkg/mod/cache/download,"
+	for name, tc := range map[string]struct {
+		output string
+		env    []string
+		want   []string // settings, where TMP and HOME stand for the directories
+		links  []string
+	}{
+		"go":     {output: goRefused, want: []string{"GOPATH=TMP/go", "GOMODCACHE=TMP/go/pkg/mod", "GOPROXY=file://HOME" + proxy + "https://proxy.golang.org,direct"}, links: []string{"go/bin"}},
+		"go sum": {output: goSum, env: []string{"GOPROXY=https://corp.example"}, want: []string{"GOPROXY=file://HOME" + proxy + "https://corp.example"}},
+		"private modules": {output: goRefused, env: []string{"GOPRIVATE=corp.example/*"},
+			want: []string{"GONOPROXY=none", "GOPROXY=file://HOME" + proxy + "direct"}},
+		"cargo":              {output: cargoRefused, want: []string{"CARGO_HOME=TMP/cargo"}, links: []string{"cargo/config.toml"}},
+		"a failing test":     {output: "open /home/u/go/pkg/mod/x: no such file or directory\nFAIL"},
+		"a warning of cargo": {output: "warning: failed to write cache, path: /home/u/.cargo/registry/index/x, error: Permission denied (os error 13)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tmp := realTempDir(t)
+			env := append([]string{"HOME=" + home, "GOENV=off"}, tc.env...)
+			if got := sandbox.GiveModuleHome(tc.output, tmp, env); got != (tc.want != nil) {
+				t.Fatalf("given = %v", got)
+			}
+			if sandbox.GiveModuleHome(tc.output, tmp, env) {
+				t.Error("given twice: the command would be repeated for ever")
+			}
+			got := envIn(t, tmp, env...)
+			for _, want := range tc.want {
+				if want = strings.NewReplacer("TMP", tmp, "HOME/", home+"/").Replace(want); !slices.Contains(got, want) {
+					t.Errorf("%s is missing in %q", want, got)
+				}
+			}
+			for _, link := range tc.links {
+				if _, err := os.Stat(filepath.Join(tmp, link)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	if sandbox.GiveModuleHome(goRefused, filepath.Join(home, "none"), nil) {
+		t.Error("given without a place for it")
+	}
+}

@@ -247,7 +247,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CallOutput{}, ctxErr
 	}
-	out = t.state.explainHidden(explainOffline(explainSignIn(out, cmdStr, policy), policy), hidden)
+	out = t.state.explainHidden(explainOffline(explainSignIn(explainClosed(out, policy, env), cmdStr, policy), policy), hidden)
 	out.Content += t.state.countAsRead(ctx, ac, cmdStr, before)
 	return out, nil
 }
@@ -344,8 +344,31 @@ var (
 	signInFailure = regexp.MustCompile(`(?i)permission denied \(|host key verification failed|could not read (?:username|password)|authentication failed|\b(?:gh|glab) auth login\b`)
 )
 
+const moduleHomeNote = "[Your commands cannot write to the user's cache of downloaded modules. This project has a cache of its own from now on: " +
+	"run the command again, with \"network\": true.]"
+
 const signInNote = "[Your commands cannot read the user's SSH keys and GitHub or git sign-ins. If the command failed for that, " +
 	"do not try again: ask the user to send it as a command of their own, on a line that starts with \"!\".]"
+
+// nestedSandbox matches what macOS prints for a program that starts a sandbox of
+// its own, which it cannot do inside another.
+var nestedSandbox = regexp.MustCompile(`sandbox_apply: Operation not permitted`)
+
+const nestedSandboxNote = "[Your commands run in a sandbox already, so this program cannot start its own: " +
+	"swift build, run and test take --disable-sandbox.]"
+
+// explainClosed tells what to do about the places that the sandbox closes to a
+// tool: nothing that the tool prints says that.
+func explainClosed(out CallOutput, policy *sandbox.Policy, env []string) CallOutput {
+	switch {
+	case policy == nil:
+	case nestedSandbox.MatchString(out.Content):
+		out.Content += "\n" + nestedSandboxNote
+	case sandbox.GiveModuleHome(out.Content, policy.ProjectTmpDir, env):
+		out.Content += "\n" + moduleHomeNote
+	}
+	return out
+}
 
 func explainSignIn(out CallOutput, command string, policy *sandbox.Policy) CallOutput {
 	if policy != nil && signInCommand.MatchString(command) && (out.IsError || signInFailure.MatchString(out.Content)) {

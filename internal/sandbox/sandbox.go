@@ -209,6 +209,9 @@ const seatbeltBase = `(version 1)
   (literal "/dev/tty")
   (literal "/dev/dtracehelper")
   (subpath "/dev/fd"))
+; swift build writes its files here first, whatever TMPDIR says. Every program has
+; directories of its own name, so those of other programs stay closed.
+(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/(TemporaryItems/)?NSIRD_swift[^/]*(/|$)"))
 `
 
 // seatbeltGitMetadataDeny keeps the parts of any git directory that make git
@@ -544,25 +547,13 @@ func withSandboxTmpDir(env []string, projectTmpDir string) ([]string, error) {
 		return nil, fmt.Errorf("prepare sandbox tmp dir: %w", err)
 	}
 
-	out := make([]string, 0, len(env)+3)
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "TMPDIR=") || strings.HasPrefix(kv, "TMPPREFIX=") || strings.HasPrefix(kv, "GOCACHE=") {
-			continue
-		}
-		out = append(out, kv)
+	settings, err := cacheSettings(env, canonTmp)
+	if err != nil {
+		return nil, fmt.Errorf("prepare sandbox caches: %w", err)
 	}
 	// zsh ignores TMPDIR for here-documents and writes them under TMPPREFIX
 	// (default /tmp/zsh), which the sandbox does not allow.
-	// The user's shared Go build cache stays read-only: sandboxed code writing
-	// to it could poison builds the user later runs outside kode. Each project
-	// gets its own cache instead, so builds stay incremental; without one Go
-	// silently disables caching and recompiles everything on every run.
-	out = append(out,
-		"TMPDIR="+canonTmp,
-		"TMPPREFIX="+filepath.Join(canonTmp, "zsh"),
-		"GOCACHE="+filepath.Join(canonTmp, "go-build"),
-	)
-	return out, nil
+	return withSettings(env, append(settings, "TMPDIR="+canonTmp, "TMPPREFIX="+filepath.Join(canonTmp, "zsh"))), nil
 }
 
 func collectDeniedAncestors(target string, deniedRoots []string) []string {

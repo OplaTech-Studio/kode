@@ -98,8 +98,8 @@ func trimGoCache(dir string, most int64, now time.Time) {
 }
 
 // sweepTmp clears what is older than most in the project's TMPDIR, where commands
-// leave it, or in its log directory. The cache of the go command is there too, see
-// trimGoCache.
+// leave it, or in its log directory. The caches of tools are there too: one in use
+// is young, and for that of the go command see trimGoCache.
 func sweepTmp(dir string, most time.Duration, now time.Time) {
 	defer crash.Recover()
 	root, err := os.OpenRoot(dir)
@@ -121,7 +121,22 @@ func sweepTmp(dir string, most time.Duration, now time.Time) {
 			age = goLeftoverAge
 		}
 		if now.Sub(info.ModTime()) > age {
-			_ = root.RemoveAll(e.Name())
+			removeTree(root, e.Name())
 		}
 	}
+}
+
+// removeTree removes name, also with directories that are closed for writing, as
+// the go command leaves those of modules.
+func removeTree(root *os.Root, name string) {
+	if root.RemoveAll(name) == nil {
+		return
+	}
+	_ = fs.WalkDir(root.FS(), name, func(dir string, d fs.DirEntry, _ error) error {
+		if d != nil && d.IsDir() {
+			_ = root.Chmod(dir, 0o700)
+		}
+		return nil
+	})
+	_ = root.RemoveAll(name)
 }
