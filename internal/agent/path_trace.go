@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,16 +16,19 @@ import (
 // cannot be told, as after a cd in a branch, it notes nothing, and pathChecker.from
 // answers with every directory that is possible.
 type tracer struct {
-	c    *pathChecker
-	at   map[syntax.Node]string
-	made map[string]bool // directories that the command makes
+	c       *pathChecker
+	at      map[syntax.Node]string
+	made    map[string]bool // directories that the command makes
+	removed bool            // it may have removed one that was there
+	pushed  bool            // it has used pushd, so popd leads somewhere
 }
 
 // place is where a command goes on: a directory, "" for nobody knows. It is only
-// sure when no cd on the way can have failed.
+// sure when no cd on the way can have failed or been left out. fine says that what
+// led there cannot fail, so what stands behind "&&" runs.
 type place struct {
-	dir  string
-	sure bool
+	dir        string
+	sure, fine bool
 }
 
 // trace notes the directories for prog, which begins in dir.
@@ -36,7 +40,7 @@ func (c *pathChecker) trace(prog *syntax.File, dir string) {
 		c.at = map[syntax.Node]string{}
 	}
 	t := tracer{c: c, at: c.at, made: map[string]bool{}}
-	t.stmts(prog.Stmts, place{dir, true})
+	t.stmts(prog.Stmts, place{dir: dir, sure: true})
 }
 
 func (t *tracer) stmts(list []*syntax.Stmt, in place) place {
@@ -51,8 +55,8 @@ func (t *tracer) stmts(list []*syntax.Stmt, in place) place {
 
 // within is stmts for a list that only runs when everything before it did.
 func (t *tracer) within(list []*syntax.Stmt, in place) place {
-	out := t.stmts(list, place{in.dir, true})
-	out.sure = out.sure && in.sure
+	out := t.stmts(list, place{dir: in.dir, sure: true})
+	out.sure, out.fine = out.sure && in.sure, false
 	return out
 }
 
@@ -64,20 +68,26 @@ func (t *tracer) stmt(st *syntax.Stmt, in place) place {
 	for _, r := range st.Redirs {
 		t.note(r, in)
 	}
+	forget := t.mark()
 	out := t.command(st, in)
+	plain := !st.Negated && safeRedirs(st)
+	if !plain || st.Background || st.Coprocess {
+		forget()
+	}
 	switch {
 	case st.Background || st.Coprocess: // it went there by itself
-		return in
-	case out != in && (st.Negated || !safeRedirs(st)):
+		return place{dir: in.dir, sure: in.sure}
+	case out.dir != in.dir && !plain:
 		return place{}
 	}
+	out.fine = out.fine && plain
 	return out
 }
 
 func (t *tracer) command(st *syntax.Stmt, in place) place {
 	switch cmd := st.Cmd.(type) {
 	case nil:
-		return in
+		return place{dir: in.dir, sure: in.sure}
 	case *syntax.CallExpr:
 		t.note(cmd, in)
 		return t.call(cmd, in)
@@ -85,7 +95,7 @@ func (t *tracer) command(st *syntax.Stmt, in place) place {
 		return t.within(cmd.Stmts, in)
 	case *syntax.Subshell:
 		t.within(cmd.Stmts, in)
-		return in
+		return place{dir: in.dir, sure: in.sure}
 	case *syntax.BinaryCmd:
 		return t.binary(cmd, in)
 	}
@@ -93,28 +103,40 @@ func (t *tracer) command(st *syntax.Stmt, in place) place {
 		return place{}
 	}
 	t.note(st.Cmd, in) // a loop or a condition
-	return in
+	return place{dir: in.dir, sure: in.sure}
 }
 
 func (t *tracer) binary(cmd *syntax.BinaryCmd, in place) place {
 	switch cmd.Op {
 	case syntax.AndStmt:
-		return t.stmt(cmd.Y, t.stmt(cmd.X, in)) // which does not run when a cd before it failed
+		left := t.stmt(cmd.X, in)
+		forget := t.mark()
+		out := t.stmt(cmd.Y, left)
+		if !left.fine { // what stands before it may fail, and this is left out
+			out.sure = out.sure && out.dir == left.dir
+			forget()
+		}
+		out.fine = out.fine && left.fine
+		return out
 	case syntax.OrStmt:
 		out := t.stmt(cmd.X, in)
-		if _, plain := cmd.X.Cmd.(*syntax.CallExpr); !out.sure || plain && out != in || t.stmt(cmd.Y, out) != out {
-			if plain && out.sure && !movesInside(cmd.Y) {
+		if _, plain := cmd.X.Cmd.(*syntax.CallExpr); plain && out.dir != in.dir {
+			if out.sure && !movesInside(cmd.Y) {
 				return out // "cd x || exit": what stands behind it does not run
 			}
 			return place{}
 		}
-		return out
+		defer t.mark()()
+		if !out.sure || t.stmt(cmd.Y, out).dir != out.dir {
+			return place{}
+		}
+		return place{dir: out.dir, sure: true}
 	}
 	t.stmt(cmd.X, in)
-	if t.stmt(cmd.Y, in) != in {
+	if t.stmt(cmd.Y, in).dir != in.dir {
 		return place{} // zsh runs the last command of a pipe itself
 	}
-	return in
+	return place{dir: in.dir, sure: in.sure}
 }
 
 // note writes down that node runs in the directory of in, and follows what it
@@ -130,13 +152,44 @@ func (t *tracer) note(node syntax.Node, in place) {
 			return false
 		case *syntax.Word, *syntax.Stmt:
 			t.at[n] = in.dir
+		case *syntax.CallExpr:
+			if slices.ContainsFunc(ruleViews(readCall(n.Args).known), removes) {
+				t.removed = true
+				clear(t.made)
+			}
 		}
 		return true
 	})
 }
 
+// removes reports whether a command may take a directory away.
+func removes(view []string) bool {
+	switch name := normCmd(view[0]); name {
+	case "mv":
+		return true
+	case "find":
+		return findRisks(view)
+	case "git":
+		i, ok := gitSubcommand(view[1:])
+		return !isGitReadOnly(view[1:]) && (!ok || !slices.Contains([]string{"add", "commit", "fetch", "push"}, view[1+i]))
+	default:
+		return deleters[name]
+	}
+}
+
+// mark returns a function for a part that may not have run: it forgets the
+// directories that were made since.
+func (t *tracer) mark() (forget func()) {
+	before := maps.Clone(t.made)
+	return func() { maps.DeleteFunc(t.made, func(dir string, _ bool) bool { return !before[dir] }) }
+}
+
+// sureCommands cannot fail and stay where they are.
+var sureCommands = map[string]bool{"true": true, ":": true, "echo": true}
+
 // call returns where the command after call runs.
 func (t *tracer) call(call *syntax.CallExpr, in place) place {
+	stays := place{dir: in.dir, sure: in.sure}
 	if below, ok := cdsBelow(call, "TMPDIR"); ok {
 		return t.enter(t.c.tmpDir+below, in)
 	}
@@ -144,34 +197,76 @@ func (t *tracer) call(call *syntax.CallExpr, in place) place {
 		return t.enter(in.dir+below, in)
 	}
 	if cdsToTop(call) {
-		return place{t.c.worktree, in.sure}
+		return place{dir: t.c.worktree, sure: in.sure}
 	}
 	words := readCall(call.Args)
 	if words.nameHidden() {
 		if runsAFile(call.Args) {
-			return in
+			return stays
 		}
 		return place{}
 	}
 	for _, view := range ruleViews(words.known) {
 		switch name := normCmd(view[0]); {
-		case name == "popd":
+		case runsHere[name], name == "popd" && t.pushed:
 			return place{}
-		case name == "mkdir" && !words.inexact():
-			for _, dir := range view[1:] {
-				for p := t.join(in.dir, dir); !strings.HasPrefix(dir, "-") && len(p) > 1 && !t.made[p]; p = filepath.Dir(p) {
-					t.made[p] = true // and those above it, which are there or are made
-				}
-			}
+		case name == "mkdir":
+			stays.fine = !words.inexact() && t.make(in.dir, view[1:])
 		case chdirCmds[name]:
+			t.pushed = t.pushed || name == "pushd"
 			target, ok := cdTarget(view)
 			if !ok || words.inexact() || len(call.Assigns) > 0 {
 				return place{}
 			}
 			return t.enter(t.join(in.dir, target), in)
+		default:
+			stays.fine = sureCommands[name] && !words.inexact()
 		}
 	}
-	return in
+	return stays
+}
+
+// runsHere are the commands that run a text as if it stood in their place.
+var runsHere = map[string]bool{"eval": true, "source": true, ".": true}
+
+// make notes the directories that are there after a mkdir with args, and reports
+// whether it cannot fail.
+func (t *tracer) make(dir string, args []string) (fine bool) {
+	var made []string
+	parents := false
+	fine = true
+	for _, a := range args {
+		if a == "--parents" || strings.HasPrefix(a, "-") && strings.Trim(a, "-pv") == "" {
+			parents = parents || strings.Contains(a, "p")
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			return false // such as a mode that lets nobody in
+		}
+		p := t.join(dir, a)
+		if there := t.made[p] || isDir(p); there {
+			fine = fine && parents
+		} else if !t.canMake(p, parents) {
+			fine = false
+			continue
+		}
+		made = append(made, p)
+	}
+	for _, p := range made {
+		if t.removed || !isDir(p) {
+			t.made[p] = true
+		}
+	}
+	return fine
+}
+
+// canMake reports whether mkdir makes dir, which is not there yet.
+func (t *tracer) canMake(dir string, parents bool) bool {
+	if _, err := os.Lstat(dir); err == nil {
+		return false // a file
+	}
+	above := filepath.Dir(dir)
+	return t.there(above) || parents && (isDir(above) || t.canMake(above, true))
 }
 
 func (t *tracer) join(dir, p string) string {
@@ -182,14 +277,20 @@ func (t *tracer) join(dir, p string) string {
 }
 
 func (t *tracer) enter(dir string, in place) place {
-	if t.made[dir] {
-		return place{dir, in.sure}
+	there := dir == in.dir || t.there(dir)
+	return place{dir: dir, sure: in.sure && there, fine: there}
+}
+
+// there reports whether a cd to dir works.
+func (t *tracer) there(dir string) bool {
+	if t.made[dir] || t.removed {
+		return t.made[dir]
 	}
 	open, err := os.Open(dir + "/.") // fails for one that is not there and for one nobody may enter
 	if err == nil {
 		_ = open.Close()
 	}
-	return place{dir, in.sure && err == nil}
+	return err == nil
 }
 
 // movesInside reports whether node may change the directory of what comes after
@@ -203,7 +304,7 @@ func movesInside(node syntax.Node) (moves bool) {
 			words := readCall(n.Args)
 			moves = moves || words.nameHidden() && !runsAFile(n.Args) || slices.ContainsFunc(ruleViews(words.known), func(view []string) bool {
 				name := normCmd(view[0])
-				return chdirCmds[name] || name == "popd" || name == "eval" || name == "source" || name == "."
+				return chdirCmds[name] || name == "popd" || runsHere[name]
 			})
 		}
 		return !moves

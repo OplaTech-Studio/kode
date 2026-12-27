@@ -40,6 +40,10 @@ type evaluation struct {
 	// cannot check as it is written.
 	refuse, rewrite bool
 	readDir         string
+	// shown are the statements whose output nothing but the model gets, and shows
+	// is set while the script of such a one is reviewed.
+	shown map[*syntax.Stmt]bool
+	shows bool
 	// asked is why the command asks when an ask rule matches one of its calls,
 	// wherever it stands.
 	asked string
@@ -109,7 +113,7 @@ func (a *Authorizer) EvaluateShell(cmd string) (decided ShellPlan) {
 // the paths and cd of prog.
 func (a *Authorizer) newEvaluation(prog *syntax.File) *evaluation {
 	a.session.mu.RLock()
-	e := &evaluation{mode: a.modeLocked(), deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, forbids: len(a.bounds.Forbidden) > 0, shell: a.shell}
+	e := &evaluation{shown: map[*syntax.Stmt]bool{}, mode: a.modeLocked(), deny: a.session.denyRules, ask: a.session.askRules, allow: a.session.allowRules, denyPaths: a.session.denyPaths, forbids: len(a.bounds.Forbidden) > 0, shell: a.shell}
 	said := a.session.said
 	a.session.mu.RUnlock()
 	if len(a.extraDeny) > 0 {
@@ -393,7 +397,9 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 	outer := e.separators
 	defer func() { e.separators = outer }()
 	e.separators = separators(prog, depth > 0 || e.shell != "zsh")
-	skipPrinted(prog, depth, skip)
+	if depth == 0 || e.shows {
+		skipPrinted(prog, skip, e.shown)
+	}
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		if reason != "" {
 			return false // Walk still visits siblings
@@ -404,15 +410,7 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 		case *syntax.Stmt:
 			reason, network = e.reviewStmt(n, skip, uses, depth)
 		case *syntax.Redirect:
-			if n.Op == syntax.Hdoc || n.Op == syntax.DashHdoc {
-				skip[n.Word] = true // the delimiter
-			}
-			if n.Hdoc != nil {
-				skip[n.Hdoc] = true // data; substitutions inside are still walked
-			}
-			if writesTarget(n.Op) {
-				uses[n.Word] = useWrite
-			}
+			markRedirect(n, skip, uses)
 		case *syntax.Word:
 			if !skip[n] {
 				reason = e.outsidePath(n, uses[n])
@@ -431,6 +429,18 @@ func (e *evaluation) review(prog *syntax.File, depth int) (reason string, networ
 		reason = changedPatterns
 	}
 	return reason, network
+}
+
+func markRedirect(n *syntax.Redirect, skip map[*syntax.Word]bool, uses map[*syntax.Word]wordUse) {
+	if n.Op == syntax.Hdoc || n.Op == syntax.DashHdoc {
+		skip[n.Word] = true // the delimiter
+	}
+	if n.Hdoc != nil {
+		skip[n.Hdoc] = true // data; substitutions inside are still walked
+	}
+	if writesTarget(n.Op) {
+		uses[n.Word] = useWrite
+	}
 }
 
 // hiddenSubscript is why a command with subscriptCode asks once there are rules.
@@ -481,7 +491,9 @@ func (e *evaluation) reviewStmt(st *syntax.Stmt, skip map[*syntax.Word]bool, use
 	if e.paths != nil && e.paths.at[st] != "" {
 		e.paths.trace(sub, e.paths.at[st])
 	}
-	if why, network := e.review(sub, depth+1); why != "" {
+	e.shows = e.shown[st]
+	why, network := e.review(sub, depth+1)
+	if e.shows = false; why != "" {
 		return why, network
 	}
 	return e.reviewCall(call, !namesShell(st))

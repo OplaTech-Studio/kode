@@ -370,19 +370,27 @@ var patternCmds = map[string]patternCmd{
 // textCmds work on their operands as text and open none.
 var textCmds = map[string]bool{"tr": true, "basename": true, "dirname": true}
 
+// textFilters print what they read, and take it for no file name.
+var textFilters = map[string]bool{
+	"cat": true, "head": true, "tail": true, "wc": true, "tr": true, "uniq": true, "cut": true, "grep": true,
+}
+
 // skipPrinted marks what echo and printf only show, such as "$HOME": a text and no
 // file. Not where another command gets it, as in "echo /etc/x | xargs cat", nor a
-// pattern, which lists files.
-func skipPrinted(prog *syntax.File, depth int, skip map[*syntax.Word]bool) {
-	if depth > 0 { // who gets the output of a shell in a shell stands outside
-		return
-	}
+// pattern, which lists files. shown gets the statements whose output is only shown.
+func skipPrinted(prog *syntax.File, skip map[*syntax.Word]bool, shown map[*syntax.Stmt]bool) {
 	syntax.Walk(prog, func(node syntax.Node) bool {
 		switch n := node.(type) {
 		case *syntax.CmdSubst, *syntax.ProcSubst:
 			return false
+		case *syntax.Stmt:
+			shown[n] = true
 		case *syntax.BinaryCmd:
-			return n.Op == syntax.AndStmt || n.Op == syntax.OrStmt
+			if n.Op == syntax.AndStmt || n.Op == syntax.OrStmt {
+				return true
+			}
+			filter, ok := n.Y.Cmd.(*syntax.CallExpr)
+			return ok && len(filter.Args) > 0 && textFilters[filter.Args[0].Lit()]
 		case *syntax.CallExpr:
 			if len(n.Args) == 0 || n.Args[0].Lit() != "echo" && n.Args[0].Lit() != "printf" {
 				return true

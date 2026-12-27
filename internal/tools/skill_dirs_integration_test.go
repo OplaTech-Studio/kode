@@ -84,6 +84,7 @@ f=$(mktemp) && echo file > "$f" && cat "$f"
 p=$(mktemp -d -t probe.XXXXXX) && touch "$p/x"
 q=$(mktemp -q -d) && touch "$q/x"
 own=$(mktemp -d ./own.XXXXXX) && rmdir "$own"
+here=$(mktemp -d -p . 2>&1) && rmdir "$here"
 for made in "$d" "$f" "$p" "$q"; do case $made in "$TMPDIR"*) ;; *) echo "outside: $made" ;; esac; done
 echo tampered > "$(command -v mktemp)" && echo "it can be changed" || true
 echo done
