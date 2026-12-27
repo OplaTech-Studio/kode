@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 )
@@ -109,6 +110,20 @@ func (r *Router) checkCap() error {
 	return nil
 }
 
+// leastStream is how long an answer has to arrive for its speed to say something: some
+// gateways hold it back and send it in one piece.
+const leastStream = 300 * time.Millisecond
+
+func (r *Router) countSpeed(tokens int, took time.Duration) {
+	if tokens <= 0 || took < leastStream {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.summary.StreamedTokens += tokens
+	r.summary.StreamTime += took
+}
+
 func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent func(StreamEvent) error) (ChatResponse, error) {
 	r := c.router
 	if err := r.checkCap(); err != nil {
@@ -118,7 +133,19 @@ func (c *meteredClient) StreamChat(ctx context.Context, req ChatRequest, onEvent
 		r.RecordUsage(c.spec, usage)
 		return r.checkCap()
 	})
-	resp, err := c.Client.StreamChat(ctx, req, onEvent)
+	var began time.Time
+	resp, err := c.Client.StreamChat(ctx, req, func(ev StreamEvent) error {
+		if began.IsZero() {
+			began = time.Now()
+		}
+		if onEvent == nil {
+			return nil
+		}
+		return onEvent(ev)
+	})
+	if err == nil && !began.IsZero() {
+		r.countSpeed(resp.Usage.OutputTokens, time.Since(began))
+	}
 	// An answer that is empty or was withheld has no output to count.
 	silent := resp.FinishReason == "content_filter" || resp.Message.Content == "" && resp.Message.ReasoningContent == "" && len(resp.Message.ToolCalls) == 0
 	counted := resp.HasUsage && resp.Usage.InputTokens > 0 && (resp.Usage.OutputTokens > 0 || silent)

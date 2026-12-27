@@ -24,6 +24,18 @@ type UsageSummary struct {
 	EmbeddingTokens   int
 	TotalCostUSD      float64
 	HasCostUSD        bool
+	// StreamedTokens are the output tokens of the answers whose arrival took
+	// StreamTime, from the first piece to the end.
+	StreamedTokens int
+	StreamTime     time.Duration
+}
+
+// TokensPerSecond is how fast the models wrote, 0 when that is not known.
+func (s UsageSummary) TokensPerSecond() float64 {
+	if s.StreamTime <= 0 {
+		return 0
+	}
+	return float64(s.StreamedTokens) / s.StreamTime.Seconds()
 }
 
 // Since is what was used after before was taken.
@@ -33,6 +45,8 @@ func (s UsageSummary) Since(before UsageSummary) UsageSummary {
 	s.CachedInputTokens -= before.CachedInputTokens
 	s.OutputTokens -= before.OutputTokens
 	s.EmbeddingTokens -= before.EmbeddingTokens
+	s.StreamedTokens -= before.StreamedTokens
+	s.StreamTime -= before.StreamTime
 	s.TotalCostUSD -= before.TotalCostUSD
 	s.HasCostUSD = s.HasCostUSD && s.TotalCostUSD > 0 // the model of now may have no price
 	return s

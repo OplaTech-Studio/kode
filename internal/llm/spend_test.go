@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
 	"github.com/OplaTech-Studio/kode/internal/llm"
@@ -241,6 +242,46 @@ func TestATurnWithoutAPriceHasNoCost(t *testing.T) {
 		r.RecordUsage(tc.spec, llm.TokenUsage{InputTokens: 50_000})
 		if turn := r.Summary().Since(before); turn.HasCostUSD != tc.cost || turn.InputTokens != 50_000 {
 			t.Errorf("%s: %+v", tc.spec.Model, turn)
+		}
+	}
+}
+
+// slowClient sends an answer of 100 tokens in two pieces, with took between them.
+type slowClient struct {
+	llm.Client
+	took time.Duration
+}
+
+func (c slowClient) StreamChat(_ context.Context, _ llm.ChatRequest, onEvent func(llm.StreamEvent) error) (llm.ChatResponse, error) {
+	time.Sleep(20 * time.Millisecond) // until the first piece the model does not write
+	_ = onEvent(llm.StreamEvent{ReasoningDelta: "well"})
+	time.Sleep(c.took)
+	_ = onEvent(llm.StreamEvent{TextDelta: "yes"})
+	return llm.ChatResponse{Usage: llm.TokenUsage{InputTokens: 10, OutputTokens: 100}, HasUsage: true}, nil
+}
+
+func TestHowFastTheModelWrites(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		took     time.Duration
+		min, max float64
+	}{
+		"streamed":          {400 * time.Millisecond, 50, 260},
+		"sent in one piece": {0, 0, 0}, // by a gateway that holds it back
+	} {
+		r, err := llm.NewRouter(map[string]llm.Client{"default": slowClient{took: tc.took}}, config.ModelsConfig{Main: config.ModelSpec{Model: "m"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _, err := r.Main()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.StreamChat(t.Context(), llm.ChatRequest{Model: "m"}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.Summary().TokensPerSecond(); got < tc.min || got > tc.max {
+			t.Errorf("%s: %.0f tokens a second", name, got)
 		}
 	}
 }

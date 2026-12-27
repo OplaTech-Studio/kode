@@ -1100,6 +1100,9 @@ func (r *Renderer) TurnFooter(used llm.UsageSummary, took time.Duration, context
 		fmt.Sprintf("in %s (%.0f%% cached)", FormatTokens(used.InputTokens), used.CacheHitRatio()),
 		"out " + FormatTokens(used.OutputTokens),
 	}
+	if speed := used.TokensPerSecond(); speed > 0 {
+		parts = append(parts, fmt.Sprintf("%.0f tok/s", speed))
+	}
 	if used.HasCostUSD {
 		parts = append(parts, fmt.Sprintf("$%.4f", used.TotalCostUSD))
 	}

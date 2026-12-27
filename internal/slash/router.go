@@ -750,6 +750,9 @@ func (r *Router) handleCost(ctx context.Context, _ string) (string, error) {
 	row("requests", ui.FormatInt(sum.Turns))
 	row("input tokens", fmt.Sprintf("%s (cached %s · %d%%)", ui.FormatInt(sum.InputTokens), ui.FormatInt(sum.CachedInputTokens), cachePct))
 	row("output tokens", ui.FormatInt(sum.OutputTokens))
+	if speed := sum.TokensPerSecond(); speed > 0 {
+		row("speed", fmt.Sprintf("%.0f tokens a second while the model writes", speed))
+	}
 	if sum.EmbeddingTokens > 0 {
 		row("embedding tokens", ui.FormatInt(sum.EmbeddingTokens))
 	}

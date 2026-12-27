@@ -106,11 +106,12 @@ func TestRendererTurnFooterFormatting(t *testing.T) {
 	var buf bytes.Buffer
 	r := ui.NewRenderer(&buf, ui.NewStyles(true))
 	before := llm.UsageSummary{Turns: 3, InputTokens: 1000, CachedInputTokens: 900, OutputTokens: 50, TotalCostUSD: 0.01, HasCostUSD: true}
-	after := llm.UsageSummary{Turns: 5, InputTokens: 3410, CachedInputTokens: 2790, OutputTokens: 265, TotalCostUSD: 0.0355, HasCostUSD: true}
+	after := llm.UsageSummary{Turns: 5, InputTokens: 3410, CachedInputTokens: 2790, OutputTokens: 265, TotalCostUSD: 0.0355, HasCostUSD: true,
+		StreamedTokens: 200, StreamTime: 4 * time.Second}
 	r.TurnFooter(after.Since(before), 83*time.Second, 2)
 
 	got := strings.TrimSpace(buf.String())
-	if want := "in 2.4k (78% cached) · out 215 · $0.0255 · 1m23s · ctx 2%"; got != want {
+	if want := "in 2.4k (78% cached) · out 215 · 50 tok/s · $0.0255 · 1m23s · ctx 2%"; got != want {
 		t.Errorf("footer %q, want %q", got, want)
 	}
 }
