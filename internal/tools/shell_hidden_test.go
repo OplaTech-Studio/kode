@@ -74,13 +74,14 @@ func newHiding(t *testing.T, rules ...string) *hiding {
 }
 
 // What deny_paths forbids is hidden from every command that no person has looked
-// at. Git keeps its own files, but not where kode cannot see what a command does.
+// at. A git command keeps the files of git, but not where kode cannot see what a
+// command does.
 func TestDeniedFilesAreHiddenFromCommands(t *testing.T) {
 	t.Parallel()
 	h := newHiding(t, "*.pem")
 	keys := []string{"k0.pem", "k1.pem", "k2.pem", "k3.pem", "k4.pem", "k5.pem", "k6.pem"}
 	for command, want := range map[string][]string{
-		"grep -rn x .":  keys,
+		"grep -rn x .":  slices.Concat([]string{".git/hooks.pem"}, keys),
 		"git log -1":    keys,
 		"python3 x.py":  slices.Concat([]string{".git/hooks.pem"}, keys),
 		"T=git; $T log": slices.Concat([]string{".git/hooks.pem"}, keys),
@@ -122,8 +123,8 @@ func TestAPersonIsAskedWhenKodeCannotHideTheFiles(t *testing.T) {
 	if out, _, asked := h.run("python3 x.py"); !strings.Contains(asked, "may read what deny_paths forbids") || !strings.Contains(asked, "/srv/*/keys") || !out.UserRejected {
 		t.Errorf("asked %q, %+v", asked, out)
 	}
-	if out, hid, asked := h.run("git log -1"); asked != "" || len(hid) != 0 || out.UserRejected {
-		t.Errorf("a command that kode can follow: asked %q, hidden %q", asked, hid)
+	if out, hid, asked := h.run("git log -1"); asked != "" || len(hid) != 7 || out.UserRejected {
+		t.Errorf("a command that kode can follow goes without what can be listed: asked %q, hidden %q", asked, hid)
 	}
 
 	h = newHiding(t, "*.pem")

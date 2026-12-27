@@ -16,13 +16,14 @@ const maxDeniedPlaces = 1000
 
 // DeniedPlaces returns the files and directories that deny_paths and the read
 // rules forbid, for the sandbox to hide them from a command: those in the
-// workspace, and those that a rule names by an absolute path. It fails when it
-// cannot name them all.
+// workspace, and those that a rule names by an absolute path. With an error it
+// returns those that it can name.
 func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err error) {
 	a.session.mu.RLock()
 	rules := slices.Clone(a.session.denyPaths)
 	a.session.mu.RUnlock()
 	inside := false
+	var unnamed error
 	for _, rule := range rules {
 		for _, p := range readPatterns(strings.Trim(strings.TrimSpace(a.expandHome(rule)), `"'`)) {
 			if !filepath.IsAbs(p) || a.session.anchor(p) != "" {
@@ -33,13 +34,14 @@ func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err err
 				p = strings.TrimSuffix(p, all)
 			}
 			if p == "" || strings.ContainsAny(p, "*?[") {
-				return nil, fmt.Errorf("kode cannot list what the deny_paths rule %q names", rule)
+				unnamed = fmt.Errorf("kode cannot list what the deny_paths rule %q names", rule)
+				continue
 			}
 			places = append(places, p)
 		}
 	}
 	if !inside {
-		return places, nil
+		return places, unnamed
 	}
 	for _, root := range append([]string{a.worktreeRoot}, a.addedDirs...) {
 		below, err := a.deniedBelow(ctx, root)
@@ -47,10 +49,10 @@ func (a *Authorizer) DeniedPlaces(ctx context.Context) (places []string, err err
 			return nil, err
 		}
 		if places = append(places, below...); len(places) > maxDeniedPlaces {
-			return nil, fmt.Errorf("deny_paths forbids more than %d places in the workspace: name directories", maxDeniedPlaces)
+			return places, fmt.Errorf("deny_paths forbids more than %d places in the workspace: name directories", maxDeniedPlaces)
 		}
 	}
-	return places, nil
+	return places, unnamed
 }
 
 func (a *Authorizer) deniedBelow(ctx context.Context, root string) (places []string, err error) {
@@ -102,7 +104,7 @@ func (a *Authorizer) deniedNames() (d deniedNames) {
 		for _, p := range readPatterns(strings.Trim(strings.TrimSpace(a.expandHome(rule)), `"'`)) {
 			p, ofAll := strings.CutSuffix(strings.TrimSuffix(foldPath(filepath.ToSlash(p)), "/**"), "/*")
 			switch last := path.Base(p); {
-			case strings.Contains(last, "**"):
+			case strings.Contains(last, "**"), last == ".", last == "/": // "./*" is all of the root
 				d.all = true
 			case ofAll:
 				d.below = append(d.below, last)

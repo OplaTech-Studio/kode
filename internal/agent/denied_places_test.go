@@ -100,14 +100,15 @@ func TestDeniedPlacesAreAllThatIsForbidden(t *testing.T) {
 		"what is in a directory":       {[]string{"app/*"}, []string{"app/.env", "app/conf"}},
 		"at any depth, any case":       {[]string{"APP/**/K.{pem,key}", "sec[r]ets/**"}, []string{"app/conf/k.pem", "secrets"}},
 		"all of it":                    {[]string{"app/**/*"}, []string{"app/.env", "app/conf"}},
+		"all of the root":              {[]string{"./*"}, []string{"-", ".env", ".git", "README.md", "a.txt", "app", "g", "k", "linkdir-target", "o", "secrets", "sub"}},
 	} {
 		if got := places(t, rules(tc.rules...)); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
 	}
 
-	if _, err := rules("/srv/*/keys").auth.DeniedPlaces(t.Context()); err == nil || !strings.Contains(err.Error(), "/srv/*/keys") {
-		t.Errorf("a pattern outside the workspace: %v", err)
+	if got, err := rules("/srv/*/keys", ".env").auth.DeniedPlaces(t.Context()); err == nil || !strings.Contains(err.Error(), "/srv/*/keys") || len(got) != 2 {
+		t.Errorf("a pattern outside the workspace: %q, %v", got, err)
 	}
 	many := rules("*.many")
 	for i := range 1001 {

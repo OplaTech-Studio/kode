@@ -510,6 +510,26 @@ func TestShellPlanKeepsTheNetworkWhenADenyRuleNearlyMatches(t *testing.T) {
 	}
 }
 
+// In auto mode another model decides about most questions, but not about a command
+// that the user wants to be asked before. It is found wherever it stands.
+func TestTheReasonNamesTheAskRule(t *testing.T) {
+	t.Parallel()
+	for _, deny := range [][]string{nil, {"rm -rf"}} {
+		f := newFixture(t, config.PermissionsConfig{DefaultMode: "auto", AskCommands: []string{"git push"}, DenyCommands: deny}, true)
+		for _, cmd := range []string{
+			"git push", "make test && git push", "curl https://example.com && git push > log", "sudo git push", "env A=1 git push", "A=1 git push",
+			"(git push)", "git push &", "bash -c 'curl x; git push'", "echo $(git push)", "python3 x.py; git push origin main",
+		} {
+			if plan := f.auth.EvaluateShell(cmd); plan.Decision != agent.DecisionAsk || !strings.Contains(plan.Reason, "matches ask rule") {
+				t.Errorf("%q: %v (%s)", cmd, plan.Decision, plan.Reason)
+			}
+		}
+		if plan := f.auth.EvaluateShell("curl https://example.com; git status"); strings.Contains(plan.Reason, "rule") {
+			t.Errorf("no rule is concerned: %s", plan.Reason)
+		}
+	}
+}
+
 // A word that is only known when the command runs may complete a rule. While nobody
 // is there the model is told to write it down, and does not wait for an answer.
 func TestAutoModeHasTheModelWriteOutWhatARuleHasToSee(t *testing.T) {

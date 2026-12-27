@@ -258,7 +258,7 @@ const maxShellDepth = 3
 // cannot read may complete one, a word names a denied path, or a shell string
 // cannot be read, parsed, or is nested deeper than maxShellDepth.
 func (e *evaluation) scanDeny(prog *syntax.File, depth int) (reason, near string) {
-	if !e.hasDeny() && !e.forbids {
+	if !e.hasDeny() && !e.forbids && len(e.ask) == 0 {
 		return "", ""
 	}
 	data := map[*syntax.Word]bool{} // here-document bodies and patterns, not operands
@@ -378,6 +378,10 @@ func (e *evaluation) scanShellString(st *syntax.Stmt, depth int) (reason, near s
 	return reason, near
 }
 
+func matchesAsk(argv []string) string {
+	return fmt.Sprintf("%q matches ask rule", strings.Join(argv, " "))
+}
+
 // denyCall checks one call: its words against the deny rules, and the paths it
 // is given against deny_paths. A command that prints files is refused what
 // read_file is refused; any other that names such a path asks.
@@ -385,6 +389,9 @@ func (e *evaluation) denyCall(call *syntax.CallExpr) (reason, near string) {
 	words := readCall(e.listed(call.Args))
 	if len(words.known) == 0 {
 		return "", ""
+	}
+	if asks, _ := matchRules(words.known, e.ask); asks && e.asked == "" {
+		e.asked = matchesAsk(words.known)
 	}
 	exact, nr := matchRules(words.known, e.deny)
 	switch {

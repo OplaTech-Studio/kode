@@ -40,6 +40,9 @@ type evaluation struct {
 	// cannot check as it is written.
 	refuse, rewrite bool
 	readDir         string
+	// asked is why the command asks when an ask rule matches one of its calls,
+	// wherever it stands.
+	asked string
 	// unseen is set once deny_paths would have a person look at what auto mode
 	// otherwise leaves to the sandbox.
 	unseen bool
@@ -51,7 +54,6 @@ type leafVerdict struct {
 	reason    string
 	persist   string // [p] candidate when asking
 	unsafe    bool   // hides [p] for the whole command
-	rule      bool   // the user has kept the decision with an ask rule
 	network   bool
 	direct    []string // argv to exec without a shell when allowed
 	mutates   bool     // may create, move or link paths
@@ -144,7 +146,6 @@ type shellVerdict struct {
 	compound   bool // the command is more than plain simple commands
 	anyUnsafe  bool // a leaf hides [p] for the whole command
 	reasons    []string
-	rule       string   // the first reason that comes from an ask rule
 	persist    []string // [p] candidates of the leaves that asked
 	direct     []string // argv to exec without a shell, when the command is one leaf
 	mutated    bool     // a leaf can create, move or link paths
@@ -188,9 +189,6 @@ func (v *shellVerdict) add(leaf leafVerdict) {
 	v.allAllowed = false
 	v.anyUnsafe = v.anyUnsafe || leaf.unsafe
 	v.reasons = append(v.reasons, leaf.reason)
-	if leaf.rule && v.rule == "" {
-		v.rule = leaf.reason
-	}
 	if !leaf.unsafe {
 		addPersistCandidate(&v.persist, leaf.persist)
 	}
@@ -236,7 +234,7 @@ func (v *shellVerdict) settle(a *Authorizer, e *evaluation, prog *syntax.File, n
 	}
 	return ShellPlan{
 		Decision:         DecisionAsk,
-		Reason:           cmp.Or(v.rule, v.reasons[0]), // auto mode has another model decide, but not about a rule
+		Reason:           cmp.Or(e.asked, v.reasons[0]), // auto mode has another model decide, but not about a rule
 		PersistPrefixes:  v.persist,
 		CanPersistPrefix: !v.anyUnsafe && len(v.persist) > 0 && len(v.persist) <= maxPersistableSubcommands,
 		AllowReadDir:     v.readDir,
@@ -333,8 +331,8 @@ func (e *evaluation) judge(argv []string) leafVerdict {
 		return leafVerdict{reason: risk, unsafe: true, network: network, review: cmd != "find" || e.hasRules() || findRisks(inner)}
 	}
 	if exact, _ := matchRules(argv, e.ask); exact {
-		return leafVerdict{reason: fmt.Sprintf("%q matches ask rule", strings.Join(argv, " ")),
-			persist: suggestCommandPrefix(inner), network: network, review: true, rule: true}
+		return leafVerdict{reason: matchesAsk(argv),
+			persist: suggestCommandPrefix(inner), network: network, review: true}
 	}
 	if network {
 		return leafVerdict{reason: fmt.Sprintf("%q requires network access", name), unsafe: true, network: true}

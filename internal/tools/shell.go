@@ -164,7 +164,7 @@ func (t *shellTool) Execute(ctx context.Context, raw json.RawMessage) (CallOutpu
 		return backgroundCapacityError(), nil
 	}
 
-	hidden, unlisted, err := t.hideDenied(ctx, ac, &plan)
+	hidden, unlisted, err := t.hideDenied(ctx, ac, cmdStr, &plan)
 	if err != nil {
 		return CallOutput{}, err
 	}

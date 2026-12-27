@@ -47,7 +47,7 @@ func (d *deniedFiles) find(ctx context.Context, auth *agent.Authorizer) ([]strin
 
 // hideDenied returns what the sandbox has to hide from the command of plan. asks
 // is set when kode cannot tell that and a person has to decide.
-func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, plan *agent.ShellPlan) (hidden []string, asks bool, err error) {
+func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, command string, plan *agent.ShellPlan) (hidden []string, asks bool, err error) {
 	if !plan.HideDenied || !t.state.sandboxStatus.Available {
 		return nil, false, nil
 	}
@@ -56,9 +56,11 @@ func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, plan *agent
 	case ctx.Err() != nil:
 		return nil, false, ctx.Err()
 	case !plan.Unseen:
-		// The rules let it run as it is, and git, which they let read its own
-		// files, would not work without them.
-		return slices.DeleteFunc(slices.Clone(places), inGitDir), false, nil
+		// The rules let it run as it is. Git would not work without its own files.
+		if namesGit.MatchString(command) {
+			places = slices.DeleteFunc(slices.Clone(places), inGitDir)
+		}
+		return places, false, nil
 	case err == nil && len(places) > 0:
 		var stored []string
 		stored, err = t.state.storedByGit(ctx, places)
@@ -66,10 +68,12 @@ func (t *shellTool) hideDenied(ctx context.Context, ac AgentContext, plan *agent
 	}
 	if err != nil {
 		plan.Decision, plan.Reason = agent.DecisionAsk, "may read what deny_paths forbids: "+err.Error()
-		return nil, true, ctx.Err()
+		return places, true, ctx.Err()
 	}
 	return places, false, nil
 }
+
+var namesGit = regexp.MustCompile(`\bgit\b`)
 
 func inGitDir(p string) bool {
 	return slices.Contains(strings.Split(filepath.ToSlash(p), "/"), ".git")
@@ -77,6 +81,10 @@ func inGitDir(p string) bool {
 
 // storedByGit returns where the repository keeps the content of its files when it
 // has one of places, so that nothing gets it from there.
+//
+// ponytail: a file that only an older commit has is not looked for, which would
+// mean to walk the whole history before a command. Hide the objects of every
+// repository once that matters more than a build that asks git for its version.
 func (s *sharedFSState) storedByGit(ctx context.Context, places []string) ([]string, error) {
 	args := []string{"-c", "core.fsmonitor=false", "ls-files", "-z", "--"}
 	for _, p := range places {
