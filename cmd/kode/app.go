@@ -696,7 +696,7 @@ func activityHooks(activity *ui.Activity, budgetTag string) agent.TurnHooks {
 		OnToolStart: func(ev agent.ToolEvent) { activity.Start(call(ev)) },
 		OnToolDone: func(ev agent.ToolEvent, res agent.ToolResult) {
 			summary := strings.TrimSpace(res.Summary)
-			if res.IsError && summary == "" {
+			if res.IsError && (summary == "" || summary == "denied") { // the reason says more
 				summary = firstLineSummary(res.Content, 80)
 			}
 			c := call(ev)

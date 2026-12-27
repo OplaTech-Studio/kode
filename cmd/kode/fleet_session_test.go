@@ -904,6 +904,9 @@ func TestFlagsOfBackgroundSessions(t *testing.T) {
 		"stop|the|server":                               "usage: kode stop <id or name>; quote a prompt that begins so",
 		"rm":                                            "usage: kode rm <id or name>; quote a prompt that begins so",
 		"stop the server":                               "prompt stop the server",
+		"agent":                                         "there is no kode agent; did you mean kode agents?",
+		"log":                                           "there is no kode log; did you mean kode logs <id>?",
+		"list the files":                                "prompt list the files",
 	} {
 		opts, isFleet, err := parseFleetCommand(strings.Split(line, "|"))
 		if !isFleet {

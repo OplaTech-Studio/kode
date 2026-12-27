@@ -37,11 +37,21 @@ type fleetOptions struct {
 
 var fleetCommands = []string{"attach", "logs", "stop", "respawn", "rm", sessionCommand}
 
+// nearlyCommands are words that people type for a command. Alone they are no prompt,
+// which a model would be paid to answer.
+var nearlyCommands = map[string]string{
+	"agent": "agents", "session": "agents", "sessions": "agents", "ps": "agents", "list": "agents", "log": "logs <id>", "kill": "stop <id>",
+	"setup": "init", "config": "init", "login": "init", "help": "--help", "version": "--version",
+}
+
 // parseFleetCommand reads the commands about background sessions. ok is false for
 // any other command line.
 func parseFleetCommand(args []string) (opts cliOptions, ok bool, err error) {
 	if len(args) == 0 {
 		return opts, false, nil
+	}
+	if meant, near := nearlyCommands[args[0]]; near && len(args) == 1 {
+		return opts, true, fmt.Errorf("there is no kode %s; did you mean kode %s?", args[0], meant)
 	}
 	opts.Fleet.command = args[0]
 	if slices.Contains(fleetCommands, args[0]) {
