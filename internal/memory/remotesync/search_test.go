@@ -25,6 +25,7 @@ func (s *fakeKodeServer) searchFacts(w http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 		return
 	}
+	time.Sleep(time.Duration(s.embeds.Load()))
 	if err != nil || !req.CurrentOnly || r.Header.Get("Authorization") != "Bearer "+s.apiKey {
 		http.Error(w, `{"detail":"bad request"}`, http.StatusUnprocessableEntity)
 		return
@@ -146,5 +147,19 @@ func TestARestoredBackupIsReadAnew(t *testing.T) {
 	defer server.mu.Unlock()
 	if len(server.factsByProj[project]) != 2 {
 		t.Errorf("the server did not get the fact of this machine again: %v", server.factsByProj[project])
+	}
+}
+
+// The server embeds the question before it can answer, which takes longer than a sync
+// may. One that fails is asked again after a while, not never.
+func TestAQuestionHasTimeAndIsAskedAgain(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	server.alike = map[string]float64{"Stripe": 0.8}
+	server.putServerFact(remotesync.ProjectIDForKey(shopKey), fakeEdge{UUID: "edge-1", Name: "USES", Source: "checkout", Target: "Stripe", Fact: "checkout uses Stripe"})
+	server.embeds.Store(int64(600 * time.Millisecond))
+	fx := newSyncFixture(t, url, shopOrigin, 200*time.Millisecond)
+	if got := fx.means(t, "payments"); !slices.Equal(got, []string{"Stripe"}) {
+		t.Errorf("a slow answer: %v", got)
 	}
 }

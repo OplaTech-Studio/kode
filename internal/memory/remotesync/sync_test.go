@@ -38,6 +38,7 @@ type fakeKodeServer struct {
 	mu           sync.Mutex
 	apiKey       string
 	hang         atomic.Bool
+	embeds       atomic.Int64 // how long it takes to embed a question
 	hangRelease  chan struct{}
 	httpRequests atomic.Int32
 	inflight     atomic.Int32

@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/memory"
 )
@@ -22,7 +24,22 @@ const (
 	comparable  = 6
 	enoughAlike = 0.45
 	surelyAlike = 0.55
+
+	searchTimeout = 10 * time.Second
+	searchPause   = time.Minute
 )
+
+// moment is a time that several goroutines read and set.
+type moment struct{ at atomic.Pointer[time.Time] }
+
+func (m *moment) set(t time.Time) { m.at.Store(&t) }
+
+func (m *moment) until() time.Time {
+	if t := m.at.Load(); t != nil {
+		return *t
+	}
+	return time.Time{}
+}
 
 type scoredFact struct {
 	wireEdgeDTO
@@ -34,7 +51,9 @@ func (c *Client) searchFacts(ctx context.Context, projectID, query string) ([]sc
 	var wire struct {
 		Facts []scoredFact `json:"raw_edges"`
 	}
-	err := c.DoJSON(ctx, http.MethodPost, "/memory/search", map[string]any{
+	patient := *c
+	patient.timeout = max(c.timeout, searchTimeout) // the server embeds the question first
+	err := patient.DoJSON(ctx, http.MethodPost, "/memory/search", map[string]any{
 		"project_id": projectID, "query": query, "limit": searchedFacts, "current_only": true,
 	}, &wire)
 	return wire.Facts, err
@@ -43,11 +62,11 @@ func (c *Client) searchFacts(ctx context.Context, projectID, query string) ([]sc
 // SearchFacts returns up to limit current facts that mean what query asks for,
 // the best first, also in another language and in other words. It asks nobody
 // about trust, and has nothing from a server that does not say how alike they are.
-// After a failure it leaves the server alone until a sync works again: a search
-// waits for it.
+// After a failure it leaves the server alone for searchPause, or until a sync works
+// again: whoever searches waits for it.
 func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int) ([]memory.FactRecord, error) {
 	query = memory.ScrubSecrets(strings.TrimSpace(query))
-	if !s.Enabled() || query == "" || s.searchFailed.Load() {
+	if !s.Enabled() || query == "" || s.now().Before(s.noSearch.until()) {
 		return nil, nil
 	}
 	key, err := s.keys.Key(ctx)
@@ -59,7 +78,7 @@ func (s *Syncer) SearchFacts(ctx context.Context, query string, limit int) ([]me
 	}
 	found, err := s.client.searchFacts(ctx, ProjectIDForKey(key), query)
 	if err != nil {
-		s.searchFailed.Store(true)
+		s.noSearch.set(s.now().Add(searchPause))
 		return nil, err
 	}
 	found = outstanding(found)

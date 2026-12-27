@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/OplaTech-Studio/kode/internal/config"
@@ -449,7 +448,7 @@ type Syncer struct {
 	server            ServerInfo
 	resent            bool // this session has sent again what the server failed at
 
-	searchFailed atomic.Bool // see SearchFacts
+	noSearch moment // see SearchFacts
 
 	bgCtx    context.Context
 	bgCancel context.CancelFunc
@@ -654,7 +653,7 @@ func (s *Syncer) run() {
 func (s *Syncer) recordLocked(err error) bool {
 	s.lastRun = s.now()
 	if err == nil {
-		s.searchFailed.Store(false)
+		s.noSearch.set(time.Time{})
 		s.failures, s.nextAttempt, s.lastErr = 0, time.Time{}, nil
 		return false
 	}
