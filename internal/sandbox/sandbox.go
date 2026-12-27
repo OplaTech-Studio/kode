@@ -497,11 +497,18 @@ kill -9 -1`
 // profile, behind seatbeltReaper, and sets TMPDIR to policy.ProjectTmpDir when
 // configured.
 func WrapForSeatbelt(sandboxExecPath string, spec procgroup.Spec, policy Policy) (procgroup.Spec, error) {
-	profile, err := BuildSeatbeltProfile(policy)
+	env, err := withSandboxTmpDir(spec.Env, policy.ProjectTmpDir)
 	if err != nil {
 		return procgroup.Spec{}, err
 	}
-	env, err := withSandboxTmpDir(spec.Env, policy.ProjectTmpDir)
+	if policy.ProjectTmpDir != "" {
+		var bin string
+		if env, bin, err = withMktemp(env, policy.ProjectTmpDir); err != nil {
+			return procgroup.Spec{}, err
+		}
+		policy.ReadOnlyPaths = append(slices.Clip(policy.ReadOnlyPaths), bin)
+	}
+	profile, err := BuildSeatbeltProfile(policy)
 	if err != nil {
 		return procgroup.Spec{}, err
 	}

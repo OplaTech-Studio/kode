@@ -65,6 +65,36 @@ func TestIntegrationDeniedPathsAreHiddenFromAScript(t *testing.T) {
 	}
 }
 
+// The mktemp of macOS does not heed TMPDIR, and its own place is closed.
+func TestIntegrationMktempWorksInTheSandbox(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := sandbox.Detect(self)
+	if !status.Available {
+		t.Fatalf("no OS sandbox: %+v", status)
+	}
+	env, _ := newMentionTestRegistry(t, config.PermissionsConfig{DefaultMode: "auto"})
+	reg := newCoreTestRegistry(t, env, func(o *tools.CoreOptions) { o.SandboxStatus, o.SelfExecutable = status, self })
+	writeWorktreeFile(t, env.ws.WorktreeRoot, "try.sh", `set -e
+d=$(mktemp -d) && echo in > "$d/f" && cat "$d/f"
+f=$(mktemp) && echo file > "$f" && cat "$f"
+p=$(mktemp -d -t probe.XXXXXX) && touch "$p/x"
+q=$(mktemp -q -d) && touch "$q/x"
+own=$(mktemp -d ./own.XXXXXX) && rmdir "$own"
+for made in "$d" "$f" "$p" "$q"; do case $made in "$TMPDIR"*) ;; *) echo "outside: $made" ;; esac; done
+echo tampered > "$(command -v mktemp)" && echo "it can be changed" || true
+echo done
+`)
+	out, err := reg.Execute(t.Context(), "bash", mustJSON(t, map[string]any{"command": "sh ./try.sh"}))
+	if err != nil || out.IsError || !strings.Contains(out.Content, "in\nfile\n") || !strings.Contains(out.Content, "done") ||
+		strings.Contains(out.Content, "outside:") || strings.Contains(out.Content, "can be changed") {
+		t.Errorf("%+v, %v", out, err)
+	}
+}
+
 // In the real sandbox the script of a skill runs and reads its reference, and
 // can neither change the skill nor read what lies around it.
 func TestIntegrationScriptOfASkillInTheSandbox(t *testing.T) {
