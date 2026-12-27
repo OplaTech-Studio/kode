@@ -31,8 +31,8 @@ func parseShell(cmd string) (*syntax.File, error) {
 }
 
 // namesTmpDir matches a command that has TMPDIR other than to read it, and so may
-// set or unset it.
-var namesTmpDir = regexp.MustCompile(`(?:^|[^${])TMPDIR`)
+// set or unset it. A script in it reads env.TMPDIR, environ["TMPDIR"] or getenv('TMPDIR').
+var namesTmpDir = regexp.MustCompile(`(?:^['"]?|[^${.'"]|[^\[(]['"])TMPDIR`)
 
 // defaultsToTmp reports whether p is "${TMPDIR:-/tmp}", as scripts write it. Every
 // command of kode has a TMPDIR, so that is "$TMPDIR".
