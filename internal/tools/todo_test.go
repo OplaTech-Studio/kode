@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -101,6 +102,48 @@ func TestTodoWriteReplacesWholeListAndWorksInPlanMode(t *testing.T) {
 	}
 	if len(store.MainItems()) != 0 {
 		t.Fatalf("expected cleared list, got %+v", store.MainItems())
+	}
+}
+
+// A list that the model has forgotten is brought back to its mind now and then,
+// but not when it is done, nor the list of the parent to a sub-agent.
+func TestAForgottenTodoListIsBroughtUp(t *testing.T) {
+	t.Parallel()
+	reg, _ := newTodoTestRegistry(t, agent.ModePlan, tools.NewTodoStore(nil))
+	write := func(status string) {
+		t.Helper()
+		if out, err := reg.Execute(t.Context(), "todo_write", json.RawMessage(`{"items":[{"id":"1","content":"Read","status":"completed"},{"id":"2","content":"Draw the case","status":"`+status+`"}]}`)); err != nil || out.IsError {
+			t.Fatalf("todo_write = (%+v, %v)", out, err)
+		}
+	}
+	// reminders are the calls out of n, counted from 1, whose result speaks of the list.
+	reminders := func(ctx context.Context, n int) (at []int, text string) {
+		t.Helper()
+		for i := 1; i <= n; i++ {
+			out, err := reg.Execute(ctx, "glob", json.RawMessage(`{"pattern":"*.none"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, note, found := strings.Cut(out.Content, "[your task list"); found {
+				at, text = append(at, i), note
+			}
+		}
+		return at, text
+	}
+	if at, _ := reminders(t.Context(), 30); len(at) != 0 {
+		t.Errorf("without a list: reminded at %v", at)
+	}
+	write("in_progress")
+	if at, text := reminders(t.Context(), 30); !slices.Equal(at, []int{12, 24}) || !strings.Contains(text, `1 of 2 completed, in progress: "Draw the case"`) {
+		t.Errorf("reminded at %v: %s", at, text)
+	}
+	write("in_progress")
+	if at, _ := reminders(tools.WithAgentContext(t.Context(), tools.AgentContext{Name: "explorer", IsSubagent: true}), 30); len(at) != 0 {
+		t.Errorf("a sub-agent was reminded at %v", at)
+	}
+	write("completed")
+	if at, _ := reminders(t.Context(), 30); len(at) != 0 {
+		t.Errorf("after the last item: reminded at %v", at)
 	}
 }
 

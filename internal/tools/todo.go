@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -24,6 +25,7 @@ const maxTodoRawBytes = 256 << 10
 type TodoStore struct {
 	mu           sync.Mutex
 	main         []ui.TodoItem
+	calls        int // of other tools since main was written or the model was reminded of it
 	onMainChange func([]ui.TodoItem)
 }
 
@@ -99,6 +101,38 @@ func (s *TodoStore) replaceForAgent(ac AgentContext, items []ui.TodoItem) {
 	if cb != nil {
 		cb(notifyCopy)
 	}
+}
+
+// todoReminderCalls is how many tool calls a list with open items may stand
+// before the model is reminded of it. Models write a list and forget it, and the
+// user reads there how far the work is.
+const todoReminderCalls = 12
+
+// reminder is what to add to the result of a call of tool, mostly nothing.
+func (s *TodoStore) reminder(ac AgentContext, tool string) string {
+	if s == nil || !isMainTodoScope(ac) {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	done, now := 0, "none"
+	for _, it := range s.main {
+		switch it.Status {
+		case ui.TodoCompleted:
+			done++
+		case ui.TodoInProgress:
+			now = strconv.Quote(oneLineTodoSummary(it.Content, 72))
+		}
+	}
+	if s.calls++; tool == "todo_write" || done == len(s.main) {
+		s.calls = 0
+	}
+	if s.calls < todoReminderCalls {
+		return ""
+	}
+	s.calls = 0
+	return fmt.Sprintf("\n\n[your task list, which the user sees, has not changed for %d calls: %d of %d completed, in progress: %s. If that is out of date, update it with todo_write beside your next call]",
+		todoReminderCalls, done, len(s.main), now)
 }
 
 type todoWriteTool struct {

@@ -552,6 +552,7 @@ func (r *Registry) Execute(ctx context.Context, name string, args json.RawMessag
 	if len(extras) > 0 {
 		out.Content = strings.TrimRight(out.Content, "\n") + "\n\n" + strings.Join(extras, "\n\n")
 	}
+	out.Content += r.fsState.todos.reminder(ac, name)
 	return markRewritten(out), nil
 }
 
