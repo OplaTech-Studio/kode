@@ -79,7 +79,7 @@ func landlockWritablePaths(worktree string, canonDenies []string) (dirs, files [
 		case e.Name() == ".git":
 			// A .git file (linked worktree) is a "gitdir:" pointer: keep it read-only.
 			if e.IsDir() {
-				addGitDirWritePaths(p, &dirs, &files)
+				addGitDirWritePaths(p, canonDenies, &dirs, &files)
 			}
 		default:
 			addGrants(p, e.IsDir(), canonDenies, &dirs, &files)
@@ -112,8 +112,9 @@ func addGrants(p string, isDir bool, canonDenies []string, dirs, files *[]string
 // addGitDirWritePaths grants the entries of a git directory (one holding HEAD)
 // except gitCodeEntries. Directories without HEAD, and modules/ and
 // worktrees/, are containers of further git directories (submodule names may
-// contain slashes), so they are descended into instead of granted.
-func addGitDirWritePaths(dir string, dirs, files *[]string) {
+// contain slashes), so they are descended into instead of granted. A grant to write
+// lets a command read too, so nothing denied gets one.
+func addGitDirWritePaths(dir string, canonDenies []string, dirs, files *[]string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
@@ -123,16 +124,14 @@ func addGitDirWritePaths(dir string, dirs, files *[]string) {
 	for _, e := range entries {
 		p := filepath.Join(dir, e.Name())
 		switch {
-		case e.Type()&fs.ModeSymlink != 0:
+		case e.Type()&fs.ModeSymlink != 0, slices.Contains(canonDenies, p):
 		case !isGitDir || e.Name() == "modules" || e.Name() == "worktrees":
 			if e.IsDir() {
-				addGitDirWritePaths(p, dirs, files)
+				addGitDirWritePaths(p, canonDenies, dirs, files)
 			}
 		case gitCodeEntries[e.Name()]:
-		case e.IsDir():
-			*dirs = append(*dirs, p)
 		default:
-			*files = append(*files, p)
+			addGrants(p, e.IsDir(), canonDenies, dirs, files)
 		}
 	}
 }

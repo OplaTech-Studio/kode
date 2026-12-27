@@ -320,6 +320,34 @@ func TestLandlockWritablePathsSkipGitMetadataThatRunsCode(t *testing.T) {
 	}
 }
 
+// A grant to write lets a command read as well, so what is hidden of the git
+// directory must not get one: the objects hold what was ever committed.
+func TestLandlockWritesNothingThatIsHiddenInTheGitDirectory(t *testing.T) {
+	t.Parallel()
+	wt, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Join(wt, ".git")
+	for _, name := range []string{"HEAD", "index", "objects/ab/cd", "refs/heads/main", "refs/heads/secret", "modules/lib/HEAD", "modules/lib/objects/x"} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(gitDir, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(gitDir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirs, files := sandbox.LandlockWritablePaths(wt, []string{filepath.Join(gitDir, "objects"), filepath.Join(gitDir, "modules"), filepath.Join(gitDir, "refs", "heads", "secret")})
+	var got []string
+	for _, p := range append(dirs, files...) {
+		got = append(got, strings.TrimPrefix(p, gitDir+"/"))
+	}
+	slices.Sort(got)
+	if want := []string{"HEAD", "index", "refs/heads/main"}; !slices.Equal(got, want) {
+		t.Errorf("writable: %q, want %q", got, want)
+	}
+}
+
 func TestSeatbeltProfileGrantsTaskWorktreeInsideKodeHomeButKeepsGitMetadataAndLogsReadOnly(t *testing.T) {
 	t.Parallel()
 
