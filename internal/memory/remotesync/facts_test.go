@@ -488,3 +488,45 @@ func TestManyLongFactsArrive(t *testing.T) {
 		t.Errorf("%d facts arrived, %v", st.ActiveFacts, err)
 	}
 }
+
+// A repository that gets its old name back finds its facts there. What waits for a
+// third project has nothing to do with it.
+func TestARepositoryThatGetsItsOldNameBackHasItsFactsOnce(t *testing.T) {
+	t.Parallel()
+	server, url := newShopServer(t)
+	fx := newSyncFixture(t, url, shopOrigin, 2*time.Second)
+	fx.confirmer.set(true, false)
+	const clientOrigin, clientKey, newOrigin = "https://github.com/acme/client.git", "github.com/acme/client", "https://github.com/newowner/shop.git"
+	moveTo := func(origin string, renamed bool) {
+		t.Helper()
+		fx.confirmer.renamed = renamed
+		writeGitOriginConfig(t, fx.repoDir, origin)
+		if err := fx.syncer.Connect(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fx.save(t, memory.FactInput{Subject: "checkout", Relation: "uses", Object: "Stripe", Detail: "since 2024"})
+	fx.sync(t)
+	moveTo(clientOrigin, false)
+	fx.save(t, memory.FactInput{Subject: "client", Relation: "is", Object: "Initech"}) // it waits for its project
+	moveTo(shopOrigin, false)
+	moveTo(newOrigin, true)
+	fx.sync(t)
+	moveTo(shopOrigin, true)
+	fx.sync(t)
+
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	for key, facts := range server.factsByProj {
+		var there []string
+		for _, f := range facts {
+			there = append(there, f.Target)
+		}
+		if key == remotesync.ProjectIDForKey(clientKey) {
+			continue
+		}
+		if !slices.Equal(there, []string{"Stripe"}) {
+			t.Errorf("project %s has %v, want the fact of the shop once", key, there)
+		}
+	}
+}

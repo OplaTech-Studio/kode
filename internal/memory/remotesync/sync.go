@@ -774,7 +774,7 @@ func (s *Syncer) trust(ctx context.Context, key string, ask bool) (bool, error) 
 		return trusted, err
 	}
 	if decision.Renamed {
-		if err := s.store.AdoptServerFacts(ctx, key); err != nil {
+		if err := s.store.AdoptServerFacts(ctx, prevKey, key); err != nil {
 			return false, err
 		}
 	}
@@ -892,13 +892,21 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var pullErr error
+	isNew := !cursor.SnapshotDone
+	if isNew { // what the project has already need not go there again
+		pullErr = s.pullMirrorLocked(ctx, projectID, cursor)
+	}
 	taken, err := s.store.TakenOutbox(ctx, key, maxJobsAsked)
 	if err != nil {
 		return err
 	}
 	// What does not go out must not keep the news of others away.
 	pushErr := s.pushLocked(ctx, key, projectID)
-	if err := cmp.Or(pushErr, s.pullMirrorLocked(ctx, projectID, cursor)); err != nil {
+	if !isNew {
+		pullErr = s.pullMirrorLocked(ctx, projectID, cursor)
+	}
+	if err := cmp.Or(pushErr, pullErr); err != nil {
 		return err
 	}
 	return s.settleLocked(ctx, key, projectID, taken)

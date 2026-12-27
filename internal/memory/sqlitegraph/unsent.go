@@ -154,6 +154,40 @@ func sameFactsTx(ctx context.Context, tx *sql.Tx, key, id string) ([]memory.Fact
 	return out, rows.Err()
 }
 
+// dropUnsentTwinTx forgets a local fact that never went out and that the server has
+// already, word for word, under another id: a second machine learned it, or the
+// repository has its old name back.
+func dropUnsentTwinTx(ctx context.Context, tx *sql.Tx, subject, relation, object, text string) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id, detail FROM mem_relations
+		WHERE origin = 'local' AND sync_state = ? AND invalidated_at IS NULL AND subject = ? AND relation = ? AND object = ?;`,
+		factUnsent, subject, relation, object,
+	)
+	if err != nil {
+		return fmt.Errorf("query unsent facts that the server has: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id, detail string
+		if err := rows.Scan(&id, &detail); err != nil {
+			return fmt.Errorf("scan an unsent fact that the server has: %w", err)
+		}
+		if memory.ScrubSecrets(factText(subject, relation, object, detail)) == text {
+			ids = append(ids, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate unsent facts that the server has: %w", err)
+	}
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM mem_relations WHERE id = ?;`, id); err != nil {
+			return fmt.Errorf("forget the copy %s of a server fact: %w", id, err)
+		}
+	}
+	return nil
+}
+
 // FactsSent notes that the server took facts as they were. One that ended since
 // then is sent once more.
 func (g *Graph) FactsSent(ctx context.Context, facts []memory.ServerFact) error {

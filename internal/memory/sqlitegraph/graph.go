@@ -691,7 +691,8 @@ func (g *Graph) PurgeServerFacts(ctx context.Context) error {
 // new name. The project with the old name keeps its own, so these get other ids.
 // They follow from the old ones, and a second machine that does the same adds
 // nothing. Writes that wait for the old name go along, but for ends of facts it has.
-func (g *Graph) AdoptServerFacts(ctx context.Context, newKey string) error {
+// What waits for a third project stays there.
+func (g *Graph) AdoptServerFacts(ctx context.Context, oldKey, newKey string) error {
 	db, err := g.db(ctx)
 	if err != nil {
 		return err
@@ -702,35 +703,36 @@ func (g *Graph) AdoptServerFacts(ctx context.Context, newKey string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	ids, err := sharedFactIDs(ctx, tx)
+	ids, err := sharedFactIDs(ctx, tx, oldKey)
 	if err != nil {
 		return err
 	}
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `UPDATE mem_relations SET id = ?, origin = ?, sync_state = ? WHERE id = ?;`,
-			memory.DerivedUUID(newKey+"\n"+id), string(memory.OriginLocal), factUnsent, id,
+		if _, err := tx.ExecContext(ctx, `UPDATE mem_relations SET id = ?, origin = ?, sync_state = ?, remote_repo_key = ? WHERE id = ?;`,
+			memory.DerivedUUID(newKey+"\n"+id), string(memory.OriginLocal), factUnsent, newKey, id,
 		); err != nil {
 			return fmt.Errorf("adopt server fact %s: %w", id, err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM mem_sync_outbox WHERE op = ? AND remote_repo_key != ?;`, string(memory.OutboxOpInvalidateEdge), newKey); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mem_sync_outbox WHERE op = ? AND remote_repo_key = ?;`, string(memory.OutboxOpInvalidateEdge), oldKey); err != nil {
 		return fmt.Errorf("drop ends of facts under the old name: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE mem_sync_outbox SET remote_repo_key = ?;`, newKey); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE mem_sync_outbox SET remote_repo_key = ? WHERE remote_repo_key IN ('', ?);`, newKey, oldKey); err != nil {
 		return fmt.Errorf("take the outbox along: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE mem_relations SET remote_repo_key = ? WHERE origin = ?;`, newKey, string(memory.OriginLocal)); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE mem_relations SET remote_repo_key = ? WHERE origin = ? AND remote_repo_key IN ('', ?);`, newKey, string(memory.OriginLocal), oldKey); err != nil {
 		return fmt.Errorf("take the local facts along: %w", err)
 	}
 	return tx.Commit()
 }
 
-// sharedFactIDs returns the current facts that the server has, wherever they came
-// from.
-func sharedFactIDs(ctx context.Context, tx *sql.Tx) ([]string, error) {
+// sharedFactIDs returns the current facts that the server has in the project of key,
+// wherever they came from.
+func sharedFactIDs(ctx context.Context, tx *sql.Tx, key string) ([]string, error) {
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id FROM mem_relations WHERE invalidated_at IS NULL AND (origin = ? OR sync_state = ?);`,
-		string(memory.OriginServer), factSent,
+		SELECT id FROM mem_relations WHERE invalidated_at IS NULL
+			AND (origin = ? OR sync_state = ? AND remote_repo_key IN ('', ?));`,
+		string(memory.OriginServer), factSent, key,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("query shared facts: %w", err)
@@ -988,6 +990,12 @@ func upsertServerFactTx(ctx context.Context, tx *sql.Tx, sf memory.ServerFact, n
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("check existing relation %s: %w", id, err)
+	}
+
+	if errors.Is(err, sql.ErrNoRows) && sf.InvalidAt == nil {
+		if err := dropUnsentTwinTx(ctx, tx, src, rel, tgt, sf.Fact); err != nil {
+			return err
+		}
 	}
 
 	// Server facts are untrusted LLM output: every field is stored as one line.

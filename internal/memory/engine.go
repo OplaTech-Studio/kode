@@ -217,8 +217,8 @@ type MirrorStore interface {
 	ApplySnapshotPage(ctx context.Context, cursor SyncCursor, facts []ServerFact) error
 	ApplyFeedBatch(ctx context.Context, cursor SyncCursor, changes []FeedChange) error
 	PurgeServerFacts(ctx context.Context) error
-	// AdoptServerFacts takes the facts of another key along to newKey.
-	AdoptServerFacts(ctx context.Context, newKey string) error
+	// AdoptServerFacts takes the facts of oldKey along to newKey.
+	AdoptServerFacts(ctx context.Context, oldKey, newKey string) error
 	Stats(ctx context.Context) (GraphStats, error)
 }
 
