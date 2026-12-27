@@ -62,10 +62,12 @@ func TestClassicREPLOutputIsUnchangedAndHasNoFullscreenSequences(t *testing.T) {
 		}
 	})
 	homeDir, repoDir := newTUITestRepo(t, srv.URL, "ui:\n  tui: classic\n")
+	start := time.Now()
 	run := func(outputTerminal bool) string {
 		var out bytes.Buffer
 		err := runApp(context.Background(), cliOptions{
 			CWD: repoDir, HomeDir: homeDir, Terminal: smallTTY{60, 10}, OutputTerminal: outputTerminal,
+			Now: func() time.Time { return start }, // the line under the answer says how long it took
 		}, strings.NewReader("hello\r\x04"), &out, &bytes.Buffer{})
 		if err != nil {
 			t.Fatalf("runApp: %v", err)
