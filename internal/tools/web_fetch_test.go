@@ -676,6 +676,62 @@ func TestWebFetchReadsAPDF(t *testing.T) {
 	}
 }
 
+// A model that cannot read a page has to know why, or it tries again.
+func TestWhatWebFetchDoesNotReadSaysWhy(t *testing.T) {
+	t.Parallel()
+	pages := map[string]struct{ contentType, body string }{
+		"/logo.png": {"image/png", "\x89PNG\r\n\x1a\n\x00"},
+		"/tool.zip": {"application/zip", "PK\x03\x04"},
+		"/data":     {"application/octet-stream", "\x00\x01"},
+		"/empty":    {"text/plain", ""},
+		"/odd":      {"text/plain;;", "read all the same"},
+		"/bare":     {"", "<!DOCTYPE html><p>a page without a type</p>"},
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/to-denied":
+			http.Redirect(w, r, "https://denied.example.com/", http.StatusFound)
+		case "/to-login":
+			http.Redirect(w, r, "https://user:pw@docs.example.com/", http.StatusFound)
+		default:
+			w.Header()["Content-Type"] = nil // no guess of the server
+			if kind := pages[r.URL.Path].contentType; kind != "" {
+				w.Header().Set("Content-Type", kind)
+			}
+			_, _ = io.WriteString(w, pages[r.URL.Path].body)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	reg := docsRegistry(t, srv, func(o *tools.CoreOptions) {
+		var err error
+		if o.Authorizer, err = agent.NewAuthorizer(agent.AuthorizerOptions{
+			Config:       config.PermissionsConfig{DefaultMode: "default", AllowDomains: []string{"docs.example.com"}, DenyDomains: []string{"denied.example.com"}},
+			WorktreeRoot: o.Workspace.WorktreeRoot, HomeKodeDir: o.Workspace.HomeDir, PermissionsFilePath: o.Workspace.PermissionsFilePath,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		o.Approver = nil // as with -p
+	})
+	for url, want := range map[string]string{
+		"https://docs.example.com/logo.png":  "unsupported binary response (image/png)",
+		"https://docs.example.com/tool.zip":  "unsupported binary response (application/zip)",
+		"https://docs.example.com/data":      "unsupported binary response",
+		"https://docs.example.com/empty":     "(empty document)",
+		"https://docs.example.com/odd":       "read all the same",
+		"https://docs.example.com/bare":      "a page without a type",
+		"https://docs.example.com/to-denied": "web_fetch denied by policy: ",
+		"https://docs.example.com/to-login":  "credentials in URL are not allowed",
+		"https://other.example.com/":         "network access to other.example.com requires interactive approval",
+		"https://denied.example.com/":        "web_fetch denied by policy: ",
+		" ":                                  "url is required",
+	} {
+		out, err := reg.Execute(t.Context(), "web_fetch", mustJSON(t, map[string]any{"url": url}))
+		if err != nil || !strings.Contains(out.Content, want) {
+			t.Errorf("%s: %+v, %v; want %q", url, out, err, want)
+		}
+	}
+}
+
 func TestWebFetchDecodesSingleByteCharsets(t *testing.T) {
 	t.Parallel()
 	pages := map[string]struct{ contentType, body, want string }{
